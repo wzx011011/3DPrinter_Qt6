@@ -14,7 +14,6 @@ ninja -C "$BUILD" "OWzxSlicer.app/Contents/MacOS/OWzxSlicer"
 # libomp de-dup: openblas pulls /opt/homebrew/opt/libomp; macdeployqt copies
 # it into Frameworks, and two loaded libomp instances abort at startup.
 # Point every reference back at the Homebrew original and drop the copy.
-rm -f "$APP/Contents/Frameworks/libomp.dylib"
 rm -rf "$APP/Contents/Resources/qml"
 for f in "$APP"/Contents/Frameworks/*.dylib "$APP/Contents/MacOS/OWzxSlicer"; do
   otool -L "$f" 2>/dev/null | grep -q "@executable_path/../Frameworks/libomp.dylib" && \
@@ -25,11 +24,10 @@ done
 # QML module tree: the engine resolves the OWzx module from DISK (build dir
 # layout), not from qrc — copy it beside the executable and register the
 # import path through qt.conf.
-rm -rf "$APP/Contents/MacOS/qml" "$APP/Contents/MacOS/qtqml/OWzx"
-mkdir -p "$APP/Contents/MacOS/qml/OWzx" "$APP/Contents/MacOS/qtqml/OWzx"
+rm -rf "$APP/Contents/MacOS/qml"
+mkdir -p "$APP/Contents/MacOS/qml/OWzx"
 cp -R "$BUILD/OWzx/" "$APP/Contents/MacOS/qml/OWzx/"
-cp -R "$BUILD/OWzx/" "$APP/Contents/MacOS/qtqml/OWzx/"
-chmod -R u+rw "$APP/Contents/MacOS/qml/OWzx" "$APP/Contents/MacOS/qtqml/OWzx"
+chmod -R u+rw "$APP/Contents/MacOS/qml/OWzx"
 # Deploy the Qt QML plugin tree (QtQuick/Controls/... plugin dylibs) from
 # Homebrew's qtdeclarative share dir beside the OWzx module — the engine
 # imports QtQuick.Controls from disk (macdeployqt only walks linked
@@ -46,23 +44,40 @@ for qmlmod in QtQuick QtQuickControls2 QtQuickTemplates2 QtQuick.Layouts QtQuick
   [ -d "/opt/homebrew/share/qt/qml/$qmlmod" ] && cp -RL "/opt/homebrew/share/qt/qml/$qmlmod" "$APP/Contents/MacOS/qtqml/$qmlmod"
 done
 [ -f "/opt/homebrew/share/qt/qml/qtquickcontrols2.conf" ] && cp "/opt/homebrew/share/qt/qml/qtquickcontrols2.conf" "$APP/Contents/MacOS/qtqml/" 2>/dev/null || true
-# Retarget Qt framework references to the BUNDLE frameworks that
-# macdeployqt already copied (Contents/Frameworks) — the qtdeclarative
-# share-dir plugins link qtbase/qtdeclarative 6.12.0_1 Cellar paths; with
-# the bundle also carrying 6.12.0_2 framework copies, two Qt binary sets
-# would coexist in one process (objc duplicate-class abort + "Cannot move
-# to target thread" fatal).
-for dylib in $(find "$APP/Contents/MacOS/qtqml" -name "*.dylib"); do
-  # Full-path entries only (space-split is safe: Homebrew install names have
-  # no spaces), preserving the /Versions/A/ tail.
-  otool -L "$dylib" | awk '{print $1}' | grep '^/opt/homebrew/.*\.framework/Versions/A/Qt[A-Za-z]*$' | while read -r oldpath; do
-    # oldpath = <...>/X.framework/Versions/A/X — the framework DIR name is
-    # two levels up from A (X.framework), NOT basename(oldpath).
-    fwname=$(basename "$(dirname "$(dirname "$(dirname "$oldpath")")")")
-    binname=$(basename "$oldpath")
-    install_name_tool -change "$oldpath" "@executable_path/../Frameworks/$fwname/Versions/A/$binname" "$dylib"
-  done
+
+# Rebuild the standard .framework top-level symlinks that cp -RL flattens
+# (codesign --deep requires <bin>/ and Resources/ symlinks at the framework
+# root; without them the bundle is "unrecognized, invalid, or unsuitable").
+find "$APP/Contents/MacOS/qtqml" -name "*.framework" -type d | while read -r fwd; do
+  base=$(basename "$fwd")
+  if [ -e "$fwd/Versions/A/$base" ] && [ ! -e "$fwd/$base" ]; then
+    ln -s "Versions/Current/$base" "$fwd/$base"
+    [ -d "$fwd/Versions/A/Resources" ] && ln -s "Versions/Current/Resources" "$fwd/Resources"
+    [ -d "$fwd/Versions/A/Headers" ] && ln -s "Versions/Current/Headers" "$fwd/Headers"
+  fi
 done
+# Same for the Frameworks copies made by the missing-framework top-up below.
+find "$APP/Contents/Frameworks" -maxdepth 1 -name "*.framework" -type d | while read -r fwd; do
+  base=$(basename "$fwd")
+  if [ -e "$fwd/Versions/A/$base" ] && [ ! -e "$fwd/$base" ]; then
+    ln -s "Versions/Current/$base" "$fwd/$base"
+    [ -d "$fwd/Versions/A/Resources" ] && ln -s "Versions/Current/Resources" "$fwd/Resources"
+    [ -d "$fwd/Versions/A/Headers" ] && ln -s "Versions/Current/Headers" "$fwd/Headers"
+  fi
+done
+# Retarget Qt framework references INTO the bundle frameworks only when the
+# main executable itself links that way. On the Homebrew layout the main exe
+# references Cellar/opt paths (qtbase 6.12.0_2, qtdeclarative 6.12.0_1) —
+# pointing the qtqml plugins at macdeployqt's framework COPIES instead would
+# put two Qt binary sets in one process (objc duplicate-class + "Cannot move
+# to target thread" fatal). macdeployqt also COPIES every Homebrew Qt
+# framework into Contents/Frameworks; delete those copies so only the opt
+# originals load, and keep plugin references on their absolute opt paths.
+QT_FW_COPIED="$APP/Contents/Frameworks"
+for fwdir in "$QT_FW_COPIED"/Qt*.framework; do
+  [ -e "$fwdir" ] && rm -rf "$fwdir"
+done
+rm -f "$QT_FW_COPIED"/libQt*.dylib 2>/dev/null
 
 # The qmldir's "prefer :/qml/OWzx/" would redirect module resolution to the
 # embedded qrc — the bundle exe's qrc is EMPTY (the module was designed to
@@ -76,6 +91,28 @@ cat > "$APP/Contents/MacOS/qt.conf" <<CONF
 Qml2Imports = qtqml
 CONF
 
+
+# ── 最终修复（codesign 前必跑）─────────────────────────────────────
+# 1) libomp 去重：openblas → libomp（Homebrew opt），macdeployqt 会把
+#    libomp.dylib 复制进 Frameworks；两个 libomp 实例同进程启动即 abort。
+#    引用指回 opt 原件并删副本。
+if [ -e "$APP/Contents/Frameworks/libomp.dylib" ]; then
+  for f in $(find "$APP/Contents" -name "*.dylib" -o -name "OWzxSlicer" 2>/dev/null); do
+    otool -L "$f" 2>/dev/null | grep -q "@executable_path/../Frameworks/libomp.dylib" && \
+      install_name_tool -change "@executable_path/../Frameworks/libomp.dylib" \
+        "/opt/homebrew/opt/libomp/lib/libomp.dylib" "$f" 2>/dev/null
+  done
+  rm -f "$APP/Contents/Frameworks/libomp.dylib"
+fi
+# 2) 缺失框架补齐：主 exe 每条 @executable_path/../Frameworks/<fw> 引用
+#    必须有实体；缺的从 /opt/homebrew/lib 复制（解引用）。
+while read fw; do
+  rel="${fw#@executable_path/../Frameworks/}"
+  if [ ! -e "$APP/Contents/Frameworks/$rel" ]; then
+    mkdir -p "$(dirname "$APP/Contents/Frameworks/$rel")"
+    cp -RL "/opt/homebrew/lib/$rel" "$APP/Contents/Frameworks/$rel" 2>/dev/null
+  fi
+done < <(otool -L "$APP/Contents/MacOS/OWzxSlicer" | awk '$1 ~ /@executable_path\/..\/Frameworks\// {print $1}')
 
 codesign --force --deep -s - "$APP"
 codesign --verify "$APP"
