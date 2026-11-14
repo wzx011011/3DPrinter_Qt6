@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QProcessEnvironment>
+#include <QDebug>
 #include <QTimer>
 
 AiAgentService::AiAgentService(QObject *parent) : QObject(parent) {}
@@ -37,10 +38,13 @@ bool AiAgentService::start() {
   if (running())
     return true;
   if (!sidecarAvailable()) {
+    qWarning() << "[AiAgent] sidecar missing: script=" << config_.sidecarScriptPath
+               << "python=" << config_.pythonPath;
     emit chatError(QStringLiteral("AI 组件未安装（缺少 ai_sidecar）"));
     return false;
   }
   if (config_.apiKey.isEmpty()) {
+    qWarning() << "[AiAgent] no api key configured";
     emit chatError(QStringLiteral("未配置 AI API Key，请到偏好设置填写"));
     return false;
   }
@@ -105,11 +109,16 @@ bool AiAgentService::start() {
   process_->start();
   const bool started = process_->waitForStarted(5000);
   if (!started) {
+    qWarning() << "[AiAgent] QProcess FailedToStart:" << config_.pythonPath
+               << "error=" << process_->error()
+               << "errorString=" << process_->errorString();
     emit chatError(QStringLiteral("AI 组件启动失败"));
     process_->deleteLater();
     process_ = nullptr;
     return false;
   }
+  qWarning() << "[AiAgent] sidecar spawned pid=" << process_->processId()
+             << "mcp=" << config_.mcpUrl << "model=" << config_.model;
   emit stateChanged();
   return true;
 }
