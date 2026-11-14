@@ -21,6 +21,9 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
+#include <QVariant>
+#include <QVariantList>
+#include <QVariantMap>
 
 #include <functional>
 #include <vector>
@@ -29,17 +32,37 @@ class ProjectService;
 class SliceService;
 class ConfigViewModel;
 class EditorViewModel;
+class MonitorViewModel;
+class PreviewViewModel;
+class SettingsViewModel;
+class ProjectViewModel;
+class CalibrationViewModel;
+class HomeViewModel;
+class AmsMaterialsViewModel;
 
 namespace OWzx {
 
 /// UI actions the registry cannot reach from src/core. Implemented by the
-/// composition root; null in headless tests.
+/// composition root; null in headless tests. Non-UI-provider methods carry
+/// default "unavailable" implementations so headless tests can keep using a
+/// bare provider (or none) as new WYSIWYG tools land.
 class AppToolUiProvider {
  public:
   virtual ~AppToolUiProvider() = default;
   virtual bool switchPage(int position) = 0;
   virtual bool toggleSidebar() = 0;
   virtual int currentPage() const = 0;
+
+  // WYSIWYG extensions (P3/P5) — composition-root actions that live on
+  // BackendContext rather than a src/core ViewModel. Default: unavailable.
+  virtual bool newProject() { return false; }
+  virtual bool openProject(const QString &path) { Q_UNUSED(path); return false; }
+  virtual bool importConfigs(const QString &path) { Q_UNUSED(path); return false; }
+  virtual QVariantMap systemInfo() const { return {}; }
+  virtual void checkUpdates() {}
+  virtual QVariantList notificationStack() const { return {}; }
+  virtual void dismissNotificationById(int id) { Q_UNUSED(id); }
+  virtual bool importDownloadedModel(const QString &path) { Q_UNUSED(path); return false; }
 };
 
 struct AppToolResult {
@@ -80,7 +103,14 @@ class AppToolRegistry final {
  public:
   AppToolRegistry(ProjectService *project, SliceService *slice,
                   ConfigViewModel *config, EditorViewModel *editor,
-                  AppToolUiProvider *ui = nullptr);
+                  AppToolUiProvider *ui = nullptr,
+                  MonitorViewModel *monitor = nullptr,
+                  PreviewViewModel *preview = nullptr,
+                  SettingsViewModel *settings = nullptr,
+                  ProjectViewModel *projectVm = nullptr,
+                  CalibrationViewModel *calibration = nullptr,
+                  HomeViewModel *home = nullptr,
+                  AmsMaterialsViewModel *ams = nullptr);
 
   /// MCP tools/list payload: [{name, description, inputSchema}].
   QJsonArray toolDefinitions() const;
@@ -101,6 +131,13 @@ class AppToolRegistry final {
   ConfigViewModel *config_ = nullptr;
   EditorViewModel *editor_ = nullptr;
   AppToolUiProvider *ui_ = nullptr;
+  MonitorViewModel *monitor_ = nullptr;
+  PreviewViewModel *preview_ = nullptr;
+  SettingsViewModel *settings_ = nullptr;
+  ProjectViewModel *projectVm_ = nullptr;
+  CalibrationViewModel *calibration_ = nullptr;
+  HomeViewModel *home_ = nullptr;
+  AmsMaterialsViewModel *ams_ = nullptr;
   std::vector<AppTool> tools_;
 };
 

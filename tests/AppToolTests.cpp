@@ -115,6 +115,11 @@ class AppToolTests final : public QObject {
   void sliceGatesRejectInvalidRequests();
   void mcpServerInitializeListAndCall();
   void mcpServerAuthAndErrorRouting();
+  // WYSIWYG (AI-tool-surface expansion): editing bridge, scoped options and
+  // presets, plus the headless degradation contract for VM-backed tools.
+  void editingToolsRoundTrip();
+  void scopedAndPresetToolsRoundTrip();
+  void wysiwygGracefulDegradation();
 
  private:
   std::unique_ptr<PresetService> preset_;
@@ -619,6 +624,160 @@ void AppToolTests::mcpServerAuthAndErrorRouting() {
   QCOMPARE(QJsonDocument::fromJson(badTool.body).object()
                .value(QStringLiteral("error")).toObject()
                .value(QStringLiteral("code")).toInt(), -32602);
+}
+
+void AppToolTests::editingToolsRoundTrip() {
+  // P1 bridge: primitive creation, selection-driven mesh ops, instances and
+  // boolean. All mutations ride the EditorViewModel (undoable) flows.
+  const int countBefore = project_->modelCount();
+
+  const OWzx::AppToolResult prim = registry_->execute(
+      QStringLiteral("add_primitive"),
+      QJsonObject{{QStringLiteral("shape"), 0}});
+  QVERIFY2(prim.ok, qPrintable(QStringLiteral("add_primitive failed: %1").arg(prim.error)));
+  const int primIdx = prim.data.value(QStringLiteral("objectIndex")).toInt();
+  QCOMPARE(project_->modelCount(), countBefore + 1);
+
+  // Select it, then run the selection-driven mesh ops.
+  QVERIFY(registry_->execute(QStringLiteral("select_object"),
+                             QJsonObject{{QStringLiteral("index"), primIdx}})
+              .ok);
+  const OWzx::AppToolResult sel = registry_->execute(
+      QStringLiteral("get_selection"), {});
+  QVERIFY2(sel.ok, qPrintable(QStringLiteral("get_selection failed: %1").arg(sel.error)));
+  QCOMPARE(sel.data.value(QStringLiteral("selectedSourceObjectIndex")).toInt(),
+           primIdx);
+  QVERIFY(sel.data.contains(QStringLiteral("selectedName")));
+
+  QVERIFY(registry_->execute(QStringLiteral("fix_mesh"), {}).ok);
+  QVERIFY(registry_->execute(QStringLiteral("mirror_objects"),
+                             QJsonObject{{QStringLiteral("axis"), 0}})
+              .ok);
+  QVERIFY(registry_->execute(QStringLiteral("center_objects"), {}).ok);
+  QVERIFY(registry_->execute(QStringLiteral("drop_objects"), {}).ok);
+
+  // Boolean: duplicate the original STL object (index 0) — duplicate_object
+  // follows the viewport's selection classifier, which refuses freshly
+  // created primitive objects, so the STL one is the honest round-trip
+  // target here. boolean_execute with a single selection fails cleanly
+  // (the UI requires two selected objects), which we also pin down.
+  QVERIFY(registry_->execute(QStringLiteral("select_object"),
+                             QJsonObject{{QStringLiteral("index"), 0}})
+              .ok);
+  QVERIFY(registry_->execute(QStringLiteral("duplicate_object"),
+                             QJsonObject{{QStringLiteral("index"), 0}})
+              .ok);
+  QVERIFY(project_->modelCount() >= countBefore + 2);
+  const OWzx::AppToolResult boolean = registry_->execute(
+      QStringLiteral("boolean_execute"),
+      QJsonObject{{QStringLiteral("operation"), 0}});
+  QVERIFY2(!boolean.ok,
+           qPrintable(QStringLiteral("boolean with single selection must "
+                                    "fail cleanly, got: %1")
+                          .arg(boolean.error)));
+  QVERIFY(!boolean.error.isEmpty());
+
+  // Instances: 3 copies. set_instances_count goes through the VM's undoable
+  // instance flow.
+  const OWzx::AppToolResult inst = registry_->execute(
+      QStringLiteral("set_instances_count"),
+      QJsonObject{{QStringLiteral("count"), 3}});
+  QVERIFY2(inst.ok, qPrintable(QStringLiteral("set_instances_count failed: %1").arg(inst.error)));
+
+  // Everything above is undoable: one undo rolls the boolean's side effects
+  // (undo granularity is VM-defined; we only assert the stack is non-empty).
+  QVERIFY(editor_->canUndo());
+}
+
+void AppToolTests::scopedAndPresetToolsRoundTrip() {
+  // P2 bridge: per-object config overrides and the preset lifecycle.
+  const OWzx::AppToolResult setOpt = registry_->execute(
+      QStringLiteral("set_scoped_option"),
+      QJsonObject{{QStringLiteral("objectIndex"), 0},
+                  {QStringLiteral("volumeIndex"), -1},
+                  {QStringLiteral("key"), QStringLiteral("layer_height")},
+                  {QStringLiteral("value"), QStringLiteral("0.28")}});
+  QVERIFY2(setOpt.ok,
+           qPrintable(QStringLiteral("set_scoped_option failed: %1").arg(setOpt.error)));
+
+  const OWzx::AppToolResult getOpt = registry_->execute(
+      QStringLiteral("get_scoped_option"),
+      QJsonObject{{QStringLiteral("objectIndex"), 0},
+                  {QStringLiteral("volumeIndex"), -1},
+                  {QStringLiteral("key"), QStringLiteral("layer_height")}});
+  QVERIFY2(getOpt.ok,
+           qPrintable(QStringLiteral("get_scoped_option failed: %1").arg(getOpt.error)));
+
+  QVERIFY(registry_->execute(QStringLiteral("reset_scoped_option"),
+                             QJsonObject{{QStringLiteral("objectIndex"), 0},
+                                         {QStringLiteral("volumeIndex"), -1},
+                                         {QStringLiteral("key"), QStringLiteral("layer_height")}})
+              .ok);
+
+  // Preset discovery must be wired (the select_preset doc-drift fix): the
+  // three arrays must exist even if a tier has zero user presets.
+  const OWzx::AppToolResult presets =
+      registry_->execute(QStringLiteral("get_presets"), {});
+  QVERIFY2(presets.ok, qPrintable(QStringLiteral("get_presets failed: %1").arg(presets.error)));
+  QVERIFY(presets.data.contains(QStringLiteral("printer")));
+  QVERIFY(presets.data.contains(QStringLiteral("filament")));
+  QVERIFY(presets.data.contains(QStringLiteral("print")));
+
+  // Preset lifecycle: create a scratch user preset, then delete it again
+  // (delete_preset is destructive and shows a confirmation card in the app).
+  const OWzx::AppToolResult created = registry_->execute(
+      QStringLiteral("create_preset"),
+      QJsonObject{{QStringLiteral("kind"), QStringLiteral("print")},
+                  {QStringLiteral("name"), QStringLiteral("ai-tool-test-scratch")}});
+  QVERIFY2(created.ok,
+           qPrintable(QStringLiteral("create_preset failed: %1").arg(created.error)));
+  const OWzx::AppToolResult deleted = registry_->execute(
+      QStringLiteral("delete_preset"),
+      QJsonObject{{QStringLiteral("kind"), QStringLiteral("print")},
+                  {QStringLiteral("name"), QStringLiteral("ai-tool-test-scratch")}});
+  QVERIFY2(deleted.ok,
+           qPrintable(QStringLiteral("delete_preset failed: %1").arg(deleted.error)));
+
+  // Plate settings accept the current plate index implicitly.
+  QVERIFY(registry_->execute(QStringLiteral("set_plate_settings"),
+                             QJsonObject{{QStringLiteral("spiralMode"), 0}})
+              .ok);
+}
+
+void AppToolTests::wysiwygGracefulDegradation() {
+  // Headless fixture injects no Monitor/Preview/Settings/ProjectViewModels:
+  // P3/P4/P5 tools backed by them must be absent (not half-registered), and
+  // the provider-based tools must fail with a clean error, never crash.
+  const int total = static_cast<int>(registry_->tools().size());
+
+  // Count what actually landed in the registry and assert the WYSIWYG
+  // expansion brought the documented tool families in.
+  QSet<QString> names;
+  for (const OWzx::AppTool &t : registry_->tools())
+    names.insert(t.name);
+  QVERIFY2(total >= 75,
+           qPrintable(QStringLiteral("expected >= 75 tools, got %1").arg(total)));
+  QVERIFY(names.contains(QStringLiteral("get_selection")));
+  QVERIFY(names.contains(QStringLiteral("boolean_execute")));
+  QVERIFY(names.contains(QStringLiteral("get_presets")));
+  QVERIFY(names.contains(QStringLiteral("set_scoped_option")));
+  QVERIFY(names.contains(QStringLiteral("new_project")));
+  QVERIFY(names.contains(QStringLiteral("export_model")));
+  QVERIFY(names.contains(QStringLiteral("get_notifications")));
+  QVERIFY(names.contains(QStringLiteral("get_system_info")));
+  // VM-backed families need their VM injected at the composition root;
+  // headless must simply not register them.
+  QVERIFY(!names.contains(QStringLiteral("get_devices")));
+  QVERIFY(!names.contains(QStringLiteral("get_preview_state")));
+  QVERIFY(!names.contains(QStringLiteral("get_preference")));
+  QVERIFY(!names.contains(QStringLiteral("get_calibration_items")));
+
+  // Provider tools without a provider fail cleanly.
+  const OWzx::AppToolResult notif =
+      registry_->execute(QStringLiteral("get_notifications"), {});
+  QVERIFY2(!notif.ok,
+           "get_notifications must fail without a UI provider");
+  QVERIFY(!notif.error.isEmpty());
 }
 
 QTEST_MAIN(AppToolTests)

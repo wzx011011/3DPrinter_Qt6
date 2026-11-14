@@ -452,6 +452,15 @@ public:
   bool switchPage(int position) override;
   bool toggleSidebar() override;
   int currentPage() const;  // also implements AppToolUiProvider::currentPage
+  // WYSIWYG provider extensions (P3/P5) — forward to the existing
+  // topbar/dialog entry points so AI tools share the UI's exact flows.
+  // systemInfo()/notificationStack()/dismissNotificationById() already exist
+  // below with matching signatures and override the interface implicitly.
+  bool newProject() override { topbarNewProject(); return true; }
+  bool openProject(const QString &path) override { return topbarOpenProject(path); }
+  bool importConfigs(const QString &path) override { return topbarImportConfigs(path); }
+  void checkUpdates() override;
+  bool importDownloadedModel(const QString &path) override { return importDownloadedFile(path); }
   QString qtVersion() const { return QString::fromLatin1(qVersion()); }
   // Phase 51: shell action gates (forward to EditorViewModel/PreviewViewModel)
   bool canImport() const;

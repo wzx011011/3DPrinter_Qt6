@@ -461,7 +461,11 @@ BackendContext::BackendContext(QObject *parent)
   // BackendContext 本体实现 AppToolUiProvider 的三个 UI 动作。
   aiRegistry_ = new OWzx::AppToolRegistry(projectService_, sliceService_,
                                           configViewModel_, editorViewModel_,
-                                          this);
+                                          this,
+                                          monitorViewModel_, previewViewModel_,
+                                          settingsViewModel_, projectViewModel_,
+                                          calibrationViewModel_, homeViewModel_,
+                                          amsMaterialsViewModel_);
   aiMcp_ = new OWzx::McpHttpServer(aiRegistry_, this);
   aiAgentService_ = new AiAgentService(this);
   aiViewModel_ = new AiViewModel(aiAgentService_, this);
@@ -1034,6 +1038,14 @@ bool BackendContext::toggleSidebar()
   requestToggleSidebar();
   return true;
 }
+
+// WYSIWYG provider extension: the registry exposes the action under the
+// neutral name; the app-side entry point is checkForUpdates().
+void BackendContext::checkUpdates()
+{
+  checkForUpdates();
+}
+
 QObject *BackendContext::previewViewModel() const { return previewViewModel_; }
 QObject *BackendContext::monitorViewModel() const { return monitorViewModel_; }
 QObject *BackendContext::configViewModel() const { return configViewModel_; }

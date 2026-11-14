@@ -36,22 +36,73 @@ EditorViewModel / ConfigViewModel / SliceService / ProjectServiceMock
   （Claude Code / Cursor / 任意 MCP 客户端），同一 McpHttpServer 直接可用，
   工具层零改动。
 
-## 工具面（AppToolRegistry，v2 = 29 个）
+## 工具面（AppToolRegistry，v3 "所见即所得" = 125 个）
+
+v3（2026-11-15）把 UI 全功能面桥接进工具面；目标：UI 能做的 AI 都能做。
+全部为现有 ViewModel/Service API 薄包装（无新业务逻辑），变更一律走
+EditorViewModel/ConfigViewModel 保持 undo 与 UI 一致。
 
 - 查询：`get_app_state` `get_scene` `get_plate_info` `get_slice_status`
   `get_object_info` `list_config_keys`（含当前值/类型/枚举/范围）
+  `get_selection`（当前选择与右键菜单上下文）
 - 场景：`load_model` `delete_object`(⚠) `duplicate_object`
   `set_object_transform` `arrange_objects` `orient_objects`
-- 平盘（多盘操作，2026-10-20 v2 新增）：`select_plate`（切片中拒绝）
-  `create_plate`（undoable）`delete_plate`(⚠，末盘不可删) 
+- P1 编辑闭环：`fix_mesh` `simplify_mesh` `subdivide_mesh`
+  `boolean_execute` `cut_object` `flatten_object` `mirror_objects`
+  `split_objects_to_objects` `split_objects_to_parts` `assemble_objects`
+  `merge_parts` `center_objects` `drop_objects` `add_text_object`
+  `add_primitive` `add_handy_model` `add_volume_primitive`
+  `add_volume_from_file` `change_volume_type`
+  `set_extruder_for_selection` `set_instances_count` `add_remove_instance`
+  `fill_bed` `array_object` `instance_to_object` `reload_from_disk`
+- P2 作用域参数/预设：`set_scoped_option` `get_scoped_option`
+  `reset_scoped_option` `get_presets` `get_current_presets` `save_preset`
+  `create_preset` `delete_preset`(⚠) `rename_preset` `compare_presets`
+  `set_extruder_count` `set_filament_color` `set_plate_settings`
+- P2 平盘（多盘操作，2026-10-20 v2 新增）：`select_plate`（切片中拒绝）
+  `create_plate`（undoable）`delete_plate`(⚠，末盘不可删)
   `move_objects_to_plate`（按索引跨盘移动，世界位置按盘网格偏移平移到
   目标盘打印区内保持可切片；不入 undo，描述已注明）
-- 配置：`set_config_value`（走 ConfigViewModel::setValue 同一管线）
+- P2 配置：`set_config_value`（走 ConfigViewModel::setValue 同一管线）
   `select_preset`
-- 切片（异步，轮询 `get_slice_status`）：`slice_plate` `slice_all_plates`
-  `cancel_slice` `export_gcode`
+- P3 预览（需 PreviewViewModel 注入）：`get_preview_state`
+  `set_preview_mode` `set_layer_range` `jump_to_layer` `play_preview`
+  `preview_step` `add_color_change` `add_pause_tick` `remove_tick`
+  `toggle_preview_visibility` `open_gcode_preview`
+- P3 项目/导出：`new_project` `open_project` `get_project_files`
+  `export_model` `export_objects_stl`
+- P3 切片（异步，轮询 `get_slice_status`）：`slice_plate`
+  `slice_all_plates` `cancel_slice` `export_gcode`
+- P4 设备（需 MonitorViewModel）：`get_devices` `scan_devices`
+  `select_device` `connect_device` `disconnect_device` `add_device_manual`
+  `get_device_status` `set_device_light` `set_print_speed_mode`
+  `device_lan_control` `send_print`(⚠) `print_control`(stop=⚠)
+  `get_device_files` `print_device_file`(⚠) `delete_device_file`(⚠)
+  `camera_control` `ams_set_active_slot`——异步动作返回"requested"并
+  指示轮询对应 get_* 工具（与 slice_plate 同构）
+- P4 校准（需 CalibrationViewModel）：`get_calibration_items`
+  `select_calibration_item` `start_calibration` `get_calibration_history`
+  `load_calibration_entry` `delete_calibration_entry`(⚠)
+  `save_calibration_result` `save_calibration_to_preset`
+  `set_calibration_params` `reset_calibration_params`(⚠)
+- P5 偏好（需 SettingsViewModel，QMetaObject 反射 + 属性白名单语义）：
+  `get_preference` `set_preference` `reset_preferences`(⚠)
+- P5 通知/杂项：`get_notifications` `dismiss_notification`
+  `import_downloaded_model` `get_system_info` `check_updates`
+- P5 云（需 HomeViewModel）：`get_cloud_state` `cloud_login`
+  `cloud_logout`(⚠) `bind_cloud_device` `unbind_cloud_device`(⚠)
+  `sync_cloud_presets`
 - UI 可见控制：`switch_page` `select_object` `toggle_sidebar`
 - 全局：`undo` `redo` `save_project` `clear_project`(⚠)
+
+依赖注入：AppToolRegistry 构造追加带默认 nullptr 的
+Monitor/Preview/Settings/Project/Calibration/Home/AmsMaterials VM——
+headless（测试）下这些 VM 类工具不注册而非半注册（AppToolTests
+wysiwygGracefulDegradation 断言该契约）；BackendContext 组装点全部注入。
+
+**已知边界（不做）**：涂刷类逐点画（支撑/缝线/MMU 分色的画笔交互）
+无法用 JSON 合理表达，仅暴露清除/状态类；诚实禁用的 UI 占位（Auto
+Drop 等）不桥接。设备类工具在无设备环境返回结构化 error。
 
 (⚠) = destructive，经 can_use_tool 走用户确认卡。
 

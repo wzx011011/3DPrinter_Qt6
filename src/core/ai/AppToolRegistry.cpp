@@ -5,13 +5,21 @@
 #include "AppToolRegistry.h"
 
 #include <QFileInfo>
+#include <QMetaObject>
+#include <QMetaProperty>
 #include <QVector3D>
 
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
-#include "core/util/PrintableArea.h" // owzx::flatPointCoordsString (XxY preset points)
+#include "core/util/PrintableArea.h" // owzx::flatPointCoordsString (XxY preset 
+#include "core/viewmodels/CalibrationViewModel.h"
 #include "core/viewmodels/ConfigViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
+#include "core/viewmodels/HomeViewModel.h"
+#include "core/viewmodels/MonitorViewModel.h"
+#include "core/viewmodels/PreviewViewModel.h"
+#include "core/viewmodels/ProjectViewModel.h"
+#include "core/viewmodels/SettingsViewModel.h"
 #include "qml_gui/Models/ConfigOptionModel.h"
 
 namespace OWzx {
@@ -97,8 +105,17 @@ QString normalizePrintableArea(const QVariant &value) {
 
 AppToolRegistry::AppToolRegistry(ProjectService *project, SliceService *slice,
                                  ConfigViewModel *config, EditorViewModel *editor,
-                                 AppToolUiProvider *ui)
-    : project_(project), slice_(slice), config_(config), editor_(editor), ui_(ui) {
+                                 AppToolUiProvider *ui,
+                                 MonitorViewModel *monitor,
+                                 PreviewViewModel *preview,
+                                 SettingsViewModel *settings,
+                                 ProjectViewModel *projectVm,
+                                 CalibrationViewModel *calibration,
+                                 HomeViewModel *home,
+                                 AmsMaterialsViewModel *ams)
+    : project_(project), slice_(slice), config_(config), editor_(editor), ui_(ui),
+      monitor_(monitor), preview_(preview), settings_(settings),
+      projectVm_(projectVm), calibration_(calibration), home_(home), ams_(ams) {
   buildTools();
 }
 
@@ -739,8 +756,7 @@ void AppToolRegistry::buildTools() {
   tools_.push_back(AppTool{
       QStringLiteral("select_preset"),
       QStringLiteral("Switch the active printer, filament or print preset by "
-                     "name. Use list_config_keys-free preset names shown in "
-                     "get_app_state, or the preset selectors' names."),
+                     "name. Use get_presets to discover available names."),
       objSchema(
           {{QStringLiteral("kind"), prop(QStringLiteral("string"), QStringLiteral("printer | filament | print"))},
            {QStringLiteral("name"), stringProp(QStringLiteral("Preset name"))}},
@@ -853,8 +869,8 @@ void AppToolRegistry::buildTools() {
   tools_.push_back(AppTool{
       QStringLiteral("switch_page"),
       QStringLiteral("Switch the visible UI page. Pages: 0 home, 1 prepare, "
-                     "2 preview, 3 device, 8 preferences (name or index "
-                     "accepted)."),
+                     "2 preview, 3 monitor (device), 8 preferences (name or "
+                     "index accepted)."),
       objSchema(
           {{QStringLiteral("page"), prop(QStringLiteral("string"),
                                         QStringLiteral("Page name (home|prepare|monitor|preferences) or numeric index \"0\"-\"8\" as string"))}},
@@ -964,6 +980,1880 @@ void AppToolRegistry::buildTools() {
         d.insert(QStringLiteral("saved"), true);
         d.insert(QStringLiteral("path"), path);
         return AppToolResult::success(d);
+      }});
+
+  // ── WYSIWYG P1: mesh editing & object operations ─────────────────────────
+  // Thin bridges over EditorViewModel editing actions so the agent can do
+  // everything the viewport context menu offers. All mutating calls go
+  // through the EditorViewModel so undo snapshots / UI stay in sync.
+
+  tools_.push_back(AppTool{
+      QStringLiteral("get_selection"),
+      QStringLiteral("Inspect the current selection: selected object index and "
+                     "name, context-menu target (object/volume/instance/plate "
+                     "indices the right-click menu would act on)."),
+      objSchema({}),
+      false,
+      [this](const QJsonObject &) -> AppToolResult {
+        QJsonObject d;
+        d.insert(QStringLiteral("selectedObjectIndex"),
+                 editor_->selectedObjectIndex());
+        d.insert(QStringLiteral("selectedSourceObjectIndex"),
+                 editor_->selectedSourceObjectIndex());
+        d.insert(QStringLiteral("contextSourceObjectIndex"),
+                 editor_->contextSourceObjectIndex());
+        d.insert(QStringLiteral("contextVolumeIndex"),
+                 editor_->contextVolumeIndex());
+        d.insert(QStringLiteral("contextInstanceIndex"),
+                 editor_->contextInstanceIndex());
+        d.insert(QStringLiteral("contextPlateIndex"),
+                 editor_->contextPlateIndex());
+        const int src = editor_->selectedSourceObjectIndex();
+        if (src >= 0 && src < project_->modelCount())
+          d.insert(QStringLiteral("selectedName"),
+                   project_->objectNames().value(src));
+        return AppToolResult::success(d);
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("fix_mesh"),
+      QStringLiteral("Run mesh repair (hole filling / error fixing) on the "
+                     "selected object, like the Fix Model context-menu action."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        if (!editor_->fixMeshSelected())
+          return AppToolResult::failure(QStringLiteral(
+              "fixMeshSelected failed (select an object first?)"));
+        return AppToolResult::success({{QStringLiteral("fixed"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("simplify_mesh"),
+      QStringLiteral("Simplify the selected object's mesh (reduce triangle "
+                     "count), like the Simplify Model context-menu action."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        if (!editor_->simplifyMeshSelected())
+          return AppToolResult::failure(QStringLiteral(
+              "simplifyMeshSelected failed (select an object first?)"));
+        return AppToolResult::success({{QStringLiteral("simplified"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("subdivide_mesh"),
+      QStringLiteral("Subdivide the selected object's mesh (increase triangle "
+                     "density)."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        if (!editor_->subdivideSelectedMesh())
+          return AppToolResult::failure(QStringLiteral(
+              "subdivideSelectedMesh failed (select an object first?)"));
+        return AppToolResult::success({{QStringLiteral("subdivided"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("boolean_execute"),
+      QStringLiteral("Run the mesh boolean operation on the selected objects "
+                     "with the given operation (0=union, 1=difference, "
+                     "2=intersection)."),
+      objSchema({{QStringLiteral("operation"),
+                  intProp(QStringLiteral("0=union, 1=difference, "
+                                          "2=intersection"))}},
+                {QStringLiteral("operation")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        editor_->setBooleanOperation(
+            args.value(QStringLiteral("operation")).toInt(0));
+        if (!editor_->booleanExecute())
+          return AppToolResult::failure(QStringLiteral(
+              "booleanExecute failed (select 2 objects first?)"));
+        return AppToolResult::success({{QStringLiteral("executed"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("cut_object"),
+      QStringLiteral("Cut the selected object with a plane: axis "
+                     "(0=X, 1=Y, 2=Z) and plane position in mm along that "
+                     "axis."),
+      objSchema({{QStringLiteral("axis"),
+                  intProp(QStringLiteral("0=X, 1=Y, 2=Z"))},
+                 {QStringLiteral("position"),
+                  numberProp(QStringLiteral("Plane position in mm"))}},
+                {QStringLiteral("axis"), QStringLiteral("position")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        editor_->cutSelected(args.value(QStringLiteral("axis")).toInt(0),
+                             args.value(QStringLiteral("position")).toDouble());
+        return AppToolResult::success({{QStringLiteral("cut"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("flatten_object"),
+      QStringLiteral("Flatten the selected object onto the bed (drop to bed "
+                     "after aligning its lowest face; use for tilted "
+                     "imports)."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        editor_->flattenSelected();
+        return AppToolResult::success({{QStringLiteral("flattened"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("mirror_objects"),
+      QStringLiteral("Mirror the selected objects along an axis "
+                     "(0=X, 1=Y, 2=Z)."),
+      objSchema({{QStringLiteral("axis"),
+                  intProp(QStringLiteral("0=X, 1=Y, 2=Z"))}},
+                {QStringLiteral("axis")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        editor_->mirrorSelectedObjects(
+            args.value(QStringLiteral("axis")).toInt(0));
+        return AppToolResult::success({{QStringLiteral("mirrored"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("split_objects_to_objects"),
+      QStringLiteral("Split the selected multi-part object into separate "
+                     "top-level objects (Split to Objects)."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        if (!editor_->splitSelectedToObjects())
+          return AppToolResult::failure(
+              QStringLiteral("splitSelectedToObjects failed"));
+        return AppToolResult::success({{QStringLiteral("split"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("split_objects_to_parts"),
+      QStringLiteral("Split the selected object into parts within the same "
+                     "object (Split to Parts)."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        if (!editor_->splitSelectedToParts())
+          return AppToolResult::failure(
+              QStringLiteral("splitSelectedToParts failed"));
+        return AppToolResult::success({{QStringLiteral("split"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("assemble_objects"),
+      QStringLiteral("Assemble the selected separate objects into one object "
+                     "with parts."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        if (!editor_->assembleSelectedObjects())
+          return AppToolResult::failure(
+              QStringLiteral("assembleSelectedObjects failed"));
+        return AppToolResult::success({{QStringLiteral("assembled"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("merge_parts"),
+      QStringLiteral("Merge the selected parts of one object into a single "
+                     "part."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        if (!editor_->mergeSelectedPartsToSingleObject())
+          return AppToolResult::failure(
+              QStringLiteral("mergeSelectedPartsToSingleObject failed"));
+        return AppToolResult::success({{QStringLiteral("merged"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("center_objects"),
+      QStringLiteral("Center the selected objects on the current plate."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        editor_->centerSelectedObjects();
+        return AppToolResult::success({{QStringLiteral("centered"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("drop_objects"),
+      QStringLiteral("Drop the selected objects onto the bed (set Z so they "
+                     "rest on the plate)."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        editor_->dropSelectedObjectsToBed();
+        return AppToolResult::success({{QStringLiteral("dropped"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("add_text_object"),
+      QStringLiteral("Add a 3D text object to the current plate. The text is "
+                     "embossed with the given height/depth settings."),
+      objSchema({{QStringLiteral("text"),
+                  stringProp(QStringLiteral("Text content"))},
+                 {QStringLiteral("height"),
+                  numberProp(QStringLiteral("Emboss height in mm "
+                                             "(default 10)"))},
+                 {QStringLiteral("depth"),
+                  numberProp(QStringLiteral("Emboss depth in mm "
+                                             "(default 2)"))}},
+                {QStringLiteral("text")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        editor_->setEmbossText(
+            args.value(QStringLiteral("text")).toString());
+        if (args.contains(QStringLiteral("height")))
+          editor_->setEmbossHeight(static_cast<float>(
+              args.value(QStringLiteral("height")).toDouble()));
+        if (args.contains(QStringLiteral("depth")))
+          editor_->setEmbossDepth(static_cast<float>(
+              args.value(QStringLiteral("depth")).toDouble()));
+        if (!editor_->addTextObjectToContextPlate())
+          return AppToolResult::failure(
+              QStringLiteral("addTextObjectToContextPlate failed"));
+        return AppToolResult::success(
+            {{QStringLiteral("added"), true},
+             {QStringLiteral("objectIndex"),
+              project_->modelCount() - 1}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("add_primitive"),
+      QStringLiteral("Add a primitive shape object to the current plate: "
+                     "0=cube, 1=sphere, 2=cylinder, 3=cone, 4=truncated "
+                     "cone, 5=torus, 6=disc."),
+      objSchema({{QStringLiteral("shape"),
+                  intProp(QStringLiteral("0=cube, 1=sphere, 2=cylinder, "
+                                          "3=cone, 4=truncated cone, "
+                                          "5=torus, 6=disc"))}},
+                {QStringLiteral("shape")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const int shape = args.value(QStringLiteral("shape")).toInt(-1);
+        if (shape < 0 || shape > 6)
+          return AppToolResult::failure(
+              QStringLiteral("shape must be 0..6"));
+        // The agent has no viewport hit, so the context-plate variant (right
+        // click) never applies; addPrimitiveToPlate targets the current plate
+        // through the same undoable VM flow.
+        if (!editor_->addPrimitiveToPlate(shape))
+          return AppToolResult::failure(
+              QStringLiteral("addPrimitiveToPlate failed"));
+        return AppToolResult::success(
+            {{QStringLiteral("added"), true},
+             {QStringLiteral("objectIndex"),
+              project_->modelCount() - 1}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("add_handy_model"),
+      QStringLiteral("Add one of the built-in handy models to the current "
+                     "plate: orca-cube, orca-sliced-combo, orca-badge, "
+                     "orca-tolerance-test, 3dbenchy, cali-cat."),
+      objSchema({{QStringLiteral("modelId"),
+                  stringProp(QStringLiteral("One of the handy model ids"))}},
+                {QStringLiteral("modelId")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const QString modelId =
+            args.value(QStringLiteral("modelId")).toString();
+        // No viewport hit context for the agent: go through the service's
+        // plate-level handy import + VM refresh (same rebuild the context
+        // variant performs, minus the right-click plate target).
+        const int plate = project_->currentPlateIndex();
+        if (!project_->setCurrentPlateIndex(plate))
+          return AppToolResult::failure(
+              QStringLiteral("setCurrentPlateIndex failed"));
+        if (!project_->addHandyModelToPlate(plate, modelId))
+          return AppToolResult::failure(
+              QStringLiteral("addHandyModelToPlate failed "
+                             "(unknown modelId?)"));
+        editor_->refreshAfterExternalSceneChange();
+        return AppToolResult::success(
+            {{QStringLiteral("added"), true},
+             {QStringLiteral("objectIndex"),
+              project_->modelCount() - 1}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("add_volume_primitive"),
+      QStringLiteral("Add a primitive volume INSIDE an existing object: "
+                     "negative volume (hole), parameter modifier, support "
+                     "blocker or enforcer. shape: 0=cube, 1=sphere, "
+                     "2=cylinder, 3=ring. volumeType: 1=negative, "
+                     "2=modifier, 3=support blocker, 4=support enforcer."),
+      objSchema({{QStringLiteral("objectIndex"),
+                  intProp(QStringLiteral("Object to add the volume into"))},
+                 {QStringLiteral("shape"),
+                  intProp(QStringLiteral("0=cube, 1=sphere, 2=cylinder, "
+                                          "3=ring"))},
+                 {QStringLiteral("volumeType"),
+                  intProp(QStringLiteral("1=negative, 2=modifier, "
+                                          "3=support blocker, "
+                                          "4=support enforcer"))}},
+                {QStringLiteral("objectIndex"), QStringLiteral("shape"),
+                 QStringLiteral("volumeType")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const int obj = args.value(QStringLiteral("objectIndex")).toInt(-1);
+        const int shape = args.value(QStringLiteral("shape")).toInt(0);
+        const int vtype =
+            args.value(QStringLiteral("volumeType")).toInt(-1);
+        if (vtype < 1 || vtype > 4)
+          return AppToolResult::failure(
+              QStringLiteral("volumeType must be 1..4"));
+        if (obj < 0 || obj >= project_->modelCount())
+          return AppToolResult::failure(
+              QStringLiteral("objectIndex out of range"));
+        if (!editor_->selectSourceObject(obj))
+          return AppToolResult::failure(
+              QStringLiteral("selectSourceObject failed"));
+        if (!editor_->addPrimitive(obj, shape, vtype))
+          return AppToolResult::failure(
+              QStringLiteral("addPrimitive failed"));
+        return AppToolResult::success({{QStringLiteral("added"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("add_volume_from_file"),
+      QStringLiteral("Add a volume loaded from an STL/OBJ file inside an "
+                     "existing object (e.g. a negative-space shape to "
+                     "subtract)."),
+      objSchema({{QStringLiteral("objectIndex"),
+                  intProp(QStringLiteral("Object to add the volume into"))},
+                 {QStringLiteral("path"),
+                  stringProp(QStringLiteral("Model file path"))},
+                 {QStringLiteral("volumeType"),
+                  intProp(QStringLiteral("0=part, 1=negative, 2=modifier, "
+                                          "3=support blocker, "
+                                          "4=support enforcer"))}},
+                {QStringLiteral("objectIndex"), QStringLiteral("path"),
+                 QStringLiteral("volumeType")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const int obj = args.value(QStringLiteral("objectIndex")).toInt(-1);
+        if (obj < 0 || obj >= project_->modelCount())
+          return AppToolResult::failure(
+              QStringLiteral("objectIndex out of range"));
+        if (!editor_->selectSourceObject(obj))
+          return AppToolResult::failure(
+              QStringLiteral("selectSourceObject failed"));
+        if (!editor_->addVolumeFromFile(
+                obj, args.value(QStringLiteral("path")).toString(),
+                args.value(QStringLiteral("volumeType")).toInt(1)))
+          return AppToolResult::failure(
+              QStringLiteral("addVolumeFromFile failed"));
+        return AppToolResult::success({{QStringLiteral("added"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("change_volume_type"),
+      QStringLiteral("Change one volume's type inside an object "
+                     "(newType: 0=part, 1=negative, 2=modifier, "
+                     "3=support blocker, 4=support enforcer)."),
+      objSchema({{QStringLiteral("objectIndex"),
+                  intProp(QStringLiteral("Object index"))},
+                 {QStringLiteral("volumeIndex"),
+                  intProp(QStringLiteral("Volume index inside the object"))},
+                 {QStringLiteral("newType"),
+                  intProp(QStringLiteral("0=part, 1=negative, 2=modifier, "
+                                          "3=support blocker, "
+                                          "4=support enforcer"))}},
+                {QStringLiteral("objectIndex"),
+                 QStringLiteral("volumeIndex"), QStringLiteral("newType")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        if (!editor_->changeVolumeTypeByIndex(
+                args.value(QStringLiteral("objectIndex")).toInt(-1),
+                args.value(QStringLiteral("volumeIndex")).toInt(-1),
+                args.value(QStringLiteral("newType")).toInt(-1)))
+          return AppToolResult::failure(
+              QStringLiteral("changeVolumeTypeByIndex failed"));
+        return AppToolResult::success({{QStringLiteral("changed"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("set_extruder_for_selection"),
+      QStringLiteral("Assign a filament slot (1-based extruder number) to "
+                     "the selected objects/volumes, like the Change "
+                     "Filament context menu."),
+      objSchema({{QStringLiteral("extruder"),
+                  intProp(QStringLiteral("1-based filament slot"))}},
+                {QStringLiteral("extruder")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        editor_->setExtruderForSelectedItems(
+            args.value(QStringLiteral("extruder")).toInt(1));
+        return AppToolResult::success({{QStringLiteral("assigned"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("set_instances_count"),
+      QStringLiteral("Set how many instances (copies) the selected object "
+                     "has on its plate."),
+      objSchema({{QStringLiteral("count"),
+                  intProp(QStringLiteral("Instance count, >= 1"))}},
+                {QStringLiteral("count")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        if (!editor_->setSelectedInstanceCount(
+                args.value(QStringLiteral("count")).toInt(1)))
+          return AppToolResult::failure(
+              QStringLiteral("setSelectedInstanceCount failed"));
+        return AppToolResult::success({{QStringLiteral("set"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("add_remove_instance"),
+      QStringLiteral("Add one more instance of the selected object "
+                     "(action=add) or remove one (action=remove)."),
+      objSchema({{QStringLiteral("action"),
+                  stringProp(QStringLiteral("\"add\" or \"remove\""))}},
+                {QStringLiteral("action")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const QString action =
+            args.value(QStringLiteral("action")).toString();
+        const bool ok = action == QStringLiteral("add")
+                            ? editor_->addSelectedInstance()
+                            : action == QStringLiteral("remove")
+                                  ? editor_->removeSelectedInstance()
+                                  : false;
+        if (!ok)
+          return AppToolResult::failure(
+              QStringLiteral("instance action failed (action must be "
+                             "add|remove; select an object first)"));
+        return AppToolResult::success({{QStringLiteral("action"), action}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("fill_bed"),
+      QStringLiteral("Fill the whole bed with copies/instances of the "
+                     "selected object: mode=\"instances\" (linked instances) "
+                     "or mode=\"copies\" (independent objects)."),
+      objSchema({{QStringLiteral("mode"),
+                  stringProp(QStringLiteral("\"instances\" or \"copies\""))}},
+                {QStringLiteral("mode")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const QString mode =
+            args.value(QStringLiteral("mode")).toString();
+        // fillBedWithCopies() is void (fire-and-forget in the VM); report
+        // success unless the instances path reports a hard failure.
+        const bool isCopies = mode == QStringLiteral("copies");
+        const bool ok = isCopies ? (editor_->fillBedWithCopies(), true)
+                                 : editor_->fillBedWithInstances();
+        if (!ok)
+          return AppToolResult::failure(
+              QStringLiteral("fillBed failed (select an object first)"));
+        QJsonObject d;
+        d.insert(QStringLiteral("filled"), true);
+        d.insert(QStringLiteral("objectCount"), project_->modelCount());
+        return AppToolResult::success(d);
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("array_object"),
+      QStringLiteral("Create a rows x cols array of the selected object "
+                     "with the given spacings in mm."),
+      objSchema({{QStringLiteral("rows"), intProp(QStringLiteral("Rows"))},
+                 {QStringLiteral("cols"),
+                  intProp(QStringLiteral("Columns"))},
+                 {QStringLiteral("spacingX"),
+                  numberProp(QStringLiteral("X spacing in mm"))},
+                 {QStringLiteral("spacingY"),
+                  numberProp(QStringLiteral("Y spacing in mm"))}},
+                {QStringLiteral("rows"), QStringLiteral("cols")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        if (!editor_->arraySelectedObject(
+                args.value(QStringLiteral("rows")).toInt(2),
+                args.value(QStringLiteral("cols")).toInt(2),
+                static_cast<float>(args.value(QStringLiteral("spacingX"))
+                                       .toDouble(30.0)),
+                static_cast<float>(args.value(QStringLiteral("spacingY"))
+                                       .toDouble(30.0))))
+          return AppToolResult::failure(
+              QStringLiteral("arraySelectedObject failed"));
+        QJsonObject d;
+        d.insert(QStringLiteral("arrayed"), true);
+        d.insert(QStringLiteral("objectCount"), project_->modelCount());
+        return AppToolResult::success(d);
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("instance_to_object"),
+      QStringLiteral("Promote one instance of an object to an independent "
+                     "top-level object."),
+      objSchema({{QStringLiteral("instanceIndex"),
+                  intProp(QStringLiteral("Instance index to promote"))}},
+                {QStringLiteral("instanceIndex")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        if (!editor_->instanceToObject(
+                args.value(QStringLiteral("instanceIndex")).toInt(-1)))
+          return AppToolResult::failure(
+              QStringLiteral("instanceToObject failed"));
+        QJsonObject d;
+        d.insert(QStringLiteral("promoted"), true);
+        d.insert(QStringLiteral("objectIndex"),
+                 editor_->selectedSourceObjectIndex());
+        return AppToolResult::success(d);
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("reload_from_disk"),
+      QStringLiteral("Reload the selected object's mesh from its source "
+                     "file on disk (discard in-project edits of it)."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        if (!editor_->reloadSelectedFromDisk())
+          return AppToolResult::failure(
+              QStringLiteral("reloadSelectedFromDisk failed"));
+        return AppToolResult::success({{QStringLiteral("reloaded"), true}});
+      }});
+
+  // ── WYSIWYG P2: scoped options, preset & plate-parameter management ──────
+
+  tools_.push_back(AppTool{
+      QStringLiteral("get_presets"),
+      QStringLiteral("List available preset names per tier: printer, "
+                     "filament and print (user-editable presets)."),
+      objSchema({}),
+      false,
+      [this](const QJsonObject &) -> AppToolResult {
+        QJsonObject d;
+        // PresetService::Category: Print=0, Filament=1, Printer=2.
+        d.insert(QStringLiteral("printer"),
+                 QJsonArray::fromStringList(
+                     config_->userPresetNamesForCategory(2)));
+        d.insert(QStringLiteral("filament"),
+                 QJsonArray::fromStringList(
+                     config_->userPresetNamesForCategory(1)));
+        d.insert(QStringLiteral("print"),
+                 QJsonArray::fromStringList(
+                     config_->userPresetNamesForCategory(0)));
+        return AppToolResult::success(d);
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("get_current_presets"),
+      QStringLiteral("Read the active preset combination: printer, "
+                     "filament (per slot) and print preset names."),
+      objSchema({}),
+      false,
+      [this](const QJsonObject &) -> AppToolResult {
+        QJsonObject d;
+        d.insert(QStringLiteral("printer"), config_->currentPrinterPreset());
+        d.insert(QStringLiteral("filament"), config_->currentFilamentPreset());
+        d.insert(QStringLiteral("print"), config_->currentPrintPreset());
+        return AppToolResult::success(d);
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("save_preset"),
+      QStringLiteral("Save the current (possibly modified) preset values "
+                     "into the active preset."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        if (!config_->saveCurrentPreset())
+          return AppToolResult::failure(
+              QStringLiteral("saveCurrentPreset failed"));
+        return AppToolResult::success({{QStringLiteral("saved"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("create_preset"),
+      QStringLiteral("Create a new user preset under one tier "
+                     "(kind: printer|filament|print), inheriting the "
+                     "tier's defaults."),
+      objSchema({{QStringLiteral("kind"),
+                  prop(QStringLiteral("string"),
+                       QStringLiteral("printer | filament | print"))},
+                 {QStringLiteral("name"), stringProp(QStringLiteral("New preset name"))}},
+                {QStringLiteral("kind"), QStringLiteral("name")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const QString kind = args.value(QStringLiteral("kind")).toString();
+        // PresetService::Category: Print=0, Filament=1, Printer=2.
+        int category = -1;
+        if (kind == QStringLiteral("printer")) category = 2;
+        else if (kind == QStringLiteral("filament")) category = 1;
+        else if (kind == QStringLiteral("print")) category = 0;
+        else return AppToolResult::failure(
+            QStringLiteral("kind must be printer|filament|print"));
+        if (!config_->createCustomPreset(
+                category, args.value(QStringLiteral("name")).toString()))
+          return AppToolResult::failure(
+              QStringLiteral("createCustomPreset failed (name taken?)"));
+        return AppToolResult::success({{QStringLiteral("created"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("delete_preset"),
+      QStringLiteral("Delete a user preset permanently."),
+      objSchema({{QStringLiteral("kind"),
+                  prop(QStringLiteral("string"),
+                       QStringLiteral("printer | filament | print"))},
+                 {QStringLiteral("name"), stringProp(QStringLiteral("Preset name"))}},
+                {QStringLiteral("kind"), QStringLiteral("name")}),
+      true,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const QString kind = args.value(QStringLiteral("kind")).toString();
+        int category = -1;
+        if (kind == QStringLiteral("printer")) category = 2;
+        else if (kind == QStringLiteral("filament")) category = 1;
+        else if (kind == QStringLiteral("print")) category = 0;
+        else return AppToolResult::failure(
+            QStringLiteral("kind must be printer|filament|print"));
+        if (!config_->deletePreset(
+                category, args.value(QStringLiteral("name")).toString()))
+          return AppToolResult::failure(
+              QStringLiteral("deletePreset failed (builtin presets "
+                             "cannot be deleted)"));
+        return AppToolResult::success({{QStringLiteral("deleted"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("rename_preset"),
+      QStringLiteral("Rename a user preset."),
+      objSchema({{QStringLiteral("kind"),
+                  prop(QStringLiteral("string"),
+                       QStringLiteral("printer | filament | print"))},
+                 {QStringLiteral("oldName"), stringProp(QStringLiteral("Current name"))},
+                 {QStringLiteral("newName"), stringProp(QStringLiteral("New name"))}},
+                {QStringLiteral("kind"), QStringLiteral("oldName"),
+                 QStringLiteral("newName")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const QString kind = args.value(QStringLiteral("kind")).toString();
+        int category = -1;
+        if (kind == QStringLiteral("printer")) category = 2;
+        else if (kind == QStringLiteral("filament")) category = 1;
+        else if (kind == QStringLiteral("print")) category = 0;
+        else return AppToolResult::failure(
+            QStringLiteral("kind must be printer|filament|print"));
+        if (!config_->renamePreset(
+                category, args.value(QStringLiteral("oldName")).toString(),
+                args.value(QStringLiteral("newName")).toString()))
+          return AppToolResult::failure(
+              QStringLiteral("renamePreset failed"));
+        return AppToolResult::success({{QStringLiteral("renamed"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("compare_presets"),
+      QStringLiteral("Compare two presets of the same tier; returns the "
+                     "keys whose values differ."),
+      objSchema({{QStringLiteral("presetA"), stringProp(QStringLiteral("First preset name"))},
+                 {QStringLiteral("presetB"),
+                  stringProp(QStringLiteral("Second preset name"))}},
+                {QStringLiteral("presetA"), QStringLiteral("presetB")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const QStringList diff = config_->comparePresets(
+            args.value(QStringLiteral("presetA")).toString(),
+            args.value(QStringLiteral("presetB")).toString());
+        QJsonObject d;
+        d.insert(QStringLiteral("differingKeys"),
+                 QJsonArray::fromStringList(diff));
+        return AppToolResult::success(d);
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("set_scoped_option"),
+      QStringLiteral("Set a per-object or per-volume configuration "
+                     "override (like the object-process-settings dialog). "
+                     "volumeIndex=-1 sets the whole object."),
+      objSchema({{QStringLiteral("objectIndex"),
+                  intProp(QStringLiteral("Object index"))},
+                 {QStringLiteral("volumeIndex"),
+                  intProp(QStringLiteral("Volume index or -1 for whole "
+                                          "object"))},
+                 {QStringLiteral("key"), stringProp(QStringLiteral("Config key, e.g. layer_height"))},
+                 {QStringLiteral("value"),
+                  prop(QStringLiteral("string"),
+                       QStringLiteral("Value (string form; numbers are "
+                                      "coerced)"))}},
+                {QStringLiteral("objectIndex"), QStringLiteral("key"),
+                 QStringLiteral("value")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const int obj = args.value(QStringLiteral("objectIndex")).toInt(-1);
+        const int vol = args.value(QStringLiteral("volumeIndex")).toInt(-1);
+        const QString key = args.value(QStringLiteral("key")).toString();
+        if (obj < 0 || obj >= project_->modelCount())
+          return AppToolResult::failure(
+              QStringLiteral("objectIndex out of range"));
+        if (!editor_->setScopedOptionValue(
+                obj, vol, key,
+                args.value(QStringLiteral("value")).toVariant()))
+          return AppToolResult::failure(
+              QStringLiteral("setScopedOptionValue failed for %1")
+                  .arg(key));
+        return AppToolResult::success(
+            {{QStringLiteral("set"), true},
+             {QStringLiteral("overrideCount"), config_->scopeOverrideCount()}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("get_scoped_option"),
+      QStringLiteral("Read a per-object/volume override value and the "
+                     "inheritance summary. volumeIndex=-1 reads the whole "
+                     "object."),
+      objSchema({{QStringLiteral("objectIndex"),
+                  intProp(QStringLiteral("Object index"))},
+                 {QStringLiteral("volumeIndex"),
+                  intProp(QStringLiteral("Volume index or -1"))},
+                 {QStringLiteral("key"), stringProp(QStringLiteral("Config key"))}},
+                {QStringLiteral("objectIndex"), QStringLiteral("key")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const int obj = args.value(QStringLiteral("objectIndex")).toInt(-1);
+        const int vol = args.value(QStringLiteral("volumeIndex")).toInt(-1);
+        const QString key = args.value(QStringLiteral("key")).toString();
+        if (obj < 0 || obj >= project_->modelCount())
+          return AppToolResult::failure(
+              QStringLiteral("objectIndex out of range"));
+        QJsonObject d;
+        d.insert(QStringLiteral("key"), key);
+        d.insert(QStringLiteral("value"),
+                 QJsonValue::fromVariant(
+                     editor_->scopedOptionValue(obj, vol, key)));
+        d.insert(QStringLiteral("diffSummary"),
+                 config_->scopeDiffSummary(key));
+        d.insert(QStringLiteral("overrideCount"), config_->scopeOverrideCount());
+        return AppToolResult::success(d);
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("reset_scoped_option"),
+      QStringLiteral("Remove a per-object/volume override so the value "
+                     "inherits from the global preset again."),
+      objSchema({{QStringLiteral("objectIndex"),
+                  intProp(QStringLiteral("Object index"))},
+                 {QStringLiteral("volumeIndex"),
+                  intProp(QStringLiteral("Volume index or -1"))},
+                 {QStringLiteral("key"), stringProp(QStringLiteral("Config key"))}},
+                {QStringLiteral("objectIndex"), QStringLiteral("key")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        if (!editor_->resetScopedOptionValue(
+                args.value(QStringLiteral("objectIndex")).toInt(-1),
+                args.value(QStringLiteral("volumeIndex")).toInt(-1),
+                args.value(QStringLiteral("key")).toString()))
+          return AppToolResult::failure(
+              QStringLiteral("resetScopedOptionValue failed (no "
+                             "override present?)"));
+        return AppToolResult::success({{QStringLiteral("reset"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("set_extruder_count"),
+      QStringLiteral("Set the number of filament slots (extruders) for the "
+                     "current printer profile."),
+      objSchema({{QStringLiteral("count"),
+                  intProp(QStringLiteral("Extruder count, 1..5"))}},
+                {QStringLiteral("count")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        config_->setExtruderCount(
+            args.value(QStringLiteral("count")).toInt(1));
+        return AppToolResult::success({{QStringLiteral("set"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("set_filament_color"),
+      QStringLiteral("Set the colour (hex like #RRGGBB) of one filament "
+                     "slot."),
+      objSchema({{QStringLiteral("slot"),
+                  intProp(QStringLiteral("1-based filament slot"))},
+                 {QStringLiteral("colour"),
+                  stringProp(QStringLiteral("Hex colour like #RRGGBB"))}},
+                {QStringLiteral("slot"), QStringLiteral("colour")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        if (!config_->setFilamentColourForSlot(
+                args.value(QStringLiteral("slot")).toInt(1),
+                args.value(QStringLiteral("colour")).toString()))
+          return AppToolResult::failure(
+              QStringLiteral("setFilamentColourForSlot failed"));
+        return AppToolResult::success({{QStringLiteral("set"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("set_plate_settings"),
+      QStringLiteral("Set per-plate print parameters: bed type "
+                     "(0=default/PC, 1=PC, 2=EPHG, 3=PEI, 4=PTFE...), "
+                     "print sequence (0=by object, 1=by layer) and "
+                     "spiral vase mode (0/1). Omitted fields are kept."),
+      objSchema({{QStringLiteral("plateIndex"),
+                  intProp(QStringLiteral("Plate (default: current)"))},
+                 {QStringLiteral("bedType"), intProp(QStringLiteral("Bed type enum"))},
+                 {QStringLiteral("printSequence"),
+                  intProp(QStringLiteral("0=by object, 1=by layer"))},
+                 {QStringLiteral("spiralMode"),
+                  intProp(QStringLiteral("0=off, 1=on"))}},
+                {}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const int plate = args.value(QStringLiteral("plateIndex")).toInt(
+            project_->currentPlateIndex());
+        if (plate < 0 || plate >= project_->plateCount())
+          return AppToolResult::failure(QStringLiteral("plateIndex out of range"));
+        bool any = false;
+        if (args.contains(QStringLiteral("bedType"))) {
+          if (!editor_->setPlateBedType(
+                  plate, args.value(QStringLiteral("bedType")).toInt(0)))
+            return AppToolResult::failure(QStringLiteral("setPlateBedType failed"));
+          any = true;
+        }
+        if (args.contains(QStringLiteral("printSequence"))) {
+          if (!editor_->setPlatePrintSequence(
+                  plate, args.value(QStringLiteral("printSequence")).toInt(0)))
+            return AppToolResult::failure(
+                QStringLiteral("setPlatePrintSequence failed"));
+          any = true;
+        }
+        if (args.contains(QStringLiteral("spiralMode"))) {
+          if (!editor_->setPlateSpiralMode(
+                  plate, args.value(QStringLiteral("spiralMode")).toInt(0)))
+            return AppToolResult::failure(
+                QStringLiteral("setPlateSpiralMode failed"));
+          any = true;
+        }
+        if (!any)
+          return AppToolResult::failure(
+              QStringLiteral("no settings given"));
+        return AppToolResult::success({{QStringLiteral("plateIndex"), plate}});
+      }});
+
+  // ── WYSIWYG P3: G-code preview, project files, model export ──────────────
+
+  if (preview_) {
+    tools_.push_back(AppTool{
+        QStringLiteral("get_preview_state"),
+        QStringLiteral("Read the G-code preview state: view mode index, layer "
+                       "count, current layer range, playback state and "
+                       "filament usage. Only meaningful after a slice."),
+        objSchema({}),
+        false,
+        [this](const QJsonObject &) -> AppToolResult {
+          QJsonObject d;
+          d.insert(QStringLiteral("viewModeIndex"), preview_->viewModeIndex());
+          d.insert(QStringLiteral("layerCount"), preview_->layerCount());
+          d.insert(QStringLiteral("currentLayerMin"),
+                   preview_->currentLayerMin());
+          d.insert(QStringLiteral("currentLayerMax"),
+                   preview_->currentLayerMax());
+          d.insert(QStringLiteral("playing"), preview_->isPlaying());
+          d.insert(QStringLiteral("currentLayerLabel"),
+                   preview_->currentLayerLabel());
+          return AppToolResult::success(d);
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("set_preview_mode"),
+        QStringLiteral("Switch the G-code preview color view mode by index "
+                       "(0=feature type, then per-filament/ speed/ height/ "
+                       "width/ flow/ layer time/ fan/ temperature/ ...; "
+                       "16 modes total, mirrors the preview combo box)."),
+        objSchema({{QStringLiteral("index"), intProp(QStringLiteral("View mode index 0..15"))}},
+                  {QStringLiteral("index")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          const int idx = args.value(QStringLiteral("index")).toInt(-1);
+          if (idx < 0 || idx > 15)
+            return AppToolResult::failure(QStringLiteral("index must be 0..15"));
+          preview_->setViewModeIndex(idx);
+          return AppToolResult::success({{QStringLiteral("viewModeIndex"), idx}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("set_layer_range"),
+        QStringLiteral("Limit the G-code preview to a layer range "
+                       "(1-based, inclusive)."),
+        objSchema({{QStringLiteral("minLayer"), intProp(QStringLiteral("First layer, 1-based"))},
+                   {QStringLiteral("maxLayer"), intProp(QStringLiteral("Last layer, 1-based"))}},
+                  {QStringLiteral("minLayer"), QStringLiteral("maxLayer")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          preview_->setLayerRange(
+              args.value(QStringLiteral("minLayer")).toInt(1),
+              args.value(QStringLiteral("maxLayer")).toInt(1));
+          return AppToolResult::success({{QStringLiteral("set"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("jump_to_layer"),
+        QStringLiteral("Jump the preview to one layer (1-based)."),
+        objSchema({{QStringLiteral("layer"), intProp(QStringLiteral("1-based layer number"))}},
+                  {QStringLiteral("layer")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          preview_->jumpToLayer(args.value(QStringLiteral("layer")).toInt(1));
+          return AppToolResult::success({{QStringLiteral("jumped"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("play_preview"),
+        QStringLiteral("Toggle G-code print-path playback (play/pause)."),
+        objSchema({}), false,
+        [this](const QJsonObject &) -> AppToolResult {
+          preview_->togglePlayPause();
+          return AppToolResult::success(
+              {{QStringLiteral("playing"), preview_->isPlaying()}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("preview_step"),
+        QStringLiteral("Step the print-path playback by delta moves "
+                       "(negative = backwards)."),
+        objSchema({{QStringLiteral("delta"), intProp(QStringLiteral("Signed move count"))}},
+                  {QStringLiteral("delta")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          preview_->stepCurrentMove(
+              args.value(QStringLiteral("delta")).toInt(1));
+          return AppToolResult::success({{QStringLiteral("stepped"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("add_color_change"),
+        QStringLiteral("Insert a filament (color) change tick at a layer: "
+                       "switches to the given 1-based extruder with the "
+                       "given hex colour from that layer on."),
+        objSchema({{QStringLiteral("layer"), intProp(QStringLiteral("1-based layer"))},
+                   {QStringLiteral("extruder"), intProp(QStringLiteral("1-based extruder"))},
+                   {QStringLiteral("color"), stringProp(QStringLiteral("Hex colour #RRGGBB"))}},
+                  {QStringLiteral("layer"), QStringLiteral("extruder"),
+                   QStringLiteral("color")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          preview_->addColorChangeAtLayer(
+              args.value(QStringLiteral("layer")).toInt(1),
+              args.value(QStringLiteral("extruder")).toInt(1),
+              args.value(QStringLiteral("color")).toString());
+          return AppToolResult::success({{QStringLiteral("added"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("add_pause_tick"),
+        QStringLiteral("Insert a print pause at a layer."),
+        objSchema({{QStringLiteral("layer"), intProp(QStringLiteral("1-based layer"))}},
+                  {QStringLiteral("layer")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          preview_->addPauseAtLayer(
+              args.value(QStringLiteral("layer")).toInt(1));
+          return AppToolResult::success({{QStringLiteral("added"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("remove_tick"),
+        QStringLiteral("Remove the color-change/pause/custom-G-code tick at "
+                       "a layer."),
+        objSchema({{QStringLiteral("layer"), intProp(QStringLiteral("1-based layer"))}},
+                  {QStringLiteral("layer")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          preview_->removeTickAtLayer(
+              args.value(QStringLiteral("layer")).toInt(1));
+          return AppToolResult::success({{QStringLiteral("removed"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("toggle_preview_visibility"),
+        QStringLiteral("Toggle G-code preview visibility: role "
+                       "(kindIndex in the legend role list) or extruder "
+                       "(1-based extruderId)."),
+        objSchema({{QStringLiteral("target"),
+                    prop(QStringLiteral("string"), QStringLiteral("\"role\" or \"extruder\""))},
+                   {QStringLiteral("index"), intProp(QStringLiteral("roleIndex or extruderId"))}},
+                  {QStringLiteral("target"), QStringLiteral("index")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          const int idx = args.value(QStringLiteral("index")).toInt(-1);
+          if (args.value(QStringLiteral("target")).toString() ==
+              QStringLiteral("extruder"))
+            preview_->toggleExtruderVisibility(idx);
+          else
+            preview_->toggleRoleVisibility(idx);
+          return AppToolResult::success({{QStringLiteral("toggled"), true}});
+        }});
+  }
+
+  tools_.push_back(AppTool{
+      QStringLiteral("new_project"),
+      QStringLiteral("Start a new empty project (discards current workspace "
+                     "after the app's own dirty-project guard)."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        if (projectVm_) {
+          projectVm_->newProject();
+          return AppToolResult::success({{QStringLiteral("created"), true}});
+        }
+        if (ui_ && ui_->newProject())
+          return AppToolResult::success({{QStringLiteral("created"), true}});
+        return AppToolResult::failure(
+            QStringLiteral("project control unavailable"));
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("open_project"),
+      QStringLiteral("Open a .3mf project file, replacing the current "
+                     "workspace."),
+      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral(".3mf project path"))}},
+                {QStringLiteral("path")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const QString path = args.value(QStringLiteral("path")).toString();
+        if (projectVm_) {
+          projectVm_->openProject(path);
+          QJsonObject d;
+          d.insert(QStringLiteral("opened"), true);
+          d.insert(QStringLiteral("projectPath"),
+                   projectVm_->currentProjectPath());
+          return AppToolResult::success(d);
+        }
+        if (ui_ && ui_->openProject(path))
+          return AppToolResult::success({{QStringLiteral("opened"), true}});
+        return AppToolResult::failure(
+            QStringLiteral("project control unavailable"));
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("get_project_files"),
+      QStringLiteral("List the open project's internal file tree (3MF "
+                     "resources) plus size/modified metadata."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        if (!projectVm_)
+          return AppToolResult::failure(
+              QStringLiteral("project view model unavailable"));
+        QJsonArray entries;
+        for (int i = 0; i < projectVm_->fileTreeCount(); ++i) {
+          QJsonObject e;
+          e.insert(QStringLiteral("name"), projectVm_->fileTreeName(i));
+          e.insert(QStringLiteral("isDir"), projectVm_->fileTreeIsDir(i));
+          e.insert(QStringLiteral("depth"), projectVm_->fileTreeDepth(i));
+          entries.append(e);
+        }
+        QJsonObject d;
+        d.insert(QStringLiteral("entries"), entries);
+        d.insert(QStringLiteral("projectPath"),
+                 projectVm_->currentProjectPath());
+        d.insert(QStringLiteral("dirty"), projectVm_->isDirty());
+        d.insert(QStringLiteral("sizeText"),
+                 projectVm_->projectFileSizeText());
+        d.insert(QStringLiteral("modifiedText"),
+                 projectVm_->projectLastModifiedText());
+        return AppToolResult::success(d);
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("export_model"),
+      QStringLiteral("Export the whole scene (or selected objects) to an "
+                     "STL / OBJ / 3MF file at the given path."),
+      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral("Output file path"))},
+                 {QStringLiteral("format"),
+                  stringProp(QStringLiteral("stl | obj | 3mf"))},
+                 {QStringLiteral("selectedOnly"),
+                  boolProp(QStringLiteral("Export only the selection"))}},
+                {QStringLiteral("path"), QStringLiteral("format")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const QString path = args.value(QStringLiteral("path")).toString();
+        const QString format =
+            args.value(QStringLiteral("format")).toString();
+        if (!editor_->exportModel(path, format))
+          return AppToolResult::failure(
+              QStringLiteral("exportModel failed"));
+        return AppToolResult::success({{QStringLiteral("exported"), true},
+                                       {QStringLiteral("path"), path}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("export_objects_stl"),
+      QStringLiteral("Export objects as STL files: all objects or only the "
+                     "selection, optionally one file per object or as "
+                     "OpenSCAD DRC format."),
+      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral("Output path (file or directory)"))},
+                 {QStringLiteral("selectedOnly"),
+                  boolProp(QStringLiteral("Only the current selection"))},
+                 {QStringLiteral("separateFiles"),
+                  boolProp(QStringLiteral("One STL per object"))},
+                 {QStringLiteral("drcFormat"),
+                  boolProp(QStringLiteral("OpenSCAD DRC instead of STL"))}},
+                {QStringLiteral("path")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const QString path = args.value(QStringLiteral("path")).toString();
+        const bool selected =
+            args.value(QStringLiteral("selectedOnly")).toBool(false);
+        const bool ok = selected
+                            ? editor_->exportSelectedObjects(
+                                  path,
+                                  args.value(QStringLiteral("separateFiles"))
+                                      .toBool(false),
+                                  args.value(QStringLiteral("drcFormat"))
+                                      .toBool(false))
+                            : editor_->exportAllObjects(
+                                  path,
+                                  args.value(QStringLiteral("separateFiles"))
+                                      .toBool(false),
+                                  args.value(QStringLiteral("drcFormat"))
+                                      .toBool(false));
+        if (!ok)
+          return AppToolResult::failure(QStringLiteral("STL export failed"));
+        return AppToolResult::success({{QStringLiteral("exported"), true},
+                                       {QStringLiteral("path"), path}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("open_gcode_preview"),
+      QStringLiteral("Load a .gcode file into the preview page (external "
+                     "G-code viewer mode)."),
+      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral(".gcode file path"))}},
+                {QStringLiteral("path")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        if (!preview_)
+          return AppToolResult::failure(
+              QStringLiteral("preview view model unavailable"));
+        if (!preview_->loadGCodeForPreview(
+                args.value(QStringLiteral("path")).toString()))
+          return AppToolResult::failure(
+              QStringLiteral("loadGCodeForPreview failed"));
+        return AppToolResult::success({{QStringLiteral("loaded"), true}});
+      }});
+
+  // ── WYSIWYG P4: devices, printing, calibration ───────────────────────────
+  // Async device actions return "requested" and the agent polls the matching
+  // get_* tool (same pattern as slice_plate / get_slice_status). With no
+  // MonitorViewModel (headless) or no devices, tools fail with a clear
+  // error instead of pretending success.
+
+  if (monitor_) {
+    tools_.push_back(AppTool{
+        QStringLiteral("get_devices"),
+        QStringLiteral("List discovered printers with name, model, ip, "
+                       "online state and connection status."),
+        objSchema({}),
+        false,
+        [this](const QJsonObject &) -> AppToolResult {
+          QJsonObject d;
+          d.insert(QStringLiteral("devices"),
+                   QJsonArray::fromVariantList(
+                       monitor_->discoveredPrinters()));
+          d.insert(QStringLiteral("selectedDeviceIndex"),
+                   monitor_->selectedDeviceIndex());
+          d.insert(QStringLiteral("selectedDeviceName"),
+                   monitor_->selectedDeviceName());
+          return AppToolResult::success(d);
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("scan_devices"),
+        QStringLiteral("Start a network device scan (async). Poll "
+                       "get_devices afterwards."),
+        objSchema({}), false,
+        [this](const QJsonObject &) -> AppToolResult {
+          monitor_->scanDevices();
+          return AppToolResult::success(
+              {{QStringLiteral("requested"), true},
+               {QStringLiteral("poll"), QStringLiteral("get_devices")}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("select_device"),
+        QStringLiteral("Select one discovered printer by index from "
+                       "get_devices output."),
+        objSchema({{QStringLiteral("index"), intProp(QStringLiteral("Device index"))}},
+                  {QStringLiteral("index")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          monitor_->selectDevice(args.value(QStringLiteral("index")).toInt(-1));
+          QJsonObject d;
+          d.insert(QStringLiteral("selected"), true);
+          d.insert(QStringLiteral("name"), monitor_->selectedDeviceName());
+          d.insert(QStringLiteral("online"), monitor_->selectedDeviceOnline());
+          return AppToolResult::success(d);
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("connect_device"),
+        QStringLiteral("Connect to a discovered printer (async). Poll "
+                       "get_device_status until connected."),
+        objSchema({{QStringLiteral("index"), intProp(QStringLiteral("Device index (default: selected)"))}},
+                  {}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          const int idx = args.contains(QStringLiteral("index"))
+                              ? args.value(QStringLiteral("index")).toInt(-1)
+                              : monitor_->selectedDeviceIndex();
+          if (idx < 0)
+            return AppToolResult::failure(
+                QStringLiteral("no device selected; pass index"));
+          monitor_->connectDevice(idx);
+          return AppToolResult::success(
+              {{QStringLiteral("requested"), true},
+               {QStringLiteral("poll"),
+                QStringLiteral("get_device_status")}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("disconnect_device"),
+        QStringLiteral("Disconnect from a printer."),
+        objSchema({{QStringLiteral("index"), intProp(QStringLiteral("Device index (default: selected)"))}},
+                  {}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          const int idx = args.contains(QStringLiteral("index"))
+                              ? args.value(QStringLiteral("index")).toInt(-1)
+                              : monitor_->selectedDeviceIndex();
+          if (idx < 0)
+            return AppToolResult::failure(
+                QStringLiteral("no device selected; pass index"));
+          monitor_->disconnectDevice(idx);
+          return AppToolResult::success({{QStringLiteral("done"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("add_device_manual"),
+        QStringLiteral("Add a printer manually by name and ip address."),
+        objSchema({{QStringLiteral("name"), stringProp(QStringLiteral("Display name"))},
+                   {QStringLiteral("ip"), stringProp(QStringLiteral("IP address"))},
+                   {QStringLiteral("accessCode"),
+                    stringProp(QStringLiteral("LAN access code (empty for "
+                                              "open devices)"))}},
+                  {QStringLiteral("name"), QStringLiteral("ip")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          if (!monitor_->addManualDevice(
+                  args.value(QStringLiteral("name")).toString(),
+                  args.value(QStringLiteral("ip")).toString(),
+                  args.value(QStringLiteral("accessCode")).toString()))
+            return AppToolResult::failure(
+                QStringLiteral("addManualDevice failed"));
+          return AppToolResult::success({{QStringLiteral("added"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("get_device_status"),
+        QStringLiteral("Read the selected printer's live status: online, "
+                       "connection, temperatures, progress, current task, "
+                       "layer, remaining time, lights, camera flags."),
+        objSchema({}),
+        false,
+        [this](const QJsonObject &) -> AppToolResult {
+          QJsonObject d;
+          d.insert(QStringLiteral("name"), monitor_->selectedDeviceName());
+          d.insert(QStringLiteral("model"), monitor_->selectedDeviceModel());
+          d.insert(QStringLiteral("ip"), monitor_->selectedDeviceIp());
+          d.insert(QStringLiteral("online"), monitor_->selectedDeviceOnline());
+          d.insert(QStringLiteral("mqttConnected"), monitor_->mqttConnected());
+          d.insert(QStringLiteral("status"), monitor_->selectedDeviceStatus());
+          d.insert(QStringLiteral("errorText"),
+                   monitor_->selectedDeviceErrorText());
+          d.insert(QStringLiteral("stage"), monitor_->selectedPrintStage());
+          d.insert(QStringLiteral("progress"),
+                   monitor_->selectedDeviceProgress());
+          d.insert(QStringLiteral("taskName"),
+                   monitor_->selectedDeviceTaskName());
+          d.insert(QStringLiteral("currentLayer"),
+                   monitor_->selectedDeviceCurrentLayerNum());
+          d.insert(QStringLiteral("totalLayer"),
+                   monitor_->selectedDeviceTotalLayerNum());
+          d.insert(QStringLiteral("remainingTime"),
+                   monitor_->selectedDeviceRemainingTime());
+          d.insert(QStringLiteral("nozzleTemp"),
+                   monitor_->selectedDeviceTemperature());
+          d.insert(QStringLiteral("nozzleTargetTemp"),
+                   monitor_->selectedDeviceNozzleTargetTemp());
+          d.insert(QStringLiteral("bedTemp"),
+                   monitor_->selectedDeviceBedTemperature());
+          d.insert(QStringLiteral("bedTargetTemp"),
+                   monitor_->selectedDeviceBedTargetTemp());
+          d.insert(QStringLiteral("chamberLightOn"),
+                   monitor_->selectedDeviceChamberLightOn());
+          d.insert(QStringLiteral("workLightOn"),
+                   monitor_->selectedDeviceWorkLightOn());
+          d.insert(QStringLiteral("cameraRecording"),
+                   monitor_->selectedDeviceCameraRecording());
+          d.insert(QStringLiteral("cameraTimelapse"),
+                   monitor_->selectedDeviceCameraTimelapse());
+          return AppToolResult::success(d);
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("set_device_light"),
+        QStringLiteral("Control the printer's chamber light or work light "
+                       "(on/off)."),
+        objSchema({{QStringLiteral("which"),
+                    prop(QStringLiteral("string"),
+                         QStringLiteral("\"chamber\" or \"work\""))},
+                   {QStringLiteral("on"), boolProp(QStringLiteral("On/off"))}},
+                  {QStringLiteral("which"), QStringLiteral("on")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          const bool on = args.value(QStringLiteral("on")).toBool(true);
+          if (args.value(QStringLiteral("which")).toString() ==
+              QStringLiteral("work"))
+            monitor_->setWorkLight(on);
+          else
+            monitor_->setChamberLight(on);
+          return AppToolResult::success({{QStringLiteral("set"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("set_print_speed_mode"),
+        QStringLiteral("Set the print speed mode of the active print job "
+                       "(1=silent, 2=standard, 3=sport, 4=ludicrous)."),
+        objSchema({{QStringLiteral("mode"), intProp(QStringLiteral("1..4"))}},
+                  {QStringLiteral("mode")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          monitor_->setPrintSpeedMode(
+              args.value(QStringLiteral("mode")).toInt(2));
+          return AppToolResult::success({{QStringLiteral("set"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("device_lan_control"),
+        QStringLiteral("Direct LAN printer controls: home all axes, move one "
+                       "axis by mm (axis \"x\"|\"y\"|\"z\"), set nozzle "
+                       "target temperature, set fan speed percent."),
+        objSchema({{QStringLiteral("action"),
+                    prop(QStringLiteral("string"),
+                         QStringLiteral("home | move | nozzle_temp | fan"))},
+                   {QStringLiteral("axis"),
+                    stringProp(QStringLiteral("x | y | z (move only)"))},
+                   {QStringLiteral("value"),
+                    numberProp(QStringLiteral("mm / celsius / percent"))}},
+                  {QStringLiteral("action")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          const QString action =
+              args.value(QStringLiteral("action")).toString();
+          if (action == QStringLiteral("home")) {
+            monitor_->homeLanAxes();
+          } else if (action == QStringLiteral("move")) {
+            monitor_->moveLanAxis(
+                args.value(QStringLiteral("axis")).toString(),
+                args.value(QStringLiteral("value")).toInt());
+          } else if (action == QStringLiteral("nozzle_temp")) {
+            monitor_->setNozzleTemp(
+                args.value(QStringLiteral("value")).toInt());
+          } else if (action == QStringLiteral("fan")) {
+            monitor_->setLanFanSpeed(
+                args.value(QStringLiteral("value")).toInt());
+          } else {
+            return AppToolResult::failure(
+                QStringLiteral("action must be home|move|nozzle_temp|fan"));
+          }
+          return AppToolResult::success({{QStringLiteral("requested"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("send_print"),
+        QStringLiteral("Send a sliced G-code file to the selected printer "
+                       "and start printing it."),
+        objSchema({{QStringLiteral("gcodePath"),
+                    stringProp(QStringLiteral("Local .gcode file path"))}},
+                  {QStringLiteral("gcodePath")}),
+        true,
+        [this](const QJsonObject &args) -> AppToolResult {
+          const int idx = monitor_->selectedDeviceIndex();
+          if (idx < 0)
+            return AppToolResult::failure(
+                QStringLiteral("no device selected; use select_device"));
+          monitor_->startPrint(
+              idx, args.value(QStringLiteral("gcodePath")).toString());
+          QJsonObject d;
+          d.insert(QStringLiteral("requested"), true);
+          d.insert(QStringLiteral("device"), monitor_->selectedDeviceName());
+          d.insert(QStringLiteral("poll"),
+                   QStringLiteral("get_device_status"));
+          return AppToolResult::success(d);
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("print_control"),
+        QStringLiteral("Control the active print job: action=pause|resume|"
+                       "stop (stop cancels the print — destructive)."),
+        objSchema({{QStringLiteral("action"),
+                    prop(QStringLiteral("string"),
+                         QStringLiteral("pause | resume | stop"))}},
+                  {QStringLiteral("action")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        const QString action =
+            args.value(QStringLiteral("action")).toString();
+        const int idx = monitor_->selectedDeviceIndex();
+        if (idx < 0)
+          return AppToolResult::failure(
+              QStringLiteral("no device selected; use select_device"));
+        if (action == QStringLiteral("pause"))
+          monitor_->pausePrint(idx);
+        else if (action == QStringLiteral("resume"))
+          monitor_->resumePrint(idx);
+        else if (action == QStringLiteral("stop"))
+          monitor_->stopPrint(idx);
+        else
+          return AppToolResult::failure(
+              QStringLiteral("action must be pause|resume|stop"));
+        return AppToolResult::success({{QStringLiteral("requested"), true}});
+      }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("get_device_files"),
+        QStringLiteral("Request the printer's storage file list (async; the "
+                       "result arrives through the device file model). "
+                       "Returns the storage layout right away when cached."),
+        objSchema({}), false,
+        [this](const QJsonObject &) -> AppToolResult {
+          monitor_->requestDeviceFiles();
+          QJsonObject d;
+          d.insert(QStringLiteral("requested"), true);
+          d.insert(QStringLiteral("storages"),
+                   QJsonArray::fromVariantList(
+                       monitor_->selectedDeviceStorages()));
+          return AppToolResult::success(d);
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("print_device_file"),
+        QStringLiteral("Start printing a file already stored on the "
+                       "printer."),
+        objSchema({{QStringLiteral("fileName"),
+                    stringProp(QStringLiteral("File name on the device"))}},
+                  {QStringLiteral("fileName")}),
+        true,
+        [this](const QJsonObject &args) -> AppToolResult {
+          monitor_->printDeviceFile(
+              args.value(QStringLiteral("fileName")).toString());
+          return AppToolResult::success(
+              {{QStringLiteral("requested"), true},
+               {QStringLiteral("poll"),
+                QStringLiteral("get_device_status")}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("delete_device_file"),
+        QStringLiteral("Delete a file stored on the printer."),
+        objSchema({{QStringLiteral("fileName"),
+                    stringProp(QStringLiteral("File name on the device"))}},
+                  {QStringLiteral("fileName")}),
+        true,
+        [this](const QJsonObject &args) -> AppToolResult {
+          monitor_->deleteDeviceFile(
+              args.value(QStringLiteral("fileName")).toString());
+          return AppToolResult::success({{QStringLiteral("requested"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("camera_control"),
+        QStringLiteral("Control the printer camera: start|stop stream, "
+                       "toggle recording or timelapse, take a screenshot."),
+        objSchema({{QStringLiteral("action"),
+                    prop(QStringLiteral("string"),
+                         QStringLiteral("start | stop | record | timelapse "
+                                        "| screenshot"))}},
+                  {QStringLiteral("action")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          const QString action =
+              args.value(QStringLiteral("action")).toString();
+          if (action == QStringLiteral("start"))
+            monitor_->startCameraStream();
+          else if (action == QStringLiteral("stop"))
+            monitor_->stopCameraStream();
+          else if (action == QStringLiteral("record"))
+            monitor_->toggleCameraRecording();
+          else if (action == QStringLiteral("timelapse"))
+            monitor_->toggleCameraTimelapse();
+          else if (action == QStringLiteral("screenshot"))
+            monitor_->takeCameraScreenshot();
+          else
+            return AppToolResult::failure(
+                QStringLiteral("action must be start|stop|record|timelapse|"
+                               "screenshot"));
+          return AppToolResult::success({{QStringLiteral("requested"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("ams_set_active_slot"),
+        QStringLiteral("Activate one AMS slot (material tray) on the "
+                       "selected printer."),
+        objSchema({{QStringLiteral("slotIndex"), intProp(QStringLiteral("AMS slot index"))}},
+                  {QStringLiteral("slotIndex")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          monitor_->setActiveAmsSlot(
+              args.value(QStringLiteral("slotIndex")).toInt(0));
+          return AppToolResult::success({{QStringLiteral("requested"), true}});
+        }});
+  }
+
+  if (calibration_) {
+    tools_.push_back(AppTool{
+        QStringLiteral("get_calibration_items"),
+        QStringLiteral("List calibration items with id, name, description, "
+                       "category and startability."),
+        objSchema({}), false,
+        [this](const QJsonObject &) -> AppToolResult {
+          QJsonArray items;
+          for (int i = 0; i < calibration_->calibItemCount(); ++i) {
+            QJsonObject it;
+            it.insert(QStringLiteral("id"), calibration_->calibItemId(i));
+            it.insert(QStringLiteral("name"), calibration_->calibItemName(i));
+            it.insert(QStringLiteral("description"),
+                     calibration_->calibItemDesc(i));
+            it.insert(QStringLiteral("category"),
+                     calibration_->calibItemCategory(i));
+            it.insert(QStringLiteral("startable"),
+                      calibration_->calibItemStartable(i));
+            if (!calibration_->calibItemStartable(i))
+              it.insert(QStringLiteral("unavailableReason"),
+                        calibration_->calibItemUnavailableReason(i));
+            items.append(it);
+          }
+          return AppToolResult::success({{QStringLiteral("items"), items}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("select_calibration_item"),
+        QStringLiteral("Select a calibration item by id (from "
+                       "get_calibration_items) on the calibration page."),
+        objSchema({{QStringLiteral("id"), stringProp(QStringLiteral("Calibration item id"))}},
+                  {QStringLiteral("id")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          if (!calibration_->selectItemById(
+                  args.value(QStringLiteral("id")).toString()))
+            return AppToolResult::failure(
+                QStringLiteral("selectItemById failed"));
+          return AppToolResult::success({{QStringLiteral("selected"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("start_calibration"),
+        QStringLiteral("Start the fine calibration flow for the selected "
+                       "calibration item (async)."),
+        objSchema({}), false,
+        [this](const QJsonObject &) -> AppToolResult {
+          calibration_->startFineCalibration();
+          return AppToolResult::success({{QStringLiteral("requested"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("get_calibration_history"),
+        QStringLiteral("List saved calibration history entries (name, "
+                       "filament). Use index for load/delete."),
+        objSchema({}), false,
+        [this](const QJsonObject &) -> AppToolResult {
+          QJsonArray entries;
+          for (int i = 0; i < calibration_->historyCount(); ++i) {
+            QJsonObject e;
+            e.insert(QStringLiteral("index"), i);
+            e.insert(QStringLiteral("name"), calibration_->historyName(i));
+            e.insert(QStringLiteral("filament"),
+                     calibration_->historyFilamentName(i));
+            entries.append(e);
+          }
+          return AppToolResult::success({{QStringLiteral("entries"), entries}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("load_calibration_entry"),
+        QStringLiteral("Load one calibration history entry into the current "
+                       "parameter fields."),
+        objSchema({{QStringLiteral("index"), intProp(QStringLiteral("History entry index"))}},
+                  {QStringLiteral("index")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          calibration_->loadHistoryEntry(
+              args.value(QStringLiteral("index")).toInt(0));
+          return AppToolResult::success({{QStringLiteral("loaded"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("delete_calibration_entry"),
+        QStringLiteral("Delete one calibration history entry."),
+        objSchema({{QStringLiteral("index"), intProp(QStringLiteral("History entry index"))}},
+                  {QStringLiteral("index")}),
+        true,
+        [this](const QJsonObject &args) -> AppToolResult {
+          calibration_->deleteHistoryEntry(
+              args.value(QStringLiteral("index")).toInt(0));
+          return AppToolResult::success({{QStringLiteral("deleted"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("save_calibration_result"),
+        QStringLiteral("Save the current calibration result (K value / flow "
+                       "rate) to history."),
+        objSchema({}), false,
+        [this](const QJsonObject &) -> AppToolResult {
+          calibration_->saveCalibrationResult();
+          return AppToolResult::success({{QStringLiteral("saved"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("save_calibration_to_preset"),
+        QStringLiteral("Save the current calibration result into the "
+                       "filament preset."),
+        objSchema({}), false,
+        [this](const QJsonObject &) -> AppToolResult {
+          if (!calibration_->saveCalibrationResultToPreset())
+            return AppToolResult::failure(
+                QStringLiteral("saveCalibrationResultToPreset failed"));
+          return AppToolResult::success({{QStringLiteral("saved"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("set_calibration_params"),
+        QStringLiteral("Set calibration parameter fields: kValue, flowRate, "
+                       "nValue (floats)."),
+        objSchema({{QStringLiteral("kValue"), numberProp(QStringLiteral("K value"))},
+                   {QStringLiteral("flowRate"), numberProp(QStringLiteral("Flow ratio"))},
+                   {QStringLiteral("nValue"), numberProp(QStringLiteral("Nozzle N value"))}},
+                  {}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          if (args.contains(QStringLiteral("kValue")))
+            calibration_->setCurrentKValue(static_cast<float>(
+                args.value(QStringLiteral("kValue")).toDouble()));
+          if (args.contains(QStringLiteral("flowRate")))
+            calibration_->setCurrentFlowRate(static_cast<float>(
+                args.value(QStringLiteral("flowRate")).toDouble()));
+          if (args.contains(QStringLiteral("nValue")))
+            calibration_->setCurrentNValue(static_cast<float>(
+                args.value(QStringLiteral("nValue")).toDouble()));
+          return AppToolResult::success({{QStringLiteral("set"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("reset_calibration_params"),
+        QStringLiteral("Reset calibration-derived parameters back to "
+                       "defaults."),
+        objSchema({}), true,
+        [this](const QJsonObject &) -> AppToolResult {
+          calibration_->resetParameters();
+          return AppToolResult::success({{QStringLiteral("reset"), true}});
+        }});
+  }
+
+  // ── WYSIWYG P5: preferences, cloud, notifications, misc ──────────────────
+
+  if (settings_) {
+    tools_.push_back(AppTool{
+        QStringLiteral("get_preference"),
+        QStringLiteral("Read one user preference by its SettingsViewModel "
+                       "property name (e.g. themeIndex, language, units, "
+                       "autoSave, aiEnabled, undoLimit)."),
+        objSchema({{QStringLiteral("name"), stringProp(QStringLiteral("Preference property name"))}},
+                  {QStringLiteral("name")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          const QString name =
+              args.value(QStringLiteral("name")).toString();
+          const QVariant v = settings_->property(name.toUtf8().constData());
+          if (!v.isValid())
+            return AppToolResult::failure(
+                QStringLiteral("unknown preference: %1").arg(name));
+          return AppToolResult::success({{QStringLiteral("name"), name},
+                                         {QStringLiteral("value"),
+                                          QJsonValue::fromVariant(v)}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("set_preference"),
+        QStringLiteral("Write one user preference by SettingsViewModel "
+                       "property name (typed: bool/int/string/double). "
+                       "Applied immediately."),
+        objSchema({{QStringLiteral("name"), stringProp(QStringLiteral("Preference property name"))},
+                   {QStringLiteral("value"),
+                    prop(QStringLiteral("string"),
+                         QStringLiteral("Value (typed coercion attempted)"))}},
+                  {QStringLiteral("name"), QStringLiteral("value")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          const QString name =
+              args.value(QStringLiteral("name")).toString();
+          const QMetaObject *mo = settings_->metaObject();
+          const int idx = mo->indexOfProperty(
+              name.toUtf8().constData());
+          if (idx < 0)
+            return AppToolResult::failure(
+                QStringLiteral("unknown preference: %1").arg(name));
+          const QMetaProperty prop = mo->property(idx);
+          if (!prop.isWritable())
+            return AppToolResult::failure(
+                QStringLiteral("preference is read-only: %1").arg(name));
+          const QVariant v = args.value(QStringLiteral("value"))
+                                 .toVariant();
+          if (!prop.write(settings_, v))
+            return AppToolResult::failure(
+                QStringLiteral("write failed for %1").arg(name));
+          return AppToolResult::success(
+              {{QStringLiteral("name"), name},
+               {QStringLiteral("value"), QJsonValue::fromVariant(
+                                             prop.read(settings_))}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("reset_preferences"),
+        QStringLiteral("Reset ALL user preferences to factory defaults."),
+        objSchema({}), true,
+        [this](const QJsonObject &) -> AppToolResult {
+          settings_->resetPreferences();
+          return AppToolResult::success({{QStringLiteral("reset"), true}});
+        }});
+  }
+
+  tools_.push_back(AppTool{
+      QStringLiteral("get_notifications"),
+      QStringLiteral("Read the in-app notification stack (errors, warnings, "
+                     "progress dialogs the UI is showing)."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        if (!ui_)
+          return AppToolResult::failure(
+              QStringLiteral("UI provider unavailable"));
+        return AppToolResult::success(
+            {{QStringLiteral("notifications"),
+              QJsonArray::fromVariantList(ui_->notificationStack())}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("dismiss_notification"),
+      QStringLiteral("Dismiss one notification from the in-app stack by "
+                     "its numeric id."),
+      objSchema({{QStringLiteral("id"), intProp(QStringLiteral("Notification id"))}},
+                {QStringLiteral("id")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        if (!ui_)
+          return AppToolResult::failure(
+              QStringLiteral("UI provider unavailable"));
+        ui_->dismissNotificationById(
+            args.value(QStringLiteral("id")).toInt(-1));
+        return AppToolResult::success({{QStringLiteral("dismissed"), true}});
+      }});
+
+  if (home_) {
+    tools_.push_back(AppTool{
+        QStringLiteral("get_cloud_state"),
+        QStringLiteral("Read the Creality Cloud account state: logged in "
+                       "user, bound devices, last preset sync."),
+        objSchema({}),
+        false,
+        [this](const QJsonObject &) -> AppToolResult {
+          QJsonObject d;
+          d.insert(QStringLiteral("loggedIn"), home_->cloudLoggedIn());
+          d.insert(QStringLiteral("user"), home_->cloudUserName());
+          d.insert(QStringLiteral("email"), home_->cloudUserEmail());
+          d.insert(QStringLiteral("syncing"), home_->cloudSyncing());
+          d.insert(QStringLiteral("lastSyncTime"),
+                   home_->cloudLastSyncTime());
+          QJsonArray devices;
+          for (int i = 0; i < home_->cloudBoundDeviceCount(); ++i)
+            devices.append(QJsonValue::fromVariant(
+                home_->cloudBoundDeviceAt(i)));
+          d.insert(QStringLiteral("boundDevices"), devices);
+          return AppToolResult::success(d);
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("cloud_login"),
+        QStringLiteral("Log into Creality Cloud (async; poll "
+                       "get_cloud_state)."),
+        objSchema({{QStringLiteral("user"), stringProp(QStringLiteral("Account name"))},
+                   {QStringLiteral("password"),
+                    stringProp(QStringLiteral("Password"))}},
+                  {QStringLiteral("user"), QStringLiteral("password")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          home_->cloudLogin(args.value(QStringLiteral("user")).toString(),
+                            args.value(QStringLiteral("password"))
+                                .toString());
+          return AppToolResult::success(
+              {{QStringLiteral("requested"), true},
+               {QStringLiteral("poll"), QStringLiteral("get_cloud_state")}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("cloud_logout"),
+        QStringLiteral("Log out of Creality Cloud."),
+        objSchema({}), true,
+        [this](const QJsonObject &) -> AppToolResult {
+          home_->cloudLogout();
+          return AppToolResult::success({{QStringLiteral("done"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("bind_cloud_device"),
+        QStringLiteral("Bind a printer to the cloud account by name and "
+                       "pin code."),
+        objSchema({{QStringLiteral("name"), stringProp(QStringLiteral("Device name"))},
+                   {QStringLiteral("pin"), stringProp(QStringLiteral("Binding pin code"))}},
+                  {QStringLiteral("name"), QStringLiteral("pin")}),
+        false,
+        [this](const QJsonObject &args) -> AppToolResult {
+          home_->cloudBindDevice(
+              args.value(QStringLiteral("name")).toString(),
+              args.value(QStringLiteral("pin")).toString());
+          return AppToolResult::success(
+              {{QStringLiteral("requested"), true},
+               {QStringLiteral("poll"), QStringLiteral("get_cloud_state")}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("unbind_cloud_device"),
+        QStringLiteral("Unbind one cloud device by index."),
+        objSchema({{QStringLiteral("index"), intProp(QStringLiteral("Bound device index"))}},
+                  {QStringLiteral("index")}),
+        true,
+        [this](const QJsonObject &args) -> AppToolResult {
+          home_->cloudUnbindDevice(
+              args.value(QStringLiteral("index")).toInt(-1));
+          return AppToolResult::success({{QStringLiteral("requested"), true}});
+        }});
+
+    tools_.push_back(AppTool{
+        QStringLiteral("sync_cloud_presets"),
+        QStringLiteral("Sync presets from Creality Cloud (async)."),
+        objSchema({}), false,
+        [this](const QJsonObject &) -> AppToolResult {
+          home_->cloudSyncPresets();
+          return AppToolResult::success(
+              {{QStringLiteral("requested"), true},
+               {QStringLiteral("poll"), QStringLiteral("get_cloud_state")}});
+        }});
+  }
+
+  tools_.push_back(AppTool{
+      QStringLiteral("import_downloaded_model"),
+      QStringLiteral("Import a model file downloaded from the model library "
+                     "into the current plate."),
+      objSchema({{QStringLiteral("path"), stringProp(QStringLiteral("Downloaded model file path"))}},
+                {QStringLiteral("path")}),
+      false,
+      [this](const QJsonObject &args) -> AppToolResult {
+        if (!ui_ || !ui_->importDownloadedModel(
+                        args.value(QStringLiteral("path")).toString()))
+          return AppToolResult::failure(
+              QStringLiteral("import failed"));
+        return AppToolResult::success({{QStringLiteral("imported"), true}});
+      }});
+
+  tools_.push_back(AppTool{
+      QStringLiteral("get_system_info"),
+      QStringLiteral("Read system diagnostics (Qt version, platform, "
+                     "renderer and build info)."),
+      objSchema({}), false,
+      [this](const QJsonObject &) -> AppToolResult {
+        if (!ui_)
+          return AppToolResult::failure(
+              QStringLiteral("UI provider unavailable"));
+        return AppToolResult::success(QJsonObject::fromVariantMap(
+            ui_->systemInfo()));
       }});
 
   tools_.push_back(AppTool{
