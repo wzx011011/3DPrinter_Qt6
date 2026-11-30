@@ -21,6 +21,21 @@ powershell -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1
 - 环境：Visual Studio 的 MSVC 与 Ninja（脚本经 vcvars 自动定位）、Qt 6.12.0（`.deps/Qt6.12`）；OrcaSlicer 依赖包与 vcpkg 依赖的路径由构建脚本解析。
 - 启动失败时先看 `build/startup_diagnostics.log`。
 
+## 开发构建与运行（macOS Apple Silicon）
+
+官方交付与 CI 平台仍为 Windows；本机 macOS 可用 Homebrew（Qt 6.12、CGAL 6、OCCT 7.9、Boost、OpenCV、OpenVDB、FFmpeg、libpaho-mqtt 等）+ 本地 `libnoise` 前缀在唯一构建目录 `build/` 中完成开发构建与测试：
+
+```bash
+git submodule update --init --depth 1 third_party/OrcaSlicer
+cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release \
+  -DDEPS_PREFIX=/opt/homebrew \
+  -DVCPKG_INSTALLED_DIR=/path/to/macdeps \
+  -DCMAKE_PREFIX_PATH="/opt/homebrew/opt/qt;/opt/homebrew;/path/to/macdeps" \
+  -DBUILD_LIBSLIC3R=ON -DBUILD_CLI=ON
+cmake --build build --target OWzxSlicer -j $(sysctl -n hw.ncpu)
+./build/OWzxSlicer.app/Contents/MacOS/OWzxSlicer
+```
+
 ## 开发方式
 
 本仓库按"上游源码真值迁移"推进：先在 `third_party/OrcaSlicer` 找到对应的上游实现，再在 `src/` 中承接，不自行设计新的产品行为。

@@ -23,9 +23,9 @@ GLM（https://open.bigmodel.cn/api/anthropic，模型 glm-5.3-flash）
     ↓ tool_use（SDK 原生 MCP 客户端，HTTP）
 McpHttpServer（src/core/ai/）— 127.0.0.1，MCP Streamable HTTP 子集
     ↓ tools/list / tools/call
-AppToolRegistry（src/core/ai/）— 25 个 JSON-Schema 工具
+AppToolRegistry（src/core/ai/）— 125 个 JSON-Schema 工具（v3 "所见即所得"）
     ↓ 全部为现有 API 薄包装（GUI 线程执行）
-EditorViewModel / ConfigViewModel / SliceService / ProjectServiceMock
+EditorViewModel / ConfigViewModel / PreviewViewModel / MonitorViewModel / SliceService / ProjectService ...
 ```
 
 - 破坏性工具确认：SDK `can_use_tool` → sidecar `permission_request` NDJSON
@@ -127,6 +127,8 @@ agent.py。首次运行需网络（python.org + PyPI），之后离线缓存。
 
 随主程序分发时把 `ai_sidecar/` 目录放到 `OWzxSlicer.exe` 同级目录。
 
+macOS（2026-11-14 起，`ffa93694`、`4a9f3fd0`）：`AiAgentService` 支持跨平台启动器与启动路径诊断，macOS 侧在可执行文件同级 `ai_sidecar/` 使用 `python3.12` venv（`ai_sidecar/python/bin/python`）托管 `agent.py`。
+
 ## 启用与验收
 
 1. 安装组件（上节）；
@@ -200,10 +202,10 @@ save_project / undo / redo / get_app_state / get_scene 全部经 GLM 真实
 | 聊天状态 | `src/core/viewmodels/AiViewModel.h/.cpp` |
 | 组合根接线 | `src/qml_gui/BackendContext.h/.cpp`（实现 AppToolUiProvider） |
 | 设置 | `src/core/viewmodels/SettingsViewModel.h/.cpp`（aiEnabled/aiApiKey/aiModel/aiBaseUrl/aiPort/aiControlToken） |
-| UI | `src/qml_gui/panels/ChatSidebar.qml`、`main.qml`（右缘窄条+面板）、`PreferencesPage.qml`（AI 助手分类） |
+| UI | `src/qml_gui/panels/ChatSidebar.qml`、`main.qml`（右缘窄条+面板）、`src/qml_gui/dialogs/PreferencesDialog.qml`（AI 助手分类） |
 | harness | `tools/ai_sidecar/agent.py`、`requirements.txt` |
 | 打包 | `scripts/package_ai_sidecar.ps1`、`CMakeLists.txt`（OWZX_AI_SIDECAR 选项） |
-| 回归 | `tests/AppToolTests.cpp`（10 用例：工具定义/状态/配置读写/场景操作/MCP 握手/鉴权/路由） |
+| 回归 | `tests/AppToolTests.cpp`（14 用例：工具定义/状态/配置读写/场景操作/多盘/125 工具契约与降级/MCP 握手/鉴权/路由） |
 
 ## 已知边界
 
