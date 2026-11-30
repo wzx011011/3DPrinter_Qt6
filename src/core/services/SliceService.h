@@ -23,7 +23,6 @@
 class ProjectService;
 class AppSettingsService;
 
-#ifdef HAS_LIBSLIC3R
 // P15.11: the static clearance packer exposes Slic3r::Polygons by reference;
 // Polygons is a typedef so the real header is included instead of a shim.
 #include <libslic3r/Polygon.hpp>
@@ -38,7 +37,6 @@ namespace Slic3r
   // including the heavy GCodeProcessor.hpp in every consumer of this header.
   struct GCodeProcessorResult;
 }
-#endif
 
 struct PlateSliceResult {
   QString estimatedTimeLabel;
@@ -209,7 +207,6 @@ struct SliceOutcome
   bool ok() const { return errorText.isEmpty() && !cancelled; }
 };
 
-#ifdef HAS_LIBSLIC3R
 /// PLATE-PRINT-LIFECYCLE (batch 2): persistent per-plate Print plus its
 /// applied model clone, mirroring upstream PartPlate's per-plate ownership of
 /// Print + GCodeResult (PartPlate::update_slice_context hands the plate's
@@ -257,7 +254,6 @@ struct PersistentSlice
   /// (conservative: apply() does not model calib params).
   bool calibParamsApplied = false;
 };
-#endif // HAS_LIBSLIC3R
 
 class SliceService final : public QObject
 {
@@ -311,7 +307,6 @@ public:
   /// practice). The QML-facing signals stay authoritative for the UI.
   QFuture<SliceOutcome> lastSliceOutcome() const { return lastSliceOutcome_; }
 
-#ifdef HAS_LIBSLIC3R
   /// P15.11: packs engine polygons into the SequentialPrintClearance value
   /// streams (outline segments / fill fans / height fans at the polygon
   /// height). Shared by the Print::validate worker AND the drag-time
@@ -328,7 +323,6 @@ public:
   static Slic3r::DynamicPrintConfig makeResolvedPlateConfig(
       const QHash<QString, QVariant> &mergedPreset,
       const Slic3r::DynamicPrintConfig *plateCfg);
-#endif
 
   /// B1 plate-switch gate: mirrors upstream
   /// BackgroundSlicingProcess::can_switch_print (BackgroundSlicingProcess.cpp:
@@ -392,7 +386,6 @@ public:
   /// "done" entry anchors the last real step.
   std::vector<SliceStepTiming> sliceStepTimeline() const { return lastStepTimeline_; }
 
-#ifdef HAS_LIBSLIC3R
   /// P1 (preview direct hand-off): the structured result of the most recent
   /// SUCCESSFUL slice (startSlice) or previous-G-code reuse
   /// (loadGCodeFromPrevious), delivered to the GUI thread through the same
@@ -411,7 +404,6 @@ public:
   /// vector is not kept duplicated next to the preview's own segment store
   /// (spec item: "构建完成后及时释放 result，评估与既有预览数据的重复存储").
   void releaseProcessorResult();
-#endif
 
   /// Inject merged preset config before startSlice(), aligned with upstream PresetBundle::full_fff_config.
   /// Values come from the current user-selected printer, filament, and print presets.
@@ -496,7 +488,6 @@ signals:
 
 private:
   ProjectService *projectService_ = nullptr;
-#ifdef HAS_LIBSLIC3R
   /// PLATE-PRINT-LIFECYCLE (batch 2): GUI-thread-exclusive container of IDLE
   /// persistent slots keyed by the plate's stable printIndex. A slot being
   /// processed by a slice worker is NOT in this map (single-ownership
@@ -507,7 +498,6 @@ private:
   std::map<int, std::shared_ptr<PersistentSlice>> persistentSlices_;
   qint64 persistentSliceReuseCount_ = 0;
   qint64 persistentSliceRebuildCount_ = 0;
-#endif
   int progress_ = 0;
   bool slicing_ = false;
   State sliceState_ = State::Idle;
@@ -555,14 +545,12 @@ private:
   QFuture<void> previousGcodeFuture_;
   QFuture<void> exportAllFuture_;
   QFuture<void> exportCopyFuture_;
-#ifdef HAS_LIBSLIC3R
   std::atomic<Slic3r::Print *> activePrint_{nullptr};
   /// P1 (preview direct hand-off): the last successful slice's structured
   /// result + its delivery id. GUI-thread-only (set/cleared inside the queued
   /// completion lambda / releaseProcessorResult), so no lock is needed.
   std::shared_ptr<Slic3r::GCodeProcessorResult> activeProcessorResult_;
   quint64 processorResultId_ = 0;
-#endif
 
   QMap<int, PlateSliceResult> plateResults_;
   QHash<QString, QVariant> mergedPresetConfig_; ///< Merged preset values injected from ConfigViewModel.
@@ -596,7 +584,6 @@ private:
   bool removeResultForPlateIndex(int plateIndex);
   void storePlateResultForKey(int resultKey, const PlateSliceResult &result);
   void storePlateResult(int plateIndex, const PlateSliceResult &result);
-#ifdef HAS_LIBSLIC3R
   /// PLATE-PRINT-LIFECYCLE (batch 2): drops persistent slots whose stable
   /// printIndex no longer resolves to a live plate (safety net for plate
   /// pruning that bypasses the plateRemoved signal, e.g. deleteObject).
@@ -604,7 +591,6 @@ private:
   /// Releases the persistent slot of a deleted plate immediately (printIndex
   /// identities are never reused, so the entry could never re-validate).
   void releasePersistentSlice(int printIndex);
-#endif
   void setExportStatus(State state, int progress, const QString &label);
   /// Phase 239 (ENGN-03): validates the source/target synchronously (so
   /// unsafe-target rejections stay immediate) then moves the chunked copy to a

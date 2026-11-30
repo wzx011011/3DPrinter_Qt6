@@ -17,7 +17,6 @@ class QTimer;
 class SliceService;
 class ProjectService;
 
-#ifdef HAS_LIBSLIC3R
 // P1 (preview direct hand-off): the structured slice result delivered by
 // SliceService::activeProcessorResult(). Declared so the direct entry point
 // below can name it; the definition is only needed in the .cpp.
@@ -25,7 +24,6 @@ namespace Slic3r
 {
 struct GCodeProcessorResult;
 }
-#endif
 
 class PreviewViewModel final : public QObject
 {
@@ -342,7 +340,6 @@ public:
   Q_INVOKABLE double extruderUsedLength(int extruderId) const;  // meters
   Q_INVOKABLE double extruderUsedWeight(int extruderId) const;  // grams
   Q_INVOKABLE bool loadGCodeForPreview(const QString &filePath);
-#ifdef HAS_LIBSLIC3R
   /// P1 (preview direct hand-off): builds the whole preview state (segments,
   /// layer/move tables, role and width data, stats, GCV1 payload) directly
   /// from the structured GCodeProcessorResult the slice worker produced --
@@ -354,7 +351,6 @@ public:
   /// path (recolorAndPackSegments) -- 单一结构双入口.
   bool loadFromProcessorResult(const Slic3r::GCodeProcessorResult &result,
                                const QString &gcodePath);
-#endif
   /// Preview view modes. Rows 0..9 mirror the upstream GCodeViewer
   /// view_type_items dropdown exactly: fixed order from update_by_mode
   /// (GCodeViewer.cpp:892-901), display strings from get_view_type_string

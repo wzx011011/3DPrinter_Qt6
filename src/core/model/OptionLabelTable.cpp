@@ -1,4 +1,4 @@
-#include "qml_gui/Models/OptionLabelTable.h"
+#include "core/model/OptionLabelTable.h"
 
 // zh_CN row labels. Source of truth: upstream libslic3r PrintConfig
 // labels rendered through the upstream zh_CN locale

@@ -341,7 +341,6 @@ public:
   void setReferenceValues(const QHash<QString, QVariant> &values);
   void setReadonlyKeys(const QSet<QString> &keys);
 
-#ifdef HAS_LIBSLIC3R
   // Populate model from upstream libslic3r print_config_def.
   // Replaces the hardcoded option list with schema-driven options.
   void loadFromUpstreamSchema();
@@ -353,7 +352,6 @@ public:
   void loadTierSchema(int tier);
   // Generic schema loader driven by a key array.
   void loadSchemaFromKeys(const char *const keys[]);
-#endif
 
 signals:
   void countChanged();

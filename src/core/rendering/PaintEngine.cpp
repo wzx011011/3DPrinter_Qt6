@@ -11,7 +11,6 @@
 
 #include "PaintEngine.h"
 
-#ifdef HAS_LIBSLIC3R
 // REUSE (TS-07e): include the upstream TriangleSelector.hpp directly so the
 // .cpp drives the upstream API (ctor / select_patch / get_facets / serialize /
 // deserialize / cursor_factory) byte-for-byte. This file wraps the upstream
@@ -464,4 +463,3 @@ Slic3r::TriangleSelector::ClippingPlane buildPaintClippingPlane(
 }
 
 } // namespace OWzx
-#endif // HAS_LIBSLIC3R

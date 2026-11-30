@@ -15,7 +15,6 @@
 
 class StepMeshPrompt;
 
-#ifdef HAS_LIBSLIC3R
 // Phase 112 (MEASURE-01): indexed_triangle_set lives at GLOBAL scope in
 // libslic3r (forward-declared before `namespace Slic3r` at Measure.hpp:9 and
 // used as a public value member of TriangleMesh at TriangleMesh.hpp:158). It
@@ -28,33 +27,23 @@ namespace Slic3r
   class Model;
   class TriangleSelector;
 }
-#endif
 
-/// Volume type enum (对齐上游 ModelVolumeType, ModelCommon.hpp)
-enum class MockVolumeType {
+/// Volume type enum aligned with upstream Slic3r::ModelVolumeType plus
+/// TextEmboss/SvgEmboss tags derived from ModelVolume::is_text()/is_svg().
+enum class ProjectVolumeType {
   ModelPart = 0,
   NegativeVolume = 1,
   ParameterModifier = 2,
   SupportBlocker = 3,
   SupportEnforcer = 4,
-  TextEmboss = 5,     ///< 对齐上游 GLGizmoText — 文字浮雕体积
-  SvgEmboss = 6       ///< 对齐上游 GLGizmoSVG — SVG 浮雕体积
+  TextEmboss = 5,
+  SvgEmboss = 6
 };
 
-/// Paint kind for the Phase 122/123 TriangleSelector -> FacetsAnnotation bridge.
-/// Mirrors upstream update_model_object (GLGizmoFdmSupports.cpp:577,
-/// GLGizmoSeam.cpp:315, GLGizmoMmuSegmentation.cpp:700) which writes the
-/// TriangleSelector into one of three ModelVolume FacetsAnnotation members.
+/// Paint kind for the TriangleSelector -> FacetsAnnotation bridge.
 enum class PaintKind { Support, Seam, Mmu };
 
-/// Mock volume data entry
-struct MockVolumeEntry {
-  QString name;
-  MockVolumeType type = MockVolumeType::ModelPart;
-  int extruderId = -1;  // -1 = inherit from object/parent, 0+ = specific extruder (对齐上游 ModelVolume::extruder_id)
-};
-
-/// Layer range entry (对齐上游 t_layer_height_range → ModelConfig mapping)
+/// Layer range entry aligned with upstream t_layer_height_range -> ModelConfig.
 struct MockLayerRange {
   double minZ = 0.0;
   double maxZ = 0.0;
@@ -151,9 +140,7 @@ public:
   /// exceptLocked=true preserves locked-plate membership.
   Q_INVOKABLE void rebuildPlateMembership(bool exceptLocked = true) {
     if (!m_plateList) return;
-#ifdef HAS_LIBSLIC3R
     m_plateList->setModel(model_);
-#endif
     m_plateList->rebuildPlatesAfterArrangement(exceptLocked, /*recyclePlates=*/false);
     emit plateDataLoaded(m_plateList->plateCount());
   }
@@ -162,7 +149,6 @@ public:
   bool loading() const;
   QString sourceFilePath() const;
 
-#ifdef HAS_LIBSLIC3R
   std::unique_ptr<Slic3r::Model> cloneCurrentPlateModel() const;
   Slic3r::Model *rawModel() const { return model_; }
   /// PLATE-PRINT-LIFECYCLE (batch 2): FNV-1a fingerprint of the CURRENT
@@ -190,7 +176,6 @@ public:
                                const Slic3r::TriangleSelector &selector);
   // Reset the FacetsAnnotation member for the given paint kind (clear paint).
   bool clearPaintOnModelVolume(int objectIndex, int volumeIndex, PaintKind kind);
-#endif
 
   /// Load 3MF/STL/OBJ and other model files (real libslic3r path)
   Q_INVOKABLE bool loadFile(const QString &filePath);
@@ -365,11 +350,9 @@ public:
   /// read this first (falls back to plate config when empty).
   void setActiveFilamentColours(const QStringList &colours) { m_activeFilamentColours = colours; }
   QStringList activeFilamentColours() const { return m_activeFilamentColours; }
-#ifdef HAS_LIBSLIC3R
   // v3.0 Phase 19 (D-15): per-plate DynamicPrintConfig for slice config merge.
   // Returns Slic3r::DynamicPrintConfig* (forward-declared in the HAS_LIBSLIC3R block).
   const ::Slic3r::DynamicPrintConfig *plateDynamicConfig(int plateIndex) const;
-#endif
   Q_INVOKABLE QList<int> plateObjectIndices(int plateIndex) const;
   Q_INVOKABLE QList<int> currentPlateObjectIndices() const;
   Q_INVOKABLE int plateObjectCount(int index) const;
@@ -748,14 +731,12 @@ public:
   // same way. Mirrors upstream GLGizmoPainterBase undo semantics.
   bool restorePaintSnapshot(int objectIndex, int volumeIndex, int kind,
                             const QByteArray &snapshot);
-#ifdef HAS_LIBSLIC3R
   // Mirror the (just restored) FacetsAnnotation into an existing
   // TriangleSelector so the PaintEngine cache stays in sync after undo/redo
   // (the cache does NOT auto-reload from the ModelVolume).
   bool deserializePaintIntoSelector(int objectIndex, int volumeIndex,
                                     PaintKind kind,
                                     Slic3r::TriangleSelector &selector) const;
-#endif
 
   /// ── Layer range support (对齐上游 ModelObject::layer_config_ranges) ──
   /// Get layer ranges for an object
@@ -1021,7 +1002,6 @@ public:
   /// Mock 模式保存为 JSON；真实模式调用 3MF writer
   Q_INVOKABLE bool saveProject(const QString &filePath);
 
-#ifdef HAS_LIBSLIC3R
   /// 获取对象三角面数（HAS_LIBSLIC3R 真实统计）
   Q_INVOKABLE int objectTriangleCount(int objectIndex) const;
   /// 获取对象未修复的非流形边数（对齐上游 TriangleMeshStats::open_edges）
@@ -1131,7 +1111,6 @@ public:
   // Returns nullptr for: no model loaded; objectIndex/volumeIndex out of
   // range; volume null; mesh empty. Callers MUST null-check.
   std::shared_ptr<const Slic3r::TriangleMesh> volumeMeshTriangleMesh(int objectIndex, int volumeIndex) const;
-#endif
 
 signals:
   void projectChanged();
@@ -1258,14 +1237,9 @@ private:
   QHash<int, QHash<QString, QVariant>> m_mockObjectOverrides;
   /// Mock-mode per-volume scoped overrides ((objectIndex << 16 | volumeIndex) → key-value map)
   QHash<int, QHash<QString, QVariant>> m_mockVolumeOverrides;
-  /// QVariant adaptation layer for per-plate scoped overrides (plateIndex → key→value).
-  /// The plate config truth (D-04) is the native DynamicPrintConfig on PartPlate; this map
-  /// is the QML/QVariant-facing view ProjectService exposes (setPlateScopedOptionValue etc.).
-  /// Phase 18 (3MF persistence) and Phase 19 (slice merge) bridge this with PartPlate::config().
+  /// Per-plate scoped overrides adapted for QML/QVariant consumers.
   QHash<int, QHash<QString, QVariant>> m_mockPlateOverrides;
-  /// Mock-mode per-object volume data (objectIndex → list of MockVolumeEntry)
-  QHash<int, QList<MockVolumeEntry>> m_mockVolumes;
-  /// Mock-mode per-object layer ranges (objectIndex → list of MockLayerRange)
+  /// Per-object layer ranges (objectIndex -> list of layer ranges).
   QHash<int, QList<MockLayerRange>> m_mockLayerRanges;
 
   QString projectName_ = tr("未命名项目");
@@ -1333,7 +1307,6 @@ private:
   // PlateData::plate_thumbnail during load; applied to PartPlate in the rebuild.
   QList<QImage> pendingPlateThumbnails_;
 
-#ifdef HAS_LIBSLIC3R
   // Forward-declared to keep libslic3r/Config.hpp out of the header (header pollution).
   class DynamicPrintConfig;
   Slic3r::Model *model_ = nullptr;
@@ -1345,7 +1318,6 @@ private:
   int m_bedWidthMm = 220;
   int m_bedDepthMm = 220;
   bool m_bedSizeKnown = false;  // true once a host pushed the preset bed
-#endif
   /// Phase 222: active filament colours synced from PresetService.
   /// Read first by plateFilamentColours()/filamentCount() (plate config fallback).
   QStringList m_activeFilamentColours;

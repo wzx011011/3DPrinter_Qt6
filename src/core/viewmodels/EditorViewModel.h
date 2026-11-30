@@ -23,8 +23,8 @@
 // PrepareSceneData.h is lightweight (Qt Core only — no QRhi, no libslic3r);
 // included so the Assembly-measure bounds helper can return ModelBounds values
 // (mirrors the GizmoCenter.h include pattern).
-#include "qml_gui/Renderer/PrepareSceneData.h"
-#include "qml_gui/Renderer/ViewportContextHit.h"
+#include "core/rendering/PrepareSceneData.h"
+#include "core/rendering/ViewportContextHit.h"
 // Phase 100 (WTREAD-01): SliceService.h defines the WipeTowerGeometry POD
 // struct captured by value in the worker; included here so the
 // onWipeTowerGeometryReady slot signature has the complete type.
@@ -2782,7 +2782,6 @@ private:
     QVector3D distanceXyz;          // distance_xyz
   };
   MeasureReadout m_measureReadout;
-#ifdef HAS_LIBSLIC3R
   // Phase 114 (MEASURE-03): per-volume Measure::Measuring engine. Held via
   // unique_ptr + forward-declared so the MeasureEngine.h (and its libslic3r
   // Point.hpp include) does NOT leak into this header. Lazily constructed
@@ -2818,7 +2817,6 @@ private:
   // above is kept only as a back-compat enum mirror; PaintEngine is the real
   // per-volume owner (replaces the flat placeholder, CONTEXT.md gap 3).
   std::unique_ptr<OWzx::PaintEngine> m_paintEngine;
-#endif
   // Phase 114 (MEASURE-03) + Phase 240 (GIZ-05): the "from" anchor flag +
   // world point live OUTSIDE the HAS_LIBSLIC3R guard so the overlay getters
   // (measureOverlayData/Labels) compile unconditionally with a defined

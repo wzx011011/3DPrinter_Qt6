@@ -32,7 +32,7 @@
 // PrepareSceneData.h is lightweight (Qt Core only — no QRhi, no libslic3r);
 // included so the cached per-object info can carry ModelBounds values
 // (mirrors the AssemblyMeasureGeometry.h include pattern in this directory).
-#include "qml_gui/Renderer/PrepareSceneData.h"
+#include "core/rendering/PrepareSceneData.h"
 
 // Bitmask of AssembleView resources (GLGizmosCommon.hpp:268-272).
 enum class AssembleViewDataID {

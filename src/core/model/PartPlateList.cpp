@@ -163,7 +163,6 @@ int PartPlateList::findInstanceBelongs(int objectIndex, int instanceIndex) const
 
 // -- Print-volume geometry (upstream PartPlateList overloads) ----------------
 
-#ifdef HAS_LIBSLIC3R
 int PartPlateList::findInstance(const Slic3r::BoundingBoxf3& boundingBox) const {
   // PartPlate.cpp:4131-4149: first plate whose print volume intersects.
   for (int i = 0; i < plateCount(); ++i) {
@@ -205,7 +204,6 @@ bool PartPlateList::intersects(const Slic3r::BoundingBoxf3& boundingBox) const {
   }
   return result;
 }
-#endif  // HAS_LIBSLIC3R
 
 bool PartPlateList::isAllPlatesReadyForSlice() const {
   for (const auto& plate : m_plate_list) {
@@ -327,7 +325,6 @@ double PartPlateList::plateStrideY() const {
   return PartPlateGridLayout::strideY(m_plate_depth);
 }
 
-#ifdef HAS_LIBSLIC3R
 Slic3r::Vec2d PartPlateList::computeShapePosition(int index, int cols) const {
   // Q8(5): the stride (size * (1 + 1/5)) and the gap constant live once in
   // PartPlateGridLayout; this member only owns the row/col decode for its
@@ -343,7 +340,6 @@ Slic3r::Vec3d PartPlateList::computeOrigin(int index, int cols) const {
   Slic3r::Vec2d pos = computeShapePosition(index, cols);
   return Slic3r::Vec3d(pos.x(), pos.y(), 0.0);
 }
-#endif
 
 int PartPlateList::computePlateIndex(double translationX_mm, double translationY_mm) const {
   // Decodes the grid slot each world offset lands on. Slots span
@@ -383,28 +379,15 @@ void PartPlateList::updatePlateOrigins() {
   // Upstream set_pos_and_size writes BOTH the position and the plate size, so
   // every plate carries its own width/depth/height (the per-plate print
   // volume used by contains/intersects); Phase 29 dropped the size half.
-#ifdef HAS_LIBSLIC3R
   for (int i = 0; i < plateCount(); ++i) {
     PartPlate* p = plate(i);
     if (!p) continue;
     p->setSize(m_plate_width, m_plate_depth, m_plate_height);
     p->setOrigin(computeOrigin(i, m_plate_cols));
   }
-#else
-  // Non-HAS_LIBSLIC3R fallback: write via the 3-double setOrigin overload.
-  for (int i = 0; i < plateCount(); ++i) {
-    PartPlate* p = plate(i);
-    if (!p) continue;
-    p->setSize(m_plate_width, m_plate_depth, m_plate_height);
-    const int row = (m_plate_cols > 0) ? i / m_plate_cols : 0;
-    const int col = (m_plate_cols > 0) ? i % m_plate_cols : 0;
-    p->setOrigin(col * plateStrideX(), -row * plateStrideY(), 0.0);
-  }
-#endif
 }
 
 void PartPlateList::rebuildPlatesAfterArrangement(bool exceptLocked, bool recyclePlates) {
-#ifdef HAS_LIBSLIC3R
   // Mirrors upstream rebuild_plates_after_arrangement (PartPlate.cpp:6096-6139),
   // but decodes plate index from each instance's world translation via
   // computePlateIndex instead of bbox intersection (D-29-5/D-29-7), because
@@ -481,10 +464,6 @@ void PartPlateList::rebuildPlatesAfterArrangement(bool exceptLocked, bool recycl
   // 4. Refresh origins for all surviving plates' new grid positions.
   updatePlateCols();
   updatePlateOrigins();
-#else
-  (void)exceptLocked;
-  (void)recyclePlates;
-#endif
 }
 
 }  // namespace OWzx

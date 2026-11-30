@@ -17,7 +17,6 @@
 #include <cmath>
 #include <algorithm>
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/calib.hpp>
 #include <libslic3r/PrintConfig.hpp>
 
@@ -35,19 +34,6 @@ constexpr int kCalibModeVolSpeed   = static_cast<int>(Slic3r::CalibMode::Calib_V
 constexpr int kCalibModeVFA        = static_cast<int>(Slic3r::CalibMode::Calib_VFA_Tower);
 constexpr int kCalibModeRetract    = static_cast<int>(Slic3r::CalibMode::Calib_Retraction_tower);
 } // namespace
-#else
-// Non-HAS builds never reach the slicing engine; mirror the current enum.
-namespace {
-constexpr int kCalibModePA_Line    = 1;
-constexpr int kCalibModePA_Pattern = 2;
-constexpr int kCalibModePA_Tower   = 3;
-constexpr int kCalibModeFlowRate   = 4;
-constexpr int kCalibModeTempTower  = 5;
-constexpr int kCalibModeVolSpeed   = 6;
-constexpr int kCalibModeVFA        = 7;
-constexpr int kCalibModeRetract    = 8;
-} // namespace
-#endif
 
 CalibrationServiceMock::CalibrationServiceMock(QObject *parent)
     : QObject(parent), m_timer(new QTimer(this))
@@ -631,7 +617,6 @@ void CalibrationServiceMock::startCalibration(int itemIndex)
     emit progressChanged();
     emit stepChanged();
 
-#ifdef HAS_LIBSLIC3R
     bool dispatchedRealSlice = false;
     // v2.7 P1: real calibration via SliceService (path B, mirrors upstream CalibUtils::send_to_print).
     // Set Print.calib_params, run the full slice->export pipeline; GCode::do_export then takes the
@@ -730,15 +715,10 @@ void CalibrationServiceMock::startCalibration(int itemIndex)
     } else {
         qDebug("[Calib] no SliceService - mock-only mode");
     }
-#endif
 
     // v2.8 W7: only skip the mock timer when a real SliceService job was dispatched.
     // Unsupported calibration modes keep the fallback timer behavior.
-#ifdef HAS_LIBSLIC3R
     if (!dispatchedRealSlice)
-#else
-    if (true)
-#endif
     {
         m_timer->start();
     }
@@ -1278,7 +1258,6 @@ int CalibrationServiceMock::calibModeFlowRate() { return kCalibModeFlowRate; }
 // G-code, the cube only anchors the print).
 bool CalibrationServiceMock::generateAndDispatchPaPattern(const QString &projectName)
 {
-#ifdef HAS_LIBSLIC3R
     if (!m_projectService || !m_sliceService)
         return false;
     Slic3r::Model *model = m_projectService->rawModel();
@@ -1355,10 +1334,6 @@ bool CalibrationServiceMock::generateAndDispatchPaPattern(const QString &project
         qWarning("[Calib] PA pattern generation threw an unknown exception");
         return false;
     }
-#else
-    Q_UNUSED(projectName)
-    return false;
-#endif
 }
 
 // Phase 197: libslic3r's Model::read_from_file uses plain filesystem I/O

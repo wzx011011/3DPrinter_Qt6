@@ -1,6 +1,6 @@
-#include "qml_gui/Models/ConfigOptionFilterProxy.h"
+#include "core/model/ConfigOptionFilterProxy.h"
 
-#include "qml_gui/Models/ConfigOptionModel.h"
+#include "core/model/ConfigOptionModel.h"
 
 namespace
 {

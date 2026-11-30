@@ -28,7 +28,6 @@ bool PartPlate::hasObject(int objIdx) const {
   return false;
 }
 
-#ifdef HAS_LIBSLIC3R
 
 const Slic3r::BoundingBoxf3& PartPlate::boundingBox() const {
   // Lazy rebuild mirrors upstream calc_bounding_boxes (PartPlate.cpp:349-356):
@@ -98,7 +97,6 @@ std::pair<int, int> PartPlate::findInstance(
   return {-1, -1};
 }
 
-#endif  // HAS_LIBSLIC3R
 
 FilamentMapMode migrateLegacyFilamentMapMode(int legacyRawInt) {
   // Phase 111 (FMAP-04 / Phase 107 REVIEW R-01): the FM-03 legacy raw-int ->

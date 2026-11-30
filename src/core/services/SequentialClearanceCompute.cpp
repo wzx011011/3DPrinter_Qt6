@@ -3,7 +3,6 @@
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/ClipperUtils.hpp>
 #include <libslic3r/Flow.hpp>
 #include <libslic3r/Geometry.hpp>
@@ -13,13 +12,11 @@
 #include <libslic3r/PrintConfig.hpp>
 #include <algorithm>
 #include <cmath>
-#endif
 
 namespace SequentialClearanceCompute
 {
 namespace
 {
-#ifdef HAS_LIBSLIC3R
   // Read helpers tolerant of the generic-enum post-full_print_config state:
   // getInt()/getFloat() are virtual on ConfigOption, so both the restored
   // native enum options and ConfigOptionEnumsGeneric answer correctly. The
@@ -86,7 +83,6 @@ namespace
       return config.skirtDistance + skirtWidth - config.extruderClearanceRadius / 2.0;
     return 0.0;
   }
-#endif
 } // namespace
 
 ConfigValues resolveConfigValues(ProjectService *projectService,
@@ -100,7 +96,6 @@ ConfigValues resolveConfigValues(ProjectService *projectService,
   values.bedMinY = bedMinY;
   values.bedMaxX = bedMaxX;
   values.bedMaxY = bedMaxY;
-#ifdef HAS_LIBSLIC3R
   if (!projectService)
     return values;
   // Same merge sequence as the SliceService worker (full_print_config
@@ -123,18 +118,12 @@ ConfigValues resolveConfigValues(ProjectService *projectService,
   values.initialLayerLineWidth = resolvedWidthValue(config, "initial_layer_line_width", values.nozzleDiameter);
   values.lineWidthFallback = resolvedWidthValue(config, "line_width", values.nozzleDiameter);
   values.initialLayerPrintHeight = configFloat(config, "initial_layer_print_height", 0.0);
-#else
-  Q_UNUSED(projectService);
-  Q_UNUSED(plateIndex);
-  Q_UNUSED(mergedPreset);
-#endif
   return values;
 }
 
 HullCache captureHullCache(ProjectService *projectService, const ConfigValues &config)
 {
   HullCache cache;
-#ifdef HAS_LIBSLIC3R
   if (!projectService)
     return cache;
   const Slic3r::Model *model = projectService->rawModel();
@@ -214,17 +203,12 @@ HullCache captureHullCache(ProjectService *projectService, const ConfigValues &c
     cache.hulls.push_back(std::move(hullOut));
   }
   cache.valid = true;
-#else
-  Q_UNUSED(projectService);
-  Q_UNUSED(config);
-#endif
   return cache;
 }
 
 std::vector<std::vector<InstancePose>> collectInstancePoses(ProjectService *projectService)
 {
   std::vector<std::vector<InstancePose>> poses;
-#ifdef HAS_LIBSLIC3R
   if (!projectService)
     return poses;
   const Slic3r::Model *model = projectService->rawModel();
@@ -257,9 +241,6 @@ std::vector<std::vector<InstancePose>> collectInstancePoses(ProjectService *proj
       poses.back().push_back(pose);
     }
   }
-#else
-  Q_UNUSED(projectService);
-#endif
   return poses;
 }
 
@@ -268,7 +249,6 @@ SequentialPrintClearance runCompute(const HullCache &cache,
                                     const std::vector<std::vector<InstancePose>> &poses)
 {
   SequentialPrintClearance out;
-#ifdef HAS_LIBSLIC3R
   if (!cache.valid || poses.size() != cache.hulls.size())
     return out;
 
@@ -355,9 +335,6 @@ SequentialPrintClearance runCompute(const HullCache &cache,
 
   // Same packer the Print::validate worker uses -> identical stream format.
   out = SliceService::packSequentialClearance(polygons, heightPolygons);
-#else
-  Q_UNUSED(config);
-#endif
   return out;
 }
 } // namespace SequentialClearanceCompute

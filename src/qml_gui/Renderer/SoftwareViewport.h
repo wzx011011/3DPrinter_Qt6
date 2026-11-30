@@ -12,8 +12,8 @@
 #include <QVector3D>
 #include <vector>
 
-#include "PrepareSceneData.h"
-#include "ViewportContextHit.h"
+#include "core/rendering/PrepareSceneData.h"
+#include "core/rendering/ViewportContextHit.h"
 
 class SoftwareViewport : public QQuickPaintedItem
 {

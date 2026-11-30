@@ -14,7 +14,6 @@
 
 #include "MeasureEngine.h"
 
-#ifdef HAS_LIBSLIC3R
 #include <utility>
 
 #include <libslic3r/Measure.hpp>  // Measure::Measuring, SurfaceFeature, get_measurement, MeasurementResult
@@ -275,4 +274,3 @@ MeasureEngine::measureFeatures(const QtFeature &a,
 }
 
 } // namespace OWzx
-#endif // HAS_LIBSLIC3R

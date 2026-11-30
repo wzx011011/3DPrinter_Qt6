@@ -81,45 +81,24 @@ set(CMAKE_AUTOUIC ON)
 
 include(CTest)
 
-# ── 构建 libslic3r 后端 ──────────────────────────────────────────────────
-if(BUILD_LIBSLIC3R)
-    option(LIBSLIC3R_FROM_SOURCE "Build libslic3r from source (fixes static init crash from CRT mismatch with pre-built libs)" ON)
-    if(LIBSLIC3R_FROM_SOURCE)
-        message(STATUS "=== Building libslic3r FROM SOURCE ===")
-        # The submodule is a pristine upstream checkout; the OWzx compat
-        # series (patches/orcaslicer/*.patch) lands on its working tree at
-        # configure time, before the from-source build reads its sources.
-        include("${CMAKE_SOURCE_DIR}/cmake/ApplyOrcaSlicerPatches.cmake")
-        include("${CMAKE_SOURCE_DIR}/cmake/BuildLibslic3rFromSource.cmake")
-    else()
-        message(STATUS "=== Importing pre-built libslic3r ===")
-        include("${CMAKE_SOURCE_DIR}/cmake/BuildLibslic3r.cmake")
-    endif()
-endif()
-
-# OpenVDB unlock (Phase 142 / VDB-01) removed 2026-10-11 (audit Q4): the
-# OWZX_ENABLE_OPENVDB gate had no option()/set() declaration anywhere in the
-# repo, so this 56-line block was unreachable dead code that could never
-# activate the `openvdb_libs` gates in BuildLibslic3rFromSource.cmake.
-# If OpenVDB support is ever actually wanted, re-introduce it behind a real
-# option(OWZX_ENABLE_OPENVDB OFF) next to the other project options.
-
+# Build libslic3r backend (mandatory; non-engine stub builds are retired).
 if(NOT BUILD_LIBSLIC3R)
-    message(WARNING "BUILD_LIBSLIC3R=OFF — OCCT/model loading will be stubbed out for testing.")
+    message(FATAL_ERROR "BUILD_LIBSLIC3R=ON is required; stub/no-engine builds are retired.")
 endif()
-    if(BUILD_LIBSLIC3R)
-        # BUILD_LIBSLIC3R=ON 时 Boost_ALL_NO_LIB 干扰 Qt 的 auto-link，
-        # 需要跳过低版本检查以避免 Qt 查找失败
-        # WebEngineQuick：AI 聊天面板 + 未来模型库的内嵌网页渲染（主包内置）。
-        find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickControls2 LinguistTools OpenGL Concurrent Test Gui GuiPrivate ShaderTools Svg WebEngineQuick WebChannel QuickShapes WebSockets)
-    else()
-        # 低版本 Qt 兼容：允许 Qt 3.21 与 Qt 6.12 配对（M2.5 G1 锚点切换，
-        # 2026-10-13；Qt 6.12 官方 supported min CMake=3.25，3.21 需靠
-        # QT_FORCE_MIN_CMAKE_VERSION_FOR_USING_QT 覆盖，configure 会有官方警告）
-        find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickControls2 LinguistTools OpenGL Concurrent Test Gui GuiPrivate ShaderTools Svg WebEngineQuick WebChannel QuickShapes WebSockets)
-        set(CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/third_party/Qt6_12")
-        set(QT_FORCE_MIN_CMAKE_VERSION_FOR_USING_QT 3.21)
-    endif()
+option(LIBSLIC3R_FROM_SOURCE "Build libslic3r from source (fixes static init crash from CRT mismatch with pre-built libs)" ON)
+if(LIBSLIC3R_FROM_SOURCE)
+    message(STATUS "=== Building libslic3r FROM SOURCE ===")
+    # The submodule is a pristine upstream checkout; the OWzx compat
+    # series (patches/orcaslicer/*.patch) lands on its working tree at
+    # configure time, before the from-source build reads its sources.
+    include("${CMAKE_SOURCE_DIR}/cmake/ApplyOrcaSlicerPatches.cmake")
+    include("${CMAKE_SOURCE_DIR}/cmake/BuildLibslic3rFromSource.cmake")
+else()
+    message(STATUS "=== Importing pre-built libslic3r ===")
+    include("${CMAKE_SOURCE_DIR}/cmake/BuildLibslic3r.cmake")
+endif()
+
+find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickControls2 LinguistTools OpenGL Concurrent Test Gui GuiPrivate ShaderTools Svg WebEngineQuick WebChannel QuickShapes WebSockets)
 
     # ── 共享源码 OBJECT 库（主程序和测试共用） ────────────────────────────
     # S8 (2026-10-14): BackendContext.cpp/.h moved OUT of this object library
@@ -274,14 +253,14 @@ endif()
         src/core/viewmodels/MultiMachineViewModel.h
         src/core/viewmodels/AmsMaterialsViewModel.cpp
         src/core/viewmodels/AmsMaterialsViewModel.h
-        src/qml_gui/Models/ConfigOptionModel.cpp
-        src/qml_gui/Models/ConfigOptionModel.h
-        src/qml_gui/Models/ConfigOptionFilterProxy.cpp
-        src/qml_gui/Models/ConfigOptionFilterProxy.h
-        src/qml_gui/Models/OptionLabelTable.cpp
-        src/qml_gui/Models/OptionLabelTable.h
-        src/qml_gui/Models/PresetListModel.cpp
-        src/qml_gui/Models/PresetListModel.h
+        src/core/model/ConfigOptionModel.cpp
+        src/core/model/ConfigOptionModel.h
+        src/core/model/ConfigOptionFilterProxy.cpp
+        src/core/model/ConfigOptionFilterProxy.h
+        src/core/model/OptionLabelTable.cpp
+        src/core/model/OptionLabelTable.h
+        src/core/model/PresetListModel.cpp
+        src/core/model/PresetListModel.h
         src/qml_gui/Renderer/CameraController.cpp
         src/qml_gui/Renderer/CameraController.h
         src/qml_gui/Renderer/SoftwareViewport.cpp
@@ -292,9 +271,10 @@ endif()
         src/qml_gui/Renderer/RhiViewport.h
         src/qml_gui/Renderer/RhiViewportRenderer.cpp
         src/qml_gui/Renderer/RhiViewportRenderer.h
-        src/qml_gui/Renderer/PrepareSceneData.cpp
-        src/qml_gui/Renderer/PrepareSceneData.h
-        src/qml_gui/Renderer/ViewportContextHit.h
+        src/core/rendering/PrepareSceneData.cpp
+        src/core/rendering/PrepareSceneData.h
+        src/core/rendering/ViewportContextHit.h
+        src/core/theme/ThemeTokens.h
     )
     if(WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/src/core/debug/CrashHandlerWin.cpp")
         target_sources(owzx_app_core PRIVATE
@@ -951,13 +931,13 @@ if(BUILD_TESTING)
 
     qt_add_executable(PrepareSceneDataTests
         tests/PrepareSceneDataTests.cpp
-        src/qml_gui/Renderer/PrepareSceneData.cpp
-        src/qml_gui/Renderer/PrepareSceneData.h
+        src/core/rendering/PrepareSceneData.cpp
+        src/core/rendering/PrepareSceneData.h
         # PICK-BVH: PrepareSceneData.cpp references the lazy raycaster.
         src/core/rendering/PickingRaycaster.cpp
         src/core/rendering/PickingRaycaster.h
         src/core/rendering/PickingPrimitives.h
-        src/qml_gui/Renderer/ViewportContextHit.h
+        src/core/rendering/ViewportContextHit.h
     )
     target_include_directories(PrepareSceneDataTests PRIVATE src)
     # O3: PrepareSceneData.cpp calls meshopt_optimizeVertexCache.
@@ -1055,9 +1035,9 @@ if(BUILD_TESTING)
         # vertex tables (pick == render).
         src/core/rendering/GizmoGeometry.cpp
         src/core/rendering/GizmoGeometry.h
-        src/qml_gui/Renderer/PrepareSceneData.cpp
-        src/qml_gui/Renderer/PrepareSceneData.h
-        src/qml_gui/Renderer/ViewportContextHit.h
+        src/core/rendering/PrepareSceneData.cpp
+        src/core/rendering/PrepareSceneData.h
+        src/core/rendering/ViewportContextHit.h
     )
     target_include_directories(ObjectPickingTests PRIVATE src
         "${CMAKE_SOURCE_DIR}/vendor/meshoptimizer")
@@ -1160,14 +1140,14 @@ if(BUILD_TESTING)
         tests/GizmoStateWiringTests.cpp
         src/core/rendering/GizmoCenter.cpp
         src/core/rendering/GizmoCenter.h
-        src/qml_gui/Renderer/PrepareSceneData.cpp
-        src/qml_gui/Renderer/PrepareSceneData.h
+        src/core/rendering/PrepareSceneData.cpp
+        src/core/rendering/PrepareSceneData.h
         # PICK-BVH: PrepareSceneData.cpp references the lazy raycaster (same
         # pattern as PrepareSceneDataTests above).
         src/core/rendering/PickingRaycaster.cpp
         src/core/rendering/PickingRaycaster.h
         src/core/rendering/PickingPrimitives.h
-        src/qml_gui/Renderer/ViewportContextHit.h
+        src/core/rendering/ViewportContextHit.h
     )
     target_include_directories(GizmoStateWiringTests PRIVATE src
         "${CMAKE_SOURCE_DIR}/vendor/meshoptimizer")

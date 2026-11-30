@@ -7,6 +7,14 @@ See @.codex/rules/build-rules.md for the canonical build rules.
 
 Screenshot-driven UI milestones use screenshots as visual/layout truth and OrcaSlicer source as behavior truth. If an existing page is materially off-design, replace it and remove the old files, routes, registrations, tests, imports, and resources instead of keeping deprecated UI code.
 
+## Engineering Quality Bar（最优方案铁律）
+
+本项目目标是交付**高质量软件**，所有设计、重构、功能迁移与缺陷修复一律遵循以下铁律（除非用户当次明确豁免）：
+
+- **一律按最优方案实现，严禁简化处理**：禁止为了省事、图快或避开改动成本而采用降级方案、半成品、临时绕行（workaround）、表面打补丁或 MVP 妥协实现。
+- **架构问题必须从根因彻底解决**：面对上帝类膨胀、模块反向依赖、重数据穿越 QML 绑定层、全能信号风暴、平行双真值镜像、主线程同步阻塞等结构性问题，必须按最优分层与数据流根治，不得在不良抽象上继续叠补丁。
+- **质量不可妥协**：保证清晰的单向依赖边界、零冗余数据拷贝与性能不退化、完整覆盖边界与错误态，并以真实行为测试（而非脆弱字符串匹配）锁定最终质量。
+
 ## Project Skills
 
 - Use `/migrating-source-truth` to continue the next recorded migration task under the project rules. Append `all` for continuous batch mode.

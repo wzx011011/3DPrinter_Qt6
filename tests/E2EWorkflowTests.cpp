@@ -22,7 +22,7 @@
 #include "core/viewmodels/EditorViewModel.h"
 #include "core/viewmodels/PreviewViewModel.h"
 #include "qml_gui/BackendContext.h"
-#include "qml_gui/Models/ConfigOptionModel.h"
+#include "core/model/ConfigOptionModel.h"
 
 namespace
 {

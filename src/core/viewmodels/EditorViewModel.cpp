@@ -13,7 +13,6 @@
 #include "core/rendering/AssemblyMeasureGeometry.h"
 #include "core/viewmodels/ConfigViewModel.h"
 #include "core/services/PresetService.h" // Phase 222: activeFilamentColours()
-#ifdef HAS_LIBSLIC3R
 // Phase 114 (MEASURE-03): MeasureEngine instantiates Measure::Measuring per
 // volume from ProjectService::volumeMeshIts (Phase 112 ITS accessor) and
 // scrubs the SurfaceFeature back-pointers at the boundary (pitfall 6). The
@@ -40,7 +39,6 @@
 #include <libslic3r/TriangleMesh.hpp>  // v5.16 bed_model STL loader (ReadSTLFile)
 #include <libslic3r/Model.hpp>     // U13: export worker snapshot (Model deep copy)
 #include <libslic3r/PrintConfig.hpp>  // P3: print_config_def fuzzy_skin default (config-channel fallback)
-#endif
 #include <QFileInfo>
 #include <QFile>
 #include <QDir>
@@ -57,7 +55,6 @@
 #include <QFutureWatcher> // P15.11: drag-time clearance preview compute delivery
 #include <algorithm>
 
-#ifdef HAS_LIBSLIC3R
 namespace
 {
 // S4: the early rebuildWorldTransform forward declaration is retired -- the
@@ -65,7 +62,6 @@ namespace
 // decomposed rebuild) now consume the shared pick/render chain declared in
 // the S4 block below.
 }
-#endif
 #include <limits>
 #include <QSet>
 #include <QTimer>
@@ -793,7 +789,6 @@ static int primarySelectedSourceIndex(const EditorViewModel *vm)
   return -1; // Multi-select: no numeric editing
 }
 
-#ifdef HAS_LIBSLIC3R
 // ── S4 (audit 2026-10-10 ch.4): the shared pick/render transform chain ─────
 // Every stage-2 hitTest entry (hollow / cut connector / flatten / measure /
 // the four paint fills) used to re-assemble its own candidate worldTransform
@@ -943,7 +938,6 @@ inline VolumeRaycastResult raycastObjectVolumes(
   }
   return out;
 }
-#endif
 
 // AXES-ROT: the transform sidebar presents SLIC3R coordinates (upstream
 // transform panel: X right, Y depth, Z height). objectPosition() carries the
@@ -2333,7 +2327,6 @@ void EditorViewModel::clearSupportPaintOnSelection()
   if (obj >= 0) {
     if (m_paintEngine)
       m_paintEngine->clearObject(obj);
-#ifdef HAS_LIBSLIC3R
     if (projectService_ && projectService_->rawModel() &&
         size_t(obj) < projectService_->rawModel()->objects.size()) {
       int vi = 0;
@@ -2342,7 +2335,6 @@ void EditorViewModel::clearSupportPaintOnSelection()
         ++vi;
       }
     }
-#endif
   }
   // S1: paint/flatten plane rides the paintDataChanged carrier.
   emitPaintClusterChanged();
@@ -2439,7 +2431,6 @@ void EditorViewModel::clearSeamPaintOnSelection()
   if (obj >= 0) {
     if (m_paintEngine)
       m_paintEngine->clearObject(obj);
-#ifdef HAS_LIBSLIC3R
     if (projectService_ && projectService_->rawModel() &&
         size_t(obj) < projectService_->rawModel()->objects.size()) {
       int vi = 0;
@@ -2448,7 +2439,6 @@ void EditorViewModel::clearSeamPaintOnSelection()
         ++vi;
       }
     }
-#endif
   }
   // S1: paint/flatten plane rides the paintDataChanged carrier.
   emitPaintClusterChanged();
@@ -2779,11 +2769,7 @@ int EditorViewModel::selectedObjectTriangleCount() const
   const int idx = selectedSourceObjectIndex();
   if (idx < 0)
     return 0;
-#ifdef HAS_LIBSLIC3R
   return projectService_->objectTriangleCount(idx);
-#else
-  return 0;
-#endif
 }
 
 // ── Object info (对齐上游 Plater::show_object_info) ──
@@ -2813,14 +2799,9 @@ QString EditorViewModel::selectedObjectInfoText() const
   if (triangles > 0)
     info += QStringLiteral(" | %1 triangles").arg(triangles);
 
-#ifdef HAS_LIBSLIC3R
   const float vol = projectService_->objectVolume(idx);
   if (vol > 0.f)
     info += QStringLiteral(" | %1 mm\u00B3").arg(QLocale().toString(vol, 'f', 1));
-#else
-  if (dims.w() > 0)
-    info += QStringLiteral(" | %1 mm\u00B3").arg(QLocale().toString(dims.w(), 'f', 1));
-#endif
 
   return info;
 }
@@ -2832,26 +2813,18 @@ int EditorViewModel::selectedObjectTriangles() const
 
 int EditorViewModel::selectedObjectOpenEdges() const
 {
-#ifdef HAS_LIBSLIC3R
   const int idx = selectedSourceObjectIndex();
   if (idx < 0 || !projectService_)
     return 0;
   return projectService_->objectOpenEdges(idx);
-#else
-  return 0;
-#endif
 }
 
 int EditorViewModel::selectedObjectRepairedErrors() const
 {
-#ifdef HAS_LIBSLIC3R
   const int idx = selectedSourceObjectIndex();
   if (idx < 0 || !projectService_)
     return 0;
   return projectService_->objectRepairedErrors(idx);
-#else
-  return 0;
-#endif
 }
 
 bool EditorViewModel::selectedObjectIsManifold() const
@@ -2890,7 +2863,6 @@ bool EditorViewModel::clearMmuSegmentation()
   if (obj >= 0) {
     if (m_paintEngine)
       m_paintEngine->clearObject(obj);
-#ifdef HAS_LIBSLIC3R
     if (projectService_ && projectService_->rawModel() &&
         size_t(obj) < projectService_->rawModel()->objects.size()) {
       int vi = 0;
@@ -2899,7 +2871,6 @@ bool EditorViewModel::clearMmuSegmentation()
         ++vi;
       }
     }
-#endif
   }
   emit stateChanged();
   emit paintDataChanged();
@@ -3206,9 +3177,6 @@ bool EditorViewModel::updateEmbossVolume()
 // ===========================================================================
 void EditorViewModel::simplifyPreviewStart()
 {
-#ifndef HAS_LIBSLIC3R
-  return;
-#else
   if (!projectService_ || m_simplifyPreviewRunning)
     return;
   const int objectIndex = selectedSourceObjectIndex();
@@ -3276,7 +3244,6 @@ void EditorViewModel::simplifyPreviewStart()
                           : tr("Simplify preview failed");
         emit stateChanged();
       });
-#endif
 }
 
 void EditorViewModel::simplifyPreviewApply()
@@ -3410,7 +3377,6 @@ bool EditorViewModel::advCutSelected()
   statusText_ = tr("正在执行切割...");
   emit stateChanged();
 
-#ifdef HAS_LIBSLIC3R
   return runCutOperation(
       [&]() -> int {
     if (m_cutMode == 1)
@@ -3444,7 +3410,6 @@ bool EditorViewModel::advCutSelected()
     }
       },
       srcIdx, keepMode);
-#endif
 
   statusText_ = tr("切割失败");
   emit stateChanged();
@@ -3888,7 +3853,6 @@ void EditorViewModel::flattenHoverPick(int pickedSourceIndex,
                                        QVector3D worldOrigin,
                                        QVector3D worldDirection)
 {
-#ifdef HAS_LIBSLIC3R
   if (!projectService_ || pickedSourceIndex < 0)
   {
     if (!m_flattenHoverData.isEmpty())
@@ -3950,18 +3914,12 @@ void EditorViewModel::flattenHoverPick(int pickedSourceIndex,
     // S1: paint/flatten plane rides the paintDataChanged carrier.
   emitPaintClusterChanged();
   }
-#else
-  Q_UNUSED(pickedSourceIndex);
-  Q_UNUSED(worldOrigin);
-  Q_UNUSED(worldDirection);
-#endif
 }
 
 bool EditorViewModel::flattenPickFace(int pickedSourceIndex,
                                       QVector3D worldOrigin,
                                       QVector3D worldDirection)
 {
-#ifdef HAS_LIBSLIC3R
   if (!projectService_ || m_selectedSourceIndices.isEmpty() || pickedSourceIndex < 0)
     return false;
   // S4: shared raycast + shared chain.
@@ -4002,12 +3960,6 @@ bool EditorViewModel::flattenPickFace(int pickedSourceIndex,
   // S1: paint/flatten plane rides the paintDataChanged carrier.
   emitPaintClusterChanged();
   return true;
-#else
-  Q_UNUSED(pickedSourceIndex);
-  Q_UNUSED(worldOrigin);
-  Q_UNUSED(worldDirection);
-  return false;
-#endif
 }
 
 // Shared tail of the plane-cut entry points. Cut replaces the object's volumes
@@ -4017,7 +3969,6 @@ bool EditorViewModel::flattenPickFace(int pickedSourceIndex,
 // CutCommand only snapshotted one mesh and its undo spun forever (FB-R4-03).
 bool EditorViewModel::runCutOperation(const std::function<int()> &performCut, int srcIdx, int keepMode)
 {
-#ifdef HAS_LIBSLIC3R
   auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Cut"), projectService_) : nullptr;
   const int cutNewIdx = performCut();
   if (cutNewIdx < 0)
@@ -4046,10 +3997,6 @@ bool EditorViewModel::runCutOperation(const std::function<int()> &performCut, in
   refreshMeshCacheAndFitHint();
   emit stateChanged();
   return true;
-#else
-  Q_UNUSED(performCut); Q_UNUSED(srcIdx); Q_UNUSED(keepMode);
-  return false;
-#endif
 }
 void EditorViewModel::cutSelected(int axis, double position)
 {
@@ -4072,14 +4019,12 @@ void EditorViewModel::cutSelected(int axis, double position)
   statusText_ = tr("正在切割对象...");
   emit stateChanged();
 
-#ifdef HAS_LIBSLIC3R
   runCutOperation([&]() {
                     return projectService_->cutObject(srcIdx, axis, position, m_cutKeepMode,
                                                       m_cutPlaceOnCut, m_cutToParts);
                   },
                   srcIdx, m_cutKeepMode);
   return;
-#endif
   // Capture undo command before cut (captures source mesh snapshot and object count)
   auto *cmd = new CutCommand(srcIdx, axis, position, m_cutKeepMode, projectService_, this);
   cmd->setCutOptions(m_cutPlaceOnCut, m_cutToParts);
@@ -4457,7 +4402,6 @@ QByteArray EditorViewModel::loadBedModelMesh(const QString &stlPath) const
   // position and -0.44 on Z).
   if (stlPath.isEmpty())
     return {};
-#ifdef HAS_LIBSLIC3R
   Slic3r::TriangleMesh mesh;
   if (!mesh.ReadSTLFile(stlPath.toStdString().c_str()))
     return {};
@@ -4481,9 +4425,6 @@ QByteArray EditorViewModel::loadBedModelMesh(const QString &stlPath) const
     }
   }
   return bytes;
-#else
-  return {};
-#endif
 }
 
 bool EditorViewModel::setFilamentColourForSlot(int slot, const QString &colour)
@@ -4734,7 +4675,6 @@ QString EditorViewModel::assemblyMeasurePlaneText() const
   // count falls back to 0.
   if (!m_assemblyMeasureGizmoActive)
     return {};
-#ifdef HAS_LIBSLIC3R
   int picked = 0;
   if (m_measureFromFeatureValid)
     ++picked;
@@ -4743,9 +4683,6 @@ QString EditorViewModel::assemblyMeasurePlaneText() const
   // "选中 N 平面" — emit as \uXXXX escapes (ASCII-only source per AGENTS.md).
   return QString::fromUtf8(u8"\u9009\u4e2d ") + QString::number(picked)
          + QString::fromUtf8(u8" \u5e73\u9762");
-#else
-  return QString::fromUtf8(u8"\u9009\u4e2d 0 \u5e73\u9762");
-#endif
 }
 
 // Phase 114 (MEASURE-03): real feature-picking measurement readout text
@@ -4882,11 +4819,7 @@ QVariantList EditorViewModel::measureOverlayLabels() const
 
 int EditorViewModel::measureEngineCachedCount() const
 {
-#ifdef HAS_LIBSLIC3R
   return m_measureEngine ? int(m_measureEngine->cachedMeasuringCount()) : 0;
-#else
-  return 0;
-#endif
 }
 
 void EditorViewModel::clearMeasureReadout()
@@ -4896,7 +4829,6 @@ void EditorViewModel::clearMeasureReadout()
   // measure. Always emits measureReadoutChanged so the QML bindings refresh
   // (mirrors the WTREAD-02 / FMAP-01 always-emit pattern).
   m_measureReadout = MeasureReadout{};
-#ifdef HAS_LIBSLIC3R
   m_measureFromFeatureValid = false;
   m_measureFromObjectIndex = -1;
   m_measureFromVolumeIndex = -1;
@@ -4905,7 +4837,6 @@ void EditorViewModel::clearMeasureReadout()
   m_measureFromVolumeTranslation = {};
   m_measureFromVolumeRotationRad = {};
   m_measureFromVolumeScale = QVector3D(1.0f, 1.0f, 1.0f);
-#endif
   // Phase 115 (MEASURE-04): clear the hovered-feature highlight so no stale
   // overlay marker lingers on cursor-leave / gizmo-deactivate.
   m_measureHoverFeatureKind = 0;
@@ -4920,7 +4851,6 @@ void EditorViewModel::invalidateMeasureEngine()
   // on-mesh-change signal (GLGizmoMeasure.cpp m_curr_measuring rebuild,
   // pitfall 6). Without this, a stale Measuring serves features from the
   // OLD mesh. No-op when HAS_LIBSLIC3R is off or the engine was never built.
-#ifdef HAS_LIBSLIC3R
   if (m_measureEngine)
     m_measureEngine->invalidate();
   // Phase 115 (MEASURE-04): drop the stage-2 raycaster cache too -- a stale
@@ -4933,10 +4863,8 @@ void EditorViewModel::invalidateMeasureEngine()
   // model-change signal (pitfall 6 rebuild contract).
   if (m_paintEngine)
     m_paintEngine->invalidate();
-#endif
 }
 
-#ifdef HAS_LIBSLIC3R
 namespace {
 // Rebuild a Slic3r::Transform3d from the QML-facing translation/rotation/
 // scale decomposition. Eigen types cannot be Q_PROPERTY members or cross
@@ -5098,19 +5026,7 @@ bool EditorViewModel::computeMeasureReadoutFromHit(int objectIndex,
   emit measureReadoutChanged();
   return out.valid;
 }
-#else
-bool EditorViewModel::computeMeasureReadoutFromHit(int, int, int, QVector3D,
-                                                   QVector3D, QVector3D,
-                                                   QVector3D, bool)
-{
-  // HAS_LIBSLIC3R off: Measure::Measuring + the ITS accessor do not exist.
-  // Return false so the QML caller sees no readout (mirrors the
-  // kViewportTrianglePickingAvailable=false stub pattern).
-  return false;
-}
-#endif
 
-#ifdef HAS_LIBSLIC3R
 bool EditorViewModel::pickMeasureFeatureAt(QVector3D rayOrigin,
                                            QVector3D rayDirection,
                                            int pickedSourceIndex,
@@ -5187,20 +5103,12 @@ bool EditorViewModel::pickMeasureFeatureAt(QVector3D rayOrigin,
   }
   return true;
 }
-#else
-bool EditorViewModel::pickMeasureFeatureAt(QVector3D, QVector3D, int, bool)
-{
-  // HAS_LIBSLIC3R off: SceneRaycaster + MeasureEngine do not exist. No pick.
-  return false;
-}
-#endif
 
 // ===========================================================================
 // Phase 120 (PAINT-01): paint-pick entry -- stage-2 raycast + PaintEngine.
 // Mirrors pickMeasureFeatureAt's two-stage pattern but drives TriangleSelector
 // instead of MeasureEngine. See EditorViewModel.h for the contract.
 // ===========================================================================
-#ifdef HAS_LIBSLIC3R
 bool EditorViewModel::paintAtFacet(int obj, int vol, int facetIdx,
                                    double hitX, double hitY, double hitZ,
                                    int state, double brushRadius, int cursorType,
@@ -5332,7 +5240,6 @@ void EditorViewModel::commitPaintedSelector(int objectIndex, int volumeIndex,
   // The selector is the authoritative source; FacetsAnnotation::set serializes
   // it + touch() (re-slice). cloneCurrentPlateModel deep-copies FacetsAnnotation
   // so the next slice flows the paint to PrintObject automatically.
-#ifdef HAS_LIBSLIC3R
   const Slic3r::TriangleSelector *selector =
       m_paintEngine ? m_paintEngine->cachedSelectorForVolume(objectIndex,
                                                              volumeIndex)
@@ -5359,7 +5266,6 @@ void EditorViewModel::commitPaintedSelector(int objectIndex, int volumeIndex,
       m_undoManager->push(cmd);
     }
   }
-#endif
   emit paintDataChanged();
 }
 
@@ -5371,7 +5277,6 @@ void EditorViewModel::commitPaintedSelector(int objectIndex, int volumeIndex,
 // seed_fill_apply_on_triangles commits the region. Same two-stage pick
 // contract as paintAtFacet.
 // ===========================================================================
-#ifdef HAS_LIBSLIC3R
 bool EditorViewModel::smartFillAtFacet(int state,
                                        double seedFillAngle,
                                        bool overhangsOnly,
@@ -5695,27 +5600,6 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
   }
   return anyPainted;
 }
-#else
-bool EditorViewModel::smartFillAtFacet(int, double, bool, double, int,
-                                       QVector3D, QVector3D, QVector3D)
-{
-  // HAS_LIBSLIC3R off: no TriangleSelector. No smart fill.
-  return false;
-}
-bool EditorViewModel::bucketFillAtFacet(int, double, bool, int,
-                                        QVector3D, QVector3D, QVector3D)
-{
-  // HAS_LIBSLIC3R off: no TriangleSelector. No bucket fill.
-  return false;
-}
-bool EditorViewModel::paintHeightRangeAt(int, double, int,
-                                         QVector3D, QVector3D, QVector3D,
-                                         QVector3D)
-{
-  // HAS_LIBSLIC3R off: no TriangleSelector. No height-range paint.
-  return false;
-}
-#endif
 
 void EditorViewModel::clearPaintOnObject(int objectIndex)
 {
@@ -5987,42 +5871,6 @@ QVariantList EditorViewModel::extrudersColors() const
   }
   return out;
 }
-#else
-bool EditorViewModel::paintAtFacet(int, int, int, double, double, double,
-                                   int, double, int, int,
-                                   QVector3D, QVector3D, QVector3D)
-{
-  // HAS_LIBSLIC3R off: PaintEngine + SceneRaycaster do not exist. No paint.
-  return false;
-}
-void EditorViewModel::clearPaintOnObject(int)
-{
-  // HAS_LIBSLIC3R off: drop only the Qt data layer (no PaintEngine to clear).
-  m_paintData.clear();
-  emit paintDataChanged();
-}
-// v5.16 (UNDO-04): non-lib stub. Without libslic3r there is no
-// FacetsAnnotation to resync from (paint strokes never reach the model).
-void EditorViewModel::resyncPaintSelector(int, int, int)
-{
-}
-// Phase 121 (PAINT-02): stubs for the non-lib build. paintOverlayData returns
-// empty (nothing to overlay without PaintEngine); extrudersColors returns the
-// default cycle so any QML binding still resolves.
-QByteArray EditorViewModel::paintOverlayData() const { return {}; }
-QVariantList EditorViewModel::extrudersColors() const
-{
-  static const char *kCycle[] = {
-      "#009688", "#f44336", "#2196f3", "#ff9800",
-      "#9c27b0", "#4caf50", "#ff5722", "#607d8b",
-  };
-  QVariantList out;
-  const int n = std::max(1, m_mmuExtruderCount);
-  for (int i = 0; i < n; ++i)
-    out.append(QString::fromUtf8(kCycle[size_t(i) % 8]));
-  return out;
-}
-#endif
 
 // Phase 114 (MEASURE-03): out-of-line destructor so the unique_ptr<MeasureEngine>
 // member (forward-declared in the header) destroys where MeasureEngine is
@@ -7036,7 +6884,6 @@ void EditorViewModel::dispatchDragSequentialClearanceCompute()
 {
   if (!m_dragClearanceActive)
     return;
-#ifdef HAS_LIBSLIC3R
   const auto poses = SequentialClearanceCompute::collectInstancePoses(projectService_);
   const quint64 generation = ++m_dragClearanceGeneration;
   auto *watcher = new QFutureWatcher<SequentialPrintClearance>(this);
@@ -7056,7 +6903,6 @@ void EditorViewModel::dispatchDragSequentialClearanceCompute()
   {
     return SequentialClearanceCompute::runCompute(cache, config, poses);
   }));
-#endif
 }
 
 // ---------- object list ----------
@@ -7177,9 +7023,9 @@ int EditorViewModel::synchronizeViewportContext(int targetKind,
         && volumeIndex < projectService_->objectVolumeCount(sourceObjectIndex)
         && (projectService_->objectVolumeCount(sourceObjectIndex) > 1
             || projectService_->objectVolumeType(sourceObjectIndex, volumeIndex)
-                   == int(MockVolumeType::TextEmboss)
+                   == int(ProjectVolumeType::TextEmboss)
             || projectService_->objectVolumeType(sourceObjectIndex, volumeIndex)
-                   == int(MockVolumeType::SvgEmboss));
+                   == int(ProjectVolumeType::SvgEmboss));
     if (hasPartTarget) {
       m_selectedVolumeObjectSourceIndex = sourceObjectIndex;
       m_selectedVolumeIndices.clear();
@@ -7187,10 +7033,10 @@ int EditorViewModel::synchronizeViewportContext(int targetKind,
       m_selectedVolumeIndex = volumeIndex;
       m_contextVolumeIndex = volumeIndex;
       switch (projectService_->objectVolumeType(sourceObjectIndex, volumeIndex)) {
-      case int(MockVolumeType::TextEmboss):
+      case int(ProjectVolumeType::TextEmboss):
         m_contextMenuFamily = ContextMenuText;
         break;
-      case int(MockVolumeType::SvgEmboss):
+      case int(ProjectVolumeType::SvgEmboss):
         m_contextMenuFamily = ContextMenuSvg;
         break;
       default:
@@ -7313,8 +7159,8 @@ bool EditorViewModel::contextActionAvailable(const QString &action) const
     {
       const int volType = projectService_->objectVolumeType(m_contextSourceObjectIndex,
                                                             m_contextVolumeIndex);
-      return volType == int(MockVolumeType::ModelPart)
-          || volType == int(MockVolumeType::ParameterModifier);
+      return volType == int(ProjectVolumeType::ModelPart)
+          || volType == int(ProjectVolumeType::ParameterModifier);
     }
     return hasObject || hasPart;
   }
@@ -8202,7 +8048,6 @@ bool EditorViewModel::zoomToVolume(int sourceIndex, int volumeIndex)
 {
   if (!projectService_ || sourceIndex < 0 || volumeIndex < 0)
     return false;
-#ifdef HAS_LIBSLIC3R
   const Slic3r::Model *model = projectService_->rawModel();
   if (!model || size_t(sourceIndex) >= model->objects.size())
     return false;
@@ -8229,7 +8074,6 @@ bool EditorViewModel::zoomToVolume(int sourceIndex, int volumeIndex)
                               float(worldBox.radius()));
   emit stateChanged();
   return true;
-#endif
   return false;
 }
 
@@ -8576,7 +8420,6 @@ void EditorViewModel::mirrorSelectedObjects(int axis)
   if (!canTransformSelection())
     return;
 
-#ifdef HAS_LIBSLIC3R
   // Sync real model mirror state. P16.8: each mirrored object enters the undo
   // stack as a MirrorCommand (upstream Selection::mirror rides on a
   // Plater::take_snapshot; GUI_Factories.cpp:1109-1125 menu).
@@ -8607,7 +8450,6 @@ void EditorViewModel::mirrorSelectedObjects(int axis)
       m_undoManager->endMacro();
     }
   }
-#endif
 
   // The active viewport handles the visual mirror through its bound state.
   invalidateSliceResultsForCurrentPlate();
@@ -8647,7 +8489,6 @@ void EditorViewModel::autoOrientSelected()
   statusText_ = tr("正在计算最优朝向...");
   emit stateChanged();
 
-#ifdef HAS_LIBSLIC3R
   // 对齐上游 Plater::orient() + OrientJob → Slic3r::orientation::orient(ModelObject*)
   // U9: 上游 orient 前置 take_snapshot("Orient")（Plater.cpp:13630）。摆向
   // 是纯变换（只改 rotation，对象集合与盘成员都不动），而
@@ -8706,16 +8547,6 @@ void EditorViewModel::autoOrientSelected()
   // topology-only by contract.
   emit stateChanged();
 
-#else
-  // Mock mode: signal completion after brief delay
-  QTimer::singleShot(300, this, [this]()
-  {
-    statusText_ = tr("自动朝向完成（Mock）");
-    rebuildObjectEntriesFromService();
-    // S3: pure transform (see the real-path note above).
-    emit stateChanged();
-  });
-#endif
 }
 
 void EditorViewModel::splitSelectedObject()
@@ -8744,7 +8575,6 @@ void EditorViewModel::splitSelectedObject()
   auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Split to objects"), projectService_) : nullptr;
   bool splitDone = false;
 
-#ifdef HAS_LIBSLIC3R
   // 对齐上游 Plater::priv::split_object() → ModelObject::split()
   QList<int> newIndices = projectService_->splitObject(srcIdx);
   if (!newIndices.isEmpty())
@@ -8759,28 +8589,6 @@ void EditorViewModel::splitSelectedObject()
   {
     statusText_ = tr("无法拆分（对象已是最简形式）");
   }
-#else
-  // Mock 模式：基于 AABB 中点切面做模拟拆分
-  const QString origName = (srcIdx >= 0 && srcIdx < m_objects.size())
-                               ? m_objects[srcIdx].name
-                               : tr("对象");
-
-  const QVector4D dims = measureDimensions();
-
-  const int idx1 = projectService_->addObject(origName + tr("_upper"));
-  const int idx2 = projectService_->addObject(origName + tr("_lower"));
-
-  if (idx1 >= 0 && idx2 >= 0) {
-    m_selectedSourceIndices.clear();
-    m_selectedSourceIndices.insert(srcIdx);
-    m_selectedSourceIndices.insert(idx1);
-    m_selectedSourceIndices.insert(idx2);
-    statusText_ = tr("已沿 Y 轴拆分为 2 个部件");
-    splitDone = true;
-  } else {
-    statusText_ = tr("拆分失败");
-  }
-#endif
 
   if (splitDone)
   {
@@ -9153,11 +8961,11 @@ void EditorViewModel::setExtruderForSelectedItems(int extruder)
     const int volType = projectService_->objectVolumeType(objIdx, volIdx);
     // Only MODEL_PART / PARAMETER_MODIFIER volumes take a filament
     // (:5639-5651).
-    if (volType != int(MockVolumeType::ModelPart)
-        && volType != int(MockVolumeType::ParameterModifier))
+    if (volType != int(ProjectVolumeType::ModelPart)
+        && volType != int(ProjectVolumeType::ParameterModifier))
       return;
     int newExtruder = extruder;
-    if (extruder == 0 && volType == int(MockVolumeType::ModelPart))
+    if (extruder == 0 && volType == int(ProjectVolumeType::ModelPart))
     {
       // "Default" on a part resolves to the parent object's extruder
       // (:5659-5666); 1 when the object carries no explicit extruder.
@@ -9902,7 +9710,7 @@ bool EditorViewModel::selectionHasModifierVolume() const
     return false;
   return projectService_->objectVolumeType(m_selectedVolumeObjectSourceIndex,
                                            m_selectedVolumeIndex)
-      == int(MockVolumeType::ParameterModifier);
+      == int(ProjectVolumeType::ParameterModifier);
 }
 
 bool EditorViewModel::addPrimitiveToPlate(int type)
@@ -9959,7 +9767,6 @@ void EditorViewModel::fixMeshForObject(int i)
   if (sourceIndex < 0)
     return;
 
-#ifdef HAS_LIBSLIC3R
   // Align upstream MeshRepairDialog / fix_mesh via its_quadric_edge_collapse + repair
   statusText_ = tr("正在修复网格...");
   emit stateChanged();
@@ -9967,9 +9774,6 @@ void EditorViewModel::fixMeshForObject(int i)
   refreshMeshCacheAndFitHint();
   invalidateSliceResultsForCurrentPlate();
   statusText_ = tr("网格修复完成");
-#else
-  statusText_ = tr("网格修复需要 libslic3r 支持");
-#endif
   emit stateChanged();
 }
 
@@ -11623,7 +11427,6 @@ bool EditorViewModel::exportModel(const QString &filePath, const QString &format
     }
     if (ext == QLatin1String("stl") || ext == QLatin1String("obj"))
     {
-#ifdef HAS_LIBSLIC3R
       Slic3r::Model *liveModel = projectService_->rawModel();
       if (!liveModel)
       {
@@ -11712,11 +11515,6 @@ bool EditorViewModel::exportModel(const QString &filePath, const QString &format
         }, Qt::QueuedConnection);
       });
       return true;
-#else
-      Q_UNUSED(filePath)
-      Q_UNUSED(ext)
-      return false;
-#endif
     }
     statusText_ = tr("不支持的导出格式: %1").arg(format);
     emit stateChanged();
@@ -12772,7 +12570,6 @@ int EditorViewModel::fuzzySkinEffectiveMode(int objectIndex) const
     if (resolved >= 0)
       return resolved;
   }
-#ifdef HAS_LIBSLIC3R
   // Standalone consumers (no ConfigViewModel wired) or a merged surface
   // without the key: an un-edited upstream print preset carries the
   // print_config_def default — Disabled_fuzzy (PrintConfig.cpp:3917) — which
@@ -12780,13 +12577,11 @@ int EditorViewModel::fuzzySkinEffectiveMode(int objectIndex) const
   // default instead of guessing.
   if (const auto *def = Slic3r::print_config_def.get("fuzzy_skin"))
     return def->default_value.get()->getInt();
-#endif
   return -1;
 }
 
 bool EditorViewModel::isFuzzySkinPainted(int objectIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!projectService_ || !projectService_->rawModel() || objectIndex < 0
       || size_t(objectIndex) >= projectService_->rawModel()->objects.size())
     return false;
@@ -12800,10 +12595,6 @@ bool EditorViewModel::isFuzzySkinPainted(int objectIndex) const
     if (mv && mv->is_model_part() && !mv->fuzzy_skin_facets.empty())
       return true;
   return false;
-#else
-  Q_UNUSED(objectIndex);
-  return false;
-#endif
 }
 
 bool EditorViewModel::enableFuzzySkinOnObject(int objectIndex)
@@ -13016,7 +12807,6 @@ QVariantList EditorViewModel::bedShapeProjectionFromStl(const QString &stlPath) 
   // the 2D convex hull of the projected vertices (always one CCW contour —
   // the disjoint-area error branch is not reproduced, registered delta).
   QVariantList out;
-#ifdef HAS_LIBSLIC3R
   if (stlPath.isEmpty() || !QFileInfo::exists(stlPath))
     return out;
   Slic3r::TriangleMesh mesh;
@@ -13063,9 +12853,6 @@ QVariantList EditorViewModel::bedShapeProjectionFromStl(const QString &stlPath) 
     out.append(p.first);
     out.append(p.second);
   }
-#else
-  Q_UNUSED(stlPath);
-#endif
   return out;
 }
 

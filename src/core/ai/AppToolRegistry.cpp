@@ -20,7 +20,7 @@
 #include "core/viewmodels/PreviewViewModel.h"
 #include "core/viewmodels/ProjectViewModel.h"
 #include "core/viewmodels/SettingsViewModel.h"
-#include "qml_gui/Models/ConfigOptionModel.h"
+#include "core/model/ConfigOptionModel.h"
 
 namespace OWzx {
 namespace {
@@ -298,12 +298,10 @@ void AppToolRegistry::buildTools() {
         if (index < names.size())
           o.insert(QStringLiteral("name"), names.at(index));
         o.insert(QStringLiteral("instanceCount"), project_->objectInstanceCount(index));
-#ifdef HAS_LIBSLIC3R
         o.insert(QStringLiteral("triangleCount"), project_->objectTriangleCount(index));
         o.insert(QStringLiteral("volumeMm3"), project_->objectVolume(index));
         o.insert(QStringLiteral("openEdges"), project_->objectOpenEdges(index));
         o.insert(QStringLiteral("repairedErrors"), project_->objectRepairedErrors(index));
-#endif
         QJsonArray volumes;
         const int volumeCount = project_->objectVolumeCount(index);
         for (int vi = 0; vi < volumeCount; ++vi) {

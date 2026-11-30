@@ -5,7 +5,6 @@
 
 #include "MeshRaycaster.h"
 
-#ifdef HAS_LIBSLIC3R
 #include <cassert>
 
 namespace OWzx {
@@ -68,4 +67,3 @@ Slic3r::Vec3f MeshRaycaster::triangleNormal(std::size_t facetIdx) const
 }
 
 } // namespace OWzx
-#endif // HAS_LIBSLIC3R

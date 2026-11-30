@@ -33,7 +33,7 @@
 #include "core/services/SliceService.h"
 #include "core/util/PerfLog.h"
 #include "core/viewmodels/PreviewViewModel.h"
-#include "qml_gui/Renderer/PrepareSceneData.h"
+#include "core/rendering/PrepareSceneData.h"
 
 #ifdef Q_OS_WIN
 #include <windows.h>

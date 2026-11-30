@@ -3,7 +3,7 @@
 #include <QList>
 #include <QVector3D>
 
-#include "qml_gui/Renderer/PrepareSceneData.h"
+#include "core/rendering/PrepareSceneData.h"
 
 // Pure CPU object picking helper for the default RHI path.
 // Uses scene-space PrepareSceneData vertices: ray -> AABB prefilter ->

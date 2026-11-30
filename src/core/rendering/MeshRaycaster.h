@@ -32,12 +32,9 @@
 #include <optional>
 #include <cstddef>
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/AABBMesh.hpp>
 #include <libslic3r/TriangleMesh.hpp>  // indexed_triangle_set, its_face_normals
-#endif
 
-#ifdef HAS_LIBSLIC3R
 namespace OWzx {
 
 // Result of a single ray-triangle intersection against the wrapped ITS.
@@ -113,4 +110,3 @@ private:
 };
 
 } // namespace OWzx
-#endif // HAS_LIBSLIC3R

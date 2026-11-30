@@ -2,7 +2,7 @@
 
 #include <QVector3D>
 
-#include "qml_gui/Renderer/PrepareSceneData.h"
+#include "core/rendering/PrepareSceneData.h"
 
 #include <cfloat>
 #include <cmath>

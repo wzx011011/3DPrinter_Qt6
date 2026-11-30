@@ -90,7 +90,7 @@
 #include "qml_gui/BackendContext.h"
 #include "qml_gui/CameraImageProvider.h"
 #include "qml_gui/Renderer/RhiViewport.h"
-#include "qml_gui/Models/ConfigOptionFilterProxy.h"
+#include "core/model/ConfigOptionFilterProxy.h"
 
 namespace {
 
@@ -708,7 +708,7 @@ void VisualRegressionTests::cleanupTestCase()
           "commits need explicit justification in the commit message (see "
           "tests/visual_baseline/README.md).",
           m_pagesCaptured,
-          m_rewrittenBaselines.isEmpty() ? QString() : QStringLiteral(": "),
+          m_rewrittenBaselines.isEmpty() ? "" : ": ",
           m_rewrittenBaselines.join(QStringLiteral(", ")).toUtf8().constData());
   } else {
     qInfo("[VisualRegression] %d page(s) compared against committed baselines",

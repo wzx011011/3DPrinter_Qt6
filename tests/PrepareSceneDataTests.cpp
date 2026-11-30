@@ -2,7 +2,7 @@
 
 #include "core/rendering/ObjectPicking.h"
 #include "core/rendering/PickingRaycaster.h"
-#include "qml_gui/Renderer/PrepareSceneData.h"
+#include "core/rendering/PrepareSceneData.h"
 
 namespace
 {

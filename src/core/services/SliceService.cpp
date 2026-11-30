@@ -1,6 +1,5 @@
 #include "SliceService.h"
 
-#ifdef HAS_LIBSLIC3R
 // OWzx (Orca 2.5): include libslic3r headers BEFORE Qt — Qt's `emit` macro
 // (defined by the Q* headers above) collides with the parameter named
 // `emit` in the new Fill/FillCornerSmoothing.hpp (Arrange.hpp include
@@ -11,7 +10,6 @@
 #include <libslic3r/Preset.hpp>
 #include <libslic3r/GCode/GCodeProcessor.hpp>
 #include <libslic3r/Utils.hpp>
-#endif
 
 #include "core/services/ProjectService.h"
 #include "core/services/AppSettingsService.h"
@@ -37,7 +35,6 @@
 
 namespace
 {
-#ifdef HAS_LIBSLIC3R
   template <typename PolygonLike>
   void appendPolygonOutline(const PolygonLike &polygon, std::vector<float> &out, float y)
   {
@@ -177,7 +174,6 @@ namespace
       sink->push_back(SliceStepTiming{key, text, percent, timer.elapsed(), 1});
     }
   };
-#endif
 
   QString formatDurationLabel(double seconds)
   {
@@ -369,9 +365,7 @@ SliceService::SliceService(ProjectService *projectService, QObject *parent)
   if (projectService_)
   {
     connect(projectService_, &ProjectService::plateRemoved, this, [this](int printIndex) {
-#ifdef HAS_LIBSLIC3R
       releasePersistentSlice(printIndex);
-#endif
       if (printIndex >= 0 && plateResults_.remove(printIndex) > 0)
         emit resultChanged();
     });
@@ -408,10 +402,8 @@ SliceService::~SliceService()
     activeCancelFlag_->store(true);
   if (activeExportCancelFlag_)
     activeExportCancelFlag_->store(true);
-#ifdef HAS_LIBSLIC3R
   if (Slic3r::Print *active = activePrint_.load(std::memory_order_acquire))
     active->cancel();
-#endif
   // Review P2-4: join EVERY worker this service ever launched -- the slice
   // worker plus the three auxiliary ones -- so none can touch this object
   // (or, via BackendContext ~dtor ordering, the project service) after its
@@ -424,29 +416,17 @@ SliceService::~SliceService()
 
 int SliceService::persistentSliceCount() const
 {
-#ifdef HAS_LIBSLIC3R
   return int(persistentSlices_.size());
-#else
-  return 0;
-#endif
 }
 
 qint64 SliceService::persistentSliceReuseCount() const
 {
-#ifdef HAS_LIBSLIC3R
   return persistentSliceReuseCount_;
-#else
-  return 0;
-#endif
 }
 
 qint64 SliceService::persistentSliceRebuildCount() const
 {
-#ifdef HAS_LIBSLIC3R
   return persistentSliceRebuildCount_;
-#else
-  return 0;
-#endif
 }
 
 int SliceService::progress() const
@@ -549,12 +529,10 @@ void SliceService::clearStoredResult()
   resultFilamentLabel_.clear();
   resultLayerCount_ = 0;
   resultCostLabel_.clear();
-#ifdef HAS_LIBSLIC3R
   // P1: the direct-hand-off payload belongs to the stored result -- drop it
   // with the rest (the delivery id keeps increasing so a stale queued sync
   // can never resurrect it).
   activeProcessorResult_.reset();
-#endif
   emit progressChanged();
 }
 
@@ -626,10 +604,8 @@ void SliceService::clearResults()
   if (wasSlicing && activeCancelFlag_)
   {
     activeCancelFlag_->store(true);
-#ifdef HAS_LIBSLIC3R
     if (Slic3r::Print *active = activePrint_.load(std::memory_order_acquire))
       active->cancel();
-#endif
   }
 
   clearStoredResult();
@@ -639,14 +615,12 @@ void SliceService::clearResults()
   // Review P1-3: project-scoped reset bumps the generation so queued
   // completion lambdas from the discarded context are dropped on arrival.
   ++sliceGeneration_;
-#ifdef HAS_LIBSLIC3R
   // PLATE-PRINT-LIFECYCLE (batch 2): clearResults is the project-scoped reset
   // (import, clear workspace, undo/redo, external scene change) -- those flows
   // can mutate anything, so every idle persistent slot is dropped and the next
   // slice of any plate is a conservative full rebuild. In-flight slots are not
   // in the map (single-ownership handoff) and die on their worker path.
   persistentSlices_.clear();
-#endif
   setAllDomainResultsValid(false);
   emit resultChanged();
   emit sliceResultCleared();
@@ -674,7 +648,6 @@ namespace
   /// Skips keys that don't exist in the config schema
   void injectPresetConfig(Slic3r::DynamicPrintConfig &config, const QHash<QString, QVariant> &presetValues)
   {
-#ifdef HAS_LIBSLIC3R
     for (auto it = presetValues.constBegin(); it != presetValues.constEnd(); ++it)
     {
       const std::string key = it.key().toStdString();
@@ -812,12 +785,10 @@ namespace
         }
       }
     }
-#endif
   }
 
   void restoreGenericEnumMaps(Slic3r::DynamicPrintConfig &config)
   {
-#ifdef HAS_LIBSLIC3R
     for (const std::string &key : config.keys())
     {
       const Slic3r::ConfigOption *option = config.option(key);
@@ -851,13 +822,9 @@ namespace
 
       config.set_key_value(key, restored.release());
     }
-#else
-    Q_UNUSED(config);
-#endif
   }
 } // anonymous namespace
 
-#ifdef HAS_LIBSLIC3R
 // P15.11: shared value-stream packer (see SliceService.h). Identical body to
 // the worker-local helper it replaces so the Print::validate payload format
 // is unchanged; the drag-time preview (SequentialClearanceCompute::runCompute)
@@ -897,7 +864,6 @@ Slic3r::DynamicPrintConfig SliceService::makeResolvedPlateConfig(
   config.normalize_fdm();
   return config;
 }
-#endif
 
 void SliceService::startSlice(const QString &projectName)
 {
@@ -924,16 +890,13 @@ void SliceService::startSlice(const QString &projectName)
   plateResults_.remove(targetResultKey);
   setDomainResultValid(targetPlateIndex, false);
   clearStoredResult();
-#ifdef HAS_LIBSLIC3R
   // PLATE-PRINT-LIFECYCLE (batch 2): drop slots of plates pruned through
   // paths that bypass deletePlate before the reuse decision below.
   reconcilePersistentSlices();
-#endif
   emit resultChanged();
   emit sliceResultCleared();
 
   QString targetPlateLabel;
-#ifdef HAS_LIBSLIC3R
   std::unique_ptr<Slic3r::Model> modelForSlice;
   // PLATE-PRINT-LIFECYCLE (batch 2) incremental-reslice decision (upstream
   // BackgroundSlicingProcess truth: PartPlate keeps a persistent per-plate
@@ -955,7 +918,6 @@ void SliceService::startSlice(const QString &projectName)
   std::shared_ptr<PersistentSlice> reusedSlice;
   quint64 plateGeometrySignature = 0;
   bool reusePersistentPrint = false;
-#endif
   if (projectService_)
   {
     const QStringList plateNames = projectService_->plateNames();
@@ -963,7 +925,6 @@ void SliceService::startSlice(const QString &projectName)
       targetPlateLabel = plateNames[targetPlateIndex];
     else if (targetPlateIndex >= 0)
       targetPlateLabel = QObject::tr("Plate %1").arg(targetPlateIndex + 1);
-#ifdef HAS_LIBSLIC3R
     // The fingerprint is computed on the GUI thread while the model state is
     // stable (O(objects) metadata walk -- no mesh content traversal).
     plateGeometrySignature = projectService_->currentPlateGeometrySignature();
@@ -997,7 +958,6 @@ void SliceService::startSlice(const QString &projectName)
     }
     if (!reusePersistentPrint)
       modelForSlice = projectService_->cloneCurrentPlateModel();
-#endif
   }
 
   if (sourcePath.isEmpty())
@@ -1017,7 +977,6 @@ void SliceService::startSlice(const QString &projectName)
     return;
   }
 
-#ifdef HAS_LIBSLIC3R
   // On the reuse path modelForSlice is intentionally null -- the slot's
   // model already holds the plate objects; only a fresh clone without a
   // reused slot means the plate has no sliceable objects.
@@ -1038,7 +997,6 @@ void SliceService::startSlice(const QString &projectName)
     activeTargetResultKey_ = -1;
     return;
   }
-#endif
 
   slicing_ = true;
   sliceState_ = State::Slicing;
@@ -1071,7 +1029,6 @@ void SliceService::startSlice(const QString &projectName)
   // PLATE-PRINT-LIFECYCLE (batch 2): keep the future so ~SliceService can
   // cancel-then-join the worker (no orphaned worker can race destruction).
   activeSliceFuture_ = QtConcurrent::run([receiver, cancelFlag, sourcePath, targetPlateIndex, targetResultKey, targetPlateLabel
-#ifdef HAS_LIBSLIC3R
                      , modelForSlice = std::move(modelForSlice)
                      // PLATE-PRINT-LIFECYCLE (batch 2): the persistent slot
                      // (null on the full-rebuild path) is handed to THIS
@@ -1079,7 +1036,6 @@ void SliceService::startSlice(const QString &projectName)
                      // touch it until the queued completion lambda runs.
                      , persistentSlot = std::move(reusedSlice)
                      , plateGeometrySignature
-#endif
                      // Review P1-3: project reset generation at start time.
                      , generation = receiver ? receiver->sliceGeneration_ : quint64(0)
                      , outcomePromise = std::move(outcomePromise)
@@ -1115,14 +1071,11 @@ void SliceService::startSlice(const QString &projectName)
     // Declared for BOTH builds so the completion lambda assigns uniformly;
     // the mock path below never fills it (empty timeline = mock truth).
     auto stepTimeline = std::make_shared<std::vector<SliceStepTiming>>();
-#ifdef HAS_LIBSLIC3R
     // P1 (preview direct hand-off): the structured GCodeProcessorResult, born
     // in a shared_ptr and filled in place by Print::export_gcode on the
     // success path (see the export call below). Stays null on cancel/error.
     std::shared_ptr<Slic3r::GCodeProcessorResult> processorResult;
-#endif
 
-#ifdef HAS_LIBSLIC3R
     // PLATE-PRINT-LIFECYCLE (batch 2): true when this run reused a persistent
     // Print (reported by the completion lambda for diagnostics only).
     bool reusedPersistentPrint = false;
@@ -1646,57 +1599,6 @@ void SliceService::startSlice(const QString &projectName)
       receiver->activePrint_.store(nullptr, std::memory_order_release);
       errorText = QObject::tr("Slicing failed");
     }
-#else
-    // Mock mode: simulate slicing progress with fake results
-    Q_UNUSED(sourcePath);
-
-    // Generate mock result values based on plate objects count
-    int objectCount = 0;
-    QString plateLabelForMock = targetPlateLabel;
-    if (receiver && receiver->projectService_) {
-      objectCount = receiver->projectService_->objectNames().size();
-    }
-
-    const int mockLayers = 80 + objectCount * 40;
-    const double mockTimeSecs = 120.0 + objectCount * 180.0;
-    estimatedTimeLabel = formatDurationLabel(mockTimeSecs);
-    resultWeightLabel = QStringLiteral("%1 g").arg(12.5 + objectCount * 8.3, 0, 'f', 1);
-    resultFilamentLabel = QStringLiteral("%1 m").arg(2.5 + objectCount * 1.8, 0, 'f', 1);
-    const double weightKg = (12.5 + objectCount * 8.3) / 1000.0;
-    resultCostLabel = QStringLiteral("$%1").arg(weightKg * 20.0, 0, 'f', 2);
-    resultPlateLabel = plateLabelForMock;
-    resultPlateIndex = targetPlateIndex;
-    outputPath = QStringLiteral("(mock) %1_plate%2.gcode")
-                   .arg(QFileInfo(sourcePath).completeBaseName())
-                   .arg(targetPlateIndex + 1);
-
-    // Simulate progress with 1-second steps
-    const int totalSteps = 5;
-    for (int step = 1; step <= totalSteps; ++step) {
-      if (cancelFlag && cancelFlag->load())
-        break;
-      const int pct = step * 100 / totalSteps;
-      const QStringList labels = {
-        QObject::tr("Preparing slice parameters"),
-        QObject::tr("Generating layers"),
-        QObject::tr("Generating supports"),
-        QObject::tr("Calculating paths"),
-        QObject::tr("Exporting G-code")
-      };
-      // Phase 3: Queued (was Blocking) -- the worker no longer stalls when
-      // the GUI thread is busy; the msleep below already paces the steps.
-      // Progress also rides the outcome future for future-based consumers.
-      outcomePromise.setProgressValue(pct);
-      QMetaObject::invokeMethod(receiver, [receiver, pct, labels, step]() {
-        if (!receiver) return;
-        receiver->progress_ = pct;
-        receiver->statusLabel_ = labels.value(step - 1, QObject::tr("Slicing"));
-        emit receiver->progressChanged();
-        emit receiver->progressUpdated(pct, receiver->statusLabel_);
-      }, Qt::QueuedConnection);
-      QThread::msleep(400);
-    }
-#endif
 
     // Phase 3: fulfill the outcome promise on EVERY exit (the early
     // receiver-gone return below included) so a chained future never hangs.
@@ -1715,7 +1617,6 @@ void SliceService::startSlice(const QString &projectName)
       return;
 
     QMetaObject::invokeMethod(receiver, [receiver, cancelFlag, outputPath, errorText, estimatedTimeLabel, resultWeightLabel, resultPlateLabel, resultPlateIndex, targetResultKey, resultFilamentLabel, resultCostLabel, layerCount, validationWarningText, capturedGeometry, capturedFilamentMap, capturedClearance, stepTimeline
-#ifdef HAS_LIBSLIC3R
                                          // PLATE-PRINT-LIFECYCLE (batch 2):
                                          // on success carries the finished
                                          // persistent Print back to the GUI
@@ -1728,7 +1629,6 @@ void SliceService::startSlice(const QString &projectName)
                                          // still call activePrint_->cancel().
                                          , persistentSlot, reusedPersistentPrint
                                          , processorResult
-#endif
                                          // Review P1-3: generation gate.
                                          , generation
     ]() {
@@ -1816,7 +1716,6 @@ void SliceService::startSlice(const QString &projectName)
         if (currentPlateIndex >= 0)
           receiver->setDomainResultValid(currentPlateIndex, true);
       }
-#ifdef HAS_LIBSLIC3R
       // PLATE-PRINT-LIFECYCLE (batch 2): the slice succeeded and the worker
       // handed the persistent Print back -- re-insert it for the next slice
       // unless the plate vanished mid-slice or the generation moved on (a
@@ -1849,7 +1748,6 @@ void SliceService::startSlice(const QString &projectName)
         // No explicit reset: this completion lambda is const; the shared_ptr
         // copy dies with it right after the re-insert above.
       }
-#endif
       receiver->activeTargetPlateIndex_ = -1;
       receiver->activeTargetResultKey_ = -1;
       qInfo("[SliceService] slice finished plate=%d output=%s layers=%d",
@@ -1899,7 +1797,6 @@ void SliceService::startSlice(const QString &projectName)
     }, Qt::QueuedConnection); });
 }
 
-#ifdef HAS_LIBSLIC3R
 std::shared_ptr<const Slic3r::GCodeProcessorResult> SliceService::activeProcessorResult(
     quint64 *resultId) const
 {
@@ -1912,7 +1809,6 @@ void SliceService::releaseProcessorResult()
 {
   activeProcessorResult_.reset();
 }
-#endif
 
 void SliceService::cancelSlice()
 {
@@ -1921,10 +1817,8 @@ void SliceService::cancelSlice()
 
   activeCancelFlag_->store(true);
   statusLabel_ = QObject::tr("Cancelling slice");
-#ifdef HAS_LIBSLIC3R
   if (Slic3r::Print *active = activePrint_.load(std::memory_order_acquire))
     active->cancel();
-#endif
   emit progressChanged();
   emit stateChanged();
   emit sliceStateChanged();
@@ -1998,7 +1892,6 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
     QString errorText;
     QString estimatedTimeLabel;
 
-#ifdef HAS_LIBSLIC3R
     // P1 (preview direct hand-off): same in-place shared_ptr pattern as the
     // startSlice worker -- the reuse parse fills the structured result where
     // it lives, no value copy, no text re-parse on the GUI thread.
@@ -2021,20 +1914,14 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
     {
       errorText = QObject::tr("Failed to reuse G-code");
     }
-#else
-    Q_UNUSED(localPath);
-    errorText = QObject::tr("Current build does not enable libslic3r");
-#endif
 
     if (!receiver)
       return;
 
     QMetaObject::invokeMethod(receiver, [receiver, cancelFlag, localPath, errorText, estimatedTimeLabel, targetPlateIndex, targetResultKey, targetPlateLabel, previousMeta
-#ifdef HAS_LIBSLIC3R
                                          // P1 (preview direct hand-off): rides
                                          // the same queued delivery chain.
                                          , processorResult
-#endif
                                          ]() {
       if (!receiver)
         return;
@@ -2660,10 +2547,8 @@ void SliceService::clearPlateResults()
   plateResults_.clear();
   // Review P1-3: same generation bump as clearResults.
   ++sliceGeneration_;
-#ifdef HAS_LIBSLIC3R
   // PLATE-PRINT-LIFECYCLE (batch 2): same conservative reset as clearResults.
   persistentSlices_.clear();
-#endif
   setAllDomainResultsValid(false);
   emit resultChanged();
   emit sliceResultCleared();
@@ -2671,7 +2556,6 @@ void SliceService::clearPlateResults()
   emit sliceStateChanged();
 }
 
-#ifdef HAS_LIBSLIC3R
 void SliceService::reconcilePersistentSlices()
 {
   // Drop slots whose stable printIndex no longer resolves to a live plate.
@@ -2700,7 +2584,6 @@ void SliceService::releasePersistentSlice(int printIndex)
   if (persistentSlices_.erase(printIndex) > 0)
     qInfo("[SliceService] persistent print released (plate removed) print id %d", printIndex);
 }
-#endif
 
 void SliceService::removePlateResult(int plateIndex)
 {

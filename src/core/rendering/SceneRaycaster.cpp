@@ -6,7 +6,6 @@
 
 #include "SceneRaycaster.h"
 
-#ifdef HAS_LIBSLIC3R
 #include <limits>
 
 namespace OWzx {
@@ -104,4 +103,3 @@ SceneRaycasterHit SceneRaycaster::hitTest(
 }
 
 } // namespace OWzx
-#endif // HAS_LIBSLIC3R

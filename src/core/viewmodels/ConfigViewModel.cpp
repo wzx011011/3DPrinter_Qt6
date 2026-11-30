@@ -13,13 +13,11 @@
 #include "core/services/OptionToggleRules.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
-#include "qml_gui/Models/ConfigOptionModel.h"
-#include "qml_gui/Models/PresetListModel.h"
+#include "core/model/ConfigOptionModel.h"
+#include "core/model/PresetListModel.h"
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/Preset.hpp>
-#endif
 
 ConfigViewModel::ConfigViewModel(PresetService *presetService, ProjectService *projectService, QObject *parent)
     : QObject(parent), presetService_(presetService), projectService_(projectService)
@@ -27,11 +25,9 @@ ConfigViewModel::ConfigViewModel(PresetService *presetService, ProjectService *p
   printOptions_ = new ConfigOptionModel(this);
   machineOptions_ = new ConfigOptionModel(this);
   filamentOptions_ = new ConfigOptionModel(this);
-#ifdef HAS_LIBSLIC3R
   printOptions_->loadFromUpstreamSchema();
   machineOptions_->loadMachineSchema();
   filamentOptions_->loadFilamentSchema();
-#endif
   presetList_ = new PresetListModel(this);
   refreshPresetListModel();
 
@@ -3010,10 +3006,6 @@ QVariantList ConfigViewModel::editGcodeParamGroups(const QString &customGcodeKey
   // real libslic3r ConfigDefs, exactly like upstream -- no hardcoded key
   // lists on the QML side.
   QVariantList groups;
-#ifndef HAS_LIBSLIC3R
-  Q_UNUSED(customGcodeKey);
-  return groups;
-#else
   using namespace Slic3r;
 
   // Function-local statics for the placeholder defs upstream keeps as dialog
@@ -3180,7 +3172,6 @@ QVariantList ConfigViewModel::editGcodeParamGroups(const QString &customGcodeKey
   }
 
   return groups;
-#endif
 }
 
 QString ConfigViewModel::valueChainForKey(const QString &key) const

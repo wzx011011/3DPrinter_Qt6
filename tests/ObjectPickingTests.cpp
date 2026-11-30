@@ -18,8 +18,8 @@
 #include "core/rendering/GizmoMath.h"
 #include "core/rendering/ObjectPicking.h"
 #include "core/rendering/PickingRaycaster.h"
-#include "core/rendering/SceneRaycaster.h"
-#include "qml_gui/Renderer/PrepareSceneData.h"
+#include "core/rendering/SceneTransforms.h"
+#include "core/rendering/PrepareSceneData.h"
 
 #include <algorithm>
 

@@ -16,6 +16,12 @@ This repository is an OrcaSlicer-to-Qt6/QML migration project for OWzx Slicer.
 - Every restored module must record the screenshot region, upstream source files, Qt/QML targets, required behavior list, remaining gaps, and verification method.
 - If screenshot evidence and upstream behavior appear to disagree, stop and classify the gap before implementing product behavior.
 
+## Optimal Solution & High-Quality Engineering (No Shortcuts)
+
+- Always design and implement the **architecturally and engineering-wise optimal solution**; never simplify, cut corners, or settle for a degraded/workaround implementation unless the user explicitly asks for one.
+- Fix structural debt at its root (monolithic classes, inverted module dependencies, heavy binary payloads crossing QML bindings, coarse catch-all signals, parallel dual sources of truth, main-thread blocking work) rather than layering patches on top of flawed abstractions.
+- Treat software quality as non-negotiable: enforce strict one-way module boundaries, minimize redundant copies, handle edge/error states completely, and lock behavior with real behavioral tests rather than superficial checks.
+
 ## Completeness Over Legacy Compatibility
 
 - Future milestones must implement the complete target behavior for their declared scope, not an MVP or partial compatibility layer unless the user explicitly asks for an MVP.

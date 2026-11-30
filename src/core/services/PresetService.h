@@ -303,7 +303,6 @@ private:
   /// loadSingleVendor / availableVendorNames.
   QString resolveProfilesDir() const;
 
-#ifdef HAS_LIBSLIC3R
   /// 从上游 vendor JSON 预设文件加载真实预设（对齐上游 PresetBundle::load_vendor_configs_from_json）
   bool loadVendorPresets();
   /// 加载单个厂商的全部预设（machine/filament/process）。厂商无关：读
@@ -311,7 +310,6 @@ private:
   /// 子目录。对齐上游 ConfigWizard BundleMap::load 的单厂商路径。返回加载的
   /// 预设数（0 表示失败或空）。已加载的厂商会被跳过（m_loadedVendors 去重）。
   int loadSingleVendor(const QString &profilesDir, const QString &vendorFileName);
-#endif
 public:
   /// 列出 profiles 目录下所有可用厂商 JSON 文件名（不含路径和 .json 后缀）。
   /// 不加载任何预设，只扫描文件名供 ConfigWizard 厂商选择器使用。
@@ -327,7 +325,6 @@ public:
   Q_INVOKABLE QString selectedPrinterModel() const;
   Q_INVOKABLE void setSelectedPrinterModel(const QString &model);
 private:
-#ifdef HAS_LIBSLIC3R
   /// 从上游 print_config_def schema 提取所有默认值到 __upstream_defaults__
   void loadUpstreamSchemaDefaults();
   // OWzx slice-density parity: lay ecosystem line widths + arc fitting over
@@ -339,5 +336,4 @@ private:
   QHash<QString, QVariant> resolveInheritance(const QString &presetName, const QString &filePath,
                                                QMap<QString, QHash<QString, QVariant>> &resolvedConfigs,
                                                QMap<QString, QString> &inheritMap);
-#endif
 };

@@ -6,7 +6,7 @@
 // GizmoCenter only needs the POD bounds fields, but the batch type lives in
 // PrepareSceneData.h. That header is lightweight (Qt Core only - no QRhi,
 // no libslic3r), so including it here keeps this header test-friendly.
-#include "qml_gui/Renderer/PrepareSceneData.h"
+#include "core/rendering/PrepareSceneData.h"
 
 // Gizmo center computation (Phase 67, GWIRE-02). Free functions in a namespace
 // so they can be unit-tested without linking the full RhiViewportRenderer

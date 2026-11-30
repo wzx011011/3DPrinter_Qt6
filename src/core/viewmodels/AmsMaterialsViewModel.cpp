@@ -1,14 +1,10 @@
 #include "AmsMaterialsViewModel.h"
 
-// S6: the default slot colors are the ThemeTokens values (status info /
-// error, accent, warning) — the former hex copies behind a "keep in sync"
-// comment are gone. The table lives in the renderer header because the
-// owzx_qml -> owzx_app_core target edge is one-way (see RhiViewport.h).
-// The DARK palette side is read deliberately: these are theme-independent
-// demo filament swatches anchored to the dark-side values, byte-identical
-// to pre-S6 behavior.
-#include "qml_gui/Renderer/RhiViewport.h"
+// Default slot colors are read from ThemeTokens (src/core/theme/ThemeTokens.h),
+// keeping core viewmodels strictly decoupled from src/qml_gui.
+#include "core/theme/ThemeTokens.h"
 
+#include <QColor>
 #include <QSettings>
 
 // P8.4 / Phase 201 (v5.6) -- AmsMaterialsViewModel implementation.

@@ -1,8 +1,7 @@
 #include "PrepareSceneData.h"
 
-// Q8(5): single source of the plate-grid layout (gap 1/5, stride,
-// col/row decode) shared with the model side (PartPlateList.cpp).
-#include "core/model/PartPlateList.h"
+// Single source of the plate-grid layout formula shared with PartPlateList.
+#include "core/model/PartPlateGridLayout.h"
 
 #include "core/rendering/PickingRaycaster.h"
 

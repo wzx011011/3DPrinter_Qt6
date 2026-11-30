@@ -8,7 +8,7 @@
 // (Qt Core only — no QRhi, no libslic3r), so including it here keeps this
 // helper testable without linking the full renderer (mirrors the GizmoCenter.h
 // pattern at src/core/rendering/GizmoCenter.h).
-#include "qml_gui/Renderer/PrepareSceneData.h"
+#include "core/rendering/PrepareSceneData.h"
 
 // X3 (2026-10-14): the Phase 92 "screenshot-driven approximation" is retired.
 // The struct keeps ONLY the honest geometry — the world AABB centers, the

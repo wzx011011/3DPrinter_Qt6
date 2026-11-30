@@ -751,6 +751,9 @@ private slots:
   // dialogs keep their source disclosure locks here (S7-transition).
   void mockSurfacesCarryUserVisibleDisclosure();
   void wizardAndWipeTowerBindConfigViewModelOnly();
+  // Phase A architecture boundary locks: one-way core<-qml_gui edge, no
+  // parallel m_mockVolumes mirror, and no retired HAS_LIBSLIC3R dead branches.
+  void architectureBoundaryGuards();
   void previewWave5SliderSourceAudit();
   void previewWave5GcodeWindowAndAddMenuHonesty();
   // Phase 239 (ENGN-01..03): slicing engine semantics source audits --
@@ -1385,7 +1388,7 @@ void QmlUiAuditTests::prepareViewportBindsBedAndPlateContext()
   // renderer translucent pass, with both pages binding the arrays.
   const QString rendererHeader = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.h"));
   const QString rendererSource = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
-  const QString sceneHeader = readSource(QStringLiteral("src/qml_gui/Renderer/PrepareSceneData.h"));
+  const QString sceneHeader = readSource(QStringLiteral("src/core/rendering/PrepareSceneData.h"));
   const QString serviceHeader = readSource(QStringLiteral("src/core/services/ProjectService.h"));
   const QString previewPage = readSource(QStringLiteral("src/qml_gui/pages/PreviewPage.qml"));
   QVERIFY2(serviceHeader.contains(QStringLiteral("meshBatchVolumeTypes"))
@@ -1405,7 +1408,7 @@ void QmlUiAuditTests::prepareViewportBindsBedAndPlateContext()
   QVERIFY2(rendererHeader.contains(QStringLiteral("m_modelLitBlendPipeline"))
                && rendererHeader.contains(QStringLiteral("m_modelTranslucentBatches")),
            "RhiViewportRenderer must own the translucent model pass resources");
-  const QString sceneSource = readSource(QStringLiteral("src/qml_gui/Renderer/PrepareSceneData.cpp"));
+  const QString sceneSource = readSource(QStringLiteral("src/core/rendering/PrepareSceneData.cpp"));
   QVERIFY2(sceneSource.contains(QStringLiteral("MODEL_MIDIFIER_COL"))
                && sceneSource.contains(QStringLiteral("adjust_color_for_rendering"))
                && sceneSource.contains(QStringLiteral("UNPRINTABLE_COLOR")),
@@ -1524,8 +1527,8 @@ void QmlUiAuditTests::rhiViewportRendererGatesBedSurfacesOnLookingDown()
 {
   const QString rendererHeader = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.h"));
   const QString rendererSource = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
-  const QString sceneHeader = readSource(QStringLiteral("src/qml_gui/Renderer/PrepareSceneData.h"));
-  const QString sceneSource = readSource(QStringLiteral("src/qml_gui/Renderer/PrepareSceneData.cpp"));
+  const QString sceneHeader = readSource(QStringLiteral("src/core/rendering/PrepareSceneData.h"));
+  const QString sceneSource = readSource(QStringLiteral("src/core/rendering/PrepareSceneData.cpp"));
   QVERIFY2(!rendererHeader.isEmpty(), "Unable to read RhiViewportRenderer.h");
   QVERIFY2(!rendererSource.isEmpty(), "Unable to read RhiViewportRenderer.cpp");
   QVERIFY2(!sceneSource.isEmpty(), "Unable to read PrepareSceneData.cpp");
@@ -2922,8 +2925,8 @@ void QmlUiAuditTests::rhiMultiSelectUnionCenterPropertyChain()
   QVERIFY2(viewportSource.contains(QStringLiteral("GizmoCenter::fromSelectedIndices")),
            "P15.11: RhiViewport gizmo picking must reuse the multi-select union center");
 
-  const QString sceneHeader = readSource(QStringLiteral("src/qml_gui/Renderer/PrepareSceneData.h"));
-  const QString sceneSource = readSource(QStringLiteral("src/qml_gui/Renderer/PrepareSceneData.cpp"));
+  const QString sceneHeader = readSource(QStringLiteral("src/core/rendering/PrepareSceneData.h"));
+  const QString sceneSource = readSource(QStringLiteral("src/core/rendering/PrepareSceneData.cpp"));
   QVERIFY2(!sceneHeader.isEmpty(), "Unable to read PrepareSceneData.h");
   QVERIFY2(!sceneSource.isEmpty(), "Unable to read PrepareSceneData.cpp");
   // (d) Scene data: list setter + accessor alongside the single-index pair.
@@ -5623,11 +5626,9 @@ void QmlUiAuditTests::projectServiceWrites3mfThumbnails()
   QVERIFY2(!src.contains(QStringLiteral("deferred to THUMB-03")),
            "ProjectService.cpp must not retain the 'deferred to THUMB-03' marker at the thumbnail populate sites");
 
-  // (5) HAS_LIBSLIC3R guard present around the write-side code (the store
-  //     call is guarded at ProjectService.cpp:5109; the thumbnail
-  //     populate must inherit the same guard).
-  QVERIFY2(src.contains(QStringLiteral("#ifdef HAS_LIBSLIC3R")),
-           "ProjectService.cpp must guard the libslic3r write-side under #ifdef HAS_LIBSLIC3R");
+  // (5) Write-side store_bbs_3mf runs unconditionally on the real libslic3r path.
+  QVERIFY2(src.contains(QStringLiteral("store_bbs_3mf(")),
+           "ProjectService.cpp must write 3MF via store_bbs_3mf");
 }
 
 void QmlUiAuditTests::wipeTowerReadbackAndRenderAnchorsPresent()
@@ -8445,16 +8446,16 @@ void QmlUiAuditTests::v50EmbossWiringAndSvgWired()
   // reloads with correct geometry but currently not as a re-editable TextEmboss.
   QVERIFY2(projSvc.contains(QStringLiteral("Slic3r::ModelVolumeType::MODEL_PART")),
            "EMB-06: addTextVolume must add the volume as MODEL_PART (so geometry round-trips through 3MF)");
-  QVERIFY2(projSvc.contains(QStringLiteral("MockVolumeType::TextEmboss")),
-           "EMB-06: the mock-side tag must remain TextEmboss (session-time identity)");
+  QVERIFY2(projSvc.contains(QStringLiteral("ProjectVolumeType::TextEmboss")),
+           "EMB-06: text emboss volumes must map to ProjectVolumeType::TextEmboss");
 
   // EMB-07: SVG emboss path must use the real libslic3r loader.
   QVERIFY2(projSvcH.contains(QStringLiteral("addSvgVolume")),
            "EMB-07: ProjectService must expose addSvgVolume");
   QVERIFY2(projSvc.contains(QStringLiteral("svgModel.read_from_file")),
            "EMB-07: addSvgVolume must call Model::read_from_file (real libslic3r SVG loader)");
-  QVERIFY2(projSvc.contains(QStringLiteral("MockVolumeType::SvgEmboss")),
-           "EMB-07: SVG volumes must be tagged MockVolumeType::SvgEmboss");
+  QVERIFY2(projSvc.contains(QStringLiteral("ProjectVolumeType::SvgEmboss")),
+           "EMB-07: SVG volumes must map to ProjectVolumeType::SvgEmboss");
 }
 
 void QmlUiAuditTests::v50PresetIniAndCreateDialogWired()
@@ -8939,7 +8940,7 @@ void QmlUiAuditTests::v51EmbossTextMetadataRoundTripWired()
   //     re-editable in the Emboss panel instead of opaque geometry.
   QVERIFY2(projCpp.contains(QStringLiteral("vol->text_configuration.has_value()")),
            "CLOS-02: objectVolumeType/objectVolumeTypeLabel must check text_configuration.has_value() to restore TextEmboss tag");
-  QVERIFY2(projCpp.contains(QStringLiteral("MockVolumeType::TextEmboss")),
+  QVERIFY2(projCpp.contains(QStringLiteral("ProjectVolumeType::TextEmboss")),
            "CLOS-02: load-side type detection must return the TextEmboss enum value for emboss volumes");
 }
 
@@ -10137,7 +10138,7 @@ void QmlUiAuditTests::v54RegressionLocked()
   // Anchor the vector-type cases so a future refactor can't silently drop them
   // (which would re-introduce the bb3-sync regression of empty default values).
   {
-    const QString modelCpp = readSource(QStringLiteral("src/qml_gui/Models/ConfigOptionModel.cpp"));
+    const QString modelCpp = readSource(QStringLiteral("src/core/model/ConfigOptionModel.cpp"));
     QVERIFY2(modelCpp.contains(QStringLiteral("case Slic3r::coFloats:")),
              "REGRESS-08/FEAT-04: ConfigOptionModel::extractDefault must handle coFloats "
              "(bb3-sync regression fix -- vector fields need values[0] default)");
@@ -10607,7 +10608,7 @@ void QmlUiAuditTests::prepareViewportAnchorsPlateClustersToWorld()
   // upstream icon geometry, RhiViewport builds the atlas + ground quads and
   // owns ground-plane picking, the renderer draws them depth-tested after
   // the bed texture.
-  const QString sceneHeader = readSource(QStringLiteral("src/qml_gui/Renderer/PrepareSceneData.h"));
+  const QString sceneHeader = readSource(QStringLiteral("src/core/rendering/PrepareSceneData.h"));
   const QString viewportHeader = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.h"));
   const QString viewportSource = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.cpp"));
   const QString rendererSource = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
@@ -10765,7 +10766,7 @@ void QmlUiAuditTests::v515BedTextureAndModelLitWired()
 {
   const QString renderer = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
   const QString viewportH = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.h"));
-  const QString sceneData = readSource(QStringLiteral("src/qml_gui/Renderer/PrepareSceneData.cpp"));
+  const QString sceneData = readSource(QStringLiteral("src/core/rendering/PrepareSceneData.cpp"));
   const QString presetSvc = readSource(QStringLiteral("src/core/services/PresetService.cpp"));
   const QString configVm = readSource(QStringLiteral("src/core/viewmodels/ConfigViewModel.cpp"));
   const QString editorVm = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.cpp"));
@@ -10853,8 +10854,8 @@ void QmlUiAuditTests::v516BedExcludeAndHeightLimitWired()
   const QString editorVm = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.cpp"));
   const QString viewportH = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.h"));
   const QString viewport = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.cpp"));
-  const QString sceneDataH = readSource(QStringLiteral("src/qml_gui/Renderer/PrepareSceneData.h"));
-  const QString sceneData = readSource(QStringLiteral("src/qml_gui/Renderer/PrepareSceneData.cpp"));
+  const QString sceneDataH = readSource(QStringLiteral("src/core/rendering/PrepareSceneData.h"));
+  const QString sceneData = readSource(QStringLiteral("src/core/rendering/PrepareSceneData.cpp"));
   const QString renderer = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
   const QString preparePage = readSource(QStringLiteral("src/qml_gui/pages/PreparePage.qml"));
   QVERIFY2(!editorVmH.isEmpty(), "Unable to read EditorViewModel.h");
@@ -11501,7 +11502,7 @@ void QmlUiAuditTests::previewCompletionSourceAudit()
 {
   const QString rendererCpp = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
   const QString rendererH = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.h"));
-  const QString prepareSceneH = readSource(QStringLiteral("src/qml_gui/Renderer/PrepareSceneData.h"));
+  const QString prepareSceneH = readSource(QStringLiteral("src/core/rendering/PrepareSceneData.h"));
   const QString previewPage = readSource(QStringLiteral("src/qml_gui/pages/PreviewPage.qml"));
   const QString layerRail = readSource(QStringLiteral("src/qml_gui/components/PreviewLayerRail.qml"));
   const QString visFilter = readSource(QStringLiteral("src/qml_gui/components/VisibilityFilter.qml"));
@@ -11509,7 +11510,7 @@ void QmlUiAuditTests::previewCompletionSourceAudit()
   const QString legend = readSource(QStringLiteral("src/qml_gui/components/Legend.qml"));
   const QString softwareVp = readSource(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.cpp"));
   const QString previewVmCpp = readSource(QStringLiteral("src/core/viewmodels/PreviewViewModel.cpp"));
-  const QString prepSceneCpp = readSource(QStringLiteral("src/qml_gui/Renderer/PrepareSceneData.cpp"));
+  const QString prepSceneCpp = readSource(QStringLiteral("src/core/rendering/PrepareSceneData.cpp"));
   QVERIFY2(!rendererCpp.isEmpty(), "Unable to read RhiViewportRenderer.cpp");
   QVERIFY2(!rendererH.isEmpty(), "Unable to read RhiViewportRenderer.h");
   QVERIFY2(!prepareSceneH.isEmpty(), "Unable to read PrepareSceneData.h");
@@ -12385,4 +12386,62 @@ void QmlUiAuditTests::wizardAndWipeTowerBindConfigViewModelOnly()
   QVERIFY2(wizard.contains(QStringLiteral("Backend.configViewModel"))
                && wipeTower.contains(QStringLiteral("Backend.configViewModel")),
            "LAYERING: wizard/wipe-tower dialogs must bind configViewModel");
+}
+
+void QmlUiAuditTests::architectureBoundaryGuards()
+{
+  const QDir root(QStringLiteral(QT_TESTCASE_SOURCEDIR));
+  const QString coreDir = root.filePath(QStringLiteral("src/core"));
+  const QString srcDir = root.filePath(QStringLiteral("src"));
+
+  const QRegularExpression reverseIncludeRe(
+      QStringLiteral(R"(^\s*#\s*include\s*["<][^">]*qml_gui/)"),
+      QRegularExpression::MultilineOption);
+  const QRegularExpression mockVolumeRe(
+      QStringLiteral(R"(\b(?:m_mockVolumes|MockVolumeEntry|MockVolumeType)\b)"));
+  const QRegularExpression hasLibslic3rDirectiveRe(
+      QStringLiteral(R"(^\s*#\s*ifn?def\s+HAS_LIBSLIC3R\b)"),
+      QRegularExpression::MultilineOption);
+
+  QStringList reverseIncludeHits;
+  {
+    QDirIterator it(coreDir, {QStringLiteral("*.h"), QStringLiteral("*.hpp"),
+                              QStringLiteral("*.cpp"), QStringLiteral("*.mm")},
+                    QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+      const QString filePath = it.next();
+      QFile file(filePath);
+      QVERIFY2(file.open(QIODevice::ReadOnly | QIODevice::Text), qPrintable(filePath));
+      const QString text = QString::fromUtf8(file.readAll());
+      if (reverseIncludeRe.match(text).hasMatch())
+        reverseIncludeHits.append(root.relativeFilePath(filePath));
+    }
+  }
+  QVERIFY2(reverseIncludeHits.isEmpty(),
+           qPrintable(QStringLiteral("ARCH-BOUNDARY: src/core must not include src/qml_gui headers: %1")
+                          .arg(reverseIncludeHits.join(QStringLiteral(", ")))));
+
+  QStringList mockVolumeHits;
+  QStringList hasLibslic3rHits;
+  {
+    QDirIterator it(srcDir, {QStringLiteral("*.h"), QStringLiteral("*.hpp"),
+                             QStringLiteral("*.cpp"), QStringLiteral("*.mm")},
+                    QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+      const QString filePath = it.next();
+      QFile file(filePath);
+      QVERIFY2(file.open(QIODevice::ReadOnly | QIODevice::Text), qPrintable(filePath));
+      const QString text = QString::fromUtf8(file.readAll());
+      if (mockVolumeRe.match(text).hasMatch())
+        mockVolumeHits.append(root.relativeFilePath(filePath));
+      if (hasLibslic3rDirectiveRe.match(text).hasMatch())
+        hasLibslic3rHits.append(root.relativeFilePath(filePath));
+    }
+  }
+  QVERIFY2(mockVolumeHits.isEmpty(),
+           qPrintable(QStringLiteral("ARCH-BOUNDARY: retired m_mockVolumes/MockVolume symbol found in: %1")
+                          .arg(mockVolumeHits.join(QStringLiteral(", ")))));
+  QVERIFY2(hasLibslic3rHits.isEmpty(),
+           qPrintable(QStringLiteral("ARCH-BOUNDARY: retired HAS_LIBSLIC3R preprocessor branch found in: %1")
+                          .arg(hasLibslic3rHits.join(QStringLiteral(", ")))));
 }

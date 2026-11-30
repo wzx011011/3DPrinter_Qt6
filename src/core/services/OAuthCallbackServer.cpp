@@ -104,6 +104,10 @@ void OAuthCallbackServer::handleConnection()
         return;
     }
     while (QTcpSocket *socket = server_->nextPendingConnection()) {
+        // Reparent accepted sockets to this server wrapper so stop()'s
+        // server_->deleteLater() does not destroy an in-flight socket before
+        // its queued 302 response finishes flushing.
+        socket->setParent(this);
         connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
         // The request is complete when the blank line terminates the headers;
         // there is never a request body on this endpoint.
@@ -141,6 +145,7 @@ void OAuthCallbackServer::handleConnection()
             socket->write(kRedirectHead, int(qstrlen(kRedirectHead)));
             socket->write(bounce);
             socket->write("\r\n\r\n", 4);
+            socket->flush();
             socket->disconnectFromHost();
             if (!code.isEmpty()) {
                 codeCaptured_ = true;

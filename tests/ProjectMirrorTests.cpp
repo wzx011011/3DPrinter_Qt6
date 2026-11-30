@@ -53,9 +53,8 @@ class ProjectMirrorTests final : public QObject {
   // Mirror-consistency contract of the converged rebuild helper.
   void mirrorsTrackModelCountAfterStructuralOps();
   void jsonRoundTripPreservesInstancePositions();
+  void volumeCrudAndExtruderOperateOnRealModelWithoutMirror();
 };
-
-#ifdef HAS_LIBSLIC3R
 
 void ProjectMirrorTests::changeVolumeTypeWorksOnFileImportedObject()
 {
@@ -165,14 +164,39 @@ void ProjectMirrorTests::jsonRoundTripPreservesInstancePositions()
   QCOMPARE(reloaded.objectPosition(1), pos1);
 }
 
-#else  // !HAS_LIBSLIC3R
+void ProjectMirrorTests::volumeCrudAndExtruderOperateOnRealModelWithoutMirror()
+{
+  ProjectService service;
+  const int objIdx = service.addPrimitiveToPlate(0);
+  QVERIFY(objIdx >= 0);
+  QCOMPARE(service.objectVolumeCount(objIdx), 1);
+  QCOMPARE(service.objectVolumeType(objIdx, 0), int(ProjectVolumeType::ModelPart));
 
-void ProjectMirrorTests::changeVolumeTypeWorksOnFileImportedObject() { QSKIP("requires libslic3r"); }
-void ProjectMirrorTests::changeVolumeTypeStillRejectsInvalidIndices() { QSKIP("requires libslic3r"); }
-void ProjectMirrorTests::mirrorsTrackModelCountAfterStructuralOps() { QSKIP("requires libslic3r"); }
-void ProjectMirrorTests::jsonRoundTripPreservesInstancePositions() { QSKIP("requires libslic3r"); }
+  // Add modifier and negative primitive volumes directly onto Slic3r::Model.
+  QVERIFY2(service.addVolume(objIdx, int(ProjectVolumeType::ParameterModifier)),
+           qPrintable(service.lastError()));
+  QCOMPARE(service.objectVolumeCount(objIdx), 2);
+  QCOMPARE(service.objectVolumeType(objIdx, 1), int(ProjectVolumeType::ParameterModifier));
 
-#endif
+  QVERIFY2(service.addPrimitive(objIdx, 0, int(ProjectVolumeType::NegativeVolume)),
+           qPrintable(service.lastError()));
+  QCOMPARE(service.objectVolumeCount(objIdx), 3);
+  QCOMPARE(service.objectVolumeType(objIdx, 2), int(ProjectVolumeType::NegativeVolume));
+
+  // Per-volume extruder override round-trips through ModelVolume::config;
+  // passing -1 erases the override and inherits the parent default extruder.
+  const int defaultExtruder = service.volumeExtruderId(objIdx, 1);
+  QVERIFY(service.setVolumeExtruderId(objIdx, 1, 2));
+  QCOMPARE(service.volumeExtruderId(objIdx, 1), 2);
+  QVERIFY(service.setVolumeExtruderId(objIdx, 1, -1));
+  QCOMPARE(service.volumeExtruderId(objIdx, 1), defaultExtruder);
+
+  // Deleting secondary volumes succeeds; deleting the last ModelPart is rejected.
+  QVERIFY(service.deleteObjectVolume(objIdx, 2));
+  QVERIFY(service.deleteObjectVolume(objIdx, 1));
+  QCOMPARE(service.objectVolumeCount(objIdx), 1);
+  QVERIFY(!service.deleteObjectVolume(objIdx, 0));
+}
 
 QTEST_MAIN(ProjectMirrorTests)
 #include "ProjectMirrorTests.moc"

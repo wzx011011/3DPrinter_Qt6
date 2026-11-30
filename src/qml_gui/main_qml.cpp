@@ -28,7 +28,7 @@
 #include "qml_gui/Renderer/RhiBackendSelector.h"
 #include "qml_gui/Renderer/RhiViewport.h"
 #include "qml_gui/Renderer/SoftwareViewport.h"
-#include "qml_gui/Models/ConfigOptionFilterProxy.h"
+#include "core/model/ConfigOptionFilterProxy.h"
 #include "core/debug/CrashHandlerWin.h"
 
 #ifdef Q_OS_WIN

@@ -2,7 +2,7 @@
 
 #include "core/services/PluginOverrides.h"
 #include "core/util/PrintableArea.h"
-#include "qml_gui/Models/OptionLabelTable.h"
+#include "core/model/OptionLabelTable.h"
 
 #include <QByteArray>
 #include <algorithm>
@@ -15,11 +15,9 @@
 #include <climits>
 #include <initializer_list>
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/Config.hpp>
 #include <libslic3r/Preset.hpp>
-#endif
 
 namespace
 {
@@ -1393,7 +1391,6 @@ void ConfigOptionModel::setPointCoord(int row, int axis, double coord)
 
 namespace
 {
-#ifdef HAS_LIBSLIC3R
   // Map upstream ConfigOptionType to Qt6 type string
   QString mapType(Slic3r::ConfigOptionType t)
   {
@@ -1569,7 +1566,6 @@ namespace
   }
 
 
-#endif // HAS_LIBSLIC3R
 
   struct ProcessGroupDefinition
   {
@@ -1911,7 +1907,6 @@ namespace
     return result;
   }
 
-#ifdef HAS_LIBSLIC3R
   // Preset::print_options() includes a small set of source-backed preset fields
   // that TabPrint intentionally does not render as editable rows.
   static const QSet<QString> &processNonUiPresetKeys()
@@ -1986,7 +1981,6 @@ namespace
 
 
 
-#endif // HAS_LIBSLIC3R
 
 } // anonymous namespace
 
@@ -2478,11 +2472,7 @@ int ConfigOptionModel::processOptionRank(const QString &page, const QString &gro
 
 QStringList ConfigOptionModel::processMappingErrors() const
 {
-#ifdef HAS_LIBSLIC3R
   return auditProcessManifest();
-#else
-  return {};
-#endif
 }
 
 bool ConfigOptionModel::matchesLineMember(int row, const QString &headKey, int viewMode) const
@@ -2537,7 +2527,6 @@ void ConfigOptionModel::assignProcessHierarchyMetadata()
   }
 }
 
-#ifdef HAS_LIBSLIC3R
 
 void ConfigOptionModel::loadSchemaFromKeys(const char *const keys[])
 {
@@ -2705,7 +2694,6 @@ void ConfigOptionModel::loadFilamentSchema()
   loadTierSchema(1);
 }
 
-#endif // HAS_LIBSLIC3R
 
 void ConfigOptionModel::setToggleState(const QSet<QString> &hiddenKeys, const QSet<QString> &disabledKeys)
 {

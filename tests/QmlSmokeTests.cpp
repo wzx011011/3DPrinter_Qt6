@@ -55,7 +55,7 @@
 #include "qml_gui/CameraImageProvider.h"
 #include "qml_gui/Renderer/RhiViewport.h"
 #include "qml_gui/Renderer/SoftwareViewport.h"
-#include "qml_gui/Models/ConfigOptionFilterProxy.h"
+#include "core/model/ConfigOptionFilterProxy.h"
 
 #include <QSignalSpy>
 

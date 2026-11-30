@@ -69,13 +69,10 @@
 #include <optional>
 #include <utility>
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/Point.hpp>  // Vec3f, Vec3d, Transform3d (via Point.hpp -> Eigen)
 #include <libslic3r/TriangleSelector.hpp>
 #include <libslic3r/TriangleMesh.hpp>  // TriangleMesh, indexed_triangle_set
-#endif
 
-#ifdef HAS_LIBSLIC3R
 namespace OWzx {
 
 // Brush cursor shape. Mirrors TriangleSelector::CursorType
@@ -404,4 +401,3 @@ Slic3r::TriangleSelector::ClippingPlane buildPaintClippingPlane(
     const Slic3r::Transform3d &worldTransform);
 
 } // namespace OWzx
-#endif // HAS_LIBSLIC3R

@@ -7,7 +7,7 @@
 #include "core/debug/CrashHandlerWin.h"
 #include "qml_gui/Renderer/RhiViewport.h"
 #include "qml_gui/Renderer/SoftwareViewport.h"
-#include "qml_gui/Renderer/ViewportContextHit.h"
+#include "core/rendering/ViewportContextHit.h"
 
 namespace
 {

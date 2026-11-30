@@ -70,9 +70,9 @@
 #include "core/viewmodels/ProjectViewModel.h"
 #include "core/viewmodels/SettingsViewModel.h"
 #include "qml_gui/BackendContext.h"
-#include "qml_gui/Models/ConfigOptionFilterProxy.h"
-#include "qml_gui/Models/ConfigOptionModel.h"
-#include "qml_gui/Renderer/PrepareSceneData.h"
+#include "core/model/ConfigOptionFilterProxy.h"
+#include "core/model/ConfigOptionModel.h"
+#include "core/rendering/PrepareSceneData.h"
 // SEL-MODIFIERS-RECT: static projection/containment helpers (pure, no QRhi
 // instantiation) reused by the rubber-band selection test.
 #include "qml_gui/Renderer/RhiViewport.h"

@@ -2,7 +2,6 @@
 
 #include "core/services/SliceService.h"
 #include "core/services/ProjectService.h"
-#ifdef HAS_LIBSLIC3R
 // Phase 118 (TICK-02/TICK-03): libslic3r custom-g-code write-back path.
 #include <libslic3r/CustomGCode.hpp>
 #include <libslic3r/Model.hpp>
@@ -10,7 +9,6 @@
 // the canonical-role translation below.
 #include <libslic3r/GCode/GCodeProcessor.hpp>
 #include <libslic3r/ExtrusionEntity.hpp>
-#endif
 #include <QDebug>
 #include <QFile>
 #include <QRegularExpression>
@@ -667,7 +665,6 @@ namespace
     return std::fabs(a - b) <= 0.0001f;
   }
 
-#ifdef HAS_LIBSLIC3R
   // P1 (preview direct hand-off): libslic3r ExtrusionRole (ExtrusionEntity.hpp)
   // -> canonical libvgcode EGCodeExtrusionRole index. The two enums DIVERGE
   // past index 6 (55-RESEARCH Pitfall 6), so the translation is an explicit
@@ -703,9 +700,7 @@ namespace
       default:                                 return 0;
     }
   }
-#endif
 
-#ifdef HAS_LIBSLIC3R
   // Phase 118 (TICK-02/TICK-03): pure, side-effect-free conversion of the
   // project's OWzx::TickCode list into a libslic3r CustomGCode::Info so it can
   // be written to model->plates_custom_gcodes. Extracted from writeTicksToModel
@@ -762,7 +757,6 @@ namespace
     Slic3r::CustomGCode::check_mode_for_custom_gcode_per_print_z(info);
     return info;
   }
-#endif // HAS_LIBSLIC3R
 }
 
 PreviewViewModel::PreviewViewModel(ProjectService *projectService, SliceService *sliceService, QObject *parent)
@@ -1055,7 +1049,6 @@ void PreviewViewModel::syncPreviewWithActiveResult()
     return;
   }
 
-#ifdef HAS_LIBSLIC3R
   // P1 (preview direct hand-off): a FRESH structured result from the last
   // slice / previous-G-code reuse takes the direct path -- the preview state
   // is built from the processor's own moves vector (upstream load_as_gcode
@@ -1086,7 +1079,6 @@ void PreviewViewModel::syncPreviewWithActiveResult()
     if (activePath == lastLoadedPath_)
       return;
   }
-#endif
 
   const QFileInfo info(activePath);
   if (!info.exists() || !info.isFile())
@@ -3396,7 +3388,6 @@ void PreviewViewModel::buildRoleTimeBreakdown(const QHash<QString, double> &role
             [](const RoleTimeEntry &a, const RoleTimeEntry &b) { return a.timeSecs > b.timeSecs; });
 }
 
-#ifdef HAS_LIBSLIC3R
 bool PreviewViewModel::loadFromProcessorResult(const Slic3r::GCodeProcessorResult &result,
                                                const QString &gcodePath)
 {
@@ -3896,7 +3887,6 @@ void PreviewViewModel::buildGcodeSourceIndex(const QString &filePath)
   rebuildGcodeLineWindow();
   emit stateChanged();
 }
-#endif // HAS_LIBSLIC3R
 
 int PreviewViewModel::roleTimeCount() const { return m_roleTimes.size(); }
 
@@ -4754,7 +4744,6 @@ void PreviewViewModel::writeTicksToModel()
   // already in flight (the tick edit is still persisted for the next slice), or
   // when libslic3r is absent (the non-lib fallback just emits tickMarksChanged,
   // preserving Phase 117 in-memory behavior).
-#ifdef HAS_LIBSLIC3R
   if (!projectService_ || !sliceService_)
     return;
   if (sliceService_->slicing())
@@ -4774,8 +4763,4 @@ void PreviewViewModel::writeTicksToModel()
   // .cpp:325-352). The re-slice runs async; tickMarks_ is repopulated from the
   // new G-code when rebuildFromGCode fires (read-side parse at :993-1021).
   sliceService_->startSlice(projectService_->projectName());
-#else
-  // Non-lib build: no Model to write to. Preserve Phase 117 in-memory behavior.
-  emit tickMarksChanged();
-#endif
 }

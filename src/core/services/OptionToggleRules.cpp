@@ -5,13 +5,10 @@
 
 #include <cmath>
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/PrintConfig.hpp>
-#endif
 
 namespace OptionToggleRules
 {
-#ifdef HAS_LIBSLIC3R
 namespace
 {
 using namespace Slic3r;
@@ -968,11 +965,4 @@ Result filamentToggles(const Context &ctx)
   return result;
 }
 
-#else // HAS_LIBSLIC3R
-
-Result printToggles(const Context &) { return {}; }
-Result printerToggles(const Context &) { return {}; }
-Result filamentToggles(const Context &) { return {}; }
-
-#endif // HAS_LIBSLIC3R
 } // namespace OptionToggleRules

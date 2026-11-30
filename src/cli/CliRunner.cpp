@@ -13,12 +13,10 @@
 #include <QJsonObject>
 #include <cmath>
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/Model.hpp>
 #include <libslic3r/Print.hpp>
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/GCode/GCodeProcessor.hpp>
-#endif
 
 // Upstream error codes (libslic3r/Utils.hpp)
 #define CLI_SUCCESS                 0
@@ -440,7 +438,6 @@ void CliRunner::printUsage()
 bool CliRunner::extractConfigOverrides(const QStringList &rawArgs,
                                        const QStringList &knownOptions)
 {
-#ifdef HAS_LIBSLIC3R
     for (int i = 1; i < rawArgs.size(); ++i) {
         const QString &arg = rawArgs.at(i);
         if (!arg.startsWith(QStringLiteral("--")))
@@ -492,11 +489,6 @@ bool CliRunner::extractConfigOverrides(const QStringList &rawArgs,
         ++i; // consume the value token
     }
     return true;
-#else
-    Q_UNUSED(rawArgs)
-    Q_UNUSED(knownOptions)
-    return true;
-#endif
 }
 
 int CliRunner::applyTransforms()

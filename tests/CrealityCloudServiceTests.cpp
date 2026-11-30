@@ -133,6 +133,7 @@ private slots:
     QEventLoop respLoop;
     QTimer::singleShot(2000, &respLoop, &QEventLoop::quit);
     QObject::connect(&socket, &QTcpSocket::readyRead, &respLoop, &QEventLoop::quit);
+    QObject::connect(&socket, &QTcpSocket::disconnected, &respLoop, &QEventLoop::quit);
     while (socket.bytesAvailable() == 0
            && socket.state() == QAbstractSocket::ConnectedState)
         respLoop.exec();

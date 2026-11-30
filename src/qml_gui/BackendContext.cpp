@@ -36,9 +36,9 @@
 #include "core/viewmodels/MultiMachineViewModel.h"
 #include "core/viewmodels/AmsMaterialsViewModel.h"
 #include "core/viewmodels/AiViewModel.h"
-// S6: ThemeTokens/ThemeState live in the renderer header (owzx_app_core side
-// of the one-way owzx_qml -> owzx_app_core target edge; see RhiViewport.h).
-#include "Renderer/RhiViewport.h"
+// ThemeTokens and ThemeState live in src/core/theme so core and QML layers
+// share a single palette definition without depending on renderer headers.
+#include "core/theme/ThemeTokens.h"
 #include "AiChatBridge.h"
 #include "core/ai/AiAgentService.h"
 #include "core/ai/AppToolRegistry.h"

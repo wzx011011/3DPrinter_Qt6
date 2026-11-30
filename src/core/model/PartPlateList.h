@@ -23,69 +23,12 @@
 
 #include <QList>  // for objectIndicesOnPlate bridge query (matches downstream Qt6 API shape)
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/Model.hpp>  // for setModel backref used by rebuildPlatesAfterArrangement
-#endif
 
 #include "PartPlate.h"
+#include "PartPlateGridLayout.h"
 
 namespace OWzx {
-
-/// Maximum number of plates, mirroring upstream MAX_PLATE_COUNT (PartPlate.hpp:36).
-inline constexpr int kMaxPlateCount = 36;
-
-/// Compute the grid column count for a given plate count.
-// Source truth: third_party/OrcaSlicer/src/slic3r/GUI/PartPlate.hpp:38-50.
-// cols = ceil(sqrt(count)) implemented via float comparison (NOT integer ceil).
-// Kept snake_case to mirror upstream exactly (it is NOT a member).
-inline int compute_colum_count(int count) {
-  float value = sqrt((float)count);
-  float round_value = round(value);
-  int cols;
-  if (value > round_value)
-    cols = round_value + 1;
-  else
-    cols = round_value;
-  return cols;
-}
-
-// ── Q8(5): single source of the plate-grid layout formula ───────────────────
-// Upstream truth: PartPlate.cpp:53 (LOGICAL_PART_PLATE_GAP = 1/5),
-// PartPlate.hpp:38-50 (compute_colum_count), PartPlate.cpp:3206
-// (compute_shape_position: col*stride_x, -row*stride_y). Before Q8 the
-// formula lived twice: here (PartPlateList) and in the renderer
-// (PrepareSceneData kPlateGapRatio + computePlateColumns + plateGridOffset).
-// Both sides now consume these inline helpers, so the stride/gap can no
-// longer drift between the model grid and the rendered grid.
-namespace PartPlateGridLayout {
-
-/// Upstream LOGICAL_PART_PLATE_GAP (PartPlate.cpp:53).
-inline constexpr double kLogicalPartPlateGap = 1.0 / 5.0;
-
-/// Upstream PartPlate.cpp:4841/:4849 — stride = bed size * (1 + gap).
-inline double strideX(double plateWidthMm) {
-  return plateWidthMm * (1.0 + kLogicalPartPlateGap);
-}
-inline double strideY(double plateDepthMm) {
-  return plateDepthMm * (1.0 + kLogicalPartPlateGap);
-}
-
-/// Upstream compute_shape_position (PartPlate.cpp:3206): plate index ->
-/// (col * strideX, -row * strideY). The Y offset is NEGATIVE (the grid runs
-/// toward the far bed row); callers that need the GL/Z convention negate.
-inline void gridOffset(int plateIndex, int plateCount,
-                       double plateWidthMm, double plateDepthMm,
-                       double *outOffsetX, double *outOffsetY) {
-  const int count = plateCount > 0 ? plateCount : 1;
-  const int index = plateIndex > 0 ? plateIndex : 0;
-  const int cols = compute_colum_count(count);
-  const double sx = strideX(plateWidthMm);
-  const double sy = strideY(plateDepthMm);
-  if (outOffsetX) *outOffsetX = double(index % cols) * sx;
-  if (outOffsetY) *outOffsetY = -double(index / cols) * sy;
-}
-
-}  // namespace PartPlateGridLayout
 
 // Geometry mirrors upstream PartPlate.cpp:3905-3964,4836-4870,5365-5376 (PartPlate.hpp:38-50).
 class PartPlateList {
@@ -118,7 +61,6 @@ class PartPlateList {
   double plateStrideX() const;  // size * (1 + LOGICAL_PART_PLATE_GAP)
   double plateStrideY() const;
 
-#ifdef HAS_LIBSLIC3R
   /// 2D shape position for plate index in a grid of `cols` columns.
   /// y goes NEGATIVE for rows below the first (PartPlate.cpp:3952-3964).
   Slic3r::Vec2d computeShapePosition(int index, int cols) const;
@@ -132,7 +74,6 @@ class PartPlateList {
   /// which Qt6 defers until a consumer needs world-space geometry).
   const std::vector<Slic3r::Vec2d>& excludeAreas() const { return m_exclude_areas; }
   void setExcludeAreas(std::vector<Slic3r::Vec2d> areas) { m_exclude_areas = std::move(areas); }
-#endif
 
   /// Decode the plate index from a world-space (mm) translation.
   /// Pure-double API so PartPlateList stays free of ArrangePolygon (libslic3r).
@@ -163,11 +104,9 @@ class PartPlateList {
   //   deleted. Requires setModel() to have been called.
   void rebuildPlatesAfterArrangement(bool exceptLocked, bool recyclePlates);
 
-#ifdef HAS_LIBSLIC3R
   /// Sets the libslic3r Model backref used by rebuildPlatesAfterArrangement to
   /// enumerate model_->objects[*].instances[*] world translations.
   void setModel(Slic3r::Model* model) { m_model = model; }
-#endif
 
   // ── Lifecycle (re-backing targets for ProjectService, PLATE-06) ────
   /// Creates a new plate with an auto-incremented index and stable print identity.
@@ -208,7 +147,6 @@ class PartPlateList {
 
   // ── Print-volume geometry (upstream PartPlateList contains/intersects/
   //    find_instance overloads) ─────────────────────────────────────────────
-#ifdef HAS_LIBSLIC3R
   /// Provider of an instance's transformed world-space bounding box. Upstream
   /// derives these from m_model inside notify_instance_update
   /// (PartPlate.cpp:4198-4250, ModelObject::instance_bounding_box); Qt6
@@ -249,7 +187,6 @@ class PartPlateList {
   /// Upstream PartPlateList::intersects(const BoundingBoxf3&) (PartPlate.cpp:
   /// 3948-3954): true when ANY plate's print volume overlaps the box.
   bool intersects(const Slic3r::BoundingBoxf3& boundingBox) const;
-#endif
 
   // -- All-plates print/export readiness aggregates (B3) --------------------
   // Upstream PartPlate.cpp:4989-5044; consumed by the MainFrame.cpp:1372-1392
@@ -287,7 +224,6 @@ class PartPlateList {
   int m_plate_depth = 0;
   int m_plate_height = 0;
 
-#ifdef HAS_LIBSLIC3R
   /// libslic3r Model backref for rebuildPlatesAfterArrangement (set via setModel).
   Slic3r::Model* m_model = nullptr;
 
@@ -297,7 +233,6 @@ class PartPlateList {
   /// Raw list-level exclude areas (upstream PartPlateList::m_exclude_areas,
   /// PartPlate.hpp:543 -- untranslated config-space points).
   std::vector<Slic3r::Vec2d> m_exclude_areas;
-#endif
 
   /// Refresh m_plate_count + m_plate_cols from the list size (PartPlate.cpp:4862-4870).
   void updatePlateCols();

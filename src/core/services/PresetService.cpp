@@ -17,9 +17,7 @@
 #include <cmath>
 #include "core/FlushVolCalculator.h"  // v5.12: flush matrix calc
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/PrintConfig.hpp>
-#endif
 
 namespace
 {
@@ -210,13 +208,9 @@ void PresetService::applyOwzxPrintDefaults()
 PresetService::PresetService(QObject *parent)
     : QObject(parent)
 {
-#ifdef HAS_LIBSLIC3R
   loadUpstreamSchemaDefaults();
   if (!loadVendorPresets())
     initBuiltinDefaults();
-#else
-  initBuiltinDefaults();
-#endif
   // v5.16 (PSET2-01): load persisted user presets ahead of the selection
   // restore so a saved selection referencing a user preset resolves.
   loadUserPresets();
@@ -725,7 +719,6 @@ void PresetService::initBuiltinDefaults()
   }
 }
 
-#ifdef HAS_LIBSLIC3R
 
 bool PresetService::loadVendorPresets()
 {
@@ -1239,7 +1232,6 @@ QHash<QString, QVariant> PresetService::resolveInheritance(
   return result;
 }
 
-#endif // HAS_LIBSLIC3R
 
 QStringList PresetService::presetNames() const
 {

@@ -16,7 +16,7 @@
 #include <QVector3D>
 
 #include "core/rendering/GizmoCenter.h"
-#include "qml_gui/Renderer/PrepareSceneData.h"
+#include "core/rendering/PrepareSceneData.h"
 
 namespace
 {

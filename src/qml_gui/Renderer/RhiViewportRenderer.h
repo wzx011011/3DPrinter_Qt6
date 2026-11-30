@@ -16,7 +16,7 @@
 #include <memory>
 #include <vector>
 
-#include "PrepareSceneData.h"
+#include "core/rendering/PrepareSceneData.h"
 #include "core/rendering/GizmoGeometry.h"
 #include "core/rendering/GizmoVertex.h"
 #include "core/rendering/NavigatorCube.h"

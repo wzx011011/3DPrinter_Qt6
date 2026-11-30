@@ -70,7 +70,6 @@
 #include <QVector3D>
 #include <QString>
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/Point.hpp>  // Vec3d, Transform3d (via Point.hpp -> Eigen)
 struct indexed_triangle_set;
 namespace Slic3r {
@@ -80,9 +79,7 @@ class Measuring;  // forward-declared; the complete type (Measure.hpp) is
                   // the Measure.hpp transitive includes (CGAL etc.).
 }
 } // namespace Slic3r
-#endif
 
-#ifdef HAS_LIBSLIC3R
 namespace OWzx {
 
 // Qt-owned mirror of Measure::SurfaceFeatureType (Measure.hpp:16-22).
@@ -254,4 +251,3 @@ private:
 };
 
 } // namespace OWzx
-#endif // HAS_LIBSLIC3R

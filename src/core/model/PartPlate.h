@@ -28,11 +28,9 @@
 
 #include <QImage>  // v3.2 Phase 30: cached plate thumbnail (Qt-native).
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/BoundingBox.hpp>
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/Point.hpp>
-#endif
 
 namespace OWzx {
 
@@ -134,23 +132,11 @@ class PartPlate {
   void setName(const std::string& name) { m_name = name; }
 
   /// Geometry origin in world space (upstream m_origin, Vec3d).
-#ifdef HAS_LIBSLIC3R
   Slic3r::Vec3d origin() const { return m_origin; }
   void setOrigin(const Slic3r::Vec3d& origin) {
     m_origin = origin;
     m_bounding_box_dirty = true;  // default rect tracks the origin (center)
   }
-#else
-  struct OriginFallback { double x = 0, y = 0, z = 0; };
-  OriginFallback origin() const {
-    return OriginFallback{m_origin_x, m_origin_y, m_origin_z};
-  }
-  void setOrigin(double x, double y, double z) {
-    m_origin_x = x;
-    m_origin_y = y;
-    m_origin_z = z;
-  }
-#endif
 
   int width() const { return m_width; }
   int depth() const { return m_depth; }
@@ -159,9 +145,7 @@ class PartPlate {
     m_width = w;
     m_depth = d;
     m_height = h;
-#ifdef HAS_LIBSLIC3R
     m_bounding_box_dirty = true;  // default rect tracks width/depth
-#endif
   }
 
   // ── Bed shape + print-volume geometry (upstream m_shape / contains) ──────
@@ -177,7 +161,6 @@ class PartPlate {
   // polygon (round/oval beds) can be installed with setShape; until then the
   // default rectangle is synthesized lazily, so origin/size updates never go
   // stale (PartPlateList::updatePlateOrigins keeps moving origins).
-#ifdef HAS_LIBSLIC3R
   /// World-space print-area polygon (upstream Pointfs m_shape). Empty until a
   /// custom shape is installed; queries then fall back to the default
   /// origin-centered rectangle.
@@ -229,7 +212,6 @@ class PartPlate {
       const std::function<Slic3r::BoundingBoxf3(int objectIndex,
                                                 int instanceIndex)>& instanceBounds)
       const;
-#endif
 
   // ── Lock / printable / slice state machine ─────────────────────────────
   bool isLocked() const { return m_locked; }
@@ -393,10 +375,8 @@ class PartPlate {
   bool empty() const { return m_obj_to_instance_set.empty(); }
 
   // ── Per-plate config (D-04, upstream DynamicPrintConfig m_config) ──────
-#ifdef HAS_LIBSLIC3R
   Slic3r::DynamicPrintConfig& config() { return m_config; }
   const Slic3r::DynamicPrintConfig& config() const { return m_config; }
-#endif
 
   // ── Per-plate settings (align with upstream PlateSettingsDialog) ───────
   // Bed type / print sequence / spiral mode / layer sequences.
@@ -460,16 +440,11 @@ class PartPlate {
 
   // Geometry. Under HAS_LIBSLIC3R we keep the real Vec3d; otherwise a 3-double
   // fallback so the header compiles without libslic3r.
-#ifdef HAS_LIBSLIC3R
   Slic3r::Vec3d m_origin = Slic3r::Vec3d::Zero();
-#else
-  double m_origin_x = 0.0, m_origin_y = 0.0, m_origin_z = 0.0;
-#endif
   int m_width = 0;
   int m_depth = 0;
   int m_height = 0;
 
-#ifdef HAS_LIBSLIC3R
   /// Custom print-area polygon (upstream m_shape). Empty = the default
   /// origin-centered width x depth rectangle is used for queries.
   std::vector<Slic3r::Vec2d> m_shape;
@@ -477,7 +452,6 @@ class PartPlate {
   /// by calcBoundingBoxes() after shape/origin/size changes.
   mutable Slic3r::BoundingBoxf3 m_bounding_box;
   mutable bool m_bounding_box_dirty = true;
-#endif
 
   bool m_printable = true;
   bool m_locked = false;
@@ -505,10 +479,8 @@ class PartPlate {
   QImage m_topThumbnail;
   QImage m_pickThumbnail;
 
-#ifdef HAS_LIBSLIC3R
   /// Per-plate config override (upstream m_config, DynamicPrintConfig).
   Slic3r::DynamicPrintConfig m_config;
-#endif
 
   // Per-plate settings (previously parallel QLists on ProjectService).
   int m_bed_type = 0;                  // PlateBedType

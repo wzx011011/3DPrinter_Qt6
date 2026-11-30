@@ -4,11 +4,9 @@
 // (C2059 inside tbb/profiling.h). This file cannot use the CameraStream.cpp-
 // style `#undef emit` (it writes `emit projectChanged()` throughout), so the
 // TBB-touching headers are included BEFORE any Qt-bearing header instead.
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/Point.hpp>                          // Transform3f/Eigen aliases
 #include <libslic3r/CSGMesh/ModelToCSGMesh.hpp>        // X3: model_to_csgmesh
 #include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
-#endif
 
 #include "ProjectService.h"
 #include "StepMeshPrompt.h"
@@ -50,7 +48,6 @@
 #include <QtMath>
 #include <cmath>
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/Model.hpp>
 #include <libslic3r/Preset.hpp>  // G-13: project-embedded presets
 #include <libslic3r/Utils.hpp>
@@ -79,7 +76,6 @@
 #include <libslic3r/miniz_extension.hpp>  // Phase 97: open_zip_reader/close_zip_reader for thumbnail extraction
 #include <cstring> // memcpy
 
-#ifdef HAS_LIBSLIC3R
 // Phase 97 (THUMBRT-01): forward declaration -- the definition (with full
 // root-cause writeup) is below near qimageToThumbnailData. The model-load
 // read blocks (loadFile/loadProject) call it before the definition site.
@@ -117,7 +113,6 @@ struct ProjectEmbeddedPreset
 };
 static QList<ProjectEmbeddedPreset> readProjectEmbeddedPresets(const QString &archivePath);
 static QVariantMap readProjectPresetSelection(const QString &archivePath);
-#endif
 
 namespace
 {
@@ -438,21 +433,17 @@ namespace
   }
 
 } // namespace
-#endif
 
 ProjectService::ProjectService(QObject *parent)
     : QObject(parent)
     , m_plateList(std::make_unique<OWzx::PartPlateList>())
     , stepMeshPrompt_(new StepMeshPrompt(), [](StepMeshPrompt *p) { p->deleteLater(); })
 {
-#ifdef HAS_LIBSLIC3R
   Slic3r::set_temporary_dir(QDir::tempPath().toStdString());
   model_ = new Slic3r::Model();
-#endif
   attachPlateInstanceBounds();
 }
 
-#ifdef HAS_LIBSLIC3R
 namespace
 {
   struct MeshBatchIdentity
@@ -610,7 +601,6 @@ namespace
     return world;
   }
 }
-#endif
 
 // S3 (2026-10-14): single-walk snapshot -- ONE collectMeshBatchIdentities
 // walk fills all six per-batch lists plus the instance transform channel.
@@ -619,7 +609,6 @@ namespace
 ProjectService::MeshBatchRenderTables ProjectService::meshBatchRenderTables() const
 {
   MeshBatchRenderTables tables;
-#ifdef HAS_LIBSLIC3R
   const QVector3D shift = m_instanceChannelShiftValid ? m_instanceChannelPlateShift
                                                       : QVector3D(0.0f, 0.0f, 0.0f);
   const QList<MeshBatchIdentity> identities = collectMeshBatchIdentities(model_);
@@ -657,7 +646,6 @@ ProjectService::MeshBatchRenderTables ProjectService::meshBatchRenderTables() co
     }
     tables.instanceTransforms.append(glWorldInstanceMatrix(instMat, shift));
   }
-#endif
   return tables;
 }
 
@@ -697,9 +685,7 @@ ProjectService::~ProjectService()
 {
   if (stepMeshPrompt_)
     stepMeshPrompt_->cancelPending();
-#ifdef HAS_LIBSLIC3R
   delete model_;
-#endif
 }
 
 QString ProjectService::projectName() const
@@ -920,7 +906,6 @@ QStringList ProjectService::objMtlColors(const QString &objPath) const
   return colors;
 }
 
-#ifdef HAS_LIBSLIC3R
 namespace
 {
   // PLATE-PRINT-LIFECYCLE (batch 2): FNV-1a helpers for the plate geometry
@@ -1108,7 +1093,6 @@ bool ProjectService::clearPaintOnModelVolume(int objectIndex, int volumeIndex,
   }
   return true;
 }
-#endif
 
 bool ProjectService::loadFile(const QString &filePath)
 {
@@ -1148,7 +1132,6 @@ bool ProjectService::loadFile(const QString &filePath)
   emit loadingChanged();
   emit loadProgressChanged();
 
-#ifdef HAS_LIBSLIC3R
   const QString localPath = fi.absoluteFilePath();
   const QPointer<ProjectService> receiver(this);
   const auto cancelFlag = activeCancelFlag_;
@@ -1810,20 +1793,6 @@ bool ProjectService::loadFile(const QString &filePath)
 
   return true;
 
-#else
-  Q_UNUSED(fi);
-  lastError_ = tr("当前构建未启用 libslic3r，无法导入模型");
-  loading_ = false;
-  loadProgress_ = 0;
-  activeCancelFlag_.reset();
-  emit loadingChanged();
-  emit loadProgressChanged();
-  emit projectChanged();
-  emit plateDataLoaded(0);
-  emit plateSelectionChanged();
-  emit loadFinished(false, lastError_);
-  return false;
-#endif
 }
 
 // v2.4 IO-01: 项目保存（调用 libslic3r store_3mf 真实导出 .3mf）
@@ -1845,7 +1814,6 @@ bool ProjectService::saveProjectAs(const QString &filePath)
     // store_3mf silently dropped ALL multi-plate state, so reloading a
     // multi-plate project collapsed every object onto plate 1 with names /
     // locks / thumbnails / filament maps lost (silent data loss).
-#ifdef HAS_LIBSLIC3R
     if (loading_) {
         lastError_ = tr("加载中，无法保存");
         emit projectChanged();
@@ -1869,16 +1837,10 @@ bool ProjectService::saveProjectAs(const QString &filePath)
     }
     applyProjectSaveBookkeeping(AsyncSaveKind::ProjectAs, filePath);
     return true;
-#else
-    Q_UNUSED(filePath)
-    qWarning("[Project] saveProjectAs: HAS_LIBSLIC3R not enabled");
-    return false;
-#endif
 }
 
 bool ProjectService::writeProjectSnapshot(const QString &filePath)
 {
-#ifdef HAS_LIBSLIC3R
     // Phase 241 (PAGE-04): backup primitive. Same FULL writer as saveProject
     // (R-P0.4: the previous Prusa-style store_3mf dropped plate_data_list /
     // thumbnails, so restoring a backup collapsed the project onto plate 1),
@@ -1905,17 +1867,11 @@ bool ProjectService::writeProjectSnapshot(const QString &filePath)
     else
         qDebug("[Project] project snapshot written: %s", filePath.toUtf8().constData());
     return ok;
-#else
-    Q_UNUSED(filePath)
-    qWarning("[Project] writeProjectSnapshot: HAS_LIBSLIC3R not enabled");
-    return false;
-#endif
 }
 
 // v2.4 IO-02: 导出模型（STL/3MF/OBJ）
 bool ProjectService::exportModel(const QString &filePath, const QString &format)
 {
-#ifdef HAS_LIBSLIC3R
     if (!model_) {
         qWarning("[Project] exportModel: no model loaded");
         return false;
@@ -1967,9 +1923,6 @@ bool ProjectService::exportModel(const QString &filePath, const QString &format)
     }
     qWarning("[Project] exportModel: unsupported format %s", format.toUtf8().constData());
     return false;
-#else
-    return false;
-#endif
 }
 
 QVariantMap ProjectService::takeProjectPresetSelection()
@@ -2135,7 +2088,6 @@ bool ProjectService::deletePlate(int plateIndex)
     shiftObjectsForPlateReflow(oldCount, remap);
   }
 
-#ifdef HAS_LIBSLIC3R
   // Physically move each fully-orphaned object to the dock slot one grid
   // position past the last plate (upstream compute_origin_for_unprintable,
   // PartPlate.cpp:3196-3202) so later rebuildPlateMembership /
@@ -2160,7 +2112,6 @@ bool ProjectService::deletePlate(int plateIndex)
       setObjectPosition(objIdx, float(dock.x()), 0.0f, float(dock.y()));
     }
   }
-#endif
 
   if (removedPrintIndex >= 0)
     emit plateRemoved(removedPrintIndex);
@@ -2242,7 +2193,6 @@ void ProjectService::attachPlateInstanceBounds()
 {
   if (!m_plateList)
     return;
-#ifdef HAS_LIBSLIC3R
   // Upstream PartPlateList derives instance world bounds from m_model inside
   // notify_instance_update (PartPlate.cpp:4198-4250,
   // ModelObject::instance_bounding_box). Qt6 injects the same source so
@@ -2259,25 +2209,18 @@ void ProjectService::attachPlateInstanceBounds()
           return Slic3r::BoundingBoxf3();
         return obj->instance_bounding_box(size_t(instanceIndex));
       });
-#endif
 }
 
 int ProjectService::plateIndexAtPoint(double x, double y) const
 {
   if (!m_plateList)
     return -1;
-#ifdef HAS_LIBSLIC3R
   // Bed-plane point (z=0): the plate bounding box is built from shape points
   // at z=0 (upstream calc_bounding_boxes, PartPlate.cpp:349-356), so the
   // upstream point test only holds on the bed plane.
   const OWzx::PartPlateList::InstanceHit hit =
       m_plateList->findInstanceAt(Slic3r::Vec3d(x, y, 0.0));
   return hit.plateIndex;
-#else
-  Q_UNUSED(x);
-  Q_UNUSED(y);
-  return -1;
-#endif
 }
 
 int ProjectService::platePrintIndex(int plateIndex) const
@@ -2407,7 +2350,6 @@ QStringList ProjectService::plateFilamentColours() const
   // filament_colour). Falls back to the plate config, then a single default.
   if (!m_activeFilamentColours.isEmpty())
     return m_activeFilamentColours;
-#ifdef HAS_LIBSLIC3R
   const Slic3r::DynamicPrintConfig *cfg = plateDynamicConfig(currentPlateIndex());
   if (cfg) {
     const auto *opt = cfg->option<Slic3r::ConfigOptionStrings>("filament_colour");
@@ -2420,9 +2362,6 @@ QStringList ProjectService::plateFilamentColours() const
         return colours;
     }
   }
-#else
-  Q_UNUSED(currentPlateIndex);
-#endif
   return QStringList{QStringLiteral("#F2754E")};
 }
 
@@ -2431,15 +2370,11 @@ int ProjectService::filamentCount() const
   // Phase 222: prefer the active filament colour list length.
   if (!m_activeFilamentColours.isEmpty())
     return m_activeFilamentColours.size();
-#ifdef HAS_LIBSLIC3R
   const Slic3r::DynamicPrintConfig *cfg = plateDynamicConfig(currentPlateIndex());
   if (cfg) {
     if (const auto *opt = cfg->option<Slic3r::ConfigOptionStrings>("filament_colour"))
       return int(opt->values.size());
   }
-#else
-  Q_UNUSED(currentPlateIndex);
-#endif
   return 1;
 }
 
@@ -2451,21 +2386,15 @@ int ProjectService::filamentCount() const
 
 int ProjectService::objectDrainHoleCount(int objectIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)])
     return 0;
   return int(model_->objects[size_t(objectIndex)]->sla_drain_holes.size());
-#else
-  Q_UNUSED(objectIndex);
-  return 0;
-#endif
 }
 
 QVariantList ProjectService::objectDrainHoles(int objectIndex) const
 {
   QVariantList holes;
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)])
     return holes;
@@ -2483,9 +2412,6 @@ QVariantList ProjectService::objectDrainHoles(int objectIndex) const
     m.insert(QStringLiteral("height"), h.height);
     holes.append(m);
   }
-#else
-  Q_UNUSED(objectIndex);
-#endif
   return holes;
 }
 
@@ -2493,7 +2419,6 @@ bool ProjectService::appendObjectDrainHole(int objectIndex, float px, float py, 
                                                float nx, float ny, float nz,
                                                float radius, float height)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("Invalid hollow target");
@@ -2512,17 +2437,10 @@ bool ProjectService::appendObjectDrainHole(int objectIndex, float px, float py, 
   lastError_.clear();
   emit projectChanged();
   return true;
-#else
-  Q_UNUSED(objectIndex); Q_UNUSED(px); Q_UNUSED(py); Q_UNUSED(pz);
-  Q_UNUSED(nx); Q_UNUSED(ny); Q_UNUSED(nz); Q_UNUSED(radius); Q_UNUSED(height);
-  lastError_ = tr("Hollow requires libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::clearObjectDrainHoles(int objectIndex)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("Invalid hollow target");
@@ -2533,11 +2451,6 @@ bool ProjectService::clearObjectDrainHoles(int objectIndex)
   lastError_.clear();
   emit projectChanged();
   return true;
-#else
-  Q_UNUSED(objectIndex);
-  lastError_ = tr("Hollow requires libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::movePlate(int oldIndex, int newIndex)
@@ -2591,9 +2504,7 @@ bool ProjectService::clonePlate(int sourceIndex)
   dst->setFirstLayerSeqOrder(src->firstLayerSeqOrder());
   dst->setOtherLayersSeqChoice(src->otherLayersSeqChoice());
   dst->setOtherLayersSeqEntries(src->otherLayersSeqEntries());
-#ifdef HAS_LIBSLIC3R
   dst->config() = src->config();
-#endif
 
   // Deep-copy the objects onto the destination plate. Reuse duplicateObject to
   // clone the ModelObject + parallel-array metadata. duplicateObject's two
@@ -2702,7 +2613,6 @@ void ProjectService::setObjectPlateForIndex(int objectIndex, int plateIndex)
 
 bool ProjectService::reassignPlateByPosition(int objectIndex)
 {
-#ifdef HAS_LIBSLIC3R
   if (!m_plateList || !model_ || m_plateList->plateCount() <= 1)
     return false;
   if (m_plateList->plateWidth() <= 0 || m_plateList->plateDepth() <= 0)
@@ -2754,10 +2664,6 @@ bool ProjectService::reassignPlateByPosition(int objectIndex)
     emit plateDataLoaded(m_plateList->plateCount());
   }
   return changed;
-#else
-  Q_UNUSED(objectIndex);
-  return false;
-#endif
 }
 bool ProjectService::objectPrintable(int index) const
 {
@@ -2782,7 +2688,6 @@ bool ProjectService::setObjectPrintable(int index, bool printable)
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_ || size_t(index) >= model_->objects.size() || !model_->objects[size_t(index)])
   {
     lastError_ = tr("更新失败：模型对象无效");
@@ -2796,7 +2701,6 @@ bool ProjectService::setObjectPrintable(int index, bool printable)
     if (inst)
       inst->printable = printable;
   }
-#endif
 
   objectPrintableStates_[index] = printable;
   // R-P0.5: keep the visibility mirror in lockstep (both mirrors describe the
@@ -2810,7 +2714,6 @@ bool ProjectService::setObjectPrintable(int index, bool printable)
 
 bool ProjectService::instancePrintable(int objectIndex, int instanceIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size() ||
       !model_->objects[size_t(objectIndex)])
     return false;
@@ -2818,11 +2721,6 @@ bool ProjectService::instancePrintable(int objectIndex, int instanceIndex) const
   if (instanceIndex < 0 || size_t(instanceIndex) >= obj->instances.size() || !obj->instances[size_t(instanceIndex)])
     return false;
   return obj->instances[size_t(instanceIndex)]->printable;
-#else
-  if (instanceIndex != 0)
-    return false;
-  return objectPrintable(objectIndex);
-#endif
 }
 
 bool ProjectService::setInstancePrintable(int objectIndex, int instanceIndex, bool printable)
@@ -2833,7 +2731,6 @@ bool ProjectService::setInstancePrintable(int objectIndex, int instanceIndex, bo
   // P16.11: single ModelInstance::printable write — the itInstance row toggle
   // (upstream ObjectList::toggle_printable_state instance branch,
   // GUI_ObjectList.cpp:5843-5846).
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size() ||
       !model_->objects[size_t(objectIndex)])
   {
@@ -2860,16 +2757,10 @@ bool ProjectService::setInstancePrintable(int objectIndex, int instanceIndex, bo
   lastError_.clear();
   emit projectChanged();
   return true;
-#else
-  if (instanceIndex != 0)
-    return false;
-  return setObjectPrintable(objectIndex, printable);
-#endif
 }
 
 QVector3D ProjectService::objectMirror(int index) const
 {
-#ifdef HAS_LIBSLIC3R
   if (model_ && index >= 0 && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -2879,7 +2770,6 @@ QVector3D ProjectService::objectMirror(int index) const
                        static_cast<float>(inst->get_mirror(Slic3r::Y)),
                        static_cast<float>(inst->get_mirror(Slic3r::Z)));
   }
-#endif
   return QVector3D(1, 1, 1);
 }
 
@@ -2887,7 +2777,6 @@ bool ProjectService::setObjectMirror(int index, float x, float y, float z)
 {
   if (index < 0 || index >= objectNames_.size())
     return false;
-#ifdef HAS_LIBSLIC3R
   if (model_ && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -2895,7 +2784,6 @@ bool ProjectService::setObjectMirror(int index, float x, float y, float z)
     if (inst)
       inst->set_mirror(Slic3r::Vec3d(x, y, z));
   }
-#endif
   emit projectChanged();
   return true;
 }
@@ -2903,7 +2791,6 @@ bool ProjectService::setObjectMirror(int index, float x, float y, float z)
 std::array<double, 16> ProjectService::objectInstanceMatrix(int index) const
 {
   std::array<double, 16> out{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-#ifdef HAS_LIBSLIC3R
   if (model_ && index >= 0 && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -2915,9 +2802,6 @@ std::array<double, 16> ProjectService::objectInstanceMatrix(int index) const
           out[size_t(row * 4 + col)] = m.matrix()(row, col);
     }
   }
-#else
-  Q_UNUSED(index);
-#endif
   return out;
 }
 
@@ -2925,7 +2809,6 @@ bool ProjectService::setObjectInstanceMatrix(int index, const std::array<double,
 {
   if (index < 0 || index >= objectNames_.size())
     return false;
-#ifdef HAS_LIBSLIC3R
   if (model_ && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -2938,9 +2821,6 @@ bool ProjectService::setObjectInstanceMatrix(int index, const std::array<double,
       inst->set_transformation(Slic3r::Geometry::Transformation(m));
     }
   }
-#else
-  Q_UNUSED(matrix);
-#endif
   emit projectChanged();
   return true;
 }
@@ -2968,33 +2848,20 @@ bool ProjectService::setObjectVisible(int index, bool visible)
 
 int ProjectService::objectVolumeCount(int index) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || index < 0 || size_t(index) >= model_->objects.size() || !model_->objects[size_t(index)])
     return 0;
   return int(model_->objects[size_t(index)]->volumes.size());
-#else
-  if (index < 0)
-    return 0;
-  const auto it = m_mockVolumes.constFind(index);
-  return (it != m_mockVolumes.constEnd()) ? it->size() : 0;
-#endif
 }
 
 int ProjectService::objectInstanceCount(int index) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || index < 0 || size_t(index) >= model_->objects.size() || !model_->objects[size_t(index)])
     return 0;
   return int(model_->objects[size_t(index)]->instances.size());
-#else
-  Q_UNUSED(index)
-  return 1; // Mock 模式: 每个 object 有 1 个 instance
-#endif
 }
 
 QString ProjectService::objectVolumeName(int objectIndex, int volumeIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return {};
 
@@ -3006,34 +2873,24 @@ QString ProjectService::objectVolumeName(int objectIndex, int volumeIndex) const
   if (!volume->name.empty())
     return QString::fromStdString(volume->name);
   return tr("体积 %1").arg(volumeIndex + 1);
-#else
-  if (objectIndex < 0)
-    return {};
-  const auto it = m_mockVolumes.constFind(objectIndex);
-  if (it == m_mockVolumes.constEnd() || volumeIndex < 0 || volumeIndex >= it->size())
-    return {};
-  return it->at(volumeIndex).name;
-#endif
 }
 
-/// Mock-mode volume type label (对齐上游 volumeTypeToLabel)
-static QString mockVolumeTypeLabel(MockVolumeType type)
+static QString projectVolumeTypeLabel(ProjectVolumeType type)
 {
   switch (type) {
-  case MockVolumeType::ModelPart:        return QObject::tr("模型部件");
-  case MockVolumeType::NegativeVolume:   return QObject::tr("负体积");
-  case MockVolumeType::ParameterModifier:return QObject::tr("参数修改器");
-  case MockVolumeType::SupportBlocker:   return QObject::tr("支撑屏蔽");
-  case MockVolumeType::SupportEnforcer:  return QObject::tr("支撑增强");
-  case MockVolumeType::TextEmboss:       return QObject::tr("文字浮雕");
-  case MockVolumeType::SvgEmboss:        return QObject::tr("SVG浮雕");
+  case ProjectVolumeType::ModelPart:         return QObject::tr("模型部件");
+  case ProjectVolumeType::NegativeVolume:    return QObject::tr("负体积");
+  case ProjectVolumeType::ParameterModifier: return QObject::tr("参数修改器");
+  case ProjectVolumeType::SupportBlocker:    return QObject::tr("支撑屏蔽");
+  case ProjectVolumeType::SupportEnforcer:   return QObject::tr("支撑增强");
+  case ProjectVolumeType::TextEmboss:        return QObject::tr("文字浮雕");
+  case ProjectVolumeType::SvgEmboss:         return QObject::tr("SVG浮雕");
   }
   return QObject::tr("体积");
 }
 
 QString ProjectService::objectVolumeTypeLabel(int objectIndex, int volumeIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return {};
 
@@ -3041,30 +2898,18 @@ QString ProjectService::objectVolumeTypeLabel(int objectIndex, int volumeIndex) 
   if (!obj || volumeIndex < 0 || size_t(volumeIndex) >= obj->volumes.size())
     return {};
 
-  // Phase 155 (CLOS-02): MODEL_PART volumes with an attached text_configuration
-  // round-trip as re-editable TextEmboss — surface the emboss type label here
-  // (upstream volumeTypeToLabel would return the generic MODEL_PART label).
   const auto *vol = obj->volumes[size_t(volumeIndex)];
-  if (vol && vol->is_model_part() && vol->text_configuration.has_value())
-    return mockVolumeTypeLabel(MockVolumeType::TextEmboss); // "文字浮雕"
+  if (vol && vol->is_model_part()) {
+    if (vol->text_configuration.has_value())
+      return projectVolumeTypeLabel(ProjectVolumeType::TextEmboss);
+    if (vol->is_svg())
+      return projectVolumeTypeLabel(ProjectVolumeType::SvgEmboss);
+  }
   return volumeTypeToLabel(vol);
-#else
-  if (objectIndex < 0)
-    return {};
-  const auto it = m_mockVolumes.constFind(objectIndex);
-  if (it == m_mockVolumes.constEnd() || volumeIndex < 0 || volumeIndex >= it->size())
-    return {};
-  const auto &vol = it->at(volumeIndex);
-  // Only show type label for non-model-part volumes (对齐上游 GUI_ObjectList 行为)
-  if (vol.type == MockVolumeType::ModelPart)
-    return {};
-  return mockVolumeTypeLabel(vol.type);
-#endif
 }
 
 int ProjectService::objectVolumeType(int objectIndex, int volumeIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return 0;
   const auto *obj = model_->objects[size_t(objectIndex)];
@@ -3072,30 +2917,18 @@ int ProjectService::objectVolumeType(int objectIndex, int volumeIndex) const
     return 0;
   const auto *vol = obj->volumes[size_t(volumeIndex)];
   if (!vol) return 0;
-  // Phase 155 (CLOS-02): a MODEL_PART volume with an attached text_configuration
-  // (populated on save by attachEmbossMetadata, restored on load by upstream's
-  // 3MF reader) is a re-editable TextEmboss volume — surface it as type 5 so
-  // the Emboss panel treats it as emboss-text (not opaque geometry). The same
-  // trick would apply to emboss_shape for SVG volumes (type 6) once that path
-  // persists its metadata. Mirrors upstream `ModelVolume::is_text()`.
   if (vol->is_model_part()) {
     if (vol->text_configuration.has_value())
-      return static_cast<int>(MockVolumeType::TextEmboss); // 5
-    return 0;
+      return static_cast<int>(ProjectVolumeType::TextEmboss);
+    if (vol->is_svg())
+      return static_cast<int>(ProjectVolumeType::SvgEmboss);
+    return static_cast<int>(ProjectVolumeType::ModelPart);
   }
-  if (vol->is_negative_volume())  return 1;
-  if (vol->is_modifier())         return 2;
-  if (vol->is_support_blocker())  return 3;
-  if (vol->is_support_enforcer()) return 4;
-  return 0;
-#else
-  if (objectIndex < 0)
-    return 0;
-  const auto it = m_mockVolumes.constFind(objectIndex);
-  if (it == m_mockVolumes.constEnd() || volumeIndex < 0 || volumeIndex >= it->size())
-    return 0;
-  return static_cast<int>(it->at(volumeIndex).type);
-#endif
+  if (vol->is_negative_volume())  return static_cast<int>(ProjectVolumeType::NegativeVolume);
+  if (vol->is_modifier())         return static_cast<int>(ProjectVolumeType::ParameterModifier);
+  if (vol->is_support_blocker())  return static_cast<int>(ProjectVolumeType::SupportBlocker);
+  if (vol->is_support_enforcer()) return static_cast<int>(ProjectVolumeType::SupportEnforcer);
+  return static_cast<int>(ProjectVolumeType::ModelPart);
 }
 
 // ── P16.9: Flush Options (对齐上游 append_menu_items_flush_options) ────────
@@ -3136,20 +2969,14 @@ bool ProjectService::setObjectFlushOption(int objectIndex, int optionIndex, bool
 
 bool ProjectService::objectHasCutInfo(int objectIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size() ||
       !model_->objects[size_t(objectIndex)])
     return false;
   return model_->objects[size_t(objectIndex)]->is_cut();
-#else
-  Q_UNUSED(objectIndex);
-  return false;
-#endif
 }
 
 bool ProjectService::invalidateCutInfo(int objectIndex)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size() ||
       !model_->objects[size_t(objectIndex)])
   {
@@ -3178,41 +3005,11 @@ bool ProjectService::invalidateCutInfo(int objectIndex)
     emit projectChanged();
   }
   return anyInvalidated;
-#else
-  Q_UNUSED(objectIndex);
-  return false;
-#endif
 }
 
 QVariant ProjectService::scopedOptionValue(int objectIndex, int volumeIndex, const QString &key, const QVariant &fallbackValue) const
 {
-#ifdef HAS_LIBSLIC3R
   return readConfigValue(scopedConfigForRead(model_, objectIndex, volumeIndex), key, fallbackValue);
-#else
-  // Mock mode: check volume overrides first, then object overrides
-  if (volumeIndex >= 0)
-  {
-    const int volKey = (objectIndex << 16) | volumeIndex;
-    const auto vit = m_mockVolumeOverrides.constFind(volKey);
-    if (vit != m_mockVolumeOverrides.constEnd())
-    {
-      const auto kv = vit->constFind(key);
-      if (kv != vit->constEnd())
-        return kv.value();
-    }
-  }
-  if (objectIndex >= 0)
-  {
-    const auto oit = m_mockObjectOverrides.constFind(objectIndex);
-    if (oit != m_mockObjectOverrides.constEnd())
-    {
-      const auto kv = oit->constFind(key);
-      if (kv != oit->constEnd())
-        return kv.value();
-    }
-  }
-  return fallbackValue;
-#endif
 }
 
 bool ProjectService::setScopedOptionValue(int objectIndex, int volumeIndex, const QString &key, const QVariant &value)
@@ -3224,7 +3021,6 @@ bool ProjectService::setScopedOptionValue(int objectIndex, int volumeIndex, cons
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   auto *config = scopedConfigForWrite(model_, objectIndex, volumeIndex);
   if (!config)
   {
@@ -3243,31 +3039,10 @@ bool ProjectService::setScopedOptionValue(int objectIndex, int volumeIndex, cons
   lastError_.clear();
   emit projectChanged();
   return true;
-#else
-  // Mock mode: store per-volume or per-object overrides
-  if (volumeIndex >= 0)
-  {
-    const int volKey = (objectIndex << 16) | volumeIndex;
-    m_mockVolumeOverrides[volKey][key] = value;
-  }
-  else if (objectIndex >= 0)
-  {
-    m_mockObjectOverrides[objectIndex][key] = value;
-  }
-  else
-  {
-    lastError_ = tr("更新失败：配置目标无效（未指定对象或部件）");
-    return false;
-  }
-  lastError_.clear();
-  emit projectChanged();
-  return true;
-#endif
 }
 
 QVariant ProjectService::plateScopedOptionValue(int plateIndex, const QString &key, const QVariant &fallbackValue) const
 {
-#ifdef HAS_LIBSLIC3R
   // v3.0 Phase 19 (D-16): read from PartPlate::config() (replaces the TODO stub).
   const OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
   if (!p) return fallbackValue;
@@ -3286,21 +3061,10 @@ QVariant ProjectService::plateScopedOptionValue(int plateIndex, const QString &k
   // Percent/enum/etc. expose via getInt as a fallback.
   try { return opt->getInt(); }
   catch (...) { return fallbackValue; }
-#else
-  const auto it = m_mockPlateOverrides.constFind(plateIndex);
-  if (it != m_mockPlateOverrides.constEnd())
-  {
-    const auto kv = it->constFind(key);
-    if (kv != it->constEnd())
-      return kv.value();
-  }
-  return fallbackValue;
-#endif
 }
 
 bool ProjectService::setPlateScopedOptionValue(int plateIndex, const QString &key, const QVariant &value)
 {
-#ifdef HAS_LIBSLIC3R
   // v3.0 Phase 19 (D-16): write into PartPlate::config() (replaces the TODO stub).
   OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
   if (!p) return false;
@@ -3333,43 +3097,22 @@ bool ProjectService::setPlateScopedOptionValue(int plateIndex, const QString &ke
   }
   emit projectChanged();
   return true;
-#else
-  m_mockPlateOverrides[plateIndex][key] = value;
-  emit projectChanged();
-  return true;
-#endif
 }
 
 const Slic3r::DynamicPrintConfig *ProjectService::plateDynamicConfig(int plateIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   const OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
   return p ? &p->config() : nullptr;
-#else
-  Q_UNUSED(plateIndex);
-  return nullptr;
-#endif
 }
 
 int ProjectService::scopedOverrideCount(int objectIndex, int volumeIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   const auto *config = scopedConfigForRead(model_, objectIndex, volumeIndex);
   return config ? int(config->keys().size()) : 0;
-#else
-  if (volumeIndex >= 0) {
-    const int volKey = (objectIndex << 16) | volumeIndex;
-    auto it = m_mockVolumeOverrides.constFind(volKey);
-    return it != m_mockVolumeOverrides.constEnd() ? it.value().size() : 0;
-  }
-  auto it = m_mockObjectOverrides.constFind(objectIndex);
-  return it != m_mockObjectOverrides.constEnd() ? it.value().size() : 0;
-#endif
 }
 
 QString ProjectService::scopedOverriddenKey(int objectIndex, int volumeIndex, int index) const
 {
-#ifdef HAS_LIBSLIC3R
   const auto *config = scopedConfigForRead(model_, objectIndex, volumeIndex);
   if (!config || index < 0 || index >= int(config->keys().size()))
     return {};
@@ -3377,24 +3120,10 @@ QString ProjectService::scopedOverriddenKey(int objectIndex, int volumeIndex, in
   auto it = keys.begin();
   std::advance(it, index);
   return QString::fromStdString(*it);
-#else
-  const QHash<QString, QVariant> *map = nullptr;
-  if (volumeIndex >= 0) {
-    const int volKey = (objectIndex << 16) | volumeIndex;
-    auto it = m_mockVolumeOverrides.constFind(volKey);
-    if (it != m_mockVolumeOverrides.constEnd()) map = &it.value();
-  } else {
-    auto it = m_mockObjectOverrides.constFind(objectIndex);
-    if (it != m_mockObjectOverrides.constEnd()) map = &it.value();
-  }
-  if (!map || index < 0 || index >= map->size()) return {};
-  return map->keys().value(index);
-#endif
 }
 
 bool ProjectService::resetScopedOptionValue(int objectIndex, int volumeIndex, const QString &key)
 {
-#ifdef HAS_LIBSLIC3R
   auto *config = scopedConfigForWrite(model_, objectIndex, volumeIndex);
   if (!config)
     return false;
@@ -3404,33 +3133,16 @@ bool ProjectService::resetScopedOptionValue(int objectIndex, int volumeIndex, co
   config->erase(stdKey);
   emit projectChanged();
   return true;
-#else
-  if (volumeIndex >= 0) {
-    const int volKey = (objectIndex << 16) | volumeIndex;
-    auto it = m_mockVolumeOverrides.find(volKey);
-    if (it != m_mockVolumeOverrides.end() && it.value().remove(key)) { emit projectChanged(); return true; }
-  } else {
-    auto it = m_mockObjectOverrides.find(objectIndex);
-    if (it != m_mockObjectOverrides.end() && it.value().remove(key)) { emit projectChanged(); return true; }
-  }
-  return false;
-#endif
 }
 
 int ProjectService::plateScopedOverrideCount(int plateIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   const OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
   return p ? int(p->config().keys().size()) : 0;
-#else
-  auto it = m_mockPlateOverrides.find(plateIndex);
-  return it != m_mockPlateOverrides.end() ? it.value().size() : 0;
-#endif
 }
 
 QString ProjectService::plateScopedOverriddenKey(int plateIndex, int index) const
 {
-#ifdef HAS_LIBSLIC3R
   const OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
   if (!p || index < 0 || index >= int(p->config().keys().size()))
     return {};
@@ -3438,16 +3150,10 @@ QString ProjectService::plateScopedOverriddenKey(int plateIndex, int index) cons
   auto it = keys.begin();
   std::advance(it, index);
   return QString::fromStdString(*it);
-#else
-  auto it = m_mockPlateOverrides.find(plateIndex);
-  if (it == m_mockPlateOverrides.end() || index < 0 || index >= it.value().size()) return {};
-  return it.value().keys().value(index);
-#endif
 }
 
 bool ProjectService::resetPlateScopedOptionValue(int plateIndex, const QString &key)
 {
-#ifdef HAS_LIBSLIC3R
   OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
   if (!p)
     return false;
@@ -3457,11 +3163,6 @@ bool ProjectService::resetPlateScopedOptionValue(int plateIndex, const QString &
   p->config().erase(stdKey);
   emit projectChanged();
   return true;
-#else
-  auto it = m_mockPlateOverrides.find(plateIndex);
-  if (it != m_mockPlateOverrides.end() && it.value().remove(key)) { emit projectChanged(); return true; }
-  return false;
-#endif
 }
 
 bool ProjectService::deleteObjectVolume(int objectIndex, int volumeIndex)
@@ -3473,7 +3174,6 @@ bool ProjectService::deleteObjectVolume(int objectIndex, int volumeIndex)
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
   {
     lastError_ = tr("删除失败：对象索引无效");
@@ -3522,41 +3222,6 @@ bool ProjectService::deleteObjectVolume(int objectIndex, int volumeIndex)
   lastError_.clear();
   emit projectChanged();
   return true;
-#else
-  if (objectIndex < 0)
-  {
-    lastError_ = tr("删除失败：对象索引无效");
-    emit projectChanged();
-    return false;
-  }
-  auto it = m_mockVolumes.find(objectIndex);
-  if (it == m_mockVolumes.end() || volumeIndex < 0 || volumeIndex >= it->size())
-  {
-    lastError_ = tr("删除失败：部件索引无效");
-    emit projectChanged();
-    return false;
-  }
-  // Don't allow deleting the last model part (对齐上游约束)
-  if (it->at(volumeIndex).type == MockVolumeType::ModelPart)
-  {
-    int solidPartCount = 0;
-    for (const auto &v : *it)
-      if (v.type == MockVolumeType::ModelPart)
-        ++solidPartCount;
-    if (solidPartCount <= 1)
-    {
-      lastError_ = tr("不能删除最后一个实体部件");
-      emit projectChanged();
-      return false;
-    }
-  }
-  it->removeAt(volumeIndex);
-  if (it->isEmpty())
-    m_mockVolumes.erase(it);
-  lastError_.clear();
-  emit projectChanged();
-  return true;
-#endif
 }
 
 bool ProjectService::addVolume(int objectIndex, int volumeType)
@@ -3582,8 +3247,7 @@ bool ProjectService::addVolume(int objectIndex, int volumeType)
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
-  // P0.5.4: 对齐上游 GUI_ObjectList::load_generic_subobject
+  // Aligns with upstream GUI_ObjectList::load_generic_subobject.
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])
   {
     lastError_ = tr("添加失败：模型对象无效");
@@ -3595,7 +3259,6 @@ bool ProjectService::addVolume(int objectIndex, int volumeType)
 
   try
   {
-    // 从第一个实体部件复制网格（对齐上游：modifier/blocker 继承父对象网格）
     Slic3r::TriangleMesh mesh;
     for (const auto *vol : obj->volumes)
     {
@@ -3606,7 +3269,6 @@ bool ProjectService::addVolume(int objectIndex, int volumeType)
       }
     }
 
-    // 计算同类部件数量（对齐上游命名规则）
     static const char *typeNames[] = {
       "Part", "Negative Volume", "Modifier", "Support Blocker", "Support Enforcer"};
     int count = 0;
@@ -3629,37 +3291,6 @@ bool ProjectService::addVolume(int objectIndex, int volumeType)
     emit projectChanged();
     return false;
   }
-#else
-  auto type = static_cast<MockVolumeType>(volumeType);
-  MockVolumeEntry entry;
-  entry.type = type;
-
-  // Generate name (对齐上游 GUI_ObjectList::load_generic_subobject 命名)
-  static const char *typeNames[] = {
-    QT_TRANSLATE_NOOP("ProjectService", "部件"),
-    QT_TRANSLATE_NOOP("ProjectService", "负体积"),
-    QT_TRANSLATE_NOOP("ProjectService", "修改器"),
-    QT_TRANSLATE_NOOP("ProjectService", "支撑屏蔽"),
-    QT_TRANSLATE_NOOP("ProjectService", "支撑增强"),
-  };
-  int count = 0;
-  auto it = m_mockVolumes.find(objectIndex);
-  if (it != m_mockVolumes.end())
-  {
-    for (const auto &v : *it)
-      if (v.type == type)
-        ++count;
-  }
-  entry.name = tr(typeNames[volumeType]) + QString(" %1").arg(count + 1);
-
-  if (it == m_mockVolumes.end())
-    it = m_mockVolumes.insert(objectIndex, {});
-  it->append(entry);
-
-  lastError_.clear();
-  emit projectChanged();
-  return true;
-#endif
 }
 
 bool ProjectService::changeVolumeType(int objectIndex, int volumeIndex, int newVolumeType)
@@ -3675,61 +3306,24 @@ bool ProjectService::changeVolumeType(int objectIndex, int volumeIndex, int newV
     return false;
   }
 
-  // S5 (audit 2026-10-10 ch.4, first mirror-retirement cut): the REAL
-  // ModelVolume is the write target. m_mockVolumes is never populated by the
-  // real-engine build (every writer path goes straight to the Slic3r
-  // model), so gating on the mirror used to make this Q_INVOKABLE fail with
-  // "部件索引无效" for EVERY object -- the audit's "文件导入对象恒失败".
-  // Same contract as setVolumeExtruderId (P16.4): the mirror entry is
-  // updated when present but is no longer required to exist.
   const bool hasRealVolume =
-#ifdef HAS_LIBSLIC3R
       model_ && size_t(objectIndex) < model_->objects.size() &&
       model_->objects[size_t(objectIndex)] &&
       volumeIndex >= 0 &&
       size_t(volumeIndex) < model_->objects[size_t(objectIndex)]->volumes.size();
-#else
-      false;
-#endif
-  auto it = m_mockVolumes.find(objectIndex);
-  const bool hasMockEntry = it != m_mockVolumes.end() && volumeIndex >= 0 && volumeIndex < it->size();
-  if (!hasRealVolume && !hasMockEntry)
+  if (!hasRealVolume)
   {
     lastError_ = tr("类型转换失败：部件索引无效");
     return false;
   }
 
-  auto newType = static_cast<MockVolumeType>(newVolumeType);
-
-  // P0.5.4: write the real ModelVolume type (only 0-4 map onto the upstream
-  // ModelVolumeType; 5/6 are Qt-only emboss labels and must leave the real
-  // volume untouched).
-#ifdef HAS_LIBSLIC3R
-  if (hasRealVolume && newVolumeType <= 4)
+  // Only 0-4 map onto Slic3r::ModelVolumeType; 5/6 are emboss identity tags
+  // derived from text_configuration/emboss_shape and leave ModelVolumeType untouched.
+  if (newVolumeType <= 4)
   {
     auto *vol = model_->objects[size_t(objectIndex)]->volumes[size_t(volumeIndex)];
     if (vol)
       vol->set_type(static_cast<Slic3r::ModelVolumeType>(newVolumeType));
-  }
-#endif
-
-  if (hasMockEntry && it->at(volumeIndex).type != newType)
-  {
-    // Mirror display bookkeeping: keep the numbering, update the type name.
-    static const char *typeNames[] = {
-        QT_TRANSLATE_NOOP("ProjectService", "部件"),
-        QT_TRANSLATE_NOOP("ProjectService", "负体积"),
-        QT_TRANSLATE_NOOP("ProjectService", "修改器"),
-        QT_TRANSLATE_NOOP("ProjectService", "支撑屏蔽"),
-        QT_TRANSLATE_NOOP("ProjectService", "支撑增强"),
-        QT_TRANSLATE_NOOP("ProjectService", "文字浮雕"),
-        QT_TRANSLATE_NOOP("ProjectService", "SVG浮雕"),
-    };
-    (*it)[volumeIndex].type = newType;
-    QRegularExpression re(QStringLiteral("^(?:部件|负体积|修改器|支撑屏蔽|支撑增强|文字浮雕|SVG浮雕)\\s+(\\d+)$"));
-    auto match = re.match(it->at(volumeIndex).name);
-    if (match.hasMatch())
-      (*it)[volumeIndex].name = tr(typeNames[newVolumeType]) + QStringLiteral(" ") + match.captured(1);
   }
 
   lastError_.clear();
@@ -3737,11 +3331,8 @@ bool ProjectService::changeVolumeType(int objectIndex, int volumeIndex, int newV
   return true;
 }
 
-// ── Volume 级 extruder 分配（对齐上游 ModelVolume::extruder_id）──
-
 int ProjectService::volumeExtruderId(int objectIndex, int volumeIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size() &&
       model_->objects[size_t(objectIndex)] &&
       volumeIndex >= 0 && size_t(volumeIndex) < model_->objects[size_t(objectIndex)]->volumes.size())
@@ -3750,11 +3341,7 @@ int ProjectService::volumeExtruderId(int objectIndex, int volumeIndex) const
     if (vol)
       return vol->extruder_id();
   }
-#endif
-  auto it = m_mockVolumes.find(objectIndex);
-  if (it == m_mockVolumes.end() || volumeIndex < 0 || volumeIndex >= it->size())
-    return -1; // inherit from object
-  return it->at(volumeIndex).extruderId;
+  return -1;
 }
 
 bool ProjectService::setVolumeExtruderId(int objectIndex, int volumeIndex, int extruderId)
@@ -3765,60 +3352,39 @@ bool ProjectService::setVolumeExtruderId(int objectIndex, int volumeIndex, int e
     return false;
   }
 
-  // -1 means inherit from object, 0+ means specific extruder
   if (extruderId < -1)
   {
     lastError_ = tr("设置耗材失败：耗材索引无效");
     return false;
   }
 
-  // P16.4: a real ModelVolume is a valid write target on its own (volumes of
-  // file-loaded objects have no m_mockVolumes mirror). The mock entry is
-  // updated when present but is no longer required to exist.
   const bool hasRealVolume =
-#ifdef HAS_LIBSLIC3R
       model_ && size_t(objectIndex) < model_->objects.size() &&
       model_->objects[size_t(objectIndex)] &&
+      volumeIndex >= 0 &&
       size_t(volumeIndex) < model_->objects[size_t(objectIndex)]->volumes.size();
-#else
-      false;
-#endif
-  auto it = m_mockVolumes.find(objectIndex);
-  const bool hasMockEntry = it != m_mockVolumes.end() && volumeIndex >= 0 && volumeIndex < it->size();
-  if (!hasRealVolume && !hasMockEntry)
+  if (!hasRealVolume)
   {
     lastError_ = tr("设置耗材失败：部件索引无效");
     return false;
   }
 
-  // P0.5.4: 同步真实 ModelVolume extruder config
-#ifdef HAS_LIBSLIC3R
-  if (hasRealVolume)
+  auto *vol = model_->objects[size_t(objectIndex)]->volumes[size_t(volumeIndex)];
+  if (vol)
   {
-    auto *vol = model_->objects[size_t(objectIndex)]->volumes[size_t(volumeIndex)];
-    if (vol)
+    if (extruderId >= 0)
     {
-      if (extruderId >= 0)
-      {
-        // 对齐上游 GUI_ObjectList::set_extruder_for_selected_items
-        if (vol->config.has("extruder"))
-          vol->config.set("extruder", extruderId);
-        else
-          vol->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(extruderId));
-      }
-      else if (vol->config.has("extruder"))
-      {
-        // P16.4: extruder < 0 means "Default"/inherit — erase the override so
-        // the part inherits like the upstream object-level write clears its
-        // part volumes' extruder keys (GUI_ObjectList.cpp:5684-5688).
-        vol->config.erase("extruder");
-      }
+      if (vol->config.has("extruder"))
+        vol->config.set("extruder", extruderId);
+      else
+        vol->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(extruderId));
+    }
+    else if (vol->config.has("extruder"))
+    {
+      vol->config.erase("extruder");
     }
   }
-#endif
 
-  if (hasMockEntry)
-    it->operator[](volumeIndex).extruderId = extruderId;
   lastError_.clear();
   emit projectChanged();
   return true;
@@ -3843,8 +3409,6 @@ bool ProjectService::addVolumeFromFile(int objectIndex, const QString &filePath,
   QFileInfo fi(filePath);
   const QString baseName = fi.completeBaseName();
 
-#ifdef HAS_LIBSLIC3R
-  // P0.5.4: 对齐上游 GUI_ObjectList::load_generic_subobject 文件加载
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])
   {
     lastError_ = tr("导入失败：模型对象无效");
@@ -3897,30 +3461,7 @@ bool ProjectService::addVolumeFromFile(int objectIndex, const QString &filePath,
     lastError_ = tr("导入失败：%1").arg(QString::fromStdString(ex.what()));
     return false;
   }
-#else
-  auto &vols = m_mockVolumes[objectIndex];
-  static const char *typeNames[] = {
-      QT_TRANSLATE_NOOP("ProjectService", "部件"),
-      QT_TRANSLATE_NOOP("ProjectService", "负体积"),
-      QT_TRANSLATE_NOOP("ProjectService", "修改器"),
-      QT_TRANSLATE_NOOP("ProjectService", "支撑屏蔽"),
-      QT_TRANSLATE_NOOP("ProjectService", "支撑增强"),
-      QT_TRANSLATE_NOOP("ProjectService", "文字浮雕"),
-      QT_TRANSLATE_NOOP("ProjectService", "SVG浮雕"),
-  };
-
-  MockVolumeEntry entry;
-  entry.name = baseName;
-  entry.type = static_cast<MockVolumeType>(volumeType);
-  vols.append(entry);
-
-  lastError_.clear();
-  emit projectChanged();
-  return true;
-#endif
 }
-
-// ── 原始体创建（对齐上游 create_mesh + add_volume）──
 
 bool ProjectService::addPrimitive(int objectIndex, int primitiveType, int volumeType)
 {
@@ -3930,70 +3471,51 @@ bool ProjectService::addPrimitive(int objectIndex, int primitiveType, int volume
     return false;
   }
 
-  static const char *primNames[] = {
-      QT_TRANSLATE_NOOP("ProjectService", "立方体"),
-      QT_TRANSLATE_NOOP("ProjectService", "球体"),
-      QT_TRANSLATE_NOOP("ProjectService", "圆柱体"),
-      QT_TRANSLATE_NOOP("ProjectService", "圆环"),
-  };
   if (primitiveType < 0 || primitiveType > 3)
   {
     lastError_ = tr("创建原始体失败：原始体类型无效");
     return false;
   }
-  // P16.5: the primitive can land as any non-text volume type
-  // (upstream load_generic_subobject carries the target ModelVolumeType,
-  // GUI_Factories.cpp:675-690).
   if (volumeType < 0 || volumeType > 4)
   {
     lastError_ = tr("创建原始体失败：部件类型无效");
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
-  if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size() && model_->objects[size_t(objectIndex)])
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])
   {
-    auto *obj = model_->objects[size_t(objectIndex)];
-    try
-    {
-      static const char *typeNames[] = {"Cube", "Sphere", "Cylinder", "Torus"};
-      indexed_triangle_set its;
-
-      switch (primitiveType)
-      {
-      case 0: its = Slic3r::its_make_cube(20, 20, 20); break;
-      case 1: its = Slic3r::its_make_sphere(10, 2.0 * M_PI / 360.0); break;
-      case 2: its = Slic3r::its_make_cylinder(10, 20, 2.0 * M_PI / 360.0); break;
-      default: its = Slic3r::its_make_sphere(10, 2.0 * M_PI / 360.0); break;
-      }
-
-      auto *newVol = obj->add_volume(Slic3r::TriangleMesh(std::move(its)),
-                                     static_cast<Slic3r::ModelVolumeType>(volumeType));
-      newVol->name = std::string(typeNames[primitiveType]);
-
-      lastError_.clear();
-      emit projectChanged();
-      return true;
-    }
-    catch (const std::exception &ex)
-    {
-      lastError_ = tr("创建原始体失败：%1").arg(QString::fromStdString(ex.what()));
-      emit projectChanged();
-      return false;
-    }
+    lastError_ = tr("创建原始体失败：模型对象无效");
+    return false;
   }
-#endif
 
-  // Mock fallback
-  auto &vols = m_mockVolumes[objectIndex];
-  MockVolumeEntry entry;
-  entry.name = tr(primNames[primitiveType]);
-  entry.type = static_cast<MockVolumeType>(volumeType);
-  vols.append(entry);
+  auto *obj = model_->objects[size_t(objectIndex)];
+  try
+  {
+    static const char *typeNames[] = {"Cube", "Sphere", "Cylinder", "Torus"};
+    indexed_triangle_set its;
 
-  lastError_.clear();
-  emit projectChanged();
-  return true;
+    switch (primitiveType)
+    {
+    case 0: its = Slic3r::its_make_cube(20, 20, 20); break;
+    case 1: its = Slic3r::its_make_sphere(10, 2.0 * M_PI / 360.0); break;
+    case 2: its = Slic3r::its_make_cylinder(10, 20, 2.0 * M_PI / 360.0); break;
+    default: its = Slic3r::its_make_sphere(10, 2.0 * M_PI / 360.0); break;
+    }
+
+    auto *newVol = obj->add_volume(Slic3r::TriangleMesh(std::move(its)),
+                                   static_cast<Slic3r::ModelVolumeType>(volumeType));
+    newVol->name = std::string(typeNames[primitiveType]);
+
+    lastError_.clear();
+    emit projectChanged();
+    return true;
+  }
+  catch (const std::exception &ex)
+  {
+    lastError_ = tr("创建原始体失败：%1").arg(QString::fromStdString(ex.what()));
+    emit projectChanged();
+    return false;
+  }
 }
 
 // ── 文字浮雕 volume（对齐上游 GLGizmoText）──
@@ -4040,7 +3562,6 @@ void ProjectService::setEmbossCurveProjection(bool curveProjection) { m_embossCu
 QVariantList ProjectService::embossFontList() const
 {
   QVariantList result;
-#ifdef HAS_LIBSLIC3R
   try
   {
     // Upstream prefers registry enumeration on Windows, folder scan elsewhere.
@@ -4060,11 +3581,9 @@ QVariantList ProjectService::embossFontList() const
     // Swallow — font enumeration must never crash the app; the caller falls
     // back to the hardcoded arial.ttf path when the list is empty.
   }
-#endif
   return result;
 }
 
-#ifdef HAS_LIBSLIC3R
 namespace {
 // polygons2model() returns the glyph mesh in *shape units* (font units times
 // 1/SHAPE_SCALE, i.e. ~1e6 per mm at a 2 mm font size). Upstream
@@ -4084,7 +3603,6 @@ indexed_triangle_set embossTextMesh(const Slic3r::ExPolygons &shape,
   return Slic3r::Emboss::polygons2model(shape, project);
 }
 } // namespace
-#endif
 namespace
 {
 // Default emboss font when the user picked none. Upstream's default style
@@ -4147,7 +3665,6 @@ void ProjectService::attachEmbossMetadata(void *volume, const QString &text,
                                               float height, float depth,
                                               float boldness, bool italic)
 {
-#ifdef HAS_LIBSLIC3R
   auto *vol = static_cast<Slic3r::ModelVolume *>(volume);
   if (!vol)
     return;
@@ -4184,10 +3701,6 @@ void ProjectService::attachEmbossMetadata(void *volume, const QString &text,
     tc.style.prop.skew = 0.4;
 
   vol->text_configuration = std::move(tc);
-#else
-  (void)volume; (void)text; (void)fontPath; (void)height; (void)depth;
-  (void)boldness; (void)italic;
-#endif
 }
 
 // Phase 145 (EMB-03): worker-side implementation. Runs the (potentially slow)
@@ -4210,8 +3723,6 @@ bool ProjectService::performEmbossVolumeAdd(int objectIndex, const QString &text
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
-  // 对齐上游 GLGizmoEmboss → Emboss::text2shapes + polygons2model
   if (model_ && size_t(objectIndex) < model_->objects.size() &&
       model_->objects[size_t(objectIndex)])
   {
@@ -4263,7 +3774,6 @@ bool ProjectService::performEmbossVolumeAdd(int objectIndex, const QString &text
         return false;
       }
 
-      // 5. 添加为真实 Volume
       Slic3r::TriangleMesh mesh(std::move(its));
       auto *newVol = model_->objects[size_t(objectIndex)]->add_volume(std::move(mesh), Slic3r::ModelVolumeType::MODEL_PART);
       if (newVol)
@@ -4271,20 +3781,11 @@ bool ProjectService::performEmbossVolumeAdd(int objectIndex, const QString &text
         const QString volName = text.length() > 12 ? text.left(12) + "..." : text;
         newVol->name = volName.toStdString();
         newVol->set_type(Slic3r::ModelVolumeType::MODEL_PART);
-        // Phase 155 (CLOS-02): attach editable-text metadata so the volume
-        // round-trips through 3MF as a re-editable TextEmboss (upstream
-        // store_bbs_3mf writes `<slic3rpe:text>` automatically).
+        // Attach editable-text metadata so the volume round-trips through 3MF
+        // and reports ProjectVolumeType::TextEmboss via ModelVolume::is_text().
         attachEmbossMetadata(newVol, text, fontPath, m_embossHeight, m_embossDepth,
                              m_embossBoldness, m_embossItalic);
-        // 同步 Mock 数据
-        auto &vols = m_mockVolumes[objectIndex];
-        MockVolumeEntry entry;
-        entry.name = volName;
-        entry.type = MockVolumeType::TextEmboss;
-        vols.append(entry);
         errMsg.clear();
-        // NOTE: caller (sync or async) is responsible for emit projectChanged()
-        // on the GUI thread — this worker-side helper does not emit.
         return true;
       }
     }
@@ -4294,18 +3795,9 @@ bool ProjectService::performEmbossVolumeAdd(int objectIndex, const QString &text
       return false;
     }
   }
-#endif
 
-  // Fallback: Mock 模式
-  auto &vols = m_mockVolumes[objectIndex];
-  MockVolumeEntry entry;
-  entry.name = text.length() > 12 ? text.left(12) + "..." : text;
-  entry.type = MockVolumeType::TextEmboss;
-  vols.append(entry);
-
-  errMsg.clear();
-  // Caller emits projectChanged() on the GUI thread.
-  return true;
+  errMsg = tr("添加文字失败：模型对象无效");
+  return false;
 }
 
 // Phase 145 (EMB-03): async emboss. Spawns a Qt Concurrent worker that runs
@@ -4345,7 +3837,6 @@ void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
       QString errMsg;
       std::shared_ptr<Slic3r::TriangleMesh> resultMesh;
 
-#ifdef HAS_LIBSLIC3R
       if (cancelFlag && cancelFlag->load())
       {
         errMsg = QStringLiteral("canceled");
@@ -4409,9 +3900,6 @@ void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
           errMsg = QString::fromUtf8(e.what());
         }
       }
-#else
-      errMsg = QStringLiteral("HAS_LIBSLIC3R off — async emboss unavailable");
-#endif
 
       const bool ok = static_cast<bool>(resultMesh);
 
@@ -4434,7 +3922,6 @@ void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
             return;
           }
           // Attach the worker-produced mesh to the model on the GUI thread.
-#ifdef HAS_LIBSLIC3R
           if (receiver->model_ && size_t(objectIndex) < receiver->model_->objects.size() &&
               receiver->model_->objects[size_t(objectIndex)] && resultMesh)
           {
@@ -4449,17 +3936,11 @@ void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
               // captured fontPath/height/depth snapshot from the async call.
               receiver->attachEmbossMetadata(newVol, text, fontPath, height, depth,
                                               boldness, italic);
-              auto &vols = receiver->m_mockVolumes[objectIndex];
-              MockVolumeEntry entry;
-              entry.name = volName;
-              entry.type = MockVolumeType::TextEmboss;
-              vols.append(entry);
               emit receiver->embossVolumeAdded(objectIndex, volName);
               emit receiver->projectChanged();
               return;
             }
           }
-#endif
           emit receiver->embossVolumeFailed(QStringLiteral("model attach failed"));
         }, Qt::QueuedConnection);
       }
@@ -4492,8 +3973,6 @@ bool ProjectService::addSvgVolume(int objectIndex, const QString &svgFilePath, f
 
   const QString baseName = fi.completeBaseName();
 
-#ifdef HAS_LIBSLIC3R
-  // 对齐上游：通过 Model::read_from_file 加载 SVG 为 3D 几何体
   if (model_ && size_t(objectIndex) < model_->objects.size() &&
       model_->objects[size_t(objectIndex)])
   {
@@ -4523,12 +4002,10 @@ bool ProjectService::addSvgVolume(int objectIndex, const QString &svgFilePath, f
               tr.set_scaling_factor(Slic3r::Vec3d(sc.x(), sc.y(), sc.z() * static_cast<double>(dz)));
               newVol->set_transformation(tr);
             }
-            // 同步 Mock 数据
-            auto &vols = m_mockVolumes[objectIndex];
-            MockVolumeEntry entry;
-            entry.name = baseName.length() > 12 ? baseName.left(12) + "..." : baseName;
-            entry.type = MockVolumeType::SvgEmboss;
-            vols.append(entry);
+            // Ensure upstream ModelVolume::is_svg() holds on the real volume
+            // so ProjectVolumeType::SvgEmboss derives directly from the model.
+            if (!newVol->emboss_shape.has_value())
+              newVol->emboss_shape = Slic3r::EmbossShape{};
             lastError_.clear();
             emit projectChanged();
             return true;
@@ -4542,18 +4019,9 @@ bool ProjectService::addSvgVolume(int objectIndex, const QString &svgFilePath, f
       return false;
     }
   }
-#endif
 
-  // Fallback: Mock 模式
-  auto &vols = m_mockVolumes[objectIndex];
-  MockVolumeEntry entry;
-  entry.name = baseName.length() > 12 ? baseName.left(12) + "..." : baseName;
-  entry.type = MockVolumeType::SvgEmboss;
-  vols.append(entry);
-
-  lastError_.clear();
-  emit projectChanged();
-  return true;
+  lastError_ = tr("添加 SVG 失败：无法从文件生成有效几何");
+  return false;
 }
 
 // ── 网格简化（对齐上游 GLGizmoSimplify → its_quadric_edge_collapse）──
@@ -4574,7 +4042,6 @@ bool ProjectService::simplifyObject(int objectIndex, int wantedCount, float maxE
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_ || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])
   {
     lastError_ = tr("简化失败：模型对象无效");
@@ -4619,13 +4086,6 @@ bool ProjectService::simplifyObject(int objectIndex, int wantedCount, float maxE
     emit projectChanged();
     return false;
   }
-#else
-  Q_UNUSED(wantedCount);
-  Q_UNUSED(maxError);
-  lastError_ = tr("简化功能需要 libslic3r 支持");
-  emit projectChanged();
-  return false;
-#endif
 }
 
 // Phase 240 (GIZ-06): preview-only decimation. Runs the same
@@ -4635,7 +4095,6 @@ bool ProjectService::simplifyObject(int objectIndex, int wantedCount, float maxE
 int ProjectService::simplifyObjectPreview(int objectIndex, int wantedCount,
                                               float maxError) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)])
     return -1;
@@ -4661,10 +4120,6 @@ int ProjectService::simplifyObjectPreview(int objectIndex, int wantedCount,
   {
     return -1;
   }
-#else
-  Q_UNUSED(objectIndex); Q_UNUSED(wantedCount); Q_UNUSED(maxError);
-  return -1;
-#endif
 }
 
 // Phase 240 (GIZ-06): read a volume's TextConfiguration (upstream
@@ -4674,7 +4129,6 @@ QVariantMap ProjectService::volumeTextConfiguration(int objectIndex,
 {
   QVariantMap out;
   out.insert(QStringLiteral("valid"), false);
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)])
     return out;
@@ -4701,10 +4155,6 @@ QVariantMap ProjectService::volumeTextConfiguration(int objectIndex,
   out.insert(QStringLiteral("italic"),
              cfg.style.prop.skew.has_value() && std::abs(*cfg.style.prop.skew) > 1e-6f);
   return out;
-#else
-  Q_UNUSED(objectIndex); Q_UNUSED(volumeIndex);
-  return out;
-#endif
 }
 
 // Phase 240 (GIZ-06): re-generate an existing text volume's mesh in place
@@ -4714,7 +4164,6 @@ QVariantMap ProjectService::volumeTextConfiguration(int objectIndex,
 bool ProjectService::updateTextVolume(int objectIndex, int volumeIndex,
                                           const QString &text)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)])
   {
@@ -4781,14 +4230,6 @@ bool ProjectService::updateTextVolume(int objectIndex, int volumeIndex,
                          m_embossBoldness, m_embossItalic);
     obj->invalidate_bounding_box();
 
-    // Keep the Qt-side mock entry in lockstep.
-    auto it = m_mockVolumes.find(objectIndex);
-    if (it != m_mockVolumes.end() && volumeIndex < it->size())
-    {
-      (*it)[volumeIndex].name = volName;
-      (*it)[volumeIndex].type = MockVolumeType::TextEmboss;
-    }
-
     lastError_.clear();
     emit projectChanged();
     return true;
@@ -4798,16 +4239,10 @@ bool ProjectService::updateTextVolume(int objectIndex, int volumeIndex,
     lastError_ = QString::fromUtf8(e.what());
     return false;
   }
-#else
-  Q_UNUSED(objectIndex); Q_UNUSED(volumeIndex); Q_UNUSED(text);
-  lastError_ = tr("Text volume update requires libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::orientObject(int objectIndex)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return false;
   auto *obj = model_->objects[size_t(objectIndex)];
@@ -4833,13 +4268,8 @@ bool ProjectService::orientObject(int objectIndex)
     qDebug() << "orient failed for object" << objectIndex << ":" << e.what();
     return false;
   }
-#else
-  Q_UNUSED(objectIndex);
-  return false;
-#endif
 }
 
-#ifdef HAS_LIBSLIC3R
 namespace {
 // PLATE-PRINT-LIFECYCLE (batch 5): wipe-tower min-depth table lookup, ported
 // verbatim from PartPlate::estimate_wipe_tower_size (PartPlate.cpp:1701-1734)
@@ -5160,23 +4590,16 @@ void appendArrangeWipeTowers(const OWzx::PartPlateList *plateList,
   }
 }
 }  // namespace
-#endif  // HAS_LIBSLIC3R
 
 bool ProjectService::arrangeWipeTowerNeededForPlate(
     int plateIndex, const QVariantMap &wipeTowerContext) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!m_plateList || !model_ || plateIndex < 0
       || plateIndex >= m_plateList->plateCount()
       || wipeTowerContext.value(QStringLiteral("enable_prime_tower")).toBool() == false)
     return false;
   return wipeTowerNeededForPlate(m_plateList->plate(plateIndex), model_,
                                  wipeTowerContext);
-#else
-  Q_UNUSED(plateIndex);
-  Q_UNUSED(wipeTowerContext);
-  return false;
-#endif
 }
 
 void ProjectService::setBedSize(int width, int depth)
@@ -5201,7 +4624,6 @@ bool ProjectService::arrangeObjects(float spacing, bool allowRotation, bool alig
                                           const QVariantMap &wipeTowerContext,
                                           int onlyPlateIndex)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || model_->objects.empty())
     return false;
 
@@ -5444,21 +4866,12 @@ bool ProjectService::arrangeObjects(float spacing, bool allowRotation, bool alig
     qDebug() << "arrange failed:" << e.what();
     return false;
   }
-#else
-  Q_UNUSED(spacing);
-  Q_UNUSED(allowRotation);
-  Q_UNUSED(alignY);
-  Q_UNUSED(printableArea);
-  Q_UNUSED(wipeTowerContext);
-  return false;
-#endif
 }
 
 int ProjectService::fillBedWithInstances(int objectIndex, float spacing, bool allowRotation,
                                          const QString &printableArea,
                                          const QVariantMap &wipeTowerContext)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return -1;
   Slic3r::ModelObject *object = model_->objects[size_t(objectIndex)];
@@ -5613,18 +5026,8 @@ int ProjectService::fillBedWithInstances(int objectIndex, float spacing, bool al
     lastError_ = QString::fromLatin1(e.what());
     return -1;
   }
-#else
-  Q_UNUSED(objectIndex);
-  Q_UNUSED(spacing);
-  Q_UNUSED(allowRotation);
-  Q_UNUSED(printableArea);
-  Q_UNUSED(wipeTowerContext);
-  lastError_ = tr("Instance operations require libslic3r");
-  return -1;
-#endif
 }
 
-#ifdef HAS_LIBSLIC3R
 namespace {
 // Upstream plane-cut attributes for the gizmo's keep mode (0=both, 1=upper,
 // 2=lower). KeepAsParts ("Cut to parts") merges the pieces into one object;
@@ -5735,7 +5138,6 @@ int replaceObjectWithCutResults(ProjectService &svc, int objectIndex,
   return firstNew - 1;
 }
 } // namespace
-#endif
 int ProjectService::cutObject(int objectIndex, int axis, double position, int keepMode,
                               bool placeOnCut, bool cutAsParts)
 {
@@ -5750,7 +5152,6 @@ int ProjectService::cutObject(int objectIndex, int axis, double position, int ke
 int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double position, int keepMode,
                                             float grooveDepth, float grooveWidth, float grooveFlapsAngle, float grooveAngle)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return -1;
   auto *obj = model_->objects[size_t(objectIndex)];
@@ -5858,22 +5259,10 @@ int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double positi
     qDebug() << "cutObjectWithGroove failed for object" << objectIndex << ":" << e.what();
     return -1;
   }
-#else
-  Q_UNUSED(objectIndex);
-  Q_UNUSED(axis);
-  Q_UNUSED(position);
-  Q_UNUSED(keepMode);
-  Q_UNUSED(grooveDepth);
-  Q_UNUSED(grooveWidth);
-  Q_UNUSED(grooveFlapsAngle);
-  Q_UNUSED(grooveAngle);
-  return -1;
-#endif
 }
 
 bool ProjectService::mirrorObject(int objectIndex, int axis)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return false;
   auto *obj = model_->objects[size_t(objectIndex)];
@@ -5913,16 +5302,10 @@ bool ProjectService::mirrorObject(int objectIndex, int axis)
     qDebug() << "mirror failed for object" << objectIndex << ":" << e.what();
     return false;
   }
-#else
-  Q_UNUSED(objectIndex);
-  Q_UNUSED(axis);
-  return false;
-#endif
 }
 
 bool ProjectService::meshBoolean(int srcObjectIndex, int toolObjectIndex, int operation)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_)
     return false;
   if (srcObjectIndex < 0 || size_t(srcObjectIndex) >= model_->objects.size())
@@ -6016,7 +5399,6 @@ bool ProjectService::meshBoolean(int srcObjectIndex, int toolObjectIndex, int op
         objectPositions_.removeAt(toolObjectIndex);
         objectRotations_.removeAt(toolObjectIndex);
         objectScales_.removeAt(toolObjectIndex);
-        m_mockVolumes.remove(toolObjectIndex);
         m_mockObjectOverrides.remove(toolObjectIndex);
         m_mockLayerRanges.remove(toolObjectIndex);
         modelCount_ = objectNames_.size();
@@ -6062,12 +5444,6 @@ bool ProjectService::meshBoolean(int srcObjectIndex, int toolObjectIndex, int op
     qWarning() << "meshBoolean failed:" << e.what();
     return false;
   }
-#else
-  Q_UNUSED(srcObjectIndex);
-  Q_UNUSED(toolObjectIndex);
-  Q_UNUSED(operation);
-  return false;
-#endif
 }
 
 bool ProjectService::canMeshBoolean(int objectIndex) const
@@ -6076,7 +5452,6 @@ bool ProjectService::canMeshBoolean(int objectIndex) const
   // selected object should be multi mesh: more than one volume, or a single
   // volume that is splittable (is_splittable caches its expensive mesh scan
   // on the ModelVolume, Model.cpp:2600-2607).
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return false;
   const auto *obj = model_->objects[size_t(objectIndex)];
@@ -6086,10 +5461,6 @@ bool ProjectService::canMeshBoolean(int objectIndex) const
     return true;
   const auto *vol = obj->volumes.front();
   return vol && vol->is_splittable();
-#else
-  Q_UNUSED(objectIndex);
-  return false;
-#endif
 }
 
 int ProjectService::booleanCombineObjectVolumes(int objectIndex)
@@ -6109,7 +5480,6 @@ int ProjectService::booleanCombineObjectVolumes(int objectIndex)
     return -1;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
   {
     lastError_ = tr("网格布尔失败：对象索引无效");
@@ -6294,17 +5664,10 @@ int ProjectService::booleanCombineObjectVolumes(int objectIndex)
     emit projectChanged();
     return -1;
   }
-#else
-  Q_UNUSED(objectIndex);
-  lastError_ = tr("网格布尔需要 libslic3r");
-  emit projectChanged();
-  return -1;
-#endif
 }
 
 bool ProjectService::drillObject(int objectIndex, float radius, float depth, int shape, int direction, bool oneLayerOnly)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_)
     return false;
   if (objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
@@ -6414,20 +5777,10 @@ bool ProjectService::drillObject(int objectIndex, float radius, float depth, int
     qWarning() << "drillObject failed for object" << objectIndex << ":" << e.what();
     return false;
   }
-#else
-  Q_UNUSED(objectIndex);
-  Q_UNUSED(radius);
-  Q_UNUSED(depth);
-  Q_UNUSED(shape);
-  Q_UNUSED(direction);
-  Q_UNUSED(oneLayerOnly);
-  return false;
-#endif
 }
 
 void ProjectService::syncTransformsFromModel()
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_)
     return;
   for (int i = 0; i < objectNames_.size() && i < objectPositions_.size(); ++i)
@@ -6439,7 +5792,6 @@ void ProjectService::syncTransformsFromModel()
       objectScales_[i] = objectScale(i);
     }
   }
-#endif
 }
 
 void ProjectService::clearObjectMetadataMirrors()
@@ -6457,7 +5809,6 @@ void ProjectService::clearObjectMetadataMirrors()
 void ProjectService::syncObjectMetadataMirrors()
 {
   clearObjectMetadataMirrors();
-#ifdef HAS_LIBSLIC3R
   if (!model_)
     return;
   const int count = int(model_->objects.size());
@@ -6509,7 +5860,6 @@ void ProjectService::syncObjectMetadataMirrors()
       objectScales_.append(QVector3D(1, 1, 1));
     }
   }
-#endif
   // modelCount_ is the mirror-count summary; every consumer of the seven
   // lists above assumes it equals objectNames_.size() after a rebuild.
   modelCount_ = objectNames_.size();
@@ -6519,7 +5869,6 @@ void ProjectService::syncObjectMetadataMirrors()
 
 QByteArray ProjectService::captureObjectMeshSnapshot(int objectIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return {};
   auto *obj = model_->objects[size_t(objectIndex)];
@@ -6562,15 +5911,10 @@ QByteArray ProjectService::captureObjectMeshSnapshot(int objectIndex) const
     std::memcpy(ba.data() + offset, its.indices.data(), iCount * 3 * sizeof(int32_t));
   }
   return ba;
-#else
-  Q_UNUSED(objectIndex);
-  return {};
-#endif
 }
 
 bool ProjectService::restoreObjectMeshSnapshot(int objectIndex, const QByteArray &snapshot)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return false;
   if (snapshot.size() < int(2 * sizeof(int32_t)))
@@ -6614,18 +5958,12 @@ bool ProjectService::restoreObjectMeshSnapshot(int objectIndex, const QByteArray
   syncTransformsFromModel();
   emit projectChanged();
   return true;
-#else
-  Q_UNUSED(objectIndex);
-  Q_UNUSED(snapshot);
-  return false;
-#endif
 }
 
 // ── v5.16 UNDO-01/UNDO-05: 整对象快照（对齐上游 Plater::_take_snapshot）──
 
 QByteArray ProjectService::captureFullObjectSnapshot(int objectIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return {};
   Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
@@ -6707,17 +6045,12 @@ QByteArray ProjectService::captureFullObjectSnapshot(int objectIndex) const
   {
     return {};
   }
-#else
-  Q_UNUSED(objectIndex);
-  return {};
-#endif
 }
 
 int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int insertAt,
                                                   const QString &name, bool printable,
                                                   bool visible, int plateIndex)
 {
-#ifdef HAS_LIBSLIC3R
   if (loading_)
   {
     lastError_ = tr("加载中，无法恢复对象");
@@ -6884,22 +6217,12 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
     emit projectChanged();
     return -1;
   }
-#else
-  Q_UNUSED(snapshot);
-  Q_UNUSED(insertAt);
-  Q_UNUSED(name);
-  Q_UNUSED(printable);
-  Q_UNUSED(visible);
-  Q_UNUSED(plateIndex);
-  return -1;
-#endif
 }
 
 // ── v5.16 UNDO-02: volume 级网格快照 ──
 
 QByteArray ProjectService::captureVolumeMeshSnapshot(int objectIndex, int volumeIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return {};
   const auto *obj = model_->objects[size_t(objectIndex)];
@@ -6949,18 +6272,12 @@ QByteArray ProjectService::captureVolumeMeshSnapshot(int objectIndex, int volume
     std::memcpy(ba.data() + offset, its.indices.data(), iCount * 3 * sizeof(int32_t));
   }
   return ba;
-#else
-  Q_UNUSED(objectIndex);
-  Q_UNUSED(volumeIndex);
-  return {};
-#endif
 }
 
 bool ProjectService::restoreVolumeSnapshot(int objectIndex, int volumeIndex,
                                                const QByteArray &snapshot,
                                                const QString &volName, int volType)
 {
-#ifdef HAS_LIBSLIC3R
   if (loading_)
   {
     lastError_ = tr("加载中，无法恢复部件");
@@ -7043,14 +6360,6 @@ bool ProjectService::restoreVolumeSnapshot(int objectIndex, int volumeIndex,
     emit projectChanged();
     return false;
   }
-#else
-  Q_UNUSED(objectIndex);
-  Q_UNUSED(volumeIndex);
-  Q_UNUSED(snapshot);
-  Q_UNUSED(volName);
-  Q_UNUSED(volType);
-  return false;
-#endif
 }
 
 // ── v5.16 UNDO-03: whole plate-list snapshot ───────────────────────────────
@@ -7152,7 +6461,6 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
     ds << qint32(members.size());
     for (const auto &pair : members)
       ds << qint32(pair.first) << qint32(pair.second);
-#ifdef HAS_LIBSLIC3R
     // Per-plate DynamicPrintConfig (D-04): key -> ConfigOption::serialize()
     // string; restored via set_deserialize_strict (Config.hpp:2170).
     const std::vector<std::string> keys = p->config().keys();
@@ -7163,9 +6471,6 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
       ds << QString::fromStdString(k)
          << QString::fromStdString(opt ? opt->serialize() : std::string());
     }
-#else
-    ds << qint32(0);
-#endif
   }
 
   // Object-list identity (name per index). restore() removes objects that are
@@ -7181,14 +6486,12 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
   // mismatch during undo (delete-plate/clone-plate undo with the same STL on
   // several plates).
   QList<quint64> stableIds;
-#ifdef HAS_LIBSLIC3R
   if (model_)
   {
     stableIds.reserve(int(model_->objects.size()));
     for (const auto *obj : model_->objects)
       stableIds << quint64(obj ? obj->id().id : 0);
   }
-#endif
   ds << qint32(stableIds.size());
   for (quint64 id : stableIds) ds << id;
 
@@ -7212,10 +6515,8 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
     for (qint32 idx : sorted)
     {
       quint64 sid = 0;
-#ifdef HAS_LIBSLIC3R
       if (model_ && size_t(idx) < model_->objects.size() && model_->objects[size_t(idx)])
         sid = quint64(model_->objects[size_t(idx)]->id().id);
-#endif
       const QVector3D pos = objectPosition(int(idx));
       const QVector3D rot = objectRotation(int(idx));
       const QVector3D scl = objectScale(int(idx));
@@ -7239,7 +6540,6 @@ int ProjectService::indexOfStableId(quint64 stableId) const
 {
   // G-06: locate a current object by its Slic3r::ObjectID — the exact
   // identity used for undo snapshot reconciliation (see restorePlateListSnapshot).
-#ifdef HAS_LIBSLIC3R
   if (!model_ || stableId == 0)
     return -1;
   for (size_t i = 0; i < model_->objects.size(); ++i)
@@ -7247,7 +6547,6 @@ int ProjectService::indexOfStableId(quint64 stableId) const
     if (model_->objects[i] && quint64(model_->objects[i]->id().id) == stableId)
       return int(i);
   }
-#endif
   return -1;
 }
 
@@ -7379,7 +6678,6 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
     removedAny = false;
     if (!targetIds.isEmpty())
     {
-#ifdef HAS_LIBSLIC3R
       if (!model_)
         break;
       QSet<quint64> remaining(targetIds.cbegin(), targetIds.cend());
@@ -7393,7 +6691,6 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
         removedAny = true;
         break;
       }
-#endif
     }
     else
     {
@@ -7478,7 +6775,6 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
     p->clearInstances();
     for (const auto &pair : e.members)
       p->addInstance(int(pair.first), int(pair.second));
-#ifdef HAS_LIBSLIC3R
     p->config().clear();
     for (const auto &kv : e.configOptions)
     {
@@ -7493,7 +6789,6 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
         // (the scalar plate fields above already carry the visible state).
       }
     }
-#endif
   }
 
   m_plateList->setCurrentPlateIndex(int(qBound<qint32>(0, currentIdx, count - 1)));
@@ -7522,7 +6817,6 @@ constexpr quint32 kPaintSnapshotVersion = 1;
 QByteArray ProjectService::capturePaintSnapshot(int objectIndex, int volumeIndex,
                                                     int kind) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return {};
   const Slic3r::ModelObject *mo = model_->objects[size_t(objectIndex)];
@@ -7547,18 +6841,11 @@ QByteArray ProjectService::capturePaintSnapshot(int objectIndex, int volumeIndex
   ds << qint32(data.used_states.size());
   for (bool b : data.used_states) ds << quint8(b ? 1 : 0);
   return buffer;
-#else
-  Q_UNUSED(objectIndex);
-  Q_UNUSED(volumeIndex);
-  Q_UNUSED(kind);
-  return {};
-#endif
 }
 
 bool ProjectService::restorePaintSnapshot(int objectIndex, int volumeIndex,
                                               int kind, const QByteArray &snapshot)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return false;
   if (snapshot.isEmpty())
@@ -7620,16 +6907,8 @@ bool ProjectService::restorePaintSnapshot(int objectIndex, int volumeIndex,
   Slic3r::TriangleSelector selector(*mesh);
   selector.deserialize(data, /*needs_reset=*/true);
   return writePaintToModelVolume(objectIndex, volumeIndex, pk, selector);
-#else
-  Q_UNUSED(objectIndex);
-  Q_UNUSED(volumeIndex);
-  Q_UNUSED(kind);
-  Q_UNUSED(snapshot);
-  return false;
-#endif
 }
 
-#ifdef HAS_LIBSLIC3R
 bool ProjectService::deserializePaintIntoSelector(int objectIndex, int volumeIndex,
                                                       PaintKind kind,
                                                       Slic3r::TriangleSelector &selector) const
@@ -7652,9 +6931,7 @@ bool ProjectService::deserializePaintIntoSelector(int objectIndex, int volumeInd
     selector.deserialize(fa.get_data(), /*needs_reset=*/true);
   return true;
 }
-#endif
 
-#ifdef HAS_LIBSLIC3R
 int ProjectService::objectTriangleCount(int objectIndex) const
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])
@@ -7697,7 +6974,6 @@ float ProjectService::objectVolume(int objectIndex) const
 // read, and objectVolume() already exposes get_object_stl_stats().volume.
 int ProjectService::loadedObjectUnitHint(int objectIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   static constexpr double kVolumeThresholdMeters = 0.008;   // Model.cpp:803 (0.2*0.2*0.2)
   static constexpr double kVolumeThresholdInches = 8.0;    // Model.cpp:763 (2*2*2)
 
@@ -7709,9 +6985,6 @@ int ProjectService::loadedObjectUnitHint(int objectIndex) const
     return 1; // looks_like_saved_in_meters: offer x1000 (m -> mm)
   if (volume < kVolumeThresholdInches)
     return 2; // looks_like_imperial_units: offer x25.4 (in -> mm)
-#else
-  Q_UNUSED(objectIndex);
-#endif
   return 0;
 }
 
@@ -7721,7 +6994,6 @@ int ProjectService::loadedObjectUnitHint(int objectIndex) const
 // epsilon and refreshes the mirror arrays so the UI list stays consistent.
 int ProjectService::removeObjectsWithZeroVolume()
 {
-#ifdef HAS_LIBSLIC3R
   static constexpr double kZeroVolume = 0.0000000001; // Model.cpp:830
 
   if (!model_ || model_->objects.empty())
@@ -7740,9 +7012,6 @@ int ProjectService::removeObjectsWithZeroVolume()
   if (removed > 0)
     syncTransformsFromModel();
   return removed;
-#else
-  return 0;
-#endif
 }
 
 // Phase 237 (VIEW-06): world-space union bbox of the given objects across
@@ -7753,7 +7022,6 @@ int ProjectService::removeObjectsWithZeroVolume()
 QVariantMap ProjectService::selectionWorldBoundingBox(const QList<int> &objectIndices) const
 {
   QVariantMap box;
-#ifdef HAS_LIBSLIC3R
   if (!model_)
     return box;
 
@@ -7798,9 +7066,6 @@ QVariantMap ProjectService::selectionWorldBoundingBox(const QList<int> &objectIn
     box.insert(QStringLiteral("maxY"), maxY);
     box.insert(QStringLiteral("maxZ"), maxZ);
   }
-#else
-  Q_UNUSED(objectIndices);
-#endif
   return box;
 }
 
@@ -7992,7 +7257,6 @@ ProjectService::volumeMeshTriangleMesh(int objectIndex, int volumeIndex) const
   // which aliases onto &its). The refcount keeps the TriangleMesh alive.
   return meshPtr;
 }
-#endif
 
 // ── Layer range support (对齐上游 ModelObject::layer_config_ranges) ──
 
@@ -8046,7 +7310,6 @@ bool ProjectService::addObjectLayerRange(int objectIndex, double minZ, double ma
 
 void ProjectService::syncLayerRangesToModel(int objectIndex)
 {
-#ifdef HAS_LIBSLIC3R
   // v5.16 (UNDO-06): bridge the mock layer ranges into the real
   // ModelObject::layer_config_ranges (Slicing.hpp:147-148 map of
   // (minZ,maxZ)->ModelConfig) so slicing consumes variable layer heights.
@@ -8068,7 +7331,6 @@ void ProjectService::syncLayerRangesToModel(int objectIndex)
                           new Slic3r::ConfigOptionFloat(it.value().toDouble()));
     }
   }
-#endif
 }
 
 bool ProjectService::removeObjectLayerRange(int objectIndex, int rangeIndex)
@@ -8125,7 +7387,6 @@ bool ProjectService::deleteObject(int index)
 
   try
   {
-#ifdef HAS_LIBSLIC3R
     if (!model_)
     {
       lastError_ = tr("删除失败：模型未初始化");
@@ -8170,38 +7431,7 @@ bool ProjectService::deleteObject(int index)
       m_mockVolumeOverrides = shiftedVolOverrides;
     }
 
-    // S5: single converged mirror rebuild (was a 54-line copy-paste; the
-    // copy wrote +off.y for GL.z where the accessors use the AXES-ROT
-    // -off.y mapping).
     syncObjectMetadataMirrors();
-#else
-    // Clean up mock volumes and layer ranges for this object
-    m_mockVolumes.remove(index);
-    m_mockLayerRanges.remove(index);
-    // Shift volume keys for objects after deleted one
-    QHash<int, QList<MockVolumeEntry>> shiftedVolumes;
-    for (auto it = m_mockVolumes.constBegin(); it != m_mockVolumes.constEnd(); ++it)
-    {
-      int newObjIndex = (it.key() > index) ? it.key() - 1 : it.key();
-      shiftedVolumes[newObjIndex] = it.value();
-    }
-    m_mockVolumes = shiftedVolumes;
-
-    objectNames_.removeAt(index);
-    objectModuleNames_.removeAt(index);
-    objectPrintableStates_.removeAt(index);
-    if (index < objectVisibleStates_.size())
-      objectVisibleStates_.removeAt(index);
-    // REVIEW-P1-RESIDUE: the transform mirrors must shift with the rest of
-    // the parallel arrays in the mock branch (the HAS_LIBSLIC3R branch above
-    // fully resyncs from the model, so only this path could desync).
-    if (index < objectPositions_.size())
-      objectPositions_.removeAt(index);
-    if (index < objectRotations_.size())
-      objectRotations_.removeAt(index);
-    if (index < objectScales_.size())
-      objectScales_.removeAt(index);
-#endif
 
     modelCount_ = objectNames_.size();
     if (modelCount_ <= 0)
@@ -8272,7 +7502,6 @@ bool ProjectService::deleteObject(int index)
 
 void ProjectService::fixMeshForObject(int objectIndex)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return;
   auto *obj = model_->objects[size_t(objectIndex)];
@@ -8285,11 +7514,6 @@ void ProjectService::fixMeshForObject(int objectIndex)
     }
   }
   emit projectChanged();
-#else
-  Q_UNUSED(objectIndex);
-  lastError_ = tr("网格修复需要 libslic3r");
-  emit projectChanged();
-#endif
 }
 
 bool ProjectService::fixMesh(int objectIndex)
@@ -8300,7 +7524,6 @@ bool ProjectService::fixMesh(int objectIndex)
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_ || size_t(objectIndex) >= model_->objects.size())
   {
     lastError_ = tr("修复失败：模型对象无效");
@@ -8328,11 +7551,6 @@ bool ProjectService::fixMesh(int objectIndex)
   lastError_.clear();
   emit projectChanged();
   return true;
-#else
-  Q_UNUSED(objectIndex);
-  lastError_ = tr("网格修复需要 libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::reloadFromDisk(int objectIndex)
@@ -8343,7 +7561,6 @@ bool ProjectService::reloadFromDisk(int objectIndex)
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_ || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])
   {
     lastError_ = tr("重新加载失败：模型对象无效");
@@ -8417,10 +7634,6 @@ bool ProjectService::reloadFromDisk(int objectIndex)
   }
   emit projectChanged();
   return true;
-#else
-  lastError_ = tr("重新加载需要 libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::replaceVolume(int objectIndex, int volumeIndex, const QString &stlPath)
@@ -8436,7 +7649,6 @@ bool ProjectService::replaceVolume(int objectIndex, int volumeIndex, const QStri
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_ || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])
   {
     lastError_ = tr("替换失败：模型对象无效");
@@ -8476,11 +7688,6 @@ bool ProjectService::replaceVolume(int objectIndex, int volumeIndex, const QStri
     lastError_ = tr("替换失败：%1").arg(QString::fromLatin1(ex.what()));
     return false;
   }
-#else
-  Q_UNUSED(volumeIndex);
-  lastError_ = tr("替换 volume 需要 libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::splitVolumeIntoParts(int objectIndex, int volumeIndex)
@@ -8490,7 +7697,6 @@ bool ProjectService::splitVolumeIntoParts(int objectIndex, int volumeIndex)
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_ || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("Invalid model object");
@@ -8521,16 +7727,10 @@ bool ProjectService::splitVolumeIntoParts(int objectIndex, int volumeIndex)
     lastError_ = QString::fromLatin1(exception.what());
     return false;
   }
-#else
-  Q_UNUSED(volumeIndex);
-  lastError_ = tr("Part splitting requires libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::dropObjectToBed(int objectIndex)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("Invalid drop target");
@@ -8553,16 +7753,10 @@ bool ProjectService::dropObjectToBed(int objectIndex)
     lastError_ = QString::fromLatin1(exception.what());
     return false;
   }
-#else
-  Q_UNUSED(objectIndex);
-  lastError_ = tr("Drop requires libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::subdivideObject(int objectIndex, int volumeIndex)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("Invalid subdivision target");
@@ -8615,17 +7809,10 @@ bool ProjectService::subdivideObject(int objectIndex, int volumeIndex)
     lastError_ = QString::fromLatin1(exception.what());
     return false;
   }
-#else
-  Q_UNUSED(objectIndex);
-  Q_UNUSED(volumeIndex);
-  lastError_ = tr("Subdivision requires libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::convertObjectUnits(int objectIndex, int conversionType)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)] || conversionType < 0 || conversionType > 3) {
     lastError_ = tr("Invalid unit conversion target");
@@ -8658,12 +7845,6 @@ bool ProjectService::convertObjectUnits(int objectIndex, int conversionType)
     lastError_ = QString::fromLatin1(exception.what());
     return false;
   }
-#else
-  Q_UNUSED(objectIndex);
-  Q_UNUSED(conversionType);
-  lastError_ = tr("Unit conversion requires libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::assembleObjects(const QList<int> &objIndices)
@@ -8679,7 +7860,6 @@ int ProjectService::assembleObjectsReturningIndex(const QList<int> &objIndices)
     return -1;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_)
   {
     lastError_ = tr("合并失败：模型无效");
@@ -8894,11 +8074,6 @@ int ProjectService::assembleObjectsReturningIndex(const QList<int> &objIndices)
     lastError_ = tr("合并失败：%1").arg(QString::fromLatin1(ex.what()));
     return -1;
   }
-#else
-  Q_UNUSED(objIndices);
-  lastError_ = tr("合并对象需要 libslic3r");
-  return -1;
-#endif
 }
 
 bool ProjectService::mergeObjectVolumes(int objectIndex)
@@ -8909,7 +8084,6 @@ bool ProjectService::mergeObjectVolumes(int objectIndex)
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_ || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])
   {
     lastError_ = tr("合并部件失败：模型对象无效");
@@ -8943,11 +8117,6 @@ bool ProjectService::mergeObjectVolumes(int objectIndex)
     lastError_ = tr("合并部件失败：%1").arg(QString::fromLatin1(ex.what()));
     return false;
   }
-#else
-  Q_UNUSED(objectIndex);
-  lastError_ = tr("合并部件需要 libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::duplicateInstanceAsObject(int objectIndex, int instanceIndex)
@@ -8958,7 +8127,6 @@ bool ProjectService::duplicateInstanceAsObject(int objectIndex, int instanceInde
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_ || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])
   {
     lastError_ = tr("复制实例失败：模型对象无效");
@@ -8990,17 +8158,11 @@ bool ProjectService::duplicateInstanceAsObject(int objectIndex, int instanceInde
     lastError_ = tr("复制实例失败：%1").arg(QString::fromLatin1(ex.what()));
     return false;
   }
-#else
-  Q_UNUSED(instanceIndex);
-  lastError_ = tr("复制实例需要 libslic3r");
-  return false;
-#endif
 }
 
 QVariantList ProjectService::objectInstanceTransforms(int objectIndex) const
 {
   QVariantList out;
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return out;
   for (const Slic3r::ModelInstance *instance : model_->objects[size_t(objectIndex)]->instances)
@@ -9013,15 +8175,11 @@ QVariantList ProjectService::objectInstanceTransforms(int objectIndex) const
         cells.append(m(r, c));
     out.append(QVariant(cells));
   }
-#else
-  Q_UNUSED(objectIndex);
-#endif
   return out;
 }
 
 bool ProjectService::setObjectInstanceTransforms(int objectIndex, const QVariantList &transforms)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || transforms.isEmpty())
     return false;
@@ -9043,11 +8201,6 @@ bool ProjectService::setObjectInstanceTransforms(int objectIndex, const QVariant
   syncTransformsFromModel();
   emit projectChanged();
   return true;
-#else
-  Q_UNUSED(objectIndex);
-  Q_UNUSED(transforms);
-  return false;
-#endif
 }
 
 bool ProjectService::setObjectInstanceCount(int objectIndex, int count)
@@ -9057,7 +8210,6 @@ bool ProjectService::setObjectInstanceCount(int objectIndex, int count)
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_ || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("Invalid model object");
     return false;
@@ -9103,11 +8255,6 @@ bool ProjectService::setObjectInstanceCount(int objectIndex, int count)
     lastError_ = QString::fromLatin1(exception.what());
     return false;
   }
-#else
-  Q_UNUSED(count);
-  lastError_ = tr("Instance operations require libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::arrayObject(int objectIndex, int rows, int cols, float spacingX, float spacingY)
@@ -9121,7 +8268,6 @@ bool ProjectService::arrayObject(int objectIndex, int rows, int cols, float spac
     lastError_ = tr("Invalid array parameters");
     return false;
   }
-#ifdef HAS_LIBSLIC3R
   if (!model_ || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("Invalid model object");
@@ -9160,11 +8306,6 @@ bool ProjectService::arrayObject(int objectIndex, int rows, int cols, float spac
     lastError_ = QString::fromLatin1(exception.what());
     return false;
   }
-#else
-  Q_UNUSED(rows); Q_UNUSED(cols); Q_UNUSED(spacingX); Q_UNUSED(spacingY);
-  lastError_ = tr("Array requires libslic3r");
-  return false;
-#endif
 }
 
 // ── v5.13 gap-closure: discrete AdvancedCut connector pins ─────────────────
@@ -9175,21 +8316,15 @@ bool ProjectService::arrayObject(int objectIndex, int rows, int cols, float spac
 
 int ProjectService::objectCutConnectorCount(int objectIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)])
     return 0;
   return int(model_->objects[size_t(objectIndex)]->cut_connectors.size());
-#else
-  Q_UNUSED(objectIndex);
-  return 0;
-#endif
 }
 
 QVariantList ProjectService::objectCutConnectors(int objectIndex) const
 {
   QVariantList result;
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)])
     return result;
@@ -9208,9 +8343,6 @@ QVariantList ProjectService::objectCutConnectors(int objectIndex) const
     m.insert(QStringLiteral("nz"), n.z());
     result.append(m);
   }
-#else
-  Q_UNUSED(objectIndex);
-#endif
   return result;
 }
 
@@ -9218,7 +8350,6 @@ bool ProjectService::addCutConnector(int objectIndex, double px, double py, doub
                                          float radius, float height,
                                          int type, int style, int shape, int axis)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("Invalid connector target");
@@ -9251,18 +8382,10 @@ bool ProjectService::addCutConnector(int objectIndex, double px, double py, doub
   lastError_.clear();
   emit projectChanged();
   return true;
-#else
-  Q_UNUSED(objectIndex); Q_UNUSED(px); Q_UNUSED(py); Q_UNUSED(pz);
-  Q_UNUSED(radius); Q_UNUSED(height); Q_UNUSED(type); Q_UNUSED(style);
-  Q_UNUSED(shape); Q_UNUSED(axis);
-  lastError_ = tr("Cut connectors require libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::clearCutConnectors(int objectIndex)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("Invalid connector target");
@@ -9272,16 +8395,10 @@ bool ProjectService::clearCutConnectors(int objectIndex)
   lastError_.clear();
   emit projectChanged();
   return true;
-#else
-  Q_UNUSED(objectIndex);
-  lastError_ = tr("Cut connectors require libslic3r");
-  return false;
-#endif
 }
 
 int ProjectService::applyCutConnectorsInModel(int objectIndex)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("Invalid connector target");
@@ -9335,15 +8452,10 @@ int ProjectService::applyCutConnectorsInModel(int objectIndex)
     lastError_ = QString::fromLatin1(exception.what());
     return 0;
   }
-#else
-  Q_UNUSED(objectIndex);
-  return 0;
-#endif
 }
 
 int ProjectService::cutObjectWithConnectors(int objectIndex, int axis, double position, int keepMode)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("Invalid cut target");
@@ -9404,11 +8516,6 @@ int ProjectService::cutObjectWithConnectors(int objectIndex, int axis, double po
     lastError_ = QString::fromLatin1(exception.what());
     return -1;
   }
-#else
-  Q_UNUSED(objectIndex); Q_UNUSED(axis); Q_UNUSED(position); Q_UNUSED(keepMode);
-  lastError_ = tr("Connector cut requires libslic3r");
-  return -1;
-#endif
 }
 
 // Phase 240 (GIZ-04): plane cut with an interactively rotated cut plane.
@@ -9423,7 +8530,6 @@ int ProjectService::cutObjectWithRotation(int objectIndex, int axis,
                                               int keepMode, bool placeOnCut,
                                               bool cutAsParts)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("Invalid cut target");
@@ -9488,12 +8594,6 @@ int ProjectService::cutObjectWithRotation(int objectIndex, int axis,
     lastError_ = QString::fromLatin1(exception.what());
     return -1;
   }
-#else
-  Q_UNUSED(objectIndex); Q_UNUSED(axis); Q_UNUSED(position);
-  Q_UNUSED(rotX); Q_UNUSED(rotY); Q_UNUSED(rotZ); Q_UNUSED(keepMode);
-  lastError_ = tr("Rotated cut requires libslic3r");
-  return -1;
-#endif
 }
 
 bool ProjectService::exportObjects(const QList<int> &objectIndices,
@@ -9506,7 +8606,6 @@ bool ProjectService::exportObjects(const QList<int> &objectIndices,
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_) {
     lastError_ = tr("No model is loaded");
     return false;
@@ -9587,12 +8686,6 @@ bool ProjectService::exportObjects(const QList<int> &objectIndices,
 
   lastError_.clear();
   return true;
-#else
-  Q_UNUSED(separateFiles);
-  Q_UNUSED(drcFormat);
-  lastError_ = tr("Export requires libslic3r");
-  return false;
-#endif
 }
 
 bool ProjectService::addFilesToPlate(int plateIndex, const QStringList &filePaths)
@@ -9609,7 +8702,6 @@ bool ProjectService::addFilesToPlate(int plateIndex, const QStringList &filePath
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   const QSet<QString> supportedSuffixes = {
       QStringLiteral("3mf"), QStringLiteral("stl"), QStringLiteral("obj"),
       QStringLiteral("step"), QStringLiteral("stp"), QStringLiteral("amf"),
@@ -9733,11 +8825,6 @@ bool ProjectService::addFilesToPlate(int plateIndex, const QStringList &filePath
   emit projectChanged();
   emit plateDataLoaded(m_plateList->plateCount());
   return true;
-#else
-  Q_UNUSED(filePaths);
-  lastError_ = tr("Plate import requires libslic3r");
-  return false;
-#endif
 }
 
 // FB-R7-01 (P0, 2026-10-22): a plain-model import into a NON-EMPTY project
@@ -9880,7 +8967,6 @@ bool ProjectService::replaceAllOnPlateWithFiles(int plateIndex, const QStringLis
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   if (!model_) {
     lastError_ = tr("No model is loaded");
     return false;
@@ -10017,16 +9103,10 @@ bool ProjectService::replaceAllOnPlateWithFiles(int plateIndex, const QStringLis
   emit projectChanged();
   emit plateDataLoaded(m_plateList->plateCount());
   return true;
-#else
-  Q_UNUSED(filePaths);
-  lastError_ = tr("Plate replacement requires libslic3r");
-  return false;
-#endif
 }
 
 void ProjectService::centerInstanceOnCurrentPlate(void *object, void *instance)
 {
-#ifdef HAS_LIBSLIC3R
   auto *obj = static_cast<Slic3r::ModelObject *>(object);
   auto *inst = static_cast<Slic3r::ModelInstance *>(instance);
   if (!obj || !inst)
@@ -10044,15 +9124,10 @@ void ProjectService::centerInstanceOnCurrentPlate(void *object, void *instance)
   inst->set_offset(inst->get_offset()
       + Slic3r::Vec3d(plateOffX + plateW * 0.5 - c.x(),
                       plateOffY + plateD * 0.5 - c.y(), 0.0));
-#else
-  Q_UNUSED(object);
-  Q_UNUSED(instance);
-#endif
 }
 
 int ProjectService::addTextObjectToPlate(const QString &text)
 {
-#ifdef HAS_LIBSLIC3R
   if (text.trimmed().isEmpty())
   {
     lastError_ = tr("添加文字失败：文字内容为空");
@@ -10079,7 +9154,6 @@ int ProjectService::addTextObjectToPlate(const QString &text)
     objectRotations_.push_back(QVector3D(0, 0, 0));
     objectScales_.push_back(QVector3D(1, 1, 1));
     modelCount_ = objectNames_.size();
-    m_mockVolumes[newIdx] = {};
 
     QString errMsg;
     if (!performEmbossVolumeAdd(newIdx, text, errMsg))
@@ -10093,7 +9167,6 @@ int ProjectService::addTextObjectToPlate(const QString &text)
       objectRotations_.pop_back();
       objectScales_.pop_back();
       modelCount_ = objectNames_.size();
-      m_mockVolumes.remove(newIdx);
       lastError_ = errMsg;
       return -1;
     }
@@ -10116,11 +9189,6 @@ int ProjectService::addTextObjectToPlate(const QString &text)
     lastError_ = tr("添加文字失败：%1").arg(QString::fromUtf8(ex.what()));
     return -1;
   }
-#else
-  Q_UNUSED(text);
-  lastError_ = tr("添加文字需要 libslic3r 支持");
-  return -1;
-#endif
 }
 
 int ProjectService::addPrimitiveToPlate(int type)
@@ -10141,7 +9209,6 @@ int ProjectService::addPrimitiveToPlate(int type)
     return -1;
   }
 
-#ifdef HAS_LIBSLIC3R
   try
   {
     if (!model_)
@@ -10182,10 +9249,6 @@ int ProjectService::addPrimitiveToPlate(int type)
     objectRotations_.push_back(QVector3D(0, 0, 0));
     objectScales_.push_back(QVector3D(1, 1, 1));
     modelCount_ = objectNames_.size();
-    MockVolumeEntry entry;
-    entry.name = tr("Part 1");
-    entry.type = MockVolumeType::ModelPart;
-    m_mockVolumes[newIdx] = {entry};
 
     // Add to current plate
     if (m_plateList) {
@@ -10202,37 +9265,14 @@ int ProjectService::addPrimitiveToPlate(int type)
     lastError_ = tr("创建原始体失败：%1").arg(QString::fromLatin1(ex.what()));
     return -1;
   }
-#else
-  // Mock mode: add to object list without real mesh
-  int newIdx = objectNames_.size();
-  objectNames_.push_back(QString::fromUtf8(primNames[type]));
-  objectModuleNames_.push_back("default");
-  objectPrintableStates_.push_back(true);
-  objectVisibleStates_.push_back(true);
-  objectPositions_.push_back(QVector3D(0, 0, 0));
-  objectRotations_.push_back(QVector3D(0, 0, 0));
-  objectScales_.push_back(QVector3D(1, 1, 1));
-  modelCount_ = objectNames_.size();
-
-  if (m_plateList) {
-    OWzx::PartPlate *cur = m_plateList->currentPlate();
-    if (cur) cur->addInstance(newIdx, 0);
-  }
-
-  lastError_.clear();
-  emit projectChanged();
-  return newIdx;
-#endif
 }
 
 bool ProjectService::renameObject(int index, const QString &newName)
 {
   if (index < 0 || index >= objectNames_.size())
     return false;
-#ifdef HAS_LIBSLIC3R
   if (model_ && size_t(index) < model_->objects.size() && model_->objects[size_t(index)])
     model_->objects[size_t(index)]->name = newName.toStdString();
-#endif
   objectNames_[index] = newName;
   emit projectChanged();
   return true;
@@ -10252,7 +9292,6 @@ bool ProjectService::moveVolume(int objectIndex, int fromIndex, int toIndex)
     lastError_ = QStringLiteral("体索引无效");
     return false;
   }
-#ifdef HAS_LIBSLIC3R
   if (model_ && size_t(objectIndex) < model_->objects.size() &&
       model_->objects[size_t(objectIndex)])
   {
@@ -10293,7 +9332,6 @@ bool ProjectService::moveVolume(int objectIndex, int fromIndex, int toIndex)
     emit projectChanged();
     return true;
   }
-#endif
   lastError_ = QStringLiteral("无可用模型");
   return false;
 }
@@ -10317,7 +9355,6 @@ bool ProjectService::renameVolume(int objectIndex, int volumeIndex,
       return false;
     }
   }
-#ifdef HAS_LIBSLIC3R
   if (model_ && size_t(objectIndex) < model_->objects.size() &&
       model_->objects[size_t(objectIndex)])
   {
@@ -10330,7 +9367,6 @@ bool ProjectService::renameVolume(int objectIndex, int volumeIndex,
     emit projectChanged();
     return true;
   }
-#endif
   lastError_ = QStringLiteral("无可用模型");
   return false;
 }
@@ -10344,7 +9380,6 @@ bool ProjectService::moveObject(int fromIndex, int toIndex)
   if (fromIndex == toIndex)
     return true;
 
-#ifdef HAS_LIBSLIC3R
   // P0.5.3: 对齐上游 GUI_ObjectList::OnDrop 迭代 std::swap 实现对象重排序
   if (model_ && size_t(fromIndex) < model_->objects.size() && size_t(toIndex) < model_->objects.size())
   {
@@ -10352,7 +9387,6 @@ bool ProjectService::moveObject(int fromIndex, int toIndex)
     for (int id = fromIndex; id != toIndex; id += delta)
       std::swap(model_->objects[size_t(id)], model_->objects[size_t(id + delta)]);
   }
-#endif
 
   // Swap all parallel arrays at fromIndex ↔ toIndex
   std::swap(objectNames_[fromIndex], objectNames_[toIndex]);
@@ -10415,29 +9449,21 @@ bool ProjectService::setPlateBedType(int plateIndex, int bedType)
   // (Config.hpp:2049-2054). btCount=7 is a sentinel, not a legal value
   // (PrintConfig.hpp:404-412) — reject anything outside [0, btCount]
   // instead of writing an out-of-bounds enum.
-#ifdef HAS_LIBSLIC3R
   if (bedType < 0 || bedType >= int(Slic3r::BedType::btCount))
     return false;
-#else
-  if (bedType < 0 || bedType > 6)
-    return false;
-#endif
   p->setBedType(bedType);
-#ifdef HAS_LIBSLIC3R
   // v5.16 (PLATE-01): sync the plate's DynamicPrintConfig so slicing consumes
   // the bed type (SliceService merges plate config; upstream applies
   // plate->config() in BackgroundSlicingProcess). Mirrors the 3MF write side
   // (buildPlateDataList) — curr_bed_type is a coEnum so setInt is valid.
   if (auto *opt = p->config().option("curr_bed_type", true))
     opt->setInt(bedType);
-#endif
   emit projectChanged();
   return true;
 }
 
 QVariant ProjectService::plateConfigValue(int plateIndex, const QString &key) const
 {
-#ifdef HAS_LIBSLIC3R
   const OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
   if (!p) return {};
   const std::string k = key.toStdString();
@@ -10451,7 +9477,6 @@ QVariant ProjectService::plateConfigValue(int plateIndex, const QString &key) co
   if (const auto *opt = p->config().option(k.c_str())) {
     try { return opt->getInt(); } catch (...) { return opt->serialize().c_str(); }
   }
-#endif
   return {};
 }
 
@@ -10466,9 +9491,7 @@ bool ProjectService::setPlatePrintSequence(int plateIndex, int seq)
   OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
   if (!p || seq < 0 || seq > 2) return false;
   p->setPrintSequence(seq);
-#ifdef HAS_LIBSLIC3R
   syncPlatePrintSequenceConfig(p->config(), seq);
-#endif
   emit projectChanged();
   return true;
 }
@@ -10484,13 +9507,11 @@ bool ProjectService::setPlateSpiralMode(int plateIndex, int mode)
   OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
   if (!p) return false;
   p->setSpiralMode(mode);
-#ifdef HAS_LIBSLIC3R
   // v5.16 (PLATE-02): spiral_mode is a coBool — ConfigOptionBool does NOT
   // override setInt (throws), so write via the typed accessor (same as the
   // 3MF write side / Phase 97 read-side fix).
   if (auto *opt = p->config().option<Slic3r::ConfigOptionBool>("spiral_mode", true))
     opt->value = (mode != 0);
-#endif
   emit projectChanged();
   return true;
 }
@@ -10508,7 +9529,6 @@ bool ProjectService::setPlateFirstLayerSeqChoice(int plateIndex, int choice)
   OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
   if (!p) return false;
   p->setFirstLayerSeqChoice(choice);
-#ifdef HAS_LIBSLIC3R
   // v5.16 (PLATE-03): first_layer_print_sequence is coInts. "Auto" (choice 0)
   // erases the key so the global default applies — the same semantics
   // syncPlatePrintSequenceConfig uses for ByDefault print sequence.
@@ -10518,7 +9538,6 @@ bool ProjectService::setPlateFirstLayerSeqChoice(int plateIndex, int choice)
     const auto &order = p->firstLayerSeqOrder();
     opt->values.assign(order.begin(), order.end());
   }
-#endif
   emit projectChanged();
   return true;
 }
@@ -10542,7 +9561,6 @@ bool ProjectService::setPlateFirstLayerSeqOrder(int plateIndex, const QVariantLi
   for (const auto &v : order)
     intOrder.push_back(v.toInt());
   p->setFirstLayerSeqOrder(std::move(intOrder));
-#ifdef HAS_LIBSLIC3R
   // v5.16 (PLATE-03): keep the config key in sync with the edited order.
   if (p->firstLayerSeqChoice() != 0) {
     if (auto *opt = p->config().option<Slic3r::ConfigOptionInts>("first_layer_print_sequence", true)) {
@@ -10550,7 +9568,6 @@ bool ProjectService::setPlateFirstLayerSeqOrder(int plateIndex, const QVariantLi
       opt->values.assign(o.begin(), o.end());
     }
   }
-#endif
   emit projectChanged();
   return true;
 }
@@ -10568,9 +9585,7 @@ bool ProjectService::setPlateOtherLayersSeqChoice(int plateIndex, int choice)
   OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
   if (!p) return false;
   p->setOtherLayersSeqChoice(choice);
-#ifdef HAS_LIBSLIC3R
   syncPlateOtherLayersSeqConfig(p);
-#endif
   emit projectChanged();
   return true;
 }
@@ -10632,9 +9647,7 @@ bool ProjectService::addPlateOtherLayersSeqEntry(int plateIndex, int beginLayer,
               return a.beginLayer < b.beginLayer;
             });
   p->setOtherLayersSeqEntries(std::move(entries));
-#ifdef HAS_LIBSLIC3R
   syncPlateOtherLayersSeqConfig(p);
-#endif
   emit projectChanged();
   return true;
 }
@@ -10647,9 +9660,7 @@ bool ProjectService::removePlateOtherLayersSeqEntry(int plateIndex, int entryInd
   if (entryIndex < 0 || entryIndex >= int(entries.size())) return false;
   entries.erase(entries.begin() + entryIndex);
   p->setOtherLayersSeqEntries(std::move(entries));
-#ifdef HAS_LIBSLIC3R
   syncPlateOtherLayersSeqConfig(p);
-#endif
   emit projectChanged();
   return true;
 }
@@ -10670,9 +9681,7 @@ bool ProjectService::setPlateOtherLayersSeqRange(int plateIndex, int entryIndex,
               return a.beginLayer < b.beginLayer;
             });
   p->setOtherLayersSeqEntries(std::move(entries));
-#ifdef HAS_LIBSLIC3R
   syncPlateOtherLayersSeqConfig(p);
-#endif
   emit projectChanged();
   return true;
 }
@@ -10689,9 +9698,7 @@ bool ProjectService::setPlateOtherLayersSeqOrder(int plateIndex, int entryIndex,
     intOrder.push_back(v.toInt());
   entries[size_t(entryIndex)].extruderOrder = std::move(intOrder);
   p->setOtherLayersSeqEntries(std::move(entries));
-#ifdef HAS_LIBSLIC3R
   syncPlateOtherLayersSeqConfig(p);
-#endif
   emit projectChanged();
   return true;
 }
@@ -10704,7 +9711,6 @@ int ProjectService::plateExtruderCount(int plateIndex) const
 
 QString ProjectService::plateThumbnailBase64(int plateIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (!m_plateList) return {};
   const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
   if (!p || !p->hasThumbnail()) return {};  // empty -- no fake placeholder
@@ -10717,10 +9723,6 @@ QString ProjectService::plateThumbnailBase64(int plateIndex) const
   // empty (no fake/broken base64 placeholder) -- honors the phase contract.
   if (!img.save(&buf, "PNG")) return {};
   return QString::fromLatin1(ba.toBase64());
-#else
-  Q_UNUSED(plateIndex);
-  return {};
-#endif
 }
 
 // Phase 156 (CLOS-03): runtime thumbnail WRITE path — the inverse of
@@ -10731,7 +9733,6 @@ QString ProjectService::plateThumbnailBase64(int plateIndex) const
 // that forced Phase 151 to ship persisted-only).
 bool ProjectService::setPlateThumbnailFromBase64(int plateIndex, const QString &base64)
 {
-#ifdef HAS_LIBSLIC3R
   if (!m_plateList || base64.isEmpty()) return false;
   OWzx::PartPlate *p = m_plateList->plate(plateIndex);
   if (!p) return false;
@@ -10761,15 +9762,10 @@ bool ProjectService::setPlateThumbnailFromBase64(int plateIndex, const QString &
   // write; the caller (PreparePage.qml capture handler) is responsible for
   // triggering any UI refresh (plate cards re-bind on the next paint).
   return true;
-#else
-  Q_UNUSED(plateIndex); Q_UNUSED(base64);
-  return false;
-#endif
 }
 
 bool ProjectService::setPlatePickThumbnailFromBase64(int plateIndex, const QString &base64)
 {
-#ifdef HAS_LIBSLIC3R
   if (!m_plateList || base64.isEmpty()) return false;
   OWzx::PartPlate *p = m_plateList->plate(plateIndex);
   if (!p) return false;
@@ -10799,10 +9795,6 @@ bool ProjectService::setPlatePickThumbnailFromBase64(int plateIndex, const QStri
   // write; the caller (PreparePage.qml capture handler) is responsible for
   // triggering any UI refresh (plate cards re-bind on the next paint).
   return true;
-#else
-  Q_UNUSED(plateIndex); Q_UNUSED(base64);
-  return false;
-#endif
 }
 
 int ProjectService::duplicateObject(int sourceIndex)
@@ -10823,7 +9815,6 @@ int ProjectService::duplicateObject(int sourceIndex)
 
   try
   {
-#ifdef HAS_LIBSLIC3R
     if (!model_ || size_t(sourceIndex) >= model_->objects.size() || !model_->objects[size_t(sourceIndex)])
     {
       lastError_ = tr("复制失败：模型对象无效");
@@ -10868,44 +9859,6 @@ int ProjectService::duplicateObject(int sourceIndex)
     }
 
     const int newIndex = int(model_->objects.size()) - 1;
-#else
-    Q_UNUSED(sourceIndex);
-
-    // Mock 模式：复制元数据
-    const QString newName = objectNames_[sourceIndex] + " " + tr("(副本)");
-    const QString moduleName = objectModuleNames_[sourceIndex];
-    const bool printable = objectPrintableStates_[sourceIndex];
-    const bool vis = sourceIndex < objectVisibleStates_.size() ? objectVisibleStates_[sourceIndex] : true;
-
-    // 在 sourceIndex+1 处插入
-    const int insertPos = sourceIndex + 1;
-    objectNames_.insert(insertPos, newName);
-    objectModuleNames_.insert(insertPos, moduleName);
-    objectPrintableStates_.insert(insertPos, printable);
-    objectVisibleStates_.insert(insertPos, vis);
-
-    // 更新 plate 对象索引（所有 > sourceIndex 的索引 +1）
-    if (m_plateList) {
-      for (int pi = 0; pi < m_plateList->plateCount(); ++pi) {
-        OWzx::PartPlate *p = m_plateList->plate(pi);
-        if (!p) continue;
-        std::set<std::pair<int,int>> rebuilt;
-        for (const auto &pair : p->objToInstanceSet()) {
-          std::pair<int,int> adj = pair;
-          if (pair.first > sourceIndex) ++adj.first;
-          rebuilt.insert(adj);
-        }
-        p->clearInstances();
-        for (const auto &pair : rebuilt)
-          p->addInstance(pair.first, pair.second);
-      }
-      // 将新对象加入当前 plate
-      OWzx::PartPlate *cur = m_plateList->currentPlate();
-      if (cur) cur->addInstance(insertPos, 0);
-    }
-
-    const int newIndex = insertPos;
-#endif
 
     modelCount_ = objectNames_.size();
     lastError_.clear();
@@ -10947,7 +9900,6 @@ QList<int> ProjectService::splitObject(int objectIndex)
 
   try
   {
-#ifdef HAS_LIBSLIC3R
     if (!model_ || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])
     {
       lastError_ = tr("拆分失败：模型对象无效");
@@ -11062,9 +10014,6 @@ QList<int> ProjectService::splitObject(int objectIndex)
     const int firstNew = int(model_->objects.size()) - addedParts;
     for (int i = firstNew; i < int(model_->objects.size()); ++i)
       newIndices.append(i);
-#else
-    Q_UNUSED(objectIndex);
-#endif
 
     lastError_.clear();
     emit projectChanged();
@@ -11093,7 +10042,6 @@ int ProjectService::addObject(const QString &name)
     return -1;
   }
 
-#ifdef HAS_LIBSLIC3R
   // 真实模式：通过 libslic3r Model 添加空对象
   try
   {
@@ -11123,35 +10071,10 @@ int ProjectService::addObject(const QString &name)
     emit projectChanged();
     return -1;
   }
-#else
-  Q_UNUSED(name);
-  // Mock 模式：添加一个空对象到当前平板末尾
-  const QString newName = tr("新对象");
-  const int insertPos = objectNames_.size();
-  objectNames_.append(newName);
-  objectModuleNames_.append(tr("默认模块"));
-  objectPrintableStates_.append(true);
-  objectVisibleStates_.append(true);
-  objectPositions_.append(QVector3D(0, 0, 0));
-  objectRotations_.append(QVector3D(0, 0, 0));
-  objectScales_.append(QVector3D(1, 1, 1));
-
-  if (m_plateList) {
-    OWzx::PartPlate *cur = m_plateList->currentPlate();
-    if (cur) cur->addInstance(insertPos, 0);
-  }
-
-  modelCount_ = objectNames_.size();
-  lastError_.clear();
-  emit projectChanged();
-  emit plateDataLoaded(m_plateList ? m_plateList->plateCount() : 0);
-  return insertPos;
-#endif
 }
 
 QVector3D ProjectService::objectPosition(int index) const
 {
-#ifdef HAS_LIBSLIC3R
   if (model_ && index >= 0 && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -11163,13 +10086,11 @@ QVector3D ProjectService::objectPosition(int index) const
     return QVector3D(static_cast<float>(off.x()), static_cast<float>(off.z()), -static_cast<float>(off.y()));
     }
   }
-#endif
   return (index >= 0 && index < objectPositions_.size()) ? objectPositions_[index] : QVector3D(0, 0, 0);
 }
 
 QVector3D ProjectService::objectRotation(int index) const
 {
-#ifdef HAS_LIBSLIC3R
   if (model_ && index >= 0 && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -11183,13 +10104,11 @@ QVector3D ProjectService::objectRotation(int index) const
         qRadiansToDegrees(static_cast<float>(rot.z())));
     }
   }
-#endif
   return (index >= 0 && index < objectRotations_.size()) ? objectRotations_[index] : QVector3D(0, 0, 0);
 }
 
 QVector3D ProjectService::objectScale(int index) const
 {
-#ifdef HAS_LIBSLIC3R
   if (model_ && index >= 0 && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -11200,7 +10119,6 @@ QVector3D ProjectService::objectScale(int index) const
       return QVector3D(static_cast<float>(sc.x()), static_cast<float>(sc.y()), static_cast<float>(sc.z()));
     }
   }
-#endif
   return (index >= 0 && index < objectScales_.size()) ? objectScales_[index] : QVector3D(1, 1, 1);
 }
 
@@ -11209,7 +10127,6 @@ bool ProjectService::setObjectPosition(int index, float x, float y, float z)
   if (index < 0 || index >= objectNames_.size())
     return false;
   // P0.5.1: 写入真实 ModelInstance 并同步 Mock 数组
-#ifdef HAS_LIBSLIC3R
   if (model_ && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -11220,7 +10137,6 @@ bool ProjectService::setObjectPosition(int index, float x, float y, float z)
       inst->set_offset(Slic3r::Vec3d(x, -z, y));
     }
   }
-#endif
   while (objectPositions_.size() <= index)
     objectPositions_.append(QVector3D(0, 0, 0));
   objectPositions_[index] = QVector3D(x, y, z);
@@ -11232,7 +10148,6 @@ bool ProjectService::setObjectRotation(int index, float x, float y, float z)
 {
   if (index < 0 || index >= objectNames_.size())
     return false;
-#ifdef HAS_LIBSLIC3R
   if (model_ && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -11244,7 +10159,6 @@ bool ProjectService::setObjectRotation(int index, float x, float y, float z)
         qDegreesToRadians(x), qDegreesToRadians(y), qDegreesToRadians(z)));
     }
   }
-#endif
   while (objectRotations_.size() <= index)
     objectRotations_.append(QVector3D(0, 0, 0));
   objectRotations_[index] = QVector3D(x, y, z);
@@ -11256,7 +10170,6 @@ bool ProjectService::setObjectScale(int index, float x, float y, float z)
 {
   if (index < 0 || index >= objectNames_.size())
     return false;
-#ifdef HAS_LIBSLIC3R
   if (model_ && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -11266,7 +10179,6 @@ bool ProjectService::setObjectScale(int index, float x, float y, float z)
       inst->set_scaling_factor(Slic3r::Vec3d(x, y, z));
     }
   }
-#endif
   while (objectScales_.size() <= index)
     objectScales_.append(QVector3D(1, 1, 1));
   objectScales_[index] = QVector3D(x, y, z);
@@ -11285,7 +10197,6 @@ bool ProjectService::setObjectScaleUniform(int index, float s)
 // the query reads instances.front() like the other transform accessors.
 QVector3D ProjectService::objectInstanceRotationDegrees(int objectIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size() &&
       model_->objects[size_t(objectIndex)] &&
       !model_->objects[size_t(objectIndex)]->instances.empty())
@@ -11300,7 +10211,6 @@ QVector3D ProjectService::objectInstanceRotationDegrees(int objectIndex) const
         qRadiansToDegrees(static_cast<float>(rot.z())));
     }
   }
-#endif
   return (objectIndex >= 0 && objectIndex < objectRotations_.size())
              ? objectRotations_[objectIndex] : QVector3D(0, 0, 0);
 }
@@ -11314,7 +10224,6 @@ QVector3D ProjectService::objectInstanceRotationDegrees(int objectIndex) const
 // degrades to the instance rotation (identity volume = world axes preserved).
 QVector3D ProjectService::objectVolumeRotationDegrees(int objectIndex, int volumeIndex) const
 {
-#ifdef HAS_LIBSLIC3R
   if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size())
   {
     const auto *obj = model_->objects[size_t(objectIndex)];
@@ -11331,7 +10240,6 @@ QVector3D ProjectService::objectVolumeRotationDegrees(int objectIndex, int volum
         qRadiansToDegrees(static_cast<float>(rot.z())));
     }
   }
-#endif
   return objectInstanceRotationDegrees(objectIndex);
 }
 
@@ -11342,7 +10250,6 @@ QVector3D ProjectService::objectVolumeRotationDegrees(int objectIndex, int volum
 // for rotation. The Prepare/View3D path above is unchanged.
 QVector3D ProjectService::assembleOffset(int index) const
 {
-#ifdef HAS_LIBSLIC3R
   if (model_ && index >= 0 && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -11354,13 +10261,11 @@ QVector3D ProjectService::assembleOffset(int index) const
       return QVector3D(static_cast<float>(off.x()), static_cast<float>(off.z()), -static_cast<float>(off.y()));
     }
   }
-#endif
   return (index >= 0 && index < assembleOffsets_.size()) ? assembleOffsets_[index] : QVector3D(0, 0, 0);
 }
 
 QVector3D ProjectService::assembleRotation(int index) const
 {
-#ifdef HAS_LIBSLIC3R
   if (model_ && index >= 0 && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -11374,13 +10279,11 @@ QVector3D ProjectService::assembleRotation(int index) const
         qRadiansToDegrees(static_cast<float>(rot.z())));
     }
   }
-#endif
   return (index >= 0 && index < assembleRotations_.size()) ? assembleRotations_[index] : QVector3D(0, 0, 0);
 }
 
 QVector3D ProjectService::assembleScale(int index) const
 {
-#ifdef HAS_LIBSLIC3R
   if (model_ && index >= 0 && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -11391,7 +10294,6 @@ QVector3D ProjectService::assembleScale(int index) const
       return QVector3D(static_cast<float>(sc.x()), static_cast<float>(sc.y()), static_cast<float>(sc.z()));
     }
   }
-#endif
   return (index >= 0 && index < assembleScales_.size()) ? assembleScales_[index] : QVector3D(1, 1, 1);
 }
 
@@ -11399,7 +10301,6 @@ bool ProjectService::setAssembleOffset(int index, float x, float y, float z)
 {
   if (index < 0 || index >= objectNames_.size())
     return false;
-#ifdef HAS_LIBSLIC3R
   if (model_ && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -11415,7 +10316,6 @@ bool ProjectService::setAssembleOffset(int index, float x, float y, float z)
       inst->set_assemble_transformation(inst->get_assemble_transformation());
     }
   }
-#endif
   while (assembleOffsets_.size() <= index)
     assembleOffsets_.append(QVector3D(0, 0, 0));
   assembleOffsets_[index] = QVector3D(x, y, z);
@@ -11427,7 +10327,6 @@ bool ProjectService::setAssembleRotation(int index, float x, float y, float z)
 {
   if (index < 0 || index >= objectNames_.size())
     return false;
-#ifdef HAS_LIBSLIC3R
   if (model_ && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -11440,7 +10339,6 @@ bool ProjectService::setAssembleRotation(int index, float x, float y, float z)
       inst->set_assemble_transformation(assemble);
     }
   }
-#endif
   while (assembleRotations_.size() <= index)
     assembleRotations_.append(QVector3D(0, 0, 0));
   assembleRotations_[index] = QVector3D(x, y, z);
@@ -11452,7 +10350,6 @@ bool ProjectService::setAssembleScale(int index, float x, float y, float z)
 {
   if (index < 0 || index >= objectNames_.size())
     return false;
-#ifdef HAS_LIBSLIC3R
   if (model_ && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -11467,7 +10364,6 @@ bool ProjectService::setAssembleScale(int index, float x, float y, float z)
       inst->set_assemble_transformation(t);
     }
   }
-#endif
   while (assembleScales_.size() <= index)
     assembleScales_.append(QVector3D(1, 1, 1));
   assembleScales_[index] = QVector3D(x, y, z);
@@ -11477,7 +10373,6 @@ bool ProjectService::setAssembleScale(int index, float x, float y, float z)
 
 bool ProjectService::isAssembleInitialized(int index)
 {
-#ifdef HAS_LIBSLIC3R
   if (model_ && index >= 0 && size_t(index) < model_->objects.size() &&
       model_->objects[size_t(index)] && !model_->objects[size_t(index)]->instances.empty())
   {
@@ -11485,7 +10380,6 @@ bool ProjectService::isAssembleInitialized(int index)
     if (inst)
       return inst->is_assemble_initialized();  // Model.hpp:1345 (non-const upstream)
   }
-#endif
   return false;
 }
 
@@ -11506,7 +10400,6 @@ void ProjectService::clearProject()
   sourceFilePath_.clear();
   // S5: one clear helper for the seven per-object metadata mirrors.
   clearObjectMetadataMirrors();
-  m_mockVolumes.clear();
   // Phase 236 (DLG-03): a cleared workspace carries no project version.
   if (!m_projectVersionInfo.isEmpty())
   {
@@ -11518,13 +10411,11 @@ void ProjectService::clearProject()
   loading_ = false;
   activeCancelFlag_.reset();
 
-#ifdef HAS_LIBSLIC3R
   if (model_)
   {
     delete model_;
     model_ = new Slic3r::Model();
   }
-#endif
 
   emit loadingChanged();
   emit loadProgressChanged();
@@ -11533,7 +10424,6 @@ void ProjectService::clearProject()
   emit plateSelectionChanged();
 }
 
-#ifdef HAS_LIBSLIC3R
 // Phase 96 (THUMBWRITE-01/02): convert a captured QImage into a
 // Slic3r::ThumbnailData (width/height/RGBA bytes) for the 3MF writer.
 // Format symmetry: the READ side (ProjectService.cpp:5455) wraps
@@ -11997,7 +10887,6 @@ static bool writeOwzxPlateFilamentStates(const QString &archivePath,
   }
   return true;
 }
-#endif // HAS_LIBSLIC3R
 
 // v3.0 Phase 18 (D-10): build a PlateData list from a PartPlateList so multi-plate
 // state round-trips through store_bbs_3mf. The caller (saveProject) must
@@ -12198,7 +11087,6 @@ bool ProjectService::writePlateFilamentStateSidecar(const QString &filePath)
 }
 
 // ── U8 (保存/自动备份移 worker): writer payload ────────────────────────────
-#ifdef HAS_LIBSLIC3R
 // store_bbs_3mf serializes — and per its own contract may even mutate — the
 // Model it is handed (bbs_3mf.hpp:305-307 "The model could be modified during
 // the export process"). Handing it the live model_ from a worker thread would
@@ -12580,7 +11468,6 @@ static bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText)
   }
   return true;
 }
-#endif // HAS_LIBSLIC3R
 
 // Phase 237 (VIEW-06): shared store_bbs_3mf writer extracted from saveProject
 // (same body; saveProject keeps the plate-state JSON + bookkeeping on top).
@@ -12588,7 +11475,6 @@ static bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText)
 // populated (Plater.cpp:11462 for the sliced-file variant).
 bool ProjectService::storeProject3mf(const QString &filePath)
 {
-#ifdef HAS_LIBSLIC3R
   if (!model_)
     return false;
 
@@ -12611,11 +11497,6 @@ bool ProjectService::storeProject3mf(const QString &filePath)
   }
   return true;
 
-#else
-  Q_UNUSED(filePath);
-  lastError_ = tr("3MF writer requires libslic3r");
-  return false;
-#endif
 }
 
 // ── U8 (保存/自动备份移 worker): async entries ─────────────────────────────
@@ -12665,13 +11546,6 @@ void ProjectService::applyProjectSaveBookkeeping(AsyncSaveKind kind,
 
 bool ProjectService::startAsyncSave(const QString &filePath, AsyncSaveKind kind)
 {
-#ifndef HAS_LIBSLIC3R
-  // No writer in this build: degrade to the sync entries' rejection contract
-  // (a .3mf/.cxprj destination cannot be written at all here; the JSON branch
-  // of saveProject still works).
-  Q_UNUSED(kind)
-  return saveProject(filePath);
-#else
   const QString saveSuffix = QFileInfo(filePath).suffix().toLower();
   const bool as3mfProject = saveSuffix == QStringLiteral("3mf")
                          || saveSuffix == QStringLiteral("cxprj");
@@ -12819,7 +11693,6 @@ bool ProjectService::startAsyncSave(const QString &filePath, AsyncSaveKind kind)
     }, Qt::QueuedConnection);
   });
   return true;
-#endif
 }
 
 bool ProjectService::saveProject(const QString &filePath)
@@ -12848,7 +11721,6 @@ bool ProjectService::saveProject(const QString &filePath)
   const QString saveSuffix = QFileInfo(filePath).suffix().toLower();
   const bool saveAs3mfProject = saveSuffix == QStringLiteral("3mf")
                              || saveSuffix == QStringLiteral("cxprj");
-#ifdef HAS_LIBSLIC3R
   if (saveAs3mfProject)
   {
     // A JSON-format project load resets model_ to null (see the JSON loader's
@@ -12871,16 +11743,6 @@ bool ProjectService::saveProject(const QString &filePath)
     applyProjectSaveBookkeeping(AsyncSaveKind::Project, filePath);
     return true;
   }
-#else
-  if (saveAs3mfProject)
-  {
-    // No libslic3r writer in this build: refuse instead of writing JSON bytes
-    // into a .3mf name (a fake container is worse than no container).
-    lastError_ = tr("此构建缺少 3MF 写入器，请改用 .json 项目格式保存");
-    emit projectChanged();
-    return false;
-  }
-#endif
   // JSON mock save (explicit .json project format; HAS_LIBSLIC3R builds never
   // reach here with a .3mf/.cxprj destination because the branch above takes it).
   if (filePath.isEmpty())
@@ -12902,7 +11764,6 @@ bool ProjectService::saveProject(const QString &filePath)
     root[QStringLiteral("plateWidth")] = m_plateList->plateWidth();
     root[QStringLiteral("plateDepth")] = m_plateList->plateDepth();
     root[QStringLiteral("plateHeight")] = m_plateList->plateHeight();
-#ifdef HAS_LIBSLIC3R
     // PLATE-PRINT-LIFECYCLE (batch 4): list-level raw exclude areas, the JSON
     // mirror of the 3MF bed_exclude_area round-trip.
     QJsonArray excludeArr;
@@ -12910,7 +11771,6 @@ bool ProjectService::saveProject(const QString &filePath)
       excludeArr.append(QJsonArray{pt.x(), pt.y()});
     if (!excludeArr.isEmpty())
       root[QStringLiteral("bedExcludeArea")] = excludeArr;
-#endif
   }
 
   // Save plates
@@ -13052,7 +11912,6 @@ bool ProjectService::loadProject(const QString &filePath)
     return false;
   }
 
-#ifdef HAS_LIBSLIC3R
   // 3MF project load (对齐上游 Plater::load_project → Model::read_from_archive)
   const QString suffix = fi.suffix().toLower();
   if (suffix == QStringLiteral("3mf") || suffix == QStringLiteral("cxprj"))
@@ -13397,7 +12256,6 @@ bool ProjectService::loadProject(const QString &filePath)
 
       // Convert loadedConfig to QHash for main-thread emission
       QHash<QString, QVariant> loadedConfigMap;
-#ifdef HAS_LIBSLIC3R
       if (ok && !canceled)
       {
         // Review P1-4: the bed-geometry keys are machine-profile data. They
@@ -13428,7 +12286,6 @@ bool ProjectService::loadProject(const QString &filePath)
           }
         }
       }
-#endif
 
       QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedProjectVersion, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedConfigMap, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, loadedBedWidthMm, loadedBedDepthMm, loadedBedHeightMm, loadedBedExcludeArea]() {
         if (!receiver) { delete loadedModel; return; }
@@ -13652,7 +12509,6 @@ bool ProjectService::loadProject(const QString &filePath)
 
     return true;
   }
-#endif
 
   // JSON mock project load (fallback for non-3MF files)
   QFile file(filePath);
@@ -13682,14 +12538,12 @@ bool ProjectService::loadProject(const QString &filePath)
   m_mockVolumeOverrides.clear();
   m_mockPlateOverrides.clear();
 
-#ifdef HAS_LIBSLIC3R
   // JSON 项目加载不包含真实 3D 数据，重置 model_ 避免读取过期对象
   if (model_)
   {
     delete model_;
     model_ = nullptr;
   }
-#endif
 
   // Restore project name
   projectName_ = root.value(QStringLiteral("name")).toString(fi.completeBaseName());
@@ -13715,7 +12569,6 @@ bool ProjectService::loadProject(const QString &filePath)
                                       : m_plateList->plateHeight();
     m_plateList->setPlateSize(width, depth, height);
   }
-#ifdef HAS_LIBSLIC3R
   // PLATE-PRINT-LIFECYCLE (batch 4): restore list-level exclude areas.
   if (root.contains(QStringLiteral("bedExcludeArea")))
   {
@@ -13730,7 +12583,6 @@ bool ProjectService::loadProject(const QString &filePath)
     }
     m_plateList->setExcludeAreas(std::move(areas));
   }
-#endif
 
   // Restore plates and objects
   const QJsonArray platesArr = root.value(QStringLiteral("plates")).toArray();
@@ -13772,7 +12624,6 @@ bool ProjectService::loadProject(const QString &filePath)
       }
       pp->setOtherLayersSeqEntries(std::move(entries));
     }
-#ifdef HAS_LIBSLIC3R
     // v5.16 (PLATE-01/02/03): this JSON restore path writes the plate fields
     // directly, bypassing the service setters — mirror their config syncs so
     // the restored bed type / spiral / filament sequences reach slicing.
@@ -13791,7 +12642,6 @@ bool ProjectService::loadProject(const QString &filePath)
       }
       syncPlateOtherLayersSeqConfig(pp);
     }
-#endif
     pp->clearInstances();
 
     QList<int> objIndices;
@@ -14243,7 +13093,6 @@ QByteArray ProjectService::meshData() const
 QList<QMatrix4x4> ProjectService::meshBatchInstanceTransforms() const
 {
   QList<QMatrix4x4> transforms;
-#ifdef HAS_LIBSLIC3R
   if (!model_)
     return transforms;
   // The plate shift is frozen by the last decomposed production so the
@@ -14279,6 +13128,5 @@ QList<QMatrix4x4> ProjectService::meshBatchInstanceTransforms() const
       }
     }
   }
-#endif
   return transforms;
 }

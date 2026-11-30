@@ -7,10 +7,8 @@
 
 #include <cmath>
 
-#ifdef HAS_LIBSLIC3R
 #include <libslic3r/Model.hpp>  // STEP.hpp uses Slic3r::Model undeclared
 #include <libslic3r/Format/STEP.hpp>
-#endif
 
 namespace {
 const char *const kEnableKey = "enableStepMeshSetting";
@@ -180,7 +178,6 @@ void StepMeshPrompt::begin(const QString &fileName, const Params &initial)
 
 void StepMeshPrompt::stopCount()
 {
-#ifdef HAS_LIBSLIC3R
   if (countWatcher_.isRunning()) {
     Slic3r::Step *file = file_;
     if (file)
@@ -189,13 +186,11 @@ void StepMeshPrompt::stopCount()
     if (file)
       file->m_stop_mesh.store(false);
   }
-#endif
   ++countGeneration_;
 }
 
 void StepMeshPrompt::requestFacetCount(double linear, double angle)
 {
-#ifdef HAS_LIBSLIC3R
   if (!active_ || !file_)
     return;
   if (facetCount_ > 0 && linear == countedLinear_ && angle == countedAngle_)
@@ -215,10 +210,6 @@ void StepMeshPrompt::requestFacetCount(double linear, double angle)
     r.count = file->get_triangle_num(linear, angle);
     return r;
   }));
-#else
-  Q_UNUSED(linear);
-  Q_UNUSED(angle);
-#endif
 }
 
 bool StepMeshPrompt::finish(bool accepted, double linear, double angle, bool splitCompound,
