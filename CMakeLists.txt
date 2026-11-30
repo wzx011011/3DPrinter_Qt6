@@ -271,14 +271,24 @@ find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickControls2 LinguistTools Open
         src/core/model/PresetListModel.h
         src/qml_gui/Renderer/CameraController.cpp
         src/qml_gui/Renderer/CameraController.h
-        src/qml_gui/Renderer/SoftwareViewport.cpp
-        src/qml_gui/Renderer/SoftwareViewport.h
+        src/qml_gui/Renderer/IRenderPass.h
         src/qml_gui/Renderer/RhiBackendSelector.cpp
         src/qml_gui/Renderer/RhiBackendSelector.h
+        src/qml_gui/Renderer/RhiDeviceContext.cpp
+        src/qml_gui/Renderer/RhiDeviceContext.h
         src/qml_gui/Renderer/RhiViewport.cpp
         src/qml_gui/Renderer/RhiViewport.h
+        src/qml_gui/Renderer/ViewportPlateIcons.cpp
+        src/qml_gui/Renderer/ViewportInputController.cpp
         src/qml_gui/Renderer/RhiViewportRenderer.cpp
         src/qml_gui/Renderer/RhiViewportRenderer.h
+        src/qml_gui/Renderer/RhiViewportSync.cpp
+        src/qml_gui/Renderer/passes/RenderPasses.h
+        src/qml_gui/Renderer/passes/BedGridPass.cpp
+        src/qml_gui/Renderer/passes/ModelMeshPass.cpp
+        src/qml_gui/Renderer/passes/GCodeToolpathPass.cpp
+        src/qml_gui/Renderer/passes/GizmoPass.cpp
+        src/qml_gui/Renderer/passes/OverlayPass.cpp
         src/core/rendering/PrepareSceneData.cpp
         src/core/rendering/PrepareSceneData.h
         src/core/rendering/MeshBufferPool.cpp

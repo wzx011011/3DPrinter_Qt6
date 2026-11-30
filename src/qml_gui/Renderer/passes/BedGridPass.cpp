@@ -1,0 +1,1317 @@
+#include "../RhiViewportRenderer.h"
+#include "../RhiViewport.h"
+#include "core/rendering/AssemblyMeasureGeometry.h"
+#include "core/rendering/GizmoCenter.h"
+#include "core/rendering/GizmoGeometry.h"
+#include "core/rendering/GizmoMath.h"
+
+#include <QDebug>
+#ifdef Q_OS_MACOS
+#include <malloc/malloc.h>
+#endif
+#include <QFile>
+#include <QHash>
+#include <QPainter>
+#include <QQuaternion>
+#include <QSvgRenderer>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+
+namespace {
+bool rhiPreviewPerfEnabled()
+{
+  static const bool enabled = qEnvironmentVariableIsSet("OWZX_RHI_PREVIEW_PERF");
+  return enabled;
+}
+} // namespace
+
+// P15.8 (BOLDGRID) v2: screen-space bolder grid lines. Upstream render_grid
+// runs the bolder set through the dashed_thick_lines geometry shader
+// (PartPlate.cpp:1039-1052): a constant-width screen-space strip with an
+// analytic alpha feather, so the line is ~2px at any zoom/orbit. QRhi has no
+// geometry stage, so the expansion lives in the bold_line vertex shader and
+// this pipeline carries its own shader pair, a blended/no-depth-write state
+// (the feather is translucent) and a dedicated SRB: binding 0 = the shared
+// camera UBO (MVP), binding 1 = the bold params UBO (viewport px size, core
+// width, aa radius) that uploadCameraUniform keeps in sync.
+bool RhiViewportRenderer::ensureBoldLinePipeline()
+{
+  if (m_boldLinePipeline)
+    return true;
+  if (m_pipelineFailed || rhi() == nullptr || renderTarget() == nullptr
+      || !m_cameraUniformBuffer)
+    return false;
+
+  QShader vertexShader = loadShader(QStringLiteral(":/rhi_viewport/shaders/bold_line.vert.qsb"));
+  QShader fragmentShader = loadShader(QStringLiteral(":/rhi_viewport/shaders/bold_line.frag.qsb"));
+  if (!vertexShader.isValid() || !fragmentShader.isValid())
+    return false;
+
+  if (!m_boldLineParamBuffer
+      && !ensureBuffer(m_boldLineParamBuffer, 256, m_boldLineParamBufferBytes,
+                       QRhiBuffer::UniformBuffer)) {
+    m_boldLineParamBufferBytes = 0;
+    return false;
+  }
+  if (!m_boldLineSrb) {
+    m_boldLineSrb.reset(rhi()->newShaderResourceBindings());
+    m_boldLineSrb->setBindings({
+        QRhiShaderResourceBinding::uniformBuffer(
+            0, QRhiShaderResourceBinding::VertexStage, m_cameraUniformBuffer.get()),
+        QRhiShaderResourceBinding::uniformBuffer(
+            1, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage,
+            m_boldLineParamBuffer.get()),
+    });
+    if (!m_boldLineSrb->create()) {
+      m_boldLineSrb.reset();
+      return false;
+    }
+  }
+
+  QRhiVertexInputLayout inputLayout;
+  inputLayout.setBindings({QRhiVertexInputBinding(sizeof(BoldLineVertex))});
+  inputLayout.setAttributes({
+      QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, offsetof(BoldLineVertex, p0x)),
+      QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float3, offsetof(BoldLineVertex, p1x)),
+      QRhiVertexInputAttribute(0, 2, QRhiVertexInputAttribute::Float2, offsetof(BoldLineVertex, end)),
+      QRhiVertexInputAttribute(0, 3, QRhiVertexInputAttribute::Float4, offsetof(BoldLineVertex, r)),
+      QRhiVertexInputAttribute(0, 4, QRhiVertexInputAttribute::Float2, offsetof(BoldLineVertex, spacing)),
+  });
+
+  m_renderPassDescriptor = renderTarget()->renderPassDescriptor();
+  m_boldLinePipeline.reset(rhi()->newGraphicsPipeline());
+  m_boldLinePipeline->setTopology(QRhiGraphicsPipeline::Triangles);
+  m_boldLinePipeline->setShaderStages({
+      QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
+      QRhiShaderStage(QRhiShaderStage::Fragment, fragmentShader),
+  });
+  m_boldLinePipeline->setShaderResourceBindings(m_boldLineSrb.get());
+  m_boldLinePipeline->setVertexInputLayout(inputLayout);
+  m_boldLinePipeline->setRenderPassDescriptor(m_renderPassDescriptor);
+  m_boldLinePipeline->setDepthTest(true);
+  m_boldLinePipeline->setDepthWrite(false);
+  QRhiGraphicsPipeline::TargetBlend blend;
+  blend.enable = true;
+  blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
+  blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+  blend.srcAlpha = QRhiGraphicsPipeline::One;
+  blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+  m_boldLinePipeline->setTargetBlends({blend});
+  if (!m_boldLinePipeline->create()) {
+    m_boldLinePipeline.reset();
+    return false;
+  }
+  return true;
+}
+
+// ── v5.16 (BEDTYPE-TEX): BBL bed-type texture part tables ───────────────────
+// Ported verbatim from upstream PartPlateList::init_bed_type_info /
+// init_cali_texture_info (PartPlate.cpp:5505-5575): per-bed-type overlay
+// strips positioned in mm relative to the plate origin. BedType indices
+// follow libslic3r PrintConfig.hpp:255 (btDefault=0, SuperTack=1, PC=2,
+// EP=3, PEI=4, PTE=5, PCT=6).
+namespace {
+struct BedTypePartDef {
+  const char *file;
+  float x, y, w, h;
+};
+const BedTypePartDef kBedTypeParts[][3] = {
+    /* btDefault */ {},
+    /* btSuperTack */ {{"bbl_bed_st_left.svg", 9, 70, 12.5f, 170},
+                        {"bbl_bed_st_bottom.svg", 74, -10, 148, 12}, {}},
+    /* btPC */ {{"bbl_bed_pc_left.svg", 10, 130, 10, 110},
+                 {"bbl_bed_pc_bottom.svg", 74, -10, 148, 12}, {}},
+    /* btEP */ {{"bbl_bed_ep_left.svg", 7.5f, 90, 12.5f, 150},
+                 {"bbl_bed_ep_bottom.svg", 74, -10, 148, 12}, {}},
+    /* btPEI */ {{"bbl_bed_pei_left.svg", 7.5f, 50, 12.5f, 190},
+                  {"bbl_bed_pei_bottom.svg", 74, -10, 148, 12}, {}},
+    /* btPTE */ {{"bbl_bed_pte_left.svg", 10, 80, 10, 160},
+                  {"bbl_bed_pte_bottom.svg", 74, -10, 148, 12}, {}},
+    /* btPCT */ {{"orca_bed_pct_left.svg", 10, 130, 10, 110},
+                  {"bbl_bed_pc_bottom.svg", 74, -10, 148, 12}, {}},
+};
+const BedTypePartDef kCaliPart = {"bbl_cali_lines.svg", 18, 2, 224, 16};
+} // namespace
+
+// ── v5.15 (BEDTEX): textured print-bed quad ────────────────────────────────
+// Upstream contract: PartPlate::render_logo / render_logo_texture load the
+// printer profile's bed_texture image (PNG directly, SVG rasterized, capped
+// at 2048px) and draw it blended over the plate background + grid with depth
+// test/write off (see PartPlate.cpp:736-878).
+bool RhiViewportRenderer::ensureBedTexturePipeline()
+{
+  if (m_bedTexturePipeline)
+    return true;
+  if (m_pipelineFailed || rhi() == nullptr || renderTarget() == nullptr)
+    return false;
+  // The SRB references the texture + sampler, so creation is deferred until
+  // a texture has actually been uploaded.
+  if (!m_bedTexture || !m_bedTextureSampler || !m_cameraUniformBuffer)
+    return false;
+
+  if (!m_bedTextureSrb) {
+    m_bedTextureSrb.reset(rhi()->newShaderResourceBindings());
+    m_bedTextureSrb->setBindings({
+        QRhiShaderResourceBinding::uniformBuffer(
+            0, QRhiShaderResourceBinding::VertexStage, m_cameraUniformBuffer.get()),
+        QRhiShaderResourceBinding::sampledTexture(
+            1, QRhiShaderResourceBinding::FragmentStage,
+            m_bedTexture.get(), m_bedTextureSampler.get()),
+    });
+    if (!m_bedTextureSrb->create())
+      return false;
+  }
+
+  const QShader vertexShader = loadShader(
+      QStringLiteral(":/rhi_viewport/shaders/bed_texture.vert.qsb"));
+  const QShader fragmentShader = loadShader(
+      QStringLiteral(":/rhi_viewport/shaders/bed_texture.frag.qsb"));
+  if (!vertexShader.isValid() || !fragmentShader.isValid())
+    return false;
+
+  // 5 floats: pos.xyz + uv.xy
+  struct BedTextureVertex { float x, y, z, u, v; };
+  QRhiVertexInputLayout inputLayout;
+  inputLayout.setBindings({QRhiVertexInputBinding(sizeof(BedTextureVertex))});
+  inputLayout.setAttributes({
+      QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, 0),
+      QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float2, 3 * sizeof(float)),
+  });
+
+  m_bedTexturePipeline.reset(rhi()->newGraphicsPipeline());
+  m_bedTexturePipeline->setTopology(QRhiGraphicsPipeline::Triangles);
+  m_bedTexturePipeline->setShaderStages({
+      QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
+      QRhiShaderStage(QRhiShaderStage::Fragment, fragmentShader),
+  });
+  m_bedTexturePipeline->setShaderResourceBindings(m_bedTextureSrb.get());
+  m_bedTexturePipeline->setVertexInputLayout(inputLayout);
+  m_bedTexturePipeline->setRenderPassDescriptor(renderTarget()->renderPassDescriptor());
+  // SHADER-PORT v6: upstream draws the bed/logo texture with depth test ON
+  // (GL_DEPTH_TEST stays enabled from the PartPlate::render entry,
+  // PartPlate.cpp:3504; the re-enable in render_logo_texture is commented
+  // out at :773) and depth write OFF (glDepthMask(GL_FALSE), :778). With the
+  // test enabled, objects already drawn in front of the texture plane
+  // occlude it instead of the texture painting over them.
+  m_bedTexturePipeline->setDepthTest(true);
+  m_bedTexturePipeline->setDepthWrite(false);
+  QRhiGraphicsPipeline::TargetBlend blend;
+  blend.enable = true;
+  blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
+  blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+  blend.srcAlpha = QRhiGraphicsPipeline::One;
+  blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+  m_bedTexturePipeline->setTargetBlends({blend});
+  if (!m_bedTexturePipeline->create()) {
+    m_bedTexturePipeline.reset();
+    m_bedTextureSrb.reset();
+    return false;
+  }
+  return true;
+}
+
+bool RhiViewportRenderer::uploadBedTexture(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr)
+    return false;
+
+  // 1. (Re)load the source image when the pending path changed. Mirrors
+  // upstream update_logo_texture_filename: only .png/.svg are considered;
+  // anything else (or a missing file) clears the texture.
+  if (m_bedTextureDirty) {
+    m_bedTextureDirty = false;
+    if (m_pendingBedTexturePath != m_bedTexturePath) {
+      m_bedTexturePath = m_pendingBedTexturePath;
+      QImage image;
+      const bool isSvg = m_bedTexturePath.endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive);
+      const bool isPng = m_bedTexturePath.endsWith(QStringLiteral(".png"), Qt::CaseInsensitive);
+      if (isSvg) {
+        QSvgRenderer svg(m_bedTexturePath);
+        if (svg.isValid()) {
+          QSize sz = svg.defaultSize();
+          if (sz.isEmpty())
+            sz = QSize(1024, 1024);
+          // Upstream GLTexture::load_from_svg scales the raster so its
+          // LONGEST side equals max_size_px (2048, PartPlate.cpp:824) -- an
+          // unconditional up-or-down scale, NOT a cap. The port used to only
+          // cap, leaving the K1 Max texture at its 300x300 viewBox = 1px/mm
+          // over the whole plate (the blur report).
+          const int kTexSize = 2048;
+          const int longest = std::max(sz.width(), sz.height());
+          if (longest > 0 && longest != kTexSize) {
+            const float s = float(kTexSize) / float(longest);
+            sz = QSize(qMax(1, int(sz.width() * s)),
+                       qMax(1, int(sz.height() * s)));
+          }
+          QImage raster(sz, QImage::Format_RGBA8888);
+          raster.fill(Qt::transparent);
+          QPainter painter(&raster);
+          svg.render(&painter);
+          painter.end();
+          image = raster;
+        }
+      } else if (isPng) {
+        image = QImage(m_bedTexturePath);
+        if (!image.isNull())
+          image = image.convertToFormat(QImage::Format_RGBA8888);
+      }
+      if (image.isNull()) {
+        if (!m_bedTexturePath.isEmpty())
+          qWarning("[RHI] bed texture load failed: %s", qPrintable(m_bedTexturePath));
+        m_bedTextureImage = QImage();
+      } else {
+        m_bedTextureImage = image;
+      }
+      // GPU state is rebuilt from scratch on any path change (SRB references
+      // the texture object, so the pipeline must be recreated too).
+      m_bedTexture.reset();
+      m_bedTextureSampler.reset();
+      m_bedTextureSrb.reset();
+      m_bedTexturePipeline.reset();
+    }
+  }
+
+  if (m_bedTextureImage.isNull())
+    return true;  // nothing to draw — the channel settles
+
+  // 2. Create + upload the GPU texture.
+  if (!m_bedTexture) {
+    // Upstream loads the bed/logo SVG with use_mipmaps=true
+    // (PartPlate.cpp:825) -- minified hard at glancing angles otherwise.
+    m_bedTexture.reset(rhi()->newTexture(
+        QRhiTexture::RGBA8, m_bedTextureImage.size(),
+        1, QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips));
+    if (!m_bedTexture->create()) {
+      qWarning("[BEDTEX] texture create failed");
+      m_bedTexture.reset();
+      return false;  // keeps the channel pending; the next frame retries
+    }
+    m_bedTextureSampler.reset(rhi()->newSampler(
+        QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::Linear,
+        QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+    if (!m_bedTextureSampler->create()) {
+      qWarning("[BEDTEX] sampler create failed");
+      m_bedTextureSampler.reset();
+      m_bedTexture.reset();
+      return false;
+    }
+    updates->uploadTexture(m_bedTexture.get(), m_bedTextureImage);
+    updates->generateMips(m_bedTexture.get());
+  }
+
+  // 3. Re-anchor the bed quad on the current bed rect. The quad uses the
+  // same scene mapping as buildSceneVertices, lifted to GROUND_Z + 0.02
+  // (upstream texture height, PartPlate.cpp:6765/:3394; the plate fill is at
+  // GROUND_Z): with the v6 depth-test-on texture pipeline the quad must sit
+  // strictly above the coplanar y=0 fill/grid to pass the depth test.
+  // S2: rebuilt on every dispatched call (six vertices) — the channel bit is
+  // the only "needs work" state; the former m_bedTextureQuadDirty flag is
+  // retired.
+  struct BedTextureVertex { float x, y, z, u, v; };
+  const float left = m_prepareScene.bedOriginX();
+  const float top = m_prepareScene.bedOriginY();
+  const float right = left + m_prepareScene.bedWidth();
+  const float bottom = top + m_prepareScene.bedDepth();
+  QVector<BedTextureVertex> quad;
+  quad.reserve(6);
+  // QRhi texture uploads keep the image's top row at v=0, so v grows with
+  // the bed's +depth axis (image top edge maps to the bed's top edge).
+  // PREVIEW-BEDTEX: the hover height rides the loaded bed-model top surface
+  // (+0.1mm) instead of a fixed offset -- vendor bed STLs put their print
+  // face up to ~0.3 above the ground plane, which used to bury the quad. The
+  // lift was raised from 0.02 to 0.1mm: at glancing orbit angles the 24-bit
+  // depth precision at bed distance is in that range, and the texture quad
+  // used to z-fight the bed-model top face (the rotating shimmer report).
+  const float hoverY = m_bedModelTopY + 0.1f;
+  const auto append = [&](float x, float z, float u, float v) {
+    quad.append(BedTextureVertex{x, hoverY, z, u, v});
+  };
+  append(left,  top,    0.f, 0.f);
+  append(right, top,    1.f, 0.f);
+  append(right, bottom, 1.f, 1.f);
+  append(left,  top,    0.f, 0.f);
+  append(right, bottom, 1.f, 1.f);
+  append(left,  bottom, 0.f, 1.f);
+  const quint32 bytes = quint32(quad.size() * int(sizeof(BedTextureVertex)));
+  if (!ensureBuffer(m_bedTextureVertexBuffer, bytes, m_bedTextureVertexBytes, QRhiBuffer::VertexBuffer)
+      || !m_bedTextureVertexBuffer || bytes == 0) {
+    m_bedTextureVertexCount = 0;
+    return false;
+  }
+  updates->uploadStaticBuffer(m_bedTextureVertexBuffer.get(), 0, bytes, quad.constData());
+  m_bedTextureVertexCount = quint32(quad.size());
+  if (rhiPreviewPerfEnabled())
+    fprintf(stderr, "[RHI-PERF] bed quad rebuilt verts=%u hoverY=%.3f rect=(%.1f,%.1f)-(%.1f,%.1f)\n",
+            m_bedTextureVertexCount, hoverY, left, top, right, bottom);
+  return true;
+}
+
+void RhiViewportRenderer::renderBedTexture(QRhiCommandBuffer *cb)
+{
+  if (cb == nullptr || !m_prepareScene.showBed())
+    return;
+  // PREVIEW-BEDTEX fix: the pipeline is CREATED here (ensure below) — the
+  // old gate required m_bedTexturePipeline to already exist before calling
+  // its own factory, a textbook deadlock: buffer+verts sat ready, the SKIP
+  // branch returned on pipeline==null, and ensureBedTexturePipeline was
+  // unreachable. Vertex/pipeline gates now follow the factory call.
+  if (!m_bedTextureVertexBuffer || m_bedTextureVertexCount == 0)
+    return;
+  if (!ensureBedTexturePipeline())
+    return;
+  setPipeline(cb, m_bedTexturePipeline.get(), m_bedTextureSrb.get());
+  const QRhiCommandBuffer::VertexInput binding(m_bedTextureVertexBuffer.get(), 0);
+  cb->setVertexInput(0, 1, &binding);
+  cb->draw(m_bedTextureVertexCount);
+  // Restore the shared camera-only SRB for the draws that follow.
+  setSrb(cb, m_srb.get());
+}
+
+// ── PLATEICONS-GL: bed icon atlas upload (mirrors uploadBedTexture) ─────────
+// Q2: gated by the two pending latches pulled in synchronize(); the atlas
+// pixel transfer decision is delegated to the pure seam
+// PrepareSceneData::plateIconAtlasUploadDecision (unit-locked: one cacheKey
+// = one upload), so a quad-only hover swap re-uploads neither the atlas
+// QImage copy nor the ~16.7MB texture.
+quint32 RhiViewportRenderer::uploadPlateIcons(QRhiResourceUpdateBatch *updates)
+{
+  quint32 handled = 0;
+  if (updates == nullptr || rhi() == nullptr)
+    return handled;
+
+  // S2: each half settles its own registry bit. A GPU-object creation
+  // failure leaves the half pending (bit armed, staged payload kept) so the
+  // next frame retries instead of silently dropping the handoff.
+  if (m_plateIconAtlasUploadPending) {
+    if (!m_plateIconAtlasPending.isNull()) {
+      const PrepareSceneData::PlateIconAtlasUpload decision =
+          PrepareSceneData::plateIconAtlasUploadDecision(
+              m_plateIconAtlasCacheKey, m_plateIconAtlasUploadedKey,
+              m_plateIconTexture != nullptr,
+              m_plateIconTexture ? m_plateIconTexture->pixelSize() : QSize(),
+              m_plateIconAtlasPending.size());
+      bool ready = true;
+      if (decision.recreateTexture) {
+        // MipMapped: the icon quads minify hard while the camera orbits, and
+        // bed_texture.frag's manual anisotropic sampling (textureLod) falls
+        // back to level 0 on a mipless texture — the high-contrast white
+        // tiles then crawl/strobe. Upstream renders the icons from GLTexture
+        // svg loads built with use_mipmaps=true.
+        m_plateIconTexture.reset(rhi()->newTexture(
+            QRhiTexture::RGBA8, m_plateIconAtlasPending.size(),
+            1, QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips));
+        if (!m_plateIconTexture->create()) {
+          m_plateIconTexture.reset();
+          // Texture loss invalidates the resident pixels too.
+          m_plateIconAtlasUploadedKey = 0;
+          ready = false;
+        } else {
+          m_plateIconSampler.reset(rhi()->newSampler(
+              QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::Linear,
+              QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+          if (!m_plateIconSampler->create()) {
+            m_plateIconSampler.reset();
+            m_plateIconTexture.reset();
+            m_plateIconAtlasUploadedKey = 0;
+            ready = false;
+          } else {
+            m_plateIconSrb.reset();
+            m_plateIconPipeline.reset();
+          }
+        }
+      }
+      if (ready) {
+        if (m_plateIconTexture && decision.uploadPixels) {
+          updates->uploadTexture(m_plateIconTexture.get(), m_plateIconAtlasPending);
+          // Rebuild the chain for every freshly resident atlas so the
+          // anisotropic icon sampling has real LODs to walk.
+          updates->generateMips(m_plateIconTexture.get());
+          m_plateIconAtlasUploadedKey = m_plateIconAtlasCacheKey;
+        }
+        m_plateIconAtlasUploadPending = false;
+        m_plateIconAtlasPending = QImage();
+        handled |= PrepareSceneData::DirtyPlateIconAtlas;
+      }
+    } else {
+      // Staged image already dropped (release path): settle the latch.
+      m_plateIconAtlasUploadPending = false;
+      handled |= PrepareSceneData::DirtyPlateIconAtlas;
+    }
+  }
+
+  if (m_plateIconQuadUploadPending) {
+    if (!m_plateIconQuadBytesSync.isEmpty()) {
+      const quint32 bytes = quint32(m_plateIconQuadBytesSync.size());
+      // Dynamic buffer + full-buffer immediate update: uploadStaticBuffer
+      // records the source pointer into a batch that executes at submit, which
+      // kept racing the GUI-side rebuild of the shared payload. The dynamic
+      // update path memcpy's synchronously under the batch umbrella instead.
+      if (!m_plateIconVertexBuffer
+          || m_plateIconVertexByteCount != bytes) {
+        m_plateIconVertexBuffer.reset(
+            rhi()->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, bytes));
+        if (!m_plateIconVertexBuffer || !m_plateIconVertexBuffer->create()) {
+          m_plateIconVertexBuffer.reset();
+          m_plateIconVertexByteCount = 0;
+          m_plateIconVertexCount = 0;
+          return handled;  // quad half stays pending for the next frame
+        }
+        m_plateIconVertexByteCount = bytes;
+      }
+      // updateDynamicBuffer copies the payload into QRhi's internal storage at
+      // the next frame start; m_plateIconQuadBytesSync is a renderer-owned
+      // member that stays valid until the next synchronize, which satisfies the
+      // lifetime contract.
+      updates->updateDynamicBuffer(m_plateIconVertexBuffer.get(), 0, bytes,
+                                   m_plateIconQuadBytesSync.constData());
+      m_plateIconVertexCount = bytes / quint32(sizeof(float) * 5);
+    } else {
+      m_plateIconVertexCount = 0;
+    }
+    m_plateIconQuadUploadPending = false;
+    handled |= PrepareSceneData::DirtyPlateIconQuads;
+  }
+  return handled;
+}
+
+bool RhiViewportRenderer::ensurePlateIconPipeline()
+{
+  if (m_plateIconPipeline)
+    return true;
+  if (m_pipelineFailed || rhi() == nullptr || renderTarget() == nullptr)
+    return false;
+  if (!m_plateIconTexture || !m_plateIconSampler || !m_cameraUniformBuffer)
+    return false;
+
+  if (!m_plateIconSrb) {
+    m_plateIconSrb.reset(rhi()->newShaderResourceBindings());
+    m_plateIconSrb->setBindings({
+        QRhiShaderResourceBinding::uniformBuffer(
+            0, QRhiShaderResourceBinding::VertexStage, m_cameraUniformBuffer.get()),
+        QRhiShaderResourceBinding::sampledTexture(
+            1, QRhiShaderResourceBinding::FragmentStage,
+            m_plateIconTexture.get(), m_plateIconSampler.get()),
+    });
+    if (!m_plateIconSrb->create())
+      return false;
+  }
+
+  const QShader vertexShader = loadShader(
+      QStringLiteral(":/rhi_viewport/shaders/bed_texture.vert.qsb"));
+  const QShader fragmentShader = loadShader(
+      QStringLiteral(":/rhi_viewport/shaders/bed_texture.frag.qsb"));
+  if (!vertexShader.isValid() || !fragmentShader.isValid())
+    return false;
+
+  // Same 5-float layout as the bed quad: pos.xyz + uv.xy.
+  struct BedTextureVertex { float x, y, z, u, v; };
+  QRhiVertexInputLayout inputLayout;
+  inputLayout.setBindings({QRhiVertexInputBinding(sizeof(BedTextureVertex))});
+  inputLayout.setAttributes({
+      QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, 0),
+      QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float2, 3 * sizeof(float)),
+  });
+
+  m_plateIconPipeline.reset(rhi()->newGraphicsPipeline());
+  m_plateIconPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
+  m_plateIconPipeline->setShaderStages({
+      QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
+      QRhiShaderStage(QRhiShaderStage::Fragment, fragmentShader),
+  });
+  m_plateIconPipeline->setShaderResourceBindings(m_plateIconSrb.get());
+  m_plateIconPipeline->setVertexInputLayout(inputLayout);
+  m_plateIconPipeline->setRenderPassDescriptor(renderTarget()->renderPassDescriptor());
+  // Depth test OFF (2026-10-28 user ruling): the overlay band lives outside
+  // the bed, but at grazing angles the vendor frame's far wall/screws
+  // (K1 Max) still depth-occluded the name text's lower half. Upstream
+  // keeps the test on (PartPlate.cpp:1146-1149) but its flat Creality beds
+  // never expose the difference; nothing printable can sit in front of the
+  // out-of-bed band, so drawing it HUD-style over the solid is safe.
+  m_plateIconPipeline->setDepthTest(false);
+  m_plateIconPipeline->setDepthWrite(false);
+  QRhiGraphicsPipeline::TargetBlend blend;
+  blend.enable = true;
+  blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
+  blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+  blend.srcAlpha = QRhiGraphicsPipeline::One;
+  blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+  m_plateIconPipeline->setTargetBlends({blend});
+  if (!m_plateIconPipeline->create()) {
+    m_plateIconPipeline.reset();
+    m_plateIconSrb.reset();
+    return false;
+  }
+  return true;
+}
+
+void RhiViewportRenderer::renderPlateIcons(QRhiCommandBuffer *cb)
+{
+  if (cb == nullptr || m_plateIconVertexCount == 0)
+    return;
+  if (!ensurePlateIconPipeline())
+    return;
+  setPipeline(cb, m_plateIconPipeline.get(), m_plateIconSrb.get());
+  const QRhiCommandBuffer::VertexInput binding(m_plateIconVertexBuffer.get(), 0);
+  cb->setVertexInput(0, 1, &binding);
+  cb->draw(m_plateIconVertexCount);
+  // Restore the shared camera-only SRB for the draws that follow.
+  setSrb(cb, m_srb.get());
+}
+
+// ── v5.15 (MODELLIT): two-light gouraud pipeline for model meshes ──────────
+// Upstream contract: resources/shaders/140/gouraud.vs — ambient 0.3, top
+// light (dir -0.457,0.457,0.762 / diffuse 0.8 / specular 0.125 / shininess
+// 20) + front light (dir 0.699,0.140,0.699 / diffuse 0.3), evaluated in eye
+// space. Shares m_srb (camera UBO); reads the per-face normal buffer at
+// vertex-input binding 1 alongside the shared position/color buffer.
+// ── v5.16 (BEDMODEL): printer frame STL (upstream Bed3D::render_model) ─────
+bool RhiViewportRenderer::uploadBedModelMesh(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr)
+    return false;
+  // Empty stream: nothing to draw — settle the channel (a later STL change
+  // re-arms it through the bed-model generation mirror).
+  if (!m_bedModelUploaded && m_bedModelMeshBytes.isEmpty())
+    return true;
+
+  // Parse the stream: [uint32 vertexCount][float x,y,z] * count.
+  QVector<Vertex> vertices;
+  if (m_bedModelMeshBytes.size() >= 4) {
+    quint32 count = 0;
+    std::memcpy(&count, m_bedModelMeshBytes.constData(), 4);
+    const qint64 needed = 4 + qint64(count) * 12;
+    if (count > 0 && m_bedModelMeshBytes.size() >= needed) {
+      vertices.reserve(int(count));
+      const float *src = reinterpret_cast<const float *>(m_bedModelMeshBytes.constData() + 4);
+      // Upstream Bed3D::update_model_offset: the model is CENTERED on the
+      // bed (assemble_transform at the extended bounding-box center) and
+      // sits 0.41 + GROUND_Z below the bed plane. The vendor STLs are
+      // authored around their own center (e.g. Ender-3 S1 spans
+      // [-121.5, 112.5]), so re-center onto the current plate's middle
+      // instead of using the raw coordinates (raw placement drew the plate
+      // slab across the viewport corner).
+      float rawMinX = std::numeric_limits<float>::max();
+      float rawMaxX = std::numeric_limits<float>::lowest();
+      float rawMinZ = std::numeric_limits<float>::max();
+      float rawMaxZ = std::numeric_limits<float>::lowest();
+      for (quint32 i = 0; i < count; ++i) {
+        rawMinX = std::min(rawMinX, src[0]);
+        rawMaxX = std::max(rawMaxX, src[0]);
+        rawMinZ = std::min(rawMinZ, src[2]);
+        rawMaxZ = std::max(rawMaxZ, src[2]);
+        src += 3;
+      }
+      const float plateCenterX = m_prepareScene.bedOriginX()
+          + m_prepareScene.bedWidth() * 0.5f + m_bedTypePlateOffsetX;
+      const float plateCenterZ = m_prepareScene.bedOriginY()
+          + m_prepareScene.bedDepth() * 0.5f + m_bedTypePlateOffsetZ;
+      const float offsetX = plateCenterX - (rawMinX + rawMaxX) * 0.5f;
+      const float offsetZ = plateCenterZ - (rawMinZ + rawMaxZ) * 0.5f;
+      const float offsetY = -0.44f;
+      src = reinterpret_cast<const float *>(m_bedModelMeshBytes.constData() + 4);
+      for (quint32 i = 0; i < count; ++i) {
+        vertices.append(Vertex{src[0] + offsetX, src[1] + offsetY, src[2] + offsetZ,
+                                0.255f, 0.255f, 0.283f, 1.0f});
+        src += 3;
+      }
+    }
+  }
+
+  const quint32 bytes = quint32(vertices.size() * int(sizeof(Vertex)));
+  if (!ensureBuffer(m_bedModelVertexBuffer, bytes, m_bedModelVertexBytes, QRhiBuffer::VertexBuffer))
+    return false;  // keeps the channel pending; the next frame retries
+  if (m_bedModelVertexBuffer && bytes > 0)
+    updates->uploadStaticBuffer(m_bedModelVertexBuffer.get(), 0, bytes, vertices.constData());
+
+  // Parallel per-face normals for the lit pipeline (same layout as the model
+  // mesh path).
+  {
+    QVector<float> normals;
+    normals.reserve(vertices.size() * 3);
+    const int triCount = vertices.size() / 3;
+    const Vertex *v = vertices.constData();
+    for (int t = 0; t < triCount; ++t) {
+      const Vertex &a = v[t * 3 + 0];
+      const Vertex &b = v[t * 3 + 1];
+      const Vertex &c = v[t * 3 + 2];
+      const float ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z;
+      const float wx = c.x - a.x, wy = c.y - a.y, wz = c.z - a.z;
+      float nx = uy * wz - uz * wy;
+      float ny = uz * wx - ux * wz;
+      float nz = ux * wy - uy * wx;
+      const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+      if (len > 1e-9f) {
+        nx /= len; ny /= len; nz /= len;
+      } else {
+        nx = 0.f; ny = 1.f; nz = 0.f;
+      }
+      for (int k = 0; k < 3; ++k) {
+        normals.append(nx);
+        normals.append(ny);
+        normals.append(nz);
+      }
+    }
+    const quint32 normalBytes = quint32(normals.size() * int(sizeof(float)));
+    if (ensureBuffer(m_bedModelNormalBuffer, normalBytes, m_bedModelNormalBytes, QRhiBuffer::VertexBuffer)
+        && m_bedModelNormalBuffer && normalBytes > 0)
+      updates->uploadStaticBuffer(m_bedModelNormalBuffer.get(), 0, normalBytes, normals.constData());
+  }
+  m_bedModelVertexCount = quint32(vertices.size());
+  m_bedModelUploaded = true;
+  // PREVIEW-BEDTEX: remember the model's top surface so the branded
+  // texture quad (uploadBedTexture) can sit just ABOVE it -- vendor STLs
+  // carry their print face well above y=0 (K1 Max: +0.75 before the
+  // -0.44 sit offset), and a fixed-height quad ended up buried inside the
+  // bed solid, depth-rejected into invisibility.
+  m_bedModelTopY = 0.f;
+  for (const Vertex &v : vertices) {
+    if (v.y > m_bedModelTopY)
+      m_bedModelTopY = v.y;
+  }
+  return true;
+}
+
+void RhiViewportRenderer::renderBedModel(QRhiCommandBuffer *cb)
+{
+  if (cb == nullptr || !m_bedModelVertexBuffer || m_bedModelVertexCount == 0)
+    return;
+  if (!m_modelLitEnabled || !ensureModelLitPipeline() || !m_bedModelNormalBuffer)
+    return;
+  // Upstream Bed3D::update_model_offset: the frame sits slightly below the
+  // bed plane (-0.41 + GROUND_Z). The stream positions are authored in bed
+  // coordinates, so the y offset is baked at upload via a stream rewrite in
+  // synchronize (see the bed-model sync block); here it is a plain lit draw.
+  // The hotbed UBO variant (when available) must be bound together with the
+  // pipeline: OpenGL needs the srb applied after the program is selected.
+  setPipeline(cb, m_modelLitPipeline.get(), m_bedLitSrb.get());
+  const QRhiCommandBuffer::VertexInput bindings[2] = {
+      QRhiCommandBuffer::VertexInput(m_bedModelVertexBuffer.get(), 0),
+      QRhiCommandBuffer::VertexInput(m_bedModelNormalBuffer.get(), 0),
+  };
+  cb->setVertexInput(0, 2, bindings);
+  // SHADER-PORT v6: hotbed.fs:43 -- the frame mixes toward WHITE outside the
+  // print volume (upstream draws it with the hotbed shader), so it binds the
+  // mixTarget=1 UBO variant. Falls back to the shared UBO (ZERO mix) if the
+  // variant could not be created.
+  cb->draw(m_bedModelVertexCount);
+  setSrb(cb, m_srb.get());
+}
+
+// ── v5.16 (BEDTYPE-TEX): BBL bed-type overlay parts ────────────────────────
+// P15.7 (AXES): origin arrows through the lit pipeline (upstream
+// Bed3D::Axes::render uses gouraud_light with emission 0; the QRhi lit
+// pipeline implements the same two-light model). Depth test+write on like
+// upstream (3DBed.cpp:225/244), so the arrows occlude against the model.
+void RhiViewportRenderer::renderAxes(QRhiCommandBuffer *cb)
+{
+  if (cb == nullptr || !m_prepareScene.showBed())
+    return;
+  if (m_bedAxesVertexBuffer == nullptr || m_bedAxesVertexCount == 0)
+    return;
+  if (m_bedAxesNormalBuffer == nullptr)
+    return;
+  if (!m_modelLitEnabled || !ensureModelLitPipeline()) {
+    // Fallback: flat unlit arrows keep the orientation cue visible.
+    if (m_fillPipeline == nullptr)
+      return;
+    setPipeline(cb, m_fillPipeline.get());
+    const QRhiCommandBuffer::VertexInput binding(m_bedAxesVertexBuffer.get(), 0);
+    cb->setVertexInput(0, 1, &binding);
+    cb->draw(m_bedAxesVertexCount);
+    return;
+  }
+  setPipeline(cb, m_modelLitPipeline.get(),
+              m_axesLitSrb ? m_axesLitSrb.get() : m_srb.get());
+  const QRhiCommandBuffer::VertexInput bindings[2] = {
+      QRhiCommandBuffer::VertexInput(m_bedAxesVertexBuffer.get(), 0),
+      QRhiCommandBuffer::VertexInput(m_bedAxesNormalBuffer.get(), 0),
+  };
+  cb->setVertexInput(0, 2, bindings);
+  // SHADER-PORT v6: upstream draws the axes with gouraud_light, which has no
+  // print-volume test (the ungated volume encoding is type = -1,
+  // 3DScene.cpp:260) -- bind the variant UBO so the arrows at GROUND_Z
+  // (-0.04, below the zMin=0 bed plane) are not darkened by the model
+  // volumes' outside mix. Falls back to the shared UBO if unavailable.
+  cb->draw(m_bedAxesVertexCount);
+  // Restore the shared camera UBO: setShaderResources bindings persist across
+  // setGraphicsPipeline, and the next draws (model body in the View3D branch;
+  // ghost shells / preview segments / tool marker in the preview branch) bind
+  // no SRB of their own -- they must not inherit printVolumeType=-1.
+  setSrb(cb, m_srb.get());
+}
+
+// P15.5 (SINK): sinking-contour bands (upstream GLVolume::SinkingContours,
+// 3DScene.cpp:108-161). Ranges whose object is hovered/displaced draw with
+// the depth-test-off pipeline — the GL_ALWAYS branch of
+// GLVolumeCollection::render (3DScene.cpp:1018-1034) — the rest depth-test
+// normally (:936-947).
+void RhiViewportRenderer::renderSinkingContours(QRhiCommandBuffer *cb)
+{
+  if (cb == nullptr || m_sinkingContourBuffer == nullptr
+      || m_sinkingContourVertexCount == 0)
+    return;
+  const QList<PrepareSceneData::SinkingContourRange> &ranges =
+      m_prepareScene.sinkingContourRanges();
+  if (ranges.isEmpty())
+    return;
+  const int hovered = m_prepareScene.hoveredSourceObjectIndex();
+
+  auto drawRange = [this, cb](QRhiGraphicsPipeline *pipeline, QRhiBuffer *buffer,
+                              quint32 firstVertex, quint32 vertexCount) {
+    setPipeline(cb, pipeline);
+    const QRhiCommandBuffer::VertexInput binding(buffer, 0);
+    cb->setVertexInput(0, 1, &binding);
+    cb->draw(vertexCount, 1, firstVertex, 0);
+  };
+
+  for (const PrepareSceneData::SinkingContourRange &range : ranges) {
+    if (range.vertexCount <= 0)
+      continue;
+    if (range.sourceObjectIndex == hovered && m_sinkingAlwaysPipeline) {
+      drawRange(m_sinkingAlwaysPipeline.get(), m_sinkingContourBuffer.get(),
+                quint32(range.firstVertex), quint32(range.vertexCount));
+    } else if (m_fillPipeline) {
+      drawRange(m_fillPipeline.get(), m_sinkingContourBuffer.get(),
+                quint32(range.firstVertex), quint32(range.vertexCount));
+    }
+  }
+}
+
+void RhiViewportRenderer::releaseBedTypeParts()
+{
+  qDeleteAll(m_bedTypePartGpu);
+  m_bedTypePartGpu.clear();
+}
+
+bool RhiViewportRenderer::prepareBedTypeParts(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr || renderTarget() == nullptr)
+    return false;
+  if (m_bedTypeImagesDir.isEmpty() || m_bedTypeIndex <= 0
+      || m_bedTypeIndex >= int(sizeof(kBedTypeParts) / sizeof(kBedTypeParts[0])))
+    return true;  // nothing configurable — settle
+
+  const BedTypePartDef *parts[4] = {nullptr, nullptr, nullptr, nullptr};
+  int partCount = 0;
+  for (const BedTypePartDef &def : kBedTypeParts[m_bedTypeIndex]) {
+    if (def.file == nullptr || def.w <= 0.f)
+      continue;
+    parts[partCount++] = &def;
+  }
+  if (m_bedCaliActive)
+    parts[partCount++] = &kCaliPart;
+  if (partCount == 0)
+    return true;  // settle
+
+  // Plate origin in scene coords; upstream part rects are measured from the
+  // plate's lower-left corner (y grows up), the bed quad maps depth growing
+  // downward from the origin, so a part row y maps to depth (bedDepth - y).
+  const float plateLeft = m_prepareScene.bedOriginX() + m_bedTypePlateOffsetX;
+  const float plateDepth = m_prepareScene.bedDepth();
+  const float plateTopMm = m_prepareScene.bedOriginY() + m_bedTypePlateOffsetZ;
+
+  for (int i = 0; i < partCount; ++i) {
+    const BedTypePartDef &def = *parts[i];
+    const QString path = m_bedTypeImagesDir + QLatin1Char('/') + QLatin1String(def.file);
+    BedTypePartGpu *gpu = m_bedTypePartGpu.value(path, nullptr);
+    if (gpu == nullptr) {
+      // Lazily rasterize the SVG (upstream GLTexture::load_from_svg_file,
+      // 2048 cap) and create the texture + pipeline trio.
+      QSvgRenderer svg(path);
+      if (!svg.isValid())
+        continue;
+      QSize sz = svg.defaultSize();
+      if (sz.isEmpty())
+        sz = QSize(256, 256);
+      const int kMaxTex = 2048;
+      if (sz.width() > kMaxTex || sz.height() > kMaxTex) {
+        const float scale = float(kMaxTex) / float(std::max(sz.width(), sz.height()));
+        sz = QSize(int(sz.width() * scale), int(sz.height() * scale));
+      }
+      QImage image(sz, QImage::Format_RGBA8888);
+      image.fill(Qt::transparent);
+      QPainter painter(&image);
+      svg.render(&painter);
+      painter.end();
+
+      gpu = new BedTypePartGpu;
+      // MipMapped for the same reason as the plate icon atlas: these strips
+      // minify at glancing angles and bed_texture.frag's textureLod-based
+      // anisotropic sampling needs a real LOD chain.
+      gpu->texture.reset(rhi()->newTexture(
+          QRhiTexture::RGBA8, image.size(),
+          1, QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips));
+      gpu->sampler.reset(rhi()->newSampler(
+          QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::Linear,
+          QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+      if (!gpu->texture->create() || !gpu->sampler->create()) {
+        delete gpu;
+        continue;
+      }
+      gpu->srb.reset(rhi()->newShaderResourceBindings());
+      gpu->srb->setBindings({
+          QRhiShaderResourceBinding::uniformBuffer(
+              0, QRhiShaderResourceBinding::VertexStage, m_cameraUniformBuffer.get()),
+          QRhiShaderResourceBinding::sampledTexture(
+              1, QRhiShaderResourceBinding::FragmentStage,
+              gpu->texture.get(), gpu->sampler.get()),
+      });
+      if (!gpu->srb->create()) {
+        delete gpu;
+        continue;
+      }
+      QShader vs = loadShader(QStringLiteral(":/rhi_viewport/shaders/bed_texture.vert.qsb"));
+      QShader fs = loadShader(QStringLiteral(":/rhi_viewport/shaders/bed_texture.frag.qsb"));
+      if (!vs.isValid() || !fs.isValid()) {
+        delete gpu;
+        continue;
+      }
+      struct BedTextureVertex { float x, y, z, u, v; };
+      QRhiVertexInputLayout inputLayout;
+      inputLayout.setBindings({QRhiVertexInputBinding(sizeof(BedTextureVertex))});
+      inputLayout.setAttributes({
+          QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, 0),
+          QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float2, 3 * sizeof(float)),
+      });
+      gpu->pipeline.reset(rhi()->newGraphicsPipeline());
+      gpu->pipeline->setTopology(QRhiGraphicsPipeline::Triangles);
+      gpu->pipeline->setShaderStages({
+          QRhiShaderStage(QRhiShaderStage::Vertex, vs),
+          QRhiShaderStage(QRhiShaderStage::Fragment, fs),
+      });
+      gpu->pipeline->setShaderResourceBindings(gpu->srb.get());
+      gpu->pipeline->setVertexInputLayout(inputLayout);
+      gpu->pipeline->setRenderPassDescriptor(renderTarget()->renderPassDescriptor());
+      // SHADER-PORT v6: same depth semantics as the bed texture pipeline
+      // (test on / write off, PartPlate.cpp:3504+778). The quads already sit
+      // at GROUND_Z + 0.02 above the plate fill, so the enabled test passes.
+      gpu->pipeline->setDepthTest(true);
+      gpu->pipeline->setDepthWrite(false);
+      QRhiGraphicsPipeline::TargetBlend blend;
+      blend.enable = true;
+      blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
+      blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+      blend.srcAlpha = QRhiGraphicsPipeline::One;
+      blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+      gpu->pipeline->setTargetBlends({blend});
+      if (!gpu->pipeline->create()) {
+        delete gpu;
+        continue;
+      }
+      updates->uploadTexture(gpu->texture.get(), image);
+      updates->generateMips(gpu->texture.get());
+      m_bedTypePartGpu.insert(path, gpu);
+    }
+
+    if (gpu->vertexCount == 0) {
+      // Quad for this part (y = GROUND_Z + 0.1, lifted from the upstream
+      // 0.02 with the bed texture quad — same z-fight margin fix).
+      struct BedTextureVertex { float x, y, z, u, v; };
+      const float leftX = plateLeft + def.x;
+      const float rightX = leftX + def.w;
+      const float topZ = plateTopMm + (plateDepth - def.y - def.h);
+      const float bottomZ = plateTopMm + (plateDepth - def.y);
+      QVector<BedTextureVertex> quad;
+      quad.reserve(6);
+      const auto append = [&quad](float x, float z, float u, float v) {
+        quad.append(BedTextureVertex{x, 0.1f, z, u, v});
+      };
+      append(leftX, topZ, 0.f, 0.f);
+      append(rightX, topZ, 1.f, 0.f);
+      append(rightX, bottomZ, 1.f, 1.f);
+      append(leftX, topZ, 0.f, 0.f);
+      append(rightX, bottomZ, 1.f, 1.f);
+      append(leftX, bottomZ, 0.f, 1.f);
+      const quint32 bytes = quint32(quad.size() * int(sizeof(BedTextureVertex)));
+      if (ensureBuffer(gpu->vertexBuffer, bytes, gpu->vertexBytes, QRhiBuffer::VertexBuffer)
+          && gpu->vertexBuffer && bytes > 0) {
+        updates->uploadStaticBuffer(gpu->vertexBuffer.get(), 0, bytes, quad.constData());
+        gpu->vertexCount = quint32(quad.size());
+      }
+    }
+  }
+  return true;
+}
+
+void RhiViewportRenderer::renderBedTypeParts(QRhiCommandBuffer *cb)
+{
+  if (cb == nullptr || !m_bedTypeActive)
+    return;
+  for (auto it = m_bedTypePartGpu.cbegin(); it != m_bedTypePartGpu.cend(); ++it) {
+    BedTypePartGpu *gpu = it.value();
+    if (gpu == nullptr || gpu->vertexCount == 0 || !gpu->pipeline)
+      continue;
+    setPipeline(cb, gpu->pipeline.get(), gpu->srb.get());
+    const QRhiCommandBuffer::VertexInput binding(gpu->vertexBuffer.get(), 0);
+    cb->setVertexInput(0, 1, &binding);
+    cb->draw(gpu->vertexCount);
+  }
+  setSrb(cb, m_srb.get());
+}
+
+
+bool RhiViewportRenderer::uploadBedBuffers(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags)
+{
+  if (updates == nullptr || rhi() == nullptr)
+    return false;
+
+  const bool uploadScene =
+      (dirtyFlags & (PrepareSceneData::DirtyBed
+                     | PrepareSceneData::DirtyPlate
+                     | PrepareSceneData::DirtyGpu)) != 0;
+  // P15.5 (SINK): the contour bands follow the model mesh, not the bed.
+  const bool uploadSinking = !m_sinkingContourBufferUploaded
+      || (dirtyFlags & (PrepareSceneData::DirtyMesh
+                        | PrepareSceneData::DirtyGpu)) != 0;
+  if (!uploadScene && !uploadSinking)
+    return true;
+
+  // S2 (BEDTEX): the bed-texture quad re-anchors through the
+  // DirtyBedTexture channel (kBedTextureFeedMask), not a side write here.
+
+  const QVector<Vertex> fillVertices = buildSceneVertices(m_prepareScene.bedFillVertices());
+  const QVector<Vertex> lineVertices = buildSceneVertices(m_prepareScene.bedLineVertices());
+  // v5.16 (BEDBOTTOM): grid-only line set for below-horizon views.
+  const QVector<Vertex> bottomLineVertices = buildSceneVertices(m_prepareScene.bedBottomLineVertices());
+  // P15.8 (BOLDGRID) v2/v3: expand each BoldLine record into the six
+  // BoldLineVertex corners the bold_line vertex shader expands to a
+  // constant-width screen-space strip. Endpoints use the same bed->scene
+  // mapping as buildSceneVertices (x, 0, y). Both the bolder set (100%
+  // alpha) and the fine grid (60% alpha) take this transport so the grid
+  // stops crawling while the camera orbits. `spacing` carries the set's own
+  // grid pitch so the vertex shader can fade it out once the projected line
+  // spacing undersamples the pixel grid (grazing-angle strobe).
+  const auto expandStrips = [](const QList<PrepareSceneData::BoldLine> &source,
+                               float spacingMm) {
+    // 0.05mm lift: the strips used to sit exactly on the y=0 fill plane and
+    // passed depth only by rasterization luck (draw order + compare Less);
+    // a small positive offset makes the layering deterministic while staying
+    // far under the texture quad and the vendor frame solid.
+    const float stripY = 0.05f;
+    QVector<BoldLineVertex> strips;
+    strips.reserve(source.size() * 6);
+    for (const PrepareSceneData::BoldLine &line : source) {
+      const auto corner = [&](float end, float side) {
+        return BoldLineVertex{line.x0, stripY, line.y0,
+                              line.x1, stripY, line.y1,
+                              end, side,
+                              line.r, line.g, line.b, line.a,
+                              spacingMm};
+      };
+      // Two triangles per line (no pipeline culling; winding is irrelevant).
+      strips.append(corner(0.0f, -1.0f));
+      strips.append(corner(0.0f, 1.0f));
+      strips.append(corner(1.0f, 1.0f));
+      strips.append(corner(0.0f, -1.0f));
+      strips.append(corner(1.0f, 1.0f));
+      strips.append(corner(1.0f, -1.0f));
+    }
+    return strips;
+  };
+  QVector<BoldLineVertex> boldVertices =
+      expandStrips(m_prepareScene.bedBoldLines(), m_prepareScene.coarseGridSpacingMm());
+  QVector<BoldLineVertex> fineStripVertices =
+      expandStrips(m_prepareScene.bedFineLines(), m_prepareScene.fineGridSpacingMm());
+  // BEDAUDIT v4: border/contour ride the same pipeline with a never-fade
+  // spacing (the projected spacing can never undersample 1e6mm).
+  fineStripVertices += expandStrips(m_prepareScene.bedEdgeLines(), 1.0e6f);
+  // The thumbnail pass renders through its own Vertex-layout line pipeline,
+  // so it gets the fine grid as a plain 1px line list.
+  QList<PrepareSceneData::Vertex> fineThumbSource;
+  fineThumbSource.reserve(m_prepareScene.bedFineLines().size() * 2);
+  for (const PrepareSceneData::BoldLine &line : m_prepareScene.bedFineLines()) {
+    fineThumbSource.append(PrepareSceneData::Vertex{line.x0, line.y0, line.r, line.g, line.b, line.a});
+    fineThumbSource.append(PrepareSceneData::Vertex{line.x1, line.y1, line.r, line.g, line.b, line.a});
+  }
+  const QVector<Vertex> fineThumbVertices = buildSceneVertices(fineThumbSource);
+  // v5.16 (HTLIMIT): ModelVertex and Vertex share the 7-float layout; the
+  // limit lines carry their height in y directly.
+  const QList<PrepareSceneData::ModelVertex> &limitSource =
+      m_prepareScene.bedLimitVertices();
+  QVector<Vertex> limitVertices;
+  limitVertices.reserve(limitSource.size());
+  for (const PrepareSceneData::ModelVertex &v : limitSource)
+    limitVertices.append(Vertex{v.x, v.y, v.z, v.r, v.g, v.b, v.a});
+  // P15.5 (SINK) + P15.7 (AXES): ModelVertex triangle soup conversion.
+  const QList<PrepareSceneData::ModelVertex> &sinkingSource =
+      m_prepareScene.sinkingContourVertices();
+  QVector<Vertex> sinkingVertices;
+  sinkingVertices.reserve(sinkingSource.size());
+  for (const PrepareSceneData::ModelVertex &v : sinkingSource)
+    sinkingVertices.append(Vertex{v.x, v.y, v.z, v.r, v.g, v.b, v.a});
+  const QList<PrepareSceneData::ModelVertex> &axesSource =
+      m_prepareScene.bedAxesVertices();
+  QVector<Vertex> axesVertices;
+  axesVertices.reserve(axesSource.size());
+  for (const PrepareSceneData::ModelVertex &v : axesSource)
+    axesVertices.append(Vertex{v.x, v.y, v.z, v.r, v.g, v.b, v.a});
+  const quint32 fillBytes = quint32(fillVertices.size() * int(sizeof(Vertex)));
+  const quint32 lineBytes = quint32(lineVertices.size() * int(sizeof(Vertex)));
+  const quint32 bottomLineBytes = quint32(bottomLineVertices.size() * int(sizeof(Vertex)));
+  const quint32 boldBytes = quint32(boldVertices.size() * int(sizeof(BoldLineVertex)));
+  const quint32 fineStripBytes = quint32(fineStripVertices.size() * int(sizeof(BoldLineVertex)));
+  const quint32 fineThumbBytes = quint32(fineThumbVertices.size() * int(sizeof(Vertex)));
+  const quint32 sinkingBytes = quint32(sinkingVertices.size() * int(sizeof(Vertex)));
+  const quint32 axesBytes = quint32(axesVertices.size() * int(sizeof(Vertex)));
+  const quint32 limitBytes = quint32(limitVertices.size() * int(sizeof(Vertex)));
+
+  if (!ensureBuffer(m_bedFillBuffer, fillBytes, m_bedFillBufferBytes, QRhiBuffer::VertexBuffer)
+      || !ensureBuffer(m_bedLineBuffer, lineBytes, m_bedLineBufferBytes, QRhiBuffer::VertexBuffer)
+      || !ensureBuffer(m_bedBottomLineBuffer, bottomLineBytes, m_bedBottomLineBufferBytes, QRhiBuffer::VertexBuffer)
+      || !ensureBuffer(m_bedBoldFillBuffer, boldBytes, m_bedBoldFillBufferBytes, QRhiBuffer::VertexBuffer)
+      || !ensureBuffer(m_bedFineStripBuffer, fineStripBytes, m_bedFineStripBufferBytes, QRhiBuffer::VertexBuffer)
+      || !ensureBuffer(m_thumbnailBedFineBuffer, fineThumbBytes, m_thumbnailBedFineBufferBytes, QRhiBuffer::VertexBuffer)
+      || !ensureBuffer(m_sinkingContourBuffer, sinkingBytes, m_sinkingContourBufferBytes, QRhiBuffer::VertexBuffer)
+      || !ensureBuffer(m_bedAxesVertexBuffer, axesBytes, m_bedAxesVertexBufferBytes, QRhiBuffer::VertexBuffer)
+      || !ensureBuffer(m_bedLimitBuffer, limitBytes, m_bedLimitBufferBytes, QRhiBuffer::VertexBuffer))
+    return false;
+
+  m_bedFillVertexCount = quint32(fillVertices.size());
+  m_bedLineVertexCount = quint32(lineVertices.size());
+  m_bedBottomLineVertexCount = quint32(bottomLineVertices.size());
+  m_bedBoldFillVertexCount = quint32(boldVertices.size());
+  m_bedFineStripVertexCount = quint32(fineStripVertices.size());
+  m_thumbnailBedFineVertexCount = quint32(fineThumbVertices.size());
+  if (m_bedFillBuffer && fillBytes > 0) {
+    updates->uploadStaticBuffer(m_bedFillBuffer.get(),
+                                0,
+                                fillBytes,
+                                fillVertices.constData());
+  }
+  if (m_bedLineBuffer && lineBytes > 0) {
+    updates->uploadStaticBuffer(m_bedLineBuffer.get(),
+                                0,
+                                lineBytes,
+                                lineVertices.constData());
+  }
+  if (m_bedBottomLineBuffer && bottomLineBytes > 0) {
+    updates->uploadStaticBuffer(m_bedBottomLineBuffer.get(),
+                                0,
+                                bottomLineBytes,
+                                bottomLineVertices.constData());
+  }
+  if (m_bedBoldFillBuffer && boldBytes > 0) {
+    updates->uploadStaticBuffer(m_bedBoldFillBuffer.get(),
+                                0,
+                                boldBytes,
+                                boldVertices.constData());
+  }
+  if (m_bedFineStripBuffer && fineStripBytes > 0) {
+    updates->uploadStaticBuffer(m_bedFineStripBuffer.get(),
+                                0,
+                                fineStripBytes,
+                                fineStripVertices.constData());
+  }
+  if (m_thumbnailBedFineBuffer && fineThumbBytes > 0) {
+    updates->uploadStaticBuffer(m_thumbnailBedFineBuffer.get(),
+                                0,
+                                fineThumbBytes,
+                                fineThumbVertices.constData());
+  }
+  if (m_sinkingContourBuffer && sinkingBytes > 0) {
+    updates->uploadStaticBuffer(m_sinkingContourBuffer.get(),
+                                0,
+                                sinkingBytes,
+                                sinkingVertices.constData());
+  }
+  if (m_bedAxesVertexBuffer && axesBytes > 0) {
+    updates->uploadStaticBuffer(m_bedAxesVertexBuffer.get(),
+                                0,
+                                axesBytes,
+                                axesVertices.constData());
+  }
+  if (m_bedLimitBuffer && limitBytes > 0) {
+    updates->uploadStaticBuffer(m_bedLimitBuffer.get(),
+                                0,
+                                limitBytes,
+                                limitVertices.constData());
+  }
+
+  // P15.7 (AXES): parallel per-face normal array so the arrows can reuse
+  // the lit pipeline (same layout as the model mesh buffers).
+  if (axesBytes > 0) {
+    QVector<float> axesNormals;
+    axesNormals.reserve(axesVertices.size() * 3);
+    const int triCount = axesVertices.size() / 3;
+    for (int t = 0; t < triCount; ++t) {
+      const Vertex &a = axesVertices[t * 3 + 0];
+      const Vertex &b = axesVertices[t * 3 + 1];
+      const Vertex &c = axesVertices[t * 3 + 2];
+      const float ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z;
+      const float wx = c.x - a.x, wy = c.y - a.y, wz = c.z - a.z;
+      float nx = uy * wz - uz * wy;
+      float ny = uz * wx - ux * wz;
+      float nz = ux * wy - uy * wx;
+      const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+      if (len > 1e-9f) {
+        nx /= len; ny /= len; nz /= len;
+      } else {
+        nx = 0.f; ny = 1.f; nz = 0.f;
+      }
+      for (int k = 0; k < 3; ++k) {
+        axesNormals.append(nx);
+        axesNormals.append(ny);
+        axesNormals.append(nz);
+      }
+    }
+    const quint32 normalBytes = quint32(axesNormals.size() * int(sizeof(float)));
+    if (ensureBuffer(m_bedAxesNormalBuffer, normalBytes, m_bedAxesNormalBufferBytes,
+                     QRhiBuffer::VertexBuffer)
+        && m_bedAxesNormalBuffer && normalBytes > 0) {
+      updates->uploadStaticBuffer(m_bedAxesNormalBuffer.get(), 0, normalBytes,
+                                  axesNormals.constData());
+    }
+  } else {
+    m_bedAxesNormalBuffer.reset();
+    m_bedAxesNormalBufferBytes = 0;
+  }
+
+  m_bedBoldFillBufferUploaded = true;
+  m_sinkingContourBufferUploaded = true;
+  m_bedAxesBuffersUploaded = true;
+  return true;
+}
+
+
+QVector<RhiViewportRenderer::Vertex> RhiViewportRenderer::buildSceneVertices(const QList<PrepareSceneData::Vertex> &source) const
+{
+  QVector<Vertex> vertices;
+  vertices.reserve(source.size());
+
+  for (const PrepareSceneData::Vertex &sourceVertex : source) {
+    vertices.append(Vertex{sourceVertex.x,
+                           0.0f,
+                           sourceVertex.y,
+                           sourceVertex.r,
+                           sourceVertex.g,
+                           sourceVertex.b,
+                           sourceVertex.a});
+  }
+
+  return vertices;
+}
+
+
+#include "RenderPasses.h"
+
+namespace OWzx
+{
+
+class BedGridPass final : public IRenderPass
+{
+public:
+  explicit BedGridPass(RhiViewportRenderer &renderer) : m_renderer(renderer) {}
+
+  const char *name() const override { return "BedGridPass"; }
+
+  quint32 prepare(RhiFrameContext &frame, QRhiResourceUpdateBatch *updates) override
+  {
+    quint32 handled = 0;
+    const quint32 channels = frame.pendingChannels;
+    if (frame.canvasType == RhiViewport::CanvasPreview) {
+      if ((channels & PrepareSceneData::DirtyBedBuffers)
+          && m_renderer.uploadBedBuffers(updates, frame.dirtyFlags)) {
+        handled |= PrepareSceneData::DirtyBedBuffers;
+      }
+    } else {
+      if (channels & (PrepareSceneData::DirtyPlateIconAtlas
+                      | PrepareSceneData::DirtyPlateIconQuads)) {
+        handled |= m_renderer.uploadPlateIcons(updates);
+      }
+    }
+    // Upload bed model before bed texture so m_bedModelTopY is fresh when
+    // re-anchoring the texture quad on the same frame.
+    if ((channels & PrepareSceneData::DirtyBedModel)
+        && m_renderer.uploadBedModelMesh(updates)) {
+      handled |= PrepareSceneData::DirtyBedModel;
+    }
+    if ((channels & PrepareSceneData::DirtyBedTexture)
+        && m_renderer.uploadBedTexture(updates)) {
+      handled |= PrepareSceneData::DirtyBedTexture;
+    }
+    if (channels & PrepareSceneData::DirtyBedTypeParts) {
+      if (!m_renderer.m_bedTypeActive || m_renderer.prepareBedTypeParts(updates))
+        handled |= PrepareSceneData::DirtyBedTypeParts;
+    }
+    return handled;
+  }
+
+  void render(RhiFrameContext &frame, QRhiCommandBuffer *cb) override
+  {
+    if (!frame.pipelinesReady)
+      return;
+    const bool isPreview = (frame.canvasType == RhiViewport::CanvasPreview);
+    const bool hidePlate = !isPreview && frame.paintGizmoHidesPlate;
+    const bool lookingDown = frame.lookingDown;
+
+    if (m_renderer.m_prepareScene.showBed() && !hidePlate && lookingDown
+        && m_renderer.m_bedFillBuffer && m_renderer.m_bedFillVertexCount > 0) {
+      m_renderer.setPipeline(cb, m_renderer.m_fillPipeline.get());
+      const QRhiCommandBuffer::VertexInput fillBinding(m_renderer.m_bedFillBuffer.get(), 0);
+      cb->setVertexInput(0, 1, &fillBinding);
+      cb->draw(m_renderer.m_bedFillVertexCount);
+    }
+    if (m_renderer.m_prepareScene.showBed() && !hidePlate && lookingDown
+        && m_renderer.m_bedLineBuffer && m_renderer.m_bedLineVertexCount > 0
+        && !m_renderer.m_boldLinePipeline) {
+      m_renderer.setPipeline(cb, m_renderer.m_linePipeline.get());
+      const QRhiCommandBuffer::VertexInput lineBinding(m_renderer.m_bedLineBuffer.get(), 0);
+      cb->setVertexInput(0, 1, &lineBinding);
+      cb->draw(m_renderer.m_bedLineVertexCount);
+    }
+    if (m_renderer.m_prepareScene.showBed() && !hidePlate && lookingDown
+        && m_renderer.m_bedFineStripBuffer && m_renderer.m_bedFineStripVertexCount > 0
+        && m_renderer.m_boldLinePipeline) {
+      m_renderer.setPipeline(cb, m_renderer.m_boldLinePipeline.get(), m_renderer.m_boldLineSrb.get());
+      const QRhiCommandBuffer::VertexInput fineBinding(m_renderer.m_bedFineStripBuffer.get(), 0);
+      cb->setVertexInput(0, 1, &fineBinding);
+      cb->draw(m_renderer.m_bedFineStripVertexCount);
+    }
+    if (m_renderer.m_prepareScene.showBed() && !hidePlate && lookingDown
+        && m_renderer.m_bedBoldFillBuffer && m_renderer.m_bedBoldFillVertexCount > 0
+        && m_renderer.m_boldLinePipeline) {
+      m_renderer.setPipeline(cb, m_renderer.m_boldLinePipeline.get(), m_renderer.m_boldLineSrb.get());
+      const QRhiCommandBuffer::VertexInput boldBinding(m_renderer.m_bedBoldFillBuffer.get(), 0);
+      cb->setVertexInput(0, 1, &boldBinding);
+      cb->draw(m_renderer.m_bedBoldFillVertexCount);
+    }
+    if (m_renderer.m_prepareScene.showBed() && !hidePlate && !lookingDown
+        && m_renderer.m_bedBottomLineBuffer && m_renderer.m_bedBottomLineVertexCount > 0) {
+      m_renderer.setPipeline(cb, m_renderer.m_translucentLinePipeline.get());
+      const QRhiCommandBuffer::VertexInput bottomLineBinding(m_renderer.m_bedBottomLineBuffer.get(), 0);
+      cb->setVertexInput(0, 1, &bottomLineBinding);
+      cb->draw(m_renderer.m_bedBottomLineVertexCount);
+    }
+    if (!isPreview && m_renderer.m_prepareScene.showBed()
+        && m_renderer.m_bedLimitBuffer && m_renderer.m_bedLimitVertexCount > 0) {
+      m_renderer.setPipeline(cb, m_renderer.m_linePipeline.get());
+      const QRhiCommandBuffer::VertexInput limitBinding(m_renderer.m_bedLimitBuffer.get(), 0);
+      cb->setVertexInput(0, 1, &limitBinding);
+      cb->draw(m_renderer.m_bedLimitVertexCount);
+    }
+    if (lookingDown)
+      m_renderer.renderBedModel(cb);
+    if (m_renderer.m_prepareScene.showBed() && !hidePlate && lookingDown) {
+      if (m_renderer.m_bedTypeActive)
+        m_renderer.renderBedTypeParts(cb);
+      else
+        m_renderer.renderBedTexture(cb);
+    }
+    if (lookingDown)
+      m_renderer.renderPlateIcons(cb);
+    m_renderer.renderAxes(cb);
+  }
+
+private:
+  RhiViewportRenderer &m_renderer;
+};
+
+std::unique_ptr<IRenderPass> createBedGridPass(RhiViewportRenderer &renderer)
+{
+  return std::make_unique<BedGridPass>(renderer);
+}
+
+} // namespace OWzx

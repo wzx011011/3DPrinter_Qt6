@@ -172,6 +172,8 @@ QString RhiBackendSelection::diagnostics() const
   parts.append(QStringLiteral("enabled=%1").arg(enabled ? QStringLiteral("true") : QStringLiteral("false")));
   parts.append(QStringLiteral("requested=%1").arg(requested.isEmpty() ? QStringLiteral("<unset>") : requested));
   parts.append(QStringLiteral("selected=%1").arg(selectedBackend.isEmpty() ? QStringLiteral("<none>") : selectedBackend));
+  if (useSoftwareWarp)
+    parts.append(QStringLiteral("warp=true"));
 
   QStringList attemptParts;
   for (const RhiBackendAttempt &attempt : attempts) {
@@ -204,18 +206,24 @@ RhiBackendSelection selectRhiBackendFromEnvironment()
   }
 
 #ifndef Q_OS_WIN
-  // OpenGL QRhi probing requires a live QGuiApplication + platform GL
-  // context; calling QRhi::create(OpenGLES2) before main() sets one up
-  // segfaults in QOpenGLContext::create (observed under WSLg). Unix has a
-  // single viable backend anyway — hand the choice to QQuickWindow, which
-  // resolves OpenGL itself at first render.
+  // OpenGL/Metal QRhi probing requires a live QGuiApplication + platform
+  // context; hand selection to QQuickWindow on Unix/macOS.
   selection.selectedBackend = QStringLiteral("opengl(auto)");
   selection.selectedGraphicsApi = QSGRendererInterface::OpenGLRhi;
   selection.canUseRhi = true;
   return selection;
 #else
-  // Probe on Windows only: the D3D candidates need no GL context, so a
-  // pre-app QRhi::create is safe there and pins the backend explicitly.
+  // Explicit software/WARP request selects D3D11 + WARP via QSG_RHI_PREFER_SOFTWARE_RENDERER=1.
+  if (selection.requested == QLatin1String("warp")
+      || selection.requested == QLatin1String("software")) {
+    selection.selectedBackend = QStringLiteral("d3d11-warp");
+    selection.selectedGraphicsApi = QSGRendererInterface::Direct3D11;
+    selection.canUseRhi = true;
+    selection.useSoftwareWarp = true;
+    return selection;
+  }
+
+  // Probe hardware D3D backends first; fall back to D3D11 WARP if hardware probes fail.
   const QVector<RhiBackendCandidate> candidates = candidatesForRequest(selection.requested, &selection.failureReasons);
   for (const RhiBackendCandidate &candidate : candidates) {
     RhiBackendAttempt attempt;
@@ -237,6 +245,12 @@ RhiBackendSelection selectRhiBackendFromEnvironment()
     selection.failureReasons.append(QStringLiteral("%1: %2").arg(candidate.name, failure));
   }
 
+  // Hardware probe failed: fall back to D3D11 WARP software adapter so RhiViewport
+  // remains the sole viewport implementation without a legacy QPainter fallback.
+  selection.selectedBackend = QStringLiteral("d3d11-warp");
+  selection.selectedGraphicsApi = QSGRendererInterface::Direct3D11;
+  selection.canUseRhi = true;
+  selection.useSoftwareWarp = true;
   return selection;
 #endif // Q_OS_WIN
 }

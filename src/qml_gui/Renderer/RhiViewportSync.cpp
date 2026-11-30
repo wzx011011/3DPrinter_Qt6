@@ -1,0 +1,788 @@
+#include "RhiViewportRenderer.h"
+#include "RhiViewport.h"
+#include "core/rendering/GizmoMath.h"
+
+#include <QColor>
+#include <QDebug>
+#include <QMatrix4x4>
+#include <QVector3D>
+#include <QVector4D>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace {
+bool rhiPreviewPerfEnabled()
+{
+  static const bool enabled = qEnvironmentVariableIsSet("OWZX_RHI_PREVIEW_PERF");
+  return enabled;
+}
+
+bool assembleVecListEqual(const QVariantList &a, const QVariantList &b)
+{
+  if (a.size() != b.size())
+    return false;
+  for (int i = 0; i < a.size(); ++i) {
+    const QVector3D va = a.at(i).value<QVector3D>();
+    const QVector3D vb = b.at(i).value<QVector3D>();
+    if (va != vb)
+      return false;
+  }
+  return true;
+}
+} // namespace
+
+void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
+{
+  // FIX5M-B3 (step 3): latch the opt-in once. OWZX_B3_INDEXED=1 arms the
+  // indexed draw path for volume-local scenes (default off).
+  if (!m_indexedPathArmed
+      && qEnvironmentVariableIsSet("OWZX_B3_INDEXED")) {
+    m_indexedPathArmed =
+        qEnvironmentVariableIntValue("OWZX_B3_INDEXED") > 0;
+  }
+  auto *viewport = qobject_cast<RhiViewport *>(item);
+  if (viewport == nullptr)
+    return;
+  // FIX5M: skip everything for hidden canvases. Prepare/Preview/Assemble
+  // are persistent siblings toggled by `visible` (Plater.qml ARCH-07);
+  // without this gate each of the three RhiViewports parsed the same
+  // blob and built its own ~1GB of soup + GPU buffers -- 3x memory, and
+  // the tripled 400MB staging burst crashed the AMD D3D driver.
+  // isVisible() is the LOCAL flag, so walk the parent chain for the
+  // effective visibility a StackLayout actually controls.
+  {
+    bool effectivelyVisible = true;
+    for (const QQuickItem *it = viewport; it; it = it->parentItem()) {
+      if (!it->isVisible()) { effectivelyVisible = false; break; }
+    }
+    if (!effectivelyVisible || viewport->window() == nullptr)
+      return;
+  }
+
+  const bool canvasTypeChanged = (m_lastCanvasType != viewport->m_canvasType);
+  m_canvasType = viewport->m_canvasType;
+  if (canvasTypeChanged) {
+    m_lastCanvasType = m_canvasType;
+    m_cameraUniformBufferUploaded = false;
+    m_prepareScene.markCameraDirty();
+    m_prepareScene.markDirty(PrepareSceneData::seedMaskForCanvas(m_canvasType));
+  }
+  m_showSelectedOutline = viewport->m_showSelectedOutline;
+  // Phase 91 (ASMEXPLODE-02): mirror upstream m_explosion_ratio
+  // (GLCanvas3D.hpp:596). If the ratio changed since the last synchronize,
+  // force a model re-upload so buildModelVertices re-applies the per-volume
+  // offset on the CanvasAssembleView branch. The offset is gated to
+  // CanvasAssembleView in buildModelVertices, so Prepare/Preview are unaffected.
+  m_explosionRatio = viewport->m_explosionRatio;
+  if (!qFuzzyCompare(m_explosionRatio, m_lastExplosionRatio))
+  {
+    m_lastExplosionRatio = m_explosionRatio;
+    m_modelVertexBufferUploaded = false;
+    // Connector guide lines appear/disappear when the ratio crosses 1.0.
+    m_assemblyConnectorBufferUploaded = false;
+  }
+  const auto sceneSnap = viewport->currentSceneSnapshot();
+  const auto previewSnap = viewport->currentPreviewSnapshot();
+  {
+    qsizetype meshBytes = 0;
+    if (sceneSnap) {
+      for (const OWzx::SceneBatchSnapshot &b : sceneSnap->batches) {
+        if (b.chunk) {
+          meshBytes += qsizetype(b.chunk->positions.size() * sizeof(float));
+          meshBytes += qsizetype(b.chunk->indices.size() * sizeof(quint32));
+        }
+      }
+    }
+    m_meshBytes = int(std::min<qsizetype>(meshBytes, std::numeric_limits<int>::max()));
+    m_previewBytes = previewSnap ? int(previewSnap->packedGcv1Data.size()) : 0;
+  }
+  QList<int> activeObjectIndices;
+  activeObjectIndices.reserve(viewport->m_activePlateObjectIndices.size());
+  for (const QVariant &value : viewport->m_activePlateObjectIndices)
+    activeObjectIndices.append(value.toInt());
+  QList<int> batchSourceObjectIndices;
+  if (sceneSnap) {
+    batchSourceObjectIndices.reserve(sceneSnap->batches.size());
+    for (const OWzx::SceneBatchSnapshot &b : sceneSnap->batches)
+      batchSourceObjectIndices.append(b.sourceObjectIndex);
+  }
+  const bool filterActiveSources = (viewport->m_canvasType == RhiViewport::CanvasPreview);
+
+  // Phase 138 (ASM-01): build the sourceObjectIndex -> assemble offset map by
+  // zipping m_assembleOffsets with the parallel meshBatchSourceObjectIndices
+  // list. Skip zero offsets (they translate nothing). Used by buildModelVertices
+  // on the CanvasAssembleView path.
+  // OWZX-PERF (2026-11-09): QVariant's operator== has no registered equality
+  // for QVector3D elements, so list compare fell back to unequal for
+  // value-identical lists — the ViewModel getter builds a fresh list per
+  // binding evaluation, and the mismatch reset the model upload flag at frame
+  // rate (a full 15M-corner rebuild every frame on the assemble canvas).
+  // Compare element values directly instead.
+  if (!assembleVecListEqual(m_assembleOffsets, viewport->m_assembleOffsets))
+  {
+    m_assembleOffsets = viewport->m_assembleOffsets;
+    m_modelVertexBufferUploaded = false;
+  }
+  // Phase 141 (DEBT-04): mirror the parallel rotation/scale lists. Any change to
+  // any of the three lists forces a vertex re-upload so the composed transform is
+  // reflected in the live CanvasAssembleView render (v4.8 tech-debt closure).
+  if (!assembleVecListEqual(m_assembleRotations, viewport->m_assembleRotations))
+  {
+    m_assembleRotations = viewport->m_assembleRotations;
+    m_modelVertexBufferUploaded = false;
+  }
+  if (!assembleVecListEqual(m_assembleScales, viewport->m_assembleScales))
+  {
+    m_assembleScales = viewport->m_assembleScales;
+    m_modelVertexBufferUploaded = false;
+  }
+  m_assembleOffsetBySource.clear();
+  m_assembleOffsetBySource.reserve(m_assembleOffsets.size() * 2);
+  m_assembleTransformBySource.clear();
+  m_assembleTransformBySource.reserve(m_assembleOffsets.size() * 2);
+  {
+    const int offsetCount = int(m_assembleOffsets.size());
+    const int rotCount = int(m_assembleRotations.size());
+    const int scaleCount = int(m_assembleScales.size());
+    const int idxCount = batchSourceObjectIndices.size();
+    const int pairCount = std::min({offsetCount, idxCount});
+    for (int i = 0; i < pairCount; ++i)
+    {
+      const QVector3D off = m_assembleOffsets[i].value<QVector3D>();
+      const bool hasRot = i < rotCount;
+      const bool hasScale = i < scaleCount;
+      const QVector3D rot = hasRot ? m_assembleRotations[i].value<QVector3D>() : QVector3D();
+      const QVector3D scl = hasScale ? m_assembleScales[i].value<QVector3D>() : QVector3D(1.0f, 1.0f, 1.0f);
+      const bool offZero = (off.x() == 0.0f && off.y() == 0.0f && off.z() == 0.0f);
+      const bool rotZero = (rot.x() == 0.0f && rot.y() == 0.0f && rot.z() == 0.0f);
+      const bool sclIdentity = (scl.x() == 1.0f && scl.y() == 1.0f && scl.z() == 1.0f);
+      // Keep the legacy offset-only map populated (other readers + the regression
+      // slot anchor on its presence); the composed transform is the source of truth
+      // for rendering once any non-translate component is present.
+      if (!offZero)
+        m_assembleOffsetBySource.insert(batchSourceObjectIndices[i], off);
+      if (offZero && rotZero && sclIdentity)
+        continue; // identity — no compose needed
+      // Build translate * rotateZ * rotateY * rotateX * scale (matches the
+      // gizmo Euler XYZ convention used by EditorViewModel assembleRotation).
+      QMatrix4x4 m;
+      m.translate(off);
+      if (!rotZero)
+      {
+        m.rotate(rot.z(), QVector3D(0.0f, 0.0f, 1.0f));
+        m.rotate(rot.y(), QVector3D(0.0f, 1.0f, 0.0f));
+        m.rotate(rot.x(), QVector3D(1.0f, 0.0f, 0.0f));
+      }
+      if (!sclIdentity)
+        m.scale(scl);
+      m_assembleTransformBySource.insert(batchSourceObjectIndices[i], m);
+    }
+  }
+  const quint64 incomingTopoRev = sceneSnap ? sceneSnap->topologyRevision : 0;
+  const quint64 incomingXformRev = sceneSnap ? sceneSnap->transformRevision : 0;
+  const bool modelGenerationChanged =
+      (incomingTopoRev != m_syncedSceneTopologyRevision)
+      || (m_modelGeneration != viewport->m_modelGeneration);
+  // PREVIEW-BED: bed params ride every synchronize instead of only the
+  // sceneGeneration change -- an externally-opened G-code session never
+  // loads a model, so the generation never bumped and setBed never ran,
+  // leaving the PrepareSceneData default (zero-size) bed: the preview
+  // rendered the toolpath over a void with no plate grid. The setters are
+  // diff-guarded (rebuild only on a real change), so this costs nothing on
+  // a steady frame.
+  if (rhiPreviewPerfEnabled())
+    fprintf(stderr, "[BED-DIAG] sync bed=(%.1f x %.1f) origin=(%.1f, %.1f) shape=%d show=%d gen %u->%u\n",
+            viewport->m_bedWidth, viewport->m_bedDepth, viewport->m_bedOriginX,
+            viewport->m_bedOriginY, viewport->m_bedShapeType, int(viewport->m_showBed),
+            m_sceneGeneration, viewport->m_sceneGeneration);
+  m_prepareScene.setBed(viewport->m_bedWidth,
+                        viewport->m_bedDepth,
+                        viewport->m_bedOriginX,
+                        viewport->m_bedOriginY,
+                        viewport->m_bedShapeType,
+                        viewport->m_bedDiameter);
+  m_prepareScene.setBedExcludeAreas(viewport->m_bedExcludeAreas);
+  m_prepareScene.setShowBed(viewport->m_showBed);
+  if (m_sceneGeneration != viewport->m_sceneGeneration) {
+    m_sceneGeneration = viewport->m_sceneGeneration;
+  }
+  // v5.16 (HTLIMIT): diff-checked like the bedtype gates (no scene churn).
+  m_prepareScene.setHeightLimit(viewport->m_bedHeightLimitActive
+                                    && viewport->m_bedHeightToRod > 0.0f,
+                                viewport->m_bedHeightToRod,
+                                viewport->m_bedHeightToLid);
+  // Q9 (OUTOFBED): preset printable_height becomes the print-volume top
+  // clamp (upstream z_data = {0, printable_height}, GLCanvas3D.cpp:7183/
+  // 7189). 0 keeps it unbounded; the setter is nearlyEqual-guarded so a
+  // repeated call without a preset change costs nothing.
+  m_prepareScene.setPrintableHeight(viewport->m_bedPrintableHeight);
+  // P15.1 (COLOR): an extruder-color change alone must re-tint the mesh even
+  // when the model data itself did not change; a signature mismatch forces
+  // the setModelMeshData re-run below.
+  bool extruderColorsChanged = false;
+  {
+    QString signature;
+    for (const QVariant &color : viewport->m_extrudersColors)
+      signature += color.toString();
+    if (signature != m_extrudersColorsSignature) {
+      m_extrudersColorsSignature = signature;
+      extruderColorsChanged = true;
+    }
+  }
+  const bool activeFilterChanged =
+      (filterActiveSources != m_lastFilterActiveSources)
+      || (filterActiveSources && (m_parsedActiveSources != activeObjectIndices));
+  const bool needSceneRebuild =
+      extruderColorsChanged
+      || (incomingTopoRev != m_syncedSceneTopologyRevision)
+      || (m_parsedPlateContext != viewport->m_currentPlateIndex)
+      || activeFilterChanged;
+  if (needSceneRebuild) {
+    m_lastFilterActiveSources = filterActiveSources;
+    m_syncedSceneTopologyRevision = incomingTopoRev;
+    m_syncedSceneTransformRevision = incomingXformRev;
+    m_parsedPlateContext = viewport->m_currentPlateIndex;
+    m_parsedActiveSources = activeObjectIndices;
+    m_modelGeneration = viewport->m_modelGeneration;
+    m_prepareScene.setPlateContext(viewport->m_currentPlateIndex,
+                                   viewport->m_plateCount,
+                                   activeObjectIndices);
+    m_extrudersColorsParsed.clear();
+    m_extrudersColorsParsed.reserve(viewport->m_extrudersColors.size());
+    for (const QVariant &value : viewport->m_extrudersColors) {
+      const QColor color(value.toString());
+      if (color.isValid())
+        m_extrudersColorsParsed.append(QVector4D(
+            float(color.redF()), float(color.greenF()), float(color.blueF()), 1.0f));
+    }
+    m_prepareScene.setSceneSnapshot(sceneSnap,
+                                    activeObjectIndices,
+                                    filterActiveSources,
+                                    m_extrudersColorsParsed,
+                                    /*expandIndexedToSoup=*/!m_indexedPathArmed,
+                                    /*composeWorld=*/!m_indexedPathArmed);
+    ++m_parsedSceneContentKey;
+  } else {
+    m_modelGeneration = viewport->m_modelGeneration;
+    if (sceneSnap && incomingXformRev != m_syncedSceneTransformRevision) {
+      m_syncedSceneTransformRevision = incomingXformRev;
+      m_prepareScene.setInstanceTransforms(sceneSnap->extractWorldTransforms());
+    }
+  }
+  const int prevSelectedSourceObjectIndex = m_prepareScene.selectedSourceObjectIndex();
+  m_prepareScene.setSelectedSourceObjectIndex(viewport->m_selectedSourceObjectIndex);
+  // P15.11 (MULTICENTER): mirror the full multi-selection so the renderer's
+  // union paths (gizmo pivot, selection-center sphere, corner-tick highlight)
+  // cover every selected object (upstream Selection::get_bounding_box()).
+  {
+    QList<int> selectedIndices;
+    selectedIndices.reserve(viewport->m_selectedSourceObjectIndices.size());
+    for (const QVariant &entry : viewport->m_selectedSourceObjectIndices)
+      selectedIndices.append(entry.toInt());
+    m_prepareScene.setSelectedSourceObjectIndices(selectedIndices);
+  }
+  m_prepareScene.setHoveredSourceObjectIndex(viewport->m_hoveredSourceObjectIndex);
+  // P15.4 (SELBOX): mirror the gizmo-drag flag. Upstream skips the selection
+  // outline while a gizmo runs (if (!m_gizmos.is_running()),
+  // GLCanvas3D.cpp:7367); a flag change re-uploads the outline buffer.
+  const bool prevGizmoDragging = m_gizmoDragging;
+  m_gizmoDragging = viewport->m_gizmoDragging;
+  if (m_gizmoDragging != prevGizmoDragging)
+    m_highlightVertexBufferUploaded = false;
+  const QSize pixelSize = renderTarget() ? renderTarget()->pixelSize() : QSize(int(viewport->width()), int(viewport->height()));
+  const float aspect = pixelSize.height() > 0
+      ? float(std::max(1, pixelSize.width())) / float(std::max(1, pixelSize.height()))
+      : 1.0f;
+  m_cameraMvp = viewport->cameraMvp(aspect);
+  // v5.15 (MODELLIT): raw world->eye matrix for the gouraud lighting in
+  // model_lit.vert (no clip-space correction — lighting is view-relative).
+  m_cameraView = viewport->m_camera.viewMatrix();
+  // v5.16 (NAVIGATOR): mirror the bottom-left navigator cube state. The rect
+  // scales from item-logical to render-target pixels so the cube keeps its
+  // 128 logical px footprint at any device pixel ratio. S2: the mirrored
+  // inputs are the channel's content key — any change arms DirtyNavigator
+  // (the former per-frame rebuild cache moved here; a resize re-arms via the
+  // aspect-corrected camera MVP below).
+  {
+    const NavigatorCube::RectF itemRect = viewport->navigatorRect();
+    const float itemW = float(std::max(1.0, viewport->width()));
+    const float itemH = float(std::max(1.0, viewport->height()));
+    const QSize px = renderTarget() != nullptr ? renderTarget()->pixelSize() : QSize(int(itemW), int(itemH));
+    const float sx = float(px.width()) / itemW;
+    const float sy = float(px.height()) / itemH;
+    NavigatorCube::RectF nextRect;
+    nextRect.x = itemRect.x * sx;
+    nextRect.y = itemRect.y * sy;
+    nextRect.w = itemRect.w * sx;
+    nextRect.h = itemRect.h * sy;
+    const bool nextEnabled = viewport->m_navigatorEnabled;
+    const int nextHoverBox = viewport->m_navigatorHoverBox;
+    const QVector3D nextHoverNormal = viewport->m_navigatorHoverFaceNormal;
+    const bool rectChanged =
+        nextRect.x != m_navigatorRect.x || nextRect.y != m_navigatorRect.y
+        || nextRect.w != m_navigatorRect.w || nextRect.h != m_navigatorRect.h;
+    if (nextEnabled != m_navigatorEnabled || rectChanged
+        || nextHoverBox != m_navigatorHoverBox
+        || nextHoverNormal != m_navigatorHoverFaceNormal)
+      m_prepareScene.markDirty(PrepareSceneData::DirtyNavigator);
+    m_navigatorEnabled = nextEnabled;
+    m_navigatorRect = nextRect;
+    m_navigatorHoverBox = nextHoverBox;
+    m_navigatorHoverFaceNormal = nextHoverNormal;
+  }
+  // v5.15 (BEDTEX): pick up a pending bed texture path change. S2: the
+  // boolean is the documented GUI→render thread handoff; arming the
+  // DirtyBedTexture channel here is what makes a texture-only change reach
+  // the GPU on the next frame instead of stranding until an unrelated scene
+  // dirty flag opens the old scene gate.
+  // PREVIEW-BEDTEX 2026-10-19: this is now a PATH-DIFF mirror, not a
+  // one-shot latch -- resetPreviewGpuState (fired by window maximize /
+  // resize) wipes the loaded texture AND the remembered path, and the GUI
+  // never changes the URL again, so the one-shot latch stranded the preview
+  // without its branded bed texture for the rest of the session. Diffing
+  // the live viewport URL against the renderer-side memory re-arms after
+  // every GPU reset for free.
+  {
+    const QString liveTexPath = viewport->m_bedTextureUrl.toLocalFile();
+    if (liveTexPath != m_pendingBedTexturePath
+        || (viewport->m_bedTextureDirty && liveTexPath == m_pendingBedTexturePath
+            && m_bedTextureImage.isNull() && !liveTexPath.isEmpty())) {
+      viewport->m_bedTextureDirty = false;
+      m_pendingBedTexturePath = liveTexPath;
+      m_bedTextureDirty = true;
+      m_prepareScene.markDirty(PrepareSceneData::DirtyBedTexture);
+    }
+  }
+  // PLATEICONS-GL (Q2): pull the icon atlas + ground quad batch through two
+  // independent latches (explicit dirty flags -- byte-wise payload
+  // comparisons ran on every synchronize). The 2048x2048 atlas image only
+  // crosses threads when it was actually re-rasterized; a quad-only hover
+  // swap stages just the vertex batch. S2: each pulled half arms its own
+  // registry channel, so a hover reaches the GPU the frame it happened
+  // regardless of scene dirt.
+  if (viewport->m_plateIconAtlasSyncDirty) {
+    viewport->m_plateIconAtlasSyncDirty = false;
+    m_plateIconAtlasPending = viewport->m_plateIconAtlas;
+    m_plateIconAtlasCacheKey = viewport->m_plateIconAtlas.cacheKey();
+    m_plateIconAtlasUploadPending = true;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyPlateIconAtlas);
+  }
+  if (viewport->m_plateIconQuadSyncDirty) {
+    viewport->m_plateIconQuadSyncDirty = false;
+    m_plateIconQuadBytesSync = viewport->m_plateIconQuadBytes;
+    m_plateIconQuadUploadPending = true;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyPlateIconQuads);
+  }
+
+  // v5.16 (BEDMODEL/BEDTYPE-TEX): bed_model stream + bed-type gates. The
+  // current plate's grid offset (upstream compute_shape_position) is baked
+  // into both the bed model vertices and the bed-type part quads.
+  {
+    // P15.9 (PLATEANCHOR): the current-plate grid offset now comes from the
+    // shared PrepareSceneData::plateGridOffset helper (same layout as the bed
+    // geometry and the RhiViewport plateAnchors projection).
+    const int plateCount = viewport->m_plateCount;
+    const int plateIndex = plateCount > 0 ? viewport->m_currentPlateIndex : 0;
+    float offsetXF = 0.0f;
+    float offsetZF = 0.0f;
+    PrepareSceneData::plateGridOffset(plateIndex, plateCount,
+                                      viewport->m_bedWidth,
+                                      viewport->m_bedDepth,
+                                      offsetXF, offsetZF);
+    m_bedTypePlateOffsetX = offsetXF;
+    m_bedTypePlateOffsetZ = offsetZF;
+
+    // S2: per-instance change keys (the former function-level statics
+    // s_lastBedModelOffX/Z were shared across the three page renderers and
+    // corrupted each other's baselines) + the item-side bed-model generation
+    // (protocol 1) instead of a multi-KB byte compare per synchronize. Any
+    // key change re-bakes the mirror and arms DirtyBedModel, so an STL-only
+    // or plate-move-only change reaches the GPU without waiting for an
+    // unrelated scene dirty.
+    if (viewport->m_bedModelGeneration != m_bedModelGeneration
+        || m_bedTypePlateOffsetX != m_lastBedModelGridOffsetX
+        || m_bedTypePlateOffsetZ != m_lastBedModelGridOffsetZ) {
+      m_bedModelGeneration = viewport->m_bedModelGeneration;
+      m_bedModelMeshBytes = viewport->m_bedModelMeshData;
+      m_lastBedModelGridOffsetX = m_bedTypePlateOffsetX;
+      m_lastBedModelGridOffsetZ = m_bedTypePlateOffsetZ;
+      m_bedModelUploaded = false;
+      m_prepareScene.markDirty(PrepareSceneData::DirtyBedModel);
+    }
+    const bool typeActive = viewport->m_bedTypeTexturesActive;
+    if (typeActive != m_bedTypeActive
+        || viewport->m_bedCaliLinesActive != m_bedCaliActive
+        || viewport->m_bedTypeImagesDir != m_bedTypeImagesDir) {
+      m_bedTypeActive = typeActive;
+      m_bedCaliActive = viewport->m_bedCaliLinesActive;
+      m_bedTypeImagesDir = viewport->m_bedTypeImagesDir;
+      releaseBedTypeParts();
+      m_prepareScene.markDirty(PrepareSceneData::DirtyBedTypeParts);
+    }
+    if (viewport->m_currentPlateBedType != m_bedTypeIndex) {
+      m_bedTypeIndex = viewport->m_currentPlateBedType;
+      // Different bed type -> different part set; drop the stale quads.
+      releaseBedTypeParts();
+      m_prepareScene.markDirty(PrepareSceneData::DirtyBedTypeParts);
+    }
+  }
+  if (viewport->m_cameraDirty) {
+    m_prepareScene.markCameraDirty();
+    viewport->m_cameraDirty = false;
+  }
+  // P15.3 (OUTOFBED): upstream _render_background swaps the background to
+  // ERROR_BG_LIGHT_COLOR {0.753, 0.192, 0.039} while any model-part volume
+  // sits outside the print volume (GLCanvas3D.cpp:7069-7097, _is_any_volume_outside;
+  // error color defined at :84-85, identical in the dark theme).
+  // PREVIEW-ALIGN 2026-10-19: the preview canvas uses the upstream light
+  // background (DEFAULT_BG_LIGHT_COLOR {0.906,0.906,0.906}, GLCanvas3D.cpp:93
+  // -- user ruling: preview matches the upstream screenshot) so the DUMMY
+  // gray solid print reads like upstream. NOTE: the upstream
+  // anyVolumeOutside error-red swap applies to MODEL volumes only
+  // (_is_any_volume_outside); a gcode-only session has no volumes, and its
+  // presentation macro legitimately travels past the plate edge, so the
+  // preview background keeps the plain surface (never the error-red swap).
+  // F8 (R1B-03): the preview viewport follows the theme like the prepare
+  // viewport — the unconditional light pin predated the dark theme and left
+  // a glaring light canvas in dark mode.
+  if (m_canvasType == RhiViewport::CanvasPreview)
+    m_clearColor = ThemeState::instance().isDark() ? QColor(54, 54, 56)
+                                                   : QColor(231, 231, 231);
+  else if (m_prepareScene.anyVolumeOutside())
+    m_clearColor = QColor(int(0.753f * 255.0f), int(0.192f * 255.0f), int(0.039f * 255.0f));
+  else if (!ThemeState::instance().isDark())
+    // 2026-10-26 pixel audit: the light theme's prepare viewport matches the
+    // upstream light background (same value as the preview branch; the old
+    // vp-5 pin predated the light theme recalibration).
+    m_clearColor = QColor(231, 231, 231);
+  else
+    // vp-5 (VIEWBG): design-reference clear color #363638 (prepare_ref.png
+    // background sampling rgb(54,54,56)); the former QColor(86,87,93) read
+    // ~32 gray levels too bright against the adjudicated target.
+    m_clearColor = QColor(54, 54, 56);
+
+  // ── Phase 26: Preview segment pipeline — store preview data + control props ──
+  // S2 (protocol 1): the payload is detected through the item-side
+  // generation (m_previewDataGeneration, bumped by setPreviewData on real
+  // content change) instead of a multi-megabyte QByteArray compare on the
+  // render thread every synchronize.
+  const quint64 incomingPreviewRev = previewSnap ? previewSnap->revision : 0;
+  if (m_syncedPreviewRevision != incomingPreviewRev) {
+    m_syncedPreviewRevision = incomingPreviewRev;
+    m_previewSnapshot = previewSnap;
+    m_previewData = previewSnap ? previewSnap->packedGcv1Data : QByteArray{};
+    resetPreviewGpuState(false);
+    parsePreviewSegments();
+    qInfo("[RHI] preview payload bytes=%d vertices=%u spans=%d",
+          int(m_previewData.size()),
+          m_previewSegmentVertexCount,
+          int(m_previewDrawSpans.size()));
+  }
+  m_layerMin = viewport->m_layerMin;
+  m_layerMax = viewport->m_layerMax;
+  // Q3 (CAP-GATE): arm the sequential-range cap channel through the pure
+  // seam PrepareSceneData::previewCapUploadArmed -- only a REAL moveEnd
+  // change or a known-stale GPU-side cap (renderer boot, or the
+  // resetPreviewGpuState above that a payload swap just ran) arms it. The
+  // former unconditional arm neutered the change detection: every playback
+  // frame with moveEnd > 0 re-ran rebuildPreviewCap's linear span scan and
+  // re-uploaded the cap buffer even with the slider parked.
+  if (PrepareSceneData::previewCapUploadArmed(viewport->m_moveEnd, m_moveEnd,
+                                              m_previewCapMoveEnd))
+    m_prepareScene.markDirty(PrepareSceneData::DirtyPreviewCap);
+  m_moveEnd = viewport->m_moveEnd;
+  m_showTravelMoves = viewport->m_showTravelMoves;
+  m_gcodeViewMode = viewport->m_gcodeViewMode;
+
+  // ── Phase 238 (PREV-02): tool-marker state mirrored from RhiViewport.
+  // markerX/Y/Z + showMarker already existed as Q_PROPERTYs (bound to
+  // previewVm.toolX/Y/Z in PreviewPage.qml, updated on every playback tick by
+  // PreviewViewModel::updateToolPositionData) but were never consumed. A
+  // position or visibility change arms the DirtyToolMarker channel (S2: the
+  // visibility compare also covers a parked marker whose showMarker flips —
+  // the old flag-only path missed that toggle until the next move).
+  const bool prevShowMarker = m_showMarker;
+  m_markerX = viewport->m_markerX;
+  m_markerY = viewport->m_markerY;
+  m_markerZ = viewport->m_markerZ;
+  m_showMarker = viewport->m_showMarker;
+  if (m_markerX != m_lastMarkerX || m_markerY != m_lastMarkerY
+      || m_markerZ != m_lastMarkerZ || m_showMarker != prevShowMarker)
+  {
+    m_lastMarkerX = m_markerX;
+    m_lastMarkerY = m_markerY;
+    m_lastMarkerZ = m_markerZ;
+    m_toolMarkerBufferUploaded = false;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyToolMarker);
+  }
+
+  // ── Phase 67: Gizmo state pipeline ──
+  // Read gizmoMode/cutAxis/cutPosition from the viewport item and compute
+  // gizmoCenter from the selected object's AABB. setGizmoMode already calls
+  // update() on the item (RhiViewport.cpp:321), so this synchronize runs on
+  // the next frame after any QML state change. The diagnostic log fires only
+  // on actual state deltas to avoid spamming once per frame.
+  const int prevGizmoMode = m_gizmoMode;
+  const int prevCutAxis = m_cutAxis;
+  const float prevCutPosition = m_cutPosition;
+  const QVector3D prevGizmoCenter = m_gizmoCenter;
+  m_gizmoMode = viewport->m_gizmoMode;
+  const QString prevSidebarField = m_sidebarField;
+  const bool prevUniformScale = m_uniformScale;
+  m_sidebarField = viewport->m_sidebarField;
+  m_uniformScale = viewport->m_uniformScale;
+  // P15.11 (SIDEBAR-LOCAL-AXES): mirror the selected object's local-axis
+  // orientation for the sidebar hint arrows ({rx, ry, rz} degrees, slic3r
+  // frame; empty list = identity). A change rebuilds the shared gizmo buffer
+  // together with the field/scale changes so the arrows re-orient on the
+  // next frame after a selection change (Selection.cpp:2003-2020).
+  const QVector3D prevHintLocalRotation = m_hintLocalRotationDegrees;
+  m_hintLocalRotationDegrees =
+      viewport->m_hintLocalRotation.size() >= 3
+          ? QVector3D(viewport->m_hintLocalRotation.at(0).toFloat(),
+                      viewport->m_hintLocalRotation.at(1).toFloat(),
+                      viewport->m_hintLocalRotation.at(2).toFloat())
+          : QVector3D(0.f, 0.f, 0.f);
+  if (m_sidebarField != prevSidebarField || m_uniformScale != prevUniformScale
+      || m_hintLocalRotationDegrees != prevHintLocalRotation)
+  {
+    m_gizmoVertexBufferUploaded = false;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyGizmoBuffer);
+  }
+  m_cutAxis = viewport->m_cutAxis;
+  m_cutPosition = viewport->m_cutPosition;
+  m_gizmoCenter = computeGizmoCenter();
+  m_cameraEye = viewport->m_camera.eye();
+  // P15.11: the selection-center sphere has a fixed upstream radius of
+  // 0.75 mm, while the shared gizmo shader scales its local coordinates by
+  // camera distance. Rebuild only when that scale changes. S4: the scale
+  // resolves through the pick-side single source so the sphere the shader
+  // draws is the body the grabber pick tests.
+  const float selectionCenterGizmoScale =
+      GizmoMath::gizmoWorldScale(m_gizmoCenter, m_cameraEye);
+  if (!qFuzzyCompare(selectionCenterGizmoScale, m_selectionCenterLastGizmoScale)) {
+    m_gizmoVertexBufferUploaded = false;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyGizmoBuffer);
+  }
+  if (m_gizmoMode != prevGizmoMode || m_cutAxis != prevCutAxis ||
+      !qFuzzyCompare(m_cutPosition, prevCutPosition) ||
+      m_gizmoCenter != prevGizmoCenter)
+  {
+    qInfo("[RHI] gizmo state: mode=%d cutAxis=%d cutPos=%.3f center=(%.2f,%.2f,%.2f)",
+          m_gizmoMode, m_cutAxis, double(m_cutPosition),
+          double(m_gizmoCenter.x()), double(m_gizmoCenter.y()), double(m_gizmoCenter.z()));
+  }
+  if (modelGenerationChanged ||
+      m_gizmoMode != prevGizmoMode || m_cutAxis != prevCutAxis ||
+      !qFuzzyCompare(m_cutPosition, prevCutPosition) ||
+      prevSelectedSourceObjectIndex != m_prepareScene.selectedSourceObjectIndex() ||
+      m_gizmoCenter != prevGizmoCenter)
+  {
+    m_cutPlaneDirty = true;
+    m_cutPlaneFillBufferUploaded = false;
+    m_cutPlaneOutlineBufferUploaded = false;
+  }
+
+  // Phase 92 (ASMMEASURE-02): mirror the two Assembly-measure selection indices
+  // and force an overlay re-upload when they change OR the gizmo mode flips
+  // to/from GizmoAssemblyMeasure (19). This closes the re-render loop:
+  // selection change -> viewmodel stateChanged -> QML binding ->
+  // RhiViewport setter -> update() -> synchronize() copies here ->
+  // uploadAssemblyMeasureBuffers rebuilds the overlay.
+  m_assemblyMeasureSelectedA = viewport->m_assemblyMeasureSelectedA;
+  m_assemblyMeasureSelectedB = viewport->m_assemblyMeasureSelectedB;
+  if (m_assemblyMeasureSelectedA != m_assemblyMeasureLastSelectedA
+      || m_assemblyMeasureSelectedB != m_assemblyMeasureLastSelectedB
+      || m_gizmoMode != prevGizmoMode)
+  {
+    m_assemblyMeasureLastSelectedA = m_assemblyMeasureSelectedA;
+    m_assemblyMeasureLastSelectedB = m_assemblyMeasureSelectedB;
+    m_assemblyMeasureLineBufferUploaded = false;
+    m_assemblyMeasureTriBufferUploaded = false;
+    m_assemblyMeasureValueBufferUploaded = false;
+  }
+
+  const bool prevShowWipeTower = m_showWipeTower;
+  const float prevWipeTowerWidth = m_wipeTowerWidth;
+  const float prevWipeTowerDepth = m_wipeTowerDepth;
+  const float prevWipeTowerHeight = m_wipeTowerHeight;
+  const float prevWipeTowerX = m_wipeTowerX;
+  const float prevWipeTowerZ = m_wipeTowerZ;
+  const bool prevWipeTowerHasRealMesh = m_wipeTowerHasRealMesh;
+  const std::vector<float> prevWipeTowerMeshVertices = m_wipeTowerMeshVertices;
+  m_showWipeTower = viewport->m_showWipeTower;
+  m_wipeTowerWidth = viewport->m_wipeTowerWidth;
+  m_wipeTowerDepth = viewport->m_wipeTowerDepth;
+  m_wipeTowerHeight = viewport->m_wipeTowerHeight;
+  m_wipeTowerX = viewport->m_wipeTowerX;
+  m_wipeTowerZ = viewport->m_wipeTowerZ;
+  // Phase 109 (WTMESH-05): pull the Option B real-mesh state from the viewport
+  // item. The mesh vertices are flattened XYZ triples (libslic3r world frame);
+  // the builder applies the upstream Y -> Qt Z transform. The dirty-flag
+  // comparison uses size + content equality so a re-slice that produces the
+  // same hull does NOT trigger a rebuild, but a real change does.
+  m_wipeTowerHasRealMesh = viewport->m_wipeTowerHasRealMesh;
+  m_wipeTowerMeshVertices = viewport->m_wipeTowerMeshVertices;
+  if (m_showWipeTower != prevShowWipeTower ||
+      !qFuzzyCompare(m_wipeTowerWidth, prevWipeTowerWidth) ||
+      !qFuzzyCompare(m_wipeTowerDepth, prevWipeTowerDepth) ||
+      !qFuzzyCompare(m_wipeTowerHeight, prevWipeTowerHeight) ||
+      !qFuzzyCompare(m_wipeTowerX, prevWipeTowerX) ||
+      !qFuzzyCompare(m_wipeTowerZ, prevWipeTowerZ) ||
+      m_wipeTowerHasRealMesh != prevWipeTowerHasRealMesh ||
+      m_wipeTowerMeshVertices != prevWipeTowerMeshVertices)
+  {
+    m_wipeTowerDirty = true;
+    m_wipeTowerBufferUploaded = false;
+  }
+
+  // Phase 121 (PAINT-02/PAINT-03): mirror the paint overlay payload + brush
+  // params from the viewport item. The payload is the EditorViewModel byte
+  // stream (world-transformed painted facets); brush fields drive the sphere
+  // cursor. A change to the payload forces an overlay re-upload; the brush
+  // cursor re-uploads when its inputs change (handled in renderBrushCursor).
+  const QByteArray prevClearanceOutline = m_sequentialClearanceOutline;
+  const QByteArray prevClearanceFill = m_sequentialClearanceFill;
+  const QByteArray prevHeightFill = m_sequentialHeightFill;
+  const bool prevClearanceActive = m_sequentialClearanceActive;
+  const bool prevClearancePreviewMode = m_sequentialClearancePreviewMode;
+  m_sequentialClearanceOutline = viewport->m_sequentialClearanceOutline;
+  m_sequentialClearanceFill = viewport->m_sequentialClearanceFill;
+  m_sequentialHeightFill = viewport->m_sequentialHeightFill;
+  m_sequentialClearanceActive = viewport->m_sequentialClearanceActive;
+  m_sequentialClearancePreviewMode = viewport->m_sequentialClearancePreviewMode;
+  if (prevClearanceOutline != m_sequentialClearanceOutline ||
+      prevClearanceFill != m_sequentialClearanceFill ||
+      prevHeightFill != m_sequentialHeightFill ||
+      prevClearanceActive != m_sequentialClearanceActive ||
+      prevClearancePreviewMode != m_sequentialClearancePreviewMode)
+    m_prepareScene.markDirty(PrepareSceneData::DirtySequentialClearance);
+
+  const QByteArray prevPaintOverlay = m_paintOverlayData;
+  const float prevBrushRadius = m_brushRadius;
+  const int prevBrushCursorType = m_brushCursorType;
+  const float prevBrushScreenX = m_brushMouseScreenX;
+  const float prevBrushScreenY = m_brushMouseScreenY;
+  const int prevBrushButtonState = m_brushButtonState;
+  m_paintOverlayData = viewport->m_paintOverlayData;
+  m_extrudersColors = viewport->m_extrudersColors;
+  m_brushRadius = viewport->m_brushRadius;
+  m_brushCursorType = viewport->m_brushCursorType;
+  m_paintState = viewport->m_paintState;
+  m_brushMouseScreenX = viewport->m_brushMouseScreenX;
+  m_brushMouseScreenY = viewport->m_brushMouseScreenY;
+  m_brushButtonState = viewport->m_brushButtonState;
+  if (m_paintOverlayData != prevPaintOverlay) {
+    m_paintOverlayBufferUploaded = false;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyPaintOverlay);
+  }
+  // S2 (PAINT-03): the brush cursor's content key is its mirrored input set
+  // (screen position / radius / cursor type / button state — the same keys
+  // uploadBrushCursorBuffer compares). A parked cursor stays untouched.
+  if (m_brushRadius != prevBrushRadius || m_brushCursorType != prevBrushCursorType
+      || !qFuzzyCompare(m_brushMouseScreenX, prevBrushScreenX)
+      || !qFuzzyCompare(m_brushMouseScreenY, prevBrushScreenY)
+      || m_brushButtonState != prevBrushButtonState)
+    m_prepareScene.markDirty(PrepareSceneData::DirtyBrushCursor);
+
+  // Phase HOLLOW: drain-hole marker byte stream (same pipe as paint overlay).
+  const QByteArray prevHollowMarker = m_hollowMarkerData;
+  m_hollowMarkerData = viewport->m_hollowMarkerData;
+  if (m_hollowMarkerData != prevHollowMarker) {
+    m_hollowMarkerBufferUploaded = false;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyHollowMarker);
+  }
+
+  // v5.13: connector-pin marker byte stream (same pipe pattern).
+  const QByteArray prevAdvCutMarker = m_advancedCutMarkerData;
+  m_advancedCutMarkerData = viewport->m_advancedCutMarkerData;
+  if (m_advancedCutMarkerData != prevAdvCutMarker) {
+    m_advancedCutMarkerBufferUploaded = false;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyAdvancedCutMarker);
+  }
+
+  // Phase 240 (GIZ-05): measure overlay line stream (same pipe pattern).
+  const QByteArray prevMeasureOverlay = m_measureOverlayData;
+  m_measureOverlayData = viewport->m_measureOverlayData;
+  if (m_measureOverlayData != prevMeasureOverlay) {
+    m_measureOverlayBufferUploaded = false;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyMeasureOverlay);
+  }
+
+  // Phase 240 (GIZ-03): flatten hover facet stream (same pipe pattern).
+  const QByteArray prevFlattenHover = m_flattenHoverData;
+  m_flattenHoverData = viewport->m_flattenHoverData;
+  if (m_flattenHoverData != prevFlattenHover) {
+    m_flattenHoverBufferUploaded = false;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyFlattenHover);
+  }
+
+  // Phase 240 (GIZ-04): cut-plane tilt + gizmo-mode rotation state. A change
+  // to either rotation or the plane grab state marks the cut plane dirty so
+  // the rotated quad re-uploads.
+  const float prevCutRotX = m_cutRotationX;
+  const float prevCutRotY = m_cutRotationY;
+  const float prevCutRotZ = m_cutRotationZ;
+  m_cutRotationX = viewport->m_cutRotationX;
+  m_cutRotationY = viewport->m_cutRotationY;
+  m_cutRotationZ = viewport->m_cutRotationZ;
+  if (!qFuzzyCompare(prevCutRotX, m_cutRotationX)
+      || !qFuzzyCompare(prevCutRotY, m_cutRotationY)
+      || !qFuzzyCompare(prevCutRotZ, m_cutRotationZ))
+    m_cutPlaneDirty = true;
+
+  // Render-side per-role visibility mask (no repack). The viewport carries a
+  // 20-element QVariantList of bools indexed by canonical libvgcode role; convert
+  // to QVector<bool> for the draw-range skip check. Missing entries default visible.
+  if (viewport->m_roleVisibility.size() >= 20)
+  {
+    m_roleVisibility.resize(20);
+    for (int i = 0; i < 20; ++i)
+      m_roleVisibility[i] = viewport->m_roleVisibility.at(i).toBool();
+  }
+  else
+  {
+    m_roleVisibility.clear();
+  }
+
+  // Phase 95 (THUMBCAP-03): mirror the thumbnail capture request from the item
+  // (GUI thread) to the renderer. Mirrors the m_fitRequestCount/m_viewPreset
+  // pattern: requestThumbnailCapture sets the flag + plateIndex/size + update()
+  // on the GUI thread; synchronize() copies them here and clears the item-side
+  // flag so the request does not re-fire every frame. The request is now
+  // "owned" by the renderer until the readback completes.
+  if (viewport->m_thumbnailRequestPending) {
+    m_thumbnailRequestPending = true;
+    m_thumbnailPlateIndex = viewport->m_thumbnailPlateIndex;
+    m_thumbnailVariant = viewport->m_thumbnailVariant;
+    m_thumbnailSize = viewport->m_thumbnailSize;
+    viewport->m_thumbnailRequestPending = false;
+  }
+  // Copy the camera state while synchronize() owns the GUI-to-render handoff.
+  // render() must never call cameraMvp() on the GUI-owned item.
+  m_thumbnailCameraMvp = viewport->cameraMvp(1.0f);
+  m_thumbnailCameraMvpValid = true;
+
+  // Cache the item pointer only for queued GUI-thread delivery. It is never
+  // dereferenced for render-side state.
+  m_viewportItem = viewport;
+
+  // ── S2: end-of-synchronize change-key → registry conversion ─────────────
+  // The synchronize-local change keys (m_cutPlaneDirty / m_wipeTowerDirty,
+  // set by the input compares above) arm their registry channels. The flags
+  // themselves are consumed by the upload functions' internal gates (which
+  // rebuild from the changed inputs) and reset there on success — so a
+  // failed upload retries with the flag still armed, and render()'s single
+  // rule reads only the registry. On the preview canvas these channels never
+  // route (the upload functions never run, so the flags would never reset):
+  // skip the mark so the stored word cannot accumulate unroutable bits.
+  if (m_canvasType != RhiViewport::CanvasPreview) {
+    if (m_cutPlaneDirty)
+      m_prepareScene.markDirty(PrepareSceneData::DirtyCutPlane);
+    if (m_wipeTowerDirty)
+      m_prepareScene.markDirty(PrepareSceneData::DirtyWipeTower);
+  }
+}
+

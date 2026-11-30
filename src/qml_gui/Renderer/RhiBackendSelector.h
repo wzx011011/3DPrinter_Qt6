@@ -22,6 +22,7 @@ struct RhiBackendSelection
   QVector<RhiBackendAttempt> attempts;
   QStringList failureReasons;
   bool canUseRhi = false;
+  bool useSoftwareWarp = false;
 
   QString diagnostics() const;
 };

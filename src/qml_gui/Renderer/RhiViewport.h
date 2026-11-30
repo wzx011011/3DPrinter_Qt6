@@ -17,6 +17,7 @@ class QTimer;
 #include <QVariant>
 #include <QVector3D>
 #include <QVector4D>
+#include <array>
 #include <vector>
 
 #include "CameraController.h"
@@ -696,9 +697,18 @@ public:
   bool zoomToMouse() const { return m_zoomToMouse; }
   void setZoomToMouse(bool z) { m_zoomToMouse = z; update(); }
   bool freeCamera() const { return m_freeCamera; }
-  void setFreeCamera(bool f) { m_freeCamera = f; m_camera.setFreeCamera(f); update(); }
+  void setFreeCamera(bool f)
+  {
+    m_freeCamera = f;
+    m_camera.setFreeCamera(f);
+    for (CameraController &cam : m_cameraRig)
+      cam.setFreeCamera(f);
+    update();
+  }
   int cameraNavStyle() const { return m_cameraNavStyle; }
   void setCameraNavStyle(int s) { m_cameraNavStyle = s; update(); }
+  Q_INVOKABLE QVector3D cameraEye() const { return m_camera.eye(); }
+  Q_INVOKABLE QVector3D cameraTarget() const { return m_camera.target(); }
   // v5.16 (NAVIGATOR): bottom-left 3D navigator cube state.
   bool navigatorEnabled() const { return m_navigatorEnabled; }
   void setNavigatorEnabled(bool enabled);
@@ -1332,6 +1342,8 @@ private:
   qint64 m_pickSceneGeneration = 0;
   QList<PrepareSceneData::ModelBatch> m_pickBatches;
   CameraController m_camera;
+  std::array<CameraController, 3> m_cameraRig;
+  std::array<bool, 3> m_cameraRigInitialized{{true, false, false}};
   PrepareSceneData m_pickScene;
   // v5.16 (NAVIGATOR): bottom-left 3D navigator cube interaction state.
   bool m_navigatorEnabled = true;      // upstream show_3d_navigator, default on

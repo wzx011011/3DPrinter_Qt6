@@ -6,7 +6,6 @@
 
 #include "core/debug/CrashHandlerWin.h"
 #include "qml_gui/Renderer/RhiViewport.h"
-#include "qml_gui/Renderer/SoftwareViewport.h"
 #include "core/rendering/MeshBufferPool.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/rendering/ViewportContextHit.h"
@@ -116,10 +115,11 @@ class ViewportContextMenuTests final : public QObject
 
 private slots:
   void initTestCase();
-  void rhiAndSoftwareExposeTheSameContextSignal();
+  void rhiExposesContextSignal();
   void selectedOutlinePropertyNotifiesAndRetainsState();
-  void directRightClickClassificationMatchesAcrossRenderers();
+  void directRightClickClassificationMatchesRhiViewport();
   void dragToolLayerAndWipeSuppressContextRequests();
+  void perModeCameraRigIsolatesPreparePreviewAndAssemble();
 };
 
 void ViewportContextMenuTests::initTestCase()
@@ -136,12 +136,10 @@ void ViewportContextMenuTests::initTestCase()
 #endif
 }
 
-void ViewportContextMenuTests::rhiAndSoftwareExposeTheSameContextSignal()
+void ViewportContextMenuTests::rhiExposesContextSignal()
 {
   RhiViewport rhi;
-  SoftwareViewport software;
   QVERIFY(rhi.metaObject()->indexOfSignal("contextMenuRequested(int,int,int,int,int,double,double)") >= 0);
-  QVERIFY(software.metaObject()->indexOfSignal("contextMenuRequested(int,int,int,int,int,double,double)") >= 0);
 }
 
 void ViewportContextMenuTests::selectedOutlinePropertyNotifiesAndRetainsState()
@@ -161,78 +159,82 @@ void ViewportContextMenuTests::selectedOutlinePropertyNotifiesAndRetainsState()
   QCOMPARE(changed.count(), 2);
 }
 
-void ViewportContextMenuTests::directRightClickClassificationMatchesAcrossRenderers()
+void ViewportContextMenuTests::directRightClickClassificationMatchesRhiViewport()
 {
   RhiViewport rhi;
-  SoftwareViewport software;
   const QPointF center(110.0, 110.0);
   const QPointF outside(5.0, 5.0);
 
   configureViewport(rhi, true);
-  configureViewport(software, true);
   verifyMenuRequest(rhi, center, int(ViewportContextTarget::Part), 7, 2, 3);
-  verifyMenuRequest(software, center, int(ViewportContextTarget::Part), 7, 2, 3);
 
   configureViewport(rhi, false);
-  configureViewport(software, false);
   verifyMenuRequest(rhi, center, int(ViewportContextTarget::Plate));
-  verifyMenuRequest(software, center, int(ViewportContextTarget::Plate));
   rhi.setGizmoMode(RhiViewport::GizmoMove);
-  software.setGizmoMode(SoftwareViewport::GizmoMove);
   verifyMenuRequest(rhi, center, int(ViewportContextTarget::Plate));
-  verifyMenuRequest(software, center, int(ViewportContextTarget::Plate));
   verifyMenuRequest(rhi, outside, int(ViewportContextTarget::Empty));
-  verifyMenuRequest(software, outside, int(ViewportContextTarget::Empty));
 }
 
 void ViewportContextMenuTests::dragToolLayerAndWipeSuppressContextRequests()
 {
   RhiViewport rhi;
-  SoftwareViewport software;
   const QPointF center(110.0, 110.0);
   configureViewport(rhi, false);
-  configureViewport(software, false);
 
   QSignalSpy rhiSpy(&rhi, &RhiViewport::contextMenuRequested);
-  QSignalSpy softwareSpy(&software, &SoftwareViewport::contextMenuRequested);
 
   sendRightDrag(rhi, center, QPointF(130.0, 130.0));
-  sendRightDrag(software, center, QPointF(130.0, 130.0));
   QCOMPARE(rhiSpy.count(), 0);
-  QCOMPARE(softwareSpy.count(), 0);
 
   rhi.setLayerEditingInputActive(true);
-  software.setLayerEditingInputActive(true);
   sendRightClick(rhi, center);
-  sendRightClick(software, center);
   QCOMPARE(rhiSpy.count(), 0);
-  QCOMPARE(softwareSpy.count(), 0);
 
   rhi.setLayerEditingInputActive(false);
-  software.setLayerEditingInputActive(false);
   rhi.setContextToolInputCaptured(true);
-  software.setContextToolInputCaptured(true);
   sendRightClick(rhi, center);
-  sendRightClick(software, center);
   QCOMPARE(rhiSpy.count(), 0);
-  QCOMPARE(softwareSpy.count(), 0);
 
   rhi.setContextToolInputCaptured(false);
-  software.setContextToolInputCaptured(false);
   rhi.setShowWipeTower(true);
-  software.setShowWipeTower(true);
   rhi.setWipeTowerWidth(30.0f);
   rhi.setWipeTowerDepth(30.0f);
   rhi.setWipeTowerX(0.0f);
   rhi.setWipeTowerZ(0.0f);
-  software.setWipeTowerWidth(30.0f);
-  software.setWipeTowerDepth(30.0f);
-  software.setWipeTowerX(0.0f);
-  software.setWipeTowerZ(0.0f);
   sendRightClick(rhi, center);
-  sendRightClick(software, center);
   QCOMPARE(rhiSpy.count(), 0);
-  QCOMPARE(softwareSpy.count(), 0);
+}
+
+void ViewportContextMenuTests::perModeCameraRigIsolatesPreparePreviewAndAssemble()
+{
+  RhiViewport viewport;
+  viewport.setBedWidth(220.0f);
+  viewport.setBedDepth(220.0f);
+
+  // Set distinct views per canvas mode and verify each mode restores its own camera pose.
+  viewport.setCanvasType(RhiViewport::CanvasView3D);
+  viewport.selectView(QStringLiteral("top"));
+  const QVector3D prepareEye = viewport.cameraEye();
+
+  viewport.setCanvasType(RhiViewport::CanvasPreview);
+  viewport.selectView(QStringLiteral("front"));
+  const QVector3D previewEye = viewport.cameraEye();
+  QVERIFY((previewEye - prepareEye).length() > 10.0f);
+
+  viewport.setCanvasType(RhiViewport::CanvasAssembleView);
+  viewport.selectView(QStringLiteral("right"));
+  const QVector3D assembleEye = viewport.cameraEye();
+  QVERIFY((assembleEye - previewEye).length() > 10.0f);
+
+  // Round-trip back through all three modes and verify poses are preserved.
+  viewport.setCanvasType(RhiViewport::CanvasView3D);
+  QVERIFY((viewport.cameraEye() - prepareEye).length() < 1e-2f);
+
+  viewport.setCanvasType(RhiViewport::CanvasPreview);
+  QVERIFY((viewport.cameraEye() - previewEye).length() < 1e-2f);
+
+  viewport.setCanvasType(RhiViewport::CanvasAssembleView);
+  QVERIFY((viewport.cameraEye() - assembleEye).length() < 1e-2f);
 }
 
 QTEST_MAIN(ViewportContextMenuTests)

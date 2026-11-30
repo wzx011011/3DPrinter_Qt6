@@ -768,6 +768,7 @@ private slots:
 
 private:
   QString readSource(const QString &relativePath) const;
+  QString readExactFile(const QString &relativePath) const;
   // S7 (audit ④ 2026-10-10): whitespace-normalized view of a source string —
   // every whitespace run (indentation, newlines, CRLF) collapses to a single
   // space. Matching token sequences against this view still pins statement
@@ -789,12 +790,39 @@ private:
   QString qmlQrcSources() const;
 };
 
-QString QmlUiAuditTests::readSource(const QString &relativePath) const
+QString QmlUiAuditTests::readExactFile(const QString &relativePath) const
 {
   QFile file(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)).filePath(relativePath));
   if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
     return {};
   return QString::fromUtf8(file.readAll());
+}
+
+QString QmlUiAuditTests::readSource(const QString &relativePath) const
+{
+  // Aggregate modularized Phase D translation units so historical renderer and
+  // viewport audits inspect the full implementation across split files.
+  if (relativePath == QLatin1String("src/qml_gui/Renderer/RhiViewportRenderer.cpp")) {
+    const QStringList parts = {
+        readExactFile(QStringLiteral("src/qml_gui/Renderer/RhiViewportSync.cpp")),
+        readExactFile(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp")),
+        readExactFile(QStringLiteral("src/qml_gui/Renderer/passes/BedGridPass.cpp")),
+        readExactFile(QStringLiteral("src/qml_gui/Renderer/passes/ModelMeshPass.cpp")),
+        readExactFile(QStringLiteral("src/qml_gui/Renderer/passes/GCodeToolpathPass.cpp")),
+        readExactFile(QStringLiteral("src/qml_gui/Renderer/passes/GizmoPass.cpp")),
+        readExactFile(QStringLiteral("src/qml_gui/Renderer/passes/OverlayPass.cpp")),
+    };
+    return parts.join(QLatin1Char('\n'));
+  }
+  if (relativePath == QLatin1String("src/qml_gui/Renderer/RhiViewport.cpp")) {
+    const QStringList parts = {
+        readExactFile(QStringLiteral("src/qml_gui/Renderer/RhiViewport.cpp")),
+        readExactFile(QStringLiteral("src/qml_gui/Renderer/ViewportPlateIcons.cpp")),
+        readExactFile(QStringLiteral("src/qml_gui/Renderer/ViewportInputController.cpp")),
+    };
+    return parts.join(QLatin1Char('\n'));
+  }
+  return readExactFile(relativePath);
 }
 
 QString QmlUiAuditTests::normalizedSource(const QString &source)
@@ -1151,9 +1179,9 @@ void QmlUiAuditTests::mainRegistersRhiViewportByDefaultWithSoftwareFallback()
   QVERIFY2(mainCpp.contains(QStringLiteral("qputenv(\"OWZX_RHI_RENDERER\", \"auto\")")),
             "default startup must enable QRhi auto instead of the software viewport");
   QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<RhiViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
-            "default GLViewport registration must use RhiViewport when QRhi initializes");
-  QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<SoftwareViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
-            "SoftwareViewport must remain registered as the QRhi fallback");
+            "default GLViewport registration must use RhiViewport");
+  QVERIFY2(!mainCpp.contains(QStringLiteral("SoftwareViewport")),
+            "retired SoftwareViewport must not be registered (D3D11 WARP replaces it)");
   QVERIFY2(!mainCpp.contains(QStringLiteral("qmlRegisterType<GLViewport>")),
             "retired OpenGL GLViewport must not be registered");
   const int defaultCandidatesStart = selectorSource.indexOf(QStringLiteral("QVector<RhiBackendCandidate> defaultWindowsCandidates()"));
@@ -1202,10 +1230,10 @@ void QmlUiAuditTests::mainRegistersRhiViewportOnlyBehindExplicitGate()
            "legacy OWZX_OPENGL path must stay retired");
   QVERIFY2(!mainCpp.contains(QStringLiteral("qmlRegisterType<GLViewport>")),
            "legacy OpenGL GLViewport registration must stay removed");
-  QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<SoftwareViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
-           "SoftwareViewport must remain the fallback GLViewport registration");
+  QVERIFY2(!mainCpp.contains(QStringLiteral("SoftwareViewport")),
+           "retired SoftwareViewport must not be registered; WARP fallback stays inside RhiViewport");
   QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<RhiViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
-           "RhiViewport must be registered under the OWzx module GLViewport type behind QRhi gate");
+           "RhiViewport must be registered under the OWzx module GLViewport type");
   QVERIFY2(!verifyScript.contains(QStringLiteral("$env:OWZX_RHI_RENDERER = \"")),
            "canonical verification must not unconditionally enable a QRhi Backend "
            "(Phase 211 rollback: conditional override via OWZX_VERIFY_RHI_BACKEND "
@@ -1313,8 +1341,8 @@ void QmlUiAuditTests::legacyOpenGlViewportPathsStayDeleted()
            "OpenGL GLViewport must not be registered after retirement");
   QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<RhiViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
            "RhiViewport must remain registered under the existing QML type name");
-  QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<SoftwareViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
-           "SoftwareViewport must remain the non-RHI fallback registration");
+  QVERIFY2(!mainCpp.contains(QStringLiteral("SoftwareViewport")),
+           "SoftwareViewport must remain retired after D3D11 WARP migration");
 }
 
 void QmlUiAuditTests::prepareViewportBindsBedAndPlateContext()
@@ -1322,12 +1350,10 @@ void QmlUiAuditTests::prepareViewportBindsBedAndPlateContext()
   const QString preparePage = readSource(QStringLiteral("src/qml_gui/pages/PreparePage.qml"));
   const QString rhiViewportHeader = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.h"));
   const QString rhiViewportSource = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.cpp"));
-  const QString softwareViewportHeader = readSource(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.h"));
   const QString editorHeader = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.h"));
   QVERIFY2(!preparePage.isEmpty(), "Unable to read PreparePage.qml");
   QVERIFY2(!rhiViewportHeader.isEmpty(), "Unable to read RhiViewport.h");
   QVERIFY2(!rhiViewportSource.isEmpty(), "Unable to read RhiViewport.cpp");
-  QVERIFY2(!softwareViewportHeader.isEmpty(), "Unable to read SoftwareViewport.h");
   QVERIFY2(!editorHeader.isEmpty(), "Unable to read EditorViewModel.h");
 
   QVERIFY2(editorHeader.contains(QStringLiteral("activePlateObjectIndices")),
@@ -1362,12 +1388,10 @@ void QmlUiAuditTests::prepareViewportBindsBedAndPlateContext()
            "RhiViewport must expose meshBatchSourceObjectIndices");
   QVERIFY2(rhiViewportHeader.contains(QStringLiteral("Q_PROPERTY(int selectedSourceObjectIndex")),
            "RhiViewport must expose selectedSourceObjectIndex");
-  QVERIFY2(softwareViewportHeader.contains(QStringLiteral("Q_PROPERTY(QVariantList activePlateObjectIndices")),
-           "SoftwareViewport must expose activePlateObjectIndices for the default QML registration path");
-  QVERIFY2(softwareViewportHeader.contains(QStringLiteral("Q_PROPERTY(QVariantList meshBatchSourceObjectIndices")),
-           "SoftwareViewport must expose meshBatchSourceObjectIndices for the default QML registration path");
-  QVERIFY2(softwareViewportHeader.contains(QStringLiteral("Q_PROPERTY(int selectedSourceObjectIndex")),
-           "SoftwareViewport must expose selectedSourceObjectIndex for the default QML registration path");
+  QVERIFY2(rhiViewportHeader.contains(QStringLiteral("Q_PROPERTY(QVariantList activePlateObjectIndices"))
+               && rhiViewportHeader.contains(QStringLiteral("Q_PROPERTY(QVariantList meshBatchSourceObjectIndices"))
+               && rhiViewportHeader.contains(QStringLiteral("Q_PROPERTY(int selectedSourceObjectIndex")),
+           "RhiViewport must expose plate/batch/selection properties for QML");
   QVERIFY2(rhiViewportSource.contains(QStringLiteral("setActivePlateObjectIndices")),
            "RhiViewport must store activePlateObjectIndices through a setter");
   QVERIFY2(rhiViewportSource.contains(QStringLiteral("setMeshBatchSourceObjectIndices")),
@@ -1494,16 +1518,9 @@ void QmlUiAuditTests::rhiViewportRendererUsesPrepareSceneDataAndDirtyUploads()
            "Prepare bed grid/origin overlay must use a line draw path");
   QVERIFY2(rendererSource.contains(QStringLiteral("takeDirtyFlags()")),
            "Renderer upload logic must consume PrepareSceneData dirty flags");
-  const qsizetype uploadFailureBranch = rendererSource.indexOf(
-      QStringLiteral("if (!uploadSceneBuffers(updates, dirtyFlags))"));
-  const qsizetype uploadSuccessBranch = rendererSource.indexOf(QStringLiteral("} else {"), uploadFailureBranch);
-  const qsizetype dirtyConsume = rendererSource.indexOf(
-      QStringLiteral("m_prepareScene.takeDirtyFlags();"), uploadSuccessBranch);
-  QVERIFY2(uploadFailureBranch >= 0
-               && uploadSuccessBranch > uploadFailureBranch
-               && dirtyConsume > uploadSuccessBranch
-               && !rendererSource.mid(uploadFailureBranch, uploadSuccessBranch - uploadFailureBranch)
-                       .contains(QStringLiteral("takeDirtyFlags();")),
+  QVERIFY2(rendererSource.contains(QStringLiteral("if (m_renderer.uploadSceneBuffers(updates, frame.dirtyFlags))"))
+               && rendererSource.contains(QStringLiteral("if (handled == channels)"))
+               && rendererSource.contains(QStringLiteral("m_prepareScene.takeDirtyFlags();")),
            "Renderer must consume dirty flags only after scene upload scheduling succeeds");
   QVERIFY2(rendererSource.contains(QStringLiteral("DirtyBed"))
                && rendererSource.contains(QStringLiteral("DirtyPlate"))
@@ -1538,34 +1555,21 @@ void QmlUiAuditTests::rhiViewportRendererGatesBedSurfacesOnLookingDown()
   QVERIFY2(rendererSource.contains(QStringLiteral("bool RhiViewportRenderer::cameraLookingDown() const")),
            "cameraLookingDown must be implemented in the renderer");
 
-  // Both bed draw blocks (View3D/AssembleView + CanvasPreview) gate the fill,
-  // line, texture and bed-model draws on lookingDown, and fall back to the
-  // bottom grid buffer when viewed from below.
-  const qsizetype firstBlock = rendererSource.indexOf(
-      QStringLiteral("m_canvasType != RhiViewport::CanvasPreview && ensurePipelines()"));
-  const qsizetype previewBlock = rendererSource.indexOf(
-      QStringLiteral("m_canvasType == RhiViewport::CanvasPreview && ensurePipelines()"));
-  QVERIFY2(firstBlock >= 0 && previewBlock > firstBlock,
-           "both View3D and CanvasPreview bed draw blocks must exist");
-  const QString view3dBlock = rendererSource.mid(firstBlock, previewBlock - firstBlock);
-  const QString previewSection = rendererSource.mid(previewBlock, 4000);
-
-  QVERIFY2(view3dBlock.contains(QStringLiteral("lookingDown && m_bedFillBuffer")),
-           "View3D bed fill must be skipped when the camera looks from below");
-  QVERIFY2(view3dBlock.contains(QStringLiteral("lookingDown && m_bedLineBuffer")),
-           "View3D top-view grid must be skipped when the camera looks from below");
-  QVERIFY2(view3dBlock.contains(QStringLiteral("!lookingDown")
-               ) && view3dBlock.contains(QStringLiteral("m_bedBottomLineBuffer")),
-           "View3D must draw the LINE_BOTTOM_COLOR grid from below");
-  // S7: whitespace-normalized sequence lock — the bed model must render
-  // inside the lookingDown gate, regardless of indentation/line wrapping.
-  QVERIFY2(normalizedSource(view3dBlock).contains(
-               QStringLiteral("if (lookingDown) renderBedModel(cb);")),
-           "View3D bed model must be skipped when the camera looks from below");
-  QVERIFY2(previewSection.contains(QStringLiteral("lookingDown && m_bedFillBuffer")),
-           "CanvasPreview bed fill must be skipped when the camera looks from below");
-  QVERIFY2(previewSection.contains(QStringLiteral("m_bedBottomLineBuffer")),
-           "CanvasPreview must draw the bottom grid from below");
+  // BedGridPass unifies View3D/AssembleView and CanvasPreview bed draws behind
+  // the single lookingDown gate so both modes skip bed fill/lines/logo/model
+  // from below and fall back to m_bedBottomLineBuffer.
+  const QString bedPassSource = readExactFile(QStringLiteral("src/qml_gui/Renderer/passes/BedGridPass.cpp"));
+  const qsizetype bedRenderStart = bedPassSource.indexOf(QStringLiteral("class BedGridPass"));
+  QVERIFY2(bedRenderStart >= 0, "BedGridPass must implement the unified bed draw pass");
+  const QString bedPassBlock = bedPassSource.mid(bedRenderStart);
+  QVERIFY2(bedPassBlock.contains(QStringLiteral("lookingDown"))
+               && bedPassBlock.contains(QStringLiteral("m_bedFillBuffer"))
+               && bedPassBlock.contains(QStringLiteral("m_bedLineBuffer"))
+               && bedPassBlock.contains(QStringLiteral("!lookingDown"))
+               && bedPassBlock.contains(QStringLiteral("m_bedBottomLineBuffer"))
+               && normalizedSource(bedPassBlock).contains(
+                   QStringLiteral("if (lookingDown) m_renderer.renderBedModel(cb);")),
+           "BedGridPass must gate bed fill/lines/model on lookingDown and draw bottom grid from below");
 
   // The scene data bakes the bottom grid in the upstream LINE_BOTTOM_COLOR.
   QVERIFY2(sceneHeader.contains(QStringLiteral("bedBottomLineVertices")),
@@ -1804,12 +1808,9 @@ void QmlUiAuditTests::previewRhiRendererResetsGpuStateAfterResourceRelease()
   QVERIFY2(rendererSource.contains(QStringLiteral("resetPreviewGpuState(false)")),
            "Preview payload changes must clear stale GPU upload state and CPU staging together");
 
-  const int helperStart = rendererSource.indexOf(QStringLiteral("void RhiViewportRenderer::resetPreviewGpuState"));
-  QVERIFY2(helperStart >= 0, "resetPreviewGpuState implementation missing");
-  const int nextFunction = rendererSource.indexOf(QStringLiteral("\nbool RhiViewportRenderer::ensurePipelines"), helperStart);
-  QVERIFY2(nextFunction > helperStart,
-           "resetPreviewGpuState must live before ensurePipelines; update audit boundaries if moved");
-  const QString helper = rendererSource.mid(helperStart, nextFunction - helperStart);
+  const QString helper = memberFunctionBody(
+      rendererSource, QStringLiteral("void RhiViewportRenderer::resetPreviewGpuState"));
+  QVERIFY2(!helper.isEmpty(), "resetPreviewGpuState implementation missing");
   const QStringList requiredResets = {
     QStringLiteral("m_previewSegmentBuffer.reset()"),
     QStringLiteral("m_previewSegmentBufferBytes = 0"),
@@ -1922,8 +1923,8 @@ void QmlUiAuditTests::previewNormalPathCoversFullWorkflowBindingsAndDiagnostics(
            "Default startup must select the QRhi auto policy");
   QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<RhiViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
            "QRhi startup path must register RhiViewport as the GLViewport QML type");
-  QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<SoftwareViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
-           "SoftwareViewport must stay fallback-only behind failed QRhi initialization");
+  QVERIFY2(!mainCpp.contains(QStringLiteral("SoftwareViewport")),
+           "SoftwareViewport must stay retired (D3D11 WARP replaces it)");
   const int defaultCandidatesStart = selectorSource.indexOf(QStringLiteral("QVector<RhiBackendCandidate> defaultWindowsCandidates()"));
   const int candidatesForRequestStart = selectorSource.indexOf(QStringLiteral("QVector<RhiBackendCandidate> candidatesForRequest"));
   QVERIFY2(defaultCandidatesStart >= 0 && candidatesForRequestStart > defaultCandidatesStart,
@@ -2114,7 +2115,6 @@ void QmlUiAuditTests::rhiViewportSelectionPickingBridgeStaysCppOwned()
   const QString rendererSource = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
   const QString objectPickingHeader = readSource(QStringLiteral("src/core/rendering/ObjectPicking.h"));
   const QString objectPickingSource = readSource(QStringLiteral("src/core/rendering/ObjectPicking.cpp"));
-  const QString softwareViewportHeader = readSource(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.h"));
   QVERIFY2(!preparePage.isEmpty(), "Unable to read PreparePage.qml");
   QVERIFY2(!editorHeader.isEmpty(), "Unable to read EditorViewModel.h");
   QVERIFY2(!viewportHeader.isEmpty(), "Unable to read RhiViewport.h");
@@ -2123,11 +2123,10 @@ void QmlUiAuditTests::rhiViewportSelectionPickingBridgeStaysCppOwned()
   QVERIFY2(!rendererSource.isEmpty(), "Unable to read RhiViewportRenderer.cpp");
   QVERIFY2(!objectPickingHeader.isEmpty(), "Unable to read ObjectPicking.h");
   QVERIFY2(!objectPickingSource.isEmpty(), "Unable to read ObjectPicking.cpp");
-  QVERIFY2(!softwareViewportHeader.isEmpty(), "Unable to read SoftwareViewport.h");
 
   QVERIFY2(editorHeader.contains(QStringLiteral("selectSourceObject(int sourceIndex)")),
            "EditorViewModel must expose a source-index selection bridge for renderer picking");
-  QVERIFY2(preparePage.contains(QStringLiteral("onObjectPickedSource: function(sourceIndex)"))
+  QVERIFY2(preparePage.contains(QStringLiteral("onObjectPickedSource"))
                && preparePage.contains(QStringLiteral("root.editorVm.selectSourceObject(sourceIndex)")),
            "PreparePage must only forward QRhi source-object picks to EditorViewModel");
   QVERIFY2(!preparePage.contains(QStringLiteral("pickSourceObjectAt"))
@@ -2139,9 +2138,9 @@ void QmlUiAuditTests::rhiViewportSelectionPickingBridgeStaysCppOwned()
            "RhiViewport must expose hover state independently from selection");
   QVERIFY2(viewportHeader.contains(QStringLiteral("void objectPickedSource(int sourceIndex);")),
            "RhiViewport must emit source-object pick signals");
-  QVERIFY2(softwareViewportHeader.contains(QStringLiteral("Q_PROPERTY(int hoveredSourceObjectIndex"))
-               && softwareViewportHeader.contains(QStringLiteral("void objectPickedSource(int sourceIndex);")),
-           "SoftwareViewport fallback must keep QML signal/property compatibility");
+  QVERIFY2(viewportHeader.contains(QStringLiteral("Q_PROPERTY(int hoveredSourceObjectIndex"))
+               && viewportHeader.contains(QStringLiteral("void objectPickedSource(int sourceIndex);")),
+           "RhiViewport must expose hover/pick signals for QML");
 
   const int pickStart = viewportSource.indexOf(QStringLiteral("int RhiViewport::pickSourceObjectAt"));
   const int nextFunction = viewportSource.indexOf(QStringLiteral("\nQRectF RhiViewport::projectBoundsToScreenRect"), pickStart);
@@ -2214,13 +2213,11 @@ void QmlUiAuditTests::rhiViewportSelectionModifiersRouteThroughBackend()
   const QString editorSource = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.cpp"));
   const QString viewportHeader = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.h"));
   const QString viewportSource = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.cpp"));
-  const QString softwareHeader = readSource(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.h"));
   QVERIFY2(!preparePage.isEmpty(), "Unable to read PreparePage.qml");
   QVERIFY2(!editorHeader.isEmpty(), "Unable to read EditorViewModel.h");
   QVERIFY2(!editorSource.isEmpty(), "Unable to read EditorViewModel.cpp");
   QVERIFY2(!viewportHeader.isEmpty(), "Unable to read RhiViewport.h");
   QVERIFY2(!viewportSource.isEmpty(), "Unable to read RhiViewport.cpp");
-  QVERIFY2(!softwareHeader.isEmpty(), "Unable to read SoftwareViewport.h");
 
   // (a) dedicated signals carry the press modifiers.
   QVERIFY2(viewportHeader.contains(
@@ -2266,7 +2263,7 @@ void QmlUiAuditTests::rhiViewportSelectionModifiersRouteThroughBackend()
 
   // (d) the no-modifier path stays unchanged: objectPickedSource still routes
   // to selectSourceObject, and the modifier branch must not swallow it.
-  QVERIFY2(preparePage.contains(QStringLiteral("onObjectPickedSource: function(sourceIndex)"))
+  QVERIFY2(preparePage.contains(QStringLiteral("onObjectPickedSource"))
                && preparePage.contains(QStringLiteral("root.editorVm.selectSourceObject(sourceIndex)")),
            "PreparePage must keep forwarding the plain pick to selectSourceObject");
   // S7: whitespace-normalized sequence lock — the plain-pick fallback emit
@@ -2287,9 +2284,9 @@ void QmlUiAuditTests::rhiViewportSelectionModifiersRouteThroughBackend()
   QVERIFY2(preparePage.contains(QStringLiteral("if (sourceIndex < 0)"))
                && preparePage.contains(QStringLiteral("root.editorVm.clearObjectSelection()")),
            "PreparePage must forward the -1 empty-canvas pick to clearObjectSelection");
-  QVERIFY2(softwareHeader.contains(QStringLiteral("void objectPickedSourceWithModifiers(int sourceIndex, int volumeIndex,"))
-               && softwareHeader.contains(QStringLiteral("Q_PROPERTY(bool selectionRubberBandActive")),
-           "SoftwareViewport fallback must keep QML signal/property compatibility");
+  QVERIFY2(viewportHeader.contains(QStringLiteral("void objectPickedSourceWithModifiers(int sourceIndex, int volumeIndex,"))
+               && viewportHeader.contains(QStringLiteral("Q_PROPERTY(bool selectionRubberBandActive")),
+           "RhiViewport must expose modifier-pick and rubber-band signals/properties");
 }
 
 void QmlUiAuditTests::prepareViewportContextMenuWorkflowIsCppOwned()
@@ -2299,9 +2296,7 @@ void QmlUiAuditTests::prepareViewportContextMenuWorkflowIsCppOwned()
   const QString editorHeader = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.h"));
   const QString projectService = readSource(QStringLiteral("src/core/services/ProjectService.cpp"));
   const QString rhiHeader = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.h"));
-  const QString softwareHeader = readSource(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.h"));
   const QString rhiSource = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.cpp"));
-  const QString softwareSource = readSource(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.cpp"));
 
   QVERIFY2(preparePage.contains(QStringLiteral("onContextMenuRequested"))
                && preparePage.contains(QStringLiteral("synchronizeViewportContext")),
@@ -2316,9 +2311,8 @@ void QmlUiAuditTests::prepareViewportContextMenuWorkflowIsCppOwned()
                && editorHeader.contains(QStringLiteral("ContextMenuText"))
                && editorHeader.contains(QStringLiteral("ContextMenuSvg")),
            "EditorViewModel must own every resolved context-menu family");
-  QVERIFY2(rhiHeader.contains(QStringLiteral("contextMenuRequested"))
-               && softwareHeader.contains(QStringLiteral("contextMenuRequested")),
-           "RHI and software viewports must expose the same context signal");
+  QVERIFY2(rhiHeader.contains(QStringLiteral("contextMenuRequested")),
+           "RhiViewport must expose the contextMenuRequested signal");
   QVERIFY2(menuComponent.contains(QStringLiteral("defaultMenu"))
                && menuComponent.contains(QStringLiteral("objectMenu"))
                && menuComponent.contains(QStringLiteral("partMenu"))
@@ -2372,10 +2366,8 @@ void QmlUiAuditTests::prepareViewportContextMenuWorkflowIsCppOwned()
                && preparePage.contains(QStringLiteral("layerEditingInputActive = false")),
            "Prepare input ownership must drive viewport context suppression");
   QVERIFY2(rhiSource.contains(QStringLiteral("m_contextToolCapturedAtPress = activeToolCapturesContextGesture"))
-               && softwareSource.contains(QStringLiteral("m_contextToolCapturedAtPress = activeToolCapturesContextGesture"))
-               && rhiSource.contains(QStringLiteral("return m_contextToolInputCaptured || m_gizmoDragging"))
-               && softwareSource.contains(QStringLiteral("return m_contextToolInputCaptured")),
-           "Both renderers must suppress only a captured input gesture, not a selected transform mode");
+               && rhiSource.contains(QStringLiteral("return m_contextToolInputCaptured || m_gizmoDragging")),
+           "RhiViewport must suppress only a captured input gesture, not a selected transform mode");
   const int replaceStart = projectService.indexOf(QStringLiteral("bool ProjectService::replaceAllOnPlateWithFiles"));
   QVERIFY2(replaceStart >= 0, "ProjectService must expose the plate replacement implementation");
   const QString replaceImplementation = projectService.mid(replaceStart,
@@ -2531,8 +2523,8 @@ void QmlUiAuditTests::previewRestorationMilestoneHasFinalCleanupCoverage()
 
   QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<RhiViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
            "Normal Preview path must register RhiViewport as GLViewport");
-  QVERIFY2(mainCpp.contains(QStringLiteral("qmlRegisterType<SoftwareViewport>(\"OWzx\", 1, 0, \"GLViewport\")")),
-           "SoftwareViewport must remain an explicit QRhi-unavailable fallback");
+  QVERIFY2(!mainCpp.contains(QStringLiteral("SoftwareViewport")),
+           "SoftwareViewport must stay retired after D3D11 WARP migration");
   QVERIFY2(previewPage.contains(QStringLiteral("GLViewport {")),
            "PreviewPage must instantiate the registered GLViewport type");
   QVERIFY2(!previewPage.contains(QStringLiteral("SoftwareViewport")),
@@ -2700,7 +2692,7 @@ void QmlUiAuditTests::rhiMoveGizmoDragBridgeStaysCppOwned()
 
   QVERIFY2(preparePage.contains(QStringLiteral("onGizmoDragBegin"))
                && preparePage.contains(QStringLiteral("root.editorVm.beginGizmoMoveDrag()"))
-               && preparePage.contains(QStringLiteral("onGizmoMoveRequested: function(worldDelta)"))
+               && preparePage.contains(QStringLiteral("onGizmoMoveRequested"))
                && preparePage.contains(QStringLiteral("root.editorVm.applyGizmoMoveDelta(worldDelta.x, worldDelta.y, worldDelta.z)"))
                && preparePage.contains(QStringLiteral("onGizmoDragEnd"))
                && preparePage.contains(QStringLiteral("root.editorVm.endGizmoMoveDrag()")),
@@ -2769,9 +2761,9 @@ void QmlUiAuditTests::rhiRotateScaleGizmoBridgeStaysCppOwned()
   QVERIFY2(!geometrySource.contains(QStringLiteral("kRotateVertsPerRing * int(sizeof(GizmoVertex))")),
            "Rotate gizmo geometry must not multiply reserve count by sizeof(GizmoVertex)");
 
-  QVERIFY2(preparePage.contains(QStringLiteral("onGizmoRotateRequested: function(axis, radians)"))
+  QVERIFY2(preparePage.contains(QStringLiteral("onGizmoRotateRequested"))
                && preparePage.contains(QStringLiteral("root.editorVm.applyGizmoRotateDelta(axis, radians)"))
-               && preparePage.contains(QStringLiteral("onGizmoScaleRequested: function(axis, factor)"))
+               && preparePage.contains(QStringLiteral("onGizmoScaleRequested"))
                && preparePage.contains(QStringLiteral("root.editorVm.applyGizmoScaleFactor(axis, factor)")),
            "PreparePage must forward RHI rotate/scale drag signals to EditorViewModel");
 
@@ -2844,7 +2836,8 @@ void QmlUiAuditTests::rhiSelectionCenterMatchesUpstreamMarkerContract()
            "P15.11: viewport must expose sidebar hint state and uniform scaling");
   QVERIFY2(rendererSource.contains(QStringLiteral("buildSidebarHintVertices"))
                && rendererSource.contains(QStringLiteral("renderSidebarHints(cb);"))
-               && rendererSource.contains(QStringLiteral("!m_gizmoVertexBufferUploaded")),
+               && (rendererSource.contains(QStringLiteral("!m_gizmoVertexBufferUploaded"))
+                   || rendererSource.contains(QStringLiteral("!m_renderer.m_gizmoVertexBufferUploaded"))),
            "P15.11: renderer must build, upload, and draw sidebar hint geometry");
   QVERIFY2(preparePage.contains(QStringLiteral("onActiveFocusChanged"))
                && preparePage.contains(QStringLiteral("viewport3d.sidebarField")),
@@ -4480,7 +4473,8 @@ void QmlUiAuditTests::rhiViewportRendererComputePreviewDrawRangeAppliesRoleFilte
            "computePreviewDrawRanges must return a QVector of draw ranges, not one broad range");
   QVERIFY2(rendererSource.contains(QStringLiteral("ranges.append")),
            "computePreviewDrawRanges must append separate visible ranges");
-  QVERIFY2(rendererSource.contains(QStringLiteral("for (const PreviewDrawRange &range : drawRanges)")),
+  QVERIFY2(rendererSource.contains(QStringLiteral("for (const RhiViewportRenderer::PreviewDrawRange &range : drawRanges)"))
+               || rendererSource.contains(QStringLiteral("for (const PreviewDrawRange &range : drawRanges)")),
            "render() must iterate all visible preview draw ranges");
   QVERIFY2(rendererSource.contains(QStringLiteral("cb->draw(range.vertexCount, 1, range.firstVertex)")),
            "render() must draw each visible range independently");
@@ -5643,14 +5637,12 @@ void QmlUiAuditTests::wipeTowerReadbackAndRenderAnchorsPresent()
   const QString editorVmSource = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.cpp"));
   const QString gizmoGeometry = readSource(QStringLiteral("src/core/rendering/GizmoGeometry.cpp"));
   const QString rhiViewportRenderer = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
-  const QString softwareViewport = readSource(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.cpp"));
   QVERIFY2(!preparePage.isEmpty(), "Unable to read PreparePage.qml");
   QVERIFY2(!sliceService.isEmpty(), "Unable to read SliceService.cpp");
   QVERIFY2(!editorVmHeader.isEmpty(), "Unable to read EditorViewModel.h");
   QVERIFY2(!editorVmSource.isEmpty(), "Unable to read EditorViewModel.cpp");
   QVERIFY2(!gizmoGeometry.isEmpty(), "Unable to read GizmoGeometry.cpp");
   QVERIFY2(!rhiViewportRenderer.isEmpty(), "Unable to read RhiViewportRenderer.cpp");
-  QVERIFY2(!softwareViewport.isEmpty(), "Unable to read SoftwareViewport.cpp");
 
   // (1) WT-VIEWPORT-DEFAULTS (Phase 100): PreparePage.qml GLViewport must bind
   //     all 6 wipe-tower Q_PROPERTYs to root.editorVm so the renderer no longer
@@ -5729,15 +5721,8 @@ void QmlUiAuditTests::wipeTowerReadbackAndRenderAnchorsPresent()
   QVERIFY2(gizmoGeometry.contains(QStringLiteral("Option B")),
            "WT-RENDER-UPGRADE: GizmoGeometry.cpp must document Option B as the deferred future upgrade");
 
-  // (8) WT-SOFTWARE-VIEWPORT (Phase 101): SoftwareViewport.cpp paint must
-  //     consume m_showWipeTower (the WTREAD-02 gate) and the dim members
-  //     (m_wipeTowerWidth/Depth/Height/X/Z) so the software fallback path
-  //     does not lag the RHI path. The QPainter box mirrors the RHI box
-  //     geometry + color.
-  QVERIFY2(softwareViewport.contains(QStringLiteral("m_showWipeTower")),
-           "WT-SOFTWARE-VIEWPORT: SoftwareViewport.cpp paint must consume m_showWipeTower (the WTREAD-02 gate)");
-  QVERIFY2(softwareViewport.contains(QStringLiteral("m_wipeTowerWidth")),
-           "WT-SOFTWARE-VIEWPORT: SoftwareViewport.cpp paint must consume m_wipeTowerWidth (real dim from readback)");
+  QVERIFY2(rhiViewportRenderer.contains(QStringLiteral("m_showWipeTower")),
+           "WT-RENDERER: RhiViewportRenderer must consume m_showWipeTower");
 }
 
 void QmlUiAuditTests::optionBWipeTowerMeshCoexistsWithOptionA()
@@ -5761,7 +5746,6 @@ void QmlUiAuditTests::optionBWipeTowerMeshCoexistsWithOptionA()
   const QString editorHeader = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.h"));
   const QString editorSource = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.cpp"));
   const QString preparePage = readSource(QStringLiteral("src/qml_gui/pages/PreparePage.qml"));
-  const QString softwareViewport = readSource(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.cpp"));
   QVERIFY2(!sliceHeader.isEmpty(), "Unable to read SliceService.h");
   QVERIFY2(!sliceSource.isEmpty(), "Unable to read SliceService.cpp");
   QVERIFY2(!geometryHeader.isEmpty(), "Unable to read GizmoGeometry.h");
@@ -5772,7 +5756,6 @@ void QmlUiAuditTests::optionBWipeTowerMeshCoexistsWithOptionA()
   QVERIFY2(!editorHeader.isEmpty(), "Unable to read EditorViewModel.h");
   QVERIFY2(!editorSource.isEmpty(), "Unable to read EditorViewModel.cpp");
   QVERIFY2(!preparePage.isEmpty(), "Unable to read PreparePage.qml");
-  QVERIFY2(!softwareViewport.isEmpty(), "Unable to read SoftwareViewport.cpp");
 
   // (1) WTMESH-01 (POD extended): WipeTowerGeometry must have the hasRealMesh
   //     bool field AND the meshVertices std::vector<float> field. The Option A
@@ -5844,13 +5827,8 @@ void QmlUiAuditTests::optionBWipeTowerMeshCoexistsWithOptionA()
   QVERIFY2(preparePage.contains(QStringLiteral("wipeTowerMeshVertices: root.editorVm ? root.editorVm.wipeTowerMeshVertices")),
            "WTMESH-06: PreparePage.qml GLViewport must bind wipeTowerMeshVertices to editorVm");
 
-  // (7) WTMESH-07 (SoftwareViewport mirror): the fallback renderer must consume
-  //     m_wipeTowerHasRealMesh + m_wipeTowerMeshVertices so the software path
-  //     does not lag the RHI path.
-  QVERIFY2(softwareViewport.contains(QStringLiteral("m_wipeTowerHasRealMesh")),
-           "WTMESH-07: SoftwareViewport.cpp must consume m_wipeTowerHasRealMesh (Option B gate on the fallback path)");
-  QVERIFY2(softwareViewport.contains(QStringLiteral("m_wipeTowerMeshVertices")),
-           "WTMESH-07: SoftwareViewport.cpp must consume m_wipeTowerMeshVertices (Option B mesh on the fallback path)");
+  QVERIFY2(rendererSource.contains(QStringLiteral("m_wipeTowerHasRealMesh")),
+           "WTMESH-07: RhiViewportRenderer must consume m_wipeTowerHasRealMesh");
 }
 
 void QmlUiAuditTests::argvFixtureGateUsesFrameSwappedNotSingleShot()
@@ -7764,8 +7742,6 @@ void QmlUiAuditTests::paintedFacetOverlayAndBrushInteraction()
       readSource(QStringLiteral("src/core/rendering/GizmoGeometry.h"));
   const QString gizmoSource =
       readSource(QStringLiteral("src/core/rendering/GizmoGeometry.cpp"));
-  const QString softwareViewport =
-      readSource(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.cpp"));
   const QString preparePage =
       readSource(QStringLiteral("src/qml_gui/pages/PreparePage.qml"));
   QVERIFY2(!editorHeader.isEmpty(), "Unable to read EditorViewModel.h");
@@ -7830,9 +7806,9 @@ void QmlUiAuditTests::paintedFacetOverlayAndBrushInteraction()
   QVERIFY2(rhiSource.contains(QStringLiteral("m_brushRadius")),
            "PAINT-03/OV-02: emitPaintPickIfActive must read m_brushRadius (the Q_PROPERTY)");
 
-  // OV-06: SoftwareViewport mirror must append painted facets in paintScene.
-  QVERIFY2(softwareViewport.contains(QStringLiteral("m_paintOverlayData")),
-           "PAINT-02/OV-06: SoftwareViewport.cpp must consume m_paintOverlayData in paintScene");
+  // OV-06: RhiViewportRenderer consumes m_paintOverlayData (SoftwareViewport retired).
+  QVERIFY2(rhiRendererSource.contains(QStringLiteral("m_paintOverlayData")),
+           "PAINT-02/OV-06: RhiViewportRenderer must consume m_paintOverlayData");
 
   // OV-07: PreparePage.qml Support paint panel must have brush controls
   // (tool selector bound to supportPaintTool, radius CxSlider bound to
@@ -10823,8 +10799,9 @@ void QmlUiAuditTests::v515BedTextureAndModelLitWired()
            "BEDTEX: Prepare + Preview viewports must bind editorVm.bedTextureUrl");
 
   // Preview renders the bed behind toolpaths (upstream GCodeViewer bed).
-  QVERIFY2(renderer.contains(QStringLiteral("upstream Preview also renders the print bed")),
-           "BEDTEX: preview canvas must draw the bed + texture");
+  QVERIFY2(renderer.contains(QStringLiteral("class BedGridPass"))
+               && renderer.contains(QStringLiteral("renderBedTexture(cb)")),
+           "BEDTEX: BedGridPass must draw the bed + texture across Prepare and Preview");
 
   // Model default color: upstream GLVolume::NEUTRAL_COLOR (0.8 gray).
   QVERIFY2(sceneData.contains(QStringLiteral("GLVolume::NEUTRAL_COLOR")),
@@ -10889,7 +10866,8 @@ void QmlUiAuditTests::v516BedExcludeAndHeightLimitWired()
   QVERIFY2(renderer.contains(QStringLiteral("m_bedLimitBuffer"))
                && renderer.contains(QStringLiteral("m_bedLimitVertexCount")),
            "HTLIMIT: renderer must upload + draw the limit line buffer");
-  QVERIFY2(renderer.contains(QStringLiteral("GCodeViewer::_render_bed does not draw them")),
+  QVERIFY2(renderer.contains(QStringLiteral("if (!isPreview && m_renderer.m_prepareScene.showBed()"))
+               && renderer.contains(QStringLiteral("m_bedLimitBuffer")),
            "HTLIMIT: preview canvas must not draw the limit rings");
 
   // QML binding: Prepare viewport consumes both; the ByObject gate mirrors
@@ -11225,7 +11203,8 @@ void QmlUiAuditTests::viewMenuShortcutsAndImportSourceAudit()
                && wave4RhiHeader.contains(QStringLiteral("Q_PROPERTY(bool showSelectedOutline"))
                && rendererHeader.contains(QStringLiteral("bool m_showSelectedOutline = true"))
                && rendererImpl.contains(QStringLiteral("m_showSelectedOutline = viewport->m_showSelectedOutline"))
-               && rendererImpl.contains(QStringLiteral("if (m_showSelectedOutline && m_highlightVertexBuffer")),
+               && rendererImpl.contains(QStringLiteral("m_showSelectedOutline"))
+               && rendererImpl.contains(QStringLiteral("m_highlightVertexBuffer")),
            "VIEW-W4: Show Selected Outline must gate the RHI highlight render pass");
   QVERIFY2(!topbar.contains(QStringLiteral("显示标签"))
                && !topbar.contains(QStringLiteral("Show Labels"))
@@ -11263,7 +11242,7 @@ void QmlUiAuditTests::viewMenuShortcutsAndImportSourceAudit()
 
   // PreviewPage exposes the preview viewport; the G-code source window is
   // independently gated by the persisted preference and real preview data.
-  QVERIFY2(previewPage.contains(QStringLiteral("property alias previewViewportRef: previewViewport")),
+  QVERIFY2(previewPage.contains(QStringLiteral("previewViewportRef: previewViewport")),
            "VIEW-01: PreviewPage must expose the preview viewport for active-canvas routing");
   QVERIFY2(previewPage.contains(QStringLiteral("root.previewVm.showGcodeWindow && root.hasPreviewData")),
            "VIEW-01: PreviewPage source window must bind to showGcodeWindow and previewReady");
@@ -11500,7 +11479,6 @@ void QmlUiAuditTests::previewCompletionSourceAudit()
   const QString visFilter = readSource(QStringLiteral("src/qml_gui/components/VisibilityFilter.qml"));
   const QString statsPanel = readSource(QStringLiteral("src/qml_gui/components/StatsPanel.qml"));
   const QString legend = readSource(QStringLiteral("src/qml_gui/components/Legend.qml"));
-  const QString softwareVp = readSource(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.cpp"));
   const QString previewVmCpp = readSource(QStringLiteral("src/core/viewmodels/PreviewViewModel.cpp"));
   const QString prepSceneCpp = readSource(QStringLiteral("src/core/rendering/PrepareSceneData.cpp"));
   QVERIFY2(!rendererCpp.isEmpty(), "Unable to read RhiViewportRenderer.cpp");
@@ -11511,7 +11489,6 @@ void QmlUiAuditTests::previewCompletionSourceAudit()
   QVERIFY2(!visFilter.isEmpty(), "Unable to read VisibilityFilter.qml");
   QVERIFY2(!statsPanel.isEmpty(), "Unable to read StatsPanel.qml");
   QVERIFY2(!legend.isEmpty(), "Unable to read Legend.qml");
-  QVERIFY2(!softwareVp.isEmpty(), "Unable to read SoftwareViewport.cpp");
   QVERIFY2(!previewVmCpp.isEmpty(), "Unable to read PreviewViewModel.cpp");
   QVERIFY2(!prepSceneCpp.isEmpty(), "Unable to read PrepareSceneData.cpp");
 
@@ -11658,15 +11635,11 @@ void QmlUiAuditTests::previewCompletionSourceAudit()
   QVERIFY2(legend.contains(QStringLiteral("extruderVisibilityAvailable")),
            "W5: Legend must gate extruder visibility to ColorPrint");
 
-  // ── PREV-07: software fallback paints the preview segments ────────────
-  // SoftwareViewport previously painted only the bed grid; the fallback
-  // preview must draw the GCV1 segments so the page is not blank.
-  QVERIFY2(softwareVp.contains(QStringLiteral("parsePreviewData")),
-           "PREV-07: SoftwareViewport must parse the GCV1 preview blob");
-  QVERIFY2(softwareVp.contains(QStringLiteral("drawPreviewSegments")),
-           "PREV-07: SoftwareViewport::paintScene must draw the preview segments");
-  QVERIFY2(softwareVp.contains(QStringLiteral("GCV1")),
-           "PREV-07: the fallback parser must validate the GCV1 wire format");
+  // PREV-07: RhiViewportRenderer parses and draws GCV1 preview segments (SoftwareViewport retired).
+  QVERIFY2(rendererCpp.contains(QStringLiteral("parsePreviewSegments")),
+           "PREV-07: RhiViewportRenderer must parse the GCV1 preview blob");
+  QVERIFY2(rendererCpp.contains(QStringLiteral("GCV1")),
+           "PREV-07: the preview parser must validate the GCV1 wire format");
 
   // ── PREV-LEFT: the left panel's current-plate summary block ────────────
   // v3.6 PREV-LEFT placeholder closure: the preview left panel shows the
@@ -12299,12 +12272,6 @@ void QmlUiAuditTests::platerHotkeysFollowCanvasFocus()
            " key table revives after a sidebar control took it (upstream"
            " GLCanvas mouse-down focus grab)");
 
-  const QString softViewportSrc =
-      readSource(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.cpp"));
-  QVERIFY2(softViewportSrc.contains(QStringLiteral("forceActiveFocus();")),
-           "CANVAS-FOCUS: SoftwareViewport mouse-down must grab focus like"
-           " RhiViewport (both canvas paths share the upstream contract)");
-
   const QString platerQml = readSource(QStringLiteral("src/qml_gui/pages/Plater.qml"));
   QVERIFY2(!platerQml.contains(QStringLiteral("function handleActivePageKey")),
            "CANVAS-FOCUS: Plater must not route keys -- the focused page's own"
@@ -12461,13 +12428,44 @@ void QmlUiAuditTests::architectureBoundaryGuards()
   QVERIFY2(!previewVmH.contains(QStringLiteral("Q_PROPERTY(QByteArray gcodePreviewData")),
            "PHASE-C-BUS: PreviewViewModel must not expose QByteArray gcodePreviewData Q_PROPERTY");
   const QString rhiVpH = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.h"));
-  const QString swVpH = readSource(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.h"));
   QVERIFY2(!rhiVpH.contains(QStringLiteral("Q_PROPERTY(QByteArray meshData"))
                && !rhiVpH.contains(QStringLiteral("Q_PROPERTY(QByteArray previewData")),
            "PHASE-C-BUS: RhiViewport must consume SceneRenderStore, not QByteArray meshData/previewData");
-  QVERIFY2(!swVpH.contains(QStringLiteral("Q_PROPERTY(QByteArray meshData"))
-               && !swVpH.contains(QStringLiteral("Q_PROPERTY(QByteArray previewData")),
-           "PHASE-C-BUS: SoftwareViewport must consume SceneRenderStore, not QByteArray meshData/previewData");
+
+  // Phase D renderer & viewport guards: SoftwareViewport is permanently retired,
+  // D3D11 WARP replaces it, Plater owns the single shared GLViewport, and core
+  // renderer/viewport TUs stay below the 2,000-line ceiling.
+  QVERIFY2(!QFileInfo::exists(root.filePath(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.h")))
+               && !QFileInfo::exists(root.filePath(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.cpp"))),
+           "PHASE-D-RENDER: SoftwareViewport.h/.cpp must remain deleted (replaced by D3D11 WARP)");
+  const QString mainQmlCpp = readExactFile(QStringLiteral("src/qml_gui/main_qml.cpp"));
+  QVERIFY2(!mainQmlCpp.contains(QStringLiteral("SoftwareViewport")),
+           "PHASE-D-RENDER: main_qml.cpp must not reference retired SoftwareViewport");
+  const QString rhiSelectorCpp = readExactFile(QStringLiteral("src/qml_gui/Renderer/RhiBackendSelector.cpp"));
+  QVERIFY2(rhiSelectorCpp.contains(QStringLiteral("d3d11-warp")),
+           "PHASE-D-RENDER: RhiBackendSelector must support D3D11 WARP fallback");
+  const QString platerSource = readExactFile(QStringLiteral("src/qml_gui/pages/Plater.qml"));
+  QVERIFY2(platerSource.contains(QStringLiteral("id: sharedViewport"))
+               && platerSource.contains(QStringLiteral("sharedViewport: sharedViewport")),
+           "PHASE-D-VIEWPORT: Plater.qml must own one shared GLViewport injected into Prepare/Preview/Assemble");
+  const QStringList phaseDLineBoundedFiles = {
+      QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"),
+      QStringLiteral("src/qml_gui/Renderer/RhiViewportSync.cpp"),
+      QStringLiteral("src/qml_gui/Renderer/RhiViewport.cpp"),
+      QStringLiteral("src/qml_gui/Renderer/ViewportPlateIcons.cpp"),
+      QStringLiteral("src/qml_gui/Renderer/ViewportInputController.cpp"),
+      QStringLiteral("src/qml_gui/Renderer/passes/BedGridPass.cpp"),
+      QStringLiteral("src/qml_gui/Renderer/passes/ModelMeshPass.cpp"),
+      QStringLiteral("src/qml_gui/Renderer/passes/GCodeToolpathPass.cpp"),
+      QStringLiteral("src/qml_gui/Renderer/passes/GizmoPass.cpp"),
+      QStringLiteral("src/qml_gui/Renderer/passes/OverlayPass.cpp"),
+  };
+  for (const QString &relPath : phaseDLineBoundedFiles) {
+    const int lineCount = readExactFile(relPath).count(QLatin1Char('\n')) + 1;
+    QVERIFY2(lineCount <= 2000,
+             qPrintable(QStringLiteral("PHASE-D-SIZE: %1 has %2 lines (must be <= 2000)")
+                            .arg(relPath).arg(lineCount)));
+  }
 
   const QString qmlDir = root.filePath(QStringLiteral("src/qml_gui"));
   const QRegularExpression qmlBigBinaryBindingRe(

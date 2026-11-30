@@ -40,7 +40,7 @@ struct SceneBatchSnapshot final
 
 // Immutable snapshot of the 3D prepare/assemble/ghost scene published by
 // EditorViewModel/ProjectService into SceneRenderStore and consumed in O(1)
-// by RhiViewport, RhiViewportRenderer, SoftwareViewport, and zero-copy picking.
+// by RhiViewport, RhiViewportRenderer, and zero-copy picking.
 struct SceneSnapshot final
 {
   quint64 revision = 0;

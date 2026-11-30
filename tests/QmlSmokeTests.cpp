@@ -54,7 +54,6 @@
 #include "qml_gui/BackendContext.h"
 #include "qml_gui/CameraImageProvider.h"
 #include "qml_gui/Renderer/RhiViewport.h"
-#include "qml_gui/Renderer/SoftwareViewport.h"
 #include "core/model/ConfigOptionFilterProxy.h"
 
 #include <QSignalSpy>
@@ -160,10 +159,9 @@ private slots:
   void x2NumericEditErrorStateContract();
   void x2PagesCarryCxComponentDiscipline();
   void x2PagesCarryCxComponentDiscipline_data();
-  // G3 ② (2026-10-19): every direct GLViewport binding in PreparePage.qml
-  // must resolve against SoftwareViewport's metaobject, or the
-  // OWZX_RHI_RENDERER=software fallback aborts the page at startup.
-  void softwareViewportMirrorsPreparePageBindings();
+  // Phase D: Plater owns ONE shared RhiViewport across Prepare/Preview/Assemble
+  // and every GLViewport binding resolves against RhiViewport's metaobject.
+  void platerSharesSingleRhiViewportAcrossAllModes();
   void cleanupTestCase();
 
 private:
@@ -1190,25 +1188,22 @@ void QmlSmokeTests::s1BusyPaintClusterReevaluation()
   QVERIFY2(!component.isError(), "no late QML errors on the paint probe");
 }
 
-void QmlSmokeTests::softwareViewportMirrorsPreparePageBindings()
+void QmlSmokeTests::platerSharesSingleRhiViewportAcrossAllModes()
 {
-  // G3 ② (2026-10-19): OWZX_RHI_RENDERER=software swaps the GLViewport
-  // registration to SoftwareViewport; any direct binding on a page's
-  // viewport instance that the mirror lacks aborts the whole page with
-  // "Cannot assign to non-existent property" (startup exit(-1)). Lock the
-  // metaobject contract for both viewport-hosting pages — no software
-  // render pass needed.
+  // Phase D: verify Plater instantiates a single shared RhiViewport and all
+  // GLViewport bindings across Plater/Prepare/Preview/Assemble resolve cleanly.
   const QStringList pagePaths = {
+      QStringLiteral(":/qml/OWzx/pages/Plater.qml"),
       QStringLiteral(":/qml/OWzx/pages/PreparePage.qml"),
       QStringLiteral(":/qml/OWzx/pages/PreviewPage.qml"),
       QStringLiteral(":/qml/OWzx/pages/AssemblePage.qml")};
-  const QMetaObject &mo = SoftwareViewport::staticMetaObject;
-  // QQuickItem/QML built-ins every Item resolves without a mirror.
+  const QMetaObject &mo = RhiViewport::staticMetaObject;
   static const QSet<QString> builtins = {
-      QStringLiteral("id"),    QStringLiteral("z"),
-      QStringLiteral("visible"), QStringLiteral("anchors"),
-      QStringLiteral("x"),     QStringLiteral("y"),
-      QStringLiteral("width"), QStringLiteral("height")};
+      QStringLiteral("id"),      QStringLiteral("z"),
+      QStringLiteral("parent"),  QStringLiteral("visible"),
+      QStringLiteral("anchors"), QStringLiteral("x"),
+      QStringLiteral("y"),       QStringLiteral("width"),
+      QStringLiteral("height")};
   const QRegularExpression binding(
       QStringLiteral("^([A-Za-z_][A-Za-z0-9_]*): "));
   QStringList missing;
@@ -1264,10 +1259,36 @@ void QmlSmokeTests::softwareViewportMirrorsPreparePageBindings()
   }
   QVERIFY2(missing.isEmpty(),
            qPrintable(QStringLiteral(
-                          "SoftwareViewport lacks mirrors for viewport "
-                          "bindings: %1 (software fallback would abort the "
-                          "page at startup)")
+                          "RhiViewport lacks properties for GLViewport bindings: %1")
                           .arg(missing.join(QStringLiteral(", ")))));
+
+  // Runtime check: instantiate Plater and assert exactly ONE RhiViewport child
+  // exists and reparents across all three view modes.
+  QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/pages/Plater.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QVariantMap initialProps;
+  initialProps.insert(QStringLiteral("editorVm"), QVariant::fromValue(backendProperty("editorViewModel")));
+  initialProps.insert(QStringLiteral("previewVm"), QVariant::fromValue(backendProperty("previewViewModel")));
+  initialProps.insert(QStringLiteral("configVm"), QVariant::fromValue(backendProperty("configViewModel")));
+  initialProps.insert(QStringLiteral("viewMode"), 0);
+  std::unique_ptr<QObject> plater(comp.createWithInitialProperties(initialProps));
+  QVERIFY2(plater != nullptr, qPrintable(comp.errorString()));
+
+  const QList<RhiViewport *> viewports = plater->findChildren<RhiViewport *>();
+  QCOMPARE(viewports.size(), 1);
+  RhiViewport *sharedVp = viewports.first();
+  QCOMPARE(sharedVp->canvasType(), int(RhiViewport::CanvasView3D));
+
+  plater->setProperty("viewMode", 1);
+  QCOMPARE(plater->findChildren<RhiViewport *>().size(), 1);
+  QCOMPARE(sharedVp->canvasType(), int(RhiViewport::CanvasPreview));
+
+  plater->setProperty("viewMode", 2);
+  QCOMPARE(plater->findChildren<RhiViewport *>().size(), 1);
+  QCOMPARE(sharedVp->canvasType(), int(RhiViewport::CanvasAssembleView));
+
+  plater->setProperty("viewMode", 0);
+  QCOMPARE(sharedVp->canvasType(), int(RhiViewport::CanvasView3D));
 }
 
 int main(int argc, char *argv[])

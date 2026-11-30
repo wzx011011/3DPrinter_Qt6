@@ -345,7 +345,7 @@ Item {
         // solid-accent CxIconButton capsule drowned the light-gray glyph
         // and read as an empty green block; the active tool now shows the
         // monochrome Orca-teal icon on the same transparent Ghost button.
-        readonly property bool toolActive: root.viewport3d
+        readonly property bool toolActive: Boolean(root.viewport3d)
                                            && root.viewport3d.gizmoMode === toolId
         cxStyle: CxIconButton.Style.Ghost
         bareBorder: true

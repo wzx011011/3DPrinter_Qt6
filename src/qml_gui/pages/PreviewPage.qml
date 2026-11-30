@@ -9,7 +9,10 @@ Item {
     required property var previewVm
     required property var editorVm
     required property var configVm
+    property var sharedViewport: null
     property string processCategory: ""
+    readonly property alias viewportHost: previewViewportHost
+    readonly property var previewViewport: root.sharedViewport ? root.sharedViewport : standalonePreviewViewportLoader.item
     focus: true
     // CANVAS-FOCUS: same contract as PreparePage -- the page root is the
     // focus proxy of the preview canvas; claim active focus whenever the
@@ -26,7 +29,7 @@ Item {
     // menu / Ctrl+0..6 shortcuts can route camera presets to the ACTIVE
     // canvas (upstream MainFrame::select_view targets the current canvas3D,
     // MainFrame.cpp:3455).
-    property alias previewViewportRef: previewViewport
+    readonly property var previewViewportRef: previewViewport
 
     // The analysis pane and upstream G-code window are separate surfaces.
     property bool analysisExpanded: true
@@ -331,71 +334,65 @@ Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
-                GLViewport {
-                    id: previewViewport
+                Item {
+                    id: previewViewportHost
                     anchors.fill: parent
-                    canvasType: GLViewport.CanvasPreview
-                    renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
-                    // v5.16 (NAVIGATOR): show_3d_navigator (default on).
-                    navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
-                    // Ghost shells and toolpath payloads are pulled directly in C++ from renderStore.
-                    meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
-                    meshBatchVolumeIndices: root.editorVm ? root.editorVm.meshBatchVolumeIndices : []
-                    meshBatchInstanceIndices: root.editorVm ? root.editorVm.meshBatchInstanceIndices : []
-                    // P15.1/15.2 (COLOR): per-batch render channels for the upstream
-                    // model coloring (filament color / translucent modifiers / printable).
-                    meshBatchVolumeTypes: root.editorVm ? root.editorVm.meshBatchVolumeTypes : []
-                    meshBatchExtruderIds: root.editorVm ? root.editorVm.meshBatchExtruderIds : []
-                    meshBatchPrintableFlags: root.editorVm ? root.editorVm.meshBatchPrintableFlags : []
-                    // S3: per-batch instance->world transform channel (decomposed
-                    // mesh blob composes transforms viewport-side; ghost shells
-                    // stay world-correct under transform edits).
-                    meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
-                    activePlateObjectIndices: root.editorVm ? root.editorVm.activePlateObjectIndices : []
-                    currentPlateIndex: root.editorVm ? root.editorVm.currentPlateIndex : 0
-                    plateCount: root.editorVm ? root.editorVm.plateCount : 1
-                    // v5.15 (BEDTEX): preview renders the printer bed
-                    // (geometry + texture) behind the toolpath, matching
-                    // upstream GCodeViewer -> _render_bed.
-                    bedWidth: root.editorVm ? root.editorVm.bedWidth : 220
-                    bedDepth: root.editorVm ? root.editorVm.bedDepth : 220
-                    bedOriginX: root.editorVm ? root.editorVm.bedOriginX : 0
-                    bedOriginY: root.editorVm ? root.editorVm.bedOriginY : 0
-                    bedShapeType: root.editorVm ? root.editorVm.bedShapeType : 0
-                    bedDiameter: root.editorVm ? root.editorVm.bedDiameter : 220
-                    bedTextureUrl: root.editorVm ? root.editorVm.bedTextureUrl : ""
-                    // v5.16 (BEDMODEL/BEDTYPE-TEX)
-                    bedModelMeshData: root.editorVm ? root.editorVm.bedModelMeshData : ""
-                    bedTypeTexturesActive: root.editorVm ? root.editorVm.bedTypeTexturesActive : false
-                    bedCaliLinesActive: root.editorVm ? root.editorVm.bedCaliLinesActive : false
-                    bedTypeImagesDir: root.editorVm ? root.editorVm.bedTypeImagesDir : ""
-                    currentPlateBedType: root.editorVm ? root.editorVm.currentPlateBedType : 0
-                    layerMin: root.previewVm.currentLayerMin
-                    layerMax: root.previewVm.currentLayerMax
-                    moveEnd: root.previewVm.currentMove
-                    showTravelMoves: root.previewVm.showTravelMoves
-                    roleVisibility: root.previewVm.roleVisibilityMask
-                    showBed: root.previewVm.showBed
-                    // Phase 238 (PREV-02): the marker renders only when a real
-                    // tool position exists (upstream Marker visibility is tied
-                    // to a current sequential move). PREV-MARKER: shown at
-                    // rest too -- the VM anchors the resting position to the
-                    // last printing move, so the marker stays on the model
-                    // instead of riding the slicer's ending macro.
-                    showMarker: root.previewVm
-                                ? (root.previewVm.showMarker && root.previewVm.hasToolPosition && root.hasPreviewData)
-                                : false
-                    gcodeViewMode: root.previewVm.viewModeIndex
-                    markerX: root.previewVm.toolX
-                    markerY: root.previewVm.toolY
-                    markerZ: root.previewVm.toolZ
+                    z: 0
+
+                    Loader {
+                        id: standalonePreviewViewportLoader
+                        anchors.fill: parent
+                        active: !root.sharedViewport
+                        sourceComponent: Component {
+                            GLViewport {
+                                canvasType: GLViewport.CanvasPreview
+                                renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
+                                navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
+                                meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
+                                meshBatchVolumeIndices: root.editorVm ? root.editorVm.meshBatchVolumeIndices : []
+                                meshBatchInstanceIndices: root.editorVm ? root.editorVm.meshBatchInstanceIndices : []
+                                meshBatchVolumeTypes: root.editorVm ? root.editorVm.meshBatchVolumeTypes : []
+                                meshBatchExtruderIds: root.editorVm ? root.editorVm.meshBatchExtruderIds : []
+                                meshBatchPrintableFlags: root.editorVm ? root.editorVm.meshBatchPrintableFlags : []
+                                meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
+                                activePlateObjectIndices: root.editorVm ? root.editorVm.activePlateObjectIndices : []
+                                currentPlateIndex: root.editorVm ? root.editorVm.currentPlateIndex : 0
+                                plateCount: root.editorVm ? root.editorVm.plateCount : 1
+                                bedWidth: root.editorVm ? root.editorVm.bedWidth : 220
+                                bedDepth: root.editorVm ? root.editorVm.bedDepth : 220
+                                bedOriginX: root.editorVm ? root.editorVm.bedOriginX : 0
+                                bedOriginY: root.editorVm ? root.editorVm.bedOriginY : 0
+                                bedShapeType: root.editorVm ? root.editorVm.bedShapeType : 0
+                                bedDiameter: root.editorVm ? root.editorVm.bedDiameter : 220
+                                bedTextureUrl: root.editorVm ? root.editorVm.bedTextureUrl : ""
+                                bedModelMeshData: root.editorVm ? root.editorVm.bedModelMeshData : ""
+                                bedTypeTexturesActive: root.editorVm ? root.editorVm.bedTypeTexturesActive : false
+                                bedCaliLinesActive: root.editorVm ? root.editorVm.bedCaliLinesActive : false
+                                bedTypeImagesDir: root.editorVm ? root.editorVm.bedTypeImagesDir : ""
+                                currentPlateBedType: root.editorVm ? root.editorVm.currentPlateBedType : 0
+                                layerMin: root.previewVm.currentLayerMin
+                                layerMax: root.previewVm.currentLayerMax
+                                moveEnd: root.previewVm.currentMove
+                                showTravelMoves: root.previewVm.showTravelMoves
+                                roleVisibility: root.previewVm.roleVisibilityMask
+                                showBed: root.previewVm.showBed
+                                showMarker: root.previewVm
+                                            ? (root.previewVm.showMarker && root.previewVm.hasToolPosition && root.hasPreviewData)
+                                            : false
+                                gcodeViewMode: root.previewVm.viewModeIndex
+                                markerX: root.previewVm.toolX
+                                markerY: root.previewVm.toolY
+                                markerZ: root.previewVm.toolZ
+                            }
+                        }
+                    }
                 }
 
                 // v5.16 (NAVIGATOR): navigator cube label overlay
                 // (upstream ImGuizmo axis/face labels).
                 NavigatorLabels {
                     anchors.fill: parent
-                    viewport: previewViewport
+                    viewport: root.previewViewport
                 }
 
                 // PREVIEW-ALIGN: current plate number badge at the bed's

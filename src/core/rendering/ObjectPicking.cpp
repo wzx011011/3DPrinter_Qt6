@@ -5,7 +5,7 @@
 #include <limits>
 
 // Brute-force reference sweep (batch AABB prefilter -> per-triangle
-// Moller-Trumbore). The raycasters in RhiViewport/SoftwareViewport go through
+// Moller-Trumbore). The raycaster in RhiViewport goes through
 // PickingRaycaster (BVH, see PrepareSceneData::pickingRaycaster); this path
 // stays as the shared nearest-hit reference that tests and PerfBench assert
 // parity against.

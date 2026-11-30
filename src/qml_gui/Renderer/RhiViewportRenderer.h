@@ -21,11 +21,22 @@
 #include "core/rendering/GizmoGeometry.h"
 #include "core/rendering/GizmoVertex.h"
 #include "core/rendering/NavigatorCube.h"
+#include "IRenderPass.h"
+#include "RhiDeviceContext.h"
 
 #include <rhi/qrhi.h>
 #include <rhi/qshader.h>
 
 class RhiViewport;
+
+namespace OWzx
+{
+class BedGridPass;
+class ModelMeshPass;
+class GCodeToolpathPass;
+class GizmoPass;
+class OverlayPass;
+} // namespace OWzx
 
 // OWZX-BENCH (2026-11-09): per-frame render timing for the OWZX_FRAME_STATS=1
 // benchmark mode. Written at the tail of RhiViewportRenderer::render(), read
@@ -85,6 +96,11 @@ inline OwzxFrameStats &owzxFrameStats()
 
 class RhiViewportRenderer : public QQuickRhiItemRenderer
 {
+  friend class OWzx::BedGridPass;
+  friend class OWzx::ModelMeshPass;
+  friend class OWzx::GCodeToolpathPass;
+  friend class OWzx::GizmoPass;
+  friend class OWzx::OverlayPass;
 public:
   // Vertex layout is defined in core/rendering/GizmoVertex.h (shared with
   // the gizmo geometry builders so they can produce vertices without pulling
@@ -135,15 +151,15 @@ private:
   // channel keeps its bit and retries next frame).
   quint32 uploadPendingChannels(QRhiResourceUpdateBatch *updates,
                                 quint32 channels, quint32 dirtyFlags);
-  // Pipeline/srb binding order helpers; see the comment above their
-  // definitions in RhiViewportRenderer.cpp (OpenGL needs the srb applied
-  // after every setGraphicsPipeline()).
+  // Pipeline/srb binding order helpers delegated to m_deviceContext.
   void resetPassBindings();
   void setPipeline(QRhiCommandBuffer *cb, QRhiGraphicsPipeline *ps,
                    QRhiShaderResourceBindings *srb = nullptr);
   void setSrb(QRhiCommandBuffer *cb, QRhiShaderResourceBindings *srb = nullptr);
-  QRhiShaderResourceBindings *m_activeSrb = nullptr;
-  bool m_pipelineSet = false;
+  OWzx::RhiDeviceContext m_deviceContext;
+  std::vector<std::unique_ptr<OWzx::IRenderPass>> m_passes;
+  int m_lastCanvasType = -1;
+  bool m_lastFilterActiveSources = false;
   bool ensurePipelines();
   bool ensurePipeline(std::unique_ptr<QRhiGraphicsPipeline> &pipeline,
                       QRhiGraphicsPipeline::Topology topology,

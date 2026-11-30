@@ -5,52 +5,37 @@ import QtQuick.Layouts
 import OWzx
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Plater.qml — Phase 3 单一共享实例（对齐上游 Plater.cpp 的 wxPanel 单实例设计）
+// Plater.qml — Single shared GLViewport host (Prepare / Preview / Assemble)
 //
-// 上游契约（third_party/OrcaSlicer/src/slic3r/GUI/Plater.cpp）：
-//   - Plater 是单一 wxPanel，被 Prepare tab (tp3DEditor) 和 Preview tab (tpPreview) 共享
-//   - 内部持有两个独立 GLCanvas3D（view3D + preview + assemble_view）
-//   - 通过 viewMode 切换可见性（非销毁重建），保留全部状态（ARCH-07）
-//
-// QML 务实实现（详见 03-PLAN.md Wave 2 "务实方案"）：
-//   - Plater 作为 wrapper 容器，内部常驻 PreparePage + PreviewPage 两个实例
-//   - viewMode 驱动哪个 Page visible（View3D→PreparePage, Preview→PreviewPage）
-//   - 两 Page 实例都不销毁 → 满足 ARCH-07 状态保留
-//   - 单一 Plater 容器被 Prepare/Preview tab 共享 → 满足 ARCH-05
-//   - viewMode 三选一切内部视图 → 满足 ARCH-06
-//
-// 对上游契约的偏离：上游是 view3D/preview 两独立 canvas 共享 model；
-//   本方案是两 Page（各自 canvas）常驻。功能等价（状态保留 + 视图切换），
-//   实现路径不同。未来若要真正共享单 canvas，需把 GLViewport 提到 Plater 级（Phase 6+）。
+// Phase D architecture:
+//   - Plater owns ONE persistent GLViewport (`sharedViewport`) shared across
+//     PreparePage (CanvasView3D=0), PreviewPage (CanvasPreview=1), and
+//     AssemblePage (CanvasAssembleView=2).
+//   - Switching viewMode reparents `sharedViewport` into the active page's
+//     `viewportHost` inside the same QQuickWindow, preserving the single
+//     QRhi context and all resident GPU buffers (zero VRAM duplication).
+//   - Per-mode camera state is isolated in RhiViewport's 3-slot ViewportCameraRig.
 // ─────────────────────────────────────────────────────────────────────────────
 
 Item {
     id: root
 
-    // ViewModel 注入（main.qml 从 Backend 透传）
     required property var editorVm
     required property var previewVm
     property var configVm
 
-    /// Plater 当前视图模式（绑定 Backend.currentViewMode）
-    /// vmView3D=0 / vmPreview=1 / vmAssembleView=2
+    // BackendContext::ViewMode: View3D=0 / Preview=1 / AssembleView=2
     required property int viewMode
 
-    /// 对外 alias —— 供 main.qml BBLTopbar / 菜单接线
-    /// （替代 Phase 02 时期直接 id=preparePage 的引用方式）
     property alias preparePageRef: preparePage
     property alias previewPageRef: previewPage
+    property alias assemblePageRef: assemblePage
+    property alias sharedViewportRef: sharedViewport
 
-    /// 左侧面板可见性透传（PreparePage 原有属性，供 BBLTopbar 折叠按钮接线）
     property bool leftPanelVisible: true
-
-    /// 处理流程分类透传（PreparePage 原有属性）
     property string processCategory: ""
 
-    // Phase 4: sidebar dockable 三态透传 (Backend → Plater → PreparePage)
     property bool sidebarCollapsed: false
-    // Phase 164 (SW-01): sidebar resizable within [300, 520] — was locked
-    // min==max==392 making the drag handle a no-op.
     property int sidebarWidth: Backend ? Backend.sidebarWidth : 392
     property int sidebarMinWidth: Backend ? Backend.sidebarMinWidth : 300
     property int sidebarMaxWidth: Backend ? Backend.sidebarMaxWidth : 520
@@ -60,30 +45,157 @@ Item {
 
     focus: true
 
-    // CANVAS-FOCUS: the Plater root also declares focus:true and wins the
-    // initial focus grab at fresh launch, so the active page re-claims focus
-    // with forceActiveFocus() once it becomes visible (see PreparePage /
-    // PreviewPage). Keep no key handling here: plater hotkeys are routed by
-    // the focused page's own Keys handler, mirroring upstream where the key
-    // table lives on the focused canvas (GLCanvas3D wxEVT_CHAR).
-
-    // vm 常量（与 BackendContext::ViewMode 数值对齐：View3D=0/Preview=1/AssembleView=2）
     readonly property int vmView3D: 0
     readonly property int vmPreview: 1
     readonly property int vmAssembleView: 2
 
-    // ═══ View3D slot（Prepare 视图，常驻不销毁）═══════════════════════════════
-    // 对齐上游 Plater::view3D —— 对象编辑/3D 场景 canvas
+    readonly property bool hasPreviewData: root.previewVm && root.previewVm.previewReady
+
+    // Single shared 3D viewport instance reparented into the active page's viewportHost.
+    GLViewport {
+        id: sharedViewport
+        parent: root.viewMode === root.vmPreview ? previewPage.viewportHost
+              : root.viewMode === root.vmAssembleView ? assemblePage.viewportHost
+              : preparePage.viewportHost
+        anchors.fill: parent
+        z: -1
+
+        canvasType: root.viewMode
+        renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
+
+        showBed: root.viewMode === root.vmAssembleView
+                 ? false
+                 : (root.viewMode === root.vmPreview
+                    ? (root.previewVm ? root.previewVm.showBed : true)
+                    : true)
+
+        // Shared bed & plate geometry bindings
+        plateIconStates: preparePage.plateIconStatesRef
+        uniformScale: root.editorVm ? root.editorVm.uniformScale : true
+        bedWidth: root.editorVm ? root.editorVm.bedWidth : 220
+        bedDepth: root.editorVm ? root.editorVm.bedDepth : 220
+        bedOriginX: root.editorVm ? root.editorVm.bedOriginX : 0
+        bedOriginY: root.editorVm ? root.editorVm.bedOriginY : 0
+        bedShapeType: root.editorVm ? root.editorVm.bedShapeType : 0
+        bedDiameter: root.editorVm ? root.editorVm.bedDiameter : 220
+        bedTextureUrl: root.editorVm ? root.editorVm.bedTextureUrl : ""
+        bedModelMeshData: root.editorVm ? root.editorVm.bedModelMeshData : ""
+        bedTypeTexturesActive: root.editorVm ? root.editorVm.bedTypeTexturesActive : false
+        bedCaliLinesActive: root.editorVm ? root.editorVm.bedCaliLinesActive : false
+        bedTypeImagesDir: root.editorVm ? root.editorVm.bedTypeImagesDir : ""
+        currentPlateBedType: root.editorVm ? root.editorVm.currentPlateBedType : 0
+        bedExcludeAreas: root.editorVm ? root.editorVm.bedExcludeAreas : []
+        bedPrintableHeight: root.editorVm ? root.editorVm.printableHeight : 0
+        bedHeightToRod: root.editorVm ? root.editorVm.bedHeightToRod : 0
+        bedHeightToLid: root.editorVm ? root.editorVm.bedHeightToLid : 0
+        bedHeightLimitActive: root.editorVm
+                              && root.editorVm.resolvedPlatePrintSequence(root.editorVm.currentPlateIndex) === 2
+        sequentialClearanceActive: root.editorVm
+                                   && root.editorVm.resolvedPlatePrintSequence(root.editorVm.currentPlateIndex) === 2
+        sequentialClearanceOutline: root.editorVm ? root.editorVm.sequentialClearanceOutline : null
+        sequentialClearanceFill: root.editorVm ? root.editorVm.sequentialClearanceFill : null
+        sequentialHeightFill: root.editorVm ? root.editorVm.sequentialHeightFill : null
+        sequentialClearancePreviewMode: root.editorVm ? root.editorVm.sequentialClearancePreviewMode : false
+
+        // Shared scene batch metadata & selection
+        currentPlateIndex: root.editorVm ? root.editorVm.currentPlateIndex : 0
+        plateCount: root.editorVm ? root.editorVm.plateCount : 1
+        activePlateObjectIndices: root.editorVm ? root.editorVm.activePlateObjectIndices : []
+        meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
+        meshBatchVolumeIndices: root.editorVm ? root.editorVm.meshBatchVolumeIndices : []
+        meshBatchInstanceIndices: root.editorVm ? root.editorVm.meshBatchInstanceIndices : []
+        meshBatchVolumeTypes: root.editorVm ? root.editorVm.meshBatchVolumeTypes : []
+        meshBatchExtruderIds: root.editorVm ? root.editorVm.meshBatchExtruderIds : []
+        meshBatchPrintableFlags: root.editorVm ? root.editorVm.meshBatchPrintableFlags : []
+        meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
+        selectedSourceObjectIndex: root.editorVm ? root.editorVm.selectedSourceObjectIndex : -1
+        selectedSourceObjectIndices: root.editorVm ? root.editorVm.selectedSourceObjectIndices : []
+        extrudersColors: root.editorVm ? root.editorVm.extrudersColors : []
+
+        // Camera & navigator preferences
+        reverseZoom: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.reverseZoom : false
+        zoomToMouse: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.zoomToMouse : true
+        freeCamera: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.freeCamera : false
+        navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
+        navigatorBottomOffset: root.viewMode === root.vmView3D ? preparePage.targetViewportBottomInset : 0
+        cameraNavStyle: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.cameraNavStyle : 0
+
+        // Prepare-mode tool overlays & wipe tower
+        showWipeTower: root.editorVm ? root.editorVm.showWipeTower : false
+        wipeTowerWidth: root.editorVm ? root.editorVm.wipeTowerWidth : 10
+        wipeTowerDepth: root.editorVm ? root.editorVm.wipeTowerDepth : 10
+        wipeTowerHeight: root.editorVm ? root.editorVm.wipeTowerHeight : 50
+        wipeTowerX: root.editorVm ? root.editorVm.wipeTowerX : 100
+        wipeTowerZ: root.editorVm ? root.editorVm.wipeTowerZ : 25
+        wipeTowerHasRealMesh: root.editorVm ? root.editorVm.wipeTowerHasRealMesh : false
+        wipeTowerMeshVertices: root.editorVm ? root.editorVm.wipeTowerMeshVertices : []
+        paintOverlayData: root.editorVm ? root.editorVm.paintOverlayData : null
+        hollowMarkerData: root.editorVm ? root.editorVm.hollowMarkerData : null
+        advancedCutMarkerData: root.editorVm ? root.editorVm.advancedCutMarkerData : null
+        hintLocalRotation: root.editorVm ? root.editorVm.selectedHintLocalRotation : []
+        brushRadius: root.editorVm ? preparePage._activeBrushRadius() : 2
+        brushCursorType: root.editorVm ? preparePage._activeBrushCursorType() : 1
+        paintState: root.editorVm ? preparePage._activePaintState() : 1
+        cutAxis: root.editorVm ? root.editorVm.cutAxis : 2
+        cutPosition: root.editorVm ? root.editorVm.cutPosition : 0.0
+        cutRotationX: root.editorVm ? root.editorVm.cutRotationX : 0
+        cutRotationY: root.editorVm ? root.editorVm.cutRotationY : 0
+        cutRotationZ: root.editorVm ? root.editorVm.cutRotationZ : 0
+        measureOverlayData: root.editorVm ? root.editorVm.measureOverlayData : null
+        flattenHoverData: root.editorVm ? root.editorVm.flattenHoverData : null
+        paintToolType: root.editorVm ? root.editorVm.supportPaintToolType : 0
+        smartFillAngle: root.editorVm ? root.editorVm.supportPaintSmartFillAngle : 30
+        mmuPaintTool: root.editorVm ? root.editorVm.mmuPaintTool : 0
+        mmuBucketEdgeDetection: root.editorVm ? root.editorVm.mmuBucketEdgeDetection : false
+        brushHeightRange: root.editorVm ? root.editorVm.paintHeightRange : 0.2
+        gapArea: root.editorVm ? root.editorVm.supportPaintGapArea : 1
+        paintClippingPosition: root.editorVm ? root.editorVm.paintClippingPosition : 0
+        paintOnOverhangsOnly: root.editorVm ? root.editorVm.supportPaintOnOverhangsOnly : false
+        paintOverhangAngle: root.editorVm ? root.editorVm.supportPaintOverhangAngle : 0
+
+        // Preview-mode toolpath & playback bindings
+        layerMin: root.previewVm ? root.previewVm.currentLayerMin : 0
+        layerMax: root.previewVm ? root.previewVm.currentLayerMax : 0
+        moveEnd: root.previewVm ? root.previewVm.currentMove : 0
+        showTravelMoves: root.previewVm ? root.previewVm.showTravelMoves : true
+        roleVisibility: root.previewVm ? root.previewVm.roleVisibilityMask : []
+        showMarker: root.previewVm
+                    ? (root.previewVm.showMarker && root.previewVm.hasToolPosition && root.hasPreviewData)
+                    : false
+        gcodeViewMode: root.previewVm ? root.previewVm.viewModeIndex : 0
+        markerX: root.previewVm ? root.previewVm.toolX : 0
+        markerY: root.previewVm ? root.previewVm.toolY : 0
+        markerZ: root.previewVm ? root.previewVm.toolZ : 0
+
+        // Assemble-mode bindings
+        explosionRatio: root.editorVm ? root.editorVm.explosionRatio : 1.0
+        assembleOffsets: root.editorVm ? root.editorVm.assembleOffsets : []
+        assembleRotations: root.editorVm ? root.editorVm.assembleRotations : []
+        assembleScales: root.editorVm ? root.editorVm.assembleScales : []
+        assemblyMeasureSelectedA: assemblePage.assemblyMeasureSelectedAValue
+        assemblyMeasureSelectedB: assemblePage.assemblyMeasureSelectedBValue
+    }
+
+    // Override gizmoMode while AssemblePage is active and automatically restore
+    // PreparePage's imperative gizmoMode when leaving AssemblePage.
+    Binding {
+        target: sharedViewport
+        property: "gizmoMode"
+        value: assemblePage.effectiveGizmoMode
+        when: root.viewMode === root.vmAssembleView
+        restoreMode: Binding.RestoreValue
+    }
+
+    // ═══ View3D slot (Prepare) ═══════════════════════════════════════════════
     PreparePage {
         id: preparePage
         anchors.fill: parent
-        // 常驻实例：visible 切换，不销毁（ARCH-07 状态保留）
         visible: root.viewMode === root.vmView3D
+        sharedViewport: sharedViewport
         editorVm: root.editorVm
         configVm: root.configVm
         leftPanelVisible: root.leftPanelVisible
         processCategory: root.processCategory
-        // Phase 4: sidebar 三态透传
         sidebarCollapsed: root.sidebarCollapsed
         sidebarWidth: root.sidebarWidth
         sidebarMinWidth: root.sidebarMinWidth
@@ -93,27 +205,24 @@ Item {
         sidebarWidthChanged: root.sidebarWidthChanged
     }
 
-    // ═══ Preview slot（G-code 预览，常驻不销毁）═══════════════════════════════
-    // 对齐上游 Plater::preview —— 切片结果/G-code 回放 canvas
+    // ═══ Preview slot (G-code preview) ═══════════════════════════════════════
     PreviewPage {
         id: previewPage
         anchors.fill: parent
-        // 常驻实例：visible 切换，不销毁（ARCH-07 状态保留）
         visible: root.viewMode === root.vmPreview
+        sharedViewport: sharedViewport
         previewVm: root.previewVm
         editorVm: root.editorVm
         configVm: root.configVm
         processCategory: root.processCategory
     }
 
-    // ═══ AssembleView slot (Phase 90: real canvas host) ═══════════════════════
-    // Mirrors upstream Plater::assemble_view (Plater.cpp:4959) as the third
-    // GLCanvas3D host peer of view3D/preview. AssemblePage owns the
-    // CanvasAssembleView RHI host and 4-region chrome (GUI_Preview.hpp:180).
+    // ═══ AssembleView slot ═══════════════════════════════════════════════════
     AssemblePage {
         id: assemblePage
         anchors.fill: parent
         visible: root.viewMode === root.vmAssembleView
+        sharedViewport: sharedViewport
         editorVm: root.editorVm
         configVm: root.configVm
         processCategory: root.processCategory

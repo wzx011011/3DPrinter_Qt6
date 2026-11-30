@@ -30,7 +30,24 @@ Item {
     id: root
     required property var editorVm
     property var configVm
+    property var sharedViewport: null
     property string processCategory: ""
+    readonly property alias viewportHost: assembleViewportHost
+    readonly property var assembleViewport: root.sharedViewport ? root.sharedViewport : standaloneAssembleViewportLoader.item
+    readonly property int effectiveGizmoMode: root.editorVm && root.editorVm.assemblyMeasureGizmoActive
+                                              ? GLViewport.GizmoAssemblyMeasure : root.assembleTransformMode
+    readonly property int assemblyMeasureSelectedAValue: {
+        if (!root.editorVm || !root.editorVm.assemblyMeasureGizmoActive)
+            return -1
+        const idx = root.editorVm.assemblyMeasureSelectedSourceIndices()
+        return (idx && idx.length > 0) ? idx[0] : -1
+    }
+    readonly property int assemblyMeasureSelectedBValue: {
+        if (!root.editorVm || !root.editorVm.assemblyMeasureGizmoActive)
+            return -1
+        const idx = root.editorVm.assemblyMeasureSelectedSourceIndices()
+        return (idx && idx.length > 1) ? idx[1] : -1
+    }
 
     // Phase 164 (SW-01): assemble sidebar now sources its width from the
     // Backend sidebar constants (was hardcoded 392 — part of the 7-layer lock).
@@ -188,116 +205,65 @@ Item {
     }
 
     // ── Region 3: central CanvasAssembleView host ──
-    // Mirrors PreparePage's GLViewport plate/object bindings so the shared
-    // model renders. The canvas occupies the full page height: upstream
-    // AssembleView draws no page-level top bar and the Assembly Control bar
-    // floats OVER the canvas (GLCanvas3D.cpp:9897). ASMROUTE-01 selection
-    // routing surface: onObjectPickedSource forwards to editorVm.
-    GLViewport {
-        id: assembleViewport
+    Item {
+        id: assembleViewportHost
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.left: leftSidebar.right
         anchors.right: parent.right
-        canvasType: GLViewport.CanvasAssembleView
-        // FB-R9-01: entering the assembly view left the camera at whatever
-        // pose the prepare viewport had — the user had to zoom out manually
-        // to find the objects. Upstream zooms to the volumes on the FIRST
-        // entry only (Plater.cpp:12076-12079 first_enter_assemble) and keeps
-        // the assembly camera's own pose afterwards (C13).
-        property bool framedOnce: false
-        onVisibleChanged: if (visible && !framedOnce) {
-            framedOnce = true
-            assembleViewport.selectView("plate")
+
+        Loader {
+            id: standaloneAssembleViewportLoader
+            anchors.fill: parent
+            active: !root.sharedViewport
+            sourceComponent: Component {
+                GLViewport {
+                    canvasType: GLViewport.CanvasAssembleView
+                    showBed: false
+                    explosionRatio: root.editorVm ? root.editorVm.explosionRatio : 1.0
+                    gizmoMode: root.effectiveGizmoMode
+                    assemblyMeasureSelectedA: root.assemblyMeasureSelectedAValue
+                    assemblyMeasureSelectedB: root.assemblyMeasureSelectedBValue
+                    renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
+                    bedWidth: root.editorVm ? root.editorVm.bedWidth : 220
+                    bedDepth: root.editorVm ? root.editorVm.bedDepth : 220
+                    bedOriginX: root.editorVm ? root.editorVm.bedOriginX : 0
+                    bedOriginY: root.editorVm ? root.editorVm.bedOriginY : 0
+                    bedShapeType: root.editorVm ? root.editorVm.bedShapeType : 0
+                    bedDiameter: root.editorVm ? root.editorVm.bedDiameter : 220
+                    currentPlateIndex: root.editorVm ? root.editorVm.currentPlateIndex : 0
+                    plateCount: root.editorVm ? root.editorVm.plateCount : 0
+                    activePlateObjectIndices: root.editorVm ? root.editorVm.activePlateObjectIndices : []
+                    meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
+                    meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
+                    assembleOffsets: root.editorVm ? root.editorVm.assembleOffsets : []
+                    assembleRotations: root.editorVm ? root.editorVm.assembleRotations : []
+                    assembleScales: root.editorVm ? root.editorVm.assembleScales : []
+                    selectedSourceObjectIndex: root.editorVm ? root.editorVm.selectedSourceObjectIndex : -1
+                }
+            }
         }
-        // Upstream CanvasAssembleView does not render the bed or the world
-        // axes (GLCanvas3D.cpp:2100-2108: both _render_bed and the axes
-        // render are commented out on the assemble branch; the ref canvas is
-        // a plain background). showBed gates every bed surface AND renderAxes
-        // in the renderer (RhiViewportRenderer.cpp:922-977, :2248), so a
-        // static false here is the whole upstream alignment.
-        showBed: false
-        // Phase 91 (ASMEXPLODE-01): bind the explosion ratio so the renderer
-        // re-applies the per-volume offset on every change. Re-render loop:
-        // slider writes editorVm.explosionRatio -> stateChanged -> this binding
-        // re-evaluates -> RhiViewport::setExplosionRatio -> update() ->
-        // synchronize()+render() re-upload with the new offset.
-        explosionRatio: root.editorVm ? root.editorVm.explosionRatio : 1.0
-        // Phase 92 (ASMMEASURE-01/02): gizmoMode + the two selected source
-        // indices close the overlay re-render loop. When the Assembly measure
-        // gizmo is active, drive the viewport's gizmoMode to
-        // GizmoAssemblyMeasure (19) so the renderer draws the overlay; the two
-        // selection bindings forward the first-two selected source indices.
-        // Re-render loop: Ctrl+Y -> viewmodel activates -> stateChanged ->
-        // these bindings re-evaluate -> RhiViewport setters -> update() ->
-        // synchronize()+render() re-upload + draw the overlay.
-        gizmoMode: root.editorVm && root.editorVm.assemblyMeasureGizmoActive
-                   ? GLViewport.GizmoAssemblyMeasure : root.assembleTransformMode
-        assemblyMeasureSelectedA: {
-            if (!root.editorVm || !root.editorVm.assemblyMeasureGizmoActive)
-                return -1
-            const idx = root.editorVm.assemblyMeasureSelectedSourceIndices()
-            return (idx && idx.length > 0) ? idx[0] : -1
-        }
-        assemblyMeasureSelectedB: {
-            if (!root.editorVm || !root.editorVm.assemblyMeasureGizmoActive)
-                return -1
-            const idx = root.editorVm.assemblyMeasureSelectedSourceIndices()
-            return (idx && idx.length > 1) ? idx[1] : -1
-        }
-        // X3: the assembly measure readouts are the upstream picked-feature
-        // measurement (EditorViewModel re-routes assemblyMeasure*Text to the
-        // MeasureEngine two-click flow), so the viewport's measure-pick signals
-        // are forwarded to the ViewModel exactly like PreparePage.qml:1950.
-        // No picking or geometry-hit logic lives in QML (the
-        // rhiViewportSelectionPickingBridgeStaysCppOwned audit enforces this);
-        // parameter names mirror the C++ signal. The same click also toggles
-        // the two-volume overlay selection (the renderer's leader-line anchor).
-        onMeasurePickRequested: function(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld) {
+    }
+
+    Connections {
+        target: root.assembleViewport
+        enabled: root.visible && root.assembleViewport !== null
+
+        function onMeasurePickRequested(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld) {
             if (root.editorVm)
                 root.editorVm.pickMeasureFeatureAt(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld)
         }
-        onMeasureHoverLeft: {
+        function onMeasureHoverLeft() {
             if (root.editorVm)
                 root.editorVm.clearMeasureReadout()
         }
-        renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
-        bedWidth: root.editorVm ? root.editorVm.bedWidth : 220
-        bedDepth: root.editorVm ? root.editorVm.bedDepth : 220
-        bedOriginX: root.editorVm ? root.editorVm.bedOriginX : 0
-        bedOriginY: root.editorVm ? root.editorVm.bedOriginY : 0
-        bedShapeType: root.editorVm ? root.editorVm.bedShapeType : 0
-        bedDiameter: root.editorVm ? root.editorVm.bedDiameter : 220
-        currentPlateIndex: root.editorVm ? root.editorVm.currentPlateIndex : 0
-        plateCount: root.editorVm ? root.editorVm.plateCount : 0
-        activePlateObjectIndices: root.editorVm ? root.editorVm.activePlateObjectIndices : []
-        meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
-        // S3: per-batch instance->world transform channel (decomposed mesh blob
-        // composes transforms viewport-side; inert on legacy world-baked blobs).
-        meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
-        // Phase 138 (ASM-01): bind the per-source-object assemble offset list so
-        // the renderer applies the per-object translation on the CanvasAssembleView
-        // path (Plan 138-03 task 2). Re-evaluates on stateChanged after every
-        // gizmo drag write (Plan 138-02 routing).
-        assembleOffsets: root.editorVm ? root.editorVm.assembleOffsets : []
-        // Phase 141 (DEBT-04): bind parallel rotation/scale lists so the renderer
-        // composes the full transform (translate * rotate * scale) — Rotate/Scale
-        // gizmo drags now reflect in the live render (v4.8 tech debt closure).
-        assembleRotations: root.editorVm ? root.editorVm.assembleRotations : []
-        assembleScales: root.editorVm ? root.editorVm.assembleScales : []
-        selectedSourceObjectIndex: root.editorVm ? root.editorVm.selectedSourceObjectIndex : -1
-        onObjectPickedSource: function(sourceIndex) {
+        function onObjectPickedSource(sourceIndex) {
             if (root.editorVm)
                 root.editorVm.selectSourceObject(sourceIndex)
         }
-        // Phase 138 (ASM-01): gizmo drag-signal wiring mirrored from
-        // PreparePage.qml (the onGizmoDragBegin/onGizmo*Requested/onGizmoDragEnd
-        // block). The ViewModel slots (Plan 138-02) route to the assemble
-        // transform when this canvas is active. activeGizmoDragMode records which
-        // gizmo began the drag so end*Drag dispatches correctly.
-        onGizmoDragBegin: {
-            if (root.editorVm) {
-                root.activeGizmoDragMode = assembleViewport.gizmoMode
+        function onGizmoDragBegin() {
+            if (root.editorVm && root.assembleViewport) {
+                root.activeGizmoDragMode = root.assembleViewport.gizmoMode
                 if (root.activeGizmoDragMode === GLViewport.GizmoRotate)
                     root.editorVm.beginGizmoRotateDrag()
                 else if (root.activeGizmoDragMode === GLViewport.GizmoScale)
@@ -306,19 +272,19 @@ Item {
                     root.editorVm.beginGizmoMoveDrag()
             }
         }
-        onGizmoMoveRequested: function(worldDelta) {
+        function onGizmoMoveRequested(worldDelta) {
             if (root.editorVm)
                 root.editorVm.applyGizmoMoveDelta(worldDelta.x, worldDelta.y, worldDelta.z)
         }
-        onGizmoRotateRequested: function(axis, radians) {
+        function onGizmoRotateRequested(axis, radians) {
             if (root.editorVm)
                 root.editorVm.applyGizmoRotateDelta(axis, radians)
         }
-        onGizmoScaleRequested: function(axis, factor) {
+        function onGizmoScaleRequested(axis, factor) {
             if (root.editorVm)
                 root.editorVm.applyGizmoScaleFactor(axis, factor)
         }
-        onGizmoDragEnd: {
+        function onGizmoDragEnd() {
             if (root.editorVm) {
                 if (root.activeGizmoDragMode === GLViewport.GizmoRotate)
                     root.editorVm.endGizmoRotateDrag()
@@ -336,9 +302,9 @@ Item {
     // settings sidebar.
     AbstractButton {
         id: collapseToggle
-        anchors.top: assembleViewport.top
+        anchors.top: assembleViewportHost.top
         anchors.topMargin: 6
-        anchors.left: assembleViewport.left
+        anchors.left: assembleViewportHost.left
         anchors.leftMargin: 8
         width: 28
         height: 22
@@ -367,7 +333,7 @@ Item {
     // back to the Prepare (View3D) canvas.
     AbstractButton {
         id: backPill
-        anchors.top: assembleViewport.top
+        anchors.top: assembleViewportHost.top
         anchors.topMargin: 16
         anchors.left: collapseToggle.right
         anchors.leftMargin: 16
@@ -400,9 +366,9 @@ Item {
     // PreparePage.qml:1691) + the selected filament preset family.
     Rectangle {
         id: plateBadge
-        anchors.top: assembleViewport.top
+        anchors.top: assembleViewportHost.top
         anchors.topMargin: 8
-        anchors.horizontalCenter: assembleViewport.horizontalCenter
+        anchors.horizontalCenter: assembleViewportHost.horizontalCenter
         width: 56
         height: 48
         radius: Theme.radiusSM
@@ -441,7 +407,7 @@ Item {
     // buttons land when those gizmos ship.
     Rectangle {
         id: gizmoStrip
-        anchors.top: assembleViewport.top
+        anchors.top: assembleViewportHost.top
         anchors.topMargin: 8
         anchors.left: plateBadge.right
         anchors.leftMargin: 24
@@ -514,9 +480,9 @@ Item {
     // (AssemblyMeasureGeometry + EditorViewModel).
     Rectangle {
         id: measurePanel
-        anchors.top: assembleViewport.top
-        anchors.bottom: assembleViewport.bottom
-        anchors.right: assembleViewport.right
+        anchors.top: assembleViewportHost.top
+        anchors.bottom: assembleViewportHost.bottom
+        anchors.right: assembleViewportHost.right
         anchors.rightMargin: Theme.spacingMD
         anchors.topMargin: 64
         anchors.bottomMargin: 64
@@ -789,7 +755,7 @@ Item {
     // Assembly Control bar.
     Label {
         anchors.bottom: bottomBar.top
-        anchors.horizontalCenter: assembleViewport.horizontalCenter
+        anchors.horizontalCenter: assembleViewportHost.horizontalCenter
         anchors.bottomMargin: Theme.spacingMD
         padding: Theme.spacingSM
         visible: root.editorVm && !root.editorVm.assemblyMeasureGizmoActive
@@ -815,9 +781,9 @@ Item {
     // renderer (QML-boundaries rule).
     Rectangle {
         id: bottomBar
-        anchors.bottom: assembleViewport.bottom
+        anchors.bottom: assembleViewportHost.bottom
         anchors.bottomMargin: Theme.insetMD
-        anchors.horizontalCenter: assembleViewport.horizontalCenter
+        anchors.horizontalCenter: assembleViewportHost.horizontalCenter
         width: controlRow.implicitWidth + 24
         height: 38
         radius: Theme.radiusLG
@@ -905,8 +871,8 @@ Item {
     // (dx, dy, dz, volume — EditorViewModel.h:159-160).
     Rectangle {
         id: assemblyInfoBox
-        anchors.right: assembleViewport.right
-        anchors.bottom: assembleViewport.bottom
+        anchors.right: assembleViewportHost.right
+        anchors.bottom: assembleViewportHost.bottom
         anchors.rightMargin: Theme.insetMD
         anchors.bottomMargin: Theme.insetMD
         width: infoColumn.implicitWidth + 24

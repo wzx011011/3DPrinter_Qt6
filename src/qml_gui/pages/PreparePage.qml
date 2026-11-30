@@ -9,7 +9,11 @@ Item {
     id: root
     required property var editorVm
     required property var configVm
-    property alias viewport3dRef: viewport3d
+    property var sharedViewport: null
+    readonly property alias viewportHost: viewportHostItem
+    readonly property var viewport3d: root.sharedViewport ? root.sharedViewport : standaloneViewportLoader.item
+    readonly property var viewport3dRef: viewport3d
+    readonly property var plateIconStatesRef: viewportArea.plateIconStates
     property string processCategory: ""
     property bool leftPanelVisible: true
     property int activeGizmoDragMode: GLViewport.GizmoMove
@@ -1747,479 +1751,107 @@ Item {
                     // EVT_GLTOOLBAR_LAYERSEDITING).
                     onLayersEditingRequested: objectLayersDialog.open()
                 }
-                GLViewport {
-                    id: viewport3d
+                Item {
+                    id: viewportHostItem
                     anchors.fill: parent
                     z: 0
-                    canvasType: GLViewport.CanvasView3D
-                    // PLATEICONS-GL: per-plate display states for the bed
-                    // icon column rendered inside the scene.
-                    plateIconStates: viewportArea.plateIconStates
-                    onPlateIconActivated: (plateIndex, iconId) =>
-                        viewportArea.handlePlateIconActivated(plateIndex, iconId)
-                    // MP4 (dev plan 多盘 2026-10-20): plain click on another
-                    // plate's bed surface switches plates (upstream select_plate
-                    // action 0); the VM's B1 guard still refuses mid-slice.
-                    onPlateBodyPicked: (plateIndex) =>
-                        root.editorVm.setCurrentPlateIndex(plateIndex)
-                    uniformScale: root.editorVm ? root.editorVm.uniformScale : true
-                    renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
-                    bedWidth: root.editorVm ? root.editorVm.bedWidth : 220
-                    // v5.15 (BEDTEX): printer bed texture image (upstream
-                    // PartPlate render_logo).
-                    bedTextureUrl: root.editorVm ? root.editorVm.bedTextureUrl : ""
-                    // v5.16 (BEDMODEL/BEDTYPE-TEX): printer frame STL +
-                    // BBL bed-type texture system gates.
-                    bedModelMeshData: root.editorVm ? root.editorVm.bedModelMeshData : ""
-                    bedTypeTexturesActive: root.editorVm ? root.editorVm.bedTypeTexturesActive : false
-                    bedCaliLinesActive: root.editorVm ? root.editorVm.bedCaliLinesActive : false
-                    bedTypeImagesDir: root.editorVm ? root.editorVm.bedTypeImagesDir : ""
-                    currentPlateBedType: root.editorVm ? root.editorVm.currentPlateBedType : 0
-                    // v5.16 (EXCLAREA): printer bed_exclude_area polygons
-                    // (upstream render_exclude_area).
-                    bedExcludeAreas: root.editorVm ? root.editorVm.bedExcludeAreas : []
-                    // Q9 (OUTOFBED): real preset printable_height drives the
-                    // print-volume top clamp (upstream z_data = {0,
-                    // printable_height}, GLCanvas3D.cpp:7183/7189) so
-                    // over-height objects get the OUTOFBED darkening again;
-                    // 0 (unknown preset) keeps the clamp unbounded.
-                    bedPrintableHeight: root.editorVm ? root.editorVm.printableHeight : 0
-                    // v5.16 (HTLIMIT): ByObject clearance rings; upstream gates
-                    // on print_sequence == ByObject (PartPlate.cpp:916).
-                    bedHeightToRod: root.editorVm ? root.editorVm.bedHeightToRod : 0
-                    bedHeightToLid: root.editorVm ? root.editorVm.bedHeightToLid : 0
-                    bedHeightLimitActive: root.editorVm
-                                          && root.editorVm.resolvedPlatePrintSequence(root.editorVm.currentPlateIndex) === 2
-                    // P15.11: clearance is shown only for the resolved ByObject
-                    // sequence; all geometry arrives precomputed from Print::validate.
-                    sequentialClearanceActive: root.editorVm
-                                          && root.editorVm.resolvedPlatePrintSequence(root.editorVm.currentPlateIndex) === 2
-                    sequentialClearanceOutline: root.editorVm ? root.editorVm.sequentialClearanceOutline : null
-                    sequentialClearanceFill: root.editorVm ? root.editorVm.sequentialClearanceFill : null
-                    sequentialHeightFill: root.editorVm ? root.editorVm.sequentialHeightFill : null
-                    // P15.11: drag-time preview flag -- while a Move/Rotate/
-                    // Scale gizmo drag runs, the ViewModel swaps the streams
-                    // to the live upstream hull preview and the renderer
-                    // switches to the NO_FILL color + keeps drawing during
-                    // the drag.
-                    sequentialClearancePreviewMode: root.editorVm ? root.editorVm.sequentialClearancePreviewMode : false
-                    bedDepth: root.editorVm ? root.editorVm.bedDepth : 220
-                    bedOriginX: root.editorVm ? root.editorVm.bedOriginX : 0
-                    bedOriginY: root.editorVm ? root.editorVm.bedOriginY : 0
-                    bedShapeType: root.editorVm ? root.editorVm.bedShapeType : 0
-                    bedDiameter: root.editorVm ? root.editorVm.bedDiameter : 220
-                    // Phase 100 (WTREAD-01): wire the real post-slice wipe-tower
-                    // geometry (from Print::wipe_tower_data() via SliceService ->
-                    // EditorViewModel) into the GLViewport Q_PROPERTYs so the real
-                    // dims reach the renderer's m_wipeTowerDirty rebuild path
-                    // (RhiViewportRenderer::uploadWipeTowerBuffer, .cpp:1064-1095).
-                    // Closes the WT-VIEWPORT-DEFAULTS unbound gap (99-GAP-MATRIX).
-                    // showWipeTower is the WTREAD-02 gate (has_wipe_tower()):
-                    // false on single-material slices so no placeholder box
-                    // leaks. Defaults match RhiViewport.h:304-309 (10/10/50/100/25)
-                    // for the null-editorVm / pre-slice path.
-                    showWipeTower: root.editorVm ? root.editorVm.showWipeTower : false
-                    wipeTowerWidth: root.editorVm ? root.editorVm.wipeTowerWidth : 10
-                    wipeTowerDepth: root.editorVm ? root.editorVm.wipeTowerDepth : 10
-                    wipeTowerHeight: root.editorVm ? root.editorVm.wipeTowerHeight : 50
-                    wipeTowerX: root.editorVm ? root.editorVm.wipeTowerX : 100
-                    wipeTowerZ: root.editorVm ? root.editorVm.wipeTowerZ : 25
-                    // Phase 109 (WTMESH-01/02): Option B real-mesh bindings.
-                    // hasRealMesh gates the renderer branch (true -> real
-                    // convex-hull mesh from the slice engine; false -> Option A
-                    // dimensioned box, Phase 99 Frozen Decision 2 baseline).
-                    // meshVertices carries the flattened XYZ triples (libslic3r
-                    // world frame). Default hasRealMesh=false so the pre-slice
-                    // and single-material paths take Option A.
-                    wipeTowerHasRealMesh: root.editorVm ? root.editorVm.wipeTowerHasRealMesh : false
-                    wipeTowerMeshVertices: root.editorVm ? root.editorVm.wipeTowerMeshVertices : []
-                    // Phase 121 (PAINT-02/PAINT-03): paint overlay reverse-channel
-                    // + brush params. paintOverlayData carries the flattened
-                    // painted-facet byte stream from EditorViewModel (bound for
-                    // both the RHI + Software paths). The brush params (radius,
-                    // cursor type, paint state) are sourced per-gizmoMode from the
-                    // matching editorVm brush property set. brushMouseScreenX/Y +
-                    // brushButtonState are driven by the C++ mouse handlers inside
-                    // RhiViewport (updateBrushCursorState) -- NOT bound from QML.
-                    paintOverlayData: root.editorVm ? root.editorVm.paintOverlayData : null
-                    // Phase HOLLOW: drain-hole marker disc byte stream
-                    // (same byte-pipe pattern as paintOverlayData).
-                    hollowMarkerData: root.editorVm ? root.editorVm.hollowMarkerData : null
-                    // v5.13: connector-pin marker byte stream (same pipe pattern).
-                    advancedCutMarkerData: root.editorVm ? root.editorVm.advancedCutMarkerData : null
-                    // Phase 220 (HOLLOW-REFRESH): when entering the Hollow
-                    // gizmo, rebuild the marker stream so drain holes loaded
-                    // from 3MF render without a place/delete first.
-                    onGizmoModeChanged: {
-                        // PAINT-MMU-TOOLS: entering a paint gizmo routes the
-                        // stroke write-back kind (0=Support, 1=Seam, 2=Mmu).
-                        // Upstream each gizmo instance writes its own
-                        // FacetsAnnotation member (GLGizmoPainterBase.hpp:247
-                        // supported/seam/mmu_segmentation facets) -- the Qt6
-                        // port routes the shared PaintEngine commit through
-                        // this kind flag (pure value routing, no geometry).
-                        if (root.editorVm) {
-                            if (gizmoMode === GLViewport.GizmoSupportPaint)
-                                root.editorVm.activePaintKind = 0
-                            else if (gizmoMode === GLViewport.GizmoSeamPaint)
-                                root.editorVm.activePaintKind = 1
-                            else if (gizmoMode === GLViewport.GizmoMmuSegmentation)
-                                root.editorVm.activePaintKind = 2
-                        }
-                        // Phase 220 (HOLLOW-REFRESH): entering Hollow rebuilds
-                        // the marker stream.
-                        if (gizmoMode === GLViewport.GizmoHollow && root.editorVm)
-                            root.editorVm.refreshHollowMarkers()
-                        // v5.13: entering AdvancedCut rebuilds the pin markers.
-                        else if (gizmoMode === GLViewport.GizmoAdvancedCut && root.editorVm)
-                            root.editorVm.refreshAdvancedCutConnectors()
-                    }
-                    extrudersColors: root.editorVm ? root.editorVm.extrudersColors : []
-                    // v5.12: camera preferences wired from settingsViewModel
-                    reverseZoom: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.reverseZoom : false
-                    zoomToMouse: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.zoomToMouse : true
-                    freeCamera: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.freeCamera : false
-                    // P15.11 (SIDEBAR-LOCAL-AXES): orient the sidebar transform
-                    // hint arrows on the selected object's local axes
-                    // (upstream Selection.cpp orient_matrix). Re-evaluates via
-                    // stateChanged on every selection change.
-                    hintLocalRotation: root.editorVm ? root.editorVm.selectedHintLocalRotation : []
-                    // v5.16 (NAVIGATOR): show_3d_navigator (default on).
-                    navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
-                    navigatorBottomOffset: root.targetViewportBottomInset
-                    cameraNavStyle: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.cameraNavStyle : 0
-                    brushRadius: root.editorVm ? _activeBrushRadius() : 2
-                    brushCursorType: root.editorVm ? _activeBrushCursorType() : 1
-                    paintState: root.editorVm ? _activePaintState() : 1
-                    currentPlateIndex: root.editorVm ? root.editorVm.currentPlateIndex : 0
-                    plateCount: root.editorVm ? root.editorVm.plateCount : 0
-                    activePlateObjectIndices: root.editorVm ? root.editorVm.activePlateObjectIndices : []
-                    meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
-                    meshBatchVolumeIndices: root.editorVm ? root.editorVm.meshBatchVolumeIndices : []
-                    meshBatchInstanceIndices: root.editorVm ? root.editorVm.meshBatchInstanceIndices : []
-                    // P15.1/15.2 (COLOR): per-batch render channels for the upstream
-                    // model coloring (filament color / translucent modifiers / printable).
-                    meshBatchVolumeTypes: root.editorVm ? root.editorVm.meshBatchVolumeTypes : []
-                    meshBatchExtruderIds: root.editorVm ? root.editorVm.meshBatchExtruderIds : []
-                    meshBatchPrintableFlags: root.editorVm ? root.editorVm.meshBatchPrintableFlags : []
-                    // S3: per-batch instance->world transform channel -- the ONLY
-                    // payload that moves on a transform edit under the decomposed
-                    // mesh blob (the blob itself is byte-stable), so gizmo drags
-                    // reach the renderer without a mesh refresh.
-                    meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
-                    selectedSourceObjectIndex: root.editorVm ? root.editorVm.selectedSourceObjectIndex : -1
-                    // P15.11 (MULTICENTER): the gizmo pivot + white selection-center
-                    // sphere + corner-tick highlight box anchor on the union AABB of
-                    // ALL selected objects (upstream Selection::get_bounding_box()).
-                    selectedSourceObjectIndices: root.editorVm ? root.editorVm.selectedSourceObjectIndices : []
-                    onObjectPickedSource: function(sourceIndex) {
-                        if (!root.editorVm)
-                            return
-                        // Upstream GLCanvas3D LeftUp empty-canvas branch: a
-                        // -1 pick is the empty-canvas deselect (deselect_all).
-                        if (sourceIndex < 0)
-                            root.editorVm.clearObjectSelection()
-                        else
-                            root.editorVm.selectSourceObject(sourceIndex)
-                    }
-                    // SEL-MODIFIERS-RECT (upstream GLCanvas3D.cpp:4135 and
-                    // 4152-4168, KBShortcutsDialog.cpp:235-236): Ctrl+click
-                    // toggles the clicked object in/out of the selection,
-                    // Alt+click selects the volume (part) under the cursor.
-                    // Pure forwarding -- the selection state changes live in
-                    // EditorViewModel.
-                    onObjectPickedSourceWithModifiers: function(sourceIndex, volumeIndex, modifiers) {
-                        if (!root.editorVm)
-                            return
-                        if ((modifiers & Qt.ControlModifier) !== 0)
-                            root.editorVm.toggleSourceObjectSelection(sourceIndex)
-                        else if ((modifiers & Qt.AltModifier) !== 0)
-                            root.editorVm.selectVolumeBySource(sourceIndex, volumeIndex)
-                    }
-                    // SEL-MODIFIERS-RECT (upstream m_rectangle_selection,
-                    // GLCanvas3D.cpp:1872 + 3506-3508 + 4384-4391): a finished
-                    // Shift(+Alt) rubber-band stroke. The viewport already
-                    // resolved the contained source objects in C++; QML only
-                    // forwards modifiers + rect + indices to the Backend
-                    // method that owns the selection change.
-                    onRectangleSelectionFinished: function(modifiers, rect, containedIndices) {
-                        if (root.editorVm)
-                            root.editorVm.selectObjectsInRect(modifiers, rect, containedIndices)
-                    }
-                    onContextMenuRequested: function(targetKind, sourceObjectIndex, volumeIndex, instanceIndex, plateIndex, popupX, popupY) {
-                        if (!root.editorVm)
-                            return
-                        var family = root.editorVm.synchronizeViewportContext(
-                                    targetKind, sourceObjectIndex, volumeIndex,
-                                    instanceIndex, plateIndex)
-                        if (family >= 0)
-                            prepareContextMenus.openResolved(family, popupX, popupY)
-                    }
-                    onGizmoDragBegin: {
-                        if (root.editorVm) {
-                            viewport3d.contextToolInputCaptured = true
-                            root.activeGizmoDragMode = viewport3d.gizmoMode
-                            if (root.activeGizmoDragMode === GLViewport.GizmoRotate)
-                                root.editorVm.beginGizmoRotateDrag()
-                            else if (root.activeGizmoDragMode === GLViewport.GizmoScale)
-                                root.editorVm.beginGizmoScaleDrag()
-                            else
-                                root.editorVm.beginGizmoMoveDrag()
-                        }
-                    }
-                    onGizmoMoveRequested: function(worldDelta) {
-                        if (root.editorVm)
-                            root.editorVm.applyGizmoMoveDelta(worldDelta.x, worldDelta.y, worldDelta.z)
-                    }
-                    onGizmoRotateRequested: function(axis, radians) {
-                        if (root.editorVm)
-                            root.editorVm.applyGizmoRotateDelta(axis, radians)
-                    }
-                    onGizmoScaleRequested: function(axis, factor) {
-                        if (root.editorVm)
-                            root.editorVm.applyGizmoScaleFactor(axis, factor)
-                    }
-                    onGizmoDragEnd: {
-                        if (root.editorVm) {
-                            viewport3d.contextToolInputCaptured = false
-                            if (root.activeGizmoDragMode === GLViewport.GizmoRotate)
-                                root.editorVm.endGizmoRotateDrag()
-                            else if (root.activeGizmoDragMode === GLViewport.GizmoScale)
-                                root.editorVm.endGizmoScaleDrag()
-                            else
-                                root.editorVm.endGizmoMoveDrag()
-                        }
-                    }
-                    // CAM-PARITY: bed drag-move (upstream LeftDown on a volume
-                    // arms the move drag, GLCanvas3D.cpp:4508-4526; dragging
-                    // moves the object across the bed instead of orbiting).
-                    // Same begin/apply/end contract as the gizmo move: the
-                    // ViewModel coalesces the stroke into one undo entry.
-                    onBedDragMoveBegin: {
-                        if (root.editorVm) {
-                            viewport3d.contextToolInputCaptured = true
-                            root.editorVm.beginGizmoMoveDrag()
-                        }
-                    }
-                    onBedDragMoveRequested: function(worldDelta) {
-                        if (root.editorVm)
-                            root.editorVm.applyGizmoMoveDelta(worldDelta.x, worldDelta.y, worldDelta.z)
-                    }
-                    onBedDragMoveEnd: {
-                        if (root.editorVm) {
-                            viewport3d.contextToolInputCaptured = false
-                            root.editorVm.endGizmoMoveDrag()
-                        }
-                    }
-                    // Phase 115 (MEASURE-04): wire the snap UX (mouse-move ->
-                    // stage-2 pick -> getFeature -> Shift toggle -> visual
-                    // feedback + two-click measurement). The RhiViewport emits
-                    // these only while gizmoMode === GizmoMeasure; the ViewModel
-                    // runs the two-stage pick (Phase 113 stage-2) +
-                    // MeasureEngine::getFeature (Phase 114) and updates the
-                    // measure* readouts live. Shift forces PointSelection;
-                    // default is FeatureSelection (mirrors upstream
-                    // GLGizmoMeasure.cpp:409-442).
-                    //
-                    // The handler forwards the world-space pick inputs opaquely
-                    // to the ViewModel -- no picking or geometry-hit logic lives
-                    // in QML (the rhiViewportSelectionPickingBridgeStaysCppOwned
-                    // audit enforces this). Parameter names mirror the C++ signal.
-                    onMeasurePickRequested: function(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld) {
-                        if (root.editorVm)
-                            root.editorVm.pickMeasureFeatureAt(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld)
-                    }
-                    onMeasureHoverLeft: {
-                        if (root.editorVm)
-                            root.editorVm.clearMeasureReadout()
-                    }
-                    // Phase 120 (PAINT-01): forward the paint-gizmo pick (brush
-                    // down/drag) to the ViewModel. Same opaque-forward contract
-                    // as onMeasurePickRequested -- no picking or geometry-hit
-                    // logic in QML. Parameter names mirror the C++ signal.
-                    // Phase 240 (GIZ-02): smart-fill picks arrive on the
-                    // dedicated smartFillPickRequested signal (brush picks keep
-                    // this one; the trailing smartFill flag is always 0 here).
-                    onPaintPickRequested: function(worldOrigin, worldDirection, cameraPosition, cameraForward, pickedSourceIndex, brushRadius, cursorType, paintState, smartFill) {
-                        if (root.editorVm && !smartFill)
-                            root.editorVm.paintAtFacet(-1, -1, -1, 0.0, 0.0, 0.0, paintState, brushRadius, cursorType, pickedSourceIndex, worldOrigin, worldDirection, cameraPosition, cameraForward)
-                    }
-                    // Phase 240 (GIZ-02): smart (seed) fill pick -- routed to
-                    // EditorViewModel::smartFillAtFacet (upstream SMART_FILL
-                    // tool: seed_fill_select_triangles + seed_fill_apply_on_
-                    // triangles). Opaque-forward contract as above.
-                    onSmartFillPickRequested: function(worldOrigin, worldDirection, cameraForward, pickedSourceIndex, paintState, smartFillAngle, overhangsOnly, overhangAngle) {
-                        if (root.editorVm)
-                            root.editorVm.smartFillAtFacet(paintState, smartFillAngle, overhangsOnly, overhangAngle, pickedSourceIndex, worldOrigin, worldDirection, cameraForward)
-                    }
-                    // PAINT-MMU-TOOLS: bucket (connected-region) fill pick --
-                    // routed to EditorViewModel::bucketFillAtFacet (upstream
-                    // POINTER brush angle -1 propagate false / BUCKET_FILL
-                    // tool edge-detection angle propagate true,
-                    // GLGizmoPainterBase.cpp:778-787). Opaque-forward contract
-                    // as above.
-                    onBucketFillPickRequested: function(worldOrigin, worldDirection, cameraForward, pickedSourceIndex, paintState, seedFillAngle, propagate) {
-                        if (root.editorVm)
-                            root.editorVm.bucketFillAtFacet(paintState, seedFillAngle, propagate, pickedSourceIndex, worldOrigin, worldDirection, cameraForward)
-                    }
-                    // PAINT-MMU-TOOLS: height-range pick -- routed to
-                    // EditorViewModel::paintHeightRangeAt (upstream
-                    // HEIGHT_RANGE brush: world-Z anchor band painted across
-                    // every part volume, GLGizmoPainterBase.cpp:703-733).
-                    onHeightRangePickRequested: function(worldOrigin, worldDirection, cameraPosition, cameraForward, pickedSourceIndex, paintState, height) {
-                        if (root.editorVm)
-                            root.editorVm.paintHeightRangeAt(paintState, height, pickedSourceIndex, worldOrigin, worldDirection, cameraPosition, cameraForward)
-                    }
-                    // PAINT-MMU-TOOLS: Ctrl+wheel stepped the height-range
-                    // band span in the viewport; write it back into the
-                    // ViewModel so the band + panel slider follow (same
-                    // opaque-value forward contract as onGapAreaTuned).
-                    onHeightRangeTuned: function(height) {
-                        if (root.editorVm)
-                            root.editorVm.paintHeightRange = height
-                    }
-                    // PAINT-GAPFILL-PORT: Ctrl+wheel stepped the gap-fill area
-                    // threshold in the viewport; write it back into the
-                    // ViewModel so the -3 fragment overlay + panel slider
-                    // follow (same opaque-value forward contract -- no logic
-                    // in QML).
-                    onGapAreaTuned: function(gapArea) {
-                        if (root.editorVm)
-                            root.editorVm.supportPaintGapArea = gapArea
-                    }
-                    // PAINT-ALT-WHEEL-CLIP: Alt+wheel swept the cross-section
-                    // (clipping) plane ratio in the viewport; write it back
-                    // into the ViewModel so the clipped-side pick rejection +
-                    // the panel sliders follow (opaque-value forward contract,
-                    // no logic in QML).
-                    onPaintClippingTuned: function(position) {
-                        if (root.editorVm)
-                            root.editorVm.paintClippingPosition = position
-                    }
-                    // Phase 240 (GIZ-03): flatten hover highlight + click-to-
-                    // place. The ViewModel runs the stage-2 pick; hover updates
-                    // the highlight stream, click rotates the picked facet down.
-                    onFlattenHoverRequested: function(worldOrigin, worldDirection, pickedSourceIndex) {
-                        if (root.editorVm)
-                            root.editorVm.flattenHoverPick(pickedSourceIndex, worldOrigin, worldDirection)
-                    }
-                    onFlattenPickRequested: function(worldOrigin, worldDirection, pickedSourceIndex) {
-                        if (root.editorVm)
-                            root.editorVm.flattenPickFace(pickedSourceIndex, worldOrigin, worldDirection)
-                    }
-                    // Phase 240 (GIZ-04): interactive cut-plane drag (position
-                    // along the axis) + rotation grabbers (plane tilt). Both
-                    // write the editorVm cut state; the render plane follows.
-                    // AdvancedCut mirrors the position into advCutPosition
-                    // (its executor) while the displayed plane tracks
-                    // cutPosition (pre-existing render binding).
-                    onCutPlaneDragRequested: function(position) {
-                        if (!root.editorVm)
-                            return
-                        root.editorVm.cutPosition = position
-                        if (viewport3d.gizmoMode === GLViewport.GizmoAdvancedCut)
-                            root.editorVm.advCutPosition = position
-                    }
-                    onCutPlaneRotateRequested: function(rotationAxis, deltaDegrees) {
-                        if (!root.editorVm)
-                            return
-                        if (viewport3d.gizmoMode === GLViewport.GizmoAdvancedCut) {
-                            if (rotationAxis === 1)
-                                root.editorVm.advCutRotationX = root.editorVm.advCutRotationX + deltaDegrees
-                            else if (rotationAxis === 2)
-                                root.editorVm.advCutRotationY = root.editorVm.advCutRotationY + deltaDegrees
-                            else
-                                root.editorVm.advCutRotationZ = root.editorVm.advCutRotationZ + deltaDegrees
-                            // The displayed plane follows the plain cut state.
-                            if (rotationAxis === 1)
-                                root.editorVm.cutRotationX = root.editorVm.cutRotationX + deltaDegrees
-                            else if (rotationAxis === 2)
-                                root.editorVm.cutRotationY = root.editorVm.cutRotationY + deltaDegrees
-                            else
-                                root.editorVm.cutRotationZ = root.editorVm.cutRotationZ + deltaDegrees
-                        } else {
-                            if (rotationAxis === 1)
-                                root.editorVm.cutRotationX = root.editorVm.cutRotationX + deltaDegrees
-                            else if (rotationAxis === 2)
-                                root.editorVm.cutRotationY = root.editorVm.cutRotationY + deltaDegrees
-                            else
-                                root.editorVm.cutRotationZ = root.editorVm.cutRotationZ + deltaDegrees
-                        }
-                    }
-                    // Phase HOLLOW: forward the hollow-gizmo click to the
-                    // ViewModel, which runs the stage-2 surface hit test and
-                    // appends a sla::DrainHole at the mesh-local hit point.
-                    // Same opaque-forward contract as the measure/paint handlers.
-                    onHollowPickRequested: function(worldOrigin, worldDirection, pickedSourceIndex) {
-                        if (root.editorVm)
-                            root.editorVm.placeHollowPoint(pickedSourceIndex, worldOrigin, worldDirection)
-                    }
-                    // v5.13: forward the AdvancedCut click to the ViewModel,
-                    // which places a connector pin (no-ops when the connectors
-                    // toggle is off). Opaque-forward contract, same as hollow.
-                    onAdvancedCutPickRequested: function(worldOrigin, worldDirection, pickedSourceIndex) {
-                        if (root.editorVm)
-                            root.editorVm.placeAdvancedCutConnector(pickedSourceIndex, worldOrigin, worldDirection)
-                    }
-                    cutAxis: root.editorVm ? root.editorVm.cutAxis : 2
-                    cutPosition: root.editorVm ? root.editorVm.cutPosition : 0.0
-                    // Phase 240 (GIZ-04): interactive plane tilt state.
-                    cutRotationX: root.editorVm ? root.editorVm.cutRotationX : 0
-                    cutRotationY: root.editorVm ? root.editorVm.cutRotationY : 0
-                    cutRotationZ: root.editorVm ? root.editorVm.cutRotationZ : 0
-                    // Phase 240 (GIZ-05): measure overlay line stream + the
-                    // flatten hover facet stream (same byte-pipe pattern).
-                    measureOverlayData: root.editorVm ? root.editorVm.measureOverlayData : null
-                    flattenHoverData: root.editorVm ? root.editorVm.flattenHoverData : null
-                    // Phase 240 (GIZ-02): smart-fill params for the paint path.
-                    paintToolType: root.editorVm ? root.editorVm.supportPaintToolType : 0
-                    smartFillAngle: root.editorVm ? root.editorVm.supportPaintSmartFillAngle : 30
-                    // PAINT-MMU-TOOLS: the MMU gizmo's own tool chip +
-                    // bucket edge detection + height-range band span (upstream
-                    // GLGizmoMmuSegmentation m_current_tool /
-                    // m_detect_geometry_edge / m_cursor_height). The viewport
-                    // routes MMU picks by these before the shared channels.
-                    mmuPaintTool: root.editorVm ? root.editorVm.mmuPaintTool : 0
-                    mmuBucketEdgeDetection: root.editorVm ? root.editorVm.mmuBucketEdgeDetection : false
-                    brushHeightRange: root.editorVm ? root.editorVm.paintHeightRange : 0.2
-                    // PAINT-GAPFILL-PORT: gap-fill area threshold for the
-                    // Ctrl+wheel step (the wheel value round-trips back via
-                    // onGapAreaTuned below).
-                    gapArea: root.editorVm ? root.editorVm.supportPaintGapArea : 1
-                    // PAINT-ALT-WHEEL-CLIP: cross-section plane ratio for the
-                    // Alt+wheel sweep (the wheel value round-trips back via
-                    // onPaintClippingTuned above).
-                    paintClippingPosition: root.editorVm ? root.editorVm.paintClippingPosition : 0
-                    paintOnOverhangsOnly: root.editorVm ? root.editorVm.supportPaintOnOverhangsOnly : false
-                    paintOverhangAngle: root.editorVm ? root.editorVm.supportPaintOverhangAngle : 0
 
-                    // Undo/Redo chords are owned by main.qml (StandardKey.Undo /
-                    // StandardKey.Redo, gated on the Prepare page and
-                    // textEditHoldFocus). A second Shortcut for the same
-                    // sequence here made Qt resolve the chord as ambiguous
-                    // (activatedAmbiguously) so neither handler ever fired.
+                    Loader {
+                        id: standaloneViewportLoader
+                        anchors.fill: parent
+                        active: !root.sharedViewport
+                        sourceComponent: Component {
+                            GLViewport {
+                                canvasType: GLViewport.CanvasView3D
+                                plateIconStates: viewportArea.plateIconStates
+                                uniformScale: root.editorVm ? root.editorVm.uniformScale : true
+                                renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
+                                bedWidth: root.editorVm ? root.editorVm.bedWidth : 220
+                                bedDepth: root.editorVm ? root.editorVm.bedDepth : 220
+                                bedOriginX: root.editorVm ? root.editorVm.bedOriginX : 0
+                                bedOriginY: root.editorVm ? root.editorVm.bedOriginY : 0
+                                bedShapeType: root.editorVm ? root.editorVm.bedShapeType : 0
+                                bedDiameter: root.editorVm ? root.editorVm.bedDiameter : 220
+                                bedTextureUrl: root.editorVm ? root.editorVm.bedTextureUrl : ""
+                                bedModelMeshData: root.editorVm ? root.editorVm.bedModelMeshData : ""
+                                bedTypeTexturesActive: root.editorVm ? root.editorVm.bedTypeTexturesActive : false
+                                bedCaliLinesActive: root.editorVm ? root.editorVm.bedCaliLinesActive : false
+                                bedTypeImagesDir: root.editorVm ? root.editorVm.bedTypeImagesDir : ""
+                                currentPlateBedType: root.editorVm ? root.editorVm.currentPlateBedType : 0
+                                bedExcludeAreas: root.editorVm ? root.editorVm.bedExcludeAreas : []
+                                bedPrintableHeight: root.editorVm ? root.editorVm.printableHeight : 0
+                                bedHeightToRod: root.editorVm ? root.editorVm.bedHeightToRod : 0
+                                bedHeightToLid: root.editorVm ? root.editorVm.bedHeightToLid : 0
+                                bedHeightLimitActive: root.editorVm
+                                                      && root.editorVm.resolvedPlatePrintSequence(root.editorVm.currentPlateIndex) === 2
+                                sequentialClearanceActive: root.editorVm
+                                                      && root.editorVm.resolvedPlatePrintSequence(root.editorVm.currentPlateIndex) === 2
+                                sequentialClearanceOutline: root.editorVm ? root.editorVm.sequentialClearanceOutline : null
+                                sequentialClearanceFill: root.editorVm ? root.editorVm.sequentialClearanceFill : null
+                                sequentialHeightFill: root.editorVm ? root.editorVm.sequentialHeightFill : null
+                                sequentialClearancePreviewMode: root.editorVm ? root.editorVm.sequentialClearancePreviewMode : false
+                                showWipeTower: root.editorVm ? root.editorVm.showWipeTower : false
+                                wipeTowerWidth: root.editorVm ? root.editorVm.wipeTowerWidth : 10
+                                wipeTowerDepth: root.editorVm ? root.editorVm.wipeTowerDepth : 10
+                                wipeTowerHeight: root.editorVm ? root.editorVm.wipeTowerHeight : 50
+                                wipeTowerX: root.editorVm ? root.editorVm.wipeTowerX : 100
+                                wipeTowerZ: root.editorVm ? root.editorVm.wipeTowerZ : 25
+                                wipeTowerHasRealMesh: root.editorVm ? root.editorVm.wipeTowerHasRealMesh : false
+                                wipeTowerMeshVertices: root.editorVm ? root.editorVm.wipeTowerMeshVertices : []
+                                paintOverlayData: root.editorVm ? root.editorVm.paintOverlayData : null
+                                hollowMarkerData: root.editorVm ? root.editorVm.hollowMarkerData : null
+                                advancedCutMarkerData: root.editorVm ? root.editorVm.advancedCutMarkerData : null
+                                extrudersColors: root.editorVm ? root.editorVm.extrudersColors : []
+                                reverseZoom: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.reverseZoom : false
+                                zoomToMouse: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.zoomToMouse : true
+                                freeCamera: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.freeCamera : false
+                                hintLocalRotation: root.editorVm ? root.editorVm.selectedHintLocalRotation : []
+                                navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
+                                navigatorBottomOffset: root.targetViewportBottomInset
+                                cameraNavStyle: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.cameraNavStyle : 0
+                                brushRadius: root.editorVm ? _activeBrushRadius() : 2
+                                brushCursorType: root.editorVm ? _activeBrushCursorType() : 1
+                                paintState: root.editorVm ? _activePaintState() : 1
+                                currentPlateIndex: root.editorVm ? root.editorVm.currentPlateIndex : 0
+                                plateCount: root.editorVm ? root.editorVm.plateCount : 0
+                                activePlateObjectIndices: root.editorVm ? root.editorVm.activePlateObjectIndices : []
+                                meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
+                                meshBatchVolumeIndices: root.editorVm ? root.editorVm.meshBatchVolumeIndices : []
+                                meshBatchInstanceIndices: root.editorVm ? root.editorVm.meshBatchInstanceIndices : []
+                                meshBatchVolumeTypes: root.editorVm ? root.editorVm.meshBatchVolumeTypes : []
+                                meshBatchExtruderIds: root.editorVm ? root.editorVm.meshBatchExtruderIds : []
+                                meshBatchPrintableFlags: root.editorVm ? root.editorVm.meshBatchPrintableFlags : []
+                                meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
+                                selectedSourceObjectIndex: root.editorVm ? root.editorVm.selectedSourceObjectIndex : -1
+                                selectedSourceObjectIndices: root.editorVm ? root.editorVm.selectedSourceObjectIndices : []
+                                cutAxis: root.editorVm ? root.editorVm.cutAxis : 2
+                                cutPosition: root.editorVm ? root.editorVm.cutPosition : 0.0
+                                cutRotationX: root.editorVm ? root.editorVm.cutRotationX : 0
+                                cutRotationY: root.editorVm ? root.editorVm.cutRotationY : 0
+                                cutRotationZ: root.editorVm ? root.editorVm.cutRotationZ : 0
+                                measureOverlayData: root.editorVm ? root.editorVm.measureOverlayData : null
+                                flattenHoverData: root.editorVm ? root.editorVm.flattenHoverData : null
+                                paintToolType: root.editorVm ? root.editorVm.supportPaintToolType : 0
+                                smartFillAngle: root.editorVm ? root.editorVm.supportPaintSmartFillAngle : 30
+                                mmuPaintTool: root.editorVm ? root.editorVm.mmuPaintTool : 0
+                                mmuBucketEdgeDetection: root.editorVm ? root.editorVm.mmuBucketEdgeDetection : false
+                                brushHeightRange: root.editorVm ? root.editorVm.paintHeightRange : 0.2
+                                gapArea: root.editorVm ? root.editorVm.supportPaintGapArea : 1
+                                paintClippingPosition: root.editorVm ? root.editorVm.paintClippingPosition : 0
+                                paintOnOverhangsOnly: root.editorVm ? root.editorVm.supportPaintOnOverhangsOnly : false
+                                paintOverhangAngle: root.editorVm ? root.editorVm.supportPaintOverhangAngle : 0
+                            }
+                        }
+                    }
 
-                    // Upstream Plater::load_model does NOT touch the camera on
-                    // import — the bed view stays as-is, and the camera only
-                    // moves on explicit user action (fit button / view select /
-                    // zoom keys; BBLTopbar wires the fit button to
-                    // applyFitHintIfReady). The former stateChanged/visible/
-                    // onCompleted auto-refits here were a self-invented
-                    // zoom-to-object that threw the bed out of frame after
-                    // every import and re-refit on every page switch.
                     DropArea {
                         anchors.fill: parent
                         keys: ["text/uri-list"]
                         onDropped: (drop) => {
                             if (drop.hasUrls && drop.urls.length > 0 && root.editorVm) {
-                                // Phase 240 (GIZ-06): a dropped .svg goes through
-                                // the SVG workbench (upstream GLGizmoSVG): the
-                                // drop point resolves to a bed point and the SVG
-                                // object is placed there. Other files keep the
-                                // model-import path.
                                 const url = drop.urls[0].toString()
                                 if (url.toLowerCase().endsWith(".svg")) {
-                                    var bed = viewport3d.screenToBedPoint(drop.x, drop.y)
+                                    var bed = viewport3d ? viewport3d.screenToBedPoint(drop.x, drop.y) : Qt.point(NaN, NaN)
                                     if (!isNaN(bed.x) && !isNaN(bed.y)
                                             && root.editorVm.placeSvgAtBedPoint(url, bed.x, bed.y) >= 0) {
                                         return
@@ -2255,6 +1887,198 @@ Item {
                                 }
                             }
                         }
+                    }
+                }
+
+                Connections {
+                    target: root.viewport3d
+                    enabled: root.visible && root.viewport3d !== null
+
+                    function onPlateIconActivated(plateIndex, iconId) {
+                        viewportArea.handlePlateIconActivated(plateIndex, iconId)
+                    }
+                    function onPlateBodyPicked(plateIndex) {
+                        if (root.editorVm)
+                            root.editorVm.setCurrentPlateIndex(plateIndex)
+                    }
+                    function onGizmoModeChanged() {
+                        if (!root.viewport3d || !root.editorVm)
+                            return
+                        const mode = root.viewport3d.gizmoMode
+                        if (mode === GLViewport.GizmoSupportPaint)
+                            root.editorVm.activePaintKind = 0
+                        else if (mode === GLViewport.GizmoSeamPaint)
+                            root.editorVm.activePaintKind = 1
+                        else if (mode === GLViewport.GizmoMmuSegmentation)
+                            root.editorVm.activePaintKind = 2
+                        if (mode === GLViewport.GizmoHollow)
+                            root.editorVm.refreshHollowMarkers()
+                        else if (mode === GLViewport.GizmoAdvancedCut)
+                            root.editorVm.refreshAdvancedCutConnectors()
+                    }
+                    function onObjectPickedSource(sourceIndex) {
+                        if (!root.editorVm)
+                            return
+                        if (sourceIndex < 0)
+                            root.editorVm.clearObjectSelection()
+                        else
+                            root.editorVm.selectSourceObject(sourceIndex)
+                    }
+                    function onObjectPickedSourceWithModifiers(sourceIndex, volumeIndex, modifiers) {
+                        if (!root.editorVm)
+                            return
+                        if ((modifiers & Qt.ControlModifier) !== 0)
+                            root.editorVm.toggleSourceObjectSelection(sourceIndex)
+                        else if ((modifiers & Qt.AltModifier) !== 0)
+                            root.editorVm.selectVolumeBySource(sourceIndex, volumeIndex)
+                    }
+                    function onRectangleSelectionFinished(modifiers, rect, containedIndices) {
+                        if (root.editorVm)
+                            root.editorVm.selectObjectsInRect(modifiers, rect, containedIndices)
+                    }
+                    function onContextMenuRequested(targetKind, sourceObjectIndex, volumeIndex, instanceIndex, plateIndex, popupX, popupY) {
+                        if (!root.editorVm)
+                            return
+                        var family = root.editorVm.synchronizeViewportContext(
+                                    targetKind, sourceObjectIndex, volumeIndex,
+                                    instanceIndex, plateIndex)
+                        if (family >= 0)
+                            prepareContextMenus.openResolved(family, popupX, popupY)
+                    }
+                    function onGizmoDragBegin() {
+                        if (root.editorVm && root.viewport3d) {
+                            root.viewport3d.contextToolInputCaptured = true
+                            root.activeGizmoDragMode = root.viewport3d.gizmoMode
+                            if (root.activeGizmoDragMode === GLViewport.GizmoRotate)
+                                root.editorVm.beginGizmoRotateDrag()
+                            else if (root.activeGizmoDragMode === GLViewport.GizmoScale)
+                                root.editorVm.beginGizmoScaleDrag()
+                            else
+                                root.editorVm.beginGizmoMoveDrag()
+                        }
+                    }
+                    function onGizmoMoveRequested(worldDelta) {
+                        if (root.editorVm)
+                            root.editorVm.applyGizmoMoveDelta(worldDelta.x, worldDelta.y, worldDelta.z)
+                    }
+                    function onGizmoRotateRequested(axis, radians) {
+                        if (root.editorVm)
+                            root.editorVm.applyGizmoRotateDelta(axis, radians)
+                    }
+                    function onGizmoScaleRequested(axis, factor) {
+                        if (root.editorVm)
+                            root.editorVm.applyGizmoScaleFactor(axis, factor)
+                    }
+                    function onGizmoDragEnd() {
+                        if (root.editorVm && root.viewport3d) {
+                            root.viewport3d.contextToolInputCaptured = false
+                            if (root.activeGizmoDragMode === GLViewport.GizmoRotate)
+                                root.editorVm.endGizmoRotateDrag()
+                            else if (root.activeGizmoDragMode === GLViewport.GizmoScale)
+                                root.editorVm.endGizmoScaleDrag()
+                            else
+                                root.editorVm.endGizmoMoveDrag()
+                        }
+                    }
+                    function onBedDragMoveBegin() {
+                        if (root.editorVm && root.viewport3d) {
+                            root.viewport3d.contextToolInputCaptured = true
+                            root.editorVm.beginGizmoMoveDrag()
+                        }
+                    }
+                    function onBedDragMoveRequested(worldDelta) {
+                        if (root.editorVm)
+                            root.editorVm.applyGizmoMoveDelta(worldDelta.x, worldDelta.y, worldDelta.z)
+                    }
+                    function onBedDragMoveEnd() {
+                        if (root.editorVm && root.viewport3d) {
+                            root.viewport3d.contextToolInputCaptured = false
+                            root.editorVm.endGizmoMoveDrag()
+                        }
+                    }
+                    function onMeasurePickRequested(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld) {
+                        if (root.editorVm)
+                            root.editorVm.pickMeasureFeatureAt(worldOrigin, worldDirection, pickedSourceIndex, shiftHeld)
+                    }
+                    function onMeasureHoverLeft() {
+                        if (root.editorVm)
+                            root.editorVm.clearMeasureReadout()
+                    }
+                    function onPaintPickRequested(worldOrigin, worldDirection, cameraPosition, cameraForward, pickedSourceIndex, brushRadius, cursorType, paintState, smartFill) {
+                        if (root.editorVm && !smartFill)
+                            root.editorVm.paintAtFacet(-1, -1, -1, 0.0, 0.0, 0.0, paintState, brushRadius, cursorType, pickedSourceIndex, worldOrigin, worldDirection, cameraPosition, cameraForward)
+                    }
+                    function onSmartFillPickRequested(worldOrigin, worldDirection, cameraForward, pickedSourceIndex, paintState, smartFillAngle, overhangsOnly, overhangAngle) {
+                        if (root.editorVm)
+                            root.editorVm.smartFillAtFacet(paintState, smartFillAngle, overhangsOnly, overhangAngle, pickedSourceIndex, worldOrigin, worldDirection, cameraForward)
+                    }
+                    function onBucketFillPickRequested(worldOrigin, worldDirection, cameraForward, pickedSourceIndex, paintState, seedFillAngle, propagate) {
+                        if (root.editorVm)
+                            root.editorVm.bucketFillAtFacet(paintState, seedFillAngle, propagate, pickedSourceIndex, worldOrigin, worldDirection, cameraForward)
+                    }
+                    function onHeightRangePickRequested(worldOrigin, worldDirection, cameraPosition, cameraForward, pickedSourceIndex, paintState, height) {
+                        if (root.editorVm)
+                            root.editorVm.paintHeightRangeAt(paintState, height, pickedSourceIndex, worldOrigin, worldDirection, cameraPosition, cameraForward)
+                    }
+                    function onHeightRangeTuned(height) {
+                        if (root.editorVm)
+                            root.editorVm.paintHeightRange = height
+                    }
+                    function onGapAreaTuned(gapArea) {
+                        if (root.editorVm)
+                            root.editorVm.supportPaintGapArea = gapArea
+                    }
+                    function onPaintClippingTuned(position) {
+                        if (root.editorVm)
+                            root.editorVm.paintClippingPosition = position
+                    }
+                    function onFlattenHoverRequested(worldOrigin, worldDirection, pickedSourceIndex) {
+                        if (root.editorVm)
+                            root.editorVm.flattenHoverPick(pickedSourceIndex, worldOrigin, worldDirection)
+                    }
+                    function onFlattenPickRequested(worldOrigin, worldDirection, pickedSourceIndex) {
+                        if (root.editorVm)
+                            root.editorVm.flattenPickFace(pickedSourceIndex, worldOrigin, worldDirection)
+                    }
+                    function onCutPlaneDragRequested(position) {
+                        if (!root.editorVm)
+                            return
+                        root.editorVm.cutPosition = position
+                        if (root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoAdvancedCut)
+                            root.editorVm.advCutPosition = position
+                    }
+                    function onCutPlaneRotateRequested(rotationAxis, deltaDegrees) {
+                        if (!root.editorVm)
+                            return
+                        if (root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoAdvancedCut) {
+                            if (rotationAxis === 1)
+                                root.editorVm.advCutRotationX = root.editorVm.advCutRotationX + deltaDegrees
+                            else if (rotationAxis === 2)
+                                root.editorVm.advCutRotationY = root.editorVm.advCutRotationY + deltaDegrees
+                            else
+                                root.editorVm.advCutRotationZ = root.editorVm.advCutRotationZ + deltaDegrees
+                            if (rotationAxis === 1)
+                                root.editorVm.cutRotationX = root.editorVm.cutRotationX + deltaDegrees
+                            else if (rotationAxis === 2)
+                                root.editorVm.cutRotationY = root.editorVm.cutRotationY + deltaDegrees
+                            else
+                                root.editorVm.cutRotationZ = root.editorVm.cutRotationZ + deltaDegrees
+                        } else {
+                            if (rotationAxis === 1)
+                                root.editorVm.cutRotationX = root.editorVm.cutRotationX + deltaDegrees
+                            else if (rotationAxis === 2)
+                                root.editorVm.cutRotationY = root.editorVm.cutRotationY + deltaDegrees
+                            else
+                                root.editorVm.cutRotationZ = root.editorVm.cutRotationZ + deltaDegrees
+                        }
+                    }
+                    function onHollowPickRequested(worldOrigin, worldDirection, pickedSourceIndex) {
+                        if (root.editorVm)
+                            root.editorVm.placeHollowPoint(pickedSourceIndex, worldOrigin, worldDirection)
+                    }
+                    function onAdvancedCutPickRequested(worldOrigin, worldDirection, pickedSourceIndex) {
+                        if (root.editorVm)
+                            root.editorVm.placeAdvancedCutConnector(pickedSourceIndex, worldOrigin, worldDirection)
                     }
                 }
 

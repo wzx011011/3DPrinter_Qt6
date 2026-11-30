@@ -27,7 +27,6 @@
 #include <memory>
 #include "qml_gui/Renderer/RhiBackendSelector.h"
 #include "qml_gui/Renderer/RhiViewport.h"
-#include "qml_gui/Renderer/SoftwareViewport.h"
 #include "core/model/ConfigOptionFilterProxy.h"
 #include "core/debug/CrashHandlerWin.h"
 
@@ -451,12 +450,12 @@ int main(int argc, char *argv[])
   // path.
   const RhiBackendSelection rhiSelection = selectRhiBackendFromEnvironment();
 
+  if (rhiSelection.useSoftwareWarp) {
+    qputenv("QSG_RHI_PREFER_SOFTWARE_RENDERER", "1");
+    appendStartupLog(QStringLiteral("Using QRhi D3D11 WARP software adapter"));
+  }
   if (rhiSelection.canUseRhi) {
     QQuickWindow::setGraphicsApi(rhiSelection.selectedGraphicsApi);
-  } else {
-    if (rhiSelection.enabled)
-      appendStartupLog(QStringLiteral("QRhi requested but unavailable; falling back to software viewport"));
-    qputenv("QT_QUICK_BACKEND", "software");
   }
 
   // Enable QML debugging output for diagnostics
@@ -565,20 +564,10 @@ int main(int argc, char *argv[])
   if (rhiSelection.enabled)
     appendStartupLog(QStringLiteral("QRhi backend selection: %1").arg(rhiSelection.diagnostics()));
 
-  // Register the stable QML type name. RhiViewport is the default path, with
-  // SoftwareViewport retained as a driver/init fallback when QRhi is
-  // unavailable. S8: both register into the OWzx QML module (the one the
-  // qt_add_qml_module tree declares), so QML needs no separate versioned
-  // import. The same-name swap stays a runtime decision and therefore cannot
-  // be expressed as QML_ELEMENT (one module exposes one name per C++ type);
-  // type resolution merges with the module at runtime (verified: pages
-  // instantiate GLViewport through the module import). qmlcachegen falls back
-  // to interpreted code for GLViewport call sites and resolves them through
-  // this registration at runtime.
-  if (rhiSelection.canUseRhi)
-    qmlRegisterType<RhiViewport>("OWzx", 1, 0, "GLViewport");
-  else
-    qmlRegisterType<SoftwareViewport>("OWzx", 1, 0, "GLViewport");
+  // Register the single QRhi-backed GLViewport type into the OWzx module.
+  // Hardware D3D11/Metal/OpenGL and D3D11 WARP software fallback all run
+  // through RhiViewport with zero parallel QPainter viewport path.
+  qmlRegisterType<RhiViewport>("OWzx", 1, 0, "GLViewport");
 
   // Per-page C++ filter proxies for the params UIs (LeftSidebar pages and
   // SettingsDialog lists) are declared in place from QML. Stays a runtime
