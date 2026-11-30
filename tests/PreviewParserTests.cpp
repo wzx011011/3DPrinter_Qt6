@@ -86,6 +86,10 @@ private slots:
   // release / deferred source-window invariants.
   void test_p1_direct_result_matches_text_parse();
   void test_p1_direct_handoff_releases_and_defers_source_window();
+  // Phase B: off-thread PreviewRenderPackage LRU cache, disk staleness
+  // invalidation, and zero-reparse multi-plate switching.
+  void test_plate_preview_cache_lru_eviction_and_file_invalidation();
+  void test_multi_plate_switch_hits_preview_cache_without_text_reparse();
 
 private:
   QString fixturePath() const;
@@ -1330,6 +1334,126 @@ void PreviewParserTests::test_p1_direct_handoff_releases_and_defers_source_windo
 #else
   QSKIP("Requires HAS_LIBSLIC3R");
 #endif
+}
+
+void PreviewParserTests::test_plate_preview_cache_lru_eviction_and_file_invalidation()
+{
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+
+  auto writeGcode = [&](const QString &name, const QByteArray &content) -> QString {
+    const QString path = tempDir.filePath(name);
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+      return {};
+    if (f.write(content) != qint64(content.size()))
+      return {};
+    f.close();
+    return path;
+  };
+
+  const QByteArray sampleA = "M82\n;TYPE:Outer wall\nG1 X0 Y0 Z0.2 F1200\nG1 X10 Y0 E0.5\n";
+  const QByteArray sampleB = "M82\n;TYPE:Inner wall\nG1 X0 Y0 Z0.2 F1200\nG1 X20 Y0 E1.0\n";
+  const QByteArray sampleC = "M82\n;TYPE:Sparse infill\nG1 X0 Y0 Z0.2 F1200\nG1 X30 Y0 E1.5\n";
+  const QString pathA = writeGcode(QStringLiteral("a.gcode"), sampleA);
+  const QString pathB = writeGcode(QStringLiteral("b.gcode"), sampleB);
+  const QString pathC = writeGcode(QStringLiteral("c.gcode"), sampleC);
+
+  auto pkgA = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(pathA);
+  auto pkgB = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(pathB);
+  auto pkgC = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(pathC);
+  QVERIFY(pkgA && pkgB && pkgC);
+
+  OWzx::PlatePreviewCache cache(OWzx::PlatePreviewCache::kDefaultMaxMemoryBytes, 2);
+  cache.insert(pathA, 0, pkgA);
+  cache.insert(pathB, 1, pkgB);
+  QCOMPARE(cache.entryCount(), 2);
+
+  // Touch pathA so pathB becomes the LRU victim.
+  auto hitA = cache.find(pathA);
+  QVERIFY(hitA.package != nullptr);
+  QCOMPARE(cache.hitCount(), 1);
+
+  // Inserting pathC with maxEntries=2 must evict pathB and keep pathA + pathC.
+  cache.insert(pathC, 2, pkgC);
+  QCOMPARE(cache.entryCount(), 2);
+  QVERIFY(cache.find(pathB).package == nullptr);
+  QVERIFY(cache.find(pathA).package != nullptr);
+  QVERIFY(cache.find(pathC).package != nullptr);
+
+  // Overwriting pathA on disk with different size must auto-invalidate cache.
+  writeGcode(QStringLiteral("a.gcode"), sampleA + "G1 X15 Y0 E0.8\nG1 X25 Y0 E1.2\n");
+  QVERIFY2(cache.find(pathA).package == nullptr,
+           "PlatePreviewCache must invalidate entries whose backing file changed on disk");
+
+  // Plate-key removal drops the associated cached package immediately.
+  cache.removeByPlateKey(2);
+  QVERIFY(cache.find(pathC).package == nullptr);
+}
+
+void PreviewParserTests::test_multi_plate_switch_hits_preview_cache_without_text_reparse()
+{
+  ScopedAppIdentity identity(QStringLiteral("PhaseBPlateCache"));
+
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+
+  const QString plate0Path = slicePrusaFixture(project, slice);
+  if (plate0Path.isEmpty())
+    QSKIP("Slice failed in this environment -- cannot exercise multi-plate preview cache");
+  QVERIFY2(preview.previewReady(), "plate 0 preview must be ready after slice");
+  QTRY_VERIFY_WITH_TIMEOUT(preview.gcodeLineCount() > 0, 30000);
+  QVERIFY2(!preview.fullConfig().isEmpty(), "plate 0 async source index must populate fullConfig");
+  const int plate0Moves = preview.moveCount();
+  const int plate0Lines = preview.gcodeLineCount();
+  QCOMPARE(preview.gcodeTextParseCount(), 0);
+
+  // Clone onto plate 1 and slice plate 1 as well.
+  QVERIFY2(project.clonePlate(0), "clonePlate must create plate 1");
+  QVERIFY(project.setCurrentPlateIndex(1));
+
+  QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+  QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+  slice.startSlice(QStringLiteral("p1_cache_plate1"));
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+  QVERIFY2(finishedSpy.count() > 0 && failedSpy.isEmpty(), "plate 1 slice must succeed");
+  const QString plate1Path = slice.outputPath();
+  QVERIFY2(preview.previewReady(), "plate 1 preview must be ready after slice");
+  QTRY_VERIFY_WITH_TIMEOUT(preview.gcodeLineCount() > 0, 30000);
+  QCOMPARE(preview.gcodeTextParseCount(), 0);
+  QCOMPARE(slice.previewCacheEntryCount(), 2);
+
+  // Switch Plate 1 -> Plate 0 -> Plate 1 via activatePlateResult:
+  // both switches must hit PlatePreviewCache with ZERO disk text re-parses
+  // and immediately preserve the cached source window & config.
+  const qint64 hitsBefore = slice.previewCacheHitCount();
+  QVERIFY(project.setCurrentPlateIndex(0));
+  QVERIFY(slice.activatePlateResult(0));
+  QCOMPARE(preview.moveCount(), plate0Moves);
+  QCOMPARE(preview.gcodeLineCount(), plate0Lines);
+  QVERIFY(!preview.fullConfig().isEmpty());
+  QCOMPARE(preview.gcodeTextParseCount(), 0);
+  QVERIFY2(slice.previewCacheHitCount() > hitsBefore,
+           "switching back to plate 0 must hit PlatePreviewCache");
+
+  const qint64 hitsAfterPlate0 = slice.previewCacheHitCount();
+  QVERIFY(project.setCurrentPlateIndex(1));
+  QVERIFY(slice.activatePlateResult(1));
+  QVERIFY(preview.previewReady());
+  QVERIFY(preview.gcodeLineCount() > 0);
+  QCOMPARE(preview.gcodeTextParseCount(), 0);
+  QVERIFY2(slice.previewCacheHitCount() > hitsAfterPlate0,
+           "switching back to plate 1 must hit PlatePreviewCache");
+
+  // Removing plate 0's result must drop its cache entry cleanly.
+  slice.removePlateResult(0);
+  QCOMPARE(slice.previewCacheEntryCount(), 1);
+
+  if (QFileInfo::exists(plate0Path))
+    QFile::remove(plate0Path);
+  if (QFileInfo::exists(plate1Path))
+    QFile::remove(plate1Path);
 }
 
 QTEST_MAIN(PreviewParserTests)

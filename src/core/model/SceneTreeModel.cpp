@@ -50,7 +50,11 @@ SceneTreeModel::SceneTreeModel(EditorViewModel *viewModel, ProjectService *servi
             this, &SceneTreeModel::rebuild);
     connect(m_viewModel, &EditorViewModel::selectionChanged,
             this, &SceneTreeModel::refreshRows);
-    connect(m_viewModel, &EditorViewModel::stateChanged,
+    connect(m_viewModel, &EditorViewModel::historyAndClipboardChanged,
+            this, &SceneTreeModel::refreshRows);
+    connect(m_viewModel, &EditorViewModel::viewportWarningChanged,
+            this, &SceneTreeModel::refreshRows);
+    connect(m_viewModel, &EditorViewModel::workspaceStatusChanged,
             this, &SceneTreeModel::refreshRows);
   }
   rebuild();

@@ -4453,12 +4453,9 @@ Item {
             // MP5 (dev plan 多盘 2026-10-20): slice-all advance hands the
             // view to the newly-current plate (upstream select_plate_view).
             function onSliceAllAdvanced(plateIndex) { viewport3d.requestZoomToPlate(plateIndex) }
-            // Phase 156 (CLOS-03): on state change (covers project content
-            // changes — arrange/add/move all emit stateChanged), schedule a
-            // session-capture sweep for any plate missing a thumbnail. The
-            // 250ms debounce coalesces bursts (arrange/add/move emit several
-            // stateChanged signals in quick succession).
-            function onStateChanged() { sessionThumbScheduler.restart() }
+            function onSceneTopologyChanged() { sessionThumbScheduler.restart() }
+            function onPlateChanged() { sessionThumbScheduler.restart() }
+            function onTransformChanged() { sessionThumbScheduler.restart() }
         }
 
         // layout-5: the bottom plate-card bar is gone (reference truth and

@@ -822,7 +822,7 @@ Item {
                                     // land on the stale pre-reset window.
                                     Connections {
                                         target: root.previewVm
-                                        function onStateChanged() {
+                                        function onGcodeWindowChanged() {
                                             if (!root.previewVm.isPlaying
                                                 || root.previewVm.currentGcodeRowIndex < 0)
                                                 return

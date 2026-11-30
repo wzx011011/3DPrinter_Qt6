@@ -19,6 +19,7 @@
 // FilamentMapResult POD below. Included here so the POD's mode field has the
 // complete type on every consumer of this header (EditorViewModel, tests).
 #include "core/model/PartPlate.h"
+#include "core/services/PreviewRenderPackage.h"
 
 class ProjectService;
 class AppSettingsService;
@@ -405,6 +406,27 @@ public:
   /// (spec item: "构建完成后及时释放 result，评估与既有预览数据的重复存储").
   void releaseProcessorResult();
 
+  /// Phase B: immutable off-thread preview render packages and per-plate LRU
+  /// cache. Slice workers build PreviewRenderPackage off the GUI thread and
+  /// release the raw GCodeProcessorResult moves vector immediately on the
+  /// worker thread; PreviewViewModel adopts the cached package in O(1).
+  quint64 currentResultId() const { return processorResultId_; }
+  OWzx::PlatePreviewCache::LookupResult cachedPreviewPackage(
+      const QString &gcodePath, quint64 *resultId = nullptr);
+  void cachePreviewPackage(const QString &gcodePath,
+                           int plateResultKey,
+                           std::shared_ptr<const OWzx::PreviewRenderPackage> package);
+  void cachePreviewSourceIndex(const QString &gcodePath,
+                               std::shared_ptr<const OWzx::PreviewSourceIndex> sourceIndex);
+  void setPreferredPreviewPackOptions(const OWzx::PreviewPackOptions &options);
+  void setBuildPreviewPackageEnabled(bool enabled);
+  Q_INVOKABLE qint64 previewCacheHitCount() const;
+  Q_INVOKABLE qint64 previewCacheMissCount() const;
+  Q_INVOKABLE int previewCacheEntryCount() const;
+  size_t previewCacheMemoryBytes() const;
+  void setPreviewCacheMaxMemoryBytes(size_t bytes);
+  void setPreviewCacheMaxEntries(int count);
+
   /// Inject merged preset config before startSlice(), aligned with upstream PresetBundle::full_fff_config.
   /// Values come from the current user-selected printer, filament, and print presets.
   void setMergedPresetConfig(const QHash<QString, QVariant> &config);
@@ -551,6 +573,12 @@ private:
   /// completion lambda / releaseProcessorResult), so no lock is needed.
   std::shared_ptr<Slic3r::GCodeProcessorResult> activeProcessorResult_;
   quint64 processorResultId_ = 0;
+
+  // Phase B: per-plate immutable preview render package LRU cache and
+  // preferred off-thread pre-pack options synced from PreviewViewModel.
+  OWzx::PlatePreviewCache previewCache_;
+  OWzx::PreviewPackOptions preferredPackOptions_ = OWzx::PreviewGeometryBuilder::defaultPrepackOptions();
+  bool buildPreviewPackageEnabled_ = true;
 
   QMap<int, PlateSliceResult> plateResults_;
   QHash<QString, QVariant> mergedPresetConfig_; ///< Merged preset values injected from ConfigViewModel.

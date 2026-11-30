@@ -330,13 +330,9 @@ BackendContext::BackendContext(QObject *parent)
   });
 
   editorViewModel_ = new EditorViewModel(projectService_, sliceService_, this);
-  connect(editorViewModel_, &EditorViewModel::stateChanged, this, &BackendContext::displayProjectTitleChanged);
-  // GAP-7: multi-select info notification (upstream
-  // Plater::bbl_show_objects_info_notification, Plater.cpp:14121-14165 --
-  // entering a multi-selection posts an informational "N objects selected"
-  // notification; leaving it lets the info expire). Post only on the
-  // transition so repeated stateChanged ticks do not stack toasts.
-  connect(editorViewModel_, &EditorViewModel::stateChanged, this, [this]() {
+  connect(editorViewModel_, &EditorViewModel::workspaceStatusChanged,
+          this, &BackendContext::displayProjectTitleChanged);
+  connect(editorViewModel_, &EditorViewModel::selectionChanged, this, [this]() {
     const int count = editorViewModel_ ? editorViewModel_->selectedObjectCount() : 0;
     if (count >= 2 && count != m_lastSelectedObjectsInfoCount)
       postNotification(tr("%1 objects selected").arg(count),
@@ -344,31 +340,21 @@ BackendContext::BackendContext(QObject *parent)
     m_lastSelectedObjectsInfoCount = count;
   });
 
-  // Undo/Redo 框架（对齐上游 UndoRedo）：创建管理器并注入到 EditorViewModel
+  // Undo/Redo manager injected into EditorViewModel.
   auto *undoManager = new UndoRedoManager(this);
   editorViewModel_->setUndoRedoManager(undoManager);
-  // Phase 118 (TICK-02/TICK-03): inject projectService_ so PreviewViewModel can
-  // write tickMarks_ back into libslic3r's plates_custom_gcodes and re-slice.
   previewViewModel_ = new PreviewViewModel(projectService_, sliceService_, this);
-  // Phase 51 SHELL-02/SHELL-03: forward viewmodel stateChanged so shell gates
-  // (canImport/canSlice/isSlicing/canExport/canSave/canUndo/canRedo/isBusy) and
-  // Prepare/Preview state stay live across page round-trips.
-  connect(editorViewModel_, &EditorViewModel::stateChanged, this, [this]() {
-    emit stateChanged();
-  });
-  connect(previewViewModel_, &PreviewViewModel::stateChanged, this, [this]() {
-    emit stateChanged();
-  });
-  // U4: state drivers for the central busy cursor. Direct (same-thread)
-  // connections are what make the synchronous runs work: EditorViewModel
-  // sets arranging/exporting/importing and emits stateChanged BEFORE the
-  // blocking call, so updateGuiBusyCursor applies the override cursor inline,
-  // and the matching reset after the call removes it -- pairing is linear by
-  // construction. The service signals cover the async worker families
-  // (slice / 3MF+project load / G-code export), whose terminal events
-  // (sliceFinished / sliceFailed / exportFinished / exportFailed /
-  // loadFinished success or failure) always flip the observed state back.
-  connect(editorViewModel_, &EditorViewModel::stateChanged, this,
+  // Forward only shell-relevant fine-grained signals into BackendContext::stateChanged
+  // so high-frequency gizmo/tool/preview updates never wake global shell bindings.
+  auto emitShellState = [this]() { emit stateChanged(); };
+  connect(editorViewModel_, &EditorViewModel::workspaceStatusChanged, this, emitShellState);
+  connect(editorViewModel_, &EditorViewModel::historyAndClipboardChanged, this, emitShellState);
+  connect(editorViewModel_, &EditorViewModel::sliceReadinessChanged, this, emitShellState);
+  connect(editorViewModel_, &EditorViewModel::busyStateChanged, this, emitShellState);
+  connect(editorViewModel_, &EditorViewModel::sceneTopologyChanged, this, emitShellState);
+  connect(previewViewModel_, &PreviewViewModel::sliceLifecycleChanged, this, emitShellState);
+  // Busy cursor driven directly by busyStateChanged (plus service async signals).
+  connect(editorViewModel_, &EditorViewModel::busyStateChanged, this,
           &BackendContext::updateGuiBusyCursor);
   connect(projectService_, &ProjectService::loadingChanged, this,
           &BackendContext::updateGuiBusyCursor);
@@ -413,7 +399,7 @@ BackendContext::BackendContext(QObject *parent)
   if (editorViewModel_->extruderCount() > configViewModel_->filamentSlotCount())
     configViewModel_->setExtruderCount(editorViewModel_->extruderCount());
   m_lastNozzleCount = editorViewModel_->extruderCount();
-  connect(editorViewModel_, &EditorViewModel::stateChanged, this, [this]() {
+  connect(editorViewModel_, &EditorViewModel::sliceReadinessChanged, this, [this]() {
     const int nozzleCount = editorViewModel_->extruderCount();
     if (nozzleCount == m_lastNozzleCount)
       return;

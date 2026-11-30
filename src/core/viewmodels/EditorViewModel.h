@@ -50,7 +50,7 @@ class EditorViewModel final : public QObject
   // Phase 93 (ASMROUTE-02): test access to private pool/members for the
   // assembleViewDataPoolIsolatedFromPrepareAndPreview isolation slot.
   friend class ViewModelSmokeTests;
-  Q_PROPERTY(QString projectName READ projectName NOTIFY stateChanged)
+  Q_PROPERTY(QString projectName READ projectName NOTIFY workspaceStatusChanged)
   Q_PROPERTY(int modelCount READ modelCount NOTIFY sceneTopologyChanged)
   // ── S1 plate cluster ────────────────────────────────────────────────────
   // Plate list/count/index and per-plate display states move on plate-scoped
@@ -115,7 +115,7 @@ class EditorViewModel final : public QObject
   // rotate/scale drags reflect in the live render (v4.8 tech debt: translate-only).
   Q_PROPERTY(QVariantList assembleRotations READ assembleRotations NOTIFY transformChanged)
   Q_PROPERTY(QVariantList assembleScales READ assembleScales NOTIFY transformChanged)
-  Q_PROPERTY(QString statusText READ statusText NOTIFY stateChanged)
+  Q_PROPERTY(QString statusText READ statusText NOTIFY workspaceStatusChanged)
   Q_PROPERTY(int loadProgress READ loadProgress NOTIFY busyStateChanged)
   Q_PROPERTY(bool loading READ loading NOTIFY busyStateChanged)
   /// U4: true while the synchronous drag-drop file parse (addFilesToCurrentPlate
@@ -150,7 +150,7 @@ class EditorViewModel final : public QObject
   Q_PROPERTY(bool canSetSelectionPrintable READ canSetSelectionPrintable NOTIFY selectionChanged)
   Q_PROPERTY(bool canTransformSelection READ canTransformSelection NOTIFY selectionChanged)
   Q_PROPERTY(bool canArrangeObjects READ canArrangeObjects NOTIFY sceneTopologyChanged)
-  Q_PROPERTY(int availableGizmoMask READ availableGizmoMask NOTIFY stateChanged)
+  Q_PROPERTY(int availableGizmoMask READ availableGizmoMask NOTIFY selectionChanged)
   Q_PROPERTY(QString settingsTargetType READ settingsTargetType NOTIFY selectionChanged)
   Q_PROPERTY(QString settingsTargetName READ settingsTargetName NOTIFY selectionChanged)
   Q_PROPERTY(int settingsTargetObjectIndex READ settingsTargetObjectIndex NOTIFY selectionChanged)
@@ -161,7 +161,7 @@ class EditorViewModel final : public QObject
   // { "index": <source object index>, "name": <display name> } maps for every
   // object whose estimated footprint leaves the printable area. Refreshed by
   // checkObjectsOutsideBed() via stateChanged (upstream RecenterDialog input).
-  Q_PROPERTY(QVariantList objectsOutsideBed READ objectsOutsideBed NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList objectsOutsideBed READ objectsOutsideBed NOTIFY viewportWarningChanged)
   // Phase 236 (DLG-03): ObjColorDialog data — "#RRGGBB" strings parsed from
   // the .mtl next to a freshly imported .obj (upstream
   // ObjImportColorDialog). Non-empty only between load completion and
@@ -242,8 +242,8 @@ class EditorViewModel final : public QObject
   Q_PROPERTY(bool uniformScale READ uniformScale WRITE setUniformScale NOTIFY transformChanged)
   Q_PROPERTY(bool hasObjectManipSelection READ hasObjectManipSelection NOTIFY selectionChanged)
   /// Undo/Redo (对齐上游 UndoRedo 框架)
-  Q_PROPERTY(bool canUndo READ canUndo NOTIFY stateChanged)
-  Q_PROPERTY(bool canRedo READ canRedo NOTIFY stateChanged)
+  Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyAndClipboardChanged)
+  Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyAndClipboardChanged)
   Q_PROPERTY(bool showLabels READ showLabels WRITE setShowLabels NOTIFY selectionChanged)
   /// Phase 91 (ASMEXPLODE-01): explosion ratio for AssembleView multi-part
   /// separation. Mirrors upstream m_explosion_ratio (default 1.0,
@@ -956,7 +956,7 @@ public:
   // volumeFitHint 属性暴露（QML 调 viewport3d.requestFitView）。返回值：
   // true = hint 已更新。
   Q_INVOKABLE bool zoomToVolume(int sourceIndex, int volumeIndex);
-  Q_PROPERTY(QVector4D volumeFitHint READ volumeFitHint NOTIFY stateChanged)
+  Q_PROPERTY(QVector4D volumeFitHint READ volumeFitHint NOTIFY volumeFitHintChanged)
   QVector4D volumeFitHint() const { return m_volumeFitHint; }
   // 体拖拽重排 / 体重命名 —— X6 面板发起面，走 ProjectService 新服务面。
   Q_INVOKABLE bool moveVolume(int sourceObjectIndex, int fromIndex, int toIndex);
@@ -984,7 +984,7 @@ public:
   Q_INVOKABLE void pasteObjects();
   Q_INVOKABLE void cutSelectedObjects();
   /// 剪贴板是否有内容
-  Q_PROPERTY(bool hasClipboardContent READ hasClipboardContent NOTIFY stateChanged)
+  Q_PROPERTY(bool hasClipboardContent READ hasClipboardContent NOTIFY historyAndClipboardChanged)
   bool hasClipboardContent() const;
   /// 切换选中对象可见性（对齐上游 Plater::set_selected_visible）
   Q_INVOKABLE void toggleSelectedObjectsVisibility();
@@ -1141,45 +1141,45 @@ public:
   /// Phase 240 (GIZ-04): interactive cut-plane tilt (upstream GLGizmoCut3D
   /// rotation grabbers, GLGizmoCut.cpp:1635-1644). Euler XYZ degrees applied
   /// on top of the base axis alignment when the plane is rendered + cut.
-  Q_PROPERTY(float cutRotationX READ cutRotationX WRITE setCutRotationX NOTIFY stateChanged)
-  Q_PROPERTY(float cutRotationY READ cutRotationY WRITE setCutRotationY NOTIFY stateChanged)
-  Q_PROPERTY(float cutRotationZ READ cutRotationZ WRITE setCutRotationZ NOTIFY stateChanged)
+  Q_PROPERTY(float cutRotationX READ cutRotationX WRITE setCutRotationX NOTIFY cutToolChanged)
+  Q_PROPERTY(float cutRotationY READ cutRotationY WRITE setCutRotationY NOTIFY cutToolChanged)
+  Q_PROPERTY(float cutRotationZ READ cutRotationZ WRITE setCutRotationZ NOTIFY cutToolChanged)
   float cutRotationX() const { return m_cutRotationX; }
   float cutRotationY() const { return m_cutRotationY; }
   float cutRotationZ() const { return m_cutRotationZ; }
-  void setCutRotationX(float v) { if (!qFuzzyCompare(m_cutRotationX, v)) { m_cutRotationX = v; emit stateChanged(); } }
-  void setCutRotationY(float v) { if (!qFuzzyCompare(m_cutRotationY, v)) { m_cutRotationY = v; emit stateChanged(); } }
-  void setCutRotationZ(float v) { if (!qFuzzyCompare(m_cutRotationZ, v)) { m_cutRotationZ = v; emit stateChanged(); } }
+  void setCutRotationX(float v) { if (!qFuzzyCompare(m_cutRotationX, v)) { m_cutRotationX = v; emit cutToolChanged(); } }
+  void setCutRotationY(float v) { if (!qFuzzyCompare(m_cutRotationY, v)) { m_cutRotationY = v; emit cutToolChanged(); } }
+  void setCutRotationZ(float v) { if (!qFuzzyCompare(m_cutRotationZ, v)) { m_cutRotationZ = v; emit cutToolChanged(); } }
   /// Phase 240 (GIZ-04): same as cutRotationX/Y/Z but for the AdvancedCut
   /// gizmo's plane (advCutPosition's sibling state).
-  Q_PROPERTY(float advCutRotationX READ advCutRotationX WRITE setAdvCutRotationX NOTIFY stateChanged)
-  Q_PROPERTY(float advCutRotationY READ advCutRotationY WRITE setAdvCutRotationY NOTIFY stateChanged)
-  Q_PROPERTY(float advCutRotationZ READ advCutRotationZ WRITE setAdvCutRotationZ NOTIFY stateChanged)
+  Q_PROPERTY(float advCutRotationX READ advCutRotationX WRITE setAdvCutRotationX NOTIFY cutToolChanged)
+  Q_PROPERTY(float advCutRotationY READ advCutRotationY WRITE setAdvCutRotationY NOTIFY cutToolChanged)
+  Q_PROPERTY(float advCutRotationZ READ advCutRotationZ WRITE setAdvCutRotationZ NOTIFY cutToolChanged)
   float advCutRotationX() const { return m_advCutRotationX; }
   float advCutRotationY() const { return m_advCutRotationY; }
   float advCutRotationZ() const { return m_advCutRotationZ; }
-  void setAdvCutRotationX(float v) { if (!qFuzzyCompare(m_advCutRotationX, v)) { m_advCutRotationX = v; emit stateChanged(); } }
-  void setAdvCutRotationY(float v) { if (!qFuzzyCompare(m_advCutRotationY, v)) { m_advCutRotationY = v; emit stateChanged(); } }
-  void setAdvCutRotationZ(float v) { if (!qFuzzyCompare(m_advCutRotationZ, v)) { m_advCutRotationZ = v; emit stateChanged(); } }
+  void setAdvCutRotationX(float v) { if (!qFuzzyCompare(m_advCutRotationX, v)) { m_advCutRotationX = v; emit cutToolChanged(); } }
+  void setAdvCutRotationY(float v) { if (!qFuzzyCompare(m_advCutRotationY, v)) { m_advCutRotationY = v; emit cutToolChanged(); } }
+  void setAdvCutRotationZ(float v) { if (!qFuzzyCompare(m_advCutRotationZ, v)) { m_advCutRotationZ = v; emit cutToolChanged(); } }
   /// 切割平面属性（对齐上游 GLGizmoCut 控制面板）
-  Q_PROPERTY(int cutAxis READ cutAxis WRITE setCutAxis NOTIFY stateChanged)
-  Q_PROPERTY(qreal cutPosition READ cutPosition WRITE setCutPosition NOTIFY stateChanged)
-  Q_PROPERTY(int cutKeepMode READ cutKeepMode WRITE setCutKeepMode NOTIFY stateChanged)
+  Q_PROPERTY(int cutAxis READ cutAxis WRITE setCutAxis NOTIFY cutToolChanged)
+  Q_PROPERTY(qreal cutPosition READ cutPosition WRITE setCutPosition NOTIFY cutToolChanged)
+  Q_PROPERTY(int cutKeepMode READ cutKeepMode WRITE setCutKeepMode NOTIFY cutToolChanged)
   // RG-R4-02 (F8-e): the two upstream cut-panel switches (GLGizmoCut.cpp
   // :2830 "Place on cut" / :2848 "Cut to parts").
-  Q_PROPERTY(bool cutPlaceOnCut READ cutPlaceOnCut WRITE setCutPlaceOnCut NOTIFY stateChanged)
-  Q_PROPERTY(bool cutToParts READ cutToParts WRITE setCutToParts NOTIFY stateChanged)
+  Q_PROPERTY(bool cutPlaceOnCut READ cutPlaceOnCut WRITE setCutPlaceOnCut NOTIFY cutToolChanged)
+  Q_PROPERTY(bool cutToParts READ cutToParts WRITE setCutToParts NOTIFY cutToolChanged)
   /// 切割连接器设置（对齐上游 GLGizmoCut connector type/shape/size）
-  Q_PROPERTY(int cutMode READ cutMode WRITE setCutMode NOTIFY stateChanged)
-  Q_PROPERTY(int connectorType READ connectorType WRITE setConnectorType NOTIFY stateChanged)
-  Q_PROPERTY(int connectorStyle READ connectorStyle WRITE setConnectorStyle NOTIFY stateChanged)
-  Q_PROPERTY(int connectorShape READ connectorShape WRITE setConnectorShape NOTIFY stateChanged)
-  Q_PROPERTY(float connectorSize READ connectorSize WRITE setConnectorSize NOTIFY stateChanged)
+  Q_PROPERTY(int cutMode READ cutMode WRITE setCutMode NOTIFY cutToolChanged)
+  Q_PROPERTY(int connectorType READ connectorType WRITE setConnectorType NOTIFY cutToolChanged)
+  Q_PROPERTY(int connectorStyle READ connectorStyle WRITE setConnectorStyle NOTIFY cutToolChanged)
+  Q_PROPERTY(int connectorShape READ connectorShape WRITE setConnectorShape NOTIFY cutToolChanged)
+  Q_PROPERTY(float connectorSize READ connectorSize WRITE setConnectorSize NOTIFY cutToolChanged)
   /// v5.12 gap-closure: independent groove params (override connectorSize defaults)
-  Q_PROPERTY(float grooveDepth READ grooveDepth WRITE setGrooveDepth NOTIFY stateChanged)
-  Q_PROPERTY(float grooveWidth READ grooveWidth WRITE setGrooveWidth NOTIFY stateChanged)
-  Q_PROPERTY(float grooveFlapsAngle READ grooveFlapsAngle WRITE setGrooveFlapsAngle NOTIFY stateChanged)
-  Q_PROPERTY(float connectorDepth READ connectorDepth WRITE setConnectorDepth NOTIFY stateChanged)
+  Q_PROPERTY(float grooveDepth READ grooveDepth WRITE setGrooveDepth NOTIFY cutToolChanged)
+  Q_PROPERTY(float grooveWidth READ grooveWidth WRITE setGrooveWidth NOTIFY cutToolChanged)
+  Q_PROPERTY(float grooveFlapsAngle READ grooveFlapsAngle WRITE setGrooveFlapsAngle NOTIFY cutToolChanged)
+  Q_PROPERTY(float connectorDepth READ connectorDepth WRITE setConnectorDepth NOTIFY cutToolChanged)
   /// 测量拾取模式（对齐上游 GLGizmoMeasure feature/point selection）
   Q_PROPERTY(int measureSelectionMode READ measureSelectionMode WRITE setMeasureSelectionMode NOTIFY selectionChanged)
   /// 支撑绘制设置（对齐上游 GLGizmoFdmSupports）
@@ -1242,47 +1242,47 @@ public:
   /// 单值天然互斥，等价上游 MMU 面板两个复选框的联动行为。
   Q_PROPERTY(int paintLockAxis READ paintLockAxis WRITE setPaintLockAxis NOTIFY paintDataChanged)
   /// SLA 空洞标记设置（对齐上游 GLGizmoHollow）
-  Q_PROPERTY(bool hollowEnabled READ hollowEnabled WRITE setHollowEnabled NOTIFY stateChanged)
-  Q_PROPERTY(float hollowHoleRadius READ hollowHoleRadius WRITE setHollowHoleRadius NOTIFY stateChanged)
-  Q_PROPERTY(float hollowHoleHeight READ hollowHoleHeight WRITE setHollowHoleHeight NOTIFY stateChanged)
-  Q_PROPERTY(float hollowOffset READ hollowOffset WRITE setHollowOffset NOTIFY stateChanged)
-  Q_PROPERTY(float hollowQuality READ hollowQuality WRITE setHollowQuality NOTIFY stateChanged)
-  Q_PROPERTY(float hollowClosingDistance READ hollowClosingDistance WRITE setHollowClosingDistance NOTIFY stateChanged)
-  Q_PROPERTY(int hollowHoleCount READ hollowHoleCount NOTIFY stateChanged)
+  Q_PROPERTY(bool hollowEnabled READ hollowEnabled WRITE setHollowEnabled NOTIFY hollowToolChanged)
+  Q_PROPERTY(float hollowHoleRadius READ hollowHoleRadius WRITE setHollowHoleRadius NOTIFY hollowToolChanged)
+  Q_PROPERTY(float hollowHoleHeight READ hollowHoleHeight WRITE setHollowHoleHeight NOTIFY hollowToolChanged)
+  Q_PROPERTY(float hollowOffset READ hollowOffset WRITE setHollowOffset NOTIFY hollowToolChanged)
+  Q_PROPERTY(float hollowQuality READ hollowQuality WRITE setHollowQuality NOTIFY hollowToolChanged)
+  Q_PROPERTY(float hollowClosingDistance READ hollowClosingDistance WRITE setHollowClosingDistance NOTIFY hollowToolChanged)
+  Q_PROPERTY(int hollowHoleCount READ hollowHoleCount NOTIFY hollowToolChanged)
   /// Drain-hole marker geometry for the renderer (对齐上游 GLGizmoHollow point
   /// rendering). A packed vertex byte stream (world-space small-disc per hole)
   /// consumed by RhiViewportRenderer. Refreshed whenever holes change.
   Q_PROPERTY(QByteArray hollowMarkerData READ hollowMarkerData NOTIFY hollowDataChanged)
   /// 网格简化设置（对齐上游 GLGizmoSimplify）
-  Q_PROPERTY(int simplifyWantedCount READ simplifyWantedCount WRITE setSimplifyWantedCount NOTIFY stateChanged)
-  Q_PROPERTY(float simplifyMaxError READ simplifyMaxError WRITE setSimplifyMaxError NOTIFY stateChanged)
+  Q_PROPERTY(int simplifyWantedCount READ simplifyWantedCount WRITE setSimplifyWantedCount NOTIFY meshToolChanged)
+  Q_PROPERTY(float simplifyMaxError READ simplifyMaxError WRITE setSimplifyMaxError NOTIFY meshToolChanged)
   /// MMU 多耗材分段设置（对齐上游 GLGizmoMmuSegmentation）
   Q_PROPERTY(int mmuSelectedExtruder READ mmuSelectedExtruder WRITE setMmuSelectedExtruder NOTIFY paintDataChanged)
-  Q_PROPERTY(int mmuExtruderCount READ mmuExtruderCount NOTIFY stateChanged)
+  Q_PROPERTY(int mmuExtruderCount READ mmuExtruderCount NOTIFY sliceReadinessChanged)
   /// Configured filament colours for the MMU swatches (对齐上游
   /// m_extruders_colors). Bound from ProjectService::plateFilamentColours
   /// instead of hard-coded Theme constants.
-  Q_PROPERTY(QStringList mmuExtruderColors READ mmuExtruderColors NOTIFY stateChanged)
+  Q_PROPERTY(QStringList mmuExtruderColors READ mmuExtruderColors NOTIFY sliceReadinessChanged)
   /// Drill 设置（对齐上游 GLGizmoDrill）
-  Q_PROPERTY(float drillRadius READ drillRadius WRITE setDrillRadius NOTIFY stateChanged)
-  Q_PROPERTY(float drillDepth READ drillDepth WRITE setDrillDepth NOTIFY stateChanged)
-  Q_PROPERTY(int drillShape READ drillShape WRITE setDrillShape NOTIFY stateChanged)
-  Q_PROPERTY(int drillDirection READ drillDirection WRITE setDrillDirection NOTIFY stateChanged)
-  Q_PROPERTY(bool drillOneLayerOnly READ drillOneLayerOnly WRITE setDrillOneLayerOnly NOTIFY stateChanged)
+  Q_PROPERTY(float drillRadius READ drillRadius WRITE setDrillRadius NOTIFY meshToolChanged)
+  Q_PROPERTY(float drillDepth READ drillDepth WRITE setDrillDepth NOTIFY meshToolChanged)
+  Q_PROPERTY(int drillShape READ drillShape WRITE setDrillShape NOTIFY meshToolChanged)
+  Q_PROPERTY(int drillDirection READ drillDirection WRITE setDrillDirection NOTIFY meshToolChanged)
+  Q_PROPERTY(bool drillOneLayerOnly READ drillOneLayerOnly WRITE setDrillOneLayerOnly NOTIFY meshToolChanged)
   /// Emboss 设置（对齐上游 GLGizmoEmboss）
-  Q_PROPERTY(QString embossText READ embossText WRITE setEmbossText NOTIFY stateChanged)
-  Q_PROPERTY(float embossHeight READ embossHeight WRITE setEmbossHeight NOTIFY stateChanged)
-  Q_PROPERTY(float embossDepth READ embossDepth WRITE setEmbossDepth NOTIFY stateChanged)
+  Q_PROPERTY(QString embossText READ embossText WRITE setEmbossText NOTIFY meshToolChanged)
+  Q_PROPERTY(float embossHeight READ embossHeight WRITE setEmbossHeight NOTIFY meshToolChanged)
+  Q_PROPERTY(float embossDepth READ embossDepth WRITE setEmbossDepth NOTIFY meshToolChanged)
   /// Phase 144 (EMB-01): user-selected font path (empty = default system font).
-  Q_PROPERTY(QString embossFontPath READ embossFontPath WRITE setEmbossFontPath NOTIFY stateChanged)
+  Q_PROPERTY(QString embossFontPath READ embossFontPath WRITE setEmbossFontPath NOTIFY meshToolChanged)
   /// Phase 158 (EMBO-F01): style axes. boldness + italic map to upstream
   /// FontProp fields and reach text2shapes; use-surface + curve-projection are
   /// projection concepts persisted into TextConfiguration for round-trip
   /// (geometry deformation deferred — upstream Emboss.hpp has no ProjectCurve).
-  Q_PROPERTY(float embossBoldness READ embossBoldness WRITE setEmbossBoldness NOTIFY stateChanged)
-  Q_PROPERTY(bool embossItalic READ embossItalic WRITE setEmbossItalic NOTIFY stateChanged)
-  Q_PROPERTY(bool embossUseSurface READ embossUseSurface WRITE setEmbossUseSurface NOTIFY stateChanged)
-  Q_PROPERTY(bool embossCurveProjection READ embossCurveProjection WRITE setEmbossCurveProjection NOTIFY stateChanged)
+  Q_PROPERTY(float embossBoldness READ embossBoldness WRITE setEmbossBoldness NOTIFY meshToolChanged)
+  Q_PROPERTY(bool embossItalic READ embossItalic WRITE setEmbossItalic NOTIFY meshToolChanged)
+  Q_PROPERTY(bool embossUseSurface READ embossUseSurface WRITE setEmbossUseSurface NOTIFY meshToolChanged)
+  Q_PROPERTY(bool embossCurveProjection READ embossCurveProjection WRITE setEmbossCurveProjection NOTIFY meshToolChanged)
   /// Phase 196 (FEAT-01): true while an async emboss job is in flight.
   /// QML binds this to a spinner (CxBusyIndicator) so the user sees feedback
   /// during async text generation. Set true on embossSelectedAsync() start,
@@ -1290,16 +1290,16 @@ public:
   Q_PROPERTY(bool embossRunning READ embossRunning NOTIFY embossRunningChanged)
   /// Phase 158 (EMBO-F02): SVG depth-modifier (Z-scale on the imported mesh;
   /// 1.0 = no change). Forwarded via importSVG() → addSvgVolume(idx, path, dz).
-  Q_PROPERTY(float svgDepthModifier READ svgDepthModifier WRITE setSvgDepthModifier NOTIFY stateChanged)
+  Q_PROPERTY(float svgDepthModifier READ svgDepthModifier WRITE setSvgDepthModifier NOTIFY meshToolChanged)
   /// MeshBoolean 设置（对齐上游 GLGizmoMeshBoolean）
-  Q_PROPERTY(int booleanOperation READ booleanOperation WRITE setBooleanOperation NOTIFY stateChanged)
+  Q_PROPERTY(int booleanOperation READ booleanOperation WRITE setBooleanOperation NOTIFY meshToolChanged)
   /// AdvancedCut 设置（对齐上游 GLGizmoAdvancedCut）
-  Q_PROPERTY(int advCutAxis READ advCutAxis WRITE setAdvCutAxis NOTIFY stateChanged)
-  Q_PROPERTY(float advCutPosition READ advCutPosition WRITE setAdvCutPosition NOTIFY stateChanged)
-  Q_PROPERTY(bool advCutKeepBoth READ advCutKeepBoth WRITE setAdvCutKeepBoth NOTIFY stateChanged)
-  Q_PROPERTY(bool advCutConnectors READ advCutConnectors WRITE setAdvCutConnectors NOTIFY stateChanged)
+  Q_PROPERTY(int advCutAxis READ advCutAxis WRITE setAdvCutAxis NOTIFY cutToolChanged)
+  Q_PROPERTY(float advCutPosition READ advCutPosition WRITE setAdvCutPosition NOTIFY cutToolChanged)
+  Q_PROPERTY(bool advCutKeepBoth READ advCutKeepBoth WRITE setAdvCutKeepBoth NOTIFY cutToolChanged)
+  Q_PROPERTY(bool advCutConnectors READ advCutConnectors WRITE setAdvCutConnectors NOTIFY cutToolChanged)
   /// v5.13: placed connector pin count on the selected object.
-  Q_PROPERTY(int advancedCutConnectorCount READ advancedCutConnectorCount NOTIFY stateChanged)
+  Q_PROPERTY(int advancedCutConnectorCount READ advancedCutConnectorCount NOTIFY cutToolChanged)
   /// v5.13: connector-pin marker geometry for the renderer (same packed
   /// [uint32 count][GizmoVertex...] format as hollowMarkerData; one
   /// axis-aligned cylinder per pin, world space).
@@ -1309,23 +1309,23 @@ public:
   /// v5.12 gap-closure: number of flat faces found by detectFlatFaces.
   Q_PROPERTY(int faceDetectorResultCount READ faceDetectorResultCount NOTIFY paintDataChanged)
   /// Text 设置（对齐上游 GLGizmoText）
-  Q_PROPERTY(QString textContent READ textContent WRITE setTextContent NOTIFY stateChanged)
-  Q_PROPERTY(float textSize READ textSize WRITE setTextSize NOTIFY stateChanged)
+  Q_PROPERTY(QString textContent READ textContent WRITE setTextContent NOTIFY meshToolChanged)
+  Q_PROPERTY(float textSize READ textSize WRITE setTextSize NOTIFY meshToolChanged)
   /// SVG 设置（对齐上游 GLGizmoSVG）
-  Q_PROPERTY(QString svgFilePath READ svgFilePath WRITE setSvgFilePath NOTIFY stateChanged)
-  Q_PROPERTY(float svgScale READ svgScale WRITE setSvgScale NOTIFY stateChanged)
+  Q_PROPERTY(QString svgFilePath READ svgFilePath WRITE setSvgFilePath NOTIFY meshToolChanged)
+  Q_PROPERTY(float svgScale READ svgScale WRITE setSvgScale NOTIFY meshToolChanged)
   /// 扁平可用面数（对齐上游 GLGizmoFlatten 面）
   Q_PROPERTY(int flattenFaceCount READ flattenFaceCount NOTIFY paintDataChanged)
   /// Phase 240 (GIZ-03): hovered-facet highlight stream for the renderer.
   Q_PROPERTY(QByteArray flattenHoverData READ flattenHoverData NOTIFY paintDataChanged)
   /// Phase 240 (GIZ-06): simplify preview state (upstream GLGizmoSimplify
   /// three-stage start/preview/apply).
-  Q_PROPERTY(bool simplifyPreviewRunning READ simplifyPreviewRunning NOTIFY stateChanged)
-  Q_PROPERTY(int simplifyPreviewTriangleCount READ simplifyPreviewTriangleCount NOTIFY stateChanged)
-  Q_PROPERTY(bool simplifyPreviewValid READ simplifyPreviewValid NOTIFY stateChanged)
+  Q_PROPERTY(bool simplifyPreviewRunning READ simplifyPreviewRunning NOTIFY meshToolChanged)
+  Q_PROPERTY(int simplifyPreviewTriangleCount READ simplifyPreviewTriangleCount NOTIFY meshToolChanged)
+  Q_PROPERTY(bool simplifyPreviewValid READ simplifyPreviewValid NOTIFY meshToolChanged)
   /// Phase 240 (GIZ-06): true when the selected volume carries a
   /// TextConfiguration (emboss panel switches to in-place re-generate mode).
-  Q_PROPERTY(bool embossEditingExistingVolume READ embossEditingExistingVolume NOTIFY stateChanged)
+  Q_PROPERTY(bool embossEditingExistingVolume READ embossEditingExistingVolume NOTIFY meshToolChanged)
   /// Phase 240 (GIZ-05): in-scene measure overlay line stream + projected
   /// 2D annotation anchors.
   Q_PROPERTY(QByteArray measureOverlayData READ measureOverlayData NOTIFY measureReadoutChanged)
@@ -1559,36 +1559,36 @@ public:
   Q_INVOKABLE void exportSelectedAsStl();
 
   // Slice-progress bridge (delegates to SliceService)
-  Q_PROPERTY(QString sliceStatusLabel READ sliceStatusLabel NOTIFY stateChanged)
-  Q_PROPERTY(QString sliceEstimatedTime READ sliceEstimatedTime NOTIFY stateChanged)
-  Q_PROPERTY(QString sliceOutputPath READ sliceOutputPath NOTIFY stateChanged)
-  Q_PROPERTY(QString sliceResultWeight READ sliceResultWeight NOTIFY stateChanged)
-  Q_PROPERTY(QString sliceResultPlateLabel READ sliceResultPlateLabel NOTIFY stateChanged)
-  Q_PROPERTY(QString sliceResultFilament READ sliceResultFilament NOTIFY stateChanged)
+  Q_PROPERTY(QString sliceStatusLabel READ sliceStatusLabel NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(QString sliceEstimatedTime READ sliceEstimatedTime NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(QString sliceOutputPath READ sliceOutputPath NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(QString sliceResultWeight READ sliceResultWeight NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(QString sliceResultPlateLabel READ sliceResultPlateLabel NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(QString sliceResultFilament READ sliceResultFilament NOTIFY sliceReadinessChanged)
   /// R-P1.E: G-code path of the ACTIVE slice result (SliceService::outputPath).
   /// Consumed by PrintDialog -> SelectMachineDialog; previously the dialog read
   /// a nonexistent property and always opened with an empty path.
-  Q_PROPERTY(QString lastGcodePath READ lastGcodePath NOTIFY stateChanged)
-  Q_PROPERTY(QString sliceResultCost READ sliceResultCost NOTIFY stateChanged)
-  Q_PROPERTY(int sliceResultLayerCount READ sliceResultLayerCount NOTIFY stateChanged)
+  Q_PROPERTY(QString lastGcodePath READ lastGcodePath NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(QString sliceResultCost READ sliceResultCost NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(int sliceResultLayerCount READ sliceResultLayerCount NOTIFY sliceReadinessChanged)
   /// 模型尺寸文本（对齐上游 SliceInfoPanel 模型信息）
   Q_PROPERTY(QString modelSizeText READ modelSizeText NOTIFY transformChanged)
   /// 平均打印速度（对齐上游 PrintEstimatedStatistics）
-  Q_PROPERTY(QString avgPrintSpeed READ avgPrintSpeed NOTIFY stateChanged)
+  Q_PROPERTY(QString avgPrintSpeed READ avgPrintSpeed NOTIFY sliceReadinessChanged)
   /// 预估打印时间（对齐上游 PrintEstimatedStatistics）
-  Q_PROPERTY(QString estimatedPrintTime READ estimatedPrintTime NOTIFY stateChanged)
+  Q_PROPERTY(QString estimatedPrintTime READ estimatedPrintTime NOTIFY sliceReadinessChanged)
   /// 视口告警类型（对齐上游 EWarning）
-  Q_PROPERTY(int viewportWarning READ viewportWarning NOTIFY stateChanged)
-  Q_PROPERTY(QString viewportWarningMessage READ viewportWarningMessage NOTIFY stateChanged)
-  Q_PROPERTY(bool hasViewportWarning READ hasViewportWarning NOTIFY stateChanged)
+  Q_PROPERTY(int viewportWarning READ viewportWarning NOTIFY viewportWarningChanged)
+  Q_PROPERTY(QString viewportWarningMessage READ viewportWarningMessage NOTIFY viewportWarningChanged)
+  Q_PROPERTY(bool hasViewportWarning READ hasViewportWarning NOTIFY viewportWarningChanged)
   /// 排列设置（对齐上游 ArrangeSettings）
-  Q_PROPERTY(float arrangeDistance READ arrangeDistance WRITE setArrangeDistance NOTIFY stateChanged)
-  Q_PROPERTY(bool arrangeRotation READ arrangeRotation WRITE setArrangeRotation NOTIFY stateChanged)
-  Q_PROPERTY(bool arrangeAlignY READ arrangeAlignY WRITE setArrangeAlignY NOTIFY stateChanged)
-  Q_PROPERTY(bool arrangeMultiMaterial READ arrangeMultiMaterial WRITE setArrangeMultiMaterial NOTIFY stateChanged)
-  Q_PROPERTY(bool arrangeAvoidCalibration READ arrangeAvoidCalibration WRITE setArrangeAvoidCalibration NOTIFY stateChanged)
+  Q_PROPERTY(float arrangeDistance READ arrangeDistance WRITE setArrangeDistance NOTIFY arrangeOptionsChanged)
+  Q_PROPERTY(bool arrangeRotation READ arrangeRotation WRITE setArrangeRotation NOTIFY arrangeOptionsChanged)
+  Q_PROPERTY(bool arrangeAlignY READ arrangeAlignY WRITE setArrangeAlignY NOTIFY arrangeOptionsChanged)
+  Q_PROPERTY(bool arrangeMultiMaterial READ arrangeMultiMaterial WRITE setArrangeMultiMaterial NOTIFY arrangeOptionsChanged)
+  Q_PROPERTY(bool arrangeAvoidCalibration READ arrangeAvoidCalibration WRITE setArrangeAvoidCalibration NOTIFY arrangeOptionsChanged)
   /// 全部平板已切片标记（对齐上游 SliceAll 完成状态）
-  Q_PROPERTY(bool allPlatesSliced READ allPlatesSliced NOTIFY stateChanged)
+  Q_PROPERTY(bool allPlatesSliced READ allPlatesSliced NOTIFY sliceReadinessChanged)
   /// 挤出机耗材用量（对齐上游 SliceInfoPanel per-extruder filament breakdown）
   /// 热床尺寸（对齐上游 BedShapeDialog / bed_shape config）
   Q_PROPERTY(float bedWidth READ bedWidth WRITE setBedWidth NOTIFY bedShapeChanged)
@@ -1693,32 +1693,32 @@ public:
   // popup only surfaces on printers whose nozzle_diameter config holds more
   // than one entry. The merged preset config (ConfigViewModel::
   // mergedConfigValues) is the fork's preset_bundle->full_config analog.
-  Q_PROPERTY(bool multiNozzleConfigured READ multiNozzleConfigured NOTIFY stateChanged)
-  Q_PROPERTY(int extruderCount READ extruderCount NOTIFY stateChanged)
-  Q_PROPERTY(bool hasSliceResult READ hasSliceResult NOTIFY stateChanged)
+  Q_PROPERTY(bool multiNozzleConfigured READ multiNozzleConfigured NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(int extruderCount READ extruderCount NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(bool hasSliceResult READ hasSliceResult NOTIFY sliceReadinessChanged)
   /// Phase 52 PREPSB-05: staleness exposed to QML so Preview/Export can show a
   /// "stale -- reslice" indicator and disable export of stale results.
-  Q_PROPERTY(QVariantList stalePlateIndices READ stalePlateIndices NOTIFY stateChanged)
-  Q_PROPERTY(bool hasStaleSliceResults READ hasStaleSliceResults NOTIFY stateChanged)
-  Q_PROPERTY(bool canRequestSlice READ canRequestSlice NOTIFY stateChanged)
-  Q_PROPERTY(bool canPreview READ canPreview NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList stalePlateIndices READ stalePlateIndices NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(bool hasStaleSliceResults READ hasStaleSliceResults NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(bool canRequestSlice READ canRequestSlice NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(bool canPreview READ canPreview NOTIFY sliceReadinessChanged)
   /// Phase 239 (ENGN-01): true while a switch-to-preview request is waiting
   /// for the auto-reslice (or the previous-G-code reuse parse) to finish. The
   /// page switch completes on sliceFinished (upstream Plater.cpp:6165-6234
   /// do_reslice keeps the user on the plater until the background process
   /// completes, then reload_print lands in preview).
-  Q_PROPERTY(bool pendingPreviewAfterSlice READ pendingPreviewAfterSlice NOTIFY stateChanged)
+  Q_PROPERTY(bool pendingPreviewAfterSlice READ pendingPreviewAfterSlice NOTIFY sliceReadinessChanged)
   /// Phase 239 (ENGN-02): true when the current preview entry reused the
   /// plate's previous G-code instead of reslicing (upstream
   /// export_gcode_from_previous_file, BackgroundSlicingProcess.cpp:199-221).
   /// Cleared by the same invalidation set that marks slice results stale.
-  Q_PROPERTY(bool previewReusedPreviousGcode READ previewReusedPreviousGcode NOTIFY stateChanged)
-  Q_PROPERTY(bool canExportGCode READ canExportGCode NOTIFY stateChanged)
-  Q_PROPERTY(QString sliceReadinessReason READ sliceReadinessReason NOTIFY stateChanged)
-  Q_PROPERTY(QString previewActionHint READ previewActionHint NOTIFY stateChanged)
-  Q_PROPERTY(QString exportActionHint READ exportActionHint NOTIFY stateChanged)
-  Q_PROPERTY(QString sliceActionLabel READ sliceActionLabel NOTIFY stateChanged)
-  Q_PROPERTY(QString sliceActionHint READ sliceActionHint NOTIFY stateChanged)
+  Q_PROPERTY(bool previewReusedPreviousGcode READ previewReusedPreviousGcode NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(bool canExportGCode READ canExportGCode NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(QString sliceReadinessReason READ sliceReadinessReason NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(QString previewActionHint READ previewActionHint NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(QString exportActionHint READ exportActionHint NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(QString sliceActionLabel READ sliceActionLabel NOTIFY sliceReadinessChanged)
+  Q_PROPERTY(QString sliceActionHint READ sliceActionHint NOTIFY sliceReadinessChanged)
   Q_PROPERTY(int sliceProgress READ sliceProgress NOTIFY sliceProgressChanged)
   Q_INVOKABLE int sliceProgress() const;
   Q_INVOKABLE bool isSlicing() const;
@@ -2214,6 +2214,16 @@ signals:
   void sceneTopologyChanged();
   void busyStateChanged();
   void paintDataChanged();
+  // Phase B fine-grained domain signals replacing catch-all NOTIFY stateChanged.
+  void workspaceStatusChanged();
+  void historyAndClipboardChanged();
+  void cutToolChanged();
+  void hollowToolChanged();
+  void meshToolChanged();
+  void arrangeOptionsChanged();
+  void sliceReadinessChanged();
+  void viewportWarningChanged();
+  void volumeFitHintChanged();
   /// G-03: emitted on every successful slice with the fresh G-code path —
   /// the print dialog listens for this to continue into device selection
   /// after an on-demand slice (upstream Plater.cpp:7172 slices from the

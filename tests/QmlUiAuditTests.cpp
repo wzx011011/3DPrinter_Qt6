@@ -2480,8 +2480,8 @@ void QmlUiAuditTests::previewRoleColorModesAreHonestAndPayloadSafe()
               && legend.contains(QStringLiteral("root.previewVm.legendItems")),
            "Legend must use ViewModel legend semantics for discrete, gradient, and extruder modes");
 
-  QVERIFY2(previewHeader.contains(QStringLiteral("Q_PROPERTY(bool currentViewModeAvailable READ currentViewModeAvailable NOTIFY stateChanged)"))
-              && previewHeader.contains(QStringLiteral("Q_PROPERTY(QString currentViewModeStatus READ currentViewModeStatus NOTIFY stateChanged)"))
+  QVERIFY2(previewHeader.contains(QStringLiteral("Q_PROPERTY(bool currentViewModeAvailable READ currentViewModeAvailable NOTIFY viewOptionsChanged)"))
+              && previewHeader.contains(QStringLiteral("Q_PROPERTY(QString currentViewModeStatus READ currentViewModeStatus NOTIFY viewOptionsChanged)"))
               && previewHeader.contains(QStringLiteral("Q_INVOKABLE bool viewModeAvailable(int index) const"))
               && previewHeader.contains(QStringLiteral("Q_INVOKABLE QString viewModeStatusText(int index) const")),
            "PreviewViewModel must expose view-mode availability and status APIs");
@@ -2619,8 +2619,8 @@ void QmlUiAuditTests::previewRestorationMilestoneHasFinalCleanupCoverage()
            "Preview legend must remain ViewModel-backed");
 
   QVERIFY2(previewHeader.contains(QStringLiteral("Q_INVOKABLE void stepCurrentMove(int delta)"))
-              && previewHeader.contains(QStringLiteral("Q_PROPERTY(QVariantList roleVisibilityMask READ roleVisibilityMask NOTIFY stateChanged)"))
-              && previewHeader.contains(QStringLiteral("Q_PROPERTY(bool currentViewModeAvailable READ currentViewModeAvailable NOTIFY stateChanged)")),
+              && previewHeader.contains(QStringLiteral("Q_PROPERTY(QVariantList roleVisibilityMask READ roleVisibilityMask NOTIFY viewOptionsChanged)"))
+              && previewHeader.contains(QStringLiteral("Q_PROPERTY(bool currentViewModeAvailable READ currentViewModeAvailable NOTIFY viewOptionsChanged)")),
            "PreviewViewModel public API must keep restored Preview controls callable from QML");
   QVERIFY2(previewSource.contains(QStringLiteral("viewModeUsesUnavailableData"))
               && previewSource.contains(QStringLiteral("roleVisibilityMask() const")),
@@ -5679,33 +5679,33 @@ void QmlUiAuditTests::wipeTowerReadbackAndRenderAnchorsPresent()
   QVERIFY2(preparePage.contains(QStringLiteral("wipeTowerZ: root.editorVm ? root.editorVm.wipeTowerZ")),
            "WT-VIEWPORT-DEFAULTS: PreparePage.qml GLViewport must bind wipeTowerZ to editorVm");
 
-  // (2) WT-PRINT-DATA (Phase 100): SliceService.cpp must read the upstream
-  //     Print::wipe_tower_data() AND the has_wipe_tower() gate inside the
-  //     worker where the Print is valid. Zero references means the real
-  //     sliced geometry never reaches the GUI.
-  QVERIFY2(sliceService.contains(QStringLiteral("print.wipe_tower_data()")),
-           "WT-PRINT-DATA: SliceService must read print.wipe_tower_data()");
-  QVERIFY2(sliceService.contains(QStringLiteral("print.has_wipe_tower()")),
-           "WT-PRINT-DATA: SliceService must read print.has_wipe_tower()");
+  // (2) WT-PRINT-DATA (Phase 100 / Phase B decomposed): SliceArtifactExtractor
+  //     must read Print::wipe_tower_data() and gate on has_wipe_tower(), invoked
+  //     by SliceService inside the worker where Print is valid.
+  const QString artifactExtractor = readSource(QStringLiteral("src/core/services/SliceArtifactExtractor.cpp"));
+  QVERIFY2(!artifactExtractor.isEmpty(), "Unable to read SliceArtifactExtractor.cpp");
+  QVERIFY2(artifactExtractor.contains(QStringLiteral("print.wipe_tower_data()")),
+           "WT-PRINT-DATA: SliceArtifactExtractor must read print.wipe_tower_data()");
+  QVERIFY2(artifactExtractor.contains(QStringLiteral("print.has_wipe_tower()")),
+           "WT-PRINT-DATA: SliceArtifactExtractor must read print.has_wipe_tower()");
 
   // (3) WT-READBACK-POINT (Phase 100, Frozen Decision 1): the readback must
   //     occur between print.process() (where wipe_tower_data is populated) and
-  //     activePrint_.store(nullptr) (where the Print is invalidated). The
-  //     capturedGeometry.valid = true marker confirms the valid path is set
-  //     inside that window. No Print* may escape the worker.
+  //     activePrint_.store(nullptr) (where the Print is invalidated). No Print*
+  //     may escape the worker.
   QVERIFY2(sliceService.contains(QStringLiteral("print.process()")),
            "WT-READBACK-POINT: SliceService must call print.process() before reading wipe_tower_data");
   QVERIFY2(sliceService.contains(QStringLiteral("activePrint_.store(nullptr")),
            "WT-READBACK-POINT: SliceService must invalidate the Print via activePrint_.store(nullptr) after readback");
-  QVERIFY2(sliceService.contains(QStringLiteral("capturedGeometry.valid = true")),
-           "WT-READBACK-POINT: SliceService must set capturedGeometry.valid = true inside the readback window (between print.process() and activePrint_.store(nullptr))");
+  QVERIFY2(sliceService.contains(QStringLiteral("extractWipeTowerGeometry(print, targetPlateIndex)"))
+               && artifactExtractor.contains(QStringLiteral("out.valid = true;")),
+           "WT-READBACK-POINT: SliceService must extract wipe-tower geometry by value inside the readback window");
 
   // (4) WT-HAS-WIPE-GATE (Phase 100, Frozen Decision 3): the readback gates
-  //     on has_wipe_tower() inside SliceService.cpp, and the EditorViewModel
-  //     slot forces m_showWipeTower from geometry.valid so single-material
-  //     slices show no placeholder box leak.
-  QVERIFY2(sliceService.contains(QStringLiteral("if (print.has_wipe_tower())")),
-           "WT-HAS-WIPE-GATE: SliceService readback must be gated on if (print.has_wipe_tower())");
+  //     on has_wipe_tower() inside SliceArtifactExtractor.cpp, and the
+  //     EditorViewModel slot forces m_showWipeTower from geometry.valid.
+  QVERIFY2(artifactExtractor.contains(QStringLiteral("if (!print.has_wipe_tower())")),
+           "WT-HAS-WIPE-GATE: SliceArtifactExtractor readback must be gated on print.has_wipe_tower()");
   QVERIFY2(editorVmSource.contains(QStringLiteral("m_showWipeTower = true")),
            "WT-HAS-WIPE-GATE: EditorViewModel::onWipeTowerGeometryReady must set m_showWipeTower = true on the valid path");
   QVERIFY2(editorVmSource.contains(QStringLiteral("m_showWipeTower = false")),
@@ -5792,17 +5792,18 @@ void QmlUiAuditTests::optionBWipeTowerMeshCoexistsWithOptionA()
            "WTMESH-01: WipeTowerGeometry must have a meshVertices std::vector<float> field (flattened XYZ, capture-by-value)");
 
   // (2) WTMESH-02 (current-upstream fallback): capture the dimensions exposed
-  //     by the locked upstream and explicitly retain the non-mesh state. This
-  //     protects the source-compatible path until the upstream provides a
-  //     stable mesh getter.
-  QVERIFY2(sliceSource.contains(QStringLiteral("const Slic3r::WipeTowerData &wtData = print.wipe_tower_data()")),
-           "WTMESH-02: SliceService worker must capture WipeTowerData from the current upstream API");
-  QVERIFY2(sliceSource.contains(QStringLiteral("const Slic3r::PrintConfig &printConfig = print.config()")),
-           "WTMESH-02: SliceService worker must use the print config for fallback dimensions");
-  QVERIFY2(sliceSource.contains(QStringLiteral("const float bodyDepth = wtData.depth;")),
-           "WTMESH-02: SliceService worker must use the upstream wipe-tower depth");
-  QVERIFY2(sliceSource.contains(QStringLiteral("capturedGeometry.hasRealMesh = false;")),
-           "WTMESH-02: SliceService worker must retain the dimensions-only fallback when no upstream mesh getter exists");
+  //     by the locked upstream and explicitly retain the non-mesh state in
+  //     SliceArtifactExtractor (invoked by SliceService worker).
+  const QString artifactExtractor = readSource(QStringLiteral("src/core/services/SliceArtifactExtractor.cpp"));
+  QVERIFY2(!artifactExtractor.isEmpty(), "Unable to read SliceArtifactExtractor.cpp");
+  QVERIFY2(artifactExtractor.contains(QStringLiteral("const Slic3r::WipeTowerData &wtData = print.wipe_tower_data()")),
+           "WTMESH-02: SliceArtifactExtractor must capture WipeTowerData from the current upstream API");
+  QVERIFY2(artifactExtractor.contains(QStringLiteral("const Slic3r::PrintConfig &printConfig = print.config()")),
+           "WTMESH-02: SliceArtifactExtractor must use the print config for fallback dimensions");
+  QVERIFY2(artifactExtractor.contains(QStringLiteral("const float bodyDepth = wtData.depth;")),
+           "WTMESH-02: SliceArtifactExtractor must use the upstream wipe-tower depth");
+  QVERIFY2(artifactExtractor.contains(QStringLiteral("out.hasRealMesh = false;")),
+           "WTMESH-02: SliceArtifactExtractor must retain the dimensions-only fallback when no upstream mesh getter exists");
 
   // (3) WTMESH-03 (Option B builder PARALLEL to Option A): buildWipeTower-
   //     MeshVertices must exist in BOTH the header (declaration) and the cpp
@@ -6254,13 +6255,13 @@ void QmlUiAuditTests::filamentMapAutoRecommendationReadbackPresent()
            "FMAP-01/FR-02: SliceService must declare the filamentMapReady signal (mirrors wipeTowerGeometryReady)");
 
   // FMAP-01 / FR-03 (worker fallback): the locked upstream lacks the getter
-  // pair, so the worker must document the limitation and invalidate the
-  // result. The value object remains capture-by-value across the worker/UI
-  // boundary for a future upstream implementation.
-  QVERIFY2(sliceSource.contains(QStringLiteral("does not expose get_filament_maps()")),
-           "FMAP-01/FR-03: SliceService must document the missing current-upstream filament-map getter");
-  QVERIFY2(sliceSource.contains(QStringLiteral("capturedFilamentMap.valid = false;")),
-           "FMAP-01/FR-03: SliceService must invalidate filament-map readback when the upstream getter is unavailable");
+  // pair, so SliceArtifactExtractor::extractFilamentMap invalidates the result
+  // while keeping the capture-by-value worker boundary intact.
+  const QString artifactExtractor = readSource(QStringLiteral("src/core/services/SliceArtifactExtractor.cpp"));
+  QVERIFY2(!artifactExtractor.isEmpty(), "Unable to read SliceArtifactExtractor.cpp");
+  QVERIFY2(sliceSource.contains(QStringLiteral("extractFilamentMap(print)"))
+               && artifactExtractor.contains(QStringLiteral("out.valid = false;")),
+           "FMAP-01/FR-03: SliceService must extract filament-map readback by value and invalidate it when upstream getter is unavailable");
   QVERIFY2(sliceSource.contains(QStringLiteral("capturedFilamentMap")),
            "FMAP-01/FR-03: SliceService worker must keep a worker-local FilamentMapResult (no Print pointer escape)");
 
@@ -6928,13 +6929,13 @@ void QmlUiAuditTests::v45CrossWorkstreamRegressionLocked()
            "VV-01c/WS1: PartPlate.h must declare migrateLegacyFilamentMapMode (R-01 legacy raw-int-1 -> fmmManual migration helper, Phase 111)");
 
   // WS2: the optional mesh pipeline remains available, while the locked
-  // upstream SliceService path captures the dimensions-only fallback.
-  const QString sliceSource = readSource(QStringLiteral("src/core/services/SliceService.cpp"));
-  QVERIFY2(!sliceSource.isEmpty(), "Unable to read SliceService.cpp");
-  QVERIFY2(sliceSource.contains(QStringLiteral("print.wipe_tower_data()")),
-           "VV-01c/WS2: SliceService.cpp must read the current upstream WipeTowerData dimensions");
-  QVERIFY2(sliceSource.contains(QStringLiteral("capturedGeometry.hasRealMesh = false;")),
-           "VV-01c/WS2: SliceService.cpp must retain the dimensions-only fallback while the upstream mesh getter is unavailable");
+  // upstream SliceArtifactExtractor path captures the dimensions-only fallback.
+  const QString artifactExtractor = readSource(QStringLiteral("src/core/services/SliceArtifactExtractor.cpp"));
+  QVERIFY2(!artifactExtractor.isEmpty(), "Unable to read SliceArtifactExtractor.cpp");
+  QVERIFY2(artifactExtractor.contains(QStringLiteral("print.wipe_tower_data()")),
+           "VV-01c/WS2: SliceArtifactExtractor.cpp must read the current upstream WipeTowerData dimensions");
+  QVERIFY2(artifactExtractor.contains(QStringLiteral("out.hasRealMesh = false;")),
+           "VV-01c/WS2: SliceArtifactExtractor.cpp must retain the dimensions-only fallback while the upstream mesh getter is unavailable");
 
   // WS3: CLI fixtures (multi-material fixture model + argv recipe doc). The
   // runtime-visual-evidence workaround per STATE.md. Phases 103/104.
@@ -11593,14 +11594,17 @@ void QmlUiAuditTests::previewCompletionSourceAudit()
 
   // ── PREV-03: retract/unretract/wipe/seam parsed + toggleable ──────────
   // Upstream options_items checkboxes (GCodeViewer.cpp:913-921) and
-  // GCodeProcessor EMoveType classification (:2954-2968).
-  QVERIFY2(previewVmCpp.contains(QStringLiteral("classifyMoveKind")),
+  // GCodeProcessor EMoveType classification (:2954-2968) now live in the
+  // off-thread PreviewGeometryBuilder (PreviewRenderPackage.cpp).
+  const QString previewPkgCpp = readSource(QStringLiteral("src/core/services/PreviewRenderPackage.cpp"));
+  QVERIFY2(!previewPkgCpp.isEmpty(), "Unable to read PreviewRenderPackage.cpp");
+  QVERIFY2(previewPkgCpp.contains(QStringLiteral("classifyMoveKind")),
            "PREV-03: the parser must classify moves with the upstream move_type port");
-  QVERIFY2(previewVmCpp.contains(QStringLiteral("appendMarkerSegment(KindRetract")),
+  QVERIFY2(previewPkgCpp.contains(QStringLiteral("appendMarkerSegment(PreviewKindRetract")),
            "PREV-03: G10 must append a retract marker");
-  QVERIFY2(previewVmCpp.contains(QStringLiteral("appendMarkerSegment(KindUnretract")),
+  QVERIFY2(previewPkgCpp.contains(QStringLiteral("appendMarkerSegment(PreviewKindUnretract")),
            "PREV-03: G11 must append an unretract marker");
-  QVERIFY2(previewVmCpp.contains(QStringLiteral("appendMarkerSegment(KindSeam")),
+  QVERIFY2(previewPkgCpp.contains(QStringLiteral("appendMarkerSegment(PreviewKindSeam")),
            "PREV-03: the closed outer-wall loop must append a seam marker");
   QVERIFY2(visFilter.contains(QStringLiteral("setShowRetractMoves")) && visFilter.contains(QStringLiteral("setShowUnretractMoves")),
            "PREV-03: VisibilityFilter must host the retract/unretract toggles");
@@ -11635,7 +11639,7 @@ void QmlUiAuditTests::previewCompletionSourceAudit()
            "PREV-05: StatsPanel must flag the heuristic stealth total");
   QVERIFY2(statsPanel.contains(QStringLiteral("filamentPricePerKg")),
            "PREV-05: StatsPanel must show the price per kg used for the cost");
-  QVERIFY2(previewVmCpp.contains(QStringLiteral("m_filamentSplitLength")),
+  QVERIFY2(previewPkgCpp.contains(QStringLiteral("filamentSplitLength")),
            "PREV-05: the parser must accumulate the per-category filament split");
 
   // ── PREV-06: configured extruder colors + legend visibility ───────────
@@ -11752,7 +11756,7 @@ void QmlUiAuditTests::previewWave5GcodeWindowAndAddMenuHonesty()
   const QString previewVm =
       readSource(QStringLiteral("src/core/viewmodels/PreviewViewModel.cpp"));
   QVERIFY2(!previewVm.isEmpty(), "Unable to read PreviewViewModel.cpp");
-  QVERIFY2(previewVm.contains(QStringLiteral("PREVIEW-GCODE-SOURCE-TOKENS"))
+  QVERIFY2(previewVm.contains(QStringLiteral("gline.size() > 55"))
                && previewVm.contains(QStringLiteral("gline.left(52) + QStringLiteral(\"...\")")),
            "TOKENS: rebuildGcodeLineWindow must truncate >55-char lines to 52 + \"...\"");
   QVERIFY2(previewVm.contains(QStringLiteral("row.insert(QStringLiteral(\"command\"), command)"))
@@ -12444,4 +12448,18 @@ void QmlUiAuditTests::architectureBoundaryGuards()
   QVERIFY2(hasLibslic3rHits.isEmpty(),
            qPrintable(QStringLiteral("ARCH-BOUNDARY: retired HAS_LIBSLIC3R preprocessor branch found in: %1")
                           .arg(hasLibslic3rHits.join(QStringLiteral(", ")))));
+
+  // Phase B signal-storm guard: neither PreviewViewModel nor EditorViewModel
+  // may bind any Q_PROPERTY to a catch-all stateChanged() signal.
+  const QString previewVmH = readSource(QStringLiteral("src/core/viewmodels/PreviewViewModel.h"));
+  const QString editorVmH = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.h"));
+  const QRegularExpression qpropStateChangedRe(
+      QStringLiteral(R"(^\s*Q_PROPERTY\([^\n]*\bNOTIFY\s+stateChanged\b)"),
+      QRegularExpression::MultilineOption);
+  QVERIFY2(!qpropStateChangedRe.match(previewVmH).hasMatch(),
+           "PHASE-B-SIGNAL: PreviewViewModel must have zero Q_PROPERTYs bound to NOTIFY stateChanged");
+  QVERIFY2(!previewVmH.contains(QStringLiteral("void stateChanged();")),
+           "PHASE-B-SIGNAL: PreviewViewModel must not declare catch-all void stateChanged()");
+  QVERIFY2(!qpropStateChangedRe.match(editorVmH).hasMatch(),
+           "PHASE-B-SIGNAL: EditorViewModel must have zero Q_PROPERTYs bound to NOTIFY stateChanged");
 }

@@ -470,7 +470,7 @@ Rectangle {
                     }
                     Connections {
                         target: root.vm
-                        function onStateChanged() { profilePlot.requestPaint(); }
+                        function onCursorChanged() { profilePlot.requestPaint(); }
                     }
                 }
                 MouseArea {

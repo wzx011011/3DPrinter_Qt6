@@ -1,16 +1,20 @@
 #pragma once
 
-#include <QObject>
 #include <QByteArray>
-#include <QVariantMap>
-#include <QVariantList>
-#include <QHash>
 #include <QColor>
+#include <QFuture>
+#include <QHash>
+#include <QObject>
+#include <QVariantList>
+#include <QVariantMap>
 #include <QVector>
 #include <array>
+#include <atomic>
 #include <limits>
+#include <memory>
 #include <vector>
 #include "core/rendering/TickCodeTypes.h"
+#include "core/services/PreviewRenderPackage.h"
 
 class QTimer;
 
@@ -28,33 +32,33 @@ struct GCodeProcessorResult;
 class PreviewViewModel final : public QObject
 {
   Q_OBJECT
-  Q_PROPERTY(int progress READ progress NOTIFY stateChanged)
-  Q_PROPERTY(bool slicing READ slicing NOTIFY stateChanged)
-  Q_PROPERTY(bool isPlaying READ isPlaying NOTIFY stateChanged)
+  Q_PROPERTY(int progress READ progress NOTIFY sliceLifecycleChanged)
+  Q_PROPERTY(bool slicing READ slicing NOTIFY sliceLifecycleChanged)
+  Q_PROPERTY(bool isPlaying READ isPlaying NOTIFY playbackChanged)
   /// 上游无时间轴播放，OWzx 增强：upstream holds no playback facility at all
   /// (GCodeViewer.hpp:214-215 only stores the m_moves_slider/m_layers_slider
   /// IMSlider pointers; IMSlider.hpp has no play/pause), so the speed knob is
   /// OWzx-native. Multiplier clamped to [0.25, 8]; the play timer cadence is
   /// baseInterval/speed and is re-applied live while playing.
-  Q_PROPERTY(double playbackSpeed READ playbackSpeed WRITE setPlaybackSpeed NOTIFY stateChanged)
-  Q_PROPERTY(QString estimatedTime READ estimatedTime NOTIFY stateChanged)
-  Q_PROPERTY(bool previewReady READ previewReady NOTIFY stateChanged)
-  Q_PROPERTY(QString previewStatusText READ previewStatusText NOTIFY stateChanged)
-  Q_PROPERTY(QString currentLayerLabel READ currentLayerLabel NOTIFY stateChanged)
-  Q_PROPERTY(QString currentMoveLabel READ currentMoveLabel NOTIFY stateChanged)
-  Q_PROPERTY(QString plateSummary READ plateSummary NOTIFY stateChanged)
-  Q_PROPERTY(QString warningSummary READ warningSummary NOTIFY stateChanged)
-  Q_PROPERTY(int layerCount READ layerCount NOTIFY stateChanged)
-  Q_PROPERTY(int currentLayerMin READ currentLayerMin NOTIFY stateChanged)
-  Q_PROPERTY(int currentLayerMax READ currentLayerMax NOTIFY stateChanged)
+  Q_PROPERTY(double playbackSpeed READ playbackSpeed WRITE setPlaybackSpeed NOTIFY playbackChanged)
+  Q_PROPERTY(QString estimatedTime READ estimatedTime NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(bool previewReady READ previewReady NOTIFY sliceLifecycleChanged)
+  Q_PROPERTY(QString previewStatusText READ previewStatusText NOTIFY sliceLifecycleChanged)
+  Q_PROPERTY(QString currentLayerLabel READ currentLayerLabel NOTIFY layerRangeChanged)
+  Q_PROPERTY(QString currentMoveLabel READ currentMoveLabel NOTIFY cursorChanged)
+  Q_PROPERTY(QString plateSummary READ plateSummary NOTIFY sliceLifecycleChanged)
+  Q_PROPERTY(QString warningSummary READ warningSummary NOTIFY sliceLifecycleChanged)
+  Q_PROPERTY(int layerCount READ layerCount NOTIFY layerRangeChanged)
+  Q_PROPERTY(int currentLayerMin READ currentLayerMin NOTIFY layerRangeChanged)
+  Q_PROPERTY(int currentLayerMax READ currentLayerMax NOTIFY layerRangeChanged)
   /// Single-layer mode aligned with upstream IMSlider::switch_one_layer_mode.
-  Q_PROPERTY(bool singleLayer READ singleLayer WRITE setSingleLayer NOTIFY stateChanged)
-  Q_PROPERTY(int moveCount READ moveCount NOTIFY stateChanged)
-  Q_PROPERTY(int currentMove READ currentMove NOTIFY stateChanged)
-  Q_PROPERTY(QString currentTime READ currentTime NOTIFY stateChanged)
-  Q_PROPERTY(QByteArray gcodePreviewData READ gcodePreviewData NOTIFY stateChanged)
-  Q_PROPERTY(int gcodeLineCount READ gcodeLineCount NOTIFY stateChanged)
-  Q_PROPERTY(int currentGcodeLine READ currentGcodeLine NOTIFY stateChanged)
+  Q_PROPERTY(bool singleLayer READ singleLayer WRITE setSingleLayer NOTIFY layerRangeChanged)
+  Q_PROPERTY(int moveCount READ moveCount NOTIFY cursorChanged)
+  Q_PROPERTY(int currentMove READ currentMove NOTIFY cursorChanged)
+  Q_PROPERTY(QString currentTime READ currentTime NOTIFY cursorChanged)
+  Q_PROPERTY(QByteArray gcodePreviewData READ gcodePreviewData NOTIFY previewGeometryChanged)
+  Q_PROPERTY(int gcodeLineCount READ gcodeLineCount NOTIFY gcodeWindowChanged)
+  Q_PROPERTY(int currentGcodeLine READ currentGcodeLine NOTIFY gcodeWindowChanged)
   /// gcode-window-follow: window-local index into gcodeLines of the row
   /// flagged `current` (-1 while the window is empty). Upstream keeps the
   /// selected line on screen by re-deriving the window rows on every
@@ -63,176 +67,177 @@ class PreviewViewModel final : public QObject
   /// the QVariantList re-assign resets the QML ListView to the top -- this
   /// exposes the current row's position so the view can follow it during
   /// playback.
-  Q_PROPERTY(int currentGcodeRowIndex READ currentGcodeRowIndex NOTIFY stateChanged)
-  Q_PROPERTY(QVariantList gcodeLines READ gcodeLines NOTIFY stateChanged)
-  Q_PROPERTY(QVariantList legendItems READ legendItems NOTIFY stateChanged)
+  Q_PROPERTY(int currentGcodeRowIndex READ currentGcodeRowIndex NOTIFY gcodeWindowChanged)
+  Q_PROPERTY(QVariantList gcodeLines READ gcodeLines NOTIFY gcodeWindowChanged)
+  Q_PROPERTY(QVariantList legendItems READ legendItems NOTIFY statisticsAndLegendChanged)
   /// Legend rendering type aligned with upstream GCodeViewer legend: 0=discrete, 1=gradient, 2=extruder.
-  Q_PROPERTY(int legendType READ legendType NOTIFY stateChanged)
-  Q_PROPERTY(QString legendGradientMinLabel READ legendGradientMinLabel NOTIFY stateChanged)
-  Q_PROPERTY(QString legendGradientMaxLabel READ legendGradientMaxLabel NOTIFY stateChanged)
-  Q_PROPERTY(QString legendGradientMinColor READ legendGradientMinColor NOTIFY stateChanged)
-  Q_PROPERTY(QString legendGradientMaxColor READ legendGradientMaxColor NOTIFY stateChanged)
+  Q_PROPERTY(int legendType READ legendType NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QString legendGradientMinLabel READ legendGradientMinLabel NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QString legendGradientMaxLabel READ legendGradientMaxLabel NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QString legendGradientMinColor READ legendGradientMinColor NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QString legendGradientMaxColor READ legendGradientMaxColor NOTIFY statisticsAndLegendChanged)
   // P17.3/P17.6: 10-step gradient legend rows (position/color/value,
   // upstream append_range), FeatureType extra columns, ColorPrint extras,
   // and the upstream Prepare time (elapsed before the first extrusion).
-  Q_PROPERTY(QVariantList legendGradientStops READ legendGradientStops NOTIFY stateChanged)
-  Q_PROPERTY(QVariantList legendRoleColumns READ legendRoleColumns NOTIFY stateChanged)
-  Q_PROPERTY(int colorChangeCount READ colorChangeCount NOTIFY stateChanged)
-  Q_PROPERTY(QVariantList customGcodeRows READ customGcodeRows NOTIFY stateChanged)
-  Q_PROPERTY(QString prepareTime READ prepareTime NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList legendGradientStops READ legendGradientStops NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QVariantList legendRoleColumns READ legendRoleColumns NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(int colorChangeCount READ colorChangeCount NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QVariantList customGcodeRows READ customGcodeRows NOTIFY gcodeWindowChanged)
+  Q_PROPERTY(QString prepareTime READ prepareTime NOTIFY statisticsAndLegendChanged)
   // P17.7: upstream top_layer_only — while the sequential view is scrubbed,
   // segments outside the top layer render in Neutral_Color (GV.cpp:3285).
-  Q_PROPERTY(bool topLayerOnly READ topLayerOnly WRITE setTopLayerOnly NOTIFY stateChanged)
+  Q_PROPERTY(bool topLayerOnly READ topLayerOnly WRITE setTopLayerOnly NOTIFY viewOptionsChanged)
   // P17.12: upstream preview_dim_previous_layers — while scrubbing the layer
   // slider, layers below the current one render darkened so only the viewed
   // layer is at full brightness (Preferences.cpp:1908-1915; dim applied in
   // libvgcode ViewerImpl.cpp:1225-1290).
-  Q_PROPERTY(bool dimPreviousLayers READ dimPreviousLayers WRITE setDimPreviousLayers NOTIFY stateChanged)
+  Q_PROPERTY(bool dimPreviousLayers READ dimPreviousLayers WRITE setDimPreviousLayers NOTIFY viewOptionsChanged)
   // P17.9: full-config key/values parsed from the `; key = value` header
   // block (upstream apply_config(DynamicPrintConfig) from the gcode file).
-  Q_PROPERTY(QVariantMap fullConfig READ fullConfig NOTIFY stateChanged)
-  Q_PROPERTY(QString totalTime READ totalTime NOTIFY stateChanged)
-  Q_PROPERTY(QString filamentUsed READ filamentUsed NOTIFY stateChanged)
-  Q_PROPERTY(QString filamentWeight READ filamentWeight NOTIFY stateChanged)
-  Q_PROPERTY(int extrudeMoveCount READ extrudeMoveCount NOTIFY stateChanged)
-  Q_PROPERTY(int travelMoveCount READ travelMoveCount NOTIFY stateChanged)
-  Q_PROPERTY(int toolChangeCount READ toolChangeCount NOTIFY stateChanged)
-  Q_PROPERTY(QString avgSpeed READ avgSpeed NOTIFY stateChanged)
-  Q_PROPERTY(QString estimatedCost READ estimatedCost NOTIFY stateChanged)
+  Q_PROPERTY(QVariantMap fullConfig READ fullConfig NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QString totalTime READ totalTime NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QString filamentUsed READ filamentUsed NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QString filamentWeight READ filamentWeight NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(int extrudeMoveCount READ extrudeMoveCount NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(int travelMoveCount READ travelMoveCount NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(int toolChangeCount READ toolChangeCount NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QString avgSpeed READ avgSpeed NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QString estimatedCost READ estimatedCost NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QStringList viewModes READ viewModes CONSTANT)
-  Q_PROPERTY(int viewModeIndex READ viewModeIndex WRITE setViewModeIndex NOTIFY stateChanged)
-  Q_PROPERTY(bool currentViewModeAvailable READ currentViewModeAvailable NOTIFY stateChanged)
-  Q_PROPERTY(QString currentViewModeStatus READ currentViewModeStatus NOTIFY stateChanged)
+  Q_PROPERTY(int viewModeIndex READ viewModeIndex WRITE setViewModeIndex NOTIFY viewOptionsChanged)
+  Q_PROPERTY(bool currentViewModeAvailable READ currentViewModeAvailable NOTIFY viewOptionsChanged)
+  Q_PROPERTY(QString currentViewModeStatus READ currentViewModeStatus NOTIFY viewOptionsChanged)
   /// Visibility controls exposed by the upstream GCodeViewer for the active
   /// view type (GCodeViewer.cpp:4944-5010, :5028-5039).
-  Q_PROPERTY(bool roleVisibilityAvailable READ roleVisibilityAvailable NOTIFY stateChanged)
-  Q_PROPERTY(bool extruderVisibilityAvailable READ extruderVisibilityAvailable NOTIFY stateChanged)
-  Q_PROPERTY(bool moveVisibilityAvailable READ moveVisibilityAvailable NOTIFY stateChanged)
-  Q_PROPERTY(bool travelVisibilityAvailable READ travelVisibilityAvailable NOTIFY stateChanged)
+  Q_PROPERTY(bool roleVisibilityAvailable READ roleVisibilityAvailable NOTIFY viewOptionsChanged)
+  Q_PROPERTY(bool extruderVisibilityAvailable READ extruderVisibilityAvailable NOTIFY viewOptionsChanged)
+  Q_PROPERTY(bool moveVisibilityAvailable READ moveVisibilityAvailable NOTIFY viewOptionsChanged)
+  Q_PROPERTY(bool travelVisibilityAvailable READ travelVisibilityAvailable NOTIFY viewOptionsChanged)
   /// Normal/Stealth mode aligned with upstream PrintEstimatedStatistics modes.
-  Q_PROPERTY(bool stealthMode READ stealthMode WRITE setStealthMode NOTIFY stateChanged)
+  Q_PROPERTY(bool stealthMode READ stealthMode WRITE setStealthMode NOTIFY viewOptionsChanged)
   /// Travel visibility toggle aligned with upstream GCodeViewer.
-  Q_PROPERTY(bool showTravelMoves READ showTravelMoves WRITE setShowTravelMoves NOTIFY stateChanged)
+  Q_PROPERTY(bool showTravelMoves READ showTravelMoves WRITE setShowTravelMoves NOTIFY viewOptionsChanged)
   /// Phase 237 (VIEW-01): G-code window visibility toggle (upstream View
   /// menu "Show G-code Window" / key C, MainFrame.cpp:2623-2629; upstream
   /// persists it as the app_config show_gcode_window flag). Drives the
   /// PreviewPage right-panel G-code source view.
-  Q_PROPERTY(bool showGcodeWindow READ showGcodeWindow WRITE setShowGcodeWindow NOTIFY stateChanged)
+  Q_PROPERTY(bool showGcodeWindow READ showGcodeWindow WRITE setShowGcodeWindow NOTIFY viewOptionsChanged)
   /// Bed-grid visibility aligned with upstream GCodeViewer show_bed.
-  Q_PROPERTY(bool showBed READ showBed WRITE setShowBed NOTIFY stateChanged)
+  Q_PROPERTY(bool showBed READ showBed WRITE setShowBed NOTIFY viewOptionsChanged)
   /// Tool marker visibility aligned with upstream GCodeViewer show_marker.
-  Q_PROPERTY(bool showMarker READ showMarker WRITE setShowMarker NOTIFY stateChanged)
+  Q_PROPERTY(bool showMarker READ showMarker WRITE setShowMarker NOTIFY viewOptionsChanged)
   /// Phase 238 (PREV-03): per-move-type visibility toggles aligned with the
   /// upstream GCodeViewer options_items legend checkboxes (GCodeViewer.cpp:
   /// 913-921: Travel, Retract, Unretract, Wipe, Seam). Wipe defaults to false
   /// matching the existing travel-after-first-view behavior note above
   /// (upstream Travels/Wipes default hidden); retract/unretract/seam default
   /// visible (upstream Retractions/Unretractions/Seams buffers).
-  Q_PROPERTY(bool showRetractMoves READ showRetractMoves WRITE setShowRetractMoves NOTIFY stateChanged)
-  Q_PROPERTY(bool showUnretractMoves READ showUnretractMoves WRITE setShowUnretractMoves NOTIFY stateChanged)
-  Q_PROPERTY(bool showWipeMoves READ showWipeMoves WRITE setShowWipeMoves NOTIFY stateChanged)
-  Q_PROPERTY(bool showSeamMarks READ showSeamMarks WRITE setShowSeamMarks NOTIFY stateChanged)
+  Q_PROPERTY(bool showRetractMoves READ showRetractMoves WRITE setShowRetractMoves NOTIFY viewOptionsChanged)
+  Q_PROPERTY(bool showUnretractMoves READ showUnretractMoves WRITE setShowUnretractMoves NOTIFY viewOptionsChanged)
+  Q_PROPERTY(bool showWipeMoves READ showWipeMoves WRITE setShowWipeMoves NOTIFY viewOptionsChanged)
+  Q_PROPERTY(bool showSeamMarks READ showSeamMarks WRITE setShowSeamMarks NOTIFY viewOptionsChanged)
   /// ToolChanges ("Filament changes") legend row toggle aligned with the
   /// upstream m_options ToolChanges branch (GCodeViewer.cpp:3901-3904 calls
   /// toggle_option_visibility). PREVIEW-ALIGN 2026-10-19: the parse now
   /// emits a KindToolChange tick marker at every T-command position (the
   /// same kMarkerTickHeight stand-in the other point kinds use), gated by
   /// this flag -- the row is no longer a legend-only shell.
-  Q_PROPERTY(bool showToolChanges READ showToolChanges WRITE setShowToolChanges NOTIFY stateChanged)
+  Q_PROPERTY(bool showToolChanges READ showToolChanges WRITE setShowToolChanges NOTIFY viewOptionsChanged)
   /// Phase 238 (PREV-05): filament usage split aligned with the upstream
   /// statistics columns Model/Support/Flushed/Tower
   /// (GCodeViewer.cpp:5161-5277 append_headers/columns; volume accounting in
   /// GCodeProcessor.cpp:3002-3010). Rows are {key,label,lengthText,weightText,
   /// lengthM,weightG} in upstream column order.
-  Q_PROPERTY(QVariantList filamentSplit READ filamentSplit NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList filamentSplit READ filamentSplit NOTIFY statisticsAndLegendChanged)
   /// Phase 238 (PREV-05): true while the stealth total time is the x1.4
   /// heuristic instead of a parsed "; estimated printing time (silent mode)"
   /// comment (upstream writes normal/silent mode headers, GCodeProcessor.cpp
   /// TimeProcessor "; estimated printing time (normal mode) = ").
-  Q_PROPERTY(bool stealthTimeEstimated READ stealthTimeEstimated NOTIFY stateChanged)
+  Q_PROPERTY(bool stealthTimeEstimated READ stealthTimeEstimated NOTIFY statisticsAndLegendChanged)
   /// Phase 238 (PREV-05): filament price per kg actually used for the cost
   /// estimate. Sourced from the "; filament_cost = " gcode config block
   /// (upstream filament_cost config key, GCodeProcessor.cpp:1252-1260; default
   /// DEFAULT_FILAMENT_COST 29.99, GCodeProcessor.cpp:49). 0 when no price is
   /// known at all.
-  Q_PROPERTY(double filamentPricePerKg READ filamentPricePerKg NOTIFY stateChanged)
+  Q_PROPERTY(double filamentPricePerKg READ filamentPricePerKg NOTIFY statisticsAndLegendChanged)
   /// Phase 238 (PREV-06): per-extruder legend rows {extruderId,label,color,
   /// visible} using the CONFIGURED extruder colors (upstream
   /// m_tools.m_tool_colors from plater extruder_colors config,
   /// GCodeViewer.cpp:1109-1127) instead of a fixed palette. Visibility toggles
   /// mirror upstream m_tool_visibles (GCodeViewer.cpp:5088, ColorPrint view).
-  Q_PROPERTY(QVariantList extruderVisibilities READ extruderVisibilities NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList extruderVisibilities READ extruderVisibilities NOTIFY viewOptionsChanged)
   /// Tool-position tooltip data aligned with upstream GCodeViewer::Marker::render.
-  Q_PROPERTY(bool hasToolPosition READ hasToolPosition NOTIFY stateChanged)
-  Q_PROPERTY(double toolX READ toolX NOTIFY stateChanged)
-  Q_PROPERTY(double toolY READ toolY NOTIFY stateChanged)
-  Q_PROPERTY(double toolZ READ toolZ NOTIFY stateChanged)
-  Q_PROPERTY(double toolFeedrate READ toolFeedrate NOTIFY stateChanged)
-  Q_PROPERTY(double toolFanSpeed READ toolFanSpeed NOTIFY stateChanged)
-  Q_PROPERTY(double toolTemperature READ toolTemperature NOTIFY stateChanged)
-  Q_PROPERTY(double toolWidth READ toolWidth NOTIFY stateChanged)
-  Q_PROPERTY(double toolLayerTime READ toolLayerTime NOTIFY stateChanged)
-  Q_PROPERTY(double toolAcceleration READ toolAcceleration NOTIFY stateChanged)
-  Q_PROPERTY(int toolExtruderId READ toolExtruderId NOTIFY stateChanged)
-  Q_PROPERTY(int toolLayer READ toolLayer NOTIFY stateChanged)
-  Q_PROPERTY(int toolMoveIndex READ toolMoveIndex NOTIFY stateChanged)
-  Q_PROPERTY(bool toolIsExtrusion READ toolIsExtrusion NOTIFY stateChanged)
+  Q_PROPERTY(bool hasToolPosition READ hasToolPosition NOTIFY cursorChanged)
+  Q_PROPERTY(double toolX READ toolX NOTIFY cursorChanged)
+  Q_PROPERTY(double toolY READ toolY NOTIFY cursorChanged)
+  Q_PROPERTY(double toolZ READ toolZ NOTIFY cursorChanged)
+  Q_PROPERTY(double toolFeedrate READ toolFeedrate NOTIFY cursorChanged)
+  Q_PROPERTY(double toolFanSpeed READ toolFanSpeed NOTIFY cursorChanged)
+  Q_PROPERTY(double toolTemperature READ toolTemperature NOTIFY cursorChanged)
+  Q_PROPERTY(double toolWidth READ toolWidth NOTIFY cursorChanged)
+  Q_PROPERTY(double toolLayerTime READ toolLayerTime NOTIFY cursorChanged)
+  Q_PROPERTY(double toolAcceleration READ toolAcceleration NOTIFY cursorChanged)
+  Q_PROPERTY(int toolExtruderId READ toolExtruderId NOTIFY cursorChanged)
+  Q_PROPERTY(int toolLayer READ toolLayer NOTIFY cursorChanged)
+  Q_PROPERTY(int toolMoveIndex READ toolMoveIndex NOTIFY cursorChanged)
+  Q_PROPERTY(bool toolIsExtrusion READ toolIsExtrusion NOTIFY cursorChanged)
   /// Expanded tooltip table fields aligned with the upstream 14-row property
   /// table (GCodeViewer.cpp:430-475): move kind (upstream EMoveType), role
   /// string (upstream EGCodeExtrusionRole "Line Type" row), move height /
   /// length / volumetric flow / jerk / pressure advance, and the Time row
   /// (cumulative get_time_dhms + per-move seconds, GCodeViewer.cpp:474-475).
-  Q_PROPERTY(int toolKind READ toolKind NOTIFY stateChanged)
-  Q_PROPERTY(QString toolTypeText READ toolTypeText NOTIFY stateChanged)
-  Q_PROPERTY(QString toolLineTypeText READ toolLineTypeText NOTIFY stateChanged)
-  Q_PROPERTY(double toolHeight READ toolHeight NOTIFY stateChanged)
-  Q_PROPERTY(double toolLength READ toolLength NOTIFY stateChanged)
-  Q_PROPERTY(double toolFlowRate READ toolFlowRate NOTIFY stateChanged)
-  Q_PROPERTY(double toolJerk READ toolJerk NOTIFY stateChanged)
-  Q_PROPERTY(double toolPressureAdvance READ toolPressureAdvance NOTIFY stateChanged)
-  Q_PROPERTY(QString toolEstimatedTime READ toolEstimatedTime NOTIFY stateChanged)
-  Q_PROPERTY(double toolMoveTimeSecs READ toolMoveTimeSecs NOTIFY stateChanged)
+  Q_PROPERTY(int toolKind READ toolKind NOTIFY cursorChanged)
+  Q_PROPERTY(QString toolTypeText READ toolTypeText NOTIFY cursorChanged)
+  Q_PROPERTY(QString toolLineTypeText READ toolLineTypeText NOTIFY cursorChanged)
+  Q_PROPERTY(double toolHeight READ toolHeight NOTIFY cursorChanged)
+  Q_PROPERTY(double toolLength READ toolLength NOTIFY cursorChanged)
+  Q_PROPERTY(double toolFlowRate READ toolFlowRate NOTIFY cursorChanged)
+  Q_PROPERTY(double toolJerk READ toolJerk NOTIFY cursorChanged)
+  Q_PROPERTY(double toolPressureAdvance READ toolPressureAdvance NOTIFY cursorChanged)
+  Q_PROPERTY(QString toolEstimatedTime READ toolEstimatedTime NOTIFY cursorChanged)
+  Q_PROPERTY(double toolMoveTimeSecs READ toolMoveTimeSecs NOTIFY cursorChanged)
   /// Per-view-type detail rendered after "Speed: N" on the second info line
   /// (upstream detail switch, GCodeViewer.cpp:361-415); empty when the view
   /// mode has no detail (Feedrate etc.), like upstream detail_buf[0]=='\0'.
-  Q_PROPERTY(QString toolDetailText READ toolDetailText NOTIFY stateChanged)
+  Q_PROPERTY(QString toolDetailText READ toolDetailText NOTIFY cursorChanged)
   /// ENABLE_ACTUAL_SPEED_DEBUG profile rows (GCodeViewer.cpp:1735-1787):
   /// {pos,speed,internal} for the segments sharing the current gcode line,
   /// zero-delta points dropped, consecutive duplicate speeds (0.1 precision)
   /// compressed. Rows feed the "Actual speed profile" plot + table.
-  Q_PROPERTY(bool toolActualSpeedExist READ toolActualSpeedExist NOTIFY stateChanged)
-  Q_PROPERTY(QVariantList toolActualSpeedProfile READ toolActualSpeedProfile NOTIFY stateChanged)
-  Q_PROPERTY(double toolActualSpeedYMin READ toolActualSpeedYMin NOTIFY stateChanged)
-  Q_PROPERTY(double toolActualSpeedYMax READ toolActualSpeedYMax NOTIFY stateChanged)
+  Q_PROPERTY(bool toolActualSpeedExist READ toolActualSpeedExist NOTIFY cursorChanged)
+  Q_PROPERTY(QVariantList toolActualSpeedProfile READ toolActualSpeedProfile NOTIFY cursorChanged)
+  Q_PROPERTY(double toolActualSpeedYMin READ toolActualSpeedYMin NOTIFY cursorChanged)
+  Q_PROPERTY(double toolActualSpeedYMax READ toolActualSpeedYMax NOTIFY cursorChanged)
   /// Sequential-print draw mode aligned with the upstream IMSlider
   /// dmSequentialFffPrint: GUI_Preview.cpp:582-583 hands the current plate's
   /// PrintSequence::ByObject state to IMSlider::SetDrawMode. Gates the rail
   /// add-menu insertion items (IMSlider.cpp:1492) and the color-change chain.
-  Q_PROPERTY(bool sequentialPrint READ sequentialPrint NOTIFY stateChanged)
+  Q_PROPERTY(bool sequentialPrint READ sequentialPrint NOTIFY statisticsAndLegendChanged)
   /// Upstream IMSlider m_can_change_color composite: true unless a
   /// multi-filament profile's plate uses a second (non-support) extruder
   /// (GUI_Preview.cpp:462-506), AND not spiral vase (IMSlider.cpp:340), AND
   /// not the sequential draw mode (IMSlider.cpp:324). Gates the rail's
   /// Change Filament submenu (IMSlider.cpp:1519-1523, :1571-1575).
-  Q_PROPERTY(bool canChangeColor READ canChangeColor NOTIFY stateChanged)
+  Q_PROPERTY(bool canChangeColor READ canChangeColor NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QVariantList tickMarks READ tickMarks NOTIFY tickMarksChanged)
   Q_PROPERTY(int tickMarkCount READ tickMarkCount NOTIFY tickMarksChanged)
   /// Per-role extrusion visibility (render-side filter, no repack).
   /// Rows are emitted in ascending canonical libvgcode EGCodeExtrusionRole
   /// index order (1..19 except 0 None and 14 Custom).
-  Q_PROPERTY(QVariantList roleVisibilities READ roleVisibilities NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList roleVisibilities READ roleVisibilities NOTIFY viewOptionsChanged)
   /// Dense 20-bool mask for the renderer (canonical libvgcode index 0..19).
   /// Distinct from roleVisibilities (18 QVariantMap rows for the UI Repeater):
   /// the renderer's synchronize expects a flat 20-element bool list indexed
   /// by canonical role. Binding roleVisibilities (18 maps) here would defeat
   /// the render-side filter (Phase 55 code-review Critical fix).
-  Q_PROPERTY(QVariantList roleVisibilityMask READ roleVisibilityMask NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList roleVisibilityMask READ roleVisibilityMask NOTIFY viewOptionsChanged)
 
 public:
   // Phase 118 (TICK-02/TICK-03): projectService_ injected so tick CRUD can
   // write back into libslic3r's model->plates_custom_gcodes (BBS path) and
   // trigger a re-slice. Mirrors EditorViewModel's injection.
   explicit PreviewViewModel(ProjectService *projectService, SliceService *sliceService, QObject *parent = nullptr);
+  ~PreviewViewModel() override;
 
   int progress() const;
   bool slicing() const;
@@ -273,10 +278,7 @@ public:
   void setTopLayerOnly(bool on);
   bool dimPreviousLayers() const { return m_dimPreviousLayers; }
   void setDimPreviousLayers(bool on);
-  Q_INVOKABLE QString fullConfigValue(const QString &key) const
-  {
-    return m_fullConfig.value(key).toString();
-  }
+  Q_INVOKABLE QString fullConfigValue(const QString &key) const;
   int colorChangeCount() const;
   QVariantList customGcodeRows() const;
   QVariantMap fullConfig() const;
@@ -351,6 +353,9 @@ public:
   /// path (recolorAndPackSegments) -- 单一结构双入口.
   bool loadFromProcessorResult(const Slic3r::GCodeProcessorResult &result,
                                const QString &gcodePath);
+  /// Phase B: diagnostics for verifying zero-reparse plate switches and cache hits.
+  Q_INVOKABLE qint64 gcodeTextParseCount() const { return gcodeTextParseCount_; }
+  Q_INVOKABLE qint64 previewPackageApplyCount() const { return previewPackageApplyCount_; }
   /// Preview view modes. Rows 0..9 mirror the upstream GCodeViewer
   /// view_type_items dropdown exactly: fixed order from update_by_mode
   /// (GCodeViewer.cpp:892-901), display strings from get_view_type_string
@@ -547,68 +552,55 @@ public:
   int tickMarkCount() const;
 
 signals:
-  void stateChanged();
+  // Fine-grained orthogonal notification channels (Phase B): high-frequency
+  // scrub/playback updates never wake heavy geometry, statistics, or view-option bindings.
+  void sliceLifecycleChanged();
+  void previewGeometryChanged();
+  void layerRangeChanged();
+  void cursorChanged();
+  void playbackChanged();
+  void statisticsAndLegendChanged();
+  void viewOptionsChanged();
+  void gcodeWindowChanged();
   void tickMarksChanged();
 
 private:
+  void emitAllPreviewSignals();
   void resetPreviewState();
-  /// 上游无时间轴播放，OWzx 增强：recompute the playTimer_ cadence from
-  /// playbackSpeed_ (baseInterval/speed). An active timer is restarted at the
-  /// new interval so a speed change lands immediately during playback; an
-  /// idle timer just stores the interval for the next playAnimation().
   void applyPlaybackInterval();
-  /// PREV-PLAY: rebuild layerFirstMove_/layerLastMove_ from segments_ (call
-  /// once after each parse completes; segments_ and layerCount_ are final).
-  void rebuildLayerMoveBounds();
-  /// PREV-PLAY: inclusive first move index inside [currentLayerMin_,
-  /// currentLayerMax_] (0 when no bounds exist -- full-range fallback).
   int playbackRangeStart() const;
-  /// PREV-PLAY: exclusive last move index inside the visible layer range
-  /// (moveCount_ fallback). The live range is read per tick so narrowing
-  /// the rail mid-playback halts at the band edge.
   int playbackRangeEndExclusive() const;
-  /// PREV-PLAY-AUDIT: inclusive playable ceiling for the current band. Full
-  /// range keeps the legacy [0, moveCount_] rest semantics (the load park
-  /// position shows everything); a narrowed band clamps to its last move so
-  /// the playhead/marker can never strand outside the drawn band (the move
-  /// slider used to scrub past a single-layer band into an empty viewport
-  /// with a floating marker).
   int playbackRangeLastPlayable() const;
-  /// PREV-PLAY-AUDIT: reposition currentMove_ inside the current band after
-  /// a layer-range change (narrowing the rail used to leave the playhead --
-  /// and thus moveEnd/marker -- outside the visible band).
   void clampMoveToPlaybackRange();
-  void rebuildFromGCode(const QString &filePath);
+  bool applyPreviewPackage(
+      const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg,
+      const std::shared_ptr<const OWzx::PreviewSourceIndex> &cachedSourceIndex = {},
+      const QString &overrideEstimatedTime = {});
+  void startAsyncSourceIndex(const QString &filePath,
+                             std::vector<quint32> directMoveLineIndex);
+  void cancelPendingSourceIndex();
+  OWzx::PreviewPackOptions currentPackOptions(bool fullColor = false) const;
+  void syncPreferredPackOptionsToService();
   void syncPreviewWithActiveResult();
-  /// P17.7 parity recolor; fullColor=true skips the top_layer_only gray /
-  /// dim treatment (PREV-PLAY playback start/end restore the colorful
-  /// "everything shown" pack instead of the scrubbed look).
   void recolorAndPackSegments(bool fullColor = false);
   void buildLegendItems(int mode, float minV, float maxV);
   QVariantMap legendItem(const QString &label, const QString &color, int count) const;
   void updateToolPositionData();
   void rebuildGcodeLineWindow();
-  // P1: shared finalization tail used by BOTH producers (text parse and
-  // processor-result walk) so the two entry points can never drift in the
-  // derived stats they compute from the same accumulators.
-  void applyFilamentTotals(float totalFilamentUsedMm, float diameterMm,
-                           float densityGcm3);
   void buildRoleTimeBreakdown(const QHash<QString, double> &roleTimeAccum);
-  // P1: deferred pass that fills the G-code source-line index (m_gcodeSource
-  // Lines + m_fullConfig) from the exported file AFTER the direct result made
-  // the preview ready -- keeps the G-code window/config footer semantics of
-  // the text path without blocking readiness on text I/O.
-  void buildGcodeSourceIndex(const QString &filePath);
-  // Phase 118 (TICK-02/TICK-03): write tickMarks_ back into libslic3r's
-  // model->plates_custom_gcodes (direct field assignment -- BBS deprecated
-  // set_custom_gcode_per_print_z, see Model.hpp:1559-1570) and trigger a
-  // re-slice so the resulting G-code contains the user's markers. Guarded by
-  // HAS_LIBSLIC3R; the non-lib fallback just emits tickMarksChanged (preserves
-  // Phase 117 in-memory behavior when libslic3r is absent).
   void writeTicksToModel();
+
+  const std::vector<OWzx::PreviewSegment> &activeSegments() const;
+  const std::vector<float> &activeMoveAccumulatedTime() const;
 
   ProjectService *projectService_ = nullptr;
   SliceService *sliceService_ = nullptr;
+
+  // Phase B: immutable geometry/statistics snapshot shared by reference with
+  // SliceService's PlatePreviewCache (zero copy on handoff and plate switches).
+  std::shared_ptr<const OWzx::PreviewRenderPackage> activePackage_;
+  std::shared_ptr<const OWzx::PreviewSourceIndex> activeSourceIndex_;
+
   QString estimatedTime_ = QStringLiteral("--:--:--");
   int layerCount_ = 0;
   int currentLayerMin_ = 0;
@@ -616,51 +608,18 @@ private:
   bool singleLayer_ = false;
   int moveCount_ = 0;
   int currentMove_ = 0;
-  /// PREV-PLAY: first/last inclusive move index per layer, rebuilt after
-  /// each parse and cleared with the segments. Playback start/stop bounds
-  /// derive from these so the tool marker traces exactly the visible
-  /// layer-range band (fresh load parks currentMove_ at moveCount_, i.e.
-  /// "everything shown"; without the bounds, pressing play from there
-  /// ticked once and died instead of replaying the range).
-  QVector<int> layerFirstMove_;
-  QVector<int> layerLastMove_;
-  /// PREV-MARKER: last non-travel move index (the final printing position).
-  /// Every sliced file ends with the slicer's presentation macro (bed-exit
-  /// travel + Z lift), so the loaded playhead parks on a move far off the
-  /// model; the at-rest marker anchors to this move instead so it rests on
-  /// the model. -1 = unknown (no segments / pure-travel file).
-  int m_lastPrintingMoveIndex = -1;
   QByteArray gcodePreviewData_;
   QVariantList legendItems_;
-  int m_legendType = 0;  ///< 0=discrete, 1=gradient, 2=extruder
+  int m_legendType = 0;
   QString m_legendGradMinLabel;
   QString m_legendGradMaxLabel;
   QString m_legendGradMinColor;
   QString m_legendGradMaxColor;
   QVariantList m_legendGradientStops;
   QVariantList m_legendRoleColumns;
-  // P17.4/P17.10: per-role filament length (mm) and the prepare time
-  // (elapsed before the first extrusion move).
-  QHash<int, double> m_roleFilamentLength;
-  // FeatureType legend Time/% source keyed by canonical role index (seconds,
-  // same accumulation as the label-keyed m_roleTimes) so roleVisibilities()
-  // rows stay index-aligned with the presence set (upstream ViewerImpl.cpp
-  // collects Extrude vertices per role, :1017-1018).
-  QHash<int, double> m_roleTimeByIndex;
-  // Upstream seq_top_layer_only defaults to "1" (AppConfig.cpp:202-203) and
-  // drives top_layer_only_view_range (GCodeViewer.cpp:1132-1135); the
-  // dim-lower-layers pref defaults false (AppConfig.cpp:206-207).
   bool m_topLayerOnly = true;
-  /// PREV-PLAY: playback is a full-color replay animation (upstream has no
-  /// playback facility), so the playAnimation restart must not run the
-  /// top_layer_only gray recolor that a manual scrub triggers -- the timer
-  /// path already skips it, and the restart reusing setCurrentMove would
-  /// otherwise gray the whole model the moment play is pressed.
   bool m_suppressTopLayerRecolor = false;
   bool m_dimPreviousLayers = false;
-  QVariantMap m_fullConfig;
-  float prepareTimeSeconds_ = 0.f;
-  bool prepareTimeCaptured_ = false;
   QString totalTime_ = QStringLiteral("--:--:--");
   QString filamentUsed_ = QStringLiteral("--");
   QString filamentWeight_ = QStringLiteral("--");
@@ -671,114 +630,34 @@ private:
   QString estimatedCost_ = QStringLiteral("--");
   int gcodeLineCount_ = 0;
   int currentGcodeLine_ = 0;
-  int currentGcodeRowIndex_ = -1;  ///< gcode-window-follow (see the Q_PROPERTY).
+  int currentGcodeRowIndex_ = -1;
   QVariantList gcodeLines_;
 
-  /// Per-role time breakdown aligned with upstream ExtrusionRole.
   struct RoleTimeEntry
   {
-    QString name;     ///< Display name.
-    double timeSecs = 0.0;  ///< Total time in seconds
+    QString name;
+    double timeSecs = 0.0;
   };
   QList<RoleTimeEntry> m_roleTimes;
-  QVector<float> m_layerTimes;  ///< Per-layer elapsed time in seconds, aligned with IMSlider m_layers_times.
-  QVector<float> m_layerZs;     ///< Per-layer Z height in mm for the IMSlider hover tooltip.
-  struct ToolChangePos { int moveIndex; int extruderId; };
-  QVector<ToolChangePos> m_toolChangePositions; ///< Tool change positions for colored bands
-  /// Per-extruder filament usage aligned with upstream PrintEstimatedStatistics volumes_per_extruder.
-  QMap<int, double> m_extruderUsedLength;  ///< extruder_id to total extrusion length in mm.
-  QMap<int, double> m_extruderUsedWeight;  ///< extruder_id to total extrusion weight in g.
-  float m_maxLayerTime = 0.f;
-  int viewModeIndex_ = 0;  ///< VT_LineType (FeatureType), the upstream default (GCodeViewer.hpp:771).
+
+  int viewModeIndex_ = 0;
   QList<OWzx::TickCode> tickMarks_;
   bool stealthMode_ = false;
-  // Travel hidden after first view, matching upstream Travels/Wipes=false defaults
-  // and CONTEXT.md "travel and wipe hidden after first view" (55-RESEARCH Pitfall 3).
-  bool showTravelMoves_ = false;  ///< Travel-move visibility aligned with upstream GCodeViewer.
-  bool showGcodeWindow_ = true;   ///< Phase 237 (VIEW-01): G-code window visibility (upstream show_gcode_window).
-  bool showBed_ = true;          ///< Bed-grid visibility aligned with upstream GCodeViewer.
-  bool showMarker_ = true;       ///< Tool-marker visibility aligned with upstream GCodeViewer.
-  // Phase 238 (PREV-03): move-type visibility flags (see the Q_PROPERTY
-  // block). P17.4: upstream defaults are Retract/Unretract/Wipe all hidden
-  // (GCodeViewer.hpp:324 visible=false; only Extrude+Seam visible by
-  // default), so retract/unretract default false here too.
+  bool showTravelMoves_ = false;
+  bool showGcodeWindow_ = true;
+  bool showBed_ = true;
+  bool showMarker_ = true;
   bool showRetractMoves_ = false;
   bool showUnretractMoves_ = false;
   bool showWipeMoves_ = false;
   bool showSeamMarks_ = true;
-  // ToolChanges legend toggle (see the Q_PROPERTY block). Defaults visible so
-  // the new legend row starts in the revealed state like the seam toggles.
   bool showToolChanges_ = true;
   QTimer *playTimer_ = nullptr;
-  // 上游无时间轴播放，OWzx 增强：playback speed multiplier (see the
-  // playbackSpeed Q_PROPERTY); the timer cadence derives from it.
   double playbackSpeed_ = 1.0;
 
-  // Stored parsed segments for view-mode recoloring
-  struct StoredSegment
-  {
-    float x1, y1, z1, x2, y2, z2;
-    float baseR, baseG, baseB; // FeatureType colors
-    float feedrate;
-    float fan_speed;
-    float temperature;
-    float width;
-    float height;
-    float layer_time;
-    float acceleration;
-    float volumetric_rate;
-    float jerk = 0.f;             // v5.11: M205 jerk
-    float pressure_advance = 0.f; // v5.11: M900 PA
-    float actual_speed = 0.f;     // v5.11: feedrate * M220 speed factor
-    float actual_flow = 0.f;      // v5.11: M221 flow factor percent
-    int extruder_id;
-    int layer;
-    int move;
-    bool isTravel;
-    int role = 0;  ///< Canonical libvgcode EGCodeExtrusionRole index (0=None..19=Mixed).
-    int kind = 0;  ///< Phase 238 (PREV-03): MoveKind (upstream GCodeProcessor::EMoveType classification).
-    /// Source gcode line number the segment was parsed from (upstream
-    /// PathVertex::gcode_id). Groups consecutive segments of one gcode line
-    /// into a "run" for the tooltip Length row and the actual-speed profile
-    /// (GCodeViewer.cpp:442-457, :1743-1755).
-    int gcodeLine = -1;
-  };
-  std::vector<StoredSegment> segments_;
-  /// Per-role extrusion visibility mask, indexed by canonical libvgcode
-  /// EGCodeExtrusionRole. All true by default (matches upstream extrusion_roles_visibility).
   std::array<bool, 20> m_roleVisibility{};
-  struct SourceGcodeLine
-  {
-    int lineNumber = 0;
-    int moveIndex = -1;
-    QString text;
-  };
-  QVector<SourceGcodeLine> m_gcodeSourceLines;
-  QHash<QString, int> featureCount_;
-  // ── Phase 238 (PREV-03/05/06) parser state results ──
-  int m_kindCounts[6] = {0, 0, 0, 0, 0, 0};  ///< Parsed segment count per MoveKind.
-  /// Filament length (mm) split by category, aligned with the upstream
-  /// UsedFilaments caches (GCodeProcessor.cpp:783-803): 0=Model, 1=Support,
-  /// 2=Flushed, 3=Tower (WipeTower).
-  double m_filamentSplitLength[4] = {0.0, 0.0, 0.0, 0.0};
-  /// Parsed filament_diameter / filament_density gcode config values (mm / g
-  /// per cm3) kept so filamentSplit() can convert lengths to weights.
-  float m_filamentDiameter = 1.75f;
-  float m_filamentDensity = 1.24f;
-  /// Total extruded grams (model+support+tower+flushed), set at parse end.
-  double m_totalFilamentGrams = 0.0;
-  /// Parsed "; estimated printing time (normal mode) = " seconds (<=0 absent).
-  float m_normalTimeSecs = 0.f;
-  /// Parsed "; estimated printing time (silent mode) = " seconds (<=0 absent).
-  /// Upstream silent == libvgcode Stealth time mode.
-  float m_stealthTimeSecs = 0.f;
-  /// Per-extruder "; filament_cost = " price per kg (upstream DEFAULT_FILAMENT_COST
-  /// 29.99 fallback, GCodeProcessor.cpp:49).
-  QMap<int, double> m_filamentPrices;
-  /// Per-extruder visibility, upstream m_tool_visibles (ColorPrint view only).
   QMap<int, bool> m_extruderVisibility;
-  /// Accumulated elapsed time per move aligned with upstream IMSlider m_layers_times.
-  std::vector<float> m_moveAccumulatedTime;
+
   // Tool position data (updated when currentMove changes)
   bool hasToolPosition_ = false;
   double toolX_ = 0;
@@ -794,7 +673,6 @@ private:
   int toolLayer_ = 0;
   int toolMoveIndex_ = 0;
   bool toolIsExtrusion_ = false;
-  // Expanded tooltip table + detail fields (see the Q_PROPERTY block).
   int toolKind_ = 0;
   QString toolTypeText_;
   QString toolLineTypeText_;
@@ -810,31 +688,13 @@ private:
   QVariantList toolActualSpeedProfile_;
   double toolActualSpeedYMin_ = 0;
   double toolActualSpeedYMax_ = 0;
-  /// Global actual-speed range (upstream ActualSpeed color_range interval,
-  /// GCodeViewer.cpp:1740-1741), accumulated during parsing. Min starts at
-  /// +max so the first parsed value seeds it; unset (no values) falls back
-  /// to a 0..0 range in updateToolPositionData().
-  float m_actualSpeedMin = std::numeric_limits<float>::max();
-  float m_actualSpeedMax = 0.f;
-  // ── P1 (preview direct hand-off) sync bookkeeping ──
-  /// Delivery id of the last processor result CONSUMED by this view. A new
-  /// id routes syncPreviewWithActiveResult through the direct path; a repeat
-  /// id means the sync is a duplicate (resultChanged + sliceFinished both
-  /// fire) and is skipped instead of re-parsing.
+
+  // Direct handoff and async source-index lifecycle bookkeeping.
   quint64 lastConsumedResultId_ = 0;
-  /// Path of the gcode the current preview state was built from (both entry
-  /// points set it) -- makes duplicate syncs idempotent and plate-switch
-  /// syncs rebuild only when the file actually changed.
   QString lastLoadedPath_;
-  /// Path of the file whose source index is still being collected by the
-  /// deferred pass (cleared by resetPreviewState so a stale queued pass
-  /// no-ops after a reset).
-  QString pendingSourceIndexPath_;
-  /// gcode line ids of the emitted moves, captured in emission order during
-  /// the direct walk (the move index IS the array position). Consumed by
-  /// buildGcodeSourceIndex to map source lines to moves exactly like the
-  /// text parser's running moveIndex. Transient: cleared once the deferred
-  /// pass ran. PERF(P1-DIRECT): a plain quint32 vector halves the footprint
-  /// of the old (line, move) pair form on the 620k-move tier.
-  std::vector<quint32> directMoveLineIndex_;
+  quint64 sourceIndexGeneration_ = 0;
+  std::shared_ptr<std::atomic_bool> sourceIndexCancelFlag_;
+  QFuture<void> sourceIndexFuture_;
+  qint64 gcodeTextParseCount_ = 0;
+  qint64 previewPackageApplyCount_ = 0;
 };

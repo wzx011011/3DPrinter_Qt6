@@ -1970,12 +1970,12 @@ void EditorViewModel::applyScaleFactor(float factor)
 void EditorViewModel::setCutAxis(int axis)
 {
   m_cutAxis = axis;
-  emit stateChanged();
+  emit cutToolChanged();
 }
 void EditorViewModel::setCutPosition(double pos)
 {
   m_cutPosition = pos;
-  emit stateChanged();
+  emit cutToolChanged();
 }
 void EditorViewModel::setCutKeepMode(int mode)
 {
@@ -1984,14 +1984,14 @@ void EditorViewModel::setCutKeepMode(int mode)
   if (m_cutToParts)
     mode = 0;
   m_cutKeepMode = mode;
-  emit stateChanged();
+  emit cutToolChanged();
 }
 
 void EditorViewModel::setCutPlaceOnCut(bool on)
 {
   // Upstream GLGizmoCut.cpp:2943: "Place on cut" is disabled in parts mode.
   m_cutPlaceOnCut = on && !m_cutToParts;
-  emit stateChanged();
+  emit cutToolChanged();
 }
 
 void EditorViewModel::setCutToParts(bool on)
@@ -2005,7 +2005,7 @@ void EditorViewModel::setCutToParts(bool on)
     m_cutKeepMode = 0;
     m_cutPlaceOnCut = false;
   }
-  emit stateChanged();
+  emit cutToolChanged();
 }
 
 // Cut connector settings (对齐上游 GLGizmoCut connector)
@@ -2015,7 +2015,7 @@ void EditorViewModel::setCutMode(int mode)
   if (m_cutMode != mode)
   {
     m_cutMode = mode;
-    emit stateChanged();
+    emit cutToolChanged();
   }
 }
 int EditorViewModel::connectorType() const { return m_connectorType; }
@@ -2032,7 +2032,7 @@ void EditorViewModel::setConnectorType(int v)
   else if (m_connectorType == 2)
     m_connectorShape = 3;
 
-  emit stateChanged();
+  emit cutToolChanged();
 }
 int EditorViewModel::connectorStyle() const { return m_connectorStyle; }
 void EditorViewModel::setConnectorStyle(int v)
@@ -2042,7 +2042,7 @@ void EditorViewModel::setConnectorStyle(int v)
   if (m_connectorStyle != v)
   {
     m_connectorStyle = v;
-    emit stateChanged();
+    emit cutToolChanged();
   }
 }
 int EditorViewModel::connectorShape() const { return m_connectorShape; }
@@ -2053,7 +2053,7 @@ void EditorViewModel::setConnectorShape(int v)
   if (m_connectorShape != v)
   {
     m_connectorShape = v;
-    emit stateChanged();
+    emit cutToolChanged();
   }
 }
 float EditorViewModel::connectorSize() const { return m_connectorSize; }
@@ -2062,23 +2062,23 @@ void EditorViewModel::setConnectorSize(float v)
   if (!qFuzzyCompare(m_connectorSize, v))
   {
     m_connectorSize = v;
-    emit stateChanged();
+    emit cutToolChanged();
   }
 }
 // v5.12 gap-closure: independent groove params (对齐上游 Cut::Groove).
 float EditorViewModel::grooveDepth() const { return m_grooveDepth; }
-void EditorViewModel::setGrooveDepth(float v) { m_grooveDepth = v; emit stateChanged(); }
+void EditorViewModel::setGrooveDepth(float v) { m_grooveDepth = v; emit cutToolChanged(); }
 float EditorViewModel::grooveWidth() const { return m_grooveWidth; }
-void EditorViewModel::setGrooveWidth(float v) { m_grooveWidth = v; emit stateChanged(); }
+void EditorViewModel::setGrooveWidth(float v) { m_grooveWidth = v; emit cutToolChanged(); }
 float EditorViewModel::grooveFlapsAngle() const { return m_grooveFlapsAngle; }
-void EditorViewModel::setGrooveFlapsAngle(float v) { m_grooveFlapsAngle = v; emit stateChanged(); }
+void EditorViewModel::setGrooveFlapsAngle(float v) { m_grooveFlapsAngle = v; emit cutToolChanged(); }
 float EditorViewModel::connectorDepth() const { return m_connectorDepth; }
 void EditorViewModel::setConnectorDepth(float v)
 {
   if (!qFuzzyCompare(m_connectorDepth, v))
   {
     m_connectorDepth = v;
-    emit stateChanged();
+    emit cutToolChanged();
   }
 }
 
@@ -2450,32 +2450,32 @@ void EditorViewModel::clearSeamPaintOnSelection()
 bool EditorViewModel::hollowEnabled() const { return m_hollowEnabled; }
 void EditorViewModel::setHollowEnabled(bool on)
 {
-  if (m_hollowEnabled != on) { m_hollowEnabled = on; emit stateChanged(); }
+  if (m_hollowEnabled != on) { m_hollowEnabled = on; emit hollowToolChanged(); }
 }
 float EditorViewModel::hollowHoleRadius() const { return m_hollowHoleRadius; }
 void EditorViewModel::setHollowHoleRadius(float r)
 {
-  if (!qFuzzyCompare(m_hollowHoleRadius, r)) { m_hollowHoleRadius = r; emit stateChanged(); }
+  if (!qFuzzyCompare(m_hollowHoleRadius, r)) { m_hollowHoleRadius = r; emit hollowToolChanged(); }
 }
 float EditorViewModel::hollowHoleHeight() const { return m_hollowHoleHeight; }
 void EditorViewModel::setHollowHoleHeight(float h)
 {
-  if (!qFuzzyCompare(m_hollowHoleHeight, h)) { m_hollowHoleHeight = h; emit stateChanged(); }
+  if (!qFuzzyCompare(m_hollowHoleHeight, h)) { m_hollowHoleHeight = h; emit hollowToolChanged(); }
 }
 float EditorViewModel::hollowOffset() const { return m_hollowOffset; }
 void EditorViewModel::setHollowOffset(float v)
 {
-  if (!qFuzzyCompare(m_hollowOffset, v)) { m_hollowOffset = v; emit stateChanged(); }
+  if (!qFuzzyCompare(m_hollowOffset, v)) { m_hollowOffset = v; emit hollowToolChanged(); }
 }
 float EditorViewModel::hollowQuality() const { return m_hollowQuality; }
 void EditorViewModel::setHollowQuality(float v)
 {
-  if (!qFuzzyCompare(m_hollowQuality, v)) { m_hollowQuality = v; emit stateChanged(); }
+  if (!qFuzzyCompare(m_hollowQuality, v)) { m_hollowQuality = v; emit hollowToolChanged(); }
 }
 float EditorViewModel::hollowClosingDistance() const { return m_hollowClosingDistance; }
 void EditorViewModel::setHollowClosingDistance(float v)
 {
-  if (!qFuzzyCompare(m_hollowClosingDistance, v)) { m_hollowClosingDistance = v; emit stateChanged(); }
+  if (!qFuzzyCompare(m_hollowClosingDistance, v)) { m_hollowClosingDistance = v; emit hollowToolChanged(); }
 }
 int EditorViewModel::hollowHoleCount() const { return m_hollowHoleCount; }
 QByteArray EditorViewModel::hollowMarkerData() const { return m_hollowMarkerData; }
@@ -2723,7 +2723,7 @@ void EditorViewModel::setSimplifyWantedCount(int count)
     return;
   m_simplifyWantedCount = count;
   simplifyPreviewCancel();
-  emit stateChanged();
+  emit meshToolChanged();
 }
 float EditorViewModel::simplifyMaxError() const { return m_simplifyMaxError; }
 void EditorViewModel::setSimplifyMaxError(float error)
@@ -2732,7 +2732,7 @@ void EditorViewModel::setSimplifyMaxError(float error)
     return;
   m_simplifyMaxError = error;
   simplifyPreviewCancel();
-  emit stateChanged();
+  emit meshToolChanged();
 }
 
 bool EditorViewModel::simplifySelected()
@@ -2880,15 +2880,15 @@ bool EditorViewModel::clearMmuSegmentation()
 // ── Drill gizmo (对齐上游 GLGizmoDrill) ──
 
 float EditorViewModel::drillRadius() const { return m_drillRadius; }
-void EditorViewModel::setDrillRadius(float r) { m_drillRadius = r; emit stateChanged(); }
+void EditorViewModel::setDrillRadius(float r) { m_drillRadius = r; emit meshToolChanged(); }
 float EditorViewModel::drillDepth() const { return m_drillDepth; }
-void EditorViewModel::setDrillDepth(float d) { m_drillDepth = d; emit stateChanged(); }
+void EditorViewModel::setDrillDepth(float d) { m_drillDepth = d; emit meshToolChanged(); }
 int EditorViewModel::drillShape() const { return m_drillShape; }
-void EditorViewModel::setDrillShape(int s) { m_drillShape = s; emit stateChanged(); }
+void EditorViewModel::setDrillShape(int s) { m_drillShape = s; emit meshToolChanged(); }
 int EditorViewModel::drillDirection() const { return m_drillDirection; }
-void EditorViewModel::setDrillDirection(int d) { m_drillDirection = d; emit stateChanged(); }
+void EditorViewModel::setDrillDirection(int d) { m_drillDirection = d; emit meshToolChanged(); }
 bool EditorViewModel::drillOneLayerOnly() const { return m_drillOneLayerOnly; }
-void EditorViewModel::setDrillOneLayerOnly(bool v) { m_drillOneLayerOnly = v; emit stateChanged(); }
+void EditorViewModel::setDrillOneLayerOnly(bool v) { m_drillOneLayerOnly = v; emit meshToolChanged(); }
 bool EditorViewModel::drillSelected()
 {
   if (!projectService_)
@@ -2920,29 +2920,29 @@ bool EditorViewModel::drillSelected()
 // ── Emboss gizmo (对齐上游 GLGizmoEmboss) ──
 
 QString EditorViewModel::embossText() const { return m_embossText; }
-void EditorViewModel::setEmbossText(const QString &t) { m_embossText = t; emit stateChanged(); }
+void EditorViewModel::setEmbossText(const QString &t) { m_embossText = t; emit meshToolChanged(); }
 float EditorViewModel::embossHeight() const { return m_embossHeight; }
-void EditorViewModel::setEmbossHeight(float h) { m_embossHeight = h; emit stateChanged(); }
+void EditorViewModel::setEmbossHeight(float h) { m_embossHeight = h; emit meshToolChanged(); }
 float EditorViewModel::embossDepth() const { return m_embossDepth; }
-void EditorViewModel::setEmbossDepth(float d) { m_embossDepth = d; emit stateChanged(); }
+void EditorViewModel::setEmbossDepth(float d) { m_embossDepth = d; emit meshToolChanged(); }
 // Phase 144 (EMB-01): font path accessor + font list proxy.
 QString EditorViewModel::embossFontPath() const { return m_embossFontPath; }
-void EditorViewModel::setEmbossFontPath(const QString &path) { m_embossFontPath = path; emit stateChanged(); }
+void EditorViewModel::setEmbossFontPath(const QString &path) { m_embossFontPath = path; emit meshToolChanged(); }
 
 // Phase 158 (EMBO-F01): style axes accessors. boldness + italic map to
 // upstream FontProp fields; use-surface + curve-projection are projection
 // concepts (geometry deformation deferred — see header note).
 float EditorViewModel::embossBoldness() const { return m_embossBoldness; }
-void EditorViewModel::setEmbossBoldness(float b) { m_embossBoldness = b; emit stateChanged(); }
+void EditorViewModel::setEmbossBoldness(float b) { m_embossBoldness = b; emit meshToolChanged(); }
 bool EditorViewModel::embossItalic() const { return m_embossItalic; }
-void EditorViewModel::setEmbossItalic(bool i) { m_embossItalic = i; emit stateChanged(); }
+void EditorViewModel::setEmbossItalic(bool i) { m_embossItalic = i; emit meshToolChanged(); }
 bool EditorViewModel::embossUseSurface() const { return m_embossUseSurface; }
-void EditorViewModel::setEmbossUseSurface(bool u) { m_embossUseSurface = u; emit stateChanged(); }
+void EditorViewModel::setEmbossUseSurface(bool u) { m_embossUseSurface = u; emit meshToolChanged(); }
 bool EditorViewModel::embossCurveProjection() const { return m_embossCurveProjection; }
-void EditorViewModel::setEmbossCurveProjection(bool c) { m_embossCurveProjection = c; emit stateChanged(); }
+void EditorViewModel::setEmbossCurveProjection(bool c) { m_embossCurveProjection = c; emit meshToolChanged(); }
 // Phase 158 (EMBO-F02): SVG depth-modifier accessor.
 float EditorViewModel::svgDepthModifier() const { return m_svgDepthModifier; }
-void EditorViewModel::setSvgDepthModifier(float m) { m_svgDepthModifier = m; emit stateChanged(); }
+void EditorViewModel::setSvgDepthModifier(float m) { m_svgDepthModifier = m; emit meshToolChanged(); }
 QVariantList EditorViewModel::embossFontList() const
 {
   return projectService_ ? projectService_->embossFontList() : QVariantList{};
@@ -3204,7 +3204,7 @@ void EditorViewModel::simplifyPreviewStart()
   m_simplifyPreviewRunning = true;
   m_simplifyPreviewTriangleCount = -1;
   m_simplifyPreviewObjectIndex = -1;
-  emit stateChanged();
+  emit meshToolChanged();
 
   (void)QtConcurrent::run(
       [meshCopies = std::move(meshCopies), wantedCount, maxError]() mutable {
@@ -3242,7 +3242,7 @@ void EditorViewModel::simplifyPreviewStart()
         statusText_ = result >= 0
                           ? tr("Simplify preview: %1 triangles").arg(result)
                           : tr("Simplify preview failed");
-        emit stateChanged();
+        emit meshToolChanged();
       });
 }
 
@@ -3285,13 +3285,13 @@ void EditorViewModel::simplifyPreviewCancel()
   m_simplifyPreviewRunning = false;
   m_simplifyPreviewObjectIndex = -1;
   if (changed)
-    emit stateChanged();
+    emit meshToolChanged();
 }
 
 // ── MeshBoolean gizmo (对齐上游 GLGizmoMeshBoolean) ──
 
 int EditorViewModel::booleanOperation() const { return m_booleanOperation; }
-void EditorViewModel::setBooleanOperation(int op) { m_booleanOperation = op; emit stateChanged(); }
+void EditorViewModel::setBooleanOperation(int op) { m_booleanOperation = op; emit meshToolChanged(); }
 bool EditorViewModel::booleanExecute()
 {
   if (!projectService_)
@@ -3352,13 +3352,13 @@ bool EditorViewModel::booleanExecute()
 // ── AdvancedCut gizmo (对齐上游 GLGizmoAdvancedCut) ──
 
 int EditorViewModel::advCutAxis() const { return m_advCutAxis; }
-void EditorViewModel::setAdvCutAxis(int a) { m_advCutAxis = a; emit stateChanged(); }
+void EditorViewModel::setAdvCutAxis(int a) { m_advCutAxis = a; emit cutToolChanged(); }
 float EditorViewModel::advCutPosition() const { return m_advCutPosition; }
-void EditorViewModel::setAdvCutPosition(float p) { m_advCutPosition = p; emit stateChanged(); }
+void EditorViewModel::setAdvCutPosition(float p) { m_advCutPosition = p; emit cutToolChanged(); }
 bool EditorViewModel::advCutKeepBoth() const { return m_advCutKeepBoth; }
-void EditorViewModel::setAdvCutKeepBoth(bool v) { m_advCutKeepBoth = v; emit stateChanged(); }
+void EditorViewModel::setAdvCutKeepBoth(bool v) { m_advCutKeepBoth = v; emit cutToolChanged(); }
 bool EditorViewModel::advCutConnectors() const { return m_advCutConnectors; }
-void EditorViewModel::setAdvCutConnectors(bool v) { m_advCutConnectors = v; emit stateChanged(); }
+void EditorViewModel::setAdvCutConnectors(bool v) { m_advCutConnectors = v; emit cutToolChanged(); }
 bool EditorViewModel::advCutSelected()
 {
   if (!projectService_ || m_selectedSourceIndices.isEmpty())
@@ -3440,7 +3440,7 @@ bool EditorViewModel::clearAdvancedCutConnectors()
   const bool ok = projectService_->clearCutConnectors(obj);
   if (ok) {
     rebuildAdvancedCutConnectorMarkers();
-    emit stateChanged();
+    emit cutToolChanged();
   }
   return ok;
 }
@@ -3536,9 +3536,9 @@ bool EditorViewModel::detectFlatFaces()
 // ── Text gizmo (对齐上游 GLGizmoText) ──
 
 QString EditorViewModel::textContent() const { return m_textContent; }
-void EditorViewModel::setTextContent(const QString &t) { m_textContent = t; emit stateChanged(); }
+void EditorViewModel::setTextContent(const QString &t) { m_textContent = t; emit meshToolChanged(); }
 float EditorViewModel::textSize() const { return m_textSize; }
-void EditorViewModel::setTextSize(float s) { m_textSize = s; emit stateChanged(); }
+void EditorViewModel::setTextSize(float s) { m_textSize = s; emit meshToolChanged(); }
 bool EditorViewModel::addTextObject()
 {
   if (!projectService_)
@@ -3649,9 +3649,9 @@ bool EditorViewModel::addSvgObjectToContextPlate(const QString &filePath)
 // ── SVG gizmo (对齐上游 GLGizmoSVG) ──
 
 QString EditorViewModel::svgFilePath() const { return m_svgFilePath; }
-void EditorViewModel::setSvgFilePath(const QString &p) { m_svgFilePath = p; emit stateChanged(); }
+void EditorViewModel::setSvgFilePath(const QString &p) { m_svgFilePath = p; emit meshToolChanged(); }
 float EditorViewModel::svgScale() const { return m_svgScale; }
-void EditorViewModel::setSvgScale(float s) { m_svgScale = s; emit stateChanged(); }
+void EditorViewModel::setSvgScale(float s) { m_svgScale = s; emit meshToolChanged(); }
 bool EditorViewModel::importSVG()
 {
   if (!projectService_)
@@ -3761,7 +3761,7 @@ void EditorViewModel::centerCutPlane()
   if (!projectService_ || primarySelectedSourceIndex(this) < 0)
     return;
   m_cutPosition = 0.0;
-  emit stateChanged();
+  emit cutToolChanged();
 }
 
 void EditorViewModel::flattenSelected()
@@ -4466,25 +4466,15 @@ void EditorViewModel::setUndoRedoManager(UndoRedoManager *manager)
   if (m_undoManager)
     disconnect(m_undoManager, nullptr, this, nullptr);
   m_undoManager = manager;
-  // Forward stateChanged from UndoRedoManager so QML properties update
   if (m_undoManager)
-    connect(m_undoManager, &UndoRedoManager::stateChanged, this, &EditorViewModel::stateChanged);
+    connect(m_undoManager, &UndoRedoManager::stateChanged, this, &EditorViewModel::historyAndClipboardChanged);
 }
 
 void EditorViewModel::setActiveCanvasType(int type)
 {
-  // Phase 90 (ASMROUTE-01): active canvas type set by BackendContext on
-  // view-mode change. Mirrors upstream canvas-type routing
-  // (GLCanvas3D.hpp:509-513; Plater.cpp:7322,11601,11635). The
-  // availableGizmoMask() AssembleView branch reads m_activeCanvasType.
   if (m_activeCanvasType == type)
     return;
   m_activeCanvasType = type;
-  // Phase 93 (ASMROUTE-02): refresh the AssembleView data pool ONLY on the
-  // AssembleView canvas. Mirrors upstream GLGizmosManager.cpp:427-431 where
-  // update_data() runs the pool update with the ModelObjectsInfo bitmask on
-  // AssembleView and with None otherwise (releasing all resources).
-  // Prepare/Preview never populate or read the pool (isolation constraint).
   if (m_activeCanvasType == 2)
   {
     refreshAssembleViewDataPool();
@@ -4494,7 +4484,8 @@ void EditorViewModel::setActiveCanvasType(int type)
   {
     m_assembleViewDataPool.update(AssembleViewDataID::None);
   }
-  emit stateChanged();
+  emit selectionChanged();
+  emit transformChanged();
 }
 
 void EditorViewModel::setExplosionRatio(float ratio)
@@ -5987,26 +5978,27 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
   // Q8(1): measureDimensions tracks the selection ("随 selection 更新"). The
   // memo behind measureDimensions() is invalidated on every cluster that can
   // move the tracked bbox: transform edits (S1 cluster signal; the only one
-  // that fires during a gizmo drag), the umbrella (selection/mesh/project
-  // mutations still ride it during the S1 transition) -- the getter rebuilds
-  // once on the next read instead of serving a stale value.
+  // Phase B: forward broad workspace mutations to workspace-level property
+  // signals without waking unrelated tool-parameter bindings.
   connect(this, &EditorViewModel::stateChanged, this, [this]()
-          { m_measureDimensionsDirty = true; });
+          {
+            m_measureDimensionsDirty = true;
+            emit workspaceStatusChanged();
+            emit sliceReadinessChanged();
+            emit historyAndClipboardChanged();
+          });
   connect(this, &EditorViewModel::transformChanged, this, [this]()
           { m_measureDimensionsDirty = true; });
 
-  // S3 (2026-10-14): the viewport warning scan (upstream check_outside_state)
-  // is position-live (objectPosition reads), so it re-runs on every
-  // stateChanged instead of only inside refreshMeshCacheAndFitHint -- under
-  // the S3 contract narrowing that refresh is topology-only, and the
-  // out-of-bed/over-height banner must still track transform edits live.
-  // S1 (2026-10-15): transformChanged covers the per-frame drag channel (the
-  // umbrella no longer fires during drag frames); the umbrella connect keeps
-  // covering topology/bed/preset paths during the transition.
-  // Re-entrancy safe: the scan writes plain members and emits nothing.
-  connect(this, &EditorViewModel::stateChanged, this, [this]()
+  // Viewport warning scan (upstream check_outside_state): triggered only by
+  // geometry, transform, plate, or bed changes -- never by unrelated tool setters.
+  connect(this, &EditorViewModel::sceneTopologyChanged, this, [this]()
           { checkViewportWarnings(); });
   connect(this, &EditorViewModel::transformChanged, this, [this]()
+          { checkViewportWarnings(); });
+  connect(this, &EditorViewModel::plateChanged, this, [this]()
+          { checkViewportWarnings(); });
+  connect(this, &EditorViewModel::bedShapeChanged, this, [this]()
           { checkViewportWarnings(); });
 
   // S1: the projectChanged relay maps a service-level model mutation onto
@@ -6073,12 +6065,16 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
         statusText_ = sliceService_->slicing() ? QStringLiteral("切片中...") : QStringLiteral("切片完成");
         emit stateChanged(); });
 
-  connect(sliceService_, &SliceService::progressChanged, this, &EditorViewModel::stateChanged);
+  connect(sliceService_, &SliceService::progressChanged, this, [this]()
+          {
+            emit sliceProgressChanged();
+            emit sliceReadinessChanged();
+          });
   connect(sliceService_, &SliceService::progressUpdated, this, [this](int percent, const QString &label)
           {
         statusText_ = QStringLiteral("%1... %2%").arg(label).arg(percent);
-        emit stateChanged();
-        // MP9-followup: live percentage for the rail's slicing badge.
+        emit workspaceStatusChanged();
+        emit sliceReadinessChanged();
         emit sliceProgressChanged(); });
   connect(sliceService_, &SliceService::sliceFailed, this, [this](const QString &message)
           {
@@ -8072,7 +8068,7 @@ bool EditorViewModel::zoomToVolume(int sourceIndex, int volumeIndex)
   const Slic3r::Vec3d c = worldBox.center();
   m_volumeFitHint = QVector4D(float(c.x()), float(c.y()), float(c.z()),
                               float(worldBox.radius()));
-  emit stateChanged();
+  emit volumeFitHintChanged();
   return true;
   return false;
 }
@@ -8346,7 +8342,7 @@ void EditorViewModel::copySelectedObjects()
                                       : QByteArray());
     }
   }
-  emit stateChanged();
+  emit historyAndClipboardChanged();
 }
 
 void EditorViewModel::pasteObjects()
@@ -11139,14 +11135,8 @@ bool EditorViewModel::allPlatesSliced() const
 
 void EditorViewModel::checkViewportWarnings()
 {
-  // 对齐上游 Plater::check_outside_state()
-  // Q8(2): unified REAL-bed detection — the hardcoded 220x220/250 mock-bed
-  // track is deleted. The scan below is the same one checkObjectsOutsideBed
-  // (RecenterDialog) runs, so the warning banner and the dialog can never
-  // disagree about which objects are outside. Axis note: objectPosition()
-  // reports the GL tuple (x, height, -depth), so the slic3r depth coordinate
-  // is -pos.z() and the height is pos.y(); the old code tested pos.y() as
-  // depth and pos.z() as height (both wrong under the AXES-ROT mapping).
+  const int prevWarning = m_viewportWarning;
+  const QString prevMessage = m_viewportWarningMessage;
   m_viewportWarning = 0;
   m_viewportWarningMessage.clear();
 
@@ -11187,6 +11177,8 @@ void EditorViewModel::checkViewportWarnings()
     m_viewportWarning = 0;
     m_viewportWarningMessage.clear();
   }
+  if (m_viewportWarning != prevWarning || m_viewportWarningMessage != prevMessage)
+    emit viewportWarningChanged();
 }
 
 int EditorViewModel::extruderCount() const
@@ -12195,7 +12187,7 @@ void EditorViewModel::setArrangeDistance(float v)
   if (!qFuzzyCompare(m_arrangeDistance, v))
   {
     m_arrangeDistance = v;
-    emit stateChanged();
+    emit arrangeOptionsChanged();
   }
 }
 bool EditorViewModel::arrangeRotation() const { return m_arrangeRotation; }
@@ -12204,7 +12196,7 @@ void EditorViewModel::setArrangeRotation(bool v)
   if (m_arrangeRotation != v)
   {
     m_arrangeRotation = v;
-    emit stateChanged();
+    emit arrangeOptionsChanged();
   }
 }
 bool EditorViewModel::arrangeAlignY() const { return m_arrangeAlignY; }
@@ -12213,7 +12205,7 @@ void EditorViewModel::setArrangeAlignY(bool v)
   if (m_arrangeAlignY != v)
   {
     m_arrangeAlignY = v;
-    emit stateChanged();
+    emit arrangeOptionsChanged();
   }
 }
 bool EditorViewModel::arrangeMultiMaterial() const { return m_arrangeMultiMaterial; }
@@ -12222,7 +12214,7 @@ void EditorViewModel::setArrangeMultiMaterial(bool v)
   if (m_arrangeMultiMaterial != v)
   {
     m_arrangeMultiMaterial = v;
-    emit stateChanged();
+    emit arrangeOptionsChanged();
   }
 }
 bool EditorViewModel::arrangeAvoidCalibration() const { return m_arrangeAvoidCalibration; }
@@ -12231,7 +12223,7 @@ void EditorViewModel::setArrangeAvoidCalibration(bool v)
   if (m_arrangeAvoidCalibration != v)
   {
     m_arrangeAvoidCalibration = v;
-    emit stateChanged();
+    emit arrangeOptionsChanged();
   }
 }
 void EditorViewModel::resetArrangeSettings()

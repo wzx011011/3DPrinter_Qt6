@@ -369,6 +369,9 @@ int CliRunner::run()
     projectService_ = new ProjectService(this);
     presetService_ = new PresetService(this);
     sliceService_ = new SliceService(projectService_, this);
+    // Headless CLI does not render a GUI preview; skip off-thread preview
+    // package construction to avoid extra CPU and memory overhead.
+    sliceService_->setBuildPreviewPackageEnabled(false);
 
     // Connect loadFinished to track async load results
     connect(projectService_, &ProjectService::loadFinished,

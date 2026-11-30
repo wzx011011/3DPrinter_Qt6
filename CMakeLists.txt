@@ -115,6 +115,14 @@ find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickControls2 LinguistTools Open
         src/core/viewmodels/AiMessageDecorate.h
         src/core/services/SliceService.cpp
         src/core/services/SliceService.h
+        src/core/services/PreviewRenderPackage.cpp
+        src/core/services/PreviewRenderPackage.h
+        src/core/services/SliceConfigBuilder.cpp
+        src/core/services/SliceConfigBuilder.h
+        src/core/services/SliceArtifactExtractor.cpp
+        src/core/services/SliceArtifactExtractor.h
+        src/core/services/GCodeExportService.cpp
+        src/core/services/GCodeExportService.h
         # P15.11: drag-time sequential clearance preview (value-only
         # SequentialPrintClearance streams, no Print::apply).
         src/core/services/SequentialClearanceCompute.cpp
@@ -1258,6 +1266,14 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/StepMeshPrompt.h
         src/core/services/SliceService.cpp
         src/core/services/SliceService.h
+        src/core/services/PreviewRenderPackage.cpp
+        src/core/services/PreviewRenderPackage.h
+        src/core/services/SliceConfigBuilder.cpp
+        src/core/services/SliceConfigBuilder.h
+        src/core/services/SliceArtifactExtractor.cpp
+        src/core/services/SliceArtifactExtractor.h
+        src/core/services/GCodeExportService.cpp
+        src/core/services/GCodeExportService.h
         src/core/services/PresetService.cpp
         src/core/services/PresetService.h
         src/cli/CliRunner.cpp

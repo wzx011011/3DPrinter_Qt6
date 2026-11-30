@@ -1026,7 +1026,6 @@ std::unique_ptr<Slic3r::Model> ProjectService::cloneCurrentPlateModel() const
       m_plateList->currentPlateIndex() >= m_plateList->plateCount())
     return {};
 
-  auto clonedModel = std::make_unique<Slic3r::Model>(*model_);
   const QList<int> plateObjectIndices = currentPlateObjectIndices();
   QSet<int> allowedObjectIndices;
   allowedObjectIndices.reserve(plateObjectIndices.size());
@@ -1036,13 +1035,40 @@ std::unique_ptr<Slic3r::Model> ProjectService::cloneCurrentPlateModel() const
       allowedObjectIndices.insert(objectIndex);
   }
 
-  for (int objectIndex = int(clonedModel->objects.size()) - 1; objectIndex >= 0; --objectIndex)
-  {
-    if (!allowedObjectIndices.contains(objectIndex))
-      clonedModel->delete_object(size_t(objectIndex));
-  }
+  // Phase B: avoid cloning objects that belong to other plates. ModelVolume
+  // already stores its TriangleMesh inside std::shared_ptr<const TriangleMesh>,
+  // so copying only the current plate's ModelObjects shares all mesh buffers
+  // with O(1) refcount increments, preserves exact ObjectIDs for Print::apply
+  // incremental diffing, and skips copying non-plate metadata/annotations.
+  if (size_t(allowedObjectIndices.size()) == model_->objects.size())
+    return std::make_unique<Slic3r::Model>(*model_);
 
-  return clonedModel;
+  // GUI-thread-only RAII filter guard: temporarily narrow model_->objects to
+  // the current plate's printable objects during Slic3r::Model copy construction
+  // so Model::assign_copy preserves exact ObjectIDs and m_model parent links
+  // while touching zero objects from other plates.
+  struct ScopedObjectListFilter
+  {
+    Slic3r::Model *model;
+    Slic3r::ModelObjectPtrs saved;
+    ScopedObjectListFilter(Slic3r::Model *m, const QSet<int> &allowed)
+        : model(m), saved(std::move(m->objects))
+    {
+      model->objects.reserve(size_t(allowed.size()));
+      for (int i = 0; i < int(saved.size()); ++i)
+      {
+        if (allowed.contains(i))
+          model->objects.push_back(saved[size_t(i)]);
+      }
+    }
+    ~ScopedObjectListFilter()
+    {
+      model->objects = std::move(saved);
+    }
+  };
+
+  ScopedObjectListFilter guard(model_, allowedObjectIndices);
+  return std::make_unique<Slic3r::Model>(*model_);
 }
 
 // Phase 122/123 (PAINT-04/05): bridge PaintEngine's TriangleSelector into the

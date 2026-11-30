@@ -200,7 +200,7 @@ Item {
                 Component.onCompleted: syncFromVm()
                 Connections {
                     target: root.previewVm
-                    function onStateChanged() { layerRangeSlider.syncFromVm() }
+                    function onLayerRangeChanged() { layerRangeSlider.syncFromVm() }
                 }
                 first.onPressedChanged: if (first.pressed) layerRangeSlider.lowerHandleSelected = true
                 second.onPressedChanged: if (second.pressed) layerRangeSlider.lowerHandleSelected = false

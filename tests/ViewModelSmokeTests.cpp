@@ -331,6 +331,9 @@ private slots:
   void openExternalGcodeOpensPreviewOnlyProject();
   void addPlateLeavesDefaultNameEmpty();
   void dirtyProjectDiscardRememberPersists();
+  // Phase B: fine-grained signal isolation for PreviewViewModel and EditorViewModel.
+  void previewFineGrainedSignalIsolation();
+  void editorFineGrainedSignalIsolation();
   void editor_import_model_updates_state();
   void editorReadinessBlocksPreviewAndExportUntilCurrentPlateResultIsValid();
   // P3 (dev plan 2026-10-10 §6): FuzzySkin gizmo backend — the per-object
@@ -8669,16 +8672,31 @@ void ViewModelSmokeTests::currentMoveUpdatesGcodeLineWindowAtomically()
   // in setCurrentMove does not skip the update.
   const int targetMove = qMin(2, preview.moveCount());
 
-  QSignalSpy spy(&preview, &PreviewViewModel::stateChanged);
-  QVERIFY(spy.isValid());
+  QSignalSpy cursorSpy(&preview, &PreviewViewModel::cursorChanged);
+  QSignalSpy geomSpy(&preview, &PreviewViewModel::previewGeometryChanged);
+  QSignalSpy statsSpy(&preview, &PreviewViewModel::statisticsAndLegendChanged);
+  QVERIFY(cursorSpy.isValid() && geomSpy.isValid() && statsSpy.isValid());
+  // Transitioning from rest (moveCount) into scrubbed state with topLayerOnly=true
+  // legitimately repacks once to gray non-active layers, without waking statistics.
   preview.setCurrentMove(targetMove);
 
-  QVERIFY2(spy.count() == 1,
-           "setCurrentMove must emit stateChanged exactly once (atomic window update)");
+  QVERIFY2(cursorSpy.count() == 1,
+           "setCurrentMove must emit cursorChanged exactly once");
+  QCOMPARE(statsSpy.count(), 0);
   QVERIFY2(preview.currentGcodeLine() != 0,
            "currentGcodeLine should advance to a real source line after a move step");
   QVERIFY2(!preview.gcodeLines().isEmpty(),
            "gcodeLines window must be populated after a move step");
+
+  // Stepping within the same layer while already scrubbed must NOT repack
+  // geometry or emit previewGeometryChanged/statisticsAndLegendChanged.
+  cursorSpy.clear();
+  geomSpy.clear();
+  statsSpy.clear();
+  preview.setCurrentMove(qMin(targetMove + 1, preview.moveCount() - 1));
+  QCOMPARE(cursorSpy.count(), 1);
+  QCOMPARE(geomSpy.count(), 0);
+  QCOMPARE(statsSpy.count(), 0);
 }
 
 // view-mode-toolbar (PREVIEW-VIEWMODES-16): belt-and-suspenders alongside
@@ -9166,7 +9184,7 @@ void ViewModelSmokeTests::stepCurrentMoveClampsAndUpdatesGcodeLineWindow()
   preview.setCurrentMove(0);
   QCOMPARE(preview.currentMove(), 0);
 
-  QSignalSpy spy(&preview, &PreviewViewModel::stateChanged);
+  QSignalSpy spy(&preview, &PreviewViewModel::cursorChanged);
   QVERIFY(spy.isValid());
 
   preview.stepCurrentMove(2);
@@ -9178,7 +9196,7 @@ void ViewModelSmokeTests::stepCurrentMoveClampsAndUpdatesGcodeLineWindow()
 
   const int emittedAfterForward = spy.count();
   QVERIFY2(emittedAfterForward >= 1,
-           "stepCurrentMove must emit stateChanged when it changes the move");
+           "stepCurrentMove must emit cursorChanged when it changes the move");
 
   preview.stepCurrentMove(999999);
   QCOMPARE(preview.currentMove(), preview.moveCount());
@@ -12780,6 +12798,97 @@ void ViewModelSmokeTests::dirtyProjectDiscardRememberPersists()
   QVERIFY(ctx2.dirtyProjectDiscardRemembered());
   ctx2.setDirtyProjectDiscardRemembered(false);
   QVERIFY(!ctx.dirtyProjectDiscardRemembered());
+}
+
+void ViewModelSmokeTests::previewFineGrainedSignalIsolation()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY(preview.loadGCodeForPreview(kOrcaGcodePath));
+  QVERIFY(preview.moveCount() > 5);
+
+  QSignalSpy lifecycleSpy(&preview, &PreviewViewModel::sliceLifecycleChanged);
+  QSignalSpy geomSpy(&preview, &PreviewViewModel::previewGeometryChanged);
+  QSignalSpy layerSpy(&preview, &PreviewViewModel::layerRangeChanged);
+  QSignalSpy cursorSpy(&preview, &PreviewViewModel::cursorChanged);
+  QSignalSpy playbackSpy(&preview, &PreviewViewModel::playbackChanged);
+  QSignalSpy statsSpy(&preview, &PreviewViewModel::statisticsAndLegendChanged);
+  QSignalSpy optionsSpy(&preview, &PreviewViewModel::viewOptionsChanged);
+  QSignalSpy gcodeSpy(&preview, &PreviewViewModel::gcodeWindowChanged);
+
+  // Toggling bed/marker/gcode-window wakes ONLY viewOptionsChanged.
+  preview.setShowBed(!preview.showBed());
+  preview.setShowMarker(!preview.showMarker());
+  QCOMPARE(optionsSpy.count(), 2);
+  QCOMPARE(geomSpy.count(), 0);
+  QCOMPARE(statsSpy.count(), 0);
+  QCOMPARE(cursorSpy.count(), 0);
+  QCOMPARE(layerSpy.count(), 0);
+  QCOMPARE(lifecycleSpy.count(), 0);
+
+  // Changing playback speed wakes ONLY playbackChanged.
+  optionsSpy.clear();
+  preview.setPlaybackSpeed(2.0);
+  QCOMPARE(playbackSpy.count(), 1);
+  QCOMPARE(geomSpy.count(), 0);
+  QCOMPARE(statsSpy.count(), 0);
+  QCOMPARE(cursorSpy.count(), 0);
+  QCOMPARE(optionsSpy.count(), 0);
+
+  // With topLayerOnly disabled, scrubbing move wakes ONLY cursorChanged + gcodeWindowChanged.
+  preview.setTopLayerOnly(false);
+  geomSpy.clear();
+  optionsSpy.clear();
+  statsSpy.clear();
+  cursorSpy.clear();
+  gcodeSpy.clear();
+  playbackSpy.clear();
+
+  preview.setCurrentMove(3);
+  QCOMPARE(cursorSpy.count(), 1);
+  QCOMPARE(gcodeSpy.count(), 1);
+  QCOMPARE(geomSpy.count(), 0);
+  QCOMPARE(statsSpy.count(), 0);
+  QCOMPARE(optionsSpy.count(), 0);
+  QCOMPARE(layerSpy.count(), 0);
+  QCOMPARE(playbackSpy.count(), 0);
+}
+
+void ViewModelSmokeTests::editorFineGrainedSignalIsolation()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+
+  QSignalSpy stateSpy(&editor, &EditorViewModel::stateChanged);
+  QSignalSpy transformSpy(&editor, &EditorViewModel::transformChanged);
+  QSignalSpy topologySpy(&editor, &EditorViewModel::sceneTopologyChanged);
+  QSignalSpy cutSpy(&editor, &EditorViewModel::cutToolChanged);
+  QSignalSpy hollowSpy(&editor, &EditorViewModel::hollowToolChanged);
+  QSignalSpy meshSpy(&editor, &EditorViewModel::meshToolChanged);
+  QSignalSpy arrangeSpy(&editor, &EditorViewModel::arrangeOptionsChanged);
+
+  editor.setCutPosition(12.5);
+  QCOMPARE(cutSpy.count(), 1);
+  QCOMPARE(stateSpy.count(), 0);
+  QCOMPARE(transformSpy.count(), 0);
+  QCOMPARE(topologySpy.count(), 0);
+
+  editor.setHollowOffset(3.5f);
+  QCOMPARE(hollowSpy.count(), 1);
+  QCOMPARE(stateSpy.count(), 0);
+  QCOMPARE(transformSpy.count(), 0);
+
+  editor.setEmbossText(QStringLiteral("PhaseB"));
+  QCOMPARE(meshSpy.count(), 1);
+  QCOMPARE(stateSpy.count(), 0);
+  QCOMPARE(transformSpy.count(), 0);
+
+  editor.setArrangeDistance(8.0f);
+  QCOMPARE(arrangeSpy.count(), 1);
+  QCOMPARE(stateSpy.count(), 0);
+  QCOMPARE(transformSpy.count(), 0);
 }
 
 QTEST_MAIN(ViewModelSmokeTests)
