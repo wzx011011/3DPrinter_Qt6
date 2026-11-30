@@ -45,7 +45,10 @@ class AmsMaterialsViewModel;
 class AiAgentService;
 class AiChatBridge;
 class AiViewModel;
-namespace OWzx { class McpHttpServer; }
+namespace OWzx {
+class McpHttpServer;
+class SceneRenderStore;
+}
 
 /// Notification severity exposed to QML.
 enum NotificationLevel {
@@ -105,6 +108,7 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   QML_NAMED_ELEMENT(Backend)
   Q_PROPERTY(QObject *editorViewModel READ editorViewModel CONSTANT)
   Q_PROPERTY(QObject *previewViewModel READ previewViewModel CONSTANT)
+  Q_PROPERTY(QObject *sceneRenderStore READ sceneRenderStore CONSTANT)
   Q_PROPERTY(QObject *monitorViewModel READ monitorViewModel CONSTANT)
   Q_PROPERTY(QObject *configViewModel READ configViewModel CONSTANT)
   Q_PROPERTY(QObject *homeViewModel READ homeViewModel CONSTANT)
@@ -381,6 +385,8 @@ public:
 
   QObject *editorViewModel() const;
   QObject *previewViewModel() const;
+  QObject *sceneRenderStore() const;
+  OWzx::SceneRenderStore *sceneRenderStorePtr() const { return sceneRenderStore_; }
   QObject *monitorViewModel() const;
   QObject *configViewModel() const;
   QObject *homeViewModel() const;
@@ -900,6 +906,7 @@ private:
   bool aiControlActive_ = false;
 
 
+  OWzx::SceneRenderStore *sceneRenderStore_ = nullptr;
   EditorViewModel *editorViewModel_ = nullptr;
   PreviewViewModel *previewViewModel_ = nullptr;
   MonitorViewModel *monitorViewModel_ = nullptr;

@@ -129,33 +129,6 @@ Rectangle {
         paramsCurrentTab = root.objectScopeActive ? "Frequent"
                                                   : "Plate"
     }
-    function updateScopeForSelection(force) {
-        // force=true = the 对象 pill click (entering objects mode FROM
-        // global, when objectsMode is still false); selection-driven calls
-        // only re-target inside objects mode.
-        if (!root.configVm || !root.editorVm)
-            return
-        if (!root.objectsMode && !force)
-            return
-        if (root.editorVm.selectedObjectIndex >= 0
-            && root.editorVm.canOpenSelectionSettings) {
-            root.configVm.requestObjectScope(
-                root.editorVm.settingsTargetType,
-                root.editorVm.settingsTargetName,
-                root.editorVm.settingsTargetObjectIndex, -1)
-        } else if (root.editorVm.currentPlateIndex >= 0) {
-            root.configVm.requestPlateScope(root.editorVm.currentPlateIndex)
-        }
-    }
-    Connections {
-        // Selection drives the model page (Orca: part → layer → object →
-        // plate tab by selection type). null-safe target for the smoke
-        // harness (pages instantiate without a configVm/editorVm pair).
-        target: root.editorVm ? root.editorVm : null
-        function onSelectionChanged() { root.updateScopeForSelection() }
-        function onCurrentPlateIndexChanged() { root.updateScopeForSelection() }
-    }
-
 
     color: panelSurface
     radius: 0
@@ -853,18 +826,8 @@ Rectangle {
             // 盘与对象统一在对象按钮下：选中树的盘节点 → 盘参数设置，
             // 选中模型节点 → 对象页集（用户对照 Orca 2026-10-29）。
             onTreeRowActivated: function(nodeType, plateIndex, sourceObjectIndex) {
-                if (!root.objectsMode || !root.configVm || !root.editorVm)
-                    return
-                if (nodeType === objectListPanel.nodePlate && plateIndex >= 0) {
-                    root.configVm.requestPlateScope(plateIndex)
-                } else if (nodeType === objectListPanel.nodeObject
-                           && sourceObjectIndex >= 0
-                           && root.editorVm.canOpenSelectionSettings) {
-                    root.configVm.requestObjectScope(
-                        root.editorVm.settingsTargetType,
-                        root.editorVm.settingsTargetName,
-                        root.editorVm.settingsTargetObjectIndex, -1)
-                }
+                if (root.configVm)
+                    root.configVm.activateTreeRowScope(nodeType, plateIndex, sourceObjectIndex)
             }
             onContextMenuResolved: function(family, menuX, menuY) {
                 root.objectListMenuRequested(family, menuX, menuY)
@@ -1635,11 +1598,8 @@ Rectangle {
                         // an object → its Frequent/tabs, nothing → the plate
                         // page. Never a dead click.
                         onClicked: {
-                            if (!root.configVm)
-                                return
-                            if (root.configVm.settingsScope !== "global")
-                                return
-                            root.updateScopeForSelection(true)
+                            if (root.configVm)
+                                root.configVm.requestObjectsModeScope()
                         }
                     }
                 }

@@ -44,6 +44,11 @@ class SceneRaycaster;  // Phase 115 (MEASURE-04): two-stage pick stage-2.
 class PaintEngine;     // Phase 120 (PAINT-01): per-volume TriangleSelector owner.
 } // namespace OWzx
 
+namespace OWzx
+{
+  class SceneRenderStore;
+}
+
 class EditorViewModel final : public QObject
 {
   Q_OBJECT
@@ -191,12 +196,6 @@ class EditorViewModel final : public QObject
   Q_PROPERTY(int contextVolumeIndex READ contextVolumeIndex NOTIFY selectionChanged)
   Q_PROPERTY(int contextInstanceIndex READ contextInstanceIndex NOTIFY selectionChanged)
   Q_PROPERTY(int contextPlateIndex READ contextPlateIndex NOTIFY selectionChanged)
-  /// 模型网格数据（TLV 格式，用于 GLViewport 渲染）
-  Q_PROPERTY(QByteArray meshData READ meshData NOTIFY sceneTopologyChanged)
-  /// FIX-5M: mesh-cache topology revision, bumped on every refreshMeshCacheAndFitHint.
-  /// Bound to RhiViewport.meshDataRevision so blob delivery can gate on the
-  /// revision instead of a full-blob byte compare.
-  Q_PROPERTY(int meshDataRevision READ meshDataRevision NOTIFY sceneTopologyChanged)
   // P15.11: post-validate clearance streams, packed as raw float XYZ triples.
   Q_PROPERTY(QByteArray sequentialClearanceOutline READ sequentialClearanceOutline NOTIFY sequentialClearanceChanged)
   Q_PROPERTY(QByteArray sequentialClearanceFill READ sequentialClearanceFill NOTIFY sequentialClearanceChanged)
@@ -377,9 +376,10 @@ public:
   QString settingsTargetName() const;
   int settingsTargetObjectIndex() const;
   int settingsTargetVolumeIndex() const;
-  QByteArray meshData() const;
-  /// FIX-5M: see the meshDataRevision Q_PROPERTY.
-  int meshDataRevision() const { return m_meshDataRevision; }
+  // Shared C++ render bus (Phase C). BackendContext injects the shared store;
+  // standalone unit tests receive a default VM-owned store automatically.
+  void setSceneRenderStore(OWzx::SceneRenderStore *store);
+  OWzx::SceneRenderStore *sceneRenderStore() const { return m_sceneRenderStore; }
   QByteArray sequentialClearanceOutline() const { return m_sequentialClearanceOutline; }
   QByteArray sequentialClearanceFill() const { return m_sequentialClearanceFill; }
   QByteArray sequentialHeightFill() const { return m_sequentialHeightFill; }
@@ -2286,6 +2286,7 @@ signals:
 
 private:
   void refreshMeshCacheAndFitHint();
+  void syncSceneRenderStoreTransforms();
   // ── S1: cluster emission helpers (see the signals block for the matrix).
   /// Discrete transform edit: transform channel + umbrella.
   void emitTransformEdited();
@@ -2532,13 +2533,10 @@ private:
   float m_grooveWidth = 0.0f;         ///< 0 = use connectorSize*4 default
   float m_grooveFlapsAngle = 0.0f;    ///< 0 = use 60° (PI/3) default
   float m_connectorDepth = 0.5f;  ///< 深度比 0-1
-  // Measure selection (对齐上游 GLGizmoMeasure)
+  // Measure selection (upstream GLGizmoMeasure)
   int m_measureSelectionMode = 0; ///< 0=Default point, 1=Feature selection
-  QByteArray m_cachedMeshData;
-  /// FIX-5M: bumped on every mesh-cache refresh (refreshMeshCacheAndFitHint
-  /// and the clear paths) so RhiViewport can gate blob delivery on the
-  /// revision instead of a full-blob byte compare.
-  int m_meshDataRevision = 0;
+  OWzx::SceneRenderStore *m_sceneRenderStore = nullptr;
+  OWzx::SceneRenderStore *m_ownedSceneRenderStore = nullptr;
   QByteArray m_sequentialClearanceOutline;
   QByteArray m_sequentialClearanceFill;
   QByteArray m_sequentialHeightFill;
@@ -2560,11 +2558,6 @@ private:
   QList<int> m_cachedMeshBatchSourceObjectIndices;
   QList<int> m_cachedMeshBatchVolumeIndices;
   QList<int> m_cachedMeshBatchInstanceIndices;
-  // S3 (2026-10-14): exact per-batch bounds from the cached blob --
-  // VOLUME-LOCAL under the decomposed format (world for legacy). Feeds the
-  // live fitHint derivation (local bounds x live channel); refreshed with
-  // the blob in refreshMeshCacheAndFitHint (topology cadence).
-  QList<PrepareSceneData::ModelBounds> m_cachedMeshBatchLocalBounds;
   // P15.1/15.2 (COLOR): per-batch render-channel metadata caches.
   QList<int> m_cachedMeshBatchVolumeTypes;
   QList<int> m_cachedMeshBatchExtruderIds;

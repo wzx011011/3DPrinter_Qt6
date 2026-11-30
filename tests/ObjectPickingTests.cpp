@@ -16,8 +16,10 @@
 #include <QVector3D>
 
 #include "core/rendering/GizmoMath.h"
+#include "core/rendering/MeshBufferPool.h"
 #include "core/rendering/ObjectPicking.h"
 #include "core/rendering/PickingRaycaster.h"
+#include "core/rendering/SceneRenderStore.h"
 #include "core/rendering/SceneTransforms.h"
 #include "core/rendering/PrepareSceneData.h"
 
@@ -258,6 +260,7 @@ private slots:
   // S4: the gizmo world scale max(dist*0.15, 5.0) is single-sourced in
   // GizmoMath::gizmoWorldScale (pick bodies == rendered bodies).
   void gizmoWorldScaleFormulaSingleSourced();
+  void sceneSnapshotZeroCopyPickingMatchesBruteForceAcrossTransforms();
 };
 
 void ObjectPickingTests::aabbHitTriangleMissDoesNotPickObject()
@@ -835,6 +838,105 @@ void ObjectPickingTests::gizmoWorldScaleFormulaSingleSourced()
   QCOMPARE(GizmoMath::gizmoWorldScale(QVector3D(3.0f, 4.0f, 0.0f),
                                       QVector3D(0.0f, 0.0f, 0.0f)),
            5.0f);
+}
+
+void ObjectPickingTests::sceneSnapshotZeroCopyPickingMatchesBruteForceAcrossTransforms()
+{
+  // Build one immutable volume-local unit quad (2 triangles on local z=0, x/y in [-5, 5]).
+  std::vector<float> positions = {
+      -5.0f, -5.0f, 0.0f,
+       5.0f, -5.0f, 0.0f,
+       5.0f,  5.0f, 0.0f,
+      -5.0f,  5.0f, 0.0f};
+  std::vector<quint32> indices = {0, 1, 2, 0, 2, 3};
+  PrepareSceneData::ModelBounds localBounds{-5.0f, -5.0f, 0.0f, 5.0f, 5.0f, 0.0f};
+  auto sharedChunk = OWzx::MeshChunk::create(
+      42, nullptr, std::array<double, 16>{}, false,
+      std::move(positions), std::move(indices), localBounds);
+  QVERIFY(!sharedChunk->hasBuiltRaycaster());
+
+  // Two instances sharing the exact same MeshChunk:
+  //  - Instance 0: translated + rotated + non-uniformly scaled at z = 10
+  //  - Instance 1: mirrored (det < 0) + translated at z = 20
+  QMatrix4x4 mat0;
+  mat0.translate(10.0f, 2.0f, 10.0f);
+  mat0.rotate(30.0f, QVector3D(0.0f, 0.0f, 1.0f));
+  mat0.scale(2.0f, 1.5f, 1.0f);
+
+  QMatrix4x4 mat1;
+  mat1.translate(10.0f, 2.0f, 20.0f);
+  mat1.scale(-1.0f, 1.0f, 1.0f);
+
+  auto snap = std::make_shared<OWzx::SceneSnapshot>();
+  for (int inst = 0; inst < 2; ++inst) {
+    OWzx::SceneBatchSnapshot batch;
+    batch.renderObjectId = inst + 1;
+    batch.sourceObjectIndex = inst;
+    batch.volumeIndex = 0;
+    batch.instanceIndex = inst;
+    batch.blobIndex = inst;
+    batch.worldTransform = (inst == 0) ? mat0 : mat1;
+    batch.worldBounds = OWzx::SceneSnapshot::transformBounds(localBounds, batch.worldTransform);
+    batch.chunk = sharedChunk;
+    snap->batches.append(std::move(batch));
+  }
+
+  OWzx::SceneRenderStore store;
+  store.publishSceneSnapshot(std::move(snap));
+  const auto published = store.sceneSnapshot();
+  QVERIFY(published != nullptr);
+
+  // Build world-composed PrepareSceneData from the same SceneSnapshot as reference.
+  PrepareSceneData refScene;
+  refScene.setSceneSnapshot(published, {0, 1}, /*filterByActiveSources=*/true,
+                            {}, /*expandIndexedToSoup=*/false, /*composeWorld=*/true);
+
+  const QList<QPair<QVector3D, QVector3D>> testRays = {
+      // Ray from +Z toward -Z: hits instance 1 (z=20) before instance 0 (z=10).
+      {QVector3D(10.0f, 2.0f, 50.0f), QVector3D(0.0f, 0.0f, -1.0f)},
+      // Ray from -Z toward +Z: hits instance 0 (z=10) before instance 1 (z=20).
+      {QVector3D(10.0f, 2.0f, -50.0f), QVector3D(0.0f, 0.0f, 1.0f)},
+      // Off-center hit on the larger scaled instance 0 only (misses instance 1).
+      {QVector3D(17.5f, 2.0f, 50.0f), QVector3D(0.0f, 0.0f, -1.0f)},
+      // Complete miss.
+      {QVector3D(100.0f, 100.0f, 50.0f), QVector3D(0.0f, 0.0f, -1.0f)},
+  };
+
+  for (const auto &ray : testRays) {
+    const ObjectPicking::Hit brute = ObjectPicking::pick(
+        ray.first, ray.second,
+        refScene.modelVertices(), refScene.modelIndices(), refScene.modelBatches());
+    const ObjectPicking::Hit zeroCopy = published->pick(
+        ray.first, ray.second, {0, 1}, /*filterByActiveSources=*/true);
+
+    QCOMPARE(zeroCopy.isValid(), brute.isValid());
+    QCOMPARE(zeroCopy.sourceObjectIndex, brute.sourceObjectIndex);
+    QCOMPARE(zeroCopy.volumeIndex, brute.volumeIndex);
+    QCOMPARE(zeroCopy.instanceIndex, brute.instanceIndex);
+    if (brute.isValid()) {
+      QVERIFY(std::abs(zeroCopy.distance - brute.distance) <= 1e-3f);
+      QVERIFY((zeroCopy.position - brute.position).length() <= 1e-3f);
+    }
+  }
+
+  // Shared local BVH was built lazily once and survives transform-only updates.
+  QVERIFY(sharedChunk->hasBuiltRaycaster());
+  const PickingRaycaster *bvhBefore = sharedChunk->localRaycaster();
+  const quint64 topoBefore = store.sceneTopologyRevision();
+
+  // Move instance 1 far away via transform-only fast path; now the +Z ray hits instance 0.
+  QMatrix4x4 mat1Moved;
+  mat1Moved.translate(200.0f, 0.0f, 20.0f);
+  QVERIFY(store.updateSceneTransforms({mat0, mat1Moved}));
+  QCOMPARE(store.sceneTopologyRevision(), topoBefore);
+  QCOMPARE(sharedChunk->localRaycaster(), bvhBefore);
+
+  const ObjectPicking::Hit movedHit = store.sceneSnapshot()->pick(
+      QVector3D(10.0f, 2.0f, 50.0f), QVector3D(0.0f, 0.0f, -1.0f),
+      {0, 1}, /*filterByActiveSources=*/true);
+  QVERIFY(movedHit.isValid());
+  QCOMPARE(movedHit.sourceObjectIndex, 0);
+  QVERIFY(std::abs(movedHit.distance - 40.0f) <= 1e-3f);
 }
 
 QTEST_MAIN(ObjectPickingTests)

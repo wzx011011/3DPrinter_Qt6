@@ -1230,8 +1230,8 @@ void QmlUiAuditTests::mainRegistersRhiViewportOnlyBehindExplicitGate()
            "Vulkan must not be part of the default app selector while QtGui Vulkan is disabled");
   QVERIFY2(rhiViewportHeader.contains(QStringLiteral("QQuickRhiItem")),
            "RhiViewport must use Qt Quick's QRhi item host");
-  QVERIFY2(rhiViewportHeader.contains(QStringLiteral("Q_PROPERTY(QByteArray meshData")),
-           "RhiViewport must expose GLViewport-compatible meshData binding");
+  QVERIFY2(rhiViewportHeader.contains(QStringLiteral("Q_PROPERTY(QObject *renderStore")),
+           "RhiViewport must expose SceneRenderStore renderStore binding");
   QVERIFY2(rhiViewportHeader.contains(QStringLiteral("CanvasPreview")),
            "RhiViewport must expose GLViewport-compatible canvas enum values");
   QVERIFY2(rhiViewportRendererHeader.contains(QStringLiteral("QQuickRhiItemRenderer")),
@@ -1606,8 +1606,8 @@ void QmlUiAuditTests::rhiViewportRendererUsesModelBuffersAndCameraUniforms()
            "RhiViewportRenderer must track camera uniform upload state separately");
   QVERIFY2(rendererHeader.contains(QStringLiteral("QMatrix4x4 m_cameraMvp")),
            "RhiViewportRenderer must receive a render-ready camera MVP matrix");
-  QVERIFY2(rendererSource.contains(QStringLiteral("setModelMeshData(")),
-           "RhiViewportRenderer synchronization must feed mesh data into PrepareSceneData");
+  QVERIFY2(rendererSource.contains(QStringLiteral("setSceneSnapshot(")),
+           "RhiViewportRenderer synchronization must feed SceneSnapshot into PrepareSceneData");
   QVERIFY2(rendererSource.contains(QStringLiteral("uploadModelBuffer")),
            "RhiViewportRenderer must isolate model buffer upload logic");
   QVERIFY2(rendererSource.contains(QStringLiteral("uploadCameraUniform")),
@@ -1725,7 +1725,7 @@ void QmlUiAuditTests::previewRhiRendererBindsPreviewStateAndUsesExactDrawSpans()
 
   const QStringList requiredBindings = {
     QStringLiteral("canvasType: GLViewport.CanvasPreview"),
-    QStringLiteral("previewData: root.previewVm.gcodePreviewData"),
+    QStringLiteral("renderStore: typeof Backend !== \"undefined\" ? Backend.sceneRenderStore : null"),
     QStringLiteral("layerMin: root.previewVm.currentLayerMin"),
     QStringLiteral("layerMax: root.previewVm.currentLayerMax"),
     QStringLiteral("moveEnd: root.previewVm.currentMove"),
@@ -1777,7 +1777,7 @@ void QmlUiAuditTests::previewRhiViewportFitsCameraToPreviewDataBeforeOrbit()
            "RhiViewport must cache the Preview fit bounds to avoid resetting orbit on recolor-only updates");
   QVERIFY2(viewportSource.contains(QStringLiteral("fitPreviewCameraToData();")),
            "setPreviewData/setCanvasType must invoke Preview fit when G-code preview data enters the viewport");
-  QVERIFY2(viewportSource.contains(QStringLiteral("std::memcmp(m_previewData.constData(), \"GCV1\", 4)")),
+  QVERIFY2(viewportSource.contains(QStringLiteral("std::memcmp(previewBytes.constData(), \"GCV1\", 4)")),
            "Preview camera fit must parse the same GCV1 packed data consumed by the RHI preview renderer");
   // AXES-ROT: the fit consumes the renderer's rotation mapping — gcode Z is
   // viewport Y and gcode Y negates into viewport Z.
@@ -1895,7 +1895,7 @@ void QmlUiAuditTests::previewNormalPathCoversFullWorkflowBindingsAndDiagnostics(
 
   const QStringList workflowBindings = {
     QStringLiteral("canvasType: GLViewport.CanvasPreview"),
-    QStringLiteral("previewData: root.previewVm.gcodePreviewData"),
+    QStringLiteral("renderStore: typeof Backend !== \"undefined\" ? Backend.sceneRenderStore : null"),
     QStringLiteral("layerMin: root.previewVm.currentLayerMin"),
     QStringLiteral("layerMax: root.previewVm.currentLayerMax"),
     QStringLiteral("moveEnd: root.previewVm.currentMove"),
@@ -2169,14 +2169,11 @@ void QmlUiAuditTests::rhiViewportSelectionPickingBridgeStaysCppOwned()
            "ObjectPicking must stay free of renderer, QML item, and OpenGL dependencies");
 
   QVERIFY2(viewportSource.contains(QStringLiteral("#include \"core/rendering/ObjectPicking.h\""))
-               && viewportSource.contains(QStringLiteral("#include \"core/rendering/PickingRaycaster.h\""))
                && pickBody.contains(QStringLiteral("GizmoMath::computeRay"))
-               && pickBody.contains(QStringLiteral("pickingRaycaster()"))
-               && pickBody.contains(QStringLiteral("->pick(rayOrigin, rayDirection"))
-               && pickBody.contains(QStringLiteral("m_pickScene.modelVertices()"))
-               && pickBody.contains(QStringLiteral("m_pickScene.modelBatches()"))
+               && pickBody.contains(QStringLiteral("pickSnapshotRay(rayOrigin, rayDirection)"))
+               && viewportSource.contains(QStringLiteral("snap->pick(rayOrigin, rayDirection"))
                && viewportSource.contains(QStringLiteral("emit objectPickedSource")),
-           "RhiViewport picking must stay in C++ and delegate precise mesh hits to the BVH raycaster carrying ObjectPicking::Hit semantics");
+           "RhiViewport picking must stay in C++ and delegate precise mesh hits to zero-copy SceneSnapshot::pick carrying ObjectPicking::Hit semantics");
   QVERIFY2(!pickBody.contains(QStringLiteral("projectBoundsToScreenRect(")),
            "RhiViewport precise picking must not select through projected AABB screen rectangles");
   QVERIFY2(viewportSource.contains(QStringLiteral("setHoveredSourceObjectIndex"))
@@ -2243,8 +2240,8 @@ void QmlUiAuditTests::rhiViewportSelectionModifiersRouteThroughBackend()
                    QStringLiteral("QRectF RhiViewport::projectBoundsToScreenRect")),
            "RhiViewport must own the GLSelectionRectangle projection primitive");
   QVERIFY2(viewportSource.contains(QStringLiteral("containedRectangleSelectionSources"))
-               && viewportSource.contains(QStringLiteral("m_pickScene.modelBatches()")),
-           "RhiViewport must resolve rectangle containment over the pick-scene batches");
+               && viewportSource.contains(QStringLiteral("m_pickBatches")),
+           "RhiViewport must resolve rectangle containment over the zero-copy pick metadata batches");
   QVERIFY2(!preparePage.contains(QStringLiteral("projectBoundsToScreenRect"))
                && !preparePage.contains(QStringLiteral("selectionRubberBand.x()")),
            "PreparePage must not recompute or mutate the selection rectangle geometry");
@@ -2542,7 +2539,7 @@ void QmlUiAuditTests::previewRestorationMilestoneHasFinalCleanupCoverage()
            "PreviewPage must not instantiate SoftwareViewport in the normal path");
 
   const QStringList requiredPreviewBindings = {
-    QStringLiteral("previewData: root.previewVm.gcodePreviewData"),
+    QStringLiteral("renderStore: typeof Backend !== \"undefined\" ? Backend.sceneRenderStore : null"),
     QStringLiteral("layerMin: root.previewVm.currentLayerMin"),
     QStringLiteral("layerMax: root.previewVm.currentLayerMax"),
     QStringLiteral("moveEnd: root.previewVm.currentMove"),
@@ -3690,32 +3687,26 @@ void QmlUiAuditTests::leftSidebarPresetControlsAreWiredAndHonest()
                && !sidebar.contains(QStringLiteral("rebuildParamsFilter")),
            "LeftSidebar must not orchestrate params filtering in QML");
 
-  // PREPSB-04: scope toggles complete (Global/Object/Plate).
+  // PREPSB-04: scope toggles complete (Global/Object/Plate), with selection/tree
+  // scope state machine owned in C++ ConfigViewModel (Phase C).
+  const QString configVmCpp = readSource(QStringLiteral("src/core/viewmodels/ConfigViewModel.cpp"));
   QVERIFY2(sidebar.contains(QStringLiteral("requestGlobalScope")),
            "LeftSidebar must have a Global scope toggle");
-  QVERIFY2(sidebar.contains(QStringLiteral("requestObjectScope")),
-           "LeftSidebar must have an Object scope toggle");
-  QVERIFY2(sidebar.contains(QStringLiteral("requestPlateScope")),
-           "LeftSidebar must have a Plate scope toggle");
-
-  // PREPSB-04b (2026-10-28 user report): the Object pill must carry a REAL
-  // selection target — ConfigViewModel::activateObjectScope reverts an
-  // empty targetName back to global scope, so the old
-  // requestObjectScope("object", "", …) call was a silent no-op. The pill
-  // must pass editorVm's settingsTarget* accessors and disable itself when
-  // nothing is selected.
-  QVERIFY2(sidebar.contains(QStringLiteral("requestObjectScope(\n")) ||
-               sidebar.contains(QStringLiteral("requestObjectScope(")),
-           "LeftSidebar object scope must route through requestObjectScope");
-  QVERIFY2(sidebar.contains(QStringLiteral("root.editorVm.settingsTargetType"))
-               && sidebar.contains(QStringLiteral("root.editorVm.settingsTargetName"))
-               && sidebar.contains(QStringLiteral("root.editorVm.settingsTargetObjectIndex")),
-           "LeftSidebar object scope must pass the real selection target (empty targetName silently reverts to global)");
+  QVERIFY2(sidebar.contains(QStringLiteral("requestObjectsModeScope")),
+           "LeftSidebar must delegate Objects-mode scope entry to ConfigViewModel");
+  QVERIFY2(sidebar.contains(QStringLiteral("activateTreeRowScope")),
+           "LeftSidebar must delegate tree-row plate/object scope activation to ConfigViewModel");
+  QVERIFY2(configVmCpp.contains(QStringLiteral("requestObjectScope("))
+               && configVmCpp.contains(QStringLiteral("requestPlateScope("))
+               && configVmCpp.contains(QStringLiteral("settingsTargetType()"))
+               && configVmCpp.contains(QStringLiteral("settingsTargetName()"))
+               && configVmCpp.contains(QStringLiteral("settingsTargetObjectIndex()")),
+           "ConfigViewModel must own object/plate scope resolution with real selection target fields");
   // 2026-10-28 user feedback: the pill stays clickable at all times; the
   // canOpenSelectionSettings check moves into the click guard, which raises
   // an honest toast for the no-selection case instead of switching.
-  QVERIFY2(sidebar.contains(QStringLiteral("canOpenSelectionSettings")),
-           "LeftSidebar object click must guard on a qualified selection before switching");
+  QVERIFY2(configVmCpp.contains(QStringLiteral("canOpenSelectionSettings()")),
+           "ConfigViewModel scope switch must guard on a qualified selection before entering object scope");
   QVERIFY2(sidebar.contains(QStringLiteral("onPendingUnsavedChangesRequested")),
            "LeftSidebar must listen to pendingUnsavedChangesRequested (dirty-preset scope/preset switches were silent no-ops)");
 
@@ -5118,8 +5109,8 @@ void QmlUiAuditTests::assembleViewShellReplacesPlaceholderAndRegistersCanvasHost
   // (2) AssemblePage exists and is a real canvas host (ASM-SHELL / ASMSHELL-02).
   QVERIFY2(assemblePage.contains(QStringLiteral("canvasType: GLViewport.CanvasAssembleView")),
            "AssemblePage must instantiate GLViewport with canvasType CanvasAssembleView");
-  QVERIFY2(assemblePage.contains(QStringLiteral("meshData: root.editorVm")),
-           "AssemblePage must bind meshData from the shared editorVm");
+  QVERIFY2(assemblePage.contains(QStringLiteral("renderStore: typeof Backend !== \"undefined\" ? Backend.sceneRenderStore : null")),
+           "AssemblePage must bind renderStore from Backend.sceneRenderStore");
   QVERIFY2(assemblePage.contains(QStringLiteral("LeftSidebar")),
            "AssemblePage must reuse the LeftSidebar component");
 
@@ -11541,8 +11532,8 @@ void QmlUiAuditTests::previewCompletionSourceAudit()
            "PREV-01: the ghost tint UBO must be tracked in the renderer state");
   // The Preview canvas must feed the mesh stream the ghost pass reads
   // (mirrors the upstream shells-always-loaded behavior).
-  QVERIFY2(previewPage.contains(QStringLiteral("meshData: root.editorVm ? root.editorVm.meshData : null")),
-           "PREV-01: PreviewPage must bind editorVm.meshData so shells have data in preview");
+  QVERIFY2(previewPage.contains(QStringLiteral("renderStore: typeof Backend !== \"undefined\" ? Backend.sceneRenderStore : null")),
+           "PREV-01: PreviewPage must bind Backend.sceneRenderStore so shells and preview segments load in C++");
 
   // ── PREVIEW-GHOST-SHELL: per-volume shell lifecycle ────────────────────
   // Upstream Shells is a per-volume GLVolumeCollection (GCodeViewer.hpp:381-
@@ -12462,4 +12453,42 @@ void QmlUiAuditTests::architectureBoundaryGuards()
            "PHASE-B-SIGNAL: PreviewViewModel must not declare catch-all void stateChanged()");
   QVERIFY2(!qpropStateChangedRe.match(editorVmH).hasMatch(),
            "PHASE-B-SIGNAL: EditorViewModel must have zero Q_PROPERTYs bound to NOTIFY stateChanged");
+
+  // Phase C zero-copy C++ render bus guards: no heavy geometry/preview
+  // QByteArray channel may cross QML, and LeftSidebar scope logic stays in C++.
+  QVERIFY2(!editorVmH.contains(QStringLiteral("Q_PROPERTY(QByteArray meshData")),
+           "PHASE-C-BUS: EditorViewModel must not expose QByteArray meshData Q_PROPERTY");
+  QVERIFY2(!previewVmH.contains(QStringLiteral("Q_PROPERTY(QByteArray gcodePreviewData")),
+           "PHASE-C-BUS: PreviewViewModel must not expose QByteArray gcodePreviewData Q_PROPERTY");
+  const QString rhiVpH = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.h"));
+  const QString swVpH = readSource(QStringLiteral("src/qml_gui/Renderer/SoftwareViewport.h"));
+  QVERIFY2(!rhiVpH.contains(QStringLiteral("Q_PROPERTY(QByteArray meshData"))
+               && !rhiVpH.contains(QStringLiteral("Q_PROPERTY(QByteArray previewData")),
+           "PHASE-C-BUS: RhiViewport must consume SceneRenderStore, not QByteArray meshData/previewData");
+  QVERIFY2(!swVpH.contains(QStringLiteral("Q_PROPERTY(QByteArray meshData"))
+               && !swVpH.contains(QStringLiteral("Q_PROPERTY(QByteArray previewData")),
+           "PHASE-C-BUS: SoftwareViewport must consume SceneRenderStore, not QByteArray meshData/previewData");
+
+  const QString qmlDir = root.filePath(QStringLiteral("src/qml_gui"));
+  const QRegularExpression qmlBigBinaryBindingRe(
+      QStringLiteral(R"(\b(?:meshData|meshDataRevision|previewData)\s*:|\bgcodePreviewData\b)"));
+  QStringList qmlBigBinaryHits;
+  {
+    QDirIterator it(qmlDir, {QStringLiteral("*.qml")}, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+      const QString filePath = it.next();
+      QFile file(filePath);
+      QVERIFY2(file.open(QIODevice::ReadOnly | QIODevice::Text), qPrintable(filePath));
+      const QString text = QString::fromUtf8(file.readAll());
+      if (qmlBigBinaryBindingRe.match(text).hasMatch())
+        qmlBigBinaryHits.append(root.relativeFilePath(filePath));
+    }
+  }
+  QVERIFY2(qmlBigBinaryHits.isEmpty(),
+           qPrintable(QStringLiteral("PHASE-C-BUS: QML must not bind meshData/previewData/gcodePreviewData: %1")
+                          .arg(qmlBigBinaryHits.join(QStringLiteral(", ")))));
+
+  const QString leftSidebarQml = readSource(QStringLiteral("src/qml_gui/panels/LeftSidebar.qml"));
+  QVERIFY2(!leftSidebarQml.contains(QStringLiteral("function updateScopeForSelection")),
+           "PHASE-C-QML: LeftSidebar.qml scope selection logic must live in C++ ConfigViewModel");
 }

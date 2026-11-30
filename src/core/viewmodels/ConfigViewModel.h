@@ -5,12 +5,14 @@
 #include <QSet>
 #include <QStringList>
 #include <QList>
+#include <QPointer>
 #include <QVariant>
 
 class PresetService;
 class ProjectService;
 class ConfigOptionModel;
 class PresetListModel;
+class EditorViewModel;
 
 class ConfigViewModel final : public QObject
 {
@@ -441,6 +443,11 @@ public:
   Q_INVOKABLE bool requestGlobalScope();
   Q_INVOKABLE bool requestObjectScope(const QString &targetType, const QString &targetName, int objectIndex = -1, int volumeIndex = -1);
   Q_INVOKABLE bool requestPlateScope(int plateIndex);
+  // Selection-driven scope state machine (moved out of LeftSidebar.qml into C++).
+  void setEditorViewModel(EditorViewModel *editorVm);
+  Q_INVOKABLE bool requestObjectsModeScope();
+  Q_INVOKABLE bool syncScopeForCurrentSelection(bool force = false);
+  Q_INVOKABLE bool activateTreeRowScope(int nodeType, int plateIndex, int sourceObjectIndex);
   Q_INVOKABLE void setActivePresetTier(const QString &tier);
 
   // Per-group reset (SETTINGS-05: per upstream Tab.cpp reset_group)
@@ -690,4 +697,7 @@ private:
   /// PhysicalPrinterCollection::get_selected_*). Empty = no selection.
   QString m_physicalPrinterName;
   QString m_physicalPrinterPresetName;
+  QPointer<EditorViewModel> m_editorVm;
+  QMetaObject::Connection m_editorSelectionConn;
+  QMetaObject::Connection m_editorPlateConn;
 };

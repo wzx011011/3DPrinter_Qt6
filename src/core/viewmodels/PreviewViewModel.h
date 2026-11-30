@@ -29,6 +29,11 @@ namespace Slic3r
 struct GCodeProcessorResult;
 }
 
+namespace OWzx
+{
+  class SceneRenderStore;
+}
+
 class PreviewViewModel final : public QObject
 {
   Q_OBJECT
@@ -56,7 +61,6 @@ class PreviewViewModel final : public QObject
   Q_PROPERTY(int moveCount READ moveCount NOTIFY cursorChanged)
   Q_PROPERTY(int currentMove READ currentMove NOTIFY cursorChanged)
   Q_PROPERTY(QString currentTime READ currentTime NOTIFY cursorChanged)
-  Q_PROPERTY(QByteArray gcodePreviewData READ gcodePreviewData NOTIFY previewGeometryChanged)
   Q_PROPERTY(int gcodeLineCount READ gcodeLineCount NOTIFY gcodeWindowChanged)
   Q_PROPERTY(int currentGcodeLine READ currentGcodeLine NOTIFY gcodeWindowChanged)
   /// gcode-window-follow: window-local index into gcodeLines of the row
@@ -261,6 +265,11 @@ public:
   QString currentTime() const;
   /// Elapsed time at an arbitrary move position, aligned with upstream IMSlider hover labels.
   Q_INVOKABLE QString timeAtMove(int moveIndex) const;
+  // Shared C++ render bus (Phase C): preview payloads publish directly into
+  // SceneRenderStore instead of crossing QML as a QByteArray binding.
+  void setSceneRenderStore(OWzx::SceneRenderStore *store);
+  OWzx::SceneRenderStore *sceneRenderStore() const { return m_sceneRenderStore; }
+  // C++-only accessor retained for unit tests inspecting packed GCV1 output.
   const QByteArray &gcodePreviewData() const { return gcodePreviewData_; }
   int gcodeLineCount() const { return gcodeLineCount_; }
   int currentGcodeLine() const { return currentGcodeLine_; }
@@ -593,8 +602,11 @@ private:
   const std::vector<OWzx::PreviewSegment> &activeSegments() const;
   const std::vector<float> &activeMoveAccumulatedTime() const;
 
+  void publishCurrentPreviewToStore();
+
   ProjectService *projectService_ = nullptr;
   SliceService *sliceService_ = nullptr;
+  OWzx::SceneRenderStore *m_sceneRenderStore = nullptr;
 
   // Phase B: immutable geometry/statistics snapshot shared by reference with
   // SliceService's PlatePreviewCache (zero copy on handoff and plate switches).

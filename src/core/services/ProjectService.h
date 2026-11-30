@@ -12,8 +12,10 @@
 #include <memory>
 
 #include "core/model/PartPlateList.h"
+#include "core/rendering/MeshBufferPool.h"
 
 class StepMeshPrompt;
+namespace OWzx { struct SceneSnapshot; }
 
 // Phase 112 (MEASURE-01): indexed_triangle_set lives at GLOBAL scope in
 // libslic3r (forward-declared before `namespace Slic3r` at Measure.hpp:9 and
@@ -766,6 +768,11 @@ public:
    * refreshMeshCacheAndFitHint is topology-only by contract.
    */
   QByteArray meshData() const;
+  // Builds an immutable SceneSnapshot backed by m_meshBufferPool. Unchanged
+  // volumes and multi-instance duplicates share the same std::shared_ptr<const MeshChunk>
+  // with O(1) refcount copies and zero MDS3 serialization.
+  std::shared_ptr<OWzx::SceneSnapshot> buildSceneSnapshot() const;
+  const OWzx::MeshBufferPool &meshBufferPool() const { return m_meshBufferPool; }
   QList<int> meshBatchSourceObjectIndices() const;
   QList<int> meshBatchVolumeIndices() const;
   QList<int> meshBatchInstanceIndices() const;
@@ -1314,6 +1321,7 @@ private:
   // production so meshBatchInstanceTransforms() pairs with the resident blob.
   mutable QVector3D m_instanceChannelPlateShift{0.0f, 0.0f, 0.0f};
   mutable bool m_instanceChannelShiftValid = false;
+  mutable OWzx::MeshBufferPool m_meshBufferPool;
   // FB-R2-06: authoritative bed footprint (see setBedSize()).
   int m_bedWidthMm = 220;
   int m_bedDepthMm = 220;

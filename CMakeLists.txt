@@ -281,6 +281,10 @@ find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickControls2 LinguistTools Open
         src/qml_gui/Renderer/RhiViewportRenderer.h
         src/core/rendering/PrepareSceneData.cpp
         src/core/rendering/PrepareSceneData.h
+        src/core/rendering/MeshBufferPool.cpp
+        src/core/rendering/MeshBufferPool.h
+        src/core/rendering/SceneRenderStore.cpp
+        src/core/rendering/SceneRenderStore.h
         src/core/rendering/ViewportContextHit.h
         src/core/theme/ThemeTokens.h
     )
@@ -941,6 +945,10 @@ if(BUILD_TESTING)
         tests/PrepareSceneDataTests.cpp
         src/core/rendering/PrepareSceneData.cpp
         src/core/rendering/PrepareSceneData.h
+        src/core/rendering/MeshBufferPool.cpp
+        src/core/rendering/MeshBufferPool.h
+        src/core/rendering/SceneRenderStore.cpp
+        src/core/rendering/SceneRenderStore.h
         # PICK-BVH: PrepareSceneData.cpp references the lazy raycaster.
         src/core/rendering/PickingRaycaster.cpp
         src/core/rendering/PickingRaycaster.h
@@ -1045,6 +1053,10 @@ if(BUILD_TESTING)
         src/core/rendering/GizmoGeometry.h
         src/core/rendering/PrepareSceneData.cpp
         src/core/rendering/PrepareSceneData.h
+        src/core/rendering/MeshBufferPool.cpp
+        src/core/rendering/MeshBufferPool.h
+        src/core/rendering/SceneRenderStore.cpp
+        src/core/rendering/SceneRenderStore.h
         src/core/rendering/ViewportContextHit.h
     )
     target_include_directories(ObjectPickingTests PRIVATE src
@@ -1150,6 +1162,10 @@ if(BUILD_TESTING)
         src/core/rendering/GizmoCenter.h
         src/core/rendering/PrepareSceneData.cpp
         src/core/rendering/PrepareSceneData.h
+        src/core/rendering/MeshBufferPool.cpp
+        src/core/rendering/MeshBufferPool.h
+        src/core/rendering/SceneRenderStore.cpp
+        src/core/rendering/SceneRenderStore.h
         # PICK-BVH: PrepareSceneData.cpp references the lazy raycaster (same
         # pattern as PrepareSceneDataTests above).
         src/core/rendering/PickingRaycaster.cpp
@@ -1260,6 +1276,15 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/model/PartPlate.h
         src/core/model/PartPlateList.cpp
         src/core/model/PartPlateList.h
+        src/core/rendering/PrepareSceneData.cpp
+        src/core/rendering/PrepareSceneData.h
+        src/core/rendering/PickingRaycaster.cpp
+        src/core/rendering/PickingRaycaster.h
+        src/core/rendering/PickingPrimitives.h
+        src/core/rendering/MeshBufferPool.cpp
+        src/core/rendering/MeshBufferPool.h
+        src/core/rendering/SceneRenderStore.cpp
+        src/core/rendering/SceneRenderStore.h
         src/core/services/ProjectService.cpp
         src/core/services/ProjectService.h
         src/core/services/StepMeshPrompt.cpp
@@ -1282,6 +1307,7 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
     target_include_directories(owzx_cli_core PUBLIC
         src
         ${OWZX_UPSTREAM_ROOT}/src
+        "${CMAKE_SOURCE_DIR}/vendor/meshoptimizer"
     )
     target_compile_definitions(owzx_cli_core PUBLIC
         HAS_LIBSLIC3R=1
@@ -1294,7 +1320,7 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         )
     endif()
     target_link_libraries(owzx_cli_core PUBLIC
-        Qt6::Core Qt6::Gui Qt6::Concurrent libslic3r
+        Qt6::Core Qt6::Gui Qt6::Concurrent libslic3r owzx_meshopt
     )
 
     add_executable(owzx-cli src/cli/main_cli.cpp)

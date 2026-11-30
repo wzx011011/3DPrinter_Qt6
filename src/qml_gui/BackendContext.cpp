@@ -2,6 +2,7 @@
 
 #include <QFileInfo>
 
+#include "core/rendering/SceneRenderStore.h"
 #include "core/services/DeviceServiceMock.h"
 #include "core/services/MoonrakerDeviceService.h"
 #include "core/services/NetworkServiceMock.h"
@@ -329,7 +330,9 @@ BackendContext::BackendContext(QObject *parent)
     emit printSendFinished(false, QString());
   });
 
+  sceneRenderStore_ = new OWzx::SceneRenderStore(this);
   editorViewModel_ = new EditorViewModel(projectService_, sliceService_, this);
+  editorViewModel_->setSceneRenderStore(sceneRenderStore_);
   connect(editorViewModel_, &EditorViewModel::workspaceStatusChanged,
           this, &BackendContext::displayProjectTitleChanged);
   connect(editorViewModel_, &EditorViewModel::selectionChanged, this, [this]() {
@@ -344,6 +347,7 @@ BackendContext::BackendContext(QObject *parent)
   auto *undoManager = new UndoRedoManager(this);
   editorViewModel_->setUndoRedoManager(undoManager);
   previewViewModel_ = new PreviewViewModel(projectService_, sliceService_, this);
+  previewViewModel_->setSceneRenderStore(sceneRenderStore_);
   // Forward only shell-relevant fine-grained signals into BackendContext::stateChanged
   // so high-frequency gizmo/tool/preview updates never wake global shell bindings.
   auto emitShellState = [this]() { emit stateChanged(); };
@@ -380,6 +384,7 @@ BackendContext::BackendContext(QObject *parent)
   // Wire ConfigViewModel into EditorViewModel for preset injection at slice time
   // (对齐上游 PresetBundle::full_fff_config → BackgroundSlicingProcess)
   editorViewModel_->setConfigViewModel(configViewModel_);
+  configViewModel_->setEditorViewModel(editorViewModel_);
   // v5.16 (PSET2-06): keep the per-extruder filament preset slot vector sized
   // to the extruder count (upstream update_multi_material_filament_presets).
   // setExtruderCount no-ops when the count is unchanged, so riding
@@ -931,6 +936,7 @@ void BackendContext::setDirtyProjectDiscardRemembered(bool remembered)
 }
 
 QObject *BackendContext::editorViewModel() const { return editorViewModel_; }
+QObject *BackendContext::sceneRenderStore() const { return sceneRenderStore_; }
 QObject *BackendContext::sliceService() const { return sliceService_; }
 
 QObject *BackendContext::aiViewModel() const { return aiViewModel_; }

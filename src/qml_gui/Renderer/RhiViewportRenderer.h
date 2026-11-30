@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "core/rendering/PrepareSceneData.h"
+#include "core/rendering/SceneRenderStore.h"
 #include "core/rendering/GizmoGeometry.h"
 #include "core/rendering/GizmoVertex.h"
 #include "core/rendering/NavigatorCube.h"
@@ -515,12 +516,13 @@ private:
   QRhiShaderResourceBindings *m_thumbnailTintPipelineSrb = nullptr;
   QRhiShaderResourceBindings *m_thumbnailP3fPipelineSrb = nullptr;
   bool m_indexedPathArmed = false; // env switch, latched once
-  // FIX5M-churn: identity of the blob the render scene was parsed from
-  // (shared-pointer identity + plate context) so generation bumps from
-  // non-mesh channels do not re-parse the same payload.
-  quint64 m_parsedMeshHash = 0;
+  // Monotonic revisions of the SceneSnapshot mirrored from SceneRenderStore.
+  quint64 m_syncedSceneTopologyRevision = 0;
+  quint64 m_syncedSceneTransformRevision = 0;
+  quint64 m_parsedSceneContentKey = 0;
   int m_parsedPlateContext = -1;
-  quint64 m_uploadedMeshHash = 0;
+  QList<int> m_parsedActiveSources;
+  quint64 m_uploadedSceneContentKey = 0;
   int m_uploadedPlateContext = -1;
   qint64 m_uploadedRecomposeGeneration = -1;
   // Parsed filament colours (rgba 0..1, index 0 = extruder 1) mirrored from
@@ -549,7 +551,7 @@ private:
   // bumps them in its setters; synchronize() compares the counters instead
   // of memcmp-ing multi-megabyte byte arrays on the render thread.
   qint64 m_bedModelGeneration = 0;
-  qint64 m_previewDataGeneration = 0;
+  quint64 m_syncedPreviewRevision = 0;
   // v5.16 (BEDTYPE-TEX): BBL bed-type texture parts (upstream PartPlateList
   // bed_texture_info). One texture+pipeline per part (2-3 visible).
   struct BedTypePartGpu {
@@ -858,8 +860,9 @@ private:
   float m_brushCursorLastRadius = -1.f;
   int m_brushCursorLastCursorType = -1; // PAINT-MMU-TOOLS: hide/show on tool switch
 
-  // ── Phase 26: Preview segment pipeline state ──
-  QByteArray m_previewData;              // GCV1 blob from RhiViewport
+  // Preview segment pipeline state mirrored from SceneRenderStore.
+  std::shared_ptr<const OWzx::PreviewPayloadSnapshot> m_previewSnapshot;
+  QByteArray m_previewData;              // GCV1 payload from PreviewPayloadSnapshot
   int m_layerMin = 0;
   int m_layerMax = 0;
   int m_moveEnd = 0;

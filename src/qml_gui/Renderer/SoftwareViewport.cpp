@@ -69,25 +69,43 @@ void SoftwareViewport::setCanvasType(int value)
   update();
 }
 
-void SoftwareViewport::setMeshData(const QByteArray &data)
+QObject *SoftwareViewport::renderStore() const
 {
-  if (m_meshData == data)
-    return;
-  m_meshData = data;
-  parseMeshData();
-  fitToMeshes();
-  update();
+  return m_renderStore.data();
 }
 
-void SoftwareViewport::setPreviewData(const QByteArray &data)
+void SoftwareViewport::setRenderStore(QObject *store)
 {
-  if (m_previewData == data)
+  auto *typed = qobject_cast<OWzx::SceneRenderStore *>(store);
+  if (m_renderStore == typed)
     return;
-  m_previewData = data;
-  // Phase 238 (PREV-07): parse the GCV1 blob immediately so the software
-  // fallback path can paint the preview segments (paintScene -> 
-  // drawPreviewSegments).
+  if (m_sceneStoreConn)
+    disconnect(m_sceneStoreConn);
+  if (m_previewStoreConn)
+    disconnect(m_previewStoreConn);
+  m_renderStore = typed;
+  if (m_renderStore)
+  {
+    m_sceneStoreConn = connect(
+        m_renderStore, &OWzx::SceneRenderStore::sceneSnapshotChanged, this,
+        [this](quint64, quint64, quint64)
+        {
+          parseMeshData();
+          fitToMeshes();
+          update();
+        });
+    m_previewStoreConn = connect(
+        m_renderStore, &OWzx::SceneRenderStore::previewSnapshotChanged, this,
+        [this](quint64)
+        {
+          parsePreviewData();
+          update();
+        });
+  }
+  parseMeshData();
+  fitToMeshes();
   parsePreviewData();
+  emit renderStoreChanged();
   update();
 }
 
@@ -743,83 +761,56 @@ QPointF SoftwareViewport::project(const QVector3D &point) const
 void SoftwareViewport::parseMeshData()
 {
   m_meshes.clear();
-  if (m_meshData.size() < int(sizeof(int32_t)))
+  const auto snap = m_renderStore ? m_renderStore->sceneSnapshot() : nullptr;
+  if (!snap || snap->batches.isEmpty())
     return;
 
-  const char *p = m_meshData.constData();
-  const char *end = p + m_meshData.size();
-  int32_t objectCount = 0;
-  memcpy(&objectCount, p, sizeof(int32_t));
-  p += sizeof(int32_t);
-  if (objectCount <= 0 || objectCount > 10000)
-    return;
-
-  for (int32_t objectIndex = 0; objectIndex < objectCount; ++objectIndex)
+  for (const OWzx::SceneBatchSnapshot &batch : snap->batches)
   {
-    if (p + 2 * int(sizeof(int32_t)) > end)
-      break;
-    int32_t objectId = 0;
-    int32_t triCount = 0;
-    memcpy(&objectId, p, sizeof(int32_t));
-    p += sizeof(int32_t);
-    memcpy(&triCount, p, sizeof(int32_t));
-    p += sizeof(int32_t);
-    if (triCount <= 0)
+    if (!batch.chunk || batch.chunk->isEmpty())
       continue;
-    const qsizetype floatCount = qsizetype(triCount) * 9;
-    const qsizetype byteCount = floatCount * qsizetype(sizeof(float));
-    if (byteCount < 0 || p + byteCount > end)
-      break;
-
     MeshObject mesh;
-    mesh.objectId = objectId;
-    mesh.vertices.reserve(int(triCount) * 3);
-    const float *values = reinterpret_cast<const float *>(p);
-    mesh.min = QVector3D(std::numeric_limits<float>::max(),
-                         std::numeric_limits<float>::max(),
-                         std::numeric_limits<float>::max());
-    mesh.max = QVector3D(-std::numeric_limits<float>::max(),
-                         -std::numeric_limits<float>::max(),
-                         -std::numeric_limits<float>::max());
-    for (int i = 0; i < triCount * 3; ++i)
+    mesh.objectId = batch.renderObjectId;
+    const auto &pos = batch.chunk->positions;
+    const auto &idx = batch.chunk->indices;
+    const int vcount = batch.chunk->vertexCount();
+    mesh.vertices.reserve(int(idx.size()));
+    mesh.min = QVector3D(batch.worldBounds.minX, batch.worldBounds.minY, batch.worldBounds.minZ);
+    mesh.max = QVector3D(batch.worldBounds.maxX, batch.worldBounds.maxY, batch.worldBounds.maxZ);
+    for (quint32 vi : idx)
     {
-      QVector3D v(values[i * 3], values[i * 3 + 1], values[i * 3 + 2]);
-      mesh.vertices.append(v);
-      mesh.min.setX(std::min(mesh.min.x(), v.x()));
-      mesh.min.setY(std::min(mesh.min.y(), v.y()));
-      mesh.min.setZ(std::min(mesh.min.z(), v.z()));
-      mesh.max.setX(std::max(mesh.max.x(), v.x()));
-      mesh.max.setY(std::max(mesh.max.y(), v.y()));
-      mesh.max.setZ(std::max(mesh.max.z(), v.z()));
+      if (int(vi) >= vcount)
+        continue;
+      const QVector3D local(pos[size_t(vi) * 3 + 0],
+                            pos[size_t(vi) * 3 + 1],
+                            pos[size_t(vi) * 3 + 2]);
+      mesh.vertices.append(batch.worldTransform.map(local));
     }
-    m_meshes.append(mesh);
-    p += byteCount;
+    if (!mesh.vertices.isEmpty())
+      m_meshes.append(std::move(mesh));
   }
 }
 
-// Phase 238 (PREV-07): GCV1 parse. The blob layout is "GCV1" + int32 count +
-// count * 92-byte segments (PreviewViewModel::recolorAndPackSegments packs,
-// RhiViewportRenderer::parsePreviewSegments consumes on the GPU path).
-// Travel/move-kind visibility is already resolved pack-time by the
-// ViewModel, so only layer/move filtering remains for painting.
 void SoftwareViewport::parsePreviewData()
 {
   m_previewSegments.clear();
-  if (m_previewData.size() < 8)
+  const auto previewSnap = m_renderStore ? m_renderStore->previewSnapshot() : nullptr;
+  const QByteArray previewBytes = previewSnap ? previewSnap->packedGcv1Data : QByteArray{};
+  if (previewBytes.size() < 8)
     return;
-  if (std::memcmp(m_previewData.constData(), "GCV1", 4) != 0)
+  if (std::memcmp(previewBytes.constData(), "GCV1", 4) != 0)
     return;
 
   int count = 0;
-  std::memcpy(&count, m_previewData.constData() + 4, 4);
+  std::memcpy(&count, previewBytes.constData() + 4, 4);
   if (count <= 0)
     return;
 
   const qsizetype payloadSize = qsizetype(count) * qsizetype(sizeof(GcvSegmentWire));
-  if (m_previewData.size() < 8 + payloadSize)
+  if (previewBytes.size() < 8 + payloadSize)
     return;
 
-  const auto *wire = reinterpret_cast<const GcvSegmentWire *>(m_previewData.constData() + 8);
+  const auto *wire = reinterpret_cast<const GcvSegmentWire *>(previewBytes.constData() + 8);
   m_previewSegments.reserve(count);
   for (int i = 0; i < count; ++i)
   {
@@ -996,24 +987,10 @@ void SoftwareViewport::rebuildPickingScene()
   activeIndices.reserve(m_activePlateObjectIndices.size());
   for (const QVariant &value : m_activePlateObjectIndices)
     activeIndices.append(value.toInt());
-  QList<int> sourceIndices;
-  sourceIndices.reserve(m_meshBatchSourceObjectIndices.size());
-  for (const QVariant &value : m_meshBatchSourceObjectIndices)
-    sourceIndices.append(value.toInt());
-  QList<int> volumeIndices;
-  volumeIndices.reserve(m_meshBatchVolumeIndices.size());
-  for (const QVariant &value : m_meshBatchVolumeIndices)
-    volumeIndices.append(value.toInt());
-  QList<int> instanceIndices;
-  instanceIndices.reserve(m_meshBatchInstanceIndices.size());
-  for (const QVariant &value : m_meshBatchInstanceIndices)
-    instanceIndices.append(value.toInt());
 
   m_pickScene.setBed(m_bedWidth, m_bedDepth, m_bedOriginX, m_bedOriginY,
                      m_bedShapeType, m_bedDiameter);
   m_pickScene.setPlateContext(m_currentPlateIndex, m_plateCount, activeIndices);
-  m_pickScene.setModelMeshData(m_meshData, sourceIndices, volumeIndices,
-                               instanceIndices, activeIndices);
   m_pickScene.clearDirtyFlags();
 }
 
@@ -1050,11 +1027,14 @@ ViewportContextHit SoftwareViewport::classifyContextAt(const QPointF &position)
   const QVector3D localOrigin(rotatedX, rotatedY, -10000.0f);
   const QVector3D rayOrigin = m_center + inverseRotatePoint(localOrigin);
   const QVector3D rayDirection = inverseRotatePoint(QVector3D(0.0f, 0.0f, 1.0f)).normalized();
-  // PICK-BVH: BVH-backed pick over the picking scene
-  // (PrepareSceneData::pickingRaycaster).
-  const ObjectPicking::Hit objectHit = m_pickScene.pickingRaycaster()->pick(
-      rayOrigin, rayDirection, m_pickScene.modelVertices(),
-      m_pickScene.modelIndices(), m_pickScene.modelBatches());
+  const auto snap = m_renderStore ? m_renderStore->sceneSnapshot() : nullptr;
+  QList<int> activeIndices;
+  activeIndices.reserve(m_activePlateObjectIndices.size());
+  for (const QVariant &value : m_activePlateObjectIndices)
+    activeIndices.append(value.toInt());
+  const ObjectPicking::Hit objectHit = snap
+      ? snap->pick(rayOrigin, rayDirection, activeIndices, /*filterByActiveSources=*/true)
+      : ObjectPicking::Hit{};
   if (objectHit.isValid()) {
     result.target = ViewportContextTarget::Part;
     result.sourceObjectIndex = objectHit.sourceObjectIndex;

@@ -743,11 +743,10 @@ const S1NotifyExpectation kS1NotifyExpectations[] = {
     {"contextVolumeIndex", "selectionChanged"},
     {"contextInstanceIndex", "selectionChanged"},
     {"contextPlateIndex", "selectionChanged"},
-    // Commit 4 — scene topology cluster: the mesh blob, the batch tables,
-    // the object/plate counts and the fit hint.
+    // Commit 4 — scene topology cluster: the batch tables,
+    // the object/plate counts and the fit hint (mesh geometry rides SceneRenderStore).
     {"modelCount", "sceneTopologyChanged"},
     {"objectCount", "sceneTopologyChanged"},
-    {"meshData", "sceneTopologyChanged"},
     {"meshBatchSourceObjectIndices", "sceneTopologyChanged"},
     {"meshBatchVolumeIndices", "sceneTopologyChanged"},
     {"meshBatchInstanceIndices", "sceneTopologyChanged"},

@@ -315,52 +315,32 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     // Connector guide lines appear/disappear when the ratio crosses 1.0.
     m_assemblyConnectorBufferUploaded = false;
   }
-  m_meshBytes = viewport->m_meshData.size();
-  m_previewBytes = viewport->m_previewData.size();
+  const auto sceneSnap = viewport->currentSceneSnapshot();
+  const auto previewSnap = viewport->currentPreviewSnapshot();
+  {
+    qsizetype meshBytes = 0;
+    if (sceneSnap) {
+      for (const OWzx::SceneBatchSnapshot &b : sceneSnap->batches) {
+        if (b.chunk) {
+          meshBytes += qsizetype(b.chunk->positions.size() * sizeof(float));
+          meshBytes += qsizetype(b.chunk->indices.size() * sizeof(quint32));
+        }
+      }
+    }
+    m_meshBytes = int(std::min<qsizetype>(meshBytes, std::numeric_limits<int>::max()));
+    m_previewBytes = previewSnap ? int(previewSnap->packedGcv1Data.size()) : 0;
+  }
   QList<int> activeObjectIndices;
   activeObjectIndices.reserve(viewport->m_activePlateObjectIndices.size());
   for (const QVariant &value : viewport->m_activePlateObjectIndices)
     activeObjectIndices.append(value.toInt());
   QList<int> batchSourceObjectIndices;
-  batchSourceObjectIndices.reserve(viewport->m_meshBatchSourceObjectIndices.size());
-  for (const QVariant &value : viewport->m_meshBatchSourceObjectIndices)
-    batchSourceObjectIndices.append(value.toInt());
-  // MP3 (dev plan 多盘 2026-10-20): the prepare canvas renders every
-  // plate's objects (upstream draws all plates side by side -- only the
-  // plate beds differ, PartPlateList::render walks the full list). The
-  // preview canvas keeps the active-plate scope: upstream preview is
-  // only_current (GLCanvas3D.cpp:2090-2095) and its ghost shells must not
-  // gain the other plates' models.
-  QList<int> renderSources = activeObjectIndices;
-  if (viewport->m_previewData.isEmpty()) {
-    renderSources.clear();
-    for (int source : batchSourceObjectIndices)
-      if (source >= 0 && !renderSources.contains(source))
-        renderSources.append(source);
+  if (sceneSnap) {
+    batchSourceObjectIndices.reserve(sceneSnap->batches.size());
+    for (const OWzx::SceneBatchSnapshot &b : sceneSnap->batches)
+      batchSourceObjectIndices.append(b.sourceObjectIndex);
   }
-  QList<int> batchVolumeIndices;
-  batchVolumeIndices.reserve(viewport->m_meshBatchVolumeIndices.size());
-  for (const QVariant &value : viewport->m_meshBatchVolumeIndices)
-    batchVolumeIndices.append(value.toInt());
-  QList<int> batchInstanceIndices;
-  batchInstanceIndices.reserve(viewport->m_meshBatchInstanceIndices.size());
-  for (const QVariant &value : viewport->m_meshBatchInstanceIndices)
-    batchInstanceIndices.append(value.toInt());
-  // S3 (2026-10-14): per-batch instance->world transform channel (one
-  // QMatrix4x4 per blob batch). Mirrored every synchronize() and pushed into
-  // the scene -- setInstanceTransforms self-guards (content compare,
-  // per-batch diff recompose, inert on legacy blobs), and the model
-  // re-upload below composes fresh transforms at parse when the generation
-  // also moved this frame.
-  QList<QMatrix4x4> batchWorldTransforms;
-  batchWorldTransforms.reserve(viewport->m_meshBatchInstanceTransforms.size());
-  for (const QVariant &value : viewport->m_meshBatchInstanceTransforms)
-    batchWorldTransforms.append(value.value<QMatrix4x4>());
-  if (viewport->m_canvasType == RhiViewport::CanvasAssembleView
-      && batchVolumeIndices.isEmpty() && batchInstanceIndices.isEmpty()) {
-    batchVolumeIndices = QList<int>(batchSourceObjectIndices.size(), 0);
-    batchInstanceIndices = QList<int>(batchSourceObjectIndices.size(), 0);
-  }
+  const bool filterActiveSources = (viewport->m_canvasType == RhiViewport::CanvasPreview);
 
   // Phase 138 (ASM-01): build the sourceObjectIndex -> assemble offset map by
   // zipping m_assembleOffsets with the parallel meshBatchSourceObjectIndices
@@ -432,7 +412,11 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
       m_assembleTransformBySource.insert(batchSourceObjectIndices[i], m);
     }
   }
-  const bool modelGenerationChanged = m_modelGeneration != viewport->m_modelGeneration;
+  const quint64 incomingTopoRev = sceneSnap ? sceneSnap->topologyRevision : 0;
+  const quint64 incomingXformRev = sceneSnap ? sceneSnap->transformRevision : 0;
+  const bool modelGenerationChanged =
+      (incomingTopoRev != m_syncedSceneTopologyRevision)
+      || (m_modelGeneration != viewport->m_modelGeneration);
   // PREVIEW-BED: bed params ride every synchronize instead of only the
   // sceneGeneration change -- an externally-opened G-code session never
   // loads a model, so the generation never bumped and setBed never ran,
@@ -469,55 +453,32 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // P15.1 (COLOR): an extruder-color change alone must re-tint the mesh even
   // when the model data itself did not change; a signature mismatch forces
   // the setModelMeshData re-run below.
+  bool extruderColorsChanged = false;
   {
     QString signature;
     for (const QVariant &color : viewport->m_extrudersColors)
       signature += color.toString();
     if (signature != m_extrudersColorsSignature) {
       m_extrudersColorsSignature = signature;
-      m_modelGeneration = -1;
+      extruderColorsChanged = true;
     }
   }
-  // FIX5M: content-hash parse gate. The QML table/activeIndices setters
-  // bump m_modelGeneration without touching meshData, and the delivered
-  // revision flaps with binding evaluation order; the FNV-1a blob hash
-  // computed at setMeshData-accept identifies identical content across
-  // both, so the same 90MB blob parses (and expands) exactly once.
-  if (m_parsedMeshHash == viewport->m_meshDataHash
-      && m_parsedPlateContext == viewport->m_currentPlateIndex) {
-    m_modelGeneration = viewport->m_modelGeneration;
-  } else if (m_modelGeneration != viewport->m_modelGeneration
-             || m_parsedMeshHash != viewport->m_meshDataHash) {
-    // OWZX-PERF (2026-11-09): the generation-only condition left a race
-    // window. The first genChange sync can land while the QML side still
-    // holds the EMPTY pre-delivery blob (hash 0) — the renderer then parsed
-    // an empty scene and pinned m_parsedMeshHash=0, and the real 90MB blob
-    // arriving later never re-triggered a parse (generation already synced).
-    // Every following upload failed at the camera-UBO gate with nothing to
-    // commit, and the content-hash "changed" verdict stayed true forever:
-    // the full 15M-vertex staging was rebuilt at frame rate (the 64-120 ms
-    // jank frames). Parsing on content-hash change makes the late delivery
-    // self-heal with exactly one extra parse.
-    m_parsedMeshHash = viewport->m_meshDataHash;
+  const bool activeFilterChanged =
+      filterActiveSources && (m_parsedActiveSources != activeObjectIndices);
+  const bool needSceneRebuild =
+      extruderColorsChanged
+      || (incomingTopoRev != m_syncedSceneTopologyRevision)
+      || (m_parsedPlateContext != viewport->m_currentPlateIndex)
+      || activeFilterChanged;
+  if (needSceneRebuild) {
+    m_syncedSceneTopologyRevision = incomingTopoRev;
+    m_syncedSceneTransformRevision = incomingXformRev;
     m_parsedPlateContext = viewport->m_currentPlateIndex;
+    m_parsedActiveSources = activeObjectIndices;
     m_modelGeneration = viewport->m_modelGeneration;
     m_prepareScene.setPlateContext(viewport->m_currentPlateIndex,
                                    viewport->m_plateCount,
                                    activeObjectIndices);
-    // P15.1/15.2 (COLOR): render-channel arrays + parsed filament colours
-    // drive the upstream volume coloring in PrepareSceneData.
-    QList<int> batchVolumeTypes;
-    batchVolumeTypes.reserve(viewport->m_meshBatchVolumeTypes.size());
-    for (const QVariant &value : viewport->m_meshBatchVolumeTypes)
-      batchVolumeTypes.append(value.toInt());
-    QList<int> batchExtruderIds;
-    batchExtruderIds.reserve(viewport->m_meshBatchExtruderIds.size());
-    for (const QVariant &value : viewport->m_meshBatchExtruderIds)
-      batchExtruderIds.append(value.toInt());
-    QList<int> batchPrintableFlags;
-    batchPrintableFlags.reserve(viewport->m_meshBatchPrintableFlags.size());
-    for (const QVariant &value : viewport->m_meshBatchPrintableFlags)
-      batchPrintableFlags.append(value.toInt());
     m_extrudersColorsParsed.clear();
     m_extrudersColorsParsed.reserve(viewport->m_extrudersColors.size());
     for (const QVariant &value : viewport->m_extrudersColors) {
@@ -526,26 +487,20 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
         m_extrudersColorsParsed.append(QVector4D(
             float(color.redF()), float(color.greenF()), float(color.blueF()), 1.0f));
     }
-    const QList<QVector4D> &extruderColors = m_extrudersColorsParsed;
-    m_prepareScene.setModelMeshData(viewport->m_meshData,
-                                    batchSourceObjectIndices,
-                                    batchVolumeIndices,
-                                    batchInstanceIndices,
-                                    renderSources,
-                                    batchVolumeTypes,
-                                    batchExtruderIds,
-                                    batchPrintableFlags,
-                                    extruderColors,
-                                    batchWorldTransforms,
+    m_prepareScene.setSceneSnapshot(sceneSnap,
+                                    activeObjectIndices,
+                                    filterActiveSources,
+                                    m_extrudersColorsParsed,
                                     /*expandIndexedToSoup=*/!m_indexedPathArmed,
                                     /*composeWorld=*/!m_indexedPathArmed);
+    ++m_parsedSceneContentKey;
+  } else {
+    m_modelGeneration = viewport->m_modelGeneration;
+    if (sceneSnap && incomingXformRev != m_syncedSceneTransformRevision) {
+      m_syncedSceneTransformRevision = incomingXformRev;
+      m_prepareScene.setInstanceTransforms(sceneSnap->extractWorldTransforms());
+    }
   }
-  // S3: transform-only revisions (no mesh-generation bump) flow through the
-  // scene's per-batch diff recompose; the S2 registry arms DirtyMesh|DirtyGpu
-  // and render()'s single rule re-uploads from the recomposed vertices. Must
-  // run AFTER the model gate above so a same-frame mesh+transform change
-  // parses once with the fresh channel and this call settles as a no-op.
-  m_prepareScene.setInstanceTransforms(batchWorldTransforms);
   const int prevSelectedSourceObjectIndex = m_prepareScene.selectedSourceObjectIndex();
   m_prepareScene.setSelectedSourceObjectIndex(viewport->m_selectedSourceObjectIndex);
   // P15.11 (MULTICENTER): mirror the full multi-selection so the renderer's
@@ -743,9 +698,11 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // generation (m_previewDataGeneration, bumped by setPreviewData on real
   // content change) instead of a multi-megabyte QByteArray compare on the
   // render thread every synchronize.
-  if (m_previewDataGeneration != viewport->m_previewDataGeneration) {
-    m_previewDataGeneration = viewport->m_previewDataGeneration;
-    m_previewData = viewport->m_previewData;
+  const quint64 incomingPreviewRev = previewSnap ? previewSnap->revision : 0;
+  if (m_syncedPreviewRevision != incomingPreviewRev) {
+    m_syncedPreviewRevision = incomingPreviewRev;
+    m_previewSnapshot = previewSnap;
+    m_previewData = previewSnap ? previewSnap->packedGcv1Data : QByteArray{};
     resetPreviewGpuState(false);
     parsePreviewSegments();
     qInfo("[RHI] preview payload bytes=%d vertices=%u spans=%d",
@@ -2130,6 +2087,10 @@ void RhiViewportRenderer::releaseResources()
   m_assemblyMeasureValueVertexCount = 0;
   m_sceneGeneration = 0;
   m_modelGeneration = 0;
+  m_syncedSceneTopologyRevision = 0;
+  m_syncedSceneTransformRevision = 0;
+  m_uploadedSceneContentKey = 0;
+  m_syncedPreviewRevision = 0;
   m_cutPlaneDirty = true;
   m_wipeTowerDirty = true;
 }
@@ -4551,7 +4512,7 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
   // context changes (topology) or when setInstanceTransforms recomposed
   // vertex data in place (drag; generation bump).
   const qint64 recomposeGeneration = m_prepareScene.instanceTransformGeneration();
-  const bool contentChanged = m_uploadedMeshHash != m_parsedMeshHash
+  const bool contentChanged = m_uploadedSceneContentKey != m_parsedSceneContentKey
       || m_uploadedPlateContext != m_parsedPlateContext
       || m_uploadedRecomposeGeneration != recomposeGeneration;
   const bool uploadModel = !m_modelVertexBufferUploaded || contentChanged;
@@ -4643,7 +4604,7 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
     // and retry once on the next genuine content event instead.
     qWarning("[FIX5M] model VB create failed (%u MB) -- backing off",
              modelBytes / 1048576u);
-    m_uploadedMeshHash = m_parsedMeshHash;
+    m_uploadedSceneContentKey = m_parsedSceneContentKey;
     m_uploadedPlateContext = m_parsedPlateContext;
     m_uploadedRecomposeGeneration = recomposeGeneration;
     m_modelVertexBufferUploaded = true;
@@ -4813,7 +4774,7 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
     return false;
   }
 
-  m_uploadedMeshHash = m_parsedMeshHash;
+  m_uploadedSceneContentKey = m_parsedSceneContentKey;
   m_uploadedPlateContext = m_parsedPlateContext;
   m_uploadedRecomposeGeneration = recomposeGeneration;
   m_modelVertexBufferUploaded = true;

@@ -6,6 +6,7 @@
 
 #include "PreviewViewModel.h"
 
+#include "core/rendering/SceneRenderStore.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 
@@ -669,6 +670,7 @@ bool PreviewViewModel::applyPreviewPackage(
     buildLegendItems(viewModeIndex_,
                      pkg->prepackedOutput.minValue,
                      pkg->prepackedOutput.maxValue);
+    publishCurrentPreviewToStore();
   }
   else
   {
@@ -1673,6 +1675,8 @@ void PreviewViewModel::resetPreviewState()
   activePackage_.reset();
   activeSourceIndex_.reset();
   gcodePreviewData_.clear();
+  if (m_sceneRenderStore)
+    m_sceneRenderStore->clearPreviewSnapshot();
   legendItems_.clear();
   m_roleTimes.clear();
   m_legendRoleColumns.clear();
@@ -1961,6 +1965,22 @@ double PreviewViewModel::extruderUsedWeight(int extruderId) const
   return activePackage_ ? activePackage_->extruderUsedWeight.value(extruderId, 0.0) : 0.0;
 }
 
+void PreviewViewModel::setSceneRenderStore(OWzx::SceneRenderStore *store)
+{
+  m_sceneRenderStore = store;
+  publishCurrentPreviewToStore();
+}
+
+void PreviewViewModel::publishCurrentPreviewToStore()
+{
+  if (!m_sceneRenderStore)
+    return;
+  if (gcodePreviewData_.isEmpty())
+    m_sceneRenderStore->clearPreviewSnapshot();
+  else
+    m_sceneRenderStore->publishPreviewSnapshot(activePackage_, gcodePreviewData_);
+}
+
 void PreviewViewModel::recolorAndPackSegments(bool fullColor)
 {
   gcodePreviewData_.clear();
@@ -1968,15 +1988,22 @@ void PreviewViewModel::recolorAndPackSegments(bool fullColor)
 
   const auto &segments = activeSegments();
   if (segments.empty())
+  {
+    publishCurrentPreviewToStore();
     return;
+  }
 
   const OWzx::PreviewPackOutput packed =
       OWzx::PreviewGeometryBuilder::packSegments(segments, moveCount_, currentPackOptions(fullColor));
   if (packed.gcv1Data.isEmpty())
+  {
+    publishCurrentPreviewToStore();
     return;
+  }
 
   gcodePreviewData_ = packed.gcv1Data;
   buildLegendItems(viewModeIndex_, packed.minValue, packed.maxValue);
+  publishCurrentPreviewToStore();
 }
 
 void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)

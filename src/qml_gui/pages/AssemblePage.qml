@@ -261,8 +261,7 @@ Item {
             if (root.editorVm)
                 root.editorVm.clearMeasureReadout()
         }
-        meshData: root.editorVm ? root.editorVm.meshData : null
-        meshDataRevision: root.editorVm ? root.editorVm.meshDataRevision : 0
+        renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
         bedWidth: root.editorVm ? root.editorVm.bedWidth : 220
         bedDepth: root.editorVm ? root.editorVm.bedDepth : 220
         bedOriginX: root.editorVm ? root.editorVm.bedOriginX : 0

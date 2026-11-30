@@ -41,6 +41,23 @@ class PickingRaycaster final
                           const QList<quint32> &indices,
                           const QList<PrepareSceneData::ModelBatch> &batches) const;
 
+  // Builds a single-chunk volume-local BVH directly over tightly packed XYZ
+  // float positions (3 floats per vertex) and triangle corner indices.
+  // Used by MeshChunk so every instance shares one immutable BVH with zero
+  // vertex duplication and zero rebuilds during transforms.
+  void buildPositions(const std::vector<float> &positions,
+                      const std::vector<quint32> &indices);
+
+  // Intersects a volume-local ray (normalized localDirection) against the
+  // positions/indices tree built by buildPositions(). Returns true when a hit
+  // closer than maxLocalT is found and writes the hit distance into outLocalT.
+  bool pickPositions(const QVector3D &localOrigin,
+                     const QVector3D &localDirection,
+                     const std::vector<float> &positions,
+                     const std::vector<quint32> &indices,
+                     float maxLocalT,
+                     float &outLocalT) const;
+
   bool isValid() const { return m_triangleCount > 0 && !m_nodes.empty(); }
   int triangleCount() const { return m_triangleCount; }
   int nodeCount() const { return int(m_nodes.size()); }

@@ -1,5 +1,8 @@
 #include "ConfigViewModel.h"
 
+#include "core/model/SceneTreeModel.h"
+#include "core/viewmodels/EditorViewModel.h"
+
 #include <QColor>
 #include <QDebug>
 
@@ -2355,6 +2358,68 @@ bool ConfigViewModel::requestPlateScope(int plateIndex)
   {
     activatePlateScope(plateIndex);
     return true;
+  }
+  return false;
+}
+
+void ConfigViewModel::setEditorViewModel(EditorViewModel *editorVm)
+{
+  if (m_editorVm == editorVm)
+    return;
+  if (m_editorSelectionConn)
+    disconnect(m_editorSelectionConn);
+  if (m_editorPlateConn)
+    disconnect(m_editorPlateConn);
+  m_editorVm = editorVm;
+  if (m_editorVm)
+  {
+    m_editorSelectionConn = connect(
+        m_editorVm, &EditorViewModel::selectionChanged, this,
+        [this]() { syncScopeForCurrentSelection(false); });
+    m_editorPlateConn = connect(
+        m_editorVm, &EditorViewModel::currentPlateIndexChanged, this,
+        [this]() { syncScopeForCurrentSelection(false); });
+  }
+}
+
+bool ConfigViewModel::requestObjectsModeScope()
+{
+  if (settingsScope_ != QStringLiteral("global"))
+    return true;
+  return syncScopeForCurrentSelection(true);
+}
+
+bool ConfigViewModel::syncScopeForCurrentSelection(bool force)
+{
+  if (!m_editorVm)
+    return false;
+  const bool objectsMode = (settingsScope_ != QStringLiteral("global"));
+  if (!objectsMode && !force)
+    return false;
+  if (m_editorVm->selectedObjectIndex() >= 0 && m_editorVm->canOpenSelectionSettings())
+  {
+    return requestObjectScope(m_editorVm->settingsTargetType(),
+                              m_editorVm->settingsTargetName(),
+                              m_editorVm->settingsTargetObjectIndex(), -1);
+  }
+  if (m_editorVm->currentPlateIndex() >= 0)
+    return requestPlateScope(m_editorVm->currentPlateIndex());
+  return false;
+}
+
+bool ConfigViewModel::activateTreeRowScope(int nodeType, int plateIndex, int sourceObjectIndex)
+{
+  if (settingsScope_ == QStringLiteral("global") || !m_editorVm)
+    return false;
+  if (nodeType == int(SceneTreeModel::NodePlate) && plateIndex >= 0)
+    return requestPlateScope(plateIndex);
+  if (nodeType == int(SceneTreeModel::NodeObject)
+      && sourceObjectIndex >= 0
+      && m_editorVm->canOpenSelectionSettings())
+  {
+    return requestObjectScope(m_editorVm->settingsTargetType(),
+                              m_editorVm->settingsTargetName(),
+                              m_editorVm->settingsTargetObjectIndex(), -1);
   }
   return false;
 }

@@ -104,7 +104,6 @@ RhiViewport::RhiViewport(QQuickItem *parent)
     auto *statsTimer = new QTimer(this);
     statsTimer->setInterval(1000);
     connect(statsTimer, &QTimer::timeout, this, [this]() {
-      releasePickSceneIfIdle();
       const auto &s = frameStats();
       if (s.frames > 0)
         qDebug() << "[FRAME-STATS]" << "frames" << s.frames
@@ -156,60 +155,54 @@ void RhiViewport::setExplosionRatio(float value)
   update();
 }
 
-void RhiViewport::setMeshData(const QByteArray &data)
+QObject *RhiViewport::renderStore() const
 {
-  fprintf(stderr, "[FIX5M] setMeshData ENTRY bytes=%lld revProp=%d delivered=%d\n",
-          (long long)data.size(), m_meshDataRevision, m_deliveredMeshDataRevision);
-  fflush(stderr);
-  // FIX-5M: the byte compare stays authoritative. A revision-gated early
-  // return is UNSAFE: QML binding evaluation order is unspecified, and a
-  // meshData delivery that races ahead of the meshDataRevision binding
-  // sees the STALE revision and wrongly swallows the new blob (observed
-  // live: empty bed after import). The compare runs once per topology
-  // change (NOTIFY is sceneTopologyChanged, never per drag frame), so the
-  // cost is one 90MB memcmp on a 5M-face scene - not a hot path.
-  if (m_meshData == data)
+  return m_renderStore.data();
+}
+
+void RhiViewport::setRenderStore(QObject *store)
+{
+  auto *typed = qobject_cast<OWzx::SceneRenderStore *>(store);
+  if (m_renderStore == typed)
     return;
-  m_meshData = data;
-  m_deliveredMeshDataRevision = m_meshDataRevision;
-  // FIX5M: content hash for the renderer parse gate. The delivered
-  // revision flaps (-1 -> 0) with QML binding evaluation order even when
-  // the bytes are identical, which re-parsed the same 90MB blob (and
-  // re-expanded 420MB of soup + 400MB of GPU staging) per flap. A 64-bit
-  // FNV-1a over the blob is computed once per real change and identifies
-  // the content across delivery order races.
-  quint64 hash = 1469598103934665603ULL;
-  const char *hashBytes = data.constData();
-  const qsizetype hashN = data.size();
-  for (qsizetype i = 0; i < hashN; ++i) {
-    hash ^= quint64(quint8(hashBytes[i]));
-    hash *= 1099511628211ULL;
+  if (m_sceneStoreConn)
+    disconnect(m_sceneStoreConn);
+  if (m_previewStoreConn)
+    disconnect(m_previewStoreConn);
+  m_renderStore = typed;
+  m_pickSnapshotRevision = 0;
+  m_pickBatches.clear();
+  if (m_renderStore) {
+    m_sceneStoreConn = connect(
+        m_renderStore, &OWzx::SceneRenderStore::sceneSnapshotChanged, this,
+        [this](quint64, quint64, quint64) {
+          ++m_sceneGeneration;
+          ++m_modelGeneration;
+          update();
+        });
+    m_previewStoreConn = connect(
+        m_renderStore, &OWzx::SceneRenderStore::previewSnapshotChanged, this,
+        [this](quint64) {
+          fitPreviewCameraToData();
+          update();
+        });
   }
-  m_meshDataHash = hash;
   ++m_sceneGeneration;
   ++m_modelGeneration;
-  // OWzx (2026-11-10, memory lever 2): the pick scene's expanded payload
-  // just went stale — release it now instead of keeping ~480MB (5M sphere:
-  // 420MB vertices + 60MB indices + BVH) until the next pick.
-  // updatePickingScene() re-parses lazily on the first pick attempt
-  // (generation gate), so this only discards data the rebuild replaces.
-  m_pickScene.releaseModelPayload();
-  fprintf(stderr, "[FIX5M] setMeshData accepted: bytes=%lld rev=%d\n",
-          (long long)data.size(), m_deliveredMeshDataRevision);
-  fflush(stderr);
+  if (m_canvasType == CanvasPreview)
+    fitPreviewCameraToData();
+  emit renderStoreChanged();
   update();
 }
 
-void RhiViewport::setMeshDataRevision(int revision)
+std::shared_ptr<const OWzx::SceneSnapshot> RhiViewport::currentSceneSnapshot() const
 {
-  fprintf(stderr, "[FIX5M] setMeshDataRevision %d -> %d\n", m_meshDataRevision, revision);
-  fflush(stderr);
-  if (m_meshDataRevision == revision)
-    return;
-  m_meshDataRevision = revision;
-  // A revision bump alone never re-uploads: the data binding delivers the
-  // new blob (the == fallback gates identical bytes when revision arrived
-  // first). Nothing else to do here — the data side owns update().
+  return m_renderStore ? m_renderStore->sceneSnapshot() : nullptr;
+}
+
+std::shared_ptr<const OWzx::PreviewPayloadSnapshot> RhiViewport::currentPreviewSnapshot() const
+{
+  return m_renderStore ? m_renderStore->previewSnapshot() : nullptr;
 }
 
 void RhiViewport::setSequentialClearanceActive(bool active)
@@ -247,19 +240,6 @@ void RhiViewport::setSequentialHeightFill(const QByteArray &data)
 {
   if (m_sequentialHeightFill == data) return;
   m_sequentialHeightFill = data;
-  update();
-}
-
-void RhiViewport::setPreviewData(const QByteArray &data)
-{
-  if (m_previewData == data)
-    return;
-  m_previewData = data;
-  // S2 (protocol 1): the generation replaces the renderer-side per-frame
-  // multi-megabyte payload compare (GUI-side setter compare is the cheap
-  // spot; the render thread only ever sees the counter).
-  ++m_previewDataGeneration;
-  fitPreviewCameraToData();
   update();
 }
 
@@ -2390,12 +2370,7 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
           viewSize,
           m_camera.projMatrix(aspect),
           m_camera.viewMatrix());
-      // PICK-BVH: BVH-backed pick over the picking scene
-      // (PrepareSceneData::pickingRaycaster).
-      const ObjectPicking::Hit hit = m_pickScene.pickingRaycaster()->pick(
-          rayOrigin, rayDirection,
-          m_pickScene.modelVertices(), m_pickScene.modelIndices(),
-          m_pickScene.modelBatches());
+      const ObjectPicking::Hit hit = pickSnapshotRay(rayOrigin, rayDirection);
       if (hit.isValid())
         m_pressPickedVolumeIndex = hit.volumeIndex;
     }
@@ -3165,24 +3140,26 @@ void RhiViewport::fitPreviewCameraToData()
   if (m_canvasType != CanvasPreview)
     return;
 
-  if (m_previewData.size() < 8) {
+  const auto previewSnap = currentPreviewSnapshot();
+  const QByteArray previewBytes = previewSnap ? previewSnap->packedGcv1Data : QByteArray{};
+  if (previewBytes.size() < 8) {
     m_previewCameraFitted = false;
     m_previewFitHint = {};
     return;
   }
-  if (std::memcmp(m_previewData.constData(), "GCV1", 4) != 0)
+  if (std::memcmp(previewBytes.constData(), "GCV1", 4) != 0)
     return;
 
   int count = 0;
-  std::memcpy(&count, m_previewData.constData() + 4, 4);
+  std::memcpy(&count, previewBytes.constData() + 4, 4);
   if (count <= 0)
     return;
 
   const qsizetype payloadSize = qsizetype(count) * sizeof(GcvPackedSegment);
-  if (m_previewData.size() < 8 + payloadSize)
+  if (previewBytes.size() < 8 + payloadSize)
     return;
 
-  const auto *seg = reinterpret_cast<const GcvPackedSegment *>(m_previewData.constData() + 8);
+  const auto *seg = reinterpret_cast<const GcvPackedSegment *>(previewBytes.constData() + 8);
   bool hasPoint = false;
   float minX = std::numeric_limits<float>::max();
   float minY = std::numeric_limits<float>::max();
@@ -3236,91 +3213,47 @@ void RhiViewport::fitPreviewCameraToData()
   m_cameraDirty = true;
 }
 
-void RhiViewport::updatePickingScene()
+void RhiViewport::updatePickingMetadata()
 {
-  // S3: a transform-only edit bumps m_instanceTransformGeneration (the
-  // decomposed blob is byte-stable), so the picking scene must rebuild on it
-  // too -- otherwise facet hits stay at the pre-move world positions.
-  if (m_pickModelGeneration == m_modelGeneration
-      && m_pickSceneGeneration == m_sceneGeneration
-      && m_pickInstanceTransformGeneration == m_instanceTransformGeneration)
-  {
+  const auto snap = currentSceneSnapshot();
+  const quint64 snapRev = snap ? snap->revision : 0;
+  if (m_pickSnapshotRevision == snapRev && m_pickSceneGeneration == m_sceneGeneration)
     return;
-  }
 
   QList<int> activeObjectIndices;
   activeObjectIndices.reserve(m_activePlateObjectIndices.size());
   for (const QVariant &value : m_activePlateObjectIndices)
     activeObjectIndices.append(value.toInt());
 
-  QList<int> batchSourceObjectIndices;
-  batchSourceObjectIndices.reserve(m_meshBatchSourceObjectIndices.size());
-  for (const QVariant &value : m_meshBatchSourceObjectIndices)
-    batchSourceObjectIndices.append(value.toInt());
-
-  QList<int> batchVolumeIndices;
-  batchVolumeIndices.reserve(m_meshBatchVolumeIndices.size());
-  for (const QVariant &value : m_meshBatchVolumeIndices)
-    batchVolumeIndices.append(value.toInt());
-
-  QList<int> batchInstanceIndices;
-  batchInstanceIndices.reserve(m_meshBatchInstanceIndices.size());
-  for (const QVariant &value : m_meshBatchInstanceIndices)
-    batchInstanceIndices.append(value.toInt());
-
-  // S3: decomposed blobs carry the per-batch world transform channel so the
-  // pick scene composes volume-local geometry into world coordinates (a v2
-  // blob without the channel fails the parse by contract). Legacy blobs
-  // ignore it.
-  QList<QMatrix4x4> batchWorldTransforms;
-  batchWorldTransforms.reserve(m_meshBatchInstanceTransforms.size());
-  for (const QVariant &value : m_meshBatchInstanceTransforms)
-    batchWorldTransforms.append(value.value<QMatrix4x4>());
-
   m_pickScene.setPlateContext(m_currentPlateIndex, m_plateCount, activeObjectIndices);
   m_pickScene.setBed(m_bedWidth, m_bedDepth, m_bedOriginX, m_bedOriginY,
                      m_bedShapeType, m_bedDiameter);
-  m_pickScene.setModelMeshData(m_meshData, batchSourceObjectIndices,
-                               batchVolumeIndices, batchInstanceIndices,
-                               activeObjectIndices, QList<int>(), QList<int>(),
-                               QList<int>(), QList<QVector4D>(),
-                               batchWorldTransforms);
   m_pickScene.clearDirtyFlags();
-  m_pickModelGeneration = m_modelGeneration;
+
+  m_pickBatches = snap
+      ? snap->toMetadataBatches(activeObjectIndices, /*filterByActiveSources=*/true)
+      : QList<PrepareSceneData::ModelBatch>{};
+  m_pickSnapshotRevision = snapRev;
   m_pickSceneGeneration = m_sceneGeneration;
-  m_pickInstanceTransformGeneration = m_instanceTransformGeneration;
-  m_pickSceneLastBuild.start();
-#ifdef Q_OS_MACOS
-  // OWzx-PERF: the pick-scene parse/build churn (second 15M-corner expand +
-  // BVH) freed hundreds of MB seconds ago; hand those pages back to the OS
-  // instead of letting the allocator hold them (vmmap Small-empty regions).
-  malloc_zone_pressure_relief(malloc_default_zone(), 0);
-#endif
 }
 
-// OWzx (2026-11-11, memory lever 2'): idle-timeout release — the pick scene
-// (~100MB expanded + BVH per canvas) persists after every build even when no
-// further picks happen. A stale scene is data the rebuild would replace
-// anyway; on the next pick, updatePickingScene() re-parses lazily (~600ms
-// once, invisible to the user). Freed from the frame-stat timer on the GUI
-// thread — no cross-thread hazard.
-void RhiViewport::releasePickSceneIfIdle()
+ObjectPicking::Hit RhiViewport::pickSnapshotRay(const QVector3D &rayOrigin,
+                                                const QVector3D &rayDirection) const
 {
-  if (m_pickSceneGeneration == 0)
-    return; // never built
-  if (m_pickSceneLastBuild.elapsed() < 180000)
-    return; // built within the last 3 minutes — keep it warm
-  m_pickScene.releaseModelPayload();
-  // Invalidate the generation stamps so the next pick triggers a full
-  // re-parse (updatePickingScene rebuilds from the live mesh blob).
-  m_pickModelGeneration = -1;
-  m_pickSceneGeneration = -1;
-  m_pickInstanceTransformGeneration = -1;
+  const auto snap = currentSceneSnapshot();
+  if (!snap || snap->isEmpty())
+    return {};
+  QList<int> activeObjectIndices;
+  activeObjectIndices.reserve(m_activePlateObjectIndices.size());
+  for (const QVariant &value : m_activePlateObjectIndices)
+    activeObjectIndices.append(value.toInt());
+  return snap->pick(rayOrigin, rayDirection, activeObjectIndices,
+                    /*filterByActiveSources=*/true);
 }
 
 int RhiViewport::pickSourceObjectAt(const QPointF &position)
 {
-  updatePickingScene();
+  updatePickingMetadata();
   if (width() <= 1.0 || height() <= 1.0)
     return -1;
 
@@ -3332,19 +3265,14 @@ int RhiViewport::pickSourceObjectAt(const QPointF &position)
       m_camera.projMatrix(aspect),
       m_camera.viewMatrix());
 
-  // PICK-BVH: BVH-backed pick over the picking scene.
-  return m_pickScene.pickingRaycaster()
-      ->pick(rayOrigin, rayDirection,
-             m_pickScene.modelVertices(), m_pickScene.modelIndices(),
-             m_pickScene.modelBatches())
-      .sourceObjectIndex;
+  return pickSnapshotRay(rayOrigin, rayDirection).sourceObjectIndex;
 }
 
 ViewportContextHit RhiViewport::classifyContextAt(const QPointF &position)
 {
   ViewportContextHit result;
   result.popupPosition = position;
-  updatePickingScene();
+  updatePickingMetadata();
   if (width() <= 1.0 || height() <= 1.0) {
     result.target = ViewportContextTarget::Empty;
     return result;
@@ -3355,10 +3283,7 @@ ViewportContextHit RhiViewport::classifyContextAt(const QPointF &position)
   const auto [rayOrigin, rayDirection] = GizmoMath::computeRay(
       float(position.x()), float(position.y()), viewSize,
       m_camera.projMatrix(aspect), m_camera.viewMatrix());
-  // PICK-BVH: BVH-backed pick over the picking scene.
-  const ObjectPicking::Hit objectHit = m_pickScene.pickingRaycaster()->pick(
-      rayOrigin, rayDirection, m_pickScene.modelVertices(),
-      m_pickScene.modelIndices(), m_pickScene.modelBatches());
+  const ObjectPicking::Hit objectHit = pickSnapshotRay(rayOrigin, rayDirection);
   if (objectHit.isValid()) {
     result.target = ViewportContextTarget::Part;
     result.sourceObjectIndex = objectHit.sourceObjectIndex;
@@ -3480,16 +3405,11 @@ QVariantList RhiViewport::containedRectangleSelectionSources(const QRectF &rect)
   if (width() <= 1.0 || height() <= 1.0)
     return contained;
 
-  updatePickingScene();
+  updatePickingMetadata();
   const QSizeF viewportSize(width(), height());
   const float aspect = float(width()) / float(height());
   const QMatrix4x4 viewProjection = cameraMvp(aspect);
-  // Visible = the batches already filtered into the pick scene for the
-  // current plate (PrepareSceneData::setModelMeshData drops every batch whose
-  // source object is not on the active plate). Every batch of a source object
-  // (all volumes + instances) is tested: any hit selects the object, matching
-  // the upstream per-volume hover collection.
-  for (const PrepareSceneData::ModelBatch &batch : m_pickScene.modelBatches()) {
+  for (const PrepareSceneData::ModelBatch &batch : m_pickBatches) {
     if (batch.sourceObjectIndex < 0 || contained.contains(QVariant(batch.sourceObjectIndex)))
       continue;
     const QRectF screenBounds =
@@ -3515,15 +3435,14 @@ QVector3D RhiViewport::currentGizmoCenter() const
     indices.append(entry.toInt());
   if (indices.isEmpty() && m_selectedSourceObjectIndex >= 0)
     indices.append(m_selectedSourceObjectIndex);
-  // Reuse the extracted Phase 67 helper against the pick-scene batches.
-  return GizmoCenter::fromSelectedIndices(indices, m_pickScene.modelBatches());
+  return GizmoCenter::fromSelectedIndices(indices, m_pickBatches);
 }
 
 int RhiViewport::pickGizmoAxisAt(const QPointF &position)
 {
   if (m_selectedSourceObjectIndex < 0 && m_selectedSourceObjectIndices.isEmpty())
     return 0;
-  updatePickingScene();
+  updatePickingMetadata();
   const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
   if (viewSize.width() <= 0 || viewSize.height() <= 0)
     return 0;
@@ -3833,13 +3752,13 @@ QVector3D RhiViewport::cutPlaneCenter() const
   // object's bounds; the renderer builds the quad from the same bounds.
   // Rebuild them from the picking scene batches (same data source the
   // renderer's uploadCutPlaneBuffers uses).
-  const_cast<RhiViewport *>(this)->updatePickingScene();
+  const_cast<RhiViewport *>(this)->updatePickingMetadata();
   const int selected = m_selectedSourceObjectIndex;
   if (selected < 0)
     return {};
   bool found = false;
   float minX = 0.f, minY = 0.f, minZ = 0.f, maxX = 0.f, maxY = 0.f, maxZ = 0.f;
-  for (const PrepareSceneData::ModelBatch &batch : m_pickScene.modelBatches()) {
+  for (const PrepareSceneData::ModelBatch &batch : m_pickBatches) {
     if (batch.sourceObjectIndex != selected)
       continue;
     if (!found) {
@@ -3953,7 +3872,7 @@ void RhiViewport::updateCutPlane()
   // from the item, so bump the picking scene generation which the renderer
   // treats as a scene change (mirrors how cutAxis/cutPosition setters work
   // through the synchronize pull).
-  ++m_pickModelGeneration;
+  ++m_modelGeneration;
   update();
 }
 

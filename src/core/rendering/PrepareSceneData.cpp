@@ -4,6 +4,7 @@
 #include "core/model/PartPlateGridLayout.h"
 
 #include "core/rendering/PickingRaycaster.h"
+#include "core/rendering/SceneRenderStore.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1056,6 +1057,242 @@ bool PrepareSceneData::parseIndexedMeshV3(const QByteArray &meshData,
     }
   }
   return true;
+}
+
+void PrepareSceneData::setSceneSnapshot(
+    const std::shared_ptr<const OWzx::SceneSnapshot> &snapshot,
+    const QList<int> &activeSourceObjectIndices,
+    bool filterByActiveSources,
+    const QList<QVector4D> &extruderColors,
+    bool expandIndexedToSoup,
+    bool composeWorld)
+{
+  clearModelGeometry();
+  m_extruderColorsForTints = extruderColors;
+
+  if (!snapshot || snapshot->batches.isEmpty()) {
+    m_meshGeneration = 0;
+    m_meshVolumeLocal = false;
+    markDirty(DirtyMesh | DirtyGpu);
+    return;
+  }
+
+  const int batchCount = int(snapshot->batches.size());
+  qsizetype reservableVertices = 0;
+  qsizetype reservableIndices = 0;
+  for (const OWzx::SceneBatchSnapshot &snapBatch : snapshot->batches) {
+    if (!snapBatch.chunk || snapBatch.chunk->isEmpty())
+      continue;
+    if (filterByActiveSources
+        && !activeSourceContains(activeSourceObjectIndices, snapBatch.sourceObjectIndex))
+      continue;
+    reservableVertices += qsizetype(snapBatch.chunk->vertexCount());
+    reservableIndices += qsizetype(snapBatch.chunk->indexCount());
+  }
+  m_modelVertices.reserve(reservableVertices);
+  m_modelIndices.reserve(reservableIndices);
+
+  QList<QMatrix4x4> allTransforms;
+  allTransforms.reserve(batchCount);
+
+  for (int batchIdx = 0; batchIdx < batchCount; ++batchIdx) {
+    const OWzx::SceneBatchSnapshot &snapBatch = snapshot->batches.at(batchIdx);
+    allTransforms.append(snapBatch.worldTransform);
+
+    if (!snapBatch.chunk || snapBatch.chunk->isEmpty())
+      continue;
+    if (snapBatch.sourceObjectIndex < 0 || snapBatch.volumeIndex < 0
+        || snapBatch.instanceIndex < 0)
+      continue;
+    if (filterByActiveSources
+        && !activeSourceContains(activeSourceObjectIndices, snapBatch.sourceObjectIndex))
+      continue;
+
+    float r = 0.8f;
+    float g = 0.8f;
+    float b = 0.8f;
+    float a = 1.0f;
+    switch (snapBatch.volumeType) {
+    case 1: r = 0.3f; g = 0.3f; b = 0.3f; a = 0.4f; break;
+    case 2: r = 1.0f; g = 1.0f; b = 0.0f; a = 0.6f; break;
+    case 3: r = 1.0f; g = 0.3f; b = 0.3f; a = 0.4f; break;
+    case 4: r = 0.3f; g = 0.3f; b = 1.0f; a = 0.4f; break;
+    default: {
+      if (!extruderColors.isEmpty()) {
+        int colorIndex = snapBatch.extruderId - 1;
+        if (colorIndex < 0 || colorIndex >= extruderColors.size())
+          colorIndex = 0;
+        const QVector4D color = extruderColors.at(colorIndex);
+        r = color.x();
+        g = color.y();
+        b = color.z();
+        a = color.w() > 0.0f ? color.w() : 1.0f;
+      }
+      if (!snapBatch.printable) {
+        r = 0.0f; g = 0.0f; b = 0.0f; a = 0.5f;
+      }
+      break;
+    }
+    }
+    if (a < 0.1f) {
+      r = 1.0f; g = 1.0f; b = 1.0f; a = 0.3f;
+    } else if (r < 0.2f && g < 0.2f && b < 0.2f) {
+      r = 0.2f; g = 0.2f; b = 0.2f;
+    }
+
+    const OWzx::MeshChunk &chunk = *snapBatch.chunk;
+    const int vertexCount = chunk.vertexCount();
+    const int indexCount = chunk.indexCount();
+    const float *pos = chunk.positions.data();
+    const QMatrix4x4 &batchWorld = snapBatch.worldTransform;
+    const bool swapWinding = batchWorld.determinant() < 0.0f;
+    const bool translateOnly = isTranslateOnlyMatrix(batchWorld);
+    const float tx = batchWorld.constData()[12];
+    const float ty = batchWorld.constData()[13];
+    const float tz = batchWorld.constData()[14];
+
+    ModelBatch batch;
+    batch.renderObjectId = snapBatch.renderObjectId;
+    batch.sourceObjectIndex = snapBatch.sourceObjectIndex;
+    batch.volumeIndex = snapBatch.volumeIndex;
+    batch.instanceIndex = snapBatch.instanceIndex;
+    batch.translucent = a < 0.999f;
+    batch.volumeType = snapBatch.volumeType;
+    batch.extruderId = snapBatch.extruderId;
+    batch.blobIndex = (snapBatch.blobIndex >= 0) ? snapBatch.blobIndex : batchIdx;
+    batch.firstVertex = int(m_modelVertices.size());
+
+    bool boundsStarted = false;
+    if (!composeWorld) {
+      for (int vi = 0; vi < vertexCount; ++vi) {
+        const float x = pos[size_t(vi) * 3 + 0];
+        const float y = pos[size_t(vi) * 3 + 1];
+        const float z = pos[size_t(vi) * 3 + 2];
+        m_modelVertices.append(ModelVertex{x, y, z, r, g, b, a});
+      }
+      batch.bounds = snapBatch.worldBounds;
+      boundsStarted = vertexCount > 0;
+    } else if (translateOnly) {
+      for (int vi = 0; vi < vertexCount; ++vi) {
+        const float x = pos[size_t(vi) * 3 + 0] + tx;
+        const float y = pos[size_t(vi) * 3 + 1] + ty;
+        const float z = pos[size_t(vi) * 3 + 2] + tz;
+        const ModelVertex vertex{x, y, z, r, g, b, a};
+        m_modelVertices.append(vertex);
+        if (!boundsStarted) {
+          batch.bounds = ModelBounds{x, y, z, x, y, z};
+          boundsStarted = true;
+        } else {
+          batch.bounds.minX = std::min(batch.bounds.minX, x);
+          batch.bounds.minY = std::min(batch.bounds.minY, y);
+          batch.bounds.minZ = std::min(batch.bounds.minZ, z);
+          batch.bounds.maxX = std::max(batch.bounds.maxX, x);
+          batch.bounds.maxY = std::max(batch.bounds.maxY, y);
+          batch.bounds.maxZ = std::max(batch.bounds.maxZ, z);
+        }
+      }
+    } else {
+      for (int vi = 0; vi < vertexCount; ++vi) {
+        const QVector3D worldPt = batchWorld.map(QVector3D(
+            pos[size_t(vi) * 3 + 0],
+            pos[size_t(vi) * 3 + 1],
+            pos[size_t(vi) * 3 + 2]));
+        const float x = worldPt.x();
+        const float y = worldPt.y();
+        const float z = worldPt.z();
+        const ModelVertex vertex{x, y, z, r, g, b, a};
+        m_modelVertices.append(vertex);
+        if (!boundsStarted) {
+          batch.bounds = ModelBounds{x, y, z, x, y, z};
+          boundsStarted = true;
+        } else {
+          batch.bounds.minX = std::min(batch.bounds.minX, x);
+          batch.bounds.minY = std::min(batch.bounds.minY, y);
+          batch.bounds.minZ = std::min(batch.bounds.minZ, z);
+          batch.bounds.maxX = std::max(batch.bounds.maxX, x);
+          batch.bounds.maxY = std::max(batch.bounds.maxY, y);
+          batch.bounds.maxZ = std::max(batch.bounds.maxZ, z);
+        }
+      }
+    }
+    batch.vertexCount = int(m_modelVertices.size()) - batch.firstVertex;
+
+    if (boundsStarted) {
+      if (!m_hasModelBounds) {
+        m_modelBounds = batch.bounds;
+        m_hasModelBounds = true;
+      } else {
+        m_modelBounds.minX = std::min(m_modelBounds.minX, batch.bounds.minX);
+        m_modelBounds.minY = std::min(m_modelBounds.minY, batch.bounds.minY);
+        m_modelBounds.minZ = std::min(m_modelBounds.minZ, batch.bounds.minZ);
+        m_modelBounds.maxX = std::max(m_modelBounds.maxX, batch.bounds.maxX);
+        m_modelBounds.maxY = std::max(m_modelBounds.maxY, batch.bounds.maxY);
+        m_modelBounds.maxZ = std::max(m_modelBounds.maxZ, batch.bounds.maxZ);
+      }
+    }
+
+    // Indices are already meshopt_optimizeVertexCache-optimized in MeshChunk.
+    if (indexCount > 0) {
+      batch.firstIndex = int(m_modelIndices.size());
+      const quint32 base = quint32(batch.firstVertex);
+      const quint32 *srcIndices = chunk.indices.data();
+      for (int t = 0; t + 2 < indexCount; t += 3) {
+        const quint32 i0 = srcIndices[t];
+        const quint32 i1 = srcIndices[t + 1];
+        const quint32 i2 = srcIndices[t + 2];
+        if (swapWinding)
+          m_modelIndices.append({base + i0, base + i2, base + i1});
+        else
+          m_modelIndices.append({base + i0, base + i1, base + i2});
+      }
+      batch.indexCount = int(m_modelIndices.size()) - batch.firstIndex;
+    }
+
+    if (batch.vertexCount > 0 || batch.indexCount > 0) {
+      // O(1) revision key from immutable chunkId + resolved color + winding
+      // (replaces full-blob FNV-1a hashing).
+      const quint64 identity =
+          (quint64(quint32(batch.sourceObjectIndex)) << 32)
+          ^ (quint64(quint32(batch.volumeIndex)) << 16)
+          ^ quint64(quint32(batch.instanceIndex));
+      struct DigestKey
+      {
+        quint64 chunkId;
+        float r, g, b, a;
+        quint32 flags;
+      } key{chunk.chunkId, r, g, b, a,
+            (swapWinding ? 1u : 0u) | (composeWorld ? 2u : 0u)};
+      quint64 digest = fnv1aHash(reinterpret_cast<const char *>(&key),
+                                 qsizetype(sizeof(key)));
+      if (composeWorld) {
+        digest = fnv1aHash(reinterpret_cast<const char *>(batchWorld.constData()),
+                           qsizetype(16 * sizeof(float)), digest);
+      }
+      quint64 revision;
+      const auto it = m_batchGeometryHashes.constFind(identity);
+      if (it != m_batchGeometryHashes.constEnd() && it.value().first == digest) {
+        revision = it.value().second;
+      } else {
+        revision = ++m_batchDataRevisionCounter;
+        ++m_batchDataGeneration;
+        m_batchGeometryHashes.insert(identity, {digest, revision});
+      }
+      m_batchVertexRevisions.append(revision);
+      m_modelBatches.append(batch);
+    }
+  }
+
+  m_meshDecomposedFormat = true;
+  m_meshVolumeLocal = !composeWorld && !expandIndexedToSoup;
+  m_batchWorldTransforms = std::move(allTransforms);
+  if (expandIndexedToSoup)
+    expandIndexedToSoupImpl();
+
+  rebuildBatchTintColors();
+  rebuildSinkingContours();
+  recomputeOutsideState();
+  m_meshGeneration = qint64(snapshot->revision);
+  markDirty(DirtyMesh | DirtyGpu);
 }
 
 // FIX-5M GPU transport bridge. One transient corner-array build per topology

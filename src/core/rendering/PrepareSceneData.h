@@ -11,6 +11,7 @@
 #include <memory>
 
 class PickingRaycaster;
+namespace OWzx { struct SceneSnapshot; }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // S2 (2026-10-14): the item↔renderer mirror contract — single point of truth
@@ -446,6 +447,17 @@ public:
                           const QList<int> &batchPrintableFlags,
                           const QList<QVector4D> &extruderColors,
                           const QList<QMatrix4x4> &batchWorldTransforms);
+  // Direct ingestion from an immutable SceneSnapshot (Phase C zero-copy bus).
+  // Reads directly from shared MeshChunk positions and pre-optimized indices
+  // without MDS3 serialization, redundant meshopt_optimizeVertexCache, or
+  // full-blob FNV-1a hashing.
+  void setSceneSnapshot(const std::shared_ptr<const OWzx::SceneSnapshot> &snapshot,
+                        const QList<int> &activeSourceObjectIndices,
+                        bool filterByActiveSources,
+                        const QList<QVector4D> &extruderColors,
+                        bool expandIndexedToSoup = false,
+                        bool composeWorld = true);
+
   // FIX-5M GPU transport bridge: expands the resident indexed scene into the
   // legacy corner-soup layout (vertex stream rebuilt through m_modelIndices,
   // batches remapped to corner ranges, index stream dropped). The render-side

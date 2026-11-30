@@ -5,6 +5,7 @@
 #include <QHoverEvent>
 #include <QImage>
 #include <QPointF>
+#include <QPointer>
 #include <QQuickRhiItem>
 #include <QElapsedTimer>
 #include <QRectF>
@@ -19,7 +20,9 @@ class QTimer;
 #include <vector>
 
 #include "CameraController.h"
+#include "core/rendering/ObjectPicking.h"
 #include "core/rendering/PrepareSceneData.h"
+#include "core/rendering/SceneRenderStore.h"
 #include "core/rendering/ViewportContextHit.h"
 #include "core/theme/ThemeTokens.h"
 
@@ -35,13 +38,9 @@ class RhiViewport : public QQuickRhiItem
   // re-applies the per-volume offset on every change. Bound from
   // editorVm.explosionRatio in AssemblePage.qml.
   Q_PROPERTY(float explosionRatio READ explosionRatio WRITE setExplosionRatio NOTIFY explosionRatioChanged)
-  Q_PROPERTY(QByteArray meshData READ meshData WRITE setMeshData)
-  // FIX-5M: topology revision from the viewmodel (bumped on every mesh cache
-  // refresh). When delivered, setMeshData skips the full-blob byte compare
-  // (a 90MB+ QByteArray == on every topology notification) and gates on the
-  // revision alone; the byte compare stays as the fallback for callers that
-  // never send a revision.
-  Q_PROPERTY(int meshDataRevision READ meshDataRevision WRITE setMeshDataRevision)
+  // Shared C++ render data bus (Phase C). Replaces multi-megabyte meshData and
+  // previewData QByteArray bindings across QML with O(1) immutable snapshots.
+  Q_PROPERTY(QObject *renderStore READ renderStore WRITE setRenderStore NOTIFY renderStoreChanged)
   // P15.11: backend-packed sequential clearance streams. Geometry is opaque
   // bytes here; collision calculation never occurs in QML/RHI.
   Q_PROPERTY(QByteArray sequentialClearanceOutline READ sequentialClearanceOutline WRITE setSequentialClearanceOutline)
@@ -53,7 +52,6 @@ class RhiViewport : public QQuickRhiItem
   // gray (0.75, 0.75, 0.75, 0.75) instead of the failure blue and keeps the
   // overlay visible during the gizmo drag (validation overlay stays hidden).
   Q_PROPERTY(bool sequentialClearancePreviewMode READ sequentialClearancePreviewMode WRITE setSequentialClearancePreviewMode)
-  Q_PROPERTY(QByteArray previewData READ previewData WRITE setPreviewData)
   Q_PROPERTY(int layerMin READ layerMin WRITE setLayerMin)
   Q_PROPERTY(int layerMax READ layerMax WRITE setLayerMax)
   Q_PROPERTY(int moveEnd READ moveEnd WRITE setMoveEnd)
@@ -432,10 +430,11 @@ public:
   float explosionRatio() const { return m_explosionRatio; }
   void setExplosionRatio(float value);
 
-  QByteArray meshData() const { return m_meshData; }
-  void setMeshData(const QByteArray &data);
-  int meshDataRevision() const { return m_meshDataRevision; }
-  void setMeshDataRevision(int revision);
+  QObject *renderStore() const;
+  void setRenderStore(QObject *store);
+  std::shared_ptr<const OWzx::SceneSnapshot> currentSceneSnapshot() const;
+  std::shared_ptr<const OWzx::PreviewPayloadSnapshot> currentPreviewSnapshot() const;
+
   QByteArray sequentialClearanceOutline() const { return m_sequentialClearanceOutline; }
   QByteArray sequentialClearanceFill() const { return m_sequentialClearanceFill; }
   QByteArray sequentialHeightFill() const { return m_sequentialHeightFill; }
@@ -446,9 +445,6 @@ public:
   void setSequentialClearanceOutline(const QByteArray &data);
   void setSequentialClearanceFill(const QByteArray &data);
   void setSequentialHeightFill(const QByteArray &data);
-
-  QByteArray previewData() const { return m_previewData; }
-  void setPreviewData(const QByteArray &data);
 
   int layerMin() const { return m_layerMin; }
   void setLayerMin(int value);
@@ -802,8 +798,6 @@ public:
   // GLGizmoSVG workbench, minimal port).
   Q_INVOKABLE QPointF screenToBedPoint(qreal screenX, qreal screenY) const;
   // G-04: variant 0 = main capture, 1 = picking (per-object flat colors).
-  // OWzx (2026-11-11, memory lever 2'): idle-timeout pick-scene release.
-  void releasePickSceneIfIdle();
   Q_INVOKABLE void requestThumbnailCapture(int plateIndex, int size = 128,
                                            int variant = 0);
   // Phase 95 (THUMBCAP-03): GUI-thread delivery slot the renderer targets via
@@ -814,6 +808,7 @@ public:
   void deliverThumbnail(const QImage &image, int plateIndex, int variant = 0);
 
 signals:
+  void renderStoreChanged();
   void bedTextureUrlChanged();
   void canvasTypeChanged();
   void explosionRatioChanged();
@@ -1053,7 +1048,9 @@ private:
   void wheelEvent(QWheelEvent *event) override;
   QMatrix4x4 cameraMvp(float aspect) const;
   void fitPreviewCameraToData();
-  void updatePickingScene();
+  void updatePickingMetadata();
+  ObjectPicking::Hit pickSnapshotRay(const QVector3D &rayOrigin,
+                                     const QVector3D &rayDirection) const;
   bool activeToolCapturesContextGesture() const;
   int pickSourceObjectAt(const QPointF &position);
   ViewportContextHit classifyContextAt(const QPointF &position);
@@ -1134,25 +1131,14 @@ private:
   // (GLCanvas3D.hpp:596, default 1.0). The setter triggers update() so the
   // renderer re-applies the per-volume offset (see RhiViewportRenderer).
   float m_explosionRatio = 1.0f;
-  QByteArray m_meshData;
-  // FIX-5M: delivered topology revision. -1 = no revision seen yet (the byte
-  // compare in setMeshData stays authoritative); m_meshDataRevision is the
-  // latest value the viewmodel pushed, m_deliveredMeshDataRevision the one
-  // consumed with the resident blob.
-  int m_meshDataRevision = -1;
-  int m_deliveredMeshDataRevision = -1;
-  // FIX5M: FNV-1a of the resident blob (see setMeshData).
-  quint64 m_meshDataHash = 0;
+  QPointer<OWzx::SceneRenderStore> m_renderStore;
+  QMetaObject::Connection m_sceneStoreConn;
+  QMetaObject::Connection m_previewStoreConn;
   QByteArray m_sequentialClearanceOutline;
   QByteArray m_sequentialClearanceFill;
   QByteArray m_sequentialHeightFill;
   bool m_sequentialClearanceActive = false;
   bool m_sequentialClearancePreviewMode = false;
-  QByteArray m_previewData;
-  // S2 (protocol 1): bumped by setPreviewData on a real content change; the
-  // renderer compares this counter instead of memcmp-ing the payload on the
-  // render thread every synchronize.
-  qint64 m_previewDataGeneration = 0;
   int m_layerMin = 0;
   int m_layerMax = 0;
   int m_moveEnd = 0;
@@ -1342,12 +1328,9 @@ private:
   QVector4D m_previewFitHint;
   qint64 m_sceneGeneration = 1;
   qint64 m_modelGeneration = 1;
-  qint64 m_pickModelGeneration = 0;
+  quint64 m_pickSnapshotRevision = 0;
   qint64 m_pickSceneGeneration = 0;
-  // OWzx lever 2': idle-timeout release timestamps.
-  QElapsedTimer m_pickSceneLastBuild;
-  // S3: last instance-transform revision the picking scene reflects.
-  qint64 m_pickInstanceTransformGeneration = 0;
+  QList<PrepareSceneData::ModelBatch> m_pickBatches;
   CameraController m_camera;
   PrepareSceneData m_pickScene;
   // v5.16 (NAVIGATOR): bottom-left 3D navigator cube interaction state.

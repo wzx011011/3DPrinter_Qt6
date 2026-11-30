@@ -9,6 +9,7 @@
 #include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
 
 #include "ProjectService.h"
+#include "core/rendering/SceneRenderStore.h"
 #include "StepMeshPrompt.h"
 
 #include "core/util/PrintableArea.h"  // owzx::flatPointCoords (MP8 bed geometry parse)
@@ -6521,10 +6522,10 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
   ds << qint32(stableIds.size());
   for (quint64 id : stableIds) ds << id;
 
-  // Deep per-object 3MF blobs for every object referenced by any plate.
-  // delete-plate undo uses these to restore members with full mesh fidelity
-  // (mirrors upstream whole-model snapshot fidelity).
-  if (deepObjects)
+  // Always record lightweight per-object transforms/identities for every object
+  // referenced by any plate so undo/redo of plate reorders (MovePlate) restores
+  // exact 3D positions; embed full 3MF mesh payloads only when deepObjects is true
+  // (DeletePlate).
   {
     QSet<qint32> plateObjects;
     for (int i = 0; i < count; ++i)
@@ -6546,7 +6547,8 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
       const QVector3D pos = objectPosition(int(idx));
       const QVector3D rot = objectRotation(int(idx));
       const QVector3D scl = objectScale(int(idx));
-      ds << idx << quint64(sid) << captureFullObjectSnapshot(int(idx))
+      const QByteArray full3mf = deepObjects ? captureFullObjectSnapshot(int(idx)) : QByteArray{};
+      ds << idx << quint64(sid) << full3mf
          << objectNames().value(int(idx));
       ds << double(pos.x()) << double(pos.y()) << double(pos.z());
       ds << double(rot.x()) << double(rot.y()) << double(rot.z());
@@ -6554,10 +6556,6 @@ QByteArray ProjectService::capturePlateListSnapshot(bool deepObjects) const
       ds << objectPrintable(int(idx)) << objectVisible(int(idx))
          << qint32(plateIndexForObject(int(idx)));
     }
-  }
-  else
-  {
-    ds << qint32(0);
   }
   return buffer;
 }
@@ -6743,16 +6741,27 @@ bool ProjectService::restorePlateListSnapshot(const QByteArray &snapshot)
   // names); v1 snapshots without ids fall back to the index+name check.
   for (const PlateObjectSnapshot &o : deepObjects)
   {
-    if (o.full3mf.isEmpty())
-      continue;
+    int existingIdx = -1;
     if (o.stableId != 0)
     {
-      if (indexOfStableId(o.stableId) >= 0)
-        continue;  // object survived the operation — nothing to restore
+      existingIdx = indexOfStableId(o.stableId);
     }
     else if (o.objectIndex >= 0 && o.objectIndex < objectNames().size()
              && objectNames().value(o.objectIndex) == o.name)
-      continue;  // object survived the operation — nothing to restore
+    {
+      existingIdx = o.objectIndex;
+    }
+    if (existingIdx >= 0)
+    {
+      // Surviving objects may have been shifted across plate slots (e.g. movePlate);
+      // restore their captured transform so undo returns them onto their original plate.
+      setObjectPosition(existingIdx, float(o.pos[0]), float(o.pos[1]), float(o.pos[2]));
+      setObjectRotation(existingIdx, float(o.rot[0]), float(o.rot[1]), float(o.rot[2]));
+      setObjectScale(existingIdx, float(o.scale[0]), float(o.scale[1]), float(o.scale[2]));
+      continue;
+    }
+    if (o.full3mf.isEmpty())
+      continue;
     const int newIdx = restoreFullObjectSnapshot(
         o.full3mf, o.objectIndex, o.name, o.printable, o.visible, o.plateIndex);
     if (newIdx >= 0)
@@ -13113,6 +13122,292 @@ QByteArray ProjectService::meshData() const
   {
     qWarning("[ProjectService] meshData exception: unknown");
     return {};
+  }
+}
+
+std::shared_ptr<OWzx::SceneSnapshot> ProjectService::buildSceneSnapshot() const
+{
+  auto snapshot = std::make_shared<OWzx::SceneSnapshot>();
+  if (!model_ || model_->objects.empty())
+  {
+    m_instanceChannelShiftValid = false;
+    m_meshBufferPool.clear();
+    return snapshot;
+  }
+
+  try
+  {
+    struct PendingBatch
+    {
+      int renderObjectId = -1;
+      int sourceObjectIndex = -1;
+      int volumeIndex = -1;
+      int instanceIndex = -1;
+      int volumeType = 0;
+      int extruderId = 0;
+      bool printable = true;
+      Slic3r::Transform3d instMat = Slic3r::Transform3d::Identity();
+      std::shared_ptr<const OWzx::MeshChunk> chunk;
+    };
+
+    std::vector<PendingBatch> pending;
+    pending.reserve(model_->objects.size() * 2 + 1);
+    QSet<quint64> liveVolumeIds;
+
+    std::unordered_set<int32_t> usedObjectIds;
+    usedObjectIds.reserve(model_->objects.size() * 2 + 1);
+    auto makeStableObjectId = [&usedObjectIds](const Slic3r::ModelObject *obj,
+                                               const Slic3r::ModelInstance *inst) -> int32_t
+    {
+      const auto objAddr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(obj));
+      const auto instAddr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(inst));
+      uint64_t mixed = objAddr ^ (instAddr + 0x9e3779b97f4a7c15ULL + (objAddr << 6) + (objAddr >> 2));
+      int32_t id = int32_t(mixed & 0x7fffffffULL);
+      if (id == 0)
+        id = 1;
+      while (usedObjectIds.find(id) != usedObjectIds.end())
+        id = (id == std::numeric_limits<int32_t>::max()) ? 1 : (id + 1);
+      usedObjectIds.insert(id);
+      return id;
+    };
+
+    // Per-volume chunk cache for this walk so multi-instance objects resolve
+    // each volume chunk once and reuse it in O(1) across instances.
+    QHash<const Slic3r::ModelVolume *, std::shared_ptr<const OWzx::MeshChunk>> volumeChunks;
+
+    float bminX = 1e30f, bminY = 1e30f, bminZ = 1e30f;
+    float bmaxX = -1e30f, bmaxY = -1e30f, bmaxZ = -1e30f;
+    bool hasAnyVertex = false;
+
+    for (int objectIndex = 0; objectIndex < int(model_->objects.size()); ++objectIndex)
+    {
+      const Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+      if (!obj)
+        continue;
+
+      const int instanceCount = obj->instances.empty() ? 1 : int(obj->instances.size());
+      for (int instanceIndex = 0; instanceIndex < instanceCount; ++instanceIndex)
+      {
+        const Slic3r::ModelInstance *inst = nullptr;
+        Slic3r::Transform3d instMat = Slic3r::Transform3d::Identity();
+        bool printable = true;
+        if (!obj->instances.empty())
+        {
+          inst = obj->instances[size_t(instanceIndex)];
+          if (!inst)
+            continue;
+          instMat = inst->get_transformation().get_matrix();
+          printable = inst->printable;
+        }
+
+        const int32_t instanceObjectId = makeStableObjectId(obj, inst);
+        const bool instTranslateOnly =
+            (instMat.matrix().block<3, 3>(0, 0) - Slic3r::Transform3d::Identity().linear())
+                .cwiseAbs().maxCoeff() < 1e-12;
+        const QMatrix4x4 unshiftedWorld =
+            glWorldInstanceMatrix(instMat, QVector3D(0.0f, 0.0f, 0.0f));
+
+        for (int volumeIndex = 0; volumeIndex < int(obj->volumes.size()); ++volumeIndex)
+        {
+          const Slic3r::ModelVolume *vol = obj->volumes[size_t(volumeIndex)];
+          if (!vol)
+            continue;
+
+          std::shared_ptr<const OWzx::MeshChunk> chunk;
+          const auto localIt = volumeChunks.constFind(vol);
+          if (localIt != volumeChunks.constEnd())
+          {
+            chunk = localIt.value();
+          }
+          else
+          {
+            const auto &its = vol->mesh().its;
+            if (its.vertices.empty() || its.indices.empty())
+            {
+              volumeChunks.insert(vol, {});
+              continue;
+            }
+            const quint64 volId = quint64(vol->id().id);
+            const void *meshPtr = vol->mesh_ptr().get();
+            const Slic3r::Transform3d &volMat = vol->get_transformation().get_matrix();
+            std::array<double, 16> volMatArr{};
+            const double *matData = volMat.matrix().data();
+            for (size_t k = 0; k < 16; ++k)
+              volMatArr[k] = matData[k];
+
+            chunk = m_meshBufferPool.findReusable(volId, meshPtr, volMatArr);
+            if (!chunk)
+            {
+              const int vcount = int(its.vertices.size());
+              const bool localLeftHanded =
+                  volMat.matrix().block<3, 3>(0, 0).determinant() < 0.0;
+
+              std::vector<quint32> indices;
+              indices.reserve(its.indices.size() * 3);
+              for (const auto &face : its.indices)
+              {
+                const int idx0 = face(0);
+                const int idx1 = face(1);
+                const int idx2 = face(2);
+                if (idx0 < 0 || idx0 >= vcount || idx1 < 0 || idx1 >= vcount || idx2 < 0 || idx2 >= vcount)
+                  continue;
+                if (localLeftHanded)
+                {
+                  indices.push_back(quint32(idx0));
+                  indices.push_back(quint32(idx2));
+                  indices.push_back(quint32(idx1));
+                }
+                else
+                {
+                  indices.push_back(quint32(idx0));
+                  indices.push_back(quint32(idx1));
+                  indices.push_back(quint32(idx2));
+                }
+              }
+
+              if (!indices.empty())
+              {
+                std::vector<float> positions(size_t(vcount) * 3);
+                PrepareSceneData::ModelBounds localBounds{};
+                bool localBoundsInit = false;
+                for (int vi = 0; vi < vcount; ++vi)
+                {
+                  const Slic3r::Vec3f &lv = its.vertices[size_t(vi)];
+                  const Slic3r::Vec3d local = volMat * Slic3r::Vec3d(
+                      double(lv.x()), double(lv.y()), double(lv.z()));
+                  const float gx = float(local.x());
+                  const float gy = float(local.z());
+                  const float gz = -float(local.y());
+                  positions[size_t(vi) * 3 + 0] = gx;
+                  positions[size_t(vi) * 3 + 1] = gy;
+                  positions[size_t(vi) * 3 + 2] = gz;
+                  if (!localBoundsInit)
+                  {
+                    localBounds = PrepareSceneData::ModelBounds{gx, gy, gz, gx, gy, gz};
+                    localBoundsInit = true;
+                  }
+                  else
+                  {
+                    localBounds.minX = std::min(localBounds.minX, gx);
+                    localBounds.minY = std::min(localBounds.minY, gy);
+                    localBounds.minZ = std::min(localBounds.minZ, gz);
+                    localBounds.maxX = std::max(localBounds.maxX, gx);
+                    localBounds.maxY = std::max(localBounds.maxY, gy);
+                    localBounds.maxZ = std::max(localBounds.maxZ, gz);
+                  }
+                }
+                chunk = OWzx::MeshChunk::create(
+                    volId, meshPtr, volMatArr, localLeftHanded,
+                    std::move(positions), std::move(indices), localBounds);
+                m_meshBufferPool.store(chunk);
+              }
+            }
+            if (chunk && chunk->volumeId != 0)
+              liveVolumeIds.insert(chunk->volumeId);
+            volumeChunks.insert(vol, chunk);
+          }
+
+          if (!chunk || chunk->isEmpty())
+            continue;
+
+          if (instTranslateOnly)
+          {
+            const float tx = unshiftedWorld.constData()[12];
+            const float ty = unshiftedWorld.constData()[13];
+            const float tz = unshiftedWorld.constData()[14];
+            bminX = std::min(bminX, chunk->localBounds.minX + tx);
+            bmaxX = std::max(bmaxX, chunk->localBounds.maxX + tx);
+            bminY = std::min(bminY, chunk->localBounds.minY + ty);
+            bmaxY = std::max(bmaxY, chunk->localBounds.maxY + ty);
+            bminZ = std::min(bminZ, chunk->localBounds.minZ + tz);
+            bmaxZ = std::max(bmaxZ, chunk->localBounds.maxZ + tz);
+            hasAnyVertex = true;
+          }
+          else
+          {
+            const float *pos = chunk->positions.data();
+            const int vcount = chunk->vertexCount();
+            for (int vi = 0; vi < vcount; ++vi)
+            {
+              const QVector3D w = unshiftedWorld.map(QVector3D(
+                  pos[size_t(vi) * 3 + 0],
+                  pos[size_t(vi) * 3 + 1],
+                  pos[size_t(vi) * 3 + 2]));
+              bminX = std::min(bminX, w.x());
+              bmaxX = std::max(bmaxX, w.x());
+              bminY = std::min(bminY, w.y());
+              bmaxY = std::max(bmaxY, w.y());
+              bminZ = std::min(bminZ, w.z());
+              bmaxZ = std::max(bmaxZ, w.z());
+              hasAnyVertex = true;
+            }
+          }
+
+          PendingBatch pb;
+          pb.renderObjectId = instanceObjectId;
+          pb.sourceObjectIndex = objectIndex;
+          pb.volumeIndex = volumeIndex;
+          pb.instanceIndex = instanceIndex;
+          pb.volumeType = int(vol->type());
+          pb.extruderId = vol->extruder_id();
+          pb.printable = printable;
+          pb.instMat = instMat;
+          pb.chunk = chunk;
+          pending.push_back(std::move(pb));
+        }
+      }
+    }
+
+    m_meshBufferPool.pruneExcept(liveVolumeIds);
+
+    if (pending.empty() || !hasAnyVertex)
+    {
+      m_instanceChannelShiftValid = false;
+      return snapshot;
+    }
+
+    const float offsetY = (bminY < 0.0f) ? (-bminY) : 0.0f;
+    const QVector3D shift(0.0f, offsetY, 0.0f);
+    m_instanceChannelPlateShift = shift;
+    m_instanceChannelShiftValid = true;
+
+    snapshot->plateShift = shift;
+    snapshot->worldBounds = PrepareSceneData::ModelBounds{
+        bminX, bminY + offsetY, bminZ,
+        bmaxX, bmaxY + offsetY, bmaxZ};
+    snapshot->hasWorldBounds = true;
+    snapshot->batches.reserve(int(pending.size()));
+
+    for (int i = 0; i < int(pending.size()); ++i)
+    {
+      const PendingBatch &pb = pending[size_t(i)];
+      OWzx::SceneBatchSnapshot batch;
+      batch.renderObjectId = pb.renderObjectId;
+      batch.sourceObjectIndex = pb.sourceObjectIndex;
+      batch.volumeIndex = pb.volumeIndex;
+      batch.instanceIndex = pb.instanceIndex;
+      batch.volumeType = pb.volumeType;
+      batch.extruderId = pb.extruderId;
+      batch.printable = pb.printable;
+      batch.blobIndex = i;
+      batch.worldTransform = glWorldInstanceMatrix(pb.instMat, shift);
+      batch.worldBounds = OWzx::SceneSnapshot::transformBounds(
+          pb.chunk->localBounds, batch.worldTransform);
+      batch.chunk = pb.chunk;
+      snapshot->batches.append(std::move(batch));
+    }
+
+    return snapshot;
+  }
+  catch (const std::exception &ex)
+  {
+    qWarning("[ProjectService] buildSceneSnapshot exception: %s", ex.what());
+    return snapshot;
+  }
+  catch (...)
+  {
+    qWarning("[ProjectService] buildSceneSnapshot exception: unknown");
+    return snapshot;
   }
 }
 

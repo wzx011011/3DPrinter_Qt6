@@ -335,17 +335,10 @@ Item {
                     id: previewViewport
                     anchors.fill: parent
                     canvasType: GLViewport.CanvasPreview
-                    previewData: root.previewVm.gcodePreviewData
+                    renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
                     // v5.16 (NAVIGATOR): show_3d_navigator (default on).
                     navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
-                    // Phase 238 (PREV-01): ghost shells -- the preview canvas
-                    // receives the SAME object mesh stream the Prepare canvas
-                    // uses (upstream always loads shells at preview,
-                    // GCodeViewer.cpp:3076 load_shells + :983-988). The
-                    // renderer draws them semi-transparent behind the
-                    // toolpaths (render_shells :4023).
-                    meshData: root.editorVm ? root.editorVm.meshData : null
-                    meshDataRevision: root.editorVm ? root.editorVm.meshDataRevision : 0
+                    // Ghost shells and toolpath payloads are pulled directly in C++ from renderStore.
                     meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
                     meshBatchVolumeIndices: root.editorVm ? root.editorVm.meshBatchVolumeIndices : []
                     meshBatchInstanceIndices: root.editorVm ? root.editorVm.meshBatchInstanceIndices : []

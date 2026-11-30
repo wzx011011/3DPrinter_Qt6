@@ -11,6 +11,7 @@
 // back through the undo-wired methods below.
 #include "core/model/SceneTreeModel.h"
 #include "core/rendering/AssemblyMeasureGeometry.h"
+#include "core/rendering/SceneRenderStore.h"
 #include "core/viewmodels/ConfigViewModel.h"
 #include "core/services/PresetService.h" // Phase 222: activeFilamentColours()
 // Phase 114 (MEASURE-03): MeasureEngine instantiates Measure::Measuring per
@@ -172,271 +173,95 @@ int fuzzySkinStateFromVariant(const QVariant &value)
 // vertices -- batchWorldTransforms (ProjectService::
 // meshBatchInstanceTransforms, one entry per blob batch) composes them into
 // world coordinates here so every consumer keeps its world-bounds contract.
-// A decomposed blob without a covering transform list is malformed (empty
-// map). Legacy world-baked blobs ignore the channel.
+// Collects per-source-object world AABBs directly from an immutable
+// SceneSnapshot + live per-batch world transforms. Translate-only batches
+// resolve in O(1) from chunk->localBounds; rotated/scaled batches evaluate
+// exact vertex bounds from chunk->positions (zero MDS3 blob parsing).
 QMap<int, PrepareSceneData::ModelBounds>
-parseAllSourceObjectBoundsFromMeshBlob(const QByteArray &blob,
-                                       const QList<int> &batchSourceObjectIndices,
-                                       const QList<QMatrix4x4> &batchWorldTransforms
-                                           = QList<QMatrix4x4>())
+collectSourceObjectBoundsFromSnapshot(const OWzx::SceneSnapshot &snapshot,
+                                      const QList<QMatrix4x4> &liveTransforms)
 {
   QMap<int, PrepareSceneData::ModelBounds> result;
-  constexpr qsizetype kFloatBytes = qsizetype(sizeof(float));
-  constexpr qsizetype kIntBytes = qsizetype(sizeof(qint32));
-  constexpr qsizetype kVertexBytes = 3 * kFloatBytes;
-  constexpr qint32 kMeshBlobMagicV2 = 0x3244534D; // 'MDS2'
-  constexpr qint32 kMeshBlobMagicV3 = 0x3353444D; // 'MDS3' (indexed)
+  const int batchCount = int(snapshot.batches.size());
+  const bool useLive = (liveTransforms.size() == batchCount);
 
-  qsizetype offset = 0;
-  qint32 objectCount = 0;
-  if (blob.size() < qsizetype(sizeof(qint32)))
-    return result;
-  memcpy(&objectCount, blob.constData() + offset, kIntBytes);
-  offset += kIntBytes;
-  const bool indexedV3 = (objectCount == kMeshBlobMagicV3);
-  const bool decomposed = indexedV3 || (objectCount == kMeshBlobMagicV2);
-  if (indexedV3)
-  {
-    if (blob.size() < 2 * qsizetype(sizeof(qint32)))
-      return result;
-    memcpy(&objectCount, blob.constData() + offset, kIntBytes);
-    offset += kIntBytes;
-    if (batchWorldTransforms.size() != objectCount)
-      return result;
-  }
-  else if (decomposed)
-  {
-    if (blob.size() < 2 * qsizetype(sizeof(qint32)))
-      return result;
-    memcpy(&objectCount, blob.constData() + offset, kIntBytes);
-    offset += kIntBytes;
-    if (batchWorldTransforms.size() != objectCount)
-      return result;
-  }
-  if (objectCount < 0 || objectCount > batchSourceObjectIndices.size())
-    return result;
+  auto isTranslateOnly = [](const QMatrix4x4 &m) -> bool {
+    const float *d = m.constData();
+    constexpr float kEps = 1e-6f;
+    return std::abs(d[0] - 1.0f) <= kEps && std::abs(d[1]) <= kEps && std::abs(d[2]) <= kEps
+        && std::abs(d[4]) <= kEps && std::abs(d[5] - 1.0f) <= kEps && std::abs(d[6]) <= kEps
+        && std::abs(d[8]) <= kEps && std::abs(d[9]) <= kEps && std::abs(d[10] - 1.0f) <= kEps
+        && std::abs(d[3]) <= kEps && std::abs(d[7]) <= kEps && std::abs(d[11]) <= kEps
+        && std::abs(d[15] - 1.0f) <= kEps;
+  };
 
-  for (qint32 i = 0; i < objectCount; ++i)
+  for (int i = 0; i < batchCount; ++i)
   {
-    qsizetype vertexCount = 0;
-    qsizetype payloadBytes = 0;
-    if (indexedV3)
+    const OWzx::SceneBatchSnapshot &batch = snapshot.batches.at(i);
+    if (batch.sourceObjectIndex < 0 || !batch.chunk || batch.chunk->isEmpty())
+      continue;
+
+    const QMatrix4x4 &worldMat = useLive ? liveTransforms.at(i) : batch.worldTransform;
+    PrepareSceneData::ModelBounds batchBounds{};
+    if (isTranslateOnly(worldMat))
     {
-      // FIX-5M: [objectId][vertexCount][indexCount][xyz * vertexCount]
-      //          [uint32 * indexCount]. Bounds from the (shared) vertices.
-      if (offset + 3 * kIntBytes > blob.size())
-        return {};
-      offset += kIntBytes; // renderObjectId (unused)
-      qint32 v32 = 0;
-      qint32 indexCount = 0;
-      memcpy(&v32, blob.constData() + offset, kIntBytes);
-      offset += kIntBytes;
-      memcpy(&indexCount, blob.constData() + offset, kIntBytes);
-      offset += kIntBytes;
-      if (v32 < 0 || indexCount < 0 || (indexCount % 3) != 0)
-        return result;
-      vertexCount = qsizetype(v32);
-      payloadBytes =
-          vertexCount * kVertexBytes + qsizetype(indexCount) * qsizetype(sizeof(quint32));
-      if (blob.size() - offset < payloadBytes)
-        return result;
+      const float tx = worldMat.constData()[12];
+      const float ty = worldMat.constData()[13];
+      const float tz = worldMat.constData()[14];
+      batchBounds = PrepareSceneData::ModelBounds{
+          batch.chunk->localBounds.minX + tx,
+          batch.chunk->localBounds.minY + ty,
+          batch.chunk->localBounds.minZ + tz,
+          batch.chunk->localBounds.maxX + tx,
+          batch.chunk->localBounds.maxY + ty,
+          batch.chunk->localBounds.maxZ + tz};
     }
     else
     {
-      if (offset + 2 * kIntBytes > blob.size())
-        return {};
-      qint32 renderObjectId = 0;
-      qint32 triangleCount = 0;
-      memcpy(&renderObjectId, blob.constData() + offset, kIntBytes);
-      offset += kIntBytes;
-      memcpy(&triangleCount, blob.constData() + offset, kIntBytes);
-      offset += kIntBytes;
-      if (triangleCount < 0)
-        return result;
-      (void)renderObjectId; // not needed for bounds derivation
-      vertexCount = qsizetype(triangleCount) * 3;
-      payloadBytes = vertexCount * kVertexBytes;
-      if (payloadBytes < 0 || blob.size() - offset < payloadBytes)
-        return result;
-    }
-
-    const int sourceIndex = batchSourceObjectIndices.value(i, -1);
-    if (sourceIndex >= 0)
-    {
-      // S3: decomposed batches map their local vertices through the batch's
-      // world transform (exact per-vertex bounds, matching the scene path).
-      const QMatrix4x4 batchWorld = decomposed
-          ? batchWorldTransforms.at(i) : QMatrix4x4();
-      PrepareSceneData::ModelBounds batchBounds{};
+      const float *pos = batch.chunk->positions.data();
+      const int vcount = batch.chunk->vertexCount();
       bool first = true;
-      for (qsizetype v = 0; v < vertexCount; ++v)
+      for (int vi = 0; vi < vcount; ++vi)
       {
-        float x = 0.0f, y = 0.0f, z = 0.0f;
-        memcpy(&x, blob.constData() + offset + v * kVertexBytes + 0 * kFloatBytes, kFloatBytes);
-        memcpy(&y, blob.constData() + offset + v * kVertexBytes + 1 * kFloatBytes, kFloatBytes);
-        memcpy(&z, blob.constData() + offset + v * kVertexBytes + 2 * kFloatBytes, kFloatBytes);
-        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
-        {
-          first = false;
-          break;
-        }
-        if (decomposed)
-        {
-          const QVector3D worldPoint = batchWorld.map(QVector3D(x, y, z));
-          x = worldPoint.x();
-          y = worldPoint.y();
-          z = worldPoint.z();
-        }
+        const QVector3D w = worldMat.map(QVector3D(
+            pos[size_t(vi) * 3 + 0],
+            pos[size_t(vi) * 3 + 1],
+            pos[size_t(vi) * 3 + 2]));
         if (first)
         {
-          batchBounds = PrepareSceneData::ModelBounds{x, y, z, x, y, z};
+          batchBounds = PrepareSceneData::ModelBounds{w.x(), w.y(), w.z(), w.x(), w.y(), w.z()};
           first = false;
         }
         else
         {
-          batchBounds.minX = std::min(batchBounds.minX, x);
-          batchBounds.minY = std::min(batchBounds.minY, y);
-          batchBounds.minZ = std::min(batchBounds.minZ, z);
-          batchBounds.maxX = std::max(batchBounds.maxX, x);
-          batchBounds.maxY = std::max(batchBounds.maxY, y);
-          batchBounds.maxZ = std::max(batchBounds.maxZ, z);
+          batchBounds.minX = std::min(batchBounds.minX, w.x());
+          batchBounds.minY = std::min(batchBounds.minY, w.y());
+          batchBounds.minZ = std::min(batchBounds.minZ, w.z());
+          batchBounds.maxX = std::max(batchBounds.maxX, w.x());
+          batchBounds.maxY = std::max(batchBounds.maxY, w.y());
+          batchBounds.maxZ = std::max(batchBounds.maxZ, w.z());
         }
-      }
-      if (!first)
-      {
-        // Union this batch into the source object's running bounds (a source
-        // object may have multiple volume batches — mirrors the renderer's
-        // uploadHighlightBuffer union).
-        auto it = result.find(sourceIndex);
-        if (it == result.end())
-          result.insert(sourceIndex, batchBounds);
-        else
-        {
-          it.value().minX = std::min(it.value().minX, batchBounds.minX);
-          it.value().minY = std::min(it.value().minY, batchBounds.minY);
-          it.value().minZ = std::min(it.value().minZ, batchBounds.minZ);
-          it.value().maxX = std::max(it.value().maxX, batchBounds.maxX);
-          it.value().maxY = std::max(it.value().maxY, batchBounds.maxY);
-          it.value().maxZ = std::max(it.value().maxZ, batchBounds.maxZ);
-        }
-      }
-    }
-    offset += payloadBytes;
-    if (offset > blob.size())
-      return result;
-  }
-  return result;
-}
-
-// S3 (2026-10-14): exact per-batch bounds from the mesh blob, batch order
-// preserved. VOLUME-LOCAL bounds under the decomposed format (magic 'MDS2'),
-// world bounds for legacy blobs. One vertex scan per topology refresh; feeds
-// the live fitHint derivation (local bounds composed through the live
-// transform channel). Empty list on a malformed blob.
-QList<PrepareSceneData::ModelBounds>
-parsePerBatchBoundsFromMeshBlob(const QByteArray &blob)
-{
-  QList<PrepareSceneData::ModelBounds> bounds;
-  constexpr qsizetype kFloatBytes = qsizetype(sizeof(float));
-  constexpr qsizetype kIntBytes = qsizetype(sizeof(qint32));
-  constexpr qsizetype kVertexBytes = 3 * kFloatBytes;
-  constexpr qint32 kMeshBlobMagicV2 = 0x3244534D; // 'MDS2'
-  constexpr qint32 kMeshBlobMagicV3 = 0x3353444D; // 'MDS3' (indexed)
-
-  qsizetype offset = 0;
-  qint32 objectCount = 0;
-  if (blob.size() < qsizetype(sizeof(qint32)))
-    return bounds;
-  memcpy(&objectCount, blob.constData() + offset, kIntBytes);
-  offset += kIntBytes;
-  const bool indexedV3 = (objectCount == kMeshBlobMagicV3);
-  const bool decomposed = indexedV3 || (objectCount == kMeshBlobMagicV2);
-  if (indexedV3 || decomposed)
-  {
-    if (blob.size() < 2 * qsizetype(sizeof(qint32)))
-      return bounds;
-    memcpy(&objectCount, blob.constData() + offset, kIntBytes);
-    offset += kIntBytes;
-  }
-  if (objectCount < 0)
-    return bounds;
-
-  bounds.reserve(objectCount);
-  for (qint32 i = 0; i < objectCount; ++i)
-  {
-    qsizetype vertexCount = 0;
-    qsizetype payloadBytes = 0;
-    if (indexedV3)
-    {
-      // FIX-5M: 3-int header; bounds from the shared vertex block only.
-      if (offset + 3 * kIntBytes > blob.size())
-        return {};
-      offset += kIntBytes; // renderObjectId (unused)
-      qint32 v32 = 0;
-      qint32 indexCount = 0;
-      memcpy(&v32, blob.constData() + offset, kIntBytes);
-      offset += kIntBytes;
-      memcpy(&indexCount, blob.constData() + offset, kIntBytes);
-      offset += kIntBytes;
-      if (v32 < 0 || indexCount < 0 || (indexCount % 3) != 0)
-        return {};
-      vertexCount = qsizetype(v32);
-      payloadBytes =
-          vertexCount * kVertexBytes + qsizetype(indexCount) * qsizetype(sizeof(quint32));
-      if (blob.size() - offset < payloadBytes)
-        return {};
-    }
-    else
-    {
-      if (offset + 2 * kIntBytes > blob.size())
-        return {};
-      qint32 triangleCount = 0;
-      offset += kIntBytes; // renderObjectId (unused for bounds)
-      memcpy(&triangleCount, blob.constData() + offset, kIntBytes);
-      offset += kIntBytes;
-      if (triangleCount < 0)
-        return {};
-      vertexCount = qsizetype(triangleCount) * 3;
-      payloadBytes = vertexCount * kVertexBytes;
-      if (payloadBytes < 0 || blob.size() - offset < payloadBytes)
-        return {};
-    }
-
-    PrepareSceneData::ModelBounds batchBounds{};
-    bool first = true;
-    for (qsizetype v = 0; v < vertexCount; ++v)
-    {
-      float x = 0.0f, y = 0.0f, z = 0.0f;
-      memcpy(&x, blob.constData() + offset + v * kVertexBytes + 0 * kFloatBytes, kFloatBytes);
-      memcpy(&y, blob.constData() + offset + v * kVertexBytes + 1 * kFloatBytes, kFloatBytes);
-      memcpy(&z, blob.constData() + offset + v * kVertexBytes + 2 * kFloatBytes, kFloatBytes);
-      if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
-      {
-        first = false;
-        break;
       }
       if (first)
-      {
-        batchBounds = PrepareSceneData::ModelBounds{x, y, z, x, y, z};
-        first = false;
-      }
-      else
-      {
-        batchBounds.minX = std::min(batchBounds.minX, x);
-        batchBounds.minY = std::min(batchBounds.minY, y);
-        batchBounds.minZ = std::min(batchBounds.minZ, z);
-        batchBounds.maxX = std::max(batchBounds.maxX, x);
-        batchBounds.maxY = std::max(batchBounds.maxY, y);
-        batchBounds.maxZ = std::max(batchBounds.maxZ, z);
-      }
+        continue;
     }
-    if (!first)
-      bounds.append(batchBounds);
+
+    auto it = result.find(batch.sourceObjectIndex);
+    if (it == result.end())
+    {
+      result.insert(batch.sourceObjectIndex, batchBounds);
+    }
     else
-      bounds.append(PrepareSceneData::ModelBounds{}); // keep batch alignment
-    offset += payloadBytes;
+    {
+      it.value().minX = std::min(it.value().minX, batchBounds.minX);
+      it.value().minY = std::min(it.value().minY, batchBounds.minY);
+      it.value().minZ = std::min(it.value().minZ, batchBounds.minZ);
+      it.value().maxX = std::max(it.value().maxX, batchBounds.maxX);
+      it.value().maxY = std::max(it.value().maxY, batchBounds.maxY);
+      it.value().maxZ = std::max(it.value().maxZ, batchBounds.maxZ);
+    }
   }
-  return bounds;
+  return result;
 }
 
 // S3: the shared whole-plate fit-hint formula (center + bounding-sphere
@@ -584,70 +409,76 @@ QVariantMap EditorViewModel::arrangeWipeTowerContext() const
   return context;
 }
 
+void EditorViewModel::setSceneRenderStore(OWzx::SceneRenderStore *store)
+{
+  if (!store)
+    return;
+  const auto existingSnap = m_sceneRenderStore ? m_sceneRenderStore->sceneSnapshot() : nullptr;
+  m_sceneRenderStore = store;
+  if (existingSnap && !existingSnap->isEmpty()) {
+    auto copy = std::make_shared<OWzx::SceneSnapshot>(*existingSnap);
+    m_sceneRenderStore->publishSceneSnapshot(std::move(copy));
+  }
+}
+
+void EditorViewModel::syncSceneRenderStoreTransforms()
+{
+  if (!m_sceneRenderStore || !projectService_)
+    return;
+  m_sceneRenderStore->updateSceneTransforms(projectService_->meshBatchInstanceTransforms());
+}
+
 void EditorViewModel::refreshMeshCacheAndFitHint()
 {
-  // FIX-5M: every blob replacement bumps the revision so RhiViewport's
-  // delivery gate stays O(1) (see the meshDataRevision property).
-  ++m_meshDataRevision;
-  // S3 (2026-10-14) contract: this refresh is for MODEL TOPOLOGY changes
-  // only. The mesh payload is volume-local and transform-free -- the
-  // transform family (gizmo drags, sidebar position/rotation/scale writes,
-  // undo/redo, nudge) flows through the meshBatchInstanceTransforms channel
-  // instead and never reaches here; the transform-derived readouts (fitHint,
-  // measure) derive live from the channel.
-  m_cachedMeshData = projectService_->meshData();
-  // The blob production above re-freezes the service's plate-normalization
-  // shift, and the table refresh below replaces the per-batch tables, so both
-  // the per-batch tables (meshBatchSourceObjectIndices & co, NOTIFY
-  // sceneTopologyChanged) and the transform channel (NOTIFY transformChanged)
-  // change HERE. ProjectService::projectChanged (which fans the S1 clusters)
-  // fires BEFORE this refresh, i.e. while both still pair with the previous
-  // blob; topology mutators that only emit the stateChanged umbrella
-  // afterwards (clone / paste / delete / ...) left the QML-bound viewport with
-  // an N-batch blob next to M-entry tables -- the renderer filtered every
-  // batch out and drew nothing (selection gizmo fell back to the origin).
-  // Re-notify both on every exit once the caches are coherent.
+  // Build immutable SceneSnapshot backed by ProjectService's MeshBufferPool
+  // (zero MDS3 QByteArray serialization, O(1) MeshChunk reuse for unchanged
+  // volumes and multi-instance duplicates).
+  std::shared_ptr<OWzx::SceneSnapshot> snapshot =
+      projectService_ ? projectService_->buildSceneSnapshot()
+                      : std::make_shared<OWzx::SceneSnapshot>();
+
   const auto notifyBatchCaches = qScopeGuard([this] {
     emit sceneTopologyChanged();
     emit transformChanged();
   });
-  // S3: ONE walk for all six per-batch tables (was six full model walks).
-  const ProjectService::MeshBatchRenderTables tables = projectService_->meshBatchRenderTables();
-  m_cachedMeshBatchSourceObjectIndices = tables.sourceObjectIndices;
-  m_cachedMeshBatchVolumeIndices = tables.volumeIndices;
-  m_cachedMeshBatchInstanceIndices = tables.instanceIndices;
-  m_cachedMeshBatchVolumeTypes = tables.volumeTypes;
-  m_cachedMeshBatchExtruderIds = tables.extruderIds;
-  m_cachedMeshBatchPrintableFlags = tables.printableFlags;
-  // S3: exact per-batch bounds cache for the live fitHint derivation --
-  // VOLUME-LOCAL under the decomposed format, world for legacy. One vertex
-  // scan at the topology cadence of this refresh.
-  m_cachedMeshBatchLocalBounds = parsePerBatchBoundsFromMeshBlob(m_cachedMeshData);
-  m_fitHint = QVector4D();
-  // Q8(1): the mesh blob changed — measureDimensions() (selected-set bbox)
-  // must rebuild from the new blob on its next read. fitHint keeps the
-  // whole-plate trailer bbox (camera fit is scene-level by contract).
+
+  const int batchCount = snapshot ? int(snapshot->batches.size()) : 0;
+  m_cachedMeshBatchSourceObjectIndices.clear();
+  m_cachedMeshBatchVolumeIndices.clear();
+  m_cachedMeshBatchInstanceIndices.clear();
+  m_cachedMeshBatchVolumeTypes.clear();
+  m_cachedMeshBatchExtruderIds.clear();
+  m_cachedMeshBatchPrintableFlags.clear();
+  m_cachedMeshBatchSourceObjectIndices.reserve(batchCount);
+  m_cachedMeshBatchVolumeIndices.reserve(batchCount);
+  m_cachedMeshBatchInstanceIndices.reserve(batchCount);
+  m_cachedMeshBatchVolumeTypes.reserve(batchCount);
+  m_cachedMeshBatchExtruderIds.reserve(batchCount);
+  m_cachedMeshBatchPrintableFlags.reserve(batchCount);
+  if (snapshot)
+  {
+    for (const OWzx::SceneBatchSnapshot &batch : snapshot->batches)
+    {
+      m_cachedMeshBatchSourceObjectIndices.append(batch.sourceObjectIndex);
+      m_cachedMeshBatchVolumeIndices.append(batch.volumeIndex);
+      m_cachedMeshBatchInstanceIndices.append(batch.instanceIndex);
+      m_cachedMeshBatchVolumeTypes.append(batch.volumeType);
+      m_cachedMeshBatchExtruderIds.append(batch.extruderId);
+      m_cachedMeshBatchPrintableFlags.append(batch.printable ? 1 : 0);
+    }
+  }
+
+  m_fitHint = (snapshot && snapshot->hasWorldBounds)
+      ? fitHintFromBounds(snapshot->worldBounds)
+      : QVector4D();
   m_measureDimensionsDirty = true;
-  // Any project mesh refresh invalidates both staged and in-flight previews.
   simplifyPreviewCancel();
 
-  constexpr int kBboxBytes = 6 * int(sizeof(float));
-  if (m_cachedMeshData.size() < kBboxBytes)
-    return;
+  if (m_sceneRenderStore)
+    m_sceneRenderStore->publishSceneSnapshot(std::move(snapshot));
 
-  float bbox[6];
-  memcpy(bbox, m_cachedMeshData.constData() + m_cachedMeshData.size() - kBboxBytes, kBboxBytes);
-  m_fitHint = fitHintFromBounds(PrepareSceneData::ModelBounds{
-      bbox[0], bbox[1], bbox[2], bbox[3], bbox[4], bbox[5]});
-
-  // 检查视口告警（对齐上游 Plater::check_outside_state / EWarning）
   checkViewportWarnings();
 
-  // Phase 93 (ASMROUTE-02): when on AssembleView, refresh the data pool so the
-  // cached per-object info tracks the freshly-loaded mesh. Gated to
-  // m_activeCanvasType == 2 so Prepare/Preview never populate the pool
-  // (mirrors upstream GLGizmosManager.cpp:427-431 running the pool update in
-  // the AssembleView-only gizmo update).
   if (m_activeCanvasType == 2)
   {
     refreshAssembleViewDataPool();
@@ -657,59 +488,40 @@ void EditorViewModel::refreshMeshCacheAndFitHint()
 
 QVector4D EditorViewModel::fitHint() const
 {
-  // S3 (2026-10-14): under the decomposed blob the mesh trailer is the
-  // PRODUCTION-time world bbox and goes stale under transform edits by
-  // design (the blob is transform-free; the transform family never re-runs
-  // the whitelist). Derive the live whole-plate fit box instead: cached
-  // per-batch LOCAL bounds composed through the LIVE transform channel --
-  // O(batches) per read, change-driven like the rest of S3 (the stateChanged
-  // umbrella re-reading the QML binding picks up every transform edit; S1's
-  // transformChanged will own this NOTIFY later). Legacy blobs keep the
-  // trailer-derived m_fitHint untouched.
-  constexpr qint32 kMeshBlobMagicV2 = 0x3244534D; // 'MDS2'
-  constexpr qint32 kMeshBlobMagicV3 = 0x3353444D; // 'MDS3' (indexed)
-  if (!m_cachedMeshBatchLocalBounds.isEmpty() && m_cachedMeshData.size() >= qsizetype(sizeof(qint32))
-      && projectService_)
+  // Derive live whole-plate fit box directly from the active SceneSnapshot's
+  // per-batch local bounds composed through the live transform channel (O(batches)).
+  const auto snapshot = m_sceneRenderStore ? m_sceneRenderStore->sceneSnapshot() : nullptr;
+  if (snapshot && !snapshot->batches.isEmpty() && projectService_)
   {
-    qint32 magic = 0;
-    memcpy(&magic, m_cachedMeshData.constData(), sizeof(qint32));
-    if (magic == kMeshBlobMagicV2 || magic == kMeshBlobMagicV3)
+    const QList<QMatrix4x4> transforms = projectService_->meshBatchInstanceTransforms();
+    if (transforms.size() == snapshot->batches.size())
     {
-      const QList<QMatrix4x4> transforms = projectService_->meshBatchInstanceTransforms();
-      if (transforms.size() == m_cachedMeshBatchLocalBounds.size())
+      bool valid = false;
+      PrepareSceneData::ModelBounds world{};
+      for (int i = 0; i < transforms.size(); ++i)
       {
-        bool valid = false;
-        PrepareSceneData::ModelBounds world{};
-        for (int i = 0; i < transforms.size(); ++i)
+        const OWzx::SceneBatchSnapshot &batch = snapshot->batches.at(i);
+        if (!batch.chunk || batch.chunk->isEmpty())
+          continue;
+        const PrepareSceneData::ModelBounds batchWorld =
+            OWzx::SceneSnapshot::transformBounds(batch.chunk->localBounds, transforms.at(i));
+        if (!valid)
         {
-          const PrepareSceneData::ModelBounds &local = m_cachedMeshBatchLocalBounds.at(i);
-          // Exact corners of the local box mapped through the world matrix
-          // (a rotation makes the world box conservative -- the same
-          // transformed_bounding_box semantics upstream uses).
-          for (int corner = 0; corner < 8; ++corner)
-          {
-            const QVector3D mapped = transforms.at(i).map(QVector3D(
-                (corner & 1) ? local.maxX : local.minX,
-                (corner & 2) ? local.maxY : local.minY,
-                (corner & 4) ? local.maxZ : local.minZ));
-            if (!valid)
-            {
-              world = PrepareSceneData::ModelBounds{mapped.x(), mapped.y(), mapped.z(),
-                                                    mapped.x(), mapped.y(), mapped.z()};
-              valid = true;
-              continue;
-            }
-            world.minX = std::min(world.minX, mapped.x());
-            world.minY = std::min(world.minY, mapped.y());
-            world.minZ = std::min(world.minZ, mapped.z());
-            world.maxX = std::max(world.maxX, mapped.x());
-            world.maxY = std::max(world.maxY, mapped.y());
-            world.maxZ = std::max(world.maxZ, mapped.z());
-          }
+          world = batchWorld;
+          valid = true;
         }
-        if (valid)
-          return fitHintFromBounds(world);
+        else
+        {
+          world.minX = std::min(world.minX, batchWorld.minX);
+          world.minY = std::min(world.minY, batchWorld.minY);
+          world.minZ = std::min(world.minZ, batchWorld.minZ);
+          world.maxX = std::max(world.maxX, batchWorld.maxX);
+          world.maxY = std::max(world.maxY, batchWorld.maxY);
+          world.maxZ = std::max(world.maxZ, batchWorld.maxZ);
+        }
       }
+      if (valid)
+        return fitHintFromBounds(world);
     }
   }
   return m_fitHint;
@@ -717,9 +529,6 @@ QVector4D EditorViewModel::fitHint() const
 
 QVector4D EditorViewModel::measureDimensions() const
 {
-  // Q8(1): memoized read of the selected-set bbox. The dirty flag is armed by
-  // the constructor's stateChanged hook (covers selection changes) and by
-  // refreshMeshCacheAndFitHint (covers mesh-blob rebuilds).
   if (m_measureDimensionsDirty)
   {
     m_measureDimensionsDirty = false;
@@ -730,25 +539,15 @@ QVector4D EditorViewModel::measureDimensions() const
 
 QVector4D EditorViewModel::computeSelectedMeasureDimensions() const
 {
-  // Q8(1) header contract (EditorViewModel.h measureDimensions Q_PROPERTY):
-  // the SELECTED objects' bounding-box size; all zeros = no selection. The
-  // old implementation derived the whole-plate trailer bbox and only
-  // refreshed with the mesh — reverted to the declared contract here.
-  if (m_selectedSourceIndices.isEmpty() || m_cachedMeshData.isEmpty())
+  const auto snapshot = m_sceneRenderStore ? m_sceneRenderStore->sceneSnapshot() : nullptr;
+  if (m_selectedSourceIndices.isEmpty() || !snapshot || snapshot->isEmpty())
     return QVector4D();
 
-  // Same per-object bounds source the AssembleView data pool uses: the cached
-  // mesh blob parsed into sourceObjectIndex -> unioned AABB (GL coords,
-  // matching the old trailer-bbox axis convention the QML consumers bind to).
-  // S3: the per-batch instance transforms compose decomposed (volume-local)
-  // blobs into world coordinates, so the measured size tracks live transforms
-  // instead of the production-time bake; legacy blobs ignore the channel.
   const QMap<int, PrepareSceneData::ModelBounds> bounds =
-      parseAllSourceObjectBoundsFromMeshBlob(m_cachedMeshData,
-                                             m_cachedMeshBatchSourceObjectIndices,
-                                             projectService_
-                                                 ? projectService_->meshBatchInstanceTransforms()
-                                                 : QList<QMatrix4x4>());
+      collectSourceObjectBoundsFromSnapshot(
+          *snapshot,
+          projectService_ ? projectService_->meshBatchInstanceTransforms()
+                          : QList<QMatrix4x4>());
   bool valid = false;
   float minX = 0.f, minY = 0.f, minZ = 0.f;
   float maxX = 0.f, maxY = 0.f, maxZ = 0.f;
@@ -4527,20 +4326,14 @@ bool EditorViewModel::isAssemblyMeasureActivable() const
 
 void EditorViewModel::refreshAssembleViewDataPool()
 {
-  // Phase 93 (ASMROUTE-02): populate the pool's ModelObjectsInfo resource from
-  // the same bounds source Phase 92 used (the cached mesh blob + the
-  // per-batch source-object index map). One AssembleViewObjectInfo entry per
-  // source object (bounds unioned across its volume batches). Called only when
-  // m_activeCanvasType == 2 (setActiveCanvasType / refreshMeshCacheAndFitHint
-  // guard the entry points) — Prepare/Preview never reach here.
-  // S3: the per-batch instance transforms compose decomposed (volume-local)
-  // blobs into world coordinates; legacy blobs ignore the channel.
+  const auto snapshot = m_sceneRenderStore ? m_sceneRenderStore->sceneSnapshot() : nullptr;
   const QMap<int, PrepareSceneData::ModelBounds> all =
-      parseAllSourceObjectBoundsFromMeshBlob(m_cachedMeshData,
-                                             m_cachedMeshBatchSourceObjectIndices,
-                                             projectService_
-                                                 ? projectService_->meshBatchInstanceTransforms()
-                                                 : QList<QMatrix4x4>());
+      (snapshot && !snapshot->isEmpty())
+          ? collectSourceObjectBoundsFromSnapshot(
+                *snapshot,
+                projectService_ ? projectService_->meshBatchInstanceTransforms()
+                                : QList<QMatrix4x4>())
+          : QMap<int, PrepareSceneData::ModelBounds>();
   QList<AssembleViewObjectInfo> objects;
   objects.reserve(all.size());
   for (auto it = all.constBegin(); it != all.constEnd(); ++it)
@@ -5907,6 +5700,8 @@ void EditorViewModel::undo()
     // transform channel (S3 contract), so it never re-freezes the plate shift.
     if (renderBatchSignature(projectService_) != signatureBefore)
       rebuildAndNotify();
+    else
+      syncSceneRenderStoreTransforms();
     // v5.16 (CIRC-01): upstream invalidates slicing on any undo (TakeSnapshot
     // restore marks plates dirty). The command writes service state directly,
     // so the invalidation must happen here, not inside the command.
@@ -5922,6 +5717,8 @@ void EditorViewModel::redo()
     m_undoManager->redo();
     if (renderBatchSignature(projectService_) != signatureBefore)
       rebuildAndNotify();
+    else
+      syncSceneRenderStoreTransforms();
     invalidateAllSliceResults();
   }
 }
@@ -5973,13 +5770,10 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
   // CONSTANT property). It subscribes to the S1 clusters itself; nothing else
   // re-creates it on load/unload (the model rebuilds its node tree off
   // topology/plate signals instead).
+  m_ownedSceneRenderStore = new OWzx::SceneRenderStore(this);
+  m_sceneRenderStore = m_ownedSceneRenderStore;
   m_sceneTreeModel = new SceneTreeModel(this, projectService_, this);
 
-  // Q8(1): measureDimensions tracks the selection ("随 selection 更新"). The
-  // memo behind measureDimensions() is invalidated on every cluster that can
-  // move the tracked bbox: transform edits (S1 cluster signal; the only one
-  // Phase B: forward broad workspace mutations to workspace-level property
-  // signals without waking unrelated tool-parameter bindings.
   connect(this, &EditorViewModel::stateChanged, this, [this]()
           {
             m_measureDimensionsDirty = true;
@@ -5988,7 +5782,10 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
             emit historyAndClipboardChanged();
           });
   connect(this, &EditorViewModel::transformChanged, this, [this]()
-          { m_measureDimensionsDirty = true; });
+          {
+            m_measureDimensionsDirty = true;
+            syncSceneRenderStoreTransforms();
+          });
 
   // Viewport warning scan (upstream check_outside_state): triggered only by
   // geometry, transform, plate, or bed changes -- never by unrelated tool setters.
@@ -6286,8 +6083,8 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
       m_selectedVolumeIndices.clear();
       m_selectedVolumeIndex = -1;
       m_fitHint = QVector4D();
-      m_cachedMeshData.clear();
-      ++m_meshDataRevision;
+      if (m_sceneRenderStore)
+        m_sceneRenderStore->clearSceneSnapshot();
       m_cachedMeshBatchSourceObjectIndices.clear();
     }
     // S1: a load replaces the whole scene (mesh blob, batch tables,
@@ -6776,19 +6573,6 @@ int EditorViewModel::settingsTargetVolumeIndex() const
 
   return m_selectedVolumeIndex >= 0 ? m_selectedVolumeIndex
                                     : *m_selectedVolumeIndices.begin();
-}
-
-QByteArray EditorViewModel::meshData() const
-{
-  // FIX-5M probe: the unconditional fprintf+fflush ran on every QML property
-  // read (a syscall burst mid-orbit at binding re-eval frequency); gate the
-  // probe behind OWZX_FIX5M_LOG so production frames stay clean.
-  if (qEnvironmentVariableIsSet("OWZX_FIX5M_LOG")) {
-    fprintf(stderr, "[FIX5M] vm meshData getter: %lld bytes rev=%d\n",
-            (long long)m_cachedMeshData.size(), m_meshDataRevision);
-    fflush(stderr);
-  }
-  return m_cachedMeshData;
 }
 
 void EditorViewModel::onSequentialPrintClearanceReady(const SequentialPrintClearance &clearance)
@@ -11632,8 +11416,8 @@ bool EditorViewModel::loadFile(const QString &filePath)
     m_selectedVolumeIndices.clear();
     m_selectedVolumeIndex = -1;
     m_fitHint = QVector4D();
-    m_cachedMeshData.clear();
-    ++m_meshDataRevision;
+    if (m_sceneRenderStore)
+      m_sceneRenderStore->clearSceneSnapshot();
     m_cachedMeshBatchSourceObjectIndices.clear();
   }
   else
@@ -12047,8 +11831,8 @@ void EditorViewModel::clearWorkspace()
   m_slicingAll = false;
   m_sliceAllQueue.clear();
   m_fitHint = QVector4D();
-  m_cachedMeshData.clear();
-  ++m_meshDataRevision;
+  if (m_sceneRenderStore)
+    m_sceneRenderStore->clearSceneSnapshot();
   m_cachedMeshBatchSourceObjectIndices.clear();
   m_sliceAllQueue.clear();
   statusText_ = QStringLiteral("已新建项目");
@@ -12068,8 +11852,8 @@ void EditorViewModel::refreshAfterLoad()
   m_selectedVolumeIndices.clear();
   m_selectedVolumeIndex = -1;
   m_fitHint = QVector4D();
-  m_cachedMeshData.clear();
-  ++m_meshDataRevision;
+  if (m_sceneRenderStore)
+    m_sceneRenderStore->clearSceneSnapshot();
   m_cachedMeshBatchSourceObjectIndices.clear();
   m_slicedPlateIndices.clear();
   m_stalePlateIndices.clear();

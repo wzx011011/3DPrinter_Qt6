@@ -1,0 +1,339 @@
+#include "SceneRenderStore.h"
+
+#include "PickingPrimitives.h"
+#include "PickingRaycaster.h"
+
+#include <QMutexLocker>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <utility>
+
+namespace OWzx
+{
+
+PrepareSceneData::ModelBounds SceneSnapshot::transformBounds(
+    const PrepareSceneData::ModelBounds &localBounds,
+    const QMatrix4x4 &worldMatrix)
+{
+  PrepareSceneData::ModelBounds world{};
+  for (int corner = 0; corner < 8; ++corner) {
+    const QVector3D pt = worldMatrix.map(QVector3D(
+        (corner & 1) ? localBounds.maxX : localBounds.minX,
+        (corner & 2) ? localBounds.maxY : localBounds.minY,
+        (corner & 4) ? localBounds.maxZ : localBounds.minZ));
+    if (corner == 0) {
+      world = PrepareSceneData::ModelBounds{
+          pt.x(), pt.y(), pt.z(), pt.x(), pt.y(), pt.z()};
+    } else {
+      world.minX = std::min(world.minX, pt.x());
+      world.minY = std::min(world.minY, pt.y());
+      world.minZ = std::min(world.minZ, pt.z());
+      world.maxX = std::max(world.maxX, pt.x());
+      world.maxY = std::max(world.maxY, pt.y());
+      world.maxZ = std::max(world.maxZ, pt.z());
+    }
+  }
+  return world;
+}
+
+QList<QMatrix4x4> SceneSnapshot::extractWorldTransforms() const
+{
+  QList<QMatrix4x4> result;
+  result.reserve(batches.size());
+  for (const SceneBatchSnapshot &batch : batches)
+    result.append(batch.worldTransform);
+  return result;
+}
+
+QList<PrepareSceneData::ModelBatch> SceneSnapshot::toMetadataBatches(
+    const QList<int> &activeSourceObjectIndices,
+    bool filterByActiveSources) const
+{
+  QList<PrepareSceneData::ModelBatch> result;
+  result.reserve(batches.size());
+  for (const SceneBatchSnapshot &batch : batches) {
+    if (filterByActiveSources && !activeSourceObjectIndices.contains(batch.sourceObjectIndex))
+      continue;
+    PrepareSceneData::ModelBatch meta;
+    meta.renderObjectId = batch.renderObjectId;
+    meta.sourceObjectIndex = batch.sourceObjectIndex;
+    meta.volumeIndex = batch.volumeIndex;
+    meta.instanceIndex = batch.instanceIndex;
+    meta.vertexCount = batch.chunk ? batch.chunk->vertexCount() : 0;
+    meta.indexCount = batch.chunk ? batch.chunk->indexCount() : 0;
+    meta.bounds = batch.worldBounds;
+    meta.volumeType = batch.volumeType;
+    meta.extruderId = batch.extruderId;
+    meta.blobIndex = batch.blobIndex;
+    result.append(meta);
+  }
+  return result;
+}
+
+ObjectPicking::Hit SceneSnapshot::pick(
+    const QVector3D &rayOrigin,
+    const QVector3D &rayDirection,
+    const QList<int> &activeSourceObjectIndices,
+    bool filterByActiveSources) const
+{
+  if (batches.isEmpty())
+    return {};
+  if (!PickingPrimitives::isFiniteVec(rayOrigin)
+      || !PickingPrimitives::isFiniteVec(rayDirection)
+      || rayDirection.lengthSquared() <= 1e-12f)
+    return {};
+
+  const QVector3D worldDir = rayDirection.normalized();
+
+  // Coarse world-AABB prefilter sorted front-to-back so the nearest hit prunes
+  // farther batches early.
+  struct Candidate
+  {
+    int batchIndex = -1;
+    float boxT = 0.0f;
+  };
+  QList<Candidate> candidates;
+  candidates.reserve(batches.size());
+  for (int i = 0; i < batches.size(); ++i) {
+    const SceneBatchSnapshot &batch = batches.at(i);
+    if (!batch.chunk || batch.chunk->isEmpty())
+      continue;
+    if (batch.sourceObjectIndex < 0 || batch.volumeIndex < 0 || batch.instanceIndex < 0)
+      continue;
+    if (filterByActiveSources && !activeSourceObjectIndices.contains(batch.sourceObjectIndex))
+      continue;
+    float boxT = 0.0f;
+    if (!PickingPrimitives::rayAABB(rayOrigin, worldDir, batch.worldBounds, boxT))
+      continue;
+    candidates.append(Candidate{i, boxT});
+  }
+  if (candidates.isEmpty())
+    return {};
+
+  std::sort(candidates.begin(), candidates.end(),
+            [](const Candidate &lhs, const Candidate &rhs) {
+              return lhs.boxT < rhs.boxT;
+            });
+
+  float bestWorldT = std::numeric_limits<float>::max();
+  ObjectPicking::Hit bestHit;
+
+  for (const Candidate &cand : candidates) {
+    if (cand.boxT > bestWorldT)
+      break;
+    const SceneBatchSnapshot &batch = batches.at(cand.batchIndex);
+    bool invertible = false;
+    const QMatrix4x4 invWorld = batch.worldTransform.inverted(&invertible);
+    if (!invertible)
+      continue;
+
+    const QVector3D localOrigin = invWorld.map(rayOrigin);
+    const QVector3D localDirRaw = invWorld.mapVector(worldDir);
+    const float localDirLen = localDirRaw.length();
+    if (!(localDirLen > 1e-8f) || !std::isfinite(localDirLen))
+      continue;
+
+    const QVector3D localDir = localDirRaw / localDirLen;
+    const float maxLocalT = (bestWorldT < std::numeric_limits<float>::max() * 0.5f)
+        ? (bestWorldT * localDirLen)
+        : std::numeric_limits<float>::max();
+
+    const PickingRaycaster *bvh = batch.chunk->localRaycaster();
+    if (!bvh || !bvh->isValid())
+      continue;
+
+    float localHitT = 0.0f;
+    if (!bvh->pickPositions(localOrigin, localDir,
+                            batch.chunk->positions, batch.chunk->indices,
+                            maxLocalT, localHitT))
+      continue;
+
+    const float worldT = localHitT / localDirLen;
+    if (worldT >= 1e-4f && std::isfinite(worldT) && worldT < bestWorldT) {
+      bestWorldT = worldT;
+      bestHit.sourceObjectIndex = batch.sourceObjectIndex;
+      bestHit.volumeIndex = batch.volumeIndex;
+      bestHit.instanceIndex = batch.instanceIndex;
+      bestHit.distance = worldT;
+      bestHit.position = rayOrigin + worldDir * worldT;
+    }
+  }
+
+  return bestHit;
+}
+
+SceneRenderStore::SceneRenderStore(QObject *parent)
+    : QObject(parent)
+{
+}
+
+std::shared_ptr<const SceneSnapshot> SceneRenderStore::sceneSnapshot() const
+{
+  QMutexLocker lock(&mutex_);
+  return sceneSnapshot_;
+}
+
+quint64 SceneRenderStore::sceneRevision() const
+{
+  QMutexLocker lock(&mutex_);
+  return sceneSnapshot_ ? sceneSnapshot_->revision : 0;
+}
+
+quint64 SceneRenderStore::sceneTopologyRevision() const
+{
+  QMutexLocker lock(&mutex_);
+  return sceneSnapshot_ ? sceneSnapshot_->topologyRevision : 0;
+}
+
+quint64 SceneRenderStore::sceneTransformRevision() const
+{
+  QMutexLocker lock(&mutex_);
+  return sceneSnapshot_ ? sceneSnapshot_->transformRevision : 0;
+}
+
+void SceneRenderStore::publishSceneSnapshot(std::shared_ptr<SceneSnapshot> snapshot)
+{
+  quint64 rev = 0;
+  quint64 topoRev = 0;
+  quint64 xformRev = 0;
+  {
+    QMutexLocker lock(&mutex_);
+    if (!snapshot)
+      snapshot = std::make_shared<SceneSnapshot>();
+    rev = ++nextSceneRevision_;
+    topoRev = ++nextTopologyRevision_;
+    xformRev = ++nextTransformRevision_;
+    snapshot->revision = rev;
+    snapshot->topologyRevision = topoRev;
+    snapshot->transformRevision = xformRev;
+    sceneSnapshot_ = std::move(snapshot);
+  }
+  emit sceneSnapshotChanged(rev, topoRev, xformRev);
+}
+
+bool SceneRenderStore::updateSceneTransforms(const QList<QMatrix4x4> &worldTransforms)
+{
+  quint64 rev = 0;
+  quint64 topoRev = 0;
+  quint64 xformRev = 0;
+  {
+    QMutexLocker lock(&mutex_);
+    if (!sceneSnapshot_ || sceneSnapshot_->batches.size() != worldTransforms.size())
+      return false;
+
+    bool anyChanged = false;
+    for (int i = 0; i < worldTransforms.size(); ++i) {
+      if (sceneSnapshot_->batches.at(i).worldTransform != worldTransforms.at(i)) {
+        anyChanged = true;
+        break;
+      }
+    }
+    if (!anyChanged)
+      return false;
+
+    auto next = std::make_shared<SceneSnapshot>(*sceneSnapshot_);
+    bool hasWorld = false;
+    PrepareSceneData::ModelBounds unionBounds{};
+    for (int i = 0; i < next->batches.size(); ++i) {
+      SceneBatchSnapshot &batch = next->batches[i];
+      batch.worldTransform = worldTransforms.at(i);
+      if (batch.chunk && !batch.chunk->isEmpty()) {
+        batch.worldBounds = SceneSnapshot::transformBounds(
+            batch.chunk->localBounds, batch.worldTransform);
+        if (!hasWorld) {
+          unionBounds = batch.worldBounds;
+          hasWorld = true;
+        } else {
+          unionBounds.minX = std::min(unionBounds.minX, batch.worldBounds.minX);
+          unionBounds.minY = std::min(unionBounds.minY, batch.worldBounds.minY);
+          unionBounds.minZ = std::min(unionBounds.minZ, batch.worldBounds.minZ);
+          unionBounds.maxX = std::max(unionBounds.maxX, batch.worldBounds.maxX);
+          unionBounds.maxY = std::max(unionBounds.maxY, batch.worldBounds.maxY);
+          unionBounds.maxZ = std::max(unionBounds.maxZ, batch.worldBounds.maxZ);
+        }
+      }
+    }
+    next->worldBounds = unionBounds;
+    next->hasWorldBounds = hasWorld;
+    rev = ++nextSceneRevision_;
+    topoRev = sceneSnapshot_->topologyRevision;
+    xformRev = ++nextTransformRevision_;
+    next->revision = rev;
+    next->topologyRevision = topoRev;
+    next->transformRevision = xformRev;
+    sceneSnapshot_ = std::move(next);
+  }
+  emit sceneSnapshotChanged(rev, topoRev, xformRev);
+  return true;
+}
+
+void SceneRenderStore::clearSceneSnapshot()
+{
+  quint64 rev = 0;
+  quint64 topoRev = 0;
+  quint64 xformRev = 0;
+  {
+    QMutexLocker lock(&mutex_);
+    if (!sceneSnapshot_ || sceneSnapshot_->batches.isEmpty()) {
+      if (sceneSnapshot_)
+        return;
+    }
+    auto emptySnap = std::make_shared<SceneSnapshot>();
+    rev = ++nextSceneRevision_;
+    topoRev = ++nextTopologyRevision_;
+    xformRev = ++nextTransformRevision_;
+    emptySnap->revision = rev;
+    emptySnap->topologyRevision = topoRev;
+    emptySnap->transformRevision = xformRev;
+    sceneSnapshot_ = std::move(emptySnap);
+  }
+  emit sceneSnapshotChanged(rev, topoRev, xformRev);
+}
+
+std::shared_ptr<const PreviewPayloadSnapshot> SceneRenderStore::previewSnapshot() const
+{
+  QMutexLocker lock(&mutex_);
+  return previewSnapshot_;
+}
+
+quint64 SceneRenderStore::previewRevision() const
+{
+  QMutexLocker lock(&mutex_);
+  return previewSnapshot_ ? previewSnapshot_->revision : 0;
+}
+
+void SceneRenderStore::publishPreviewSnapshot(
+    std::shared_ptr<const PreviewRenderPackage> package,
+    const QByteArray &packedGcv1Data)
+{
+  quint64 rev = 0;
+  {
+    QMutexLocker lock(&mutex_);
+    auto next = std::make_shared<PreviewPayloadSnapshot>();
+    rev = ++nextPreviewRevision_;
+    next->revision = rev;
+    next->package = std::move(package);
+    next->packedGcv1Data = packedGcv1Data;
+    previewSnapshot_ = std::move(next);
+  }
+  emit previewSnapshotChanged(rev);
+}
+
+void SceneRenderStore::clearPreviewSnapshot()
+{
+  quint64 rev = 0;
+  {
+    QMutexLocker lock(&mutex_);
+    if (!previewSnapshot_ || previewSnapshot_->isEmpty())
+      return;
+    auto emptySnap = std::make_shared<PreviewPayloadSnapshot>();
+    rev = ++nextPreviewRevision_;
+    emptySnap->revision = rev;
+    previewSnapshot_ = std::move(emptySnap);
+  }
+  emit previewSnapshotChanged(rev);
+}
+
+} // namespace OWzx

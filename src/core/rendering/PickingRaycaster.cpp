@@ -538,3 +538,178 @@ ObjectPicking::Hit PickingRaycaster::pick(
 
   return bestHit;
 }
+
+void PickingRaycaster::buildPositions(const std::vector<float> &positions,
+                                      const std::vector<quint32> &indices)
+{
+  m_nodes.clear();
+  m_triangleOrder.clear();
+  m_triangleBatch.clear();
+  m_triangleCornerStart.clear();
+  m_leafTriangleBatch.clear();
+  m_leafTriangleCornerStart.clear();
+  m_triangleCount = 0;
+  m_indexedTriangles = true;
+
+  const size_t vertexCount = positions.size() / 3;
+  if (vertexCount == 0 || indices.size() < 3)
+    return;
+
+  const size_t triEstimate = indices.size() / 3;
+  BuildScratch scratch;
+  scratch.triangleBounds.reserve(triEstimate);
+  scratch.centroids.reserve(triEstimate);
+  m_triangleBatch.reserve(triEstimate);
+  m_triangleCornerStart.reserve(triEstimate);
+  m_triangleOrder.reserve(triEstimate);
+
+  const float *posData = positions.data();
+  for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+    const quint32 ia = indices[t];
+    const quint32 ib = indices[t + 1];
+    const quint32 ic = indices[t + 2];
+    if (size_t(ia) >= vertexCount || size_t(ib) >= vertexCount
+        || size_t(ic) >= vertexCount)
+      continue;
+    const float ax = posData[size_t(ia) * 3 + 0];
+    const float ay = posData[size_t(ia) * 3 + 1];
+    const float az = posData[size_t(ia) * 3 + 2];
+    const float bx = posData[size_t(ib) * 3 + 0];
+    const float by = posData[size_t(ib) * 3 + 1];
+    const float bz = posData[size_t(ib) * 3 + 2];
+    const float cx = posData[size_t(ic) * 3 + 0];
+    const float cy = posData[size_t(ic) * 3 + 1];
+    const float cz = posData[size_t(ic) * 3 + 2];
+    if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az)
+        || !std::isfinite(bx) || !std::isfinite(by) || !std::isfinite(bz)
+        || !std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cz))
+      continue;
+
+    Bounds bounds;
+    bounds.extend(ax, ay, az);
+    bounds.extend(bx, by, bz);
+    bounds.extend(cx, cy, cz);
+
+    const int ordinal = int(scratch.centroids.size());
+    scratch.centroids.push_back({(ax + bx + cx) / 3.0f,
+                                 (ay + by + cy) / 3.0f,
+                                 (az + bz + cz) / 3.0f});
+    scratch.triangleBounds.push_back(bounds);
+    m_triangleBatch.push_back(0);
+    m_triangleCornerStart.push_back(int(t));
+    m_triangleOrder.push_back(ordinal);
+  }
+
+  m_triangleCount = int(scratch.centroids.size());
+  if (m_triangleCount == 0)
+    return;
+
+  m_nodes.reserve(2 * size_t(m_triangleCount / kMaxLeafSize + 1));
+  scratch.scratchOrder.reserve(size_t(m_triangleCount));
+  buildRange(scratch, 0, m_triangleCount, 0);
+
+  m_leafTriangleBatch.resize(size_t(m_triangleCount));
+  m_leafTriangleCornerStart.resize(size_t(m_triangleCount));
+  for (int k = 0; k < m_triangleCount; ++k) {
+    const int ordinal = m_triangleOrder[size_t(k)];
+    m_leafTriangleBatch[size_t(k)] = 0;
+    m_leafTriangleCornerStart[size_t(k)] = m_triangleCornerStart[size_t(ordinal)];
+  }
+  // Free intermediate build-order arrays; traversal reads only leaf arrays.
+  std::vector<int>().swap(m_triangleOrder);
+  std::vector<int>().swap(m_triangleBatch);
+  std::vector<int>().swap(m_triangleCornerStart);
+}
+
+bool PickingRaycaster::pickPositions(const QVector3D &localOrigin,
+                                     const QVector3D &localDirection,
+                                     const std::vector<float> &positions,
+                                     const std::vector<quint32> &indices,
+                                     float maxLocalT,
+                                     float &outLocalT) const
+{
+  if (!isValid() || positions.empty() || indices.size() < 3)
+    return false;
+  if (!PickingPrimitives::isFiniteVec(localOrigin)
+      || !PickingPrimitives::isFiniteVec(localDirection)
+      || localDirection.lengthSquared() <= 1e-12f)
+    return false;
+
+  const QVector3D direction = localDirection.normalized();
+  float bestT = maxLocalT;
+  bool found = false;
+
+  const Node &root = m_nodes.front();
+  float tRoot = 0.0f;
+  if (!rayAABBFast(localOrigin, direction, root.minX, root.minY, root.minZ,
+                   root.maxX, root.maxY, root.maxZ, tRoot)
+      || tRoot > bestT)
+    return false;
+
+  std::array<int, kMaxDepth + 2> stack;
+  int stackTop = 0;
+  stack[stackTop++] = 0;
+
+  const float *const posBase = positions.data();
+  const quint32 *const indexBase = indices.data();
+
+  while (stackTop > 0) {
+    const Node &node = m_nodes[size_t(stack[--stackTop])];
+
+    if (node.triangleCount > 0) {
+      const int end = node.firstChildOrTriangle + node.triangleCount;
+      for (int k = node.firstChildOrTriangle; k < end; ++k) {
+        const int cornerStart = m_leafTriangleCornerStart[size_t(k)];
+        const size_t ia = size_t(indexBase[cornerStart]) * 3;
+        const size_t ib = size_t(indexBase[cornerStart + 1]) * 3;
+        const size_t ic = size_t(indexBase[cornerStart + 2]) * 3;
+        const PrepareSceneData::ModelVertex a{
+            posBase[ia], posBase[ia + 1], posBase[ia + 2], 0, 0, 0, 1};
+        const PrepareSceneData::ModelVertex b{
+            posBase[ib], posBase[ib + 1], posBase[ib + 2], 0, 0, 0, 1};
+        const PrepareSceneData::ModelVertex c{
+            posBase[ic], posBase[ic + 1], posBase[ic + 2], 0, 0, 0, 1};
+        float tTriangle = 0.0f;
+        if (!rayTriangleFast(localOrigin, direction, a, b, c, tTriangle))
+          continue;
+        if (tTriangle < bestT) {
+          bestT = tTriangle;
+          found = true;
+        }
+      }
+      continue;
+    }
+
+    const int left = node.firstChildOrTriangle;
+    const int right = node.secondChildOrZero;
+    const Node &leftNode = m_nodes[size_t(left)];
+    const Node &rightNode = m_nodes[size_t(right)];
+    float tLeft = 0.0f;
+    float tRight = 0.0f;
+    const bool hitLeft = rayAABBFast(localOrigin, direction,
+                                     leftNode.minX, leftNode.minY, leftNode.minZ,
+                                     leftNode.maxX, leftNode.maxY, leftNode.maxZ,
+                                     tLeft)
+        && tLeft <= bestT;
+    const bool hitRight = rayAABBFast(localOrigin, direction,
+                                      rightNode.minX, rightNode.minY, rightNode.minZ,
+                                      rightNode.maxX, rightNode.maxY, rightNode.maxZ,
+                                      tRight)
+        && tRight <= bestT;
+    if (!hitLeft && !hitRight)
+      continue;
+    if (hitLeft && hitRight && tLeft > tRight) {
+      stack[stackTop++] = left;
+      stack[stackTop++] = right;
+    } else if (hitLeft && hitRight) {
+      stack[stackTop++] = right;
+      stack[stackTop++] = left;
+    } else {
+      stack[stackTop++] = hitLeft ? left : right;
+    }
+  }
+
+  if (found)
+    outLocalT = bestT;
+  return found;
+}

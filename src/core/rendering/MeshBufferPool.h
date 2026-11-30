@@ -1,0 +1,92 @@
+#pragma once
+
+#include <QHash>
+#include <QSet>
+#include <QtGlobal>
+
+#include "core/rendering/PrepareSceneData.h"
+
+#include <array>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+class PickingRaycaster;
+
+namespace OWzx
+{
+
+// Immutable volume-local triangle mesh chunk shared across all instances and
+// viewports via std::shared_ptr<const MeshChunk>.
+//
+// Positions are stored in volume-local GL coordinates (AXES-ROT: x, z, -y) as
+// tightly packed float triples (12 B/vertex). Indices are Forsyth vertex-cache
+// optimized ONCE at creation time. The volume-local BVH is built lazily on
+// first pick via std::call_once and reused across all instances and transforms
+// without copying vertices or rebuilding the tree during gizmo drags.
+struct MeshChunk final
+{
+  quint64 chunkId = 0;
+  quint64 volumeId = 0;
+  const void *meshSourcePtr = nullptr;
+  std::array<double, 16> volMatrix{};
+  bool localLeftHanded = false;
+
+  // Tightly packed volume-local GL positions [x0, y0, z0, x1, y1, z1, ...].
+  std::vector<float> positions;
+  // Tightly packed triangle corner indices (already vertex-cache optimized).
+  std::vector<quint32> indices;
+  PrepareSceneData::ModelBounds localBounds;
+
+  int vertexCount() const { return int(positions.size() / 3); }
+  int indexCount() const { return int(indices.size()); }
+  bool isEmpty() const { return positions.empty() || indices.size() < 3; }
+
+  // Thread-safe lazy accessor for the volume-local BVH.
+  const PickingRaycaster *localRaycaster() const;
+  bool hasBuiltRaycaster() const;
+
+  // Factory that runs meshopt_optimizeVertexCache once and assigns a unique
+  // monotonic chunkId.
+  static std::shared_ptr<const MeshChunk> create(
+      quint64 volumeId,
+      const void *meshSourcePtr,
+      const std::array<double, 16> &volMatrix,
+      bool localLeftHanded,
+      std::vector<float> positions,
+      std::vector<quint32> indices,
+      const PrepareSceneData::ModelBounds &localBounds);
+
+private:
+  mutable std::once_flag bvhOnce_;
+  mutable std::shared_ptr<PickingRaycaster> localBvh_;
+};
+
+// Caches immutable MeshChunk instances keyed by ModelVolume id so unchanged
+// volumes and multi-instance duplicates share the exact same geometry and BVH
+// in O(1) without rebuilding or copying vertex buffers.
+class MeshBufferPool final
+{
+public:
+  MeshBufferPool() = default;
+
+  std::shared_ptr<const MeshChunk> findReusable(
+      quint64 volumeId,
+      const void *meshSourcePtr,
+      const std::array<double, 16> &volMatrix) const;
+
+  void store(const std::shared_ptr<const MeshChunk> &chunk);
+  void pruneExcept(const QSet<quint64> &liveVolumeIds);
+  void clear();
+
+  int cachedChunkCount() const;
+  quint64 cacheHits() const { return cacheHits_; }
+  quint64 cacheMisses() const { return cacheMisses_; }
+
+private:
+  QHash<quint64, std::shared_ptr<const MeshChunk>> chunks_;
+  mutable quint64 cacheHits_ = 0;
+  mutable quint64 cacheMisses_ = 0;
+};
+
+} // namespace OWzx

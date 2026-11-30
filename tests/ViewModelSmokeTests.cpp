@@ -43,6 +43,7 @@
 #include "core/services/AppSettingsService.h"
 #include "core/model/PartPlate.h"
 #include "core/model/SceneTreeModel.h"
+#include "core/rendering/SceneRenderStore.h"
 #include "core/model/PartPlateList.h"
 #include "core/util/PrintableArea.h"
 #include "core/services/CameraServiceMock.h"
@@ -334,6 +335,8 @@ private slots:
   // Phase B: fine-grained signal isolation for PreviewViewModel and EditorViewModel.
   void previewFineGrainedSignalIsolation();
   void editorFineGrainedSignalIsolation();
+  void meshBufferPoolSharesChunksAndRebuildsIncrementally();
+  void configViewModelScopeSwitchesInCppOnSelectionAndTreeActivation();
   void editor_import_model_updates_state();
   void editorReadinessBlocksPreviewAndExportUntilCurrentPlateResultIsValid();
   // P3 (dev plan 2026-10-10 §6): FuzzySkin gizmo backend — the per-object
@@ -6819,21 +6822,16 @@ void ViewModelSmokeTests::movePlateRefreshesRenderBlobAndMovesObjectToItsPlate()
   QVERIFY(project.plateObjectIndices(1).contains(0));
   QVERIFY2(project.objectPosition(0).x() > xBefore + 100.0f,
            "the moved plate's object must be shifted onto the new plate slot");
-  QVERIFY2(editor.meshData() == project.meshData(),
-           "movePlate must re-pair the resident mesh blob with the reflowed objects");
+  const auto movedSnap = editor.sceneRenderStore()->sceneSnapshot();
+  QVERIFY2(movedSnap && !movedSnap->isEmpty(),
+           "movePlate must publish an updated SceneSnapshot for the reflowed objects");
   QCOMPARE(editor.meshBatchSourceObjectIndices().size(), 1);
   {
-    // R6 (FB-R5-06): the object must be DRAWN on its plate. The render bake
-    // used to re-centre the union of all objects on the grid centre, so a lone
-    // plate-2 object was drawn in the gap between the plates (blob trailer =
-    // world bbox in the render frame: minX,minY,minZ,maxX,maxY,maxZ).
-    const QByteArray blob = editor.meshData();
-    QVERIFY(blob.size() > int(6 * sizeof(float)));
-    float bbox[6] = {};
-    memcpy(bbox, blob.constData() + blob.size() - sizeof(bbox), sizeof(bbox));
+    // R6 (FB-R5-06): the object must be DRAWN on its plate.
+    QVERIFY(movedSnap->hasWorldBounds);
     double slotX = 0.0, slotY = 0.0;
     OWzx::PartPlateGridLayout::gridOffset(1, 2, 220.0, 220.0, &slotX, &slotY);
-    const double drawnCx = 0.5 * (double(bbox[0]) + double(bbox[3]));
+    const double drawnCx = 0.5 * (double(movedSnap->worldBounds.minX) + double(movedSnap->worldBounds.maxX));
     QVERIFY2(drawnCx > slotX && drawnCx < slotX + 220.0,
              qPrintable(QStringLiteral("object drawn at x=%1 but its plate spans [%2,%3]")
                             .arg(drawnCx).arg(slotX).arg(slotX + 220.0)));
@@ -6841,8 +6839,15 @@ void ViewModelSmokeTests::movePlateRefreshesRenderBlobAndMovesObjectToItsPlate()
   // Undo restores the order and the pairing again.
   editor.undo();
   QCOMPARE(project.plateObjectIndices(0).value(0, -1), 0);
-  QVERIFY2(editor.meshData() == project.meshData(),
-           "undoing a plate move must keep the mesh blob paired too");
+  {
+    const auto undoneSnap = editor.sceneRenderStore()->sceneSnapshot();
+    QVERIFY2(undoneSnap && undoneSnap->hasWorldBounds,
+             "undoing a plate move must publish a valid SceneSnapshot");
+    const double undoneCx = 0.5 * (double(undoneSnap->worldBounds.minX) + double(undoneSnap->worldBounds.maxX));
+    QVERIFY2(undoneCx >= 0.0 && undoneCx <= 220.0,
+             qPrintable(QStringLiteral("undone object drawn at x=%1 outside plate 0 [0,220]")
+                            .arg(undoneCx)));
+  }
 #else
   QSKIP("requires HAS_LIBSLIC3R");
 #endif
@@ -6901,13 +6906,11 @@ void ViewModelSmokeTests::presetBedIsTheSingleSourceForPlateListAndImportArrange
   QVERIFY(editor.movePlate(0, 1));
   QCOMPARE(project.plateObjectIndices(1).value(0, -1), 0);
   {
-    const QByteArray blob = editor.meshData();
-    QVERIFY(blob.size() > int(6 * sizeof(float)));
-    float bbox[6] = {};
-    memcpy(bbox, blob.constData() + blob.size() - sizeof(bbox), sizeof(bbox));
+    const auto snap = editor.sceneRenderStore()->sceneSnapshot();
+    QVERIFY(snap && snap->hasWorldBounds);
     double slotX = 0.0, slotY = 0.0;
     OWzx::PartPlateGridLayout::gridOffset(1, 2, 450.0, 450.0, &slotX, &slotY);
-    const double drawnCx = 0.5 * (double(bbox[0]) + double(bbox[3]));
+    const double drawnCx = 0.5 * (double(snap->worldBounds.minX) + double(snap->worldBounds.maxX));
     QVERIFY2(drawnCx > slotX && drawnCx < slotX + 450.0,
              qPrintable(QStringLiteral("drawn at x=%1, plate 2 spans [%2,%3]")
                             .arg(drawnCx).arg(slotX).arg(slotX + 450.0)));
@@ -12889,6 +12892,92 @@ void ViewModelSmokeTests::editorFineGrainedSignalIsolation()
   QCOMPARE(arrangeSpy.count(), 1);
   QCOMPARE(stateSpy.count(), 0);
   QCOMPARE(transformSpy.count(), 0);
+}
+
+void ViewModelSmokeTests::meshBufferPoolSharesChunksAndRebuildsIncrementally()
+{
+  const QString fixturePath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+      .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
+  QVERIFY2(QFileInfo::exists(fixturePath), "Block20XY fixture must exist");
+
+  ProjectService project;
+  SliceService slice(&project);
+  OWzx::SceneRenderStore store;
+  EditorViewModel editor(&project, &slice);
+  editor.setSceneRenderStore(&store);
+
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(fixturePath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 30000);
+
+  const auto snap1 = store.sceneSnapshot();
+  QVERIFY(snap1 && snap1->batches.size() == 1);
+  const auto chunk1 = snap1->batches.at(0).chunk;
+  QVERIFY(chunk1 && !chunk1->isEmpty());
+  QCOMPARE(project.meshBufferPool().cachedChunkCount(), 1);
+
+  // Add a second instance of the same object: both instances must share the
+  // exact same immutable MeshChunk pointer (zero vertex duplication).
+  QVERIFY(project.setObjectInstanceCount(0, 2));
+  const auto snap2 = project.buildSceneSnapshot();
+  QVERIFY(snap2 && snap2->batches.size() == 2);
+  QCOMPARE(snap2->batches.at(0).chunk.get(), chunk1.get());
+  QCOMPARE(snap2->batches.at(1).chunk.get(), chunk1.get());
+  QCOMPARE(project.meshBufferPool().cachedChunkCount(), 1);
+  QVERIFY(project.meshBufferPool().cacheHits() >= 1);
+
+  // Transform-only edit on EditorViewModel updates transformRevision WITHOUT
+  // bumping topologyRevision or reallocating the shared MeshChunk.
+  store.publishSceneSnapshot(snap2);
+  const quint64 topoBefore = store.sceneTopologyRevision();
+  const quint64 xformBefore = store.sceneTransformRevision();
+  editor.selectObject(0);
+  editor.setObjectPosX(project.objectPosition(0).x() + 15.0f);
+  QCOMPARE(store.sceneTopologyRevision(), topoBefore);
+  QVERIFY(store.sceneTransformRevision() > xformBefore);
+  QCOMPARE(store.sceneSnapshot()->batches.at(0).chunk.get(), chunk1.get());
+}
+
+void ViewModelSmokeTests::configViewModelScopeSwitchesInCppOnSelectionAndTreeActivation()
+{
+  const QString fixturePath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+      .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
+  QVERIFY2(QFileInfo::exists(fixturePath), "Block20XY fixture must exist");
+
+  PresetService presets;
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  ConfigViewModel config(&presets, &project);
+  config.setEditorViewModel(&editor);
+
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(fixturePath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 30000);
+
+  // In global scope, selection changes must NOT force objects mode.
+  QCOMPARE(config.settingsScope(), QStringLiteral("global"));
+  editor.selectObject(0);
+  QCOMPARE(config.settingsScope(), QStringLiteral("global"));
+
+  // Entering objects mode via C++ lands on the selected object's scope.
+  QVERIFY(config.requestObjectsModeScope());
+  QCOMPARE(config.settingsScope(), QStringLiteral("object"));
+  QCOMPARE(config.settingsTargetObjectIndex(), 0);
+
+  // Clearing selection inside objects mode automatically switches to plate scope.
+  editor.clearObjectSelection();
+  QCOMPARE(config.settingsScope(), QStringLiteral("plate"));
+
+  // Selecting an object again switches back to object scope.
+  editor.selectObject(0);
+  QCOMPARE(config.settingsScope(), QStringLiteral("object"));
+
+  // Tree-row activation routes plate vs object scope directly in C++.
+  QVERIFY(config.activateTreeRowScope(int(SceneTreeModel::NodePlate), 0, -1));
+  QCOMPARE(config.settingsScope(), QStringLiteral("plate"));
+  QVERIFY(config.activateTreeRowScope(int(SceneTreeModel::NodeObject), 0, 0));
+  QCOMPARE(config.settingsScope(), QStringLiteral("object"));
 }
 
 QTEST_MAIN(ViewModelSmokeTests)

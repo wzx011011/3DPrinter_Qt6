@@ -7,6 +7,8 @@
 #include "core/debug/CrashHandlerWin.h"
 #include "qml_gui/Renderer/RhiViewport.h"
 #include "qml_gui/Renderer/SoftwareViewport.h"
+#include "core/rendering/MeshBufferPool.h"
+#include "core/rendering/SceneRenderStore.h"
 #include "core/rendering/ViewportContextHit.h"
 
 namespace
@@ -36,31 +38,31 @@ namespace
     QCoreApplication::sendEvent(&viewport, &release);
   }
 
-  template <typename T>
-  void appendValue(QByteArray &packet, const T &value)
+  std::shared_ptr<OWzx::SceneSnapshot> buildModelSnapshot()
   {
-    packet.append(reinterpret_cast<const char *>(&value), sizeof(T));
-  }
-
-  QByteArray modelPacket()
-  {
-    QByteArray packet;
-    const qint32 objectCount = 1;
-    const qint32 renderId = 101;
-    const qint32 triangleCount = 1;
-    const float vertices[] = {
+    std::vector<float> positions = {
         -60.0f, 0.0f, -60.0f,
          60.0f, 0.0f, -60.0f,
           0.0f, 0.0f,  60.0f};
-    appendValue(packet, objectCount);
-    appendValue(packet, renderId);
-    appendValue(packet, triangleCount);
-    packet.append(reinterpret_cast<const char *>(vertices), sizeof(vertices));
-    const float bounds[] = {
-        -60.0f, 0.0f, -60.0f,
-         60.0f, 0.0f,  60.0f};
-    packet.append(reinterpret_cast<const char *>(bounds), sizeof(bounds));
-    return packet;
+    std::vector<quint32> indices = {0, 1, 2};
+    PrepareSceneData::ModelBounds bounds{-60.0f, 0.0f, -60.0f, 60.0f, 0.0f, 60.0f};
+    auto chunk = OWzx::MeshChunk::create(
+        1, nullptr, std::array<double, 16>{}, false,
+        std::move(positions), std::move(indices), bounds);
+
+    auto snap = std::make_shared<OWzx::SceneSnapshot>();
+    snap->worldBounds = bounds;
+    snap->hasWorldBounds = true;
+    OWzx::SceneBatchSnapshot batch;
+    batch.renderObjectId = 101;
+    batch.sourceObjectIndex = 7;
+    batch.volumeIndex = 2;
+    batch.instanceIndex = 3;
+    batch.blobIndex = 0;
+    batch.worldBounds = bounds;
+    batch.chunk = std::move(chunk);
+    snap->batches.append(std::move(batch));
+    return snap;
   }
 
   template <typename Viewport>
@@ -78,7 +80,10 @@ namespace
     viewport.setMeshBatchSourceObjectIndices(includeModel ? QVariantList{7} : QVariantList{});
     viewport.setMeshBatchVolumeIndices(includeModel ? QVariantList{2} : QVariantList{});
     viewport.setMeshBatchInstanceIndices(includeModel ? QVariantList{3} : QVariantList{});
-    viewport.setMeshData(includeModel ? modelPacket() : QByteArray{});
+    auto *store = new OWzx::SceneRenderStore(&viewport);
+    if (includeModel)
+      store->publishSceneSnapshot(buildModelSnapshot());
+    viewport.setRenderStore(store);
     viewport.requestFitView(0.0f, 0.0f, 0.0f, 100.0f);
     viewport.requestViewPreset(0);
   }
