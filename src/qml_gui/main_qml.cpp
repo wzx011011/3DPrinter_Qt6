@@ -621,6 +621,14 @@ int main(int argc, char *argv[])
       engine->addImportPath(qtQmlDir);
     if (QFileInfo::exists(owzxQmlDir))
       qInfo("[BUNDLE-QML] import paths added (OWzx module + Qt QML plugins)");
+#ifdef Q_OS_MACOS
+    // Dev build layout: MACOSX_BUNDLE places the binary at
+    // <build>/OWzxSlicer.app/Contents/MacOS/OWzxSlicer while qt_add_qml_module
+    // writes the OWzx module to <build>/OWzx/qmldir.
+    const QString buildRootDir = QDir::cleanPath(appDir + QStringLiteral("/../../.."));
+    if (QFileInfo::exists(buildRootDir + QStringLiteral("/OWzx/qmldir")))
+      engine->addImportPath(buildRootDir);
+#endif
   }
 
   // S8 (2026-10-14): the four ROOT CONTEXT PROPERTIES are gone. `Backend` is
