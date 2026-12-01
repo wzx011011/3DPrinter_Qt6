@@ -319,6 +319,18 @@ QList<int> RhiViewportRenderer::effectiveSelectedSourceIndices() const
   return indices;
 }
 
+bool RhiViewportRenderer::hasSelectedModelBatch() const
+{
+  const QList<int> selected = effectiveSelectedSourceIndices();
+  if (selected.isEmpty())
+    return false;
+  for (const PrepareSceneData::ModelBatch &batch : m_prepareScene.modelBatches()) {
+    if (batch.vertexCount > 0 && selected.contains(batch.sourceObjectIndex))
+      return true;
+  }
+  return false;
+}
+
 QVector3D RhiViewportRenderer::computeGizmoCenter() const
 {
   // P15.11 (MULTICENTER): union AABB center of ALL selected objects (upstream
@@ -498,11 +510,10 @@ bool RhiViewportRenderer::ensureGizmoPipeline()
 
 void RhiViewportRenderer::renderSelectionCenter(QRhiCommandBuffer *cb)
 {
-  // P15.11 (MULTICENTER): draw whenever ANY object is selected (the union
-  // multi-selection included), not only when the primary index is set.
+  // P15.11 (MULTICENTER): draw whenever ANY live model batch is selected.
   if (cb == nullptr || m_gizmoVertexBuffer == nullptr
       || m_selectionCenterVertexCount == 0
-      || effectiveSelectedSourceIndices().isEmpty())
+      || !hasSelectedModelBatch())
     return;
   if (!ensureGizmoPipeline())
     return;
@@ -522,7 +533,7 @@ void RhiViewportRenderer::renderSidebarHints(QRhiCommandBuffer *cb)
 {
   if (cb == nullptr || m_gizmoVertexBuffer == nullptr
       || m_sidebarHintVertexCount == 0
-      || m_prepareScene.selectedSourceObjectIndex() < 0)
+      || !hasSelectedModelBatch())
     return;
   if (!ensureGizmoPipeline())
     return;
@@ -538,10 +549,8 @@ void RhiViewportRenderer::renderMoveGizmo(QRhiCommandBuffer *cb)
 {
   if (cb == nullptr || m_gizmoVertexBuffer == nullptr)
     return;
-  // Only draw when move mode is active AND something is selected
-  // (P15.11 MULTICENTER: multi-selection included).
-  if (m_gizmoMode != 0 /*GizmoMove*/ ||
-      effectiveSelectedSourceIndices().isEmpty())
+  // Only draw when move mode is active AND a live model batch is selected.
+  if (m_gizmoMode != 0 /*GizmoMove*/ || !hasSelectedModelBatch())
     return;
   if (!ensureGizmoPipeline())
     return;
@@ -571,8 +580,7 @@ void RhiViewportRenderer::renderRotateGizmo(QRhiCommandBuffer *cb)
 {
   if (cb == nullptr || m_gizmoVertexBuffer == nullptr)
     return;
-  if (m_gizmoMode != 1 /*GizmoRotate*/ ||
-      effectiveSelectedSourceIndices().isEmpty())
+  if (m_gizmoMode != 1 /*GizmoRotate*/ || !hasSelectedModelBatch())
     return;
   if (!ensureGizmoPipeline())
     return;
@@ -592,8 +600,7 @@ void RhiViewportRenderer::renderScaleGizmo(QRhiCommandBuffer *cb)
 {
   if (cb == nullptr || m_gizmoVertexBuffer == nullptr)
     return;
-  if (m_gizmoMode != 2 /*GizmoScale*/ ||
-      effectiveSelectedSourceIndices().isEmpty())
+  if (m_gizmoMode != 2 /*GizmoScale*/ || !hasSelectedModelBatch())
     return;
   if (!ensureGizmoPipeline())
     return;

@@ -343,6 +343,10 @@ private:
   // computeGizmoCenter, buildHighlightVertices, and the transform-gizmo /
   // selection-center draw gates.
   QList<int> effectiveSelectedSourceIndices() const;
+  /// True when at least one render batch belongs to the current selection.
+  /// Prevents stale selection indices from drawing transform gizmos at (0,0,0)
+  /// on an empty bed or after switching plates.
+  bool hasSelectedModelBatch() const;
 
   // PLATEICONS-GL: atlas + quad batch pulled from RhiViewport in synchronize.
   // Q2: atlas and quads pend independently (a hover swap re-uploads only the

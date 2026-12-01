@@ -2878,7 +2878,8 @@ void QmlUiAuditTests::rhiSelectionCenterMatchesUpstreamMarkerContract()
   const QString centerBlock = rendererSource.mid(centerStart, moveStart - centerStart);
   // P15.11 (MULTICENTER): the gate keys on the effective selection set (the
   // multi-selection list included), not only the primary index.
-  QVERIFY2(centerBlock.contains(QStringLiteral("effectiveSelectedSourceIndices().isEmpty()"))
+  QVERIFY2((centerBlock.contains(QStringLiteral("effectiveSelectedSourceIndices().isEmpty()"))
+                || centerBlock.contains(QStringLiteral("!hasSelectedModelBatch()")))
                && centerBlock.contains(QStringLiteral("m_gizmoTriPipeline.get()"))
                && centerBlock.contains(QStringLiteral("m_selectionCenterVertexBase")),
            "P15.11: marker must require a selection and use the depth-independent gizmo triangle pipeline");
@@ -3002,7 +3003,8 @@ void QmlUiAuditTests::rhiMultiSelectUnionCenterPropertyChain()
   QVERIFY2(centerStart >= 0 && hintsStart > centerStart,
            "P15.11: renderSelectionCenter must stay discoverable for the multi-select audit");
   const QString centerBlock = rendererSource.mid(centerStart, hintsStart - centerStart);
-  QVERIFY2(centerBlock.contains(QStringLiteral("effectiveSelectedSourceIndices().isEmpty()")),
+  QVERIFY2(centerBlock.contains(QStringLiteral("effectiveSelectedSourceIndices().isEmpty()"))
+               || centerBlock.contains(QStringLiteral("!hasSelectedModelBatch()")),
            "P15.11: selection-center sphere must draw whenever ANY object is selected");
 
   // The single-index union helper stays for the tests / picking callers.

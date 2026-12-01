@@ -101,10 +101,20 @@ void CameraController::orbitAround(float dAzimuth, float dElevation,
   // Upstream rotate_on_sphere_with_target (Camera.cpp:351-370): the pivot
   // substitutes the orbit center; eye and target rotate rigidly about it.
   if (!m_freeCamera) {
+    // Clamp in DEGREES against both the camera orientation elevation and the
+    // pivot radial elevation so constrained orbit can never cross the +/-90
+    // degree poles and flip upside down (upVector().y() < 0). Previously
+    // qAsin() was left in radians while clamping against +/-90 degrees, which
+    // disabled pole clamping completely during repeated orbits.
     const QVector3D radial = eye() - pivot;
-    const float el = qAsin(qBound(-1.0f, radial.normalized().y(), 1.0f));
-    const float clampedEl = qBound(-90.0f, el + dElevation, 90.0f);
-    dElevation = clampedEl - el;
+    const float radialEl =
+        radial.lengthSquared() > 1e-8f
+            ? qRadiansToDegrees(qAsin(qBound(-1.0f, radial.normalized().y(), 1.0f)))
+            : elevation();
+    const float camEl = elevation();
+    const float maxUp = std::min(90.0f - camEl, 90.0f - radialEl);
+    const float maxDown = std::max(-90.0f - camEl, -90.0f - radialEl);
+    dElevation = qBound(maxDown, dElevation, maxUp);
   }
   const QQuaternion worldYaw =
       QQuaternion::fromAxisAndAngle(0.0f, 1.0f, 0.0f, dAzimuth);
@@ -139,9 +149,10 @@ void CameraController::rotateLocalAroundTarget(float pitchAroundRightRad,
 void CameraController::recoverFromFreeCamera()
 {
   // Upstream Camera::recover_from_free_camera (Camera.hpp:154-158): when the
-  // right vector left the horizon, rebuild the orientation through
-  // look_at(eye, target, world up), which keeps eye/target/distance.
-  if (qAbs(rightVector().y()) < 1e-6f)
+  // right vector left the horizon OR the camera is upside down (up.y < 0),
+  // rebuild the orientation through look_at(eye, target, world up), keeping
+  // eye/target/distance intact.
+  if (qAbs(rightVector().y()) < 1e-6f && upVector().y() >= 0.0f)
     return;
   const QVector3D back = (eye() - target()).normalized();
   QVector3D right = QVector3D::crossProduct(QVector3D(0, 1, 0), back);

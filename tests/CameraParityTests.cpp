@@ -65,6 +65,8 @@ private slots:
   void rightDragPanAdvancesPerFrameNotPressAnchored();
   void bedDragDeltasSlideOnBedPlaneAndCompose();
   void orbitPivotFallsBackToPlateScopeCenter();
+  void orbitAroundClampsElevationInDegreesAndNeverFlipsUpsideDown();
+  void recoverFromFreeCameraRestoresUpsideDownCamera();
 };
 
 void CameraParityTests::defaultOrientationMatchesLegacyAnalytic()
@@ -604,7 +606,57 @@ void CameraParityTests::orbitPivotFallsBackToPlateScopeCenter()
     cam.orbitAround(3.0f, 0.7f, pivot);
   QVERIFY(std::abs((cam.eye() - pivot).length() - eyePivot0) < 1e-2f);
   QVERIFY(std::abs((cam.target() - pivot).length() - targetPivot0) < 1e-2f);
-  QVERIFY((cam.bedCenter() - pivot).length() < 1e-6f);
+  QCOMPARE(cam.bedCenter(), pivot);
+}
+
+void CameraParityTests::orbitAroundClampsElevationInDegreesAndNeverFlipsUpsideDown()
+{
+  CameraController cam;
+  cam.setSceneExtent(220.0f, 220.0f, 120.0f, -220.0f);
+  const QVector3D pivot = cam.bedCenter();
+
+  // Repeated aggressive upward/downward drags over many turns must clamp at
+  // +/-90 degrees and NEVER flip the camera upside down (upVector().y() < 0).
+  for (int i = 0; i < 60; ++i) {
+    cam.orbitAround(15.0f, 12.0f, pivot);
+    QVERIFY2(cam.upVector().y() >= -1e-4f,
+             qPrintable(QStringLiteral("camera flipped upside down on step %1: up.y=%2")
+                            .arg(i).arg(double(cam.upVector().y()))));
+    QVERIFY(std::abs(cam.rightVector().y()) < 1e-3f);
+  }
+  QVERIFY(cam.elevation() <= 90.0f + 1e-3f);
+
+  for (int i = 0; i < 80; ++i) {
+    cam.orbitAround(-11.0f, -15.0f, pivot);
+    QVERIFY2(cam.upVector().y() >= -1e-4f,
+             qPrintable(QStringLiteral("camera flipped upside down going down on step %1: up.y=%2")
+                            .arg(i).arg(double(cam.upVector().y()))));
+    QVERIFY(std::abs(cam.rightVector().y()) < 1e-3f);
+  }
+  QVERIFY(cam.elevation() >= -90.0f - 1e-3f);
+
+  // Even a huge single stroke (+500 / -500 deg) must stay upright.
+  cam.orbitAround(0.0f, 500.0f, pivot);
+  QVERIFY(cam.upVector().y() >= -1e-4f);
+  cam.orbitAround(0.0f, -500.0f, pivot);
+  QVERIFY(cam.upVector().y() >= -1e-4f);
+}
+
+void CameraParityTests::recoverFromFreeCameraRestoresUpsideDownCamera()
+{
+  CameraController cam;
+  cam.setSceneExtent(220.0f, 220.0f, 120.0f, -220.0f);
+  // Flip upside down around camera-local X (keeps rightVector().y() == 0,
+  // but flips upVector().y() < 0).
+  cam.setFreeCamera(true);
+  cam.orbit(0.0f, 130.0f);
+  QVERIFY(std::abs(cam.rightVector().y()) < 1e-4f);
+  QVERIFY(cam.upVector().y() < -0.1f);
+
+  cam.setFreeCamera(false);
+  cam.recoverFromFreeCamera();
+  QVERIFY(cam.upVector().y() > 0.1f);
+  QVERIFY(std::abs(cam.rightVector().y()) < 1e-4f);
 }
 
 QTEST_MAIN(CameraParityTests)
