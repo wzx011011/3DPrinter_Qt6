@@ -87,6 +87,11 @@ docs/*
 !docs/benchmarks/*
 !docs/benchmarks/charts/
 !docs/benchmarks/charts/*
+# GitHub-published live Metal showcase screenshots
+!docs/assets/
+docs/assets/*
+!docs/assets/showcase/
+!docs/assets/showcase/*
 # perf/waves archive: same-machine A/B report + wave design + UI compare
 !docs/perf-ab-report.md
 !docs/perf-wave2b-design.md

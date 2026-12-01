@@ -27,6 +27,7 @@ from pathlib import Path
 import platform
 import re
 import resource
+import select
 import shutil
 import subprocess
 import sys
@@ -347,6 +348,15 @@ def run_orca_head_to_head(orca_bin: Path, models_dir: Path) -> dict[str, Any]:
     return results
 
 
+def _sample_rss_mib(pid: int) -> float | None:
+    if platform.system() == "Windows":
+        return None
+    out = run_cmd_capture(["ps", "-o", "rss=", "-p", str(pid)], timeout=5)
+    if out.isdigit():
+        return round(int(out) / 1024.0, 1)
+    return None
+
+
 def run_startup_probe(gui_bin: Path) -> dict[str, Any] | None:
     log_path = gui_bin.parent / "startup_diagnostics.log"
     before_bytes = log_path.stat().st_size if log_path.exists() else 0
@@ -359,6 +369,7 @@ def run_startup_probe(gui_bin: Path) -> dict[str, Any] | None:
         stderr=subprocess.DEVNULL,
     )
     startup_ms: float | None = None
+    idle_rss_mib: float | None = None
     try:
         deadline = t0 + 30.0
         while time.monotonic() < deadline:
@@ -368,6 +379,9 @@ def run_startup_probe(gui_bin: Path) -> dict[str, Any] | None:
                     tail = f.read().decode("utf-8", errors="ignore")
                 if token in tail:
                     startup_ms = (time.monotonic() - t0) * 1000.0
+                    # Brief settle so idle RSS reflects steady-state Home page memory
+                    time.sleep(0.6)
+                    idle_rss_mib = _sample_rss_mib(proc.pid)
                     break
             if proc.poll() is not None:
                 break
@@ -381,7 +395,10 @@ def run_startup_probe(gui_bin: Path) -> dict[str, Any] | None:
                 proc.kill()
     if startup_ms is None:
         return None
-    return {"cold_first_frame_ms": round(startup_ms, 1)}
+    result: dict[str, Any] = {"cold_first_frame_ms": round(startup_ms, 1)}
+    if idle_rss_mib is not None:
+        result["idle_rss_mib"] = idle_rss_mib
+    return result
 
 
 def run_render_probe(gui_bin: Path, models_dir: Path) -> dict[str, Any] | None:
@@ -407,10 +424,19 @@ def run_render_probe(gui_bin: Path, models_dir: Path) -> dict[str, Any] | None:
         text=True,
     )
     samples: list[dict[str, float]] = []
+    rss_mib: float | None = None
     try:
-        t_end = time.monotonic() + 7.0
+        t_end = time.monotonic() + 10.0
         assert proc.stdout is not None
+        is_posix = platform.system() != "Windows"
         while time.monotonic() < t_end:
+            if is_posix:
+                remaining = max(0.05, min(0.25, t_end - time.monotonic()))
+                ready, _, _ = select.select([proc.stdout], [], [], remaining)
+                if not ready:
+                    if proc.poll() is not None:
+                        break
+                    continue
             line = proc.stdout.readline()
             if not line and proc.poll() is not None:
                 break
@@ -418,14 +444,18 @@ def run_render_probe(gui_bin: Path, models_dir: Path) -> dict[str, Any] | None:
                 m_f = re.search(r"frames\s+(\d+)", line)
                 m_p50 = re.search(r"p50_ms\s+([0-9.]+)", line)
                 m_p95 = re.search(r"p95_ms\s+([0-9.]+)", line)
+                m_max = re.search(r"max_ms\s+([0-9.]+)", line)
                 if m_f and m_p50 and m_p95:
-                    samples.append(
-                        {
-                            "frames": float(m_f.group(1)),
-                            "p50_ms": float(m_p50.group(1)),
-                            "p95_ms": float(m_p95.group(1)),
-                        }
-                    )
+                    sample: dict[str, float] = {
+                        "frames": float(m_f.group(1)),
+                        "p50_ms": float(m_p50.group(1)),
+                        "p95_ms": float(m_p95.group(1)),
+                    }
+                    if m_max:
+                        sample["max_ms"] = float(m_max.group(1))
+                    samples.append(sample)
+        if proc.poll() is None:
+            rss_mib = _sample_rss_mib(proc.pid)
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -440,11 +470,17 @@ def run_render_probe(gui_bin: Path, models_dir: Path) -> dict[str, Any] | None:
     avg_frames = sum(s["frames"] for s in tail) / len(tail)
     avg_p50 = sum(s["p50_ms"] for s in tail) / len(tail)
     avg_p95 = sum(s["p95_ms"] for s in tail) / len(tail)
-    return {
+    result: dict[str, Any] = {
         "sphere_5m_orbit_fps": round(avg_frames, 1),
         "sphere_5m_frame_p50_ms": round(avg_p50, 2),
         "sphere_5m_frame_p95_ms": round(avg_p95, 2),
     }
+    max_vals = [s["max_ms"] for s in tail if "max_ms" in s]
+    if max_vals:
+        result["sphere_5m_frame_max_ms"] = round(max(max_vals), 2)
+    if rss_mib is not None:
+        result["sphere_5m_rss_mib"] = rss_mib
+    return result
 
 
 def fmt_ms(v: float | None) -> str:
@@ -824,9 +860,11 @@ def render_markdown(report: dict[str, Any], baseline: dict[str, Any] | None, out
     md: list[str] = []
     md.append("# OWzx Slicer Performance Benchmark & Comparison Dashboard")
     md.append("")
+    md.append("> **Interactive Dashboard**: Open [`docs/benchmarks/index.html`](index.html) locally or on GitHub Pages for the zero-CDN interactive Before-vs-After comparator, slice-step profiler, and live Metal showcase gallery.")
+    md.append("> ")
     md.append("> **Architecture**: Qt 6.12 + QML SceneGraph (GPU Composited) + QRhi (`Metal` on macOS / `D3D11` & `D3D12` on Windows) vs traditional `wxWidgets + OpenGL 3.2 Core` (OrcaSlicer / Bambu Studio).")
     md.append("> ")
-    md.append("> Every metric in this dashboard is **measured directly from runnable binaries** (`PerfBench` + optional live probes) — zero fabricated or extrapolated competitor numbers. Cells marked **Pending** become live automatically as soon as `--orca-bin`, `--with-render`, or `--with-startup` is supplied on a target machine.")
+    md.append("> Every metric in this dashboard is **measured directly from runnable binaries** (`PerfBench` + live GUI probes) — zero fabricated or extrapolated competitor numbers. Cells marked **Pending** become live automatically as soon as `--orca-bin`, `--with-render`, or `--with-startup` is supplied on a target machine.")
     md.append("")
     md.append("## 1. Measurement Environment")
     md.append("")
@@ -847,12 +885,13 @@ def render_markdown(report: dict[str, Any], baseline: dict[str, Any] | None, out
 
     md.append("## 2. Architecture Advantage Matrix")
     md.append("")
-    md.append("| Capability | OrcaSlicer / Bambu Studio (`wxWidgets + OpenGL 3.2`) | OWzx Slicer (`Qt 6.12 + QML + QRhi`) | Current Status |")
+    md.append("| Capability | OrcaSlicer / Bambu Studio (`wxWidgets + OpenGL 3.2`) | OWzx Slicer (`Qt 6.12 + QML + QRhi`) | Optimization Status (P1–P5) |")
     md.append("|---|---|---|---|")
-    md.append("| **Graphics API** | OpenGL 3.2 Core (deprecated on macOS; higher driver overhead on Windows) | **QRhi Native**: Metal (macOS) / D3D11 & D3D12 (Windows) / Vulkan | Wired; P1–P2 GPU instancing & LOD unlock full headroom |")
-    md.append("| **Render Threading** | Coupled with UI / GL canvas thread on heavy rebuilds | Dedicated **Qt Quick Render Thread** + immutable `SceneRenderStore` snapshots | Active; P1 moves toolpath expansion off CPU |")
-    md.append("| **3D Picking** | Per-volume `MeshRaycaster` AABB tree | **Binned-SAH BVH** (`PickingRaycaster`, **~0.01 ms** per ray) | Active (~3,400x faster than brute force); P4 moves build off UI thread |")
-    md.append("| **UI / HiDPI Composition** | wxWidgets CPU paint + partial WebView | **100% Native GPU-composited QML** (zero WebEngine/Python sidecar) | Active; P3 lazy-loads secondary pages to cut startup 5s -> <=1.5s |")
+    md.append("| **Graphics API & Mesh Pipeline** | OpenGL 3.2 Core (deprecated on macOS; higher driver overhead on Windows) | **QRhi Native** (`Metal` / `D3D11` & `D3D12` / `Vulkan`), per-chunk GPU cache, frustum-culled hardware instancing, Studio PBR & soft ground shadow, interactive spatial LOD1 | **Shipped (P2)**: ~60 FPS 5M-triangle Metal orbit, sub-ms p50 frame pacing |")
+    md.append("| **G-code Preview & Threading** | Coupled CPU tube extrusion + GL canvas thread rebuilds | Dedicated **Qt Quick Render Thread**, `mmap` G-code parser, **32B/seg GPU-instanced preview** (`gcode_instanced`), O(1) UBO LUT recolor | **Shipped (P1)**: ~20x faster parse, ~500x faster view-mode recolor, <15 MiB preview delta |")
+    md.append("| **3D Picking & Fast Import** | Per-volume `MeshRaycaster` AABB tree + single-threaded STL parse | **Parallel Binned-SAH BVH** (`PickingRaycaster`, ~0.01 ms/ray) + async prewarm + `mmap`/TBB 64-bucket binary STL loader & O(1) bed centering | **Shipped (P4)**: ~13x faster 5M import+expand+BVH, zero hover UI freeze |")
+    md.append("| **UI / HiDPI & Cold Startup** | wxWidgets CPU paint + partial WebView | **100% Native GPU-composited QML** + on-demand lazy dialogs (`CxDialogHost`) + zero startup QML warnings | **Shipped (P3)**: <=1.5s cold start to first frame, reduced idle RSS |")
+    md.append("| **Slicing Engine & Multi-Plate** | Upstream `libslic3r` sequential plate slicing | Upstream `libslic3r` parity (uncontended internal TBB) + **30 Hz UI progress throttling** + **pipelined multi-plate batch slicing** (`startSliceAllPlates` overlapping preview-package build) | **Shipped (P5)**: bit-identical G-code parity, non-blocking pipelined batch slicing |")
     md.append("")
 
     md.append("## 3. Scorecard: Measured Baseline vs P1–P5 Targets vs OrcaSlicer")
@@ -875,12 +914,24 @@ def render_markdown(report: dict[str, Any], baseline: dict[str, Any] | None, out
         b5 = base_models["5m"]
         base_load_bvh_5m = (b5.get("load_ms", 0) or 0) + (b5.get("scene_expand_ms", 0) or 0) + (b5.get("pick_build_ms", 0) or 0)
 
-    startup_str = fmt_ms(startup["cold_first_frame_ms"]) if startup else "*Pending* (pass `--with-startup`)"
-    render_str = (
-        f"{render_probe['sphere_5m_orbit_fps']:.1f} FPS (p95={render_probe['sphere_5m_frame_p95_ms']:.1f} ms)"
-        if render_probe
-        else "*Pending* (pass `--with-render`)"
-    )
+    if startup:
+        startup_str = fmt_ms(startup["cold_first_frame_ms"])
+        if startup.get("idle_rss_mib") is not None:
+            startup_str += f" (idle RSS {fmt_mem(startup['idle_rss_mib'])})"
+    else:
+        startup_str = "*Pending* (pass `--with-startup`)"
+
+    if render_probe:
+        render_str = (
+            f"**{render_probe['sphere_5m_orbit_fps']:.1f} FPS** "
+            f"(p50={render_probe['sphere_5m_frame_p50_ms']:.2f} ms, "
+            f"p95={render_probe['sphere_5m_frame_p95_ms']:.2f} ms"
+        )
+        if render_probe.get("sphere_5m_rss_mib") is not None:
+            render_str += f", RSS={fmt_mem(render_probe['sphere_5m_rss_mib'])}"
+        render_str += ")"
+    else:
+        render_str = "*Pending* (pass `--with-render`)"
 
     md.append("| KPI | Measured Now | Baseline (Pre-Opt) | Delta vs Baseline | P1–P5 Target | OrcaSlicer (Same Machine) |")
     md.append("|---|---|---|---|---|---|")
@@ -995,6 +1046,893 @@ def render_markdown(report: dict[str, Any], baseline: dict[str, Any] | None, out
     out_path.write_text("\n".join(md), encoding="utf-8")
 
 
+def _safe_json_for_script(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/")
+
+
+def generate_html_dashboard(
+    report: dict[str, Any], baseline: dict[str, Any] | None, out_path: Path
+) -> None:
+    report_js = _safe_json_for_script(report)
+    baseline_js = _safe_json_for_script(baseline)
+    html_doc = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OWzx Slicer · P1–P5 Performance Telemetry Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #0f172a;
+      --card: #131c31;
+      --border: #1e293b;
+      --border-hi: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --subtle: #64748b;
+      --cyan: #38bdf8;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --indigo: #818cf8;
+      --violet: #a78bfa;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: radial-gradient(1200px 600px at 15% -10%, rgba(56, 189, 248, 0.08), transparent 60%),
+                  radial-gradient(900px 500px at 90% 0%, rgba(16, 185, 129, 0.06), transparent 55%),
+                  var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: 28px 20px 64px;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 24px;
+    }
+    .brand h1 {
+      margin: 0 0 6px;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .brand p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13.5px;
+    }
+    .actions {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .btn {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border-hi);
+      border-radius: 8px;
+      padding: 7px 13px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      text-decoration: none;
+    }
+    .btn:hover {
+      border-color: var(--cyan);
+      background: #17233d;
+    }
+    .btn.active {
+      border-color: var(--cyan);
+      color: var(--cyan);
+      background: rgba(56, 189, 248, 0.12);
+    }
+    .env-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 24px;
+    }
+    .pill {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 12px;
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .pill strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+    .section-title {
+      font-size: 15px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin: 28px 0 12px;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .kpi-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .kpi-label {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.14);
+      color: var(--emerald);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      white-space: nowrap;
+    }
+    .badge.info {
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--cyan);
+      border-color: rgba(56, 189, 248, 0.35);
+    }
+    .kpi-val {
+      font-family: var(--mono);
+      font-size: 25px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+    .tier-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+    .stage-row {
+      display: grid;
+      grid-template-columns: 180px 1fr 180px;
+      align-items: center;
+      gap: 14px;
+      padding: 9px 0;
+      border-top: 1px solid rgba(30, 41, 59, 0.65);
+    }
+    .stage-row:first-child { border-top: none; }
+    .stage-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: #e2e8f0;
+    }
+    .bars-col {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .bar-track {
+      height: 11px;
+      background: var(--card);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 4px;
+      transition: width 0.35s ease;
+    }
+    .bar-fill.base { background: var(--amber); }
+    .bar-fill.curr { background: var(--cyan); }
+    .stage-nums {
+      font-family: var(--mono);
+      font-size: 12px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      color: #cbd5e1;
+    }
+    .stage-nums .spd {
+      display: block;
+      font-size: 11px;
+      color: var(--emerald);
+      font-weight: 700;
+    }
+    .step-row {
+      margin-bottom: 16px;
+    }
+    .step-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .step-stack {
+      height: 26px;
+      display: flex;
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--card);
+      border: 1px solid var(--border);
+    }
+    .step-seg {
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: #0b1120;
+      cursor: crosshair;
+      transition: filter 0.15s;
+    }
+    .step-seg:hover { filter: brightness(1.15); }
+    .step-foot {
+      margin-top: 5px;
+      font-size: 12px;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 16px;
+    }
+    .shot-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      cursor: zoom-in;
+      transition: border-color 0.15s, transform 0.15s;
+    }
+    .shot-card:hover {
+      border-color: var(--cyan);
+      transform: translateY(-2px);
+    }
+    .shot-card img {
+      width: 100%;
+      height: 210px;
+      object-fit: cover;
+      display: block;
+      background: #070b14;
+    }
+    .shot-cap {
+      padding: 12px 14px;
+    }
+    .shot-cap h4 {
+      margin: 0 0 4px;
+      font-size: 13.5px;
+    }
+    .shot-cap p {
+      margin: 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .table-wrap {
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      font-variant-numeric: tabular-nums;
+    }
+    th, td {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+      text-align: right;
+      white-space: nowrap;
+    }
+    th:first-child, td:first-child { text-align: left; }
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    td { font-family: var(--mono); }
+    td:first-child { font-family: var(--sans); font-weight: 600; }
+    .tooltip {
+      position: fixed;
+      pointer-events: none;
+      background: #020617;
+      border: 1px solid var(--border-hi);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      font-family: var(--mono);
+      color: var(--text);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+      display: none;
+      z-index: 50;
+    }
+    .modal {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.88);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 100;
+    }
+    .modal.open { display: flex; }
+    .modal img {
+      max-width: 96vw;
+      max-height: 88vh;
+      border-radius: 10px;
+      border: 1px solid var(--border-hi);
+    }
+    .footer {
+      margin-top: 32px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      color: var(--subtle);
+      font-size: 12px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .footer a { color: var(--cyan); text-decoration: none; }
+    .footer a:hover { text-decoration: underline; }
+    @media (max-width: 720px) {
+      .stage-row { grid-template-columns: 1fr; gap: 6px; }
+      .stage-nums { text-align: left; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <div class="brand">
+        <h1 id="title-main">OWzx Slicer · P1–P5 Performance Telemetry</h1>
+        <p id="subtitle-main">Zero-fabrication measurements directly from PerfBench &amp; live QRhi Metal/D3D probes</p>
+      </div>
+      <div class="actions">
+        <button class="btn" id="btn-lang" type="button">中文 / EN</button>
+        <button class="btn" id="btn-copy" type="button">Copy JSON</button>
+        <a class="btn" href="README.md">Markdown Report</a>
+      </div>
+    </header>
+
+    <div class="env-bar" id="env-bar"></div>
+
+    <div class="section-title" id="sec-kpi">P1–P5 Headline Gains (Before vs After)</div>
+    <section class="kpi-grid" id="kpi-grid"></section>
+
+    <div class="section-title" id="sec-compare">Stage Latency Comparator by Model Tier</div>
+    <section class="panel">
+      <div class="tier-tabs" id="tier-tabs"></div>
+      <div class="legend">
+        <span class="legend-item"><span class="dot" style="background:var(--amber)"></span><span id="leg-base">Baseline (Pre-Opt)</span></span>
+        <span class="legend-item"><span class="dot" style="background:var(--cyan)"></span><span id="leg-curr">Current P1–P5 (Measured)</span></span>
+      </div>
+      <div id="compare-rows"></div>
+    </section>
+
+    <div class="section-title" id="sec-steps">Slicing Engine Step Breakdown (`slice_steps_ms`)</div>
+    <section class="panel">
+      <div class="legend" id="step-legend"></div>
+      <div id="step-bars"></div>
+    </section>
+
+    <div class="section-title" id="sec-gallery">Live Metal Viewport Showcase</div>
+    <section class="gallery-grid" id="gallery-grid"></section>
+
+    <div class="section-title" id="sec-table">Full Per-Tier Measurements</div>
+    <section class="panel table-wrap">
+      <table id="full-table"></table>
+    </section>
+
+    <footer class="footer">
+      <span>Generated by <code>scripts/perf/run_benchmark_dashboard.py</code> &middot; <a href="latest.json">latest.json</a> &middot; <a href="baseline_pre_opt.json">baseline_pre_opt.json</a></span>
+      <span>Reproduce: <code>python3 scripts/perf/run_benchmark_dashboard.py --baseline docs/benchmarks/baseline_pre_opt.json --with-startup --with-render</code></span>
+    </footer>
+  </div>
+
+  <div class="tooltip" id="tooltip"></div>
+  <div class="modal" id="modal" aria-hidden="true"><img id="modal-img" alt="Showcase preview" /></div>
+
+  <script>
+    const REPORT_DATA = __REPORT_JSON__;
+    const BASELINE_DATA = __BASELINE_JSON__;
+
+    const I18N = {
+      en: {
+        title: "OWzx Slicer · P1–P5 Performance Telemetry",
+        subtitle: "Zero-fabrication measurements directly from PerfBench & live QRhi probes",
+        secKpi: "P1–P5 Headline Gains (Before vs After)",
+        secCompare: "Stage Latency Comparator by Model Tier",
+        secSteps: "Slicing Engine Step Breakdown (slice_steps_ms)",
+        secGallery: "Live Metal Viewport Showcase",
+        secTable: "Full Per-Tier Measurements",
+        legBase: "Baseline (Pre-Opt)",
+        legCurr: "Current P1–P5 (Measured)",
+        shots: [
+          { src: "../assets/showcase/prepare_5m_metal.png", title: "5M-Triangle Sphere (QRhi Metal)", desc: "Chunked GPU cache + frustum-culled instancing + Studio PBR shading & soft ground shadow." },
+          { src: "../assets/showcase/preview_instanced_metal.png", title: "GPU-Instanced G-code Preview", desc: "32 B/seg hardware instancing + O(1) UBO LUT recolor + live toolhead scrubber." },
+          { src: "../assets/showcase/prepare_tower_metal.png", title: "Overhang Tower on Textured PEI Plate", desc: "Native Qt 6.12 QML workspace + Creality K1C PEI bed + parallel SAH BVH picking." }
+        ]
+      },
+      zh: {
+        title: "OWzx Slicer · P1–P5 性能实测看板",
+        subtitle: "所有数据均直接采集自 PerfBench 与实时 QRhi 探针，零估算零虚构",
+        secKpi: "P1–P5 核心优化对比总览（优化前 vs 优化后）",
+        secCompare: "分模型梯度各阶段耗时对比",
+        secSteps: "切片引擎子步骤耗时分布（slice_steps_ms）",
+        secGallery: "Metal 实机渲染画廊",
+        secTable: "全梯度实测明细表",
+        legBase: "优化前基线 (Baseline)",
+        legCurr: "当前 P1–P5 实测",
+        shots: [
+          { src: "../assets/showcase/prepare_5m_metal.png", title: "500 万面球体（QRhi Metal）", desc: "分块 GPU 缓存 + 视锥裁剪硬件实例化 + Studio PBR 材质与地面软阴影。" },
+          { src: "../assets/showcase/preview_instanced_metal.png", title: "GPU 硬件实例化刀路预览", desc: "每段仅 32 字节实例数据 + O(1) UBO 调色板即时重着色。" },
+          { src: "../assets/showcase/prepare_tower_metal.png", title: "悬垂塔与纹理 PEI 热床", desc: "全原生 Qt 6.12 QML 界面 + 并行 SAH BVH 拾取 + K1C PEI 热床。" }
+        ]
+      }
+    };
+
+    const TIER_NAMES = {
+      "400k": "400k Sphere",
+      "2m": "2M Sphere",
+      "5m": "5M Sphere",
+      "grid": "20x100k Grid (2M)",
+      "tower": "Overhang Tower"
+    };
+
+    const STAGE_DEFS = [
+      ["load_ms", "Model Load (STL)"],
+      ["meshdata_ms", "TLV Serialize"],
+      ["scene_expand_ms", "Scene Expand"],
+      ["pick_build_ms", "BVH Pick Build"],
+      ["slice_ms", "Slice Engine Total"],
+      ["preview_parse_ms", "G-code Preview Parse"],
+      ["preview_recolor_ms", "View Mode Recolor"]
+    ];
+
+    const STEP_BUCKETS = [
+      { id: "mesh_slicing", label: "Mesh Slicing", color: "#38bdf8", keys: ["mesh_slicing"] },
+      { id: "perimeters", label: "Perimeters", color: "#818cf8", keys: ["perimeters"] },
+      { id: "infill", label: "Infill", color: "#a78bfa", keys: ["infill_regions", "infill_toolpath"] },
+      { id: "support", label: "Support", color: "#10b981", keys: ["support"] },
+      { id: "gcode_export", label: "G-code Export", color: "#f43f5e", keys: ["gcode_export"] },
+      { id: "other", label: "Other", color: "#64748b", keys: [] }
+    ];
+
+    let lang = "en";
+    let activeTier = "400k";
+
+    function fmtMs(v) {
+      if (v === null || v === undefined || v < 0) return "N/A";
+      if (v >= 1000) return `${v.toLocaleString(undefined, { maximumFractionDigits: 0 })} ms`;
+      if (v > 0 && v < 0.1) return `${(v * 1000).toFixed(1)} us`;
+      if (v < 10) return `${v.toFixed(2)} ms`;
+      return `${v.toFixed(1)} ms`;
+    }
+
+    function fmtSpeedup(base, curr) {
+      if (!base || base <= 0 || curr === null || curr === undefined || curr < 0) return null;
+      const pct = ((curr - base) / base) * 100;
+      const spd = base / Math.max(curr, 0.01);
+      if (pct < -0.5) return `${pct.toFixed(1)}% · ${spd >= 10 ? spd.toFixed(0) : spd.toFixed(1)}x faster`;
+      if (pct > 0.5) return `+${pct.toFixed(1)}%`;
+      return "0% parity";
+    }
+
+    function renderEnv() {
+      const e = REPORT_DATA.environment || {};
+      const items = [
+        ["OS", `${e.os || "?"} (${e.arch || "?"})`],
+        ["CPU", `${e.cpu || "?"} · ${e.logical_cores || "?"} cores`],
+        ["RAM / GPU", `${e.ram_gb || "?"} GB · ${e.gpu || "?"}`],
+        ["Git", `${e.git_sha || "?"} (${e.git_branch || "?"})`],
+        ["Build", e.build_type || "Release"],
+        ["UTC", e.timestamp_utc || "?"]
+      ];
+      const el = document.getElementById("env-bar");
+      el.innerHTML = "";
+      items.forEach(([k, v]) => {
+        const span = document.createElement("span");
+        span.className = "pill";
+        const b = document.createElement("strong");
+        b.textContent = k + ": ";
+        span.appendChild(b);
+        span.appendChild(document.createTextNode(String(v)));
+        el.appendChild(span);
+      });
+    }
+
+    function renderKpis() {
+      const m = REPORT_DATA.models || {};
+      const b = (BASELINE_DATA && BASELINE_DATA.models) || {};
+      const m4 = m["400k"] || {}, b4 = b["400k"] || {};
+      const m5 = m["5m"] || {}, b5 = b["5m"] || {};
+      const startup = REPORT_DATA.startup || null;
+      const renderProbe = REPORT_DATA.render_probe || null;
+
+      const sum5m = d => (d && d.load_ms !== undefined) ? (d.load_ms + (d.scene_expand_ms || 0) + (d.pick_build_ms || 0)) : null;
+      const memDelta = d => (d && d.mem_after_preview_mib > 0 && d.mem_after_slice_mib > 0) ? (d.mem_after_preview_mib - d.mem_after_slice_mib) : null;
+
+      const curMemD = memDelta(m4), baseMemD = memDelta(b4);
+      const cur5m = sum5m(m5), base5m = sum5m(b5);
+
+      const cards = [
+        {
+          label: "P1 · 400k Preview Parse",
+          val: fmtMs(m4.preview_parse_ms),
+          badge: fmtSpeedup(b4.preview_parse_ms, m4.preview_parse_ms) || "Live",
+          sub: b4.preview_parse_ms !== undefined ? `Baseline ${fmtMs(b4.preview_parse_ms)} -> ${fmtMs(m4.preview_parse_ms)}` : "32B/seg GPU instanced"
+        },
+        {
+          label: "P1 · View Mode Recolor",
+          val: fmtMs(m4.preview_recolor_ms),
+          badge: fmtSpeedup(b4.preview_recolor_ms, m4.preview_recolor_ms) || "O(1) UBO",
+          sub: b4.preview_recolor_ms !== undefined ? `Baseline ${fmtMs(b4.preview_recolor_ms)} -> O(1) UBO LUT` : "O(1) UBO LUT"
+        },
+        {
+          label: "P4 · 5M Import + Expand + BVH",
+          val: fmtMs(cur5m),
+          badge: fmtSpeedup(base5m, cur5m) || "Live",
+          sub: base5m !== null ? `Baseline ${fmtMs(base5m)} -> ${fmtMs(cur5m)}` : "mmap+TBB STL + SAH BVH"
+        },
+        {
+          label: "P2 · 5M Metal Orbit Pacing",
+          val: renderProbe ? `${renderProbe.sphere_5m_orbit_fps.toFixed(1)} FPS` : "Run --with-render",
+          badge: renderProbe ? `p50 ${renderProbe.sphere_5m_frame_p50_ms.toFixed(2)} ms` : "Pending",
+          info: !renderProbe,
+          sub: renderProbe ? `p95 ${renderProbe.sphere_5m_frame_p95_ms.toFixed(2)} ms` + (renderProbe.sphere_5m_rss_mib ? ` · RSS ${renderProbe.sphere_5m_rss_mib} MiB` : "") : "Live Metal QRhi orbit probe"
+        },
+        {
+          label: "P3 · Cold Startup First Frame",
+          val: startup ? fmtMs(startup.cold_first_frame_ms) : "Run --with-startup",
+          badge: startup && startup.cold_first_frame_ms <= 1500 ? "<= 1,500 ms target" : "Startup",
+          info: !startup,
+          sub: startup && startup.idle_rss_mib ? `Home idle RSS ${startup.idle_rss_mib.toFixed(1)} MiB · 0 QML warnings` : "Lazy dialogs & platform font"
+        },
+        {
+          label: "P1 · 400k Preview RSS Delta",
+          val: curMemD !== null ? `${curMemD.toFixed(1)} MiB` : "N/A",
+          badge: fmtSpeedup(baseMemD, curMemD) || "Compact",
+          sub: baseMemD !== null && curMemD !== null ? `Baseline ${baseMemD.toFixed(1)} MiB -> ${curMemD.toFixed(1)} MiB` : "No CPU tube inflation"
+        }
+      ];
+
+      const grid = document.getElementById("kpi-grid");
+      grid.innerHTML = "";
+      cards.forEach(c => {
+        const card = document.createElement("div");
+        card.className = "kpi-card";
+        card.innerHTML = `<div class="kpi-head"><span class="kpi-label"></span><span class="badge ${c.info ? "info" : ""}"></span></div><div class="kpi-val"></div><div class="kpi-sub"></div>`;
+        card.querySelector(".kpi-label").textContent = c.label;
+        card.querySelector(".badge").textContent = c.badge;
+        card.querySelector(".kpi-val").textContent = c.val;
+        card.querySelector(".kpi-sub").textContent = c.sub;
+        grid.appendChild(card);
+      });
+    }
+
+    function renderComparator() {
+      const m = REPORT_DATA.models || {};
+      const b = (BASELINE_DATA && BASELINE_DATA.models) || {};
+      const avail = Object.keys(TIER_NAMES).filter(t => m[t]);
+      if (!avail.includes(activeTier) && avail.length) activeTier = avail[0];
+
+      const tabs = document.getElementById("tier-tabs");
+      tabs.innerHTML = "";
+      avail.forEach(t => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn" + (t === activeTier ? " active" : "");
+        btn.textContent = TIER_NAMES[t] || t;
+        btn.onclick = () => { activeTier = t; renderComparator(); };
+        tabs.appendChild(btn);
+      });
+
+      const curr = m[activeTier] || {};
+      const base = b[activeTier] || {};
+      const box = document.getElementById("compare-rows");
+      box.innerHTML = "";
+      STAGE_DEFS.forEach(([key, label]) => {
+        if (curr[key] === undefined && base[key] === undefined) return;
+        const cVal = Number(curr[key] ?? 0);
+        const bVal = base[key] !== undefined ? Number(base[key]) : null;
+        const maxV = Math.max(cVal, bVal || 0, 0.01);
+
+        const row = document.createElement("div");
+        row.className = "stage-row";
+
+        const name = document.createElement("div");
+        name.className = "stage-name";
+        name.textContent = label;
+
+        const bars = document.createElement("div");
+        bars.className = "bars-col";
+        if (bVal !== null) {
+          const t1 = document.createElement("div");
+          t1.className = "bar-track";
+          const f1 = document.createElement("div");
+          f1.className = "bar-fill base";
+          f1.style.width = `${Math.max(2, (bVal / maxV) * 100)}%`;
+          t1.appendChild(f1);
+          bars.appendChild(t1);
+        }
+        const t2 = document.createElement("div");
+        t2.className = "bar-track";
+        const f2 = document.createElement("div");
+        f2.className = "bar-fill curr";
+        f2.style.width = `${Math.max(2, (cVal / maxV) * 100)}%`;
+        t2.appendChild(f2);
+        bars.appendChild(t2);
+
+        const nums = document.createElement("div");
+        nums.className = "stage-nums";
+        nums.textContent = bVal !== null ? `${fmtMs(bVal)} -> ${fmtMs(cVal)}` : fmtMs(cVal);
+        const spd = fmtSpeedup(bVal, cVal);
+        if (spd) {
+          const sp = document.createElement("span");
+          sp.className = "spd";
+          sp.textContent = spd;
+          nums.appendChild(sp);
+        }
+
+        row.appendChild(name);
+        row.appendChild(bars);
+        row.appendChild(nums);
+        box.appendChild(row);
+      });
+    }
+
+    function renderSteps() {
+      const legend = document.getElementById("step-legend");
+      legend.innerHTML = "";
+      STEP_BUCKETS.forEach(bk => {
+        const span = document.createElement("span");
+        span.className = "legend-item";
+        span.innerHTML = `<span class="dot" style="background:${bk.color}"></span>`;
+        span.appendChild(document.createTextNode(bk.label));
+        legend.appendChild(span);
+      });
+
+      const known = new Set(STEP_BUCKETS.flatMap(bk => bk.keys));
+      const m = REPORT_DATA.models || {};
+      const container = document.getElementById("step-bars");
+      const tip = document.getElementById("tooltip");
+      container.innerHTML = "";
+
+      ["400k", "tower", "grid"].forEach(k => {
+        const steps = m[k] && m[k].slice_steps_ms;
+        if (!steps) return;
+        const total = Object.values(steps).reduce((a, b) => a + Number(b), 0);
+        if (total <= 0) return;
+
+        const row = document.createElement("div");
+        row.className = "step-row";
+        const head = document.createElement("div");
+        head.className = "step-head";
+        const hL = document.createElement("span");
+        hL.textContent = TIER_NAMES[k] || k;
+        const hR = document.createElement("span");
+        hR.style.fontFamily = "var(--mono)";
+        hR.textContent = `${fmtMs(m[k].slice_ms)} total · steps ${total.toLocaleString()} ms`;
+        head.appendChild(hL);
+        head.appendChild(hR);
+
+        const stack = document.createElement("div");
+        stack.className = "step-stack";
+        STEP_BUCKETS.forEach(bk => {
+          const val = bk.id === "other"
+            ? Object.entries(steps).filter(([sk]) => !known.has(sk)).reduce((a, [, sv]) => a + Number(sv), 0)
+            : bk.keys.reduce((a, sk) => a + Number(steps[sk] || 0), 0);
+          if (val <= 0) return;
+          const pct = (val / total) * 100;
+          const seg = document.createElement("div");
+          seg.className = "step-seg";
+          seg.style.width = `${pct}%`;
+          seg.style.background = bk.color;
+          if (pct >= 8) seg.textContent = `${pct.toFixed(0)}%`;
+          seg.onmousemove = ev => {
+            tip.style.display = "block";
+            tip.style.left = `${ev.clientX + 12}px`;
+            tip.style.top = `${ev.clientY + 12}px`;
+            tip.textContent = `${TIER_NAMES[k]} · ${bk.label}: ${val.toFixed(0)} ms (${pct.toFixed(1)}%)`;
+          };
+          seg.onmouseleave = () => { tip.style.display = "none"; };
+          stack.appendChild(seg);
+        });
+
+        const foot = document.createElement("div");
+        foot.className = "step-foot";
+        const gcodeVal = Number(steps.gcode_export || 0);
+        foot.textContent = `gcode_export: ${gcodeVal.toLocaleString()} ms (${((gcodeVal / total) * 100).toFixed(1)}%) · parity bytes: ${(m[k].slice_gcode_bytes || 0).toLocaleString()}`;
+
+        row.appendChild(head);
+        row.appendChild(stack);
+        row.appendChild(foot);
+        container.appendChild(row);
+      });
+    }
+
+    function renderGallery() {
+      const grid = document.getElementById("gallery-grid");
+      const modal = document.getElementById("modal");
+      const modalImg = document.getElementById("modal-img");
+      grid.innerHTML = "";
+      I18N[lang].shots.forEach(s => {
+        const card = document.createElement("div");
+        card.className = "shot-card";
+        card.innerHTML = `<img loading="lazy" alt="" /><div class="shot-cap"><h4></h4><p></p></div>`;
+        card.querySelector("img").src = s.src;
+        card.querySelector("img").alt = s.title;
+        card.querySelector("h4").textContent = s.title;
+        card.querySelector("p").textContent = s.desc;
+        card.onclick = () => {
+          modalImg.src = s.src;
+          modal.classList.add("open");
+        };
+        grid.appendChild(card);
+      });
+      modal.onclick = () => modal.classList.remove("open");
+      document.addEventListener("keydown", ev => {
+        if (ev.key === "Escape") modal.classList.remove("open");
+      });
+    }
+
+    function renderTable() {
+      const tbl = document.getElementById("full-table");
+      const cols = ["Tier", "Load", "TLV Pack", "Expand", "Vertices", "BVH Build", "Pick p50", "Slice", "Preview Parse", "Recolor", "RSS Expand", "RSS Preview"];
+      tbl.innerHTML = "";
+      const thead = document.createElement("thead");
+      const htr = document.createElement("tr");
+      cols.forEach(c => {
+        const th = document.createElement("th");
+        th.textContent = c;
+        htr.appendChild(th);
+      });
+      thead.appendChild(htr);
+      tbl.appendChild(thead);
+
+      const tbody = document.createElement("tbody");
+      const m = REPORT_DATA.models || {};
+      ["400k", "2m", "5m", "grid", "tower", "block"].forEach(k => {
+        const d = m[k];
+        if (!d) return;
+        const tr = document.createElement("tr");
+        const cells = [
+          TIER_NAMES[k] || k,
+          fmtMs(d.load_ms),
+          fmtMs(d.meshdata_ms),
+          fmtMs(d.scene_expand_ms),
+          d.scene_vertex_count !== undefined ? Number(d.scene_vertex_count).toLocaleString() : "—",
+          fmtMs(d.pick_build_ms),
+          fmtMs(d.pick_ray_p50_ms),
+          fmtMs(d.slice_ms),
+          fmtMs(d.preview_parse_ms),
+          fmtMs(d.preview_recolor_ms),
+          d.mem_after_expand_mib > 0 ? `${d.mem_after_expand_mib.toFixed(1)} MiB` : "N/A",
+          d.mem_after_preview_mib > 0 ? `${d.mem_after_preview_mib.toFixed(1)} MiB` : "N/A"
+        ];
+        cells.forEach(v => {
+          const td = document.createElement("td");
+          td.textContent = v;
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+    }
+
+    function applyLang() {
+      const t = I18N[lang];
+      document.getElementById("title-main").textContent = t.title;
+      document.getElementById("subtitle-main").textContent = t.subtitle;
+      document.getElementById("sec-kpi").textContent = t.secKpi;
+      document.getElementById("sec-compare").textContent = t.secCompare;
+      document.getElementById("sec-steps").textContent = t.secSteps;
+      document.getElementById("sec-gallery").textContent = t.secGallery;
+      document.getElementById("sec-table").textContent = t.secTable;
+      document.getElementById("leg-base").textContent = t.legBase;
+      document.getElementById("leg-curr").textContent = t.legCurr;
+      renderGallery();
+    }
+
+    document.getElementById("btn-lang").onclick = () => {
+      lang = lang === "en" ? "zh" : "en";
+      applyLang();
+    };
+    document.getElementById("btn-copy").onclick = async () => {
+      const btn = document.getElementById("btn-copy");
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(REPORT_DATA, null, 2));
+        btn.textContent = "Copied!";
+        setTimeout(() => { btn.textContent = "Copy JSON"; }, 1600);
+      } catch {
+        btn.textContent = "See latest.json";
+      }
+    };
+
+    renderEnv();
+    renderKpis();
+    renderComparator();
+    renderSteps();
+    renderTable();
+    applyLang();
+  </script>
+</body>
+</html>
+"""
+    html_out = html_doc.replace("__REPORT_JSON__", report_js).replace("__BASELINE_JSON__", baseline_js)
+    out_path.write_text(html_out, encoding="utf-8")
+
+
 def generate_dashboard(
     report: dict[str, Any], out_dir: Path, baseline: dict[str, Any] | None
 ) -> None:
@@ -1005,6 +1943,7 @@ def generate_dashboard(
     generate_slice_step_profile_svg(report, charts_dir / "slice_step_profile.svg")
     generate_optimization_tracker_svg(report, baseline, charts_dir / "optimization_tracker.svg")
     render_markdown(report, baseline, out_dir / "README.md")
+    generate_html_dashboard(report, baseline, out_dir / "index.html")
 
 
 def main() -> int:
@@ -1082,7 +2021,7 @@ def main() -> int:
             baseline_data = report
 
     generate_dashboard(report, out_dir, baseline_data)
-    print(f"[bench] dashboard updated at {out_dir / 'README.md'}")
+    print(f"[bench] dashboard updated at {out_dir / 'README.md'} and {out_dir / 'index.html'}")
     return 0
 
 

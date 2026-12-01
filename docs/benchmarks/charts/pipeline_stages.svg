@@ -14,58 +14,58 @@
   <text x="24" y="102" class="sec">400k Sphere (Standard Bench + Slice)</text>
   <text x="190" y="132" text-anchor="end" class="label">Model Load (STL)</text>
   <rect x="200" y="119" width="500" height="18" rx="4" fill="#1e293b"/>
-  <rect x="200" y="119" width="347.2" height="18" rx="4" fill="#38bdf8"/>
-  <text x="712" y="132" class="val">525.0 ms</text>
+  <rect x="200" y="119" width="25.8" height="18" rx="4" fill="#38bdf8"/>
+  <text x="712" y="132" class="val">33.0 ms</text>
   <text x="190" y="164" text-anchor="end" class="label">TLV Serialize</text>
   <rect x="200" y="151" width="500" height="18" rx="4" fill="#1e293b"/>
   <text x="712" y="164" class="val">0.0 ms</text>
   <text x="190" y="196" text-anchor="end" class="label">Scene Expand</text>
   <rect x="200" y="183" width="500" height="18" rx="4" fill="#1e293b"/>
-  <rect x="200" y="183" width="21.2" height="18" rx="4" fill="#818cf8"/>
-  <text x="712" y="196" class="val">32.0 ms</text>
+  <rect x="200" y="183" width="3.0" height="18" rx="4" fill="#818cf8"/>
+  <text x="712" y="196" class="val">2.0 ms</text>
   <text x="190" y="228" text-anchor="end" class="label">BVH Pick Build</text>
   <rect x="200" y="215" width="500" height="18" rx="4" fill="#1e293b"/>
-  <rect x="200" y="215" width="95.2" height="18" rx="4" fill="#a78bfa"/>
-  <text x="712" y="228" class="val">144.0 ms</text>
+  <rect x="200" y="215" width="17.2" height="18" rx="4" fill="#a78bfa"/>
+  <text x="712" y="228" class="val">22.0 ms</text>
   <text x="190" y="260" text-anchor="end" class="label">Total Slice (Engine)</text>
   <rect x="200" y="247" width="500" height="18" rx="4" fill="#1e293b"/>
-  <rect x="200" y="247" width="388.2" height="18" rx="4" fill="#f59e0b"/>
-  <text x="712" y="260" class="val">587.0 ms</text>
+  <rect x="200" y="247" width="500.0" height="18" rx="4" fill="#f59e0b"/>
+  <text x="712" y="260" class="val">639.0 ms</text>
   <text x="190" y="292" text-anchor="end" class="label">Preview Parse (G-code)</text>
   <rect x="200" y="279" width="500" height="18" rx="4" fill="#1e293b"/>
-  <rect x="200" y="279" width="500.0" height="18" rx="4" fill="#f43f5e"/>
-  <text x="712" y="292" class="val">756.0 ms</text>
+  <rect x="200" y="279" width="29.7" height="18" rx="4" fill="#f43f5e"/>
+  <text x="712" y="292" class="val">38.0 ms</text>
   <text x="190" y="324" text-anchor="end" class="label">View Mode Recolor</text>
   <rect x="200" y="311" width="500" height="18" rx="4" fill="#1e293b"/>
-  <rect x="200" y="311" width="3.3" height="18" rx="4" fill="#10b981"/>
-  <text x="712" y="324" class="val">5.01 ms</text>
+  <rect x="200" y="311" width="3.0" height="18" rx="4" fill="#10b981"/>
+  <text x="712" y="324" class="val">0.01 ms</text>
   <text x="24" y="370" class="sec">20x100k Multi-Island Grid (2M Tris)</text>
   <text x="190" y="400" text-anchor="end" class="label">Model Load (STL)</text>
   <rect x="200" y="387" width="500" height="18" rx="4" fill="#1e293b"/>
-  <rect x="200" y="387" width="83.3" height="18" rx="4" fill="#38bdf8"/>
-  <text x="712" y="400" class="val">394.0 ms</text>
+  <rect x="200" y="387" width="24.4" height="18" rx="4" fill="#38bdf8"/>
+  <text x="712" y="400" class="val">131.0 ms</text>
   <text x="190" y="432" text-anchor="end" class="label">TLV Serialize</text>
   <rect x="200" y="419" width="500" height="18" rx="4" fill="#1e293b"/>
   <rect x="200" y="419" width="3.0" height="18" rx="4" fill="#60a5fa"/>
-  <text x="712" y="432" class="val">5.0 ms</text>
+  <text x="712" y="432" class="val">4.0 ms</text>
   <text x="190" y="464" text-anchor="end" class="label">Scene Expand</text>
   <rect x="200" y="451" width="500" height="18" rx="4" fill="#1e293b"/>
-  <rect x="200" y="451" width="35.1" height="18" rx="4" fill="#818cf8"/>
-  <text x="712" y="464" class="val">166.0 ms</text>
+  <rect x="200" y="451" width="3.0" height="18" rx="4" fill="#818cf8"/>
+  <text x="712" y="464" class="val">11.0 ms</text>
   <text x="190" y="496" text-anchor="end" class="label">BVH Pick Build</text>
   <rect x="200" y="483" width="500" height="18" rx="4" fill="#1e293b"/>
-  <rect x="200" y="483" width="166.1" height="18" rx="4" fill="#a78bfa"/>
-  <text x="712" y="496" class="val">786.0 ms</text>
+  <rect x="200" y="483" width="17.9" height="18" rx="4" fill="#a78bfa"/>
+  <text x="712" y="496" class="val">96.0 ms</text>
   <text x="190" y="528" text-anchor="end" class="label">Total Slice (Engine)</text>
   <rect x="200" y="515" width="500" height="18" rx="4" fill="#1e293b"/>
   <rect x="200" y="515" width="500.0" height="18" rx="4" fill="#f59e0b"/>
-  <text x="712" y="528" class="val">2,366.0 ms</text>
+  <text x="712" y="528" class="val">2,684.0 ms</text>
   <text x="190" y="560" text-anchor="end" class="label">Preview Parse (G-code)</text>
   <rect x="200" y="547" width="500" height="18" rx="4" fill="#1e293b"/>
-  <rect x="200" y="547" width="380.6" height="18" rx="4" fill="#f43f5e"/>
-  <text x="712" y="560" class="val">1,801.0 ms</text>
+  <rect x="200" y="547" width="18.1" height="18" rx="4" fill="#f43f5e"/>
+  <text x="712" y="560" class="val">97.0 ms</text>
   <text x="190" y="592" text-anchor="end" class="label">View Mode Recolor</text>
   <rect x="200" y="579" width="500" height="18" rx="4" fill="#1e293b"/>
   <rect x="200" y="579" width="3.0" height="18" rx="4" fill="#10b981"/>
-  <text x="712" y="592" class="val">12.91 ms</text>
+  <text x="712" y="592" class="val">0.01 ms</text>
 </svg>
