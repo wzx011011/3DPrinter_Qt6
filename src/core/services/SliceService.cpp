@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <stdexcept>
 
 namespace
@@ -89,6 +90,17 @@ void initSlic3rPathsOnGuiThread()
   Slic3r::set_temporary_dir(tempDir.toStdString());
   Slic3r::set_data_dir(appDir.toStdString());
   Slic3r::set_resources_dir((appDir + QStringLiteral("/resources")).toStdString());
+}
+
+// Upstream libslic3r holds process-global mutable static state (e.g.
+// Slic3r::Extruder::m_share_E and m_share_retracted) mutated without locks
+// during Print::_make_skirt() and Print::export_gcode(). Serialize the
+// libslic3r critical section so each plate runs with uncontended internal TBB
+// threads and zero data races, while post-slice preview building overlaps.
+std::mutex &slic3rEngineMutex()
+{
+  static std::mutex mutex;
+  return mutex;
 }
 
 SlicePlateJobOutput executePlateSliceJob(
@@ -165,6 +177,10 @@ SlicePlateJobOutput executePlateSliceJob(
       if (totalVolumes == 0)
         throw std::runtime_error("cloned model has 0 volumes (mesh data missing)");
     }
+    if (cancelFlag && cancelFlag->load())
+      throw std::runtime_error("Slicing cancelled");
+
+    std::unique_lock<std::mutex> engineLock(slic3rEngineMutex());
     if (cancelFlag && cancelFlag->load())
       throw std::runtime_error("Slicing cancelled");
 
@@ -269,6 +285,7 @@ SlicePlateJobOutput executePlateSliceJob(
 
     stepRecorder->record(QLatin1String(OWzx::kStepTimelineDoneKey),
                          QObject::tr("Slice worker finished"), 100);
+    engineLock.unlock();
 
     if (job.buildPreviewPackage && !processorResult->moves.empty()) {
       out.previewPackage = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(
@@ -1401,11 +1418,11 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
   slicing_ = true;
   sliceState_ = State::Slicing;
   progress_ = 0;
-  statusLabel_ = QObject::tr("Slicing %1 plates in parallel").arg(int(jobs->size()));
+  statusLabel_ = QObject::tr("Slicing %1 plates").arg(int(jobs->size()));
   activeCancelFlag_ = std::make_shared<std::atomic_bool>(false);
   activeTargetPlateIndex_ = jobs->front().targetPlateIndex;
   activeTargetResultKey_ = jobs->front().targetResultKey;
-  qInfo("[SliceService] parallel slice start plates=%d source=%s",
+  qInfo("[SliceService] batch slice start plates=%d source=%s",
         int(jobs->size()), sourcePath.toUtf8().constData());
   emit slicingChanged();
   emit progressChanged();
@@ -1430,9 +1447,7 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
   auto completedAtomic = std::make_shared<std::atomic_int>(0);
   const auto cancelFlag = activeCancelFlag_;
   const QPointer<SliceService> receiver(this);
-  const int idealCores = qMax(2, QThread::idealThreadCount());
-  const int maxConcurrent = std::clamp(idealCores / 4, 2, 4);
-  const int workerCount = std::min<int>(int(jobs->size()), maxConcurrent);
+  const int workerCount = std::min<int>(int(jobs->size()), 2);
 
   parallelSliceFutures_.reserve(workerCount);
   for (int w = 0; w < workerCount; ++w) {
