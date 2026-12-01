@@ -20,29 +20,29 @@
   <text x="228" y="144" text-anchor="end" class="label">P1: Preview Parse (400k)</text>
   <rect x="240" y="124" width="480.0" height="12" rx="3" fill="#f59e0b"/>
   <text x="728.0" y="134" class="val">756.0 ms</text>
-  <rect x="240" y="140" width="21.0" height="12" rx="3" fill="#38bdf8"/>
-  <text x="269.0" y="150" class="val">33.0 ms</text>
+  <rect x="240" y="140" width="22.2" height="12" rx="3" fill="#38bdf8"/>
+  <text x="270.2" y="150" class="val">35.0 ms</text>
   <rect x="240" y="156" width="31.7" height="12" rx="3" fill="#10b981"/>
   <text x="279.7" y="166" class="val">&lt;= 50 ms</text>
   <text x="228" y="212" text-anchor="end" class="label">P1: Preview Memory Delta (400k)</text>
   <rect x="240" y="192" width="480.0" height="12" rx="3" fill="#f59e0b"/>
   <text x="728.0" y="202" class="val">113.5 MiB</text>
-  <rect x="240" y="208" width="26.6" height="12" rx="3" fill="#38bdf8"/>
-  <text x="274.6" y="218" class="val">6.3 MiB</text>
+  <rect x="240" y="208" width="29.1" height="12" rx="3" fill="#38bdf8"/>
+  <text x="277.1" y="218" class="val">6.9 MiB</text>
   <rect x="240" y="224" width="105.7" height="12" rx="3" fill="#10b981"/>
   <text x="353.7" y="234" class="val">&lt;= 25 MiB</text>
   <text x="228" y="280" text-anchor="end" class="label">P4: 5M Import + Expand + BVH</text>
   <rect x="240" y="260" width="480.0" height="12" rx="3" fill="#f59e0b"/>
   <text x="728.0" y="270" class="val">9,944.0 ms</text>
-  <rect x="240" y="276" width="34.7" height="12" rx="3" fill="#38bdf8"/>
-  <text x="282.7" y="286" class="val">719.0 ms</text>
+  <rect x="240" y="276" width="36.7" height="12" rx="3" fill="#38bdf8"/>
+  <text x="284.7" y="286" class="val">760.0 ms</text>
   <rect x="240" y="292" width="144.8" height="12" rx="3" fill="#10b981"/>
   <text x="392.8" y="302" class="val">&lt;= 3,000 ms</text>
   <text x="228" y="348" text-anchor="end" class="label">P5: 400k Total Slice</text>
-  <rect x="240" y="328" width="453.7" height="12" rx="3" fill="#f59e0b"/>
-  <text x="701.7" y="338" class="val">587.0 ms</text>
-  <rect x="240" y="344" width="480.0" height="12" rx="3" fill="#38bdf8"/>
-  <text x="728.0" y="354" class="val">621.0 ms</text>
-  <rect x="240" y="360" width="294.9" height="12" rx="3" fill="#10b981"/>
-  <text x="542.9" y="370" class="val">&lt;= 382 ms</text>
+  <rect x="240" y="328" width="480.0" height="12" rx="3" fill="#f59e0b"/>
+  <text x="728.0" y="338" class="val">587.0 ms</text>
+  <rect x="240" y="344" width="476.7" height="12" rx="3" fill="#38bdf8"/>
+  <text x="724.7" y="354" class="val">583.0 ms</text>
+  <rect x="240" y="360" width="312.0" height="12" rx="3" fill="#10b981"/>
+  <text x="560.0" y="370" class="val">&lt;= 382 ms</text>
 </svg>

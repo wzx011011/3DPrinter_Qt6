@@ -445,7 +445,17 @@
     <div class="section-title" id="sec-kpi">P1–P5 Headline Gains (Before vs After)</div>
     <section class="kpi-grid" id="kpi-grid"></section>
 
-    <div class="section-title" id="sec-stage4">4-Way Slicing Progress-Bar Stages (OWzx vs OrcaSlicer vs Bambu Studio vs Creality Print)</div>
+    <div class="section-title" id="sec-uimport">Unified Cold Model Import &amp; Kernel Peak RSS (OWzx-CLI vs OrcaSlicer)</div>
+    <section class="panel table-wrap">
+      <table id="unified-import-table"></table>
+    </section>
+
+    <div class="section-title" id="sec-uslice">Unified End-to-End CLI Slice (Identical 0.4mm Profile &amp; Layers)</div>
+    <section class="panel table-wrap">
+      <table id="unified-slice-table"></table>
+    </section>
+
+    <div class="section-title" id="sec-stage8">OWzx 8 Progress-Bar Slicing Stages (5% → 80%)</div>
     <section class="panel">
       <div class="tier-tabs" id="stage4-tabs"></div>
       <div class="table-wrap">
@@ -487,15 +497,17 @@
   <div class="modal" id="modal" aria-hidden="true"><img id="modal-img" alt="Showcase preview" /></div>
 
   <script>
-    const REPORT_DATA = {"schema_version": 2, "environment": {"timestamp_utc": "2026-12-01T16:46:28Z", "os": "macOS 27.0", "arch": "arm64", "cpu": "Apple M6", "logical_cores": 12, "ram_gb": 16.0, "gpu": "Apple M6", "git_sha": "bcc2f44b", "git_branch": "main", "build_type": "Release", "isolation_mode": "strict_sequential_1_by_1", "orca_bin": "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer", "orca_version": "2.5.3", "competitors": {"orca": {"name": "OrcaSlicer", "bin": "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer", "version": "2.5.3"}, "bambu": {"name": "Bambu Studio", "bin": "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio", "version": "02.09.02.62"}, "creality": {"name": "Creality Print", "bin": "/Applications/Creality Print.app/Contents/MacOS/CrealityPrint", "version": "7.3.3.6461"}}}, "models": {"2m": {"load_ms": 147, "mem_after_expand_mib": 443.0625, "mem_after_load_mib": 443.0625, "mem_after_meshdata_mib": 443.0625, "meshdata_bytes": 35938292, "meshdata_ms": 3, "pick_build_ms": 106, "pick_bvh_nodes": 679913, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.004459, "pick_ray_p95_ms": 0.008792, "pick_sweep_ms": 183, "scene_expand_ms": 9, "scene_vertex_count": 998286}, "400k": {"load_ms": 42, "mem_after_expand_mib": 100.8125, "mem_after_load_mib": 88.359375, "mem_after_meshdata_mib": 95.265625, "mem_after_preview_mib": 489.203125, "mem_after_slice_mib": 482.90625, "meshdata_bytes": 7166948, "meshdata_ms": 1, "pick_build_ms": 22, "pick_bvh_nodes": 136503, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.0025, "pick_ray_p95_ms": 0.004542, "pick_sweep_ms": 32, "preview_layer_count": 250, "preview_parse_ms": 33, "preview_recolor_ms": 0.00775, "scene_expand_ms": 3, "scene_vertex_count": 199082, "slice_gcode_bytes": 10532209, "slice_ms": 621, "slice_step_counts": {"config_prep": 1, "gcode_export": 251, "infill_regions": 1, "infill_toolpath": 1, "mesh_slicing": 1, "model_prep": 1, "overhang_lift": 1, "param_apply": 1, "path_optimization": 3, "perimeters": 1, "skirt_brim": 1, "support": 1, "validate": 2}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 262, "infill_regions": 39, "infill_toolpath": 90, "mesh_slicing": 77, "model_prep": 0, "overhang_lift": 3, "param_apply": 20, "path_optimization": 2, "perimeters": 88, "skirt_brim": 2, "support": 6, "validate": 3}}, "5m": {"load_ms": 440, "mem_after_expand_mib": 853.78125, "mem_after_load_mib": 803.71875, "mem_after_meshdata_mib": 803.71875, "meshdata_bytes": 89914100, "meshdata_ms": 6, "pick_build_ms": 249, "pick_bvh_nodes": 1725139, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.005125, "pick_ray_p95_ms": 0.009583, "pick_sweep_ms": 419, "scene_expand_ms": 30, "scene_vertex_count": 2497614}, "grid": {"load_ms": 162, "mem_after_expand_mib": 1160.328125, "mem_after_load_mib": 1160.328125, "mem_after_meshdata_mib": 1160.328125, "mem_after_preview_mib": 1601.484375, "mem_after_slice_mib": 1590.875, "meshdata_bytes": 35721164, "meshdata_ms": 2, "pick_build_ms": 91, "pick_bvh_nodes": 673563, "pick_hits": 20, "pick_parity": 1, "pick_ray_p50_ms": 0.001916, "pick_ray_p95_ms": 0.004083, "pick_sweep_ms": 166, "preview_layer_count": 90, "preview_parse_ms": 74, "preview_recolor_ms": 0.007639, "scene_expand_ms": 9, "scene_vertex_count": 992280, "slice_gcode_bytes": 24534438, "slice_ms": 2333, "slice_step_counts": {"config_prep": 1, "gcode_export": 91, "infill_regions": 1, "infill_toolpath": 1, "mesh_slicing": 1, "model_prep": 1, "overhang_lift": 1, "param_apply": 1, "path_optimization": 3, "perimeters": 1, "skirt_brim": 1, "support": 1, "validate": 2}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 732, "infill_regions": 323, "infill_toolpath": 360, "mesh_slicing": 377, "model_prep": 0, "overhang_lift": 8, "param_apply": 75, "path_optimization": 3, "perimeters": 299, "skirt_brim": 55, "support": 33, "validate": 0}}, "jumbo": {"load_ms": 6, "mem_after_expand_mib": 1104.546875, "mem_after_load_mib": 1104.546875, "mem_after_meshdata_mib": 1104.546875, "mem_after_preview_mib": 2341.453125, "mem_after_slice_mib": 2306.484375, "meshdata_bytes": 727244, "meshdata_ms": 0, "pick_build_ms": 1, "pick_bvh_nodes": 13917, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.000708, "pick_ray_p95_ms": 0.001125, "pick_sweep_ms": 3, "preview_layer_count": 480, "preview_parse_ms": 241, "preview_recolor_ms": 0.009, "scene_expand_ms": 0, "scene_vertex_count": 20280, "slice_gcode_bytes": 76765894, "slice_ms": 1551, "slice_step_counts": {"config_prep": 1, "gcode_export": 481, "infill_regions": 1, "infill_toolpath": 1, "mesh_slicing": 1, "model_prep": 1, "overhang_lift": 1, "param_apply": 1, "path_optimization": 3, "perimeters": 1, "skirt_brim": 1, "support": 1, "unknown_it_seems_object_bench_jumbo_200mm_stl_has_a_floa": 1, "validate": 2}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 1246, "infill_regions": 41, "infill_toolpath": 78, "mesh_slicing": 6, "model_prep": 0, "overhang_lift": 1, "param_apply": 1, "path_optimization": 27, "perimeters": 3, "skirt_brim": 1, "support": 0, "unknown_it_seems_object_bench_jumbo_200mm_stl_has_a_floa": 0, "validate": 0}}, "multiplate": {"load_ms": 533, "mem_after_load_mib": 2354.4375, "mem_after_preview_mib": 1974.734375, "mem_after_slice_mib": 2067.71875, "plate_count": 4, "preview_layer_count": 1372, "preview_parse_ms": 239, "slice_gcode_bytes": 76113473, "slice_ms": 6558, "slice_step_counts": {"config_prep": 4, "gcode_export": 1376, "infill_regions": 6, "infill_toolpath": 6, "mesh_slicing": 6, "model_prep": 4, "overhang_lift": 6, "param_apply": 4, "path_optimization": 18, "perimeters": 6, "skirt_brim": 4, "support": 6, "validate": 8}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 3421, "infill_regions": 397, "infill_toolpath": 795, "mesh_slicing": 568, "model_prep": 0, "overhang_lift": 17, "param_apply": 114, "path_optimization": 37, "perimeters": 540, "skirt_brim": 66, "support": 505, "validate": 3}}, "orca_real": {"load_ms": 436, "mem_after_expand_mib": 2368.6875, "mem_after_load_mib": 2368.671875, "mem_after_meshdata_mib": 2368.671875, "mem_after_preview_mib": 2394.21875, "mem_after_slice_mib": 2386.71875, "meshdata_bytes": 4619312, "meshdata_ms": 0, "pick_build_ms": 14, "pick_bvh_nodes": 90085, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.001209, "pick_ray_p95_ms": 0.002541, "pick_sweep_ms": 11, "preview_layer_count": 276, "preview_parse_ms": 56, "preview_recolor_ms": 0.007777666666666666, "scene_expand_ms": 1, "scene_vertex_count": 128342, "slice_gcode_bytes": 17069093, "slice_ms": 1974, "slice_step_counts": {"config_prep": 1, "gcode_export": 277, "infill_regions": 3, "infill_toolpath": 3, "mesh_slicing": 3, "model_prep": 1, "overhang_lift": 3, "param_apply": 1, "path_optimization": 9, "perimeters": 3, "skirt_brim": 1, "support": 3, "validate": 2}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 1302, "infill_regions": 37, "infill_toolpath": 321, "mesh_slicing": 70, "model_prep": 0, "overhang_lift": 6, "param_apply": 1, "path_optimization": 34, "perimeters": 152, "skirt_brim": 1, "support": 14, "validate": 3}}, "tower": {"load_ms": 44, "mem_after_expand_mib": 749.03125, "mem_after_load_mib": 745.9375, "mem_after_meshdata_mib": 745.9375, "mem_after_preview_mib": 1128.125, "mem_after_slice_mib": 1124.34375, "meshdata_bytes": 4152044, "meshdata_ms": 0, "pick_build_ms": 13, "pick_bvh_nodes": 77561, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.001, "pick_ray_p95_ms": 0.0015, "pick_sweep_ms": 21, "preview_layer_count": 697, "preview_parse_ms": 65, "preview_recolor_ms": 0.009444333333333334, "scene_expand_ms": 1, "scene_vertex_count": 115600, "slice_gcode_bytes": 21139481, "slice_ms": 1309, "slice_step_counts": {"config_prep": 1, "gcode_export": 698, "infill_regions": 1, "infill_toolpath": 1, "mesh_slicing": 1, "model_prep": 1, "overhang_lift": 1, "param_apply": 1, "path_optimization": 3, "perimeters": 1, "skirt_brim": 1, "support": 1, "validate": 2}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 970, "infill_regions": 3, "infill_toolpath": 14, "mesh_slicing": 19, "model_prep": 0, "overhang_lift": 0, "param_apply": 8, "path_optimization": 4, "perimeters": 2, "skirt_brim": 6, "support": 247, "validate": 0}}}, "competitors": {"orca": {"available": true, "bin": "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer", "models": {"400k": {"exit_code": 0, "slice_ms": 516.2, "cli_wall_ms": 1364.7, "timing_source": "orca_pty_stream", "peak_rss_mib": 628.0, "slice_steps_ms": {"mesh_slicing": 0.0, "perimeters": 0.0, "infill_regions": 343.5, "infill_toolpath": 0.0, "support": 0.0, "skirt_brim": 0.0, "path_optimization": 0.0, "gcode_export": 172.6}, "gcode_bytes": 17603154, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/orca_h2h_ynajp8uc/400k/plate_1.gcode", "size_bytes": 17603154, "raw_sha256": "d146628b21975731cf79cc946c024b9594ca2b9a41b587ef9ae69731b15c6fb8", "normalized_sha256": "aa046e538aaabce9c9137053818feabac3d038a6ac1a1c8ac84792d7c348694d", "normalized_line_count": 606260, "layer_changes": 500, "commands": {"G1": 588555, "G21": 1, "G28": 2, "G90": 1, "G92": 2746, "M104": 2, "M106": 178, "M190": 1, "M201": 1, "M203": 1, "M204": 7525, "M205": 1, "M73": 994, "M82": 1, "M84": 1}, "total_e": 6245303.81752}}, "orca_real": {"exit_code": 0, "slice_ms": 1931.8, "cli_wall_ms": 2460.9, "timing_source": "orca_pty_stream", "peak_rss_mib": 519.0, "slice_steps_ms": {"mesh_slicing": 307.6, "perimeters": 0.0, "infill_regions": 0.0, "infill_toolpath": 239.1, "support": 0.0, "skirt_brim": 0.0, "path_optimization": 416.6, "gcode_export": 968.5}, "gcode_bytes": 15892676, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/orca_h2h_ynajp8uc/orca_real/plate_1.gcode", "size_bytes": 15892676, "raw_sha256": "597193a1e437802b3cba75cad64e0ae4e0966e4b2a8e99764f0eac7858e3691a", "normalized_sha256": "5b2ad4be24e3b1870af8fe0aef095ee224d3a8fb54c4ee631b49093457bcb818", "normalized_line_count": 600995, "layer_changes": 276, "commands": {"G1": 539096, "G21": 1, "G28": 2, "G90": 1, "G92": 6767, "M104": 2, "M106": 188, "M190": 1, "M201": 1, "M203": 1, "M204": 29441, "M205": 1, "M73": 832, "M82": 1, "M84": 1}, "total_e": 3294054.48812}}, "tower": {"exit_code": 0, "slice_ms": 1256.0, "cli_wall_ms": 1401.1, "timing_source": "orca_pty_stream", "peak_rss_mib": 589.0, "slice_steps_ms": {"mesh_slicing": 0.0, "perimeters": 0.0, "infill_regions": 262.5, "infill_toolpath": 0.0, "support": 0.0, "skirt_brim": 0.0, "path_optimization": 0.0, "gcode_export": 993.4}, "gcode_bytes": 20549204, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/orca_h2h_ynajp8uc/tower/plate_1.gcode", "size_bytes": 20549204, "raw_sha256": "89770de4b456a8ec413ee1b6d3d46c2ce4180e13e44d860fd17759f6815830a7", "normalized_sha256": "22528c87fca8ab6dea046a3daf9e81572e0fd16ff521d11533f6988431a62a33", "normalized_line_count": 816348, "layer_changes": 697, "commands": {"G1": 679036, "G21": 1, "G28": 2, "G90": 1, "G92": 2375, "M104": 2, "M106": 402, "M190": 1, "M201": 1, "M203": 1, "M204": 121617, "M205": 1, "M73": 4882, "M82": 1, "M84": 1}, "total_e": 41220505.334841}}, "jumbo": {"exit_code": 0, "slice_ms": 1088.5, "cli_wall_ms": 1193.0, "timing_source": "orca_pty_stream", "peak_rss_mib": 211.0, "slice_steps_ms": {"mesh_slicing": 0.0, "perimeters": 0.0, "infill_regions": 114.4, "infill_toolpath": 0.0, "support": 0.0, "skirt_brim": 0.0, "path_optimization": 477.1, "gcode_export": 496.9}, "gcode_bytes": 59084267, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/orca_h2h_ynajp8uc/jumbo/plate_1.gcode", "size_bytes": 59084267, "raw_sha256": "f82cc03da033d75064e6dd6f3b672b37af4b4b108d3f1d2679b2d728953c4515", "normalized_sha256": "9ae2a5a26c1c9329f62567a4d45d4d27d76e9683c0ed53f642237f52ebf2c5e0", "normalized_line_count": 2064204, "layer_changes": 480, "commands": {"G1": 1957399, "G21": 1, "G28": 2, "G90": 1, "G92": 2467, "M104": 2, "M106": 162, "M190": 1, "M201": 1, "M203": 1, "M204": 91951, "M205": 1, "M73": 5980, "M82": 1, "M84": 1}, "total_e": 274059338.34687}}, "grid": {"exit_code": 0, "slice_ms": 2091.0, "cli_wall_ms": 3530.2, "timing_source": "orca_pty_stream", "peak_rss_mib": 602.0, "slice_steps_ms": {"mesh_slicing": 0.0, "perimeters": 0.0, "infill_regions": 1679.5, "infill_toolpath": 0.0, "support": 0.0, "skirt_brim": 0.0, "path_optimization": 0.0, "gcode_export": 411.5}, "gcode_bytes": 43729350, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/orca_h2h_ynajp8uc/grid/plate_1.gcode", "size_bytes": 43729350, "raw_sha256": "baefb5927955115b2aafb3b7027f1001f185e2863db45891ab821aa0bb7647a3", "normalized_sha256": "3e9d3fe174b6955291079a9835fa2153b93ad5b55050a066bc94fb6de3374104", "normalized_line_count": 1572799, "layer_changes": 180, "commands": {"G1": 1505598, "G21": 1, "G28": 2, "G90": 1, "G92": 10483, "M104": 2, "M106": 399, "M190": 1, "M201": 1, "M203": 1, "M204": 29895, "M205": 1, "M73": 1344, "M82": 1, "M84": 1}, "total_e": 5868144.15333}}, "multiplate": {"exit_code": -11, "slice_ms": null, "cli_wall_ms": 4271.4, "timing_source": "orca_pty_stream", "note": "[+2761.491ms] default_status_callback: percent=70, warning_step=-1, message=Generating skirt & brim, message_type=0"}}}, "bambu": {"available": true, "bin": "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio", "models": {"400k": {"exit_code": 0, "slice_ms": 2198.0, "cli_wall_ms": 2954.0, "timing_source": "bambu_result_json", "peak_rss_mib": 401.9, "slice_steps_ms": {"mesh_slicing": 81.0, "perimeters": 466.0, "infill_regions": 268.0, "infill_toolpath": 307.0, "support": 67.0, "skirt_brim": 2.0, "path_optimization": 790.0, "gcode_export": 282.0}, "gcode_bytes": 2534388, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/bambu_h2h_lzc5cz_0/400k/plate_1.gcode", "size_bytes": 2534388, "raw_sha256": "17884ea35992e149b71478e1c03acf598192827abd71207741885057dd7b092e", "normalized_sha256": "6cc94282473d4eb1b823825c5b9339589fd308667bf20de524f764700e916eff", "normalized_line_count": 88131, "layer_changes": 0, "commands": {"G1": 50086, "G17": 596, "G2": 9980, "G21": 1, "G28": 2, "G3": 14909, "G90": 1, "M1003": 2, "M104": 2, "M106": 732, "M109": 1, "M142": 1, "M190": 1, "M201": 1, "M203": 1, "M204": 1589, "M205": 1, "M400": 1, "M73": 235, "M83": 1, "M84": 1, "M976": 1, "M981": 2}, "total_e": 42429.82718}}, "orca_real": {"exit_code": -11, "slice_ms": null, "cli_wall_ms": 515.1, "timing_source": "bambu_boost_log", "note": "[2026-12-02 00:47:17.538901] [0x00000001f0bb7ec0] [info]    [BambuStudio.cpp:2209 run] old 3mf version 2.6.0.51, need to set skirt_per_object to false"}, "tower": {"exit_code": 0, "slice_ms": 1329.0, "cli_wall_ms": 1478.6, "timing_source": "bambu_result_json", "peak_rss_mib": 712.0, "slice_steps_ms": {"mesh_slicing": 18.0, "perimeters": 32.0, "infill_regions": 6.0, "infill_toolpath": 7.0, "support": 191.0, "skirt_brim": 1.0, "path_optimization": 9.0, "gcode_export": 1079.0}, "gcode_bytes": 16168922, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/bambu_h2h_lzc5cz_0/tower/plate_1.gcode", "size_bytes": 16168922, "raw_sha256": "4b283edf953e1d8f8ce7d157926be12d7c3b1014af4b17913bf71816f2ca3eaa", "normalized_sha256": "8fdf394522b9f481a8193b1f90737fa3ffffb943d44c81d2d8068add548d064e", "normalized_line_count": 591526, "layer_changes": 0, "commands": {"G1": 568109, "G17": 1855, "G2": 12, "G21": 1, "G28": 2, "G3": 1866, "G90": 1, "M1003": 2, "M104": 2, "M106": 1096, "M109": 1, "M142": 1, "M190": 1, "M201": 1, "M203": 1, "M204": 1911, "M205": 1, "M400": 1, "M73": 1556, "M83": 1, "M84": 1, "M976": 1, "M981": 2}, "total_e": 182001.27108}}, "jumbo": {"exit_code": 0, "slice_ms": 1220.0, "cli_wall_ms": 1342.6, "timing_source": "bambu_result_json", "peak_rss_mib": 697.1, "slice_steps_ms": {"mesh_slicing": 6.0, "perimeters": 21.0, "infill_regions": 38.0, "infill_toolpath": 29.0, "support": 4.0, "skirt_brim": 0.0, "path_optimization": 17.0, "gcode_export": 1109.0}, "gcode_bytes": 17755833, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/bambu_h2h_lzc5cz_0/jumbo/plate_1.gcode", "size_bytes": 17755833, "raw_sha256": "d22606b05bb17ea55e1c5c54f0978b582eaf6ed548b8eb6194d8dcf1f87f871b", "normalized_sha256": "3f581e1eb97b1e2a45598de303466c8df5542710ab6771ad4ea937b632c79cdd", "normalized_line_count": 661474, "layer_changes": 0, "commands": {"G1": 637642, "G17": 652, "G2": 600, "G21": 1, "G28": 2, "G3": 1238, "G90": 1, "M1003": 2, "M104": 2, "M106": 428, "M109": 1, "M142": 1, "M190": 1, "M201": 1, "M203": 1, "M204": 1598, "M205": 1, "M400": 1, "M73": 1172, "M83": 1, "M84": 1, "M976": 1, "M981": 2}, "total_e": 213364.25422}}, "grid": {"exit_code": 0, "slice_ms": 6938.0, "cli_wall_ms": 7803.6, "timing_source": "bambu_result_json", "peak_rss_mib": 858.7, "slice_steps_ms": {"mesh_slicing": 373.0, "perimeters": 2020.0, "infill_regions": 988.0, "infill_toolpath": 1119.0, "support": 404.0, "skirt_brim": 3.0, "path_optimization": 1296.0, "gcode_export": 1091.0}, "gcode_bytes": 10382303, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/bambu_h2h_lzc5cz_0/grid/plate_1.gcode", "size_bytes": 10382303, "raw_sha256": "f73d588176c26719fb9941b3247226f091315fe140cdc366a576c528129b5755", "normalized_sha256": "5246909d6893bee4278b2a678796b3330a3a20ccf7ec8352df1aade3c112e0ce", "normalized_line_count": 372553, "layer_changes": 0, "commands": {"G1": 212595, "G17": 1155, "G2": 35410, "G21": 1, "G28": 2, "G3": 61770, "G90": 1, "M1003": 2, "M104": 2, "M106": 5523, "M109": 1, "M142": 1, "M190": 1, "M201": 1, "M203": 1, "M204": 12678, "M205": 1, "M400": 1, "M73": 344, "M83": 1, "M84": 1, "M976": 1, "M981": 2}, "total_e": 19752.9915}}, "multiplate": {"exit_code": -11, "slice_ms": null, "cli_wall_ms": 3529.3, "timing_source": "bambu_boost_log", "note": "[2026-12-02 00:47:35.380720] [0x00000001f0bb7ec0] [info]    [BambuStudio.cpp:2209 run] old 3mf version 2.6.0.51, need to set skirt_per_object to false"}}}, "creality": {"available": true, "bin": "/Applications/Creality Print.app/Contents/MacOS/CrealityPrint", "models": {"400k": {"exit_code": 0, "slice_ms": 1049.1, "cli_wall_ms": 1739.7, "timing_source": "creality_boost_log", "peak_rss_mib": 450.0, "slice_steps_ms": {"mesh_slicing": 73.1, "perimeters": 122.9, "infill_regions": 114.5, "infill_toolpath": 196.4, "skirt_brim": 2.7, "path_optimization": 132.3, "gcode_export": 407.3}, "gcode_bytes": 4990538, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/creality_h2h_3e4cncuq/400k/plate_1.gcode", "size_bytes": 4990538, "raw_sha256": "c1335831f1440f3061bfa2f05040bb2e5ef5c6f716edb35a4a187d050df71985", "normalized_sha256": "dd7aa5938822882262c1c724945f90dc4365c62be8f21a6d3d993be987650c7f", "normalized_line_count": 197222, "layer_changes": 500, "commands": {"G1": 112049, "G2": 8202, "G21": 1, "G3": 10265, "G90": 1, "G92": 501, "M104": 2, "M106": 78, "M141": 2, "M204": 1, "M73": 89, "M83": 2, "T0": 1}, "total_e": 35900.75351}}, "orca_real": {"exit_code": -11, "slice_ms": null, "cli_wall_ms": 320.1, "timing_source": "creality_boost_log", "note": "[2026-12-02 00:47:40.339199] [0x00000001f0bb7ec0] [info]    the first file is a 3mf, version 2.6.0.51, got plate count 0"}, "tower": {"exit_code": 0, "slice_ms": 1611.7, "cli_wall_ms": 1726.6, "timing_source": "creality_boost_log", "peak_rss_mib": 421.0, "slice_steps_ms": {"mesh_slicing": 18.1, "perimeters": 4.5, "infill_regions": 5.4, "support": 0.0, "infill_toolpath": 409.2, "skirt_brim": 3.1, "path_optimization": 30.4, "gcode_export": 1140.9}, "gcode_bytes": 23747206, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/creality_h2h_3e4cncuq/tower/plate_1.gcode", "size_bytes": 23747206, "raw_sha256": "6ed5ac8c81ae6ba1f01ea65127d6619d0f5d81a7f6b5a0916d502c03f8329404", "normalized_sha256": "4f82dd350ba461508a06bd3dcab5e3dbaada34e57623b87f4425c95270c52575", "normalized_line_count": 695353, "layer_changes": 696, "commands": {"G1": 558271, "G2": 596, "G21": 1, "G3": 396, "G90": 1, "G92": 697, "M104": 2, "M106": 105, "M141": 2, "M204": 1, "M73": 2232, "M83": 2, "T0": 1}, "total_e": 175792.21119}}, "jumbo": {"exit_code": 0, "slice_ms": 1423.7, "cli_wall_ms": 1515.5, "timing_source": "creality_boost_log", "peak_rss_mib": 463.0, "slice_steps_ms": {"mesh_slicing": 5.2, "perimeters": 3.8, "infill_regions": 7.0, "infill_toolpath": 646.7, "skirt_brim": 0.1, "path_optimization": 32.9, "gcode_export": 728.0}, "gcode_bytes": 24423315, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/creality_h2h_3e4cncuq/jumbo/plate_1.gcode", "size_bytes": 24423315, "raw_sha256": "94c6b02f9225a92a279c5337a02b1a7b04ee2b49ab7ea3bdfc5c5506ad4462b5", "normalized_sha256": "810e65d574fd1f6c74f90d5a528ed4e2aee8b76a0e22f781c4860e5027da05d2", "normalized_line_count": 764192, "layer_changes": 480, "commands": {"G1": 663863, "G2": 2, "G21": 1, "G3": 96, "G90": 1, "G92": 481, "M104": 2, "M106": 50, "M141": 2, "M204": 1, "M73": 1227, "M83": 2, "T0": 1}, "total_e": 198400.9248}}, "grid": {"exit_code": 0, "slice_ms": 5393.0, "cli_wall_ms": 6042.9, "timing_source": "creality_boost_log", "peak_rss_mib": 821.0, "slice_steps_ms": {"mesh_slicing": 321.8, "perimeters": 674.4, "infill_regions": 880.5, "infill_toolpath": 1085.9, "skirt_brim": 32.9, "path_optimization": 377.1, "gcode_export": 2020.4}, "gcode_bytes": 20461366, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/creality_h2h_3e4cncuq/grid/plate_1.gcode", "size_bytes": 20461366, "raw_sha256": "1feb4b3b7691f12faf173abab07b613692e1244cd74e6218de5483a8d825c143", "normalized_sha256": "3ff8c4e13d4800f53132f85c6114a04fc298d38b6944ee3bde12087bf047330f", "normalized_line_count": 832583, "layer_changes": 180, "commands": {"G1": 503182, "G2": 28294, "G21": 1, "G3": 40150, "G90": 1, "G92": 181, "M104": 2, "M106": 597, "M141": 2, "M204": 1, "M73": 193, "M83": 2, "T0": 1}, "total_e": 21287.72247}}, "multiplate": {"exit_code": -11, "slice_ms": null, "cli_wall_ms": 2248.5, "timing_source": "creality_boost_log", "note": "[2026-12-02 00:47:57.230539] [0x00000001f0bb7ec0] [info]    the first file is a 3mf, version 2.6.0.51, got plate count 4"}}}}, "orca_comparison": {"available": true, "bin": "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer", "models": {"400k": {"exit_code": 0, "slice_ms": 516.2, "cli_wall_ms": 1364.7, "timing_source": "orca_pty_stream", "peak_rss_mib": 628.0, "slice_steps_ms": {"mesh_slicing": 0.0, "perimeters": 0.0, "infill_regions": 343.5, "infill_toolpath": 0.0, "support": 0.0, "skirt_brim": 0.0, "path_optimization": 0.0, "gcode_export": 172.6}, "gcode_bytes": 17603154, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/orca_h2h_ynajp8uc/400k/plate_1.gcode", "size_bytes": 17603154, "raw_sha256": "d146628b21975731cf79cc946c024b9594ca2b9a41b587ef9ae69731b15c6fb8", "normalized_sha256": "aa046e538aaabce9c9137053818feabac3d038a6ac1a1c8ac84792d7c348694d", "normalized_line_count": 606260, "layer_changes": 500, "commands": {"G1": 588555, "G21": 1, "G28": 2, "G90": 1, "G92": 2746, "M104": 2, "M106": 178, "M190": 1, "M201": 1, "M203": 1, "M204": 7525, "M205": 1, "M73": 994, "M82": 1, "M84": 1}, "total_e": 6245303.81752}}, "orca_real": {"exit_code": 0, "slice_ms": 1931.8, "cli_wall_ms": 2460.9, "timing_source": "orca_pty_stream", "peak_rss_mib": 519.0, "slice_steps_ms": {"mesh_slicing": 307.6, "perimeters": 0.0, "infill_regions": 0.0, "infill_toolpath": 239.1, "support": 0.0, "skirt_brim": 0.0, "path_optimization": 416.6, "gcode_export": 968.5}, "gcode_bytes": 15892676, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/orca_h2h_ynajp8uc/orca_real/plate_1.gcode", "size_bytes": 15892676, "raw_sha256": "597193a1e437802b3cba75cad64e0ae4e0966e4b2a8e99764f0eac7858e3691a", "normalized_sha256": "5b2ad4be24e3b1870af8fe0aef095ee224d3a8fb54c4ee631b49093457bcb818", "normalized_line_count": 600995, "layer_changes": 276, "commands": {"G1": 539096, "G21": 1, "G28": 2, "G90": 1, "G92": 6767, "M104": 2, "M106": 188, "M190": 1, "M201": 1, "M203": 1, "M204": 29441, "M205": 1, "M73": 832, "M82": 1, "M84": 1}, "total_e": 3294054.48812}}, "tower": {"exit_code": 0, "slice_ms": 1256.0, "cli_wall_ms": 1401.1, "timing_source": "orca_pty_stream", "peak_rss_mib": 589.0, "slice_steps_ms": {"mesh_slicing": 0.0, "perimeters": 0.0, "infill_regions": 262.5, "infill_toolpath": 0.0, "support": 0.0, "skirt_brim": 0.0, "path_optimization": 0.0, "gcode_export": 993.4}, "gcode_bytes": 20549204, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/orca_h2h_ynajp8uc/tower/plate_1.gcode", "size_bytes": 20549204, "raw_sha256": "89770de4b456a8ec413ee1b6d3d46c2ce4180e13e44d860fd17759f6815830a7", "normalized_sha256": "22528c87fca8ab6dea046a3daf9e81572e0fd16ff521d11533f6988431a62a33", "normalized_line_count": 816348, "layer_changes": 697, "commands": {"G1": 679036, "G21": 1, "G28": 2, "G90": 1, "G92": 2375, "M104": 2, "M106": 402, "M190": 1, "M201": 1, "M203": 1, "M204": 121617, "M205": 1, "M73": 4882, "M82": 1, "M84": 1}, "total_e": 41220505.334841}}, "jumbo": {"exit_code": 0, "slice_ms": 1088.5, "cli_wall_ms": 1193.0, "timing_source": "orca_pty_stream", "peak_rss_mib": 211.0, "slice_steps_ms": {"mesh_slicing": 0.0, "perimeters": 0.0, "infill_regions": 114.4, "infill_toolpath": 0.0, "support": 0.0, "skirt_brim": 0.0, "path_optimization": 477.1, "gcode_export": 496.9}, "gcode_bytes": 59084267, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/orca_h2h_ynajp8uc/jumbo/plate_1.gcode", "size_bytes": 59084267, "raw_sha256": "f82cc03da033d75064e6dd6f3b672b37af4b4b108d3f1d2679b2d728953c4515", "normalized_sha256": "9ae2a5a26c1c9329f62567a4d45d4d27d76e9683c0ed53f642237f52ebf2c5e0", "normalized_line_count": 2064204, "layer_changes": 480, "commands": {"G1": 1957399, "G21": 1, "G28": 2, "G90": 1, "G92": 2467, "M104": 2, "M106": 162, "M190": 1, "M201": 1, "M203": 1, "M204": 91951, "M205": 1, "M73": 5980, "M82": 1, "M84": 1}, "total_e": 274059338.34687}}, "grid": {"exit_code": 0, "slice_ms": 2091.0, "cli_wall_ms": 3530.2, "timing_source": "orca_pty_stream", "peak_rss_mib": 602.0, "slice_steps_ms": {"mesh_slicing": 0.0, "perimeters": 0.0, "infill_regions": 1679.5, "infill_toolpath": 0.0, "support": 0.0, "skirt_brim": 0.0, "path_optimization": 0.0, "gcode_export": 411.5}, "gcode_bytes": 43729350, "summary": {"file": "/var/folders/3h/d2tm81vd5wg_h5btp9hwx0zm0000gn/T/orca_h2h_ynajp8uc/grid/plate_1.gcode", "size_bytes": 43729350, "raw_sha256": "baefb5927955115b2aafb3b7027f1001f185e2863db45891ab821aa0bb7647a3", "normalized_sha256": "3e9d3fe174b6955291079a9835fa2153b93ad5b55050a066bc94fb6de3374104", "normalized_line_count": 1572799, "layer_changes": 180, "commands": {"G1": 1505598, "G21": 1, "G28": 2, "G90": 1, "G92": 10483, "M104": 2, "M106": 399, "M190": 1, "M201": 1, "M203": 1, "M204": 29895, "M205": 1, "M73": 1344, "M82": 1, "M84": 1}, "total_e": 5868144.15333}}, "multiplate": {"exit_code": -11, "slice_ms": null, "cli_wall_ms": 4271.4, "timing_source": "orca_pty_stream", "note": "[+2761.491ms] default_status_callback: percent=70, warning_step=-1, message=Generating skirt & brim, message_type=0"}}}, "startup": {"cold_first_frame_ms": 1296.6, "idle_rss_mib": 369.3}, "render_probe": {"sphere_5m_orbit_fps": 59.5, "sphere_5m_frame_p50_ms": 0.25, "sphere_5m_frame_p95_ms": 0.25, "sphere_5m_frame_max_ms": 0.99, "sphere_5m_rss_mib": 845.4}};
+    const REPORT_DATA = {"schema_version": 2, "environment": {"timestamp_utc": "2026-12-01T17:08:42Z", "os": "macOS 27.0", "arch": "arm64", "cpu": "Apple M6", "logical_cores": 12, "ram_gb": 16.0, "gpu": "Apple M6", "git_sha": "bbac8213", "git_branch": "main", "build_type": "Release", "isolation_mode": "strict_sequential_1_by_1", "orca_bin": "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer", "orca_version": "2.5.3", "competitors": {"orca": {"name": "OrcaSlicer", "bin": "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer", "version": "2.5.3"}}}, "models": {"2m": {"load_ms": 149, "mem_after_expand_mib": 514.171875, "mem_after_load_mib": 514.171875, "mem_after_meshdata_mib": 514.171875, "meshdata_bytes": 35938292, "meshdata_ms": 4, "pick_build_ms": 96, "pick_bvh_nodes": 679913, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.002916, "pick_ray_p95_ms": 0.007041, "pick_sweep_ms": 173, "scene_expand_ms": 10, "scene_vertex_count": 998286}, "400k": {"load_ms": 31, "mem_after_expand_mib": 101.1875, "mem_after_load_mib": 88.734375, "mem_after_meshdata_mib": 95.640625, "mem_after_preview_mib": 455.46875, "mem_after_slice_mib": 448.578125, "meshdata_bytes": 7166948, "meshdata_ms": 1, "pick_build_ms": 22, "pick_bvh_nodes": 136503, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.001291, "pick_ray_p95_ms": 0.001875, "pick_sweep_ms": 33, "preview_layer_count": 250, "preview_parse_ms": 35, "preview_recolor_ms": 0.016166666666666666, "scene_expand_ms": 2, "scene_vertex_count": 199082, "slice_gcode_bytes": 10532209, "slice_ms": 583, "slice_step_counts": {"config_prep": 1, "gcode_export": 251, "infill_regions": 1, "infill_toolpath": 1, "mesh_slicing": 1, "model_prep": 1, "overhang_lift": 1, "param_apply": 1, "path_optimization": 3, "perimeters": 1, "skirt_brim": 1, "support": 1, "validate": 2}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 236, "infill_regions": 34, "infill_toolpath": 89, "mesh_slicing": 78, "model_prep": 0, "overhang_lift": 2, "param_apply": 19, "path_optimization": 2, "perimeters": 87, "skirt_brim": 2, "support": 8, "validate": 2}}, "5m": {"load_ms": 481, "mem_after_expand_mib": 767.875, "mem_after_load_mib": 710.375, "mem_after_meshdata_mib": 710.390625, "meshdata_bytes": 89914100, "meshdata_ms": 7, "pick_build_ms": 252, "pick_bvh_nodes": 1725139, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.003709, "pick_ray_p95_ms": 0.00825, "pick_sweep_ms": 438, "scene_expand_ms": 27, "scene_vertex_count": 2497614}, "grid": {"load_ms": 177, "mem_after_expand_mib": 1149.3125, "mem_after_load_mib": 1149.3125, "mem_after_meshdata_mib": 1149.3125, "mem_after_preview_mib": 1539.765625, "mem_after_slice_mib": 1533.484375, "meshdata_bytes": 35721164, "meshdata_ms": 2, "pick_build_ms": 91, "pick_bvh_nodes": 673563, "pick_hits": 20, "pick_parity": 1, "pick_ray_p50_ms": 0.001917, "pick_ray_p95_ms": 0.004083, "pick_sweep_ms": 169, "preview_layer_count": 90, "preview_parse_ms": 76, "preview_recolor_ms": 0.007805333333333333, "scene_expand_ms": 10, "scene_vertex_count": 992280, "slice_gcode_bytes": 24534438, "slice_ms": 2452, "slice_step_counts": {"config_prep": 1, "gcode_export": 91, "infill_regions": 1, "infill_toolpath": 1, "mesh_slicing": 1, "model_prep": 1, "overhang_lift": 1, "param_apply": 1, "path_optimization": 3, "perimeters": 1, "skirt_brim": 1, "support": 1, "validate": 2}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 788, "infill_regions": 336, "infill_toolpath": 364, "mesh_slicing": 398, "model_prep": 0, "overhang_lift": 9, "param_apply": 83, "path_optimization": 4, "perimeters": 310, "skirt_brim": 57, "support": 32, "validate": 0}}, "jumbo": {"load_ms": 4, "mem_after_expand_mib": 1105.59375, "mem_after_load_mib": 1105.59375, "mem_after_meshdata_mib": 1105.59375, "mem_after_preview_mib": 2032.640625, "mem_after_slice_mib": 1732.296875, "meshdata_bytes": 727244, "meshdata_ms": 0, "pick_build_ms": 2, "pick_bvh_nodes": 13917, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.00075, "pick_ray_p95_ms": 0.001917, "pick_sweep_ms": 4, "preview_layer_count": 480, "preview_parse_ms": 296, "preview_recolor_ms": 0.00875, "scene_expand_ms": 0, "scene_vertex_count": 20280, "slice_gcode_bytes": 76765894, "slice_ms": 1670, "slice_step_counts": {"config_prep": 1, "gcode_export": 481, "infill_regions": 1, "infill_toolpath": 1, "mesh_slicing": 1, "model_prep": 1, "overhang_lift": 1, "param_apply": 1, "path_optimization": 3, "perimeters": 1, "skirt_brim": 1, "support": 1, "unknown_it_seems_object_bench_jumbo_200mm_stl_has_a_floa": 1, "validate": 2}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 1350, "infill_regions": 41, "infill_toolpath": 76, "mesh_slicing": 8, "model_prep": 0, "overhang_lift": 0, "param_apply": 0, "path_optimization": 29, "perimeters": 2, "skirt_brim": 1, "support": 1, "unknown_it_seems_object_bench_jumbo_200mm_stl_has_a_floa": 0, "validate": 0}}, "multiplate": {"load_ms": 562, "mem_after_load_mib": 1955.15625, "mem_after_preview_mib": 1475.359375, "mem_after_slice_mib": 1552.296875, "plate_count": 4, "preview_layer_count": 1372, "preview_parse_ms": 242, "slice_gcode_bytes": 76113473, "slice_ms": 6501, "slice_step_counts": {"config_prep": 4, "gcode_export": 1376, "infill_regions": 6, "infill_toolpath": 6, "mesh_slicing": 6, "model_prep": 4, "overhang_lift": 6, "param_apply": 4, "path_optimization": 18, "perimeters": 6, "skirt_brim": 4, "support": 6, "validate": 8}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 3385, "infill_regions": 406, "infill_toolpath": 767, "mesh_slicing": 552, "model_prep": 0, "overhang_lift": 18, "param_apply": 115, "path_optimization": 34, "perimeters": 560, "skirt_brim": 71, "support": 498, "validate": 4}}, "orca_real": {"load_ms": 472, "mem_after_expand_mib": 1995.171875, "mem_after_load_mib": 1995.125, "mem_after_meshdata_mib": 1995.125, "mem_after_preview_mib": 1851.625, "mem_after_slice_mib": 1757.40625, "meshdata_bytes": 4619312, "meshdata_ms": 0, "pick_build_ms": 15, "pick_bvh_nodes": 90085, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.001334, "pick_ray_p95_ms": 0.0025, "pick_sweep_ms": 12, "preview_layer_count": 276, "preview_parse_ms": 60, "preview_recolor_ms": 0.025027666666666667, "scene_expand_ms": 1, "scene_vertex_count": 128342, "slice_gcode_bytes": 17069093, "slice_ms": 2097, "slice_step_counts": {"config_prep": 1, "gcode_export": 277, "infill_regions": 3, "infill_toolpath": 3, "mesh_slicing": 3, "model_prep": 1, "overhang_lift": 3, "param_apply": 1, "path_optimization": 9, "perimeters": 3, "skirt_brim": 1, "support": 3, "validate": 2}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 1391, "infill_regions": 38, "infill_toolpath": 334, "mesh_slicing": 75, "model_prep": 0, "overhang_lift": 6, "param_apply": 1, "path_optimization": 40, "perimeters": 163, "skirt_brim": 1, "support": 13, "validate": 1}}, "tower": {"load_ms": 42, "mem_after_expand_mib": 733.3125, "mem_after_load_mib": 730.21875, "mem_after_meshdata_mib": 730.21875, "mem_after_preview_mib": 1129.234375, "mem_after_slice_mib": 1126.53125, "meshdata_bytes": 4152044, "meshdata_ms": 0, "pick_build_ms": 13, "pick_bvh_nodes": 77561, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.001, "pick_ray_p95_ms": 0.001667, "pick_sweep_ms": 21, "preview_layer_count": 697, "preview_parse_ms": 68, "preview_recolor_ms": 0.009458333333333332, "scene_expand_ms": 1, "scene_vertex_count": 115600, "slice_gcode_bytes": 21139481, "slice_ms": 1341, "slice_step_counts": {"config_prep": 1, "gcode_export": 698, "infill_regions": 1, "infill_toolpath": 1, "mesh_slicing": 1, "model_prep": 1, "overhang_lift": 1, "param_apply": 1, "path_optimization": 3, "perimeters": 1, "skirt_brim": 1, "support": 1, "validate": 2}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 990, "infill_regions": 3, "infill_toolpath": 16, "mesh_slicing": 19, "model_prep": 0, "overhang_lift": 1, "param_apply": 8, "path_optimization": 4, "perimeters": 3, "skirt_brim": 6, "support": 254, "validate": 0}}}, "competitors": {}, "unified_cli": {"available": true, "repeats": 2, "profile": {"layer_height": 0.2, "initial_layer_print_height": 0.2, "wall_loops": 2, "wall_generator": "classic", "sparse_infill_density": "15%", "sparse_infill_pattern": "grid", "top_shell_layers": 3, "bottom_shell_layers": 3, "top_shell_thickness": 0.6, "bottom_shell_thickness": 0.6, "line_width": 0.42, "initial_layer_line_width": 0.42, "outer_wall_line_width": 0.42, "inner_wall_line_width": 0.42, "sparse_infill_line_width": 0.45, "internal_solid_infill_line_width": 0.42, "top_surface_line_width": 0.42, "support_line_width": 0.42, "brim_width": 0, "skirt_loops": 0, "enable_arc_fitting": 0, "gcode_comments": 0, "gcode_label_objects": 0, "only_one_wall_top": 0, "precise_outer_wall": 0, "reduce_infill_retraction": 0, "retract_when_changing_layer": 0, "internal_solid_infill_pattern": "monotonic", "infill_wall_overlap": "15%", "resolution": 0.012, "independent_support_layer_height": 0, "default_acceleration": 5000, "outer_wall_speed": 100, "inner_wall_speed": 150, "sparse_infill_speed": 150, "internal_solid_infill_speed": 150, "travel_speed": 300}, "owzx_cli": "/Users/maccree/wzx/ai/3DPrinter_Qt6/build/owzx-cli", "orca_bin": "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer", "models": {"400k": {"owzx": {"import_ms": 214.4, "import_peak_rss_mib": 120.2, "import_exit_code": 0, "slice_exit_code": 0, "total_ms": 800.7, "est_slice_ms": 586.3, "peak_rss_mib": 387.5, "gcode_bytes": 9125614, "layers": 500}, "orca": {"import_ms": 567.0, "import_peak_rss_mib": 294.3, "import_exit_code": 0, "slice_exit_code": 0, "total_ms": 1073.9, "est_slice_ms": 506.9, "peak_rss_mib": 463.9, "gcode_bytes": 8729302, "layers": 500}}, "2m": {"owzx": {"import_ms": 268.1, "import_peak_rss_mib": 317.5, "import_exit_code": 0}, "orca": {"import_ms": 2881.4, "import_peak_rss_mib": 1145.7, "import_exit_code": 0}}, "5m": {"owzx": {"import_ms": 400.4, "import_peak_rss_mib": 579.6, "import_exit_code": 0}, "orca": {"import_ms": 7629.1, "import_peak_rss_mib": 2284.0, "import_exit_code": 0}}, "grid": {"owzx": {"import_ms": 263.6, "import_peak_rss_mib": 307.4, "import_exit_code": 0, "slice_exit_code": 0, "total_ms": 3310.4, "est_slice_ms": 3046.8, "peak_rss_mib": 1273.4, "gcode_bytes": 37650861, "layers": 180}, "orca": {"import_ms": 499.6, "import_peak_rss_mib": 573.0, "import_exit_code": 0, "slice_exit_code": 0, "total_ms": 3081.0, "est_slice_ms": 2581.4, "peak_rss_mib": 1232.5, "gcode_bytes": 35402805, "layers": 180}}, "tower": {"owzx": {"import_ms": 243.9, "import_peak_rss_mib": 137.0, "import_exit_code": 0, "slice_exit_code": 0, "total_ms": 1613.4, "est_slice_ms": 1369.5, "peak_rss_mib": 534.1, "gcode_bytes": 18678007, "layers": 500}, "orca": {"import_ms": 114.3, "import_peak_rss_mib": 107.1, "import_exit_code": 0, "slice_exit_code": 0, "total_ms": 1487.8, "est_slice_ms": 1373.5, "peak_rss_mib": 535.1, "gcode_bytes": 16703079, "layers": 500}}, "jumbo": {"owzx": {"import_ms": 219.1, "import_peak_rss_mib": 88.1, "import_exit_code": 0, "slice_exit_code": 0, "total_ms": 936.1, "est_slice_ms": 717.0, "peak_rss_mib": 498.2, "gcode_bytes": 17432733, "layers": 480}, "orca": {"import_ms": 60.9, "import_peak_rss_mib": 58.1, "import_exit_code": 0, "slice_exit_code": 0, "total_ms": 810.5, "est_slice_ms": 749.6, "peak_rss_mib": 495.0, "gcode_bytes": 16177884, "layers": 480}}, "orca_real": {"owzx": {"import_ms": 649.0, "import_peak_rss_mib": 174.7, "import_exit_code": 0, "slice_exit_code": 0, "total_ms": 2373.4, "est_slice_ms": 1724.4, "peak_rss_mib": 467.2, "gcode_bytes": 10600580, "layers": 276}, "orca": {"import_ms": 454.8, "import_peak_rss_mib": 130.8, "import_exit_code": 0, "slice_exit_code": 0, "total_ms": 2144.4, "est_slice_ms": 1689.6, "peak_rss_mib": 446.9, "gcode_bytes": 9646505, "layers": 276}}}}, "startup": {"cold_first_frame_ms": 1266.8, "idle_rss_mib": 376.0}, "render_probe": {"sphere_5m_orbit_fps": 56.1, "sphere_5m_frame_p50_ms": 0.25, "sphere_5m_frame_p95_ms": 1.69, "sphere_5m_frame_max_ms": 9.85, "sphere_5m_rss_mib": 849.4}};
     const BASELINE_DATA = {"schema_version": 1, "environment": {"timestamp_utc": "2026-12-01T07:41:11Z", "os": "macOS 27.0", "arch": "arm64", "cpu": "Apple M6", "logical_cores": 12, "ram_gb": 16.0, "gpu": "Apple M6", "git_sha": "8ba7513f", "git_branch": "main", "build_type": "Release", "orca_bin": null, "orca_version": null}, "models": {"2m": {"load_ms": 2796, "mem_after_expand_mib": 1043.703125, "mem_after_load_mib": 959.875, "mem_after_meshdata_mib": 994.15625, "meshdata_bytes": 35938292, "meshdata_ms": 4, "pick_build_ms": 798, "pick_bvh_nodes": 691965, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.004292, "pick_ray_p95_ms": 0.010667, "pick_sweep_ms": 184, "scene_expand_ms": 171, "scene_vertex_count": 998286}, "400k": {"load_ms": 525, "mem_after_expand_mib": 223.5, "mem_after_load_mib": 206.53125, "mem_after_meshdata_mib": 213.40625, "mem_after_preview_mib": 551.0625, "mem_after_slice_mib": 437.5625, "meshdata_bytes": 7166948, "meshdata_ms": 0, "pick_build_ms": 144, "pick_bvh_nodes": 133561, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.001333, "pick_ray_p95_ms": 0.0045, "pick_sweep_ms": 33, "preview_layer_count": 250, "preview_parse_ms": 756, "preview_recolor_ms": 5.0119723333333335, "scene_expand_ms": 32, "scene_vertex_count": 199082, "slice_gcode_bytes": 10532209, "slice_ms": 587, "slice_step_counts": {"config_prep": 1, "gcode_export": 251, "infill_regions": 1, "infill_toolpath": 1, "mesh_slicing": 1, "model_prep": 1, "overhang_lift": 1, "param_apply": 1, "path_optimization": 3, "perimeters": 1, "skirt_brim": 1, "support": 1, "validate": 2}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 256, "infill_regions": 35, "infill_toolpath": 108, "mesh_slicing": 48, "model_prep": 0, "overhang_lift": 2, "param_apply": 2, "path_optimization": 2, "perimeters": 100, "skirt_brim": 2, "support": 6, "validate": 1}}, "5m": {"load_ms": 7448, "mem_after_expand_mib": 2018.21875, "mem_after_load_mib": 1808.515625, "mem_after_meshdata_mib": 1894.28125, "meshdata_bytes": 89914100, "meshdata_ms": 13, "pick_build_ms": 2071, "pick_bvh_nodes": 1738279, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.005459, "pick_ray_p95_ms": 0.009542, "pick_sweep_ms": 419, "scene_expand_ms": 425, "scene_vertex_count": 2497614}, "grid": {"load_ms": 394, "mem_after_expand_mib": 1647.1875, "mem_after_load_mib": 1563.890625, "mem_after_meshdata_mib": 1597.96875, "mem_after_preview_mib": 2443.75, "mem_after_slice_mib": 2248.265625, "meshdata_bytes": 35721164, "meshdata_ms": 5, "pick_build_ms": 786, "pick_bvh_nodes": 592619, "pick_hits": 20, "pick_parity": 1, "pick_ray_p50_ms": 0.002833, "pick_ray_p95_ms": 0.011041, "pick_sweep_ms": 166, "preview_layer_count": 90, "preview_parse_ms": 1801, "preview_recolor_ms": 12.9125, "scene_expand_ms": 166, "scene_vertex_count": 992280, "slice_gcode_bytes": 24534438, "slice_ms": 2366, "slice_step_counts": {"config_prep": 1, "gcode_export": 91, "infill_regions": 1, "infill_toolpath": 1, "mesh_slicing": 1, "model_prep": 1, "overhang_lift": 1, "param_apply": 1, "path_optimization": 3, "perimeters": 1, "skirt_brim": 1, "support": 1, "validate": 2}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 841, "infill_regions": 342, "infill_toolpath": 407, "mesh_slicing": 223, "model_prep": 0, "overhang_lift": 10, "param_apply": 9, "path_optimization": 2, "perimeters": 350, "skirt_brim": 60, "support": 35, "validate": 0}}, "tower": {"load_ms": 47, "mem_after_expand_mib": 1843.484375, "mem_after_load_mib": 1833.71875, "mem_after_meshdata_mib": 1837.6875, "mem_after_preview_mib": 2198.625, "mem_after_slice_mib": 2031.90625, "meshdata_bytes": 4152044, "meshdata_ms": 0, "pick_build_ms": 75, "pick_bvh_nodes": 65535, "pick_hits": 32, "pick_parity": 1, "pick_ray_p50_ms": 0.001583, "pick_ray_p95_ms": 0.005792, "pick_sweep_ms": 22, "preview_layer_count": 697, "preview_parse_ms": 1658, "preview_recolor_ms": 7.541638666666667, "scene_expand_ms": 16, "scene_vertex_count": 115600, "slice_gcode_bytes": 21139481, "slice_ms": 1398, "slice_step_counts": {"config_prep": 1, "gcode_export": 698, "infill_regions": 1, "infill_toolpath": 1, "mesh_slicing": 1, "model_prep": 1, "overhang_lift": 1, "param_apply": 1, "path_optimization": 3, "perimeters": 1, "skirt_brim": 1, "support": 1, "validate": 2}, "slice_steps_ms": {"config_prep": 0, "gcode_export": 1029, "infill_regions": 5, "infill_toolpath": 18, "mesh_slicing": 24, "model_prep": 0, "overhang_lift": 1, "param_apply": 1, "path_optimization": 3, "perimeters": 3, "skirt_brim": 7, "support": 271, "validate": 0}}}};
 
     const I18N = {
       en: {
-        title: "OWzx Slicer · 4-Way Performance Telemetry",
-        subtitle: "7 representative workloads · OWzx vs OrcaSlicer vs Bambu Studio vs Creality Print · Zero-fabrication",
+        title: "OWzx Slicer vs OrcaSlicer · Performance Telemetry",
+        subtitle: "7 representative workloads · Unified 0.4mm parity & kernel RSS · Zero-fabrication",
         secKpi: "P1–P5 Headline Gains (Before vs After)",
-        secStage4: "4-Way Slicing Progress-Bar Stages (5% → 80%)",
+        secUImport: "Unified Cold Import & Kernel Peak RSS (OWzx-CLI vs OrcaSlicer)",
+        secUSlice: "Unified End-to-End CLI Slice (Identical 0.4mm Profile & Layer Counts)",
+        secStage8: "OWzx 8 Progress-Bar Slicing Stages (5% → 80%)",
         secCompare: "Stage Latency Comparator by Model Tier",
         secSteps: "Slicing Engine Step Breakdown (slice_steps_ms)",
         secGallery: "Live Metal Viewport Showcase",
@@ -509,10 +521,12 @@
         ]
       },
       zh: {
-        title: "OWzx Slicer · 四方切片性能实测看板",
-        subtitle: "覆盖 7 大代表场景 · OWzx vs 欧卡 vs 拓竹 vs 创想三维 · 全部数据实机运行零虚构",
+        title: "OWzx Slicer vs OrcaSlicer · 统一口径性能实测看板",
+        subtitle: "覆盖 7 大代表场景 · 同构模型与统一 0.4mm 配置逐个实测 · 零虚构",
         secKpi: "P1–P5 核心优化对比总览（优化前 vs 优化后）",
-        secStage4: "切片底部进度条 8 大阶段四方对比（5% → 80%）",
+        secUImport: "冷启动模型导入耗时与峰值内存对比（OWzx-CLI vs OrcaSlicer）",
+        secUSlice: "同构全链路 CLI 切片对比（完全一致的 0.4mm 配置与层数）",
+        secStage8: "OWzx 切片进度条 8 大阶段拆解（5% → 80%）",
         secCompare: "分模型梯度全阶段耗时对比",
         secSteps: "切片引擎各阶段占比分布（slice_steps_ms）",
         secGallery: "Metal 实机渲染画廊",
@@ -551,9 +565,7 @@
     ];
 
     const COMPETITORS = [
-      { id: "orca", en: "OrcaSlicer", zh: "欧卡", color: "#f59e0b", flag: "--orca-bin" },
-      { id: "bambu", en: "Bambu Studio", zh: "拓竹", color: "#10b981", flag: "--bambu-bin" },
-      { id: "creality", en: "Creality Print", zh: "创想三维", color: "#a78bfa", flag: "--creality-bin" }
+      { id: "orca", en: "OrcaSlicer", zh: "欧卡", color: "#f59e0b", flag: "--orca-bin" }
     ];
 
     let activeStage4Tier = "400k";
@@ -637,6 +649,7 @@
 
     function renderCompStatus() {
       const bar = document.getElementById("comp-bar");
+      const ucli = REPORT_DATA.unified_cli || {};
       const comps = getCompMap();
       bar.innerHTML = "";
       const makePill = (dotColor, title, detail) => {
@@ -648,18 +661,109 @@
         bar.appendChild(div);
       };
       makePill("#38bdf8", "OWzx Slicer", lang === "zh" ? "实测已加载 (P1–P5)" : "Measured Live (P1–P5)");
-      COMPETITORS.forEach(c => {
-        const data = comps[c.id];
-        const live = data && data.models && Object.keys(data.models).length > 0;
-        const lbl = lang === "zh" ? `${c.en} (${c.zh})` : c.en;
-        const det = live ? (lang === "zh" ? "实测已加载" : "Measured Live") : `Pending (${c.flag})`;
-        makePill(c.color, lbl, det);
-      });
+      const orcaVer = (REPORT_DATA.environment && REPORT_DATA.environment.orca_version) || "";
+      const orcaLive = Boolean((ucli.available && ucli.models && Object.keys(ucli.models).length) || (comps.orca && comps.orca.available));
+      const lbl = lang === "zh" ? `OrcaSlicer ${orcaVer} (欧卡)`.trim() : `OrcaSlicer ${orcaVer}`.trim();
+      const det = orcaLive
+        ? (lang === "zh" ? "同构口径统一实测" : "Measured (Unified Parity)")
+        : "Pending (--orca-bin)";
+      makePill("#f59e0b", lbl, det);
     }
 
-    function renderStage4Way() {
+    function renderUnifiedCli() {
+      const ucli = REPORT_DATA.unified_cli || {};
+      const um = ucli.models || {};
+      const impTbl = document.getElementById("unified-import-table");
+      const slTbl = document.getElementById("unified-slice-table");
+      impTbl.innerHTML = "";
+      slTbl.innerHTML = "";
+
+      const makeHead = (tbl, cols) => {
+        const thead = document.createElement("thead");
+        const tr = document.createElement("tr");
+        cols.forEach((c, idx) => {
+          const th = document.createElement("th");
+          if (idx === 0) th.style.textAlign = "left";
+          th.textContent = c;
+          tr.appendChild(th);
+        });
+        thead.appendChild(tr);
+        tbl.appendChild(thead);
+      };
+
+      const impCols = lang === "zh"
+        ? ["测试模型", "OWzx 导入", "Orca 导入", "导入提速", "OWzx 峰值内存", "Orca 峰值内存", "节省内存"]
+        : ["Model", "OWzx Import", "Orca Import", "Import Speedup", "OWzx Peak RSS", "Orca Peak RSS", "RAM Saved"];
+      makeHead(impTbl, impCols);
+      const impBody = document.createElement("tbody");
+      ["5m", "2m", "grid", "400k", "tower", "jumbo", "orca_real"].forEach(k => {
+        const ud = um[k];
+        if (!ud) return;
+        const ow = ud.owzx || {}, oc = ud.orca || {};
+        const oi = ow.import_ms, ci = oc.import_ms;
+        const orss = ow.import_peak_rss_mib, crss = oc.import_peak_rss_mib;
+        const spd = (oi && ci && oi < ci) ? `${(ci / oi).toFixed(2)}x faster (${(((oi - ci) / ci) * 100).toFixed(1)}%)` : (oi && ci ? `${(((oi - ci) / ci) * 100).toFixed(1)}%` : "—");
+        const ram = (orss && crss && orss < crss) ? `-${(((crss - orss) / crss) * 100).toFixed(1)}% (${(crss - orss).toFixed(1)} MiB)` : "—";
+        const tr = document.createElement("tr");
+        [
+          TIER_NAMES[k] || k,
+          oi !== null && oi !== undefined ? fmtMs(oi) : "Pending",
+          ci !== null && ci !== undefined ? fmtMs(ci) : "Pending",
+          spd,
+          orss ? `${orss.toFixed(1)} MiB` : "—",
+          crss ? `${crss.toFixed(1)} MiB` : "—",
+          ram
+        ].forEach((v, idx) => {
+          const td = document.createElement("td");
+          if (idx === 0) td.style.textAlign = "left";
+          if (idx === 3 || idx === 6) td.style.color = "var(--emerald)";
+          td.textContent = v;
+          tr.appendChild(td);
+        });
+        impBody.appendChild(tr);
+      });
+      if (!impBody.children.length) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 7;
+        td.className = "pending-cell";
+        td.style.textAlign = "left";
+        td.textContent = "Run run_benchmark_dashboard.py with --owzx-cli and --orca-bin to populate.";
+        tr.appendChild(td);
+        impBody.appendChild(tr);
+      }
+      impTbl.appendChild(impBody);
+
+      const slCols = lang === "zh"
+        ? ["场景", "层数 (OWzx/Orca)", "OWzx 全链路 (纯切片)", "Orca 全链路 (纯切片)", "对比差异", "G-code 大小 (OWzx/Orca)", "峰值内存 (OWzx/Orca)"]
+        : ["Scenario", "Layers (OWzx/Orca)", "OWzx Total (est. slice)", "Orca Total (est. slice)", "Delta", "G-code (OWzx/Orca)", "Peak RSS (OWzx/Orca)"];
+      makeHead(slTbl, slCols);
+      const slBody = document.createElement("tbody");
+      ["400k", "tower", "jumbo", "grid", "orca_real"].forEach(k => {
+        const ud = um[k];
+        if (!ud) return;
+        const ow = ud.owzx || {}, oc = ud.orca || {};
+        const ot = ow.total_ms, ct = oc.total_ms;
+        const owTxt = ot !== null && ot !== undefined ? `${fmtMs(ot)} (~${ow.est_slice_ms !== undefined && ow.est_slice_ms !== null ? fmtMs(ow.est_slice_ms) : "?"})` : "—";
+        const ocTxt = ct !== null && ct !== undefined ? `${fmtMs(ct)} (~${oc.est_slice_ms !== undefined && oc.est_slice_ms !== null ? fmtMs(oc.est_slice_ms) : "?"})` : "—";
+        const delta = (ot && ct) ? (fmtSpeedup(ct, ot) || "0% parity") : "—";
+        const layersTxt = (ow.layers !== undefined && oc.layers !== undefined) ? `${ow.layers} / ${oc.layers}` : "—";
+        const gTxt = (ow.gcode_bytes && oc.gcode_bytes) ? `${(ow.gcode_bytes / 1e6).toFixed(2)} / ${(oc.gcode_bytes / 1e6).toFixed(2)} MB` : "—";
+        const rTxt = (ow.peak_rss_mib && oc.peak_rss_mib) ? `${ow.peak_rss_mib.toFixed(0)} / ${oc.peak_rss_mib.toFixed(0)} MiB` : "—";
+        const tr = document.createElement("tr");
+        [TIER_NAMES[k] || k, layersTxt, owTxt, ocTxt, delta, gTxt, rTxt].forEach((v, idx) => {
+          const td = document.createElement("td");
+          if (idx === 0) td.style.textAlign = "left";
+          td.textContent = v;
+          tr.appendChild(td);
+        });
+        slBody.appendChild(tr);
+      });
+      slTbl.appendChild(slBody);
+    }
+
+    function renderStage8Owzx() {
       const m = REPORT_DATA.models || {};
-      const comps = getCompMap();
       const tiers = ["400k", "orca_real", "tower", "jumbo", "grid", "multiplate"].filter(t => m[t] && m[t].slice_steps_ms);
       if (!tiers.includes(activeStage4Tier) && tiers.length) activeStage4Tier = tiers[0];
 
@@ -670,7 +774,7 @@
         btn.type = "button";
         btn.className = "btn" + (t === activeStage4Tier ? " active" : "");
         btn.textContent = TIER_NAMES[t] || t;
-        btn.onclick = () => { activeStage4Tier = t; renderStage4Way(); };
+        btn.onclick = () => { activeStage4Tier = t; renderStage8Owzx(); };
         tabs.appendChild(btn);
       });
 
@@ -685,8 +789,7 @@
       const headers = [
         lang === "zh" ? "进度%" : "Prog",
         lang === "zh" ? "切片进度条阶段" : "Progress-Bar Stage",
-        "OWzx Slicer",
-        ...COMPETITORS.map(c => lang === "zh" ? `${c.en} (${c.zh})` : c.en)
+        lang === "zh" ? "OWzx Slicer 耗时与占比" : "OWzx Slicer Duration & Share"
       ];
       headers.forEach((h, i) => {
         const th = document.createElement("th");
@@ -715,58 +818,20 @@
         tr.appendChild(tdPct);
         tr.appendChild(tdName);
         tr.appendChild(tdOwzx);
-
-        COMPETITORS.forEach(c => {
-          const tdC = document.createElement("td");
-          const compObj = comps[c.id];
-          const compRan = Boolean(compObj && compObj.available);
-          const cm = compObj && compObj.models && compObj.models[activeStage4Tier];
-          const cSteps = cm && cm.slice_steps_ms;
-          if (cSteps && cSteps[st.key] !== undefined) {
-            const cv = Number(cSteps[st.key]);
-            const cTot = Math.max(1, Object.values(cSteps).reduce((a, b) => a + Number(b), 0));
-            tdC.textContent = `${fmtMs(cv)} (${((cv / cTot) * 100).toFixed(1)}%)`;
-          } else if (compRan) {
-            tdC.className = "pending-cell";
-            tdC.textContent = cm && cm.exit_code ? `CLI N/A (exit ${cm.exit_code})` : "—";
-          } else {
-            tdC.className = "pending-cell";
-            tdC.textContent = `Pending (${c.flag})`;
-          }
-          tr.appendChild(tdC);
-        });
         tbody.appendChild(tr);
       });
 
       const sumTr = document.createElement("tr");
       sumTr.style.fontWeight = "700";
-      const sumCols = [
+      [
         "100%",
         lang === "zh" ? "总切片 / 预览解析" : "Total Slice / Preview Parse",
         `${fmtMs(td.slice_ms)} / ${fmtMs(td.preview_parse_ms)}`
-      ];
-      sumCols.forEach((txt, idx) => {
+      ].forEach((txt, idx) => {
         const cell = document.createElement("td");
         if (idx <= 1) cell.style.textAlign = "left";
         cell.textContent = txt;
         sumTr.appendChild(cell);
-      });
-      COMPETITORS.forEach(c => {
-        const tdC = document.createElement("td");
-        const compObj = comps[c.id];
-        const compRan = Boolean(compObj && compObj.available);
-        const cm = compObj && compObj.models && compObj.models[activeStage4Tier];
-        if (cm && cm.slice_ms !== undefined && cm.slice_ms !== null) {
-          const wallExtra = cm.cli_wall_ms !== undefined ? ` (CLI ${fmtMs(Number(cm.cli_wall_ms))})` : "";
-          tdC.textContent = `${fmtMs(Number(cm.slice_ms))}${wallExtra}`;
-        } else if (compRan) {
-          tdC.className = "pending-cell";
-          tdC.textContent = cm && cm.exit_code ? `CLI N/A (exit ${cm.exit_code})` : "—";
-        } else {
-          tdC.className = "pending-cell";
-          tdC.textContent = `Pending (${c.flag})`;
-        }
-        sumTr.appendChild(tdC);
       });
       tbody.appendChild(sumTr);
       tbl.appendChild(tbody);
@@ -1056,7 +1121,9 @@
       document.getElementById("title-main").textContent = t.title;
       document.getElementById("subtitle-main").textContent = t.subtitle;
       document.getElementById("sec-kpi").textContent = t.secKpi;
-      document.getElementById("sec-stage4").textContent = t.secStage4;
+      document.getElementById("sec-uimport").textContent = t.secUImport;
+      document.getElementById("sec-uslice").textContent = t.secUSlice;
+      document.getElementById("sec-stage8").textContent = t.secStage8;
       document.getElementById("sec-compare").textContent = t.secCompare;
       document.getElementById("sec-steps").textContent = t.secSteps;
       document.getElementById("sec-gallery").textContent = t.secGallery;
@@ -1064,7 +1131,8 @@
       document.getElementById("leg-base").textContent = t.legBase;
       document.getElementById("leg-curr").textContent = t.legCurr;
       renderCompStatus();
-      renderStage4Way();
+      renderUnifiedCli();
+      renderStage8Owzx();
       renderGallery();
     }
 
