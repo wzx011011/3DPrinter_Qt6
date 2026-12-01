@@ -700,8 +700,10 @@ bool RhiViewportRenderer::ensureBatchTintSrbs()
                       QRhiBuffer *cameraUbo, QRhiBuffer *tintUbo,
                       bool withTint) -> bool {
     if (srb) {
-      srb->deleteLater();
-      srb.reset();
+      // Transfer ownership to QRhi::endFrame() via release()->deleteLater().
+      // Calling srb->deleteLater() followed by srb.reset() double-frees the
+      // QRhiResource and crashes in QRhi::endFrame() -> qDeleteAll().
+      srb.release()->deleteLater();
     }
     srb.reset(rhi()->newShaderResourceBindings());
     const QRhiShaderResourceBinding camera =
@@ -728,7 +730,7 @@ bool RhiViewportRenderer::ensureBatchTintSrbs()
     }
     return true;
   };
-  if (m_thumbnailUniformBuffer) {
+  if (m_thumbnailUniformBuffer && (!stampsMatch || !m_batchPickTintSrb || !m_thumbnailP3fSrb)) {
     if (!buildSrb(m_batchPickTintSrb, m_thumbnailUniformBuffer.get(),
                   m_batchPickTintUbo.get(), true))
       return false;
@@ -736,7 +738,7 @@ bool RhiViewportRenderer::ensureBatchTintSrbs()
                   false))
       return false;
   }
-  if (m_cameraUniformBuffer) {
+  if (m_cameraUniformBuffer && (!stampsMatch || !m_batchGhostTintSrb)) {
     if (!buildSrb(m_batchGhostTintSrb, m_cameraUniformBuffer.get(),
                   m_batchGhostTintUbo.get(), true))
       return false;

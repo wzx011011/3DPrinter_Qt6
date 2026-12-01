@@ -12636,4 +12636,25 @@ void QmlUiAuditTests::architectureBoundaryGuards()
   const QRegularExpressionMatch qt6Match = requiredQt6Re.match(rootCmake);
   QVERIFY2(qt6Match.hasMatch() && !qt6Match.captured(0).contains(QStringLiteral("WebEngineQuick")),
            "PHASE-F-WEBENGINE: Qt6::WebEngineQuick must not be unconditionally required in find_package(Qt6 REQUIRED)");
+
+  // RHI resource lifetime guard: never call unique_ptr->deleteLater() followed
+  // by unique_ptr.reset() (double-frees inside QRhi::endFrame -> qDeleteAll).
+  const QRegularExpression rhiDoubleFreeRe(
+      QStringLiteral(R"((\w+)->deleteLater\s*\(\s*\)\s*;\s*\1\.reset\s*\()"));
+  QStringList rhiDoubleFreeHits;
+  {
+    QDirIterator it(root.filePath(QStringLiteral("src/qml_gui/Renderer")),
+                    {QStringLiteral("*.cpp"), QStringLiteral("*.h")},
+                    QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+      const QString filePath = it.next();
+      QFile f(filePath);
+      QVERIFY2(f.open(QIODevice::ReadOnly | QIODevice::Text), qPrintable(filePath));
+      if (rhiDoubleFreeRe.match(QString::fromUtf8(f.readAll())).hasMatch())
+        rhiDoubleFreeHits.append(root.relativeFilePath(filePath));
+    }
+  }
+  QVERIFY2(rhiDoubleFreeHits.isEmpty(),
+           qPrintable(QStringLiteral("RHI-LIFETIME: use ptr.release()->deleteLater() instead of ptr->deleteLater(); ptr.reset(): %1")
+                          .arg(rhiDoubleFreeHits.join(QStringLiteral(", ")))));
 }

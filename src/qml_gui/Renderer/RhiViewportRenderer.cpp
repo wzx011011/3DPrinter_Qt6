@@ -453,6 +453,19 @@ void RhiViewportRenderer::releaseRenderPassDependentResources()
   m_bedTexturePipeline.reset();
   m_modelLitPipeline.reset();
   m_modelLitBlendPipeline.reset();
+  if (m_modelP3Pipeline) {
+    m_modelP3Pipeline->deleteLater();
+    m_modelP3Pipeline = nullptr;
+  }
+  if (m_modelP3BlendPipeline) {
+    m_modelP3BlendPipeline->deleteLater();
+    m_modelP3BlendPipeline = nullptr;
+  }
+  if (m_modelP3IndexedPipeline) {
+    m_modelP3IndexedPipeline->deleteLater();
+    m_modelP3IndexedPipeline = nullptr;
+  }
+  m_modelP3IndexedPipelineSrb = nullptr;
   // O1 (TINT): ghost tint pipeline rides the main render pass descriptor.
   m_modelGhostTintPipeline.reset();
   m_modelGhostTintPipelineSrb = nullptr;
@@ -521,6 +534,18 @@ void RhiViewportRenderer::releaseResources()
   m_bedTextureVertexCount = 0;
   m_modelLitPipeline.reset();
   m_modelLitBlendPipeline.reset();
+  if (m_modelP3Pipeline) {
+    m_modelP3Pipeline->deleteLater();
+    m_modelP3Pipeline = nullptr;
+  }
+  if (m_modelP3BlendPipeline) {
+    m_modelP3BlendPipeline->deleteLater();
+    m_modelP3BlendPipeline = nullptr;
+  }
+  if (m_modelP3IndexedPipeline) {
+    m_modelP3IndexedPipeline->deleteLater();
+    m_modelP3IndexedPipeline = nullptr;
+  }
   m_modelNormalBuffer.reset();
   m_modelNormalBufferBytes = 0;
   // P15.2 (COLOR): translucent model pass buffers.
