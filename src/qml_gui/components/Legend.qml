@@ -159,7 +159,13 @@ Item {
                         required property var modelData
                         Layout.fillWidth: true
                         spacing: 8
+                        // In FeatureType mode (legendType === 0) when the unified
+                        // 5-column role table below has data, avoid duplicating
+                        // every role row twice (matches shotScreen/预览页.png).
                         visible: root.legendType !== 1
+                                 && !(root.legendType === 0
+                                      && root.previewVm
+                                      && root.previewVm.legendRoleColumns.length > 0)
 
                         Rectangle {
                             Layout.preferredWidth: 10
@@ -197,38 +203,102 @@ Item {
                 }
 
                 Label {
-                    visible: !root.previewVm || root.previewVm.legendItems.length === 0
+                    visible: !root.previewVm
+                             || (root.previewVm.legendItems.length === 0
+                                 && root.previewVm.legendRoleColumns.length === 0)
                     text: qsTr("暂无图例数据")
                     color: Theme.textTertiary
                     font.pixelSize: Theme.fontSizeSM
                 }
 
-                // P17.4: FeatureType per-role Time / Percent / Used-filament
-                // columns (upstream FeatureType legend rows,
-                // GCodeViewer.cpp:4808-4845 + roles_times).
+                // P17.4 + ref shotScreen/预览页.png: unified high-density
+                // FeatureType legend table (swatch + type + time + % + usage)
+                // with click-to-toggle role visibility directly on each row.
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 4
+                    spacing: 3
                     visible: root.legendType === 0
                              && root.previewVm
                              && root.previewVm.legendRoleColumns.length > 0
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { Layout.preferredWidth: 84; text: qsTr("类型"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeXS }
-                        Text { Layout.preferredWidth: 64; text: qsTr("时间"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeXS }
-                        Text { Layout.preferredWidth: 48; text: qsTr("%"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeXS }
-                        Text { Layout.fillWidth: true; text: qsTr("耗材"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeXS }
+                        spacing: 4
+                        Item { Layout.preferredWidth: 12; Layout.preferredHeight: 1 }
+                        Text { Layout.fillWidth: true; text: qsTr("走线类型"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeXS }
+                        Text { Layout.preferredWidth: 50; horizontalAlignment: Text.AlignRight; text: qsTr("时间"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeXS }
+                        Text { Layout.preferredWidth: 36; horizontalAlignment: Text.AlignRight; text: qsTr("%"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeXS }
+                        Text { Layout.preferredWidth: 56; horizontalAlignment: Text.AlignRight; text: qsTr("用量"); color: Theme.textTertiary; font.pixelSize: Theme.fontSizeXS }
                     }
                     Repeater {
                         model: root.previewVm ? root.previewVm.legendRoleColumns : []
-                        delegate: RowLayout {
+                        delegate: Item {
+                            id: roleColRow
                             required property var modelData
+                            readonly property int roleIdx: modelData.roleIndex !== undefined ? modelData.roleIndex : -1
+                            readonly property bool roleOn: {
+                                if (!root.previewVm || roleIdx < 0)
+                                    return true
+                                const mask = root.previewVm.roleVisibilityMask
+                                return roleIdx < mask.length ? Boolean(mask[roleIdx]) : true
+                            }
                             Layout.fillWidth: true
-                            Text { Layout.preferredWidth: 84; text: modelData.label; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS; elide: Text.ElideRight }
-                            Text { Layout.preferredWidth: 64; text: modelData.time; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS }
-                            Text { Layout.preferredWidth: 48; text: modelData.percent; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS }
-                            Text { Layout.fillWidth: true; text: modelData.filament; color: Theme.textPrimary; font.pixelSize: Theme.fontSizeXS }
+                            implicitHeight: 20
+
+                            RowLayout {
+                                anchors.fill: parent
+                                spacing: 4
+                                opacity: roleColRow.roleOn ? 1.0 : 0.35
+
+                                Rectangle {
+                                    Layout.preferredWidth: 10
+                                    Layout.preferredHeight: 10
+                                    Layout.alignment: Qt.AlignVCenter
+                                    radius: Theme.radiusXS
+                                    color: roleColRow.modelData.color || Theme.accent
+                                    border.width: roleColRow.roleOn ? 0 : 1
+                                    border.color: Theme.borderStrong
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: roleColRow.modelData.label
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontSizeXS
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.preferredWidth: 50
+                                    horizontalAlignment: Text.AlignRight
+                                    text: roleColRow.modelData.time
+                                    color: Theme.textPrimary
+                                    font.pixelSize: Theme.fontSizeXS
+                                    font.family: Theme.fontMono
+                                }
+                                Text {
+                                    Layout.preferredWidth: 36
+                                    horizontalAlignment: Text.AlignRight
+                                    text: roleColRow.modelData.percent
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSizeXS
+                                    font.family: Theme.fontMono
+                                }
+                                Text {
+                                    Layout.preferredWidth: 56
+                                    horizontalAlignment: Text.AlignRight
+                                    text: roleColRow.modelData.filament
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSizeXS
+                                    font.family: Theme.fontMono
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: roleColRow.roleIdx >= 0 && !!root.previewVm && root.previewVm.roleVisibilityAvailable
+                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                onClicked: if (root.previewVm && roleColRow.roleIdx >= 0)
+                                               root.previewVm.toggleRoleVisibility(roleColRow.roleIdx)
+                            }
                         }
                     }
                 }

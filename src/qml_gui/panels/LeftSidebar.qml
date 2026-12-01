@@ -318,7 +318,7 @@ Rectangle {
                     Text {
                         Layout.alignment: Qt.AlignHCenter
                         Layout.topMargin: 6
-                        text: qsTr("变种")
+                        text: qsTr("喷嘴")
                         color: Theme.textTertiary
                         font.pixelSize: Theme.fontSizeXS
                     }
@@ -646,8 +646,10 @@ Rectangle {
 
         // Process preset row (Plater.cpp Tab sidebar): revert arrow (dirty
         // only), preset combo, save, search — ParamsPanel top-panel order.
+        // Hidden in Objects mode matching upstream ParamsPanel::show_object_list.
         Rectangle {
             id: processPresetRow
+            visible: !root.objectsMode
             Layout.fillWidth: true
             Layout.preferredHeight: 30
             radius: Theme.radiusSM
@@ -748,7 +750,8 @@ Rectangle {
         Rectangle {
             id: slicedInfoCard
             Layout.fillWidth: true
-            visible: root.editorVm
+            visible: !root.objectsMode
+                     && root.editorVm
                      && (root.editorVm.modelCount > 0 || root.editorVm.hasSliceResult)
             radius: Theme.radiusSM
             color: root.sectionSurface
@@ -1563,7 +1566,7 @@ Rectangle {
             Rectangle {
                 id: scopeTrack
                 Layout.preferredHeight: 24
-                Layout.minimumWidth: scopeRow.implicitWidth + 8
+                Layout.minimumWidth: scopeRow.implicitWidth + 4
                 radius: 12
                 color: Theme.bgInset
 
@@ -1609,7 +1612,7 @@ Rectangle {
             // ParamsPanel.cpp:281-284): 简 = simple view (advanced options
             // filtered by the proxy), 全 = complete. Sits right of the scope
             // pills like the reference band.
-            Item { Layout.preferredWidth: Theme.spacingMD }
+            Item { Layout.preferredWidth: 4 }
 
             ModeSwitch {
                 Layout.alignment: Qt.AlignVCenter
@@ -1689,9 +1692,9 @@ Rectangle {
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 8   // SidebarProps::TitlebarMargin (Plater.hpp:126)
-            anchors.rightMargin: 6
-            spacing: 6
+            anchors.leftMargin: 6
+            anchors.rightMargin: 4
+            spacing: 4
 
             Image {
                 visible: headerRoot.iconSource !== ""
@@ -1730,7 +1733,7 @@ Rectangle {
                 delegate: CxIconButton {
                     required property int index
                     required property var modelData
-                    buttonSize: 24
+                    buttonSize: headerRoot.extraActions.length >= 3 ? 22 : 24
                     iconSize: 13
                     cxStyle: CxIconButton.Style.Surface
                     visible: modelData.visible !== false
@@ -1741,7 +1744,7 @@ Rectangle {
             }
 
             CxIconButton {
-                buttonSize: 24
+                buttonSize: headerRoot.extraActions.length >= 3 ? 22 : 24
                 iconSize: 13
                 cxStyle: CxIconButton.Style.Surface
                 visible: headerRoot.actionIcon !== ""

@@ -2035,19 +2035,31 @@ void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
       roleTimeTotal += entry.timeSecs;
     for (const auto &entry : m_roleTimes)
     {
+      const int roleIdx = roleIndexFromLabel(entry.name);
+      QString colorHex = QStringLiteral("#53D890");
+      if (roleIdx >= 0 && roleIdx < PreviewStyle::kRoleCount)
+      {
+        const auto &c = PreviewStyle::kRoleColors[roleIdx];
+        colorHex = PreviewStyle::colorHex({c[0], c[1], c[2]});
+      }
       QVariantMap row;
       row.insert(QStringLiteral("label"), entry.name);
+      row.insert(QStringLiteral("roleIndex"), roleIdx);
+      row.insert(QStringLiteral("color"), colorHex);
       row.insert(QStringLiteral("time"), formatTime(float(entry.timeSecs)));
       row.insert(QStringLiteral("percent"),
                  roleTimeTotal > 0.0
                      ? QString::number(entry.timeSecs / roleTimeTotal * 100.0, 'f', 1)
                      : QStringLiteral("0.0"));
       const double lengthMm = activePackage_
-          ? activePackage_->roleFilamentLength.value(roleIndexFromLabel(entry.name), 0.0)
+          ? activePackage_->roleFilamentLength.value(roleIdx, 0.0)
           : 0.0;
       row.insert(QStringLiteral("filament"),
-                 lengthMm > 0.0 ? QStringLiteral("%1 mm").arg(lengthMm, 0, 'f', 0)
-                                : QStringLiteral("--"));
+                 lengthMm >= 1000.0
+                     ? QStringLiteral("%1 m").arg(lengthMm / 1000.0, 0, 'f', 2)
+                     : (lengthMm > 0.0
+                            ? QStringLiteral("%1 mm").arg(lengthMm, 0, 'f', 0)
+                            : QStringLiteral("--")));
       m_legendRoleColumns.append(row);
     }
 

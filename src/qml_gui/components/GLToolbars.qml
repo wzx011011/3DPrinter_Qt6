@@ -28,10 +28,9 @@ Item {
     // (GLToolbar.cpp:236) with set_gap_size(4) (GLCanvas3D.cpp:6854).
     readonly property int targetToolbarButtonSize: 40
     readonly property int toolbarGap: 5
-    // Opaque dark surface; the nearest Theme token is bgBase #2f3034.
-    // (Colors stay brand-owned per the 2026-10-07 truth ruling; only layout
-    // follows upstream.)
-    readonly property color actionToolbarSurface: Theme.bgBase
+    // Floating toolbar surface separated cleanly from both light and dark
+    // viewport backgrounds (matching the reference rounded toolbar capsule).
+    readonly property color actionToolbarSurface: Theme.bgFloating
     // TBLC (2026-10-20): the upstream icon assets are two-tone for a LIGHT
     // toolbar surface (glyph #2b3436 + teal #009688) -- on the dark strip
     // the glyph body matched the surface and the icons vanished. The dark/
@@ -168,7 +167,8 @@ Item {
         width: stripRow.implicitWidth + 16
         height: root.viewportToolbarHeight
         radius: Theme.radiusXL
-        border.width: 0
+        border.width: 1
+        border.color: Theme.borderSubtle
         color: root.actionToolbarSurface
 
         RowLayout {

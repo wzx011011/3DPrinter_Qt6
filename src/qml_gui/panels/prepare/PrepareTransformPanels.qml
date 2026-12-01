@@ -16,168 +16,264 @@ Item {
             anchors.top: parent.top
             anchors.topMargin: root.gizmoPanelTopOffset
             anchors.horizontalCenter: parent.horizontalCenter
-            width: transformMiniContent.implicitWidth + 24
-            height: transformMiniContent.implicitHeight + 14
+            width: transformMiniStack.implicitWidth + 24
+            height: transformMiniStack.implicitHeight + 14
             radius: Theme.radiusMD
             color: Theme.tipGlassBg
             border.width: 1
             border.color: Theme.tipGlassBorder
-            visible: root.editorVm
+            // Only show the numeric transform HUD when an object is selected
+            // (matches upstream GizmoObjectManipulation & shotScreen/准备页.png:
+            // an empty bed never floats a dangling Move X/Y/Z bar).
+            visible: !!root.editorVm
+                     && root.editorVm.hasSelection
                      && (root.viewport3d.gizmoMode === GLViewport.GizmoMove
                          || root.viewport3d.gizmoMode === GLViewport.GizmoRotate
                          || root.viewport3d.gizmoMode === GLViewport.GizmoScale)
 
-            RowLayout {
-                id: transformMiniContent
+            readonly property bool isMoveMode: !!root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoMove
+            readonly property bool isRotateMode: !!root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoRotate
+            readonly property bool isScaleMode: !!root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoScale
+            readonly property string lengthUnit: root.settingsVm ? root.settingsVm.lengthUnitLabel() : "mm"
+
+            function commitTargetSize(axis, displaySizeVal) {
+                if (!root.editorVm)
+                    return
+                const targetMm = root.settingsVm ? root.settingsVm.storageLength(displaySizeVal) : displaySizeVal
+                if (!(targetMm > 0.01))
+                    return
+                const dims = root.editorVm.measureDimensions
+                const curMm = axis === 0 ? dims.x : (axis === 1 ? dims.y : dims.z)
+                if (!(curMm > 0.001))
+                    return
+                const ratio = targetMm / curMm
+                if (axis === 0)
+                    root.editorVm.objectScaleX = root.editorVm.objectScaleX * ratio
+                else if (axis === 1)
+                    root.editorVm.objectScaleY = root.editorVm.objectScaleY * ratio
+                else
+                    root.editorVm.objectScaleZ = root.editorVm.objectScaleZ * ratio
+            }
+
+            ColumnLayout {
+                id: transformMiniStack
                 anchors.centerIn: parent
-                spacing: 12
+                spacing: 6
 
-                // Phase 240 (GIZ-01): editable numeric transform input
-                // (upstream GizmoObjectManipulation on_change -> change_*
-                // _value, GizmoObjectManipulation.cpp:380-394). Commit fires
-                // on editing finished only (upstream FieldsOnEnterMA commits
-                // on focus loss / Enter -- NOT per keystroke). Each commit
-                // routes through editorVm.setObjectPos/Rot/ScaleX..Z which
-                // push a TransformCommand (undoable, mirrors upstream
-                // m_glcanvas.do_move/do_rotate/do_scale snapshots).
-                //
-                // Upstream delta (documented, not faked): upstream exposes a
-                // World/Local coordinate selector (GizmoObjectManipulation
-                // ECoordinatesType, GizmoObjectManipulation.hpp:114). The Qt6
-                // transform API (ProjectService::setObjectPosition/
-                // Rotation/Scale) stores a single instance-space transform,
-                // so the world/local distinction is not representable here
-                // and the panel intentionally stays single-space.
-                Text {
-                    text: root.viewport3d.gizmoMode === GLViewport.GizmoMove
-                          ? qsTr("Move")
-                          : root.viewport3d.gizmoMode === GLViewport.GizmoRotate
-                            ? qsTr("Rotate")
-                            : qsTr("Scale")
-                    // R1B-19: pinned-light text on the pinned-dark glass.
-                    color: Theme.tipGlassText
-                    font.pixelSize: Theme.fontSizeSM
-                    font.bold: true
+                RowLayout {
+                    id: transformMiniContent
+                    spacing: 10
+
+                    Text {
+                        text: transformMiniPanel.isMoveMode
+                              ? qsTr("移动")
+                              : transformMiniPanel.isRotateMode
+                                ? qsTr("旋转")
+                                : qsTr("缩放")
+                        // R1B-19: pinned-light text on the pinned-dark glass.
+                        color: Theme.tipGlassText
+                        font.pixelSize: Theme.fontSizeSM
+                        font.bold: true
+                    }
+
+                    TransformMetricField {
+                        axisName: "X"
+                        sidebarField: transformMiniPanel.isMoveMode ? "position_x" : transformMiniPanel.isRotateMode ? "rotation_x" : "scale_x"
+                        accentColor: Theme.statusError
+                        decimals: transformMiniPanel.isScaleMode ? 2 : 1
+                        value: {
+                            if (transformMiniPanel.isMoveMode)
+                                return root.settingsVm ? root.settingsVm.displayLength(root.editorVm.objectPosX)
+                                                       : root.editorVm.objectPosX
+                            return transformMiniPanel.isRotateMode
+                                       ? root.editorVm.objectRotX
+                                       : root.editorVm.objectScaleX
+                        }
+                        onCommitValue: function(v) {
+                            if (!root.editorVm)
+                                return
+                            if (transformMiniPanel.isMoveMode)
+                                root.editorVm.objectPosX = root.settingsVm ? root.settingsVm.storageLength(v) : v
+                            else if (transformMiniPanel.isRotateMode)
+                                root.editorVm.objectRotX = v
+                            else
+                                root.editorVm.objectScaleX = v
+                        }
+                    }
+                    TransformMetricField {
+                        axisName: "Y"
+                        sidebarField: transformMiniPanel.isMoveMode ? "position_y" : transformMiniPanel.isRotateMode ? "rotation_y" : "scale_y"
+                        accentColor: Theme.accentLight
+                        decimals: transformMiniPanel.isScaleMode ? 2 : 1
+                        value: {
+                            if (transformMiniPanel.isMoveMode)
+                                return root.settingsVm ? root.settingsVm.displayLength(root.editorVm.objectPosY)
+                                                       : root.editorVm.objectPosY
+                            return transformMiniPanel.isRotateMode
+                                       ? root.editorVm.objectRotY
+                                       : root.editorVm.objectScaleY
+                        }
+                        onCommitValue: function(v) {
+                            if (!root.editorVm)
+                                return
+                            if (transformMiniPanel.isMoveMode)
+                                root.editorVm.objectPosY = root.settingsVm ? root.settingsVm.storageLength(v) : v
+                            else if (transformMiniPanel.isRotateMode)
+                                root.editorVm.objectRotY = v
+                            else
+                                root.editorVm.objectScaleY = v
+                        }
+                    }
+                    TransformMetricField {
+                        axisName: "Z"
+                        sidebarField: transformMiniPanel.isMoveMode ? "position_z" : transformMiniPanel.isRotateMode ? "rotation_z" : "scale_z"
+                        accentColor: Theme.statusInfo
+                        decimals: transformMiniPanel.isScaleMode ? 2 : 1
+                        value: {
+                            if (transformMiniPanel.isMoveMode)
+                                return root.settingsVm ? root.settingsVm.displayLength(root.editorVm.objectPosZ)
+                                                       : root.editorVm.objectPosZ
+                            return transformMiniPanel.isRotateMode
+                                       ? root.editorVm.objectRotZ
+                                       : root.editorVm.objectScaleZ
+                        }
+                        onCommitValue: function(v) {
+                            if (!root.editorVm)
+                                return
+                            if (transformMiniPanel.isMoveMode)
+                                root.editorVm.objectPosZ = root.settingsVm ? root.settingsVm.storageLength(v) : v
+                            else if (transformMiniPanel.isRotateMode)
+                                root.editorVm.objectRotZ = v
+                            else
+                                root.editorVm.objectScaleZ = v
+                        }
+                    }
+
+                    Text {
+                        visible: transformMiniPanel.isMoveMode || transformMiniPanel.isRotateMode
+                        text: transformMiniPanel.isMoveMode ? transformMiniPanel.lengthUnit : "°"
+                        color: Theme.tipGlassTextDim
+                        font.pixelSize: Theme.fontSizeXS
+                    }
+
+                    // Upstream GizmoObjectManipulation Move quick actions: Drop to bed & Center.
+                    CxButton {
+                        objectName: "moveDropToBedButton"
+                        visible: transformMiniPanel.isMoveMode
+                        text: qsTr("贴底")
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: if (root.editorVm) root.editorVm.dropSelectedObjectsToBed()
+                    }
+                    CxButton {
+                        objectName: "moveCenterButton"
+                        visible: transformMiniPanel.isMoveMode
+                        text: qsTr("居中")
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: if (root.editorVm) root.editorVm.centerSelectedObjects()
+                    }
+
+                    // Upstream GizmoObjectManipulation Scale uniform-lock toggle.
+                    CxButton {
+                        objectName: "scaleUniformLockButton"
+                        visible: transformMiniPanel.isScaleMode
+                        text: root.editorVm && root.editorVm.uniformScale ? qsTr("等比:开") : qsTr("等比:关")
+                        compact: true
+                        cxStyle: root.editorVm && root.editorVm.uniformScale
+                                 ? CxButton.Style.Primary : CxButton.Style.Secondary
+                        onClicked: if (root.editorVm) root.editorVm.uniformScale = !root.editorVm.uniformScale
+                    }
+
+                    // Upstream GizmoObjectManipulation reset buttons: the icon
+                    // slot is always reserved and only drawn when the reset
+                    // applies (reset_button(..., m_show_clear_*) renders it
+                    // transparent otherwise).
+                    CxIconButton {
+                        objectName: "rotateResetInitialButton"
+                        visible: transformMiniPanel.isRotateMode
+                        opacity: enabled ? 1 : 0
+                        enabled: !!root.editorVm && root.editorVm.canResetRotationToInitial
+                        iconSource: "qrc:/qml/assets/icons/toolbar_reset.svg"
+                        toolTipText: qsTr("重置为打开旋转工具时的角度")
+                        onClicked: root.editorVm.resetObjectRotation(true)
+                    }
+                    CxIconButton {
+                        objectName: "rotateResetZeroButton"
+                        visible: transformMiniPanel.isRotateMode
+                        opacity: enabled ? 1 : 0
+                        enabled: !!root.editorVm && root.editorVm.canResetRotationToZero
+                        iconSource: "qrc:/qml/assets/icons/toolbar_reset_zero.svg"
+                        toolTipText: qsTr("旋转角度归零")
+                        onClicked: root.editorVm.resetObjectRotation(false)
+                    }
+                    CxIconButton {
+                        objectName: "scaleResetButton"
+                        visible: transformMiniPanel.isScaleMode
+                        opacity: enabled ? 1 : 0
+                        enabled: !!root.editorVm && root.editorVm.canResetScale
+                        iconSource: "qrc:/qml/assets/icons/toolbar_reset.svg"
+                        toolTipText: qsTr("重置缩放")
+                        onClicked: root.editorVm.resetObjectScale()
+                    }
                 }
 
-                TransformMetricField {
-                    axisName: "X"
-                    sidebarField: root.viewport3d.gizmoMode === GLViewport.GizmoMove ? "position_x" : root.viewport3d.gizmoMode === GLViewport.GizmoRotate ? "rotation_x" : "scale_x"
-                    accentColor: Theme.extruderPalette[1]
-                    decimals: root.viewport3d.gizmoMode === GLViewport.GizmoScale ? 2 : 1
-                    // Phase 241 (PAGE-04): Move positions display in the
-                    // preferred unit (mm or inch, upstream use_inches);
-                    // committed values convert back to mm storage.
-                    value: {
-                        if (root.viewport3d.gizmoMode === GLViewport.GizmoMove)
-                            return root.settingsVm ? root.settingsVm.displayLength(root.editorVm.objectPosX)
-                                                   : root.editorVm.objectPosX
-                        return root.viewport3d.gizmoMode === GLViewport.GizmoRotate
-                                   ? root.editorVm.objectRotX
-                                   : root.editorVm.objectScaleX
-                    }
-                    onCommitValue: function(v) {
-                        if (!root.editorVm)
-                            return
-                        if (root.viewport3d.gizmoMode === GLViewport.GizmoMove)
-                            root.editorVm.objectPosX = root.settingsVm ? root.settingsVm.storageLength(v) : v
-                        else if (root.viewport3d.gizmoMode === GLViewport.GizmoRotate)
-                            root.editorVm.objectRotX = v
-                        else
-                            root.editorVm.objectScaleX = v
-                    }
-                }
-                TransformMetricField {
-                    axisName: "Y"
-                    sidebarField: root.viewport3d.gizmoMode === GLViewport.GizmoMove ? "position_y" : root.viewport3d.gizmoMode === GLViewport.GizmoRotate ? "rotation_y" : "scale_y"
-                    // R1B-19: the Y axis label sits on the pinned-dark glass —
-                    // use the pinned-light dim ink (theme-flipping textTertiary
-                    // went near-black on it in light mode).
-                    accentColor: Theme.tipGlassTextDim
-                    decimals: root.viewport3d.gizmoMode === GLViewport.GizmoScale ? 2 : 1
-                    value: {
-                        if (root.viewport3d.gizmoMode === GLViewport.GizmoMove)
-                            return root.settingsVm ? root.settingsVm.displayLength(root.editorVm.objectPosY)
-                                                   : root.editorVm.objectPosY
-                        return root.viewport3d.gizmoMode === GLViewport.GizmoRotate
-                                   ? root.editorVm.objectRotY
-                                   : root.editorVm.objectScaleY
-                    }
-                    onCommitValue: function(v) {
-                        if (!root.editorVm)
-                            return
-                        if (root.viewport3d.gizmoMode === GLViewport.GizmoMove)
-                            root.editorVm.objectPosY = root.settingsVm ? root.settingsVm.storageLength(v) : v
-                        else if (root.viewport3d.gizmoMode === GLViewport.GizmoRotate)
-                            root.editorVm.objectRotY = v
-                        else
-                            root.editorVm.objectScaleY = v
-                    }
-                }
-                TransformMetricField {
-                    axisName: "Z"
-                    sidebarField: root.viewport3d.gizmoMode === GLViewport.GizmoMove ? "position_z" : root.viewport3d.gizmoMode === GLViewport.GizmoRotate ? "rotation_z" : "scale_z"
-                    accentColor: Theme.statusInfo
-                    decimals: root.viewport3d.gizmoMode === GLViewport.GizmoScale ? 2 : 1
-                    value: {
-                        if (root.viewport3d.gizmoMode === GLViewport.GizmoMove)
-                            return root.settingsVm ? root.settingsVm.displayLength(root.editorVm.objectPosZ)
-                                                   : root.editorVm.objectPosZ
-                        return root.viewport3d.gizmoMode === GLViewport.GizmoRotate
-                                   ? root.editorVm.objectRotZ
-                                   : root.editorVm.objectScaleZ
-                    }
-                    onCommitValue: function(v) {
-                        if (!root.editorVm)
-                            return
-                        if (root.viewport3d.gizmoMode === GLViewport.GizmoMove)
-                            root.editorVm.objectPosZ = root.settingsVm ? root.settingsVm.storageLength(v) : v
-                        else if (root.viewport3d.gizmoMode === GLViewport.GizmoRotate)
-                            root.editorVm.objectRotZ = v
-                        else
-                            root.editorVm.objectScaleZ = v
-                    }
-                }
+                // Upstream GizmoObjectManipulation Scale Size (mm/in) row:
+                // direct dimensional input backed by measureDimensions -> objectScale*.
+                RowLayout {
+                    id: scaleSizeRow
+                    visible: transformMiniPanel.isScaleMode
+                    spacing: 10
 
-                // Phase 241 (PAGE-04): unit suffix for Move positions.
-                Text {
-                    visible: Boolean(root.viewport3d) && root.viewport3d.gizmoMode === GLViewport.GizmoMove
-                    text: root.settingsVm ? root.settingsVm.lengthUnitLabel() : "mm"
-                    // R1B-19: pinned-light dim text on the pinned-dark glass.
-                    color: Theme.tipGlassTextDim
-                    font.pixelSize: Theme.fontSizeXS
-                }
+                    Text {
+                        text: qsTr("尺寸")
+                        color: Theme.tipGlassText
+                        font.pixelSize: Theme.fontSizeSM
+                        font.bold: true
+                    }
 
-                // Upstream GizmoObjectManipulation reset buttons: the icon
-                // slot is always reserved and only drawn when the reset
-                // applies (reset_button(..., m_show_clear_*) renders it
-                // transparent otherwise).
-                CxIconButton {
-                    objectName: "rotateResetInitialButton"
-                    visible: Boolean(root.viewport3d) && root.viewport3d.gizmoMode === GLViewport.GizmoRotate
-                    opacity: enabled ? 1 : 0
-                    enabled: !!root.editorVm && root.editorVm.canResetRotationToInitial
-                    iconSource: "qrc:/qml/assets/icons/toolbar_reset.svg"
-                    toolTipText: qsTr("Reset current rotation to the value when open the rotation tool.")
-                    onClicked: root.editorVm.resetObjectRotation(true)
-                }
-                CxIconButton {
-                    objectName: "rotateResetZeroButton"
-                    visible: Boolean(root.viewport3d) && root.viewport3d.gizmoMode === GLViewport.GizmoRotate
-                    opacity: enabled ? 1 : 0
-                    enabled: !!root.editorVm && root.editorVm.canResetRotationToZero
-                    iconSource: "qrc:/qml/assets/icons/toolbar_reset_zero.svg"
-                    toolTipText: qsTr("Reset current rotation to real zeros.")
-                    onClicked: root.editorVm.resetObjectRotation(false)
-                }
-                CxIconButton {
-                    objectName: "scaleResetButton"
-                    visible: Boolean(root.viewport3d) && root.viewport3d.gizmoMode === GLViewport.GizmoScale
-                    opacity: enabled ? 1 : 0
-                    enabled: !!root.editorVm && root.editorVm.canResetScale
-                    iconSource: "qrc:/qml/assets/icons/toolbar_reset.svg"
-                    toolTipText: qsTr("Reset scale")
-                    onClicked: root.editorVm.resetObjectScale()
+                    TransformMetricField {
+                        axisName: "X"
+                        sidebarField: "size_x"
+                        accentColor: Theme.statusError
+                        decimals: 2
+                        value: {
+                            if (!root.editorVm) return 0
+                            const mm = root.editorVm.measureDimensions.x
+                            return root.settingsVm ? root.settingsVm.displayLength(mm) : mm
+                        }
+                        onCommitValue: function(v) { transformMiniPanel.commitTargetSize(0, v) }
+                    }
+                    TransformMetricField {
+                        axisName: "Y"
+                        sidebarField: "size_y"
+                        accentColor: Theme.accentLight
+                        decimals: 2
+                        value: {
+                            if (!root.editorVm) return 0
+                            const mm = root.editorVm.measureDimensions.y
+                            return root.settingsVm ? root.settingsVm.displayLength(mm) : mm
+                        }
+                        onCommitValue: function(v) { transformMiniPanel.commitTargetSize(1, v) }
+                    }
+                    TransformMetricField {
+                        axisName: "Z"
+                        sidebarField: "size_z"
+                        accentColor: Theme.statusInfo
+                        decimals: 2
+                        value: {
+                            if (!root.editorVm) return 0
+                            const mm = root.editorVm.measureDimensions.z
+                            return root.settingsVm ? root.settingsVm.displayLength(mm) : mm
+                        }
+                        onCommitValue: function(v) { transformMiniPanel.commitTargetSize(2, v) }
+                    }
+
+                    Text {
+                        text: transformMiniPanel.lengthUnit
+                        color: Theme.tipGlassTextDim
+                        font.pixelSize: Theme.fontSizeXS
+                    }
                 }
             }
 

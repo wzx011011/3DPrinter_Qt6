@@ -148,566 +148,478 @@ Item {
         color: Theme.borderStrong
     }
 
-    ColumnLayout {
+    // Reference-aligned full-bleed Preview layout (shotScreen/预览页.png):
+    // LeftSidebar + 100%-area 3D viewport with floating overlays (plate card
+    // top-left, legend/stats + G-code window top-right, layer rail right edge,
+    // move slider bottom-center). Unsliced Preview keeps the entire canvas
+    // clean with zero empty side column or redundant top bar.
+    RowLayout {
         anchors.fill: parent
         spacing: 0
 
         Rectangle {
-            id: previewHeader
-            Layout.fillWidth: true
-            Layout.preferredHeight: 40
-            color: Theme.switchTrackOff
+            id: leftPanel
+            Layout.preferredWidth: root.leftPanelWidth
+            Layout.fillHeight: true
+            color: Theme.bgCard
+            border.width: 1
+            border.color: Theme.borderDefault
+            clip: true
 
-            RowLayout {
+            ColumnLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                spacing: 8
+                spacing: 0
 
-                Label {
-                    text: qsTr("预览")
-                    color: Theme.textPrimary
-                    font.pixelSize: Theme.fontSizeLG
-                    font.bold: true
-                }
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
 
-                // R1B-13: localize the toolbar combo too -- the raw VM English
-                // names stay in viewModes() (ViewModelSmokeTests lock), the
-                // presentation layer shows localizedViewModeNames (same index
-                // order), so the legend header and this combo use the same
-                // "走线类型" wording.
-                CxComboBox {
-                    Layout.preferredWidth: 204
-                    model: root.localizedViewModeNames
-                    currentIndex: root.previewVm ? root.previewVm.viewModeIndex : 0
-                    onActivated: if (root.previewVm) root.previewVm.setViewModeIndex(currentIndex)
-                }
-
-                Rectangle {
-                    id: viewModeStatusPill
-                    visible: root.previewVm && !root.previewVm.currentViewModeAvailable
-                    Layout.preferredWidth: 72
-                    Layout.preferredHeight: 24
-                    radius: 4
-                    color: Theme.bgWarningSubtle
-                    border.width: 1
-                    border.color: Theme.statusErrorPressed
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("No data")
-                        color: Theme.statusWarning
-                        font.pixelSize: Theme.fontSizeSM
-                        font.bold: true
-                        elide: Text.ElideRight
-                    }
-
-                    MouseArea {
-                        id: viewModeStatusMouse
+                    LeftSidebar {
                         anchors.fill: parent
-                        hoverEnabled: true
-                        acceptedButtons: Qt.NoButton
+                        editorVm: root.editorVm
+                        configVm: root.configVm
+                        processCategory: root.processCategory
                     }
-
-                    ToolTip.visible: viewModeStatusMouse.containsMouse
-                    ToolTip.text: root.previewVm ? root.previewVm.currentViewModeStatus : ""
-                    ToolTip.delay: 450
-                }
-
-                Row {
-                    spacing: 4
-                    Repeater {
-                        model: 4
-                        delegate: Rectangle {
-                            id: cameraPresetButton
-                            required property int index
-                            readonly property int preset: index
-                            width: index === 3 ? 46 : 28
-                            height: 28
-                            radius: 4
-                            color: cameraButtonMouse.containsMouse ? Theme.bgHover : Theme.bgElevated
-                            border.width: 1
-                            border.color: cameraButtonMouse.containsMouse ? Theme.accentDark : Theme.borderSubtle
-
-                            Text {
-                                anchors.centerIn: parent
-                                text: root.cameraButtonLabel(cameraPresetButton.index)
-                                color: Theme.textPrimary
-                                font.pixelSize: Theme.fontSizeSM
-                                elide: Text.ElideRight
-                            }
-
-                            MouseArea {
-                                id: cameraButtonMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: previewViewport.requestViewPreset(cameraPresetButton.preset)
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        id: previewFitButton
-                        width: 34
-                        height: 28
-                        radius: 4
-                        color: previewFitMouse.containsMouse ? Theme.bgHover : Theme.bgElevated
-                        border.width: 1
-                        border.color: previewFitMouse.containsMouse ? Theme.accentDark : Theme.borderSubtle
-
-                        Text {
-                            anchors.centerIn: parent
-                            text: qsTr("Fit")
-                            color: Theme.textPrimary
-                            font.pixelSize: Theme.fontSizeSM
-                            font.bold: true
-                        }
-
-                        MouseArea {
-                            id: previewFitMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: previewViewport.requestPreviewFit()
-                        }
-
-                        ToolTip.visible: previewFitMouse.containsMouse
-                        ToolTip.text: qsTr("Fit preview")
-                        ToolTip.delay: 450
-                    }
-                }
-
-                Item { Layout.fillWidth: true }
-
-                HeaderMetric {
-                    label: qsTr("时间")
-                    value: root.previewVm ? (root.previewVm.slicing ? root.previewVm.progress + "%" : root.previewVm.totalTime) : "--"
-                }
-
-                HeaderMetric {
-                    label: qsTr("层")
-                    value: root.previewVm ? root.previewVm.currentLayerLabel : "-- / --"
-                }
-
-                HeaderMetric {
-                    label: qsTr("移动")
-                    value: root.previewVm ? root.previewVm.currentMoveLabel : "-- / --"
                 }
             }
         }
 
-        RowLayout {
+        Item {
+            id: centerArea
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 0
-
-            Rectangle {
-                id: leftPanel
-                Layout.preferredWidth: root.leftPanelWidth
-                Layout.fillHeight: true
-                color: Theme.bgCard
-                border.width: 1
-                border.color: Theme.borderDefault
-                clip: true
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    spacing: 0
-
-                    Item {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-
-                        LeftSidebar {
-                            anchors.fill: parent
-                            editorVm: root.editorVm
-                            configVm: root.configVm
-                            processCategory: root.processCategory
-                        }
-                    }
-                }
-            }
 
             Item {
-                id: centerArea
-                Layout.fillWidth: true
-                Layout.fillHeight: true
+                id: previewViewportHost
+                anchors.fill: parent
+                z: 0
 
-                Item {
-                    id: previewViewportHost
+                Loader {
+                    id: standalonePreviewViewportLoader
                     anchors.fill: parent
-                    z: 0
-
-                    Loader {
-                        id: standalonePreviewViewportLoader
-                        anchors.fill: parent
-                        active: !root.sharedViewport
-                        sourceComponent: Component {
-                            GLViewport {
-                                canvasType: GLViewport.CanvasPreview
-                                renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
-                                navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
-                                meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
-                                meshBatchVolumeIndices: root.editorVm ? root.editorVm.meshBatchVolumeIndices : []
-                                meshBatchInstanceIndices: root.editorVm ? root.editorVm.meshBatchInstanceIndices : []
-                                meshBatchVolumeTypes: root.editorVm ? root.editorVm.meshBatchVolumeTypes : []
-                                meshBatchExtruderIds: root.editorVm ? root.editorVm.meshBatchExtruderIds : []
-                                meshBatchPrintableFlags: root.editorVm ? root.editorVm.meshBatchPrintableFlags : []
-                                meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
-                                activePlateObjectIndices: root.editorVm ? root.editorVm.activePlateObjectIndices : []
-                                currentPlateIndex: root.editorVm ? root.editorVm.currentPlateIndex : 0
-                                plateCount: root.editorVm ? root.editorVm.plateCount : 1
-                                bedWidth: root.editorVm ? root.editorVm.bedWidth : 220
-                                bedDepth: root.editorVm ? root.editorVm.bedDepth : 220
-                                bedOriginX: root.editorVm ? root.editorVm.bedOriginX : 0
-                                bedOriginY: root.editorVm ? root.editorVm.bedOriginY : 0
-                                bedShapeType: root.editorVm ? root.editorVm.bedShapeType : 0
-                                bedDiameter: root.editorVm ? root.editorVm.bedDiameter : 220
-                                bedTextureUrl: root.editorVm ? root.editorVm.bedTextureUrl : ""
-                                bedModelMeshData: root.editorVm ? root.editorVm.bedModelMeshData : ""
-                                bedTypeTexturesActive: root.editorVm ? root.editorVm.bedTypeTexturesActive : false
-                                bedCaliLinesActive: root.editorVm ? root.editorVm.bedCaliLinesActive : false
-                                bedTypeImagesDir: root.editorVm ? root.editorVm.bedTypeImagesDir : ""
-                                currentPlateBedType: root.editorVm ? root.editorVm.currentPlateBedType : 0
-                                layerMin: root.previewVm.currentLayerMin
-                                layerMax: root.previewVm.currentLayerMax
-                                moveEnd: root.previewVm.currentMove
-                                showTravelMoves: root.previewVm.showTravelMoves
-                                roleVisibility: root.previewVm.roleVisibilityMask
-                                showBed: root.previewVm.showBed
-                                showMarker: root.previewVm
-                                            ? (root.previewVm.showMarker && root.previewVm.hasToolPosition && root.hasPreviewData)
-                                            : false
-                                gcodeViewMode: root.previewVm.viewModeIndex
-                                markerX: root.previewVm.toolX
-                                markerY: root.previewVm.toolY
-                                markerZ: root.previewVm.toolZ
-                            }
+                    active: !root.sharedViewport
+                    sourceComponent: Component {
+                        GLViewport {
+                            canvasType: GLViewport.CanvasPreview
+                            renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
+                            navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
+                            meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
+                            meshBatchVolumeIndices: root.editorVm ? root.editorVm.meshBatchVolumeIndices : []
+                            meshBatchInstanceIndices: root.editorVm ? root.editorVm.meshBatchInstanceIndices : []
+                            meshBatchVolumeTypes: root.editorVm ? root.editorVm.meshBatchVolumeTypes : []
+                            meshBatchExtruderIds: root.editorVm ? root.editorVm.meshBatchExtruderIds : []
+                            meshBatchPrintableFlags: root.editorVm ? root.editorVm.meshBatchPrintableFlags : []
+                            meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
+                            activePlateObjectIndices: root.editorVm ? root.editorVm.activePlateObjectIndices : []
+                            currentPlateIndex: root.editorVm ? root.editorVm.currentPlateIndex : 0
+                            plateCount: root.editorVm ? root.editorVm.plateCount : 1
+                            bedWidth: root.editorVm ? root.editorVm.bedWidth : 220
+                            bedDepth: root.editorVm ? root.editorVm.bedDepth : 220
+                            bedOriginX: root.editorVm ? root.editorVm.bedOriginX : 0
+                            bedOriginY: root.editorVm ? root.editorVm.bedOriginY : 0
+                            bedShapeType: root.editorVm ? root.editorVm.bedShapeType : 0
+                            bedDiameter: root.editorVm ? root.editorVm.bedDiameter : 220
+                            bedTextureUrl: root.editorVm ? root.editorVm.bedTextureUrl : ""
+                            bedModelMeshData: root.editorVm ? root.editorVm.bedModelMeshData : ""
+                            bedTypeTexturesActive: root.editorVm ? root.editorVm.bedTypeTexturesActive : false
+                            bedCaliLinesActive: root.editorVm ? root.editorVm.bedCaliLinesActive : false
+                            bedTypeImagesDir: root.editorVm ? root.editorVm.bedTypeImagesDir : ""
+                            currentPlateBedType: root.editorVm ? root.editorVm.currentPlateBedType : 0
+                            layerMin: root.previewVm.currentLayerMin
+                            layerMax: root.previewVm.currentLayerMax
+                            moveEnd: root.previewVm.currentMove
+                            showTravelMoves: root.previewVm.showTravelMoves
+                            roleVisibility: root.previewVm.roleVisibilityMask
+                            showBed: root.previewVm.showBed
+                            showMarker: root.previewVm
+                                        ? (root.previewVm.showMarker && root.previewVm.hasToolPosition && root.hasPreviewData)
+                                        : false
+                            gcodeViewMode: root.previewVm.viewModeIndex
+                            markerX: root.previewVm.toolX
+                            markerY: root.previewVm.toolY
+                            markerZ: root.previewVm.toolZ
                         }
                     }
                 }
+            }
 
-                // v5.16 (NAVIGATOR): navigator cube label overlay
-                // (upstream ImGuizmo axis/face labels).
-                NavigatorLabels {
-                    anchors.fill: parent
-                    viewport: root.previewViewport
-                }
+            // v5.16 (NAVIGATOR): navigator cube label overlay
+            // (upstream ImGuizmo axis/face labels).
+            NavigatorLabels {
+                anchors.fill: parent
+                viewport: root.previewViewport
+            }
 
-                // PREVIEW-ALIGN: current plate number badge at the bed's
-                // lower-right (upstream PartPlate::render_only_numbers,
-                // PartPlate.cpp:1242-1273 -- text texture in
-                // wxColour(0xF2,0x75,0x4E) orange, generated per plate at
-                // :4388-4407). Viewport-anchored overlay approximation of
-                // the on-plate 3D label. MP10 (dev plan 多盘 2026-10-20):
-                // an external-gcode deep-link session has no plate context
-                // (openExternalGcode clears the workspace), so the badge
-                // hides instead of reporting a phantom plate 0.
-                Rectangle {
-                    visible: root.hasPreviewData
-                             && root.editorVm
-                             && root.editorVm.plateObjectCount(
-                                    root.editorVm.currentPlateIndex) > 0
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    anchors.margins: 16
-                    width: plateNumberText.implicitWidth + 14
-                    height: 24
-                    radius: 4
-                    color: Theme.markerOrange
-                    Text {
-                        id: plateNumberText
-                        anchors.centerIn: parent
-                        text: {
-                            const idx = root.editorVm
-                                    ? root.editorVm.currentPlateIndex : 0
-                            const n = idx + 1
-                            return n < 10 ? ("0" + n) : ("" + n)
-                        }
-                        color: Theme.textOnAccent
-                        font.pixelSize: Theme.fontSizeLG
-                        font.bold: true
+            // PREVIEW-ALIGN: current plate number badge (upstream
+            // PartPlate::render_only_numbers, orange 01/02 badge).
+            Rectangle {
+                visible: root.hasPreviewData
+                         && root.editorVm
+                         && root.editorVm.plateObjectCount(
+                                root.editorVm.currentPlateIndex) > 0
+                anchors.right: verticalLayerRail.left
+                anchors.bottom: moveSliderBar.top
+                anchors.margins: 12
+                width: plateNumberText.implicitWidth + 14
+                height: 24
+                radius: Theme.radiusSM
+                color: Theme.markerOrange
+                Text {
+                    id: plateNumberText
+                    anchors.centerIn: parent
+                    text: {
+                        const idx = root.editorVm
+                                ? root.editorVm.currentPlateIndex : 0
+                        const n = idx + 1
+                        return n < 10 ? ("0" + n) : ("" + n)
                     }
+                    color: Theme.textOnAccent
+                    font.pixelSize: Theme.fontSizeLG
+                    font.bold: true
                 }
+            }
 
-                // preview-7 (ref shotScreen/预览页.png): the current-plate
-                // summary floats at the canvas TOP-LEFT as a ~125x125 rounded
-                // square card (teal border, plate badge embedded top-left,
-                // thumbnail centered) with a 26x26 "</>" G-code window toggle
-                // button above it -- upstream Preview only has the canvas with
-                // the plate thumbnail floating on it (GUI_Preview.cpp:285-289),
-                // not a sidebar strip. S1: the thumbnail is the property-ized
-                // editorVm.currentPlateThumbnailBase64 (NOTIFY plateChanged);
-                // the former Connections-onStateChanged re-invocation of an
-                // Q_INVOKABLE and its Qt.callLater bootstrap are gone. With no
-                // thumbnail cached the plate color stands in (THUMBVERIFY-01:
-                // never fabricate a mock image).
-                Column {
-                    id: plateCardCluster
-                    anchors.left: parent.left
-                    anchors.top: parent.top
-                    anchors.margins: 8
-                    spacing: 8
+            // preview-7 (ref shotScreen/预览页.png): clean floating plate
+            // thumbnail card(s) at canvas top-left (no stray </> button above).
+            Column {
+                id: plateCardCluster
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.margins: 10
+                spacing: 8
 
-                    // FB-R8-01: one card per plate (was: only the current
-                    // plate), so a sliced plate can be re-opened from the
-                    // preview without a round-trip through Prepare.
-                    readonly property int plateCount:
-                        root.editorVm ? root.editorVm.plateCount : 0
+                readonly property int plateCount:
+                    root.editorVm ? root.editorVm.plateCount : 0
 
-                    // 26x26 "</>" square button above the card (ref x~398-423,
-                    // y~69-92); the "</>" glyph toggles the G-code window
-                    // upstream (gCodeButtonIcon -> toggle_show_gcode_window,
-                    // GCodeViewer.cpp:3517-3521).
-                    Rectangle {
-                        id: canvasGcodeWindowButton
-                        width: 26
-                        height: 26
-                        radius: 4
-                        color: canvasGcodeWindowMouse.containsMouse ? Theme.bgHover : Theme.glassWindow
-                        border.width: 1
-                        border.color: canvasGcodeWindowMouse.containsMouse ? Theme.accentDark : Theme.borderSubtle
+                Repeater {
+                    model: plateCardCluster.plateCount
 
-                        Text {
-                            anchors.centerIn: parent
-                            text: "</>"
-                            color: Theme.tipGlassText
-                            font.pixelSize: Theme.fontSizeXS
-                            font.bold: true
-                        }
+                    delegate: Rectangle {
+                        id: plateSummaryCard
+
+                        required property int index
+                        readonly property int plateIndex: index
+                        readonly property bool isCurrent:
+                            root.editorVm
+                            && root.editorVm.currentPlateIndex === plateIndex
+                        readonly property string plateThumbBase64:
+                            root.editorVm
+                            ? (isCurrent
+                               ? root.editorVm.currentPlateThumbnailBase64
+                               : root.editorVm.plateThumbnailBase64(plateIndex))
+                            : ""
+
+                        width: 112
+                        height: 112
+                        radius: Theme.radiusMD
+                        color: Theme.glassWindow
+                        border.width: 1.5
+                        border.color: isCurrent ? Theme.sidebarAccent : Theme.borderSubtle
+                        clip: true
 
                         MouseArea {
-                            id: canvasGcodeWindowMouse
                             anchors.fill: parent
-                            hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: if (root.previewVm) root.previewVm.setShowGcodeWindow(!root.previewVm.showGcodeWindow)
+                            onClicked: if (root.editorVm)
+                                root.editorVm.setCurrentPlateIndex(plateIndex)
                         }
-                    }
 
-                    // FB-R8-01: one card per plate (was: only the current
-                    // plate) — a sliced plate can be re-opened from the
-                    // preview without a round-trip through Prepare; the
-                    // current plate's card carries the accent border.
-                    Repeater {
-                        model: plateCardCluster.plateCount
+                        Image {
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            fillMode: Image.PreserveAspectFit
+                            source: plateSummaryCard.plateThumbBase64.length > 0
+                                ? (plateSummaryCard.plateThumbBase64.indexOf("data:image/") === 0
+                                   ? plateSummaryCard.plateThumbBase64
+                                   : "data:image/png;base64," + plateSummaryCard.plateThumbBase64)
+                                : ""
+                            visible: plateSummaryCard.plateThumbBase64.length > 0
+                            asynchronous: true
+                        }
 
-                        delegate: Rectangle {
-                            id: plateSummaryCard
+                        // Dark-tinted mini-bed fallback when no thumbnail is
+                        // cached (avoids a harsh white square on dark/light canvas).
+                        Item {
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            visible: plateSummaryCard.plateThumbBase64.length === 0
 
-                            required property int index
-                            readonly property int plateIndex: index
-                            readonly property bool isCurrent:
-                                root.editorVm
-                                && root.editorVm.currentPlateIndex === plateIndex
-                            readonly property string plateThumbBase64:
-                                root.editorVm
-                                ? root.editorVm.plateThumbnailBase64(plateIndex) : ""
-
-                            width: 125
-                            height: 125
-                            radius: 8
-                            // Floating-card floor: dark translucent, sampled from
-                            // the same float-overlay family as the empty-state
-                            // pill (ref card interior over the canvas).
-                            color: Theme.glassWindow
-                            // Teal card border, ref measured RGB(0,150,136);
-                            // accent border marks the CURRENT plate.
-                            border.width: 1.5
-                            border.color: isCurrent ? Theme.accent : Theme.asmSelectTeal
-                            clip: true
-
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: if (root.editorVm)
-                                    root.editorVm.setCurrentPlateIndex(plateIndex)
-                            }
-
-                            Image {
-                                anchors.fill: parent
-                                anchors.margins: 4
-                                fillMode: Image.PreserveAspectFit
-                                source: plateSummaryCard.plateThumbBase64.length > 0
-                                    ? (plateSummaryCard.plateThumbBase64.indexOf("data:image/") === 0
-                                       ? plateSummaryCard.plateThumbBase64
-                                       : "data:image/png;base64," + plateSummaryCard.plateThumbBase64)
-                                    : ""
-                                visible: plateSummaryCard.plateThumbBase64.length > 0
-                                asynchronous: true
-                            }
-
-                            // Thumbnail fallback: a mini bed render (plate
-                            // slab + 15mm-style grid), matching the upstream
-                            // plate-selector language. The previous flat
-                            // plateThumbnailColor block read as a broken
-                            // paint (2026-10-26 pixel-audit catch).
-                            Item {
-                                anchors.fill: parent
-                                anchors.margins: 4
-                                visible: plateSummaryCard.plateThumbBase64.length === 0
-
-                                Rectangle {
-                                    id: miniBed
-                                    anchors.fill: parent
-                                    radius: Theme.radiusSM
-                                    color: Theme.bgCard
-                                    border.width: 1
-                                    border.color: Theme.borderSubtle
-                                }
-                                Canvas {
-                                    id: miniBedGrid
-                                    anchors.fill: parent
-                                    antialiasing: false
-                                    // The stroke color bakes at paint time —
-                                    // repaint on theme flips.
-                                    Connections {
-                                        target: Theme
-                                        function onThemeChanged() { miniBedGrid.requestPaint() }
-                                    }
-                                    onPaint: {
-                                        const ctx = getContext("2d")
-                                        ctx.clearRect(0, 0, width, height)
-                                        // R1B-20: border-series ink (was
-                                        // textTertiary@35% — washed out on the
-                                        // light card and barely above the dark
-                                        // card). borderStrong is the strongest
-                                        // theme-following border rung; the
-                                        // Connections above already repaints
-                                        // on theme flips.
-                                        ctx.strokeStyle = Theme.borderStrong
-                                        ctx.lineWidth = 1
-                                        const pitch = 11
-                                        ctx.beginPath()
-                                        for (let gx = 0.5; gx < width; gx += pitch) {
-                                            ctx.moveTo(gx, 0); ctx.lineTo(gx, height)
-                                        }
-                                        for (let gy = 0.5; gy < height; gy += pitch) {
-                                            ctx.moveTo(0, gy); ctx.lineTo(width, gy)
-                                        }
-                                        ctx.stroke()
-                                    }
-                                }
-                            }
-
-                            // Plate number badge embedded INSIDE the card's
-                            // top-left corner (ref "1" badge).
                             Rectangle {
-                                id: plateBadge
-                                anchors.left: parent.left
-                                anchors.top: parent.top
-                                anchors.margins: 4
-                                width: plateBadgeLabel.implicitWidth + 10
-                                height: plateBadgeLabel.implicitHeight + 4
+                                id: miniBed
+                                anchors.fill: parent
                                 radius: Theme.radiusSM
-                                color: Theme.glassWindow
-                                Label {
-                                    id: plateBadgeLabel
-                                    anchors.centerIn: parent
-                                    text: root.editorVm
-                                        ? qsTr("盘 %1").arg(plateIndex + 1)
-                                        : qsTr("盘")
-                                    color: Theme.tipGlassText
-                                    font.pixelSize: Theme.fontSizeXS
+                                color: Theme.tipGlassBg
+                                border.width: 1
+                                border.color: Theme.tipGlassBorder
+                            }
+                            Canvas {
+                                id: miniBedGrid
+                                anchors.fill: parent
+                                antialiasing: false
+                                Connections {
+                                    target: Theme
+                                    function onThemeChanged() { miniBedGrid.requestPaint() }
+                                }
+                                onPaint: {
+                                    const ctx = getContext("2d")
+                                    ctx.clearRect(0, 0, width, height)
+                                    ctx.strokeStyle = Theme.tipGlassBorder
+                                    ctx.lineWidth = 1
+                                    const pitch = 12
+                                    ctx.beginPath()
+                                    for (let gx = 0.5; gx < width; gx += pitch) {
+                                        ctx.moveTo(gx, 0); ctx.lineTo(gx, height)
+                                    }
+                                    for (let gy = 0.5; gy < height; gy += pitch) {
+                                        ctx.moveTo(0, gy); ctx.lineTo(width, gy)
+                                    }
+                                    ctx.stroke()
                                 }
                             }
                         }
+
+                        // Embedded top-left plate badge (ref "1" badge).
+                        Rectangle {
+                            id: plateBadge
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.margins: 4
+                            width: plateBadgeLabel.implicitWidth + 10
+                            height: plateBadgeLabel.implicitHeight + 4
+                            radius: Theme.radiusSM
+                            color: Theme.glassWindow
+                            Label {
+                                id: plateBadgeLabel
+                                anchors.centerIn: parent
+                                text: root.editorVm
+                                    ? qsTr("盘 %1").arg(plateIndex + 1)
+                                    : qsTr("盘")
+                                color: Theme.tipGlassText
+                                font.pixelSize: Theme.fontSizeXS
+                            }
+                        }
                     }
-                }
-
-                Rectangle {
-                    visible: !root.hasPreviewData
-                    anchors.centerIn: parent
-                    width: Math.min(parent.width - 32, emptyStateText.implicitWidth + 28)
-                    height: 40
-                    radius: 6
-                    color: Theme.glassWindowHover
-                    border.width: 1
-                    border.color: Theme.borderSubtle
-
-                    Label {
-                        id: emptyStateText
-                        anchors.centerIn: parent
-                        width: parent.width - 18
-                        text: root.previewVm ? root.previewVm.previewStatusText : qsTr("请先切片或载入 G-code")
-                        color: Theme.tipGlassText
-                        font.pixelSize: Theme.fontSizeMD
-                        elide: Text.ElideRight
-                        horizontalAlignment: Text.AlignHCenter
-                    }
-                }
-
-                // preview-10: the ToolPosition window anchors to the canvas
-                // bottom-CENTER (upstream set_next_window_pos(0.5*canvas_width,
-                // canvas_height, pivot 0.5, 1.0) -- GCodeViewer.cpp:335/:721),
-                // not the bottom-left corner.
-                ToolPositionTooltip {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    anchors.bottom: parent.bottom
-                    anchors.bottomMargin: 12
-                    previewVm: root.previewVm
-                    visible: root.previewVm ? (root.previewVm.showMarker && root.previewVm.hasToolPosition && root.hasPreviewData) : false
                 }
             }
 
             Rectangle {
-                id: rightPanel
-                Layout.preferredWidth: root.rightPanelWidth
-                Layout.fillHeight: true
-                // Opaque, matching upstream's solid side panel: the previous
-                // translucent bgFloating rendered as a flat #5e5f8b band in
-                // this spot (2026-10-26 pixel-audit catch) — translucent
-                // layering over the viewport passes an unmixed clear color
-                // through and reads as a wrong-colored dead zone when the
-                // panel content is collapsed.
-                color: Theme.bgSurface
+                visible: !root.hasPreviewData
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 32, emptyStateText.implicitWidth + 28)
+                height: 40
+                radius: Theme.radiusMD
+                color: Theme.glassWindowHover
                 border.width: 1
-                border.color: Theme.borderDefault
+                border.color: Theme.borderSubtle
+
+                Label {
+                    id: emptyStateText
+                    anchors.centerIn: parent
+                    width: parent.width - 18
+                    text: root.previewVm ? root.previewVm.previewStatusText : qsTr("请先切片或载入 G-code")
+                    color: Theme.tipGlassText
+                    font.pixelSize: Theme.fontSizeMD
+                    elide: Text.ElideRight
+                    horizontalAlignment: Text.AlignHCenter
+                }
+            }
+
+            // Floating right-edge vertical layer slider (shotScreen/预览页.png).
+            // Completely hidden when unsliced (upstream show_sliders(false)).
+            Rectangle {
+                id: verticalLayerRail
+                visible: root.hasPreviewData
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: moveSliderBar.top
+                anchors.topMargin: 10
+                anchors.rightMargin: 8
+                anchors.bottomMargin: 10
+                width: root.targetPreviewLayerRailWidth
+                radius: Theme.radiusMD
+                color: Theme.bgFloating
+                border.width: 1
+                border.color: Theme.borderSubtle
+
+                PreviewLayerRail {
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    previewVm: root.previewVm
+                }
+            }
+
+            // Floating top-right Legend / Stats / G-code overlay (ref
+            // shotScreen/预览页.png). Hidden completely until G-code exists
+            // so unsliced Preview never displays a dead white side column.
+            Rectangle {
+                id: rightPanel
+                visible: root.hasPreviewData
+                anchors.right: verticalLayerRail.left
+                anchors.rightMargin: 8
+                anchors.top: parent.top
+                anchors.topMargin: 10
+                width: root.rightPanelWidth
+                height: root.analysisExpanded
+                        ? Math.min(parent.height - moveSliderBar.height - 32,
+                                   rightPanelColumn.implicitHeight + 16)
+                        : rightPanelHeader.implicitHeight + 16
+                radius: Theme.radiusLG
+                color: Theme.bgFloating
+                border.width: 1
+                border.color: Theme.borderSubtle
                 clip: true
 
-                Behavior on Layout.preferredWidth { NumberAnimation { duration: 120 } }
+                Behavior on height { NumberAnimation { duration: Theme.motionFast; easing.type: Theme.easingStandard } }
 
                 ColumnLayout {
+                    id: rightPanelColumn
                     anchors.fill: parent
                     anchors.margins: 8
                     spacing: 6
 
-                    // preview-4: legend window header row matches the upstream
-                    // first row (GCodeViewer.cpp:3511-3521 fold + "</>"
-                    // toggle_show_gcode_window buttons, :3532-3557 view-type
-                    // combo) -- [fold][</>][view mode], no title text.
+                    // preview-4: upstream first row [fold][</>][view mode].
                     SidePanelHeader {
+                        id: rightPanelHeader
                         expanded: root.analysisExpanded
                         onToggleRequested: root.analysisExpanded = !root.analysisExpanded
                         onGcodeWindowToggled: if (root.previewVm) root.previewVm.setShowGcodeWindow(!root.previewVm.showGcodeWindow)
                         currentViewMode: root.previewVm ? root.previewVm.viewModeIndex : 0
                         viewModeNames: root.localizedViewModeNames
-                        onViewModeSelected: function(index) {
+                        onViewModeSelected: function(currentIndex) {
                             if (root.previewVm)
-                                root.previewVm.setViewModeIndex(index)
+                                root.previewVm.setViewModeIndex(currentIndex)
+                        }
+                    }
+
+                    // Compact status notice when the selected view mode lacks data.
+                    Rectangle {
+                        id: viewModeStatusPill
+                        visible: root.analysisExpanded
+                                 && root.previewVm
+                                 && !root.previewVm.currentViewModeAvailable
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 22
+                        radius: Theme.radiusSM
+                        color: Theme.bgWarningSubtle
+                        border.width: 1
+                        border.color: Theme.statusErrorPressed
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: root.previewVm && root.previewVm.currentViewModeStatus.length > 0
+                                  ? root.previewVm.currentViewModeStatus
+                                  : qsTr("当前模式无数据")
+                            color: Theme.statusWarning
+                            font.pixelSize: Theme.fontSizeXS
+                            font.bold: true
+                            elide: Text.ElideRight
                         }
                     }
 
                     ColumnLayout {
-                        // unsliced-preview-semantics: the analysis stack
-                        // (StatsPanel/VisibilityFilter/Legend) is gcode-
-                        // derived; upstream load_preview returns before the
-                        // legend refresh when there is no gcode to show
-                        // (GUI_Preview.cpp:668-672), so collapse it while
-                        // keeping the SidePanelHeader + panel frame stable
-                        // to avoid a layout jump on the right rail.
                         visible: root.analysisExpanded && root.hasPreviewData
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        spacing: 8
+                        spacing: 6
+
+                        // Compact camera-preset & live layer/move readout strip
+                        // folded into the floating panel (replaces the old 40px
+                        // full-width top bar that compressed the 3D viewport).
+                        Rectangle {
+                            id: previewHeader
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 28
+                            radius: Theme.radiusSM
+                            color: Theme.bgInset
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 6
+                                anchors.rightMargin: 6
+                                spacing: 4
+
+                                Repeater {
+                                    model: 4
+                                    delegate: Rectangle {
+                                        id: cameraPresetButton
+                                        required property int index
+                                        readonly property int preset: index
+                                        Layout.preferredWidth: index === 3 ? 34 : 22
+                                        Layout.preferredHeight: 20
+                                        radius: Theme.radiusXS
+                                        color: cameraButtonMouse.containsMouse ? Theme.bgHover : Theme.bgElevated
+                                        border.width: 1
+                                        border.color: cameraButtonMouse.containsMouse ? Theme.accentDark : Theme.borderSubtle
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: root.cameraButtonLabel(cameraPresetButton.index)
+                                            color: Theme.textPrimary
+                                            font.pixelSize: Theme.fontSizeXS
+                                        }
+
+                                        MouseArea {
+                                            id: cameraButtonMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: previewViewport.requestViewPreset(cameraPresetButton.preset)
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    id: previewFitButton
+                                    Layout.preferredWidth: 34
+                                    Layout.preferredHeight: 20
+                                    radius: Theme.radiusXS
+                                    color: previewFitMouse.containsMouse ? Theme.bgHover : Theme.bgElevated
+                                    border.width: 1
+                                    border.color: previewFitMouse.containsMouse ? Theme.accentDark : Theme.borderSubtle
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: qsTr("适配")
+                                        color: Theme.textPrimary
+                                        font.pixelSize: Theme.fontSizeXS
+                                        font.bold: true
+                                    }
+
+                                    MouseArea {
+                                        id: previewFitMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: previewViewport.requestPreviewFit()
+                                    }
+
+                                    ToolTip.visible: previewFitMouse.containsMouse
+                                    ToolTip.text: qsTr("适配预览视图")
+                                    ToolTip.delay: 450
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                Text {
+                                    text: root.previewVm
+                                          ? (qsTr("层 ") + root.previewVm.currentLayerLabel
+                                             + " · " + root.previewVm.currentMoveLabel)
+                                          : ""
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSizeXS
+                                    font.family: Theme.fontMono
+                                    elide: Text.ElideLeft
+                                }
+                            }
+                        }
 
                         ScrollView {
                             id: rightAnalysisStack
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 392
-                            Layout.minimumHeight: 260
-                            Layout.maximumHeight: 430
+                            Layout.fillHeight: !gcodeSourcePanel.visible
+                            Layout.preferredHeight: gcodeSourcePanel.visible ? 360 : 460
+                            Layout.minimumHeight: 200
+                            Layout.maximumHeight: gcodeSourcePanel.visible ? 400 : 620
                             clip: true
                             contentWidth: availableWidth
                             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -716,17 +628,19 @@ Item {
                                 width: rightAnalysisStack.availableWidth
                                 spacing: 6
 
+                                // Reference order (shotScreen/预览页.png):
+                                // 5-column Legend table at top, then Stats & Visibility.
+                                Legend {
+                                    Layout.fillWidth: true
+                                    previewVm: root.previewVm
+                                }
+
                                 StatsPanel {
                                     Layout.fillWidth: true
                                     previewVm: root.previewVm
                                 }
 
                                 VisibilityFilter {
-                                    Layout.fillWidth: true
-                                    previewVm: root.previewVm
-                                }
-
-                                Legend {
                                     Layout.fillWidth: true
                                     previewVm: root.previewVm
                                 }
@@ -739,12 +653,7 @@ Item {
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             Layout.minimumHeight: 150
-                            // preview-6: upstream G-code window is a borderless-
-                            // titled floating window with rounding 8 and 80%
-                            // background alpha (GCodeViewer.cpp:923-925
-                            // WindowRounding 8 + SetNextWindowBgAlpha 0.8);
-                            // ref-measured window floor #262627.
-                            radius: 8
+                            radius: Theme.radiusMD
                             color: Theme.glassFloor
                             border.width: 1
                             border.color: Theme.borderSubtle
@@ -754,14 +663,9 @@ Item {
                                 anchors.fill: parent
                                 spacing: 0
 
-                                // preview-4: the upstream G-code window body
-                                // is NoDecoration (GCodeViewer.cpp:923-925);
-                                // the slim row below is the Phase 54 layout
-                                // current-line indicator (currentGcodeLine /
-                                // gcodeLineCount), not a decorated title bar.
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    Layout.preferredHeight: 30
+                                    Layout.preferredHeight: 28
                                     Layout.leftMargin: 8
                                     Layout.rightMargin: 8
 
@@ -901,81 +805,38 @@ Item {
                 }
             }
 
+            // Floating bottom-center move/playback slider bar
+            // (ref shotScreen/预览页.png bottom progress bar).
             Rectangle {
-                id: verticalLayerRail
-                // unsliced-preview-semantics: entering Preview without
-                // slicing collapses the layer rail -- upstream calls
-                // show_sliders(false) and returns when !has_layers &&
-                // !directly_preview (GUI_Preview.cpp:668-672).
+                id: moveSliderBar
                 visible: root.hasPreviewData
-                Layout.preferredWidth: root.targetPreviewLayerRailWidth
-                Layout.fillHeight: true
-                color: Theme.bgElevated
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 10
+                width: Math.max(320, Math.min(parent.width - 140, 760))
+                height: root.targetPreviewMoveBarHeight
+                radius: Theme.radiusLG
+                color: Theme.bgFloating
                 border.width: 1
-                border.color: Theme.borderDefault
+                border.color: Theme.borderSubtle
 
-                PreviewLayerRail {
+                MoveSlider {
                     anchors.fill: parent
-                    anchors.margins: 4
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    anchors.topMargin: 6
+                    anchors.bottomMargin: 6
                     previewVm: root.previewVm
                 }
             }
-        }
 
-        Rectangle {
-            id: moveSliderBar
-            // unsliced-preview-semantics: same show_sliders(false) gate as
-            // the layer rail (GUI_Preview.cpp:400-404 show_moves_sliders +
-            // show_layers_sliders) -- the move bar collapses until gcode
-            // exists instead of showing a disabled "0 moves" strip.
-            visible: root.hasPreviewData
-            Layout.fillWidth: true
-            Layout.preferredHeight: root.targetPreviewMoveBarHeight
-            color: Theme.switchTrackOff
-            border.width: 1
-            border.color: Theme.borderDefault
-
-            MoveSlider {
-                anchors.fill: parent
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                anchors.topMargin: 6
-                anchors.bottomMargin: 6
+            // preview-10: ToolPosition HUD anchored above the floating move bar.
+            ToolPositionTooltip {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: moveSliderBar.top
+                anchors.bottomMargin: 8
                 previewVm: root.previewVm
-            }
-        }
-    }
-
-    component HeaderMetric: Rectangle {
-        id: headerMetricRoot
-        property string label: ""
-        property string value: ""
-
-        Layout.preferredHeight: 28
-        Layout.preferredWidth: 118
-        radius: 4
-        color: Theme.bgCard
-        border.width: 1
-        border.color: Theme.borderSubtle
-
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 8
-            anchors.rightMargin: 8
-            spacing: 6
-            Label {
-                text: headerMetricRoot.label
-                color: Theme.textTertiary
-                font.pixelSize: Theme.fontSizeXS
-            }
-            Label {
-                Layout.fillWidth: true
-                text: headerMetricRoot.value
-                color: Theme.textPrimary
-                font.pixelSize: Theme.fontSizeSM
-                font.bold: true
-                elide: Text.ElideRight
-                horizontalAlignment: Text.AlignRight
+                visible: root.previewVm ? (root.previewVm.showMarker && root.previewVm.hasToolPosition && root.hasPreviewData) : false
             }
         }
     }
