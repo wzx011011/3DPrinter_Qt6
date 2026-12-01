@@ -91,7 +91,14 @@ bool RhiViewportRenderer::ensureBoldLinePipeline()
   m_boldLinePipeline->setShaderResourceBindings(m_boldLineSrb.get());
   m_boldLinePipeline->setVertexInputLayout(inputLayout);
   m_boldLinePipeline->setRenderPassDescriptor(m_renderPassDescriptor);
-  m_boldLinePipeline->setDepthTest(true);
+  // BedGridPass runs as Pass 0 immediately after m_bedFillBuffer and before
+  // models, toolpaths, bed-model, and axes. Keeping depthTest ON caused the
+  // constant-clip.z screen-space line strips to z-fight with the y=0 bed fill
+  // quad when orbiting (breaking grid lines into dashed patches along tilted
+  // angles and the quad diagonal). Disabling depth test/write here eliminates
+  // bed/grid z-fighting completely while m_bedFillBuffer keeps writing y=0
+  // depth for sinking-model occlusion in ModelMeshPass.
+  m_boldLinePipeline->setDepthTest(false);
   m_boldLinePipeline->setDepthWrite(false);
   QRhiGraphicsPipeline::TargetBlend blend;
   blend.enable = true;
@@ -1010,11 +1017,10 @@ bool RhiViewportRenderer::uploadBedBuffers(QRhiResourceUpdateBatch *updates, qui
   // spacing undersamples the pixel grid (grazing-angle strobe).
   const auto expandStrips = [](const QList<PrepareSceneData::BoldLine> &source,
                                float spacingMm) {
-    // 0.05mm lift: the strips used to sit exactly on the y=0 fill plane and
-    // passed depth only by rasterization luck (draw order + compare Less);
-    // a small positive offset makes the layering deterministic while staying
-    // far under the texture quad and the vendor frame solid.
-    const float stripY = 0.05f;
+    // With m_boldLinePipeline depthTest/depthWrite disabled, strips sit
+    // directly on the y=0 bed plane with zero z-fighting and zero parallax
+    // lift relative to model bottoms.
+    const float stripY = 0.0f;
     QVector<BoldLineVertex> strips;
     strips.reserve(source.size() * 6);
     for (const PrepareSceneData::BoldLine &line : source) {

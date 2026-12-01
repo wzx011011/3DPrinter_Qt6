@@ -12701,4 +12701,11 @@ void QmlUiAuditTests::architectureBoundaryGuards()
   QVERIFY2(cxComboQml.contains(QStringLiteral("popupMinWidth"))
                && cxComboQml.contains(QStringLiteral("_autoPopupWidth")),
            "CXCOMBOBOX-AUTO-WIDTH: CxComboBox popup must auto-size to fit its items");
+
+  // Bed grid z-fighting guard: m_boldLinePipeline draws immediately after
+  // m_bedFillBuffer in Pass 0; depthTest must stay OFF so screen-space strips
+  // never z-fight with the bed fill quad into broken dashes during orbit.
+  const QString bedPassSrc = readExactFile(QStringLiteral("src/qml_gui/Renderer/passes/BedGridPass.cpp"));
+  QVERIFY2(bedPassSrc.contains(QStringLiteral("m_boldLinePipeline->setDepthTest(false)")),
+           "BEDGRID-ZFIGHT: m_boldLinePipeline must disable depthTest to prevent grid-line z-fighting with m_bedFillBuffer");
 }
