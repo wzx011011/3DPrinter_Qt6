@@ -390,6 +390,7 @@ public:
   /// derive step durations from adjacent firstAtMs deltas; the trailing
   /// "done" entry anchors the last real step.
   std::vector<SliceStepTiming> sliceStepTimeline() const { return lastStepTimeline_; }
+  std::vector<SliceStepTiming> plateStepTimeline(int plateIndex) const { return plateStepTimelines_.value(plateIndex); }
 
   /// P1 (preview direct hand-off): the structured result of the most recent
   /// SUCCESSFUL slice (startSlice) or previous-G-code reuse
@@ -542,6 +543,7 @@ private:
   /// sliceStepTimeline() getter). Written only inside the GUI-thread
   /// completion lambda, so no lock.
   std::vector<SliceStepTiming> lastStepTimeline_;
+  QHash<int, std::vector<SliceStepTiming>> plateStepTimelines_;
   int activeTargetPlateIndex_ = -1;
   int activeTargetResultKey_ = -1;
   std::shared_ptr<std::atomic_bool> activeCancelFlag_;

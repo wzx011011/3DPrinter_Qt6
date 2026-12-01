@@ -99,6 +99,33 @@ int batchCountFromMeshData(const QByteArray &meshData)
   return count;
 }
 
+void extractTimelineSteps(const std::vector<SliceStepTiming> &timeline,
+                          QJsonObject *stepsMsOut,
+                          QJsonObject *stepsCountsOut)
+{
+  if (timeline.empty() || !stepsMsOut || !stepsCountsOut)
+    return;
+  qint64 doneAtMs = -1;
+  for (const auto &entry : timeline) {
+    if (entry.key == QLatin1String("done"))
+      doneAtMs = entry.firstAtMs;
+  }
+  for (qsizetype i = 0; i < timeline.size(); ++i) {
+    const auto &entry = timeline[i];
+    if (entry.key == QLatin1String("done"))
+      continue;
+    qint64 endAtMs = doneAtMs;
+    if (endAtMs < 0) {
+      endAtMs = (i + 1 < timeline.size()) ? timeline[i + 1].firstAtMs : entry.firstAtMs;
+    } else if (i + 1 < timeline.size() && timeline[i + 1].key != QLatin1String("done")) {
+      endAtMs = timeline[i + 1].firstAtMs;
+    }
+    const double dt = double(qMax<qint64>(0, endAtMs - entry.firstAtMs));
+    stepsMsOut->insert(entry.key, stepsMsOut->value(entry.key).toDouble(0.0) + dt);
+    stepsCountsOut->insert(entry.key, stepsCountsOut->value(entry.key).toDouble(0.0) + double(entry.count));
+  }
+}
+
 } // namespace
 
 class PerfBench final : public QObject
@@ -111,6 +138,8 @@ private slots:
 private:
   void benchModel(const QString &modelPath, bool includeSlice,
                   bool enableSupports, QJsonObject *reportOut);
+  void benchMultiPlate(const QString &modelsDir, const QString &orcaRealPath,
+                       QJsonObject *reportOut);
   QJsonObject m_root;
 };
 
@@ -339,7 +368,10 @@ void PerfBench::benchModel(const QString &modelPath, bool includeSlice,
     const double memAfterSlice = processMemoryMiB();
     modelReport[QStringLiteral("slice_ms")] = double(sliceMs);
     modelReport[QStringLiteral("mem_after_slice_mib")] = memAfterSlice;
-    QVERIFY2(!failedSpy.isEmpty() || !finishedSpy.isEmpty(), "slice did not finish");
+    QVERIFY2(failedSpy.isEmpty() && !finishedSpy.isEmpty(),
+             qPrintable(failedSpy.isEmpty()
+                            ? QStringLiteral("slice did not finish")
+                            : failedSpy.first().at(0).toString()));
     qInfo("[BENCH] %-24s %8.1f ms | mem=%8.1f MiB", "slice_total",
           double(sliceMs), memAfterSlice);
 
@@ -364,26 +396,7 @@ void PerfBench::benchModel(const QString &modelPath, bool includeSlice,
     if (!timeline.empty()) {
       QJsonObject stepsMs;
       QJsonObject stepsCounts;
-      qint64 doneAtMs = -1;
-      for (const auto &entry : timeline)
-        if (entry.key == QLatin1String("done"))
-          doneAtMs = entry.firstAtMs;
-      for (qsizetype i = 0; i < timeline.size(); ++i) {
-        const auto &entry = timeline[i];
-        if (entry.key == QLatin1String("done"))
-          continue;
-        qint64 endAtMs = doneAtMs;
-        if (endAtMs < 0) {
-          // No sentinel (failed slice): the tail step has no duration.
-          endAtMs = (i + 1 < timeline.size()) ? timeline[i + 1].firstAtMs
-                                              : entry.firstAtMs;
-        } else if (i + 1 < timeline.size() &&
-                   timeline[i + 1].key != QLatin1String("done")) {
-          endAtMs = timeline[i + 1].firstAtMs;
-        }
-        stepsMs.insert(entry.key, double(qMax<qint64>(0, endAtMs - entry.firstAtMs)));
-        stepsCounts.insert(entry.key, double(entry.count));
-      }
+      extractTimelineSteps(timeline, &stepsMs, &stepsCounts);
       double stepsSumMs = 0.0;
       for (auto it = stepsMs.begin(); it != stepsMs.end(); ++it)
         stepsSumMs += it.value().toDouble();
@@ -425,6 +438,111 @@ void PerfBench::benchModel(const QString &modelPath, bool includeSlice,
   *reportOut = modelReport;
 }
 
+void PerfBench::benchMultiPlate(const QString &modelsDir,
+                                const QString &orcaRealPath,
+                                QJsonObject *reportOut)
+{
+  QJsonObject modelReport;
+  qInfo("[BENCH] ==== multiplate (4-plate batch) ====");
+
+  const QString p0 = QDir::cleanPath(modelsDir + QStringLiteral("/bench_sphere_400k.stl"));
+  const QString p1 = QDir::cleanPath(modelsDir + QStringLiteral("/bench_overhang_tower.stl"));
+  const QString p2 = QFileInfo::exists(orcaRealPath) ? orcaRealPath : p0;
+  const QString p3 = QDir::cleanPath(modelsDir + QStringLiteral("/bench_grid_20x100k.stl"));
+  QVERIFY2(QFileInfo::exists(p0) && QFileInfo::exists(p1) && QFileInfo::exists(p3),
+           "Missing base benchmark STL models for multiplate tier");
+
+  ProjectService project;
+  QElapsedTimer timer;
+  timer.start();
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY2(project.loadFile(p0), "multiplate: loadFile plate 0 failed");
+  {
+    QEventLoop loop;
+    QTimer::singleShot(120000, &loop, &QEventLoop::quit);
+    QObject::connect(&project, &ProjectService::loadFinished, &loop, &QEventLoop::quit);
+    if (loadSpy.isEmpty())
+      loop.exec();
+  }
+  QVERIFY(project.addPlate());
+  QVERIFY2(project.addFilesToPlate(1, {p1}), qPrintable(project.lastError()));
+  QVERIFY(project.addPlate());
+  QVERIFY2(project.addFilesToPlate(2, {p2}), qPrintable(project.lastError()));
+  QVERIFY(project.addPlate());
+  QVERIFY2(project.addFilesToPlate(3, {p3}), qPrintable(project.lastError()));
+  const qint64 loadMs = timer.elapsed();
+  modelReport[QStringLiteral("plate_count")] = 4;
+  modelReport[QStringLiteral("load_ms")] = double(loadMs);
+  modelReport[QStringLiteral("mem_after_load_mib")] = processMemoryMiB();
+
+  // Save shared 4-plate .3mf fixture so OrcaSlicer/Bambu/Creality CLI can slice the exact same project
+  const QString projectOut = QDir::cleanPath(modelsDir + QStringLiteral("/bench_multiplate_4x.3mf"));
+  if (!QFileInfo::exists(projectOut))
+    project.saveProject(projectOut);
+
+  SliceService sliceService(&project);
+  sliceService.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  QHash<QString, QVariant> merged;
+  merged.insert(QStringLiteral("layer_height"), 0.2);
+  merged.insert(QStringLiteral("line_width"), 0);
+  merged.insert(QStringLiteral("initial_layer_line_width"), 0);
+  merged.insert(QStringLiteral("outer_wall_line_width"), 0);
+  merged.insert(QStringLiteral("inner_wall_line_width"), 0);
+  merged.insert(QStringLiteral("sparse_infill_line_width"), 0);
+  merged.insert(QStringLiteral("top_surface_line_width"), 0);
+  merged.insert(QStringLiteral("support_line_width"), 0);
+  merged.insert(QStringLiteral("enable_support"), true);
+  sliceService.setMergedPresetConfig(merged);
+
+  timer.start();
+  QSignalSpy allDoneSpy(&sliceService, &SliceService::sliceAllCompleted);
+  QSignalSpy failedSpy(&sliceService, &SliceService::sliceFailed);
+  sliceService.startSliceAllPlates({0, 1, 2, 3});
+  {
+    QEventLoop loop;
+    QTimer::singleShot(300000, &loop, &QEventLoop::quit);
+    QObject::connect(&sliceService, &SliceService::sliceAllCompleted, &loop, &QEventLoop::quit);
+    QObject::connect(&sliceService, &SliceService::sliceFailed, &loop, &QEventLoop::quit);
+    if (allDoneSpy.isEmpty() && failedSpy.isEmpty())
+      loop.exec();
+  }
+  const qint64 sliceMs = timer.elapsed();
+  QVERIFY2(allDoneSpy.count() >= 1 && failedSpy.isEmpty(),
+           qPrintable(failedSpy.isEmpty() ? QStringLiteral("multiplate did not complete")
+                                          : failedSpy.first().at(0).toString()));
+  modelReport[QStringLiteral("slice_ms")] = double(sliceMs);
+  modelReport[QStringLiteral("mem_after_slice_mib")] = processMemoryMiB();
+
+  double totalGcodeBytes = 0.0;
+  QJsonObject stepsMs;
+  QJsonObject stepsCounts;
+  QElapsedTimer previewTimer;
+  previewTimer.start();
+  int totalLayers = 0;
+  for (int p = 0; p < 4; ++p) {
+    const QString gpath = sliceService.plateOutputPath(p);
+    QVERIFY2(!gpath.isEmpty() && QFileInfo::exists(gpath),
+             qPrintable(QStringLiteral("Missing G-code for plate %1").arg(p)));
+    totalGcodeBytes += double(QFileInfo(gpath).size());
+    extractTimelineSteps(sliceService.plateStepTimeline(p), &stepsMs, &stepsCounts);
+    PreviewViewModel preview(&project, &sliceService);
+    if (preview.loadGCodeForPreview(gpath))
+      totalLayers += preview.layerCount();
+  }
+  const qint64 previewMs = previewTimer.elapsed();
+  modelReport[QStringLiteral("slice_gcode_bytes")] = totalGcodeBytes;
+  modelReport[QStringLiteral("slice_steps_ms")] = stepsMs;
+  modelReport[QStringLiteral("slice_step_counts")] = stepsCounts;
+  modelReport[QStringLiteral("preview_parse_ms")] = double(previewMs);
+  modelReport[QStringLiteral("preview_layer_count")] = double(totalLayers);
+  modelReport[QStringLiteral("mem_after_preview_mib")] = processMemoryMiB();
+  qInfo("[BENCH] %-24s %8.1f ms | preview=%8.1f ms | gcode=%.2f MiB",
+        "multiplate_batch", double(sliceMs), double(previewMs),
+        totalGcodeBytes / 1048576.0);
+
+  *reportOut = modelReport;
+}
+
 void PerfBench::stages()
 {
   const QString modelsDir = qEnvironmentVariable("PERF_BENCH_MODELS_DIR",
@@ -440,10 +558,8 @@ void PerfBench::stages()
     bool slice;
     // P4 step-profile tier flags: supports=true turns enable_support on for
     // the slice (overhang tower: the support steps ARE the workload);
-    // appDirRelative=true resolves the file against
-    // <build>/../tests/test_models instead of the models dir (Block20XY is
-    // a committed test fixture, kept single-source; build/ is always
-    // <repo>/build per the build rules, so ../tests is stable).
+    // appDirRelative=true resolves relative to build/ (so ../tests or
+    // ../third_party resolve stably to the repo checkout).
     bool supports = false;
     bool appDirRelative = false;
   };
@@ -454,8 +570,12 @@ void PerfBench::stages()
       {QStringLiteral("grid"), QStringLiteral("bench_grid_20x100k.stl"), true},
       {QStringLiteral("tower"), QStringLiteral("bench_overhang_tower.stl"),
        true, true},
-      {QStringLiteral("block"), QStringLiteral("Block20XY.stl"), true, false,
-       true},
+      {QStringLiteral("jumbo"), QStringLiteral("bench_jumbo_200mm.stl"), true},
+      {QStringLiteral("orca_real"),
+       QStringLiteral("../third_party/OrcaSlicer/resources/handy_models/OrcaSliced.3mf"),
+       true, false, true},
+      {QStringLiteral("block"), QStringLiteral("../tests/test_models/Block20XY.stl"),
+       true, false, true},
   };
 
   QJsonObject models;
@@ -466,8 +586,7 @@ void PerfBench::stages()
     const QString path =
         tier.appDirRelative
             ? QDir::cleanPath(QCoreApplication::applicationDirPath()
-                              + QStringLiteral("/../tests/test_models/")
-                              + tier.file)
+                              + QLatin1Char('/') + tier.file)
             : QDir::cleanPath(modelsDir + QLatin1Char('/') + tier.file);
     if (!QFileInfo::exists(path)) {
       qInfo("[BENCH] SKIP %s (missing %s)", qPrintable(tier.name),
@@ -477,6 +596,16 @@ void PerfBench::stages()
     QJsonObject modelReport;
     benchModel(path, includeSlice && tier.slice, tier.supports, &modelReport);
     models[tier.name] = modelReport;
+    ranAny = true;
+  }
+
+  if (tiers.contains(QStringLiteral("multiplate"), Qt::CaseInsensitive)) {
+    const QString orcaRealPath = QDir::cleanPath(
+        QCoreApplication::applicationDirPath()
+        + QStringLiteral("/../third_party/OrcaSlicer/resources/handy_models/OrcaSliced.3mf"));
+    QJsonObject multiReport;
+    benchMultiPlate(modelsDir, orcaRealPath, &multiReport);
+    models[QStringLiteral("multiplate")] = multiReport;
     ranAny = true;
   }
   QVERIFY2(ranAny, "no benchmark models found — run "

@@ -119,34 +119,41 @@ SlicePlateJobOutput executePlateSliceJob(
   out.generation = job.generation;
   out.stepTimeline = std::make_shared<std::vector<SliceStepTiming>>();
 
-  const auto stepRecorder = std::make_shared<OWzx::StepTimelineRecorder>(out.stepTimeline);
-  const auto throttleTimer = std::make_shared<QElapsedTimer>();
-  throttleTimer->start();
-  const auto lastProgressMs = std::make_shared<qint64>(-100);
-  const auto lastProgressLabel = std::make_shared<QString>();
-  const auto lastProgressPercent = std::make_shared<int>(-1);
-
-  auto emitThrottledProgress = [&](int p, const QString &label) {
-    if (!progressCb)
-      return;
-    const qint64 nowMs = throttleTimer->elapsed();
-    const bool labelChanged = (label != *lastProgressLabel);
-    const bool boundaryPct = (p == 0 || p >= 100) && (p != *lastProgressPercent);
-    if (labelChanged || boundaryPct || (nowMs - *lastProgressMs) >= 33) {
-      *lastProgressMs = nowMs;
-      *lastProgressLabel = label;
-      *lastProgressPercent = p;
-      progressCb(p, label);
-    }
-  };
-
-  auto notify = [&](const char *stepKey, int progress, const QString &label) {
-    stepRecorder->record(QString::fromLatin1(stepKey), label, progress);
-    emitThrottledProgress(progress, label);
-  };
-
   Slic3r::Print *registeredPrintPtr = nullptr;
   try {
+    if (cancelFlag && cancelFlag->load())
+      throw std::runtime_error("Slicing cancelled");
+
+    std::unique_lock<std::mutex> engineLock(slic3rEngineMutex());
+    if (cancelFlag && cancelFlag->load())
+      throw std::runtime_error("Slicing cancelled");
+
+    const auto stepRecorder = std::make_shared<OWzx::StepTimelineRecorder>(out.stepTimeline);
+    const auto throttleTimer = std::make_shared<QElapsedTimer>();
+    throttleTimer->start();
+    const auto lastProgressMs = std::make_shared<qint64>(-100);
+    const auto lastProgressLabel = std::make_shared<QString>();
+    const auto lastProgressPercent = std::make_shared<int>(-1);
+
+    auto emitThrottledProgress = [&](int p, const QString &label) {
+      if (!progressCb)
+        return;
+      const qint64 nowMs = throttleTimer->elapsed();
+      const bool labelChanged = (label != *lastProgressLabel);
+      const bool boundaryPct = (p == 0 || p >= 100) && (p != *lastProgressPercent);
+      if (labelChanged || boundaryPct || (nowMs - *lastProgressMs) >= 33) {
+        *lastProgressMs = nowMs;
+        *lastProgressLabel = label;
+        *lastProgressPercent = p;
+        progressCb(p, label);
+      }
+    };
+
+    auto notify = [&](const char *stepKey, int progress, const QString &label) {
+      stepRecorder->record(QString::fromLatin1(stepKey), label, progress);
+      emitThrottledProgress(progress, label);
+    };
+
     if (job.persistentSlot && !job.persistentSlot->print)
       job.persistentSlot.reset();
     if (!job.persistentSlot) {
@@ -177,12 +184,6 @@ SlicePlateJobOutput executePlateSliceJob(
       if (totalVolumes == 0)
         throw std::runtime_error("cloned model has 0 volumes (mesh data missing)");
     }
-    if (cancelFlag && cancelFlag->load())
-      throw std::runtime_error("Slicing cancelled");
-
-    std::unique_lock<std::mutex> engineLock(slic3rEngineMutex());
-    if (cancelFlag && cancelFlag->load())
-      throw std::runtime_error("Slicing cancelled");
 
     notify("config_prep", 10, QObject::tr("Preparing slice parameters"));
     Slic3r::DynamicPrintConfig config =
@@ -323,6 +324,7 @@ SliceService::SliceService(ProjectService *projectService, QObject *parent)
     connect(projectService_, &ProjectService::plateRemoved, this, [this](int printIndex) {
       releasePersistentSlice(printIndex);
       previewCache_.removeByPlateKey(printIndex);
+      plateStepTimelines_.remove(printIndex);
       if (printIndex >= 0 && plateResults_.remove(printIndex) > 0)
         emit resultChanged();
     });
@@ -516,6 +518,7 @@ void SliceService::clearResults()
   activeTargetPlateIndex_ = -1;
   activeTargetResultKey_ = -1;
   plateResults_.clear();
+  plateStepTimelines_.clear();
   previewCache_.clear();
   ++sliceGeneration_;
   persistentSlices_.clear();
@@ -822,8 +825,11 @@ void SliceService::startSlice(const QString &projectName)
               SlicePlateJobOutput &out = *outPtr;
               receiver->slicing_ = false;
               receiver->activeCancelFlag_.reset();
-              if (out.stepTimeline)
+              if (out.stepTimeline) {
                 receiver->lastStepTimeline_ = std::move(*out.stepTimeline);
+                if (out.targetPlateIndex >= 0)
+                  receiver->plateStepTimelines_.insert(out.targetPlateIndex, receiver->lastStepTimeline_);
+              }
               emit receiver->slicingChanged();
 
               if (cancelFlag && cancelFlag->load())
@@ -1504,8 +1510,11 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
                     return;
                   SlicePlateJobOutput &out = *outPtr;
                   --batch->remaining;
-                  if (out.stepTimeline)
+                  if (out.stepTimeline) {
                     receiver->lastStepTimeline_ = std::move(*out.stepTimeline);
+                    if (out.targetPlateIndex >= 0)
+                      receiver->plateStepTimelines_.insert(out.targetPlateIndex, receiver->lastStepTimeline_);
+                  }
 
                   const bool plateCancelled = (cancelFlag && cancelFlag->load()) || out.cancelled;
                   const bool plateSucceeded = !plateCancelled && out.errorText.isEmpty();
@@ -2014,6 +2023,7 @@ void SliceService::clearPlateResults()
   clearStoredResult();
   activeTargetResultKey_ = -1;
   plateResults_.clear();
+  plateStepTimelines_.clear();
   previewCache_.clear();
   ++sliceGeneration_;
   persistentSlices_.clear();

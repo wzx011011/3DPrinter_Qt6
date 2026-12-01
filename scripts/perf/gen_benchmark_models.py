@@ -139,36 +139,98 @@ def overhang_tower(path: str, levels: int = 60, side: float = 30.0,
     return len(tris)
 
 
+def jumbo_ribbed_block(path: str, cx: float = 110.0, cy: float = 110.0):
+    """Watertight 196x196x96 mm stepped architectural block (~480 layers @ 0.2mm).
+
+    Fits strictly inside the default 220x220x100 mm build volume while creating a
+    large cross-sectional area so libslic3r exercises infill_regions,
+    infill_toolpath, skirt_brim, and large multi-hundred-layer gcode_export
+    workloads with zero validation warnings.
+    """
+    tris = []
+    sub = 12
+    tiers = 60
+    layer_h = 1.6
+    z = 0.0
+    for idx in range(tiers):
+        if idx < 44:
+            side = 196.0 if (idx % 2 == 0) else 184.0
+        elif idx < 54:
+            side = 140.0 if (idx % 2 == 0) else 132.0
+        else:
+            side = 96.0 if (idx % 2 == 0) else 88.0
+        half = side * 0.5
+        x0, x1 = -half, half
+        y0, y1 = -half, half
+        z0 = max(0.0, z - (0.05 if idx > 0 else 0.0))
+        z1 = z + layer_h
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        for i in range(4):
+            j = (i + 1) % 4
+            ax, ay = corners[i]
+            bx, by = corners[j]
+            for u in range(sub):
+                u0, u1 = u / sub, (u + 1) / sub
+                p0 = (cx + ax + (bx - ax) * u0, cy + ay + (by - ay) * u0)
+                p1 = (cx + ax + (bx - ax) * u1, cy + ay + (by - ay) * u1)
+                tris.append(((p0[0], p0[1], z0), (p1[0], p1[1], z0), (p1[0], p1[1], z1)))
+                tris.append(((p0[0], p0[1], z0), (p1[0], p1[1], z1), (p0[0], p0[1], z1)))
+        for u in range(sub):
+            for v in range(sub):
+                ux0 = cx + x0 + (x1 - x0) * u / sub
+                ux1 = cx + x0 + (x1 - x0) * (u + 1) / sub
+                vy0 = cy + y0 + (y1 - y0) * v / sub
+                vy1 = cy + y0 + (y1 - y0) * (v + 1) / sub
+                tris.append(((ux0, vy0, z1), (ux1, vy0, z1), (ux1, vy1, z1)))
+                tris.append(((ux0, vy0, z1), (ux1, vy1, z1), (ux0, vy1, z1)))
+                tris.append(((ux0, vy0, z0), (ux1, vy1, z0), (ux1, vy0, z0)))
+                tris.append(((ux0, vy0, z0), (ux0, vy1, z0), (ux1, vy1, z0)))
+        z += layer_h
+    write_stl(path, tris)
+    print(f"{path}: tiers={tiers} tris={len(tris)} height={z:.1f}mm")
+    return len(tris)
+
+
 def main():
-    out_dir = sys.argv[1] if len(sys.argv) > 1 else "build/perf_models"
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    only_missing = "--only-missing" in sys.argv[1:]
+    out_dir = args[0] if args else "build/perf_models"
     os.makedirs(out_dir, exist_ok=True)
     for name, target in TARGETS.items():
         path = os.path.join(out_dir, name)
+        if only_missing and os.path.exists(path):
+            continue
         rings, sectors = rings_sectors_for(target)
         tris = sphere_triangles(rings, sectors, 50.0, 110.0, 110.0)
         write_stl(path, tris)
         print(f"{name}: {len(tris)} tris ({rings}x{sectors} sphere)")
-    shells = []
-    per_side = 5
-    for s in range(GRID_SHELLS):
-        col, row = s % per_side, s // per_side
-        rings, sectors = rings_sectors_for(GRID_SHELL_TRIS)
-        shells += sphere_triangles(rings, sectors, 18.0,
-                                   40.0 + col * 40.0, 40.0 + row * 40.0)
-    path = os.path.join(out_dir, "bench_grid_20x100k.stl")
-    write_stl(path, shells)
-    print(f"bench_grid_20x100k.stl: {len(shells)} tris ({GRID_SHELLS} shells)")
-    # P4 step-profile tier (§6d): support-heavy tower. levels=200, sub=16 ->
-    # 230,400 tris (~23 万, the §6d triangle budget), 100 mm tall, centered
-    # like the spheres; each of the 50 expansion steps is a wide bridge that
-    # forces support columns (tree support, enable_support is set by the
-    # PerfBench tower tier). Profile sanity (2026-10-13): support is the top
-    # non-export step (~0.7 s, ~14x the sphere's support share); gcode_export
-    # stays the single largest step on this engine for every model because
-    # exporting the support extrusions costs ~4x the support computation.
-    overhang_tower(os.path.join(out_dir, "bench_overhang_tower.stl"),
-                   levels=200, side=100.0, shrink=0.5, layer_h=0.5, sub=16,
-                   cx=110.0, cy=110.0)
+    grid_path = os.path.join(out_dir, "bench_grid_20x100k.stl")
+    if not (only_missing and os.path.exists(grid_path)):
+        shells = []
+        per_side = 5
+        for s in range(GRID_SHELLS):
+            col, row = s % per_side, s // per_side
+            rings, sectors = rings_sectors_for(GRID_SHELL_TRIS)
+            shells += sphere_triangles(rings, sectors, 18.0,
+                                       40.0 + col * 40.0, 40.0 + row * 40.0)
+        write_stl(grid_path, shells)
+        print(f"bench_grid_20x100k.stl: {len(shells)} tris ({GRID_SHELLS} shells)")
+    tower_path = os.path.join(out_dir, "bench_overhang_tower.stl")
+    if not (only_missing and os.path.exists(tower_path)):
+        # P4 step-profile tier (§6d): support-heavy tower. levels=200, sub=16 ->
+        # 230,400 tris (~23 万, the §6d triangle budget), 100 mm tall, centered
+        # like the spheres; each of the 50 expansion steps is a wide bridge that
+        # forces support columns (tree support, enable_support is set by the
+        # PerfBench tower tier). Profile sanity (2026-10-13): support is the top
+        # non-export step (~0.7 s, ~14x the sphere's support share); gcode_export
+        # stays the single largest step on this engine for every model because
+        # exporting the support extrusions costs ~4x the support computation.
+        overhang_tower(tower_path,
+                       levels=200, side=100.0, shrink=0.5, layer_h=0.5, sub=16,
+                       cx=110.0, cy=110.0)
+    jumbo_path = os.path.join(out_dir, "bench_jumbo_200mm.stl")
+    if not (only_missing and os.path.exists(jumbo_path)):
+        jumbo_ribbed_block(jumbo_path, cx=110.0, cy=110.0)
 
 
 if __name__ == "__main__":
