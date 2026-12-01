@@ -67,12 +67,32 @@ ComboBox {
         verticalAlignment: Text.AlignVCenter
     }
 
-    indicator: Text {
+    indicator: Canvas {
+        id: comboChevron
         x: root.width - width - Theme.spacingMD
-        y: (root.height - height) / 2
-        text: "▾"
-        color: Theme.textMuted
-        font.pixelSize: Theme.fontSizeXS
+        y: Math.round((root.height - height) / 2)
+        width: 10
+        height: 6
+        antialiasing: true
+        opacity: root.enabled ? 1.0 : 0.45
+
+        Connections {
+            target: Theme
+            function onThemeChanged() { comboChevron.requestPaint() }
+        }
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            ctx.strokeStyle = Theme.textMuted
+            ctx.lineWidth = 1.4
+            ctx.lineCap = "round"
+            ctx.lineJoin = "round"
+            ctx.beginPath()
+            ctx.moveTo(1.5, 1.2)
+            ctx.lineTo(width / 2, height - 1.2)
+            ctx.lineTo(width - 1.5, 1.2)
+            ctx.stroke()
+        }
     }
 
     popup: Popup {

@@ -292,7 +292,8 @@ Rectangle {
                     CxIconButton {
                         buttonSize: 24
                         iconSize: 14
-                        cxStyle: CxIconButton.Style.Surface
+                        cxStyle: CxIconButton.Style.Ghost
+                        bareBorder: true
                         opacity: (hovered || printerPresetRow.hoverActive) ? 1.0 : 0.0
                         Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
                         iconSource: "qrc:/qml/assets/icons/orca_edit.svg"
@@ -492,119 +493,114 @@ Rectangle {
         Repeater {
             model: Math.max(1, root.filamentRowCount)
 
-            delegate: Rectangle {
+            // Reference shotScreen/准备页.png: single-bordered filament combo
+            // bar with inline color chip, plus a clean borderless edit icon
+            // right beside it (zero nested double borders).
+            delegate: RowLayout {
                 id: filamentPixelRow
                 required property int index
                 Layout.fillWidth: true
                 Layout.preferredHeight: 30
-                // Folded with the filament section (upstream
-                // m_filament_area_wrapper toggle, Plater.cpp:2906-2908).
                 visible: filamentHeader.expanded
-                radius: Theme.radiusSM
-                color: Theme.bgElevated
-                border.width: 1
-                // 2026-10-26 pixel audit: incompatibility keeps its 8px
-                // status dot + tooltip (below) and the combo's gray-out —
-                // the row border no longer double-alarms in red for what is
-                // a common resting state (upstream leaves the row clean).
-                border.color: filamentRowHover.hovered ? Theme.sidebarAccent : Theme.presetBorder
-                Behavior on border.color { ColorAnimation { duration: Theme.motionFast; easing.type: Theme.easingStandard } }
-                HoverHandler { id: filamentRowHover }
+                spacing: 4
 
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 4
-                    anchors.rightMargin: 4
-                    anchors.topMargin: 4
-                    anchors.bottomMargin: 4
-                    spacing: 6
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    radius: Theme.radiusSM
+                    color: Theme.bgElevated
+                    border.width: 1
+                    border.color: filamentRowHover.hovered ? Theme.sidebarAccent : Theme.presetBorder
+                    Behavior on border.color { ColorAnimation { duration: Theme.motionFast; easing.type: Theme.easingStandard } }
+                    HoverHandler { id: filamentRowHover }
 
-                    // Color chip carries the extruder number, flush against
-                    // the preset combo (upstream labels the color picker with
-                    // the slot number, Plater.cpp:3340-3342).
-                    Rectangle {
-                        Layout.preferredWidth: 20
-                        Layout.preferredHeight: 20
-                        Layout.alignment: Qt.AlignVCenter
-                        radius: Theme.radiusSM
-                        color: root.filamentColor(filamentPixelRow.index)
-                        border.width: 1
-                        border.color: Qt.lighter(root.filamentColor(filamentPixelRow.index), 1.25)  // style-exempt: dynamic data-color op
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 5
+                        anchors.rightMargin: 2
+                        spacing: 4
 
-                        Text {
-                            anchors.centerIn: parent
-                            text: String(filamentPixelRow.index + 1)
-                            color: Theme.textOnAccent
-                            font.pixelSize: Theme.fontSizeXS
-                            font.bold: true
-                        }
+                        Rectangle {
+                            Layout.preferredWidth: 20
+                            Layout.preferredHeight: 20
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: Theme.radiusSM
+                            color: root.filamentColor(filamentPixelRow.index)
+                            border.width: 1
+                            border.color: Qt.lighter(root.filamentColor(filamentPixelRow.index), 1.25)  // style-exempt: dynamic data-color op
 
-                        MouseArea {
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                filamentColourDialog.targetSlot = filamentPixelRow.index
-                                filamentColourDialog.selectedColor = root.filamentColor(filamentPixelRow.index)
-                                filamentColourDialog.open()
+                            Text {
+                                anchors.centerIn: parent
+                                text: String(filamentPixelRow.index + 1)
+                                color: Theme.textOnAccent
+                                font.pixelSize: Theme.fontSizeXS
+                                font.bold: true
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    filamentColourDialog.targetSlot = filamentPixelRow.index
+                                    filamentColourDialog.selectedColor = root.filamentColor(filamentPixelRow.index)
+                                    filamentColourDialog.open()
+                                }
                             }
                         }
-                    }
 
-                    CxComboBox {
-                        id: filamentCombo
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 30
-                        font.pixelSize: Theme.fontSizeMD
-                        // v5.16 (PSET2-05): decorated list — section
-                        // separators + incompatibility gray-out.
-                        model: root.configVm ? root.configVm.decoratedFilamentPresetNames : []
-                        currentIndex: {
-                            if (!root.configVm) return -1
-                            // v5.16 (CIRC-04): each slot shows ITS OWN preset
-                            // (was: the category list's Nth entry for all slots).
-                            // PSET2-05: compare against plain names since the
-                            // list entries may carry the display suffix.
-                            var slotPreset = root.configVm.filamentPresetForSlot(filamentPixelRow.index)
-                            var names = root.configVm.decoratedFilamentPresetNames
-                            for (var i = 0; i < names.length; i++) {
-                                if (root.configVm.plainPresetName(names[i]) === slotPreset) return i
+                        CxComboBox {
+                            id: filamentCombo
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            frameless: true
+                            font.pixelSize: Theme.fontSizeMD
+                            model: root.configVm ? root.configVm.decoratedFilamentPresetNames : []
+                            currentIndex: {
+                                if (!root.configVm) return -1
+                                var slotPreset = root.configVm.filamentPresetForSlot(filamentPixelRow.index)
+                                var names = root.configVm.decoratedFilamentPresetNames
+                                for (var i = 0; i < names.length; i++) {
+                                    if (root.configVm.plainPresetName(names[i]) === slotPreset) return i
+                                }
+                                return -1
                             }
-                            return -1
+                            onActivated: (i) => {
+                                if (!root.configVm) return
+                                var names = root.configVm.decoratedFilamentPresetNames
+                                if (i >= 0 && i < names.length)
+                                    root.configVm.requestFilamentPresetForSlot(
+                                        filamentPixelRow.index,
+                                        root.configVm.plainPresetName(names[i]))
+                            }
                         }
-                        onActivated: (i) => {
-                            if (!root.configVm) return
-                            var names = root.configVm.decoratedFilamentPresetNames
-                            if (i >= 0 && i < names.length)
-                                root.configVm.requestFilamentPresetForSlot(
-                                    filamentPixelRow.index,
-                                    root.configVm.plainPresetName(names[i]))
+
+                        Rectangle {
+                            visible: !!root.configVm
+                                     && root.slotIncompatible(filamentPixelRow.index)
+                            Layout.preferredWidth: 8
+                            Layout.preferredHeight: 8
+                            Layout.rightMargin: 4
+                            radius: Theme.radiusSM
+                            color: Theme.statusError
+                            ToolTip.text: root.configVm ? root.configVm.currentPresetCompatibilityMessage : ""
+                            ToolTip.visible: filamentCompatMA.containsMouse
+                            MouseArea { id: filamentCompatMA; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                         }
                     }
+                }
 
-                    Rectangle {
-                        visible: !!root.configVm
-                                 && root.slotIncompatible(filamentPixelRow.index)
-                        Layout.preferredWidth: 8
-                        Layout.preferredHeight: 8
-                        radius: Theme.radiusSM
-                        color: Theme.statusError
-                        ToolTip.text: root.configVm ? root.configVm.currentPresetCompatibilityMessage : ""
-                        ToolTip.visible: filamentCompatMA.containsMouse
-                        MouseArea { id: filamentCompatMA; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
-                    }
-
-                    // Row tail edit button (upstream menu_filament,
-                    // Plater.cpp:3358,3382; the pencil glyph is Orca edit.svg).
-                    CxIconButton {
-                        buttonSize: 24
-                        iconSize: 14
-                        cxStyle: CxIconButton.Style.Surface
-                        iconSource: "qrc:/qml/assets/icons/orca_edit.svg"
-                        toolTipText: qsTr("点击编辑预设")
-                        onClicked: root.editPreset(1, root.configVm
-                            ? root.configVm.filamentPresetForSlot(filamentPixelRow.index) : "")
-                    }
+                // Row tail edit button (upstream menu_filament, borderless outside
+                // the preset box matching shotScreen/准备页.png).
+                CxIconButton {
+                    buttonSize: 26
+                    iconSize: 15
+                    cxStyle: CxIconButton.Style.Ghost
+                    bareBorder: true
+                    iconSource: "qrc:/qml/assets/icons/orca_edit.svg"
+                    toolTipText: qsTr("点击编辑预设")
+                    onClicked: root.editPreset(1, root.configVm
+                        ? root.configVm.filamentPresetForSlot(filamentPixelRow.index) : "")
                 }
             }
         }
@@ -644,95 +640,99 @@ Rectangle {
             onActionTriggered: Backend.forwardSettingsRequest("process")
         }
 
-        // Process preset row (Plater.cpp Tab sidebar): revert arrow (dirty
-        // only), preset combo, save, search — ParamsPanel top-panel order.
-        // Hidden in Objects mode matching upstream ParamsPanel::show_object_list.
-        Rectangle {
+        // Process preset row (Plater.cpp Tab sidebar & shotScreen/准备页.png):
+        // single-bordered frameless combo + borderless save & search icons
+        // (editgcode_search.svg uses Orca #949494 so it stays crisp in both
+        // light and dark themes). Hidden in Objects mode matching upstream.
+        RowLayout {
             id: processPresetRow
             visible: !root.objectsMode
             Layout.fillWidth: true
             Layout.preferredHeight: 30
-            radius: Theme.radiusSM
-            color: Theme.bgElevated
-            border.width: 1
-            border.color: processRowHover.hovered ? Theme.sidebarAccent : Theme.presetBorder
-            Behavior on border.color { ColorAnimation { duration: Theme.motionFast; easing.type: Theme.easingStandard } }
-            HoverHandler { id: processRowHover }
+            spacing: 4
 
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 4
-                anchors.rightMargin: 4
-                anchors.topMargin: 2
-                anchors.bottomMargin: 2
-                spacing: 2
+            CxIconButton {
+                buttonSize: 24
+                iconSize: 14
+                cxStyle: CxIconButton.Style.Ghost
+                bareBorder: true
+                visible: !!root.configVm && root.configVm.isPresetDirty
+                iconSource: "qrc:/qml/assets/icons/orca_undo.svg"
+                toolTipText: qsTr("放弃未保存的修改")
+                onClicked: {
+                    if (root.configVm)
+                        root.configVm.setCurrentPrintPreset(root.configVm.currentPrintPreset)
+                }
+            }
 
-                // Modified-preset revert (Orca m_btn_reset shows only when
-                // the preset carries unsaved edits): re-selecting the current
-                // print preset re-merges the persisted preset values over the
-                // user overrides.
-                CxIconButton {
-                    buttonSize: 24
-                    iconSize: 14
-                    cxStyle: CxIconButton.Style.Surface
-                    visible: !!root.configVm && root.configVm.isPresetDirty
-                    iconSource: "qrc:/qml/assets/icons/orca_undo.svg"
-                    toolTipText: qsTr("放弃未保存的修改")
-                    onClicked: {
-                        if (root.configVm)
-                            root.configVm.setCurrentPrintPreset(root.configVm.currentPrintPreset)
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                radius: Theme.radiusSM
+                color: Theme.bgElevated
+                border.width: 1
+                border.color: processRowHover.hovered ? Theme.sidebarAccent : Theme.presetBorder
+                Behavior on border.color { ColorAnimation { duration: Theme.motionFast; easing.type: Theme.easingStandard } }
+                HoverHandler { id: processRowHover }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 2
+                    anchors.rightMargin: 2
+                    spacing: 4
+
+                    CxComboBox {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        frameless: true
+                        font.pixelSize: Theme.fontSizeMD
+                        model: root.configVm ? root.configVm.decoratedPrintPresetNames : []
+                        currentIndex: {
+                            if (!root.configVm) return -1
+                            return root.configVm.decoratedPrintPresetNames.indexOf(root.configVm.currentPrintPreset)
+                        }
+                        onActivated: (i) => {
+                            if (root.configVm && i >= 0)
+                                root.configVm.requestCurrentPrintPreset(
+                                    root.configVm.plainPresetName(model[i]))
+                        }
+                    }
+
+                    Rectangle {
+                        visible: !!root.configVm && root.configVm.isPresetDirty
+                        Layout.preferredWidth: 8
+                        Layout.preferredHeight: 8
+                        Layout.rightMargin: 4
+                        radius: Theme.radiusSM
+                        color: Theme.sidebarAccent
+                        ToolTip.text: qsTr("预设已修改（未保存）")
+                        ToolTip.visible: processDirtyMA.containsMouse
+                        MouseArea { id: processDirtyMA; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                     }
                 }
+            }
 
-                CxComboBox {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 26
-                    font.pixelSize: Theme.fontSizeMD
-                    // v5.16 (PSET2-05): decorated list — section
-                    // separators + incompatibility gray-out.
-                    model: root.configVm ? root.configVm.decoratedPrintPresetNames : []
-                    currentIndex: {
-                        if (!root.configVm) return -1
-                        return root.configVm.decoratedPrintPresetNames.indexOf(root.configVm.currentPrintPreset)
-                    }
-                    onActivated: (i) => {
-                        if (root.configVm && i >= 0)
-                            root.configVm.requestCurrentPrintPreset(
-                                root.configVm.plainPresetName(model[i]))
-                    }
+            CxIconButton {
+                buttonSize: 26
+                iconSize: 15
+                cxStyle: CxIconButton.Style.Ghost
+                bareBorder: true
+                iconSource: "qrc:/qml/assets/icons/orca_save.svg"
+                toolTipText: qsTr("保存当前工艺预设")
+                onClicked: {
+                    if (root.configVm)
+                        root.configVm.saveCurrentPreset()
                 }
+            }
 
-                Rectangle {
-                    visible: !!root.configVm && root.configVm.isPresetDirty
-                    Layout.preferredWidth: 8
-                    Layout.preferredHeight: 8
-                    radius: Theme.radiusSM
-                    color: Theme.sidebarAccent
-                    ToolTip.text: qsTr("预设已修改（未保存）")
-                    ToolTip.visible: processDirtyMA.containsMouse
-                    MouseArea { id: processDirtyMA; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
-                }
-
-                CxIconButton {
-                    buttonSize: 24
-                    iconSize: 14
-                    cxStyle: CxIconButton.Style.Surface
-                    iconSource: "qrc:/qml/assets/icons/orca_save.svg"
-                    toolTipText: qsTr("保存当前工艺预设")
-                    onClicked: {
-                        if (root.configVm)
-                            root.configVm.saveCurrentPreset()
-                    }
-                }
-
-                CxIconButton {
-                    buttonSize: 24
-                    iconSize: 14
-                    cxStyle: CxIconButton.Style.Surface
-                    iconSource: "qrc:/qml/assets/icons/search.svg"
-                    toolTipText: qsTr("搜索设置")
-                    onClicked: root.openParamsSearch()
-                }
+            CxIconButton {
+                buttonSize: 26
+                iconSize: 15
+                cxStyle: CxIconButton.Style.Ghost
+                bareBorder: true
+                iconSource: "qrc:/qml/assets/icons/editgcode_search.svg"
+                toolTipText: qsTr("搜索设置")
+                onClicked: root.openParamsSearch()
             }
         }
 
@@ -1734,8 +1734,9 @@ Rectangle {
                     required property int index
                     required property var modelData
                     buttonSize: headerRoot.extraActions.length >= 3 ? 22 : 24
-                    iconSize: 13
-                    cxStyle: CxIconButton.Style.Surface
+                    iconSize: 14
+                    cxStyle: CxIconButton.Style.Ghost
+                    bareBorder: true
                     visible: modelData.visible !== false
                     iconSource: modelData.icon
                     toolTipText: modelData.tooltip
@@ -1745,8 +1746,9 @@ Rectangle {
 
             CxIconButton {
                 buttonSize: headerRoot.extraActions.length >= 3 ? 22 : 24
-                iconSize: 13
-                cxStyle: CxIconButton.Style.Surface
+                iconSize: 14
+                cxStyle: CxIconButton.Style.Ghost
+                bareBorder: true
                 visible: headerRoot.actionIcon !== ""
                 iconSource: headerRoot.actionIcon
                 toolTipText: headerRoot.actionToolTip

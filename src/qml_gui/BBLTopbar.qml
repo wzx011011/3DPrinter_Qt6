@@ -294,7 +294,13 @@ Item {
                         fillMode: Image.PreserveAspectFit
                     }
                     Text { text: qsTr("文件"); color: Theme.chromeText; font.pixelSize: Theme.fontSizeMD; anchors.verticalCenter: parent.verticalCenter }
-                    Text { text: "▾"; color: Theme.chromeTextMuted; font.pixelSize: Theme.fontSizeXS; anchors.verticalCenter: parent.verticalCenter }
+                    Image {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 10; height: 10
+                        source: "qrc:/qml/assets/icons/sidebutton_dropdown.svg"
+                        fillMode: Image.PreserveAspectFit
+                        opacity: 0.75
+                    }
                 }
 
                 MouseArea {
@@ -306,19 +312,19 @@ Item {
                 }
             }
 
-            // [▾] 二级菜单 (对齐上游 ID_TOP_DROPDOWN_MENU)
+            // [☰] 二级菜单 (对齐上游 ID_TOP_DROPDOWN_MENU & shotScreen/准备页.png)
             Rectangle {
                 id: dropBtn
-                Layout.preferredWidth: 24
-                Layout.preferredHeight: 30
+                Layout.preferredWidth: 28
+                Layout.preferredHeight: 28
                 radius: Theme.radiusSM
                 color: dropBtnMouse.containsMouse ? Theme.chromeHover : "transparent"
 
-                Text {
+                Image {
                     anchors.centerIn: parent
-                    text: "▾"
-                    color: Theme.chromeTextMuted
-                    font.pixelSize: Theme.fontSizeXS
+                    width: 16; height: 16
+                    source: "qrc:/qml/assets/icons/list-details.svg"
+                    fillMode: Image.PreserveAspectFit
                 }
 
                 MouseArea {
@@ -328,6 +334,10 @@ Item {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: topMenu.popup(dropBtn, 0, dropBtn.height)
                 }
+
+                ToolTip.visible: dropBtnMouse.containsMouse
+                ToolTip.text: qsTr("编辑 / 视图 / 帮助")
+                ToolTip.delay: 400
             }
 
             TitleBarDivider { Layout.leftMargin: Theme.insetSM; Layout.rightMargin: Theme.insetSM }
@@ -369,30 +379,48 @@ Item {
                 onClicked: if (Backend.currentPage === Backend.tp3DEditor && Backend.canRedo) root.redoRequested()
             }
 
-            // 校准按钮（对齐上游 ID_CALIB 工具栏下拉，MainFrame.cpp:3360-3446
-            // GetCalibMenu 条目逐项映射到校准中心 catalog；上游有而我们没有
-            // 的 Cornering / Input Shaping 以禁用占位对齐，见 restoration_gaps
-            // RG-P6-01）。模型库入口与校准互换：从工具栏移到顶部页签条。
-            Item {
+            // 校准按钮（对齐上游 ID_CALIB & shotScreen/准备页.png: [icon] 校准）
+            Rectangle {
                 id: calibToolSlot
-                Layout.preferredWidth: 30
-                Layout.preferredHeight: 30
+                Layout.preferredWidth: calibBtnRow.implicitWidth + 14
+                Layout.preferredHeight: 28
+                radius: Theme.radiusSM
+                color: calibBtnMouse.containsMouse ? Theme.chromeHover : "transparent"
 
-                CxIconButton {
+                Row {
+                    id: calibBtnRow
+                    anchors.centerIn: parent
+                    spacing: 4
+
+                    Image {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 16; height: 16
+                        source: "qrc:/qml/assets/icons/calib_sf.svg"
+                        fillMode: Image.PreserveAspectFit
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("校准")
+                        color: Theme.chromeText
+                        font.pixelSize: Theme.fontSizeMD
+                    }
+                }
+
+                MouseArea {
+                    id: calibBtnMouse
                     anchors.fill: parent
-                    cxStyle: CxIconButton.Style.Chrome
-                    buttonSize: 30
-                    iconSize: 16
-                    iconSource: "qrc:/qml/assets/icons/calib_sf.svg"
-                    toolTipText: qsTr("校准")
-                    enabled: true
-                    visible: true
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
                     onClicked: {
                         calibMenuPopup.x = 0
-                        calibMenuPopup.y = calibToolSlot.height + 6
+                        calibMenuPopup.y = calibToolSlot.height + 4
                         calibMenuPopup.open()
                     }
                 }
+
+                ToolTip.visible: calibBtnMouse.containsMouse
+                ToolTip.text: qsTr("校准")
+                ToolTip.delay: 400
 
                 CxPopup {
                     id: calibMenuPopup

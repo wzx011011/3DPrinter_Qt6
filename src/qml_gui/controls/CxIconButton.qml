@@ -42,11 +42,13 @@ ToolButton {
 
         color: {
             if (!root.enabled)
-                // U09 (G3): a disabled Ghost button must not render as a
-                // filled box -- only its icon dims (the old bgPanel fill was
-                // the inverted weighting: disabled looked heavier than
-                // enabled).
-                return root.cxStyle === CxIconButton.Style.Ghost ? "transparent" : Theme.bgPanel
+                // U09 (G3): disabled Ghost/Chrome/ChromeDanger buttons must not
+                // render as filled opaque boxes on the dark titlebar or canvas --
+                // only their icon dims.
+                return (root.cxStyle === CxIconButton.Style.Ghost
+                        || root.cxStyle === CxIconButton.Style.Chrome
+                        || root.cxStyle === CxIconButton.Style.ChromeDanger)
+                    ? "transparent" : Theme.bgPanel
             // U09 (G5): the selected check must precede the style branches --
             // the Ghost return below made the selected legs unreachable.
             if (root.selected)
@@ -71,8 +73,11 @@ ToolButton {
             // same contract as CxButton/CxTextField.
             if (root.activeFocus) return Theme.borderFocus
             if (!root.enabled)
-                // U09 (G3): disabled Ghost keeps no box at all.
-                return root.cxStyle === CxIconButton.Style.Ghost ? "transparent" : Theme.borderSubtle
+                // U09 (G3): disabled Ghost/Chrome keep no box at all.
+                return (root.cxStyle === CxIconButton.Style.Ghost
+                        || root.cxStyle === CxIconButton.Style.Chrome
+                        || root.cxStyle === CxIconButton.Style.ChromeDanger)
+                    ? "transparent" : Theme.borderSubtle
             if (root.selected)
                 // U09 (G5): selected border follows the accent capsule.
                 return Theme.accent
@@ -104,7 +109,7 @@ ToolButton {
             source: root.iconSource
             fillMode: Image.PreserveAspectFit
             smooth: true
-            opacity: root.enabled ? 1.0 : 0.65
+            opacity: root.enabled ? 1.0 : 0.35
             Behavior on opacity { NumberAnimation { duration: Theme.motionFast } }
         }
     }
