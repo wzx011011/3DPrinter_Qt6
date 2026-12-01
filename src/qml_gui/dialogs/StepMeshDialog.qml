@@ -45,7 +45,7 @@ CxDialog {
     function formatLinear(v) { return Number(v).toFixed(3) }
     function formatAngle(v) { return Number(v).toFixed(2) }
 
-    function reset() {
+    function resetFields() {
         answered = false
         warningText = ""
         linearText = formatLinear(prompt.initialLinear)
@@ -83,7 +83,7 @@ CxDialog {
         }
     }
 
-    onAboutToShow: reset()
+    onAboutToShow: resetFields()
     onClosed: {
         // Esc / close box == Cancel (upstream wxEVT_CLOSE_WINDOW).
         if (!answered && prompt.active)

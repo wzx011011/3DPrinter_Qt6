@@ -471,13 +471,13 @@ CxDialog {
         // Left column keeps the default text color (1683); explicit font
         // wrapper so rich text does not fall back to the palette black.
         function leftHtml() {
-            return "<font color=\"" + Theme.textPrimary.name + "\">"
+            return "<font color=\"" + Theme.textPrimary + "\">"
                    + applyExclusive(escapeHtml(leftValue), leftExclusive) + "</font>"
         }
 
         // The right column is orange as a whole (1683, 1694-1695).
         function rightHtml() {
-            return "<font color=\"" + Theme.statusWarning.name + "\">"
+            return "<font color=\"" + Theme.statusWarning + "\">"
                    + applyExclusive(escapeHtml(rightValue), rightExclusive) + "</font>"
         }
 

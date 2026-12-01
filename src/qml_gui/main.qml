@@ -53,17 +53,7 @@ ApplicationWindow {
         running: false
         onTriggered: {
             root.deferredUiReady = true
-            // stage 2: dialogs build 250ms after Plater started building —
-            // sequenced so the two constructions never share one frame.
-            dialogsTimer.start()
         }
-    }
-    Timer {
-        id: dialogsTimer
-        interval: 250
-        repeat: false
-        running: false
-        onTriggered: root.dialogsReady = true
     }
     // Frame margin is 0 by default: the shell fills the whole window so the
     // app content goes edge-to-edge (matching the OrcaSlicer screenshot).
@@ -1428,6 +1418,7 @@ ApplicationWindow {
     CxDialogHost {
         id: editGCodeDialog
         deferredGate: root.dialogsReady
+        readonly property string optionKey: item ? item.optionKey : ""
         sourceComponent: EditGCodeDialog {
         onGcodeAccepted: function(gcode) {
             // Phase 236 (DLG-02): write the edited text back onto the source
@@ -1594,39 +1585,48 @@ ApplicationWindow {
 
     // Track A: upstream "Export as one DRC" / "Export as DRCs" — the mesh
     // export already carries a drcFormat switch (Draco-compressed mesh).
-    FileDialog {
+    CxDialogHost {
         id: exportOneDrcDialog
-        title: qsTr("Export as one DRC")
-        fileMode: FileDialog.SaveFile
-        nameFilters: [qsTr("DRC (*.drc)")]
-        defaultSuffix: "drc"
-        onAccepted: {
-            const vm = Backend.editorViewModel
-            // Upstream "Export all objects as one DRC" (MainFrame.cpp:2902).
-            if (vm && selectedFile)
-                vm.exportAllObjects(selectedFile.toLocalFile(), false, true)
+        deferredGate: root.dialogsReady
+        sourceComponent: FileDialog {
+            title: qsTr("Export as one DRC")
+            fileMode: FileDialog.SaveFile
+            nameFilters: [qsTr("DRC (*.drc)")]
+            defaultSuffix: "drc"
+            onAccepted: {
+                const vm = Backend.editorViewModel
+                // Upstream "Export all objects as one DRC" (MainFrame.cpp:2902).
+                if (vm && selectedFile)
+                    vm.exportAllObjects(selectedFile.toLocalFile(), false, true)
+            }
         }
     }
-    FolderDialog {
+    CxDialogHost {
         id: exportDrcsFolderDialog
-        onAccepted: {
-            const vm = Backend.editorViewModel
-            if (!vm || !selectedFolder)
-                return
-            vm.exportAllObjects(selectedFolder.toLocalFile(), true, true)
+        deferredGate: root.dialogsReady
+        sourceComponent: FolderDialog {
+            onAccepted: {
+                const vm = Backend.editorViewModel
+                if (!vm || !selectedFolder)
+                    return
+                vm.exportAllObjects(selectedFolder.toLocalFile(), true, true)
+            }
         }
     }
 
     // RG-R1-03/06: "分别导出 STL" — one STL per model object on every plate
     // (upstream "Export all objects as STLs", MainFrame.cpp:2898). C9: the
     // VM iterates the model; the user's selection is left untouched.
-    FolderDialog {
+    CxDialogHost {
         id: exportStlsFolderDialog
-        onAccepted: {
-            const vm = Backend.editorViewModel
-            if (!vm || !selectedFolder)
-                return
-            vm.exportAllObjects(selectedFolder.toLocalFile(), true, false)
+        deferredGate: root.dialogsReady
+        sourceComponent: FolderDialog {
+            onAccepted: {
+                const vm = Backend.editorViewModel
+                if (!vm || !selectedFolder)
+                    return
+                vm.exportAllObjects(selectedFolder.toLocalFile(), true, false)
+            }
         }
     }
 
@@ -1649,7 +1649,7 @@ ApplicationWindow {
     Connections {
         target: Backend.editorViewModel
         function onObjColorMappingRequested(objectName) {
-            objColorDialog.targetObjectName = objectName || ""
+            objColorDialog.setProp("targetObjectName", objectName || "")
             objColorDialog.open()
         }
     }

@@ -189,6 +189,11 @@ namespace
 
 quint64 ProjectService::currentPlateGeometrySignature() const
 {
+  return plateGeometrySignature(currentPlateIndex());
+}
+
+quint64 ProjectService::plateGeometrySignature(int plateIndex) const
+{
   // Conservative fingerprint of everything that changes how the plate slices,
   // mirroring the upstream PrintObject identity inputs (Print.cpp:1852-1902
   // is_print_object_the_same) plus object/volume/instance config timestamps
@@ -201,10 +206,10 @@ quint64 ProjectService::currentPlateGeometrySignature() const
   // (fresh volume/config timestamps land in the hash). An in-place same-size
   // mesh swap that also preserved every timestamp would defeat it; no code
   // path does that today.
-  if (!model_)
+  if (!model_ || plateIndex < 0)
     return 0;
 
-  const QList<int> plateObjectIndices = currentPlateObjectIndices();
+  const QList<int> plateObjectIndices = this->plateObjectIndices(plateIndex);
   quint64 h = kFnvOffsetBasis;
   fnvMix(h, quint64(plateObjectIndices.size()));
   for (int objectIndex : plateObjectIndices)
@@ -281,11 +286,16 @@ quint64 ProjectService::currentPlateGeometrySignature() const
 
 std::unique_ptr<Slic3r::Model> ProjectService::cloneCurrentPlateModel() const
 {
-  if (!model_ || !m_plateList || m_plateList->currentPlateIndex() < 0 ||
-      m_plateList->currentPlateIndex() >= m_plateList->plateCount())
+  return clonePlateModel(currentPlateIndex());
+}
+
+std::unique_ptr<Slic3r::Model> ProjectService::clonePlateModel(int plateIndex) const
+{
+  if (!model_ || !m_plateList || plateIndex < 0 ||
+      plateIndex >= m_plateList->plateCount())
     return {};
 
-  const QList<int> plateObjectIndices = currentPlateObjectIndices();
+  const QList<int> plateObjectIndices = this->plateObjectIndices(plateIndex);
   QSet<int> allowedObjectIndices;
   allowedObjectIndices.reserve(plateObjectIndices.size());
   for (int objectIndex : plateObjectIndices)

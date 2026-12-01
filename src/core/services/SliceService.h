@@ -8,6 +8,7 @@
 #include <QVector>
 #include <QPointF>
 #include <QFuture>
+#include <QMutex>
 #include <QPromise>
 #include <map>
 #include <memory>
@@ -361,6 +362,9 @@ public:
 
   Q_INVOKABLE void startSlice(const QString &projectName);
   Q_INVOKABLE void startSlicePlate(int plateIndex);
+  /// P5: Slice multiple plates in parallel using bounded worker concurrency.
+  /// Delegates to startSlicePlate when plateIndices.size() <= 1.
+  Q_INVOKABLE void startSliceAllPlates(const QList<int> &plateIndices);
   Q_INVOKABLE void cancelSlice();
   /// Phase 239 (ENGN-03): cancels an in-flight G-code export (the copy runs on
   /// a QtConcurrent worker). Mirrors cancelSlice's flag semantics -- the worker
@@ -478,6 +482,8 @@ signals:
   void sliceStateChanged();
   void sliceResultCleared();
   void sliceFinished(const QString &estimatedTime);
+  void plateSliceCompleted(int plateIndex, const QString &gcodePath);
+  void sliceAllCompleted(int succeededCount, int failedCount);
   /// Phase 100 (WTREAD-01): delivers the captured-by-value wipe-tower geometry
   /// to the GUI thread. Emitted on the success branch of the sliceFinished
   /// queued-invokeMethod lambda (SliceService.cpp worker). When valid is false
@@ -556,18 +562,14 @@ private:
   /// (valid while slicing_). The destructor joins it after cancelling so a
   /// worker can never race this object's destruction.
   QFuture<void> activeSliceFuture_;
-  /// Phase 3: the promise-fulfilled outcome future mirroring the worker
-  /// above (kept separately: activeSliceFuture_ is the join handle, this is
-  /// the value channel).
+  QVector<QFuture<void>> parallelSliceFutures_;
   QFuture<SliceOutcome> lastSliceOutcome_;
-  /// Review P2-4: the auxiliary workers (previous-G-code preview load,
-  /// export-all, single-export chunked copy) are ALSO tracked and joined by
-  /// the destructor after their cancel flags are set -- the structural
-  /// guarantee, not a call-site discipline.
   QFuture<void> previousGcodeFuture_;
   QFuture<void> exportAllFuture_;
   QFuture<void> exportCopyFuture_;
   std::atomic<Slic3r::Print *> activePrint_{nullptr};
+  QMutex activePrintsMutex_;
+  QVector<Slic3r::Print *> activePrints_;
   /// P1 (preview direct hand-off): the last successful slice's structured
   /// result + its delivery id. GUI-thread-only (set/cleared inside the queued
   /// completion lambda / releaseProcessorResult), so no lock is needed.
@@ -619,6 +621,9 @@ private:
   /// Releases the persistent slot of a deleted plate immediately (printIndex
   /// identities are never reused, so the entry could never re-validate).
   void releasePersistentSlice(int printIndex);
+  void registerActivePrint(Slic3r::Print *print);
+  void unregisterActivePrint(Slic3r::Print *print);
+  void cancelAllActivePrints();
   void setExportStatus(State state, int progress, const QString &label);
   /// Phase 239 (ENGN-03): validates the source/target synchronously (so
   /// unsafe-target rejections stay immediate) then moves the chunked copy to a

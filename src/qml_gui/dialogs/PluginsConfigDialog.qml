@@ -137,7 +137,7 @@ CxDialog {
                     id: configText
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    font.family: "Consolas"
+                    font.family: Theme.fontMono
                     font.pixelSize: Theme.fontSizeSM
                     readOnly: root.parseError !== ""
                     text: root.currentEntry ? root.currentEntry.configText : ""

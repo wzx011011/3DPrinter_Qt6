@@ -206,8 +206,10 @@ QtObject {
     readonly property int fontSizeDisplayXL:  32
     // Phase 160 (DS-01): monospace font token — replaces 26
     // `font.family: "Consolas"` hardcodes across 8 component files.
-    readonly property string fontMono:      "Consolas, monospace"
-    readonly property string fontMonoAlt:   "Cascadia Mono"   // fallback if Consolas missing
+    readonly property string fontMono:      Qt.platform.os === "osx"
+                                            ? "Menlo"
+                                            : (Qt.platform.os === "windows" ? "Consolas" : "Monospace")
+    readonly property string fontMonoAlt:   Qt.platform.os === "osx" ? "SF Mono" : "Cascadia Mono"
     // ctl-4: default UI font family. Upstream privately installs
     // "HarmonyOS Sans SC" (Label.cpp:22; AddPrivateFont at Label.cpp:99-100)
     // and builds every Head_/Body_ font on it. main_qml.cpp loads the bundled

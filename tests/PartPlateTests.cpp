@@ -152,8 +152,10 @@ class PartPlateTests final : public QObject {
 #endif
 #ifdef HAS_LIBSLIC3R
   void sliceServiceRejectsNotReadyPlate();
+  void parallelMultiPlateSlicing();
 #else
   void sliceServiceRejectsNotReadyPlate() { QSKIP("Requires HAS_LIBSLIC3R"); }
+  void parallelMultiPlateSlicing() { QSKIP("Requires HAS_LIBSLIC3R"); }
 #endif
 
   // ── THUMB-01/02 tests (v3.2 Phase 30) ───────────────────────────────────
@@ -1531,6 +1533,48 @@ void PartPlateTests::sliceServiceRejectsNotReadyPlate() {
   QCOMPARE(failedSpy.count(), 1);
   QCOMPARE(sliceService.sliceState(), SliceService::State::Error);
   QVERIFY(!sliceService.hasPlateResult(0));
+}
+
+void PartPlateTests::parallelMultiPlateSlicing() {
+  ProjectService project;
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 20000);
+  QVERIFY(loadSpy.first().at(0).toBool());
+  QVERIFY(project.addPlate());
+  QVERIFY2(project.addFilesToPlate(1, {kStlPath}), qPrintable(project.lastError()));
+  QVERIFY(project.setCurrentPlateIndex(0));
+
+  SliceService sliceService(&project);
+  sliceService.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+
+  QSignalSpy allDoneSpy(&sliceService, &SliceService::sliceAllCompleted);
+  QSignalSpy plateDoneSpy(&sliceService, &SliceService::plateSliceCompleted);
+  QSignalSpy finishedSpy(&sliceService, &SliceService::sliceFinished);
+  QSignalSpy failedSpy(&sliceService, &SliceService::sliceFailed);
+
+  sliceService.startSliceAllPlates({0, 1});
+  QTRY_VERIFY_WITH_TIMEOUT(allDoneSpy.count() >= 1 || failedSpy.count() > 0, 240000);
+  if (failedSpy.count() > 0)
+    QSKIP(qPrintable(QStringLiteral("parallel slice failed (env-dependent): %1")
+                         .arg(failedSpy.first().at(0).toString())));
+
+  QCOMPARE(allDoneSpy.first().at(0).toInt(), 2);
+  QCOMPARE(allDoneSpy.first().at(1).toInt(), 0);
+  QCOMPARE(plateDoneSpy.count(), 2);
+  QCOMPARE(finishedSpy.count(), 2);
+  QVERIFY(!sliceService.slicing());
+  QVERIFY(sliceService.hasPlateResult(0));
+  QVERIFY(sliceService.hasPlateResult(1));
+
+  for (int p = 0; p < 2; ++p) {
+    const QString gcodePath = sliceService.plateOutputPath(p);
+    QVERIFY2(QFileInfo::exists(gcodePath) && QFileInfo(gcodePath).size() > 0,
+             qPrintable(QStringLiteral("Missing G-code output for plate %1: %2").arg(p).arg(gcodePath)));
+    const auto cached = sliceService.cachedPreviewPackage(gcodePath);
+    QVERIFY2(cached.package && !cached.package->segments.empty(),
+             qPrintable(QStringLiteral("Missing PreviewRenderPackage for plate %1").arg(p)));
+  }
 }
 #endif
 

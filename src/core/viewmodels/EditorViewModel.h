@@ -2579,6 +2579,7 @@ private:
   bool m_contextProcessSettingsAreVolumeScoped = false;
   QList<int> m_sliceAllQueue; ///< plate indices queued for Slice All
   bool m_slicingAll = false;
+  bool m_parallelSliceAllActive = false;
   QSet<int> m_slicedPlateIndices; ///< tracks which plates have valid slice results
   /// MP9-followup: plates whose last slice FAILED — the rail's persistent
   /// SLICE_FAILED badge (upstream keeps the failure flag until the plate is

@@ -520,6 +520,19 @@ void EditorViewModel::requestSliceAll()
   }
   if (m_sliceAllQueue.isEmpty())
     return;
+  if (m_sliceAllQueue.size() > 1 && sliceService_) {
+    const QList<int> plates = m_sliceAllQueue;
+    m_sliceAllQueue.clear();
+    m_slicingAll = true;
+    m_parallelSliceAllActive = true;
+    m_activeSlicePlateIndex = plates.first();
+    statusText_ = tr("正在并行切片 %1 个平板...").arg(plates.size());
+    emit stateChanged();
+    pushSliceConfigToService();
+    sliceService_->startSliceAllPlates(plates);
+    return;
+  }
+  m_parallelSliceAllActive = false;
   m_slicingAll = true;
   continueSliceAllQueue();
 }

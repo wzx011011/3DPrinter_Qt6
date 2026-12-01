@@ -1155,6 +1155,7 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
       m_sliceResultPlateIndex = -1;
       m_sliceAllQueue.clear();
       m_slicingAll = false;
+      m_parallelSliceAllActive = false;
       // FB-R7-09: deterministic failure signal for the print dialog's
       // on-demand slice (replaces the stateChanged polling that raced).
       emit sliceFailed(message);
@@ -1201,7 +1202,12 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
       // MP9: the rail's SLICED badge appears now.
       emit plateChanged();
     }
-    if (m_slicingAll && !m_sliceAllQueue.isEmpty())
+    if (m_parallelSliceAllActive)
+    {
+      // Final completion/activation is driven by sliceAllCompleted once every
+      // concurrent plate has settled on the GUI thread.
+    }
+    else if (m_slicingAll && !m_sliceAllQueue.isEmpty())
     {
       statusText_ = QStringLiteral("切片完成，继续下一平板...");
       emit stateChanged();
@@ -1222,7 +1228,7 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
     // into SelectMachineDialog without demanding a prior manual slice).
     {
       const QString gcodePath = sliceService_ ? sliceService_->outputPath() : QString{};
-      if (!gcodePath.isEmpty())
+      if (!gcodePath.isEmpty() && !m_parallelSliceAllActive)
         emit printSliceReady(gcodePath);
     }
     // Phase 239 (ENGN-01/02): complete the pending page switch that
@@ -1230,11 +1236,37 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
     // reuse (upstream reload_print lands in preview once the background
     // process completes). Emitted LAST so every result state above is
     // already consistent when the page flips.
-    if (m_pendingPreviewAfterSlice)
+    if (m_pendingPreviewAfterSlice && !m_parallelSliceAllActive)
     {
       m_pendingPreviewAfterSlice = false;
       emit previewRequested();
     } });
+  connect(sliceService_, &SliceService::sliceAllCompleted, this,
+          [this](int succeededCount, int failedCount)
+          {
+            m_parallelSliceAllActive = false;
+            m_slicingAll = false;
+            if (succeededCount > 0 && projectService_) {
+              const int curPlate = projectService_->currentPlateIndex();
+              if (curPlate >= 0 && sliceService_ && sliceService_->hasPlateResult(curPlate))
+                sliceService_->activatePlateResult(curPlate);
+            }
+            statusText_ = (failedCount == 0)
+                ? QStringLiteral("全部平板切片完成")
+                : QStringLiteral("全部平板切片完成（成功 %1，失败 %2）")
+                      .arg(succeededCount).arg(failedCount);
+            emit stateChanged();
+            emit plateChanged();
+            if (succeededCount > 0) {
+              const QString gcodePath = sliceService_ ? sliceService_->outputPath() : QString{};
+              if (!gcodePath.isEmpty())
+                emit printSliceReady(gcodePath);
+              if (m_pendingPreviewAfterSlice) {
+                m_pendingPreviewAfterSlice = false;
+                emit previewRequested();
+              }
+            }
+          });
   // Phase 100 (WTREAD-01): deliver the captured-by-value wipe-tower geometry
   // (from Print::wipe_tower_data(), read in the SliceService worker) to the
   // six wipeTower* Q_PROPERTYs above. The slot applies the has_wipe_tower()
