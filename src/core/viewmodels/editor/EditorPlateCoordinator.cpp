@@ -1,0 +1,1548 @@
+#include "core/viewmodels/editor/EditorViewModelInternal.h"
+
+using namespace OWzx::EditorInternal;
+
+
+bool EditorViewModel::canDeletePlate(int plateIndex) const
+{
+  return projectService_ && plateIndex >= 0 && plateIndex < plateCount() && plateCount() > 1;
+}
+
+void EditorViewModel::selectAllOnPlate(int plateIndex)
+{
+  if (!projectService_)
+    return;
+  const QList<int> objs = projectService_->plateObjectIndices(plateIndex);
+  m_selectedSourceIndices.clear();
+  m_primarySelectedSourceIndex = -1;
+  for (int objIdx : objs)
+    m_selectedSourceIndices.insert(objIdx);
+  if (!objs.isEmpty())
+    m_primarySelectedSourceIndex = objs.first();
+  // S1: selection edits fan the transform cluster too -- the
+  // manipulation panel re-reads the new selection's transform.
+  emitSelectionClusterChanged();
+}
+
+void EditorViewModel::removeAllOnPlate(int plateIndex)
+{
+  if (!projectService_)
+    return;
+  if (projectService_->removeAllOnPlate(plateIndex))
+  {
+    invalidateSliceResultsForPlate(plateIndex);
+    m_selectedSourceIndices.clear();
+    m_primarySelectedSourceIndex = -1;
+    rebuildObjectEntriesFromService();
+    emit stateChanged();
+  }
+}
+
+bool EditorViewModel::renamePlate(int plateIndex, const QString &newName)
+{
+  if (!projectService_)
+    return false;
+  return projectService_->renamePlate(plateIndex, newName);
+}
+
+bool EditorViewModel::isPlateLocked(int plateIndex) const
+{
+  if (!projectService_)
+    return false;
+  return projectService_->isPlateLocked(plateIndex);
+}
+
+void EditorViewModel::togglePlateLocked(int plateIndex)
+{
+  if (!projectService_)
+    return;
+  // v5.16 (UNDO-03): lock flips enter the undo stack (upstream "lock
+  // partplate", PartPlate.cpp:13993).
+  const bool current = projectService_->isPlateLocked(plateIndex);
+  PlateCommand *cmd = m_undoManager
+      ? new PlateCommand(PlateCommand::LockPlate, projectService_, this)
+      : nullptr;
+  if (projectService_->setPlateLocked(plateIndex, !current))
+  {
+    if (cmd)
+    {
+      cmd->setAfterState();
+      m_undoManager->push(cmd);
+    }
+  }
+  else
+  {
+    delete cmd;
+  }
+  invalidateSliceResultsForPlate(plateIndex);
+  emit stateChanged();
+}
+
+// ── v3.0 Phase 17: plate lifecycle completion (PLATE-03/04/05) ──
+
+bool EditorViewModel::clonePlate(int sourceIndex)
+{
+  if (!projectService_)
+    return false;
+  // v5.16 (UNDO-03): the BEFORE snapshot records the pre-clone object-name
+  // list so undo deletes the duplicated copies (upstream duplicate_plate
+  // takes a whole-model snapshot).
+  PlateCommand *cmd = m_undoManager
+      ? new PlateCommand(PlateCommand::ClonePlate, projectService_, this)
+      : nullptr;
+  const bool ok = projectService_->clonePlate(sourceIndex);
+  if (ok) {
+    if (cmd)
+    {
+      cmd->setAfterState();
+      m_undoManager->push(cmd);
+    }
+    invalidateAllSliceResults();
+    emit stateChanged();
+  }
+  else
+  {
+    delete cmd;
+  }
+  return ok;
+}
+
+bool EditorViewModel::movePlate(int oldIndex, int newIndex)
+{
+  if (!projectService_)
+    return false;
+  // v5.16 (UNDO-03): reorder enters the undo stack (upstream "move plate",
+  // PartPlate.cpp:14033); undo swaps the before/after plate-list snapshots.
+  PlateCommand *cmd = m_undoManager
+      ? new PlateCommand(PlateCommand::MovePlate, projectService_, this)
+      : nullptr;
+  const bool ok = projectService_->movePlate(oldIndex, newIndex);
+  if (ok) {
+    if (cmd)
+    {
+      cmd->setAfterState();
+      m_undoManager->push(cmd);
+    }
+    invalidateAllSliceResults();
+    // A reorder reflows the member objects onto their new plate slots, so
+    // the resident mesh blob (which freezes the plate-normalization shift) and
+    // the per-batch tables must be re-paired with the transform channel --
+    // exactly what the undo path (rebuildAndNotify) already does. Without it
+    // the viewport kept the pre-move blob next to post-move transforms: the
+    // moved plate's objects rendered off their plate and the canvas turned
+    // the out-of-bed red.
+    rebuildObjectEntriesFromService();
+    refreshMeshCacheAndFitHint();
+    emit stateChanged();
+  }
+  else
+  {
+    delete cmd;
+  }
+  return ok;
+}
+
+bool EditorViewModel::setPlatePrintable(int plateIndex, bool printable)
+{
+  if (!projectService_)
+    return false;
+  // v5.16 (UNDO-03): printable flips enter the undo stack (part of the
+  // plate-op snapshot coverage; the service-side per-plate flag is scalar
+  // state carried inside the plate-list snapshot).
+  PlateCommand *cmd = m_undoManager
+      ? new PlateCommand(PlateCommand::SetPrintable, projectService_, this)
+      : nullptr;
+  const bool ok = projectService_->setPlatePrintable(plateIndex, printable);
+  if (ok) {
+    if (cmd)
+    {
+      cmd->setAfterState();
+      m_undoManager->push(cmd);
+    }
+    invalidateSliceResultsForPlate(plateIndex);
+    emit stateChanged();
+  }
+  else
+  {
+    delete cmd;
+  }
+  return ok;
+}
+
+bool EditorViewModel::isPlatePrintable(int plateIndex) const
+{
+  return projectService_ ? projectService_->isPlatePrintable(plateIndex) : false;
+}
+
+int EditorViewModel::contextPlateObjectCount() const
+{
+  if (!projectService_ || m_contextPlateIndex < 0
+      || m_contextPlateIndex >= projectService_->plateCount())
+    return 0;
+  return projectService_->plateObjectIndices(m_contextPlateIndex).size();
+}
+
+bool EditorViewModel::hasAnyModelObjects() const
+{
+  return projectService_ && projectService_->modelCount() > 0;
+}
+
+// Phase 110 (FMAP-03): mode-only write path for the FilamentGroupPopup.
+// Delegates to ProjectService::setPlateFilamentMapMode; the clamp at
+// PartPlate::setFilamentMapMode(int) (R-02 / FP-04) guards the int boundary.
+bool EditorViewModel::setPlateFilamentMapMode(int plateIndex, int mode)
+{
+  if (!projectService_)
+    return false;
+  const bool ok = projectService_->setPlateFilamentMapMode(plateIndex, mode);
+  if (ok) {
+    invalidateSliceResultsForPlate(plateIndex);
+    emit stateChanged();
+  }
+  return ok;
+}
+
+int EditorViewModel::plateFilamentMapMode(int plateIndex) const
+{
+  return projectService_ ? projectService_->plateFilamentMapMode(plateIndex)
+                         : int(OWzx::FilamentMapMode::fmmAutoForFlush);
+}
+
+// ── U02 (FGATE): FilamentGroupPopup behavior cluster ────────────────────────
+
+int EditorViewModel::resolvedFilamentMapMode() const
+{
+  // PartPlate::get_real_filament_map_mode (PartPlate.cpp:337-349): a concrete
+  // per-plate mode returns as-is; the per-plate inherit sentinel (value 3)
+  // resolves against the global filament_map_mode. The merged preset config
+  // (ConfigViewModel::mergedConfigValues) is the fork's preset_bundle
+  // full_config analog; when it carries no key the upstream default
+  // AutoForFlush is returned (PrintConfig.cpp:2509).
+  const int plateMode = plateFilamentMapMode(currentPlateIndex());
+  if (plateMode != int(OWzx::FilamentMapMode::fmmDefault))
+    return plateMode;
+  if (configViewModel_) {
+    const QVariant global = configViewModel_->mergedConfigValues()
+        .value(QStringLiteral("filament_map_mode"));
+    bool ok = false;
+    const int globalMode = global.toInt(&ok);
+    if (ok && globalMode >= int(OWzx::FilamentMapMode::fmmAutoForFlush)
+            && globalMode <= int(OWzx::FilamentMapMode::fmmManual))
+      return globalMode;
+  }
+  return int(OWzx::FilamentMapMode::fmmAutoForFlush);
+}
+
+bool EditorViewModel::machineSyncReady() const { return m_machineSyncReady; }
+void EditorViewModel::setMachineSyncReady(bool on)
+{
+  if (m_machineSyncReady == on)
+    return;
+  m_machineSyncReady = on;
+  emit machineSyncReadyChanged();
+}
+
+bool EditorViewModel::multiNozzleConfigured() const
+{
+  // should_pop_up (FilamentGroupPopup.cpp:16-23): true when the printer
+  // config's nozzle_diameter holds more than one entry. The merged preset
+  // config is the fork's full_config analog; the mock presets serialize a
+  // single "0.4" scalar, so the honest current answer is false (upstream
+  // single-nozzle printers never pop the group popup either).
+  if (!configViewModel_)
+    return false;
+  const QVariant raw = configViewModel_->mergedConfigValues()
+      .value(QStringLiteral("nozzle_diameter"));
+  if (!raw.isValid())
+    return false;
+  if (raw.typeId() == QMetaType::QVariantList)
+    return raw.toList().size() > 1;
+  const QStringList parts = raw.toString().split(QLatin1Char(','), Qt::SkipEmptyParts);
+  return parts.size() > 1;
+}
+
+bool EditorViewModel::isPlateSliced(int plateIndex) const
+{
+  return m_slicedPlateIndices.contains(plateIndex);
+}
+
+bool EditorViewModel::moveSelectedObjectToPlate(int targetPlateIndex)
+{
+  if (!canMoveSelectionToPlate(targetPlateIndex))
+    return false;
+
+  QSet<int> sourcePlates;
+  QList<int> selected = m_selectedSourceIndices.values();
+  std::sort(selected.begin(), selected.end());
+  for (int sourceIndex : selected)
+  {
+    const int sourcePlate = projectService_->plateIndexForObject(sourceIndex);
+    if (sourcePlate >= 0)
+      sourcePlates.insert(sourcePlate);
+    projectService_->setObjectPlateForIndex(sourceIndex, targetPlateIndex);
+  }
+
+  for (int sourcePlate : sourcePlates)
+    invalidateSliceResultsForPlate(sourcePlate);
+  invalidateSliceResultsForPlate(targetPlateIndex);
+  rebuildObjectEntriesFromService();
+  ensureValidObjectSelection(true);
+  // S3: moving objects BETWEEN plates is plate membership, not mesh
+  // topology -- the blob and per-batch tables are plate-independent and the
+  // viewport re-parses through the activePlateObjectIndices generation bump.
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::canMoveSelectionToPlate(int targetPlateIndex) const
+{
+  if (!projectService_ || targetPlateIndex < 0 || targetPlateIndex >= plateCount())
+    return false;
+  if (hasSelectedVolume() || m_selectedSourceIndices.isEmpty())
+    return false;
+  for (int sourceIndex : m_selectedSourceIndices)
+  {
+    if (sourceIndex < 0 || sourceIndex >= m_objects.size())
+      return false;
+    if (projectService_->plateIndexForObject(sourceIndex) != targetPlateIndex)
+      return true;
+  }
+  return false;
+}
+
+bool EditorViewModel::moveObjectsToPlate(const QList<int> &sourceIndices, int targetPlateIndex)
+{
+  if (!projectService_ || targetPlateIndex < 0 || targetPlateIndex >= plateCount())
+    return false;
+
+  QList<int> indices;
+  QSet<int> seen;
+  for (int idx : sourceIndices)
+  {
+    if (idx < 0 || idx >= projectService_->modelCount())
+      return false;
+    if (!seen.contains(idx))
+    {
+      seen.insert(idx);
+      indices.append(idx);
+    }
+  }
+  if (indices.isEmpty())
+    return false;
+
+  // Grid layout follows the shared PartPlateGridLayout formula (same one the
+  // renderer consumes), so a moved object lands inside the target plate's bed
+  // region. gridOffset's outputs are scene X/Z under the AXES-ROT mapping
+  // (PrepareSceneData::plateGridOffset uses them the same way). Bed extent:
+  // the VM's bedWidth/bedDepth (synced from the printer preset, same source
+  // the renderer grid uses); the plate-list copy only gets fed by arrange/3MF
+  // load, so a fresh session without an arrange still translates correctly.
+  const OWzx::PartPlateList *plates = projectService_->plateListConst();
+  double plateW = bedWidth();
+  double plateD = bedDepth();
+  if (plateW <= 0.0 && plates)
+    plateW = double(plates->plateWidth());
+  if (plateD <= 0.0 && plates)
+    plateD = double(plates->plateDepth());
+  const int plateTotal = projectService_->plateCount();
+
+  std::sort(indices.begin(), indices.end());
+  QSet<int> sourcePlates;
+  for (int idx : indices)
+  {
+    const int sourcePlate = projectService_->plateIndexForObject(idx);
+    if (sourcePlate == targetPlateIndex)
+      continue;  // already a member — idempotent no-op
+    if (sourcePlate >= 0)
+      sourcePlates.insert(sourcePlate);
+
+    double srcX = 0.0, srcY = 0.0, dstX = 0.0, dstY = 0.0;
+    OWzx::PartPlateGridLayout::gridOffset(sourcePlate, plateTotal, plateW, plateD, &srcX, &srcY);
+    OWzx::PartPlateGridLayout::gridOffset(targetPlateIndex, plateTotal, plateW, plateD, &dstX, &dstY);
+    const QVector3D pos = projectService_->objectPosition(idx);
+    projectService_->setObjectPosition(
+        idx, float(pos.x() + (dstX - srcX)), pos.y(), float(pos.z() + (dstY - srcY)));
+    projectService_->setObjectPlateForIndex(idx, targetPlateIndex);
+  }
+
+  for (int sourcePlate : sourcePlates)
+    invalidateSliceResultsForPlate(sourcePlate);
+  invalidateSliceResultsForPlate(targetPlateIndex);
+  rebuildObjectEntriesFromService();
+  ensureValidObjectSelection(true);
+  // S3: cross-plate moves are plate membership, not mesh topology — same
+  // refresh posture as moveSelectedObjectToPlate above.
+  emit stateChanged();
+  return true;
+}
+
+QString EditorViewModel::plateThumbnailColor(int plateIndex) const
+{
+  // Mock 模式：基于平板索引生成独特颜色（对齐上游 PartPlate thumbnail 视觉区分）
+  static const char *kColors[] = {
+      "#1a3a5c", "#2a3a2c", "#3a2a3c", "#1c3c3a", "#3c3a1a",
+      "#2a1c3c", "#1c2a3c", "#3c2a1a", "#1a3c2c", "#2c3a1c"};
+  const int count = static_cast<int>(std::size(kColors));
+  return QString::fromUtf8(kColors[plateIndex % count]);
+}
+
+bool EditorViewModel::renameObject(int sourceIndex, const QString &newName)
+{
+  if (!projectService_ || sourceIndex < 0)
+    return false;
+
+  // Upstream rename_item rejects empty input by cancelling the edit
+  // (GUI_ObjectList.cpp:6089-6090) and warning on the illegal-filename set
+  // (:6092-6095, Plater::has_illegal_filename_characters Plater.cpp:290-298).
+  if (newName.isEmpty())
+    return false;
+  static const QString kIllegalChars = QStringLiteral("<>:/\\|?*\"");
+  for (const QChar &c : newName)
+  {
+    if (kIllegalChars.contains(c))
+    {
+      statusText_ = tr("名称含非法字符：<>:/\\|?*\"");
+      emit stateChanged();
+      return false;
+    }
+  }
+
+  const QString oldName = projectService_->objectNames().value(sourceIndex);
+  if (oldName == newName)
+    return true;
+
+  projectService_->renameObject(sourceIndex, newName);
+
+  if (m_undoManager)
+    m_undoManager->push(new RenameCommand(sourceIndex, oldName, newName, projectService_));
+
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::moveObject(int fromSourceIndex, int toSourceIndex)
+{
+  if (!projectService_ || fromSourceIndex < 0 || toSourceIndex < 0)
+    return false;
+
+  // Upstream can_drop confines object drags to one plate
+  // (GUI_ObjectList.cpp:1920-1930: from_plate != to_plate -> reject).
+  if (projectService_->plateIndexForObject(fromSourceIndex) !=
+      projectService_->plateIndexForObject(toSourceIndex))
+    return false;
+  if (fromSourceIndex == toSourceIndex)
+    return true;
+
+  // X6 root-fix: the pre-X6 stub forwarded to the service without undo and
+  // without any refresh -- a reorder silently desynced the mesh blob, the
+  // object entry cache and the undo history. Upstream OnDrop takes the
+  // "Object order changed" snapshot before swapping
+  // (GUI_ObjectList.cpp:2005-2035); the Qt equivalent is MoveObjectCommand
+  // (its undo/redo walk the same adjacent-step chain back and forth -- see
+  // UndoCommands.cpp walkObjectOrder for why steps must be adjacent) plus
+  // the same refresh sequence deleteObject uses (rebuild entries + mesh blob
+  // + selection revalidation).
+  auto *cmd = m_undoManager ? new MoveObjectCommand(fromSourceIndex, toSourceIndex,
+                                                    projectService_)
+                            : nullptr;
+  bool moved = true;
+  {
+    // Pre-apply as adjacent steps: a single service moveObject(from,to) with
+    // |from-to|>1 would reorder model_ (adjacent walk) differently from the
+    // parallel arrays (single swap).
+    const int delta = fromSourceIndex < toSourceIndex ? 1 : -1;
+    for (int id = fromSourceIndex; id != toSourceIndex && moved; id += delta)
+      moved = projectService_->moveObject(id, id + delta);
+  }
+  if (!moved)
+  {
+    delete cmd;
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+
+  if (m_undoManager && cmd)
+    m_undoManager->push(cmd);
+
+  rebuildObjectEntriesFromService();
+  ensureValidObjectSelection(true);
+  refreshMeshCacheAndFitHint();
+  statusText_ = tr("已调整对象顺序");
+  emitSceneTopologyClusterChanged();
+  return true;
+}
+
+bool EditorViewModel::toggleObjectPrintableAt(int sourceIndex)
+{
+  if (!projectService_ || sourceIndex < 0 ||
+      sourceIndex >= projectService_->objectNames().size())
+    return false;
+
+  // Upstream colPrint click: flip the clicked row's printable flag
+  // (GUI_ObjectList.cpp:6826-6828 -- printable =
+  // !object(obj_idx)->instances[inst_idx]->printable). The object-level write
+  // fans out to every instance of the object (setObjectPrintable), which is
+  // the itObject branch of the upstream toggle (:6850-6852).
+  const bool current = projectService_->objectPrintable(sourceIndex);
+  const bool target = !current;
+  const int plateIndex = projectService_->plateIndexForObject(sourceIndex);
+  if (!projectService_->setObjectPrintable(sourceIndex, target))
+  {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+
+  // Same undo surface as the selection-wide path (P16.8): PrintableCommand,
+  // instanceIndex -1 = whole object (UndoCommands.h PrintableCommand).
+  if (m_undoManager)
+    m_undoManager->push(new PrintableCommand(sourceIndex, -1, current, target,
+                                             projectService_));
+
+  if (plateIndex >= 0)
+    invalidateSliceResultsForPlate(plateIndex);
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::objectSelectedBySource(int sourceIndex) const
+{
+  return sourceIndex >= 0 && m_selectedSourceIndices.contains(sourceIndex);
+}
+
+int EditorViewModel::plateBedType(int plateIndex) const
+{
+  return projectService_ ? projectService_->plateBedType(plateIndex) : 0;
+}
+
+bool EditorViewModel::setPlateBedType(int plateIndex, int bedType)
+{
+  if (!projectService_)
+    return false;
+  bool ok = projectService_->setPlateBedType(plateIndex, bedType);
+  if (ok) {
+    invalidateSliceResultsForPlate(plateIndex);
+    emit stateChanged();
+  }
+  return ok;
+}
+
+int EditorViewModel::platePrintSequence(int plateIndex) const
+{
+  return projectService_ ? projectService_->platePrintSequence(plateIndex) : 0;
+}
+
+int EditorViewModel::resolvedPlatePrintSequence(int plateIndex) const
+{
+  const int plateSequence = platePrintSequence(plateIndex);
+  if (plateSequence != 0 || !configViewModel_)
+    return plateSequence;
+
+  // PartPlate::get_real_print_seq resolves ByDefault through the active print preset.
+  const QVariant globalSequence = configViewModel_->mergedConfigValues().value(
+      QStringLiteral("print_sequence"));
+  // PrintSequence is ByLayer=0, ByObject=1, ByDefault=2 upstream, while
+  // the Prepare controls expose ByDefault=0, ByLayer=1, ByObject=2.
+  switch (globalSequence.toInt())
+  {
+  case 0:
+    return 1;
+  case 1:
+    return 2;
+  default:
+    return 0;
+  }
+}
+
+bool EditorViewModel::setPlatePrintSequence(int plateIndex, int seq)
+{
+  if (!projectService_)
+    return false;
+  bool ok = projectService_->setPlatePrintSequence(plateIndex, seq);
+  if (ok) {
+    invalidateSliceResultsForPlate(plateIndex);
+    emit stateChanged();
+  }
+  return ok;
+}
+
+int EditorViewModel::plateSpiralMode(int plateIndex) const
+{
+  return projectService_ ? projectService_->plateSpiralMode(plateIndex) : 0;
+}
+
+bool EditorViewModel::setPlateSpiralMode(int plateIndex, int mode)
+{
+  if (!projectService_)
+    return false;
+  bool ok = projectService_->setPlateSpiralMode(plateIndex, mode);
+  if (ok) {
+    invalidateSliceResultsForPlate(plateIndex);
+    emit stateChanged();
+  }
+  return ok;
+}
+
+bool EditorViewModel::plateHasCustomSettings(int plateIndex) const
+{
+  if (!projectService_)
+    return false;
+  // Upstream has_plate_settings (PartPlate.cpp:1216): the plate counts as
+  // customized when any of bed type, print sequence, first/other-layer
+  // filament sequences, or spiral mode left its default. Qt sentinels:
+  // bedType 0 = btDefault, printSequence 0 = ByDefault, seq choices
+  // 0 = Auto, spiralMode 0 = off.
+  return projectService_->plateBedType(plateIndex) != 0
+      || projectService_->platePrintSequence(plateIndex) != 0
+      || projectService_->plateFirstLayerSeqChoice(plateIndex) != 0
+      || projectService_->plateOtherLayersSeqChoice(plateIndex) != 0
+      || projectService_->plateSpiralMode(plateIndex) != 0;
+}
+
+// ── 首层耗材顺序（对齐上游 first_layer_print_sequence）──
+
+int EditorViewModel::plateFirstLayerSeqChoice(int plateIndex) const
+{
+  return projectService_ ? projectService_->plateFirstLayerSeqChoice(plateIndex) : 0;
+}
+
+bool EditorViewModel::setPlateFirstLayerSeqChoice(int plateIndex, int choice)
+{
+  if (!projectService_)
+    return false;
+  bool ok = projectService_->setPlateFirstLayerSeqChoice(plateIndex, choice);
+  if (ok) {
+    invalidateSliceResultsForPlate(plateIndex);
+    emit stateChanged();
+  }
+  return ok;
+}
+
+QVariantList EditorViewModel::plateFirstLayerSeqOrder(int plateIndex) const
+{
+  return projectService_ ? projectService_->plateFirstLayerSeqOrder(plateIndex) : QVariantList();
+}
+
+bool EditorViewModel::setPlateFirstLayerSeqOrder(int plateIndex, const QVariantList &order)
+{
+  if (!projectService_)
+    return false;
+  bool ok = projectService_->setPlateFirstLayerSeqOrder(plateIndex, order);
+  if (ok) {
+    invalidateSliceResultsForPlate(plateIndex);
+    emit stateChanged();
+  }
+  return ok;
+}
+
+// ── 其他层耗材顺序（对齐上游 other_layers_print_sequence）──
+
+int EditorViewModel::plateOtherLayersSeqChoice(int plateIndex) const
+{
+  return projectService_ ? projectService_->plateOtherLayersSeqChoice(plateIndex) : 0;
+}
+
+bool EditorViewModel::setPlateOtherLayersSeqChoice(int plateIndex, int choice)
+{
+  if (!projectService_)
+    return false;
+  bool ok = projectService_->setPlateOtherLayersSeqChoice(plateIndex, choice);
+  if (ok) {
+    invalidateSliceResultsForPlate(plateIndex);
+    emit stateChanged();
+  }
+  return ok;
+}
+
+int EditorViewModel::plateOtherLayersSeqCount(int plateIndex) const
+{
+  return projectService_ ? projectService_->plateOtherLayersSeqCount(plateIndex) : 0;
+}
+
+int EditorViewModel::plateOtherLayersSeqBegin(int plateIndex, int entryIndex) const
+{
+  return projectService_ ? projectService_->plateOtherLayersSeqBegin(plateIndex, entryIndex) : 2;
+}
+
+int EditorViewModel::plateOtherLayersSeqEnd(int plateIndex, int entryIndex) const
+{
+  return projectService_ ? projectService_->plateOtherLayersSeqEnd(plateIndex, entryIndex) : 100;
+}
+
+QVariantList EditorViewModel::plateOtherLayersSeqOrder(int plateIndex, int entryIndex) const
+{
+  return projectService_ ? projectService_->plateOtherLayersSeqOrder(plateIndex, entryIndex) : QVariantList();
+}
+
+bool EditorViewModel::addPlateOtherLayersSeqEntry(int plateIndex, int beginLayer, int endLayer)
+{
+  if (!projectService_)
+    return false;
+  bool ok = projectService_->addPlateOtherLayersSeqEntry(plateIndex, beginLayer, endLayer);
+  if (ok) {
+    invalidateSliceResultsForPlate(plateIndex);
+    emit stateChanged();
+  }
+  return ok;
+}
+
+bool EditorViewModel::removePlateOtherLayersSeqEntry(int plateIndex, int entryIndex)
+{
+  if (!projectService_)
+    return false;
+  bool ok = projectService_->removePlateOtherLayersSeqEntry(plateIndex, entryIndex);
+  if (ok) {
+    invalidateSliceResultsForPlate(plateIndex);
+    emit stateChanged();
+  }
+  return ok;
+}
+
+bool EditorViewModel::setPlateOtherLayersSeqRange(int plateIndex, int entryIndex, int beginLayer, int endLayer)
+{
+  if (!projectService_)
+    return false;
+  bool ok = projectService_->setPlateOtherLayersSeqRange(plateIndex, entryIndex, beginLayer, endLayer);
+  if (ok) {
+    invalidateSliceResultsForPlate(plateIndex);
+    emit stateChanged();
+  }
+  return ok;
+}
+
+bool EditorViewModel::setPlateOtherLayersSeqOrder(int plateIndex, int entryIndex, const QVariantList &order)
+{
+  if (!projectService_)
+    return false;
+  bool ok = projectService_->setPlateOtherLayersSeqOrder(plateIndex, entryIndex, order);
+  if (ok) {
+    invalidateSliceResultsForPlate(plateIndex);
+    emit stateChanged();
+  }
+  return ok;
+}
+
+int EditorViewModel::plateExtruderCount(int plateIndex) const
+{
+  return projectService_ ? projectService_->plateExtruderCount(plateIndex) : 1;
+}
+
+QString EditorViewModel::plateThumbnailBase64(int plateIndex) const
+{
+  return projectService_ ? projectService_->plateThumbnailBase64(plateIndex) : QString();
+}
+
+// Phase 156 (CLOS-03): runtime thumbnail WRITE proxy — forwards to
+// ProjectService::setPlateThumbnailFromBase64. Called from PreparePage.qml's
+// per-plate capture handler so non-current plates persist captured bytes into
+// PartPlate::setThumbnail (the gap that forced Phase 151 to ship persisted-only).
+bool EditorViewModel::setPlateThumbnailFromBase64(int plateIndex, const QString &base64)
+{
+  // S1: the service cache write emits nothing itself, so the VM owns the
+  // cluster emission -- the property-ized currentPlateThumbnailBase64 /
+  // plateIconStates bindings re-evaluate off this plateChanged (this is what
+  // replaced PreparePage's dialog.closed/Connections compensation layers).
+  if (!projectService_)
+    return false;
+  const bool ok = projectService_->setPlateThumbnailFromBase64(plateIndex, base64);
+  if (ok)
+    emitPlateClusterChanged();
+  return ok;
+}
+
+bool EditorViewModel::setPlatePickThumbnailFromBase64(int plateIndex, const QString &base64)
+{
+  // G-04 picking-cache variant -- existed only on ProjectService before S1;
+  // PreparePage's variant=1 capture handler called this name on editorVm and
+  // got a runtime TypeError on every delivery.
+  if (!projectService_)
+    return false;
+  const bool ok = projectService_->setPlatePickThumbnailFromBase64(plateIndex, base64);
+  if (ok)
+    emitPlateClusterChanged();
+  return ok;
+}
+
+void EditorViewModel::centerSelectedObjects()
+{
+  // P16.10: align the selection to the plate center like upstream
+  // Selection::center (Selection.cpp:474-489): translate by
+  // (plate_center - selection_bbox_center) on X/Y only — the height (Z) is
+  // kept. The old Qt6 behavior reset positions to the origin, which is the
+  // plate corner, not the plate center.
+  if (!projectService_ || m_selectedSourceIndices.isEmpty())
+    return;
+
+  const QVariantMap box = projectService_->selectionWorldBoundingBox(m_selectedSourceIndices.values());
+  if (box.isEmpty())
+    return;
+
+  const double srcX = 0.5 * (box.value(QStringLiteral("minX")).toDouble()
+                             + box.value(QStringLiteral("maxX")).toDouble());
+  const double srcZ = 0.5 * (box.value(QStringLiteral("minZ")).toDouble()
+                             + box.value(QStringLiteral("maxZ")).toDouble());
+  // Plate center origin = printable-area bbox center (upstream
+  // PartPlate::get_center_origin, PartPlate.cpp:1881-1889), in GL coords
+  // X/Z — same convention as scaleSelectionToFitBed. AXES-ROT: scene Z
+  // negates the slic3r bed-center Y.
+  const double dstX = double(bedOriginX() + bedWidth() * 0.5f);
+  const double dstZ = -double(bedOriginY() + bedDepth() * 0.5f);
+  const double dx = dstX - srcX;
+  const double dz = dstZ - srcZ;
+  if (std::abs(dx) < 1e-9 && std::abs(dz) < 1e-9)
+    return;
+
+  struct Before
+  {
+    int index;
+    QVector3D position, rotation, scale;
+  };
+  QList<Before> before;
+  before.reserve(m_selectedSourceIndices.size());
+  for (const int index : m_selectedSourceIndices)
+    before.append(Before{index, projectService_->objectPosition(index),
+                         projectService_->objectRotation(index),
+                         projectService_->objectScale(index)});
+
+  for (const Before &entry : before)
+  {
+    const QVector3D pos = projectService_->objectPosition(entry.index);
+    projectService_->setObjectPosition(entry.index,
+                                       float(pos.x() + dx), pos.y(),
+                                       float(pos.z() + dz));
+  }
+
+  // P16.8: Center undo (one snapshot per move, upstream takes a "Move
+  // Object" snapshot in do_move).
+  if (m_undoManager)
+  {
+    m_undoManager->beginMacro(tr("Center"));
+    for (const Before &entry : before)
+    {
+      auto *cmd = new TransformCommand(entry.index, entry.position, entry.rotation,
+                                       entry.scale, projectService_);
+      cmd->setNewTransform(projectService_->objectPosition(entry.index),
+                           projectService_->objectRotation(entry.index),
+                           projectService_->objectScale(entry.index));
+      m_undoManager->push(cmd);
+    }
+    m_undoManager->endMacro();
+  }
+
+  rebuildObjectEntriesFromService();
+  // S3: centering is a pure translation transform -- the
+  // meshBatchInstanceTransforms channel carries it; the refresh is
+  // topology-only by contract.
+  invalidateSliceResultsForCurrentPlate();
+  emit stateChanged();
+}
+
+void EditorViewModel::fillBedWithCopies()
+{
+  fillBedWithInstances();
+}
+
+void EditorViewModel::exportSelectedAsStl()
+{
+  exportSelectedObjects(QString(), false, false);
+}
+
+// ---------- slice bridge ----------
+int EditorViewModel::sliceProgress() const
+{
+  if (!sliceService_)
+    return 0;
+  if (sliceService_->slicing())
+    return sliceService_->progress();
+
+  return hasSliceResult() ? sliceService_->progress() : 0;
+}
+
+bool EditorViewModel::isSlicing() const { return sliceService_ && sliceService_->slicing(); }
+
+bool EditorViewModel::exportBusy() const { return sliceService_ && sliceService_->exportBusy(); }
+
+// Phase 196 (FEAT-01): expose SliceService::State to QML.
+int EditorViewModel::sliceState() const
+{
+  return sliceService_ ? static_cast<int>(sliceService_->sliceState()) : 0;
+}
+
+QString EditorViewModel::sliceStatusLabel() const
+{
+  if (!sliceService_)
+    return QStringLiteral("等待切片");
+  if (sliceService_->slicing())
+    return sliceService_->statusLabel();
+  if (hasSliceResult())
+    return sliceService_->statusLabel().isEmpty() ? QStringLiteral("切片完成") : sliceService_->statusLabel();
+
+  return QStringLiteral("等待切片");
+}
+
+namespace {
+// U14: the slice worker formats durations as "HH:MM:SS"
+// (SliceService.cpp formatDurationLabel); parse it back to seconds for the
+// avg-speed estimate. QString::toDouble on a colon string silently yielded
+// the leading hour digits as "1.0" seconds.
+double parseDurationLabelSeconds(const QString &label)
+{
+  const QStringList parts = label.split(QLatin1Char(':'));
+  if (parts.size() != 3)
+    return 0.0;
+  bool okH = false, okM = false, okS = false;
+  const double secs = parts[0].toInt(&okH) * 3600.0
+      + parts[1].toInt(&okM) * 60.0
+      + parts[2].toInt(&okS);
+  return (okH && okM && okS) ? secs : 0.0;
+}
+} // namespace
+
+QString EditorViewModel::sliceEstimatedTime() const
+{
+  // U14: read the ACTIVE per-plate record (SliceService::activatePlateResult
+  // re-activates it on every plateSelectionChanged) instead of the VM-cached
+  // m_sliceEstimatedTime, which kept the LAST-sliced plate's label and went
+  // cross-plate stale after a switch. Now exactly parallel to
+  // sliceResultCost()/sliceResultWeight(), which already read this record --
+  // one per-plate source of truth, no second cache to drift.
+  return hasSliceResult() && sliceService_ ? sliceService_->estimatedTimeLabel() : QString{};
+}
+
+QString EditorViewModel::sliceOutputPath() const
+{
+  return hasSliceResult() && sliceService_ ? sliceService_->outputPath() : QString{};
+}
+
+QString EditorViewModel::sliceResultWeight() const
+{
+  return hasSliceResult() && sliceService_ ? sliceService_->resultWeightLabel() : QString{};
+}
+
+QString EditorViewModel::sliceResultPlateLabel() const
+{
+  return hasSliceResult() && sliceService_ ? sliceService_->resultPlateLabel() : QString{};
+}
+
+QString EditorViewModel::sliceResultFilament() const
+{
+  return hasSliceResult() && sliceService_ ? sliceService_->resultFilamentLabel() : QString{};
+}
+
+QString EditorViewModel::lastGcodePath() const
+{
+  // R-P1.E: path of the active slice result, or empty when nothing was
+  // sliced yet (the dialog gates on it instead of opening with "").
+  return hasSliceResult() && sliceService_ ? sliceService_->outputPath() : QString{};
+}
+
+QString EditorViewModel::sliceResultCost() const
+{
+  return hasSliceResult() && sliceService_ ? sliceService_->resultCostLabel() : QString{};
+}
+
+int EditorViewModel::sliceResultLayerCount() const
+{
+  return hasSliceResult() && sliceService_ ? sliceService_->resultLayerCount() : 0;
+}
+
+QString EditorViewModel::modelSizeText() const
+{
+  const QVector4D dims = measureDimensions(); // Q8(1): selected-set bbox
+  if (dims.x() > 0)
+    return QStringLiteral("%1 x %2 x %3 mm")
+        .arg(dims.x(), 0, 'f', 1)
+        .arg(dims.y(), 0, 'f', 1)
+        .arg(dims.z(), 0, 'f', 1);
+  return {};
+}
+
+QString EditorViewModel::avgPrintSpeed() const
+{
+  // 对齐上游 PrintEstimatedStatistics::modes[].time / filament_length
+  if (!hasSliceResult())
+    return {};
+  // 简化计算：基于总时长和耗材长度估算平均速度
+  const double totalSecs = sliceService_
+      ? parseDurationLabelSeconds(sliceService_->estimatedTimeLabel()) : 0.0;
+  const double totalMm = sliceService_ ? sliceService_->resultTotalFilamentMm() : 0.0;
+  if (totalSecs <= 0 || totalMm <= 0)
+    return {};
+  // mm/min
+  const double mmPerMin = (totalMm / 1000.0) / (totalSecs / 60.0);
+  return QStringLiteral("%1 mm/s").arg(totalMm / totalSecs, 0, 'f', 1);
+}
+
+// ── 预估打印时间（对齐上游 PrintEstimatedStatistics::total_time）
+QString EditorViewModel::estimatedPrintTime() const
+{
+  return sliceService_ ? sliceService_->estimatedTimeLabel() : QStringLiteral("--");
+}
+
+QString EditorViewModel::estimatePrintTimeForObject(int objectIndex) const
+{
+  Q_UNUSED(objectIndex);
+  return estimatedPrintTime();
+}
+
+// ── 视口告警系统（对齐上游 EWarning / Plater::_set_warning_notification）──
+
+int EditorViewModel::viewportWarning() const { return m_viewportWarning; }
+
+QString EditorViewModel::viewportWarningMessage() const { return m_viewportWarningMessage; }
+
+bool EditorViewModel::hasViewportWarning() const { return m_viewportWarning > 0; }
+
+// ── Q8(2): the ONE real-bed detection track ─────────────────────────────────
+// Upstream GLVolumeCollection::check_outside_state (3DScene.cpp:1325) tests
+// every volume against the current plate's build volume (bed shape +
+// printable_height). Qt6 mirrors that with ONE scan shared by the viewport
+// warning banner and the RecenterDialog detection, both reading the real bed
+// Q_PROPERTYs (bedWidth/bedDepth/bedOriginX/bedOriginY, synced from the
+// printer preset's printable_area by syncBedFromPrinterPreset). The old
+// viewportWarning track hardcoded a 220x220/250 mock bed and tested the wrong
+// GL axes (objectPosition y is HEIGHT and z is -DEPTH under the AXES-ROT
+// mapping), so the two detectors could disagree on the same scene.
+//
+// Documented limitation: the per-object footprint stays the scale*5 heuristic
+// both tracks already agreed on (Phase 236) -- the Q_PROPERTY API carries no
+// per-object mesh size; real footprints ride on the S3 meshData rework.
+
+void EditorViewModel::objectBedFootprint(int objectIndex, float *outHalfW, float *outHalfD) const
+{
+  const QVector3D scl = projectService_->objectScale(objectIndex);
+  *outHalfW = scl.x() * 5.0f; // footprint estimate (mock heuristic, shared)
+  *outHalfD = scl.z() * 5.0f;
+}
+
+EditorViewModel::BedOutsideScan EditorViewModel::scanObjectsAgainstBed(float marginMm) const
+{
+  BedOutsideScan scan;
+  if (!projectService_)
+    return scan;
+
+  // Bed rectangle in the slic3r frame the objects live in: objectPosition()
+  // reports the GL tuple (x, height, -depth), so slic3r x = pos.x() and
+  // slic3r depth y = -pos.z() (AXES-ROT rotation mapping).
+  const float bedW = bedWidth();
+  const float bedD = bedDepth();
+  const float originX = bedOriginX();
+  const float originY = bedOriginY();
+
+  const int count = projectService_->modelCount();
+  const int plateTotal = qMax(1, projectService_->plateCount());
+  for (int i = 0; i < count; ++i)
+  {
+    const QVector3D pos = projectService_->objectPosition(i);
+    float halfW = 0.f, halfD = 0.f;
+    objectBedFootprint(i, &halfW, &halfD);
+    // FB-R2-06/R6: every plate has its own bed rectangle at its grid slot
+    // (upstream tests a volume against ITS plate's build volume). Comparing
+    // plate N's absolute world position with plate 0's rectangle flagged every
+    // object on plates 2+ as "outside the bed" (banner + RecenterDialog would
+    // drag it back onto plate 1). Make the position plate-relative first.
+    double plateOffX = 0.0, plateOffY = 0.0;
+    const int plateIdx = projectService_->plateIndexForObject(i);
+    if (plateIdx >= 0)
+      OWzx::PartPlateGridLayout::gridOffset(plateIdx, plateTotal, double(bedW),
+                                            double(bedD), &plateOffX, &plateOffY);
+    const float x = pos.x() - float(plateOffX);
+    const float y = -pos.z() - float(plateOffY); // slic3r depth axis
+    const bool xOutside = (x - halfW < originX - marginMm) ||
+                          (x + halfW > originX + bedW + marginMm);
+    const bool yOutside = (y - halfD < originY - marginMm) ||
+                          (y + halfD > originY + bedD + marginMm);
+    if (xOutside || yOutside)
+      scan.outside.append({i, halfW, halfD});
+  }
+  return scan;
+}
+
+float EditorViewModel::printableHeightMm() const
+{
+  // Real print-height source: the merged machine preset's printable_height
+  // (seeded by the ConfigOptionModel machine table, refreshed by real
+  // presets). Unknown -> 0: the height warning is suppressed instead of
+  // inventing a bed height the way the deleted 250 hardcode did.
+  if (!configViewModel_)
+    return 0.f;
+  bool ok = false;
+  const float h = configViewModel_->mergedConfigValues()
+                      .value(QStringLiteral("printable_height"))
+                      .toFloat(&ok);
+  return (ok && h > 0.f) ? h : 0.f;
+}
+
+bool EditorViewModel::allPlatesSliced() const
+{
+  if (plateCount() <= 0)
+    return false;
+  for (int i = 0; i < plateCount(); ++i)
+    if (!isPlateSliced(i))
+      return false;
+  return true;
+}
+
+void EditorViewModel::checkViewportWarnings()
+{
+  const int prevWarning = m_viewportWarning;
+  const QString prevMessage = m_viewportWarningMessage;
+  m_viewportWarning = 0;
+  m_viewportWarningMessage.clear();
+
+  if (!projectService_)
+    return;
+
+  constexpr float margin = 5.0f; // 超出容差（与 RecenterDialog 检测共用）
+  const BedOutsideScan scan = scanObjectsAgainstBed(margin);
+
+  // 检查打印体积高度（objectPosition y = slic3r z = height）
+  const float maxH = printableHeightMm();
+  bool beyondHeight = false;
+  if (maxH > 0.f)
+  {
+    const int count = projectService_->modelCount();
+    for (int i = 0; i < count; ++i)
+    {
+      if (projectService_->objectPosition(i).y() > maxH + margin)
+      {
+        beyondHeight = true;
+        break;
+      }
+    }
+  }
+
+  if (!scan.outside.isEmpty())
+  {
+    m_viewportWarning = 2; // ObjectClashed (对齐上游)
+    m_viewportWarningMessage = tr("%1 个对象超出热床范围。请将对象移至热床范围内。").arg(scan.outside.size());
+  }
+  else if (beyondHeight)
+  {
+    m_viewportWarning = 1; // ObjectOutside
+    m_viewportWarningMessage = tr("对象超过最大打印高度 %.0fmm。").arg(maxH);
+  }
+  else
+  {
+    m_viewportWarning = 0;
+    m_viewportWarningMessage.clear();
+  }
+  if (m_viewportWarning != prevWarning || m_viewportWarningMessage != prevMessage)
+    emit viewportWarningChanged();
+}
+
+int EditorViewModel::extruderCount() const
+{
+  // Q10-4: read the REAL extruder count from the current printer preset.
+  // Upstream counts the nozzle_diameter entries -- one per extruder
+  // (FilamentGroupPopup.cpp:21-22, full_config.option<ConfigOptionFloats>(
+  // "nozzle_diameter")->size()). The previous mock returned a constant <=1,
+  // which LeftSidebar.qml seeds its filament slot rows from: a multi-extruder
+  // printer preset silently presented a single filament row, and
+  // ConfigViewModel::setExtruderCount (the update_multi_material_filament_
+  // presets analog) never got a real count to resize the per-slot vector.
+  int count = 0;
+  if (configViewModel_)
+  {
+    const QVariant raw = configViewModel_->mergedConfigValues()
+        .value(QStringLiteral("nozzle_diameter"));
+    if (raw.typeId() == QMetaType::QVariantList)
+      count = raw.toList().size();
+    else
+      count = raw.toString().split(QLatin1Char(','), Qt::SkipEmptyParts).size();
+  }
+  // Preset data missing (no ConfigViewModel wired yet): keep the historical
+  // single-extruder fallback instead of inventing a count.
+  if (count <= 0)
+    count = hasSliceResult() ? 1 : 0;
+  return count;
+}
+
+QVariantList EditorViewModel::stalePlateIndices() const
+{
+  // Phase 52 PREPSB-05: surface the stale-plate set to QML so Preview/Export
+  // can show a "stale -- reslice" indicator and disable export of stale results.
+  // m_stalePlateIndices is maintained by invalidateSliceResultsForPlate /
+  // invalidateAllSliceResults and cleared on a successful reslice.
+  QVariantList list;
+  for (int plateIndex : m_stalePlateIndices)
+    list.append(plateIndex);
+  return list;
+}
+
+bool EditorViewModel::hasStaleSliceResults() const
+{
+  // True when any previously-sliced plate result no longer matches current
+  // inputs (a preset/scope/option changed after slicing). Kept SEPARATE from
+  // canSlice: canSlice = "is there something to slice"; staleness = "is the
+  // existing result out of date".
+  return !m_stalePlateIndices.isEmpty();
+}
+
+QString EditorViewModel::extruderUsedLength(int extruderId) const
+{
+  if (!hasSliceResult() || extruderId != 0)
+    return QString();
+  return sliceService_ ? sliceService_->resultFilamentLabel() : QString();
+}
+
+QString EditorViewModel::extruderUsedWeight(int extruderId) const
+{
+  if (!hasSliceResult() || extruderId != 0)
+    return QString();
+  return sliceService_ ? sliceService_->resultWeightLabel() : QString();
+}
+
+bool EditorViewModel::hasSliceResult() const
+{
+  return projectService_ && hasValidSliceResultForPlate(projectService_->currentPlateIndex());
+}
+
+bool EditorViewModel::canRequestSlice() const
+{
+  if (!projectService_ || !sliceService_)
+    return false;
+  if (projectService_->loading() || sliceService_->slicing())
+    return false;
+  if (projectService_->sourceFilePath().isEmpty())
+    return false;
+  if (hasSliceResult())
+    return false;
+  if (!projectService_->currentPlateCanSlice())
+    return false;
+
+  return currentPlateHasPrintableObjects();
+}
+
+bool EditorViewModel::canPreview() const
+{
+  return hasSliceResult();
+}
+
+bool EditorViewModel::pendingPreviewAfterSlice() const
+{
+  return m_pendingPreviewAfterSlice;
+}
+
+bool EditorViewModel::previewReusedPreviousGcode() const
+{
+  return m_previewReusedPreviousGcode;
+}
+
+bool EditorViewModel::canExportGCode() const
+{
+  return hasSliceResult()
+      && sliceService_
+      && !sliceService_->outputPath().isEmpty()
+      && sliceService_->sliceState() != SliceService::State::Exporting
+      && !sliceService_->slicing();
+}
+
+QString EditorViewModel::sliceReadinessReason() const
+{
+  if (!projectService_)
+    return {};
+  if (sliceService_ && sliceService_->slicing())
+    return QStringLiteral("当前切片任务进行中");
+  if (projectService_->loading())
+    return QStringLiteral("模型导入完成后可开始切片");
+  if (projectService_->sourceFilePath().isEmpty())
+    return QStringLiteral("请先导入模型文件");
+  if (hasSliceResult())
+    return QStringLiteral("当前平板已有有效切片结果；修改对象或参数后将重新启用切片");
+  if (!currentPlateHasPrintableObjects())
+    return QStringLiteral("当前平板没有可切片对象");
+  if (!projectService_->currentPlateCanSlice())
+    return QStringLiteral("当前平板有模型超出打印范围，无法切片");
+  if (plateSliceResultStatus(projectService_->currentPlateIndex()) == SliceResultStale)
+    return QStringLiteral("当前平板切片结果已过期，请重新切片");
+  return QStringLiteral("当前平板已满足基础切片条件");
+}
+
+QString EditorViewModel::previewActionHint() const
+{
+  if (!projectService_)
+    return {};
+  if (canPreview())
+    return QStringLiteral("可预览当前平板切片结果");
+  if (sliceService_ && sliceService_->slicing())
+    return QStringLiteral("当前切片任务进行中");
+  if (projectService_->loading())
+    return QStringLiteral("模型导入完成后可预览");
+  if (projectService_->sourceFilePath().isEmpty())
+    return QStringLiteral("请先导入模型文件");
+  if (!currentPlateHasPrintableObjects())
+    return QStringLiteral("当前平板没有可预览的可打印对象");
+  if (plateSliceResultStatus(projectService_->currentPlateIndex()) == SliceResultStale)
+    return QStringLiteral("当前平板切片结果已过期，请重新切片");
+  return QStringLiteral("当前平板尚未切片");
+}
+
+QString EditorViewModel::exportActionHint() const
+{
+  if (!projectService_)
+    return {};
+  if (canExportGCode())
+    return QStringLiteral("可导出当前平板 G-code");
+  if (sliceService_ && sliceService_->slicing())
+    return QStringLiteral("当前切片任务进行中");
+  if (projectService_->loading())
+    return QStringLiteral("模型导入完成后可导出");
+  if (projectService_->sourceFilePath().isEmpty())
+    return QStringLiteral("请先导入模型文件");
+  if (!currentPlateHasPrintableObjects())
+    return QStringLiteral("当前平板没有可导出的可打印对象");
+  if (plateSliceResultStatus(projectService_->currentPlateIndex()) == SliceResultStale)
+    return QStringLiteral("当前平板切片结果已过期，请重新切片");
+  if (hasSliceResult() && (!sliceService_ || sliceService_->outputPath().isEmpty()))
+    return QStringLiteral("没有可导出的 G-code 输出路径");
+  return QStringLiteral("当前平板尚未切片");
+}
+
+QString EditorViewModel::sliceActionLabel() const
+{
+  return QStringLiteral("▶ 开始切片");
+}
+
+QString EditorViewModel::sliceActionHint() const
+{
+  return sliceReadinessReason();
+}
+
+int EditorViewModel::plateSliceResultStatus(int plateIndex) const
+{
+  if (hasValidSliceResultForPlate(plateIndex))
+    return SliceResultValid;
+  if (m_stalePlateIndices.contains(plateIndex))
+    return SliceResultStale;
+  return SliceResultMissing;
+}
+
+// ---------- actions ----------
+// v2.4 IO: 项目保存/导出转发到 ProjectService
+bool EditorViewModel::saveProjectAs(const QString &filePath) const
+{
+    if (!projectService_) return false;
+    return projectService_->saveProjectAs(filePath);
+}
+
+bool EditorViewModel::exportModel(const QString &filePath, const QString &format)
+{
+    if (!projectService_) return false;
+    // U13: the model export no longer freezes the window. The old path ran
+    // the whole write inline on the GUI thread (mesh merge + STL/OBJ disk
+    // write, or the 3MF zip+XML snapshot) under the U4 busy scope. Now:
+    //  - 3MF rides ProjectService::writeProjectSnapshotAsync (the U8
+    //    async snapshot engine — same writer as before, still WITHOUT
+    //    project bookkeeping), outcome via consumePendingExportSnapshot;
+    //  - STL/OBJ run the merge+write on a QtConcurrent worker against a
+    //    GUI-thread deep copy of the project model, the same
+    //    clone-then-single-ownership-handoff idiom SliceService::startSlice
+    //    uses — a concurrent scene edit can never race the export.
+    // m_exporting spans the whole flight (U4 contract: flipped BEFORE the
+    // remaining GUI-thread stretch so the busy cursor is observable).
+    const QString ext = format.toLower();
+    if (m_exporting)
+    {
+      statusText_ = tr("模型导出正在进行中");
+      emit stateChanged();
+      return false;
+    }
+    if (ext == QLatin1String("3mf"))
+    {
+      m_pendingExportSnapshotPath = filePath;
+      // FB-R11-02: the export must carry the OWzx plate-state sidecar so a
+      // re-open restores plate membership (the plain snapshot writer omits
+      // it); bookkeeping stays off — exporting is not a Save-As.
+      const bool dispatched = projectService_->export3mfAsync(filePath);
+      if (!dispatched)
+      {
+        m_pendingExportSnapshotPath.clear();
+        statusText_ = projectService_->lastError();
+        emit stateChanged();
+        return false;
+      }
+      m_exporting = true;
+      statusText_ = tr("正在导出 3MF...");
+      emit stateChanged();
+      return true;
+    }
+    if (ext == QLatin1String("stl") || ext == QLatin1String("obj"))
+    {
+      Slic3r::Model *liveModel = projectService_->rawModel();
+      if (!liveModel)
+      {
+        statusText_ = tr("没有可导出的模型");
+        emit stateChanged();
+        return false;
+      }
+      if (projectService_->loading())
+      {
+        statusText_ = tr("模型正在加载，请稍后再导出");
+        emit stateChanged();
+        return false;
+      }
+      m_exporting = true;
+      statusText_ = tr("正在导出 %1...").arg(ext.toUpper());
+      emit stateChanged();
+      // GUI-thread deep copy while the model state is stable (memcpy-grade
+      // cost — the U8 save engine accepts the same). The worker owns the
+      // snapshot exclusively afterwards.
+      auto snapshot = std::make_shared<Slic3r::Model>(*liveModel);
+      const QPointer<EditorViewModel> receiver(this);
+      (void)QtConcurrent::run([receiver, snapshot, filePath, ext]() {
+        // Merge loop mirrors ProjectService::exportModel's STL branch
+        // (upstream export_stl as_one semantics: every object's model-part
+        // volumes with volume + instance transforms applied).
+        Slic3r::TriangleMesh combined;
+        for (const Slic3r::ModelObject *object : snapshot->objects)
+        {
+          if (!object)
+            continue;
+          for (const Slic3r::ModelVolume *volume : object->volumes)
+          {
+            if (!volume || !volume->is_model_part())
+              continue;
+            Slic3r::TriangleMesh volumeMesh(volume->mesh());
+            volumeMesh.transform(volume->get_transformation().get_matrix(), true);
+            if (object->instances.empty())
+            {
+              combined.merge(volumeMesh);
+              continue;
+            }
+            for (const Slic3r::ModelInstance *instance : object->instances)
+            {
+              if (!instance)
+                continue;
+              Slic3r::TriangleMesh instanceMesh(volumeMesh);
+              instanceMesh.transform(instance->get_transformation().get_matrix(), true);
+              combined.merge(instanceMesh);
+            }
+          }
+        }
+        bool ok = false;
+        QString error;
+        if (combined.empty())
+        {
+          error = EditorViewModel::tr("没有可导出的网格");
+        }
+        else
+        {
+          const QByteArray nativePath = QFile::encodeName(filePath);
+          if (ext == QLatin1String("stl"))
+          {
+            ok = combined.write_binary(nativePath.constData());
+            if (!ok)
+              error = EditorViewModel::tr("STL 写入失败: %1").arg(filePath);
+          }
+          else
+          {
+            // Upstream parity: WriteOBJFile reports no status (void); the
+            // export is reported as started-and-written like the old path.
+            combined.WriteOBJFile(nativePath.constData());
+            ok = true;
+          }
+        }
+        if (!receiver)
+          return;
+        QMetaObject::invokeMethod(receiver, [receiver, ok, error, filePath]() {
+          if (!receiver)
+            return;
+          receiver->m_exporting = false;
+          receiver->statusText_ = ok
+              ? EditorViewModel::tr("模型已导出: %1").arg(QFileInfo(filePath).fileName())
+              : error;
+          emit receiver->modelExportFinished(ok, filePath, error);
+          emit receiver->stateChanged();
+        }, Qt::QueuedConnection);
+      });
+      return true;
+    }
+    statusText_ = tr("不支持的导出格式: %1").arg(format);
+    emit stateChanged();
+    return false;
+}
+
+bool EditorViewModel::consumePendingExportSnapshot(bool success, const QString &filePath, const QString &error)
+{
+  // U13: exact attribution — U8's saving_ single-slot guarantees at most one
+  // outstanding snapshot, and m_pendingExportSnapshotPath is only set between
+  // a 3MF export dispatch and its delivery, so a path match cannot be a
+  // foreign auto-backup completion.
+  if (!m_exporting || m_pendingExportSnapshotPath.isEmpty() || filePath != m_pendingExportSnapshotPath)
+    return false;
+  m_pendingExportSnapshotPath.clear();
+  m_exporting = false;
+  if (success)
+    statusText_ = tr("模型已导出: %1").arg(QFileInfo(filePath).fileName());
+  else
+    statusText_ = error.isEmpty() ? tr("模型导出失败") : error;
+  emit modelExportFinished(success, filePath, error);
+  emit stateChanged();
+  return true;
+}
+
+void EditorViewModel::pushSliceConfigToService()
+{
+  if (!configViewModel_ || !sliceService_)
+    return;
+  sliceService_->setMergedPresetConfig(configViewModel_->mergedConfigValues());
+  // C6/P1: per-slot filament presets + project colours, composed into the
+  // per-filament vectors at slice time (upstream full_fff_config).
+  sliceService_->setFilamentSlots(configViewModel_->slotFilamentPresetNames(),
+                                  configViewModel_->slotFilamentPresetValues(),
+                                  configViewModel_->slotFilamentColours());
+  // v2.7 P0: ensure bed_shape is set (mirror CLI). R-P1.I: use the printer
+  // preset's bed (syncBedFromPrinterPreset keeps bedWidth/bedDepth/origins in
+  // sync from printable_area) instead of an unconditional 220x220 -- non-220
+  // printers sliced against the wrong bed. 220x220 stays the fallback when no
+  // preset bed is known. setBedShape uses set_key_value(ConfigOptionPoints)
+  // directly, bypassing the unreliable printable_area/set_deserialize_strict
+  // path.
+  const float w = bedWidth(), d = bedDepth();
+  if (w > 0.f && d > 0.f)
+  {
+    const QPointF origin(bedOriginX(), bedOriginY());
+    sliceService_->setBedShape({origin,
+                                origin + QPointF(w, 0),
+                                origin + QPointF(w, d),
+                                origin + QPointF(0, d)});
+  }
+  else
+  {
+    sliceService_->setBedShape({QPointF(0,0), QPointF(220,0), QPointF(220,220), QPointF(0,220)});
+  }
+}
+
+void EditorViewModel::requestSlice()
+{
+  if (!canRequestSlice())
+  {
+    statusText_ = sliceActionHint();
+    emit stateChanged();
+    return;
+  }
+
+  // Inject merged preset config into SliceService before slicing
+  // (对齐上游 PresetBundle::full_fff_config → BackgroundSlicingProcess)
+  pushSliceConfigToService();
+
+  m_sliceResultPlateIndex = -1;
+  // Phase 239 (ENGN-02): a fresh model slice is not a previous-G-code reuse.
+  m_previewReusedPreviousGcode = false;
+  // MP9-followup: a single slice always belongs to the current plate.
+  m_activeSlicePlateIndex = projectService_->currentPlateIndex();
+  sliceService_->startSlice(projectService_->projectName());
+}
+
+void EditorViewModel::cancelSlice()
+{
+  if (sliceService_)
+    sliceService_->cancelSlice();
+}
+
+QString EditorViewModel::defaultExportGCodeFileName(int plateIndex) const
+{
+  return sliceService_ ? sliceService_->defaultExportGCodeFileName(plateIndex) : QStringLiteral("output.gcode");
+}

@@ -1,0 +1,144 @@
+#pragma once
+
+#include "core/services/ProjectService.h"
+#include "core/services/StepMeshPrompt.h"
+
+#include <QByteArray>
+#include <QHash>
+#include <QImage>
+#include <QList>
+#include <QMatrix4x4>
+#include <QString>
+#include <QTemporaryDir>
+#include <QVariant>
+#include <QVariantList>
+#include <QVariantMap>
+#include <QVector3D>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <libslic3r/Format/3mf.hpp>
+#include <libslic3r/Format/bbs_3mf.hpp>
+#include <libslic3r/Model.hpp>
+#include <libslic3r/Point.hpp>
+#include <libslic3r/Preset.hpp>
+#include <libslic3r/PrintConfig.hpp>
+
+namespace OWzx {
+class PartPlate;
+class PartPlateList;
+} // namespace OWzx
+
+namespace OWzx::ProjectInternal {
+
+struct OwzxPlateFilamentState
+{
+  int mode = int(OWzx::FilamentMapMode::fmmAutoForFlush);
+  QList<int> maps;
+};
+using OwzxPlateFilamentStates = QHash<int, OwzxPlateFilamentState>;
+
+struct ProjectEmbeddedPreset
+{
+  int category = -1;
+  QString name;
+  QString inherits;
+  QHash<QString, QVariant> values;
+};
+
+struct MeshBatchIdentity
+{
+  int objectIndex = -1;
+  int volumeIndex = -1;
+  int instanceIndex = -1;
+  int volumeType = 0;
+  int extruderId = 1;
+  bool printable = true;
+};
+
+struct ProjectSavePayload
+{
+  ProjectSavePayload() = default;
+  ProjectSavePayload(const ProjectSavePayload &) = delete;
+  ProjectSavePayload &operator=(const ProjectSavePayload &) = delete;
+  ~ProjectSavePayload() { cleanup(); }
+
+  Slic3r::StoreParams params;
+  std::vector<Slic3r::ThumbnailData> plateThumbs;
+  std::vector<Slic3r::ThumbnailData> noLightThumbs;
+  std::vector<Slic3r::ThumbnailData> topThumbs;
+  std::vector<Slic3r::ThumbnailData> pickThumbs;
+  Slic3r::PlateDataPtrs plateData;
+  Slic3r::DynamicPrintConfig overlayConfig;
+  std::vector<Slic3r::Preset *> projectPresets;
+  Slic3r::Model *modelCopy = nullptr;
+  QTemporaryDir embedDir;
+  QByteArray sidecarBytes;
+
+  void cleanup()
+  {
+    if (modelCopy) {
+      delete modelCopy;
+      modelCopy = nullptr;
+    }
+    for (Slic3r::Preset *preset : projectPresets)
+      delete preset;
+    projectPresets.clear();
+    if (!plateData.empty()) {
+      Slic3r::release_PlateData_list(plateData);
+      plateData.clear();
+    }
+  }
+};
+
+using ScopedConfig = Slic3r::ModelConfig;
+
+QString importStageToText(int stage);
+QString volumeTypeToLabel(const Slic3r::ModelVolume *volume);
+std::unique_ptr<Slic3r::DynamicPrintConfig> defaultConfigForKey(const std::string &key);
+int upstreamPrintSequenceForUiIndex(int uiIndex);
+int uiPrintSequenceIndexForUpstream(int upstreamValue);
+void syncPlatePrintSequenceConfig(Slic3r::DynamicPrintConfig &config, int uiIndex);
+void syncPlateOtherLayersSeqConfig(OWzx::PartPlate *p);
+const ScopedConfig *scopedConfigForRead(const Slic3r::Model *model, int objectIndex, int volumeIndex);
+ScopedConfig *scopedConfigForWrite(Slic3r::Model *model, int objectIndex, int volumeIndex);
+QString resolvedBedTempKey(const ScopedConfig *config);
+QVariant readConfigValue(const ScopedConfig *config, const QString &key, const QVariant &fallbackValue);
+bool writeConfigValue(ScopedConfig *config, const QString &key, const QVariant &value);
+
+bool hasRenderableTriangle(const Slic3r::ModelVolume *volume);
+bool isStepModelPath(const QString &path);
+Slic3r::Model readStepModel(const QString &path, Slic3r::LoadStrategy strategy,
+                            const std::shared_ptr<StepMeshPrompt> &prompt,
+                            bool *userCancelled);
+QList<MeshBatchIdentity> collectMeshBatchIdentities(const Slic3r::Model *model);
+Slic3r::Transform3d axesRotSlic3rToGl();
+QMatrix4x4 glWorldInstanceMatrix(const Slic3r::Transform3d &instanceMat,
+                                 const QVector3D &plateShift);
+
+// 3MF sidecar and archive helpers (defined in Project3mfSidecars.cpp / ProjectIOService.cpp)
+QString read3mfGeneratorVersion(const QString &archivePath);
+Slic3r::ThumbnailData qimageToThumbnailData(const QImage &img);
+QImage extractPlateThumbnailFrom3mf(const QString &archivePath, int plateIndex);
+bool extractBedGeometryFrom3mf(const QString &archivePath,
+                               int &widthMm, int &depthMm);
+QVariantMap readProjectPresetSelection(const QString &archivePath);
+OwzxPlateFilamentStates readOwzxPlateFilamentStates(const QString &archivePath);
+QHash<QString, QVariant> parseEmbeddedPresetJson(const QByteArray &payload,
+                                                 const QString &idKey,
+                                                 QString *nameOut);
+QList<ProjectEmbeddedPreset> readProjectEmbeddedPresets(const QString &archivePath);
+bool writeOwzxPlateFilamentStates(const QString &archivePath,
+                                  const QByteArray &payload);
+Slic3r::PlateDataPtrs buildPlateDataList(const OWzx::PartPlateList *plateList);
+QByteArray buildOwzxPlateFilamentStateBytes(const OWzx::PartPlateList *plateList);
+bool buildProjectSavePayload(const Slic3r::Model *liveModel,
+                             const OWzx::PartPlateList *plateList,
+                             const QVariantMap &configOverlay,
+                             const QVariantList &embeddedPresets,
+                             const QString &filePath,
+                             ProjectSavePayload &out);
+bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText);
+
+} // namespace OWzx::ProjectInternal

@@ -1,0 +1,668 @@
+import QtQuick
+pragma ComponentBehavior: Bound
+import QtQuick.Controls
+import QtQuick.Layouts
+import OWzx
+
+Item {
+    id: root
+    required property var editorVm
+    required property var viewport3d
+    required property int gizmoPanelTopOffset
+
+        Rectangle {
+            anchors.top: parent.top
+            anchors.topMargin: root.gizmoPanelTopOffset
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: supportPaintContent.implicitWidth + 24
+            height: supportPaintContent.implicitHeight + 16
+            radius: Theme.radiusMD
+            color: Theme.bgFloating
+            border.color: Theme.borderSubtle
+            visible: Boolean(root.viewport3d) && root.viewport3d.gizmoMode === GLViewport.GizmoSupportPaint && root.editorVm
+
+            ColumnLayout {
+                id: supportPaintContent
+                anchors.centerIn: parent
+                spacing: 6
+
+                Text {
+                    text: qsTr("支撑绘制")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSizeSM
+                    font.bold: true
+                    Layout.alignment: Qt.AlignHCenter
+                }
+
+                // Count readouts (enforced / blocked).
+                RowLayout {
+                    spacing: 12
+                    Layout.alignment: Qt.AlignHCenter
+                    Text {
+                        text: qsTr("已强制: %1").arg(root.editorVm.enforcedSupportCount)
+                        color: Theme.accent
+                        font.pixelSize: Theme.fontSizeSM
+                    }
+                    Text {
+                        text: qsTr("已阻止: %1").arg(root.editorVm.blockedSupportCount)
+                        color: Theme.statusWarning
+                        font.pixelSize: Theme.fontSizeSM
+                    }
+                }
+
+                // Tool selector (对齐上游 GLGizmoFdmSupports m_current_tool):
+                // 1=Enforcer (green), 2=Blocker (red). Bound to supportPaintTool.
+                // X2: hand-drawn chips → system CxButton Segment pills.
+                Row {
+                    spacing: 4
+                    Layout.alignment: Qt.AlignHCenter
+                    Repeater {
+                        model: [qsTr("强制"), qsTr("阻止")]
+                        delegate: CxButton {
+                            required property var modelData
+                            required property int index
+                            width: 72
+                            compact: true
+                            cxStyle: CxButton.Style.Segment
+                            selected: root.editorVm && root.editorVm.supportPaintTool === (index + 1)
+                            text: modelData
+                            onClicked: if (root.editorVm) root.editorVm.supportPaintTool = index + 1
+                        }
+                    }
+                }
+
+                // Tool type selector (Phase 240 GIZ-02, upstream
+                // GLGizmoPainterBase ToolType): 0=Brush, 2=SmartFill,
+                // 3=GapFill (PAINT-GAPFILL-PORT, upstream GLGizmoFdmSupports
+                // ImGui::GapFillIcon). Selecting SmartFill makes clicks
+                // seed-fill (Shift+click also triggers a seed fill regardless
+                // of the tool); GapFill shows the fragment view + area slider.
+                Row {
+                    spacing: 4
+                    Layout.alignment: Qt.AlignHCenter
+                    Repeater {
+                        model: [{label: qsTr("笔刷"), val: 0}, {label: qsTr("智能填充"), val: 2}, {label: qsTr("缝隙填充"), val: 3}]
+                        delegate: CxButton {
+                            required property var modelData
+                            width: 76
+                            compact: true
+                            cxStyle: CxButton.Style.Segment
+                            selected: root.editorVm && root.editorVm.supportPaintToolType === modelData.val
+                            text: modelData.label
+                            onClicked: if (root.editorVm) root.editorVm.supportPaintToolType = modelData.val
+                        }
+                    }
+                }
+
+                // Smart-fill angle threshold (upstream m_smart_fill_angle; the
+                // maximal angle between two facets painted by the same fill).
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: root.editorVm && root.editorVm.supportPaintToolType === 2
+                    Text { text: qsTr("填充角度:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSlider {
+                        from: 1; to: 90; stepSize: 1
+                        value: root.editorVm ? root.editorVm.supportPaintSmartFillAngle : 30
+                        implicitWidth: 90
+                        onMoved: if (root.editorVm) root.editorVm.supportPaintSmartFillAngle = value
+                    }
+                    Text {
+                        text: (root.editorVm ? root.editorVm.supportPaintSmartFillAngle : 30).toFixed(0) + "°"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 32
+                    }
+                }
+
+                // Gap-fill area threshold (PAINT-GAPFILL-PORT, upstream
+                // gap_area slider, GLGizmoFdmSupports.cpp:383-386: mm2, 0..5,
+                // 0.2 step; TriangleSelectorPatch::GapAreaMin/Max/Step).
+                // Facets whose leaf area is below it render in the amber -3
+                // fragment view.
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: root.editorVm && root.editorVm.supportPaintToolType === 3
+                    Text { text: qsTr("缝隙面积:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSlider {
+                        from: 0; to: 5; stepSize: 0.2
+                        value: root.editorVm ? root.editorVm.supportPaintGapArea : 1
+                        implicitWidth: 90
+                        onMoved: if (root.editorVm) root.editorVm.supportPaintGapArea = value
+                    }
+                    Text {
+                        text: (root.editorVm ? root.editorVm.supportPaintGapArea : 1).toFixed(2) + "mm²"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 52
+                    }
+                }
+
+                // PAINT-ALT-WHEEL-CLIP: cross-section (clipping) plane slider
+                // (upstream ObjectClipper m_clp_ratio surfaced through the
+                // gizmo's ClippingPlaneWidget, 0 = off). While > 0 paint picks
+                // on the clipped side of the plane are rejected; Alt+wheel
+                // sweeps the same ratio in the viewport.
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    Text { text: qsTr("截面:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSlider {
+                        from: 0; to: 100; stepSize: 1
+                        value: root.editorVm ? Math.round(root.editorVm.paintClippingPosition * 100) : 0
+                        implicitWidth: 90
+                        onMoved: if (root.editorVm) root.editorVm.paintClippingPosition = value / 100.0
+                    }
+                    Text {
+                        text: (root.editorVm ? root.editorVm.paintClippingPosition : 0).toFixed(2)
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 32
+                    }
+                    CxButton {
+                        text: qsTr("重置")
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        enabled: root.editorVm && root.editorVm.paintClippingPosition > 0
+                        onClicked: if (root.editorVm) root.editorVm.resetPaintClippingPlane()
+                    }
+                }
+
+                // Overhang-only filter (upstream m_paint_on_overhangs_only +
+                // m_highlight_by_angle_threshold_deg, GLGizmoPainterBase.hpp:
+                // 279-280): restricts painting/filling to facets steeper than
+                // the threshold angle.
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    CxCheckBox {
+                        text: qsTr("仅悬垂面")
+                        checked: root.editorVm ? root.editorVm.supportPaintOnOverhangsOnly : false
+                        onToggled: if (root.editorVm) root.editorVm.supportPaintOnOverhangsOnly = checked
+                    }
+                    CxSlider {
+                        visible: root.editorVm && root.editorVm.supportPaintOnOverhangsOnly
+                        from: 0; to: 90; stepSize: 1
+                        value: root.editorVm ? root.editorVm.supportPaintOverhangAngle : 0
+                        implicitWidth: 70
+                        onMoved: if (root.editorVm) root.editorVm.supportPaintOverhangAngle = value
+                    }
+                    Text {
+                        visible: root.editorVm && root.editorVm.supportPaintOnOverhangsOnly
+                        text: (root.editorVm ? root.editorVm.supportPaintOverhangAngle : 0).toFixed(0) + "°"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 32
+                    }
+                }
+
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    Text { text: qsTr("半径:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSlider {
+                        from: 0.05; to: 20; stepSize: 0.1
+                        value: root.editorVm ? root.editorVm.supportPaintCursorRadius : 2
+                        implicitWidth: 100
+                        onMoved: if (root.editorVm) root.editorVm.supportPaintCursorRadius = value
+                    }
+                    Text {
+                        text: root.editorVm ? root.editorVm.supportPaintCursorRadius.toFixed(1) : "2.0"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 30
+                    }
+                }
+
+                // Cursor type combo (Sphere=1 / Circle=0, 对齐 PaintCursorType).
+                // X2: hand-drawn chips → system CxButton Segment pills.
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    Text { text: qsTr("光标:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    Repeater {
+                        model: [{label: qsTr("球体"), val: 1}, {label: qsTr("圆形"), val: 0}]
+                        delegate: CxButton {
+                            required property var modelData
+                            width: 56
+                            compact: true
+                            cxStyle: CxButton.Style.Segment
+                            selected: root.editorVm && root.editorVm.supportPaintCursorType === modelData.val
+                            text: modelData.label
+                            onClicked: if (root.editorVm) root.editorVm.supportPaintCursorType = modelData.val
+                        }
+                    }
+                }
+
+                // Clear button (X2: hand-drawn → CxButton).
+                CxButton {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("清除全部")
+                    compact: true
+                    cxStyle: CxButton.Style.Secondary
+                    // v5.14: confirm before wiping all painted facets
+                    // (UI-REVIEW blocker: fired instantly before).
+                    onClicked: {
+                        deleteConfirm.dialogTitle = qsTr("清除全部绘制数据")
+                        deleteConfirm.message = qsTr("确定要清除当前对象的全部绘制数据吗？")
+                        deleteConfirm.confirmText = qsTr("清除")
+                        deleteConfirm.openWithAction(function() {
+                            if (root.editorVm) root.editorVm.clearAllPaintData()
+                        })
+                    }
+                }
+            }
+        }
+
+        // Phase 240 (GIZ-05): 2D measure annotation overlay projected from the
+        // 3D anchor points (upstream renders the value on the 3D dimension
+        // line; the RHI renderer has no text pipeline, so the label is a QML
+        // Text projected via root.viewport3d.projectWorldToScreen -- documented
+        // upstream delta, position follows the camera each frame).
+
+        Rectangle {
+            anchors.top: parent.top
+            anchors.topMargin: root.gizmoPanelTopOffset
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: seamContent.implicitWidth + 24
+            height: seamContent.implicitHeight + 16
+            radius: Theme.radiusMD
+            color: Theme.bgFloating
+            border.color: Theme.borderSubtle
+            visible: Boolean(root.viewport3d) && root.viewport3d.gizmoMode === GLViewport.GizmoSeamPaint && root.editorVm
+
+            ColumnLayout {
+                id: seamContent
+                anchors.centerIn: parent
+                spacing: 6
+
+                Text {
+                    text: qsTr("缝线绘制")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSizeSM
+                    font.bold: true
+                    Layout.alignment: Qt.AlignHCenter
+                }
+
+                // 工具选择（对齐上游 GLGizmoSeam m_current_tool）
+                // X2: hand-drawn chips → system CxButton Segment pills.
+                Row {
+                    spacing: 4
+                    Layout.alignment: Qt.AlignHCenter
+                    Repeater {
+                        model: [qsTr("强制缝线"), qsTr("阻止缝线")]
+                        delegate: CxButton {
+                            required property var modelData
+                            required property int index
+                            width: 72
+                            compact: true
+                            cxStyle: CxButton.Style.Segment
+                            selected: root.editorVm && root.editorVm.seamPaintTool === (index + 1)
+                            text: modelData
+                            onClicked: if (root.editorVm) root.editorVm.seamPaintTool = index + 1
+                        }
+                    }
+                }
+
+                // 光标半径
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    Text { text: qsTr("半径:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSlider {
+                        from: 0.05; to: 20; stepSize: 0.1
+                        value: root.editorVm ? root.editorVm.seamPaintCursorRadius : 2
+                        implicitWidth: 100
+                        onMoved: if (root.editorVm) root.editorVm.seamPaintCursorRadius = value
+                    }
+                    Text {
+                        text: root.editorVm ? root.editorVm.seamPaintCursorRadius.toFixed(1) : "2.0"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 30
+                    }
+                }
+
+                // PAINT-ALT-WHEEL-CLIP: cross-section (clipping) plane slider
+                // (upstream GLGizmoSeam "clipping_of_view" + "reset_direction"
+                // imgui slider, GLGizmoSeam.cpp:305-319). Shares the ViewModel
+                // paintClippingPosition with the support panel -- the plane is
+                // one shared ObjectClipper ratio across the painter gizmos.
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    Text { text: qsTr("截面:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSlider {
+                        from: 0; to: 100; stepSize: 1
+                        value: root.editorVm ? Math.round(root.editorVm.paintClippingPosition * 100) : 0
+                        implicitWidth: 90
+                        onMoved: if (root.editorVm) root.editorVm.paintClippingPosition = value / 100.0
+                    }
+                    Text {
+                        text: (root.editorVm ? root.editorVm.paintClippingPosition : 0).toFixed(2)
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 32
+                    }
+                    CxButton {
+                        text: qsTr("重置")
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        enabled: root.editorVm && root.editorVm.paintClippingPosition > 0
+                        onClicked: if (root.editorVm) root.editorVm.resetPaintClippingPlane()
+                    }
+                }
+
+                // P11.B2.3（对齐上游 GLGizmoSeam.cpp:322）：缝线面板只提供
+                // Vertical 锁——拖动笔画锁定在按下点所在列。
+                CxCheckBox {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("垂直")
+                    checked: root.editorVm ? root.editorVm.paintLockAxis === 1 : false
+                    onToggled: if (root.editorVm) root.editorVm.paintLockAxis = checked ? 1 : 0
+                }
+
+                // 清除按钮 (X2: hand-drawn → CxButton)
+                CxButton {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("清除全部")
+                    compact: true
+                    cxStyle: CxButton.Style.Secondary
+                    onClicked: if (root.editorVm) root.editorVm.clearSeamPaintOnSelection()
+                }
+            }
+        }
+
+        // Hollow SLA 空洞标记控制面板（对齐上游 GLGizmoHollow::on_render_input_window）
+
+        Rectangle {
+            anchors.top: parent.top
+            anchors.topMargin: root.gizmoPanelTopOffset
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: mmuContent.implicitWidth + 24
+            height: mmuContent.implicitHeight + 16
+            radius: Theme.radiusMD
+            color: Theme.bgFloating
+            border.color: Theme.borderSubtle
+            visible: Boolean(root.viewport3d) && root.viewport3d.gizmoMode === GLViewport.GizmoMmuSegmentation && root.editorVm
+
+            ColumnLayout {
+                id: mmuContent
+                anchors.centerIn: parent
+                spacing: 6
+
+                Text {
+                    text: qsTr("MMU 分段")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSizeSM
+                    font.bold: true
+                    Layout.alignment: Qt.AlignHCenter
+                }
+
+                // 耗材选择器（对齐上游 m_extruders_colors 色块选择）
+                Row {
+                    spacing: 4
+                    Layout.alignment: Qt.AlignHCenter
+                    // MMU painting only makes sense with >1 extruder (对齐上游
+                    // is_mm_painted guard). When the printer config is single-
+                    // material, show the honest notice below and disable picking.
+                    visible: root.editorVm && root.editorVm.mmuExtruderCount > 1
+                    Repeater {
+                        model: root.editorVm ? root.editorVm.mmuExtruderCount : 4
+                        Rectangle {
+                            required property int index
+                            width: 28; height: 28; radius: Theme.radiusSM
+                            color: {
+                                // Bind to configured filament colours (对齐上游
+                                // m_extruders_colors) with a hard-coded fallback
+                                // palette only when the config list is shorter
+                                // than the extruder count (e.g. pre-load).
+                                var cfgColors = root.editorVm ? root.editorVm.mmuExtruderColors : [];
+                                var fallback = [Theme.statusInfo, Theme.statusError, Theme.accent, Theme.statusWarning,
+                                             Theme.extruderPalette[3], Theme.extruderPalette[4], Theme.statusInfo, Theme.statusWarning,
+                                             Theme.statusInfo, Theme.accentLight, Theme.statusError, Theme.extruderPalette[5], Theme.extruderPalette[6],
+                                             Theme.statusInfo, Theme.extruderPalette[7], Theme.statusWarning, Theme.accentLight];
+                                var c = index < cfgColors.length ? cfgColors[index]
+                                     : (index < fallback.length ? fallback[index] : Theme.textMuted);
+                                root.editorVm && root.editorVm.mmuSelectedExtruder === index ? c : c + "66"
+                            }
+                            border.width: root.editorVm && root.editorVm.mmuSelectedExtruder === index ? 2 : 0
+                            border.color: Theme.textOnAccent
+                            Text {
+                                anchors.centerIn: parent
+                                text: index + 1
+                                color: root.editorVm && root.editorVm.mmuSelectedExtruder === index ? "white" : Theme.textPrimary
+                                font.pixelSize: Theme.fontSizeSM
+                                font.bold: true
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: if (root.editorVm) root.editorVm.mmuSelectedExtruder = index
+                            }
+                        }
+                    }
+                }
+
+                // Honest single-material notice (对齐上游 MM-03: when
+                // mmuExtruderCount<=1, the gizmo should explain that multi-
+                // material painting requires a multi-extruder printer config).
+                Text {
+                    visible: root.editorVm && root.editorVm.mmuExtruderCount <= 1
+                    text: qsTr("需要多耗材打印机配置")
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontSizeXS
+                    Layout.alignment: Qt.AlignHCenter
+                }
+
+                // 当前选中耗材提示（对齐上游 m_selected_extruder_idx）
+                Text {
+                    text: qsTr("当前耗材: %1").arg(
+                        root.editorVm ? root.editorVm.mmuSelectedExtruder + 1 : 1)
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontSizeXS
+                    Layout.alignment: Qt.AlignHCenter
+                }
+
+                // PAINT-MMU-TOOLS: tool selector (对齐上游
+                // GLGizmoMmuSegmentation.cpp:504-551 六个工具图标 -- Qt6 以
+                // chip 呈现). 0=笔刷(Brush), 1=桶填充(Bucket fill /
+                // FillButtonIcon), 4=高度范围(Height range / HeightRangeIcon),
+                // 3=缝隙填充(Gap fill / GapFillIcon); 指针笔刷(Pointer /
+                // TriangleButtonIcon)是笔刷工具下的光标类型, 见下一行.
+                // Bound to the MMU gizmo's own mmuPaintTool (upstream keeps
+                // one m_current_tool per painter gizmo instance).
+                Row {
+                    spacing: 4
+                    Layout.alignment: Qt.AlignHCenter
+                    Repeater {
+                        model: [{label: qsTr("笔刷"), val: 0}, {label: qsTr("桶填充"), val: 1}, {label: qsTr("高度范围"), val: 4}, {label: qsTr("缝隙填充"), val: 3}]
+                        delegate: CxButton {
+                            required property var modelData
+                            width: 64
+                            compact: true
+                            cxStyle: CxButton.Style.Segment
+                            selected: root.editorVm && root.editorVm.mmuPaintTool === modelData.val
+                            text: modelData.label
+                            onClicked: if (root.editorVm) root.editorVm.mmuPaintTool = modelData.val
+                        }
+                    }
+                }
+
+                // PAINT-MMU-TOOLS: cursor type selector for the brush tool
+                // (对齐上游 Circle/Sphere/Triangle 三个刷子图标,
+                // GLGizmoMmuSegmentation.cpp:504-509). 0=Circle 圆, 1=Sphere
+                // 球, 2=Pointer 指针 (upstream Triangle button: a click hits
+                // the single facet under the cursor, cpp:594-595). Shared
+                // channel with the other paint gizmos (supportPaintCursorType).
+                Row {
+                    spacing: 4
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: root.editorVm && root.editorVm.mmuPaintTool === 0
+                    Repeater {
+                        model: [{label: qsTr("圆"), val: 0}, {label: qsTr("球"), val: 1}, {label: qsTr("指针"), val: 2}]
+                        delegate: CxButton {
+                            required property var modelData
+                            width: 48
+                            compact: true
+                            cxStyle: CxButton.Style.Segment
+                            selected: root.editorVm && root.editorVm.supportPaintCursorType === modelData.val
+                            text: modelData.label
+                            onClicked: if (root.editorVm) root.editorVm.supportPaintCursorType = modelData.val
+                        }
+                    }
+                }
+
+                // PAINT-MMU-TOOLS: height-range band span (对齐上游
+                // m_cursor_height slider, GLGizmoMmuSegmentation.cpp:669-676;
+                // CursorHeightMin=0.1/Max=8/Step=0.2,
+                // GLGizmoPainterBase.hpp:242-245). Ctrl+wheel on the
+                // height-range tool steps the same value.
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: root.editorVm && root.editorVm.mmuPaintTool === 4
+                    Text { text: qsTr("高度范围:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSlider {
+                        from: 0.1; to: 8; stepSize: 0.1
+                        value: root.editorVm ? root.editorVm.paintHeightRange : 0.2
+                        implicitWidth: 90
+                        onMoved: if (root.editorVm) root.editorVm.paintHeightRange = value
+                    }
+                    Text {
+                        text: (root.editorVm ? root.editorVm.paintHeightRange : 0.2).toFixed(1) + "mm"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 44
+                    }
+                }
+
+                // PAINT-MMU-TOOLS: bucket-fill edge detection (对齐上游
+                // m_detect_geometry_edge 复选框 + smart_fill_angle 滑条,
+                // GLGizmoMmuSegmentation.cpp:623-636). Unchecked = no edge
+                // detection (angle -1): the fill floods every same-state
+                // neighbour.
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: root.editorVm && root.editorVm.mmuPaintTool === 1
+                    CxCheckBox {
+                        text: qsTr("边缘检测")
+                        checked: root.editorVm ? root.editorVm.mmuBucketEdgeDetection : false
+                        onToggled: if (root.editorVm) root.editorVm.mmuBucketEdgeDetection = checked
+                    }
+                    CxSlider {
+                        visible: root.editorVm && root.editorVm.mmuBucketEdgeDetection
+                        from: 1; to: 90; stepSize: 1
+                        value: root.editorVm ? root.editorVm.supportPaintSmartFillAngle : 30
+                        implicitWidth: 80
+                        onMoved: if (root.editorVm) root.editorVm.supportPaintSmartFillAngle = value
+                    }
+                    Text {
+                        visible: root.editorVm && root.editorVm.mmuBucketEdgeDetection
+                        text: (root.editorVm ? root.editorVm.supportPaintSmartFillAngle : 30).toFixed(0) + "°"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 32
+                    }
+                }
+
+                // PAINT-MMU-TOOLS: gap-fill area threshold (对齐上游 gap_area
+                // 滑条, GLGizmoMmuSegmentation.cpp:705-713; GapAreaMin=0/
+                // Max=5/Step=0.2). While the tool is active the -3 amber
+                // fragment preview follows this threshold (preview only -- the
+                // upstream Perform merge stays a follow-up).
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: root.editorVm && root.editorVm.mmuPaintTool === 3
+                    Text { text: qsTr("缝隙面积:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSlider {
+                        from: 0; to: 5; stepSize: 0.2
+                        value: root.editorVm ? root.editorVm.supportPaintGapArea : 1
+                        implicitWidth: 90
+                        onMoved: if (root.editorVm) root.editorVm.supportPaintGapArea = value
+                    }
+                    Text {
+                        text: (root.editorVm ? root.editorVm.supportPaintGapArea : 1).toFixed(2) + "mm²"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 52
+                    }
+                }
+
+                // P11.B2.3（对齐上游 GLGizmoMmuSegmentation.cpp:717-724）：
+                // MMU 面板提供 Vertical/Horizontal 两个互斥轴锁复选框。
+                RowLayout {
+                    Layout.alignment: Qt.AlignHCenter
+                    spacing: 12
+                    CxCheckBox {
+                        text: qsTr("垂直")
+                        checked: root.editorVm ? root.editorVm.paintLockAxis === 1 : false
+                        onToggled: if (root.editorVm) root.editorVm.paintLockAxis = checked ? 1 : 0
+                    }
+                    CxCheckBox {
+                        text: qsTr("水平")
+                        checked: root.editorVm ? root.editorVm.paintLockAxis === 2 : false
+                        onToggled: if (root.editorVm) root.editorVm.paintLockAxis = checked ? 2 : 0
+                    }
+                }
+
+                // PAINT-ALT-WHEEL-CLIP: cross-section (clipping) plane slider
+                // (upstream GLGizmoMmuSegmentation "clipping_of_view" +
+                // "reset_direction" imgui slider, GLGizmoMmuSegmentation.cpp:
+                // 604-617). Shares the ViewModel paintClippingPosition with
+                // the other paint gizmos -- the plane is one shared
+                // ObjectClipper ratio across the painter gizmos.
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    Text { text: qsTr("截面:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSlider {
+                        from: 0; to: 100; stepSize: 1
+                        value: root.editorVm ? Math.round(root.editorVm.paintClippingPosition * 100) : 0
+                        implicitWidth: 90
+                        onMoved: if (root.editorVm) root.editorVm.paintClippingPosition = value / 100.0
+                    }
+                    Text {
+                        text: (root.editorVm ? root.editorVm.paintClippingPosition : 0).toFixed(2)
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 32
+                    }
+                    CxButton {
+                        text: qsTr("重置")
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        enabled: root.editorVm && root.editorVm.paintClippingPosition > 0
+                        onClicked: if (root.editorVm) root.editorVm.resetPaintClippingPlane()
+                    }
+                }
+
+                // 清除分段按钮（对齐上游 reset triangle painting）
+                // X2: hand-drawn → CxButton.
+                CxButton {
+                    Layout.alignment: Qt.AlignHCenter
+                    text: qsTr("清除分段")
+                    compact: true
+                    cxStyle: CxButton.Style.Secondary
+                    onClicked: if (root.editorVm) root.editorVm.clearMmuSegmentation()
+                }
+            }
+        }
+
+        // Drill control panel (对齐上游 GLGizmoDrill)
+
+}

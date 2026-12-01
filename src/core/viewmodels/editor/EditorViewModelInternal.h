@@ -1,0 +1,441 @@
+#pragma once
+
+#include "core/viewmodels/EditorViewModel.h"
+
+#include "core/services/ProjectService.h"
+#include "core/services/StepMeshPrompt.h"
+#include "core/services/SliceService.h"
+#include "core/services/UndoRedoManager.h"
+#include "core/services/UndoCommands.h"
+#include "core/model/PartPlateList.h"
+// X6: the object-list panel scene-tree bridge lives in core/model (next to
+// PartPlate); it reads this VM's service and signals, and routes mutations
+// back through the undo-wired methods below.
+#include "core/model/SceneTreeModel.h"
+#include "core/rendering/AssemblyMeasureGeometry.h"
+#include "core/rendering/SceneRenderStore.h"
+#include "core/viewmodels/ConfigViewModel.h"
+#include "core/services/PresetService.h" // Phase 222: activeFilamentColours()
+// Phase 114 (MEASURE-03): MeasureEngine instantiates Measure::Measuring per
+// volume from ProjectService::volumeMeshIts (Phase 112 ITS accessor) and
+// scrubs the SurfaceFeature back-pointers at the boundary (pitfall 6). The
+// SceneRaycaster (Phase 113) produces the hit that feeds getFeature.
+#include "core/rendering/MeasureEngine.h"
+// Phase 115 (MEASURE-04): SceneRaycaster runs the two-stage pick stage-2
+// (per-triangle ITS raycast over the stage-1 candidate volumes only --
+// pitfall 7 mitigation). The candidate list handed to hitTest is the single
+// stage-1 survivor (RhiViewport::pickSourceObjectAt), so the per-frame cost
+// is O(hit volume), NOT O(all volumes) (the upstream perf bug).
+#include "core/rendering/SceneRaycaster.h"
+#include "core/rendering/GizmoVertex.h" // canonical 7-float vertex layout (shared with renderer)
+// Phase 120 (PAINT-01): PaintEngine owns per-volume TriangleSelector instances
+// (reused libslic3r code -- TriangleSelector.hpp, NOT reimplemented) and drives
+// select_patch from the stage-2 hit. Built from the same ProjectService
+// mesh source (volumeMeshTriangleMesh, the aliasing shared_ptr that keeps the
+// TriangleMesh alive for the selector's reference).
+#include "core/rendering/PaintEngine.h"
+#include "core/util/PrintableArea.h" // owzx::flatPointCoords (XxY preset point normalization)
+#include <libslic3r/Geometry.hpp>  // Geometry::assemble_transform (canonical TRS)
+#include <libslic3r/Point.hpp>     // Vec3d / Transform3d for world-transform rebuild
+#include <libslic3r/QuadricEdgeCollapse.hpp>
+#include <libslic3r/TriangleSelector.hpp>  // EnforcerBlockerType + select_patch
+#include <libslic3r/TriangleMesh.hpp>  // v5.16 bed_model STL loader (ReadSTLFile)
+#include <libslic3r/Model.hpp>     // U13: export worker snapshot (Model deep copy)
+#include <libslic3r/PrintConfig.hpp>  // P3: print_config_def fuzzy_skin default (config-channel fallback)
+#include <QFileInfo>
+#include <QFile>
+#include <QDir>
+#include <QUrl>
+#include <QPointer> // U13: async export delivery guard
+#include <QVector4D>
+#include <QMatrix4x4> // Phase 240 (GIZ-03): flatten rotation math
+#include <QQuaternion> // Phase 240 (GIZ-03): QQuaternion::rotationTo
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QScopeGuard> // refreshMeshCacheAndFitHint: transform-channel notify on every exit
+#include <QCoreApplication>
+#include <QtConcurrent/QtConcurrentRun> // Phase 240 (GIZ-06): simplify preview job / U13 export worker
+#include <QFutureWatcher> // P15.11: drag-time clearance preview compute delivery
+#include <algorithm>
+
+#include <limits>
+#include <QSet>
+#include <QTimer>
+#include <cstring> // memcpy
+#include <cmath>
+#include <QDebug>
+#include <QMap>
+
+
+namespace OWzx::EditorInternal
+{
+constexpr float kRadiansToDegrees = 180.0f / float(M_PI);
+
+// U4: RAII scope for the synchronous GUI-blocking operation flags
+// (m_importing / m_arranging / m_exporting). The constructor flips the flag
+// and emits stateChanged -- BackendContext's direct-connection busy-cursor
+// slot runs inline and applies the override cursor BEFORE the blocking call
+// starts; the destructor resets and re-emits, so EVERY path out of the run
+// (normal return, early return, a Slic3r exception) releases the cursor.
+// No cursor code here: the pairing policy lives in BackendContext's central
+// manager; this scope only makes the state observable and exception-safe.
+// S1 (2026-10-15): the flips also emit the busyStateChanged cluster signal
+// (U4's states ride the named cluster now; the umbrella emission stays for
+// unmigrated consumers until the S1 umbrella deletion).
+class SyncBusyScope
+{
+public:
+  SyncBusyScope(EditorViewModel *vm, bool EditorViewModel::*flag)
+      : vm_(vm), flag_(flag)
+  {
+    vm_->*flag_ = true;
+    emit vm_->busyStateChanged();
+    emit vm_->stateChanged();
+  }
+  ~SyncBusyScope()
+  {
+    vm_->*flag_ = false;
+    emit vm_->busyStateChanged();
+    emit vm_->stateChanged();
+  }
+  SyncBusyScope(const SyncBusyScope &) = delete;
+  SyncBusyScope &operator=(const SyncBusyScope &) = delete;
+private:
+  EditorViewModel *vm_;
+  bool EditorViewModel::*flag_;
+};
+
+// Phase 129 (POLISH-01): flipped to true. Phase 121-123 shipped real PaintEngine
+// + SceneRaycaster + renderPaintOverlay; the Support/Seam/MMU paint gizmos now
+// have real triangle picking. The stale false caused gizmoStatusText to falsely
+// report "viewport triangle picking unavailable".
+constexpr bool kViewportTrianglePickingAvailable = true;
+// Phase 137 (CGAL-02/03): flipped to true. Phase 136 patched MeshBoolean.cpp
+// for CGAL 5.4 compat (corefinement.h is available in 5.4); MeshBoolean +
+// Drill are now compilable and activatable without upgrading CGAL.
+constexpr bool kCgalMeshBooleanAvailable = true;
+
+// ── P3: FuzzySkin gizmo backend helpers ─────────────────────────────────────
+// Upstream FuzzySkinType representation tables, mirrored verbatim from
+// PrintConfig.cpp:3906-3916 (enum_values / enum_labels; index == enum int).
+// The Qt config channel represents coEnum options as their upstream label
+// string (readConfigValue coEnum branch, ProjectService.cpp:322-331;
+// writeConfigValue maps the label back to the int, :390-406), so the
+// resolver below must accept the label, the upstream value token, and a
+// plain int (mock-mode overrides store raw values).
+constexpr int kFuzzySkinEnumCount = 6;
+constexpr const char *kFuzzySkinEnumValues[kFuzzySkinEnumCount] = {
+    "none", "external", "hole", "all", "allwalls", "disabled_fuzzy"};
+constexpr const char *kFuzzySkinEnumLabels[kFuzzySkinEnumCount] = {
+    "Painted only", "Contour", "Hole", "Contour and hole", "All walls",
+    "Disabled"};
+
+// Resolve any stored representation of a FuzzySkinType into the enum int.
+// Returns -1 for an invalid/unknown representation (the callers surface that
+// as "unknown mode" instead of guessing).
+inline int fuzzySkinStateFromVariant(const QVariant &value)
+{
+  if (!value.isValid())
+    return -1;
+  if (value.typeId() == QMetaType::Int || value.typeId() == QMetaType::LongLong)
+  {
+    bool ok = false;
+    const int v = value.toInt(&ok);
+    return (ok && v >= 0 && v < kFuzzySkinEnumCount) ? v : -1;
+  }
+  const QString text = value.toString();
+  for (int i = 0; i < kFuzzySkinEnumCount; ++i)
+  {
+    if (text.compare(QLatin1String(kFuzzySkinEnumValues[i]), Qt::CaseInsensitive) == 0
+        || text.compare(QLatin1String(kFuzzySkinEnumLabels[i]), Qt::CaseInsensitive) == 0)
+      return i;
+  }
+  return -1;
+}
+
+// Phase 93 (ASMROUTE-02): parse the cached mesh blob into a map of
+// sourceObjectIndex -> unioned AABB. Consumed by
+// refreshAssembleViewDataPool() (feeds the pool's ModelObjectsInfo).
+// X3: the former second consumer selectedVolumeBoundsForAssemblyMeasure()
+// (Phase 92's two-selected-bounds read for the AABB measure approximation)
+// was removed with the approximation — the assembly measure readouts come
+// from the picked-feature flow (MeasureEngine). Returns an empty map on a
+// malformed blob (same early-return contract as the Phase 92 inline parse).
+// The blob
+// format mirrors PrepareSceneData::setModelMeshData: [objectCount int32] then
+// per-batch [renderObjectId int32][triangleCount int32][verts...], followed by
+// a 6-float global bbox trailer (skipped here).
+// S3 (2026-10-14): decomposed blobs (magic 'MDS2') carry VOLUME-LOCAL
+// vertices -- batchWorldTransforms (ProjectService::
+// meshBatchInstanceTransforms, one entry per blob batch) composes them into
+// world coordinates here so every consumer keeps its world-bounds contract.
+// Collects per-source-object world AABBs directly from an immutable
+// SceneSnapshot + live per-batch world transforms. Translate-only batches
+// resolve in O(1) from chunk->localBounds; rotated/scaled batches evaluate
+// exact vertex bounds from chunk->positions (zero MDS3 blob parsing).
+inline QMap<int, PrepareSceneData::ModelBounds>
+collectSourceObjectBoundsFromSnapshot(const OWzx::SceneSnapshot &snapshot,
+                                      const QList<QMatrix4x4> &liveTransforms)
+{
+  QMap<int, PrepareSceneData::ModelBounds> result;
+  const int batchCount = int(snapshot.batches.size());
+  const bool useLive = (liveTransforms.size() == batchCount);
+
+  auto isTranslateOnly = [](const QMatrix4x4 &m) -> bool {
+    const float *d = m.constData();
+    constexpr float kEps = 1e-6f;
+    return std::abs(d[0] - 1.0f) <= kEps && std::abs(d[1]) <= kEps && std::abs(d[2]) <= kEps
+        && std::abs(d[4]) <= kEps && std::abs(d[5] - 1.0f) <= kEps && std::abs(d[6]) <= kEps
+        && std::abs(d[8]) <= kEps && std::abs(d[9]) <= kEps && std::abs(d[10] - 1.0f) <= kEps
+        && std::abs(d[3]) <= kEps && std::abs(d[7]) <= kEps && std::abs(d[11]) <= kEps
+        && std::abs(d[15] - 1.0f) <= kEps;
+  };
+
+  for (int i = 0; i < batchCount; ++i)
+  {
+    const OWzx::SceneBatchSnapshot &batch = snapshot.batches.at(i);
+    if (batch.sourceObjectIndex < 0 || !batch.chunk || batch.chunk->isEmpty())
+      continue;
+
+    const QMatrix4x4 &worldMat = useLive ? liveTransforms.at(i) : batch.worldTransform;
+    PrepareSceneData::ModelBounds batchBounds{};
+    if (isTranslateOnly(worldMat))
+    {
+      const float tx = worldMat.constData()[12];
+      const float ty = worldMat.constData()[13];
+      const float tz = worldMat.constData()[14];
+      batchBounds = PrepareSceneData::ModelBounds{
+          batch.chunk->localBounds.minX + tx,
+          batch.chunk->localBounds.minY + ty,
+          batch.chunk->localBounds.minZ + tz,
+          batch.chunk->localBounds.maxX + tx,
+          batch.chunk->localBounds.maxY + ty,
+          batch.chunk->localBounds.maxZ + tz};
+    }
+    else
+    {
+      const float *pos = batch.chunk->positions.data();
+      const int vcount = batch.chunk->vertexCount();
+      bool first = true;
+      for (int vi = 0; vi < vcount; ++vi)
+      {
+        const QVector3D w = worldMat.map(QVector3D(
+            pos[size_t(vi) * 3 + 0],
+            pos[size_t(vi) * 3 + 1],
+            pos[size_t(vi) * 3 + 2]));
+        if (first)
+        {
+          batchBounds = PrepareSceneData::ModelBounds{w.x(), w.y(), w.z(), w.x(), w.y(), w.z()};
+          first = false;
+        }
+        else
+        {
+          batchBounds.minX = std::min(batchBounds.minX, w.x());
+          batchBounds.minY = std::min(batchBounds.minY, w.y());
+          batchBounds.minZ = std::min(batchBounds.minZ, w.z());
+          batchBounds.maxX = std::max(batchBounds.maxX, w.x());
+          batchBounds.maxY = std::max(batchBounds.maxY, w.y());
+          batchBounds.maxZ = std::max(batchBounds.maxZ, w.z());
+        }
+      }
+      if (first)
+        continue;
+    }
+
+    auto it = result.find(batch.sourceObjectIndex);
+    if (it == result.end())
+    {
+      result.insert(batch.sourceObjectIndex, batchBounds);
+    }
+    else
+    {
+      it.value().minX = std::min(it.value().minX, batchBounds.minX);
+      it.value().minY = std::min(it.value().minY, batchBounds.minY);
+      it.value().minZ = std::min(it.value().minZ, batchBounds.minZ);
+      it.value().maxX = std::max(it.value().maxX, batchBounds.maxX);
+      it.value().maxY = std::max(it.value().maxY, batchBounds.maxY);
+      it.value().maxZ = std::max(it.value().maxZ, batchBounds.maxZ);
+    }
+  }
+  return result;
+}
+
+// S3: the shared whole-plate fit-hint formula (center + bounding-sphere
+// radius, 10mm floor) -- identical numbers to the trailer-derived path in
+// refreshMeshCacheAndFitHint, expressed over a bounds struct.
+inline QVector4D fitHintFromBounds(const PrepareSceneData::ModelBounds &bounds)
+{
+  const float cx = (bounds.minX + bounds.maxX) * 0.5f;
+  const float cy = (bounds.minY + bounds.maxY) * 0.5f;
+  const float cz = (bounds.minZ + bounds.maxZ) * 0.5f;
+  const float dx = bounds.maxX - bounds.minX;
+  const float dy = bounds.maxY - bounds.minY;
+  const float dz = bounds.maxZ - bounds.minZ;
+  const float radius = std::sqrt(dx * dx + dy * dy + dz * dz) * 0.5f;
+  return QVector4D(cx, cy, cz, std::max(radius, 10.f));
+}
+} // namespace OWzx::EditorInternal
+
+namespace OWzx::EditorInternal
+{
+inline int primarySelectedSourceIndex(const EditorViewModel *vm)
+{
+  // Use single object selection for manipulation; fall back to primary
+  if (!vm)
+    return -1;
+  if (vm->selectedObjectCount() == 1)
+    return vm->selectedSourceObjectIndex();
+  return -1; // Multi-select: no numeric editing
+}
+
+// ── S4 (audit 2026-10-10 ch.4): the shared pick/render transform chain ─────
+// Every stage-2 hitTest entry (hollow / cut connector / flatten / measure /
+// the four paint fills) used to re-assemble its own candidate worldTransform
+// from the decomposed object accessors: GL-mapped translation
+// (objectPosition) + slic3r-frame rotation/scale (objectRotation/objectScale
+// via assemble_transform), no volume matrix, no plate shift. That frame-mixed
+// transform diverges from the rendered frame exactly when the instance is
+// rotated -- the "90° ghost": stage-2 hits land on geometry the render never
+// drew, so measure/paint/hollow/flatten facetIdx + worldPosition miss. The
+// chain below instead consumes the S3 per-batch render channel
+// (ProjectService::meshBatchInstanceTransforms -- the very matrices the
+// renderer submits) corrected by AXES-ROT for the raw-ITS input (see
+// SceneRaycaster.h SceneTransforms), so pick and render cannot disagree.
+struct VolumeRaycastResult
+{
+  OWzx::SceneRaycasterHit hit{};
+  // Winning volume's full chain (identity when !hasHit).
+  Slic3r::Transform3d worldTransform = Slic3r::Transform3d::Identity();
+  bool hasHit = false;
+};
+
+// Snapshot of the S3 render channel + its batch identities (index-aligned:
+// channel[i] belongs to (objects[i], volumes[i])). Read live every call so
+// transform edits are visible on the next pick without any refresh -- the
+// same freshness contract the renderer's synchronize() path has.
+struct VolumeChainSource
+{
+  QList<QMatrix4x4> channel;
+  QList<int> objects;
+  QList<int> volumes;
+  bool valid = false;
+};
+
+inline VolumeChainSource loadVolumeChainSource(ProjectService *service)
+{
+  VolumeChainSource src;
+  if (!service)
+    return src;
+  src.channel = service->meshBatchInstanceTransforms();
+  src.objects = service->meshBatchSourceObjectIndices();
+  src.volumes = service->meshBatchVolumeIndices();
+  src.valid = (src.channel.size() == src.objects.size())
+              && (src.channel.size() == src.volumes.size());
+  return src;
+}
+
+// Full chain for one volume: the first render batch of (object, volume)
+// (first match = first instance, the same instance-0 convention
+// objectPosition() has always used). Returns identity when the volume has no
+// render batch (not renderable / blob not produced) -- unrendered geometry is
+// not pickable and not liftable.
+inline Slic3r::Transform3d volumeChainFor(const VolumeChainSource &src,
+                                          int objectIndex, int volumeIndex)
+{
+  if (!src.valid)
+    return Slic3r::Transform3d::Identity();
+  for (int b = 0; b < src.objects.size(); ++b) {
+    if (src.objects.at(b) == objectIndex && src.volumes.at(b) == volumeIndex)
+      return OWzx::volumeWorldTransform(src.channel.at(b));
+  }
+  return Slic3r::Transform3d::Identity();
+}
+
+inline bool volumeChainResolves(const VolumeChainSource &src,
+                                int objectIndex, int volumeIndex)
+{
+  if (!src.valid)
+    return false;
+  for (int b = 0; b < src.objects.size(); ++b) {
+    if (src.objects.at(b) == objectIndex && src.volumes.at(b) == volumeIndex)
+      return true;
+  }
+  return false;
+}
+
+// The single stage-2 pick entry: lazily constructs the shared SceneRaycaster
+// (one ITS-source lambda instead of one per call site) and hitTests the
+// picked object's renderable volumes through the shared chain. Set
+// onlyVolumeIndex >= 0 to narrow to one volume (paintAtFacet's concrete
+// (obj, vol) form); candidateObjectIndex defaults to pickedSourceIndex and
+// is what the hit reports back (paintAtFacet passes the QML-supplied obj).
+inline VolumeRaycastResult raycastObjectVolumes(
+    ProjectService *service,
+    std::unique_ptr<OWzx::SceneRaycaster> &raycaster,
+    int pickedSourceIndex,
+    const QVector3D &rayOrigin, const QVector3D &rayDir,
+    int candidateObjectIndex = -1, int onlyVolumeIndex = -1)
+{
+  VolumeRaycastResult out;
+  if (!service || pickedSourceIndex < 0)
+    return out;
+
+  if (!raycaster) {
+    raycaster = std::make_unique<OWzx::SceneRaycaster>(
+        [svc = service](int objIdx, int volIdx)
+            -> std::shared_ptr<const indexed_triangle_set> {
+          return svc ? svc->volumeMeshIts(objIdx, volIdx) : nullptr;
+        });
+  }
+
+  const VolumeChainSource chain = loadVolumeChainSource(service);
+  const int reportObjectIndex =
+      (candidateObjectIndex >= 0) ? candidateObjectIndex : pickedSourceIndex;
+
+  std::vector<OWzx::SceneRaycasterCandidate> candidates;
+  const int volumeCount = service->objectVolumeCount(pickedSourceIndex);
+  if (onlyVolumeIndex >= 0) {
+    // Same unrendered-volume skip as the enumerate path: an identity chain
+    // would raycast raw mesh coordinates (the ghost class).
+    if (!volumeChainResolves(chain, pickedSourceIndex, onlyVolumeIndex))
+      return out;
+    OWzx::SceneRaycasterCandidate cand;
+    cand.objectIndex = reportObjectIndex;
+    cand.volumeIndex = onlyVolumeIndex;
+    cand.worldTransform = volumeChainFor(chain, pickedSourceIndex, onlyVolumeIndex);
+    candidates.push_back(cand);
+  } else {
+    candidates.reserve(std::max(1, volumeCount));
+    for (int v = 0; v < std::max(1, volumeCount); ++v) {
+      // Volumes without a render batch are not in the rendered frame -- the
+      // identity chain would raycast them at raw mesh coordinates, exactly
+      // the ghost class this migration removes. Skip them.
+      if (!volumeChainResolves(chain, pickedSourceIndex, v))
+        continue;
+      OWzx::SceneRaycasterCandidate cand;
+      cand.objectIndex = reportObjectIndex;
+      cand.volumeIndex = v;
+      cand.worldTransform = volumeChainFor(chain, pickedSourceIndex, v);
+      candidates.push_back(cand);
+    }
+  }
+  if (candidates.empty())
+    return out;
+
+  const Slic3r::Vec3d origin(double(rayOrigin.x()), double(rayOrigin.y()),
+                             double(rayOrigin.z()));
+  const Slic3r::Vec3d dir(double(rayDir.x()), double(rayDir.y()),
+                          double(rayDir.z()));
+  out.hit = raycaster->hitTest(origin, dir, candidates);
+  out.hasHit = out.hit.hit;
+  if (out.hasHit) {
+    // The winning volume's chain, for the consumers that lift mesh-local
+    // results (normals, markers, clipping planes) with the same math.
+    out.worldTransform = volumeChainFor(
+        chain, pickedSourceIndex,
+        out.hit.volumeIndex >= 0 ? out.hit.volumeIndex : 0);
+  }
+  return out;
+}
+
+} // namespace OWzx::EditorInternal

@@ -1,0 +1,1645 @@
+#include "core/viewmodels/editor/EditorViewModelInternal.h"
+
+using namespace OWzx::EditorInternal;
+
+
+void EditorViewModel::mirrorSelectedObjects(int axis)
+{
+  if (!canTransformSelection())
+    return;
+
+  // Sync real model mirror state. P16.8: each mirrored object enters the undo
+  // stack as a MirrorCommand (upstream Selection::mirror rides on a
+  // Plater::take_snapshot; GUI_Factories.cpp:1109-1125 menu).
+  struct MirrorPair { int index; std::array<double, 16> oldMatrix, newMatrix; };
+  QList<MirrorPair> pairs;
+  for (int srcIdx : m_selectedSourceIndices)
+  {
+    const std::array<double, 16> oldMatrix = projectService_->objectInstanceMatrix(srcIdx);
+    if (!projectService_->mirrorObject(srcIdx, axis))
+      continue;
+    pairs.append(MirrorPair{srcIdx, oldMatrix, projectService_->objectInstanceMatrix(srcIdx)});
+  }
+  projectService_->syncTransformsFromModel();
+
+  if (m_undoManager && !pairs.isEmpty())
+  {
+    if (pairs.size() == 1)
+    {
+      m_undoManager->push(new MirrorCommand(pairs[0].index, pairs[0].oldMatrix,
+                                            pairs[0].newMatrix, projectService_));
+    }
+    else
+    {
+      m_undoManager->beginMacro(tr("Mirror"));
+      for (const MirrorPair &pair : pairs)
+        m_undoManager->push(new MirrorCommand(pair.index, pair.oldMatrix,
+                                              pair.newMatrix, projectService_));
+      m_undoManager->endMacro();
+    }
+  }
+
+  // The active viewport handles the visual mirror through its bound state.
+  invalidateSliceResultsForCurrentPlate();
+  emit stateChanged();
+}
+
+void EditorViewModel::cutSelectedObjects()
+{
+  if (!canDuplicateSelectedObjects())
+    return;
+
+  copySelectedObjects();
+  deleteSelectedObjects();
+}
+
+void EditorViewModel::toggleSelectedObjectsVisibility()
+{
+  if (!canTransformSelection())
+    return;
+
+  for (int srcIdx : m_selectedSourceIndices)
+  {
+    bool current = projectService_->objectVisible(srcIdx);
+    projectService_->setObjectVisible(srcIdx, !current);
+  }
+
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  emit stateChanged();
+}
+
+void EditorViewModel::autoOrientSelected()
+{
+  if (!canTransformSelection())
+    return;
+
+  statusText_ = tr("正在计算最优朝向...");
+  emit stateChanged();
+
+  // 对齐上游 Plater::orient() + OrientJob → Slic3r::orientation::orient(ModelObject*)
+  // U9: 上游 orient 前置 take_snapshot("Orient")（Plater.cpp:13630）。摆向
+  // 是纯变换（只改 rotation，对象集合与盘成员都不动），而
+  // restorePlateListSnapshot 对幸存对象不回填变换——所以这里用逐对象
+  // TransformCommand 宏（同 setSelectedInstanceCount 的排布随行模式），
+  // 而不是付出整景深快照的捕获成本却还原不回摆向。
+  struct BeforeEntry
+  {
+    int index;
+    QVector3D position, rotation, scale;
+  };
+  QList<BeforeEntry> before;
+  if (m_undoManager)
+  {
+    for (int index = 0; index < projectService_->objectNames().size(); ++index)
+      before.append(BeforeEntry{index, projectService_->objectPosition(index),
+                                projectService_->objectRotation(index),
+                                projectService_->objectScale(index)});
+  }
+  auto indices = m_selectedSourceIndices.values();
+  bool anyOriented = false;
+
+  for (int idx : indices)
+  {
+    if (projectService_->orientObject(idx))
+      anyOriented = true;
+  }
+
+  if (anyOriented)
+  {
+    projectService_->syncTransformsFromModel();
+    if (m_undoManager)
+    {
+      m_undoManager->beginMacro(tr("Orient"));
+      for (const BeforeEntry &entry : before)
+      {
+        const QVector3D newPos = projectService_->objectPosition(entry.index);
+        const QVector3D newRot = projectService_->objectRotation(entry.index);
+        const QVector3D newScale = projectService_->objectScale(entry.index);
+        if (newPos == entry.position && newRot == entry.rotation && newScale == entry.scale)
+          continue;
+        auto *cmd = new TransformCommand(entry.index, entry.position,
+                                         entry.rotation, entry.scale,
+                                         projectService_);
+        cmd->setNewTransform(newPos, newRot, newScale);
+        m_undoManager->push(cmd);
+      }
+      m_undoManager->endMacro();
+    }
+  }
+
+  statusText_ = anyOriented ? tr("自动朝向完成") : tr("自动朝向完成（无变更）");
+  rebuildObjectEntriesFromService();
+  // S3: orient is a pure rotation transform -- the meshBatchInstanceTransforms
+  // channel carries it to the renderer; refreshMeshCacheAndFitHint is
+  // topology-only by contract.
+  emit stateChanged();
+
+}
+
+void EditorViewModel::splitSelectedObject()
+{
+  if (!canRenameSelectedObject())
+    return;
+
+  // 对齐上游 Plater::priv::split_object()
+  // 仅支持单个选中对象拆分
+  if (m_selectedSourceIndices.size() != 1)
+  {
+    statusText_ = tr("拆分操作仅支持选中单个对象");
+    emit stateChanged();
+    return;
+  }
+
+  const int srcIdx = *m_selectedSourceIndices.constBegin();
+  statusText_ = tr("正在拆分对象...");
+  emit stateChanged();
+
+  // U9: 拆分快照入栈就在这一层做（上游 Plater::priv::split_object 的成功
+  // 分支前置 Plater::TakeSnapshot "Split to Objects"，Plater.cpp:10338）。
+  // 拆分会把对象索引整批移位（原对象消失、N 个部分末端追加），只有整盘
+  // 深快照能表达；快照在变更前捕获、确认拆分发生后入栈。这样 QML 直调
+  // 本 Q_INVOKABLE 与 splitSelectedToObjects 包装两条路都恰好入栈一次。
+  auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Split to objects"), projectService_) : nullptr;
+  bool splitDone = false;
+
+  // 对齐上游 Plater::priv::split_object() → ModelObject::split()
+  QList<int> newIndices = projectService_->splitObject(srcIdx);
+  if (!newIndices.isEmpty())
+  {
+    m_selectedSourceIndices.clear();
+    for (int newIdx : newIndices)
+      m_selectedSourceIndices.insert(newIdx);
+    statusText_ = tr("已拆分为 %1 个部分").arg(newIndices.size());
+    splitDone = true;
+  }
+  else
+  {
+    statusText_ = tr("无法拆分（对象已是最简形式）");
+  }
+
+  if (splitDone)
+  {
+    if (cmd)
+    {
+      cmd->setAfterState();
+      m_undoManager->push(cmd);
+    }
+  }
+  else
+  {
+    delete cmd;
+  }
+
+  rebuildObjectEntriesFromService();
+  invalidateSliceResultsForCurrentPlate();
+  refreshMeshCacheAndFitHint();
+  emit stateChanged();
+}
+
+bool EditorViewModel::fixMeshSelected()
+{
+  if (!canTransformSelection())
+    return false;
+
+  bool anyFixed = false;
+  for (int srcIdx : m_selectedSourceIndices)
+  {
+    if (projectService_->fixMesh(srcIdx))
+      anyFixed = true;
+  }
+
+  if (anyFixed)
+  {
+    refreshMeshCacheAndFitHint();
+    invalidateSliceResultsForCurrentPlate();
+    statusText_ = tr("网格修复完成");
+  }
+  else
+  {
+    statusText_ = tr("网格修复失败");
+  }
+  emit stateChanged();
+  return anyFixed;
+}
+
+bool EditorViewModel::simplifyMeshSelected()
+{
+  // Phase 176 (FEAT-03): delegate to the real simplifySelected()
+  // implementation (which forwards to ProjectService::simplifyObject,
+  // which calls libslic3r its_quadric_edge_collapse). Was a v3.x stub that
+  // logged "not yet implemented" — PreparePage.qml:447 and ObjectList.qml:928
+  // call this method but it was a no-op.
+  return simplifySelected();
+}
+
+bool EditorViewModel::changeVolumeTypeByIndex(int objIdx, int volIdx, int newType)
+{
+  if (!projectService_)
+    return false;
+  if (objIdx < 0 || volIdx < 0)
+    return false;
+
+  if (!projectService_->changeVolumeType(objIdx, volIdx, newType))
+  {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+
+  rebuildObjectEntriesFromService();
+  statusText_ = tr("已转换部件类型");
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::reloadSelectedFromDisk()
+{
+  if (!canTransformSelection())
+    return false;
+
+  // P16.8: Reload from disk rides the undo stack via in-place object
+  // snapshot swaps (upstream reload takes a Plater snapshot).
+  const QList<int> targets = m_selectedSourceIndices.values();
+  QList<ObjectSnapshotCommand *> commands;
+  if (m_undoManager)
+  {
+    for (int objectIndex : targets)
+      commands.append(new ObjectSnapshotCommand(objectIndex, tr("Reload from disk"),
+                                                projectService_));
+  }
+
+  bool anyReloaded = false;
+  for (int i = 0; i < targets.size(); ++i)
+  {
+    const bool ok = projectService_->reloadFromDisk(targets[i]);
+    if (i < commands.size())
+    {
+      if (ok)
+        commands[i]->setAfterState(); // reload keeps the object index stable
+      else
+      {
+        delete commands[i];
+        commands[i] = nullptr;
+      }
+    }
+    anyReloaded = ok || anyReloaded;
+  }
+
+  if (m_undoManager)
+  {
+    for (ObjectSnapshotCommand *cmd : commands)
+    {
+      if (cmd)
+        m_undoManager->push(cmd);
+    }
+  }
+
+  if (anyReloaded)
+  {
+    rebuildObjectEntriesFromService();
+    refreshMeshCacheAndFitHint();
+    invalidateSliceResultsForCurrentPlate();
+    statusText_ = tr("已从磁盘重新加载");
+  }
+  else
+  {
+    statusText_ = tr("重新加载失败");
+  }
+  emit stateChanged();
+  return anyReloaded;
+}
+
+bool EditorViewModel::replaceWithStl(const QString &path)
+{
+  if (!projectService_ || !hasSelectedVolume())
+    return false;
+
+  const int srcIdx = m_selectedVolumeObjectSourceIndex;
+  if (srcIdx < 0)
+    return false;
+
+  if (!projectService_->replaceVolume(srcIdx, m_selectedVolumeIndex, path))
+  {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForCurrentPlate();
+  statusText_ = tr("已替换部件网格");
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::reloadAllOnPlate(int plateIndex)
+{
+  if (!projectService_)
+    return false;
+
+  const int targetPlate = plateIndex >= 0 ? plateIndex : projectService_->currentPlateIndex();
+  if (targetPlate < 0 || targetPlate >= projectService_->plateCount())
+    return false;
+
+  QList<int> plateObjs = projectService_->plateObjectIndices(targetPlate);
+  bool anyReloaded = false;
+  for (int idx : plateObjs)
+  {
+    if (projectService_->reloadFromDisk(idx))
+      anyReloaded = true;
+  }
+
+  if (anyReloaded)
+  {
+    rebuildObjectEntriesFromService();
+    refreshMeshCacheAndFitHint();
+    invalidateSliceResultsForCurrentPlate();
+    statusText_ = tr("已重新加载当前平板所有对象");
+  }
+  else
+  {
+    statusText_ = tr("重新加载失败");
+  }
+  emit stateChanged();
+  return anyReloaded;
+}
+
+bool EditorViewModel::assembleSelectedObjects()
+{
+  if (!projectService_ || m_selectedSourceIndices.size() < 2)
+  {
+    statusText_ = tr("合并需要至少选中两个对象");
+    emit stateChanged();
+    return false;
+  }
+
+  QList<int> indices = m_selectedSourceIndices.values();
+  std::sort(indices.begin(), indices.end());
+
+  // P16.8: upstream takes a whole-model "Assemble" snapshot
+  // (Plater::TakeSnapshot, GUI_ObjectList.cpp:2674); the Qt6 equivalent is
+  // the deep scene snapshot command.
+  auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Assemble"), projectService_) : nullptr;
+
+  const int mergedIndex = projectService_->assembleObjectsReturningIndex(indices);
+  if (mergedIndex < 0)
+  {
+    delete cmd;
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
+
+  // Select the merged object like the upstream add_object_to_list +
+  // select_item tail (GUI_ObjectList.cpp:2784-2788).
+  m_selectedSourceIndices.clear();
+  m_selectedSourceIndices.insert(mergedIndex);
+  m_primarySelectedSourceIndex = mergedIndex;
+  m_selectedVolumeObjectSourceIndex = -1;
+  m_selectedVolumeIndices.clear();
+  m_selectedVolumeIndex = -1;
+
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForCurrentPlate();
+  statusText_ = tr("已合并选中对象");
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::mergeSelectedPartsToSingleObject()
+{
+  // P16.2: ObjectList::merge(false) — merge every part of ONE object into a
+  // single mesh object; per-part settings are dropped by the upstream merge
+  // itself (GUI_ObjectList.cpp:2792-2810 + Model.cpp:2010-2028).
+  if (!projectService_)
+    return false;
+
+  const int sourceIndex = m_contextSourceObjectIndex >= 0
+                              ? m_contextSourceObjectIndex
+                              : selectedSourceObjectIndex();
+  if (sourceIndex < 0 || projectService_->objectVolumeCount(sourceIndex) <= 1)
+  {
+    statusText_ = tr("合并部件需要选中含多个部件的对象");
+    emit stateChanged();
+    return false;
+  }
+
+  auto *cmd = m_undoManager
+                  ? new SceneSnapshotCommand(tr("Merge parts to an object"), projectService_)
+                  : nullptr;
+
+  if (!projectService_->mergeObjectVolumes(sourceIndex))
+  {
+    delete cmd;
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
+
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForCurrentPlate();
+  statusText_ = tr("已合并部件为单一对象");
+  emit stateChanged();
+  return true;
+}
+
+int EditorViewModel::booleanCombineSelectedParts()
+{
+  // X3: part-menu "Mesh boolean" entry — upstream ObjectList::boolean
+  // (GUI_ObjectList.cpp:3294) with the can_mesh_boolean gate (:3595-3603).
+  // Mirrors the mergeSelectedPartsToSingleObject wiring: context object,
+  // SceneSnapshotCommand undo, mesh-cache/slice invalidation tail.
+  if (!projectService_)
+    return -1;
+
+  const int sourceIndex = m_contextSourceObjectIndex >= 0
+                              ? m_contextSourceObjectIndex
+                              : selectedSourceObjectIndex();
+  if (sourceIndex < 0 || !projectService_->canMeshBoolean(sourceIndex))
+  {
+    statusText_ = tr("网格布尔需要选中多部件或可分裂部件的对象");
+    emit stateChanged();
+    return -1;
+  }
+
+  auto *cmd = m_undoManager
+                  ? new SceneSnapshotCommand(tr("Mesh boolean"), projectService_)
+                  : nullptr;
+
+  const int newIndex = projectService_->booleanCombineObjectVolumes(sourceIndex);
+  if (newIndex < 0)
+  {
+    delete cmd;
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return -1;
+  }
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
+
+  // The combined object replaces the source at the model tail (upstream
+  // remove() + add_object_to_list(...->size() - 1) + select_item) — the
+  // selection follows it there.
+  m_selectedSourceIndices.clear();
+  m_selectedSourceIndices.insert(newIndex);
+  m_primarySelectedSourceIndex = newIndex;
+  m_contextSourceObjectIndex = newIndex;
+
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForCurrentPlate();
+  statusText_ = tr("已合并对象为单一网格");
+  emit stateChanged();
+  return newIndex;
+}
+
+// ── P16.4: Change Filament (GUI_Factories.cpp:1879-1961) ───────────────────
+
+int EditorViewModel::configFilamentCount() const
+{
+  // Upstream filaments_count equivalent (GUI_Factories.cpp:1893: the
+  // submenu is dropped entirely when <= 1).
+  return projectService_ ? projectService_->filamentCount() : 1;
+}
+
+int EditorViewModel::objectExtruderId(int objectIndex) const
+{
+  if (!projectService_)
+    return -1;
+  const int sourceIndex = mapFilteredToSourceIndex(objectIndex);
+  if (sourceIndex < 0)
+    return -1;
+  // Upstream initial_extruder reads the item config "extruder" key
+  // (GUI_Factories.cpp:1915-1922); -1 marks "not configured / inherit".
+  const QVariant value = projectService_->scopedOptionValue(
+      sourceIndex, -1, QStringLiteral("extruder"), QVariant(-1));
+  return value.toInt();
+}
+
+void EditorViewModel::setExtruderForSelectedItems(int extruder)
+{
+  // P16.4: port of ObjectList::set_extruder_for_selected_items
+  // (GUI_ObjectList.cpp:5622-5695).
+  if (!projectService_ || extruder < 0)
+    return;
+  if (extruder > projectService_->filamentCount())
+    return; // upstream clamp against the configured colors (:5626-5629)
+
+  if (hasSelectedVolume() && m_selectedVolumeObjectSourceIndex >= 0)
+  {
+    const int objIdx = m_selectedVolumeObjectSourceIndex;
+    const int volIdx = m_selectedVolumeIndex;
+    const int volType = projectService_->objectVolumeType(objIdx, volIdx);
+    // Only MODEL_PART / PARAMETER_MODIFIER volumes take a filament
+    // (:5639-5651).
+    if (volType != int(ProjectVolumeType::ModelPart)
+        && volType != int(ProjectVolumeType::ParameterModifier))
+      return;
+    int newExtruder = extruder;
+    if (extruder == 0 && volType == int(ProjectVolumeType::ModelPart))
+    {
+      // "Default" on a part resolves to the parent object's extruder
+      // (:5659-5666); 1 when the object carries no explicit extruder.
+      const QVariant parentValue = projectService_->scopedOptionValue(
+          objIdx, -1, QStringLiteral("extruder"), QVariant(1));
+      newExtruder = qMax(1, parentValue.toInt());
+    }
+    projectService_->setVolumeExtruderId(objIdx, volIdx, newExtruder);
+  }
+  else if (!m_selectedSourceIndices.isEmpty())
+  {
+    for (int objIdx : m_selectedSourceIndices)
+    {
+      // "Default" on an object resolves to extruder 1 (:5659-5662).
+      const int newExtruder = extruder == 0 ? 1 : extruder;
+      projectService_->setScopedOptionValue(objIdx, -1, QStringLiteral("extruder"),
+                                            newExtruder);
+      // Clear every part volume's extruder override so the object assignment
+      // rules (:5679-5688).
+      const int volCount = projectService_->objectVolumeCount(objIdx);
+      for (int v = 0; v < volCount; ++v)
+        projectService_->setVolumeExtruderId(objIdx, v, -1);
+    }
+  }
+  else
+  {
+    return;
+  }
+  statusText_ = tr("已更新所选对象耗材");
+  emit stateChanged();
+}
+
+// ── P16.9: Flush Options (GUI_Factories.cpp:937-1028) ──────────────────────
+
+bool EditorViewModel::flushOptionValue(int optionIndex) const
+{
+  if (!projectService_)
+    return false;
+  const int sourceIndex = m_contextSourceObjectIndex >= 0
+                              ? m_contextSourceObjectIndex
+                              : selectedSourceObjectIndex();
+  if (sourceIndex < 0)
+    return false;
+  return projectService_->objectFlushOption(sourceIndex, optionIndex);
+}
+
+bool EditorViewModel::toggleFlushOption(int optionIndex)
+{
+  // Upstream flips the object-config bool and refreshes the settings panel
+  // (GUI_Factories.cpp:966-975).
+  if (!projectService_)
+    return false;
+  const int sourceIndex = m_contextSourceObjectIndex >= 0
+                              ? m_contextSourceObjectIndex
+                              : selectedSourceObjectIndex();
+  if (sourceIndex < 0)
+    return false;
+  const bool flipped = !projectService_->objectFlushOption(sourceIndex, optionIndex);
+  if (!projectService_->setObjectFlushOption(sourceIndex, optionIndex, flipped))
+  {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  invalidateSliceResultsForCurrentPlate();
+  emit stateChanged();
+  return true;
+}
+
+// ── P16.9: Invalidate cut info (GUI_ObjectList.cpp:3033-3076) ──────────────
+
+bool EditorViewModel::anySelectedObjectHasCutInfo() const
+{
+  if (!projectService_)
+    return false;
+  for (int sourceIndex : m_selectedSourceIndices)
+  {
+    if (projectService_->objectHasCutInfo(sourceIndex))
+      return true;
+  }
+  return false;
+}
+
+bool EditorViewModel::invalidateSelectedCutInfo()
+{
+  if (!projectService_ || m_selectedSourceIndices.isEmpty())
+    return false;
+  // Upstream invalidates the cut info of the selected object; every object
+  // sharing its cut id is invalidated inside the service
+  // (GUI_ObjectList.cpp:3051-3076).
+  bool anyInvalidated = false;
+  for (int sourceIndex : m_selectedSourceIndices)
+    anyInvalidated = projectService_->invalidateCutInfo(sourceIndex) || anyInvalidated;
+  if (!anyInvalidated)
+  {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForCurrentPlate();
+  statusText_ = tr("已失效切割信息");
+  emit stateChanged();
+  return true;
+}
+
+// ── P16.11: per-instance printable (GUI_ObjectList.cpp:5817-5866) ──────────
+// X6 (2026-10-15): both take the SOURCE object index now -- the scene-tree
+// instance rows carry source indices and the organize-mode filtered surface
+// does not apply to them. No caller ever used the filtered mapping outside
+// identity-mapped scenes.
+
+bool EditorViewModel::instancePrintable(int sourceIndex, int instanceIndex) const
+{
+  if (!projectService_)
+    return false;
+  return sourceIndex >= 0 && projectService_->instancePrintable(sourceIndex, instanceIndex);
+}
+
+void EditorViewModel::toggleInstancePrintable(int sourceIndex, int instanceIndex)
+{
+  if (!projectService_)
+    return;
+  if (sourceIndex < 0 || instanceIndex < 0)
+    return;
+  const bool flipped = !projectService_->instancePrintable(sourceIndex, instanceIndex);
+  if (!projectService_->setInstancePrintable(sourceIndex, instanceIndex, flipped))
+  {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return;
+  }
+  // P16.8: single-instance toggle undo (upstream toggle_printable_state
+  // takes a snapshot, GUI_ObjectList.cpp:5830).
+  if (m_undoManager)
+    m_undoManager->push(new PrintableCommand(sourceIndex, instanceIndex, !flipped,
+                                             flipped, projectService_));
+  invalidateSliceResultsForCurrentPlate();
+  emit stateChanged();
+}
+
+bool EditorViewModel::instanceToObject(int instIdx)
+{
+  if (!projectService_)
+    return false;
+
+  const int sourceIndex = selectedSourceObjectIndex();
+  if (sourceIndex < 0)
+    return false;
+
+  if (instIdx < 0)
+    instIdx = m_contextInstanceIndex;
+
+  if (!projectService_->duplicateInstanceAsObject(sourceIndex, instIdx))
+  {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+
+  rebuildObjectEntriesFromService();
+  statusText_ = tr("已将实例转换为独立对象");
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::setSelectedInstanceCount(int count)
+{
+  const int sourceIndex = selectedSourceObjectIndex();
+  if (!projectService_ || sourceIndex < 0 || count < 1)
+    return false;
+
+  // P16.8: instance-count changes ride the undo stack. The count delta is
+  // one command; the follow-up arrange's position changes ride along as
+  // TransformCommand entries so a full undo restores the pre-arrange layout.
+  struct Before
+  {
+    int index;
+    QVector3D position, rotation, scale;
+  };
+  QList<Before> before;
+  if (m_undoManager)
+  {
+    for (int index = 0; index < projectService_->objectNames().size(); ++index)
+      before.append(Before{index, projectService_->objectPosition(index),
+                           projectService_->objectRotation(index),
+                           projectService_->objectScale(index)});
+  }
+  const int oldCount = projectService_->objectInstanceCount(sourceIndex);
+
+  if (!projectService_->setObjectInstanceCount(sourceIndex, count)) {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+
+  const QString printableArea = QStringLiteral("0,0,%1,0,%1,%2,0,%2")
+      .arg(m_bedWidth).arg(m_bedDepth);
+  // U4: re-arranging after the instance-count change is a synchronous
+  // arrangement run -- same busy scope as the toolbar arrange actions.
+  const SyncBusyScope busy(this, &EditorViewModel::m_arranging);
+  projectService_->arrangeObjects(m_arrangeDistance, m_arrangeRotation,
+                                  m_arrangeAlignY, printableArea,
+                                  arrangeWipeTowerContext());
+
+  if (m_undoManager)
+  {
+    m_undoManager->beginMacro(tr("Set Number of Instances"));
+    m_undoManager->push(new InstanceCountCommand(sourceIndex, oldCount, count, projectService_));
+    for (const Before &entry : before)
+    {
+      const QVector3D newPos = projectService_->objectPosition(entry.index);
+      const QVector3D newRot = projectService_->objectRotation(entry.index);
+      const QVector3D newScale = projectService_->objectScale(entry.index);
+      if (newPos == entry.position && newRot == entry.rotation && newScale == entry.scale)
+        continue;
+      auto *cmd = new TransformCommand(entry.index, entry.position, entry.rotation,
+                                       entry.scale, projectService_);
+      cmd->setNewTransform(newPos, newRot, newScale);
+      m_undoManager->push(cmd);
+    }
+    m_undoManager->endMacro();
+  }
+
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForCurrentPlate();
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::addSelectedInstance()
+{
+  const int sourceIndex = selectedSourceObjectIndex();
+  return sourceIndex >= 0 && projectService_
+      && setSelectedInstanceCount(projectService_->objectInstanceCount(sourceIndex) + 1);
+}
+
+bool EditorViewModel::removeSelectedInstance()
+{
+  const int sourceIndex = selectedSourceObjectIndex();
+  if (!projectService_ || sourceIndex < 0)
+    return false;
+  const int currentCount = projectService_->objectInstanceCount(sourceIndex);
+  return currentCount > 1 && setSelectedInstanceCount(currentCount - 1);
+}
+
+bool EditorViewModel::fillBedWithInstances()
+{
+  const int sourceIndex = selectedSourceObjectIndex();
+  if (!projectService_ || sourceIndex < 0)
+    return false;
+
+  const QString printableArea = QStringLiteral("0,0,%1,0,%1,%2,0,%2")
+      .arg(m_bedWidth).arg(m_bedDepth);
+  if (projectService_->objectInstanceCount(sourceIndex) < 1)
+    return false;
+
+  // C3 (review 2026-11-03): upstream FillBedJob -- ONE arrange run with the
+  // plate's other objects fixed, wrapped in a "Fill bed" undo snapshot. The
+  // former loop re-arranged the whole bed once per added copy (minutes on the
+  // GUI thread), moved every other object, and could not be undone.
+  auto *cmd = m_undoManager
+      ? new InstanceLayoutCommand(tr("Fill bed"), sourceIndex,
+                                  projectService_->objectInstanceTransforms(sourceIndex),
+                                  projectService_)
+      : nullptr;
+  int added = 0;
+  {
+    const SyncBusyScope busy(this, &EditorViewModel::m_arranging);
+    added = projectService_->fillBedWithInstances(sourceIndex, m_arrangeDistance,
+                                                  m_arrangeRotation, printableArea,
+                                                  arrangeWipeTowerContext());
+  }
+  if (added > 0) {
+    if (cmd) {
+      cmd->setAfter(projectService_->objectInstanceTransforms(sourceIndex));
+      m_undoManager->push(cmd);
+      cmd = nullptr;
+    }
+    refreshMeshCacheAndFitHint();
+    invalidateSliceResultsForCurrentPlate();
+  } else if (added == 0) {
+    statusText_ = tr("No free space left on the plate for another copy");
+  } else {
+    statusText_ = projectService_->lastError();
+  }
+  delete cmd;
+  emit stateChanged();
+  return added > 0;
+}
+
+bool EditorViewModel::arraySelectedObject(int rows, int cols, float spacingX, float spacingY)
+{
+  // v5.11 gap-closure: rectangular array (对齐上游 instance-array).
+  const int sourceIndex = selectedSourceObjectIndex();
+  if (!projectService_ || sourceIndex < 0)
+    return false;
+  const bool ok = projectService_->arrayObject(sourceIndex, rows, cols, spacingX, spacingY);
+  if (ok) {
+    refreshMeshCacheAndFitHint();
+    invalidateSliceResultsForCurrentPlate();
+    emit stateChanged();
+  } else {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+  }
+  return ok;
+}
+
+bool EditorViewModel::splitSelectedToObjects()
+{
+  // U9: the whole-model snapshot push moved into splitSelectedObject (the
+  // single source of split bookkeeping — upstream Plater::priv::split_object
+  // takes one "Split to Objects" snapshot, Plater.cpp:10338). This wrapper
+  // now only reports whether the split changed the scene, so both this
+  // toolbar/menu entry and a direct Q_INVOKABLE call undo exactly once.
+  const int beforeCount = modelCount();
+  splitSelectedObject();
+  return modelCount() != beforeCount;
+}
+
+bool EditorViewModel::splitSelectedToParts()
+{
+  if (!projectService_ || !hasSelectedVolume())
+    return false;
+
+  auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Split to parts"), projectService_) : nullptr;
+  if (!projectService_->splitVolumeIntoParts(m_selectedVolumeObjectSourceIndex,
+                                              m_selectedVolumeIndex))
+  {
+    delete cmd;
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForCurrentPlate();
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::exportSelectedObjects(const QString &outputPath,
+                                             bool separateFiles,
+                                             bool drcFormat)
+{
+  if (!projectService_)
+    return false;
+  if (m_selectedSourceIndices.isEmpty()) {
+    statusText_ = tr("Select at least one object to export");
+    emit stateChanged();
+    return false;
+  }
+  const QList<int> sourceIndices = m_selectedSourceIndices.values();
+  const bool ok = projectService_->exportObjects(sourceIndices, outputPath,
+                                                  separateFiles, drcFormat);
+  statusText_ = ok ? tr("Export completed") : projectService_->lastError();
+  emit stateChanged();
+  return ok;
+}
+
+bool EditorViewModel::importSvgFile(const QString &filePath)
+{
+  if (filePath.isEmpty())
+    return false;
+  setSvgFilePath(filePath);
+  if (hasSelection())
+    return importSVG();
+  return addFilesToCurrentPlate(QStringList{filePath});
+}
+
+bool EditorViewModel::exportAllObjects(const QString &outputPath, bool separateFiles,
+                                       bool drcFormat)
+{
+  if (!projectService_)
+    return false;
+  QList<int> sourceIndices;
+  for (int index = 0; index < projectService_->modelCount(); ++index)
+    sourceIndices.append(index);
+  if (sourceIndices.isEmpty()) {
+    statusText_ = tr("Nothing to export");
+    emit stateChanged();
+    return false;
+  }
+  const bool ok = projectService_->exportObjects(sourceIndices, outputPath,
+                                                  separateFiles, drcFormat);
+  statusText_ = ok ? tr("Export completed") : projectService_->lastError();
+  emit stateChanged();
+  return ok;
+}
+
+bool EditorViewModel::addFilesToContextPlate(const QStringList &filePaths)
+{
+  if (!projectService_ || m_contextPlateIndex < 0 || m_contextPlateIndex >= plateCount()
+      || !projectService_->setCurrentPlateIndex(m_contextPlateIndex))
+    return false;
+  // U4: Slic3r::Model::read_from_file parses each dropped file synchronously
+  // on the GUI thread -- the same import family as the async load worker, so
+  // the central busy cursor must cover it too (state, not call-site cursor).
+  // U9: 模型文件导入走上游同款快照——拖放/导入在 load 之前 take_snapshot
+  // "Import Object(s)"（Plater.cpp:15717/17531），导入后 Ctrl+Z 可整体撤下。
+  auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Import"), projectService_) : nullptr;
+  const SyncBusyScope busy(this, &EditorViewModel::m_importing);
+  if (!projectService_->addFilesToPlate(m_contextPlateIndex, filePaths)) {
+    delete cmd;
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForPlate(m_contextPlateIndex);
+  emit stateChanged();
+  return true;
+}
+
+// Phase 237 (VIEW-03): drop-target batch import into the CURRENT plate
+// (upstream PlaterDropTarget::OnDropFiles -> Plater::load_files,
+// Plater.cpp:2738-2767 -> 2764). Same post-import refresh as the
+// context-plate variant.
+bool EditorViewModel::addFilesToCurrentPlate(const QStringList &filePaths)
+{
+  if (!projectService_ || filePaths.isEmpty())
+    return false;
+  const int plate = currentPlateIndex();
+  if (plate < 0 || !projectService_->setCurrentPlateIndex(plate))
+    return false;
+  // U4: same synchronous file parse as addFilesToContextPlate (drop/import).
+  // U9: same "Import Object(s)" snapshot as the context-plate variant
+  // (upstream Plater.cpp:15717/17531) so drops and Ctrl+I both undo.
+  auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Import"), projectService_) : nullptr;
+  const SyncBusyScope busy(this, &EditorViewModel::m_importing);
+  if (!projectService_->addFilesToPlate(plate, filePaths)) {
+    delete cmd;
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForPlate(plate);
+  statusText_ = tr("Dropped %1 file(s) imported").arg(filePaths.size());
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::addHandyModelToContextPlate(const QString &modelId)
+{
+  if (!projectService_ || m_contextPlateIndex < 0 || m_contextPlateIndex >= plateCount()
+      || !projectService_->setCurrentPlateIndex(m_contextPlateIndex))
+    return false;
+  if (!projectService_->addHandyModelToPlate(m_contextPlateIndex, modelId)) {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForPlate(m_contextPlateIndex);
+  if (modelId == QStringLiteral("orca-cube")
+      || modelId == QStringLiteral("orca-sliced-combo")) {
+    // U9: raw arrange (no undo push) — the arrange here is part of the
+    // import, not a user-initiated arrange step.
+    arrangePlateObjects(m_contextPlateIndex);
+    refreshMeshCacheAndFitHint();
+  }
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::replaceAllOnContextPlate(const QStringList &filePaths)
+{
+  if (!projectService_ || m_contextPlateIndex < 0 || m_contextPlateIndex >= plateCount())
+    return false;
+  // U9: replace-all wipes the plate before importing, so the pre-replace
+  // snapshot is the only way back — same import-family snapshot as
+  // addFilesToContextPlate (upstream "Import Object(s)", Plater.cpp:15717).
+  auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Import"), projectService_) : nullptr;
+  if (!projectService_->replaceAllOnPlateWithFiles(m_contextPlateIndex, filePaths)) {
+    delete cmd;
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
+
+  m_selectedSourceIndices.clear();
+  m_primarySelectedSourceIndex = -1;
+  m_selectedVolumeObjectSourceIndex = -1;
+  m_selectedVolumeIndices.clear();
+  m_selectedVolumeIndex = -1;
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForPlate(m_contextPlateIndex);
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::addPrimitiveToContextPlate(int type)
+{
+  if (!projectService_ || m_contextPlateIndex < 0 || m_contextPlateIndex >= plateCount()
+      || !projectService_->setCurrentPlateIndex(m_contextPlateIndex))
+    return false;
+  return addPrimitiveToPlate(type);
+}
+
+bool EditorViewModel::pasteToContextPlate()
+{
+  if (!projectService_ || m_contextPlateIndex < 0 || m_contextPlateIndex >= plateCount()
+      || !projectService_->setCurrentPlateIndex(m_contextPlateIndex) || m_clipboard.isEmpty())
+    return false;
+  const int beforeCount = modelCount();
+  pasteObjects();
+  return modelCount() > beforeCount;
+}
+
+bool EditorViewModel::autoOrientContextPlate()
+{
+  if (!projectService_ || m_contextPlateIndex < 0 || m_contextPlateIndex >= plateCount()
+      || !projectService_->setCurrentPlateIndex(m_contextPlateIndex)
+      || projectService_->plateObjectIndices(m_contextPlateIndex).isEmpty())
+    return false;
+  selectAllOnPlate(m_contextPlateIndex);
+  autoOrientSelected();
+  return true;
+}
+
+bool EditorViewModel::dropSelectedObjectsToBed()
+{
+  if (!projectService_ || m_selectedSourceIndices.isEmpty())
+    return false;
+
+  // P16.8: capture transforms so the drop rides the undo stack as
+  // TransformCommands (upstream Selection::drop takes a snapshot and do_move
+  // records "Move Object", Selection.cpp:491-496).
+  struct Before
+  {
+    int index;
+    QVector3D position, rotation, scale;
+  };
+  QList<Before> before;
+  before.reserve(m_selectedSourceIndices.size());
+  for (int objectIndex : m_selectedSourceIndices)
+    before.append(Before{objectIndex, projectService_->objectPosition(objectIndex),
+                         projectService_->objectRotation(objectIndex),
+                         projectService_->objectScale(objectIndex)});
+
+  bool changed = false;
+  for (int objectIndex : m_selectedSourceIndices)
+    changed = projectService_->dropObjectToBed(objectIndex) || changed;
+  if (!changed)
+  {
+    statusText_ = projectService_->lastError();
+  }
+  else {
+    if (m_undoManager)
+    {
+      m_undoManager->beginMacro(tr("Drop"));
+      for (const Before &entry : before)
+      {
+        auto *cmd = new TransformCommand(entry.index, entry.position, entry.rotation,
+                                         entry.scale, projectService_);
+        cmd->setNewTransform(projectService_->objectPosition(entry.index),
+                             projectService_->objectRotation(entry.index),
+                             projectService_->objectScale(entry.index));
+        m_undoManager->push(cmd);
+      }
+      m_undoManager->endMacro();
+    }
+    // S3: drop-to-bed is a pure translation transform -- the
+    // meshBatchInstanceTransforms channel carries it; the refresh is
+    // topology-only by contract.
+    invalidateSliceResultsForCurrentPlate();
+  }
+  emit stateChanged();
+  return changed;
+}
+
+bool EditorViewModel::subdivideSelectedMesh()
+{
+  if (!projectService_ || m_contextSourceObjectIndex < 0)
+    return false;
+  const int volumeIndex = m_contextVolumeIndex >= 0 ? m_contextVolumeIndex : -1;
+  const bool ok = projectService_->subdivideObject(m_contextSourceObjectIndex, volumeIndex);
+  if (ok) {
+    refreshMeshCacheAndFitHint();
+    invalidateSliceResultsForCurrentPlate();
+  } else {
+    statusText_ = projectService_->lastError();
+  }
+  emit stateChanged();
+  return ok;
+}
+
+bool EditorViewModel::convertSelectedObjectUnits(int conversionType)
+{
+  if (!projectService_ || m_selectedSourceIndices.isEmpty())
+    return false;
+
+  // P16.8: one in-place object snapshot swap per converted object
+  // (upstream convert-unit menu rides on Plater::TakeSnapshot).
+  const QList<int> targets = m_selectedSourceIndices.values();
+  QList<ObjectSnapshotCommand *> commands;
+  if (m_undoManager)
+  {
+    for (int objectIndex : targets)
+      commands.append(new ObjectSnapshotCommand(objectIndex, tr("Convert units"),
+                                                projectService_));
+  }
+
+  bool changed = false;
+  for (int i = 0; i < targets.size(); ++i)
+  {
+    const bool ok = projectService_->convertObjectUnits(targets[i], conversionType);
+    if (i < commands.size())
+    {
+      if (ok)
+        commands[i]->setAfterState(); // convert keeps the object index stable
+      else
+      {
+        delete commands[i];
+        commands[i] = nullptr; // failed conversion pushes nothing
+      }
+    }
+    changed = ok || changed;
+  }
+
+  if (m_undoManager)
+  {
+    for (ObjectSnapshotCommand *cmd : commands)
+    {
+      if (cmd)
+        m_undoManager->push(cmd);
+    }
+  }
+
+  if (changed) {
+    refreshMeshCacheAndFitHint();
+    invalidateSliceResultsForCurrentPlate();
+    // F8: same as applyUnitConversion -- the swapped-in ModelObject carries
+    // new geometry; only sceneTopologyChanged re-reads the meshData binding.
+    emit sceneTopologyChanged();
+  } else {
+    statusText_ = projectService_->lastError();
+  }
+  emit stateChanged();
+  return changed;
+}
+
+bool EditorViewModel::copyContextProcessSettings()
+{
+  if (!projectService_ || m_contextSourceObjectIndex < 0)
+    return false;
+  const int volumeIndex = m_contextVolumeIndex >= 0 ? m_contextVolumeIndex : -1;
+  const int count = projectService_->scopedOverrideCount(m_contextSourceObjectIndex, volumeIndex);
+  QHash<QString, QVariant> copied;
+  for (int index = 0; index < count; ++index) {
+    const QString key = projectService_->scopedOverriddenKey(
+        m_contextSourceObjectIndex, volumeIndex, index);
+    if (!key.isEmpty())
+      copied.insert(key, projectService_->scopedOptionValue(
+          m_contextSourceObjectIndex, volumeIndex, key));
+  }
+  if (copied.isEmpty()) {
+    statusText_ = tr("No process settings are overridden on this selection");
+    emit stateChanged();
+    return false;
+  }
+  m_contextProcessSettingsClipboard = copied;
+  m_contextProcessSettingsAreVolumeScoped = volumeIndex >= 0;
+  statusText_ = tr("Process settings copied");
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::pasteContextProcessSettings()
+{
+  if (!projectService_ || m_contextSourceObjectIndex < 0
+      || m_contextProcessSettingsClipboard.isEmpty())
+    return false;
+  const int volumeIndex = m_contextProcessSettingsAreVolumeScoped ? m_contextVolumeIndex : -1;
+  if (volumeIndex < 0 && m_contextProcessSettingsAreVolumeScoped) {
+    statusText_ = tr("Select a part to paste part process settings");
+    emit stateChanged();
+    return false;
+  }
+  bool changed = false;
+  for (auto it = m_contextProcessSettingsClipboard.cbegin();
+       it != m_contextProcessSettingsClipboard.cend(); ++it) {
+    changed = projectService_->setScopedOptionValue(
+        m_contextSourceObjectIndex, volumeIndex, it.key(), it.value()) || changed;
+  }
+  statusText_ = changed ? tr("Process settings pasted") : projectService_->lastError();
+  emit stateChanged();
+  return changed;
+}
+
+bool EditorViewModel::hasContextProcessSettingsClipboard() const
+{
+  return !m_contextProcessSettingsClipboard.isEmpty();
+}
+
+int EditorViewModel::getSelectedVolumeType() const
+{
+  if (!projectService_ || m_selectedVolumeObjectSourceIndex < 0)
+    return 0;
+  return projectService_->objectVolumeType(m_selectedVolumeObjectSourceIndex, m_selectedVolumeIndex);
+}
+
+bool EditorViewModel::selectionIsSingleFullObject() const
+{
+  // Qt6 selects whole objects (instances included), so a one-object
+  // selection is always an upstream full-object selection
+  // (Selection::is_single_full_object, GUI_Factories.cpp:891-892).
+  return m_selectedSourceIndices.size() == 1;
+}
+
+bool EditorViewModel::selectionHasModifierVolume() const
+{
+  if (!projectService_ || m_selectedVolumeObjectSourceIndex < 0
+      || m_selectedVolumeIndex < 0)
+    return false;
+  return projectService_->objectVolumeType(m_selectedVolumeObjectSourceIndex,
+                                           m_selectedVolumeIndex)
+      == int(ProjectVolumeType::ParameterModifier);
+}
+
+bool EditorViewModel::addPrimitiveToPlate(int type)
+{
+  if (!projectService_)
+    return false;
+
+  int newIdx = projectService_->addPrimitiveToPlate(type);
+  if (newIdx < 0)
+  {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  statusText_ = tr("已添加原始体");
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::deleteFilamentSlot(int index)
+{
+  // Stub — needs filament management integration
+  qWarning("[EditorViewModel] deleteFilamentSlot(%d): not yet implemented (needs filament management)", index);
+  Q_UNUSED(index);
+  return false;
+}
+
+bool EditorViewModel::mergeFilamentSlots(int from, int to)
+{
+  // Stub — needs filament management integration
+  qWarning("[EditorViewModel] mergeFilamentSlots(%d, %d): not yet implemented (needs filament management)", from, to);
+  Q_UNUSED(from);
+  Q_UNUSED(to);
+  return false;
+}
+
+bool EditorViewModel::showLabels() const { return m_showLabels; }
+
+void EditorViewModel::setShowLabels(bool v)
+{
+  if (m_showLabels == v) return;
+  m_showLabels = v;
+  emit stateChanged();
+}
+
+void EditorViewModel::fixMeshForObject(int i)
+{
+  if (!projectService_)
+    return;
+  const int sourceIndex = mapFilteredToSourceIndex(i);
+  if (sourceIndex < 0)
+    return;
+
+  // Align upstream MeshRepairDialog / fix_mesh via its_quadric_edge_collapse + repair
+  statusText_ = tr("正在修复网格...");
+  emit stateChanged();
+  projectService_->fixMeshForObject(sourceIndex);
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForCurrentPlate();
+  statusText_ = tr("网格修复完成");
+  emit stateChanged();
+}
+
+void EditorViewModel::exportObjectAsStl(int i)
+{
+  if (!projectService_)
+    return;
+  const int sourceIndex = mapFilteredToSourceIndex(i);
+  if (sourceIndex < 0)
+    return;
+
+  m_selectedSourceIndices.clear();
+  m_selectedSourceIndices.insert(sourceIndex);
+  m_primarySelectedSourceIndex = sourceIndex;
+  exportSelectedObjects(QString(), false, false);
+}
+
+void EditorViewModel::requestSelectionSettings()
+{
+  if (!canOpenSelectionSettings())
+    return;
+
+  emit selectionSettingsRequested();
+}
+
+// Phase 198 (PHASE198): request opening the per-object layer-range editor.
+// Requires exactly one source object selected (the dialog reads ranges by
+// selectedObjectIndex). Mirrors requestSelectionSettings's signal pattern.
+void EditorViewModel::requestObjectLayerRanges()
+{
+  if (m_selectedSourceIndices.size() != 1)
+    return;
+
+  emit objectLayerRangeRequested();
+}
+
+// Phase 174 (FEAT-01): per-object/volume scoped option API proxies. Forward
+// to ProjectService so the SelectionSettingsDialog QML can read/write
+// per-object print/filament overrides via the viewmodel (QML boundary rule —
+// QML never holds direct service references).
+QVariant EditorViewModel::scopedOptionValue(int objectIndex, int volumeIndex, const QString &key, const QVariant &fallback) const
+{
+  return projectService_ ? projectService_->scopedOptionValue(objectIndex, volumeIndex, key, fallback) : fallback;
+}
+
+bool EditorViewModel::setScopedOptionValue(int objectIndex, int volumeIndex, const QString &key, const QVariant &value)
+{
+  if (!projectService_)
+    return false;
+  const bool ok = projectService_->setScopedOptionValue(objectIndex, volumeIndex, key, value);
+  if (ok)
+    emit stateChanged();
+  return ok;
+}
+
+int EditorViewModel::scopedOverrideCount(int objectIndex, int volumeIndex) const
+{
+  return projectService_ ? projectService_->scopedOverrideCount(objectIndex, volumeIndex) : 0;
+}
+
+QString EditorViewModel::scopedOverriddenKey(int objectIndex, int volumeIndex, int index) const
+{
+  return projectService_ ? projectService_->scopedOverriddenKey(objectIndex, volumeIndex, index) : QString();
+}
+
+bool EditorViewModel::resetScopedOptionValue(int objectIndex, int volumeIndex, const QString &key)
+{
+  if (!projectService_)
+    return false;
+  const bool ok = projectService_->resetScopedOptionValue(objectIndex, volumeIndex, key);
+  if (ok)
+    emit stateChanged();
+  return ok;
+}
+
+// Phase 175 (FEAT-02): per-object layer-range editor API proxies. Forward to
+// ProjectService so ObjectLayersDialog QML can manage per-layer-height
+// ranges (add/remove/set-value/get-value).
+int EditorViewModel::objectLayerRangeCount(int objectIndex) const
+{
+  return projectService_ ? projectService_->objectLayerRanges(objectIndex).size() : 0;
+}
+
+double EditorViewModel::layerRangeMinZ(int objectIndex, int rangeIndex) const
+{
+  if (!projectService_) return 0.0;
+  const auto ranges = projectService_->objectLayerRanges(objectIndex);
+  if (rangeIndex < 0 || rangeIndex >= ranges.size()) return 0.0;
+  return ranges[rangeIndex].minZ;
+}
+
+double EditorViewModel::layerRangeMaxZ(int objectIndex, int rangeIndex) const
+{
+  if (!projectService_) return 0.0;
+  const auto ranges = projectService_->objectLayerRanges(objectIndex);
+  if (rangeIndex < 0 || rangeIndex >= ranges.size()) return 0.0;
+  return ranges[rangeIndex].maxZ;
+}
+
+QVariant EditorViewModel::layerRangeValue(int objectIndex, int rangeIndex, const QString &key, const QVariant &fallback) const
+{
+  return projectService_ ? projectService_->layerRangeValue(objectIndex, rangeIndex, key, fallback) : fallback;
+}
+
+bool EditorViewModel::addObjectLayerRange(int objectIndex, double minZ, double maxZ)
+{
+  if (!projectService_) return false;
+  const bool ok = projectService_->addObjectLayerRange(objectIndex, minZ, maxZ);
+  if (ok) emit stateChanged();
+  return ok;
+}
+
+bool EditorViewModel::removeObjectLayerRange(int objectIndex, int rangeIndex)
+{
+  if (!projectService_) return false;
+  const bool ok = projectService_->removeObjectLayerRange(objectIndex, rangeIndex);
+  if (ok) emit stateChanged();
+  return ok;
+}
+
+bool EditorViewModel::setLayerRangeValue(int objectIndex, int rangeIndex, const QString &key, const QVariant &value)
+{
+  if (!projectService_) return false;
+  const bool ok = projectService_->setLayerRangeValue(objectIndex, rangeIndex, key, value);
+  if (ok) emit stateChanged();
+  return ok;
+}
+
+QString EditorViewModel::plateName(int i) const
+{
+  if (!projectService_)
+    return {};
+  const QStringList names = projectService_->plateNames();
+  return (i >= 0 && i < names.size()) ? names[i] : QString{};
+}
+
+int EditorViewModel::plateObjectCount(int i) const
+{
+  return projectService_ ? projectService_->plateObjectCount(i) : 0;
+}
+
+int EditorViewModel::objectPlateIndex(int i) const
+{
+  if (!projectService_)
+    return -1;
+
+  const int sourceIndex = mapFilteredToSourceIndex(i);
+  if (sourceIndex < 0)
+    return -1;
+
+  return projectService_->plateIndexForObject(sourceIndex);
+}
+
+QString EditorViewModel::objectPlateName(int i) const
+{
+  if (!projectService_)
+    return QString{};
+
+  return plateName(objectPlateIndex(i));
+}
+
+bool EditorViewModel::setCurrentPlateIndex(int i)
+{
+  // B1 (upstream BackgroundSlicingProcess::can_switch_print,
+  // BackgroundSlicingProcess.cpp:140-155): refuse plate switches while a slice
+  // is RUNNING. This is the single QML entry point; the programmatic
+  // ProjectService::setCurrentPlateIndex call sites stay unguarded so
+  // mid/post-slice flows keep working.
+  if (sliceService_ && !sliceService_->canSwitchPlate())
+  {
+    statusText_ = QStringLiteral("当前切片任务进行中，无法切换平板");
+    emit stateChanged();
+    return false;
+  }
+  const bool ok = projectService_->setCurrentPlateIndex(i);
+  if (!ok)
+    return false;
+
+  ensureValidObjectSelection(true);
+  // S3: plate context is not topology -- the mesh blob and per-batch tables
+  // are plate-independent (all-objects), and the viewport re-parses through
+  // the activePlateObjectIndices generation bump on the stateChanged emit.
+  // S1: the service setCurrentPlateIndex emits plateSelectionChanged (the
+  // relay fans plate/selection clusters + the narrow switch signal); the
+  // local emission stays for the transition umbrella.
+  emit stateChanged();
+  return true;
+}
+
+void EditorViewModel::setShowAllObjects(bool showAll)
+{
+  if (m_showAllObjects == showAll)
+    return;
+  m_showAllObjects = showAll;
+
+  ensureValidObjectSelection(true);
+  // S3: the show-all toggle is a UI-side object-list filter -- neither the
+  // mesh blob nor the per-batch tables nor the viewport active set depend on
+  // it; refreshMeshCacheAndFitHint is topology-only by contract.
+  // S1: ensureValidObjectSelection may silently re-point the selection -- the
+  // cluster fan-out keeps the transform readouts tracking the new selection.
+  emitSelectionClusterChanged();
+}
+
+void EditorViewModel::setObjectOrganizeMode(int mode)
+{
+  const int normalizedMode = mode == 1 ? 1 : 0;
+  if (m_objectOrganizeMode == normalizedMode)
+    return;
+
+  m_objectOrganizeMode = normalizedMode;
+  ensureValidObjectSelection(true);
+  // S1: see setShowAllObjects -- the silent selection revalidation rides the
+  // selection cluster so the transform panel tracks it.
+  emitSelectionClusterChanged();
+}
+
+bool EditorViewModel::addPlate()
+{
+  if (!canAddPlate())
+    return false;
+  // v5.16 (UNDO-03): plate ops enter the undo stack. The BEFORE snapshot is
+  // captured here (upstream truth: "add partplate" takes a whole-model
+  // snapshot, PartPlate.cpp:7060); setAfterState + push happen post-success.
+  PlateCommand *cmd = m_undoManager
+      ? new PlateCommand(PlateCommand::AddPlate, projectService_, this)
+      : nullptr;
+  if (projectService_->addPlate())
+  {
+    if (cmd)
+    {
+      cmd->setAfterState();
+      m_undoManager->push(cmd);
+    }
+    rebuildObjectEntriesFromService();
+    emit stateChanged();
+    return true;
+  }
+  delete cmd;
+  return false;
+}
+
+bool EditorViewModel::canAddPlate() const
+{
+  return projectService_ && plateCount() < maxPlateCount();
+}
+
+bool EditorViewModel::deletePlate(int plateIndex)
+{
+  if (!canDeletePlate(plateIndex))
+    return false;
+  // v5.16 (UNDO-03): DeletePlate embeds per-object 3MF snapshots for the
+  // plate's members in the BEFORE capture (upstream "delete partplate",
+  // PartPlate.cpp:14074) so undo restores them with mesh fidelity.
+  PlateCommand *cmd = m_undoManager
+      ? new PlateCommand(PlateCommand::DeletePlate, projectService_, this)
+      : nullptr;
+  if (projectService_->deletePlate(plateIndex))
+  {
+    if (cmd)
+    {
+      cmd->setAfterState();
+      m_undoManager->push(cmd);
+    }
+    invalidateAllSliceResults();
+    rebuildObjectEntriesFromService();
+    // R-P1.I: the service may switch the current plate internally; without a
+    // mesh refresh the viewport kept rendering the DELETED plate's meshes
+    // (setCurrentPlateIndex() refreshes -- this path must too). Also revalidate
+    // the selection, which can point past the remaining objects.
+    ensureValidObjectSelection(true);
+    refreshMeshCacheAndFitHint();
+    // S1: a delete can renumber plates and switch the current one -- the
+    // narrow switch signal rides with the topology fanout.
+    emit currentPlateIndexChanged();
+    emitSceneTopologyClusterChanged();
+    return true;
+  }
+  delete cmd;
+  return false;
+}

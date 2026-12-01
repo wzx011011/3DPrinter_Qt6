@@ -1,0 +1,1649 @@
+// X3 (ObjectList::boolean combine): the CSGMesh headers pull oneTBB, whose
+// profiling.h uses `emit` as an identifier - Qt's empty `emit` macro (defined
+// by ProjectService.h -> QObject and every Qt header after it) breaks it
+// (C2059 inside tbb/profiling.h). This file cannot use the CameraStream.cpp-
+// style `#undef emit` (it writes `emit projectChanged()` throughout), so the
+// TBB-touching headers are included BEFORE any Qt-bearing header instead.
+#include <libslic3r/Point.hpp>                          // Transform3f/Eigen aliases
+#include <libslic3r/CSGMesh/ModelToCSGMesh.hpp>        // X3: model_to_csgmesh
+#include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
+
+#include "core/services/ProjectService.h"
+#include "core/services/project/ProjectServiceInternal.h"
+#include "core/rendering/SceneRenderStore.h"
+#include "core/services/StepMeshPrompt.h"
+
+#include "core/util/PrintableArea.h"  // owzx::flatPointCoords (MP8 bed geometry parse)
+
+#include "core/services/PresetService.h"  // G-13: project-embedded presets
+
+#include <QFileInfo>
+#include <QFile>
+#include <QDir>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QDebug>
+#include <QVariant>
+#include <QSet>
+#include <QRegularExpression>
+#include <QTextStream>
+#include <QTemporaryDir>
+#include <QUrl>
+#include <QTemporaryFile>
+#include <QDataStream>
+#include <QImage>
+#include <QPainter>
+#include <QBuffer>
+#include <QThread>
+#include <algorithm>
+#include <map>
+#include <QMetaObject>
+#include <QPointer>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QtConcurrent/QtConcurrentRun>
+#include <limits>
+#include <cstdint>
+#include <set>
+#include <unordered_set>
+#include <QtMath>
+#include <cmath>
+
+#include <libslic3r/Model.hpp>
+#include <libslic3r/Preset.hpp>  // G-13: project-embedded presets
+#include <libslic3r/Utils.hpp>
+#include <libslic3r/TriangleMesh.hpp>
+#include <libslic3r/TriangleMeshDeal.hpp>
+#include <libslic3r/TriangleSelector.hpp>
+#include <libslic3r/QuadricEdgeCollapse.hpp>
+#include <libslic3r/Format/3mf.hpp>
+#include <libslic3r/Format/bbs_3mf.hpp>
+#include <libslic3r/Format/DRC.hpp>
+#include <libslic3r/Format/STL.hpp>
+#include <libslic3r/PrintConfig.hpp>
+#include <libslic3r/Emboss.hpp>
+#include <libslic3r/TextConfiguration.hpp>
+#include <libslic3r/Orient.hpp>
+#include <libslic3r/ModelArrange.hpp>
+#include <libslic3r/Arrange.hpp>
+#include <libslic3r/ClipperUtils.hpp>
+#include <libslic3r/GCode/WipeTower.hpp>
+#include <libslic3r/TriangleMeshSlicer.hpp>
+#include <libslic3r/MeshBoolean.hpp>
+#include <libslic3r/Geometry.hpp>
+#include <libslic3r/CutUtils.hpp>
+#include <libslic3r/Semver.hpp>
+#include <libslic3r/SLA/Hollowing.hpp>   // Phase HOLLOW: sla::DrainHole for hollow gizmo
+#include <libslic3r/miniz_extension.hpp>  // Phase 97: open_zip_reader/close_zip_reader for thumbnail extraction
+#include <cstring> // memcpy
+
+// Phase 97 (THUMBRT-01): forward declaration -- the definition (with full
+// root-cause writeup) is below near qimageToThumbnailData. The model-load
+// read blocks (loadFile/loadProject) call it before the definition site.
+
+using namespace OWzx::ProjectInternal;
+
+QStringList ProjectService::objectNames() const
+{
+  return objectNames_;
+}
+
+QStringList ProjectService::plateNames() const
+{
+  QStringList names;
+  if (!m_plateList)
+    return names;
+  for (int i = 0; i < m_plateList->plateCount(); ++i) {
+    const OWzx::PartPlate *p = m_plateList->plate(i);
+    names << QString::fromStdString(p ? p->name() : std::string());
+  }
+  return names;
+}
+
+QString ProjectService::objectModuleName(int index) const
+{
+  if (index < 0 || index >= objectModuleNames_.size())
+    return {};
+  return objectModuleNames_[index];
+}
+
+bool ProjectService::setCurrentPlateIndex(int index)
+{
+  if (!m_plateList || index < 0 || index >= m_plateList->plateCount())
+    return false;
+  if (m_plateList->currentPlateIndex() == index)
+    return true;
+  m_plateList->setCurrentPlateIndex(index);
+  emit plateSelectionChanged();
+  return true;
+}
+
+// MP6 (dev plan 多盘 2026-10-20): upstream moves every plate's instances
+// with the plate whenever the grid reflows (update_all_plates_pos_and_size
+// with_instance_move=true, PartPlate.cpp:5141-5161; the Orca reflow
+// reload_all_objects note at :4684-4686). The Qt6 membership sets already
+// travel with the plates (erase+reindex), but the OBJECTS' world positions
+// are the visual and decode truth -- without this shift a deleted middle
+// plate leaves its successors' models floating at stale grid slots, and any
+// later position-decoded rebuild (arrange / membership pass) would re-home
+// them onto the wrong plates. Positions are (x, height, z=slic3r Y) -- the
+// same convention the delete-plate dock teleport uses.
+void ProjectService::shiftObjectsForPlateReflow(
+    int oldCount, const QList<int> &oldToNewPlateIndex)
+{
+  if (!m_plateList || oldToNewPlateIndex.size() != oldCount)
+    return;
+  const int newCount = m_plateList->plateCount();
+  const double w = m_plateList->plateWidth();
+  const double d = m_plateList->plateDepth();
+  if (w <= 0.0 || d <= 0.0)
+    return;
+  for (int oldIdx = 0; oldIdx < oldCount; ++oldIdx) {
+    const int newIdx = oldToNewPlateIndex.value(oldIdx, -1);
+    if (newIdx < 0 || newIdx >= newCount || newIdx == oldIdx)
+      continue;
+    double oldX = 0.0, oldY = 0.0, newX = 0.0, newY = 0.0;
+    OWzx::PartPlateGridLayout::gridOffset(oldIdx, oldCount, w, d, &oldX, &oldY);
+    OWzx::PartPlateGridLayout::gridOffset(newIdx, newCount, w, d, &newX, &newY);
+    const float dx = float(newX - oldX);
+    const float dy = float(newY - oldY);
+    if (std::abs(dx) < 1e-6f && std::abs(dy) < 1e-6f)
+      continue;
+    // Read AFTER the list update -- the membership sets already sit at the
+    // new indexes, so this plate's members are the survivors to move.
+    // gridOffset Y is the slic3r-space row stride while objectPosition()
+    // reports GL coords (slic3r.y = -GL.z, setObjectPosition), so the row
+    // delta NEGATES on the way into the GL z slot.
+    const QList<int> objects = m_plateList->objectIndicesOnPlate(newIdx);
+    for (int objIdx : objects) {
+      const QVector3D pos = objectPosition(objIdx);
+      setObjectPosition(objIdx, pos.x() + dx, pos.y(), pos.z() - dy);
+    }
+  }
+}
+
+bool ProjectService::addPlate()
+{
+  if (loading_ || !m_plateList)
+    return false;
+
+  const int oldCount = m_plateList->plateCount();
+  OWzx::PartPlate *p = m_plateList->createPlate();
+  if (!p)
+    return false;  // kMaxPlateCount reached
+  // MP6: appending a plate can flip the sudoku column count (e.g. 4 -> 5
+  // plates re-wraps the grid); every surviving plate keeps its index but
+  // its slot may move -- shift the member objects with it.
+  QList<int> identity;
+  identity.reserve(oldCount);
+  for (int k = 0; k < oldCount; ++k)
+    identity.append(k);
+  shiftObjectsForPlateReflow(oldCount, identity);
+  // GAP-7 (upstream PartPlate.cpp:3581): new plates are UNNAMED -- upstream
+  // leaves m_name empty and the UI falls back to a positional label. The Qt6
+  // consumers already do that (PreparePage plate card shows "Plate N +
+  // Untitled"; the JSON save falls back for display; the 3MF writes an empty
+  // plate_name like upstream store_to_3mf_structure).
+  // The rename action (renamePlate / the plate-name dialog) still names it.
+
+  emit projectChanged();
+  emit plateDataLoaded(m_plateList->plateCount());
+  return true;
+}
+
+bool ProjectService::deletePlate(int plateIndex)
+{
+  if (loading_ || !m_plateList)
+    return false;
+
+  const int prevCurrent = m_plateList->currentPlateIndex();
+  // PLATE-PRINT-LIFECYCLE (batch 2): capture the stable print identity BEFORE
+  // removal so identity-keyed stores (SliceService persistent Print slot and
+  // per-plate result) can release their entries; identities are never reused.
+  const int removedPrintIndex = platePrintIndex(plateIndex);
+  // PLATE-DELETE-DOCK (GAP-2): capture the dying plate's memberships so the
+  // orphaned objects can be moved to the upstream unprintable dock slot
+  // (PartPlate.cpp:3761 teleport + :3810 move_instances_to) after the plate
+  // leaves the list.
+  std::set<std::pair<int, int>> orphanedInstances;
+  if (const OWzx::PartPlate *dying = m_plateList->plate(plateIndex))
+    orphanedInstances = dying->objToInstanceSet();
+  if (!m_plateList->deletePlate(plateIndex))
+    return false;  // refuses last plate / invalid index
+
+  // MP6: plates after the deleted one slide down an index (and the column
+  // count may re-wrap) -- shift their member objects to the new slots so
+  // world positions keep matching the plates they belong to.
+  {
+    const int oldCount = m_plateList->plateCount() + 1;
+    QList<int> remap;
+    remap.reserve(oldCount);
+    for (int k = 0; k < oldCount; ++k)
+      remap.append(k < plateIndex ? k : (k == plateIndex ? -1 : k - 1));
+    shiftObjectsForPlateReflow(oldCount, remap);
+  }
+
+  // Physically move each fully-orphaned object to the dock slot one grid
+  // position past the last plate (upstream compute_origin_for_unprintable,
+  // PartPlate.cpp:3196-3202) so later rebuildPlateMembership /
+  // rebuildPlatesAfterArrangement passes cannot silently reabsorb it.
+  // Per-instance orphans whose object still has another plate membership are
+  // left untouched (Qt6 moves whole objects).
+  if (!orphanedInstances.empty())
+  {
+    const Slic3r::Vec3d dock =
+        m_plateList->computeOrigin(m_plateList->plateCount(),
+                                   m_plateList->plateCols());
+    std::set<int> dockedObjects;
+    for (const auto &key : orphanedInstances)
+    {
+      const int objIdx = key.first;
+      if (dockedObjects.count(objIdx) > 0)
+        continue;
+      dockedObjects.insert(objIdx);
+      if (plateIndexForObject(objIdx) >= 0)
+        continue;  // another instance of the object still lives on a plate
+      // GL(X,Z,Y) -> slic3r(X,Y,Z): GL.y carries the slic3r z (keep 0).
+      setObjectPosition(objIdx, float(dock.x()), 0.0f, float(dock.y()));
+    }
+  }
+
+  if (removedPrintIndex >= 0)
+    emit plateRemoved(removedPrintIndex);
+  emit projectChanged();
+  emit plateDataLoaded(m_plateList->plateCount());
+  if (m_plateList->currentPlateIndex() != prevCurrent)
+    emit plateSelectionChanged();
+  return true;
+}
+
+bool ProjectService::renamePlate(int plateIndex, const QString &newName)
+{
+  if (loading_ || !m_plateList)
+    return false;
+  if (!m_plateList->renamePlate(plateIndex, newName.toStdString()))
+    return false;
+  emit projectChanged();
+  return true;
+}
+
+bool ProjectService::removeAllOnPlate(int plateIndex)
+{
+  if (loading_ || !m_plateList)
+    return false;
+  if (plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return false;
+
+  const QList<int> objs = m_plateList->objectIndicesOnPlate(plateIndex);
+  if (objs.isEmpty())
+    return true;
+
+  // Delete objects in reverse order to keep indices stable
+  QList<int> sorted = objs;
+  std::sort(sorted.begin(), sorted.end(), std::greater<int>());
+  for (int objIdx : sorted)
+    deleteObject(objIdx);
+
+  return true;
+}
+
+bool ProjectService::isPlateLocked(int plateIndex) const
+{
+  if (!m_plateList)
+    return false;
+  const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  return p ? p->isLocked() : false;
+}
+
+bool ProjectService::setPlateLocked(int plateIndex, bool locked)
+{
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return false;
+  m_plateList->setPlateLocked(plateIndex, locked);
+  emit projectChanged();
+  return true;
+}
+
+// ── v3.0 Phase 17: plate lifecycle completion (PLATE-03/04/05) ──────────
+
+bool ProjectService::isPlatePrintable(int plateIndex) const
+{
+  if (!m_plateList) return false;
+  const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  return p ? p->isPrintable() : false;
+}
+
+bool ProjectService::setPlatePrintable(int plateIndex, bool printable)
+{
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return false;
+  m_plateList->setPlatePrintable(plateIndex, printable);
+  emit projectChanged();
+  return true;
+}
+
+// ── Plate print-volume geometry (PLATE-PRINT-LIFECYCLE batch 1) ────────────
+
+void ProjectService::attachPlateInstanceBounds()
+{
+  if (!m_plateList)
+    return;
+  // Upstream PartPlateList derives instance world bounds from m_model inside
+  // notify_instance_update (PartPlate.cpp:4198-4250,
+  // ModelObject::instance_bounding_box). Qt6 injects the same source so
+  // PartPlateList stays free of the Model type; this service owns model_,
+  // so the provider is re-attached wherever m_plateList is (re)created.
+  m_plateList->setInstanceBoundsFn(
+      [this](int objectIndex, int instanceIndex) -> Slic3r::BoundingBoxf3 {
+        if (!model_ || objectIndex < 0 ||
+            size_t(objectIndex) >= model_->objects.size())
+          return Slic3r::BoundingBoxf3();
+        const Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+        if (!obj || instanceIndex < 0 ||
+            instanceIndex >= int(obj->instances.size()))
+          return Slic3r::BoundingBoxf3();
+        return obj->instance_bounding_box(size_t(instanceIndex));
+      });
+}
+
+int ProjectService::plateIndexAtPoint(double x, double y) const
+{
+  if (!m_plateList)
+    return -1;
+  // Bed-plane point (z=0): the plate bounding box is built from shape points
+  // at z=0 (upstream calc_bounding_boxes, PartPlate.cpp:349-356), so the
+  // upstream point test only holds on the bed plane.
+  const OWzx::PartPlateList::InstanceHit hit =
+      m_plateList->findInstanceAt(Slic3r::Vec3d(x, y, 0.0));
+  return hit.plateIndex;
+}
+
+int ProjectService::platePrintIndex(int plateIndex) const
+{
+  const OWzx::PartPlate *p = m_plateList ? m_plateList->plate(plateIndex) : nullptr;
+  return p ? p->printIndex() : -1;
+}
+
+int ProjectService::plateIndexForPrintIndex(int printIndex) const
+{
+  if (!m_plateList || printIndex < 0)
+    return -1;
+  for (int plateIndex = 0; plateIndex < m_plateList->plateCount(); ++plateIndex) {
+    const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+    if (p && p->printIndex() == printIndex)
+      return plateIndex;
+  }
+  return -1;
+}
+
+bool ProjectService::isPlateReadyForSlice(int plateIndex) const
+{
+  if (!m_plateList) return false;
+  const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  return p && p->canSlice();
+}
+
+bool ProjectService::currentPlateCanSlice() const
+{
+  return isPlateReadyForSlice(currentPlateIndex());
+}
+
+// B3 all-plates aggregate readiness bridges (PartPlate.cpp:4989-5044).
+bool ProjectService::isAllSliceResultsValid() const
+{
+  return m_plateList && m_plateList->isAllSliceResultsValid();
+}
+
+bool ProjectService::isAllSliceResultsReadyForPrint() const
+{
+  return m_plateList && m_plateList->isAllSliceResultsReadyForPrint();
+}
+
+bool ProjectService::isAllSliceResultReadyForExport() const
+{
+  return m_plateList && m_plateList->isAllSliceResultReadyForExport();
+}
+
+void ProjectService::setPlateSliceResultValid(int plateIndex, bool valid)
+{
+  if (!m_plateList) return;
+  OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  if (p) p->setSliceResultValid(valid);
+}
+
+void ProjectService::setAllSliceResultsValid(bool valid)
+{
+  if (!m_plateList) return;
+  for (int i = 0; i < m_plateList->plateCount(); ++i) {
+    OWzx::PartPlate *p = m_plateList->plate(i);
+    if (p) p->setSliceResultValid(valid);
+  }
+}
+
+// v3.2 Phase 31 (FMAP-03, Manual mode) + v4.5 Phase 107 (FMAP-02): per-plate
+// filament->extruder mapping. `mode` is the widened 4-value FilamentMapMode
+// (cast to int for the Q_INVOKABLE boundary; QML/Phase 110 popup will pass the
+// enum-named constants). The int overload on PartPlate::setFilamentMapMode
+// accepts the raw value here.
+bool ProjectService::setPlateFilamentMap(int plateIndex, int mode, const QList<int>& maps)
+{
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return false;
+  OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  if (!p) return false;
+  std::vector<int> vmaps(maps.begin(), maps.end());
+  p->setFilamentMapMode(mode);
+  p->setFilamentMaps(vmaps);
+  emit projectChanged();
+  return true;
+}
+
+// Phase 110 (FMAP-03): mode-only write path. Reuses the existing plate-write
+// plumbing by reading the current maps and delegating to setPlateFilamentMap.
+// The clamp at PartPlate::setFilamentMapMode(int) (R-02 / FP-04) guards the
+// int boundary, so out-of-range modes resolve to fmmDefault before the write.
+bool ProjectService::setPlateFilamentMapMode(int plateIndex, int mode)
+{
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return false;
+  const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  if (!p) return false;
+  // Preserve the existing per-extruder map; only the mode changes.
+  QList<int> currentMaps;
+  const std::vector<int> &v = p->filamentMaps();
+  for (int m : v) currentMaps.append(m);
+  return setPlateFilamentMap(plateIndex, mode, currentMaps);
+}
+
+int ProjectService::plateFilamentMapMode(int plateIndex) const
+{
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return int(OWzx::FilamentMapMode::fmmAutoForFlush);  // default Auto
+  const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  return p ? int(p->filamentMapMode())
+           : int(OWzx::FilamentMapMode::fmmAutoForFlush);
+}
+
+QList<int> ProjectService::plateFilamentMaps(int plateIndex) const
+{
+  QList<int> result;
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return result;
+  const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  if (!p) return result;
+  const std::vector<int> &v = p->filamentMaps();
+  for (int m : v) result.append(m);
+  return result;
+}
+
+QStringList ProjectService::plateFilamentColours() const
+{
+  // Phase 222 (FIL-COLOUR): prefer the active filament colours synced from
+  // PresetService (setActiveFilamentColours). These come from the loaded
+  // filament presets' default_filament_colour, which is where the user's
+  // actual filament colours live (the plate-local config rarely carries
+  // filament_colour). Falls back to the plate config, then a single default.
+  if (!m_activeFilamentColours.isEmpty())
+    return m_activeFilamentColours;
+  const Slic3r::DynamicPrintConfig *cfg = plateDynamicConfig(currentPlateIndex());
+  if (cfg) {
+    const auto *opt = cfg->option<Slic3r::ConfigOptionStrings>("filament_colour");
+    if (opt) {
+      QStringList colours;
+      colours.reserve(int(opt->values.size()));
+      for (const std::string &c : opt->values)
+        colours.append(QString::fromStdString(c));
+      if (!colours.isEmpty())
+        return colours;
+    }
+  }
+  return QStringList{QStringLiteral("#F2754E")};
+}
+
+int ProjectService::filamentCount() const
+{
+  // Phase 222: prefer the active filament colour list length.
+  if (!m_activeFilamentColours.isEmpty())
+    return m_activeFilamentColours.size();
+  const Slic3r::DynamicPrintConfig *cfg = plateDynamicConfig(currentPlateIndex());
+  if (cfg) {
+    if (const auto *opt = cfg->option<Slic3r::ConfigOptionStrings>("filament_colour"))
+      return int(opt->values.size());
+  }
+  return 1;
+}
+
+// ── Hollow / drain hole editing (对齐上游 ModelObject::sla_drain_holes) ──────
+// Drain holes are stored mesh-local on ModelObject (libslic3r/Model.hpp:384),
+// typed sla::DrainHoles = vector<DrainHole{pos, normal, radius, height}>.
+// 3MF persistence is handled upstream (Format/3mf.cpp). Qt6 only reads/
+// writes the in-memory member; saving the project serializes automatically.
+
+int ProjectService::objectDrainHoleCount(int objectIndex) const
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)])
+    return 0;
+  return int(model_->objects[size_t(objectIndex)]->sla_drain_holes.size());
+}
+
+QVariantList ProjectService::objectDrainHoles(int objectIndex) const
+{
+  QVariantList holes;
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)])
+    return holes;
+  const Slic3r::sla::DrainHoles &dh = model_->objects[size_t(objectIndex)]->sla_drain_holes;
+  holes.reserve(int(dh.size()));
+  for (const Slic3r::sla::DrainHole &h : dh) {
+    QVariantMap m;
+    m.insert(QStringLiteral("px"), h.pos.x());
+    m.insert(QStringLiteral("py"), h.pos.y());
+    m.insert(QStringLiteral("pz"), h.pos.z());
+    m.insert(QStringLiteral("nx"), h.normal.x());
+    m.insert(QStringLiteral("ny"), h.normal.y());
+    m.insert(QStringLiteral("nz"), h.normal.z());
+    m.insert(QStringLiteral("radius"), h.radius);
+    m.insert(QStringLiteral("height"), h.height);
+    holes.append(m);
+  }
+  return holes;
+}
+
+bool ProjectService::appendObjectDrainHole(int objectIndex, float px, float py, float pz,
+                                               float nx, float ny, float nz,
+                                               float radius, float height)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)]) {
+    lastError_ = tr("Invalid hollow target");
+    return false;
+  }
+  // Normalize the hole normal (upstream DrainHole expects a unit normal).
+  float nlen = std::sqrt(nx * nx + ny * ny + nz * nz);
+  if (nlen < 1e-6f) {
+    lastError_ = tr("Hole normal is degenerate");
+    return false;
+  }
+  nx /= nlen; ny /= nlen; nz /= nlen;
+  Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+  obj->sla_drain_holes.emplace_back(
+      Slic3r::Vec3f(px, py, pz), Slic3r::Vec3f(nx, ny, nz), radius, height);
+  lastError_.clear();
+  emit projectChanged();
+  return true;
+}
+
+bool ProjectService::clearObjectDrainHoles(int objectIndex)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)]) {
+    lastError_ = tr("Invalid hollow target");
+    return false;
+  }
+  Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+  obj->sla_drain_holes.clear();
+  lastError_.clear();
+  emit projectChanged();
+  return true;
+}
+
+bool ProjectService::movePlate(int oldIndex, int newIndex)
+{
+  if (loading_ || !m_plateList) return false;
+  const int prevCurrent = m_plateList->currentPlateIndex();
+  const int count = m_plateList->plateCount();
+  // MP6: the reorder map the index shift produces (mirrors the in-between
+  // element shifts PartPlateList::movePlate performs).
+  QList<int> remap;
+  remap.reserve(count);
+  for (int k = 0; k < count; ++k) {
+    if (k == oldIndex) remap.append(newIndex);
+    else if (oldIndex < newIndex && k > oldIndex && k <= newIndex) remap.append(k - 1);
+    else if (oldIndex > newIndex && k >= newIndex && k < oldIndex) remap.append(k + 1);
+    else remap.append(k);
+  }
+  if (!m_plateList->movePlate(oldIndex, newIndex)) return false;
+  shiftObjectsForPlateReflow(count, remap);
+  emit projectChanged();
+  emit plateDataLoaded(m_plateList->plateCount());
+  if (m_plateList->currentPlateIndex() != prevCurrent)
+    emit plateSelectionChanged();
+  return true;
+}
+
+bool ProjectService::clonePlate(int sourceIndex)
+{
+  // D-06: deep copy including ModelObjects (upstream duplicate_plate).
+  if (loading_ || !m_plateList) return false;
+  if (sourceIndex < 0 || sourceIndex >= m_plateList->plateCount()) return false;
+
+  const OWzx::PartPlate *src = m_plateList->plate(sourceIndex);
+  if (!src) return false;
+
+  // Create the destination plate.
+  OWzx::PartPlate *dst = m_plateList->createPlate();
+  if (!dst) return false;  // kMaxPlateCount reached
+
+  // Copy plate metadata from source.
+  std::string newName = src->name();
+  if (newName.empty()) newName = "Plate";
+  newName += " (copy)";
+  dst->setName(newName);
+  dst->setLocked(src->isLocked());
+  dst->setPrintable(src->isPrintable());
+  dst->setBedType(src->bedType());
+  dst->setPrintSequence(src->printSequence());
+  dst->setSpiralMode(src->spiralMode());
+  dst->setFirstLayerSeqChoice(src->firstLayerSeqChoice());
+  dst->setFirstLayerSeqOrder(src->firstLayerSeqOrder());
+  dst->setOtherLayersSeqChoice(src->otherLayersSeqChoice());
+  dst->setOtherLayersSeqEntries(src->otherLayersSeqEntries());
+  dst->config() = src->config();
+
+  // Deep-copy the objects onto the destination plate. Reuse duplicateObject to
+  // clone the ModelObject + parallel-array metadata. duplicateObject's two
+  // branches differ: the HAS branch appends a new ModelObject (no plate
+  // membership set), while the mock branch INSERTS at sourceIndex+1 (shifting
+  // higher indices up) AND adds the new object to currentPlate(). To make the
+  // mock branch target dst (not whatever current happens to be), temporarily
+  // switch current to dst for the duration of the loop. Iterate source indices
+  // DESCENDING so the mock branch's index-shift doesn't invalidate unprocessed
+  // lower indices. (HAS appends to the end, so descending is a no-op there but
+  // harmless.) After each duplicate, dst->addInstance(dupIdx, 0) ensures the
+  // HAS path assigns membership (the mock path already added it via the
+  // currentPlate() route; the std::set membership dedupes the duplicate pair).
+  const int savedCurrent = m_plateList->currentPlateIndex();
+  m_plateList->setCurrentPlateIndex(dst->plateIndex());
+  QList<int> srcObjs = m_plateList->objectIndicesOnPlate(sourceIndex);
+  std::sort(srcObjs.begin(), srcObjs.end(), std::greater<int>());
+  for (int srcObjIdx : srcObjs) {
+    const int modelCountBefore = int(model_ ? model_->objects.size() : 0);
+    const int dupIdx = duplicateObject(srcObjIdx);  // returns new object index
+    if (dupIdx >= 0) {
+      dst->addInstance(dupIdx, 0);
+    } else {
+      // Fallback: derive new index from model object-count growth.
+      const int modelCountAfter = int(model_ ? model_->objects.size() : 0);
+      if (modelCountAfter > modelCountBefore)
+        dst->addInstance(modelCountAfter - 1, 0);
+    }
+  }
+  m_plateList->setCurrentPlateIndex(savedCurrent);
+
+  emit projectChanged();
+  emit plateDataLoaded(m_plateList->plateCount());
+  return true;
+}
+
+QList<int> ProjectService::plateObjectIndices(int plateIndex) const
+{
+  if (!m_plateList)
+    return {};
+  return m_plateList->objectIndicesOnPlate(plateIndex);
+}
+
+QList<int> ProjectService::currentPlateObjectIndices() const
+{
+  if (!m_plateList)
+    return {};
+  return m_plateList->objectIndicesOnPlate(m_plateList->currentPlateIndex());
+}
+
+int ProjectService::plateObjectCount(int index) const
+{
+  if (!m_plateList || index < 0 || index >= m_plateList->plateCount())
+    return 0;
+  return m_plateList->objectIndicesOnPlate(index).size();
+}
+
+int ProjectService::plateIndexForObject(int objectIndex) const
+{
+  if (objectIndex < 0 || objectIndex >= objectNames_.size())
+    return -1;
+  if (!m_plateList)
+    return -1;
+  const int found = m_plateList->plateIndexForObject(objectIndex);
+  if (found >= 0)
+    return found;
+  // Preserve previous single-plate fallback behavior: an unassigned object on a
+  // single-plate project is considered to be on plate 0.
+  if (m_plateList->plateCount() == 1)
+    return 0;
+  return -1;
+}
+
+void ProjectService::setObjectPlateForIndex(int objectIndex, int plateIndex)
+{
+  if (objectIndex < 0 || objectIndex >= objectNames_.size())
+    return;
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return;
+
+  // Remove the object from every plate it currently belongs to (whole-object move,
+  // preserving the previous per-object semantics). Instance-level model: erase all
+  // (obj, inst) pairs for this object across all plates.
+  for (int i = 0; i < m_plateList->plateCount(); ++i) {
+    OWzx::PartPlate *p = m_plateList->plate(i);
+    if (!p)
+      continue;
+    // Collect then erase (cannot mutate set while iterating it).
+    std::vector<std::pair<int, int>> toErase;
+    for (const auto &pair : p->objToInstanceSet())
+      if (pair.first == objectIndex)
+        toErase.push_back(pair);
+    for (const auto &pair : toErase)
+      p->removeInstance(pair.first, pair.second);
+  }
+
+  // Add the object to the target plate (instance 0 — single-instance representation
+  // matching the previous per-object behavior).
+  OWzx::PartPlate *target = m_plateList->plate(plateIndex);
+  if (target)
+    target->addInstance(objectIndex, 0);
+
+  emit projectChanged();
+  emit plateDataLoaded(m_plateList->plateCount());
+}
+
+bool ProjectService::reassignPlateByPosition(int objectIndex)
+{
+  if (!m_plateList || !model_ || m_plateList->plateCount() <= 1)
+    return false;
+  if (m_plateList->plateWidth() <= 0 || m_plateList->plateDepth() <= 0)
+    return false;
+  if (objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return false;
+  const Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+  if (!obj)
+    return false;
+  const int plateCount = m_plateList->plateCount();
+  bool changed = false;
+  for (size_t inst = 0; inst < obj->instances.size(); ++inst)
+  {
+    const Slic3r::BoundingBoxf3 box = obj->instance_bounding_box(inst, false);
+    if (!box.defined)
+      continue;
+    const Slic3r::Vec3d c = box.center();
+    // Grid slot decode with the SAME stride/dead-zone-free formula the arrange
+    // and load paths use (PartPlateList::computePlateIndex).
+    const int target = m_plateList->computePlateIndex(c.x(), c.y());
+    if (target < 0 || target >= plateCount)
+      continue;  // docked / gap / past the cap: keep the current owner
+    int current = -1;
+    for (int i = 0; i < plateCount; ++i)
+    {
+      const OWzx::PartPlate *p = m_plateList->plate(i);
+      if (p && p->containsInstance(objectIndex, int(inst)))
+      {
+        current = i;
+        break;
+      }
+    }
+    if (current == target)
+      continue;
+    OWzx::PartPlate *dst = m_plateList->plate(target);
+    OWzx::PartPlate *src = current >= 0 ? m_plateList->plate(current) : nullptr;
+    if (!dst || dst->isLocked() || !dst->isPrintable())
+      continue;
+    if (src && (src->isLocked() || !src->isPrintable()))
+      continue;
+    if (src)
+      src->removeInstance(objectIndex, int(inst));
+    dst->addInstance(objectIndex, int(inst));
+    changed = true;
+  }
+  if (changed)
+  {
+    emit projectChanged();
+    emit plateDataLoaded(m_plateList->plateCount());
+  }
+  return changed;
+}
+
+bool ProjectService::orientObject(int objectIndex)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return false;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  if (!obj)
+    return false;
+  try
+  {
+    // Upstream applies the computed orientation to every ModelInstance
+    // (OrientJob::get_orient_mesh setter -> instance->rotate() +
+    // ensure_on_bed, OrientJob.cpp:295-299). The ModelObject overload of
+    // orient() rotates the *volumes* instead, which bakes the pose into the
+    // mesh: the instance rotation shown in the sidebar and tracked by
+    // TransformCommand never changes, so Ctrl+Z could not restore it (and
+    // after an earlier instance rotation, undo left the object tilted).
+    for (Slic3r::ModelInstance *instance : obj->instances)
+      Slic3r::orientation::orient(instance);
+    obj->invalidate_bounding_box();
+    obj->ensure_on_bed();
+    return true;
+  }
+  catch (const std::exception &e)
+  {
+    qDebug() << "orient failed for object" << objectIndex << ":" << e.what();
+    return false;
+  }
+}
+
+namespace {
+// PLATE-PRINT-LIFECYCLE (batch 5): wipe-tower min-depth table lookup, ported
+// verbatim from PartPlate::estimate_wipe_tower_size (PartPlate.cpp:1701-1734)
+// over WipeTower::min_depth_per_height ({100mm->20mm, 250mm->40mm}).
+float wipeTowerMinDepthForHeight(float maxHeight)
+{
+  float minDepth = 0.f;
+  auto iter = Slic3r::WipeTower::min_depth_per_height.begin();
+  while (iter != Slic3r::WipeTower::min_depth_per_height.end())
+  {
+    const auto curr = *iter;
+    // Tower height below the first table entry uses that entry's min depth.
+    if (curr.first >= maxHeight)
+    {
+      minDepth = curr.second;
+      break;
+    }
+    ++iter;
+    // Last entry reached: use its min depth.
+    if (iter == Slic3r::WipeTower::min_depth_per_height.end())
+    {
+      minDepth = curr.second;
+      break;
+    }
+    // Between two entries: linear interpolation.
+    const auto next = *iter;
+    if (next.first > maxHeight)
+    {
+      const float heightDiff = next.first - curr.first;
+      const float depthDiff = next.second - curr.second;
+      minDepth = curr.second + (maxHeight - curr.first) / heightDiff * depthDiff;
+      break;
+    }
+  }
+  return minDepth;
+}
+
+// Distinct extruder ids used by the plate's member volumes (the core of
+// upstream PartPlate::get_extruders, PartPlate.cpp:1355+ -- volume extruder
+// ids, no custom-gcode plates in the Qt6 model).
+std::set<int> collectPlateExtruders(const Slic3r::Model *model, const OWzx::PartPlate *plate)
+{
+  std::set<int> ids;
+  if (!model || !plate)
+    return ids;
+  for (const auto &pr : plate->objToInstanceSet())
+  {
+    if (pr.first < 0 || size_t(pr.first) >= model->objects.size())
+      continue;
+    const auto *obj = model->objects[size_t(pr.first)];
+    if (!obj)
+      continue;
+    for (const auto *vol : obj->volumes)
+    {
+      if (!vol)
+        continue;
+      // ModelConfig::option is the plain pointer accessor (not a template).
+      const auto *extOpt = static_cast<const Slic3r::ConfigOptionInt *>(
+          vol->config.option("extruder"));
+      const int ext = extOpt ? int(extOpt->getInt()) : 0;
+      ids.emplace(ext > 0 ? ext : 1);
+    }
+  }
+  return ids;
+}
+
+// Upstream ArrangeJob.cpp:296-304: a tower is needed when SOME OBJECT uses
+// more than one extruder (multi-color part / painted support material).
+bool plateHasMultiExtruderObject(const Slic3r::Model *model,
+                                 const OWzx::PartPlate *plate)
+{
+  if (!model || !plate)
+    return false;
+  for (const auto &pr : plate->objToInstanceSet())
+  {
+    if (pr.first < 0 || size_t(pr.first) >= model->objects.size())
+      continue;
+    const auto *obj = model->objects[size_t(pr.first)];
+    if (!obj)
+      continue;
+    std::set<int> ids;
+    for (const auto *vol : obj->volumes)
+    {
+      if (!vol)
+        continue;
+      const auto *extOpt = static_cast<const Slic3r::ConfigOptionInt *>(
+          vol->config.option("extruder"));
+      const int ext = extOpt ? int(extOpt->getInt()) : 0;
+      ids.emplace(ext > 0 ? ext : 1);
+      if (ids.size() > 1)
+        return true;
+    }
+  }
+  return false;
+}
+
+// Upstream PartPlateList::preprocess_exclude_areas (PartPlate.cpp:4586-4623):
+// the raw config-space exclude points are grouped into 4-point rectangles and
+// each rectangle becomes one virtual ArrangePolygon PER plate (bed_idx = j).
+void appendArrangeExcludeAreas(const OWzx::PartPlateList *plateList,
+                               Slic3r::ArrangePolygons &unselected)
+{
+  if (!plateList)
+    return;
+  const auto &raw = plateList->excludeAreas();
+  const int plateCount = plateList->plateCount();
+  // Review P3: a non-multiple-of-4 tail cannot form a rectangle -- upstream
+  // asserts on the grouping; warn and skip the tail instead.
+  if (raw.size() % 4 != 0)
+    qWarning("[Arrange] bed_exclude_area point count %lld is not a multiple "
+             "of 4; dropping the trailing %lld points",
+             static_cast<long long>(raw.size()),
+             static_cast<long long>(raw.size() % 4));
+  for (size_t i = 0; i + 3 < raw.size(); i += 4)
+  {
+    double minX = raw[i].x(), minY = raw[i].y();
+    double maxX = minX, maxY = minY;
+    for (size_t k = 1; k < 4; ++k)
+    {
+      minX = std::min(minX, raw[i + k].x());
+      maxX = std::max(maxX, raw[i + k].x());
+      minY = std::min(minY, raw[i + k].y());
+      maxY = std::max(maxY, raw[i + k].y());
+    }
+    const Slic3r::Polygon rect({
+        {Slic3r::scaled(minX), Slic3r::scaled(minY)},
+        {Slic3r::scaled(maxX), Slic3r::scaled(minY)},
+        {Slic3r::scaled(maxX), Slic3r::scaled(maxY)},
+        {Slic3r::scaled(minX), Slic3r::scaled(maxY)}});
+    for (int j = 0; j < plateCount; ++j)
+    {
+      Slic3r::arrangement::ArrangePolygon ap;
+      ap.poly.contour = rect;
+      ap.translation = Slic3r::Vec2crd(0, 0);
+      ap.rotation = 0.0f;
+      ap.is_virt_object = true;
+      ap.bed_idx = j;
+      ap.height = 1;
+      ap.name = "ExcludedRegion" + std::to_string(i / 4);
+      unselected.emplace_back(std::move(ap));
+    }
+  }
+}
+
+// WIPE-TOWER-BEDTEMP-GATE: upstream groups extruder ids by the filament
+// bed temperature (ArrangeJob.cpp:308-319 bedTemp2extruderIds). Qt6 reads
+// the per-extruder temps from the merged "bed_temp" coInts handed in via
+// the wipe-tower context; an extruder beyond the vector falls back to the
+// first entry (upstream ConfigOptionVector::get_at semantics).
+int extruderBedTemp(const QVariantMap &towerContext, int extruderId)
+{
+  const QVariantList temps = towerContext.value(
+      QStringLiteral("extruderBedTemps")).toList();
+  if (temps.isEmpty())
+    return 0;  // no data -> caller treats all extruders as same-temp
+  const int idx = extruderId - 1;
+  return temps.value(idx >= 0 && idx < temps.size() ? idx : 0).toInt();
+}
+
+// Upstream ArrangeJob::prepare_wipe_tower + PartPlate::estimate_wipe_tower_polygon
+// (ArrangeJob.cpp:279-359, PartPlate.cpp:1739-1777): per UNLOCKED plate, when
+// the prime tower is enabled, sequence print is by-layer, and the tower is
+// needed -- smooth timelapse, some object with multiple extruders, or
+// allow_multi_materials_on_same_plate with several extruders on the plate
+// (a single-extruder tower has zero depth upstream) -- emit a fixed
+// wipe-tower rectangle at wipe_tower_x/y clamped inside the plate, inflated
+// by the tower brim. Review P1-5: the tower parameters come from the GLOBAL
+// merged preset config handed in by the view model (upstream reads
+// preset_bundle, not the per-plate config -- the Qt6 plate config never
+// carries these keys in real flows). The allow_multi branch
+// groups the plate's extruders by their configured bed temperature
+// (extruderBedTemps from the context) exactly like upstream
+// bedTemp2extruderIds.
+float towerContextFloat(const QVariantMap &ctx, const char *key, float fallback)
+{
+  const QVariant value = ctx.value(QLatin1String(key));
+  if (!value.isValid())
+    return fallback;
+  bool ok = false;
+  const float parsed = value.toFloat(&ok);
+  return ok ? parsed : fallback;
+}
+
+QVariant towerContextPerPlate(const QVariantMap &ctx, const char *key, int bedid)
+{
+  const QVariant value = ctx.value(QLatin1String(key));
+  if (!value.isValid())
+    return {};
+  if (value.typeId() == QMetaType::Type::QVariantList) {
+    const QVariantList list = value.toList();
+    return list.isEmpty() ? QVariant()
+                          : list.value(size_t(bedid) < list.size() ? bedid : 0);
+  }
+  if (value.typeId() == QMetaType::Type::QString) {
+    const QStringList parts = value.toString().split(QLatin1Char(','),
+                                                     Qt::SkipEmptyParts);
+    if (parts.isEmpty())
+      return {};
+    const int idx = (bedid >= 0 && bedid < parts.size()) ? bedid : 0;
+    return parts.value(idx).trimmed();
+  }
+  return value;  // a plain per-plate scalar
+}
+
+// WIPE-TOWER-BEDTEMP-GATE: the per-plate "does this plate need the tower"
+// decision, extracted so the truth table is unit-testable through the
+// arrangeWipeTowerNeededForPlate test seam.
+bool wipeTowerNeededForPlate(const OWzx::PartPlate *pl,
+                             const Slic3r::Model *model,
+                             const QVariantMap &towerContext)
+{
+  // Upstream ArrangeJob.cpp:287: sequential print suppresses the tower on
+  // every path (the enable_prime_tower hard gate is checked by the caller).
+  if (pl->printSequence() != 0)  // 0 = by layer
+    return false;
+  // Upstream ArrangeJob.cpp:292: smooth timelapse always needs the tower.
+  if (towerContext.value(QStringLiteral("timelapse_type")).toInt()
+          == int(Slic3r::TimelapseType::tlSmooth))
+    return true;
+  // Upstream ArrangeJob.cpp:296-304: some OBJECT carries multiple extruders
+  // (multi-color part / painted supports) -- independent of allow_multi.
+  if (plateHasMultiExtruderObject(model, pl))
+    return true;
+  // Upstream ArrangeJob.cpp:308-319: with allow_multi_materials_on_same_plate
+  // the tower is needed when several extruders SHARE one bed temperature
+  // (extruderBedTemps grouping; no data = conservative same-temp assumption).
+  if (!towerContext.value(QStringLiteral("allow_multi_materials_on_same_plate")).toBool())
+    return false;
+  const std::set<int> extruders = collectPlateExtruders(model, pl);
+  if (extruders.size() <= 1)
+    return false;
+  std::map<int, int> bedTempExtruderCount;
+  for (int ext : extruders)
+    ++bedTempExtruderCount[extruderBedTemp(towerContext, ext)];
+  for (const auto &kv : bedTempExtruderCount) {
+    if (kv.second > 1)
+      return true;
+  }
+  return false;
+}
+
+void appendArrangeWipeTowers(const OWzx::PartPlateList *plateList,
+                             const Slic3r::Model *model,
+                             const QVariantMap &towerContext,
+                             Slic3r::ArrangePolygons &unselected)
+{
+  constexpr float kWipeTowerMargin = 1.f;  // libslic3r.h:88 WIPE_TOWER_MARGIN
+  if (!plateList || !model || towerContext.isEmpty())
+    return;
+  // Upstream ArrangeJob.cpp:286-287: an explicitly disabled prime tower
+  // means NO tower, regardless of the other gates.
+  const bool towerEnabled =
+      towerContext.value(QStringLiteral("enable_prime_tower")).toBool();
+  if (!towerEnabled)
+    return;
+  const bool smoothTimelapse =
+      towerContext.value(QStringLiteral("timelapse_type")).toInt()
+          == int(Slic3r::TimelapseType::tlSmooth);
+  const float towerWidth = towerContextFloat(towerContext, "prime_tower_width", 60.f);
+  const double primeVolume = towerContextFloat(towerContext, "prime_volume", 0.f);
+  const float towerBrim = towerContextFloat(towerContext, "prime_tower_brim_width", 0.f);
+  const int plateCount = plateList->plateCount();
+  int bedidUnlock = 0;
+  for (int bedid = 0; bedid < plateCount; ++bedid)
+  {
+    const OWzx::PartPlate *pl = plateList->plate(bedid);
+    if (!pl || pl->isLocked())
+      continue;  // locked beds keep their items fixed and get no virtual bed
+    const bool needTower = wipeTowerNeededForPlate(pl, model, towerContext);
+    if (needTower)
+    {
+      const QVariant xValue = towerContextPerPlate(towerContext, "wipe_tower_x", bedid);
+      const QVariant yValue = towerContextPerPlate(towerContext, "wipe_tower_y", bedid);
+      bool okX = false, okY = false;
+      const float x0 = xValue.toFloat(&okX);
+      const float y0 = yValue.toFloat(&okY);
+      if (okX && okY)
+      {
+        // Max member-object height (bounding_box_exact, upstream object loop).
+        const std::set<int> extruders = collectPlateExtruders(model, pl);
+        double maxHeight = 0.0;
+        for (const auto &pr : pl->objToInstanceSet())
+        {
+          if (pr.first < 0 || size_t(pr.first) >= model->objects.size())
+            continue;
+          const auto *obj = model->objects[size_t(pr.first)];
+          if (!obj)
+            continue;
+          maxHeight = std::max(obj->bounding_box_exact().size().z(), maxHeight);
+        }
+        double depth = extruders.size() <= 1 ? 0.0 : double(primeVolume);
+        if (smoothTimelapse || depth > 1e-6)  // upstream EPSILON
+          depth = std::max<double>(wipeTowerMinDepthForHeight(float(maxHeight)), depth);
+        const float margin = kWipeTowerMargin + towerBrim;
+        // Upstream clamps with plate_width - w - margin - brim; a degenerate
+        // (negative) range means the tower cannot fit -- keep the margin
+        // edge like the upstream formula would.
+        const float x = std::clamp(x0, margin,
+                                   std::max(margin, float(pl->width()) - towerWidth - margin - towerBrim));
+        const float y = std::clamp(y0, margin,
+                                   std::max(margin, float(pl->depth()) - float(depth) - margin - towerBrim));
+        Slic3r::arrangement::ArrangePolygon ap;
+        ap.poly.contour = Slic3r::Polygon({
+            {Slic3r::scaled(x - towerBrim), Slic3r::scaled(y - towerBrim)},
+            {Slic3r::scaled(x + towerWidth + towerBrim), Slic3r::scaled(y - towerBrim)},
+            {Slic3r::scaled(x + towerWidth + towerBrim), Slic3r::scaled(y + float(depth) + towerBrim)},
+            {Slic3r::scaled(x - towerBrim), Slic3r::scaled(y + float(depth) + towerBrim)}});
+        ap.bed_idx = bedidUnlock;
+        ap.setter = nullptr;  // do not move the wipe tower
+        ap.translation = Slic3r::Vec2crd(0, 0);
+        ap.name = "WipeTower";
+        ap.is_virt_object = true;
+        ap.is_wipe_tower = true;
+        unselected.emplace_back(std::move(ap));
+      }
+    }
+    ++bedidUnlock;
+  }
+}
+}  // namespace
+
+bool ProjectService::arrangeWipeTowerNeededForPlate(
+    int plateIndex, const QVariantMap &wipeTowerContext) const
+{
+  if (!m_plateList || !model_ || plateIndex < 0
+      || plateIndex >= m_plateList->plateCount()
+      || wipeTowerContext.value(QStringLiteral("enable_prime_tower")).toBool() == false)
+    return false;
+  return wipeTowerNeededForPlate(m_plateList->plate(plateIndex), model_,
+                                 wipeTowerContext);
+}
+
+void ProjectService::setBedSize(int width, int depth)
+{
+  if (width <= 0 || depth <= 0)
+    return;
+  m_bedWidthMm = width;
+  m_bedDepthMm = depth;
+  m_bedSizeKnown = true;
+  // Keep the plate list's grid geometry on the very same footprint, otherwise
+  // plate N is placed on a stride the renderer (which draws the preset bed)
+  // does not use. Height is preserved (printable_height is not the bed rect).
+  if (m_plateList)
+    m_plateList->setPlateSize(width, depth, m_plateList->plateHeight());
+}
+QString ProjectService::bedPrintableAreaString() const
+{
+  return QStringLiteral("0,0,%1,0,%1,%2,0,%2").arg(m_bedWidthMm).arg(m_bedDepthMm);
+}
+bool ProjectService::arrangeObjects(float spacing, bool allowRotation, bool alignY,
+                                          const QString &printableArea,
+                                          const QVariantMap &wipeTowerContext,
+                                          int onlyPlateIndex)
+{
+  if (!model_ || model_->objects.empty())
+    return false;
+
+  // Preserve the upstream all-locked contract: no instance may be moved
+  // when every existing plate is locked.
+  if (m_plateList && m_plateList->plateCount() > 0)
+  {
+    bool allLocked = true;
+    for (int i = 0; i < m_plateList->plateCount(); ++i)
+    {
+      const OWzx::PartPlate *plate = m_plateList->plate(i);
+      if (!plate || !plate->isLocked())
+      {
+        allLocked = false;
+        break;
+      }
+    }
+    if (allLocked)
+      return false;
+  }
+
+  try
+  {
+    Slic3r::ArrangeParams params;
+    params.min_obj_distance = static_cast<coord_t>(scale_(spacing));
+    params.allow_rotations = allowRotation;
+    params.align_to_y_axis = alignY;
+    params.parallel = false; // Run synchronously in Qt thread
+    params.progressind = [](unsigned, std::string) {}; // Suppress console output
+
+    // 容错 vfn：对齐上游 ArrangeJob::process() (ArrangeJob.cpp:585) 的处理方式 ——
+    // arrange 失败的 item（bed_idx<0，即 BIN_ID_UNFIT）不抛异常，而是保留原坐标。
+    // 默认 vfn 是 throw_if_out_of_bed（ModelArrange.hpp:20），会在任意 item 不可
+    // 摆放时抛 RuntimeError，使整个 arrange 失败。这里改为 no-op，让 arrange_objects
+    // 返回 false（apply_arrange_polys 检测到 bed_idx!=0 即返回 false），调用方据此
+    // 决定后续行为（保留模型当前坐标），而非崩溃/挂起切片 worker。
+    Slic3r::VirtualBedFn tolerantVfn = [](Slic3r::arrangement::ArrangePolygon &) {};
+
+    if (!printableArea.isEmpty())
+    {
+      // Parse "x1,y1;x2,y2;..." or "x1,y1,x2,y2,..." format
+      Slic3r::Points bed_shape;
+      const auto coords = printableArea.split(QLatin1Char(','));
+      for (int i = 0; i + 1 < coords.size(); i += 2)
+      {
+        bool okX = false, okY = false;
+        const coord_t x = static_cast<coord_t>(scale_(coords[i].trimmed().toDouble(&okX)));
+        const coord_t y = static_cast<coord_t>(scale_(coords[i + 1].trimmed().toDouble(&okY)));
+        if (okX && okY)
+          bed_shape.emplace_back(x, y);
+      }
+      if (bed_shape.size() >= 3)
+      {
+        Slic3r::BoundingBox bed_bb(bed_shape);
+        // Derive plate width/depth from the same bed bounding box used by arrange.
+        // Keep grid decoding in the same unscaled millimeter space.
+        if (m_plateList)
+        {
+          const double width_mm = unscale_(bed_bb.size().x());
+          const double depth_mm = unscale_(bed_bb.size().y());
+          m_plateList->setModel(model_);  // backref for rebuildPlatesAfterArrangement
+          m_plateList->setPlateSize(static_cast<int>(std::lround(width_mm)),
+                                    static_cast<int>(std::lround(depth_mm)), 0);
+        }
+        // Locked exclusion (D-29-10/D-29-9): upstream pins ArrangePolygon.bed_idx
+        // to locked plate index before arrange (PartPlate.cpp:5388-5396). Qt6's
+        // arrange_objects overload operates on the whole model without exposing
+        // the ArrangePolygon list, so the minimal-determinism path preserves
+        // locked membership via rebuildPlatesAfterArrangement(exceptLocked=true)
+        // instead. Full preprocess_arrange_polygon (fixed-item/non-selected
+        // branches) deferred per CONTEXT.
+        // 传入容错 vfn：失败 item 不抛，arrange_objects 返回 false 表示有 item 未摆放。
+        // 即使部分 item 未摆放，已成功摆放的 item 坐标已被 apply_arrange_polys 写回模型实例。
+        // PLATE-PRINT-LIFECYCLE (batch 5): mirror upstream ArrangeJob by feeding
+        // the fixed virtual objects (wipe towers + exclude areas) into arrange
+        // through the two-list overload instead of the no-excludes
+        // arrange_objects convenience wrapper (ArrangeJob.cpp:248-251, :337-359;
+        // PartPlate.cpp:4586, :1739-1777).
+        // MP7 (dev plan 多盘 2026-10-20): the full upstream arrange pipeline
+        // as a translation layer around the fork-locked engine. The nester
+        // core already assigns multi-bed bin ids (Arrange.cpp:1144
+        // binId() -> bed_idx); the fork only dropped the world-stride
+        // writeback (ModelArrange.cpp:99-107). So, exactly like upstream:
+        // 1. preprocess -- virtualize every instance into bed-0 coords by
+        //    subtracting its plate's grid offset (preprocess_arrange_polygon,
+        //    PartPlate.cpp:5654-5697); locked plates' instances join the
+        //    FIXED list instead (upstream pins their bed_idx,
+        //    PartPlate.cpp:5388-5396 -- they neither move nor rearrange).
+        // 2. arrange once against the bed bounding box; the core packs
+        //    overflow onto virtual bed 1..N.
+        // 3. postprocess -- bed_idx N maps back to world by adding slot N's
+        //    grid offset; plates are created to cover the used beds (cap
+        //    kMaxPlateCount, upstream create_plate returns -1 at the cap).
+        //    A BIN_ID_UNFIT item (bed_idx < 0, larger than the bed alone)
+        //    gets a fresh plate at the bed corner (upstream parks it on a
+        //    new plate, postprocess_arrange_polygon PartPlate.cpp:5930-5954);
+        //    only when the cap is exhausted does the tolerant behavior
+        //    (keep the original transform) remain.
+        // 4. rebuild membership from the new world positions -- the existing
+        //    rebuildPlatesAfterArrangement recycles trailing empty plates
+        //    (upstream ArrangeJob::finalize, PartPlate.cpp:6371-6417).
+        Slic3r::ModelInstancePtrs allInstances;
+        auto allInput = Slic3r::get_arrange_polys(*model_, allInstances);
+        Slic3r::ArrangePolygons fixedObstacles;
+        appendArrangeExcludeAreas(m_plateList.get(), fixedObstacles);
+        appendArrangeWipeTowers(m_plateList.get(), model_, wipeTowerContext,
+                                fixedObstacles);
+        Slic3r::ArrangePolygons arrangeInput;
+        Slic3r::ModelInstancePtrs arrangeInstances;
+        for (qsizetype i = 0; i < allInput.size(); ++i)
+        {
+          auto &ap = allInput[i];
+          const Slic3r::Vec2d offset = allInstances[size_t(i)]->get_offset().head<2>();
+          const int plateIdx = m_plateList
+              ? m_plateList->computePlateIndex(offset.x(), offset.y()) : 0;
+          // Plate-scoped arrange (upstream "selected plates"): instances on
+          // any other plate are neither moved nor treated as obstacles -- they
+          // are not on the bed being packed.
+          if (onlyPlateIndex >= 0 && plateIdx != onlyPlateIndex)
+            continue;
+          const bool locked = m_plateList && plateIdx >= 0
+              && plateIdx < m_plateList->plateCount()
+              && m_plateList->plate(plateIdx)->isLocked();
+          double offX = 0.0, offY = 0.0;
+          if (m_plateList && plateIdx >= 0 && plateIdx < m_plateList->plateCount())
+            OWzx::PartPlateGridLayout::gridOffset(
+                plateIdx, m_plateList->plateCount(),
+                m_plateList->plateWidth(), m_plateList->plateDepth(),
+                &offX, &offY);
+          // Virtualize into the bed-0 frame (gridOffset Y is already the
+          // slic3r negative-row convention).
+          ap.translation -= Slic3r::Vec2crd(scale_(offX), scale_(offY));
+          if (locked)
+            fixedObstacles.emplace_back(ap);  // pinned in place
+          else {
+            arrangeInput.emplace_back(ap);
+            arrangeInstances.emplace_back(allInstances[size_t(i)]);
+          }
+        }
+        if (arrangeInput.empty())
+          return false;  // nothing movable (everything locked/off-plate)
+        Slic3r::arrangement::arrange(arrangeInput, fixedObstacles, bed_bb, params);
+
+        // Create the plates the nester actually used (upstream
+        // postprocess_bed_index_for_selected's create_plate loop,
+        // PartPlate.cpp:5832-5878).
+        // Virtual bed N -> real plate. All-plates arrange: bed N is plate N.
+        // Plate-scoped arrange: bed 0 is the chosen plate and the overflow beds
+        // 1..N become NEW plates appended after the existing ones, so no other
+        // plate's objects are disturbed.
+        const int plateCountBefore = m_plateList ? m_plateList->plateCount() : 1;
+        const auto plateOfBed = [&](int bed) {
+          if (onlyPlateIndex < 0)
+            return bed;
+          return bed == 0 ? onlyPlateIndex : plateCountBefore + bed - 1;
+        };
+        int maxBedIdx = 0;
+        for (const auto &ap : arrangeInput)
+          maxBedIdx = std::max(maxBedIdx, plateOfBed(std::max(ap.bed_idx, 0)));
+        if (m_plateList)
+          while (m_plateList->plateCount() <= maxBedIdx
+                 && m_plateList->plateCount() < OWzx::kMaxPlateCount)
+            m_plateList->createPlate();
+        if (onlyPlateIndex >= 0 && m_plateList
+            && m_plateList->plateCount() != plateCountBefore)
+        {
+          // Appending plates can re-wrap the grid (sudoku column count); the
+          // untouched plates keep their index but their slot may move.
+          QList<int> identity;
+          identity.reserve(plateCountBefore);
+          for (int k = 0; k < plateCountBefore; ++k)
+            identity.append(k);
+          shiftObjectsForPlateReflow(plateCountBefore, identity);
+        }
+        const int plateCapacity = m_plateList ? m_plateList->plateCount() : 1;
+        const double plateW = m_plateList ? m_plateList->plateWidth() : 0.0;
+        const double plateD = m_plateList ? m_plateList->plateDepth() : 0.0;
+
+        bool allPlaced = true;
+        for (qsizetype i = 0; i < arrangeInput.size(); ++i)
+        {
+          auto &ap = arrangeInput[i];
+          int bed = ap.bed_idx;
+          if (bed < 0)
+          {
+            // BIN_ID_UNFIT: park on a fresh plate at the corner (upstream
+            // gives an oversized item its own plate).
+            if (m_plateList && m_plateList->plateCount() < OWzx::kMaxPlateCount)
+            {
+              m_plateList->createPlate();
+              bed = m_plateList->plateCount() - 1;
+              ap.translation = Slic3r::Vec2crd(
+                  bed_bb.min.x() + scale_(6.0),
+                  bed_bb.min.y() + scale_(6.0));
+            }
+            else
+            {
+              allPlaced = false;  // cap exhausted: keep the original transform
+              continue;
+            }
+          }
+          const int targetPlate = (ap.bed_idx < 0) ? bed : plateOfBed(bed);
+          if (targetPlate >= plateCapacity)
+          {
+            allPlaced = false;
+            continue;
+          }
+          double offX = 0.0, offY = 0.0;
+          OWzx::PartPlateGridLayout::gridOffset(targetPlate, plateCapacity, plateW, plateD,
+                                                &offX, &offY);
+          const Slic3r::Vec2crd world(ap.translation.x() + scale_(offX),
+                                      ap.translation.y() + scale_(offY));
+          arrangeInstances[size_t(i)]->apply_arrange_result(
+              world.cast<double>(), ap.rotation);
+        }
+        if (m_plateList && allPlaced)
+        {
+          // A plate-scoped arrange must not delete other plates (empty or not).
+          m_plateList->rebuildPlatesAfterArrangement(/*exceptLocked=*/true,
+                                                     /*recyclePlates=*/onlyPlateIndex < 0);
+          emit plateDataLoaded(m_plateList->plateCount());
+        }
+        return allPlaced;
+      }
+    }
+
+    // Fallback to InfiniteBed when no valid bed shape（同样用容错 vfn）
+    Slic3r::InfiniteBed bed;
+    const bool arranged = Slic3r::arrange_objects(*model_, bed, params, tolerantVfn);
+    // InfiniteBed has no bounding box, so we cannot derive a plate size and
+    // multi-plate distribution is not meaningful here (arrange packs onto one
+    // infinite bed). Skip the rebuild to avoid a divide-by-zero in
+    // computePlateIndex (plateStrideX/Y would be 0). The bed_bb path above
+    // handles the multi-plate case.
+    (void)arranged;
+    return arranged;
+  }
+  catch (const std::exception &e)
+  {
+    qDebug() << "arrange failed:" << e.what();
+    return false;
+  }
+}
+
+int ProjectService::fillBedWithInstances(int objectIndex, float spacing, bool allowRotation,
+                                         const QString &printableArea,
+                                         const QVariantMap &wipeTowerContext)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return -1;
+  Slic3r::ModelObject *object = model_->objects[size_t(objectIndex)];
+  if (!object || object->instances.empty())
+    return -1;
+
+  Slic3r::Points bedShape;
+  const auto coords = printableArea.split(QLatin1Char(','));
+  for (int i = 0; i + 1 < coords.size(); i += 2)
+  {
+    bool okX = false, okY = false;
+    const coord_t x = static_cast<coord_t>(scale_(coords[i].trimmed().toDouble(&okX)));
+    const coord_t y = static_cast<coord_t>(scale_(coords[i + 1].trimmed().toDouble(&okY)));
+    if (okX && okY)
+      bedShape.emplace_back(x, y);
+  }
+  if (bedShape.size() < 3)
+    return -1;
+  const Slic3r::BoundingBox bedBox(bedShape);
+
+  try
+  {
+    // The plate that holds the template instance is the plate being filled
+    // (FillBedJob::prepare selects the plate of the selected object).
+    const Slic3r::Vec2d templateOffset = object->instances.front()->get_offset().head<2>();
+    const int plateIdx = m_plateList
+        ? m_plateList->computePlateIndex(templateOffset.x(), templateOffset.y()) : 0;
+    if (m_plateList && plateIdx >= 0 && plateIdx < m_plateList->plateCount()
+        && m_plateList->plate(plateIdx)->isLocked())
+      return 0;
+    double offX = 0.0, offY = 0.0;
+    if (m_plateList && plateIdx >= 0 && plateIdx < m_plateList->plateCount())
+      OWzx::PartPlateGridLayout::gridOffset(plateIdx, m_plateList->plateCount(),
+                                            m_plateList->plateWidth(),
+                                            m_plateList->plateDepth(), &offX, &offY);
+    const Slic3r::Vec2crd plateShift(scale_(offX), scale_(offY));
+
+    Slic3r::ArrangeParams params;
+    params.min_obj_distance = static_cast<coord_t>(scale_(spacing));
+    params.allow_rotations = allowRotation;
+    params.parallel = false;
+    params.progressind = [](unsigned, std::string) {};
+
+    Slic3r::ModelInstancePtrs allInstances;
+    auto allInput = Slic3r::get_arrange_polys(*model_, allInstances);
+    Slic3r::ArrangePolygons fixedItems;
+    appendArrangeExcludeAreas(m_plateList.get(), fixedItems);
+    appendArrangeWipeTowers(m_plateList.get(), model_, wipeTowerContext, fixedItems);
+
+    Slic3r::ArrangePolygons items;
+    Slic3r::ModelInstancePtrs existingInstances;
+    double fixedArea = 0.0;
+    for (qsizetype i = 0; i < allInput.size(); ++i)
+    {
+      Slic3r::ModelInstance *instance = allInstances[size_t(i)];
+      const Slic3r::Vec2d offset = instance->get_offset().head<2>();
+      const int instancePlate = m_plateList
+          ? m_plateList->computePlateIndex(offset.x(), offset.y()) : 0;
+      if (instancePlate != plateIdx)
+        continue;  // other plates are not part of this bed
+      auto ap = allInput[i];
+      ap.translation -= plateShift;  // virtualize into the bed-0 frame
+      if (instance->get_object() == object && instance->printable)
+      {
+        ++ap.priority;  // existing copies are always kept (FillBedJob ++priority)
+        items.emplace_back(ap);
+        existingInstances.emplace_back(instance);
+      }
+      else
+      {
+        ap.bed_idx = 0;
+        fixedItems.emplace_back(ap);
+        fixedArea += ap.poly.area();
+      }
+    }
+    if (items.empty())
+      return 0;
+
+    // Candidate count: free bed area / footprint incl. half the spacing on
+    // each side (FillBedJob: "the real number will always be close but less").
+    const Slic3r::ExPolygon &templatePoly = items.front().poly;
+    const auto inflated = Slic3r::offset_ex(templatePoly, float(params.min_obj_distance) / 2.f);
+    const double footprint = (inflated.empty() ? templatePoly : inflated.front()).area();
+    if (footprint <= 0.0)
+      return 0;
+    const double bedArea = Slic3r::Polygon(bedShape).area();
+    const double freeArea = bedArea - fixedArea - double(items.size()) * footprint;
+    // Upstream switches to a grid fill above 100 candidates; one nesting run
+    // over a bounded candidate set keeps this a single, short operation.
+    const int candidates = std::clamp(int(freeArea / footprint), 0, 200);
+    if (candidates == 0)
+      return 0;
+    const size_t existingCount = items.size();
+    for (int k = 0; k < candidates; ++k)
+    {
+      auto ap = items.front();
+      ap.priority = 0;
+      // FillBedJob::prepare: candidates start "off the plates"
+      // (PartPlateList::MAX_PLATES_COUNT) so the nester places them.
+      ap.bed_idx = OWzx::kMaxPlateCount;
+      ap.itemid = -1;
+      items.emplace_back(ap);
+    }
+
+    // Stop as soon as a candidate spills onto a second bed: the plate is full
+    // (FillBedJob::process on_packed).
+    bool stop = false;
+    params.stopcondition = [&stop]() { return stop; };
+    params.on_packed = [&stop](const Slic3r::arrangement::ArrangePolygon &ap) {
+      stop = ap.bed_idx > 0 && ap.priority == 0;
+    };
+    Slic3r::arrangement::arrange(items, fixedItems, bedBox, params);
+
+    const auto toWorld = [&plateShift](const Slic3r::arrangement::ArrangePolygon &ap) {
+      return Slic3r::Vec2crd(ap.translation.x() + plateShift.x(),
+                             ap.translation.y() + plateShift.y()).cast<double>();
+    };
+    for (size_t i = 0; i < existingCount; ++i)
+      if (items[i].bed_idx == 0)
+        existingInstances[i]->apply_arrange_result(toWorld(items[i]), items[i].rotation);
+
+    // Instances are heap objects; the pointer survives add_instance growth.
+    const Slic3r::ModelInstance *templateInstance = object->instances.front();
+    int added = 0;
+    for (size_t i = existingCount; i < items.size(); ++i)
+    {
+      if (items[i].bed_idx != 0)
+        continue;
+      Slic3r::ModelInstance *instance = object->add_instance(*templateInstance);
+      instance->apply_arrange_result(toWorld(items[i]), items[i].rotation);
+      ++added;
+    }
+    if (added > 0)
+    {
+      object->invalidate_bounding_box();
+      if (m_plateList)
+      {
+        OWzx::PartPlate *plate = m_plateList->plate(plateIdx);
+        if (plate)
+          for (int instanceIndex = 0; instanceIndex < int(object->instances.size()); ++instanceIndex)
+            plate->addInstance(objectIndex, instanceIndex);
+        emit plateDataLoaded(m_plateList->plateCount());
+      }
+      syncTransformsFromModel();
+      emit projectChanged();
+    }
+    lastError_.clear();
+    return added;
+  }
+  catch (const std::exception &e)
+  {
+    lastError_ = QString::fromLatin1(e.what());
+    return -1;
+  }
+}
+
+QVariantMap ProjectService::selectionWorldBoundingBox(const QList<int> &objectIndices) const
+{
+  QVariantMap box;
+  if (!model_)
+    return box;
+
+  bool valid = false;
+  double minX = 0, minY = 0, minZ = 0, maxX = 0, maxY = 0, maxZ = 0;
+  for (const int objectIndex : objectIndices)
+  {
+    if (objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+      continue;
+    const auto *obj = model_->objects[size_t(objectIndex)];
+    if (!obj || obj->instances.empty())
+      continue;
+    for (size_t instanceIdx = 0; instanceIdx < obj->instances.size(); ++instanceIdx)
+    {
+      const Slic3r::BoundingBoxf3 instanceBox = obj->instance_bounding_box(instanceIdx);
+      if (!instanceBox.defined)
+        continue;
+      // slic3r Z-up -> GL Y-up swap: GL.x = sx, GL.y = sz, GL.z = -sy
+      // (AXES-ROT rotation mapping). The negation swaps the Y extremes, so
+      // the GL z interval takes -max.y() as its minimum.
+      const double glMin[3] = {instanceBox.min.x(), instanceBox.min.z(), -instanceBox.max.y()};
+      const double glMax[3] = {instanceBox.max.x(), instanceBox.max.z(), -instanceBox.min.y()};
+      if (!valid)
+      {
+        minX = glMin[0]; minY = glMin[1]; minZ = glMin[2];
+        maxX = glMax[0]; maxY = glMax[1]; maxZ = glMax[2];
+        valid = true;
+      }
+      else
+      {
+        minX = std::min(minX, glMin[0]); minY = std::min(minY, glMin[1]); minZ = std::min(minZ, glMin[2]);
+        maxX = std::max(maxX, glMax[0]); maxY = std::max(maxY, glMax[1]); maxZ = std::max(maxZ, glMax[2]);
+      }
+    }
+  }
+  if (valid)
+  {
+    box.insert(QStringLiteral("minX"), minX);
+    box.insert(QStringLiteral("minY"), minY);
+    box.insert(QStringLiteral("minZ"), minZ);
+    box.insert(QStringLiteral("maxX"), maxX);
+    box.insert(QStringLiteral("maxY"), maxY);
+    box.insert(QStringLiteral("maxZ"), maxZ);
+  }
+  return box;
+}
+
+// Phase 237 (VIEW-06): export the plate's sliced G-code + the plate 3MF
+// block into one *.gcode.3mf zip (upstream Plater::export_gcode_3mf,
+// Plater.cpp:11499-11573 -> export_3mf(... WithGcode ...); the G-code entry
+// follows the upstream GCODE_FILE_FORMAT "Metadata/plate_%1%.gcode"
+// (bbs_3mf.hpp:22, writer at bbs_3mf.cpp:7729-7791)). The 3MF payload is
+// produced by the shared storeProject3mf writer into a temp file, then every
+// entry is copied into the destination archive and the G-code entry is
+// appended.

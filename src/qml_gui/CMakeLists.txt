@@ -57,6 +57,11 @@ qt_add_qml_module(owzx_qml
     SOURCES
         BackendContext.h
         BackendContext.cpp
+        BackendDialogRouter.cpp
+        NotificationViewModel.h
+        NotificationViewModel.cpp
+        ThemeViewModel.h
+        ThemeViewModel.cpp
         UiSettingsStore.h
     QML_FILES
         main.qml
@@ -75,6 +80,15 @@ qt_add_qml_module(owzx_qml
         panels/DockableSidebar.qml
         panels/ChatSidebar.qml
         panels/ObjectListPanel.qml
+        panels/prepare/PreparePlateDialogs.qml
+        panels/prepare/PrepareFileDialogs.qml
+        panels/prepare/PrepareKeyboardHandler.qml
+        panels/prepare/PrepareViewportBridge.qml
+        panels/prepare/PrepareTransformPanels.qml
+        panels/prepare/PrepareCutPanels.qml
+        panels/prepare/PreparePaintPanels.qml
+        panels/prepare/PrepareMeasureAndMeshPanels.qml
+        panels/prepare/PrepareEmbossAndTextPanels.qml
         components/NavigatorLabels.qml
         components/SelectPlateRail.qml
         components/ErrorToast.qml

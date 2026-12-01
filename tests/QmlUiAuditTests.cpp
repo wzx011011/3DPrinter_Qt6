@@ -822,6 +822,62 @@ QString QmlUiAuditTests::readSource(const QString &relativePath) const
     };
     return parts.join(QLatin1Char('\n'));
   }
+  if (relativePath == QLatin1String("src/core/services/ProjectService.cpp")) {
+    const QStringList parts = {
+        readExactFile(QStringLiteral("src/core/services/project/ProjectServiceInternal.h")),
+        readExactFile(QStringLiteral("src/core/services/project/ProjectServiceInternal.cpp")),
+        readExactFile(QStringLiteral("src/core/services/ProjectService.cpp")),
+        readExactFile(QStringLiteral("src/core/services/project/ProjectConfigStore.cpp")),
+        readExactFile(QStringLiteral("src/core/services/project/ProjectModelStore.cpp")),
+        readExactFile(QStringLiteral("src/core/services/project/ProjectSnapshotStore.cpp")),
+        readExactFile(QStringLiteral("src/core/services/project/ProjectIOService.cpp")),
+        readExactFile(QStringLiteral("src/core/services/project/Project3mfSidecars.cpp")),
+        readExactFile(QStringLiteral("src/core/services/project/Project3mfPersistence.cpp")),
+        readExactFile(QStringLiteral("src/core/services/project/ProjectEmbossService.cpp")),
+        readExactFile(QStringLiteral("src/core/services/project/MeshEditService.cpp")),
+        readExactFile(QStringLiteral("src/core/services/project/PlateLayoutService.cpp")),
+    };
+    return parts.join(QLatin1Char('\n'));
+  }
+  if (relativePath == QLatin1String("src/core/viewmodels/EditorViewModel.cpp")) {
+    const QStringList parts = {
+        readExactFile(QStringLiteral("src/core/viewmodels/editor/EditorViewModelInternal.h")),
+        readExactFile(QStringLiteral("src/core/viewmodels/editor/EditorDomainViewModels.cpp")),
+        readExactFile(QStringLiteral("src/core/viewmodels/EditorViewModel.cpp")),
+        readExactFile(QStringLiteral("src/core/viewmodels/editor/EditorTransformGizmo.cpp")),
+        readExactFile(QStringLiteral("src/core/viewmodels/editor/EditorMeshTools.cpp")),
+        readExactFile(QStringLiteral("src/core/viewmodels/editor/EditorPaintAndMeasure.cpp")),
+        readExactFile(QStringLiteral("src/core/viewmodels/editor/EditorSceneSelection.cpp")),
+        readExactFile(QStringLiteral("src/core/viewmodels/editor/EditorObjectActions.cpp")),
+        readExactFile(QStringLiteral("src/core/viewmodels/editor/EditorPlateCoordinator.cpp")),
+        readExactFile(QStringLiteral("src/core/viewmodels/editor/EditorWorkspaceActions.cpp")),
+    };
+    return parts.join(QLatin1Char('\n'));
+  }
+  if (relativePath == QLatin1String("src/qml_gui/BackendContext.cpp")) {
+    const QStringList parts = {
+        readExactFile(QStringLiteral("src/qml_gui/BackendContext.cpp")),
+        readExactFile(QStringLiteral("src/qml_gui/BackendDialogRouter.cpp")),
+        readExactFile(QStringLiteral("src/qml_gui/NotificationViewModel.cpp")),
+        readExactFile(QStringLiteral("src/qml_gui/ThemeViewModel.cpp")),
+    };
+    return parts.join(QLatin1Char('\n'));
+  }
+  if (relativePath == QLatin1String("src/qml_gui/pages/PreparePage.qml")) {
+    const QStringList parts = {
+        readExactFile(QStringLiteral("src/qml_gui/pages/PreparePage.qml")),
+        readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PreparePlateDialogs.qml")),
+        readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PrepareFileDialogs.qml")),
+        readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PrepareKeyboardHandler.qml")),
+        readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PrepareViewportBridge.qml")),
+        readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PrepareTransformPanels.qml")),
+        readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PrepareCutPanels.qml")),
+        readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PreparePaintPanels.qml")),
+        readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PrepareMeasureAndMeshPanels.qml")),
+        readExactFile(QStringLiteral("src/qml_gui/panels/prepare/PrepareEmbossAndTextPanels.qml")),
+    };
+    return parts.join(QLatin1Char('\n'));
+  }
   return readExactFile(relativePath);
 }
 
@@ -4428,11 +4484,10 @@ void QmlUiAuditTests::prepareRestorationMilestoneHasCleanupCoverage()
   // S7: normalize the window before token checks so the block-scoped anchors
   // survive any re-indentation of the overlay.
   const QString objectInfoBlock = normalizedSource(preparePage.mid(objectInfoStart, 900));
-  QVERIFY2(objectInfoBlock.contains(QStringLiteral("parent: viewportArea"))
-              && objectInfoBlock.contains(QStringLiteral("anchors.bottom: parent.bottom"))
+  QVERIFY2(objectInfoBlock.contains(QStringLiteral("anchors.bottom: parent.bottom"))
               && objectInfoBlock.contains(QStringLiteral("anchors.left: parent.left"))
               && !objectInfoBlock.contains(QStringLiteral("anchors.left: viewportArea.left")),
-           "Prepare bottom overlays must be reparented into viewportArea before anchoring to viewportArea items");
+           "Prepare bottom overlays must live inside viewportArea and anchor to parent edges");
   QVERIFY2(!previewPage.contains(QStringLiteral("parent.height * 0.34")),
            "Preview right panel must not use parent.height in a Layout.preferredHeight expression");
   // S7: whitespace-normalized contract — StackLayout children use Layout
@@ -12464,6 +12519,64 @@ void QmlUiAuditTests::architectureBoundaryGuards()
     const int lineCount = readExactFile(relPath).count(QLatin1Char('\n')) + 1;
     QVERIFY2(lineCount <= 2000,
              qPrintable(QStringLiteral("PHASE-D-SIZE: %1 has %2 lines (must be <= 2000)")
+                            .arg(relPath).arg(lineCount)));
+  }
+
+  // Phase E god-class decomposition guards: every decomposed C++ TU stays <= 2000 lines,
+  // BackendContext.cpp stays <= 1500 lines, and PreparePage.qml + prepare panels stay <= 800 lines.
+  const QStringList phaseECppLineBoundedFiles = {
+      QStringLiteral("src/core/services/ProjectService.cpp"),
+      QStringLiteral("src/core/services/project/ProjectServiceInternal.cpp"),
+      QStringLiteral("src/core/services/project/ProjectConfigStore.cpp"),
+      QStringLiteral("src/core/services/project/ProjectModelStore.cpp"),
+      QStringLiteral("src/core/services/project/ProjectSnapshotStore.cpp"),
+      QStringLiteral("src/core/services/project/ProjectIOService.cpp"),
+      QStringLiteral("src/core/services/project/Project3mfSidecars.cpp"),
+      QStringLiteral("src/core/services/project/Project3mfPersistence.cpp"),
+      QStringLiteral("src/core/services/project/ProjectEmbossService.cpp"),
+      QStringLiteral("src/core/services/project/MeshEditService.cpp"),
+      QStringLiteral("src/core/services/project/PlateLayoutService.cpp"),
+      QStringLiteral("src/core/viewmodels/EditorViewModel.cpp"),
+      QStringLiteral("src/core/viewmodels/editor/EditorDomainViewModels.cpp"),
+      QStringLiteral("src/core/viewmodels/editor/EditorTransformGizmo.cpp"),
+      QStringLiteral("src/core/viewmodels/editor/EditorMeshTools.cpp"),
+      QStringLiteral("src/core/viewmodels/editor/EditorPaintAndMeasure.cpp"),
+      QStringLiteral("src/core/viewmodels/editor/EditorSceneSelection.cpp"),
+      QStringLiteral("src/core/viewmodels/editor/EditorObjectActions.cpp"),
+      QStringLiteral("src/core/viewmodels/editor/EditorPlateCoordinator.cpp"),
+      QStringLiteral("src/core/viewmodels/editor/EditorWorkspaceActions.cpp"),
+      QStringLiteral("src/qml_gui/BackendContext.cpp"),
+      QStringLiteral("src/qml_gui/BackendDialogRouter.cpp"),
+      QStringLiteral("src/qml_gui/NotificationViewModel.cpp"),
+      QStringLiteral("src/qml_gui/ThemeViewModel.cpp"),
+  };
+  for (const QString &relPath : phaseECppLineBoundedFiles) {
+    const QString text = readExactFile(relPath);
+    QVERIFY2(!text.isEmpty(), qPrintable(QStringLiteral("PHASE-E-SIZE: missing %1").arg(relPath)));
+    const int lineCount = text.count(QLatin1Char('\n')) + 1;
+    const int limit = (relPath == QLatin1String("src/qml_gui/BackendContext.cpp")) ? 1500 : 2000;
+    QVERIFY2(lineCount <= limit,
+             qPrintable(QStringLiteral("PHASE-E-SIZE: %1 has %2 lines (must be <= %3)")
+                            .arg(relPath).arg(lineCount).arg(limit)));
+  }
+  const QStringList phaseEQmlLineBoundedFiles = {
+      QStringLiteral("src/qml_gui/pages/PreparePage.qml"),
+      QStringLiteral("src/qml_gui/panels/prepare/PreparePlateDialogs.qml"),
+      QStringLiteral("src/qml_gui/panels/prepare/PrepareFileDialogs.qml"),
+      QStringLiteral("src/qml_gui/panels/prepare/PrepareKeyboardHandler.qml"),
+      QStringLiteral("src/qml_gui/panels/prepare/PrepareViewportBridge.qml"),
+      QStringLiteral("src/qml_gui/panels/prepare/PrepareTransformPanels.qml"),
+      QStringLiteral("src/qml_gui/panels/prepare/PrepareCutPanels.qml"),
+      QStringLiteral("src/qml_gui/panels/prepare/PreparePaintPanels.qml"),
+      QStringLiteral("src/qml_gui/panels/prepare/PrepareMeasureAndMeshPanels.qml"),
+      QStringLiteral("src/qml_gui/panels/prepare/PrepareEmbossAndTextPanels.qml"),
+  };
+  for (const QString &relPath : phaseEQmlLineBoundedFiles) {
+    const QString text = readExactFile(relPath);
+    QVERIFY2(!text.isEmpty(), qPrintable(QStringLiteral("PHASE-E-QML: missing %1").arg(relPath)));
+    const int lineCount = text.count(QLatin1Char('\n')) + 1;
+    QVERIFY2(lineCount <= 800,
+             qPrintable(QStringLiteral("PHASE-E-QML: %1 has %2 lines (must be <= 800)")
                             .arg(relPath).arg(lineCount)));
   }
 

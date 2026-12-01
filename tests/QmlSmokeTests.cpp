@@ -1194,7 +1194,7 @@ void QmlSmokeTests::platerSharesSingleRhiViewportAcrossAllModes()
   // GLViewport bindings across Plater/Prepare/Preview/Assemble resolve cleanly.
   const QStringList pagePaths = {
       QStringLiteral(":/qml/OWzx/pages/Plater.qml"),
-      QStringLiteral(":/qml/OWzx/pages/PreparePage.qml"),
+      QStringLiteral(":/qml/OWzx/panels/prepare/PrepareViewportBridge.qml"),
       QStringLiteral(":/qml/OWzx/pages/PreviewPage.qml"),
       QStringLiteral(":/qml/OWzx/pages/AssemblePage.qml")};
   const QMetaObject &mo = RhiViewport::staticMetaObject;

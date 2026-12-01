@@ -48,6 +48,8 @@ class AiViewModel;
 namespace OWzx {
 class McpHttpServer;
 class SceneRenderStore;
+class NotificationViewModel;
+class ThemeViewModel;
 }
 
 /// Notification severity exposed to QML.
@@ -109,6 +111,8 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   Q_PROPERTY(QObject *editorViewModel READ editorViewModel CONSTANT)
   Q_PROPERTY(QObject *previewViewModel READ previewViewModel CONSTANT)
   Q_PROPERTY(QObject *sceneRenderStore READ sceneRenderStore CONSTANT)
+  Q_PROPERTY(QObject *notificationViewModel READ notificationViewModel CONSTANT)
+  Q_PROPERTY(QObject *themeViewModel READ themeViewModel CONSTANT)
   Q_PROPERTY(QObject *monitorViewModel READ monitorViewModel CONSTANT)
   Q_PROPERTY(QObject *configViewModel READ configViewModel CONSTANT)
   Q_PROPERTY(QObject *homeViewModel READ homeViewModel CONSTANT)
@@ -386,6 +390,8 @@ public:
   QObject *editorViewModel() const;
   QObject *previewViewModel() const;
   QObject *sceneRenderStore() const;
+  QObject *notificationViewModel() const;
+  QObject *themeViewModel() const;
   OWzx::SceneRenderStore *sceneRenderStorePtr() const { return sceneRenderStore_; }
   QObject *monitorViewModel() const;
   QObject *configViewModel() const;
@@ -907,6 +913,8 @@ private:
 
 
   OWzx::SceneRenderStore *sceneRenderStore_ = nullptr;
+  OWzx::NotificationViewModel *notificationViewModel_ = nullptr;
+  OWzx::ThemeViewModel *themeViewModel_ = nullptr;
   EditorViewModel *editorViewModel_ = nullptr;
   PreviewViewModel *previewViewModel_ = nullptr;
   MonitorViewModel *monitorViewModel_ = nullptr;

@@ -1,0 +1,809 @@
+// X3 (ObjectList::boolean combine): the CSGMesh headers pull oneTBB, whose
+// profiling.h uses `emit` as an identifier - Qt's empty `emit` macro (defined
+// by ProjectService.h -> QObject and every Qt header after it) breaks it
+// (C2059 inside tbb/profiling.h). This file cannot use the CameraStream.cpp-
+// style `#undef emit` (it writes `emit projectChanged()` throughout), so the
+// TBB-touching headers are included BEFORE any Qt-bearing header instead.
+#include <libslic3r/Point.hpp>                          // Transform3f/Eigen aliases
+#include <libslic3r/CSGMesh/ModelToCSGMesh.hpp>        // X3: model_to_csgmesh
+#include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
+
+#include "core/services/ProjectService.h"
+#include "core/services/project/ProjectServiceInternal.h"
+#include "core/rendering/SceneRenderStore.h"
+#include "core/services/StepMeshPrompt.h"
+
+#include "core/util/PrintableArea.h"  // owzx::flatPointCoords (MP8 bed geometry parse)
+
+#include "core/services/PresetService.h"  // G-13: project-embedded presets
+
+#include <QFileInfo>
+#include <QFile>
+#include <QDir>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QDebug>
+#include <QVariant>
+#include <QSet>
+#include <QRegularExpression>
+#include <QTextStream>
+#include <QTemporaryDir>
+#include <QUrl>
+#include <QTemporaryFile>
+#include <QDataStream>
+#include <QImage>
+#include <QPainter>
+#include <QBuffer>
+#include <QThread>
+#include <algorithm>
+#include <map>
+#include <QMetaObject>
+#include <QPointer>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QtConcurrent/QtConcurrentRun>
+#include <limits>
+#include <cstdint>
+#include <set>
+#include <unordered_set>
+#include <QtMath>
+#include <cmath>
+
+#include <libslic3r/Model.hpp>
+#include <libslic3r/Preset.hpp>  // G-13: project-embedded presets
+#include <libslic3r/Utils.hpp>
+#include <libslic3r/TriangleMesh.hpp>
+#include <libslic3r/TriangleMeshDeal.hpp>
+#include <libslic3r/TriangleSelector.hpp>
+#include <libslic3r/QuadricEdgeCollapse.hpp>
+#include <libslic3r/Format/3mf.hpp>
+#include <libslic3r/Format/bbs_3mf.hpp>
+#include <libslic3r/Format/DRC.hpp>
+#include <libslic3r/Format/STL.hpp>
+#include <libslic3r/PrintConfig.hpp>
+#include <libslic3r/Emboss.hpp>
+#include <libslic3r/TextConfiguration.hpp>
+#include <libslic3r/Orient.hpp>
+#include <libslic3r/ModelArrange.hpp>
+#include <libslic3r/Arrange.hpp>
+#include <libslic3r/ClipperUtils.hpp>
+#include <libslic3r/GCode/WipeTower.hpp>
+#include <libslic3r/TriangleMeshSlicer.hpp>
+#include <libslic3r/MeshBoolean.hpp>
+#include <libslic3r/Geometry.hpp>
+#include <libslic3r/CutUtils.hpp>
+#include <libslic3r/Semver.hpp>
+#include <libslic3r/SLA/Hollowing.hpp>   // Phase HOLLOW: sla::DrainHole for hollow gizmo
+#include <libslic3r/miniz_extension.hpp>  // Phase 97: open_zip_reader/close_zip_reader for thumbnail extraction
+#include <cstring> // memcpy
+
+// Phase 97 (THUMBRT-01): forward declaration -- the definition (with full
+// root-cause writeup) is below near qimageToThumbnailData. The model-load
+// read blocks (loadFile/loadProject) call it before the definition site.
+
+using namespace OWzx::ProjectInternal;
+
+
+// ── 文字浮雕 volume（对齐上游 GLGizmoText）──
+
+// Phase 144 (EMB-01/02): emboss font + height/depth setters. Forwarded from
+// EditorViewModel Q_PROPERTYs before addTextVolume runs. Replaces the pre-Phase-144
+// hardcoded arial.ttf / 10mm / 2mm defaults; values persist for the next addTextVolume.
+void ProjectService::setEmbossFont(const QString &fontPath)
+{
+  m_embossFontPath = fontPath.toStdString();
+}
+
+void ProjectService::setEmbossHeight(float mm)
+{
+  if (mm > 0.0f)
+    m_embossHeight = mm;
+}
+
+void ProjectService::setEmbossDepth(float mm)
+{
+  if (mm > 0.0f)
+    m_embossDepth = mm;
+}
+
+// Phase 158 (EMBO-F01): style axes setters. boldness + italic map to FontProp
+// fields and reach text2shapes; use-surface + curve-projection are persisted
+// into TextConfiguration for round-trip (geometry deformation deferred — see
+// the upstream-gap note in the header).
+void ProjectService::setEmbossBoldness(float boldness)
+{
+  // Clamp to a sane range; upstream boldness is a width delta in mm.
+  m_embossBoldness = (boldness < 0.0f) ? 0.0f : (boldness > 2.0f ? 2.0f : boldness);
+}
+
+void ProjectService::setEmbossItalic(bool italic) { m_embossItalic = italic; }
+void ProjectService::setEmbossUseSurface(bool useSurface) { m_embossUseSurface = useSurface; }
+void ProjectService::setEmbossCurveProjection(bool curveProjection) { m_embossCurveProjection = curveProjection; }
+
+// Phase 144 (EMB-01): enumerate system fonts via upstream Emboss. Wraps
+// Slic3r::Emboss::get_font_list_by_enumeration (Windows registry-based) +
+// get_font_list_by_folder fallback. Returns a QVariantList of {family, path}
+// pairs for QML consumption. Each call re-enumerates (cheap on Windows due
+// to registry cache).
+QVariantList ProjectService::embossFontList() const
+{
+  QVariantList result;
+  try
+  {
+    // Upstream prefers registry enumeration on Windows, folder scan elsewhere.
+    // The combined get_font_list() merges both.
+    Slic3r::EmbossStyles fonts = Slic3r::Emboss::get_font_list();
+    result.reserve(static_cast<int>(fonts.size()));
+    for (const auto &style : fonts)
+    {
+      QVariantMap entry;
+      entry.insert(QStringLiteral("family"), QString::fromUtf8(style.name.c_str()));
+      entry.insert(QStringLiteral("path"), QString::fromUtf8(style.path.c_str()));
+      result.append(entry);
+    }
+  }
+  catch (...)
+  {
+    // Swallow — font enumeration must never crash the app; the caller falls
+    // back to the hardcoded arial.ttf path when the list is empty.
+  }
+  return result;
+}
+
+namespace {
+// polygons2model() returns the glyph mesh in *shape units* (font units times
+// 1/SHAPE_SCALE, i.e. ~1e6 per mm at a 2 mm font size). Upstream
+// (EmbossJob.cpp try_create_mesh) projects with depth/scale and then applies
+// Eigen::Scaling(scale), scale = get_text_shape_scale(), to land in
+// millimetres. Without it a 2 mm "AB" came out ~2.6 km wide and the object
+// vanished from the viewport (FB-R4-05).
+indexed_triangle_set embossTextMesh(const Slic3r::ExPolygons &shape,
+                                    const Slic3r::FontProp &fontProp,
+                                    const Slic3r::Emboss::FontFileWithCache &font,
+                                    double depthMm)
+{
+  const double scale = Slic3r::Emboss::get_text_shape_scale(fontProp, *font.font_file);
+  auto projectZ = std::make_unique<Slic3r::Emboss::ProjectZ>(depthMm / scale);
+  const Slic3r::Transform3d toMillimetres{Eigen::Scaling(scale)};
+  Slic3r::Emboss::ProjectTransform project(std::move(projectZ), toMillimetres);
+  return Slic3r::Emboss::polygons2model(shape, project);
+}
+} // namespace
+namespace
+{
+// Default emboss font when the user picked none. Upstream's default style
+// is the system GUI font (wxSYS_DEFAULT_GUI_FONT), Microsoft YaHei on
+// Chinese Windows, so CJK text renders; Arial has no CJK glyphs.
+std::string defaultEmbossFontPath()
+{
+#ifdef _WIN32
+  if (QFileInfo::exists(QStringLiteral("C:/Windows/Fonts/msyh.ttc")))
+    return "C:/Windows/Fonts/msyh.ttc";
+  return "C:/Windows/Fonts/arial.ttf";
+#elif defined(__APPLE__)
+  // macOS (EMB-01 port): the default text is CJK ("浮雕文字"), so probe
+  // CJK-capable system fonts FIRST — Latin-only fonts (Arial) return empty
+  // contours through stb_truetype and the emboss renders nothing.
+  // PingFang.ttc is stock on every macOS since 10.11; STHeiti / Hiragino
+  // Sans GB / Songti are older or Supplemental fallbacks.
+  if (QFileInfo::exists(QStringLiteral("/System/Library/Fonts/PingFang.ttc")))
+    return "/System/Library/Fonts/PingFang.ttc";
+  if (QFileInfo::exists(QStringLiteral("/System/Library/Fonts/STHeiti Medium.ttc")))
+    return "/System/Library/Fonts/STHeiti Medium.ttc";
+  if (QFileInfo::exists(QStringLiteral("/System/Library/Fonts/Hiragino Sans GB.ttc")))
+    return "/System/Library/Fonts/Hiragino Sans GB.ttc";
+  if (QFileInfo::exists(QStringLiteral("/System/Library/Fonts/Supplemental/Songti.ttc")))
+    return "/System/Library/Fonts/Supplemental/Songti.ttc";
+  if (QFileInfo::exists(QStringLiteral("/System/Library/Fonts/Supplemental/Arial.ttf")))
+    return "/System/Library/Fonts/Supplemental/Arial.ttf";
+  return {};
+#else
+  return "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+#endif
+}
+} // namespace
+
+bool ProjectService::addTextVolume(int objectIndex, const QString &text)
+{
+  // Phase 145 (EMB-03): thin wrapper around performEmbossVolumeAdd so the
+  // synchronous Q_INVOKABLE path and the async path share one implementation.
+  QString errMsg;
+  const bool ok = performEmbossVolumeAdd(objectIndex, text, errMsg);
+  if (!ok)
+    lastError_ = errMsg;
+  return ok;
+}
+
+// Phase 155 (CLOS-02): attach upstream `TextConfiguration` to a freshly created
+// emboss volume. Upstream `store_bbs_3mf` (Format/bbs_3mf.cpp:7885-7887) writes
+// the `<slic3rpe:text ...>` block automatically when `volume->text_configuration`
+// has a value, and the upstream reader populates `text_configuration` on load
+// (bbs_3mf.cpp:3461/4072/4084) — so persisting here is sufficient to round-trip
+// editable-text metadata.
+//
+// `depth` is intentionally NOT stored in FontProp (it is a projection property
+// upstream, not a FontProp field). Depth round-trips via the mesh Z extent
+// (polygons2model already baked depth into the geometry, persisted as
+// MODEL_PART). We additionally surface the depth intent in the volume name
+// suffix as an in-session affordance.
+void ProjectService::attachEmbossMetadata(void *volume, const QString &text,
+                                              const std::string &fontPath,
+                                              float height, float depth,
+                                              float boldness, bool italic)
+{
+  auto *vol = static_cast<Slic3r::ModelVolume *>(volume);
+  if (!vol)
+    return;
+
+  // Derive a human-readable font family name from the path (basename without
+  // extension). Used both as EmbossStyle::name and FontProp::family — the
+  // family field is the upstream "additional data about font to be able to
+  // find substitution when same font is not installed" hint.
+  QString familyName = QString::fromStdString(fontPath.empty()
+      ? std::string("arial")
+      : fontPath);
+  const int slash = familyName.lastIndexOf('/');
+  const int bslash = familyName.lastIndexOf('\\');
+  const int cut = std::max(slash, bslash);
+  if (cut >= 0)
+    familyName = familyName.mid(cut + 1);
+  const int dot = familyName.lastIndexOf('.');
+  if (dot > 0)
+    familyName = familyName.left(dot);
+
+  Slic3r::TextConfiguration tc;
+  tc.text = text.toStdString();
+  tc.style.name = familyName.toStdString();
+  tc.style.path = fontPath;
+  tc.style.type = Slic3r::EmbossStyle::Type::file_path;
+  tc.style.prop.size_in_mm = (height > 0.0f) ? height : 10.0f;
+  tc.style.prop.family = familyName.toStdString();
+  // Phase 158 (EMBO-F01): persist boldness + italic (skew) so the style
+  // round-trips through the <slic3rpe:text> block. These are real FontProp
+  // fields upstream — read back into the loaded volume's text_configuration
+  // automatically by the 3MF reader.
+  tc.style.prop.boldness = boldness;
+  if (italic)
+    tc.style.prop.skew = 0.4;
+
+  vol->text_configuration = std::move(tc);
+}
+
+// Phase 145 (EMB-03): worker-side implementation. Runs the (potentially slow)
+// text2shapes + polygons2model pipeline. Safe to call from a Qt Concurrent
+// worker — does NOT touch Qt signals directly (caller is responsible for
+// routing the result back to the GUI thread). The model_ pointer is owned by
+// the GUI thread; callers must guarantee no concurrent model_ mutation while
+// this runs (the async path enforces this by serializing via a single in-flight
+// cancel flag + canceling prior jobs).
+bool ProjectService::performEmbossVolumeAdd(int objectIndex, const QString &text, QString &errMsg)
+{
+  if (objectIndex < 0 || objectIndex >= objectNames_.size())
+  {
+    errMsg = tr("添加文字失败：对象索引无效");
+    return false;
+  }
+  if (text.isEmpty())
+  {
+    errMsg = tr("添加文字失败：文字内容为空");
+    return false;
+  }
+
+  if (model_ && size_t(objectIndex) < model_->objects.size() &&
+      model_->objects[size_t(objectIndex)])
+  {
+    try
+    {
+      // Phase 144 (EMB-01): font loading. Was hardcoded to arial.ttf; now uses
+      // the user-selected font path from m_embossFontPath (set via setEmbossFont
+      // from QML). Falls back to a known system font if no path is set. The
+      // upstream Emboss::create_font_file wraps stb_truetype (no external
+      // freetype dependency), so this stays self-contained.
+      const std::string fontPath = m_embossFontPath.empty()
+          ? defaultEmbossFontPath()
+          : m_embossFontPath;
+      auto font_file = Slic3r::Emboss::create_font_file(fontPath.c_str());
+      if (!font_file)
+      {
+        errMsg = tr("添加文字失败：无法加载字体");
+        return false;
+      }
+
+      Slic3r::Emboss::FontFileWithCache font_cache(std::move(font_file));
+
+      // Phase 144 (EMB-02): parameterize font properties from the EditorViewModel
+      // Q_PROPERTYs (embossHeight + embossDepth). Was hardcoded 10mm/2mm; now
+      // driven by user input (defaults remain 10mm/2mm for backwards compat).
+      Slic3r::FontProp font_prop;
+      font_prop.size_in_mm = static_cast<double>(m_embossHeight > 0.0f ? m_embossHeight : 10.0f);
+      // Phase 158 (EMBO-F01): boldness + italic now wire to upstream FontProp
+      // fields and deform glyphs in text2shapes (was hardcoded 0.0f / no skew).
+      font_prop.boldness = m_embossBoldness;
+      if (m_embossItalic)
+        font_prop.skew = 0.4;  // upstream skew is an x:y ratio; 0.4 ≈ visible italic
+
+      // 3. 文字 → 2D 多边形
+      auto shapes = Slic3r::Emboss::text2shapes(font_cache, text.toUtf8().constData(), font_prop);
+      if (shapes.expolygons.empty())
+      {
+        errMsg = tr("添加文字失败：字体渲染返回空结果");
+        return false;
+      }
+
+      // Phase 144 (EMB-02): depth from m_embossDepth Q_PROPERTY (was hardcoded 2.0).
+      const double depth = static_cast<double>(m_embossDepth > 0.0f ? m_embossDepth : 2.0f);
+      auto its = embossTextMesh(shapes.expolygons, font_prop, font_cache, depth);
+
+      if (its.vertices.empty())
+      {
+        errMsg = tr("添加文字失败：网格生成失败");
+        return false;
+      }
+
+      Slic3r::TriangleMesh mesh(std::move(its));
+      auto *newVol = model_->objects[size_t(objectIndex)]->add_volume(std::move(mesh), Slic3r::ModelVolumeType::MODEL_PART);
+      if (newVol)
+      {
+        const QString volName = text.length() > 12 ? text.left(12) + "..." : text;
+        newVol->name = volName.toStdString();
+        newVol->set_type(Slic3r::ModelVolumeType::MODEL_PART);
+        // Attach editable-text metadata so the volume round-trips through 3MF
+        // and reports ProjectVolumeType::TextEmboss via ModelVolume::is_text().
+        attachEmbossMetadata(newVol, text, fontPath, m_embossHeight, m_embossDepth,
+                             m_embossBoldness, m_embossItalic);
+        errMsg.clear();
+        return true;
+      }
+    }
+    catch (const std::exception &e)
+    {
+      errMsg = QString::fromUtf8(e.what());
+      return false;
+    }
+  }
+
+  errMsg = tr("添加文字失败：模型对象无效");
+  return false;
+}
+
+// Phase 145 (EMB-03): async emboss. Spawns a Qt Concurrent worker that runs
+// the text2shapes + polygons2model pipeline OFF the GUI thread (these libslic3r
+// calls are pure compute and thread-safe — they don't touch Qt or model_).
+// Only the final add_volume (which mutates model_) is dispatched back to the
+// GUI thread via a queued signal. A second invocation auto-cancels the prior
+// job (typing fast does not pile up stale merges). Mirrors the
+// QtConcurrent::run + std::atomic_bool pattern from loadModelFromPath.
+void ProjectService::addTextVolumeAsync(int objectIndex, const QString &text)
+{
+  // Cancel any in-flight job + install a fresh flag for this invocation.
+  if (m_embossCancelFlag)
+    m_embossCancelFlag->store(true);
+  m_embossCancelFlag = std::make_shared<std::atomic_bool>(false);
+  const auto cancelFlag = m_embossCancelFlag;
+  const QPointer<ProjectService> receiver(this);
+
+  // Snapshot the inputs the worker reads so they cannot race with a setter
+  // mid-flight. (m_embossFontPath/Height/Depth + the Phase 158 style axes are
+  // simple value types.)
+  const std::string fontPath = m_embossFontPath;
+  const float height = m_embossHeight;
+  const float depth = m_embossDepth;
+  // Phase 158 (EMBO-F01): snapshot the new style axes too so the worker reads
+  // a consistent set (was hardcoded 0.0f boldness / no italic in the worker).
+  const float boldness = m_embossBoldness;
+  const bool italic = m_embossItalic;
+
+  // (void) keeps QtConcurrent's exception-swallow future semantics -- see the
+  // full rationale at the import lambda (G2 Qt 6.12 [[nodiscard]] review).
+  (void)QtConcurrent::run([receiver, objectIndex, text, cancelFlag, fontPath, height, depth, boldness, italic]()
+                    {
+      // ── Worker thread: heavy text2shapes + polygons2model. No Qt signals,
+      // no model_ mutation, no Qt-event-loop touch. This is the genuine
+      // off-GUI-thread portion that keeps the UI responsive for long text.
+      QString errMsg;
+      std::shared_ptr<Slic3r::TriangleMesh> resultMesh;
+
+      if (cancelFlag && cancelFlag->load())
+      {
+        errMsg = QStringLiteral("canceled");
+      }
+      else
+      {
+        try
+        {
+          const std::string &fp = fontPath.empty()
+              ? defaultEmbossFontPath()
+              : fontPath;
+          auto font_file = Slic3r::Emboss::create_font_file(fp.c_str());
+          if (!font_file)
+          {
+            errMsg = QStringLiteral("font load failed");
+          }
+          else
+          {
+            Slic3r::Emboss::FontFileWithCache font_cache(std::move(font_file));
+            Slic3r::FontProp font_prop;
+            font_prop.size_in_mm = static_cast<double>(height > 0.0f ? height : 10.0f);
+            // Phase 158 (EMBO-F01): boldness + italic snapshot-fed (was hardcoded).
+            font_prop.boldness = boldness;
+            if (italic)
+              font_prop.skew = 0.4;
+            // Poll cancellation between the two heavy steps (text2shapes can
+            // take ~100ms for long text; polygons2model another ~50ms).
+            if (cancelFlag && cancelFlag->load())
+            {
+              errMsg = QStringLiteral("canceled");
+            }
+            else
+            {
+              auto shapes = Slic3r::Emboss::text2shapes(font_cache, text.toUtf8().constData(), font_prop);
+              if (shapes.expolygons.empty())
+              {
+                errMsg = QStringLiteral("text2shapes returned empty");
+              }
+              else if (cancelFlag && cancelFlag->load())
+              {
+                errMsg = QStringLiteral("canceled");
+              }
+              else
+              {
+                const double dz = static_cast<double>(depth > 0.0f ? depth : 2.0f);
+                auto its = embossTextMesh(shapes.expolygons, font_prop, font_cache, dz);
+                if (its.vertices.empty())
+                {
+                  errMsg = QStringLiteral("polygons2model returned empty");
+                }
+                else
+                {
+                  resultMesh = std::make_shared<Slic3r::TriangleMesh>(std::move(its));
+                }
+              }
+            }
+          }
+        }
+        catch (const std::exception &e)
+        {
+          errMsg = QString::fromUtf8(e.what());
+        }
+      }
+
+      const bool ok = static_cast<bool>(resultMesh);
+
+      // ── GUI thread: deliver result + attach to model_. Queued (non-blocking).
+      if (receiver)
+      {
+        const QString volName = text.length() > 12 ? text.left(12) + "..." : text;
+        // Phase 155 (CLOS-02): capture fontPath/height/depth/text so the
+        // GUI-thread handler can attach TextConfiguration metadata.
+        QMetaObject::invokeMethod(receiver, [receiver, objectIndex, ok, volName, errMsg, resultMesh, cancelFlag, text, fontPath, height, depth, boldness, italic]() {
+          if (!receiver)
+            return;
+          // If a newer job has started since, drop this result (stale).
+          if (cancelFlag && cancelFlag->load())
+            return;
+          if (!ok)
+          {
+            if (errMsg != QStringLiteral("canceled"))
+              emit receiver->embossVolumeFailed(errMsg);
+            return;
+          }
+          // Attach the worker-produced mesh to the model on the GUI thread.
+          if (receiver->model_ && size_t(objectIndex) < receiver->model_->objects.size() &&
+              receiver->model_->objects[size_t(objectIndex)] && resultMesh)
+          {
+            auto *newVol = receiver->model_->objects[size_t(objectIndex)]->add_volume(
+                std::move(*resultMesh), Slic3r::ModelVolumeType::MODEL_PART);
+            if (newVol)
+            {
+              newVol->name = volName.toStdString();
+              newVol->set_type(Slic3r::ModelVolumeType::MODEL_PART);
+              // Phase 155 (CLOS-02): attach editable-text metadata so the volume
+              // round-trips through 3MF as a re-editable TextEmboss. Uses the
+              // captured fontPath/height/depth snapshot from the async call.
+              receiver->attachEmbossMetadata(newVol, text, fontPath, height, depth,
+                                              boldness, italic);
+              emit receiver->embossVolumeAdded(objectIndex, volName);
+              emit receiver->projectChanged();
+              return;
+            }
+          }
+          emit receiver->embossVolumeFailed(QStringLiteral("model attach failed"));
+        }, Qt::QueuedConnection);
+      }
+                    });
+}
+
+void ProjectService::cancelEmbossVolume()
+{
+  if (m_embossCancelFlag)
+    m_embossCancelFlag->store(true);
+  m_embossCancelFlag.reset();
+}
+
+// ── SVG 浮雕 volume（对齐上游 GLGizmoSVG → Model::read_from_file）──
+
+bool ProjectService::addSvgVolume(int objectIndex, const QString &svgFilePath, float depthModifier)
+{
+  if (objectIndex < 0 || objectIndex >= objectNames_.size())
+  {
+    lastError_ = tr("添加 SVG 失败：对象索引无效");
+    return false;
+  }
+
+  QFileInfo fi(svgFilePath);
+  if (!fi.exists())
+  {
+    lastError_ = tr("添加 SVG 失败：文件不存在");
+    return false;
+  }
+
+  const QString baseName = fi.completeBaseName();
+
+  if (model_ && size_t(objectIndex) < model_->objects.size() &&
+      model_->objects[size_t(objectIndex)])
+  {
+    try
+    {
+      Slic3r::Model svgModel;
+      svgModel.read_from_file(svgFilePath.toLocal8Bit().constData());
+      if (!svgModel.objects.empty() && !svgModel.objects.front()->volumes.empty())
+      {
+        auto *srcVol = svgModel.objects.front()->volumes.front();
+        if (srcVol && !srcVol->mesh().empty())
+        {
+          auto *newVol = model_->objects[size_t(objectIndex)]->add_volume(*srcVol);
+          if (newVol)
+          {
+            newVol->name = baseName.toStdString();
+            newVol->set_type(Slic3r::ModelVolumeType::MODEL_PART);
+            // Phase 158 (EMBO-F02): depth-modifier scales the imported mesh's
+            // Z extent. Applied via the volume's transform (Z scaling factor)
+            // so the source mesh is preserved. Modifier clamped to a sane
+            // range; 1.0 = no change (backward compat).
+            const float dz = (depthModifier > 0.0f) ? depthModifier : 1.0f;
+            if (std::abs(dz - 1.0f) > 1e-4f)
+            {
+              auto tr = newVol->get_transformation();
+              const auto sc = tr.get_scaling_factor();
+              tr.set_scaling_factor(Slic3r::Vec3d(sc.x(), sc.y(), sc.z() * static_cast<double>(dz)));
+              newVol->set_transformation(tr);
+            }
+            // Ensure upstream ModelVolume::is_svg() holds on the real volume
+            // so ProjectVolumeType::SvgEmboss derives directly from the model.
+            if (!newVol->emboss_shape.has_value())
+              newVol->emboss_shape = Slic3r::EmbossShape{};
+            lastError_.clear();
+            emit projectChanged();
+            return true;
+          }
+        }
+      }
+    }
+    catch (const std::exception &e)
+    {
+      lastError_ = QString::fromUtf8(e.what());
+      return false;
+    }
+  }
+
+  lastError_ = tr("添加 SVG 失败：无法从文件生成有效几何");
+  return false;
+}
+
+// ── 网格简化（对齐上游 GLGizmoSimplify → its_quadric_edge_collapse）──
+
+bool ProjectService::simplifyObject(int objectIndex, int wantedCount, float maxError)
+{
+  if (loading_)
+  {
+    lastError_ = tr("加载中，无法简化");
+    emit projectChanged();
+    return false;
+  }
+
+  if (objectIndex < 0 || objectIndex >= objectNames_.size())
+  {
+    lastError_ = tr("简化失败：对象索引无效");
+    emit projectChanged();
+    return false;
+  }
+
+  if (!model_ || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])
+  {
+    lastError_ = tr("简化失败：模型对象无效");
+    emit projectChanged();
+    return false;
+  }
+
+  auto *obj = model_->objects[size_t(objectIndex)];
+
+  try
+  {
+    for (auto *vol : obj->volumes)
+    {
+      if (!vol || vol->mesh().its.vertices.empty())
+        continue;
+
+      // Copy its (vol->mesh() returns const ref, need mutable copy)
+      auto itsCopy = vol->mesh().its;
+      const uint32_t originalCount = uint32_t(itsCopy.indices.size());
+
+      // 对齐上游 GLGizmoSimplify 参数传递
+      uint32_t targetCount = (wantedCount > 0) ? uint32_t(wantedCount) : 0;
+      float errorVal = (maxError > 0.0f) ? maxError : std::numeric_limits<float>::max();
+
+      Slic3r::its_quadric_edge_collapse(itsCopy, targetCount, &errorVal);
+
+      const uint32_t newCount = uint32_t(itsCopy.indices.size());
+      qInfo("[ProjectService] simplifyObject(%d): %u -> %u triangles",
+            objectIndex, originalCount, newCount);
+
+      // Replace volume mesh with simplified version (对齐上游 GLGizmoSimplify 结果回写)
+      vol->set_mesh(std::move(itsCopy));
+    }
+
+    lastError_.clear();
+    emit projectChanged();
+    return true;
+  }
+  catch (const std::exception &ex)
+  {
+    lastError_ = tr("简化失败：%1").arg(QString::fromStdString(ex.what()));
+    emit projectChanged();
+    return false;
+  }
+}
+
+// Phase 240 (GIZ-06): preview-only decimation. Runs the same
+// its_quadric_edge_collapse as simplifyObject on a COPY and reports the
+// resulting facet count without mutating the model (Apply commits through
+// simplifyObject; Cancel just drops the count).
+int ProjectService::simplifyObjectPreview(int objectIndex, int wantedCount,
+                                              float maxError) const
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)])
+    return -1;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  try
+  {
+    // Preview counts the whole object's triangles after decimating every
+    // volume copy (mirrors simplifyObject's per-volume loop).
+    int totalAfter = 0;
+    for (const auto *vol : obj->volumes)
+    {
+      if (!vol || vol->mesh().its.vertices.empty())
+        continue;
+      auto itsCopy = vol->mesh().its;
+      const uint32_t targetCount = (wantedCount > 0) ? uint32_t(wantedCount) : 0;
+      float errorVal = (maxError > 0.0f) ? maxError : std::numeric_limits<float>::max();
+      Slic3r::its_quadric_edge_collapse(itsCopy, targetCount, &errorVal);
+      totalAfter += int(itsCopy.indices.size());
+    }
+    return totalAfter;
+  }
+  catch (const std::exception &)
+  {
+    return -1;
+  }
+}
+
+// Phase 240 (GIZ-06): read a volume's TextConfiguration (upstream
+// ModelVolume::text_configuration, Model.hpp:876) back for in-place editing.
+QVariantMap ProjectService::volumeTextConfiguration(int objectIndex,
+                                                        int volumeIndex) const
+{
+  QVariantMap out;
+  out.insert(QStringLiteral("valid"), false);
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)])
+    return out;
+  const auto *obj = model_->objects[size_t(objectIndex)];
+  if (volumeIndex < 0 || size_t(volumeIndex) >= obj->volumes.size())
+    return out;
+  const Slic3r::ModelVolume *vol = obj->volumes[size_t(volumeIndex)];
+  if (!vol || !vol->text_configuration.has_value())
+    return out;
+
+  const Slic3r::TextConfiguration &cfg = *vol->text_configuration;
+  out.insert(QStringLiteral("valid"), true);
+  out.insert(QStringLiteral("text"), QString::fromStdString(cfg.text));
+  out.insert(QStringLiteral("fontPath"), QString::fromStdString(cfg.style.path));
+  out.insert(QStringLiteral("height"), double(cfg.style.prop.size_in_mm));
+  // Depth is a projection property upstream (round-trips via the mesh Z
+  // extent); report the current emboss-depth state as the best available
+  // approximation.
+  out.insert(QStringLiteral("depth"), double(m_embossDepth));
+  out.insert(QStringLiteral("boldness"),
+             double(cfg.style.prop.boldness.value_or(0.f)));
+  // Upstream skew (italic, optional<float>) maps back to a boolean
+  // (absent/0 = off).
+  out.insert(QStringLiteral("italic"),
+             cfg.style.prop.skew.has_value() && std::abs(*cfg.style.prop.skew) > 1e-6f);
+  return out;
+}
+
+// Phase 240 (GIZ-06): re-generate an existing text volume's mesh in place
+// (upstream GLGizmoEmboss in-place editing). Same text2shapes + polygons2model
+// pipeline as performEmbossVolumeAdd, but the resulting mesh REPLACES the
+// target volume's mesh instead of appending a new volume.
+bool ProjectService::updateTextVolume(int objectIndex, int volumeIndex,
+                                          const QString &text)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)])
+  {
+    lastError_ = tr("Text volume update failed: invalid object index");
+    return false;
+  }
+  Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+  if (volumeIndex < 0 || size_t(volumeIndex) >= obj->volumes.size())
+  {
+    lastError_ = tr("Text volume update failed: invalid volume index");
+    return false;
+  }
+  Slic3r::ModelVolume *vol = obj->volumes[size_t(volumeIndex)];
+  if (!vol)
+  {
+    lastError_ = tr("Text volume update failed: null volume");
+    return false;
+  }
+  if (text.isEmpty())
+  {
+    lastError_ = tr("Text volume update failed: empty text");
+    return false;
+  }
+  try
+  {
+    const std::string fontPath = m_embossFontPath.empty()
+        ? defaultEmbossFontPath()
+        : m_embossFontPath;
+    auto font_file = Slic3r::Emboss::create_font_file(fontPath.c_str());
+    if (!font_file)
+    {
+      lastError_ = tr("Text volume update failed: cannot load font");
+      return false;
+    }
+    Slic3r::Emboss::FontFileWithCache font_cache(std::move(font_file));
+
+    Slic3r::FontProp font_prop;
+    font_prop.size_in_mm = static_cast<double>(m_embossHeight > 0.0f ? m_embossHeight : 10.0f);
+    font_prop.boldness = m_embossBoldness;
+    if (m_embossItalic)
+      font_prop.skew = 0.4;
+
+    auto shapes = Slic3r::Emboss::text2shapes(font_cache,
+                                              text.toUtf8().constData(),
+                                              font_prop);
+    if (shapes.expolygons.empty())
+    {
+      lastError_ = tr("Text volume update failed: font rendering returned empty result");
+      return false;
+    }
+    const double depth = static_cast<double>(m_embossDepth > 0.0f ? m_embossDepth : 2.0);
+    auto its = embossTextMesh(shapes.expolygons, font_prop, font_cache, depth);
+    if (its.vertices.empty())
+    {
+      lastError_ = tr("Text volume update failed: mesh generation failed");
+      return false;
+    }
+
+    // In-place mesh replacement (upstream keeps the volume identity).
+    vol->set_mesh(std::move(its));
+    const QString volName = text.length() > 12 ? text.left(12) + "..." : text;
+    vol->name = volName.toStdString();
+    attachEmbossMetadata(vol, text, fontPath, m_embossHeight, m_embossDepth,
+                         m_embossBoldness, m_embossItalic);
+    obj->invalidate_bounding_box();
+
+    lastError_.clear();
+    emit projectChanged();
+    return true;
+  }
+  catch (const std::exception &e)
+  {
+    lastError_ = QString::fromUtf8(e.what());
+    return false;
+  }
+}

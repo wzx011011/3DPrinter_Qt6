@@ -164,6 +164,17 @@ find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickControls2 LinguistTools Open
         src/core/services/LanErrorCodes.cpp
         src/core/services/ProjectService.cpp
         src/core/services/ProjectService.h
+        src/core/services/project/ProjectServiceInternal.h
+        src/core/services/project/ProjectServiceInternal.cpp
+        src/core/services/project/ProjectConfigStore.cpp
+        src/core/services/project/ProjectModelStore.cpp
+        src/core/services/project/ProjectSnapshotStore.cpp
+        src/core/services/project/ProjectIOService.cpp
+        src/core/services/project/Project3mfSidecars.cpp
+        src/core/services/project/Project3mfPersistence.cpp
+        src/core/services/project/ProjectEmbossService.cpp
+        src/core/services/project/MeshEditService.cpp
+        src/core/services/project/PlateLayoutService.cpp
         src/core/services/StepMeshPrompt.cpp
         src/core/services/StepMeshPrompt.h
         src/core/services/OptionToggleRules.cpp
@@ -243,6 +254,16 @@ find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickControls2 LinguistTools Open
         src/core/model/SceneTreeModel.h
         src/core/viewmodels/EditorViewModel.cpp
         src/core/viewmodels/EditorViewModel.h
+        src/core/viewmodels/editor/EditorViewModelInternal.h
+        src/core/viewmodels/editor/EditorDomainViewModels.h
+        src/core/viewmodels/editor/EditorDomainViewModels.cpp
+        src/core/viewmodels/editor/EditorTransformGizmo.cpp
+        src/core/viewmodels/editor/EditorMeshTools.cpp
+        src/core/viewmodels/editor/EditorPaintAndMeasure.cpp
+        src/core/viewmodels/editor/EditorSceneSelection.cpp
+        src/core/viewmodels/editor/EditorObjectActions.cpp
+        src/core/viewmodels/editor/EditorPlateCoordinator.cpp
+        src/core/viewmodels/editor/EditorWorkspaceActions.cpp
         src/core/viewmodels/PreviewViewModel.cpp
         src/core/viewmodels/PreviewViewModel.h
         src/core/viewmodels/MonitorViewModel.cpp
@@ -1297,6 +1318,17 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/rendering/SceneRenderStore.h
         src/core/services/ProjectService.cpp
         src/core/services/ProjectService.h
+        src/core/services/project/ProjectServiceInternal.h
+        src/core/services/project/ProjectServiceInternal.cpp
+        src/core/services/project/ProjectConfigStore.cpp
+        src/core/services/project/ProjectModelStore.cpp
+        src/core/services/project/ProjectSnapshotStore.cpp
+        src/core/services/project/ProjectIOService.cpp
+        src/core/services/project/Project3mfSidecars.cpp
+        src/core/services/project/Project3mfPersistence.cpp
+        src/core/services/project/ProjectEmbossService.cpp
+        src/core/services/project/MeshEditService.cpp
+        src/core/services/project/PlateLayoutService.cpp
         src/core/services/StepMeshPrompt.cpp
         src/core/services/StepMeshPrompt.h
         src/core/services/SliceService.cpp

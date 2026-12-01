@@ -47,6 +47,10 @@ class PaintEngine;     // Phase 120 (PAINT-01): per-volume TriangleSelector owne
 namespace OWzx
 {
   class SceneRenderStore;
+  class SceneSelectionViewModel;
+  class TransformGizmoViewModel;
+  class PlateViewModel;
+  class MeshToolViewModel;
 }
 
 class EditorViewModel final : public QObject
@@ -56,6 +60,10 @@ class EditorViewModel final : public QObject
   // assembleViewDataPoolIsolatedFromPrepareAndPreview isolation slot.
   friend class ViewModelSmokeTests;
   Q_PROPERTY(QString projectName READ projectName NOTIFY workspaceStatusChanged)
+  Q_PROPERTY(QObject *sceneSelectionViewModel READ sceneSelectionViewModel CONSTANT)
+  Q_PROPERTY(QObject *transformGizmoViewModel READ transformGizmoViewModel CONSTANT)
+  Q_PROPERTY(QObject *plateViewModel READ plateViewModel CONSTANT)
+  Q_PROPERTY(QObject *meshToolViewModel READ meshToolViewModel CONSTANT)
   Q_PROPERTY(int modelCount READ modelCount NOTIFY sceneTopologyChanged)
   // ── S1 plate cluster ────────────────────────────────────────────────────
   // Plate list/count/index and per-plate display states move on plate-scoped
@@ -2832,6 +2840,17 @@ private:
   // clearMeasureReadout() (mirrors WTREAD-02 / FMAP-01 always-emit pattern).
   // Kept outside the HAS_LIBSLIC3R guard so the Q_PROPERTY getters always have
   // a defined value (0/origin) when libslic3r is off.
+public:
+  QObject *sceneSelectionViewModel() const;
+  QObject *transformGizmoViewModel() const;
+  QObject *plateViewModel() const;
+  QObject *meshToolViewModel() const;
+
+private:
+  OWzx::SceneSelectionViewModel *m_sceneSelectionVm = nullptr;
+  OWzx::TransformGizmoViewModel *m_transformGizmoVm = nullptr;
+  OWzx::PlateViewModel *m_plateVm = nullptr;
+  OWzx::MeshToolViewModel *m_meshToolVm = nullptr;
   int m_measureHoverFeatureKind = 0;  // OWzx::FeatureKind::Undef == 0
   QVector3D m_measureHoverWorldPosition;
 };

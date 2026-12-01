@@ -9642,13 +9642,13 @@ void ViewModelSmokeTests::wipeTowerRealDimsReachRendererPipeline()
   // synchronize() dim-pull (RhiViewportRenderer.cpp:171-189).
   const QString qmlPath = QDir::cleanPath(
       QStringLiteral(QT_TESTCASE_SOURCEDIR) +
-      QStringLiteral("/src/qml_gui/pages/PreparePage.qml"));
+      QStringLiteral("/src/qml_gui/pages/Plater.qml"));
   QVERIFY2(QFileInfo::exists(qmlPath),
-           qPrintable(QStringLiteral("PreparePage.qml not found at %1").arg(qmlPath)));
+           qPrintable(QStringLiteral("Plater.qml not found at %1").arg(qmlPath)));
 
   QFile qmlFile(qmlPath);
   QVERIFY2(qmlFile.open(QIODevice::ReadOnly | QIODevice::Text),
-           qPrintable(QStringLiteral("Cannot open PreparePage.qml: %1").arg(qmlFile.errorString())));
+           qPrintable(QStringLiteral("Cannot open Plater.qml: %1").arg(qmlFile.errorString())));
   const QString qml = QString::fromUtf8(qmlFile.readAll());
   qmlFile.close();
 
