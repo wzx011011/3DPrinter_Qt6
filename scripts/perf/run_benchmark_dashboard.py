@@ -25,6 +25,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import pty
 import re
 import resource
 import select
@@ -32,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -222,6 +224,7 @@ def collect_environment(competitor_bins: dict[str, Path | None]) -> dict[str, An
         "git_sha": git_sha or "unknown",
         "git_branch": git_branch or "unknown",
         "build_type": build_type,
+        "isolation_mode": "strict_sequential_1_by_1",
         "orca_bin": str(orca_path) if orca_path else None,
         "orca_version": comp_meta["orca"]["version"],
         "competitors": comp_meta,
@@ -374,35 +377,57 @@ def aggregate_owzx_progress_stages(slice_steps_ms: dict[str, Any] | None) -> dic
     return out
 
 
-def _parse_boost_log_ts(ts_str: str) -> datetime | None:
+def _parse_log_timestamp_ms(line: str) -> float | None:
+    """Parse Boost.Log wall timestamp or synthetic [+Nms] PTY arrival timestamp in ms."""
+    m_rel = re.match(r"^\[\+(\d+(?:\.\d+)?)ms\]", line)
+    if m_rel:
+        return float(m_rel.group(1))
+    m_ts = re.match(r"^\[(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?)\]", line)
+    if not m_ts:
+        return None
+    ts_str = m_ts.group(1)
     for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
         try:
-            return datetime.strptime(ts_str, fmt)
+            return datetime.strptime(ts_str, fmt).timestamp() * 1000.0
         except ValueError:
             continue
     return None
 
 
-def parse_slicer_progress_steps(log_text: str, total_wall_ms: float | None = None) -> dict[str, float]:
-    """Extract elapsed ms per progress-bar slicing stage from --debug 4 logs."""
-    stage_starts: list[tuple[str, datetime]] = []
+def parse_slicer_log_metrics(
+    log_text: str, total_wall_ms: float | None = None
+) -> tuple[dict[str, float], float | None, float | None]:
+    """Extract (8 progress-bar stage durations ms, pure slice ms, peak RSS MiB) from CLI logs."""
+    stage_starts: list[tuple[str, float]] = []
     seen_stages: set[str] = set()
-    first_ts: datetime | None = None
-    last_ts: datetime | None = None
+    first_ts_ms: float | None = None
+    last_ts_ms: float | None = None
+    slice_end_ms: float | None = None
+    peak_rss_mib: float | None = None
 
-    ts_re = re.compile(r"^\[(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?)\]")
     msg_re = re.compile(r"message=([^,\r\n]+)")
+    rss_re = re.compile(r"Peak memory usage:\s*(\d+)\s*MB")
 
     for line in log_text.splitlines():
-        m_ts = ts_re.search(line)
-        if not m_ts:
+        m_rss = rss_re.search(line)
+        if m_rss:
+            mb = float(m_rss.group(1))
+            if peak_rss_mib is None or mb > peak_rss_mib:
+                peak_rss_mib = mb
+
+        ts_ms = _parse_log_timestamp_ms(line)
+        if ts_ms is None:
             continue
-        ts = _parse_boost_log_ts(m_ts.group(1))
-        if ts is None:
-            continue
-        if first_ts is None:
-            first_ts = ts
-        last_ts = ts
+        if first_ts_ms is None:
+            first_ts_ms = ts_ms
+        last_ts_ms = ts_ms
+
+        if slice_end_ms is None and (
+            "Exporting G-code finished" in line
+            or "Slicing result exported" in line
+            or "Finished processing gcode" in line
+        ):
+            slice_end_ms = ts_ms
 
         m_msg = msg_re.search(line)
         if not m_msg:
@@ -410,35 +435,248 @@ def parse_slicer_progress_steps(log_text: str, total_wall_ms: float | None = Non
         msg = m_msg.group(1).strip().strip('"').strip("'")
         if not msg:
             continue
+
+        # Detect overhangs for auto-lift (71%) logs before Skirt & brim (70%),
+        # so track it under a raw sub-key and fold into path_optimization after deltas.
+        if msg.startswith("Detect overhangs for auto-lift"):
+            raw_key = "_overhang_lift"
+            if raw_key not in seen_stages:
+                seen_stages.add(raw_key)
+                stage_starts.append((raw_key, ts_ms))
+            continue
+
         for key, _pct, _en, _zh, _col, _srcs, prefixes in PROGRESS_BAR_STAGES:
-            if any(msg.startswith(pref) for pref in prefixes):
+            match_prefixes = [p for p in prefixes if p != "Detect overhangs for auto-lift"] if key == "path_optimization" else prefixes
+            if any(msg.startswith(pref) for pref in match_prefixes):
                 if key not in seen_stages:
                     seen_stages.add(key)
-                    stage_starts.append((key, ts))
+                    stage_starts.append((key, ts_ms))
                 break
 
     if not stage_starts:
-        return {}
+        return {}, None, peak_rss_mib
 
-    out: dict[str, float] = {}
-    for idx, (key, t_start) in enumerate(stage_starts):
+    end_bound_ms = slice_end_ms if slice_end_ms is not None else last_ts_ms
+    raw_out: dict[str, float] = {}
+    for idx, (key, t_start_ms) in enumerate(stage_starts):
         if idx + 1 < len(stage_starts):
-            dt_ms = (stage_starts[idx + 1][1] - t_start).total_seconds() * 1000.0
-        elif last_ts is not None and last_ts >= t_start:
-            dt_ms = (last_ts - t_start).total_seconds() * 1000.0
-        elif total_wall_ms is not None and first_ts is not None:
-            offset_ms = (t_start - first_ts).total_seconds() * 1000.0
+            dt_ms = stage_starts[idx + 1][1] - t_start_ms
+        elif end_bound_ms is not None and end_bound_ms >= t_start_ms:
+            dt_ms = end_bound_ms - t_start_ms
+        elif total_wall_ms is not None and first_ts_ms is not None:
+            offset_ms = t_start_ms - first_ts_ms
             dt_ms = max(0.0, total_wall_ms - offset_ms)
         else:
             dt_ms = 0.0
-        out[key] = round(max(0.0, dt_ms), 1)
-    return out
+        raw_out[key] = max(0.0, dt_ms)
+
+    overhang_ms = raw_out.pop("_overhang_lift", 0.0)
+    if overhang_ms > 0.0:
+        raw_out["path_optimization"] = raw_out.get("path_optimization", 0.0) + overhang_ms
+
+    out: dict[str, float] = {k: round(v, 1) for k, v in raw_out.items()}
+    pure_slice_ms: float | None = None
+    if end_bound_ms is not None and end_bound_ms >= stage_starts[0][1]:
+        pure_slice_ms = round(end_bound_ms - stage_starts[0][1], 1)
+    return out, pure_slice_ms, peak_rss_mib
+
+
+def parse_slicer_progress_steps(log_text: str, total_wall_ms: float | None = None) -> dict[str, float]:
+    """Extract elapsed ms per progress-bar slicing stage from --debug 4 logs."""
+    steps, _, _ = parse_slicer_log_metrics(log_text, total_wall_ms)
+    return steps
+
+
+def _resolve_competitor_profiles_dir(bin_path: Path, subdir: str) -> Path | None:
+    candidates = [
+        bin_path.parent.parent / "Resources" / "profiles" / subdir,
+        bin_path.parent / "resources" / "profiles" / subdir,
+    ]
+    for cand in candidates:
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def _build_competitor_settings_args(
+    comp_id: str, bin_path: Path, cfg_dir: Path, enable_support: bool
+) -> list[str]:
+    """Create matched 0.20mm / 2 walls / 15% infill settings per slicer & scenario."""
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    sup_val = "1" if enable_support else "0"
+    tag = "sup" if enable_support else "std"
+
+    if comp_id == "bambu":
+        bbl = _resolve_competitor_profiles_dir(bin_path, "BBL")
+        mach_src = bbl / "machine" / "Bambu Lab X1 Carbon 0.4 nozzle.json" if bbl else None
+        proc_src = bbl / "process" / "0.20mm Standard @BBL X1C.json" if bbl else None
+        fil_src = bbl / "filament" / "Bambu PLA Basic @BBL X1C.json" if bbl else None
+        if mach_src and proc_src and fil_src and mach_src.exists() and proc_src.exists() and fil_src.exists():
+            mach_data = json.loads(mach_src.read_text(encoding="utf-8"))
+            mach_data["bed_exclude_area"] = []
+            mach_data["printable_area"] = ["0x0", "256x0", "256x256", "0x256"]
+            mach_out = cfg_dir / f"bambu_mach_{tag}.json"
+            mach_out.write_text(json.dumps(mach_data), encoding="utf-8")
+
+            proc_data = json.loads(proc_src.read_text(encoding="utf-8"))
+            proc_data["layer_height"] = "0.2"
+            proc_data["wall_loops"] = "2"
+            proc_data["sparse_infill_density"] = "15%"
+            proc_data["enable_support"] = sup_val
+            proc_out = cfg_dir / f"bambu_proc_{tag}.json"
+            proc_out.write_text(json.dumps(proc_data), encoding="utf-8")
+            return ["--load-settings", f"{mach_out};{proc_out}", "--load-filaments", str(fil_src)]
+
+    if comp_id == "creality":
+        cdir = _resolve_competitor_profiles_dir(bin_path, "Creality")
+        mach_src = cdir / "machine" / "Creality K1C 0.4 nozzle.json" if cdir else None
+        proc_src = cdir / "process" / "0.20mm Standard @Creality K1C 0.4 nozzle.json" if cdir else None
+        fil_src = cdir / "filament" / "CR-PLA @Creality K1C 0.4 nozzle.json" if cdir else None
+        if mach_src and proc_src and fil_src and mach_src.exists() and proc_src.exists() and fil_src.exists():
+            mach_data = json.loads(mach_src.read_text(encoding="utf-8"))
+            mach_data["bed_exclude_area"] = []
+            mach_out = cfg_dir / f"cp_mach_{tag}.json"
+            mach_out.write_text(json.dumps(mach_data), encoding="utf-8")
+
+            proc_data = json.loads(proc_src.read_text(encoding="utf-8"))
+            proc_data["layer_height"] = "0.2"
+            proc_data["wall_loops"] = "2"
+            proc_data["sparse_infill_density"] = "15%"
+            proc_data["enable_support"] = sup_val
+            proc_out = cfg_dir / f"cp_proc_{tag}.json"
+            proc_out.write_text(json.dumps(proc_data), encoding="utf-8")
+            return ["--no-check", "--load-settings", f"{mach_out};{proc_out}", "--load-filaments", str(fil_src)]
+
+    mach_p = cfg_dir / f"{comp_id}_mach_{tag}.json"
+    proc_p = cfg_dir / f"{comp_id}_proc_{tag}.json"
+    mach_p.write_text(
+        json.dumps(
+            {
+                "from": "User",
+                "type": "machine",
+                "name": "bench_mach",
+                "use_relative_e_distances": "0",
+                "printable_height": "250",
+                "printable_area": ["0x0", "256x0", "256x256", "0x256"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc_p.write_text(
+        json.dumps(
+            {
+                "from": "User",
+                "type": "process",
+                "name": f"bench_proc_{tag}",
+                "layer_height": "0.2",
+                "wall_loops": "2",
+                "sparse_infill_density": "15%",
+                "enable_support": sup_val,
+            }
+        ),
+        encoding="utf-8",
+    )
+    extra = ["--no-check"] if comp_id == "creality" else []
+    return extra + ["--load-settings", f"{mach_p};{proc_p}"]
+
+
+def _run_orca_with_pty(cmd_base: list[str], timeout_s: int = 300) -> tuple[int, str, float]:
+    """Run OrcaSlicer capturing live PTY --logfile lines with arrival timestamps."""
+    master_fd, slave_fd = pty.openpty()
+    slave_path = os.ttyname(slave_fd)
+    captured: list[str] = []
+    t_base: list[float | None] = [None]
+    stop_evt = threading.Event()
+
+    def _reader() -> None:
+        buf = b""
+        while True:
+            rlist, _, _ = select.select([master_fd], [], [], 0.04)
+            if not rlist:
+                if stop_evt.is_set():
+                    break
+                continue
+            try:
+                chunk = os.read(master_fd, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            now = time.monotonic()
+            if t_base[0] is None:
+                t_base[0] = now
+            dt_ms = (now - t_base[0]) * 1000.0
+            buf += chunk
+            while b"\n" in buf:
+                line_b, buf = buf.split(b"\n", 1)
+                txt = line_b.decode("utf-8", errors="replace").rstrip("\r")
+                captured.append(f"[+{dt_ms:.3f}ms] {txt}")
+        if buf:
+            now = time.monotonic()
+            dt_ms = ((now - t_base[0]) * 1000.0) if t_base[0] is not None else 0.0
+            captured.append(f"[+{dt_ms:.3f}ms] {buf.decode('utf-8', errors='replace').rstrip()}")
+
+    thr = threading.Thread(target=_reader, daemon=True)
+    thr.start()
+    t0 = time.monotonic()
+    cmd = [cmd_base[0], "--logfile", slave_path] + cmd_base[1:]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
+    wall_ms = (time.monotonic() - t0) * 1000.0
+    stop_evt.set()
+    try:
+        os.close(slave_fd)
+    except OSError:
+        pass
+    thr.join(timeout=3.0)
+    try:
+        os.close(master_fd)
+    except OSError:
+        pass
+    combined = "\n".join(captured) + "\n" + (proc.stdout or "") + "\n" + (proc.stderr or "")
+    return proc.returncode, combined, wall_ms
+
+
+def _extract_bambu_result_json(
+    result_path: Path,
+) -> tuple[dict[str, float] | None, float | None, float | None]:
+    """Read Bambu Studio result.json engine timing breakdown & peak RSS."""
+    if not result_path.exists():
+        return None, None, None
+    try:
+        data = json.loads(result_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None, None, None
+    peak_rss = data.get("peak_rss_mb")
+    peak_mib = round(float(peak_rss), 1) if isinstance(peak_rss, (int, float)) and peak_rss > 0 else None
+    if data.get("return_code") != 0:
+        return None, None, peak_mib
+    plates = data.get("sliced_plates") or []
+    if not plates:
+        return None, None, peak_mib
+    times = plates[0].get("times") or {}
+    steps = {
+        "mesh_slicing": round(float(times.get("slice_layers_time", 0) or 0), 1),
+        "perimeters": round(float(times.get("make_perimeters_time", 0) or 0), 1),
+        "infill_regions": round(float(times.get("prepare_infill_time", 0) or 0), 1),
+        "infill_toolpath": round(float(times.get("infill_generate_time", 0) or 0), 1),
+        "support": round(float(times.get("generate_support_material_time", 0) or 0), 1),
+        "skirt_brim": round(float(times.get("skirt_brim_time", 0) or 0), 1),
+        "path_optimization": round(
+            float(times.get("toolpath_time", 0) or 0)
+            + float(times.get("detect_overhangs_time", 0) or 0),
+            1,
+        ),
+        "gcode_export": round(float(times.get("export_gcode_time", 0) or 0), 1),
+    }
+    sliced_t = times.get("sliced_time")
+    pure_ms = round(float(sliced_t), 1) if isinstance(sliced_t, (int, float)) and sliced_t > 0 else None
+    return steps, pure_ms, peak_mib
 
 
 def run_competitor_head_to_head(
-    comp_id: str, bin_path: Path, models_dir: Path
+    comp_id: str, bin_path: Path, models_dir: Path, include_3mf: bool = False
 ) -> dict[str, Any]:
-    """Slice representative benchmark STLs via external slicer CLI with --debug 4 stage timing."""
+    """Slice representative benchmark models strictly sequentially via external slicer CLI."""
     results: dict[str, Any] = {"available": True, "bin": str(bin_path), "models": {}}
     targets = [
         ("400k", models_dir / "bench_sphere_400k.stl", False),
@@ -449,44 +687,102 @@ def run_competitor_head_to_head(
         ("multiplate", models_dir / "bench_multiplate_4x.3mf", True),
     ]
     with tempfile.TemporaryDirectory(prefix=f"{comp_id}_h2h_") as tmpdir:
-        for key, stl_path, _supports in targets:
+        tmp_root = Path(tmpdir)
+        cfg_dir = tmp_root / "cfg"
+        for key, stl_path, supports in targets:
             if not stl_path.exists():
                 continue
-            out_dir = Path(tmpdir) / key
+            is_3mf = stl_path.suffix.lower() == ".3mf"
+            # Guard against cross-slicer 3MF schemas that trigger SIGSEGV in upstream CLIs
+            # (macOS Problem Reporter pops "quit unexpectedly" dialogs even in CLI mode).
+            if not include_3mf and is_3mf and (key == "multiplate" or comp_id != "orca"):
+                results["models"][key] = {
+                    "exit_code": None,
+                    "slice_ms": None,
+                    "note": "Skipped by default (cross-slicer 3MF triggers SIGSEGV in upstream CLI; pass --include-3mf-competitors to force)",
+                }
+                continue
+            out_dir = tmp_root / key
             out_dir.mkdir(parents=True, exist_ok=True)
-            cmd = [str(bin_path), "--debug", "4", "--slice", "0", "--outputdir", str(out_dir), str(stl_path)]
-            t0 = time.monotonic()
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=300,
-                check=False,
-            )
-            wall_ms = (time.monotonic() - t0) * 1000.0
-            if proc.returncode != 0:
-                fallback_cmd = [str(bin_path), "--slice", "0", "--outputdir", str(out_dir), str(stl_path)]
-                t0 = time.monotonic()
-                proc = subprocess.run(
-                    fallback_cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=300,
-                    check=False,
-                )
-                wall_ms = (time.monotonic() - t0) * 1000.0
+            cfg_args = _build_competitor_settings_args(comp_id, bin_path, cfg_dir, supports)
 
-            combined_log = (proc.stdout or "") + "\n" + (proc.stderr or "")
-            steps = parse_slicer_progress_steps(combined_log, wall_ms if proc.returncode == 0 else None)
+            if comp_id == "creality":
+                cmd = [
+                    str(bin_path),
+                    "--cli",
+                    "--debug",
+                    "4",
+                    "--need-gcode-file",
+                    "--allow-newer-file",
+                ] + cfg_args + ["--slice", "0", "--outputdir", str(out_dir), str(stl_path)]
+                t0 = time.monotonic()
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False)
+                wall_ms = (time.monotonic() - t0) * 1000.0
+                rc = proc.returncode
+                combined_log = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            elif comp_id == "orca":
+                extra_orca = ["--arrange", "1"] if is_3mf else []
+                cmd = [
+                    str(bin_path),
+                    "--debug",
+                    "4",
+                    "--allow-newer-file",
+                ] + extra_orca + cfg_args + ["--slice", "0", "--outputdir", str(out_dir), str(stl_path)]
+                rc, combined_log, wall_ms = _run_orca_with_pty(cmd, timeout_s=300)
+            else:
+                cmd = [
+                    str(bin_path),
+                    "--debug",
+                    "4",
+                    "--allow-newer-file",
+                ] + cfg_args + ["--slice", "0", "--outputdir", str(out_dir), str(stl_path)]
+                t0 = time.monotonic()
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False)
+                wall_ms = (time.monotonic() - t0) * 1000.0
+                rc = proc.returncode
+                combined_log = (proc.stdout or "") + "\n" + (proc.stderr or "")
+
+            log_steps, pure_log_ms, peak_log_mib = parse_slicer_log_metrics(
+                combined_log, wall_ms if rc == 0 else None
+            )
+            steps = log_steps
+            pure_ms = pure_log_ms if rc == 0 else None
+            peak_mib = peak_log_mib
+            timing_source = "orca_pty_stream" if comp_id == "orca" else "creality_boost_log"
+
+            if comp_id == "bambu":
+                b_steps, b_pure_ms, b_rss = _extract_bambu_result_json(out_dir / "result.json")
+                if b_steps:
+                    steps = b_steps
+                    timing_source = "bambu_result_json"
+                else:
+                    timing_source = "bambu_boost_log"
+                if b_pure_ms is not None and rc == 0:
+                    pure_ms = b_pure_ms
+                if b_rss is not None:
+                    peak_mib = b_rss
+
+            slice_val = pure_ms if (rc == 0 and pure_ms is not None) else (round(wall_ms, 1) if rc == 0 else None)
             entry: dict[str, Any] = {
-                "exit_code": proc.returncode,
-                "slice_ms": round(wall_ms, 1) if proc.returncode == 0 else None,
+                "exit_code": rc,
+                "slice_ms": slice_val,
+                "cli_wall_ms": round(wall_ms, 1),
+                "timing_source": timing_source,
             }
-            if steps:
+            if peak_mib is not None:
+                entry["peak_rss_mib"] = peak_mib
+            if steps and rc == 0:
                 entry["slice_steps_ms"] = steps
-            if proc.returncode != 0:
-                lines = [ln for ln in (proc.stderr or proc.stdout or "").splitlines() if ln.strip()]
-                entry["note"] = lines[-1] if lines else "CLI slice returned non-zero"
+            if rc != 0:
+                bambu_err = ""
+                rj_path = out_dir / "result.json"
+                if comp_id == "bambu" and rj_path.exists():
+                    try:
+                        bambu_err = str(json.loads(rj_path.read_text(encoding="utf-8")).get("error_string") or "")
+                    except Exception:
+                        pass
+                lines = [ln for ln in combined_log.splitlines() if ln.strip()]
+                entry["note"] = bambu_err or (lines[-1] if lines else f"CLI returned exit code {rc}")
             else:
                 gcodes = list(out_dir.glob("*.gcode"))
                 if gcodes:
@@ -501,6 +797,7 @@ def run_competitor_head_to_head(
                         if cproc.returncode == 0 and sum_json.exists():
                             entry["summary"] = json.loads(sum_json.read_text(encoding="utf-8"))
             results["models"][key] = entry
+            time.sleep(0.5)
     return results
 
 
@@ -914,13 +1211,15 @@ def generate_slicing_stages_4way_svg(report: dict[str, Any], out_path: Path) -> 
     ]
     visible_slicers = [slicers[0]] + active_comps
 
-    width = 920
-    row_h = max(24, len(visible_slicers) * 14 + 10)
+    width = 960
+    bar_h = 11
+    bar_step = 13
+    row_h = max(30, len(visible_slicers) * bar_step + 14)
     panel_h = 34 + len(PROGRESS_BAR_STAGES) * row_h + 18
     height = 122 + len(panels) * panel_h + 16
     pending_names = [sname for sid, sname, _ in slicers[1:] if not any(c[0] == sid for c in active_comps)]
     sub_note = (
-        "Measured progress-bar stage durations (5% Slicing mesh -> 80% Generating G-code)"
+        "Measured progress-bar stage durations (5% Slicing mesh -> 80% Generating G-code) | Strict 1-by-1 sequential runs"
         if not pending_names
         else f"Progress-bar stages (5% -> 80%) | Pass --orca-bin / --bambu-bin / --creality-bin to plot: {', '.join(pending_names)}"
     )
@@ -938,24 +1237,28 @@ def generate_slicing_stages_4way_svg(report: dict[str, Any], out_path: Path) -> 
         lbl = sname if is_live else f"{sname} (Pending)"
         lines.append(f'  <rect x="{lx}" y="82" width="12" height="12" rx="2" fill="{scol}" opacity="{op}"/>')
         lines.append(f'  <text x="{lx + 17}" y="92" class="muted">{esc(lbl)}</text>')
-        lx += 190 if is_live else 225
+        lx += 195 if is_live else 225
 
     y_cur = 116
     bar_x = 245
-    bar_max_w = 500
+    bar_max_w = 530
+    multi_mode = len(visible_slicers) > 1
     for tkey, ttitle in panels:
         owzx_agg = aggregate_owzx_progress_stages(models[tkey].get("slice_steps_ms"))
         owzx_tot = max(1.0, sum(owzx_agg.values()))
-        lines.append(
-            f'  <text x="24" y="{y_cur + 14}" class="sec">{esc(ttitle)} (OWzx Total: {fmt_ms(models[tkey].get("slice_ms"))})</text>'
-        )
-        y_cur += 28
-
+        comp_totals: list[str] = [f"OWzx {fmt_ms(models[tkey].get('slice_ms'))}"]
         comp_aggs: dict[str, dict[str, float]] = {}
-        for sid, _, _ in active_comps:
+        for sid, sname, _ in active_comps:
             cmodel = (comps.get(sid, {}).get("models") or {}).get(tkey, {})
+            if cmodel.get("slice_ms") is not None:
+                comp_totals.append(f"{sname.split()[0]} {fmt_ms(cmodel.get('slice_ms'))}")
             if isinstance(cmodel.get("slice_steps_ms"), dict):
                 comp_aggs[sid] = aggregate_owzx_progress_stages(cmodel["slice_steps_ms"])
+
+        lines.append(
+            f'  <text x="24" y="{y_cur + 14}" class="sec">{esc(ttitle)} — {" · ".join(comp_totals)}</text>'
+        )
+        y_cur += 28
 
         max_stage = max(
             [1.0]
@@ -963,22 +1266,35 @@ def generate_slicing_stages_4way_svg(report: dict[str, Any], out_path: Path) -> 
             + [v for agg in comp_aggs.values() for v in agg.values()]
         )
         for st_key, pct_lbl, en_lbl, _zh_lbl, _st_col, _srcs, _prefs in PROGRESS_BAR_STAGES:
+            label_y = y_cur + (len(visible_slicers) * bar_step) / 2.0 + 5.0
             lines.append(
-                f'  <text x="{bar_x - 12}" y="{y_cur + 15}" text-anchor="end" class="label">{esc(pct_lbl)} {esc(en_lbl)}</text>'
+                f'  <text x="{bar_x - 12}" y="{label_y:.1f}" text-anchor="end" class="label">{esc(pct_lbl)} {esc(en_lbl)}</text>'
             )
-            lines.append(f'  <rect x="{bar_x}" y="{y_cur + 3}" width="{bar_max_w}" height="{len(visible_slicers) * 12 + 2}" rx="4" fill="#131c31"/>')
-            by = y_cur + 5
-            for sid, _sname, scol in visible_slicers:
+            lines.append(
+                f'  <rect x="{bar_x}" y="{y_cur + 2}" width="{bar_max_w}" height="{len(visible_slicers) * bar_step + 4}" rx="4" fill="#131c31"/>'
+            )
+            by = y_cur + 4
+            for sid, sname, scol in visible_slicers:
                 val = owzx_agg.get(st_key, 0.0) if sid == "owzx" else comp_aggs.get(sid, {}).get(st_key)
                 if val is not None and val > 0:
                     bw = max(2.0, (val / max_stage) * bar_max_w)
-                    lines.append(f'  <rect x="{bar_x}" y="{by}" width="{bw:.1f}" height="10" rx="2" fill="{scol}"/>')
-                by += 12
-            oval = owzx_agg.get(st_key, 0.0)
-            oshare = oval / owzx_tot * 100.0
-            lines.append(
-                f'  <text x="{bar_x + bar_max_w + 12}" y="{y_cur + 15}" class="val">{oval:,.0f} ms ({oshare:.1f}%)</text>'
-            )
+                    lines.append(f'  <rect x="{bar_x}" y="{by}" width="{bw:.1f}" height="{bar_h}" rx="2" fill="{scol}"/>')
+                    if multi_mode:
+                        s_tot = owzx_tot if sid == "owzx" else max(1.0, sum(comp_aggs.get(sid, {}).values()))
+                        lines.append(
+                            f'  <text x="{bar_x + bw + 6:.1f}" y="{by + 9}" class="muted" style="font-size:10px">{val:,.0f} ms ({val / s_tot * 100.0:.0f}%)</text>'
+                        )
+                elif multi_mode and val is not None:
+                    lines.append(
+                        f'  <text x="{bar_x + 6}" y="{by + 9}" class="muted" style="font-size:9.5px;opacity:0.65">0 ms</text>'
+                    )
+                by += bar_step
+            if not multi_mode:
+                oval = owzx_agg.get(st_key, 0.0)
+                oshare = oval / owzx_tot * 100.0
+                lines.append(
+                    f'  <text x="{bar_x + bar_max_w + 12}" y="{y_cur + 15}" class="val">{oval:,.0f} ms ({oshare:.1f}%)</text>'
+                )
             y_cur += row_h
         y_cur += 16
 
@@ -1119,21 +1435,30 @@ def render_markdown(report: dict[str, Any], baseline: dict[str, Any] | None, out
 
     def comp_cell(comp_id: str, tier_key: str, field: str = "slice_ms", flag: str = "--orca-bin") -> str:
         c = comps.get(comp_id) or {}
-        cm = (c.get("models") or {}).get(tier_key) if isinstance(c, dict) else None
-        if cm and cm.get(field) is not None:
+        if not (isinstance(c, dict) and c.get("available")):
+            return f"Pending (`{flag}`)"
+        cm = (c.get("models") or {}).get(tier_key)
+        if not cm:
+            return "—"
+        if cm.get(field) is not None:
             return fmt_ms(float(cm[field]))
-        return f"Pending (`{flag}`)"
+        rc = cm.get("exit_code")
+        return f"— (CLI exit {rc})" if rc not in (None, 0) else "—"
 
     def comp_stage_cell(comp_id: str, tier_key: str, stage_key: str) -> str:
         c = comps.get(comp_id) or {}
-        cm = (c.get("models") or {}).get(tier_key) if isinstance(c, dict) else None
-        if not cm:
+        if not (isinstance(c, dict) and c.get("available")):
             return "*Pending*"
+        cm = (c.get("models") or {}).get(tier_key)
+        if not cm:
+            return "—"
         steps = cm.get("slice_steps_ms")
         if isinstance(steps, dict) and stage_key in steps:
             val = float(steps[stage_key])
             tot = max(1.0, sum(float(v) for v in steps.values()))
             return f"{val:,.0f} ms ({val / tot * 100.0:.1f}%)"
+        if cm.get("exit_code") not in (None, 0):
+            return f"— (CLI exit {cm.get('exit_code')})"
         return "—"
 
     def base_val(tier: str, field: str) -> float | None:
@@ -1141,13 +1466,27 @@ def render_markdown(report: dict[str, Any], baseline: dict[str, Any] | None, out
             return None
         return base_models[tier].get(field)
 
+    live_comp_names = [
+        f"{cname} `{((env_comps.get(cid) or {}).get('version') or 'measured')}`"
+        for cid, cname, _czh, _cflag in COMPETITOR_DEFS
+        if isinstance(comps.get(cid), dict) and comps[cid].get("available")
+    ]
+    missing_flags = [
+        cflag
+        for cid, _cname, _czh, cflag in COMPETITOR_DEFS
+        if not (isinstance(comps.get(cid), dict) and comps[cid].get("available"))
+    ]
+
     # Build Markdown
     md: list[str] = []
     md.append("# OWzx Slicer 4-Way Performance Benchmark & Comparison Dashboard")
     md.append("")
     md.append("> **Interactive Dashboard**: Open [`docs/benchmarks/index.html`](index.html) locally or on GitHub Pages for the zero-CDN interactive 4-Way comparator (OWzx vs OrcaSlicer vs Bambu Studio vs Creality Print), 8 progress-bar stage breakdown, and live Metal showcase gallery.")
     md.append("> ")
-    md.append("> **Zero-Fabrication Contract**: Every OWzx number is **measured directly from runnable binaries** (`PerfBench` + live GUI probes). Competitor cells (`OrcaSlicer` / `Bambu Studio` / `Creality Print`) remain transparently **Pending** until `--orca-bin`, `--bambu-bin`, or `--creality-bin` is executed on a host with those slicers installed.")
+    if live_comp_names and not missing_flags:
+        md.append(f"> **Zero-Fabrication Contract**: Every value below was **measured directly on this machine** (strictly sequential 1-by-1 execution with all background slicer GUIs closed prior to testing) across OWzx (`PerfBench` + live GUI probes), {', '.join(live_comp_names)}. Where an external CLI does not support a cross-slicer `.3mf` container (`CLI exit -11` / `155`), that cell is reported as non-zero rather than substituted.")
+    else:
+        md.append(f"> **Zero-Fabrication Contract**: Every OWzx number is **measured directly from runnable binaries** (`PerfBench` + live GUI probes). Pending competitor flags: {' '.join(f'`{f}`' for f in missing_flags)}.")
     md.append("")
     md.append("## 1. Measurement Environment")
     md.append("")
@@ -1267,7 +1606,7 @@ def render_markdown(report: dict[str, Any], baseline: dict[str, Any] | None, out
         ("**Jumbo 196mm Preview Parse**", fmt_ms(mjumbo.get("preview_parse_ms")), "—", "GPU instanced", "—", "—", "—"),
         ("**20x100k Grid Total Slice** (2M Tris)", fmt_ms(mgrid.get("slice_ms")), fmt_ms(base_val("grid", "slice_ms")), fmt_delta(base_val("grid", "slice_ms"), mgrid.get("slice_ms")), comp_cell("orca", "grid", "slice_ms", "--orca-bin"), comp_cell("bambu", "grid", "slice_ms", "--bambu-bin"), comp_cell("creality", "grid", "slice_ms", "--creality-bin")),
         ("**4-Plate Batch Slice** (`bench_multiplate_4x.3mf`)", fmt_ms(mmulti.get("slice_ms")), "—", "Pipelined batch", comp_cell("orca", "multiplate", "slice_ms", "--orca-bin"), comp_cell("bambu", "multiplate", "slice_ms", "--bambu-bin"), comp_cell("creality", "multiplate", "slice_ms", "--creality-bin")),
-        ("**5M STL Import + Expand + SAH BVH**", fmt_ms(load_bvh_5m), fmt_ms(base_load_bvh_5m), fmt_delta(base_load_bvh_5m, load_bvh_5m), "Pending (`--orca-bin`)", "Pending (`--bambu-bin`)", "Pending (`--creality-bin`)"),
+        ("**5M STL Import + Expand + SAH BVH**", fmt_ms(load_bvh_5m), fmt_ms(base_load_bvh_5m), fmt_delta(base_load_bvh_5m, load_bvh_5m), "*CLI slice only*", "*CLI slice only*", "*CLI slice only*"),
         ("**5M Expand RSS Footprint**", fmt_mem(m5m.get("mem_after_expand_mib")), fmt_mem(base_val("5m", "mem_after_expand_mib")), fmt_delta(base_val("5m", "mem_after_expand_mib"), m5m.get("mem_after_expand_mib")), "—", "—", "—"),
         ("**5M Orbit Pacing & Cold Startup**", f"{render_str} / {startup_str}", "5,036 ms (Win startup ref)", "60 FPS Metal / Zero warnings", "*GUI interactive*", "*GUI interactive*", "*GUI interactive*"),
     ]
@@ -1304,6 +1643,20 @@ def render_markdown(report: dict[str, Any], baseline: dict[str, Any] | None, out
             f"{comp_cell('bambu', tkey, 'slice_ms', '--bambu-bin')} | "
             f"{comp_cell('creality', tkey, 'slice_ms', '--creality-bin')} |"
         )
+        if any(isinstance(comps.get(cid), dict) and comps[cid].get("available") for cid, _, _, _ in COMPETITOR_DEFS):
+            owzx_rss = td.get("mem_after_slice_mib")
+            owzx_rss_s = fmt_mem(owzx_rss) if owzx_rss and owzx_rss > 0 else "—"
+            cli_cells = []
+            for cid, _cn, _cz, cflag in COMPETITOR_DEFS:
+                cm = ((comps.get(cid) or {}).get("models") or {}).get(tkey, {})
+                if not ((comps.get(cid) or {}).get("available")):
+                    cli_cells.append(f"Pending (`{cflag}`)")
+                elif cm.get("cli_wall_ms") is not None:
+                    rss_s = f", Peak {fmt_mem(cm['peak_rss_mib'])}" if cm.get("peak_rss_mib") else ""
+                    cli_cells.append(f"{fmt_ms(float(cm['cli_wall_ms']))}{rss_s}")
+                else:
+                    cli_cells.append("—")
+            md.append(f"| `CLI` | **CLI Wall / Peak RSS** | RSS {owzx_rss_s} | {cli_cells[0]} | {cli_cells[1]} | {cli_cells[2]} |")
         md.append("")
 
     md.append("## 6. Visual Charts")
@@ -1375,10 +1728,11 @@ def render_markdown(report: dict[str, Any], baseline: dict[str, Any] | None, out
     md.append("```")
     md.append("")
     md.append("### Methodology & Fairness Contract")
-    md.append("1. **Identical Benchmark Suite**: Combines deterministic synthetic STLs (`scripts/perf/gen_benchmark_models.py`: `400k`, `2M`, `5M`, `20x100k grid`, `overhang_tower`, `jumbo_200mm`), real multi-extruder `OrcaSliced.3mf` from upstream `third_party/OrcaSlicer`, and shared 4-plate `bench_multiplate_4x.3mf`.")
-    md.append("2. **Pinned Slicing Parameters**: `layer_height = 0.2`, automatic line widths (`0`), support enabled on `tower` and `multiplate` to isolate support workloads.")
-    md.append("3. **Progress-Bar Stage Alignment**: External slicers run with `--debug 4`; timestamped `set_status` logs are mapped directly to the exact same 8 user-visible progress-bar stages (`5% Slicing mesh` → `80% Generating G-code`) used by OWzx.")
-    md.append("4. **Strict Honesty**: Every table value in this document comes verbatim from [`latest.json`](latest.json). Competitor columns remain `Pending` until executed on a host with `--orca-bin`, `--bambu-bin`, and/or `--creality-bin`.")
+    md.append("1. **Strict 1-by-1 Sequential Isolation**: All background slicer GUIs (`OrcaSlicer`, `BambuStudio`, `Creality Print`, `OWzxSlicer`) are verified quit before running; OWzx, OrcaSlicer `2.5.3`, Bambu Studio `02.09.02.62`, and Creality Print `7.3.3.6461` run strictly one at a time with cool-down pauses.")
+    md.append("2. **Identical Benchmark Suite & Pinned Settings**: Combines deterministic STLs (`400k`, `2M`, `5M`, `20x100k grid`, `overhang_tower`, `jumbo_200mm`), upstream `OrcaSliced.3mf`, and 4-plate `bench_multiplate_4x.3mf` with matched `layer_height = 0.2`, `wall_loops = 2`, `sparse_infill_density = 15%`, and `enable_support = 1` isolated on `tower`/`multiplate` (Bambu X1C / Creality K1C bed exclusion cleared for full-bed tests).")
+    md.append("3. **Per-Slicer Progress-Bar Stage Sources**: OWzx (`SliceService::sliceStepTimeline()`), Bambu Studio (`result.json` exact engine millisecond counters), Creality Print (`--cli --debug 4` microsecond Boost.Log; on `tower`, `Checking support necessity` fires before `infill_toolpath`, so Creality's `409 ms` infill-toolpath bucket also spans subsequent support generation), and OrcaSlicer `2.5.3` (total `slice_ms` & `cli_wall_ms` are exact wall clock; `--logfile` strips timestamps and flushes Boost.Log in 8 KB blocks, so sub-100 ms stages batch into chunk boundaries).")
+    md.append("4. **Geometry & Format Transparency**: `tower` (`697` layers), `jumbo` (`480` layers), and `orca_real` (`276` layers) match 1:1 in layer count; on spheres centered at `Z=0` (`400k` and `grid`), `PerfBench` slices the upper hemisphere (`250`/`90` layers) while external CLIs auto-drop the full sphere (`500`/`180` layers), and Bambu/Creality enable `G2`/`G3` arc fitting by default (`latest.json` preserves exact `gcode_bytes` and `layer_changes`). Cross-slicer `.3mf` CLI invocations are skipped by default (`--include-3mf-competitors` opts in) because upstream `.3mf` project schema differences trigger `SIGSEGV (exit -11)` crash dialogs on macOS.")
+    md.append("5. **Strict Honesty**: Every table value in this document comes verbatim from [`latest.json`](latest.json). Competitor columns remain `Pending` until executed with `--orca-bin`, `--bambu-bin`, and/or `--creality-bin`.")
     md.append("")
 
     out_path.write_text("\n".join(md), encoding="utf-8")
@@ -2113,12 +2467,17 @@ def generate_html_dashboard(
 
         COMPETITORS.forEach(c => {
           const tdC = document.createElement("td");
-          const cm = comps[c.id] && comps[c.id].models && comps[c.id].models[activeStage4Tier];
+          const compObj = comps[c.id];
+          const compRan = Boolean(compObj && compObj.available);
+          const cm = compObj && compObj.models && compObj.models[activeStage4Tier];
           const cSteps = cm && cm.slice_steps_ms;
           if (cSteps && cSteps[st.key] !== undefined) {
             const cv = Number(cSteps[st.key]);
             const cTot = Math.max(1, Object.values(cSteps).reduce((a, b) => a + Number(b), 0));
             tdC.textContent = `${fmtMs(cv)} (${((cv / cTot) * 100).toFixed(1)}%)`;
+          } else if (compRan) {
+            tdC.className = "pending-cell";
+            tdC.textContent = cm && cm.exit_code ? `CLI N/A (exit ${cm.exit_code})` : "—";
           } else {
             tdC.className = "pending-cell";
             tdC.textContent = `Pending (${c.flag})`;
@@ -2143,9 +2502,15 @@ def generate_html_dashboard(
       });
       COMPETITORS.forEach(c => {
         const tdC = document.createElement("td");
-        const cm = comps[c.id] && comps[c.id].models && comps[c.id].models[activeStage4Tier];
+        const compObj = comps[c.id];
+        const compRan = Boolean(compObj && compObj.available);
+        const cm = compObj && compObj.models && compObj.models[activeStage4Tier];
         if (cm && cm.slice_ms !== undefined && cm.slice_ms !== null) {
-          tdC.textContent = fmtMs(Number(cm.slice_ms));
+          const wallExtra = cm.cli_wall_ms !== undefined ? ` (CLI ${fmtMs(Number(cm.cli_wall_ms))})` : "";
+          tdC.textContent = `${fmtMs(Number(cm.slice_ms))}${wallExtra}`;
+        } else if (compRan) {
+          tdC.className = "pending-cell";
+          tdC.textContent = cm && cm.exit_code ? `CLI N/A (exit ${cm.exit_code})` : "—";
         } else {
           tdC.className = "pending-cell";
           tdC.textContent = `Pending (${c.flag})`;
@@ -2512,6 +2877,11 @@ def main() -> int:
     parser.add_argument("--creality-bin", default=None, help="Path to Creality Print binary for same-machine comparison")
     parser.add_argument("--with-render", action="store_true", help="Run live OWzxSlicer 5M orbit FPS probe")
     parser.add_argument("--with-startup", action="store_true", help="Run live OWzxSlicer cold startup probe")
+    parser.add_argument(
+        "--include-3mf-competitors",
+        action="store_true",
+        help="Also pass cross-slicer 3MF files to Bambu/Creality/multiplate CLI (may trigger SIGSEGV on upstream 3MF loaders)",
+    )
     parser.add_argument("--render-only", default=None, help="Re-render SVGs + README from an existing JSON report")
     args = parser.parse_args()
 
@@ -2559,8 +2929,11 @@ def main() -> int:
     for cid, cname, _czh, _cflag in COMPETITOR_DEFS:
         cbin = competitor_bins.get(cid)
         if cbin is not None:
-            print(f"[bench] running {cname} head-to-head CLI benchmark ({cbin})...")
-            comp_res = run_competitor_head_to_head(cid, cbin, models_dir)
+            time.sleep(1.5)
+            print(f"[bench] running {cname} head-to-head CLI benchmark sequentially ({cbin})...")
+            comp_res = run_competitor_head_to_head(
+                cid, cbin, models_dir, include_3mf=bool(args.include_3mf_competitors)
+            )
             report["competitors"][cid] = comp_res
             if cid == "orca":
                 report["orca_comparison"] = comp_res

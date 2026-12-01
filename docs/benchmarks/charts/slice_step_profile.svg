@@ -24,77 +24,76 @@
   <rect x="621" y="80" width="12" height="12" rx="2" fill="#64748b"/>
   <text x="638" y="90" class="muted">Other</text>
   <text x="24" y="126" class="label">400k Sphere</text>
-  <text x="758" y="151" class="val">540 ms</text>
-  <rect x="24.0" y="136" width="93.3" height="24" fill="#38bdf8"/>
-  <text x="70.7" y="152" text-anchor="middle" class="val">13%</text>
-  <rect x="117.3" y="136" width="116.0" height="24" fill="#818cf8"/>
-  <text x="175.3" y="152" text-anchor="middle" class="val">16%</text>
-  <rect x="233.3" y="136" width="172.0" height="24" fill="#a78bfa"/>
-  <text x="319.3" y="152" text-anchor="middle" class="val">24%</text>
-  <rect x="405.3" y="136" width="5.3" height="24" fill="#10b981"/>
-  <rect x="410.7" y="136" width="305.3" height="24" fill="#f43f5e"/>
-  <text x="563.3" y="152" text-anchor="middle" class="val">42%</text>
-  <rect x="716.0" y="136" width="28.0" height="24" fill="#64748b"/>
-  <text x="24" y="175" class="muted">gcode_export: 229 ms (42.4%)</text>
+  <text x="758" y="151" class="val">592 ms</text>
+  <rect x="24.0" y="136" width="93.6" height="24" fill="#38bdf8"/>
+  <text x="70.8" y="152" text-anchor="middle" class="val">13%</text>
+  <rect x="117.6" y="136" width="107.0" height="24" fill="#818cf8"/>
+  <text x="171.2" y="152" text-anchor="middle" class="val">15%</text>
+  <rect x="224.7" y="136" width="156.9" height="24" fill="#a78bfa"/>
+  <text x="303.1" y="152" text-anchor="middle" class="val">22%</text>
+  <rect x="381.6" y="136" width="7.3" height="24" fill="#10b981"/>
+  <rect x="388.9" y="136" width="318.6" height="24" fill="#f43f5e"/>
+  <text x="548.2" y="152" text-anchor="middle" class="val">44%</text>
+  <rect x="707.5" y="136" width="36.5" height="24" fill="#64748b"/>
+  <text x="24" y="175" class="muted">gcode_export: 262 ms (44.3%)</text>
   <text x="24" y="192" class="label">Orca Mascot (Real 3MF)</text>
-  <text x="758" y="217" class="val">2,033 ms</text>
-  <rect x="24.0" y="202" width="24.8" height="24" fill="#38bdf8"/>
-  <rect x="48.8" y="202" width="55.6" height="24" fill="#818cf8"/>
-  <text x="76.6" y="218" text-anchor="middle" class="val">8%</text>
-  <rect x="104.4" y="202" width="143.4" height="24" fill="#a78bfa"/>
-  <text x="176.1" y="218" text-anchor="middle" class="val">20%</text>
-  <rect x="247.8" y="202" width="5.0" height="24" fill="#10b981"/>
-  <rect x="252.8" y="202" width="475.3" height="24" fill="#f43f5e"/>
-  <text x="490.4" y="218" text-anchor="middle" class="val">66%</text>
-  <rect x="728.1" y="202" width="15.9" height="24" fill="#64748b"/>
-  <text x="24" y="241" class="muted">gcode_export: 1,342 ms (66.0%)</text>
+  <text x="758" y="217" class="val">1,941 ms</text>
+  <rect x="24.0" y="202" width="26.0" height="24" fill="#38bdf8"/>
+  <rect x="50.0" y="202" width="56.4" height="24" fill="#818cf8"/>
+  <text x="78.2" y="218" text-anchor="middle" class="val">8%</text>
+  <rect x="106.3" y="202" width="132.8" height="24" fill="#a78bfa"/>
+  <text x="172.7" y="218" text-anchor="middle" class="val">18%</text>
+  <rect x="239.1" y="202" width="5.2" height="24" fill="#10b981"/>
+  <rect x="244.3" y="202" width="483.0" height="24" fill="#f43f5e"/>
+  <text x="485.8" y="218" text-anchor="middle" class="val">67%</text>
+  <rect x="727.3" y="202" width="16.7" height="24" fill="#64748b"/>
+  <text x="24" y="241" class="muted">gcode_export: 1,302 ms (67.1%)</text>
   <text x="24" y="258" class="label">Overhang Tower (Supports)</text>
-  <text x="758" y="283" class="val">1,312 ms</text>
-  <rect x="24.0" y="268" width="10.4" height="24" fill="#38bdf8"/>
-  <rect x="34.4" y="268" width="1.5" height="24" fill="#818cf8"/>
-  <rect x="35.5" y="268" width="9.3" height="24" fill="#a78bfa"/>
-  <rect x="44.9" y="268" width="132.3" height="24" fill="#10b981"/>
-  <text x="111.0" y="284" text-anchor="middle" class="val">18%</text>
-  <rect x="177.1" y="268" width="557.0" height="24" fill="#f43f5e"/>
-  <text x="455.6" y="284" text-anchor="middle" class="val">77%</text>
-  <rect x="734.1" y="268" width="9.9" height="24" fill="#64748b"/>
-  <text x="24" y="307" class="muted">gcode_export: 1,015 ms (77.4%)</text>
+  <text x="758" y="283" class="val">1,273 ms</text>
+  <rect x="24.0" y="268" width="10.7" height="24" fill="#38bdf8"/>
+  <rect x="34.7" y="268" width="1.5" height="24" fill="#818cf8"/>
+  <rect x="35.9" y="268" width="9.6" height="24" fill="#a78bfa"/>
+  <rect x="45.5" y="268" width="139.7" height="24" fill="#10b981"/>
+  <text x="115.3" y="284" text-anchor="middle" class="val">19%</text>
+  <rect x="185.2" y="268" width="548.6" height="24" fill="#f43f5e"/>
+  <text x="459.5" y="284" text-anchor="middle" class="val">76%</text>
+  <rect x="733.8" y="268" width="10.2" height="24" fill="#64748b"/>
+  <text x="24" y="307" class="muted">gcode_export: 970 ms (76.2%)</text>
   <text x="24" y="324" class="label">Jumbo 196mm (480 Layers)</text>
-  <text x="758" y="349" class="val">1,482 ms</text>
-  <rect x="24.0" y="334" width="2.9" height="24" fill="#38bdf8"/>
-  <rect x="26.9" y="334" width="1.5" height="24" fill="#818cf8"/>
-  <rect x="28.4" y="334" width="57.8" height="24" fill="#a78bfa"/>
-  <text x="57.3" y="350" text-anchor="middle" class="val">8%</text>
-  <rect x="86.2" y="334" width="1.5" height="24" fill="#10b981"/>
-  <rect x="86.7" y="334" width="643.2" height="24" fill="#f43f5e"/>
-  <text x="408.3" y="350" text-anchor="middle" class="val">89%</text>
-  <rect x="729.9" y="334" width="14.1" height="24" fill="#64748b"/>
-  <text x="24" y="373" class="muted">gcode_export: 1,324 ms (89.3%)</text>
+  <text x="758" y="349" class="val">1,404 ms</text>
+  <rect x="24.0" y="334" width="3.1" height="24" fill="#38bdf8"/>
+  <rect x="27.1" y="334" width="1.5" height="24" fill="#818cf8"/>
+  <rect x="28.6" y="334" width="61.0" height="24" fill="#a78bfa"/>
+  <text x="59.1" y="350" text-anchor="middle" class="val">8%</text>
+  <rect x="89.6" y="334" width="639.0" height="24" fill="#f43f5e"/>
+  <text x="409.1" y="350" text-anchor="middle" class="val">89%</text>
+  <rect x="728.6" y="334" width="15.4" height="24" fill="#64748b"/>
+  <text x="24" y="373" class="muted">gcode_export: 1,246 ms (88.7%)</text>
   <text x="24" y="390" class="label">20x100k Grid (2M Tris)</text>
-  <text x="758" y="415" class="val">2,341 ms</text>
-  <rect x="24.0" y="400" width="116.0" height="24" fill="#38bdf8"/>
-  <text x="82.0" y="416" text-anchor="middle" class="val">16%</text>
-  <rect x="140.0" y="400" width="94.1" height="24" fill="#818cf8"/>
-  <text x="187.0" y="416" text-anchor="middle" class="val">13%</text>
-  <rect x="234.1" y="400" width="215.3" height="24" fill="#a78bfa"/>
-  <text x="341.7" y="416" text-anchor="middle" class="val">30%</text>
-  <rect x="449.4" y="400" width="10.1" height="24" fill="#10b981"/>
-  <rect x="459.5" y="400" width="240.2" height="24" fill="#f43f5e"/>
-  <text x="579.6" y="416" text-anchor="middle" class="val">33%</text>
-  <rect x="699.7" y="400" width="44.3" height="24" fill="#64748b"/>
-  <text x="24" y="439" class="muted">gcode_export: 781 ms (33.4%)</text>
+  <text x="758" y="415" class="val">2,265 ms</text>
+  <rect x="24.0" y="400" width="119.8" height="24" fill="#38bdf8"/>
+  <text x="83.9" y="416" text-anchor="middle" class="val">17%</text>
+  <rect x="143.8" y="400" width="95.0" height="24" fill="#818cf8"/>
+  <text x="191.4" y="416" text-anchor="middle" class="val">13%</text>
+  <rect x="238.9" y="400" width="217.1" height="24" fill="#a78bfa"/>
+  <text x="347.4" y="416" text-anchor="middle" class="val">30%</text>
+  <rect x="456.0" y="400" width="10.5" height="24" fill="#10b981"/>
+  <rect x="466.5" y="400" width="232.7" height="24" fill="#f43f5e"/>
+  <text x="582.8" y="416" text-anchor="middle" class="val">32%</text>
+  <rect x="699.2" y="400" width="44.8" height="24" fill="#64748b"/>
+  <text x="24" y="439" class="muted">gcode_export: 732 ms (32.3%)</text>
   <text x="24" y="456" class="label">4-Plate Batch (3MF)</text>
-  <text x="758" y="481" class="val">6,545 ms</text>
-  <rect x="24.0" y="466" width="62.2" height="24" fill="#38bdf8"/>
-  <text x="55.1" y="482" text-anchor="middle" class="val">9%</text>
-  <rect x="86.2" y="466" width="61.8" height="24" fill="#818cf8"/>
-  <text x="117.1" y="482" text-anchor="middle" class="val">9%</text>
-  <rect x="148.0" y="466" width="140.6" height="24" fill="#a78bfa"/>
-  <text x="218.3" y="482" text-anchor="middle" class="val">20%</text>
-  <rect x="288.6" y="466" width="54.9" height="24" fill="#10b981"/>
-  <text x="316.0" y="482" text-anchor="middle" class="val">8%</text>
-  <rect x="343.5" y="466" width="374.5" height="24" fill="#f43f5e"/>
-  <text x="530.7" y="482" text-anchor="middle" class="val">52%</text>
-  <rect x="717.9" y="466" width="26.1" height="24" fill="#64748b"/>
-  <text x="24" y="505" class="muted">gcode_export: 3,404 ms (52.0%)</text>
+  <text x="758" y="481" class="val">6,463 ms</text>
+  <rect x="24.0" y="466" width="63.3" height="24" fill="#38bdf8"/>
+  <text x="55.6" y="482" text-anchor="middle" class="val">9%</text>
+  <rect x="87.3" y="466" width="60.2" height="24" fill="#818cf8"/>
+  <text x="117.4" y="482" text-anchor="middle" class="val">8%</text>
+  <rect x="147.4" y="466" width="132.8" height="24" fill="#a78bfa"/>
+  <text x="213.8" y="482" text-anchor="middle" class="val">18%</text>
+  <rect x="280.2" y="466" width="56.3" height="24" fill="#10b981"/>
+  <text x="308.4" y="482" text-anchor="middle" class="val">8%</text>
+  <rect x="336.5" y="466" width="381.1" height="24" fill="#f43f5e"/>
+  <text x="527.0" y="482" text-anchor="middle" class="val">53%</text>
+  <rect x="717.6" y="466" width="26.4" height="24" fill="#64748b"/>
+  <text x="24" y="505" class="muted">gcode_export: 3,421 ms (52.9%)</text>
 </svg>
