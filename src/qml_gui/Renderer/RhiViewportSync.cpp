@@ -463,6 +463,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // F8 (R1B-03): the preview viewport follows the theme like the prepare
   // viewport — the unconditional light pin predated the dark theme and left
   // a glaring light canvas in dark mode.
+  const QColor prevClearColor = m_clearColor;
   if (m_canvasType == RhiViewport::CanvasPreview)
     m_clearColor = ThemeState::instance().isDark() ? QColor(54, 54, 56)
                                                    : QColor(231, 231, 231);
@@ -478,6 +479,8 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     // background sampling rgb(54,54,56)); the former QColor(86,87,93) read
     // ~32 gray levels too bright against the adjudicated target.
     m_clearColor = QColor(54, 54, 56);
+  if (m_clearColor != prevClearColor)
+    m_prepareScene.markDirty(PrepareSceneData::DirtyNavigator);
 
   // ── Phase 26: Preview segment pipeline — store preview data + control props ──
   // S2 (protocol 1): the payload is detected through the item-side

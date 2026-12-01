@@ -127,48 +127,53 @@ QVariantList RhiViewport::buildNavigatorLabels(const NavigatorCube::RectF &rect)
     return labels;
   const NavigatorCube::CameraBasis basis =
       NavigatorCube::cameraBasis(m_camera.viewMatrix());
-  const QVector3D origin(-0.5f, -0.5f, -0.5f);
-  // vp-6 (AXISLABELS): uppercase slic3r axis names matching the transform
-  // widgets (upstream strcpy AxisLabels "Y"/"Z"/"X", GLCanvas3D.cpp:6144-6146).
-  // The vectors are Qt scene axes: Qt X = slic3r X, Qt +Y (height) = slic3r Z,
-  // Qt -Z = slic3r +Y (AXES-ROT rotation mapping) -- same mapping
-  // PrepareSceneData documents for the world axes.
+  // Front-bottom-left slic3r origin (-0.5, -0.5, +0.5), matching OverlayPass
+  // axis arrows so X (red), Y (green, scene -Z), Z (blue, scene +Y) sit right
+  // at their respective arrow tips and never collide with visible face labels.
+  const QVector3D origin(-0.5f, -0.5f, 0.5f);
   const struct
   {
     const char *text;
+    const char *colorHex;
     QVector3D axis;
+    QVector3D faceA;
+    QVector3D faceB;
   } axes[3] = {
-      {"X", QVector3D(1, 0, 0)},
-      {"Z", QVector3D(0, 1, 0)},
-      // AXES-ROT: slic3r +Y points along scene -Z (rotation mapping).
-      {"Y", QVector3D(0, 0, -1)},
+      {"X", "#E04F54", QVector3D(1, 0, 0), QVector3D(0, -1, 0), QVector3D(0, 0, 1)},
+      {"Y", "#2EB86E", QVector3D(0, 0, -1), QVector3D(-1, 0, 0), QVector3D(0, -1, 0)},
+      {"Z", "#3D85EB", QVector3D(0, 1, 0), QVector3D(-1, 0, 0), QVector3D(0, 0, 1)},
   };
   for (const auto &axis : axes) {
-    // Axis label at 1.3x the axis direction (ImGuizmo.cpp:3037).
-    const QPointF p = NavigatorCube::projectToRect(origin + axis.axis * 1.3f,
+    const bool axisVisible = QVector3D::dotProduct(axis.faceA, basis.forward) < 0.0f
+        || QVector3D::dotProduct(axis.faceB, basis.forward) < 0.0f;
+    if (!axisVisible)
+      continue;
+    const QPointF p = NavigatorCube::projectToRect(origin + axis.axis * 1.24f,
                                                    basis, rect);
     labels.append(QVariantMap{
         {"kind", QStringLiteral("axis")},
         {"text", QString::fromLatin1(axis.text)},
+        {"color", QString::fromLatin1(axis.colorHex)},
+        {"opacity", 0.95},
         {"x", p.x()},
         {"y", p.y()}});
   }
-  // Upstream draws the face label on EVERY visible face (unconditionally in
-  // the ImGuizmo panel pass, ImGuizmo.cpp:2941-2990 -- the text vertices are
-  // warped onto the face quad), not only on hover.
   const QVector3D normals[6] = {
       QVector3D(1, 0, 0), QVector3D(-1, 0, 0), QVector3D(0, 1, 0),
       QVector3D(0, -1, 0), QVector3D(0, 0, 1), QVector3D(0, 0, -1)};
   for (const QVector3D &n : normals) {
-    if (QVector3D::dotProduct(n, basis.forward) >= 0.0f)
+    const float facing = -QVector3D::dotProduct(n, basis.forward);
+    if (facing <= 0.16f)
       continue;
     const QString face = navigatorFaceName(n);
     if (face.isEmpty())
       continue;
+    const double opacity = qBound(0.0, double((facing - 0.16f) / 0.24f), 1.0);
     const QPointF p = NavigatorCube::projectToRect(n * 0.5f, basis, rect);
     labels.append(QVariantMap{
         {"kind", QStringLiteral("face")},
         {"text", face},
+        {"opacity", opacity},
         {"x", p.x()},
         {"y", p.y()}});
   }

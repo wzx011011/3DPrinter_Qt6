@@ -38,90 +38,143 @@ Item {
             }
 
             visible: md !== null
+            opacity: md && md.opacity !== undefined ? md.opacity : 1.0
             x: md ? md.x - width / 2 : 0
             y: md ? md.y - height / 2 : 0
             text: md ? (md.kind === "axis" ? md.text : faceText) : ""
-            color: Theme.textPrimary
-            font.pixelSize: Theme.fontSize13
+            color: (md && md.kind === "axis" && md.color) ? md.color : Theme.textPrimary
+            font.pixelSize: md && md.kind === "axis" ? Theme.fontSizeXS : Theme.fontSizeSM
+            font.weight: md && md.kind === "axis" ? Font.Bold : Font.Medium
         }
     }
 
-    // Reference bottom-left circular camera menu + zoom-to-fit buttons sitting
-    // right beside the 3D navigator cube (shotScreen/准备页.png & 预览页.png).
-    Column {
+    // Cohesive floating capsule for quick camera projection/presets + fit-all,
+    // tucked tightly beside the bottom-left 3D navigator cube.
+    Rectangle {
         id: navQuickButtons
         visible: !!root.viewport && root.viewport.navigatorEnabled
         anchors.left: parent.left
         anchors.bottom: parent.bottom
-        anchors.leftMargin: 144
-        anchors.bottomMargin: 18
-        spacing: 8
+        anchors.leftMargin: 126
+        anchors.bottomMargin: 20
+        width: 30
+        height: 61
+        radius: 15
+        color: Theme.isDark ? Theme.tipGlassBg : Theme.bgPanel
+        border.width: 1
+        border.color: Theme.isDark ? Theme.tipGlassBorder : Theme.borderSubtle
 
-        Rectangle {
-            id: navViewMenuButton
-            width: 28
-            height: 28
-            radius: 14
-            color: navViewMenuMouse.containsMouse ? Theme.bgHover : Theme.tipGlassBg
-            border.width: 1
-            border.color: navViewMenuMouse.containsMouse ? Theme.sidebarAccent : Theme.tipGlassBorder
+        Column {
+            anchors.fill: parent
+            spacing: 0
 
-            Text {
-                anchors.centerIn: parent
-                text: "≡"
-                color: Theme.tipGlassText
-                font.pixelSize: Theme.fontSizeMD
-                font.bold: true
-            }
+            Item {
+                id: navViewMenuButton
+                width: 30
+                height: 30
 
-            MouseArea {
-                id: navViewMenuMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: navViewMenu.popup(navViewMenuButton, 0, -navViewMenu.implicitHeight - 4)
-            }
-
-            ToolTip.visible: navViewMenuMouse.containsMouse
-            ToolTip.text: qsTr("视角与投影")
-            ToolTip.delay: 400
-        }
-
-        Rectangle {
-            id: navFitButton
-            width: 28
-            height: 28
-            radius: 14
-            color: navFitMouse.containsMouse ? Theme.bgHover : Theme.tipGlassBg
-            border.width: 1
-            border.color: navFitMouse.containsMouse ? Theme.sidebarAccent : Theme.tipGlassBorder
-
-            Image {
-                anchors.centerIn: parent
-                width: 14
-                height: 14
-                source: "qrc:/qml/assets/icons/search.svg"
-                fillMode: Image.PreserveAspectFit
-            }
-
-            MouseArea {
-                id: navFitMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    if (!root.viewport)
-                        return
-                    if (root.viewport.canvasType === GLViewport.CanvasPreview)
-                        root.viewport.requestPreviewFit()
-                    else
-                        root.viewport.requestFitAllPlates()
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    radius: 13
+                    color: navViewMenuMouse.pressed ? Theme.bgPressed
+                         : navViewMenuMouse.containsMouse ? Theme.bgHover
+                         : "transparent"
+                    Behavior on color { ColorAnimation { duration: Theme.motionFast } }
                 }
+
+                // Crisp vector 3-bar menu icon (replaces raw Unicode "≡").
+                Canvas {
+                    id: menuGlyphCanvas
+                    anchors.centerIn: parent
+                    width: 12
+                    height: 10
+                    antialiasing: true
+                    property color strokeColor: navViewMenuMouse.containsMouse ? Theme.accent : Theme.textSecondary
+                    onStrokeColorChanged: requestPaint()
+                    Connections {
+                        target: Theme
+                        function onThemeChanged() { menuGlyphCanvas.requestPaint() }
+                    }
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        ctx.clearRect(0, 0, width, height)
+                        ctx.strokeStyle = strokeColor
+                        ctx.lineWidth = 1.5
+                        ctx.lineCap = "round"
+                        const ys = [1.5, 5.0, 8.5]
+                        for (let i = 0; i < ys.length; ++i) {
+                            ctx.beginPath()
+                            ctx.moveTo(1.0, ys[i])
+                            ctx.lineTo(width - 1.0, ys[i])
+                            ctx.stroke()
+                        }
+                    }
+                }
+
+                MouseArea {
+                    id: navViewMenuMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: navViewMenu.popup(navViewMenuButton, 0, -navViewMenu.implicitHeight - 4)
+                }
+
+                ToolTip.visible: navViewMenuMouse.containsMouse
+                ToolTip.text: qsTr("视角与投影")
+                ToolTip.delay: 400
             }
 
-            ToolTip.visible: navFitMouse.containsMouse
-            ToolTip.text: qsTr("适配全部视图")
-            ToolTip.delay: 400
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 16
+                height: 1
+                color: Theme.separator
+            }
+
+            Item {
+                id: navFitButton
+                width: 30
+                height: 30
+
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    radius: 13
+                    color: navFitMouse.pressed ? Theme.bgPressed
+                         : navFitMouse.containsMouse ? Theme.bgHover
+                         : "transparent"
+                    Behavior on color { ColorAnimation { duration: Theme.motionFast } }
+                }
+
+                Image {
+                    anchors.centerIn: parent
+                    width: 14
+                    height: 14
+                    source: "qrc:/qml/assets/icons/editgcode_search.svg"
+                    fillMode: Image.PreserveAspectFit
+                    opacity: navFitMouse.containsMouse ? 1.0 : 0.78
+                }
+
+                MouseArea {
+                    id: navFitMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (!root.viewport)
+                            return
+                        if (root.viewport.canvasType === GLViewport.CanvasPreview)
+                            root.viewport.requestPreviewFit()
+                        else
+                            root.viewport.requestFitAllPlates()
+                    }
+                }
+
+                ToolTip.visible: navFitMouse.containsMouse
+                ToolTip.text: qsTr("适配全部视图")
+                ToolTip.delay: 400
+            }
         }
     }
 

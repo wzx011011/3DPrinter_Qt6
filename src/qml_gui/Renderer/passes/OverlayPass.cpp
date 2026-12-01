@@ -1092,23 +1092,84 @@ bool RhiViewportRenderer::uploadNavigatorBuffer(QRhiResourceUpdateBatch *updates
        NavigatorCube::kBackgroundR, NavigatorCube::kBackgroundG,
        NavigatorCube::kBackgroundB, NavigatorCube::kBackgroundA);
 
-  // The 3 camera-facing faces. v5.16 OWzx readability decision: the upstream
-  // FACE colors (0.23 dark / 0.77 light) sit within ~25/255 of the scene
-  // background in BOTH upstream themes and the low-contrast body was reported
-  // unreadable twice on our mid-gray background, so the fill is lifted to a
-  // clearly visible gray with darker face outlines.
+  // Modern studio-matte ViewCube palette adapting to Light/Dark app theme.
+  const bool darkCanvas = ThemeState::instance().isDark();
   const QVector3D normals[6] = {
       QVector3D(1, 0, 0), QVector3D(-1, 0, 0), QVector3D(0, 1, 0),
       QVector3D(0, -1, 0), QVector3D(0, 0, 1), QVector3D(0, 0, -1)};
   const QVector3D axes[3] = {
       QVector3D(1, 0, 0), QVector3D(0, 1, 0), QVector3D(0, 0, 1)};
-  constexpr float kOwzxFaceR = 0.66f;
-  constexpr float kOwzxFaceG = 0.66f;
-  constexpr float kOwzxFaceB = 0.68f;
-  constexpr float kOwzxFaceA = 0.92f;
-  constexpr float kOwxEdgeR = 0.13f;
-  constexpr float kOwxEdgeG = 0.14f;
-  constexpr float kOwxEdgeB = 0.17f;
+  const float baseR = darkCanvas ? 0.39f : 0.96f;
+  const float baseG = darkCanvas ? 0.41f : 0.97f;
+  const float baseB = darkCanvas ? 0.45f : 0.99f;
+  const float faceAlpha = 0.96f;
+  const float edgeR = darkCanvas ? 0.74f : 0.65f;
+  const float edgeG = darkCanvas ? 0.78f : 0.69f;
+  const float edgeB = darkCanvas ? 0.84f : 0.75f;
+  const float edgeA = darkCanvas ? 0.28f : 0.72f;
+  const float hoverR = 0.14f;
+  const float hoverG = 0.78f;
+  const float hoverB = 0.44f;
+  const float hoverA = 0.92f;
+
+  // Slic3r-convention axes originating from front-bottom-left corner (-0.5,-0.5,+0.5):
+  //   X (+1, 0, 0) -> modern coral red (#E04F54)
+  //   Y ( 0, 0,-1) -> modern emerald green (#2EB86E, slic3r +Y = scene -Z)
+  //   Z ( 0,+1, 0) -> modern azure blue (#3D85EB, slic3r +Z = scene +Y)
+  struct NavAxisDef {
+    QVector3D dir;
+    QVector3D faceA;
+    QVector3D faceB;
+    float r, g, b;
+  };
+  const QVector3D corner(-0.5f, -0.5f, 0.5f);
+  const NavAxisDef navAxes[3] = {
+      {QVector3D(1, 0, 0), QVector3D(0, -1, 0), QVector3D(0, 0, 1), 0.88f, 0.31f, 0.33f},
+      {QVector3D(0, 0, -1), QVector3D(-1, 0, 0), QVector3D(0, -1, 0), 0.18f, 0.72f, 0.43f},
+      {QVector3D(0, 1, 0), QVector3D(-1, 0, 0), QVector3D(0, 0, 1), 0.24f, 0.52f, 0.92f},
+  };
+  auto isAxisVisible = [&](const NavAxisDef &a) {
+    return QVector3D::dotProduct(a.faceA, basis.forward) < 0.0f
+        || QVector3D::dotProduct(a.faceB, basis.forward) < 0.0f;
+  };
+  auto emitAxis = [&](const NavAxisDef &a, float alpha) {
+    const QPointF basePx = NavigatorCube::projectToRect(corner, basis, rect);
+    const QPointF tipPx = NavigatorCube::projectToRect(corner + a.dir * 1.08f, basis, rect);
+    const QPointF dir(basePx - tipPx);
+    const float len = float(std::hypot(dir.x(), dir.y()));
+    if (len <= 1.0f)
+      return;
+    const float scale = rect.w / NavigatorCube::kRectSizePx;
+    const float thickness = 1.9f * scale;
+    const float headLen = 5.6f * scale;
+    const float headHalfW = 2.8f * scale;
+    const QPointF unit(-dir.x() / len, -dir.y() / len);
+    const QPointF shaftOrt(-unit.y(), unit.x());
+    const QPointF o0(shaftOrt.x() * (thickness * 0.5f), shaftOrt.y() * (thickness * 0.5f));
+    const QPointF shaftEnd(tipPx.x() - unit.x() * headLen,
+                           tipPx.y() - unit.y() * headLen);
+    push(QPointF(basePx.x() + o0.x(), basePx.y() + o0.y()), a.r, a.g, a.b, alpha);
+    push(QPointF(basePx.x() - o0.x(), basePx.y() - o0.y()), a.r, a.g, a.b, alpha);
+    push(QPointF(shaftEnd.x() + o0.x(), shaftEnd.y() + o0.y()), a.r, a.g, a.b, alpha);
+    push(QPointF(basePx.x() + o0.x(), basePx.y() + o0.y()), a.r, a.g, a.b, alpha);
+    push(QPointF(shaftEnd.x() + o0.x(), shaftEnd.y() + o0.y()), a.r, a.g, a.b, alpha);
+    push(QPointF(shaftEnd.x() - o0.x(), shaftEnd.y() - o0.y()), a.r, a.g, a.b, alpha);
+    const QPointF headBase(tipPx.x() - unit.x() * headLen,
+                           tipPx.y() - unit.y() * headLen);
+    const QPointF hOrt(shaftOrt.x() * headHalfW, shaftOrt.y() * headHalfW);
+    push(tipPx, a.r, a.g, a.b, alpha);
+    push(QPointF(headBase.x() + hOrt.x(), headBase.y() + hOrt.y()), a.r, a.g, a.b, alpha);
+    push(QPointF(headBase.x() - hOrt.x(), headBase.y() - hOrt.y()), a.r, a.g, a.b, alpha);
+  };
+
+  // Draw occluded back-side axes BEFORE the cube so opaque cube faces hide them cleanly.
+  for (const NavAxisDef &a : navAxes) {
+    if (!isAxisVisible(a))
+      emitAxis(a, 0.22f);
+  }
+
+  // Soft directional key light giving crisp 3-tone matte separation across visible faces.
+  const QVector3D lightDir = QVector3D(0.28f, 0.86f, 0.42f).normalized();
   for (const QVector3D &n : normals) {
     if (QVector3D::dotProduct(n, basis.forward) >= 0.0f)
       continue;
@@ -1119,17 +1180,12 @@ bool RhiViewportRenderer::uploadNavigatorBuffer(QRhiResourceUpdateBatch *updates
     const QVector3D v = axes[(axisIdx + 2) % 3];
     const bool hovered = m_navigatorHoverBox >= 0
         && QVector3D::dotProduct(n, m_navigatorHoverFaceNormal) > 0.9f;
-    // v5.16 OWzx readability decision: a fixed key light from the upper
-    // front gives each visible face its own brightness so the cube reads as
-    // a solid instead of a flat decal (upstream ImGuizmo fills all faces
-    // with one flat color, which reads muddy on our mid-gray background).
-    const QVector3D lightDir(0.30f, 0.88f, 0.36f);
-    const float shade = 0.60f + 0.40f * std::max(0.0f,
-        QVector3D::dotProduct(n, lightDir));
-    const float fr = hovered ? NavigatorCube::kHoverColorR : kOwzxFaceR * shade;
-    const float fg = hovered ? NavigatorCube::kHoverColorG : kOwzxFaceG * shade;
-    const float fb = hovered ? NavigatorCube::kHoverColorB : kOwzxFaceB * shade;
-    const float fa = hovered ? NavigatorCube::kHoverColorA : kOwzxFaceA;
+    const float ndl = std::max(0.0f, QVector3D::dotProduct(n, lightDir));
+    const float shade = darkCanvas ? (0.64f + 0.36f * ndl) : (0.79f + 0.21f * ndl);
+    const float fr = hovered ? hoverR : std::min(1.0f, baseR * shade);
+    const float fg = hovered ? hoverG : std::min(1.0f, baseG * shade);
+    const float fb = hovered ? hoverB : std::min(1.0f, baseB * shade);
+    const float fa = hovered ? hoverA : faceAlpha;
     const QPointF c00 = NavigatorCube::projectToRect(n * 0.5f - u * 0.5f - v * 0.5f, basis, rect);
     const QPointF c10 = NavigatorCube::projectToRect(n * 0.5f + u * 0.5f - v * 0.5f, basis, rect);
     const QPointF c11 = NavigatorCube::projectToRect(n * 0.5f + u * 0.5f + v * 0.5f, basis, rect);
@@ -1140,8 +1196,8 @@ bool RhiViewportRenderer::uploadNavigatorBuffer(QRhiResourceUpdateBatch *updates
     push(c00, fr, fg, fb, fa);
     push(c11, fr, fg, fb, fa);
     push(c01, fr, fg, fb, fa);
-    // Face outline (quad strip of ~1.5px thickness, drawn as triangles).
-    const float edge = 2.0f * rect.w / NavigatorCube::kRectSizePx;
+    // Crisp 1px hairline seam separating the cube faces (replaces heavy 2px black wireframe).
+    const float edge = 1.0f * rect.w / NavigatorCube::kRectSizePx;
     const QPointF pts[4] = {c00, c10, c11, c01};
     for (int e = 0; e < 4; ++e) {
       const QPointF &a = pts[e];
@@ -1151,60 +1207,19 @@ bool RhiViewportRenderer::uploadNavigatorBuffer(QRhiResourceUpdateBatch *updates
       if (len < 1.0f)
         continue;
       const QPointF orth(-d.y() / len * edge, d.x() / len * edge);
-      push(QPointF(a.x() - orth.x() * 0.5f, a.y() - orth.y() * 0.5f), kOwxEdgeR, kOwxEdgeG, kOwxEdgeB, 1.0f);
-      push(QPointF(a.x() + orth.x() * 0.5f, a.y() + orth.y() * 0.5f), kOwxEdgeR, kOwxEdgeG, kOwxEdgeB, 1.0f);
-      push(QPointF(b.x() - orth.x() * 0.5f, b.y() - orth.y() * 0.5f), kOwxEdgeR, kOwxEdgeG, kOwxEdgeB, 1.0f);
-      push(QPointF(a.x() - orth.x() * 0.5f, a.y() - orth.y() * 0.5f), kOwxEdgeR, kOwxEdgeG, kOwxEdgeB, 1.0f);
-      push(QPointF(b.x() - orth.x() * 0.5f, b.y() - orth.y() * 0.5f), kOwxEdgeR, kOwxEdgeG, kOwxEdgeB, 1.0f);
-      push(QPointF(b.x() + orth.x() * 0.5f, b.y() + orth.y() * 0.5f), kOwxEdgeR, kOwxEdgeG, kOwxEdgeB, 1.0f);
+      push(QPointF(a.x() - orth.x() * 0.5f, a.y() - orth.y() * 0.5f), edgeR, edgeG, edgeB, edgeA);
+      push(QPointF(a.x() + orth.x() * 0.5f, a.y() + orth.y() * 0.5f), edgeR, edgeG, edgeB, edgeA);
+      push(QPointF(b.x() - orth.x() * 0.5f, b.y() - orth.y() * 0.5f), edgeR, edgeG, edgeB, edgeA);
+      push(QPointF(a.x() - orth.x() * 0.5f, a.y() - orth.y() * 0.5f), edgeR, edgeG, edgeB, edgeA);
+      push(QPointF(b.x() - orth.x() * 0.5f, b.y() - orth.y() * 0.5f), edgeR, edgeG, edgeB, edgeA);
+      push(QPointF(b.x() + orth.x() * 0.5f, b.y() + orth.y() * 0.5f), edgeR, edgeG, edgeB, edgeA);
     }
   }
 
-  // Axis arrows from the shared corner: 3px shafts + 6px heads (upstream
-  // TranslationLineThickness 3.0 / ArrowSize 6.0, ImGuizmo.cpp:640-641),
-  // hidden axes dimmed to 30%.
-  const float axisColors[3][3] = {
-      {NavigatorCube::kAxisColorX[0], NavigatorCube::kAxisColorX[1], NavigatorCube::kAxisColorX[2]},
-      {NavigatorCube::kAxisColorY[0], NavigatorCube::kAxisColorY[1], NavigatorCube::kAxisColorY[2]},
-      {NavigatorCube::kAxisColorZ[0], NavigatorCube::kAxisColorZ[1], NavigatorCube::kAxisColorZ[2]}};
-  const QVector3D corner(-0.5f, -0.5f, -0.5f);
-  for (int i = 0; i < 3; ++i) {
-    const QVector3D &e = axes[i];
-    const QVector3D mid = corner + e * 0.5f;
-    bool visible = false;
-    for (int j = 1; j <= 2; ++j) {
-      const QVector3D c = mid + axes[(i + j) % 3] * 0.5f;
-      if (QVector3D::dotProduct(c, basis.forward) < 0.0f) {
-        visible = true;
-        break;
-      }
-    }
-    const float alpha = visible ? 1.0f : 0.3f;
-    const QPointF basePx = NavigatorCube::projectToRect(corner, basis, rect);
-    const QPointF tipPx = NavigatorCube::projectToRect(corner + e, basis, rect);
-    QPointF dir(basePx - tipPx);
-    const float len = float(std::hypot(dir.x(), dir.y()));
-    if (len > 1.0f) {
-      const float scale = rect.w / NavigatorCube::kRectSizePx;
-      const float thickness = 3.0f * scale;
-      const QPointF unit(-dir.x() / len, -dir.y() / len);
-      const QPointF shaftOrt(-unit.y(), unit.x());
-      const QPointF o0(shaftOrt.x() * (thickness * 0.5f), shaftOrt.y() * (thickness * 0.5f));
-      const QPointF shaftEnd(tipPx.x() - unit.x() * (6.0f * scale),
-                             tipPx.y() - unit.y() * (6.0f * scale));
-      push(QPointF(basePx.x() + o0.x(), basePx.y() + o0.y()), axisColors[i][0], axisColors[i][1], axisColors[i][2], alpha);
-      push(QPointF(basePx.x() - o0.x(), basePx.y() - o0.y()), axisColors[i][0], axisColors[i][1], axisColors[i][2], alpha);
-      push(QPointF(shaftEnd.x() + o0.x(), shaftEnd.y() + o0.y()), axisColors[i][0], axisColors[i][1], axisColors[i][2], alpha);
-      push(QPointF(basePx.x() + o0.x(), basePx.y() + o0.y()), axisColors[i][0], axisColors[i][1], axisColors[i][2], alpha);
-      push(QPointF(shaftEnd.x() + o0.x(), shaftEnd.y() + o0.y()), axisColors[i][0], axisColors[i][1], axisColors[i][2], alpha);
-      push(QPointF(shaftEnd.x() - o0.x(), shaftEnd.y() - o0.y()), axisColors[i][0], axisColors[i][1], axisColors[i][2], alpha);
-      QPointF adir(unit.x() * (6.0f * scale), unit.y() * (6.0f * scale));
-      const QPointF orth(-adir.y(), adir.x());
-      const QPointF a(tipPx.x() - adir.x(), tipPx.y() - adir.y());
-      push(tipPx, axisColors[i][0], axisColors[i][1], axisColors[i][2], alpha);
-      push(QPointF(a.x() + orth.x(), a.y() + orth.y()), axisColors[i][0], axisColors[i][1], axisColors[i][2], alpha);
-      push(QPointF(a.x() - orth.x(), a.y() - orth.y()), axisColors[i][0], axisColors[i][1], axisColors[i][2], alpha);
-    }
+  // Draw visible foreground axes cleanly on top of the cube edges.
+  for (const NavAxisDef &a : navAxes) {
+    if (isAxisVisible(a))
+      emitAxis(a, 0.96f);
   }
 
   const quint32 fillBytes = quint32(fill.size() * int(sizeof(Vertex)));
