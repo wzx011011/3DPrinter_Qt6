@@ -82,6 +82,11 @@ docs/*
 !docs/创想云模型库接入.md
 !docs/qt612-upgrade-notes.md
 !docs/perf-baseline.md
+# GitHub-published performance benchmark dashboard (JSON snapshots + SVG charts)
+!docs/benchmarks/
+!docs/benchmarks/*
+!docs/benchmarks/charts/
+!docs/benchmarks/charts/*
 # perf/waves archive: same-machine A/B report + wave design + UI compare
 !docs/perf-ab-report.md
 !docs/perf-wave2b-design.md

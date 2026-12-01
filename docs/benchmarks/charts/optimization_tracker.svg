@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 410" width="880" height="410" role="img" aria-label="OWzx P1-P5 Optimization Tracker: Current vs Target">
+  <style>
+    .title { font: 700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #f8fafc; }
+    .sub { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #94a3b8; }
+    .label { font: 500 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #e2e8f0; }
+    .val { font: 600 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #f8fafc; }
+    .muted { font: 500 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #94a3b8; }
+    .sec { font: 700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #cbd5e1; }
+  </style>
+  <rect x="0.5" y="0.5" width="879" height="409" rx="12" fill="#0f172a" stroke="#1e293b"/>
+  <text x="24" y="34" class="title">OWzx P1-P5 Optimization Tracker: Current vs Target</text>
+  <text x="24" y="54" class="sub">Lower is better | Update automatically on each phase via run_benchmark_dashboard.py</text>
+  <line x1="24" y1="68" x2="856" y2="68" stroke="#1e293b" stroke-width="1"/>
+  <rect x="24" y="82" width="12" height="12" rx="2" fill="#f59e0b"/>
+  <text x="41" y="92" class="muted">Baseline (Pre-Opt)</text>
+  <rect x="189" y="82" width="12" height="12" rx="2" fill="#10b981"/>
+  <text x="206" y="92" class="muted">P1-P5 Target</text>
+  <text x="228" y="144" text-anchor="end" class="label">P1: Preview Parse (400k)</text>
+  <rect x="240" y="124" width="480.0" height="12" rx="3" fill="#f59e0b"/>
+  <text x="728.0" y="134" class="val">756.0 ms</text>
+  <rect x="240" y="140" width="31.7" height="12" rx="3" fill="#10b981"/>
+  <text x="279.7" y="150" class="val">&lt;= 50 ms</text>
+  <text x="228" y="212" text-anchor="end" class="label">P1: Preview Memory Delta (400k)</text>
+  <rect x="240" y="192" width="480.0" height="12" rx="3" fill="#f59e0b"/>
+  <text x="728.0" y="202" class="val">113.5 MiB</text>
+  <rect x="240" y="208" width="105.7" height="12" rx="3" fill="#10b981"/>
+  <text x="353.7" y="218" class="val">&lt;= 25 MiB</text>
+  <text x="228" y="280" text-anchor="end" class="label">P4: 5M Import + Expand + BVH</text>
+  <rect x="240" y="260" width="480.0" height="12" rx="3" fill="#f59e0b"/>
+  <text x="728.0" y="270" class="val">9,944.0 ms</text>
+  <rect x="240" y="276" width="144.8" height="12" rx="3" fill="#10b981"/>
+  <text x="392.8" y="286" class="val">&lt;= 3,000 ms</text>
+  <text x="228" y="348" text-anchor="end" class="label">P5: 400k Total Slice</text>
+  <rect x="240" y="328" width="480.0" height="12" rx="3" fill="#f59e0b"/>
+  <text x="728.0" y="338" class="val">587.0 ms</text>
+  <rect x="240" y="344" width="312.0" height="12" rx="3" fill="#10b981"/>
+  <text x="560.0" y="354" class="val">&lt;= 382 ms</text>
+</svg>

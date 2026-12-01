@@ -38,6 +38,11 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <psapi.h>
+#elif defined(Q_OS_MACOS)
+#include <mach/mach.h>
+#elif defined(Q_OS_LINUX)
+#include <cstdio>
+#include <unistd.h>
 #endif
 
 namespace
@@ -49,6 +54,26 @@ double processMemoryMiB()
   PROCESS_MEMORY_COUNTERS counters{};
   if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)))
     return double(counters.WorkingSetSize) / 1048576.0;
+#elif defined(Q_OS_MACOS)
+  mach_task_basic_info_data_t info{};
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS) {
+    return double(info.resident_size) / 1048576.0;
+  }
+#elif defined(Q_OS_LINUX)
+  FILE *f = std::fopen("/proc/self/statm", "r");
+  if (f != nullptr) {
+    unsigned long sizePages = 0;
+    unsigned long residentPages = 0;
+    const int parsed = std::fscanf(f, "%lu %lu", &sizePages, &residentPages);
+    std::fclose(f);
+    if (parsed == 2) {
+      const long pageSize = sysconf(_SC_PAGESIZE);
+      if (pageSize > 0)
+        return double(residentPages) * double(pageSize) / 1048576.0;
+    }
+  }
 #endif
   return -1.0;
 }
@@ -56,18 +81,15 @@ double processMemoryMiB()
 int batchCountFromMeshData(const QByteArray &meshData)
 {
   // Real meshData layout (ProjectService::meshData):
-  //   S3 decomposed (the only produced format): int32 magic 'MDS2'
-  //     (0x3244534D), int32 batchCount, then per batch
-  //     { int32 objectId, int32 triCount, triCount*9 floats }, then the
-  //     6-float world-bbox trailer;
-  //   legacy v1 (hand-built blobs only): int32 batchCount, then the same
-  //     per-batch records and trailer.
+  //   v2/v3 decomposed/indexed: int32 magic 'MDS2' (0x3244534D) or
+  //     'MDS3' (0x3353444D), followed by int32 batchCount.
+  //   legacy v1 (hand-built blobs only): int32 batchCount directly.
   if (meshData.size() < static_cast<qsizetype>(sizeof(int32_t)))
     return 0;
   int header = 0;
   std::memcpy(&header, meshData.constData(), sizeof(header));
   qsizetype countOffset = 0;
-  if (header == 0x3244534D) { // 'MDS2': count lives behind the magic
+  if (header == 0x3244534D || header == 0x3353444D) { // 'MDS2' / 'MDS3'
     if (meshData.size() < 2 * static_cast<qsizetype>(sizeof(int32_t)))
       return 0;
     countOffset = sizeof(int32_t);
@@ -159,8 +181,9 @@ void PerfBench::benchModel(const QString &modelPath, bool includeSlice,
   modelReport[QStringLiteral("scene_vertex_count")] =
       double(scene.modelVertices().size());
   modelReport[QStringLiteral("mem_after_expand_mib")] = memAfterExpand;
-  qInfo("[BENCH] %-24s %8.1f ms | verts=%d mem=%8.1f MiB", "scene_expand",
-        double(expandMs), scene.modelVertices().size(), memAfterExpand);
+  qInfo("[BENCH] %-24s %8.1f ms | verts=%lld mem=%8.1f MiB", "scene_expand",
+        double(expandMs), static_cast<long long>(scene.modelVertices().size()),
+        memAfterExpand);
 
   // ── Stage 4: object picking sweep (hover-cost proxy) ───────────────────
   // Fan 32 rays at the scene bbox center (from the batch bounds union) at a
@@ -380,8 +403,22 @@ void PerfBench::benchModel(const QString &modelPath, bool includeSlice,
       const double memAfterParse = processMemoryMiB();
       modelReport[QStringLiteral("preview_parse_ms")] = double(parseMs);
       modelReport[QStringLiteral("mem_after_preview_mib")] = memAfterParse;
-      qInfo("[BENCH] %-24s %8.1f ms | ok=%d mem=%8.1f MiB", "preview_parse",
-            double(parseMs), int(loaded), memAfterParse);
+      modelReport[QStringLiteral("preview_layer_count")] = double(preview.layerCount());
+      qInfo("[BENCH] %-24s %8.1f ms | ok=%d layers=%d mem=%8.1f MiB", "preview_parse",
+            double(parseMs), int(loaded), preview.layerCount(), memAfterParse);
+
+      if (loaded) {
+        if (preview.viewModeIndex() != 0)
+          preview.setViewModeIndex(0);
+        timer.start();
+        preview.setViewModeIndex(1);
+        preview.setViewModeIndex(2);
+        preview.setViewModeIndex(0);
+        const double recolorMs = double(timer.nsecsElapsed()) / 3.0e6;
+        modelReport[QStringLiteral("preview_recolor_ms")] = recolorMs;
+        qInfo("[BENCH] %-24s %8.2f ms | avg of 3 mode switches",
+              "preview_recolor", recolorMs);
+      }
     }
   }
 

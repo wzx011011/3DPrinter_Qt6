@@ -55,6 +55,7 @@ cmake --build build --target OWzxSlicer -j $(sysctl -n hw.ncpu)
 | [docs/依赖与协议边界审计.md](docs/依赖与协议边界审计.md) | 外部依赖与协议边界、阻塞登记、解除决策 |
 | [docs/LAN打印机接入.md](docs/LAN打印机接入.md)、[docs/创想云模型库接入.md](docs/创想云模型库接入.md)、[docs/ai-control.md](docs/ai-control.md) | 项目自有功能的设计与实现 |
 | [docs/qt612-upgrade-notes.md](docs/qt612-upgrade-notes.md)、[docs/perf-baseline.md](docs/perf-baseline.md) | Qt 6.12 升级记录；性能基线 |
+| [docs/benchmarks/README.md](docs/benchmarks/README.md) | **性能架构与实测对比看板**（含 SVG 图表与 OrcaSlicer 同机对比复现脚本） |
 | [i18n/workflow.md](i18n/workflow.md) | 翻译流程 |
 
 ## CI / 发布
