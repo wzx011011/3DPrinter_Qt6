@@ -414,6 +414,7 @@ bool RhiViewportRenderer::ensureModelP3Pipeline()
 
   m_renderPassDescriptor = renderTarget()->renderPassDescriptor();
   m_modelP3Pipeline = rhi()->newGraphicsPipeline();
+  m_modelP3Pipeline->setSampleCount(renderTarget()->sampleCount());
   m_modelP3Pipeline->setTopology(QRhiGraphicsPipeline::Triangles);
   m_modelP3Pipeline->setShaderStages({
       QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
@@ -458,6 +459,7 @@ bool RhiViewportRenderer::ensureModelP3BlendPipeline()
 
   m_renderPassDescriptor = renderTarget()->renderPassDescriptor();
   m_modelP3BlendPipeline = rhi()->newGraphicsPipeline();
+  m_modelP3BlendPipeline->setSampleCount(renderTarget()->sampleCount());
   m_modelP3BlendPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
   m_modelP3BlendPipeline->setShaderStages({
       QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
@@ -520,6 +522,7 @@ bool RhiViewportRenderer::ensureModelP3IndexedPipeline()
 
   m_renderPassDescriptor = renderTarget()->renderPassDescriptor();
   m_modelP3IndexedPipeline = rhi()->newGraphicsPipeline();
+  m_modelP3IndexedPipeline->setSampleCount(renderTarget()->sampleCount());
   m_modelP3IndexedPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
   m_modelP3IndexedPipeline->setShaderStages({
       QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
@@ -869,6 +872,7 @@ bool RhiViewportRenderer::ensureGhostTintPipeline()
   });
 
   m_modelGhostTintPipeline.reset(rhi()->newGraphicsPipeline());
+  m_modelGhostTintPipeline->setSampleCount(renderTarget()->sampleCount());
   m_modelGhostTintPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
   m_modelGhostTintPipeline->setShaderStages({
       QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
@@ -1034,6 +1038,7 @@ bool RhiViewportRenderer::ensureModelLitPipeline()
 
   m_renderPassDescriptor = renderTarget()->renderPassDescriptor();
   m_modelLitPipeline.reset(rhi()->newGraphicsPipeline());
+  m_modelLitPipeline->setSampleCount(renderTarget()->sampleCount());
   m_modelLitPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
   m_modelLitPipeline->setShaderStages({
       QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
@@ -1081,6 +1086,7 @@ bool RhiViewportRenderer::ensureModelLitBlendPipeline()
   });
 
   m_modelLitBlendPipeline.reset(rhi()->newGraphicsPipeline());
+  m_modelLitBlendPipeline->setSampleCount(renderTarget()->sampleCount());
   m_modelLitBlendPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
   m_modelLitBlendPipeline->setShaderStages({
       QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),

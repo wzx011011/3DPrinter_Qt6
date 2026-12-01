@@ -313,6 +313,14 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
   // Single upload-channel dispatch rule.
   QRhiResourceUpdateBatch *updates = nullptr;
   const quint32 dirtyFlags = m_prepareScene.peekDirtyFlags();
+  if ((dirtyFlags & (PrepareSceneData::DirtyMesh
+                     | PrepareSceneData::DirtyPlate
+                     | PrepareSceneData::DirtyBed
+                     | PrepareSceneData::DirtyVisibility
+                     | PrepareSceneData::DirtyGpu)) != 0
+      || m_batchMatrixUboDirty) {
+    m_groundShadowDirty = true;
+  }
   const quint32 channels =
       PrepareSceneData::uploadChannelsForCanvas(m_canvasType, dirtyFlags);
   if (channels != PrepareSceneData::DirtyNone && !m_pipelineFailed) {
@@ -353,6 +361,43 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
     rhiTrace("seamA-folded");
   }
 
+  // Studio background gradient resource prep (uploaded on pre-pass batch).
+  const bool darkNow = ThemeState::instance().isDark();
+  if (!m_pipelineFailed) {
+    const bool needBgPrep = !m_bgGradientPipeline
+        || !m_bgGradientVbUploaded
+        || m_bgGradientUboDirty
+        || m_bgGradientLastClearColor != m_clearColor
+        || m_bgGradientLastDark != darkNow;
+    if (needBgPrep) {
+      if (updates == nullptr)
+        updates = rhi()->nextResourceUpdateBatch();
+      if (ensureBgGradientResources(updates))
+        uploadBgGradientUniform(updates);
+    }
+  }
+
+  // Cached soft ground contact shadow map pass (skipped completely on orbit frames
+  // unless models/bed/transforms changed). Consumes `updates` inside beginPass so
+  // no resourceUpdate() ever runs between render passes (D3D12-safe).
+  const bool hasShadowCasters =
+      (m_canvasType != RhiViewport::CanvasPreview)
+      && !m_pipelineFailed
+      && m_prepareScene.showBed()
+      && m_modelVertexBuffer != nullptr
+      && m_modelVertexCount > 0
+      && !m_prepareScene.modelBatches().isEmpty();
+  if (!hasShadowCasters) {
+    m_groundShadowValid = false;
+  } else if (m_groundShadowDirty || !m_groundShadowValid) {
+    if (updates == nullptr)
+      updates = rhi()->nextResourceUpdateBatch();
+    if (ensureGroundShadowResources() && uploadGroundShadowSetup(updates)) {
+      renderGroundShadowMapPass(cb, updates);
+      updates = nullptr;
+    }
+  }
+
   cb->beginPass(renderTarget(), m_clearColor, {1.0f, 0}, updates);
   resetPassBindings();
   rhiTrace("beginPass-done");
@@ -374,6 +419,7 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
       m_previewFrameTimer.start();
     cb->setViewport(QRhiViewport(0, 0, float(renderTarget()->pixelSize().width()),
                                  float(renderTarget()->pixelSize().height())));
+    renderBackgroundGradient(cb);
     setSrb(cb, m_srb.get());
     rhiTrace("setShaderResources-done");
   }
@@ -454,6 +500,10 @@ void RhiViewportRenderer::releaseRenderPassDependentResources()
   // P15.5 (SINK): depth-test-off contour clone.
   m_sinkingAlwaysPipeline.reset();
   m_bedTexturePipeline.reset();
+  m_bgGradientPipeline.reset();
+  m_groundShadowQuadPipeline.reset();
+  m_plateIconPipeline.reset();
+  m_previewLitPipeline.reset();
   m_modelLitPipeline.reset();
   m_modelLitBlendPipeline.reset();
   if (m_modelP3Pipeline) {
@@ -495,6 +545,15 @@ void RhiViewportRenderer::releaseResources()
   }
   // Phase 95 (THUMBCAP-01): release offscreen thumbnail RT + pipelines.
   releaseThumbnailResources();
+  releaseGroundShadowResources();
+  m_bgGradientPipeline.reset();
+  m_bgGradientSrb.reset();
+  m_bgGradientUbo.reset();
+  m_bgGradientVb.reset();
+  m_bgGradientVbBytes = 0;
+  m_bgGradientUboBytes = 0;
+  m_bgGradientVbUploaded = false;
+  m_bgGradientUboDirty = true;
   m_thumbnailRequestPending = false;
   m_linePipeline.reset();
   m_fillPipeline.reset();
@@ -855,6 +914,7 @@ bool RhiViewportRenderer::ensurePipeline(std::unique_ptr<QRhiGraphicsPipeline> &
 
   m_renderPassDescriptor = renderTarget()->renderPassDescriptor();
   pipeline.reset(rhi()->newGraphicsPipeline());
+  pipeline->setSampleCount(renderTarget()->sampleCount());
   pipeline->setTopology(topology);
   pipeline->setShaderStages({
       QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
@@ -1092,6 +1152,125 @@ bool RhiViewportRenderer::ensureBuffer(std::unique_ptr<QRhiBuffer> &buffer,
   if (!ok && byteSize > 0)
     m_pipelineFailed = true;
   return ok;
+}
+
+bool RhiViewportRenderer::ensureBgGradientResources(QRhiResourceUpdateBatch *updates)
+{
+  if (rhi() == nullptr || renderTarget() == nullptr)
+    return false;
+
+  if (!ensureBuffer(m_bgGradientVb, 6 * sizeof(float), m_bgGradientVbBytes,
+                    QRhiBuffer::VertexBuffer)) {
+    return false;
+  }
+  if (!m_bgGradientVbUploaded && updates != nullptr) {
+    static constexpr float kFullscreenTri[6] = {
+        -1.0f, -1.0f,
+         3.0f, -1.0f,
+        -1.0f,  3.0f,
+    };
+    updates->uploadStaticBuffer(m_bgGradientVb.get(), 0, sizeof(kFullscreenTri), kFullscreenTri);
+    m_bgGradientVbUploaded = true;
+  }
+
+  if (!ensureBuffer(m_bgGradientUbo, 256, m_bgGradientUboBytes,
+                    QRhiBuffer::UniformBuffer)) {
+    return false;
+  }
+
+  if (!m_bgGradientSrb) {
+    m_bgGradientSrb.reset(rhi()->newShaderResourceBindings());
+    m_bgGradientSrb->setBindings({
+        QRhiShaderResourceBinding::uniformBuffer(
+            0, QRhiShaderResourceBinding::FragmentStage, m_bgGradientUbo.get()),
+    });
+    if (!m_bgGradientSrb->create()) {
+      m_bgGradientSrb.reset();
+      return false;
+    }
+  }
+
+  if (!m_bgGradientPipeline) {
+    const QShader vs = loadShader(QStringLiteral(":/rhi_viewport/shaders/bg_gradient.vert.qsb"));
+    const QShader fs = loadShader(QStringLiteral(":/rhi_viewport/shaders/bg_gradient.frag.qsb"));
+    if (!vs.isValid() || !fs.isValid())
+      return false;
+
+    QRhiVertexInputLayout inputLayout;
+    inputLayout.setBindings({QRhiVertexInputBinding(2 * sizeof(float))});
+    inputLayout.setAttributes({
+        QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float2, 0),
+    });
+
+    m_bgGradientPipeline.reset(rhi()->newGraphicsPipeline());
+    m_bgGradientPipeline->setSampleCount(renderTarget()->sampleCount());
+    m_bgGradientPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
+    m_bgGradientPipeline->setShaderStages({
+        QRhiShaderStage(QRhiShaderStage::Vertex, vs),
+        QRhiShaderStage(QRhiShaderStage::Fragment, fs),
+    });
+    m_bgGradientPipeline->setShaderResourceBindings(m_bgGradientSrb.get());
+    m_bgGradientPipeline->setVertexInputLayout(inputLayout);
+    m_bgGradientPipeline->setRenderPassDescriptor(renderTarget()->renderPassDescriptor());
+    m_bgGradientPipeline->setDepthTest(false);
+    m_bgGradientPipeline->setDepthWrite(false);
+    m_bgGradientPipeline->setTargetBlends({});
+    if (!m_bgGradientPipeline->create()) {
+      m_bgGradientPipeline.reset();
+      return false;
+    }
+  }
+  return true;
+}
+
+void RhiViewportRenderer::uploadBgGradientUniform(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || !m_bgGradientUbo)
+    return;
+
+  struct BgGradientBlockPacked {
+    float topColor[4];
+    float bottomColor[4];
+    float centerGlow[4];
+    float params[4];
+  };
+
+  BgGradientBlockPacked packed{};
+  const bool darkNow = ThemeState::instance().isDark();
+  const bool outOfBedError = (m_canvasType != RhiViewport::CanvasPreview)
+      && m_prepareScene.anyVolumeOutside();
+
+  if (outOfBedError) {
+    packed.topColor[0] = 0.78f; packed.topColor[1] = 0.22f; packed.topColor[2] = 0.06f; packed.topColor[3] = 1.0f;
+    packed.bottomColor[0] = 0.64f; packed.bottomColor[1] = 0.14f; packed.bottomColor[2] = 0.03f; packed.bottomColor[3] = 1.0f;
+    packed.centerGlow[0] = 0.86f; packed.centerGlow[1] = 0.26f; packed.centerGlow[2] = 0.08f; packed.centerGlow[3] = 0.35f;
+    packed.params[0] = 0.08f;
+  } else if (darkNow) {
+    packed.topColor[0] = 43.0f / 255.0f; packed.topColor[1] = 45.0f / 255.0f; packed.topColor[2] = 51.0f / 255.0f; packed.topColor[3] = 1.0f;
+    packed.bottomColor[0] = 33.0f / 255.0f; packed.bottomColor[1] = 35.0f / 255.0f; packed.bottomColor[2] = 41.0f / 255.0f; packed.bottomColor[3] = 1.0f;
+    packed.centerGlow[0] = 65.0f / 255.0f; packed.centerGlow[1] = 68.0f / 255.0f; packed.centerGlow[2] = 78.0f / 255.0f; packed.centerGlow[3] = 0.65f;
+    packed.params[0] = 0.08f;
+  } else {
+    packed.topColor[0] = 220.0f / 255.0f; packed.topColor[1] = 225.0f / 255.0f; packed.topColor[2] = 231.0f / 255.0f; packed.topColor[3] = 1.0f;
+    packed.bottomColor[0] = 209.0f / 255.0f; packed.bottomColor[1] = 214.0f / 255.0f; packed.bottomColor[2] = 221.0f / 255.0f; packed.bottomColor[3] = 1.0f;
+    packed.centerGlow[0] = 241.0f / 255.0f; packed.centerGlow[1] = 244.0f / 255.0f; packed.centerGlow[2] = 247.0f / 255.0f; packed.centerGlow[3] = 0.55f;
+    packed.params[0] = 0.04f;
+  }
+
+  updates->updateDynamicBuffer(m_bgGradientUbo.get(), 0, sizeof(packed), &packed);
+  m_bgGradientLastClearColor = m_clearColor;
+  m_bgGradientLastDark = darkNow;
+  m_bgGradientUboDirty = false;
+}
+
+void RhiViewportRenderer::renderBackgroundGradient(QRhiCommandBuffer *cb)
+{
+  if (cb == nullptr || !m_bgGradientPipeline || !m_bgGradientSrb || !m_bgGradientVb)
+    return;
+  setPipeline(cb, m_bgGradientPipeline.get(), m_bgGradientSrb.get());
+  const QRhiCommandBuffer::VertexInput binding(m_bgGradientVb.get(), 0);
+  cb->setVertexInput(0, 1, &binding);
+  cb->draw(3);
 }
 
 QShader RhiViewportRenderer::loadShader(const QString &path) const

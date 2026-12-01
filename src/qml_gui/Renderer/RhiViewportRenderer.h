@@ -170,6 +170,17 @@ private:
   // P15.8 (BOLDGRID) v2: screen-space bolder grid lines (own shader pair +
   // blended pipeline + param UBO; see ensureBoldLinePipeline definition).
   bool ensureBoldLinePipeline();
+  // Studio background gradient pass (runs at start of main render pass).
+  bool ensureBgGradientResources(QRhiResourceUpdateBatch *updates);
+  void uploadBgGradientUniform(QRhiResourceUpdateBatch *updates);
+  void renderBackgroundGradient(QRhiCommandBuffer *cb);
+  // Cached real-time soft ground contact shadow pass (0ms cost during orbit).
+  bool ensureGroundShadowResources();
+  bool ensureGroundShadowQuadPipeline();
+  bool uploadGroundShadowSetup(QRhiResourceUpdateBatch *updates);
+  void renderGroundShadowMapPass(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *updates);
+  void renderGroundShadow(QRhiCommandBuffer *cb);
+  void releaseGroundShadowResources();
   bool uploadSceneBuffers(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
   bool uploadBedBuffers(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
   bool uploadModelBuffer(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
@@ -457,6 +468,35 @@ private:
   bool m_bedTextureDirty = false;
   quint32 m_bedTextureVertexBytes = 0;
   quint32 m_bedTextureVertexCount = 0;
+  // Studio viewport background gradient state.
+  std::unique_ptr<QRhiBuffer> m_bgGradientVb;
+  std::unique_ptr<QRhiBuffer> m_bgGradientUbo;
+  std::unique_ptr<QRhiShaderResourceBindings> m_bgGradientSrb;
+  std::unique_ptr<QRhiGraphicsPipeline> m_bgGradientPipeline;
+  quint32 m_bgGradientVbBytes = 0;
+  quint32 m_bgGradientUboBytes = 0;
+  QColor m_bgGradientLastClearColor;
+  bool m_bgGradientLastDark = false;
+  bool m_bgGradientVbUploaded = false;
+  bool m_bgGradientUboDirty = true;
+  // Cached offscreen soft ground contact shadow map state (sampleCount=1 RT).
+  std::unique_ptr<QRhiTexture> m_groundShadowTex;
+  std::unique_ptr<QRhiRenderBuffer> m_groundShadowDepth;
+  std::unique_ptr<QRhiTextureRenderTarget> m_groundShadowTarget;
+  QRhiRenderPassDescriptor *m_groundShadowRpDesc = nullptr;
+  std::unique_ptr<QRhiSampler> m_groundShadowSampler;
+  std::unique_ptr<QRhiBuffer> m_shadowCameraUbo;
+  quint32 m_shadowCameraUboBytes = 0;
+  std::unique_ptr<QRhiShaderResourceBindings> m_shadowCasterSrb;
+  QRhiBuffer *m_shadowCasterSrbMatrixUbo = nullptr;
+  quint32 m_shadowCasterSrbMatrixBytes = 0;
+  std::unique_ptr<QRhiGraphicsPipeline> m_shadowCasterPipeline;
+  std::unique_ptr<QRhiBuffer> m_groundShadowQuadVb;
+  quint32 m_groundShadowQuadVbBytes = 0;
+  std::unique_ptr<QRhiShaderResourceBindings> m_groundShadowQuadSrb;
+  std::unique_ptr<QRhiGraphicsPipeline> m_groundShadowQuadPipeline;
+  bool m_groundShadowDirty = true;
+  bool m_groundShadowValid = false;
   // v5.15 (MODELLIT): two-light gouraud pipeline for model meshes (upstream
   // gouraud.vs constants). Shares m_srb (camera UBO only) and reads a
   // parallel per-face-normal buffer alongside m_modelVertexBuffer.

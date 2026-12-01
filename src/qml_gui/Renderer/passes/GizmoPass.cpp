@@ -475,6 +475,7 @@ bool RhiViewportRenderer::ensureGizmoPipeline()
                       QRhiGraphicsPipeline::Topology topology) -> bool
   {
     pipe.reset(rhi()->newGraphicsPipeline());
+    pipe->setSampleCount(renderTarget()->sampleCount());
     pipe->setTopology(topology);
     pipe->setShaderStages({
         QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),

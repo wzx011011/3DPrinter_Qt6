@@ -53,6 +53,7 @@ public:
 private:
   QRhi *m_rhi = nullptr;
   QRhiRenderPassDescriptor *m_renderPassDesc = nullptr;
+  QRhiGraphicsPipeline *m_activePipeline = nullptr;
   QRhiShaderResourceBindings *m_activeSrb = nullptr;
   bool m_pipelineSet = false;
 };

@@ -606,6 +606,12 @@ endif()
             src/qml_gui/Renderer/shaders/model_p3f.frag
             src/qml_gui/Renderer/shaders/bold_line.vert
             src/qml_gui/Renderer/shaders/bold_line.frag
+            src/qml_gui/Renderer/shaders/bg_gradient.vert
+            src/qml_gui/Renderer/shaders/bg_gradient.frag
+            src/qml_gui/Renderer/shaders/shadow_caster.vert
+            src/qml_gui/Renderer/shaders/shadow_caster.frag
+            src/qml_gui/Renderer/shaders/ground_shadow.vert
+            src/qml_gui/Renderer/shaders/ground_shadow.frag
     )
     # BEDTEX-AF: the anisotropic bed-texture sampler needs GLSL 130+ features
     # (textureLod/textureSize/dFdx), so it ships without the legacy 100es/120

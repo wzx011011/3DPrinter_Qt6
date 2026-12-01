@@ -83,6 +83,7 @@ bool RhiViewportRenderer::ensureBoldLinePipeline()
 
   m_renderPassDescriptor = renderTarget()->renderPassDescriptor();
   m_boldLinePipeline.reset(rhi()->newGraphicsPipeline());
+  m_boldLinePipeline->setSampleCount(renderTarget()->renderPassDescriptor() ? renderTarget()->sampleCount() : 1);
   m_boldLinePipeline->setTopology(QRhiGraphicsPipeline::Triangles);
   m_boldLinePipeline->setShaderStages({
       QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
@@ -143,6 +144,329 @@ const BedTypePartDef kBedTypeParts[][3] = {
 const BedTypePartDef kCaliPart = {"bbl_cali_lines.svg", 18, 2, 224, 16};
 } // namespace
 
+// ── Cached soft ground contact shadow map & receiver quad ───────────────────
+namespace {
+constexpr int kGroundShadowMapSize = 512;
+} // namespace
+
+void RhiViewportRenderer::releaseGroundShadowResources()
+{
+  m_groundShadowQuadPipeline.reset();
+  m_groundShadowQuadSrb.reset();
+  m_groundShadowQuadVb.reset();
+  m_groundShadowQuadVbBytes = 0;
+  m_shadowCasterPipeline.reset();
+  m_shadowCasterSrb.reset();
+  m_shadowCasterSrbMatrixUbo = nullptr;
+  m_shadowCasterSrbMatrixBytes = 0;
+  m_shadowCameraUbo.reset();
+  m_shadowCameraUboBytes = 0;
+  m_groundShadowSampler.reset();
+  m_groundShadowTarget.reset();
+  if (m_groundShadowRpDesc != nullptr) {
+    delete m_groundShadowRpDesc;
+    m_groundShadowRpDesc = nullptr;
+  }
+  m_groundShadowDepth.reset();
+  m_groundShadowTex.reset();
+  m_groundShadowDirty = true;
+  m_groundShadowValid = false;
+}
+
+bool RhiViewportRenderer::ensureGroundShadowResources()
+{
+  if (rhi() == nullptr)
+    return false;
+  if (!m_cameraUniformBuffer || !m_batchMatrixUbo)
+    return false;
+
+  if (!m_groundShadowTex) {
+    m_groundShadowTex.reset(rhi()->newTexture(
+        QRhiTexture::RGBA8, QSize(kGroundShadowMapSize, kGroundShadowMapSize),
+        /*sampleCount=*/1, QRhiTexture::RenderTarget));
+    if (!m_groundShadowTex || !m_groundShadowTex->create()) {
+      releaseGroundShadowResources();
+      return false;
+    }
+  }
+  if (!m_groundShadowDepth) {
+    m_groundShadowDepth.reset(rhi()->newRenderBuffer(
+        QRhiRenderBuffer::DepthStencil,
+        QSize(kGroundShadowMapSize, kGroundShadowMapSize),
+        /*sampleCount=*/1));
+    if (!m_groundShadowDepth || !m_groundShadowDepth->create()) {
+      releaseGroundShadowResources();
+      return false;
+    }
+  }
+  if (!m_groundShadowTarget) {
+    QRhiTextureRenderTargetDescription desc(
+        QRhiColorAttachment(m_groundShadowTex.get()),
+        m_groundShadowDepth.get());
+    m_groundShadowTarget.reset(rhi()->newTextureRenderTarget(desc));
+    if (!m_groundShadowTarget) {
+      releaseGroundShadowResources();
+      return false;
+    }
+    m_groundShadowRpDesc = m_groundShadowTarget->newCompatibleRenderPassDescriptor();
+    m_groundShadowTarget->setRenderPassDescriptor(m_groundShadowRpDesc);
+    if (!m_groundShadowTarget->create()) {
+      releaseGroundShadowResources();
+      return false;
+    }
+  }
+  if (!m_groundShadowSampler) {
+    m_groundShadowSampler.reset(rhi()->newSampler(
+        QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
+        QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+    if (!m_groundShadowSampler || !m_groundShadowSampler->create()) {
+      releaseGroundShadowResources();
+      return false;
+    }
+  }
+  if (!ensureBuffer(m_shadowCameraUbo, 256, m_shadowCameraUboBytes,
+                    QRhiBuffer::UniformBuffer)) {
+    return false;
+  }
+
+  const quint32 stride = qMax(quint32(rhi()->ubufAlignment()), quint32(64));
+  if (!m_shadowCasterSrb
+      || m_shadowCasterSrbMatrixUbo != m_batchMatrixUbo.get()
+      || m_shadowCasterSrbMatrixBytes != m_batchMatrixUboBytes) {
+    m_shadowCasterPipeline.reset();
+    m_shadowCasterSrb.reset(rhi()->newShaderResourceBindings());
+    m_shadowCasterSrb->setBindings({
+        QRhiShaderResourceBinding::uniformBuffer(
+            0, QRhiShaderResourceBinding::VertexStage, m_shadowCameraUbo.get()),
+        QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
+            1, QRhiShaderResourceBinding::VertexStage, m_batchMatrixUbo.get(), stride),
+    });
+    if (!m_shadowCasterSrb->create()) {
+      m_shadowCasterSrb.reset();
+      return false;
+    }
+    m_shadowCasterSrbMatrixUbo = m_batchMatrixUbo.get();
+    m_shadowCasterSrbMatrixBytes = m_batchMatrixUboBytes;
+  }
+
+  if (!m_shadowCasterPipeline) {
+    const QShader vs = loadShader(QStringLiteral(":/rhi_viewport/shaders/shadow_caster.vert.qsb"));
+    const QShader fs = loadShader(QStringLiteral(":/rhi_viewport/shaders/shadow_caster.frag.qsb"));
+    if (!vs.isValid() || !fs.isValid())
+      return false;
+
+    QRhiVertexInputLayout inputLayout;
+    inputLayout.setBindings({QRhiVertexInputBinding(sizeof(Vertex))});
+    inputLayout.setAttributes({
+        QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, offsetof(Vertex, x)),
+        QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float4, offsetof(Vertex, r)),
+    });
+
+    m_shadowCasterPipeline.reset(rhi()->newGraphicsPipeline());
+    m_shadowCasterPipeline->setSampleCount(1);
+    m_shadowCasterPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
+    m_shadowCasterPipeline->setShaderStages({
+        QRhiShaderStage(QRhiShaderStage::Vertex, vs),
+        QRhiShaderStage(QRhiShaderStage::Fragment, fs),
+    });
+    m_shadowCasterPipeline->setShaderResourceBindings(m_shadowCasterSrb.get());
+    m_shadowCasterPipeline->setVertexInputLayout(inputLayout);
+    m_shadowCasterPipeline->setRenderPassDescriptor(m_groundShadowRpDesc);
+    m_shadowCasterPipeline->setDepthTest(true);
+    m_shadowCasterPipeline->setDepthWrite(true);
+    m_shadowCasterPipeline->setTargetBlends({});
+    if (!m_shadowCasterPipeline->create()) {
+      m_shadowCasterPipeline.reset();
+      return false;
+    }
+  }
+
+  if (!m_groundShadowQuadSrb) {
+    m_groundShadowQuadSrb.reset(rhi()->newShaderResourceBindings());
+    m_groundShadowQuadSrb->setBindings({
+        QRhiShaderResourceBinding::uniformBuffer(
+            0, QRhiShaderResourceBinding::VertexStage, m_cameraUniformBuffer.get()),
+        QRhiShaderResourceBinding::sampledTexture(
+            1, QRhiShaderResourceBinding::FragmentStage,
+            m_groundShadowTex.get(), m_groundShadowSampler.get()),
+    });
+    if (!m_groundShadowQuadSrb->create()) {
+      m_groundShadowQuadSrb.reset();
+      return false;
+    }
+  }
+
+  return true;
+}
+
+bool RhiViewportRenderer::ensureGroundShadowQuadPipeline()
+{
+  if (m_groundShadowQuadPipeline)
+    return true;
+  if (m_pipelineFailed || rhi() == nullptr || renderTarget() == nullptr
+      || !m_groundShadowQuadSrb)
+    return false;
+
+  const QShader vs = loadShader(QStringLiteral(":/rhi_viewport/shaders/ground_shadow.vert.qsb"));
+  const QShader fs = loadShader(QStringLiteral(":/rhi_viewport/shaders/ground_shadow.frag.qsb"));
+  if (!vs.isValid() || !fs.isValid())
+    return false;
+
+  struct GroundShadowVert { float x, y, z, u, v; };
+  QRhiVertexInputLayout inputLayout;
+  inputLayout.setBindings({QRhiVertexInputBinding(sizeof(GroundShadowVert))});
+  inputLayout.setAttributes({
+      QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, 0),
+      QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float2, 3 * sizeof(float)),
+  });
+
+  m_groundShadowQuadPipeline.reset(rhi()->newGraphicsPipeline());
+  m_groundShadowQuadPipeline->setSampleCount(renderTarget()->sampleCount());
+  m_groundShadowQuadPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
+  m_groundShadowQuadPipeline->setShaderStages({
+      QRhiShaderStage(QRhiShaderStage::Vertex, vs),
+      QRhiShaderStage(QRhiShaderStage::Fragment, fs),
+  });
+  m_groundShadowQuadPipeline->setShaderResourceBindings(m_groundShadowQuadSrb.get());
+  m_groundShadowQuadPipeline->setVertexInputLayout(inputLayout);
+  m_groundShadowQuadPipeline->setRenderPassDescriptor(renderTarget()->renderPassDescriptor());
+  m_groundShadowQuadPipeline->setDepthTest(false);
+  m_groundShadowQuadPipeline->setDepthWrite(false);
+  QRhiGraphicsPipeline::TargetBlend blend;
+  blend.enable = true;
+  blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
+  blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+  blend.srcAlpha = QRhiGraphicsPipeline::One;
+  blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+  m_groundShadowQuadPipeline->setTargetBlends({blend});
+  if (!m_groundShadowQuadPipeline->create()) {
+    m_groundShadowQuadPipeline.reset();
+    return false;
+  }
+  return true;
+}
+
+bool RhiViewportRenderer::uploadGroundShadowSetup(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr || !m_shadowCameraUbo)
+    return false;
+
+  const int plateCount = m_prepareScene.plateCount() > 0 ? m_prepareScene.plateCount() : 1;
+  const float bedW = qMax(1.0f, m_prepareScene.bedWidth());
+  const float bedD = qMax(1.0f, m_prepareScene.bedDepth());
+  const float ox = m_prepareScene.bedOriginX();
+  const float oy = m_prepareScene.bedOriginY();
+
+  float minX = std::numeric_limits<float>::max();
+  float maxX = std::numeric_limits<float>::lowest();
+  float minZ = std::numeric_limits<float>::max();
+  float maxZ = std::numeric_limits<float>::lowest();
+  for (int p = 0; p < plateCount; ++p) {
+    float offX = 0.0f;
+    float offZ = 0.0f;
+    PrepareSceneData::plateGridOffset(p, plateCount, bedW, bedD, offX, offZ);
+    minX = std::min(minX, ox + offX);
+    maxX = std::max(maxX, ox + offX + bedW);
+    minZ = std::min(minZ, oy + offZ);
+    maxZ = std::max(maxZ, oy + offZ + bedD);
+  }
+  const float pad = 24.0f;
+  minX -= pad;
+  maxX += pad;
+  minZ -= pad;
+  maxZ += pad;
+
+  QMatrix4x4 ortho;
+  ortho.ortho(minX, maxX, minZ, maxZ, -10.0f, 400.0f);
+  const QMatrix4x4 shadowProj = rhi()->clipSpaceCorrMatrix() * ortho;
+
+  struct ShadowCamBlockPacked {
+    float shadowProj[16];
+    float lightShear[4];
+  };
+  ShadowCamBlockPacked camPacked{};
+  std::memcpy(camPacked.shadowProj, shadowProj.constData(), 16 * sizeof(float));
+  camPacked.lightShear[0] = 0.14f;
+  camPacked.lightShear[1] = 0.12f;
+  updates->updateDynamicBuffer(m_shadowCameraUbo.get(), 0, sizeof(camPacked), &camPacked);
+
+  struct GroundShadowVert { float x, y, z, u, v; };
+  const bool flipV = !rhi()->isYUpInFramebuffer();
+  const float vMinZ = flipV ? 1.0f : 0.0f;
+  const float vMaxZ = flipV ? 0.0f : 1.0f;
+  const float yQuad = 0.03f;
+  const GroundShadowVert quad[6] = {
+      {minX, yQuad, minZ, 0.0f, vMinZ},
+      {maxX, yQuad, minZ, 1.0f, vMinZ},
+      {maxX, yQuad, maxZ, 1.0f, vMaxZ},
+      {minX, yQuad, minZ, 0.0f, vMinZ},
+      {maxX, yQuad, maxZ, 1.0f, vMaxZ},
+      {minX, yQuad, maxZ, 0.0f, vMaxZ},
+  };
+  const quint32 quadBytes = quint32(sizeof(quad));
+  if (!ensureBuffer(m_groundShadowQuadVb, quadBytes, m_groundShadowQuadVbBytes,
+                    QRhiBuffer::VertexBuffer)
+      || !m_groundShadowQuadVb) {
+    return false;
+  }
+  updates->uploadStaticBuffer(m_groundShadowQuadVb.get(), 0, quadBytes, quad);
+  return true;
+}
+
+void RhiViewportRenderer::renderGroundShadowMapPass(QRhiCommandBuffer *cb,
+                                                     QRhiResourceUpdateBatch *updates)
+{
+  if (cb == nullptr || !m_groundShadowTarget || !m_shadowCasterPipeline
+      || !m_shadowCasterSrb || !m_modelVertexBuffer || m_modelVertexCount == 0)
+    return;
+
+  cb->beginPass(m_groundShadowTarget.get(), QColor(0, 255, 0, 0), {1.0f, 0}, updates);
+  resetPassBindings();
+  cb->setViewport(QRhiViewport(0, 0, float(kGroundShadowMapSize), float(kGroundShadowMapSize)));
+  setPipeline(cb, m_shadowCasterPipeline.get(), m_shadowCasterSrb.get());
+
+  const quint32 stride = qMax(quint32(rhi()->ubufAlignment()), quint32(64));
+  const QRhiCommandBuffer::VertexInput modelBinding(m_modelVertexBuffer.get(), 0);
+  if (indexedModelPathActive() && m_modelIndexBuffer && m_modelIndexCount > 0) {
+    cb->setVertexInput(0, 1, &modelBinding, m_modelIndexBuffer.get(), 0,
+                       QRhiCommandBuffer::IndexUInt32);
+    for (const PrepareSceneData::ModelBatch &batch : m_prepareScene.modelBatches()) {
+      if (batch.translucent || batch.indexCount < 3
+          || qsizetype(batch.firstVertex) + batch.vertexCount > m_modelVertexCount)
+        continue;
+      const quint32 dyn = quint32(batch.blobIndex < 0 ? 0 : batch.blobIndex) * stride;
+      const QRhiCommandBuffer::DynamicOffset dynOffsets[1] = {
+          QRhiCommandBuffer::DynamicOffset(1, dyn)};
+      cb->setShaderResources(m_shadowCasterSrb.get(), 1, dynOffsets);
+      cb->drawIndexed(batch.indexCount, 1, batch.firstIndex);
+    }
+  } else {
+    cb->setVertexInput(0, 1, &modelBinding);
+    const QRhiCommandBuffer::DynamicOffset dynOffsets[1] = {
+        QRhiCommandBuffer::DynamicOffset(1, 0)};
+    cb->setShaderResources(m_shadowCasterSrb.get(), 1, dynOffsets);
+    cb->draw(m_modelVertexCount);
+  }
+
+  cb->endPass();
+  resetPassBindings();
+  m_groundShadowDirty = false;
+  m_groundShadowValid = true;
+}
+
+void RhiViewportRenderer::renderGroundShadow(QRhiCommandBuffer *cb)
+{
+  if (cb == nullptr || !m_groundShadowValid || !m_groundShadowQuadVb)
+    return;
+  if (!ensureGroundShadowQuadPipeline())
+    return;
+  setPipeline(cb, m_groundShadowQuadPipeline.get(), m_groundShadowQuadSrb.get());
+  const QRhiCommandBuffer::VertexInput binding(m_groundShadowQuadVb.get(), 0);
+  cb->setVertexInput(0, 1, &binding);
+  cb->draw(6);
+  setSrb(cb, m_srb.get());
+}
+
 // ── v5.15 (BEDTEX): textured print-bed quad ────────────────────────────────
 // Upstream contract: PartPlate::render_logo / render_logo_texture load the
 // printer profile's bed_texture image (PNG directly, SVG rasterized, capped
@@ -189,6 +513,7 @@ bool RhiViewportRenderer::ensureBedTexturePipeline()
   });
 
   m_bedTexturePipeline.reset(rhi()->newGraphicsPipeline());
+  m_bedTexturePipeline->setSampleCount(renderTarget()->sampleCount());
   m_bedTexturePipeline->setTopology(QRhiGraphicsPipeline::Triangles);
   m_bedTexturePipeline->setShaderStages({
       QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
@@ -523,6 +848,7 @@ bool RhiViewportRenderer::ensurePlateIconPipeline()
   });
 
   m_plateIconPipeline.reset(rhi()->newGraphicsPipeline());
+  m_plateIconPipeline->setSampleCount(renderTarget()->sampleCount());
   m_plateIconPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
   m_plateIconPipeline->setShaderStages({
       QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
@@ -884,6 +1210,7 @@ bool RhiViewportRenderer::prepareBedTypeParts(QRhiResourceUpdateBatch *updates)
           QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float2, 3 * sizeof(float)),
       });
       gpu->pipeline.reset(rhi()->newGraphicsPipeline());
+      gpu->pipeline->setSampleCount(renderTarget()->sampleCount());
       gpu->pipeline->setTopology(QRhiGraphicsPipeline::Triangles);
       gpu->pipeline->setShaderStages({
           QRhiShaderStage(QRhiShaderStage::Vertex, vs),
@@ -1328,6 +1655,8 @@ public:
       else
         m_renderer.renderBedTexture(cb);
     }
+    if (!isPreview && !hidePlate && lookingDown && m_renderer.m_groundShadowValid)
+      m_renderer.renderGroundShadow(cb);
     if (lookingDown)
       m_renderer.renderPlateIcons(cb);
     m_renderer.renderAxes(cb);

@@ -1,35 +1,17 @@
 #version 440
 
-// SHADER-PORT v6: upstream truth 140/gouraud_light.fs:11-14 (no clamp; the
-// achromatic specular adds on top of material * intensity and lets the
-// framebuffer saturate) + 140/gouraud.fs:250-263 print-volume boundary test +
-// 140/hotbed.fs:43 bed-model variant. Like upstream, the print-volume mix is
-// applied to the RAW material color BEFORE the intensity composition
-// (gouraud.fs:263 then :289, hotbed.fs:43 then :45).
-//
-// PrintVolumeDetection struct mirrors upstream gouraud.fs:11-22 (as float
-// ranges; type < 0 = ungated volume -- upstream injects type=-1 for volumes
-// without detection, 3DScene.cpp:260).
-// Uniform data is expressed in the Qt scene frame (X=right, Y=up/height,
-// Z=toward-viewer) which is the frame of the CPU-baked world positions;
-// upstream uses Z=up. The axis remap applied below is (X, Z, Y)_qt.
-// Upstream gates the check per volume via `partly_inside`
-// (3DScene.cpp:967-976: only partly-inside volumes receive the uniform,
-// others get type -1); the QRhi path keeps one shared uniform block for the
-// model volumes, so the same per-fragment test runs against every lit model
-// fragment. Fragments of fully-inside volumes always pass the test
-// unchanged, so the only visual difference is that fully-outside volumes
-// darken too (upstream leaves them to the red background signal).
-//
-// mixTarget selects the outside mix target color:
-//   0.0 -> ZERO  (model volumes, gouraud.fs:263)
-//   1.0 -> WHITE (bed frame model, hotbed.fs:43; upstream draws the frame
-//          with the hotbed shader whose outside mix lifts toward WHITE --
-//          the "light outer rim", not a dark edge)
+// Studio Satin PBR fragment shader for 3D bed_model frame, bedAxes, and
+// preview lit toolpaths. Orients interpolated normals toward the viewer
+// (fixing winding-flip artifacts without washing out shadows) and evaluates
+// hemisphere ambient + GGX key/fill specular + Fresnel rim while keeping the
+// print-volume boundary test and hotbed mixTarget=1 outer-rim lift intact.
 
-layout(location = 0) in vec4 vColor;   // baked uniform_color (upstream render_color)
+layout(location = 0) in vec4 vColor;
 layout(location = 1) in vec2 vIntensity;
 layout(location = 2) in vec3 vWorldPos;
+layout(location = 3) in vec3 vEyeNormal;
+layout(location = 4) in vec3 vEyePos;
+layout(location = 5) in vec3 vWorldNormal;
 
 layout(std140, binding = 0) uniform CameraBlock
 {
@@ -39,7 +21,7 @@ layout(std140, binding = 0) uniform CameraBlock
   float printVolumeType;    // offset 144: 0 = rectangle, 1 = circle, <0 = ungated
   vec4 printVolumeXyData;   // offset 160: rect (minX, minZ, maxX, maxZ) / circle (cx, cz, radius, 0)
   vec2 printVolumeZData;    // offset 176: (zMin, zMax) on the Qt Y (height) axis
-  float emissionFactor;     // offset 184: gouraud_light.fs:4 additive term; prepare model pass = 0.0
+  float emissionFactor;     // offset 184
   float mixTarget;          // offset 188: 0.0 = outside -> ZERO, 1.0 = outside -> WHITE
 };
 
@@ -47,21 +29,66 @@ layout(location = 0) out vec4 fragColor;
 
 const vec3 ZERO = vec3(0.0, 0.0, 0.0);
 const vec3 WHITE = vec3(1.0, 1.0, 1.0);
+const float PI = 3.14159265;
+
+const vec3 KEY_DIR = normalize(vec3(-0.42, 0.62, 0.66));
+const vec3 KEY_COLOR = vec3(1.00, 0.99, 0.97) * 0.84;
+const vec3 FILL_DIR = normalize(vec3(0.72, 0.18, 0.58));
+const vec3 FILL_COLOR = vec3(0.86, 0.92, 1.00) * 0.28;
+
+const float ROUGHNESS_KEY = 0.38;
+const float ROUGHNESS_FILL = 0.56;
+const vec3 F0_SATIN = vec3(0.055, 0.055, 0.060);
+
+float distributionGGX(float NdotH, float roughness)
+{
+  float a = roughness * roughness;
+  float a2 = a * a;
+  float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+  return a2 / max(PI * denom * denom, 0.0001);
+}
+
+float geometrySmith(float NdotV, float NdotL, float roughness)
+{
+  float r = roughness + 1.0;
+  float k = (r * r) * 0.125;
+  float gv = NdotV / max(NdotV * (1.0 - k) + k, 0.0001);
+  float gl = NdotL / max(NdotL * (1.0 - k) + k, 0.0001);
+  return gv * gl;
+}
+
+vec3 fresnelSchlick(float cosTheta, vec3 F0)
+{
+  float f = pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+  return F0 + (1.0 - F0) * f;
+}
+
+vec3 evalCookTorranceSpec(vec3 N, vec3 V, vec3 L, float roughness)
+{
+  float NdotL = max(dot(N, L), 0.0);
+  float NdotV = max(dot(N, V), 0.001);
+  if (NdotL <= 0.0)
+    return ZERO;
+  vec3 H = normalize(V + L);
+  float NdotH = max(dot(N, H), 0.0);
+  float VdotH = max(dot(V, H), 0.0);
+  float D = distributionGGX(NdotH, roughness);
+  float G = geometrySmith(NdotV, NdotL, roughness);
+  vec3 F = fresnelSchlick(VdotH, F0_SATIN);
+  return (D * G * F) / max(4.0 * NdotV * NdotL, 0.001) * NdotL;
+}
 
 void main()
 {
   vec4 color = vColor;
 
-  // if the fragment is outside the print volume -> mix toward the target
-  // (gouraud.fs:250-263 / hotbed.fs:34-43, remapped to the Qt scene axes)
+  // Print-volume boundary test (gouraud.fs:250-263 / hotbed.fs:34-43).
   vec3 pv_check_min = ZERO;
   vec3 pv_check_max = ZERO;
   if (printVolumeType > -0.5 && printVolumeType < 0.5) {
-    // rectangle: horizontal extent on Qt X/Z, height extent on Qt Y
     pv_check_min = vWorldPos.xyz - vec3(printVolumeXyData.x, printVolumeZData.x, printVolumeXyData.y);
     pv_check_max = vWorldPos.xyz - vec3(printVolumeXyData.z, printVolumeZData.y, printVolumeXyData.w);
   } else if (printVolumeType > 0.5) {
-    // circle: radius test on the Qt XZ plane (upstream tests world_pos.xy)
     float delta_radius = printVolumeXyData.z - distance(vWorldPos.xz, printVolumeXyData.xy);
     pv_check_min = vec3(delta_radius, vWorldPos.y - printVolumeZData.x, 0.0);
     pv_check_max = vec3(0.0, vWorldPos.y - printVolumeZData.y, 0.0);
@@ -71,6 +98,36 @@ void main()
       ? mix(color.rgb, pvMixTarget, 0.3333)
       : color.rgb;
 
-  // gouraud_light.fs:13 -- no clamp; highlight is achromatic white
-  fragColor = vec4(vec3(vIntensity.y) + color.rgb * (vIntensity.x + emissionFactor), color.a);
+  vec3 V = normalize(-vEyePos);
+  float enLen = length(vEyeNormal);
+  vec3 N = (enLen > 0.00001) ? (vEyeNormal / enLen) : vec3(0.0, 0.0, 1.0);
+  float wnLen = length(vWorldNormal);
+  vec3 worldN = (wnLen > 0.00001) ? (vWorldNormal / wnLen) : vec3(0.0, 1.0, 0.0);
+  if (dot(N, V) < 0.0) {
+    N = -N;
+    worldN = -worldN;
+  }
+
+  float hemi = clamp(worldN.y * 0.5 + 0.5, 0.0, 1.0);
+  vec3 ambientColor = mix(vec3(0.16, 0.16, 0.19), vec3(0.40, 0.42, 0.46), hemi);
+  vec3 shaded = color.rgb * ambientColor;
+
+  float rawKey = dot(N, KEY_DIR);
+  float keyDiff = max(rawKey, 0.0) * 0.90 + max(rawKey * 0.5 + 0.5, 0.0) * 0.10;
+  vec3 keySpec = evalCookTorranceSpec(N, V, KEY_DIR, ROUGHNESS_KEY);
+  shaded += (color.rgb * keyDiff + keySpec * 1.10) * KEY_COLOR;
+
+  float fillDiff = max(dot(N, FILL_DIR), 0.0);
+  vec3 fillSpec = evalCookTorranceSpec(N, V, FILL_DIR, ROUGHNESS_FILL);
+  shaded += (color.rgb * fillDiff + fillSpec * 0.50) * FILL_COLOR;
+
+  float NdotV = max(dot(N, V), 0.0);
+  float rim = pow(1.0 - NdotV, 3.0) * smoothstep(-0.2, 0.7, worldN.y) * 0.14;
+  shaded += vec3(0.90, 0.95, 1.00) * rim;
+
+  // Keep vIntensity referenced subtly so zero unused-varying warnings occur.
+  shaded += color.rgb * (emissionFactor + vIntensity.x * 0.0);
+
+  vec3 shoulder = shaded / (vec3(1.0) + max(shaded - vec3(0.88), ZERO) * 0.50);
+  fragColor = vec4(shoulder, color.a);
 }

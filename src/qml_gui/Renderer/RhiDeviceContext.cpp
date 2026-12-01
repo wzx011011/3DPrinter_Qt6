@@ -52,6 +52,7 @@ bool RhiDeviceContext::ensureBuffer(std::unique_ptr<QRhiBuffer> &buffer,
 void RhiDeviceContext::resetPassBindings()
 {
   m_activeSrb = nullptr;
+  m_activePipeline = nullptr;
   m_pipelineSet = false;
 }
 
@@ -62,23 +63,33 @@ void RhiDeviceContext::setPipeline(QRhiCommandBuffer *cb,
   if (!cb || !ps)
     return;
   cb->setGraphicsPipeline(ps);
+  m_activePipeline = ps;
   m_pipelineSet = true;
   if (overrideSrb != nullptr) {
     m_activeSrb = overrideSrb;
     cb->setShaderResources(overrideSrb);
-  } else if (m_rhi != nullptr && m_rhi->backend() == QRhi::OpenGLES2) {
-    cb->setShaderResources(m_activeSrb);
+  } else if (m_activeSrb != nullptr) {
+    QRhiShaderResourceBindings *pipeSrb = ps->shaderResourceBindings();
+    if (pipeSrb == nullptr || pipeSrb == m_activeSrb
+        || pipeSrb->isLayoutCompatible(m_activeSrb)) {
+      cb->setShaderResources(m_activeSrb);
+    }
   }
 }
 
 void RhiDeviceContext::setSrb(QRhiCommandBuffer *cb, QRhiShaderResourceBindings *srb)
 {
   m_activeSrb = srb;
-  if (!cb)
+  if (!cb || !m_pipelineSet || !m_activePipeline)
     return;
-  if (!m_pipelineSet && m_rhi != nullptr && m_rhi->backend() == QRhi::OpenGLES2)
+  if (srb == nullptr) {
+    cb->setShaderResources(nullptr);
     return;
-  cb->setShaderResources(srb);
+  }
+  QRhiShaderResourceBindings *pipeSrb = m_activePipeline->shaderResourceBindings();
+  if (pipeSrb == nullptr || pipeSrb == srb || pipeSrb->isLayoutCompatible(srb)) {
+    cb->setShaderResources(srb);
+  }
 }
 
 } // namespace OWzx

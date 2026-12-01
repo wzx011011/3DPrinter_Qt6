@@ -296,8 +296,17 @@ void PresetService::updateSelectedPresetFallback(int category)
   }
 
   const QString current = m_selectedPresets.value(category);
-  if (!names.contains(current))
-    m_selectedPresets[category] = names.first();
+  if (!names.contains(current)) {
+    QString preferred;
+    if (category == PrinterCat)
+      preferred = QStringLiteral("Creality K1C 0.4 nozzle");
+    else if (category == FilamentCat)
+      preferred = QStringLiteral("Generic PLA @Creality K1-all");
+    else if (category == PrintCat)
+      preferred = QStringLiteral("0.20mm Standard @Creality K1C (0.4 nozzle)");
+    m_selectedPresets[category] =
+        (!preferred.isEmpty() && names.contains(preferred)) ? preferred : names.first();
+  }
 }
 
 // ── v5.16 (PSET2-01): user preset disk persistence ───────────────────────
@@ -509,6 +518,11 @@ void PresetService::initBuiltinDefaults()
   // --- Printer presets (对齐上游 printer preset) ---
   {
     QHash<QString, QVariant> vals;
+    vals[QStringLiteral("printer_model")] = QStringLiteral("Creality K1C");
+    vals[QStringLiteral("printable_area")] = QStringList{
+        QStringLiteral("0x0"), QStringLiteral("220x0"),
+        QStringLiteral("220x220"), QStringLiteral("0x220")};
+    vals[QStringLiteral("printable_height")] = 250;
     vals[QStringLiteral("bed_temp")] = 65;
     vals[QStringLiteral("chamber_temperature")] = 0;
     vals[QStringLiteral("max_print_speed")] = 300;
@@ -528,6 +542,11 @@ void PresetService::initBuiltinDefaults()
   }
   {
     QHash<QString, QVariant> vals;
+    vals[QStringLiteral("printer_model")] = QStringLiteral("Creality Ender-3 S1");
+    vals[QStringLiteral("printable_area")] = QStringList{
+        QStringLiteral("0x0"), QStringLiteral("220x0"),
+        QStringLiteral("220x220"), QStringLiteral("0x220")};
+    vals[QStringLiteral("printable_height")] = 270;
     vals[QStringLiteral("bed_temp")] = 60;
     vals[QStringLiteral("chamber_temperature")] = 0;
     vals[QStringLiteral("max_print_speed")] = 250;
@@ -728,23 +747,40 @@ bool PresetService::loadVendorPresets()
   const QString profilesDir = resolveProfilesDir();
   if (profilesDir.isEmpty())
     return false;
+  const QString crealityDir = profilesDir + QStringLiteral("/Creality");
+  if (QFileInfo::exists(crealityDir + QStringLiteral("/machine/Creality K1C.json")))
+    m_presetVendorDir[QStringLiteral("Creality K1C 0.4")] = crealityDir;
+  if (QFileInfo::exists(crealityDir + QStringLiteral("/machine/Creality Ender-3 S1.json")))
+    m_presetVendorDir[QStringLiteral("Creality Ender-3 S1")] = crealityDir;
   return loadSingleVendor(profilesDir, QStringLiteral("Creality")) > 0;
 }
 
 QString PresetService::resolveProfilesDir() const
 {
   // Locate vendor profile directory (对齐上游 PresetBundle data_dir / resource_dir).
-  // Three probes so the tree resolves regardless of the process working
-  // directory (double-clicking the exe in build/ leaves cwd = build/, where
-  // the cwd-relative probe used to fail and silently disabled vendor
-  // presets — no printer bed texture / bed model at runtime).
+  // Walk up from appDir and cwd as well so packaged macOS .app bundles
+  // (build/OWzxSlicer.app/Contents/MacOS) and build/ CLI binaries both find
+  // <repo>/third_party/OrcaSlicer/resources/profiles or bundled Resources/profiles.
   const QString appDir = QCoreApplication::applicationDirPath();
-  const QStringList searchPaths = {
+  QStringList searchPaths = {
       QDir::currentPath() + QStringLiteral("/third_party/OrcaSlicer/resources/profiles"),
       appDir + QStringLiteral("/resources/profiles"),
-      // Dev layout: <repo>/build/OWzxSlicer.exe -> <repo>/third_party/...
+      appDir + QStringLiteral("/../Resources/profiles"),
       appDir + QStringLiteral("/../third_party/OrcaSlicer/resources/profiles"),
   };
+  {
+    QDir probeDir(appDir);
+    for (int depth = 0; depth < 6 && probeDir.cdUp(); ++depth) {
+      searchPaths.append(probeDir.filePath(QStringLiteral("third_party/OrcaSlicer/resources/profiles")));
+      searchPaths.append(probeDir.filePath(QStringLiteral("resources/profiles")));
+    }
+  }
+  {
+    QDir cwdDir(QDir::currentPath());
+    for (int depth = 0; depth < 3 && cwdDir.cdUp(); ++depth) {
+      searchPaths.append(cwdDir.filePath(QStringLiteral("third_party/OrcaSlicer/resources/profiles")));
+    }
+  }
   for (const auto &path : searchPaths)
   {
     if (QFileInfo::exists(path + QStringLiteral("/Creality.json")))

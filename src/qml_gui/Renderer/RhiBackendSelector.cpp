@@ -205,9 +205,22 @@ RhiBackendSelection selectRhiBackendFromEnvironment()
     return selection;
   }
 
-#ifndef Q_OS_WIN
+#ifdef Q_OS_MACOS
+  // Native Apple Metal on macOS (supports MSL 12 / bed_texture.frag.qsb / 4x MSAA / full QRhi).
+  // Allow explicit OWZX_RHI_RENDERER=opengl for diagnostics.
+  if (selection.requested == QLatin1String("opengl")
+      || selection.requested == QLatin1String("gl")) {
+    selection.selectedBackend = QStringLiteral("opengl");
+    selection.selectedGraphicsApi = QSGRendererInterface::OpenGLRhi;
+  } else {
+    selection.selectedBackend = QStringLiteral("metal(auto)");
+    selection.selectedGraphicsApi = QSGRendererInterface::MetalRhi;
+  }
+  selection.canUseRhi = true;
+  return selection;
+#elif !defined(Q_OS_WIN)
   // OpenGL/Metal QRhi probing requires a live QGuiApplication + platform
-  // context; hand selection to QQuickWindow on Unix/macOS.
+  // context; hand selection to QQuickWindow on Unix/Linux.
   selection.selectedBackend = QStringLiteral("opengl(auto)");
   selection.selectedGraphicsApi = QSGRendererInterface::OpenGLRhi;
   selection.canUseRhi = true;

@@ -371,6 +371,7 @@ bool RhiViewportRenderer::ensurePreviewLitPipeline()
 
   m_renderPassDescriptor = renderTarget()->renderPassDescriptor();
   m_previewLitPipeline.reset(rhi()->newGraphicsPipeline());
+  m_previewLitPipeline->setSampleCount(renderTarget()->sampleCount());
   m_previewLitPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
   m_previewLitPipeline->setShaderStages({
       QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),

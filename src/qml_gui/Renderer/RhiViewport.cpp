@@ -77,6 +77,10 @@ RhiViewport::RhiViewport(QQuickItem *parent)
   // P14 (CAM-PARITY): seed the camera scene box from the member defaults so
   // the zoom bounds and target validation hold before QML binds the bed.
   updateSceneExtent();
+  // Ensure default 220x220 single-plate scenes (where QML bindings match
+  // member defaults and setter early-returns trigger) build plate icons +
+  // atlas on frame 1 instead of staying invisible until a later resize.
+  rebuildPlateIcons();
   // OWZX-BENCH (2026-11-09): env-gated performance tools, no-op unless the
   // variables are set. OWZX_AUTO_ORBIT=1 drives the orbit path at ~60 Hz so
   // frame pacing can be measured without synthetic OS input (TCC blocks

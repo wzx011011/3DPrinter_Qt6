@@ -1,13 +1,9 @@
 #version 440
 
-// FIX5M (P3 derivative lighting): the per-face normal is reconstructed from
-// screen-space derivatives of the world position -- flat shading identical to
-// the CPU per-face normal bake, with no normal attribute and no per-upload
-// normal recompute. The gouraud_light equations are the model_lit pair
-// (upstream truth 140/gouraud_light.fs:11-14 + gouraud.fs:250-263), moved to
-// fragment stage because the normal only exists per-fragment here.
+// Studio PBR Plastic fragment shader (world-baked soup model path).
+// Identical shading equations to model_p3i.frag.
 
-layout(location = 0) in vec4 vColor;   // baked uniform_color (upstream render_color)
+layout(location = 0) in vec4 vColor;
 layout(location = 1) in vec3 vWorldPos;
 
 layout(std140, binding = 0) uniform CameraBlock
@@ -26,38 +22,60 @@ layout(location = 0) out vec4 fragColor;
 
 const vec3 ZERO = vec3(0.0, 0.0, 0.0);
 const vec3 WHITE = vec3(1.0, 1.0, 1.0);
+const float PI = 3.14159265;
 
-const vec3 LIGHT_TOP_DIR = vec3(-0.4574957, 0.4574957, 0.7624929); // eye space, gouraud_light.vs:6
-const vec3 LIGHT_FRONT_DIR = vec3(0.6985074, 0.1397015, 0.6985074); // eye space, gouraud_light.vs:12
-const float INTENSITY_AMBIENT = 0.3;    // gouraud_light.vs:15
-const float LIGHT_TOP_DIFFUSE = 0.48;   // 0.8 * INTENSITY_CORRECTION
-const float LIGHT_TOP_SPECULAR = 0.075; // 0.125 * INTENSITY_CORRECTION
-const float LIGHT_TOP_SHININESS = 20.0; // gouraud_light.vs:9
-const float LIGHT_FRONT_DIFFUSE = 0.18; // 0.3 * INTENSITY_CORRECTION
+const vec3 KEY_DIR = normalize(vec3(-0.42, 0.62, 0.66));
+const vec3 KEY_COLOR = vec3(1.00, 0.99, 0.97) * 0.86;
+const vec3 FILL_DIR = normalize(vec3(0.72, 0.18, 0.58));
+const vec3 FILL_COLOR = vec3(0.86, 0.92, 1.00) * 0.28;
+
+const float ROUGHNESS_KEY = 0.36;
+const float ROUGHNESS_FILL = 0.55;
+const vec3 F0_PLASTIC = vec3(0.045, 0.045, 0.045);
+
+float distributionGGX(float NdotH, float roughness)
+{
+  float a = roughness * roughness;
+  float a2 = a * a;
+  float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+  return a2 / max(PI * denom * denom, 0.0001);
+}
+
+float geometrySmith(float NdotV, float NdotL, float roughness)
+{
+  float r = roughness + 1.0;
+  float k = (r * r) * 0.125;
+  float gv = NdotV / max(NdotV * (1.0 - k) + k, 0.0001);
+  float gl = NdotL / max(NdotL * (1.0 - k) + k, 0.0001);
+  return gv * gl;
+}
+
+vec3 fresnelSchlick(float cosTheta, vec3 F0)
+{
+  float f = pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+  return F0 + (1.0 - F0) * f;
+}
+
+vec3 evalCookTorranceSpec(vec3 N, vec3 V, vec3 L, float roughness)
+{
+  float NdotL = max(dot(N, L), 0.0);
+  float NdotV = max(dot(N, V), 0.001);
+  if (NdotL <= 0.0)
+    return ZERO;
+  vec3 H = normalize(V + L);
+  float NdotH = max(dot(N, H), 0.0);
+  float VdotH = max(dot(V, H), 0.0);
+  float D = distributionGGX(NdotH, roughness);
+  float G = geometrySmith(NdotV, NdotL, roughness);
+  vec3 F = fresnelSchlick(VdotH, F0_PLASTIC);
+  return (D * G * F) / max(4.0 * NdotV * NdotL, 0.001) * NdotL;
+}
 
 void main()
 {
   vec4 color = vColor;
 
-  // FIX5M: flat per-face normal from screen-space derivatives. dFdx/dFdy of
-  // the world position span the triangle's plane in pixel space; the cross
-  // product is the face normal (magnitude cancels in normalize).
-  const vec3 flatNormal = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
-  const vec3 eyeNormal = normalize(mat3(view) * flatNormal);
-  const vec4 eyePos = view * vec4(vWorldPos, 1.0);
-
-  // gouraud_light.vs:33-45, two-sided (see model_p3.vert note)
-  float intensity = INTENSITY_AMBIENT;
-  float NdotL = max(dot(eyeNormal, LIGHT_TOP_DIR), dot(-eyeNormal, LIGHT_TOP_DIR));
-  intensity += NdotL * LIGHT_TOP_DIFFUSE;
-  const float specular = LIGHT_TOP_SPECULAR
-      * pow(max(dot(-normalize(eyePos.xyz), reflect(-LIGHT_TOP_DIR, eyeNormal)), 0.0),
-            LIGHT_TOP_SHININESS);
-
-  NdotL = max(dot(eyeNormal, LIGHT_FRONT_DIR), dot(-eyeNormal, LIGHT_FRONT_DIR));
-  intensity += NdotL * LIGHT_FRONT_DIFFUSE;
-
-  // print-volume boundary test (gouraud.fs:250-263 / hotbed.fs:34-43)
+  // Print-volume boundary test (applied to raw base albedo before shading).
   vec3 pv_check_min = ZERO;
   vec3 pv_check_max = ZERO;
   if (printVolumeType > -0.5 && printVolumeType < 0.5) {
@@ -73,6 +91,38 @@ void main()
       ? mix(color.rgb, pvMixTarget, 0.3333)
       : color.rgb;
 
-  // gouraud_light.fs:13 -- no clamp; achromatic highlight adds on top
-  fragColor = vec4(vec3(specular) + color.rgb * (intensity + emissionFactor), color.a);
+  // Geometric normal oriented outward toward the camera.
+  vec3 flatWorldN = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+  float nLen = length(flatWorldN);
+  vec3 worldN = (nLen > 0.00001) ? (flatWorldN / nLen) : vec3(0.0, 1.0, 0.0);
+  vec3 eyePos = (view * vec4(vWorldPos, 1.0)).xyz;
+  vec3 V = normalize(-eyePos);
+  vec3 N = normalize(mat3(view) * worldN);
+  if (dot(N, V) < 0.0) {
+    N = -N;
+    worldN = -worldN;
+  }
+
+  float hemi = clamp(worldN.y * 0.5 + 0.5, 0.0, 1.0);
+  vec3 ambientColor = mix(vec3(0.13, 0.13, 0.15), vec3(0.38, 0.40, 0.44), hemi);
+  float contactAo = mix(0.84, 1.0, smoothstep(0.0, 4.5, max(vWorldPos.y, 0.0)));
+  vec3 shaded = color.rgb * ambientColor * contactAo;
+
+  float rawKey = dot(N, KEY_DIR);
+  float keyDiff = max(rawKey, 0.0) * 0.90 + max(rawKey * 0.5 + 0.5, 0.0) * 0.10;
+  vec3 keySpec = evalCookTorranceSpec(N, V, KEY_DIR, ROUGHNESS_KEY);
+  shaded += (color.rgb * keyDiff + keySpec * 1.15) * KEY_COLOR;
+
+  float fillDiff = max(dot(N, FILL_DIR), 0.0);
+  vec3 fillSpec = evalCookTorranceSpec(N, V, FILL_DIR, ROUGHNESS_FILL);
+  shaded += (color.rgb * fillDiff + fillSpec * 0.55) * FILL_COLOR;
+
+  float NdotV = max(dot(N, V), 0.0);
+  float rim = pow(1.0 - NdotV, 3.0) * smoothstep(-0.2, 0.7, worldN.y) * 0.18;
+  shaded += vec3(0.92, 0.96, 1.00) * rim;
+
+  shaded += color.rgb * emissionFactor;
+
+  vec3 shoulder = shaded / (vec3(1.0) + max(shaded - vec3(0.85), ZERO) * 0.55);
+  fragColor = vec4(shoulder, color.a);
 }
