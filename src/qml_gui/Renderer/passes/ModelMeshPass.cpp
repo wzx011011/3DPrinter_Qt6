@@ -268,6 +268,11 @@ void RhiViewportRenderer::renderThumbnailPass(QRhiCommandBuffer *cb)
         const int slot = pickSlot++;
         if (batch.translucent || !pickRangesValid)
           continue;
+        if (pickIndexed
+            && (batch.indexCount < 3
+                || batch.firstIndex < 0
+                || qsizetype(batch.firstIndex) + batch.indexCount > m_modelIndexCount))
+          continue;
         // O2: draw base into the opaque VB (direct firstVertex on the
         // full indexed stream; compacted position on soup).
         const quint32 drawFirst = pickIndexed
@@ -621,8 +626,51 @@ bool RhiViewportRenderer::uploadBatchMatrixUbo(QRhiResourceUpdateBatch *updates)
   const quint32 stride = qMax(quint32(rhi()->ubufAlignment()), quint32(64));
   const quint32 bytes = quint32(slotCount) * stride;
   const bool volumeLocal = m_prepareScene.meshVolumeLocal();
+  const bool applyExplosion = (m_canvasType == RhiViewport::CanvasAssembleView)
+      && !qFuzzyIsNull(m_explosionRatio - 1.0f);
   const bool applyAssemble = (m_canvasType == RhiViewport::CanvasAssembleView)
       && (!m_assembleTransformBySource.isEmpty() || !m_assembleOffsetBySource.isEmpty());
+  QHash<int, QMatrix4x4> blobExplosionMatrix;
+  if (applyExplosion) {
+    QHash<int, PrepareSceneData::ModelBounds> objectBoundsBySource;
+    objectBoundsBySource.reserve(batches.size() * 2);
+    for (const PrepareSceneData::ModelBatch &batch : batches) {
+      if (batch.sourceObjectIndex < 0 || batch.vertexCount <= 0)
+        continue;
+      auto it = objectBoundsBySource.find(batch.sourceObjectIndex);
+      if (it == objectBoundsBySource.end()) {
+        objectBoundsBySource.insert(batch.sourceObjectIndex, batch.bounds);
+      } else {
+        PrepareSceneData::ModelBounds &ub = it.value();
+        ub.minX = std::min(ub.minX, batch.bounds.minX);
+        ub.minY = std::min(ub.minY, batch.bounds.minY);
+        ub.minZ = std::min(ub.minZ, batch.bounds.minZ);
+        ub.maxX = std::max(ub.maxX, batch.bounds.maxX);
+        ub.maxY = std::max(ub.maxY, batch.bounds.maxY);
+        ub.maxZ = std::max(ub.maxZ, batch.bounds.maxZ);
+      }
+    }
+    const float t = m_explosionRatio - 1.0f;
+    for (const PrepareSceneData::ModelBatch &batch : batches) {
+      if (batch.blobIndex < 0 || batch.sourceObjectIndex < 0 || batch.vertexCount <= 0)
+        continue;
+      const auto it = objectBoundsBySource.constFind(batch.sourceObjectIndex);
+      if (it == objectBoundsBySource.constEnd())
+        continue;
+      const PrepareSceneData::ModelBounds &ob = it.value();
+      const float offX = ((batch.bounds.minX + batch.bounds.maxX) * 0.5f
+                          - (ob.minX + ob.maxX) * 0.5f) * t;
+      const float offY = ((batch.bounds.minY + batch.bounds.maxY) * 0.5f
+                          - (ob.minY + ob.maxY) * 0.5f) * t;
+      const float offZ = ((batch.bounds.minZ + batch.bounds.maxZ) * 0.5f
+                          - (ob.minZ + ob.maxZ) * 0.5f) * t;
+      if (!qFuzzyIsNull(offX) || !qFuzzyIsNull(offY) || !qFuzzyIsNull(offZ)) {
+        QMatrix4x4 m;
+        m.translate(offX, offY, offZ);
+        blobExplosionMatrix.insert(batch.blobIndex, m);
+      }
+    }
+  }
   QHash<int, QMatrix4x4> blobAssembleMatrix;
   if (applyAssemble) {
     for (const PrepareSceneData::ModelBatch &batch : batches) {
@@ -646,6 +694,11 @@ bool RhiViewportRenderer::uploadBatchMatrixUbo(QRhiResourceUpdateBatch *updates)
   for (int i = 0; i < slotCount; ++i) {
     QMatrix4x4 mat = (volumeLocal && i < channelCount)
         ? channel.at(i) : QMatrix4x4();
+    if (applyExplosion) {
+      const auto it = blobExplosionMatrix.constFind(i);
+      if (it != blobExplosionMatrix.constEnd())
+        mat = it.value() * mat;
+    }
     if (applyAssemble) {
       const auto it = blobAssembleMatrix.constFind(i);
       if (it != blobAssembleMatrix.constEnd())
@@ -744,9 +797,12 @@ bool RhiViewportRenderer::ensureBatchTintSrbs()
             1, QRhiShaderResourceBinding::VertexStage, m_batchMatrixUbo.get(),
             stride);
     if (withTint) {
+      // model_tint.vert declares TintBlock at binding 2 in the vertex stage
+      // and passes vTint to model_tint.frag. Binding it only to FragmentStage
+      // leaves binding 2 unbound in the vertex shader on Metal/Vulkan/D3D.
       const QRhiShaderResourceBinding tints =
           QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
-              2, QRhiShaderResourceBinding::FragmentStage, tintUbo, stride);
+              2, QRhiShaderResourceBinding::VertexStage, tintUbo, stride);
       srb->setBindings({camera, matrices, tints});
     } else {
       srb->setBindings({camera, matrices});
@@ -1209,8 +1265,43 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
       if (indexedMode && batch.indexCount >= 3
           && batch.firstIndex >= 0
           && batch.firstIndex + batch.indexCount <= indices.size()) {
-        const QMatrix4x4 mat = (batch.blobIndex >= 0 && batch.blobIndex < worldTransforms.size())
+        QMatrix4x4 mat = (batch.blobIndex >= 0 && batch.blobIndex < worldTransforms.size())
             ? worldTransforms.at(batch.blobIndex) : QMatrix4x4();
+        if (m_canvasType == RhiViewport::CanvasAssembleView && batch.sourceObjectIndex >= 0) {
+          if (!qFuzzyIsNull(m_explosionRatio - 1.0f)) {
+            PrepareSceneData::ModelBounds ob = batch.bounds;
+            for (const PrepareSceneData::ModelBatch &sib : sceneBatches) {
+              if (sib.sourceObjectIndex != batch.sourceObjectIndex || sib.vertexCount <= 0)
+                continue;
+              ob.minX = std::min(ob.minX, sib.bounds.minX);
+              ob.minY = std::min(ob.minY, sib.bounds.minY);
+              ob.minZ = std::min(ob.minZ, sib.bounds.minZ);
+              ob.maxX = std::max(ob.maxX, sib.bounds.maxX);
+              ob.maxY = std::max(ob.maxY, sib.bounds.maxY);
+              ob.maxZ = std::max(ob.maxZ, sib.bounds.maxZ);
+            }
+            const float t = m_explosionRatio - 1.0f;
+            QMatrix4x4 expM;
+            expM.translate(((batch.bounds.minX + batch.bounds.maxX) * 0.5f
+                            - (ob.minX + ob.maxX) * 0.5f) * t,
+                           ((batch.bounds.minY + batch.bounds.maxY) * 0.5f
+                            - (ob.minY + ob.maxY) * 0.5f) * t,
+                           ((batch.bounds.minZ + batch.bounds.maxZ) * 0.5f
+                            - (ob.minZ + ob.maxZ) * 0.5f) * t);
+            mat = expM * mat;
+          }
+          const auto tIt = m_assembleTransformBySource.constFind(batch.sourceObjectIndex);
+          if (tIt != m_assembleTransformBySource.constEnd()) {
+            mat = tIt.value() * mat;
+          } else {
+            const auto oIt = m_assembleOffsetBySource.constFind(batch.sourceObjectIndex);
+            if (oIt != m_assembleOffsetBySource.constEnd()) {
+              QMatrix4x4 offM;
+              offM.translate(oIt.value());
+              mat = offM * mat;
+            }
+          }
+        }
         for (int t = 0; t < batch.indexCount; ++t) {
           const quint32 vi = indices.at(batch.firstIndex + t);
           if (qsizetype(vi) >= allVertices.size())
@@ -1466,6 +1557,7 @@ QVector<RhiViewportRenderer::Vertex> RhiViewportRenderer::buildModelVertices(con
   // (CanvasView3D) and Preview (CanvasPreview) rendering is byte-for-byte
   // unaffected (CONTEXT.md decision 4 offset formula).
   if (m_canvasType == RhiViewport::CanvasAssembleView
+      && !indexedModelPathActive()
       && !qFuzzyIsNull(m_explosionRatio - 1.0f)
       && !vertices.isEmpty())
   {
@@ -1614,6 +1706,14 @@ public:
         && (frame.pendingChannels & PrepareSceneData::DirtySceneBuffers)) {
       if (m_renderer.uploadSceneBuffers(updates, frame.dirtyFlags))
         handled |= PrepareSceneData::DirtySceneBuffers;
+    } else if (frame.canvasType == RhiViewport::CanvasPreview
+               && (frame.pendingChannels & PrepareSceneData::DirtyBedBuffers)) {
+      // CanvasPreview renders ghost shells from the resident model VB/IB and
+      // batch matrix/tint UBOs. Switching Prepare -> Preview (or switching
+      // plates in Preview) changes filterActiveSources and rebuilds the scene
+      // batches; refresh the model buffers here so ghost shells match the
+      // active plate (steady frames return immediately via the content gate).
+      m_renderer.uploadModelBuffer(updates, frame.dirtyFlags);
     }
     return handled;
   }
@@ -1694,6 +1794,11 @@ public:
           continue;
         if (batch.vertexCount <= 0 || !rangesValid)
           continue;
+        if (ghostIndexed
+            && (batch.indexCount < 3
+                || batch.firstIndex < 0
+                || qsizetype(batch.firstIndex) + batch.indexCount > m_renderer.m_modelIndexCount))
+          continue;
         const quint32 drawFirst = ghostIndexed
             ? quint32(batch.firstVertex)
             : m_renderer.m_batchOpaqueFirstVertex.at(slot);
@@ -1708,7 +1813,7 @@ public:
         if (ghostIndexed)
           cb->drawIndexed(batch.indexCount, 1, batch.firstIndex);
         else
-          cb->draw(quint32(batch.vertexCount), 1, quint32(batch.firstVertex));
+          cb->draw(quint32(batch.vertexCount), 1, drawFirst);
       }
     }
   }

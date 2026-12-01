@@ -71,20 +71,25 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_lastCanvasType = m_canvasType;
     m_cameraUniformBufferUploaded = false;
     m_batchMatrixUboDirty = true;
+    if (!indexedModelPathActive())
+      m_modelVertexBufferUploaded = false;
     m_prepareScene.markCameraDirty();
     m_prepareScene.markDirty(PrepareSceneData::seedMaskForCanvas(m_canvasType));
   }
   m_showSelectedOutline = viewport->m_showSelectedOutline;
   // Phase 91 (ASMEXPLODE-02): mirror upstream m_explosion_ratio
-  // (GLCanvas3D.hpp:596). If the ratio changed since the last synchronize,
-  // force a model re-upload so buildModelVertices re-applies the per-volume
-  // offset on the CanvasAssembleView branch. The offset is gated to
-  // CanvasAssembleView in buildModelVertices, so Prepare/Preview are unaffected.
+  // (GLCanvas3D.hpp:596). On the GPU-matrix indexed path, explosion offsets are
+  // folded into BatchBlock matrices (64B UBO update, no VB rebuild); the legacy
+  // soup fallback re-uploads model vertices. Prepare/Preview are unaffected.
   m_explosionRatio = viewport->m_explosionRatio;
   if (!qFuzzyCompare(m_explosionRatio, m_lastExplosionRatio))
   {
     m_lastExplosionRatio = m_explosionRatio;
-    m_modelVertexBufferUploaded = false;
+    m_batchMatrixUboDirty = true;
+    if (!indexedModelPathActive())
+      m_modelVertexBufferUploaded = false;
+    else
+      m_prepareScene.markDirty(PrepareSceneData::DirtySceneBuffers);
     // Connector guide lines appear/disappear when the ratio crosses 1.0.
     m_assemblyConnectorBufferUploaded = false;
   }
