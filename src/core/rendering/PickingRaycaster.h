@@ -85,12 +85,22 @@ class PickingRaycaster final
     }
   };
 
-  // Transient build state (declared here so buildRange can be a member;
-  // defined in the .cpp).
+  // Transient build state (allocated and freed per build()).
   struct BuildScratch;
-  // Recursive binned-SAH builder over m_triangleOrder[first, first+count).
-  // Returns the new subtree root's node index.
-  int buildRange(BuildScratch &scratch, int first, int count, int depth);
+  struct FrontierTask;
+
+  // Builds a single-threaded subtree inside `outNodes` over
+  // `orderData[first, first + count)`. Returns the subtree root's index in `outNodes`.
+  static int buildRangeLocal(const BuildScratch &scratch,
+                             int *orderData,
+                             std::vector<Node> &outNodes,
+                             int first,
+                             int count,
+                             int depth);
+
+  // Expands the upper BVH levels up to the frontier threshold, then builds all
+  // subtrees (plus leaf permutation) in parallel using std::thread.
+  void buildFromScratch(BuildScratch &scratch, bool buildBatchLookup);
 
   std::vector<Node> m_nodes;
   // Triangle ordinals permuted by the build partitions; leaf slots index in.

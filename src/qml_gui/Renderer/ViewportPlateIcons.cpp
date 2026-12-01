@@ -862,7 +862,8 @@ void RhiViewport::updatePickingMetadata()
 }
 
 ObjectPicking::Hit RhiViewport::pickSnapshotRay(const QVector3D &rayOrigin,
-                                                const QVector3D &rayDirection) const
+                                                const QVector3D &rayDirection,
+                                                bool allowAabbFallback) const
 {
   const auto snap = currentSceneSnapshot();
   if (!snap || snap->isEmpty())
@@ -872,10 +873,10 @@ ObjectPicking::Hit RhiViewport::pickSnapshotRay(const QVector3D &rayOrigin,
   for (const QVariant &value : m_activePlateObjectIndices)
     activeObjectIndices.append(value.toInt());
   return snap->pick(rayOrigin, rayDirection, activeObjectIndices,
-                    /*filterByActiveSources=*/true);
+                    /*filterByActiveSources=*/true, allowAabbFallback);
 }
 
-int RhiViewport::pickSourceObjectAt(const QPointF &position)
+int RhiViewport::pickSourceObjectAt(const QPointF &position, bool allowAabbFallback)
 {
   updatePickingMetadata();
   if (width() <= 1.0 || height() <= 1.0)
@@ -889,7 +890,7 @@ int RhiViewport::pickSourceObjectAt(const QPointF &position)
       m_camera.projMatrix(aspect),
       m_camera.viewMatrix());
 
-  return pickSnapshotRay(rayOrigin, rayDirection).sourceObjectIndex;
+  return pickSnapshotRay(rayOrigin, rayDirection, allowAabbFallback).sourceObjectIndex;
 }
 
 ViewportContextHit RhiViewport::classifyContextAt(const QPointF &position)

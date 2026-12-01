@@ -679,7 +679,7 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
         setHoveredSourceObjectIndex(m_pressPickedSourceObjectIndex);
       } else {
         m_pressPickedSourceObjectIndex = -1;
-        setHoveredSourceObjectIndex(pickSourceObjectAt(event->position()));
+        setHoveredSourceObjectIndex(pickSourceObjectAt(event->position(), /*allowAabbFallback=*/true));
         // Raw screen deltas, matching upstream (GLCanvas3D.cpp:4622: rot =
         // pos - drag.start, y-DOWN positive; Camera's positive delta_zenit /
         // dElevation raises the eye). Negating y inverted the vertical orbit
@@ -1019,7 +1019,7 @@ void RhiViewport::hoverMoveEvent(QHoverEvent *event)
   updateNavigatorHover(event->position(), false);
   // PLATEICONS-GL: bed icon hover swap + tooltip payload.
   updatePlateIconHover(event->position());
-  setHoveredSourceObjectIndex(pickSourceObjectAt(event->position()));
+  setHoveredSourceObjectIndex(pickSourceObjectAt(event->position(), /*allowAabbFallback=*/true));
   // Phase 115 (MEASURE-04): drive the snap UX on mouse-move while the measure
   // gizmo is active. The ViewModel runs the two-stage pick + getFeature and
   // updates the readout live. Mirrors upstream GLGizmoMeasure on_mouse move.

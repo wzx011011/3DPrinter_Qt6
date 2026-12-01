@@ -10,6 +10,7 @@
 
 #include "core/services/ProjectService.h"
 #include "core/services/project/ProjectServiceInternal.h"
+#include "core/services/project/BinaryStlFastReader.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/StepMeshPrompt.h"
 
@@ -409,18 +410,24 @@ bool ProjectService::loadFile(const QString &filePath)
       };
       prof_mark("start");
       bool stepCancelled = false;
-      Slic3r::Model loaded = isStepModelPath(localPath)
-          ? readStepModel(localPath, loadStrategy, stepPrompt, &stepCancelled)
-          : Slic3r::Model::read_from_file(localPath.toStdString(),
-                                          nullptr,
-                                          nullptr,
-                                          loadStrategy,
-
-                                          &plateDataList,
-                                          nullptr,
-                                          nullptr,
-                                          nullptr,
-                                          progressFn);
+      Slic3r::Model loaded;
+      if (isStepModelPath(localPath)) {
+        loaded = readStepModel(localPath, loadStrategy, stepPrompt, &stepCancelled);
+      } else if (!tryReadBinaryStlFast(localPath, loadStrategy, loaded, cancelFlag)) {
+        if (cancelFlag && cancelFlag->load()) {
+          loaded = Slic3r::Model();
+        } else {
+          loaded = Slic3r::Model::read_from_file(localPath.toStdString(),
+                                                 nullptr,
+                                                 nullptr,
+                                                 loadStrategy,
+                                                 &plateDataList,
+                                                 nullptr,
+                                                 nullptr,
+                                                 nullptr,
+                                                 progressFn);
+        }
+      }
       prof_mark("read_from_file done");
       // StepMeshDialog Cancel rides the existing cancel delivery.
       if (stepCancelled && cancelFlag)
@@ -1275,10 +1282,13 @@ bool ProjectService::addFilesToPlate(int plateIndex, const QStringList &filePath
       const Slic3r::LoadStrategy loadStrategy =
           Slic3r::LoadStrategy::AddDefaultInstances | Slic3r::LoadStrategy::LoadModel;
       bool stepCancelled = false;
-      Slic3r::Model imported = isStepModelPath(localPath)
-          ? readStepModel(fileInfo.absoluteFilePath(), loadStrategy, stepMeshPrompt_, &stepCancelled)
-          : Slic3r::Model::read_from_file(
-                fileInfo.absoluteFilePath().toStdString(), nullptr, nullptr, loadStrategy);
+      Slic3r::Model imported;
+      if (isStepModelPath(localPath)) {
+        imported = readStepModel(fileInfo.absoluteFilePath(), loadStrategy, stepMeshPrompt_, &stepCancelled);
+      } else if (!tryReadBinaryStlFast(fileInfo.absoluteFilePath(), loadStrategy, imported, {})) {
+        imported = Slic3r::Model::read_from_file(
+            fileInfo.absoluteFilePath().toStdString(), nullptr, nullptr, loadStrategy);
+      }
       if (stepCancelled)
         continue;  // upstream skips a cancelled STEP file without an error
       const bool hasImportableObject = std::any_of(imported.objects.cbegin(), imported.objects.cend(),
@@ -1545,10 +1555,13 @@ bool ProjectService::replaceAllOnPlateWithFiles(int plateIndex, const QStringLis
       const Slic3r::LoadStrategy loadStrategy =
           Slic3r::LoadStrategy::AddDefaultInstances | Slic3r::LoadStrategy::LoadModel;
       bool stepCancelled = false;
-      Slic3r::Model imported = isStepModelPath(localPath)
-          ? readStepModel(fileInfo.absoluteFilePath(), loadStrategy, stepMeshPrompt_, &stepCancelled)
-          : Slic3r::Model::read_from_file(
-                fileInfo.absoluteFilePath().toStdString(), nullptr, nullptr, loadStrategy);
+      Slic3r::Model imported;
+      if (isStepModelPath(localPath)) {
+        imported = readStepModel(fileInfo.absoluteFilePath(), loadStrategy, stepMeshPrompt_, &stepCancelled);
+      } else if (!tryReadBinaryStlFast(fileInfo.absoluteFilePath(), loadStrategy, imported, {})) {
+        imported = Slic3r::Model::read_from_file(
+            fileInfo.absoluteFilePath().toStdString(), nullptr, nullptr, loadStrategy);
+      }
       if (stepCancelled)
         continue;  // upstream skips a cancelled STEP file without an error
       const bool hasImportableObject = std::any_of(imported.objects.cbegin(), imported.objects.cend(),

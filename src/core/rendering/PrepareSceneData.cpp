@@ -808,11 +808,6 @@ bool PrepareSceneData::parseIndexedMeshV3(const QByteArray &meshData,
   }
 
   const char *const meshDataBase = meshData.constData();
-  // O3: per-batch scratch buffers, reused across batches (the single-batch
-  // 5M-face case peaks at ~120MB transient -- same order as the parse's own
-  // reserve).
-  std::vector<quint32> scratchIndices;
-  std::vector<quint32> orderedIndices;
   for (qint32 objectIndex = 0; objectIndex < batchCount; ++objectIndex) {
     qint32 renderObjectId = 0;
     qint32 vertexCount = 0;
@@ -903,52 +898,126 @@ bool PrepareSceneData::parseIndexedMeshV3(const QByteArray &meshData,
     batch.firstVertex = m_modelVertices.size();
     const char *vertexCursor = meshDataBase + offset;
     bool boundsStarted = false;
-    for (qint32 vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
-      float x = 0.0f;
-      float y = 0.0f;
-      float z = 0.0f;
-      std::memcpy(&x, vertexCursor, sizeof(float));
-      std::memcpy(&y, vertexCursor + sizeof(float), sizeof(float));
-      std::memcpy(&z, vertexCursor + 2 * sizeof(float), sizeof(float));
-      vertexCursor += kPackedVertexBytes;
-      if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
-        return false;
+    if (!active) {
+      for (qint32 vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        std::memcpy(&x, vertexCursor, sizeof(float));
+        std::memcpy(&y, vertexCursor + sizeof(float), sizeof(float));
+        std::memcpy(&z, vertexCursor + 2 * sizeof(float), sizeof(float));
+        vertexCursor += kPackedVertexBytes;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+          return false;
+      }
+      batch.vertexCount = 0;
+    } else if (vertexCount > 0) {
+      const qsizetype baseVertex = m_modelVertices.size();
+      m_modelVertices.resize(baseVertex + vertexCount);
+      ModelVertex *const dst = m_modelVertices.data() + baseVertex;
+      float bMinX = std::numeric_limits<float>::max();
+      float bMinY = std::numeric_limits<float>::max();
+      float bMinZ = std::numeric_limits<float>::max();
+      float bMaxX = -std::numeric_limits<float>::max();
+      float bMaxY = -std::numeric_limits<float>::max();
+      float bMaxZ = -std::numeric_limits<float>::max();
 
-      if (!active)
-        continue;
-
-      // FIX5M-B3: volume-local mode keeps (x, y, z) raw -- the batch
-      // matrix goes to the GPU as a per-batch uniform (upstream GLVolume
-      // "matrix is the transform").
-      if (composeWorld) {
-        if (translateOnly) {
+      if (!composeWorld) {
+        for (qint32 v = 0; v < vertexCount; ++v) {
+          float x = 0.0f, y = 0.0f, z = 0.0f;
+          std::memcpy(&x, vertexCursor, sizeof(float));
+          std::memcpy(&y, vertexCursor + sizeof(float), sizeof(float));
+          std::memcpy(&z, vertexCursor + 2 * sizeof(float), sizeof(float));
+          vertexCursor += kPackedVertexBytes;
+          if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+            return false;
+          dst[v] = ModelVertex{x, y, z, r, g, b, a};
+          bMinX = std::min(bMinX, x);
+          bMinY = std::min(bMinY, y);
+          bMinZ = std::min(bMinZ, z);
+          bMaxX = std::max(bMaxX, x);
+          bMaxY = std::max(bMaxY, y);
+          bMaxZ = std::max(bMaxZ, z);
+        }
+      } else if (translateOnly) {
+        for (qint32 v = 0; v < vertexCount; ++v) {
+          float x = 0.0f, y = 0.0f, z = 0.0f;
+          std::memcpy(&x, vertexCursor, sizeof(float));
+          std::memcpy(&y, vertexCursor + sizeof(float), sizeof(float));
+          std::memcpy(&z, vertexCursor + 2 * sizeof(float), sizeof(float));
+          vertexCursor += kPackedVertexBytes;
+          if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+            return false;
           x += tx;
           y += ty;
           z += tz;
+          dst[v] = ModelVertex{x, y, z, r, g, b, a};
+          bMinX = std::min(bMinX, x);
+          bMinY = std::min(bMinY, y);
+          bMinZ = std::min(bMinZ, z);
+          bMaxX = std::max(bMaxX, x);
+          bMaxY = std::max(bMaxY, y);
+          bMaxZ = std::max(bMaxZ, z);
+        }
+      } else {
+        const float *const m = batchWorld.constData();
+        const bool affine = (m[3] == 0.0f && m[7] == 0.0f && m[11] == 0.0f && m[15] == 1.0f);
+        if (affine) {
+          for (qint32 v = 0; v < vertexCount; ++v) {
+            float x = 0.0f, y = 0.0f, z = 0.0f;
+            std::memcpy(&x, vertexCursor, sizeof(float));
+            std::memcpy(&y, vertexCursor + sizeof(float), sizeof(float));
+            std::memcpy(&z, vertexCursor + 2 * sizeof(float), sizeof(float));
+            vertexCursor += kPackedVertexBytes;
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+              return false;
+            const float wx = m[0] * x + m[4] * y + m[8] * z + m[12];
+            const float wy = m[1] * x + m[5] * y + m[9] * z + m[13];
+            const float wz = m[2] * x + m[6] * y + m[10] * z + m[14];
+            dst[v] = ModelVertex{wx, wy, wz, r, g, b, a};
+            bMinX = std::min(bMinX, wx);
+            bMinY = std::min(bMinY, wy);
+            bMinZ = std::min(bMinZ, wz);
+            bMaxX = std::max(bMaxX, wx);
+            bMaxY = std::max(bMaxY, wy);
+            bMaxZ = std::max(bMaxZ, wz);
+          }
         } else {
-          const QVector3D worldPoint = batchWorld.map(QVector3D(x, y, z));
-          x = worldPoint.x();
-          y = worldPoint.y();
-          z = worldPoint.z();
+          for (qint32 v = 0; v < vertexCount; ++v) {
+            float x = 0.0f, y = 0.0f, z = 0.0f;
+            std::memcpy(&x, vertexCursor, sizeof(float));
+            std::memcpy(&y, vertexCursor + sizeof(float), sizeof(float));
+            std::memcpy(&z, vertexCursor + 2 * sizeof(float), sizeof(float));
+            vertexCursor += kPackedVertexBytes;
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+              return false;
+            const QVector3D wp = batchWorld.map(QVector3D(x, y, z));
+            dst[v] = ModelVertex{wp.x(), wp.y(), wp.z(), r, g, b, a};
+            bMinX = std::min(bMinX, wp.x());
+            bMinY = std::min(bMinY, wp.y());
+            bMinZ = std::min(bMinZ, wp.z());
+            bMaxX = std::max(bMaxX, wp.x());
+            bMaxY = std::max(bMaxY, wp.y());
+            bMaxZ = std::max(bMaxZ, wp.z());
+          }
         }
       }
 
-      const ModelVertex vertex{x, y, z, r, g, b, a};
-      m_modelVertices.append(vertex);
-      if (!boundsStarted) {
-        batch.bounds = ModelBounds{x, y, z, x, y, z};
-        boundsStarted = true;
+      batch.bounds = ModelBounds{bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ};
+      boundsStarted = true;
+      batch.vertexCount = vertexCount;
+      if (!m_hasModelBounds) {
+        m_modelBounds = batch.bounds;
+        m_hasModelBounds = true;
       } else {
-        batch.bounds.minX = std::min(batch.bounds.minX, x);
-        batch.bounds.minY = std::min(batch.bounds.minY, y);
-        batch.bounds.minZ = std::min(batch.bounds.minZ, z);
-        batch.bounds.maxX = std::max(batch.bounds.maxX, x);
-        batch.bounds.maxY = std::max(batch.bounds.maxY, y);
-        batch.bounds.maxZ = std::max(batch.bounds.maxZ, z);
+        m_modelBounds.minX = std::min(m_modelBounds.minX, bMinX);
+        m_modelBounds.minY = std::min(m_modelBounds.minY, bMinY);
+        m_modelBounds.minZ = std::min(m_modelBounds.minZ, bMinZ);
+        m_modelBounds.maxX = std::max(m_modelBounds.maxX, bMaxX);
+        m_modelBounds.maxY = std::max(m_modelBounds.maxY, bMaxY);
+        m_modelBounds.maxZ = std::max(m_modelBounds.maxZ, bMaxZ);
       }
-      updateModelBounds(vertex);
+    } else {
+      batch.vertexCount = 0;
     }
-    batch.vertexCount = m_modelVertices.size() - batch.firstVertex;
     batch.blobIndex = objectIndex;
 
     // FIX5M-B3: world bounds for the volume-local mode -- the 8 corners of
@@ -989,42 +1058,32 @@ bool PrepareSceneData::parseIndexedMeshV3(const QByteArray &meshData,
     if (active && indexCount > 0) {
       batch.firstIndex = m_modelIndices.size();
       const quint32 base = quint32(batch.firstVertex);
-      const char *indexCursor = meshDataBase + offset;
-      // O3: the batch's triangles go through meshopt_optimizeVertexCache
-      // (Forsyth linear-speed vertex cache reordering, batch-local so the
-      // per-batch layout contracts stay intact) before the global rebase.
-      // Triangle SET and per-triangle winding are preserved -- only the
-      // draw order changes -- so the winding-swap semantics below run
-      // after the reorder, per triple.
-      scratchIndices.resize(qsizetype(indexCount));
-      quint32 local[3];
-      for (qint32 t = 0; t < indexCount; t += 3) {
-        quint32 i0 = 0;
-        quint32 i1 = 0;
-        quint32 i2 = 0;
-        std::memcpy(&i0, indexCursor, sizeof(quint32));
-        std::memcpy(&i1, indexCursor + sizeof(quint32), sizeof(quint32));
-        std::memcpy(&i2, indexCursor + 2 * sizeof(quint32), sizeof(quint32));
-        indexCursor += 3 * sizeof(quint32);
-        if (i0 >= quint32(vertexCount) || i1 >= quint32(vertexCount)
-            || i2 >= quint32(vertexCount))
-          return false;
-        local[0] = i0;
-        local[1] = i1;
-        local[2] = i2;
-        std::memcpy(scratchIndices.data() + t, local, sizeof(local));
-      }
-      orderedIndices.resize(qsizetype(indexCount));
-      meshopt_optimizeVertexCache(orderedIndices.data(), scratchIndices.data(),
-                                  size_t(indexCount), size_t(vertexCount));
-      for (qint32 t = 0; t < indexCount; t += 3) {
-        const quint32 i0 = orderedIndices[size_t(t)];
-        const quint32 i1 = orderedIndices[size_t(t) + 1];
-        const quint32 i2 = orderedIndices[size_t(t) + 2];
-        if (swapWinding)
-          m_modelIndices.append({base + i0, base + i2, base + i1});
-        else
-          m_modelIndices.append({base + i0, base + i1, base + i2});
+      const char *const indexSrc = meshDataBase + offset;
+
+      const qsizetype baseIndex = m_modelIndices.size();
+      m_modelIndices.resize(baseIndex + indexCount);
+      quint32 *const dstIdx = m_modelIndices.data() + baseIndex;
+      std::memcpy(dstIdx, indexSrc, size_t(indexBytes));
+
+      if (swapWinding) {
+        for (qint32 t = 0; t < indexCount; t += 3) {
+          const quint32 i0 = dstIdx[t];
+          const quint32 i1 = dstIdx[t + 1];
+          const quint32 i2 = dstIdx[t + 2];
+          if (i0 >= quint32(vertexCount) || i1 >= quint32(vertexCount)
+              || i2 >= quint32(vertexCount))
+            return false;
+          dstIdx[t]     = base + i0;
+          dstIdx[t + 1] = base + i2;
+          dstIdx[t + 2] = base + i1;
+        }
+      } else {
+        for (qint32 t = 0; t < indexCount; ++t) {
+          const quint32 i = dstIdx[t];
+          if (i >= quint32(vertexCount))
+            return false;
+          dstIdx[t] = base + i;
+        }
       }
       batch.indexCount = indexCount;
     }
@@ -2073,12 +2132,20 @@ void PrepareSceneData::clearModelGeometry()
   m_anyVolumeOutside = false;
 }
 
-// O2 (REGION UPLOAD): FNV-1a 64 over a byte range (optionally seeded, so a
-// color digest can be folded into the geometry hash).
+// O2 (REGION UPLOAD): fast 8-byte word-wise deterministic hash over a byte
+// range (optionally seeded, so a color digest can be folded into the geometry hash).
 quint64 PrepareSceneData::fnv1aHash(const char *data, qsizetype size, quint64 seed)
 {
   quint64 hash = seed ^ quint64(0xcbf29ce484222325ULL);
-  for (qsizetype i = 0; i < size; ++i) {
+  qsizetype i = 0;
+  for (; i + 8 <= size; i += 8) {
+    quint64 word = 0;
+    std::memcpy(&word, data + i, sizeof(word));
+    hash ^= word;
+    hash *= quint64(0x9e3779b97f4a7c15ULL);
+    hash ^= hash >> 32;
+  }
+  for (; i < size; ++i) {
     hash ^= quint64(uchar(data[i]));
     hash *= quint64(0x100000001b3ULL);
   }

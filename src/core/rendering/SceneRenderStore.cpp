@@ -77,7 +77,8 @@ ObjectPicking::Hit SceneSnapshot::pick(
     const QVector3D &rayOrigin,
     const QVector3D &rayDirection,
     const QList<int> &activeSourceObjectIndices,
-    bool filterByActiveSources) const
+    bool filterByActiveSources,
+    bool allowAabbFallback) const
 {
   if (batches.isEmpty())
     return {};
@@ -125,6 +126,20 @@ ObjectPicking::Hit SceneSnapshot::pick(
     if (cand.boxT > bestWorldT)
       break;
     const SceneBatchSnapshot &batch = batches.at(cand.batchIndex);
+    if (allowAabbFallback && !batch.chunk->hasBuiltRaycaster()) {
+      MeshChunk::prewarmRaycasterAsync(batch.chunk);
+      const float approxWorldT = std::max(cand.boxT, 1e-4f);
+      if (std::isfinite(approxWorldT) && approxWorldT < bestWorldT) {
+        bestWorldT = approxWorldT;
+        bestHit.sourceObjectIndex = batch.sourceObjectIndex;
+        bestHit.volumeIndex = batch.volumeIndex;
+        bestHit.instanceIndex = batch.instanceIndex;
+        bestHit.distance = approxWorldT;
+        bestHit.position = rayOrigin + worldDir * approxWorldT;
+      }
+      continue;
+    }
+
     bool invertible = false;
     const QMatrix4x4 invWorld = batch.worldTransform.inverted(&invertible);
     if (!invertible)
@@ -199,6 +214,7 @@ void SceneRenderStore::publishSceneSnapshot(std::shared_ptr<SceneSnapshot> snaps
   quint64 rev = 0;
   quint64 topoRev = 0;
   quint64 xformRev = 0;
+  std::shared_ptr<const SceneSnapshot> published;
   {
     QMutexLocker lock(&mutex_);
     if (!snapshot)
@@ -210,6 +226,13 @@ void SceneRenderStore::publishSceneSnapshot(std::shared_ptr<SceneSnapshot> snaps
     snapshot->topologyRevision = topoRev;
     snapshot->transformRevision = xformRev;
     sceneSnapshot_ = std::move(snapshot);
+    published = sceneSnapshot_;
+  }
+  if (published) {
+    for (const SceneBatchSnapshot &batch : published->batches) {
+      if (batch.chunk && batch.chunk->indexCount() >= 30000)
+        MeshChunk::prewarmRaycasterAsync(batch.chunk);
+    }
   }
   emit sceneSnapshotChanged(rev, topoRev, xformRev);
 }

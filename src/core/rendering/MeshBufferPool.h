@@ -7,6 +7,7 @@
 #include "core/rendering/PrepareSceneData.h"
 
 #include <array>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -46,6 +47,9 @@ struct MeshChunk final
   const PickingRaycaster *localRaycaster() const;
   bool hasBuiltRaycaster() const;
 
+  // Schedules asynchronous BVH construction on the global thread pool once per chunk.
+  static void prewarmRaycasterAsync(const std::shared_ptr<const MeshChunk> &self);
+
   // Factory that runs meshopt_optimizeVertexCache once and assigns a unique
   // monotonic chunkId.
   static std::shared_ptr<const MeshChunk> create(
@@ -59,6 +63,8 @@ struct MeshChunk final
 
 private:
   mutable std::once_flag bvhOnce_;
+  mutable std::atomic<bool> bvhReady_{false};
+  mutable std::atomic<bool> bvhPrewarmScheduled_{false};
   mutable std::shared_ptr<PickingRaycaster> localBvh_;
 };
 

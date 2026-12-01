@@ -69,11 +69,15 @@ struct SceneSnapshot final
   // MeshChunk BVH by transforming the world ray into volume-local space.
   // Reproduces ObjectPicking::pick nearest-hit semantics without expanding
   // vertices or rebuilding BVHs when objects move, rotate, scale, or mirror.
+  // When allowAabbFallback is true (hover only), hits against chunks whose
+  // BVH is still prewarming return the world-AABB entry hit instead of blocking
+  // the GUI thread while triggering async BVH construction.
   ObjectPicking::Hit pick(
       const QVector3D &rayOrigin,
       const QVector3D &rayDirection,
       const QList<int> &activeSourceObjectIndices = {},
-      bool filterByActiveSources = false) const;
+      bool filterByActiveSources = false,
+      bool allowAabbFallback = false) const;
 
   // Helper: computes conservative world AABB from a local box and matrix.
   static PrepareSceneData::ModelBounds transformBounds(

@@ -2,6 +2,9 @@
 
 #include "PickingRaycaster.h"
 
+#include <QRunnable>
+#include <QThreadPool>
+
 #include <meshoptimizer.h>
 
 #include <atomic>
@@ -33,13 +36,25 @@ const PickingRaycaster *MeshChunk::localRaycaster() const
     if (!isEmpty())
       bvh->buildPositions(positions, indices);
     localBvh_ = std::move(bvh);
+    bvhReady_.store(true, std::memory_order_release);
   });
   return localBvh_.get();
 }
 
 bool MeshChunk::hasBuiltRaycaster() const
 {
-  return localBvh_ != nullptr;
+  return bvhReady_.load(std::memory_order_acquire);
+}
+
+void MeshChunk::prewarmRaycasterAsync(const std::shared_ptr<const MeshChunk> &self)
+{
+  if (!self || self->isEmpty() || self->hasBuiltRaycaster())
+    return;
+  if (self->bvhPrewarmScheduled_.exchange(true, std::memory_order_acq_rel))
+    return;
+  QThreadPool::globalInstance()->start(QRunnable::create([self]() {
+    (void)self->localRaycaster();
+  }), -1);
 }
 
 std::shared_ptr<const MeshChunk> MeshChunk::create(

@@ -1060,9 +1060,10 @@ private:
   void fitPreviewCameraToData();
   void updatePickingMetadata();
   ObjectPicking::Hit pickSnapshotRay(const QVector3D &rayOrigin,
-                                     const QVector3D &rayDirection) const;
+                                     const QVector3D &rayDirection,
+                                     bool allowAabbFallback = false) const;
   bool activeToolCapturesContextGesture() const;
-  int pickSourceObjectAt(const QPointF &position);
+  int pickSourceObjectAt(const QPointF &position, bool allowAabbFallback = false);
   ViewportContextHit classifyContextAt(const QPointF &position);
   // SEL-MODIFIERS-RECT: rectangle-selection drag helpers.
   // updateSelectionRubberBand grows the overlay rect while Shift+drag moves;

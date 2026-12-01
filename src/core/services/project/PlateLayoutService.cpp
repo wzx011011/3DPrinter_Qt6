@@ -1249,6 +1249,85 @@ bool ProjectService::arrangeObjects(float spacing, bool allowRotation, bool alig
           m_plateList->setPlateSize(static_cast<int>(std::lround(width_mm)),
                                     static_cast<int>(std::lround(depth_mm)), 0);
         }
+
+        // Fast O(1) bed centering for a single large model on an empty unlocked bed
+        // (avoids running Qhull 2D convex hull over millions of vertices during import).
+        const bool canTrySingleObjectCenter =
+            onlyPlateIndex < 0 && !allowRotation && !alignY && wipeTowerContext.isEmpty()
+            && model_->objects.size() == 1 && model_->objects[0] != nullptr
+            && model_->objects[0]->instances.size() == 1
+            && model_->objects[0]->instances[0] != nullptr
+            && (!m_plateList || m_plateList->excludeAreas().empty())
+            && (!m_plateList || m_plateList->plateCount() <= 1)
+            && (!m_plateList || m_plateList->plateCount() == 0
+                || !m_plateList->plate(0) || !m_plateList->plate(0)->isLocked());
+        if (canTrySingleObjectCenter)
+        {
+          Slic3r::ModelObject *obj = model_->objects[0];
+          Slic3r::ModelInstance *inst = obj->instances[0];
+          size_t totalVerts = 0;
+          bool bbValid = false;
+          double bbMinX = 0.0, bbMinY = 0.0, bbMaxX = 0.0, bbMaxY = 0.0;
+          const Slic3r::Transform3d instMatNoOffset = inst->get_matrix_no_offset();
+          for (const Slic3r::ModelVolume *vol : obj->volumes)
+          {
+            if (!vol)
+              continue;
+            const auto &stats = vol->mesh().stats();
+            if (stats.number_of_facets == 0)
+              continue;
+            totalVerts += vol->mesh().its.vertices.size();
+            const Slic3r::Transform3d m = instMatNoOffset * vol->get_matrix();
+            for (int c = 0; c < 8; ++c)
+            {
+              const Slic3r::Vec3d corner(
+                  (c & 1) ? double(stats.max.x()) : double(stats.min.x()),
+                  (c & 2) ? double(stats.max.y()) : double(stats.min.y()),
+                  (c & 4) ? double(stats.max.z()) : double(stats.min.z()));
+              const Slic3r::Vec3d wp = m * corner;
+              if (!bbValid)
+              {
+                bbMinX = bbMaxX = wp.x();
+                bbMinY = bbMaxY = wp.y();
+                bbValid = true;
+              }
+              else
+              {
+                bbMinX = std::min(bbMinX, wp.x());
+                bbMaxX = std::max(bbMaxX, wp.x());
+                bbMinY = std::min(bbMinY, wp.y());
+                bbMaxY = std::max(bbMaxY, wp.y());
+              }
+            }
+          }
+          const double bedW = unscale_(bed_bb.size().x());
+          const double bedD = unscale_(bed_bb.size().y());
+          if (bbValid && totalVerts > 50000
+              && (bbMaxX - bbMinX) <= bedW && (bbMaxY - bbMinY) <= bedD)
+          {
+            const double bedCenterX = unscale_(bed_bb.center().x());
+            const double bedCenterY = unscale_(bed_bb.center().y());
+            const double bbCenterX = 0.5 * (bbMinX + bbMaxX);
+            const double bbCenterY = 0.5 * (bbMinY + bbMaxY);
+            double offX = 0.0, offY = 0.0;
+            if (m_plateList && m_plateList->plateCount() > 0)
+              OWzx::PartPlateGridLayout::gridOffset(
+                  0, m_plateList->plateCount(),
+                  m_plateList->plateWidth(), m_plateList->plateDepth(),
+                  &offX, &offY);
+            const Slic3r::Vec2d world(
+                double(scale_(bedCenterX - bbCenterX + offX)),
+                double(scale_(bedCenterY - bbCenterY + offY)));
+            inst->apply_arrange_result(world, inst->get_rotation(Slic3r::Z));
+            if (m_plateList)
+            {
+              m_plateList->rebuildPlatesAfterArrangement(/*exceptLocked=*/true,
+                                                         /*recyclePlates=*/true);
+              emit plateDataLoaded(m_plateList->plateCount());
+            }
+            return true;
+          }
+        }
         // Locked exclusion (D-29-10/D-29-9): upstream pins ArrangePolygon.bed_idx
         // to locked plate index before arrange (PartPlate.cpp:5388-5396). Qt6's
         // arrange_objects overload operates on the whole model without exposing
