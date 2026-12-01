@@ -460,7 +460,8 @@ public:
                         bool filterByActiveSources,
                         const QList<QVector4D> &extruderColors,
                         bool expandIndexedToSoup = false,
-                        bool composeWorld = true);
+                        bool composeWorld = true,
+                        bool metadataOnly = false);
 
   // FIX-5M GPU transport bridge: expands the resident indexed scene into the
   // legacy corner-soup layout (vertex stream rebuilt through m_modelIndices,
@@ -830,4 +831,5 @@ private:
   // unique_ptr) so the implicitly-defined, inline destructor works in every
   // TU with PickingRaycaster incomplete.
   std::shared_ptr<PickingRaycaster> m_pickingRaycaster;
+  std::shared_ptr<const OWzx::SceneSnapshot> m_metadataOnlySnapshot;
 };

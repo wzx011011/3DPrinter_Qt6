@@ -32,6 +32,7 @@ struct MeshChunk final
   const void *meshSourcePtr = nullptr;
   std::array<double, 16> volMatrix{};
   bool localLeftHanded = false;
+  bool watertight = false;
 
   // Tightly packed volume-local GL positions [x0, y0, z0, x1, y1, z1, ...].
   std::vector<float> positions;
@@ -50,7 +51,12 @@ struct MeshChunk final
   // Schedules asynchronous BVH construction on the global thread pool once per chunk.
   static void prewarmRaycasterAsync(const std::shared_ptr<const MeshChunk> &self);
 
-  // Factory that runs meshopt_optimizeVertexCache once and assigns a unique
+  // Thread-safe lazy accessor and background prewarm for interactive LOD1 indices.
+  const std::vector<quint32> *lod1Indices() const;
+  bool hasLod1() const;
+  static void prewarmLod1Async(const std::shared_ptr<const MeshChunk> &self);
+
+  // Factory that runs meshopt_optimizeVertexCache + vertexFetch once and assigns a unique
   // monotonic chunkId.
   static std::shared_ptr<const MeshChunk> create(
       quint64 volumeId,
@@ -59,13 +65,18 @@ struct MeshChunk final
       bool localLeftHanded,
       std::vector<float> positions,
       std::vector<quint32> indices,
-      const PrepareSceneData::ModelBounds &localBounds);
+      const PrepareSceneData::ModelBounds &localBounds,
+      bool watertight = false);
 
 private:
   mutable std::once_flag bvhOnce_;
   mutable std::atomic<bool> bvhReady_{false};
   mutable std::atomic<bool> bvhPrewarmScheduled_{false};
   mutable std::shared_ptr<PickingRaycaster> localBvh_;
+  mutable std::once_flag lod1Once_;
+  mutable std::atomic<bool> lod1Ready_{false};
+  mutable std::atomic<bool> lod1PrewarmScheduled_{false};
+  mutable std::vector<quint32> lod1Indices_;
 };
 
 // Caches immutable MeshChunk instances keyed by ModelVolume id so unchanged

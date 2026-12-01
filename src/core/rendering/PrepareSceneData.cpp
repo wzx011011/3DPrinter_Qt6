@@ -1126,7 +1126,8 @@ void PrepareSceneData::setSceneSnapshot(
     bool filterByActiveSources,
     const QList<QVector4D> &extruderColors,
     bool expandIndexedToSoup,
-    bool composeWorld)
+    bool composeWorld,
+    bool metadataOnly)
 {
   clearModelGeometry();
   m_extruderColorsForTints = extruderColors;
@@ -1138,20 +1139,25 @@ void PrepareSceneData::setSceneSnapshot(
     return;
   }
 
+  if (metadataOnly)
+    m_metadataOnlySnapshot = snapshot;
+
   const int batchCount = int(snapshot->batches.size());
-  qsizetype reservableVertices = 0;
-  qsizetype reservableIndices = 0;
-  for (const OWzx::SceneBatchSnapshot &snapBatch : snapshot->batches) {
-    if (!snapBatch.chunk || snapBatch.chunk->isEmpty())
-      continue;
-    if (filterByActiveSources
-        && !activeSourceContains(activeSourceObjectIndices, snapBatch.sourceObjectIndex))
-      continue;
-    reservableVertices += qsizetype(snapBatch.chunk->vertexCount());
-    reservableIndices += qsizetype(snapBatch.chunk->indexCount());
+  if (!metadataOnly) {
+    qsizetype reservableVertices = 0;
+    qsizetype reservableIndices = 0;
+    for (const OWzx::SceneBatchSnapshot &snapBatch : snapshot->batches) {
+      if (!snapBatch.chunk || snapBatch.chunk->isEmpty())
+        continue;
+      if (filterByActiveSources
+          && !activeSourceContains(activeSourceObjectIndices, snapBatch.sourceObjectIndex))
+        continue;
+      reservableVertices += qsizetype(snapBatch.chunk->vertexCount());
+      reservableIndices += qsizetype(snapBatch.chunk->indexCount());
+    }
+    m_modelVertices.reserve(reservableVertices);
+    m_modelIndices.reserve(reservableIndices);
   }
-  m_modelVertices.reserve(reservableVertices);
-  m_modelIndices.reserve(reservableIndices);
 
   QList<QMatrix4x4> allTransforms;
   allTransforms.reserve(batchCount);
@@ -1221,64 +1227,72 @@ void PrepareSceneData::setSceneSnapshot(
     batch.volumeType = snapBatch.volumeType;
     batch.extruderId = snapBatch.extruderId;
     batch.blobIndex = (snapBatch.blobIndex >= 0) ? snapBatch.blobIndex : batchIdx;
-    batch.firstVertex = int(m_modelVertices.size());
+    batch.firstVertex = metadataOnly ? 0 : int(m_modelVertices.size());
 
     bool boundsStarted = false;
-    if (!composeWorld) {
-      for (int vi = 0; vi < vertexCount; ++vi) {
-        const float x = pos[size_t(vi) * 3 + 0];
-        const float y = pos[size_t(vi) * 3 + 1];
-        const float z = pos[size_t(vi) * 3 + 2];
-        m_modelVertices.append(ModelVertex{x, y, z, r, g, b, a});
-      }
+    if (metadataOnly) {
       batch.localBounds = chunk.localBounds;
       batch.hasLocalBounds = (vertexCount > 0);
       batch.bounds = snapBatch.worldBounds;
       boundsStarted = vertexCount > 0;
-    } else if (translateOnly) {
-      for (int vi = 0; vi < vertexCount; ++vi) {
-        const float x = pos[size_t(vi) * 3 + 0] + tx;
-        const float y = pos[size_t(vi) * 3 + 1] + ty;
-        const float z = pos[size_t(vi) * 3 + 2] + tz;
-        const ModelVertex vertex{x, y, z, r, g, b, a};
-        m_modelVertices.append(vertex);
-        if (!boundsStarted) {
-          batch.bounds = ModelBounds{x, y, z, x, y, z};
-          boundsStarted = true;
-        } else {
-          batch.bounds.minX = std::min(batch.bounds.minX, x);
-          batch.bounds.minY = std::min(batch.bounds.minY, y);
-          batch.bounds.minZ = std::min(batch.bounds.minZ, z);
-          batch.bounds.maxX = std::max(batch.bounds.maxX, x);
-          batch.bounds.maxY = std::max(batch.bounds.maxY, y);
-          batch.bounds.maxZ = std::max(batch.bounds.maxZ, z);
-        }
-      }
+      batch.vertexCount = vertexCount;
     } else {
-      for (int vi = 0; vi < vertexCount; ++vi) {
-        const QVector3D worldPt = batchWorld.map(QVector3D(
-            pos[size_t(vi) * 3 + 0],
-            pos[size_t(vi) * 3 + 1],
-            pos[size_t(vi) * 3 + 2]));
-        const float x = worldPt.x();
-        const float y = worldPt.y();
-        const float z = worldPt.z();
-        const ModelVertex vertex{x, y, z, r, g, b, a};
-        m_modelVertices.append(vertex);
-        if (!boundsStarted) {
-          batch.bounds = ModelBounds{x, y, z, x, y, z};
-          boundsStarted = true;
-        } else {
-          batch.bounds.minX = std::min(batch.bounds.minX, x);
-          batch.bounds.minY = std::min(batch.bounds.minY, y);
-          batch.bounds.minZ = std::min(batch.bounds.minZ, z);
-          batch.bounds.maxX = std::max(batch.bounds.maxX, x);
-          batch.bounds.maxY = std::max(batch.bounds.maxY, y);
-          batch.bounds.maxZ = std::max(batch.bounds.maxZ, z);
+      if (!composeWorld) {
+        for (int vi = 0; vi < vertexCount; ++vi) {
+          const float x = pos[size_t(vi) * 3 + 0];
+          const float y = pos[size_t(vi) * 3 + 1];
+          const float z = pos[size_t(vi) * 3 + 2];
+          m_modelVertices.append(ModelVertex{x, y, z, r, g, b, a});
+        }
+        batch.localBounds = chunk.localBounds;
+        batch.hasLocalBounds = (vertexCount > 0);
+        batch.bounds = snapBatch.worldBounds;
+        boundsStarted = vertexCount > 0;
+      } else if (translateOnly) {
+        for (int vi = 0; vi < vertexCount; ++vi) {
+          const float x = pos[size_t(vi) * 3 + 0] + tx;
+          const float y = pos[size_t(vi) * 3 + 1] + ty;
+          const float z = pos[size_t(vi) * 3 + 2] + tz;
+          const ModelVertex vertex{x, y, z, r, g, b, a};
+          m_modelVertices.append(vertex);
+          if (!boundsStarted) {
+            batch.bounds = ModelBounds{x, y, z, x, y, z};
+            boundsStarted = true;
+          } else {
+            batch.bounds.minX = std::min(batch.bounds.minX, x);
+            batch.bounds.minY = std::min(batch.bounds.minY, y);
+            batch.bounds.minZ = std::min(batch.bounds.minZ, z);
+            batch.bounds.maxX = std::max(batch.bounds.maxX, x);
+            batch.bounds.maxY = std::max(batch.bounds.maxY, y);
+            batch.bounds.maxZ = std::max(batch.bounds.maxZ, z);
+          }
+        }
+      } else {
+        for (int vi = 0; vi < vertexCount; ++vi) {
+          const QVector3D worldPt = batchWorld.map(QVector3D(
+              pos[size_t(vi) * 3 + 0],
+              pos[size_t(vi) * 3 + 1],
+              pos[size_t(vi) * 3 + 2]));
+          const float x = worldPt.x();
+          const float y = worldPt.y();
+          const float z = worldPt.z();
+          const ModelVertex vertex{x, y, z, r, g, b, a};
+          m_modelVertices.append(vertex);
+          if (!boundsStarted) {
+            batch.bounds = ModelBounds{x, y, z, x, y, z};
+            boundsStarted = true;
+          } else {
+            batch.bounds.minX = std::min(batch.bounds.minX, x);
+            batch.bounds.minY = std::min(batch.bounds.minY, y);
+            batch.bounds.minZ = std::min(batch.bounds.minZ, z);
+            batch.bounds.maxX = std::max(batch.bounds.maxX, x);
+            batch.bounds.maxY = std::max(batch.bounds.maxY, y);
+            batch.bounds.maxZ = std::max(batch.bounds.maxZ, z);
+          }
         }
       }
+      batch.vertexCount = int(m_modelVertices.size()) - batch.firstVertex;
     }
-    batch.vertexCount = int(m_modelVertices.size()) - batch.firstVertex;
 
     if (boundsStarted) {
       if (!m_hasModelBounds) {
@@ -1295,7 +1309,10 @@ void PrepareSceneData::setSceneSnapshot(
     }
 
     // Indices are already meshopt_optimizeVertexCache-optimized in MeshChunk.
-    if (indexCount > 0) {
+    if (metadataOnly) {
+      batch.firstIndex = 0;
+      batch.indexCount = indexCount;
+    } else if (indexCount > 0) {
       batch.firstIndex = int(m_modelIndices.size());
       const quint32 base = quint32(batch.firstVertex);
       const quint32 *srcIndices = chunk.indices.data();
@@ -1346,9 +1363,9 @@ void PrepareSceneData::setSceneSnapshot(
   }
 
   m_meshDecomposedFormat = true;
-  m_meshVolumeLocal = !composeWorld && !expandIndexedToSoup;
+  m_meshVolumeLocal = !composeWorld && (!expandIndexedToSoup || metadataOnly);
   m_batchWorldTransforms = std::move(allTransforms);
-  if (expandIndexedToSoup)
+  if (expandIndexedToSoup && !metadataOnly)
     expandIndexedToSoupImpl();
 
   rebuildBatchTintColors();
@@ -2110,6 +2127,7 @@ void PrepareSceneData::clearModelGeometry()
   // pick rebuilds it lazily (upstream MeshRaycaster is rebuilt the same way
   // when a volume's mesh changes).
   m_pickingRaycaster.reset();
+  m_metadataOnlySnapshot.reset();
   m_modelVertices.clear();
   m_modelIndices.clear();
   m_modelBatches.clear();
@@ -2378,6 +2396,16 @@ void PrepareSceneData::setInstanceTransforms(
     // initial parse -- whose channel matrix is never identity once the
     // object sits at its plate position -- displaced the batch (a mirror
     // flipped the already-positioned vertices about the world origin).
+    if (m_modelVertices.isEmpty() && batch.hasLocalBounds) {
+      batch.bounds = OWzx::SceneSnapshot::transformBounds(batch.localBounds, next);
+      if (batchIndex < m_batchVertexRevisions.size())
+        m_batchVertexRevisions[batchIndex] = ++m_batchDataRevisionCounter;
+      ++m_batchDataGeneration;
+      anyChanged = true;
+      m_batchWorldTransforms[batchIndex] = next;
+      continue;
+    }
+
     const QMatrix4x4 previous = m_batchWorldTransforms.value(batchIndex);
     bool previousInvertible = false;
     const QMatrix4x4 previousInverse = previous.inverted(&previousInvertible);
@@ -2878,12 +2906,9 @@ void PrepareSceneData::appendSinkingContours(const ModelBatch &batch)
   const float ty = batchWorld.constData()[13];
   const float tz = batchWorld.constData()[14];
 
-  // FIX-5M: triangle source follows the resident format (indexed v3 walks the
-  // shared corner stream, legacy soup walks consecutive vertex runs).
-  forEachBatchTriangle(batch,
-                       [&](float ax, float ay, float az,
-                           float bx, float by, float bz,
-                           float cx, float cy, float cz) {
+  auto processTriangle = [&](float ax, float ay, float az,
+                             float bx, float by, float bz,
+                             float cx, float cy, float cz) {
     if (applyWorld) {
       if (translateOnly) {
         ax += tx; ay += ty; az += tz;
@@ -2938,7 +2963,44 @@ void PrepareSceneData::appendSinkingContours(const ModelBatch &batch)
     m_sinkingContourVertices.append(ModelVertex{ax2, y, az2, 1.0f, 1.0f, 1.0f, 1.0f});
     m_sinkingContourVertices.append(ModelVertex{cx2, y, cz2, 1.0f, 1.0f, 1.0f, 1.0f});
     m_sinkingContourVertices.append(ModelVertex{dx2, y, dz2, 1.0f, 1.0f, 1.0f, 1.0f});
-  });
+  };
+
+  if (m_modelVertices.isEmpty() && m_metadataOnlySnapshot) {
+    const OWzx::MeshChunk *chunk = nullptr;
+    if (batch.blobIndex >= 0 && batch.blobIndex < m_metadataOnlySnapshot->batches.size()) {
+      const OWzx::SceneBatchSnapshot &sb = m_metadataOnlySnapshot->batches.at(batch.blobIndex);
+      if (sb.chunk && sb.sourceObjectIndex == batch.sourceObjectIndex
+          && sb.volumeIndex == batch.volumeIndex && sb.instanceIndex == batch.instanceIndex)
+        chunk = sb.chunk.get();
+    }
+    if (!chunk) {
+      for (const OWzx::SceneBatchSnapshot &sb : m_metadataOnlySnapshot->batches) {
+        if (sb.chunk && sb.sourceObjectIndex == batch.sourceObjectIndex
+            && sb.volumeIndex == batch.volumeIndex && sb.instanceIndex == batch.instanceIndex) {
+          chunk = sb.chunk.get();
+          break;
+        }
+      }
+    }
+    if (chunk && !chunk->isEmpty()) {
+      const float *pos = chunk->positions.data();
+      const quint32 *idx = chunk->indices.data();
+      const size_t icount = chunk->indices.size();
+      const size_t vcount = size_t(chunk->vertexCount());
+      for (size_t i = 0; i + 2 < icount; i += 3) {
+        const quint32 ia = idx[i], ib = idx[i + 1], ic = idx[i + 2];
+        if (size_t(ia) >= vcount || size_t(ib) >= vcount || size_t(ic) >= vcount)
+          continue;
+        processTriangle(pos[size_t(ia) * 3 + 0], pos[size_t(ia) * 3 + 1], pos[size_t(ia) * 3 + 2],
+                        pos[size_t(ib) * 3 + 0], pos[size_t(ib) * 3 + 1], pos[size_t(ib) * 3 + 2],
+                        pos[size_t(ic) * 3 + 0], pos[size_t(ic) * 3 + 1], pos[size_t(ic) * 3 + 2]);
+      }
+    }
+  } else {
+    // FIX-5M: triangle source follows the resident format (indexed v3 walks the
+    // shared corner stream, legacy soup walks consecutive vertex runs).
+    forEachBatchTriangle(batch, processTriangle);
+  }
   range.vertexCount = m_sinkingContourVertices.size() - range.firstVertex;
   if (range.vertexCount > 0)
     m_sinkingContourRanges.append(range);

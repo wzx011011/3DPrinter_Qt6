@@ -1,5 +1,6 @@
 #include "MeshBufferPool.h"
 
+#include "MeshLodBuilder.h"
 #include "PickingRaycaster.h"
 
 #include <QRunnable>
@@ -57,6 +58,32 @@ void MeshChunk::prewarmRaycasterAsync(const std::shared_ptr<const MeshChunk> &se
   }), -1);
 }
 
+const std::vector<quint32> *MeshChunk::lod1Indices() const
+{
+  std::call_once(lod1Once_, [this]() {
+    if (!isEmpty())
+      lod1Indices_ = buildSpatialGridLod1(positions, indices, localBounds);
+    lod1Ready_.store(true, std::memory_order_release);
+  });
+  return &lod1Indices_;
+}
+
+bool MeshChunk::hasLod1() const
+{
+  return lod1Ready_.load(std::memory_order_acquire);
+}
+
+void MeshChunk::prewarmLod1Async(const std::shared_ptr<const MeshChunk> &self)
+{
+  if (!self || self->isEmpty() || self->hasLod1())
+    return;
+  if (self->lod1PrewarmScheduled_.exchange(true, std::memory_order_acq_rel))
+    return;
+  QThreadPool::globalInstance()->start(QRunnable::create([self]() {
+    (void)self->lod1Indices();
+  }), -1);
+}
+
 std::shared_ptr<const MeshChunk> MeshChunk::create(
     quint64 volumeId,
     const void *meshSourcePtr,
@@ -64,7 +91,8 @@ std::shared_ptr<const MeshChunk> MeshChunk::create(
     bool localLeftHanded,
     std::vector<float> positions,
     std::vector<quint32> indices,
-    const PrepareSceneData::ModelBounds &localBounds)
+    const PrepareSceneData::ModelBounds &localBounds,
+    bool watertight)
 {
   auto chunk = std::make_shared<MeshChunk>();
   chunk->chunkId = g_nextMeshChunkId.fetch_add(1, std::memory_order_relaxed);
@@ -72,16 +100,36 @@ std::shared_ptr<const MeshChunk> MeshChunk::create(
   chunk->meshSourcePtr = meshSourcePtr;
   chunk->volMatrix = volMatrix;
   chunk->localLeftHanded = localLeftHanded;
+  chunk->watertight = watertight;
   chunk->positions = std::move(positions);
   chunk->localBounds = localBounds;
 
   const size_t vcount = chunk->positions.size() / 3;
-  if (vcount > 0 && indices.size() >= 3 && (indices.size() % 3) == 0) {
+  bool validIndices = vcount > 0 && indices.size() >= 3 && (indices.size() % 3) == 0;
+  if (validIndices) {
+    for (quint32 idx : indices) {
+      if (size_t(idx) >= vcount) {
+        validIndices = false;
+        break;
+      }
+    }
+  }
+  if (validIndices) {
     chunk->indices.resize(indices.size());
     meshopt_optimizeVertexCache(chunk->indices.data(),
                                 indices.data(),
                                 indices.size(),
                                 vcount);
+    std::vector<float> compactPositions(vcount * 3);
+    const size_t uniqueVerts = meshopt_optimizeVertexFetch(
+        compactPositions.data(),
+        chunk->indices.data(),
+        chunk->indices.size(),
+        chunk->positions.data(),
+        vcount,
+        3 * sizeof(float));
+    compactPositions.resize(uniqueVerts * 3);
+    chunk->positions = std::move(compactPositions);
   } else {
     chunk->indices = std::move(indices);
   }
@@ -93,12 +141,24 @@ std::shared_ptr<const MeshChunk> MeshBufferPool::findReusable(
     const void *meshSourcePtr,
     const std::array<double, 16> &volMatrix) const
 {
-  if (volumeId == 0 || meshSourcePtr == nullptr) {
+  if (meshSourcePtr == nullptr) {
     ++cacheMisses_;
     return {};
   }
-  const auto it = chunks_.constFind(volumeId);
-  if (it != chunks_.constEnd()) {
+  if (volumeId != 0) {
+    const auto it = chunks_.constFind(volumeId);
+    if (it != chunks_.constEnd()) {
+      const std::shared_ptr<const MeshChunk> &entry = it.value();
+      if (entry && entry->meshSourcePtr == meshSourcePtr
+          && matricesExactlyEqual(entry->volMatrix, volMatrix)) {
+        ++cacheHits_;
+        return entry;
+      }
+    }
+  }
+  // Secondary match by shared immutable source geometry + volume matrix (covers
+  // duplicateObject clones that receive a new volumeId while sharing mesh_ptr).
+  for (auto it = chunks_.constBegin(); it != chunks_.constEnd(); ++it) {
     const std::shared_ptr<const MeshChunk> &entry = it.value();
     if (entry && entry->meshSourcePtr == meshSourcePtr
         && matricesExactlyEqual(entry->volMatrix, volMatrix)) {

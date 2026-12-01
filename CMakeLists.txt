@@ -321,6 +321,7 @@ endif()
         src/qml_gui/Renderer/passes/RenderPasses.h
         src/qml_gui/Renderer/passes/BedGridPass.cpp
         src/qml_gui/Renderer/passes/ModelMeshPass.cpp
+        src/qml_gui/Renderer/passes/InstancedModelPass.cpp
         src/qml_gui/Renderer/passes/GCodeToolpathPass.cpp
         src/qml_gui/Renderer/passes/GizmoPass.cpp
         src/qml_gui/Renderer/passes/OverlayPass.cpp
@@ -328,6 +329,8 @@ endif()
         src/core/rendering/PrepareSceneData.h
         src/core/rendering/MeshBufferPool.cpp
         src/core/rendering/MeshBufferPool.h
+        src/core/rendering/MeshLodBuilder.cpp
+        src/core/rendering/MeshLodBuilder.h
         src/core/rendering/SceneRenderStore.cpp
         src/core/rendering/SceneRenderStore.h
         src/core/rendering/ViewportContextHit.h
@@ -630,6 +633,10 @@ endif()
             src/qml_gui/Renderer/shaders/bed_texture.frag
             src/qml_gui/Renderer/shaders/gcode_instanced.vert
             src/qml_gui/Renderer/shaders/gcode_instanced.frag
+            src/qml_gui/Renderer/shaders/model_instanced.vert
+            src/qml_gui/Renderer/shaders/model_instanced.frag
+            src/qml_gui/Renderer/shaders/model_instanced_flat.frag
+            src/qml_gui/Renderer/shaders/shadow_caster_instanced.vert
     )
     if(MSVC)
         # G-12 followup (2026-09-05), premise corrected 2026-10-08: the deps
@@ -1031,6 +1038,8 @@ if(BUILD_TESTING)
         src/core/rendering/PrepareSceneData.h
         src/core/rendering/MeshBufferPool.cpp
         src/core/rendering/MeshBufferPool.h
+        src/core/rendering/MeshLodBuilder.cpp
+        src/core/rendering/MeshLodBuilder.h
         src/core/rendering/SceneRenderStore.cpp
         src/core/rendering/SceneRenderStore.h
         # PICK-BVH: PrepareSceneData.cpp references the lazy raycaster.
@@ -1139,6 +1148,8 @@ if(BUILD_TESTING)
         src/core/rendering/PrepareSceneData.h
         src/core/rendering/MeshBufferPool.cpp
         src/core/rendering/MeshBufferPool.h
+        src/core/rendering/MeshLodBuilder.cpp
+        src/core/rendering/MeshLodBuilder.h
         src/core/rendering/SceneRenderStore.cpp
         src/core/rendering/SceneRenderStore.h
         src/core/rendering/ViewportContextHit.h
@@ -1248,6 +1259,8 @@ if(BUILD_TESTING)
         src/core/rendering/PrepareSceneData.h
         src/core/rendering/MeshBufferPool.cpp
         src/core/rendering/MeshBufferPool.h
+        src/core/rendering/MeshLodBuilder.cpp
+        src/core/rendering/MeshLodBuilder.h
         src/core/rendering/SceneRenderStore.cpp
         src/core/rendering/SceneRenderStore.h
         # PICK-BVH: PrepareSceneData.cpp references the lazy raycaster (same
@@ -1367,6 +1380,8 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/rendering/PickingPrimitives.h
         src/core/rendering/MeshBufferPool.cpp
         src/core/rendering/MeshBufferPool.h
+        src/core/rendering/MeshLodBuilder.cpp
+        src/core/rendering/MeshLodBuilder.h
         src/core/rendering/SceneRenderStore.cpp
         src/core/rendering/SceneRenderStore.h
         src/core/services/ProjectService.cpp

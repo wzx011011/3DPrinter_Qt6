@@ -707,6 +707,13 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
 }
 
 // P14 (CAM-PARITY): shared constrained/free orbit routing mirroring the
+void RhiViewport::markCameraInteracting()
+{
+  m_cameraInteracting = true;
+  if (m_cameraSettleTimer != nullptr)
+    m_cameraSettleTimer->start(120);
+}
+
 // upstream left-drag block (GLCanvas3D.cpp:4275-4332).
 void RhiViewport::applyCameraOrbit(float dxPx, float dyPx)
 {
@@ -751,6 +758,7 @@ void RhiViewport::applyCameraOrbit(float dxPx, float dyPx)
     }
     m_camera.orbitAround(dxPx * 0.8f, dyPx * 0.8f, pivot);
   }
+  markCameraInteracting();
   m_cameraDirty = true;
   update();
   emit navigatorLabelsChanged();
@@ -785,6 +793,7 @@ void RhiViewport::applyCameraPan(const QPointF &currentPosition)
       && CameraController::viewPlanePoint(mvp, vp, currentPosition,
                                           referencePoint, &currentPoint)) {
     m_camera.translateWorld(previousPoint - currentPoint);
+    markCameraInteracting();
     m_cameraDirty = true;
     update();
   }
@@ -1183,6 +1192,7 @@ void RhiViewport::wheelEvent(QWheelEvent *event)
       m_camera.zoom(delta);
     }
   }
+  markCameraInteracting();
   m_cameraDirty = true;
   event->accept();
   update();

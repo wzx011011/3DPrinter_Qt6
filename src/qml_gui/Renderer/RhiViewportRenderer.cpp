@@ -380,16 +380,28 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
     }
   }
 
+  if (instancedChunkPathActive() && !m_pipelineFailed) {
+    if (updates == nullptr)
+      updates = rhi()->nextResourceUpdateBatch();
+    prepareInstancedModelFrame(updates);
+  } else if (m_indexedPathArmed && (!m_sceneSnapshot || m_sceneSnapshot->isEmpty())
+             && !m_chunkGpuCache.empty()) {
+    m_chunkGpuCache.clear();
+    m_frameModelInstances.clear();
+    m_shadowInstances.clear();
+  }
+
   // Cached soft ground contact shadow map pass (skipped completely on orbit frames
   // unless models/bed/transforms changed). Consumes `updates` inside beginPass so
   // no resourceUpdate() ever runs between render passes (D3D12-safe).
+  const bool hasShadowModelData = instancedChunkPathActive()
+      ? !m_shadowDrawGroups.isEmpty()
+      : (m_modelVertexBuffer != nullptr && m_modelVertexCount > 0 && !m_prepareScene.modelBatches().isEmpty());
   const bool hasShadowCasters =
       (m_canvasType != RhiViewport::CanvasPreview)
       && !m_pipelineFailed
       && m_prepareScene.showBed()
-      && m_modelVertexBuffer != nullptr
-      && m_modelVertexCount > 0
-      && !m_prepareScene.modelBatches().isEmpty();
+      && hasShadowModelData;
   if (!hasShadowCasters) {
     m_groundShadowValid = false;
   } else if (m_groundShadowDirty || !m_groundShadowValid) {
@@ -526,6 +538,7 @@ void RhiViewportRenderer::releaseRenderPassDependentResources()
   // O1 (TINT): ghost tint pipeline rides the main render pass descriptor.
   m_modelGhostTintPipeline.reset();
   m_modelGhostTintPipelineSrb = nullptr;
+  releaseInstancedModelPipelines();
   m_gizmoLinePipeline.reset();
   m_gizmoTriPipeline.reset();
   m_gizmoPipelineCreated = false;
@@ -614,6 +627,7 @@ void RhiViewportRenderer::releaseResources()
   }
   m_modelNormalBuffer.reset();
   m_modelNormalBufferBytes = 0;
+  releaseInstancedModelResources();
   // P15.2 (COLOR): translucent model pass buffers.
   m_modelTranslucentBuffer.reset();
   m_modelTranslucentNormalBuffer.reset();

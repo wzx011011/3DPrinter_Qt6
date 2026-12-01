@@ -1728,9 +1728,13 @@ std::shared_ptr<OWzx::SceneSnapshot> ProjectService::buildSceneSnapshot() const
                     localBounds.maxZ = std::max(localBounds.maxZ, gz);
                   }
                 }
+                const bool watertight =
+                    (vol->mesh().stats().open_edges == 0
+                     && vol->mesh().stats().volume > 0.0f);
                 chunk = OWzx::MeshChunk::create(
                     volId, meshPtr, volMatArr, localLeftHanded,
-                    std::move(positions), std::move(indices), localBounds);
+                    std::move(positions), std::move(indices), localBounds,
+                    watertight);
                 m_meshBufferPool.store(chunk);
               }
             }

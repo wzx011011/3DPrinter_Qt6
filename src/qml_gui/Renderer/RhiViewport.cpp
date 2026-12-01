@@ -81,6 +81,18 @@ RhiViewport::RhiViewport(QQuickItem *parent)
   // member defaults and setter early-returns trigger) build plate icons +
   // atlas on frame 1 instead of staying invisible until a later resize.
   rebuildPlateIcons();
+  // Interactive camera LOD1 settle timer: restores crisp LOD0 120 ms after
+  // camera orbit, pan, or zoom finishes.
+  m_cameraSettleTimer = new QTimer(this);
+  m_cameraSettleTimer->setSingleShot(true);
+  m_cameraSettleTimer->setInterval(120);
+  connect(m_cameraSettleTimer, &QTimer::timeout, this, [this]() {
+    if (m_cameraInteracting) {
+      m_cameraInteracting = false;
+      update();
+    }
+  });
+
   // OWZX-BENCH (2026-11-09): env-gated performance tools, no-op unless the
   // variables are set. OWZX_AUTO_ORBIT=1 drives the orbit path at ~60 Hz so
   // frame pacing can be measured without synthetic OS input (TCC blocks

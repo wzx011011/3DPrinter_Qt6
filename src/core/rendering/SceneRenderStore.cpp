@@ -230,8 +230,12 @@ void SceneRenderStore::publishSceneSnapshot(std::shared_ptr<SceneSnapshot> snaps
   }
   if (published) {
     for (const SceneBatchSnapshot &batch : published->batches) {
-      if (batch.chunk && batch.chunk->indexCount() >= 30000)
+      if (!batch.chunk)
+        continue;
+      if (batch.chunk->indexCount() >= 30000)
         MeshChunk::prewarmRaycasterAsync(batch.chunk);
+      if (batch.chunk->indexCount() >= 450000)
+        MeshChunk::prewarmLod1Async(batch.chunk);
     }
   }
   emit sceneSnapshotChanged(rev, topoRev, xformRev);

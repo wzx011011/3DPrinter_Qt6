@@ -44,6 +44,11 @@ void RhiViewportRenderer::releaseThumbnailResources()
   m_thumbnailFillPipeline.reset();
   m_thumbnailLinePipeline.reset();
   // O1 (TINT): thumbnail tint pipelines + the SRB bound to the thumbnail UBO.
+  m_thumbnailInstancedPipeline.reset();
+  m_thumbnailInstanceBuffer.reset();
+  m_thumbnailInstanceBufferBytes = 0;
+  m_thumbnailInstances.clear();
+  m_thumbnailDrawGroups.clear();
   m_thumbnailTintPipeline.reset();
   m_thumbnailP3fPipeline.reset();
   m_thumbnailP3fSrb.reset();
@@ -207,6 +212,10 @@ void RhiViewportRenderer::renderThumbnailPass(QRhiCommandBuffer *cb)
   const QMatrix4x4 corrected = rhi()->clipSpaceCorrMatrix() * thumbnailMvp;
   thumbUpdates->updateDynamicBuffer(m_thumbnailUniformBuffer.get(), 0, 64,
                                     corrected.constData());
+  if (instancedChunkPathActive()) {
+    prepareInstancedThumbnailInstances(thumbUpdates,
+                                       m_thumbnailVariant == ThumbnailPicking);
+  }
 
   cb->beginPass(m_thumbnailRenderTarget.get(), m_clearColor, {1.0f, 0}, thumbUpdates);
   resetPassBindings();
@@ -239,7 +248,9 @@ void RhiViewportRenderer::renderThumbnailPass(QRhiCommandBuffer *cb)
     cb->draw(m_thumbnailBedFineVertexCount);
   }
   // Model mesh (triangles) — the actual rendered scene, not just a clear color.
-  if (m_thumbnailVariant == ThumbnailPicking) {
+  if (instancedChunkPathActive()) {
+    renderInstancedThumbnailModels(cb);
+  } else if (m_thumbnailVariant == ThumbnailPicking) {
     // G-04 + O1 (TINT): the picking pass draws the model VB per batch with
     // the pick palette UBO (one flat palette color per ModelBatch keyed by
     // sourceObjectIndex) -- the upstream pick_thumbnail family
@@ -1173,6 +1184,39 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
   if (updates == nullptr || rhi() == nullptr)
     return false;
 
+  if (instancedChunkPathActive()) {
+    // P2: models live in per-chunk GPU buffers managed by InstancedModelPass.
+    // Release any legacy monolithic buffers and settle content/transform gates
+    // without allocating staging arrays.
+    if (m_modelVertexBuffer) {
+      m_modelVertexBuffer.reset();
+      m_modelVertexBufferBytes = 0;
+      m_modelVertexCount = 0;
+    }
+    if (m_modelNormalBuffer) {
+      m_modelNormalBuffer.reset();
+      m_modelNormalBufferBytes = 0;
+    }
+    if (m_modelIndexBuffer) {
+      m_modelIndexBuffer.reset();
+      m_modelIndexBufferBytes = 0;
+      m_modelIndexCount = 0;
+    }
+    if (m_modelTranslucentBuffer) {
+      m_modelTranslucentBuffer.reset();
+      m_modelTranslucentBufferBytes = 0;
+      m_modelTranslucentVertexCount = 0;
+      m_modelTranslucentBatches.clear();
+    }
+    m_uploadedSceneContentKey = m_parsedSceneContentKey;
+    m_uploadedPlateContext = m_parsedPlateContext;
+    m_uploadedRecomposeGeneration = m_prepareScene.instanceTransformGeneration();
+    m_uploadedBatchDataGeneration = qint64(m_prepareScene.meshBatchDataGeneration());
+    m_modelVertexBufferUploaded = true;
+    m_batchMatrixUboDirty = false;
+    return true;
+  }
+
   // FIX5M: content-revision gate. The dirty word carries bits re-armed by
   // every channel during binding storms and bits that never settle in
   // the routing; either made this ~1.4GB rebuild run per frame. The
@@ -1730,6 +1774,12 @@ public:
       return;
 
     if (frame.canvasType != RhiViewport::CanvasPreview) {
+      if (m_renderer.instancedChunkPathActive()) {
+        m_renderer.renderInstancedOpaqueModels(cb);
+        m_renderer.renderInstancedTranslucentModels(cb);
+        m_renderer.renderSinkingContours(cb);
+        return;
+      }
       if (m_renderer.m_modelVertexBuffer && m_renderer.m_modelVertexCount > 0
           && m_renderer.indexedModelPathActive()
           && m_renderer.ensureModelP3IndexedPipeline()
@@ -1778,6 +1828,10 @@ public:
     }
 
     // CanvasPreview: ghost shells behind toolpaths using the resident model VB.
+    if (m_renderer.instancedChunkPathActive()) {
+      m_renderer.renderInstancedGhostModels(cb);
+      return;
+    }
     if (m_renderer.m_modelVertexBuffer && m_renderer.m_modelVertexCount > 0
         && m_renderer.ensureGhostTintPipeline() && m_renderer.ensureBatchTintSrbs()) {
       m_renderer.setPipeline(cb, m_renderer.m_modelGhostTintPipeline.get());

@@ -1319,6 +1319,7 @@ private:
   // Per-frame pan from m_lastMousePosition to currentPosition (the callers
   // advance m_lastMousePosition after the call).
   void applyCameraPan(const QPointF &currentPosition);
+  void markCameraInteracting();
   // P14 (CAM-PARITY): refresh the camera scene box from the live bed
   // properties (upstream Camera::set_scene_box; drives the zoom bounds and
   // the target validation).
@@ -1356,6 +1357,8 @@ private:
   QPointF m_navigatorPressPos;
   QPointF m_navigatorLastPos;
   QTimer *m_navigatorSnapTimer = nullptr;  // 40-frame snap interpolation
+  bool m_cameraInteracting = false;
+  QTimer *m_cameraSettleTimer = nullptr;
   QVector3D m_navigatorSnapDir;
   QVector3D m_navigatorSnapTarget;
   int m_navigatorSnapFramesLeft = 0;

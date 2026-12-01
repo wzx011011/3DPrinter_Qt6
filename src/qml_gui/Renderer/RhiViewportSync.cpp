@@ -95,6 +95,25 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   }
   const auto sceneSnap = viewport->currentSceneSnapshot();
   const auto previewSnap = viewport->currentPreviewSnapshot();
+  m_sceneSnapshot = sceneSnap;
+  m_cameraInteracting = viewport->m_cameraInteracting;
+  if (!sceneSnap || sceneSnap->isEmpty()) {
+    m_chunkCacheDirty = true;
+    m_opaqueDrawGroups.clear();
+    m_translucentDraws.clear();
+    m_ghostDrawGroups.clear();
+    m_shadowDrawGroups.clear();
+  } else {
+    for (const OWzx::SceneBatchSnapshot &b : sceneSnap->batches) {
+      if (b.chunk && b.chunk->hasLod1()) {
+        const auto cacheIt = m_chunkGpuCache.find(b.chunk->chunkId);
+        if (cacheIt == m_chunkGpuCache.end() || !cacheIt->second.lod1Ib) {
+          m_chunkCacheDirty = true;
+          break;
+        }
+      }
+    }
+  }
   {
     qsizetype meshBytes = 0;
     if (sceneSnap) {
@@ -278,7 +297,8 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
                                     filterActiveSources,
                                     m_extrudersColorsParsed,
                                     /*expandIndexedToSoup=*/!m_indexedPathArmed,
-                                    /*composeWorld=*/!m_indexedPathArmed);
+                                    /*composeWorld=*/!m_indexedPathArmed,
+                                    /*metadataOnly=*/m_indexedPathArmed);
     ++m_parsedSceneContentKey;
   } else {
     m_modelGeneration = viewport->m_modelGeneration;

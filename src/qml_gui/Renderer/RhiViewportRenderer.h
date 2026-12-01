@@ -14,6 +14,7 @@
 
 #include <limits>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 #include "core/rendering/PrepareSceneData.h"
@@ -131,6 +132,40 @@ public:
     quint32 vertexCount = 0;
     // P17.2: true = extrusion prism spans (triangle topology), false = lines.
     bool triangles = false;
+  };
+  struct ModelGpuInstance
+  {
+    float world[16];
+    float color[4];
+  };
+  static_assert(sizeof(ModelGpuInstance) == 80,
+                "ModelGpuInstance must be 80 bytes (mat4 + vec4)");
+  struct ChunkGpuEntry
+  {
+    std::unique_ptr<QRhiBuffer> posVb;
+    quint32 posVbBytes = 0;
+    std::unique_ptr<QRhiBuffer> lod0Ib;
+    quint32 lod0IbBytes = 0;
+    quint32 lod0IndexCount = 0;
+    std::unique_ptr<QRhiBuffer> lod1Ib;
+    quint32 lod1IbBytes = 0;
+    quint32 lod1IndexCount = 0;
+    bool watertight = false;
+  };
+  struct InstancedDrawGroup
+  {
+    quint64 chunkId = 0;
+    quint32 firstInstance = 0;
+    quint32 instanceCount = 0;
+    bool useLod1 = false;
+    bool backfaceCull = false;
+  };
+  struct TranslucentInstancedDraw
+  {
+    quint64 chunkId = 0;
+    quint32 instanceIndex = 0;
+    bool useLod1 = false;
+    float viewDepth = 0.0f;
   };
 
   RhiViewportRenderer();
@@ -264,6 +299,17 @@ private:
   // AND a volume-local scene; otherwise the existing path runs untouched.
   bool ensureModelP3IndexedPipeline();
   bool indexedModelPathActive() const;
+  // P2 GPU-resident per-chunk instanced model path (zero monolithic VB/IB copy).
+  bool instancedChunkPathActive() const;
+  bool prepareInstancedModelFrame(QRhiResourceUpdateBatch *updates);
+  void renderInstancedOpaqueModels(QRhiCommandBuffer *cb);
+  void renderInstancedTranslucentModels(QRhiCommandBuffer *cb);
+  void renderInstancedGhostModels(QRhiCommandBuffer *cb);
+  void prepareInstancedThumbnailInstances(QRhiResourceUpdateBatch *updates, bool picking);
+  void renderInstancedThumbnailModels(QRhiCommandBuffer *cb);
+  void renderInstancedGroundShadowMapPass(QRhiCommandBuffer *cb, QRhiResourceUpdateBatch *updates);
+  void releaseInstancedModelPipelines();
+  void releaseInstancedModelResources();
   // FIX5M: P3 derivative-lit pipeline for the model pass (single binding,
   // no normal attribute -- normals from screen-space derivatives).
   bool ensureModelP3Pipeline();
@@ -582,6 +628,32 @@ private:
   QRhiShaderResourceBindings *m_thumbnailP3fPipelineSrb = nullptr;
   bool m_indexedPathArmed = true; // GPU-matrix indexed path (default ON; OWZX_B3_INDEXED=0 disables)
   bool m_indexedPathLatched = false;
+  // P2 GPU-resident per-chunk cache + frustum-culled hardware instancing state.
+  std::shared_ptr<const OWzx::SceneSnapshot> m_sceneSnapshot;
+  bool m_cameraInteracting = false;
+  bool m_chunkCacheDirty = true;
+  std::unordered_map<quint64, ChunkGpuEntry> m_chunkGpuCache;
+  std::unique_ptr<QRhiBuffer> m_modelInstanceBuffer;
+  quint32 m_modelInstanceBufferBytes = 0;
+  std::unique_ptr<QRhiBuffer> m_thumbnailInstanceBuffer;
+  quint32 m_thumbnailInstanceBufferBytes = 0;
+  std::unique_ptr<QRhiBuffer> m_shadowInstanceBuffer;
+  quint32 m_shadowInstanceBufferBytes = 0;
+  QVector<ModelGpuInstance> m_frameModelInstances;
+  QVector<ModelGpuInstance> m_thumbnailInstances;
+  QVector<ModelGpuInstance> m_shadowInstances;
+  QVector<InstancedDrawGroup> m_opaqueDrawGroups;
+  QVector<TranslucentInstancedDraw> m_translucentDraws;
+  QVector<InstancedDrawGroup> m_ghostDrawGroups;
+  QVector<InstancedDrawGroup> m_thumbnailDrawGroups;
+  QVector<InstancedDrawGroup> m_shadowDrawGroups;
+  std::unique_ptr<QRhiGraphicsPipeline> m_modelInstancedCullPipeline;
+  std::unique_ptr<QRhiGraphicsPipeline> m_modelInstancedNoCullPipeline;
+  std::unique_ptr<QRhiGraphicsPipeline> m_modelInstancedBlendPipeline;
+  std::unique_ptr<QRhiGraphicsPipeline> m_modelInstancedGhostPipeline;
+  std::unique_ptr<QRhiGraphicsPipeline> m_thumbnailInstancedPipeline;
+  std::unique_ptr<QRhiShaderResourceBindings> m_shadowCasterInstancedSrb;
+  std::unique_ptr<QRhiGraphicsPipeline> m_shadowCasterInstancedPipeline;
   // Monotonic revisions of the SceneSnapshot mirrored from SceneRenderStore.
   quint64 m_syncedSceneTopologyRevision = 0;
   quint64 m_syncedSceneTransformRevision = 0;

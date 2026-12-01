@@ -157,6 +157,11 @@ void RhiViewportRenderer::releaseGroundShadowResources()
   m_groundShadowQuadVbBytes = 0;
   m_shadowCasterPipeline.reset();
   m_shadowCasterSrb.reset();
+  m_shadowCasterInstancedPipeline.reset();
+  m_shadowCasterInstancedSrb.reset();
+  m_shadowInstanceBuffer.reset();
+  m_shadowInstanceBufferBytes = 0;
+  m_shadowInstances.clear();
   m_shadowCasterSrbMatrixUbo = nullptr;
   m_shadowCasterSrbMatrixBytes = 0;
   m_shadowCameraUbo.reset();
@@ -177,7 +182,7 @@ bool RhiViewportRenderer::ensureGroundShadowResources()
 {
   if (rhi() == nullptr)
     return false;
-  if (!m_cameraUniformBuffer || !m_batchMatrixUbo)
+  if (!m_cameraUniformBuffer || (!instancedChunkPathActive() && !m_batchMatrixUbo))
     return false;
 
   if (!m_groundShadowTex) {
@@ -229,55 +234,57 @@ bool RhiViewportRenderer::ensureGroundShadowResources()
     return false;
   }
 
-  const quint32 stride = qMax(quint32(rhi()->ubufAlignment()), quint32(64));
-  if (!m_shadowCasterSrb
-      || m_shadowCasterSrbMatrixUbo != m_batchMatrixUbo.get()
-      || m_shadowCasterSrbMatrixBytes != m_batchMatrixUboBytes) {
-    m_shadowCasterPipeline.reset();
-    m_shadowCasterSrb.reset(rhi()->newShaderResourceBindings());
-    m_shadowCasterSrb->setBindings({
-        QRhiShaderResourceBinding::uniformBuffer(
-            0, QRhiShaderResourceBinding::VertexStage, m_shadowCameraUbo.get()),
-        QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
-            1, QRhiShaderResourceBinding::VertexStage, m_batchMatrixUbo.get(), stride),
-    });
-    if (!m_shadowCasterSrb->create()) {
-      m_shadowCasterSrb.reset();
-      return false;
-    }
-    m_shadowCasterSrbMatrixUbo = m_batchMatrixUbo.get();
-    m_shadowCasterSrbMatrixBytes = m_batchMatrixUboBytes;
-  }
-
-  if (!m_shadowCasterPipeline) {
-    const QShader vs = loadShader(QStringLiteral(":/rhi_viewport/shaders/shadow_caster.vert.qsb"));
-    const QShader fs = loadShader(QStringLiteral(":/rhi_viewport/shaders/shadow_caster.frag.qsb"));
-    if (!vs.isValid() || !fs.isValid())
-      return false;
-
-    QRhiVertexInputLayout inputLayout;
-    inputLayout.setBindings({QRhiVertexInputBinding(sizeof(Vertex))});
-    inputLayout.setAttributes({
-        QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, offsetof(Vertex, x)),
-        QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float4, offsetof(Vertex, r)),
-    });
-
-    m_shadowCasterPipeline.reset(rhi()->newGraphicsPipeline());
-    m_shadowCasterPipeline->setSampleCount(1);
-    m_shadowCasterPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
-    m_shadowCasterPipeline->setShaderStages({
-        QRhiShaderStage(QRhiShaderStage::Vertex, vs),
-        QRhiShaderStage(QRhiShaderStage::Fragment, fs),
-    });
-    m_shadowCasterPipeline->setShaderResourceBindings(m_shadowCasterSrb.get());
-    m_shadowCasterPipeline->setVertexInputLayout(inputLayout);
-    m_shadowCasterPipeline->setRenderPassDescriptor(m_groundShadowRpDesc);
-    m_shadowCasterPipeline->setDepthTest(true);
-    m_shadowCasterPipeline->setDepthWrite(true);
-    m_shadowCasterPipeline->setTargetBlends({});
-    if (!m_shadowCasterPipeline->create()) {
+  if (!instancedChunkPathActive()) {
+    const quint32 stride = qMax(quint32(rhi()->ubufAlignment()), quint32(64));
+    if (!m_shadowCasterSrb
+        || m_shadowCasterSrbMatrixUbo != m_batchMatrixUbo.get()
+        || m_shadowCasterSrbMatrixBytes != m_batchMatrixUboBytes) {
       m_shadowCasterPipeline.reset();
-      return false;
+      m_shadowCasterSrb.reset(rhi()->newShaderResourceBindings());
+      m_shadowCasterSrb->setBindings({
+          QRhiShaderResourceBinding::uniformBuffer(
+              0, QRhiShaderResourceBinding::VertexStage, m_shadowCameraUbo.get()),
+          QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(
+              1, QRhiShaderResourceBinding::VertexStage, m_batchMatrixUbo.get(), stride),
+      });
+      if (!m_shadowCasterSrb->create()) {
+        m_shadowCasterSrb.reset();
+        return false;
+      }
+      m_shadowCasterSrbMatrixUbo = m_batchMatrixUbo.get();
+      m_shadowCasterSrbMatrixBytes = m_batchMatrixUboBytes;
+    }
+
+    if (!m_shadowCasterPipeline) {
+      const QShader vs = loadShader(QStringLiteral(":/rhi_viewport/shaders/shadow_caster.vert.qsb"));
+      const QShader fs = loadShader(QStringLiteral(":/rhi_viewport/shaders/shadow_caster.frag.qsb"));
+      if (!vs.isValid() || !fs.isValid())
+        return false;
+
+      QRhiVertexInputLayout inputLayout;
+      inputLayout.setBindings({QRhiVertexInputBinding(sizeof(Vertex))});
+      inputLayout.setAttributes({
+          QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, offsetof(Vertex, x)),
+          QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float4, offsetof(Vertex, r)),
+      });
+
+      m_shadowCasterPipeline.reset(rhi()->newGraphicsPipeline());
+      m_shadowCasterPipeline->setSampleCount(1);
+      m_shadowCasterPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
+      m_shadowCasterPipeline->setShaderStages({
+          QRhiShaderStage(QRhiShaderStage::Vertex, vs),
+          QRhiShaderStage(QRhiShaderStage::Fragment, fs),
+      });
+      m_shadowCasterPipeline->setShaderResourceBindings(m_shadowCasterSrb.get());
+      m_shadowCasterPipeline->setVertexInputLayout(inputLayout);
+      m_shadowCasterPipeline->setRenderPassDescriptor(m_groundShadowRpDesc);
+      m_shadowCasterPipeline->setDepthTest(true);
+      m_shadowCasterPipeline->setDepthWrite(true);
+      m_shadowCasterPipeline->setTargetBlends({});
+      if (!m_shadowCasterPipeline->create()) {
+        m_shadowCasterPipeline.reset();
+        return false;
+      }
     }
   }
 
@@ -416,6 +423,10 @@ bool RhiViewportRenderer::uploadGroundShadowSetup(QRhiResourceUpdateBatch *updat
 void RhiViewportRenderer::renderGroundShadowMapPass(QRhiCommandBuffer *cb,
                                                      QRhiResourceUpdateBatch *updates)
 {
+  if (instancedChunkPathActive()) {
+    renderInstancedGroundShadowMapPass(cb, updates);
+    return;
+  }
   if (cb == nullptr || !m_groundShadowTarget || !m_shadowCasterPipeline
       || !m_shadowCasterSrb || !m_modelVertexBuffer || m_modelVertexCount == 0)
     return;
