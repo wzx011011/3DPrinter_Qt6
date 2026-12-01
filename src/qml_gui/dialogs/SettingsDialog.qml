@@ -671,6 +671,7 @@ ApplicationWindow {
                     // values); the bare ScrollBar.vertical overrides are gone.
                     CxScrollView {
                         anchors.fill: parent
+                        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
                         ListView {
                             id: processOptionListComponent

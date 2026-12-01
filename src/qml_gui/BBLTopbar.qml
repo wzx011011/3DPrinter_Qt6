@@ -645,8 +645,11 @@ Item {
             // ── 窗口控制 (TOPBAR-06) ─────────────────────────────────────
             CxIconButton {
                 cxStyle: CxIconButton.Style.Chrome
-                // R7 (restoration-map): upstream window-control hit area ~50.
-                buttonSize: 50
+                // R7 (restoration-map): upstream window-control hit area ~50x32.
+                // Keep height <= 32 so RowLayout never overflows titleToolRow's 32px row.
+                buttonSize: 32
+                Layout.preferredWidth: 50
+                Layout.preferredHeight: 32
                 iconSize: 14
                 iconSource: "qrc:/qml/assets/icons/minus.svg"
                 toolTipText: qsTr("最小化")
@@ -655,8 +658,10 @@ Item {
 
             CxIconButton {
                 cxStyle: CxIconButton.Style.Chrome
-                // R7: upstream ~50.
-                buttonSize: 50
+                // R7: upstream ~50x32.
+                buttonSize: 32
+                Layout.preferredWidth: 50
+                Layout.preferredHeight: 32
                 iconSize: 14
                 iconSource: root.windowVisibility === Window.Maximized
                     ? "qrc:/qml/assets/icons/restore.svg"
@@ -667,8 +672,10 @@ Item {
 
             CxIconButton {
                 cxStyle: CxIconButton.Style.ChromeDanger
-                // R7: upstream ~50.
-                buttonSize: 50
+                // R7: upstream ~50x32.
+                buttonSize: 32
+                Layout.preferredWidth: 50
+                Layout.preferredHeight: 32
                 iconSize: 14
                 iconSource: "qrc:/qml/assets/icons/x.svg"
                 toolTipText: qsTr("关闭")

@@ -280,6 +280,7 @@ private slots:
   void initTestCase();
   void pagesRender();
   void pagesRender_data();
+  void dumpInteractiveShots();
   void cleanupTestCase();
 
 private:
@@ -621,6 +622,181 @@ void VisualRegressionTests::pagesRender()
   QCoreApplication::processEvents();
 }
 
+void VisualRegressionTests::dumpInteractiveShots()
+{
+  const QString dumpDirPath = qEnvironmentVariable("OWZX_VISREG_DUMP_DIR");
+  if (dumpDirPath.isEmpty())
+    QSKIP("set OWZX_VISREG_DUMP_DIR to capture interactive UI/dialog screenshots");
+
+  QDir dumpDir(dumpDirPath);
+  QVERIFY2(dumpDir.mkpath(QStringLiteral(".")), qPrintable(dumpDirPath));
+
+  auto vm = [this](const char *prop) {
+    return QVariant::fromValue(backend_->property(prop).value<QObject *>());
+  };
+
+  auto grabAndSave = [&](QQuickWindow *w, const QString &fileName,
+                         const QRect &crop = QRect()) {
+    QCoreApplication::processEvents();
+    QTest::qWait(300);
+    QCoreApplication::processEvents();
+    bool stable = false;
+    QString diag;
+    QImage img = captureStableFrame(w, &stable, &diag);
+    if (img.isNull())
+      img = w->grabWindow();
+    if (!crop.isNull())
+      img = img.copy(crop.intersected(img.rect()));
+    const QString outPath = dumpDir.filePath(fileName);
+    QVERIFY2(img.save(outPath, "PNG"), qPrintable(outPath));
+    qInfo("[InteractiveShot] saved %s (%dx%d)",
+          qPrintable(outPath), img.width(), img.height());
+  };
+
+  // 1) BBLTopbar (Maximized -> restore.svg, and Windowed -> maximize.svg)
+  {
+    QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/BBLTopbar.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QQuickWindow *win = new QQuickWindow;
+    win->resize(1440, 70);
+    std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+        QVariantMap{{"windowVisibility", int(QWindow::Maximized)}}));
+    QVERIFY2(obj, qPrintable(comp.errorString()));
+    auto *item = qobject_cast<QQuickItem *>(obj.get());
+    QVERIFY(item);
+    item->setParentItem(win->contentItem());
+    obj->setParent(win);
+    obj.release();
+    item->setWidth(1440);
+    item->setHeight(70);
+    win->show();
+    grabAndSave(win, QStringLiteral("01_topbar_maximized.png"));
+    item->setProperty("windowVisibility", int(QWindow::Windowed));
+    grabAndSave(win, QStringLiteral("01b_topbar_windowed.png"));
+    win->hide();
+    win->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+
+  // 2 & 3) PreparePage: renamePresetDialog opened + bedTypeCombo popup opened
+  {
+    QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/pages/PreparePage.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QQuickWindow *win = new QQuickWindow;
+    win->resize(kViewportWidth, kViewportHeight);
+    std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+        QVariantMap{{"editorVm", vm("editorViewModel")},
+                    {"configVm", vm("configViewModel")}}));
+    QVERIFY2(obj, qPrintable(comp.errorString()));
+    auto *item = qobject_cast<QQuickItem *>(obj.get());
+    QVERIFY(item);
+    item->setParentItem(win->contentItem());
+    obj->setParent(win);
+    obj.release();
+    item->setWidth(kViewportWidth);
+    item->setHeight(kViewportHeight);
+    win->show();
+    QCoreApplication::processEvents();
+    QTest::qWait(400);
+    QCoreApplication::processEvents();
+
+    // Find bedTypeCombo (frameless CxComboBox, width <= 24) and open its popup
+    QObject *bedCombo = nullptr;
+    QObject *renameDlg = nullptr;
+    const QList<QObject *> allChildren =
+        item->findChildren<QObject *>(QString(), Qt::FindChildrenRecursively);
+    for (QObject *child : allChildren) {
+      if (!bedCombo && child->property("frameless").toBool()) {
+        auto *qi = qobject_cast<QQuickItem *>(child);
+        if (qi && qi->width() > 0 && qi->width() <= 28
+            && child->property("popup").isValid()) {
+          bedCombo = child;
+        }
+      }
+      if (!renameDlg && child->property("dialogTitle").toString() == QStringLiteral("重命名预设")) {
+        renameDlg = child;
+      }
+    }
+
+    QVERIFY2(bedCombo != nullptr, "Could not locate bedTypeCombo in PreparePage");
+    QObject *popupObj = bedCombo->property("popup").value<QObject *>();
+    QVERIFY2(popupObj != nullptr, "bedTypeCombo.popup is null");
+    QVERIFY(QMetaObject::invokeMethod(popupObj, "open"));
+    grabAndSave(win, QStringLiteral("03_bed_type_combo_popup.png"), QRect(0, 0, 500, 480));
+    QMetaObject::invokeMethod(popupObj, "close");
+    QCoreApplication::processEvents();
+
+    QVERIFY2(renameDlg != nullptr, "Could not locate renamePresetDialog in PreparePage");
+    // Fill text field if present for realistic look
+    const QList<QObject *> dlgChildren =
+        renameDlg->findChildren<QObject *>(QString(), Qt::FindChildrenRecursively);
+    for (QObject *dc : dlgChildren) {
+      if (dc->property("placeholderText").isValid() && dc->property("text").isValid()) {
+        dc->setProperty("text", QStringLiteral("Creality Generic PLA"));
+        break;
+      }
+    }
+    QVERIFY(QMetaObject::invokeMethod(renameDlg, "open"));
+    // Center crop around the 380x204 modal dialog inside 1440x900
+    grabAndSave(win, QStringLiteral("02_rename_preset_dialog.png"),
+                QRect((kViewportWidth - 460) / 2, (kViewportHeight - 280) / 2, 460, 280));
+    QMetaObject::invokeMethod(renameDlg, "close");
+
+    win->hide();
+    win->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+
+  // 4) SettingsDialog (Filament tier -> Advanced tab in Simple viewMode)
+  {
+    QObject *cfgVm = backend_->property("configViewModel").value<QObject *>();
+    QVERIFY(cfgVm != nullptr);
+    cfgVm->setProperty("viewMode", 0);
+    QVariant filModel = cfgVm->property("filamentOptions");
+    QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/SettingsDialog.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+        QVariantMap{{"configVm", QVariant::fromValue(cfgVm)},
+                    {"presetTier", QStringLiteral("filament")},
+                    {"optionModel", filModel}}));
+    QVERIFY2(obj, qPrintable(comp.errorString()));
+    auto *win = qobject_cast<QQuickWindow *>(obj.get());
+    QVERIFY(win != nullptr);
+    obj.release();
+    win->show();
+    QCoreApplication::processEvents();
+    QTest::qWait(400);
+    win->setProperty("activeTab", QStringLiteral("Advanced"));
+    grabAndSave(win, QStringLiteral("04_settings_dialog_advanced.png"));
+    win->hide();
+    win->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+
+  // 5) CreatePresetsDialog (Process scope)
+  {
+    QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/CreatePresetsDialog.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QQuickWindow *win = new QQuickWindow;
+    win->resize(680, 360);
+    std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+        QVariantMap{{"parent", QVariant::fromValue(win->contentItem())},
+                    {"configVm", vm("configViewModel")},
+                    {"selectedCategory", 0}}));
+    QVERIFY2(obj, qPrintable(comp.errorString()));
+    QObject *dlg = obj.release();
+    dlg->setParent(win);
+    win->show();
+    QCoreApplication::processEvents();
+    QTest::qWait(200);
+    QVERIFY(QMetaObject::invokeMethod(dlg, "open"));
+    grabAndSave(win, QStringLiteral("05_create_presets_dialog.png"));
+    win->hide();
+    win->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+}
+
 void VisualRegressionTests::failWithMetrics(const QString &page,
                                             const QImage &baseline,
                                             const QImage &actual,
@@ -682,7 +858,7 @@ void VisualRegressionTests::cleanupTestCase()
   // the pages it skipped): a PNG with no matching row is a dead baseline —
   // its page was renamed or removed, and the file must travel out with the
   // same commit.
-  if (pageFilter().isEmpty()) {
+  if (pageFilter().isEmpty() && !m_pageRows.isEmpty()) {
     const QDir dir(baselineDir());
     const QStringList pngs =
         dir.entryList(QStringList{QStringLiteral("*.png")}, QDir::Files);

@@ -104,24 +104,27 @@ ComboBox {
 
     FontMetrics {
         id: comboFontMetrics
-        font: root.font
+        font.family: root.font.family
+        font.pixelSize: Math.max(root.font.pixelSize, Theme.fontSizeMD)
     }
 
     readonly property real _autoPopupWidth: {
         let maxW = Math.max(root.width, root.popupMinWidth)
         const m = root.model
-        if (!m)
-            return maxW
-        const n = Array.isArray(m) ? m.length
-                : (typeof m.count === "number" ? m.count : 0)
-        const cap = Math.min(n, 80)
-        for (let i = 0; i < cap; ++i) {
-            const raw = Array.isArray(m) ? m[i] : m.get(i)
-            const txt = root.textRole && raw && typeof raw === "object"
-                        ? String(raw[root.textRole] || "")
-                        : String(raw || "")
-            if (txt.length > 0) {
-                const w = comboFontMetrics.advanceWidth(txt) + Theme.spacingLG * 2 + 20
+        // Use ComboBox's native count + textAt() so C++ QStringList, JS Array,
+        // ListModel, and QAbstractItemModel all measure reliably (in Qt 6 QML,
+        // Array.isArray() is false for C++ QStringList properties).
+        const n = Math.min(root.count, 80)
+        for (let i = 0; i < n; ++i) {
+            let txt = root.textAt(i)
+            if ((!txt || txt.length === 0) && m && typeof m.length === "number") {
+                const raw = m[i]
+                txt = root.textRole && raw && typeof raw === "object"
+                      ? String(raw[root.textRole] || "")
+                      : String(raw || "")
+            }
+            if (txt && txt.length > 0) {
+                const w = comboFontMetrics.advanceWidth(txt) + Theme.spacingLG * 2 + 36
                 if (w > maxW)
                     maxW = w
             }

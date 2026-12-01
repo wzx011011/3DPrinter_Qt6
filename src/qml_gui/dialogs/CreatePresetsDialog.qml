@@ -789,7 +789,7 @@ CxDialog {
             }
             CxComboBox {
                 id: scopeCombo
-                Layout.preferredWidth: 260
+                Layout.fillWidth: true
                 model: [qsTr("打印机"), qsTr("耗材"), qsTr("工艺")]
                 onActivated: function(i) {
                     // UI 打印机/耗材/工艺 → PrinterCat/FilamentCat/PrintCat
@@ -831,7 +831,7 @@ CxDialog {
                 CxComboBox {
                     id: inheritsCombo
                     implicitHeight: Theme.controlHeightSM
-                    Layout.preferredWidth: 260
+                    Layout.fillWidth: true
                     // model is set by refreshInheritsList()
                     onActivated: function(i) {
                         var names = inheritsCombo.model
@@ -853,7 +853,7 @@ CxDialog {
                 }
                 CxTextField {
                     id: nameInput
-                    Layout.preferredWidth: 260
+                    Layout.fillWidth: true
                     implicitHeight: Theme.controlHeightSM
                     font.pixelSize: Theme.fontSizeSM
                     placeholderText: qsTr("输入预设名称")
