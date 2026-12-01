@@ -21,11 +21,13 @@
 
 #include "core/ai/AppToolRegistry.h"
 #include "core/ai/McpHttpServer.h"
+#include "core/ai/NativeAiAgentRuntime.h"
 #include "core/debug/CrashHandlerWin.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 #include "core/services/UndoRedoManager.h"
+#include "core/viewmodels/AiViewModel.h"
 #include "core/viewmodels/ConfigViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
 
@@ -120,6 +122,13 @@ class AppToolTests final : public QObject {
   void editingToolsRoundTrip();
   void scopedAndPresetToolsRoundTrip();
   void wysiwygGracefulDegradation();
+  // Phase F: Native C++ AI runtime (SSE streaming, in-process tool loop,
+  // destructive permission gating, cancellation, AiViewModel delta merging).
+  void anthropicSseParserReassemblesChunkedTextAndToolCalls();
+  void openAiSseParserReassemblesChunkedTextAndToolCalls();
+  void nativeAiRuntimeExecutesMultiTurnToolLoopInProcess();
+  void nativeAiRuntimeGatesDestructiveToolsOnPermission();
+  void nativeAiRuntimeCancelTurnAbortsCleanly();
 
  private:
   std::unique_ptr<PresetService> preset_;
@@ -778,6 +787,222 @@ void AppToolTests::wysiwygGracefulDegradation() {
   QVERIFY2(!notif.ok,
            "get_notifications must fail without a UI provider");
   QVERIFY(!notif.error.isEmpty());
+}
+
+void AppToolTests::anthropicSseParserReassemblesChunkedTextAndToolCalls() {
+  const QByteArray stream =
+      "event: content_block_start\n"
+      "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello \"}}\n\n"
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"OWzx\"}}\n\n"
+      "event: content_block_start\n"
+      "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"get_app_state\",\"input\":{}}}\n\n"
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"detail\\\":\"}}\n\n"
+      "event: content_block_delta\n"
+      "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"true}\"}}\n\n"
+      "event: message_delta\n"
+      "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n";
+
+  OWzx::AnthropicSseParser parser;
+  QStringList deltas;
+  // Feed in tiny 7-byte chunks to stress arbitrary chunk boundaries.
+  for (int i = 0; i < stream.size(); i += 7) {
+    parser.feed(stream.mid(i, 7), [&](const QString &d) { deltas.append(d); });
+  }
+  const OWzx::SseTurnParseResult result = parser.finalize();
+  QVERIFY(!result.hasError);
+  QCOMPARE(result.assistantText, QStringLiteral("Hello OWzx"));
+  QCOMPARE(deltas.join(QString()), QStringLiteral("Hello OWzx"));
+  QCOMPARE(result.stopReason, QStringLiteral("tool_use"));
+  QCOMPARE(result.toolCalls.size(), 1);
+  QCOMPARE(result.toolCalls.first().id, QStringLiteral("toolu_1"));
+  QCOMPARE(result.toolCalls.first().name, QStringLiteral("get_app_state"));
+  QCOMPARE(result.toolCalls.first().input.value(QStringLiteral("detail")).toBool(), true);
+}
+
+void AppToolTests::openAiSseParserReassemblesChunkedTextAndToolCalls() {
+  const QByteArray stream =
+      "data: {\"choices\":[{\"delta\":{\"content\":\"Checking \"},\"finish_reason\":null}]}\n\n"
+      "data: {\"choices\":[{\"delta\":{\"content\":\"scene\"},\"finish_reason\":null}]}\n\n"
+      "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_42\",\"type\":\"function\",\"function\":{\"name\":\"get_app_state\",\"arguments\":\"{\\\"ver\"}}]},\"finish_reason\":null}]}\n\n"
+      "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"bose\\\":1}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"
+      "data: [DONE]\n\n";
+
+  OWzx::OpenAiSseParser parser;
+  QStringList deltas;
+  for (int i = 0; i < stream.size(); i += 9) {
+    parser.feed(stream.mid(i, 9), [&](const QString &d) { deltas.append(d); });
+  }
+  const OWzx::SseTurnParseResult result = parser.finalize();
+  QVERIFY(!result.hasError);
+  QCOMPARE(result.assistantText, QStringLiteral("Checking scene"));
+  QCOMPARE(deltas.join(QString()), QStringLiteral("Checking scene"));
+  QCOMPARE(result.stopReason, QStringLiteral("tool_calls"));
+  QCOMPARE(result.toolCalls.size(), 1);
+  QCOMPARE(result.toolCalls.first().id, QStringLiteral("call_42"));
+  QCOMPARE(result.toolCalls.first().name, QStringLiteral("get_app_state"));
+  QCOMPARE(result.toolCalls.first().input.value(QStringLiteral("verbose")).toInt(), 1);
+}
+
+void AppToolTests::nativeAiRuntimeExecutesMultiTurnToolLoopInProcess() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  AiViewModel vm(&runtime);
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("glm-test");
+  runtime.configure(cfg);
+  QCOMPARE(runtime.resolvedProtocol(), OWzx::AiApiProtocol::Anthropic);
+  QVERIFY(runtime.start());
+  vm.setEnabled(true);
+  QVERIFY(vm.installed());
+  QVERIFY(vm.available());
+
+  int round = 0;
+  QList<QByteArray> capturedBodies;
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &body,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished) -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        capturedBodies.append(body);
+        const int cur = ++round;
+        if (cur == 1) {
+          onChunk("event: content_block_start\n"
+                  "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_state\",\"name\":\"get_app_state\",\"input\":{}}}\n\n"
+                  "event: message_delta\n"
+                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n");
+          onFinished(200, {});
+        } else {
+          onChunk("event: content_block_start\n"
+                  "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+                  "event: content_block_delta\n"
+                  "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"当前打印板\"}}\n\n"
+                  "event: content_block_delta\n"
+                  "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"状态已获取\"}}\n\n"
+                  "event: message_delta\n"
+                  "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n");
+          onFinished(200, {});
+        }
+        return {};
+      });
+
+  QSignalSpy toolStarted(&runtime, &OWzx::NativeAiAgentRuntime::toolUseStarted);
+  QSignalSpy toolFinished(&runtime, &OWzx::NativeAiAgentRuntime::toolUseFinished);
+  QSignalSpy turnFinished(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+
+  QVERIFY(vm.sendMessage(QStringLiteral("查看当前状态")));
+  QCOMPARE(round, 2);
+  QCOMPARE(toolStarted.size(), 1);
+  QCOMPARE(toolFinished.size(), 1);
+  QCOMPARE(toolFinished.first().at(1).toBool(), true);
+  QCOMPARE(turnFinished.size(), 1);
+  QCOMPARE(turnFinished.first().at(0).toBool(), false);
+  QVERIFY(!runtime.busy());
+
+  // Second request payload must include the in-process tool_result block.
+  QVERIFY(capturedBodies.size() == 2);
+  QVERIFY(capturedBodies.at(1).contains("\"tool_result\""));
+  QVERIFY(capturedBodies.at(1).contains("\"tu_state\""));
+
+  // AiViewModel must merge streaming deltas into ONE finalized assistant bubble.
+  int assistantBubblesWithFinalText = 0;
+  for (const QVariant &v : vm.messages()) {
+    const QVariantMap m = v.toMap();
+    if (m.value(QStringLiteral("kind")).toString() == QLatin1String("assistant")
+        && m.value(QStringLiteral("text")).toString() == QStringLiteral("当前打印板状态已获取")) {
+      ++assistantBubblesWithFinalText;
+      QCOMPARE(m.value(QStringLiteral("streaming")).toBool(), false);
+    }
+  }
+  QCOMPARE(assistantBubblesWithFinalText, 1);
+}
+
+void AppToolTests::nativeAiRuntimeGatesDestructiveToolsOnPermission() {
+  // Ensure one model is on the plate so delete_all (destructive) has observable effect.
+  QVERIFY(registry_->execute(QStringLiteral("load_model"),
+                             QJsonObject{{QStringLiteral("path"), kStlPath}}).ok);
+  const int initialCount = editor_->objectCount();
+  QVERIFY(initialCount >= 1);
+
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://api.openai.com/v1");
+  cfg.apiKey = QStringLiteral("test-key");
+  cfg.model = QStringLiteral("gpt-test");
+  runtime.configure(cfg);
+  QCOMPARE(runtime.resolvedProtocol(), OWzx::AiApiProtocol::OpenAi);
+  QVERIFY(runtime.start());
+
+  int round = 0;
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &,
+          OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
+          OWzx::NativeAiAgentRuntime::FinishedCallback onFinished) -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        const int cur = ++round;
+        if (cur == 1 || cur == 3) {
+          onChunk("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_del\",\"type\":\"function\",\"function\":{\"name\":\"delete_object\",\"arguments\":\"{\\\"index\\\":0}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"
+                  "data: [DONE]\n\n");
+          onFinished(200, {});
+        } else {
+          onChunk("data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n"
+                  "data: [DONE]\n\n");
+          onFinished(200, {});
+        }
+        return {};
+      });
+
+  QSignalSpy permSpy(&runtime, &OWzx::NativeAiAgentRuntime::permissionRequested);
+  QSignalSpy doneSpy(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+
+  // Case 1: User denies destructive action -> objects MUST remain untouched.
+  QVERIFY(runtime.sendMessage(QStringLiteral("删除第一个模型")));
+  QCOMPARE(permSpy.size(), 1);
+  QVERIFY(runtime.busy());
+  QCOMPARE(editor_->objectCount(), initialCount);
+  const int denyCallId = permSpy.first().at(0).toInt();
+  runtime.answerPermission(denyCallId, false);
+  QCOMPARE(doneSpy.size(), 1);
+  QCOMPARE(editor_->objectCount(), initialCount);
+
+  // Case 2: User allows destructive action -> delete_object executes in-process.
+  QVERIFY(runtime.sendMessage(QStringLiteral("再次删除第一个模型")));
+  QCOMPARE(permSpy.size(), 2);
+  const int allowCallId = permSpy.at(1).at(0).toInt();
+  runtime.answerPermission(allowCallId, true);
+  QCOMPARE(doneSpy.size(), 2);
+  QCOMPARE(editor_->objectCount(), initialCount - 1);
+}
+
+void AppToolTests::nativeAiRuntimeCancelTurnAbortsCleanly() {
+  OWzx::NativeAiAgentRuntime runtime(registry_.get());
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+  cfg.apiKey = QStringLiteral("test-key");
+  runtime.configure(cfg);
+  QVERIFY(runtime.start());
+
+  bool aborted = false;
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
+          const QByteArray &,
+          OWzx::NativeAiAgentRuntime::ChunkCallback,
+          OWzx::NativeAiAgentRuntime::FinishedCallback) -> OWzx::NativeAiAgentRuntime::AbortCallback {
+        return [&aborted]() { aborted = true; };
+      });
+
+  QSignalSpy doneSpy(&runtime, &OWzx::NativeAiAgentRuntime::turnFinished);
+  QVERIFY(runtime.sendMessage(QStringLiteral("长时间思考")));
+  QVERIFY(runtime.busy());
+  runtime.cancelTurn();
+  QVERIFY(aborted);
+  QVERIFY(!runtime.busy());
+  QCOMPARE(doneSpy.size(), 1);
+  QCOMPARE(doneSpy.first().at(0).toBool(), false);
 }
 
 QTEST_MAIN(AppToolTests)

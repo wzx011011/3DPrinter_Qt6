@@ -12602,4 +12602,38 @@ void QmlUiAuditTests::architectureBoundaryGuards()
   const QString leftSidebarQml = readSource(QStringLiteral("src/qml_gui/panels/LeftSidebar.qml"));
   QVERIFY2(!leftSidebarQml.contains(QStringLiteral("function updateScopeForSelection")),
            "PHASE-C-QML: LeftSidebar.qml scope selection logic must live in C++ ConfigViewModel");
+
+  // Phase F AI runtime & WebEngine isolation guards: AI chat is pure native
+  // C++ + QtQuick with zero Python sidecar and zero QtWebEngine/QtWebChannel,
+  // and QtWebEngineQuick is optional behind OWZX_ENABLE_WEBENGINE.
+  const QString chatSidebarQml = readExactFile(QStringLiteral("src/qml_gui/panels/ChatSidebar.qml"));
+  QVERIFY2(!chatSidebarQml.contains(QStringLiteral("QtWebEngine"))
+               && !chatSidebarQml.contains(QStringLiteral("WebEngineView"))
+               && !chatSidebarQml.contains(QStringLiteral("QtWebChannel"))
+               && !chatSidebarQml.contains(QStringLiteral("WebChannel")),
+           "PHASE-F-AI: ChatSidebar.qml must be pure native QtQuick with zero WebEngine/WebChannel");
+  const QStringList retiredPhaseFPaths = {
+      QStringLiteral("src/core/ai/AiAgentService.h"),
+      QStringLiteral("src/core/ai/AiAgentService.cpp"),
+      QStringLiteral("src/qml_gui/AiChatBridge.h"),
+      QStringLiteral("src/qml_gui/AiChatBridge.cpp"),
+      QStringLiteral("src/qml_gui/web/chat"),
+      QStringLiteral("tools/ai_sidecar"),
+      QStringLiteral("scripts/package_ai_sidecar.ps1"),
+  };
+  for (const QString &relPath : retiredPhaseFPaths) {
+    QVERIFY2(!QFileInfo::exists(root.filePath(relPath)),
+             qPrintable(QStringLiteral("PHASE-F-AI: retired sidecar/web-chat path must not exist: %1")
+                            .arg(relPath)));
+  }
+  const QString qmlWebQrc = readExactFile(QStringLiteral("src/qml_gui/qml_web.qrc"));
+  QVERIFY2(!qmlWebQrc.contains(QStringLiteral("/web/chat")),
+           "PHASE-F-AI: qml_web.qrc must not bundle retired /web/chat resources");
+  const QString rootCmake = readExactFile(QStringLiteral("CMakeLists.txt"));
+  QVERIFY2(rootCmake.contains(QStringLiteral("option(OWZX_ENABLE_WEBENGINE")),
+           "PHASE-F-WEBENGINE: CMakeLists.txt must expose OWZX_ENABLE_WEBENGINE option");
+  const QRegularExpression requiredQt6Re(QStringLiteral(R"(find_package\s*\(\s*Qt6\s+REQUIRED\s+COMPONENTS[^\)]*\))"));
+  const QRegularExpressionMatch qt6Match = requiredQt6Re.match(rootCmake);
+  QVERIFY2(qt6Match.hasMatch() && !qt6Match.captured(0).contains(QStringLiteral("WebEngineQuick")),
+           "PHASE-F-WEBENGINE: Qt6::WebEngineQuick must not be unconditionally required in find_package(Qt6 REQUIRED)");
 }

@@ -1048,7 +1048,7 @@ CxDialog {
 
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("内嵌 Agent harness（Claude Agent SDK sidecar）+ GLM，可通过聊天控制整个软件（可见与不可见功能）。破坏性操作会在聊天中弹出确认卡。")
+                        text: qsTr("内置纯 C++ 原生 AI 引擎，直连 Anthropic / OpenAI 兼容端点，并通过进程内工具注册表控制软件。破坏性操作会在聊天中弹出确认卡。")
                         color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                         Layout.bottomMargin: 8
@@ -1119,14 +1119,7 @@ CxDialog {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: qsTr("AI 通过 127.0.0.1 上的 MCP 服务器控制软件，仅监听本机并使用随机 Token 鉴权。修改端口后需重新启用。")
-                        color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
-                        Layout.preferredWidth: 500
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        text: qsTr("还需要安装 AI 组件（ai_sidecar 目录，约 350MB 可选包）：运行 scripts/package_ai_sidecar.ps1 或从发布页下载。")
+                        text: qsTr("可选的 127.0.0.1 MCP 服务器供 Claude Code / Cursor 等外部客户端接入，仅监听本机并使用随机 Token 鉴权；内置 AI 聊天直接在进程内执行，无需安装任何外部组件。")
                         color: Theme.textDisabled; font.pixelSize: Theme.fontSizeXS; wrapMode: Text.Wrap
                         Layout.preferredWidth: 500
                     }

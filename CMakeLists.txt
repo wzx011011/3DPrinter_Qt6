@@ -98,7 +98,21 @@ else()
     include("${CMAKE_SOURCE_DIR}/cmake/BuildLibslic3r.cmake")
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickControls2 LinguistTools OpenGL Concurrent Test Gui GuiPrivate ShaderTools Svg WebEngineQuick WebChannel QuickShapes WebSockets)
+find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickControls2 LinguistTools OpenGL Concurrent Test Gui GuiPrivate ShaderTools Svg QuickShapes WebSockets)
+
+option(OWZX_ENABLE_WEBENGINE "Enable optional QtWebEngineQuick for Creality Cloud model library and login panels" ON)
+set(OWZX_WEBENGINE_FOUND FALSE)
+if(OWZX_ENABLE_WEBENGINE)
+    find_package(Qt6 QUIET COMPONENTS WebEngineQuick WebChannel)
+    if(Qt6WebEngineQuick_FOUND AND Qt6WebChannel_FOUND)
+        set(OWZX_WEBENGINE_FOUND TRUE)
+        message(STATUS "OWzx: QtWebEngineQuick + QtWebChannel enabled for optional Creality Cloud panels")
+    else()
+        message(STATUS "OWzx: QtWebEngineQuick/QtWebChannel not found; building without embedded browser panels")
+    endif()
+else()
+    message(STATUS "OWzx: QtWebEngineQuick disabled by OWZX_ENABLE_WEBENGINE=OFF")
+endif()
 
     # ── 共享源码 OBJECT 库（主程序和测试共用） ────────────────────────────
     # S8 (2026-10-14): BackendContext.cpp/.h moved OUT of this object library
@@ -109,8 +123,6 @@ find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickControls2 LinguistTools Open
     # BackendContext symbols link owzx_qml transitively.
     add_library(owzx_app_core OBJECT
         src/nanosvg_impl.cpp
-        src/qml_gui/AiChatBridge.cpp
-        src/qml_gui/AiChatBridge.h
         src/core/viewmodels/AiMessageDecorate.cpp
         src/core/viewmodels/AiMessageDecorate.h
         src/core/services/SliceService.cpp
@@ -362,18 +374,18 @@ find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickControls2 LinguistTools Open
         src/core/services/CloudHttpClient.h
         src/core/services/CloudHttpClient.cpp
     )
-    # AI 助手（OWzx-only 决策，docs/ai-control.md）：
-    # AppToolRegistry 把应用操作暴露为 JSON-Schema 工具；
-    # McpHttpServer 在 127.0.0.1 上以 MCP Streamable HTTP 子集对外提供，
-    # 供内嵌 Claude Agent SDK sidecar（及可选外部 MCP 客户端）调用；
-    # AiAgentService 托管 sidecar 进程（NDJSON 桥），AiViewModel 驱动聊天侧栏。
+    # AI assistant (OWzx-only, docs/ai-control.md):
+    # AppToolRegistry exposes app actions as JSON-Schema tools;
+    # NativeAiAgentRuntime runs the HTTP/2 SSE LLM + tool-calling loop in-process;
+    # McpHttpServer serves optional external MCP clients on 127.0.0.1;
+    # AiViewModel drives the pure native QtQuick ChatSidebar.
     target_sources(owzx_app_core PRIVATE
         src/core/ai/AppToolRegistry.h
         src/core/ai/AppToolRegistry.cpp
         src/core/ai/McpHttpServer.h
         src/core/ai/McpHttpServer.cpp
-        src/core/ai/AiAgentService.h
-        src/core/ai/AiAgentService.cpp
+        src/core/ai/NativeAiAgentRuntime.h
+        src/core/ai/NativeAiAgentRuntime.cpp
         src/core/viewmodels/AiViewModel.h
         src/core/viewmodels/AiViewModel.cpp
     )
@@ -488,13 +500,17 @@ find_package(Qt6 REQUIRED COMPONENTS Qml Quick QuickControls2 LinguistTools Open
     endif()
     # Qt AUTOMOC needs compile definitions and include paths from Qt modules.
     # libslic3r PUBLIC linkage propagates generated-header dirs (libslic3r_version.h).
-    # QWebChannel: BackendContext owns the chat page's channel (typed
-    # QWebChannel* property for WebEngineView.webChannel). Qt6WebEngineQuick
-    # itself stays out of the link — loaded via QLibrary + QML plugin.
+    # Qt6::WebChannel is linked only when optional WebEngine panels are enabled;
+    # Qt6WebEngineQuick itself stays dynamically loaded at runtime.
     target_link_libraries(owzx_app_core PUBLIC
         Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::GuiPrivate Qt6::Svg Qt6::WebSockets
-        Qt6::WebChannel
     )
+    if(OWZX_WEBENGINE_FOUND)
+        target_compile_definitions(owzx_app_core PUBLIC OWZX_WEBENGINE_ENABLED=1)
+        target_link_libraries(owzx_app_core PUBLIC Qt6::WebChannel)
+    else()
+        target_compile_definitions(owzx_app_core PUBLIC OWZX_WEBENGINE_ENABLED=0)
+    endif()
     if(BUILD_LIBSLIC3R AND TARGET libslic3r)
         target_link_libraries(owzx_app_core PUBLIC libslic3r)
     endif()
@@ -1383,20 +1399,6 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
             TIMEOUT 300
         )
     endif()
-endif()
-
-# AI sidecar（OWzx-only，docs/ai-control.md）：可选打包目标。
-# 首次运行需要网络；产出 build/ai_sidecar/（嵌入式 Python + SDK ~350MB）。
-# 显式构建：cmake --build build --target ai_sidecar
-option(OWZX_AI_SIDECAR "Package the optional AI sidecar component" OFF)
-if(OWZX_AI_SIDECAR)
-    add_custom_target(ai_sidecar
-        COMMAND powershell -NoProfile -ExecutionPolicy Bypass
-                -File ${CMAKE_SOURCE_DIR}/scripts/package_ai_sidecar.ps1
-                -BuildDir ${CMAKE_BINARY_DIR}
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-        COMMENT "Packaging optional AI sidecar (network on first run)"
-        VERBATIM)
 endif()
 
 # I2 -- i18n 翻译文件

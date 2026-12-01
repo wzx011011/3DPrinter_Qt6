@@ -42,10 +42,9 @@
 // ThemeTokens and ThemeState live in src/core/theme so core and QML layers
 // share a single palette definition without depending on renderer headers.
 #include "core/theme/ThemeTokens.h"
-#include "AiChatBridge.h"
-#include "core/ai/AiAgentService.h"
 #include "core/ai/AppToolRegistry.h"
 #include "core/ai/McpHttpServer.h"
+#include "core/ai/NativeAiAgentRuntime.h"
 
 #include <QByteArray>
 #include <QGuiApplication>
@@ -59,7 +58,9 @@
 #include <QRandomGenerator>
 #include <QJsonDocument>
 #include <QJsonArray>
+#if defined(OWZX_WEBENGINE_ENABLED) && OWZX_WEBENGINE_ENABLED
 #include <QWebChannel>
+#endif
 #include <QJsonObject>
 #include <QDesktopServices>
 #include <QHostInfo>
@@ -151,14 +152,18 @@ bool BackendContext::importDownloadedFile(const QString &path)
 
 void BackendContext::attachModelLibraryChannel(QObject *channel)
 {
-  // See attachAiChatChannel: QQmlWebChannel derives from QWebChannel; the
-  // panel's injected shim resolves the object as channel.objects.cxbridge.
+#if defined(OWZX_WEBENGINE_ENABLED) && OWZX_WEBENGINE_ENABLED
+  // QQmlWebChannel derives from QWebChannel; the panel's injected shim
+  // resolves the object as channel.objects.cxbridge.
   auto *webChannel = qobject_cast<QWebChannel *>(channel);
   if (!webChannel) {
     qWarning("[Backend] attachModelLibraryChannel: not a QWebChannel instance");
     return;
   }
   webChannel->registerObject(QStringLiteral("cxbridge"), modelLibraryBridge_);
+#else
+  Q_UNUSED(channel);
+#endif
 }
 ICameraStreamService *BackendContext::cameraStreamService() const { return cameraService_; }
 
@@ -450,10 +455,10 @@ BackendContext::BackendContext(QObject *parent)
   // install/enable state with QSettings persistence under plugins/*.
   pluginService_ = new PluginService(this);
 
-  // AI 助手（OWzx-only，docs/ai-control.md）：工具注册表把整个应用暴露为
-  // JSON-Schema 工具；MCP 服务器在 127.0.0.1 上提供 tools/list + tools/call；
-  // sidecar harness（Claude Agent SDK → GLM 智谱兼容端点）经 QProcess 接入。
-  // BackendContext 本体实现 AppToolUiProvider 的三个 UI 动作。
+  // AI assistant (OWzx-only, docs/ai-control.md): AppToolRegistry exposes
+  // app actions as JSON-Schema tools; NativeAiAgentRuntime runs the LLM +
+  // tool-calling loop in-process over HTTP/2 SSE; McpHttpServer remains
+  // available on 127.0.0.1 for external MCP clients (Claude Code / Cursor).
   aiRegistry_ = new OWzx::AppToolRegistry(projectService_, sliceService_,
                                           configViewModel_, editorViewModel_,
                                           this,
@@ -462,12 +467,8 @@ BackendContext::BackendContext(QObject *parent)
                                           calibrationViewModel_, homeViewModel_,
                                           amsMaterialsViewModel_);
   aiMcp_ = new OWzx::McpHttpServer(aiRegistry_, this);
-  aiAgentService_ = new AiAgentService(this);
-  aiViewModel_ = new AiViewModel(aiAgentService_, this);
-  // Web chat page bridge (QWebChannel) — the WebEngine chat panel talks to
-  // the same ViewModel/harness through this object. Registration happens in
-  // attachAiChatChannel() once QML hands over its channel element.
-  aiChatBridge_ = new AiChatBridge(aiViewModel_, aiAgentService_, this);
+  aiRuntime_ = new OWzx::NativeAiAgentRuntime(aiRegistry_, this);
+  aiViewModel_ = new AiViewModel(aiRuntime_, this);
   // Preferences drive start/stop; re-apply on every settings change so the
   // sidebar reacts immediately to enable/key/model/port edits.
   connect(settingsViewModel_, &SettingsViewModel::settingsChanged, this,
@@ -945,29 +946,24 @@ QObject *BackendContext::sliceService() const { return sliceService_; }
 
 QObject *BackendContext::aiViewModel() const { return aiViewModel_; }
 
-QObject *BackendContext::aiChatBridge() const { return aiChatBridge_; }
-
-void BackendContext::attachAiChatChannel(QObject *channel) {
-  // channel is the QML WebChannel element (QQmlWebChannel) hosting the chat
-  // page's transport; QQmlWebChannel derives from QWebChannel, so the public
-  // base-API registration applies. The page resolves it as
-  // channel.objects.bridge right after its own load.
-  auto *webChannel = qobject_cast<QWebChannel *>(channel);
-  if (!webChannel) {
-    qWarning("[Backend] attachAiChatChannel: not a QWebChannel instance");
-    return;
-  }
-  webChannel->registerObject(QStringLiteral("bridge"), aiChatBridge_);
+bool BackendContext::webEngineEnabled() const
+{
+#if defined(OWZX_WEBENGINE_ENABLED) && OWZX_WEBENGINE_ENABLED
+  return !qEnvironmentVariableIsSet("OWZX_DISABLE_WEBENGINE");
+#else
+  return false;
+#endif
 }
 
 void BackendContext::applyAiSettings()
 {
   const bool enabled = settingsViewModel_->aiEnabled()
-      && !settingsViewModel_->aiApiKey().isEmpty();
+      && !settingsViewModel_->aiApiKey().trimmed().isEmpty();
 
   if (!enabled) {
-    aiAgentService_->stop();
+    aiRuntime_->stop();
     aiMcp_->stop();
+    aiViewModel_->setEnabled(false);
     if (aiControlActive_) {
       aiControlActive_ = false;
       emit stateChanged();
@@ -975,44 +971,23 @@ void BackendContext::applyAiSettings()
     return;
   }
 
-  // Loopback MCP server first (the sidecar connects to it at startup).
+  // Configure and start the pure C++ in-process AI agent runtime.
+  OWzx::NativeAiAgentRuntime::Config cfg;
+  cfg.baseUrl = settingsViewModel_->aiBaseUrl();
+  cfg.apiKey = settingsViewModel_->aiApiKey();
+  cfg.model = settingsViewModel_->aiModel();
+  aiRuntime_->configure(cfg);
+  aiRuntime_->start();
+
+  // Loopback MCP server for optional external clients (Claude Code / Cursor).
+  // Non-fatal if the port is already occupied: in-app chat runs in-process.
   if (!aiMcp_->isActive()) {
     if (!aiMcp_->start(quint16(settingsViewModel_->aiPort()),
                        settingsViewModel_->aiControlToken())) {
-      aiAgentService_->stop();
-      postError(QStringLiteral("AI MCP 服务器启动失败（端口被占用？）"),
+      postError(QStringLiteral("本地 MCP 控制服务端口被占用（外部客户端暂不可连，内置 AI 助手仍可正常使用）"),
                 NotiWarning);
-      if (aiControlActive_) {
-        aiControlActive_ = false;
-        emit stateChanged();
-      }
-      return;
     }
   }
-
-  // Sidecar layout: <appDir>/ai_sidecar/{agent.py, python/python.exe}
-  // (assembled by scripts/package_ai_sidecar.ps1; optional component).
-  const QString appDir = QCoreApplication::applicationDirPath();
-  const QString sidecarDir = QDir(appDir).filePath(QStringLiteral("ai_sidecar"));
-  AiAgentService::Config cfg;
-  cfg.sidecarScriptPath = QDir(sidecarDir).filePath(QStringLiteral("agent.py"));
-#ifdef Q_OS_MACOS
-  // OWzx (2026-11-11): the Mac sidecar layout is a Homebrew python3.12
-  // venv (python/bin/python) instead of the Windows embeddable layout
-  // (python/python.exe). Same sidecar contract, platform-specific launcher.
-  cfg.pythonPath = QDir(sidecarDir).filePath(QStringLiteral("python/bin/python"));
-#else
-  cfg.pythonPath = QDir(sidecarDir).filePath(QStringLiteral("python/python.exe"));
-#endif
-  cfg.mcpUrl = QStringLiteral("http://127.0.0.1:%1/mcp")
-                   .arg(aiMcp_->port());
-  cfg.mcpToken = settingsViewModel_->aiControlToken();
-  cfg.model = settingsViewModel_->aiModel();
-  cfg.anthropicBaseUrl = settingsViewModel_->aiBaseUrl();
-  cfg.apiKey = settingsViewModel_->aiApiKey();
-  aiAgentService_->configure(cfg);
-  if (!aiAgentService_->running())
-    aiAgentService_->start();
 
   aiViewModel_->setEnabled(true);
   if (!aiControlActive_) {

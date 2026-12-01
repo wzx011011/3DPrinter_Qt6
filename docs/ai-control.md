@@ -2,39 +2,30 @@
 
 > 决策性质：**OWzx-only 功能**。上游 OrcaSlicer 没有等价行为，本文即
 > `.codex/rules/source-truth-migration.md` 要求的"显式记录为 OWzx-only 决策"。
-> 用户决策（2026-08-28）：内嵌完整 harness（Claude Agent SDK sidecar）+
-> GLM 5.3-flash（智谱 Anthropic 兼容端点），聊天侧栏为主界面，软件中
-> 可见与不可见的功能全部可被 AI 控制。
+> 架构演进（2026-12-01，Phase F）：已全面升级为**纯 C++ 进程内原生 AI 运行时（`NativeAiAgentRuntime`）+ 纯原生 QtQuick 聊天侧栏（`ChatSidebar.qml`）**，彻底退役了原 Python/Claude-Agent-SDK sidecar（~350MB）与 `WebEngineView`/`QWebChannel` 聊天页；支持 Anthropic 兼容端点（智谱 GLM / Claude）与 OpenAI 兼容端点，零外部运行时依赖。外部 MCP 客户端（Claude Code / Cursor）仍可通过本地 `McpHttpServer` 复用同一套工具注册表。
 
 ## 架构
 
 ```
-ChatSidebar.qml（右侧聊天侧栏，main.qml 挂载）
-    ↓ 绑定
-AiViewModel（src/core/viewmodels/）— 消息列表/工具卡片/确认卡
-    ↓ Qt signals
-AiAgentService（src/core/ai/）— QProcess 托管 sidecar，NDJSON over stdio
-    ↓
-agent.py（tools/ai_sidecar/，打包到 build/ai_sidecar/）
-    — Claude Agent SDK 0.2.x（内嵌 claude.exe）为 harness：
-      agent 循环、上下文管理、工具调用、权限回调
-    ↓ Anthropic 兼容端点
-GLM（https://open.bigmodel.cn/api/anthropic，模型 glm-5.3-flash）
-    ↓ tool_use（SDK 原生 MCP 客户端，HTTP）
-McpHttpServer（src/core/ai/）— 127.0.0.1，MCP Streamable HTTP 子集
-    ↓ tools/list / tools/call
+ChatSidebar.qml（纯原生 QtQuick 右侧聊天侧栏，零 WebEngine / WebChannel，main.qml 懒加载）
+    ↓ 直接绑定
+AiViewModel（src/core/viewmodels/）— 流式消息列表 / 折叠工具卡片 / 破坏性操作确认卡 / 快捷指令建议
+    ↓ Qt signals（assistantDelta 逐 token 流式更新）
+NativeAiAgentRuntime（src/core/ai/）— 纯 C++ QNetworkAccessManager HTTP/2 + SSE 流式解析
+    ├─ Anthropic Messages API（/v1/messages，含智谱 GLM 兼容端点）
+    └─ OpenAI Chat Completions API（/v1/chat/completions）
+    ↓ 进程内直接调用（零进程间跳转、零 Python/Node 孤儿进程风险）
 AppToolRegistry（src/core/ai/）— 125 个 JSON-Schema 工具（v3 "所见即所得"）
     ↓ 全部为现有 API 薄包装（GUI 线程执行）
 EditorViewModel / ConfigViewModel / PreviewViewModel / MonitorViewModel / SliceService / ProjectService ...
+
+（可选外部接入）
+McpHttpServer（src/core/ai/，127.0.0.1 Bearer Token）──▶ 复用同一 AppToolRegistry
 ```
 
-- 破坏性工具确认：SDK `can_use_tool` → sidecar `permission_request` NDJSON
-  事件 → AiViewModel 确认卡（允许/拒绝）→ `answer_permission` 命令回传。
-- 上下文获取是 harness 惯用法：模型自己按需调用 `get_app_state` /
-  `list_config_keys` 等查询工具，不做手工 system-prompt 注入。
-- 工具定义使用 JSON Schema（与 MCP 同源）。未来若需接入外部 harness
-  （Claude Code / Cursor / 任意 MCP 客户端），同一 McpHttpServer 直接可用，
-  工具层零改动。
+- **破坏性工具确认**：`NativeAiAgentRuntime` 在执行任何标记 `destructive == true` 的工具前自动暂停工具队列并抛出 `permissionRequested` → `AiViewModel` 渲染原生确认卡（允许/拒绝）→ `answerPermission(callId, allow)` 回传继续或安全拒绝。
+- **上下文获取**：模型按需调用 `get_app_state` / `list_config_keys` / `get_scene` 等查询工具，并内置历史截断（`kMaxHistoryMessages = 40`）与步数熔断（`kMaxAgentTurns = 24`）。
+- **外部 MCP 兼容**：`McpHttpServer` 仍保留并共享同一 `AppToolRegistry`；若端口被占用，仅提示告警而不阻塞应用内原生 AI 助手运行。
 
 ## 工具面（AppToolRegistry，v3 "所见即所得" = 125 个）
 
@@ -111,34 +102,28 @@ Drop 等）不桥接。设备类工具在无设备环境返回结构化 error。
 - MCP 服务器仅绑定 127.0.0.1，Bearer Token 鉴权（QSettings
   `aiControl/token` 随机 UUID，独立分组，重置偏好不清除），Host/Origin
   校验防 DNS rebinding，4MiB 请求上限。
-- 默认**关闭**：偏好设置 → AI 助手 → 启用开关 + API Key 才会拉起
-  MCP 服务器与 sidecar。
-- API Key 仅存本地 QSettings，通过环境变量注入 sidecar，日志不落 key。
-- sidecar 不读取机器上的 Claude 用户/项目配置（`setting_sources=[]`）。
-- 单轮工具循环上限 24 turns（harness 保险丝）。
+- 默认**关闭**：偏好设置 → AI 助手 → 启用开关 + API Key 才会启用
+  `NativeAiAgentRuntime` 与可选 MCP 服务器。
+- API Key 仅存本地 QSettings，直连用户配置的模型端点，软件不中转、日志不落 key。
+- 单轮工具循环上限 24 turns（`NativeAiAgentRuntime::kMaxAgentTurns` 保险丝），历史消息窗口上限 40 条（自动对齐 user 边界）。
 
-## 打包（可选组件，约 350MB）
+## 零外部组件部署（已退役 ai_sidecar）
 
-`cmake --build build --target ai_sidecar`（或直接运行
-`scripts/package_ai_sidecar.ps1`）产出 `build/ai_sidecar/`：
-嵌入式 CPython 3.12 + claude-agent-sdk（内含 ~230MB claude.exe）+
-agent.py。首次运行需网络（python.org + PyPI），之后离线缓存。
-`agent.py --selftest` 无网络自检（SDK 导入 + 协议回环），可进 CI。
-
-随主程序分发时把 `ai_sidecar/` 目录放到 `OWzxSlicer.exe` 同级目录。
-
-macOS（2026-11-14 起，`ffa93694`、`4a9f3fd0`）：`AiAgentService` 支持跨平台启动器与启动路径诊断，macOS 侧在可执行文件同级 `ai_sidecar/` 使用 `python3.12` venv（`ai_sidecar/python/bin/python`）托管 `agent.py`。
+Phase F（2026-12-01）起，AI 引擎完全内置于主程序 C++ 核心中：
+- 不再需要打包或分发 `ai_sidecar/`（节省 ~350MB Python + Node/SDK 运行时体积）；
+- 聊天侧栏改为纯原生 QtQuick，不再拉起 Chromium/WebEngine 进程树；
+- 原 `AiAgentService`、`AiChatBridge`、`tools/ai_sidecar/`、`src/qml_gui/web/chat/` 与 `scripts/package_ai_sidecar.ps1` 已彻底删除，并由 `QmlUiAuditTests::architectureBoundaryGuards()` 永久防回归。
 
 ## 启用与验收
 
-1. 安装组件（上节）；
-2. 偏好设置 → AI 助手：填 API Key、打开启用开关（模型/端点/端口有默认值）；
-3. Prepare 页右缘出现 AI 窄条 → 打开聊天侧栏；
-4. 手动验收（需真实 key）：
-   - 排障：制造一个切片失败，让 AI 读取状态并解释；
-   - 自然语言调参："把壁数调成 4，填充 20%" → 工具卡展示
-     `set_config_value` 新旧值，侧栏设置面板同步变化；
-   - 破坏性确认："清空工作区" → 确认卡出现，拒绝后 AI 停止。
+1. 偏好设置 → AI 助手：填 API Key、打开启用开关（模型/端点/端口有默认值，端点自动识别 Anthropic 或 OpenAI 协议）；
+2. 右缘出现 AI 窄条 → 打开纯原生聊天侧栏；
+3. 自动化回归（`AppToolTests` + `QmlSmokeTests`）：
+   - Anthropic / OpenAI SSE 分片流式解析与 tool_use 拼接；
+   - 进程内多轮工具循环 + `AiViewModel` 流式增量合并；
+   - 破坏性工具（`delete_object`）确认门禁（拒绝不改场景 / 允许才执行）；
+   - 取消回合干净中止；
+   - `ChatSidebar.qml` 无 WebEngine 离屏实例化零告警。
 
 ## 真机验收记录（2026-08-28，GLM Coding Plan key，glm-5.3-flash）
 

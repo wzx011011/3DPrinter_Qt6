@@ -162,6 +162,9 @@ private slots:
   // Phase D: Plater owns ONE shared RhiViewport across Prepare/Preview/Assemble
   // and every GLViewport binding resolves against RhiViewport's metaobject.
   void platerSharesSingleRhiViewportAcrossAllModes();
+  // Phase F: pure native QtQuick ChatSidebar instantiates cleanly with zero
+  // QtWebEngine/QtWebChannel dependencies and zero QML warnings.
+  void chatSidebarInstantiatesWithoutWebEngine();
   void cleanupTestCase();
 
 private:
@@ -1289,6 +1292,17 @@ void QmlSmokeTests::platerSharesSingleRhiViewportAcrossAllModes()
 
   plater->setProperty("viewMode", 0);
   QCOMPARE(sharedVp->canvasType(), int(RhiViewport::CanvasView3D));
+}
+
+void QmlSmokeTests::chatSidebarInstantiatesWithoutWebEngine()
+{
+  const qsizetype before = m_qmlMessages.size();
+  QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/panels/ChatSidebar.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  std::unique_ptr<QObject> sidebar(comp.create());
+  QVERIFY2(sidebar != nullptr, qPrintable(comp.errorString()));
+  QVERIFY(sidebar->property("aiVm").value<QObject *>() != nullptr);
+  failOnUnexpectedQmlMessages(before, "ChatSidebar.qml");
 }
 
 int main(int argc, char *argv[])

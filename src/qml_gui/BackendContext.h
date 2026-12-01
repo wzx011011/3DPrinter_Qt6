@@ -6,7 +6,6 @@
 #include <QColor>
 #include <QTranslator>
 #include <QElapsedTimer>
-#include <QWebChannel>
 class QNetworkAccessManager;
 #include <QHash>
 #include <QVariant>
@@ -42,11 +41,10 @@ class ProjectViewModel;
 class CalibrationViewModel;
 class MultiMachineViewModel;
 class AmsMaterialsViewModel;
-class AiAgentService;
-class AiChatBridge;
 class AiViewModel;
 namespace OWzx {
 class McpHttpServer;
+class NativeAiAgentRuntime;
 class SceneRenderStore;
 class NotificationViewModel;
 class ThemeViewModel;
@@ -156,13 +154,13 @@ class BackendContext : public QObject, public OWzx::AppToolUiProvider
   // Always present; Q_PROPERTY is QObject* like the other services. The
   // login web dialog and the model-library panel read it.
   Q_PROPERTY(QObject *crealityAuthService READ crealityAuthService CONSTANT)
-  // AI 助手（OWzx-only，docs/ai-control.md）：聊天侧栏 ViewModel + 控制面
-  // 活跃状态（MCP 服务器 + sidecar 是否已按偏好设置启动）。
-  // aiChatBridge 是暴露给 WebEngine 聊天页的 QWebChannel 对象（网页版
-  // 聊天 UI，替代 QML 卡片渲染）。
+  // AI assistant (OWzx-only, docs/ai-control.md): pure C++ NativeAiAgentRuntime
+  // plus optional loopback MCP server for external clients.
   Q_PROPERTY(QObject *aiViewModel READ aiViewModel CONSTANT)
-  Q_PROPERTY(QObject *aiChatBridge READ aiChatBridge CONSTANT)
   Q_PROPERTY(bool aiControlActive READ aiControlActive NOTIFY stateChanged)
+  // True when QtWebEngineQuick was enabled at build time (OWZX_ENABLE_WEBENGINE)
+  // and not disabled at runtime via OWZX_DISABLE_WEBENGINE.
+  Q_PROPERTY(bool webEngineEnabled READ webEngineEnabled CONSTANT)
   Q_PROPERTY(bool visualCompareMode READ visualCompareMode CONSTANT)
   // S8 (2026-10-14): the two former ROOT CONTEXT PROPERTIES
   // (startupSkipFirstRun / debugOverlayVisible) ride the backend module
@@ -445,20 +443,12 @@ public:
   bool debugOverlayVisible() const { return debugOverlayVisible_; }
   void setDebugOverlayVisible(bool v) { debugOverlayVisible_ = v; }
 
-  // AI 助手（OWzx-only，docs/ai-control.md）
+  // AI assistant (OWzx-only, docs/ai-control.md)
   QObject *aiViewModel() const;
-  QObject *aiChatBridge() const;
-  // Chat panel wiring: QML hands over its QQmlWebChannel element (the only
-  // channel type WebEngineView.webChannel accepts); the bridge is then
-  // registered through the public QWebChannel base API. QML-side
-  // registeredObjects cannot be used — in Qt 6 it requires the attached
-  // WebChannel.id property on the registered object, which a C++-owned
-  // bridge cannot declare.
-  Q_INVOKABLE void attachAiChatChannel(QObject *channel);
   bool aiControlActive() const { return aiControlActive_; }
-  /// (Re)applies the AI preferences: starts/stops the loopback MCP server and
-  /// the sidecar harness. Called from the constructor and on
-  /// SettingsViewModel::settingsChanged.
+  bool webEngineEnabled() const;
+  /// (Re)applies the AI preferences: configures/starts the in-process native
+  /// AI agent runtime and optional loopback MCP server.
   void applyAiSettings();
   // ── OWzx::AppToolUiProvider (drives the registry's UI tools) ─────────────
   bool switchPage(int position) override;
@@ -899,16 +889,14 @@ private:
   /// persisted install/enable state. Mock data; installPlugin is a state flip.
   PluginService *pluginService_ = nullptr;
 
-  // AI 助手（OWzx-only，docs/ai-control.md）
+  // AI assistant (OWzx-only, docs/ai-control.md)
   /// AppToolRegistry: whole-app tool surface over the VMs/services above.
   OWzx::AppToolRegistry *aiRegistry_ = nullptr;
-  /// Loopback MCP server exposing the registry (started per preferences).
+  /// Loopback MCP server exposing the registry for external MCP clients.
   OWzx::McpHttpServer *aiMcp_ = nullptr;
-  /// Sidecar harness host (Python + Claude Agent SDK + GLM).
-  AiAgentService *aiAgentService_ = nullptr;
+  /// Pure C++ in-process AI agent runtime (HTTP/2 SSE + direct tool dispatch).
+  OWzx::NativeAiAgentRuntime *aiRuntime_ = nullptr;
   AiViewModel *aiViewModel_ = nullptr;
-  /// QWebChannel bridge for the WebEngine chat page (web chat UI).
-  AiChatBridge *aiChatBridge_ = nullptr;
   bool aiControlActive_ = false;
 
 

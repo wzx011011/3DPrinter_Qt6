@@ -41,8 +41,6 @@
 // ThemeTokens and ThemeState live in src/core/theme so core and QML layers
 // share a single palette definition without depending on renderer headers.
 #include "core/theme/ThemeTokens.h"
-#include "AiChatBridge.h"
-#include "core/ai/AiAgentService.h"
 #include "core/ai/AppToolRegistry.h"
 #include "core/ai/McpHttpServer.h"
 
@@ -58,7 +56,6 @@
 #include <QRandomGenerator>
 #include <QJsonDocument>
 #include <QJsonArray>
-#include <QWebChannel>
 #include <QJsonObject>
 #include <QDesktopServices>
 #include <QHostInfo>

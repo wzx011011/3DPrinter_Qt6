@@ -1189,26 +1189,54 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                 }
-                // Page 8 (tpPreferences 槽位) — 模型库页（2026-10-23 用户拍板：
-                // 模型库与校准互换后占用此页签位，作为页签内容区的正式页面，
-                // 不再是 z:50 全屏遮罩 dock。Preferences 本就是菜单弹窗，无页）。
-                // source-URL Loader（同 aiChatPanelLoader 理由）：QtWebEngine
-                // import 失败或 OWZX_DISABLE_WEBENGINE=1 时只有这个 Loader 塌陷。
-                Loader {
-                    id: modelLibraryPageLoader
+                // Page 8 (tpPreferences slot) -- Model Library page.
+                // Guarded by Backend.webEngineEnabled so builds compiled with
+                // OWZX_ENABLE_WEBENGINE=OFF or run with OWZX_DISABLE_WEBENGINE=1
+                // render an honest fallback instead of failing QML load.
+                Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    active: Backend.currentPage === Backend.tpPreferences
-                    source: Qt.resolvedUrl("panels/ModelLibraryPanel.qml")
-                    onLoaded: {
-                        // 面板的 ✕ 在页面语境下 = 离开本页签，回首页。
-                        item.closed.connect(function () {
-                            Backend.requestSelectTab(Backend.tpHome)
-                        })
-                        // 登录走窄窗（商城面板里隐藏自家登录头部），登录后刷新。
-                        item.loginRequested.connect(function () {
-                            crealityLoginLoader.active = true
-                        })
+
+                    Loader {
+                        id: modelLibraryPageLoader
+                        anchors.fill: parent
+                        active: Backend.currentPage === Backend.tpPreferences && Backend.webEngineEnabled
+                        source: Qt.resolvedUrl("panels/ModelLibraryPanel.qml")
+                        onLoaded: {
+                            item.closed.connect(function () {
+                                Backend.requestSelectTab(Backend.tpHome)
+                            })
+                            item.loginRequested.connect(function () {
+                                if (Backend.webEngineEnabled)
+                                    crealityLoginLoader.active = true
+                            })
+                        }
+                    }
+
+                    ColumnLayout {
+                        anchors.centerIn: parent
+                        visible: Backend.currentPage === Backend.tpPreferences && !Backend.webEngineEnabled
+                        spacing: Theme.spacingMD
+
+                        Text {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: qsTr("内置浏览器组件已禁用（OWZX_ENABLE_WEBENGINE=OFF）")
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSizeLG
+                            font.bold: true
+                        }
+                        Text {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: qsTr("当前构建未启用 QtWebEngine，核心 3D 切片与 AI 助手均不受影响。")
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSizeMD
+                        }
+                        CxButton {
+                            Layout.alignment: Qt.AlignHCenter
+                            text: qsTr("返回首页")
+                            cxStyle: CxButton.Style.Secondary
+                            onClicked: Backend.requestSelectTab(Backend.tpHome)
+                        }
                     }
                 }
             }
@@ -1277,16 +1305,8 @@ ApplicationWindow {
             }
         }
 
-        // WebEngine 聊天面板懒加载：Chromium 进程树只在首次打开侧栏时启动
-        // （首开 +~1s），关闭仅隐藏不销毁，重开即恢复。
-        // source (not inline sourceComponent): an inline component reference
-        // forces main.qml to resolve the ChatSidebar type — and therefore
-        // `import QtWebEngine` — at parse time, so a missing WebEngine plugin
-        // aborts the WHOLE application load. With a source URL the import
-        // failure only puts this Loader into the Error state; the rest of the
-        // app keeps running (the degradation this comment block always
-        // promised). main_qml.cpp skips QtWebEngineQuick::initialize() under
-        // OWZX_DISABLE_WEBENGINE=1, which must be paired with this.
+        // Native QtQuick AI chat sidebar (lazy-loaded on first open; zero
+        // WebEngine/Chromium or Python sidecar overhead).
         Loader {
             id: aiChatPanelLoader
             active: root.aiChatOpen

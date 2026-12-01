@@ -1,13 +1,15 @@
 #pragma once
 
-// AiViewModel — OWzx-only AI assistant chat state (decision record:
-// docs/ai-control.md). Bridges AiAgentService events into a QML-ready
-// message list (user bubbles, assistant text, tool cards, permission cards)
-// and forwards user actions back (send / cancel / reset / answer permission).
+// AiViewModel -- OWzx-only AI assistant chat state (decision record:
+// docs/ai-control.md). Bridges NativeAiAgentRuntime events into a QML-ready
+// message list (user bubbles, streaming assistant text, tool cards,
+// permission cards) and forwards user actions back (send / cancel / reset /
+// answer permission).
 //
 // Message entry shape (QVariantMap):
 //   kind: "user" | "assistant" | "tool" | "permission" | "error"
 //   text: user/assistant/error message text
+//   streaming: bool (true while assistantDelta tokens are arriving)
 //   toolName / toolInput / toolOk / toolSummary : raw tool card fields
 //   toolLabel / toolDetail / riskText / readOnly : human-facing presentation
 //     fields (Chinese action name, plain-language parameter summary,
@@ -22,27 +24,27 @@
 #include <QObject>
 #include <QVariantList>
 
-#include "core/ai/AiAgentService.h"
-
-class AiAgentService;
+#include "core/ai/NativeAiAgentRuntime.h"
 
 class AiViewModel final : public QObject {
   Q_OBJECT
   Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)
+  Q_PROPERTY(QVariantList suggestionPrompts READ suggestionPrompts CONSTANT)
   Q_PROPERTY(bool busy READ busy NOTIFY messagesChanged)
   Q_PROPERTY(bool available READ available NOTIFY messagesChanged)
   Q_PROPERTY(bool enabled READ enabled NOTIFY messagesChanged)
-  Q_PROPERTY(bool installed READ installed NOTIFY messagesChanged)
+  Q_PROPERTY(bool installed READ installed CONSTANT)
 
  public:
-  explicit AiViewModel(AiAgentService *service, QObject *parent = nullptr);
+  explicit AiViewModel(OWzx::NativeAiAgentRuntime *service, QObject *parent = nullptr);
 
   QVariantList messages() const;
+  QVariantList suggestionPrompts() const;
   bool busy() const;
-  bool available() const;  // sidecar installed + service running + ready
+  bool available() const;
   bool enabled() const { return enabled_; }
-  bool installed() const;  // optional ai_sidecar package present on disk
-  void setEnabled(bool enabled);  // host calls on preferences change
+  bool installed() const { return true; }
+  void setEnabled(bool enabled);
 
   Q_INVOKABLE bool sendMessage(const QString &text);
   Q_INVOKABLE void cancelTurn();
@@ -54,8 +56,9 @@ class AiViewModel final : public QObject {
 
  private:
   void appendEntry(const QVariantMap &entry);
+  void finalizeStreamingBubble();
 
-  AiAgentService *service_ = nullptr;
+  OWzx::NativeAiAgentRuntime *service_ = nullptr;
   QVariantList messages_;
   bool enabled_ = false;
 };

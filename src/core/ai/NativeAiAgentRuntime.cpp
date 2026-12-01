@@ -1,0 +1,875 @@
+#include "core/ai/NativeAiAgentRuntime.h"
+
+#include "core/ai/AppToolRegistry.h"
+
+#include <QJsonDocument>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QUuid>
+
+namespace OWzx
+{
+
+namespace
+{
+
+constexpr const char *kRuntimeVersion = "native-cpp-1.0";
+
+QString defaultBaseUrl()
+{
+  return QStringLiteral("https://open.bigmodel.cn/api/anthropic");
+}
+
+QString defaultSystemPrompt()
+{
+  return QStringLiteral(
+      "You are the built-in AI assistant inside OWzx Slicer (a 3D printing slicer). "
+      "Help the user inspect scenes, adjust print/filament/printer presets, arrange plates, "
+      "slice models, and operate the application using the provided tools. "
+      "Prefer concise, actionable answers in the user's language. "
+      "Before executing destructive actions, let the application confirmation flow approve them.");
+}
+
+QJsonObject parseObjectOrWrapRaw(const QString &raw)
+{
+  if (raw.trimmed().isEmpty())
+    return {};
+  QJsonParseError err{};
+  const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8(), &err);
+  if (err.error == QJsonParseError::NoError && doc.isObject())
+    return doc.object();
+  return {};
+}
+
+QString extractHttpErrorMessage(const QByteArray &rawBody, int httpStatus, const QString &fallback)
+{
+  if (!rawBody.isEmpty()) {
+    const QJsonDocument doc = QJsonDocument::fromJson(rawBody);
+    if (doc.isObject()) {
+      const QJsonObject root = doc.object();
+      if (root.value(QStringLiteral("error")).isObject()) {
+        const QString msg = root.value(QStringLiteral("error")).toObject()
+                                .value(QStringLiteral("message")).toString().trimmed();
+        if (!msg.isEmpty())
+          return QStringLiteral("HTTP %1: %2").arg(httpStatus).arg(msg);
+      }
+      const QString msg = root.value(QStringLiteral("message")).toString().trimmed();
+      if (!msg.isEmpty())
+        return QStringLiteral("HTTP %1: %2").arg(httpStatus).arg(msg);
+    }
+  }
+  if (!fallback.isEmpty())
+    return httpStatus > 0 ? QStringLiteral("HTTP %1: %2").arg(httpStatus).arg(fallback) : fallback;
+  return QStringLiteral("HTTP %1").arg(httpStatus);
+}
+
+} // namespace
+
+// ── AnthropicSseParser ──────────────────────────────────────────────────────
+
+void AnthropicSseParser::reset()
+{
+  m_buffer.clear();
+  m_blocks.clear();
+  m_toolBlockOrder.clear();
+  m_assistantText.clear();
+  m_stopReason.clear();
+  m_errorMessage.clear();
+  m_hasError = false;
+}
+
+void AnthropicSseParser::feed(const QByteArray &chunk, const TextDeltaCallback &onTextDelta)
+{
+  if (chunk.isEmpty())
+    return;
+  m_buffer.append(chunk);
+  // Normalize CRLF to LF for uniform SSE delimiter scanning.
+  m_buffer.replace("\r\n", "\n");
+
+  int sep = -1;
+  while ((sep = m_buffer.indexOf("\n\n")) >= 0) {
+    const QByteArray block = m_buffer.left(sep);
+    m_buffer.remove(0, sep + 2);
+    if (!block.trimmed().isEmpty())
+      processEventBlock(block, onTextDelta);
+  }
+}
+
+void AnthropicSseParser::processEventBlock(const QByteArray &block,
+                                           const TextDeltaCallback &onTextDelta)
+{
+  QString eventType;
+  QByteArray dataPayload;
+  const QList<QByteArray> lines = block.split('\n');
+  for (const QByteArray &rawLine : lines) {
+    if (rawLine.startsWith("event:")) {
+      eventType = QString::fromUtf8(rawLine.mid(6).trimmed());
+    } else if (rawLine.startsWith("data:")) {
+      QByteArray piece = rawLine.mid(5);
+      if (piece.startsWith(' '))
+        piece.remove(0, 1);
+      if (!dataPayload.isEmpty())
+        dataPayload.append('\n');
+      dataPayload.append(piece);
+    }
+  }
+  if (dataPayload.isEmpty() || dataPayload == "[DONE]")
+    return;
+
+  QJsonParseError parseErr{};
+  const QJsonDocument doc = QJsonDocument::fromJson(dataPayload, &parseErr);
+  if (parseErr.error != QJsonParseError::NoError || !doc.isObject())
+    return;
+  handleDataJson(eventType, doc.object(), onTextDelta);
+}
+
+void AnthropicSseParser::handleDataJson(const QString &eventType,
+                                        const QJsonObject &obj,
+                                        const TextDeltaCallback &onTextDelta)
+{
+  const QString type = !eventType.isEmpty()
+      ? eventType
+      : obj.value(QStringLiteral("type")).toString();
+
+  if (type == QLatin1String("content_block_start")) {
+    const int index = obj.value(QStringLiteral("index")).toInt(m_blocks.size());
+    const QJsonObject cb = obj.value(QStringLiteral("content_block")).toObject();
+    BlockState state;
+    state.type = cb.value(QStringLiteral("type")).toString();
+    if (state.type == QLatin1String("tool_use")) {
+      state.id = cb.value(QStringLiteral("id")).toString();
+      state.name = cb.value(QStringLiteral("name")).toString();
+      if (cb.value(QStringLiteral("input")).isObject())
+        state.initialInput = cb.value(QStringLiteral("input")).toObject();
+      if (!m_toolBlockOrder.contains(index))
+        m_toolBlockOrder.append(index);
+    } else if (state.type == QLatin1String("text")) {
+      const QString initialText = cb.value(QStringLiteral("text")).toString();
+      if (!initialText.isEmpty()) {
+        m_assistantText.append(initialText);
+        if (onTextDelta)
+          onTextDelta(initialText);
+      }
+    }
+    m_blocks.insert(index, std::move(state));
+  } else if (type == QLatin1String("content_block_delta")) {
+    const int index = obj.value(QStringLiteral("index")).toInt(0);
+    const QJsonObject delta = obj.value(QStringLiteral("delta")).toObject();
+    const QString deltaType = delta.value(QStringLiteral("type")).toString();
+    if (deltaType == QLatin1String("text_delta")) {
+      const QString text = delta.value(QStringLiteral("text")).toString();
+      if (!text.isEmpty()) {
+        m_assistantText.append(text);
+        if (onTextDelta)
+          onTextDelta(text);
+      }
+    } else if (deltaType == QLatin1String("input_json_delta")) {
+      const QString partial = delta.value(QStringLiteral("partial_json")).toString();
+      if (m_blocks.contains(index))
+        m_blocks[index].rawJson.append(partial);
+    }
+  } else if (type == QLatin1String("message_delta")) {
+    const QJsonObject delta = obj.value(QStringLiteral("delta")).toObject();
+    const QString reason = delta.value(QStringLiteral("stop_reason")).toString();
+    if (!reason.isEmpty())
+      m_stopReason = reason;
+  } else if (type == QLatin1String("error")) {
+    m_hasError = true;
+    const QJsonObject errObj = obj.value(QStringLiteral("error")).toObject();
+    m_errorMessage = errObj.value(QStringLiteral("message")).toString();
+    if (m_errorMessage.isEmpty())
+      m_errorMessage = QStringLiteral("Anthropic stream error");
+  }
+}
+
+SseTurnParseResult AnthropicSseParser::finalize()
+{
+  if (!m_buffer.trimmed().isEmpty()) {
+    processEventBlock(m_buffer, {});
+    m_buffer.clear();
+  }
+  SseTurnParseResult res;
+  res.assistantText = m_assistantText;
+  res.stopReason = m_stopReason;
+  res.errorMessage = m_errorMessage;
+  res.hasError = m_hasError;
+  for (int index : m_toolBlockOrder) {
+    const BlockState st = m_blocks.value(index);
+    if (st.type != QLatin1String("tool_use") || st.name.isEmpty())
+      continue;
+    ParsedToolCall call;
+    call.id = st.id.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : st.id;
+    call.name = st.name;
+    call.rawArguments = st.rawJson;
+    call.input = !st.rawJson.trimmed().isEmpty()
+        ? parseObjectOrWrapRaw(st.rawJson)
+        : st.initialInput;
+    res.toolCalls.append(std::move(call));
+  }
+  return res;
+}
+
+// ── OpenAiSseParser ─────────────────────────────────────────────────────────
+
+void OpenAiSseParser::reset()
+{
+  m_buffer.clear();
+  m_tools.clear();
+  m_toolOrder.clear();
+  m_assistantText.clear();
+  m_finishReason.clear();
+  m_errorMessage.clear();
+  m_hasError = false;
+}
+
+void OpenAiSseParser::feed(const QByteArray &chunk, const TextDeltaCallback &onTextDelta)
+{
+  if (chunk.isEmpty())
+    return;
+  m_buffer.append(chunk);
+  m_buffer.replace("\r\n", "\n");
+
+  int nl = -1;
+  while ((nl = m_buffer.indexOf('\n')) >= 0) {
+    const QByteArray line = m_buffer.left(nl);
+    m_buffer.remove(0, nl + 1);
+    if (!line.trimmed().isEmpty())
+      processLine(line, onTextDelta);
+  }
+}
+
+void OpenAiSseParser::processLine(const QByteArray &line, const TextDeltaCallback &onTextDelta)
+{
+  if (!line.startsWith("data:"))
+    return;
+  QByteArray payload = line.mid(5).trimmed();
+  if (payload.isEmpty() || payload == "[DONE]")
+    return;
+
+  QJsonParseError parseErr{};
+  const QJsonDocument doc = QJsonDocument::fromJson(payload, &parseErr);
+  if (parseErr.error != QJsonParseError::NoError || !doc.isObject())
+    return;
+
+  const QJsonObject root = doc.object();
+  if (root.contains(QStringLiteral("error")) && root.value(QStringLiteral("error")).isObject()) {
+    m_hasError = true;
+    m_errorMessage = root.value(QStringLiteral("error")).toObject()
+                         .value(QStringLiteral("message")).toString();
+    if (m_errorMessage.isEmpty())
+      m_errorMessage = QStringLiteral("OpenAI stream error");
+    return;
+  }
+
+  const QJsonArray choices = root.value(QStringLiteral("choices")).toArray();
+  if (choices.isEmpty())
+    return;
+  const QJsonObject choice = choices.first().toObject();
+  const QString reason = choice.value(QStringLiteral("finish_reason")).toString();
+  if (!reason.isEmpty())
+    m_finishReason = reason;
+
+  const QJsonObject delta = choice.value(QStringLiteral("delta")).toObject();
+  const QString content = delta.value(QStringLiteral("content")).toString();
+  if (!content.isEmpty()) {
+    m_assistantText.append(content);
+    if (onTextDelta)
+      onTextDelta(content);
+  }
+
+  const QJsonArray toolCalls = delta.value(QStringLiteral("tool_calls")).toArray();
+  for (const QJsonValue &tcVal : toolCalls) {
+    const QJsonObject tc = tcVal.toObject();
+    const int idx = tc.value(QStringLiteral("index")).toInt(m_toolOrder.size());
+    if (!m_tools.contains(idx))
+      m_toolOrder.append(idx);
+    ToolAccum &acc = m_tools[idx];
+    const QString id = tc.value(QStringLiteral("id")).toString();
+    if (!id.isEmpty())
+      acc.id = id;
+    const QJsonObject fn = tc.value(QStringLiteral("function")).toObject();
+    const QString name = fn.value(QStringLiteral("name")).toString();
+    if (!name.isEmpty())
+      acc.name.append(name);
+    const QString args = fn.value(QStringLiteral("arguments")).toString();
+    if (!args.isEmpty())
+      acc.rawArguments.append(args);
+  }
+}
+
+SseTurnParseResult OpenAiSseParser::finalize()
+{
+  if (!m_buffer.trimmed().isEmpty()) {
+    processLine(m_buffer, {});
+    m_buffer.clear();
+  }
+  SseTurnParseResult res;
+  res.assistantText = m_assistantText;
+  res.stopReason = m_finishReason;
+  res.errorMessage = m_errorMessage;
+  res.hasError = m_hasError;
+  for (int idx : m_toolOrder) {
+    const ToolAccum acc = m_tools.value(idx);
+    if (acc.name.isEmpty())
+      continue;
+    ParsedToolCall call;
+    call.id = acc.id.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : acc.id;
+    call.name = acc.name;
+    call.rawArguments = acc.rawArguments;
+    call.input = parseObjectOrWrapRaw(acc.rawArguments);
+    res.toolCalls.append(std::move(call));
+  }
+  return res;
+}
+
+// ── NativeAiAgentRuntime ────────────────────────────────────────────────────
+
+NativeAiAgentRuntime::NativeAiAgentRuntime(AppToolRegistry *registry, QObject *parent)
+    : QObject(parent)
+    , m_registry(registry)
+    , m_nam(new QNetworkAccessManager(this))
+    , m_sessionId(QUuid::createUuid().toString(QUuid::WithoutBraces))
+{
+}
+
+NativeAiAgentRuntime::~NativeAiAgentRuntime()
+{
+  stop();
+}
+
+void NativeAiAgentRuntime::configure(const Config &config)
+{
+  m_config = config;
+  if (m_config.baseUrl.trimmed().isEmpty())
+    m_config.baseUrl = defaultBaseUrl();
+  if (m_config.model.trimmed().isEmpty())
+    m_config.model = QStringLiteral("glm-5.3-flash");
+  emit stateChanged();
+}
+
+AiApiProtocol NativeAiAgentRuntime::resolvedProtocol() const
+{
+  if (m_config.protocol != AiApiProtocol::Auto)
+    return m_config.protocol;
+  const QString lower = m_config.baseUrl.trimmed().toLower();
+  if (lower.isEmpty() || lower.contains(QStringLiteral("anthropic"))
+      || lower.endsWith(QStringLiteral("/v1/messages"))) {
+    return AiApiProtocol::Anthropic;
+  }
+  return AiApiProtocol::OpenAi;
+}
+
+QUrl NativeAiAgentRuntime::resolvedEndpointUrl() const
+{
+  QString base = m_config.baseUrl.trimmed();
+  if (base.isEmpty())
+    base = defaultBaseUrl();
+  while (base.endsWith(QLatin1Char('/')))
+    base.chop(1);
+
+  if (resolvedProtocol() == AiApiProtocol::Anthropic) {
+    if (base.endsWith(QStringLiteral("/v1/messages"), Qt::CaseInsensitive))
+      return QUrl(base);
+    if (base.endsWith(QStringLiteral("/v1"), Qt::CaseInsensitive))
+      return QUrl(base + QStringLiteral("/messages"));
+    return QUrl(base + QStringLiteral("/v1/messages"));
+  }
+
+  if (base.endsWith(QStringLiteral("/chat/completions"), Qt::CaseInsensitive))
+    return QUrl(base);
+  if (base.endsWith(QStringLiteral("/v1"), Qt::CaseInsensitive))
+    return QUrl(base + QStringLiteral("/chat/completions"));
+  return QUrl(base + QStringLiteral("/v1/chat/completions"));
+}
+
+bool NativeAiAgentRuntime::start()
+{
+  if (m_running)
+    return true;
+  if (m_config.apiKey.trimmed().isEmpty()) {
+    emit chatError(QStringLiteral("请先在偏好设置中配置 AI API Key"));
+    return false;
+  }
+  m_running = true;
+  emit stateChanged();
+  emit runtimeReady(QString::fromLatin1(kRuntimeVersion));
+  return true;
+}
+
+void NativeAiAgentRuntime::stop()
+{
+  abortActiveRequest();
+  m_pendingTools.clear();
+  m_pendingToolCursor = 0;
+  m_currentToolOutcomes.clear();
+  m_waitingPermission = false;
+  m_waitingPermissionCallId = -1;
+  const bool wasActive = m_running || m_busy;
+  m_running = false;
+  m_busy = false;
+  if (wasActive)
+    emit stateChanged();
+}
+
+bool NativeAiAgentRuntime::sendMessage(const QString &text)
+{
+  const QString trimmed = text.trimmed();
+  if (trimmed.isEmpty())
+    return false;
+  if (!m_running && !start())
+    return false;
+  if (m_busy) {
+    emit chatError(QStringLiteral("上一轮 AI 对话仍在进行中，请先等待完成或点击停止"));
+    return false;
+  }
+
+  ConversationTurn userTurn;
+  userTurn.role = QStringLiteral("user");
+  userTurn.text = trimmed;
+  m_history.append(std::move(userTurn));
+  trimHistory();
+
+  m_busy = true;
+  m_turnDepth = 0;
+  m_turnTimer.restart();
+  emit stateChanged();
+
+  dispatchNextModelCall();
+  return true;
+}
+
+void NativeAiAgentRuntime::cancelTurn()
+{
+  if (!m_busy)
+    return;
+  abortActiveRequest();
+  m_pendingTools.clear();
+  m_pendingToolCursor = 0;
+  m_currentToolOutcomes.clear();
+  m_waitingPermission = false;
+  m_waitingPermissionCallId = -1;
+  finishTurn(false);
+}
+
+void NativeAiAgentRuntime::resetConversation()
+{
+  cancelTurn();
+  m_history.clear();
+  m_sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+  emit stateChanged();
+}
+
+void NativeAiAgentRuntime::answerPermission(int callId, bool allow)
+{
+  if (!m_waitingPermission || callId != m_waitingPermissionCallId)
+    return;
+  m_waitingPermission = false;
+  m_waitingPermissionCallId = -1;
+  if (m_pendingToolCursor < 0 || m_pendingToolCursor >= m_pendingTools.size()) {
+    finishTurn(true);
+    return;
+  }
+  const ParsedToolCall call = m_pendingTools.at(m_pendingToolCursor);
+  executeToolAndAdvance(call, !allow);
+}
+
+void NativeAiAgentRuntime::abortActiveRequest()
+{
+  ++m_requestToken;
+  if (m_activeTestAbort) {
+    auto fn = std::move(m_activeTestAbort);
+    m_activeTestAbort = nullptr;
+    fn();
+  }
+  if (m_activeReply) {
+    QNetworkReply *reply = m_activeReply.data();
+    m_activeReply.clear();
+    reply->disconnect(this);
+    reply->abort();
+    reply->deleteLater();
+  }
+}
+
+QString NativeAiAgentRuntime::effectiveSystemPrompt() const
+{
+  return m_config.systemPrompt.trimmed().isEmpty()
+      ? defaultSystemPrompt()
+      : m_config.systemPrompt;
+}
+
+void NativeAiAgentRuntime::trimHistory()
+{
+  while (m_history.size() > kMaxHistoryMessages) {
+    m_history.removeFirst();
+    // Never leave an orphaned tool_results turn at the front of history.
+    while (!m_history.isEmpty() && m_history.first().role != QLatin1String("user"))
+      m_history.removeFirst();
+  }
+}
+
+QJsonArray NativeAiAgentRuntime::buildAnthropicTools() const
+{
+  QJsonArray out;
+  if (!m_registry)
+    return out;
+  for (const AppTool &tool : m_registry->tools()) {
+    QJsonObject entry;
+    entry.insert(QStringLiteral("name"), tool.name);
+    entry.insert(QStringLiteral("description"), tool.description);
+    QJsonObject schema = tool.inputSchema;
+    if (!schema.contains(QStringLiteral("type")))
+      schema.insert(QStringLiteral("type"), QStringLiteral("object"));
+    entry.insert(QStringLiteral("input_schema"), schema);
+    out.append(entry);
+  }
+  return out;
+}
+
+QJsonArray NativeAiAgentRuntime::buildOpenAiTools() const
+{
+  QJsonArray out;
+  if (!m_registry)
+    return out;
+  for (const AppTool &tool : m_registry->tools()) {
+    QJsonObject fn;
+    fn.insert(QStringLiteral("name"), tool.name);
+    fn.insert(QStringLiteral("description"), tool.description);
+    QJsonObject schema = tool.inputSchema;
+    if (!schema.contains(QStringLiteral("type")))
+      schema.insert(QStringLiteral("type"), QStringLiteral("object"));
+    fn.insert(QStringLiteral("parameters"), schema);
+
+    QJsonObject entry;
+    entry.insert(QStringLiteral("type"), QStringLiteral("function"));
+    entry.insert(QStringLiteral("function"), fn);
+    out.append(entry);
+  }
+  return out;
+}
+
+QJsonArray NativeAiAgentRuntime::buildAnthropicMessages() const
+{
+  QJsonArray msgs;
+  for (const ConversationTurn &turn : m_history) {
+    if (turn.role == QLatin1String("user")) {
+      QJsonObject msg;
+      msg.insert(QStringLiteral("role"), QStringLiteral("user"));
+      msg.insert(QStringLiteral("content"), turn.text);
+      msgs.append(msg);
+    } else if (turn.role == QLatin1String("assistant")) {
+      QJsonArray blocks;
+      if (!turn.text.isEmpty()) {
+        QJsonObject tb;
+        tb.insert(QStringLiteral("type"), QStringLiteral("text"));
+        tb.insert(QStringLiteral("text"), turn.text);
+        blocks.append(tb);
+      }
+      for (const ParsedToolCall &tc : turn.toolCalls) {
+        QJsonObject ub;
+        ub.insert(QStringLiteral("type"), QStringLiteral("tool_use"));
+        ub.insert(QStringLiteral("id"), tc.id);
+        ub.insert(QStringLiteral("name"), tc.name);
+        ub.insert(QStringLiteral("input"), tc.input);
+        blocks.append(ub);
+      }
+      QJsonObject msg;
+      msg.insert(QStringLiteral("role"), QStringLiteral("assistant"));
+      msg.insert(QStringLiteral("content"), blocks);
+      msgs.append(msg);
+    } else if (turn.role == QLatin1String("tool_results")) {
+      QJsonArray blocks;
+      for (const auto &res : turn.toolResults) {
+        QJsonObject rb;
+        rb.insert(QStringLiteral("type"), QStringLiteral("tool_result"));
+        rb.insert(QStringLiteral("tool_use_id"), res.toolCallId);
+        rb.insert(QStringLiteral("content"), res.contentJson);
+        if (res.isError)
+          rb.insert(QStringLiteral("is_error"), true);
+        blocks.append(rb);
+      }
+      QJsonObject msg;
+      msg.insert(QStringLiteral("role"), QStringLiteral("user"));
+      msg.insert(QStringLiteral("content"), blocks);
+      msgs.append(msg);
+    }
+  }
+  return msgs;
+}
+
+QJsonArray NativeAiAgentRuntime::buildOpenAiMessages() const
+{
+  QJsonArray msgs;
+  {
+    QJsonObject sys;
+    sys.insert(QStringLiteral("role"), QStringLiteral("system"));
+    sys.insert(QStringLiteral("content"), effectiveSystemPrompt());
+    msgs.append(sys);
+  }
+  for (const ConversationTurn &turn : m_history) {
+    if (turn.role == QLatin1String("user")) {
+      QJsonObject msg;
+      msg.insert(QStringLiteral("role"), QStringLiteral("user"));
+      msg.insert(QStringLiteral("content"), turn.text);
+      msgs.append(msg);
+    } else if (turn.role == QLatin1String("assistant")) {
+      QJsonObject msg;
+      msg.insert(QStringLiteral("role"), QStringLiteral("assistant"));
+      if (!turn.text.isEmpty())
+        msg.insert(QStringLiteral("content"), turn.text);
+      else
+        msg.insert(QStringLiteral("content"), QJsonValue::Null);
+      if (!turn.toolCalls.isEmpty()) {
+        QJsonArray tcs;
+        for (const ParsedToolCall &tc : turn.toolCalls) {
+          QJsonObject fn;
+          fn.insert(QStringLiteral("name"), tc.name);
+          fn.insert(QStringLiteral("arguments"),
+                    QString::fromUtf8(QJsonDocument(tc.input).toJson(QJsonDocument::Compact)));
+          QJsonObject item;
+          item.insert(QStringLiteral("id"), tc.id);
+          item.insert(QStringLiteral("type"), QStringLiteral("function"));
+          item.insert(QStringLiteral("function"), fn);
+          tcs.append(item);
+        }
+        msg.insert(QStringLiteral("tool_calls"), tcs);
+      }
+      msgs.append(msg);
+    } else if (turn.role == QLatin1String("tool_results")) {
+      for (const auto &res : turn.toolResults) {
+        QJsonObject msg;
+        msg.insert(QStringLiteral("role"), QStringLiteral("tool"));
+        msg.insert(QStringLiteral("tool_call_id"), res.toolCallId);
+        msg.insert(QStringLiteral("content"), res.contentJson);
+        msgs.append(msg);
+      }
+    }
+  }
+  return msgs;
+}
+
+QByteArray NativeAiAgentRuntime::buildRequestPayload(AiApiProtocol proto) const
+{
+  QJsonObject root;
+  root.insert(QStringLiteral("model"), m_config.model);
+  root.insert(QStringLiteral("stream"), true);
+
+  if (proto == AiApiProtocol::Anthropic) {
+    root.insert(QStringLiteral("max_tokens"), 4096);
+    root.insert(QStringLiteral("system"), effectiveSystemPrompt());
+    root.insert(QStringLiteral("messages"), buildAnthropicMessages());
+    const QJsonArray tools = buildAnthropicTools();
+    if (!tools.isEmpty())
+      root.insert(QStringLiteral("tools"), tools);
+  } else {
+    root.insert(QStringLiteral("messages"), buildOpenAiMessages());
+    const QJsonArray tools = buildOpenAiTools();
+    if (!tools.isEmpty())
+      root.insert(QStringLiteral("tools"), tools);
+  }
+  return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+void NativeAiAgentRuntime::dispatchNextModelCall()
+{
+  if (!m_busy || !m_running)
+    return;
+  if (++m_turnDepth > kMaxAgentTurns) {
+    emit chatError(QStringLiteral("AI 工具调用步数超过上限（%1 轮），已安全中止").arg(kMaxAgentTurns));
+    finishTurn(true);
+    return;
+  }
+
+  m_activeProtocol = resolvedProtocol();
+  m_rawResponseBody.clear();
+  m_anthropicParser.reset();
+  m_openAiParser.reset();
+
+  const QUrl url = resolvedEndpointUrl();
+  const QByteArray body = buildRequestPayload(m_activeProtocol);
+
+  QList<QPair<QByteArray, QByteArray>> headers;
+  headers.emplace_back(QByteArrayLiteral("Content-Type"), QByteArrayLiteral("application/json"));
+  headers.emplace_back(QByteArrayLiteral("Accept"), QByteArrayLiteral("text/event-stream"));
+  if (m_activeProtocol == AiApiProtocol::Anthropic) {
+    headers.emplace_back(QByteArrayLiteral("x-api-key"), m_config.apiKey.toUtf8());
+    headers.emplace_back(QByteArrayLiteral("anthropic-version"), QByteArrayLiteral("2023-06-01"));
+  } else {
+    headers.emplace_back(QByteArrayLiteral("Authorization"),
+                         QByteArrayLiteral("Bearer ") + m_config.apiKey.toUtf8());
+  }
+
+  const quint64 token = ++m_requestToken;
+  auto onChunk = [this, token](const QByteArray &chunk) {
+    if (token != m_requestToken || !m_busy)
+      return;
+    m_rawResponseBody.append(chunk);
+    auto deltaCb = [this](const QString &delta) {
+      emit assistantDelta(delta);
+    };
+    if (m_activeProtocol == AiApiProtocol::Anthropic)
+      m_anthropicParser.feed(chunk, deltaCb);
+    else
+      m_openAiParser.feed(chunk, deltaCb);
+  };
+  auto onFinished = [this, token](int httpStatus, const QString &networkError) {
+    if (token != m_requestToken || !m_busy)
+      return;
+    onStreamCompleted(httpStatus, networkError);
+  };
+
+  if (m_testSender) {
+    m_activeTestAbort = m_testSender(url, headers, body, std::move(onChunk), std::move(onFinished));
+    return;
+  }
+
+  QNetworkRequest req(url);
+  for (const auto &kv : headers)
+    req.setRawHeader(kv.first, kv.second);
+  req.setTransferTimeout(120000);
+
+  QNetworkReply *reply = m_nam->post(req, body);
+  m_activeReply = reply;
+
+  connect(reply, &QNetworkReply::readyRead, this, [reply, onChunk]() {
+    const QByteArray bytes = reply->readAll();
+    if (!bytes.isEmpty())
+      onChunk(bytes);
+  });
+  connect(reply, &QNetworkReply::finished, this, [this, reply, token, onChunk, onFinished]() {
+    if (m_activeReply == reply)
+      m_activeReply.clear();
+    const QByteArray tail = reply->readAll();
+    if (!tail.isEmpty() && token == m_requestToken)
+      onChunk(tail);
+    const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QString netErr = (reply->error() != QNetworkReply::NoError)
+        ? reply->errorString()
+        : QString();
+    reply->deleteLater();
+    onFinished(httpStatus, netErr);
+  });
+}
+
+void NativeAiAgentRuntime::onStreamCompleted(int httpStatus, const QString &networkError)
+{
+  if (!networkError.isEmpty() || (httpStatus > 0 && httpStatus >= 400)) {
+    emit chatError(extractHttpErrorMessage(m_rawResponseBody, httpStatus, networkError));
+    finishTurn(true);
+    return;
+  }
+
+  const SseTurnParseResult parsed = (m_activeProtocol == AiApiProtocol::Anthropic)
+      ? m_anthropicParser.finalize()
+      : m_openAiParser.finalize();
+
+  if (parsed.hasError) {
+    emit chatError(parsed.errorMessage);
+    finishTurn(true);
+    return;
+  }
+
+  if (!parsed.assistantText.isEmpty())
+    emit assistantTextChanged(parsed.assistantText);
+
+  ConversationTurn assistantTurn;
+  assistantTurn.role = QStringLiteral("assistant");
+  assistantTurn.text = parsed.assistantText;
+  assistantTurn.toolCalls = parsed.toolCalls;
+  if (!assistantTurn.text.isEmpty() || !assistantTurn.toolCalls.isEmpty())
+    m_history.append(std::move(assistantTurn));
+
+  if (parsed.toolCalls.isEmpty()) {
+    finishTurn(false);
+    return;
+  }
+
+  m_pendingTools = parsed.toolCalls;
+  m_pendingToolCursor = 0;
+  m_currentToolOutcomes.clear();
+  processNextPendingTool();
+}
+
+bool NativeAiAgentRuntime::isToolDestructive(const QString &toolName) const
+{
+  if (!m_registry)
+    return false;
+  for (const AppTool &tool : m_registry->tools()) {
+    if (tool.name == toolName)
+      return tool.destructive;
+  }
+  return false;
+}
+
+void NativeAiAgentRuntime::processNextPendingTool()
+{
+  if (!m_busy)
+    return;
+  if (m_pendingToolCursor >= m_pendingTools.size()) {
+    ConversationTurn resultsTurn;
+    resultsTurn.role = QStringLiteral("tool_results");
+    resultsTurn.toolResults = m_currentToolOutcomes;
+    m_history.append(std::move(resultsTurn));
+    trimHistory();
+    m_pendingTools.clear();
+    m_pendingToolCursor = 0;
+    m_currentToolOutcomes.clear();
+    dispatchNextModelCall();
+    return;
+  }
+
+  const ParsedToolCall &call = m_pendingTools.at(m_pendingToolCursor);
+  emit toolUseStarted(call.id, call.name, call.input);
+
+  if (isToolDestructive(call.name)) {
+    m_waitingPermission = true;
+    m_waitingPermissionCallId = m_nextPermissionCallId++;
+    emit permissionRequested(m_waitingPermissionCallId, call.name, call.input);
+    return;
+  }
+
+  executeToolAndAdvance(call, false);
+}
+
+void NativeAiAgentRuntime::executeToolAndAdvance(const ParsedToolCall &call, bool deniedByUser)
+{
+  ConversationTurn::ToolOutcome outcome;
+  outcome.toolCallId = call.id;
+  outcome.toolName = call.name;
+
+  if (deniedByUser) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("ok"), false);
+    obj.insert(QStringLiteral("error"), QStringLiteral("User denied destructive action"));
+    outcome.contentJson = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    outcome.isError = true;
+    emit toolUseFinished(call.id, false, QStringLiteral("用户已拒绝此操作"));
+  } else if (!m_registry) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("ok"), false);
+    obj.insert(QStringLiteral("error"), QStringLiteral("Tool registry unavailable"));
+    outcome.contentJson = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    outcome.isError = true;
+    emit toolUseFinished(call.id, false, QStringLiteral("工具注册表不可用"));
+  } else {
+    const AppToolResult res = m_registry->execute(call.name, call.input);
+    outcome.contentJson = QString::fromUtf8(
+        QJsonDocument(res.toJson()).toJson(QJsonDocument::Compact));
+    outcome.isError = !res.ok;
+    emit toolUseFinished(call.id, res.ok, outcome.contentJson);
+  }
+
+  m_currentToolOutcomes.append(std::move(outcome));
+  ++m_pendingToolCursor;
+  processNextPendingTool();
+}
+
+void NativeAiAgentRuntime::finishTurn(bool isError)
+{
+  const int elapsed = m_turnTimer.isValid() ? int(m_turnTimer.elapsed()) : 0;
+  m_busy = false;
+  emit stateChanged();
+  emit turnFinished(isError, elapsed, m_sessionId);
+}
+
+} // namespace OWzx
