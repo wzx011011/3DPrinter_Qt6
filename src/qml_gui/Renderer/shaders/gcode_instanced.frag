@@ -1,0 +1,128 @@
+#version 440
+
+// Studio Satin PBR fragment shader paired with gcode_instanced.vert.
+// Shares exact CameraBlock layout and print-volume boundary evaluation with model_lit.frag.
+
+layout(location = 0) in vec4 vColor;
+layout(location = 1) in vec2 vIntensity;
+layout(location = 2) in vec3 vWorldPos;
+layout(location = 3) in vec3 vEyeNormal;
+layout(location = 4) in vec3 vEyePos;
+layout(location = 5) in vec3 vWorldNormal;
+
+layout(std140, binding = 0) uniform CameraBlock
+{
+  mat4 mvp;                 // offset 0
+  vec4 gizmoCenter;         // offset 64
+  mat4 view;                // offset 80
+  float printVolumeType;    // offset 144
+  vec4 printVolumeXyData;   // offset 160
+  vec2 printVolumeZData;    // offset 176
+  float emissionFactor;     // offset 184
+  float mixTarget;          // offset 188
+};
+
+layout(location = 0) out vec4 fragColor;
+
+const vec3 ZERO = vec3(0.0, 0.0, 0.0);
+const vec3 WHITE = vec3(1.0, 1.0, 1.0);
+const float PI = 3.14159265;
+
+const vec3 KEY_DIR = normalize(vec3(-0.42, 0.62, 0.66));
+const vec3 KEY_COLOR = vec3(1.00, 0.99, 0.97) * 0.84;
+const vec3 FILL_DIR = normalize(vec3(0.72, 0.18, 0.58));
+const vec3 FILL_COLOR = vec3(0.86, 0.92, 1.00) * 0.28;
+
+const float ROUGHNESS_KEY = 0.38;
+const float ROUGHNESS_FILL = 0.56;
+const vec3 F0_SATIN = vec3(0.055, 0.055, 0.060);
+
+float distributionGGX(float NdotH, float roughness)
+{
+  float a = roughness * roughness;
+  float a2 = a * a;
+  float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+  return a2 / max(PI * denom * denom, 0.0001);
+}
+
+float geometrySmith(float NdotV, float NdotL, float roughness)
+{
+  float r = roughness + 1.0;
+  float k = (r * r) * 0.125;
+  float gv = NdotV / max(NdotV * (1.0 - k) + k, 0.0001);
+  float gl = NdotL / max(NdotL * (1.0 - k) + k, 0.0001);
+  return gv * gl;
+}
+
+vec3 fresnelSchlick(float cosTheta, vec3 F0)
+{
+  float f = pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+  return F0 + (1.0 - F0) * f;
+}
+
+vec3 evalCookTorranceSpec(vec3 N, vec3 V, vec3 L, float roughness)
+{
+  float NdotL = max(dot(N, L), 0.0);
+  float NdotV = max(dot(N, V), 0.001);
+  if (NdotL <= 0.0)
+    return ZERO;
+  vec3 H = normalize(V + L);
+  float NdotH = max(dot(N, H), 0.0);
+  float VdotH = max(dot(V, H), 0.0);
+  float D = distributionGGX(NdotH, roughness);
+  float G = geometrySmith(NdotV, NdotL, roughness);
+  vec3 F = fresnelSchlick(VdotH, F0_SATIN);
+  return (D * G * F) / max(4.0 * NdotV * NdotL, 0.001) * NdotL;
+}
+
+void main()
+{
+  vec4 color = vColor;
+
+  vec3 pv_check_min = ZERO;
+  vec3 pv_check_max = ZERO;
+  if (printVolumeType > -0.5 && printVolumeType < 0.5) {
+    pv_check_min = vWorldPos.xyz - vec3(printVolumeXyData.x, printVolumeZData.x, printVolumeXyData.y);
+    pv_check_max = vWorldPos.xyz - vec3(printVolumeXyData.z, printVolumeZData.y, printVolumeXyData.w);
+  } else if (printVolumeType > 0.5) {
+    float delta_radius = printVolumeXyData.z - distance(vWorldPos.xz, printVolumeXyData.xy);
+    pv_check_min = vec3(delta_radius, vWorldPos.y - printVolumeZData.x, 0.0);
+    pv_check_max = vec3(0.0, vWorldPos.y - printVolumeZData.y, 0.0);
+  }
+  const vec3 pvMixTarget = (mixTarget > 0.5) ? WHITE : ZERO;
+  color.rgb = (any(lessThan(pv_check_min, ZERO)) || any(greaterThan(pv_check_max, ZERO)))
+      ? mix(color.rgb, pvMixTarget, 0.3333)
+      : color.rgb;
+
+  vec3 V = normalize(-vEyePos);
+  float enLen = length(vEyeNormal);
+  vec3 N = (enLen > 0.00001) ? (vEyeNormal / enLen) : vec3(0.0, 0.0, 1.0);
+  float wnLen = length(vWorldNormal);
+  vec3 worldN = (wnLen > 0.00001) ? (vWorldNormal / wnLen) : vec3(0.0, 1.0, 0.0);
+  if (dot(N, V) < 0.0) {
+    N = -N;
+    worldN = -worldN;
+  }
+
+  float hemi = clamp(worldN.y * 0.5 + 0.5, 0.0, 1.0);
+  vec3 ambientColor = mix(vec3(0.16, 0.16, 0.19), vec3(0.40, 0.42, 0.46), hemi);
+  vec3 shaded = color.rgb * ambientColor;
+
+  float rawKey = dot(N, KEY_DIR);
+  float keyDiff = max(rawKey, 0.0) * 0.90 + max(rawKey * 0.5 + 0.5, 0.0) * 0.10;
+  vec3 keySpec = evalCookTorranceSpec(N, V, KEY_DIR, ROUGHNESS_KEY);
+  shaded += (color.rgb * keyDiff + keySpec * 1.10) * KEY_COLOR;
+
+  float fillDiff = max(dot(N, FILL_DIR), 0.0);
+  vec3 fillSpec = evalCookTorranceSpec(N, V, FILL_DIR, ROUGHNESS_FILL);
+  shaded += (color.rgb * fillDiff + fillSpec * 0.50) * FILL_COLOR;
+
+  float NdotV = max(dot(N, V), 0.0);
+  float rim = pow(1.0 - NdotV, 3.0) * smoothstep(-0.2, 0.7, worldN.y) * 0.14;
+  shaded += vec3(0.90, 0.95, 1.00) * rim;
+
+  shaded += color.rgb * (emissionFactor + vIntensity.x * 0.0);
+
+  vec3 shoulder = shaded / (vec3(1.0) + max(shaded - vec3(0.88), ZERO) * 0.50);
+  fragColor = vec4(shoulder, color.a);
+}

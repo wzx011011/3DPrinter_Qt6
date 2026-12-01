@@ -234,6 +234,9 @@ void RhiViewportRenderer::initialize(QRhiCommandBuffer *cb)
   m_assemblyMeasureTriBufferUploaded = false;
   m_assemblyMeasureValueBufferUploaded = false;
   m_previewSegmentBufferUploaded = false;
+  m_previewTemplateUploaded = false;
+  m_previewUniformDirty = true;
+  m_previewLineDirty = true;
   // Phase 238 (PREV-02): tool marker re-upload on rebuild.
   m_toolMarkerBufferUploaded = false;
   // P15.5 (SINK)/P15.7 (AXES)/P15.8 (BOLDGRID): derived bed buffers follow
@@ -504,6 +507,7 @@ void RhiViewportRenderer::releaseRenderPassDependentResources()
   m_groundShadowQuadPipeline.reset();
   m_plateIconPipeline.reset();
   m_previewLitPipeline.reset();
+  m_previewInstancedPipeline.reset();
   m_modelLitPipeline.reset();
   m_modelLitBlendPipeline.reset();
   if (m_modelP3Pipeline) {
@@ -699,6 +703,14 @@ void RhiViewportRenderer::releaseResources()
   // v5.16 (NAVIGATOR): overlay cube buffer.
   m_navigatorFillBuffer.reset();
   resetPreviewGpuState(true);
+  m_previewTemplateBuffer.reset();
+  m_previewTemplateBufferBytes = 0;
+  m_previewTemplateUploaded = false;
+  m_previewUniformBuffer.reset();
+  m_previewUniformBufferBytes = 0;
+  m_previewInstancedSrb.reset();
+  m_previewInstancedPipeline.reset();
+  m_syncedPreviewGeometryRevision = 0;
   // Phase 238 (PREV-02): drop the preview tool-marker GPU buffer with the
   // rest of the scene resources. (O1: the ghost shell has no buffer of its
   // own anymore; the batch tint state rides the m_batch* lifecycle below.)

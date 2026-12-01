@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <vector>
+#include "core/rendering/SceneRenderStore.h"
 #include "core/rendering/TickCodeTypes.h"
 #include "core/services/PreviewRenderPackage.h"
 
@@ -27,11 +28,6 @@ class ProjectService;
 namespace Slic3r
 {
 struct GCodeProcessorResult;
-}
-
-namespace OWzx
-{
-  class SceneRenderStore;
 }
 
 class PreviewViewModel final : public QObject
@@ -269,8 +265,9 @@ public:
   // SceneRenderStore instead of crossing QML as a QByteArray binding.
   void setSceneRenderStore(OWzx::SceneRenderStore *store);
   OWzx::SceneRenderStore *sceneRenderStore() const { return m_sceneRenderStore; }
-  // C++-only accessor retained for unit tests inspecting packed GCV1 output.
-  const QByteArray &gcodePreviewData() const { return gcodePreviewData_; }
+  // C++-only accessor retained for unit tests inspecting packed GCV1 output
+  // (materialized lazily on demand from activePackage_).
+  const QByteArray &gcodePreviewData() const;
   int gcodeLineCount() const { return gcodeLineCount_; }
   int currentGcodeLine() const { return currentGcodeLine_; }
   int currentGcodeRowIndex() const { return currentGcodeRowIndex_; }
@@ -602,6 +599,7 @@ private:
   const std::vector<OWzx::PreviewSegment> &activeSegments() const;
   const std::vector<float> &activeMoveAccumulatedTime() const;
 
+  OWzx::PreviewViewState buildPreviewViewState(bool fullColor, float minV, float maxV) const;
   void publishCurrentPreviewToStore();
 
   ProjectService *projectService_ = nullptr;
@@ -620,7 +618,11 @@ private:
   bool singleLayer_ = false;
   int moveCount_ = 0;
   int currentMove_ = 0;
-  QByteArray gcodePreviewData_;
+  mutable QByteArray gcodePreviewData_;
+  mutable bool gcv1Dirty_ = false;
+  bool m_lastPackFullColor = true;
+  bool hasRenderablePreview_ = false;
+  OWzx::PreviewViewState m_lastViewState;
   QVariantList legendItems_;
   int m_legendType = 0;
   QString m_legendGradMinLabel;

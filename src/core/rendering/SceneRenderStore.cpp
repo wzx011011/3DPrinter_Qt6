@@ -2,6 +2,7 @@
 
 #include "PickingPrimitives.h"
 #include "PickingRaycaster.h"
+#include "core/services/PreviewRenderPackage.h"
 
 #include <QMutexLocker>
 
@@ -304,6 +305,11 @@ quint64 SceneRenderStore::previewRevision() const
   return previewSnapshot_ ? previewSnapshot_->revision : 0;
 }
 
+bool PreviewPayloadSnapshot::isEmpty() const
+{
+  return (!package || package->segments.empty()) && packedGcv1Data.isEmpty();
+}
+
 void SceneRenderStore::publishPreviewSnapshot(
     std::shared_ptr<const PreviewRenderPackage> package,
     const QByteArray &packedGcv1Data)
@@ -314,8 +320,48 @@ void SceneRenderStore::publishPreviewSnapshot(
     auto next = std::make_shared<PreviewPayloadSnapshot>();
     rev = ++nextPreviewRevision_;
     next->revision = rev;
+    next->geometryRevision = ++nextPreviewGeometryRevision_;
     next->package = std::move(package);
     next->packedGcv1Data = packedGcv1Data;
+    previewSnapshot_ = std::move(next);
+  }
+  emit previewSnapshotChanged(rev);
+}
+
+void SceneRenderStore::publishPreviewSnapshot(
+    std::shared_ptr<const PreviewRenderPackage> package,
+    const PreviewViewState &viewState,
+    const QByteArray &packedGcv1Data)
+{
+  quint64 rev = 0;
+  {
+    QMutexLocker lock(&mutex_);
+    auto next = std::make_shared<PreviewPayloadSnapshot>();
+    rev = ++nextPreviewRevision_;
+    next->revision = rev;
+    next->geometryRevision = ++nextPreviewGeometryRevision_;
+    next->package = std::move(package);
+    next->viewState = viewState;
+    next->packedGcv1Data = packedGcv1Data;
+    previewSnapshot_ = std::move(next);
+  }
+  emit previewSnapshotChanged(rev);
+}
+
+void SceneRenderStore::updatePreviewViewState(const PreviewViewState &viewState)
+{
+  quint64 rev = 0;
+  {
+    QMutexLocker lock(&mutex_);
+    if (!previewSnapshot_ || !previewSnapshot_->package)
+      return;
+    auto next = std::make_shared<PreviewPayloadSnapshot>();
+    rev = ++nextPreviewRevision_;
+    next->revision = rev;
+    next->geometryRevision = previewSnapshot_->geometryRevision;
+    next->package = previewSnapshot_->package;
+    next->viewState = viewState;
+    next->packedGcv1Data = previewSnapshot_->packedGcv1Data;
     previewSnapshot_ = std::move(next);
   }
   emit previewSnapshotChanged(rev);
@@ -331,6 +377,7 @@ void SceneRenderStore::clearPreviewSnapshot()
     auto emptySnap = std::make_shared<PreviewPayloadSnapshot>();
     rev = ++nextPreviewRevision_;
     emptySnap->revision = rev;
+    emptySnap->geometryRevision = ++nextPreviewGeometryRevision_;
     previewSnapshot_ = std::move(emptySnap);
   }
   emit previewSnapshotChanged(rev);

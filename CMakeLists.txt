@@ -626,6 +626,8 @@ endif()
             150
         FILES
             src/qml_gui/Renderer/shaders/bed_texture.frag
+            src/qml_gui/Renderer/shaders/gcode_instanced.vert
+            src/qml_gui/Renderer/shaders/gcode_instanced.frag
     )
     if(MSVC)
         # G-12 followup (2026-09-05), premise corrected 2026-10-08: the deps

@@ -12,6 +12,7 @@
 #include "core/rendering/ObjectPicking.h"
 #include "core/rendering/PrepareSceneData.h"
 
+#include <array>
 #include <memory>
 
 namespace OWzx
@@ -80,16 +81,41 @@ struct SceneSnapshot final
       const QMatrix4x4 &worldMatrix);
 };
 
+// Lightweight view-state parameters for GPU-side toolpath coloring/filtering.
+// Changing any of these bumps SceneRenderStore::previewRevision without touching
+// geometryRevision or rebuilding GPU instance buffers.
+struct PreviewViewState final
+{
+  int viewMode = 0; // PreviewVT_LineType
+  float minValue = 0.0f;
+  float maxValue = 1.0f;
+  bool showTravelMoves = false;
+  bool showRetractMoves = false;
+  bool showUnretractMoves = false;
+  bool showWipeMoves = false;
+  bool showSeamMarks = true;
+  bool showToolChanges = true;
+  bool topLayerOnly = true;
+  bool dimPreviousLayers = false;
+  bool fullColor = true;
+  int currentMove = -1;
+  int currentTopLayer = -1;
+  quint32 extruderVisibilityMask = 0xFFFFFFFFu;
+  std::array<std::array<float, 4>, 16> extruderColors{};
+};
+
 // Immutable preview payload snapshot published by PreviewViewModel into
 // SceneRenderStore and consumed directly in C++ by viewports/renderers
 // (breaking the multi-megabyte GCV1 QByteArray QML binding channel).
 struct PreviewPayloadSnapshot final
 {
   quint64 revision = 0;
+  quint64 geometryRevision = 0;
   std::shared_ptr<const PreviewRenderPackage> package;
+  PreviewViewState viewState;
   QByteArray packedGcv1Data;
 
-  bool isEmpty() const { return packedGcv1Data.isEmpty(); }
+  bool isEmpty() const;
 };
 
 // Shared C++ render data bus owned by BackendContext and passed as a single
@@ -127,6 +153,15 @@ public:
       std::shared_ptr<const PreviewRenderPackage> package,
       const QByteArray &packedGcv1Data);
 
+  void publishPreviewSnapshot(
+      std::shared_ptr<const PreviewRenderPackage> package,
+      const PreviewViewState &viewState,
+      const QByteArray &packedGcv1Data = {});
+
+  // Zero-copy view-state update (mode/scrub/toggles): preserves geometryRevision
+  // and immutable package while bumping revision so the renderer only updates its UBO.
+  void updatePreviewViewState(const PreviewViewState &viewState);
+
   void clearPreviewSnapshot();
 
 signals:
@@ -143,6 +178,7 @@ private:
   quint64 nextTopologyRevision_ = 0;
   quint64 nextTransformRevision_ = 0;
   quint64 nextPreviewRevision_ = 0;
+  quint64 nextPreviewGeometryRevision_ = 0;
 };
 
 } // namespace OWzx

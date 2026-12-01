@@ -11,18 +11,243 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QRegularExpression>
 
 #include <algorithm>
 #include <cfloat>
+#include <charconv>
+#include <climits>
 #include <cmath>
 #include <cstring>
+#include <string>
+#include <string_view>
 
 namespace OWzx
 {
 namespace
 {
 constexpr float kPi = 3.14159265358979323846f;
+
+inline bool isAsciiSpace(char c)
+{
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f';
+}
+
+inline bool isAsciiDigit(char c)
+{
+  return c >= '0' && c <= '9';
+}
+
+inline bool isAsciiAlnum(char c)
+{
+  return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+inline char asciiUpper(char c)
+{
+  return (c >= 'a' && c <= 'z') ? char(c - ('a' - 'A')) : c;
+}
+
+inline std::string_view trimAscii(std::string_view sv)
+{
+  size_t b = 0;
+  size_t e = sv.size();
+  while (b < e && isAsciiSpace(sv[b]))
+    ++b;
+  while (e > b && isAsciiSpace(sv[e - 1]))
+    --e;
+  return sv.substr(b, e - b);
+}
+
+bool istartsWithAscii(std::string_view s, std::string_view prefix)
+{
+  if (s.size() < prefix.size())
+    return false;
+  for (size_t i = 0; i < prefix.size(); ++i)
+  {
+    if (asciiUpper(s[i]) != asciiUpper(prefix[i]))
+      return false;
+  }
+  return true;
+}
+
+bool iequalsAscii(std::string_view a, std::string_view b)
+{
+  if (a.size() != b.size())
+    return false;
+  for (size_t i = 0; i < a.size(); ++i)
+  {
+    if (asciiUpper(a[i]) != asciiUpper(b[i]))
+      return false;
+  }
+  return true;
+}
+
+size_t ifindAscii(std::string_view haystack, std::string_view needle)
+{
+  if (needle.empty())
+    return 0;
+  if (haystack.size() < needle.size())
+    return std::string_view::npos;
+  const char firstU = asciiUpper(needle[0]);
+  const size_t limit = haystack.size() - needle.size();
+  for (size_t i = 0; i <= limit; ++i)
+  {
+    if (asciiUpper(haystack[i]) != firstU)
+      continue;
+    bool match = true;
+    for (size_t j = 1; j < needle.size(); ++j)
+    {
+      if (asciiUpper(haystack[i + j]) != asciiUpper(needle[j]))
+      {
+        match = false;
+        break;
+      }
+    }
+    if (match)
+      return i;
+  }
+  return std::string_view::npos;
+}
+
+bool fastParseFloat(std::string_view sv, float &out)
+{
+  sv = trimAscii(sv);
+  if (sv.empty())
+    return false;
+  size_t idx = 0;
+  const size_t n = sv.size();
+  bool neg = false;
+  if (sv[idx] == '+')
+    ++idx;
+  else if (sv[idx] == '-')
+  {
+    neg = true;
+    ++idx;
+  }
+  if (idx >= n)
+    return false;
+
+  double val = 0.0;
+  bool sawDigit = false;
+  while (idx < n && isAsciiDigit(sv[idx]))
+  {
+    val = val * 10.0 + double(sv[idx] - '0');
+    sawDigit = true;
+    ++idx;
+  }
+  if (idx < n && sv[idx] == '.')
+  {
+    ++idx;
+    double scale = 0.1;
+    while (idx < n && isAsciiDigit(sv[idx]))
+    {
+      val += double(sv[idx] - '0') * scale;
+      scale *= 0.1;
+      sawDigit = true;
+      ++idx;
+    }
+  }
+  if (!sawDigit)
+    return false;
+
+  if (idx < n && (sv[idx] == 'e' || sv[idx] == 'E'))
+  {
+    float fallback = 0.f;
+    const auto res = std::from_chars(sv.data(), sv.data() + sv.size(), fallback);
+    if (res.ec != std::errc() || res.ptr != sv.data() + sv.size())
+      return false;
+    out = fallback;
+    return true;
+  }
+  if (idx != n)
+    return false;
+  out = float(neg ? -val : val);
+  return true;
+}
+
+bool fastParseDouble(std::string_view sv, double &out)
+{
+  float f = 0.f;
+  sv = trimAscii(sv);
+  if (sv.empty())
+    return false;
+  double v = 0.0;
+  const auto res = std::from_chars(sv.data(), sv.data() + sv.size(), v);
+  if (res.ec == std::errc() && res.ptr == sv.data() + sv.size())
+  {
+    out = v;
+    return true;
+  }
+  if (fastParseFloat(sv, f))
+  {
+    out = double(f);
+    return true;
+  }
+  return false;
+}
+
+bool fastParseInt(std::string_view sv, int &out)
+{
+  sv = trimAscii(sv);
+  if (sv.empty())
+    return false;
+  int v = 0;
+  const auto res = std::from_chars(sv.data(), sv.data() + sv.size(), v);
+  if (res.ec != std::errc() || res.ptr != sv.data() + sv.size())
+    return false;
+  out = v;
+  return true;
+}
+
+bool fastParseFloatPrefix(const char *p, const char *end, float &out, const char *&outEnd)
+{
+  if (p >= end)
+    return false;
+  const char *start = p;
+  bool neg = false;
+  if (*p == '+')
+    ++p;
+  else if (*p == '-')
+  {
+    neg = true;
+    ++p;
+  }
+  double val = 0.0;
+  bool sawDigit = false;
+  while (p < end && isAsciiDigit(*p))
+  {
+    val = val * 10.0 + double(*p - '0');
+    sawDigit = true;
+    ++p;
+  }
+  if (p < end && *p == '.')
+  {
+    ++p;
+    double scale = 0.1;
+    while (p < end && isAsciiDigit(*p))
+    {
+      val += double(*p - '0') * scale;
+      scale *= 0.1;
+      sawDigit = true;
+      ++p;
+    }
+  }
+  if (!sawDigit)
+    return false;
+  if (p < end && (*p == 'e' || *p == 'E'))
+  {
+    float f = 0.f;
+    const auto res = std::from_chars(start, end, f);
+    if (res.ec != std::errc())
+      return false;
+    out = f;
+    outEnd = res.ptr;
+    return true;
+  }
+  out = float(neg ? -val : val);
+  outEnd = p;
+  return true;
+}
 
 struct RoleMapEntry
 {
@@ -128,48 +353,90 @@ int classifyMoveKind(float dE, bool xyMoved, bool zMoved, bool wiping)
   return xyMoved || zMoved ? PreviewKindTravel : -1;
 }
 
-float parseEstimatedTimeValue(const QString &value)
+float parseEstimatedTimeValueAscii(std::string_view value)
 {
-  const QString v = value.trimmed();
-  const auto parts = v.split(QLatin1Char(':'));
-  if (parts.size() == 3)
-    return parts[0].toFloat() * 3600.f + parts[1].toFloat() * 60.f + parts[2].toFloat();
-  if (parts.size() == 2)
-    return parts[0].toFloat() * 60.f + parts[1].toFloat();
-  static const QRegularExpression re(QStringLiteral("(\\d+)h(\\d+)m"));
-  const auto m = re.match(v);
-  if (m.hasMatch())
-    return m.captured(1).toFloat() * 3600.f + m.captured(2).toFloat() * 60.f;
-  if (v.endsWith(QLatin1Char('s')))
-    return v.left(v.size() - 1).toFloat();
-  bool ok = false;
-  const float secs = v.toFloat(&ok);
-  return ok ? secs : 0.f;
+  const std::string_view v = trimAscii(value);
+  if (v.empty())
+    return 0.f;
+  const size_t c1 = v.find(':');
+  if (c1 != std::string_view::npos)
+  {
+    const size_t c2 = v.find(':', c1 + 1);
+    if (c2 != std::string_view::npos && v.find(':', c2 + 1) == std::string_view::npos)
+    {
+      float h = 0.f, m = 0.f, s = 0.f;
+      if (fastParseFloat(v.substr(0, c1), h)
+          && fastParseFloat(v.substr(c1 + 1, c2 - c1 - 1), m)
+          && fastParseFloat(v.substr(c2 + 1), s))
+      {
+        return h * 3600.f + m * 60.f + s;
+      }
+    }
+    else if (c2 == std::string_view::npos)
+    {
+      float m = 0.f, s = 0.f;
+      if (fastParseFloat(v.substr(0, c1), m) && fastParseFloat(v.substr(c1 + 1), s))
+        return m * 60.f + s;
+    }
+  }
+
+  for (size_t i = 0; i < v.size(); ++i)
+  {
+    if (!isAsciiDigit(v[i]))
+      continue;
+    size_t j = i;
+    while (j < v.size() && isAsciiDigit(v[j]))
+      ++j;
+    if (j < v.size() && v[j] == 'h')
+    {
+      size_t k = j + 1;
+      while (k < v.size() && isAsciiDigit(v[k]))
+        ++k;
+      if (k > j + 1 && k < v.size() && v[k] == 'm')
+      {
+        float h = 0.f, m = 0.f;
+        fastParseFloat(v.substr(i, j - i), h);
+        fastParseFloat(v.substr(j + 1, k - j - 1), m);
+        return h * 3600.f + m * 60.f;
+      }
+    }
+    i = j;
+  }
+
+  if (v.back() == 's')
+  {
+    float secs = 0.f;
+    if (fastParseFloat(v.substr(0, v.size() - 1), secs))
+      return secs;
+  }
+  float secs = 0.f;
+  return fastParseFloat(v, secs) ? secs : 0.f;
 }
 
-bool parseAxis(const QString &line, QChar axis, float &value)
+bool parseAxisAscii(std::string_view line, char axis, float &value)
 {
-  const int n = line.size();
-  for (int i = 0; i < n; ++i)
+  const size_t n = line.size();
+  const char axisU = asciiUpper(axis);
+  for (size_t i = 0; i < n; ++i)
   {
-    if (line.at(i) != axis)
+    if (asciiUpper(line[i]) != axisU)
       continue;
-    if (i > 0 && !line.at(i - 1).isSpace())
+    if (i > 0 && !isAsciiSpace(line[i - 1]))
       continue;
-    int j = i + 1;
+    size_t j = i + 1;
     if (j >= n)
       continue;
-    const int numStart = j;
-    if (line.at(j) == QLatin1Char('+') || line.at(j) == QLatin1Char('-'))
+    const size_t numStart = j;
+    if (line[j] == '+' || line[j] == '-')
       ++j;
     bool sawDigit = false;
     bool sawDot = false;
     while (j < n)
     {
-      const QChar c = line.at(j);
-      if (c.isDigit())
+      const char c = line[j];
+      if (isAsciiDigit(c))
         sawDigit = true;
-      else if (c == QLatin1Char('.') && !sawDot)
+      else if (c == '.' && !sawDot)
         sawDot = true;
       else
         break;
@@ -177,9 +444,8 @@ bool parseAxis(const QString &line, QChar axis, float &value)
     }
     if (!sawDigit)
       continue;
-    bool ok = false;
-    const float v = line.mid(numStart, j - numStart).toFloat(&ok);
-    if (!ok)
+    float v = 0.f;
+    if (!fastParseFloat(line.substr(numStart, j - numStart), v))
       continue;
     value = v;
     return true;
@@ -187,66 +453,107 @@ bool parseAxis(const QString &line, QChar axis, float &value)
   return false;
 }
 
-float parseWordFloatValue(const QString &line, QChar axis)
+float parseWordFloatValueAscii(std::string_view line, char axis)
 {
-  const int n = line.size();
-  for (int i = 0; i < n; ++i)
+  const size_t n = line.size();
+  const char axisU = asciiUpper(axis);
+  for (size_t i = 0; i < n; ++i)
   {
-    if (line.at(i) != axis)
+    if (asciiUpper(line[i]) != axisU)
       continue;
-    if (i > 0 && line.at(i - 1).isLetterOrNumber())
+    if (i > 0 && isAsciiAlnum(line[i - 1]))
       continue;
-    int j = i + 1;
-    if (j < n && line.at(j) == QLatin1Char('-'))
+    size_t j = i + 1;
+    if (j < n && line[j] == '-')
       ++j;
-    const int numStart = i + 1;
+    const size_t numStart = i + 1;
     bool sawDigit = false;
-    while (j < n && line.at(j).isDigit())
+    while (j < n && isAsciiDigit(line[j]))
     {
       sawDigit = true;
       ++j;
     }
     if (!sawDigit)
       continue;
-    if (j < n && line.at(j) == QLatin1Char('.'))
+    if (j < n && line[j] == '.')
     {
-      int k = j + 1;
-      while (k < n && line.at(k).isDigit())
+      size_t k = j + 1;
+      while (k < n && isAsciiDigit(line[k]))
         ++k;
       if (k > j + 1)
         j = k;
     }
-    if (j < n && line.at(j).isLetterOrNumber())
+    if (j < n && isAsciiAlnum(line[j]))
       continue;
-    bool ok = false;
-    const float v = line.mid(numStart, j - numStart).toFloat(&ok);
-    if (ok)
+    float v = 0.f;
+    if (fastParseFloat(line.substr(numStart, j - numStart), v))
       return v;
   }
   return -1.f;
 }
 
-float parseSValue(const QString &line)
+inline float parseSValueAscii(std::string_view line)
 {
-  return parseWordFloatValue(line, QLatin1Char('S'));
+  return parseWordFloatValueAscii(line, 'S');
 }
 
-float parseFValue(const QString &line)
+inline float parseFValueAscii(std::string_view line)
 {
-  return parseWordFloatValue(line, QLatin1Char('F'));
+  return parseWordFloatValueAscii(line, 'F');
 }
 
-bool matchTaggedFloat(const QString &line, const QRegularExpression &re, float &value)
+bool matchTaggedFloatAscii(std::string_view line, std::string_view tag, float &value)
 {
-  const auto m = re.match(line);
-  if (!m.hasMatch())
-    return false;
-  bool ok = false;
-  const float v = m.captured(1).toFloat(&ok);
-  if (!ok)
-    return false;
-  value = v;
-  return true;
+  size_t pos = ifindAscii(line, tag);
+  while (pos != std::string_view::npos)
+  {
+    size_t j = pos + tag.size();
+    while (j < line.size() && isAsciiSpace(line[j]))
+      ++j;
+    if (j < line.size() && (line[j] == ':' || line[j] == '='))
+    {
+      ++j;
+      while (j < line.size() && isAsciiSpace(line[j]))
+        ++j;
+      if (j < line.size())
+      {
+        const char *numStart = line.data() + j;
+        const char *lineEnd = line.data() + line.size();
+        const char *p = numStart;
+        if (*p == '+' || *p == '-')
+          ++p;
+        bool sawDigit = false;
+        while (p < lineEnd && isAsciiDigit(*p))
+        {
+          sawDigit = true;
+          ++p;
+        }
+        if (p < lineEnd && *p == '.')
+        {
+          const char *afterDot = p + 1;
+          while (afterDot < lineEnd && isAsciiDigit(*afterDot))
+          {
+            sawDigit = true;
+            ++afterDot;
+          }
+          if (sawDigit)
+            p = afterDot;
+        }
+        if (sawDigit)
+        {
+          float v = 0.f;
+          if (fastParseFloat(std::string_view(numStart, size_t(p - numStart)), v))
+          {
+            value = v;
+            return true;
+          }
+        }
+      }
+    }
+    const size_t next = ifindAscii(line.substr(pos + 1), tag);
+    pos = (next == std::string_view::npos) ? std::string_view::npos : (pos + 1 + next);
+  }
+  return false;
 }
 
 float normalizeFanSpeed(float raw)
@@ -256,23 +563,59 @@ float normalizeFanSpeed(float raw)
   return qBound(0.f, raw / 255.f * 100.f, 100.f);
 }
 
-int parseToolToken(const QString &line, int fallback)
+int parseToolTokenAscii(std::string_view line, int fallback)
 {
-  static const QRegularExpression re(QStringLiteral("\\bT(\\d+)\\b"),
-                                     QRegularExpression::CaseInsensitiveOption);
-  const auto m = re.match(line);
-  if (!m.hasMatch())
-    return fallback;
-  bool ok = false;
-  const int tool = m.captured(1).toInt(&ok);
-  return ok ? tool : fallback;
+  for (size_t i = 0; i + 1 < line.size(); ++i)
+  {
+    if (asciiUpper(line[i]) != 'T')
+      continue;
+    if (i > 0 && (isAsciiAlnum(line[i - 1]) || line[i - 1] == '_'))
+      continue;
+    size_t j = i + 1;
+    if (!isAsciiDigit(line[j]))
+      continue;
+    while (j < line.size() && isAsciiDigit(line[j]))
+      ++j;
+    if (j < line.size() && (isAsciiAlnum(line[j]) || line[j] == '_'))
+      continue;
+    int tool = fallback;
+    if (fastParseInt(line.substr(i + 1, j - i - 1), tool))
+      return tool;
+  }
+  return fallback;
 }
 
-QString parseColorToken(const QString &line)
+QString parseColorTokenAscii(std::string_view line)
 {
-  static const QRegularExpression re(QStringLiteral("#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?"));
-  const auto m = re.match(line);
-  return m.hasMatch() ? m.captured(0) : QString{};
+  auto isHex = [](char c) {
+    return isAsciiDigit(c) || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+  };
+  for (size_t i = 0; i + 6 < line.size(); ++i)
+  {
+    if (line[i] != '#')
+      continue;
+    size_t hexCount = 0;
+    while (i + 1 + hexCount < line.size() && hexCount < 8 && isHex(line[i + 1 + hexCount]))
+      ++hexCount;
+    if (hexCount == 8 || hexCount == 6)
+      return QString::fromLatin1(line.data() + i, int(1 + hexCount));
+    if (hexCount >= 6)
+      return QString::fromLatin1(line.data() + i, 7);
+  }
+  return {};
+}
+
+int roleForTypeAscii(std::string_view type)
+{
+  const std::string_view t = trimAscii(type);
+  if (t.empty())
+    return 0;
+  for (const auto &entry : kRoleMap)
+  {
+    if (t == std::string_view(entry.name))
+      return entry.role;
+  }
+  return 0;
 }
 
 void finalizeLayerMoveBounds(PreviewRenderPackage &pkg)
@@ -336,6 +679,153 @@ void finalizeFilamentTotals(PreviewRenderPackage &pkg,
     totalCost += it.value() * pricePerKg * 0.001;
   }
   pkg.estimatedCost = QStringLiteral("$%1").arg(totalCost, 0, 'f', 2);
+}
+
+inline bool isDefaultVisibleKind(int kind)
+{
+  return kind == PreviewKindExtrude
+      || kind == PreviewKindSeam
+      || kind == PreviewKindToolChange;
+}
+
+inline bool isSegmentVisibleForOptions(const PreviewSegment &s,
+                                       const PreviewPackOptions &options)
+{
+  bool visible = true;
+  switch (s.kind)
+  {
+    case PreviewKindTravel:     visible = options.showTravelMoves;     break;
+    case PreviewKindRetract:    visible = options.showRetractMoves;    break;
+    case PreviewKindUnretract:  visible = options.showUnretractMoves;  break;
+    case PreviewKindWipe:       visible = options.showWipeMoves;       break;
+    case PreviewKindSeam:       visible = options.showSeamMarks;       break;
+    case PreviewKindToolChange: visible = options.showToolChanges;     break;
+    default:                    visible = true;                        break;
+  }
+  if (visible && options.viewMode == PreviewVT_Filament && s.kind != PreviewKindToolChange)
+    visible = options.extruderVisibility.value(s.extruder_id, true);
+  return visible;
+}
+
+inline bool isScalarViewMode(int mode)
+{
+  switch (mode)
+  {
+    case PreviewVT_Height:
+    case PreviewVT_Width:
+    case PreviewVT_Speed:
+    case PreviewVT_Acceleration:
+    case PreviewVT_Flow:
+    case PreviewVT_LayerTime:
+    case PreviewVT_LayerTimeLog:
+    case PreviewVT_FanSpeed:
+    case PreviewVT_Temperature:
+    case PreviewVT_ActualSpeed:
+    case PreviewVT_Jerk:
+    case PreviewVT_ActualFlow:
+    case PreviewVT_PressureAdvance:
+      return true;
+    default:
+      return false;
+  }
+}
+
+inline float segmentScalarForMode(const PreviewSegment &s, int mode)
+{
+  switch (mode)
+  {
+    case PreviewVT_Height:          return s.height;
+    case PreviewVT_Width:           return s.width;
+    case PreviewVT_Speed:           return s.feedrate;
+    case PreviewVT_Acceleration:    return s.acceleration;
+    case PreviewVT_Flow:            return s.volumetric_rate;
+    case PreviewVT_LayerTime:       return s.layer_time;
+    case PreviewVT_LayerTimeLog:    return s.layer_time > 0.f ? std::log(s.layer_time) : 0.f;
+    case PreviewVT_FanSpeed:        return std::max(0.f, s.fan_speed);
+    case PreviewVT_Temperature:     return s.temperature;
+    case PreviewVT_ActualSpeed:     return s.actual_speed;
+    case PreviewVT_Jerk:            return s.jerk;
+    case PreviewVT_ActualFlow:      return s.actual_flow;
+    case PreviewVT_PressureAdvance: return s.pressure_advance;
+    default:                        return 0.f;
+  }
+}
+
+void finalizePackageMetrics(PreviewRenderPackage &pkg)
+{
+  pkg.defaultModeMinValues.fill(FLT_MAX);
+  pkg.defaultModeMaxValues.fill(-FLT_MAX);
+  pkg.hasPrecomputedModeRanges = true;
+  pkg.hasSceneBounds = false;
+  pkg.extruderSegmentCounts.clear();
+
+  if (pkg.segments.empty())
+    return;
+
+  float minX = FLT_MAX, minY = FLT_MAX, minZ = FLT_MAX;
+  float maxX = -FLT_MAX, maxY = -FLT_MAX, maxZ = -FLT_MAX;
+  bool hasDefaultBounds = false;
+
+  float allMinX = FLT_MAX, allMinY = FLT_MAX, allMinZ = FLT_MAX;
+  float allMaxX = -FLT_MAX, allMaxY = -FLT_MAX, allMaxZ = -FLT_MAX;
+  bool hasAnyBounds = false;
+
+  const auto includeScenePt = [](float sx, float sy, float sz,
+                                 float &loX, float &loY, float &loZ,
+                                 float &hiX, float &hiY, float &hiZ,
+                                 bool &flag) {
+    if (!std::isfinite(sx) || !std::isfinite(sy) || !std::isfinite(sz))
+      return;
+    loX = std::min(loX, sx);
+    loY = std::min(loY, sy);
+    loZ = std::min(loZ, sz);
+    hiX = std::max(hiX, sx);
+    hiY = std::max(hiY, sy);
+    hiZ = std::max(hiZ, sz);
+    flag = true;
+  };
+
+  static constexpr int kScalarModes[] = {
+      PreviewVT_Speed, PreviewVT_Height, PreviewVT_Width, PreviewVT_Flow,
+      PreviewVT_LayerTime, PreviewVT_LayerTimeLog, PreviewVT_FanSpeed,
+      PreviewVT_Temperature, PreviewVT_ActualSpeed, PreviewVT_Acceleration,
+      PreviewVT_Jerk, PreviewVT_ActualFlow, PreviewVT_PressureAdvance
+  };
+
+  for (const auto &s : pkg.segments)
+  {
+    pkg.extruderSegmentCounts[s.extruder_id] += 1;
+    includeScenePt(s.x1, s.z1, -s.y1, allMinX, allMinY, allMinZ, allMaxX, allMaxY, allMaxZ, hasAnyBounds);
+    includeScenePt(s.x2, s.z2, -s.y2, allMinX, allMinY, allMinZ, allMaxX, allMaxY, allMaxZ, hasAnyBounds);
+
+    if (!isDefaultVisibleKind(s.kind))
+      continue;
+
+    includeScenePt(s.x1, s.z1, -s.y1, minX, minY, minZ, maxX, maxY, maxZ, hasDefaultBounds);
+    includeScenePt(s.x2, s.z2, -s.y2, minX, minY, minZ, maxX, maxY, maxZ, hasDefaultBounds);
+
+    for (const int m : kScalarModes)
+    {
+      const float v = segmentScalarForMode(s, m);
+      if (v < pkg.defaultModeMinValues[size_t(m)])
+        pkg.defaultModeMinValues[size_t(m)] = v;
+      if (v > pkg.defaultModeMaxValues[size_t(m)])
+        pkg.defaultModeMaxValues[size_t(m)] = v;
+    }
+  }
+
+  if (hasDefaultBounds)
+  {
+    pkg.sceneMinX = minX; pkg.sceneMinY = minY; pkg.sceneMinZ = minZ;
+    pkg.sceneMaxX = maxX; pkg.sceneMaxY = maxY; pkg.sceneMaxZ = maxZ;
+    pkg.hasSceneBounds = true;
+  }
+  else if (hasAnyBounds)
+  {
+    pkg.sceneMinX = allMinX; pkg.sceneMinY = allMinY; pkg.sceneMinZ = allMinZ;
+    pkg.sceneMaxX = allMaxX; pkg.sceneMaxY = allMaxY; pkg.sceneMaxZ = allMaxZ;
+    pkg.hasSceneBounds = true;
+  }
 }
 
 } // namespace
@@ -519,7 +1009,9 @@ bool isSameZ(float a, float b)
 
 size_t PreviewSourceIndex::estimatedMemoryBytes() const
 {
-  size_t bytes = size_t(sourceLines.size()) * sizeof(PreviewSourceGcodeLine);
+  size_t bytes = size_t(textArena.capacity())
+      + lineSpans.capacity() * sizeof(PreviewSourceLineSpan)
+      + size_t(sourceLines.size()) * sizeof(PreviewSourceGcodeLine);
   for (const auto &line : sourceLines)
     bytes += size_t(line.text.size()) * sizeof(QChar);
   bytes += size_t(fullConfig.size()) * 96;
@@ -578,6 +1070,51 @@ PreviewPackOptions PreviewGeometryBuilder::defaultPrepackOptions()
   opt.currentMove = -1;
   opt.currentTopLayer = -1;
   return opt;
+}
+
+std::pair<float, float> PreviewGeometryBuilder::computeValueRange(
+    const PreviewRenderPackage &pkg,
+    const PreviewPackOptions &options)
+{
+  const int mode = options.viewMode;
+  if (!isScalarViewMode(mode) || pkg.segments.empty())
+    return {FLT_MAX, -FLT_MAX};
+
+  const bool defaultKindsOnly = !options.showTravelMoves
+      && !options.showRetractMoves
+      && !options.showUnretractMoves
+      && !options.showWipeMoves
+      && options.showSeamMarks
+      && options.showToolChanges;
+  if (pkg.hasPrecomputedModeRanges && defaultKindsOnly)
+  {
+    return {pkg.defaultModeMinValues[size_t(mode)],
+            pkg.defaultModeMaxValues[size_t(mode)]};
+  }
+
+  float minV = FLT_MAX;
+  float maxV = -FLT_MAX;
+  for (const auto &s : pkg.segments)
+  {
+    if (!isSegmentVisibleForOptions(s, options))
+      continue;
+    const float v = segmentScalarForMode(s, mode);
+    if (v < minV) minV = v;
+    if (v > maxV) maxV = v;
+  }
+  return {minV, maxV};
+}
+
+bool PreviewGeometryBuilder::hasAnyVisibleSegment(
+    const std::vector<PreviewSegment> &segments,
+    const PreviewPackOptions &options)
+{
+  for (const auto &s : segments)
+  {
+    if (isSegmentVisibleForOptions(s, options))
+      return true;
+  }
+  return false;
 }
 
 PreviewPackOutput PreviewGeometryBuilder::packSegments(
@@ -1092,7 +1629,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
   prepack.currentMove = pkg->moveCount;
   prepack.currentTopLayer = qMax(0, pkg->layerCount - 1);
   pkg->prepackedOptions = prepack;
-  pkg->prepackedOutput = packSegments(pkg->segments, pkg->moveCount, prepack);
+  finalizePackageMetrics(*pkg);
 
   return pkg;
 }
@@ -1102,44 +1639,40 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
     const PreviewPackOptions &packOptions)
 {
   QFile file(filePath);
-  if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+  if (!file.open(QIODevice::ReadOnly))
     return {};
+
+  const qint64 fileSize = file.size();
+  uchar *mappedPtr = nullptr;
+  QByteArray fallbackBuf;
+  const char *dataPtr = nullptr;
+  size_t dataLen = 0;
+
+  if (fileSize > 0)
+  {
+    mappedPtr = file.map(0, fileSize);
+    if (mappedPtr)
+    {
+      dataPtr = reinterpret_cast<const char *>(mappedPtr);
+      dataLen = size_t(fileSize);
+    }
+    else
+    {
+      fallbackBuf = file.readAll();
+      dataPtr = fallbackBuf.constData();
+      dataLen = size_t(fallbackBuf.size());
+    }
+  }
 
   auto pkg = std::make_shared<PreviewRenderPackage>();
   pkg->sourceGcodePath = filePath;
-  pkg->segments.reserve(30000);
+  const size_t estMoves = std::max<size_t>(1024, dataLen / 34);
+  pkg->segments.reserve(estMoves);
+  pkg->moveAccumulatedTime.reserve(estMoves);
 
   auto srcIndex = std::make_shared<PreviewSourceIndex>();
-  srcIndex->sourceLines.reserve(1024);
-
-  // Thread-safe static compiled tag regexes (initialized once).
-  static const QRegularExpression kFeatureRe(
-      QStringLiteral("^;\\s*FEATURE\\s*:\\s*(.+)$"),
-      QRegularExpression::CaseInsensitiveOption);
-  static const QRegularExpression kTimeElapsedRe(
-      QStringLiteral("TIME_ELAPSED\\s*[:=]\\s*([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))"),
-      QRegularExpression::CaseInsensitiveOption);
-  static const QRegularExpression kLineWidthRe(
-      QStringLiteral("LINE_WIDTH\\s*[:=]\\s*([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))"),
-      QRegularExpression::CaseInsensitiveOption);
-  static const QRegularExpression kWidthRe(
-      QStringLiteral("WIDTH\\s*[:=]\\s*([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))"),
-      QRegularExpression::CaseInsensitiveOption);
-  static const QRegularExpression kLayerHeightRe(
-      QStringLiteral("LAYER_HEIGHT\\s*[:=]\\s*([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))"),
-      QRegularExpression::CaseInsensitiveOption);
-  static const QRegularExpression kHeightRe(
-      QStringLiteral("HEIGHT\\s*[:=]\\s*([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))"),
-      QRegularExpression::CaseInsensitiveOption);
-  static const QRegularExpression kFilamentDiamRe(
-      QStringLiteral("filament_diameter\\s*[=:]\\s*(\\d+(?:\\.\\d+)?)"),
-      QRegularExpression::CaseInsensitiveOption);
-  static const QRegularExpression kFilamentDensRe(
-      QStringLiteral("filament_density\\s*[=:]\\s*(\\d+(?:\\.\\d+)?)"),
-      QRegularExpression::CaseInsensitiveOption);
-  static const QRegularExpression kFilamentCostRe(
-      QStringLiteral("filament_cost\\s*[=:]\\s*([\\d.,\\s]+)"),
-      QRegularExpression::CaseInsensitiveOption);
+  srcIndex->textArena.reserve(int(std::min<size_t>(dataLen, size_t(INT_MAX / 2))));
+  srcIndex->lineSpans.reserve(std::max<size_t>(1024, dataLen / 24));
 
   float x = 0.f;
   float y = 0.f;
@@ -1147,7 +1680,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   float e = 0.f;
   int layer = 0;
   int moveIndex = 0;
-  QString currentType = QStringLiteral("TRAVEL");
+  int currentRole = 0;
+  std::string currentUnknownRoleName = "TRAVEL";
 
   float currentFeedrate = 0.f;
   float currentFanSpeed = 0.f;
@@ -1185,11 +1719,23 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   bool seamHasFirstVertex = false;
   float seamFirstX = 0.f, seamFirstY = 0.f, seamFirstZ = 0.f;
 
-  auto accumulateRoleTime = [&](const QString &role, float dx, float dy, float dz, float feed) {
-    if (feed <= 0.f)
-      return;
-    const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-    pkg->roleTimeAccum[role] += dist / feed * 60.0;
+  // Flat fixed-size counters flushed to QHash ONCE at end (zero inner-loop QHash/QString allocs).
+  std::array<int, PreviewStyle::kRoleCount> extrudeRoleCounts{};
+  std::array<double, PreviewStyle::kRoleCount> extrudeRoleTimeArr{};
+  std::array<double, PreviewStyle::kRoleCount> extrudeRoleFilamentArr{};
+  std::array<int, PreviewKindCount> kindFeatureCounts{};
+  QHash<QString, double> zeroRoleTimeAccum;
+
+  const float filamentArea = PreviewStyle::filamentCrossAreaMm2(filamentDiameter);
+  float cachedDiameterForArea = filamentDiameter;
+  float cachedArea = filamentArea;
+  const auto currentFilamentArea = [&]() {
+    if (filamentDiameter != cachedDiameterForArea)
+    {
+      cachedDiameterForArea = filamentDiameter;
+      cachedArea = PreviewStyle::filamentCrossAreaMm2(filamentDiameter);
+    }
+    return cachedArea;
   };
 
   auto appendMarkerSegment = [&](int markerKind, float mx, float my, float mz, int lineNo) {
@@ -1220,161 +1766,201 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
     seg.gcodeLine = lineNo;
     pkg->segments.push_back(seg);
     if (markerKind >= 0 && markerKind < PreviewKindCount)
-      pkg->kindCounts[markerKind] += 1;
-    pkg->featureCount[PreviewStyle::kindFeatureLabel(markerKind)] += 1;
+    {
+      pkg->kindCounts[size_t(markerKind)] += 1;
+      kindFeatureCounts[size_t(markerKind)] += 1;
+    }
     const float prev = pkg->moveAccumulatedTime.empty() ? 0.f : pkg->moveAccumulatedTime.back();
     pkg->moveAccumulatedTime.push_back(prev);
     ++moveIndex;
   };
 
   int sourceLineNumber = 0;
-  while (!file.atEnd())
+  size_t cursor = 0;
+  while (cursor < dataLen)
   {
-    const QString raw = QString::fromUtf8(file.readLine()).trimmed();
+    const void *nlPtr = std::memchr(dataPtr + cursor, '\n', dataLen - cursor);
+    const size_t lineEnd = nlPtr ? size_t(static_cast<const char *>(nlPtr) - dataPtr) : dataLen;
+    const std::string_view raw = trimAscii(std::string_view(dataPtr + cursor, lineEnd - cursor));
+    cursor = nlPtr ? (lineEnd + 1) : dataLen;
     ++sourceLineNumber;
-    if (raw.isEmpty())
+    if (raw.empty())
       continue;
 
     auto appendSourceLine = [&](int sourceMoveIndex) {
-      PreviewSourceGcodeLine line;
-      line.lineNumber = sourceLineNumber;
-      line.moveIndex = sourceMoveIndex;
-      line.text = raw;
-      srcIndex->sourceLines.append(line);
+      const quint32 off = quint32(srcIndex->textArena.size());
+      srcIndex->textArena.append(raw.data(), int(raw.size()));
+      srcIndex->lineSpans.push_back({sourceLineNumber, sourceMoveIndex, off, quint32(raw.size())});
     };
 
-    if (raw.startsWith(QLatin1Char(';')))
+    if (raw[0] == ';')
     {
       appendSourceLine(qMax(0, moveIndex));
-      if (raw.startsWith(QStringLiteral("; ")) && raw.contains(QStringLiteral(" = ")))
+      if (raw.size() > 4 && raw[1] == ' ')
       {
-        const QString body = raw.mid(2);
-        const int eq = body.indexOf(QStringLiteral(" = "));
-        if (eq > 0)
-          srcIndex->fullConfig.insert(body.left(eq).trimmed(), body.mid(eq + 3).trimmed());
-      }
-      if (raw.startsWith(QStringLiteral(";TYPE:")))
-      {
-        currentType = raw.mid(6).trimmed();
-      }
-      else
-      {
-        const auto featureMatch = kFeatureRe.match(raw);
-        if (featureMatch.hasMatch())
-          currentType = featureMatch.captured(1).trimmed();
+        const std::string_view body = raw.substr(2);
+        const size_t eq = body.find(" = ");
+        if (eq > 0 && eq != std::string_view::npos)
+        {
+          const std::string_view k = trimAscii(body.substr(0, eq));
+          const std::string_view v = trimAscii(body.substr(eq + 3));
+          srcIndex->fullConfig.insert(
+              QString::fromUtf8(k.data(), int(k.size())),
+              QString::fromUtf8(v.data(), int(v.size())));
+        }
       }
 
-      const QString upperComment = raw.toUpper();
-      if (upperComment.contains(QStringLiteral("WIPE_START")))
-        wiping = true;
-      else if (upperComment.contains(QStringLiteral("WIPE_END")))
-        wiping = false;
-      if (upperComment.contains(QStringLiteral("FLUSH_START")))
-        flushing = true;
-      else if (upperComment.contains(QStringLiteral("FLUSH_END")))
-        flushing = false;
+      if (raw.size() >= 6 && raw.compare(0, 6, ";TYPE:") == 0)
+      {
+        const std::string_view t = trimAscii(raw.substr(6));
+        currentRole = roleForTypeAscii(t);
+        if (currentRole == 0)
+          currentUnknownRoleName.assign(t.data(), t.size());
+      }
+      else if (ifindAscii(raw, "FEATURE") != std::string_view::npos)
+      {
+        size_t pos = 1;
+        while (pos < raw.size() && isAsciiSpace(raw[pos]))
+          ++pos;
+        if (pos + 7 <= raw.size() && istartsWithAscii(raw.substr(pos), "FEATURE"))
+        {
+          pos += 7;
+          while (pos < raw.size() && isAsciiSpace(raw[pos]))
+            ++pos;
+          if (pos < raw.size() && raw[pos] == ':')
+          {
+            const std::string_view t = trimAscii(raw.substr(pos + 1));
+            if (!t.empty())
+            {
+              currentRole = roleForTypeAscii(t);
+              if (currentRole == 0)
+                currentUnknownRoleName.assign(t.data(), t.size());
+            }
+          }
+        }
+      }
 
-      auto appendTick = [&](TickType type, const QString &extra = QString{}) {
-        TickCode tick;
-        tick.tick = qMax(0, layer);
-        tick.type = type;
-        tick.extruder = parseToolToken(raw, currentExtruder);
-        tick.color = parseColorToken(raw);
-        tick.extra = extra;
-        pkg->tickMarks.append(tick);
-      };
-      if (upperComment.contains(QStringLiteral("COLOR_CHANGE")))
+      if (raw.size() >= 9)
       {
-        appendTick(TickType::ColorChange);
-      }
-      else if (upperComment.contains(QStringLiteral("PAUSE_PRINT")))
-      {
-        appendTick(TickType::PausePrint);
-      }
-      else if (upperComment.contains(QStringLiteral("CUSTOM_GCODE")))
-      {
-        const int tagPos = upperComment.indexOf(QStringLiteral("CUSTOM_GCODE"));
-        QString extra = tagPos >= 0 ? raw.mid(tagPos + int(QStringLiteral("CUSTOM_GCODE").size())).trimmed() : QString{};
-        if (extra.startsWith(QLatin1Char(':')))
-          extra = extra.mid(1).trimmed();
-        appendTick(TickType::CustomGcode, extra);
-      }
-      else if (upperComment.contains(QStringLiteral("MANUAL_TOOL_CHANGE")))
-      {
-        appendTick(TickType::ToolChange);
+        if (ifindAscii(raw, "WIPE_START") != std::string_view::npos)
+          wiping = true;
+        else if (ifindAscii(raw, "WIPE_END") != std::string_view::npos)
+          wiping = false;
+        if (ifindAscii(raw, "FLUSH_START") != std::string_view::npos)
+          flushing = true;
+        else if (ifindAscii(raw, "FLUSH_END") != std::string_view::npos)
+          flushing = false;
+
+        auto appendTick = [&](TickType type, const QString &extra = QString{}) {
+          TickCode tick;
+          tick.tick = qMax(0, layer);
+          tick.type = type;
+          tick.extruder = parseToolTokenAscii(raw, currentExtruder);
+          tick.color = parseColorTokenAscii(raw);
+          tick.extra = extra;
+          pkg->tickMarks.append(tick);
+        };
+        if (ifindAscii(raw, "COLOR_CHANGE") != std::string_view::npos)
+        {
+          appendTick(TickType::ColorChange);
+        }
+        else if (ifindAscii(raw, "PAUSE_PRINT") != std::string_view::npos)
+        {
+          appendTick(TickType::PausePrint);
+        }
+        else if (const size_t tagPos = ifindAscii(raw, "CUSTOM_GCODE"); tagPos != std::string_view::npos)
+        {
+          std::string_view extraSv = trimAscii(raw.substr(tagPos + 12));
+          if (!extraSv.empty() && extraSv.front() == ':')
+            extraSv = trimAscii(extraSv.substr(1));
+          appendTick(TickType::CustomGcode, QString::fromUtf8(extraSv.data(), int(extraSv.size())));
+        }
+        else if (ifindAscii(raw, "MANUAL_TOOL_CHANGE") != std::string_view::npos)
+        {
+          appendTick(TickType::ToolChange);
+        }
       }
 
       float taggedValue = 0.f;
-      if (matchTaggedFloat(raw, kTimeElapsedRe, taggedValue))
+      if (ifindAscii(raw, "TIME_ELAPSED") != std::string_view::npos
+          && matchTaggedFloatAscii(raw, "TIME_ELAPSED", taggedValue))
       {
         elapsedTime = taggedValue;
         currentLayerTime = qMax(0.f, elapsedTime - layerStartElapsed);
         elapsedTagSeen = true;
       }
-      if (raw.startsWith(QStringLiteral(";WIDTH"), Qt::CaseInsensitive)
-          || raw.startsWith(QStringLiteral("; LINE_WIDTH"), Qt::CaseInsensitive))
+      if (istartsWithAscii(raw, ";WIDTH") || istartsWithAscii(raw, "; LINE_WIDTH"))
       {
-        if (matchTaggedFloat(raw, kLineWidthRe, taggedValue)
-            || matchTaggedFloat(raw, kWidthRe, taggedValue))
+        if ((matchTaggedFloatAscii(raw, "LINE_WIDTH", taggedValue)
+             || matchTaggedFloatAscii(raw, "WIDTH", taggedValue))
+            && taggedValue > 0.f)
         {
-          if (taggedValue > 0.f)
-            currentWidth = taggedValue;
+          currentWidth = taggedValue;
         }
       }
-      if (matchTaggedFloat(raw, kLayerHeightRe, taggedValue)
-          || matchTaggedFloat(raw, kHeightRe, taggedValue))
+      if ((ifindAscii(raw, "LAYER_HEIGHT") != std::string_view::npos
+           && matchTaggedFloatAscii(raw, "LAYER_HEIGHT", taggedValue))
+          || (ifindAscii(raw, "HEIGHT") != std::string_view::npos
+              && matchTaggedFloatAscii(raw, "HEIGHT", taggedValue)))
       {
         if (taggedValue > 0.f)
           currentHeight = taggedValue;
       }
-      if (raw.contains(QStringLiteral("filament_diameter")))
+      if (raw.find("filament_") != std::string_view::npos)
       {
-        const auto m = kFilamentDiamRe.match(raw);
-        if (m.hasMatch())
+        float fval = 0.f;
+        if (raw.find("filament_diameter") != std::string_view::npos
+            && matchTaggedFloatAscii(raw, "filament_diameter", fval) && fval > 0.f)
         {
-          bool ok = false;
-          const float v = m.captured(1).toFloat(&ok);
-          if (ok && v > 0.f)
-            filamentDiameter = v;
+          filamentDiameter = fval;
         }
-      }
-      if (raw.contains(QStringLiteral("filament_density")))
-      {
-        const auto m = kFilamentDensRe.match(raw);
-        if (m.hasMatch())
+        if (raw.find("filament_density") != std::string_view::npos
+            && matchTaggedFloatAscii(raw, "filament_density", fval) && fval > 0.f)
         {
-          bool ok = false;
-          const float v = m.captured(1).toFloat(&ok);
-          if (ok && v > 0.f)
-            filamentDensity = v;
+          filamentDensity = fval;
         }
-      }
-      if (raw.contains(QStringLiteral("filament_cost")))
-      {
-        const auto m = kFilamentCostRe.match(raw);
-        if (m.hasMatch())
+        if (const size_t fcPos = raw.find("filament_cost"); fcPos != std::string_view::npos)
         {
-          const QStringList prices = m.captured(1).split(QLatin1Char(','), Qt::SkipEmptyParts);
-          for (int i = 0; i < prices.size(); ++i)
+          size_t p = fcPos + 13;
+          while (p < raw.size() && isAsciiSpace(raw[p]))
+            ++p;
+          if (p < raw.size() && (raw[p] == '=' || raw[p] == ':'))
           {
-            bool ok = false;
-            const double price = prices.at(i).trimmed().toDouble(&ok);
-            if (ok && price > 0.0)
-              pkg->filamentPrices[i] = price;
+            ++p;
+            int idx = 0;
+            while (p < raw.size())
+            {
+              while (p < raw.size() && (isAsciiSpace(raw[p]) || raw[p] == ','))
+                ++p;
+              size_t start = p;
+              while (p < raw.size() && (isAsciiDigit(raw[p]) || raw[p] == '.'))
+                ++p;
+              if (p > start)
+              {
+                double price = 0.0;
+                if (fastParseDouble(raw.substr(start, p - start), price) && price > 0.0)
+                  pkg->filamentPrices[idx] = price;
+                ++idx;
+              }
+              else
+              {
+                break;
+              }
+            }
           }
         }
       }
-      if (upperComment.contains(QStringLiteral("ESTIMATED PRINTING TIME")))
+      if (ifindAscii(raw, "ESTIMATED PRINTING TIME") != std::string_view::npos)
       {
-        const int eq = raw.indexOf(QLatin1Char('='));
-        if (eq >= 0)
+        const size_t eq = raw.find('=');
+        if (eq != std::string_view::npos)
         {
-          const float secs = parseEstimatedTimeValue(raw.mid(eq + 1));
+          const float secs = parseEstimatedTimeValueAscii(raw.substr(eq + 1));
           if (secs > 0.f)
           {
-            if (upperComment.contains(QStringLiteral("SILENT MODE")))
+            if (ifindAscii(raw, "SILENT MODE") != std::string_view::npos)
               pkg->stealthTimeSecs = secs;
-            else if (upperComment.contains(QStringLiteral("NORMAL MODE")))
+            else if (ifindAscii(raw, "NORMAL MODE") != std::string_view::npos)
               pkg->normalTimeSecs = secs;
           }
         }
@@ -1382,85 +1968,103 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       continue;
     }
 
-    QString command = raw;
-    const int commentPos = command.indexOf(QLatin1Char(';'));
-    if (commentPos >= 0)
-      command = command.left(commentPos).trimmed();
-    if (command.isEmpty())
+    std::string_view command = raw;
+    const size_t commentPos = command.find(';');
+    if (commentPos != std::string_view::npos)
+      command = trimAscii(command.substr(0, commentPos));
+    if (command.empty())
     {
       appendSourceLine(qMax(0, moveIndex));
       continue;
     }
 
-    const QString upper = command.toUpper();
     appendSourceLine(qMax(0, moveIndex));
 
-    if (upper.startsWith(QStringLiteral("M106")))
+    const char c0 = asciiUpper(command[0]);
+    if (c0 == 'M')
     {
-      currentFanSpeed = normalizeFanSpeed(parseSValue(upper));
-      continue;
-    }
-    if (upper.startsWith(QStringLiteral("M107")))
-    {
-      currentFanSpeed = 0.f;
-      continue;
-    }
-    if (upper.startsWith(QStringLiteral("M104")) || upper.startsWith(QStringLiteral("M109")))
-    {
-      const float temp = parseSValue(upper);
-      if (temp >= 0.f)
-        currentTemp = temp;
-      continue;
-    }
-    if (upper == QStringLiteral("M82") || upper.startsWith(QStringLiteral("M82 ")))
-    {
-      relativeExtrusion = false;
-      continue;
-    }
-    if (upper == QStringLiteral("M83") || upper.startsWith(QStringLiteral("M83 ")))
-    {
-      relativeExtrusion = true;
-      continue;
-    }
-    if (upper == QStringLiteral("G90") || upper.startsWith(QStringLiteral("G90 ")))
-    {
-      absolutePositioning = true;
-      continue;
-    }
-    if (upper == QStringLiteral("G91") || upper.startsWith(QStringLiteral("G91 ")))
-    {
-      absolutePositioning = false;
-      continue;
-    }
-    if (upper == QStringLiteral("G4") || upper.startsWith(QStringLiteral("G4 ")))
-    {
-      float seconds = 0.f;
-      const int sIdx = upper.indexOf(QLatin1Char('S'));
-      if (sIdx >= 0)
-        seconds = upper.mid(sIdx + 1).toFloat();
-      if (seconds <= 0.f)
+      if (istartsWithAscii(command, "M106"))
       {
-        const int pIdx = upper.indexOf(QLatin1Char('P'));
-        if (pIdx >= 0)
-          seconds = upper.mid(pIdx + 1).toFloat() / 1000.f;
+        currentFanSpeed = normalizeFanSpeed(parseSValueAscii(command));
+        continue;
       }
-      if (seconds > 0.f)
-        dwellSeconds += seconds;
-      continue;
-    }
-    if (upper.startsWith(QStringLiteral("G92")))
-    {
-      float resetE = e;
-      if (parseAxis(upper, QLatin1Char('E'), resetE))
-        e = resetE;
+      if (istartsWithAscii(command, "M107"))
+      {
+        currentFanSpeed = 0.f;
+        continue;
+      }
+      if (istartsWithAscii(command, "M104") || istartsWithAscii(command, "M109"))
+      {
+        const float temp = parseSValueAscii(command);
+        if (temp >= 0.f)
+          currentTemp = temp;
+        continue;
+      }
+      if (command.size() >= 3 && (command[1] == '8')
+          && (command.size() == 3 || isAsciiSpace(command[3])))
+      {
+        if (command[2] == '2')
+        {
+          relativeExtrusion = false;
+          continue;
+        }
+        if (command[2] == '3')
+        {
+          relativeExtrusion = true;
+          continue;
+        }
+      }
+      if (istartsWithAscii(command, "M204"))
+      {
+        float val = 0.f;
+        if (parseAxisAscii(command, 'X', val) && val > 0.f) currentAccel = val;
+        else if (parseAxisAscii(command, 'Y', val) && val > 0.f) currentAccel = val;
+        else if (parseAxisAscii(command, 'Z', val) && val > 0.f) currentAccel = val;
+        else if (parseAxisAscii(command, 'E', val) && val > 0.f) currentAccel = val;
+        else if (parseAxisAscii(command, 'P', val) && val > 0.f) currentAccel = val;
+        else if (parseAxisAscii(command, 'T', val) && val > 0.f) currentAccel = val;
+        else if (parseAxisAscii(command, 'S', val) && val > 0.f) currentAccel = val;
+        continue;
+      }
+      if (istartsWithAscii(command, "M220"))
+      {
+        float val = 0.f;
+        if (parseAxisAscii(command, 'S', val) && val >= 0.f)
+          currentSpeedFactor = val / 100.f;
+        continue;
+      }
+      if (istartsWithAscii(command, "M221"))
+      {
+        float val = 0.f;
+        if (parseAxisAscii(command, 'S', val) && val >= 0.f)
+          currentFlowFactor = val / 100.f;
+        continue;
+      }
+      if (istartsWithAscii(command, "M205"))
+      {
+        float val = 0.f;
+        if (parseAxisAscii(command, 'X', val) && val > 0.f) currentJerk = val;
+        else if (parseAxisAscii(command, 'Y', val) && val > 0.f) currentJerk = val;
+        else if (parseAxisAscii(command, 'E', val) && val > 0.f) currentJerk = val;
+        continue;
+      }
+      if (istartsWithAscii(command, "M900"))
+      {
+        float val = 0.f;
+        if (parseAxisAscii(command, 'K', val) && val >= 0.f)
+          currentPA = val;
+        continue;
+      }
       continue;
     }
 
-    if (upper.startsWith(QLatin1Char('T')) && upper.length() >= 2)
+    if (c0 == 'T' && command.size() >= 2)
     {
-      bool ok = false;
-      const int tid = upper.mid(1).section(QLatin1Char(' '), 0, 0).toInt(&ok);
-      if (ok && tid >= 0)
+      size_t sp = 1;
+      while (sp < command.size() && !isAsciiSpace(command[sp]))
+        ++sp;
+      int tid = -1;
+      if (fastParseInt(command.substr(1, sp - 1), tid) && tid >= 0)
       {
         if (tid != currentExtruder)
         {
@@ -1470,54 +2074,11 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
         }
         currentExtruder = tid;
       }
+      continue;
     }
 
-    if (upper.startsWith(QStringLiteral("M204")))
-    {
-      float val = 0.f;
-      if (parseAxis(upper, QLatin1Char('X'), val) && val > 0.f) currentAccel = val;
-      else if (parseAxis(upper, QLatin1Char('Y'), val) && val > 0.f) currentAccel = val;
-      else if (parseAxis(upper, QLatin1Char('Z'), val) && val > 0.f) currentAccel = val;
-      else if (parseAxis(upper, QLatin1Char('E'), val) && val > 0.f) currentAccel = val;
-      else if (parseAxis(upper, QLatin1Char('P'), val) && val > 0.f) currentAccel = val;
-      else if (parseAxis(upper, QLatin1Char('T'), val) && val > 0.f) currentAccel = val;
-      else if (parseAxis(upper, QLatin1Char('S'), val) && val > 0.f) currentAccel = val;
-    }
-    if (upper.startsWith(QStringLiteral("M220")))
-    {
-      float val = 0.f;
-      if (parseAxis(upper, QLatin1Char('S'), val) && val >= 0.f)
-        currentSpeedFactor = val / 100.f;
-    }
-    if (upper.startsWith(QStringLiteral("M221")))
-    {
-      float val = 0.f;
-      if (parseAxis(upper, QLatin1Char('S'), val) && val >= 0.f)
-        currentFlowFactor = val / 100.f;
-    }
-    if (upper.startsWith(QStringLiteral("M205")))
-    {
-      float val = 0.f;
-      if (parseAxis(upper, QLatin1Char('X'), val) && val > 0.f) currentJerk = val;
-      else if (parseAxis(upper, QLatin1Char('Y'), val) && val > 0.f) currentJerk = val;
-      else if (parseAxis(upper, QLatin1Char('E'), val) && val > 0.f) currentJerk = val;
-    }
-    if (upper.startsWith(QStringLiteral("M900")))
-    {
-      float val = 0.f;
-      if (parseAxis(upper, QLatin1Char('K'), val) && val >= 0.f)
-        currentPA = val;
-    }
-    if (upper == QStringLiteral("G10") || upper.startsWith(QStringLiteral("G10 ")))
-    {
-      appendMarkerSegment(PreviewKindRetract, x, y, z, sourceLineNumber);
+    if (c0 != 'G')
       continue;
-    }
-    if (upper == QStringLiteral("G11") || upper.startsWith(QStringLiteral("G11 ")))
-    {
-      appendMarkerSegment(PreviewKindUnretract, x, y, z, sourceLineNumber);
-      continue;
-    }
 
     const auto processStraightMove = [&](float nx, float ny, float nz, float ne, bool hasE) {
       const float extrusionDelta = hasE ? ne - e : 0.f;
@@ -1563,7 +2124,6 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       }
 
       {
-        const int currentRole = PreviewStyle::roleForType(currentType);
         const bool wallLoopRole = (currentRole == 2 || currentRole == 3);
         if (seamDetectorActive)
         {
@@ -1611,11 +2171,11 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       float volumetricRate = 0.f;
       if (extruding && dist > 0.f && currentFeedrate > 0.f && extrusionDelta > 0.f)
       {
-        const float filamentArea = PreviewStyle::filamentCrossAreaMm2(filamentDiameter);
-        const float mm3PerMm = extrusionDelta * filamentArea / dist;
+        const float mm3PerMm = extrusionDelta * currentFilamentArea() / dist;
         volumetricRate = currentFeedrate / 60.f * mm3PerMm;
       }
 
+      const int role = extruding ? currentRole : 0;
       if (extruding)
       {
         totalFilamentUsed += extrusionDelta;
@@ -1626,31 +2186,36 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
           ++feedrateCount;
         }
         pkg->extruderUsedLength[currentExtruder] += extrusionDelta;
-        accumulateRoleTime(currentType, dx, dy, dz, currentFeedrate);
-        const int parsedRole = PreviewStyle::roleForType(currentType);
-        pkg->roleFilamentLength[parsedRole] += extrusionDelta;
+        extrudeRoleCounts[size_t(role)] += 1;
+        extrudeRoleFilamentArr[size_t(role)] += extrusionDelta;
         if (currentFeedrate > 0.f)
-          pkg->roleTimeByIndex[parsedRole] += dist / currentFeedrate * 60.0;
+        {
+          const double dtSec = double(dist) / double(currentFeedrate) * 60.0;
+          extrudeRoleTimeArr[size_t(role)] += dtSec;
+          if (role == 0)
+            zeroRoleTimeAccum[QString::fromUtf8(currentUnknownRoleName.data(), int(currentUnknownRoleName.size()))] += dtSec;
+        }
         if (!pkg->prepareTimeCaptured)
         {
           pkg->prepareTimeSeconds = pkg->moveAccumulatedTime.empty() ? 0.f : pkg->moveAccumulatedTime.back();
           pkg->prepareTimeCaptured = true;
         }
+        pkg->filamentSplitLength[PreviewStyle::filamentSplitBucketForRole(role)] += extrusionDelta;
       }
-      else if (kind == PreviewKindUnretract && flushing)
+      else
       {
-        totalFilamentUsed += extrusionDelta;
-        pkg->extruderUsedLength[currentExtruder] += extrusionDelta;
+        if (kind == PreviewKindUnretract && flushing)
+        {
+          totalFilamentUsed += extrusionDelta;
+          pkg->extruderUsedLength[currentExtruder] += extrusionDelta;
+          pkg->filamentSplitLength[2] += extrusionDelta;
+        }
+        if (kind >= 0 && kind < PreviewKindCount)
+          kindFeatureCounts[size_t(kind)] += 1;
       }
 
       if (kind == PreviewKindTravel)
         ++travelMoveCount;
-      const int role = extruding ? PreviewStyle::roleForType(currentType) : 0;
-
-      if (extruding)
-        pkg->filamentSplitLength[PreviewStyle::filamentSplitBucketForRole(role)] += extrusionDelta;
-      else if (kind == PreviewKindUnretract && flushing)
-        pkg->filamentSplitLength[2] += extrusionDelta;
 
       PreviewSegment seg;
       seg.x1 = x;
@@ -1718,12 +2283,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
         pkg->moveAccumulatedTime.push_back(prev + dt);
       }
 
-      if (extruding)
-        pkg->featureCount[PreviewStyle::roleLabel(role)] += 1;
-      else
-        pkg->featureCount[PreviewStyle::kindFeatureLabel(kind)] += 1;
       if (kind >= 0 && kind < PreviewKindCount)
-        pkg->kindCounts[kind] += 1;
+        pkg->kindCounts[size_t(kind)] += 1;
 
       x = nx;
       y = ny;
@@ -1733,15 +2294,170 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       ++moveIndex;
     };
 
-    if (upper == QStringLiteral("G28") || upper.startsWith(QStringLiteral("G28 ")))
+    // Parse G verb integer code directly (G0/G00/G1/G01/G2/G02/G3/G03/G4/G10/G11/G28/G90/G91/G92).
+    size_t verbEnd = 1;
+    while (verbEnd < command.size() && isAsciiDigit(command[verbEnd]))
+      ++verbEnd;
+    if (verbEnd == 1 || (verbEnd < command.size() && !isAsciiSpace(command[verbEnd])))
+      continue;
+    int gcode = -1;
+    if (!fastParseInt(command.substr(1, verbEnd - 1), gcode))
+      continue;
+
+    if (gcode == 1 || gcode == 0)
     {
-      const QStringList tokens = upper.mid(3).split(QLatin1Char(' '), Qt::SkipEmptyParts);
-      bool homeX = false, homeY = false, homeZ = false;
-      for (const QString &token : tokens)
+      // Single-pass token scanner for G0/G1 (85-90% of all lines).
+      float nx = x;
+      float ny = y;
+      float nz = z;
+      float parsedE = 0.f;
+      bool seenX = false, seenY = false, seenZ = false, seenE = false, seenF = false;
+      const char *p = command.data() + verbEnd;
+      const char *const pEnd = command.data() + command.size();
+      while (p < pEnd)
       {
-        if (token.startsWith(QLatin1Char('X'))) homeX = true;
-        else if (token.startsWith(QLatin1Char('Y'))) homeY = true;
-        else if (token.startsWith(QLatin1Char('Z'))) homeZ = true;
+        while (p < pEnd && isAsciiSpace(*p))
+          ++p;
+        if (p >= pEnd)
+          break;
+        const char word = asciiUpper(*p);
+        ++p;
+        if (p < pEnd)
+        {
+          if ((word == 'X' || word == 'Y' || word == 'Z' || word == 'E')
+              && !((*p == '+' || *p == '-' || *p == '.' || isAsciiDigit(*p))))
+          {
+            while (p < pEnd && !isAsciiSpace(*p))
+              ++p;
+            continue;
+          }
+          if (word == 'F')
+          {
+            const char *tokStart = p;
+            if (*tokStart == '-')
+              ++p;
+            bool sawDigit = false;
+            while (p < pEnd && isAsciiDigit(*p))
+            {
+              sawDigit = true;
+              ++p;
+            }
+            if (p < pEnd && *p == '.')
+            {
+              const char *afterDot = p + 1;
+              while (afterDot < pEnd && isAsciiDigit(*afterDot))
+                ++afterDot;
+              if (afterDot > p + 1)
+                p = afterDot;
+            }
+            float val = 0.f;
+            if (!seenF && sawDigit && (p >= pEnd || !isAsciiAlnum(*p))
+                && fastParseFloat(std::string_view(tokStart, size_t(p - tokStart)), val))
+            {
+              if (val > 0.f)
+                currentFeedrate = val;
+              seenF = true;
+            }
+            while (p < pEnd && !isAsciiSpace(*p))
+              ++p;
+            continue;
+          }
+          if (word == 'X' || word == 'Y' || word == 'Z' || word == 'E')
+          {
+            const char *numStart = p;
+            if (*p == '+' || *p == '-')
+              ++p;
+            bool sawDigit = false;
+            bool sawDot = false;
+            while (p < pEnd)
+            {
+              if (isAsciiDigit(*p))
+                sawDigit = true;
+              else if (*p == '.' && !sawDot)
+                sawDot = true;
+              else
+                break;
+              ++p;
+            }
+            float val = 0.f;
+            if (sawDigit && fastParseFloat(std::string_view(numStart, size_t(p - numStart)), val))
+            {
+              if (word == 'X' && !seenX)      { nx = val; seenX = true; }
+              else if (word == 'Y' && !seenY) { ny = val; seenY = true; }
+              else if (word == 'Z' && !seenZ) { nz = val; seenZ = true; }
+              else if (word == 'E' && !seenE) { parsedE = val; seenE = true; }
+            }
+            while (p < pEnd && !isAsciiSpace(*p))
+              ++p;
+            continue;
+          }
+        }
+        while (p < pEnd && !isAsciiSpace(*p))
+          ++p;
+      }
+
+      if (!absolutePositioning)
+      {
+        nx = x + nx;
+        ny = y + ny;
+        nz = z + nz;
+      }
+      const float ne = seenE ? (relativeExtrusion ? (e + parsedE) : parsedE) : e;
+      processStraightMove(nx, ny, nz, ne, seenE);
+      continue;
+    }
+
+    if (gcode == 90) { absolutePositioning = true; continue; }
+    if (gcode == 91) { absolutePositioning = false; continue; }
+    if (gcode == 92)
+    {
+      float resetE = e;
+      if (parseAxisAscii(command, 'E', resetE))
+        e = resetE;
+      continue;
+    }
+    if (gcode == 10)
+    {
+      appendMarkerSegment(PreviewKindRetract, x, y, z, sourceLineNumber);
+      continue;
+    }
+    if (gcode == 11)
+    {
+      appendMarkerSegment(PreviewKindUnretract, x, y, z, sourceLineNumber);
+      continue;
+    }
+    if (gcode == 4)
+    {
+      float seconds = 0.f;
+      parseAxisAscii(command, 'S', seconds);
+      if (seconds <= 0.f)
+      {
+        float ms = 0.f;
+        if (parseAxisAscii(command, 'P', ms) && ms > 0.f)
+          seconds = ms / 1000.f;
+      }
+      if (seconds > 0.f)
+        dwellSeconds += seconds;
+      continue;
+    }
+    if (gcode == 28)
+    {
+      bool homeX = false, homeY = false, homeZ = false;
+      const std::string_view rest = trimAscii(command.substr(verbEnd));
+      size_t tp = 0;
+      while (tp < rest.size())
+      {
+        while (tp < rest.size() && isAsciiSpace(rest[tp]))
+          ++tp;
+        if (tp < rest.size())
+        {
+          const char tc = asciiUpper(rest[tp]);
+          if (tc == 'X') homeX = true;
+          else if (tc == 'Y') homeY = true;
+          else if (tc == 'Z') homeZ = true;
+          while (tp < rest.size() && !isAsciiSpace(rest[tp]))
+            ++tp;
+        }
       }
       if (!homeX && !homeY && !homeZ)
         homeX = homeY = homeZ = true;
@@ -1752,25 +2468,21 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       continue;
     }
 
-    const bool arcCW = upper == QStringLiteral("G2") || upper.startsWith(QStringLiteral("G2 "))
-                    || upper == QStringLiteral("G02") || upper.startsWith(QStringLiteral("G02 "));
-    const bool arcCCW = upper == QStringLiteral("G3") || upper.startsWith(QStringLiteral("G3 "))
-                     || upper == QStringLiteral("G03") || upper.startsWith(QStringLiteral("G03 "));
-    if (arcCW || arcCCW)
+    if (gcode == 2 || gcode == 3)
     {
-      const bool clockwise = arcCW;
+      const bool clockwise = (gcode == 2);
       float targetX = x, targetY = y;
       float iOffset = 0.f, jOffset = 0.f, radius = 0.f;
-      parseAxis(upper, QLatin1Char('X'), targetX);
-      parseAxis(upper, QLatin1Char('Y'), targetY);
-      parseAxis(upper, QLatin1Char('I'), iOffset);
-      parseAxis(upper, QLatin1Char('J'), jOffset);
-      parseAxis(upper, QLatin1Char('R'), radius);
-      const float lineF = parseFValue(upper);
+      parseAxisAscii(command, 'X', targetX);
+      parseAxisAscii(command, 'Y', targetY);
+      parseAxisAscii(command, 'I', iOffset);
+      parseAxisAscii(command, 'J', jOffset);
+      parseAxisAscii(command, 'R', radius);
+      const float lineF = parseFValueAscii(command);
       if (lineF > 0.f)
         currentFeedrate = lineF;
       float parsedEArc = 0.f;
-      const bool hasEArc = parseAxis(upper, QLatin1Char('E'), parsedEArc);
+      const bool hasEArc = parseAxisAscii(command, 'E', parsedEArc);
       const float arcE = hasEArc ? (relativeExtrusion ? parsedEArc : parsedEArc - e) : 0.f;
 
       float centerX = x + iOffset;
@@ -1813,38 +2525,35 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       }
       continue;
     }
+  }
 
-    const bool isG0 = upper == QStringLiteral("G0") || upper.startsWith(QStringLiteral("G0 "))
-                   || upper == QStringLiteral("G00") || upper.startsWith(QStringLiteral("G00 "));
-    const bool isG1 = upper == QStringLiteral("G1") || upper.startsWith(QStringLiteral("G1 "))
-                   || upper == QStringLiteral("G01") || upper.startsWith(QStringLiteral("G01 "));
-    if (!isG0 && !isG1)
-      continue;
+  if (mappedPtr)
+    file.unmap(mappedPtr);
+  file.close();
 
-    const float lineF = parseFValue(upper);
-    if (lineF > 0.f)
-      currentFeedrate = lineF;
-
-    float nx = x;
-    float ny = y;
-    float nz = z;
-    float ne = e;
-    parseAxis(upper, QLatin1Char('X'), nx);
-    parseAxis(upper, QLatin1Char('Y'), ny);
-    parseAxis(upper, QLatin1Char('Z'), nz);
-    if (!absolutePositioning)
+  // Flush flat per-role and per-kind accumulators once.
+  for (int r = 0; r < PreviewStyle::kRoleCount; ++r)
+  {
+    if (extrudeRoleCounts[size_t(r)] > 0)
+      pkg->featureCount.insert(PreviewStyle::roleLabel(r), extrudeRoleCounts[size_t(r)]);
+    if (extrudeRoleFilamentArr[size_t(r)] > 0.0)
+      pkg->roleFilamentLength.insert(r, extrudeRoleFilamentArr[size_t(r)]);
+    if (extrudeRoleTimeArr[size_t(r)] > 0.0)
     {
-      nx = x + nx;
-      ny = y + ny;
-      nz = z + nz;
+      pkg->roleTimeByIndex.insert(r, extrudeRoleTimeArr[size_t(r)]);
+      if (r > 0)
+        pkg->roleTimeAccum.insert(PreviewStyle::roleLabel(r), extrudeRoleTimeArr[size_t(r)]);
     }
-
-    float parsedE = 0.f;
-    const bool hasE = parseAxis(upper, QLatin1Char('E'), parsedE);
-    if (hasE)
-      ne = relativeExtrusion ? (e + parsedE) : parsedE;
-
-    processStraightMove(nx, ny, nz, ne, hasE);
+  }
+  for (auto it = zeroRoleTimeAccum.cbegin(); it != zeroRoleTimeAccum.cend(); ++it)
+  {
+    if (it.value() > 0.0)
+      pkg->roleTimeAccum[it.key()] += it.value();
+  }
+  for (int k = 0; k < PreviewKindCount; ++k)
+  {
+    if (kindFeatureCounts[size_t(k)] > 0)
+      pkg->featureCount[PreviewStyle::kindFeatureLabel(k)] += kindFeatureCounts[size_t(k)];
   }
 
   pkg->moveCount = moveIndex;
@@ -1854,46 +2563,48 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   if (!pkg->segments.empty() && !elapsedTagSeen)
   {
     const int n = int(pkg->segments.size());
-    QVector<float> dist(n), cruise(n), acc(n);
+    std::vector<float> dist(size_t(n), 0.f);
+    std::vector<float> cruise(size_t(n), 0.f);
+    std::vector<float> acc(size_t(n), 0.f);
     for (int i = 0; i < n; ++i)
     {
-      const auto &sg = pkg->segments[i];
+      const auto &sg = pkg->segments[size_t(i)];
       const float dx = sg.x2 - sg.x1, dy = sg.y2 - sg.y1, dz = sg.z2 - sg.z1;
-      dist[i] = std::sqrt(dx * dx + dy * dy + dz * dz);
-      cruise[i] = sg.feedrate > 0.f ? sg.feedrate / 60.f : 0.f;
-      acc[i] = sg.acceleration > 0.f ? sg.acceleration : 1250.f;
+      dist[size_t(i)] = std::sqrt(dx * dx + dy * dy + dz * dz);
+      cruise[size_t(i)] = sg.feedrate > 0.f ? sg.feedrate / 60.f : 0.f;
+      acc[size_t(i)] = sg.acceleration > 0.f ? sg.acceleration : 1250.f;
     }
-    QVector<float> ve(n);
+    std::vector<float> ve(size_t(n), 0.f);
     float running = 0.f;
     for (int i = n - 1; i >= 0; --i)
     {
-      running = std::min(cruise[i],
-                         std::sqrt(running * running + 2.f * acc[i] * std::max(dist[i], 0.f)));
-      ve[i] = running;
+      running = std::min(cruise[size_t(i)],
+                         std::sqrt(running * running + 2.f * acc[size_t(i)] * std::max(dist[size_t(i)], 0.f)));
+      ve[size_t(i)] = running;
     }
     float ventry = 0.f;
-    QVector<float> dt(n, 0.f);
+    std::vector<float> dt(size_t(n), 0.f);
     for (int i = 0; i < n; ++i)
     {
-      const float vstart = std::min(ventry, cruise[i]);
-      float vend = std::min(ve[i], std::sqrt(vstart * vstart + 2.f * acc[i] * dist[i]));
-      if (dist[i] < 1e-6f)
+      const float vstart = std::min(ventry, cruise[size_t(i)]);
+      float vend = std::min(ve[size_t(i)], std::sqrt(vstart * vstart + 2.f * acc[size_t(i)] * dist[size_t(i)]));
+      if (dist[size_t(i)] < 1e-6f)
       {
-        dt[i] = 0.f;
+        dt[size_t(i)] = 0.f;
         ventry = 0.f;
         continue;
       }
-      if (vstart * vstart + 2.f * acc[i] * dist[i] < vend * vend)
-        vend = std::sqrt(vstart * vstart + 2.f * acc[i] * dist[i]);
-      if (vend > 1e-3f && vstart * vstart + 2.f * acc[i] * dist[i] >= vend * vend
-          && vstart < cruise[i] + 1e-3f)
+      if (vstart * vstart + 2.f * acc[size_t(i)] * dist[size_t(i)] < vend * vend)
+        vend = std::sqrt(vstart * vstart + 2.f * acc[size_t(i)] * dist[size_t(i)]);
+      if (vend > 1e-3f && vstart * vstart + 2.f * acc[size_t(i)] * dist[size_t(i)] >= vend * vend
+          && vstart < cruise[size_t(i)] + 1e-3f)
       {
-        dt[i] = (vend - vstart) / acc[i]
-            + std::max(0.f, dist[i] - (vend * vend - vstart * vstart) / (2.f * acc[i])) / vend;
+        dt[size_t(i)] = (vend - vstart) / acc[size_t(i)]
+            + std::max(0.f, dist[size_t(i)] - (vend * vend - vstart * vstart) / (2.f * acc[size_t(i)])) / vend;
       }
       else
       {
-        dt[i] = (vend + vstart) > 1e-3f ? 2.f * dist[i] / (vend + vstart) : 0.f;
+        dt[size_t(i)] = (vend + vstart) > 1e-3f ? 2.f * dist[size_t(i)] / (vend + vstart) : 0.f;
       }
       ventry = vend;
     }
@@ -1903,35 +2614,38 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
     float accElapsed = 0.f;
     for (int i = 0; i < n; ++i)
     {
-      accElapsed += dt[i];
+      accElapsed += dt[size_t(i)];
       pkg->moveAccumulatedTime.push_back(accElapsed);
     }
 
     pkg->layerTimes.assign(size_t(qMax(1, pkg->layerCount)), 0.f);
-    QHash<int, float> layerDt;
+    std::vector<float> layerDt(size_t(qMax(1, pkg->layerCount)), 0.f);
     for (int i = 0; i < n; ++i)
     {
-      const int li = qBound(0, pkg->segments[i].layer, pkg->layerCount - 1);
-      layerDt[li] += dt[i];
+      const int li = qBound(0, pkg->segments[size_t(i)].layer, pkg->layerCount - 1);
+      layerDt[size_t(li)] += dt[size_t(i)];
     }
-    for (int li = 0; li < pkg->layerCount; ++li)
-      pkg->layerTimes[li] = layerDt.value(li, 0.f);
     pkg->maxLayerTime = 0.f;
-    for (auto it = layerDt.cbegin(); it != layerDt.cend(); ++it)
-      pkg->maxLayerTime = std::max(pkg->maxLayerTime, it.value());
+    for (int li = 0; li < pkg->layerCount; ++li)
+    {
+      const float lt = layerDt[size_t(li)];
+      pkg->layerTimes[li] = lt;
+      pkg->maxLayerTime = std::max(pkg->maxLayerTime, lt);
+    }
 
-    QHash<int, double> roleSeconds;
+    std::array<double, PreviewStyle::kRoleCount> roleSeconds{};
     for (int i = 0; i < n; ++i)
     {
-      const auto &sg = pkg->segments[i];
+      const auto &sg = pkg->segments[size_t(i)];
       if (sg.kind != PreviewKindExtrude)
         continue;
-      roleSeconds[sg.role] += dt[i];
+      if (sg.role >= 0 && sg.role < PreviewStyle::kRoleCount)
+        roleSeconds[size_t(sg.role)] += dt[size_t(i)];
     }
     for (auto it = pkg->roleTimeAccum.begin(); it != pkg->roleTimeAccum.end(); ++it)
     {
       const int role = PreviewStyle::roleForType(it.key());
-      it.value() = roleSeconds.value(role, 0.0);
+      it.value() = (role >= 0 && role < PreviewStyle::kRoleCount) ? roleSeconds[size_t(role)] : 0.0;
     }
   }
   else
@@ -1962,7 +2676,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   prepack.currentMove = pkg->moveCount;
   prepack.currentTopLayer = qMax(0, pkg->layerCount - 1);
   pkg->prepackedOptions = prepack;
-  pkg->prepackedOutput = packSegments(pkg->segments, pkg->moveCount, prepack);
+  finalizePackageMetrics(*pkg);
 
   return pkg;
 }
@@ -1973,21 +2687,53 @@ std::shared_ptr<const PreviewSourceIndex> PreviewGeometryBuilder::buildSourceInd
     const std::shared_ptr<std::atomic_bool> &cancelFlag)
 {
   QFile file(gcodePath);
-  if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+  if (!file.open(QIODevice::ReadOnly))
     return {};
 
+  const qint64 fileSize = file.size();
+  uchar *mappedPtr = nullptr;
+  QByteArray fallbackBuf;
+  const char *dataPtr = nullptr;
+  size_t dataLen = 0;
+
+  if (fileSize > 0)
+  {
+    mappedPtr = file.map(0, fileSize);
+    if (mappedPtr)
+    {
+      dataPtr = reinterpret_cast<const char *>(mappedPtr);
+      dataLen = size_t(fileSize);
+    }
+    else
+    {
+      fallbackBuf = file.readAll();
+      dataPtr = fallbackBuf.constData();
+      dataLen = size_t(fallbackBuf.size());
+    }
+  }
+
   auto out = std::make_shared<PreviewSourceIndex>();
-  out->sourceLines.reserve(1024);
+  out->textArena.reserve(int(std::min<size_t>(dataLen, size_t(INT_MAX / 2))));
+  out->lineSpans.reserve(std::max<size_t>(1024, dataLen / 24));
 
   size_t moveCursor = 0;
   int moveIndexAtLine = 0;
   int sourceLineNumber = 0;
-  while (!file.atEnd())
+  size_t cursor = 0;
+  while (cursor < dataLen)
   {
     if (cancelFlag && (sourceLineNumber & 0x3FF) == 0 && cancelFlag->load(std::memory_order_acquire))
+    {
+      if (mappedPtr)
+        file.unmap(mappedPtr);
       return {};
+    }
 
-    const QString raw = QString::fromUtf8(file.readLine()).trimmed();
+    const void *nlPtr = std::memchr(dataPtr + cursor, '\n', dataLen - cursor);
+    const size_t lineEnd = nlPtr ? size_t(static_cast<const char *>(nlPtr) - dataPtr) : dataLen;
+    const std::string_view raw = trimAscii(std::string_view(dataPtr + cursor, lineEnd - cursor));
+    cursor = nlPtr ? (lineEnd + 1) : dataLen;
+
     ++sourceLineNumber;
     while (moveCursor < directMoveLineIndex.size()
            && directMoveLineIndex[moveCursor] < quint32(sourceLineNumber))
@@ -1995,23 +2741,29 @@ std::shared_ptr<const PreviewSourceIndex> PreviewGeometryBuilder::buildSourceInd
       moveIndexAtLine = int(moveCursor) + 1;
       ++moveCursor;
     }
-    if (raw.isEmpty())
+    if (raw.empty())
       continue;
 
-    PreviewSourceGcodeLine line;
-    line.lineNumber = sourceLineNumber;
-    line.moveIndex = moveIndexAtLine;
-    line.text = raw;
-    out->sourceLines.append(line);
+    const quint32 off = quint32(out->textArena.size());
+    out->textArena.append(raw.data(), int(raw.size()));
+    out->lineSpans.push_back({sourceLineNumber, moveIndexAtLine, off, quint32(raw.size())});
 
-    if (raw.startsWith(QStringLiteral("; ")) && raw.contains(QStringLiteral(" = ")))
+    if (raw.size() > 4 && raw[0] == ';' && raw[1] == ' ')
     {
-      const QString body = raw.mid(2);
-      const int eq = body.indexOf(QStringLiteral(" = "));
-      if (eq > 0)
-        out->fullConfig.insert(body.left(eq).trimmed(), body.mid(eq + 3).trimmed());
+      const std::string_view body = raw.substr(2);
+      const size_t eq = body.find(" = ");
+      if (eq > 0 && eq != std::string_view::npos)
+      {
+        const std::string_view k = trimAscii(body.substr(0, eq));
+        const std::string_view v = trimAscii(body.substr(eq + 3));
+        out->fullConfig.insert(
+            QString::fromUtf8(k.data(), int(k.size())),
+            QString::fromUtf8(v.data(), int(v.size())));
+      }
     }
   }
+  if (mappedPtr)
+    file.unmap(mappedPtr);
   return out;
 }
 

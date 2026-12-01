@@ -300,8 +300,13 @@ private:
   bool uploadNavigatorBuffer(QRhiResourceUpdateBatch *updates);
   void renderNavigator(QRhiCommandBuffer *cb);
 
-  // ── Phase 26: Preview segment pipeline (D-26-01..04) ──
+  // ── Phase 26: Preview segment pipeline (D-26-01..04) + P1 GPU Instancing ──
   void parsePreviewSegments();
+  void parsePreviewPackage();
+  void rebuildVisiblePreviewLines();
+  bool ensurePreviewInstancedPipeline();
+  bool uploadPreviewInstancedBuffers(QRhiResourceUpdateBatch *updates);
+  bool updatePreviewUniformBuffer(QRhiResourceUpdateBatch *updates);
   bool uploadPreviewSegmentBuffer(QRhiResourceUpdateBatch *updates);
   void rebuildPreviewCap();  // P17.7: sequential-range cap quad
   QVector<PreviewDrawRange> computePreviewDrawRanges() const;
@@ -925,14 +930,61 @@ private:
 
   // Preview segment pipeline state mirrored from SceneRenderStore.
   std::shared_ptr<const OWzx::PreviewPayloadSnapshot> m_previewSnapshot;
-  QByteArray m_previewData;              // GCV1 payload from PreviewPayloadSnapshot
+  quint64 m_syncedPreviewGeometryRevision = 0;
+  QByteArray m_previewData;              // GCV1 payload (legacy fallback)
   int m_layerMin = 0;
   int m_layerMax = 0;
   int m_moveEnd = 0;
   bool m_showTravelMoves = true;
   int m_gcodeViewMode = 0;
   QVector<bool> m_roleVisibility;  ///< Per-role extrusion mask from RhiViewport (render-side skip).
-  QVector<Vertex> m_previewVertices;     // expanded preview vertices (CPU staging)
+
+  // P1 GPU Hardware-Instanced Preview state (96B per extrusion segment).
+  struct GpuToolpathInstance
+  {
+    float x1 = 0.f, y1 = 0.f, z1 = 0.f, width = 0.f;
+    float x2 = 0.f, y2 = 0.f, z2 = 0.f, height = 0.f;
+    float layer = 0.f, move = 0.f, role = 0.f, extruderId = 0.f;
+    float feedrate = 0.f, fanSpeed = 0.f, temperature = 0.f, layerTime = 0.f;
+    float acceleration = 0.f, volumetricRate = 0.f, jerk = 0.f, pressureAdvance = 0.f;
+    float actualSpeed = 0.f, actualFlow = 0.f, reserved0 = 0.f, reserved1 = 0.f;
+  };
+  static_assert(sizeof(GpuToolpathInstance) == 96,
+                "GpuToolpathInstance must be 96 bytes (6 x vec4)");
+
+  struct PreviewLineSpan
+  {
+    int layer = 0;
+    int move = 0;
+    int role = 0;
+    int kind = 0;
+    int extruderId = 0;
+    quint32 vertexOffset = 0;
+  };
+
+  bool m_previewInstancedMode = false;
+  int m_previewTotalMoveCount = 0;
+  QVector<GpuToolpathInstance> m_previewInstances;
+  quint32 m_previewExtrusionInstanceCount = 0;
+  QVector<Vertex> m_previewLineVertices;
+  QVector<PreviewLineSpan> m_previewLineSpans;
+  QVector<Vertex> m_previewVisibleLineVertices;
+  quint32 m_previewLineVertexCount = 0;
+  bool m_previewUniformDirty = true;
+  bool m_previewLineDirty = true;
+  bool m_previewTemplateUploaded = false;
+  std::unique_ptr<QRhiBuffer> m_previewTemplateBuffer;
+  quint32 m_previewTemplateBufferBytes = 0;
+  std::unique_ptr<QRhiBuffer> m_previewInstanceBuffer;
+  quint32 m_previewInstanceBufferBytes = 0;
+  std::unique_ptr<QRhiBuffer> m_previewLineBuffer;
+  quint32 m_previewLineBufferBytes = 0;
+  std::unique_ptr<QRhiBuffer> m_previewUniformBuffer;
+  quint32 m_previewUniformBufferBytes = 0;
+  std::unique_ptr<QRhiShaderResourceBindings> m_previewInstancedSrb;
+  std::unique_ptr<QRhiGraphicsPipeline> m_previewInstancedPipeline;
+
+  QVector<Vertex> m_previewVertices;     // expanded preview vertices (legacy fallback)
   struct PreviewDrawSpan {
     int layer;
     int move;

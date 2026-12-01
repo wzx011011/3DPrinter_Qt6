@@ -320,7 +320,7 @@ QString PreviewViewModel::estimatedTime() const
 
 bool PreviewViewModel::previewReady() const
 {
-  return !gcodePreviewData_.isEmpty() && moveCount_ > 0;
+  return hasRenderablePreview_ && moveCount_ > 0;
 }
 
 QString PreviewViewModel::previewStatusText() const
@@ -514,7 +514,7 @@ bool PreviewViewModel::loadGCodeForPreview(const QString &filePath)
         int(pkg->segments.size()),
         showTravelMoves_ ? 1 : 0);
   emitAllPreviewSignals();
-  return !gcodePreviewData_.isEmpty();
+  return hasRenderablePreview_;
 }
 
 bool PreviewViewModel::loadFromProcessorResult(const Slic3r::GCodeProcessorResult &result,
@@ -661,20 +661,42 @@ bool PreviewViewModel::applyPreviewPackage(
   updateToolPositionData();
   rebuildGcodeLineWindow();
 
-  // Reuse worker-prepacked GCV1 payload in O(1) when options match;
-  // otherwise pack in-memory from pkg->segments (zero disk I/O).
-  if (!pkg->prepackedOutput.gcv1Data.isEmpty()
-      && currentPackOptions(true).matchesStaticRestOptions(pkg->prepackedOptions))
+  const OWzx::PreviewPackOptions opt = currentPackOptions(true);
+  hasRenderablePreview_ = !pkg->segments.empty()
+      && OWzx::PreviewGeometryBuilder::hasAnyVisibleSegment(pkg->segments, opt);
+  m_lastPackFullColor = true;
+  gcv1Dirty_ = true;
+  gcodePreviewData_.clear();
+
+  if (!hasRenderablePreview_)
   {
-    gcodePreviewData_ = pkg->prepackedOutput.gcv1Data;
-    buildLegendItems(viewModeIndex_,
-                     pkg->prepackedOutput.minValue,
-                     pkg->prepackedOutput.maxValue);
-    publishCurrentPreviewToStore();
+    legendItems_.clear();
+    m_lastViewState = {};
+    if (m_sceneRenderStore)
+      m_sceneRenderStore->clearPreviewSnapshot();
   }
   else
   {
-    recolorAndPackSegments();
+    float minV = FLT_MAX;
+    float maxV = -FLT_MAX;
+    if (!pkg->prepackedOutput.gcv1Data.isEmpty()
+        && opt.matchesStaticRestOptions(pkg->prepackedOptions))
+    {
+      gcodePreviewData_ = pkg->prepackedOutput.gcv1Data;
+      gcv1Dirty_ = false;
+      minV = pkg->prepackedOutput.minValue;
+      maxV = pkg->prepackedOutput.maxValue;
+    }
+    else
+    {
+      const auto range = OWzx::PreviewGeometryBuilder::computeValueRange(*pkg, opt);
+      minV = range.first;
+      maxV = range.second;
+    }
+    buildLegendItems(viewModeIndex_, minV, maxV);
+    m_lastViewState = buildPreviewViewState(true, minV, maxV);
+    if (m_sceneRenderStore)
+      m_sceneRenderStore->publishPreviewSnapshot(activePackage_, m_lastViewState, gcodePreviewData_);
   }
 
   if (pkg->normalTimeSecs > 0.f && estimatedTime_.contains(QStringLiteral("--")))
@@ -704,7 +726,7 @@ bool PreviewViewModel::applyPreviewPackage(
   if (!tickMarks_.isEmpty())
     emit tickMarksChanged();
 
-  return !gcodePreviewData_.isEmpty();
+  return hasRenderablePreview_;
 }
 
 void PreviewViewModel::cancelPendingSourceIndex()
@@ -1131,36 +1153,37 @@ void PreviewViewModel::rebuildGcodeLineWindow()
   currentGcodeLine_ = 0;
   currentGcodeRowIndex_ = -1;
 
-  if (!activeSourceIndex_ || activeSourceIndex_->sourceLines.isEmpty())
+  if (!activeSourceIndex_ || activeSourceIndex_->isEmpty())
     return;
 
-  const auto &sourceLines = activeSourceIndex_->sourceLines;
-  gcodeLineCount_ = sourceLines.size();
+  const auto &srcIdx = *activeSourceIndex_;
+  const int count = srcIdx.lineCount();
+  gcodeLineCount_ = count;
 
   // O(log N) binary search on monotonically non-decreasing moveIndex.
-  const auto it = std::lower_bound(
-      sourceLines.cbegin(),
-      sourceLines.cend(),
-      currentMove_,
-      [](const OWzx::PreviewSourceGcodeLine &entry, int move) {
-        return entry.moveIndex < move;
-      });
-  const int anchor = (it == sourceLines.cend())
-      ? (sourceLines.size() - 1)
-      : int(std::distance(sourceLines.cbegin(), it));
+  int lo = 0;
+  int hi = count;
+  while (lo < hi)
+  {
+    const int mid = lo + ((hi - lo) >> 1);
+    if (srcIdx.moveIndexAt(mid) < currentMove_)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  const int anchor = (lo >= count) ? (count - 1) : lo;
 
-  currentGcodeLine_ = sourceLines[anchor].lineNumber;
+  currentGcodeLine_ = srcIdx.lineNumberAt(anchor);
   const int start = qMax(0, anchor - 24);
-  const int end = qMin(sourceLines.size() - 1, anchor + 28);
+  const int end = qMin(count - 1, anchor + 28);
   currentGcodeRowIndex_ = anchor - start;
 
   for (int i = start; i <= end; ++i)
   {
-    const OWzx::PreviewSourceGcodeLine &source = sourceLines[i];
     QVariantMap row;
-    row.insert(QStringLiteral("line"), source.lineNumber);
-    row.insert(QStringLiteral("move"), source.moveIndex);
-    QString gline = source.text;
+    row.insert(QStringLiteral("line"), srcIdx.lineNumberAt(i));
+    row.insert(QStringLiteral("move"), srcIdx.moveIndexAt(i));
+    QString gline = srcIdx.lineTextAt(i);
     if (gline.size() > 55)
       gline = gline.left(52) + QStringLiteral("...");
     QString command = gline;
@@ -1675,6 +1698,10 @@ void PreviewViewModel::resetPreviewState()
   activePackage_.reset();
   activeSourceIndex_.reset();
   gcodePreviewData_.clear();
+  gcv1Dirty_ = false;
+  m_lastPackFullColor = true;
+  hasRenderablePreview_ = false;
+  m_lastViewState = {};
   if (m_sceneRenderStore)
     m_sceneRenderStore->clearPreviewSnapshot();
   legendItems_.clear();
@@ -1965,6 +1992,52 @@ double PreviewViewModel::extruderUsedWeight(int extruderId) const
   return activePackage_ ? activePackage_->extruderUsedWeight.value(extruderId, 0.0) : 0.0;
 }
 
+const QByteArray &PreviewViewModel::gcodePreviewData() const
+{
+  if (gcv1Dirty_ && activePackage_ && !activePackage_->segments.empty())
+  {
+    const OWzx::PreviewPackOptions opt = currentPackOptions(m_lastPackFullColor);
+    gcodePreviewData_ = OWzx::PreviewGeometryBuilder::packSegments(
+        activePackage_->segments, moveCount_, opt).gcv1Data;
+    gcv1Dirty_ = false;
+  }
+  return gcodePreviewData_;
+}
+
+OWzx::PreviewViewState PreviewViewModel::buildPreviewViewState(
+    bool fullColor, float minV, float maxV) const
+{
+  OWzx::PreviewViewState vs;
+  vs.viewMode = viewModeIndex_;
+  vs.minValue = minV;
+  vs.maxValue = maxV;
+  vs.showTravelMoves = showTravelMoves_;
+  vs.showRetractMoves = showRetractMoves_;
+  vs.showUnretractMoves = showUnretractMoves_;
+  vs.showWipeMoves = showWipeMoves_;
+  vs.showSeamMarks = showSeamMarks_;
+  vs.showToolChanges = showToolChanges_;
+  vs.topLayerOnly = m_topLayerOnly;
+  vs.dimPreviousLayers = m_dimPreviousLayers;
+  vs.fullColor = fullColor;
+  vs.currentMove = currentMove_;
+  vs.currentTopLayer = hasToolPosition_ ? toolLayer_ : currentLayerMax_;
+  vs.extruderVisibilityMask = 0xFFFFFFFFu;
+  for (auto it = m_extruderVisibility.cbegin(); it != m_extruderVisibility.cend(); ++it)
+  {
+    if (!it.value() && it.key() >= 0 && it.key() < 32)
+      vs.extruderVisibilityMask &= ~(quint32(1) << it.key());
+  }
+  const QStringList configured = configuredExtruderColors();
+  for (int e = 0; e < 16; ++e)
+  {
+    const PreviewColorRgb c = PreviewStyle::effectiveExtruderColor(e, configured);
+    vs.extruderColors[size_t(e)] = {
+        c.r, c.g, c.b, isExtruderVisible(e) ? 1.0f : 0.0f};
+  }
+  return vs;
+}
+
 void PreviewViewModel::setSceneRenderStore(OWzx::SceneRenderStore *store)
 {
   m_sceneRenderStore = store;
@@ -1975,35 +2048,50 @@ void PreviewViewModel::publishCurrentPreviewToStore()
 {
   if (!m_sceneRenderStore)
     return;
-  if (gcodePreviewData_.isEmpty())
+  if (!hasRenderablePreview_ || !activePackage_)
     m_sceneRenderStore->clearPreviewSnapshot();
   else
-    m_sceneRenderStore->publishPreviewSnapshot(activePackage_, gcodePreviewData_);
+    m_sceneRenderStore->publishPreviewSnapshot(activePackage_, m_lastViewState, gcodePreviewData_);
 }
 
 void PreviewViewModel::recolorAndPackSegments(bool fullColor)
 {
+  m_lastPackFullColor = fullColor;
+  gcv1Dirty_ = true;
   gcodePreviewData_.clear();
   legendItems_.clear();
 
   const auto &segments = activeSegments();
-  if (segments.empty())
+  if (segments.empty() || !activePackage_)
   {
-    publishCurrentPreviewToStore();
+    hasRenderablePreview_ = false;
+    m_lastViewState = {};
+    if (m_sceneRenderStore)
+      m_sceneRenderStore->clearPreviewSnapshot();
     return;
   }
 
-  const OWzx::PreviewPackOutput packed =
-      OWzx::PreviewGeometryBuilder::packSegments(segments, moveCount_, currentPackOptions(fullColor));
-  if (packed.gcv1Data.isEmpty())
+  const OWzx::PreviewPackOptions opt = currentPackOptions(fullColor);
+  hasRenderablePreview_ = OWzx::PreviewGeometryBuilder::hasAnyVisibleSegment(segments, opt);
+  if (!hasRenderablePreview_)
   {
-    publishCurrentPreviewToStore();
+    m_lastViewState = {};
+    if (m_sceneRenderStore)
+      m_sceneRenderStore->clearPreviewSnapshot();
     return;
   }
 
-  gcodePreviewData_ = packed.gcv1Data;
-  buildLegendItems(viewModeIndex_, packed.minValue, packed.maxValue);
-  publishCurrentPreviewToStore();
+  const auto range = OWzx::PreviewGeometryBuilder::computeValueRange(*activePackage_, opt);
+  buildLegendItems(viewModeIndex_, range.first, range.second);
+  m_lastViewState = buildPreviewViewState(fullColor, range.first, range.second);
+  if (m_sceneRenderStore)
+  {
+    const auto existing = m_sceneRenderStore->previewSnapshot();
+    if (existing && existing->package == activePackage_)
+      m_sceneRenderStore->updatePreviewViewState(m_lastViewState);
+    else
+      m_sceneRenderStore->publishPreviewSnapshot(activePackage_, m_lastViewState);
+  }
 }
 
 void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
@@ -2094,12 +2182,20 @@ void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
   {
     m_legendType = 2;
     const QStringList configuredColors = configuredExtruderColors();
-    const auto &segments = activeSegments();
-    QSet<int> usedIds;
-    for (const auto &s : segments)
-      usedIds.insert(s.extruder_id);
-    QList<int> sortedIds = usedIds.values();
-    std::sort(sortedIds.begin(), sortedIds.end());
+    QList<int> sortedIds;
+    if (activePackage_ && !activePackage_->extruderSegmentCounts.isEmpty())
+    {
+      sortedIds = activePackage_->extruderSegmentCounts.keys();
+    }
+    else
+    {
+      const auto &segments = activeSegments();
+      QSet<int> usedIds;
+      for (const auto &s : segments)
+        usedIds.insert(s.extruder_id);
+      sortedIds = usedIds.values();
+      std::sort(sortedIds.begin(), sortedIds.end());
+    }
 
     const QStringList presetNames = fullConfigValue(QStringLiteral("filament_settings_id"))
                                         .split(QStringLiteral(", "), Qt::SkipEmptyParts);
@@ -2112,10 +2208,17 @@ void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
       if (id >= 1 && id <= presetNames.size())
         label += QStringLiteral(" (%1)").arg(presetNames.at(id - 1));
       int cnt = 0;
-      for (const auto &s : segments)
+      if (activePackage_ && !activePackage_->extruderSegmentCounts.isEmpty())
       {
-        if (s.extruder_id == id)
-          ++cnt;
+        cnt = activePackage_->extruderSegmentCounts.value(id, 0);
+      }
+      else
+      {
+        for (const auto &s : activeSegments())
+        {
+          if (s.extruder_id == id)
+            ++cnt;
+        }
       }
       QVariantMap row = legendItem(label, col, cnt);
       row.insert(QStringLiteral("extruderId"), id);

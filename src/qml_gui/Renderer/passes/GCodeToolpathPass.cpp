@@ -4,6 +4,7 @@
 #include "core/rendering/GizmoCenter.h"
 #include "core/rendering/GizmoGeometry.h"
 #include "core/rendering/GizmoMath.h"
+#include "core/services/PreviewRenderPackage.h"
 
 #include <QDebug>
 #ifdef Q_OS_MACOS
@@ -16,6 +17,8 @@
 #include <QSvgRenderer>
 
 #include <algorithm>
+#include <array>
+#include <cfloat>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -26,6 +29,54 @@ bool rhiPreviewPerfEnabled()
   static const bool enabled = qEnvironmentVariableIsSet("OWZX_RHI_PREVIEW_PERF");
   return enabled;
 }
+
+constexpr quint32 kPreviewUboBytes = 1024;
+
+struct TemplatePrismVertex
+{
+  float px, py, pz;
+  float nx, ny, nz;
+};
+static_assert(sizeof(TemplatePrismVertex) == 24, "TemplatePrismVertex must be 24 bytes");
+
+const std::array<TemplatePrismVertex, 24> &unitPrismTemplateVertices()
+{
+  // Exact 8-triangle prism matching GCodeToolpathPass CPU winding & face normals:
+  // aLocalPos    = (t in {0,1}, side in {-1,0,+1}, up in {0,1})
+  // aLocalNormal = (capSign, sideSign, bottomSign)
+  static const std::array<TemplatePrismVertex, 24> kVerts = {{
+      // Bottom quad (2 triangles), normal = -up
+      {0.f,  1.f, 0.f,  0.f,  0.f, -1.f},
+      {0.f, -1.f, 0.f,  0.f,  0.f, -1.f},
+      {1.f, -1.f, 0.f,  0.f,  0.f, -1.f},
+      {0.f,  1.f, 0.f,  0.f,  0.f, -1.f},
+      {1.f, -1.f, 0.f,  0.f,  0.f, -1.f},
+      {1.f,  1.f, 0.f,  0.f,  0.f, -1.f},
+      // Left sloped face (+side quad), normal = +side
+      {0.f,  1.f, 0.f,  0.f,  1.f,  0.f},
+      {1.f,  1.f, 0.f,  0.f,  1.f,  0.f},
+      {1.f,  0.f, 1.f,  0.f,  1.f,  0.f},
+      {0.f,  1.f, 0.f,  0.f,  1.f,  0.f},
+      {1.f,  0.f, 1.f,  0.f,  1.f,  0.f},
+      {0.f,  0.f, 1.f,  0.f,  1.f,  0.f},
+      // Right sloped face (-side quad), normal = -side
+      {1.f, -1.f, 0.f,  0.f, -1.f,  0.f},
+      {0.f, -1.f, 0.f,  0.f, -1.f,  0.f},
+      {0.f,  0.f, 1.f,  0.f, -1.f,  0.f},
+      {1.f, -1.f, 0.f,  0.f, -1.f,  0.f},
+      {0.f,  0.f, 1.f,  0.f, -1.f,  0.f},
+      {1.f,  0.f, 1.f,  0.f, -1.f,  0.f},
+      // Start cap (t = 0), normal = -dirXZ
+      {0.f, -1.f, 0.f, -1.f,  0.f,  0.f},
+      {0.f,  1.f, 0.f, -1.f,  0.f,  0.f},
+      {0.f,  0.f, 1.f, -1.f,  0.f,  0.f},
+      // End cap (t = 1), normal = +dirXZ
+      {1.f,  1.f, 0.f,  1.f,  0.f,  0.f},
+      {1.f, -1.f, 0.f,  1.f,  0.f,  0.f},
+      {1.f,  0.f, 1.f,  1.f,  0.f,  0.f},
+  }};
+  return kVerts;
+}
 } // namespace
 
 void RhiViewportRenderer::resetPreviewGpuState(bool keepCpuStaging)
@@ -35,6 +86,13 @@ void RhiViewportRenderer::resetPreviewGpuState(bool keepCpuStaging)
   m_previewNormalBuffer.reset();
   m_previewNormalBufferBytes = 0;
   m_previewSegmentBufferUploaded = false;
+  m_previewInstanceBuffer.reset();
+  m_previewInstanceBufferBytes = 0;
+  m_previewLineBuffer.reset();
+  m_previewLineBufferBytes = 0;
+  m_previewLineVertexCount = 0;
+  m_previewUniformDirty = true;
+  m_previewLineDirty = true;
   // P17.7: sequential-range cap buffer.
   m_previewCapBuffer.reset();
   m_previewCapBufferBytes = 0;
@@ -51,6 +109,13 @@ void RhiViewportRenderer::resetPreviewGpuState(bool keepCpuStaging)
                            | PrepareSceneData::DirtyPreviewCap);
 
   if (!keepCpuStaging) {
+    m_previewInstancedMode = false;
+    m_previewTotalMoveCount = 0;
+    m_previewInstances.clear();
+    m_previewExtrusionInstanceCount = 0;
+    m_previewLineVertices.clear();
+    m_previewLineSpans.clear();
+    m_previewVisibleLineVertices.clear();
     m_previewVertices.clear();
     m_previewNormals.clear();
     m_previewDrawSpans.clear();
@@ -260,6 +325,349 @@ void RhiViewportRenderer::parsePreviewSegments()
   m_cachedPreviewRanges.clear();
 }
 
+void RhiViewportRenderer::parsePreviewPackage()
+{
+  resetPreviewGpuState(false);
+  m_previewInstancedMode = true;
+
+  if (!m_previewSnapshot || !m_previewSnapshot->package)
+    return;
+  const OWzx::PreviewRenderPackage &pkg = *m_previewSnapshot->package;
+  if (pkg.segments.empty())
+    return;
+
+  m_previewTotalMoveCount = pkg.moveCount;
+  m_previewInstances.reserve(std::max(1, pkg.extrudeMoveCount));
+  const int estLineSegs = std::max(16, int(pkg.segments.size()) - pkg.extrudeMoveCount);
+  m_previewLineVertices.reserve(estLineSegs * 2);
+  m_previewLineSpans.reserve(estLineSegs);
+
+  for (const OWzx::PreviewSegment &seg : pkg.segments)
+  {
+    const float gdx = seg.x2 - seg.x1;
+    const float gdy = seg.y2 - seg.y1;
+    const float gdz = seg.z2 - seg.z1;
+    const float lengthSq = gdx * gdx + gdy * gdy + gdz * gdz;
+    const bool extrusion = seg.kind == OWzx::PreviewKindExtrude
+        && lengthSq > 1e-9f && seg.width > 0.01f && seg.height > 0.005f;
+    if (extrusion)
+    {
+      GpuToolpathInstance inst;
+      inst.x1 = seg.x1;
+      inst.y1 = seg.z1;
+      inst.z1 = -seg.y1;
+      inst.width = seg.width;
+      inst.x2 = seg.x2;
+      inst.y2 = seg.z2;
+      inst.z2 = -seg.y2;
+      inst.height = seg.height;
+      inst.layer = float(seg.layer);
+      inst.move = float(seg.move);
+      inst.role = float(seg.role);
+      inst.extruderId = float(seg.extruder_id);
+      inst.feedrate = seg.feedrate;
+      inst.fanSpeed = seg.fan_speed;
+      inst.temperature = seg.temperature;
+      inst.layerTime = seg.layer_time;
+      inst.acceleration = seg.acceleration;
+      inst.volumetricRate = seg.volumetric_rate;
+      inst.jerk = seg.jerk;
+      inst.pressureAdvance = seg.pressure_advance;
+      inst.actualSpeed = seg.actual_speed;
+      inst.actualFlow = seg.actual_flow;
+      m_previewInstances.append(inst);
+      continue;
+    }
+
+    const quint32 offset = quint32(m_previewLineVertices.size());
+    Vertex a{seg.x1, seg.z1, -seg.y1, seg.baseR, seg.baseG, seg.baseB, 1.0f};
+    Vertex b{seg.x2, seg.z2, -seg.y2, seg.baseR, seg.baseG, seg.baseB, 1.0f};
+    m_previewLineVertices.append(a);
+    m_previewLineVertices.append(b);
+    m_previewLineSpans.append({seg.layer, seg.move, seg.role, seg.kind, seg.extruder_id, offset});
+  }
+
+  m_previewExtrusionInstanceCount = quint32(m_previewInstances.size());
+  m_previewUniformDirty = true;
+  m_previewLineDirty = true;
+  m_prepareScene.markDirty(PrepareSceneData::DirtyPreviewSegment);
+}
+
+void RhiViewportRenderer::rebuildVisiblePreviewLines()
+{
+  m_previewVisibleLineVertices.clear();
+  if (m_previewLineSpans.isEmpty() || !m_previewSnapshot)
+    return;
+
+  const OWzx::PreviewViewState &vs = m_previewSnapshot->viewState;
+  const int layerLow = std::min(m_layerMin, m_layerMax);
+  const int layerHigh = std::max(m_layerMin, m_layerMax);
+  const bool checkExtruder = (vs.viewMode == OWzx::PreviewVT_Filament);
+  const bool isScrubbed = (!vs.fullColor && vs.topLayerOnly
+                           && m_moveEnd >= 0 && m_moveEnd < m_previewTotalMoveCount);
+  const int topLayer = vs.currentTopLayer;
+
+  m_previewVisibleLineVertices.reserve(m_previewLineSpans.size() * 2);
+  for (const PreviewLineSpan &span : m_previewLineSpans)
+  {
+    if (span.layer < layerLow || span.layer > layerHigh)
+      continue;
+    if (span.move >= m_moveEnd)
+      continue;
+    bool visible = true;
+    switch (span.kind)
+    {
+      case OWzx::PreviewKindTravel:     visible = vs.showTravelMoves;     break;
+      case OWzx::PreviewKindRetract:    visible = vs.showRetractMoves;    break;
+      case OWzx::PreviewKindUnretract:  visible = vs.showUnretractMoves;  break;
+      case OWzx::PreviewKindWipe:       visible = vs.showWipeMoves;       break;
+      case OWzx::PreviewKindSeam:       visible = vs.showSeamMarks;       break;
+      case OWzx::PreviewKindToolChange: visible = vs.showToolChanges;     break;
+      default:
+        visible = (span.role < 0 || span.role >= m_roleVisibility.size())
+            ? true
+            : m_roleVisibility[span.role];
+        break;
+    }
+    if (!visible)
+      continue;
+    if (checkExtruder && span.kind != OWzx::PreviewKindToolChange)
+    {
+      const quint32 bit = (span.extruderId >= 0 && span.extruderId < 32)
+          ? (vs.extruderVisibilityMask & (quint32(1) << span.extruderId))
+          : 1u;
+      if (!bit)
+        continue;
+    }
+
+    Vertex a = m_previewLineVertices[int(span.vertexOffset)];
+    Vertex b = m_previewLineVertices[int(span.vertexOffset) + 1];
+    const bool topLayerGray = isScrubbed && span.layer != topLayer;
+    const bool dimmed = !vs.fullColor && vs.dimPreviousLayers && topLayerGray && span.layer < topLayer;
+    if (vs.viewMode == OWzx::PreviewVT_Filament || vs.viewMode == OWzx::PreviewVT_Tool)
+    {
+      const int eid = (span.extruderId >= 0 && span.extruderId < 16)
+          ? span.extruderId
+          : ((span.extruderId % 8 + 8) % 8);
+      const auto &ec = vs.extruderColors[size_t(eid)];
+      a.r = b.r = ec[0];
+      a.g = b.g = ec[1];
+      a.b = b.b = ec[2];
+    }
+    if (topLayerGray && !dimmed
+        && (vs.viewMode == OWzx::PreviewVT_LineType || vs.viewMode == OWzx::PreviewVT_Filament
+            || vs.viewMode == OWzx::PreviewVT_Tool))
+    {
+      a.r = b.r = 64.0f / 255.0f;
+      a.g = b.g = 64.0f / 255.0f;
+      a.b = b.b = 64.0f / 255.0f;
+    }
+    if (dimmed)
+    {
+      a.r *= 0.4f; a.g *= 0.4f; a.b *= 0.4f;
+      b.r *= 0.4f; b.g *= 0.4f; b.b *= 0.4f;
+    }
+    m_previewVisibleLineVertices.append(a);
+    m_previewVisibleLineVertices.append(b);
+  }
+}
+
+bool RhiViewportRenderer::uploadPreviewInstancedBuffers(QRhiResourceUpdateBatch *updates)
+{
+  if (!updates || !rhi())
+    return false;
+
+  if (!m_previewTemplateUploaded)
+  {
+    const auto &verts = unitPrismTemplateVertices();
+    const quint32 templateBytes = quint32(verts.size() * sizeof(TemplatePrismVertex));
+    if (!ensureBuffer(m_previewTemplateBuffer, templateBytes, m_previewTemplateBufferBytes,
+                      QRhiBuffer::VertexBuffer))
+      return false;
+    updates->uploadStaticBuffer(m_previewTemplateBuffer.get(), 0, templateBytes, verts.data());
+    m_previewTemplateUploaded = true;
+  }
+
+  if (!m_previewSegmentBufferUploaded)
+  {
+    if (!m_previewInstances.isEmpty())
+    {
+      const quint32 instBytes = quint32(m_previewInstances.size()) * sizeof(GpuToolpathInstance);
+      if (!ensureBuffer(m_previewInstanceBuffer, instBytes, m_previewInstanceBufferBytes,
+                        QRhiBuffer::VertexBuffer))
+        return false;
+      updates->uploadStaticBuffer(m_previewInstanceBuffer.get(), 0, instBytes,
+                                  m_previewInstances.constData());
+    }
+    m_previewSegmentBufferUploaded = true;
+  }
+
+  if (m_previewLineDirty)
+  {
+    rebuildVisiblePreviewLines();
+    if (!m_previewVisibleLineVertices.isEmpty())
+    {
+      const quint32 lineBytes = quint32(m_previewVisibleLineVertices.size()) * sizeof(Vertex);
+      if (!ensureBuffer(m_previewLineBuffer, lineBytes, m_previewLineBufferBytes,
+                        QRhiBuffer::VertexBuffer))
+        return false;
+      updates->uploadStaticBuffer(m_previewLineBuffer.get(), 0, lineBytes,
+                                  m_previewVisibleLineVertices.constData());
+      m_previewLineVertexCount = quint32(m_previewVisibleLineVertices.size());
+    }
+    else
+    {
+      m_previewLineVertexCount = 0;
+    }
+    m_previewLineDirty = false;
+  }
+
+  return true;
+}
+
+bool RhiViewportRenderer::updatePreviewUniformBuffer(QRhiResourceUpdateBatch *updates)
+{
+  if (!updates || !rhi() || !ensurePreviewInstancedPipeline())
+    return false;
+  if (!m_previewUniformBuffer)
+    return false;
+
+  const OWzx::PreviewViewState vs = m_previewSnapshot
+      ? m_previewSnapshot->viewState
+      : OWzx::PreviewViewState{};
+  const int layerLow = std::min(m_layerMin, m_layerMax);
+  const int layerHigh = std::max(m_layerMin, m_layerMax);
+  const bool isScrubbed = !vs.fullColor && vs.topLayerOnly
+      && m_moveEnd >= 0 && m_moveEnd < m_previewTotalMoveCount;
+
+  struct PreviewUboCpu
+  {
+    float rangeParams[4];
+    float valueParams[4];
+    float miscParams[4];
+    float roleColors[20][4];
+    float rangeColors[10][4];
+    float extruderColors[16][4];
+  };
+  std::array<char, kPreviewUboBytes> raw{};
+  auto *ubo = reinterpret_cast<PreviewUboCpu *>(raw.data());
+
+  ubo->rangeParams[0] = float(layerLow);
+  ubo->rangeParams[1] = float(layerHigh);
+  ubo->rangeParams[2] = float(m_moveEnd);
+  ubo->rangeParams[3] = float(vs.viewMode);
+
+  ubo->valueParams[0] = (vs.minValue < FLT_MAX * 0.5f) ? vs.minValue : 0.0f;
+  ubo->valueParams[1] = (vs.maxValue > -FLT_MAX * 0.5f) ? vs.maxValue : 0.0f;
+  ubo->valueParams[2] = vs.topLayerOnly ? 1.0f : 0.0f;
+  ubo->valueParams[3] = vs.dimPreviousLayers ? 1.0f : 0.0f;
+
+  ubo->miscParams[0] = float(vs.currentTopLayer);
+  ubo->miscParams[1] = vs.fullColor ? 1.0f : 0.0f;
+  ubo->miscParams[2] = isScrubbed ? 1.0f : 0.0f;
+  ubo->miscParams[3] = 0.0f;
+
+  for (int r = 0; r < OWzx::PreviewStyle::kRoleCount; ++r)
+  {
+    ubo->roleColors[r][0] = OWzx::PreviewStyle::kRoleColors[r][0];
+    ubo->roleColors[r][1] = OWzx::PreviewStyle::kRoleColors[r][1];
+    ubo->roleColors[r][2] = OWzx::PreviewStyle::kRoleColors[r][2];
+    ubo->roleColors[r][3] = (r < m_roleVisibility.size())
+        ? (m_roleVisibility[r] ? 1.0f : 0.0f)
+        : 1.0f;
+  }
+  for (int k = 0; k < OWzx::PreviewStyle::kRangeColorCount; ++k)
+  {
+    ubo->rangeColors[k][0] = OWzx::PreviewStyle::kRangeColors[k][0];
+    ubo->rangeColors[k][1] = OWzx::PreviewStyle::kRangeColors[k][1];
+    ubo->rangeColors[k][2] = OWzx::PreviewStyle::kRangeColors[k][2];
+    ubo->rangeColors[k][3] = 1.0f;
+  }
+  for (int e = 0; e < 16; ++e)
+  {
+    ubo->extruderColors[e][0] = vs.extruderColors[size_t(e)][0];
+    ubo->extruderColors[e][1] = vs.extruderColors[size_t(e)][1];
+    ubo->extruderColors[e][2] = vs.extruderColors[size_t(e)][2];
+    ubo->extruderColors[e][3] = vs.extruderColors[size_t(e)][3];
+  }
+
+  updates->updateDynamicBuffer(m_previewUniformBuffer.get(), 0, kPreviewUboBytes, raw.data());
+  m_previewUniformDirty = false;
+  return true;
+}
+
+bool RhiViewportRenderer::ensurePreviewInstancedPipeline()
+{
+  if (m_previewInstancedPipeline)
+    return true;
+  if (m_pipelineFailed || rhi() == nullptr || renderTarget() == nullptr || !m_cameraUniformBuffer)
+    return false;
+
+  if (!ensureBuffer(m_previewUniformBuffer, kPreviewUboBytes, m_previewUniformBufferBytes,
+                    QRhiBuffer::UniformBuffer)) {
+    return false;
+  }
+
+  if (!m_previewInstancedSrb) {
+    m_previewInstancedSrb.reset(rhi()->newShaderResourceBindings());
+    m_previewInstancedSrb->setBindings({
+        QRhiShaderResourceBinding::uniformBuffer(
+            0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage,
+            m_cameraUniformBuffer.get()),
+        QRhiShaderResourceBinding::uniformBuffer(
+            1, QRhiShaderResourceBinding::VertexStage,
+            m_previewUniformBuffer.get()),
+    });
+    if (!m_previewInstancedSrb->create()) {
+      m_previewInstancedSrb.reset();
+      return false;
+    }
+  }
+
+  const QShader vertexShader = loadShader(
+      QStringLiteral(":/rhi_viewport/shaders/gcode_instanced.vert.qsb"));
+  const QShader fragmentShader = loadShader(
+      QStringLiteral(":/rhi_viewport/shaders/gcode_instanced.frag.qsb"));
+  if (!vertexShader.isValid() || !fragmentShader.isValid())
+    return false;
+
+  QRhiVertexInputLayout inputLayout;
+  inputLayout.setBindings({
+      QRhiVertexInputBinding(sizeof(TemplatePrismVertex), QRhiVertexInputBinding::PerVertex),
+      QRhiVertexInputBinding(sizeof(GpuToolpathInstance), QRhiVertexInputBinding::PerInstance),
+  });
+  inputLayout.setAttributes({
+      QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, offsetof(TemplatePrismVertex, px)),
+      QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float3, offsetof(TemplatePrismVertex, nx)),
+      QRhiVertexInputAttribute(1, 2, QRhiVertexInputAttribute::Float4, offsetof(GpuToolpathInstance, x1)),
+      QRhiVertexInputAttribute(1, 3, QRhiVertexInputAttribute::Float4, offsetof(GpuToolpathInstance, x2)),
+      QRhiVertexInputAttribute(1, 4, QRhiVertexInputAttribute::Float4, offsetof(GpuToolpathInstance, layer)),
+      QRhiVertexInputAttribute(1, 5, QRhiVertexInputAttribute::Float4, offsetof(GpuToolpathInstance, feedrate)),
+      QRhiVertexInputAttribute(1, 6, QRhiVertexInputAttribute::Float4, offsetof(GpuToolpathInstance, acceleration)),
+      QRhiVertexInputAttribute(1, 7, QRhiVertexInputAttribute::Float4, offsetof(GpuToolpathInstance, actualSpeed)),
+  });
+
+  m_renderPassDescriptor = renderTarget()->renderPassDescriptor();
+  m_previewInstancedPipeline.reset(rhi()->newGraphicsPipeline());
+  m_previewInstancedPipeline->setSampleCount(renderTarget()->sampleCount());
+  m_previewInstancedPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
+  m_previewInstancedPipeline->setShaderStages({
+      QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
+      QRhiShaderStage(QRhiShaderStage::Fragment, fragmentShader),
+  });
+  m_previewInstancedPipeline->setShaderResourceBindings(m_previewInstancedSrb.get());
+  m_previewInstancedPipeline->setVertexInputLayout(inputLayout);
+  m_previewInstancedPipeline->setRenderPassDescriptor(m_renderPassDescriptor);
+  m_previewInstancedPipeline->setDepthTest(true);
+  m_previewInstancedPipeline->setDepthWrite(true);
+  m_previewInstancedPipeline->setTargetBlends({});
+  if (!m_previewInstancedPipeline->create()) {
+    m_previewInstancedPipeline.reset();
+    return false;
+  }
+  return true;
+}
+
 // P17.7: the sequential-range cap (upstream SequentialRangeCap generation,
 // GCodeViewer.cpp:3618-3690) — a quad closing the toolpath tube at the last
 // drawn move while the move slider drags. Rebuilt lazily in the render pass
@@ -274,7 +682,39 @@ void RhiViewportRenderer::rebuildPreviewCap()
   // state now reflects this moveEnd" -- including the "no cap buildable"
   // outcome, which must settle the gate instead of re-arming forever.
   m_previewCapMoveEnd = m_moveEnd;
-  if (m_moveEnd <= 0 || m_moveEnd >= m_previewDrawSpans.size())
+  if (m_moveEnd <= 0)
+    return;
+
+  if (m_previewInstancedMode && m_previewSnapshot && m_previewSnapshot->package)
+  {
+    const auto &segs = m_previewSnapshot->package->segments;
+    if (m_moveEnd >= m_previewTotalMoveCount || segs.empty())
+      return;
+    const int targetMove = m_moveEnd - 1;
+    auto it = std::lower_bound(
+        segs.cbegin(), segs.cend(), targetMove,
+        [](const OWzx::PreviewSegment &s, int mv) { return s.move < mv; });
+    if (it == segs.cend() || it->move != targetMove)
+      return;
+    const float sx1 = it->x1, sy1 = it->z1, sz1 = -it->y1;
+    const float sx2 = it->x2, sy2 = it->z2, sz2 = -it->y2;
+    const float dx = sx2 - sx1, dz = sz2 - sz1;
+    const float xzLen = std::sqrt(dx * dx + dz * dz);
+    if (xzLen < 1e-6f)
+      return;
+    const float px = dz / xzLen;
+    const float pz = -dx / xzLen;
+    const float halfW = it->width > 0.01f ? it->width * 0.5f : 0.15f;
+    const float h = it->height > 0.005f ? it->height : 0.2f;
+    const Vertex c0{sx2 - px * halfW, sy2,     sz2 - pz * halfW, 0.18f, 0.18f, 0.18f, 1.0f};
+    const Vertex c1{sx2 + px * halfW, sy2,     sz2 + pz * halfW, 0.18f, 0.18f, 0.18f, 1.0f};
+    const Vertex c2{c1.x,             sy2 + h, c1.z,             0.18f, 0.18f, 0.18f, 1.0f};
+    const Vertex c3{c0.x,             sy2 + h, c0.z,             0.18f, 0.18f, 0.18f, 1.0f};
+    m_previewCapVertices = {c0, c1, c2, c0, c2, c3};
+    return;
+  }
+
+  if (m_moveEnd >= m_previewDrawSpans.size())
     return;
   const PreviewDrawSpan *capSpan = nullptr;
   for (const auto &span : m_previewDrawSpans)
@@ -586,7 +1026,21 @@ public:
     quint32 handled = 0;
     const quint32 channels = frame.pendingChannels;
     if (frame.canvasType == RhiViewport::CanvasPreview) {
-      if (channels & PrepareSceneData::DirtyPreviewSegment) {
+      if (m_renderer.m_previewInstancedMode) {
+        if ((channels & PrepareSceneData::DirtyPreviewSegment)
+            || !m_renderer.m_previewSegmentBufferUploaded
+            || m_renderer.m_previewUniformDirty
+            || m_renderer.m_previewLineDirty
+            || !m_renderer.m_previewTemplateUploaded) {
+          const bool bufsOk = m_renderer.uploadPreviewInstancedBuffers(updates);
+          const bool uboOk = !m_renderer.m_previewUniformDirty
+              || m_renderer.updatePreviewUniformBuffer(updates);
+          if (bufsOk && uboOk)
+            handled |= PrepareSceneData::DirtyPreviewSegment;
+        } else {
+          handled |= PrepareSceneData::DirtyPreviewSegment;
+        }
+      } else if (channels & PrepareSceneData::DirtyPreviewSegment) {
         if (m_renderer.m_previewSegmentBufferUploaded || m_renderer.m_previewVertices.isEmpty()) {
           handled |= PrepareSceneData::DirtyPreviewSegment;
         } else if (m_renderer.uploadPreviewSegmentBuffer(updates)) {
@@ -629,6 +1083,58 @@ public:
   {
     if (!frame.pipelinesReady || frame.canvasType != RhiViewport::CanvasPreview)
       return;
+
+    if (m_renderer.m_previewInstancedMode) {
+      if (m_renderer.m_previewExtrusionInstanceCount > 0
+          && m_renderer.m_previewTemplateBuffer
+          && m_renderer.m_previewInstanceBuffer
+          && m_renderer.ensurePreviewInstancedPipeline()) {
+        m_renderer.setPipeline(cb, m_renderer.m_previewInstancedPipeline.get(),
+                               m_renderer.m_previewInstancedSrb.get());
+        const QRhiCommandBuffer::VertexInput instBindings[2] = {
+            QRhiCommandBuffer::VertexInput(m_renderer.m_previewTemplateBuffer.get(), 0),
+            QRhiCommandBuffer::VertexInput(m_renderer.m_previewInstanceBuffer.get(), 0),
+        };
+        cb->setVertexInput(0, 2, instBindings);
+        cb->draw(24, m_renderer.m_previewExtrusionInstanceCount);
+        m_renderer.setSrb(cb, m_renderer.m_srb.get());
+      }
+
+      if (m_renderer.m_previewLineVertexCount > 0 && m_renderer.m_previewLineBuffer) {
+        m_renderer.setPipeline(cb, m_renderer.m_linePipeline.get(), m_renderer.m_srb.get());
+        const QRhiCommandBuffer::VertexInput lineBinding(m_renderer.m_previewLineBuffer.get(), 0);
+        cb->setVertexInput(0, 1, &lineBinding);
+        cb->draw(m_renderer.m_previewLineVertexCount);
+      }
+
+      if (m_renderer.m_moveEnd > 0 && m_renderer.m_moveEnd < m_renderer.m_previewTotalMoveCount
+          && m_renderer.m_previewCapBuffer && m_renderer.m_previewCapVertexCount > 0) {
+        m_renderer.setPipeline(cb, m_renderer.m_translucentFillPipeline.get(), m_renderer.m_srb.get());
+        const QRhiCommandBuffer::VertexInput capBinding(m_renderer.m_previewCapBuffer.get(), 0);
+        cb->setVertexInput(0, 1, &capBinding);
+        cb->draw(m_renderer.m_previewCapVertexCount);
+      }
+
+      if (m_renderer.m_showMarker && m_renderer.m_toolMarkerBuffer
+          && m_renderer.m_toolMarkerVertexCount > 0) {
+        m_renderer.setPipeline(cb, m_renderer.m_translucentFillPipeline.get(), m_renderer.m_srb.get());
+        const QRhiCommandBuffer::VertexInput markerBinding(m_renderer.m_toolMarkerBuffer.get(), 0);
+        cb->setVertexInput(0, 1, &markerBinding);
+        cb->draw(m_renderer.m_toolMarkerVertexCount);
+      }
+
+      m_renderer.m_previewLastFrameMs = m_renderer.m_previewFrameTimer.elapsed();
+      if (!m_renderer.m_previewFirstFrameDone) {
+        m_renderer.m_previewFirstFrameMs = m_renderer.m_previewLastFrameMs;
+        m_renderer.m_previewFirstFrameDone = true;
+      }
+      if (rhiPreviewPerfEnabled()) {
+        qInfo("[RHI-PERF] preview instanced frame=%lldms first=%lldms instances=%u lines=%u",
+              m_renderer.m_previewLastFrameMs, m_renderer.m_previewFirstFrameMs,
+              m_renderer.m_previewExtrusionInstanceCount, m_renderer.m_previewLineVertexCount / 2);
+      }
+      return;
+    }
 
     if (m_renderer.m_previewSegmentBuffer && m_renderer.m_previewSegmentVertexCount > 0) {
       const QVector<RhiViewportRenderer::PreviewDrawRange> drawRanges =

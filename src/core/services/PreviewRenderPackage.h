@@ -145,10 +145,44 @@ struct PreviewSourceGcodeLine
   QString text;
 };
 
+// Compact 16-byte line descriptor backed by PreviewSourceIndex::textArena
+// (zero per-line heap allocations on parse; decoded lazily for the 53-row window).
+struct PreviewSourceLineSpan
+{
+  int lineNumber = 0;
+  int moveIndex = -1;
+  quint32 offset = 0;
+  quint32 length = 0;
+};
+
 struct PreviewSourceIndex
 {
+  QByteArray textArena;
+  std::vector<PreviewSourceLineSpan> lineSpans;
   QVector<PreviewSourceGcodeLine> sourceLines;
   QVariantMap fullConfig;
+
+  int lineCount() const
+  {
+    return !lineSpans.empty() ? int(lineSpans.size()) : sourceLines.size();
+  }
+  bool isEmpty() const { return lineCount() == 0; }
+  int lineNumberAt(int idx) const
+  {
+    return !lineSpans.empty() ? lineSpans[size_t(idx)].lineNumber : sourceLines[idx].lineNumber;
+  }
+  int moveIndexAt(int idx) const
+  {
+    return !lineSpans.empty() ? lineSpans[size_t(idx)].moveIndex : sourceLines[idx].moveIndex;
+  }
+  QString lineTextAt(int idx) const
+  {
+    if (!lineSpans.empty()) {
+      const auto &s = lineSpans[size_t(idx)];
+      return QString::fromUtf8(textArena.constData() + s.offset, int(s.length));
+    }
+    return sourceLines[idx].text;
+  }
 
   size_t estimatedMemoryBytes() const;
 };
@@ -248,6 +282,7 @@ struct PreviewRenderPackage
 
   QMap<int, double> extruderUsedLength;
   QMap<int, double> extruderUsedWeight;
+  QMap<int, int> extruderSegmentCounts;
   QHash<int, double> roleFilamentLength;
   QHash<int, double> roleTimeByIndex;
   QHash<QString, double> roleTimeAccum;
@@ -269,9 +304,24 @@ struct PreviewRenderPackage
 
   QList<TickCode> tickMarks;
 
-  // Pre-packed GCV1 payload built off-thread for the preferred view options.
+  // Pre-packed GCV1 payload built off-thread for the preferred view options
+  // (populated lazily on demand when GPU instancing consumes segments directly).
   PreviewPackOptions prepackedOptions;
   PreviewPackOutput prepackedOutput;
+
+  // Precomputed scene-space bounding box (AXES-ROT: x, z, -y) for O(1) camera fit.
+  float sceneMinX = 0.f;
+  float sceneMaxX = 0.f;
+  float sceneMinY = 0.f;
+  float sceneMaxY = 0.f;
+  float sceneMinZ = 0.f;
+  float sceneMaxZ = 0.f;
+  bool hasSceneBounds = false;
+
+  // Precomputed scalar [min, max] per EViewType for default visibility (O(1) mode switch).
+  std::array<float, PreviewVT_ModeCount> defaultModeMinValues{};
+  std::array<float, PreviewVT_ModeCount> defaultModeMaxValues{};
+  bool hasPrecomputedModeRanges = false;
 
   // Source-line indexing: text parse populates sourceIndex synchronously;
   // direct processor-result builds leave sourceIndex null and populate
@@ -287,6 +337,14 @@ class PreviewGeometryBuilder
 {
 public:
   static PreviewPackOptions defaultPrepackOptions();
+
+  static std::pair<float, float> computeValueRange(
+      const PreviewRenderPackage &pkg,
+      const PreviewPackOptions &options);
+
+  static bool hasAnyVisibleSegment(
+      const std::vector<PreviewSegment> &segments,
+      const PreviewPackOptions &options);
 
   static std::shared_ptr<PreviewRenderPackage> buildFromProcessorResult(
       const Slic3r::GCodeProcessorResult &result,

@@ -6,6 +6,7 @@
 #include "core/rendering/NavigatorCube.h"
 #include "core/rendering/ObjectPicking.h"
 #include "core/rendering/PickingRaycaster.h"
+#include "core/services/PreviewRenderPackage.h"
 
 #include <QBuffer>
 #include <QByteArray>
@@ -738,6 +739,32 @@ void RhiViewport::fitPreviewCameraToData()
     return;
 
   const auto previewSnap = currentPreviewSnapshot();
+  if (previewSnap && previewSnap->package && previewSnap->package->hasSceneBounds) {
+    const auto &pkg = *previewSnap->package;
+    const float cx = (pkg.sceneMinX + pkg.sceneMaxX) * 0.5f;
+    const float cy = (pkg.sceneMinY + pkg.sceneMaxY) * 0.5f;
+    const float cz = (pkg.sceneMinZ + pkg.sceneMaxZ) * 0.5f;
+    const float rx = (pkg.sceneMaxX - pkg.sceneMinX) * 0.5f;
+    const float ry = (pkg.sceneMaxY - pkg.sceneMinY) * 0.5f;
+    const float rz = (pkg.sceneMaxZ - pkg.sceneMinZ) * 0.5f;
+    const float radius = std::max(10.0f, std::sqrt(rx * rx + ry * ry + rz * rz));
+    const QVector4D fitHint(cx, cy, cz, radius);
+
+    const bool sameFit = m_previewCameraFitted
+        && std::fabs(m_previewFitHint.x() - fitHint.x()) <= 0.001f
+        && std::fabs(m_previewFitHint.y() - fitHint.y()) <= 0.001f
+        && std::fabs(m_previewFitHint.z() - fitHint.z()) <= 0.001f
+        && std::fabs(m_previewFitHint.w() - fitHint.w()) <= 0.001f;
+    if (sameFit)
+      return;
+
+    m_previewFitHint = fitHint;
+    m_previewCameraFitted = true;
+    m_camera.fitView(cx, cy, cz, radius);
+    m_cameraDirty = true;
+    return;
+  }
+
   const QByteArray previewBytes = previewSnap ? previewSnap->packedGcv1Data : QByteArray{};
   if (previewBytes.size() < 8) {
     m_previewCameraFitted = false;

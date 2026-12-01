@@ -488,17 +488,44 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // content change) instead of a multi-megabyte QByteArray compare on the
   // render thread every synchronize.
   const quint64 incomingPreviewRev = previewSnap ? previewSnap->revision : 0;
+  const quint64 incomingPreviewGeomRev = previewSnap ? previewSnap->geometryRevision : 0;
   if (m_syncedPreviewRevision != incomingPreviewRev) {
+    const bool prevGeometryChanged =
+        (m_syncedPreviewGeometryRevision != incomingPreviewGeomRev)
+        || !(previewSnap && previewSnap->package);
     m_syncedPreviewRevision = incomingPreviewRev;
     m_previewSnapshot = previewSnap;
-    m_previewData = previewSnap ? previewSnap->packedGcv1Data : QByteArray{};
-    resetPreviewGpuState(false);
-    parsePreviewSegments();
-    qInfo("[RHI] preview payload bytes=%d vertices=%u spans=%d",
-          int(m_previewData.size()),
-          m_previewSegmentVertexCount,
-          int(m_previewDrawSpans.size()));
+    if (previewSnap && previewSnap->package) {
+      if (prevGeometryChanged) {
+        m_syncedPreviewGeometryRevision = incomingPreviewGeomRev;
+        m_previewData.clear();
+        resetPreviewGpuState(false);
+        parsePreviewPackage();
+        qInfo("[RHI] preview instanced geometry instances=%u lines=%d moves=%d",
+              m_previewExtrusionInstanceCount,
+              int(m_previewLineSpans.size()),
+              m_previewTotalMoveCount);
+      } else {
+        m_previewUniformDirty = true;
+        m_previewLineDirty = true;
+        m_prepareScene.markDirty(PrepareSceneData::DirtyPreviewSegment);
+      }
+    } else {
+      m_syncedPreviewGeometryRevision = incomingPreviewGeomRev;
+      m_previewData = previewSnap ? previewSnap->packedGcv1Data : QByteArray{};
+      resetPreviewGpuState(false);
+      parsePreviewSegments();
+      qInfo("[RHI] preview payload bytes=%d vertices=%u spans=%d",
+            int(m_previewData.size()),
+            m_previewSegmentVertexCount,
+            int(m_previewDrawSpans.size()));
+    }
   }
+  const int prevLayerMin = m_layerMin;
+  const int prevLayerMax = m_layerMax;
+  const int prevMoveEnd = m_moveEnd;
+  const bool prevShowTravel = m_showTravelMoves;
+  const int prevGcodeViewMode = m_gcodeViewMode;
   m_layerMin = viewport->m_layerMin;
   m_layerMax = viewport->m_layerMax;
   // Q3 (CAP-GATE): arm the sequential-range cap channel through the pure
@@ -514,6 +541,16 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   m_moveEnd = viewport->m_moveEnd;
   m_showTravelMoves = viewport->m_showTravelMoves;
   m_gcodeViewMode = viewport->m_gcodeViewMode;
+  if (m_previewInstancedMode
+      && (m_layerMin != prevLayerMin || m_layerMax != prevLayerMax
+          || m_moveEnd != prevMoveEnd || m_showTravelMoves != prevShowTravel
+          || m_gcodeViewMode != prevGcodeViewMode)) {
+    m_previewUniformDirty = true;
+    if (m_layerMin != prevLayerMin || m_layerMax != prevLayerMax
+        || m_moveEnd != prevMoveEnd || m_showTravelMoves != prevShowTravel)
+      m_previewLineDirty = true;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyPreviewSegment);
+  }
 
   // ── Phase 238 (PREV-02): tool-marker state mirrored from RhiViewport.
   // markerX/Y/Z + showMarker already existed as Q_PROPERTYs (bound to
@@ -755,6 +792,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // Render-side per-role visibility mask (no repack). The viewport carries a
   // 20-element QVariantList of bools indexed by canonical libvgcode role; convert
   // to QVector<bool> for the draw-range skip check. Missing entries default visible.
+  const QVector<bool> prevRoleVisibility = m_roleVisibility;
   if (viewport->m_roleVisibility.size() >= 20)
   {
     m_roleVisibility.resize(20);
@@ -764,6 +802,11 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   else
   {
     m_roleVisibility.clear();
+  }
+  if (m_previewInstancedMode && m_roleVisibility != prevRoleVisibility) {
+    m_previewUniformDirty = true;
+    m_previewLineDirty = true;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyPreviewSegment);
   }
 
   // Phase 95 (THUMBCAP-03): mirror the thumbnail capture request from the item
