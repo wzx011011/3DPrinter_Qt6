@@ -732,7 +732,7 @@ ApplicationWindow {
                                         if (!root.configVm)
                                             return
                                         const target = (processOptionListComponent.advancedRowCount > 0 && root.viewMode < 1) ? 1 : 2
-                                        root.configVm.setViewMode(target)
+                                        root.configVm.userMode = target
                                     }
                                 }
                             }

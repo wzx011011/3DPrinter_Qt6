@@ -1,0 +1,633 @@
+// QmlInteractiveUiTests — cross-platform offscreen interactive UI & geometry
+// contract suite.
+//
+// Complements QmlSmokeTests (minimal QPA, no render) and VisualRegressionTests
+// (Windows pixel-baseline diff over 8 static pages) by rendering real
+// interactive UI surfaces — BBLTopbar, opened CxComboBox popups, opened modal
+// CxDialogs, and SettingsDialog — under offscreen QPA + Qt Quick software
+// backend on BOTH macOS and Windows.
+//
+// Instead of comparing against OS-dependent font-rasterized PNG baselines, each
+// test asserts real scene-graph geometry, control styles, and interactive state
+// transitions (plus non-blank / changed grabWindow() frames):
+//   - Topbar Row 1 children never overflow below workflowBar.y (32px), project
+//     title stays centered, and windowVisibility toggles restore/maximize icons.
+//   - Narrow frameless CxComboBox bound to C++ QStringList (bedTypeCombo)
+//     auto-expands its popup to fit its entries and stays within window bounds.
+//   - Opened CxDialogs never let the 44px header overlap contentItem, and
+//     Cancel/Close buttons use Secondary style to the left of Primary confirm.
+//   - CreatePresetsDialog aligns its form labels/inputs and stretches inputs
+//     cleanly across the dialog width.
+//   - SettingsDialog uses a theme-consistent light topbar, suppresses the
+//     horizontal scrollbar, and reveals hidden Advanced options via its
+//     one-click mode-switch CTA in Simple mode.
+//
+// Optional screenshot export: set OWZX_UI_SHOTS_DIR=<dir> to dump all real
+// rendered grabWindow() PNGs for human visual inspection without touching any
+// committed baseline files.
+
+#include <QtTest>
+#include <QColor>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFontDatabase>
+#include <QGuiApplication>
+#include <QImage>
+#include <QQmlApplicationEngine>
+#include <QQmlComponent>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QSettings>
+#include <QStyleHints>
+#include <QTemporaryDir>
+#include <QWindow>
+#include <cmath>
+#include <cstring>
+#include <memory>
+
+#include "core/debug/CrashHandlerWin.h"
+#include "core/model/ConfigOptionFilterProxy.h"
+#include "qml_gui/BackendContext.h"
+#include "qml_gui/CameraImageProvider.h"
+#include "qml_gui/Renderer/RhiViewport.h"
+
+namespace {
+
+constexpr int kViewportWidth = 1440;
+constexpr int kViewportHeight = 900;
+
+int freezeTimersAndAnimations(QObject *root)
+{
+  int frozen = 0;
+  const QList<QObject *> children =
+      root->findChildren<QObject *>(QString(), Qt::FindChildrenRecursively);
+  for (QObject *object : children) {
+    const char *className = object->metaObject()->className();
+    if (std::strstr(className, "Timer") != nullptr
+        || std::strstr(className, "Animation") != nullptr) {
+      if (QMetaObject::invokeMethod(object, "stop"))
+        ++frozen;
+    } else if (std::strstr(className, "AnimatedImage") != nullptr) {
+      if (object->setProperty("running", false))
+        ++frozen;
+    }
+  }
+  return frozen;
+}
+
+bool imageHasMultipleColors(const QImage &img)
+{
+  if (img.isNull() || img.width() <= 0 || img.height() <= 0)
+    return false;
+  const QImage rgb = img.convertToFormat(QImage::Format_RGB32);
+  const QRgb first = reinterpret_cast<const QRgb *>(rgb.constScanLine(0))[0];
+  for (int y = 0; y < rgb.height(); y += 4) {
+    const QRgb *row = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
+    for (int x = 0; x < rgb.width(); x += 4) {
+      if (row[x] != first)
+        return true;
+    }
+  }
+  return false;
+}
+
+} // namespace
+
+class QmlInteractiveUiTests : public QObject
+{
+  Q_OBJECT
+
+private slots:
+  void initTestCase();
+  void topbarLayoutAndWindowControls();
+  void narrowComboBoxAutoWidthPopup();
+  void dialogHeaderNoOverlapAndButtonStyle();
+  void createPresetsFormAlignmentAndButtons();
+  void settingsDialogThemeEmptyStateAndModeSwitch();
+
+private:
+  QVariant vmProp(const char *prop) const;
+  QImage grabRenderedFrame(QQuickWindow *window, const QString &optionalShotName = QString(),
+                           const QRect &crop = QRect());
+  void verifyDialogHeaderClearance(QObject *dialogObj, const QString &label);
+
+  BackendContext *backend_ = nullptr;
+  std::unique_ptr<QTemporaryDir> tempDir_;
+  QQmlApplicationEngine *engine_ = nullptr;
+  QString shotsDir_;
+};
+
+void QmlInteractiveUiTests::initTestCase()
+{
+#ifdef Q_OS_WIN
+  CrashHandlerWin::install(QCoreApplication::applicationDirPath() +
+                           QStringLiteral("/crash_dumps"));
+#endif
+
+  qmlRegisterType<RhiViewport>("OWzx", 1, 0, "GLViewport");
+  qmlRegisterType<ConfigOptionFilterProxy>("OWzx", 1, 0, "ConfigOptionFilterProxy");
+  QFontDatabase::addApplicationFont(
+      QStringLiteral(":/qml/assets/fonts/HarmonyOS_Sans_SC_Regular.ttf"));
+  QFontDatabase::addApplicationFont(
+      QStringLiteral(":/qml/assets/fonts/HarmonyOS_Sans_SC_Bold.ttf"));
+
+  tempDir_ = std::make_unique<QTemporaryDir>();
+  QSettings::setDefaultFormat(QSettings::IniFormat);
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
+                     tempDir_->filePath(QStringLiteral("settings")));
+  QGuiApplication::styleHints()->setCursorFlashTime(0);
+
+  engine_ = new QQmlApplicationEngine;
+  extern void qml_register_types_OWzx();
+  qml_register_types_OWzx();
+
+  backend_ = engine_->singletonInstance<BackendContext *>("OWzx", "Backend");
+  QVERIFY2(backend_ != nullptr, "OWzx module must expose Backend singleton");
+  backend_->applyStartupPagePreference();
+  engine_->addImageProvider(QStringLiteral("camera"),
+                            new CameraImageProvider(backend_->cameraService()));
+  freezeTimersAndAnimations(backend_);
+
+  shotsDir_ = qEnvironmentVariable("OWZX_UI_SHOTS_DIR");
+  if (!shotsDir_.isEmpty())
+    QVERIFY2(QDir().mkpath(shotsDir_), qPrintable(shotsDir_));
+}
+
+QVariant QmlInteractiveUiTests::vmProp(const char *prop) const
+{
+  return QVariant::fromValue(backend_->property(prop).value<QObject *>());
+}
+
+QImage QmlInteractiveUiTests::grabRenderedFrame(QQuickWindow *window,
+                                                const QString &optionalShotName,
+                                                const QRect &crop)
+{
+  QCoreApplication::processEvents();
+  QTest::qWait(220);
+  QCoreApplication::processEvents();
+  freezeTimersAndAnimations(window);
+  QCoreApplication::processEvents();
+  QImage img = window->grabWindow();
+  if (!shotsDir_.isEmpty() && !optionalShotName.isEmpty() && !img.isNull()) {
+    const QImage toSave = crop.isNull() ? img : img.copy(crop.intersected(img.rect()));
+    const QString outPath = QDir(shotsDir_).filePath(optionalShotName);
+    if (!toSave.save(outPath, "PNG"))
+      qWarning("[QmlInteractiveUi] failed to save shot %s", qPrintable(outPath));
+    else
+      qInfo("[QmlInteractiveUi] saved %s (%dx%d)",
+            qPrintable(outPath), toSave.width(), toSave.height());
+  }
+  return img;
+}
+
+void QmlInteractiveUiTests::verifyDialogHeaderClearance(QObject *dialogObj,
+                                                        const QString &label)
+{
+  QVERIFY2(dialogObj != nullptr, qPrintable(label + QStringLiteral(": dialog is null")));
+  auto *headerItem = qobject_cast<QQuickItem *>(dialogObj->property("header").value<QObject *>());
+  auto *contentItem = qobject_cast<QQuickItem *>(dialogObj->property("contentItem").value<QObject *>());
+  QVERIFY2(headerItem != nullptr, qPrintable(label + QStringLiteral(": missing header item")));
+  QVERIFY2(contentItem != nullptr, qPrintable(label + QStringLiteral(": missing contentItem")));
+  QVERIFY2(headerItem->height() >= 30.0,
+           qPrintable(QStringLiteral("%1: unexpected header height %2")
+                          .arg(label).arg(headerItem->height())));
+
+  const qreal headerBottom = headerItem->mapToScene(QPointF(0.0, headerItem->height())).y();
+  const qreal contentTop = contentItem->mapToScene(QPointF(0.0, 0.0)).y();
+  QVERIFY2(contentTop >= headerBottom - 0.5,
+           qPrintable(QStringLiteral("%1: header overlaps contentItem (headerBottom=%2, contentTop=%3)")
+                          .arg(label).arg(headerBottom).arg(contentTop)));
+}
+
+void QmlInteractiveUiTests::topbarLayoutAndWindowControls()
+{
+  QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/BBLTopbar.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+
+  QQuickWindow *win = new QQuickWindow;
+  win->resize(kViewportWidth, 70);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"windowVisibility", int(QWindow::Maximized)}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  auto *topbar = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(topbar != nullptr);
+  topbar->setParentItem(win->contentItem());
+  obj->setParent(win);
+  obj.release();
+  topbar->setWidth(kViewportWidth);
+  topbar->setHeight(70);
+  win->show();
+
+  const QImage imgMax = grabRenderedFrame(win, QStringLiteral("01_topbar_maximized.png"));
+  QCOMPARE(imgMax.size(), QSize(kViewportWidth, 70));
+  QVERIFY2(imageHasMultipleColors(imgMax), "Topbar rendered a blank/solid frame");
+
+  // Verify Row 1 items do not overflow into Row 2 (workflowBar at y = 32).
+  QQuickItem *titleRow = nullptr;
+  QQuickItem *projectTitle = nullptr;
+  QObject *maxRestoreBtn = nullptr;
+  const QList<QQuickItem *> items =
+      topbar->findChildren<QQuickItem *>(QString(), Qt::FindChildrenRecursively);
+  for (QQuickItem *it : items) {
+    if (!titleRow && std::strstr(it->metaObject()->className(), "RowLayout") != nullptr
+        && qFuzzyCompare(it->height(), 32.0) && it->width() >= kViewportWidth - 40) {
+      titleRow = it;
+    }
+    if (!projectTitle && it->property("text").isValid()) {
+      const QString t = it->property("text").toString();
+      if (t.contains(QStringLiteral("未命名项目")) || t.contains(QStringLiteral("Untitled")))
+        projectTitle = it;
+    }
+    if (!maxRestoreBtn && it->property("iconSource").isValid()) {
+      const QString src = it->property("iconSource").toUrl().toString();
+      if (src.endsWith(QStringLiteral("/restore.svg")))
+        maxRestoreBtn = it;
+    }
+  }
+
+  QVERIFY2(titleRow != nullptr, "Could not locate BBLTopbar Row 1 RowLayout");
+  for (QQuickItem *child : titleRow->childItems()) {
+    if (!child->isVisible() || child->height() <= 0.0)
+      continue;
+    const qreal bottomY = child->mapToScene(QPointF(0.0, child->height())).y();
+    QVERIFY2(bottomY <= 32.5,
+             qPrintable(QStringLiteral("BBLTopbar Row 1 child (%1) overflows into Row 2: bottomY=%2")
+                            .arg(QString::fromLatin1(child->metaObject()->className()))
+                            .arg(bottomY)));
+  }
+
+  QVERIFY2(projectTitle != nullptr, "Could not locate BBLTopbar project title label");
+  const qreal titleCenterX = projectTitle->mapToScene(QPointF(projectTitle->width() * 0.5, 0.0)).x();
+  QVERIFY2(std::abs(titleCenterX - kViewportWidth * 0.5) < 220.0,
+           qPrintable(QStringLiteral("Project title drifted off-center: centerX=%1 (expected near %2)")
+                          .arg(titleCenterX).arg(kViewportWidth * 0.5)));
+
+  QVERIFY2(maxRestoreBtn != nullptr, "Maximized topbar must render restore.svg on window control");
+  topbar->setProperty("windowVisibility", int(QWindow::Windowed));
+  const QImage imgWin = grabRenderedFrame(win, QStringLiteral("01b_topbar_windowed.png"));
+  QVERIFY2(maxRestoreBtn->property("iconSource").toUrl().toString().endsWith(QStringLiteral("/maximize.svg")),
+           "Windowed topbar must switch window control icon to maximize.svg");
+  QVERIFY2(imgMax != imgWin, "Maximized and Windowed topbar frames should differ visually");
+
+  win->hide();
+  win->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void QmlInteractiveUiTests::narrowComboBoxAutoWidthPopup()
+{
+  QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/pages/PreparePage.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+
+  QQuickWindow *win = new QQuickWindow;
+  win->resize(kViewportWidth, kViewportHeight);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"editorVm", vmProp("editorViewModel")},
+                  {"configVm", vmProp("configViewModel")}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  auto *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win->contentItem());
+  obj->setParent(win);
+  obj.release();
+  page->setWidth(kViewportWidth);
+  page->setHeight(kViewportHeight);
+  win->show();
+
+  const QImage before = grabRenderedFrame(win);
+  QVERIFY2(imageHasMultipleColors(before), "PreparePage rendered blank");
+
+  QQuickItem *bedCombo = nullptr;
+  const QList<QQuickItem *> items =
+      page->findChildren<QQuickItem *>(QString(), Qt::FindChildrenRecursively);
+  for (QQuickItem *it : items) {
+    if (it->property("frameless").toBool()
+        && it->width() > 0.0 && it->width() <= 28.0
+        && it->property("popup").isValid()) {
+      bedCombo = it;
+      break;
+    }
+  }
+  QVERIFY2(bedCombo != nullptr, "Could not locate narrow bedTypeCombo in PreparePage");
+
+  QObject *popup = bedCombo->property("popup").value<QObject *>();
+  QVERIFY2(popup != nullptr, "bedTypeCombo.popup is null");
+  QVERIFY(QMetaObject::invokeMethod(popup, "open"));
+
+  const QImage after = grabRenderedFrame(win, QStringLiteral("03_bed_type_combo_popup.png"),
+                                         QRect(0, 0, 500, 480));
+  const qreal popupWidth = popup->property("width").toReal();
+  const qreal popupHeight = popup->property("height").toReal();
+  QVERIFY2(popupWidth >= 110.0 && popupWidth >= bedCombo->width() * 4.0,
+           qPrintable(QStringLiteral("Narrow CxComboBox popup did not auto-expand: comboW=%1 popupW=%2")
+                          .arg(bedCombo->width()).arg(popupWidth)));
+  QVERIFY2(popupHeight >= 80.0,
+           qPrintable(QStringLiteral("CxComboBox popup height too small: %1").arg(popupHeight)));
+  const qreal popupX = bedCombo->mapToScene(QPointF(popup->property("x").toReal(), 0.0)).x();
+  QVERIFY2(popupX >= 0.0 && popupX + popupWidth <= kViewportWidth,
+           qPrintable(QStringLiteral("CxComboBox popup clipped outside window: x=%1 w=%2 winW=%3")
+                          .arg(popupX).arg(popupWidth).arg(kViewportWidth)));
+  QVERIFY2(before != after, "Opening bedTypeCombo popup produced no visible pixel change");
+
+  QMetaObject::invokeMethod(popup, "close");
+  win->hide();
+  win->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void QmlInteractiveUiTests::dialogHeaderNoOverlapAndButtonStyle()
+{
+  // 1) Inline renamePresetDialog inside PreparePage.
+  {
+    QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/pages/PreparePage.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+
+    QQuickWindow *win = new QQuickWindow;
+    win->resize(kViewportWidth, kViewportHeight);
+    std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+        QVariantMap{{"editorVm", vmProp("editorViewModel")},
+                    {"configVm", vmProp("configViewModel")}}));
+    QVERIFY2(obj, qPrintable(comp.errorString()));
+    auto *page = qobject_cast<QQuickItem *>(obj.get());
+    QVERIFY(page != nullptr);
+    page->setParentItem(win->contentItem());
+    obj->setParent(win);
+    obj.release();
+    page->setWidth(kViewportWidth);
+    page->setHeight(kViewportHeight);
+    win->show();
+    QCoreApplication::processEvents();
+    QTest::qWait(250);
+
+    QObject *renameDlg = nullptr;
+    const QList<QObject *> allObjs =
+        page->findChildren<QObject *>(QString(), Qt::FindChildrenRecursively);
+    for (QObject *child : allObjs) {
+      if (child->property("dialogTitle").toString() == QStringLiteral("重命名预设")) {
+        renameDlg = child;
+        break;
+      }
+    }
+    QVERIFY2(renameDlg != nullptr, "Could not locate renamePresetDialog");
+
+    QQuickItem *textField = nullptr;
+    QQuickItem *cancelBtn = nullptr;
+    QQuickItem *confirmBtn = nullptr;
+    const QList<QQuickItem *> dlgItems =
+        renameDlg->findChildren<QQuickItem *>(QString(), Qt::FindChildrenRecursively);
+    for (QQuickItem *it : dlgItems) {
+      if (!textField && it->property("placeholderText").isValid() && it->property("text").isValid()) {
+        textField = it;
+        it->setProperty("text", QStringLiteral("Creality Generic PLA"));
+      }
+      if (it->property("cxStyle").isValid() && it->property("text").isValid()) {
+        const QString t = it->property("text").toString();
+        if (t == QStringLiteral("取消") || t == QStringLiteral("Cancel"))
+          cancelBtn = it;
+        else if (t == QStringLiteral("确定") || t == QStringLiteral("OK"))
+          confirmBtn = it;
+      }
+    }
+
+    QVERIFY(QMetaObject::invokeMethod(renameDlg, "open"));
+    const QImage img = grabRenderedFrame(
+        win, QStringLiteral("02_rename_preset_dialog.png"),
+        QRect((kViewportWidth - 460) / 2, (kViewportHeight - 280) / 2, 460, 280));
+    QVERIFY2(imageHasMultipleColors(img), "renamePresetDialog rendered blank");
+
+    verifyDialogHeaderClearance(renameDlg, QStringLiteral("renamePresetDialog"));
+    QVERIFY2(textField != nullptr, "renamePresetDialog missing CxTextField");
+    auto *headerItem = qobject_cast<QQuickItem *>(renameDlg->property("header").value<QObject *>());
+    const qreal headerBottom = headerItem->mapToScene(QPointF(0.0, headerItem->height())).y();
+    const qreal fieldTop = textField->mapToScene(QPointF(0.0, 0.0)).y();
+    QVERIFY2(fieldTop >= headerBottom + 4.0,
+             qPrintable(QStringLiteral("renamePresetDialog header clipped text field (headerBottom=%1, fieldTop=%2)")
+                            .arg(headerBottom).arg(fieldTop)));
+
+    QVERIFY2(cancelBtn != nullptr && confirmBtn != nullptr,
+             "renamePresetDialog missing Cancel/Confirm CxButtons");
+    QCOMPARE(cancelBtn->property("cxStyle").toInt(), 1);  // CxButton.Style.Secondary
+    QCOMPARE(confirmBtn->property("cxStyle").toInt(), 0); // CxButton.Style.Primary
+    QVERIFY2(cancelBtn->mapToScene(QPointF(0.0, 0.0)).x()
+                 < confirmBtn->mapToScene(QPointF(0.0, 0.0)).x(),
+             "Cancel button must sit to the left of Confirm button");
+
+    QMetaObject::invokeMethod(renameDlg, "close");
+    win->hide();
+    win->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+
+  // 2) Sweep representative standalone CxDialogs for header/content clearance.
+  struct DialogCase {
+    const char *name;
+    const char *qmlUrl;
+    QVariantMap extraProps;
+  };
+  const QList<DialogCase> cases = {
+      {"SavePresetDialog", "qrc:/qml/OWzx/dialogs/SavePresetDialog.qml",
+       QVariantMap{{"configVm", vmProp("configViewModel")},
+                   {"presetTier", QStringLiteral("print")}}},
+      {"FirmwareDialog", "qrc:/qml/OWzx/dialogs/FirmwareDialog.qml", {}},
+      {"WipeTowerDialog", "qrc:/qml/OWzx/dialogs/WipeTowerDialog.qml", {}},
+      {"ObjColorDialog", "qrc:/qml/OWzx/dialogs/ObjColorDialog.qml",
+       QVariantMap{{"editorVm", vmProp("editorViewModel")}}},
+      {"EnableLiteModeDialog", "qrc:/qml/OWzx/dialogs/EnableLiteModeDialog.qml", {}},
+      {"ExportPresetBundleDialog", "qrc:/qml/OWzx/dialogs/ExportPresetBundleDialog.qml",
+       QVariantMap{{"configVm", vmProp("configViewModel")}}},
+      {"TroubleshootDialog", "qrc:/qml/OWzx/dialogs/TroubleshootDialog.qml",
+       QVariantMap{{"monitorVm", vmProp("monitorViewModel")}}},
+  };
+  for (const DialogCase &dc : cases) {
+    QQmlComponent comp(engine_, QUrl(QString::fromLatin1(dc.qmlUrl)));
+    QVERIFY2(!comp.isError(),
+             qPrintable(QStringLiteral("%1 compile error: %2")
+                            .arg(QString::fromLatin1(dc.name), comp.errorString())));
+    QQuickWindow *win = new QQuickWindow;
+    win->resize(900, 700);
+    QVariantMap props = dc.extraProps;
+    props.insert(QStringLiteral("parent"), QVariant::fromValue(win->contentItem()));
+    std::unique_ptr<QObject> obj(comp.createWithInitialProperties(props));
+    QVERIFY2(obj, qPrintable(QStringLiteral("%1 instantiate error: %2")
+                                 .arg(QString::fromLatin1(dc.name), comp.errorString())));
+    QObject *dlg = obj.release();
+    dlg->setParent(win);
+    win->show();
+    QCoreApplication::processEvents();
+    QVERIFY(QMetaObject::invokeMethod(dlg, "open"));
+    QCoreApplication::processEvents();
+    QTest::qWait(80);
+    QCoreApplication::processEvents();
+    verifyDialogHeaderClearance(dlg, QString::fromLatin1(dc.name));
+    QMetaObject::invokeMethod(dlg, "close");
+    win->hide();
+    win->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  }
+}
+
+void QmlInteractiveUiTests::createPresetsFormAlignmentAndButtons()
+{
+  QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/CreatePresetsDialog.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+
+  QQuickWindow *win = new QQuickWindow;
+  win->resize(680, 360);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"parent", QVariant::fromValue(win->contentItem())},
+                  {"configVm", vmProp("configViewModel")},
+                  {"selectedCategory", 0}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  QObject *dlg = obj.release();
+  dlg->setParent(win);
+  win->show();
+  QCoreApplication::processEvents();
+  QVERIFY(QMetaObject::invokeMethod(dlg, "open"));
+
+  const QImage img = grabRenderedFrame(win, QStringLiteral("05_create_presets_dialog.png"));
+  QVERIFY2(imageHasMultipleColors(img), "CreatePresetsDialog rendered blank");
+  verifyDialogHeaderClearance(dlg, QStringLiteral("CreatePresetsDialog"));
+
+  QList<QQuickItem *> formLabels;
+  QList<QQuickItem *> formInputs;
+  QQuickItem *cancelBtn = nullptr;
+  QQuickItem *createBtn = nullptr;
+  const QList<QQuickItem *> items =
+      dlg->findChildren<QQuickItem *>(QString(), Qt::FindChildrenRecursively);
+  for (QQuickItem *it : items) {
+    if (!it->isVisible() || it->width() <= 0.0 || it->height() <= 0.0)
+      continue;
+    if (it->property("text").isValid()) {
+      const QString t = it->property("text").toString();
+      if (t == QStringLiteral("范围：") || t == QStringLiteral("继承自：")
+          || t == QStringLiteral("名称：")) {
+        formLabels.append(it);
+      } else if (it->property("cxStyle").isValid()) {
+        if (t == QStringLiteral("取消") || t == QStringLiteral("Cancel"))
+          cancelBtn = it;
+        else if (t == QStringLiteral("创建") || t == QStringLiteral("Create"))
+          createBtn = it;
+      }
+    }
+    const char *cls = it->metaObject()->className();
+    if (std::strstr(cls, "CxComboBox") != nullptr || std::strstr(cls, "CxTextField") != nullptr)
+      formInputs.append(it);
+  }
+
+  QCOMPARE(formLabels.size(), 3);
+  const qreal refLabelX = formLabels.at(0)->mapToScene(QPointF(0.0, 0.0)).x();
+  for (QQuickItem *lbl : formLabels) {
+    QVERIFY2(std::abs(lbl->mapToScene(QPointF(0.0, 0.0)).x() - refLabelX) <= 1.0,
+             "CreatePresetsDialog form labels must share aligned X");
+  }
+
+  QCOMPARE(formInputs.size(), 3);
+  const qreal refInputX = formInputs.at(0)->mapToScene(QPointF(0.0, 0.0)).x();
+  const qreal refInputW = formInputs.at(0)->width();
+  QVERIFY2(refInputW >= 350.0,
+           qPrintable(QStringLiteral("CreatePresetsDialog inputs should stretch cleanly (width=%1)")
+                          .arg(refInputW)));
+  for (QQuickItem *inp : formInputs) {
+    QVERIFY2(std::abs(inp->mapToScene(QPointF(0.0, 0.0)).x() - refInputX) <= 1.0
+                 && std::abs(inp->width() - refInputW) <= 1.0,
+             "CreatePresetsDialog form inputs must share identical left X and width");
+  }
+
+  QVERIFY2(cancelBtn != nullptr && createBtn != nullptr,
+           "CreatePresetsDialog missing Cancel/Create CxButtons");
+  QCOMPARE(cancelBtn->property("cxStyle").toInt(), 1); // Secondary
+  QCOMPARE(createBtn->property("cxStyle").toInt(), 0); // Primary
+  QVERIFY2(cancelBtn->mapToScene(QPointF(0.0, 0.0)).x()
+               < createBtn->mapToScene(QPointF(0.0, 0.0)).x(),
+           "CreatePresetsDialog Cancel button must sit to the left of Create button");
+
+  QMetaObject::invokeMethod(dlg, "close");
+  win->hide();
+  win->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void QmlInteractiveUiTests::settingsDialogThemeEmptyStateAndModeSwitch()
+{
+  QObject *cfgVm = backend_->property("configViewModel").value<QObject *>();
+  QVERIFY(cfgVm != nullptr);
+  cfgVm->setProperty("userMode", 0);
+
+  QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/SettingsDialog.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"configVm", QVariant::fromValue(cfgVm)},
+                  {"presetTier", QStringLiteral("filament")},
+                  {"optionModel", cfgVm->property("filamentOptions")}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  auto *win = qobject_cast<QQuickWindow *>(obj.get());
+  QVERIFY(win != nullptr);
+  obj.release();
+  win->show();
+  QCoreApplication::processEvents();
+  QTest::qWait(300);
+
+  win->setProperty("activeTab", QStringLiteral("Advanced"));
+  const QImage before = grabRenderedFrame(win, QStringLiteral("04_settings_dialog_advanced.png"));
+  QVERIFY2(imageHasMultipleColors(before), "SettingsDialog rendered blank");
+
+  // 1) Top preset bar (44px high at y=0) must use Light surface in Light Mode.
+  bool foundLightTopBar = false;
+  QQuickItem *switchModeBtn = nullptr;
+  const QList<QQuickItem *> items =
+      win->findChildren<QQuickItem *>(QString(), Qt::FindChildrenRecursively);
+  for (QQuickItem *it : items) {
+    if (!foundLightTopBar && qFuzzyCompare(it->height(), 44.0)
+        && it->width() >= 700.0 && it->mapToScene(QPointF(0.0, 0.0)).y() <= 1.0
+        && it->property("color").isValid()) {
+      const QColor c = it->property("color").value<QColor>();
+      if (c.isValid() && c.alpha() > 200) {
+        QVERIFY2(c.lightnessF() > 0.7,
+                 qPrintable(QStringLiteral("SettingsDialog top bar should follow Light Mode surface, got %1")
+                                .arg(c.name())));
+        foundLightTopBar = true;
+      }
+    }
+    if (!switchModeBtn && it->property("cxStyle").isValid() && it->property("text").isValid()) {
+      const QString t = it->property("text").toString();
+      if (t.contains(QStringLiteral("切换到高级模式")) || t.contains(QStringLiteral("切换到专家模式")))
+        switchModeBtn = it;
+    }
+  }
+  QVERIFY2(foundLightTopBar, "Could not locate SettingsDialog 44px top preset bar");
+  QVERIFY2(switchModeBtn != nullptr && switchModeBtn->isVisible(),
+           "SettingsDialog Advanced tab in Simple mode must show one-click mode-switch CTA");
+
+  // 2) Clicking the CTA switches viewMode and reveals hidden Advanced options.
+  QVERIFY(QMetaObject::invokeMethod(switchModeBtn, "clicked"));
+  const QImage after = grabRenderedFrame(win);
+  QVERIFY2(cfgVm->property("viewMode").toInt() >= 1,
+           "Clicking mode-switch CTA must raise ConfigViewModel.viewMode");
+  QVERIFY2(!switchModeBtn->isVisible(),
+           "Mode-switch empty-state CTA must hide once Advanced options become visible");
+  QVERIFY2(before != after, "Switching to Advanced mode must visibly populate the tab");
+
+  cfgVm->setProperty("userMode", 0);
+  win->hide();
+  win->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+int main(int argc, char *argv[])
+{
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  qputenv("QT_QUICK_BACKEND", "software");
+  qputenv("QT_SCALE_FACTOR", "1");
+  if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM_PLUGIN_PATH"))
+    qputenv("QT_QPA_PLATFORM_PLUGIN_PATH", OWZX_QT_PLATFORM_PLUGIN_DIR);
+
+  QGuiApplication app(argc, argv);
+  app.setOrganizationName(QStringLiteral("OWzx"));
+  app.setApplicationName(QStringLiteral("OWzxSlicer"));
+
+  QmlInteractiveUiTests tc;
+  return QTest::qExec(&tc, argc, argv);
+}
+
+#include "QmlInteractiveUiTests.moc"

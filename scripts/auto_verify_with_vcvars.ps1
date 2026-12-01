@@ -1,4 +1,4 @@
-function Resolve-VcVars64 {
+﻿function Resolve-VcVars64 {
   $candidates = New-Object System.Collections.Generic.List[string]
   $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
   if (Test-Path $vswhere) {
@@ -211,7 +211,7 @@ Stop-Process -Name 'E2EWorkflowTests', 'ViewModelSmokeTests', 'PrepareSceneDataT
     'ObjectPickingTests', 'NavigatorCubeTests', 'CameraParityTests',
     'ViewportContextMenuTests', 'QmlUiAuditTests', 'PartPlateTests', 'AppToolTests',
     'PreviewParserTests', 'GizmoGeometryTests', 'CliTests', 'owzx-cli',
-    'owzx-render-bench', 'PerfBench', 'QmlSmokeTests', 'VisualRegressionTests' -Force -ErrorAction SilentlyContinue
+    'owzx-render-bench', 'PerfBench', 'QmlSmokeTests', 'QmlInteractiveUiTests', 'VisualRegressionTests' -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500
 
 $defaultUpstreamRoot = Join-Path $repoRoot 'third_party\OrcaSlicer'
@@ -564,6 +564,9 @@ Invoke-NinjaTarget 'QmlUiAuditTests'
 # Q14: QML behavior smoke suite (engine-instantiated main.qml + 10 pages;
 # suite count 12 -> 13 in the canonical gate).
 Invoke-NinjaTarget 'QmlSmokeTests'
+# Cross-platform offscreen interactive UI geometry & rendering contract suite
+# (BBLTopbar, narrow CxComboBox popups, modal CxDialogs, SettingsDialog).
+Invoke-NinjaTarget 'QmlInteractiveUiTests'
 # X4: visual regression suite (fixed-viewport software-rendered page grabs vs
 # committed baselines; suite count 13 -> 14 in the canonical gate). Target
 # exists only when ENABLE_VISUAL_REGRESSION=ON, which this script pins above.
@@ -812,6 +815,20 @@ if (Test-Path $qmlSmokeExe) {
   Write-Host "[QmlSmoke] QML behavior smoke tests passed" -ForegroundColor Green
 } else {
   Write-Host "[QmlSmoke] QmlSmokeTests.exe not found" -ForegroundColor Red
+  exit 1
+}
+
+Write-Host "`n[QmlInteractiveUi] Running offscreen interactive UI contract tests..." -ForegroundColor Cyan
+$qmlInteractiveExe = './QmlInteractiveUiTests.exe'
+if (Test-Path $qmlInteractiveExe) {
+  $qmlInteractiveExitCode = Invoke-QtTestReport $qmlInteractiveExe 'QmlInteractiveUiTests.verify.txt'
+  if ($qmlInteractiveExitCode -ne 0) {
+    Write-Host "[QmlInteractiveUi] Interactive UI contract tests failed" -ForegroundColor Red
+    exit $qmlInteractiveExitCode
+  }
+  Write-Host "[QmlInteractiveUi] Interactive UI contract tests passed" -ForegroundColor Green
+} else {
+  Write-Host "[QmlInteractiveUi] QmlInteractiveUiTests.exe not found" -ForegroundColor Red
   exit 1
 }
 

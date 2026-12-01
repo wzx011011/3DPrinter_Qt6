@@ -944,6 +944,33 @@ if(BUILD_TESTING)
         TIMEOUT 300
     )
 
+    # Cross-platform offscreen interactive UI & geometry contract suite: renders
+    # BBLTopbar, opened CxComboBox popups, opened modal CxDialogs, and
+    # SettingsDialog under offscreen QPA + Qt Quick software backend on both
+    # macOS and Windows. Asserts live scene-graph geometry/style/interaction
+    # contracts (no OS-specific font baseline drift) and optionally dumps real
+    # grabWindow() PNGs when OWZX_UI_SHOTS_DIR is set.
+    qt_add_executable(QmlInteractiveUiTests tests/QmlInteractiveUiTests.cpp
+        src/qml_gui/qml_assets.qrc
+        src/qml_gui/qml_web.qrc
+    )
+    target_link_libraries(QmlInteractiveUiTests PRIVATE owzx_app_core owzx_qml
+        Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::Test
+    )
+    if(MSVC)
+        target_link_options(QmlInteractiveUiTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(QmlInteractiveUiTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    target_compile_definitions(QmlInteractiveUiTests PRIVATE
+        OWZX_QT_PLATFORM_PLUGIN_DIR="${_qt6_platform_plugin_dir}"
+    )
+    add_test(NAME QmlInteractiveUiTests COMMAND QmlInteractiveUiTests)
+    set_tests_properties(QmlInteractiveUiTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+        TIMEOUT 300
+    )
+
     # X4 (audit 2026-10-10 ④): visual regression suite — the first automated
     # visual-truth gate. Renders the key pages at a fixed 1440x900 viewport
     # under offscreen QPA + Qt Quick software backend and compares each grab
