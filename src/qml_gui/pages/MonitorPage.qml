@@ -2743,6 +2743,7 @@ Dialog {
             spacing: 8
             CxButton {
                 text: qsTr("取消")
+                cxStyle: CxButton.Style.Secondary
                 onClicked: lanRenameDialog.close()
             }
             CxButton {

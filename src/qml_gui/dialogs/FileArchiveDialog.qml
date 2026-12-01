@@ -38,7 +38,7 @@ CxDialog {
     dialogTitle: qsTr("压缩包导入")
     width: 450   // upstream 45 * em_unit() (FileArchiveDialog.cpp:174)
     height: 400
-    padding: 0
+    padding: Theme.spacingMD
 
     required property var editorVm
 
@@ -195,10 +195,6 @@ CxDialog {
 
     contentItem: ColumnLayout {
         spacing: Theme.spacingMD
-        anchors.fill: parent
-        // Upstream places the tree and the button row with wxALL 10
-        // (FileArchiveDialog.cpp:260-261).
-        anchors.margins: Theme.spacingMD
 
         Text {
             Layout.fillWidth: true

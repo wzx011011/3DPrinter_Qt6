@@ -88,6 +88,7 @@ CxDialog {
 
             CxButton {
                 text: qsTr("取消下载")
+                cxStyle: CxButton.Style.Secondary
                 visible: root.downloads ? root.downloads.busy : false
                 onClicked: {
                     if (root.downloads) root.downloads.cancelLatest()
@@ -95,6 +96,7 @@ CxDialog {
             }
             CxButton {
                 text: qsTr("关闭")
+                cxStyle: CxButton.Style.Secondary
                 highlighted: true
                 visible: root.downloads ? !root.downloads.busy : true
                 onClicked: {

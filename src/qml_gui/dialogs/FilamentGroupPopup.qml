@@ -277,6 +277,7 @@ CxPopup {
 
             CxButton {
                 text: qsTr("关闭")
+                cxStyle: CxButton.Style.Secondary
                 onClicked: root.close()
             }
         }

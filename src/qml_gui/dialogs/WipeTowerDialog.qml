@@ -196,8 +196,6 @@ CxDialog {
 
     contentItem: ScrollView {
         id: wipeScroll
-        anchors.fill: parent
-        anchors.margins: Theme.spacingXL
         clip: true
         contentWidth: availableWidth
 

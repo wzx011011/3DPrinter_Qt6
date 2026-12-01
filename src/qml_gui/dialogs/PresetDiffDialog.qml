@@ -1015,6 +1015,7 @@ CxDialog {
             CxButton {
                 Layout.rightMargin: Theme.insetMD
                 text: qsTr("取消")
+                cxStyle: CxButton.Style.Secondary
                 onClicked: root.reject()
             }
         }

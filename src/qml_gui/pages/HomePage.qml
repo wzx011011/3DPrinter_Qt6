@@ -145,6 +145,7 @@ Item {
 
                 CxButton {
                     text: qsTr("取消")
+                    cxStyle: CxButton.Style.Secondary
                     onClicked: loginDialog.close()
                 }
                 CxButton {
@@ -357,6 +358,7 @@ Item {
 
                     CxButton {
                         text: qsTr("取消")
+                        cxStyle: CxButton.Style.Secondary
                         onClicked: bindDialog.close()
                     }
                     CxButton {
@@ -400,6 +402,7 @@ Item {
                 Item { Layout.fillHeight: true }
                 CxButton {
                     text: qsTr("关闭")
+                    cxStyle: CxButton.Style.Secondary
                     Layout.alignment: Qt.AlignRight
                     onClicked: bindDialog.close()
                 }

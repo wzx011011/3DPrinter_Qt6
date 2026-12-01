@@ -372,11 +372,20 @@ ApplicationWindow {
         ColumnLayout {
             anchors.fill: parent
             spacing: Theme.spacingXS
-            // 1. Preset and action bar
+            // 1. Preset and action bar (theme-consistent surface so icons and
+            // combo box stay crisp in both Light Mode and Dark Mode).
             Rectangle {
                 Layout.fillWidth: true
                 height: 44
-                color: Theme.chromeSurface
+                color: Theme.bgSurface
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: Theme.separator
+                }
 
                 RowLayout {
                     anchors.fill: parent
@@ -385,12 +394,12 @@ ApplicationWindow {
                     spacing: Theme.spacingSM
                     // Upstream m_undo_btn left of the combo (Tab.cpp:397,
                     // :408): rolls every unsaved change back to the saved
-                    // preset. Undo-to-system is compiled out upstream
-                    // (DISABLE_UNDO_SYS, Tab.cpp:89).
+                    // preset.
                     CxIconButton {
                         buttonSize: 28
                         iconSize: 15
                         cxStyle: CxIconButton.Style.Ghost
+                        bareBorder: true
                         iconSource: "qrc:/qml/assets/icons/orca_undo.svg"
                         enabled: root.configVm && root.configVm.isPresetDirty
                         toolTipText: qsTr("点击以将所有设置还原到最后一次保存的版本。")
@@ -403,9 +412,6 @@ ApplicationWindow {
                     // Preset selector
                     CxComboBox {
                         Layout.fillWidth: true
-                        // G7: upstream preset combo min width 35em (Tab.cpp:821-823
-                        // explicit-resize block, em≈10 → 350px) so the fixed action
-                        // set can no longer compress the selector (754px > 720px).
                         Layout.minimumWidth: 350
                         model: root.presetNames
                         currentIndex: {
@@ -418,15 +424,11 @@ ApplicationWindow {
                         }
                     }
 
-                    // Phase 236 (DLG-01): create-preset entry. Upstream preset
-                    // combos embed an "add" affordance that opens
-                    // CreatePresetsDialog; here the "+" button requests
-                    // ConfigViewModel::requestCreatePreset, which emits
-                    // createPresetRequired -> onCreatePresetRequired above.
                     CxIconButton {
                         buttonSize: 28
                         iconSize: 15
                         cxStyle: CxIconButton.Style.Ghost
+                        bareBorder: true
                         iconSource: "qrc:/qml/assets/icons/plus.svg"
                         toolTipText: qsTr("新建预设")
                         enabled: root.configVm !== null
@@ -475,20 +477,19 @@ ApplicationWindow {
                         buttonSize: 28
                         iconSize: 15
                         cxStyle: CxIconButton.Style.Ghost
-                        iconSource: "qrc:/qml/assets/icons/device-floppy.svg"
+                        bareBorder: true
+                        iconSource: "qrc:/qml/assets/icons/orca_save.svg"
                         selected: root.configVm && root.configVm.isPresetDirty
                         enabled: root.configVm && root.configVm.isPresetDirty
                         toolTipText: qsTr("保存")
                         onClicked: root.requestSaveAndMaybeClose(false)
                     }
 
-                    // Upstream m_btn_delete_preset (Tab.cpp:280, :589): shown
-                    // for user presets only (update_preset_choice:
-                    // preset.can_overwrite()), asks before deleting.
                     CxIconButton {
                         buttonSize: 28
                         iconSize: 15
                         cxStyle: CxIconButton.Style.Ghost
+                        bareBorder: true
                         iconSource: "qrc:/qml/assets/icons/orca_preset_delete.svg"
                         visible: root.configVm && root.currentPreset !== ""
                                  && root.configVm.canDeletePreset(root.currentPreset)
@@ -496,14 +497,11 @@ ApplicationWindow {
                         onClicked: deletePresetConfirm.open()
                     }
 
-                    // G7: Save-As and Compare move into the overflow menu
-                    // (presetOverflowMenu below). Upstream keeps the tab top bar to
-                    // undo/undo-to-sys/save/search/mode (Tab.cpp:406-441) and has
-                    // the compare button commented out (Tab.cpp:278).
                     CxIconButton {
                         buttonSize: 28
                         iconSize: 15
                         cxStyle: CxIconButton.Style.Ghost
+                        bareBorder: true
                         iconSource: "qrc:/qml/assets/icons/dots.svg"
                         toolTipText: qsTr("更多操作")
                         onClicked: presetOverflowMenu.popup(this, 0, this.height)
@@ -513,7 +511,8 @@ ApplicationWindow {
                         buttonSize: 28
                         iconSize: 15
                         cxStyle: CxIconButton.Style.Ghost
-                        iconSource: "qrc:/qml/assets/icons/search.svg"
+                        bareBorder: true
+                        iconSource: "qrc:/qml/assets/icons/editgcode_search.svg"
                         selected: root.searchExpanded || root.searchText.length > 0
                         toolTipText: qsTr("搜索")
                         onClicked: {
@@ -526,9 +525,6 @@ ApplicationWindow {
                     CxTextField {
                         id: compactSearchField
                         visible: root.searchExpanded || root.searchText.length > 0
-                        // G7: upstream search box is a proportion-1 flexible
-                        // StaticBox with no fixed width (Tab.cpp:321); 124 keeps
-                        // the expanded row ≤720px next to the 35em combo floor.
                         Layout.preferredWidth: visible ? 124 : 0
                         Layout.preferredHeight: 28
                         opacity: visible ? 1 : 0
@@ -540,13 +536,12 @@ ApplicationWindow {
                         }
                     }
 
-                    // Upstream m_mode_icon + m_mode_view (Tab.cpp:429-449),
-                    // not on the process tab (the sidebar switch serves it).
                     CxIconButton {
                         visible: root.presetTier !== "print"
                         buttonSize: 28
                         iconSize: 15
                         cxStyle: CxIconButton.Style.Ghost
+                        bareBorder: true
                         iconSource: "qrc:/qml/assets/icons/orca_advanced.svg"
                         enabled: root.configVm && !root.configVm.developerMode
                         toolTipText: qsTr("循环切换设置可见性")
@@ -691,15 +686,54 @@ ApplicationWindow {
                                 ? root.optionModel.processProjectedRowCountForMode(
                                       root.activePage, root.searchText, root.viewMode) > 0
                                 : false
+                            readonly property int expertRowCount:
+                                root.optionModel
+                                ? root.optionModel.processProjectedRowCountForMode(
+                                      root.activePage, root.searchText, 2)
+                                : 0
+                            readonly property int advancedRowCount:
+                                root.optionModel
+                                ? root.optionModel.processProjectedRowCountForMode(
+                                      root.activePage, root.searchText, 1)
+                                : 0
                             // G3: R11 row rhythm — 30px rows touch (pitch 30, was 34+4=38).
                             spacing: 0
 
-                            Text {
+                            ColumnLayout {
                                 anchors.centerIn: parent
+                                spacing: Theme.spacingMD
                                 visible: !processOptionListComponent.hasProjectedRows
-                                text: qsTr("No options")
-                                color: Theme.textDisabled
-                                font.pixelSize: Theme.fontSizeMD
+
+                                readonly property bool hiddenBySimpleMode:
+                                    root.searchText.length === 0
+                                    && root.viewMode < 2
+                                    && processOptionListComponent.expertRowCount > 0
+
+                                Text {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    text: parent.hiddenBySimpleMode
+                                          ? qsTr("当前为「%1」模式，此页签包含 %2 个高级/专家选项")
+                                                .arg(root.viewMode === 0 ? qsTr("简单") : qsTr("高级"))
+                                                .arg(processOptionListComponent.expertRowCount)
+                                          : (root.searchText.length > 0 ? qsTr("无匹配选项") : qsTr("无选项"))
+                                    color: Theme.textSecondary
+                                    font.pixelSize: Theme.fontSizeMD
+                                }
+
+                                CxButton {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    visible: parent.hiddenBySimpleMode && !!root.configVm
+                                    text: processOptionListComponent.advancedRowCount > 0 && root.viewMode < 1
+                                          ? qsTr("切换到高级模式")
+                                          : qsTr("切换到专家模式")
+                                    cxStyle: CxButton.Style.Primary
+                                    onClicked: {
+                                        if (!root.configVm)
+                                            return
+                                        const target = (processOptionListComponent.advancedRowCount > 0 && root.viewMode < 1) ? 1 : 2
+                                        root.configVm.setViewMode(target)
+                                    }
+                                }
                             }
 
                             delegate: Item {

@@ -12659,4 +12659,46 @@ void QmlUiAuditTests::architectureBoundaryGuards()
   QVERIFY2(rhiDoubleFreeHits.isEmpty(),
            qPrintable(QStringLiteral("RHI-LIFETIME: use ptr.release()->deleteLater() instead of ptr->deleteLater(); ptr.reset(): %1")
                           .arg(rhiDoubleFreeHits.join(QStringLiteral(", ")))));
+
+  // Dialog & control UI hygiene guards:
+  // 1) Never set `anchors.fill: parent` on a CxDialog's `contentItem:` (it
+  //    overrides QtQuick.Controls Dialog layout and makes the 44px header
+  //    overlap the top of the dialog content).
+  // 2) Never omit `cxStyle:` on a Cancel/Close CxButton (defaults to Primary).
+  // 3) CxComboBox must keep auto-measured popup width so narrow combos stay readable.
+  const QRegularExpression cxDialogFillRe(
+      QStringLiteral(R"(contentItem\s*:\s*\w+\s*\{[^\{\}]*anchors\.fill\s*:\s*parent)"));
+  const QRegularExpression cxButtonCancelRe(
+      QStringLiteral(R"(CxButton\s*\{([^\{\}]*)\})"));
+  const QRegularExpression cancelTextRe(
+      QStringLiteral(R"re(text\s*:\s*qsTr\(\s*"(?:Cancel|Close)"\s*\))re"));
+  QStringList dialogHeaderOverlapHits;
+  QStringList unstyledCancelHits;
+  {
+    QDirIterator it(qmlDir, {QStringLiteral("*.qml")}, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+      const QString filePath = it.next();
+      QFile f(filePath);
+      QVERIFY2(f.open(QIODevice::ReadOnly | QIODevice::Text), qPrintable(filePath));
+      const QString text = QString::fromUtf8(f.readAll());
+      if (text.contains(QStringLiteral("CxDialog")) && cxDialogFillRe.match(text).hasMatch())
+        dialogHeaderOverlapHits.append(root.relativeFilePath(filePath));
+      auto mIt = cxButtonCancelRe.globalMatch(text);
+      while (mIt.hasNext()) {
+        const QString body = mIt.next().captured(1);
+        if (cancelTextRe.match(body).hasMatch() && !body.contains(QStringLiteral("cxStyle")))
+          unstyledCancelHits.append(root.relativeFilePath(filePath));
+      }
+    }
+  }
+  QVERIFY2(dialogHeaderOverlapHits.isEmpty(),
+           qPrintable(QStringLiteral("CXDIALOG-LAYOUT: CxDialog contentItem must not use anchors.fill: parent (header overlap): %1")
+                          .arg(dialogHeaderOverlapHits.join(QStringLiteral(", ")))));
+  QVERIFY2(unstyledCancelHits.isEmpty(),
+           qPrintable(QStringLiteral("CXBUTTON-CANCEL-STYLE: Cancel/Close CxButton must set explicit cxStyle (defaults to Primary): %1")
+                          .arg(unstyledCancelHits.join(QStringLiteral(", ")))));
+  const QString cxComboQml = readExactFile(QStringLiteral("src/qml_gui/controls/CxComboBox.qml"));
+  QVERIFY2(cxComboQml.contains(QStringLiteral("popupMinWidth"))
+               && cxComboQml.contains(QStringLiteral("_autoPopupWidth")),
+           "CXCOMBOBOX-AUTO-WIDTH: CxComboBox popup must auto-size to fit its items");
 }

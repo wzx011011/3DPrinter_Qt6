@@ -1149,6 +1149,7 @@ CxDialog {
                     }
                     CxButton {
                         text: qsTr("取消")
+                        cxStyle: CxButton.Style.Secondary
                         onClicked: root.settingsVm.cancelPreferences()
                     }
                     CxButton {

@@ -79,7 +79,6 @@ CxDialog {
 
     contentItem: Rectangle {
         color: Theme.bgPanel
-        anchors.fill: parent
 
         ColumnLayout {
             anchors.fill: parent

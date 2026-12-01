@@ -373,7 +373,6 @@ CxDialog {
 
     contentItem: Rectangle {
         color: Theme.bgPanel
-        anchors.fill: parent
 
         RowLayout {
             anchors.fill: parent

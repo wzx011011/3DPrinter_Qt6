@@ -28,7 +28,7 @@ CxDialog {
     dialogTitle: qsTr("OBJ 颜色分配")
     width: 420
     height: 360
-    padding: 0
+    padding: Theme.spacingXL
 
     required property var editorVm
 
@@ -53,11 +53,6 @@ CxDialog {
 
     contentItem: ColumnLayout {
         spacing: Theme.spacingMD
-        // U02: real anchors so the margins take effect (previously dead
-        // margins left the content flush to the dialog edge; upstream body
-        // margins run 15~25 DIP, ObjColorDialog.cpp:270/:347/:363).
-        anchors.fill: parent
-        anchors.margins: Theme.spacingXL
 
         Text {
             Layout.fillWidth: true

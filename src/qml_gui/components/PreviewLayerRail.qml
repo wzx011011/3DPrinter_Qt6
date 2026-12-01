@@ -841,6 +841,7 @@ Item {
 
                 CxButton {
                     text: qsTr("Cancel")
+                    cxStyle: CxButton.Style.Secondary
                     onClicked: colorChangeDialog.close()
                 }
                 CxButton {
@@ -899,6 +900,7 @@ Item {
 
                 CxButton {
                     text: qsTr("Cancel")
+                    cxStyle: CxButton.Style.Secondary
                     onClicked: jumpToLayerDialog.close()
                 }
                 CxButton {

@@ -252,8 +252,6 @@ CxDialog {
 
     contentItem: ScrollView {
         id: scrollView
-        anchors.fill: parent
-        anchors.margins: Theme.spacingLG
         clip: true
         contentWidth: availableWidth
         ScrollBar.vertical.policy: ScrollBar.AsNeeded

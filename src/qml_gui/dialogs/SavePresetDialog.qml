@@ -553,6 +553,7 @@ CxDialog {
                 }
                 CxButton {
                     text: qsTr("取消")  // upstream "Cancel"
+                    cxStyle: CxButton.Style.Secondary
                     onClicked: root.reject()
                 }
             }

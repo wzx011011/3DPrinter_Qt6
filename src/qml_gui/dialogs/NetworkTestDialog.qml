@@ -66,7 +66,6 @@ CxDialog {
 
     contentItem: Rectangle {
         color: Theme.bgPanel
-        anchors.fill: parent
 
         ColumnLayout {
             anchors.fill: parent
@@ -212,6 +211,7 @@ CxDialog {
                 Item { Layout.fillWidth: true }
                 CxButton {
                     text: qsTr("关闭")
+                    cxStyle: CxButton.Style.Secondary
                     onClicked: root.reject()
                 }
                 CxButton {

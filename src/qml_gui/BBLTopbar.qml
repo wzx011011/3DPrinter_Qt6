@@ -270,7 +270,7 @@ Item {
             // logo (prepare_ref.png column sample x59). Upstream carries only
             // the post-dropdown separator (BBLTopbar.cpp:286-288), but the
             // ref wins, so all three title-bar dividers are restored.
-            TitleBarDivider { Layout.leftMargin: Theme.insetSM; Layout.rightMargin: Theme.insetMD }
+            TitleBarDivider { Layout.leftMargin: 0; Layout.rightMargin: 0 }
 
             // [File ▾] 按钮 (对齐上游 ID_TOP_FILE_MENU)
             Rectangle {
@@ -570,17 +570,14 @@ Item {
                 }
             }
 
-            // CenteredTitle (对齐上游 BBLTopbar.cpp:43-94 CenteredTitle 类)
+            // Symmetric right-side spacer balances the left spacer so
+            // projectTitleLabel centers cleanly in the title bar instead of
+            // drifting against the right-side bell/window buttons.
             Text {
                 id: projectTitleLabel
                 Layout.alignment: Qt.AlignVCenter
-                // R6 (restoration-map): upstream CenteredTitle centers the
-                // title between the left tool-cluster end (~x210) and the
-                // window right edge — max width = right-edge minus cluster
-                // end minus symmetric halves, not the old /2-500 approximation
-                // that drifts on narrow windows.
                 Layout.maximumWidth: Math.max(160, (root.width - 210) / 2 - 210)
-                Layout.minimumWidth: 160
+                Layout.minimumWidth: 120
                 text: Backend.displayProjectTitle
                 color: Theme.chromeText
                 font.pixelSize: Theme.fontSizeMD
@@ -590,6 +587,8 @@ Item {
                 ToolTip.visible: titleHover.hovered
                 ToolTip.text: projectTitleLabel.text
             }
+
+            Item { Layout.fillWidth: true; Layout.fillHeight: true; Layout.minimumWidth: 20 }
 
             // topbar-9/13: the reference frame keeps a divider + notification
             // bell after the title (prepare_ref.png column samples: x2413

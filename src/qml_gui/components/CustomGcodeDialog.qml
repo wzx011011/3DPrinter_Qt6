@@ -92,6 +92,7 @@ CxDialog {
             }
             CxButton {
                 text: qsTr("Cancel")
+                cxStyle: CxButton.Style.Secondary
                 onClicked: root.reject()
             }
         }

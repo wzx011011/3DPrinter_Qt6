@@ -41,8 +41,6 @@ CxDialog {
 
     contentItem: ScrollView {
         id: liteScroll
-        anchors.fill: parent
-        anchors.margins: Theme.spacingXXL
         clip: true
         contentWidth: availableWidth
 

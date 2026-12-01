@@ -1,6 +1,7 @@
 import QtQuick
 pragma ComponentBehavior: Bound
 import QtQuick.Controls
+import QtQuick.Window
 import OWzx
 
 ComboBox {
@@ -95,9 +96,52 @@ ComboBox {
         }
     }
 
+    // Minimum popup width override; by default the popup auto-expands to fit
+    // the widest entry in `model` so narrow combos (e.g. 20px bed-type arrow,
+    // 66px nozzle diameter, 64px playback speed) never open as unreadably thin
+    // slits.
+    property real popupMinWidth: 0
+
+    FontMetrics {
+        id: comboFontMetrics
+        font: root.font
+    }
+
+    readonly property real _autoPopupWidth: {
+        let maxW = Math.max(root.width, root.popupMinWidth)
+        const m = root.model
+        if (!m)
+            return maxW
+        const n = Array.isArray(m) ? m.length
+                : (typeof m.count === "number" ? m.count : 0)
+        const cap = Math.min(n, 80)
+        for (let i = 0; i < cap; ++i) {
+            const raw = Array.isArray(m) ? m[i] : m.get(i)
+            const txt = root.textRole && raw && typeof raw === "object"
+                        ? String(raw[root.textRole] || "")
+                        : String(raw || "")
+            if (txt.length > 0) {
+                const w = comboFontMetrics.advanceWidth(txt) + Theme.spacingLG * 2 + 20
+                if (w > maxW)
+                    maxW = w
+            }
+        }
+        return Math.min(Math.max(maxW, root.width), 380)
+    }
+
     popup: Popup {
         y: root.height + 2
-        width: root.width
+        width: root._autoPopupWidth
+        // Keep the widened popup inside the window horizontally (e.g. narrow
+        // right-edge combos like bedTypeCombo shift left instead of clipping).
+        x: {
+            const win = root.Window.window
+            if (!win)
+                return 0
+            const globalX = root.mapToItem(null, 0, 0).x
+            const overflow = (globalX + width) - (win.width - 8)
+            return overflow > 0 ? -Math.min(overflow, globalX - 8) : 0
+        }
         implicitHeight: contentItem.implicitHeight
         padding: 0
 
@@ -135,7 +179,7 @@ ComboBox {
             && entryText.length > root.disabledSuffix.length
             && entryText.endsWith(root.disabledSuffix)
 
-        width: root.width
+        width: root.popup.width
         height: Theme.controlHeightSM - 2
         enabled: !isSection && !isDisabledEntry
         highlighted: root.highlightedIndex === index

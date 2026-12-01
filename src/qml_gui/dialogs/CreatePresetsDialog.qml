@@ -685,15 +685,15 @@ CxDialog {
             anchors.rightMargin: Theme.spacingLG
             spacing: Theme.spacingMD
             CxButton {
+                text: qsTr("取消")
+                cxStyle: CxButton.Style.Secondary
+                onClicked: barRoot.cancelClicked()
+            }
+            CxButton {
                 text: barRoot.okText
                 enabled: barRoot.okEnabled
                 cxStyle: CxButton.Style.Primary
                 onClicked: barRoot.okClicked()
-            }
-            CxButton {
-                text: qsTr("取消")
-                cxStyle: CxButton.Style.Secondary
-                onClicked: barRoot.cancelClicked()
             }
         }
     }
@@ -775,16 +775,21 @@ CxDialog {
         // file header) so all three panes live here.
         RowLayout {
             Layout.fillWidth: true
-            Layout.margins: Theme.spacingMD
+            Layout.leftMargin: Theme.spacingXL
+            Layout.rightMargin: Theme.spacingXL
+            Layout.topMargin: Theme.spacingLG
+            Layout.bottomMargin: Theme.spacingXS
             spacing: Theme.spacingMD
             Text {
+                Layout.preferredWidth: 64
+                horizontalAlignment: Text.AlignRight
                 text: qsTr("范围：")
                 color: Theme.textMuted
                 font.pixelSize: Theme.fontSizeSM
             }
             CxComboBox {
                 id: scopeCombo
-                Layout.preferredWidth: 160
+                Layout.preferredWidth: 260
                 model: [qsTr("打印机"), qsTr("耗材"), qsTr("工艺")]
                 onActivated: function(i) {
                     // UI 打印机/耗材/工艺 → PrinterCat/FilamentCat/PrintCat
@@ -803,7 +808,10 @@ CxDialog {
             visible: root.selectedCategory === 0
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.margins: Theme.spacingXL
+            Layout.leftMargin: Theme.spacingXL
+            Layout.rightMargin: Theme.spacingXL
+            Layout.topMargin: Theme.spacingMD
+            Layout.bottomMargin: Theme.spacingMD
             spacing: Theme.spacingMD
 
             // Inherits-from selector. Upstream has no generic inherits combo
@@ -811,8 +819,11 @@ CxDialog {
             // process scope keeps this legacy form because upstream creates
             // process presets through the Tab SavePresetDialog flow instead.
             RowLayout {
+                Layout.fillWidth: true
                 spacing: Theme.spacingMD
                 Text {
+                    Layout.preferredWidth: 64
+                    horizontalAlignment: Text.AlignRight
                     text: qsTr("继承自：")
                     color: Theme.textMuted
                     font.pixelSize: Theme.fontSizeSM
@@ -831,8 +842,11 @@ CxDialog {
             }
 
             RowLayout {
+                Layout.fillWidth: true
                 spacing: Theme.spacingMD
                 Text {
+                    Layout.preferredWidth: 64
+                    horizontalAlignment: Text.AlignRight
                     text: qsTr("名称：")
                     color: Theme.textMuted
                     font.pixelSize: Theme.fontSizeSM
@@ -840,7 +854,7 @@ CxDialog {
                 CxTextField {
                     id: nameInput
                     Layout.preferredWidth: 260
-                    implicitHeight: 26
+                    implicitHeight: Theme.controlHeightSM
                     font.pixelSize: Theme.fontSizeSM
                     placeholderText: qsTr("输入预设名称")
                 }
@@ -848,10 +862,10 @@ CxDialog {
             Text {
                 id: dupWarning
                 text: qsTr("该名称的预设已存在")
-                color: Theme.accentDark
+                color: Theme.statusError
                 font.pixelSize: Theme.fontSizeXS
                 visible: false
-                Layout.leftMargin: 80
+                Layout.leftMargin: 76
             }
 
             Item { Layout.fillHeight: true } // spacer

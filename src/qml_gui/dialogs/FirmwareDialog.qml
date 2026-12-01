@@ -15,9 +15,8 @@ CxDialog {
     width: 460
     height: 210
 
+    padding: Theme.spacingXL
     contentItem: ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: Theme.spacingXXL
         spacing: Theme.spacingLG
 
         Text {

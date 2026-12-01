@@ -1258,7 +1258,6 @@ Rectangle {
 
         contentItem: Rectangle {
             color: Theme.bgPanel
-            anchors.fill: parent
 
             ColumnLayout {
                 anchors.fill: parent
@@ -1414,7 +1413,7 @@ Rectangle {
         modal: true
         dialogTitle: qsTr("重命名预设")
         width: 380
-        height: 160
+        height: 204
         padding: 0
 
         onAccepted: {
@@ -1433,7 +1432,6 @@ Rectangle {
 
         contentItem: Rectangle {
             color: Theme.bgPanel
-            anchors.fill: parent
 
             ColumnLayout {
                 anchors.fill: parent
@@ -1472,6 +1470,7 @@ Rectangle {
                     spacing: Theme.spacingMD
                     CxButton {
                         text: qsTr("取消")
+                        cxStyle: CxButton.Style.Secondary
                         onClicked: renamePresetDialog.reject()
                     }
                     CxButton {
@@ -1491,7 +1490,7 @@ Rectangle {
         modal: true
         dialogTitle: qsTr("删除预设")
         width: 380
-        height: 170
+        height: 214
         padding: 0
 
         onAccepted: {
@@ -1501,7 +1500,6 @@ Rectangle {
 
         contentItem: Rectangle {
             color: Theme.bgPanel
-            anchors.fill: parent
 
             ColumnLayout {
                 anchors.fill: parent
@@ -1533,6 +1531,7 @@ Rectangle {
                     spacing: Theme.spacingMD
                     CxButton {
                         text: qsTr("取消")
+                        cxStyle: CxButton.Style.Secondary
                         onClicked: deletePresetDialog.reject()
                     }
                     CxButton {
@@ -1884,6 +1883,7 @@ Dialog {
         CxButton {
             Layout.alignment: Qt.AlignRight
             text: qsTr("关闭")
+            cxStyle: CxButton.Style.Secondary
             onClicked: paramsListDialog.close()
         }
     }

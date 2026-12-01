@@ -397,10 +397,6 @@ CxDialog {
 
     contentItem: ColumnLayout {
         spacing: root.dlgBorder
-        anchors.fill: parent
-        anchors.leftMargin: root.dlgBorder
-        anchors.rightMargin: root.dlgBorder
-        anchors.topMargin: root.dlgBorder
 
         // Top label (aligns with upstream "Built-in placeholders (Double click item to add to G-code)",
         // EditGCodeDialog.cpp:40 + :108)
