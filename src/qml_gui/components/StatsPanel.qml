@@ -7,6 +7,7 @@ import OWzx
 Item {
     id: root
     required property var previewVm
+    property bool detailsExpanded: false
 
     implicitHeight: statsLayout.implicitHeight
 
@@ -16,102 +17,145 @@ Item {
         anchors.right: parent.right
         spacing: 6
 
-        Label {
-            text: qsTr("统计")
-            color: Theme.textPrimary
-            font.bold: true
-            font.pixelSize: Theme.fontSizeMD
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-
-            Text {
-                text: qsTr("标准")
-                color: root.previewVm && !root.previewVm.stealthMode ? Theme.accentLight : Theme.textTertiary
-                font.pixelSize: Theme.fontSizeSM
-                font.bold: root.previewVm && !root.previewVm.stealthMode
-            }
-
-            CxSwitch {
-                checked: root.previewVm ? root.previewVm.stealthMode : false
-                onToggled: if (root.previewVm) root.previewVm.setStealthMode(checked)
-            }
-
-            Text {
-                text: qsTr("静音")
-                color: root.previewVm && root.previewVm.stealthMode ? Theme.accentLight : Theme.textTertiary
-                font.pixelSize: Theme.fontSizeSM
-                font.bold: root.previewVm && root.previewVm.stealthMode
-            }
-
-            Item { Layout.fillWidth: true }
-        }
-
-        ToggleRow {
-            visible: root.previewVm && root.previewVm.travelVisibilityAvailable
-            label: qsTr("显示空驶")
-            checked: root.previewVm ? root.previewVm.showTravelMoves : false
-            onChanged: if (root.previewVm) root.previewVm.setShowTravelMoves(checked)
-        }
-
-        ToggleRow {
-            label: qsTr("显示热床")
-            checked: root.previewVm ? root.previewVm.showBed : false
-            onChanged: if (root.previewVm) root.previewVm.setShowBed(checked)
-        }
-
-        ToggleRow {
-            label: qsTr("显示工具位置")
-            checked: root.previewVm ? root.previewVm.showMarker : false
-            onChanged: if (root.previewVm) root.previewVm.setShowMarker(checked)
-        }
-
+        // Reference shotScreen/预览页.png "总预估" compact summary block first.
         Rectangle {
             Layout.fillWidth: true
             radius: Theme.radiusMD
             color: Theme.bgCard
             border.width: 1
             border.color: Theme.borderSubtle
-            implicitHeight: statValues.implicitHeight + 16
+            implicitHeight: statValues.implicitHeight + 14
 
             ColumnLayout {
                 id: statValues
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.margins: 8
+                anchors.margins: 7
                 spacing: Theme.spacingXS
 
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Label {
+                        text: qsTr("总预估")
+                        color: Theme.textPrimary
+                        font.bold: true
+                        font.pixelSize: Theme.fontSizeSM
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Text {
+                        text: qsTr("标准")
+                        color: root.previewVm && !root.previewVm.stealthMode ? Theme.accentLight : Theme.textTertiary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.bold: root.previewVm && !root.previewVm.stealthMode
+                    }
+
+                    CxSwitch {
+                        checked: root.previewVm ? root.previewVm.stealthMode : false
+                        onToggled: if (root.previewVm) root.previewVm.setStealthMode(checked)
+                    }
+
+                    Text {
+                        text: qsTr("静音")
+                        color: root.previewVm && root.previewVm.stealthMode ? Theme.accentLight : Theme.textTertiary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.bold: root.previewVm && root.previewVm.stealthMode
+                    }
+                }
+
+                StatRow {
+                    label: qsTr("总耗材丝")
+                    value: root.previewVm
+                           ? (root.previewVm.filamentUsed + "  " + root.previewVm.filamentWeight)
+                           : "--"
+                }
+                StatRow { label: qsTr("成本"); value: root.previewVm ? root.previewVm.estimatedCost : "--" }
                 StatRow {
                     label: qsTr("总时间")
                     // Phase 238 (PREV-05): flag the heuristic stealth total.
-                    // Upstream reads the slicer's "; estimated printing time
-                    // (silent mode)" comment; when absent the Qt6 x1.4
-                    // heuristic stands in and is marked as an estimate.
                     value: (root.previewVm ? root.previewVm.totalTime : "--:--:--")
                            + (root.previewVm && root.previewVm.stealthTimeEstimated
                               ? qsTr(" (估算)") : "")
                 }
-                StatRow { label: qsTr("层数"); value: root.previewVm ? String(root.previewVm.layerCount) : "0" }
-                StatRow { label: qsTr("移动"); value: root.previewVm ? String(root.previewVm.moveCount) : "0" }
-                StatRow { label: qsTr("挤出移动"); value: root.previewVm ? String(root.previewVm.extrudeMoveCount) : "0" }
-                StatRow { label: qsTr("空驶移动"); value: root.previewVm ? String(root.previewVm.travelMoveCount) : "0" }
-                StatRow { label: qsTr("耗材长度"); value: root.previewVm ? root.previewVm.filamentUsed : "--" }
-                StatRow { label: qsTr("耗材重量"); value: root.previewVm ? root.previewVm.filamentWeight : "--" }
-                StatRow { label: qsTr("平均速度"); value: root.previewVm ? root.previewVm.avgSpeed : "--" }
-                StatRow { label: qsTr("工具切换"); value: root.previewVm ? String(root.previewVm.toolChangeCount) : "0" }
-                // Phase 238 (PREV-05): the per-kg price actually used for the
-                // cost estimate, from the "; filament_cost" gcode config block
-                // (upstream filament_cost key, default 29.99/kg).
-                StatRow {
-                    label: qsTr("耗材单价")
-                    visible: root.previewVm && root.previewVm.filamentPricePerKg > 0
-                    value: root.previewVm
-                           ? "$" + root.previewVm.filamentPricePerKg.toFixed(2) + "/kg" : "--"
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    Layout.topMargin: 2
+                    Layout.bottomMargin: 2
+                    color: Theme.borderSubtle
                 }
-                StatRow { label: qsTr("预计成本"); value: root.previewVm ? root.previewVm.estimatedCost : "--" }
+
+                ToggleRow {
+                    visible: root.previewVm && root.previewVm.travelVisibilityAvailable
+                    label: qsTr("显示空驶")
+                    checked: root.previewVm ? root.previewVm.showTravelMoves : false
+                    onChanged: if (root.previewVm) root.previewVm.setShowTravelMoves(checked)
+                }
+
+                ToggleRow {
+                    label: qsTr("显示热床")
+                    checked: root.previewVm ? root.previewVm.showBed : false
+                    onChanged: if (root.previewVm) root.previewVm.setShowBed(checked)
+                }
+
+                ToggleRow {
+                    label: qsTr("显示工具位置")
+                    checked: root.previewVm ? root.previewVm.showMarker : false
+                    onChanged: if (root.previewVm) root.previewVm.setShowMarker(checked)
+                }
+
+                // Collapsible detailed breakdown keeps the floating card compact
+                // like shotScreen/预览页.png while retaining all telemetry rows.
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    spacing: 4
+
+                    Label {
+                        text: (root.detailsExpanded ? "▾ " : "▸ ") + qsTr("详细统计")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.bold: true
+                    }
+                    Item { Layout.fillWidth: true }
+                    Label {
+                        visible: !root.detailsExpanded && !!root.previewVm
+                        text: root.previewVm ? qsTr("%1 层 · %2 移动").arg(root.previewVm.layerCount).arg(root.previewVm.moveCount) : ""
+                        color: Theme.textTertiary
+                        font.pixelSize: Theme.fontSizeXS
+                    }
+
+                    TapHandler {
+                        onTapped: root.detailsExpanded = !root.detailsExpanded
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: root.detailsExpanded
+                    spacing: Theme.spacingXS
+
+                    StatRow { label: qsTr("层数"); value: root.previewVm ? String(root.previewVm.layerCount) : "0" }
+                    StatRow { label: qsTr("移动"); value: root.previewVm ? String(root.previewVm.moveCount) : "0" }
+                    StatRow { label: qsTr("挤出移动"); value: root.previewVm ? String(root.previewVm.extrudeMoveCount) : "0" }
+                    StatRow { label: qsTr("空驶移动"); value: root.previewVm ? String(root.previewVm.travelMoveCount) : "0" }
+                    StatRow { label: qsTr("耗材长度"); value: root.previewVm ? root.previewVm.filamentUsed : "--" }
+                    StatRow { label: qsTr("耗材重量"); value: root.previewVm ? root.previewVm.filamentWeight : "--" }
+                    StatRow { label: qsTr("平均速度"); value: root.previewVm ? root.previewVm.avgSpeed : "--" }
+                    StatRow { label: qsTr("工具切换"); value: root.previewVm ? String(root.previewVm.toolChangeCount) : "0" }
+                    // Phase 238 (PREV-05): the per-kg price actually used for the
+                    // cost estimate, from the "; filament_cost" gcode config block.
+                    StatRow {
+                        label: qsTr("耗材单价")
+                        visible: root.previewVm && root.previewVm.filamentPricePerKg > 0
+                        value: root.previewVm
+                               ? "$" + root.previewVm.filamentPricePerKg.toFixed(2) + "/kg" : "--"
+                    }
 
                 // Phase 238 (PREV-05): filament usage split aligned with the
                 // upstream statistics columns Model / Support / Flushed /
@@ -299,6 +343,7 @@ Item {
                     StatPill { label: qsTr("最短"); value: root.previewVm ? root.previewVm.minLayerTime().toFixed(1) + "s" : "--" }
                     StatPill { label: qsTr("平均"); value: root.previewVm ? root.previewVm.avgLayerTime().toFixed(1) + "s" : "--" }
                     StatPill { label: qsTr("最长"); value: root.previewVm ? root.previewVm.maxLayerTime().toFixed(1) + "s" : "--" }
+                }
                 }
             }
         }

@@ -10555,4 +10555,31 @@
         <translation>编辑自定义 G-code (%1)</translation>
     </message>
 </context>
+<context>
+    <name>NavigatorLabels</name>
+    <message>
+        <source>Front</source>
+        <translation>前面</translation>
+    </message>
+    <message>
+        <source>Back</source>
+        <translation>后面</translation>
+    </message>
+    <message>
+        <source>Top</source>
+        <translation>顶部</translation>
+    </message>
+    <message>
+        <source>Bottom</source>
+        <translation>底部</translation>
+    </message>
+    <message>
+        <source>Left</source>
+        <translation>左面</translation>
+    </message>
+    <message>
+        <source>Right</source>
+        <translation>右面</translation>
+    </message>
+</context>
 </TS>

@@ -629,18 +629,27 @@ Item {
                                 spacing: 6
 
                                 // Reference order (shotScreen/预览页.png):
-                                // 5-column Legend table at top, then Stats & Visibility.
+                                // FeatureType (mode 0) uses VisibilityFilter's
+                                // 1:1 5-column table (Line Type | Time | % | Usage | Eye);
+                                // gradient/ColorPrint modes use Legend. Avoid showing
+                                // two stacked FeatureType tables simultaneously.
+                                VisibilityFilter {
+                                    Layout.fillWidth: true
+                                    previewVm: root.previewVm
+                                    visible: root.previewVm
+                                             && root.previewVm.viewModeIndex === 0
+                                             && sectionAvailable
+                                }
+
                                 Legend {
                                     Layout.fillWidth: true
                                     previewVm: root.previewVm
+                                    visible: !root.previewVm
+                                             || root.previewVm.viewModeIndex !== 0
+                                             || !root.previewVm.roleVisibilityAvailable
                                 }
 
                                 StatsPanel {
-                                    Layout.fillWidth: true
-                                    previewVm: root.previewVm
-                                }
-
-                                VisibilityFilter {
                                     Layout.fillWidth: true
                                     previewVm: root.previewVm
                                 }

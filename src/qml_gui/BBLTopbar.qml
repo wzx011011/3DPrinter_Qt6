@@ -759,17 +759,27 @@ Item {
                         // accent-colored and always enabled
                         // (MainFrame.cpp:1938, 2478-2482 -- 24x24, 14px icon).
                         Rectangle {
+                            id: sliceChevron
                             width: 24; height: 24
                             // Orca 形状：无缝一体胶囊 —— chevron 只圆外侧，
                             // 右缘拉直；启用时深一档绿与 pill 成双色调
                             radius: 0
                             topLeftRadius: 12; bottomLeftRadius: 12
-                            color: enabled ? Theme.accentDark : Theme.accent
+                            color: sliceChevronMouse.pressed ? Theme.accentDark
+                                 : sliceChevronMouse.containsMouse ? Theme.accentLight
+                                 : (prepareSliceButton.enabled ? Theme.accentDark : Theme.accent)
                             Image {
                                 anchors.centerIn: parent
                                 width: 14; height: 14
                                 source: "qrc:/qml/assets/icons/sidebutton_dropdown.svg"
                                 fillMode: Image.PreserveAspectFit
+                            }
+                            MouseArea {
+                                id: sliceChevronMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: sliceSplitMenu.popup(sliceChevron, 0, sliceChevron.height + 2)
                             }
                         }
 
@@ -809,16 +819,11 @@ Item {
                 Rectangle {
                     id: prepareExportGcodeButton
                     property string toolTipText: Backend.editorViewModel ? Backend.editorViewModel.exportActionHint : qsTr("Backend unavailable")
+                    readonly property bool exportReady: Boolean(Backend.editorViewModel && Backend.editorViewModel.canExportGCode)
                     Layout.alignment: Qt.AlignVCenter
                     implicitWidth: exportGroupRow.implicitWidth
                     implicitHeight: 24
-                    // topbar-14 group backing: upstream darkModeColorFor
-                    // (#3B4446) = #2D2D30, pinned DARK in both app themes
-                    // (the top chrome is dark in light mode too). The former
-                    // Theme.surfaceDeep flipped WHITE in light mode — white
-                    // boxes on the dark bar (2026-10-26 user catch).
                     color: root.groupBackingColor
-                    enabled: Backend.editorViewModel && Backend.editorViewModel.canExportGCode
                     ToolTip.visible: exportMouse.containsMouse && prepareExportGcodeButton.toolTipText.length > 0
                     ToolTip.text: prepareExportGcodeButton.toolTipText
                     ToolTip.delay: 400
@@ -829,17 +834,25 @@ Item {
                         spacing: 1  // Orca chevron 与 pill 间 1-2px 细缝（用户裁定）
 
                         Rectangle {
+                            id: exportChevron
                             width: 24; height: 24
-                            // Orca 形状：无缝一体胶囊 —— chevron 只圆外侧，
-                            // 右缘拉直；启用时深一档绿与 pill 成双色调
                             radius: 0
                             topLeftRadius: 12; bottomLeftRadius: 12
-                            color: enabled ? Theme.accentDark : Theme.accent
+                            color: exportChevronMouse.pressed ? Theme.accentDark
+                                 : exportChevronMouse.containsMouse ? Theme.accentLight
+                                 : (prepareExportGcodeButton.exportReady ? Theme.accentDark : Theme.accent)
                             Image {
                                 anchors.centerIn: parent
                                 width: 14; height: 14
                                 source: "qrc:/qml/assets/icons/sidebutton_dropdown.svg"
                                 fillMode: Image.PreserveAspectFit
+                            }
+                            MouseArea {
+                                id: exportChevronMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: exportSplitMenu.popup(exportChevron, 0, exportChevron.height + 2)
                             }
                         }
 
@@ -849,7 +862,7 @@ Item {
                             radius: 0
                             topRightRadius: 12; bottomRightRadius: 12
                             width: exportLabel.implicitWidth + 40
-                            color: !prepareExportGcodeButton.enabled ? sliceExportColors.disabledBg
+                            color: !prepareExportGcodeButton.exportReady ? sliceExportColors.disabledBg
                                  : exportMouse.pressed ? Theme.accentDark
                                  : exportMouse.containsMouse ? Theme.accentLight
                                  : Theme.accent
@@ -858,14 +871,14 @@ Item {
                                 id: exportLabel
                                 anchors.centerIn: parent
                                 text: qsTr("导出G-code文件")
-                                color: prepareExportGcodeButton.enabled ? Theme.textOnAccent : sliceExportColors.disabledText
+                                color: prepareExportGcodeButton.exportReady ? Theme.textOnAccent : sliceExportColors.disabledText
                                 font.pixelSize: Theme.fontSizeLG
                             }
 
                             MouseArea {
                                 id: exportMouse
                                 anchors.fill: parent
-                                enabled: prepareExportGcodeButton.enabled
+                                enabled: prepareExportGcodeButton.exportReady
                                 hoverEnabled: true
                                 cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                                 onClicked: root.exportGcodeRequested()
@@ -904,6 +917,54 @@ Item {
         implicitHeight: 18
         radius: Theme.radiusXS
         color: Theme.chromeBorder
+    }
+
+    // R5: split-button dropdown menus for the top-right Slice / Export chevrons
+    // (upstream Plater::create_side_tools option dropdowns).
+    CxMenu {
+        id: sliceSplitMenu
+
+        CxMenuItem {
+            text: qsTr("切片单盘")
+            enabled: Boolean(Backend.editorViewModel && Backend.editorViewModel.canSlice)
+            onTriggered: root.sliceSinglePlateRequested()
+        }
+        CxMenuItem {
+            text: qsTr("切片全部平板")
+            enabled: Boolean(Backend.editorViewModel && Backend.editorViewModel.canSlice)
+            onTriggered: if (Backend.editorViewModel) Backend.editorViewModel.requestSliceAll()
+        }
+    }
+
+    CxMenu {
+        id: exportSplitMenu
+
+        CxMenuItem {
+            text: qsTr("导出 G-code 文件")
+            enabled: prepareExportGcodeButton.exportReady
+            onTriggered: root.exportGcodeRequested()
+        }
+        CxMenuItem {
+            text: qsTr("导出切片文件 (.gcode.3mf)...")
+            enabled: prepareExportGcodeButton.exportReady
+            onTriggered: root.exportSlicedFileRequested()
+        }
+        CxMenuItem {
+            text: qsTr("导出全部平板 G-code...")
+            enabled: Backend.canExport
+            onTriggered: root.exportAllGcodeRequested()
+        }
+        MenuSeparator {}
+        CxMenuItem {
+            text: qsTr("导出项目 (.3mf)...")
+            enabled: Backend.canExport
+            onTriggered: root.exportProjectRequested()
+        }
+        CxMenuItem {
+            text: qsTr("发送到打印机...")
+            enabled: prepareExportGcodeButton.exportReady
+            onTriggered: root.printRequested()
+        }
     }
 
     // ── [File ▾] 菜单 — 完整覆盖 CONTEXT.md 锁定结构 ───────────────────
