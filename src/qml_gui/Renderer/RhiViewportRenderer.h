@@ -535,7 +535,8 @@ private:
   QRhiShaderResourceBindings *m_modelGhostTintPipelineSrb = nullptr;
   QRhiShaderResourceBindings *m_thumbnailTintPipelineSrb = nullptr;
   QRhiShaderResourceBindings *m_thumbnailP3fPipelineSrb = nullptr;
-  bool m_indexedPathArmed = false; // env switch, latched once
+  bool m_indexedPathArmed = true; // GPU-matrix indexed path (default ON; OWZX_B3_INDEXED=0 disables)
+  bool m_indexedPathLatched = false;
   // Monotonic revisions of the SceneSnapshot mirrored from SceneRenderStore.
   quint64 m_syncedSceneTopologyRevision = 0;
   quint64 m_syncedSceneTransformRevision = 0;
@@ -545,6 +546,8 @@ private:
   quint64 m_uploadedSceneContentKey = 0;
   int m_uploadedPlateContext = -1;
   qint64 m_uploadedRecomposeGeneration = -1;
+  qint64 m_uploadedBatchDataGeneration = -1;
+  bool m_batchMatrixUboDirty = false;
   // Parsed filament colours (rgba 0..1, index 0 = extruder 1) mirrored from
   // RhiViewport::m_extrudersColors; consumed by the P15.1 tint and the
   // P17.5 ghost-shell tint.

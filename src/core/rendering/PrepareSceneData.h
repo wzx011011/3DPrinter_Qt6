@@ -141,6 +141,10 @@ public:
     // FIX5M-B3: this batch's index into the blob-aligned transform
     // channel; -1 for legacy blobs. Trailing field.
     int blobIndex = -1;
+    // Cached volume-local AABB for O(1) world-bounds updates on drag frames
+    // (avoids scanning millions of local vertices per mouse move).
+    ModelBounds localBounds;
+    bool hasLocalBounds = false;
   };
 
   // P15.3 (OUTOFBED): upstream PrintVolumeDetection (gouraud.fs:11-22),

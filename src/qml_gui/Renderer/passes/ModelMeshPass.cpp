@@ -277,9 +277,10 @@ void RhiViewportRenderer::renderThumbnailPass(QRhiCommandBuffer *cb)
             && qsizetype(drawFirst) + batch.vertexCount > m_modelVertexCount)
           continue;
         const quint32 matrixDyn = quint32(batch.blobIndex < 0 ? 0 : batch.blobIndex) * stride;
+        const quint32 tintDyn = quint32(slot) * stride;
         const QRhiCommandBuffer::DynamicOffset offsets[2] = {
-            QRhiCommandBuffer::DynamicOffset(0, matrixDyn),
-            QRhiCommandBuffer::DynamicOffset(0, matrixDyn)};
+            QRhiCommandBuffer::DynamicOffset(1, matrixDyn),
+            QRhiCommandBuffer::DynamicOffset(2, tintDyn)};
         cb->setShaderResources(m_batchPickTintSrb.get(), 2, offsets);
         if (pickIndexed)
           cb->drawIndexed(batch.indexCount, 1, batch.firstIndex);
@@ -308,7 +309,7 @@ void RhiViewportRenderer::renderThumbnailPass(QRhiCommandBuffer *cb)
           continue;
         const QRhiCommandBuffer::DynamicOffset offsets[1] = {
             QRhiCommandBuffer::DynamicOffset(
-                0, quint32(batch.blobIndex < 0 ? 0 : batch.blobIndex) * stride)};
+                1, quint32(batch.blobIndex < 0 ? 0 : batch.blobIndex) * stride)};
         cb->setShaderResources(m_thumbnailP3fSrb.get(), 1, offsets);
         cb->drawIndexed(batch.indexCount, 1, batch.firstIndex);
       }
@@ -609,24 +610,51 @@ bool RhiViewportRenderer::uploadBatchMatrixUbo(QRhiResourceUpdateBatch *updates)
   if (!ensureBatchMatrixSrb())
     return false;
   const QList<QMatrix4x4> &channel = m_prepareScene.batchWorldTransforms();
-  const int batchCount = int(m_prepareScene.modelBatches().size());
+  const QList<PrepareSceneData::ModelBatch> &batches = m_prepareScene.modelBatches();
+  const int batchCount = int(batches.size());
   const int channelCount = int(channel.size());
   const int slotCount = qMax(qMax(channelCount, batchCount), 1);
   // Some RHI backends report ubufAlignment() == 1 (macOS GL); sizing the
-      // per-slot UBOs from it would allocate below the 64-byte matrix
-      // payload and overflow every upload. Clamp to 64 -- a multiple of
-      // every alignment <= 64, so the dynamic-offset invariant holds.
-      const quint32 stride = qMax(quint32(rhi()->ubufAlignment()), quint32(64));
+  // per-slot UBOs from it would allocate below the 64-byte matrix
+  // payload and overflow every upload. Clamp to 64 -- a multiple of
+  // every alignment <= 64, so the dynamic-offset invariant holds.
+  const quint32 stride = qMax(quint32(rhi()->ubufAlignment()), quint32(64));
   const quint32 bytes = quint32(slotCount) * stride;
   const bool volumeLocal = m_prepareScene.meshVolumeLocal();
+  const bool applyAssemble = (m_canvasType == RhiViewport::CanvasAssembleView)
+      && (!m_assembleTransformBySource.isEmpty() || !m_assembleOffsetBySource.isEmpty());
+  QHash<int, QMatrix4x4> blobAssembleMatrix;
+  if (applyAssemble) {
+    for (const PrepareSceneData::ModelBatch &batch : batches) {
+      if (batch.blobIndex < 0 || batch.sourceObjectIndex < 0)
+        continue;
+      const auto tIt = m_assembleTransformBySource.constFind(batch.sourceObjectIndex);
+      if (tIt != m_assembleTransformBySource.constEnd()) {
+        blobAssembleMatrix.insert(batch.blobIndex, tIt.value());
+      } else {
+        const auto oIt = m_assembleOffsetBySource.constFind(batch.sourceObjectIndex);
+        if (oIt != m_assembleOffsetBySource.constEnd()) {
+          QMatrix4x4 m;
+          m.translate(oIt.value());
+          blobAssembleMatrix.insert(batch.blobIndex, m);
+        }
+      }
+    }
+  }
   QByteArray blob;
   blob.resize(int(bytes));
   for (int i = 0; i < slotCount; ++i) {
-    const QMatrix4x4 &mat = (volumeLocal && i < channelCount)
+    QMatrix4x4 mat = (volumeLocal && i < channelCount)
         ? channel.at(i) : QMatrix4x4();
+    if (applyAssemble) {
+      const auto it = blobAssembleMatrix.constFind(i);
+      if (it != blobAssembleMatrix.constEnd())
+        mat = it.value() * mat;
+    }
     memcpy(blob.data() + i * int(stride), mat.constData(), 64);
   }
-  updates->uploadStaticBuffer(m_batchMatrixUbo.get(), 0, bytes, blob.constData());
+  updates->updateDynamicBuffer(m_batchMatrixUbo.get(), 0, bytes, blob.constData());
+  m_batchMatrixUboDirty = false;
   return true;
 }
 
@@ -640,10 +668,10 @@ bool RhiViewportRenderer::uploadBatchTintUbos(QRhiResourceUpdateBatch *updates)
   const int batchCount = int(m_prepareScene.modelBatches().size());
   const int slotCount = qMax(batchCount, 1);
   // Some RHI backends report ubufAlignment() == 1 (macOS GL); sizing the
-      // per-slot UBOs from it would allocate below the 64-byte matrix
-      // payload and overflow every upload. Clamp to 64 -- a multiple of
-      // every alignment <= 64, so the dynamic-offset invariant holds.
-      const quint32 stride = qMax(quint32(rhi()->ubufAlignment()), quint32(64));
+  // per-slot UBOs from it would allocate below the 64-byte matrix
+  // payload and overflow every upload. Clamp to 64 -- a multiple of
+  // every alignment <= 64, so the dynamic-offset invariant holds.
+  const quint32 stride = qMax(quint32(rhi()->ubufAlignment()), quint32(64));
   const quint32 bytes = quint32(slotCount) * stride;
 
   auto uploadOne = [&](std::unique_ptr<QRhiBuffer> &ubo, quint32 &uboBytes,
@@ -657,7 +685,7 @@ bool RhiViewportRenderer::uploadBatchTintUbos(QRhiResourceUpdateBatch *updates)
           ? colors.at(i) : QVector4D(0.0f, 0.0f, 0.0f, -1.0f);
       memcpy(blob.data() + i * int(stride), &tint, 16);
     }
-    updates->uploadStaticBuffer(ubo.get(), 0, bytes, blob.constData());
+    updates->updateDynamicBuffer(ubo.get(), 0, bytes, blob.constData());
     return true;
   };
   if (!uploadOne(m_batchPickTintUbo, m_batchPickTintUboBytes,
@@ -1090,12 +1118,31 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
   // context changes (topology) or when setInstanceTransforms recomposed
   // vertex data in place (drag; generation bump).
   const qint64 recomposeGeneration = m_prepareScene.instanceTransformGeneration();
-  const bool contentChanged = m_uploadedSceneContentKey != m_parsedSceneContentKey
-      || m_uploadedPlateContext != m_parsedPlateContext
-      || m_uploadedRecomposeGeneration != recomposeGeneration;
-  const bool uploadModel = !m_modelVertexBufferUploaded || contentChanged;
+  const qint64 batchDataGeneration = qint64(m_prepareScene.meshBatchDataGeneration());
+  const bool topologyOrPlateChanged =
+      m_uploadedSceneContentKey != m_parsedSceneContentKey
+      || m_uploadedPlateContext != m_parsedPlateContext;
+  const bool transformChanged =
+      m_uploadedRecomposeGeneration != recomposeGeneration
+      || m_batchMatrixUboDirty;
+  const bool uploadModel = !m_modelVertexBufferUploaded || topologyOrPlateChanged || transformChanged;
   if (!uploadModel)
     return true;
+
+  // FIX5M-B3 pure GPU-matrix fast path: in volume-local indexed mode, a drag
+  // frame only updates the per-batch 64B world matrix UBO (zero vertex/index
+  // staging, zero heap churn, zero GPU VB/IB upload) as long as topology,
+  // winding/index data (batchDataGeneration), and translucent buffers are unchanged.
+  if (m_modelVertexBufferUploaded
+      && !topologyOrPlateChanged
+      && indexedModelPathActive()
+      && m_uploadedBatchDataGeneration == batchDataGeneration
+      && m_modelTranslucentVertexCount == 0) {
+    if (!uploadBatchMatrixUbo(updates))
+      return false;
+    m_uploadedRecomposeGeneration = recomposeGeneration;
+    return true;
+  }
 
   // P15.2 (COLOR): split the scene vertices into the opaque pass buffer and
   // the translucent modifier pass buffer (upstream _render_objects Opaque /
@@ -1108,19 +1155,22 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
   const QVector<Vertex> allVertices = buildModelVertices(sceneVertices);
   QVector<Vertex> modelVertices;
   QVector<Vertex> translucentVertices;
-  // FIX5M: exact preallocation. Appending 15M corners through QVector
-  // growth-by-doubling reallocated ~700MB of copies per upload; with
-  // upload reruns that was the multi-GB heap retention behind the
-  // 5M-sphere memory blowup.
-  qsizetype reservableCorners = 0;
+  const bool indexedMode = indexedModelPathActive();
+  qsizetype opaqueCorners = 0;
+  qsizetype translucentCorners = 0;
   for (const PrepareSceneData::ModelBatch &batch : sceneBatches) {
     if (batch.firstVertex < 0
         || qsizetype(batch.firstVertex) + batch.vertexCount > allVertices.size())
       continue;
-    reservableCorners += batch.vertexCount;
+    if (batch.translucent)
+      translucentCorners += indexedMode && batch.indexCount > 0 ? batch.indexCount : batch.vertexCount;
+    else
+      opaqueCorners += batch.vertexCount;
   }
-  modelVertices.reserve(reservableCorners);
-  translucentVertices.reserve(reservableCorners);
+  if (!indexedMode && translucentCorners > 0)
+    modelVertices.reserve(opaqueCorners);
+  if (translucentCorners > 0)
+    translucentVertices.reserve(translucentCorners);
   // O1 (TINT): the pick thumbnail no longer gets a recolored vertex
   // duplicate -- the pick pass draws the model VB per batch with the pick
   // palette UBO (uploadBatchTintUbos below).
@@ -1130,10 +1180,11 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
   // FULL unique-vertex stream (the shared IB's per-batch bases depend on
   // it -- compacting translucent corners out would corrupt every later
   // batch's index base); soup mode compacts and records the position.
-  const bool indexedMode = indexedModelPathActive();
   m_batchOpaqueFirstVertex.clear();
   m_batchOpaqueFirstVertex.reserve(sceneBatches.size());
   {
+    const QList<quint32> &indices = m_prepareScene.modelIndices();
+    const QList<QMatrix4x4> &worldTransforms = m_prepareScene.batchWorldTransforms();
     quint32 opaqueCursor = 0;
     for (int batchIndex = 0; batchIndex < sceneBatches.size(); ++batchIndex) {
       const PrepareSceneData::ModelBatch &batch = sceneBatches.at(batchIndex);
@@ -1145,7 +1196,7 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
       if (!batch.translucent) {
         m_batchOpaqueFirstVertex.append(indexedMode
             ? quint32(batch.firstVertex) : opaqueCursor);
-        if (!indexedMode) {
+        if (!indexedMode && translucentCorners > 0) {
           for (int i = 0; i < batch.vertexCount; ++i)
             modelVertices.append(allVertices.at(batch.firstVertex + i));
           opaqueCursor += quint32(batch.vertexCount);
@@ -1155,9 +1206,28 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
       m_batchOpaqueFirstVertex.append(0);
       TranslucentBatchRange range;
       range.firstVertex = quint32(translucentVertices.size());
-      for (int i = 0; i < batch.vertexCount; ++i)
-        translucentVertices.append(allVertices.at(batch.firstVertex + i));
-      range.vertexCount = quint32(batch.vertexCount);
+      if (indexedMode && batch.indexCount >= 3
+          && batch.firstIndex >= 0
+          && batch.firstIndex + batch.indexCount <= indices.size()) {
+        const QMatrix4x4 mat = (batch.blobIndex >= 0 && batch.blobIndex < worldTransforms.size())
+            ? worldTransforms.at(batch.blobIndex) : QMatrix4x4();
+        for (int t = 0; t < batch.indexCount; ++t) {
+          const quint32 vi = indices.at(batch.firstIndex + t);
+          if (qsizetype(vi) >= allVertices.size())
+            continue;
+          Vertex v = allVertices.at(qsizetype(vi));
+          const QVector3D wp = mat.map(QVector3D(v.x, v.y, v.z));
+          v.x = wp.x();
+          v.y = wp.y();
+          v.z = wp.z();
+          translucentVertices.append(v);
+        }
+        range.vertexCount = quint32(translucentVertices.size()) - range.firstVertex;
+      } else {
+        for (int i = 0; i < batch.vertexCount; ++i)
+          translucentVertices.append(allVertices.at(batch.firstVertex + i));
+        range.vertexCount = quint32(batch.vertexCount);
+      }
       range.center = QVector3D(
         (batch.bounds.minX + batch.bounds.maxX) * 0.5f,
         (batch.bounds.minY + batch.bounds.maxY) * 0.5f,
@@ -1166,10 +1236,10 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
     }
   }
   m_modelTranslucentVertexCount = quint32(translucentVertices.size());
-  // FIX5M: when no translucent batch exists the split is a byte-identical
-  // copy of allVertices -- share it instead of duplicating 400MB per
-  // upload (the copy was pure transient churn).
-  if (translucentVertices.isEmpty())
+  // Share allVertices without duplicating: in indexedMode the VB always holds
+  // the full unique-vertex stream (so IB bases remain valid); in soup mode it
+  // shares allVertices whenever there are no translucent batches.
+  if (indexedMode || translucentVertices.isEmpty())
     modelVertices = allVertices;
 
   const quint32 modelBytes = quint32(modelVertices.size() * int(sizeof(Vertex)));
@@ -1355,6 +1425,7 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
   m_uploadedSceneContentKey = m_parsedSceneContentKey;
   m_uploadedPlateContext = m_parsedPlateContext;
   m_uploadedRecomposeGeneration = recomposeGeneration;
+  m_uploadedBatchDataGeneration = batchDataGeneration;
   m_modelVertexBufferUploaded = true;
 #ifdef Q_OS_MACOS
   // OWzx-PERF (2026-11-10): the staging build (15M corners, ~400MB+) died
@@ -1478,7 +1549,8 @@ QVector<RhiViewportRenderer::Vertex> RhiViewportRenderer::buildModelVertices(con
   // the v4.8 tech debt where Rotate/Scale gizmo drags persisted + round-tripped
   // but were not reflected in the live CanvasAssembleView render.
   if (m_canvasType == RhiViewport::CanvasAssembleView
-      && !m_assembleOffsetBySource.isEmpty()
+      && !indexedModelPathActive()
+      && (!m_assembleTransformBySource.isEmpty() || !m_assembleOffsetBySource.isEmpty())
       && !vertices.isEmpty())
   {
     const QList<PrepareSceneData::ModelBatch> &batches = m_prepareScene.modelBatches();
@@ -1569,7 +1641,7 @@ public:
             continue;
           const quint32 dyn = quint32(batch.blobIndex < 0 ? 0 : batch.blobIndex) * stride;
           const QRhiCommandBuffer::DynamicOffset dynOffsets[1] = {
-              QRhiCommandBuffer::DynamicOffset(0, dyn)};
+              QRhiCommandBuffer::DynamicOffset(1, dyn)};
           cb->setShaderResources(m_renderer.m_batchMatrixSrb, 1, dynOffsets);
           cb->drawIndexed(batch.indexCount, 1, batch.firstIndex);
         }
@@ -1630,8 +1702,8 @@ public:
           continue;
         const QRhiCommandBuffer::DynamicOffset offsets[2] = {
             QRhiCommandBuffer::DynamicOffset(
-                0, quint32(batch.blobIndex < 0 ? 0 : batch.blobIndex) * stride),
-            QRhiCommandBuffer::DynamicOffset(0, quint32(slot) * stride)};
+                1, quint32(batch.blobIndex < 0 ? 0 : batch.blobIndex) * stride),
+            QRhiCommandBuffer::DynamicOffset(2, quint32(slot) * stride)};
         cb->setShaderResources(m_renderer.m_batchGhostTintSrb.get(), 2, offsets);
         if (ghostIndexed)
           cb->drawIndexed(batch.indexCount, 1, batch.firstIndex);

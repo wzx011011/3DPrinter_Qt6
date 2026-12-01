@@ -216,6 +216,9 @@ void RhiViewportRenderer::initialize(QRhiCommandBuffer *cb)
   // of this function; unconditional here meant 60x/second on macOS Metal.)
   if (renderPassChanged) {
   m_modelVertexBufferUploaded = false;
+  m_uploadedRecomposeGeneration = -1;
+  m_uploadedBatchDataGeneration = -1;
+  m_batchMatrixUboDirty = true;
   m_highlightVertexBufferUploaded = false;
   m_cameraUniformBufferUploaded = false;
   m_gizmoVertexBufferUploaded = false;
@@ -646,6 +649,9 @@ void RhiViewportRenderer::releaseResources()
   m_toolMarkerBufferUploaded = false;
   m_renderPassDescriptor = nullptr;
   m_modelVertexBufferUploaded = false;
+  m_uploadedRecomposeGeneration = -1;
+  m_uploadedBatchDataGeneration = -1;
+  m_batchMatrixUboDirty = true;
   m_highlightVertexBufferUploaded = false;
   m_cameraUniformBufferUploaded = false;
   m_gizmoVertexBufferUploaded = false;       // Phase 68

@@ -35,12 +35,16 @@ bool assembleVecListEqual(const QVariantList &a, const QVariantList &b)
 
 void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
 {
-  // FIX5M-B3 (step 3): latch the opt-in once. OWZX_B3_INDEXED=1 arms the
-  // indexed draw path for volume-local scenes (default off).
-  if (!m_indexedPathArmed
-      && qEnvironmentVariableIsSet("OWZX_B3_INDEXED")) {
-    m_indexedPathArmed =
-        qEnvironmentVariableIntValue("OWZX_B3_INDEXED") > 0;
+  // FIX5M-B3: GPU-matrix indexed draw path is ON by default so dragging a
+  // multi-million-triangle model updates one 64B UBO matrix instead of
+  // rebuilding/uploading hundreds of megabytes of vertex soup per frame.
+  // OWZX_B3_INDEXED=0 remains available as a diagnostic fallback.
+  if (!m_indexedPathLatched) {
+    m_indexedPathLatched = true;
+    if (qEnvironmentVariableIsSet("OWZX_B3_INDEXED"))
+      m_indexedPathArmed = qEnvironmentVariableIntValue("OWZX_B3_INDEXED") > 0;
+    else
+      m_indexedPathArmed = true;
   }
   auto *viewport = qobject_cast<RhiViewport *>(item);
   if (viewport == nullptr)
@@ -66,6 +70,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   if (canvasTypeChanged) {
     m_lastCanvasType = m_canvasType;
     m_cameraUniformBufferUploaded = false;
+    m_batchMatrixUboDirty = true;
     m_prepareScene.markCameraDirty();
     m_prepareScene.markDirty(PrepareSceneData::seedMaskForCanvas(m_canvasType));
   }
@@ -120,23 +125,29 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // binding evaluation, and the mismatch reset the model upload flag at frame
   // rate (a full 15M-corner rebuild every frame on the assemble canvas).
   // Compare element values directly instead.
+  bool assembleChanged = false;
   if (!assembleVecListEqual(m_assembleOffsets, viewport->m_assembleOffsets))
   {
     m_assembleOffsets = viewport->m_assembleOffsets;
-    m_modelVertexBufferUploaded = false;
+    assembleChanged = true;
   }
-  // Phase 141 (DEBT-04): mirror the parallel rotation/scale lists. Any change to
-  // any of the three lists forces a vertex re-upload so the composed transform is
-  // reflected in the live CanvasAssembleView render (v4.8 tech-debt closure).
   if (!assembleVecListEqual(m_assembleRotations, viewport->m_assembleRotations))
   {
     m_assembleRotations = viewport->m_assembleRotations;
-    m_modelVertexBufferUploaded = false;
+    assembleChanged = true;
   }
   if (!assembleVecListEqual(m_assembleScales, viewport->m_assembleScales))
   {
     m_assembleScales = viewport->m_assembleScales;
-    m_modelVertexBufferUploaded = false;
+    assembleChanged = true;
+  }
+  if (assembleChanged)
+  {
+    m_batchMatrixUboDirty = true;
+    if (!indexedModelPathActive())
+      m_modelVertexBufferUploaded = false;
+    else
+      m_prepareScene.markDirty(PrepareSceneData::DirtySceneBuffers);
   }
   m_assembleOffsetBySource.clear();
   m_assembleOffsetBySource.reserve(m_assembleOffsets.size() * 2);

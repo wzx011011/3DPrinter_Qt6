@@ -957,6 +957,8 @@ bool PrepareSceneData::parseIndexedMeshV3(const QByteArray &meshData,
     // modes already accumulated world bounds in the walk above.
     if (!composeWorld && boundsStarted) {
       const ModelBounds local = batch.bounds;
+      batch.localBounds = local;
+      batch.hasLocalBounds = true;
       bool worldStarted = false;
       for (int corner = 0; corner < 8; ++corner) {
         const QVector3D worldPoint = batchWorld.map(QVector3D(
@@ -1170,6 +1172,8 @@ void PrepareSceneData::setSceneSnapshot(
         const float z = pos[size_t(vi) * 3 + 2];
         m_modelVertices.append(ModelVertex{x, y, z, r, g, b, a});
       }
+      batch.localBounds = chunk.localBounds;
+      batch.hasLocalBounds = (vertexCount > 0);
       batch.bounds = snapBatch.worldBounds;
       boundsStarted = vertexCount > 0;
     } else if (translateOnly) {
@@ -2238,23 +2242,31 @@ void PrepareSceneData::setInstanceTransforms(
           m_batchVertexRevisions[batchIndex] = ++m_batchDataRevisionCounter;
         ++m_batchDataGeneration;
       }
-      // World bounds: the 8 corners of the LOCAL box through the new
-      // matrix (conservative transformed bounding box).
-      ModelBounds local{0, 0, 0, 0, 0, 0};
-      bool localStarted = false;
-      const int vEnd = batch.firstVertex + batch.vertexCount;
-      for (int v = batch.firstVertex; v < vEnd; ++v) {
-        const ModelVertex &lv = m_modelVertices.at(v);
-        if (!localStarted) {
-          local = ModelBounds{lv.x, lv.y, lv.z, lv.x, lv.y, lv.z};
-          localStarted = true;
-        } else {
-          local.minX = std::min(local.minX, lv.x);
-          local.minY = std::min(local.minY, lv.y);
-          local.minZ = std::min(local.minZ, lv.z);
-          local.maxX = std::max(local.maxX, lv.x);
-          local.maxY = std::max(local.maxY, lv.y);
-          local.maxZ = std::max(local.maxZ, lv.z);
+      // World bounds: map the 8 corners of the cached volume-local AABB
+      // through the new matrix in O(1) (avoiding a multi-million vertex scan
+      // on every mouse-move frame). Falls back to scanning local vertices only
+      // for legacy paths that did not populate localBounds.
+      ModelBounds local = batch.localBounds;
+      bool localStarted = batch.hasLocalBounds;
+      if (!localStarted) {
+        const int vEnd = batch.firstVertex + batch.vertexCount;
+        for (int v = batch.firstVertex; v < vEnd; ++v) {
+          const ModelVertex &lv = m_modelVertices.at(v);
+          if (!localStarted) {
+            local = ModelBounds{lv.x, lv.y, lv.z, lv.x, lv.y, lv.z};
+            localStarted = true;
+          } else {
+            local.minX = std::min(local.minX, lv.x);
+            local.minY = std::min(local.minY, lv.y);
+            local.minZ = std::min(local.minZ, lv.z);
+            local.maxX = std::max(local.maxX, lv.x);
+            local.maxY = std::max(local.maxY, lv.y);
+            local.maxZ = std::max(local.maxZ, lv.z);
+          }
+        }
+        if (localStarted) {
+          batch.localBounds = local;
+          batch.hasLocalBounds = true;
         }
       }
       if (localStarted) {
@@ -2788,12 +2800,37 @@ void PrepareSceneData::appendSinkingContours(const ModelBatch &batch)
   SinkingContourRange range;
   range.sourceObjectIndex = batch.sourceObjectIndex;
   range.firstVertex = m_sinkingContourVertices.size();
+  const bool applyWorld = m_meshVolumeLocal
+      && batch.blobIndex >= 0
+      && batch.blobIndex < m_batchWorldTransforms.size();
+  const QMatrix4x4 batchWorld = applyWorld
+      ? m_batchWorldTransforms.at(batch.blobIndex)
+      : QMatrix4x4();
+  const bool translateOnly = applyWorld && isTranslateOnlyMatrix(batchWorld);
+  const float tx = batchWorld.constData()[12];
+  const float ty = batchWorld.constData()[13];
+  const float tz = batchWorld.constData()[14];
+
   // FIX-5M: triangle source follows the resident format (indexed v3 walks the
   // shared corner stream, legacy soup walks consecutive vertex runs).
   forEachBatchTriangle(batch,
                        [&](float ax, float ay, float az,
                            float bx, float by, float bz,
                            float cx, float cy, float cz) {
+    if (applyWorld) {
+      if (translateOnly) {
+        ax += tx; ay += ty; az += tz;
+        bx += tx; by += ty; bz += tz;
+        cx += tx; cy += ty; cz += tz;
+      } else {
+        const QVector3D pa = batchWorld.map(QVector3D(ax, ay, az));
+        const QVector3D pb = batchWorld.map(QVector3D(bx, by, bz));
+        const QVector3D pc = batchWorld.map(QVector3D(cx, cy, cz));
+        ax = pa.x(); ay = pa.y(); az = pa.z();
+        bx = pb.x(); by = pb.y(); bz = pb.z();
+        cx = pc.x(); cy = pc.y(); cz = pc.z();
+      }
+    }
     const float py[3] = {ay, by, cy};
     const float px[3] = {ax, bx, cx};
     const float pz[3] = {az, bz, cz};

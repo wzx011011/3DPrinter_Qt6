@@ -963,11 +963,35 @@ bool RhiViewportRenderer::uploadBedBuffers(QRhiResourceUpdateBatch *updates, qui
                      | PrepareSceneData::DirtyPlate
                      | PrepareSceneData::DirtyGpu)) != 0;
   // P15.5 (SINK): the contour bands follow the model mesh, not the bed.
+  const QList<PrepareSceneData::ModelVertex> &sinkingSource =
+      m_prepareScene.sinkingContourVertices();
   const bool uploadSinking = !m_sinkingContourBufferUploaded
-      || (dirtyFlags & (PrepareSceneData::DirtyMesh
-                        | PrepareSceneData::DirtyGpu)) != 0;
+      || ((dirtyFlags & (PrepareSceneData::DirtyMesh
+                         | PrepareSceneData::DirtyGpu)) != 0
+          && (m_sinkingContourVertexCount > 0 || !sinkingSource.isEmpty()));
   if (!uploadScene && !uploadSinking)
     return true;
+
+  // Fast path: when only sinking contours changed (e.g. model transform drag),
+  // update ONLY the sinking contour buffer instead of rebuilding the entire
+  // bed fill, grid strips, limit lines, and axes normals every frame.
+  if (!uploadScene) {
+    QVector<Vertex> sinkingVertices;
+    sinkingVertices.reserve(sinkingSource.size());
+    for (const PrepareSceneData::ModelVertex &v : sinkingSource)
+      sinkingVertices.append(Vertex{v.x, v.y, v.z, v.r, v.g, v.b, v.a});
+    const quint32 sinkingBytes = quint32(sinkingVertices.size() * int(sizeof(Vertex)));
+    if (!ensureBuffer(m_sinkingContourBuffer, sinkingBytes,
+                      m_sinkingContourBufferBytes, QRhiBuffer::VertexBuffer))
+      return false;
+    m_sinkingContourVertexCount = quint32(sinkingVertices.size());
+    if (m_sinkingContourBuffer && sinkingBytes > 0) {
+      updates->uploadStaticBuffer(m_sinkingContourBuffer.get(), 0,
+                                  sinkingBytes, sinkingVertices.constData());
+    }
+    m_sinkingContourBufferUploaded = true;
+    return true;
+  }
 
   // S2 (BEDTEX): the bed-texture quad re-anchors through the
   // DirtyBedTexture channel (kBedTextureFeedMask), not a side write here.
@@ -1036,8 +1060,6 @@ bool RhiViewportRenderer::uploadBedBuffers(QRhiResourceUpdateBatch *updates, qui
   for (const PrepareSceneData::ModelVertex &v : limitSource)
     limitVertices.append(Vertex{v.x, v.y, v.z, v.r, v.g, v.b, v.a});
   // P15.5 (SINK) + P15.7 (AXES): ModelVertex triangle soup conversion.
-  const QList<PrepareSceneData::ModelVertex> &sinkingSource =
-      m_prepareScene.sinkingContourVertices();
   QVector<Vertex> sinkingVertices;
   sinkingVertices.reserve(sinkingSource.size());
   for (const PrepareSceneData::ModelVertex &v : sinkingSource)

@@ -1590,6 +1590,7 @@ void PrepareSceneDataTests::volumeLocalSetInstanceTransformsUpdatesDerivedStateO
                          /*composeWorld=*/false);
   scene.clearDirtyFlags();
   const qint64 gen0 = scene.instanceTransformGeneration();
+  const quint64 dataGen0 = scene.meshBatchDataGeneration();
 
   // Move the instance by another +30 on X (the channel carries the FULL
   // world matrix).
@@ -1600,13 +1601,17 @@ void PrepareSceneDataTests::volumeLocalSetInstanceTransformsUpdatesDerivedStateO
   // Vertices untouched (still the raw volume frame).
   QCOMPARE(scene.modelVertices().at(1).x, 10.0f);
   QCOMPARE(scene.modelVertices().size(), 4);
-  // Derived world bounds moved.
+  // Derived world bounds moved, and meshBatchDataGeneration stays unchanged
+  // so the renderer takes the 64B GPU-matrix UBO fast path (zero VB/IB copy).
   const PrepareSceneData::ModelBatch &b0 = scene.modelBatches().at(0);
   QCOMPARE(b0.bounds.minX, 80.0f);
   QCOMPARE(b0.bounds.maxX, 90.0f);
+  QVERIFY(b0.hasLocalBounds);
   QVERIFY(scene.instanceTransformGeneration() > gen0);
+  QCOMPARE(scene.meshBatchDataGeneration(), dataGen0);
 
-  // Handedness flip goes through the index triples, never the vertices.
+  // Handedness flip goes through the index triples, never the vertices, and
+  // bumps meshBatchDataGeneration so the renderer re-uploads the index range.
   QMatrix4x4 mirrored;
   mirrored.translate(80.0f, 0.0f, 0.0f);
   mirrored.scale(-1.0f, 1.0f, 1.0f);
@@ -1614,6 +1619,7 @@ void PrepareSceneDataTests::volumeLocalSetInstanceTransformsUpdatesDerivedStateO
   scene.setInstanceTransforms(QList<QMatrix4x4>{mirrored});
   const quint32 idxAfter = scene.modelIndices().at(1);
   QVERIFY(idxBefore != idxAfter); // the triple was swapped
+  QVERIFY(scene.meshBatchDataGeneration() > dataGen0);
   QCOMPARE(scene.modelVertices().at(1).x, 10.0f); // stream still untouched
 }
 
@@ -1633,18 +1639,20 @@ void PrepareSceneDataTests::volumeLocalContourWalkTransformsThroughBatchMatrix()
   const QByteArray mesh = packedIndexedMesh(QList<int>{7},
                                             QList<QList<float>>{quad},
                                             QList<QList<quint32>>{quadIdx});
-  QMatrix4x4 identity;
+  QMatrix4x4 shifted;
+  shifted.translate(40.0f, 0.0f, 0.0f);
   scene.setModelMeshData(mesh, QList<int>{0}, QList<int>{0},
                          QList<int>{0}, QList<int>{0},
                          QList<int>(), QList<int>(), QList<int>(),
                          QList<QVector4D>(),
-                         QList<QMatrix4x4>{identity},
+                         QList<QMatrix4x4>{shifted},
                          /*expandIndexedToSoup=*/false,
                          /*composeWorld=*/false);
-  // The sinking contours exist (the parse-time rebuild ran through the
-  // matrix path). Each crossing band is 6 vertices; non-empty == the walk
-  // transformed + sliced correctly rather than crashing or skipping.
   QVERIFY(!scene.sinkingContourVertices().isEmpty());
+  for (const PrepareSceneData::ModelVertex &v : scene.sinkingContourVertices()) {
+    QVERIFY2(v.x >= 39.0f && v.x <= 51.0f,
+             qPrintable(QStringLiteral("expected world-shifted contour X in [39,51], got %1").arg(double(v.x))));
+  }
 }
 
 // O1 (TINT): one tint entry per batch. Pick = the renderer palette hash
