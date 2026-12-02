@@ -1,0 +1,1866 @@
+diff --git a/deps_src/clipper2/Clipper2Lib/include/clipper2/clipper.engine.h b/deps_src/clipper2/Clipper2Lib/include/clipper2/clipper.engine.h
+index 5151e53c..3a5ac6cf 100644
+--- a/deps_src/clipper2/Clipper2Lib/include/clipper2/clipper.engine.h
++++ b/deps_src/clipper2/Clipper2Lib/include/clipper2/clipper.engine.h
+@@ -256,7 +256,7 @@ namespace Clipper2Lib {
+ 		void DoHorizontal(Active &horz);
+ 		bool ResetHorzDirection(const Active &horz, const Vertex* max_vertex,
+ 			int64_t &horz_left, int64_t &horz_right);
+-		void DoTopOfScanbeam(const int64_t top_y);
++		void DoTopOfScanbeam(const int64_t top_y, bool curr_x_ready = false);
+ 		Active *DoMaxima(Active &e);
+ 		void JoinOutrecPaths(Active &e1, Active &e2);
+ 		void FixSelfIntersects(OutRec* outrec);
+diff --git a/deps_src/clipper2/Clipper2Lib/src/clipper.engine.cpp b/deps_src/clipper2/Clipper2Lib/src/clipper.engine.cpp
+index 2948565f..c076399b 100644
+--- a/deps_src/clipper2/Clipper2Lib/src/clipper.engine.cpp
++++ b/deps_src/clipper2/Clipper2Lib/src/clipper.engine.cpp
+@@ -2173,8 +2173,18 @@ namespace Clipper2Lib {
+       }
+       bot_y_ = y;  // bot_y_ == bottom of scanbeam
+       if (!PopScanline(y)) break;  // y new top of scanbeam
+-      DoIntersections(y);
+-      DoTopOfScanbeam(y);
++      bool curr_x_ready = false;
++      if (actives_ && actives_->next_in_ael)
++      {
++        if (BuildIntersectList(y))
++        {
++          ProcessIntersectList();
++          intersect_nodes_.clear();
++        }
++        else
++          curr_x_ready = true;
++      }
++      DoTopOfScanbeam(y, curr_x_ready);
+       while (PopHorz(e)) DoHorizontal(*e);
+     }
+     if (succeeded_) ProcessHorzJoins();
+@@ -2417,9 +2427,35 @@ namespace Clipper2Lib {
+   {
+     if (!actives_ || !actives_->next_in_ael) return false;
+ 
+-    //Calculate edge positions at the top of the current scanbeam, and from this
+-    //we will determine the intersections required to reach these new positions.
+-    AdjustCurrXAndCopyToSEL(top_y);
++    // Fast pass: compute edge X positions at top_y and check if the AEL is
++    // already monotonically non-decreasing. When no edges cross (the common
++    // case on most scanbeams), skip SEL initialization and the O(N log N)
++    // linked-list merge sort completely.
++    bool sorted = true;
++    Active* e = actives_;
++    int64_t prev_x = TopX(*e, top_y);
++    e->curr_x = prev_x;
++    e = e->next_in_ael;
++    while (e)
++    {
++      const int64_t x = TopX(*e, top_y);
++      e->curr_x = x;
++      if (x < prev_x) sorted = false;
++      prev_x = x;
++      e = e->next_in_ael;
++    }
++    if (sorted) return false;
++
++    // Copy AEL links into SEL without recomputing TopX.
++    e = actives_;
++    sel_ = e;
++    while (e)
++    {
++      e->prev_in_sel = e->prev_in_ael;
++      e->next_in_sel = e->next_in_ael;
++      e->jump = e->next_in_sel;
++      e = e->next_in_ael;
++    }
+     //Find all edge intersections in the current scanbeam using a stable merge
+     //sort that ensures only adjacent edges are intersecting. Intersect info is
+     //stored in FIntersectList ready to be processed in ProcessIntersectList.
+@@ -2731,7 +2767,7 @@ namespace Clipper2Lib {
+     UpdateEdgeIntoAEL(&horz); // end of an intermediate horiz.
+   }
+ 
+-  void ClipperBase::DoTopOfScanbeam(const int64_t y)
++  void ClipperBase::DoTopOfScanbeam(const int64_t y, bool curr_x_ready)
+   {
+     sel_ = nullptr;  // sel_ is reused to flag horizontals (see PushHorz below)
+     Active* e = actives_;
+@@ -2755,7 +2791,7 @@ namespace Clipper2Lib {
+             PushHorz(*e);  // horizontals are processed later
+         }
+       }
+-      else // i.e. not the top of the edge
++      else if (!curr_x_ready) // i.e. not the top of the edge
+         e->curr_x = TopX(*e, y);
+ 
+       e = e->next_in_ael;
+diff --git a/src/libslic3r/AABBTreeLines.hpp b/src/libslic3r/AABBTreeLines.hpp
+index 957627ab..bcd6b6ad 100644
+--- a/src/libslic3r/AABBTreeLines.hpp
++++ b/src/libslic3r/AABBTreeLines.hpp
+@@ -56,70 +56,60 @@ namespace AABBTreeLines {
+             static constexpr int other_coordinate = (coordinate + 1) % 2;
+             using Scalar = typename LineType::Scalar;
+             using Floating = typename std::conditional<std::is_floating_point<Scalar>::value, Scalar, double>::type;
+-            const auto& node = tree.node(node_idx);
+-            assert(node.is_valid());
+-            if (node.is_leaf()) {
+-                const LineType& line = lines[node.idx];
+-                if (ray_origin[other_coordinate] < std::min(line.a[other_coordinate], line.b[other_coordinate]) || ray_origin[other_coordinate] >= std::max(line.a[other_coordinate], line.b[other_coordinate])) {
+-                    // the second inequality is nonsharp for a reason
+-                    //  without it, we may count contour border twice when the lines meet exactly at the spot of intersection. this prevents is
+-                    return { 0, 0 };
+-                }
+ 
+-                Scalar line_max = std::max(line.a[coordinate], line.b[coordinate]);
+-                Scalar line_min = std::min(line.a[coordinate], line.b[coordinate]);
+-                if (ray_origin[coordinate] > line_max) {
+-                    return { 1, 0 };
+-                } else if (ray_origin[coordinate] < line_min) {
+-                    return { 0, 1 };
+-                } else {
+-                    // find intersection of ray with line
+-                    //  that is when ( line.a + t * (line.b - line.a) )[other_coordinate] == ray_origin[other_coordinate]
+-                    //  t = ray_origin[oc] - line.a[oc] / (line.b[oc] - line.a[oc]);
+-                    //  then we want to get value of intersection[ coordinate]
+-                    //  val_c = line.a[c] + t * (line.b[c] - line.a[c]);
+-                    //  Note that ray and line may overlap, when  (line.b[oc] - line.a[oc]) is zero
+-                    //  In that case, we return negative number
+-                    Floating distance_oc = line.b[other_coordinate] - line.a[other_coordinate];
+-                    Floating t = (ray_origin[other_coordinate] - line.a[other_coordinate]) / distance_oc;
+-                    Floating val_c = line.a[coordinate] + t * (line.b[coordinate] - line.a[coordinate]);
+-                    if (ray_origin[coordinate] > val_c) {
+-                        return { 1, 0 };
+-                    } else if (ray_origin[coordinate] < val_c) {
+-                        return { 0, 1 };
+-                    } else { // ray origin is on boundary
+-                        return { -1, -1 };
++            int intersections_above = 0;
++            int intersections_below = 0;
++            const auto ray_c  = ray_origin[coordinate];
++            const auto ray_oc = ray_origin[other_coordinate];
++
++            size_t stack[64];
++            int sp = 0;
++            stack[sp++] = node_idx;
++            while (sp > 0) {
++                const size_t cur = stack[--sp];
++                const auto& node = tree.node(cur);
++                assert(node.is_valid());
++                if (node.is_leaf()) {
++                    const LineType& line = lines[node.idx];
++                    const Scalar oc_a = line.a[other_coordinate];
++                    const Scalar oc_b = line.b[other_coordinate];
++                    if (ray_oc < std::min(oc_a, oc_b) || ray_oc >= std::max(oc_a, oc_b))
++                        continue;
++
++                    const Scalar c_a = line.a[coordinate];
++                    const Scalar c_b = line.b[coordinate];
++                    const Scalar line_max = std::max(c_a, c_b);
++                    const Scalar line_min = std::min(c_a, c_b);
++                    if (ray_c > line_max) {
++                        ++intersections_above;
++                    } else if (ray_c < line_min) {
++                        ++intersections_below;
++                    } else {
++                        const Floating distance_oc = Floating(oc_b - oc_a);
++                        const Floating t = Floating(ray_oc - oc_a) / distance_oc;
++                        const Floating val_c = Floating(c_a) + t * Floating(c_b - c_a);
++                        if (ray_c > val_c) {
++                            ++intersections_above;
++                        } else if (ray_c < val_c) {
++                            ++intersections_below;
++                        } else {
++                            return { -1, -1 };
++                        }
+                     }
++                } else {
++                    const size_t left_node_idx = cur * 2 + 1;
++                    const size_t right_node_idx = left_node_idx + 1;
++                    const auto& node_left = tree.node(left_node_idx);
++                    const auto& node_right = tree.node(right_node_idx);
++                    assert(node_left.is_valid());
++                    assert(node_right.is_valid());
++                    if (node_right.bbox.min()[other_coordinate] <= ray_oc && node_right.bbox.max()[other_coordinate] >= ray_oc)
++                        stack[sp++] = right_node_idx;
++                    if (node_left.bbox.min()[other_coordinate] <= ray_oc && node_left.bbox.max()[other_coordinate] >= ray_oc)
++                        stack[sp++] = left_node_idx;
+                 }
+-            } else {
+-                int intersections_above = 0;
+-                int intersections_below = 0;
+-                size_t left_node_idx = node_idx * 2 + 1;
+-                size_t right_node_idx = left_node_idx + 1;
+-                const auto& node_left = tree.node(left_node_idx);
+-                const auto& node_right = tree.node(right_node_idx);
+-                assert(node_left.is_valid());
+-                assert(node_right.is_valid());
+-
+-                if (node_left.bbox.min()[other_coordinate] <= ray_origin[other_coordinate] && node_left.bbox.max()[other_coordinate] >= ray_origin[other_coordinate]) {
+-                    auto [above, below] = coordinate_aligned_ray_hit_count<LineType, TreeType, VectorType, coordinate>(left_node_idx, tree, lines,
+-                        ray_origin);
+-                    if (above < 0 || below < 0)
+-                        return { -1, -1 };
+-                    intersections_above += above;
+-                    intersections_below += below;
+-                }
+-
+-                if (node_right.bbox.min()[other_coordinate] <= ray_origin[other_coordinate] && node_right.bbox.max()[other_coordinate] >= ray_origin[other_coordinate]) {
+-                    auto [above, below] = coordinate_aligned_ray_hit_count<LineType, TreeType, VectorType, coordinate>(right_node_idx, tree, lines,
+-                        ray_origin);
+-                    if (above < 0 || below < 0)
+-                        return { -1, -1 };
+-                    intersections_above += above;
+-                    intersections_below += below;
+-                }
+-                return { intersections_above, intersections_below };
+             }
++            return { intersections_above, intersections_below };
+         }
+ 
+         template <typename LineType, typename TreeType, typename VectorType>
+@@ -129,37 +119,32 @@ namespace AABBTreeLines {
+             const LineType& line,
+             const typename TreeType::BoundingBox& line_bb)
+         {
+-            const auto& node = tree.node(node_idx);
+-            assert(node.is_valid());
+-            if (node.is_leaf()) {
+-                VectorType intersection_pt;
+-                if (line_alg::intersection(line, lines[node.idx], &intersection_pt)) {
+-                    return { std::pair<VectorType, size_t>(intersection_pt, node.idx) };
++            std::vector<std::pair<VectorType, size_t>> result;
++            size_t stack[64];
++            int sp = 0;
++            stack[sp++] = node_idx;
++            while (sp > 0) {
++                const size_t cur = stack[--sp];
++                const auto& node = tree.node(cur);
++                assert(node.is_valid());
++                if (node.is_leaf()) {
++                    VectorType intersection_pt;
++                    if (line_alg::intersection(line, lines[node.idx], &intersection_pt))
++                        result.emplace_back(intersection_pt, node.idx);
+                 } else {
+-                    return {};
+-                }
+-            } else {
+-                size_t left_node_idx = node_idx * 2 + 1;
+-                size_t right_node_idx = left_node_idx + 1;
+-                const auto& node_left = tree.node(left_node_idx);
+-                const auto& node_right = tree.node(right_node_idx);
+-                assert(node_left.is_valid());
+-                assert(node_right.is_valid());
+-
+-                std::vector<std::pair<VectorType, size_t>> result;
+-
+-                if (node_left.bbox.intersects(line_bb)) {
+-                    std::vector<std::pair<VectorType, size_t>> intersections = get_intersections_with_line<LineType, TreeType, VectorType>(left_node_idx, tree, lines, line, line_bb);
+-                    result.insert(result.end(), intersections.begin(), intersections.end());
++                    const size_t left_node_idx = cur * 2 + 1;
++                    const size_t right_node_idx = left_node_idx + 1;
++                    const auto& node_left = tree.node(left_node_idx);
++                    const auto& node_right = tree.node(right_node_idx);
++                    assert(node_left.is_valid());
++                    assert(node_right.is_valid());
++                    if (node_right.bbox.intersects(line_bb))
++                        stack[sp++] = right_node_idx;
++                    if (node_left.bbox.intersects(line_bb))
++                        stack[sp++] = left_node_idx;
+                 }
+-
+-                if (node_right.bbox.intersects(line_bb)) {
+-                    std::vector<std::pair<VectorType, size_t>> intersections = get_intersections_with_line<LineType, TreeType, VectorType>(right_node_idx, tree, lines, line, line_bb);
+-                    result.insert(result.end(), intersections.begin(), intersections.end());
+-                }
+-
+-                return result;
+             }
++            return result;
+         }
+ 
+     } // namespace detail
+diff --git a/src/libslic3r/ClipperUtils.cpp b/src/libslic3r/ClipperUtils.cpp
+index bdfd97b0..9738ea01 100644
+--- a/src/libslic3r/ClipperUtils.cpp
++++ b/src/libslic3r/ClipperUtils.cpp
+@@ -376,30 +376,236 @@ void c2_attach_stray_holes(ExPolygons &out, size_t first, const std::vector<cons
+     }
+ }
+ 
+-ExPolygons c2_to_expolygons(const C2::PolyTree64 &tree)
++void c2_to_expolygons_append(const C2::PolyTree64 &tree, ExPolygons &out)
+ {
++    const size_t first = out.size();
+     size_t cnt = 0;
+     for (const auto &outer : tree)
+         cnt += c2_count_expolygons(*outer);
+-    ExPolygons out;
+-    out.reserve(cnt);
++    out.reserve(first + cnt);
+     std::vector<const C2::Path64*> stray_holes;
+     for (const auto &outer : tree)
+         c2_append_expolygons(*outer, out, stray_holes);
+-    c2_attach_stray_holes(out, 0, stray_holes);
++    c2_attach_stray_holes(out, first, stray_holes);
++}
++
++ExPolygons c2_to_expolygons(const C2::PolyTree64 &tree)
++{
++    ExPolygons out;
++    c2_to_expolygons_append(tree, out);
+     return out;
+ }
+ 
++struct C2Box {
++    int64_t min_x, min_y, max_x, max_y;
++    bool    valid{ false };
++};
++
++inline C2Box c2_path_box(const C2::Path64 &path)
++{
++    if (path.empty())
++        return {};
++    int64_t min_x = path[0].x, max_x = path[0].x;
++    int64_t min_y = path[0].y, max_y = path[0].y;
++    for (size_t i = 1; i < path.size(); ++ i) {
++        const auto &pt = path[i];
++        if (pt.x < min_x) min_x = pt.x;
++        else if (pt.x > max_x) max_x = pt.x;
++        if (pt.y < min_y) min_y = pt.y;
++        else if (pt.y > max_y) max_y = pt.y;
++    }
++    return C2Box{ min_x, min_y, max_x, max_y, true };
++}
++
++inline int64_t c2_sat_add(int64_t a, int64_t b)
++{
++    constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
++    return (b > 0 && a > kMax - b) ? kMax : (a + b);
++}
++
++inline int64_t c2_offset_cluster_margin(float delta, JoinType joinType, double miterLimit)
++{
++    if (delta <= 0.f)
++        return 0;
++    double mult = 1.0;
++    if (joinType == jtSquare)
++        mult = 1.4142136;
++    else if (joinType == jtMiter)
++        mult = std::max(miterLimit, 2.0);
++    const double pad = std::ceil(double(delta) * mult) + 4.0;
++    if (pad >= 1e15)
++        return std::numeric_limits<int64_t>::max() / 2;
++    return int64_t(pad) * 2;
++}
++
++// Partition N boxes into 2D AABB connected components (with conservative gap `margin`).
++// Returns empty vector when <= 1 component or when sweep work exceeds cap (caller runs monolithically).
++std::vector<std::vector<uint32_t>> c2_cluster_boxes(const std::vector<C2Box> &boxes, int64_t margin)
++{
++    const size_t n = boxes.size();
++    if (n < 2 || n > 512)
++        return {};
++
++    std::vector<uint32_t> order;
++    order.reserve(n);
++    for (uint32_t i = 0; i < uint32_t(n); ++ i)
++        if (boxes[i].valid)
++            order.push_back(i);
++    if (order.size() < 2)
++        return {};
++
++    std::sort(order.begin(), order.end(), [&boxes](uint32_t a, uint32_t b) {
++        return boxes[a].min_x < boxes[b].min_x;
++    });
++
++    std::vector<uint32_t> parent(n);
++    std::iota(parent.begin(), parent.end(), 0u);
++    auto uf_find = [&parent](uint32_t x) {
++        while (parent[x] != x) {
++            parent[x] = parent[parent[x]];
++            x = parent[x];
++        }
++        return x;
++    };
++    auto uf_union = [&parent, &uf_find](uint32_t a, uint32_t b) {
++        a = uf_find(a);
++        b = uf_find(b);
++        if (a != b) {
++            if (a < b) parent[b] = a;
++            else parent[a] = b;
++        }
++    };
++
++    size_t checks = 0;
++    constexpr size_t kMaxChecks = 16384;
++    const size_t m = order.size();
++    for (size_t i = 0; i < m; ++ i) {
++        const uint32_t a = order[i];
++        const C2Box &ba = boxes[a];
++        const int64_t ax_max = c2_sat_add(ba.max_x, margin);
++        const int64_t ay_max = c2_sat_add(ba.max_y, margin);
++        for (size_t j = i + 1; j < m; ++ j) {
++            const uint32_t b = order[j];
++            const C2Box &bb = boxes[b];
++            if (bb.min_x > ax_max)
++                break;
++            if (++checks > kMaxChecks)
++                return {};
++            if (ay_max >= bb.min_y && c2_sat_add(bb.max_y, margin) >= ba.min_y)
++                uf_union(a, b);
++        }
++    }
++
++    // Map roots to compact component indices, then order components by
++    // (max_y DESC, first_idx ASC) to match Clipper2's stable_sort(LocMinSorter) order.
++    struct CompMeta {
++        int64_t  max_y;
++        uint32_t first_idx;
++        std::vector<uint32_t> members;
++    };
++    std::vector<int32_t> root_to_comp(n, -1);
++    std::vector<CompMeta> metas;
++    for (uint32_t i = 0; i < uint32_t(n); ++ i) {
++        if (! boxes[i].valid)
++            continue;
++        const uint32_t r = uf_find(i);
++        int32_t cid = root_to_comp[r];
++        if (cid < 0) {
++            cid = int32_t(metas.size());
++            root_to_comp[r] = cid;
++            metas.push_back(CompMeta{ boxes[i].max_y, i, {} });
++        } else {
++            if (boxes[i].max_y > metas[size_t(cid)].max_y)
++                metas[size_t(cid)].max_y = boxes[i].max_y;
++        }
++        metas[size_t(cid)].members.push_back(i);
++    }
++    if (metas.size() <= 1)
++        return {};
++    std::sort(metas.begin(), metas.end(), [](const CompMeta &a, const CompMeta &b) {
++        if (a.max_y != b.max_y) return a.max_y > b.max_y;
++        return a.first_idx < b.first_idx;
++    });
++    std::vector<std::vector<uint32_t>> comps;
++    comps.reserve(metas.size());
++    for (auto &meta : metas)
++        comps.push_back(std::move(meta.members));
++    return comps;
++}
++
++template<class TOut>
++void c2_clip_single(C2::ClipType type, const C2::Paths64 &subject, const C2::Paths64 &clip, C2::FillRule fill, TOut &out)
++{
++    if constexpr (std::is_same_v<TOut, ExPolygons>) {
++        C2::PolyTree64 tree;
++        C2::Clipper64 clipper;
++        clipper.PreserveCollinear(false);
++        clipper.AddSubject(subject);
++        if (! clip.empty())
++            clipper.AddClip(clip);
++        clipper.Execute(type, fill, tree);
++        c2_to_expolygons_append(tree, out);
++    } else {
++        C2::Clipper64 clipper;
++        // Clipper2 keeps collinear vertices by default, Clipper1 removed them.
++        clipper.PreserveCollinear(false);
++        clipper.AddSubject(subject);
++        if (! clip.empty())
++            clipper.AddClip(clip);
++        clipper.Execute(type, fill, out);
++    }
++}
++
+ template<class TOut>
+ void c2_clip(C2::ClipType type, const C2::Paths64 &subject, const C2::Paths64 &clip, C2::FillRule fill, TOut &out)
+ {
+-    C2::Clipper64 clipper;
+-    // Clipper2 keeps collinear vertices by default, Clipper1 removed them.
+-    clipper.PreserveCollinear(false);
+-    clipper.AddSubject(subject);
+-    if (! clip.empty())
+-        clipper.AddClip(clip);
+-    clipper.Execute(type, fill, out);
++    if (type == C2::ClipType::Intersection && (subject.empty() || clip.empty()))
++        return;
++    if (type == C2::ClipType::Difference && subject.empty())
++        return;
++    if (subject.empty() && clip.empty())
++        return;
++
++    const size_t n_subj = subject.size();
++    const size_t n_clip = clip.size();
++    const size_t total  = n_subj + n_clip;
++    if constexpr (std::is_same_v<TOut, C2::Paths64> || std::is_same_v<TOut, ExPolygons>) {
++        if (total >= 3 && total <= 512) {
++            std::vector<C2Box> boxes;
++            boxes.reserve(total);
++            for (const C2::Path64 &p : subject)
++                boxes.push_back(c2_path_box(p));
++            for (const C2::Path64 &p : clip)
++                boxes.push_back(c2_path_box(p));
++            auto comps = c2_cluster_boxes(boxes, 0);
++            if (! comps.empty()) {
++                C2::Paths64 c_subj, c_clip;
++                for (const auto &comp : comps) {
++                    c_subj.clear();
++                    c_clip.clear();
++                    for (uint32_t idx : comp) {
++                        if (idx < n_subj)
++                            c_subj.push_back(subject[idx]);
++                        else
++                            c_clip.push_back(clip[idx - n_subj]);
++                    }
++                    if (type == C2::ClipType::Intersection && (c_subj.empty() || c_clip.empty()))
++                        continue;
++                    if (type == C2::ClipType::Difference && c_subj.empty())
++                        continue;
++                    if constexpr (std::is_same_v<TOut, ExPolygons>) {
++                        c2_clip_single(type, c_subj, c_clip, fill, out);
++                    } else {
++                        C2::Paths64 part;
++                        c2_clip_single(type, c_subj, c_clip, fill, part);
++                        append(out, std::move(part));
++                    }
++                }
++                return;
++            }
++        }
++    }
++    c2_clip_single(type, subject, clip, fill, out);
+ }
+ 
+ Polylines c2_clip_open(C2::ClipType type, const C2::Paths64 &subject, const C2::Paths64 &clip)
+@@ -446,8 +652,10 @@ bool c2_offset_as_group(const C2::Paths64 &paths, const std::vector<double> &are
+ }
+ 
+ template<class TOut>
+-void c2_offset_closed_paths(C2::Paths64 &&paths, float delta, JoinType joinType, double miterLimit, TOut &out)
++void c2_offset_closed_paths_single(const C2::Paths64 &paths, float delta, JoinType joinType, double miterLimit, TOut &out)
+ {
++    if (paths.empty())
++        return;
+     std::vector<double> areas;
+     areas.reserve(paths.size());
+     for (const C2::Path64 &path : paths)
+@@ -459,7 +667,13 @@ void c2_offset_closed_paths(C2::Paths64 &&paths, float delta, JoinType joinType,
+         if (delta < 0. && std::all_of(areas.begin(), areas.end(), [](double a) { return a == 0.; }))
+             return;
+         co.AddPaths(paths, to_c2(joinType), C2::EndType::Polygon);
+-        co.Execute(delta, out);
++        if constexpr (std::is_same_v<TOut, ExPolygons>) {
++            C2::PolyTree64 tree;
++            co.Execute(delta, tree);
++            c2_to_expolygons_append(tree, out);
++        } else {
++            co.Execute(delta, out);
++        }
+         return;
+     }
+     C2::Paths64 offsetted, single;
+@@ -475,6 +689,41 @@ void c2_offset_closed_paths(C2::Paths64 &&paths, float delta, JoinType joinType,
+     c2_clip(C2::ClipType::Union, offsetted, {}, delta > 0. ? C2::FillRule::NonZero : C2::FillRule::Positive, out);
+ }
+ 
++template<class TOut>
++void c2_offset_closed_paths(C2::Paths64 &&paths, float delta, JoinType joinType, double miterLimit, TOut &out)
++{
++    if (paths.empty())
++        return;
++    if constexpr (std::is_same_v<TOut, C2::Paths64> || std::is_same_v<TOut, ExPolygons>) {
++        if (paths.size() >= 2 && paths.size() <= 512) {
++            std::vector<C2Box> boxes;
++            boxes.reserve(paths.size());
++            for (const C2::Path64 &p : paths)
++                boxes.push_back(c2_path_box(p));
++            const int64_t margin = c2_offset_cluster_margin(delta, joinType, miterLimit);
++            auto comps = c2_cluster_boxes(boxes, margin);
++            if (! comps.empty()) {
++                C2::Paths64 comp_paths;
++                for (const auto &comp : comps) {
++                    comp_paths.clear();
++                    comp_paths.reserve(comp.size());
++                    for (uint32_t idx : comp)
++                        comp_paths.push_back(paths[idx]);
++                    if constexpr (std::is_same_v<TOut, ExPolygons>) {
++                        c2_offset_closed_paths_single(comp_paths, delta, joinType, miterLimit, out);
++                    } else {
++                        C2::Paths64 part;
++                        c2_offset_closed_paths_single(comp_paths, delta, joinType, miterLimit, part);
++                        append(out, std::move(part));
++                    }
++                }
++                return;
++            }
++        }
++    }
++    c2_offset_closed_paths_single(paths, delta, joinType, miterLimit, out);
++}
++
+ template<class PathsT, class TOut>
+ void c2_offset_closed(PathsT &&src, float delta, JoinType joinType, double miterLimit, TOut &out)
+ {
+@@ -499,35 +748,103 @@ inline const ExPolygon& expolygon_of(const ExPolygon *expoly) { return *expoly;
+ inline const ExPolygon& expolygon_of(const Surface &surface) { return surface.expolygon; }
+ inline const ExPolygon& expolygon_of(const Surface *surface) { return surface->expolygon; }
+ 
++inline C2Box c2_expolygon_box(const ExPolygon &expoly)
++{
++    if (expoly.contour.points.empty())
++        return {};
++    int64_t min_x = expoly.contour.points[0].x(), max_x = min_x;
++    int64_t min_y = expoly.contour.points[0].y(), max_y = min_y;
++    for (size_t i = 1; i < expoly.contour.points.size(); ++ i) {
++        const Point &pt = expoly.contour.points[i];
++        if (pt.x() < min_x) min_x = pt.x();
++        else if (pt.x() > max_x) max_x = pt.x();
++        if (pt.y() < min_y) min_y = pt.y();
++        else if (pt.y() > max_y) max_y = pt.y();
++    }
++    for (const Polygon &hole : expoly.holes)
++        for (const Point &pt : hole.points) {
++            if (pt.x() < min_x) min_x = pt.x();
++            else if (pt.x() > max_x) max_x = pt.x();
++            if (pt.y() < min_y) min_y = pt.y();
++            else if (pt.y() > max_y) max_y = pt.y();
++        }
++    return C2Box{ min_x, min_y, max_x, max_y, true };
++}
++
++inline void c2_append_expolygon_for_offset(const ExPolygon &expoly, float delta, double shortest, C2::Paths64 &paths)
++{
++    if (! append_offset_path(paths, expoly.contour.points, shortest, C2::EndType::Polygon))
++        return;
++    if (const double area = C2::Area(paths.back()); area == 0.) {
++        // A degenerate contour vanishes when shrunk and encloses no hole when grown.
++        if (delta < 0.)
++            paths.pop_back();
++        return;
++    } else if (area < 0.)
++        std::reverse(paths.back().begin(), paths.back().end());
++    for (const Polygon &hole : expoly.holes)
++        if (append_offset_path(paths, hole.points, shortest, C2::EndType::Polygon)) {
++            if (const double area = C2::Area(paths.back()); area == 0.)
++                paths.pop_back();
++            else if (area > 0.)
++                std::reverse(paths.back().begin(), paths.back().end());
++        }
++}
++
+ // Clipper1 ignored the orientation of expolygons, a single group needs CCW contours and CW holes.
+ template<class ExPolygonRange, class TOut>
+ void c2_offset_expolygons(const ExPolygonRange &src, float delta, JoinType joinType, double miterLimit, TOut &out)
+ {
+     const double shortest = std::abs(delta * ClipperOffsetShortestEdgeFactor);
+-    C2::Paths64  paths;
+-    for (const auto &item : src) {
+-        const ExPolygon &expoly = expolygon_of(item);
+-        if (! append_offset_path(paths, expoly.contour.points, shortest, C2::EndType::Polygon))
+-            continue;
+-        if (const double area = C2::Area(paths.back()); area == 0.) {
+-            // A degenerate contour vanishes when shrunk and encloses no hole when grown.
+-            if (delta < 0.)
+-                paths.pop_back();
+-            continue;
+-        } else if (area < 0.)
+-            std::reverse(paths.back().begin(), paths.back().end());
+-        for (const Polygon &hole : expoly.holes)
+-            if (append_offset_path(paths, hole.points, shortest, C2::EndType::Polygon)) {
+-                if (const double area = C2::Area(paths.back()); area == 0.)
+-                    paths.pop_back();
+-                else if (area > 0.)
+-                    std::reverse(paths.back().begin(), paths.back().end());
++    if constexpr (std::is_same_v<TOut, C2::Paths64> || std::is_same_v<TOut, ExPolygons>) {
++        if (src.size() >= 2 && src.size() <= 512) {
++            std::vector<C2Box> boxes;
++            boxes.reserve(src.size());
++            for (const auto &item : src)
++                boxes.push_back(c2_expolygon_box(expolygon_of(item)));
++            const int64_t margin = c2_offset_cluster_margin(delta, joinType, miterLimit);
++            auto comps = c2_cluster_boxes(boxes, margin);
++            if (! comps.empty()) {
++                C2::Paths64 paths;
++                C2::ClipperOffset co;
++                for (const auto &comp : comps) {
++                    paths.clear();
++                    for (uint32_t idx : comp)
++                        c2_append_expolygon_for_offset(expolygon_of(src[idx]), delta, shortest, paths);
++                    if (paths.empty())
++                        continue;
++                    co.Clear();
++                    c2_offset_setup(co, delta, joinType, miterLimit);
++                    co.AddPaths(paths, to_c2(joinType), C2::EndType::Polygon);
++                    if constexpr (std::is_same_v<TOut, ExPolygons>) {
++                        C2::PolyTree64 tree;
++                        co.Execute(delta, tree);
++                        c2_to_expolygons_append(tree, out);
++                    } else {
++                        C2::Paths64 part;
++                        co.Execute(delta, part);
++                        append(out, std::move(part));
++                    }
++                }
++                return;
+             }
++        }
+     }
++    C2::Paths64 paths;
++    for (const auto &item : src)
++        c2_append_expolygon_for_offset(expolygon_of(item), delta, shortest, paths);
++    if (paths.empty())
++        return;
+     C2::ClipperOffset co;
+     c2_offset_setup(co, delta, joinType, miterLimit);
+     co.AddPaths(paths, to_c2(joinType), C2::EndType::Polygon);
+-    co.Execute(delta, out);
++    if constexpr (std::is_same_v<TOut, ExPolygons>) {
++        C2::PolyTree64 tree;
++        co.Execute(delta, tree);
++        c2_to_expolygons_append(tree, out);
++    } else {
++        co.Execute(delta, out);
++    }
+ }
+ 
+ template<class ExPolygonRange>
+@@ -541,9 +858,9 @@ Polygons c2_expolygons_offset(const ExPolygonRange &src, float delta, JoinType j
+ template<class ExPolygonRange>
+ ExPolygons c2_expolygons_offset_ex(const ExPolygonRange &src, float delta, JoinType joinType, double miterLimit)
+ {
+-    C2::PolyTree64 out;
++    ExPolygons out;
+     c2_offset_expolygons(src, delta, joinType, miterLimit, out);
+-    return c2_to_expolygons(out);
++    return out;
+ }
+ 
+ template<class PathsProvider>
+@@ -604,9 +921,9 @@ Slic3r::Polygons offset(const Slic3r::Polygons &polygons, const float delta, Joi
+ }
+ Slic3r::ExPolygons offset_ex(const Slic3r::Polygons &polygons, const float delta, JoinType joinType, double miterLimit)
+ {
+-    C2::PolyTree64 out;
++    ExPolygons out;
+     c2_offset_closed(ClipperUtils::PolygonsProvider(polygons), delta, joinType, miterLimit, out);
+-    return c2_to_expolygons(out);
++    return out;
+ }
+ 
+ Slic3r::Polygons offset(const Slic3r::Polyline &polyline, const float delta, JoinType joinType, double miterLimit, EndType end_type)
+@@ -651,19 +968,19 @@ Polygons offset2(const ExPolygons &expolygons, const float delta1, const float d
+ }
+ ExPolygons offset2_ex(const ExPolygons &expolygons, const float delta1, const float delta2, JoinType joinType, double miterLimit)
+ {
+-    C2::Paths64    first;
+-    C2::PolyTree64 out;
++    C2::Paths64 first;
++    ExPolygons  out;
+     c2_offset_expolygons(expolygons, delta1, joinType, miterLimit, first);
+     c2_offset_closed(first, delta2, joinType, miterLimit, out);
+-    return c2_to_expolygons(out);
++    return out;
+ }
+ ExPolygons offset2_ex(const Surfaces &surfaces, const float delta1, const float delta2, JoinType joinType, double miterLimit)
+ {
+-    C2::Paths64    first;
+-    C2::PolyTree64 out;
++    C2::Paths64 first;
++    ExPolygons  out;
+     c2_offset_expolygons(surfaces, delta1, joinType, miterLimit, first);
+     c2_offset_closed(first, delta2, joinType, miterLimit, out);
+-    return c2_to_expolygons(out);
++    return out;
+ }
+ 
+ // Offset outside, then inside produces morphological closing. All deltas should be positive.
+@@ -679,17 +996,17 @@ Slic3r::ExPolygons closing_ex(const Slic3r::Polygons &polygons, const float delt
+ {
+     assert(delta1 > 0);
+     assert(delta2 > 0);
+-    C2::PolyTree64 out;
++    ExPolygons out;
+     c2_offset2_closed(ClipperUtils::PolygonsProvider(polygons), delta1, - delta2, joinType, miterLimit, out);
+-    return c2_to_expolygons(out);
++    return out;
+ }
+ Slic3r::ExPolygons closing_ex(const Slic3r::Surfaces &surfaces, const float delta1, const float delta2, JoinType joinType, double miterLimit)
+ {
+     assert(delta1 > 0);
+     assert(delta2 > 0);
+-    C2::PolyTree64 out;
++    ExPolygons out;
+     c2_offset2_closed(ClipperUtils::SurfacesProvider(surfaces), delta1, - delta2, joinType, miterLimit, out);
+-    return c2_to_expolygons(out);
++    return out;
+ }
+ 
+ // Offset inside, then outside produces morphological opening. All deltas should be positive.
+@@ -823,9 +1140,9 @@ template <typename TSubject, typename TClip>
+ static ExPolygons _clipper_ex(ClipType clipType, TSubject &&subject,  TClip &&clip, ApplySafetyOffset do_safety_offset, PolyFillType fill_type = pftNonZero)
+ {
+     assert(do_safety_offset == ApplySafetyOffset::No || clipType != ctUnion);
+-    C2::PolyTree64 out;
++    ExPolygons out;
+     c2_clip(to_c2(clipType), to_paths64(std::forward<TSubject>(subject)), c2_clip_paths(std::forward<TClip>(clip), do_safety_offset), to_c2(fill_type), out);
+-    return c2_to_expolygons(out);
++    return out;
+ }
+ 
+ Slic3r::ExPolygons diff_ex(const Slic3r::Polygons &subject, const Slic3r::Polygons &clip, ApplySafetyOffset do_safety_offset)
+diff --git a/src/libslic3r/GCode/SeamPlacer.cpp b/src/libslic3r/GCode/SeamPlacer.cpp
+index f3f95a73..2e9b7356 100644
+--- a/src/libslic3r/GCode/SeamPlacer.cpp
++++ b/src/libslic3r/GCode/SeamPlacer.cpp
+@@ -38,6 +38,12 @@
+ #include <unordered_map>
+ #include <vector>
+ #include <utility>
++#if defined(__ARM_NEON) || defined(__aarch64__)
++#include <arm_neon.h>
++#endif
++#if defined(_MSC_VER)
++#include <intrin.h>
++#endif
+ 
+ #include "libslic3r/AABBTreeLines.hpp"
+ #include "libslic3r/KDTreeIndirect.hpp"
+@@ -156,7 +162,8 @@ Vec3f sample_power_cosine_hemisphere(const Vec2f &samples, float power) {
+   return Vec3f(cos(term1) * term3, sin(term1) * term3, term2);
+ }
+ 
+-// Compact 8-bin SAH BVH with 4-triangle leaves and packed leaf vertex data for fast seam raycasting.
++// Compact 8-bin SAH BVH4 (4-wide SIMD AABB + 4-triangle SoA leaves with exact double confirmation)
++// for fast seam visibility raycasting.
+ class FastSeamBVH {
+ public:
+   struct PackedTri {
+@@ -173,9 +180,36 @@ public:
+     uint32_t count; // 0 => inner node (children at first, first + 1); >0 => leaf tris[first .. first + count)
+   };
+ 
++  struct alignas(16) Bvh4Node {
++    float    min_x[4], max_x[4];
++    float    min_y[4], max_y[4];
++    float    min_z[4], max_z[4];
++    uint32_t child[4]; // inner Bvh4Node index (count==0) or first TriPacket4 index (count>0)
++    uint32_t count[4]; // 0 => inner node; >0 => number of TriPacket4 packets; 0xFFFFFFFFu => empty
++  };
++
++  struct alignas(16) TriPacket4 {
++    float    v0x[4], v0y[4], v0z[4];
++    float    e1x[4], e1y[4], e1z[4];
++    float    e2x[4], e2y[4], e2z[4];
++    uint32_t tri_idx[4]; // index into m_tris, or 0xFFFFFFFFu for padding lane
++  };
++
++  static inline int ctz_u32(uint32_t m) {
++#if defined(_MSC_VER)
++    unsigned long idx = 0;
++    _BitScanForward(&idx, m);
++    return static_cast<int>(idx);
++#else
++    return __builtin_ctz(m);
++#endif
++  }
++
+   void build(const indexed_triangle_set &its) {
+     m_nodes.clear();
+     m_tris.clear();
++    m_nodes4.clear();
++    m_packets4.clear();
+     const uint32_t n_tris = static_cast<uint32_t>(its.indices.size());
+     if (n_tris == 0)
+       return;
+@@ -324,54 +358,224 @@ public:
+         };
+ 
+     build_node(0, 0, n_tris, 0);
+-  }
+ 
+-  bool intersect_first_hit(const Vec3d &orig, const Vec3d &dir, igl::Hit<float> &hit, const double eps = 0.000001) const {
+-    if (m_nodes.empty())
+-      return false;
++    // Collapse binary BVH into a 4-wide BVH4 with conservatively padded float32 AABBs
++    // and 4-triangle SoA leaf packets.
++    m_nodes4.reserve(std::max<size_t>(1, m_nodes.size() / 3 + 1));
++    m_packets4.reserve((n_tris + 3) / 4 + 64);
++
++    auto pad_lo = [](float v) -> float { return v - 1e-4f * std::max(1.0f, std::abs(v)); };
++    auto pad_hi = [](float v) -> float { return v + 1e-4f * std::max(1.0f, std::abs(v)); };
++
++    auto emit_leaf_packets = [&](uint32_t first_tri, uint32_t tri_count) -> std::pair<uint32_t, uint32_t> {
++      const uint32_t pkt_first = static_cast<uint32_t>(m_packets4.size());
++      uint32_t pkt_cnt = 0;
++      for (uint32_t off = 0; off < tri_count; off += 4) {
++        TriPacket4 pkt;
++        for (int k = 0; k < 4; ++k) {
++          if (off + uint32_t(k) < tri_count) {
++            const uint32_t tidx = first_tri + off + uint32_t(k);
++            const PackedTri &t = m_tris[tidx];
++            pkt.v0x[k] = t.v0.x(); pkt.v0y[k] = t.v0.y(); pkt.v0z[k] = t.v0.z();
++            pkt.e1x[k] = t.v1.x() - t.v0.x();
++            pkt.e1y[k] = t.v1.y() - t.v0.y();
++            pkt.e1z[k] = t.v1.z() - t.v0.z();
++            pkt.e2x[k] = t.v2.x() - t.v0.x();
++            pkt.e2y[k] = t.v2.y() - t.v0.y();
++            pkt.e2z[k] = t.v2.z() - t.v0.z();
++            pkt.tri_idx[k] = tidx;
++          } else {
++            pkt.v0x[k] = pkt.v0y[k] = pkt.v0z[k] = 0.0f;
++            pkt.e1x[k] = pkt.e1y[k] = pkt.e1z[k] = 0.0f;
++            pkt.e2x[k] = pkt.e2y[k] = pkt.e2z[k] = 0.0f;
++            pkt.tri_idx[k] = 0xFFFFFFFFu;
++          }
++        }
++        m_packets4.push_back(pkt);
++        ++pkt_cnt;
++      }
++      return { pkt_first, pkt_cnt };
++    };
+ 
+-    const double ox = orig.x(), oy = orig.y(), oz = orig.z();
+-    const double ix = 1.0 / dir.x(), iy = 1.0 / dir.y(), iz = 1.0 / dir.z();
+-    const bool neg_x = (ix < 0.0), neg_y = (iy < 0.0), neg_z = (iz < 0.0);
++    auto init_empty_bvh4 = []() -> Bvh4Node {
++      Bvh4Node n;
++      const float inf = std::numeric_limits<float>::infinity();
++      for (int k = 0; k < 4; ++k) {
++        n.min_x[k] = n.min_y[k] = n.min_z[k] = inf;
++        n.max_x[k] = n.max_y[k] = n.max_z[k] = -inf;
++        n.child[k] = 0;
++        n.count[k] = 0xFFFFFFFFu;
++      }
++      return n;
++    };
+ 
+-    auto slab = [&](const BvhNode &n, double min_t, double &t_enter) -> bool {
+-      double tmin = (double(neg_x ? n.bmax[0] : n.bmin[0]) - ox) * ix;
+-      double tmax = (double(neg_x ? n.bmin[0] : n.bmax[0]) - ox) * ix;
+-      const double tymin = (double(neg_y ? n.bmax[1] : n.bmin[1]) - oy) * iy;
+-      const double tymax = (double(neg_y ? n.bmin[1] : n.bmax[1]) - oy) * iy;
+-      tmin = (tymin > tmin) ? tymin : tmin;
+-      tmax = (tymax < tmax) ? tymax : tmax;
+-      const double tzmin = (double(neg_z ? n.bmax[2] : n.bmin[2]) - oz) * iz;
+-      const double tzmax = (double(neg_z ? n.bmin[2] : n.bmax[2]) - oz) * iz;
+-      tmin = (tzmin > tmin) ? tzmin : tmin;
+-      tmax = (tzmax < tmax) ? tzmax : tmax;
+-      if ((tmin <= tmax) && (tmin < min_t) && (tmax > 0.0)) {
+-        t_enter = (tmin > 0.0) ? tmin : 0.0;
+-        return true;
++    std::function<uint32_t(uint32_t)> collapse = [&](uint32_t bin_idx) -> uint32_t {
++      const uint32_t out_idx = static_cast<uint32_t>(m_nodes4.size());
++      m_nodes4.push_back(init_empty_bvh4());
++
++      uint32_t kids[4];
++      int nkids = 0;
++      if (m_nodes[bin_idx].count > 0) {
++        kids[nkids++] = bin_idx;
++      } else {
++        kids[nkids++] = m_nodes[bin_idx].first;
++        kids[nkids++] = m_nodes[bin_idx].first + 1;
++        while (nkids < 4) {
++          int best = -1;
++          float best_area = -1.0f;
++          for (int k = 0; k < nkids; ++k) {
++            const BvhNode &cn = m_nodes[kids[k]];
++            if (cn.count == 0) {
++              const float a = half_area(cn.bmin, cn.bmax);
++              if (a > best_area) {
++                best_area = a;
++                best = k;
++              }
++            }
++          }
++          if (best < 0)
++            break;
++          const uint32_t split_bin = kids[best];
++          kids[best] = m_nodes[split_bin].first;
++          kids[nkids++] = m_nodes[split_bin].first + 1;
++        }
+       }
+-      return false;
++
++      for (int k = 0; k < nkids; ++k) {
++        const BvhNode &cn = m_nodes[kids[k]];
++        m_nodes4[out_idx].min_x[k] = pad_lo(cn.bmin[0]);
++        m_nodes4[out_idx].max_x[k] = pad_hi(cn.bmax[0]);
++        m_nodes4[out_idx].min_y[k] = pad_lo(cn.bmin[1]);
++        m_nodes4[out_idx].max_y[k] = pad_hi(cn.bmax[1]);
++        m_nodes4[out_idx].min_z[k] = pad_lo(cn.bmin[2]);
++        m_nodes4[out_idx].max_z[k] = pad_hi(cn.bmax[2]);
++        if (cn.count > 0) {
++          auto [pfirst, pcnt] = emit_leaf_packets(cn.first, cn.count);
++          m_nodes4[out_idx].child[k] = pfirst;
++          m_nodes4[out_idx].count[k] = pcnt;
++        } else {
++          const uint32_t c4 = collapse(kids[k]);
++          m_nodes4[out_idx].child[k] = c4;
++          m_nodes4[out_idx].count[k] = 0;
++        }
++      }
++      return out_idx;
+     };
+ 
+-    double min_t = std::numeric_limits<double>::infinity();
+-    double t_root = 0.0;
+-    if (!slab(m_nodes[0], min_t, t_root))
++    collapse(0);
++  }
++
++  bool intersect_first_hit(const Vec3d &orig, const Vec3d &dir, igl::Hit<float> &hit, const double eps = 0.000001) const {
++    if (m_nodes4.empty())
+       return false;
+ 
+-    struct StackItem {
+-      uint32_t idx;
+-      double   t_enter;
+-    };
+-    StackItem stack[64];
+-    int sp = 0;
+-    bool found = false;
+-    uint32_t cur = 0;
++    const float ox = float(orig.x()), oy = float(orig.y()), oz = float(orig.z());
++    const float dx = float(dir.x()),  dy = float(dir.y()),  dz = float(dir.z());
++    const float ix = float(1.0 / dir.x()), iy = float(1.0 / dir.y()), iz = float(1.0 / dir.z());
++    const bool neg_x = std::signbit(ix), neg_y = std::signbit(iy), neg_z = std::signbit(iz);
+ 
+-    for (;;) {
+-      const BvhNode &node = m_nodes[cur];
+-      if (node.count > 0) {
+-        const uint32_t end_i = node.first + node.count;
+-        for (uint32_t i = node.first; i < end_i; ++i) {
+-          const PackedTri &tri = m_tris[i];
++    double min_t = std::numeric_limits<double>::infinity();
++    float  min_t_f = std::numeric_limits<float>::infinity();
++    bool   found = false;
++
++    auto test_leaf_packets = [&](uint32_t pkt_first, uint32_t pkt_cnt) {
++      const uint32_t pkt_end = pkt_first + pkt_cnt;
++#if defined(__ARM_NEON) || defined(__aarch64__)
++      const float32x4_t v_ox = vdupq_n_f32(ox);
++      const float32x4_t v_oy = vdupq_n_f32(oy);
++      const float32x4_t v_oz = vdupq_n_f32(oz);
++      const float32x4_t v_dx = vdupq_n_f32(dx);
++      const float32x4_t v_dy = vdupq_n_f32(dy);
++      const float32x4_t v_dz = vdupq_n_f32(dz);
++      const float32x4_t v_eps_det = vdupq_n_f32(1e-12f);
++      const float32x4_t v_rel_tol = vdupq_n_f32(1e-3f);
++      const float32x4_t v_abs_tol = vdupq_n_f32(1e-5f);
++      const uint32x4_t  v_sign_mask = vdupq_n_u32(0x80000000u);
++#endif
++      for (uint32_t pi = pkt_first; pi < pkt_end; ++pi) {
++        const TriPacket4 &pkt = m_packets4[pi];
++        uint32_t cand_mask = 0;
++#if defined(__ARM_NEON) || defined(__aarch64__)
++        const float32x4_t e1x = vld1q_f32(pkt.e1x), e1y = vld1q_f32(pkt.e1y), e1z = vld1q_f32(pkt.e1z);
++        const float32x4_t e2x = vld1q_f32(pkt.e2x), e2y = vld1q_f32(pkt.e2y), e2z = vld1q_f32(pkt.e2z);
++        // pvec = cross(dir, e2)
++        const float32x4_t px = vmlsq_f32(vmulq_f32(v_dy, e2z), v_dz, e2y);
++        const float32x4_t py = vmlsq_f32(vmulq_f32(v_dz, e2x), v_dx, e2z);
++        const float32x4_t pz = vmlsq_f32(vmulq_f32(v_dx, e2y), v_dy, e2x);
++        const float32x4_t det = vmlaq_f32(vmlaq_f32(vmulq_f32(e1x, px), e1y, py), e1z, pz);
++        const float32x4_t adet = vabsq_f32(det);
++        const uint32x4_t  sign_bits = vandq_u32(vreinterpretq_u32_f32(det), v_sign_mask);
++
++        const float32x4_t tx = vsubq_f32(v_ox, vld1q_f32(pkt.v0x));
++        const float32x4_t ty = vsubq_f32(v_oy, vld1q_f32(pkt.v0y));
++        const float32x4_t tz = vsubq_f32(v_oz, vld1q_f32(pkt.v0z));
++        const float32x4_t u_raw = vmlaq_f32(vmlaq_f32(vmulq_f32(tx, px), ty, py), tz, pz);
++        const float32x4_t su = vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(u_raw), sign_bits));
++
++        const float32x4_t tol = vmlaq_f32(v_abs_tol, adet, v_rel_tol);
++        const float32x4_t neg_tol = vnegq_f32(tol);
++        uint32x4_t m = vandq_u32(vcgtq_f32(adet, v_eps_det), vcgeq_f32(su, neg_tol));
++        m = vandq_u32(m, vcleq_f32(su, vaddq_f32(adet, tol)));
++        if (vmaxvq_u32(m) == 0)
++          continue;
++
++        // qvec = cross(tvec, e1)
++        const float32x4_t qx = vmlsq_f32(vmulq_f32(ty, e1z), tz, e1y);
++        const float32x4_t qy = vmlsq_f32(vmulq_f32(tz, e1x), tx, e1z);
++        const float32x4_t qz = vmlsq_f32(vmulq_f32(tx, e1y), ty, e1x);
++        const float32x4_t v_raw = vmlaq_f32(vmlaq_f32(vmulq_f32(v_dx, qx), v_dy, qy), v_dz, qz);
++        const float32x4_t sv = vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(v_raw), sign_bits));
++        m = vandq_u32(m, vcgeq_f32(sv, neg_tol));
++        m = vandq_u32(m, vcleq_f32(vaddq_f32(su, sv), vaddq_f32(adet, tol)));
++        if (vmaxvq_u32(m) == 0)
++          continue;
++
++        const float32x4_t t_raw = vmlaq_f32(vmlaq_f32(vmulq_f32(e2x, qx), e2y, qy), e2z, qz);
++        const float32x4_t st = vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(t_raw), sign_bits));
++        m = vandq_u32(m, vcgeq_f32(st, neg_tol));
++        if (found) {
++          const float32x4_t max_st = vmlaq_f32(tol, adet, vdupq_n_f32(min_t_f));
++          m = vandq_u32(m, vcleq_f32(st, max_st));
++        }
++        uint32_t lane_m[4];
++        vst1q_u32(lane_m, m);
++        cand_mask = (lane_m[0] ? 1u : 0u) | (lane_m[1] ? 2u : 0u) | (lane_m[2] ? 4u : 0u) | (lane_m[3] ? 8u : 0u);
++#else
++        for (int k = 0; k < 4; ++k) {
++          if (pkt.tri_idx[k] == 0xFFFFFFFFu)
++            continue;
++          const float px = dy * pkt.e2z[k] - dz * pkt.e2y[k];
++          const float py = dz * pkt.e2x[k] - dx * pkt.e2z[k];
++          const float pz = dx * pkt.e2y[k] - dy * pkt.e2x[k];
++          const float det = pkt.e1x[k] * px + pkt.e1y[k] * py + pkt.e1z[k] * pz;
++          const float adet = std::abs(det);
++          if (adet <= 1e-12f)
++            continue;
++          const float s = (det < 0.0f) ? -1.0f : 1.0f;
++          const float tol = adet * 1e-3f + 1e-5f;
++          const float tx = ox - pkt.v0x[k], ty = oy - pkt.v0y[k], tz = oz - pkt.v0z[k];
++          const float su = (tx * px + ty * py + tz * pz) * s;
++          if (su < -tol || su > adet + tol)
++            continue;
++          const float qx = ty * pkt.e1z[k] - tz * pkt.e1y[k];
++          const float qy = tz * pkt.e1x[k] - tx * pkt.e1z[k];
++          const float qz = tx * pkt.e1y[k] - ty * pkt.e1x[k];
++          const float sv = (dx * qx + dy * qy + dz * qz) * s;
++          if (sv < -tol || su + sv > adet + tol)
++            continue;
++          const float st = (pkt.e2x[k] * qx + pkt.e2y[k] * qy + pkt.e2z[k] * qz) * s;
++          if (st < -tol || (found && st > min_t_f * adet + tol))
++            continue;
++          cand_mask |= (1u << k);
++        }
++#endif
++        while (cand_mask) {
++          const int k = ctz_u32(cand_mask);
++          cand_mask &= (cand_mask - 1u);
++          const uint32_t tidx = pkt.tri_idx[k];
++          if (tidx == 0xFFFFFFFFu)
++            continue;
++          const PackedTri &tri = m_tris[tidx];
+           double t, u, v;
+           if (AABBTreeIndirect::detail::intersect_triangle(
+                   orig, dir, tri.v0.cast<double>(), tri.v1.cast<double>(), tri.v2.cast<double>(), t, u, v, eps) &&
+@@ -379,47 +583,125 @@ public:
+             const float ft = float(t);
+             if (double(ft) < min_t) {
+               min_t = double(ft);
++              min_t_f = ft + 1e-4f * std::max(1.0f, ft);
+               hit = igl::Hit<float>{ tri.face_id, -1, float(u), float(v), ft };
+               found = true;
+             }
+           }
+         }
+-      } else {
+-        const uint32_t left = node.first;
+-        const uint32_t right = left + 1;
+-        double tl = 0.0, tr = 0.0;
+-        const bool hl = slab(m_nodes[left], min_t, tl);
+-        const bool hr = slab(m_nodes[right], min_t, tr);
+-        if (hl && hr) {
+-          if (tl <= tr) {
+-            cur = left;
+-            stack[sp++] = StackItem{ right, tr };
+-          } else {
+-            cur = right;
+-            stack[sp++] = StackItem{ left, tl };
+-          }
+-          continue;
+-        }
+-        if (hl) {
+-          cur = left;
++      }
++    };
++
++    struct StackItem {
++      uint32_t idx;
++      uint32_t count; // 0 => inner Bvh4Node, >0 => leaf packet count
++      float    t_enter;
++    };
++    StackItem stack[128];
++    int sp = 0;
++
++    uint32_t cur_node = 0;
++#if defined(__ARM_NEON) || defined(__aarch64__)
++    const float32x4_t v_ox = vdupq_n_f32(ox);
++    const float32x4_t v_oy = vdupq_n_f32(oy);
++    const float32x4_t v_oz = vdupq_n_f32(oz);
++    const float32x4_t v_ix = vdupq_n_f32(ix);
++    const float32x4_t v_iy = vdupq_n_f32(iy);
++    const float32x4_t v_iz = vdupq_n_f32(iz);
++    const float32x4_t v_zero = vdupq_n_f32(0.0f);
++    const float32x4_t v_neg_eps = vdupq_n_f32(-1e-4f);
++#endif
++
++    for (;;) {
++      const Bvh4Node &node = m_nodes4[cur_node];
++      const float *x_near = neg_x ? node.max_x : node.min_x;
++      const float *x_far  = neg_x ? node.min_x : node.max_x;
++      const float *y_near = neg_y ? node.max_y : node.min_y;
++      const float *y_far  = neg_y ? node.min_y : node.max_y;
++      const float *z_near = neg_z ? node.max_z : node.min_z;
++      const float *z_far  = neg_z ? node.min_z : node.max_z;
++
++      float t_enter[4];
++      uint32_t hit_mask = 0;
++#if defined(__ARM_NEON) || defined(__aarch64__)
++      float32x4_t tmin = vmulq_f32(vsubq_f32(vld1q_f32(x_near), v_ox), v_ix);
++      float32x4_t tmax = vmulq_f32(vsubq_f32(vld1q_f32(x_far),  v_ox), v_ix);
++      const float32x4_t tymin = vmulq_f32(vsubq_f32(vld1q_f32(y_near), v_oy), v_iy);
++      const float32x4_t tymax = vmulq_f32(vsubq_f32(vld1q_f32(y_far),  v_oy), v_iy);
++      tmin = vmaxnmq_f32(tmin, tymin);
++      tmax = vminnmq_f32(tmax, tymax);
++      const float32x4_t tzmin = vmulq_f32(vsubq_f32(vld1q_f32(z_near), v_oz), v_iz);
++      const float32x4_t tzmax = vmulq_f32(vsubq_f32(vld1q_f32(z_far),  v_oz), v_iz);
++      tmin = vmaxnmq_f32(tmin, tzmin);
++      tmax = vminnmq_f32(tmax, tzmax);
++      const float32x4_t v_mint = vdupq_n_f32(min_t_f);
++      const uint32x4_t  ok = vandq_u32(
++          vandq_u32(vcleq_f32(tmin, tmax), vcltq_f32(tmin, v_mint)),
++          vcgtq_f32(tmax, v_neg_eps));
++      const float32x4_t te = vmaxnmq_f32(tmin, v_zero);
++      vst1q_f32(t_enter, te);
++      uint32_t ok_arr[4];
++      vst1q_u32(ok_arr, ok);
++      hit_mask = (ok_arr[0] ? 1u : 0u) | (ok_arr[1] ? 2u : 0u) | (ok_arr[2] ? 4u : 0u) | (ok_arr[3] ? 8u : 0u);
++#else
++      for (int k = 0; k < 4; ++k) {
++        if (node.count[k] == 0xFFFFFFFFu)
+           continue;
++        float tmin = (x_near[k] - ox) * ix;
++        float tmax = (x_far[k]  - ox) * ix;
++        const float tymin = (y_near[k] - oy) * iy;
++        const float tymax = (y_far[k]  - oy) * iy;
++        tmin = (tymin > tmin) ? tymin : tmin;
++        tmax = (tymax < tmax) ? tymax : tmax;
++        const float tzmin = (z_near[k] - oz) * iz;
++        const float tzmax = (z_far[k]  - oz) * iz;
++        tmin = (tzmin > tmin) ? tzmin : tmin;
++        tmax = (tzmax < tmax) ? tzmax : tmax;
++        if (tmin <= tmax && tmin < min_t_f && tmax > -1e-4f) {
++          t_enter[k] = (tmin > 0.0f) ? tmin : 0.0f;
++          hit_mask |= (1u << k);
+         }
+-        if (hr) {
+-          cur = right;
+-          continue;
++      }
++#endif
++      // Collect hit children, sort ascending by t_enter, push farthest-first.
++      StackItem hits[4];
++      int nh = 0;
++      while (hit_mask) {
++        const int k = ctz_u32(hit_mask);
++        hit_mask &= (hit_mask - 1u);
++        if (node.count[k] != 0xFFFFFFFFu)
++          hits[nh++] = StackItem{ node.child[k], node.count[k], t_enter[k] };
++      }
++      if (nh > 1) {
++        // Insertion sort for <= 4 elements (ascending t_enter)
++        for (int a = 1; a < nh; ++a) {
++          StackItem key = hits[a];
++          int b = a - 1;
++          while (b >= 0 && hits[b].t_enter > key.t_enter) {
++            hits[b + 1] = hits[b];
++            --b;
++          }
++          hits[b + 1] = key;
+         }
+       }
++      // Push farthest first so nearest is popped first; if nearest is an inner node, descend directly.
++      for (int a = nh - 1; a >= 0; --a)
++        stack[sp++] = hits[a];
+ 
+-      bool popped = false;
++      bool have_next = false;
+       while (sp > 0) {
+         const StackItem item = stack[--sp];
+-        if (item.t_enter < min_t) {
+-          cur = item.idx;
+-          popped = true;
++        if (item.t_enter >= min_t_f)
++          continue;
++        if (item.count > 0) {
++          test_leaf_packets(item.idx, item.count);
++        } else {
++          cur_node = item.idx;
++          have_next = true;
+           break;
+         }
+       }
+-      if (!popped)
++      if (!have_next)
+         break;
+     }
+     return found;
+@@ -482,8 +764,10 @@ public:
+   }
+ 
+ private:
+-  std::vector<BvhNode>   m_nodes;
+-  std::vector<PackedTri> m_tris;
++  std::vector<BvhNode>    m_nodes;
++  std::vector<PackedTri>  m_tris;
++  std::vector<Bvh4Node>   m_nodes4;
++  std::vector<TriPacket4> m_packets4;
+ };
+ 
+ std::vector<float> raycast_visibility(const FastSeamBVH &bvh,
+@@ -668,12 +952,196 @@ struct PaintedContour {
+   }
+ };
+ 
++// Compact AABB-pruned BVH with 4-point SoA packets for constant-radius visibility queries.
++struct FastVisBVH {
++  struct alignas(16) Packet4 {
++    float px[4], py[4], pz[4];
++    float nx[4], ny[4], nz[4];
++    float vis[4];
++    uint32_t valid[4];
++  };
++  struct Node {
++    float    bmin[3];
++    float    bmax[3];
++    uint32_t first;
++    uint32_t count; // 0 => inner (children first, first+1); >0 => number of Packet4s starting at first
++  };
++
++  std::vector<Node>    nodes;
++  std::vector<Packet4> packets;
++
++  void build(const TriangleSetSamples &samples, const std::vector<float> &visibility) {
++    nodes.clear();
++    packets.clear();
++    const uint32_t n = static_cast<uint32_t>(samples.positions.size());
++    if (n == 0)
++      return;
++    std::vector<uint32_t> order(n);
++    std::iota(order.begin(), order.end(), 0u);
++    nodes.reserve(n / 3 + 16);
++    packets.reserve(n / 4 + 64);
++    nodes.emplace_back();
++
++    std::function<void(uint32_t, uint32_t, uint32_t, int)> rec =
++        [&](uint32_t ni, uint32_t begin, uint32_t end, int depth) {
++          float bmin[3] = { std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
++          float bmax[3] = { std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest() };
++          for (uint32_t i = begin; i < end; ++i) {
++            const Vec3f &p = samples.positions[order[i]];
++            if (p.x() < bmin[0]) bmin[0] = p.x();
++            if (p.x() > bmax[0]) bmax[0] = p.x();
++            if (p.y() < bmin[1]) bmin[1] = p.y();
++            if (p.y() > bmax[1]) bmax[1] = p.y();
++            if (p.z() < bmin[2]) bmin[2] = p.z();
++            if (p.z() > bmax[2]) bmax[2] = p.z();
++          }
++          for (int a = 0; a < 3; ++a) {
++            nodes[ni].bmin[a] = bmin[a];
++            nodes[ni].bmax[a] = bmax[a];
++          }
++          const uint32_t cnt = end - begin;
++          if (cnt <= 8 || depth >= 32) {
++            const uint32_t pfirst = static_cast<uint32_t>(packets.size());
++            uint32_t pcnt = 0;
++            for (uint32_t off = 0; off < cnt; off += 4) {
++              Packet4 pkt;
++              for (int k = 0; k < 4; ++k) {
++                if (off + uint32_t(k) < cnt) {
++                  const uint32_t idx = order[begin + off + uint32_t(k)];
++                  const Vec3f &p = samples.positions[idx];
++                  const Vec3f &nm = samples.normals[idx];
++                  pkt.px[k] = p.x(); pkt.py[k] = p.y(); pkt.pz[k] = p.z();
++                  pkt.nx[k] = nm.x(); pkt.ny[k] = nm.y(); pkt.nz[k] = nm.z();
++                  pkt.vis[k] = visibility[idx];
++                  pkt.valid[k] = 1u;
++                } else {
++                  pkt.px[k] = pkt.py[k] = pkt.pz[k] = 0.0f;
++                  pkt.nx[k] = pkt.ny[k] = pkt.nz[k] = 0.0f;
++                  pkt.vis[k] = 0.0f;
++                  pkt.valid[k] = 0u;
++                }
++              }
++              packets.push_back(pkt);
++              ++pcnt;
++            }
++            nodes[ni].first = pfirst;
++            nodes[ni].count = pcnt;
++            return;
++          }
++          int axis = 0;
++          const float ex = bmax[0] - bmin[0];
++          const float ey = bmax[1] - bmin[1];
++          const float ez = bmax[2] - bmin[2];
++          if (ey > ex && ey >= ez) axis = 1;
++          else if (ez > ex && ez > ey) axis = 2;
++          const uint32_t mid = begin + cnt / 2;
++          std::nth_element(order.begin() + begin, order.begin() + mid, order.begin() + end,
++                           [&samples, axis](uint32_t a, uint32_t b) {
++                             return samples.positions[a][axis] < samples.positions[b][axis];
++                           });
++          const uint32_t left = static_cast<uint32_t>(nodes.size());
++          nodes.resize(left + 2);
++          nodes[ni].first = left;
++          nodes[ni].count = 0;
++          rec(left, begin, mid, depth + 1);
++          rec(left + 1, mid, end, depth + 1);
++        };
++    rec(0, 0, n, 0);
++  }
++
++  float query_visibility(const Vec3f &pos, float radius) const {
++    if (nodes.empty())
++      return 1.0f;
++    const float x = pos.x(), y = pos.y(), z = pos.z();
++    const float r2 = radius * radius;
++    const float qmin_x = x - radius, qmax_x = x + radius;
++    const float qmin_y = y - radius, qmax_y = y + radius;
++    const float qmin_z = z - radius, qmax_z = z + radius;
++
++    auto overlaps = [&](const Node &n) -> bool {
++      return qmax_x >= n.bmin[0] && qmin_x <= n.bmax[0] &&
++             qmax_y >= n.bmin[1] && qmin_y <= n.bmax[1] &&
++             qmax_z >= n.bmin[2] && qmin_z <= n.bmax[2];
++    };
++    if (!overlaps(nodes[0]))
++      return 1.0f;
++
++    float total_weight = 0.0f;
++    float total_visibility = 0.0f;
++    bool  found_any = false;
++
++#if defined(__ARM_NEON) || defined(__aarch64__)
++    const float32x4_t vx = vdupq_n_f32(x);
++    const float32x4_t vy = vdupq_n_f32(y);
++    const float32x4_t vz = vdupq_n_f32(z);
++    const float32x4_t vr2 = vdupq_n_f32(r2);
++#endif
++
++    uint32_t stack[64];
++    int sp = 0;
++    stack[sp++] = 0;
++    while (sp > 0) {
++      const Node &n = nodes[stack[--sp]];
++      if (n.count > 0) {
++        const uint32_t pend = n.first + n.count;
++        for (uint32_t pi = n.first; pi < pend; ++pi) {
++          const Packet4 &pkt = packets[pi];
++#if defined(__ARM_NEON) || defined(__aarch64__)
++          const float32x4_t dx = vsubq_f32(vx, vld1q_f32(pkt.px));
++          const float32x4_t dy = vsubq_f32(vy, vld1q_f32(pkt.py));
++          const float32x4_t dz = vsubq_f32(vz, vld1q_f32(pkt.pz));
++          const float32x4_t d2 = vmlaq_f32(vmlaq_f32(vmulq_f32(dx, dx), dy, dy), dz, dz);
++          const uint32x4_t  m  = vandq_u32(vcltq_f32(d2, vr2), vtstq_u32(vld1q_u32(pkt.valid), vdupq_n_u32(1u)));
++          if (vmaxvq_u32(m) == 0)
++            continue;
++          uint32_t ma[4];
++          float    d2a[4], dxa[4], dya[4], dza[4];
++          vst1q_u32(ma, m);
++          vst1q_f32(d2a, d2);
++          vst1q_f32(dxa, dx);
++          vst1q_f32(dya, dy);
++          vst1q_f32(dza, dz);
++          for (int k = 0; k < 4; ++k) {
++            if (!ma[k]) continue;
++            found_any = true;
++            const float plane_d = std::abs(dxa[k] * pkt.nx[k] + dya[k] * pkt.ny[k] + dza[k] * pkt.nz[k]);
++            const float weight = (radius - plane_d) + (radius - std::sqrt(d2a[k]));
++            total_visibility += weight * pkt.vis[k];
++            total_weight += weight;
++          }
++#else
++          for (int k = 0; k < 4; ++k) {
++            if (!pkt.valid[k]) continue;
++            const float dx = x - pkt.px[k], dy = y - pkt.py[k], dz = z - pkt.pz[k];
++            const float d2 = dx * dx + dy * dy + dz * dz;
++            if (d2 < r2) {
++              found_any = true;
++              const float plane_d = std::abs(dx * pkt.nx[k] + dy * pkt.ny[k] + dz * pkt.nz[k]);
++              const float weight = (radius - plane_d) + (radius - std::sqrt(d2));
++              total_visibility += weight * pkt.vis[k];
++              total_weight += weight;
++            }
++          }
++#endif
++        }
++      } else {
++        const uint32_t l = n.first;
++        const uint32_t r = l + 1;
++        if (overlaps(nodes[r])) stack[sp++] = r;
++        if (overlaps(nodes[l])) stack[sp++] = l;
++      }
++    }
++    return found_any ? (total_visibility / total_weight) : 1.0f;
++  }
++};
++
+ // structure to store global information about the model - occlusion hits, enforcers, blockers
+ struct GlobalModelInfo {
+   TriangleSetSamples mesh_samples;
+   std::vector<float> mesh_samples_visibility;
+   CoordinateFunctor mesh_samples_coordinate_functor;
+   KDTreeIndirect<3, float, CoordinateFunctor> mesh_samples_tree { CoordinateFunctor { } };
++  FastVisBVH mesh_samples_vis_bvh;
+   float mesh_samples_radius;
+ 
+   indexed_triangle_set enforcers;
+@@ -715,25 +1183,7 @@ struct GlobalModelInfo {
+   }
+ 
+   float calculate_point_visibility(const Vec3f &position) const {
+-    auto compute_dist_to_plane = [](const Vec3f &p, const Vec3f &plane_origin, const Vec3f &plane_normal) {
+-      return std::abs((p - plane_origin).dot(plane_normal));
+-    };
+-
+-    float total_weight = 0.0f;
+-    float total_visibility = 0.0f;
+-    bool found_any = false;
+-    visit_nearby_points(mesh_samples_tree, position, mesh_samples_radius, [&](size_t sample_idx) {
+-      found_any = true;
+-      const Vec3f &sample_point = this->mesh_samples.positions[sample_idx];
+-      const Vec3f &sample_normal = this->mesh_samples.normals[sample_idx];
+-
+-      float weight = mesh_samples_radius - compute_dist_to_plane(position, sample_point, sample_normal);
+-      weight += (mesh_samples_radius - (position - sample_point).norm());
+-      total_visibility += weight * mesh_samples_visibility[sample_idx];
+-      total_weight += weight;
+-    });
+-
+-    return found_any ? (total_visibility / total_weight) : 1.0f;
++    return mesh_samples_vis_bvh.query_visibility(position, mesh_samples_radius);
+   }
+ 
+ #ifdef DEBUG_FILES
+@@ -1352,8 +1802,6 @@ void compute_global_occlusion(GlobalModelInfo &result, const PrintObject *po,
+   result.mesh_samples = sample_its_uniform_parallel(SeamPlacer::raycasting_visibility_samples_count,
+                                                     triangle_set);
+   result.mesh_samples_coordinate_functor = CoordinateFunctor(&result.mesh_samples.positions);
+-  result.mesh_samples_tree = KDTreeIndirect<3, float, CoordinateFunctor>(result.mesh_samples_coordinate_functor,
+-                                                                         result.mesh_samples.positions.size());
+ 
+   // The following code determines search area for random visibility samples on the mesh when calculating visibility of each perimeter point
+   // number of random samples in the given radius (area) is approximately poisson distribution
+@@ -1386,6 +1834,7 @@ void compute_global_occlusion(GlobalModelInfo &result, const PrintObject *po,
+       << "SeamPlacer: build AABB tree: end";
+   result.mesh_samples_visibility = raycast_visibility(raycasting_bvh, triangle_set, result.mesh_samples,
+                                                       negative_volumes_start_index, seam_position);
++  result.mesh_samples_vis_bvh.build(result.mesh_samples, result.mesh_samples_visibility);
+   throw_if_canceled();
+ #ifdef DEBUG_FILES
+   result.debug_export(triangle_set);
+diff --git a/src/libslic3r/Support/SupportMaterial.cpp b/src/libslic3r/Support/SupportMaterial.cpp
+index 54a1de8a..accf9a88 100644
+--- a/src/libslic3r/Support/SupportMaterial.cpp
++++ b/src/libslic3r/Support/SupportMaterial.cpp
+@@ -44,6 +44,10 @@
+ #include <vector>
+ #include <utility>
+ #include <tuple>
++#include <cstring>
++#if defined(__ARM_NEON) || defined(__aarch64__)
++#include <arm_neon.h>
++#endif
+ 
+ #define SUPPORT_USE_AGG_RASTERIZER
+ 
+@@ -239,48 +243,126 @@ static Polygons contours_simplified(const Vec2i32 &grid_size, const double pixel
+ 
+     // Fill in empty cells, which have a left / right neighbor filled.
+     // Fill in empty cells, which have the top / bottom neighbor filled.
++    const int W = grid_size.x();
++    const int H = grid_size.y();
+     std::vector<unsigned char>        cell_inside_data;
+     const std::vector<unsigned char> &cell_inside = fill_holes ? cell_inside_data : grid;
+     if (fill_holes) {
+         cell_inside_data = grid;
+-        for (int r = 1; r + 1 < grid_size.y(); ++ r) {
+-            for (int c = 1; c + 1 < grid_size.x(); ++ c) {
+-                int addr = r * grid_size.x() + c;
+-                if ((grid[addr - 1] != 0 && grid[addr + 1] != 0) ||
+-                    (grid[addr - grid_size.x()] != 0 && grid[addr + grid_size.x()] != 0))
+-                    cell_inside_data[addr] = true;
++        const unsigned char *src = grid.data();
++        unsigned char       *dst = cell_inside_data.data();
++        for (int r = 1; r + 1 < H; ++ r) {
++            const unsigned char *row_m = src + r * W;
++            const unsigned char *row_u = row_m - W;
++            const unsigned char *row_d = row_m + W;
++            unsigned char       *out_r = dst + r * W;
++            int c = 1;
++            for (; c + 8 <= W - 1; ) {
++                uint64_t v_cur, v_u, v_d;
++                std::memcpy(&v_cur, row_m + c, 8);
++                std::memcpy(&v_u,   row_u + c, 8);
++                std::memcpy(&v_d,   row_d + c, 8);
++                if (v_cur == 0 && (v_u == 0 || v_d == 0) && row_m[c - 1] == 0 && row_m[c + 8] == 0) {
++                    c += 8;
++                    continue;
++                }
++                for (int k = 0; k < 8; ++ k, ++ c) {
++                    if (! row_m[c] && ((row_m[c - 1] && row_m[c + 1]) || (row_u[c] && row_d[c])))
++                        out_r[c] = 1;
++                }
++            }
++            for (; c + 1 < W; ++ c) {
++                if (! row_m[c] && ((row_m[c - 1] && row_m[c + 1]) || (row_u[c] && row_d[c])))
++                    out_r[c] = 1;
+             }
+         }
+     }
+ 
+-    // 1) Collect the lines.
++    // 1) Collect the lines (skipping 8-byte uniform empty/solid spans).
+     std::vector<Line> lines;
+-    std::vector<std::pair<Point, int>> start_point_to_line_idx;
+-    for (int r = 1; r < grid_size.y(); ++ r) {
+-        for (int c = 1; c < grid_size.x(); ++ c) {
+-            int  addr    = r * grid_size.x() + c;
+-            bool left    = cell_inside[addr - 1] != 0;
+-            bool top     = cell_inside[addr - grid_size.x()] != 0;
+-            bool current = cell_inside[addr] != 0;
+-            if (left != current) {
+-                lines.push_back(
+-                    left ? 
+-                        Line(Point(c, r+1), Point(c, r  )) : 
+-                        Line(Point(c, r  ), Point(c, r+1)));
+-                start_point_to_line_idx.emplace_back(lines.back().a, int(lines.size()) - 1);
++    lines.reserve(size_t(W + H) * 4);
++    const unsigned char *ci = cell_inside.data();
++    for (int r = 1; r < H; ++ r) {
++        const unsigned char *row_c = ci + r * W;
++        const unsigned char *row_t = row_c - W;
++        int c = 1;
++        for (; c + 8 <= W; ) {
++            uint64_t vc, vt;
++            std::memcpy(&vc, row_c + c, 8);
++            std::memcpy(&vt, row_t + c, 8);
++            if (vc == 0 && vt == 0 && row_c[c - 1] == 0) {
++                c += 8;
++                continue;
++            }
++            if ((vc == 0x0101010101010101ULL || vc == 0xFFFFFFFFFFFFFFFFULL) &&
++                (vt == 0x0101010101010101ULL || vt == 0xFFFFFFFFFFFFFFFFULL) &&
++                row_c[c - 1] != 0) {
++                c += 8;
++                continue;
+             }
+-            if (top != current) {
+-                lines.push_back(
+-                    top ? 
+-                        Line(Point(c  , r), Point(c+1, r)) :
+-                        Line(Point(c+1, r), Point(c  , r))); 
+-                start_point_to_line_idx.emplace_back(lines.back().a, int(lines.size()) - 1);
++            for (int k = 0; k < 8; ++ k, ++ c) {
++                const bool left    = row_c[c - 1] != 0;
++                const bool top     = row_t[c] != 0;
++                const bool current = row_c[c] != 0;
++                if (left != current)
++                    lines.push_back(left ? Line(Point(c, r + 1), Point(c, r)) : Line(Point(c, r), Point(c, r + 1)));
++                if (top != current)
++                    lines.push_back(top ? Line(Point(c, r), Point(c + 1, r)) : Line(Point(c + 1, r), Point(c, r)));
+             }
+         }
++        for (; c < W; ++ c) {
++            const bool left    = row_c[c - 1] != 0;
++            const bool top     = row_t[c] != 0;
++            const bool current = row_c[c] != 0;
++            if (left != current)
++                lines.push_back(left ? Line(Point(c, r + 1), Point(c, r)) : Line(Point(c, r), Point(c, r + 1)));
++            if (top != current)
++                lines.push_back(top ? Line(Point(c, r), Point(c + 1, r)) : Line(Point(c + 1, r), Point(c, r)));
++        }
+     }
+-    std::sort(start_point_to_line_idx.begin(), start_point_to_line_idx.end(), [](const auto &l, const auto &r){ return l.first < r.first; });
+ 
+-    // 2) Chain the lines.
++    if (lines.empty())
++        return {};
++
++    // O(1) open-addressed vertex->outgoing-edge hash table (at most 2 outgoing edges per grid vertex).
++    size_t cap = 64;
++    while (cap < lines.size() * 2)
++        cap <<= 1;
++    const size_t mask = cap - 1;
++    struct VtxSlot {
++        uint64_t key;
++        int      e0;
++        int      e1;
++    };
++    std::vector<VtxSlot> vtx_map(cap, VtxSlot{ 0, -1, -1 });
++    auto pack_key = [](const Point &p) -> uint64_t {
++        return (uint64_t(uint32_t(p.x())) << 32) | uint64_t(uint32_t(p.y()));
++    };
++    auto hash_key = [](uint64_t k) -> size_t {
++        k ^= k >> 33;
++        k *= 0xff51afd7ed558ccdULL;
++        k ^= k >> 33;
++        return size_t(k);
++    };
++    for (int i = 0; i < int(lines.size()); ++ i) {
++        const uint64_t k = pack_key(lines[i].a);
++        size_t pos = hash_key(k) & mask;
++        for (;;) {
++            VtxSlot &s = vtx_map[pos];
++            if (s.e0 < 0) {
++                s.key = k;
++                s.e0  = i;
++                break;
++            }
++            if (s.key == k) {
++                s.e1 = i;
++                break;
++            }
++            pos = (pos + 1) & mask;
++        }
++    }
++
++    // 2) Chain the lines using O(1) adjacency lookup.
+     std::vector<char> line_processed(lines.size(), false);
+     Polygons out;
+     for (int i_candidate = 0; i_candidate < int(lines.size()); ++ i_candidate) {
+@@ -291,31 +373,36 @@ static Polygons contours_simplified(const Vec2i32 &grid_size, const double pixel
+         poly.points.push_back(lines[i_candidate].b);
+         int i_line_current = i_candidate;
+         for (;;) {
+-            auto line_range = std::equal_range(std::begin(start_point_to_line_idx), std::end(start_point_to_line_idx), 
+-                std::make_pair(lines[i_line_current].b, 0), [](const auto& l, const auto& r) { return l.first < r.first; });
+-            // The interval has to be non empty, there shall be at least one line continuing the current one.
+-            assert(line_range.first != line_range.second);
++            const uint64_t k = pack_key(lines[i_line_current].b);
++            size_t pos = hash_key(k) & mask;
++            while (vtx_map[pos].e0 >= 0 && vtx_map[pos].key != k)
++                pos = (pos + 1) & mask;
++            const VtxSlot &slot = vtx_map[pos];
++            assert(slot.e0 >= 0);
++            int cands[2] = { slot.e0, slot.e1 };
++            int ncands = (slot.e1 >= 0) ? 2 : 1;
+             int i_next = -1;
+-            for (auto it = line_range.first; it != line_range.second; ++ it) {
+-                if (it->second == i_candidate) {
++            for (int ci_idx = 0; ci_idx < ncands; ++ ci_idx) {
++                const int idx = cands[ci_idx];
++                if (idx == i_candidate) {
+                     // closing the loop.
+                     goto end_of_poly;
+                 }
+-                if (line_processed[it->second])
++                if (line_processed[idx])
+                     continue;
+                 if (i_next == -1) {
+-                    i_next = it->second;
++                    i_next = idx;
+                 } else {
+                     // This is a corner, where two lines meet exactly. Pick the line, which encloses a smallest angle with
+                     // the current edge.
+                     const Line &line_current = lines[i_line_current];
+-                    const Line &line_next = lines[it->second];
++                    const Line &line_next = lines[idx];
+                     const Vector v1 = line_current.vector();
+                     const Vector v2 = line_next.vector();
+                     int64_t cross = int64_t(v1(0)) * int64_t(v2(1)) - int64_t(v2(0)) * int64_t(v1(1));
+                     if (cross > 0) {
+                         // This has to be a convex right angle. There is no better next line.
+-                        i_next = it->second;
++                        i_next = idx;
+                         break;
+                     }
+                 }
+@@ -1054,24 +1141,64 @@ private:
+     SupportGridPattern& operator=(const SupportGridPattern &rhs);
+ 
+ #ifdef SUPPORT_USE_AGG_RASTERIZER
+-    // Dilate the trimming region (unmask the boundary pixels).
++    // Dilate the trimming region (unmask the boundary pixels) via separable 3-tap H+V erosion.
+     static std::vector<unsigned char> dilate_trimming_region(const std::vector<unsigned char> &trimming, const Vec2i32 &grid_size)
+     {
++        const int W = grid_size.x();
++        const int H = grid_size.y();
+         std::vector<unsigned char> dilated(trimming.size(), 0);
+-        for (int r = 1; r + 1 < grid_size.y(); ++ r)
+-            for (int c = 1; c + 1 < grid_size.x(); ++ c) {
+-                //int addr = c + r * m_grid_size.x();
+-                // 4-neighborhood is not sufficient.
+-                // dilated[addr] = trimming[addr] != 0 && trimming[addr - 1] != 0 && trimming[addr + 1] != 0 && trimming[addr - m_grid_size.x()] != 0 && trimming[addr + m_grid_size.x()] != 0;
+-                // 8-neighborhood
+-                int addr = c + (r - 1) * grid_size.x();
+-                bool b = trimming[addr - 1] != 0 && trimming[addr] != 0 && trimming[addr + 1] != 0;
+-                addr += grid_size.x();
+-                b = b && trimming[addr - 1] != 0 && trimming[addr] != 0 && trimming[addr + 1] != 0;
+-                addr += grid_size.x();
+-                b = b && trimming[addr - 1] != 0 && trimming[addr] != 0 && trimming[addr + 1] != 0;
+-                dilated[addr - grid_size.x()] = b;
++        if (W < 3 || H < 3)
++            return dilated;
++        std::vector<unsigned char> horiz(trimming.size(), 0);
++        const unsigned char *src = trimming.data();
++        unsigned char       *hbuf = horiz.data();
++        unsigned char       *dst = dilated.data();
++#if defined(__ARM_NEON) || defined(__aarch64__)
++        const uint8x16_t v_one = vdupq_n_u8(1);
++        for (int r = 0; r < H; ++ r) {
++            const unsigned char *row = src + r * W;
++            unsigned char       *hrow = hbuf + r * W;
++            int c = 1;
++            for (; c + 16 <= W - 1; c += 16) {
++                uint8x16_t a = vminq_u8(vld1q_u8(row + c - 1), v_one);
++                uint8x16_t b = vminq_u8(vld1q_u8(row + c    ), v_one);
++                uint8x16_t d = vminq_u8(vld1q_u8(row + c + 1), v_one);
++                vst1q_u8(hrow + c, vandq_u8(vandq_u8(a, b), d));
++            }
++            for (; c + 1 < W; ++ c)
++                hrow[c] = (row[c - 1] != 0 && row[c] != 0 && row[c + 1] != 0) ? 1 : 0;
++        }
++        for (int r = 1; r + 1 < H; ++ r) {
++            const unsigned char *hm = hbuf + (r - 1) * W;
++            const unsigned char *hc = hbuf + r * W;
++            const unsigned char *hp = hbuf + (r + 1) * W;
++            unsigned char       *drow = dst + r * W;
++            int c = 1;
++            for (; c + 16 <= W - 1; c += 16) {
++                uint8x16_t a = vld1q_u8(hm + c);
++                uint8x16_t b = vld1q_u8(hc + c);
++                uint8x16_t d = vld1q_u8(hp + c);
++                vst1q_u8(drow + c, vandq_u8(vandq_u8(a, b), d));
+             }
++            for (; c + 1 < W; ++ c)
++                drow[c] = hm[c] & hc[c] & hp[c];
++        }
++#else
++        for (int r = 0; r < H; ++ r) {
++            const unsigned char *row = src + r * W;
++            unsigned char       *hrow = hbuf + r * W;
++            for (int c = 1; c + 1 < W; ++ c)
++                hrow[c] = (row[c - 1] != 0 && row[c] != 0 && row[c + 1] != 0) ? 1 : 0;
++        }
++        for (int r = 1; r + 1 < H; ++ r) {
++            const unsigned char *hm = hbuf + (r - 1) * W;
++            const unsigned char *hc = hbuf + r * W;
++            const unsigned char *hp = hbuf + (r + 1) * W;
++            unsigned char       *drow = dst + r * W;
++            for (int c = 1; c + 1 < W; ++ c)
++                drow[c] = hm[c] & hc[c] & hp[c];
++        }
++#endif
+         return dilated;
+     }
+ 
+@@ -1086,6 +1213,26 @@ private:
+                 int                  addr      = block_c * size + 1 + (block_r * size + 1) * stride;
+                 unsigned char       *grid_data = grid.data() + addr;
+                 const unsigned char *mask_data = trimming.data() + addr;
++
++                // Fast check: skip empty blocks (no support pixels) and memset unmasked active blocks.
++                unsigned char any_grid = 0;
++                unsigned char any_mask = 0;
++                for (int r = 0; r < size; ++ r) {
++                    const unsigned char *gr = grid_data + r * stride;
++                    const unsigned char *mr = mask_data + r * stride;
++                    for (int c = 0; c < size; ++ c) {
++                        any_grid |= gr[c];
++                        any_mask |= mr[c];
++                    }
++                }
++                if (! any_grid)
++                    continue;
++                if (! any_mask) {
++                    for (int r = 0; r < size; ++ r)
++                        std::memset(grid_data + r * stride, 1, size_t(size));
++                    continue;
++                }
++
+                 // Top to bottom propagation.
+                 #define PROPAGATION_STEP(offset) \
+                     do { \

@@ -27,22 +27,22 @@
   <text x="228" y="212" text-anchor="end" class="label">P1: Preview Memory Delta (400k)</text>
   <rect x="240" y="192" width="480.0" height="12" rx="3" fill="#f59e0b"/>
   <text x="728.0" y="202" class="val">113.5 MiB</text>
-  <rect x="240" y="208" width="214.4" height="12" rx="3" fill="#38bdf8"/>
-  <text x="462.4" y="218" class="val">50.7 MiB</text>
+  <rect x="240" y="208" width="213.1" height="12" rx="3" fill="#38bdf8"/>
+  <text x="461.1" y="218" class="val">50.4 MiB</text>
   <rect x="240" y="224" width="105.7" height="12" rx="3" fill="#10b981"/>
   <text x="353.7" y="234" class="val">&lt;= 25 MiB</text>
   <text x="228" y="280" text-anchor="end" class="label">P4: 5M Import + Expand + BVH</text>
   <rect x="240" y="260" width="480.0" height="12" rx="3" fill="#f59e0b"/>
   <text x="728.0" y="270" class="val">9,944.0 ms</text>
-  <rect x="240" y="276" width="31.8" height="12" rx="3" fill="#38bdf8"/>
-  <text x="279.8" y="286" class="val">659.0 ms</text>
+  <rect x="240" y="276" width="28.1" height="12" rx="3" fill="#38bdf8"/>
+  <text x="276.1" y="286" class="val">583.0 ms</text>
   <rect x="240" y="292" width="144.8" height="12" rx="3" fill="#10b981"/>
   <text x="392.8" y="302" class="val">&lt;= 3,000 ms</text>
   <text x="228" y="348" text-anchor="end" class="label">P5: 400k Total Slice</text>
   <rect x="240" y="328" width="480.0" height="12" rx="3" fill="#f59e0b"/>
   <text x="728.0" y="338" class="val">587.0 ms</text>
-  <rect x="240" y="344" width="455.5" height="12" rx="3" fill="#38bdf8"/>
-  <text x="703.5" y="354" class="val">557.0 ms</text>
+  <rect x="240" y="344" width="446.5" height="12" rx="3" fill="#38bdf8"/>
+  <text x="694.5" y="354" class="val">546.0 ms</text>
   <rect x="240" y="360" width="312.0" height="12" rx="3" fill="#10b981"/>
   <text x="560.0" y="370" class="val">&lt;= 382 ms</text>
 </svg>

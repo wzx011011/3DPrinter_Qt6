@@ -19,63 +19,63 @@
   <text x="24" y="130" class="sec">A. Cold Model Import Speed &amp; Peak RSS (--load vs --info, ms)</text>
   <text x="193" y="163" text-anchor="end" class="label">5M Sphere</text>
   <rect x="205" y="146" width="435" height="30" rx="4" fill="#131c31"/>
-  <rect x="205" y="148" width="24.3" height="11" rx="2" fill="#38bdf8"/>
+  <rect x="205" y="148" width="24.9" height="11" rx="2" fill="#38bdf8"/>
   <rect x="205" y="162" width="435.0" height="11" rx="2" fill="#f59e0b"/>
-  <text x="650" y="157" class="val" style="font-size:11px;fill:#38bdf8">OWzx 400 ms · 575 MiB (17.9x faster)</text>
-  <text x="650" y="171" class="muted" style="font-size:10.5px">Orca 7,155 ms · 2357 MiB</text>
+  <text x="650" y="157" class="val" style="font-size:11px;fill:#38bdf8">OWzx 405 ms · 602 MiB (17.4x faster)</text>
+  <text x="650" y="171" class="muted" style="font-size:10.5px">Orca 7,068 ms · 2725 MiB</text>
   <text x="193" y="209" text-anchor="end" class="label">2M Sphere</text>
   <rect x="205" y="192" width="435" height="30" rx="4" fill="#131c31"/>
-  <rect x="205" y="194" width="17.0" height="11" rx="2" fill="#38bdf8"/>
-  <rect x="205" y="208" width="164.0" height="11" rx="2" fill="#f59e0b"/>
-  <text x="650" y="203" class="val" style="font-size:11px;fill:#38bdf8">OWzx 280 ms · 317 MiB (9.6x faster)</text>
-  <text x="650" y="217" class="muted" style="font-size:10.5px">Orca 2,697 ms · 1221 MiB</text>
+  <rect x="205" y="194" width="16.2" height="11" rx="2" fill="#38bdf8"/>
+  <rect x="205" y="208" width="168.1" height="11" rx="2" fill="#f59e0b"/>
+  <text x="650" y="203" class="val" style="font-size:11px;fill:#38bdf8">OWzx 263 ms · 314 MiB (10.4x faster)</text>
+  <text x="650" y="217" class="muted" style="font-size:10.5px">Orca 2,731 ms · 1221 MiB</text>
   <text x="193" y="255" text-anchor="end" class="label">20x100k Grid</text>
   <rect x="205" y="238" width="435" height="30" rx="4" fill="#131c31"/>
-  <rect x="205" y="240" width="16.5" height="11" rx="2" fill="#38bdf8"/>
-  <rect x="205" y="254" width="29.9" height="11" rx="2" fill="#f59e0b"/>
-  <text x="650" y="249" class="val" style="font-size:11px;fill:#38bdf8">OWzx 271 ms · 307 MiB (1.8x faster)</text>
-  <text x="650" y="263" class="muted" style="font-size:10.5px">Orca 491 ms · 573 MiB</text>
+  <rect x="205" y="240" width="16.0" height="11" rx="2" fill="#38bdf8"/>
+  <rect x="205" y="254" width="30.6" height="11" rx="2" fill="#f59e0b"/>
+  <text x="650" y="249" class="val" style="font-size:11px;fill:#38bdf8">OWzx 260 ms · 309 MiB (1.9x faster)</text>
+  <text x="650" y="263" class="muted" style="font-size:10.5px">Orca 496 ms · 573 MiB</text>
   <text x="193" y="301" text-anchor="end" class="label">400k Sphere</text>
   <rect x="205" y="284" width="435" height="30" rx="4" fill="#131c31"/>
-  <rect x="205" y="286" width="13.4" height="11" rx="2" fill="#38bdf8"/>
-  <rect x="205" y="300" width="34.7" height="11" rx="2" fill="#f59e0b"/>
-  <text x="650" y="295" class="val" style="font-size:11px;fill:#38bdf8">OWzx 220 ms · 123 MiB (2.6x faster)</text>
-  <text x="650" y="309" class="muted" style="font-size:10.5px">Orca 571 ms · 296 MiB</text>
+  <rect x="205" y="286" width="12.5" height="11" rx="2" fill="#38bdf8"/>
+  <rect x="205" y="300" width="33.1" height="11" rx="2" fill="#f59e0b"/>
+  <text x="650" y="295" class="val" style="font-size:11px;fill:#38bdf8">OWzx 204 ms · 124 MiB (2.6x faster)</text>
+  <text x="650" y="309" class="muted" style="font-size:10.5px">Orca 538 ms · 294 MiB</text>
   <text x="193" y="347" text-anchor="end" class="label">Orca Mascot (Real 3MF)</text>
   <rect x="205" y="330" width="435" height="30" rx="4" fill="#131c31"/>
-  <rect x="205" y="332" width="38.6" height="11" rx="2" fill="#38bdf8"/>
-  <rect x="205" y="346" width="27.4" height="11" rx="2" fill="#f59e0b"/>
-  <text x="650" y="341" class="val" style="font-size:11px;fill:#38bdf8">OWzx 634 ms · 173 MiB (0.7x faster)</text>
-  <text x="650" y="355" class="muted" style="font-size:10.5px">Orca 450 ms · 131 MiB</text>
+  <rect x="205" y="332" width="37.9" height="11" rx="2" fill="#38bdf8"/>
+  <rect x="205" y="346" width="26.6" height="11" rx="2" fill="#f59e0b"/>
+  <text x="650" y="341" class="val" style="font-size:11px;fill:#38bdf8">OWzx 616 ms · 173 MiB (0.7x faster)</text>
+  <text x="650" y="355" class="muted" style="font-size:10.5px">Orca 432 ms · 130 MiB</text>
   <text x="24" y="404" class="sec">B. Unified End-to-End CLI Slice (Import + Slice, identical 0.4mm profile &amp; layer counts)</text>
   <text x="193" y="437" text-anchor="end" class="label">400k Sphere (500L)</text>
   <rect x="205" y="420" width="435" height="30" rx="4" fill="#131c31"/>
-  <rect x="205" y="422" width="107.5" height="11" rx="2" fill="#38bdf8"/>
-  <rect x="205" y="436" width="146.4" height="11" rx="2" fill="#f59e0b"/>
-  <text x="650" y="431" class="val" style="font-size:11px;fill:#38bdf8">OWzx 750 ms (slice 530 · 384 MiB)</text>
-  <text x="650" y="445" class="muted" style="font-size:10.5px">Orca 1,021 ms (slice 450 · 462 MiB)</text>
+  <rect x="205" y="422" width="100.2" height="11" rx="2" fill="#38bdf8"/>
+  <rect x="205" y="436" width="145.5" height="11" rx="2" fill="#f59e0b"/>
+  <text x="650" y="431" class="val" style="font-size:11px;fill:#38bdf8">OWzx 746 ms (slice 542 · 375 MiB)</text>
+  <text x="650" y="445" class="muted" style="font-size:10.5px">Orca 1,083 ms (slice 544 · 460 MiB)</text>
   <text x="193" y="483" text-anchor="end" class="label">Overhang Tower (500L)</text>
   <rect x="205" y="466" width="435" height="30" rx="4" fill="#131c31"/>
-  <rect x="205" y="468" width="134.7" height="11" rx="2" fill="#38bdf8"/>
-  <rect x="205" y="482" width="206.0" height="11" rx="2" fill="#f59e0b"/>
-  <text x="650" y="477" class="val" style="font-size:11px;fill:#38bdf8">OWzx 940 ms (slice 695 · 515 MiB)</text>
-  <text x="650" y="491" class="muted" style="font-size:10.5px">Orca 1,437 ms (slice 1,321 · 535 MiB)</text>
+  <rect x="205" y="468" width="93.1" height="11" rx="2" fill="#38bdf8"/>
+  <rect x="205" y="482" width="219.1" height="11" rx="2" fill="#f59e0b"/>
+  <text x="650" y="477" class="val" style="font-size:11px;fill:#38bdf8">OWzx 693 ms (slice 465 · 475 MiB)</text>
+  <text x="650" y="491" class="muted" style="font-size:10.5px">Orca 1,631 ms (slice 1,533 · 536 MiB)</text>
   <text x="193" y="529" text-anchor="end" class="label">Jumbo 196mm (480 Layers) (480L)</text>
   <rect x="205" y="512" width="435" height="30" rx="4" fill="#131c31"/>
-  <rect x="205" y="514" width="72.2" height="11" rx="2" fill="#38bdf8"/>
-  <rect x="205" y="528" width="109.4" height="11" rx="2" fill="#f59e0b"/>
-  <text x="650" y="523" class="val" style="font-size:11px;fill:#38bdf8">OWzx 503 ms (slice 300 · 381 MiB)</text>
-  <text x="650" y="537" class="muted" style="font-size:10.5px">Orca 763 ms (slice 699 · 495 MiB)</text>
+  <rect x="205" y="514" width="62.6" height="11" rx="2" fill="#38bdf8"/>
+  <rect x="205" y="528" width="115.0" height="11" rx="2" fill="#f59e0b"/>
+  <text x="650" y="523" class="val" style="font-size:11px;fill:#38bdf8">OWzx 466 ms (slice 282 · 337 MiB)</text>
+  <text x="650" y="537" class="muted" style="font-size:10.5px">Orca 856 ms (slice 789 · 495 MiB)</text>
   <text x="193" y="575" text-anchor="end" class="label">20x100k Grid (180L)</text>
   <rect x="205" y="558" width="435" height="30" rx="4" fill="#131c31"/>
-  <rect x="205" y="560" width="435.0" height="11" rx="2" fill="#38bdf8"/>
-  <rect x="205" y="574" width="420.3" height="11" rx="2" fill="#f59e0b"/>
-  <text x="650" y="569" class="val" style="font-size:11px;fill:#38bdf8">OWzx 3,035 ms (slice 2,764 · 1268 MiB)</text>
-  <text x="650" y="583" class="muted" style="font-size:10.5px">Orca 2,932 ms (slice 2,441 · 1284 MiB)</text>
+  <rect x="205" y="560" width="362.4" height="11" rx="2" fill="#38bdf8"/>
+  <rect x="205" y="574" width="435.0" height="11" rx="2" fill="#f59e0b"/>
+  <text x="650" y="569" class="val" style="font-size:11px;fill:#38bdf8">OWzx 2,698 ms (slice 2,438 · 1002 MiB)</text>
+  <text x="650" y="583" class="muted" style="font-size:10.5px">Orca 3,238 ms (slice 2,742 · 1270 MiB)</text>
   <text x="193" y="621" text-anchor="end" class="label">Orca Mascot (Real 3MF) (276L)</text>
   <rect x="205" y="604" width="435" height="30" rx="4" fill="#131c31"/>
-  <rect x="205" y="606" width="201.1" height="11" rx="2" fill="#38bdf8"/>
-  <rect x="205" y="620" width="298.8" height="11" rx="2" fill="#f59e0b"/>
-  <text x="650" y="615" class="val" style="font-size:11px;fill:#38bdf8">OWzx 1,403 ms (slice 768 · 427 MiB)</text>
-  <text x="650" y="629" class="muted" style="font-size:10.5px">Orca 2,084 ms (slice 1,635 · 444 MiB)</text>
+  <rect x="205" y="606" width="187.2" height="11" rx="2" fill="#38bdf8"/>
+  <rect x="205" y="620" width="309.2" height="11" rx="2" fill="#f59e0b"/>
+  <text x="650" y="615" class="val" style="font-size:11px;fill:#38bdf8">OWzx 1,394 ms (slice 778 · 404 MiB)</text>
+  <text x="650" y="629" class="muted" style="font-size:10.5px">Orca 2,302 ms (slice 1,870 · 448 MiB)</text>
 </svg>
