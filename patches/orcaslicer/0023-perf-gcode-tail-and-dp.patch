@@ -1,0 +1,774 @@
+From: OWzx <owzx@local>
+Subject: [PATCH 0023] perf(engine): accelerate GCodeProcessor tail, post-processing, and Douglas-Peucker
+
+Eliminate remaining serial bottlenecks in 80% Generating G-code export and
+path simplification (zero G-code diff across all 5 benchmark models):
+- MultiPoint.cpp: hoist segment vector & squared length out of the inner
+  loop in MultiPoint::_douglas_peucker and MultiPoint3::_douglas_peucker,
+  skip unused nearest_point computation, and use a 256-entry stack buffer
+  with heap fallback.
+- ExclusionVolumePathCheck.hpp: add inline is_active() fast-path guard to
+  avoid per-G1-move exclusion check overhead when no exclusion zones exist.
+- GCodeProcessor.hpp/.cpp:
+  - Track inline '@' placeholder presence during process_buffer() and skip
+    unnecessary per-line placeholder scanning in post-processing.
+  - Add zero-copy G0/G1 fast path in process_buffer() with exact integer
+    mantissa double parser (fallback to fast_float::from_chars).
+  - Reuse delta_xyz_sq/delta_xyz in process_G1() and skip redundant planar
+    vector normalizations when z == 0.
+  - Replace per-move std::map lookups and 3x Points full copies in
+    check_multi_extruder_gcode_valid() with online BoundingBox accumulation
+    and last-(object, extruder) caching.
+  - Pre-reserve GCodeFileWriter buffer, add append_single_line(), replace
+    BySize line-shift map with compact piecewise shifts, and add zero-copy
+    G0/G1 pass-through in run_post_process().
+diff --git a/src/libslic3r/GCode/ExclusionVolumePathCheck.hpp b/src/libslic3r/GCode/ExclusionVolumePathCheck.hpp
+index af94ef00..38e9a484 100644
+--- a/src/libslic3r/GCode/ExclusionVolumePathCheck.hpp
++++ b/src/libslic3r/GCode/ExclusionVolumePathCheck.hpp
+@@ -52,6 +52,7 @@ public:
+     void clear();
+ 
+     bool configured() const { return m_configured; }
++    bool is_active() const { return m_configured && !m_result.has_any_conflict && !m_regions_by_extruder.empty(); }
+     const ExclusionVolumePathCheckResult &result() const { return m_result; }
+ 
+     void check_motion(
+diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
+index d97d6901..d40c1f87 100644
+--- a/src/libslic3r/GCode/GCodeProcessor.cpp
++++ b/src/libslic3r/GCode/GCodeProcessor.cpp
+@@ -26,6 +26,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <fast_float/fast_float.h>
+ #include <boost/algorithm/string/case_conv.hpp>
+ #include <boost/algorithm/string/classification.hpp>
+ #include <boost/algorithm/string/constants.hpp>
+@@ -861,7 +862,9 @@ class GCodeFileWriter
+ public:
+     GCodeFileWriter(FilePtr& out, const std::string& out_path, std::vector<size_t>& lines_ends, const char* error_message)
+         : m_out(out), m_out_path(out_path), m_lines_ends(lines_ends), m_error_message(error_message)
+-    {}
++    {
++        m_buffer.reserve(GCodeProcessor::Output_Block_Size + 4096);
++    }
+     ~GCodeFileWriter() { assert(m_buffer.empty() || std::uncaught_exceptions() > 0); }
+ 
+     void append(std::string_view text)
+@@ -869,7 +872,17 @@ public:
+         const size_t text_pos = m_file_pos + m_buffer.size();
+         for (size_t i = text.find('\n'); i != std::string_view::npos; i = text.find('\n', i + 1))
+             m_lines_ends.emplace_back(text_pos + i + 1);
+-        m_buffer += text;
++        m_buffer.append(text.data(), text.size());
++        if (m_buffer.size() >= GCodeProcessor::Output_Block_Size)
++            flush();
++    }
++
++    // Fast path when caller guarantees text is a single line ending with '\n' and containing no earlier '\n'.
++    void append_single_line(std::string_view text)
++    {
++        const size_t text_pos = m_file_pos + m_buffer.size();
++        m_lines_ends.emplace_back(text_pos + text.size());
++        m_buffer.append(text.data(), text.size());
+         if (m_buffer.size() >= GCodeProcessor::Output_Block_Size)
+             flush();
+     }
+@@ -979,6 +992,10 @@ private:
+     // map of gcode line ids from original to final
+     // used to update m_result.moves[].gcode_id
+     std::vector<std::pair<size_t, size_t>> m_gcode_lines_map;
++    // Compact piecewise delta map used in BySize mode (~2 KB instead of ~48 MB).
++    // Each entry {input_line_id, delta} applies to input_line_id and all subsequent lines until the next entry.
++    std::vector<std::pair<size_t, ptrdiff_t>> m_compact_shifts;
++    size_t                                    m_last_input_line{0};
+ 
+     size_t m_times_cache_id{0};
+ 
+@@ -994,13 +1011,36 @@ public:
+     {}
+ #endif // NDEBUG
+ 
++    // Fast path for G0/G1 in BySize mode: no backtrace timestamps needed, and G0/G1 has 0 internal arc lines.
++    void update_g1_fast_bysize(size_t lines_counter)
++    {
++        m_last_input_line = lines_counter;
++    }
++
++    void append_single_line_bysize(std::string_view line)
++    {
++        m_writer.append_single_line(line);
++        ++m_added_lines_counter;
++        const ptrdiff_t delta = ptrdiff_t(m_added_lines_counter) - ptrdiff_t(m_last_input_line);
++        if (m_compact_shifts.empty() || m_compact_shifts.back().second != delta) {
++            if (!m_compact_shifts.empty() && m_compact_shifts.back().first == m_last_input_line)
++                m_compact_shifts.back().second = delta;
++            else
++                m_compact_shifts.emplace_back(m_last_input_line, delta);
++        }
++    }
++
+         // return: number of internal G1 lines (from G2/G3 splitting) processed
+         unsigned int update(const std::string& line, size_t lines_counter, size_t g1_lines_counter)
+     {
+         unsigned int ret = 0;
+-        m_gcode_lines_map.push_back({lines_counter, 0});
++        m_last_input_line = lines_counter;
++        if (m_write_type == EWriteType::ByTime)
++            m_gcode_lines_map.push_back({lines_counter, 0});
+ 
+         const bool is_g2_or_g3 = is_cmd_fast_2char(line, 'G', '2') || is_cmd_fast_2char(line, 'G', '3');
++        if (m_write_type == EWriteType::BySize && !is_g2_or_g3)
++            return ret;
+         if (is_cmd_fast_2char(line, 'G', '1') || is_cmd_fast_2char(line, 'G', '0') ||
+             is_g2_or_g3 || GCodeReader::GCodeLine::cmd_is(line, "G28"))
+             ++g1_lines_counter;
+@@ -1027,7 +1067,7 @@ public:
+             }
+         }
+ 
+-        if (it != m_machines[Normal].g1_times_cache.end() && it->id == g1_lines_counter) {
++        if (m_write_type == EWriteType::ByTime && it != m_machines[Normal].g1_times_cache.end() && it->id == g1_lines_counter) {
+             m_times[Normal] = it->elapsed_time;
+             if (!m_machines[Stealth].g1_times_cache.empty())
+                 m_times[Stealth] = (m_machines[Stealth].g1_times_cache.begin() +
+@@ -1050,12 +1090,23 @@ public:
+             m_statistics.add_line(line.length());
+ #endif // NDEBUG
+             m_size += line.length();
+-        } else
++            ++m_added_lines_counter;
++            if (!ignore_from_move) {
++                assert(!m_gcode_lines_map.empty());
++                m_gcode_lines_map.back().second = m_added_lines_counter;
++            }
++        } else {
+             m_writer.append(line);
+-        ++m_added_lines_counter;
+-        if (!ignore_from_move) {
+-            assert(!m_gcode_lines_map.empty());
+-            m_gcode_lines_map.back().second = m_added_lines_counter;
++            ++m_added_lines_counter;
++            if (!ignore_from_move) {
++                const ptrdiff_t delta = ptrdiff_t(m_added_lines_counter) - ptrdiff_t(m_last_input_line);
++                if (m_compact_shifts.empty() || m_compact_shifts.back().second != delta) {
++                    if (!m_compact_shifts.empty() && m_compact_shifts.back().first == m_last_input_line)
++                        m_compact_shifts.back().second = delta;
++                    else
++                        m_compact_shifts.emplace_back(m_last_input_line, delta);
++                }
++            }
+         }
+     }
+ 
+@@ -1150,6 +1201,21 @@ public:
+ 
+     void synchronize_moves(GCodeProcessorResult& result) const
+     {
++        if (m_write_type == EWriteType::BySize) {
++            if (m_compact_shifts.empty())
++                return;
++            size_t idx = 0;
++            const size_t n = m_compact_shifts.size();
++            for (GCodeProcessorResult::MoveVertex& move : result.moves) {
++                if (move.gcode_id == 0)
++                    continue;
++                while (idx + 1 < n && m_compact_shifts[idx + 1].first <= move.gcode_id)
++                    ++idx;
++                if (m_compact_shifts[idx].first <= move.gcode_id)
++                    move.gcode_id = static_cast<unsigned int>(ptrdiff_t(move.gcode_id) + m_compact_shifts[idx].second);
++            }
++            return;
++        }
+         auto it = m_gcode_lines_map.begin();
+         for (GCodeProcessorResult::MoveVertex& move : result.moves) {
+             while (it != m_gcode_lines_map.end() && it->first < move.gcode_id) {
+@@ -1169,6 +1235,16 @@ public:
+     {
+         if (gcode_id == static_cast<unsigned int>(-1))
+             return gcode_id;
++        if (m_write_type == EWriteType::BySize) {
++            if (m_compact_shifts.empty())
++                return gcode_id;
++            auto it = std::upper_bound(m_compact_shifts.begin(), m_compact_shifts.end(), static_cast<size_t>(gcode_id),
++                [](size_t v, const std::pair<size_t, ptrdiff_t>& e) { return v < e.first; });
++            if (it == m_compact_shifts.begin())
++                return gcode_id;
++            --it;
++            return static_cast<unsigned int>(ptrdiff_t(gcode_id) + it->second);
++        }
+         auto it = std::lower_bound(m_gcode_lines_map.begin(), m_gcode_lines_map.end(), static_cast<size_t>(gcode_id),
+             [](const std::pair<size_t, size_t>& e, size_t v) { return e.first < v; });
+         if (it != m_gcode_lines_map.end() && it->first == static_cast<size_t>(gcode_id))
+@@ -1178,7 +1254,12 @@ public:
+ 
+     size_t get_size() const { return m_size; }
+ 
+-    void reserve(size_t lines_count) { m_gcode_lines_map.reserve(lines_count); }
++    void reserve(size_t lines_count) {
++        if (m_write_type == EWriteType::ByTime)
++            m_gcode_lines_map.reserve(lines_count);
++        else
++            m_compact_shifts.reserve(256);
++    }
+ };
+ 
+ void GCodeProcessor::run_post_process()
+@@ -1792,8 +1873,9 @@ void GCodeProcessor::run_post_process()
+     };
+ 
+     {
+-        // Read the input stream 64kB at a time, extract lines and process them.
+-        std::vector<char> buffer(65536 * 10, 0);
++        const bool fast_bysize_g1 = !m_result.backtrace_enabled && !m_enable_pre_heating && !m_has_inline_placeholder;
++        // Read the input stream in 1 MiB blocks, extract lines and process them.
++        std::vector<char> buffer(1024 * 1024, 0);
+         // Line buffer.
+         assert(gcode_line.empty());
+         for (;;) {
+@@ -1808,6 +1890,20 @@ void GCodeProcessor::run_post_process()
+                 const char  *p_cur    = (it != it_bufend) ? &*it : nullptr;
+                 const size_t avail    = size_t(it_bufend - it);
+                 const char  *p_nl     = avail ? static_cast<const char *>(std::memchr(p_cur, '\n', avail)) : nullptr;
++
++                // Ultra-fast zero-copy path for standard "G1 ..." / "G0 ..." lines (~99% of file).
++                if (fast_bysize_g1 && gcode_line.empty() && p_nl != nullptr &&
++                    size_t(p_nl - p_cur) >= 3 && p_cur[0] == 'G' &&
++                    (p_cur[1] == '1' || p_cur[1] == '0') && p_cur[2] == ' ') {
++                    const size_t line_len = size_t(p_nl - p_cur) + 1;
++                    it += ptrdiff_t(line_len);
++                    ++line_id;
++                    export_line.update_g1_fast_bysize(line_id);
++                    export_line.append_single_line_bysize(std::string_view(p_cur, line_len));
++                    process_line_move(g1_lines_counter++);
++                    continue;
++                }
++
+                 const size_t scan_len = p_nl ? size_t(p_nl - p_cur) : avail;
+                 const char  *p_cr     = scan_len ? static_cast<const char *>(std::memchr(p_cur, '\r', scan_len)) : nullptr;
+                 const char  *p_eol    = p_cr ? p_cr : p_nl;
+@@ -1862,7 +1958,7 @@ void GCodeProcessor::run_post_process()
+                         gcode_line.clear();
+                     if (!processed)
+                         processed = process_used_filament(gcode_line);
+-                    if (!gcode_line.empty())
++                    if (m_has_inline_placeholder && !gcode_line.empty())
+                         process_inline_placeholders(gcode_line);
+                     if (!processed && !is_temporary_decoration(gcode_line)) {
+                         if (is_cmd_fast_2char(gcode_line, 'G', '1') || is_cmd_fast_2char(gcode_line, 'G', '0')) {
+@@ -2999,12 +3095,15 @@ bool GCodeProcessor::check_multi_extruder_gcode_valid(const int
+ 
+     struct GCodePosInfo
+     {
+-        Points pos;
+-        Points pos_custom;
+-        float  max_print_z;
+-        float  max_print_z_custom;
++        BoundingBox bbox;
++        bool        has_pos{ false };
++        float       max_print_z{ 0.0f };
++        float       max_print_z_custom{ 0.0f };
+     };
+-    std::map<int, std::map<int, GCodePosInfo>> gcode_path_pos; // object_id, filament_id, pos
++    std::map<int, std::map<int, GCodePosInfo>> gcode_path_pos; // object_id, filament_id, bbox+max_z
++    int last_obj_id = std::numeric_limits<int>::min();
++    int last_ext_id = std::numeric_limits<int>::min();
++    GCodePosInfo *last_info = nullptr;
+     for (const GCodeProcessorResult::MoveVertex &move : m_result.moves) {
+         // sometimes, the start line extrude was outside the edge of plate a little, this is allowed, so do not include into the gcode_path_pos
+         if (move.type == EMoveType::Extrude /* && move.extrusion_role != ExtrusionRole::erFlush || move.type == EMoveType::Travel*/) {
+@@ -3014,14 +3113,29 @@ bool GCodeProcessor::check_multi_extruder_gcode_valid(const int
+             // original print_z source (the slicer's layer-Z comment) so
+             // non-belt behaviour is bit-for-bit unchanged.
+             const float z_for_height = machine_frame_active ? float(cp.z()) : move.print_z;
++            const int obj_id = move.object_label_id;
++            const int ext_id = int(move.extruder_id);
++            if (obj_id != last_obj_id || ext_id != last_ext_id || last_info == nullptr) {
++                last_obj_id = obj_id;
++                last_ext_id = ext_id;
++                last_info = &gcode_path_pos[obj_id][ext_id];
++            }
+             if (move.extrusion_role == ExtrusionRole::erCustom) {
+-                gcode_path_pos[move.object_label_id][int(move.extruder_id)].pos_custom.emplace_back(to_2d(cp));
+-                gcode_path_pos[move.object_label_id][int(move.extruder_id)].max_print_z_custom =
+-                    std::max(gcode_path_pos[move.object_label_id][int(move.extruder_id)].max_print_z_custom, z_for_height);
++                last_info->max_print_z_custom = std::max(last_info->max_print_z_custom, z_for_height);
+             } else {
+-                gcode_path_pos[move.object_label_id][int(move.extruder_id)].pos.emplace_back(to_2d(cp));
+-                gcode_path_pos[move.object_label_id][int(move.extruder_id)].max_print_z = std::max(gcode_path_pos[move.object_label_id][int(move.extruder_id)].max_print_z,
+-                                                                                                   z_for_height);
++                const Point pt = to_2d(cp);
++                if (!last_info->has_pos) {
++                    last_info->bbox.min = pt;
++                    last_info->bbox.max = pt;
++                    last_info->bbox.defined = true;
++                    last_info->has_pos = true;
++                } else {
++                    if (pt.x() < last_info->bbox.min.x()) last_info->bbox.min.x() = pt.x();
++                    if (pt.y() < last_info->bbox.min.y()) last_info->bbox.min.y() = pt.y();
++                    if (pt.x() > last_info->bbox.max.x()) last_info->bbox.max.x() = pt.x();
++                    if (pt.y() > last_info->bbox.max.y()) last_info->bbox.max.y() = pt.y();
++                }
++                last_info->max_print_z = std::max(last_info->max_print_z, z_for_height);
+             }
+         }
+     }
+@@ -3063,11 +3177,8 @@ bool GCodeProcessor::check_multi_extruder_gcode_valid(const int
+             // filament's extruder, so leave that filament unchecked.
+             if (extruder_id < 0)
+                 continue;
+-            Points iter_points;//temp points
+-            iter_points.insert(iter_points.end(), iter->second.pos.begin(), iter->second.pos.end());// put object/wipetower extrude position in
+-            Polygon     path_poly(iter_points);
+-            if (path_poly.empty()) continue;
+-            BoundingBox bbox = path_poly.bounding_box();
++            if (!iter->second.has_pos) continue;
++            const BoundingBox &bbox = iter->second.bbox;
+             if (plate_printable_bbox.defined) {
+                 if (!plate_printable_bbox.contains(bbox)) { // out of the bed area
+                     m_result.gcode_check_result.error_code |= (1<<2);
+@@ -3778,6 +3889,7 @@ void GCodeProcessor::reset()
+ 
+     m_line_id = 0;
+     m_last_line_id = 0;
++    m_has_inline_placeholder = false;
+     m_feedrate = 0.0f;
+     m_width = 0.0f;
+     m_height = 0.0f;
+@@ -3965,11 +4077,131 @@ void GCodeProcessor::initialize(const std::string& filename)
+     m_result.id = ++s_result_id;
+ }
+ 
++namespace {
++inline const char *fast_parse_gcode_double(const char *c, const char *end, double &out)
++{
++    const char *p = c;
++    bool neg = false;
++    if (p < end && (*p == '-' || *p == '+')) {
++        neg = (*p == '-');
++        ++p;
++    }
++    uint64_t mant = 0;
++    int digits = 0;
++    int frac_digits = 0;
++    while (p < end && static_cast<unsigned char>(*p - '0') < 10u) {
++        if (digits < 15) {
++            mant = mant * 10u + static_cast<uint64_t>(*p - '0');
++            ++digits;
++        } else {
++            digits = 16;
++            break;
++        }
++        ++p;
++    }
++    if (digits < 16 && p < end && *p == '.') {
++        ++p;
++        while (p < end && static_cast<unsigned char>(*p - '0') < 10u) {
++            if (digits < 15) {
++                mant = mant * 10u + static_cast<uint64_t>(*p - '0');
++                ++digits;
++                ++frac_digits;
++            } else {
++                digits = 16;
++                break;
++            }
++            ++p;
++        }
++    }
++    if (digits > 0 && digits <= 15 &&
++        (p == end || (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ';'))) {
++        static constexpr double kPow10[16] = {
++            1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7,
++            1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15
++        };
++        const double v = (frac_digits == 0) ? double(mant) : (double(mant) / kPow10[frac_digits]);
++        out = neg ? -v : v;
++        return p;
++    }
++    auto [pend, ec] = fast_float::from_chars(c, end, out);
++    return pend;
++}
++} // namespace
++
+ void GCodeProcessor::process_buffer(const char *ptr, size_t len)
+ {
+-    m_parser.parse_buffer(ptr, len, m_parser_gline, [this](GCodeReader&, const GCodeReader::GCodeLine& line) {
++    if (ptr == nullptr || len == 0)
++        return;
++    if (!m_has_inline_placeholder && std::memchr(ptr, '@', len) != nullptr)
++        m_has_inline_placeholder = true;
++
++    const char *cur = ptr;
++    const char *const end = ptr + len;
++    const bool klipper_precise = (m_flavor == gcfKlipper);
++    auto line_cb = [this](GCodeReader&, const GCodeReader::GCodeLine& line) {
+         this->process_gcode_line(line, false);
+-    });
++    };
++
++    while (cur < end && *cur != 0) {
++        // Fast path for standard "G1 ..." / "G0 ..." lines (~99% of emitted G-code):
++        // bypass GCodeLine::m_raw string copy, cmd() scanning, and update_coordinates().
++        if (cur + 3 <= end && cur[0] == 'G' && (cur[1] == '1' || cur[1] == '0') && cur[2] == ' ') {
++            const char *c = cur + 3;
++            std::array<std::optional<double>, 4> g1_axes = { std::nullopt, std::nullopt, std::nullopt, std::nullopt };
++            std::optional<double> g1_feedrate = std::nullopt;
++            while (c < end) {
++                while (c < end && (*c == ' ' || *c == '\t'))
++                    ++c;
++                if (c >= end || *c == '\n' || *c == '\r' || *c == ';' || *c == '\0')
++                    break;
++                const char ch = *c;
++                int axis = -1;
++                if (ch == 'X') axis = X;
++                else if (ch == 'Y') axis = Y;
++                else if (ch == 'Z') axis = Z;
++                else if (ch == 'E') axis = E;
++                else if (ch == 'F') axis = 4;
++                if (axis >= 0) {
++                    ++c;
++                    double v = 0.0;
++                    const char *pend = fast_parse_gcode_double(c, end, v);
++                    if (pend != c && (pend == end || *pend == ' ' || *pend == '\t' || *pend == '\r' || *pend == '\n' || *pend == ';' || *pend == '\0')) {
++                        const double stored = klipper_precise ? v : double(float(v));
++                        if (axis < 4)
++                            g1_axes[axis] = stored;
++                        else
++                            g1_feedrate = stored;
++                        c = pend;
++                    } else {
++                        while (c < end && *c != ' ' && *c != '\t' && *c != '\r' && *c != '\n' && *c != ';' && *c != '\0')
++                            ++c;
++                    }
++                } else {
++                    while (c < end && *c != ' ' && *c != '\t' && *c != '\r' && *c != '\n' && *c != ';' && *c != '\0')
++                        ++c;
++                }
++            }
++            // Advance past end of line.
++            if (c < end && *c != '\n' && *c != '\r' && *c != '\0') {
++                const char *nl = static_cast<const char *>(std::memchr(c, '\n', size_t(end - c)));
++                c = nl ? (nl + 1) : end;
++            } else {
++                if (c < end && *c == '\r') ++c;
++                if (c < end && *c == '\n') ++c;
++            }
++            cur = c;
++            ++m_line_id;
++            m_start_position = m_end_position;
++            process_G1(g1_axes, g1_feedrate);
++            continue;
++        }
++
++        // Fallback to full GCodeReader for comments, M-codes, G2/G3, G92, T, etc.
++        const char *nl = static_cast<const char *>(std::memchr(cur, '\n', size_t(end - cur)));
++        const char *next = nl ? (nl + 1) : end;
++        m_parser_gline.reset();
++        cur = m_parser.parse_line(cur, next, m_parser_gline, line_cb);
++    }
+ }
+ 
+ void GCodeProcessor::process_buffer(const std::string &buffer)
+@@ -5332,10 +5564,11 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+         return;
+ 
+     EMoveType type = move_type(delta_pos);
+-    const float delta_xyz = std::sqrt(sqr(delta_pos[X]) + sqr(delta_pos[Y]) + sqr(delta_pos[Z]));
++    const float delta_xyz_sq = sqr(delta_pos[X]) + sqr(delta_pos[Y]) + sqr(delta_pos[Z]);
++    const float delta_xyz = (delta_xyz_sq > 0.0f) ? std::sqrt(delta_xyz_sq) : 0.0f;
+     m_travel_dist = delta_xyz;
+ 
+-    if (!m_processing_homing_move) {
++    if (!m_processing_homing_move && m_exclusion_volume_path_checker.is_active()) {
+         std::optional<ExclusionVolumeMotionType> exclusion_motion_type;
+         switch (type) {
+         case EMoveType::Travel:
+@@ -5444,18 +5677,24 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+     }
+ 
+     // time estimate section
+-    auto move_length = [](const AxisCoords& delta_pos) {
+-        float sq_xyz_length = sqr(delta_pos[X]) + sqr(delta_pos[Y]) + sqr(delta_pos[Z]);
+-        return (sq_xyz_length > 0.0f) ? std::sqrt(sq_xyz_length) : std::abs(delta_pos[E]);
+-    };
+-
+-    auto is_extrusion_only_move = [](const AxisCoords& delta_pos) {
+-        return delta_pos[X] == 0.0f && delta_pos[Y] == 0.0f && delta_pos[Z] == 0.0f && delta_pos[E] != 0.0f;
+-    };
+-
+-    float distance = move_length(delta_pos);
++    const bool extrusion_only = (delta_xyz_sq == 0.0f && delta_pos[E] != 0.0f);
++    const float distance = (delta_xyz_sq > 0.0f) ? delta_xyz : std::abs(delta_pos[E]);
+     assert(distance != 0.0f);
+-    float inv_distance = 1.0f / distance;
++    const float inv_distance = 1.0f / distance;
++
++    const Vec3f dir_xyz = extrusion_only
++        ? Vec3f(static_cast<float>(delta_pos[X]), static_cast<float>(delta_pos[Y]), static_cast<float>(delta_pos[Z]))
++        : Vec3f(static_cast<float>(delta_pos[X]) / delta_xyz,
++                static_cast<float>(delta_pos[Y]) / delta_xyz,
++                static_cast<float>(delta_pos[Z]) / delta_xyz);
++    const float len4_sq = delta_xyz_sq + sqr(delta_pos[E]);
++    const float len4 = (len4_sq > 0.0f) ? std::sqrt(len4_sq) : 0.0f;
++    const Vec4f jd_unit_vec_val = (len4 > 0.0f)
++        ? Vec4f(static_cast<float>(delta_pos[X]) / len4,
++                static_cast<float>(delta_pos[Y]) / len4,
++                static_cast<float>(delta_pos[Z]) / len4,
++                static_cast<float>(delta_pos[E]) / len4)
++        : Vec4f(0.0f, 0.0f, 0.0f, 0.0f);
+ 
+     for (size_t i = 0; i < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++i) {
+         TimeMachine& machine = m_time_processor.machines[i];
+@@ -5471,15 +5710,9 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+             minimum_feedrate(static_cast<PrintEstimatedStatistics::ETimeMode>(i), m_feedrate);
+ 
+         //BBS: calculeta enter and exit direction
+-        curr.enter_direction = { static_cast<float>(delta_pos[X]), static_cast<float>(delta_pos[Y]), static_cast<float>(delta_pos[Z]) };
+-        float norm = curr.enter_direction.norm();
+-        if (!is_extrusion_only_move(delta_pos))
+-            curr.enter_direction = curr.enter_direction / norm;
+-        curr.exit_direction = curr.enter_direction;
+-        curr.jd_unit_vec = Vec4f(static_cast<float>(delta_pos[X]),
+-                                 static_cast<float>(delta_pos[Y]),
+-                                 static_cast<float>(delta_pos[Z]),
+-                                 static_cast<float>(delta_pos[E])).normalized();
++        curr.enter_direction = dir_xyz;
++        curr.exit_direction = dir_xyz;
++        curr.jd_unit_vec = jd_unit_vec_val;
+ 
+         TimeBlock block;
+         block.move_type = type;
+@@ -5501,16 +5734,22 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+         if (m_flavor != gcfKlipper && (prev.exit_direction(0) != 0.0f || prev.exit_direction(1) != 0.0f) &&
+             (curr.enter_direction(0) != 0.0f || curr.enter_direction(1) != 0.0f)) {
+             Vec3f v1 = prev.exit_direction;
+-            v1(2, 0) = 0.0f;
+-            v1.normalize();
++            if (v1(2, 0) != 0.0f) {
++                v1(2, 0) = 0.0f;
++                v1.normalize();
++            }
+             Vec3f v2 = curr.enter_direction;
+-            v2(2, 0) = 0.0f;
+-            v2.normalize();
+-            float norm_diff = (v2 - v1).norm();
++            if (v2(2, 0) != 0.0f) {
++                v2(2, 0) = 0.0f;
++                v2.normalize();
++            }
++            const float dx12 = v2(0) - v1(0);
++            const float dy12 = v2(1) - v1(1);
++            const float norm_diff_sq = dx12 * dx12 + dy12 * dy12;
+             //BBS: don't need to consider limitation of centripetal acceleration
+             //when angle changing is larger than 28.96 degree or two lines are almost collinear.
+             //Attention!!! these two value must be same with MC side.
+-            if (norm_diff < 0.5f && norm_diff > 0.00001f) {
++            if (norm_diff_sq < 0.25f && norm_diff_sq > 1e-10f) {
+                 //BBS: calculate angle
+                 float dot = v1(0) * v2(0) + v1(1) * v2(1);
+                 float cross = v1(0) * v2(1) - v1(1) * v2(0);
+@@ -5522,7 +5761,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+             }
+         }
+ 
+-        if (m_flavor == gcfKlipper && !is_extrusion_only_move(delta_pos)) {
++        if (m_flavor == gcfKlipper && !extrusion_only) {
+             const float max_velocity = get_axis_max_feedrate(static_cast<PrintEstimatedStatistics::ETimeMode>(i), X, m_machine_config_idx);
+             if (max_velocity > 0.0f)
+                 curr.feedrate = std::min(curr.feedrate, max_velocity);
+@@ -5558,7 +5797,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+ 
+         // calculates block acceleration
+         float acceleration;
+-        if (m_flavor == gcfKlipper && is_extrusion_only_move(delta_pos)) {
++        if (m_flavor == gcfKlipper && extrusion_only) {
+             // Klipper's max_extrude_only_accel. machine_max_acceleration_e is optional and some
+             // shipped profiles leave it at 0, so keep the non-zero retract fallback.
+             acceleration = get_axis_max_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i), E, m_machine_config_idx);
+@@ -5568,7 +5807,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+             acceleration =
+                 (m_flavor == gcfKlipper) ? get_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i)) :
+                 (type == EMoveType::Travel) ? get_travel_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i)) :
+-                (is_extrusion_only_move(delta_pos) ?
++                (extrusion_only ?
+                     get_retract_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i)) :
+                     get_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i)));
+ 
+diff --git a/src/libslic3r/GCode/GCodeProcessor.hpp b/src/libslic3r/GCode/GCodeProcessor.hpp
+index 6c2a0abe..ccb2d7d3 100644
+--- a/src/libslic3r/GCode/GCodeProcessor.hpp
++++ b/src/libslic3r/GCode/GCodeProcessor.hpp
+@@ -1361,6 +1361,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
+         float m_zero_layer_height; // mm
+         bool m_processing_start_custom_gcode;
+         bool m_in_config_block;
++        bool m_has_inline_placeholder{ false };
+         unsigned int m_g1_line_id;
+         unsigned int m_layer_id;
+         CpColor m_cp_color;
+diff --git a/src/libslic3r/MultiPoint.cpp b/src/libslic3r/MultiPoint.cpp
+index cda57c6c..626cc0dd 100644
+--- a/src/libslic3r/MultiPoint.cpp
++++ b/src/libslic3r/MultiPoint.cpp
+@@ -185,18 +185,50 @@ Points MultiPoint::_douglas_peucker(const Points &pts, const double tolerance)
+         result_pts.emplace_back(*anchor);
+         if (anchor_idx != floater_idx) {
+             assert(pts.size() > 1);
+-            std::vector<size_t> dpStack;
+-            dpStack.reserve(pts.size());
+-            dpStack.emplace_back(floater_idx);
++            size_t small_stack[256];
++            std::vector<size_t> heap_stack;
++            size_t *stack_ptr = small_stack;
++            if (pts.size() > 256) {
++                heap_stack.resize(pts.size());
++                stack_ptr = heap_stack.data();
++            }
++            size_t stack_top = 0;
++            stack_ptr[stack_top++] = floater_idx;
+             for (;;) {
+                 double max_dist_sq  = 0.0;
+                 size_t furthest_idx = anchor_idx;
+-                // find point furthest from line seg created by (anchor, floater) and note it
+-                for (size_t i = anchor_idx + 1; i < floater_idx; ++ i) {
+-                    double dist_sq = Line::distance_to_squared(pts[i], *anchor, *floater);
+-                    if (dist_sq > max_dist_sq) {
+-                        max_dist_sq  = dist_sq;
+-                        furthest_idx = i;
++                if (floater_idx > anchor_idx + 1) {
++                    const Point a = *anchor;
++                    const Point b = *floater;
++                    const Vec2d v = (b - a).cast<double>();
++                    const double l2 = v.squaredNorm();
++                    if (l2 == 0.0) {
++                        for (size_t i = anchor_idx + 1; i < floater_idx; ++i) {
++                            const double dist_sq = (pts[i] - a).cast<double>().squaredNorm();
++                            if (dist_sq > max_dist_sq) {
++                                max_dist_sq  = dist_sq;
++                                furthest_idx = i;
++                            }
++                        }
++                    } else {
++                        for (size_t i = anchor_idx + 1; i < floater_idx; ++i) {
++                            const Vec2d va = (pts[i] - a).cast<double>();
++                            const double dot = va.dot(v);
++                            double dist_sq;
++                            if (dot <= 0.0) {
++                                dist_sq = va.squaredNorm();
++                            } else {
++                                const double t = dot / l2;
++                                if (t >= 1.0)
++                                    dist_sq = (pts[i] - b).cast<double>().squaredNorm();
++                                else
++                                    dist_sq = (t * v - va).squaredNorm();
++                            }
++                            if (dist_sq > max_dist_sq) {
++                                max_dist_sq  = dist_sq;
++                                furthest_idx = i;
++                            }
++                        }
+                     }
+                 }
+                 // remove point if less than tolerance
+@@ -204,14 +236,14 @@ Points MultiPoint::_douglas_peucker(const Points &pts, const double tolerance)
+                     result_pts.emplace_back(*floater);
+                     anchor_idx = floater_idx;
+                     anchor     = floater;
+-                    assert(dpStack.back() == floater_idx);
+-                    dpStack.pop_back();
+-                    if (dpStack.empty())
++                    assert(stack_ptr[stack_top - 1] == floater_idx);
++                    --stack_top;
++                    if (stack_top == 0)
+                         break;
+-                    floater_idx = dpStack.back();
++                    floater_idx = stack_ptr[stack_top - 1];
+                 } else {
+                     floater_idx = furthest_idx;
+-                    dpStack.emplace_back(floater_idx);
++                    stack_ptr[stack_top++] = floater_idx;
+                 }
+                 floater = &pts[floater_idx];
+             }
+@@ -487,18 +519,50 @@ Points3 MultiPoint3::_douglas_peucker(const Points3& pts, double tolerance)
+         result_pts.emplace_back(*anchor);
+         if (anchor_idx != floater_idx) {
+             assert(pts.size() > 1);
+-            std::vector<size_t> dpStack;
+-            dpStack.reserve(pts.size());
+-            dpStack.emplace_back(floater_idx);
++            size_t small_stack[256];
++            std::vector<size_t> heap_stack;
++            size_t *stack_ptr = small_stack;
++            if (pts.size() > 256) {
++                heap_stack.resize(pts.size());
++                stack_ptr = heap_stack.data();
++            }
++            size_t stack_top = 0;
++            stack_ptr[stack_top++] = floater_idx;
+             for (;;) {
+                 double max_dist_sq  = 0.0;
+                 size_t furthest_idx = anchor_idx;
+-                // find point furthest from line seg created by (anchor, floater) and note it
+-                for (size_t i = anchor_idx + 1; i < floater_idx; ++i) {
+-                    double dist_sq = Line3::distance_to_squared(pts[i], *anchor, *floater);
+-                    if (dist_sq > max_dist_sq) {
+-                        max_dist_sq  = dist_sq;
+-                        furthest_idx = i;
++                if (floater_idx > anchor_idx + 1) {
++                    const Point3 a = *anchor;
++                    const Point3 b = *floater;
++                    const Vec3d v = (b - a).cast<double>();
++                    const double l2 = v.squaredNorm();
++                    if (l2 == 0.0) {
++                        for (size_t i = anchor_idx + 1; i < floater_idx; ++i) {
++                            const double dist_sq = (pts[i] - a).cast<double>().squaredNorm();
++                            if (dist_sq > max_dist_sq) {
++                                max_dist_sq  = dist_sq;
++                                furthest_idx = i;
++                            }
++                        }
++                    } else {
++                        for (size_t i = anchor_idx + 1; i < floater_idx; ++i) {
++                            const Vec3d va = (pts[i] - a).cast<double>();
++                            const double dot = va.dot(v);
++                            double dist_sq;
++                            if (dot <= 0.0) {
++                                dist_sq = va.squaredNorm();
++                            } else {
++                                const double t = dot / l2;
++                                if (t >= 1.0)
++                                    dist_sq = (pts[i] - b).cast<double>().squaredNorm();
++                                else
++                                    dist_sq = (t * v - va).squaredNorm();
++                            }
++                            if (dist_sq > max_dist_sq) {
++                                max_dist_sq  = dist_sq;
++                                furthest_idx = i;
++                            }
++                        }
+                     }
+                 }
+                 // remove point if less than tolerance
+@@ -506,14 +570,14 @@ Points3 MultiPoint3::_douglas_peucker(const Points3& pts, double tolerance)
+                     result_pts.emplace_back(*floater);
+                     anchor_idx = floater_idx;
+                     anchor     = floater;
+-                    assert(dpStack.back() == floater_idx);
+-                    dpStack.pop_back();
+-                    if (dpStack.empty())
++                    assert(stack_ptr[stack_top - 1] == floater_idx);
++                    --stack_top;
++                    if (stack_top == 0)
+                         break;
+-                    floater_idx = dpStack.back();
++                    floater_idx = stack_ptr[stack_top - 1];
+                 } else {
+                     floater_idx = furthest_idx;
+-                    dpStack.emplace_back(floater_idx);
++                    stack_ptr[stack_top++] = floater_idx;
+                 }
+                 floater = &pts[floater_idx];
+             }
