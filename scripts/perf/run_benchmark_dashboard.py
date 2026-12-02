@@ -1840,7 +1840,7 @@ def render_markdown(report: dict[str, Any], baseline: dict[str, Any] | None, out
     md.append(f"| **G-code Preview & Threading** | Coupled CPU tube extrusion + GL canvas thread rebuilds | Dedicated **Qt Quick Render Thread**, `mmap` G-code parser, **32B/seg GPU-instanced preview** (`gcode_instanced`), O(1) UBO LUT recolor | **Shipped (P1)**: {p1_parse_x}, O(1) {fmt_ms(m400.get('preview_recolor_ms'))} mode recolor |")
     md.append(f"| **3D Picking & Fast Import** | Single-threaded STL load + per-volume AABB raycaster | **`mmap` + TBB 64-bucket binary STL loader**, O(1) bed centering & **Parallel Binned-SAH BVH** ({fmt_ms(m5m.get('pick_ray_p50_ms'))}/ray) | **Shipped (P4)**: {p4_x}, zero hover UI freeze |")
     md.append(f"| **UI / HiDPI & Cold Startup** | wxWidgets CPU paint + partial WebView | **100% Native GPU-composited QML** + on-demand lazy dialogs (`CxDialogHost`) + native platform monospace font | **Shipped (P3)**: {p3_stat} |")
-    md.append("| **Slicing Engine & Multi-Plate** | Upstream `libslic3r` (`2.5.3`) sequential plate slicing | Upstream `libslic3r` (`2.4.0-dev` base) + **30 Hz UI throttle** + **pipelined multi-plate batch** (`startSliceAllPlates`) | **Shipped (P5)**: Next target `80% G-code` formatting speedup |")
+    md.append("| **Slicing Engine & Multi-Plate** | Upstream `libslic3r` (`2.5.3`) sequential plate slicing | Upstream `libslic3r` (`v2.5.0` pin `40ecc66f`) + patches `0021`–`0024` (Clipper2 clustering, NEON BVH4, SupportGrid, G-code export) + **30 Hz UI throttle** + **pipelined multi-plate batch** (`startSliceAllPlates`) | **Shipped (P5 + `0021`–`0024`)**: 5/5 sweep vs OrcaSlicer `2.5.3` (1.20x–2.35x faster, lower peak RSS) |")
     md.append("")
 
     md.append("## 4. Unified Apples-to-Apples Head-to-Head (`OWzx-CLI` vs `OrcaSlicer`)")
@@ -1935,7 +1935,7 @@ def render_markdown(report: dict[str, Any], baseline: dict[str, Any] | None, out
 
     md.append("## 6. OWzx Slicing Progress-Bar Stages Breakdown (`5% → 80%`)")
     md.append("")
-    md.append("Measured directly from `SliceService::sliceStepTimeline()` across the **8 user-visible bottom progress-bar slicing phases** (`libslic3r`), isolating **`80% Generating G-code` (`46%–89%` of slice time)** as the primary target for future engine optimization:")
+    md.append("Measured directly from `SliceService::sliceStepTimeline()` across the **8 user-visible bottom progress-bar slicing phases** (`libslic3r` with engine patches `0021`–`0024`):")
     md.append("")
     md.append("| Workload | `5%` Mesh (`网格分层`) | `15%` Walls (`内外墙`) | `25%` Infill Reg (`填充区域`) | `35%` Infill Path (`填充路径`) | `50%` Support (`生成支撑`) | `70%` Skirt (`裙边`) | `75%` Optimize (`优化路径`) | `80%` G-code (`生成G-code`) | Total Engine Slice / Preview |")
     md.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
