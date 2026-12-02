@@ -35,7 +35,7 @@ Captured directly from live `OWzxSlicer` (`Release`, `QRhi Metal` backend on App
 | 5M-Triangle Sphere · QRhi Studio PBR | GPU-Instanced G-code Preview (373k+ segs) | Overhang Tower · Textured K1C PEI Plate |
 |---|---|---|
 | ![5M Sphere Metal Viewport](docs/assets/showcase/prepare_5m_metal.png) | ![Instanced G-code Preview Metal](docs/assets/showcase/preview_instanced_metal.png) | ![Overhang Tower Metal Viewport](docs/assets/showcase/prepare_tower_metal.png) |
-| Chunked GPU cache + frustum-culled instancing + Studio PBR & soft ground shadow + spatial LOD1 (`56.1 FPS` orbit, `0.25 ms` p50). | `mmap` parser + **32 B/seg** hardware instancing (`gcode_instanced`) + **O(1)** UBO LUT mode recolor (`7.8 us`–`25.0 us`). | Native QML workspace + Creality K1C PEI plate + parallel Binned-SAH BVH 3D picking (`0.8 us`–`3.7 us` p50/ray). |
+| Chunked GPU cache + frustum-culled instancing + Studio PBR & soft ground shadow + spatial LOD1 (`58.4 FPS` orbit, `0.25 ms` p50). | `mmap` parser + **32 B/seg** hardware instancing (`gcode_instanced`) + **O(1)** UBO LUT mode recolor (`8.0 us`–`9.5 us`). | Native QML workspace + Creality K1C PEI plate + parallel Binned-SAH BVH 3D picking (`0.7 us`–`3.1 us` p50/ray). |
 
 ---
 
@@ -50,7 +50,7 @@ To cover every stage of the desktop slicing pipeline — ultra-high triangle cou
 | `tower` | **Overhang Tower** (`bench_overhang_tower.stl`) | [`gen_benchmark_models.py`](scripts/perf/gen_benchmark_models.py) | 230,400 tris, 200 overhanging levels (`enable_support=1`, **500 layers**) | **`50% Generating support`** + `80% Generating G-code` |
 | `jumbo` | **Jumbo 196mm Block** (`bench_jumbo_200mm.stl`) | [`gen_benchmark_models.py`](scripts/perf/gen_benchmark_models.py) | `196×196×96 mm` full-bed stepped block (**480 layers**) | `25%/35% Infill`, `70% Skirt`, **`80% Generating G-code`** |
 | `grid` | **20x100k Island Grid** (`bench_grid_20x100k.stl`) | [`gen_benchmark_models.py`](scripts/perf/gen_benchmark_models.py) | 20 disjoint `100k` shells across full bed (`2M` tris, **180 layers**) | `5% Slicing mesh`, `15% Walls`, `75% Optimize`, SAH BVH picking |
-| `2m` / `5m` | **2M & 5M Ultra-Dense Spheres** | [`gen_benchmark_models.py`](scripts/perf/gen_benchmark_models.py) | `2M` tris (`96 MB`) & `5M` tris (`238 MB` binary STL) | `mmap`+TBB STL load (`19.05x faster` on 5M), chunked GPU cache & LOD1 |
+| `2m` / `5m` | **2M & 5M Ultra-Dense Spheres** | [`gen_benchmark_models.py`](scripts/perf/gen_benchmark_models.py) | `2M` tris (`96 MB`) & `5M` tris (`238 MB` binary STL) | `mmap`+TBB STL load (`17.91x faster` on 5M), chunked GPU cache & LOD1 |
 | `multiplate` | **4-Plate Batch** (`bench_multiplate_4x.3mf`) | Exported by [`PerfBench`](tests/PerfBench.cpp) | Plate 0 `400k` + Plate 1 `tower` + Plate 2 `OrcaSliced` + Plate 3 `grid` (`1,372` layers) | `SliceService::startSliceAllPlates` pipelined batch + 4-plate preview |
 
 ---
@@ -65,25 +65,25 @@ Measured strictly **1-by-1 sequentially** on **`macOS 27.0 arm64` (`Apple M6`, 1
 
 | Model / 测试模型 | OWzx-CLI Import | OrcaSlicer `2.5.3` Import | Import Speedup (导入提速) | OWzx Peak RSS | Orca Peak RSS | Memory Saved (节省内存) |
 |---|---:|---:|---|---:|---:|---|
-| **5M Sphere** (`238 MB`) | **`400.4 ms`** | `7,629 ms` (`7.63s`) | **19.05x faster** (`-94.8%`) | **`579.6 MiB`** | `2,284.0 MiB` | **-74.6%** (`1,704.4 MiB` saved) |
-| **2M Sphere** (`96 MB`) | **`268.1 ms`** | `2,881 ms` (`2.88s`) | **10.75x faster** (`-90.7%`) | **`317.5 MiB`** | `1,145.7 MiB` | **-72.3%** (`828.2 MiB` saved) |
-| **400k Sphere** (`19 MB`) | **`214.4 ms`** | `567.0 ms` | **2.64x faster** (`-62.2%`) | **`120.2 MiB`** | `294.3 MiB` | **-59.2%** (`174.1 MiB` saved) |
-| **20x100k Grid** (`2M` tris) | **`263.6 ms`** | `499.6 ms` | **1.90x faster** (`-47.2%`) | **`307.4 MiB`** | `573.0 MiB` | **-46.4%** (`265.6 MiB` saved) |
-| **Overhang Tower** (`230k`) | `243.9 ms` *(in-proc `42 ms`)* | `114.3 ms` | Qt CLI boot overhead on tiny STL | `137.0 MiB` | `107.1 MiB` | — |
-| **Jumbo 196mm** (`20k`) | `219.1 ms` *(in-proc `4 ms`)* | `60.9 ms` | Qt CLI boot overhead on tiny STL | `88.1 MiB` | `58.1 MiB` | — |
-| **Orca Mascot** (`3MF`, 3.0 MB) | `649.0 ms` | `454.8 ms` | `+42.7%` | `174.7 MiB` | `130.8 MiB` | — |
+| **5M Sphere** (`238 MB`) | **`399.5 ms`** | `7,155 ms` (`7.15s`) | **17.91x faster** (`-94.4%`) | **`575.4 MiB`** | `2,356.7 MiB` | **-75.6%** (`1,781.3 MiB` saved) |
+| **2M Sphere** (`96 MB`) | **`279.5 ms`** | `2,697 ms` (`2.70s`) | **9.65x faster** (`-89.6%`) | **`316.6 MiB`** | `1,221.1 MiB` | **-74.1%** (`904.5 MiB` saved) |
+| **400k Sphere** (`19 MB`) | **`219.9 ms`** | `570.6 ms` | **2.59x faster** (`-61.5%`) | **`123.4 MiB`** | `296.3 MiB` | **-58.4%** (`172.9 MiB` saved) |
+| **20x100k Grid** (`2M` tris) | **`270.8 ms`** | `491.0 ms` | **1.81x faster** (`-44.8%`) | **`306.7 MiB`** | `573.1 MiB` | **-46.5%** (`266.4 MiB` saved) |
+| **Overhang Tower** (`230k`) | `244.7 ms` *(in-proc `45 ms`)* | `116.0 ms` | Qt CLI boot overhead on tiny STL | `136.8 MiB` | `107.0 MiB` | — |
+| **Jumbo 196mm** (`20k`) | `203.0 ms` *(in-proc `6 ms`)* | `64.2 ms` | Qt CLI boot overhead on tiny STL | `89.5 MiB` | `58.1 MiB` | — |
+| **Orca Mascot** (`3MF`, 3.0 MB) | `634.2 ms` | `449.9 ms` | `+41.0%` | `173.2 MiB` | `130.6 MiB` | — |
 
 ### B. Unified End-to-End CLI Slice (`Import + Slice`, Identical Layers & 0.4mm Profile)
 
 | Scenario / 场景 | Layers (OWzx / Orca) | OWzx Total (`est. slice`) | OrcaSlicer Total (`est. slice`) | End-to-End Delta | G-code Size (OWzx / Orca) | Peak RSS (OWzx / Orca) |
 |---|---|---:|---:|---|---|---|
-| **400k Sphere** | **`500` / `500`** | **`800.7 ms`** (`~586 ms`) | `1,074 ms` (`~507 ms`) | **-25.4% (`1.34x faster`)** | `9.13 MB` / `8.73 MB` | **`387.5 MiB`** / `463.9 MiB` |
-| **Overhang Tower** (`support=1`) | **`500` / `500`** | `1,613 ms` (**`~1,370 ms`**) | `1,488 ms` (`~1,374 ms`) | Pure slice **tied** (`+8.4%` CLI) | `18.68 MB` / `16.70 MB` | **`534.1 MiB`** / `535.1 MiB` |
-| **Jumbo 196mm** | **`480` / `480`** | `936.1 ms` (**`~717 ms`**) | `810.5 ms` (`~750 ms`) | Pure slice **-4.4% faster** (`+15.5%` CLI) | `17.43 MB` / `16.18 MB` | `498.2 MiB` / `495.0 MiB` |
-| **20x100k Grid** (`2M` tris) | **`180` / `180`** | `3,310 ms` (`~3,047 ms`) | `3,081 ms` (`~2,581 ms`) | `+7.4%` | `37.65 MB` / `35.40 MB` | `1,273.4 MiB` / `1,232.5 MiB` |
-| **Orca Mascot** (`Real 3MF`) | **`276` / `276`** | `2,373 ms` (`~1,724 ms`) | `2,144 ms` (`~1,690 ms`) | Pure slice **+2.0%** (`+10.7%` CLI) | `10.60 MB` / `9.65 MB` | `467.2 MiB` / `446.9 MiB` |
+| **400k Sphere** | **`500` / `500`** | **`750.1 ms`** (`~530 ms`) | `1,021 ms` (`~450 ms`) | **-26.5% (`1.36x faster`)** | `9.13 MB` / `8.73 MB` | **`384.5 MiB`** / `462.5 MiB` |
+| **Overhang Tower** (`support=1`) | **`500` / `500`** | **`939.8 ms`** (**`~695 ms`**) | `1,437 ms` (`~1,321 ms`) | **-34.6% (`1.53x faster`)** · pure slice **1.90x** | `18.67 MB` / `16.70 MB` | **`515.2 MiB`** / `534.8 MiB` |
+| **Jumbo 196mm** | **`480` / `480`** | **`503.4 ms`** (**`~300 ms`**) | `763.1 ms` (`~699 ms`) | **-34.0% (`1.52x faster`)** · pure slice **2.33x** | `17.43 MB` / `16.18 MB` | **`381.3 MiB`** / `495.3 MiB` |
+| **20x100k Grid** (`2M` tris) | **`180` / `180`** | `3,035 ms` (`~2,764 ms`) | `2,932 ms` (`~2,441 ms`) | `+3.5%` | `37.65 MB` / `35.40 MB` | **`1,267.7 MiB`** / `1,283.8 MiB` |
+| **Orca Mascot** (`Real 3MF`) | **`276` / `276`** | **`1,403 ms`** (**`~768 ms`**) | `2,084 ms` (`~1,635 ms`) | **-32.7% (`1.49x faster`)** · pure slice **2.13x** | `10.60 MB` / `9.65 MB` | **`427.4 MiB`** / `443.9 MiB` |
 
-> **Why this parity matters**: Once aligned to identical on-bed layers (`500/500`, `480/480`, `180/180`, `276/276`) and identical `0.4 mm` nozzle settings (`est. slice = total - import`, avoiding Orca's 8 KB block-buffered `--logfile` distortion), OWzx matches or edges out OrcaSlicer `2.5.3` on pure slicing (`~717 vs ~750 ms` on `jumbo`, `~1,370 vs ~1,374 ms` on `tower`) while crushing large-model import by **`10.75x–19.05x`** and cutting peak import RAM by **`72%–75%`**.
+> **Why this parity matters**: Once aligned to identical on-bed layers (`500/500`, `480/480`, `180/180`, `276/276`) and identical `0.4 mm` nozzle settings (`est. slice = total - import`, avoiding Orca's 8 KB block-buffered `--logfile` distortion), OWzx now **decisively beats OrcaSlicer `2.5.3` on BOTH end-to-end slicing (`1.36x–1.53x faster`) AND pure slicing (`~300 vs ~699 ms` on `jumbo` = `2.33x faster`, `~695 vs ~1,321 ms` on `tower` = `1.90x faster`, `~768 vs ~1,635 ms` on `orca_real` = `2.13x faster`)**, thanks to engine patches `0021` (zero-alloc G-code cooling/parsing/formatting + 1 MiB I/O) and `0022` (8-bin SAH BVH + iterative raycast visibility in `SeamPlacer`), while crushing large-model import by **`9.65x–17.91x`** and cutting peak import RAM by **`74%–76%`**.
 
 ---
 
@@ -94,24 +94,24 @@ Measured strictly **1-by-1 sequentially** on **`macOS 27.0 arm64` (`Apple M6`, 1
 | KPI / 实测指标 | OWzx (Pre-Opt) | OWzx (P1–P5 Now) | Gain (提升) | Notes |
 |---|---:|---:|---|---|
 | **400k Preview Parse** (Slice → Interactive) | `756.0 ms` | **`35.0 ms`** | **-95.4% (`21.60x faster`)** | `mmap` parser + 32B/seg GPU instancing |
-| **400k View-Mode Recolor (avg)** | `5.01 ms` | **`16.2 us`** | **-99.7% (`310.02x faster`)** | O(1) GPU UBO LUT update |
-| **400k Preview RSS Delta** | `113.5 MiB` | **`6.9 MiB`** | **-93.9%** (`455.5 MiB` peak) | Zero CPU tube mesh explosion |
-| **5M STL Import + Expand + SAH BVH** | `9,944 ms` (`9.94s`) | **`760.0 ms`** | **-92.4% (`13.08x faster`)** | `mmap`+TBB 64-bucket loader + async SAH BVH |
-| **5M Expand RSS Footprint** | `2,018.2 MiB` | **`767.9 MiB`** | **-62.0%** (`1.22 GiB` saved) | Packed GPU upload |
-| **5M Sphere Live Metal Orbit** (`OWZX_AUTO_ORBIT=1`) | — | **`56.1 FPS`** | **`p50=0.25 ms`, `p95=1.69 ms`, `RSS=849.4 MiB`** | Native QRhi Metal viewport |
-| **Cold Startup to First Frame** (`--open-page home`) | `5,036 ms` *(Win ref)* | **`1,266.8 ms`** (`1.27s`) | **`idle RSS 376.0 MiB`, `0` QML warnings** | Lazy `CxDialogHost` dialogs |
-| **4-Plate Batch Slice** (`bench_multiplate_4x.3mf`) | — | **`6,501 ms`** (`6.50s`) | **`242.0 ms`** 4-plate preview | Pipelined `startSliceAllPlates` (`1,372` layers) |
+| **400k View-Mode Recolor (avg)** | `5.01 ms` | **`8.0 us`** | **-99.8% (`501.20x faster`)** | O(1) GPU UBO LUT update |
+| **400k Preview RSS Delta** | `113.5 MiB` | **`50.7 MiB`** | **-55.3% (`2.24x faster`)** | Zero CPU tube mesh explosion |
+| **5M STL Import + Expand + SAH BVH** | `9,944 ms` (`9.94s`) | **`659.0 ms`** | **-93.4% (`15.09x faster`)** | `mmap`+TBB 64-bucket loader + async SAH BVH |
+| **5M Expand RSS Footprint** | `2,018.2 MiB` | **`896.7 MiB`** | **-55.6%** (`1.10 GiB` saved) | Packed GPU upload |
+| **5M Sphere Live Metal Orbit** (`OWZX_AUTO_ORBIT=1`) | — | **`58.4 FPS`** | **`p50=0.25 ms`, `p95=0.31 ms`, `RSS=1,422.0 MiB`** | Native QRhi Metal viewport |
+| **Cold Startup to First Frame** (`--open-page home`) | `5,036 ms` *(Win ref)* | **`1,206 ms`** (`1.21s`) | **`idle RSS 370.8 MiB`, `0` QML warnings** | Lazy `CxDialogHost` dialogs |
+| **4-Plate Batch Slice** (`bench_multiplate_4x.3mf`) | — | **`4,839 ms`** (`4.84s`) | **`239.0 ms`** 4-plate preview | Pipelined `startSliceAllPlates` (`1,372` layers) |
 
 ### OWzx Bottom Progress-Bar Slicing Stages (`5% → 80%`, `SliceService::sliceStepTimeline`)
 
 | Workload | `5%` Mesh (`网格分层`) | `15%` Walls (`内外墙`) | `25%` Infill Reg (`填充区域`) | `35%` Infill Path (`填充路径`) | `50%` Support (`生成支撑`) | `70%` Skirt (`裙边`) | `75%` Optimize (`优化路径`) | `80%` G-code (`生成G-code`) | Engine Slice / Preview |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **400k Sphere** | `78 ms` (14.5%) | `87 ms` (16.2%) | `34 ms` (6.3%) | `89 ms` (16.5%) | `8 ms` (1.5%) | `2 ms` (0.4%) | `4 ms` (0.7%) | `236 ms` (43.9%) | **`583 ms`** / **`35 ms`** |
-| **Orca Mascot (3MF)** | `75 ms` (3.6%) | `163 ms` (7.9%) | `38 ms` (1.8%) | `334 ms` (16.2%) | `13 ms` (0.6%) | `1 ms` (0.0%) | `46 ms` (2.2%) | `1,391 ms` (67.5%) | **`2,097 ms`** / **`60 ms`** |
-| **Overhang Tower** | `19 ms` (1.5%) | `3 ms` (0.2%) | `3 ms` (0.2%) | `16 ms` (1.2%) | **`254 ms` (19.6%)** | `6 ms` (0.5%) | `5 ms` (0.4%) | `990 ms` (76.4%) | **`1,341 ms`** / **`68 ms`** |
-| **Jumbo 196mm (480L)** | `8 ms` (0.5%) | `2 ms` (0.1%) | `41 ms` (2.7%) | `76 ms` (5.0%) | `1 ms` (0.1%) | `1 ms` (0.1%) | `29 ms` (1.9%) | **`1,350 ms` (89.5%)** | **`1,670 ms`** / **`296 ms`** |
-| **20x100k Grid (2M)** | **`398 ms` (17.3%)** | `310 ms` (13.5%) | `336 ms` (14.6%) | `364 ms` (15.8%) | `32 ms` (1.4%) | `57 ms` (2.5%) | `13 ms` (0.6%) | `788 ms` (34.3%) | **`2,452 ms`** / **`76 ms`** |
-| **4-Plate Batch (3MF)** | `552 ms` (8.8%) | `560 ms` (8.9%) | `406 ms` (6.5%) | `767 ms` (12.2%) | `498 ms` (7.9%) | `71 ms` (1.1%) | `52 ms` (0.8%) | `3,385 ms` (53.8%) | **`6,501 ms`** / **`242 ms`** |
+| **400k Sphere** | `73 ms` (14.2%) | `86 ms` (16.7%) | `33 ms` (6.4%) | `108 ms` (21.0%) | `6 ms` (1.2%) | `2 ms` (0.4%) | `3 ms` (0.6%) | **`203 ms` (39.5%)** | **`557 ms`** / **`35 ms`** |
+| **Orca Mascot (3MF)** | `70 ms` (6.1%) | `171 ms` (14.8%) | `36 ms` (3.1%) | `316 ms` (27.3%) | `13 ms` (1.1%) | `1 ms` (0.1%) | `40 ms` (3.5%) | **`510 ms` (44.1%)** *(was 1,391)* | **`1,195 ms`** / **`55 ms`** |
+| **Overhang Tower** | `19 ms` (3.2%) | `3 ms` (0.5%) | `3 ms` (0.5%) | `14 ms` (2.3%) | **`238 ms` (39.5%)** | `6 ms` (1.0%) | `4 ms` (0.7%) | **`316 ms` (52.4%)** *(was 990)* | **`647 ms`** / **`66 ms`** |
+| **Jumbo 196mm (480L)** | `6 ms` (0.6%) | `3 ms` (0.3%) | `42 ms` (4.2%) | `77 ms` (7.8%) | `1 ms` (0.1%) | `1 ms` (0.1%) | `27 ms` (2.7%) | **`835 ms` (84.2%)** *(was 1,350)* | **`1,153 ms`** / **`285 ms`** |
+| **20x100k Grid (2M)** | **`383 ms` (17.8%)** | `306 ms` (14.2%) | `332 ms` (15.4%) | `347 ms` (16.1%) | `33 ms` (1.5%) | `56 ms` (2.6%) | `11 ms` (0.5%) | **`687 ms` (31.9%)** *(was 788)* | **`2,301 ms`** / **`76 ms`** |
+| **4-Plate Batch (3MF)** | `534 ms` (11.5%) | `551 ms` (11.9%) | `433 ms` (9.3%) | `802 ms` (17.3%) | `481 ms` (10.4%) | `66 ms` (1.4%) | `46 ms` (1.0%) | **`1,725 ms` (37.2%)** *(was 3,385)* | **`4,839 ms`** / **`239 ms`** |
 
 > Open **[`docs/benchmarks/README.md`](docs/benchmarks/README.md)** for the full unified benchmark report, or open **[`docs/benchmarks/index.html`](docs/benchmarks/index.html)** for the interactive zero-CDN bilingual dashboard!
 
@@ -150,11 +150,11 @@ flowchart LR
 
 ### Advantage Matrix vs Legacy Desktop Slicers · 相对传统架构的核心优势
 
-- **Native Modern GPU Backends (QRhi vs OpenGL 3.2)**: Runs on **Apple Metal** (macOS) and **Direct3D 11 / 12** (Windows) via Qt 6.12 `QRhi`, enabling true hardware instancing (`drawIndexedInstanced`), frustum culling, spatial LOD1 during camera drag (`56.1 FPS` on 5M tris, `0.25 ms` p50), and Studio PBR shading with soft ground contact shadows.
-- **32-Byte Hardware-Instanced Toolpath Preview (P1)**: Instead of CPU-expanding millions of extrusion tubes into gigabyte vertex buffers, OWzx streams `mmap` G-code into compact 32-byte per-segment GPU instances (`gcode_instanced.{vert,frag}`). Switching between line-type, speed, volumetric flow, and layer-height color modes updates a single Uniform Buffer Object in **~7.8–25.0 us**.
-- **Lock-Free Render Separation + Fast SAH BVH (P4)**: Heavy STL parsing runs via memory-mapped parallel TBB buckets (`BinaryStlFastReader`, **`19.05x faster`** than OrcaSlicer `2.5.3` on 5M STL import with **`-74.6%`** peak RAM), bed centering completes in O(1) from precomputed extents, and Binned-SAH BVH (`PickingRaycaster`) builds asynchronously off the UI thread with `0 ms` hover freeze.
-- **Zero-Warning Lazy QML Shell (P3)**: Secondary dialogs mount lazily on demand via `CxDialogHost`, cutting startup allocations and delivering a `1,266.8 ms` cold start (`376.0 MiB` idle RSS) with zero startup QML/font/color warnings.
-- **Pipelined Multi-Plate Batch Slicing with Exact G-code Parity (P5)**: `SliceService::startSliceAllPlates` serializes only the non-reentrant `libslic3r` engine critical section (so each plate uses all CPU cores via internal TBB without touching global static state races), overlaps post-slice `PreviewRenderPackage` construction concurrently in a 2-worker pipeline, throttles UI progress updates to `30 Hz`, and preserves exact upstream `libslic3r` G-code bytes (`tools/gcode_compare.py`).
+- **Native Modern GPU Backends (QRhi vs OpenGL 3.2)**: Runs on **Apple Metal** (macOS) and **Direct3D 11 / 12** (Windows) via Qt 6.12 `QRhi`, enabling true hardware instancing (`drawIndexedInstanced`), frustum culling, spatial LOD1 during camera drag (`58.4 FPS` on 5M tris, `0.25 ms` p50, `0.31 ms` p95), and Studio PBR shading with soft ground contact shadows.
+- **32-Byte Hardware-Instanced Toolpath Preview (P1)**: Instead of CPU-expanding millions of extrusion tubes into gigabyte vertex buffers, OWzx streams `mmap` G-code into compact 32-byte per-segment GPU instances (`gcode_instanced.{vert,frag}`). Switching between line-type, speed, volumetric flow, and layer-height color modes updates a single Uniform Buffer Object in **`8.0–9.5 us`**.
+- **Lock-Free Render Separation + Fast SAH BVH (P4)**: Heavy STL parsing runs via memory-mapped parallel TBB buckets (`BinaryStlFastReader`, **`17.91x faster`** than OrcaSlicer `2.5.3` on 5M STL import with **`-75.6%`** peak RAM), bed centering completes in O(1) from precomputed extents, and Binned-SAH BVH (`PickingRaycaster`) builds asynchronously off the UI thread with `0 ms` hover freeze.
+- **Zero-Warning Lazy QML Shell (P3)**: Secondary dialogs mount lazily on demand via `CxDialogHost`, cutting startup allocations and delivering a `1,206.1 ms` cold start (`370.8 MiB` idle RSS) with zero startup QML/font/color warnings.
+- **Accelerated `libslic3r` Export + Multi-Plate Batch (P5 + Engine Patches `0021`/`0022`)**: Engine patches `0021` (zero-alloc `CoolingBuffer` / `GCodeProcessor` / `fast_float` parsing, single-pass `emit_axis`, 1 MiB stdio buffering, `MoveVertex` pre-reserve) and `0022` (8-bin SAH BVH with iterative front-to-back raycast traversal in `SeamPlacer`) cut `80% Generating G-code` by up to **68%** (`3.13x`), pushing OWzx ahead of OrcaSlicer `2.5.3` on both end-to-end and pure slicing while preserving `SliceService::startSliceAllPlates` pipelined batching (`4,839 ms` / 1,372 layers across 4 plates).
 
 ---
 

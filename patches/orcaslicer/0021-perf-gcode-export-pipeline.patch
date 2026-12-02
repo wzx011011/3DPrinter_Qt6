@@ -1,0 +1,1008 @@
+From: OWzx <owzx@local>
+Subject: [PATCH 0021] perf(engine): eliminate hot allocations and I/O overhead in G-code export pipeline
+
+Eliminate CPU and allocation bottlenecks across the 80% Generating G-code
+(export_gcode) TBB pipeline and post-processor with 100% bit-identical G-code output:
+- CoolingBuffer::parse_layer_gcode & apply_layer_cooldown: zero-alloc
+  std::string_view line scanning + SIMD memchr, fast_float::from_chars,
+  fixed stack float[7] position buffer, single ';' check before marker
+  lookups, stack booleans replacing per-layer unordered_map, and zero-alloc
+  comment marker stripping.
+- GCodeFormatter::emit_axis: single-pass 2-digit LUT formatter replacing
+  Boost.Spirit.Karma on macOS and both backward-shift loops.
+- GCodeOutputStream & GCode::_do_export: 1 MiB setvbuf I/O buffering,
+  zero-copy write(const std::string&), defer CNumericLocalesSetter inside
+  active fan_mover branch, and pre-reserve MoveVertex storage via
+  estimate_print_moves().
+- GCodeProcessor & GCodeReader: reusable m_parser_gline with pre-reserved
+  line storage, fast G1/G0 dispatch, 1 MiB setvbuf on post-process streams,
+  and SIMD memchr line splitting.
+diff --git a/src/libslic3r/GCode/CoolingBuffer.cpp b/src/libslic3r/GCode/CoolingBuffer.cpp
+--- a/src/libslic3r/GCode/CoolingBuffer.cpp
++++ b/src/libslic3r/GCode/CoolingBuffer.cpp
+@@ -6,6 +6,7 @@
+ #include "libslic3r/Circle.hpp"
+ #include "CoolingBuffer.hpp"
+ #include <algorithm>
++#include <fast_float/fast_float.h>
+ #include <boost/algorithm/string/predicate.hpp>
+ #include <boost/algorithm/string/replace.hpp>
+ #include <boost/log/trivial.hpp>
+@@ -361,6 +362,7 @@
+ // Return the list of parsed lines, bucketed by an extruder.
+ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::string &gcode, std::vector<float> &current_pos) const
+ {
++    assert(current_pos.size() >= 7);
+     std::vector<PerExtruderAdjustments> per_extruder_adjustments(m_extruder_ids.size());
+     std::vector<size_t>                 map_extruder_to_per_extruder_adjustment(m_num_extruders, 0);
+     for (size_t i = 0; i < m_extruder_ids.size(); ++ i) {
+@@ -374,11 +376,15 @@
+         adj.dont_slow_down_outer_wall   = m_config.dont_slow_down_outer_wall.get_at(extruder_id);
+         map_extruder_to_per_extruder_adjustment[extruder_id] = i;
+     }
++    if (per_extruder_adjustments.size() == 1 && !gcode.empty())
++        per_extruder_adjustments[0].lines.reserve(gcode.size() / 240);
+ 
+     unsigned int      current_extruder  = m_current_extruder;
+     PerExtruderAdjustments *adjustment  = &per_extruder_adjustments[map_extruder_to_per_extruder_adjustment[current_extruder]];
+-    const char       *line_start = gcode.c_str();
+-    const char       *line_end   = line_start;
++    const char * const gcode_begin = gcode.c_str();
++    const char * const gcode_end   = gcode_begin + gcode.size();
++    const char        *line_start  = gcode_begin;
++    const char        *line_end    = line_start;
+     // Index of an existing CoolingLine of the current adjustment, which holds the feedrate setting command
+     // for a sequence of extrusion moves.
+     size_t            active_speed_modifier = size_t(-1);
+@@ -387,44 +393,61 @@
+     // Time of any other movements before the first extrusion will be excluded from the layer time.
+     bool layer_had_extrusion = false;
+ 
+-    for (; *line_start != 0; line_start = line_end)
++    auto starts_with_sv = [](std::string_view s, std::string_view pfx) -> bool {
++        return s.size() >= pfx.size() && std::memcmp(s.data(), pfx.data(), pfx.size()) == 0;
++    };
++
++    for (; line_start < gcode_end && *line_start != 0; line_start = line_end)
+     {
+-        while (*line_end != '\n' && *line_end != 0)
+-            ++ line_end;
++        const char *nl = static_cast<const char *>(std::memchr(line_start, '\n', size_t(gcode_end - line_start)));
++        const char *sline_end = nl ? nl : gcode_end;
+         // sline will not contain the trailing '\n'.
+-        std::string sline(line_start, line_end);
++        std::string_view sline(line_start, size_t(sline_end - line_start));
+         // CoolingLine will contain the trailing '\n'.
+-        if (*line_end == '\n')
+-            ++ line_end;
+-        CoolingLine line(0, line_start - gcode.c_str(), line_end - gcode.c_str());
+-        if (boost::starts_with(sline, "G0 "))
+-            line.type = CoolingLine::TYPE_G0;
+-        else if (boost::starts_with(sline, "G1 "))
+-            line.type = CoolingLine::TYPE_G1;
+-        else if (boost::starts_with(sline, "G92 "))
+-            line.type = CoolingLine::TYPE_G92;
+-        else if (boost::starts_with(sline, "G2 "))
+-            line.type = CoolingLine::TYPE_G2;
+-        else if (boost::starts_with(sline, "G3 "))
+-            line.type = CoolingLine::TYPE_G3;
++        line_end = nl ? (nl + 1) : gcode_end;
++        CoolingLine line(0, size_t(line_start - gcode_begin), size_t(line_end - gcode_begin));
++        if (!sline.empty() && sline[0] == 'G') {
++            if (sline.size() >= 3 && sline[2] == ' ') {
++                if (sline[1] == '1')
++                    line.type = CoolingLine::TYPE_G1;
++                else if (sline[1] == '0')
++                    line.type = CoolingLine::TYPE_G0;
++                else if (sline[1] == '2')
++                    line.type = CoolingLine::TYPE_G2;
++                else if (sline[1] == '3')
++                    line.type = CoolingLine::TYPE_G3;
++            } else if (sline.size() >= 4 && sline[1] == '9' && sline[2] == '2' && sline[3] == ' ') {
++                line.type = CoolingLine::TYPE_G92;
++            }
++        }
+         if (line.type) {
+             // G0, G1 or G92
+-            // Parse the G-code line.
+-            std::vector<float> new_pos(current_pos);
+-            const char *c = sline.data() + 3;
+-            for (;;) {
++            // Parse the G-code line using a fixed stack buffer matching current_pos[0..6].
++            float new_pos[7];
++            std::memcpy(new_pos, current_pos.data(), sizeof(new_pos));
++            const char *c = line_start + 3;
++            while (c < sline_end) {
+                 // Skip whitespaces.
+-                for (; *c == ' ' || *c == '\t'; ++ c);
+-                if (*c == 0 || *c == ';')
++                while (c < sline_end && (*c == ' ' || *c == '\t'))
++                    ++c;
++                if (c >= sline_end || *c == ';')
+                     break;
+ 
+                 //BBS: Parse the axis.
+-                size_t axis = (*c >= 'X' && *c <= 'Z') ? (*c - 'X') :
+-                              (*c == 'E') ? 3 : (*c == 'F') ? 4 :
+-                              (*c == 'I') ? 5 : (*c == 'J') ? 6 : size_t(-1);
++                const char ch = *c;
++                size_t axis = (ch >= 'X' && ch <= 'Z') ? size_t(ch - 'X') :
++                              (ch == 'E') ? 3 : (ch == 'F') ? 4 :
++                              (ch == 'I') ? 5 : (ch == 'J') ? 6 : size_t(-1);
+                 if (axis != size_t(-1)) {
+-                    ++ c;
+-                    new_pos[axis] = float(atof_decimal_point(std::string_view(c, sline.data() + sline.size() - c)));
++                    ++c;
++                    double val = 0.0;
++                    auto [pend, ec] = fast_float::from_chars(c, sline_end, val);
++                    if (pend != c) {
++                        new_pos[axis] = float(val);
++                        c = pend;
++                    } else {
++                        new_pos[axis] = float(atof_decimal_point(std::string_view(c, size_t(sline_end - c))));
++                    }
+                     if (axis == 4) {
+                         // Convert mm/min to mm/sec.
+                         new_pos[4] /= 60.f;
+@@ -436,28 +459,41 @@
+                         new_pos[axis] += current_pos[axis - 5];
+                     }
+                 }
+-                // Skip this word.
+-                for (; *c != ' ' && *c != '\t' && *c != 0; ++ c);
++                // Skip this word up to whitespace or comment delimiter.
++                while (c < sline_end && *c != ' ' && *c != '\t' && *c != ';')
++                    ++c;
+             }
+-            bool external_perimeter = boost::contains(sline, ";_EXTERNAL_PERIMETER");
+-            bool wipe               = boost::contains(sline, ";_WIPE");
++
++            bool external_perimeter = false;
++            bool wipe = false;
++            bool has_extrude_set_speed = false;
++            if (c < sline_end && *c == ';') {
++                std::string_view comment(c, size_t(sline_end - c));
++                if (comment == ";_EXTRUDE_SET_SPEED") {
++                    // Most extruded G1 speed-setting comments carry only this single marker.
++                    has_extrude_set_speed = true;
++                    layer_had_extrusion = true;
++                } else {
++                    external_perimeter = comment.find(";_EXTERNAL_PERIMETER") != std::string_view::npos;
++                    wipe = comment.find(";_WIPE") != std::string_view::npos;
++                    has_extrude_set_speed = comment.find(";_EXTRUDE_SET_SPEED") != std::string_view::npos;
++                    // Orca: only slow down movements since the first extrusion
++                    if (has_extrude_set_speed)
++                        layer_had_extrusion = true;
++                }
++            }
+             if (external_perimeter)
+                 line.type |= CoolingLine::TYPE_EXTERNAL_PERIMETER;
+             if (wipe)
+                 line.type |= CoolingLine::TYPE_WIPE;
+ 
+-            // Orca: only slow down movements since the first extrusion
+-            if (boost::contains(sline, ";_EXTRUDE_SET_SPEED"))
+-                layer_had_extrusion = true;
+-            
+             // ORCA: Dont slowdown external perimeters for layer time feature
+             // use the adjustment pointer to ensure the value for the current extruder (filament) is used.
+-            bool adjust_external = true;
+-            if(adjustment->dont_slow_down_outer_wall && external_perimeter) adjust_external = false;
+-            
+-            // ORCA: Dont slowdown external perimeters for layer time works by not marking the external perimeter as adjustable, 
++            bool adjust_external = !(adjustment->dont_slow_down_outer_wall && external_perimeter);
++
++            // ORCA: Dont slowdown external perimeters for layer time works by not marking the external perimeter as adjustable,
+             // hence the slowdown algorithm ignores it.
+-            if (boost::contains(sline, ";_EXTRUDE_SET_SPEED") && ! wipe && adjust_external) {
++            if (has_extrude_set_speed && !wipe && adjust_external) {
+                 line.type |= CoolingLine::TYPE_ADJUSTABLE;
+                 active_speed_modifier = adjustment->lines.size();
+             }
+@@ -516,11 +552,11 @@
+                     line.type = 0;
+                 }
+             }
+-            current_pos = std::move(new_pos);
+-        } else if (boost::starts_with(sline, ";_EXTRUDE_END")) {
++            std::memcpy(current_pos.data(), new_pos, sizeof(new_pos));
++        } else if (starts_with_sv(sline, ";_EXTRUDE_END")) {
+             line.type = CoolingLine::TYPE_EXTRUDE_END;
+             active_speed_modifier = size_t(-1);
+-        } else if (boost::starts_with(sline, m_toolchange_prefix)) {
++        } else if (!m_toolchange_prefix.empty() && starts_with_sv(sline, m_toolchange_prefix)) {
+             unsigned int new_extruder = 0;
+             auto ret = std::from_chars(sline.data() + m_toolchange_prefix.size(), sline.data() + sline.size(), new_extruder);
+             if (std::errc::invalid_argument != ret.ec) {
+@@ -539,36 +575,38 @@
+                         BOOST_LOG_TRIVIAL(error) << "CoolingBuffer encountered an invalid toolchange, maybe from a custom gcode: " << sline;
+                 }
+             }
+-        } else if (boost::starts_with(sline, ";_OVERHANG_FAN_START")) {
+-            line.type = CoolingLine::TYPE_OVERHANG_FAN_START;
+-        } else if (boost::starts_with(sline, ";_OVERHANG_FAN_END")) {
+-            line.type = CoolingLine::TYPE_OVERHANG_FAN_END;
+-        } else if (boost::starts_with(sline, ";_INTERNAL_BRIDGE_FAN_START")) { // ORCA: Add support for separate internal bridge fan speed control
+-            line.type = CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START;
+-        } else if (boost::starts_with(sline, ";_INTERNAL_BRIDGE_FAN_END")) { // ORCA: Add support for separate internal bridge fan speed control
+-            line.type = CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_END;
+-        } else if (boost::starts_with(sline, ";_SUPP_INTERFACE_FAN_START")) {
+-            line.type = CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START;
+-        } else if (boost::starts_with(sline, ";_SUPP_INTERFACE_FAN_END")) {
+-            line.type = CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_END;
+-        } else if (boost::starts_with(sline, ";_IRONING_FAN_START")) { // ORCA: Add support for ironing fan speed control
+-            line.type = CoolingLine::TYPE_IRONING_FAN_START;
+-        } else if (boost::starts_with(sline, ";_IRONING_FAN_END")) { // ORCA: Add support for ironing fan speed control
+-            line.type = CoolingLine::TYPE_IRONING_FAN_END;
+-        } else if (boost::starts_with(sline, ";_BELT_BAND_START")) {
+-            line.type = CoolingLine::TYPE_BELT_BAND_START;
+-        } else if (boost::starts_with(sline, ";_BELT_BAND_END")) {
+-            line.type = CoolingLine::TYPE_BELT_BAND_END;
+-        } else if (boost::starts_with(sline, "G4 ")) {
++        } else if (sline.size() >= 2 && sline[0] == ';' && sline[1] == '_') {
++            if (starts_with_sv(sline, ";_OVERHANG_FAN_START")) {
++                line.type = CoolingLine::TYPE_OVERHANG_FAN_START;
++            } else if (starts_with_sv(sline, ";_OVERHANG_FAN_END")) {
++                line.type = CoolingLine::TYPE_OVERHANG_FAN_END;
++            } else if (starts_with_sv(sline, ";_INTERNAL_BRIDGE_FAN_START")) { // ORCA: Add support for separate internal bridge fan speed control
++                line.type = CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START;
++            } else if (starts_with_sv(sline, ";_INTERNAL_BRIDGE_FAN_END")) { // ORCA: Add support for separate internal bridge fan speed control
++                line.type = CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_END;
++            } else if (starts_with_sv(sline, ";_SUPP_INTERFACE_FAN_START")) {
++                line.type = CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START;
++            } else if (starts_with_sv(sline, ";_SUPP_INTERFACE_FAN_END")) {
++                line.type = CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_END;
++            } else if (starts_with_sv(sline, ";_IRONING_FAN_START")) { // ORCA: Add support for ironing fan speed control
++                line.type = CoolingLine::TYPE_IRONING_FAN_START;
++            } else if (starts_with_sv(sline, ";_IRONING_FAN_END")) { // ORCA: Add support for ironing fan speed control
++                line.type = CoolingLine::TYPE_IRONING_FAN_END;
++            } else if (starts_with_sv(sline, ";_BELT_BAND_START")) {
++                line.type = CoolingLine::TYPE_BELT_BAND_START;
++            } else if (starts_with_sv(sline, ";_BELT_BAND_END")) {
++                line.type = CoolingLine::TYPE_BELT_BAND_END;
++            } else if (starts_with_sv(sline, ";_FORCE_RESUME_FAN_SPEED")) {
++                line.type = CoolingLine::TYPE_FORCE_RESUME_FAN;
++            }
++        } else if (starts_with_sv(sline, "G4 ")) {
+             // Parse the wait time.
+             line.type = CoolingLine::TYPE_G4;
+             size_t pos_S = sline.find('S', 3);
+             size_t pos_P = sline.find('P', 3);
+             line.time = line.time_max = float(
+-                (pos_S > 0) ? atof_decimal_point(sline.c_str() + pos_S + 1) :
+-                (pos_P > 0) ? atof_decimal_point(sline.c_str() + pos_P + 1) * 0.001 : 0.);
+-        } else if (boost::starts_with(sline, ";_FORCE_RESUME_FAN_SPEED")) {
+-            line.type = CoolingLine::TYPE_FORCE_RESUME_FAN;
++                (pos_S != std::string_view::npos) ? atof_decimal_point(sline.substr(pos_S + 1)) :
++                (pos_P != std::string_view::npos) ? atof_decimal_point(sline.substr(pos_P + 1)) * 0.001 : 0.);
+         }
+ 
+         // Orca: For any movements before this layer's first ever extrusion, we exclude them from the layer time calculation.
+@@ -578,7 +616,7 @@
+         }
+ 
+         if (line.type != 0)
+-            adjustment->lines.emplace_back(std::move(line));
++            adjustment->lines.emplace_back(line);
+     }
+ 
+     return per_extruder_adjustments;
+@@ -745,7 +783,7 @@
+     }
+     // Second generate the adjusted G-code.
+     std::string new_gcode;
+-    new_gcode.reserve(gcode.size() * 2);
++    new_gcode.reserve(gcode.size() + gcode.size() / 8 + 256);
+     // ORCA: per-printer minimum non-zero fan PWM. Applied at every part-cooling fan emission below so any
+     // non-zero command is raised to at least this percent (0 disables the clamp).
+     const unsigned int part_cooling_fan_min_pwm = static_cast<unsigned int>(std::max(0, m_config.part_cooling_fan_min_pwm.value));
+@@ -895,15 +933,53 @@
+     change_extruder_set_fan(true);
+ 
+     // Orca: Reduce set fan commands by deferring the GCodeWriter::set_fan calls. Inspired by SuperSlicer
+-    // define fan_speed_change_requests and initialize it with all possible types fan speed change requests
+-    std::unordered_map<int, bool> fan_speed_change_requests = {{CoolingLine::TYPE_OVERHANG_FAN_START, false},
+-                                                               {CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START, false}, // ORCA: Add support for separate internal bridge fan speed control
+-                                                               {CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START, false},
+-                                                               {CoolingLine::TYPE_IRONING_FAN_START, false}, // ORCA: Add support for ironing fan speed control
+-                                                               {CoolingLine::TYPE_FORCE_RESUME_FAN, false}};
++    bool req_overhang_fan        = false;
++    bool req_internal_bridge_fan = false;
++    bool req_supp_interface_fan  = false;
++    bool req_ironing_fan         = false;
++    bool req_force_resume_fan    = false;
+     // Belt printers: a band still open from the previous layer has to take the fan back from
+     // the layer-level speed issued just above.
+     bool need_set_fan = m_belt_band_active;
++
++    auto append_stripped_comment = [](std::string &out, std::string_view sv, bool strip_ext, bool strip_wipe) {
++        if (!strip_ext && !strip_wipe && sv == ";_EXTRUDE_SET_SPEED\n") {
++            out.push_back('\n');
++            return;
++        }
++        auto strip_tag_in_place = [](char *data, size_t &len, std::string_view tag) {
++            char *dst = data;
++            size_t i = 0;
++            while (i + tag.size() <= len) {
++                if (std::memcmp(data + i, tag.data(), tag.size()) == 0)
++                    i += tag.size();
++                else
++                    *dst++ = data[i++];
++            }
++            while (i < len)
++                *dst++ = data[i++];
++            len = size_t(dst - data);
++        };
++        if (sv.size() <= 512) {
++            char buf[512];
++            size_t len = sv.size();
++            std::memcpy(buf, sv.data(), len);
++            strip_tag_in_place(buf, len, ";_EXTRUDE_SET_SPEED");
++            if (strip_ext)
++                strip_tag_in_place(buf, len, ";_EXTERNAL_PERIMETER");
++            if (strip_wipe)
++                strip_tag_in_place(buf, len, ";_WIPE");
++            out.append(buf, len);
++        } else {
++            std::string comment(sv);
++            boost::replace_all(comment, ";_EXTRUDE_SET_SPEED", "");
++            if (strip_ext)
++                boost::replace_all(comment, ";_EXTERNAL_PERIMETER", "");
++            if (strip_wipe)
++                boost::replace_all(comment, ";_WIPE", "");
++            out += comment;
++        }
++    };
+ 
+     for (const CoolingLine *line : lines) {
+         const char *line_start  = gcode.c_str() + line->line_start;
+@@ -923,49 +999,51 @@
+             }
+             new_gcode.append(line_start, line_end - line_start);
+         } else if (line->type & CoolingLine::TYPE_OVERHANG_FAN_START) {
+-            if (overhang_fan_control && !fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START]) {
++            if (overhang_fan_control && !req_overhang_fan) {
+                 need_set_fan = true;
+-                fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START] = true;
++                req_overhang_fan = true;
+            }
+         } else if (line->type & CoolingLine::TYPE_OVERHANG_FAN_END) {
+-            if (overhang_fan_control && fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START]) {
+-                fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START] = false;
++            if (overhang_fan_control && req_overhang_fan) {
++                req_overhang_fan = false;
+             }
+             need_set_fan = true;
+         } else if (line->type & CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START) { // ORCA: Add support for separate internal bridge fan speed control
+-            if (internal_bridge_fan_control && !fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START]) {
++            if (internal_bridge_fan_control && !req_internal_bridge_fan) {
+                 need_set_fan = true;
+-                fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START] = true;
++                req_internal_bridge_fan = true;
+            }
+         } else if (line->type & CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_END) { // ORCA: Add support for separate internal bridge fan speed control
+-            if (internal_bridge_fan_control && fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START]) {
+-                fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START] = false;
++            if (internal_bridge_fan_control && req_internal_bridge_fan) {
++                req_internal_bridge_fan = false;
+             }
+             need_set_fan = true;
+         } else if (line->type & CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START) {
+-            if (supp_interface_fan_control && !fan_speed_change_requests[CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START]) {
+-                fan_speed_change_requests[CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START] = true;
++            if (supp_interface_fan_control && !req_supp_interface_fan) {
++                req_supp_interface_fan = true;
+                 need_set_fan = true;
+             }
+-        } else if (line->type & CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_END && fan_speed_change_requests[CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START]) {
++        } else if (line->type & CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_END && req_supp_interface_fan) {
+             if (supp_interface_fan_control) {
+-                fan_speed_change_requests[CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START] = false;
++                req_supp_interface_fan = false;
+             }
+             need_set_fan = true;
+         } else if (line->type & CoolingLine::TYPE_IRONING_FAN_START) {
+-            if (ironing_fan_control && !fan_speed_change_requests[CoolingLine::TYPE_IRONING_FAN_START]) {
+-                fan_speed_change_requests[CoolingLine::TYPE_IRONING_FAN_START] = true;
++            if (ironing_fan_control && !req_ironing_fan) {
++                req_ironing_fan = true;
+                 need_set_fan = true;
+             }
+         } else if (line->type & CoolingLine::TYPE_IRONING_FAN_END) {
+-            if (ironing_fan_control && fan_speed_change_requests[CoolingLine::TYPE_IRONING_FAN_START]) {
+-                fan_speed_change_requests[CoolingLine::TYPE_IRONING_FAN_START] = false;
++            if (ironing_fan_control && req_ironing_fan) {
++                req_ironing_fan = false;
+             }
+             need_set_fan = true;
+         } else if (line->type & CoolingLine::TYPE_FORCE_RESUME_FAN) {
+             // check if any fan speed change request is active
+-            if (m_fan_speed != -1 && !std::any_of(fan_speed_change_requests.begin(), fan_speed_change_requests.end(), [](const std::pair<int, bool>& p) { return p.second; })){
+-                fan_speed_change_requests[CoolingLine::TYPE_FORCE_RESUME_FAN] = true;
++            const bool any_fan_req_active =
++                req_overhang_fan || req_internal_bridge_fan || req_supp_interface_fan || req_ironing_fan || req_force_resume_fan;
++            if (m_fan_speed != -1 && !any_fan_req_active) {
++                req_force_resume_fan = true;
+                 need_set_fan = true;
+             }
+             if (m_additional_fan_speed != -1 && m_config.auxiliary_fan.value)
+@@ -982,17 +1060,24 @@
+             // Just remove this comment.
+         } else if (line->type & (CoolingLine::TYPE_ADJUSTABLE | CoolingLine::TYPE_EXTERNAL_PERIMETER | CoolingLine::TYPE_WIPE | CoolingLine::TYPE_HAS_F)) {
+             // Find the start of a comment, or roll to the end of line.
+-            const char *end = line_start;
+-            for (; end < line_end && *end != ';'; ++ end);
++            const char *semi = static_cast<const char *>(std::memchr(line_start, ';', size_t(line_end - line_start)));
++            const char *end = semi ? semi : line_end;
+             // Find the 'F' word.
+-            const char *fpos            = strstr(line_start + 2, " F") + 2;
++            const size_t f_rel = std::string_view(line_start + 2, size_t(end - (line_start + 2))).find(" F");
++            const char *fpos = (f_rel != std::string_view::npos) ? (line_start + 2 + f_rel + 2) : (strstr(line_start + 2, " F") + 2);
+             int         new_feedrate    = current_feedrate;
+             // Modify the F word of the current G-code line.
+             bool        modify          = false;
+             // Remove the F word from the current G-code line.
+             bool        remove          = false;
+             assert(fpos != nullptr);
+-            new_feedrate = line->slowdown ? int(floor(60. * line->feedrate + 0.5)) : atoi(fpos);
++            if (line->slowdown) {
++                new_feedrate = int(floor(60. * line->feedrate + 0.5));
++            } else {
++                int parsed_f = 0;
++                auto [pend, ec] = std::from_chars(fpos, end, parsed_f);
++                new_feedrate = (ec == std::errc()) ? parsed_f : atoi(fpos);
++            }
+             if (new_feedrate == current_feedrate) {
+                 // No need to change the F value.
+                 if ((line->type & (CoolingLine::TYPE_ADJUSTABLE | CoolingLine::TYPE_EXTERNAL_PERIMETER | CoolingLine::TYPE_WIPE)) || line->length == 0.)
+@@ -1015,9 +1100,9 @@
+                     // Replace the feedrate.
+                     new_gcode.append(line_start, fpos - line_start);
+                     current_feedrate = new_feedrate;
+-                    char buf[64];
+-                    sprintf(buf, "%d", int(current_feedrate));
+-                    new_gcode += buf;
++                    char buf[32];
++                    auto [pend, ec] = std::to_chars(buf, buf + sizeof(buf), int(current_feedrate));
++                    new_gcode.append(buf, size_t(pend - buf));
+                 } else {
+                     // Remove the feedrate word.
+                     const char *f = fpos;
+@@ -1047,13 +1132,11 @@
+             if (end < line_end) {
+                 if (line->type & (CoolingLine::TYPE_ADJUSTABLE | CoolingLine::TYPE_EXTERNAL_PERIMETER | CoolingLine::TYPE_WIPE)) {
+                     // Process comments, remove ";_EXTRUDE_SET_SPEED", ";_EXTERNAL_PERIMETER", ";_WIPE"
+-                    std::string comment(end, line_end);
+-                    boost::replace_all(comment, ";_EXTRUDE_SET_SPEED", "");
+-                    if (line->type & CoolingLine::TYPE_EXTERNAL_PERIMETER)
+-                        boost::replace_all(comment, ";_EXTERNAL_PERIMETER", "");
+-                    if (line->type & CoolingLine::TYPE_WIPE)
+-                        boost::replace_all(comment, ";_WIPE", "");
+-                    new_gcode += comment;
++                    append_stripped_comment(
++                        new_gcode,
++                        std::string_view(end, size_t(line_end - end)),
++                        (line->type & CoolingLine::TYPE_EXTERNAL_PERIMETER) != 0,
++                        (line->type & CoolingLine::TYPE_WIPE) != 0);
+                 } else {
+                     // Just attach the rest of the source line.
+                     new_gcode.append(end, line_end - end);
+@@ -1077,21 +1160,21 @@
+                 // fan off, whatever overhang, bridge or resume request is pending, as the first
+                 // layers of a flat bed do. Leaving the band falls through to the branches below.
+                 set_fan(0);
+-                fan_speed_change_requests[CoolingLine::TYPE_FORCE_RESUME_FAN] = false;
+-            } else if (fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START]){
++                req_force_resume_fan = false;
++            } else if (req_overhang_fan){
+                 set_fan(overhang_fan_speed);
+-            } else if (fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START]){ // ORCA: Add support for separate internal bridge fan speed control
++            } else if (req_internal_bridge_fan){ // ORCA: Add support for separate internal bridge fan speed control
+                 set_fan(internal_bridge_fan_speed);
+             }
+-            else if (fan_speed_change_requests[CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START]){
++            else if (req_supp_interface_fan){
+                 set_fan(supp_interface_fan_speed);
+             }
+-            else if (fan_speed_change_requests[CoolingLine::TYPE_IRONING_FAN_START]){
++            else if (req_ironing_fan){
+                 set_fan(ironing_fan_speed);
+             }
+-            else if(fan_speed_change_requests[CoolingLine::TYPE_FORCE_RESUME_FAN] && m_current_fan_speed != -1){
++            else if(req_force_resume_fan && m_current_fan_speed != -1){
+                 new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, m_current_fan_speed, part_cooling_fan_min_pwm);
+-                fan_speed_change_requests[CoolingLine::TYPE_FORCE_RESUME_FAN] = false;
++                req_force_resume_fan = false;
+             }
+             else {
+                 set_fan(m_fan_speed);
+diff --git a/src/libslic3r/GCodeWriter.cpp b/src/libslic3r/GCodeWriter.cpp
+--- a/src/libslic3r/GCodeWriter.cpp
++++ b/src/libslic3r/GCodeWriter.cpp
+@@ -34,10 +34,6 @@
+ #include <stdexcept>
+ #include <math.h>
+ #include <memory>
+-
+-#ifdef __APPLE__
+-    #include <boost/spirit/include/karma.hpp>
+-#endif
+ 
+ #define FLAVOR_IS(val) this->config.gcode_flavor == val
+ #define FLAVOR_IS_NOT(val) this->config.gcode_flavor != val
+@@ -1683,46 +1679,77 @@
+ void GCodeFormatter::emit_axis(const char axis, const double v, size_t digits) {
+     assert(digits <= 9);
+     static constexpr const std::array<int, 10> pow_10{1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000};
+-    *ptr_err.ptr++ = ' '; *ptr_err.ptr++ = axis;
+-
+-    char *base_ptr = this->ptr_err.ptr;
+-    auto  v_int    = int64_t(std::round(v * pow_10[digits]));
+-    // Older stdlib on macOS doesn't support std::from_chars at all, so it is used boost::spirit::karma::generate instead of it.
+-    // That is a little bit slower than std::to_chars but not much.
+-#ifdef __APPLE__
+-    boost::spirit::karma::generate(this->ptr_err.ptr, boost::spirit::karma::int_generator<int64_t>(), v_int);
+-#else
+-    // this->buf_end minus 1 because we need space for adding the extra decimal point.
+-    this->ptr_err = std::to_chars(this->ptr_err.ptr, this->buf_end - 1, v_int);
+-#endif
+-    size_t writen_digits = (this->ptr_err.ptr - base_ptr) - (v_int < 0 ? 1 : 0);
+-    if (writen_digits < digits) {
+-        // Number is smaller than 10^digits, so that we will pad it with zeros.
+-        size_t remaining_digits = digits - writen_digits;
+-        // Move all newly inserted chars by remaining_digits to allocate space for padding with zeros.
+-        for (char *from_ptr = this->ptr_err.ptr - 1, *to_ptr = from_ptr + remaining_digits; from_ptr >= this->ptr_err.ptr - writen_digits; --to_ptr, --from_ptr)
+-            *to_ptr = *from_ptr;
++    static constexpr const char digits2[201] =
++        "0001020304050607080910111213141516171819"
++        "2021222324252627282930313233343536373839"
++        "4041424344454647484950515253545556575859"
++        "6061626364656667686970717273747576777879"
++        "8081828384858687888990919293949596979899";
+ 
+-        memset(this->ptr_err.ptr - writen_digits, '0', remaining_digits);
+-        this->ptr_err.ptr += remaining_digits;
++    char *p = this->ptr_err.ptr;
++    *p++ = ' ';
++    *p++ = axis;
++
++    const int64_t v_int = int64_t(std::round(v * pow_10[digits]));
++    if (v_int == 0) {
++        *p++ = '0';
++        this->ptr_err.ptr = p;
++        return;
+     }
+ 
+-    // Move all newly inserted chars by one to allocate space for a decimal point.
+-    for (char *to_ptr = this->ptr_err.ptr, *from_ptr = to_ptr - 1; from_ptr >= this->ptr_err.ptr - digits; --to_ptr, --from_ptr)
+-        *to_ptr = *from_ptr;
+-
+-    *(this->ptr_err.ptr - digits) = '.';
+-    for (size_t i = 0; i < digits; ++i) {
+-        if (*this->ptr_err.ptr != '0')
+-            break;
+-        this->ptr_err.ptr--;
++    uint64_t uv;
++    if (v_int < 0) {
++        *p++ = '-';
++        uv = uint64_t(-(v_int + 1)) + 1;
++    } else {
++        uv = uint64_t(v_int);
+     }
+-    if (*this->ptr_err.ptr == '.')
+-        this->ptr_err.ptr--;
+-    if ((this->ptr_err.ptr + 1) == base_ptr || *this->ptr_err.ptr == '-')
+-        *(++this->ptr_err.ptr) = '0';
+-    this->ptr_err.ptr++;
+ 
++    const uint64_t scale = uint64_t(pow_10[digits]);
++    const uint64_t ipart = (digits == 0) ? uv : (uv / scale);
++    const uint64_t fpart = (digits == 0) ? 0  : (uv % scale);
++
++    if (ipart > 0) {
++        char tmp[24];
++        char *t = tmp + sizeof(tmp);
++        uint64_t n = ipart;
++        while (n >= 100) {
++            const uint64_t q = n / 100;
++            const size_t r = size_t(n - q * 100) * 2;
++            n = q;
++            *--t = digits2[r + 1];
++            *--t = digits2[r];
++        }
++        if (n >= 10) {
++            const size_t r = size_t(n) * 2;
++            *--t = digits2[r + 1];
++            *--t = digits2[r];
++        } else {
++            *--t = char('0' + n);
++        }
++        const size_t len = size_t((tmp + sizeof(tmp)) - t);
++        std::memcpy(p, t, len);
++        p += len;
++    }
++
++    if (fpart > 0) {
++        *p++ = '.';
++        // Write `digits` fractional digits, then strip trailing zeros without shifting characters.
++        char *fend = p + digits;
++        char *ft = fend;
++        uint64_t fn = fpart;
++        for (size_t i = 0; i < digits; ++i) {
++            const uint64_t q = fn / 10;
++            *--ft = char('0' + (fn - q * 10));
++            fn = q;
++        }
++        while (fend > p && fend[-1] == '0')
++            --fend;
++        p = fend;
++    }
++
++    this->ptr_err.ptr = p;
++
+ #if 0 // #ifndef NDEBUG
+     {
+         // Verify that the optimized formatter produces the same result as the standard sprintf().
+diff --git a/src/libslic3r/GCodeReader.hpp b/src/libslic3r/GCodeReader.hpp
+--- a/src/libslic3r/GCodeReader.hpp
++++ b/src/libslic3r/GCodeReader.hpp
+@@ -115,19 +115,35 @@
+     void apply_config(const DynamicPrintConfig &config);
+     const GCodeConfig& config() { return m_config ? *m_config : default_config(); };
+ 
++    // Buffer must be NUL-terminated (`ptr[len] == '\0'`) so line parsing never reads past `end`.
+     template<typename Callback>
+-    void parse_buffer(const std::string &buffer, Callback callback)
++    void parse_buffer(const char *ptr, size_t len, GCodeLine &gline, Callback callback)
+     {
+-        const char *ptr = buffer.c_str();
+-        const char *end = ptr + buffer.size();
+-        GCodeLine gline;
++        if (ptr == nullptr || len == 0)
++            return;
++        const char *end = ptr + len;
++        if (gline.m_raw.capacity() < 128)
++            gline.m_raw.reserve(128);
+         m_parsing = true;
+-        while (m_parsing && *ptr != 0) {
++        while (m_parsing && ptr < end && *ptr != 0) {
+             gline.reset();
+             ptr = this->parse_line(ptr, end, gline, callback);
+         }
+     }
+ 
++    template<typename Callback>
++    void parse_buffer(const char *ptr, size_t len, Callback callback)
++    {
++        GCodeLine gline;
++        this->parse_buffer(ptr, len, gline, callback);
++    }
++
++    template<typename Callback>
++    void parse_buffer(const std::string &buffer, Callback callback)
++    {
++        this->parse_buffer(buffer.c_str(), buffer.size(), callback);
++    }
++
+     void parse_buffer(const std::string &buffer)
+         { this->parse_buffer(buffer, [](GCodeReader&, const GCodeReader::GCodeLine&){}); }
+ 
+diff --git a/src/libslic3r/GCode/GCodeProcessor.hpp b/src/libslic3r/GCode/GCodeProcessor.hpp
+--- a/src/libslic3r/GCode/GCodeProcessor.hpp
++++ b/src/libslic3r/GCode/GCodeProcessor.hpp
+@@ -1237,6 +1237,7 @@
+     private:
+         CommandProcessor m_command_processor;
+         GCodeReader m_parser;
++        GCodeReader::GCodeLine m_parser_gline;
+         // Belt printer: the belt keys of the loaded file's config block (plus the bed they
+         // are relative to), handed to the preview through export_config_for_render() so the
+         // belt view and its back-transform follow the file, not the selected printer.
+@@ -1469,7 +1470,12 @@
+             // 1st move must be a dummy move
+             assert(m_result.moves.empty());
+             m_result.moves.emplace_back(GCodeProcessorResult::MoveVertex());
++        }
++        void reserve_moves(size_t count) {
++            if (count > m_result.moves.capacity())
++                m_result.moves.reserve(count);
+         }
++        void process_buffer(const char *ptr, size_t len);
+         void process_buffer(const std::string& buffer);
+         void finalize(bool post_process);
+ 
+diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
+--- a/src/libslic3r/GCode/GCodeProcessor.cpp
++++ b/src/libslic3r/GCode/GCodeProcessor.cpp
+@@ -896,6 +896,21 @@
+     std::string          m_buffer;
+     size_t               m_file_pos{0};
+ };
++
++inline bool is_cmd_fast_2char(const std::string &line, const char c0, const char c1)
++{
++    if (line.size() >= 2 && line[0] == c0 && line[1] == c1) {
++        if (line.size() == 2)
++            return true;
++        const char next = line[2];
++        return next == ' ' || next == '\t' || next == ';' || next == '\r' || next == '\n' || next == '\0';
++    }
++    if (!line.empty() && (line[0] == ' ' || line[0] == '\t')) {
++        const char test[3] = { c0, c1, '\0' };
++        return GCodeReader::GCodeLine::cmd_is(line, test);
++    }
++    return false;
++}
+ } // namespace
+ 
+ // Helper class to modify and export gcode to file
+@@ -985,9 +1000,9 @@
+         unsigned int ret = 0;
+         m_gcode_lines_map.push_back({lines_counter, 0});
+ 
+-        if (GCodeReader::GCodeLine::cmd_is(line, "G0") || GCodeReader::GCodeLine::cmd_is(line, "G1") ||
+-            GCodeReader::GCodeLine::cmd_is(line, "G2") || GCodeReader::GCodeLine::cmd_is(line, "G3") ||
+-            GCodeReader::GCodeLine::cmd_is(line, "G28"))
++        const bool is_g2_or_g3 = is_cmd_fast_2char(line, 'G', '2') || is_cmd_fast_2char(line, 'G', '3');
++        if (is_cmd_fast_2char(line, 'G', '1') || is_cmd_fast_2char(line, 'G', '0') ||
++            is_g2_or_g3 || GCodeReader::GCodeLine::cmd_is(line, "G28"))
+             ++g1_lines_counter;
+         else
+             return ret;
+@@ -1003,7 +1018,7 @@
+             return ret;
+ 
+         // search for internal G1 lines
+-        if (GCodeReader::GCodeLine::cmd_is(line, "G2") || GCodeReader::GCodeLine::cmd_is(line, "G3")) {
++        if (is_g2_or_g3) {
+             while (it != m_machines[Normal].g1_times_cache.end() && it->remaining_internal_g1_lines > 0) {
+                 ++it;
+                 ++m_times_cache_id;
+@@ -1171,12 +1186,14 @@
+     FilePtr in{ boost::nowide::fopen(m_result.filename.c_str(), "rb") };
+     if (in.f == nullptr)
+         throw Slic3r::RuntimeError(_u8L("G-code processor post-process export failed.\nCannot open file for reading.\n"));
++    std::setvbuf(in.f, nullptr, _IOFBF, 1024 * 1024);
+ 
+     // temporary file to contain modified gcode
+     std::string out_path = m_result.filename + ".postprocess";
+     FilePtr out{ boost::nowide::fopen(out_path.c_str(), "wb") };
+     if (out.f == nullptr)
+         throw Slic3r::RuntimeError(_u8L("G-code processor post-process export failed.\nCannot open file for writing.\n"));
++    std::setvbuf(out.f, nullptr, _IOFBF, 1024 * 1024);
+ 
+     std::vector<double> filament_mm(m_result.filaments_count, 0.0);
+     std::vector<double> filament_cm3(m_result.filaments_count, 0.0);
+@@ -1246,6 +1263,7 @@
+     };
+ 
+     std::string gcode_line;
++    gcode_line.reserve(256);
+     size_t g1_lines_counter = 0;
+     // keeps track of last exported pair <percent, remaining time>
+     std::array<std::pair<int, int>, static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count)> last_exported_main;
+@@ -1260,6 +1278,7 @@
+     }
+ 
+     m_result.lines_ends.clear();
++    m_result.lines_ends.reserve(m_line_id + 128);
+     // m_result.lines_ends.emplace_back(std::vector<size_t>());
+     GCodeFileWriter writer(out, out_path, m_result.lines_ends, "GCode processor post process export failed.\nIs the disk full?");
+     ExportLines export_line(m_result.backtrace_enabled ? ExportLines::EWriteType::ByTime : ExportLines::EWriteType::BySize,
+@@ -1275,7 +1294,7 @@
+         // remove trailing '\n'
+         auto line = std::string_view(gcode_line).substr(0, gcode_line.length() - 1);
+ 
+-        if (line.length() > 1) {
++        if (line.length() > 1 && line[0] == ';') {
+             line = line.substr(1);
+             if (line == reserved_tag(ETags::First_Line_M73_Placeholder) || line == reserved_tag(ETags::Last_Line_M73_Placeholder)) {
+                 for (size_t i = 0; i < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++i) {
+@@ -1785,13 +1804,17 @@
+             auto it        = buffer.begin();
+             auto it_bufend = buffer.begin() + cnt_read;
+             while (it != it_bufend || (eof && ! gcode_line.empty())) {
+-                // Find end of line.
+-                bool eol    = false;
+-                auto it_end = it;
+-                for (; it_end != it_bufend && ! (eol = *it_end == '\r' || *it_end == '\n'); ++ it_end) ;
+-                // End of line is indicated also if end of file was reached.
+-                eol |= eof && it_end == it_bufend;
+-                gcode_line.insert(gcode_line.end(), it, it_end);
++                // Find end of line via memchr before falling back to EOF.
++                const char  *p_cur    = (it != it_bufend) ? &*it : nullptr;
++                const size_t avail    = size_t(it_bufend - it);
++                const char  *p_nl     = avail ? static_cast<const char *>(std::memchr(p_cur, '\n', avail)) : nullptr;
++                const size_t scan_len = p_nl ? size_t(p_nl - p_cur) : avail;
++                const char  *p_cr     = scan_len ? static_cast<const char *>(std::memchr(p_cur, '\r', scan_len)) : nullptr;
++                const char  *p_eol    = p_cr ? p_cr : p_nl;
++                auto         it_end   = p_eol ? (it + (p_eol - p_cur)) : it_bufend;
++                bool         eol      = (p_eol != nullptr) || (eof && it_end == it_bufend);
++                if (it_end != it)
++                    gcode_line.append(p_cur, size_t(it_end - it));
+ 
+                 it = it_end;
+                 // append EOL.
+@@ -1842,13 +1865,13 @@
+                     if (!gcode_line.empty())
+                         process_inline_placeholders(gcode_line);
+                     if (!processed && !is_temporary_decoration(gcode_line)) {
+-                        if (GCodeReader::GCodeLine::cmd_is(gcode_line, "G0") || GCodeReader::GCodeLine::cmd_is(gcode_line, "G1")) {
++                        if (is_cmd_fast_2char(gcode_line, 'G', '1') || is_cmd_fast_2char(gcode_line, 'G', '0')) {
+                             export_line.append_line(gcode_line);
+                             // add lines M73 where needed
+                             process_line_move(g1_lines_counter++);
+                             gcode_line.clear();
+                         }
+-                        else if (GCodeReader::GCodeLine::cmd_is(gcode_line, "G2") || GCodeReader::GCodeLine::cmd_is(gcode_line, "G3")) {
++                        else if (is_cmd_fast_2char(gcode_line, 'G', '2') || is_cmd_fast_2char(gcode_line, 'G', '3')) {
+                             export_line.append_line(gcode_line);
+                             // add lines M73 where needed
+                             process_line_move(g1_lines_counter + internal_g1_lines_counter);
+@@ -3942,12 +3965,16 @@
+     m_result.id = ++s_result_id;
+ }
+ 
+-void GCodeProcessor::process_buffer(const std::string &buffer)
++void GCodeProcessor::process_buffer(const char *ptr, size_t len)
+ {
+-    //FIXME maybe cache GCodeLine gline to be over multiple parse_buffer() invocations.
+-    m_parser.parse_buffer(buffer, [this](GCodeReader&, const GCodeReader::GCodeLine& line) {
++    m_parser.parse_buffer(ptr, len, m_parser_gline, [this](GCodeReader&, const GCodeReader::GCodeLine& line) {
+         this->process_gcode_line(line, false);
+     });
++}
++
++void GCodeProcessor::process_buffer(const std::string &buffer)
++{
++    this->process_buffer(buffer.c_str(), buffer.size());
+ }
+ 
+ void GCodeProcessor::configure_exclusion_volume_path_check(const PrintConfig &config)
+@@ -4198,6 +4225,16 @@
+     m_start_position = m_end_position;
+ 
+     const std::string_view cmd = line.cmd();
++    if (cmd.size() == 2 && cmd[0] == 'G') {
++        if (cmd[1] == '1') {
++            process_G1(line);
++            return;
++        }
++        if (cmd[1] == '0') {
++            process_G0(line);
++            return;
++        }
++    }
+     if (m_flavor == gcfKlipper)
+     {
+         if (ascii_iequals(cmd, "SET_VELOCITY_LIMIT"))
+diff --git a/src/libslic3r/GCode.hpp b/src/libslic3r/GCode.hpp
+--- a/src/libslic3r/GCode.hpp
++++ b/src/libslic3r/GCode.hpp
+@@ -410,7 +410,10 @@
+ protected:
+     class GCodeOutputStream {
+     public:
+-        GCodeOutputStream(FILE *f, GCodeProcessor &processor) : f(f), m_processor(processor) {}
++        GCodeOutputStream(FILE *f, GCodeProcessor &processor) : f(f), m_processor(processor) {
++            if (f != nullptr)
++                ::setvbuf(f, nullptr, _IOFBF, 1024 * 1024);
++        }
+         ~GCodeOutputStream() { this->close(); }
+ 
+         bool is_open() const { return f; }
+@@ -420,7 +423,7 @@
+         void close();
+ 
+         // Write a string into a file.
+-        void write(const std::string& what) { this->write(what.c_str()); }
++        void write(const std::string& what);
+         void write(const char* what);
+ 
+         // Write a string into a file.
+diff --git a/src/libslic3r/GCode.cpp b/src/libslic3r/GCode.cpp
+--- a/src/libslic3r/GCode.cpp
++++ b/src/libslic3r/GCode.cpp
+@@ -3417,6 +3417,52 @@
+     return active_tools;
+ }
+ 
++static size_t count_entity_points(const ExtrusionEntity *entity)
++{
++    if (entity == nullptr)
++        return 0;
++    if (entity->is_collection()) {
++        size_t n = 0;
++        for (const ExtrusionEntity *child : static_cast<const ExtrusionEntityCollection *>(entity)->entities)
++            n += count_entity_points(child);
++        return n;
++    }
++    if (entity->is_loop()) {
++        size_t n = 0;
++        for (const ExtrusionPath &p : static_cast<const ExtrusionLoop *>(entity)->paths)
++            n += p.size();
++        return n;
++    }
++    if (const auto *path = dynamic_cast<const ExtrusionPath *>(entity))
++        return path->size();
++    if (const auto *mp = dynamic_cast<const ExtrusionMultiPath *>(entity)) {
++        size_t n = 0;
++        for (const ExtrusionPath &p : mp->paths)
++            n += p.size();
++        return n;
++    }
++    return 0;
++}
++
++static size_t estimate_print_moves(const Print &print)
++{
++    size_t total = 0;
++    for (const PrintObject *obj : print.objects()) {
++        size_t obj_pts = 0;
++        for (const Layer *layer : obj->layers()) {
++            for (const LayerRegion *region : layer->regions()) {
++                obj_pts += count_entity_points(&region->perimeters);
++                obj_pts += count_entity_points(&region->fills);
++                obj_pts += count_entity_points(&region->thin_fills);
++            }
++        }
++        for (const SupportLayer *sl : obj->support_layers())
++            obj_pts += count_entity_points(&sl->support_fills);
++        total += obj_pts * std::max<size_t>(1, obj->instances().size());
++    }
++    return total;
++}
++
+ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGeneratorCallback thumbnail_cb)
+ {
+     PROFILE_FUNC();
+@@ -4646,6 +4692,12 @@
+         if (is_bbl_printers) {
+             // if (print.config().spaghetti_detector.value)
+             file.write("M981 S1 P20000 ;open spaghetti detector\n");
++        }
++
++        // Pre-reserve GCodeProcessor::m_result.moves so MoveVertex storage allocates once instead of reallocating repeatedly.
++        {
++            const size_t est = estimate_print_moves(print);
++            m_processor.reserve_moves(std::min<size_t>(est + est / 8 + 4096, 8 * 1024 * 1024));
+         }
+ 
+         // Do all objects for each layer.
+@@ -5233,9 +5285,8 @@
+     const auto fan_mover = tbb::make_filter<std::string, std::string>(slic3r_tbb_filtermode::serial_in_order,
+             [&fan_mover = this->m_fan_mover, &config = this->config(), &writer = this->m_writer](std::string in)->std::string {
+ 
+-        CNumericLocalesSetter locales_setter;
+-
+         if (config.fan_speedup_time.value != 0 || config.fan_kickstart.value > 0) {
++            CNumericLocalesSetter locales_setter;
+             if (fan_mover.get() == nullptr)
+                 fan_mover.reset(new Slic3r::FanMover(
+                     writer,
+@@ -9122,14 +9173,20 @@
+     }
+ }
+ 
++void GCode::GCodeOutputStream::write(const std::string &what)
++{
++    if (!what.empty()) {
++        fwrite(what.data(), 1, what.size(), this->f);
++        m_processor.process_buffer(what);
++    }
++}
++
+ void GCode::GCodeOutputStream::write(const char *what)
+ {
+     if (what != nullptr) {
+-        const char* gcode = what;
+-        // writes string to file
+-        fwrite(gcode, 1, ::strlen(gcode), this->f);
+-        //FIXME don't allocate a string, maybe process a batch of lines?
+-        m_processor.process_buffer(std::string(gcode));
++        const size_t len = ::strlen(what);
++        fwrite(what, 1, len, this->f);
++        m_processor.process_buffer(what, len);
+     }
+ }
+ 

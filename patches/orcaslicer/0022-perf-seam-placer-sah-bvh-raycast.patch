@@ -1,0 +1,646 @@
+From: OWzx <owzx@local>
+Subject: [PATCH 0022] perf(engine): accelerate SeamPlacer raycast visibility with SAH BVH and iterative AABB traversal
+
+Eliminate the dominant SeamPlacer::init -> compute_global_occlusion ->
+raycast_visibility hotspot (60%-81% of 80% Generating G-code):
+- AABBTreeIndirect::detail::intersect_ray_recursive_first_hit: replace
+  recursive traversal with iterative front-to-back stack traversal,
+  branchless slab AABB test, and parent-level t_enter < min_t pruning.
+- SeamPlacer.cpp: introduce compact 8-bin SAH BVH (FastSeamBVH) with
+  4-triangle leaves and packed leaf vertex data; hoist ray origin setup
+  out of the 25-ray loop; switch calculate_point_visibility from
+  allocating find_nearby_points to zero-alloc visit_nearby_points.
+diff --git a/src/libslic3r/AABBTreeIndirect.hpp b/src/libslic3r/AABBTreeIndirect.hpp
+index 5fd83e0b..872ac9bc 100644
+--- a/src/libslic3r/AABBTreeIndirect.hpp
++++ b/src/libslic3r/AABBTreeIndirect.hpp
+@@ -397,6 +397,34 @@ namespace detail {
+ 		return eps;
+ 	}
+ 
++	template<typename BoundingBoxType, typename Scalar>
++	inline bool ray_box_slab_enter(
++		const BoundingBoxType &bbox,
++		const Scalar ox, const Scalar oy, const Scalar oz,
++		const Scalar ix, const Scalar iy, const Scalar iz,
++		const bool neg_x, const bool neg_y, const bool neg_z,
++		const Scalar min_t,
++		Scalar &t_enter)
++	{
++		const auto &bmin = bbox.min();
++		const auto &bmax = bbox.max();
++		Scalar tmin = (Scalar(neg_x ? bmax.x() : bmin.x()) - ox) * ix;
++		Scalar tmax = (Scalar(neg_x ? bmin.x() : bmax.x()) - ox) * ix;
++		const Scalar tymin = (Scalar(neg_y ? bmax.y() : bmin.y()) - oy) * iy;
++		const Scalar tymax = (Scalar(neg_y ? bmin.y() : bmax.y()) - oy) * iy;
++		tmin = (tymin > tmin) ? tymin : tmin;
++		tmax = (tymax < tmax) ? tymax : tmax;
++		const Scalar tzmin = (Scalar(neg_z ? bmax.z() : bmin.z()) - oz) * iz;
++		const Scalar tzmax = (Scalar(neg_z ? bmin.z() : bmax.z()) - oz) * iz;
++		tmin = (tzmin > tmin) ? tzmin : tmin;
++		tmax = (tzmax < tmax) ? tzmax : tmax;
++		if ((tmin <= tmax) && (tmin < min_t) && (tmax > Scalar(0))) {
++			t_enter = (tmin > Scalar(0)) ? tmin : Scalar(0);
++			return true;
++		}
++		return false;
++	}
++
+     template<typename RayIntersectorType, typename Scalar>
+ 	static inline bool intersect_ray_recursive_first_hit(
+         RayIntersectorType 	   &ray_intersector,
+@@ -404,44 +432,90 @@ namespace detail {
+         Scalar                  min_t,
+         igl::Hit<float>		   &hit)
+ 	{
+-        const auto &node = ray_intersector.tree.node(node_idx);
+-        assert(node.is_valid());
+-		
+-        if (! ray_box_intersect_invdir(ray_intersector.origin, ray_intersector.invdir, node.bbox.template cast<Scalar>(), Scalar(0), min_t))
++		const Scalar ox = ray_intersector.origin.x();
++		const Scalar oy = ray_intersector.origin.y();
++		const Scalar oz = ray_intersector.origin.z();
++		const Scalar ix = ray_intersector.invdir.x();
++		const Scalar iy = ray_intersector.invdir.y();
++		const Scalar iz = ray_intersector.invdir.z();
++		const bool neg_x = (ix < Scalar(0));
++		const bool neg_y = (iy < Scalar(0));
++		const bool neg_z = (iz < Scalar(0));
++
++		Scalar t_root = Scalar(0);
++		if (! ray_box_slab_enter(ray_intersector.tree.node(node_idx).bbox,
++				ox, oy, oz, ix, iy, iz, neg_x, neg_y, neg_z, min_t, t_root))
+ 			return false;
+ 
+-	  	if (node.is_leaf()) {
+-		    // shoot ray, record hit
+-            auto   face = ray_intersector.faces[node.idx];
+-		    double t, u, v;
+-		    if (intersect_triangle(
+-		    		ray_intersector.origin, ray_intersector.dir, 
+-		    		ray_intersector.vertices[face(0)], ray_intersector.vertices[face(1)], ray_intersector.vertices[face(2)], 
+-                    t, u, v, ray_intersector.eps)
+-		    	&& t > 0.) {
+-                hit = igl::Hit<float> { int(node.idx), -1, float(u), float(v), float(t) };
+-				return true;
+-		    } else
+-		    	return false;
+-	  	} else {
+-			// Left / right child node index.
+-			size_t left  = node_idx * 2 + 1;
+-			size_t right = left + 1;
+-			igl::Hit<float> left_hit;
+-			igl::Hit<float> right_hit;
+-	        bool left_ret = intersect_ray_recursive_first_hit(ray_intersector, left,  min_t, left_hit);
+-			if (left_ret && left_hit.t < min_t) {
+-	    		min_t = left_hit.t;
+-	    		hit   = left_hit;
+-	  		} else
+-			    left_ret = false;
+-	        bool right_ret = intersect_ray_recursive_first_hit(ray_intersector, right, min_t, right_hit);
+-			if (right_ret && right_hit.t < min_t)
+-				hit = right_hit;
+-			else
+-				right_ret = false;
+-			return left_ret || right_ret;
++		struct StackItem {
++			size_t idx;
++			Scalar t_enter;
++		};
++		StackItem stack[96];
++		int sp = 0;
++		bool found = false;
++		size_t cur = node_idx;
++
++		for (;;) {
++			const auto &node = ray_intersector.tree.node(cur);
++			assert(node.is_valid());
++
++			if (node.is_leaf()) {
++				auto   face = ray_intersector.faces[node.idx];
++				double t, u, v;
++				if (intersect_triangle(
++						ray_intersector.origin, ray_intersector.dir,
++						ray_intersector.vertices[face(0)], ray_intersector.vertices[face(1)], ray_intersector.vertices[face(2)],
++						t, u, v, ray_intersector.eps)
++					&& t > 0.) {
++					const float ft = float(t);
++					if (Scalar(ft) < min_t) {
++						min_t = Scalar(ft);
++						hit = igl::Hit<float>{ int(node.idx), -1, float(u), float(v), ft };
++						found = true;
++					}
++				}
++			} else {
++				const size_t left  = cur * 2 + 1;
++				const size_t right = left + 1;
++				Scalar tl = Scalar(0), tr = Scalar(0);
++				const bool hl = ray_box_slab_enter(ray_intersector.tree.node(left).bbox,
++					ox, oy, oz, ix, iy, iz, neg_x, neg_y, neg_z, min_t, tl);
++				const bool hr = ray_box_slab_enter(ray_intersector.tree.node(right).bbox,
++					ox, oy, oz, ix, iy, iz, neg_x, neg_y, neg_z, min_t, tr);
++				if (hl && hr) {
++					if (tl <= tr) {
++						cur = left;
++						stack[sp++] = StackItem{ right, tr };
++					} else {
++						cur = right;
++						stack[sp++] = StackItem{ left, tl };
++					}
++					continue;
++				}
++				if (hl) {
++					cur = left;
++					continue;
++				}
++				if (hr) {
++					cur = right;
++					continue;
++				}
++			}
++
++			bool popped = false;
++			while (sp > 0) {
++				const StackItem item = stack[--sp];
++				if (item.t_enter < min_t) {
++					cur = item.idx;
++					popped = true;
++					break;
++				}
++			}
++			if (!popped)
++				break;
+ 		}
++		return found;
+ 	}
+ 
+     template<typename RayIntersectorType>
+diff --git a/src/libslic3r/GCode/SeamPlacer.cpp b/src/libslic3r/GCode/SeamPlacer.cpp
+index 2de6be1d..f3f95a73 100644
+--- a/src/libslic3r/GCode/SeamPlacer.cpp
++++ b/src/libslic3r/GCode/SeamPlacer.cpp
+@@ -156,7 +156,337 @@ Vec3f sample_power_cosine_hemisphere(const Vec2f &samples, float power) {
+   return Vec3f(cos(term1) * term3, sin(term1) * term3, term2);
+ }
+ 
+-std::vector<float> raycast_visibility(const AABBTreeIndirect::Tree<3, float> &raycasting_tree,
++// Compact 8-bin SAH BVH with 4-triangle leaves and packed leaf vertex data for fast seam raycasting.
++class FastSeamBVH {
++public:
++  struct PackedTri {
++    Vec3f v0;
++    Vec3f v1;
++    Vec3f v2;
++    int   face_id;
++  };
++
++  struct BvhNode {
++    float    bmin[3];
++    float    bmax[3];
++    uint32_t first;
++    uint32_t count; // 0 => inner node (children at first, first + 1); >0 => leaf tris[first .. first + count)
++  };
++
++  void build(const indexed_triangle_set &its) {
++    m_nodes.clear();
++    m_tris.clear();
++    const uint32_t n_tris = static_cast<uint32_t>(its.indices.size());
++    if (n_tris == 0)
++      return;
++
++    struct TriBuildInfo {
++      float bmin[3];
++      float bmax[3];
++      float cent[3];
++    };
++    std::vector<TriBuildInfo> info(n_tris);
++    std::vector<uint32_t> order(n_tris);
++    for (uint32_t i = 0; i < n_tris; ++i) {
++      order[i] = i;
++      const stl_triangle_vertex_indices &f = its.indices[i];
++      const Vec3f &v0 = its.vertices[f[0]];
++      const Vec3f &v1 = its.vertices[f[1]];
++      const Vec3f &v2 = its.vertices[f[2]];
++      TriBuildInfo &tb = info[i];
++      for (int a = 0; a < 3; ++a) {
++        tb.bmin[a] = std::min(v0[a], std::min(v1[a], v2[a]));
++        tb.bmax[a] = std::max(v0[a], std::max(v1[a], v2[a]));
++        tb.cent[a] = (1.0f / 3.0f) * (v0[a] + v1[a] + v2[a]);
++      }
++    }
++
++    m_nodes.reserve(std::max<size_t>(1, n_tris));
++    m_tris.reserve(n_tris);
++    m_nodes.emplace_back();
++
++    struct Bin {
++      uint32_t count = 0;
++      float bmin[3] = { std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
++      float bmax[3] = { std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest() };
++      void extend(const TriBuildInfo &tb) {
++        ++count;
++        for (int a = 0; a < 3; ++a) {
++          bmin[a] = std::min(bmin[a], tb.bmin[a]);
++          bmax[a] = std::max(bmax[a], tb.bmax[a]);
++        }
++      }
++      void merge(const Bin &o) {
++        count += o.count;
++        for (int a = 0; a < 3; ++a) {
++          bmin[a] = std::min(bmin[a], o.bmin[a]);
++          bmax[a] = std::max(bmax[a], o.bmax[a]);
++        }
++      }
++    };
++
++    auto half_area = [](const float bmin[3], const float bmax[3]) -> float {
++      const float dx = bmax[0] - bmin[0];
++      const float dy = bmax[1] - bmin[1];
++      const float dz = bmax[2] - bmin[2];
++      return dx * dy + dy * dz + dz * dx;
++    };
++
++    static constexpr int kBins = 8;
++    std::function<void(uint32_t, uint32_t, uint32_t, int)> build_node =
++        [&](uint32_t node_idx, uint32_t begin, uint32_t end, int depth) {
++          float nbmin[3] = { std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
++          float nbmax[3] = { std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest() };
++          float cbmin[3] = { std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max() };
++          float cbmax[3] = { std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest() };
++          for (uint32_t i = begin; i < end; ++i) {
++            const TriBuildInfo &tb = info[order[i]];
++            for (int a = 0; a < 3; ++a) {
++              nbmin[a] = std::min(nbmin[a], tb.bmin[a]);
++              nbmax[a] = std::max(nbmax[a], tb.bmax[a]);
++              cbmin[a] = std::min(cbmin[a], tb.cent[a]);
++              cbmax[a] = std::max(cbmax[a], tb.cent[a]);
++            }
++          }
++          for (int a = 0; a < 3; ++a) {
++            m_nodes[node_idx].bmin[a] = nbmin[a];
++            m_nodes[node_idx].bmax[a] = nbmax[a];
++          }
++
++          const uint32_t count = end - begin;
++          if (count <= 4 || depth >= 48) {
++            const uint32_t first_tri = static_cast<uint32_t>(m_tris.size());
++            m_nodes[node_idx].first = first_tri;
++            m_nodes[node_idx].count = count;
++            for (uint32_t i = begin; i < end; ++i) {
++              const uint32_t fid = order[i];
++              const stl_triangle_vertex_indices &f = its.indices[fid];
++              m_tris.push_back(PackedTri{ its.vertices[f[0]], its.vertices[f[1]], its.vertices[f[2]], int(fid) });
++            }
++            return;
++          }
++
++          int best_axis = -1;
++          int best_split = 0;
++          float best_cost = std::numeric_limits<float>::infinity();
++          for (int axis = 0; axis < 3; ++axis) {
++            const float extent = cbmax[axis] - cbmin[axis];
++            if (extent <= 1e-6f)
++              continue;
++            Bin bins[kBins];
++            const float scale = float(kBins) / extent;
++            for (uint32_t i = begin; i < end; ++i) {
++              const TriBuildInfo &tb = info[order[i]];
++              const int b = std::clamp(int((tb.cent[axis] - cbmin[axis]) * scale), 0, kBins - 1);
++              bins[b].extend(tb);
++            }
++            float left_area[kBins - 1];
++            uint32_t left_count[kBins - 1];
++            Bin acc_l;
++            for (int s = 0; s < kBins - 1; ++s) {
++              acc_l.merge(bins[s]);
++              left_count[s] = acc_l.count;
++              left_area[s] = (acc_l.count > 0) ? half_area(acc_l.bmin, acc_l.bmax) : 0.0f;
++            }
++            Bin acc_r;
++            for (int s = kBins - 2; s >= 0; --s) {
++              acc_r.merge(bins[s + 1]);
++              if (left_count[s] > 0 && acc_r.count > 0) {
++                const float cost = float(left_count[s]) * left_area[s] +
++                                   float(acc_r.count) * half_area(acc_r.bmin, acc_r.bmax);
++                if (cost < best_cost) {
++                  best_cost = cost;
++                  best_axis = axis;
++                  best_split = s;
++                }
++              }
++            }
++          }
++
++          uint32_t mid = begin + count / 2;
++          if (best_axis != -1) {
++            const float scale = float(kBins) / (cbmax[best_axis] - cbmin[best_axis]);
++            auto it_mid = std::partition(order.begin() + begin, order.begin() + end, [&](uint32_t id) {
++              const int b = std::clamp(int((info[id].cent[best_axis] - cbmin[best_axis]) * scale), 0, kBins - 1);
++              return b <= best_split;
++            });
++            mid = static_cast<uint32_t>(it_mid - order.begin());
++          }
++          if (mid == begin || mid == end)
++            mid = begin + count / 2;
++
++          const uint32_t left_idx = static_cast<uint32_t>(m_nodes.size());
++          m_nodes.resize(left_idx + 2);
++          m_nodes[node_idx].first = left_idx;
++          m_nodes[node_idx].count = 0;
++          build_node(left_idx, begin, mid, depth + 1);
++          build_node(left_idx + 1, mid, end, depth + 1);
++        };
++
++    build_node(0, 0, n_tris, 0);
++  }
++
++  bool intersect_first_hit(const Vec3d &orig, const Vec3d &dir, igl::Hit<float> &hit, const double eps = 0.000001) const {
++    if (m_nodes.empty())
++      return false;
++
++    const double ox = orig.x(), oy = orig.y(), oz = orig.z();
++    const double ix = 1.0 / dir.x(), iy = 1.0 / dir.y(), iz = 1.0 / dir.z();
++    const bool neg_x = (ix < 0.0), neg_y = (iy < 0.0), neg_z = (iz < 0.0);
++
++    auto slab = [&](const BvhNode &n, double min_t, double &t_enter) -> bool {
++      double tmin = (double(neg_x ? n.bmax[0] : n.bmin[0]) - ox) * ix;
++      double tmax = (double(neg_x ? n.bmin[0] : n.bmax[0]) - ox) * ix;
++      const double tymin = (double(neg_y ? n.bmax[1] : n.bmin[1]) - oy) * iy;
++      const double tymax = (double(neg_y ? n.bmin[1] : n.bmax[1]) - oy) * iy;
++      tmin = (tymin > tmin) ? tymin : tmin;
++      tmax = (tymax < tmax) ? tymax : tmax;
++      const double tzmin = (double(neg_z ? n.bmax[2] : n.bmin[2]) - oz) * iz;
++      const double tzmax = (double(neg_z ? n.bmin[2] : n.bmax[2]) - oz) * iz;
++      tmin = (tzmin > tmin) ? tzmin : tmin;
++      tmax = (tzmax < tmax) ? tzmax : tmax;
++      if ((tmin <= tmax) && (tmin < min_t) && (tmax > 0.0)) {
++        t_enter = (tmin > 0.0) ? tmin : 0.0;
++        return true;
++      }
++      return false;
++    };
++
++    double min_t = std::numeric_limits<double>::infinity();
++    double t_root = 0.0;
++    if (!slab(m_nodes[0], min_t, t_root))
++      return false;
++
++    struct StackItem {
++      uint32_t idx;
++      double   t_enter;
++    };
++    StackItem stack[64];
++    int sp = 0;
++    bool found = false;
++    uint32_t cur = 0;
++
++    for (;;) {
++      const BvhNode &node = m_nodes[cur];
++      if (node.count > 0) {
++        const uint32_t end_i = node.first + node.count;
++        for (uint32_t i = node.first; i < end_i; ++i) {
++          const PackedTri &tri = m_tris[i];
++          double t, u, v;
++          if (AABBTreeIndirect::detail::intersect_triangle(
++                  orig, dir, tri.v0.cast<double>(), tri.v1.cast<double>(), tri.v2.cast<double>(), t, u, v, eps) &&
++              t > 0.0) {
++            const float ft = float(t);
++            if (double(ft) < min_t) {
++              min_t = double(ft);
++              hit = igl::Hit<float>{ tri.face_id, -1, float(u), float(v), ft };
++              found = true;
++            }
++          }
++        }
++      } else {
++        const uint32_t left = node.first;
++        const uint32_t right = left + 1;
++        double tl = 0.0, tr = 0.0;
++        const bool hl = slab(m_nodes[left], min_t, tl);
++        const bool hr = slab(m_nodes[right], min_t, tr);
++        if (hl && hr) {
++          if (tl <= tr) {
++            cur = left;
++            stack[sp++] = StackItem{ right, tr };
++          } else {
++            cur = right;
++            stack[sp++] = StackItem{ left, tl };
++          }
++          continue;
++        }
++        if (hl) {
++          cur = left;
++          continue;
++        }
++        if (hr) {
++          cur = right;
++          continue;
++        }
++      }
++
++      bool popped = false;
++      while (sp > 0) {
++        const StackItem item = stack[--sp];
++        if (item.t_enter < min_t) {
++          cur = item.idx;
++          popped = true;
++          break;
++        }
++      }
++      if (!popped)
++        break;
++    }
++    return found;
++  }
++
++  bool intersect_all_hits(const Vec3d &orig, const Vec3d &dir, std::vector<igl::Hit<float>> &hits, const double eps = 0.000001) const {
++    hits.clear();
++    if (m_nodes.empty())
++      return false;
++
++    const double ox = orig.x(), oy = orig.y(), oz = orig.z();
++    const double ix = 1.0 / dir.x(), iy = 1.0 / dir.y(), iz = 1.0 / dir.z();
++    const bool neg_x = (ix < 0.0), neg_y = (iy < 0.0), neg_z = (iz < 0.0);
++    const double inf_t = std::numeric_limits<double>::infinity();
++
++    auto slab = [&](const BvhNode &n) -> bool {
++      double tmin = (double(neg_x ? n.bmax[0] : n.bmin[0]) - ox) * ix;
++      double tmax = (double(neg_x ? n.bmin[0] : n.bmax[0]) - ox) * ix;
++      const double tymin = (double(neg_y ? n.bmax[1] : n.bmin[1]) - oy) * iy;
++      const double tymax = (double(neg_y ? n.bmin[1] : n.bmax[1]) - oy) * iy;
++      tmin = (tymin > tmin) ? tymin : tmin;
++      tmax = (tymax < tmax) ? tymax : tmax;
++      const double tzmin = (double(neg_z ? n.bmax[2] : n.bmin[2]) - oz) * iz;
++      const double tzmax = (double(neg_z ? n.bmin[2] : n.bmax[2]) - oz) * iz;
++      tmin = (tzmin > tmin) ? tzmin : tmin;
++      tmax = (tzmax < tmax) ? tzmax : tmax;
++      return (tmin <= tmax) && (tmin < inf_t) && (tmax > 0.0);
++    };
++
++    if (!slab(m_nodes[0]))
++      return false;
++
++    uint32_t stack[64];
++    int sp = 0;
++    stack[sp++] = 0;
++    while (sp > 0) {
++      const BvhNode &node = m_nodes[stack[--sp]];
++      if (node.count > 0) {
++        const uint32_t end_i = node.first + node.count;
++        for (uint32_t i = node.first; i < end_i; ++i) {
++          const PackedTri &tri = m_tris[i];
++          double t, u, v;
++          if (AABBTreeIndirect::detail::intersect_triangle(
++                  orig, dir, tri.v0.cast<double>(), tri.v1.cast<double>(), tri.v2.cast<double>(), t, u, v, eps) &&
++              t > 0.0) {
++            hits.emplace_back(igl::Hit<float>{ tri.face_id, -1, float(u), float(v), float(t) });
++          }
++        }
++      } else {
++        const uint32_t left = node.first;
++        const uint32_t right = left + 1;
++        if (slab(m_nodes[right]))
++          stack[sp++] = right;
++        if (slab(m_nodes[left]))
++          stack[sp++] = left;
++      }
++    }
++    std::sort(hits.begin(), hits.end(), [](const auto &l, const auto &r) { return l.t < r.t; });
++    return !hits.empty();
++  }
++
++private:
++  std::vector<BvhNode>   m_nodes;
++  std::vector<PackedTri> m_tris;
++};
++
++std::vector<float> raycast_visibility(const FastSeamBVH &bvh,
+                                       const indexed_triangle_set &triangles,
+                                       const TriangleSetSamples &samples,
+                                       size_t negative_volumes_start_index,
+@@ -183,9 +513,10 @@ std::vector<float> raycast_visibility(const AABBTreeIndirect::Tree<3, float> &ra
+   std::vector<float> result(samples.positions.size());
+   tbb::parallel_for(tbb::blocked_range<size_t>(0, result.size()),
+                     [&triangles, &precomputed_sample_directions, model_contains_negative_parts, negative_volumes_start_index,
+-                     &raycasting_tree, &result, &samples, seam_position](tbb::blocked_range<size_t> r) {
++                     &bvh, &result, &samples, seam_position](tbb::blocked_range<size_t> r) {
+                       // Maintaining hits memory outside of the loop, so it does not have to be reallocated for each query.
+                       std::vector<igl::Hit<float>> hits;
++                      hits.reserve(8);
+                       for (size_t s_idx = r.begin(); s_idx < r.end(); ++s_idx) {
+                         result[s_idx] = 1.0f;
+                         constexpr float decrease_step = 1.0f
+@@ -201,34 +532,28 @@ std::vector<float> raycast_visibility(const AABBTreeIndirect::Tree<3, float> &ra
+                         // apply the local direction via Frame struct - the local_dir is with respect to +Z being forward
+                         Frame f;
+                         f.set_from_z(normal);
++                        const Vec3d ray_origin_above_d = (center + normal * 0.01f).cast<double>();
+ 
+-                        for (const auto &dir : precomputed_sample_directions) {
+-                          Vec3f final_ray_dir = (f.to_world(dir));
+-                          if (!model_contains_negative_parts) {
++                        if (!model_contains_negative_parts) {
++                          for (const auto &dir : precomputed_sample_directions) {
++                            const Vec3f final_ray_dir = f.to_world(dir);
+                             igl::Hit<float> hitpoint;
+-                            // FIXME: This AABBTTreeIndirect query will not compile for float ray origin and
+-                            // direction.
+-                            Vec3d final_ray_dir_d = final_ray_dir.cast<double>();
+-                            Vec3d ray_origin_d = (center + normal * 0.01f).cast<double>(); // start above surface.
+-                            bool hit = AABBTreeIndirect::intersect_ray_first_hit(triangles.vertices,
+-                                                                                 triangles.indices, raycasting_tree, ray_origin_d, final_ray_dir_d, hitpoint);
+-                            if (hit && its_face_normal(triangles, hitpoint.id).dot(final_ray_dir) <= 0) {
++                            if (bvh.intersect_first_hit(ray_origin_above_d, final_ray_dir.cast<double>(), hitpoint) &&
++                                its_face_normal(triangles, hitpoint.id).dot(final_ray_dir) <= 0) {
+                               result[s_idx] -= decrease_step;
+                             }
+-                          } else { //TODO improve logic for order based boolean operations - consider order of volumes
+-                            bool casting_from_negative_volume = samples.triangle_indices[s_idx]
+-                                                                >= negative_volumes_start_index;
+-
+-                            Vec3d ray_origin_d = (center + normal * 0.01f).cast<double>(); // start above surface.
+-                            if (casting_from_negative_volume) { // if casting from negative volume face, invert direction, change start pos
+-                              final_ray_dir = -1.0 * final_ray_dir;
+-                              ray_origin_d = (center - normal * 0.01f).cast<double>();
+-                            }
+-                            Vec3d final_ray_dir_d = final_ray_dir.cast<double>();
+-                            bool some_hit = AABBTreeIndirect::intersect_ray_all_hits(triangles.vertices,
+-                                                                                     triangles.indices, raycasting_tree,
+-                                                                                     ray_origin_d, final_ray_dir_d, hits);
+-                            if (some_hit) {
++                          }
++                        } else { //TODO improve logic for order based boolean operations - consider order of volumes
++                          const bool casting_from_negative_volume =
++                              samples.triangle_indices[s_idx] >= negative_volumes_start_index;
++                          const Vec3d ray_origin_d = casting_from_negative_volume
++                              ? (center - normal * 0.01f).cast<double>()
++                              : ray_origin_above_d;
++                          for (const auto &dir : precomputed_sample_directions) {
++                            Vec3f final_ray_dir = f.to_world(dir);
++                            if (casting_from_negative_volume) // if casting from negative volume face, invert direction
++                              final_ray_dir = -1.0f * final_ray_dir;
++                            if (bvh.intersect_all_hits(ray_origin_d, final_ray_dir.cast<double>(), hits)) {
+                               int counter = 0;
+                               // NOTE: iterating in reverse, from the last hit for one simple reason: We know the state of the ray at that point;
+                               //  It cannot be inside model, and it cannot be inside negative volume
+@@ -390,32 +715,25 @@ struct GlobalModelInfo {
+   }
+ 
+   float calculate_point_visibility(const Vec3f &position) const {
+-    std::vector<size_t> points = find_nearby_points(mesh_samples_tree, position, mesh_samples_radius);
+-    if (points.empty()) {
+-      return 1.0f;
+-    }
+-
+-    auto compute_dist_to_plane = [](const Vec3f &position, const Vec3f &plane_origin, const Vec3f &plane_normal) {
+-      Vec3f orig_to_point = position - plane_origin;
+-      return std::abs(orig_to_point.dot(plane_normal));
++    auto compute_dist_to_plane = [](const Vec3f &p, const Vec3f &plane_origin, const Vec3f &plane_normal) {
++      return std::abs((p - plane_origin).dot(plane_normal));
+     };
+ 
+-    float total_weight = 0;
+-    float total_visibility = 0;
+-    for (size_t i = 0; i < points.size(); ++i) {
+-      size_t sample_idx = points[i];
+-
+-      Vec3f sample_point = this->mesh_samples.positions[sample_idx];
+-      Vec3f sample_normal = this->mesh_samples.normals[sample_idx];
++    float total_weight = 0.0f;
++    float total_visibility = 0.0f;
++    bool found_any = false;
++    visit_nearby_points(mesh_samples_tree, position, mesh_samples_radius, [&](size_t sample_idx) {
++      found_any = true;
++      const Vec3f &sample_point = this->mesh_samples.positions[sample_idx];
++      const Vec3f &sample_normal = this->mesh_samples.normals[sample_idx];
+ 
+       float weight = mesh_samples_radius - compute_dist_to_plane(position, sample_point, sample_normal);
+       weight += (mesh_samples_radius - (position - sample_point).norm());
+       total_visibility += weight * mesh_samples_visibility[sample_idx];
+       total_weight += weight;
+-    }
+-
+-    return total_visibility / total_weight;
++    });
+ 
++    return found_any ? (total_visibility / total_weight) : 1.0f;
+   }
+ 
+ #ifdef DEBUG_FILES
+@@ -1060,13 +1378,13 @@ void compute_global_occlusion(GlobalModelInfo &result, const PrintObject *po,
+ 
+   BOOST_LOG_TRIVIAL(debug)
+       << "SeamPlacer: build AABB tree: start";
+-  auto raycasting_tree = AABBTreeIndirect::build_aabb_tree_over_indexed_triangle_set(triangle_set.vertices,
+-                                                                                     triangle_set.indices);
++  FastSeamBVH raycasting_bvh;
++  raycasting_bvh.build(triangle_set);
+ 
+   throw_if_canceled();
+   BOOST_LOG_TRIVIAL(debug)
+       << "SeamPlacer: build AABB tree: end";
+-  result.mesh_samples_visibility = raycast_visibility(raycasting_tree, triangle_set, result.mesh_samples,
++  result.mesh_samples_visibility = raycast_visibility(raycasting_bvh, triangle_set, result.mesh_samples,
+                                                       negative_volumes_start_index, seam_position);
+   throw_if_canceled();
+ #ifdef DEBUG_FILES
