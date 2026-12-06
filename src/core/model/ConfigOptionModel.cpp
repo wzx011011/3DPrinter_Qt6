@@ -1305,7 +1305,15 @@ int ConfigOptionModel::enumIndexOf(int row, const QVariant &value) const
   }
   bool ok = false;
   const int numeric = v.toInt(&ok);
-  return ok && numeric >= 0 && numeric < o.enumLabels.size() ? numeric : 0;
+  if (ok)
+  {
+    const int valIdx = o.enumValues.indexOf(QString::number(numeric));
+    if (valIdx >= 0)
+      return valIdx;
+    if (numeric >= 0 && numeric < o.enumLabels.size())
+      return numeric;
+  }
+  return 0;
 }
 
 void ConfigOptionModel::setEnumIndex(int row, int index)
@@ -1314,9 +1322,50 @@ void ConfigOptionModel::setEnumIndex(int row, int index)
     return;
   const ConfigOption &o = m_options[row];
   if (index >= 0 && index < o.enumValues.size())
+  {
+    if (o.enumIntValues)
+    {
+      bool ok = false;
+      const int intVal = o.enumValues.at(index).toInt(&ok);
+      if (ok)
+      {
+        writeValue(row, intVal);
+        return;
+      }
+    }
     writeValue(row, o.enumValues.at(index));
+  }
   else
+  {
     writeValue(row, index);
+  }
+}
+
+void ConfigOptionModel::setDynamicEnumOptions(const QString &key,
+                                              const QStringList &labels,
+                                              const QStringList &values,
+                                              bool intValues,
+                                              bool openEnum)
+{
+  const int row = findIndex(key);
+  if (row < 0)
+    return;
+  ConfigOption &o = m_options[row];
+  const QString targetType = openEnum ? QStringLiteral("enum_open") : QStringLiteral("enum");
+  const QString targetBase =
+      openEnum ? (intValues ? QStringLiteral("int") : QStringLiteral("string")) : QString();
+  if (o.type == targetType && o.openBase == targetBase && o.enumLabels == labels
+      && o.enumValues == values && o.enumIntValues == intValues)
+    return;
+  o.type = targetType;
+  o.openBase = targetBase;
+  o.enumLabels = labels;
+  o.enumValues = values;
+  o.enumIntValues = intValues;
+  const QModelIndex idx = index(row);
+  emit dataChanged(idx, idx, {TypeRole, EnumLabelsRole, ValueRole});
+  ++m_dataVersion;
+  emit dataVersionChanged();
 }
 
 QList<QPointF> ConfigOptionModel::parsePoints(const QVariant &value)
@@ -1802,7 +1851,7 @@ namespace
   {
     static const QList<ProcessPageDefinition> definitions = {
         {QStringLiteral("Basic information"), {
-            {QStringLiteral("Printable space"), processKeys({"printable_area", "parallel_printheads_count", "bed_exclude_area", "printable_height", "support_multi_bed_types", "best_object_pos", "z_offset", "preferred_orientation"})},
+            {QStringLiteral("Printable space"), processKeys({"printable_area", "extruders_count", "parallel_printheads_count", "bed_exclude_area", "printable_height", "support_multi_bed_types", "best_object_pos", "z_offset", "preferred_orientation"})},
             {QStringLiteral("Advanced"), processKeys({"printer_structure", "gcode_flavor", "gcode_skip_config_block", "pellet_modded_printer", "bbl_use_printhost", "use_3mf", "scan_first_layer", "enable_power_loss_recovery", "disable_m73", "thumbnails", "use_relative_e_distances", "use_firmware_retraction", "time_cost"})},
             {QStringLiteral("Plugin Configuration"), processKeys({"printer_plugin_config_overrides"})},
             {QStringLiteral("Cooling Fan"), processKeys({"fan_speedup_time", "fan_speedup_overhangs", "fan_kickstart", "part_cooling_fan_min_pwm"})},
@@ -2364,6 +2413,19 @@ void ConfigOptionModel::refreshExtruderCount()
       if (value.typeId() == QMetaType::QVariantList || value.typeId() == QMetaType::QStringList)
         count = std::max<int>(1, int(value.toList().size()));
     }
+    const int ecRow = findIndex(QStringLiteral("extruders_count"));
+    if (ecRow >= 0 && m_options[ecRow].value.toInt() != count)
+    {
+      m_options[ecRow].value = count;
+      const QVariant referenceValue = m_referenceValues.contains(QStringLiteral("extruders_count"))
+          ? m_referenceValues.value(QStringLiteral("extruders_count"))
+          : m_defaultValues.value(QStringLiteral("extruders_count"));
+      if (referenceValue != m_options[ecRow].value)
+        m_dirtyKeys.insert(QStringLiteral("extruders_count"));
+      else
+        m_dirtyKeys.remove(QStringLiteral("extruders_count"));
+      emit dataChanged(index(ecRow), index(ecRow), {ValueRole, DirtyRole});
+    }
   }
   if (count == m_extruderCount)
     return;
@@ -2687,6 +2749,25 @@ void ConfigOptionModel::loadTierSchema(int tier)
 void ConfigOptionModel::loadMachineSchema()
 {
   loadTierSchema(2);
+  if (findIndex(QStringLiteral("extruders_count")) < 0)
+  {
+    ConfigOption entry;
+    entry.key = QStringLiteral("extruders_count");
+    entry.label = QStringLiteral("Extruders");
+    entry.type = QStringLiteral("int");
+    entry.value = 1;
+    entry.min = 1.0;
+    entry.max = 16.0;
+    entry.step = 1.0;
+    entry.mode = 0; // comSimple
+    entry.tooltip = QStringLiteral("Number of extruders on the printer.");
+    beginInsertRows(QModelIndex(), 0, 0);
+    m_options.prepend(entry);
+    m_defaultValues.insert(entry.key, entry.value);
+    endInsertRows();
+    assignProcessHierarchyMetadata();
+    emit countChanged();
+  }
 }
 
 void ConfigOptionModel::loadFilamentSchema()

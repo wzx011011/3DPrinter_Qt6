@@ -33,6 +33,7 @@ struct ConfigOption
   /// "enum_open", enumValues are suggestions and any value of this base
   /// type ("int" | "float" | "floatOrPercent" | "string") is accepted.
   QString openBase{};
+  bool enumIntValues = false;
   /// gui_flags "serialized" (post_process): a string list edited as one
   /// ";"-joined text (OptionsGroup::config_value / GUI.cpp change_opt_value).
   bool serialized = false;
@@ -340,6 +341,9 @@ public:
   void applyValues(const QHash<QString, QVariant> &values);
   void setReferenceValues(const QHash<QString, QVariant> &values);
   void setReadonlyKeys(const QSet<QString> &keys);
+  void setDynamicEnumOptions(const QString &key, const QStringList &labels,
+                             const QStringList &values, bool intValues = false,
+                             bool openEnum = false);
 
   // Populate model from upstream libslic3r print_config_def.
   // Replaces the hardcoded option list with schema-driven options.

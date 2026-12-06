@@ -274,7 +274,7 @@ Rectangle {
                     // isPresetDirty — 8px accent dot with the compatibility
                     // tooltip, matching the process row's marker.
                     Rectangle {
-                        visible: !!root.configVm && root.configVm.isPresetDirty
+                        visible: !!root.configVm && root.configVm.isPresetDirtyForTier("printer")
                         Layout.preferredWidth: 8
                         Layout.preferredHeight: 8
                         Layout.rightMargin: 2
@@ -670,12 +670,12 @@ Rectangle {
                 iconSize: 14
                 cxStyle: CxIconButton.Style.Ghost
                 bareBorder: true
-                visible: !!root.configVm && root.configVm.isPresetDirty
+                visible: !!root.configVm && root.configVm.isPresetDirtyForTier("print")
                 iconSource: "qrc:/qml/assets/icons/orca_undo.svg"
                 toolTipText: qsTr("放弃未保存的修改")
                 onClicked: {
                     if (root.configVm)
-                        root.configVm.setCurrentPrintPreset(root.configVm.currentPrintPreset)
+                        root.configVm.revertPresetForTier("print")
                 }
             }
 
@@ -713,7 +713,7 @@ Rectangle {
                     }
 
                     Rectangle {
-                        visible: !!root.configVm && root.configVm.isPresetDirty
+                        visible: !!root.configVm && root.configVm.isPresetDirtyForTier("print")
                         Layout.preferredWidth: 8
                         Layout.preferredHeight: 8
                         Layout.rightMargin: 4
@@ -735,7 +735,7 @@ Rectangle {
                 toolTipText: qsTr("保存当前工艺预设")
                 onClicked: {
                     if (root.configVm)
-                        root.configVm.saveCurrentPreset()
+                        root.configVm.requestSavePresetForTier("print")
                 }
             }
 
@@ -1354,7 +1354,7 @@ Rectangle {
         sourceComponent: UnsavedChangesDialog {
             id: sidebarUnsavedDialog
             configVm: root.configVm
-            presetTier: root.configVm ? root.configVm.activePresetTier : "print"
+            presetTier: root.configVm ? (root.configVm.pendingUnsavedTier || root.configVm.activePresetTier) : "print"
 
             onAccepted: {
                 if (!root.configVm)

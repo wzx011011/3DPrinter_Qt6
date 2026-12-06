@@ -34,6 +34,10 @@ class ConfigViewModel final : public QObject
   Q_PROPERTY(QObject *filamentOptions READ filamentOptions CONSTANT)
   Q_PROPERTY(QObject *presetList READ presetList CONSTANT)
   Q_PROPERTY(bool isPresetDirty READ isPresetDirty NOTIFY stateChanged)
+  Q_PROPERTY(bool isPrintPresetDirty READ isPrintPresetDirty NOTIFY stateChanged)
+  Q_PROPERTY(bool isFilamentPresetDirty READ isFilamentPresetDirty NOTIFY stateChanged)
+  Q_PROPERTY(bool isPrinterPresetDirty READ isPrinterPresetDirty NOTIFY stateChanged)
+  Q_PROPERTY(QString pendingUnsavedTier READ pendingUnsavedTier NOTIFY stateChanged)
   Q_PROPERTY(QString settingsScope READ settingsScope NOTIFY stateChanged)
   Q_PROPERTY(QString settingsTargetType READ settingsTargetType NOTIFY stateChanged)
   Q_PROPERTY(QString settingsTargetName READ settingsTargetName NOTIFY stateChanged)
@@ -274,6 +278,11 @@ public:
   Q_INVOKABLE bool isFilamentCompatibleForSlot(int slot) const;
   Q_INVOKABLE bool requestCurrentPrintPreset(const QString &name);
   Q_INVOKABLE bool saveCurrentPreset();
+  Q_INVOKABLE bool savePresetForTier(const QString &tier);
+  Q_INVOKABLE bool requestSavePresetForTier(const QString &tier);
+  Q_INVOKABLE bool revertPresetForTier(const QString &tier);
+  Q_INVOKABLE bool restoreSystemValuesForTier(const QString &tier);
+  Q_INVOKABLE void setPrinterExtruderCount(int count);
   /// Phase 147 (PSET-02): request opening the CreatePresetsDialog. Emits
   /// createPresetRequired which SettingsDialog binds to dialog.open().
   Q_INVOKABLE void requestCreatePreset() { emit createPresetRequired(); }
@@ -285,7 +294,13 @@ public:
   Q_INVOKABLE int exportBundleIni(const QString &dirPath, const QStringList &presetNames) const;
   Q_INVOKABLE int importBundleIni(const QString &dirPath);
   bool isPresetDirty() const;
+  Q_INVOKABLE bool isPresetDirtyForTier(const QString &tier) const;
+  bool isPrintPresetDirty() const { return isPresetDirtyForTier(QStringLiteral("print")); }
+  bool isFilamentPresetDirty() const { return isPresetDirtyForTier(QStringLiteral("filament")); }
+  bool isPrinterPresetDirty() const { return isPresetDirtyForTier(QStringLiteral("printer")); }
+  QString pendingUnsavedTier() const { return pendingUnsavedTier_; }
   int globalModifiedCount() const;
+  Q_INVOKABLE int tierModifiedCount(const QString &tier) const;
 
   // ── R-P1.J layering governance: wizard / wipe-tower preset proxies ──
   // ConfigWizardDialog / WipeTowerDialog must not touch the service
@@ -537,6 +552,14 @@ public:
   Q_INVOKABLE QString globalModifiedLabel(const QString &key) const;
   Q_INVOKABLE bool resetGlobalOption(const QString &key);
   Q_INVOKABLE void resetAllGlobalOptions();
+  Q_INVOKABLE QString tierModifiedKey(const QString &tier, int index) const;
+  Q_INVOKABLE QString tierModifiedCurrentValue(const QString &tier, const QString &key) const;
+  Q_INVOKABLE QString tierModifiedDefaultValue(const QString &tier, const QString &key) const;
+  Q_INVOKABLE QString tierModifiedCategory(const QString &tier, const QString &key) const;
+  Q_INVOKABLE QString tierModifiedGroup(const QString &tier, const QString &key) const;
+  Q_INVOKABLE QString tierModifiedLabel(const QString &tier, const QString &key) const;
+  Q_INVOKABLE bool resetOptionForTier(const QString &tier, const QString &key);
+  Q_INVOKABLE void resetAllOptionsForTier(const QString &tier);
   /// Restore the active tier to its resolved system/parent values without
   /// writing the selected preset (upstream Tab::on_roll_back_value(true)).
   Q_INVOKABLE bool restoreAllSystemValues();
@@ -606,6 +629,8 @@ private:
   QHash<QString, QVariant> referenceValuesForTier(const QString &tier) const;
   QHash<QString, QVariant> selectedPresetValuesForTier(const QString &tier) const;
   QHash<QString, QVariant> persistedEffectiveValuesForTier(const QString &tier) const;
+  QHash<QString, QVariant> persistedComparisonValuesForTier(const QString &tier) const;
+  void refreshDynamicEnumOptions();
   ConfigOptionModel *optionModelForTier(const QString &tier) const;
   /// Runs the upstream toggle_field / toggle_line rules (OptionToggleRules)
   /// over the current values and pushes the result into the three models.
@@ -682,6 +707,7 @@ private:
   QHash<QString, QString> valueSources_;
   QString pendingUnsavedAction_;
   QString pendingUnsavedTarget_;
+  QString pendingUnsavedTier_;
   /// v5.16 (PSET2-03): dirty-guard modal re-entry gate.
   bool m_unsavedDialogActive = false;
   mutable QList<int> m_lastSearchResults_;

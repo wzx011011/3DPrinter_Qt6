@@ -140,6 +140,7 @@ ConfigViewModel::ConfigViewModel(PresetService *presetService, ProjectService *p
   connect(this, &ConfigViewModel::stateChanged, this, &ConfigViewModel::refreshFilamentSlotCompatibility);
   loadDefault();
   refreshFilamentSlotCompatibility();
+  refreshDynamicEnumOptions();
 }
 
 QObject *ConfigViewModel::printOptions() const { return printOptions_; }
@@ -180,14 +181,19 @@ QHash<QString, QVariant> ConfigViewModel::editableValuesForTier(const QString &t
   return printPresetValues_;
 }
 
+static int extruderCountFromValues(const QHash<QString, QVariant> &values)
+{
+  const QVariant &v = values.value(QStringLiteral("nozzle_diameter"));
+  if (v.userType() == QMetaType::QVariantList)
+    return qMax(1, int(v.toList().size()));
+  if (v.userType() == QMetaType::QStringList)
+    return qMax(1, int(v.toStringList().size()));
+  return 1;
+}
+
 QHash<QString, QVariant> ConfigViewModel::referenceValuesForTier(const QString &tier) const
 {
-  const QString normalized = normalizedTier(tier);
-  if (normalized == QStringLiteral("printer"))
-    return persistedEffectiveValuesForTier(QStringLiteral("printer"));
-  if (normalized == QStringLiteral("filament"))
-    return persistedEffectiveValuesForTier(QStringLiteral("filament"));
-  return persistedEffectiveValuesForTier(QStringLiteral("print"));
+  return persistedComparisonValuesForTier(tier);
 }
 
 QHash<QString, QVariant> ConfigViewModel::selectedPresetValuesForTier(const QString &tier) const
@@ -216,6 +222,7 @@ QHash<QString, QVariant> ConfigViewModel::persistedEffectiveValuesForTier(const 
     const auto printerValues = selectedPresetValuesForTier(QStringLiteral("printer"));
     for (auto it = printerValues.cbegin(); it != printerValues.cend(); ++it)
       values.insert(it.key(), it.value());
+    values.insert(QStringLiteral("extruders_count"), extruderCountFromValues(values));
     return values;
   }
 
@@ -235,6 +242,28 @@ QHash<QString, QVariant> ConfigViewModel::persistedEffectiveValuesForTier(const 
   return values;
 }
 
+QHash<QString, QVariant> ConfigViewModel::persistedComparisonValuesForTier(const QString &tier) const
+{
+  const QString normalized = normalizedTier(tier);
+  if (normalized == QStringLiteral("printer"))
+    return persistedEffectiveValuesForTier(QStringLiteral("printer"));
+
+  if (normalized == QStringLiteral("filament"))
+  {
+    QHash<QString, QVariant> values = effectivePresetValuesForTier(QStringLiteral("printer"));
+    const auto filamentValues = selectedPresetValuesForTier(QStringLiteral("filament"));
+    for (auto it = filamentValues.cbegin(); it != filamentValues.cend(); ++it)
+      values.insert(it.key(), it.value());
+    return values;
+  }
+
+  QHash<QString, QVariant> values = effectivePresetValuesForTier(QStringLiteral("filament"));
+  const auto printValues = selectedPresetValuesForTier(QStringLiteral("print"));
+  for (auto it = printValues.cbegin(); it != printValues.cend(); ++it)
+    values.insert(it.key(), it.value());
+  return values;
+}
+
 QHash<QString, QVariant> ConfigViewModel::effectivePresetValuesForTier(const QString &tier) const
 {
   const QString normalized = normalizedTier(tier);
@@ -247,6 +276,7 @@ QHash<QString, QVariant> ConfigViewModel::effectivePresetValuesForTier(const QSt
   {
     for (auto it = printerPresetValues_.cbegin(); it != printerPresetValues_.cend(); ++it)
       values.insert(it.key(), it.value());
+    values.insert(QStringLiteral("extruders_count"), extruderCountFromValues(values));
     return values;
   }
 
@@ -350,6 +380,9 @@ void ConfigViewModel::updateMergedPresetValues()
       valueSources_.insert(it.key(), QStringLiteral("default"));
   }
 
+  if (globalOptionValues_.contains(QStringLiteral("wall_loops")))
+    wallCount_ = globalOptionValues_.value(QStringLiteral("wall_loops")).toInt();
+
   pushValueSourcesToModels();
 }
 
@@ -402,14 +435,27 @@ void ConfigViewModel::refreshOptionModelReferences()
 
 bool ConfigViewModel::queuePendingAction(const QString &action, const QString &target)
 {
-  if (!isPresetDirty()) {
+  QString tier = normalizedTier(activePresetTier_);
+  if (action == QLatin1String("switch-printer-preset"))
+    tier = QStringLiteral("printer");
+  else if (action == QLatin1String("switch-filament-preset")
+           || action.startsWith(QLatin1String("switch-filament-preset-")))
+    tier = QStringLiteral("filament");
+  else if (action == QLatin1String("switch-print-preset")
+           || action.startsWith(QLatin1String("scope-")))
+    tier = QStringLiteral("print");
+
+  if (!isPresetDirtyForTier(tier)) {
     pendingUnsavedAction_.clear();
     pendingUnsavedTarget_.clear();
+    pendingUnsavedTier_.clear();
     return true;
   }
 
   pendingUnsavedAction_ = action;
   pendingUnsavedTarget_ = target;
+  pendingUnsavedTier_ = tier;
+  activePresetTier_ = tier;
   emit stateChanged();
   emit pendingUnsavedChangesRequested();
   return false;
@@ -417,10 +463,12 @@ bool ConfigViewModel::queuePendingAction(const QString &action, const QString &t
 
 void ConfigViewModel::clearPendingAction()
 {
-  if (pendingUnsavedAction_.isEmpty() && pendingUnsavedTarget_.isEmpty())
+  if (pendingUnsavedAction_.isEmpty() && pendingUnsavedTarget_.isEmpty()
+      && pendingUnsavedTier_.isEmpty())
     return;
   pendingUnsavedAction_.clear();
   pendingUnsavedTarget_.clear();
+  pendingUnsavedTier_.clear();
   emit stateChanged();
   emit pendingActionCleared();
 }
@@ -434,6 +482,7 @@ bool ConfigViewModel::applyPendingAction()
   const QString target = pendingUnsavedTarget_;
   pendingUnsavedAction_.clear();
   pendingUnsavedTarget_.clear();
+  pendingUnsavedTier_.clear();
   emit stateChanged();
   emit pendingActionApplied(action, target);
 
@@ -618,10 +667,15 @@ void ConfigViewModel::refreshPresetListModel()
 
 bool ConfigViewModel::saveCurrentPreset()
 {
+  return savePresetForTier(activePresetTier_);
+}
+
+bool ConfigViewModel::savePresetForTier(const QString &tierName)
+{
   if (!presetService_)
     return false;
 
-  const QString tier = normalizedTier(activePresetTier_);
+  const QString tier = normalizedTier(tierName);
   QString targetPreset;
   if (tier == QStringLiteral("printer")) {
     targetPreset = currentPrinterPreset_;
@@ -649,6 +703,25 @@ bool ConfigViewModel::saveCurrentPreset()
   applyScopeValues();
   emit stateChanged();
   return true;
+}
+
+bool ConfigViewModel::requestSavePresetForTier(const QString &tierName)
+{
+  const QString tier = normalizedTier(tierName);
+  activePresetTier_ = tier;
+  const QString currentPresetName =
+      tier == QStringLiteral("printer") ? currentPrinterPreset_ :
+      tier == QStringLiteral("filament") ? currentFilamentPreset_ :
+      (currentPrintPreset_.isEmpty() ? currentPreset_ : currentPrintPreset_);
+  if (presetService_ && presetService_->isReadOnlyPreset(currentPresetName)) {
+    emit stateChanged();
+    emit saveAsRequired();
+    return false;
+  }
+
+  if (!savePresetForTier(tier))
+    return false;
+  return applyPendingAction();
 }
 
 int ConfigViewModel::filamentSlotCount() const
@@ -818,8 +891,13 @@ QStringList ConfigViewModel::slotFilamentColours() const
 
 bool ConfigViewModel::isPresetDirty() const
 {
-  const QString tier = normalizedTier(activePresetTier_);
-  return effectivePresetValuesForTier(tier) != persistedEffectiveValuesForTier(tier);
+  return isPresetDirtyForTier(activePresetTier_);
+}
+
+bool ConfigViewModel::isPresetDirtyForTier(const QString &tierName) const
+{
+  const QString tier = normalizedTier(tierName);
+  return effectivePresetValuesForTier(tier) != persistedComparisonValuesForTier(tier);
 }
 
 // ── 3-tier preset inheritance (对齐上游 PresetBundle) ──────────
@@ -2228,6 +2306,7 @@ bool ConfigViewModel::requestFilamentPresetForSlot(int slot, const QString &name
     filamentSlotPresets_[slot - 1] = plain;
     if (slot < filamentSlotColours_.size())
       filamentSlotColours_[slot].clear();
+    refreshDynamicEnumOptions();
     emit stateChanged();
     // A per-slot preset change alters the effective multi-material config.
     emit sliceAffectingConfigChanged();
@@ -2256,6 +2335,7 @@ bool ConfigViewModel::removeFilamentSlotAt(int slot)
   if (slot < filamentSlotColours_.size())
     filamentSlotColours_.removeAt(slot);
   refreshFilamentSlotCompatibility();
+  refreshDynamicEnumOptions();
   emit stateChanged();
   emit sliceAffectingConfigChanged();
   return true;
@@ -2284,7 +2364,140 @@ void ConfigViewModel::setExtruderCount(int count)
   // Colours follow the slot vector (slot 0 + the per-slot entries).
   while (filamentSlotColours_.size() > slotCount + 1)
     filamentSlotColours_.removeLast();
+  refreshDynamicEnumOptions();
   emit stateChanged();
+}
+
+void ConfigViewModel::setPrinterExtruderCount(int count)
+{
+  const int target = qBound(1, count, 16);
+
+  auto toVariantList = [](const QVariant &raw) -> QVariantList {
+    if (raw.typeId() == QMetaType::QVariantList)
+      return raw.toList();
+    if (raw.typeId() == QMetaType::QStringList)
+    {
+      QVariantList out;
+      const QStringList strs = raw.toStringList();
+      out.reserve(strs.size());
+      for (const QString &s : strs)
+        out.append(s);
+      return out;
+    }
+    if (raw.isValid() && !raw.isNull())
+      return QVariantList{raw};
+    return {};
+  };
+
+  auto defaultElementForKey = [this](const QString &key) -> QVariant {
+    if (key == QLatin1String("nozzle_diameter"))
+      return 0.4;
+    if (key == QLatin1String("extruder_colour"))
+      return QString();
+    return machineOptions_ ? machineOptions_->defaultValuesByKey().value(key) : QVariant();
+  };
+
+  bool anyChanged = false;
+  for (const std::string &rawKey : Slic3r::print_config_def.extruder_option_keys())
+  {
+    if (rawKey == "default_filament_profile")
+      continue;
+    const QString key = QString::fromStdString(rawKey);
+    const bool requiredKey =
+        (key == QLatin1String("nozzle_diameter") || key == QLatin1String("extruder_colour"));
+    if (!requiredKey && !printerPresetValues_.contains(key))
+      continue;
+
+    QVariantList list = toVariantList(printerPresetValues_.value(key));
+    const QVariant fill = list.isEmpty() ? defaultElementForKey(key) : list.first();
+    if (list.size() == target && printerPresetValues_.contains(key))
+      continue;
+    while (list.size() < target)
+      list.append(fill);
+    while (list.size() > target)
+      list.removeLast();
+    printerPresetValues_.insert(key, list);
+    anyChanged = true;
+  }
+
+  // Expand per-slot filaments to cover all configured extruders.
+  while (filamentSlotPresets_.size() + 1 < target)
+  {
+    filamentSlotPresets_.append(currentFilamentPreset_);
+    anyChanged = true;
+  }
+
+  if (!anyChanged)
+    return;
+
+  updateMergedPresetValues();
+  applyScopeValues();
+  refreshDynamicEnumOptions();
+  emit stateChanged();
+  emit sliceAffectingConfigChanged();
+}
+
+void ConfigViewModel::refreshDynamicEnumOptions()
+{
+  if (printOptions_)
+  {
+    const int count = filamentSlotCount();
+    QStringList labels;
+    QStringList values;
+    labels.reserve(count + 1);
+    values.reserve(count + 1);
+    labels.append(tr("默认"));
+    values.append(QStringLiteral("0"));
+    for (int slot = 0; slot < count; ++slot)
+    {
+      const QString preset = filamentPresetForSlot(slot);
+      labels.append(preset.isEmpty() ? QString::number(slot + 1)
+                                     : QStringLiteral("%1: %2").arg(slot + 1).arg(preset));
+      values.append(QString::number(slot + 1));
+    }
+    static const char *const kFilamentSlotKeys[] = {
+        "support_filament",
+        "support_interface_filament",
+        "outer_wall_filament_id",
+        "inner_wall_filament_id",
+        "sparse_infill_filament_id",
+        "internal_solid_filament_id",
+        "top_surface_filament_id",
+        "bottom_surface_filament_id",
+        "wipe_tower_filament",
+    };
+    for (const char *rawKey : kFilamentSlotKeys)
+      printOptions_->setDynamicEnumOptions(QString::fromLatin1(rawKey), labels, values,
+                                           /*intValues=*/true, /*openEnum=*/false);
+
+    QStringList extLabels;
+    QStringList extValues;
+    extLabels.reserve(count);
+    extValues.reserve(count);
+    for (int slot = 0; slot < count; ++slot)
+    {
+      const QString preset = filamentPresetForSlot(slot);
+      extLabels.append(preset.isEmpty() ? QString::number(slot + 1)
+                                        : QStringLiteral("%1: %2").arg(slot + 1).arg(preset));
+      extValues.append(QString::number(slot + 1));
+    }
+    printOptions_->setDynamicEnumOptions(QStringLiteral("extruder"), extLabels, extValues,
+                                         /*intValues=*/true, /*openEnum=*/false);
+  }
+
+  if (machineOptions_)
+  {
+    const QString host =
+        printerPresetValues_.value(QStringLiteral("printhost_port")).toString().trimmed();
+    if (!host.isEmpty())
+      machineOptions_->setDynamicEnumOptions(QStringLiteral("printhost_port"), {host}, {host},
+                                             /*intValues=*/false, /*openEnum=*/true);
+    const QString agent =
+        printerPresetValues_.value(QStringLiteral("printer_agent")).toString().trimmed();
+    if (!agent.isEmpty())
+      machineOptions_->setDynamicEnumOptions(QStringLiteral("printer_agent"), {agent}, {agent},
+                                             /*intValues=*/false, /*openEnum=*/true);
+  }
 }
 
 QVariantMap ConfigViewModel::projectPresetConfigOverlay() const
@@ -2451,25 +2664,16 @@ bool ConfigViewModel::activateTreeRowScope(int nodeType, int plateIndex, int sou
 
 bool ConfigViewModel::requestSavePendingChanges()
 {
-  const QString tier = normalizedTier(activePresetTier_);
-  const QString currentPresetName =
-      tier == QStringLiteral("printer") ? currentPrinterPreset_ :
-      tier == QStringLiteral("filament") ? currentFilamentPreset_ :
-      currentPrintPreset_;
-  if (presetService_ && presetService_->isReadOnlyPreset(currentPresetName)) {
-    emit saveAsRequired();
-    return false;
-  }
-
-  if (!saveCurrentPreset())
-    return false;
-  return applyPendingAction();
+  const QString tier = normalizedTier(
+      pendingUnsavedTier_.isEmpty() ? activePresetTier_ : pendingUnsavedTier_);
+  return requestSavePresetForTier(tier);
 }
 
 bool ConfigViewModel::requestDiscardPendingChanges()
 {
-  const bool wasDirty = isPresetDirty();
-  const QString tier = normalizedTier(activePresetTier_);
+  const QString tier = normalizedTier(
+      pendingUnsavedTier_.isEmpty() ? activePresetTier_ : pendingUnsavedTier_);
+  const bool wasDirty = isPresetDirtyForTier(tier);
   if (tier == QStringLiteral("printer"))
     printerPresetValues_ = selectedPresetValuesForTier(tier);
   else if (tier == QStringLiteral("filament"))
@@ -2525,7 +2729,8 @@ bool ConfigViewModel::transferPendingChanges(const QStringList &keys)
       presetService_->isReadOnlyPreset(target))
     return false;
 
-  const QString tier = normalizedTier(activePresetTier_);
+  const QString tier = normalizedTier(
+      pendingUnsavedTier_.isEmpty() ? activePresetTier_ : pendingUnsavedTier_);
   const QHash<QString, QVariant> effective = effectivePresetValuesForTier(tier);
   QHash<QString, QVariant> selected;
   for (const QString &key : keys)
@@ -2566,11 +2771,11 @@ void ConfigViewModel::applyScopeValues()
   printOptions_->applyValues(values);
   if (machineOptions_) {
     machineOptions_->setReferenceValues(referenceValuesForTier(QStringLiteral("printer")));
-    machineOptions_->applyValues(machineOptions_->valuesByKey().isEmpty() ? values : effectivePresetValuesForTier(QStringLiteral("printer")));
+    machineOptions_->applyValues(effectivePresetValuesForTier(QStringLiteral("printer")));
   }
   if (filamentOptions_) {
     filamentOptions_->setReferenceValues(referenceValuesForTier(QStringLiteral("filament")));
-    filamentOptions_->applyValues(filamentOptions_->valuesByKey().isEmpty() ? values : effectivePresetValuesForTier(QStringLiteral("filament")));
+    filamentOptions_->applyValues(effectivePresetValuesForTier(QStringLiteral("filament")));
   }
   printOptions_->setReadonlyKeys(readonlyKeysForCurrentScope());
   if (filamentOptions_) {
@@ -2579,6 +2784,7 @@ void ConfigViewModel::applyScopeValues()
     filamentOptions_->setDependencyCandidates(QStringLiteral("compatible_prints"), printPresetNames());
   }
   applyToggleRules(values);
+  refreshDynamicEnumOptions();
   applyingScopeValues_ = false;
 }
 
@@ -2666,7 +2872,12 @@ void ConfigViewModel::handleOptionValueChanged(const QString &key, const QVarian
     else if (sender() == printOptions_)
       tier = QStringLiteral("print");
     const bool printerEdit = tier == QStringLiteral("printer");
-    if (tier == QStringLiteral("printer"))
+    if (printerEdit && key == QLatin1String("extruders_count"))
+    {
+      setPrinterExtruderCount(value.toInt());
+      return;
+    }
+    if (printerEdit)
       printerPresetValues_.insert(key, value);
     else if (tier == QStringLiteral("filament"))
       filamentPresetValues_.insert(key, value);
@@ -3463,7 +3674,12 @@ void ConfigViewModel::resetAllScopeOverrides()
 
 int ConfigViewModel::globalModifiedCount() const
 {
-  const QString tier = normalizedTier(activePresetTier_);
+  return tierModifiedCount(activePresetTier_);
+}
+
+int ConfigViewModel::tierModifiedCount(const QString &tierName) const
+{
+  const QString tier = normalizedTier(tierName);
   const auto effective = effectivePresetValuesForTier(tier);
   const auto reference = referenceValuesForTier(tier);
   int count = 0;
@@ -3597,8 +3813,8 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
     nozzleTemp_ = globalOptionValues_.value(QStringLiteral("temperature")).toInt();
   if (globalOptionValues_.contains(QStringLiteral("bed_temperature")))
     bedTemp_ = globalOptionValues_.value(QStringLiteral("bed_temperature")).toInt();
-  if (globalOptionValues_.contains(QStringLiteral("wall_filament")))
-    wallCount_ = globalOptionValues_.value(QStringLiteral("wall_filament")).toInt();
+  if (globalOptionValues_.contains(QStringLiteral("wall_loops")))
+    wallCount_ = globalOptionValues_.value(QStringLiteral("wall_loops")).toInt();
   if (globalOptionValues_.contains(QStringLiteral("top_solid_layers")))
     topLayers_ = globalOptionValues_.value(QStringLiteral("top_solid_layers")).toInt();
   if (globalOptionValues_.contains(QStringLiteral("bottom_solid_layers")))
@@ -3611,9 +3827,14 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
 
 QString ConfigViewModel::globalModifiedKey(int index) const
 {
+  return tierModifiedKey(activePresetTier_, index);
+}
+
+QString ConfigViewModel::tierModifiedKey(const QString &tierName, int index) const
+{
   if (index < 0)
     return {};
-  const QString tier = normalizedTier(activePresetTier_);
+  const QString tier = normalizedTier(tierName);
   const auto effective = effectivePresetValuesForTier(tier);
   const auto reference = referenceValuesForTier(tier);
   int pos = 0;
@@ -3631,36 +3852,46 @@ QString ConfigViewModel::globalModifiedKey(int index) const
 
 QString ConfigViewModel::globalModifiedCurrentValue(const QString &key) const
 {
-  return effectivePresetValuesForTier(activePresetTier_).value(key).toString();
+  return tierModifiedCurrentValue(activePresetTier_, key);
+}
+
+QString ConfigViewModel::tierModifiedCurrentValue(const QString &tierName, const QString &key) const
+{
+  return effectivePresetValuesForTier(tierName).value(key).toString();
 }
 
 QString ConfigViewModel::globalModifiedDefaultValue(const QString &key) const
 {
-  return referenceValuesForTier(activePresetTier_).value(key).toString();
+  return tierModifiedDefaultValue(activePresetTier_, key);
 }
 
-// Upstream UnsavedChangesDialog renders a category -> group -> option tree
-// (update_list, UnsavedChangesDialog.cpp:1329-1460) built from the
-// PresetItem metadata (category_name / group_name / option_name,
-// :1396-1448). Resolve the same three fields from the active tier's option
-// model so the QML diff guard can rebuild the hierarchy. Keys that have no
-// option-model entry (e.g. raw keys applied from a loaded project) resolve
-// to empty metadata; globalModifiedLabel falls back to the raw key so the
-// row never renders blank.
+QString ConfigViewModel::tierModifiedDefaultValue(const QString &tierName, const QString &key) const
+{
+  return referenceValuesForTier(tierName).value(key).toString();
+}
+
 QString ConfigViewModel::globalModifiedCategory(const QString &key) const
 {
-  ConfigOptionModel *model = optionModelForTier(normalizedTier(activePresetTier_));
+  return tierModifiedCategory(activePresetTier_, key);
+}
+
+QString ConfigViewModel::tierModifiedCategory(const QString &tierName, const QString &key) const
+{
+  ConfigOptionModel *model = optionModelForTier(normalizedTier(tierName));
   if (!model)
     return {};
-  // UnsavedChangesDialog::update_list: top level is the Tab page title,
-  // then the optgroup title, both translated.
   const int idx = model->indexOfKey(key);
   return idx < 0 ? QString() : model->hierarchyLabel(model->optPage(idx));
 }
 
 QString ConfigViewModel::globalModifiedGroup(const QString &key) const
 {
-  ConfigOptionModel *model = optionModelForTier(normalizedTier(activePresetTier_));
+  return tierModifiedGroup(activePresetTier_, key);
+}
+
+QString ConfigViewModel::tierModifiedGroup(const QString &tierName, const QString &key) const
+{
+  ConfigOptionModel *model = optionModelForTier(normalizedTier(tierName));
   if (!model)
     return {};
   const int idx = model->indexOfKey(key);
@@ -3669,7 +3900,12 @@ QString ConfigViewModel::globalModifiedGroup(const QString &key) const
 
 QString ConfigViewModel::globalModifiedLabel(const QString &key) const
 {
-  ConfigOptionModel *model = optionModelForTier(normalizedTier(activePresetTier_));
+  return tierModifiedLabel(activePresetTier_, key);
+}
+
+QString ConfigViewModel::tierModifiedLabel(const QString &tierName, const QString &key) const
+{
+  ConfigOptionModel *model = optionModelForTier(normalizedTier(tierName));
   if (!model)
     return key;
   const int idx = model->indexOfKey(key);
@@ -3678,7 +3914,18 @@ QString ConfigViewModel::globalModifiedLabel(const QString &key) const
 
 bool ConfigViewModel::resetGlobalOption(const QString &key)
 {
-  const QString tier = normalizedTier(activePresetTier_);
+  return resetOptionForTier(activePresetTier_, key);
+}
+
+bool ConfigViewModel::resetOptionForTier(const QString &tierName, const QString &key)
+{
+  const QString tier = normalizedTier(tierName);
+  if (tier == QStringLiteral("printer") && key == QLatin1String("extruders_count"))
+  {
+    const auto presetValues = selectedPresetValuesForTier(QStringLiteral("printer"));
+    setPrinterExtruderCount(extruderCountFromValues(presetValues));
+    return true;
+  }
   const QVariant before = effectivePresetValuesForTier(tier).value(key);
   const auto presetValues = selectedPresetValuesForTier(tier);
   const auto fallbackValues = referenceValuesForTier(tier);
@@ -3701,7 +3948,12 @@ bool ConfigViewModel::resetGlobalOption(const QString &key)
 
 void ConfigViewModel::resetAllGlobalOptions()
 {
-  const QString tier = normalizedTier(activePresetTier_);
+  resetAllOptionsForTier(activePresetTier_);
+}
+
+void ConfigViewModel::resetAllOptionsForTier(const QString &tierName)
+{
+  const QString tier = normalizedTier(tierName);
   const auto before = effectivePresetValuesForTier(tier);
   const auto presetValues = selectedPresetValuesForTier(tier);
   if (tier == QStringLiteral("printer"))
@@ -3719,9 +3971,14 @@ void ConfigViewModel::resetAllGlobalOptions()
 
 bool ConfigViewModel::revertToSavedPreset()
 {
-  if (!presetService_ || !isPresetDirty())
+  return revertPresetForTier(activePresetTier_);
+}
+
+bool ConfigViewModel::revertPresetForTier(const QString &tierName)
+{
+  const QString tier = normalizedTier(tierName);
+  if (!presetService_ || !isPresetDirtyForTier(tier))
     return false;
-  const QString tier = normalizedTier(activePresetTier_);
   if (tier == QStringLiteral("printer"))
     printerPresetValues_ = selectedPresetValuesForTier(tier);
   else if (tier == QStringLiteral("filament"))
@@ -3737,9 +3994,14 @@ bool ConfigViewModel::revertToSavedPreset()
 
 bool ConfigViewModel::restoreAllSystemValues()
 {
+  return restoreSystemValuesForTier(activePresetTier_);
+}
+
+bool ConfigViewModel::restoreSystemValuesForTier(const QString &tierName)
+{
   if (!presetService_)
     return false;
-  const QString tier = normalizedTier(activePresetTier_);
+  const QString tier = normalizedTier(tierName);
   QString presetName;
   if (tier == QStringLiteral("printer"))
     presetName = currentPrinterPreset_;

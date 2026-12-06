@@ -3906,7 +3906,7 @@ void QmlUiAuditTests::savePresetDialogUsesItsOwnTierAndKeepsFailuresOpen()
   // create (createCustomPreset) — accept() is gated on the shared result.
   // S7: whitespace-normalized sequence lock — accept() must sit behind the
   // shared save-result gate, independent of indentation.
-  QVERIFY2(saveDialog.contains(QStringLiteral("root.configVm.saveCurrentPreset()"))
+  QVERIFY2(saveDialog.contains(QStringLiteral("root.configVm.savePresetForTier(root.presetTier)"))
                && saveDialog.contains(QStringLiteral("root.configVm.detachPresetFromParent(category, name)"))
                && saveDialog.contains(QStringLiteral("ok = root.configVm.overwriteUserPreset(category, name)"))
                && saveDialog.contains(QStringLiteral("ok = root.configVm.createCustomPreset(category, name)"))
@@ -8531,7 +8531,7 @@ void QmlUiAuditTests::v50PresetIniAndCreateDialogWired()
            "PSET2-W6: SettingsDialog must normalize decorated preset labels before selecting");
   // Upstream tab bar undo rolls back to the saved preset (Tab.cpp:397);
   // undo-to-system is compiled out (DISABLE_UNDO_SYS, Tab.cpp:89).
-  QVERIFY2(settingsDialog.contains(QStringLiteral("revertToSavedPreset()")),
+  QVERIFY2(settingsDialog.contains(QStringLiteral("revertPresetForTier(root.presetTier)")),
            "PSET2-W6: SettingsDialog undo action must use the ConfigViewModel API");
   QVERIFY2(!settingsDialog.contains(QStringLiteral("restoreAllSystemValues()")),
            "SettingsDialog must not offer the upstream-disabled undo-to-system button");

@@ -778,6 +778,10 @@ private slots:
   void deleteSelectionDeletesSelectedVolumeOnly();
   void deleteAndMergeFilamentSlotsRemapExtruders();
   void requestExportPlateGCodeEmitsSignalAndExports();
+  void wallLoopsSyncsWallCount();
+  void printerExtruderCountResizesVectorsAndTabs();
+  void dynamicFilamentSlotCombosTrackSlotCount();
+  void perTierDirtySaveAndRevertAreIndependent();
 
 private:
   bool hasLibslic3r() const;
@@ -13252,6 +13256,127 @@ void ViewModelSmokeTests::requestExportPlateGCodeEmitsSignalAndExports()
   QCOMPARE(exportFailedSpy.count(), 0);
   QFileInfo fi(outPath);
   QVERIFY(fi.exists() && fi.size() > 0);
+}
+
+void ViewModelSmokeTests::wallLoopsSyncsWallCount()
+{
+  PresetService presetService;
+  ProjectService project;
+  ConfigViewModel config(&presetService, &project);
+
+  config.applyProjectConfig(QHash<QString, QVariant>{{QStringLiteral("wall_loops"), 4}});
+  QCOMPARE(config.wallCount(), 4);
+
+  auto *printModel = qobject_cast<ConfigOptionModel *>(config.printOptions());
+  QVERIFY(printModel);
+  const int row = printModel->indexOfKey(QStringLiteral("wall_loops"));
+  QVERIFY(row >= 0);
+  printModel->setValue(row, 5);
+  QCOMPARE(config.wallCount(), 5);
+}
+
+void ViewModelSmokeTests::printerExtruderCountResizesVectorsAndTabs()
+{
+  PresetService presetService;
+  ProjectService project;
+  ConfigViewModel config(&presetService, &project);
+
+  auto *machineModel = qobject_cast<ConfigOptionModel *>(config.machineOptions());
+  QVERIFY(machineModel);
+  const int extrudersRow = machineModel->indexOfKey(QStringLiteral("extruders_count"));
+  QVERIFY(extrudersRow >= 0);
+
+  config.setPrinterExtruderCount(3);
+  QCOMPARE(machineModel->extruderCount(), 3);
+  QCOMPARE(machineModel->optValue(extrudersRow).toInt(), 3);
+  const QStringList pages = machineModel->processPageNames();
+  QVERIFY(pages.contains(QStringLiteral("Extruder 1")));
+  QVERIFY(pages.contains(QStringLiteral("Extruder 2")));
+  QVERIFY(pages.contains(QStringLiteral("Extruder 3")));
+  QVERIFY(config.filamentSlotCount() >= 3);
+  QCOMPARE(machineModel->valuesByKey().value(QStringLiteral("nozzle_diameter")).toList().size(), 3);
+
+  config.setPrinterExtruderCount(1);
+  QCOMPARE(machineModel->extruderCount(), 1);
+  QCOMPARE(machineModel->valuesByKey().value(QStringLiteral("nozzle_diameter")).toList().size(), 1);
+}
+
+void ViewModelSmokeTests::dynamicFilamentSlotCombosTrackSlotCount()
+{
+  PresetService presetService;
+  ProjectService project;
+  ConfigViewModel config(&presetService, &project);
+
+  config.setExtruderCount(3);
+  auto *printModel = qobject_cast<ConfigOptionModel *>(config.printOptions());
+  auto *machineModel = qobject_cast<ConfigOptionModel *>(config.machineOptions());
+  QVERIFY(printModel);
+  QVERIFY(machineModel);
+
+  const int supRow = printModel->indexOfKey(QStringLiteral("support_filament"));
+  QVERIFY(supRow >= 0);
+  QCOMPARE(printModel->optType(supRow), QStringLiteral("enum"));
+  QCOMPARE(printModel->optEnumLabelsList(supRow).size(), 4);
+  printModel->setEnumIndex(supRow, 2);
+  QCOMPARE(printModel->enumIndexOf(supRow, 2), 2);
+  QCOMPARE(printModel->optValue(supRow).toInt(), 2);
+
+  const int wallRow = printModel->indexOfKey(QStringLiteral("outer_wall_filament_id"));
+  QVERIFY(wallRow >= 0);
+  QCOMPARE(printModel->optType(wallRow), QStringLiteral("enum"));
+  QCOMPARE(printModel->optEnumLabelsList(wallRow).size(), 4);
+
+  const int portRow = printModel->indexOfKey(QStringLiteral("sparse_infill_filament_id"));
+  QVERIFY(portRow >= 0);
+  QCOMPARE(printModel->optType(portRow), QStringLiteral("enum"));
+  QCOMPARE(printModel->optEnumLabelsList(portRow).size(), 4);
+
+  const int wipeRow = printModel->indexOfKey(QStringLiteral("wipe_tower_filament"));
+  QVERIFY(wipeRow >= 0);
+  QCOMPARE(printModel->optType(wipeRow), QStringLiteral("enum"));
+  QCOMPARE(printModel->optEnumLabelsList(wipeRow).size(), 4);
+
+  config.setExtruderCount(2);
+  QCOMPARE(printModel->optEnumLabelsList(supRow).size(), 3);
+  QCOMPARE(printModel->optEnumLabelsList(wipeRow).size(), 3);
+  QVERIFY(machineModel->rowCount() > 0);
+}
+
+void ViewModelSmokeTests::perTierDirtySaveAndRevertAreIndependent()
+{
+  PresetService presetService;
+  ProjectService project;
+  ConfigViewModel config(&presetService, &project);
+
+  auto *machineModel = qobject_cast<ConfigOptionModel *>(config.machineOptions());
+  auto *printModel = qobject_cast<ConfigOptionModel *>(config.printOptions());
+  QVERIFY(machineModel);
+  QVERIFY(printModel);
+  QCOMPARE(config.activePresetTier(), QStringLiteral("print"));
+
+  const int notesRow = machineModel->indexOfKey(QStringLiteral("printer_notes"));
+  QVERIFY(notesRow >= 0);
+  machineModel->setValue(notesRow, QStringLiteral("batch4-test-note"));
+
+  QVERIFY(config.isPrinterPresetDirty());
+  QVERIFY(!config.isPrintPresetDirty());
+  QVERIFY(!config.isFilamentPresetDirty());
+  QVERIFY(config.tierModifiedCount(QStringLiteral("printer")) >= 1);
+  QCOMPARE(config.tierModifiedCount(QStringLiteral("print")), 0);
+
+  const int lhRow = printModel->indexOfKey(QStringLiteral("layer_height"));
+  QVERIFY(lhRow >= 0);
+  printModel->setValue(lhRow, printModel->optValue(lhRow).toDouble() + 0.04);
+
+  QVERIFY(config.isPrinterPresetDirty());
+  QVERIFY(config.isPrintPresetDirty());
+
+  QVERIFY(config.revertPresetForTier(QStringLiteral("printer")));
+  QVERIFY(!config.isPrinterPresetDirty());
+  QVERIFY(config.isPrintPresetDirty());
+
+  QVERIFY(config.revertPresetForTier(QStringLiteral("print")));
+  QVERIFY(!config.isPrintPresetDirty());
 }
 
 QTEST_MAIN(ViewModelSmokeTests)

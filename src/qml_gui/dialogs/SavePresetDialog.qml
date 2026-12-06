@@ -522,7 +522,7 @@ CxDialog {
                             // save-in-place runs.
                             ok = detachCheck.checked
                                 ? root.configVm.detachPresetFromParent(category, name)
-                                : root.configVm.saveCurrentPreset()
+                                : root.configVm.savePresetForTier(root.presetTier)
                         } else if (root.isOverwriteTarget(name)) {
                             ok = root.configVm.overwriteUserPreset(category, name)
                         } else {

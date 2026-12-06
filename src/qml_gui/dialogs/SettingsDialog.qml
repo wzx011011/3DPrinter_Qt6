@@ -164,10 +164,13 @@ ApplicationWindow {
             activeTab = tabPages[0].key
     }
 
+    // Per-tier dirty status (independent of the shared activePresetTier).
+    readonly property bool tierDirty: root.configVm ? root.configVm.isPresetDirtyForTier(root.presetTier) : false
+
     function requestSaveAndMaybeClose(closeOnSuccess) {
         if (!configVm) return false
         closeAfterSaveAs = closeOnSuccess
-        var ok = configVm.requestSavePendingChanges()
+        var ok = configVm.requestSavePresetForTier(root.presetTier)
         if (ok) {
             closeAfterSaveAs = false
             if (closeOnSuccess)
@@ -207,7 +210,7 @@ ApplicationWindow {
 
     // Dirty-guarded close
     function attemptClose() {
-        if (configVm && configVm.isPresetDirty) {
+        if (root.tierDirty) {
             root.openUnsavedChangesGuard(true)
         } else {
             root.close()
@@ -222,7 +225,7 @@ ApplicationWindow {
 
     // Close handler with dirty guard
     onClosing: function(close) {
-        if (configVm && configVm.isPresetDirty) {
+        if (root.tierDirty) {
             close.accepted = false
             root.openUnsavedChangesGuard(true)
         }
@@ -245,7 +248,10 @@ ApplicationWindow {
                 root.requestSaveAndMaybeClose(root.closeAfterUnsavedResolution)
                 root.closeAfterUnsavedResolution = false
             } else if (unsavedDialog.action === "discard") {
-                root.configVm.requestDiscardPendingChanges()
+                if (root.configVm && root.configVm.hasPendingUnsavedChanges)
+                    root.configVm.requestDiscardPendingChanges()
+                else if (root.configVm)
+                    root.configVm.revertPresetForTier(root.presetTier)
                 if (root.closeAfterUnsavedResolution)
                     root.close()
                 root.closeAfterUnsavedResolution = false
@@ -317,18 +323,22 @@ ApplicationWindow {
     Connections {
         target: root.configVm
         function onSaveAsRequired() {
-            saveAsDialog.open()
+            if (!root.configVm || root.configVm.activePresetTier === root.presetTier)
+                saveAsDialog.open()
         }
         // Phase 147 (PSET-02): create-preset flow. Opens CreatePresetsDialog.
         function onCreatePresetRequired() {
-            createPresetDialog.open()
+            if (root.visible && (!root.configVm || root.configVm.activePresetTier === root.presetTier))
+                createPresetDialog.open()
         }
         // Phase 154 (CLOS-01): compare-presets flow. Opens PresetDiffDialog.
         function onComparePresetsRequired() {
-            comparePresetsDialog.open()
+            if (root.visible)
+                comparePresetsDialog.open()
         }
         function onPendingUnsavedChangesRequested() {
-            root.openUnsavedChangesGuard(false)
+            if (root.visible && (!root.configVm || root.configVm.pendingUnsavedTier === root.presetTier))
+                root.openUnsavedChangesGuard(false)
         }
     }
 
@@ -401,11 +411,11 @@ ApplicationWindow {
                         cxStyle: CxIconButton.Style.Ghost
                         bareBorder: true
                         iconSource: "qrc:/qml/assets/icons/orca_undo.svg"
-                        enabled: root.configVm && root.configVm.isPresetDirty
+                        enabled: root.tierDirty
                         toolTipText: qsTr("点击以将所有设置还原到最后一次保存的版本。")
                         onClicked: {
                             if (root.configVm)
-                                root.configVm.revertToSavedPreset()
+                                root.configVm.revertPresetForTier(root.presetTier)
                         }
                     }
 
@@ -440,7 +450,7 @@ ApplicationWindow {
 
                     // Compact dirty marker.
                     Rectangle {
-                        visible: root.configVm && root.configVm.isPresetDirty
+                        visible: root.tierDirty
                         Layout.preferredWidth: 8
                         Layout.preferredHeight: 8
                         radius: Theme.radiusSM
@@ -479,8 +489,8 @@ ApplicationWindow {
                         cxStyle: CxIconButton.Style.Ghost
                         bareBorder: true
                         iconSource: "qrc:/qml/assets/icons/orca_save.svg"
-                        selected: root.configVm && root.configVm.isPresetDirty
-                        enabled: root.configVm && root.configVm.isPresetDirty
+                        selected: root.tierDirty
+                        enabled: root.tierDirty
                         toolTipText: qsTr("保存")
                         onClicked: root.requestSaveAndMaybeClose(false)
                     }

@@ -555,6 +555,7 @@ const QHash<QString, QString> &OptionLabelTable::rowLabels()
       {QStringLiteral("extruder_colour"), QStringLiteral("挤出机颜色")},
       {QStringLiteral("extruder_printable_area"), QStringLiteral("挤出机可打印区域")},
       {QStringLiteral("extruder_printable_height"), QStringLiteral("挤出机可打印高度")},
+      {QStringLiteral("extruders_count"), QStringLiteral("挤出机数量")},
       {QStringLiteral("fan_direction"), QStringLiteral("风扇方向")},
       {QStringLiteral("fan_kickstart"), QStringLiteral("风扇")},
       {QStringLiteral("fan_speedup_overhangs"), QStringLiteral("仅悬垂")},

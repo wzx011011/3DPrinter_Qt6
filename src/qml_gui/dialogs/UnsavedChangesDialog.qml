@@ -69,12 +69,16 @@ CxDialog {
   readonly property int rowHeight: 24       // UNSAVE_CHANGE_DIALOG_ITEM_HEIGHT
   readonly property int listHeight: 374     // UNSAVE_CHANGE_DIALOG_SCROLL_WINDOW_SIZE height
 
+  readonly property string effectiveTier: root.presetTier !== ""
+    ? root.presetTier
+    : (root.configVm ? (root.configVm.pendingUnsavedTier || root.configVm.activePresetTier) : "print")
+
   // The "%2%" of the upstream tooltip/action-line format: the preset being
   // edited before the switch (dependent collection's edited preset, :1028).
   readonly property string previousPresetName: {
     if (!root.configVm)
       return ""
-    const tier = root.configVm.activePresetTier
+    const tier = root.effectiveTier
     if (tier === "printer")
       return root.configVm.currentPrinterPreset
     if (tier === "filament")
@@ -92,9 +96,10 @@ CxDialog {
     root.action = "cancel"
     root.rebuildDiffRows()
     var keys = []
-    var count = root.configVm ? root.configVm.globalModifiedCount : 0
+    var tier = root.effectiveTier
+    var count = root.configVm ? root.configVm.tierModifiedCount(tier) : 0
     for (var i = 0; i < count; ++i) {
-      var key = root.configVm.globalModifiedKey(i)
+      var key = root.configVm.tierModifiedKey(tier, i)
       if (key !== "")
         keys.push(key)
     }
@@ -130,15 +135,16 @@ CxDialog {
     }
     var categoryOrder = []
     var categoryMap = {}
-    var count = vm.globalModifiedCount
+    var tier = root.effectiveTier
+    var count = vm.tierModifiedCount(tier)
     for (var i = 0; i < count; ++i) {
-      var key = vm.globalModifiedKey(i)
+      var key = vm.tierModifiedKey(tier, i)
       if (!key)
         continue
-      var category = vm.globalModifiedCategory(key)
+      var category = vm.tierModifiedCategory(tier, key)
       if (category === "")
         category = qsTr("其他")
-      var group = vm.globalModifiedGroup(key)
+      var group = vm.tierModifiedGroup(tier, key)
       var bucket = categoryMap[category]
       if (bucket === undefined) {
         bucket = categoryMap[category] = { groupOrder: [], groupMap: {} }
@@ -160,7 +166,7 @@ CxDialog {
           rows.push({ rowType: "group", text: groupName, key: "" })
         var groupKeys = categoryBucket.groupMap[groupName]
         for (var k = 0; k < groupKeys.length; ++k)
-          rows.push({ rowType: "option", text: vm.globalModifiedLabel(groupKeys[k]), key: groupKeys[k] })
+          rows.push({ rowType: "option", text: vm.tierModifiedLabel(tier, groupKeys[k]), key: groupKeys[k] })
       }
     }
     root.diffRows = rows
@@ -370,7 +376,7 @@ CxDialog {
                     anchors.leftMargin: root.colNameWidth + 5
                     anchors.verticalCenter: parent.verticalCenter
                     width: root.colValueWidth - 10
-                    text: root.flatValue(root.configVm ? root.configVm.globalModifiedDefaultValue(diffRow.modelData.key) : "")
+                    text: root.flatValue(root.configVm ? root.configVm.tierModifiedDefaultValue(root.effectiveTier, diffRow.modelData.key) : "")
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontSize13
                     elide: Text.ElideRight
@@ -380,7 +386,7 @@ CxDialog {
                     anchors.leftMargin: root.colNameWidth + root.colValueWidth + 5
                     anchors.verticalCenter: parent.verticalCenter
                     width: root.colValueWidth - 10
-                    text: root.flatValue(root.configVm ? root.configVm.globalModifiedCurrentValue(diffRow.modelData.key) : "")
+                    text: root.flatValue(root.configVm ? root.configVm.tierModifiedCurrentValue(root.effectiveTier, diffRow.modelData.key) : "")
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontSize13
                     elide: Text.ElideRight
