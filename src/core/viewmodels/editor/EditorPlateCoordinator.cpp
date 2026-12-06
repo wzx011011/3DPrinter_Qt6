@@ -982,7 +982,11 @@ QString EditorViewModel::estimatedPrintTime() const
 
 QString EditorViewModel::estimatePrintTimeForObject(int objectIndex) const
 {
-  Q_UNUSED(objectIndex);
+  if (!projectService_ || !sliceService_)
+    return QStringLiteral("--");
+  const int plateIdx = projectService_->plateIndexForObject(objectIndex);
+  if (plateIdx >= 0 && !isPlateSliced(plateIdx))
+    return QStringLiteral("--");
   return estimatedPrintTime();
 }
 

@@ -2236,6 +2236,31 @@ bool ConfigViewModel::requestFilamentPresetForSlot(int slot, const QString &name
   return false;
 }
 
+bool ConfigViewModel::removeFilamentSlotAt(int slot)
+{
+  const int total = filamentSlotCount();
+  if (total <= 1 || slot < 0 || slot >= total)
+    return false;
+  if (slot == 0)
+  {
+    const QString promoted = filamentSlotPresets_.takeFirst();
+    currentFilamentPreset_ = promoted;
+    if (presetService_)
+      presetService_->setSelectedPresetForCategory(PresetService::FilamentCat, promoted);
+    mergePresetHierarchy();
+  }
+  else
+  {
+    filamentSlotPresets_.removeAt(slot - 1);
+  }
+  if (slot < filamentSlotColours_.size())
+    filamentSlotColours_.removeAt(slot);
+  refreshFilamentSlotCompatibility();
+  emit stateChanged();
+  emit sliceAffectingConfigChanged();
+  return true;
+}
+
 bool ConfigViewModel::isFilamentCompatibleForSlot(int slot) const
 {
   return isFilamentCompatible(filamentPresetForSlot(slot));

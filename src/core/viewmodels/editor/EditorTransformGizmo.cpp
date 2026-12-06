@@ -1485,23 +1485,32 @@ void EditorViewModel::setTargetSize(int axis, float sizeMm)
 void EditorViewModel::resetObjectTransform()
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return;
 
-  const QVector3D oldPos = projectService_->objectPosition(idx);
-  const QVector3D oldRot = projectService_->objectRotation(idx);
-  const QVector3D oldScale = projectService_->objectScale(idx);
+  const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+  const QVector3D oldRot = readTargetRot(projectService_, idx, volIdx);
+  const QVector3D oldScale = readTargetScale(projectService_, idx, volIdx);
+  const QVector3D zeroRot(0, 0, 0);
+  const QVector3D unitScale(1, 1, 1);
 
-  projectService_->setObjectPosition(idx, 0, 0, 0);
-  projectService_->setObjectRotation(idx, 0, 0, 0);
-  projectService_->setObjectScaleUniform(idx, 1);
+  if (vecNear(oldRot, zeroRot, 1e-6f) && vecNear(oldScale, unitScale, 1e-6f))
+    return;
+
+  writeTargetRot(projectService_, idx, volIdx, zeroRot);
+  writeTargetScale(projectService_, idx, volIdx, unitScale);
+  invalidateSliceResultsForCurrentPlate();
 
   if (m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, oldPos, oldRot, oldScale, projectService_);
-    cmd->setNewTransform(QVector3D(0, 0, 0), QVector3D(0, 0, 0), QVector3D(1, 1, 1));
-    m_undoManager->push(cmd);
+    pushDiscreteTransformCommand(
+        m_undoManager,
+        createTargetTransformCommand(idx, volIdx, pos, oldRot, oldScale,
+                                     pos, zeroRot, unitScale, projectService_),
+        tr("Reset transform"));
   }
+  emitTransformEdited();
 }
 
 void EditorViewModel::applyScaleFactor(float factor)

@@ -449,6 +449,7 @@ Rectangle {
             extraActions: [
                 { icon: "qrc:/qml/assets/icons/orca_add_filament.svg", tooltip: qsTr("添加一根耗材丝") },
                 { icon: "qrc:/qml/assets/icons/orca_flush_volumes.svg", tooltip: qsTr("冲刷体积") },
+                { icon: "qrc:/qml/assets/icons/automatic_material_renewal.svg", tooltip: qsTr("自动匹配兼容耗材") },
                 { icon: "qrc:/qml/assets/icons/orca_delete_filament.svg", tooltip: qsTr("删除最后一根耗材丝"),
                   visible: root.filamentRowCount > 1 }
             ]
@@ -462,6 +463,9 @@ Rectangle {
                 } else if (index === 1) {
                     Backend.showWipeTowerDialog()
                 } else if (index === 2) {
+                    if (root.configVm)
+                        root.configVm.autoMatchFilament()
+                } else if (index === 3) {
                     if (root.filamentRowCount > 1) {
                         root.filamentRowCount -= 1
                         if (root.configVm)
@@ -601,6 +605,16 @@ Rectangle {
                     toolTipText: qsTr("点击编辑预设")
                     onClicked: root.editPreset(1, root.configVm
                         ? root.configVm.filamentPresetForSlot(filamentPixelRow.index) : "")
+                }
+                CxIconButton {
+                    buttonSize: 24
+                    iconSize: 14
+                    cxStyle: CxIconButton.Style.Ghost
+                    bareBorder: true
+                    visible: root.filamentRowCount > 1
+                    iconSource: "qrc:/qml/assets/icons/orca_delete_filament.svg"
+                    toolTipText: qsTr("删除该耗材槽位")
+                    onClicked: if (root.editorVm) root.editorVm.deleteFilamentSlot(filamentPixelRow.index)
                 }
             }
         }

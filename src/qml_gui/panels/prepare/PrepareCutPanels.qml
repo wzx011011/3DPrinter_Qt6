@@ -406,6 +406,8 @@ Item {
                     CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.grooveDepth : 0; from: 0; to: 50; onValueModified: if (root.editorVm) root.editorVm.grooveDepth = value }
                     Text { text: qsTr("槽宽:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
                     CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.grooveWidth : 0; from: 0; to: 50; onValueModified: if (root.editorVm) root.editorVm.grooveWidth = value }
+                    Text { text: qsTr("翼角:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.grooveFlapsAngle : 60; from: 0; to: 89; onValueModified: if (root.editorVm) root.editorVm.grooveFlapsAngle = value }
                 }
 
                 // Discrete connector pins: click the model surface to place

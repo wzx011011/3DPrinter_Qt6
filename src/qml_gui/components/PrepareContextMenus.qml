@@ -43,6 +43,7 @@ Item {
     signal requestAddSvgObject()
     signal requestObjectLayers()
     signal requestRenamePlate()
+    signal requestObjectGridSelected()
     // X6: the shared object menu's Rename item (upstream
     // append_menu_item_rename first in create_common_object_menu,
     // GUI_Factories.cpp:1422 -> obj_list()->rename_item, GUI_ObjectList.cpp
@@ -437,6 +438,11 @@ Item {
             text: qsTr("Clone") + "\t" + qsTr("Ctrl+") + "K"
             enabled: root.ctxAvail("duplicate")
             onTriggered: root.editorVm.duplicateSelectedObjects()
+        }
+        CxMenuItem {
+            text: qsTr("阵列...")
+            enabled: root.ctxAvail("duplicate")
+            onTriggered: root.requestObjectGridSelected()
         }
         // R1C-03: scale the selection to fit the print volume (upstream
         // "Scale selection to fit print volume", GUI_Factories.cpp:1279;
@@ -1176,6 +1182,11 @@ Item {
             text: qsTr("Clone plate")
             enabled: root.editorVm && root.editorVm.canAddPlate
             onTriggered: root.editorVm.clonePlate(root.editorVm.contextPlateIndex)
+        }
+        CxMenuItem {
+            text: qsTr("导出该盘 G-code...")
+            enabled: root.editorVm && root.editorVm.isPlateSliced(root.editorVm.contextPlateIndex)
+            onTriggered: root.editorVm.requestExportPlateGCode(root.editorVm.contextPlateIndex)
         }
         CxMenuItem {
             text: qsTr("Move plate left")

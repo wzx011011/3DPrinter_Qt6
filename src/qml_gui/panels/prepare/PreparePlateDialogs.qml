@@ -28,6 +28,14 @@ Item {
             dialog.open()
     }
 
+    function openObjectGridDialog(parentItem) {
+        if (!root.editorVm || !root.editorVm.hasSelection)
+            return
+        var dialog = objectGridDialogComp.createObject(parentItem)
+        if (dialog)
+            dialog.open()
+    }
+
     Component {
         id: plateRenameDialog
         Dialog {
@@ -685,6 +693,56 @@ Item {
                     otherLayersSeqChoiceCombo.currentIndex = root.editorVm.plateOtherLayersSeqChoice(settingsDlg.plateIndex)
                 }
                 psNameField.forceActiveFocus()
+            }
+            onClosed: destroy()
+        }
+    }
+
+    Component {
+        id: objectGridDialogComp
+        CxDialog {
+            id: objectGridDlg
+            dialogTitle: qsTr("阵列复制")
+            width: 320
+            height: 270
+            contentItem: ColumnLayout {
+                width: objectGridDlg.width - 32
+                spacing: Theme.spacingMD
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text { text: qsTr("行数"); color: Theme.textSecondary; Layout.fillWidth: true }
+                    CxSpinBox { id: arrRows; from: 1; to: 50; value: 2 }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text { text: qsTr("列数"); color: Theme.textSecondary; Layout.fillWidth: true }
+                    CxSpinBox { id: arrCols; from: 1; to: 50; value: 2 }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text { text: qsTr("X 间距 (mm)"); color: Theme.textSecondary; Layout.fillWidth: true }
+                    CxSpinBox { id: arrSpaceX; from: 0; to: 200; value: 10 }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text { text: qsTr("Y 间距 (mm)"); color: Theme.textSecondary; Layout.fillWidth: true }
+                    CxSpinBox { id: arrSpaceY; from: 0; to: 200; value: 10 }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spacingMD
+                    Item { Layout.fillWidth: true }
+                    CxButton { text: qsTr("取消"); cxStyle: CxButton.Style.Secondary; onClicked: objectGridDlg.reject() }
+                    CxButton {
+                        text: qsTr("确定")
+                        cxStyle: CxButton.Style.Primary
+                        onClicked: {
+                            if (root.editorVm)
+                                root.editorVm.arrangeObjectGrid(arrRows.value, arrCols.value, arrSpaceX.value, arrSpaceY.value)
+                            objectGridDlg.accept()
+                        }
+                    }
+                }
             }
             onClosed: destroy()
         }

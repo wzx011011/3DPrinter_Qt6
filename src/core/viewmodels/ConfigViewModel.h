@@ -256,6 +256,7 @@ public:
   Q_INVOKABLE int filamentSlotCount() const;
   Q_INVOKABLE QString filamentPresetForSlot(int slot) const;
   Q_INVOKABLE bool requestFilamentPresetForSlot(int slot, const QString &name);
+  Q_INVOKABLE bool removeFilamentSlotAt(int slot);
   /// C6: the plater colour chip edits the PROJECT's per-slot colour, as
   /// upstream does (PresetComboBoxes.cpp:267-290 writes
   /// project_config.filament_colour[idx]); presets are never touched. The

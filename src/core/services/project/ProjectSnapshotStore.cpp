@@ -227,7 +227,9 @@ QByteArray ProjectService::captureFullObjectSnapshot(int objectIndex) const
     params.config = nullptr;
     Slic3r::PlateData *scratchPlate = new Slic3r::PlateData();
     scratchPlate->plate_index = 0;
-    scratchPlate->objects_and_instances.emplace_back(0, 0);
+    const size_t instCount = std::max<size_t>(1, single.objects.front()->instances.size());
+    for (size_t ii = 0; ii < instCount; ++ii)
+      scratchPlate->objects_and_instances.emplace_back(0, int(ii));
     params.plate_data_list.push_back(scratchPlate);
     Slic3r::ThumbnailData *thumbPlaceholder = new Slic3r::ThumbnailData();
     params.thumbnail_data.push_back(thumbPlaceholder);

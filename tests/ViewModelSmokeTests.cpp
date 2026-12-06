@@ -774,6 +774,10 @@ private slots:
   void importAndDropRideUndoStack();
   void transformCoordinatesAndRotationComposition();
   void bedExcludeAreaSyncAndClashDetection();
+  void arrayObjectSupportsUndoRedo();
+  void deleteSelectionDeletesSelectedVolumeOnly();
+  void deleteAndMergeFilamentSlotsRemapExtruders();
+  void requestExportPlateGCodeEmitsSignalAndExports();
 
 private:
   bool hasLibslic3r() const;
@@ -13097,6 +13101,157 @@ void ViewModelSmokeTests::bedExcludeAreaSyncAndClashDetection()
   QCOMPARE(editor.checkObjectsOutsideBed(), 1);
   QCOMPARE(editor.recenterObjectsOutsideBed(), 1);
   QCOMPARE(editor.checkObjectsOutsideBed(), 0);
+}
+
+void ViewModelSmokeTests::arrayObjectSupportsUndoRedo()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 30000);
+  QVERIFY(loadSpy.takeFirst().at(0).toBool());
+
+  editor.selectObject(0);
+  QCOMPARE(project.objectInstanceCount(0), 1);
+  QVERIFY(editor.arraySelectedObject(2, 2, 10.0f, 10.0f));
+  QCOMPARE(project.objectInstanceCount(0), 4);
+  QVERIFY(undoManager.canUndo());
+
+  undoManager.undo();
+  QCOMPARE(project.objectInstanceCount(0), 1);
+  undoManager.redo();
+  QCOMPARE(project.objectInstanceCount(0), 4);
+}
+
+void ViewModelSmokeTests::deleteSelectionDeletesSelectedVolumeOnly()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 30000);
+  QVERIFY(loadSpy.takeFirst().at(0).toBool());
+
+  QVERIFY(project.addPrimitive(0, 0));
+  QCOMPARE(project.objectVolumeCount(0), 2);
+
+  editor.selectVolumeBySource(0, 1);
+  QVERIFY(editor.hasSelectedVolume());
+  editor.deleteSelection();
+  QCOMPARE(project.modelCount(), 1);
+  QCOMPARE(project.objectVolumeCount(0), 1);
+
+  undoManager.undo();
+  QCOMPARE(project.objectVolumeCount(0), 2);
+}
+
+void ViewModelSmokeTests::deleteAndMergeFilamentSlotsRemapExtruders()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("Batch2FilamentSlots"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService presets;
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  ConfigViewModel config(&presets, &project);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  editor.setConfigViewModel(&config);
+
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 30000);
+  QVERIFY(project.addPrimitive(0, 0));
+  QVERIFY(project.addObject(QStringLiteral("SecondObj")) == 1);
+
+  config.setExtruderCount(3);
+  QCOMPARE(config.filamentSlotCount(), 3);
+  QVERIFY(editor.setFilamentColourForSlot(0, QStringLiteral("#FF0000")));
+  QVERIFY(editor.setFilamentColourForSlot(1, QStringLiteral("#00FF00")));
+  QVERIFY(editor.setFilamentColourForSlot(2, QStringLiteral("#0000FF")));
+
+  QVERIFY(project.setScopedOptionValue(0, -1, QStringLiteral("extruder"), 3));
+  QVERIFY(project.setVolumeExtruderId(0, 1, 2));
+  QVERIFY(project.setScopedOptionValue(1, -1, QStringLiteral("extruder"), 1));
+
+  // Merge slot 2 (#0000FF) into slot 1 (#00FF00): slot count drops to 2,
+  // object 0 remaps from extruder 3 -> 2, volume 1 stays extruder 2.
+  QVERIFY(editor.mergeFilamentSlots(2, 1));
+  QCOMPARE(config.filamentSlotCount(), 2);
+  QCOMPARE(project.scopedOptionValue(0, -1, QStringLiteral("extruder")).toInt(), 2);
+  QCOMPARE(project.volumeExtruderId(0, 1), 2);
+  QCOMPARE(config.filamentColourForSlot(1), QStringLiteral("#00FF00"));
+
+  // Delete slot 0 (#FF0000): slot 1 becomes slot 0, object 0 & volume 1 shift 2 -> 1.
+  QVERIFY(editor.deleteFilamentSlot(0));
+  QCOMPARE(config.filamentSlotCount(), 1);
+  QCOMPARE(config.filamentColourForSlot(0), QStringLiteral("#00FF00"));
+  QCOMPARE(project.scopedOptionValue(0, -1, QStringLiteral("extruder")).toInt(), 1);
+  QCOMPARE(project.volumeExtruderId(0, 1), 1);
+}
+
+void ViewModelSmokeTests::requestExportPlateGCodeEmitsSignalAndExports()
+{
+  const QString fixturePath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+      .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
+  QVERIFY(QFileInfo::exists(fixturePath));
+
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(fixturePath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 30000);
+  QVERIFY(loadSpy.takeFirst().at(0).toBool());
+
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  QHash<QString, QVariant> cfg;
+  cfg.insert(QStringLiteral("printable_height"), 250.0);
+  cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+  slice.setMergedPresetConfig(cfg);
+  project.arrangeObjects(5.0f, false, false, QStringLiteral("0,0,220,0,220,220,0,220"));
+
+  QSignalSpy exportReqSpy(&editor, &EditorViewModel::plateGCodeExportRequested);
+  editor.requestExportPlateGCode(0);
+  QCOMPARE(exportReqSpy.count(), 0); // unsliced plate does not emit export signal
+
+  QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+  QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+  slice.startSlice(QStringLiteral("batch2_export_plate"));
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+  QCOMPARE(failedSpy.count(), 0);
+  QVERIFY(editor.isPlateSliced(0));
+
+  editor.requestExportPlateGCode(0);
+  QCOMPARE(exportReqSpy.count(), 1);
+  QCOMPARE(exportReqSpy.first().at(0).toInt(), 0);
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString outPath = tempDir.filePath(QStringLiteral("plate1_export.gcode"));
+  QSignalSpy exportFinishedSpy(&slice, &SliceService::exportFinished);
+  QSignalSpy exportFailedSpy(&slice, &SliceService::exportFailed);
+  QVERIFY(editor.exportPlateGCodeToPath(0, QUrl::fromLocalFile(outPath).toString()));
+  QTRY_VERIFY_WITH_TIMEOUT(exportFinishedSpy.count() > 0 || exportFailedSpy.count() > 0, 15000);
+  QCOMPARE(exportFailedSpy.count(), 0);
+  QFileInfo fi(outPath);
+  QVERIFY(fi.exists() && fi.size() > 0);
 }
 
 QTEST_MAIN(ViewModelSmokeTests)

@@ -848,20 +848,36 @@ bool EditorViewModel::fillBedWithInstances()
 
 bool EditorViewModel::arraySelectedObject(int rows, int cols, float spacingX, float spacingY)
 {
-  // v5.11 gap-closure: rectangular array (对齐上游 instance-array).
+  // v5.11 gap-closure: rectangular array (aligned to upstream instance-array).
   const int sourceIndex = selectedSourceObjectIndex();
   if (!projectService_ || sourceIndex < 0)
     return false;
+  auto *cmd = m_undoManager ? new ObjectSnapshotCommand(sourceIndex, tr("Array object"), projectService_) : nullptr;
   const bool ok = projectService_->arrayObject(sourceIndex, rows, cols, spacingX, spacingY);
-  if (ok) {
+  if (ok)
+  {
+    if (cmd)
+    {
+      cmd->setAfterState();
+      m_undoManager->push(cmd);
+    }
+    rebuildObjectEntriesFromService();
     refreshMeshCacheAndFitHint();
     invalidateSliceResultsForCurrentPlate();
     emit stateChanged();
-  } else {
+  }
+  else
+  {
+    delete cmd;
     statusText_ = projectService_->lastError();
     emit stateChanged();
   }
   return ok;
+}
+
+bool EditorViewModel::arrangeObjectGrid(int rows, int cols, float spacingX, float spacingY)
+{
+  return arraySelectedObject(rows, cols, spacingX, spacingY);
 }
 
 bool EditorViewModel::splitSelectedToObjects()
@@ -1323,19 +1339,74 @@ bool EditorViewModel::addPrimitiveToPlate(int type)
 
 bool EditorViewModel::deleteFilamentSlot(int index)
 {
-  // Stub — needs filament management integration
-  qWarning("[EditorViewModel] deleteFilamentSlot(%d): not yet implemented (needs filament management)", index);
-  Q_UNUSED(index);
-  return false;
+  if (!projectService_ || !configViewModel_)
+    return false;
+  const int count = configViewModel_->filamentSlotCount();
+  if (count <= 1 || index < 0 || index >= count)
+    return false;
+
+  auto *cmd = m_undoManager
+      ? new SceneSnapshotCommand(tr("Delete filament"), projectService_)
+      : nullptr;
+  if (!projectService_->remapExtruderIdsOnSlotRemoved(index, -1))
+  {
+    delete cmd;
+    return false;
+  }
+  if (!configViewModel_->removeFilamentSlotAt(index))
+  {
+    delete cmd;
+    return false;
+  }
+  syncFilamentColours();
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  for (int p = 0; p < plateCount(); ++p)
+    invalidateSliceResultsForPlate(p);
+  statusText_ = tr("已删除耗材槽位 %1").arg(index + 1);
+  emit stateChanged();
+  return true;
 }
 
 bool EditorViewModel::mergeFilamentSlots(int from, int to)
 {
-  // Stub — needs filament management integration
-  qWarning("[EditorViewModel] mergeFilamentSlots(%d, %d): not yet implemented (needs filament management)", from, to);
-  Q_UNUSED(from);
-  Q_UNUSED(to);
-  return false;
+  if (!projectService_ || !configViewModel_)
+    return false;
+  const int count = configViewModel_->filamentSlotCount();
+  if (count <= 1 || from == to || from < 0 || from >= count || to < 0 || to >= count)
+    return false;
+
+  auto *cmd = m_undoManager
+      ? new SceneSnapshotCommand(tr("Merge filaments"), projectService_)
+      : nullptr;
+  if (!projectService_->remapExtruderIdsOnSlotRemoved(from, to))
+  {
+    delete cmd;
+    return false;
+  }
+  if (!configViewModel_->removeFilamentSlotAt(from))
+  {
+    delete cmd;
+    return false;
+  }
+  syncFilamentColours();
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  for (int p = 0; p < plateCount(); ++p)
+    invalidateSliceResultsForPlate(p);
+  statusText_ = tr("已合并耗材槽位 %1 -> %2").arg(from + 1).arg(to + 1);
+  emit stateChanged();
+  return true;
 }
 
 bool EditorViewModel::showLabels() const { return m_showLabels; }

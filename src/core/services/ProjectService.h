@@ -447,6 +447,8 @@ public:
   Q_INVOKABLE int volumeExtruderId(int objectIndex, int volumeIndex) const;
   /// Set volume extruder assignment. -1 = inherit, 0+ = specific extruder (1-based in UI, 0-based internally)
   Q_INVOKABLE bool setVolumeExtruderId(int objectIndex, int volumeIndex, int extruderId);
+  /// Remap object and volume extruder IDs after removing or merging a filament slot (0-based slot index).
+  bool remapExtruderIdsOnSlotRemoved(int removedSlot, int mergeTargetSlot = -1);
   /// 从外部文件导入 volume（对齐上游 GUI_ObjectList::load_generic_subobject 文件加载）
   /// Mock 模式：创建 volume 条目并命名
   Q_INVOKABLE bool addVolumeFromFile(int objectIndex, const QString &filePath, int volumeType);

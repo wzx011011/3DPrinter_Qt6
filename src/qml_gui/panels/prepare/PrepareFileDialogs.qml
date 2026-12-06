@@ -15,6 +15,13 @@ Item {
             exportGCodeDlg.currentFile = root.editorVm.defaultExportGCodeFileName()
         exportGCodeDlg.open()
     }
+    function openExportPlateGCode(plateIndex) {
+        if (!root.editorVm || plateIndex < 0)
+            return
+        exportPlateGCodeDlg.targetPlateIndex = plateIndex
+        exportPlateGCodeDlg.currentFile = root.editorVm.defaultExportGCodeFileName(plateIndex)
+        exportPlateGCodeDlg.open()
+    }
     function openReplaceWithStl() { replaceWithStlDlg.open() }
     function openAddModels() { addModelsToContextPlateDlg.open() }
     function openAddSvg() { addSvgObjectDlg.open() }
@@ -206,6 +213,19 @@ Item {
         onAccepted: {
             if (root.editorVm)
                 root.editorVm.requestExportGCode(selectedFile.toString())
+        }
+    }
+
+    FileDialog {
+        id: exportPlateGCodeDlg
+        property int targetPlateIndex: -1
+        title: qsTr("导出当前盘 G-code")
+        fileMode: FileDialog.SaveFile
+        nameFilters: [qsTr("G-code 文件 (*.gcode)")]
+        defaultSuffix: "gcode"
+        onAccepted: {
+            if (root.editorVm && targetPlateIndex >= 0)
+                root.editorVm.exportPlateGCodeToPath(targetPlateIndex, selectedFile.toString())
         }
     }
 

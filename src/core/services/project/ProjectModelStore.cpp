@@ -565,6 +565,71 @@ bool ProjectService::setVolumeExtruderId(int objectIndex, int volumeIndex, int e
   return true;
 }
 
+bool ProjectService::remapExtruderIdsOnSlotRemoved(int removedSlot, int mergeTargetSlot)
+{
+  if (removedSlot < 0)
+    return false;
+  const int removedExt = removedSlot + 1;
+  int newTargetExt = 1;
+  if (mergeTargetSlot >= 0)
+  {
+    const int targetExtOrig = mergeTargetSlot + 1;
+    newTargetExt = (targetExtOrig > removedExt) ? (targetExtOrig - 1) : targetExtOrig;
+  }
+
+  {
+    const QSignalBlocker suppressPerStep(this);
+    const int objCount = objectNames_.size();
+    for (int objIdx = 0; objIdx < objCount; ++objIdx)
+    {
+      const QVariant objExtVar = scopedOptionValue(objIdx, -1, QStringLiteral("extruder"));
+      if (objExtVar.isValid() && objExtVar.toInt() >= 1)
+      {
+        const int objExt = objExtVar.toInt();
+        if (objExt == removedExt)
+          setScopedOptionValue(objIdx, -1, QStringLiteral("extruder"), newTargetExt);
+        else if (objExt > removedExt)
+          setScopedOptionValue(objIdx, -1, QStringLiteral("extruder"), objExt - 1);
+      }
+
+      if (model_ && size_t(objIdx) < model_->objects.size() && model_->objects[size_t(objIdx)])
+      {
+        const auto *obj = model_->objects[size_t(objIdx)];
+        for (int volIdx = 0; volIdx < int(obj->volumes.size()); ++volIdx)
+        {
+          const auto *vol = obj->volumes[size_t(volIdx)];
+          if (vol && vol->config.has("extruder"))
+          {
+            const int ve = vol->config.opt_int("extruder");
+            if (ve == removedExt)
+              setVolumeExtruderId(objIdx, volIdx, newTargetExt);
+            else if (ve > removedExt)
+              setVolumeExtruderId(objIdx, volIdx, ve - 1);
+          }
+        }
+      }
+      else
+      {
+        const int volCount = objectVolumeCount(objIdx);
+        for (int volIdx = 0; volIdx < volCount; ++volIdx)
+        {
+          const QVariant veVar = scopedOptionValue(objIdx, volIdx, QStringLiteral("extruder"));
+          if (veVar.isValid() && veVar.toInt() >= 1)
+          {
+            const int ve = veVar.toInt();
+            if (ve == removedExt)
+              setScopedOptionValue(objIdx, volIdx, QStringLiteral("extruder"), newTargetExt);
+            else if (ve > removedExt)
+              setScopedOptionValue(objIdx, volIdx, QStringLiteral("extruder"), ve - 1);
+          }
+        }
+      }
+    }
+  }
+  emit projectChanged();
+  return true;
+}
+
 // ── Volume 外部文件导入（对齐上游 GUI_ObjectList::load_generic_subobject 文件加载）──
 
 bool ProjectService::addVolumeFromFile(int objectIndex, const QString &filePath, int volumeType)
@@ -1178,6 +1243,33 @@ bool ProjectService::arrayObject(int objectIndex, int rows, int cols, float spac
       }
     }
     object->ensure_on_bed();
+    if (m_plateList)
+    {
+      for (int pi = 0; pi < m_plateList->plateCount(); ++pi)
+      {
+        OWzx::PartPlate *plate = m_plateList->plate(pi);
+        if (!plate)
+          continue;
+        bool ownsObject = false;
+        std::vector<std::pair<int, int>> toErase;
+        for (const auto &pair : plate->objToInstanceSet())
+        {
+          if (pair.first == objectIndex)
+          {
+            ownsObject = true;
+            if (pair.second >= target)
+              toErase.push_back(pair);
+          }
+        }
+        for (const auto &pair : toErase)
+          plate->removeInstance(pair.first, pair.second);
+        if (ownsObject)
+        {
+          for (int ii = 0; ii < target; ++ii)
+            plate->addInstance(objectIndex, ii);
+        }
+      }
+    }
     lastError_.clear();
     emit projectChanged();
     if (m_plateList)

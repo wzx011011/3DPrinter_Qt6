@@ -155,6 +155,14 @@ Item {
         onRequestExport: function(separateFiles, drcFormat) {
             fileDialogs.openContextExport(separateFiles, drcFormat)
         }
+        onRequestObjectGridSelected: plateDialogs.openObjectGridDialog(root)
+    }
+
+    Connections {
+        target: root.editorVm ? root.editorVm : null
+        function onPlateGCodeExportRequested(plateIndex) {
+            fileDialogs.openExportPlateGCode(plateIndex)
+        }
     }
 
     // Phase 175 (FEAT-02): per-object layer-range editor dialog. Reachable

@@ -650,6 +650,35 @@ bool EditorViewModel::requestExportGCode(const QString &targetPath)
   return ok;
 }
 
+void EditorViewModel::requestExportPlateGCode(int plateIndex)
+{
+  if (plateIndex < 0 || !isPlateSliced(plateIndex))
+  {
+    statusText_ = exportActionHint();
+    emit stateChanged();
+    return;
+  }
+  emit plateGCodeExportRequested(plateIndex);
+}
+
+bool EditorViewModel::exportPlateGCodeToPath(int plateIndex, const QString &targetPath)
+{
+  if (!sliceService_ || plateIndex < 0)
+    return false;
+  if (!isPlateSliced(plateIndex))
+  {
+    statusText_ = exportActionHint();
+    emit stateChanged();
+    return false;
+  }
+  QUrl url(targetPath);
+  const QString localPath = url.isLocalFile() ? url.toLocalFile() : targetPath;
+  const bool ok = sliceService_->exportPlateGCodeToPath(plateIndex, localPath);
+  statusText_ = sliceService_->statusLabel();
+  emit stateChanged();
+  return ok;
+}
+
 bool EditorViewModel::requestExportAllGCode(const QString &directoryPath, const QString &baseName)
 {
   if (!sliceService_)

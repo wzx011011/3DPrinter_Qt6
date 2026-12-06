@@ -1088,6 +1088,7 @@ public:
   /// v5.11 gap-closure: rectangular array of the selected object (对齐上游
   /// instance-array). rows*cols instances on a grid with the given spacing.
   Q_INVOKABLE bool arraySelectedObject(int rows, int cols, float spacingX, float spacingY);
+  Q_INVOKABLE bool arrangeObjectGrid(int rows, int cols, float spacingX, float spacingY);
   Q_INVOKABLE bool splitSelectedToObjects();
   Q_INVOKABLE bool splitSelectedToParts();
   Q_INVOKABLE bool exportSelectedObjects(const QString &outputPath,
@@ -1939,6 +1940,8 @@ public:
   Q_INVOKABLE void cancelSlice();
   Q_INVOKABLE QString defaultExportGCodeFileName(int plateIndex = -1) const;
   Q_INVOKABLE bool requestExportGCode(const QString &targetPath);
+  Q_INVOKABLE void requestExportPlateGCode(int plateIndex);
+  Q_INVOKABLE bool exportPlateGCodeToPath(int plateIndex, const QString &targetPath);
   Q_INVOKABLE bool requestExportAllGCode(const QString &directoryPath, const QString &baseName = QString());
   /// 请求切换到预览页面（对齐上游 Plater::priv::on_preview）
   Q_INVOKABLE void switchToPreview();
@@ -2243,6 +2246,7 @@ signals:
   /// Plater.cpp:12761-12782) -- the viewport answers with a topfront
   /// zoom onto that plate.
   void sliceAllAdvanced(int plateIndex);
+  void plateGCodeExportRequested(int plateIndex);
   /// MP9-followup (dev plan 多盘 2026-10-20): per-slice progress ticks for
   /// the rail's live percentage label — a dedicated carrier so the hot
   /// per-percent updates do NOT ride plateChanged (which rebuilds the rail's

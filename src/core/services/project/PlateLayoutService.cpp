@@ -737,11 +737,17 @@ void ProjectService::setObjectPlateForIndex(int objectIndex, int plateIndex)
       p->removeInstance(pair.first, pair.second);
   }
 
-  // Add the object to the target plate (instance 0 — single-instance representation
-  // matching the previous per-object behavior).
+  // Add all instances of the object to the target plate.
   OWzx::PartPlate *target = m_plateList->plate(plateIndex);
   if (target)
-    target->addInstance(objectIndex, 0);
+  {
+    const int instCount =
+        (model_ && size_t(objectIndex) < model_->objects.size() && model_->objects[size_t(objectIndex)])
+            ? std::max(1, int(model_->objects[size_t(objectIndex)]->instances.size()))
+            : 1;
+    for (int ii = 0; ii < instCount; ++ii)
+      target->addInstance(objectIndex, ii);
+  }
 
   emit projectChanged();
   emit plateDataLoaded(m_plateList->plateCount());

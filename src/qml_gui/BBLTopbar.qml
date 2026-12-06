@@ -1237,7 +1237,7 @@ Item {
             CxMenuItem {
                 text: qsTr("删除选中")
                 enabled: Backend.editorViewModel && Backend.editorViewModel.hasSelection
-                onTriggered: Backend.editorViewModel.deleteSelectedObjects()
+                onTriggered: Backend.editorViewModel.deleteSelection()
             }
             // Phase 237 (VIEW-02): Delete All (upstream Ctrl+D, KBShortcuts
             // .cpp:256 "Delete all"; GLCanvas3D.cpp:3210-3213 posts
