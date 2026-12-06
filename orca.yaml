@@ -1,0 +1,18 @@
+# Orca workspace defaults for 3DPrinter_Qt6 (OWzx Slicer — C++17 / Qt 6.12 QML / CMake+Ninja).
+# Cross-platform repository (Windows MSVC/PowerShell canonical verify + macOS Apple Silicon Metal dev).
+#
+# Intentionally omitted:
+# - scripts.setup: Full build (scripts/auto_verify_with_vcvars.ps1 on Windows, CMake/Ninja on macOS)
+#   and third_party/OrcaSlicer submodule checkout (~445 MB, network-dependent) are heavy and OS-specific;
+#   run them explicitly when a worktree needs a local build.
+# - worktree.sharedDirectories: The main workspace's build/ contains hardcoded absolute CMake/Ninja paths
+#   (CMAKE_HOME_DIRECTORY, build.ninja, *_autogen) and must never be symlinked across worktrees to avoid
+#   CMake source-mismatch errors and mixed-object corruption. No shareable ignored dependency cache
+#   (such as .deps/) exists in the current main workspace.
+
+setupAgentStartupPolicy: start-immediately
+
+defaultTabs:
+  - title: Agent
+  - title: Git status
+    command: git status --short
