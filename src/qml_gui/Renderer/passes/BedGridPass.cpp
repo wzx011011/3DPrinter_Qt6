@@ -1538,6 +1538,25 @@ bool RhiViewportRenderer::uploadBedBuffers(QRhiResourceUpdateBatch *updates, qui
   m_bedBoldFillBufferUploaded = true;
   m_sinkingContourBufferUploaded = true;
   m_bedAxesBuffersUploaded = true;
+  return uploadBedExcludeFillBuffer(updates);
+}
+
+bool RhiViewportRenderer::uploadBedExcludeFillBuffer(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr)
+    return false;
+  QVector<Vertex> excludeVertices = buildSceneVertices(m_prepareScene.bedExcludeFillVertices());
+  const float liftY = std::max(0.015f, m_bedModelTopY + 0.12f);
+  for (Vertex &v : excludeVertices)
+    v.y = liftY;
+  const quint32 excludeBytes = quint32(excludeVertices.size() * int(sizeof(Vertex)));
+  if (!ensureBuffer(m_bedExcludeFillBuffer, excludeBytes, m_bedExcludeFillBufferBytes,
+                    QRhiBuffer::VertexBuffer))
+    return false;
+  m_bedExcludeFillVertexCount = quint32(excludeVertices.size());
+  if (m_bedExcludeFillBuffer && excludeBytes > 0)
+    updates->uploadStaticBuffer(m_bedExcludeFillBuffer.get(), 0, excludeBytes, excludeVertices.constData());
+  return true;
   return true;
 }
 
@@ -1593,6 +1612,7 @@ public:
     if ((channels & PrepareSceneData::DirtyBedModel)
         && m_renderer.uploadBedModelMesh(updates)) {
       handled |= PrepareSceneData::DirtyBedModel;
+      m_renderer.uploadBedExcludeFillBuffer(updates);
     }
     if ((channels & PrepareSceneData::DirtyBedTexture)
         && m_renderer.uploadBedTexture(updates)) {
@@ -1665,6 +1685,14 @@ public:
         m_renderer.renderBedTypeParts(cb);
       else
         m_renderer.renderBedTexture(cb);
+    }
+    if (m_renderer.m_prepareScene.showBed() && !hidePlate && lookingDown
+        && m_renderer.m_bedExcludeFillBuffer && m_renderer.m_bedExcludeFillVertexCount > 0
+        && m_renderer.m_translucentFillPipeline) {
+      m_renderer.setPipeline(cb, m_renderer.m_translucentFillPipeline.get());
+      const QRhiCommandBuffer::VertexInput exclBinding(m_renderer.m_bedExcludeFillBuffer.get(), 0);
+      cb->setVertexInput(0, 1, &exclBinding);
+      cb->draw(m_renderer.m_bedExcludeFillVertexCount);
     }
     if (!isPreview && !hidePlate && lookingDown && m_renderer.m_groundShadowValid)
       m_renderer.renderGroundShadow(cb);

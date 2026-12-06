@@ -77,6 +77,7 @@ Item {
                                 zoomToMouse: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.zoomToMouse : true
                                 freeCamera: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.freeCamera : false
                                 hintLocalRotation: root.editorVm ? root.editorVm.selectedHintLocalRotation : []
+                                coordinatesType: root.editorVm ? root.editorVm.coordinatesType : 0
                                 navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
                                 navigatorBottomOffset: root.viewportBottomInset
                                 cameraNavStyle: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.cameraNavStyle : 0

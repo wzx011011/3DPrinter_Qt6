@@ -210,30 +210,36 @@ void PrepareSceneDataTests::bedExcludeAreasFillPerPlateWithUpstreamColors()
   QVERIFY((scene.peekDirtyFlags() & PrepareSceneData::DirtyBed) != 0);
   QCOMPARE(scene.bedExcludeAreas().size(), 8);
 
-  // Fan triangulation of a 4-point rectangle = 2 triangles = 6 vertices per
-  // plate; two plates -> +12.
-  QCOMPARE(scene.bedFillVertices().size(), baseFillCount + 12);
+  // Exclude fills live in dedicated translucent bedExcludeFillVertices(),
+  // separate from opaque bedFillVertices().
+  QCOMPARE(scene.bedFillVertices().size(), baseFillCount);
+  QCOMPARE(scene.bedExcludeFillVertices().size(), 12);
 
   const float strideX = 220.0f * 1.2f;
-  auto findVertex = [&scene](float x, float y, float r, float g, float b) {
-    for (const auto &v : scene.bedFillVertices()) {
+  auto findExcludeVertex = [&scene](float x, float y, float r, float g, float b, float a) {
+    for (const auto &v : scene.bedExcludeFillVertices()) {
       if (qFuzzyCompare(v.x, x) && qFuzzyCompare(v.y, y)
           && qFuzzyCompare(v.r, r) && qFuzzyCompare(v.g, g)
-          && qFuzzyCompare(v.b, b))
+          && qFuzzyCompare(v.b, b) && qFuzzyCompare(v.a, a))
         return true;
     }
     return false;
   };
-  // Plate 0 is selected: upstream render_exclude_area select gray.
+  // Plate 0 is selected: upstream PartPlate::render_exclude_area selected RGBA.
   // AXES-ROT: scene Z negates the exclude stream's slic3r Y.
-  QVERIFY(findVertex(10.0f, -10.0f, 0.765f, 0.7686f, 0.7686f));
-  // Plate 1 sits at stride X and uses the unselect gray.
-  QVERIFY(findVertex(10.0f + strideX, -10.0f, 0.9f, 0.9f, 0.9f));
+  QVERIFY(findExcludeVertex(10.0f, -10.0f, 0.90f, 0.86f, 0.82f, 0.70f));
+  // Plate 1 sits at stride X and uses the unselected translucent gray.
+  QVERIFY(findExcludeVertex(10.0f + strideX, -10.0f, 0.60f, 0.60f, 0.60f, 0.30f));
+
+  // Circular beds also emit exclude fills without early-returning before them.
+  scene.setBed(220.0f, 220.0f, 0.0f, 0.0f, 1, 220.0f);
+  QCOMPARE(scene.bedExcludeFillVertices().size(), 12);
+  QVERIFY(findExcludeVertex(10.0f, -10.0f, 0.90f, 0.86f, 0.82f, 0.70f));
 
   // Malformed payloads are ignored: odd coordinate count and an incomplete
   // rectangle group (< 8 coords) never reach the fill buffer.
   scene.setBedExcludeAreas(QVariantList{1.0, 2.0, 3.0, 4.0, 5.0});
-  QCOMPARE(scene.bedFillVertices().size(), baseFillCount);
+  QCOMPARE(scene.bedExcludeFillVertices().size(), 0);
 }
 
 // v5.16 (HTLIMIT): active limits draw ground->rod verticals + rod ring in the

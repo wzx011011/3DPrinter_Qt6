@@ -772,6 +772,8 @@ private slots:
   void embossAddsMillimetreTextOnceAndUndoRemovesIt();
   void splitUndoRestoresMergedObject();
   void importAndDropRideUndoStack();
+  void transformCoordinatesAndRotationComposition();
+  void bedExcludeAreaSyncAndClashDetection();
 
 private:
   bool hasLibslic3r() const;
@@ -7688,15 +7690,15 @@ void ViewModelSmokeTests::gizmoRotateDragCoalescesIntoSingleUndoCommand()
   editor.setObjectRotZ(startRot.z() + 5.0f);
   QCOMPARE(undoManager.stack()->count(), 1);
   const QVector3D dragStartRot = project.objectRotation(sourceObject);
+  const QVector3D expectedRot = project.composeAxisRotation(sourceObject, -1, 0.0f, -45.0f, 0.0f, 0);
 
   editor.beginGizmoRotateDrag();
   editor.applyGizmoRotateDelta(3, float(M_PI) / 6.0f);
   editor.applyGizmoRotateDelta(3, float(M_PI) / 12.0f);
   editor.endGizmoRotateDrag();
 
-  // AXES-ROT: the depth ring (scene axis 3) drives slic3r rotation Y with a
-  // negation — 45 degrees of ring drag lands as -45 on the Y component.
-  const QVector3D expectedRot(dragStartRot.x(), dragStartRot.y() - 45.0f, dragStartRot.z());
+  // AXES-ROT: the depth ring (scene axis 3) rotates around World Y by -45 deg
+  // via exact SO(3) composition Ry(-45) * Rz(5).
   const QVector3D actualRot = project.objectRotation(sourceObject);
   QVERIFY(qAbs(actualRot.x() - expectedRot.x()) < 1e-4f);
   QVERIFY(qAbs(actualRot.y() - expectedRot.y()) < 1e-4f);
@@ -12978,6 +12980,123 @@ void ViewModelSmokeTests::configViewModelScopeSwitchesInCppOnSelectionAndTreeAct
   QCOMPARE(config.settingsScope(), QStringLiteral("plate"));
   QVERIFY(config.activateTreeRowScope(int(SceneTreeModel::NodeObject), 0, 0));
   QCOMPARE(config.settingsScope(), QStringLiteral("object"));
+}
+
+void ViewModelSmokeTests::transformCoordinatesAndRotationComposition()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 30000);
+  QVERIFY(project.modelCount() >= 1);
+
+  editor.selectObject(0);
+  QCOMPARE(editor.availableCoordinatesTypes(), (QVariantList{0, 1}));
+
+  // Tool switch syncs upstream default coordinate systems.
+  editor.syncCoordinatesTypeForTool(3); // GizmoScale -> Object (1) for full object
+  QCOMPARE(editor.coordinatesType(), 1);
+  editor.syncCoordinatesTypeForTool(2); // GizmoRotate -> World (0)
+  QCOMPARE(editor.coordinatesType(), 0);
+
+  // World vs Object relative rotation diverges once the object has an initial rotation.
+  editor.setCoordinatesType(0);
+  editor.applyRelativeRotation(2, 90.0f);
+  const QVector3D worldAfterX = project.composeAxisRotation(0, -1, 90.0f, 0.0f, 0.0f, 0);
+  const QVector3D objAfterX = project.composeAxisRotation(0, -1, 90.0f, 0.0f, 0.0f, 1);
+  QVERIFY((worldAfterX - objAfterX).length() > 1.0f);
+
+  // Absolute rotation reflects quaternion orientation and supports edits.
+  editor.setAbsoluteRotation(2, 45.0f);
+  QVERIFY(std::abs(editor.absoluteRotZ() - 45.0f) < 1.0f);
+
+  // Percent scaling + target sizing update CS dimensions accurately.
+  editor.setUniformScale(true);
+  editor.setTargetSize(0, 40.0f);
+  QVERIFY(std::abs(editor.activeTransformDimensions().x() - 40.0f) < 0.1f);
+  editor.setObjectScalePercentX(150.0f);
+  QVERIFY(std::abs(editor.objectScalePercentX() - 150.0f) < 1.0f);
+
+  // Single-volume selection enables Part coordinates and VolumeTransformCommand undo/redo.
+  QVERIFY(project.addPrimitive(0, 0));
+  QVERIFY(project.objectVolumeCount(0) >= 2);
+  editor.selectVolumeBySource(0, 1);
+  QVERIFY(editor.hasSingleVolumeSelection());
+  QCOMPARE(editor.availableCoordinatesTypes(), (QVariantList{0, 1, 2}));
+
+  undoManager.stack()->clear();
+  editor.setCoordinatesType(2); // Part
+  const QVector3D origVolPos = project.volumePosition(0, 1);
+  const QVector3D origVolRot = project.volumeRotation(0, 1);
+  const QVector3D origVolScale = project.volumeScale(0, 1);
+  const QVector3D expectedVolDelta = project.worldGlDeltaToVolumeGlDelta(
+      0, project.localDeltaToWorldGl(0, 1, 12.0f, 0.0f, 0.0f, 2));
+  QVERIFY(expectedVolDelta.length() > 0.1f);
+  editor.applyRelativeMove(12.0f, 0.0f, 0.0f);
+  QVERIFY((project.volumePosition(0, 1) - (origVolPos + expectedVolDelta)).length() < 1e-3f);
+  editor.applyRelativeRotation(2, 30.0f);
+  QVERIFY((project.volumeRotation(0, 1) - origVolRot).length() > 1.0f);
+  editor.setObjectScalePercentX(120.0f);
+  QVERIFY(std::abs(project.volumeScale(0, 1).x() - 1.2f) < 1e-3f);
+  QCOMPARE(undoManager.stack()->count(), 3);
+
+  // Undo all three discrete single-volume edits back to initial state.
+  QVERIFY(undoManager.canUndo());
+  undoManager.undo();
+  QVERIFY((project.volumeScale(0, 1) - origVolScale).length() < 1e-3f);
+  undoManager.undo();
+  QVERIFY((project.volumeRotation(0, 1) - origVolRot).length() < 1e-3f);
+  undoManager.undo();
+  QVERIFY((project.volumePosition(0, 1) - origVolPos).length() < 1e-3f);
+  undoManager.redo();
+  QVERIFY((project.volumePosition(0, 1) - (origVolPos + expectedVolDelta)).length() < 1e-3f);
+}
+
+void ViewModelSmokeTests::bedExcludeAreaSyncAndClashDetection()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("Batch1ExcludeArea"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService presets;
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  ConfigViewModel config(&presets, &project);
+  editor.setConfigViewModel(&config);
+
+  const QVariantList excludeRect{0.0, 0.0, 30.0, 0.0, 30.0, 30.0, 0.0, 30.0};
+  project.setBedExcludeAreas(excludeRect);
+  QVERIFY(project.plateListConst() != nullptr);
+  QCOMPARE(project.plateListConst()->excludeAreas().size(), size_t(4));
+  project.clearProject();
+  QCOMPARE(project.plateListConst()->excludeAreas().size(), size_t(4));
+
+  auto *printer = qobject_cast<ConfigOptionModel *>(config.machineOptions());
+  QVERIFY(printer);
+  const int excludeRow = printer->indexOfKey(QStringLiteral("bed_exclude_area"));
+  QVERIFY(excludeRow >= 0);
+  QVERIFY(printer->setPointsText(excludeRow, QStringLiteral("0x0, 30x0, 30x30, 0x30")));
+  QCOMPARE(editor.bedExcludeAreas().size(), 8);
+  QCOMPARE(project.plateListConst()->excludeAreas().size(), size_t(4));
+
+  QCOMPARE(project.addObject(QStringLiteral("ExcludeZoneCube")), 0);
+  // Place inside the 0..30 x 0..30 exclude rectangle (GL z = -slic3r y).
+  QVERIFY(project.setObjectPosition(0, 10.0f, 0.0f, -10.0f));
+  editor.checkViewportWarnings();
+  QCOMPARE(editor.viewportWarning(), 2);
+  QCOMPARE(editor.checkObjectsOutsideBed(), 1);
+  QCOMPARE(editor.recenterObjectsOutsideBed(), 1);
+  QCOMPARE(editor.checkObjectsOutsideBed(), 0);
 }
 
 QTEST_MAIN(ViewModelSmokeTests)

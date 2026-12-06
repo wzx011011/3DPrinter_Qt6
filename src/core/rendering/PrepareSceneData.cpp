@@ -97,12 +97,14 @@ namespace
   // calc_triangles/calc_gridlines).
   constexpr int kCircleSegments = 48;
   constexpr float kPi = 3.14159265358979f;
-  // Upstream render_exclude_area palette (PartPlate.cpp:859-860):
-  // selected vs unselected exclude-region fill.
-  constexpr float kExclSelR = 0.765f;
-  constexpr float kExclSelG = 0.7686f;
-  constexpr float kExclSelB = 0.7686f;
-  constexpr float kExclUnsel = 0.9f;
+  // Upstream render_exclude_area palette (PartPlate.cpp:2019-2020):
+  // selected vs unselected translucent exclude-region overlay.
+  constexpr float kExclSelR = 0.90f;
+  constexpr float kExclSelG = 0.86f;
+  constexpr float kExclSelB = 0.82f;
+  constexpr float kExclSelA = 0.70f;
+  constexpr float kExclUnsel = 0.60f;
+  constexpr float kExclUnselA = 0.30f;
   // Upstream height-limit palette (PartPlate.cpp:86-87).
   constexpr float kLimitBottomR = 0.4f;
   constexpr float kLimitBottomG = 0.4f;
@@ -1630,6 +1632,11 @@ const QList<PrepareSceneData::Vertex> &PrepareSceneData::bedFillVertices() const
   return m_bedFillVertices;
 }
 
+const QList<PrepareSceneData::Vertex> &PrepareSceneData::bedExcludeFillVertices() const
+{
+  return m_bedExcludeFillVertices;
+}
+
 const QList<PrepareSceneData::Vertex> &PrepareSceneData::bedLineVertices() const
 {
   return m_bedLineVertices;
@@ -1956,6 +1963,7 @@ bool PrepareSceneData::previewCapUploadArmed(int newMoveEnd,
 void PrepareSceneData::rebuildBedGeometry()
 {
   m_bedFillVertices.clear();
+  m_bedExcludeFillVertices.clear();
   m_bedLineVertices.clear();
   m_bedBottomLineVertices.clear();
   m_bedBoldLines.clear();
@@ -2081,6 +2089,7 @@ void PrepareSceneData::rebuildPlateGeometry(int plateRow, int plateCol,
       if (bold)
         appendBoldLine(cx - half, y, cx + half, y, lineR, lineG, lineB);
     }
+    appendExcludeFills(left, top, selected);
     return;
   }
 
@@ -2577,6 +2586,7 @@ void PrepareSceneData::appendExcludeFills(float plateLeft, float plateTop, bool 
   const float r = selected ? kExclSelR : kExclUnsel;
   const float g = selected ? kExclSelG : kExclUnsel;
   const float b = selected ? kExclSelB : kExclUnsel;
+  const float a = selected ? kExclSelA : kExclUnselA;
   const float dx = plateLeft - m_bedOriginX;
   const float dy = plateTop - m_bedOriginY;
 
@@ -2599,12 +2609,12 @@ void PrepareSceneData::appendExcludeFills(float plateLeft, float plateTop, bool 
     // triangles (p0,p1,p2) and (p0,p2,p3). AXES-ROT: the stream carries
     // slic3r bed-absolute Y; scene Z negates it (dy already folds in the
     // normalized rect origin + plate offset).
-    m_bedFillVertices.append(Vertex{px[0] + dx, -py[0] + dy, r, g, b, 1.0f});
-    m_bedFillVertices.append(Vertex{px[1] + dx, -py[1] + dy, r, g, b, 1.0f});
-    m_bedFillVertices.append(Vertex{px[2] + dx, -py[2] + dy, r, g, b, 1.0f});
-    m_bedFillVertices.append(Vertex{px[0] + dx, -py[0] + dy, r, g, b, 1.0f});
-    m_bedFillVertices.append(Vertex{px[2] + dx, -py[2] + dy, r, g, b, 1.0f});
-    m_bedFillVertices.append(Vertex{px[3] + dx, -py[3] + dy, r, g, b, 1.0f});
+    m_bedExcludeFillVertices.append(Vertex{px[0] + dx, -py[0] + dy, r, g, b, a});
+    m_bedExcludeFillVertices.append(Vertex{px[1] + dx, -py[1] + dy, r, g, b, a});
+    m_bedExcludeFillVertices.append(Vertex{px[2] + dx, -py[2] + dy, r, g, b, a});
+    m_bedExcludeFillVertices.append(Vertex{px[0] + dx, -py[0] + dy, r, g, b, a});
+    m_bedExcludeFillVertices.append(Vertex{px[2] + dx, -py[2] + dy, r, g, b, a});
+    m_bedExcludeFillVertices.append(Vertex{px[3] + dx, -py[3] + dy, r, g, b, a});
   }
 }
 

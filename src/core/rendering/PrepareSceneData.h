@@ -584,6 +584,7 @@ public:
   qint64 meshGeneration() const;
 
   const QList<Vertex> &bedFillVertices() const;
+  const QList<Vertex> &bedExcludeFillVertices() const;
   const QList<Vertex> &bedLineVertices() const;
   // v5.16 (BEDBOTTOM): grid-only line set for below-horizon camera views
   // (upstream PartPlate::render_grid(true) draws the grid in
@@ -767,6 +768,7 @@ private:
   qint64 m_meshGeneration = 0;
 
   QList<Vertex> m_bedFillVertices;
+  QList<Vertex> m_bedExcludeFillVertices;
   QList<Vertex> m_bedLineVertices;
   QList<Vertex> m_bedBottomLineVertices;
   // P15.8 (BOLDGRID): every-5th grid line records (screen-space expanded by

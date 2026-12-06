@@ -6,78 +6,215 @@ using namespace OWzx::EditorInternal;
 // AXES-ROT: the transform sidebar presents SLIC3R coordinates (upstream
 // transform panel: X right, Y depth, Z height). objectPosition() carries the
 // GL-convention tuple (x, height, -depth), so Y/ Z flip here.
-float EditorViewModel::objectPosX() const { return projectService_ ? projectService_->objectPosition(primarySelectedSourceIndex(this)).x() : 0; }
-float EditorViewModel::objectPosY() const { return projectService_ ? -projectService_->objectPosition(primarySelectedSourceIndex(this)).z() : 0; }
-float EditorViewModel::objectPosZ() const { return projectService_ ? projectService_->objectPosition(primarySelectedSourceIndex(this)).y() : 0; }
-float EditorViewModel::objectRotX() const { return projectService_ ? projectService_->objectRotation(primarySelectedSourceIndex(this)).x() : 0; }
-float EditorViewModel::objectRotY() const { return projectService_ ? projectService_->objectRotation(primarySelectedSourceIndex(this)).y() : 0; }
-float EditorViewModel::objectRotZ() const { return projectService_ ? projectService_->objectRotation(primarySelectedSourceIndex(this)).z() : 0; }
-float EditorViewModel::objectScaleX() const { return projectService_ ? projectService_->objectScale(primarySelectedSourceIndex(this)).x() : 1; }
-float EditorViewModel::objectScaleY() const { return projectService_ ? projectService_->objectScale(primarySelectedSourceIndex(this)).y() : 1; }
-float EditorViewModel::objectScaleZ() const { return projectService_ ? projectService_->objectScale(primarySelectedSourceIndex(this)).z() : 1; }
+static int activeTransformTargetVolume(const EditorViewModel *vm)
+{
+  return (vm && vm->hasSingleVolumeSelection()) ? vm->selectedVolumeIndex() : -1;
+}
+
+static QVector3D readTargetPos(const ProjectService *svc, int idx, int volIdx)
+{
+  return (volIdx >= 0) ? svc->volumePosition(idx, volIdx) : svc->objectPosition(idx);
+}
+
+static QVector3D readTargetRot(const ProjectService *svc, int idx, int volIdx)
+{
+  return (volIdx >= 0) ? svc->volumeRotation(idx, volIdx) : svc->objectRotation(idx);
+}
+
+static QVector3D readTargetScale(const ProjectService *svc, int idx, int volIdx)
+{
+  return (volIdx >= 0) ? svc->volumeScale(idx, volIdx) : svc->objectScale(idx);
+}
+
+static bool writeTargetPos(ProjectService *svc, int idx, int volIdx, const QVector3D &p)
+{
+  return (volIdx >= 0) ? svc->setVolumePosition(idx, volIdx, p.x(), p.y(), p.z())
+                       : svc->setObjectPosition(idx, p.x(), p.y(), p.z());
+}
+
+static bool writeTargetRot(ProjectService *svc, int idx, int volIdx, const QVector3D &r)
+{
+  return (volIdx >= 0) ? svc->setVolumeRotation(idx, volIdx, r.x(), r.y(), r.z())
+                       : svc->setObjectRotation(idx, r.x(), r.y(), r.z());
+}
+
+static bool writeTargetScale(ProjectService *svc, int idx, int volIdx, const QVector3D &s)
+{
+  return (volIdx >= 0) ? svc->setVolumeScale(idx, volIdx, s.x(), s.y(), s.z())
+                       : svc->setObjectScale(idx, s.x(), s.y(), s.z());
+}
+
+static QUndoCommand *createTargetTransformCommand(int idx, int volIdx,
+                                                  const QVector3D &oldPos,
+                                                  const QVector3D &oldRot,
+                                                  const QVector3D &oldScale,
+                                                  const QVector3D &newPos,
+                                                  const QVector3D &newRot,
+                                                  const QVector3D &newScale,
+                                                  ProjectService *svc)
+{
+  if (volIdx >= 0)
+  {
+    auto *cmd = new VolumeTransformCommand(idx, volIdx, oldPos, oldRot, oldScale, svc);
+    cmd->setNewTransform(newPos, newRot, newScale);
+    return cmd;
+  }
+  auto *cmd = new TransformCommand(idx, oldPos, oldRot, oldScale, svc);
+  cmd->setNewTransform(newPos, newRot, newScale);
+  return cmd;
+}
+
+float EditorViewModel::objectPosX() const
+{
+  if (!projectService_) return 0;
+  const int idx = primarySelectedSourceIndex(this);
+  return readTargetPos(projectService_, idx, activeTransformTargetVolume(this)).x();
+}
+float EditorViewModel::objectPosY() const
+{
+  if (!projectService_) return 0;
+  const int idx = primarySelectedSourceIndex(this);
+  return -readTargetPos(projectService_, idx, activeTransformTargetVolume(this)).z();
+}
+float EditorViewModel::objectPosZ() const
+{
+  if (!projectService_) return 0;
+  const int idx = primarySelectedSourceIndex(this);
+  return readTargetPos(projectService_, idx, activeTransformTargetVolume(this)).y();
+}
+float EditorViewModel::objectRotX() const
+{
+  if (!projectService_) return 0;
+  const int idx = primarySelectedSourceIndex(this);
+  return readTargetRot(projectService_, idx, activeTransformTargetVolume(this)).x();
+}
+float EditorViewModel::objectRotY() const
+{
+  if (!projectService_) return 0;
+  const int idx = primarySelectedSourceIndex(this);
+  return readTargetRot(projectService_, idx, activeTransformTargetVolume(this)).y();
+}
+float EditorViewModel::objectRotZ() const
+{
+  if (!projectService_) return 0;
+  const int idx = primarySelectedSourceIndex(this);
+  return readTargetRot(projectService_, idx, activeTransformTargetVolume(this)).z();
+}
+float EditorViewModel::objectScaleX() const
+{
+  if (!projectService_) return 1;
+  const int idx = primarySelectedSourceIndex(this);
+  return readTargetScale(projectService_, idx, activeTransformTargetVolume(this)).x();
+}
+float EditorViewModel::objectScaleY() const
+{
+  if (!projectService_) return 1;
+  const int idx = primarySelectedSourceIndex(this);
+  return readTargetScale(projectService_, idx, activeTransformTargetVolume(this)).y();
+}
+float EditorViewModel::objectScaleZ() const
+{
+  if (!projectService_) return 1;
+  const int idx = primarySelectedSourceIndex(this);
+  return readTargetScale(projectService_, idx, activeTransformTargetVolume(this)).z();
+}
 bool EditorViewModel::uniformScale() const { return m_uniformScale; }
 bool EditorViewModel::hasObjectManipSelection() const { return selectedObjectCount() == 1 && !hasSelectedVolume(); }
+bool EditorViewModel::hasSingleVolumeSelection() const
+{
+  return projectService_ && m_selectedVolumeObjectSourceIndex >= 0
+      && m_selectedVolumeIndices.size() == 1 && m_selectedVolumeIndex >= 0;
+}
+
+void EditorViewModel::setCoordinatesType(int type)
+{
+  const QVariantList allowed = availableCoordinatesTypes();
+  int resolved = 0;
+  for (const QVariant &v : allowed)
+  {
+    if (v.toInt() == type)
+    {
+      resolved = type;
+      break;
+    }
+  }
+  if (m_coordinatesType == resolved)
+    return;
+  m_coordinatesType = resolved;
+  emitTransformEdited();
+}
+
+QVariantList EditorViewModel::availableCoordinatesTypes() const
+{
+  if (hasSingleVolumeSelection())
+    return {0, 1, 2};
+  if (hasObjectManipSelection())
+    return {0, 1};
+  return {0};
+}
 
 void EditorViewModel::setObjectPosX(float v)
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return;
-  const QVector3D oldPos = projectService_->objectPosition(idx);
+  const QVector3D oldPos = readTargetPos(projectService_, idx, volIdx);
   if (qFuzzyCompare(oldPos.x(), v))
     return;
-  projectService_->setObjectPosition(idx, v, oldPos.y(), oldPos.z());
-  syncPlateMembershipAfterMove(idx);
+  const QVector3D newPos(v, oldPos.y(), oldPos.z());
+  writeTargetPos(projectService_, idx, volIdx, newPos);
+  if (volIdx < 0)
+    syncPlateMembershipAfterMove(idx);
   if (m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, oldPos, projectService_->objectRotation(idx),
-                                     projectService_->objectScale(idx), projectService_);
-    cmd->setNewTransform(QVector3D(v, oldPos.y(), oldPos.z()),
-                         projectService_->objectRotation(idx),
-                         projectService_->objectScale(idx));
-    m_undoManager->push(cmd);
+    const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
+    const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
+    m_undoManager->push(createTargetTransformCommand(idx, volIdx, oldPos, rot, scl,
+                                                     newPos, rot, scl, projectService_));
   }
 }
 void EditorViewModel::setObjectPosY(float v)
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return;
-  const QVector3D oldPos = projectService_->objectPosition(idx);
+  const QVector3D oldPos = readTargetPos(projectService_, idx, volIdx);
   // AXES-ROT: sidebar Y is slic3r depth = -GL.z.
   const float glZ = -v;
   if (qFuzzyCompare(oldPos.z(), glZ))
     return;
-  projectService_->setObjectPosition(idx, oldPos.x(), oldPos.y(), glZ);
-  syncPlateMembershipAfterMove(idx);
+  const QVector3D newPos(oldPos.x(), oldPos.y(), glZ);
+  writeTargetPos(projectService_, idx, volIdx, newPos);
+  if (volIdx < 0)
+    syncPlateMembershipAfterMove(idx);
   if (m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, oldPos, projectService_->objectRotation(idx),
-                                     projectService_->objectScale(idx), projectService_);
-    cmd->setNewTransform(QVector3D(oldPos.x(), oldPos.y(), glZ),
-                         projectService_->objectRotation(idx),
-                         projectService_->objectScale(idx));
-    m_undoManager->push(cmd);
+    const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
+    const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
+    m_undoManager->push(createTargetTransformCommand(idx, volIdx, oldPos, rot, scl,
+                                                     newPos, rot, scl, projectService_));
   }
 }
 void EditorViewModel::setObjectPosZ(float v)
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return;
-  const QVector3D oldPos = projectService_->objectPosition(idx);
+  const QVector3D oldPos = readTargetPos(projectService_, idx, volIdx);
   // AXES-ROT: sidebar Z is slic3r height = GL.y.
   if (qFuzzyCompare(oldPos.y(), v))
     return;
-  projectService_->setObjectPosition(idx, oldPos.x(), v, oldPos.z());
+  const QVector3D newPos(oldPos.x(), v, oldPos.z());
+  writeTargetPos(projectService_, idx, volIdx, newPos);
   if (m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, oldPos, projectService_->objectRotation(idx),
-                                     projectService_->objectScale(idx), projectService_);
-    cmd->setNewTransform(QVector3D(oldPos.x(), v, oldPos.z()),
-                         projectService_->objectRotation(idx),
-                         projectService_->objectScale(idx));
-    m_undoManager->push(cmd);
+    const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
+    const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
+    m_undoManager->push(createTargetTransformCommand(idx, volIdx, oldPos, rot, scl,
+                                                     newPos, rot, scl, projectService_));
   }
 }
 
@@ -129,18 +266,20 @@ void EditorViewModel::beginGizmoMoveDrag()
   {
     m_gizmoMoveDragActive = false;
     m_gizmoMoveDragSourceIndex = -1;
+    m_gizmoMoveDragVolumeIndex = -1;
     m_gizmoMoveDragStartPos = {};
     return;
   }
 
   m_gizmoMoveDragActive = true;
   m_gizmoMoveDragSourceIndex = idx;
+  m_gizmoMoveDragVolumeIndex = (m_activeCanvasType == 2) ? -1 : activeTransformTargetVolume(this);
   // Phase 138 (ASM-01): on the assembly canvas the baseline is the per-instance
   // assemble transform (ModelInstance::m_assemble_transformation, Model.hpp:1280-1294).
   if (m_activeCanvasType == 2)
     m_gizmoMoveDragStartPos = projectService_->assembleOffset(idx);
   else
-    m_gizmoMoveDragStartPos = projectService_->objectPosition(idx);
+    m_gizmoMoveDragStartPos = readTargetPos(projectService_, idx, m_gizmoMoveDragVolumeIndex);
   // P15.11: drag started (RhiViewport mousePressEvent -> gizmoDragBegin) --
   // capture the hull cache + show the live clearance preview.
   beginDragSequentialClearance();
@@ -198,30 +337,35 @@ void EditorViewModel::applyGizmoMoveDelta(float dx, float dy, float dz)
     return;
   }
 
-  const QVector3D oldPos = projectService_->objectPosition(idx);
-  const QVector3D newPos = oldPos + delta;
+  const int volIdx = m_gizmoMoveDragActive ? m_gizmoMoveDragVolumeIndex
+                                           : activeTransformTargetVolume(this);
+  const QVector3D appliedDelta = (volIdx >= 0)
+      ? projectService_->worldGlDeltaToVolumeGlDelta(idx, delta)
+      : delta;
+  const QVector3D oldPos = readTargetPos(projectService_, idx, volIdx);
+  const QVector3D newPos = oldPos + appliedDelta;
   // S1 drag-frame merge (see the assemble branch above).
   if (m_gizmoMoveDragActive)
   {
     const QSignalBlocker suppressPerFrameRelay(projectService_);
-    projectService_->setObjectPosition(idx, newPos.x(), newPos.y(), newPos.z());
+    writeTargetPos(projectService_, idx, volIdx, newPos);
   }
   else
   {
-    projectService_->setObjectPosition(idx, newPos.x(), newPos.y(), newPos.z());
+    writeTargetPos(projectService_, idx, volIdx, newPos);
   }
+  if (volIdx >= 0 && m_gizmoMoveDragActive)
+    refreshMeshCacheAndFitHint();
   invalidateSliceResultsForCurrentPlate();
   // P15.11: object moved during the drag -- restart the debounced preview.
   refreshDragSequentialClearance();
 
   if (!m_gizmoMoveDragActive && m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, oldPos, projectService_->objectRotation(idx),
-                                     projectService_->objectScale(idx), projectService_);
-    cmd->setNewTransform(newPos,
-                         projectService_->objectRotation(idx),
-                         projectService_->objectScale(idx));
-    m_undoManager->push(cmd);
+    const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
+    const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
+    m_undoManager->push(createTargetTransformCommand(idx, volIdx, oldPos, rot, scl,
+                                                     newPos, rot, scl, projectService_));
   }
 
   // S1: transform-channel-only during the drag frame; umbrella when discrete.
@@ -241,8 +385,10 @@ void EditorViewModel::endGizmoMoveDrag()
     return;
 
   const int idx = m_gizmoMoveDragSourceIndex;
+  const int volIdx = m_gizmoMoveDragVolumeIndex;
   m_gizmoMoveDragActive = false;
   m_gizmoMoveDragSourceIndex = -1;
+  m_gizmoMoveDragVolumeIndex = -1;
 
   if (idx < 0 || !projectService_)
     return;
@@ -286,7 +432,7 @@ void EditorViewModel::endGizmoMoveDrag()
     return;
   }
 
-  const QVector3D finalPos = projectService_->objectPosition(idx);
+  const QVector3D finalPos = readTargetPos(projectService_, idx, volIdx);
   const QVector3D delta = finalPos - m_gizmoMoveDragStartPos;
   if (delta.lengthSquared() <= 1e-12f)
   {
@@ -298,23 +444,22 @@ void EditorViewModel::endGizmoMoveDrag()
 
   if (m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, m_gizmoMoveDragStartPos,
-                                     projectService_->objectRotation(idx),
-                                     projectService_->objectScale(idx), projectService_);
-    cmd->setNewTransform(finalPos,
-                         projectService_->objectRotation(idx),
-                         projectService_->objectScale(idx));
+    const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
+    const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
+    auto *cmd = createTargetTransformCommand(idx, volIdx, m_gizmoMoveDragStartPos, rot, scl,
+                                             finalPos, rot, scl, projectService_);
     if (m_undoManager->isInMacro()) {
       m_undoManager->push(cmd);
     } else {
-      m_undoManager->beginMacro(tr("Move object"));
+      m_undoManager->beginMacro(volIdx >= 0 ? tr("Move volume") : tr("Move object"));
       m_undoManager->push(cmd);
       m_undoManager->endMacro();
     }
   }
 
   m_gizmoMoveDragStartPos = {};
-  syncPlateMembershipAfterMove(idx);
+  if (volIdx < 0)
+    syncPlateMembershipAfterMove(idx);
   // S1: move end -- single coalesced projectChanged (via the command push)
   // + transform cluster + umbrella close the drag.
   emitTransformEdited();
@@ -342,17 +487,19 @@ void EditorViewModel::beginGizmoRotateDrag()
   {
     m_gizmoRotateDragActive = false;
     m_gizmoRotateDragSourceIndex = -1;
+    m_gizmoRotateDragVolumeIndex = -1;
     m_gizmoRotateDragStartRot = {};
     return;
   }
 
   m_gizmoRotateDragActive = true;
   m_gizmoRotateDragSourceIndex = idx;
+  m_gizmoRotateDragVolumeIndex = (m_activeCanvasType == 2) ? -1 : activeTransformTargetVolume(this);
   // Phase 138 (ASM-01): assemble-transform baseline on the assembly canvas.
   if (m_activeCanvasType == 2)
     m_gizmoRotateDragStartRot = projectService_->assembleRotation(idx);
   else
-    m_gizmoRotateDragStartRot = projectService_->objectRotation(idx);
+    m_gizmoRotateDragStartRot = readTargetRot(projectService_, idx, m_gizmoRotateDragVolumeIndex);
   // P15.11: rotate drags drive the live clearance preview too (upstream
   // update_sequential_clearance runs for the Move/Scale/Rotate gizmos,
   // GLCanvas3D.cpp:4051-4056).
@@ -418,42 +565,39 @@ void EditorViewModel::applyGizmoRotateDelta(int axis, float radians)
     return;
   }
 
-  const QVector3D oldRot = projectService_->objectRotation(idx);
-  QVector3D newRot = oldRot;
-  // AXES-ROT: gizmo rings are scene-axis aligned (1=X, 2=up, 3=depth). Under
-  // the rotation mapping a scene-frame axial rotation maps to the slic3r
-  // Euler components as 1->X(+), 2->Z(+), 3->Y(-) — the depth ring negates.
+  const int volIdx = m_gizmoRotateDragActive ? m_gizmoRotateDragVolumeIndex
+                                             : activeTransformTargetVolume(this);
+  const QVector3D oldRot = readTargetRot(projectService_, idx, volIdx);
+  // AXES-ROT: gizmo rings 1/2/3 map to slic3r X(+), Z(+), Y(-).
   const float degrees = radians * kRadiansToDegrees;
-  if (axis == 1)
-    newRot.setX(newRot.x() + degrees);
-  else if (axis == 2)
-    newRot.setZ(newRot.z() + degrees);
-  else
-    newRot.setY(newRot.y() - degrees);
+  const float dX = (axis == 1) ? degrees : 0.0f;
+  const float dY = (axis == 3) ? -degrees : 0.0f;
+  const float dZ = (axis == 2) ? degrees : 0.0f;
+  const QVector3D newRot = projectService_->composeAxisRotation(
+      idx, volIdx, dX, dY, dZ, m_coordinatesType);
 
   // S1 drag-frame merge (see applyGizmoMoveDelta).
   if (m_gizmoRotateDragActive)
   {
     const QSignalBlocker suppressPerFrameRelay(projectService_);
-    projectService_->setObjectRotation(idx, newRot.x(), newRot.y(), newRot.z());
+    writeTargetRot(projectService_, idx, volIdx, newRot);
   }
   else
   {
-    projectService_->setObjectRotation(idx, newRot.x(), newRot.y(), newRot.z());
+    writeTargetRot(projectService_, idx, volIdx, newRot);
   }
+  if (volIdx >= 0 && m_gizmoRotateDragActive)
+    refreshMeshCacheAndFitHint();
   invalidateSliceResultsForCurrentPlate();
   // P15.11: rotation changed during the drag -- restart the debounced preview.
   refreshDragSequentialClearance();
 
   if (!m_gizmoRotateDragActive && m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, projectService_->objectPosition(idx),
-                                     oldRot, projectService_->objectScale(idx),
-                                     projectService_);
-    cmd->setNewTransform(projectService_->objectPosition(idx),
-                         newRot,
-                         projectService_->objectScale(idx));
-    m_undoManager->push(cmd);
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
+    m_undoManager->push(createTargetTransformCommand(idx, volIdx, pos, oldRot, scl,
+                                                     pos, newRot, scl, projectService_));
   }
 
   // S1: transform channel only during the drag frame; umbrella when discrete.
@@ -471,8 +615,10 @@ void EditorViewModel::endGizmoRotateDrag()
     return;
 
   const int idx = m_gizmoRotateDragSourceIndex;
+  const int volIdx = m_gizmoRotateDragVolumeIndex;
   m_gizmoRotateDragActive = false;
   m_gizmoRotateDragSourceIndex = -1;
+  m_gizmoRotateDragVolumeIndex = -1;
 
   if (idx < 0 || !projectService_)
     return;
@@ -512,7 +658,7 @@ void EditorViewModel::endGizmoRotateDrag()
     return;
   }
 
-  const QVector3D finalRot = projectService_->objectRotation(idx);
+  const QVector3D finalRot = readTargetRot(projectService_, idx, volIdx);
   if ((finalRot - m_gizmoRotateDragStartRot).lengthSquared() <= 1e-12f)
   {
     m_gizmoRotateDragStartRot = {};
@@ -523,17 +669,14 @@ void EditorViewModel::endGizmoRotateDrag()
 
   if (m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, projectService_->objectPosition(idx),
-                                     m_gizmoRotateDragStartRot,
-                                     projectService_->objectScale(idx),
-                                     projectService_);
-    cmd->setNewTransform(projectService_->objectPosition(idx),
-                         finalRot,
-                         projectService_->objectScale(idx));
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
+    auto *cmd = createTargetTransformCommand(idx, volIdx, pos, m_gizmoRotateDragStartRot, scl,
+                                             pos, finalRot, scl, projectService_);
     if (m_undoManager->isInMacro()) {
       m_undoManager->push(cmd);
     } else {
-      m_undoManager->beginMacro(tr("Rotate object"));
+      m_undoManager->beginMacro(volIdx >= 0 ? tr("Rotate volume") : tr("Rotate object"));
       m_undoManager->push(cmd);
       m_undoManager->endMacro();
     }
@@ -551,17 +694,19 @@ void EditorViewModel::beginGizmoScaleDrag()
   {
     m_gizmoScaleDragActive = false;
     m_gizmoScaleDragSourceIndex = -1;
+    m_gizmoScaleDragVolumeIndex = -1;
     m_gizmoScaleDragStartScale = {};
     return;
   }
 
   m_gizmoScaleDragActive = true;
   m_gizmoScaleDragSourceIndex = idx;
+  m_gizmoScaleDragVolumeIndex = (m_activeCanvasType == 2) ? -1 : activeTransformTargetVolume(this);
   // Phase 138 (ASM-01): assemble-transform baseline on the assembly canvas.
   if (m_activeCanvasType == 2)
     m_gizmoScaleDragStartScale = projectService_->assembleScale(idx);
   else
-    m_gizmoScaleDragStartScale = projectService_->objectScale(idx);
+    m_gizmoScaleDragStartScale = readTargetScale(projectService_, idx, m_gizmoScaleDragVolumeIndex);
   // P15.11: scale drags drive the live clearance preview (upstream
   // Move/Scale/Rotate gizmo path, GLCanvas3D.cpp:4051-4056).
   beginDragSequentialClearance();
@@ -626,7 +771,9 @@ void EditorViewModel::applyGizmoScaleFactor(int axis, float factor)
     return;
   }
 
-  const QVector3D oldScale = projectService_->objectScale(idx);
+  const int volIdx = m_gizmoScaleDragActive ? m_gizmoScaleDragVolumeIndex
+                                            : activeTransformTargetVolume(this);
+  const QVector3D oldScale = readTargetScale(projectService_, idx, volIdx);
   QVector3D newScale = oldScale;
   // AXES-ROT: scene gizmo axes 1/2/3 = X/up/depth map to slic3r X/Z/Y.
   if (axis == 1)
@@ -640,25 +787,24 @@ void EditorViewModel::applyGizmoScaleFactor(int axis, float factor)
   if (m_gizmoScaleDragActive)
   {
     const QSignalBlocker suppressPerFrameRelay(projectService_);
-    projectService_->setObjectScale(idx, newScale.x(), newScale.y(), newScale.z());
+    writeTargetScale(projectService_, idx, volIdx, newScale);
   }
   else
   {
-    projectService_->setObjectScale(idx, newScale.x(), newScale.y(), newScale.z());
+    writeTargetScale(projectService_, idx, volIdx, newScale);
   }
+  if (volIdx >= 0 && m_gizmoScaleDragActive)
+    refreshMeshCacheAndFitHint();
   invalidateSliceResultsForCurrentPlate();
   // P15.11: scale changed during the drag -- restart the debounced preview.
   refreshDragSequentialClearance();
 
   if (!m_gizmoScaleDragActive && m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, projectService_->objectPosition(idx),
-                                     projectService_->objectRotation(idx), oldScale,
-                                     projectService_);
-    cmd->setNewTransform(projectService_->objectPosition(idx),
-                         projectService_->objectRotation(idx),
-                         newScale);
-    m_undoManager->push(cmd);
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
+    m_undoManager->push(createTargetTransformCommand(idx, volIdx, pos, rot, oldScale,
+                                                     pos, rot, newScale, projectService_));
   }
 
   // S1: transform channel only during the drag frame; umbrella when discrete.
@@ -676,8 +822,10 @@ void EditorViewModel::endGizmoScaleDrag()
     return;
 
   const int idx = m_gizmoScaleDragSourceIndex;
+  const int volIdx = m_gizmoScaleDragVolumeIndex;
   m_gizmoScaleDragActive = false;
   m_gizmoScaleDragSourceIndex = -1;
+  m_gizmoScaleDragVolumeIndex = -1;
 
   if (idx < 0 || !projectService_)
     return;
@@ -717,7 +865,7 @@ void EditorViewModel::endGizmoScaleDrag()
     return;
   }
 
-  const QVector3D finalScale = projectService_->objectScale(idx);
+  const QVector3D finalScale = readTargetScale(projectService_, idx, volIdx);
   if ((finalScale - m_gizmoScaleDragStartScale).lengthSquared() <= 1e-12f)
   {
     m_gizmoScaleDragStartScale = {};
@@ -728,17 +876,14 @@ void EditorViewModel::endGizmoScaleDrag()
 
   if (m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, projectService_->objectPosition(idx),
-                                     projectService_->objectRotation(idx),
-                                     m_gizmoScaleDragStartScale,
-                                     projectService_);
-    cmd->setNewTransform(projectService_->objectPosition(idx),
-                         projectService_->objectRotation(idx),
-                         finalScale);
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
+    auto *cmd = createTargetTransformCommand(idx, volIdx, pos, rot, m_gizmoScaleDragStartScale,
+                                             pos, rot, finalScale, projectService_);
     if (m_undoManager->isInMacro()) {
       m_undoManager->push(cmd);
     } else {
-      m_undoManager->beginMacro(tr("Scale object"));
+      m_undoManager->beginMacro(volIdx >= 0 ? tr("Scale volume") : tr("Scale object"));
       m_undoManager->push(cmd);
       m_undoManager->endMacro();
     }
@@ -752,124 +897,115 @@ void EditorViewModel::endGizmoScaleDrag()
 void EditorViewModel::setObjectRotX(float v)
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return;
-  const QVector3D oldRot = projectService_->objectRotation(idx);
+  const QVector3D oldRot = readTargetRot(projectService_, idx, volIdx);
   if (qFuzzyCompare(oldRot.x(), v))
     return;
-  projectService_->setObjectRotation(idx, v, oldRot.y(), oldRot.z());
+  const QVector3D newRot(v, oldRot.y(), oldRot.z());
+  writeTargetRot(projectService_, idx, volIdx, newRot);
   if (m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, projectService_->objectPosition(idx),
-                                     oldRot, projectService_->objectScale(idx), projectService_);
-    cmd->setNewTransform(projectService_->objectPosition(idx),
-                         QVector3D(v, oldRot.y(), oldRot.z()),
-                         projectService_->objectScale(idx));
-    m_undoManager->push(cmd);
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
+    m_undoManager->push(createTargetTransformCommand(idx, volIdx, pos, oldRot, scl,
+                                                     pos, newRot, scl, projectService_));
   }
 }
 void EditorViewModel::setObjectRotY(float v)
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return;
-  const QVector3D oldRot = projectService_->objectRotation(idx);
+  const QVector3D oldRot = readTargetRot(projectService_, idx, volIdx);
   if (qFuzzyCompare(oldRot.y(), v))
     return;
-  projectService_->setObjectRotation(idx, oldRot.x(), v, oldRot.z());
+  const QVector3D newRot(oldRot.x(), v, oldRot.z());
+  writeTargetRot(projectService_, idx, volIdx, newRot);
   if (m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, projectService_->objectPosition(idx),
-                                     oldRot, projectService_->objectScale(idx), projectService_);
-    cmd->setNewTransform(projectService_->objectPosition(idx),
-                         QVector3D(oldRot.x(), v, oldRot.z()),
-                         projectService_->objectScale(idx));
-    m_undoManager->push(cmd);
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
+    m_undoManager->push(createTargetTransformCommand(idx, volIdx, pos, oldRot, scl,
+                                                     pos, newRot, scl, projectService_));
   }
 }
 void EditorViewModel::setObjectRotZ(float v)
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return;
-  const QVector3D oldRot = projectService_->objectRotation(idx);
+  const QVector3D oldRot = readTargetRot(projectService_, idx, volIdx);
   if (qFuzzyCompare(oldRot.z(), v))
     return;
-  projectService_->setObjectRotation(idx, oldRot.x(), oldRot.y(), v);
+  const QVector3D newRot(oldRot.x(), oldRot.y(), v);
+  writeTargetRot(projectService_, idx, volIdx, newRot);
   if (m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, projectService_->objectPosition(idx),
-                                     oldRot, projectService_->objectScale(idx), projectService_);
-    cmd->setNewTransform(projectService_->objectPosition(idx),
-                         QVector3D(oldRot.x(), oldRot.y(), v),
-                         projectService_->objectScale(idx));
-    m_undoManager->push(cmd);
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
+    m_undoManager->push(createTargetTransformCommand(idx, volIdx, pos, oldRot, scl,
+                                                     pos, newRot, scl, projectService_));
   }
 }
 void EditorViewModel::setObjectScaleX(float v)
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return;
-  const QVector3D oldScale = projectService_->objectScale(idx);
+  const QVector3D oldScale = readTargetScale(projectService_, idx, volIdx);
   if (qFuzzyCompare(oldScale.x(), v))
     return;
-  if (m_uniformScale)
-    projectService_->setObjectScaleUniform(idx, v);
-  else
-    projectService_->setObjectScale(idx, v, oldScale.y(), oldScale.z());
+  const QVector3D newScale = m_uniformScale ? QVector3D(v, v, v) : QVector3D(v, oldScale.y(), oldScale.z());
+  writeTargetScale(projectService_, idx, volIdx, newScale);
   if (m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, projectService_->objectPosition(idx),
-                                     projectService_->objectRotation(idx), oldScale, projectService_);
-    cmd->setNewTransform(projectService_->objectPosition(idx),
-                         projectService_->objectRotation(idx),
-                         m_uniformScale ? QVector3D(v, v, v) : QVector3D(v, oldScale.y(), oldScale.z()));
-    m_undoManager->push(cmd);
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
+    m_undoManager->push(createTargetTransformCommand(idx, volIdx, pos, rot, oldScale,
+                                                     pos, rot, newScale, projectService_));
   }
 }
 void EditorViewModel::setObjectScaleY(float v)
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return;
-  const QVector3D oldScale = projectService_->objectScale(idx);
+  const QVector3D oldScale = readTargetScale(projectService_, idx, volIdx);
   if (qFuzzyCompare(oldScale.y(), v))
     return;
-  if (m_uniformScale)
-    projectService_->setObjectScaleUniform(idx, v);
-  else
-    projectService_->setObjectScale(idx, oldScale.x(), v, oldScale.z());
+  const QVector3D newScale = m_uniformScale ? QVector3D(v, v, v) : QVector3D(oldScale.x(), v, oldScale.z());
+  writeTargetScale(projectService_, idx, volIdx, newScale);
   if (m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, projectService_->objectPosition(idx),
-                                     projectService_->objectRotation(idx), oldScale, projectService_);
-    cmd->setNewTransform(projectService_->objectPosition(idx),
-                         projectService_->objectRotation(idx),
-                         m_uniformScale ? QVector3D(v, v, v) : QVector3D(oldScale.x(), v, oldScale.z()));
-    m_undoManager->push(cmd);
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
+    m_undoManager->push(createTargetTransformCommand(idx, volIdx, pos, rot, oldScale,
+                                                     pos, rot, newScale, projectService_));
   }
 }
 void EditorViewModel::setObjectScaleZ(float v)
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return;
-  const QVector3D oldScale = projectService_->objectScale(idx);
+  const QVector3D oldScale = readTargetScale(projectService_, idx, volIdx);
   if (qFuzzyCompare(oldScale.z(), v))
     return;
-  if (m_uniformScale)
-    projectService_->setObjectScaleUniform(idx, v);
-  else
-    projectService_->setObjectScale(idx, oldScale.x(), oldScale.y(), v);
+  const QVector3D newScale = m_uniformScale ? QVector3D(v, v, v) : QVector3D(oldScale.x(), oldScale.y(), v);
+  writeTargetScale(projectService_, idx, volIdx, newScale);
   if (m_undoManager)
   {
-    auto *cmd = new TransformCommand(idx, projectService_->objectPosition(idx),
-                                     projectService_->objectRotation(idx), oldScale, projectService_);
-    cmd->setNewTransform(projectService_->objectPosition(idx),
-                         projectService_->objectRotation(idx),
-                         m_uniformScale ? QVector3D(v, v, v) : QVector3D(oldScale.x(), oldScale.y(), v));
-    m_undoManager->push(cmd);
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
+    m_undoManager->push(createTargetTransformCommand(idx, volIdx, pos, rot, oldScale,
+                                                     pos, rot, newScale, projectService_));
   }
 }
 void EditorViewModel::setUniformScale(bool v)
@@ -891,10 +1027,11 @@ bool vecNear(const QVector3D &a, const QVector3D &b, float eps)
 void EditorViewModel::captureRotateToolInitial()
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   m_rotateInitSourceIndex = idx;
   if (idx >= 0 && projectService_) {
-    m_rotateInitRotation = projectService_->objectRotation(idx);
-    m_rotateInitScale = projectService_->objectScale(idx);
+    m_rotateInitRotation = readTargetRot(projectService_, idx, volIdx);
+    m_rotateInitScale = readTargetScale(projectService_, idx, volIdx);
   }
   emit transformChanged();
 }
@@ -902,51 +1039,56 @@ void EditorViewModel::captureRotateToolInitial()
 bool EditorViewModel::canResetRotationToInitial() const
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || idx != m_rotateInitSourceIndex || !projectService_)
     return false;
   // upstream: !rotation.isApprox(m_init_rotation)
-  return !vecNear(projectService_->objectRotation(idx), m_rotateInitRotation, 1e-3f);
+  return !vecNear(readTargetRot(projectService_, idx, volIdx), m_rotateInitRotation, 1e-3f);
 }
 
 bool EditorViewModel::canResetRotationToZero() const
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return false;
-  return !vecNear(projectService_->objectRotation(idx), QVector3D(), 1e-3f);
+  return !vecNear(readTargetRot(projectService_, idx, volIdx), QVector3D(), 1e-3f);
 }
 
 bool EditorViewModel::canResetScale() const
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return false;
   // upstream: (m_cache.scale / 100 - Ones).norm() > 0.001
-  return (projectService_->objectScale(idx) - QVector3D(1.f, 1.f, 1.f)).length() > 0.001f;
+  return (readTargetScale(projectService_, idx, volIdx) - QVector3D(1.f, 1.f, 1.f)).length() > 0.001f;
 }
 
 void EditorViewModel::resetObjectRotation(bool toInitial)
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return;
   if (toInitial && idx != m_rotateInitSourceIndex)
     return;
-  const QVector3D pos = projectService_->objectPosition(idx);
-  const QVector3D oldRot = projectService_->objectRotation(idx);
-  const QVector3D oldScale = projectService_->objectScale(idx);
+  const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+  const QVector3D oldRot = readTargetRot(projectService_, idx, volIdx);
+  const QVector3D oldScale = readTargetScale(projectService_, idx, volIdx);
   // reset_rotation_value(true) restores the initial matrix without offset
   // (rotation and scale); (false) is Transformation::reset_rotation().
   const QVector3D newRot = toInitial ? m_rotateInitRotation : QVector3D();
   const QVector3D newScale = toInitial ? m_rotateInitScale : oldScale;
   if (vecNear(oldRot, newRot, 1e-6f) && vecNear(oldScale, newScale, 1e-6f))
     return;
-  projectService_->setObjectRotation(idx, newRot.x(), newRot.y(), newRot.z());
+  writeTargetRot(projectService_, idx, volIdx, newRot);
   if (!vecNear(oldScale, newScale, 1e-6f))
-    projectService_->setObjectScale(idx, newScale.x(), newScale.y(), newScale.z());
+    writeTargetScale(projectService_, idx, volIdx, newScale);
   if (m_undoManager) {
-    auto *cmd = new TransformCommand(idx, pos, oldRot, oldScale, projectService_);
-    cmd->setNewTransform(projectService_->objectPosition(idx), newRot, newScale);
+    auto *cmd = createTargetTransformCommand(idx, volIdx, pos, oldRot, oldScale,
+                                             readTargetPos(projectService_, idx, volIdx),
+                                             newRot, newScale, projectService_);
     cmd->setText(tr("Reset rotation"));
     // Upstream snapshots each reset on its own; the macro keeps the merging
     // TransformCommand from folding it into the preceding edit.
@@ -964,18 +1106,20 @@ void EditorViewModel::resetObjectRotation(bool toInitial)
 void EditorViewModel::resetObjectScale()
 {
   const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
   if (idx < 0 || !projectService_)
     return;
-  const QVector3D oldScale = projectService_->objectScale(idx);
+  const QVector3D oldScale = readTargetScale(projectService_, idx, volIdx);
   if (vecNear(oldScale, QVector3D(1.f, 1.f, 1.f), 1e-6f))
     return;
   // reset_scale_value: change_scale_value(axis, 100%) for X, Y, Z.
-  projectService_->setObjectScale(idx, 1.f, 1.f, 1.f);
+  const QVector3D newScale(1.f, 1.f, 1.f);
+  writeTargetScale(projectService_, idx, volIdx, newScale);
   if (m_undoManager) {
-    auto *cmd = new TransformCommand(idx, projectService_->objectPosition(idx),
-                                     projectService_->objectRotation(idx), oldScale, projectService_);
-    cmd->setNewTransform(projectService_->objectPosition(idx),
-                         projectService_->objectRotation(idx), QVector3D(1.f, 1.f, 1.f));
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
+    auto *cmd = createTargetTransformCommand(idx, volIdx, pos, rot, oldScale,
+                                             pos, rot, newScale, projectService_);
     cmd->setText(tr("Reset scale"));
     if (m_undoManager->isInMacro()) {
       m_undoManager->push(cmd);
@@ -984,6 +1128,356 @@ void EditorViewModel::resetObjectScale()
       m_undoManager->push(cmd);
       m_undoManager->endMacro();
     }
+  }
+  emitTransformEdited();
+}
+
+float EditorViewModel::objectScalePercentX() const
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  if (idx < 0 || !projectService_)
+    return 100.0f;
+  if (volIdx >= 0)
+    return (m_coordinatesType == 2) ? (projectService_->volumeScale(idx, volIdx).x() * 100.0f) : 100.0f;
+  if (m_coordinatesType == 0)
+  {
+    const QVector3D sz = projectService_->boundingBoxSizeInCS(idx, -1, 0, false);
+    const QVector3D unsz = projectService_->boundingBoxSizeInCS(idx, -1, 0, true);
+    if (unsz.x() > 1e-4f)
+      return (sz.x() / unsz.x()) * 100.0f;
+  }
+  return projectService_->objectScale(idx).x() * 100.0f;
+}
+
+float EditorViewModel::objectScalePercentY() const
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  if (idx < 0 || !projectService_)
+    return 100.0f;
+  if (volIdx >= 0)
+    return (m_coordinatesType == 2) ? (projectService_->volumeScale(idx, volIdx).y() * 100.0f) : 100.0f;
+  if (m_coordinatesType == 0)
+  {
+    const QVector3D sz = projectService_->boundingBoxSizeInCS(idx, -1, 0, false);
+    const QVector3D unsz = projectService_->boundingBoxSizeInCS(idx, -1, 0, true);
+    if (unsz.y() > 1e-4f)
+      return (sz.y() / unsz.y()) * 100.0f;
+  }
+  return projectService_->objectScale(idx).y() * 100.0f;
+}
+
+float EditorViewModel::objectScalePercentZ() const
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  if (idx < 0 || !projectService_)
+    return 100.0f;
+  if (volIdx >= 0)
+    return (m_coordinatesType == 2) ? (projectService_->volumeScale(idx, volIdx).z() * 100.0f) : 100.0f;
+  if (m_coordinatesType == 0)
+  {
+    const QVector3D sz = projectService_->boundingBoxSizeInCS(idx, -1, 0, false);
+    const QVector3D unsz = projectService_->boundingBoxSizeInCS(idx, -1, 0, true);
+    if (unsz.z() > 1e-4f)
+      return (sz.z() / unsz.z()) * 100.0f;
+  }
+  return projectService_->objectScale(idx).z() * 100.0f;
+}
+
+static void pushDiscreteTransformCommand(UndoRedoManager *undo, QUndoCommand *cmd,
+                                         const QString &label)
+{
+  if (!undo || !cmd)
+  {
+    delete cmd;
+    return;
+  }
+  cmd->setText(label);
+  if (undo->isInMacro())
+  {
+    undo->push(cmd);
+  }
+  else
+  {
+    undo->beginMacro(label);
+    undo->push(cmd);
+    undo->endMacro();
+  }
+}
+
+static void applyScalePercentAxis(EditorViewModel *vm, ProjectService *svc, UndoRedoManager *undo,
+                                  int idx, int volIdx, int axis, int coordSys,
+                                  bool uniformScale, float curPct, float targetPct)
+{
+  if (!svc || idx < 0 || targetPct <= 0.01f)
+    return;
+  const QVector3D oldScale = readTargetScale(svc, idx, volIdx);
+  QVector3D newScale = oldScale;
+  if (volIdx < 0 && (coordSys != 0 || vecNear(svc->objectRotation(idx), QVector3D(), 1e-3f)))
+  {
+    const float factorVal = targetPct / 100.0f;
+    if (uniformScale)
+      newScale = QVector3D(factorVal, factorVal, factorVal);
+    else if (axis == 0)
+      newScale.setX(factorVal);
+    else if (axis == 1)
+      newScale.setY(factorVal);
+    else
+      newScale.setZ(factorVal);
+  }
+  else if (volIdx >= 0 && coordSys == 2)
+  {
+    const float factorVal = targetPct / 100.0f;
+    if (uniformScale)
+      newScale = QVector3D(factorVal, factorVal, factorVal);
+    else if (axis == 0)
+      newScale.setX(factorVal);
+    else if (axis == 1)
+      newScale.setY(factorVal);
+    else
+      newScale.setZ(factorVal);
+  }
+  else
+  {
+    const float ratio = targetPct / std::max(0.01f, curPct);
+    if (uniformScale)
+      newScale *= ratio;
+    else if (axis == 0)
+      newScale.setX(newScale.x() * ratio);
+    else if (axis == 1)
+      newScale.setY(newScale.y() * ratio);
+    else
+      newScale.setZ(newScale.z() * ratio);
+  }
+  if (vecNear(oldScale, newScale, 1e-5f))
+    return;
+  writeTargetScale(svc, idx, volIdx, newScale);
+  if (undo)
+  {
+    const QVector3D pos = readTargetPos(svc, idx, volIdx);
+    const QVector3D rot = readTargetRot(svc, idx, volIdx);
+    pushDiscreteTransformCommand(
+        undo,
+        createTargetTransformCommand(idx, volIdx, pos, rot, oldScale, pos, rot, newScale, svc),
+        QObject::tr("Set scale"));
+  }
+  Q_UNUSED(vm);
+}
+
+void EditorViewModel::setObjectScalePercentX(float v)
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  applyScalePercentAxis(this, projectService_, m_undoManager, idx, volIdx, 0,
+                        m_coordinatesType, m_uniformScale, objectScalePercentX(), v);
+}
+
+void EditorViewModel::setObjectScalePercentY(float v)
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  applyScalePercentAxis(this, projectService_, m_undoManager, idx, volIdx, 1,
+                        m_coordinatesType, m_uniformScale, objectScalePercentY(), v);
+}
+
+void EditorViewModel::setObjectScalePercentZ(float v)
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  applyScalePercentAxis(this, projectService_, m_undoManager, idx, volIdx, 2,
+                        m_coordinatesType, m_uniformScale, objectScalePercentZ(), v);
+}
+
+QVector3D EditorViewModel::activeTransformDimensions() const
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  if (idx < 0 || !projectService_)
+    return QVector3D();
+  return projectService_->boundingBoxSizeInCS(idx, volIdx, m_coordinatesType, false);
+}
+
+float EditorViewModel::absoluteRotX() const
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  if (idx < 0 || !projectService_)
+    return 0.0f;
+  const QVector3D r = (volIdx >= 0) ? projectService_->volumeRotationByQuaternion(idx, volIdx)
+                                    : projectService_->objectRotationByQuaternion(idx);
+  return std::abs(r.x()) < 1e-3f ? 0.0f : r.x();
+}
+
+float EditorViewModel::absoluteRotY() const
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  if (idx < 0 || !projectService_)
+    return 0.0f;
+  const QVector3D r = (volIdx >= 0) ? projectService_->volumeRotationByQuaternion(idx, volIdx)
+                                    : projectService_->objectRotationByQuaternion(idx);
+  return std::abs(r.y()) < 1e-3f ? 0.0f : r.y();
+}
+
+float EditorViewModel::absoluteRotZ() const
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  if (idx < 0 || !projectService_)
+    return 0.0f;
+  const QVector3D r = (volIdx >= 0) ? projectService_->volumeRotationByQuaternion(idx, volIdx)
+                                    : projectService_->objectRotationByQuaternion(idx);
+  return std::abs(r.z()) < 1e-3f ? 0.0f : r.z();
+}
+
+void EditorViewModel::syncCoordinatesTypeForTool(int gizmoMode)
+{
+  // Upstream defaults: Move -> World (object) / Object (volume);
+  // Rotate -> World; Scale -> Object (object) / Part (volume).
+  const bool isVol = hasSingleVolumeSelection();
+  int desired = 0;
+  if (gizmoMode == 1)      // GizmoMove
+    desired = isVol ? 1 : 0;
+  else if (gizmoMode == 2) // GizmoRotate
+    desired = 0;
+  else if (gizmoMode == 3) // GizmoScale
+    desired = isVol ? 2 : 1;
+  setCoordinatesType(desired);
+}
+
+void EditorViewModel::applyRelativeMove(float dxMm, float dyMm, float dzMm)
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  if (idx < 0 || !projectService_)
+    return;
+  if (qFuzzyIsNull(dxMm) && qFuzzyIsNull(dyMm) && qFuzzyIsNull(dzMm))
+    return;
+
+  const QVector3D worldGlDelta = projectService_->localDeltaToWorldGl(
+      idx, volIdx, dxMm, dyMm, dzMm, m_coordinatesType);
+  const QVector3D appliedDelta = (volIdx >= 0)
+      ? projectService_->worldGlDeltaToVolumeGlDelta(idx, worldGlDelta)
+      : worldGlDelta;
+
+  const QVector3D oldPos = readTargetPos(projectService_, idx, volIdx);
+  const QVector3D newPos = oldPos + appliedDelta;
+  writeTargetPos(projectService_, idx, volIdx, newPos);
+  if (volIdx < 0)
+    syncPlateMembershipAfterMove(idx);
+  if (m_undoManager)
+  {
+    const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
+    const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
+    pushDiscreteTransformCommand(
+        m_undoManager,
+        createTargetTransformCommand(idx, volIdx, oldPos, rot, scl, newPos, rot, scl, projectService_),
+        tr("Set position"));
+  }
+  emitTransformEdited();
+}
+
+void EditorViewModel::applyRelativeRotation(int axis, float deltaDeg)
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  if (idx < 0 || !projectService_ || axis < 0 || axis > 2 || qFuzzyIsNull(deltaDeg))
+    return;
+
+  const QVector3D oldRot = readTargetRot(projectService_, idx, volIdx);
+  const float dX = (axis == 0) ? deltaDeg : 0.0f;
+  const float dY = (axis == 1) ? deltaDeg : 0.0f;
+  const float dZ = (axis == 2) ? deltaDeg : 0.0f;
+  const QVector3D newRot = projectService_->composeAxisRotation(
+      idx, volIdx, dX, dY, dZ, m_coordinatesType);
+  if (vecNear(oldRot, newRot, 1e-6f))
+    return;
+  writeTargetRot(projectService_, idx, volIdx, newRot);
+  invalidateSliceResultsForCurrentPlate();
+  if (m_undoManager)
+  {
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
+    pushDiscreteTransformCommand(
+        m_undoManager,
+        createTargetTransformCommand(idx, volIdx, pos, oldRot, scl, pos, newRot, scl, projectService_),
+        tr("Set orientation"));
+  }
+  emitTransformEdited();
+}
+
+void EditorViewModel::setAbsoluteRotation(int axis, float deg)
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  if (idx < 0 || !projectService_ || axis < 0 || axis > 2)
+    return;
+
+  const QVector3D oldRot = readTargetRot(projectService_, idx, volIdx);
+  const float curAbs = (axis == 0) ? absoluteRotX()
+                                   : (axis == 1 ? absoluteRotY() : absoluteRotZ());
+  const float diff = deg - curAbs;
+  if (qFuzzyIsNull(diff))
+    return;
+
+  const float dX = (axis == 0) ? diff : 0.0f;
+  const float dY = (axis == 1) ? diff : 0.0f;
+  const float dZ = (axis == 2) ? diff : 0.0f;
+  const QVector3D newRot = projectService_->composeAxisRotation(
+      idx, volIdx, dX, dY, dZ, m_coordinatesType);
+  writeTargetRot(projectService_, idx, volIdx, newRot);
+  invalidateSliceResultsForCurrentPlate();
+  if (m_undoManager)
+  {
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D scl = readTargetScale(projectService_, idx, volIdx);
+    pushDiscreteTransformCommand(
+        m_undoManager,
+        createTargetTransformCommand(idx, volIdx, pos, oldRot, scl, pos, newRot, scl, projectService_),
+        tr("Set absolute orientation"));
+  }
+  emitTransformEdited();
+}
+
+void EditorViewModel::setTargetSize(int axis, float sizeMm)
+{
+  const int idx = primarySelectedSourceIndex(this);
+  const int volIdx = activeTransformTargetVolume(this);
+  if (idx < 0 || !projectService_ || axis < 0 || axis > 2 || sizeMm <= 0.01f)
+    return;
+
+  const QVector3D curDims = activeTransformDimensions();
+  const float curAxisMm = (axis == 0) ? curDims.x() : (axis == 1 ? curDims.y() : curDims.z());
+  if (curAxisMm <= 0.001f)
+    return;
+
+  const float ratio = sizeMm / curAxisMm;
+  if (qFuzzyCompare(ratio, 1.0f))
+    return;
+
+  const QVector3D oldScale = readTargetScale(projectService_, idx, volIdx);
+  QVector3D newScale = oldScale;
+  if (m_uniformScale)
+    newScale *= ratio;
+  else if (axis == 0)
+    newScale.setX(newScale.x() * ratio);
+  else if (axis == 1)
+    newScale.setY(newScale.y() * ratio);
+  else
+    newScale.setZ(newScale.z() * ratio);
+
+  writeTargetScale(projectService_, idx, volIdx, newScale);
+  invalidateSliceResultsForCurrentPlate();
+  if (m_undoManager)
+  {
+    const QVector3D pos = readTargetPos(projectService_, idx, volIdx);
+    const QVector3D rot = readTargetRot(projectService_, idx, volIdx);
+    pushDiscreteTransformCommand(
+        m_undoManager,
+        createTargetTransformCommand(idx, volIdx, pos, rot, oldScale, pos, rot, newScale, projectService_),
+        tr("Set size"));
   }
   emitTransformEdited();
 }

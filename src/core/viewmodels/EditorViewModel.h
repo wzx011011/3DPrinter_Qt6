@@ -248,6 +248,16 @@ class EditorViewModel final : public QObject
   Q_PROPERTY(float objectScaleZ READ objectScaleZ WRITE setObjectScaleZ NOTIFY transformChanged)
   Q_PROPERTY(bool uniformScale READ uniformScale WRITE setUniformScale NOTIFY transformChanged)
   Q_PROPERTY(bool hasObjectManipSelection READ hasObjectManipSelection NOTIFY selectionChanged)
+  Q_PROPERTY(bool hasSingleVolumeSelection READ hasSingleVolumeSelection NOTIFY selectionChanged)
+  Q_PROPERTY(int coordinatesType READ coordinatesType WRITE setCoordinatesType NOTIFY transformChanged)
+  Q_PROPERTY(QVariantList availableCoordinatesTypes READ availableCoordinatesTypes NOTIFY selectionChanged)
+  Q_PROPERTY(float objectScalePercentX READ objectScalePercentX WRITE setObjectScalePercentX NOTIFY transformChanged)
+  Q_PROPERTY(float objectScalePercentY READ objectScalePercentY WRITE setObjectScalePercentY NOTIFY transformChanged)
+  Q_PROPERTY(float objectScalePercentZ READ objectScalePercentZ WRITE setObjectScalePercentZ NOTIFY transformChanged)
+  Q_PROPERTY(QVector3D activeTransformDimensions READ activeTransformDimensions NOTIFY transformChanged)
+  Q_PROPERTY(float absoluteRotX READ absoluteRotX NOTIFY transformChanged)
+  Q_PROPERTY(float absoluteRotY READ absoluteRotY NOTIFY transformChanged)
+  Q_PROPERTY(float absoluteRotZ READ absoluteRotZ NOTIFY transformChanged)
   /// Undo/Redo (对齐上游 UndoRedo 框架)
   Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyAndClipboardChanged)
   Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyAndClipboardChanged)
@@ -425,6 +435,25 @@ public:
   float objectScaleZ() const;
   bool uniformScale() const;
   bool hasObjectManipSelection() const;
+  bool hasSingleVolumeSelection() const;
+  int coordinatesType() const { return m_coordinatesType; }
+  void setCoordinatesType(int type);
+  QVariantList availableCoordinatesTypes() const;
+  float objectScalePercentX() const;
+  float objectScalePercentY() const;
+  float objectScalePercentZ() const;
+  void setObjectScalePercentX(float v);
+  void setObjectScalePercentY(float v);
+  void setObjectScalePercentZ(float v);
+  QVector3D activeTransformDimensions() const;
+  float absoluteRotX() const;
+  float absoluteRotY() const;
+  float absoluteRotZ() const;
+  Q_INVOKABLE void syncCoordinatesTypeForTool(int gizmoMode);
+  Q_INVOKABLE void applyRelativeMove(float dxMm, float dyMm, float dzMm);
+  Q_INVOKABLE void applyRelativeRotation(int axis, float deltaDeg);
+  Q_INVOKABLE void setAbsoluteRotation(int axis, float deg);
+  Q_INVOKABLE void setTargetSize(int axis, float sizeMm);
 
   // Flatten/Cut (对齐上游 GLGizmoFlatten / GLGizmoCut)
   int flattenFaceCount() const { return m_flattenFaceCount; }
@@ -2514,6 +2543,7 @@ private:
   mutable QVector4D m_measureDimensions; ///< (dx, dy, dz, volume) in mm; zero = no selection
   mutable bool m_measureDimensionsDirty = true;
   bool m_uniformScale = true;     ///< uniform scale lock (对齐上游 ObjectManipulation)
+  int m_coordinatesType = 0;      ///< 0=World, 1=Object/Instance, 2=Part/Local
   // Flatten/Cut state (对齐上游 GLGizmoFlatten / GLGizmoCut)
   int m_flattenFaceCount = 0;
   int m_cutAxis = 2;              ///< 0=X, 1=Y, 2=Z (默认沿 Z 轴切割)
@@ -2693,12 +2723,15 @@ private:
   bool m_gizmoMoveDragActive = false;
   QVector3D m_gizmoMoveDragStartPos;
   int m_gizmoMoveDragSourceIndex = -1;
+  int m_gizmoMoveDragVolumeIndex = -1;
   bool m_gizmoRotateDragActive = false;
   QVector3D m_gizmoRotateDragStartRot;
   int m_gizmoRotateDragSourceIndex = -1;
+  int m_gizmoRotateDragVolumeIndex = -1;
   bool m_gizmoScaleDragActive = false;
   QVector3D m_gizmoScaleDragStartScale;
   int m_gizmoScaleDragSourceIndex = -1;
+  int m_gizmoScaleDragVolumeIndex = -1;
   // AdvancedCut (对齐上游 GLGizmoAdvancedCut)
   int m_advCutAxis = 2;                  ///< 0=X, 1=Y, 2=Z
   float m_advCutPosition = 0.0f;

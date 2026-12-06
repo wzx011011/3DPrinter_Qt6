@@ -387,12 +387,14 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
         m_gizmoRotateStartAngle = GizmoMath::computeRotateAngle(
             float(event->position().x()), float(event->position().y()), axis,
             viewSize, m_camera.projMatrix(aspect), m_camera.viewMatrix(),
-            m_gizmoDragCenter, m_gizmoRotateStartAngle);
+            m_gizmoDragCenter, m_gizmoRotateStartAngle,
+            currentGizmoOrientation());
         m_gizmoRotateSnappedAngle = m_gizmoRotateStartAngle;
       }
       else
       {
-        m_gizmoDragStartT = GizmoMath::rayToAxisT(orig, dir, kGizmoAxes[axis - 1],
+        const QVector3D axisDir = currentGizmoOrientation().rotatedVector(kGizmoAxes[axis - 1]);
+        m_gizmoDragStartT = GizmoMath::rayToAxisT(orig, dir, axisDir,
                                                   m_gizmoDragCenter);
       }
       emit gizmoDragBegin();
@@ -564,10 +566,12 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
         m_camera.projMatrix(aspect), m_camera.viewMatrix());
     if (m_gizmoDragMode == GizmoRotate)
     {
+      const QQuaternion orient = currentGizmoOrientation();
       const float currentAngle = GizmoMath::computeRotateAngle(
           float(event->position().x()), float(event->position().y()),
           m_gizmoAxis, viewSize, m_camera.projMatrix(aspect),
-          m_camera.viewMatrix(), m_gizmoDragCenter, m_gizmoRotateStartAngle);
+          m_camera.viewMatrix(), m_gizmoDragCenter, m_gizmoRotateStartAngle,
+          orient);
       // RG-R4-01: band-based snapping mirrors upstream GLGizmoRotate::on_drag
       // -- inner band steps 45 degrees, the outer tooth steps 5 degrees, the
       // ring body stays free. The emitted delta always runs against the last
@@ -576,7 +580,7 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
       const int band = GizmoMath::rotateSnapBand(
           float(event->position().x()), float(event->position().y()),
           m_gizmoAxis, viewSize, m_camera.projMatrix(aspect),
-          m_camera.viewMatrix(), m_gizmoDragCenter, m_camera.eye());
+          m_camera.viewMatrix(), m_gizmoDragCenter, m_camera.eye(), orient);
       if (band == 1)
         targetAngle = float(M_PI / 4.0) * std::round(currentAngle / float(M_PI / 4.0));
       else if (band == 2)
@@ -589,7 +593,7 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
     }
     else
     {
-      const QVector3D axisDir = kGizmoAxes[m_gizmoAxis - 1];
+      const QVector3D axisDir = currentGizmoOrientation().rotatedVector(kGizmoAxes[m_gizmoAxis - 1]);
       const float curT = GizmoMath::rayToAxisT(orig, dir, axisDir, m_gizmoDragCenter);
       const float worldDeltaT = curT - m_gizmoDragStartT;
       m_gizmoDragStartT = curT;
@@ -1227,13 +1231,14 @@ int RhiViewport::pickGizmoAxisAt(const QPointF &position)
   if (viewSize.width() <= 0 || viewSize.height() <= 0)
     return 0;
   const float aspect = float(viewSize.width()) / float(viewSize.height());
+  const QQuaternion orient = currentGizmoOrientation();
   if (m_gizmoMode == GizmoMove)
   {
     return GizmoMath::pickMoveAxis(
         float(position.x()), float(position.y()), viewSize,
         m_camera.projMatrix(aspect), m_camera.viewMatrix(),
         currentGizmoCenter(), m_camera.eye(),
-        /*hasSelection=*/true);
+        /*hasSelection=*/true, orient);
   }
   if (m_gizmoMode == GizmoRotate)
   {
@@ -1241,7 +1246,7 @@ int RhiViewport::pickGizmoAxisAt(const QPointF &position)
         float(position.x()), float(position.y()), viewSize,
         m_camera.projMatrix(aspect), m_camera.viewMatrix(),
         currentGizmoCenter(), m_camera.eye(),
-        /*hasSelection=*/true);
+        /*hasSelection=*/true, orient);
   }
   if (m_gizmoMode == GizmoScale)
   {
@@ -1249,7 +1254,7 @@ int RhiViewport::pickGizmoAxisAt(const QPointF &position)
         float(position.x()), float(position.y()), viewSize,
         m_camera.projMatrix(aspect), m_camera.viewMatrix(),
         currentGizmoCenter(), m_camera.eye(),
-        /*hasSelection=*/true);
+        /*hasSelection=*/true, orient);
   }
   return 0;
 }

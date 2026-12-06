@@ -504,11 +504,29 @@ void EditorViewModel::syncBedFromPrinterPreset()
   if (!configViewModel_)
     return;
 
-  // Only re-apply when the printer preset actually changed — stateChanged
-  // also fires for unrelated option edits.
+  // Only re-apply full bed geometry when the printer preset changes -- stateChanged
+  // also fires for unrelated option edits. Still refresh bed_exclude_area on
+  // same-preset edits so user adjustments take effect immediately.
   const QString preset = configViewModel_->currentPrinterPreset();
-  if (preset == m_bedSyncedPreset)
+  if (preset == m_bedSyncedPreset) {
+    QVariantList excludeFlat;
+    const QList<float> coords = owzx::flatPointCoords(configViewModel_->mergedConfigValues()
+        .value(QStringLiteral("bed_exclude_area")));
+    excludeFlat.reserve(coords.size());
+    for (float coord : coords)
+      excludeFlat.append(double(coord));
+    const int usable = (excludeFlat.size() / 8) * 8;
+    if (usable != excludeFlat.size())
+      excludeFlat.resize(usable);
+    if (excludeFlat != m_bedExcludeAreas) {
+      m_bedExcludeAreas = excludeFlat;
+      if (projectService_)
+        projectService_->setBedExcludeAreas(m_bedExcludeAreas);
+      emit bedShapeChanged();
+      emit stateChanged();
+    }
     return;
+  }
   m_bedSyncedPreset = preset;
 
   // printable_area: polygon of "XxY" points. Use the bounding box as the
@@ -554,6 +572,8 @@ void EditorViewModel::syncBedFromPrinterPreset()
     if (usable != excludeFlat.size())
       excludeFlat.resize(usable);
     m_bedExcludeAreas = excludeFlat;
+    if (projectService_)
+      projectService_->setBedExcludeAreas(m_bedExcludeAreas);
   }
 
   // v5.16 (HTLIMIT): extruder_clearance_height_to_rod/_to_lid

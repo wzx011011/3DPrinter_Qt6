@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMatrix4x4>
+#include <QQuaternion>
 #include <QSize>
 #include <QVector3D>
 #include <QVector4D>
@@ -59,11 +60,14 @@ public:
   // EType::Gizmo raycaster over its rendered mesh and hover resolves to the
   // closest hit (GLGizmoBase.cpp Grabber::render -> add_raycaster_for_picking;
   // GLGizmoMove.cpp cone grabbers at the arrow tips).
+  // Convert slic3r-frame Euler XYZ degrees into GL-scene orientation quaternion.
+  static QQuaternion slic3rEulerToGlQuaternion(const QVector3D &slic3rEulerDeg);
+
   static int pickMoveAxis(
       float sx, float sy, const QSize &viewSize,
       const QMatrix4x4 &projMatrix, const QMatrix4x4 &viewMatrix,
       const QVector3D &gizmoCenter, const QVector3D &cameraEye,
-      bool hasSelection);
+      bool hasSelection, const QQuaternion &orientation = QQuaternion());
 
   // Which rotate-ring axis (1=X, 2=Y, 3=Z, 0=none) the cursor hits.
   // X3: exact ray vs the drawn torus ring bodies (closest hit wins, no
@@ -72,7 +76,7 @@ public:
       float sx, float sy, const QSize &viewSize,
       const QMatrix4x4 &projMatrix, const QMatrix4x4 &viewMatrix,
       const QVector3D &gizmoCenter, const QVector3D &cameraEye,
-      bool hasSelection);
+      bool hasSelection, const QQuaternion &orientation = QQuaternion());
 
   // Which scale box-handle axis (1=X, 2=Y, 3=Z, 0=none) the cursor hits.
   // X3: exact ray vs the drawn box grabber at the end of each shaft (no
@@ -83,7 +87,7 @@ public:
       float sx, float sy, const QSize &viewSize,
       const QMatrix4x4 &projMatrix, const QMatrix4x4 &viewMatrix,
       const QVector3D &gizmoCenter, const QVector3D &cameraEye,
-      bool hasSelection);
+      bool hasSelection, const QQuaternion &orientation = QQuaternion());
 
   // Angle (radians) of the cursor projected onto the rotation plane
   // perpendicular to `axis` (1=X, 2=Y, 3=Z), measured from a reference axis
@@ -92,7 +96,8 @@ public:
   static float computeRotateAngle(
       float sx, float sy, int axis, const QSize &viewSize,
       const QMatrix4x4 &projMatrix, const QMatrix4x4 &viewMatrix,
-      const QVector3D &gizmoCenter, float rotateStartAngle);
+      const QVector3D &gizmoCenter, float rotateStartAngle,
+      const QQuaternion &orientation = QQuaternion());
 
   // RG-R4-01: which rotate-snap band the cursor sits in, mirroring upstream
   // GLGizmoRotate::on_drag (GLGizmoRotate.cpp:110-133): the cursor's world
@@ -105,7 +110,8 @@ public:
   static int rotateSnapBand(
       float sx, float sy, int axis, const QSize &viewSize,
       const QMatrix4x4 &projMatrix, const QMatrix4x4 &viewMatrix,
-      const QVector3D &gizmoCenter, const QVector3D &cameraEye);
+      const QVector3D &gizmoCenter, const QVector3D &cameraEye,
+      const QQuaternion &orientation = QQuaternion());
 
   // S4 (audit 2026-10-10 ch.4): the single source of the gizmo world scale
   //   max(distance(gizmoCenter, cameraEye) * 0.15, 5.0)

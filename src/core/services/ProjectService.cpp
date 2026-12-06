@@ -285,6 +285,7 @@ bool ProjectService::deleteObject(int index)
       attachPlateInstanceBounds();
       if (m_bedSizeKnown)
         m_plateList->setPlateSize(m_bedWidthMm, m_bedDepthMm, 0);
+      applyCachedBedExcludeAreas();
       m_plateList->setCurrentPlateIndex(-1);
     }
     else
@@ -1337,6 +1338,428 @@ QVector3D ProjectService::objectVolumeRotationDegrees(int objectIndex, int volum
   return objectInstanceRotationDegrees(objectIndex);
 }
 
+QVector3D ProjectService::volumePosition(int objectIndex, int volumeIndex) const
+{
+  if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size())
+  {
+    const auto *obj = model_->objects[size_t(objectIndex)];
+    if (obj && volumeIndex >= 0 && size_t(volumeIndex) < obj->volumes.size() &&
+        obj->volumes[size_t(volumeIndex)])
+    {
+      const auto off = obj->volumes[size_t(volumeIndex)]->get_transformation().get_offset();
+      return QVector3D(static_cast<float>(off.x()),
+                       static_cast<float>(off.z()),
+                       -static_cast<float>(off.y()));
+    }
+  }
+  const int key = (objectIndex << 16) | (volumeIndex & 0xFFFF);
+  const auto &ov = m_mockVolumeOverrides.value(key);
+  return QVector3D(ov.value(QStringLiteral("__posX"), 0.0f).toFloat(),
+                   ov.value(QStringLiteral("__posY"), 0.0f).toFloat(),
+                   ov.value(QStringLiteral("__posZ"), 0.0f).toFloat());
+}
+
+QVector3D ProjectService::volumeRotation(int objectIndex, int volumeIndex) const
+{
+  if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size())
+  {
+    const auto *obj = model_->objects[size_t(objectIndex)];
+    if (obj && volumeIndex >= 0 && size_t(volumeIndex) < obj->volumes.size() &&
+        obj->volumes[size_t(volumeIndex)])
+    {
+      const auto rot = obj->volumes[size_t(volumeIndex)]->get_transformation().get_rotation();
+      return QVector3D(qRadiansToDegrees(static_cast<float>(rot.x())),
+                       qRadiansToDegrees(static_cast<float>(rot.y())),
+                       qRadiansToDegrees(static_cast<float>(rot.z())));
+    }
+  }
+  const int key = (objectIndex << 16) | (volumeIndex & 0xFFFF);
+  const auto &ov = m_mockVolumeOverrides.value(key);
+  return QVector3D(ov.value(QStringLiteral("__rotX"), 0.0f).toFloat(),
+                   ov.value(QStringLiteral("__rotY"), 0.0f).toFloat(),
+                   ov.value(QStringLiteral("__rotZ"), 0.0f).toFloat());
+}
+
+QVector3D ProjectService::volumeScale(int objectIndex, int volumeIndex) const
+{
+  if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size())
+  {
+    const auto *obj = model_->objects[size_t(objectIndex)];
+    if (obj && volumeIndex >= 0 && size_t(volumeIndex) < obj->volumes.size() &&
+        obj->volumes[size_t(volumeIndex)])
+    {
+      const auto sc = obj->volumes[size_t(volumeIndex)]->get_transformation().get_scaling_factor();
+      return QVector3D(static_cast<float>(sc.x()),
+                       static_cast<float>(sc.y()),
+                       static_cast<float>(sc.z()));
+    }
+  }
+  const int key = (objectIndex << 16) | (volumeIndex & 0xFFFF);
+  const auto &ov = m_mockVolumeOverrides.value(key);
+  return QVector3D(ov.value(QStringLiteral("__scaleX"), 1.0f).toFloat(),
+                   ov.value(QStringLiteral("__scaleY"), 1.0f).toFloat(),
+                   ov.value(QStringLiteral("__scaleZ"), 1.0f).toFloat());
+}
+
+bool ProjectService::setVolumePosition(int objectIndex, int volumeIndex, float x, float y, float z)
+{
+  if (objectIndex < 0 || objectIndex >= objectNames_.size() || volumeIndex < 0)
+    return false;
+  if (model_ && size_t(objectIndex) < model_->objects.size())
+  {
+    auto *obj = model_->objects[size_t(objectIndex)];
+    if (!obj || size_t(volumeIndex) >= obj->volumes.size() || !obj->volumes[size_t(volumeIndex)])
+      return false;
+    obj->volumes[size_t(volumeIndex)]->set_offset(Slic3r::Vec3d(x, -z, y));
+    obj->invalidate_bounding_box();
+  }
+  const int key = (objectIndex << 16) | (volumeIndex & 0xFFFF);
+  auto &ov = m_mockVolumeOverrides[key];
+  ov[QStringLiteral("__posX")] = x;
+  ov[QStringLiteral("__posY")] = y;
+  ov[QStringLiteral("__posZ")] = z;
+  emit projectChanged();
+  return true;
+}
+
+bool ProjectService::setVolumeRotation(int objectIndex, int volumeIndex, float x, float y, float z)
+{
+  if (objectIndex < 0 || objectIndex >= objectNames_.size() || volumeIndex < 0)
+    return false;
+  if (model_ && size_t(objectIndex) < model_->objects.size())
+  {
+    auto *obj = model_->objects[size_t(objectIndex)];
+    if (!obj || size_t(volumeIndex) >= obj->volumes.size() || !obj->volumes[size_t(volumeIndex)])
+      return false;
+    obj->volumes[size_t(volumeIndex)]->set_rotation(Slic3r::Vec3d(
+        qDegreesToRadians(x), qDegreesToRadians(y), qDegreesToRadians(z)));
+    obj->invalidate_bounding_box();
+  }
+  const int key = (objectIndex << 16) | (volumeIndex & 0xFFFF);
+  auto &ov = m_mockVolumeOverrides[key];
+  ov[QStringLiteral("__rotX")] = x;
+  ov[QStringLiteral("__rotY")] = y;
+  ov[QStringLiteral("__rotZ")] = z;
+  emit projectChanged();
+  return true;
+}
+
+bool ProjectService::setVolumeScale(int objectIndex, int volumeIndex, float x, float y, float z)
+{
+  if (objectIndex < 0 || objectIndex >= objectNames_.size() || volumeIndex < 0)
+    return false;
+  if (model_ && size_t(objectIndex) < model_->objects.size())
+  {
+    auto *obj = model_->objects[size_t(objectIndex)];
+    if (!obj || size_t(volumeIndex) >= obj->volumes.size() || !obj->volumes[size_t(volumeIndex)])
+      return false;
+    obj->volumes[size_t(volumeIndex)]->set_scaling_factor(Slic3r::Vec3d(x, y, z));
+    obj->invalidate_bounding_box();
+  }
+  const int key = (objectIndex << 16) | (volumeIndex & 0xFFFF);
+  auto &ov = m_mockVolumeOverrides[key];
+  ov[QStringLiteral("__scaleX")] = x;
+  ov[QStringLiteral("__scaleY")] = y;
+  ov[QStringLiteral("__scaleZ")] = z;
+  emit projectChanged();
+  return true;
+}
+
+QVector3D ProjectService::objectRotationByQuaternion(int objectIndex) const
+{
+  if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size() &&
+      model_->objects[size_t(objectIndex)] && !model_->objects[size_t(objectIndex)]->instances.empty())
+  {
+    const auto *inst = model_->objects[size_t(objectIndex)]->instances.front();
+    if (inst)
+    {
+      const Slic3r::Vec3d rot = inst->get_transformation().get_rotation_by_quaternion();
+      return QVector3D(qRadiansToDegrees(static_cast<float>(rot.x())),
+                       qRadiansToDegrees(static_cast<float>(rot.y())),
+                       qRadiansToDegrees(static_cast<float>(rot.z())));
+    }
+  }
+  return objectRotation(objectIndex);
+}
+
+QVector3D ProjectService::volumeRotationByQuaternion(int objectIndex, int volumeIndex) const
+{
+  if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size())
+  {
+    const auto *obj = model_->objects[size_t(objectIndex)];
+    if (obj && volumeIndex >= 0 && size_t(volumeIndex) < obj->volumes.size() &&
+        obj->volumes[size_t(volumeIndex)])
+    {
+      const Slic3r::Vec3d rot = obj->volumes[size_t(volumeIndex)]->get_transformation().get_rotation_by_quaternion();
+      return QVector3D(qRadiansToDegrees(static_cast<float>(rot.x())),
+                       qRadiansToDegrees(static_cast<float>(rot.y())),
+                       qRadiansToDegrees(static_cast<float>(rot.z())));
+    }
+  }
+  return volumeRotation(objectIndex, volumeIndex);
+}
+
+QVector3D ProjectService::boundingBoxSizeInCS(int objectIndex, int volumeIndex,
+                                              int coordSystem, bool unscaled) const
+{
+  if (objectIndex < 0 || objectIndex >= objectNames_.size())
+    return QVector3D(0.0f, 0.0f, 0.0f);
+
+  if (model_ && size_t(objectIndex) < model_->objects.size())
+  {
+    const auto *obj = model_->objects[size_t(objectIndex)];
+    if (obj && !obj->instances.empty() && obj->instances.front())
+    {
+      const auto *inst = obj->instances.front();
+      Slic3r::Geometry::Transformation instTrafo = inst->get_transformation();
+      if (unscaled && volumeIndex < 0)
+        instTrafo.reset_scaling_factor();
+
+      Slic3r::Transform3d basisTrafo = Slic3r::Transform3d::Identity();
+      if (coordSystem == 1)
+      {
+        basisTrafo = instTrafo.get_rotation_matrix();
+      }
+      else if (coordSystem == 2)
+      {
+        if (volumeIndex >= 0 && size_t(volumeIndex) < obj->volumes.size() && obj->volumes[size_t(volumeIndex)])
+        {
+          Slic3r::Geometry::Transformation combined(instTrafo.get_matrix() *
+              obj->volumes[size_t(volumeIndex)]->get_transformation().get_matrix());
+          combined.reset_scaling_factor();
+          basisTrafo = combined.get_matrix_no_offset();
+        }
+        else
+        {
+          basisTrafo = instTrafo.get_rotation_matrix();
+        }
+      }
+      const std::array<Slic3r::Vec3d, 3> axes = {
+          basisTrafo * Slic3r::Vec3d::UnitX(),
+          basisTrafo * Slic3r::Vec3d::UnitY(),
+          basisTrafo * Slic3r::Vec3d::UnitZ()
+      };
+
+      const Slic3r::Transform3d instMat = instTrafo.get_matrix_no_offset();
+      bool hasVertex = false;
+      Slic3r::Vec3d minV(0.0, 0.0, 0.0);
+      Slic3r::Vec3d maxV(0.0, 0.0, 0.0);
+      auto accumulateVolume = [&](const Slic3r::ModelVolume *vol) {
+        if (!vol)
+          return;
+        Slic3r::Geometry::Transformation volTrafo = vol->get_transformation();
+        if (unscaled && volumeIndex >= 0)
+          volTrafo.reset_scaling_factor();
+        const Slic3r::Transform3d worldMat = instMat * volTrafo.get_matrix();
+        for (const auto &v : vol->mesh().its.vertices)
+        {
+          const Slic3r::Vec3d wp = worldMat * v.cast<double>();
+          const Slic3r::Vec3d proj(wp.dot(axes[0]), wp.dot(axes[1]), wp.dot(axes[2]));
+          if (!hasVertex)
+          {
+            minV = maxV = proj;
+            hasVertex = true;
+          }
+          else
+          {
+            minV = minV.cwiseMin(proj);
+            maxV = maxV.cwiseMax(proj);
+          }
+        }
+      };
+
+      if (volumeIndex >= 0 && size_t(volumeIndex) < obj->volumes.size())
+      {
+        accumulateVolume(obj->volumes[size_t(volumeIndex)]);
+      }
+      else
+      {
+        for (const auto *vol : obj->volumes)
+          accumulateVolume(vol);
+      }
+
+      if (hasVertex)
+      {
+        const Slic3r::Vec3d sz = maxV - minV;
+        return QVector3D(static_cast<float>(sz.x()),
+                         static_cast<float>(sz.y()),
+                         static_cast<float>(sz.z()));
+      }
+    }
+  }
+
+  // Mock / empty-mesh fallback consistent with objectBedFootprint's 10mm unit base.
+  const QVector3D scl = (volumeIndex >= 0)
+      ? volumeScale(objectIndex, volumeIndex)
+      : objectScale(objectIndex);
+  if (unscaled)
+    return QVector3D(10.0f, 10.0f, 10.0f);
+  return QVector3D(10.0f * scl.x(), 10.0f * scl.y(), 10.0f * scl.z());
+}
+
+QVector3D ProjectService::objectLocalBoundingBoxSize(int objectIndex) const
+{
+  return boundingBoxSizeInCS(objectIndex, -1, 1, false);
+}
+
+QVector3D ProjectService::volumeLocalBoundingBoxSize(int objectIndex, int volumeIndex) const
+{
+  return boundingBoxSizeInCS(objectIndex, volumeIndex, 2, false);
+}
+
+QVector3D ProjectService::composeAxisRotation(int objectIndex, int volumeIndex,
+                                              float deltaDegX, float deltaDegY, float deltaDegZ,
+                                              int coordSystem) const
+{
+  const Slic3r::Transform3d deltaMat = Slic3r::Geometry::rotation_transform(Slic3r::Vec3d(
+      qDegreesToRadians(deltaDegX), qDegreesToRadians(deltaDegY), qDegreesToRadians(deltaDegZ)));
+
+  auto eulerFromDeg = [](const QVector3D &deg) {
+    return Slic3r::Geometry::rotation_transform(Slic3r::Vec3d(
+        qDegreesToRadians(deg.x()), qDegreesToRadians(deg.y()), qDegreesToRadians(deg.z())));
+  };
+
+  Slic3r::Transform3d instRotMat = Slic3r::Transform3d::Identity();
+  if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size() &&
+      model_->objects[size_t(objectIndex)] && !model_->objects[size_t(objectIndex)]->instances.empty() &&
+      model_->objects[size_t(objectIndex)]->instances.front())
+  {
+    instRotMat = model_->objects[size_t(objectIndex)]->instances.front()->get_transformation().get_rotation_matrix();
+  }
+  else
+  {
+    instRotMat = eulerFromDeg(objectRotation(objectIndex));
+  }
+
+  Slic3r::Transform3d resultMat = Slic3r::Transform3d::Identity();
+  if (volumeIndex >= 0)
+  {
+    Slic3r::Transform3d volRotMat = Slic3r::Transform3d::Identity();
+    if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size() &&
+        model_->objects[size_t(objectIndex)] && size_t(volumeIndex) < model_->objects[size_t(objectIndex)]->volumes.size() &&
+        model_->objects[size_t(objectIndex)]->volumes[size_t(volumeIndex)])
+    {
+      volRotMat = model_->objects[size_t(objectIndex)]->volumes[size_t(volumeIndex)]->get_transformation().get_rotation_matrix();
+    }
+    else
+    {
+      volRotMat = eulerFromDeg(volumeRotation(objectIndex, volumeIndex));
+    }
+
+    if (coordSystem == 0)
+      resultMat = instRotMat.inverse() * deltaMat * instRotMat * volRotMat;
+    else if (coordSystem == 1)
+      resultMat = deltaMat * volRotMat;
+    else
+      resultMat = volRotMat * deltaMat;
+  }
+  else
+  {
+    if (coordSystem == 0)
+      resultMat = deltaMat * instRotMat;
+    else
+      resultMat = instRotMat * deltaMat;
+  }
+
+  const Slic3r::Vec3d euler = Slic3r::Geometry::extract_euler_angles(resultMat);
+  return QVector3D(qRadiansToDegrees(static_cast<float>(euler.x())),
+                   qRadiansToDegrees(static_cast<float>(euler.y())),
+                   qRadiansToDegrees(static_cast<float>(euler.z())));
+}
+
+QVector3D ProjectService::worldGlDeltaToVolumeGlDelta(int objectIndex, const QVector3D &glDelta) const
+{
+  const Slic3r::Vec3d worldSlic3r(glDelta.x(), -glDelta.z(), glDelta.y());
+  if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size())
+  {
+    const auto *obj = model_->objects[size_t(objectIndex)];
+    if (obj && !obj->instances.empty() && obj->instances.front())
+    {
+      const Slic3r::Transform3d instMat = obj->instances.front()->get_transformation().get_matrix_no_offset();
+      const Slic3r::Vec3d localSlic3r = instMat.linear().inverse() * worldSlic3r;
+      return QVector3D(static_cast<float>(localSlic3r.x()),
+                       static_cast<float>(localSlic3r.z()),
+                       -static_cast<float>(localSlic3r.y()));
+    }
+  }
+  const QVector3D instRot = objectRotation(objectIndex);
+  const QVector3D instScale = objectScale(objectIndex);
+  if (instRot.isNull() && qFuzzyCompare(instScale, QVector3D(1.0f, 1.0f, 1.0f)))
+    return glDelta;
+  const Slic3r::Transform3d rotMat = Slic3r::Geometry::rotation_transform(Slic3r::Vec3d(
+      qDegreesToRadians(instRot.x()), qDegreesToRadians(instRot.y()), qDegreesToRadians(instRot.z())));
+  Slic3r::Vec3d localSlic3r = rotMat.linear().transpose() * worldSlic3r;
+  localSlic3r.x() /= std::max(1e-4, double(instScale.x()));
+  localSlic3r.y() /= std::max(1e-4, double(instScale.y()));
+  localSlic3r.z() /= std::max(1e-4, double(instScale.z()));
+  return QVector3D(static_cast<float>(localSlic3r.x()),
+                   static_cast<float>(localSlic3r.z()),
+                   -static_cast<float>(localSlic3r.y()));
+}
+
+QVector3D ProjectService::localDeltaToWorldGl(int objectIndex, int volumeIndex,
+                                              float dxMm, float dyMm, float dzMm,
+                                              int coordSystem) const
+{
+  Slic3r::Vec3d deltaSlic3r(dxMm, dyMm, dzMm);
+  if (coordSystem != 0 && objectIndex >= 0)
+  {
+    auto eulerMat = [](const QVector3D &deg) {
+      return Slic3r::Geometry::rotation_transform(Slic3r::Vec3d(
+          qDegreesToRadians(deg.x()), qDegreesToRadians(deg.y()), qDegreesToRadians(deg.z()))).linear();
+    };
+    Eigen::Matrix3d basisRot = Eigen::Matrix3d::Identity();
+    if (model_ && size_t(objectIndex) < model_->objects.size() &&
+        model_->objects[size_t(objectIndex)] && !model_->objects[size_t(objectIndex)]->instances.empty() &&
+        model_->objects[size_t(objectIndex)]->instances.front())
+    {
+      const auto *obj = model_->objects[size_t(objectIndex)];
+      basisRot = obj->instances.front()->get_transformation().get_rotation_matrix().linear();
+      if (coordSystem == 2 && volumeIndex >= 0 && size_t(volumeIndex) < obj->volumes.size() &&
+          obj->volumes[size_t(volumeIndex)])
+      {
+        basisRot = basisRot * obj->volumes[size_t(volumeIndex)]->get_transformation().get_rotation_matrix().linear();
+      }
+    }
+    else
+    {
+      basisRot = eulerMat(objectRotation(objectIndex));
+      if (coordSystem == 2 && volumeIndex >= 0)
+        basisRot = basisRot * eulerMat(volumeRotation(objectIndex, volumeIndex));
+    }
+    deltaSlic3r = basisRot * deltaSlic3r;
+  }
+  return QVector3D(static_cast<float>(deltaSlic3r.x()),
+                   static_cast<float>(deltaSlic3r.z()),
+                   -static_cast<float>(deltaSlic3r.y()));
+}
+
+void ProjectService::applyCachedBedExcludeAreas()
+{
+  if (!m_plateList)
+    return;
+  std::vector<Slic3r::Vec2d> areas;
+  const int usable = (m_cachedBedExcludeAreas.size() / 8) * 8;
+  areas.reserve(size_t(usable / 2));
+  for (int i = 0; i + 1 < usable; i += 2)
+  {
+    bool okX = false, okY = false;
+    const double x = m_cachedBedExcludeAreas.at(i).toDouble(&okX);
+    const double y = m_cachedBedExcludeAreas.at(i + 1).toDouble(&okY);
+    if (okX && okY && std::isfinite(x) && std::isfinite(y))
+      areas.emplace_back(x, y);
+  }
+  if (areas.size() % 4 != 0)
+    areas.resize((areas.size() / 4) * 4);
+  m_plateList->setExcludeAreas(std::move(areas));
+}
+
+void ProjectService::setBedExcludeAreas(const QVariantList &flatAreas)
+{
+  m_cachedBedExcludeAreas = flatAreas;
+  applyCachedBedExcludeAreas();
+}
+
 // ---- ASM-01 (Phase 138): assemble-transform accessors ----
 // Mirror the ordinary objectPosition/Rotation/Scale dual-path pattern but target
 // ModelInstance::m_assemble_transformation (upstream Model.hpp:1253-1298) instead of
@@ -1490,6 +1913,7 @@ void ProjectService::clearProject()
   attachPlateInstanceBounds();
   if (m_bedSizeKnown)
     m_plateList->setPlateSize(m_bedWidthMm, m_bedDepthMm, 0);
+  applyCachedBedExcludeAreas();
   m_plateList->setCurrentPlateIndex(-1);
   sourceFilePath_.clear();
   // S5: one clear helper for the seven per-object metadata mirrors.

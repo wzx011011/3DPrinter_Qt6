@@ -1049,11 +1049,44 @@ EditorViewModel::BedOutsideScan EditorViewModel::scanObjectsAgainstBed(float mar
                                             double(bedD), &plateOffX, &plateOffY);
     const float x = pos.x() - float(plateOffX);
     const float y = -pos.z() - float(plateOffY); // slic3r depth axis
-    const bool xOutside = (x - halfW < originX - marginMm) ||
-                          (x + halfW > originX + bedW + marginMm);
-    const bool yOutside = (y - halfD < originY - marginMm) ||
-                          (y + halfD > originY + bedD + marginMm);
-    if (xOutside || yOutside)
+    float objMinX = x - halfW, objMaxX = x + halfW;
+    float objMinY = y - halfD, objMaxY = y + halfD;
+    const QVariantMap bbox = projectService_->selectionWorldBoundingBox({i});
+    if (!bbox.isEmpty())
+    {
+      objMinX = float(bbox.value(QStringLiteral("minX")).toDouble() - plateOffX);
+      objMaxX = float(bbox.value(QStringLiteral("maxX")).toDouble() - plateOffX);
+      objMinY = float(-bbox.value(QStringLiteral("maxZ")).toDouble() - plateOffY);
+      objMaxY = float(-bbox.value(QStringLiteral("minZ")).toDouble() - plateOffY);
+    }
+    const bool xOutside = (objMinX < originX - marginMm) ||
+                          (objMaxX > originX + bedW + marginMm);
+    const bool yOutside = (objMinY < originY - marginMm) ||
+                          (objMaxY > originY + bedD + marginMm);
+    bool excludeOverlap = false;
+    const int rectCount = m_bedExcludeAreas.size() / 8;
+    for (int r = 0; r < rectCount && !excludeOverlap; ++r)
+    {
+      const int base = r * 8;
+      float exMinX = m_bedExcludeAreas.at(base).toFloat();
+      float exMinY = m_bedExcludeAreas.at(base + 1).toFloat();
+      float exMaxX = exMinX, exMaxY = exMinY;
+      for (int k = 1; k < 4; ++k)
+      {
+        const float px = m_bedExcludeAreas.at(base + k * 2).toFloat();
+        const float py = m_bedExcludeAreas.at(base + k * 2 + 1).toFloat();
+        exMinX = std::min(exMinX, px);
+        exMaxX = std::max(exMaxX, px);
+        exMinY = std::min(exMinY, py);
+        exMaxY = std::max(exMaxY, py);
+      }
+      if (objMaxX > exMinX + 0.05f && objMinX < exMaxX - 0.05f &&
+          objMaxY > exMinY + 0.05f && objMinY < exMaxY - 0.05f)
+      {
+        excludeOverlap = true;
+      }
+    }
+    if (xOutside || yOutside || excludeOverlap)
       scan.outside.append({i, halfW, halfD});
   }
   return scan;

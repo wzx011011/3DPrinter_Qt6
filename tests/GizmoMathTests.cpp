@@ -122,6 +122,9 @@ private slots:
   // ---- computeRotateAngle ----
   void testComputeRotateAngleReferenceIsZero();
   void testComputeRotateAngleParallelPlaneFallback();
+
+  // ---- oriented gizmo picking ----
+  void testGizmoOrientationQuaternionAndOrientedPick();
 };
 
 // ===========================================================================
@@ -465,6 +468,42 @@ void GizmoMathTests::testComputeRotateAngleParallelPlaneFallback()
                                               startAngle);
   QVERIFY2(approx(angle, startAngle),
            msg("parallel plane should return startAngle=%f, got %f", startAngle, angle));
+}
+
+void GizmoMathTests::testGizmoOrientationQuaternionAndOrientedPick()
+{
+  const QQuaternion q = GizmoMath::slic3rEulerToGlQuaternion(QVector3D(0.f, 0.f, 90.f));
+  const QVector3D rotatedX = q.rotatedVector(QVector3D(1.f, 0.f, 0.f));
+  QVERIFY2(approxVec(rotatedX, QVector3D(0.f, 0.f, -1.f), 1e-3f),
+           msg("slic3r +90 deg Z must map GL +X to GL -Z, got (%f,%f,%f)",
+               rotatedX.x(), rotatedX.y(), rotatedX.z()));
+
+  // Camera above origin looking down -Y at gizmo center (0,0,0).
+  QSize view{800, 600};
+  QMatrix4x4 proj;
+  proj.perspective(45.f, 800.f / 600.f, 0.1f, 200.f);
+  QMatrix4x4 viewM;
+  viewM.lookAt(QVector3D(0, 20, 0), QVector3D(0, 0, 0), QVector3D(0, 0, -1));
+  const QVector3D gizmoCenter{0, 0, 0};
+  const QVector3D eye{0, 20, 0};
+  const float scale = GizmoMath::gizmoWorldScale(gizmoCenter, eye);
+
+  // Project the rotated X cone midpoint (0.89 along local +X) and scale box (0.78) to screen.
+  auto projectPoint = [&](const QVector3D &worldPt) -> QPointF {
+    QVector4D clip = proj * viewM * QVector4D(worldPt, 1.f);
+    QVector3D ndc = clip.toVector3DAffine();
+    return QPointF((ndc.x() + 1.f) * 0.5f * view.width(),
+                   (1.f - ndc.y()) * 0.5f * view.height());
+  };
+  const QPointF movePx = projectPoint(q.rotatedVector(QVector3D(0.89f * scale, 0.f, 0.f)));
+  QCOMPARE(GizmoMath::pickMoveAxis(float(movePx.x()), float(movePx.y()), view,
+                                   proj, viewM, gizmoCenter, eye, true, q), 1);
+  QCOMPARE(GizmoMath::pickMoveAxis(float(movePx.x()), float(movePx.y()), view,
+                                   proj, viewM, gizmoCenter, eye, true, QQuaternion()), 0);
+
+  const QPointF scalePx = projectPoint(q.rotatedVector(QVector3D(0.78f * scale, 0.f, 0.f)));
+  QCOMPARE(GizmoMath::pickScaleAxis(float(scalePx.x()), float(scalePx.y()), view,
+                                    proj, viewM, gizmoCenter, eye, true, q), 1);
 }
 
 QTEST_MAIN(GizmoMathTests)

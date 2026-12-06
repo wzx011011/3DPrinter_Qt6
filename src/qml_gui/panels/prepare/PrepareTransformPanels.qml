@@ -35,6 +35,14 @@ Item {
             readonly property bool isRotateMode: !!root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoRotate
             readonly property bool isScaleMode: !!root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoScale
             readonly property string lengthUnit: root.settingsVm ? root.settingsVm.lengthUnitLabel() : "mm"
+            readonly property int activeGizmoMode: root.viewport3d ? root.viewport3d.gizmoMode : GLViewport.GizmoNone
+            onActiveGizmoModeChanged: {
+                if (root.editorVm && (activeGizmoMode === GLViewport.GizmoMove
+                                      || activeGizmoMode === GLViewport.GizmoRotate
+                                      || activeGizmoMode === GLViewport.GizmoScale)) {
+                    root.editorVm.syncCoordinatesTypeForTool(activeGizmoMode)
+                }
+            }
 
             function commitTargetSize(axis, displaySizeVal) {
                 if (!root.editorVm)
@@ -42,17 +50,7 @@ Item {
                 const targetMm = root.settingsVm ? root.settingsVm.storageLength(displaySizeVal) : displaySizeVal
                 if (!(targetMm > 0.01))
                     return
-                const dims = root.editorVm.measureDimensions
-                const curMm = axis === 0 ? dims.x : (axis === 1 ? dims.y : dims.z)
-                if (!(curMm > 0.001))
-                    return
-                const ratio = targetMm / curMm
-                if (axis === 0)
-                    root.editorVm.objectScaleX = root.editorVm.objectScaleX * ratio
-                else if (axis === 1)
-                    root.editorVm.objectScaleY = root.editorVm.objectScaleY * ratio
-                else
-                    root.editorVm.objectScaleZ = root.editorVm.objectScaleZ * ratio
+                root.editorVm.setTargetSize(axis, targetMm)
             }
 
             ColumnLayout {
@@ -61,14 +59,56 @@ Item {
                 spacing: 6
 
                 RowLayout {
+                    id: coordinatesTypeRow
+                    spacing: 6
+                    visible: !!root.editorVm && (root.editorVm.availableCoordinatesTypes || []).length > 1
+
+                    Text {
+                        text: qsTr("坐标系")
+                        color: Theme.tipGlassText
+                        font.pixelSize: Theme.fontSizeXS
+                        font.bold: true
+                    }
+
+                    CxButton {
+                        objectName: "coordSystemWorldButton"
+                        text: qsTr("世界")
+                        compact: true
+                        cxStyle: root.editorVm && root.editorVm.coordinatesType === 0
+                                 ? CxButton.Style.Primary : CxButton.Style.Secondary
+                        onClicked: if (root.editorVm) root.editorVm.coordinatesType = 0
+                    }
+
+                    CxButton {
+                        objectName: "coordSystemObjectButton"
+                        visible: !!root.editorVm && (root.editorVm.availableCoordinatesTypes || []).indexOf(1) >= 0
+                        text: qsTr("对象")
+                        compact: true
+                        cxStyle: root.editorVm && root.editorVm.coordinatesType === 1
+                                 ? CxButton.Style.Primary : CxButton.Style.Secondary
+                        onClicked: if (root.editorVm) root.editorVm.coordinatesType = 1
+                    }
+
+                    CxButton {
+                        objectName: "coordSystemPartButton"
+                        visible: !!root.editorVm && (root.editorVm.availableCoordinatesTypes || []).indexOf(2) >= 0
+                        text: qsTr("部件")
+                        compact: true
+                        cxStyle: root.editorVm && root.editorVm.coordinatesType === 2
+                                 ? CxButton.Style.Primary : CxButton.Style.Secondary
+                        onClicked: if (root.editorVm) root.editorVm.coordinatesType = 2
+                    }
+                }
+
+                RowLayout {
                     id: transformMiniContent
                     spacing: 10
 
                     Text {
                         text: transformMiniPanel.isMoveMode
-                              ? qsTr("移动")
+                              ? qsTr("位置")
                               : transformMiniPanel.isRotateMode
-                                ? qsTr("旋转")
+                                ? qsTr("相对")
                                 : qsTr("缩放")
                         // R1B-19: pinned-light text on the pinned-dark glass.
                         color: Theme.tipGlassText
@@ -80,14 +120,14 @@ Item {
                         axisName: "X"
                         sidebarField: transformMiniPanel.isMoveMode ? "position_x" : transformMiniPanel.isRotateMode ? "rotation_x" : "scale_x"
                         accentColor: Theme.statusError
-                        decimals: transformMiniPanel.isScaleMode ? 2 : 1
+                        decimals: transformMiniPanel.isScaleMode ? 1 : 1
                         value: {
                             if (transformMiniPanel.isMoveMode)
                                 return root.settingsVm ? root.settingsVm.displayLength(root.editorVm.objectPosX)
                                                        : root.editorVm.objectPosX
                             return transformMiniPanel.isRotateMode
-                                       ? root.editorVm.objectRotX
-                                       : root.editorVm.objectScaleX
+                                       ? 0.0
+                                       : root.editorVm.objectScalePercentX
                         }
                         onCommitValue: function(v) {
                             if (!root.editorVm)
@@ -95,23 +135,23 @@ Item {
                             if (transformMiniPanel.isMoveMode)
                                 root.editorVm.objectPosX = root.settingsVm ? root.settingsVm.storageLength(v) : v
                             else if (transformMiniPanel.isRotateMode)
-                                root.editorVm.objectRotX = v
+                                root.editorVm.applyRelativeRotation(0, v)
                             else
-                                root.editorVm.objectScaleX = v
+                                root.editorVm.objectScalePercentX = v
                         }
                     }
                     TransformMetricField {
                         axisName: "Y"
                         sidebarField: transformMiniPanel.isMoveMode ? "position_y" : transformMiniPanel.isRotateMode ? "rotation_y" : "scale_y"
                         accentColor: Theme.accentLight
-                        decimals: transformMiniPanel.isScaleMode ? 2 : 1
+                        decimals: transformMiniPanel.isScaleMode ? 1 : 1
                         value: {
                             if (transformMiniPanel.isMoveMode)
                                 return root.settingsVm ? root.settingsVm.displayLength(root.editorVm.objectPosY)
                                                        : root.editorVm.objectPosY
                             return transformMiniPanel.isRotateMode
-                                       ? root.editorVm.objectRotY
-                                       : root.editorVm.objectScaleY
+                                       ? 0.0
+                                       : root.editorVm.objectScalePercentY
                         }
                         onCommitValue: function(v) {
                             if (!root.editorVm)
@@ -119,23 +159,23 @@ Item {
                             if (transformMiniPanel.isMoveMode)
                                 root.editorVm.objectPosY = root.settingsVm ? root.settingsVm.storageLength(v) : v
                             else if (transformMiniPanel.isRotateMode)
-                                root.editorVm.objectRotY = v
+                                root.editorVm.applyRelativeRotation(1, v)
                             else
-                                root.editorVm.objectScaleY = v
+                                root.editorVm.objectScalePercentY = v
                         }
                     }
                     TransformMetricField {
                         axisName: "Z"
                         sidebarField: transformMiniPanel.isMoveMode ? "position_z" : transformMiniPanel.isRotateMode ? "rotation_z" : "scale_z"
                         accentColor: Theme.statusInfo
-                        decimals: transformMiniPanel.isScaleMode ? 2 : 1
+                        decimals: transformMiniPanel.isScaleMode ? 1 : 1
                         value: {
                             if (transformMiniPanel.isMoveMode)
                                 return root.settingsVm ? root.settingsVm.displayLength(root.editorVm.objectPosZ)
                                                        : root.editorVm.objectPosZ
                             return transformMiniPanel.isRotateMode
-                                       ? root.editorVm.objectRotZ
-                                       : root.editorVm.objectScaleZ
+                                       ? 0.0
+                                       : root.editorVm.objectScalePercentZ
                         }
                         onCommitValue: function(v) {
                             if (!root.editorVm)
@@ -143,15 +183,16 @@ Item {
                             if (transformMiniPanel.isMoveMode)
                                 root.editorVm.objectPosZ = root.settingsVm ? root.settingsVm.storageLength(v) : v
                             else if (transformMiniPanel.isRotateMode)
-                                root.editorVm.objectRotZ = v
+                                root.editorVm.applyRelativeRotation(2, v)
                             else
-                                root.editorVm.objectScaleZ = v
+                                root.editorVm.objectScalePercentZ = v
                         }
                     }
 
                     Text {
-                        visible: transformMiniPanel.isMoveMode || transformMiniPanel.isRotateMode
-                        text: transformMiniPanel.isMoveMode ? transformMiniPanel.lengthUnit : "°"
+                        text: transformMiniPanel.isMoveMode
+                              ? transformMiniPanel.lengthUnit
+                              : (transformMiniPanel.isRotateMode ? "°" : "%")
                         color: Theme.tipGlassTextDim
                         font.pixelSize: Theme.fontSizeXS
                     }
@@ -218,8 +259,110 @@ Item {
                     }
                 }
 
+                // Upstream GizmoObjectManipulation Move relative-delta row (CS-aware).
+                RowLayout {
+                    id: moveRelativeRow
+                    visible: transformMiniPanel.isMoveMode
+                    spacing: 10
+
+                    Text {
+                        text: qsTr("相对")
+                        color: Theme.tipGlassText
+                        font.pixelSize: Theme.fontSizeSM
+                        font.bold: true
+                    }
+
+                    TransformMetricField {
+                        axisName: "X"
+                        sidebarField: "rel_position_x"
+                        accentColor: Theme.statusError
+                        decimals: 1
+                        value: 0.0
+                        onCommitValue: function(v) {
+                            if (!root.editorVm) return
+                            const mm = root.settingsVm ? root.settingsVm.storageLength(v) : v
+                            root.editorVm.applyRelativeMove(mm, 0, 0)
+                        }
+                    }
+                    TransformMetricField {
+                        axisName: "Y"
+                        sidebarField: "rel_position_y"
+                        accentColor: Theme.accentLight
+                        decimals: 1
+                        value: 0.0
+                        onCommitValue: function(v) {
+                            if (!root.editorVm) return
+                            const mm = root.settingsVm ? root.settingsVm.storageLength(v) : v
+                            root.editorVm.applyRelativeMove(0, mm, 0)
+                        }
+                    }
+                    TransformMetricField {
+                        axisName: "Z"
+                        sidebarField: "rel_position_z"
+                        accentColor: Theme.statusInfo
+                        decimals: 1
+                        value: 0.0
+                        onCommitValue: function(v) {
+                            if (!root.editorVm) return
+                            const mm = root.settingsVm ? root.settingsVm.storageLength(v) : v
+                            root.editorVm.applyRelativeMove(0, 0, mm)
+                        }
+                    }
+
+                    Text {
+                        text: transformMiniPanel.lengthUnit
+                        color: Theme.tipGlassTextDim
+                        font.pixelSize: Theme.fontSizeXS
+                    }
+                }
+
+                // Upstream GizmoObjectManipulation Rotate Absolute row (quaternion Euler).
+                RowLayout {
+                    id: rotateAbsoluteRow
+                    visible: transformMiniPanel.isRotateMode
+                    spacing: 10
+
+                    Text {
+                        text: qsTr("绝对")
+                        color: Theme.tipGlassText
+                        font.pixelSize: Theme.fontSizeSM
+                        font.bold: true
+                    }
+
+                    TransformMetricField {
+                        axisName: "X"
+                        sidebarField: "abs_rotation_x"
+                        accentColor: Theme.statusError
+                        decimals: 1
+                        value: root.editorVm ? root.editorVm.absoluteRotX : 0
+                        onCommitValue: function(v) { if (root.editorVm) root.editorVm.setAbsoluteRotation(0, v) }
+                    }
+                    TransformMetricField {
+                        axisName: "Y"
+                        sidebarField: "abs_rotation_y"
+                        accentColor: Theme.accentLight
+                        decimals: 1
+                        value: root.editorVm ? root.editorVm.absoluteRotY : 0
+                        onCommitValue: function(v) { if (root.editorVm) root.editorVm.setAbsoluteRotation(1, v) }
+                    }
+                    TransformMetricField {
+                        axisName: "Z"
+                        sidebarField: "abs_rotation_z"
+                        accentColor: Theme.statusInfo
+                        decimals: 1
+                        value: root.editorVm ? root.editorVm.absoluteRotZ : 0
+                        onCommitValue: function(v) { if (root.editorVm) root.editorVm.setAbsoluteRotation(2, v) }
+                    }
+
+                    Text {
+                        text: "°"
+                        color: Theme.tipGlassTextDim
+                        font.pixelSize: Theme.fontSizeXS
+                    }
+                }
+
                 // Upstream GizmoObjectManipulation Scale Size (mm/in) row:
-                // direct dimensional input backed by measureDimensions -> objectScale*.
+                // direct dimensional input backed by activeTransformDimensions -> setTargetSize.
                 RowLayout {
                     id: scaleSizeRow
                     visible: transformMiniPanel.isScaleMode
@@ -239,7 +382,7 @@ Item {
                         decimals: 2
                         value: {
                             if (!root.editorVm) return 0
-                            const mm = root.editorVm.measureDimensions.x
+                            const mm = root.editorVm.activeTransformDimensions.x
                             return root.settingsVm ? root.settingsVm.displayLength(mm) : mm
                         }
                         onCommitValue: function(v) { transformMiniPanel.commitTargetSize(0, v) }
@@ -251,7 +394,7 @@ Item {
                         decimals: 2
                         value: {
                             if (!root.editorVm) return 0
-                            const mm = root.editorVm.measureDimensions.y
+                            const mm = root.editorVm.activeTransformDimensions.y
                             return root.settingsVm ? root.settingsVm.displayLength(mm) : mm
                         }
                         onCommitValue: function(v) { transformMiniPanel.commitTargetSize(1, v) }
@@ -263,7 +406,7 @@ Item {
                         decimals: 2
                         value: {
                             if (!root.editorVm) return 0
-                            const mm = root.editorVm.measureDimensions.z
+                            const mm = root.editorVm.activeTransformDimensions.z
                             return root.settingsVm ? root.settingsVm.displayLength(mm) : mm
                         }
                         onCommitValue: function(v) { transformMiniPanel.commitTargetSize(2, v) }

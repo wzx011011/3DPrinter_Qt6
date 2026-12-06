@@ -295,10 +295,79 @@ int EditorViewModel::recenterObjectsOutsideBed()
     const float highX = originX + bedW - margin - halfW;
     const float lowY = originY + margin + halfD;
     const float highY = originY + bedD - margin - halfD;
-    const float newX = highX > lowX ? qBound(lowX, x, highX)
-                                    : originX + bedW * 0.5f;
-    const float newY = highY > lowY ? qBound(lowY, y, highY)
-                                    : originY + bedD * 0.5f;
+    float newX = highX > lowX ? qBound(lowX, x, highX)
+                              : originX + bedW * 0.5f;
+    float newY = highY > lowY ? qBound(lowY, y, highY)
+                              : originY + bedD * 0.5f;
+
+    auto overlapsExclude = [&](float cx, float cy) -> bool {
+      const int rectCount = m_bedExcludeAreas.size() / 8;
+      for (int r = 0; r < rectCount; ++r)
+      {
+        const int base = r * 8;
+        float exMinX = m_bedExcludeAreas.at(base).toFloat();
+        float exMinY = m_bedExcludeAreas.at(base + 1).toFloat();
+        float exMaxX = exMinX, exMaxY = exMinY;
+        for (int k = 1; k < 4; ++k)
+        {
+          const float px = m_bedExcludeAreas.at(base + k * 2).toFloat();
+          const float py = m_bedExcludeAreas.at(base + k * 2 + 1).toFloat();
+          exMinX = std::min(exMinX, px);
+          exMaxX = std::max(exMaxX, px);
+          exMinY = std::min(exMinY, py);
+          exMaxY = std::max(exMaxY, py);
+        }
+        if (cx + halfW > exMinX + 0.05f && cx - halfW < exMaxX - 0.05f &&
+            cy + halfD > exMinY + 0.05f && cy - halfD < exMaxY - 0.05f)
+          return true;
+      }
+      return false;
+    };
+    if (overlapsExclude(newX, newY))
+    {
+      const int rectCount = m_bedExcludeAreas.size() / 8;
+      float bestDistSq = std::numeric_limits<float>::max();
+      float bestX = originX + bedW * 0.5f;
+      float bestY = originY + bedD * 0.5f;
+      for (int r = 0; r < rectCount; ++r)
+      {
+        const int base = r * 8;
+        float exMinX = m_bedExcludeAreas.at(base).toFloat();
+        float exMinY = m_bedExcludeAreas.at(base + 1).toFloat();
+        float exMaxX = exMinX, exMaxY = exMinY;
+        for (int k = 1; k < 4; ++k)
+        {
+          const float px = m_bedExcludeAreas.at(base + k * 2).toFloat();
+          const float py = m_bedExcludeAreas.at(base + k * 2 + 1).toFloat();
+          exMinX = std::min(exMinX, px);
+          exMaxX = std::max(exMaxX, px);
+          exMinY = std::min(exMinY, py);
+          exMaxY = std::max(exMaxY, py);
+        }
+        const float cand[4][2] = {
+            {exMaxX + halfW + 1.0f, newY},
+            {exMinX - halfW - 1.0f, newY},
+            {newX, exMaxY + halfD + 1.0f},
+            {newX, exMinY - halfD - 1.0f}};
+        for (const auto &c : cand)
+        {
+          if (c[0] >= lowX && c[0] <= highX && c[1] >= lowY && c[1] <= highY &&
+              !overlapsExclude(c[0], c[1]))
+          {
+            const float dSq = (c[0] - newX) * (c[0] - newX) + (c[1] - newY) * (c[1] - newY);
+            if (dSq < bestDistSq)
+            {
+              bestDistSq = dSq;
+              bestX = c[0];
+              bestY = c[1];
+            }
+          }
+        }
+      }
+      newX = bestX;
+      newY = bestY;
+    }
+
     // Height (pos.y()) is kept; only the bed-plane coordinates move.
     if (projectService_->setObjectPosition(index, newX, pos.y(), -newY))
       ++moved;

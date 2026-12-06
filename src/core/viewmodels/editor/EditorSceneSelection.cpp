@@ -48,7 +48,9 @@ QVariantList EditorViewModel::selectedHintLocalRotation() const
                                 : (m_selectedVolumeIndices.isEmpty()
                                        ? -1
                                        : *m_selectedVolumeIndices.begin());
-    if (volumeIndex >= 0)
+    if (m_coordinatesType == 1)
+      rotation = projectService_->objectInstanceRotationDegrees(m_selectedVolumeObjectSourceIndex);
+    else if (volumeIndex >= 0)
       rotation = projectService_->objectVolumeRotationDegrees(
           m_selectedVolumeObjectSourceIndex, volumeIndex);
   }
@@ -1288,9 +1290,11 @@ void EditorViewModel::selectObject(int i)
   m_selectedVolumeObjectSourceIndex = -1;
   m_selectedVolumeIndices.clear();
   m_selectedVolumeIndex = -1;
+  if (m_coordinatesType == 2)
+    m_coordinatesType = 0;
   // S1: selection edits fan the transform cluster too -- the
-        // manipulation panel re-reads the new selection's transform.
-        emitSelectionClusterChanged();
+  // manipulation panel re-reads the new selection's transform.
+  emitSelectionClusterChanged();
 }
 
 bool EditorViewModel::selectSourceObject(int sourceIndex)
@@ -1334,9 +1338,11 @@ bool EditorViewModel::selectSourceObject(int sourceIndex)
   m_selectedVolumeObjectSourceIndex = -1;
   m_selectedVolumeIndices.clear();
   m_selectedVolumeIndex = -1;
+  if (m_coordinatesType == 2)
+    m_coordinatesType = 0;
   // S1: selection edits fan the transform cluster too -- the
-        // manipulation panel re-reads the new selection's transform.
-        emitSelectionClusterChanged();
+  // manipulation panel re-reads the new selection's transform.
+  emitSelectionClusterChanged();
   return true;
 }
 

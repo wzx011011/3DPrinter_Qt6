@@ -130,6 +130,7 @@ public:
   /// meshData(). Without a host (CLI / bare-service tests) it stays at the
   /// historical 220x220 default.
   void setBedSize(int width, int depth);
+  void setBedExcludeAreas(const QVariantList &flatAreas);
   int bedWidthMm() const { return m_bedWidthMm; }
   int bedDepthMm() const { return m_bedDepthMm; }
   /// "0,0,W,0,W,D,0,D" -- the corner-origin rect arrangeObjects() consumes.
@@ -963,6 +964,40 @@ public:
   /// to the instance rotation when the volume index does not resolve.
   QVector3D objectVolumeRotationDegrees(int objectIndex, int volumeIndex) const;
 
+  // Per-volume transform accessors (GL frame for position, slic3r deg for rotation).
+  QVector3D volumePosition(int objectIndex, int volumeIndex) const;
+  QVector3D volumeRotation(int objectIndex, int volumeIndex) const;
+  QVector3D volumeScale(int objectIndex, int volumeIndex) const;
+  bool setVolumePosition(int objectIndex, int volumeIndex, float x, float y, float z);
+  bool setVolumeRotation(int objectIndex, int volumeIndex, float x, float y, float z);
+  bool setVolumeScale(int objectIndex, int volumeIndex, float x, float y, float z);
+
+  // Quaternion-extracted absolute Euler degrees matching upstream Transformation::get_rotation_by_quaternion.
+  QVector3D objectRotationByQuaternion(int objectIndex) const;
+  QVector3D volumeRotationByQuaternion(int objectIndex, int volumeIndex) const;
+
+  // Bounding-box size (dx, dy, dz) in slic3r coordinates aligned to the given
+  // reference system (0 = World, 1 = Object/Instance, 2 = Part/Local).
+  // volumeIndex < 0 inspects the whole first instance; >= 0 inspects that volume.
+  QVector3D boundingBoxSizeInCS(int objectIndex, int volumeIndex, int coordSystem, bool unscaled) const;
+  QVector3D objectLocalBoundingBoxSize(int objectIndex) const;
+  QVector3D volumeLocalBoundingBoxSize(int objectIndex, int volumeIndex) const;
+
+  // Compose a delta Euler rotation (degrees) around the axes of coordSystem
+  // (0 = World, 1 = Object/Instance, 2 = Part/Local) and return the new target
+  // Euler XYZ degrees to store on the instance (volumeIndex < 0) or volume.
+  QVector3D composeAxisRotation(int objectIndex, int volumeIndex,
+                                float deltaDegX, float deltaDegY, float deltaDegZ,
+                                int coordSystem) const;
+  // Convert a GL world-frame displacement into a parent-instance-local GL
+  // displacement for moving a single ModelVolume interactively.
+  QVector3D worldGlDeltaToVolumeGlDelta(int objectIndex, const QVector3D &glDelta) const;
+  // Convert a slic3r-mm displacement expressed in coordSystem (0=World,
+  // 1=Object/Instance, 2=Part/Local) into a GL world-frame displacement.
+  QVector3D localDeltaToWorldGl(int objectIndex, int volumeIndex,
+                                float dxMm, float dyMm, float dzMm,
+                                int coordSystem) const;
+
   // ASM-01 (Phase 138): per-instance assemble-transform accessors. In assembly
   // mode the Move/Rotate/Scale gizmos target ModelInstance::m_assemble_transformation
   // (upstream Model.hpp:1253-1298), NOT m_transformation. These mirror the ordinary
@@ -1314,10 +1349,12 @@ private:
   mutable QVector3D m_instanceChannelPlateShift{0.0f, 0.0f, 0.0f};
   mutable bool m_instanceChannelShiftValid = false;
   mutable OWzx::MeshBufferPool m_meshBufferPool;
+  void applyCachedBedExcludeAreas();
   // FB-R2-06: authoritative bed footprint (see setBedSize()).
   int m_bedWidthMm = 220;
   int m_bedDepthMm = 220;
   bool m_bedSizeKnown = false;  // true once a host pushed the preset bed
+  QVariantList m_cachedBedExcludeAreas;
   /// Phase 222: active filament colours synced from PresetService.
   /// Read first by plateFilamentColours()/filamentCount() (plate config fallback).
   QStringList m_activeFilamentColours;

@@ -66,6 +66,33 @@ private:
   ProjectService *m_service;
 };
 
+// ── VolumeTransformCommand ─────────────────────────────────────────────────
+/// Records before/after position/rotation/scale for a single ModelVolume.
+/// Distinct id (14) so mergeWith never crosses instance/assemble transforms.
+class VolumeTransformCommand : public QUndoCommand
+{
+public:
+  VolumeTransformCommand(int objectIndex,
+                         int volumeIndex,
+                         const QVector3D &oldPos, const QVector3D &oldRot, const QVector3D &oldScale,
+                         ProjectService *service,
+                         QUndoCommand *parent = nullptr);
+
+  void setNewTransform(const QVector3D &newPos, const QVector3D &newRot, const QVector3D &newScale);
+
+  void undo() override;
+  void redo() override;
+  int id() const override { return 14; }
+  bool mergeWith(const QUndoCommand *other) override;
+
+private:
+  int m_objectIndex;
+  int m_volumeIndex;
+  QVector3D m_oldPos, m_oldRot, m_oldScale;
+  QVector3D m_newPos, m_newRot, m_newScale;
+  ProjectService *m_service;
+};
+
 // ── MultiTransformCommand ───────────────────────────────────────────────────
 /// Records before/after transforms for multiple objects (e.g. uniform scale).
 class MultiTransformCommand : public QUndoCommand

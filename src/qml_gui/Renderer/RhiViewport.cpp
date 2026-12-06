@@ -941,6 +941,25 @@ void RhiViewport::setHintLocalRotation(const QVariantList &value)
   update();
 }
 
+void RhiViewport::setCoordinatesType(int value)
+{
+  if (m_coordinatesType == value)
+    return;
+  m_coordinatesType = value;
+  emit coordinatesTypeChanged();
+  update();
+}
+
+QQuaternion RhiViewport::currentGizmoOrientation() const
+{
+  if (m_coordinatesType == 0 || m_hintLocalRotation.size() < 3)
+    return QQuaternion();
+  const QVector3D deg(m_hintLocalRotation.at(0).toFloat(),
+                      m_hintLocalRotation.at(1).toFloat(),
+                      m_hintLocalRotation.at(2).toFloat());
+  return GizmoMath::slic3rEulerToGlQuaternion(deg);
+}
+
 void RhiViewport::setWireframeMode(bool value)
 {
   if (m_wireframeMode == value)

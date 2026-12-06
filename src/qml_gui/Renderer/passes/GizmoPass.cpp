@@ -357,6 +357,22 @@ bool RhiViewportRenderer::uploadGizmoBuffer(QRhiResourceUpdateBatch *updates)
   QVector<GizmoVertex> moveVerts = GizmoGeometry::buildMoveGizmoVertices(&moveOffsets);
   QVector<GizmoVertex> rotateVerts = GizmoGeometry::buildRotateGizmoVertices(&rotateOffsets);
   QVector<GizmoVertex> scaleVerts = GizmoGeometry::buildScaleGizmoVertices(&scaleOffsets);
+  if (m_coordinatesType != 0 && !m_hintLocalRotationDegrees.isNull())
+  {
+    const QQuaternion gizmoRot = GizmoMath::slic3rEulerToGlQuaternion(m_hintLocalRotationDegrees);
+    auto rotateVertList = [&gizmoRot](QVector<GizmoVertex> &list) {
+      for (GizmoVertex &v : list)
+      {
+        const QVector3D p = gizmoRot.rotatedVector(QVector3D(v.x, v.y, v.z));
+        v.x = p.x();
+        v.y = p.y();
+        v.z = p.z();
+      }
+    };
+    rotateVertList(moveVerts);
+    rotateVertList(rotateVerts);
+    rotateVertList(scaleVerts);
+  }
 
   // P15.11: Selection::render_center initializes a 0.75 mm sphere, draws it
   // white at the selected bounding-box center, and disables depth testing.

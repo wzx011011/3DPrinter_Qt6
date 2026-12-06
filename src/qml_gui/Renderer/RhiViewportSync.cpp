@@ -615,14 +615,17 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // together with the field/scale changes so the arrows re-orient on the
   // next frame after a selection change (Selection.cpp:2003-2020).
   const QVector3D prevHintLocalRotation = m_hintLocalRotationDegrees;
+  const int prevCoordinatesType = m_coordinatesType;
   m_hintLocalRotationDegrees =
       viewport->m_hintLocalRotation.size() >= 3
           ? QVector3D(viewport->m_hintLocalRotation.at(0).toFloat(),
                       viewport->m_hintLocalRotation.at(1).toFloat(),
                       viewport->m_hintLocalRotation.at(2).toFloat())
           : QVector3D(0.f, 0.f, 0.f);
+  m_coordinatesType = viewport->m_coordinatesType;
   if (m_sidebarField != prevSidebarField || m_uniformScale != prevUniformScale
-      || m_hintLocalRotationDegrees != prevHintLocalRotation)
+      || m_hintLocalRotationDegrees != prevHintLocalRotation
+      || m_coordinatesType != prevCoordinatesType)
   {
     m_gizmoVertexBufferUploaded = false;
     m_prepareScene.markDirty(PrepareSceneData::DirtyGizmoBuffer);

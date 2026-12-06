@@ -133,6 +133,7 @@ Item {
         hollowMarkerData: root.editorVm ? root.editorVm.hollowMarkerData : null
         advancedCutMarkerData: root.editorVm ? root.editorVm.advancedCutMarkerData : null
         hintLocalRotation: root.editorVm ? root.editorVm.selectedHintLocalRotation : []
+        coordinatesType: root.editorVm ? root.editorVm.coordinatesType : 0
         brushRadius: root.editorVm ? preparePage._activeBrushRadius() : 2
         brushCursorType: root.editorVm ? preparePage._activeBrushCursorType() : 1
         paintState: root.editorVm ? preparePage._activePaintState() : 1

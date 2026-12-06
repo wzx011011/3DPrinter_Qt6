@@ -97,8 +97,17 @@ struct GizmoBodyGeometry
 int pickAxisBody(const QVector3D &orig, const QVector3D &dir,
                  const QVector3D &gizmoCenter, float scale,
                  const QVector<GizmoVertex> &verts,
-                 const int (&basePerAxis)[3], int vertCountPerAxis)
+                 const int (&basePerAxis)[3], int vertCountPerAxis,
+                 const QQuaternion &orientation)
 {
+  QVector3D testOrig = orig;
+  QVector3D testDir = dir;
+  if (!orientation.isIdentity())
+  {
+    const QQuaternion inv = orientation.inverted();
+    testOrig = gizmoCenter + inv.rotatedVector(orig - gizmoCenter);
+    testDir = inv.rotatedVector(dir);
+  }
   const GizmoVertex *data = verts.constData();
   const int triCount = vertCountPerAxis / 3;
   float bestT = FLT_MAX;
@@ -112,7 +121,7 @@ int pickAxisBody(const QVector3D &orig, const QVector3D &dir,
       const GizmoVertex *b = a + 1;
       const GizmoVertex *c = a + 2;
       const float t = rayTriangleHit(
-          orig, dir,
+          testOrig, testDir,
           gizmoCenter + scale * QVector3D(a->x, a->y, a->z),
           gizmoCenter + scale * QVector3D(b->x, b->y, b->z),
           gizmoCenter + scale * QVector3D(c->x, c->y, c->z));
@@ -126,6 +135,13 @@ int pickAxisBody(const QVector3D &orig, const QVector3D &dir,
   return best;
 }
 }  // namespace
+
+QQuaternion GizmoMath::slic3rEulerToGlQuaternion(const QVector3D &slic3rEulerDeg)
+{
+  return QQuaternion::fromAxisAndAngle(0.f, 1.f, 0.f, slic3rEulerDeg.z())
+       * QQuaternion::fromAxisAndAngle(0.f, 0.f, 1.f, -slic3rEulerDeg.y())
+       * QQuaternion::fromAxisAndAngle(1.f, 0.f, 0.f, slic3rEulerDeg.x());
+}
 
 // ===========================================================================
 // computeRay
@@ -193,7 +209,8 @@ int GizmoMath::pickMoveAxis(float sx, float sy, const QSize &viewSize,
                            const QMatrix4x4 &projMatrix,
                            const QMatrix4x4 &viewMatrix,
                            const QVector3D &gizmoCenter,
-                           const QVector3D &cameraEye, bool hasSelection)
+                           const QVector3D &cameraEye, bool hasSelection,
+                           const QQuaternion &orientation)
 {
   if (!hasSelection)
     return 0;
@@ -203,7 +220,7 @@ int GizmoMath::pickMoveAxis(float sx, float sy, const QSize &viewSize,
   return pickAxisBody(orig, dir, gizmoCenter,
                       GizmoMath::gizmoWorldScale(gizmoCenter, cameraEye),
                       geometry.moveVerts, geometry.moveOffsets.coneBase,
-                      geometry.moveOffsets.coneVertCount);
+                      geometry.moveOffsets.coneVertCount, orientation);
 }
 
 // ===========================================================================
@@ -214,13 +231,16 @@ float GizmoMath::computeRotateAngle(float sx, float sy, int axis,
                                    const QMatrix4x4 &projMatrix,
                                    const QMatrix4x4 &viewMatrix,
                                    const QVector3D &gizmoCenter,
-                                   float rotateStartAngle)
+                                   float rotateStartAngle,
+                                   const QQuaternion &orientation)
 {
   // Project mouse position onto the rotation plane and compute angle
   QVector3D planeNormal;
   if (axis == 1) planeNormal = QVector3D(1, 0, 0);
   else if (axis == 2) planeNormal = QVector3D(0, 1, 0);
   else planeNormal = QVector3D(0, 0, 1);
+  if (!orientation.isIdentity())
+    planeNormal = orientation.rotatedVector(planeNormal).normalized();
 
   auto [orig, dir] = computeRay(sx, sy, viewSize, projMatrix, viewMatrix);
   float denom = QVector3D::dotProduct(dir, planeNormal);
@@ -237,6 +257,8 @@ float GizmoMath::computeRotateAngle(float sx, float sy, int axis,
   if (axis == 1) ref = QVector3D(0, 1, 0); // Y-axis as reference for X rotation
   else if (axis == 2) ref = QVector3D(1, 0, 0); // X-axis as reference for Y rotation
   else ref = QVector3D(1, 0, 0); // X-axis as reference for Z rotation
+  if (!orientation.isIdentity())
+    ref = orientation.rotatedVector(ref).normalized();
 
   return std::atan2(QVector3D::dotProduct(QVector3D::crossProduct(ref, v).normalized(), planeNormal),
                     QVector3D::dotProduct(ref, v));
@@ -245,7 +267,8 @@ float GizmoMath::computeRotateAngle(float sx, float sy, int axis,
 int GizmoMath::rotateSnapBand(
     float sx, float sy, int axis, const QSize &viewSize,
     const QMatrix4x4 &projMatrix, const QMatrix4x4 &viewMatrix,
-    const QVector3D &gizmoCenter, const QVector3D &cameraEye)
+    const QVector3D &gizmoCenter, const QVector3D &cameraEye,
+    const QQuaternion &orientation)
 {
   // RG-R4-01: see the header note. Same plane projection as
   // computeRotateAngle, plus the cursor's radial distance from the center
@@ -255,6 +278,8 @@ int GizmoMath::rotateSnapBand(
   if (axis == 1) planeNormal = QVector3D(1, 0, 0);
   else if (axis == 2) planeNormal = QVector3D(0, 1, 0);
   else planeNormal = QVector3D(0, 0, 1);
+  if (!orientation.isIdentity())
+    planeNormal = orientation.rotatedVector(planeNormal).normalized();
 
   auto [orig, dir] = computeRay(sx, sy, viewSize, projMatrix, viewMatrix);
   float denom = QVector3D::dotProduct(dir, planeNormal);
@@ -306,7 +331,8 @@ int GizmoMath::pickRotateAxis(float sx, float sy, const QSize &viewSize,
                              const QMatrix4x4 &projMatrix,
                              const QMatrix4x4 &viewMatrix,
                              const QVector3D &gizmoCenter,
-                             const QVector3D &cameraEye, bool hasSelection)
+                             const QVector3D &cameraEye, bool hasSelection,
+                             const QQuaternion &orientation)
 {
   if (!hasSelection)
     return 0;
@@ -316,7 +342,7 @@ int GizmoMath::pickRotateAxis(float sx, float sy, const QSize &viewSize,
   return pickAxisBody(orig, dir, gizmoCenter,
                       GizmoMath::gizmoWorldScale(gizmoCenter, cameraEye),
                       geometry.rotateVerts, geometry.rotateOffsets.ringBase,
-                      geometry.rotateOffsets.ringVertCount);
+                      geometry.rotateOffsets.ringVertCount, orientation);
 }
 
 // ===========================================================================
@@ -332,7 +358,8 @@ int GizmoMath::pickScaleAxis(float sx, float sy, const QSize &viewSize,
                             const QMatrix4x4 &projMatrix,
                             const QMatrix4x4 &viewMatrix,
                             const QVector3D &gizmoCenter,
-                            const QVector3D &cameraEye, bool hasSelection)
+                            const QVector3D &cameraEye, bool hasSelection,
+                            const QQuaternion &orientation)
 {
   if (!hasSelection)
     return 0;
@@ -342,5 +369,5 @@ int GizmoMath::pickScaleAxis(float sx, float sy, const QSize &viewSize,
   return pickAxisBody(orig, dir, gizmoCenter,
                       GizmoMath::gizmoWorldScale(gizmoCenter, cameraEye),
                       geometry.scaleVerts, geometry.scaleOffsets.boxBase,
-                      geometry.scaleOffsets.boxVertCount);
+                      geometry.scaleOffsets.boxVertCount, orientation);
 }

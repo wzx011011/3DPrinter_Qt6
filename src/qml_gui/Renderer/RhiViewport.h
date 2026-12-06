@@ -172,6 +172,7 @@ class RhiViewport : public QQuickRhiItem
   // the selected object's rotation instead of the world axes). Bound from
   // editorVm.selectedHintLocalRotation; {0, 0, 0} = world axes.
   Q_PROPERTY(QVariantList hintLocalRotation READ hintLocalRotation WRITE setHintLocalRotation NOTIFY hintLocalRotationChanged)
+  Q_PROPERTY(int coordinatesType READ coordinatesType WRITE setCoordinatesType NOTIFY coordinatesTypeChanged)
   Q_PROPERTY(bool wireframeMode READ wireframeMode WRITE setWireframeMode NOTIFY wireframeModeChanged)
   Q_PROPERTY(int gcodeViewMode READ gcodeViewMode WRITE setGcodeViewMode NOTIFY gcodeViewModeChanged)
   Q_PROPERTY(QVariantList roleVisibility READ roleVisibility WRITE setRoleVisibility NOTIFY roleVisibilityChanged)
@@ -608,6 +609,9 @@ public:
   // scene frame and premultiplies the hint vertices with it.
   QVariantList hintLocalRotation() const { return m_hintLocalRotation; }
   void setHintLocalRotation(const QVariantList &value);
+  int coordinatesType() const { return m_coordinatesType; }
+  void setCoordinatesType(int value);
+  QQuaternion currentGizmoOrientation() const;
 
   bool wireframeMode() const { return m_wireframeMode; }
   void setWireframeMode(bool value);
@@ -845,6 +849,7 @@ signals:
   void sidebarFieldChanged();
   void uniformScaleChanged();
   void hintLocalRotationChanged();
+  void coordinatesTypeChanged();
   void wireframeModeChanged();
   void gcodeViewModeChanged();
   void roleVisibilityChanged();
@@ -1238,6 +1243,7 @@ private:
   bool m_uniformScale = true;
   // P15.11 (SIDEBAR-LOCAL-AXES): {rx, ry, rz} degrees, slic3r frame.
   QVariantList m_hintLocalRotation;
+  int m_coordinatesType = 0;
   bool m_wireframeMode = false;
   int m_gcodeViewMode = GCodeFeature;
   QVariantList m_roleVisibility;

@@ -218,6 +218,7 @@ private:
   void releaseGroundShadowResources();
   bool uploadSceneBuffers(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
   bool uploadBedBuffers(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
+  bool uploadBedExcludeFillBuffer(QRhiResourceUpdateBatch *updates);
   bool uploadModelBuffer(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
   bool uploadHighlightBuffer(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
   bool uploadSequentialClearanceBuffers(QRhiResourceUpdateBatch *updates);
@@ -437,6 +438,7 @@ private:
   quint32 m_plateIconVertexByteCount = 0;
   quint32 m_plateIconVertexCount = 0;
   std::unique_ptr<QRhiBuffer> m_bedFillBuffer;
+  std::unique_ptr<QRhiBuffer> m_bedExcludeFillBuffer;
   std::unique_ptr<QRhiBuffer> m_bedLineBuffer;
   // v5.16 (BEDBOTTOM): grid-only lines for below-horizon camera views
   // (upstream PartPlate::render_grid(true) LINE_BOTTOM_COLOR).
@@ -794,6 +796,7 @@ private:
   // mirrored from RhiViewport::m_hintLocalRotation ({rx, ry, rz} degrees,
   // slic3r frame). Premultiplied into the sidebar hint vertices at upload.
   QVector3D m_hintLocalRotationDegrees{0.f, 0.f, 0.f};
+  int m_coordinatesType = 0;
   QRhiRenderPassDescriptor *m_renderPassDescriptor = nullptr;
   // S2: m_sceneBuffersUploaded and the m_frameCount force window are retired
   // — the DirtySceneBuffers registry channel plus initialize()'s
@@ -805,6 +808,7 @@ private:
   bool m_cameraUniformBufferUploaded = false;
   bool m_pipelineFailed = false;
   quint32 m_bedFillBufferBytes = 0;
+  quint32 m_bedExcludeFillBufferBytes = 0;
   quint32 m_bedLineBufferBytes = 0;
   quint32 m_bedBottomLineBufferBytes = 0;
   // P15.8 (BOLDGRID)/P15.5 (SINK)/P15.7 (AXES): derived bed geometry buffers.
@@ -825,6 +829,7 @@ private:
   quint32 m_bedLitUniformBufferBytes = 0;
   quint32 m_axesLitUniformBufferBytes = 0;
   quint32 m_bedFillVertexCount = 0;
+  quint32 m_bedExcludeFillVertexCount = 0;
   quint32 m_bedLineVertexCount = 0;
   quint32 m_bedBottomLineVertexCount = 0;
   quint32 m_bedBoldFillVertexCount = 0;

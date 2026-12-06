@@ -1268,3 +1268,57 @@ void InstanceCountCommand::redo()
   if (m_service && m_objectIndex >= 0 && m_newCount >= 1)
     m_service->setObjectInstanceCount(m_objectIndex, m_newCount);
 }
+
+// ── VolumeTransformCommand ─────────────────────────────────────────────────
+
+VolumeTransformCommand::VolumeTransformCommand(int objectIndex,
+                                               int volumeIndex,
+                                               const QVector3D &oldPos, const QVector3D &oldRot, const QVector3D &oldScale,
+                                               ProjectService *service,
+                                               QUndoCommand *parent)
+    : QUndoCommand(QObject::tr("Volume Transform")), m_objectIndex(objectIndex),
+      m_volumeIndex(volumeIndex), m_oldPos(oldPos), m_oldRot(oldRot), m_oldScale(oldScale),
+      m_service(service)
+{
+  Q_UNUSED(parent)
+}
+
+void VolumeTransformCommand::setNewTransform(const QVector3D &newPos, const QVector3D &newRot, const QVector3D &newScale)
+{
+  m_newPos = newPos;
+  m_newRot = newRot;
+  m_newScale = newScale;
+}
+
+void VolumeTransformCommand::undo()
+{
+  if (m_service && m_objectIndex >= 0 && m_volumeIndex >= 0)
+  {
+    m_service->setVolumePosition(m_objectIndex, m_volumeIndex, m_oldPos.x(), m_oldPos.y(), m_oldPos.z());
+    m_service->setVolumeRotation(m_objectIndex, m_volumeIndex, m_oldRot.x(), m_oldRot.y(), m_oldRot.z());
+    m_service->setVolumeScale(m_objectIndex, m_volumeIndex, m_oldScale.x(), m_oldScale.y(), m_oldScale.z());
+  }
+}
+
+void VolumeTransformCommand::redo()
+{
+  if (m_service && m_objectIndex >= 0 && m_volumeIndex >= 0)
+  {
+    m_service->setVolumePosition(m_objectIndex, m_volumeIndex, m_newPos.x(), m_newPos.y(), m_newPos.z());
+    m_service->setVolumeRotation(m_objectIndex, m_volumeIndex, m_newRot.x(), m_newRot.y(), m_newRot.z());
+    m_service->setVolumeScale(m_objectIndex, m_volumeIndex, m_newScale.x(), m_newScale.y(), m_newScale.z());
+  }
+}
+
+bool VolumeTransformCommand::mergeWith(const QUndoCommand *other)
+{
+  if (other->id() != id())
+    return false;
+  const auto *otherCmd = static_cast<const VolumeTransformCommand *>(other);
+  if (otherCmd->m_objectIndex != m_objectIndex || otherCmd->m_volumeIndex != m_volumeIndex)
+    return false;
+  m_newPos = otherCmd->m_newPos;
+  m_newRot = otherCmd->m_newRot;
+  m_newScale = otherCmd->m_newScale;
+  return true;
+}
