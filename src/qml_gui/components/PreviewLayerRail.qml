@@ -430,6 +430,37 @@ Item {
                 }
             }
 
+            // Red conflict marker pill positioned on the conflict layer.
+            Rectangle {
+                id: conflictLayerBadge
+                visible: root.previewVm && root.previewVm.hasConflict
+                         && root.previewVm.conflictLayer >= 0 && root.totalLayers > 0
+                x: layerRangeSlider.width / 2 - 17
+                y: railTrackHost.trackMargin
+                   + (root.lastLayerIndex > 0
+                      ? (1 - root.previewVm.conflictLayer / root.lastLayerIndex) * railTrackHost.trackHeight
+                      : 0) - 5
+                width: 10
+                height: 10
+                radius: 5
+                z: 4
+                color: Theme.statusError
+                border.width: 1
+                border.color: Theme.bgBase
+
+                MouseArea {
+                    id: conflictMarkerMouse
+                    anchors.fill: parent
+                    anchors.margins: -3
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: if (root.previewVm) root.previewVm.jumpToConflictLayer()
+                    ToolTip.visible: containsMouse
+                    ToolTip.delay: 200
+                    ToolTip.text: root.previewVm ? root.previewVm.conflictMessage : ""
+                }
+            }
+
             // Upstream IMSlider.cpp:1117-1121 (dual handle) / :1184-1188
             // (one-layer): the ONLY menu entry is a right-click on the ACTIVE
             // handle; a right-click on the groove or the inactive handle just

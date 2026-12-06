@@ -364,9 +364,31 @@ QString PreviewViewModel::warningSummary() const
 {
   if (!previewReady())
     return previewStatusText();
+  if (hasConflict_)
+    return conflictMessage();
   if (travelMoveCount_ <= 0)
     return tr("未检测到空驶移动");
   return tr("空驶 %1，挤出 %2").arg(travelMoveCount_).arg(extrudeMoveCount_);
+}
+
+QString PreviewViewModel::conflictMessage() const
+{
+  if (!hasConflict_)
+    return {};
+  const QString name1 = conflictObjectName1_.isEmpty() ? tr("擦拭塔") : conflictObjectName1_;
+  const QString name2 = conflictObjectName2_.isEmpty() ? tr("模型") : conflictObjectName2_;
+  return tr("检测到打印冲突：%1 与 %2 在 Z=%3 mm（第 %4 层）处碰撞")
+      .arg(name1, name2)
+      .arg(conflictHeightMm_, 0, 'f', 2)
+      .arg(qMax(1, conflictLayer_ + 1));
+}
+
+void PreviewViewModel::jumpToConflictLayer()
+{
+  if (!hasConflict_ || layerCount_ <= 0)
+    return;
+  const int target = qBound(0, conflictLayer_ >= 0 ? conflictLayer_ : 0, layerCount_ - 1);
+  setLayerRange(singleLayer_ ? target : 0, target);
 }
 
 QString PreviewViewModel::currentTime() const
@@ -656,6 +678,11 @@ bool PreviewViewModel::applyPreviewPackage(
   filamentWeight_ = pkg->filamentWeight;
   estimatedCost_ = pkg->estimatedCost;
   tickMarks_ = pkg->tickMarks;
+  hasConflict_ = pkg->conflictInfo.valid;
+  conflictObjectName1_ = pkg->conflictInfo.objName1;
+  conflictObjectName2_ = pkg->conflictInfo.objName2;
+  conflictHeightMm_ = double(pkg->conflictInfo.heightMm);
+  conflictLayer_ = pkg->conflictInfo.layer;
 
   buildRoleTimeBreakdown(pkg->roleTimeAccum);
   updateToolPositionData();
@@ -1728,6 +1755,11 @@ void PreviewViewModel::resetPreviewState()
   toolChangeCount_ = 0;
   avgSpeed_ = QStringLiteral("--");
   estimatedCost_ = QStringLiteral("--");
+  hasConflict_ = false;
+  conflictObjectName1_.clear();
+  conflictObjectName2_.clear();
+  conflictHeightMm_ = 0.0;
+  conflictLayer_ = -1;
   gcodeLineCount_ = 0;
   currentGcodeLine_ = 0;
   currentGcodeRowIndex_ = -1;

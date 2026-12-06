@@ -164,6 +164,8 @@ class RhiViewport : public QQuickRhiItem
   Q_PROPERTY(float markerY READ markerY WRITE setMarkerY)
   Q_PROPERTY(float markerZ READ markerZ WRITE setMarkerZ)
   Q_PROPERTY(bool showMarker READ showMarker WRITE setShowMarker)
+  Q_PROPERTY(bool conflictActive READ conflictActive WRITE setConflictActive)
+  Q_PROPERTY(float conflictHeightMm READ conflictHeightMm WRITE setConflictHeightMm)
   Q_PROPERTY(int gizmoMode READ gizmoMode WRITE setGizmoMode NOTIFY gizmoModeChanged)
   Q_PROPERTY(QString sidebarField READ sidebarField WRITE setSidebarField NOTIFY sidebarFieldChanged)
   Q_PROPERTY(bool uniformScale READ uniformScale WRITE setUniformScale NOTIFY uniformScaleChanged)
@@ -596,6 +598,10 @@ public:
   void setMarkerZ(float value);
   bool showMarker() const { return m_showMarker; }
   void setShowMarker(bool value);
+  bool conflictActive() const { return m_conflictActive; }
+  void setConflictActive(bool value);
+  float conflictHeightMm() const { return m_conflictHeightMm; }
+  void setConflictHeightMm(float value);
 
   int gizmoMode() const { return m_gizmoMode; }
   void setGizmoMode(int value);
@@ -1237,6 +1243,8 @@ private:
   float m_markerY = 0.f;
   float m_markerZ = 0.f;
   bool m_showMarker = true;
+  bool m_conflictActive = false;
+  float m_conflictHeightMm = 0.f;
   bool m_showSelectedOutline = true;
   int m_gizmoMode = GizmoMove;
   QString m_sidebarField;

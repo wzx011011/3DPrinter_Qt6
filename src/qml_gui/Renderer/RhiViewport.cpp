@@ -901,6 +901,22 @@ void RhiViewport::setShowMarker(bool value)
   update();
 }
 
+void RhiViewport::setConflictActive(bool value)
+{
+  if (m_conflictActive == value)
+    return;
+  m_conflictActive = value;
+  update();
+}
+
+void RhiViewport::setConflictHeightMm(float value)
+{
+  if (qFuzzyCompare(m_conflictHeightMm, value))
+    return;
+  m_conflictHeightMm = value;
+  update();
+}
+
 void RhiViewport::setGizmoMode(int value)
 {
   if (m_gizmoMode == value)

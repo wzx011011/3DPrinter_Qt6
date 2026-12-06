@@ -22,6 +22,10 @@
 //     FilamentId stays internal, so neither gets a row.
 //   - EGCodeExtrusionRole:  libvgcode/include/Types.hpp:131-157 (canonical Qt6 index)
 
+#ifdef HAS_LIBSLIC3R
+#include <libslic3r/GCode/GCodeProcessor.hpp>
+#endif
+
 #include <QDir>
 #include <QFile>
 #include <QString>
@@ -30,6 +34,7 @@
 #include <QtTest>
 #include <cstring>
 
+#include "core/services/PreviewRenderPackage.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 #include "core/viewmodels/PreviewViewModel.h"
@@ -90,6 +95,8 @@ private slots:
   // invalidation, and zero-reparse multi-plate switching.
   void test_plate_preview_cache_lru_eviction_and_file_invalidation();
   void test_multi_plate_switch_hits_preview_cache_without_text_reparse();
+  void test_conflict_result_propagates_to_package_and_viewmodel();
+  void test_move_slider_and_stats_chart_sync_contract();
 
 private:
   QString fixturePath() const;
@@ -1454,6 +1461,111 @@ void PreviewParserTests::test_multi_plate_switch_hits_preview_cache_without_text
     QFile::remove(plate0Path);
   if (QFileInfo::exists(plate1Path))
     QFile::remove(plate1Path);
+}
+
+void PreviewParserTests::test_conflict_result_propagates_to_package_and_viewmodel()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Requires HAS_LIBSLIC3R");
+#else
+  using MoveVertex = Slic3r::GCodeProcessorResult::MoveVertex;
+  Slic3r::GCodeProcessorResult result;
+  result.moves.reserve(3);
+
+  MoveVertex m0;
+  m0.type = Slic3r::EMoveType::Travel;
+  m0.position = Slic3r::Vec3f(0.0f, 0.0f, 0.2f);
+  m0.print_z = 0.2f;
+  m0.layer_id = 0;
+  result.moves.push_back(m0);
+
+  MoveVertex m1;
+  m1.type = Slic3r::EMoveType::Extrude;
+  m1.extrusion_role = Slic3r::erExternalPerimeter;
+  m1.position = Slic3r::Vec3f(20.0f, 0.0f, 0.2f);
+  m1.print_z = 0.2f;
+  m1.delta_extruder = 1.0f;
+  m1.width = 0.45f;
+  m1.height = 0.2f;
+  m1.feedrate = 60.0f;
+  m1.layer_id = 0;
+  result.moves.push_back(m1);
+
+  MoveVertex m2 = m1;
+  m2.position = Slic3r::Vec3f(20.0f, 20.0f, 0.4f);
+  m2.print_z = 0.4f;
+  m2.layer_id = 1;
+  result.moves.push_back(m2);
+
+  // Case 1: layer = -1 forces Z-to-layer resolution against pkg->layerZs.
+  result.conflict_result =
+      Slic3r::ConflictResult("PartA", "PartB", 0.35, this, this);
+
+  auto pkg = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(result, {});
+  QVERIFY(pkg);
+  QVERIFY(pkg->conflictInfo.valid);
+  QCOMPARE(pkg->conflictInfo.objName1, QStringLiteral("PartA"));
+  QCOMPARE(pkg->conflictInfo.objName2, QStringLiteral("PartB"));
+  QVERIFY(qFuzzyCompare(pkg->conflictInfo.heightMm, 0.35f));
+  QCOMPARE(pkg->conflictInfo.layer, 1);
+
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY(preview.loadFromProcessorResult(result, {}));
+  QVERIFY(preview.hasConflict());
+  QCOMPARE(preview.conflictObjectName1(), QStringLiteral("PartA"));
+  QCOMPARE(preview.conflictObjectName2(), QStringLiteral("PartB"));
+  QCOMPARE(preview.conflictLayer(), 1);
+  QVERIFY(preview.conflictMessage().contains(QStringLiteral("PartA")));
+  QVERIFY(preview.conflictMessage().contains(QStringLiteral("PartB")));
+  QVERIFY(preview.warningSummary().contains(QStringLiteral("PartA")));
+
+  preview.setLayerRange(0, 0);
+  QCOMPARE(preview.currentLayerMax(), 0);
+  preview.jumpToConflictLayer();
+  QCOMPARE(preview.currentLayerMax(), 1);
+
+  // Case 2: empty _objName1 (wipe tower) + explicit layer = 0.
+  result.conflict_result =
+      Slic3r::ConflictResult("", "PartB", 0.20, nullptr, this);
+  result.conflict_result->layer = 0;
+  QVERIFY(preview.loadFromProcessorResult(result, {}));
+  QVERIFY(preview.hasConflict());
+  QCOMPARE(preview.conflictLayer(), 0);
+  QVERIFY(preview.conflictMessage().contains(QStringLiteral("PartB")));
+  QVERIFY(!preview.conflictMessage().startsWith(QStringLiteral("检测到打印冲突： 与")));
+#endif
+}
+
+void PreviewParserTests::test_move_slider_and_stats_chart_sync_contract()
+{
+  const QDir rootDir(QStringLiteral(QT_TESTCASE_SOURCEDIR));
+  auto readRel = [&rootDir](const QString &rel) -> QString {
+    QFile f(rootDir.filePath(rel));
+    return f.open(QIODevice::ReadOnly | QIODevice::Text) ? QString::fromUtf8(f.readAll()) : QString();
+  };
+
+  const QString moveSlider = readRel(QStringLiteral("src/qml_gui/components/MoveSlider.qml"));
+  QVERIFY(!moveSlider.isEmpty());
+  QVERIFY(moveSlider.contains(QStringLiteral("function syncFromVm()")));
+  QVERIFY(moveSlider.contains(QStringLiteral("function onCursorChanged()")));
+  QVERIFY(!moveSlider.contains(QStringLiteral("value: root.previewVm ? root.previewVm.currentMove : 0")));
+
+  const QString statsPanel = readRel(QStringLiteral("src/qml_gui/components/StatsPanel.qml"));
+  QVERIFY(statsPanel.contains(QStringLiteral("id: layerTimeCanvas")));
+  QVERIFY(statsPanel.contains(QStringLiteral("layerTimeAt(")));
+  QVERIFY(statsPanel.contains(QStringLiteral("layerTimeLabel(")));
+
+  const QString previewPage = readRel(QStringLiteral("src/qml_gui/pages/PreviewPage.qml"));
+  const QString plater = readRel(QStringLiteral("src/qml_gui/pages/Plater.qml"));
+  const QString rail = readRel(QStringLiteral("src/qml_gui/components/PreviewLayerRail.qml"));
+  QVERIFY(previewPage.contains(QStringLiteral("id: conflictBanner")));
+  QVERIFY(previewPage.contains(QStringLiteral("jumpToConflictLayer()")));
+  QVERIFY(previewPage.contains(QStringLiteral("conflictActive:")));
+  QVERIFY(plater.contains(QStringLiteral("conflictActive:")));
+  QVERIFY(plater.contains(QStringLiteral("conflictHeightMm:")));
+  QVERIFY(rail.contains(QStringLiteral("id: conflictLayerBadge")));
 }
 
 QTEST_MAIN(PreviewParserTests)

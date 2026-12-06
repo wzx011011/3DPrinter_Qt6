@@ -365,6 +365,7 @@ private:
   // showMarker is true. The properties already existed on RhiViewport but the
   // renderer never consumed them; this closes the gap.
   bool uploadToolMarkerBuffer(QRhiResourceUpdateBatch *updates);
+  bool uploadConflictPlaneBuffer(QRhiResourceUpdateBatch *updates);
 
   QVector<Vertex> buildSceneVertices(const QList<PrepareSceneData::Vertex> &source) const;
   QVector<Vertex> buildModelVertices(const QList<PrepareSceneData::ModelVertex> &source) const;
@@ -1127,6 +1128,17 @@ private:
   float m_lastMarkerX = std::numeric_limits<float>::lowest();
   float m_lastMarkerY = std::numeric_limits<float>::lowest();
   float m_lastMarkerZ = std::numeric_limits<float>::lowest();
+  std::unique_ptr<QRhiBuffer> m_conflictPlaneFillBuffer;
+  quint32 m_conflictPlaneFillBufferBytes = 0;
+  quint32 m_conflictPlaneFillVertexCount = 0;
+  std::unique_ptr<QRhiBuffer> m_conflictPlaneLineBuffer;
+  quint32 m_conflictPlaneLineBufferBytes = 0;
+  quint32 m_conflictPlaneLineVertexCount = 0;
+  bool m_conflictPlaneBufferUploaded = false;
+  bool m_conflictActive = false;
+  float m_conflictHeightMm = 0.f;
+  bool m_lastConflictActive = false;
+  float m_lastConflictHeightMm = std::numeric_limits<float>::lowest();
 
   // Cache for computePreviewDrawRanges — the function is called every render
   // frame but its inputs (layer range, moveEnd, role visibility, span set)

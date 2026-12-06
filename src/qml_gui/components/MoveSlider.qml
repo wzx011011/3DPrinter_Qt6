@@ -119,7 +119,19 @@ Item {
                 from: 0
                 to: Math.max(0, root.totalMoves)
                 stepSize: 1
-                value: root.previewVm ? root.previewVm.currentMove : 0
+                // Keep slider synced with ViewModel without severing the binding on drag.
+                function syncFromVm() {
+                    if (!root.previewVm || pressed)
+                        return
+                    value = root.previewVm.currentMove
+                }
+                Component.onCompleted: syncFromVm()
+                onToChanged: syncFromVm()
+                onPressedChanged: if (!pressed) syncFromVm()
+                Connections {
+                    target: root.previewVm
+                    function onCursorChanged() { moveSlider.syncFromVm() }
+                }
                 enabled: root.previewVm && root.totalMoves > 0
                 onMoved: if (root.previewVm) root.previewVm.setCurrentMove(Math.round(value))
             }

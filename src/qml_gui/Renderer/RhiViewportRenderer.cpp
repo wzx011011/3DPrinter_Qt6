@@ -733,6 +733,13 @@ void RhiViewportRenderer::releaseResources()
   m_toolMarkerBufferBytes = 0;
   m_toolMarkerVertexCount = 0;
   m_toolMarkerBufferUploaded = false;
+  m_conflictPlaneFillBuffer.reset();
+  m_conflictPlaneFillBufferBytes = 0;
+  m_conflictPlaneFillVertexCount = 0;
+  m_conflictPlaneLineBuffer.reset();
+  m_conflictPlaneLineBufferBytes = 0;
+  m_conflictPlaneLineVertexCount = 0;
+  m_conflictPlaneBufferUploaded = false;
   m_renderPassDescriptor = nullptr;
   m_modelVertexBufferUploaded = false;
   m_uploadedRecomposeGeneration = -1;

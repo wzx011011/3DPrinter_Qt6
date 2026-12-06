@@ -327,12 +327,36 @@ Item {
                 }
 
                 Label {
-                    visible: root.previewVm && root.previewVm.layerTimeCount() > 1
+                    visible: root.previewVm && root.previewVm.layerTimeCount() > 0
                     text: qsTr("层时间分布")
                     color: Theme.textSecondary
                     font.pixelSize: Theme.fontSizeSM
                     font.bold: true
                     Layout.topMargin: 2
+                }
+
+                StatRow {
+                    visible: root.previewVm && root.previewVm.layerTimeCount() > 0
+                    label: qsTr("当前层耗时")
+                    value: {
+                        if (!root.previewVm || root.previewVm.layerTimeCount() <= 0)
+                            return "--"
+                        const idx = Math.max(0, Math.min(root.previewVm.currentLayerMax,
+                                                         root.previewVm.layerTimeCount() - 1))
+                        return root.previewVm.layerTimeAt(idx).toFixed(1) + "s"
+                    }
+                }
+
+                StatRow {
+                    visible: root.previewVm && root.previewVm.layerTimeCount() > 0
+                    label: qsTr("累计耗时")
+                    value: {
+                        if (!root.previewVm || root.previewVm.layerTimeCount() <= 0)
+                            return "--"
+                        const idx = Math.max(0, Math.min(root.previewVm.currentLayerMax,
+                                                         root.previewVm.layerTimeCount() - 1))
+                        return root.previewVm.layerTimeLabel(idx)
+                    }
                 }
 
                 RowLayout {
@@ -343,6 +367,107 @@ Item {
                     StatPill { label: qsTr("最短"); value: root.previewVm ? root.previewVm.minLayerTime().toFixed(1) + "s" : "--" }
                     StatPill { label: qsTr("平均"); value: root.previewVm ? root.previewVm.avgLayerTime().toFixed(1) + "s" : "--" }
                     StatPill { label: qsTr("最长"); value: root.previewVm ? root.previewVm.maxLayerTime().toFixed(1) + "s" : "--" }
+                }
+
+                Rectangle {
+                    id: layerTimeChartCard
+                    visible: root.previewVm && root.previewVm.layerTimeCount() > 1
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 68
+                    radius: Theme.radiusSM
+                    color: Theme.bgFloating
+                    border.width: 1
+                    border.color: Theme.borderSubtle
+                    clip: true
+
+                    Canvas {
+                        id: layerTimeCanvas
+                        anchors.fill: parent
+                        anchors.margins: 4
+
+                        Connections {
+                            target: root.previewVm ? root.previewVm : null
+                            function onLayerRangeChanged() { layerTimeCanvas.requestPaint() }
+                            function onStatisticsAndLegendChanged() { layerTimeCanvas.requestPaint() }
+                        }
+                        Component.onCompleted: requestPaint()
+                        onWidthChanged: requestPaint()
+                        onHeightChanged: requestPaint()
+
+                        onPaint: {
+                            const ctx = getContext("2d")
+                            ctx.clearRect(0, 0, width, height)
+                            if (!root.previewVm)
+                                return
+                            const count = root.previewVm.layerTimeCount()
+                            const maxT = root.previewVm.maxLayerTime()
+                            if (count <= 0 || maxT <= 0 || width <= 2 || height <= 2)
+                                return
+                            const lo = root.previewVm.currentLayerMin
+                            const hi = root.previewVm.currentLayerMax
+                            const bars = Math.min(count, Math.max(1, Math.floor(width / 2)))
+                            const stepX = width / bars
+                            const barW = Math.max(1, stepX - 0.5)
+                            for (let b = 0; b < bars; ++b) {
+                                const startIdx = Math.floor((b * count) / bars)
+                                const endIdx = Math.max(startIdx + 1, Math.floor(((b + 1) * count) / bars))
+                                let peak = 0
+                                let inRange = false
+                                let isTop = false
+                                for (let idx = startIdx; idx < endIdx; ++idx) {
+                                    const t = root.previewVm.layerTimeAt(idx)
+                                    if (t > peak) peak = t
+                                    if (idx >= lo && idx <= hi) inRange = true
+                                    if (idx === hi) isTop = true
+                                }
+                                const h = Math.max(2, (peak / maxT) * (height - 2))
+                                if (isTop) {
+                                    ctx.fillStyle = Theme.accentLight
+                                } else if (inRange) {
+                                    ctx.fillStyle = Theme.accent
+                                } else {
+                                    ctx.globalAlpha = 0.35
+                                    ctx.fillStyle = Theme.textTertiary
+                                }
+                                ctx.fillRect(b * stepX, height - h, barW, h)
+                                ctx.globalAlpha = 1.0
+                            }
+                            if (root.previewVm.hasConflict && root.previewVm.conflictLayer >= 0) {
+                                const cx = (root.previewVm.conflictLayer / Math.max(1, count - 1)) * (width - 2)
+                                ctx.fillStyle = Theme.statusError
+                                ctx.fillRect(cx, 0, 2, height)
+                            }
+                        }
+                    }
+
+                    MouseArea {
+                        id: layerChartMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        readonly property int hoveredLayer: {
+                            if (!root.previewVm || root.previewVm.layerTimeCount() <= 0 || width <= 0)
+                                return -1
+                            const count = root.previewVm.layerTimeCount()
+                            return Math.max(0, Math.min(count - 1, Math.floor((mouseX / width) * count)))
+                        }
+                        onClicked: {
+                            if (!root.previewVm || hoveredLayer < 0)
+                                return
+                            root.previewVm.setLayerRange(root.previewVm.singleLayer ? hoveredLayer : 0,
+                                                         hoveredLayer)
+                        }
+                        ToolTip.visible: containsMouse && hoveredLayer >= 0
+                        ToolTip.delay: 200
+                        ToolTip.text: {
+                            if (!root.previewVm || hoveredLayer < 0)
+                                return ""
+                            return qsTr("第 %1 层: %2s (累计 %3)")
+                                .arg(hoveredLayer + 1)
+                                .arg(root.previewVm.layerTimeAt(hoveredLayer).toFixed(1))
+                                .arg(root.previewVm.layerTimeLabel(hoveredLayer))
+                        }
+                    }
                 }
                 }
             }

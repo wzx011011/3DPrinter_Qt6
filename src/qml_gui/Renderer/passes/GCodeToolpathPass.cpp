@@ -98,6 +98,13 @@ void RhiViewportRenderer::resetPreviewGpuState(bool keepCpuStaging)
   m_previewCapBufferBytes = 0;
   m_previewCapVertices.clear();
   m_previewCapMoveEnd = -1;
+  m_conflictPlaneFillBuffer.reset();
+  m_conflictPlaneFillBufferBytes = 0;
+  m_conflictPlaneFillVertexCount = 0;
+  m_conflictPlaneLineBuffer.reset();
+  m_conflictPlaneLineBufferBytes = 0;
+  m_conflictPlaneLineVertexCount = 0;
+  m_conflictPlaneBufferUploaded = false;
   m_previewLastUploadMs = -1;
   m_previewLastFrameMs = -1;
   m_previewFirstFrameMs = -1;
@@ -106,7 +113,8 @@ void RhiViewportRenderer::resetPreviewGpuState(bool keepCpuStaging)
   // registry channels so the next frame re-stages them (the old code relied
   // on the preview branch re-checking the flags every frame).
   m_prepareScene.markDirty(PrepareSceneData::DirtyPreviewSegment
-                           | PrepareSceneData::DirtyPreviewCap);
+                           | PrepareSceneData::DirtyPreviewCap
+                           | PrepareSceneData::DirtyToolMarker);
 
   if (!keepCpuStaging) {
     m_previewInstancedMode = false;
@@ -872,6 +880,70 @@ bool RhiViewportRenderer::uploadToolMarkerBuffer(QRhiResourceUpdateBatch *update
   return true;
 }
 
+bool RhiViewportRenderer::uploadConflictPlaneBuffer(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr)
+    return false;
+  if (m_conflictPlaneBufferUploaded)
+    return true;
+  if (!m_conflictActive)
+  {
+    m_conflictPlaneBufferUploaded = true;
+    m_conflictPlaneFillVertexCount = 0;
+    m_conflictPlaneLineVertexCount = 0;
+    return true;
+  }
+
+  float minX = m_prepareScene.bedOriginX();
+  float maxX = minX + m_prepareScene.bedWidth();
+  float minZ = -m_prepareScene.bedOriginY() - m_prepareScene.bedDepth();
+  float maxZ = -m_prepareScene.bedOriginY();
+  if (m_previewSnapshot && m_previewSnapshot->package && m_previewSnapshot->package->hasSceneBounds)
+  {
+    const auto &pkg = *m_previewSnapshot->package;
+    minX = pkg.sceneMinX - 4.0f;
+    maxX = pkg.sceneMaxX + 4.0f;
+    minZ = pkg.sceneMinZ - 4.0f;
+    maxZ = pkg.sceneMaxZ + 4.0f;
+  }
+  const float y = m_conflictHeightMm;
+
+  const GizmoVertex fillVerts[6] = {
+      {minX, y, minZ, 0.95f, 0.22f, 0.22f, 0.22f},
+      {maxX, y, minZ, 0.95f, 0.22f, 0.22f, 0.22f},
+      {maxX, y, maxZ, 0.95f, 0.22f, 0.22f, 0.22f},
+      {minX, y, minZ, 0.95f, 0.22f, 0.22f, 0.22f},
+      {maxX, y, maxZ, 0.95f, 0.22f, 0.22f, 0.22f},
+      {minX, y, maxZ, 0.95f, 0.22f, 0.22f, 0.22f},
+  };
+  const GizmoVertex lineVerts[8] = {
+      {minX, y, minZ, 1.0f, 0.28f, 0.28f, 0.90f},
+      {maxX, y, minZ, 1.0f, 0.28f, 0.28f, 0.90f},
+      {maxX, y, minZ, 1.0f, 0.28f, 0.28f, 0.90f},
+      {maxX, y, maxZ, 1.0f, 0.28f, 0.28f, 0.90f},
+      {maxX, y, maxZ, 1.0f, 0.28f, 0.28f, 0.90f},
+      {minX, y, maxZ, 1.0f, 0.28f, 0.28f, 0.90f},
+      {minX, y, maxZ, 1.0f, 0.28f, 0.28f, 0.90f},
+      {minX, y, minZ, 1.0f, 0.28f, 0.28f, 0.90f},
+  };
+
+  const quint32 fillBytes = quint32(sizeof(fillVerts));
+  const quint32 lineBytes = quint32(sizeof(lineVerts));
+  if (!ensureBuffer(m_conflictPlaneFillBuffer, fillBytes, m_conflictPlaneFillBufferBytes,
+                    QRhiBuffer::VertexBuffer))
+    return false;
+  if (!ensureBuffer(m_conflictPlaneLineBuffer, lineBytes, m_conflictPlaneLineBufferBytes,
+                    QRhiBuffer::VertexBuffer))
+    return false;
+
+  updates->uploadStaticBuffer(m_conflictPlaneFillBuffer.get(), 0, fillBytes, fillVerts);
+  updates->uploadStaticBuffer(m_conflictPlaneLineBuffer.get(), 0, lineBytes, lineVerts);
+  m_conflictPlaneFillVertexCount = 6;
+  m_conflictPlaneLineVertexCount = 8;
+  m_conflictPlaneBufferUploaded = true;
+  return true;
+}
+
 QVector<RhiViewportRenderer::PreviewDrawRange> RhiViewportRenderer::computePreviewDrawRanges() const
 {
   // Cache check: this function is called every render frame, but its inputs
@@ -1049,7 +1121,8 @@ public:
         }
       }
       if ((channels & PrepareSceneData::DirtyToolMarker)
-          && m_renderer.uploadToolMarkerBuffer(updates)) {
+          && m_renderer.uploadToolMarkerBuffer(updates)
+          && m_renderer.uploadConflictPlaneBuffer(updates)) {
         handled |= PrepareSceneData::DirtyToolMarker;
       }
     }
@@ -1123,6 +1196,21 @@ public:
         cb->draw(m_renderer.m_toolMarkerVertexCount);
       }
 
+      if (m_renderer.m_conflictActive && m_renderer.m_conflictPlaneFillBuffer
+          && m_renderer.m_conflictPlaneFillVertexCount > 0) {
+        m_renderer.setPipeline(cb, m_renderer.m_translucentFillPipeline.get(), m_renderer.m_srb.get());
+        const QRhiCommandBuffer::VertexInput conflictFillBinding(m_renderer.m_conflictPlaneFillBuffer.get(), 0);
+        cb->setVertexInput(0, 1, &conflictFillBinding);
+        cb->draw(m_renderer.m_conflictPlaneFillVertexCount);
+      }
+      if (m_renderer.m_conflictActive && m_renderer.m_conflictPlaneLineBuffer
+          && m_renderer.m_conflictPlaneLineVertexCount > 0) {
+        m_renderer.setPipeline(cb, m_renderer.m_translucentLinePipeline.get(), m_renderer.m_srb.get());
+        const QRhiCommandBuffer::VertexInput conflictLineBinding(m_renderer.m_conflictPlaneLineBuffer.get(), 0);
+        cb->setVertexInput(0, 1, &conflictLineBinding);
+        cb->draw(m_renderer.m_conflictPlaneLineVertexCount);
+      }
+
       m_renderer.m_previewLastFrameMs = m_renderer.m_previewFrameTimer.elapsed();
       if (!m_renderer.m_previewFirstFrameDone) {
         m_renderer.m_previewFirstFrameMs = m_renderer.m_previewLastFrameMs;
@@ -1185,6 +1273,21 @@ public:
       const QRhiCommandBuffer::VertexInput markerBinding(m_renderer.m_toolMarkerBuffer.get(), 0);
       cb->setVertexInput(0, 1, &markerBinding);
       cb->draw(m_renderer.m_toolMarkerVertexCount);
+    }
+
+    if (m_renderer.m_conflictActive && m_renderer.m_conflictPlaneFillBuffer
+        && m_renderer.m_conflictPlaneFillVertexCount > 0) {
+      m_renderer.setPipeline(cb, m_renderer.m_translucentFillPipeline.get());
+      const QRhiCommandBuffer::VertexInput conflictFillBinding(m_renderer.m_conflictPlaneFillBuffer.get(), 0);
+      cb->setVertexInput(0, 1, &conflictFillBinding);
+      cb->draw(m_renderer.m_conflictPlaneFillVertexCount);
+    }
+    if (m_renderer.m_conflictActive && m_renderer.m_conflictPlaneLineBuffer
+        && m_renderer.m_conflictPlaneLineVertexCount > 0) {
+      m_renderer.setPipeline(cb, m_renderer.m_translucentLinePipeline.get());
+      const QRhiCommandBuffer::VertexInput conflictLineBinding(m_renderer.m_conflictPlaneLineBuffer.get(), 0);
+      cb->setVertexInput(0, 1, &conflictLineBinding);
+      cb->draw(m_renderer.m_conflictPlaneLineVertexCount);
     }
 
     m_renderer.m_previewLastFrameMs = m_renderer.m_previewFrameTimer.elapsed();

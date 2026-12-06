@@ -103,6 +103,12 @@ class PreviewViewModel final : public QObject
   Q_PROPERTY(int toolChangeCount READ toolChangeCount NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QString avgSpeed READ avgSpeed NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QString estimatedCost READ estimatedCost NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(bool hasConflict READ hasConflict NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QString conflictObjectName1 READ conflictObjectName1 NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QString conflictObjectName2 READ conflictObjectName2 NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(double conflictHeightMm READ conflictHeightMm NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(int conflictLayer READ conflictLayer NOTIFY statisticsAndLegendChanged)
+  Q_PROPERTY(QString conflictMessage READ conflictMessage NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QStringList viewModes READ viewModes CONSTANT)
   Q_PROPERTY(int viewModeIndex READ viewModeIndex WRITE setViewModeIndex NOTIFY viewOptionsChanged)
   Q_PROPERTY(bool currentViewModeAvailable READ currentViewModeAvailable NOTIFY viewOptionsChanged)
@@ -297,6 +303,13 @@ public:
   int toolChangeCount() const { return toolChangeCount_; }
   QString avgSpeed() const { return avgSpeed_; }
   QString estimatedCost() const { return estimatedCost_; }
+  bool hasConflict() const { return hasConflict_; }
+  QString conflictObjectName1() const { return conflictObjectName1_; }
+  QString conflictObjectName2() const { return conflictObjectName2_; }
+  double conflictHeightMm() const { return conflictHeightMm_; }
+  int conflictLayer() const { return conflictLayer_; }
+  QString conflictMessage() const;
+  Q_INVOKABLE void jumpToConflictLayer();
   /// Per-role time breakdown aligned with upstream PrintEstimatedStatistics::roles_times.
   Q_INVOKABLE int roleTimeCount() const;
   Q_INVOKABLE QString roleTimeName(int i) const;
@@ -642,6 +655,11 @@ private:
   int toolChangeCount_ = 0;
   QString avgSpeed_ = QStringLiteral("--");
   QString estimatedCost_ = QStringLiteral("--");
+  bool hasConflict_ = false;
+  QString conflictObjectName1_;
+  QString conflictObjectName2_;
+  double conflictHeightMm_ = 0.0;
+  int conflictLayer_ = -1;
   int gcodeLineCount_ = 0;
   int currentGcodeLine_ = 0;
   int currentGcodeRowIndex_ = -1;

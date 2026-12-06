@@ -167,6 +167,8 @@ Item {
         markerX: root.previewVm ? root.previewVm.toolX : 0
         markerY: root.previewVm ? root.previewVm.toolY : 0
         markerZ: root.previewVm ? root.previewVm.toolZ : 0
+        conflictActive: root.hasPreviewData && root.previewVm ? root.previewVm.hasConflict : false
+        conflictHeightMm: root.previewVm ? root.previewVm.conflictHeightMm : 0
 
         // Assemble-mode bindings
         explosionRatio: root.editorVm ? root.editorVm.explosionRatio : 1.0

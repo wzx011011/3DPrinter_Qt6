@@ -138,6 +138,15 @@ struct PreviewToolChangePos
   int extruderId = 0;
 };
 
+struct PreviewConflictInfo
+{
+  bool valid = false;
+  QString objName1;
+  QString objName2;
+  float heightMm = 0.f;
+  int layer = -1;
+};
+
 struct PreviewSourceGcodeLine
 {
   int lineNumber = 0;
@@ -303,6 +312,7 @@ struct PreviewRenderPackage
   QString estimatedCost = QStringLiteral("--");
 
   QList<TickCode> tickMarks;
+  PreviewConflictInfo conflictInfo;
 
   // Pre-packed GCV1 payload built off-thread for the preferred view options
   // (populated lazily on demand when GPU instancing consumes segments directly).

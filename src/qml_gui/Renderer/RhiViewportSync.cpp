@@ -594,6 +594,17 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_prepareScene.markDirty(PrepareSceneData::DirtyToolMarker);
   }
 
+  m_conflictActive = viewport->m_conflictActive;
+  m_conflictHeightMm = viewport->m_conflictHeightMm;
+  if (m_conflictActive != m_lastConflictActive
+      || !qFuzzyCompare(m_conflictHeightMm, m_lastConflictHeightMm))
+  {
+    m_lastConflictActive = m_conflictActive;
+    m_lastConflictHeightMm = m_conflictHeightMm;
+    m_conflictPlaneBufferUploaded = false;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyToolMarker);
+  }
+
   // ── Phase 67: Gizmo state pipeline ──
   // Read gizmoMode/cutAxis/cutPosition from the viewport item and compute
   // gizmoCenter from the selected object's AABB. setGizmoMode already calls

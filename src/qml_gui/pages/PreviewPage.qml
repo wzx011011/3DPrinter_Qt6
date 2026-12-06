@@ -238,6 +238,8 @@ Item {
                             markerX: root.previewVm.toolX
                             markerY: root.previewVm.toolY
                             markerZ: root.previewVm.toolZ
+                            conflictActive: root.hasPreviewData && root.previewVm ? root.previewVm.hasConflict : false
+                            conflictHeightMm: root.previewVm ? root.previewVm.conflictHeightMm : 0
                         }
                     }
                 }
@@ -398,6 +400,45 @@ Item {
                                 font.pixelSize: Theme.fontSizeXS
                             }
                         }
+                    }
+                }
+            }
+
+            // Floating top-center collision warning banner when engine reports a conflict.
+            Rectangle {
+                id: conflictBanner
+                visible: root.hasPreviewData && root.previewVm && root.previewVm.hasConflict
+                anchors.top: parent.top
+                anchors.topMargin: 10
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Math.min(Math.max(280, parent.width - 560), conflictBannerRow.implicitWidth + 24)
+                height: 38
+                radius: Theme.radiusMD
+                color: Theme.bgFloating
+                border.width: 1.5
+                border.color: Theme.statusError
+                z: 4
+
+                RowLayout {
+                    id: conflictBannerRow
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 8
+                    spacing: 8
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: root.previewVm ? root.previewVm.conflictMessage : ""
+                        color: Theme.statusError
+                        font.pixelSize: Theme.fontSizeSM
+                        font.bold: true
+                        elide: Text.ElideRight
+                    }
+
+                    CxButton {
+                        text: qsTr("定位冲突层")
+                        compact: true
+                        onClicked: if (root.previewVm) root.previewVm.jumpToConflictLayer()
                     }
                 }
             }

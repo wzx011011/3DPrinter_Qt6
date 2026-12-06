@@ -1624,6 +1624,30 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
   if (!pkg->tickMarks.isEmpty())
     std::stable_sort(pkg->tickMarks.begin(), pkg->tickMarks.end());
 
+  if (result.conflict_result.has_value())
+  {
+    pkg->conflictInfo.valid = true;
+    pkg->conflictInfo.objName1 = QString::fromStdString(result.conflict_result->_objName1);
+    pkg->conflictInfo.objName2 = QString::fromStdString(result.conflict_result->_objName2);
+    pkg->conflictInfo.heightMm = float(result.conflict_result->_height);
+    int layerIdx = result.conflict_result->layer;
+    if (layerIdx < 0 || layerIdx >= pkg->layerCount)
+    {
+      layerIdx = -1;
+      for (int i = 0; i < pkg->layerZs.size(); ++i)
+      {
+        if (pkg->layerZs[i] >= pkg->conflictInfo.heightMm - 0.001f)
+        {
+          layerIdx = i;
+          break;
+        }
+      }
+      if (layerIdx < 0 && pkg->layerCount > 0)
+        layerIdx = pkg->layerCount - 1;
+    }
+    pkg->conflictInfo.layer = layerIdx;
+  }
+
   PreviewPackOptions prepack = packOptions;
   prepack.fullColor = true;
   prepack.currentMove = pkg->moveCount;
