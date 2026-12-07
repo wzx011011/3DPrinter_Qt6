@@ -1020,6 +1020,49 @@ bool PresetService::isBblVendorPreset(const QString &presetName) const
   return key.compare(QStringLiteral("BBL"), Qt::CaseInsensitive) == 0;
 }
 
+bool PresetService::printerSupportsWrappingDetection(const QString &presetName) const
+{
+  // Upstream DevPrinterConfigUtil::support_wrapping_detection(type_str)
+  // reads resources/printers/<type_str>.json ["00.00.00.00"]
+  // .support_wrapping_detection (DevConfigUtil.h). The Qt join key is the
+  // device profile display_name, which equals the preset printer_model.
+  const QVariant rawModel = presetValue(presetName, QStringLiteral("printer_model"));
+  QString model;
+  if (rawModel.typeId() == QMetaType::Type::QVariantList)
+    model = rawModel.toList().value(0).toString();
+  else if (rawModel.typeId() == QMetaType::Type::QStringList)
+    model = rawModel.toStringList().value(0);
+  else
+    model = rawModel.toString();
+  if (model.isEmpty())
+    return false;
+  if (m_wrappingDetectionByModel.contains(model))
+    return m_wrappingDetectionByModel.value(model);
+
+  bool supported = false;
+  const QString profilesDir = resolveProfilesDir();
+  if (!profilesDir.isEmpty())
+  {
+    const QString printersDir = QFileInfo(profilesDir).absolutePath() + QStringLiteral("/printers");
+    const QStringList files = QDir(printersDir).entryList({QStringLiteral("*.json")}, QDir::Files);
+    for (const QString &fileName : files)
+    {
+      QFile file(printersDir + QLatin1Char('/') + fileName);
+      if (!file.open(QIODevice::ReadOnly))
+        continue;
+      const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+      const QJsonObject inner = doc.object().value(QStringLiteral("00.00.00.00")).toObject();
+      if (inner.value(QStringLiteral("display_name")).toString() == model)
+      {
+        supported = inner.value(QStringLiteral("support_wrapping_detection")).toBool(false);
+        break;
+      }
+    }
+  }
+  m_wrappingDetectionByModel.insert(model, supported);
+  return supported;
+}
+
 bool PresetService::presetHasCaliLines(const QString &presetName) const
 {
   // Upstream Preset::has_cali_lines (Preset.cpp:754-761): only specific BBL

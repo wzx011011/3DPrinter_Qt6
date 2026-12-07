@@ -62,6 +62,7 @@ void SliceConfigBuilder::injectPresetConfig(Slic3r::DynamicPrintConfig &config,
         break;
       }
       case QMetaType::QVariantList:
+      case QMetaType::QStringList:
       {
         const auto list = value.toList();
         if (list.isEmpty())
@@ -91,6 +92,33 @@ void SliceConfigBuilder::injectPresetConfig(Slic3r::DynamicPrintConfig &config,
               setOk = true;
               break;
             }
+          }
+        }
+        // Int vectors (including ConfigOptionEnumsGeneric, derived from
+        // Ints): assign numeric elements directly. deserialize_strict
+        // expects enum NAMES and clears the vector when fed numeric tokens,
+        // which later crashes engine variant resolution (get_at on empty).
+        if (auto *intsOpt = dynamic_cast<Slic3r::ConfigOptionInts *>(opt))
+        {
+          std::vector<int> parsed;
+          parsed.reserve(list.size());
+          bool allInt = true;
+          for (const auto &item : list)
+          {
+            bool ok = false;
+            const int v = item.toInt(&ok);
+            if (!ok)
+            {
+              allInt = false;
+              break;
+            }
+            parsed.push_back(v);
+          }
+          if (allInt)
+          {
+            intsOpt->values = parsed;
+            setOk = true;
+            break;
           }
         }
         if (auto *stringsOpt = dynamic_cast<Slic3r::ConfigOptionStrings *>(opt))
@@ -208,37 +236,110 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
   if (!inputs.mergedPresetConfig.isEmpty())
     injectPresetConfig(config, inputs.mergedPresetConfig);
 
-  // Multi-filament composition aligned with upstream PresetBundle::full_fff_config.
-  if (inputs.filamentSlotValues.size() > 1
-      && inputs.filamentSlotValues.size() == inputs.filamentSlotNames.size())
+  // Multi-filament composition mirrors upstream PresetBundle::full_fff_config
+  // with apply_extruder=false (PresetBundle.cpp full_fff_config else-branch):
+  // per-slot values are APPENDED (concatenated), so a filament preset that
+  // carries per-variant vectors (filament_options_with_variant, e.g.
+  // nozzle_temperature [Standard, HighFlow]) keeps every variant column.
+  // Slic3r::Print::apply then resolves variants per filament
+  // (update_values_to_printer_extruders_for_multiple_filaments, PrintApply.cpp)
+  // using filament_map / filament_volume_map / filament_self_index composed
+  // below. Runs for a single slot as well: its variant vectors must reach
+  // Print::apply intact instead of collapsing to the merged scalar.
+  if (!inputs.filamentSlotValues.isEmpty())
   {
     const int slotCount = inputs.filamentSlotValues.size();
     std::vector<Slic3r::DynamicPrintConfig> slotConfigs(size_t(slotCount), config);
     for (int i = 0; i < slotCount; ++i)
       injectPresetConfig(slotConfigs[size_t(i)], inputs.filamentSlotValues.at(i));
+
+    // Per-slot variant counts drive filament_self_index (upstream:
+    // filament_variant_count from each preset's filament_extruder_variant).
+    std::vector<int> variantCounts(size_t(slotCount), 1);
+    for (int i = 0; i < slotCount; ++i)
+    {
+      if (const auto *variants =
+              slotConfigs[size_t(i)].option<Slic3r::ConfigOptionStrings>(
+                  "filament_extruder_variant", false))
+        variantCounts[size_t(i)] = std::max(1, int(variants->size()));
+    }
+
     for (const std::string &key : Slic3r::Preset::filament_options())
     {
       if (key == "compatible_prints" || key == "compatible_printers"
           || key == "compatible_prints_condition" || key == "compatible_printers_condition"
           || key == "inherits")
         continue;
-      auto *dst = dynamic_cast<Slic3r::ConfigOptionVectorBase *>(config.option(key, false));
+      Slic3r::ConfigOption *rawDst = config.option(key, false);
+      if (!rawDst)
+        continue;
+      if (rawDst->is_scalar())
+      {
+        if (const Slic3r::ConfigOption *src = slotConfigs.front().option(key, false))
+          rawDst->set(src);
+        continue;
+      }
+      auto *dst = dynamic_cast<Slic3r::ConfigOptionVectorBase *>(rawDst);
       if (!dst)
         continue;
-      std::vector<const Slic3r::ConfigOption *> perSlot(size_t(slotCount), nullptr);
+      // Pre-check every slot source before clearing the destination so a
+      // missing source leaves the merged value intact for this key.
       bool complete = true;
       for (int i = 0; i < slotCount; ++i)
-      {
-        perSlot[size_t(i)] = slotConfigs[size_t(i)].option(key, false);
-        complete = complete && perSlot[size_t(i)] != nullptr;
-      }
-      if (complete)
-        dst->set(perSlot);
+        complete = complete && slotConfigs[size_t(i)].option(key, false) != nullptr;
+      if (!complete)
+        continue;
+      dst->clear();
+      for (int i = 0; i < slotCount; ++i)
+        dst->append(slotConfigs[size_t(i)].option(key, false));
     }
+
+    // filament_self_index: one entry per composed variant column, holding the
+    // 1-based slot that contributed it (upstream apply_extruder=false tail).
+    std::vector<int> selfIndex;
+    for (int i = 0; i < slotCount; ++i)
+      for (int v = 0; v < variantCounts[size_t(i)]; ++v)
+        selfIndex.push_back(i + 1);
+    config.set_key_value("filament_self_index", new Slic3r::ConfigOptionInts(selfIndex));
+
+    // filament_map: slot i prints through extruder min(i+1, extruder_count),
+    // preserving a correctly-sized map already carried by the merged config
+    // (upstream GUI maintains the map per slot assignment, Plater.cpp).
+    int extruderCount = 1;
+    if (const auto *nozzleDiameter =
+            config.option<Slic3r::ConfigOptionFloats>("nozzle_diameter", false))
+      extruderCount = std::max(1, int(nozzleDiameter->size()));
+    std::vector<int> filamentMap;
+    if (const auto *existing =
+            config.option<Slic3r::ConfigOptionInts>("filament_map", false))
+      filamentMap = existing->values;
+    if (int(filamentMap.size()) != slotCount)
+    {
+      // No correctly-sized authored map: slot i prints through extruder
+      // i+1 (the sidebar slot order), clamped to the printer's extruders.
+      filamentMap.assign(size_t(slotCount), 1);
+      for (int i = 0; i < slotCount; ++i)
+        filamentMap[size_t(i)] = std::min(i + 1, extruderCount);
+    }
+    for (int &entry : filamentMap)
+      entry = std::clamp(entry, 1, extruderCount);
+    config.set_key_value("filament_map", new Slic3r::ConfigOptionInts(filamentMap));
+
+    // filament_volume_map: honor an existing correctly-sized map, else the
+    // upstream Standard default per slot.
+    std::vector<int> volumeMap(size_t(slotCount), 0);
+    if (const auto *existing =
+            config.option<Slic3r::ConfigOptionInts>("filament_volume_map", false);
+        existing && int(existing->values.size()) == slotCount)
+      volumeMap = existing->values;
+    config.set_key_value("filament_volume_map", new Slic3r::ConfigOptionInts(volumeMap));
+
     std::vector<std::string> names;
     names.reserve(size_t(slotCount));
-    for (const QString &name : inputs.filamentSlotNames)
-      names.push_back(name.toStdString());
+    for (int i = 0; i < slotCount; ++i)
+      names.push_back(i < inputs.filamentSlotNames.size()
+                          ? inputs.filamentSlotNames.at(i).toStdString()
+                          : std::string());
     config.set_key_value("filament_settings_id", new Slic3r::ConfigOptionStrings(names));
   }
 
@@ -254,6 +355,54 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
   // Merge full per-plate overrides on top of preset config.
   if (inputs.plateDynamicConfig && !inputs.plateDynamicConfig->empty())
     config.apply(*inputs.plateDynamicConfig);
+
+  // nozzle_volume_type sync (upstream PresetBundle::update_nozzle_volume_type
+  // / reset_default_nozzle_volume_type, PresetBundle.cpp): the project-level
+  // per-extruder nozzle types start from the printer preset's
+  // default_nozzle_volume_type. Presets rarely carry nozzle_volume_type
+  // itself, so derive it here or Print::apply variant resolution would read
+  // the single Standard default for every extruder.
+  {
+    int extruderCount = 1;
+    if (const auto *nozzleDiameter =
+            config.option<Slic3r::ConfigOptionFloats>("nozzle_diameter", false))
+      extruderCount = std::max(1, int(nozzleDiameter->size()));
+    auto *nozzleTypes =
+        config.option<Slic3r::ConfigOptionEnumsGeneric>("nozzle_volume_type", false);
+    if (nozzleTypes && int(nozzleTypes->values.size()) < extruderCount)
+    {
+      std::vector<int> synced;
+      if (const auto *defaults = config.option<Slic3r::ConfigOptionEnumsGeneric>(
+              "default_nozzle_volume_type", false))
+        synced = defaults->values;
+      const int standard = int(Slic3r::nvtStandard);
+      synced.resize(size_t(extruderCount), standard);
+      nozzleTypes->values = synced;
+    }
+  }
+
+  // Clamp per-feature filament selectors to the authored slot range
+  // (upstream full_fff_config tail): support/wipe selectors clamp into
+  // [0, num_filaments], per-feature ids reset to 0 (Default) when out of it.
+  if (!inputs.filamentSlotValues.isEmpty())
+  {
+    const int slotCount = inputs.filamentSlotValues.size();
+    for (const char *key : {"support_filament", "support_interface_filament", "wipe_tower_filament"})
+    {
+      if (auto *opt = config.option<Slic3r::ConfigOptionInt>(key, false))
+        opt->value = std::clamp(opt->value, 0, slotCount);
+    }
+    for (const char *key : {"outer_wall_filament_id", "inner_wall_filament_id",
+                            "sparse_infill_filament_id", "internal_solid_filament_id",
+                            "top_surface_filament_id", "bottom_surface_filament_id"})
+    {
+      if (auto *opt = config.option<Slic3r::ConfigOptionInt>(key, false))
+      {
+        if (opt->value < 0 || opt->value > slotCount)
+          opt->value = 0;
+      }
+    }
+  }
 
   // Translate 3MF printable_area into engine bed_shape when present.
   if (const auto *printableArea =
