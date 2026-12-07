@@ -1731,11 +1731,12 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
       stem = OWzx::GCodeExportService::sanitizeFileStem(QFileInfo(projectService_->sourceFilePath()).completeBaseName());
   }
 
-  QList<OWzx::GCodePlateExportJob> jobs;
+  QList<QPair<int, OWzx::GCodePlateExportJob>> indexedJobs;
   qInfo("[SliceService] export all start dir=%s base=%s storedPlates=%d",
         dir.absolutePath().toUtf8().constData(),
         stem.toUtf8().constData(),
         int(plateResults_.size()));
+  int brokenPlateIndex = -1;
   for (auto it = plateResults_.constBegin(); it != plateResults_.constEnd(); ++it)
   {
     const int plateIndex = plateIndexForResultKey(it.key());
@@ -1744,13 +1745,77 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
     if (projectService_ && (projectService_->isPlateLocked(plateIndex) || !projectService_->isPlatePrintable(plateIndex)))
       continue;
     if (it->outputPath.isEmpty())
+    {
+      // A ready, printable plate whose stored result carries no G-code file
+      // is a broken result, not a plate to skip silently: reporting success
+      // would leave the user with a missing plate file unnoticed.
+      brokenPlateIndex = plateIndex;
       continue;
+    }
 
     OWzx::GCodePlateExportJob job;
     job.sourceAbs = it->outputPath;
     job.targetAbs = dir.filePath(
         OWzx::GCodeExportService::ensureGcodeSuffix(QStringLiteral("%1_plate%2").arg(stem).arg(plateIndex + 1)));
-    jobs.append(job);
+    indexedJobs.append({plateIndex, job});
+  }
+
+  // Copy in plate order (plateResults_ is keyed by stable print identity, so
+  // its iteration order is not the plate order after a reorder). A
+  // deterministic order makes the partial-artifact set on a mid-batch
+  // failure deterministic too: plates before the failing one are exported,
+  // the failing and later plates are not.
+  std::stable_sort(indexedJobs.begin(), indexedJobs.end(),
+                   [](const QPair<int, OWzx::GCodePlateExportJob> &a,
+                      const QPair<int, OWzx::GCodePlateExportJob> &b) { return a.first < b.first; });
+  QList<OWzx::GCodePlateExportJob> jobs;
+  jobs.reserve(indexedJobs.size());
+  for (const auto &indexed : indexedJobs)
+    jobs.append(indexed.second);
+
+  if (brokenPlateIndex >= 0)
+  {
+    setExportStatus(State::Completed, progress_,
+                    QObject::tr("No G-code result for plate %1").arg(brokenPlateIndex + 1));
+    OWzx::GCodeExportService::logExportFailure(QStringLiteral("all"), QString{}, cleanDirectory, statusLabel_);
+    emit exportFailed(statusLabel_);
+    return false;
+  }
+
+  // Pre-validate every job synchronously so detectable failures (missing or
+  // empty source, directory/colliding/same-as-source target) are
+  // all-or-nothing: no plate file is created before the worker launches.
+  // Mid-copy I/O failures remain possible and stop the batch at the failing
+  // plate via exportFailed, with earlier plates already exported.
+  {
+    QStringList seenTargets;
+    for (const OWzx::GCodePlateExportJob &job : jobs)
+    {
+      const QFileInfo srcInfo(job.sourceAbs);
+      const QFileInfo targetInfo(job.targetAbs);
+      QString reason;
+      if (!srcInfo.exists() || !srcInfo.isFile())
+        reason = QObject::tr("G-code source file does not exist");
+      else if (srcInfo.size() <= 0)
+        reason = QObject::tr("G-code source file is empty");
+      else if (targetInfo.exists() && targetInfo.isDir())
+        reason = QObject::tr("G-code export target is a directory");
+      else if (OWzx::GCodeExportService::comparablePath(srcInfo) ==
+               OWzx::GCodeExportService::comparablePath(targetInfo))
+        reason = QObject::tr("Choose a different G-code export path");
+      const QString comparableTarget = OWzx::GCodeExportService::comparablePath(targetInfo);
+      if (reason.isEmpty() && seenTargets.contains(comparableTarget))
+        reason = QObject::tr("G-code export targets collide");
+      seenTargets.append(comparableTarget);
+      if (!reason.isEmpty())
+      {
+        setExportStatus(State::Completed, progress_, reason);
+        OWzx::GCodeExportService::logExportFailure(
+            QStringLiteral("all"), job.sourceAbs, job.targetAbs, reason);
+        emit exportFailed(reason);
+        return false;
+      }
+    }
   }
 
   if (jobs.isEmpty())

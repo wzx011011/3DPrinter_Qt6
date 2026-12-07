@@ -7,7 +7,9 @@
 //   build/E2EWorkflowTests_autogen/timestamp
 // before rebuilding, otherwise the new slot silently does not execute.
 #include <QSignalSpy>
+#include <QCryptographicHash>
 #include <QDir>
+#include <QStorageInfo>
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QTemporaryFile>
@@ -15,6 +17,7 @@
 #include <QtTest>
 #include <cstring>
 
+#include "core/services/GCodeExportService.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
@@ -126,6 +129,8 @@ private slots:
   void test_plate_deletion_releases_persistent_print_entry();
   void test_cancelled_slice_restart_rebuilds_persistent_print();
   void test_slice_all_stores_outputs_for_printable_unlocked_plates_only();
+  void test_export_all_plates_content_failure_and_cross_volume();
+  void test_gcode_batch_export_service_failure_semantics();
   // Phase 55-04 (GCODE-01/05): no-placeholder real-data path, reslice/export/
   // page-switch/slice-failed/slice-result-cleared/plate-switch-invalid
   // payload-survival and reset invariants.
@@ -1698,6 +1703,259 @@ void E2EWorkflowTests::test_slice_all_stores_outputs_for_printable_unlocked_plat
     QFile::remove(plate0Path);
   if (QFileInfo::exists(plate1Path))
     QFile::remove(plate1Path);
+}
+
+// 4.3/5.1: real all-plate G-code export behavior. Two plates are sliced with
+// different layer heights so their G-code bytes differ; the export must then
+// be verified per plate by content hash (a swapped or truncated copy fails),
+// the artifact set in the target directory must be exact (no temp leftovers),
+// pre-validation failures must be all-or-nothing, and a second volume must
+// work when the host has one.
+void E2EWorkflowTests::test_export_all_plates_content_failure_and_cross_volume()
+{
+  const auto hashFile = [](const QString &path) -> QByteArray {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+      return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(&f);
+    return hash.result();
+  };
+  const auto dirListing = [](const QString &path) -> QStringList {
+    QStringList entries = QDir(path).entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+    entries.sort();
+    return entries;
+  };
+
+  ProjectService project;
+  SliceService slice(&project);
+
+  QVERIFY(project.loadFile(kStlPath));
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(loadSpy.isValid());
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY2(loadSpy.takeFirst().at(0).toBool(), "model import should complete successfully");
+
+  QVERIFY2(project.clonePlate(0), "clonePlate should create a second plate");
+  QCOMPARE(project.plateCount(), 2);
+
+  applyMinimalPrinterConfig(slice, project);
+  ensureModelOnBed(project);
+
+  // Plate 0 at the default layer height.
+  QVERIFY(project.setCurrentPlateIndex(0));
+  QSignalSpy finished0(&slice, &SliceService::sliceFinished);
+  QSignalSpy failed0(&slice, &SliceService::sliceFailed);
+  QVERIFY(finished0.isValid() && failed0.isValid());
+  slice.startSlice(QStringLiteral("exportall_plate0"));
+  QTRY_VERIFY_WITH_TIMEOUT(finished0.count() > 0 || failed0.count() > 0, 120000);
+  E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("export-all plate 0 seed"), finished0, failed0);
+  const QString src0 = slice.plateOutputPath(0);
+  QVERIFY2(QFileInfo::exists(src0) && QFileInfo(src0).size() > 0,
+           qPrintable(QStringLiteral("plate 0 source G-code should exist: %1").arg(src0)));
+
+  // Plate 1 at a different layer height so its bytes differ from plate 0;
+  // only then can a per-plate hash check catch a target-name swap.
+  {
+    QHash<QString, QVariant> cfg;
+    cfg.insert(QStringLiteral("printable_height"), 250.0);
+    cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+    cfg.insert(QStringLiteral("layer_height"), 0.30);
+    slice.setMergedPresetConfig(cfg);
+  }
+  QVERIFY(project.setCurrentPlateIndex(1));
+  QSignalSpy finished1(&slice, &SliceService::sliceFinished);
+  QSignalSpy failed1(&slice, &SliceService::sliceFailed);
+  QVERIFY(finished1.isValid() && failed1.isValid());
+  slice.startSlice(QStringLiteral("exportall_plate1"));
+  QTRY_VERIFY_WITH_TIMEOUT(finished1.count() > 0 || failed1.count() > 0, 120000);
+  E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("export-all plate 1 seed"), finished1, failed1);
+  const QString src1 = slice.plateOutputPath(1);
+  QVERIFY2(QFileInfo::exists(src1) && QFileInfo(src1).size() > 0,
+           qPrintable(QStringLiteral("plate 1 source G-code should exist: %1").arg(src1)));
+
+  const QByteArray hash0 = hashFile(src0);
+  const QByteArray hash1 = hashFile(src1);
+  QVERIFY(!hash0.isEmpty() && !hash1.isEmpty());
+  QVERIFY2(hash0 != hash1,
+           "plate sources must differ byte-wise (layer height changed) for the swap check to mean anything");
+
+  // Happy path: exact artifact set, per-plate content, completion signals.
+  {
+    QTemporaryDir outDir(QDir::tempPath() + QStringLiteral("/owzx_export_all_content_XXXXXX"));
+    QVERIFY2(outDir.isValid(), "temporary all-plate export directory should be available");
+    QSignalSpy finishedSpy(&slice, &SliceService::exportFinished);
+    QSignalSpy failedSpy(&slice, &SliceService::exportFailed);
+    QVERIFY(finishedSpy.isValid() && failedSpy.isValid());
+    QVERIFY2(slice.exportAllPlateGCodeToDirectory(outDir.path(), QStringLiteral("allx")),
+             "all-plate export should be accepted");
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() >= 2, 30000);
+    QTRY_VERIFY_WITH_TIMEOUT(!slice.exportBusy(), 30000);
+    QVERIFY2(failedSpy.isEmpty(),
+             qPrintable(QStringLiteral("all-plate export must not fail: %1")
+                            .arg(failedSpy.isEmpty() ? QString() : failedSpy.constFirst().at(0).toString())));
+    QCOMPARE(dirListing(outDir.path()),
+             QStringList({QStringLiteral("allx_plate1.gcode"), QStringLiteral("allx_plate2.gcode")}));
+    QCOMPARE(hashFile(outDir.filePath(QStringLiteral("allx_plate1.gcode"))), hash0);
+    QCOMPARE(hashFile(outDir.filePath(QStringLiteral("allx_plate2.gcode"))), hash1);
+  }
+
+  // Pre-validation failure: plate 2's target path is occupied by a directory.
+  // The batch must be refused synchronously and create nothing at all.
+  {
+    QTemporaryDir outDir(QDir::tempPath() + QStringLiteral("/owzx_export_all_blocked_XXXXXX"));
+    QVERIFY2(outDir.isValid(), "temporary blocked export directory should be available");
+    QVERIFY2(QDir(outDir.path()).mkdir(QStringLiteral("allx_plate2.gcode")),
+             "blocking directory should be creatable");
+    QSignalSpy failedSpy(&slice, &SliceService::exportFailed);
+    QVERIFY(failedSpy.isValid());
+    QVERIFY2(!slice.exportAllPlateGCodeToDirectory(outDir.path(), QStringLiteral("allx")),
+             "a directory occupying a plate target must refuse the whole batch");
+    QTRY_VERIFY_WITH_TIMEOUT(failedSpy.count() > 0, 5000);
+    QCOMPARE(dirListing(outDir.path()), QStringList({QStringLiteral("allx_plate2.gcode")}));
+  }
+
+  // Target is a regular file, not a directory: refused, file untouched.
+  {
+    QTemporaryDir outDir(QDir::tempPath() + QStringLiteral("/owzx_export_all_file_XXXXXX"));
+    QVERIFY2(outDir.isValid(), "temporary export directory should be available");
+    const QString fileTarget = outDir.filePath(QStringLiteral("not_a_dir"));
+    {
+      QFile f(fileTarget);
+      QVERIFY2(f.open(QIODevice::WriteOnly | QIODevice::Truncate), "blocker file should be writable");
+      f.write("keep me");
+    }
+    QSignalSpy failedSpy(&slice, &SliceService::exportFailed);
+    QVERIFY(failedSpy.isValid());
+    QVERIFY2(!slice.exportAllPlateGCodeToDirectory(fileTarget, QStringLiteral("allx")),
+             "a regular file as export directory must be refused");
+    QTRY_VERIFY_WITH_TIMEOUT(failedSpy.count() > 0, 5000);
+    QCOMPARE(hashFile(fileTarget).size(), 32);
+    QCOMPARE(QFileInfo(fileTarget).size(), qint64(7));
+  }
+
+  // Cross-volume: when the host exposes a second writable volume, the
+  // chunked copy must land there byte-identically (QSaveFile staging is
+  // volume-local, so a rename-based copy would fail here).
+  {
+    const QString tempDevice = QStorageInfo(QDir::tempPath()).device();
+    QStringList volumeCandidates;
+#ifdef Q_OS_WIN
+    for (const QFileInfo &drive : QDir::drives())
+      volumeCandidates.append(drive.absoluteFilePath());
+#else
+    const QDir volumes(QStringLiteral("/Volumes"));
+    for (const QString &entry : volumes.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+      volumeCandidates.append(volumes.filePath(entry));
+#endif
+    // First different-device volume that accepts a temp dir wins; volumes
+    // that reject creation (read-only recovery volumes, the sealed system
+    // volume) are passed over, not fatal.
+    QTemporaryDir *crossDir = nullptr;
+    for (const QString &candidate : volumeCandidates)
+    {
+      if (QStorageInfo(candidate).device() == tempDevice)
+        continue;
+      auto *attempt = new QTemporaryDir(QDir(candidate).filePath(QStringLiteral("owzx_export_xvol_XXXXXX")));
+      if (attempt->isValid())
+      {
+        crossDir = attempt;
+        break;
+      }
+      delete attempt;
+    }
+    if (crossDir == nullptr)
+    {
+      qInfo("[E2E] no writable second volume on this host; cross-volume export subcase skipped");
+    }
+    else
+    {
+      QVERIFY2(QStorageInfo(crossDir->path()).device() != tempDevice,
+               "cross-volume fixture must really be on a different device");
+      QSignalSpy finishedSpy(&slice, &SliceService::exportFinished);
+      QVERIFY(finishedSpy.isValid());
+      QVERIFY2(slice.exportAllPlateGCodeToDirectory(crossDir->path(), QStringLiteral("allx")),
+               "cross-volume all-plate export should be accepted");
+      QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() >= 2, 30000);
+      QTRY_VERIFY_WITH_TIMEOUT(!slice.exportBusy(), 30000);
+      QCOMPARE(hashFile(QDir(crossDir->path()).filePath(QStringLiteral("allx_plate1.gcode"))), hash0);
+      QCOMPARE(hashFile(QDir(crossDir->path()).filePath(QStringLiteral("allx_plate2.gcode"))), hash1);
+      delete crossDir;
+    }
+  }
+
+  if (QFileInfo::exists(src0))
+    QFile::remove(src0);
+  if (QFileInfo::exists(src1))
+    QFile::remove(src1);
+}
+
+// 4.3: batch copy failure/cancel semantics at the service layer. A missing
+// middle source stops the batch at that plate (earlier plates exported,
+// later plates untouched, no staging leftovers); a pre-set cancel flag
+// exports nothing.
+void E2EWorkflowTests::test_gcode_batch_export_service_failure_semantics()
+{
+  QTemporaryDir root(QDir::tempPath() + QStringLiteral("/owzx_batch_semantics_XXXXXX"));
+  QVERIFY2(root.isValid(), "temporary batch fixture directory should be available");
+  const auto writeFile = [&root](const QString &name, const QByteArray &bytes) -> QString {
+    const QString path = QDir(root.path()).filePath(name);
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+      return {};
+    f.write(bytes);
+    f.close();
+    return path;
+  };
+  const QByteArray payloadA = QByteArray(150000, 'A') + "plate-one";
+  const QByteArray payloadC = QByteArray(150000, 'C') + "plate-three";
+  const QString srcA = writeFile(QStringLiteral("a.gcode"), payloadA);
+  const QString srcC = writeFile(QStringLiteral("c.gcode"), payloadC);
+  QVERIFY(!srcA.isEmpty() && !srcC.isEmpty());
+
+  const QString missing = QDir(root.path()).filePath(QStringLiteral("missing.gcode"));
+  const QString tgtA = QDir(root.path()).filePath(QStringLiteral("out_plate1.gcode"));
+  const QString tgtB = QDir(root.path()).filePath(QStringLiteral("out_plate2.gcode"));
+  const QString tgtC = QDir(root.path()).filePath(QStringLiteral("out_plate3.gcode"));
+
+  const QList<OWzx::GCodePlateExportJob> jobs = {
+      {srcA, tgtA},
+      {missing, tgtB},
+      {srcC, tgtC},
+  };
+  const auto cancelFlag = std::make_shared<std::atomic_bool>(false);
+  const OWzx::GCodeBatchExportOutcome outcome =
+      OWzx::GCodeExportService::copyPlateBatchChunked(jobs, cancelFlag, {});
+  QVERIFY2(!outcome.cancelled, "a missing source is a failure, not a cancellation");
+  QVERIFY2(!outcome.failureReason.isEmpty(), "batch failure must carry a reason");
+  QCOMPARE(outcome.failureSource, missing);
+  QCOMPARE(outcome.failureTarget, tgtB);
+  QCOMPARE(outcome.exportedPaths, QStringList({tgtA}));
+  QVERIFY2(QFileInfo::exists(tgtA), "plate before the failure stays exported");
+  QCOMPARE(QFileInfo(tgtA).size(), qint64(payloadA.size()));
+  {
+    QFile f(tgtA);
+    QVERIFY2(f.open(QIODevice::ReadOnly), "exported plate 1 should be readable");
+    QCOMPARE(f.readAll(), payloadA);
+  }
+  QVERIFY2(!QFileInfo::exists(tgtB), "the failing plate must not leave a target file");
+  QVERIFY2(!QFileInfo::exists(tgtC), "plates after the failure must not be attempted");
+  QStringList leftovers = QDir(root.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+  leftovers.sort();
+  QCOMPARE(leftovers,
+           QStringList({QStringLiteral("a.gcode"),
+                        QStringLiteral("c.gcode"),
+                        QStringLiteral("out_plate1.gcode")}));
+  QVERIFY2(QFileInfo::exists(srcA) && QFileInfo::exists(srcC), "batch export must preserve sources");
+
+  // Pre-cancelled batch: nothing is exported, outcome reports cancellation.
+  const auto cancelledFlag = std::make_shared<std::atomic_bool>(true);
+  const QString tgtA2 = QDir(root.path()).filePath(QStringLiteral("cancel_plate1.gcode"));
+  const OWzx::GCodeBatchExportOutcome cancelled =
+      OWzx::GCodeExportService::copyPlateBatchChunked({{srcA, tgtA2}}, cancelledFlag, {});
+  QVERIFY2(cancelled.cancelled, "pre-set cancel flag must report a cancelled batch");
+  QVERIFY2(cancelled.exportedPaths.isEmpty(), "cancelled batch must export nothing");
+  QVERIFY2(!QFileInfo::exists(tgtA2), "cancelled batch must not create the target");
 }
 
 // ── Phase 55-04 (GCODE-01/05): no-placeholder real-data path + payload-survival ──

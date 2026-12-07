@@ -96,6 +96,9 @@ private slots:
   void test_plate_preview_cache_lru_eviction_and_file_invalidation();
   void test_multi_plate_switch_hits_preview_cache_without_text_reparse();
   void test_conflict_result_propagates_to_package_and_viewmodel();
+  void test_conflict_layer_resolution_boundaries();
+  void test_layer_time_and_cumulative_semantics();
+  void test_playback_animation_behavior();
   void test_move_slider_and_stats_chart_sync_contract();
 
 private:
@@ -1536,6 +1539,198 @@ void PreviewParserTests::test_conflict_result_propagates_to_package_and_viewmode
   QVERIFY(preview.conflictMessage().contains(QStringLiteral("PartB")));
   QVERIFY(!preview.conflictMessage().startsWith(QStringLiteral("检测到打印冲突： 与")));
 #endif
+}
+
+// Conflict layer resolution boundaries (upstream libvgcode
+// Layers::get_layer_id_at, Layers.cpp:76-80, consumed at
+// GCodeViewer.cpp:1847): the conflict height resolves against the layer Z
+// table even when it lands exactly on a layer, below the first layer, or
+// above the top layer, and an out-of-range preset layer falls back to the
+// Z resolution. Displayed layer numbers are 1-based (conflictMessage).
+void PreviewParserTests::test_conflict_layer_resolution_boundaries()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Requires HAS_LIBSLIC3R");
+#else
+  using MoveVertex = Slic3r::GCodeProcessorResult::MoveVertex;
+  // GCodeProcessorResult is neither copyable nor movable (it owns a mutex),
+  // so the fixture fills an out-param in place.
+  const auto fillResult = [](Slic3r::GCodeProcessorResult &result, double height, int presetLayer) {
+    MoveVertex m0;
+    m0.type = Slic3r::EMoveType::Extrude;
+    m0.extrusion_role = Slic3r::erExternalPerimeter;
+    m0.position = Slic3r::Vec3f(0.0f, 0.0f, 0.2f);
+    m0.print_z = 0.2f;
+    m0.delta_extruder = 1.0f;
+    m0.width = 0.45f;
+    m0.height = 0.2f;
+    m0.feedrate = 60.0f;
+    m0.layer_id = 0;
+    result.moves.push_back(m0);
+    MoveVertex m1 = m0;
+    m1.position = Slic3r::Vec3f(20.0f, 0.0f, 0.2f);
+    result.moves.push_back(m1);
+    MoveVertex m2 = m0;
+    m2.position = Slic3r::Vec3f(20.0f, 20.0f, 0.4f);
+    m2.print_z = 0.4f;
+    m2.layer_id = 1;
+    result.moves.push_back(m2);
+    result.conflict_result = Slic3r::ConflictResult("PartA", "PartB", height, nullptr, nullptr);
+    result.conflict_result->layer = presetLayer;
+  };
+
+  const auto packageLayerFor = [&fillResult](double height, int presetLayer) {
+    Slic3r::GCodeProcessorResult result;
+    fillResult(result, height, presetLayer);
+    auto pkg = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(result, {});
+    return pkg ? pkg->conflictInfo.layer : -999;
+  };
+
+  // Exactly on the second layer's Z.
+  QCOMPARE(packageLayerFor(0.40, -1), 1);
+  // Between layers resolves to the next layer up.
+  QCOMPARE(packageLayerFor(0.35, -1), 1);
+  // Exactly on the first layer's Z.
+  QCOMPARE(packageLayerFor(0.20, -1), 0);
+  // Below the first layer clamps to layer 0.
+  QCOMPARE(packageLayerFor(0.05, -1), 0);
+  // Above the top layer clamps to the last layer.
+  QCOMPARE(packageLayerFor(0.99, -1), 1);
+  // An out-of-range preset layer falls back to Z resolution.
+  QCOMPARE(packageLayerFor(0.20, 99), 0);
+
+  // The view model surfaces the same layer and a 1-based message number.
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  Slic3r::GCodeProcessorResult vmResult;
+  fillResult(vmResult, 0.40, -1);
+  QVERIFY(preview.loadFromProcessorResult(vmResult, {}));
+  QVERIFY(preview.hasConflict());
+  QCOMPARE(preview.conflictLayer(), 1);
+  QVERIFY2(preview.conflictMessage().contains(QStringLiteral("2")),
+           "conflict message must show the 1-based layer number");
+#endif
+}
+
+// Layer time semantics (upstream IMSlider::SetLayersTimes converts per-layer
+// times to cumulative m_layers_times, IMSlider.cpp:327-356; the tick tooltip
+// reads the cumulative value above the tick). OWzx keeps per-layer seconds
+// in the package and sums on demand: layerTimeAt is per-layer,
+// layerTimeCumulative(layer) is the elapsed time at the end of that layer.
+void PreviewParserTests::test_layer_time_and_cumulative_semantics()
+{
+  const auto tmp = writeTempGcode(QStringLiteral(
+      "T0\nG28\n"
+      ";LAYER:0\n;TYPE:Outer wall\n"
+      "G1 X10 Y10 Z0.2 F3000\n"
+      "G1 X60 Y10 E2.5 F1800\n"
+      "G1 X60 Y60 E5.0 F1800\n"
+      ";LAYER:1\n;TYPE:Outer wall\n"
+      "G1 X10 Y60 Z0.4 E7.5 F1800\n"
+      "G1 X10 Y10 E10.0 F1800\n"
+      ";LAYER:2\n;TYPE:Outer wall\n"
+      "G1 X60 Y10 Z0.6 E12.5 F1800\n"
+      "G1 X60 Y60 E15.0 F1800\n"));
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY2(preview.loadGCodeForPreview(tmp.path), "layer-time gcode should parse");
+  QCOMPARE(preview.layerCount(), 3);
+  QCOMPARE(preview.layerTimeCount(), 3);
+
+  for (int layer = 0; layer < 3; ++layer)
+    QVERIFY2(preview.layerTimeAt(layer) > 0.0f,
+             qPrintable(QStringLiteral("layer %1 must carry a positive print time").arg(layer)));
+
+  QVERIFY(qFuzzyCompare(preview.layerTimeCumulative(0), preview.layerTimeAt(0)));
+  QVERIFY(qFuzzyCompare(preview.layerTimeCumulative(1),
+                        preview.layerTimeAt(0) + preview.layerTimeAt(1)));
+  const float total = preview.layerTimeAt(0) + preview.layerTimeAt(1) + preview.layerTimeAt(2);
+  QVERIFY2(qFuzzyCompare(preview.layerTimeCumulative(2), total),
+           "cumulative time at the last layer must equal the sum of per-layer times");
+  QVERIFY(preview.layerTimeCumulative(1) >= preview.layerTimeCumulative(0));
+  QVERIFY(preview.layerTimeCumulative(2) >= preview.layerTimeCumulative(1));
+
+  // Out-of-range behavior: per-layer reads are zero, cumulative clamps.
+  QCOMPARE(preview.layerTimeAt(-1), 0.0f);
+  QCOMPARE(preview.layerTimeAt(99), 0.0f);
+  QCOMPARE(preview.layerTimeCumulative(-1), 0.0f);
+  QVERIFY(qFuzzyCompare(preview.layerTimeCumulative(99), preview.layerTimeCumulative(2)));
+
+  float expectedMax = preview.layerTimeAt(0);
+  float expectedMin = preview.layerTimeAt(0);
+  for (int layer = 1; layer < 3; ++layer)
+  {
+    expectedMax = qMax(expectedMax, preview.layerTimeAt(layer));
+    expectedMin = qMin(expectedMin, preview.layerTimeAt(layer));
+  }
+  QVERIFY(qFuzzyCompare(preview.maxLayerTime(), expectedMax));
+  QVERIFY(qFuzzyCompare(preview.minLayerTime(), expectedMin));
+  const float avg = preview.avgLayerTime();
+  QVERIFY(avg >= expectedMin && avg <= expectedMax);
+
+  QVERIFY2(!preview.layerTimeLabel(2).isEmpty(), "cumulative label must render");
+  QVERIFY2(preview.layerZAt(0) < preview.layerZAt(2), "layer Z table must ascend");
+}
+
+// Playback behavior (OWzx-native: upstream GCodeViewer/IMSlider expose no
+// play/pause at all, IMSlider.hpp only stores the slider pointers). The
+// timer advances the move cursor inside the visible layer range, pause
+// freezes it, play at the end restarts from the range start, playback
+// stops itself at the end, and the speed multiplier clamps to [0.25, 8].
+void PreviewParserTests::test_playback_animation_behavior()
+{
+  QString gcode = QStringLiteral("T0\nG28\n;LAYER:0\n;TYPE:Outer wall\nG1 X10 Y10 Z0.2 F3000\n");
+  for (int i = 1; i <= 240; ++i)
+  {
+    const double x = 10.0 + (i % 50);
+    const double y = 10.0 + (i / 50);
+    gcode += QStringLiteral("G1 X%1 Y%2 E%3 F1800\n")
+                 .arg(x, 0, 'f', 1)
+                 .arg(y, 0, 'f', 1)
+                 .arg(i * 0.05, 0, 'f', 2);
+  }
+  const auto tmp = writeTempGcode(gcode);
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY2(preview.loadGCodeForPreview(tmp.path), "playback gcode should parse");
+  QVERIFY2(preview.moveCount() > 200, "playback fixture must carry enough moves to observe");
+  QVERIFY2(!preview.isPlaying(), "playback must start paused");
+
+  preview.setCurrentMove(0);
+  const int startMove = preview.currentMove();
+  preview.playAnimation();
+  QVERIFY2(preview.isPlaying(), "playAnimation must start the timer");
+  QTRY_VERIFY_WITH_TIMEOUT(preview.currentMove() > startMove, 5000);
+
+  preview.pauseAnimation();
+  QVERIFY2(!preview.isPlaying(), "pauseAnimation must stop the timer");
+  const int pausedMove = preview.currentMove();
+  QTest::qWait(200);
+  QCOMPARE(preview.currentMove(), pausedMove);
+
+  // Speed clamp, applied live even while paused.
+  preview.setPlaybackSpeed(100.0);
+  QVERIFY(qFuzzyCompare(preview.playbackSpeed(), 8.0));
+  preview.setPlaybackSpeed(0.01);
+  QVERIFY(qFuzzyCompare(preview.playbackSpeed(), 0.25));
+  preview.setPlaybackSpeed(1.0);
+  QVERIFY(qFuzzyCompare(preview.playbackSpeed(), 1.0));
+
+  // Play at the end restarts from the range start.
+  preview.setCurrentMove(preview.moveCount());
+  preview.playAnimation();
+  QVERIFY2(preview.isPlaying(), "replay must restart playback");
+  QVERIFY2(preview.currentMove() < preview.moveCount(),
+           "replay from the end must reset the cursor to the range start");
+
+  // Playback stops itself at the end of the range.
+  preview.setPlaybackSpeed(8.0);
+  QTRY_VERIFY_WITH_TIMEOUT(!preview.isPlaying(), 10000);
+  QVERIFY2(preview.currentMove() >= preview.moveCount() - 12,
+           "playback must stop at the end of the range, not mid-way");
 }
 
 void PreviewParserTests::test_move_slider_and_stats_chart_sync_contract()
