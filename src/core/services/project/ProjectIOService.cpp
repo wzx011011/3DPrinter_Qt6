@@ -502,7 +502,36 @@ bool ProjectService::loadFile(const QString &filePath)
       bool stepCancelled = false;
       Slic3r::Model loaded;
       if (isStepModelPath(localPath)) {
-        loaded = readStepModel(localPath, loadStrategy, stepPrompt, &stepCancelled);
+        // Upstream Plater::load_files wires the STEP progress dialog the
+        // same way: stage bases 5/30/60 interpolated by current/total
+        // within the stage (Plater.cpp step_percent), and the dialog's
+        // Cancel answers through the callback's cancel flag.
+        const Slic3r::ImportStepProgressFn stepProgressFn =
+            [receiver, cancelFlag](int stage, int current, int total, bool &cancel) {
+          cancel = cancelFlag && cancelFlag->load();
+          static const int stageBase[] = {5, 30, 60, 100};
+          const int clampedStage = qBound(0, stage, 2);
+          int progress = stageBase[clampedStage];
+          if (total > 0)
+            progress += (stageBase[clampedStage + 1] - stageBase[clampedStage]) * current / total;
+          progress = qBound(0, progress, 100);
+          if (!receiver)
+            return;
+          const QString stageText = clampedStage == 0 ? QObject::tr("读取 STEP 文件")
+                                    : clampedStage == 1 ? QObject::tr("构建实体")
+                                                        : QObject::tr("生成网格");
+          QMetaObject::invokeMethod(receiver, [receiver, progress, stageText]() {
+            if (!receiver)
+              return;
+            if (receiver->loadProgress_ != progress)
+            {
+              receiver->loadProgress_ = progress;
+              emit receiver->loadProgressChanged();
+            }
+            emit receiver->loadProgressUpdated(progress, stageText);
+          }, Qt::QueuedConnection);
+        };
+        loaded = readStepModel(localPath, loadStrategy, stepPrompt, &stepCancelled, stepProgressFn);
       } else if (!tryReadBinaryStlFast(localPath, loadStrategy, loaded, cancelFlag)) {
         if (cancelFlag && cancelFlag->load()) {
           loaded = Slic3r::Model();

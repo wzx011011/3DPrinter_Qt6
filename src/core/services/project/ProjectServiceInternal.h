@@ -111,7 +111,8 @@ bool hasRenderableTriangle(const Slic3r::ModelVolume *volume);
 bool isStepModelPath(const QString &path);
 Slic3r::Model readStepModel(const QString &path, Slic3r::LoadStrategy strategy,
                             const std::shared_ptr<StepMeshPrompt> &prompt,
-                            bool *userCancelled);
+                            bool *userCancelled,
+                            const Slic3r::ImportStepProgressFn &progressFn = nullptr);
 QList<MeshBatchIdentity> collectMeshBatchIdentities(const Slic3r::Model *model);
 Slic3r::Transform3d axesRotSlic3rToGl();
 QMatrix4x4 glWorldInstanceMatrix(const Slic3r::Transform3d &instanceMat,

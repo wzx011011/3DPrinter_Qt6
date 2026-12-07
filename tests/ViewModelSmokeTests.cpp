@@ -36,6 +36,7 @@
 #include <libslic3r/Format/STL.hpp>
 #include <libslic3r/Geometry/ConvexHull.hpp>
 #include "core/services/project/BinaryStlFastReader.h"
+#include "core/services/project/ProjectServiceInternal.h"
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/calib.hpp>
 #include <libslic3r/TriangleMesh.hpp>
@@ -470,6 +471,7 @@ private slots:
   void loadProjectReplacesPlateSequenceState();
   void loadProjectAcceptsCxprjAndFailedLoadKeepsScene();
   void stepFileImportsThroughOcct();
+  void stepImportProgressAndCancelReentry();
   void stepMeshPromptAppliesChoiceAndPersistsDefaults();
   void stepMeshPromptCancelAbortsImport();
   // Phase 138 (ASM-01): per-instance assemble transform survives a real 3MF
@@ -8210,6 +8212,106 @@ void ViewModelSmokeTests::stepMeshPromptCancelAbortsImport()
   QVERIFY(project.lastError().isEmpty());
   QCOMPARE(project.modelCount(), 0);
   QVERIFY(!prompt->active());
+#endif
+}
+
+void ViewModelSmokeTests::stepImportProgressAndCancelReentry()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("STEP import requires libslic3r");
+#else
+  const Slic3r::LoadStrategy strategy =
+      Slic3r::LoadStrategy::AddDefaultInstances | Slic3r::LoadStrategy::LoadModel;
+  auto prompt = std::make_shared<StepMeshPrompt>();  // no presenter: stored defaults, no dialog
+  const QString bigStepPath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+                                  .filePath(QStringLiteral("src/qml_gui/assets/calib/SpeedTestStructure.step"));
+  QVERIFY2(QFileInfo::exists(bigStepPath), "STEP progress fixture must exist");
+  const QString cubePath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+                               .filePath(QStringLiteral("tests/data/cube_10mm.step"));
+
+  // Progress callback is wired: the larger STEP reports its read/mesh
+  // stages (previously readStepModel passed nullptr for stepFn).
+  {
+    std::vector<int> stages;
+    bool cancelled = false;
+    const Slic3r::ImportStepProgressFn progress = [&stages](int stage, int, int, bool &) {
+      stages.push_back(stage);
+    };
+    Slic3r::Model model = OWzx::ProjectInternal::readStepModel(bigStepPath, strategy, prompt, &cancelled, progress);
+    QVERIFY(!model.objects.empty());
+    QVERIFY(!cancelled);
+    QVERIFY2(std::find(stages.begin(), stages.end(), 0) != stages.end(),
+             "READ_FILE stage progress must be reported");
+    // The mesh loop polls every 300 ms and reports GET_SOLID or GET_MESH
+    // depending on which sub-progress is active; require a later stage
+    // rather than one specific poll outcome.
+    QVERIFY2(std::find(stages.begin(), stages.end(), 1) != stages.end() ||
+                 std::find(stages.begin(), stages.end(), 2) != stages.end(),
+             "a post-read stage progress must be reported");
+  }
+
+  // Cancel through the progress callback aborts with an empty model, and a
+  // failed (corrupt) STEP does not poison the next import.
+  {
+    int calls = 0;
+    const Slic3r::ImportStepProgressFn cancelImmediately = [&calls](int, int, int, bool &cancel) {
+      ++calls;
+      cancel = true;
+    };
+    bool cancelled = false;
+    Slic3r::Model model = OWzx::ProjectInternal::readStepModel(bigStepPath, strategy, prompt, &cancelled, cancelImmediately);
+    QVERIFY2(calls >= 1, "progress callback must be invoked for the cancel to land");
+    QVERIFY(model.objects.empty());
+
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString corruptPath = temp.filePath(QStringLiteral("corrupt.step"));
+    QFile corrupt(corruptPath);
+    QVERIFY(corrupt.open(QIODevice::WriteOnly));
+    corrupt.write("this is not a STEP file");
+    corrupt.close();
+    try
+    {
+      Slic3r::Model corruptModel =
+          OWzx::ProjectInternal::readStepModel(corruptPath, strategy, prompt, &cancelled, nullptr);
+      QVERIFY(corruptModel.objects.empty());
+    }
+    catch (const std::exception &)
+    {
+      // A throw on malformed input is an acceptable failure shape too; the
+      // re-import below is what must still work.
+    }
+    Slic3r::Model recovered = OWzx::ProjectInternal::readStepModel(cubePath, strategy, prompt, &cancelled, nullptr);
+    QVERIFY2(!recovered.objects.empty(), "valid STEP must import after cancel + failure");
+  }
+
+  // Service level: cancel at the mesh dialog, then re-import the same file
+  // and accept — the prompt must ask again instead of staying cancelled.
+  {
+    const QStringList keys{QStringLiteral("enableStepMeshSetting")};
+    ScopedSettingsSnapshot snapshot(keys);
+    snapshot.clear();
+    ProjectService project;
+    StepMeshPrompt *servicePrompt = project.stepMeshPrompt();
+    servicePrompt->setPresenterAttached(true);
+    QSignalSpy dialogSpy(servicePrompt, &StepMeshPrompt::dialogRequested);
+    QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+
+    QVERIFY(project.loadFile(cubePath));
+    QTRY_COMPARE_WITH_TIMEOUT(dialogSpy.count(), 1, 20000);
+    QVERIFY(servicePrompt->finish(false, 0.003, 0.5, false, false, false));
+    QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 20000);
+    QVERIFY(!loadSpy.last().at(0).toBool());
+    QCOMPARE(project.modelCount(), 0);
+
+    dialogSpy.clear();
+    QVERIFY(project.loadFile(cubePath));
+    QTRY_COMPARE_WITH_TIMEOUT(dialogSpy.count(), 1, 20000);
+    QVERIFY(servicePrompt->finish(true, 0.003, 0.5, false, false, false));
+    QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 2, 20000);
+    QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(project.lastError()));
+    QVERIFY(project.modelCount() >= 1);
+  }
 #endif
 }
 

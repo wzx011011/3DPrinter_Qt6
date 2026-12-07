@@ -441,7 +441,8 @@ namespace OWzx::ProjectInternal
   // *userCancelled (upstream is_user_cancel: no error is reported).
   Slic3r::Model readStepModel(const QString &path, Slic3r::LoadStrategy strategy,
                               const std::shared_ptr<StepMeshPrompt> &prompt,
-                              bool *userCancelled)
+                              bool *userCancelled,
+                              const Slic3r::ImportStepProgressFn &progressFn)
   {
     if (userCancelled)
       *userCancelled = false;
@@ -461,7 +462,7 @@ namespace OWzx::ProjectInternal
       return 1;
     };
     return Slic3r::Model::read_from_step(path.toStdString(), strategy,
-                                         nullptr, nullptr, meshFn,
+                                         progressFn, nullptr, meshFn,
                                          defaults.linear, defaults.angle,
                                          defaults.splitCompound);
   }
