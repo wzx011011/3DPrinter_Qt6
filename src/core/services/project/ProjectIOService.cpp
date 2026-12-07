@@ -28,6 +28,7 @@
 #include <QVariant>
 #include <QSet>
 #include <QRegularExpression>
+#include <QStringDecoder>
 #include <QTextStream>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -91,6 +92,77 @@ using namespace OWzx::ProjectInternal;
 // thumbnails (open_zip_reader/close_zip_reader).
 namespace
 {
+  // ZIP entry names written by Chinese-Windows archivers carry GBK bytes
+  // without the UTF-8 flag (bit 11); miniz hands back the raw bytes, so a
+  // plain fromUtf8() mojibakes them and a later locate-by-name misses.
+  // Valid UTF-8 (flagged or not) decodes as UTF-8; anything else goes
+  // through GB18030, which covers the GBK/CP936 repertoire such archives use.
+  bool isValidUtf8ForArchiveName(const QByteArray &bytes)
+  {
+    const auto *p = reinterpret_cast<const unsigned char *>(bytes.constData());
+    const int n = bytes.size();
+    for (int i = 0; i < n;)
+    {
+      const unsigned char c = p[i];
+      if (c < 0x80)
+      {
+        ++i;
+        continue;
+      }
+      int extra = 0;
+      unsigned int codePoint = 0;
+      unsigned int minimum = 0;
+      if ((c & 0xE0) == 0xC0)
+      {
+        extra = 1;
+        codePoint = c & 0x1F;
+        minimum = 0x80;
+      }
+      else if ((c & 0xF0) == 0xE0)
+      {
+        extra = 2;
+        codePoint = c & 0x0F;
+        minimum = 0x800;
+      }
+      else if ((c & 0xF8) == 0xF0)
+      {
+        extra = 3;
+        codePoint = c & 0x07;
+        minimum = 0x10000;
+      }
+      else
+      {
+        return false;
+      }
+      if (i + extra >= n)
+        return false;
+      for (int k = 1; k <= extra; ++k)
+      {
+        if ((p[i + k] & 0xC0) != 0x80)
+          return false;
+        codePoint = (codePoint << 6) | (p[i + k] & 0x3F);
+      }
+      if (codePoint < minimum || codePoint > 0x10FFFF || (codePoint >= 0xD800 && codePoint <= 0xDFFF))
+        return false;
+      i += extra + 1;
+    }
+    return true;
+  }
+
+  QString decodeArchiveEntryName(const QByteArray &raw)
+  {
+    if (isValidUtf8ForArchiveName(raw))
+      return QString::fromUtf8(raw);
+    QStringDecoder gb18030(QStringLiteral("GB18030"));
+    if (gb18030.isValid())
+    {
+      const QString decoded = gb18030(raw);
+      if (!decoded.isEmpty())
+        return decoded;
+    }
+    return QString::fromUtf8(raw);
+  }
+
   // Extensions considered importable models inside an archive (upstream
   // FileArchiveDialog.cpp:218 regex ".*[.](stl|obj|amf|3mf|step|stp)",
   // std::regex::icase). Compared lower-case, dot included.
@@ -168,7 +240,7 @@ QStringList ProjectService::listArchiveEntries(const QString &archivePath)
     // Directory entries end with '/' and carry the directory attribute.
     if (stat.m_is_directory)
       continue;
-    const QString name = QString::fromUtf8(stat.m_filename);
+    const QString name = decodeArchiveEntryName(QByteArray(stat.m_filename));
     // Filter out macOS resource-fork entries (upstream FileArchiveDialog.cpp:228-230
     // skips every path starting with "__MACOSX").
     if (name.startsWith(QStringLiteral("__MACOSX")))
@@ -199,7 +271,25 @@ QString ProjectService::extractArchiveEntry(const QString &archivePath, const QS
   if (!Slic3r::open_zip_reader(&archive, QDir::toNativeSeparators(archivePath).toStdString()))
     return {};
   QString result;
-  const int index = mz_zip_reader_locate_file(&archive, entryName.toStdString().c_str(), nullptr, 0);
+  // Match on the decoded display name: a GBK-encoded entry's raw bytes
+  // never equal the UTF-8 bytes of its decoded QString name, so
+  // mz_zip_reader_locate_file() would miss it. Fall back to the raw locate
+  // for callers that pass an already-raw name.
+  int index = -1;
+  const mz_uint count = mz_zip_reader_get_num_files(&archive);
+  for (mz_uint i = 0; i < count; ++i)
+  {
+    mz_zip_archive_file_stat stat;
+    if (!mz_zip_reader_file_stat(&archive, i, &stat))
+      continue;
+    if (decodeArchiveEntryName(QByteArray(stat.m_filename)) == entryName)
+    {
+      index = int(i);
+      break;
+    }
+  }
+  if (index < 0)
+    index = mz_zip_reader_locate_file(&archive, entryName.toStdString().c_str(), nullptr, 0);
   if (index >= 0)
   {
     if (mz_zip_reader_extract_to_file(&archive, static_cast<mz_uint>(index),

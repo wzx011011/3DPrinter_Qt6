@@ -783,6 +783,7 @@ private slots:
   void deleteAndMergeFilamentSlotsRemapExtruders();
   void binaryStlPreservesHullSupportAfterRotation();
   void sharedMeshVolumeEditDetachesOnlyEditedVolume();
+  void archiveChineseEntryNamesListAndExtract();
   void requestExportPlateGCodeEmitsSignalAndExports();
   void wallLoopsSyncsWallCount();
   void printerExtruderCountResizesVectorsAndTabs();
@@ -13430,6 +13431,48 @@ void ViewModelSmokeTests::sharedMeshVolumeEditDetachesOnlyEditedVolume()
     QVERIFY((vol2->mesh().bounding_box().min.cast<double>() - siblingMeshMin.cast<double>()).cwiseAbs().maxCoeff() < 1e-6);
     QVERIFY((vol2->get_convex_hull().bounding_box().min.cast<double>() - siblingHullMin.cast<double>()).cwiseAbs().maxCoeff() < 1e-6);
   }
+}
+
+void ViewModelSmokeTests::archiveChineseEntryNamesListAndExtract()
+{
+  // Fixture (tests/data/archive_chinese_names.zip): one entry whose name is
+  // GBK bytes without the ZIP UTF-8 flag (Chinese-Windows archivers) and one
+  // UTF-8-flagged entry, both holding tests/data/test_model.stl. Listing
+  // must decode both names and extraction by the decoded name must find the
+  // entry (raw-byte locate would miss the GBK one).
+  const QString archivePath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+                                  .filePath(QStringLiteral("tests/data/archive_chinese_names.zip"));
+  QVERIFY2(QFileInfo::exists(archivePath), "Chinese-name archive fixture must exist");
+  const QString stlPath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+                              .filePath(QStringLiteral("tests/data/test_model.stl"));
+  QFile stlFile(stlPath);
+  QVERIFY(stlFile.open(QIODevice::ReadOnly));
+  const QByteArray stlBytes = stlFile.readAll();
+
+  ProjectService project;
+  const QStringList entries = project.listArchiveEntries(archivePath);
+  QVERIFY2(entries.contains(QStringLiteral("测试模型.stl")),
+           qPrintable(QStringLiteral("GBK entry listed as: %1").arg(entries.join(QLatin1Char(',')))));
+  QVERIFY(entries.contains(QStringLiteral("utf8模型.stl")));
+
+  QTemporaryDir temp;
+  QVERIFY(temp.isValid());
+  const QString extracted = project.extractArchiveEntry(archivePath, QStringLiteral("测试模型.stl"), temp.path());
+  QVERIFY2(!extracted.isEmpty(), "GBK-named entry must extract by its decoded name");
+  QCOMPARE(QFileInfo(extracted).fileName(), QStringLiteral("测试模型.stl"));
+  QFile extractedFile(extracted);
+  QVERIFY(extractedFile.open(QIODevice::ReadOnly));
+  QCOMPARE(extractedFile.readAll(), stlBytes);
+
+  const QString extractedUtf8 =
+      project.extractArchiveEntry(archivePath, QStringLiteral("utf8模型.stl"), temp.path());
+  QVERIFY(!extractedUtf8.isEmpty());
+  QCOMPARE(QFileInfo(extractedUtf8).fileName(), QStringLiteral("utf8模型.stl"));
+
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(extracted));
+  QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 30000);
+  QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(project.lastError()));
 }
 
 void ViewModelSmokeTests::requestExportPlateGCodeEmitsSignalAndExports()
