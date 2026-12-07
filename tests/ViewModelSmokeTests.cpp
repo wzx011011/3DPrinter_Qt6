@@ -782,6 +782,7 @@ private slots:
   void deleteSelectionDeletesSelectedVolumeOnly();
   void deleteAndMergeFilamentSlotsRemapExtruders();
   void binaryStlPreservesHullSupportAfterRotation();
+  void sharedMeshVolumeEditDetachesOnlyEditedVolume();
   void requestExportPlateGCodeEmitsSignalAndExports();
   void wallLoopsSyncsWallCount();
   void printerExtruderCountResizesVectorsAndTabs();
@@ -13347,6 +13348,88 @@ void ViewModelSmokeTests::binaryStlPreservesHullSupportAfterRotation()
   const auto center = object->instance_bounding_box(0).center();
   QVERIFY(std::abs(center.x() - 110.) < 1e-5);
   QVERIFY(std::abs(center.y() - 110.) < 1e-5);
+}
+
+void ViewModelSmokeTests::sharedMeshVolumeEditDetachesOnlyEditedVolume()
+{
+  // P3 regression: multi-color 3MF volumes created from one shared mesh also
+  // share one convex hull object (patch 0015, bbs_3mf.cpp). Editing only the
+  // first volume's mesh must refresh that volume's hull and footprint while
+  // leaving the unedited volume's mesh and hull untouched. Before the fix,
+  // set_mesh() on the non-deferred (3MF) path kept the stale shared hull, so
+  // the edited volume kept reporting the old footprint to arrangement and
+  // clearance checks.
+  auto sizeNear = [](const auto &size, double expected) {
+    return (size.template cast<double>() - Slic3r::Vec3d(expected, expected, expected)).cwiseAbs().maxCoeff() < 1e-4;
+  };
+  auto makeSharedPair = [](Slic3r::Model &model, bool centerGeometry) {
+    auto *object = model.add_object();
+    auto *vol1 = object->add_volume(Slic3r::make_cube(10., 10., 10.), Slic3r::ModelVolumeType::MODEL_PART,
+                                    centerGeometry);
+    vol1->calculate_convex_hull();
+    auto *vol2 = object->add_volume_with_shared_mesh(*vol1);
+    vol2->set_convex_hull(vol1->get_convex_hull_shared_ptr());
+    return std::pair(object, std::pair(vol1, vol2));
+  };
+
+  {
+    Slic3r::Model model;
+    const auto [object, volumes] = makeSharedPair(model, true);
+    auto *vol1 = volumes.first;
+    auto *vol2 = volumes.second;
+    QCOMPARE(vol1->mesh_ptr().get(), vol2->mesh_ptr().get());
+    QCOMPARE(&vol1->get_convex_hull(), &vol2->get_convex_hull());
+
+    Slic3r::TriangleMesh bigger = vol1->mesh();
+    bigger.scale(2.0f);
+    vol1->set_mesh(std::move(bigger));
+
+    QVERIFY(vol1->get_convex_hull_shared_ptr().get() != vol2->get_convex_hull_shared_ptr().get());
+    QVERIFY(sizeNear(vol1->mesh().bounding_box().size(), 20.));
+    QVERIFY(sizeNear(vol1->get_convex_hull().bounding_box().size(), 20.));
+    QVERIFY(sizeNear(vol2->mesh().bounding_box().size(), 10.));
+    QVERIFY(sizeNear(vol2->get_convex_hull().bounding_box().size(), 10.));
+
+    const auto &footprint = vol1->get_convex_hull_2d(Slic3r::Transform3d::Identity());
+    const auto footprintBox = footprint.bounding_box();
+    QVERIFY(std::abs(unscale_(footprintBox.max.x() - footprintBox.min.x()) - 20.) < 0.01);
+    QVERIFY(std::abs(unscale_(footprintBox.max.y() - footprintBox.min.y()) - 20.) < 0.01);
+    const auto objectHull = object->convex_hull_2d(Slic3r::Transform3d::Identity());
+    const auto objectBox = objectHull.bounding_box();
+    QVERIFY(std::abs(unscale_(objectBox.max.x() - objectBox.min.x()) - 20.) < 0.01);
+  }
+
+  {
+    // In-place geometric writes must detach the shared mesh/hull first:
+    // scaling or transforming one volume may not move its siblings.
+    Slic3r::Model model;
+    const auto [object, volumes] = makeSharedPair(model, true);
+    Q_UNUSED(object);
+    auto *vol1 = volumes.first;
+    auto *vol2 = volumes.second;
+    vol1->scale_geometry_after_creation(Slic3r::Vec3f(2.f, 2.f, 2.f));
+    QVERIFY(vol1->mesh_ptr().get() != vol2->mesh_ptr().get());
+    QVERIFY(sizeNear(vol1->mesh().bounding_box().size(), 20.));
+    QVERIFY(sizeNear(vol1->get_convex_hull().bounding_box().size(), 20.));
+    QVERIFY(sizeNear(vol2->mesh().bounding_box().size(), 10.));
+    QVERIFY(sizeNear(vol2->get_convex_hull().bounding_box().size(), 10.));
+
+  }
+
+  {
+    Slic3r::Model model;
+    const auto [object, volumes] = makeSharedPair(model, false);
+    Q_UNUSED(object);
+    auto *vol1 = volumes.first;
+    auto *vol2 = volumes.second;
+    const auto siblingMeshMin = vol2->mesh().bounding_box().min;
+    const auto siblingHullMin = vol2->get_convex_hull().bounding_box().min;
+    vol1->center_geometry_after_creation();
+    QVERIFY((vol1->mesh().bounding_box().min.cast<double>() - Slic3r::Vec3d(-5., -5., -5.)).cwiseAbs().maxCoeff() < 1e-4);
+    QVERIFY((vol1->get_convex_hull().bounding_box().min.cast<double>() - Slic3r::Vec3d(-5., -5., -5.)).cwiseAbs().maxCoeff() < 1e-4);
+    QVERIFY((vol2->mesh().bounding_box().min.cast<double>() - siblingMeshMin.cast<double>()).cwiseAbs().maxCoeff() < 1e-6);
+    QVERIFY((vol2->get_convex_hull().bounding_box().min.cast<double>() - siblingHullMin.cast<double>()).cwiseAbs().maxCoeff() < 1e-6);
+  }
 }
 
 void ViewModelSmokeTests::requestExportPlateGCodeEmitsSignalAndExports()
