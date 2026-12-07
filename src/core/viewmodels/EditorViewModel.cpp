@@ -1421,9 +1421,9 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
   // with full user-input reentrancy mid-import). The sequence now rides the
   // service's own terminal signal: this connection is registered AFTER the
   // loadFinished handler above, so each entry's post-load rebuild runs
-  // before the next entry is dispatched. Both outcomes (success and the
-  // failure/cancel delivery of loadFinished(false, ...)) advance the queue,
-  // matching the old bounded-wait behavior of moving on either way.
+  // before the next entry is dispatched. Success and plain failures advance
+  // the queue; a user cancel stops the sequence (upstream load_files returns
+  // on cancel instead of loading the remaining files).
   connect(projectService_, &ProjectService::loadFinished, this,
           [this](bool success, const QString &message)
           {
@@ -1432,6 +1432,14 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
               return;
             if (success)
               ++m_archiveImportedCount;
+            else if (projectService_->lastLoadWasCanceled())
+            {
+              // User cancelled this entry's load: stop the sequence instead
+              // of dispatching the remaining entries (upstream load_files
+              // returns on cancel), then allow a fresh import to start.
+              finishArchiveImportSequence();
+              return;
+            }
             startNextArchiveImport();
           });
 

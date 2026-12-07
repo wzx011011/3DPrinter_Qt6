@@ -472,6 +472,7 @@ private slots:
   void loadProjectAcceptsCxprjAndFailedLoadKeepsScene();
   void stepFileImportsThroughOcct();
   void stepImportProgressAndCancelReentry();
+  void loadFailureAndCancelAllowReimport();
   void stepMeshPromptAppliesChoiceAndPersistsDefaults();
   void stepMeshPromptCancelAbortsImport();
   // Phase 138 (ASM-01): per-instance assemble transform survives a real 3MF
@@ -13575,6 +13576,98 @@ void ViewModelSmokeTests::archiveChineseEntryNamesListAndExtract()
   QVERIFY(project.loadFile(extracted));
   QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 30000);
   QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(project.lastError()));
+}
+
+void ViewModelSmokeTests::loadFailureAndCancelAllowReimport()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("requires libslic3r");
+#else
+  const QString validStl = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+                               .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
+  QVERIFY2(QFileInfo::exists(validStl), "valid STL fixture must exist");
+
+  // Failure re-entry: a corrupt 3MF fails its load, resets the loading
+  // state, and the next import succeeds.
+  {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString corruptPath = temp.filePath(QStringLiteral("corrupt.3mf"));
+    QFile corrupt(corruptPath);
+    QVERIFY(corrupt.open(QIODevice::WriteOnly));
+    corrupt.write("definitely not a 3mf archive");
+    corrupt.close();
+
+    ProjectService project;
+    QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+    QVERIFY(project.loadFile(corruptPath));
+    QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 20000);
+    QVERIFY(!loadSpy.last().at(0).toBool());
+    QVERIFY(!project.loading());
+    QVERIFY(!project.lastLoadWasCanceled());
+
+    QVERIFY(project.loadFile(validStl));
+    QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 2, 30000);
+    QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(project.lastError()));
+    QVERIFY(project.modelCount() >= 1);
+  }
+
+  // Cancel re-entry: cancelling a large binary-STL load lands as a canceled
+  // (not failed) delivery, and the same project imports again afterwards.
+  {
+    const QString bigStl = QDir(QDir(QStringLiteral(QT_TESTCASE_BUILDDIR)))
+                               .filePath(QStringLiteral("perf_models/bench_sphere_2m.stl"));
+    if (QFileInfo::exists(bigStl))
+    {
+      ProjectService project;
+      QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+      QVERIFY(project.loadFile(bigStl));
+      project.cancelLoad();
+      QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 60000);
+      QVERIFY(!loadSpy.last().at(0).toBool());
+      QVERIFY2(project.lastLoadWasCanceled(), "cancelled load must be reported as canceled");
+      QVERIFY(!project.loading());
+
+      QVERIFY(project.loadFile(validStl));
+      QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 2, 30000);
+      QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(project.lastError()));
+      QVERIFY(!project.lastLoadWasCanceled());
+    }
+  }
+
+  // Archive queue: cancelling the first entry's STEP dialog stops the
+  // sequence (the STL entry is never dispatched), and a fresh archive
+  // import afterwards works.
+  {
+    const QStringList keys{QStringLiteral("enableStepMeshSetting")};
+    ScopedSettingsSnapshot snapshot(keys);
+    snapshot.clear();
+    const QString zipPath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+                                .filePath(QStringLiteral("tests/data/archive_step_then_stl.zip"));
+    QVERIFY2(QFileInfo::exists(zipPath), "STEP+STL archive fixture must exist");
+
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    StepMeshPrompt *prompt = project.stepMeshPrompt();
+    prompt->setPresenterAttached(true);
+    QSignalSpy dialogSpy(prompt, &StepMeshPrompt::dialogRequested);
+    QSignalSpy finishedSpy(&editor, &EditorViewModel::archiveImportFinished);
+
+    QVERIFY(editor.importArchiveEntries(zipPath, {QStringLiteral("cube.step"), QStringLiteral("model.stl")}));
+    QTRY_COMPARE_WITH_TIMEOUT(dialogSpy.count(), 1, 20000);
+    QVERIFY(prompt->finish(false, 0.003, 0.5, false, false, false));
+    QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 20000);
+    QCOMPARE(finishedSpy.last().at(0).toInt(), 0);
+    QCOMPARE(finishedSpy.last().at(1).toInt(), 2);
+    QCOMPARE(project.modelCount(), 0);
+
+    QVERIFY(editor.importArchiveEntries(zipPath, {QStringLiteral("model.stl")}));
+    QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 2, 30000);
+    QCOMPARE(finishedSpy.last().at(0).toInt(), 1);
+    QVERIFY(project.modelCount() >= 1);
+  }
+#endif
 }
 
 void ViewModelSmokeTests::requestExportPlateGCodeEmitsSignalAndExports()

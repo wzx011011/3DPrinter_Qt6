@@ -207,6 +207,11 @@ public:
   /// (Application metadata, e.g. "OrcaSlicer-2.2.0"). Empty when absent.
   QString projectVersionInfo() const { return m_projectVersionInfo; }
   Q_INVOKABLE void cancelLoad();
+  /// True when the most recently delivered load ended because the user
+  /// cancelled it (as opposed to a failure). Set on the GUI thread in the
+  /// load-delivery path before loadFinished is emitted, so queued-import
+  /// continuations can stop the remaining entries instead of dispatching them.
+  bool lastLoadWasCanceled() const { return lastLoadCanceled_; }
 
   // v2.4 IO-01: 项目保存（调用 libslic3r store_3mf 真实导出 .3mf）
   Q_INVOKABLE bool saveProjectAs(const QString &filePath);
@@ -1318,6 +1323,7 @@ private:
   QVariantMap m_projectPresetSelectionFromLoad;
   int loadProgress_ = 0;
   bool loading_ = false;
+  bool lastLoadCanceled_ = false;
 
   std::shared_ptr<std::atomic_bool> activeCancelFlag_;
   // Upstream StepMeshDialog bridge; shared so a worker-thread import that is

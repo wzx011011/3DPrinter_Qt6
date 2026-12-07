@@ -390,6 +390,7 @@ bool ProjectService::loadFile(const QString &filePath)
         fi.suffix().toUtf8().constData());
 
   loading_ = true;
+  lastLoadCanceled_ = false;
   loadProgress_ = 0;
   activeCancelFlag_ = std::make_shared<std::atomic_bool>(false);
   emit loadingChanged();
@@ -878,6 +879,7 @@ bool ProjectService::loadFile(const QString &filePath)
       receiver->m_projectPresetSelectionFromLoad = selectionPayload;
 
       receiver->loading_ = false;
+      receiver->lastLoadCanceled_ = canceled;
       receiver->activeCancelFlag_.reset();
       emit receiver->loadingChanged();
 
