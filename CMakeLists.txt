@@ -1326,6 +1326,17 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
+    # Patch-state detection regression (script mode, no build products):
+    # recomputes the series fingerprint + submodule diff hash and compares
+    # them against the configure stamp, in both directions.
+    add_test(
+        NAME PatchStateCheck
+        COMMAND ${CMAKE_COMMAND}
+            -DOWZX_SRC=${CMAKE_SOURCE_DIR}
+            -DOWZX_BUILD=${CMAKE_BINARY_DIR}
+            -P ${CMAKE_SOURCE_DIR}/tests/PatchStateCheck.cmake
+    )
+    set_tests_properties(PatchStateCheck PROPERTIES TIMEOUT 300)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(
