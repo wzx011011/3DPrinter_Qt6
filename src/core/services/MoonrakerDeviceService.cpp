@@ -65,6 +65,13 @@ int MoonrakerDeviceService::matchingIndexByIp(const QString &ip) const
     return -1;
 }
 
+int MoonrakerDeviceService::resolveTargetRealIndex(int filteredIndex) const
+{
+    if (filteredIndex >= 0)
+        return filteredToReal(filteredIndex);
+    return (selectedIndex_ >= 0 && selectedIndex_ < devices_.size()) ? selectedIndex_ : -1;
+}
+
 MoonrakerDeviceService::Device *MoonrakerDeviceService::selected()
 {
     if (selectedIndex_ < 0 || selectedIndex_ >= devices_.size())
@@ -260,6 +267,7 @@ QVariantMap MoonrakerDeviceService::deviceAt(int filteredIndex) const
     map.insert(QStringLiteral("oldPrinter"), dev.oldPrinter);
     map.insert(QStringLiteral("progress"), dev.progress);
     map.insert(QStringLiteral("taskName"), dev.taskName);
+    map.insert(QStringLiteral("remainingMin"), dev.remainingMin);
     return map;
 }
 
@@ -315,20 +323,67 @@ void MoonrakerDeviceService::setSearchText(const QString &text)
 
 // ── 状态通道 ─────────────────────────────────────────────────────────────
 
+void MoonrakerDeviceService::refresh()
+{
+    for (int i = 0; i < devices_.size(); ++i) {
+        if (devices_.at(i).isMoonraker && !devices_.at(i).ip.isEmpty())
+            pollMoonrakerStatusForDevice(i);
+    }
+}
+
+void MoonrakerDeviceService::ensureWebSocket()
+{
+    if (ws_)
+        return;
+    ws_ = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
+    connect(ws_, &QWebSocket::textMessageReceived,
+            this, &MoonrakerDeviceService::onWsTextMessage);
+    connect(ws_, &QWebSocket::connected, this, [this]() {
+        if (Device *dev = selected()) {
+            dev->online = true;
+            if (dev->status == QLatin1String("connecting")
+                || dev->status == QLatin1String("offline")) {
+                dev->status = QStringLiteral("idle");
+            }
+            touch();
+        }
+    });
+    connect(ws_, &QWebSocket::disconnected, this, [this]() {
+        if (Device *dev = selected()) {
+            if (!dev->isMoonraker) {
+                dev->online = false;
+                dev->status = QStringLiteral("offline");
+                touch();
+            }
+        }
+    });
+    connect(ws_, &QWebSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
+        if (Device *dev = selected()) {
+            if (!dev->isMoonraker) {
+                dev->online = false;
+                dev->status = QStringLiteral("offline");
+                touch();
+            }
+        }
+    });
+}
+
 void MoonrakerDeviceService::connectDevice(int filteredIndex)
 {
     selectDevice(filteredIndex);
     openStatusChannel();
 }
 
-void MoonrakerDeviceService::disconnectDevice(int)
+void MoonrakerDeviceService::disconnectDevice(int filteredIndex)
 {
-    closeStatusChannel();
-    if (Device *dev = selected()) {
-        dev->online = false;
-        dev->status = QStringLiteral("offline");
-        touch();
-    }
+    const int real = resolveTargetRealIndex(filteredIndex);
+    if (real == -1)
+        return;
+    if (real == selectedIndex_)
+        closeStatusChannel();
+    devices_[real].online = false;
+    devices_[real].status = QStringLiteral("offline");
+    touch();
 }
 
 void MoonrakerDeviceService::openStatusChannel()
@@ -341,12 +396,11 @@ void MoonrakerDeviceService::openStatusChannel()
     touch();
 
     if (dev->isMoonraker) {
-        // Moonraker 机型：HTTP 轮询 /printer/objects/query（无 ws）
         moonrakerPoller_->start();
         pollMoonrakerStatus();
         return;
     }
-    // 4408 机型：ws://IP:9999（加密 → wss://IP:wssPort）
+    ensureWebSocket();
     const int port = portsOverrideWs_ > 0
                          ? portsOverrideWs_
                          : (dev->secure ? (dev->wssPort > 0 ? dev->wssPort : 443)
@@ -364,12 +418,20 @@ void MoonrakerDeviceService::closeStatusChannel()
 
 void MoonrakerDeviceService::pollMoonrakerStatus()
 {
-    Device *dev = selected();
-    if (!dev || !dev->isMoonraker)
+    if (selectedIndex_ >= 0 && selectedIndex_ < devices_.size())
+        pollMoonrakerStatusForDevice(selectedIndex_);
+}
+
+void MoonrakerDeviceService::pollMoonrakerStatusForDevice(int realIndex)
+{
+    if (realIndex < 0 || realIndex >= devices_.size())
         return;
-    const QString devIp = dev->ip;
+    const Device &target = devices_.at(realIndex);
+    if (!target.isMoonraker || target.ip.isEmpty())
+        return;
+    const QString devIp = target.ip;
     QNetworkRequest request{
-        QUrl(moonrakerBase(*dev)
+        QUrl(moonrakerBase(target)
              + QStringLiteral("/printer/objects/query?"
                               "extruder=target,temperature&heater_bed=target,"
                               "temperature&print_stats=filename,state&display_status="
@@ -491,49 +553,61 @@ void MoonrakerDeviceService::wsSet(const QJsonObject &params)
     ws_->sendTextMessage(QString::fromUtf8(QJsonDocument(msg).toJson(QJsonDocument::Compact)));
 }
 
-void MoonrakerDeviceService::pausePrint(int)
+void MoonrakerDeviceService::pausePrint(int filteredIndex)
 {
-    Device *dev = selected();
-    if (!dev)
+    const int real = resolveTargetRealIndex(filteredIndex);
+    if (real == -1)
         return;
-    if (dev->isMoonraker) {
-        manager_->post(QNetworkRequest(
-                           QUrl(moonrakerBase(*dev) + QStringLiteral("/printer/print/pause"))),
-                       QByteArray());
+    const Device &dev = devices_.at(real);
+    if (dev.isMoonraker) {
+        QNetworkReply *reply = manager_->post(
+            QNetworkRequest(QUrl(moonrakerBase(dev) + QStringLiteral("/printer/print/pause"))),
+            QByteArray());
+        connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
         return;
     }
+    if (real != selectedIndex_)
+        return;
     QJsonObject params;
     params.insert(QStringLiteral("pause"), 1);
     wsSet(params);
 }
 
-void MoonrakerDeviceService::resumePrint(int)
+void MoonrakerDeviceService::resumePrint(int filteredIndex)
 {
-    Device *dev = selected();
-    if (!dev)
+    const int real = resolveTargetRealIndex(filteredIndex);
+    if (real == -1)
         return;
-    if (dev->isMoonraker) {
-        manager_->post(QNetworkRequest(
-                           QUrl(moonrakerBase(*dev) + QStringLiteral("/printer/print/resume"))),
-                       QByteArray());
+    const Device &dev = devices_.at(real);
+    if (dev.isMoonraker) {
+        QNetworkReply *reply = manager_->post(
+            QNetworkRequest(QUrl(moonrakerBase(dev) + QStringLiteral("/printer/print/resume"))),
+            QByteArray());
+        connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
         return;
     }
+    if (real != selectedIndex_)
+        return;
     QJsonObject params;
     params.insert(QStringLiteral("pause"), 0);
     wsSet(params);
 }
 
-void MoonrakerDeviceService::stopPrint(int)
+void MoonrakerDeviceService::stopPrint(int filteredIndex)
 {
-    Device *dev = selected();
-    if (!dev)
+    const int real = resolveTargetRealIndex(filteredIndex);
+    if (real == -1)
         return;
-    if (dev->isMoonraker) {
-        manager_->post(QNetworkRequest(
-                           QUrl(moonrakerBase(*dev) + QStringLiteral("/printer/print/cancel"))),
-                       QByteArray());
+    const Device &dev = devices_.at(real);
+    if (dev.isMoonraker) {
+        QNetworkReply *reply = manager_->post(
+            QNetworkRequest(QUrl(moonrakerBase(dev) + QStringLiteral("/printer/print/cancel"))),
+            QByteArray());
+        connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
         return;
     }
+    if (real != selectedIndex_)
+        return;
     QJsonObject params;
     params.insert(QStringLiteral("stop"), 1);
     wsSet(params);
@@ -839,7 +913,8 @@ void MoonrakerDeviceService::printDeviceFile(const QString &fileName)
         QNetworkRequest req{
             QUrl(moonrakerBase(*dev) + QStringLiteral("/printer/print/start?filename=")
                  + QString::fromUtf8(QUrl::toPercentEncoding(fileName)))};
-        manager_->post(req, QByteArray());
+        QNetworkReply *reply = manager_->post(req, QByteArray());
+        connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
         return;
     }
     QJsonObject params;
@@ -859,7 +934,8 @@ void MoonrakerDeviceService::deleteDeviceFile(const QString &fileName)
         QNetworkRequest req{
             QUrl(moonrakerBase(*dev) + QStringLiteral("/server/files/delete?path=gcodes/")
                  + QString::fromUtf8(QUrl::toPercentEncoding(fileName)))};
-        manager_->deleteResource(req);
+        QNetworkReply *reply = manager_->deleteResource(req);
+        connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
         return;
     }
     QJsonObject params;

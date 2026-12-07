@@ -74,6 +74,7 @@ private:
     std::atomic<bool> m_opening{false};
     QElapsedTimer m_openTimer;
     bool m_openDeadlineExceeded = false;
+    int m_videoStreamIdx = -1;
     int m_width = 0;
     int m_height = 0;
 

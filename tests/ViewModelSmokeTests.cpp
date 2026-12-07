@@ -25,6 +25,7 @@
 #include <QMatrix4x4> // Phase 240 (GIZ-03): flatten rotation math test
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <limits>
 #include <memory>
 #include <QElapsedTimer>
@@ -32,6 +33,9 @@
 
 #ifdef HAS_LIBSLIC3R
 #include <libslic3r/Model.hpp>
+#include <libslic3r/Format/STL.hpp>
+#include <libslic3r/Geometry/ConvexHull.hpp>
+#include "core/services/project/BinaryStlFastReader.h"
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/calib.hpp>
 #include <libslic3r/TriangleMesh.hpp>
@@ -46,10 +50,10 @@
 #include "core/rendering/SceneRenderStore.h"
 #include "core/model/PartPlateList.h"
 #include "core/util/PrintableArea.h"
-#include "core/services/CameraServiceMock.h"
-#include "core/services/CalibrationServiceMock.h"
+#include "core/services/CameraService.h"
+#include "core/services/CalibrationService.h"
 #include "core/services/DeviceServiceMock.h"
-#include "core/services/NetworkServiceMock.h"
+#include "core/services/NetworkService.h"
 #include "core/services/OptionToggleRules.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
@@ -777,6 +781,7 @@ private slots:
   void arrayObjectSupportsUndoRedo();
   void deleteSelectionDeletesSelectedVolumeOnly();
   void deleteAndMergeFilamentSlotsRemapExtruders();
+  void binaryStlPreservesHullSupportAfterRotation();
   void requestExportPlateGCodeEmitsSignalAndExports();
   void wallLoopsSyncsWallCount();
   void printerExtruderCountResizesVectorsAndTabs();
@@ -1248,8 +1253,8 @@ void ViewModelSmokeTests::validateWarningRoutesToBackendNotificationWithoutError
 void ViewModelSmokeTests::monitor_refresh_updates_network_and_device()
 {
   DeviceServiceMock device;
-  NetworkServiceMock network;
-  CameraServiceMock camera;
+  NetworkService network;
+  CameraService camera;
   MonitorViewModel monitor(&device, &network, &camera);
 
   const int beforeState = monitor.monitorState();
@@ -1266,8 +1271,8 @@ void ViewModelSmokeTests::monitor_refresh_updates_network_and_device()
 void ViewModelSmokeTests::monitor_selected_device_serial_is_forwarded()
 {
   DeviceServiceMock device;
-  NetworkServiceMock network;
-  CameraServiceMock camera;
+  NetworkService network;
+  CameraService camera;
   MonitorViewModel monitor(&device, &network, &camera);
 
   QCOMPARE(monitor.selectedDeviceSerial(), QStringLiteral("CP01001A001"));
@@ -1283,8 +1288,8 @@ void ViewModelSmokeTests::monitorCredentialLessDeviceDoesNotFakeOnline()
   // It must land in Disconnected immediately (whose QML panel drives the
   // explicit access-code configuration path) and stay there.
   DeviceServiceMock device;
-  NetworkServiceMock network;
-  CameraServiceMock camera;
+  NetworkService network;
+  CameraService camera;
   MonitorViewModel monitor(&device, &network, &camera);
 
   // Seeded offline device (Ender-3 V3) carries no access code.
@@ -4594,15 +4599,15 @@ void ViewModelSmokeTests::int01_SsdpDiscoveryParsesMockResponse()
 //   - 非 RTSP 源（真实相机后端未接入形态）→ 显式错误披露，不假直播
 void ViewModelSmokeTests::int03_CameraStateMachineAndFrameToken()
 {
-  CameraServiceMock camera;
+  CameraService camera;
   DeviceServiceMock device;
-  NetworkServiceMock network;
+  NetworkService network;
   MonitorViewModel monitor(&device, &network, &camera);
 
   // 初始状态
-  QCOMPARE(CameraServiceMock::defaultRtspUrlForDevice(QStringLiteral("192.168.1.50")),
+  QCOMPARE(CameraService::defaultRtspUrlForDevice(QStringLiteral("192.168.1.50")),
            QStringLiteral("rtsp://192.168.1.50:8554/streaming/live/1"));
-  QVERIFY(CameraServiceMock::defaultRtspUrlForDevice(QString()).isEmpty());
+  QVERIFY(CameraService::defaultRtspUrlForDevice(QString()).isEmpty());
   QCOMPARE(camera.streamStatus(), 0); // Disconnected
   QCOMPARE(camera.frameToken(), 0);
   QCOMPARE(monitor.cameraStreamStatus(), 0);
@@ -4615,7 +4620,7 @@ void ViewModelSmokeTests::int03_CameraStateMachineAndFrameToken()
 
   // streamStatusChanged() 不携带参数：用发射时刻的状态值重建发射序列。
   QList<int> statusSequence;
-  connect(&camera, &CameraServiceMock::streamStatusChanged, &camera,
+  connect(&camera, &CameraService::streamStatusChanged, &camera,
           [&camera, &statusSequence]() { statusSequence.append(camera.streamStatus()); });
 
   // 启动流：状态机同步进入 Connecting(1)，且只发射这一次（事件驱动化起点）
@@ -4635,7 +4640,7 @@ void ViewModelSmokeTests::int03_CameraStateMachineAndFrameToken()
   QCOMPARE(monitor.cameraStreamStatus(), 4);
 
   // 停止流（协作取消）：回到 Disconnected，帧清零
-  QSignalSpy frameSpy(&camera, &CameraServiceMock::frameTokenChanged);
+  QSignalSpy frameSpy(&camera, &CameraService::frameTokenChanged);
   camera.stopStream();
   QCOMPARE(camera.streamStatus(), 0); // Disconnected
   QCOMPARE(camera.frameToken(), 0);   // 帧清零
@@ -4728,7 +4733,7 @@ void ViewModelSmokeTests::int02_CalibrationGeneratesCalibGcode()
 
 void ViewModelSmokeTests::calibrationImplementedModesExposeStableRouting()
 {
-  CalibrationServiceMock service;
+  CalibrationService service;
   CalibrationViewModel vm(&service);
 
   // v5.16 (CIRC-02): modes pinned to the live upstream enum by symbol. The
@@ -4778,10 +4783,10 @@ void ViewModelSmokeTests::calibrationImplementedModesEmitSliceRequests()
 {
   ProjectService project;
   SliceService slice(&project);
-  CalibrationServiceMock service;
+  CalibrationService service;
   service.setSliceService(&slice);
 
-  QSignalSpy requestSpy(&service, &CalibrationServiceMock::calibrationSliceRequested);
+  QSignalSpy requestSpy(&service, &CalibrationService::calibrationSliceRequested);
   QVERIFY(requestSpy.isValid());
 
   const ExpectedCalibRequest expected[] = {
@@ -5156,7 +5161,7 @@ void ViewModelSmokeTests::calibrationSaveToPresetWritesPresetValues()
   snapshot.clear();
 
   PresetService preset;
-  CalibrationServiceMock calib;
+  CalibrationService calib;
   CalibrationViewModel vm(&calib);
   vm.setPresetService(&preset);
 
@@ -5209,7 +5214,7 @@ void ViewModelSmokeTests::calibrationHistoryPersistsAcrossServiceInstances()
                                         QStringLiteral("CalibHistoryPersistence"));
 
   {
-    CalibrationServiceMock service;
+    CalibrationService service;
     service.clearHistory();
     service.addHistoryEntry(QStringLiteral("Older"),
                             QStringLiteral("Unit Test Filament"),
@@ -5226,7 +5231,7 @@ void ViewModelSmokeTests::calibrationHistoryPersistsAcrossServiceInstances()
     QCOMPARE(service.historyCount(), 2);
   }
 
-  CalibrationServiceMock restored;
+  CalibrationService restored;
   QCOMPARE(restored.historyCount(), 2);
   QCOMPARE(restored.historyName(0), QStringLiteral("Flow Dynamics"));
   QCOMPARE(restored.historyName(1), QStringLiteral("Older"));
@@ -5290,7 +5295,8 @@ void ViewModelSmokeTests::preferencesApplyCancelTransactionsAndRuntimeRestore()
                                         QStringLiteral("SettingsTransaction"));
   ScopedSettingsSnapshot snapshot({
       QStringLiteral("themeIndex"), QStringLiteral("fontSize"),
-      QStringLiteral("reverseZoom"), QStringLiteral("undoLimit")});
+      QStringLiteral("reverseZoom"), QStringLiteral("undoLimit"),
+      QStringLiteral("Device/Backend"), QStringLiteral("Cloud/Backend")});
   snapshot.clear();
 
   SettingsViewModel settings;
@@ -5304,12 +5310,15 @@ void ViewModelSmokeTests::preferencesApplyCancelTransactionsAndRuntimeRestore()
   settings.setThemeIndex(2);
   settings.setReverseZoom(true);
   settings.setUndoLimit(20);
+  settings.setDeviceBackend(QStringLiteral("moonraker"));
+  QVERIFY(settings.backendRestartRequired());
   QCOMPARE(settings.themeIndex(), 2);
   QVERIFY(settings.reverseZoom());
   QVERIFY(themeSpy.count() > 0);
   QVERIFY(changedSpy.count() > 0);
   SettingsViewModel uncommitted;
   QCOMPARE(uncommitted.themeIndex(), 1);
+  QCOMPARE(uncommitted.deviceBackend(), QStringLiteral("mock"));
   QVERIFY(!uncommitted.reverseZoom());
 
   // Cancel restores the previously committed values and emits signals so the
@@ -5320,17 +5329,23 @@ void ViewModelSmokeTests::preferencesApplyCancelTransactionsAndRuntimeRestore()
   QCOMPARE(settings.themeIndex(), 1);
   QVERIFY(!settings.reverseZoom());
   QCOMPARE(settings.undoLimit(), 100);
+  QVERIFY(!settings.backendRestartRequired());
   QCOMPARE(themeSpy.count(), 1);
   QCOMPARE(changedSpy.count(), 1);
 
   settings.setThemeIndex(1);
   settings.setReverseZoom(true);
   settings.setUndoLimit(50);
+  settings.setDeviceBackend(QStringLiteral("moonraker"));
+  settings.setCloudBackend(QStringLiteral("creality"));
   settings.applyPreferences();
   SettingsViewModel committed;
   QCOMPARE(committed.themeIndex(), 1);
   QVERIFY(committed.reverseZoom());
   QCOMPARE(committed.undoLimit(), 50);
+  QCOMPARE(committed.deviceBackend(), QStringLiteral("moonraker"));
+  QCOMPARE(committed.cloudBackend(), QStringLiteral("creality"));
+  QVERIFY(!committed.backendRestartRequired());
 }
 
 void ViewModelSmokeTests::settingsResetPreservesUnownedKeysAndResetsAllProperties()
@@ -5724,7 +5739,7 @@ void ViewModelSmokeTests::projectEmbedsAndReloadsSelectedPresets()
 
 void ViewModelSmokeTests::calibrationUnsupportedModesAreExplicitlyUnavailable()
 {
-  CalibrationServiceMock service;
+  CalibrationService service;
   CalibrationViewModel vm(&service);
 
   // Phase 124-01 (CALIB-01): max_volumetric_speed (calibMode=7) is now a real
@@ -5748,7 +5763,7 @@ void ViewModelSmokeTests::calibrationUnsupportedModesAreExplicitlyUnavailable()
     QVERIFY(!vm.calibItemStartable(index));
     QVERIFY(!vm.calibItemUnavailableReason(index).isEmpty());
 
-    QSignalSpy requestSpy(&service, &CalibrationServiceMock::calibrationSliceRequested);
+    QSignalSpy requestSpy(&service, &CalibrationService::calibrationSliceRequested);
     service.startCalibration(index);
     QCOMPARE(requestSpy.count(), 0);
     QCOMPARE(service.isRunning(), false);
@@ -5763,9 +5778,9 @@ void ViewModelSmokeTests::calibrationTowerPreservesLiveProject()
   QVERIFY(objectIndex >= 0);
   const QStringList before = project.objectNames();
 
-  CalibrationServiceMock service;
+  CalibrationService service;
   service.setProjectService(&project);
-  QSignalSpy finishedSpy(&service, &CalibrationServiceMock::calibrationFinished);
+  QSignalSpy finishedSpy(&service, &CalibrationService::calibrationFinished);
   const int towerIndex = service.calibTypeIndexById(QStringLiteral("pa_tower"));
   QVERIFY(towerIndex >= 0);
   service.startCalibration(towerIndex);
@@ -5778,11 +5793,11 @@ void ViewModelSmokeTests::calibrationTowerPreservesLiveProject()
 
 void ViewModelSmokeTests::calibrationFallbackAndSliceCallbacksDriveProgress()
 {
-  CalibrationServiceMock service;
+  CalibrationService service;
   const int flowIndex = service.calibTypeIndexById(QStringLiteral("flow_dynamics"));
   QVERIFY(flowIndex >= 0);
 
-  QSignalSpy finishedSpy(&service, &CalibrationServiceMock::calibrationFinished);
+  QSignalSpy finishedSpy(&service, &CalibrationService::calibrationFinished);
   QVERIFY(finishedSpy.isValid());
 
   service.startCalibration(flowIndex);
@@ -5896,8 +5911,8 @@ void ViewModelSmokeTests::int04_MqttConnectionParamsAndTelemetryFields()
   QCOMPARE(device.selectedDeviceIndex(), 0);
 
   // 验证 MonitorViewModel 转发（若注入 DeviceServiceMock）
-  NetworkServiceMock network;
-  CameraServiceMock camera;
+  NetworkService network;
+  CameraService camera;
   MonitorViewModel monitor(&device, &network, &camera);
   QCOMPARE(monitor.selectedDeviceAccessCode(), QStringLiteral("12345678"));
   QCOMPARE(monitor.selectedDeviceMqttPort(), 8883);
@@ -6109,8 +6124,8 @@ void ViewModelSmokeTests::u11_SendPrintFailureSurfacesAndNeverFakesPrinting()
 void ViewModelSmokeTests::monitorDeviceFilesystemCapabilityIsExplicit()
 {
   DeviceServiceMock device;
-  NetworkServiceMock network;
-  CameraServiceMock camera;
+  NetworkService network;
+  CameraService camera;
   MonitorViewModel monitor(&device, &network, &camera);
 
   QVERIFY(!device.selectedDeviceFilesystemSupported());
@@ -13193,6 +13208,13 @@ void ViewModelSmokeTests::deleteAndMergeFilamentSlotsRemapExtruders()
   QVERIFY(project.setVolumeExtruderId(0, 1, 2));
   QVERIFY(project.setScopedOptionValue(1, -1, QStringLiteral("extruder"), 1));
 
+  auto *volume = project.rawModel()->objects.at(0)->volumes.at(0);
+  Slic3r::TriangleSelector paint(volume->mesh());
+  paint.set_facet(0, Slic3r::EnforcerBlockerType::Extruder2);
+  paint.set_facet(1, Slic3r::EnforcerBlockerType::Extruder3);
+  QVERIFY(project.writePaintToModelVolume(0, 0, PaintKind::Mmu, paint));
+  const auto initialPaint = project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu));
+
   // Merge slot 2 (#0000FF) into slot 1 (#00FF00): slot count drops to 2,
   // object 0 remaps from extruder 3 -> 2, volume 1 stays extruder 2.
   QVERIFY(editor.mergeFilamentSlots(2, 1));
@@ -13200,6 +13222,11 @@ void ViewModelSmokeTests::deleteAndMergeFilamentSlotsRemapExtruders()
   QCOMPARE(project.scopedOptionValue(0, -1, QStringLiteral("extruder")).toInt(), 2);
   QCOMPARE(project.volumeExtruderId(0, 1), 2);
   QCOMPARE(config.filamentColourForSlot(1), QStringLiteral("#00FF00"));
+  const auto mergedPaint = project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu));
+  QCOMPARE(volume->mmu_segmentation_facets.get_facets_strict(
+      *volume, Slic3r::EnforcerBlockerType::Extruder2).indices.size(), size_t(2));
+  QVERIFY(!volume->mmu_segmentation_facets.has_facets(
+      *volume, Slic3r::EnforcerBlockerType::Extruder3));
 
   // Delete slot 0 (#FF0000): slot 1 becomes slot 0, object 0 & volume 1 shift 2 -> 1.
   QVERIFY(editor.deleteFilamentSlot(0));
@@ -13207,6 +13234,119 @@ void ViewModelSmokeTests::deleteAndMergeFilamentSlotsRemapExtruders()
   QCOMPARE(config.filamentColourForSlot(0), QStringLiteral("#00FF00"));
   QCOMPARE(project.scopedOptionValue(0, -1, QStringLiteral("extruder")).toInt(), 1);
   QCOMPARE(project.volumeExtruderId(0, 1), 1);
+  QCOMPARE(volume->mmu_segmentation_facets.get_facets_strict(
+      *volume, Slic3r::EnforcerBlockerType::Extruder1).indices.size(), size_t(2));
+
+  editor.undo();
+  QCOMPARE(config.filamentSlotCount(), 2);
+  QCOMPARE(config.filamentColourForSlot(0), QStringLiteral("#FF0000"));
+  QCOMPARE(config.filamentColourForSlot(1), QStringLiteral("#00FF00"));
+  QCOMPARE(project.volumeExtruderId(0, 1), 2);
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu)), mergedPaint);
+  editor.undo();
+  QCOMPARE(config.filamentSlotCount(), 3);
+  QCOMPARE(config.filamentColourForSlot(2), QStringLiteral("#0000FF"));
+  QCOMPARE(project.scopedOptionValue(0, -1, QStringLiteral("extruder")).toInt(), 3);
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu)), initialPaint);
+  editor.redo();
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu)), mergedPaint);
+  editor.redo();
+  QCOMPARE(config.filamentSlotCount(), 1);
+  QCOMPARE(project.volumeExtruderId(0, 1), 1);
+}
+
+void ViewModelSmokeTests::binaryStlPreservesHullSupportAfterRotation()
+{
+  QTemporaryDir temp;
+  QVERIFY(temp.isValid());
+  auto geometry = Slic3r::its_make_sphere(40., 0.018);
+  QVERIFY(geometry.vertices.size() > 50000);
+  // Break central symmetry so the rotated mesh and its rotated local box
+  // have detectably different centers.
+  for (auto &point : geometry.vertices)
+    point.x() += 0.005f * point.z() * point.z();
+  Slic3r::TriangleMesh watertightMesh(std::move(geometry));
+  const QString path = temp.filePath(QStringLiteral("asymmetric.stl"));
+  QVERIFY(Slic3r::store_stl(path.toUtf8().constData(), &watertightMesh, true));
+  Slic3r::Model model;
+  QVERIFY(OWzx::ProjectInternal::tryReadBinaryStlFast(
+      path, Slic3r::LoadStrategy::AddDefaultInstances, model, {}));
+  QCOMPARE(model.objects.size(), size_t(1));
+  const auto &volume = *model.objects.front()->volumes.front();
+  const auto &mesh = volume.mesh();
+  // Run the footprint path before requesting the 3D hull. Compare each
+  // transformed projection against a direct 2D hull of the complete mesh.
+  auto verticesAsPairs = [](const Slic3r::Polygon &polygon) {
+    std::vector<std::pair<coord_t, coord_t>> result;
+    for (const auto &point : polygon.points)
+      result.emplace_back(point.x(), point.y());
+    std::sort(result.begin(), result.end());
+    return result;
+  };
+
+  const Slic3r::Vec3d axis = Slic3r::Vec3d(1., 2., 3.).normalized();
+  for (int i = 1; i <= 20; ++i)
+  {
+    const Slic3r::Transform3d rotation(Eigen::AngleAxisd(i * 0.193, axis));
+    const auto meshBounds = mesh.transformed_bounding_box(rotation);
+    const auto fastBounds = volume.mesh_for_extents().transformed_bounding_box(rotation);
+    QVERIFY((meshBounds.min - fastBounds.min).cwiseAbs().maxCoeff() < 1e-5);
+    QVERIFY((meshBounds.max - fastBounds.max).cwiseAbs().maxCoeff() < 1e-5);
+
+    const auto transformation = Slic3r::Geometry::Transformation(rotation * volume.get_matrix());
+    const auto matrix = transformation.get_matrix_no_offset();
+    Slic3r::Points projected;
+    projected.reserve(mesh.its.vertices.size());
+    for (const auto &vertex : mesh.its.vertices)
+    {
+      const Slic3r::Vec3d point = matrix * vertex.cast<double>();
+      projected.emplace_back(coord_t(scale_(point.x())),
+                             coord_t(scale_(point.y())));
+    }
+    auto reference = Slic3r::Geometry::convex_hull(std::move(projected));
+    reference.translate(scale_(transformation.get_offset(Slic3r::X)),
+                        scale_(transformation.get_offset(Slic3r::Y)));
+    QVERIFY(verticesAsPairs(volume.get_convex_hull_2d(rotation)) == verticesAsPairs(reference));
+  }
+
+  // Instance copies share the hull. Computing it for either model also
+  // satisfies the other, and geometry transformations must stay local.
+  Slic3r::Model copy(model);
+  auto &copiedVolume = *copy.objects.front()->volumes.front();
+  auto copiedHull = std::async(std::launch::async, [&copiedVolume] {
+    return &copiedVolume.get_convex_hull();
+  });
+  const auto &hull = volume.get_convex_hull();
+  QVERIFY(!hull.empty());
+  QCOMPARE(copiedHull.get(), &hull);
+  for (int i = 1; i <= 20; ++i)
+  {
+    const Slic3r::Transform3d rotation(Eigen::AngleAxisd(i * 0.193, axis));
+    const auto meshBounds = mesh.transformed_bounding_box(rotation);
+    const auto hullBounds = hull.transformed_bounding_box(rotation);
+    QVERIFY((meshBounds.min - hullBounds.min).cwiseAbs().maxCoeff() < 1e-5);
+    QVERIFY((meshBounds.max - hullBounds.max).cwiseAbs().maxCoeff() < 1e-5);
+  }
+
+  auto replacement = mesh;
+  replacement.scale(1.25f);
+  copiedVolume.set_mesh(std::move(replacement));
+  QVERIFY(&copiedVolume.get_convex_hull() != &hull);
+  QVERIFY((copiedVolume.get_convex_hull().bounding_box().size()
+           - 1.25 * hull.bounding_box().size()).cwiseAbs().maxCoeff() < 1e-5);
+
+  ProjectService project;
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+  QVERIFY(loaded.first().first().toBool());
+  auto *object = project.rawModel()->objects.front();
+  object->instances.front()->set_rotation(Slic3r::Vec3d(0.4, 0.7, 0.2));
+  object->invalidate_bounding_box();
+  QVERIFY(project.arrangeObjects(5.0f, false, false, QStringLiteral("0,0,220,0,220,220,0,220")));
+  const auto center = object->instance_bounding_box(0).center();
+  QVERIFY(std::abs(center.x() - 110.) < 1e-5);
+  QVERIFY(std::abs(center.y() - 110.) < 1e-5);
 }
 
 void ViewModelSmokeTests::requestExportPlateGCodeEmitsSignalAndExports()

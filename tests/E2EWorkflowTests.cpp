@@ -1594,12 +1594,32 @@ void E2EWorkflowTests::test_slice_all_stores_outputs_for_printable_unlocked_plat
   QVERIFY(finishedSpy.isValid());
   QVERIFY(failedSpy.isValid());
 
+  QList<int> wipeTowerPlates, filamentMapPlates, clearancePlates;
+  connect(&slice, &SliceService::wipeTowerGeometryReady, this,
+          [&] { wipeTowerPlates.append(slice.resultPlateIndex()); });
+  connect(&slice, &SliceService::filamentMapReady, this,
+          [&] { filamentMapPlates.append(slice.resultPlateIndex()); });
+  connect(&slice, &SliceService::sequentialPrintClearanceReady, this,
+          [&] { clearancePlates.append(slice.resultPlateIndex()); });
+
   applyMinimalPrinterConfig(slice, project);
   ensureModelOnBed(project);
   editor.requestSliceAll();
 
   QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() >= 2 || failedSpy.count() > 0, 240000);
   E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("slice-all"), finishedSpy, failedSpy);
+
+  QVERIFY(!wipeTowerPlates.isEmpty());
+  QVERIFY(!filamentMapPlates.isEmpty());
+  QVERIFY(!clearancePlates.isEmpty());
+  QCOMPARE(wipeTowerPlates.last(), 0);
+  QCOMPARE(filamentMapPlates.last(), 0);
+  QCOMPARE(clearancePlates.last(), 0);
+  QVERIFY(project.setCurrentPlateIndex(1));
+  QCOMPARE(wipeTowerPlates.last(), 1);
+  QCOMPARE(filamentMapPlates.last(), 1);
+  QCOMPARE(clearancePlates.last(), 1);
+  QVERIFY(project.setCurrentPlateIndex(0));
 
   QCOMPARE(editor.plateSliceResultStatus(0), int(EditorViewModel::SliceResultValid));
   QCOMPARE(editor.plateSliceResultStatus(1), int(EditorViewModel::SliceResultValid));

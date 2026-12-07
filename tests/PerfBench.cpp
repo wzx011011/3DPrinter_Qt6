@@ -7,10 +7,14 @@
 // Not part of the pass/fail verify gate: invoke via
 //   scripts/perf/run_stage_bench.ps1
 // which sets OWZX_PERF_LOG=1, or run the exe directly with
-//   OWZX_PERF_LOG=1 PERF_BENCH_MODELS=... ./PerfBench.exe
+//   OWZX_PERF_LOG=1 PERF_BENCH_MODELS_DIR=... ./PerfBench
+// Set PERF_BENCH_HULL=1 to profile a cold arrangement and 3D hull query.
 //
 // AUTOMOC caveat (see ViewModelSmokeTests CMake comment): single-file QtTest
 // with cpp-internal Q_OBJECT — re-run cmake configure after adding slots.
+#include <libslic3r/Model.hpp>
+#include <libslic3r/ModelArrange.hpp>
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
@@ -433,6 +437,55 @@ void PerfBench::benchModel(const QString &modelPath, bool includeSlice,
               "preview_recolor", recolorMs);
       }
     }
+  }
+
+  if (qEnvironmentVariableIntValue("PERF_BENCH_HULL") == 1
+      && QFileInfo(modelPath).suffix().compare(QLatin1String("stl"), Qt::CaseInsensitive) == 0) {
+    auto *model = projectService.rawModel();
+    QVERIFY(model && !model->objects.empty());
+    auto *object = model->objects.front();
+    QVERIFY(!object->instances.empty() && !object->volumes.empty());
+    const auto *volume = object->volumes.front();
+
+    const Slic3r::Transform3d footprintTransform(Eigen::AngleAxisd(
+        0.437, Slic3r::Vec3d(1., 2., 3.).normalized()));
+    timer.restart();
+    const auto &footprint = volume->get_convex_hull_2d(footprintTransform);
+    modelReport[QStringLiteral("first_footprint_ms")] = timer.nsecsElapsed() / 1e6;
+    QVERIFY(footprint.is_valid());
+
+    // Use a different orientation and go through the native nester so the
+    // single-object centering shortcut does not hide the footprint cost.
+    auto *instance = object->instances.front();
+    instance->set_rotation(Slic3r::Vec3d(0.193, -0.287, 0.479));
+    object->invalidate_bounding_box();
+    object->ensure_on_bed();
+
+    // The disjoint grid fixture can exceed a standard bed after rotation.
+    // Keep the packing workload on one printable plate for every tier.
+    const auto bounds = object->instance_bounding_box(0);
+    const double width = std::max(220., std::ceil(bounds.size().x()) + 64.);
+    const double depth = std::max(220., std::ceil(bounds.size().y()) + 64.);
+    const Slic3r::BoundingBox bed(Slic3r::Point(0, 0),
+                                  Slic3r::Point(coord_t(scale_(width)), coord_t(scale_(depth))));
+    Slic3r::ArrangeParams params;
+    params.min_obj_distance = coord_t(scale_(5.));
+    params.allow_rotations = false;
+    params.parallel = false;
+
+    timer.restart();
+    QVERIFY(Slic3r::arrange_objects(*model, bed, params));
+    modelReport[QStringLiteral("first_arrange_ms")] = timer.nsecsElapsed() / 1e6;
+
+    timer.restart();
+    const auto &hull = volume->get_convex_hull();
+    modelReport[QStringLiteral("first_3d_hull_ms")] = timer.nsecsElapsed() / 1e6;
+    QVERIFY(!hull.empty());
+    modelReport[QStringLiteral("hull_vertices")] = double(hull.its.vertices.size());
+
+    timer.restart();
+    QCOMPARE(&volume->get_convex_hull(), &hull);
+    modelReport[QStringLiteral("cached_3d_hull_ms")] = timer.nsecsElapsed() / 1e6;
   }
 
   *reportOut = modelReport;

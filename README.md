@@ -107,6 +107,15 @@ cmake --build build --target OWzxSlicer -j $(sysctl -n hw.ncpu)
 ./build/OWzxSlicer.app/Contents/MacOS/OWzxSlicer
 ```
 
+macOS 本地验证使用同一个 `build/`。构建全部测试后运行 CTest。
+
+```bash
+cmake --build build --parallel
+QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure -E '^VisualRegressionTests$'
+```
+
+像素截图基线在 Windows 采集。macOS 上的 QML 冒烟与交互用例仍通过 CTest 运行，原生性能测试命令见 [构建规范](.codex/rules/build-rules.md#macos-apple-silicon-development-verification)。
+
 ---
 
 ## Source-Truth Migration · 源码真值迁移

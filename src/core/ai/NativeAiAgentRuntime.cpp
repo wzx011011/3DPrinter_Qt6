@@ -400,11 +400,7 @@ bool NativeAiAgentRuntime::start()
 void NativeAiAgentRuntime::stop()
 {
   abortActiveRequest();
-  m_pendingTools.clear();
-  m_pendingToolCursor = 0;
-  m_currentToolOutcomes.clear();
-  m_waitingPermission = false;
-  m_waitingPermissionCallId = -1;
+  settleCancelledToolCalls();
   const bool wasActive = m_running || m_busy;
   m_running = false;
   m_busy = false;
@@ -444,12 +440,35 @@ void NativeAiAgentRuntime::cancelTurn()
   if (!m_busy)
     return;
   abortActiveRequest();
+  settleCancelledToolCalls();
+  finishTurn(false);
+}
+
+void NativeAiAgentRuntime::settleCancelledToolCalls()
+{
+  if (!m_pendingTools.isEmpty())
+  {
+    ConversationTurn results;
+    results.role = QStringLiteral("tool_results");
+    results.toolResults = std::move(m_currentToolOutcomes);
+    for (qsizetype i = results.toolResults.size(); i < m_pendingTools.size(); ++i)
+    {
+      const auto &call = m_pendingTools.at(i);
+      ConversationTurn::ToolOutcome outcome;
+      outcome.toolCallId = call.id;
+      outcome.toolName = call.name;
+      outcome.isError = true;
+      outcome.contentJson = QStringLiteral(R"({"ok":false,"error":"Cancelled by user"})");
+      results.toolResults.append(std::move(outcome));
+    }
+    m_history.append(std::move(results));
+    trimHistory();
+  }
   m_pendingTools.clear();
   m_pendingToolCursor = 0;
   m_currentToolOutcomes.clear();
   m_waitingPermission = false;
   m_waitingPermissionCallId = -1;
-  finishTurn(false);
 }
 
 void NativeAiAgentRuntime::resetConversation()
@@ -818,8 +837,11 @@ void NativeAiAgentRuntime::processNextPendingTool()
     return;
   }
 
-  const ParsedToolCall &call = m_pendingTools.at(m_pendingToolCursor);
+  const ParsedToolCall call = m_pendingTools.at(m_pendingToolCursor);
+  const quint64 token = m_requestToken;
   emit toolUseStarted(call.id, call.name, call.input);
+  if (token != m_requestToken || !m_busy)
+    return;
 
   if (isToolDestructive(call.name)) {
     m_waitingPermission = true;
@@ -836,6 +858,8 @@ void NativeAiAgentRuntime::executeToolAndAdvance(const ParsedToolCall &call, boo
   ConversationTurn::ToolOutcome outcome;
   outcome.toolCallId = call.id;
   outcome.toolName = call.name;
+  const quint64 token = m_requestToken;
+  QString displayResult;
 
   if (deniedByUser) {
     QJsonObject obj;
@@ -843,25 +867,31 @@ void NativeAiAgentRuntime::executeToolAndAdvance(const ParsedToolCall &call, boo
     obj.insert(QStringLiteral("error"), QStringLiteral("User denied destructive action"));
     outcome.contentJson = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
     outcome.isError = true;
-    emit toolUseFinished(call.id, false, QStringLiteral("用户已拒绝此操作"));
+    displayResult = QStringLiteral("用户已拒绝此操作");
   } else if (!m_registry) {
     QJsonObject obj;
     obj.insert(QStringLiteral("ok"), false);
     obj.insert(QStringLiteral("error"), QStringLiteral("Tool registry unavailable"));
     outcome.contentJson = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
     outcome.isError = true;
-    emit toolUseFinished(call.id, false, QStringLiteral("工具注册表不可用"));
+    displayResult = QStringLiteral("工具注册表不可用");
   } else {
     const AppToolResult res = m_registry->execute(call.name, call.input);
     outcome.contentJson = QString::fromUtf8(
         QJsonDocument(res.toJson()).toJson(QJsonDocument::Compact));
     outcome.isError = !res.ok;
-    emit toolUseFinished(call.id, res.ok, outcome.contentJson);
+    displayResult = outcome.contentJson;
   }
 
+  if (token != m_requestToken || !m_busy)
+    return;
+
+  const bool ok = !outcome.isError;
   m_currentToolOutcomes.append(std::move(outcome));
   ++m_pendingToolCursor;
-  processNextPendingTool();
+  emit toolUseFinished(call.id, ok, displayResult);
+  if (token == m_requestToken)
+    processNextPendingTool();
 }
 
 void NativeAiAgentRuntime::finishTurn(bool isError)

@@ -16,12 +16,12 @@
 #include <QUrl>
 #include <QVariant>
 
-#include "core/services/DeviceServiceMock.h" // IDeviceDataPlane 缝在此头
-#include "core/services/NetworkServiceMock.h"
-#include "core/services/CameraServiceMock.h"
+#include "core/services/DeviceServiceMock.h" // IDeviceDataPlane interface
+#include "core/services/NetworkService.h"
+#include "core/services/CameraService.h"
 
-MonitorViewModel::MonitorViewModel(IDeviceDataPlane *deviceService, NetworkServiceMock *networkService,
-                                   CameraServiceMock *cameraService, QObject *parent)
+MonitorViewModel::MonitorViewModel(IDeviceDataPlane *deviceService, NetworkService *networkService,
+                                   CameraService *cameraService, QObject *parent)
     : QObject(parent), deviceService_(deviceService), networkService_(networkService), cameraService_(cameraService)
 {
   /// 初始化监控状态：根据设备列表是否为空（对齐上游 StatusPanel 状态切换）
@@ -38,8 +38,13 @@ MonitorViewModel::MonitorViewModel(IDeviceDataPlane *deviceService, NetworkServi
     connect(deviceService_, &IDeviceDataPlane::devicesChanged, this, [this]() {
       updateMonitorState();
     });
-    connect(deviceService_, &IDeviceDataPlane::selectedDeviceChanged,
-            this, &MonitorViewModel::selectedDeviceChanged);
+    connect(deviceService_, &IDeviceDataPlane::selectedDeviceChanged, this, [this]() {
+      if (cameraService_ && deviceService_) {
+        cameraService_->updateForDevice(deviceService_->selectedDeviceIp(),
+                                        deviceService_->selectedDeviceOnline());
+      }
+      emit selectedDeviceChanged();
+    });
     connect(deviceService_, &IDeviceDataPlane::searchTextChanged,
             this, &MonitorViewModel::searchTextChanged);
     connect(deviceService_, &IDeviceDataPlane::hmsChanged,
@@ -52,27 +57,29 @@ MonitorViewModel::MonitorViewModel(IDeviceDataPlane *deviceService, NetworkServi
             this, &MonitorViewModel::printOptionsChanged);
   }
   if (networkService_) {
-    connect(networkService_, &NetworkServiceMock::networkChanged,
+    connect(networkService_, &NetworkService::networkChanged,
             this, &MonitorViewModel::networkChanged);
   }
   if (cameraService_) {
-    connect(cameraService_, &CameraServiceMock::streamStatusChanged,
+    connect(cameraService_, &CameraService::streamStatusChanged,
             this, &MonitorViewModel::cameraChanged);
-    connect(cameraService_, &CameraServiceMock::recordingStatusChanged,
+    connect(cameraService_, &CameraService::recordingStatusChanged,
             this, &MonitorViewModel::cameraChanged);
-    connect(cameraService_, &CameraServiceMock::timelapseStatusChanged,
+    connect(cameraService_, &CameraService::timelapseStatusChanged,
             this, &MonitorViewModel::cameraChanged);
-    connect(cameraService_, &CameraServiceMock::resolutionChanged,
+    connect(cameraService_, &CameraService::resolutionChanged,
             this, &MonitorViewModel::cameraChanged);
-    connect(cameraService_, &CameraServiceMock::cameraUrlChanged,
+    connect(cameraService_, &CameraService::cameraUrlChanged,
             this, &MonitorViewModel::cameraChanged);
-    connect(cameraService_, &CameraServiceMock::errorMessageChanged,
+    connect(cameraService_, &CameraService::errorMessageChanged,
             this, &MonitorViewModel::cameraChanged);
-    connect(cameraService_, &CameraServiceMock::cameraAvailableChanged,
+    connect(cameraService_, &CameraService::cameraAvailableChanged,
             this, &MonitorViewModel::cameraChanged);
-    // v2.6 CAM-03：帧令牌变化 → cameraChanged（驱动 QML Image 重新拉取 image://camera/live）
-    connect(cameraService_, &CameraServiceMock::frameTokenChanged,
+    // Forward frame token changes so QML pulls image://camera/live?<token>
+    connect(cameraService_, &CameraService::frameTokenChanged,
             this, &MonitorViewModel::cameraChanged);
+    connect(cameraService_, &CameraService::screenshotTaken,
+            this, &MonitorViewModel::cameraScreenshotTaken);
   }
 }
 
@@ -497,10 +504,15 @@ int MonitorViewModel::cameraFrameToken() const
 
 void MonitorViewModel::startCameraStream()
 {
-  if (cameraService_ && deviceService_) {
+  if (!cameraService_)
+    return;
+  if (deviceService_) {
+    const QString existingUrl = cameraService_->cameraUrl().trimmed();
     cameraService_->updateForDevice(deviceService_->selectedDeviceIp(), deviceService_->selectedDeviceOnline());
-    cameraService_->startStream();
+    if (!existingUrl.isEmpty() && cameraService_->cameraUrl().isEmpty())
+      cameraService_->setCameraUrl(existingUrl);
   }
+  cameraService_->startStream();
 }
 
 void MonitorViewModel::stopCameraStream()

@@ -7,8 +7,8 @@
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/DeviceServiceMock.h"
 #include "core/services/MoonrakerDeviceService.h"
-#include "core/services/NetworkServiceMock.h"
-#include "core/services/CameraServiceMock.h"
+#include "core/services/NetworkService.h"
+#include "core/services/CameraService.h"
 #include <QSettings>
 #include <QUuid>
 
@@ -20,7 +20,7 @@
 #include "core/services/CrealityCloudConfig.h"
 #include "core/services/ModelLibraryBridge.h"
 #include "core/services/ModelDownloadService.h"
-#include "core/services/CalibrationServiceMock.h"
+#include "core/services/CalibrationService.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/StepMeshPrompt.h"
@@ -106,8 +106,8 @@ static_assert(std::is_base_of_v<IDeviceDataPlane, DeviceServiceMock>,
               "DeviceServiceMock must implement IDeviceDataPlane (X1 data-plane seam)");
 static_assert(std::is_base_of_v<ICloudDataPlane, CloudServiceMock>,
               "CloudServiceMock must implement ICloudDataPlane (X1 data-plane seam)");
-static_assert(std::is_base_of_v<ICameraStreamService, CameraServiceMock>,
-              "CameraServiceMock must implement ICameraStreamService (X1 data-plane seam)");
+static_assert(std::is_base_of_v<ICameraStreamService, CameraService>,
+              "CameraService must implement ICameraStreamService (X1 data-plane seam)");
 
 IDeviceDataPlane *BackendContext::deviceDataPlane() const { return deviceService_; }
 ICloudDataPlane *BackendContext::cloudDataPlane() const { return cloudService_; }
@@ -175,12 +175,12 @@ BackendContext::BackendContext(QObject *parent)
   visualCompareMode_ = (compareMode == "1" || compareMode.compare("true", Qt::CaseInsensitive) == 0);
 
   // U03 (CALI18N-01): services constructed below bake tr() results into their
-  // wizard/entry tables (CalibrationServiceMock names at :168+), so the
+  // wizard/entry tables (CalibrationService names at :168+), so the
   // persisted language must be installed BEFORE any of them exist; the S6
   // sync point calls applyLanguage() again later, which is idempotent.
   applyLanguage(QSettings().value(QStringLiteral("languageIndex"), 0).toInt());
 
-  calibrationService_ = new CalibrationServiceMock(this);
+  calibrationService_ = new CalibrationService(this);
   presetService_ = new PresetService(this);
   // feature/lan-printers L2：Device/Backend 装配开关（Cloud/Backend 先例）。
   {
@@ -207,8 +207,8 @@ BackendContext::BackendContext(QObject *parent)
   // Phase 197: inject ProjectService so the tower modes can load a
   // dedicated tower model (qrc:/qml/assets/calib/*.stl/.step) before slicing.
   calibrationService_->setProjectService(projectService_);
-  networkService_ = new NetworkServiceMock(this);
-  cameraService_ = new CameraServiceMock(this);
+  networkService_ = new NetworkService(this);
+  cameraService_ = new CameraService(this);
   // X1: 云数据面装配（接口访问器 cloudDataPlane() 出口；此前为构造函数局部量）
   // feature/cloud-model-library (M2): Cloud/Backend 装配开关 —— "mock"
   // （默认，演示模式不变）或 "creality"（真后端：OAuth 账号面 + 诚实的

@@ -3,7 +3,7 @@
 #include <QString>
 #include <QStringList>
 
-class CalibrationServiceMock;
+class CalibrationService;
 class PresetService;
 
 class CalibrationViewModel : public QObject
@@ -41,7 +41,7 @@ class CalibrationViewModel : public QObject
     /// Phase 125 (CALIB-02): user-editable calibration sweep range. READ returns
     /// the selected CalibrationType's current range (Phase 124 hardcoded default
     /// until the user edits it); WRITE forwards the override to
-    /// CalibrationServiceMock::setCalibRange so the edited sweep flows into
+    /// CalibrationService::setCalibRange so the edited sweep flows into
     /// setCalibParams -> startSlice. Re-emits on selectionChanged (new mode's
     /// defaults) and on the explicit setter (user edit).
     Q_PROPERTY(double calibStart READ calibStart WRITE setCalibStart NOTIFY selectionChanged)
@@ -71,7 +71,7 @@ class CalibrationViewModel : public QObject
     Q_PROPERTY(float historyNozzleFilter READ historyNozzleFilter WRITE setHistoryNozzleFilter NOTIFY historyFilterChanged)
 
 public:
-    explicit CalibrationViewModel(CalibrationServiceMock *service, QObject *parent = nullptr);
+    explicit CalibrationViewModel(CalibrationService *service, QObject *parent = nullptr);
 
     /// Set the preset service for filament preset access
     void setPresetService(PresetService *service);
@@ -164,7 +164,7 @@ public:
 
     /// U03: delete one history entry (upstream row Delete button ->
     /// CalibUtils::delete_PA_calib_result, CaliHistoryDialog.cpp:418-442).
-    /// CalibrationServiceMock exposes no per-entry removal, so the deletion
+    /// CalibrationService exposes no per-entry removal, so the deletion
     /// rebuilds the list through the existing clearHistory + addHistoryEntry
     /// channel (all eight fields round-trip), preserving newest-first order.
     Q_INVOKABLE void deleteHistoryEntry(int index);
@@ -233,7 +233,7 @@ public slots:
 
 private:
     int m_selectedIndex = -1;
-    CalibrationServiceMock *m_service = nullptr;
+    CalibrationService *m_service = nullptr;
     PresetService *m_presetService = nullptr;
     QString m_selectedFilamentPreset;
     float m_currentKValue = 0.0f;

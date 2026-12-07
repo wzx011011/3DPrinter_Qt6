@@ -938,13 +938,16 @@ void AppToolTests::nativeAiRuntimeGatesDestructiveToolsOnPermission() {
   QVERIFY(runtime.start());
 
   int round = 0;
+  QJsonArray followUpMessages;
   runtime.setRequestSenderForTest(
       [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &,
-          const QByteArray &,
+          const QByteArray &body,
           OWzx::NativeAiAgentRuntime::ChunkCallback onChunk,
           OWzx::NativeAiAgentRuntime::FinishedCallback onFinished) -> OWzx::NativeAiAgentRuntime::AbortCallback {
         const int cur = ++round;
-        if (cur == 1 || cur == 3) {
+        if (cur == 6)
+          followUpMessages = QJsonDocument::fromJson(body).object().value("messages").toArray();
+        if (cur == 1 || cur == 3 || cur == 5) {
           onChunk("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_del\",\"type\":\"function\",\"function\":{\"name\":\"delete_object\",\"arguments\":\"{\\\"index\\\":0}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"
                   "data: [DONE]\n\n");
           onFinished(200, {});
@@ -976,6 +979,22 @@ void AppToolTests::nativeAiRuntimeGatesDestructiveToolsOnPermission() {
   runtime.answerPermission(allowCallId, true);
   QCOMPARE(doneSpy.size(), 2);
   QCOMPARE(editor_->objectCount(), initialCount - 1);
+
+  QVERIFY(runtime.sendMessage(QStringLiteral("清空平板")));
+  QCOMPARE(permSpy.size(), 3);
+  runtime.cancelTurn();
+  QVERIFY(!runtime.busy());
+  runtime.answerPermission(permSpy.last().at(0).toInt(), true);
+  QCOMPARE(editor_->objectCount(), initialCount - 1);
+
+  QVERIFY(runtime.sendMessage(QStringLiteral("显示当前状态")));
+  QVERIFY(followUpMessages.size() >= 3);
+  const auto cancelledResult = followUpMessages.at(followUpMessages.size() - 2).toObject();
+  QCOMPARE(cancelledResult.value("role").toString(), QStringLiteral("tool"));
+  QCOMPARE(cancelledResult.value("tool_call_id").toString(), QStringLiteral("call_del"));
+  const auto result = QJsonDocument::fromJson(cancelledResult.value("content").toString().toUtf8());
+  QCOMPARE(result.object().value("ok").toBool(true), false);
+  QVERIFY(!runtime.busy());
 }
 
 void AppToolTests::nativeAiRuntimeCancelTurnAbortsCleanly() {

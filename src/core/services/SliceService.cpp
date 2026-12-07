@@ -72,9 +72,7 @@ struct SlicePlateJobOutput
   QString resultCostLabel;
   QString validationWarningText;
   int layerCount = 0;
-  WipeTowerGeometry capturedGeometry;
-  FilamentMapResult capturedFilamentMap;
-  SequentialPrintClearance capturedClearance;
+  PlateSliceArtifacts artifacts;
   std::shared_ptr<std::vector<SliceStepTiming>> stepTimeline;
   std::shared_ptr<PersistentSlice> persistentSlot;
   bool reusedPersistentPrint = false;
@@ -239,7 +237,7 @@ SlicePlateJobOutput executePlateSliceJob(
                            QObject::tr("Pre-slice validation"), 24);
       Slic3r::StringObjectException validationError = print.validate(
           &validationWarnings, &collisionPolygons, &heightPolygons);
-      out.capturedClearance =
+      out.artifacts.clearance =
           OWzx::SliceArtifactExtractor::packSequentialClearance(collisionPolygons, heightPolygons);
       if (!validationError.string.empty())
         throw std::runtime_error("Slice validation failed: " + validationError.string);
@@ -279,9 +277,9 @@ SlicePlateJobOutput executePlateSliceJob(
     out.resultCostLabel = summary.resultCostLabel;
     out.layerCount = summary.layerCount;
     const int targetPlateIndex = job.targetPlateIndex;
-    out.capturedGeometry =
+    out.artifacts.wipeTower =
         OWzx::SliceArtifactExtractor::extractWipeTowerGeometry(print, targetPlateIndex);
-    out.capturedFilamentMap =
+    out.artifacts.filamentMap =
         OWzx::SliceArtifactExtractor::extractFilamentMap(print);
 
     stepRecorder->record(QLatin1String(OWzx::kStepTimelineDoneKey),
@@ -355,30 +353,31 @@ void SliceService::registerActivePrint(Slic3r::Print *print)
   QMutexLocker locker(&activePrintsMutex_);
   if (!activePrints_.contains(print))
     activePrints_.append(print);
-  activePrint_.store(print, std::memory_order_release);
 }
 
 void SliceService::unregisterActivePrint(Slic3r::Print *print)
 {
   QMutexLocker locker(&activePrintsMutex_);
   activePrints_.removeAll(print);
-  if (activePrints_.isEmpty())
-    activePrint_.store(nullptr, std::memory_order_release);
-  else
-    activePrint_.store(activePrints_.back(), std::memory_order_release);
 }
 
 void SliceService::cancelAllActivePrints()
 {
-  QVector<Slic3r::Print *> toCancel;
-  {
-    QMutexLocker locker(&activePrintsMutex_);
-    toCancel = activePrints_;
-  }
-  for (Slic3r::Print *p : toCancel) {
-    if (p)
-      p->cancel();
-  }
+  // Print::cancel only sets an atomic flag. Keep the registration lock until
+  // it returns so workers cannot unregister and destroy the Print meanwhile.
+  QMutexLocker locker(&activePrintsMutex_);
+  for (Slic3r::Print *print : activePrints_)
+    print->cancel();
+}
+
+void SliceService::publishPlateArtifacts(
+    const std::shared_ptr<const PlateSliceArtifacts> &artifacts)
+{
+  const PlateSliceArtifacts empty;
+  const auto &data = artifacts ? *artifacts : empty;
+  emit wipeTowerGeometryReady(data.wipeTower);
+  emit filamentMapReady(data.filamentMap);
+  emit sequentialPrintClearanceReady(data.clearance);
 }
 
 int SliceService::persistentSliceCount() const { return int(persistentSlices_.size()); }
@@ -434,6 +433,7 @@ void SliceService::clearStoredResult()
   resultLayerCount_ = 0;
   resultCostLabel_.clear();
   activeProcessorResult_.reset();
+  publishPlateArtifacts({});
   emit progressChanged();
 }
 
@@ -837,7 +837,7 @@ void SliceService::startSlice(const QString &projectName)
                 receiver->sliceState_ = State::Cancelled;
                 receiver->statusLabel_ = QObject::tr("Slicing cancelled");
                 receiver->clearActiveTargetResult();
-                emit receiver->sequentialPrintClearanceReady(SequentialPrintClearance{});
+                receiver->publishPlateArtifacts({});
                 qInfo("[SliceService] slice cancelled plate=%d reason=%s",
                       out.targetPlateIndex,
                       receiver->statusLabel_.toUtf8().constData());
@@ -856,7 +856,7 @@ void SliceService::startSlice(const QString &projectName)
                 receiver->sliceState_ = State::Error;
                 receiver->statusLabel_ = out.errorText;
                 receiver->clearActiveTargetResult();
-                emit receiver->sequentialPrintClearanceReady(SequentialPrintClearance{});
+                receiver->publishPlateArtifacts({});
                 qWarning("[SliceService] slice failed plate=%d reason=%s",
                          out.targetPlateIndex,
                          out.errorText.toUtf8().constData());
@@ -882,6 +882,9 @@ void SliceService::startSlice(const QString &projectName)
               receiver->resultCostLabel_ = out.resultCostLabel;
               receiver->resultLayerCount_ = out.layerCount;
 
+              const auto artifacts = std::make_shared<const PlateSliceArtifacts>(
+                  std::move(out.artifacts));
+
               if (out.targetPlateIndex >= 0 && out.generation == receiver->sliceGeneration_)
               {
                 PlateSliceResult pr;
@@ -893,6 +896,7 @@ void SliceService::startSlice(const QString &projectName)
                 pr.resultLayerCount = out.layerCount;
                 pr.totalFilamentMm = receiver->resultTotalFilamentMm();
                 pr.source = int(ResultSource::ModelSlice);
+                pr.artifacts = artifacts;
                 receiver->storePlateResultForKey(out.targetResultKey, pr);
                 const int currentPlateIndex = receiver->plateIndexForResultKey(out.targetResultKey);
                 if (currentPlateIndex >= 0)
@@ -944,27 +948,16 @@ void SliceService::startSlice(const QString &projectName)
                 ++receiver->processorResultId_;
               }
 
+              receiver->publishPlateArtifacts(artifacts);
               emit receiver->progressChanged();
               emit receiver->progressUpdated(100, receiver->statusLabel_);
               emit receiver->resultChanged();
+              emit receiver->stateChanged();
+              emit receiver->sliceStateChanged();
               if (!out.validationWarningText.trimmed().isEmpty())
                 emit receiver->validateWarning(out.validationWarningText.trimmed());
               emit receiver->plateSliceCompleted(out.targetPlateIndex, out.outputPath);
               emit receiver->sliceFinished(receiver->estimatedTimeLabel_);
-
-              qInfo("[SliceService] wipe-tower ready valid=%d w=%.2f d=%.2f h=%.2f x=%.2f z=%.2f",
-                    out.capturedGeometry.valid ? 1 : 0,
-                    out.capturedGeometry.width, out.capturedGeometry.depth,
-                    out.capturedGeometry.height, out.capturedGeometry.x, out.capturedGeometry.z);
-              emit receiver->wipeTowerGeometryReady(out.capturedGeometry);
-
-              qInfo("[SliceService] filament-map ready valid=%d mode=%d count=%d",
-                    out.capturedFilamentMap.valid ? 1 : 0,
-                    static_cast<int>(out.capturedFilamentMap.mode),
-                    static_cast<int>(out.capturedFilamentMap.maps.size()));
-              const FilamentMapResult &capturedFilamentMap = out.capturedFilamentMap;
-              emit receiver->filamentMapReady(capturedFilamentMap);
-              emit receiver->sequentialPrintClearanceReady(out.capturedClearance);
             },
             Qt::QueuedConnection);
       });
@@ -1158,7 +1151,7 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
                 receiver->sliceState_ = State::Cancelled;
                 receiver->statusLabel_ = QObject::tr("Slicing cancelled");
                 receiver->clearActiveTargetResult();
-                emit receiver->sequentialPrintClearanceReady(SequentialPrintClearance{});
+                receiver->publishPlateArtifacts({});
                 qInfo("[SliceService] slice cancelled plate=%d reason=%s",
                       targetPlateIndex,
                       receiver->statusLabel_.toUtf8().constData());
@@ -1216,6 +1209,8 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
                 pr.resultLayerCount = previousMeta.resultLayerCount;
                 pr.totalFilamentMm = previousMeta.totalFilamentMm;
                 pr.source = int(ResultSource::PreviousGCode);
+                if (previousMeta.outputPath == localPath)
+                  pr.artifacts = previousMeta.artifacts;
                 receiver->storePlateResultForKey(targetResultKey, pr);
                 const int currentPlateIndex = receiver->plateIndexForResultKey(targetResultKey);
                 if (currentPlateIndex >= 0)
@@ -1223,6 +1218,8 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
               }
               receiver->activeTargetPlateIndex_ = -1;
               receiver->activeTargetResultKey_ = -1;
+              receiver->publishPlateArtifacts(previousMeta.outputPath == localPath
+                  ? previousMeta.artifacts : nullptr);
 
               if (previewPackage)
               {
@@ -1246,6 +1243,8 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
               emit receiver->progressChanged();
               emit receiver->progressUpdated(100, receiver->statusLabel_);
               emit receiver->resultChanged();
+              emit receiver->stateChanged();
+              emit receiver->sliceStateChanged();
               emit receiver->sliceFinished(receiver->estimatedTimeLabel_);
             },
             Qt::QueuedConnection);
@@ -1440,14 +1439,12 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
     int remaining = 0;
     int succeeded = 0;
     int failed = 0;
-    int preferredActivatePlate = -1;
     QString firstError;
     QString lastSuccessEstimate;
   };
   auto batch = std::make_shared<ParallelBatchState>();
   batch->total = int(jobs->size());
   batch->remaining = int(jobs->size());
-  batch->preferredActivatePlate = projectService_ ? projectService_->currentPlateIndex() : -1;
 
   auto nextIdx = std::make_shared<std::atomic_int>(0);
   auto completedAtomic = std::make_shared<std::atomic_int>(0);
@@ -1542,6 +1539,8 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
                       pr.resultLayerCount = out.layerCount;
                       pr.totalFilamentMm = receiver->resultTotalFilamentMm();
                       pr.source = int(ResultSource::ModelSlice);
+                      pr.artifacts = std::make_shared<const PlateSliceArtifacts>(
+                          std::move(out.artifacts));
                       receiver->storePlateResultForKey(out.targetResultKey, pr);
                       const int liveIdx = receiver->plateIndexForResultKey(out.targetResultKey);
                       if (liveIdx >= 0)
@@ -1596,10 +1595,19 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
                   }
 
                   if (isLast) {
-                    if (batch->succeeded > 0
-                        && batch->preferredActivatePlate >= 0
-                        && receiver->hasPlateResult(batch->preferredActivatePlate)) {
-                      receiver->activatePlateResult(batch->preferredActivatePlate);
+                    const int plate = receiver->projectService_
+                        ? receiver->projectService_->currentPlateIndex()
+                        : receiver->resultPlateIndex_;
+                    if (cancelFlag && cancelFlag->load()) {
+                      receiver->publishPlateArtifacts({});
+                    } else if (batch->succeeded > 0) {
+                      if (!receiver->activatePlateResult(plate)) {
+                        receiver->sliceState_ = State::Completed;
+                        receiver->statusLabel_ = QObject::tr("Slice complete");
+                        receiver->progress_ = 100;
+                      }
+                    } else {
+                      receiver->publishPlateArtifacts({});
                     }
                     emit receiver->progressChanged();
                     emit receiver->progressUpdated(receiver->progress_, receiver->statusLabel_);
@@ -1984,9 +1992,11 @@ bool SliceService::activatePlateResult(int plateIndex)
       emit stateChanged();
       emit sliceStateChanged();
     }
+    publishPlateArtifacts({});
     return false;
   }
 
+  const auto artifacts = result->artifacts;
   sliceState_ = State::Completed;
   progress_ = 100;
   statusLabel_ = result->source == int(ResultSource::PreviousGCode)
@@ -2011,6 +2021,7 @@ bool SliceService::activatePlateResult(int plateIndex)
       resultPlateLabel_.clear();
   }
 
+  publishPlateArtifacts(artifacts);
   emit progressChanged();
   emit resultChanged();
   emit stateChanged();

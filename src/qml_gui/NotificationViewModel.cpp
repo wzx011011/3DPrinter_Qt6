@@ -6,8 +6,8 @@
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/DeviceServiceMock.h"
 #include "core/services/MoonrakerDeviceService.h"
-#include "core/services/NetworkServiceMock.h"
-#include "core/services/CameraServiceMock.h"
+#include "core/services/NetworkService.h"
+#include "core/services/CameraService.h"
 #include <QSettings>
 #include <QUuid>
 
@@ -19,7 +19,7 @@
 #include "core/services/CrealityCloudConfig.h"
 #include "core/services/ModelLibraryBridge.h"
 #include "core/services/ModelDownloadService.h"
-#include "core/services/CalibrationServiceMock.h"
+#include "core/services/CalibrationService.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/StepMeshPrompt.h"

@@ -126,18 +126,17 @@ bool CameraStream::openStream()
         return false;
     }
 
-    // 找视频流
-    int videoStreamIdx = -1;
+    // Find best video stream
     const AVCodec *decoder = nullptr;
-    videoStreamIdx = av_find_best_stream(m_fmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
-    if (videoStreamIdx < 0 || !decoder) {
+    m_videoStreamIdx = av_find_best_stream(m_fmtCtx, AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
+    if (m_videoStreamIdx < 0 || !decoder) {
         m_error = "No video stream found";
         return false;
     }
 
-    // 打开解码器
+    // Open decoder
     m_decCtx = avcodec_alloc_context3(decoder);
-    avcodec_parameters_to_context(m_decCtx, m_fmtCtx->streams[videoStreamIdx]->codecpar);
+    avcodec_parameters_to_context(m_decCtx, m_fmtCtx->streams[m_videoStreamIdx]->codecpar);
 
     ret = avcodec_open2(m_decCtx, decoder, nullptr);
     if (ret < 0) {
@@ -174,6 +173,7 @@ bool CameraStream::openStream()
 
 void CameraStream::closeStream()
 {
+    m_videoStreamIdx = -1;
 #ifdef OWZX_HAS_FFMPEG
     if (m_swsCtx) { sws_freeContext(m_swsCtx); m_swsCtx = nullptr; }
     if (m_rgbBuffer) { av_free(m_rgbBuffer); m_rgbBuffer = nullptr; }
@@ -200,6 +200,10 @@ bool CameraStream::decodeFrame()
     bool gotFrame = false;
 
     while (m_running.load() && av_read_frame(m_fmtCtx, pkt) >= 0) {
+        if (pkt->stream_index != m_videoStreamIdx) {
+            av_packet_unref(pkt);
+            continue;
+        }
         if (avcodec_send_packet(m_decCtx, pkt) >= 0) {
             while (avcodec_receive_frame(m_decCtx, m_frame) >= 0) {
                 // YUV → RGB
@@ -234,6 +238,7 @@ bool CameraStream::decodeFrame()
 void CameraStream::run()
 {
     if (!openStream()) {
+        closeStream();
         emit errorOccurred(m_error);
         m_running.store(false);
         return;
@@ -241,11 +246,17 @@ void CameraStream::run()
 
     emit streamStarted();
 
-    // 解码循环
+    // Decode loop
     while (m_running.load()) {
         if (!decodeFrame()) {
-            // 读取失败（可能流结束或断开）
-            qWarning("[Camera] decodeFrame failed, stream may have ended");
+            // Only treat unexpected read failure/EOF (not cooperative stopStream) as stream error
+            if (m_running.load()) {
+                m_error = QStringLiteral("Stream ended unexpectedly");
+                qWarning("[Camera] decodeFrame failed while running, emitting errorOccurred");
+                emit errorOccurred(m_error);
+            } else {
+                qWarning("[Camera] decodeFrame stopped cleanly");
+            }
             break;
         }
     }

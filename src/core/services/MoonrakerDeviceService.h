@@ -80,7 +80,7 @@ public:
 
   // ── 生命周期（发现/持久化/连接）──
   Q_INVOKABLE void scanDevices() override;
-  Q_INVOKABLE void refresh() override {}
+  Q_INVOKABLE void refresh() override;
   Q_INVOKABLE void connectDevice(int filteredIndex) override;
   Q_INVOKABLE void disconnectDevice(int filteredIndex) override;
   bool scanning() const { return scanning_; }
@@ -194,19 +194,22 @@ private:
   void onMdnsDeviceFound(const QVariantMap &device);
   void probeAndAdd(const QString &ip, const QString &nameHint);
 
-  // ── 状态通道 ──
+  // Status channel
+  void ensureWebSocket();
   void openStatusChannel();
   void closeStatusChannel();
   void onWsTextMessage(const QString &message);
   void pollMoonrakerStatus();
+  void pollMoonrakerStatusForDevice(int realIndex);
   void applyStatusFields(Device &dev, const QJsonObject &params);
   void wsSet(const QJsonObject &params);
 
-  // ── 上传/启动 ──
+  // Upload / start
   bool uploadAndStart(int filteredIndex, const QString &gcodePath);
 
-  // ── 设备记录 ──
+  // Device records
   int matchingIndexByIp(const QString &ip) const;
+  int resolveTargetRealIndex(int filteredIndex) const;
   Device *selected();
   const Device *selected() const;
   int filteredToReal(int filteredIndex) const;

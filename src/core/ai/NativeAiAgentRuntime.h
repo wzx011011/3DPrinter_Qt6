@@ -213,6 +213,7 @@ private:
   void executeToolAndAdvance(const ParsedToolCall &call, bool deniedByUser);
   void finishTurn(bool isError);
   void abortActiveRequest();
+  void settleCancelledToolCalls();
   bool isToolDestructive(const QString &toolName) const;
 
   AppToolRegistry *m_registry = nullptr;

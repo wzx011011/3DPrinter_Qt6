@@ -1,4 +1,4 @@
-#include "NetworkServiceMock.h"
+#include "NetworkService.h"
 #include "SsdpDiscovery.h"
 
 #include <QDebug>
@@ -8,20 +8,20 @@
 #include <QElapsedTimer>
 #include <QUrl>
 
-NetworkServiceMock::NetworkServiceMock(QObject *parent)
+NetworkService::NetworkService(QObject *parent)
     : QObject(parent)
 {
 }
 
-NetworkServiceMock::~NetworkServiceMock()
+NetworkService::~NetworkService()
 {
     if (ssdp_) delete ssdp_;
 }
 
-bool NetworkServiceMock::online() const { return online_; }
-int NetworkServiceMock::latencyMs() const { return latencyMs_; }
+bool NetworkService::online() const { return online_; }
+int NetworkService::latencyMs() const { return latencyMs_; }
 
-void NetworkServiceMock::probe()
+void NetworkService::probe()
 {
     // v2.6 SSDP-02: 真实网络检测（ping 公网 DNS）
     // 简化: 用 QNetworkAccessManager 测连通性 + 测延迟
@@ -47,7 +47,7 @@ void NetworkServiceMock::probe()
     });
 }
 
-void NetworkServiceMock::discoverDevices()
+void NetworkService::discoverDevices()
 {
     // v2.6 SSDP-02: 启动 SSDP 设备发现
     if (!ssdp_) {
@@ -68,13 +68,13 @@ void NetworkServiceMock::discoverDevices()
     qDebug("[Network] SSDP discovery started (5s timeout)");
 }
 
-QStringList NetworkServiceMock::discoveredIps() const
+QStringList NetworkService::discoveredIps() const
 {
     if (!ssdp_) return {};
     return ssdp_->discoveredIps();
 }
 
-QVariantMap NetworkServiceMock::discoveredDeviceAt(int index) const
+QVariantMap NetworkService::discoveredDeviceAt(int index) const
 {
     if (!ssdp_) return {};
     return ssdp_->deviceAt(index);

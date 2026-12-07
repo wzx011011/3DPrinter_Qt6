@@ -1,8 +1,8 @@
 #include "qml_gui/CameraImageProvider.h"
 
-#include "core/services/CameraServiceMock.h"
+#include "core/services/CameraService.h"
 
-CameraImageProvider::CameraImageProvider(CameraServiceMock *service)
+CameraImageProvider::CameraImageProvider(CameraService *service)
     : QQuickImageProvider(QQuickImageProvider::Image)
     , service_(service)
 {

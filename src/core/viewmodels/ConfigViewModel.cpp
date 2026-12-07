@@ -2315,29 +2315,42 @@ bool ConfigViewModel::requestFilamentPresetForSlot(int slot, const QString &name
   return false;
 }
 
-bool ConfigViewModel::removeFilamentSlotAt(int slot)
+ConfigViewModel::FilamentSlots ConfigViewModel::filamentSlots() const
 {
-  const int total = filamentSlotCount();
-  if (total <= 1 || slot < 0 || slot >= total)
-    return false;
-  if (slot == 0)
+  return {currentFilamentPreset_, filamentSlotPresets_, filamentSlotColours_};
+}
+
+void ConfigViewModel::restoreFilamentSlots(const FilamentSlots &state)
+{
+  const bool primaryChanged = currentFilamentPreset_ != state.primaryPreset;
+  currentFilamentPreset_ = state.primaryPreset;
+  filamentSlotPresets_ = state.additionalPresets;
+  filamentSlotColours_ = state.colours;
+  if (primaryChanged)
   {
-    const QString promoted = filamentSlotPresets_.takeFirst();
-    currentFilamentPreset_ = promoted;
     if (presetService_)
-      presetService_->setSelectedPresetForCategory(PresetService::FilamentCat, promoted);
+      presetService_->setSelectedPresetForCategory(PresetService::FilamentCat, currentFilamentPreset_);
     mergePresetHierarchy();
   }
-  else
-  {
-    filamentSlotPresets_.removeAt(slot - 1);
-  }
-  if (slot < filamentSlotColours_.size())
-    filamentSlotColours_.removeAt(slot);
   refreshFilamentSlotCompatibility();
   refreshDynamicEnumOptions();
   emit stateChanged();
   emit sliceAffectingConfigChanged();
+}
+
+bool ConfigViewModel::removeFilamentSlotAt(int slot)
+{
+  if (filamentSlotCount() <= 1 || slot < 0 || slot >= filamentSlotCount())
+    return false;
+
+  auto state = filamentSlots();
+  if (slot == 0)
+    state.primaryPreset = state.additionalPresets.takeFirst();
+  else
+    state.additionalPresets.removeAt(slot - 1);
+  if (slot < state.colours.size())
+    state.colours.removeAt(slot);
+  restoreFilamentSlots(state);
   return true;
 }
 

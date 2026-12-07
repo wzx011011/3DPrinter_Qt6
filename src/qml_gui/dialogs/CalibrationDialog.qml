@@ -447,7 +447,7 @@ CxDialog {
         // Phase 125 (CALIB-02): calibration sweep range inputs (start/end/step).
         // Defaults come from the selected CalibrationType (Phase 124 hardcoded
         // seeds); the user can override before starting. The edited values flow
-        // CalibrationViewModel -> CalibrationServiceMock::setCalibParams ->
+        // CalibrationViewModel -> CalibrationService::setCalibParams ->
         // startSlice. Shown only when idle and a software-sliceable mode is
         // selected (hardware modes have no sweep range).
         ColumnLayout {

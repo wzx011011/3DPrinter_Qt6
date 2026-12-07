@@ -5,7 +5,7 @@
 // v2.6 SSDP-02: 真实化 NetworkService（替代 mock）
 namespace owzx { class SsdpDiscovery; }
 
-class NetworkServiceMock final : public QObject
+class NetworkService final : public QObject
 {
   Q_OBJECT
   Q_PROPERTY(bool online READ online NOTIFY networkChanged)
@@ -14,8 +14,8 @@ class NetworkServiceMock final : public QObject
   Q_PROPERTY(int discoveredDeviceCount READ discoveredDeviceCount NOTIFY networkChanged)
 
 public:
-  explicit NetworkServiceMock(QObject *parent = nullptr);
-  ~NetworkServiceMock();
+  explicit NetworkService(QObject *parent = nullptr);
+  ~NetworkService();
 
   bool online() const;
   int latencyMs() const;

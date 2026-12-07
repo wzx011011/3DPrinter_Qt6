@@ -143,8 +143,8 @@ endif()
         src/core/services/PresetService.h
         src/core/services/DeviceServiceMock.cpp
         src/core/services/DeviceServiceMock.h
-        src/core/services/CameraServiceMock.cpp
-        src/core/services/CameraServiceMock.h
+        src/core/services/CameraService.cpp
+        src/core/services/CameraService.h
         src/core/services/CloudServiceMock.cpp
         src/core/services/CloudServiceMock.h
         # feature/cloud-model-library (M2): 创想云账号面（OAuth 回调服务器 +
@@ -199,10 +199,10 @@ endif()
         src/core/services/UndoRedoManager.h
         src/core/services/UndoCommands.cpp
         src/core/services/UndoCommands.h
-        src/core/services/NetworkServiceMock.cpp
-        src/core/services/NetworkServiceMock.h
-        src/core/services/CalibrationServiceMock.cpp
-        src/core/services/CalibrationServiceMock.h
+        src/core/services/NetworkService.cpp
+        src/core/services/NetworkService.h
+        src/core/services/CalibrationService.cpp
+        src/core/services/CalibrationService.h
         src/core/services/AppSettingsService.cpp
         src/core/services/AppSettingsService.h
         src/core/services/PluginService.cpp

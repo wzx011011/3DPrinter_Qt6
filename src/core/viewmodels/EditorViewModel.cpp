@@ -1217,8 +1217,6 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
       // MP9-followup: success clears the plate's persistent failure badge.
       if (m_failedPlateIndices.remove(m_sliceResultPlateIndex))
         emit plateChanged();
-      if (projectService_ && projectService_->currentPlateIndex() == m_sliceResultPlateIndex)
-        sliceService_->activatePlateResult(m_sliceResultPlateIndex);
       // MP9: the rail's SLICED badge appears now.
       emit plateChanged();
     }
@@ -1266,11 +1264,6 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
           {
             m_parallelSliceAllActive = false;
             m_slicingAll = false;
-            if (succeededCount > 0 && projectService_) {
-              const int curPlate = projectService_->currentPlateIndex();
-              if (curPlate >= 0 && sliceService_ && sliceService_->hasPlateResult(curPlate))
-                sliceService_->activatePlateResult(curPlate);
-            }
             statusText_ = (failedCount == 0)
                 ? QStringLiteral("全部平板切片完成")
                 : QStringLiteral("全部平板切片完成（成功 %1，失败 %2）")

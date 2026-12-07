@@ -22,13 +22,17 @@ Screenshot-driven UI milestones use screenshots as visual/layout truth and OrcaS
 
 ## Build
 
-**唯一构建命令：** `powershell -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1`
+**Windows 发布验证：** `powershell -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1`
+
+**macOS 本地验证：** 使用 `cmake --build build --parallel`、CTest 和原生 PerfBench。命令与平台基线见 [macOS 验证规范](.codex/rules/build-rules.md#macos-apple-silicon-development-verification)。
 
 **唯一构建目录：** `build/`
 
 不得创建其他构建目录，不得使用其他构建脚本。详见 `.codex/rules/build-rules.md`。
 
 ## Self-Test Standing Rules（自测常备规则）
+
+下列 PowerShell 命令用于 Windows 门禁。macOS 使用上方原生入口并按同机性能基线核对。
 
 每次做了与下列测试相关的改动后，必须重新运行对应自测，且效果不得倒退：
 

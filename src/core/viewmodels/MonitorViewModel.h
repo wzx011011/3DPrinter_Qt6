@@ -5,8 +5,8 @@
 #include <QStringList>
 
 class IDeviceDataPlane;
-class NetworkServiceMock;
-class CameraServiceMock;
+class NetworkService;
+class CameraService;
 
 /// 监控状态（对齐上游 StatusPanel 状态）：0=NoPrinter, 1=Connecting, 2=Disconnected, 3=Normal
 enum MonitorState { NoPrinter = 0, Connecting = 1, Disconnected = 2, Normal = 3 };
@@ -58,8 +58,8 @@ class MonitorViewModel final : public QObject
   Q_PROPERTY(int latencyMs READ latencyMs NOTIFY networkChanged)
 
 public:
-  explicit MonitorViewModel(IDeviceDataPlane *deviceService, NetworkServiceMock *networkService,
-                            CameraServiceMock *cameraService, QObject *parent = nullptr);
+  explicit MonitorViewModel(IDeviceDataPlane *deviceService, NetworkService *networkService,
+                            CameraService *cameraService, QObject *parent = nullptr);
 
   /// 监控状态 getter（对齐上游 StatusPanel 状态切换）
   int monitorState() const { return monitorState_; }
@@ -174,7 +174,7 @@ public:
   void setCameraUrl(const QString &url);
   QString cameraErrorMessage() const;
   bool cameraAvailable() const;
-  /// v2.6 CAM-03：帧令牌（转发 CameraServiceMock::frameToken）
+  // Frame token forwarded from CameraService::frameToken
   int cameraFrameToken() const;
   Q_INVOKABLE void startCameraStream();
   Q_INVOKABLE void stopCameraStream();
@@ -288,6 +288,7 @@ signals:
   void searchTextChanged();
   void networkChanged();
   void cameraChanged();
+  void cameraScreenshotTaken(const QString &path);
   void hmsChanged();
   void monitorStateChanged();
   void sendJobChanged();
@@ -295,8 +296,8 @@ signals:
 
 private:
   IDeviceDataPlane *deviceService_ = nullptr;
-  NetworkServiceMock *networkService_ = nullptr;
-  CameraServiceMock *cameraService_ = nullptr;
+  NetworkService *networkService_ = nullptr;
+  CameraService *cameraService_ = nullptr;
 
   /// 监控页面状态机（对齐上游 StatusPanel / MonitorBasePanel 状态切换）
   int monitorState_ = NoPrinter;

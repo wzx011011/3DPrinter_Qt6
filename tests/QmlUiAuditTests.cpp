@@ -494,7 +494,7 @@ private slots:
   // ctest.
   void triangleSelectorEnginePorted();
   // Phase 124-01 (CALIB-01): source-audit lock that the 3 libslic3r calibration
-  // tower modes are now dispatched from CalibrationServiceMock (Vol_speed=7,
+  // tower modes are now dispatched from CalibrationService (Vol_speed=7,
   // VFA=8, Retraction=9, per calib.hpp:24-26). Locks: (a) calibMode 7/8/9 each
   // appear in buildMockData; (b) the "Pending: outside Phase" placeholder is
   // gone from max_volumetric_speed (now a real dispatched mode, not a stub);
@@ -5729,14 +5729,7 @@ void QmlUiAuditTests::wipeTowerReadbackAndRenderAnchorsPresent()
   QVERIFY2(artifactExtractor.contains(QStringLiteral("print.has_wipe_tower()")),
            "WT-PRINT-DATA: SliceArtifactExtractor must read print.has_wipe_tower()");
 
-  // (3) WT-READBACK-POINT (Phase 100, Frozen Decision 1): the readback must
-  //     occur between print.process() (where wipe_tower_data is populated) and
-  //     activePrint_.store(nullptr) (where the Print is invalidated). No Print*
-  //     may escape the worker.
-  QVERIFY2(sliceService.contains(QStringLiteral("print.process()")),
-           "WT-READBACK-POINT: SliceService must call print.process() before reading wipe_tower_data");
-  QVERIFY2(sliceService.contains(QStringLiteral("activePrint_.store(nullptr")),
-           "WT-READBACK-POINT: SliceService must invalidate the Print via activePrint_.store(nullptr) after readback");
+  // Batch delivery and plate activation are covered by E2EWorkflowTests.
   QVERIFY2(sliceService.contains(QStringLiteral("extractWipeTowerGeometry(print, targetPlateIndex)"))
                && artifactExtractor.contains(QStringLiteral("out.valid = true;")),
            "WT-READBACK-POINT: SliceService must extract wipe-tower geometry by value inside the readback window");
@@ -6288,15 +6281,6 @@ void QmlUiAuditTests::filamentMapAutoRecommendationReadbackPresent()
   QVERIFY2(sliceSource.contains(QStringLiteral("extractFilamentMap(print)"))
                && artifactExtractor.contains(QStringLiteral("out.valid = false;")),
            "FMAP-01/FR-03: SliceService must extract filament-map readback by value and invalidate it when upstream getter is unavailable");
-  QVERIFY2(sliceSource.contains(QStringLiteral("capturedFilamentMap")),
-           "FMAP-01/FR-03: SliceService worker must keep a worker-local FilamentMapResult (no Print pointer escape)");
-
-  // FMAP-01 / FR-02 (emit on success branch): the worker must emit
-  // filamentMapReady on the success branch of the sliceFinished queued lambda
-  // (same gate as wipeTowerGeometryReady).
-  QVERIFY2(sliceSource.contains(QStringLiteral("emit receiver->filamentMapReady(capturedFilamentMap)")),
-           "FMAP-01/FR-02: SliceService must emit filamentMapReady on the sliceFinished success branch (cancel/error branches do not emit)");
-
   // FMAP-01 / FR-04 (EditorViewModel slot + Q_PROPERTYs): the onFilamentMapReady
   // private slot + the 3 auto* Q_PROPERTYs + the filamentMapChanged NOTIFY +
   // the connect wiring must all stay present.
@@ -7570,7 +7554,7 @@ void QmlUiAuditTests::calibrationTowerModesDispatchToLibslic3r()
 {
   // Phase 124-01 (CALIB-01): the 3 libslic3r calibration tower modes
   // (Vol_speed=7, VFA=8, Retraction=9, per calib.hpp:24-26) must now be
-  // dispatched from CalibrationServiceMock::buildMockData. The generic
+  // dispatched from CalibrationService::buildMockData. The generic
   // dispatch path (calibMode != 0 -> SliceService::setCalibParams ->
   // static_cast<CalibMode>) forwards them transparently, so NO SliceService /
   // Print / GCode change is required -- this is a source-audit on the mock
@@ -7581,8 +7565,8 @@ void QmlUiAuditTests::calibrationTowerModesDispatchToLibslic3r()
   // messages). Source-level only; runs in the regression ctest.
 
   const QString calibSource =
-      readSource(QStringLiteral("src/core/services/CalibrationServiceMock.cpp"));
-  QVERIFY2(!calibSource.isEmpty(), "Unable to read CalibrationServiceMock.cpp");
+      readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
+  QVERIFY2(!calibSource.isEmpty(), "Unable to read CalibrationService.cpp");
 
   // CM-01 (a) / v5.16 (CIRC-02): the old assertions locked the STALE integer
   // mapping (7/8/9 predate the upstream Calib_Auto_PA_Line deletion and made
@@ -7638,7 +7622,7 @@ void QmlUiAuditTests::calibrationRangeInputAndKValueReadback()
   // CalibrationDialog.qml has the range input fields (start/end/step) bound to
   // the ViewModel; (b) CalibrationViewModel exposes the calibStart/calibEnd/
   // calibStep Q_PROPERTYs that forward the user-edited range to
-  // CalibrationServiceMock::setCalibParams before startSlice; (c) the mock
+  // CalibrationService::setCalibParams before startSlice; (c) the mock
   // 0.04f + item*0.01 K-value writeback is GONE, replaced by a real PA G-code
   // readback (M900 K / SET_PRESSURE_ADVANCE parse) for PA + an honest
   // manual-interpretation note for non-PA tower modes (no fabricated K).
@@ -7680,16 +7664,16 @@ void QmlUiAuditTests::calibrationRangeInputAndKValueReadback()
       readSource(QStringLiteral("src/core/viewmodels/CalibrationViewModel.cpp"));
   QVERIFY2(!vmSource.isEmpty(), "Unable to read CalibrationViewModel.cpp");
   QVERIFY2(vmSource.contains(QStringLiteral("setCalibRange")),
-           "CALIB-02/CR-02: CalibrationViewModel range setters must forward to CalibrationServiceMock::setCalibRange");
+           "CALIB-02/CR-02: CalibrationViewModel range setters must forward to CalibrationService::setCalibRange");
 
   // The service must expose the override API + default readback.
   const QString calibHeader =
-      readSource(QStringLiteral("src/core/services/CalibrationServiceMock.h"));
-  QVERIFY2(!calibHeader.isEmpty(), "Unable to read CalibrationServiceMock.h");
+      readSource(QStringLiteral("src/core/services/CalibrationService.h"));
+  QVERIFY2(!calibHeader.isEmpty(), "Unable to read CalibrationService.h");
   QVERIFY2(calibHeader.contains(QStringLiteral("setCalibRange")),
-           "CALIB-02/CR-02: CalibrationServiceMock must expose setCalibRange (user override entry point)");
+           "CALIB-02/CR-02: CalibrationService must expose setCalibRange (user override entry point)");
   QVERIFY2(calibHeader.contains(QStringLiteral("calibTypeStart")),
-           "CALIB-02/CR-02: CalibrationServiceMock must expose calibTypeStart (default range readback)");
+           "CALIB-02/CR-02: CalibrationService must expose calibTypeStart (default range readback)");
 
   // --- CALIB-03: real K-value readback replaces the mock ---
 
@@ -7697,15 +7681,15 @@ void QmlUiAuditTests::calibrationRangeInputAndKValueReadback()
   // arithmetic expression must not appear as a live value in the history
   // addHistoryEntry call sites (only allowed in an explanatory comment).
   const QString calibSource =
-      readSource(QStringLiteral("src/core/services/CalibrationServiceMock.cpp"));
-  QVERIFY2(!calibSource.isEmpty(), "Unable to read CalibrationServiceMock.cpp");
+      readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
+  QVERIFY2(!calibSource.isEmpty(), "Unable to read CalibrationService.cpp");
   QVERIFY2(!calibSource.contains(QStringLiteral("0.04f + (m_currentItem * 0.01f)")),
            "CALIB-03/CR-03: the mock 0.04f + item*0.01 K-value writeback must be removed (replace with real PA readback or honest manual-interpretation note)");
 
   // The real readback path must exist: a parser for the PA markers the slice
   // engine writes (M900 K for Marlin/BBL, SET_PRESSURE_ADVANCE for Klipper).
   QVERIFY2(calibSource.contains(QStringLiteral("parsePressureAdvanceFromGcode")),
-           "CALIB-03/CR-03: CalibrationServiceMock must implement parsePressureAdvanceFromGcode (real PA K readback from sliced G-code)");
+           "CALIB-03/CR-03: CalibrationService must implement parsePressureAdvanceFromGcode (real PA K readback from sliced G-code)");
   QVERIFY2(calibSource.contains(QStringLiteral("M900")),
            "CALIB-03/CR-03: the PA readback parser must recognize the M900 K marker (Marlin/BBL)");
   QVERIFY2(calibSource.contains(QStringLiteral("SET_PRESSURE_ADVANCE")),
@@ -7714,11 +7698,11 @@ void QmlUiAuditTests::calibrationRangeInputAndKValueReadback()
   // The honest manual-interpretation path must exist for non-PA modes (no
   // fabricated K). The note helper + the history hasRealReadback/notes fields.
   QVERIFY2(calibSource.contains(QStringLiteral("manualInterpretationNote")),
-           "CALIB-03/CR-03: CalibrationServiceMock must implement manualInterpretationNote (honest non-PA doc, no fabricated K)");
+           "CALIB-03/CR-03: CalibrationService must implement manualInterpretationNote (honest non-PA doc, no fabricated K)");
   QVERIFY2(calibHeader.contains(QStringLiteral("historyHasRealReadback")),
-           "CALIB-03/CR-03: CalibrationServiceMock must expose historyHasRealReadback (distinguishes real readback from manual interpretation)");
+           "CALIB-03/CR-03: CalibrationService must expose historyHasRealReadback (distinguishes real readback from manual interpretation)");
   QVERIFY2(calibHeader.contains(QStringLiteral("historyNotes")),
-           "CALIB-03/CR-03: CalibrationServiceMock must expose historyNotes (honest status/manual-interpretation text)");
+           "CALIB-03/CR-03: CalibrationService must expose historyNotes (honest status/manual-interpretation text)");
 }
 
 void QmlUiAuditTests::legacyDeadCodePagesRemoved()
@@ -7968,7 +7952,7 @@ void QmlUiAuditTests::v46CrossWorkstreamRegressionLocked()
   const QString pvm = readSource(QStringLiteral("src/core/viewmodels/PreviewViewModel.cpp"));
   const QString evmCpp = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.cpp"));
   const QString evmH = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.h"));
-  const QString svc = readSource(QStringLiteral("src/core/services/CalibrationServiceMock.cpp"));
+  const QString svc = readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
   const QString paintEngine = readSource(QStringLiteral("src/core/rendering/PaintEngine.cpp"));
   QVERIFY2(!rail.isEmpty(), "Unable to read PreviewLayerRail.qml");
   QVERIFY2(!pvm.isEmpty(), "Unable to read PreviewViewModel.cpp");
@@ -7987,9 +7971,9 @@ void QmlUiAuditTests::v46CrossWorkstreamRegressionLocked()
 
   // WS3 (Calibration): 6 software modes dispatch.
   QVERIFY2(svc.contains(QStringLiteral("calibMode = kCalibModeVolSpeed")),
-           "REGRESS-01/WS3: CalibrationServiceMock must dispatch Vol_speed_Tower");
+           "REGRESS-01/WS3: CalibrationService must dispatch Vol_speed_Tower");
   QVERIFY2(svc.contains(QStringLiteral("calibMode = kCalibModeRetract")),
-           "REGRESS-01/WS3: CalibrationServiceMock must dispatch Retraction_tower ");
+           "REGRESS-01/WS3: CalibrationService must dispatch Retraction_tower ");
 
   // WS4 (Cleanup): no LayerSlider orphan.
   const QString qrc = qmlQrcSources();
@@ -8057,7 +8041,7 @@ void QmlUiAuditTests::v47CrossWorkstreamRegressionLocked()
   // dependency (deferred); ASM-01 (WS4) is deferred.
   const QString evm = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.cpp"));
   const QString projSvc = readSource(QStringLiteral("src/core/services/ProjectService.cpp"));
-  const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationServiceMock.cpp"));
+  const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
   const QString enTs = readSource(QStringLiteral("i18n/en.ts"));
   QVERIFY2(!evm.isEmpty(), "Unable to read EditorViewModel.cpp");
 
@@ -8091,7 +8075,7 @@ void QmlUiAuditTests::v48CrossWorkstreamRegressionLocked()
   const QString evm = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.cpp"));
   const QString projSvc = readSource(QStringLiteral("src/core/services/ProjectService.cpp"));
   const QString rhiViewport = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.h"));
-  const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationServiceMock.cpp"));
+  const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
   const QString enTs = readSource(QStringLiteral("i18n/en.ts"));
   QVERIFY2(!evm.isEmpty(), "Unable to read EditorViewModel.cpp");
   QVERIFY2(!projSvc.isEmpty(), "Unable to read ProjectService.cpp");
@@ -8774,7 +8758,7 @@ void QmlUiAuditTests::v50RegressionLocked()
   const QString presetSvc = readSource(QStringLiteral("src/core/services/PresetService.cpp"));
   const QString rootCmake = readSource(QStringLiteral("CMakeLists.txt"));
   const QString preparePage = readSource(QStringLiteral("src/qml_gui/pages/PreparePage.qml"));
-  const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationServiceMock.cpp"));
+  const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
   QVERIFY2(!evm.isEmpty(), "Unable to read EditorViewModel.cpp");
   QVERIFY2(!projSvc.isEmpty(), "Unable to read ProjectService.cpp");
 
@@ -9200,7 +9184,7 @@ void QmlUiAuditTests::v51RegressionLocked()
   const QString evm = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.cpp"));
   const QString preparePage = readSource(QStringLiteral("src/qml_gui/pages/PreparePage.qml"));
   const QString vmTests = readSource(QStringLiteral("tests/ViewModelSmokeTests.cpp"));
-  const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationServiceMock.cpp"));
+  const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
 
   QVERIFY2(!configVmH.isEmpty(), "Unable to read ConfigViewModel.h");
   QVERIFY2(!projSvc.isEmpty(), "Unable to read ProjectService.cpp");
@@ -9681,7 +9665,7 @@ void QmlUiAuditTests::v52RegressionLocked()
   const QString presetSvc = readSource(QStringLiteral("src/core/services/PresetService.cpp"));
   const QString vmTests = readSource(QStringLiteral("tests/ViewModelSmokeTests.cpp"));
   const QString rootCmake = readSource(QStringLiteral("CMakeLists.txt"));
-  const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationServiceMock.cpp"));
+  const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
 
   QVERIFY2(!theme.isEmpty(), "Unable to read Theme.qml");
 
@@ -10040,7 +10024,7 @@ void QmlUiAuditTests::v53RegressionLocked()
   const QString theme = readSource(QStringLiteral("src/qml_gui/Theme.qml"));
   const QString backendH = readSource(QStringLiteral("src/qml_gui/BackendContext.h"));
   const QString projSvc = readSource(QStringLiteral("src/core/services/ProjectService.cpp"));
-  const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationServiceMock.cpp"));
+  const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
   const QString deTs = readSource(QStringLiteral("i18n/de.ts"));
 
   QVERIFY2(!vmH.isEmpty(), "Unable to read EditorViewModel.h");
@@ -10194,7 +10178,7 @@ void QmlUiAuditTests::v54RegressionLocked()
 
   // -- v4.6 re-assertion (canary -- calibration tower modes).
   {
-    const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationServiceMock.cpp"));
+    const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
     QVERIFY2(calibSvc.contains(QStringLiteral("calibMode = kCalibModeVolSpeed")),
              "REGRESS-08/v4.6: Vol_speed tower mode must still dispatch");
     QVERIFY2(calibSvc.contains(QStringLiteral("calibMode = kCalibModeRetract")),
@@ -10302,19 +10286,19 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
                qPrintable(QStringLiteral("GATE-01/FEAT-02: bundled calibration tower model must exist: %1").arg(path)));
     }
   }
-  // (b) CalibrationServiceMock must materialize the qrc tower into a temp file
+  // (b) CalibrationService must materialize the qrc tower into a temp file
   // for libslic3r's read_from_file, and must NOT carry the legacy ".drc" term.
   {
-    const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationServiceMock.cpp"));
-    QVERIFY2(!calibSvc.isEmpty(), "GATE-01/FEAT-02: Unable to read CalibrationServiceMock.cpp");
+    const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
+    QVERIFY2(!calibSvc.isEmpty(), "GATE-01/FEAT-02: Unable to read CalibrationService.cpp");
     QVERIFY2(calibSvc.contains(QStringLiteral("towerModelQrcPathForMode")),
-             "GATE-01/FEAT-02: CalibrationServiceMock must keep towerModelQrcPathForMode (qrc tower dispatch)");
+             "GATE-01/FEAT-02: CalibrationService must keep towerModelQrcPathForMode (qrc tower dispatch)");
     QVERIFY2(calibSvc.contains(QStringLiteral("extractQrcToTempFile")),
-             "GATE-01/FEAT-02: CalibrationServiceMock must keep extractQrcToTempFile (qrc -> temp file bridge for libslic3r)");
+             "GATE-01/FEAT-02: CalibrationService must keep extractQrcToTempFile (qrc -> temp file bridge for libslic3r)");
     QVERIFY2(calibSvc.contains(QStringLiteral("QTemporaryFile")),
-             "GATE-01/FEAT-02: CalibrationServiceMock must use QTemporaryFile for the tower materialization");
+             "GATE-01/FEAT-02: CalibrationService must use QTemporaryFile for the tower materialization");
     QVERIFY2(!calibSvc.contains(QStringLiteral(".drc")),
-             "GATE-01/FEAT-02: CalibrationServiceMock must not carry the legacy '.drc' term (3DPrinter is an FDM slicer)");
+             "GATE-01/FEAT-02: CalibrationService must not carry the legacy '.drc' term (3DPrinter is an FDM slicer)");
   }
 
   // -- v5.6 FEAT-03 (Phase 198): object tree deepening.
@@ -10467,7 +10451,7 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
 
   // -- v4.6 re-assertion (canary -- calibration tower modes).
   {
-    const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationServiceMock.cpp"));
+    const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
     QVERIFY2(calibSvc.contains(QStringLiteral("calibMode = kCalibModeVolSpeed")),
              "GATE-01/v4.6: Vol_speed tower mode must still dispatch");
     QVERIFY2(calibSvc.contains(QStringLiteral("calibMode = kCalibModeRetract")),
@@ -12094,9 +12078,9 @@ void QmlUiAuditTests::pageHonestyAndCliSourceAudit()
            "PAGE-02: the resource tree must show an honest empty state");
 
   // ── PAGE-03: calibration completion (source anchors) ──────────────────
-  const QString calibService = readSource(QStringLiteral("src/core/services/CalibrationServiceMock.cpp"));
+  const QString calibService = readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
   const QString calibVmHeader = readSource(QStringLiteral("src/core/viewmodels/CalibrationViewModel.h"));
-  QVERIFY2(!calibService.isEmpty(), "Unable to read CalibrationServiceMock.cpp");
+  QVERIFY2(!calibService.isEmpty(), "Unable to read CalibrationService.cpp");
   QVERIFY2(!calibVmHeader.isEmpty(), "Unable to read CalibrationViewModel.h");
   QVERIFY2(calibService.contains(QStringLiteral("kCalibModePA_Pattern")),
            "PAGE-03: the PA Pattern mode must be routed symbolically");

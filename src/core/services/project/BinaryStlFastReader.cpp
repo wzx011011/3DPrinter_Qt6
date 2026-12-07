@@ -51,164 +51,6 @@ size_t nextPow2AtLeast16(size_t n)
   return cap;
 }
 
-::indexed_triangle_set computeFastConvexHullIts(
-    const ::indexed_triangle_set &its,
-    const Slic3r::TriangleMeshStats &stats)
-{
-  const size_t n = its.vertices.size();
-  if (n < 4)
-    return {};
-
-  // Build 334 unit directions: 6 axis + 8 diagonals + 64 XY equatorial + 256 Fibonacci sphere.
-  struct Dir3
-  {
-    float x, y, z;
-  };
-  std::vector<Dir3> dirs;
-  dirs.reserve(334);
-  dirs.push_back({1.0f, 0.0f, 0.0f});
-  dirs.push_back({-1.0f, 0.0f, 0.0f});
-  dirs.push_back({0.0f, 1.0f, 0.0f});
-  dirs.push_back({0.0f, -1.0f, 0.0f});
-  dirs.push_back({0.0f, 0.0f, 1.0f});
-  dirs.push_back({0.0f, 0.0f, -1.0f});
-
-  constexpr float kInvSqrt3 = 0.577350269f;
-  for (int sx : {-1, 1}) {
-    for (int sy : {-1, 1}) {
-      for (int sz : {-1, 1}) {
-        dirs.push_back({float(sx) * kInvSqrt3, float(sy) * kInvSqrt3, float(sz) * kInvSqrt3});
-      }
-    }
-  }
-
-  constexpr float kTwoPi = 6.283185307179586f;
-  for (int k = 0; k < 64; ++k) {
-    const float a = kTwoPi * float(k) / 64.0f;
-    dirs.push_back({std::cos(a), std::sin(a), 0.0f});
-  }
-
-  constexpr float kGoldenAngle = 2.39996322972865332f; // pi * (3 - sqrt(5))
-  for (int i = 0; i < 256; ++i) {
-    const float z = 1.0f - 2.0f * (float(i) + 0.5f) / 256.0f;
-    const float r = std::sqrt(std::max(0.0f, 1.0f - z * z));
-    const float phi = float(i) * kGoldenAngle;
-    dirs.push_back({r * std::cos(phi), r * std::sin(phi), z});
-  }
-
-  constexpr int kGridDim = 32;
-  constexpr int kGridCells = kGridDim * kGridDim;
-  const float minX = stats.min.x();
-  const float minY = stats.min.y();
-  const float invSpanX = float(kGridDim) / std::max(stats.max.x() - minX, 1e-6f);
-  const float invSpanY = float(kGridDim) / std::max(stats.max.y() - minY, 1e-6f);
-  const size_t dirCount = dirs.size();
-
-  struct ChunkExtrema
-  {
-    std::vector<float> bestDot;
-    std::vector<int32_t> bestDirIdx;
-    std::array<float, kGridCells> minZ{};
-    std::array<int32_t, kGridCells> minZIdx{};
-    std::array<float, kGridCells> maxZ{};
-    std::array<int32_t, kGridCells> maxZIdx{};
-
-    void init(size_t numDirs)
-    {
-      bestDot.assign(numDirs, -std::numeric_limits<float>::infinity());
-      bestDirIdx.assign(numDirs, -1);
-      minZ.fill(std::numeric_limits<float>::infinity());
-      minZIdx.fill(-1);
-      maxZ.fill(-std::numeric_limits<float>::infinity());
-      maxZIdx.fill(-1);
-    }
-  };
-
-  const unsigned int numStripes = std::min<unsigned int>(
-      16u, std::max<unsigned int>(1u, QThread::idealThreadCount() * 2));
-  std::vector<ChunkExtrema> chunks(numStripes);
-  for (auto &c : chunks)
-    c.init(dirCount);
-
-  tbb::parallel_for(
-      tbb::blocked_range<unsigned int>(0u, numStripes, 1u),
-      [&](const tbb::blocked_range<unsigned int> &r) {
-        for (unsigned int s = r.begin(); s != r.end(); ++s) {
-          const size_t vStart = (n * s) / numStripes;
-          const size_t vEnd = (n * (s + 1)) / numStripes;
-          ChunkExtrema &ext = chunks[s];
-          float *const dots = ext.bestDot.data();
-          int32_t *const dirIdx = ext.bestDirIdx.data();
-
-          for (size_t vi = vStart; vi < vEnd; ++vi) {
-            const stl_vertex &v = its.vertices[vi];
-            const float vx = v.x(), vy = v.y(), vz = v.z();
-            for (size_t d = 0; d < dirCount; ++d) {
-              const float proj = vx * dirs[d].x + vy * dirs[d].y + vz * dirs[d].z;
-              if (proj > dots[d]) {
-                dots[d] = proj;
-                dirIdx[d] = int32_t(vi);
-              }
-            }
-            const int gx = std::clamp(int((vx - minX) * invSpanX), 0, kGridDim - 1);
-            const int gy = std::clamp(int((vy - minY) * invSpanY), 0, kGridDim - 1);
-            const int cell = gy * kGridDim + gx;
-            if (vz < ext.minZ[cell]) {
-              ext.minZ[cell] = vz;
-              ext.minZIdx[cell] = int32_t(vi);
-            }
-            if (vz > ext.maxZ[cell]) {
-              ext.maxZ[cell] = vz;
-              ext.maxZIdx[cell] = int32_t(vi);
-            }
-          }
-        }
-      });
-
-  ChunkExtrema merged;
-  merged.init(dirCount);
-  for (unsigned int s = 0; s < numStripes; ++s) {
-    const ChunkExtrema &c = chunks[s];
-    for (size_t d = 0; d < dirCount; ++d) {
-      if (c.bestDirIdx[d] >= 0 && c.bestDot[d] > merged.bestDot[d]) {
-        merged.bestDot[d] = c.bestDot[d];
-        merged.bestDirIdx[d] = c.bestDirIdx[d];
-      }
-    }
-    for (int cell = 0; cell < kGridCells; ++cell) {
-      if (c.minZIdx[cell] >= 0 && c.minZ[cell] < merged.minZ[cell]) {
-        merged.minZ[cell] = c.minZ[cell];
-        merged.minZIdx[cell] = c.minZIdx[cell];
-      }
-      if (c.maxZIdx[cell] >= 0 && c.maxZ[cell] > merged.maxZ[cell]) {
-        merged.maxZ[cell] = c.maxZ[cell];
-        merged.maxZIdx[cell] = c.maxZIdx[cell];
-      }
-    }
-  }
-
-  std::vector<int32_t> candidateIdx;
-  candidateIdx.reserve(dirCount + kGridCells * 2);
-  for (int32_t idx : merged.bestDirIdx) {
-    if (idx >= 0)
-      candidateIdx.push_back(idx);
-  }
-  for (int cell = 0; cell < kGridCells; ++cell) {
-    if (merged.minZIdx[cell] >= 0)
-      candidateIdx.push_back(merged.minZIdx[cell]);
-    if (merged.maxZIdx[cell] >= 0)
-      candidateIdx.push_back(merged.maxZIdx[cell]);
-  }
-  std::sort(candidateIdx.begin(), candidateIdx.end());
-  candidateIdx.erase(std::unique(candidateIdx.begin(), candidateIdx.end()), candidateIdx.end());
-
-  std::vector<Slic3r::Vec3f> hullPts;
-  hullPts.reserve(candidateIdx.size());
-  for (int32_t idx : candidateIdx)
-    hullPts.push_back(its.vertices[size_t(idx)]);
-  return Slic3r::its_convex_hull(hullPts);
-}
-
 } // namespace
 
 bool tryReadBinaryStlFast(const QString &localPath,
@@ -459,31 +301,18 @@ bool tryReadBinaryStlFast(const QString &localPath,
   const std::string pathStd = QDir::toNativeSeparators(localPath).toStdString();
   const std::string objName = QFileInfo(localPath).fileName().toStdString();
 
-  if (totalVerts <= 16384) {
-    outModel.add_object(objName.c_str(), pathStd.c_str(), std::move(mesh));
-  } else {
-    ::indexed_triangle_set hullIts = computeFastConvexHullIts(mesh.its, mesh.stats());
-    if (hullIts.vertices.empty() || hullIts.indices.empty()) {
-      hullIts = mesh.convex_hull_3d().its;
-    }
-    Slic3r::ModelObject *obj = outModel.add_object(
-        objName.c_str(), pathStd.c_str(), Slic3r::TriangleMesh{});
-    if (!obj || obj->volumes.empty())
-      return false;
-    Slic3r::ModelVolume *vol = obj->volumes.front();
-    vol->set_mesh(std::move(mesh));
-    vol->set_convex_hull(std::make_shared<const Slic3r::TriangleMesh>(std::move(hullIts)));
-    vol->center_geometry_after_creation();
-    obj->invalidate_bounding_box();
-  }
+  // Full 3D hulls are only needed by consumers that request their faces.
+  // The engine uses the original mesh for exact spans and projected footprints.
+  const bool deferHull = totalVerts > 16384;
+  outModel.add_object(objName.c_str(), pathStd.c_str(), std::move(mesh), deferHull);
 
-  const auto tHull = std::chrono::steady_clock::now();
+  const auto tModel = std::chrono::steady_clock::now();
   const double scatterMs = std::chrono::duration<double, std::milli>(tScatter - t0).count();
   const double weldMs = std::chrono::duration<double, std::milli>(tWelded - tScatter).count();
   const double statsMs = std::chrono::duration<double, std::milli>(tStats - tWelded).count();
-  const double hullMs = std::chrono::duration<double, std::milli>(tHull - tStats).count();
-  qInfo("[import-prof] fast-stl tris=%u verts=%zu scatter=%.0fms weld=%.0fms stats=%.0fms hull=%.0fms",
-        triCount, totalVerts, scatterMs, weldMs, statsMs, hullMs);
+  const double modelMs = std::chrono::duration<double, std::milli>(tModel - tStats).count();
+  qInfo("[import-prof] fast-stl tris=%u verts=%zu scatter=%.0fms weld=%.0fms stats=%.0fms model=%.0fms",
+        triCount, totalVerts, scatterMs, weldMs, statsMs, modelMs);
 
   for (Slic3r::ModelObject *o : outModel.objects)
     o->input_file = pathStd;

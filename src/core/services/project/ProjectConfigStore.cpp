@@ -426,6 +426,110 @@ bool ProjectService::invalidateCutInfo(int objectIndex)
   return anyInvalidated;
 }
 
+struct ProjectService::FilamentSlotRemap
+{
+  struct Assignment {
+    size_t object;
+    int volume;
+    int before;
+    int after;
+  };
+  struct Paint {
+    size_t object;
+    size_t volume;
+    Slic3r::TriangleSelector::TriangleSplittingData before;
+    Slic3r::TriangleSelector::TriangleSplittingData after;
+  };
+  std::vector<Assignment> assignments;
+  std::vector<Paint> paintedVolumes;
+};
+
+std::shared_ptr<const ProjectService::FilamentSlotRemap>
+ProjectService::prepareFilamentSlotRemap(int removedSlot, int mergeTargetSlot) const
+{
+  if (loading_ || removedSlot < 0 || removedSlot == mergeTargetSlot)
+    return {};
+
+  const int removed = removedSlot + 1;
+  const int target = mergeTargetSlot + 1 - (mergeTargetSlot > removedSlot ? 1 : 0);
+  const auto remap = [removed](int id, int replacement) {
+    return id == removed ? replacement : id - (id > removed ? 1 : 0);
+  };
+
+  auto changes = std::make_shared<FilamentSlotRemap>();
+  if (!model_)
+    return changes;
+
+  for (size_t oi = 0; oi < model_->objects.size(); ++oi)
+  {
+    const auto *object = model_->objects[oi];
+    const auto recordAssignment = [&](const auto &config, int volume) {
+      if (!config.has("extruder"))
+        return;
+      const int before = config.opt_int("extruder");
+      const int after = remap(before, std::max(1, target));
+      if (before != after)
+        changes->assignments.push_back({oi, volume, before, after});
+    };
+
+    recordAssignment(object->config, -1);
+    for (size_t vi = 0; vi < object->volumes.size(); ++vi)
+    {
+      const auto &volume = *object->volumes[vi];
+      recordAssignment(volume.config, int(vi));
+      const auto &paint = volume.mmu_segmentation_facets;
+      if (paint.empty())
+        continue;
+      const auto &before = paint.get_data();
+      const auto states = Slic3r::TriangleSelector::extract_used_facet_states(before);
+      const bool affectsPaint = std::any_of(states.begin(), states.end(), [removed](auto state) {
+        return int(state) >= removed;
+      });
+      if (!affectsPaint)
+        continue;
+
+      Slic3r::TriangleSelector selector(volume.mesh());
+      using State = Slic3r::EnforcerBlockerType;
+      selector.deserialize(before, false, State::ExtruderMax,
+                           static_cast<State>(removed), static_cast<State>(target));
+      changes->paintedVolumes.push_back({oi, vi, before, selector.serialize()});
+    }
+  }
+  return changes;
+}
+
+bool ProjectService::applyFilamentSlotRemap(const FilamentSlotRemap &remap, bool forward)
+{
+  if (loading_)
+    return false;
+  const auto valid = [this](size_t object, int volume) {
+    return model_ && object < model_->objects.size() && model_->objects[object]
+        && (volume < 0 || (size_t(volume) < model_->objects[object]->volumes.size()
+            && model_->objects[object]->volumes[size_t(volume)]));
+  };
+  for (const auto &entry : remap.assignments)
+    if (!valid(entry.object, entry.volume))
+      return false;
+  for (const auto &entry : remap.paintedVolumes)
+    if (!valid(entry.object, int(entry.volume)))
+      return false;
+
+  for (const auto &entry : remap.assignments)
+  {
+    auto &object = *model_->objects[entry.object];
+    auto &config = entry.volume < 0 ? object.config : object.volumes[size_t(entry.volume)]->config;
+    config.set_key_value("extruder", new Slic3r::ConfigOptionInt(forward ? entry.after : entry.before));
+  }
+  for (const auto &entry : remap.paintedVolumes)
+  {
+    auto data = forward ? entry.after : entry.before;
+    model_->objects[entry.object]->volumes[entry.volume]->mmu_segmentation_facets.set_data(std::move(data));
+  }
+
+  emit projectChanged();
+  return true;
+}
+
 QVariant ProjectService::scopedOptionValue(int objectIndex, int volumeIndex, const QString &key, const QVariant &fallbackValue) const
 {
   return readConfigValue(scopedConfigForRead(model_, objectIndex, volumeIndex), key, fallbackValue);

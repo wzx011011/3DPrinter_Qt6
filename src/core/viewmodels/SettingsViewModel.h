@@ -83,6 +83,9 @@ class SettingsViewModel : public QObject
   Q_PROPERTY(QString aiBaseUrl READ aiBaseUrl WRITE setAiBaseUrl NOTIFY settingsChanged)
   Q_PROPERTY(int aiPort READ aiPort WRITE setAiPort NOTIFY settingsChanged)
   Q_PROPERTY(QString aiControlToken READ aiControlToken CONSTANT)
+  Q_PROPERTY(QString deviceBackend READ deviceBackend WRITE setDeviceBackend NOTIFY settingsChanged)
+  Q_PROPERTY(QString cloudBackend READ cloudBackend WRITE setCloudBackend NOTIFY settingsChanged)
+  Q_PROPERTY(bool backendRestartRequired READ backendRestartRequired NOTIFY settingsChanged)
   Q_PROPERTY(QStringList presetNames READ presetNames NOTIFY presetsChanged)
   Q_PROPERTY(QString currentPreset READ currentPreset WRITE setCurrentPreset NOTIFY presetsChanged)
   Q_PROPERTY(double layerHeight READ layerHeight WRITE setLayerHeight NOTIFY configChanged)
@@ -151,6 +154,9 @@ public:
   /// dedicated group; CONSTANT because regenerating would break a connected
   /// harness session (a future "regenerate" action would restart the server).
   QString aiControlToken() const;
+  QString deviceBackend() const { return m_deviceBackend; }
+  QString cloudBackend() const { return m_cloudBackend; }
+  bool backendRestartRequired() const;
   QStringList presetNames() const { return m_presetNames; }
   QString currentPreset() const { return m_currentPreset; }
   double layerHeight() const { return m_layerHeight; }
@@ -213,6 +219,8 @@ public slots:
   void setAiModel(const QString &v);
   void setAiBaseUrl(const QString &v);
   void setAiPort(int v);
+  void setDeviceBackend(const QString &v);
+  void setCloudBackend(const QString &v);
   void setCurrentPreset(const QString &preset);
   void setLayerHeight(double h);
   /// Commit the current local preference draft to QSettings. Runtime consumers
@@ -277,4 +285,8 @@ private:
   QString m_aiModel = QStringLiteral("glm-5.3-flash");
   QString m_aiBaseUrl = QStringLiteral("https://open.bigmodel.cn/api/anthropic");
   int m_aiPort = 27417;
+  QString m_deviceBackend = QStringLiteral("mock");
+  QString m_cloudBackend = QStringLiteral("mock");
+  QString m_bootDeviceBackend = QStringLiteral("mock");
+  QString m_bootCloudBackend = QStringLiteral("mock");
 };

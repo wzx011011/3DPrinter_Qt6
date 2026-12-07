@@ -73,7 +73,7 @@ struct CalibrationHistoryEntry
 // Mock calibration service - simulates calibration wizard flow
 // Upstream reference: CalibrationPanel + CalibrationWizard + CalibrationDialog
 // Replace with real CalibrationService when device communication is integrated
-class CalibrationServiceMock final : public QObject
+class CalibrationService final : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(int progress READ progress NOTIFY progressChanged)
@@ -81,8 +81,8 @@ class CalibrationServiceMock final : public QObject
     Q_PROPERTY(int currentStepIndex READ currentStepIndex NOTIFY stepChanged)
 
 public:
-    explicit CalibrationServiceMock(QObject *parent = nullptr);
-    ~CalibrationServiceMock() override;
+    explicit CalibrationService(QObject *parent = nullptr);
+    ~CalibrationService() override;
 
     /// Inject SliceService for real calibration slices.
     /// It sets calib_params and runs the slice/export pipeline for PA, Flow Rate, and Temp Tower.
@@ -125,7 +125,7 @@ public:
     Q_INVOKABLE int calibStatus(int typeIndex) const;
 
     // Phase 125 (CALIB-02): per-mode default range readback + user override.
-    // The defaults are the Phase 124 hardcoded seeds (buildMockData); the user
+    // The defaults are the Phase 124 hardcoded seeds (initCalibrationCatalog); the user
     // can override them via setCalibRange before startCalibration. The edited
     // range then flows into SliceService::setCalibParams, replacing the
     // previously hardcoded sweep.
@@ -202,7 +202,7 @@ private slots:
     void onSliceFailed(const QString &message);
 
 private:
-    void buildMockData();
+    void initCalibrationCatalog();
     void setStatus(int typeIndex, CalibrationStatus status);
     void advanceStep();
     /// Phase 241 (PAGE-03): calibration history persistence — JSON file in

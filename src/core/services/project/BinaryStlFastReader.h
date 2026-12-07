@@ -11,7 +11,7 @@ namespace OWzx::ProjectInternal
 {
 
 // Fast memory-mapped binary STL loader with TBB radix vertex welding and
-// fast extremal-sampling 3D convex hull construction for large meshes.
+// on-demand exact 3D hulls for large meshes.
 // Falls back cleanly (returns false) for ASCII STLs, malformed records,
 // non-manifold / negative-volume meshes, or multi-shell pinch vertices so
 // callers can delegate those edge cases to OrcaSlicer's full admesh repair.

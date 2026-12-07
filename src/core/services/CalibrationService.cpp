@@ -1,4 +1,4 @@
-#include "CalibrationServiceMock.h"
+#include "CalibrationService.h"
 #include "SliceService.h"
 #include "ProjectService.h"
 #include <QTimer>
@@ -35,20 +35,20 @@ constexpr int kCalibModeVFA        = static_cast<int>(Slic3r::CalibMode::Calib_V
 constexpr int kCalibModeRetract    = static_cast<int>(Slic3r::CalibMode::Calib_Retraction_tower);
 } // namespace
 
-CalibrationServiceMock::CalibrationServiceMock(QObject *parent)
+CalibrationService::CalibrationService(QObject *parent)
     : QObject(parent), m_timer(new QTimer(this))
 {
     m_timer->setInterval(200);
-    connect(m_timer, &QTimer::timeout, this, &CalibrationServiceMock::onTick);
-    buildMockData();
+    connect(m_timer, &QTimer::timeout, this, &CalibrationService::onTick);
+    initCalibrationCatalog();
     // Phase 241 (PAGE-03): restore persisted calibration history so the
     // history dialog survives restarts.
     loadHistoryFromDisk();
 }
 
-CalibrationServiceMock::~CalibrationServiceMock() = default;
+CalibrationService::~CalibrationService() = default;
 
-void CalibrationServiceMock::buildMockData()
+void CalibrationService::initCalibrationCatalog()
 {
     // Upstream CalibrationPanel uses CALI_MODE_COUNT = 2 tabs:
     //   PressureAdvanceWizard (Flow Dynamics / Calib_PA_Line)
@@ -400,44 +400,44 @@ void CalibrationServiceMock::buildMockData()
 
 // --- Type accessors ---
 
-int CalibrationServiceMock::calibTypeCount() const { return m_calibTypes.size(); }
+int CalibrationService::calibTypeCount() const { return m_calibTypes.size(); }
 
-QString CalibrationServiceMock::calibTypeId(int index) const
+QString CalibrationService::calibTypeId(int index) const
 {
     return (index >= 0 && index < m_calibTypes.size()) ? m_calibTypes[index].id : QString{};
 }
 
-QString CalibrationServiceMock::calibTypeName(int index) const
+QString CalibrationService::calibTypeName(int index) const
 {
     return (index >= 0 && index < m_calibTypes.size()) ? m_calibTypes[index].name : QString{};
 }
 
-QString CalibrationServiceMock::calibTypeIcon(int index) const
+QString CalibrationService::calibTypeIcon(int index) const
 {
     return (index >= 0 && index < m_calibTypes.size()) ? m_calibTypes[index].icon : QString{};
 }
 
-QString CalibrationServiceMock::calibTypeCategory(int index) const
+QString CalibrationService::calibTypeCategory(int index) const
 {
     return (index >= 0 && index < m_calibTypes.size()) ? m_calibTypes[index].category : QString{};
 }
 
-QString CalibrationServiceMock::calibTypeDesc(int index) const
+QString CalibrationService::calibTypeDesc(int index) const
 {
     return (index >= 0 && index < m_calibTypes.size()) ? m_calibTypes[index].description : QString{};
 }
 
-QString CalibrationServiceMock::calibTypeLongDesc(int index) const
+QString CalibrationService::calibTypeLongDesc(int index) const
 {
     return (index >= 0 && index < m_calibTypes.size()) ? m_calibTypes[index].longDesc : QString{};
 }
 
-QString CalibrationServiceMock::calibTypePreviewLabel(int index) const
+QString CalibrationService::calibTypePreviewLabel(int index) const
 {
     return (index >= 0 && index < m_calibTypes.size()) ? m_calibTypes[index].previewLabel : QString{};
 }
 
-int CalibrationServiceMock::calibTypeIndexById(const QString &id) const
+int CalibrationService::calibTypeIndexById(const QString &id) const
 {
     for (int i = 0; i < m_calibTypes.size(); ++i) {
         if (m_calibTypes[i].id == id)
@@ -446,49 +446,49 @@ int CalibrationServiceMock::calibTypeIndexById(const QString &id) const
     return -1;
 }
 
-int CalibrationServiceMock::calibTypeMode(int index) const
+int CalibrationService::calibTypeMode(int index) const
 {
     if (index < 0 || index >= m_calibTypes.size())
         return -1;
     return m_calibTypes[index].calibMode;
 }
 
-bool CalibrationServiceMock::calibTypeImplemented(int index) const
+bool CalibrationService::calibTypeImplemented(int index) const
 {
     return (index >= 0 && index < m_calibTypes.size()) ? m_calibTypes[index].implemented : false;
 }
 
-bool CalibrationServiceMock::calibTypeStartable(int index) const
+bool CalibrationService::calibTypeStartable(int index) const
 {
     return (index >= 0 && index < m_calibTypes.size()) ? m_calibTypes[index].startable : false;
 }
 
-QString CalibrationServiceMock::calibTypeUnavailableReason(int index) const
+QString CalibrationService::calibTypeUnavailableReason(int index) const
 {
     return (index >= 0 && index < m_calibTypes.size()) ? m_calibTypes[index].unavailableReason : QString{};
 }
 
 // Phase 125 (CALIB-02): per-mode default range readback + user override.
-// Defaults are the Phase 124 hardcoded seeds (buildMockData); the user can
+// Defaults are the Phase 124 hardcoded seeds (initCalibrationCatalog); the user can
 // override them via setCalibRange before startCalibration. The edited sweep
 // then flows into SliceService::setCalibParams, replacing the hardcoded values.
 
-double CalibrationServiceMock::calibTypeStart(int typeIndex) const
+double CalibrationService::calibTypeStart(int typeIndex) const
 {
     return (typeIndex >= 0 && typeIndex < m_calibTypes.size()) ? m_calibTypes[typeIndex].calibStart : 0.0;
 }
 
-double CalibrationServiceMock::calibTypeEnd(int typeIndex) const
+double CalibrationService::calibTypeEnd(int typeIndex) const
 {
     return (typeIndex >= 0 && typeIndex < m_calibTypes.size()) ? m_calibTypes[typeIndex].calibEnd : 0.0;
 }
 
-double CalibrationServiceMock::calibTypeStep(int typeIndex) const
+double CalibrationService::calibTypeStep(int typeIndex) const
 {
     return (typeIndex >= 0 && typeIndex < m_calibTypes.size()) ? m_calibTypes[typeIndex].calibStep : 0.0;
 }
 
-void CalibrationServiceMock::setCalibRange(int typeIndex, double start, double end, double step)
+void CalibrationService::setCalibRange(int typeIndex, double start, double end, double step)
 {
     if (typeIndex < 0 || typeIndex >= m_calibTypes.size()) return;
     // Reject non-finite overrides so a NaN never reaches the slice engine.
@@ -503,34 +503,34 @@ void CalibrationServiceMock::setCalibRange(int typeIndex, double start, double e
 
 // --- Step accessors ---
 
-int CalibrationServiceMock::stepCount(int typeIndex) const
+int CalibrationService::stepCount(int typeIndex) const
 {
     if (typeIndex < 0 || typeIndex >= m_calibTypes.size()) return 0;
     return m_calibTypes[typeIndex].steps.size();
 }
 
-QString CalibrationServiceMock::stepId(int typeIndex, int stepIndex) const
+QString CalibrationService::stepId(int typeIndex, int stepIndex) const
 {
     if (typeIndex < 0 || typeIndex >= m_calibTypes.size()) return {};
     const auto &steps = m_calibTypes[typeIndex].steps;
     return (stepIndex >= 0 && stepIndex < steps.size()) ? steps[stepIndex].id : QString{};
 }
 
-QString CalibrationServiceMock::stepTitle(int typeIndex, int stepIndex) const
+QString CalibrationService::stepTitle(int typeIndex, int stepIndex) const
 {
     if (typeIndex < 0 || typeIndex >= m_calibTypes.size()) return {};
     const auto &steps = m_calibTypes[typeIndex].steps;
     return (stepIndex >= 0 && stepIndex < steps.size()) ? steps[stepIndex].title : QString{};
 }
 
-QString CalibrationServiceMock::stepDesc(int typeIndex, int stepIndex) const
+QString CalibrationService::stepDesc(int typeIndex, int stepIndex) const
 {
     if (typeIndex < 0 || typeIndex >= m_calibTypes.size()) return {};
     const auto &steps = m_calibTypes[typeIndex].steps;
     return (stepIndex >= 0 && stepIndex < steps.size()) ? steps[stepIndex].description : QString{};
 }
 
-int CalibrationServiceMock::stepState(int typeIndex, int stepIndex) const
+int CalibrationService::stepState(int typeIndex, int stepIndex) const
 {
     // Align upstream StepCtrl: 0=pending, 1=active, 2=completed
     if (typeIndex < 0 || typeIndex >= m_calibTypes.size()) return 0;
@@ -554,12 +554,12 @@ int CalibrationServiceMock::stepState(int typeIndex, int stepIndex) const
 
 // --- Status ---
 
-int CalibrationServiceMock::calibStatus(int typeIndex) const
+int CalibrationService::calibStatus(int typeIndex) const
 {
     return (int)m_statusMap.value(typeIndex, CalibrationStatus::NotStarted);
 }
 
-void CalibrationServiceMock::setStatus(int typeIndex, CalibrationStatus status)
+void CalibrationService::setStatus(int typeIndex, CalibrationStatus status)
 {
     if (!m_statusMap.contains(typeIndex)) return;
     if (m_statusMap[typeIndex] == status) return;
@@ -569,7 +569,7 @@ void CalibrationServiceMock::setStatus(int typeIndex, CalibrationStatus status)
 
 // --- Actions ---
 
-void CalibrationServiceMock::startCalibration(int itemIndex)
+void CalibrationService::startCalibration(int itemIndex)
 {
     if (m_isRunning) return;
     if (itemIndex < 0 || itemIndex >= m_calibTypes.size()) return;
@@ -724,7 +724,7 @@ void CalibrationServiceMock::startCalibration(int itemIndex)
     }
 }
 
-void CalibrationServiceMock::cancelCalibration()
+void CalibrationService::cancelCalibration()
 {
     if (!m_isRunning) return;
     m_timer->stop();
@@ -748,7 +748,7 @@ void CalibrationServiceMock::cancelCalibration()
     emit stepChanged();
 }
 
-void CalibrationServiceMock::goToStep(int stepIndex)
+void CalibrationService::goToStep(int stepIndex)
 {
     if (!m_isRunning) return;
     if (m_currentItem < 0 || m_currentItem >= m_calibTypes.size()) return;
@@ -763,7 +763,7 @@ void CalibrationServiceMock::goToStep(int stepIndex)
     emit stepChanged();
 }
 
-void CalibrationServiceMock::resetCalibration(int itemIndex)
+void CalibrationService::resetCalibration(int itemIndex)
 {
     if (itemIndex < 0 || itemIndex >= m_calibTypes.size()) return;
     if (m_isRunning && m_currentItem == itemIndex) {
@@ -774,52 +774,52 @@ void CalibrationServiceMock::resetCalibration(int itemIndex)
 
 // --- History accessors ---
 
-int CalibrationServiceMock::historyCount() const
+int CalibrationService::historyCount() const
 {
     return m_history.size();
 }
 
-QString CalibrationServiceMock::historyName(int index) const
+QString CalibrationService::historyName(int index) const
 {
     return (index >= 0 && index < m_history.size()) ? m_history[index].name : QString{};
 }
 
-QString CalibrationServiceMock::historyFilamentId(int index) const
+QString CalibrationService::historyFilamentId(int index) const
 {
     return (index >= 0 && index < m_history.size()) ? m_history[index].filamentId : QString{};
 }
 
-float CalibrationServiceMock::historyKValue(int index) const
+float CalibrationService::historyKValue(int index) const
 {
     return (index >= 0 && index < m_history.size()) ? m_history[index].kValue : 0.0f;
 }
 
-float CalibrationServiceMock::historyFlowRate(int index) const
+float CalibrationService::historyFlowRate(int index) const
 {
     return (index >= 0 && index < m_history.size()) ? m_history[index].flowRate : 0.0f;
 }
 
-float CalibrationServiceMock::historyNozzleDiameter(int index) const
+float CalibrationService::historyNozzleDiameter(int index) const
 {
     return (index >= 0 && index < m_history.size()) ? m_history[index].nozzleDiameter : 0.4f;
 }
 
-QString CalibrationServiceMock::historyTimestamp(int index) const
+QString CalibrationService::historyTimestamp(int index) const
 {
     return (index >= 0 && index < m_history.size()) ? m_history[index].timestamp : QString{};
 }
 
-bool CalibrationServiceMock::historyHasRealReadback(int index) const
+bool CalibrationService::historyHasRealReadback(int index) const
 {
     return (index >= 0 && index < m_history.size()) ? m_history[index].hasRealReadback : false;
 }
 
-QString CalibrationServiceMock::historyNotes(int index) const
+QString CalibrationService::historyNotes(int index) const
 {
     return (index >= 0 && index < m_history.size()) ? m_history[index].notes : QString{};
 }
 
-void CalibrationServiceMock::addHistoryEntry(const QString &name, const QString &filamentId,
+void CalibrationService::addHistoryEntry(const QString &name, const QString &filamentId,
                                               float kValue, float nozzleDiameter, const QString &timestamp,
                                               bool hasRealReadback, const QString &notes, float flowRate)
 {
@@ -838,7 +838,7 @@ void CalibrationServiceMock::addHistoryEntry(const QString &name, const QString 
     emit historyChanged();
 }
 
-void CalibrationServiceMock::clearHistory()
+void CalibrationService::clearHistory()
 {
     if (m_history.isEmpty()) return;
     m_history.clear();
@@ -852,13 +852,13 @@ void CalibrationServiceMock::clearHistory()
 // the OWzx device channel is out of scope, so the history lands in a local
 // JSON file under AppDataLocation instead. Same honest data: name,
 // filament id, K value, nozzle diameter, timestamp, readback flag, notes.
-QString CalibrationServiceMock::historyFilePath() const
+QString CalibrationService::historyFilePath() const
 {
     return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
            + QStringLiteral("/calibration_history.json");
 }
 
-void CalibrationServiceMock::loadHistoryFromDisk()
+void CalibrationService::loadHistoryFromDisk()
 {
     QFile file(historyFilePath());
     if (!file.open(QIODevice::ReadOnly))
@@ -892,7 +892,7 @@ void CalibrationServiceMock::loadHistoryFromDisk()
         emit historyChanged();
 }
 
-void CalibrationServiceMock::persistHistoryToDisk()
+void CalibrationService::persistHistoryToDisk()
 {
     QDir().mkpath(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
     QJsonArray array;
@@ -932,7 +932,7 @@ void CalibrationServiceMock::persistHistoryToDisk()
 // or a failed slice). Reference: upstream CalibUtils never reads the K back
 // from G-code -- it stores the configured value -- so this is the OWzx-native
 // readback path that closes the CALIB-03 mock gap.
-bool CalibrationServiceMock::parsePressureAdvanceFromGcode(const QString &gcodePath, float &outK)
+bool CalibrationService::parsePressureAdvanceFromGcode(const QString &gcodePath, float &outK)
 {
     if (gcodePath.isEmpty()) return false;
     QFile file(gcodePath);
@@ -995,7 +995,7 @@ bool CalibrationServiceMock::parsePressureAdvanceFromGcode(const QString &gcodeP
 // these outcomes either -- the user picks the best band by eye. We store this
 // note in the history entry instead of a fabricated K so the UI can show
 // "interpret the print manually" honestly.
-QString CalibrationServiceMock::manualInterpretationNote(const QString &modeName)
+QString CalibrationService::manualInterpretationNote(const QString &modeName)
 {
     return QStringLiteral(
         "%1 result is read by inspecting the printed tower: choose the cleanest "
@@ -1003,7 +1003,7 @@ QString CalibrationServiceMock::manualInterpretationNote(const QString &modeName
         "auto-read back for this mode.").arg(modeName);
 }
 
-void CalibrationServiceMock::advanceStep()
+void CalibrationService::advanceStep()
 {
     if (m_currentItem < 0 || m_currentItem >= m_calibTypes.size()) return;
     int totalSteps = m_calibTypes[m_currentItem].steps.size();
@@ -1013,7 +1013,7 @@ void CalibrationServiceMock::advanceStep()
     }
 }
 
-void CalibrationServiceMock::onTick()
+void CalibrationService::onTick()
 {
     m_progress += 2;
     emit progressChanged();
@@ -1065,7 +1065,7 @@ void CalibrationServiceMock::onTick()
 }
 
 // v2.8 W7: receive real progress from SliceService
-void CalibrationServiceMock::onSliceProgressUpdated(int percent, const QString &label)
+void CalibrationService::onSliceProgressUpdated(int percent, const QString &label)
 {
     Q_UNUSED(label);
     if (!m_isRunning) return;
@@ -1084,7 +1084,7 @@ void CalibrationServiceMock::onSliceProgressUpdated(int percent, const QString &
 }
 
 // v2.8 W7: slice finished callback
-void CalibrationServiceMock::onSliceFinished(const QString &estimatedTime)
+void CalibrationService::onSliceFinished(const QString &estimatedTime)
 {
     Q_UNUSED(estimatedTime);
     if (!m_isRunning) return;
@@ -1154,7 +1154,7 @@ void CalibrationServiceMock::onSliceFinished(const QString &estimatedTime)
 }
 
 // v2.8 W7: slice failed callback
-void CalibrationServiceMock::onSliceFailed(const QString &message)
+void CalibrationService::onSliceFailed(const QString &message)
 {
     Q_UNUSED(message);
     if (!m_isRunning) return;
@@ -1169,7 +1169,7 @@ void CalibrationServiceMock::onSliceFailed(const QString &message)
     emit calibrationFinished(false);
 }
 
-void CalibrationServiceMock::setSliceService(SliceService *slice)
+void CalibrationService::setSliceService(SliceService *slice)
 {
     if (m_sliceService == slice) return;
     if (m_sliceService) {
@@ -1178,15 +1178,15 @@ void CalibrationServiceMock::setSliceService(SliceService *slice)
     m_sliceService = slice;
     if (m_sliceService) {
         connect(m_sliceService, &SliceService::progressUpdated,
-                this, &CalibrationServiceMock::onSliceProgressUpdated);
+                this, &CalibrationService::onSliceProgressUpdated);
         connect(m_sliceService, &SliceService::sliceFinished,
-                this, &CalibrationServiceMock::onSliceFinished);
+                this, &CalibrationService::onSliceFinished);
         connect(m_sliceService, &SliceService::sliceFailed,
-                this, &CalibrationServiceMock::onSliceFailed);
+                this, &CalibrationService::onSliceFailed);
     }
 }
 
-void CalibrationServiceMock::setProjectService(ProjectService *project)
+void CalibrationService::setProjectService(ProjectService *project)
 {
     // Phase 197: weak reference; ProjectService owns its own lifetime
     // (created in BackendContext). We only store the pointer for the tower
@@ -1208,7 +1208,7 @@ void CalibrationServiceMock::setProjectService(ProjectService *project)
 // intentionally have no tower model here: their geometry is generated by the
 // slicing engine / CalibPressureAdvancePattern, so those modes keep using the
 // current-plate geometry / the generation path.
-QString CalibrationServiceMock::towerModelQrcPathForMode(int calibMode, int flowRatePass)
+QString CalibrationService::towerModelQrcPathForMode(int calibMode, int flowRatePass)
 {
     switch (calibMode) {
         // v5.16 (CIRC-02): symbolic cases — the old ints 6/7/8/9 predate the
@@ -1231,7 +1231,7 @@ QString CalibrationServiceMock::towerModelQrcPathForMode(int calibMode, int flow
     }
 }
 
-void CalibrationServiceMock::setFlowRatePass(int pass)
+void CalibrationService::setFlowRatePass(int pass)
 {
     // Phase 241 (PAGE-03): clamp to the two upstream passes (1=coarse, 2=fine).
     m_flowRatePass = (pass == 2) ? 2 : 1;
@@ -1239,10 +1239,10 @@ void CalibrationServiceMock::setFlowRatePass(int pass)
 
 // Phase 241 (PAGE-03): symbolic mode accessors (see header). Keep these in
 // sync with the kCalibMode* constants pinned at the top of this file.
-int CalibrationServiceMock::calibModePaLine() { return kCalibModePA_Line; }
-int CalibrationServiceMock::calibModePaPattern() { return kCalibModePA_Pattern; }
-int CalibrationServiceMock::calibModePaTower() { return kCalibModePA_Tower; }
-int CalibrationServiceMock::calibModeFlowRate() { return kCalibModeFlowRate; }
+int CalibrationService::calibModePaLine() { return kCalibModePA_Line; }
+int CalibrationService::calibModePaPattern() { return kCalibModePA_Pattern; }
+int CalibrationService::calibModePaTower() { return kCalibModePA_Tower; }
+int CalibrationService::calibModeFlowRate() { return kCalibModeFlowRate; }
 
 // Phase 241 (PAGE-03): in-code PA Pattern generation, mirroring upstream
 // Plater::_calib_pa_pattern (Plater.cpp:9418-9563). The upstream flow:
@@ -1256,7 +1256,7 @@ int CalibrationServiceMock::calibModeFlowRate() { return kCalibModeFlowRate; }
 // anchor is a regular printable cube primitive instead of an INVALID-type
 // handle cube (the pattern itself is drawn entirely by the generated custom
 // G-code, the cube only anchors the print).
-bool CalibrationServiceMock::generateAndDispatchPaPattern(const QString &projectName)
+bool CalibrationService::generateAndDispatchPaPattern(const QString &projectName)
 {
     if (!m_projectService || !m_sliceService)
         return false;
@@ -1343,7 +1343,7 @@ bool CalibrationServiceMock::generateAndDispatchPaPattern(const QString &project
 // and hand back the filesystem path. QTemporaryFile::close() + autoRemove
 // semantics would delete the file before read_from_file runs, so we set
 // autoRemove=false and leave cleanup to the OS temp dir.
-QString CalibrationServiceMock::extractQrcToTempFile(const QString &qrcPath)
+QString CalibrationService::extractQrcToTempFile(const QString &qrcPath)
 {
     if (qrcPath.isEmpty()) return QString{};
     QFile in(qrcPath);

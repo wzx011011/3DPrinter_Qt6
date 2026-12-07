@@ -1,5 +1,7 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 
+#include <functional>
+
 using namespace OWzx::EditorInternal;
 
 
@@ -1337,74 +1339,101 @@ bool EditorViewModel::addPrimitiveToPlate(int type)
   return true;
 }
 
+namespace
+{
+class FilamentSlotCommand final : public QUndoCommand
+{
+public:
+  FilamentSlotCommand(const QString &text, std::function<void(bool)> apply)
+      : QUndoCommand(text), m_apply(std::move(apply)) {}
+
+  void undo() override { m_apply(false); }
+  void redo() override
+  {
+    if (m_firstRedo)
+      m_firstRedo = false;
+    else
+      m_apply(true);
+  }
+
+private:
+  std::function<void(bool)> m_apply;
+  bool m_firstRedo = true;
+};
+}
+
 bool EditorViewModel::deleteFilamentSlot(int index)
 {
-  if (!projectService_ || !configViewModel_)
-    return false;
-  const int count = configViewModel_->filamentSlotCount();
-  if (count <= 1 || index < 0 || index >= count)
-    return false;
-
-  auto *cmd = m_undoManager
-      ? new SceneSnapshotCommand(tr("Delete filament"), projectService_)
-      : nullptr;
-  if (!projectService_->remapExtruderIdsOnSlotRemoved(index, -1))
-  {
-    delete cmd;
-    return false;
-  }
-  if (!configViewModel_->removeFilamentSlotAt(index))
-  {
-    delete cmd;
-    return false;
-  }
-  syncFilamentColours();
-  if (cmd)
-  {
-    cmd->setAfterState();
-    m_undoManager->push(cmd);
-  }
-  rebuildObjectEntriesFromService();
-  refreshMeshCacheAndFitHint();
-  for (int p = 0; p < plateCount(); ++p)
-    invalidateSliceResultsForPlate(p);
-  statusText_ = tr("已删除耗材槽位 %1").arg(index + 1);
-  emit stateChanged();
-  return true;
+  return removeFilamentSlot(index, -1);
 }
 
 bool EditorViewModel::mergeFilamentSlots(int from, int to)
 {
+  return to >= 0 && removeFilamentSlot(from, to);
+}
+
+bool EditorViewModel::removeFilamentSlot(int from, int to)
+{
   if (!projectService_ || !configViewModel_)
     return false;
   const int count = configViewModel_->filamentSlotCount();
-  if (count <= 1 || from == to || from < 0 || from >= count || to < 0 || to >= count)
+  if (count <= 1 || from < 0 || from >= count || to == from || to >= count)
     return false;
 
-  auto *cmd = m_undoManager
-      ? new SceneSnapshotCommand(tr("Merge filaments"), projectService_)
-      : nullptr;
-  if (!projectService_->remapExtruderIdsOnSlotRemoved(from, to))
-  {
-    delete cmd;
+  const auto remap = projectService_->prepareFilamentSlotRemap(from, to);
+  if (!remap)
     return false;
-  }
+
+  const auto refresh = [this] {
+    if (m_paintEngine && m_activePaintKind == int(PaintKind::Mmu))
+    {
+      for (int object = 0; object < projectService_->modelCount(); ++object)
+      {
+        for (int volume = 0; volume < projectService_->objectVolumeCount(object); ++volume)
+        {
+          if (m_paintEngine->cachedSelectorForVolume(object, volume))
+          {
+            auto *selector = m_paintEngine->ensureSelector(object, volume);
+            projectService_->deserializePaintIntoSelector(object, volume, PaintKind::Mmu, *selector);
+          }
+        }
+      }
+    }
+    syncFilamentColours();
+    rebuildObjectEntriesFromService();
+    refreshMeshCacheAndFitHint();
+    emitPaintClusterChanged();
+  };
+
+  const auto before = configViewModel_->filamentSlots();
+  if (!projectService_->applyFilamentSlotRemap(*remap, true))
+    return false;
   if (!configViewModel_->removeFilamentSlotAt(from))
   {
-    delete cmd;
+    projectService_->applyFilamentSlotRemap(*remap, false);
     return false;
   }
-  syncFilamentColours();
-  if (cmd)
+  if (m_undoManager)
   {
-    cmd->setAfterState();
-    m_undoManager->push(cmd);
+    const auto after = configViewModel_->filamentSlots();
+    const QPointer<EditorViewModel> editor(this);
+    const QPointer<ConfigViewModel> config(configViewModel_);
+    m_undoManager->push(new FilamentSlotCommand(
+        to < 0 ? tr("Delete filament") : tr("Merge filaments"),
+        [editor, config, remap, before, after, refresh](bool forward) {
+          if (editor && config && editor->configViewModel_ == config.data()
+              && editor->projectService_
+              && editor->projectService_->applyFilamentSlotRemap(*remap, forward))
+          {
+            config->restoreFilamentSlots(forward ? after : before);
+            refresh();
+          }
+        }));
   }
-  rebuildObjectEntriesFromService();
-  refreshMeshCacheAndFitHint();
-  for (int p = 0; p < plateCount(); ++p)
-    invalidateSliceResultsForPlate(p);
-  statusText_ = tr("已合并耗材槽位 %1 -> %2").arg(from + 1).arg(to + 1);
+  statusText_ = to < 0 ? tr("已删除耗材槽位 %1").arg(from + 1)
+                       : tr("已合并耗材槽位 %1 -> %2").arg(from + 1).arg(to + 1);
+  refresh();
+  invalidateAllSliceResults();
   emit stateChanged();
   return true;
 }

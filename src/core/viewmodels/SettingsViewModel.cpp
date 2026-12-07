@@ -35,6 +35,8 @@ SettingsViewModel::SettingsViewModel(QObject *parent) : QObject(parent)
   m_presetNames = {tr("0.20mm 标准"), tr("0.20mm 精细"), tr("0.30mm 快速"), tr("0.15mm 超精细")};
   m_currentPreset = m_presetNames.first();
   loadFromSettings();
+  m_bootDeviceBackend = m_deviceBackend;
+  m_bootCloudBackend = m_cloudBackend;
 }
 
 void SettingsViewModel::loadFromSettings()
@@ -99,6 +101,10 @@ void SettingsViewModel::loadFromSettings()
   m_aiModel          = s.value("aiModel", QStringLiteral("glm-5.3-flash")).toString();
   m_aiBaseUrl        = s.value("aiBaseUrl", QStringLiteral("https://open.bigmodel.cn/api/anthropic")).toString();
   m_aiPort           = s.value("aiPort", 27417).toInt();
+  m_deviceBackend = s.value(QStringLiteral("Device/Backend")).toString() == QLatin1String("moonraker")
+      ? QStringLiteral("moonraker") : QStringLiteral("mock");
+  m_cloudBackend = s.value(QStringLiteral("Cloud/Backend")).toString() == QLatin1String("creality")
+      ? QStringLiteral("creality") : QStringLiteral("mock");
 }
 
 QString SettingsViewModel::aiControlToken() const
@@ -249,6 +255,8 @@ void SettingsViewModel::resetPreferences()
   setAiModel(QStringLiteral("glm-5.3-flash"));
   setAiBaseUrl(QStringLiteral("https://open.bigmodel.cn/api/anthropic"));
   setAiPort(27417);
+  setDeviceBackend(QStringLiteral("mock"));
+  setCloudBackend(QStringLiteral("mock"));
 }
 
 void SettingsViewModel::applyPreferences()
@@ -266,6 +274,8 @@ void SettingsViewModel::saveToSettings() const
 {
   QSettings s;
   s.setValue(QStringLiteral("themeIndex"), m_themeIndex);
+  s.setValue(QStringLiteral("Device/Backend"), m_deviceBackend);
+  s.setValue(QStringLiteral("Cloud/Backend"), m_cloudBackend);
   s.setValue(QStringLiteral("fontSize"), m_fontSize);
   s.setValue(QStringLiteral("uiScaleIndex"), m_uiScaleIndex);
   s.setValue(QStringLiteral("languageIndex"), m_languageIndex);
@@ -522,6 +532,27 @@ void SettingsViewModel::setAiPort(int v)
 {
   const int clamped = qBound(1024, v, 65535);
   if (m_aiPort != clamped) { m_aiPort = clamped; SAVE_SETTING("aiPort", clamped); emit settingsChanged(); }
+}
+
+bool SettingsViewModel::backendRestartRequired() const
+{
+  return m_deviceBackend != m_bootDeviceBackend || m_cloudBackend != m_bootCloudBackend;
+}
+
+void SettingsViewModel::setDeviceBackend(const QString &value)
+{
+  if (value == m_deviceBackend || (value != QLatin1String("mock") && value != QLatin1String("moonraker")))
+    return;
+  m_deviceBackend = value;
+  emit settingsChanged();
+}
+
+void SettingsViewModel::setCloudBackend(const QString &value)
+{
+  if (value == m_cloudBackend || (value != QLatin1String("mock") && value != QLatin1String("creality")))
+    return;
+  m_cloudBackend = value;
+  emit settingsChanged();
 }
 
 // Phase 241 (PAGE-04): mm <-> inch display conversion (upstream

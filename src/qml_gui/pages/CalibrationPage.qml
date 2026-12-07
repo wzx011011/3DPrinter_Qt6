@@ -11,7 +11,7 @@ import OWzx
 //   CalibMode enum: Calib_PA_Line, Calib_Flow_Rate, Calib_Vol_speed_Tower, Calib_Temp_Tower, etc.
 //
 // This page merges the CalibrationPanel tab-based layout with the CalibrationDialog
-// hardware calibration step selection, driven by CalibrationServiceMock/CalibrationViewModel.
+// hardware calibration step selection, driven by CalibrationService/CalibrationViewModel.
 
 Item {
     id: root

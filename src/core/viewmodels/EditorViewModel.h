@@ -2345,6 +2345,7 @@ private:
   /// readouts (brush params, MMU extruder pick, flatten probes) already
   /// re-evaluate off the pre-existing paintDataChanged carrier.
   void emitPaintClusterChanged();
+  bool removeFilamentSlot(int from, int to);
   void invalidateSliceResultsForCurrentPlate();
   void invalidateSliceResultsForPlate(int plateIndex);
   /// Review P1-5: the wipe-tower arrange obstacle reads the GLOBAL merged

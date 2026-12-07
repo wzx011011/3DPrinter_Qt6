@@ -1,7 +1,7 @@
 // X1（审计④章「按角色提取服务接口缝」）接口级单测：注入缝。
 //
 // 锁定的契约面：
-//   - DeviceServiceMock / CloudServiceMock / CameraServiceMock 实现各自的
+//   - DeviceServiceMock / CloudServiceMock / CameraService 实现各自的
 //     数据面窄接口（IDeviceDataPlane / ICloudDataPlane / ICameraStreamService），
 //     消费可全程面向接口（含信号连接）。
 //   - 测试可用手写替身（Fake）实现接口注入——替代锁生产 mock 假时序的旧
@@ -21,7 +21,7 @@
 #include <QSignalSpy>
 #include <QVariantMap>
 
-#include "core/services/CameraServiceMock.h"
+#include "core/services/CameraService.h"
 #include "core/services/CameraStream.h"
 #include "core/services/CloudServiceMock.h"
 #include "core/services/DeviceServiceMock.h"
@@ -32,8 +32,8 @@ static_assert(std::is_base_of_v<IDeviceDataPlane, DeviceServiceMock>,
               "DeviceServiceMock must implement IDeviceDataPlane (X1 seam)");
 static_assert(std::is_base_of_v<ICloudDataPlane, CloudServiceMock>,
               "CloudServiceMock must implement ICloudDataPlane (X1 seam)");
-static_assert(std::is_base_of_v<ICameraStreamService, CameraServiceMock>,
-              "CameraServiceMock must implement ICameraStreamService (X1 seam)");
+static_assert(std::is_base_of_v<ICameraStreamService, CameraService>,
+              "CameraService must implement ICameraStreamService (X1 seam)");
 
 namespace {
 
@@ -286,11 +286,11 @@ void ServiceSeamTests::mqttBrokerUriTlsByDefault()
 
 void ServiceSeamTests::cameraEventDrivenUnreachableRtspGoesError()
 {
-    CameraServiceMock camera;
+    CameraService camera;
     ICameraStreamService *cs = &camera;  // 面向接口消费
 
     QList<int> seq;
-    connect(&camera, &CameraServiceMock::streamStatusChanged, &camera,
+    connect(&camera, &CameraService::streamStatusChanged, &camera,
             [&camera, &seq]() { seq.append(camera.streamStatus()); });
 
     QCOMPARE(cs->streamStatus(), 0);  // Disconnected
@@ -315,7 +315,7 @@ void ServiceSeamTests::cameraEventDrivenUnreachableRtspGoesError()
 
 void ServiceSeamTests::cameraNonRtspSourceIsExplicitErrorNotFakeStreaming()
 {
-    CameraServiceMock camera;
+    CameraService camera;
     ICameraStreamService *cs = &camera;
 
     cs->updateForDevice(QStringLiteral("192.0.2.78"), true);

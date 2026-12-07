@@ -2327,15 +2327,20 @@ Item {
                                         Layout.fillWidth: true
                                         spacing: Theme.spacingSM
 
-                                        // Start/Stop stream
+                                        // Start / Disconnect / Retry stream
                                         CxButton {
-                                            text: root.monitorVm.cameraStreamStatus <= 1
-                                                  ? qsTr("连接") : qsTr("断开")
+                                            text: root.monitorVm.cameraStreamStatus === 4
+                                                  ? qsTr("重试")
+                                                  : (root.monitorVm.cameraStreamStatus === 0
+                                                     ? qsTr("连接") : qsTr("断开"))
                                             compact: true
-                                            cxStyle: root.monitorVm.cameraStreamStatus <= 1
+                                            cxStyle: (root.monitorVm.cameraStreamStatus === 0
+                                                      || root.monitorVm.cameraStreamStatus === 4)
                                                      ? CxButton.Style.Primary : CxButton.Style.Secondary
                                             onClicked: {
-                                                if (root.monitorVm.cameraStreamStatus <= 1)
+                                                if (root.monitorVm.cameraStreamStatus === 4)
+                                                    root.monitorVm.retryCameraConnection()
+                                                else if (root.monitorVm.cameraStreamStatus === 0)
                                                     root.monitorVm.startCameraStream()
                                                 else
                                                     root.monitorVm.stopCameraStream()
@@ -2429,19 +2434,6 @@ Item {
                                             onEditingFinished: root.monitorVm.setCameraUrl(text)
                                         }
                                     }
-                                }
-
-                                // S5 (services-status.md): the stream-status
-                                // timeline is CameraServiceMock simulation (the
-                                // RTSP frame decode underneath is real); this
-                                // panel must say "demo data" explicitly.
-                                Text {
-                                    anchors.top: parent.top
-                                    anchors.right: parent.right
-                                    anchors.margins: Theme.spacingSM
-                                    text: qsTr("演示数据")
-                                    color: Theme.textTertiary
-                                    font.pixelSize: Theme.fontSizeXS
                                 }
                             }
                         }

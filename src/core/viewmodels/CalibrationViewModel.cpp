@@ -1,20 +1,20 @@
 #include "CalibrationViewModel.h"
-#include "../services/CalibrationServiceMock.h"
+#include "../services/CalibrationService.h"
 #include "../services/PresetService.h"
 #include <QDateTime>
 
-CalibrationViewModel::CalibrationViewModel(CalibrationServiceMock *service, QObject *parent)
+CalibrationViewModel::CalibrationViewModel(CalibrationService *service, QObject *parent)
     : QObject(parent), m_service(service)
 {
     if (m_service)
     {
-        connect(m_service, &CalibrationServiceMock::progressChanged, this, &CalibrationViewModel::progressChanged);
-        connect(m_service, &CalibrationServiceMock::isRunningChanged, this, &CalibrationViewModel::runningChanged);
-        connect(m_service, &CalibrationServiceMock::stepChanged, this, &CalibrationViewModel::stepChanged);
-        connect(m_service, &CalibrationServiceMock::stepChanged, this, &CalibrationViewModel::calibrationParamsChanged);
-        connect(m_service, &CalibrationServiceMock::statusChanged, this, &CalibrationViewModel::statusChanged);
-        connect(m_service, &CalibrationServiceMock::historyChanged, this, &CalibrationViewModel::historyChanged);
-        connect(m_service, &CalibrationServiceMock::calibrationFinished, this, [this](bool success)
+        connect(m_service, &CalibrationService::progressChanged, this, &CalibrationViewModel::progressChanged);
+        connect(m_service, &CalibrationService::isRunningChanged, this, &CalibrationViewModel::runningChanged);
+        connect(m_service, &CalibrationService::stepChanged, this, &CalibrationViewModel::stepChanged);
+        connect(m_service, &CalibrationService::stepChanged, this, &CalibrationViewModel::calibrationParamsChanged);
+        connect(m_service, &CalibrationService::statusChanged, this, &CalibrationViewModel::statusChanged);
+        connect(m_service, &CalibrationService::historyChanged, this, &CalibrationViewModel::historyChanged);
+        connect(m_service, &CalibrationService::calibrationFinished, this, [this](bool success)
             {
                 if (success && m_selectedIndex >= 0) {
                     m_hasResult = true;
@@ -340,7 +340,7 @@ QString CalibrationViewModel::calibrationResultSummary() const
     if (!hasCalibrationResult())
         return {};
 
-    if (m_service->calibTypeMode(m_selectedIndex) == CalibrationServiceMock::calibModeFlowRate()) {
+    if (m_service->calibTypeMode(m_selectedIndex) == CalibrationService::calibModeFlowRate()) {
         return QStringLiteral("Flow ratio = %1, nozzle = %2 mm")
             .arg(m_currentFlowRate, 0, 'f', 3)
             .arg(m_currentNValue, 0, 'f', 2);
@@ -353,7 +353,7 @@ QString CalibrationViewModel::calibrationResultSummary() const
 // --- Phase 125 (CALIB-02): user-editable calibration range ---
 // The getter reads the selected mode's current range from the service
 // (Phase 124 hardcoded default until the user edits it). The setter forwards
-// the override to CalibrationServiceMock::setCalibRange so the edited sweep
+// the override to CalibrationService::setCalibRange so the edited sweep
 // flows into setCalibParams -> startSlice. We emit selectionChanged so QML
 // bindings re-evaluate (the property is NOTIFY-selectionChanged because a
 // mode switch must also reset the displayed range to the new mode's defaults).
@@ -402,7 +402,7 @@ void CalibrationViewModel::saveCalibrationResult()
 {
     if (!m_service || !hasCalibrationResult()) return;
     const int resultMode = m_service->calibTypeMode(m_selectedIndex);
-    const bool isFlowRate = resultMode == CalibrationServiceMock::calibModeFlowRate();
+    const bool isFlowRate = resultMode == CalibrationService::calibModeFlowRate();
     m_service->addHistoryEntry(
         m_service->calibTypeName(m_selectedIndex),
         m_selectedFilamentPreset.isEmpty() ? QStringLiteral("default") : m_selectedFilamentPreset,
@@ -427,11 +427,11 @@ bool CalibrationViewModel::saveCalibrationResultToPreset()
 
     const int mode = m_service->calibTypeMode(m_selectedIndex);
     QString key;
-    if (mode == CalibrationServiceMock::calibModePaLine()
-        || mode == CalibrationServiceMock::calibModePaPattern()
-        || mode == CalibrationServiceMock::calibModePaTower())
+    if (mode == CalibrationService::calibModePaLine()
+        || mode == CalibrationService::calibModePaPattern()
+        || mode == CalibrationService::calibModePaTower())
         key = QStringLiteral("pressure_advance");
-    else if (mode == CalibrationServiceMock::calibModeFlowRate())
+    else if (mode == CalibrationService::calibModeFlowRate())
         key = QStringLiteral("filament_flow_ratio");
     else
         return false; // tower modes are manual-interpretation, nothing to write
@@ -443,7 +443,7 @@ bool CalibrationViewModel::saveCalibrationResultToPreset()
     if (presetName.isEmpty() || !m_presetService->hasPreset(presetName))
         return false;
 
-    const bool isFlowRate = mode == CalibrationServiceMock::calibModeFlowRate();
+    const bool isFlowRate = mode == CalibrationService::calibModeFlowRate();
     const float resultValue = isFlowRate ? m_currentFlowRate : m_currentKValue;
     QHash<QString, QVariant> values = m_presetService->presetValues(presetName);
     values.insert(key, resultValue);
@@ -540,7 +540,7 @@ void CalibrationViewModel::setHistoryNozzleFilter(float v)
 void CalibrationViewModel::deleteHistoryEntry(int index)
 {
     // Upstream row Delete -> CalibUtils::delete_PA_calib_result
-    // (CaliHistoryDialog.cpp:418-442). CalibrationServiceMock exposes no
+    // (CaliHistoryDialog.cpp:418-442). CalibrationService exposes no
     // per-entry removal, so the deletion rebuilds the list through the
     // existing clearHistory + addHistoryEntry channel: all eight entry
     // fields round-trip through the service getters, and iterating from the

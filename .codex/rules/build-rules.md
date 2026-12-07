@@ -1,6 +1,7 @@
 # Build Rules
 
-This project has one canonical full verification path.
+The canonical release verification path runs on Windows. On macOS, use the
+native development verification below with the same `build/` directory.
 
 ## Canonical Command
 
@@ -17,6 +18,29 @@ Use only:
 ```text
 build/
 ```
+
+## macOS Apple Silicon Development Verification
+
+Configure the existing `build/` directory with the macOS dependencies documented
+in the README. Build and run the behavioral suites.
+
+```sh
+cmake --build build --parallel
+QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure -E '^VisualRegressionTests$'
+```
+
+The committed visual baselines were captured on Windows. macOS UI smoke and
+interaction checks run through `QmlSmokeTests` and `QmlInteractiveUiTests`.
+For changes that affect the stage benchmark, use the native `PerfBench` and
+compare against measurements from the same Mac.
+
+```sh
+QT_QPA_PLATFORM=offscreen PERF_BENCH_MODELS_DIR="$PWD/build/perf_models" \
+  PERF_BENCH_REPORT="$PWD/build/perf_out/macos_stage_report.json" ./build/PerfBench
+```
+
+Generate missing benchmark fixtures with
+`python3 scripts/perf/gen_benchmark_models.py build/perf_models`.
 
 ## Rules
 

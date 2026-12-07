@@ -40,17 +40,6 @@ namespace Slic3r
   struct GCodeProcessorResult;
 }
 
-struct PlateSliceResult {
-  QString estimatedTimeLabel;
-  QString resultWeightLabel;
-  QString resultFilamentLabel;
-  QString resultCostLabel;
-  QString outputPath;
-  int resultLayerCount = 0;
-  double totalFilamentMm = 0.0;
-  int source = 0;
-};
-
 /// Phase 100 (WTREAD-01): Wipe-tower geometry captured BY VALUE inside the
 /// SliceService worker after print.process() succeeds and before the Print is
 /// invalidated. No Print* or WipeTowerData* may escape the worker (Frozen
@@ -153,6 +142,25 @@ struct SequentialPrintClearance {
 };
 Q_DECLARE_METATYPE(SequentialPrintClearance)
 
+struct PlateSliceArtifacts {
+  WipeTowerGeometry wipeTower;
+  FilamentMapResult filamentMap;
+  SequentialPrintClearance clearance;
+};
+
+struct PlateSliceResult {
+  QString estimatedTimeLabel;
+  QString resultWeightLabel;
+  QString resultFilamentLabel;
+  QString resultCostLabel;
+  QString outputPath;
+  int resultLayerCount = 0;
+  double totalFilamentMm = 0.0;
+  int source = 0;
+  std::shared_ptr<const PlateSliceArtifacts> artifacts;
+};
+
+
 /// P4 (step profile, 2026-10-10 dev plan §6d; doc in git history): one entry of the
 /// per-step slice wall-clock timeline captured BY VALUE inside the
 /// SliceService worker. Mirrors the FilamentMapResult capture pattern (Frozen
@@ -231,7 +239,7 @@ struct SliceOutcome
 ///  - Print lifetime is fully decoupled from SliceService lifetime: a slot
 ///    owned by an in-flight worker is never referenced by any SliceService
 ///    member, so the destructor cannot destroy a Print a worker still uses.
-///    The destructor cancels (activeCancelFlag_ + activePrint_->cancel();
+///    The destructor cancels (activeCancelFlag_ + cancelAllActivePrints();
 ///    Print::process observes cancellation through PrintBase::
 ///    throw_if_canceled at every step boundary, PrintBase.hpp:150-186/542)
 ///    and then JOINS the worker through its QFuture before members die -- a
@@ -569,7 +577,6 @@ private:
   QFuture<void> previousGcodeFuture_;
   QFuture<void> exportAllFuture_;
   QFuture<void> exportCopyFuture_;
-  std::atomic<Slic3r::Print *> activePrint_{nullptr};
   QMutex activePrintsMutex_;
   QVector<Slic3r::Print *> activePrints_;
   /// P1 (preview direct hand-off): the last successful slice's structured
@@ -626,6 +633,7 @@ private:
   void registerActivePrint(Slic3r::Print *print);
   void unregisterActivePrint(Slic3r::Print *print);
   void cancelAllActivePrints();
+  void publishPlateArtifacts(const std::shared_ptr<const PlateSliceArtifacts> &artifacts);
   void setExportStatus(State state, int progress, const QString &label);
   /// Phase 239 (ENGN-03): validates the source/target synchronously (so
   /// unsafe-target rejections stay immediate) then moves the chunked copy to a

@@ -21,9 +21,9 @@ class SliceService;
 class PresetService;
 class DeviceServiceMock;
 class ProjectService;
-class NetworkServiceMock;
-class CalibrationServiceMock;
-class CameraServiceMock;
+class NetworkService;
+class CalibrationService;
+class CameraService;
 class AppSettingsService;
 class PluginService;
 // X1: 数据面窄接口（声明随各服务头文件；此处仅前置声明供访问器签名）
@@ -426,7 +426,7 @@ public:
   /// (attachAiChatChannel pattern).
   Q_INVOKABLE void attachModelLibraryChannel(QObject *channel);
   /// Camera image provider used by Monitor preview surfaces.
-  CameraServiceMock *cameraService() const { return cameraService_; }
+  CameraService *cameraService() const { return cameraService_; }
   // ── X1: 数据面窄接口访问器（注入缝的装配点出口）──
   // mock 与未来真实现共同实现接口；消费方/测试面向接口而非具体 mock 类，
   // 后端替换 = 改构造函数这一处装配。mock→真的替换不再依赖原位改写。
@@ -860,7 +860,7 @@ private:
   bool updateCheckRunning_ = false;
   QNetworkAccessManager *probeNam();
   void setUpdateCheckRunning(bool running);
-  CalibrationServiceMock *calibrationService_ = nullptr;
+  CalibrationService *calibrationService_ = nullptr;
   SliceService *sliceService_ = nullptr;
   PresetService *presetService_ = nullptr;
   /// feature/lan-printers L2：Device/Backend 装配开关
@@ -872,9 +872,9 @@ private:
   bool m_printSendUploadActive = false;
   int m_printSendUploadProgress = 0;
   ProjectService *projectService_ = nullptr;
-  NetworkServiceMock *networkService_ = nullptr;
+  NetworkService *networkService_ = nullptr;
   /// Upstream-aligned QML API.
-  CameraServiceMock *cameraService_ = nullptr;
+  CameraService *cameraService_ = nullptr;
   /// X1: 云数据面成员（此前为构造函数局部变量；入成员以支撑接口访问器）。
   /// feature/cloud-model-library (M2): holds CloudServiceMock or
   /// CrealityCloudService per the Cloud/Backend settings toggle.
