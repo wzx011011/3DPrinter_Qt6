@@ -208,6 +208,13 @@ struct ArrangeJob
   // any deletion/reorder anywhere stales the run, so dispatch-time
   // indices in itemIds/plate metas stay aligned at apply time.
   QVector<quint64> signatureObjectIds;
+  // Per-extruder print-volume snapshot identity (preset change mid-run
+  // must stale, like plate sizes): sanitized areas/heights at dispatch.
+  std::vector<Slic3r::Pointfs> signatureExtruderAreas;
+  std::vector<double> signatureExtruderHeights;
+  // Shared printable_height (mm) for the arrange height gate (pin
+  // check_unprintable); 0 disables the gate.
+  double printableHeightMm = 0.0;
   quint64 fillObjectStableId = 0; // FillBed template identity
   int signaturePlateWidthMm = 0;
   int signaturePlateDepthMm = 0;

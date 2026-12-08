@@ -513,6 +513,106 @@ void EditorViewModel::setConfigViewModel(ConfigViewModel *vm)
   }
 }
 
+namespace {
+
+// Typed per-extruder print-volume snapshot from the merged preset values
+// (pin Plater::set_bed_shape inputs: printable_area + printable_height +
+// extruder_printable_area groups + extruder_printable_height nullable
+// floats). Area entries arrive as preset-JSON strings ("xXy,xXy,..." per
+// group) or nested point lists; both flatten through flatPointCoords.
+struct ExtruderPrintSnapshot
+{
+  std::vector<Slic3r::Pointfs> areas;
+  std::vector<double> heights;
+  std::vector<Slic3r::Vec2d> bedShape;
+  double printableHeight = 0.0;
+};
+
+ExtruderPrintSnapshot captureExtruderPrintSnapshot(const QHash<QString, QVariant> &merged)
+{
+  ExtruderPrintSnapshot snap;
+  {
+    const QList<float> coords = owzx::flatPointCoords(merged.value(QStringLiteral("printable_area")));
+    for (int i = 0; i + 1 < coords.size(); i += 2)
+      snap.bedShape.emplace_back(double(coords[i]), double(coords[i + 1]));
+  }
+  snap.printableHeight = merged.value(QStringLiteral("printable_height")).toDouble();
+  const QVariantList groups = merged.value(QStringLiteral("extruder_printable_area")).toList();
+  for (const QVariant &entry : groups)
+  {
+    QStringList tokens;
+    const auto appendText = [&tokens](const QString &text) {
+      for (const QString &part : text.split(QLatin1Char(','), Qt::SkipEmptyParts))
+        tokens.append(part);
+    };
+    if (entry.typeId() == QMetaType::QVariantList)
+      for (const QVariant &sub : entry.toList())
+        appendText(sub.toString());
+    else
+      appendText(entry.toString());
+    const QList<float> coords = owzx::flatPointCoords(QVariant(tokens));
+    Slic3r::Pointfs group;
+    for (int i = 0; i + 1 < coords.size(); i += 2)
+      group.emplace_back(double(coords[i]), double(coords[i + 1]));
+    if (group.size() >= 3)
+      snap.areas.push_back(std::move(group));
+  }
+  for (const QVariant &entry : merged.value(QStringLiteral("extruder_printable_height")).toList())
+  {
+    bool ok = false;
+    const double v = entry.toString().toDouble(&ok);
+    snap.heights.push_back(ok ? v : std::numeric_limits<double>::quiet_NaN());
+  }
+  return snap;
+}
+
+bool extruderSnapshotValuesEqual(const std::vector<double> &a, const std::vector<double> &b)
+{
+  if (a.size() != b.size())
+    return false;
+  for (size_t i = 0; i < a.size(); ++i)
+    if (!(a[i] == b[i] || (std::isnan(a[i]) && std::isnan(b[i]))))
+      return false;
+  return true;
+}
+
+} // namespace
+
+bool EditorViewModel::syncExtruderPrintSnapshot()
+{
+  if (!configViewModel_ || !projectService_)
+    return false;
+  const ExtruderPrintSnapshot snap = captureExtruderPrintSnapshot(configViewModel_->mergedConfigValues());
+  const bool same = snap.areas == m_syncedExtruderAreas
+      && snap.bedShape == m_syncedPrintableArea
+      && extruderSnapshotValuesEqual(snap.heights, m_syncedExtruderHeights)
+      && (snap.printableHeight == m_syncedPrintableHeight
+          || (std::isnan(snap.printableHeight) && std::isnan(m_syncedPrintableHeight)));
+  if (same)
+    return false;
+  m_syncedExtruderAreas = snap.areas;
+  m_syncedExtruderHeights = snap.heights;
+  m_syncedPrintableArea = snap.bedShape;
+  m_syncedPrintableHeight = snap.printableHeight;
+  projectService_->setExtruderPrintVolumes(snap.areas, snap.heights, snap.bedShape,
+                                           snap.printableHeight);
+  return true;
+}
+
+QString EditorViewModel::extruderRangeWarning() const
+{
+  if (!projectService_)
+    return {};
+  const QStringList names = projectService_->extruderLimitedObjectNames();
+  if (names.isEmpty())
+    return {};
+  // Pin generic form (GLCanvas3D.cpp construct_extruder_unprintable_error
+  // 3+ extruder fallback); the left/right-nozzle BBL wording is not ported.
+  return tr("The position or size of the model %1 exceeds the assigned extruder's printable range. "
+            "Please check and adjust the part's position or size to fit the printable range.")
+      .arg(names.join(QStringLiteral(", ")));
+}
+
 void EditorViewModel::syncBedFromPrinterPreset()
 {
   if (!configViewModel_)
@@ -536,6 +636,10 @@ void EditorViewModel::syncBedFromPrinterPreset()
       m_bedExcludeAreas = excludeFlat;
       if (projectService_)
         projectService_->setBedExcludeAreas(m_bedExcludeAreas);
+      emit bedShapeChanged();
+      emit stateChanged();
+    }
+    if (syncExtruderPrintSnapshot()) {
       emit bedShapeChanged();
       emit stateChanged();
     }
@@ -627,6 +731,7 @@ void EditorViewModel::syncBedFromPrinterPreset()
   m_bedCaliLinesActive = configViewModel_->bedCaliLinesActive();
   m_bedTypeImagesDir = configViewModel_->bedTypeImagesDir();
 
+  syncExtruderPrintSnapshot();
   emit bedShapeChanged();
   emit stateChanged();
 }

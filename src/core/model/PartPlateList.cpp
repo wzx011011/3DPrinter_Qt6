@@ -4,6 +4,8 @@
 
 #include "PartPlateList.h"
 
+#include <libslic3r/PrintConfig.hpp> // get_shared_poly
+
 #include <QSet>  // for distinct-object collapse in objectIndicesOnPlate
 
 namespace OWzx {
@@ -45,6 +47,50 @@ PartPlate* PartPlateList::createPlate() {
   updatePlateCols();
   updatePlateOrigins();
   return raw;
+}
+
+void PartPlateList::setPrintVolumeSnapshot(std::vector<Slic3r::Vec2d> bedShape,
+                                           double printableHeight,
+                                           std::vector<Slic3r::Pointfs> extruderAreas,
+                                           std::vector<double> extruderHeights)
+{
+  m_printable_area_points = std::move(bedShape);
+  m_printable_height = printableHeight > 0.0 && std::isfinite(printableHeight) ? printableHeight : 0.0;
+  // Drop degenerate groups (< 3 points cannot bound a volume; pin asserts
+  // and clears everything -- we keep the usable remainder instead).
+  std::vector<Slic3r::Pointfs> areas;
+  areas.reserve(extruderAreas.size());
+  for (auto &group : extruderAreas)
+    if (group.size() >= 3)
+      areas.push_back(std::move(group));
+  m_extruder_areas = std::move(areas);
+  m_extruder_heights.clear();
+  m_extruder_heights.reserve(m_extruder_areas.size());
+  for (size_t i = 0; i < m_extruder_areas.size(); ++i)
+  {
+    const double h = i < extruderHeights.size() ? extruderHeights[i] : 0.0;
+    m_extruder_heights.push_back(
+        (std::isfinite(h) && h > 0.0) ? h : m_printable_height);
+  }
+  if (m_printable_area_points.size() >= 3)
+    m_build_volume = Slic3r::BuildVolume(m_printable_area_points, m_printable_height,
+                                         m_extruder_areas, m_extruder_heights);
+  else
+    m_build_volume = Slic3r::BuildVolume();
+}
+
+Slic3r::Polygon PartPlateList::sharedPrintablePolygon() const
+{
+  if (m_extruder_areas.empty())
+    return {};
+  // Pin semantics exactly (libslic3r::get_shared_poly): sequential
+  // intersection of the extruder areas, first component. An empty
+  // intersection (disjoint areas) yields an empty polygon here instead
+  // of pin's unchecked [0] access -- callers fall back to the bed shape.
+  Slic3r::Polygon shared = Slic3r::get_shared_poly(m_extruder_areas);
+  if (shared.points.empty() || shared.area() <= 0)
+    return {};
+  return shared;
 }
 
 bool PartPlateList::deletePlate(int index) {

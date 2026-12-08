@@ -24,6 +24,7 @@
 #include <QList>  // for objectIndicesOnPlate bridge query (matches downstream Qt6 API shape)
 
 #include <libslic3r/Model.hpp>  // for setModel backref used by rebuildPlatesAfterArrangement
+#include <libslic3r/BuildVolume.hpp> // Slic3r::BuildVolume snapshot (preset print volumes)
 
 #include "PartPlate.h"
 #include "PartPlateGridLayout.h"
@@ -74,6 +75,26 @@ class PartPlateList {
   /// which Qt6 defers until a consumer needs world-space geometry).
   const std::vector<Slic3r::Vec2d>& excludeAreas() const { return m_exclude_areas; }
   void setExcludeAreas(std::vector<Slic3r::Vec2d> areas) { m_exclude_areas = std::move(areas); }
+
+  // ── Per-extruder print volumes (pin: PartPlate::m_extruder_areas +
+  //    m_extruder_heights, Plater::prec::set_bed_shape). List-level preset
+  //    snapshot in plate-local (preset) coordinates: printable_area bed
+  //    shape + shared printable_height, per-extruder area groups and
+  //    heights. Heights are sanitized at set time (missing/NaN/<=0 entry
+  //    falls back to printable_height, mirroring BuildVolume's own
+  //    size-fallback without poisoning bboxf.z with NaN).
+  const std::vector<Slic3r::Vec2d>& printableAreaPoints() const { return m_printable_area_points; }
+  double printableHeight() const { return m_printable_height; }
+  const std::vector<Slic3r::Pointfs>& extruderAreas() const { return m_extruder_areas; }
+  const std::vector<double>& extruderHeights() const { return m_extruder_heights; }
+  bool hasExtruderPrintVolumes() const { return !m_extruder_areas.empty(); }
+  const Slic3r::BuildVolume& buildVolume() const { return m_build_volume; }
+  void setPrintVolumeSnapshot(std::vector<Slic3r::Vec2d> bedShape, double printableHeight,
+                              std::vector<Slic3r::Pointfs> extruderAreas,
+                              std::vector<double> extruderHeights);
+  // Shared (intersection) polygon of the extruder areas, pin
+  // get_shared_poly semantics; empty when no areas or empty intersection.
+  Slic3r::Polygon sharedPrintablePolygon() const;
 
   /// Decode the plate index from a world-space (mm) translation.
   /// Pure-double API so PartPlateList stays free of ArrangePolygon (libslic3r).
@@ -229,6 +250,12 @@ class PartPlateList {
 
   /// Injected instance world-bounds source for findInstanceAt (see above).
   InstanceBoundsFn m_instance_bounds_fn;
+
+  std::vector<Slic3r::Vec2d> m_printable_area_points;
+  double m_printable_height = 0.0;
+  std::vector<Slic3r::Pointfs> m_extruder_areas;
+  std::vector<double> m_extruder_heights;
+  Slic3r::BuildVolume m_build_volume;
 
   /// Raw list-level exclude areas (upstream PartPlateList::m_exclude_areas,
   /// PartPlate.hpp:543 -- untranslated config-space points).

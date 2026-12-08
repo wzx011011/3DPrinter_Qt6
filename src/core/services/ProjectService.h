@@ -9,6 +9,7 @@
 #include <QMatrix4x4>
 #include <QVector3D>
 #include <atomic>
+#include <vector>
 #include <memory>
 
 #include "core/model/PartPlateList.h"
@@ -145,6 +146,22 @@ public:
   /// historical 220x220 default.
   void setBedSize(int width, int depth);
   void setBedExcludeAreas(const QVariantList &flatAreas);
+  /// Typed per-extruder print-volume snapshot (pin Plater::set_bed_shape):
+  /// printable_area bed shape + shared printable_height + per-extruder
+  /// area groups/heights (plate-local preset coordinates). Stored on the
+  /// plate list; rebuilds the cached libslic3r::BuildVolume.
+  void setExtruderPrintVolumes(std::vector<Slic3r::Pointfs> areas,
+                               std::vector<double> heights,
+                               std::vector<Slic3r::Vec2d> bedShape,
+                               double printableHeight);
+  bool hasExtruderPrintVolumes() const;
+  /// Per-extruder inside mask for one instance (pin
+  /// BuildVolume::check_volume_bbox_state_with_extruder_areas on the
+  /// plate-local instance bbox; empty when no extruder areas configured).
+  QVector<bool> extruderInsideForInstance(int objectIndex, int instanceIndex) const;
+  /// Names of objects limited for at least one of their used extruders
+  /// (pin construct_extruder_unprintable_error aggregation, generic form).
+  QStringList extruderLimitedObjectNames() const;
   int bedWidthMm() const { return m_bedWidthMm; }
   int bedDepthMm() const { return m_bedDepthMm; }
   /// "0,0,W,0,W,D,0,D" -- the corner-origin rect arrangeObjects() consumes.

@@ -98,6 +98,14 @@ bool arrangeSignatureMatches(const ArrangeJob &job, const Slic3r::Model &model,
   // resolution is trusted.
   if (captureArrangeObjectSequence(model) != job.signatureObjectIds)
     return false;
+  {
+    const std::vector<Slic3r::Pointfs> liveAreas =
+        plateList ? plateList->extruderAreas() : std::vector<Slic3r::Pointfs>{};
+    const std::vector<double> liveHeights =
+        plateList ? plateList->extruderHeights() : std::vector<double>{};
+    if (liveAreas != job.signatureExtruderAreas || liveHeights != job.signatureExtruderHeights)
+      return false;
+  }
   if (captureArrangeSignature(model, plateList, job) != job.signature)
     return false;
   const int liveCount = plateList ? plateList->plateCount() : 0;
@@ -192,6 +200,8 @@ Slic3r::ModelInstance *resolveInstance(Slic3r::Model &model, const ArrangeItemId
 
 void fillArrangeSignatureMeta(ArrangeJob &job, const PartPlateList *plateList)
 {
+  job.signatureExtruderAreas = plateList ? plateList->extruderAreas() : std::vector<Slic3r::Pointfs>{};
+  job.signatureExtruderHeights = plateList ? plateList->extruderHeights() : std::vector<double>{};
   job.signaturePlateCount = plateList ? plateList->plateCount() : 0;
   job.signaturePlateWidthMm = plateList ? plateList->plateWidth() : 0;
   job.signaturePlateDepthMm = plateList ? plateList->plateDepth() : 0;
@@ -257,6 +267,28 @@ Slic3r::Model buildTempArrangeModel(const QVector<ArrangeSourceObject> &sources)
     }
   }
   return model;
+}
+
+} // namespace
+
+
+namespace {
+
+// Item height (mm) for the printable-height gate. ArrangePolygon.height
+// comes from the instance convex-hull bbox, which is empty (0) on the
+// worker temp model; instance_bounding_box (raw bbox transformed) is
+// always defined and needs no mesh traversal.
+double arrangeItemHeightMm(const Slic3r::ModelObject *obj,
+                           const Slic3r::ModelInstance *inst,
+                           double fallback)
+{
+  if (obj && inst)
+  {
+    const Slic3r::BoundingBoxf3 bb = obj->instance_bounding_box(*inst);
+    if (bb.defined && bb.size().z() > 0.0)
+      return bb.size().z();
+  }
+  return fallback;
 }
 
 } // namespace
@@ -428,9 +460,16 @@ ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
     }
     else if (job->infiniteBed)
     {
-      arrangeInput = allInput;
       for (size_t i = 0; i < allInput.size(); ++i)
+      {
+        if (job->printableHeightMm > 0.0
+            && arrangeItemHeightMm(tempInstances[i] ? tempInstances[i]->get_object() : nullptr,
+                                   i < tempInstances.size() ? tempInstances[i] : nullptr,
+                                   allInput[i].height) > job->printableHeightMm)
+          continue; // check_unprintable height gate (see main path)
+        arrangeInput.emplace_back(allInput[i]);
         arrangeIds.append(idAt(i));
+      }
     }
     else
     {
@@ -453,6 +492,14 @@ ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
           ap.translation -= Slic3r::Vec2crd(scale_(info.gridOffX), scale_(info.gridOffY));
           if (info.locked)
             fixedObstacles.emplace_back(ap);
+          else if (job->printableHeightMm > 0.0
+                   && arrangeItemHeightMm(obj,
+                                          flat < tempInstances.size() ? tempInstances[flat] : nullptr,
+                                          ap.height) > job->printableHeightMm)
+          {
+            // Pin ArrangeJob::check_unprintable: items taller than the
+            // shared printable_height are not arranged (keep transform).
+          }
           else
           {
             arrangeInput.emplace_back(ap);

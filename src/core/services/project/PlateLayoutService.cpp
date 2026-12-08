@@ -1191,6 +1191,94 @@ QString ProjectService::bedPrintableAreaString() const
 {
   return QStringLiteral("0,0,%1,0,%1,%2,0,%2").arg(m_bedWidthMm).arg(m_bedDepthMm);
 }
+
+void ProjectService::setExtruderPrintVolumes(std::vector<Slic3r::Pointfs> areas,
+                                             std::vector<double> heights,
+                                             std::vector<Slic3r::Vec2d> bedShape,
+                                             double printableHeight)
+{
+  if (m_plateList)
+    m_plateList->setPrintVolumeSnapshot(std::move(bedShape), printableHeight,
+                                        std::move(areas), std::move(heights));
+}
+
+bool ProjectService::hasExtruderPrintVolumes() const
+{
+  return m_plateList && m_plateList->hasExtruderPrintVolumes();
+}
+
+QVector<bool> ProjectService::extruderInsideForInstance(int objectIndex, int instanceIndex) const
+{
+  QVector<bool> out;
+  if (!m_plateList || !m_plateList->hasExtruderPrintVolumes() || !model_)
+    return out;
+  if (objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || instanceIndex < 0)
+    return out;
+  const Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || size_t(instanceIndex) >= obj->instances.size())
+    return out;
+  const Slic3r::ModelInstance *inst = obj->instances[size_t(instanceIndex)];
+  if (!inst)
+    return out;
+  // Plate-local bbox (pin check_outside_state works plate-local):
+  // world bbox minus the origin of the instance's plate.
+  Slic3r::BoundingBoxf3 local = obj->instance_bounding_box(size_t(instanceIndex));
+  const Slic3r::Vec2d off = inst->get_offset().head<2>();
+  const int plateIdx = m_plateList->computePlateIndex(off.x(), off.y());
+  if (plateIdx >= 0)
+  {
+    const Slic3r::Vec3d origin = m_plateList->computeOrigin(plateIdx, m_plateList->plateCols());
+    const Slic3r::Vec3d shift(-origin.x(), -origin.y(), 0.0);
+    local = Slic3r::BoundingBoxf3(local.min + shift, local.max + shift);
+  }
+  std::vector<bool> inside;
+  m_plateList->buildVolume().check_volume_bbox_state_with_extruder_areas(local, inside);
+  out.reserve(int(inside.size()));
+  for (bool b : inside)
+    out.append(b);
+  return out;
+}
+
+QStringList ProjectService::extruderLimitedObjectNames() const
+{
+  QStringList names;
+  if (!m_plateList || !m_plateList->hasExtruderPrintVolumes() || !model_)
+    return names;
+  const int areaCount = int(m_plateList->extruderAreas().size());
+  for (int oi = 0; oi < int(model_->objects.size()); ++oi)
+  {
+    const Slic3r::ModelObject *obj = model_->objects[size_t(oi)];
+    if (!obj)
+      continue;
+    // Extruders this object actually uses (union of volume extruder ids,
+    // pin ObjectFilamentResults basis); default {0} for unassigned volumes.
+    QSet<int> used;
+    for (const Slic3r::ModelVolume *vol : obj->volumes)
+      if (vol)
+        used.insert(vol->extruder_id());
+    if (used.isEmpty())
+      used.insert(0);
+    bool limited = false;
+    for (int e : used)
+    {
+      if (e < 0 || e >= areaCount)
+        continue;
+      for (int ii = 0; ii < int(obj->instances.size()) && !limited; ++ii)
+      {
+        const QVector<bool> mask = extruderInsideForInstance(oi, ii);
+        if (e < mask.size() && !mask[e])
+          limited = true;
+      }
+      if (limited)
+        break;
+    }
+    if (limited)
+      names.append(objectNames_.value(oi, QString::fromStdString(obj->name)));
+  }
+  return names;
+}
+
 namespace {
 
 // Value-only capture for the arrange worker: shared immutable mesh handles
@@ -1335,6 +1423,22 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareArrangeJob(
     job->snapshotInput = captureArrangeSnapshotInput();
     job->plateCountBefore = m_plateList ? m_plateList->plateCount() : 1;
 
+    // Pin get_bed_shape(use_share=true): when the preset carries
+    // per-extruder printable areas, arrange/fill pack into their shared
+    // intersection, not the full printable_area. Empty intersection
+    // (disjoint areas) falls back to the printable_area polygon.
+    if (m_plateList && m_plateList->hasExtruderPrintVolumes())
+    {
+      const Slic3r::Polygon shared = m_plateList->sharedPrintablePolygon();
+      if (!shared.points.empty())
+      {
+        bed_shape.clear();
+        for (const Slic3r::Point &pt : shared.points)
+          bed_shape.push_back(pt);
+      }
+    }
+    job->printableHeightMm = m_plateList ? m_plateList->printableHeight() : 0.0;
+
     if (bed_shape.size() < 3)
     {
       // InfiniteBed fallback: whole model, no plate grid (the worker
@@ -1431,6 +1535,18 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareFillBedJob(
     if (okX && okY)
       bedShape.emplace_back(x, y);
   }
+  // Shared extruder-area bed (pin FillBedJob via get_shrink_bedpts).
+  if (m_plateList && m_plateList->hasExtruderPrintVolumes())
+  {
+    const Slic3r::Polygon shared = m_plateList->sharedPrintablePolygon();
+    if (!shared.points.empty())
+    {
+      bedShape.clear();
+      for (const Slic3r::Point &pt : shared.points)
+        bedShape.push_back(pt);
+    }
+  }
+  job->printableHeightMm = m_plateList ? m_plateList->printableHeight() : 0.0;
   if (bedShape.size() < 3)
   {
     job->failCode = -1;
@@ -1528,9 +1644,13 @@ OWzx::ArrangeApplyResult ProjectService::applyArrangeJob(
     if (!object || object->instances.empty())
       return {Status::Stale, 0};
     const Slic3r::Vec2crd plateShift(scale_(job->plateShiftX), scale_(job->plateShiftY));
-    const auto toWorld = [&plateShift](const Slic3r::arrangement::ArrangePolygon &ap) {
-      return Slic3r::Vec2crd(ap.translation.x() + plateShift.x(),
-                             ap.translation.y() + plateShift.y()).cast<double>();
+    // NOTE: materialize Vec2d explicitly -- returning
+    // Vec2crd(...).cast<double>() from a deduced-return lambda yields a
+    // dangling Eigen expression (the temporary dies at the return), which
+    // silently read back as (0,0).
+    const auto toWorld = [&plateShift](const Slic3r::arrangement::ArrangePolygon &ap) -> Slic3r::Vec2d {
+      return Slic3r::Vec2d(double(ap.translation.x() + plateShift.x()),
+                           double(ap.translation.y() + plateShift.y()));
     };
     if (outcome.packed.size() < job->existingCount || job->itemIds.size() < job->existingCount)
       return {Status::Failed, 0};

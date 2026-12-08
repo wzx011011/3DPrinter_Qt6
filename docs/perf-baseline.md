@@ -239,7 +239,7 @@ dispatch 中位含 GUI 线程上的 job 多边形快照（与模型三角数成�
 | pick_build_ms / nodes | 21 / 136,503 | 94–96 / 679,913 |
 | slice_ms（门禁 JSON 管，采样） | 484–487 | —（档位不切片） |
 | preview_parse_ms（门禁 JSON 管，采样） | 32 | — |
-| arrange_async（dispatch/total） | ~0 / 1166 | ~0 / 3544 |
+| arrange_async（dispatch/total） | ~0 / 1217 | ~0 / 3595 |
 | arrange 首轮 total | 3292–3297 | 9911–9918 |
 | edit_move/add/delete 中位 | 4 / 111 / 1 | 21–24 / 115 / 8–10 |
 | cancel→cancelled/idle | 52–54 / 52–54 | — |

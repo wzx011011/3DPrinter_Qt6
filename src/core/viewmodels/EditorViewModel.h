@@ -1756,6 +1756,11 @@ public:
   /// preset (upstream coPoints; Plater.cpp:8169 feeds them to PartPlate).
   /// Each entry is a flat [x1,y1,x2,y2,...] point list for one polygon.
   Q_PROPERTY(QVariantList bedExcludeAreas READ bedExcludeAreas NOTIFY bedShapeChanged)
+  /// Per-extruder printable-range warning (pin GLCanvas3D
+  /// construct_extruder_unprintable_error, generic form): names of objects
+  /// that do not fit an assigned extruder's printable area/height.
+  /// Empty when no extruder areas are configured or all objects fit.
+  Q_PROPERTY(QString extruderRangeWarning READ extruderRangeWarning NOTIFY bedShapeChanged)
   /// v5.16 (HTLIMIT): extruder_clearance_height_to_rod/_to_lid from the
   /// printer preset (Plater.cpp:8151-8152). The ByObject gate is applied via
   /// resolvedPlatePrintSequence(currentPlateIndex) == 2.
@@ -1996,6 +2001,7 @@ public:
   bool bedCaliLinesActive() const { return m_bedCaliLinesActive; }
   QString bedTypeImagesDir() const { return m_bedTypeImagesDir; }
   QVariantList bedExcludeAreas() const { return m_bedExcludeAreas; }
+  QString extruderRangeWarning() const;
   float bedHeightToRod() const { return m_bedHeightToRod; }
   float bedHeightToLid() const { return m_bedHeightToLid; }
   /// v5.16: current plate's bed type (Slic3r BedType index).
@@ -2983,6 +2989,13 @@ private:
   bool m_bedCaliLinesActive = false;
   QString m_bedTypeImagesDir;
   QVariantList m_bedExcludeAreas;
+  // Last extruder print-volume snapshot pushed to ProjectService
+  // (syncBedFromPrinterPreset change detection, pin set_bed_shape inputs).
+  std::vector<Slic3r::Pointfs> m_syncedExtruderAreas;
+  std::vector<double> m_syncedExtruderHeights;
+  std::vector<Slic3r::Vec2d> m_syncedPrintableArea;
+  double m_syncedPrintableHeight = -1.0;
+  bool syncExtruderPrintSnapshot();
   float m_bedHeightToRod = 0.0f;
   float m_bedHeightToLid = 0.0f;
   // Phase 100 (WTREAD-01): wipe-tower geometry mirrored from the SliceService

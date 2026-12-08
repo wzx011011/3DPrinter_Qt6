@@ -791,6 +791,7 @@ private slots:
   void arrangeUndoRestoresLayout();
   void arrangeMultiPlateUndoAndStaleGuards();
   void arrangeReentrantFinishAndIdentityGuards();
+  void extruderPrintVolumesBehavior();
   // AU-1: arrangement runs on a worker; dispatch returns with the job in
   // flight, cancel discards without touching the model, and a concurrent
   // edit invalidates the computed layout instead of committing it stale.
@@ -13355,6 +13356,247 @@ void ViewModelSmokeTests::sceneTreeRenameReorderPrintableRideUndoStack()
 // ── U9: arrange/orient/split/import ride the undo stack ────────────────────
 #ifdef HAS_LIBSLIC3R
 
+
+
+void ViewModelSmokeTests::extruderPrintVolumesBehavior()
+{
+#ifdef HAS_LIBSLIC3R
+  // Per-extruder printable areas/heights (pin BuildVolume + get_bed_shape
+  // use_share): arrange/fill place into the SHARED intersection of the
+  // extruder areas; over-height items are not arranged (pin
+  // ArrangeJob::check_unprintable vs shared printable_height); defaults
+  // (no extruder areas) keep the plain printable_area bed.
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("ExtruderPrintVolumes"));
+  ScopedSettingsSnapshot presetSnapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  presetSnapshot.clear();
+
+  const auto setupMachine = [](ConfigViewModel &config) {
+    auto *machineModel = qobject_cast<ConfigOptionModel *>(config.machineOptions());
+    Q_ASSERT(machineModel);
+    return machineModel;
+  };
+
+  // Shared-area arrange: E0=(0,0)-(120,200), E1=(80,0)-(200,200) ->
+  // shared x in [80,120]; cubes must pack inside it.
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config(&preset, &project);
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    editor.setConfigViewModel(&config);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    ConfigOptionModel *machineModel = setupMachine(config);
+    QVERIFY(machineModel);
+    const int areaRow = machineModel->indexOfKey(QStringLiteral("printable_area"));
+    QVERIFY(areaRow >= 0);
+    machineModel->setValue(areaRow, QVariantList{0.0, 0.0, 200.0, 0.0, 200.0, 200.0, 0.0, 200.0});
+    const int extAreaRow = machineModel->indexOfKey(QStringLiteral("extruder_printable_area"));
+    QVERIFY(extAreaRow >= 0);
+    machineModel->setValue(extAreaRow, QVariantList{QStringLiteral("0x0,120x0,120x200,0x200"),
+                                                    QStringLiteral("80x0,200x0,200x200,80x200")});
+    const int extHeightRow = machineModel->indexOfKey(QStringLiteral("extruder_printable_height"));
+    QVERIFY(extHeightRow >= 0);
+    machineModel->setValue(extHeightRow, QVariantList{200.0, 200.0});
+    QCoreApplication::processEvents();
+
+    for (int i = 0; i < 6; ++i)
+      QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    for (int i = 0; i < 6; ++i)
+      QVERIFY(project.setObjectPosition(i, 10.0f, 0.0f, -10.0f));
+
+    editor.arrangeAllObjects();
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    for (int i = 0; i < 6; ++i)
+    {
+      const float x = project.objectPosition(i).x();
+      QVERIFY2(x >= 79.9f && x <= 100.1f,
+               qPrintable(QStringLiteral("arranged cube %1 at x=%2 outside shared extruder area [80,120]")
+                              .arg(i).arg(x)));
+    }
+  }
+
+  // Shared-area fill: copies of the template pack inside the shared area.
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config(&preset, &project);
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    editor.setConfigViewModel(&config);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    ConfigOptionModel *machineModel = setupMachine(config);
+    QVERIFY(machineModel);
+    const int areaRow = machineModel->indexOfKey(QStringLiteral("printable_area"));
+    QVERIFY(areaRow >= 0);
+    machineModel->setValue(areaRow, QVariantList{0.0, 0.0, 200.0, 0.0, 200.0, 200.0, 0.0, 200.0});
+    const int extAreaRow = machineModel->indexOfKey(QStringLiteral("extruder_printable_area"));
+    QVERIFY(extAreaRow >= 0);
+    machineModel->setValue(extAreaRow, QVariantList{QStringLiteral("0x0,120x0,120x200,0x200"),
+                                                    QStringLiteral("80x0,200x0,200x200,80x200")});
+    QCoreApplication::processEvents();
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    QVERIFY(project.setObjectPosition(0, 90.0f, 0.0f, -90.0f));
+    editor.selectObject(0);
+    QVERIFY(editor.fillBedWithInstances());
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    QVERIFY2(project.objectInstanceCount(0) > 1, "fill must add copies");
+    for (int inst = 0; inst < project.objectInstanceCount(0); ++inst)
+    {
+      const auto m = project.objectInstanceMatrixAt(0, inst);
+      const float x = float(m[3]); // slic3r translation x (mm)
+      const float y = float(m[7]);
+      QVERIFY2(x >= 79.9f && x <= 100.1f && y >= -0.1f && y <= 180.1f,
+               qPrintable(QStringLiteral("fill copy %1 at (%2,%3) outside shared extruder area")
+                              .arg(inst).arg(x).arg(y)));
+    }
+  }
+
+  // Height gate: item taller than shared printable_height stays put.
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config(&preset, &project);
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    editor.setConfigViewModel(&config);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    ConfigOptionModel *machineModel = setupMachine(config);
+    QVERIFY(machineModel);
+    const int areaRow = machineModel->indexOfKey(QStringLiteral("printable_area"));
+    QVERIFY(areaRow >= 0);
+    machineModel->setValue(areaRow, QVariantList{0.0, 0.0, 200.0, 0.0, 200.0, 200.0, 0.0, 200.0});
+    const int heightRow = machineModel->indexOfKey(QStringLiteral("printable_height"));
+    QVERIFY(heightRow >= 0);
+    machineModel->setValue(heightRow, 50.0);
+    QCoreApplication::processEvents();
+
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    QVERIFY(project.setObjectScale(1, 1.0f, 1.0f, 3.0f)); // 60mm tall > 50mm
+    QVERIFY(project.setObjectPosition(0, 10.0f, 0.0f, -10.0f));
+    QVERIFY(project.setObjectPosition(1, 10.0f, 0.0f, -10.0f));
+    const QVector3D tallStart = project.objectPosition(1);
+
+    editor.arrangeAllObjects();
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    QCOMPARE(project.objectPosition(1), tallStart);
+    QVERIFY2(project.objectPosition(0) != tallStart,
+             "normal-height cube must still be arranged");
+  }
+
+  // Per-extruder masks + height boundaries + warning message.
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config(&preset, &project);
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    editor.setConfigViewModel(&config);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    ConfigOptionModel *machineModel = setupMachine(config);
+    QVERIFY(machineModel);
+    const int areaRow = machineModel->indexOfKey(QStringLiteral("printable_area"));
+    QVERIFY(areaRow >= 0);
+    machineModel->setValue(areaRow, QVariantList{0.0, 0.0, 200.0, 0.0, 200.0, 200.0, 0.0, 200.0});
+    const int extAreaRow = machineModel->indexOfKey(QStringLiteral("extruder_printable_area"));
+    QVERIFY(extAreaRow >= 0);
+    machineModel->setValue(extAreaRow, QVariantList{QStringLiteral("0x0,120x0,120x200,0x200"),
+                                                    QStringLiteral("80x0,200x0,200x200,80x200")});
+    const int extHeightRow = machineModel->indexOfKey(QStringLiteral("extruder_printable_height"));
+    QVERIFY(extHeightRow >= 0);
+    machineModel->setValue(extHeightRow, QVariantList{40.0, 100.0});
+    QCoreApplication::processEvents();
+    QVERIFY2(project.hasExtruderPrintVolumes(), "preset snapshot must reach the service");
+
+    for (int i = 0; i < 5; ++i)
+      QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    // A(0): x in E0 only, height exactly E0's 40mm boundary (inclusive).
+    QVERIFY(project.setObjectPosition(0, 10.0f, 0.0f, -10.0f));
+    QVERIFY(project.setObjectScale(0, 1.0f, 1.0f, 2.0f));
+    // B(1): x in E1 only.
+    QVERIFY(project.setObjectPosition(1, 150.0f, 0.0f, -10.0f));
+    // C(2): x in both, height 60mm: fits E1 (100) not E0 (40).
+    QVERIFY(project.setObjectPosition(2, 90.0f, 0.0f, -10.0f));
+    QVERIFY(project.setObjectScale(2, 1.0f, 1.0f, 3.0f));
+    // D(3): fits both areas and heights.
+    QVERIFY(project.setObjectPosition(3, 90.0f, 0.0f, -150.0f));
+    // E(4): docked off-grid: fits no extruder.
+    QVERIFY(project.setObjectPosition(4, -100.0f, 0.0f, 100.0f));
+    QVERIFY(project.renameObject(3, QStringLiteral("FitAllObj")));
+    QVERIFY(project.renameObject(4, QStringLiteral("DockedObj")));
+
+    const QVector<bool> maskA = project.extruderInsideForInstance(0, 0);
+    QCOMPARE(maskA.size(), 2);
+    QVERIFY(maskA[0] && !maskA[1]);
+    const QVector<bool> maskB = project.extruderInsideForInstance(1, 0);
+    QCOMPARE(maskB.size(), 2);
+    QVERIFY(!maskB[0] && maskB[1]);
+    const QVector<bool> maskC = project.extruderInsideForInstance(2, 0);
+    QCOMPARE(maskC.size(), 2);
+    QVERIFY(!maskC[0] && maskC[1]);
+    const QVector<bool> maskD = project.extruderInsideForInstance(3, 0);
+    QCOMPARE(maskD.size(), 2);
+    QVERIFY(maskD[0] && maskD[1]);
+    const QVector<bool> maskE = project.extruderInsideForInstance(4, 0);
+    QCOMPARE(maskE.size(), 2);
+    QVERIFY(!maskE[0] && !maskE[1]);
+
+    const QString warning = editor.extruderRangeWarning();
+    QVERIFY2(warning.contains(QStringLiteral("DockedObj")),
+             qPrintable(QStringLiteral("warning must name the fully-limited object: %1").arg(warning)));
+    QVERIFY2(!warning.contains(QStringLiteral("FitAllObj")),
+             "warning must not name the object that fits every extruder");
+
+    // Preset change mid-run stales the in-flight arrange (areas are part
+    // of the signature snapshot).
+    QVERIFY(project.setObjectPosition(4, 90.0f, 0.0f, -170.0f)); // undock E
+    const QVector3D start0 = project.objectPosition(0);
+    editor.arrangeAllObjects();
+    QVERIFY(editor.arranging());
+    machineModel->setValue(extAreaRow, QVariantList{QStringLiteral("0x0,200x0,200x200,0x200"),
+                                                    QStringLiteral("80x0,200x0,200x200,80x200")});
+    QCoreApplication::processEvents();
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    QCOMPARE(project.objectPosition(0), start0);
+  }
+
+  // Default compatibility: no extruder areas -> plain bed arrange.
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    const QVector3D start0 = project.objectPosition(0);
+    QVERIFY(project.setObjectPosition(1, start0.x(), start0.y(), start0.z()));
+    editor.arrangeAllObjects();
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    QVERIFY2(project.objectPosition(0) != start0 || project.objectPosition(1) != start0,
+             "default preset arrange must keep working");
+  }
+#endif
+}
 
 void ViewModelSmokeTests::arrangeReentrantFinishAndIdentityGuards()
 {
