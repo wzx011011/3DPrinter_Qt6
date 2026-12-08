@@ -35,10 +35,76 @@ QVector3D deltaFor(int glIdx, double off)
                       : QVector3D(0, 0, float(off));
 }
 
+// Reference basis (pin reference_basis): first selected instance rotation
+// without scale, expressed in engine (slic3r) space as 3x3 rows.
+// Returns identity for World mode / plate alignment.
+std::array<double, 9> referenceBasis(ProjectService *svc, const std::vector<AlignItem> &items,
+                                     bool objectCs)
+{
+  std::array<double, 9> basis{1, 0, 0, 0, 1, 0, 0, 0, 1};
+  if (!objectCs || items.empty())
+    return basis;
+  const auto m = svc->objectInstanceMatrixAt(items.front().obj, items.front().inst);
+  // objectInstanceMatrixAt returns row-major 4x4 (see ProjectModelStore).
+  for (int col = 0; col < 3; ++col)
+  {
+    const double x = m[col + 0], y = m[col + 4], z = m[col + 8];
+    const double len = std::sqrt(x * x + y * y + z * z);
+    if (len < 1e-12)
+      continue;
+    basis[col * 3 + 0] = x / len;
+    basis[col * 3 + 1] = y / len;
+    basis[col * 3 + 2] = z / len;
+  }
+  return basis;
+}
+
+// Recompute an item's box in the reference frame (pin world_to_frame =
+// basis transpose applied to world corners). Input box is GL-frame;
+// convert to engine (x=GLx, y=-GLz, z=GLy), rotate, back to GL keys.
+QVariantMap boxInFrame(const QVariantMap &glBox, const std::array<double, 9> &basis)
+{
+  const double mn[3] = {glBox.value(QStringLiteral("minX")).toDouble(),
+                        -glBox.value(QStringLiteral("maxZ")).toDouble(),
+                        glBox.value(QStringLiteral("minY")).toDouble()};
+  const double mx[3] = {glBox.value(QStringLiteral("maxX")).toDouble(),
+                        -glBox.value(QStringLiteral("minZ")).toDouble(),
+                        glBox.value(QStringLiteral("maxY")).toDouble()};
+  double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
+  for (int i = 0; i < 8; ++i)
+  {
+    const double p[3] = {(i & 1) ? mx[0] : mn[0], (i & 2) ? mx[1] : mn[1], (i & 4) ? mx[2] : mn[2]};
+    // frame = basis^T * p  (basis stored column-major: basis[c*3+r])
+    for (int r = 0; r < 3; ++r)
+    {
+      double v = 0;
+      for (int c = 0; c < 3; ++c)
+        v += basis[c * 3 + r] * p[c];
+      lo[r] = std::min(lo[r], v);
+      hi[r] = std::max(hi[r], v);
+    }
+  }
+  QVariantMap out;
+  out.insert(QStringLiteral("minX"), lo[0]); out.insert(QStringLiteral("maxX"), hi[0]);
+  out.insert(QStringLiteral("minY"), lo[2]); out.insert(QStringLiteral("maxY"), hi[2]);
+  out.insert(QStringLiteral("minZ"), -hi[1]); out.insert(QStringLiteral("maxZ"), -lo[1]);
+  return out;
+}
+
+// World delta (GL) from a frame-space offset along frame axis a (0=X,1=Y,2=Z engine).
+QVector3D worldDeltaFromFrame(const std::array<double, 9> &basis, int engineAxis, double off, int glIdx)
+{
+  Q_UNUSED(glIdx);
+  const double wx = basis[engineAxis * 3 + 0] * off;
+  const double wy = basis[engineAxis * 3 + 1] * off;
+  const double wz = basis[engineAxis * 3 + 2] * off;
+  return QVector3D(float(wx), float(wz), float(-wy));
+}
+
 // Apply + push one undo entry for instance-position moves.
 bool applyInstanceMoves(EditorViewModel *self, ProjectService *svc, UndoRedoManager *undo,
                         const std::vector<AlignItem> &items, const std::vector<double> &offsets,
-                        int glIdx)
+                        int glIdx, const std::vector<QVector3D> *worldDeltas = nullptr)
 {
   QList<ArrangeUndoCommand::Entry> before, after;
   (void)self;
@@ -51,7 +117,7 @@ bool applyInstanceMoves(EditorViewModel *self, ProjectService *svc, UndoRedoMana
     b.objectIndex = it.obj; b.instanceIndex = it.inst;
     b.stableId = svc->objectStableId(it.obj);
     b.matrix = svc->objectInstanceMatrixAt(it.obj, it.inst);
-    const QVector3D np = it.pos + deltaFor(glIdx, offsets[i]);
+    const QVector3D np = it.pos + (worldDeltas ? (*worldDeltas)[i] : deltaFor(glIdx, offsets[i]));
     svc->setInstancePosition(it.obj, it.inst, np.x(), np.y(), np.z());
     a = b;
     a.matrix = svc->objectInstanceMatrixAt(it.obj, it.inst);
@@ -175,10 +241,24 @@ bool EditorViewModel::alignSelected(int axis, int kind, bool alignParent)
     }
   }
   if (items.empty()) return false;
+  {
+    const int priObj = selectedSourceObjectIndex();
+    const int priInst = contextInstanceIndex();
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+      if (items[i].obj == priObj && (priInst < 0 || items[i].inst == priInst))
+      {
+        if (i > 0) std::rotate(items.begin(), items.begin() + long(i), items.begin() + long(i) + 1);
+        break;
+      }
+    }
+  }
   if (axis == 2 && !alignParent)
     for (const auto &it : items)
       if (projectService_->objectAutoDrop(it.obj)) return false;
   std::vector<double> offsets(items.size(), 0.0);
+  const bool objectCs = m_coordinatesType == 1 && !alignParent;
+  const auto basis = referenceBasis(projectService_, items, objectCs);
   if (alignParent)
   {
     if (axis == 2) return false;
@@ -200,27 +280,36 @@ bool EditorViewModel::alignSelected(int axis, int kind, bool alignParent)
   }
   else
   {
+  std::vector<QVariantMap> frameBoxes;
+  frameBoxes.reserve(items.size());
+  for (const auto &it : items)
+    frameBoxes.push_back(objectCs ? boxInFrame(it.box, basis) : it.box);
     if (int(items.size()) < 2) return false;
     double target = 0;
     if (kind == 1)
     {
       double lo = 1e30, hi = -1e30;
-      for (const auto &it : items) { lo = std::min(lo, it.box.value(mnKey).toDouble()); hi = std::max(hi, it.box.value(mxKey).toDouble()); }
+      for (const auto &it : items) { lo = std::min(lo, frameBoxes[size_t(&it - &items[0])].value(mnKey).toDouble()); hi = std::max(hi, frameBoxes[size_t(&it - &items[0])].value(mxKey).toDouble()); }
       target = (lo + hi) / 2;
     }
     else
     {
-      target = coordOf(items[0].box, mnKey, mxKey, kind);
+      target = coordOf(frameBoxes[0], mnKey, mxKey, kind);
       for (const auto &it : items)
       {
-        const double c = coordOf(it.box, mnKey, mxKey, kind);
+        const double c = coordOf(frameBoxes[size_t(&it - &items[0])], mnKey, mxKey, kind);
         target = kind == 0 ? std::min(target, c) : std::max(target, c);
       }
     }
     for (size_t i = 0; i < items.size(); ++i)
-      offsets[i] = target - coordOf(items[i].box, mnKey, mxKey, kind);
+      offsets[i] = target - coordOf(frameBoxes[i], mnKey, mxKey, kind);
   }
-  if (!applyInstanceMoves(this, projectService_, m_undoManager, items, offsets, glIdx))
+  std::vector<QVector3D> worldDeltas;
+  worldDeltas.reserve(items.size());
+  const int engineAxis = axis;
+  for (double o : offsets)
+    worldDeltas.push_back(objectCs ? worldDeltaFromFrame(basis, engineAxis, o, glIdx) : deltaFor(glIdx, o));
+  if (!applyInstanceMoves(this, projectService_, m_undoManager, items, offsets, glIdx, &worldDeltas))
     return false;
   refreshMeshCacheAndFitHint();
   rebuildObjectEntriesFromService();

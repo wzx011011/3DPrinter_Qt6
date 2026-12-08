@@ -766,6 +766,7 @@ private slots:
   void alignDistributeBehavior();
   void alignParentAndPlateBehavior();
   void alignExactInstanceSelection();
+  void alignReferenceBasisWorldVsObject();
   void alignNonFirstInstanceUndoExact();
   void simplifyPreviewRejectsStaleWrongSelectionResult();
 
@@ -12994,6 +12995,37 @@ void ViewModelSmokeTests::alignExactInstanceSelection()
   QCoreApplication::processEvents();
   QVERIFY(project.instancePosition(0, 1) == QVector3D(80.0f, 0.0f, -20.0f));
   QVERIFY(project.instancePosition(0, 0) == QVector3D(0.0f, 0.0f, -20.0f));
+}
+
+void ViewModelSmokeTests::alignReferenceBasisWorldVsObject()
+{
+  const auto runMode = [](int coordType) -> double {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+    if (editor.addPrimitiveToPlate(0) == false) return -1;
+    if (project.addObjectInstance(0) < 0) return -1;
+    if (editor.addPrimitiveToPlate(0) == false) return -1;
+    editor.rebuildAndNotify();
+    project.setInstancePosition(0, 0, 0.0f, 0.0f, -20.0f);
+    project.setInstancePosition(0, 1, 80.0f, 0.0f, -20.0f);
+    project.setInstancePosition(1, 0, 40.0f, 0.0f, -20.0f);
+    project.setObjectRotation(0, 0.0f, 45.0f, 0.0f);
+    editor.setCoordinatesType(coordType);
+    editor.selectInstanceBySource(0, 1);
+    editor.toggleInstanceSelectionBySource(1, 0);
+    editor.toggleInstanceSelectionBySource(0, 0);
+    if (!editor.alignSelected(0, 0, false)) return -2;
+    const double x0 = project.instanceWorldBoundingBox(0, 0).value(QStringLiteral("minX")).toDouble();
+    const double x1 = project.instanceWorldBoundingBox(1, 0).value(QStringLiteral("minX")).toDouble();
+    return std::abs(x0 - x1);
+  };
+  const double worldDiff = runMode(0);
+  const double objectDiff = runMode(1);
+  QVERIFY2(worldDiff >= 0 && worldDiff < 1.0, qPrintable(QStringLiteral("world align equalizes minX (diff %1)").arg(worldDiff)));
+  QVERIFY2(objectDiff > 5.0, qPrintable(QStringLiteral("object-frame align must differ in world minX (diff %1)").arg(objectDiff)));
 }
 
 void ViewModelSmokeTests::alignParentAndPlateBehavior()
