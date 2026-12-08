@@ -14,6 +14,7 @@
 #include "core/model/PartPlateList.h"
 #include "core/rendering/MeshBufferPool.h"
 
+class MultipartPrompt;
 class StepMeshPrompt;
 namespace OWzx
 {
@@ -91,6 +92,7 @@ public:
 
   /// STEP import mesh-parameter prompt (upstream StepMeshDialog).
   StepMeshPrompt *stepMeshPrompt() const { return stepMeshPrompt_.get(); }
+  MultipartPrompt *multipartPrompt() const { return multipartPrompt_.get(); }
 
   QString projectName() const;
   int modelCount() const;
@@ -1435,6 +1437,7 @@ private:
   // Upstream StepMeshDialog bridge; shared so a worker-thread import that is
   // waiting on it keeps it alive past service teardown.
   std::shared_ptr<StepMeshPrompt> stepMeshPrompt_;
+  std::shared_ptr<MultipartPrompt> multipartPrompt_;
 
   // v3.0 Phase 18 (D-12): staging buffers for per-plate state captured during async
   // 3MF load (PlateData lives in the read lambda; m_plateList is rebuilt in a later

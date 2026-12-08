@@ -11,6 +11,7 @@
 #include "core/services/ProjectService.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/rendering/SceneRenderStore.h"
+#include "core/services/MultipartPrompt.h"
 #include "core/services/StepMeshPrompt.h"
 
 #include "core/util/PrintableArea.h"  // owzx::flatPointCoords (MP8 bed geometry parse)
@@ -88,6 +89,7 @@ ProjectService::ProjectService(QObject *parent)
     : QObject(parent)
     , m_plateList(std::make_unique<OWzx::PartPlateList>())
     , stepMeshPrompt_(new StepMeshPrompt(), [](StepMeshPrompt *p) { p->deleteLater(); })
+    , multipartPrompt_(new MultipartPrompt(), [](MultipartPrompt *p) { p->deleteLater(); })
 {
   Slic3r::set_temporary_dir(QDir::tempPath().toStdString());
   model_ = new Slic3r::Model();
@@ -98,6 +100,8 @@ ProjectService::~ProjectService()
 {
   if (stepMeshPrompt_)
     stepMeshPrompt_->cancelPending();
+  if (multipartPrompt_)
+    multipartPrompt_->cancelPending();
   delete model_;
 }
 

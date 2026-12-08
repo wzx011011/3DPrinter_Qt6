@@ -1,3 +1,4 @@
+#include "core/services/MultipartPrompt.h"
 #include "core/services/ProjectService.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/services/project/BinaryStlFastReader.h"
@@ -64,6 +65,15 @@ bool ProjectService::loadImportModels(const QStringList &filePaths, bool failFas
           error = ProjectService::tr("Model file has no objects");
         else
         {
+          // Upstream add_model: a model that reads as multiple objects at
+          // different heights asks whether to load as a single object with
+          // multiple parts (convert_multipart_object on YES). Temp models
+          // here are never project loads, so is_project_file is false for
+          // every file (upstream load_files LoadModel path) — no suffix
+          // exclusion. Asked once per file, before any append.
+          if (imported.looks_like_multipart_object()
+              && multipartPrompt_->ask(fileInfo.fileName(), int(imported.objects.size())))
+            imported.convert_multipart_object(1);
           outModels.append(std::move(imported));
           outLoadedPaths.append(fileInfo.absoluteFilePath());
           continue;

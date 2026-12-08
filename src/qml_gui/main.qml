@@ -571,7 +571,24 @@ ApplicationWindow {
         function onDialogRequested() { stepMeshDialog.open() }
     }
     onStepMeshPromptChanged: if (stepMeshPrompt) stepMeshPrompt.presenterAttached = true
-    Component.onDestruction: if (stepMeshPrompt) stepMeshPrompt.presenterAttached = false
+    Component.onDestruction: {
+        if (stepMeshPrompt) stepMeshPrompt.presenterAttached = false
+        if (multipartPrompt) multipartPrompt.presenterAttached = false
+    }
+
+    // Upstream add_model multi-part confirm: the import pauses inside
+    // MultipartPrompt::ask until the dialog answers YES/NO.
+    readonly property var multipartPrompt: Backend.editorViewModel ? Backend.editorViewModel.multipartPrompt : null
+    CxDialogHost {
+        id: multipartDialog
+        deferredGate: root.dialogsReady
+        sourceComponent: MultipartPromptDialog { prompt: root.multipartPrompt }
+    }
+    Connections {
+        target: root.multipartPrompt
+        function onDialogRequested() { multipartDialog.open() }
+    }
+    onMultipartPromptChanged: if (multipartPrompt) multipartPrompt.presenterAttached = true
 
     // Phase 237 (VIEW-04): unit-conversion confirm (upstream "Object too
     // small" dialog, Plater.cpp:4237-4253 — offers scaling a meters/imperial

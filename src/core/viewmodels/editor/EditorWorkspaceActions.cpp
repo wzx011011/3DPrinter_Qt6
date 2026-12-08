@@ -1,3 +1,4 @@
+#include "core/services/MultipartPrompt.h"
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 
 using namespace OWzx::EditorInternal;
@@ -1694,4 +1695,9 @@ QVariantList EditorViewModel::autoFilamentMaps() const { return m_autoFilamentMa
 QObject *EditorViewModel::stepMeshPrompt() const
 {
   return projectService_ ? projectService_->stepMeshPrompt() : nullptr;
+}
+
+QObject *EditorViewModel::multipartPrompt() const
+{
+  return projectService_ ? static_cast<QObject *>(projectService_->multipartPrompt()) : nullptr;
 }

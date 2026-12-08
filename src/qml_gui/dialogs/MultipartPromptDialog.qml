@@ -1,0 +1,78 @@
+import QtQuick
+pragma ComponentBehavior: Bound
+import QtQuick.Layouts
+import OWzx
+
+// -----------------------------------------------------------------------------
+// MultipartPromptDialog.qml - upstream Plater::add_model multi-part confirm
+// (OrcaSlicer Plater.cpp): a non-project file that reads as several objects
+// at multiple heights asks whether to load as a single object with multiple
+// parts. YES converts via Model::convert_multipart_object in the service;
+// closing the dialog (X / Esc) answers NO (objects stay separate), matching
+// wxID_CANCEL != wxID_YES upstream.
+//
+// Behaviour lives in MultipartPrompt (src/core/services); this file only
+// presents it. The prompt object is EditorViewModel.multipartPrompt.
+// -----------------------------------------------------------------------------
+
+CxDialog {
+    id: root
+    modal: true
+    dialogTitle: qsTr("Multi-part object detected")
+    width: 520
+    padding: 20
+    // QQC2 Dialog does not adopt a custom contentItem's implicit height
+    // (see RecenterDialog): header 44 + content + padding.
+    height: 44 + contentColumn.implicitHeight + topPadding + bottomPadding
+
+    required property var prompt
+
+    property bool answered: false
+
+    onAboutToHide: if (!answered && prompt) prompt.finish(false)
+
+    ColumnLayout {
+        id: contentColumn
+        anchors.fill: parent
+        spacing: 12
+
+        Text {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontSizeMD
+            text: root.prompt ? root.prompt.fileName : ""
+        }
+        Text {
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontSizeMD
+            text: qsTr("This file contains several objects positioned at multiple heights.\nInstead of considering them as multiple objects, should the file be loaded as a single object with multiple parts?")
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            Item { Layout.fillWidth: true }
+            CxButton {
+                text: qsTr("Yes")
+                cxStyle: CxButton.Style.Primary
+                onClicked: {
+                    root.answered = true
+                    if (root.prompt) root.prompt.finish(true)
+                    root.close()
+                }
+            }
+            CxButton {
+                text: qsTr("No")
+                cxStyle: CxButton.Style.Secondary
+                onClicked: {
+                    root.answered = true
+                    if (root.prompt) root.prompt.finish(false)
+                    root.close()
+                }
+            }
+        }
+    }
+}

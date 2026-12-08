@@ -65,6 +65,7 @@
 #include "core/services/OptionToggleRules.h"
 #include <libslic3r/Print.hpp>
 #include <libslic3r/Preset.hpp>
+#include "core/services/MultipartPrompt.h"
 #include "core/services/StepMeshPrompt.h"
 #include "core/services/PluginService.h"
 #include "core/services/UndoRedoManager.h"
@@ -799,6 +800,7 @@ private slots:
   void sliceDataCacheExportLoadMultiPlate();
   void project3mfCopyExportPreservesIdentity();
   void multiFileImportGroupingModes();
+  void singleFileMultipartConfirmConvertsOrKeepsSeparate();
   void projectDirtyDerivesFromUndoAndPresetState();
   void i18nContextAlignmentResolvesRuntimeTranslations();
   void autoOrientUndoRestoresRotation();
@@ -14398,6 +14400,171 @@ void ViewModelSmokeTests::multiFileImportGroupingModes()
   }
 #else
   QSKIP("Multi-file grouping requires HAS_LIBSLIC3R");
+#endif
+}
+
+
+void ViewModelSmokeTests::singleFileMultipartConfirmConvertsOrKeepsSeparate()
+{
+#ifdef HAS_LIBSLIC3R
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("SingleFileMultipart"));
+  ScopedSettingsSnapshot selectionSnapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  selectionSnapshot.clear();
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+
+  // One AMF file, two <object> cubes at different heights. AMF is the
+  // format whose reader yields multiple ModelObjects: upstream add_model
+  // asks the multi-part confirm exactly when looks_like_multipart_object()
+  // sees >1 objects with differing min_z (OBJ/STL/GLTF/STEP reads all
+  // merge into a single object in this engine, so they can never fire it).
+  const QString amfPath = tempDir.filePath(QStringLiteral("two_heights.amf"));
+  {
+    const double corners[8][3] = {{0, 0, 0}, {10, 0, 0}, {10, 10, 0}, {0, 10, 0},
+                                  {0, 0, 10}, {10, 0, 10}, {10, 10, 10}, {0, 10, 10}};
+    const int faces[12][3] = {{0, 1, 2}, {0, 2, 3}, {4, 6, 5}, {4, 7, 6},
+                              {0, 4, 5}, {0, 5, 1},  {1, 5, 6}, {1, 6, 2},
+                              {2, 6, 7}, {2, 7, 3},  {3, 7, 4}, {3, 4, 0}};
+    QString xml = QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<amf unit=\"millimeter\">\n");
+    const auto objectXml = [&corners, &faces](int id, double zOff) {
+      QString out = QStringLiteral("  <object id=\"%1\"><mesh><vertices>").arg(id);
+      for (const auto &c : corners)
+        out += QStringLiteral("<vertex><coordinates><x>%1</x><y>%2</y><z>%3</z></coordinates></vertex>")
+                   .arg(c[0]).arg(c[1]).arg(zOff + c[2]);
+      out += QStringLiteral("</vertices><volume>");
+      for (const auto &f : faces)
+        out += QStringLiteral("<triangle><v1>%1</v1><v2>%2</v2><v3>%3</v3></triangle>")
+                   .arg(f[0]).arg(f[1]).arg(f[2]);
+      out += QStringLiteral("</volume></mesh></object>\n");
+      return out;
+    };
+    xml += objectXml(0, 0.0);
+    xml += objectXml(1, 20.0);
+    xml += QStringLiteral("</amf>\n");
+    QFile file(amfPath);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+    file.write(xml.toUtf8());
+    file.close();
+  }
+  QVERIFY(QFileInfo::exists(amfPath));
+  const QString plainStl = QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR))
+                               .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
+  QVERIFY(QFileInfo::exists(plainStl));
+
+  struct Stack
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config;
+    SliceService slice;
+    EditorViewModel editor;
+    UndoRedoManager undo;
+    Stack()
+        : config(&preset, &project), slice(&project), editor(&project, &slice)
+    {
+      editor.setConfigViewModel(&config);
+      editor.setUndoRedoManager(&undo);
+    }
+    // Attaches a fake presenter that answers every confirm with `yes`
+    // from inside the import's nested event loop (the GUI-thread ask path).
+    std::unique_ptr<QSignalSpy> attachAnswerer(bool yes)
+    {
+      MultipartPrompt *prompt = project.multipartPrompt();
+      prompt->setPresenterAttached(true);
+      auto spy = std::make_unique<QSignalSpy>(prompt, &MultipartPrompt::dialogRequested);
+      QObject::connect(prompt, &MultipartPrompt::dialogRequested, prompt,
+                       [prompt, yes]() { prompt->finish(yes); });
+      return spy;
+    }
+  };
+
+  // 1) YES: file loads as a single object with multiple parts, asked once.
+  {
+    Stack s;
+    const auto spy = s.attachAnswerer(true);
+    QVERIFY2(s.editor.addFilesToCurrentPlate({amfPath}), qPrintable(s.project.lastError()));
+    QCOMPARE(spy->count(), 1);
+    QCOMPARE(s.project.modelCount(), 1);
+    QCOMPARE(s.project.objectVolumeCount(0), 2);
+    // Persistence: the merged object round-trips as one object.
+    const QString saved = tempDir.filePath(QStringLiteral("merged.3mf"));
+    QVERIFY(s.project.saveProject(saved));
+    Stack t;
+    MultipartPrompt *prompt = t.project.multipartPrompt();
+    prompt->setPresenterAttached(true);
+    QSignalSpy dialogSpy(prompt, &MultipartPrompt::dialogRequested);
+    QSignalSpy loadSpy(&t.project, &ProjectService::loadFinished);
+    QVERIFY(t.project.loadFile(saved));
+    QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 30000);
+    QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(t.project.lastError()));
+    QCOMPARE(dialogSpy.count(), 0);
+    QCOMPARE(t.project.modelCount(), 1);
+    QCOMPARE(t.project.objectVolumeCount(0), 2);
+  }
+
+  // 2) NO: objects stay separate, asked once.
+  {
+    Stack s;
+    const auto spy = s.attachAnswerer(false);
+    QVERIFY(s.editor.addFilesToCurrentPlate({amfPath}));
+    QCOMPARE(spy->count(), 1);
+    QCOMPARE(s.project.modelCount(), 2);
+  }
+
+  // 3) No presenter attached: NO answer by default, objects stay separate.
+  {
+    Stack s;
+    QVERIFY(s.editor.addFilesToCurrentPlate({amfPath}));
+    QCOMPARE(s.project.modelCount(), 2);
+  }
+
+  // 4) Ordinary single-object model: never asks.
+  {
+    Stack s;
+    const auto spy = s.attachAnswerer(true);
+    QVERIFY(s.editor.addFilesToCurrentPlate({plainStl}));
+    QCOMPARE(spy->count(), 0);
+    QCOMPARE(s.project.modelCount(), 1);
+  }
+
+  // 5) Project file (.3mf): never asks, objects preserved as authored.
+  {
+    Stack maker;
+    QVERIFY(maker.editor.addFilesToCurrentPlateGrouped({plainStl, plainStl}, false, false));
+    QCOMPARE(maker.project.modelCount(), 2);
+    const QString projectPath = tempDir.filePath(QStringLiteral("two_objects.3mf"));
+    QVERIFY(maker.project.saveProject(projectPath));
+
+    Stack s;
+    MultipartPrompt *prompt = s.project.multipartPrompt();
+    prompt->setPresenterAttached(true);
+    QSignalSpy dialogSpy(prompt, &MultipartPrompt::dialogRequested);
+    QSignalSpy loadSpy(&s.project, &ProjectService::loadFinished);
+    QVERIFY(s.project.loadFile(projectPath));
+    QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 30000);
+    QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(s.project.lastError()));
+    QCOMPARE(dialogSpy.count(), 0);
+    QCOMPARE(s.project.modelCount(), 2);
+  }
+
+  // 6) Corrupt file: import fails, nothing imported, never asks.
+  {
+    const QString badPath = tempDir.filePath(QStringLiteral("garbage.amf"));
+    QFile bad(badPath);
+    QVERIFY(bad.open(QIODevice::WriteOnly | QIODevice::Text));
+    bad.write("this is not a mesh at all\n");
+    bad.close();
+    Stack s;
+    const auto spy = s.attachAnswerer(true);
+    QVERIFY(!s.editor.addFilesToCurrentPlate({badPath}));
+    QCOMPARE(spy->count(), 0);
+    QCOMPARE(s.project.modelCount(), 0);
+  }
 #endif
 }
 

@@ -8,6 +8,7 @@
 #include <libslic3r/CSGMesh/ModelToCSGMesh.hpp>        // X3: model_to_csgmesh
 #include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
 
+#include "core/services/MultipartPrompt.h"
 #include "core/services/ProjectService.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/services/project/BinaryStlFastReader.h"
@@ -406,7 +407,8 @@ bool ProjectService::loadFile(const QString &filePath)
   // std::terminate on any throw escaping these lambdas -- their try/catch
   // coverage is partial by design (failures are delivered via signals below).
   const std::shared_ptr<StepMeshPrompt> stepPrompt = stepMeshPrompt_;
-  (void)QtConcurrent::run([receiver, localPath, cancelFlag, stepPrompt]()
+  const std::shared_ptr<MultipartPrompt> multipartPrompt = multipartPrompt_;
+  (void)QtConcurrent::run([receiver, localPath, cancelFlag, stepPrompt, multipartPrompt]()
                     {
     auto *loadedModel = new Slic3r::Model();
     std::string err;
@@ -554,6 +556,17 @@ bool ProjectService::loadFile(const QString &filePath)
         cancelFlag->store(true);
       *loadedModel = std::move(loaded);
       prof_mark("model moved");
+      // Upstream add_model multi-part confirm: asked once here, on the
+      // already-parsed model (no reparse), before plate post-processing
+      // walks the objects. The prompt blocks this worker thread until
+      // answered, like the STEP mesh prompt. Skipped only when the file
+      // loaded as a project (plate data present), mirroring upstream
+      // is_project_file (set only on the type_3mf load_config path) — a
+      // plain model file (.amf, model .3mf) still asks.
+      if (plateDataList.empty()
+          && loadedModel->looks_like_multipart_object()
+          && multipartPrompt->ask(QFileInfo(localPath).fileName(), int(loadedModel->objects.size())))
+        loadedModel->convert_multipart_object(1);
       // MP8: the bed geometry comes from the archive's project_settings
       // overlay (narrow miniz read), not a LoadConfig parse.
       if (!plateDataList.empty())

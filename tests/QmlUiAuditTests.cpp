@@ -11021,6 +11021,9 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
       // Upstream StepMeshDialog: opened from StepMeshPrompt::dialogRequested
       // while a STEP import waits for its mesh parameters.
       {QStringLiteral("StepMeshDialog.qml"), QStringLiteral("stepMeshDialog.open()")},
+      // Upstream add_model multi-part confirm: opened from
+      // MultipartPrompt::dialogRequested during model import.
+      {QStringLiteral("MultipartPromptDialog.qml"), QStringLiteral("multipartDialog.open()")},
       {QStringLiteral("FileArchiveDialog.qml"), QStringLiteral("fileArchiveDialog.invoke(\"openFor\"")},
       {QStringLiteral("ObjColorDialog.qml"), QStringLiteral("objColorMappingRequested")},
       {QStringLiteral("SysInfoDialog.qml"), QStringLiteral("showSysInfoDialog()")},

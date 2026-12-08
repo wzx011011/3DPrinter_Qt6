@@ -194,6 +194,7 @@ endif()
         src/core/services/project/BrimEarsService.cpp
         src/core/services/project/ArrangeCompute.cpp
         src/core/services/StepMeshPrompt.cpp
+        src/core/services/MultipartPrompt.cpp
         src/core/services/StepMeshPrompt.h
         src/core/services/OptionToggleRules.cpp
         src/core/services/OptionToggleRules.h
@@ -1420,6 +1421,7 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/project/BrimEarsService.cpp
         src/core/services/project/ArrangeCompute.cpp
         src/core/services/StepMeshPrompt.cpp
+        src/core/services/MultipartPrompt.cpp
         src/core/services/StepMeshPrompt.h
         src/core/services/SliceService.cpp
         src/core/services/SliceService.h

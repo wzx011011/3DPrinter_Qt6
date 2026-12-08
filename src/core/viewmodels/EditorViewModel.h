@@ -1637,6 +1637,8 @@ public:
   /// shell opens StepMeshDialog on its dialogRequested and answers via finish.
   Q_PROPERTY(QObject *stepMeshPrompt READ stepMeshPrompt CONSTANT)
   QObject *stepMeshPrompt() const;
+  Q_PROPERTY(QObject *multipartPrompt READ multipartPrompt CONSTANT)
+  QObject *multipartPrompt() const;
   /// 平板设置（对齐上游 PlateSettingsDialog）
   Q_INVOKABLE int plateBedType(int plateIndex) const;
   Q_INVOKABLE bool setPlateBedType(int plateIndex, int bedType);

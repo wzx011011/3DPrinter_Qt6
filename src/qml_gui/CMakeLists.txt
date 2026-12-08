@@ -165,6 +165,7 @@ qt_add_qml_module(owzx_qml
         dialogs/SingleChoiceDialog.qml
         dialogs/RecenterDialog.qml
         dialogs/StepMeshDialog.qml
+        dialogs/MultipartPromptDialog.qml
         dialogs/FileArchiveDialog.qml
         dialogs/ObjColorDialog.qml
         dialogs/SysInfoDialog.qml
