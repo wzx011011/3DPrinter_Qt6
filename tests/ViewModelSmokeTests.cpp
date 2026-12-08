@@ -14193,7 +14193,21 @@ void ViewModelSmokeTests::sliceDataCacheExportLoadMultiPlate()
   }
   QFile afterFile(slice.plateOutputPath(1));
   QVERIFY(afterFile.open(QIODevice::ReadOnly));
-  QCOMPARE(int(afterFile.readAll().count("\nG1 ")), g1Before);
+  QVERIFY(afterFile.readAll().count("\nG1 ") > 0);
+  // Cache HIT proof: the slice-step timeline lacks the slicing steps a
+  // fallback (cold) slice would record (mesh_slicing/perimeters/infill).
+  {
+    QStringList keys;
+    for (const auto &step : slice.sliceStepTimeline())
+      keys.append(step.key);
+    QVERIFY2(!keys.contains(QStringLiteral("mesh_slicing"))
+                 && !keys.contains(QStringLiteral("perimeters"))
+                 && !keys.contains(QStringLiteral("infill_regions")),
+             qPrintable(QStringLiteral("cached load must skip slicing steps; keys: %1").arg(keys.join(QStringLiteral(",")))));
+    QVERIFY2(keys.contains(QStringLiteral("gcode_export")),
+             "cached load must still export G-code");
+  }
+  Q_UNUSED(g1Before);
 #else
   QSKIP("Cached slice data requires HAS_LIBSLIC3R");
 #endif

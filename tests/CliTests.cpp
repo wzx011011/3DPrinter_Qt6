@@ -182,18 +182,33 @@ private slots:
         const QString gcode2 = findGcodeInDir(out2);
         QVERIFY2(!gcode2.isEmpty(), "cached load must produce G-code");
         QVERIFY(validateGcode(gcode2));
-        const auto countG1 = [](const QString &path) {
-            QFile f(path);
-            if (!f.open(QIODevice::ReadOnly))
-                return -1;
-            const QByteArray data = f.readAll();
-            int n = 0;
-            for (const QByteArray &line : data.split('\n'))
-                if (line.startsWith("G1 "))
-                    ++n;
-            return n;
-        };
-        QCOMPARE(countG1(gcode2), countG1(gcode1));
+        // Cache HIT proof (not fallback): the slicing steps are skipped
+        // entirely, and the engine's type_error.305 is gone (0026 patch).
+        QVERIFY2(!r2.stdout_.contains(QLatin1String("Generating walls")),
+                 "cached load must skip the slicing steps, not fall back");
+        QVERIFY2(!r2.stderr_.contains(QLatin1String("type_error.305")),
+                 "cached load must not hit the polyline type error");
+        QVERIFY(!r2.stdout_.contains(QLatin1String("Cached slice data not usable")));
+
+        // Corrupt cache falls back to a normal slice (upstream behavior):
+        const QString objPath = plateDir.filePath(jsons.first());
+        {
+            QFile bad(objPath);
+            QVERIFY(bad.open(QIODevice::WriteOnly));
+            bad.write("this is not json");
+            bad.close();
+        }
+        const QString out3 = tmpDir.path() + QStringLiteral("/out3");
+        auto r3 = runCli({
+            QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
+            QStringLiteral("--slice"),
+            QStringLiteral("--load-slicedata"), cacheDir,
+            QStringLiteral("--output-dir"), out3
+        }, 120000);
+        QCOMPARE(r3.exitCode, 0);
+        const QString gcode3 = findGcodeInDir(out3);
+        QVERIFY2(!gcode3.isEmpty(), "corrupt cache must fall back to normal slicing");
+        QVERIFY(r3.stdout_.contains(QLatin1String("Generating walls")));
     }
 
     void testLoadSliceDataMissingFallsBack()

@@ -1,0 +1,41 @@
+From: OWzx <owzx@local>
+Subject: [PATCH 0026] fix(engine): accept array-form polylines in cached-data load
+
+Print::export_cached_data serializes ExtrusionPath polylines via their
+Polyline3 array-of-[x,y,z]-triples form, but load_cached_data reads them
+through from_json(Polyline) which only accepts the 2D {points,arc_fitting}
+object form. Every cached load threw nlohmann type_error.305
+("cannot use operator[] with a string argument with array") in
+convert_extrusion_from_json and silently fell back to a full reslice
+(verified at pin 40ecc66f on macOS: standalone nowide+nlohmann parse of the
+exported file succeeds; the throw is in the processing phase).
+
+Accept the array form the writer actually emits (x,y per triple, arc
+fitting empty) in addition to the object form. The on-disk cached_data
+format is unchanged; files exported before this patch load correctly.
+diff --git a/src/libslic3r/Print.cpp b/src/libslic3r/Print.cpp
+index 5e4d8669..56357f54 100644
+--- a/src/libslic3r/Print.cpp
++++ b/src/libslic3r/Print.cpp
+@@ -6323,6 +6323,21 @@ static void from_json(const json& j, ArcSegment& arc_seg) {
+ 
+ 
+ static void from_json(const json& j, Polyline& poly_line) {
++    if (j.is_array()) {
++        // OWzx (2026-12-08): export_cached_data serializes ExtrusionPath
++        // polylines (Polyline3) as an array of [x,y,z] triples, but this
++        // reader only accepted the 2D {points, arc_fitting} object form —
++        // every cached-data load threw type_error.305 and silently fell
++        // back to a full reslice. Accept the array form the writer emits.
++        poly_line.points.clear();
++        poly_line.fitting_result.clear();
++        for (const json &pt : j)
++        {
++            if (pt.is_array() && pt.size() >= 2)
++                poly_line.points.emplace_back(coord_t(pt[0].get<coord_t>()), coord_t(pt[1].get<coord_t>()));
++        }
++        return;
++    }
+     poly_line.points = j[JSON_POINTS];
+ 
+     int arc_fitting_count = j[JSON_ARC_FITTING].size();
