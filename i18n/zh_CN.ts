@@ -5792,7 +5792,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>显示快捷键列表</translation>
     </message>
     <message>
-        <location line="+8" />
+        <location line="+13" />
         <source>Rotate View</source>
         <translation>旋转视图</translation>
     </message>
@@ -5883,12 +5883,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     </message>
     <message>
         <location line="+1" />
-        <location line="+56" />
+        <location line="+50" />
         <source>Deselect All</source>
         <translation>取消全选</translation>
     </message>
     <message>
-        <location line="-55" />
+        <location line="-49" />
         <source>Set filament for object/part (0 as second digit for 10..16)</source>
         <translation>为对象/部件设置耗材（数字键 1-9 选槽位 1-9，0 前缀选 10-16）</translation>
     </message>
@@ -5929,29 +5929,29 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     </message>
     <message>
         <location line="+1" />
-        <location line="+66" />
+        <location line="+60" />
         <source>Select all objects</source>
         <translation>全选对象</translation>
     </message>
     <message>
-        <location line="-65" />
+        <location line="-59" />
         <source>Delete all</source>
         <translation>删除全部</translation>
     </message>
     <message>
         <location line="+1" />
-        <location line="+67" />
+        <location line="+61" />
         <source>Undo</source>
         <translation>撤销</translation>
     </message>
     <message>
-        <location line="-66" />
-        <location line="+67" />
+        <location line="-60" />
+        <location line="+61" />
         <source>Redo</source>
         <translation>重做</translation>
     </message>
     <message>
-        <location line="-66" />
+        <location line="-60" />
         <source>Gizmo move</source>
         <translation>移动工具</translation>
     </message>
@@ -6052,17 +6052,17 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     </message>
     <message>
         <location line="+1" />
-        <location line="+56" />
+        <location line="+50" />
         <source>Switch between Prepare/Preview</source>
         <translation>在准备/预览间切换</translation>
     </message>
     <message>
-        <location line="-50" />
+        <location line="-132" />
         <source>Open command palette</source>
         <translation>打开命令面板</translation>
     </message>
     <message>
-        <location line="+13" />
+        <location line="+95" />
         <source>Support/Color Painting: adjust pen radius</source>
         <translation>支撑/颜色涂抹：调整笔尖半径</translation>
     </message>
@@ -8916,12 +8916,12 @@ This permanently removes the plugin folder.</source>
     </message>
     <message>
         <location line="+1" />
-        <location line="+945" />
+        <location line="+963" />
         <source>AI 助手</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="-944" />
+        <location line="-962" />
         <source>关于</source>
         <translation>关于</translation>
     </message>
@@ -8934,6 +8934,11 @@ This permanently removes the plugin folder.</source>
         <location line="+12" />
         <source>启用多设备页签</source>
         <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+18" />
+        <source>Open the Speed Dial from the keyboard</source>
+        <translation>通过键盘打开快捷操作面板</translation>
     </message>
     <message>
         <location line="+14" />
@@ -16990,7 +16995,7 @@ Please note that saving will overwrite the current preset.</source>
         <translation>DRC (*.drc)</translation>
     </message>
     <message>
-        <location line="+106" />
+        <location line="+107" />
         <source>转到：首页</source>
         <translation type="unfinished" />
     </message>

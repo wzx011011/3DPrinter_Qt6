@@ -190,6 +190,24 @@ CxDialog {
                         }
                     }
 
+                    // Speed Dial keyboard shortcut (upstream
+                    // enable_speed_dial, default on: GUI_App.cpp:2850;
+                    // Preferences.cpp:1824 "Open the Speed Dial from the
+                    // keyboard"). Space opens the command palette from any
+                    // page while enabled (main.qml window Shortcut).
+                    RowLayout {
+                        spacing: 16
+                        Text { text: qsTr("Open the Speed Dial from the keyboard"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
+                        CxSwitch {
+                            function isEnabled() {
+                                const v = AppSettings.value("enable_speed_dial", true)
+                                return v === true || v === "true"
+                            }
+                            checked: isEnabled()
+                            onToggled: AppSettings.setValue("enable_speed_dial", checked)
+                        }
+                    }
+
                     // Default page
                     RowLayout {
                         spacing: 16

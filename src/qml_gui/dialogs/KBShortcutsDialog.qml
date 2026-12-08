@@ -80,7 +80,12 @@ CxDialog {
         { key: "Ctrl+P", desc: qsTr("Preferences") },
         { key: "Ctrl+Tab", desc: qsTr("Switch table page") },
         { key: "Del", desc: qsTr("Delete selected") },
-        { key: "?", desc: qsTr("Show keyboard shortcuts list") }
+        { key: "?", desc: qsTr("Show keyboard shortcuts list") },
+        // Pin SpeedDial is GLOBAL (Shortcuts.cpp:184): Space opens the
+        // action search from any page unless a control keeps Space or
+        // the enable_speed_dial preference is off (MainFrame.cpp:916).
+        // This port surfaces that action list as the command palette.
+        { key: "Space", desc: qsTr("Open command palette") }
     ]
     // Prepare: the upstream Plater page (KBShortcutsDialog.cpp:219-273) as
     // implemented in PreparePage.qml Keys / RhiViewport mouse handling. The
@@ -163,12 +168,6 @@ CxDialog {
         { key: "Page Down", desc: qsTr("Rotate selection 45 degrees clockwise") },
         { key: "V", desc: qsTr("Toggle printable for selected object/part") },
         { key: "Tab", desc: qsTr("Switch between Prepare/Preview") },
-        // U7: Space opens the command palette (main.qml window Shortcut,
-        // gated to the Prepare canvas). Upstream names the same slot "Open
-        // actions speed dial" (KBShortcutsDialog.cpp:271); this port
-        // surfaces that action list as the command palette, so the row
-        // describes the implemented behavior instead of upstream's dialog.
-        { key: "Space", desc: qsTr("Open command palette") }
     ]
     // Toolbar: the upstream Gizmo page (KBShortcutsDialog.cpp:276-282); the
     // third "Toolbar" tab shows the gizmo keys per the page binding order

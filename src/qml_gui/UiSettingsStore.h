@@ -36,6 +36,11 @@ public:
     return settings_.value(key, defaultValue);
   }
 
+  /// Forces a reload from disk so externally written keys (another
+  /// QSettings instance, e.g. tests or a second process) become visible
+  /// to value() reads.
+  Q_INVOKABLE void sync() { settings_.sync(); }
+
   Q_INVOKABLE void setValue(const QString &key, const QVariant &val)
   {
     settings_.setValue(key, val);

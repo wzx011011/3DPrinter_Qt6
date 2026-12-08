@@ -1942,6 +1942,7 @@ ApplicationWindow {
     // effects (Backend page enums, Theme, AppSettings persistence).
     CommandPalette {
         id: commandPalette
+        objectName: "commandPalette"
         commands: [
             { id: "page-home",        label: qsTr("转到：首页"),       hint: "" },
             { id: "page-prepare",     label: qsTr("转到：准备"),       hint: "" },
@@ -2000,33 +2001,44 @@ ApplicationWindow {
                 return
             }
         }
-        Shortcut {
-            sequence: "Ctrl+Shift+P"
-            onActivated: commandPalette.open()
-        }
-        // U7: Space is the upstream plater's canvas "actions speed dial"
-        // (KBShortcutsDialog.cpp:271); OWzx surfaces that action list as this
-        // palette, so the advertised key gets a real binding. The gates mirror
-        // the CANVAS-FOCUS model -- the shortcut only fires while no control
-        // is operating the key:
-        // - Prepare page only: the Preview page owns Space (play/pause,
-        //   PreviewPage.handlePreviewKey) and other pages have their own
-        //   Space consumers.
-        // - !textEditHoldFocus: a focused editor must receive the space.
-        // - activeFocusControl === null: a focused QQC2 Control (button,
-        //   checkbox, combo, slider, topbar workflow tab) keeps Space for its
-        //   own press-activation; page root / RhiViewport focus yields null,
-        //   matching how every other canvas key reaches the page key table.
-        // - !popupHoldsFocus: an open dialog with the keyboard focus must
-        //   keep the key -- otherwise the palette opens beneath the Overlay
-        //   and its invisible search field swallows every keystroke.
-        Shortcut {
-            sequence: "Space"
-            enabled: Backend.currentPage === Backend.tp3DEditor
-                     && !root.textEditHoldFocus
-                     && root.activeFocusControl === null
-                     && !root.popupHoldsFocus
-            onActivated: commandPalette.open()
+    }
+
+    // Palette shortcuts live at window level, NOT inside CommandPalette:
+    // a Shortcut parented to a hidden Popup never binds to the window and
+    // is silently dead (verified behaviorally 2026-12-08: both chords did
+    // nothing while nested).
+    Shortcut {
+        sequence: "Ctrl+Shift+P"
+        autoRepeat: false
+        onActivated: commandPalette.open()
+    }
+    // Pin SpeedDial (Shortcuts.cpp GLOBAL {WXK_SPACE}, MainFrame.cpp
+    // :916): Space opens the action search from any page unless a
+    // control keeps Space for itself (focus_keeps_space) or the
+    // enable_speed_dial preference is off (Preferences "Open the
+    // Speed Dial from the keyboard", default on, GUI_App.cpp:2850).
+    // OWzx gates mirror focus_keeps_space:
+    // - textEditHoldFocus: a focused text editor keeps Space (typing).
+    // - activeFocusControl === null: a focused QQC2 Control (button,
+    //   checkbox, combo, slider) keeps Space for press-activation;
+    //   page root / canvas focus yields null and falls through, like
+    //   upstream canvases/panels/Notebook.
+    // - !popupHoldsFocus: an open dialog keeps the key.
+    // The enable check reads AppSettings live at activation time
+    // (QSettings has no change notify for bindings to track).
+    Shortcut {
+        sequence: "Space"
+        autoRepeat: false
+        enabled: !root.textEditHoldFocus
+                 && root.activeFocusControl === null
+                 && !root.popupHoldsFocus
+        onActivated: {
+            AppSettings.sync()
+            const v = AppSettings.value("enable_speed_dial", true)
+            // Auto-repeat re-entry is harmless: open() on a visible
+            // popup is a no-op (pin consumes repeats at the registry).
+            if ((v === true || v === "true") && !commandPalette.visible)
+                commandPalette.open()
         }
     }
 

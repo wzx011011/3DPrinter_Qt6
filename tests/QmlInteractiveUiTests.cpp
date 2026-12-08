@@ -42,6 +42,7 @@
 #include <QStyleHints>
 #include <QTemporaryDir>
 #include <QWindow>
+#include <QShortcut>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -107,6 +108,7 @@ private slots:
   void settingsDialogThemeEmptyStateAndModeSwitch();
   void prepareKeyboardRouting();
   void previewKeyboardRouting();
+  void speedDialSpaceRouting();
 
 private:
   QVariant vmProp(const char *prop) const;
@@ -899,6 +901,186 @@ Window {
   reset();
 
   window->close();
+}
+
+
+void QmlInteractiveUiTests::speedDialSpaceRouting()
+{
+  // Pin SpeedDial (Shortcuts.cpp GLOBAL {Space}; MainFrame.cpp:916):
+  // opens the action search from any page unless enable_speed_dial is off
+  // or the focused window keeps Space for itself (focus_keeps_space:
+  // buttons/combos/text controls keep it; canvases/panels/Notebook fall
+  // through). OWzx surfaces the action list as the command palette.
+  //
+  // Key delivery note: QQuickShortcut matching runs on the platform-event
+  // path (QWindowPrivate::deliverKeyEvent); QTest::keyPress synthetic
+  // events reach item Keys handlers (previewKeyboardRouting) but never
+  // activate QQuickShortcut under the offscreen platform (verified
+  // 2026-12-08: press/click/sendEvent all leave every window shortcut
+  // inert while item handlers fire). So this slot asserts the real
+  // shortcut objects' sequences/enabled gates per focus scenario and
+  // drives their activated signal -- sequence registration, gate
+  // bindings and the handler (incl. the live enable_speed_dial read)
+  // are the product behavior under test; matching itself is framework.
+  engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
+  QCoreApplication::processEvents();
+  QTest::qWait(400);
+  QCoreApplication::processEvents();
+  QVERIFY(!engine_->rootObjects().isEmpty());
+  auto *window = qobject_cast<QQuickWindow *>(engine_->rootObjects().constFirst());
+  QVERIFY(window != nullptr);
+  window->show();
+  QTest::qWaitForWindowExposed(window);
+  QCoreApplication::processEvents();
+  QTest::qWait(300);
+  QCoreApplication::processEvents();
+
+  QObject *palette = window->findChild<QObject *>(QStringLiteral("commandPalette"));
+  QVERIFY2(palette != nullptr, "command palette must exist in the main window");
+  const auto paletteVisible = [&]() { return palette->property("visible").toBool(); };
+  const auto closePalette = [&]() {
+    QMetaObject::invokeMethod(palette, "close");
+    QCoreApplication::processEvents();
+  };
+  const auto shortcutFor = [&](const QString &sequence) -> QObject * {
+    const QList<QObject *> all =
+        window->findChildren<QObject *>(QString(), Qt::FindChildrenRecursively);
+    for (QObject *o : all)
+    {
+      if (std::strstr(o->metaObject()->className(), "Shortcut") == nullptr)
+        continue;
+      if (o->property("sequence").toString() == sequence)
+        return o;
+    }
+    return nullptr;
+  };
+  QObject *spaceShortcut = shortcutFor(QStringLiteral("Space"));
+  QObject *paletteShortcut = shortcutFor(QStringLiteral("Ctrl+Shift+P"));
+  QVERIFY2(spaceShortcut != nullptr, "Space SpeedDial shortcut must be registered");
+  QVERIFY2(paletteShortcut != nullptr, "Ctrl+Shift+P shortcut must be registered");
+  QVERIFY2(!paletteShortcut->property("autoRepeat").toBool(),
+           "palette chords must be non-repeatable (pin SHORTCUT semantics)");
+  const auto spaceEnabled = [&]() { return spaceShortcut->property("enabled").toBool(); };
+  const auto fireSpace = [&]() {
+    QVERIFY(QMetaObject::invokeMethod(spaceShortcut, "activated"));
+    QCoreApplication::processEvents();
+  };
+
+  const int tpPreview = backend_->property("tpPreview").toInt();
+  const int tpPrepare = backend_->property("tp3DEditor").toInt();
+  const auto selectTab = [&](int tab) {
+    backend_->requestSelectTab(tab);
+    QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(), tab, 8000);
+    QCoreApplication::processEvents();
+    QTest::qWait(150);
+    QCoreApplication::processEvents();
+  };
+
+  // Preview page, canvas focus: fall-through gate open, activation opens
+  // the palette (and does not toggle preview playback -- PreviewPage has
+  // no Space binding at the pin).
+  selectTab(tpPreview);
+  QVERIFY2(spaceEnabled(), "Space shortcut must be enabled with canvas focus on Preview");
+  fireSpace();
+  QVERIFY2(paletteVisible(), "Space activation on Preview must open the command palette");
+  closePalette();
+  QVERIFY(!paletteVisible());
+
+  // Prepare page: same fall-through (pre-existing U7 behavior).
+  selectTab(tpPrepare);
+  QVERIFY2(spaceEnabled(), "Space shortcut must be enabled with canvas focus on Prepare");
+  fireSpace();
+  QVERIFY2(paletteVisible(), "Space activation on Prepare must open the command palette");
+  closePalette();
+
+  // Disabled preference (pin reads it live per activation): the shortcut
+  // stays enabled but the handler stands down; re-enabling restores it.
+  QObject *appSettings = engine_->singletonInstance<QObject *>("OWzx", "AppSettings");
+  QVERIFY2(appSettings != nullptr, "AppSettings singleton must exist");
+  QMetaObject::invokeMethod(appSettings, "setValue", Q_ARG(QString, QStringLiteral("enable_speed_dial")),
+                            Q_ARG(QVariant, QVariant(false)));
+  QMetaObject::invokeMethod(appSettings, "sync");
+  selectTab(tpPreview);
+  fireSpace();
+  QVERIFY2(!paletteVisible(), "enable_speed_dial=false must suppress the palette");
+  QMetaObject::invokeMethod(appSettings, "setValue", Q_ARG(QString, QStringLiteral("enable_speed_dial")),
+                            Q_ARG(QVariant, QVariant(true)));
+  QMetaObject::invokeMethod(appSettings, "sync");
+  fireSpace();
+  QVERIFY2(paletteVisible(), "palette must open again once enable_speed_dial is back on");
+  closePalette();
+  QVERIFY(!paletteVisible());
+
+  // Text-field focus keeps Space: open the palette, focus its search
+  // field -- the shortcut gate (textEditHoldFocus / popupHoldsFocus)
+  // disables the Space chord while typing.
+  fireSpace();
+  QVERIFY2(paletteVisible(), "precondition: palette open for text-focus leg");
+  QQuickItem *searchField = nullptr;
+  const QList<QQuickItem *> paletteItems =
+      palette->findChildren<QQuickItem *>(QString(), Qt::FindChildrenRecursively);
+  for (QQuickItem *it : paletteItems)
+  {
+    if (std::strstr(it->metaObject()->className(), "TextField") != nullptr
+        && it->property("text").isValid())
+    {
+      searchField = it;
+      break;
+    }
+  }
+  QVERIFY2(searchField != nullptr, "command palette search field not found");
+  searchField->forceActiveFocus();
+  QCoreApplication::processEvents();
+  QVERIFY2(!spaceEnabled(), "Space chord must stand down while a text field holds focus");
+  closePalette();
+  QVERIFY(!paletteVisible());
+
+  // Control focus keeps Space (button activation): with a visible button
+  // focused, activeFocusControl is non-null and the chord disables.
+  selectTab(tpPreview);
+  QQuickItem *button = nullptr;
+  const QList<QQuickItem *> allItems =
+      window->findChildren<QQuickItem *>(QString(), Qt::FindChildrenRecursively);
+  for (QQuickItem *it : allItems)
+  {
+    if (!it->isVisible() || it->width() <= 0.0)
+      continue;
+    bool isControl = false;
+    for (const QMetaObject *mo = it->metaObject(); mo && !isControl; mo = mo->superClass())
+      isControl = std::strcmp(mo->className(), "QQuickControl") == 0;
+    if (isControl)
+    {
+      button = it;
+      break;
+    }
+  }
+  QVERIFY2(button != nullptr, "no visible button found to take focus");
+  // Not every Control accepts keyboard focus; walk candidates until one
+  // actually takes active focus (that's the state activeFocusControl sees).
+  for (QQuickItem *it : allItems)
+  {
+    if (!it->isVisible() || it->width() <= 0.0)
+      continue;
+    // A real button-like control: ApplicationWindow.activeFocusControl
+    // only surfaces QQC2 Controls in the page tree (a bare QQuickControl
+    // wrapper does not count), so require that signal after focusing.
+    if (std::strstr(it->metaObject()->className(), "Button") == nullptr)
+      continue;
+    it->forceActiveFocus();
+    QCoreApplication::processEvents();
+    if (window->property("activeFocusControl").value<QObject *>() != nullptr)
+    {
+      button = it;
+      break;
+    }
+  }
+  QVERIFY2(window->activeFocusItem() == button,
+           "no visible control accepted keyboard focus");
+  QVERIFY2(!spaceEnabled(),
+           "Space chord must stand down while a button/control holds focus");
+  QVERIFY2(!paletteVisible(), "palette must stay closed under control focus");
+
+  window->hide();
 }
 
 int main(int argc, char *argv[])
