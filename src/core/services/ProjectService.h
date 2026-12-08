@@ -1183,9 +1183,18 @@ public:
   QVariantMap selectionWorldBoundingBox(const QList<int> &objectIndices) const;
   /// GL-frame bbox (minX/minY/minZ..) for one instance / one volume (-1=all).
   QVariantMap instanceWorldBoundingBox(int objectIndex, int instanceIndex, int volumeIndex = -1) const;
+  /// Engine-space (slic3r) bbox of one instance/volume in a composed frame:
+  /// toFrame * instance * volume applied to cached convex-hull bounds (pin
+  /// instance_box_in_frame/volume_box_in_frame). Returned as GL keys.
+  QVariantMap instanceBoundingBoxInFrame(int objectIndex, int instanceIndex, int volumeIndex,
+                                         const std::array<double, 16> &toFrameRowMajor) const;
+  /// Instance rotation-only linear part (pin reset_scaling_factor) as
+  /// row-major 3x3 in engine space.
+  std::array<double, 9> instanceRotationBasis(int objectIndex, int instanceIndex) const;
   /// GL position of one instance (first-instance proxy via objectPosition).
   QVector3D instancePosition(int objectIndex, int instanceIndex) const;
   bool setInstancePosition(int objectIndex, int instanceIndex, float x, float y, float z);
+  bool setObjectInstanceRotationAt(int objectIndex, int instanceIndex, float xDeg, float yDeg, float zDeg);
   /// Plate GL box (minX..maxZ) for align-to-plate targets.
   QVariantMap plateWorldBoundingBox(int plateIndex) const;
   bool objectAutoDrop(int objectIndex) const;

@@ -12999,33 +12999,98 @@ void ViewModelSmokeTests::alignExactInstanceSelection()
 
 void ViewModelSmokeTests::alignReferenceBasisWorldVsObject()
 {
-  const auto runMode = [](int coordType) -> double {
+  // Physical assertion: project ACTUAL final geometry vertices onto the
+  // reference instance's rotated X axis; Object mode must equalize that
+  // projection edge, World mode equalizes world minX instead.
+  const auto projMin = [](ProjectService &project, int obj, int inst, bool objectFrame) {
+    // Reference axis: object 0 instance 1 rotation (45deg in plan).
+    const double c = std::cos(3.141592653589793 / 4.0);
+    const double s = std::sin(3.141592653589793 / 4.0);
+    double best = 1e30;
+    const auto *o = project.rawModel()->objects[size_t(obj)];
+    const auto *instance = o->instances[size_t(inst)];
+    for (const auto *vol : o->volumes)
+    {
+      if (!vol->is_model_part())
+        continue;
+      const auto trafo = instance->get_transformation().get_matrix() * vol->get_matrix();
+      for (const auto &v : vol->mesh().its.vertices)
+      {
+        const Slic3r::Vec3d w = trafo * v.cast<double>();
+        const double proj = objectFrame ? (w.x() * c + w.y() * s) : w.x();
+        best = std::min(best, proj);
+      }
+    }
+    return best;
+  };
+  const auto runMode = [](int coordType) -> std::pair<double, double> {
     ProjectService project;
     SliceService slice(&project);
     EditorViewModel editor(&project, &slice);
     UndoRedoManager undoManager;
     editor.setUndoRedoManager(&undoManager);
-    if (editor.addPrimitiveToPlate(0) == false) return -1;
-    if (project.addObjectInstance(0) < 0) return -1;
-    if (editor.addPrimitiveToPlate(0) == false) return -1;
+    if (editor.addPrimitiveToPlate(0) == false) return {-1, -1};
+    if (project.addObjectInstance(0) < 0) return {-1, -1};
+    if (editor.addPrimitiveToPlate(0) == false) return {-1, -1};
     editor.rebuildAndNotify();
     project.setInstancePosition(0, 0, 0.0f, 0.0f, -20.0f);
     project.setInstancePosition(0, 1, 80.0f, 0.0f, -20.0f);
     project.setInstancePosition(1, 0, 40.0f, 0.0f, -20.0f);
-    project.setObjectRotation(0, 0.0f, 45.0f, 0.0f);
+    project.setObjectRotation(0, 0.0f, 0.0f, 45.0f);
+    project.setObjectInstanceRotationAt(0, 1, 0.0f, 0.0f, 45.0f);
     editor.setCoordinatesType(coordType);
     editor.selectInstanceBySource(0, 1);
     editor.toggleInstanceSelectionBySource(1, 0);
     editor.toggleInstanceSelectionBySource(0, 0);
-    if (!editor.alignSelected(0, 0, false)) return -2;
-    const double x0 = project.instanceWorldBoundingBox(0, 0).value(QStringLiteral("minX")).toDouble();
-    const double x1 = project.instanceWorldBoundingBox(1, 0).value(QStringLiteral("minX")).toDouble();
-    return std::abs(x0 - x1);
+    if (!editor.alignSelected(0, 0, false)) return {-2, -2};
+    return {0, 0};
   };
-  const double worldDiff = runMode(0);
-  const double objectDiff = runMode(1);
-  QVERIFY2(worldDiff >= 0 && worldDiff < 1.0, qPrintable(QStringLiteral("world align equalizes minX (diff %1)").arg(worldDiff)));
-  QVERIFY2(objectDiff > 5.0, qPrintable(QStringLiteral("object-frame align must differ in world minX (diff %1)").arg(objectDiff)));
+  (void)runMode;
+  // Direct checks with live projects (projMin needs the project alive).
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(project.addObjectInstance(0) >= 0);
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    QVERIFY(project.setInstancePosition(0, 0, 0.0f, 0.0f, -20.0f));
+    QVERIFY(project.setInstancePosition(0, 1, 80.0f, 0.0f, -20.0f));
+    QVERIFY(project.setInstancePosition(1, 0, 40.0f, 0.0f, -20.0f));
+    QVERIFY(project.setObjectRotation(0, 0.0f, 0.0f, 45.0f));
+    project.setObjectInstanceRotationAt(0, 1, 0.0f, 0.0f, 45.0f);
+    editor.selectInstanceBySource(0, 1);
+    editor.setCoordinatesType(1);
+    editor.toggleInstanceSelectionBySource(1, 0);
+    editor.toggleInstanceSelectionBySource(0, 0);
+    QVERIFY(editor.alignSelected(0, 0, false));
+    const double p0 = projMin(project, 0, 0, true);
+    const double p1 = projMin(project, 1, 0, true);
+    QVERIFY2(std::abs(p0 - p1) < 1.0, qPrintable(QStringLiteral("object-frame projected mins must match (%1 vs %2)").arg(p0).arg(p1)));
+  }
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(project.addObjectInstance(0) >= 0);
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    QVERIFY(project.setInstancePosition(0, 0, 0.0f, 0.0f, -20.0f));
+    QVERIFY(project.setInstancePosition(0, 1, 80.0f, 0.0f, -20.0f));
+    QVERIFY(project.setInstancePosition(1, 0, 40.0f, 0.0f, -20.0f));
+    QVERIFY(project.setObjectRotation(0, 0.0f, 0.0f, 45.0f));
+    project.setObjectInstanceRotationAt(0, 1, 0.0f, 0.0f, 45.0f);
+    editor.selectInstanceBySource(0, 1);
+    editor.setCoordinatesType(0);
+    editor.toggleInstanceSelectionBySource(1, 0);
+    editor.toggleInstanceSelectionBySource(0, 0);
+    QVERIFY(editor.alignSelected(0, 0, false));
+    const double p0 = projMin(project, 0, 0, false);
+    const double p1 = projMin(project, 1, 0, false);
+    QVERIFY2(std::abs(p0 - p1) < 1.0, qPrintable(QStringLiteral("world mins must match (%1 vs %2)").arg(p0).arg(p1)));
+  }
 }
 
 void ViewModelSmokeTests::alignParentAndPlateBehavior()

@@ -985,6 +985,91 @@ bool volumeInsideExtruderExact(const Slic3r::BuildVolume &buildVolume,
 }
 }
 
+bool ProjectService::setObjectInstanceRotationAt(int objectIndex, int instanceIndex,
+                                                   float xDeg, float yDeg, float zDeg)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return false;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || instanceIndex < 0 || size_t(instanceIndex) >= obj->instances.size()
+      || !obj->instances[size_t(instanceIndex)])
+    return false;
+  obj->instances[size_t(instanceIndex)]->set_rotation(Slic3r::Vec3d(
+      qDegreesToRadians(xDeg), qDegreesToRadians(yDeg), qDegreesToRadians(zDeg)));
+  obj->invalidate_bounding_box();
+  emit projectChanged();
+  return true;
+}
+
+std::array<double, 9> ProjectService::instanceRotationBasis(int objectIndex, int instanceIndex) const
+{
+  std::array<double, 9> basis{1, 0, 0, 0, 1, 0, 0, 0, 1};
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return basis;
+  const auto *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || instanceIndex < 0 || size_t(instanceIndex) >= obj->instances.size()
+      || !obj->instances[size_t(instanceIndex)])
+    return basis;
+  const auto &m = obj->instances[size_t(instanceIndex)]->get_transformation().get_matrix();
+  for (int c = 0; c < 3; ++c)
+  {
+    const double x = m(0, c), y = m(1, c), z = m(2, c);
+    const double len = std::sqrt(x * x + y * y + z * z);
+    if (len < 1e-12)
+      continue;
+    basis[size_t(c * 3 + 0)] = x / len;
+    basis[size_t(c * 3 + 1)] = y / len;
+    basis[size_t(c * 3 + 2)] = z / len;
+  }
+  return basis;
+}
+
+QVariantMap ProjectService::instanceBoundingBoxInFrame(int objectIndex, int instanceIndex,
+                                                       int volumeIndex,
+                                                       const std::array<double, 16> &toFrameRowMajor) const
+{
+  QVariantMap out;
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return out;
+  const auto *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || instanceIndex < 0 || size_t(instanceIndex) >= obj->instances.size()
+      || !obj->instances[size_t(instanceIndex)])
+    return out;
+  Eigen::Matrix<double, 4, 4> fm;
+  for (size_t k = 0; k < 16; ++k)
+    fm.data()[k] = toFrameRowMajor[k];
+  // toFrameRowMajor is logically row-major; Eigen data is column-major, so
+  // build via coefficients accessors instead.
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c)
+      fm(r, c) = toFrameRowMajor[size_t(r * 4 + c)];
+  const Slic3r::Transform3d toFrame(fm);
+  const auto *inst = obj->instances[size_t(instanceIndex)];
+  Slic3r::BoundingBoxf3 sb;
+  const auto addVol = [&](const Slic3r::ModelVolume *vol) {
+    if (!vol || !vol->is_model_part())
+      return;
+    const Slic3r::Transform3d matrix = toFrame * inst->get_transformation().get_matrix() * vol->get_matrix();
+    sb.merge(vol->mesh_for_extents().transformed_bounding_box(matrix));
+  };
+  if (volumeIndex >= 0)
+  {
+    if (size_t(volumeIndex) < obj->volumes.size())
+      addVol(obj->volumes[size_t(volumeIndex)]);
+  }
+  else
+  {
+    for (const auto *vol : obj->volumes)
+      addVol(vol);
+  }
+  if (!sb.defined)
+    return out;
+  out.insert(QStringLiteral("minX"), sb.min.x()); out.insert(QStringLiteral("maxX"), sb.max.x());
+  out.insert(QStringLiteral("minY"), sb.min.z()); out.insert(QStringLiteral("maxY"), sb.max.z());
+  out.insert(QStringLiteral("minZ"), -sb.max.y()); out.insert(QStringLiteral("maxZ"), -sb.min.y());
+  return out;
+}
+
 QVariantMap ProjectService::instanceWorldBoundingBox(int objectIndex, int instanceIndex, int volumeIndex) const
 {
   QVariantMap box;
