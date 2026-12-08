@@ -833,6 +833,7 @@ private slots:
   void printerExtruderCountResizesVectorsAndTabs();
   void extruderCountChangeKeepsVariantWidths();
   void variantSwitcherSelectsHybridColumns();
+  void scopedVectorRoundTripPreservesPercentAndNil();
   void dynamicFilamentSlotCombosTrackSlotCount();
   void perTierDirtySaveAndRevertAreIndependent();
 
@@ -16204,6 +16205,124 @@ void ViewModelSmokeTests::variantSwitcherSelectsHybridColumns()
     QCOMPARE(printModel->data(printModel->index(row), ConfigOptionModel::ValueRole).toList(),
              QVariantList{30.0});
   }
+#endif
+}
+
+
+void ViewModelSmokeTests::scopedVectorRoundTripPreservesPercentAndNil()
+{
+#ifdef HAS_LIBSLIC3R
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("ScopedVectorPercent"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService preset;
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  ConfigViewModel config(&preset, &project);
+  config.setEditorViewModel(&editor);
+
+  const QString fixturePath = QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR))
+                                  .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(fixturePath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 30000);
+  QCOMPARE(project.modelCount(), 1);
+
+  const auto engineSpeed = [&project]() {
+    return dynamic_cast<const Slic3r::ConfigOptionVector<Slic3r::FloatOrPercent> *>(
+        project.rawModel()->objects.at(0)->config.option("small_perimeter_speed"));
+  };
+
+  // Object scope write/read round-trip: percent flag and nil survive.
+  QVERIFY(project.setScopedOptionValue(0, -1, QStringLiteral("small_perimeter_speed"),
+                                       QVariantList{QStringLiteral("50%"), 30.0}));
+  {
+    const auto *opt = engineSpeed();
+    QVERIFY(opt);
+    QCOMPARE(opt->values.size(), size_t(2));
+    QVERIFY(opt->values.at(0).percent);
+    QVERIFY(qFuzzyCompare(opt->values.at(0).value, 50.0));
+    QVERIFY(!opt->values.at(1).percent);
+  }
+  QCOMPARE(project.scopedOptionValue(0, -1, QStringLiteral("small_perimeter_speed"), {}).toList(),
+           QVariantList({QStringLiteral("50%"), 30.0}));
+
+  // Read-modify-write of one column keeps the other column's percent flag
+  // (the exact loss scenario for variant column editing).
+  {
+    QVariantList roundTrip =
+        project.scopedOptionValue(0, -1, QStringLiteral("small_perimeter_speed"), {}).toList();
+    QCOMPARE(roundTrip.size(), 2);
+    roundTrip[1] = 35.0;
+    QVERIFY(project.setScopedOptionValue(0, -1, QStringLiteral("small_perimeter_speed"), roundTrip));
+    const auto *opt = engineSpeed();
+    QVERIFY(opt);
+    QVERIFY(opt->values.at(0).percent);
+    QVERIFY(qFuzzyCompare(opt->values.at(0).value, 50.0));
+    QVERIFY(!opt->values.at(1).percent);
+    QVERIFY(qFuzzyCompare(opt->values.at(1).value, 35.0));
+  }
+
+  // Nil (inherit) element round-trips as NaN.
+  const double nil = std::numeric_limits<double>::quiet_NaN();
+  QVERIFY(project.setScopedOptionValue(0, -1, QStringLiteral("small_perimeter_speed"),
+                                       QVariantList{nil, 30.0}));
+  {
+    const auto *opt = engineSpeed();
+    QVERIFY(opt);
+    QVERIFY(std::isnan(opt->values.at(0).value));
+    const QVariantList back =
+        project.scopedOptionValue(0, -1, QStringLiteral("small_perimeter_speed"), {}).toList();
+    QCOMPARE(back.size(), 2);
+    QVERIFY(std::isnan(back.at(0).toDouble()));
+    QVERIFY(qFuzzyCompare(back.at(1).toDouble(), 30.0));
+  }
+
+  // Scalar percent key through the object scope (line_width is
+  // coFloatOrPercent and object-writable): percent survives write+read.
+  QVERIFY(project.setScopedOptionValue(0, -1, QStringLiteral("line_width"),
+                                       QStringLiteral("50%")));
+  {
+    const auto *opt = dynamic_cast<const Slic3r::ConfigOptionFloatOrPercent *>(
+        project.rawModel()->objects.at(0)->config.option("line_width"));
+    QVERIFY(opt);
+    QVERIFY(opt->percent);
+    QCOMPARE(project.scopedOptionValue(0, -1, QStringLiteral("line_width"), {}).toString(),
+             QStringLiteral("50%"));
+  }
+
+  // Plate scope shares the same conversion: percent preserved both ways.
+  QVERIFY(project.setPlateScopedOptionValue(0, QStringLiteral("small_perimeter_speed"),
+                                            QVariantList{QStringLiteral("50%"), 30.0}));
+  {
+    const auto *opt = dynamic_cast<const Slic3r::ConfigOptionVector<Slic3r::FloatOrPercent> *>(
+        project.plateDynamicConfig(0)->option("small_perimeter_speed"));
+    QVERIFY(opt);
+    QVERIFY(opt->values.at(0).percent);
+    QCOMPARE(project.plateScopedOptionValue(0, QStringLiteral("small_perimeter_speed"), {}).toList(),
+             QVariantList({QStringLiteral("50%"), 30.0}));
+  }
+
+  // Persistence: object overrides survive save/reopen with percent intact.
+  QVERIFY(project.setScopedOptionValue(0, -1, QStringLiteral("small_perimeter_speed"),
+                                       QVariantList{QStringLiteral("50%"), 30.0}));
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString saved = tempDir.filePath(QStringLiteral("percent_scope.3mf"));
+  QVERIFY(project.saveProject(saved));
+  ProjectService reopened;
+  QSignalSpy reopenSpy(&reopened, &ProjectService::loadFinished);
+  QVERIFY(reopened.loadFile(saved));
+  QTRY_COMPARE_WITH_TIMEOUT(reopenSpy.count(), 1, 30000);
+  QVERIFY2(reopenSpy.last().at(0).toBool(), qPrintable(reopened.lastError()));
+  QCOMPARE(reopened.scopedOptionValue(0, -1, QStringLiteral("small_perimeter_speed"), {}).toList(),
+           QVariantList({QStringLiteral("50%"), 30.0}));
 #endif
 }
 

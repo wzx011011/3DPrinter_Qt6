@@ -105,6 +105,15 @@ const ScopedConfig *scopedConfigForRead(const Slic3r::Model *model, int objectIn
 ScopedConfig *scopedConfigForWrite(Slic3r::Model *model, int objectIndex, int volumeIndex);
 QString resolvedBedTempKey(const ScopedConfig *config);
 QVariant readConfigValue(const ScopedConfig *config, const QString &key, const QVariant &fallbackValue);
+/// Shared scoped-config value conversion (object + plate scopes share one
+/// truth): reads any ConfigOption to QVariant preserving per-element
+/// percent flags and nil markers (percent elements read as "N%" strings,
+/// mirroring the global preset representation; nil reads as NaN), and
+/// writes the same forms back. Unknown/unsupported types yield the
+/// fallback (read) or false (write) instead of throwing.
+QVariant configOptionToVariant(const QString &key, const Slic3r::ConfigOption *option,
+                               const QVariant &fallback);
+bool writeVariantToConfigOption(const QString &key, Slic3r::ConfigOption *target, const QVariant &value);
 bool writeConfigValue(ScopedConfig *config, const QString &key, const QVariant &value);
 
 bool hasRenderableTriangle(const Slic3r::ModelVolume *volume);

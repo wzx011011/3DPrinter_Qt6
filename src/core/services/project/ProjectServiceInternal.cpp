@@ -244,6 +244,223 @@ namespace OWzx::ProjectInternal
     return QString::fromStdString(Slic3r::get_bed_temp_key(bedType));
   }
 
+
+namespace {
+
+// One FloatOrPercent element in QVariant form: percent elements travel as
+// "N%" strings (the global preset representation), nil as NaN doubles,
+// absolute values as doubles.
+QVariant floatOrPercentToVariant(const Slic3r::FloatOrPercent &v)
+{
+  if (std::isnan(v.value))
+    return QVariant(std::numeric_limits<double>::quiet_NaN());
+  if (v.percent)
+    return QVariant(QString::number(v.value, 'g', 12) + QLatin1Char('%'));
+  return QVariant(v.value);
+}
+
+Slic3r::FloatOrPercent floatOrPercentFromVariant(const QVariant &v)
+{
+  if (v.typeId() == QMetaType::QString)
+  {
+    QString text = v.toString().trimmed();
+    const bool percent = text.endsWith(QLatin1Char('%'));
+    if (percent)
+      text.chop(1);
+    bool ok = false;
+    const double number = text.toDouble(&ok);
+    return Slic3r::FloatOrPercent(ok ? number : 0.0, percent);
+  }
+  return Slic3r::FloatOrPercent(v.toDouble(), false);
+}
+
+} // namespace
+
+QVariant configOptionToVariant(const QString &key, const Slic3r::ConfigOption *option,
+                               const QVariant &fallback)
+{
+  if (!option)
+    return fallback;
+  try
+  {
+    if (option->type() & Slic3r::coVectorType)
+    {
+      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<double> *>(option))
+      {
+        QVariantList out;
+        out.reserve(o->values.size());
+        for (double v : o->values)
+          out.append(v);
+        return out;
+      }
+      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<Slic3r::FloatOrPercent> *>(option))
+      {
+        QVariantList out;
+        out.reserve(o->values.size());
+        for (const auto &v : o->values)
+          out.append(floatOrPercentToVariant(v));
+        return out;
+      }
+      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<int> *>(option))
+      {
+        QVariantList out;
+        out.reserve(o->values.size());
+        for (int v : o->values)
+          out.append(v);
+        return out;
+      }
+      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<std::string> *>(option))
+      {
+        QStringList out;
+        out.reserve(o->values.size());
+        for (const std::string &v : o->values)
+          out.append(QString::fromStdString(v));
+        return out;
+      }
+      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<bool> *>(option))
+      {
+        QVariantList out;
+        out.reserve(o->values.size());
+        for (bool v : o->values)
+          out.append(v);
+        return out;
+      }
+      return fallback;
+    }
+
+    switch (option->type())
+    {
+    case Slic3r::coFloatOrPercent:
+    {
+      const auto *o = dynamic_cast<const Slic3r::ConfigOptionFloatOrPercent *>(option);
+      return o ? floatOrPercentToVariant(Slic3r::FloatOrPercent(o->value, o->percent)) : fallback;
+    }
+    case Slic3r::coFloat:
+    case Slic3r::coPercent:
+      return option->getFloat();
+    case Slic3r::coInt:
+      return option->getInt();
+    case Slic3r::coBool:
+      return option->getBool();
+    case Slic3r::coString:
+      return QString::fromStdString(static_cast<const Slic3r::ConfigOptionString *>(option)->value);
+    case Slic3r::coEnum:
+    case Slic3r::coEnums:
+    {
+      const int intVal = option->getInt();
+      const auto *def = Slic3r::print_config_def.get(key.toStdString());
+      if (def && intVal >= 0 && size_t(intVal) < def->enum_labels.size())
+        return QString::fromStdString(def->enum_labels[size_t(intVal)]);
+      return intVal;
+    }
+    default:
+      return fallback;
+    }
+  }
+  catch (...)
+  {
+    return fallback;
+  }
+}
+
+bool writeVariantToConfigOption(const QString &key, Slic3r::ConfigOption *target, const QVariant &value)
+{
+  if (!target)
+    return false;
+  try
+  {
+    const auto *def = Slic3r::print_config_def.get(key.toStdString());
+    const auto enumIndexFor = [&def](const QVariant &v) -> int {
+      if (!def || v.typeId() != QMetaType::QString)
+        return -1;
+      const QString text = v.toString();
+      for (size_t i = 0; i < def->enum_labels.size(); ++i)
+        if (text == QString::fromStdString(def->enum_labels[i]))
+          return int(i);
+      return -1;
+    };
+
+    if (target->type() & Slic3r::coVectorType)
+    {
+      const QVariantList list = (value.typeId() == QMetaType::QVariantList
+                                 || value.typeId() == QMetaType::QStringList)
+          ? value.toList()
+          : QVariantList{value};
+      if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<double> *>(target))
+      {
+        o->values.clear();
+        for (const QVariant &v : list)
+          o->values.push_back(v.toDouble());
+        return true;
+      }
+      if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<Slic3r::FloatOrPercent> *>(target))
+      {
+        o->values.clear();
+        for (const QVariant &v : list)
+          o->values.push_back(floatOrPercentFromVariant(v));
+        return true;
+      }
+      if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<int> *>(target))
+      {
+        o->values.clear();
+        for (const QVariant &v : list)
+        {
+          const int idx = enumIndexFor(v);
+          o->values.push_back(idx >= 0 ? idx : v.toInt());
+        }
+        return true;
+      }
+      if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<std::string> *>(target))
+      {
+        o->values.clear();
+        for (const QVariant &v : list)
+          o->values.push_back(v.toString().toStdString());
+        return true;
+      }
+      if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<bool> *>(target))
+      {
+        o->values.clear();
+        for (const QVariant &v : list)
+          o->values.push_back(v.toBool());
+        return true;
+      }
+      return false;
+    }
+
+    if (auto *o = dynamic_cast<Slic3r::ConfigOptionFloatOrPercent *>(target))
+    {
+      const Slic3r::FloatOrPercent parsed = floatOrPercentFromVariant(value);
+      o->value = parsed.value;
+      o->percent = parsed.percent;
+      return true;
+    }
+    if (value.typeId() == QMetaType::QString && !value.toString().isEmpty())
+    {
+      if (const int idx = enumIndexFor(value); idx >= 0)
+      {
+        target->setInt(idx);
+        return true;
+      }
+      if (auto *o = dynamic_cast<Slic3r::ConfigOptionString *>(target))
+      {
+        o->value = value.toString().toStdString();
+        return true;
+      }
+    }
+    if (auto *o = dynamic_cast<Slic3r::ConfigOptionBool *>(target))
+      o->value = value.toBool();
+    else if (auto *o = dynamic_cast<Slic3r::ConfigOptionFloat *>(target))
+      o->value = value.toDouble();
+    else
+      target->setInt(value.toInt());
+    return true;
+  }
+  catch (...)
+  {
+    return false;
+  }
+}
+
   QVariant readConfigValue(const ScopedConfig *config, const QString &key, const QVariant &fallbackValue)
   {
     if (!config)
@@ -282,75 +499,7 @@ namespace OWzx::ProjectInternal
     if (!option)
       return fallbackValue;
 
-    // Vector options (per-extruder / per-variant columns): read the whole
-    // vector so scoped overlays round-trip; the scalar switch below would
-    // throw BadOptionTypeException via getInt on these types.
-    if (option->type() & Slic3r::coVectorType)
-    {
-      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<double> *>(option))
-      {
-        QVariantList out;
-        for (double v : o->values)
-          out.append(v);
-        return out;
-      }
-      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<Slic3r::FloatOrPercent> *>(option))
-      {
-        QVariantList out;
-        for (const auto &v : o->values)
-          out.append(v.value);
-        return out;
-      }
-      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<int> *>(option))
-      {
-        QVariantList out;
-        for (int v : o->values)
-          out.append(v);
-        return out;
-      }
-      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<std::string> *>(option))
-      {
-        QStringList out;
-        for (const std::string &v : o->values)
-          out.append(QString::fromStdString(v));
-        return out;
-      }
-      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<bool> *>(option))
-      {
-        QVariantList out;
-        for (bool v : o->values)
-          out.append(v);
-        return out;
-      }
-      return fallbackValue;
-    }
-
-    // Use the option's actual type to determine how to read (对齐上游 ConfigOptionType)
-    switch (option->type())
-    {
-    case Slic3r::coFloat:
-    case Slic3r::coPercent:
-    case Slic3r::coFloatOrPercent:
-      return option->getFloat();
-    case Slic3r::coInt:
-      return option->getInt();
-    case Slic3r::coBool:
-      return option->getBool();
-    case Slic3r::coString:
-      return QString::fromStdString(static_cast<const Slic3r::ConfigOptionString *>(option)->value);
-    case Slic3r::coEnum:
-    case Slic3r::coEnums:
-    {
-      const int intVal = option->getInt();
-      // Try to find the enum label from print_config_def
-      const auto *def = Slic3r::print_config_def.get(stdKey);
-      if (def && intVal >= 0 && size_t(intVal) < def->enum_labels.size())
-        return QString::fromStdString(def->enum_labels[intVal]);
-      return intVal;
-    }
-    default:
-      return option->getInt();
-    }
+    return configOptionToVariant(key, option, fallbackValue);
   }
 
   bool writeConfigValue(ScopedConfig *config, const QString &key, const QVariant &value)
@@ -405,86 +554,8 @@ namespace OWzx::ProjectInternal
 
     std::unique_ptr<Slic3r::ConfigOption> next(defaultOption->clone());
 
-    // Vector values (per-extruder / per-variant columns): replace the whole
-    // vector. A scalar arriving for a vector option (legacy QML editors)
-    // becomes a single-element vector instead of falling through to setInt,
-    // which throws BadOptionTypeException on non-int options.
-    const auto writeVectorOption = [&next, &config, &stdKey](const QVariantList &list) -> bool {
-      if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<double> *>(next.get()))
-      {
-        o->values.clear();
-        for (const QVariant &v : list)
-          o->values.push_back(v.toDouble());
-      }
-      else if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<Slic3r::FloatOrPercent> *>(next.get()))
-      {
-        o->values.clear();
-        for (const QVariant &v : list)
-          o->values.emplace_back(v.toDouble(), false);
-      }
-      else if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<int> *>(next.get()))
-      {
-        o->values.clear();
-        for (const QVariant &v : list)
-          o->values.push_back(v.toInt());
-      }
-      else if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<std::string> *>(next.get()))
-      {
-        o->values.clear();
-        for (const QVariant &v : list)
-          o->values.push_back(v.toString().toStdString());
-      }
-      else if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<bool> *>(next.get()))
-      {
-        o->values.clear();
-        for (const QVariant &v : list)
-          o->values.push_back(v.toBool());
-      }
-      else
-        return false;
-      config->set_key_value(stdKey, next.release());
-      return true;
-    };
-    if (value.typeId() == QMetaType::QVariantList || value.typeId() == QMetaType::QStringList)
-      return writeVectorOption(value.toList());
-    if (dynamic_cast<Slic3r::ConfigOptionVectorBase *>(next.get()))
-      return writeVectorOption(QVariantList{value});
-
-    // Handle string values (enum labels from QML combobox, or string options)
-    if (value.typeId() == QMetaType::QString && !value.toString().isEmpty())
-    {
-      const std::string strVal = value.toString().toStdString();
-      // Check if this is an enum — convert label back to int index
-      const auto *def = Slic3r::print_config_def.get(stdKey);
-      if (def && !def->enum_labels.empty())
-      {
-        for (size_t ei = 0; ei < def->enum_labels.size(); ++ei)
-        {
-          if (strVal == def->enum_labels[ei])
-          {
-            next->setInt(static_cast<int>(ei));
-            config->set_key_value(stdKey, next.release());
-            return true;
-          }
-        }
-      }
-      // String option
-      if (auto *strOption = dynamic_cast<Slic3r::ConfigOptionString *>(next.get()))
-      {
-        strOption->value = strVal;
-        config->set_key_value(stdKey, next.release());
-        return true;
-      }
-    }
-
-    // Handle numeric/bool values
-    if (auto *boolOption = dynamic_cast<Slic3r::ConfigOptionBool *>(next.get()))
-      boolOption->value = value.toBool();
-    else if (auto *floatOption = dynamic_cast<Slic3r::ConfigOptionFloat *>(next.get()))
-      floatOption->value = value.toDouble();
-    else
-      next->setInt(value.toInt());
-
+    if (!writeVariantToConfigOption(key, next.get(), value))
+      return false;
     config->set_key_value(stdKey, next.release());
     return true;
   }
