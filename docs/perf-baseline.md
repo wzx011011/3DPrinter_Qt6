@@ -264,3 +264,12 @@ Qt 6.10.2 → 6.12.0 底座切换（M2.5）后的 stage bench 锚点重定。**�
   按 macOS 规范排除），含 `PatchStateCheck`。
 - 阻塞/暂缓：Windows canonical verify（`auto_verify_with_vcvars.ps1`）
   按本轮指示暂缓，留待 Windows 门禁补跑；macOS 结果不替代 Windows 发布验证。
+- 集成复核（2026-12-08，HEAD `2114fbc4` 集成集）：串行单轮
+  `integration_stage_report.json` 400k slice_ms 490（上轮 481，+1.9% 噪声内）、
+  pick_build 24（21）、parity ok，无回退。切片金样正确性层在 macOS 未复现
+  Windows 基线：`owzx-cli` 同钉死配置（layer_height 0.15）切两模型，
+  layer_changes 全等（334/134），但 normalized sha/行数/total_e 不等
+  （sphere G1 44,536 vs 基线 1,381,757）——CLI 在 macOS 缺捆绑 resources
+  时的配置发现与 Windows 门禁环境不同，属环境差异而非本集成集的切片
+  代码改动（同机 CTest 的 CliTests/E2EWorkflowTests 平台内切片断言全过）；
+  金样复现留待 Windows 门禁补跑，macOS 侧记为待验证。

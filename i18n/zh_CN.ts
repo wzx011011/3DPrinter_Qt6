@@ -1663,6 +1663,118 @@
         <translation>设置校准范围参数。</translation>
     </message>
 </context>
+
+<context>
+    <name>CalibrationService</name>
+    <message>
+        <source>Input Shaping Frequency</source>
+        <translation>输入整形频率</translation>
+    </message>
+    <message>
+        <source>Input shaping frequency sweep test</source>
+        <translation>输入整形频率扫频测试</translation>
+    </message>
+    <message>
+        <source>Ringing tower frequency test pattern</source>
+        <translation>振铃塔频率测试图案</translation>
+    </message>
+    <message>
+        <source>Input Shaping Damping</source>
+        <translation>输入整形阻尼</translation>
+    </message>
+    <message>
+        <source>Input shaping damping sweep test</source>
+        <translation>输入整形阻尼扫频测试</translation>
+    </message>
+    <message>
+        <source>Ringing tower damping test pattern</source>
+        <translation>振铃塔阻尼测试图案</translation>
+    </message>
+    <message>
+        <source>Cornering</source>
+        <translation>拐角校准</translation>
+    </message>
+    <message>
+        <source>Cornering (junction deviation) sweep test</source>
+        <translation>拐角（连接偏差）扫频测试</translation>
+    </message>
+    <message>
+        <source>SCV cornering test pattern</source>
+        <translation>SCV 拐角测试图案</translation>
+    </message>
+    <message>
+        <source>Choose the frequency sweep range.</source>
+        <translation>选择频率扫频范围。</translation>
+    </message>
+    <message>
+        <source>Send the input shaping frequency tower to slicer.</source>
+        <translation>将输入整形频率测试塔送入切片器。</translation>
+    </message>
+    <message>
+        <source>Review the least-ringing band and save the frequency.</source>
+        <translation>找出振铃最小的层带并保存频率。</translation>
+    </message>
+    <message>
+        <source>Learn when to use the input shaping frequency test.</source>
+        <translation>了解何时使用输入整形频率测试。</translation>
+    </message>
+    <message>
+        <source>Choose the frequency and damping range.</source>
+        <translation>选择频率与阻尼范围。</translation>
+    </message>
+    <message>
+        <source>Send the input shaping damping tower to slicer.</source>
+        <translation>将输入整形阻尼测试塔送入切片器。</translation>
+    </message>
+    <message>
+        <source>Review the cleanest band and save the damping ratio.</source>
+        <translation>找出最干净的层带并保存阻尼比。</translation>
+    </message>
+    <message>
+        <source>Learn when to use the input shaping damping test.</source>
+        <translation>了解何时使用输入整形阻尼测试。</translation>
+    </message>
+    <message>
+        <source>Choose the cornering sweep range.</source>
+        <translation>选择拐角扫频范围。</translation>
+    </message>
+    <message>
+        <source>Send the cornering tower to slicer.</source>
+        <translation>将拐角测试塔送入切片器。</translation>
+    </message>
+    <message>
+        <source>Review corner quality per band and save the limit.</source>
+        <translation>逐层检查拐角质量并保存限值。</translation>
+    </message>
+    <message>
+        <source>Learn when to use the cornering test.</source>
+        <translation>了解何时使用拐角测试。</translation>
+    </message>
+    <message>
+        <source>Input Shaping Frequency calibration prints the ringing tower while the input shaper frequency sweeps from start to end across layers.
+
+Inspect the printed tower: the layer band with the least ringing marks the resonance frequency to use for your printer.</source>
+        <translation>输入整形频率校准会打印振铃塔，并在打印过程中让输入整形频率由起始值扫频至结束值。
+
+检查打印出的塔：振铃最弱的层带即为你的打印机应使用的共振频率。</translation>
+    </message>
+    <message>
+        <source>Input Shaping Damping calibration prints the ringing tower at a fixed frequency while the damping ratio sweeps across layers.
+
+Inspect the printed tower: the layer band with the cleanest response marks the damping ratio to use for your printer.</source>
+        <translation>输入整形阻尼校准会在固定频率下打印振铃塔，并在打印过程中让阻尼比逐层扫频。
+
+检查打印出的塔：响应最干净的层带即为你的打印机应使用的阻尼比。</translation>
+    </message>
+    <message>
+        <source>Cornering calibration prints the SCV tower while the cornering limit sweeps from start to end across layers.
+
+Inspect the printed tower: each band shows the corner quality at its limit; pick the highest value that still keeps corners clean.</source>
+        <translation>拐角校准会打印 SCV 测试塔，并在打印过程中让拐角限值由起始值扫频至结束值。
+
+检查打印出的塔：每个层带对应限值下的拐角质量；选择拐角仍干净的最高值。</translation>
+    </message>
+</context>
 <context>
     <name>ConfigOption</name>
     <message>
