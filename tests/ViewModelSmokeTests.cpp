@@ -789,6 +789,7 @@ private slots:
   // edit invalidates the computed layout instead of committing it stale.
   void arrangeAsyncDispatchCancelAndStaleDiscard();
   void arrangeInfiniteBedAndTeardownAreAsync();
+  void i18nContextAlignmentResolvesRuntimeTranslations();
   void autoOrientUndoRestoresRotation();
   void orientAndFlattenRotateInstanceAndUndoRestoreWorldGeometry();
   void cutKeepModesReplaceSplitAndUndoRestore();
@@ -13110,6 +13111,33 @@ void ViewModelSmokeTests::arrangeInfiniteBedAndTeardownAreAsync()
     QCoreApplication::processEvents(QEventLoop::AllEvents, 200);
     QTest::qWait(100);
   }
+}
+
+void ViewModelSmokeTests::i18nContextAlignmentResolvesRuntimeTranslations()
+{
+  // AU-2: zh_CN.ts contexts were aligned by lupdate to the live class names
+  // (the previous CalibrationServiceMock context never matched at runtime).
+  // Verify against the built .qm through a real QTranslator: renamed-context
+  // hits, carried-over translations, placeholder survival, and that removing
+  // the translator restores source text (normal language switching).
+  const QString qmPath = QCoreApplication::applicationDirPath() + QStringLiteral("/zh_CN.qm");
+  if (!QFileInfo::exists(qmPath))
+    QSKIP(qPrintable(QStringLiteral("zh_CN.qm not built next to the test binary: %1").arg(qmPath)));
+
+  QTranslator translator;
+  QVERIFY2(translator.load(qmPath), qPrintable(QStringLiteral("failed to load %1").arg(qmPath)));
+  QCoreApplication::installTranslator(&translator);
+  QCOMPARE(QCoreApplication::translate("CalibrationService", "Input Shaping Frequency"),
+           QStringLiteral("输入整形频率"));
+  QCOMPARE(QCoreApplication::translate("CalibrationService", "Max Volumetric Speed"),
+           QStringLiteral("最大容积速度"));
+  QCOMPARE(QCoreApplication::translate("EditorViewModel", "Mirror"),
+           QStringLiteral("镜像"));
+  QCOMPARE(QCoreApplication::translate("ProjectService", "对象 %1").arg(7),
+           QStringLiteral("对象 7"));
+  QCoreApplication::removeTranslator(&translator);
+  QCOMPARE(QCoreApplication::translate("CalibrationService", "Input Shaping Frequency"),
+           QStringLiteral("Input Shaping Frequency"));
 }
 
 void ViewModelSmokeTests::autoOrientUndoRestoresRotation()
