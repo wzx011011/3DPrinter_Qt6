@@ -55,6 +55,8 @@
 #include "qml_gui/CameraImageProvider.h"
 #include "qml_gui/Renderer/RhiViewport.h"
 #include "core/model/ConfigOptionFilterProxy.h"
+#include "core/model/ConfigOptionModel.h"
+#include "core/viewmodels/ConfigViewModel.h"
 
 #include <QSignalSpy>
 
@@ -162,6 +164,10 @@ private slots:
   // Phase D: Plater owns ONE shared RhiViewport across Prepare/Preview/Assemble
   // and every GLViewport binding resolves against RhiViewport's metaobject.
   void platerSharesSingleRhiViewportAcrossAllModes();
+  // Per-extruder printable-range warning on the REAL PreparePage: the
+  // viewport warning banner must appear on filament assignment, clear on
+  // reassignment, and clear on move (pin GLCanvas3D.cpp:3758 chain).
+  void preparePageExtruderWarningBannerLifecycle();
   // Phase F: pure native QtQuick ChatSidebar instantiates cleanly with zero
   // QtWebEngine/QtWebChannel dependencies and zero QML warnings.
   void chatSidebarInstantiatesWithoutWebEngine();
@@ -1292,6 +1298,76 @@ void QmlSmokeTests::platerSharesSingleRhiViewportAcrossAllModes()
 
   plater->setProperty("viewMode", 0);
   QCOMPARE(sharedVp->canvasType(), int(RhiViewport::CanvasView3D));
+}
+
+void QmlSmokeTests::preparePageExtruderWarningBannerLifecycle()
+{
+  auto *vm = qobject_cast<EditorViewModel *>(backendProperty("editorViewModel"));
+  auto *config = qobject_cast<ConfigViewModel *>(backendProperty("configViewModel"));
+  QVERIFY2(vm && config, "real backend editor/config VMs required");
+  auto *machineModel = qobject_cast<ConfigOptionModel *>(config->machineOptions());
+  QVERIFY(machineModel);
+  const int extAreaRow = machineModel->indexOfKey(QStringLiteral("extruder_printable_area"));
+  const int extHeightRow = machineModel->indexOfKey(QStringLiteral("extruder_printable_height"));
+  QVERIFY(extAreaRow >= 0 && extHeightRow >= 0);
+  const QVariant savedAreas = config->mergedConfigValues().value(QStringLiteral("extruder_printable_area"));
+  const QVariant savedHeights = config->mergedConfigValues().value(QStringLiteral("extruder_printable_height"));
+
+  const int objectIndex = vm->property("modelCount").toInt();
+  QVERIFY(vm->addPrimitiveToPlate(0));
+  QVERIFY(vm->renameObject(objectIndex, QStringLiteral("BannerObj")));
+  // E0 covers the whole 300mm bed; E1 only x>=150. The primitive spawns near
+  // the plate center, so it fits E0 but not E1.
+  machineModel->setValue(extAreaRow, QVariantList{QStringLiteral("0x0,300x0,300x300,0x300"),
+                                                  QStringLiteral("150x0,300x0,300x300,150x300")});
+  machineModel->setValue(extHeightRow, QVariantList{300.0, 300.0});
+  QCoreApplication::processEvents();
+
+  QQmlComponent component(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/pages/PreparePage.qml")));
+  QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+  std::unique_ptr<QObject> page(component.createWithInitialProperties(
+      QVariantMap{{"editorVm", QVariant::fromValue(vm)}, {"configVm", QVariant::fromValue(config)}}));
+  QVERIFY2(page, qPrintable(component.errorString()));
+  auto *banner = page->findChild<QQuickItem *>(QStringLiteral("viewportWarningBanner"));
+  QVERIFY2(banner, "PreparePage must expose the viewport warning banner");
+  const auto bannerText = [&banner]() {
+    QStringList texts;
+    collectTextProperties(banner, texts);
+    return texts.join(QStringLiteral(" "));
+  };
+  QVERIFY2(!bannerText().contains(QStringLiteral("BannerObj")),
+           "no extruder warning naming the object before the E1 assignment");
+
+  // Assign the LAST extruder (1-based 2): outside E1 -> banner shows.
+  QVERIFY(vm->setVolumeExtruderId(objectIndex, 0, 2));
+  QCoreApplication::processEvents();
+  QVERIFY(vm->property("hasViewportWarning").toBool());
+  QVERIFY2(banner->isVisible(), "banner must show while extruder-limited");
+  QVERIFY2(bannerText().contains(QStringLiteral("BannerObj")),
+           qPrintable(QStringLiteral("banner must name the limited object: %1").arg(bannerText())));
+
+  // Reassign to E0: fits -> banner clears.
+  QVERIFY(vm->setVolumeExtruderId(objectIndex, 0, 1));
+  QCoreApplication::processEvents();
+  QVERIFY2(!bannerText().contains(QStringLiteral("BannerObj")),
+           "banner must stop naming the object once the assignment fits E0");
+
+  // Back to E1, then move into E1 territory: banner clears on the move.
+  QVERIFY(vm->setVolumeExtruderId(objectIndex, 0, 2));
+  QCoreApplication::processEvents();
+  QVERIFY2(banner->isVisible(), "banner must show again under the E1 assignment");
+  QVERIFY(vm->selectSourceObject(objectIndex));
+  vm->applyRelativeMove(120.0f, 0.0f, 0.0f);
+  QCoreApplication::processEvents();
+  QVERIFY2(vm->property("extruderRangeWarning").toString().isEmpty(),
+           qPrintable(vm->property("extruderRangeWarning").toString()));
+  QVERIFY2(!bannerText().contains(QStringLiteral("BannerObj")),
+           "banner must stop naming the object after the move into E1");
+
+  vm->deleteObject(objectIndex);
+  machineModel->setValue(extAreaRow, savedAreas);
+  machineModel->setValue(extHeightRow, savedHeights);
+  QCoreApplication::processEvents();
 }
 
 void QmlSmokeTests::chatSidebarInstantiatesWithoutWebEngine()

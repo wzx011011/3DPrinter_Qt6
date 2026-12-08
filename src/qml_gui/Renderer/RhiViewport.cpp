@@ -510,6 +510,22 @@ void RhiViewport::setBedPrintableHeight(float value)
   update();
 }
 
+void RhiViewport::setBedExtruderAreas(const QVariantList &value)
+{
+  if (m_bedExtruderAreas == value)
+    return;
+  m_bedExtruderAreas = value;
+  update();
+}
+
+void RhiViewport::setBedExtruderHeights(const QVariantList &value)
+{
+  if (m_bedExtruderHeights == value)
+    return;
+  m_bedExtruderHeights = value;
+  update();
+}
+
 void RhiViewport::setBedTypeTexturesActive(bool value)
 {
   if (m_bedTypeTexturesActive == value)

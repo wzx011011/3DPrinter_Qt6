@@ -16,7 +16,10 @@ layout(std140, binding = 0) uniform CameraBlock
   mat4 mvp;                 // offset 0
   vec4 gizmoCenter;         // offset 64
   mat4 view;                // offset 80
-  float printVolumeType;    // offset 144: 0 = rectangle, 1 = circle, <0 = ungated
+  float printVolumeType;
+  float extruderHeight0;    // offset 148: per-extruder tint heights (flag>=1 active)
+  float extruderHeight1;    // offset 152
+  float extruderHeightFlag; // offset 156: 2.0 = tint active, 0.0 = single-extruder    // offset 144: 0 = rectangle, 1 = circle, <0 = ungated
   vec4 printVolumeXyData;   // offset 160
   vec2 printVolumeZData;    // offset 176
   float emissionFactor;     // offset 184
@@ -97,6 +100,16 @@ void main()
   color.rgb = (any(lessThan(pv_check_min, ZERO)) || any(greaterThan(pv_check_max, ZERO)))
       ? mix(color.rgb, pvMixTarget, 0.3333)
       : color.rgb;
+
+  // Per-extruder printable-height tint (pin gouraud.fs:285-290, Qt axes:
+  // height is .y, bed depth is .z). Darkens the band only the taller
+  // extruder reaches; flag 0 keeps single-extruder rendering identical.
+  if (extruderHeightFlag >= 1.0 && printVolumeType > -0.5 && printVolumeType < 0.5) {
+    vec3 eph_min = vWorldPos.xyz - vec3(printVolumeXyData.x, extruderHeight0, printVolumeXyData.y);
+    vec3 eph_max = vWorldPos.xyz - vec3(printVolumeXyData.z, extruderHeight1, printVolumeXyData.w);
+    bool in_band = all(greaterThan(eph_min, vec3(0.0))) && all(lessThan(eph_max, vec3(0.0)));
+    color.rgb = in_band ? mix(color.rgb, ZERO, 0.7) : color.rgb;
+  }
 
   // Geometric normal oriented outward toward the camera.
   vec3 flatWorldN = cross(dFdx(vWorldPos), dFdy(vWorldPos));

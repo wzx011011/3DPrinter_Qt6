@@ -1150,10 +1150,33 @@ void EditorViewModel::checkViewportWarnings()
     }
   }
 
+  // Per-extruder printable-range check (pin GLCanvas3D.cpp:3758
+  // construct_extruder_unprintable_error -> EWarning::Left/RightExtruder-
+  // PrintableError, recomputed on every model/transform change in
+  // _on_model_change): cached here so the QML-visible banner (PreparePage
+  // viewport warning overlay) and extruderRangeWarning share one scan.
+  QString extruderWarning;
+  {
+    const QStringList names = projectService_->extruderLimitedObjectNames();
+    if (!names.isEmpty())
+      extruderWarning = tr("The position or size of the model %1 exceeds the assigned extruder's printable range. "
+                           "Please check and adjust the part's position or size to fit the printable range.")
+                              .arg(names.join(QStringLiteral(", ")));
+  }
+  const bool extruderChanged = extruderWarning != m_extruderRangeWarning;
+  m_extruderRangeWarning = extruderWarning;
+
   if (!scan.outside.isEmpty())
   {
     m_viewportWarning = 2; // ObjectClashed (对齐上游)
     m_viewportWarningMessage = tr("%1 个对象超出热床范围。请将对象移至热床范围内。").arg(scan.outside.size());
+    if (!extruderWarning.isEmpty())
+      m_viewportWarningMessage += QLatin1Char('\n') + extruderWarning;
+  }
+  else if (!extruderWarning.isEmpty())
+  {
+    m_viewportWarning = 1; // ObjectOutside-class banner (pin EWarning extruder range)
+    m_viewportWarningMessage = extruderWarning;
   }
   else if (beyondHeight)
   {
@@ -1165,6 +1188,8 @@ void EditorViewModel::checkViewportWarnings()
     m_viewportWarning = 0;
     m_viewportWarningMessage.clear();
   }
+  if (extruderChanged)
+    emit sliceReadinessChanged();
   if (m_viewportWarning != prevWarning || m_viewportWarningMessage != prevMessage)
     emit viewportWarningChanged();
 }
@@ -1248,6 +1273,10 @@ bool EditorViewModel::canRequestSlice() const
     return false;
   if (!projectService_->currentPlateCanSlice())
     return false;
+  // Pin model_fits (GLCanvas3D.cpp:3790) requires the extruder-unprintable
+  // conflict set to be empty before slicing is offered.
+  if (!m_extruderRangeWarning.isEmpty())
+    return false;
 
   return currentPlateHasPrintableObjects();
 }
@@ -1290,6 +1319,8 @@ QString EditorViewModel::sliceReadinessReason() const
     return QStringLiteral("当前平板已有有效切片结果；修改对象或参数后将重新启用切片");
   if (!currentPlateHasPrintableObjects())
     return QStringLiteral("当前平板没有可切片对象");
+  if (!m_extruderRangeWarning.isEmpty())
+    return QStringLiteral("当前平板有模型超出其耗材的打印范围，无法切片");
   if (!projectService_->currentPlateCanSlice())
     return QStringLiteral("当前平板有模型超出打印范围，无法切片");
   if (plateSliceResultStatus(projectService_->currentPlateIndex()) == SliceResultStale)

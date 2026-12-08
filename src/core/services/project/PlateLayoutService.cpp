@@ -1243,35 +1243,80 @@ QVector<bool> ProjectService::extruderInsideForInstance(int objectIndex, int ins
 QStringList ProjectService::extruderLimitedObjectNames() const
 {
   QStringList names;
-  if (!m_plateList || !m_plateList->hasExtruderPrintVolumes() || !model_)
+  if (!m_plateList || !model_)
     return names;
-  const int areaCount = int(m_plateList->extruderAreas().size());
+  const auto &areas = m_plateList->extruderAreas();
+  const auto &heights = m_plateList->extruderHeights();
+  const int areaCount = int(areas.size());
+  const int heightCount = int(heights.size());
+  if (areaCount == 0 && heightCount <= 1)
+    return names;
+  const Slic3r::BuildVolume &buildVolume = m_plateList->buildVolume();
   for (int oi = 0; oi < int(model_->objects.size()); ++oi)
   {
     const Slic3r::ModelObject *obj = model_->objects[size_t(oi)];
     if (!obj)
       continue;
-    // Extruders this object actually uses (union of volume extruder ids,
-    // pin ObjectFilamentResults basis); default {0} for unassigned volumes.
-    QSet<int> used;
-    for (const Slic3r::ModelVolume *vol : obj->volumes)
-      if (vol)
-        used.insert(vol->extruder_id());
-    if (used.isEmpty())
-      used.insert(0);
     bool limited = false;
-    for (int e : used)
+    for (int ii = 0; ii < int(obj->instances.size()) && !limited; ++ii)
     {
-      if (e < 0 || e >= areaCount)
+      const Slic3r::ModelInstance *inst = obj->instances[size_t(ii)];
+      if (!inst)
         continue;
-      for (int ii = 0; ii < int(obj->instances.size()) && !limited; ++ii)
+      const Slic3r::Transform3d instMatrix = inst->get_transformation().get_matrix();
+      const Slic3r::Vec2d off = inst->get_offset().head<2>();
+      const int plateIdx = m_plateList->computePlateIndex(off.x(), off.y());
+      Slic3r::Vec3d plateShift(0.0, 0.0, 0.0);
+      if (plateIdx >= 0)
       {
-        const QVector<bool> mask = extruderInsideForInstance(oi, ii);
-        if (e < mask.size() && !mask[e])
-          limited = true;
+        const Slic3r::Vec3d origin = m_plateList->computeOrigin(plateIdx, m_plateList->plateCols());
+        plateShift = Slic3r::Vec3d(-origin.x(), -origin.y(), 0.0);
       }
-      if (limited)
-        break;
+      // Pin GLVolumeCollection::check_outside_state (3DScene.cpp:1503-1599):
+      // per PRINTABLE model-part volume (modifiers/support/negative excluded
+      // by is_model_part + is_modifier, exactly the volumes GLVolume renders
+      // with shader_outside_printer_detection_enabled), the volume's own
+      // extruders (ModelVolume::get_extruders, 1-based, incl. MMU-segmented
+      // facets, inheritance already resolved by extruder_id()) are tested
+      // against the per-extruder area/height masks (0-based). A volume is
+      // limited when ANY of its extruders cannot contain it; multipart
+      // objects are judged per volume, not by the union bbox.
+      for (const Slic3r::ModelVolume *vol : obj->volumes)
+      {
+        if (!vol || !vol->is_model_part() || vol->is_modifier())
+          continue;
+        const std::vector<int> extruders = vol->get_extruders();
+        if (extruders.empty())
+          continue;
+        Slic3r::BoundingBoxf3 local =
+            vol->mesh_for_extents().transformed_bounding_box(instMatrix * vol->get_matrix());
+        local = Slic3r::BoundingBoxf3(local.min + plateShift, local.max + plateShift);
+        std::vector<bool> insideMask;
+        if (areaCount > 0)
+          buildVolume.check_volume_bbox_state_with_extruder_areas(local, insideMask);
+        for (int eid1Based : extruders)
+        {
+          const int e = eid1Based - 1; // pin extruder ids are 1-based; masks 0-based
+          if (e < 0)
+            continue;
+          if (e < int(insideMask.size()) && !insideMask[size_t(e)])
+          {
+            limited = true;
+            break;
+          }
+          if (e < heightCount)
+          {
+            const double h = heights[size_t(e)];
+            if (std::isfinite(h) && h > 0.0 && local.max.z() > h + 1e-9)
+            {
+              limited = true;
+              break;
+            }
+          }
+        }
+        if (limited)
+          break;
+      }
     }
     if (limited)
       names.append(objectNames_.value(oi, QString::fromStdString(obj->name)));

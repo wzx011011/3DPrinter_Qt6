@@ -1071,6 +1071,7 @@ bool EditorViewModel::setVolumeExtruderId(int objectIndex, int volumeIndex, int 
 
   rebuildObjectEntriesFromService();
   statusText_ = QStringLiteral("已设置部件耗材");
+  checkViewportWarnings();
   emit stateChanged();
   return true;
 }

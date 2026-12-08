@@ -86,6 +86,8 @@ Item {
         currentPlateBedType: root.editorVm ? root.editorVm.currentPlateBedType : 0
         bedExcludeAreas: root.editorVm ? root.editorVm.bedExcludeAreas : []
         bedPrintableHeight: root.editorVm ? root.editorVm.printableHeight : 0
+        bedExtruderAreas: root.editorVm ? root.editorVm.extruderPrintableAreas : []
+        bedExtruderHeights: root.editorVm ? root.editorVm.extruderPrintableHeights : []
         bedHeightToRod: root.editorVm ? root.editorVm.bedHeightToRod : 0
         bedHeightToLid: root.editorVm ? root.editorVm.bedHeightToLid : 0
         bedHeightLimitActive: root.editorVm

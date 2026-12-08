@@ -245,6 +245,27 @@ void PrepareSceneData::setBedExcludeAreas(const QVariantList &areas)
   markDirty(DirtyBed | DirtyGpu);
 }
 
+void PrepareSceneData::setExtruderPrintableAreas(const QVariantList &areas)
+{
+  if (m_extruderPrintableAreas == areas)
+    return;
+  m_extruderPrintableAreas = areas;
+  rebuildBedGeometry();
+  markDirty(DirtyBed | DirtyGpu);
+}
+
+void PrepareSceneData::setExtruderPrintableHeights(const QVector<float> &heights)
+{
+  bool same = heights.size() == m_extruderPrintableHeights.size();
+  for (qsizetype i = 0; same && i < heights.size(); ++i)
+    same = nearlyEqual(m_extruderPrintableHeights.at(i), heights.at(i));
+  if (same)
+    return;
+  m_extruderPrintableHeights = heights;
+  updatePrintVolume();
+  markDirty(DirtyBed | DirtyGpu);
+}
+
 void PrepareSceneData::setHeightLimit(bool active, float heightToRod, float heightToLid)
 {
   if (m_heightLimitActive == active
@@ -2090,12 +2111,14 @@ void PrepareSceneData::rebuildPlateGeometry(int plateRow, int plateCol,
         appendBoldLine(cx - half, y, cx + half, y, lineR, lineG, lineB);
     }
     appendExcludeFills(left, top, selected);
+    appendExtruderAreaOutlines(left, top);
     return;
   }
 
   appendRectFill(left, top, right, bottom, fillR, fillG, fillB, fillA);
   appendExcludeFills(left, top, selected);
   appendRectBorder(left, top, right, bottom, lineR, lineG, lineB);
+  appendExtruderAreaOutlines(left, top);
 
   // The grid lines are ALSO emitted into the bottom-view buffer in
   // LINE_BOTTOM_COLOR: upstream render_grid(bottom=true) keeps every grid
@@ -2618,6 +2641,53 @@ void PrepareSceneData::appendExcludeFills(float plateLeft, float plateTop, bool 
   }
 }
 
+// Per-extruder printable-area outlines (pin PartPlate::calc_extruder_only_
+// area / init_extruder_only_area_info, PartPlate.cpp:8956-9042: the zones
+// only one extruder can reach). Upstream draws bed-texture labels for the
+// two-nozzle case; the generic QT port draws each configured area's closed
+// contour as a never-fade edge strip (same sink as the bed border) with a
+// per-extruder palette color, for every plate. Coordinates are preset
+// (slic3r) bed-relative, mapped like the exclude fills (AXES-ROT: scene
+// Z negates slic3r Y; plate offset folds the grid slot in).
+void PrepareSceneData::appendExtruderAreaOutlines(float plateLeft, float plateTop)
+{
+  if (m_extruderPrintableAreas.isEmpty())
+    return;
+  static constexpr float kPalette[][3] = {
+      {0.20f, 0.80f, 0.90f}, // E0 cyan
+      {0.95f, 0.55f, 0.20f}, // E1 orange
+      {0.55f, 0.90f, 0.45f}, // E2 green
+      {0.85f, 0.45f, 0.85f}, // E3 magenta
+  };
+  const float dx = plateLeft - m_bedOriginX;
+  const float dy = plateTop - m_bedOriginY;
+  for (int g = 0; g < m_extruderPrintableAreas.size(); ++g)
+  {
+    const QVariantList flat = m_extruderPrintableAreas.at(g).toList();
+    const int pointCount = flat.size() / 2;
+    if (pointCount < 3)
+      continue;
+    const float *color = kPalette[g % 4];
+    const auto pointAt = [&flat, pointCount, dx, dy](int i, float &x, float &y) -> bool {
+      bool okX = false, okY = false;
+      const float px = flat.at((i % pointCount) * 2).toFloat(&okX);
+      const float py = flat.at((i % pointCount) * 2 + 1).toFloat(&okY);
+      if (!okX || !okY || !std::isfinite(px) || !std::isfinite(py))
+        return false;
+      x = px + dx;
+      y = -py + dy;
+      return true;
+    };
+    for (int i = 0; i < pointCount; ++i)
+    {
+      float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+      if (!pointAt(i, x0, y0) || !pointAt(i + 1, x1, y1))
+        continue;
+      m_bedEdgeLines.append(BoldLine{x0, y0, x1, y1, color[0], color[1], color[2], 0.95f});
+    }
+  }
+}
+
 // P15.7 (AXES): origin coordinate arrows on the selected plate, replacing
 // the former invented green cross. Upstream Bed3D::Axes::render
 // (3DBed.cpp:183-245): three stilized arrows — X (AXIS_X_COLOR), Y
@@ -2774,6 +2844,15 @@ void PrepareSceneData::updatePrintVolume()
         ? m_printableHeight
         : std::numeric_limits<float>::max();
   }
+  // Pin gate (3DScene.cpp:1319): tint only for >1 per-extruder heights;
+  // single-extruder stays flag-0 (pixel-identical upstream path).
+  m_printVolume.extruderHeightTint = m_extruderPrintableHeights.size() > 1
+      && m_extruderPrintableHeights.at(0) > 0.0f
+      && m_extruderPrintableHeights.at(1) > 0.0f;
+  m_printVolume.extruderHeights[0] = m_extruderPrintableHeights.size() > 0
+      ? m_extruderPrintableHeights.at(0) : 0.0f;
+  m_printVolume.extruderHeights[1] = m_extruderPrintableHeights.size() > 1
+      ? m_extruderPrintableHeights.at(1) : 0.0f;
 }
 
 // P15.3 (OUTOFBED): upstream GLVolumeCollection::check_outside_state

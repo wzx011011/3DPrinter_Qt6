@@ -599,18 +599,35 @@ bool EditorViewModel::syncExtruderPrintSnapshot()
   return true;
 }
 
-QString EditorViewModel::extruderRangeWarning() const
+QVariantList EditorViewModel::extruderPrintableAreas() const
 {
-  if (!projectService_)
-    return {};
-  const QStringList names = projectService_->extruderLimitedObjectNames();
-  if (names.isEmpty())
-    return {};
-  // Pin generic form (GLCanvas3D.cpp construct_extruder_unprintable_error
-  // 3+ extruder fallback); the left/right-nozzle BBL wording is not ported.
-  return tr("The position or size of the model %1 exceeds the assigned extruder's printable range. "
-            "Please check and adjust the part's position or size to fit the printable range.")
-      .arg(names.join(QStringLiteral(", ")));
+  QVariantList out;
+  out.reserve(int(m_syncedExtruderAreas.size()));
+  for (const Slic3r::Pointfs &group : m_syncedExtruderAreas)
+  {
+    QVariantList flat;
+    flat.reserve(int(group.size()) * 2);
+    for (const Slic3r::Vec2d &p : group)
+    {
+      flat.append(double(p.x()));
+      flat.append(double(p.y()));
+    }
+    out.append(std::move(flat));
+  }
+  return out;
+}
+
+QVariantList EditorViewModel::extruderPrintableHeights() const
+{
+  QVariantList out;
+  out.reserve(int(m_syncedExtruderHeights.size()));
+  for (double h : m_syncedExtruderHeights)
+  {
+    const double sanitized =
+        (std::isfinite(h) && h > 0.0) ? h : m_syncedPrintableHeight;
+    out.append(sanitized);
+  }
+  return out;
 }
 
 void EditorViewModel::syncBedFromPrinterPreset()

@@ -144,6 +144,7 @@ private slots:
   void selectionAndHoverDoNotDirtyModelGeometry();
   // v5.16 (EXCLAREA): upstream render_exclude_area fill per plate.
   void bedExcludeAreasFillPerPlateWithUpstreamColors();
+  void extruderAreaOutlinesAndHeightTintFollowPinGates();
   // v5.16 (HTLIMIT): upstream calc_height_limit rings + verticals.
   void heightLimitVerticesFollowUpstreamPalette();
   // v5.16 (BEDBOTTOM): below-horizon grid in LINE_BOTTOM_COLOR.
@@ -240,6 +241,61 @@ void PrepareSceneDataTests::bedExcludeAreasFillPerPlateWithUpstreamColors()
   // rectangle group (< 8 coords) never reach the fill buffer.
   scene.setBedExcludeAreas(QVariantList{1.0, 2.0, 3.0, 4.0, 5.0});
   QCOMPARE(scene.bedExcludeFillVertices().size(), 0);
+}
+
+// Per-extruder printable areas/heights (pin PartPlate extruder-only areas +
+// 3DScene.cpp:1318 height tint gate): each configured area draws a closed
+// palette-colored contour into the never-fade bed edge strip set on every
+// plate; the tint flag activates only with >1 positive heights and clears
+// back to the single-extruder inert state.
+void PrepareSceneDataTests::extruderAreaOutlinesAndHeightTintFollowPinGates()
+{
+  PrepareSceneData scene;
+  scene.setBed(220.0f, 220.0f, 0.0f, 0.0f, 0, 220.0f);
+  scene.setPlateContext(0, 2, {});
+  scene.takeDirtyFlags();
+  const qsizetype baseEdges = scene.bedEdgeLines().size();
+  QVERIFY(!scene.printVolume().extruderHeightTint);
+
+  scene.setExtruderPrintableAreas(QVariantList{
+      QVariantList{0.0, 0.0, 120.0, 0.0, 120.0, 220.0, 0.0, 220.0},
+      QVariantList{80.0, 0.0, 220.0, 0.0, 220.0, 220.0, 80.0, 220.0}});
+  QVERIFY((scene.peekDirtyFlags() & PrepareSceneData::DirtyBed) != 0);
+  // 2 plates x 2 areas x 4 closed-contour edges.
+  QCOMPARE(scene.bedEdgeLines().size(), baseEdges + 16);
+
+  const float strideX = 220.0f * 1.2f;
+  auto hasEdge = [&scene](float x0, float y0, float x1, float y1, float r, float g, float b) {
+    for (const auto &line : scene.bedEdgeLines()) {
+      if (qFuzzyCompare(line.x0, x0) && qFuzzyCompare(line.y0, y0)
+          && qFuzzyCompare(line.x1, x1) && qFuzzyCompare(line.y1, y1)
+          && qFuzzyCompare(line.r, r) && qFuzzyCompare(line.g, g)
+          && qFuzzyCompare(line.b, b))
+        return true;
+    }
+    return false;
+  };
+  // AXES-ROT: scene Z negates preset Y. E0 cyan on plate 0, E1 orange.
+  QVERIFY(hasEdge(0.0f, 0.0f, 120.0f, 0.0f, 0.20f, 0.80f, 0.90f));
+  QVERIFY(hasEdge(80.0f, -220.0f, 80.0f, 0.0f, 0.95f, 0.55f, 0.20f));
+  // Plate 1 repeats both contours at its grid stride.
+  QVERIFY(hasEdge(strideX, 0.0f, strideX + 120.0f, 0.0f, 0.20f, 0.80f, 0.90f));
+
+  // Height tint: single height stays inert (pin size()>1 gate).
+  scene.setExtruderPrintableHeights(QVector<float>{100.0f});
+  QVERIFY(!scene.printVolume().extruderHeightTint);
+  scene.setExtruderPrintableHeights(QVector<float>{40.0f, 100.0f});
+  QVERIFY(scene.printVolume().extruderHeightTint);
+  QVERIFY(qFuzzyCompare(scene.printVolume().extruderHeights[0], 40.0f));
+  QVERIFY(qFuzzyCompare(scene.printVolume().extruderHeights[1], 100.0f));
+  // Clearing back to one height restores the inert single-extruder state.
+  scene.setExtruderPrintableHeights(QVector<float>{100.0f});
+  QVERIFY(!scene.printVolume().extruderHeightTint);
+
+  // Malformed groups (<3 points) are skipped, valid ones still drawn.
+  scene.setExtruderPrintableAreas(QVariantList{QVariantList{1.0, 2.0},
+                                               QVariantList{0.0, 0.0, 10.0, 0.0, 10.0, 10.0}});
+  QCOMPARE(scene.bedEdgeLines().size(), baseEdges + 6);
 }
 
 // v5.16 (HTLIMIT): active limits draw ground->rod verticals + rod ring in the

@@ -629,6 +629,7 @@ Item {
 
         // ── 视口告警覆盖层（对齐上游 EWarning / Plater::_set_warning_notification）──
         Rectangle {
+            objectName: "viewportWarningBanner"
             anchors.bottom: parent.bottom
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottomMargin: Theme.insetMD

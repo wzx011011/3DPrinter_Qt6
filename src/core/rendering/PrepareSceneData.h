@@ -158,6 +158,13 @@ public:
     // height bounds on the Qt Y axis (upstream z_data: (min z, max z))
     float zMin = 0.0f;
     float zMax = 0.0f;
+    // Per-extruder printable-height tint (pin 3DScene.cpp:1318-1328 +
+    // gouraud.fs:285-290): active only when >1 extruder heights are
+    // configured; heights[0]/[1] are the first two extruders' limits.
+    // Inert (flag 0) for single-extruder printers, matching upstream's
+    // pixel-identical single-extruder path.
+    float extruderHeights[2] = {0.0f, 0.0f};
+    bool extruderHeightTint = false;
   };
 
   // P15.5 (SINK): one bed-plane contour band range per sinking batch, into
@@ -550,6 +557,17 @@ public:
   // the viewmodel, so the default is unbounded (FLT_MAX) which disables the
   // top-height darkening while the XZ boundary test stays exact.
   void setPrintableHeight(float height);
+  // Per-extruder printable areas (pin extruder_printable_area groups):
+  // QVariantList of flat [x1,y1,...] preset-coordinate point lists, one
+  // per extruder. Drawn as plate outlines in the bed edge strip set.
+  void setExtruderPrintableAreas(const QVariantList &areas);
+  const QVariantList &extruderPrintableAreas() const { return m_extruderPrintableAreas; }
+  // Per-extruder printable heights (pin extruder_printable_height),
+  // sanitized like PartPlateList (missing/NaN/<=0 -> shared height): the
+  // caller passes already-sanitized values; non-positive entries disable
+  // the tint. Tint activates only with >1 heights (pin size()>1 gate).
+  void setExtruderPrintableHeights(const QVector<float> &heights);
+  const QVector<float> &extruderPrintableHeights() const { return m_extruderPrintableHeights; }
   void markCameraDirty();
 
   // ── S2 registry access (single render() rule + renderer mirror writes) ──
@@ -728,6 +746,7 @@ private:
   void appendRectBorder(float left, float top, float right, float bottom,
                         float r, float g, float b);
   void appendExcludeFills(float plateLeft, float plateTop, bool selected);
+  void appendExtruderAreaOutlines(float plateLeft, float plateTop);
   void rebuildHeightLimitGeometry();
   // P15.3 (OUTOFBED): print volume + per-instance outside state refresh
   // (bed shape and/or model batches changed).
@@ -830,6 +849,8 @@ private:
   PrintVolume m_printVolume;
   bool m_anyVolumeOutside = false;
   float m_printableHeight = 0.0f; // 0 = unbounded top clamp
+  QVariantList m_extruderPrintableAreas;
+  QVector<float> m_extruderPrintableHeights;
   // PICK-BVH: lazily built ray over the model batches; dropped whenever the
   // mesh geometry is rebuilt (clearModelGeometry). shared_ptr (not
   // unique_ptr) so the implicitly-defined, inline destructor works in every

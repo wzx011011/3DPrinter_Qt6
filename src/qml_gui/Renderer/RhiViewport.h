@@ -83,6 +83,11 @@ class RhiViewport : public QQuickRhiItem
   // PrepareSceneData::setPrintableHeight each synchronize (the setter is
   // nearlyEqual-guarded, so no scene churn on repeat values).
   Q_PROPERTY(float bedPrintableHeight READ bedPrintableHeight WRITE setBedPrintableHeight)
+  // Per-extruder printable areas/heights (pin extruder_printable_area /
+  // extruder_printable_height): area outlines + height tint in the prepare
+  // viewport. Forwarded to PrepareSceneData each synchronize (guarded).
+  Q_PROPERTY(QVariantList bedExtruderAreas READ bedExtruderAreas WRITE setBedExtruderAreas)
+  Q_PROPERTY(QVariantList bedExtruderHeights READ bedExtruderHeights WRITE setBedExtruderHeights)
   // v5.16 (BEDTYPE-TEX): BBL-only bed-type texture gates + assets + the
   // current plate's bed type index (Slic3r BedType).
   Q_PROPERTY(bool bedTypeTexturesActive READ bedTypeTexturesActive WRITE setBedTypeTexturesActive)
@@ -511,6 +516,10 @@ public:
   // Q9 (OUTOFBED): preset printable_height conduit (see the Q_PROPERTY note).
   float bedPrintableHeight() const { return m_bedPrintableHeight; }
   void setBedPrintableHeight(float value);
+  QVariantList bedExtruderAreas() const { return m_bedExtruderAreas; }
+  void setBedExtruderAreas(const QVariantList &value);
+  QVariantList bedExtruderHeights() const { return m_bedExtruderHeights; }
+  void setBedExtruderHeights(const QVariantList &value);
   bool bedTypeTexturesActive() const { return m_bedTypeTexturesActive; }
   void setBedTypeTexturesActive(bool value);
   bool bedCaliLinesActive() const { return m_bedCaliLinesActive; }
@@ -1235,6 +1244,8 @@ private:
   float m_bedHeightToLid = 0.0f;
   bool m_bedHeightLimitActive = false;
   float m_bedPrintableHeight = 0.0f; // Q9 (OUTOFBED): 0 = unbounded clamp
+  QVariantList m_bedExtruderAreas;
+  QVariantList m_bedExtruderHeights;
   bool m_bedTypeTexturesActive = false;
   bool m_bedCaliLinesActive = false;
   QString m_bedTypeImagesDir;

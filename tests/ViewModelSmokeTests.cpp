@@ -13577,6 +13577,111 @@ void ViewModelSmokeTests::extruderPrintVolumesBehavior()
     QCOMPARE(project.objectPosition(0), start0);
   }
 
+  // Independent first/last extruder limiting + live refresh/clear through
+  // the real VM paths (filament assignment, move, scale) and the cached
+  // viewport banner state the PreparePage overlay binds.
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config(&preset, &project);
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    editor.setConfigViewModel(&config);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    ConfigOptionModel *machineModel = setupMachine(config);
+    QVERIFY(machineModel);
+    const int areaRow = machineModel->indexOfKey(QStringLiteral("printable_area"));
+    QVERIFY(areaRow >= 0);
+    machineModel->setValue(areaRow, QVariantList{0.0, 0.0, 200.0, 0.0, 200.0, 200.0, 0.0, 200.0});
+    const int extAreaRow = machineModel->indexOfKey(QStringLiteral("extruder_printable_area"));
+    QVERIFY(extAreaRow >= 0);
+    machineModel->setValue(extAreaRow, QVariantList{QStringLiteral("0x0,120x0,120x200,0x200"),
+                                                    QStringLiteral("80x0,200x0,200x200,80x200")});
+    const int extHeightRow = machineModel->indexOfKey(QStringLiteral("extruder_printable_height"));
+    QVERIFY(extHeightRow >= 0);
+    machineModel->setValue(extHeightRow, QVariantList{100.0, 100.0});
+    QCoreApplication::processEvents();
+    QVERIFY2(project.hasExtruderPrintVolumes(), "preset snapshot must reach the service");
+
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    // FirstObj sits in E0-only territory; LastObj in E1-only territory.
+    QVERIFY(project.setObjectPosition(0, 10.0f, 0.0f, -10.0f));
+    QVERIFY(project.setObjectPosition(1, 150.0f, 0.0f, -10.0f));
+    QVERIFY(project.renameObject(0, QStringLiteral("FirstObj")));
+    QVERIFY(project.renameObject(1, QStringLiteral("LastObj")));
+
+    // Default assignment resolves to extruder 1 (pin extruder_id fallback):
+    // FirstObj fits E0 -> not flagged; LastObj does not fit E0 -> flagged.
+    // (Pre-fix the 1-based id indexed mask[1], flagging the wrong object.)
+    QString warning = editor.extruderRangeWarning();
+    QVERIFY2(warning.contains(QStringLiteral("LastObj")),
+             qPrintable(QStringLiteral("default/E0 assignment must flag LastObj: %1").arg(warning)));
+    QVERIFY2(!warning.contains(QStringLiteral("FirstObj")),
+             "E0-assigned FirstObj inside E0 must not be flagged");
+    QVERIFY2(editor.hasViewportWarning()
+                 && editor.viewportWarningMessage().contains(QStringLiteral("LastObj")),
+             "PreparePage banner state must surface the extruder warning");
+    QVERIFY2(!editor.canRequestSlice(), "pin model_fits blocks slicing while extruder-limited");
+
+    // Assign LastObj to the LAST extruder (1-based 2): fits E1 -> clears.
+    QVERIFY(editor.setVolumeExtruderId(1, 0, 2));
+    QCoreApplication::processEvents();
+    QVERIFY2(editor.extruderRangeWarning().isEmpty(),
+             qPrintable(editor.extruderRangeWarning()));
+    QVERIFY2(!editor.hasViewportWarning(), "banner must clear once the assignment fits");
+
+    // Assign FirstObj to the last extruder while it sits in E0-only
+    // territory: flagged under E1 only (first/last independence).
+    QVERIFY(editor.setVolumeExtruderId(0, 0, 2));
+    QCoreApplication::processEvents();
+    warning = editor.extruderRangeWarning();
+    QVERIFY2(warning.contains(QStringLiteral("FirstObj")),
+             qPrintable(QStringLiteral("E1-assigned FirstObj outside E1 must flag: %1").arg(warning)));
+    QVERIFY2(!warning.contains(QStringLiteral("LastObj")),
+             "LastObj fits its assigned E1 and must stay unflagged");
+
+    // Move FirstObj into the shared zone: warning clears on the real
+    // transform path (projectChanged -> topology -> checkViewportWarnings).
+    QVERIFY(project.setObjectPosition(0, 90.0f, 0.0f, -10.0f));
+    QCoreApplication::processEvents();
+    QVERIFY2(editor.extruderRangeWarning().isEmpty(),
+             qPrintable(editor.extruderRangeWarning()));
+
+    // Height: scale FirstObj beyond both extruder heights, then back.
+    QVERIFY(project.setObjectScale(0, 1.0f, 1.0f, 6.0f)); // 120mm > 100mm
+    QCoreApplication::processEvents();
+    QVERIFY2(editor.extruderRangeWarning().contains(QStringLiteral("FirstObj")),
+             "over-height object must flag against its assigned extruder height");
+    QVERIFY(project.setObjectScale(0, 1.0f, 1.0f, 1.0f));
+    QCoreApplication::processEvents();
+    QVERIFY2(editor.extruderRangeWarning().isEmpty(),
+             "scaling back inside the height must clear the warning");
+
+    // Multipart + non-printing volumes (pin per-volume basis): a second
+    // part volume assigned to E0 at an E1-only spot flags the object even
+    // though its first volume (E1) fits; a parameter modifier assigned
+    // anywhere never flags.
+    QVERIFY(project.setObjectPosition(1, 150.0f, 0.0f, -10.0f));
+    QVERIFY(project.addVolume(1, 0)); // second model-part volume (E1 default)
+    QVERIFY(editor.setVolumeExtruderId(1, 1, 1)); // second part -> E0: outside E0
+    QCoreApplication::processEvents();
+    QVERIFY2(editor.extruderRangeWarning().contains(QStringLiteral("LastObj")),
+             "multipart object limits when ANY part volume exceeds its extruder");
+    QVERIFY(editor.setVolumeExtruderId(1, 1, 2)); // both parts fit E1 now
+    QCoreApplication::processEvents();
+    QVERIFY2(editor.extruderRangeWarning().isEmpty(),
+             qPrintable(editor.extruderRangeWarning()));
+    QVERIFY(project.addVolume(1, 2)); // PARAMETER_MODIFIER volume
+    QVERIFY(editor.setVolumeExtruderId(1, 2, 1)); // modifier on E0: must be ignored
+    QCoreApplication::processEvents();
+    QVERIFY2(editor.extruderRangeWarning().isEmpty(),
+             "non-printing modifier volumes must not flag the object");
+  }
+
   // Default compatibility: no extruder areas -> plain bed arrange.
   {
     ProjectService project;

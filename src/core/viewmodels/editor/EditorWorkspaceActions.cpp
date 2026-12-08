@@ -619,6 +619,8 @@ bool EditorViewModel::applyPendingObjColors(int extruderId)
   m_pendingObjColors.clear();
   m_pendingObjObjectIndex = -1;
   invalidateSliceResultsForCurrentPlate();
+  if (applied)
+    checkViewportWarnings();
   emit stateChanged();
   return applied;
 }

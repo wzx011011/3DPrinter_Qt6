@@ -111,7 +111,7 @@ struct CameraBlockPacked {
   float gizmoScale;       // offset 76,  4 bytes
   float view[16];         // offset 80,  64 bytes (v5.15 MODELLIT)
   float printVolumeType;  // offset 144, 4 bytes (P15.3 OUTOFBED)
-  float printVolumePad[3];
+  float extruderHeightData[3]; // offsets 148/152/156: per-extruder heights + flag (pin 3DScene.cpp:1318)
   float printVolumeXy[4]; // offset 160
   float printVolumeZ[2];  // offset 176 (vec2 in GLSL reads xy)
   float emissionFactor;   // offset 184 (SHADER-PORT v6)
@@ -1094,6 +1094,9 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates, 
   packed.printVolumeXy[3] = pv.xyData.w();
   packed.printVolumeZ[0] = pv.zMin;
   packed.printVolumeZ[1] = pv.zMax;
+  packed.extruderHeightData[0] = pv.extruderHeights[0];
+  packed.extruderHeightData[1] = pv.extruderHeights[1];
+  packed.extruderHeightData[2] = pv.extruderHeightTint ? 2.0f : 0.0f;
   // SHADER-PORT v6 (gouraud_light.fs:4 / gouraud.fs:263): the prepare scene
   // never emits (emission 0.0; upstream passes 0.0 for models and the bed
   // model, 3DBed.cpp:694, GCodeViewer.cpp:257) and model volumes mix toward
@@ -1142,9 +1145,11 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates, 
     // plane pass the z check -- only XY-outside parts lift toward WHITE. The
     // shared pack's zMin=0 would flag the whole sub-bed skirt.
     packed.printVolumeZ[0] = -1.0f;
+    packed.extruderHeightData[2] = 0.0f; // hotbed.fs has no per-extruder tint
     updates->updateDynamicBuffer(m_bedLitUniformBuffer.get(), 0, 192, &packed);
     packed.mixTarget = 0.0f;
     packed.printVolumeZ[0] = pv.zMin;
+    packed.extruderHeightData[2] = pv.extruderHeightTint ? 2.0f : 0.0f;
     if (!m_bedLitSrb) {
       m_bedLitSrb.reset(rhi()->newShaderResourceBindings());
       m_bedLitSrb->setBindings({
@@ -1160,7 +1165,9 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates, 
                    QRhiBuffer::UniformBuffer)
       && m_axesLitUniformBuffer) {
     packed.printVolumeType = -1.0f; // gouraud_light has no print-volume test
+    packed.extruderHeightData[2] = 0.0f;
     updates->updateDynamicBuffer(m_axesLitUniformBuffer.get(), 0, 192, &packed);
+    packed.extruderHeightData[2] = pv.extruderHeightTint ? 2.0f : 0.0f;
     packed.printVolumeType = float(pv.type);
     if (!m_axesLitSrb) {
       m_axesLitSrb.reset(rhi()->newShaderResourceBindings());

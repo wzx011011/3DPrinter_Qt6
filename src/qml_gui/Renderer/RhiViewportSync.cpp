@@ -254,6 +254,14 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // 7189). 0 keeps it unbounded; the setter is nearlyEqual-guarded so a
   // repeated call without a preset change costs nothing.
   m_prepareScene.setPrintableHeight(viewport->m_bedPrintableHeight);
+  m_prepareScene.setExtruderPrintableAreas(viewport->m_bedExtruderAreas);
+  {
+    QVector<float> heights;
+    heights.reserve(viewport->m_bedExtruderHeights.size());
+    for (const QVariant &h : viewport->m_bedExtruderHeights)
+      heights.append(float(h.toDouble()));
+    m_prepareScene.setExtruderPrintableHeights(heights);
+  }
   // P15.1 (COLOR): an extruder-color change alone must re-tint the mesh even
   // when the model data itself did not change; a signature mismatch forces
   // the setModelMeshData re-run below.

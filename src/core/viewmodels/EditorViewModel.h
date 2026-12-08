@@ -1760,7 +1760,15 @@ public:
   /// construct_extruder_unprintable_error, generic form): names of objects
   /// that do not fit an assigned extruder's printable area/height.
   /// Empty when no extruder areas are configured or all objects fit.
-  Q_PROPERTY(QString extruderRangeWarning READ extruderRangeWarning NOTIFY bedShapeChanged)
+  Q_PROPERTY(QString extruderRangeWarning READ extruderRangeWarning NOTIFY viewportWarningChanged)
+  /// Per-extruder printable-area polygons (pin extruder_printable_area):
+  /// one flat [x1,y1,x2,y2,...] list per extruder, preset coordinates.
+  /// Feeds the viewport area outlines via the RHI viewport bridge.
+  Q_PROPERTY(QVariantList extruderPrintableAreas READ extruderPrintableAreas NOTIFY bedShapeChanged)
+  /// Per-extruder printable heights (pin extruder_printable_height),
+  /// sanitized (missing/NaN/<=0 -> shared printable_height). Feeds the
+  /// viewport height-tint uniform; empty/single for single-extruder.
+  Q_PROPERTY(QVariantList extruderPrintableHeights READ extruderPrintableHeights NOTIFY bedShapeChanged)
   /// v5.16 (HTLIMIT): extruder_clearance_height_to_rod/_to_lid from the
   /// printer preset (Plater.cpp:8151-8152). The ByObject gate is applied via
   /// resolvedPlatePrintSequence(currentPlateIndex) == 2.
@@ -2001,7 +2009,9 @@ public:
   bool bedCaliLinesActive() const { return m_bedCaliLinesActive; }
   QString bedTypeImagesDir() const { return m_bedTypeImagesDir; }
   QVariantList bedExcludeAreas() const { return m_bedExcludeAreas; }
-  QString extruderRangeWarning() const;
+  QString extruderRangeWarning() const { return m_extruderRangeWarning; }
+  QVariantList extruderPrintableAreas() const;
+  QVariantList extruderPrintableHeights() const;
   float bedHeightToRod() const { return m_bedHeightToRod; }
   float bedHeightToLid() const { return m_bedHeightToLid; }
   /// v5.16: current plate's bed type (Slic3r BedType index).
@@ -2835,6 +2845,10 @@ private:
   // Viewport warnings (对齐上游 EWarning)
   int m_viewportWarning = 0;    ///< 0=none, 1=ObjectOutside, 2=ObjectClashed
   QString m_viewportWarningMessage;
+  /// Cached extruderRangeWarning text, recomputed only by
+  /// checkViewportWarnings() (geometry/transform/plate/bed/filament-assignment
+  /// triggers) so QML reads never rescan the model on the hot path.
+  QString m_extruderRangeWarning;
   // Arrange settings (对齐上游 ArrangeSettings)
   float m_arrangeDistance = 0.f;       ///< 0 = auto spacing
   bool  m_arrangeRotation = false;    ///< 自动旋转

@@ -585,6 +585,7 @@ void EditorViewModel::setExtruderForSelectedItems(int extruder)
     return;
   }
   statusText_ = tr("已更新所选对象耗材");
+  checkViewportWarnings();
   emit stateChanged();
 }
 
