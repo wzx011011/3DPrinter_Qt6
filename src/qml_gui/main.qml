@@ -18,7 +18,7 @@ ApplicationWindow {
     width: 1828
     height: 1000
     visible: true
-    title: "OWzx Slicer"
+    title: Backend.projectViewModel ? Backend.projectViewModel.windowTitle : qsTr("OWzx Slicer")
     color: Theme.bgBase
     // Frameless + maximized by default for screenshot parity with OrcaSlicer.
     flags: Qt.Window | Qt.FramelessWindowHint

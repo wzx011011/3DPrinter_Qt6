@@ -770,6 +770,7 @@ private slots:
   void alignParentRotatedScaled();
   void distributePrimaryBasisNotSortedFirst();
   void alignMultiPartGroup();
+  void newProjectPresetGuardAndTitle();
   void alignNonFirstInstanceUndoExact();
   void simplifyPreviewRejectsStaleWrongSelectionResult();
 
@@ -13184,6 +13185,30 @@ void ViewModelSmokeTests::distributePrimaryBasisNotSortedFirst()
   const double c2 = projC(project, 0, 1);
   QVERIFY2(std::abs(c1 - (c0 + c2) / 2) < 2.0,
            qPrintable(QStringLiteral("middle center must be midpoint in primary frame (%1 %2 %3)").arg(c0).arg(c1).arg(c2)));
+}
+
+void ViewModelSmokeTests::newProjectPresetGuardAndTitle()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  ProjectViewModel pvm;
+  pvm.setProjectService(&project);
+  pvm.newProject(); // establish clean baseline
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  pvm.markDirty();
+  QCoreApplication::processEvents();
+  QCOMPARE(pvm.isDirty(), true);
+  // Title derives from the single dirty truth.
+  QVERIFY(pvm.windowTitle().startsWith(QLatin1Char('*')));
+  // Keep presets across new-project: model resets, preset dirt survives.
+  pvm.markPresetsDirtyForTest();
+  QVERIFY(pvm.presetsDirty());
+  QVERIFY(editor.newProjectKeepPresets());
+  pvm.newProjectKeepingPresets();
+  QVERIFY2(!pvm.modelDirty(), "model dimension cleared by keep-presets new project");
+  QVERIFY(pvm.presetsDirty());
+  QVERIFY(pvm.windowTitle().startsWith(QLatin1Char('*')));
 }
 
 void ViewModelSmokeTests::alignMultiPartGroup()

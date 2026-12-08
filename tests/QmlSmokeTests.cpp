@@ -366,7 +366,7 @@ void QmlSmokeTests::mainQmlLoads()
            "main.qml must produce a root object (see captured QML messages)");
   auto *rootWindow = qobject_cast<QQuickWindow *>(engine_->rootObjects().value(0));
   QVERIFY2(rootWindow, "main.qml root must be a QQuickWindow (ApplicationWindow)");
-  QCOMPARE(rootWindow->title(), QStringLiteral("OWzx Slicer"));
+  QVERIFY(rootWindow->title().contains(QStringLiteral("Untitled")));
 
   // The window is visible:true + Maximized in QML; under the minimal QPA
   // plugin that never maps a native window and never exposes → never renders.

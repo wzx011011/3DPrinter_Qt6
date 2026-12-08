@@ -133,16 +133,29 @@ void ProjectViewModel::refreshFileTree()
   emit projectChanged();
 }
 
+QString ProjectViewModel::windowTitle() const
+{
+  const QString name = m_currentProjectPath.isEmpty() ? QStringLiteral("Untitled") : QFileInfo(m_currentProjectPath).baseName();
+  return m_isDirty ? (QLatin1Char('*') + name) : name;
+}
+
+void ProjectViewModel::markPresetsDirtyForTest()
+{
+  m_presetsFingerprint ^= 0x9E3779B97F4A7C15ull;
+  recomputeDirty();
+}
+
 void ProjectViewModel::recomputeDirty()
 {
-  bool effective = m_latchDirty;
-  if (!effective && m_hasSavedFingerprint && m_projectService)
-    effective = m_projectService->projectStateFingerprint() != m_savedFingerprint;
-  if (!effective && m_hasPresetsBaseline)
-    effective = m_presetsFingerprint != m_savedPresetsFingerprint;
-  if (effective != m_isDirty)
+  bool modelEff = m_latchDirty;
+  if (!modelEff && m_hasSavedFingerprint && m_projectService)
+    modelEff = m_projectService->projectStateFingerprint() != m_savedFingerprint;
+  const bool presetsEff = m_hasPresetsBaseline && m_presetsFingerprint != m_savedPresetsFingerprint;
+  const bool effective = modelEff || presetsEff;
+  if (effective != m_isDirty || modelEff != m_modelDirty)
   {
     m_isDirty = effective;
+    m_modelDirty = modelEff;
     emit dirtyChanged();
   }
 }
@@ -203,6 +216,16 @@ void ProjectViewModel::setPresetsFingerprint(quint64 fingerprint)
 {
   m_presetsFingerprint = fingerprint;
   recomputeDirty();
+}
+
+void ProjectViewModel::newProjectKeepingPresets()
+{
+  m_currentProjectPath.clear();
+  m_latchDirty = false;
+  m_savedFingerprint = m_projectService ? m_projectService->projectStateFingerprint() : 0;
+  m_hasSavedFingerprint = m_projectService != nullptr;
+  recomputeDirty();
+  refreshFileTree();
 }
 
 void ProjectViewModel::newProject()

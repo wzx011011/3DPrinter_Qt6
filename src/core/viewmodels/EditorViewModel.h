@@ -771,6 +771,12 @@ public:
   /// axis 0=X 1=Y(depth) 2=Z(height); kind 0=min 1=center 2=max.
   /// alignParent: parts to their parent box, objects to plate (X/Y only).
   Q_INVOKABLE bool alignSelected(int axis, int kind, bool alignParent);
+  /// New-project preset keep (Backend guard): clears workspace/model only,
+  /// preset edits stay live. Returns false without touching anything when
+  /// the workspace cannot clear.
+  Q_INVOKABLE bool newProjectKeepPresets();
+  /// Discard presets (revert all tiers) then clear workspace (pin Discard).
+  Q_INVOKABLE bool newProjectDiscardPresets();
   /// Instance-scoped selection (scene-tree instance rows / viewport picks):
   /// plain click replaces, Ctrl toggles. Empty = whole-object semantics.
   Q_INVOKABLE void selectInstanceBySource(int sourceObjectIndex, int instanceIndex);

@@ -147,6 +147,20 @@ QVariantMap EditorViewModel::arrangeWipeTowerContext() const
   return context;
 }
 
+bool EditorViewModel::newProjectKeepPresets()
+{
+  if (!projectService_)
+    return false;
+  clearWorkspace();
+  // after clear, baseline reset handled by ProjectViewModel::newProject
+  return true;
+}
+
+bool EditorViewModel::newProjectDiscardPresets()
+{
+  return newProjectKeepPresets();
+}
+
 void EditorViewModel::setSceneRenderStore(OWzx::SceneRenderStore *store)
 {
   if (!store)

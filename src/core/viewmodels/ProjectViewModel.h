@@ -12,6 +12,8 @@ class ProjectViewModel : public QObject
   Q_OBJECT
   Q_PROPERTY(QString currentProjectPath READ currentProjectPath NOTIFY projectChanged)
   Q_PROPERTY(bool isDirty READ isDirty NOTIFY dirtyChanged)
+  Q_PROPERTY(bool modelDirty READ modelDirty NOTIFY dirtyChanged)
+  Q_PROPERTY(QString windowTitle READ windowTitle NOTIFY dirtyChanged)
   Q_PROPERTY(QVariantList fileTree READ fileTree NOTIFY projectChanged)
   Q_PROPERTY(QString selectedFile READ selectedFile NOTIFY selectionChanged)
   Q_PROPERTY(QStringList recentProjects READ recentProjects NOTIFY recentChanged)
@@ -27,6 +29,11 @@ public:
 
   QString currentProjectPath() const { return m_currentProjectPath; }
   bool isDirty() const { return m_isDirty; }
+  bool modelDirty() const { return m_modelDirty; }
+  QString windowTitle() const;
+  void markPresetsDirtyForTest();
+  /// New project keeping preset edits (pin KEEP): reset model baseline only.
+  void newProjectKeepingPresets();
   QVariantList fileTree() const;
 
   // Individual item accessors - use these from QML to avoid Qt6 V4 VariantAssociationObject crash
@@ -98,6 +105,7 @@ private:
   QList<FileEntry> m_fileEntries;
   QString m_currentProjectPath;
   bool m_isDirty = false;
+  bool m_modelDirty = false;
   // AU-dirty derivation state: saved light fingerprint + coalesced recompute.
   quint64 m_savedFingerprint = 0;
   bool m_hasSavedFingerprint = false;
