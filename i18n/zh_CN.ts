@@ -1,8 +1,9 @@
-<?xml version='1.0' encoding='utf-8'?>
+<?xml version='1.0' encoding='UTF-8'?>
 <TS version="2.1" language="zh_CN" sourcelanguage="en">
 <context>
     <name>AMSSettingsDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/AMSSettingsDialog.qml" line="+59" />
         <source>AMS 设置</source>
         <translation>AMS 设置</translation>
     </message>
@@ -119,7 +120,7 @@
     <message>
         <location line="+14" />
         <source>SN</source>
-        <translation type="unfinished" />
+        <translation>SN</translation>
     </message>
     <message>
         <location line="+24" />
@@ -132,14 +133,17 @@
         <translation>重置</translation>
     </message>
     <message>
+        <location line="+16" />
         <source>耗材槽位管理</source>
         <translation>耗材槽位管理</translation>
     </message>
     <message>
+        <location line="+48" />
         <source>槽位 %1</source>
         <translation>槽位 %1</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>自动换色</source>
         <translation>自动换色</translation>
     </message>
@@ -151,7 +155,7 @@
     <message>
         <location line="+57" />
         <source>AMS slot color is read-only</source>
-        <translation type="unfinished" />
+        <translation>AMS 料槽颜色为只读</translation>
     </message>
     <message>
         <location line="+13" />
@@ -164,22 +168,27 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-166" />
         <source>Slot %1</source>
         <translation>槽位 %1</translation>
     </message>
     <message>
+        <location line="+13" />
         <source>Extruder %1</source>
         <translation>挤出机 %1</translation>
     </message>
     <message>
+        <location line="+24" />
         <source>槽位耗材余量</source>
         <translation>槽位耗材余量</translation>
     </message>
     <message>
+        <location line="+23" />
         <source>Slot %1:</source>
         <translation>槽位 %1:</translation>
     </message>
     <message>
+        <location line="-255" />
         <source>关闭</source>
         <translation>关闭</translation>
     </message>
@@ -187,10 +196,12 @@
 <context>
     <name>AboutDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/AboutDialog.qml" line="+89" />
         <source>关于 OWzx</source>
         <translation>关于 OWzx</translation>
     </message>
     <message>
+        <location line="+95" />
         <source>Qt 版本</source>
         <translation>Qt 版本</translation>
     </message>
@@ -202,7 +213,7 @@
     <message>
         <location line="+9" />
         <source>Build %1</source>
-        <translation type="unfinished" />
+        <translation>构建 %1</translation>
     </message>
     <message>
         <location line="+14" />
@@ -220,21 +231,24 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+26" />
         <source>目标平台</source>
         <translation>目标平台</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>构建日期</source>
         <translation>构建日期</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>开源协议</source>
         <translation>开源协议</translation>
     </message>
     <message>
         <location line="+0" />
         <source>GNU Affero General Public License v3 (AGPL-3.0)</source>
-        <translation type="unfinished" />
+        <translation>GNU Affero General Public License v3 (AGPL-3.0)</translation>
     </message>
     <message>
         <location line="+16" />
@@ -247,6 +261,7 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+82" />
         <source>确认</source>
         <translation>确认</translation>
     </message>
@@ -259,10 +274,12 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+1" />
         <source>连接到 %1</source>
         <translation>连接到 %1</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>连接 Bambu 打印机</source>
         <translation>连接 Bambu 打印机</translation>
     </message>
@@ -272,6 +289,7 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+1" />
         <source>输入局域网访问码以建立 MQTT 连接</source>
         <translation>输入局域网访问码以建立 MQTT 连接</translation>
     </message>
@@ -286,10 +304,12 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+10" />
         <source>打印机 IP 地址</source>
         <translation>打印机 IP 地址</translation>
     </message>
     <message>
+        <location line="+18" />
         <source>局域网访问码</source>
         <translation>局域网访问码</translation>
     </message>
@@ -310,18 +330,22 @@
         <translation>添加</translation>
     </message>
     <message>
+        <location line="-38" />
         <source>MQTT 端口</source>
         <translation>MQTT 端口</translation>
     </message>
     <message>
+        <location line="+22" />
         <source>高级</source>
         <translation>高级</translation>
     </message>
     <message>
+        <location line="+6" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
     <message>
+        <location line="+10" />
         <source>连接</source>
         <translation>连接</translation>
     </message>
@@ -352,10 +376,12 @@
 <context>
     <name>AssemblePage</name>
     <message>
+        <location filename="../src/qml_gui/pages/AssemblePage.qml" line="+431" />
         <source>移动</source>
         <translation>移动</translation>
     </message>
     <message>
+        <location line="+12" />
         <source>旋转</source>
         <translation>旋转</translation>
     </message>
@@ -410,10 +436,13 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+109" />
+        <location line="+57" />
         <source>测量</source>
         <translation>测量</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>装配测量</source>
         <translation>装配测量</translation>
     </message>
@@ -440,6 +469,8 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+44" />
+        <location line="+31" />
         <source>距离</source>
         <translation>距离</translation>
     </message>
@@ -450,6 +481,8 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-21" />
+        <location line="+31" />
         <source>角度</source>
         <translation>角度</translation>
     </message>
@@ -469,18 +502,22 @@
         <translation>尺寸:</translation>
     </message>
     <message>
+        <location line="-157" />
         <source>请将爆炸比例重置为 1.00 后再使用测量</source>
         <translation>请将爆炸比例重置为 1.00 后再使用测量</translation>
     </message>
     <message>
+        <location line="+71" />
         <source>爆炸比例</source>
         <translation>爆炸比例</translation>
     </message>
     <message>
+        <location line="+25" />
         <source>重置</source>
         <translation>重置</translation>
     </message>
     <message>
+        <location line="+37" />
         <source>装配体信息</source>
         <translation>装配体信息</translation>
     </message>
@@ -488,7 +525,7 @@
 <context>
     <name>BBLTopbar</name>
     <message>
-        <location filename="../src/qml_gui/BBLTopbar.qml" line="+1145" />
+        <location filename="../src/qml_gui/BBLTopbar.qml" line="+1152" />
         <source>Export all objects as STLs...</source>
         <translation>导出所有对象为多个STL...</translation>
     </message>
@@ -503,122 +540,168 @@
         <translation>将所有对象导出为 DRC...</translation>
     </message>
     <message>
+        <location line="-1032" />
         <source>首页</source>
         <translation>首页</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>准备</source>
         <translation>准备</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>预览</source>
         <translation>预览</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>设备</source>
         <translation>设备</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>项目</source>
         <translation>项目</translation>
     </message>
     <message>
+        <location line="+46" />
+        <location line="+115" />
         <source>文件</source>
         <translation>文件</translation>
     </message>
     <message>
+        <location line="-114" />
+        <location line="+828" />
         <source>新建项目</source>
         <translation>新建项目</translation>
     </message>
     <message>
+        <location line="-827" />
+        <location line="+831" />
         <source>打开项目...</source>
         <translation>打开项目...</translation>
     </message>
     <message>
+        <location line="-829" />
+        <location line="+167" />
+        <location line="+694" />
         <source>保存项目</source>
         <translation>保存项目</translation>
     </message>
     <message>
+        <location line="-855" />
+        <location line="+997" />
         <source>退出</source>
         <translation>退出</translation>
     </message>
     <message>
+        <location line="-994" />
+        <location line="+1005" />
         <source>编辑</source>
         <translation>编辑</translation>
     </message>
     <message>
+        <location line="-1004" />
+        <location line="+171" />
+        <location line="+835" />
         <source>撤销</source>
         <translation>撤销</translation>
     </message>
     <message>
+        <location line="-1005" />
+        <location line="+181" />
+        <location line="+829" />
         <source>重做</source>
         <translation>重做</translation>
     </message>
     <message>
+        <location line="-998" />
+        <location line="+1281" />
         <source>帮助</source>
         <translation>帮助</translation>
     </message>
     <message>
+        <location line="-1280" />
         <source>关于 OWzx</source>
         <translation>关于 OWzx</translation>
     </message>
     <message>
+        <location line="+194" />
+        <location line="+19" />
         <source>校准</source>
         <translation>校准</translation>
     </message>
     <message>
+        <location line="-288" />
         <source>多设备</source>
         <translation>多设备</translation>
     </message>
     <message>
+        <location line="+395" />
         <source>切片</source>
         <translation>切片</translation>
     </message>
     <message>
+        <location line="+11" />
         <source>打印</source>
         <translation>打印</translation>
     </message>
     <message>
+        <location line="+17" />
         <source>Filament Group</source>
         <translation>耗材分组</translation>
     </message>
     <message>
+        <location line="+55" />
+        <location line="+798" />
         <source>通知中心</source>
         <translation>通知中心</translation>
     </message>
     <message>
+        <location line="-755" />
         <source>最小化</source>
         <translation>最小化</translation>
     </message>
     <message>
+        <location line="+14" />
         <source>还原</source>
         <translation>还原</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>最大化</source>
         <translation>最大化</translation>
     </message>
     <message>
+        <location line="+12" />
         <source>关闭</source>
         <translation>关闭</translation>
     </message>
     <message>
+        <location line="+91" />
+        <location line="+83" />
         <source>Backend unavailable</source>
         <translation>后端不可用</translation>
     </message>
     <message>
+        <location line="-21" />
+        <location line="+128" />
         <source>切片单盘</source>
         <translation>切片单盘</translation>
     </message>
     <message>
+        <location line="-55" />
         <source>导出G-code文件</source>
         <translation>导出G-code文件</translation>
     </message>
     <message>
+        <location line="+492" />
         <source>装配视图</source>
         <translation>装配视图</translation>
     </message>
     <message>
+        <location line="-378" />
         <source>最近文件</source>
         <translation>最近文件</translation>
     </message>
@@ -634,18 +717,18 @@
     </message>
     <message>
         <location line="+1" />
-        <location line="+1023" />
+        <location line="+1028" />
         <source>克隆选中</source>
         <translation>克隆选中</translation>
     </message>
     <message>
-        <location line="-1022" />
-        <location line="+1027" />
+        <location line="-1027" />
+        <location line="+1032" />
         <source>克隆当前平板</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="-893" />
+        <location line="-898" />
         <source>编辑 / 视图 / 帮助</source>
         <translation type="unfinished" />
     </message>
@@ -687,7 +770,7 @@
     <message>
         <location line="+1" />
         <source>VFA</source>
-        <translation type="unfinished" />
+        <translation>VFA</translation>
     </message>
     <message>
         <location line="+1" />
@@ -750,61 +833,74 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+39" />
         <source>清空最近文件</source>
         <translation>清空最近文件</translation>
     </message>
     <message>
+        <location line="+19" />
         <source>项目另存为...</source>
         <translation>项目另存为...</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>导入</source>
         <translation>导入</translation>
     </message>
     <message>
+        <location line="+3" />
         <source>Import 3MF</source>
         <translation>导入 3MF</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>3MF 文件 (*.3mf)</source>
         <translation>3MF 文件 (*.3mf)</translation>
     </message>
     <message>
+        <location line="+4" />
         <source>Import STL</source>
         <translation>导入 STL</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>STL 文件 (*.stl)</source>
         <translation>STL 文件 (*.stl)</translation>
     </message>
     <message>
+        <location line="+4" />
         <source>Import OBJ</source>
         <translation>导入 OBJ</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>OBJ 文件 (*.obj)</source>
         <translation>OBJ 文件 (*.obj)</translation>
     </message>
     <message>
+        <location line="+4" />
         <source>Import STEP</source>
         <translation>导入 STEP</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>STEP 文件 (*.step *.stp)</source>
         <translation>STEP 文件 (*.step *.stp)</translation>
     </message>
     <message>
+        <location line="+4" />
         <source>Import AMF</source>
         <translation>导入 AMF</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>AMF 文件 (*.amf)</source>
         <translation>AMF 文件 (*.amf)</translation>
     </message>
     <message>
         <location line="+8" />
         <source>Import Zip Archive</source>
-        <translation type="unfinished" />
+        <translation>导入 ZIP 压缩包</translation>
     </message>
     <message>
         <location line="+9" />
@@ -812,10 +908,12 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+7" />
         <source>导出</source>
         <translation>导出</translation>
     </message>
     <message>
+        <location line="+3" />
         <source>Export G-code</source>
         <translation>导出 G-code</translation>
     </message>
@@ -825,14 +923,7 @@
         <translation type="unfinished" />
     </message>
     <message>
-        <source>Export All Plate G-code</source>
-        <translation>导出所有盘 G-code</translation>
-    </message>
-    <message>
-        <source>Export 3MF</source>
-        <translation>导出 3MF</translation>
-    </message>
-    <message>
+        <location line="+20" />
         <source>Export Model</source>
         <translation>导出模型</translation>
     </message>
@@ -942,23 +1033,46 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-1321" />
+        <location line="+1013" />
         <source>剪切</source>
         <translation>剪切</translation>
     </message>
     <message>
+        <location line="-1012" />
+        <location line="+1017" />
         <source>复制</source>
         <translation>复制</translation>
     </message>
     <message>
+        <location line="-1016" />
+        <location line="+1021" />
         <source>粘贴</source>
         <translation>粘贴</translation>
     </message>
     <message>
+        <location line="-1020" />
+        <location line="+1041" />
         <source>删除选中</source>
         <translation>删除选中</translation>
     </message>
     <message>
-        <location line="-73" />
+        <location line="-113" />
+        <source>导出各盘 G-code 到文件夹</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+5" />
+        <source>导出全部盘切片文件 (.gcode.3mf)</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+5" />
+        <source>导出项目 3MF...</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+30" />
         <source>导出预设包...</source>
         <translation type="unfinished" />
     </message>
@@ -973,26 +1087,32 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+5" />
         <source>全选</source>
         <translation>全选</translation>
     </message>
     <message>
+        <location line="+4" />
         <source>取消选择</source>
         <translation>取消选择</translation>
     </message>
     <message>
+        <location line="+5" />
         <source>反向选择</source>
         <translation>反向选择</translation>
     </message>
     <message>
+        <location line="+19" />
         <source>视图</source>
         <translation>视图</translation>
     </message>
     <message>
+        <location line="+44" />
         <source>重置视图</source>
         <translation>重置视图</translation>
     </message>
     <message>
+        <location line="+89" />
         <source>偏好设置</source>
         <translation>偏好设置</translation>
     </message>
@@ -1027,30 +1147,37 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+9" />
         <source>Calibration</source>
         <translation>校准</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>Calibration Center</source>
         <translation>校准中心</translation>
     </message>
     <message>
+        <location line="+5" />
         <source>Flow Dynamics</source>
         <translation>流量动态</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>Flow Rate</source>
         <translation>流量</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>Temp Tower</source>
         <translation>温度塔</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>Hardware calibration pending</source>
         <translation>硬件校准待处理</translation>
     </message>
     <message>
+        <location line="+41" />
         <source>About</source>
         <translation>关于</translation>
     </message>
@@ -1058,47 +1185,49 @@
 <context>
     <name>BackendContext</name>
     <message>
+        <location filename="../src/qml_gui/BackendContext.cpp" line="+588" />
         <source>导入失败</source>
         <translation>导入失败</translation>
     </message>
     <message>
+        <location line="+176" />
         <source>切片失败</source>
         <translation>切片失败</translation>
     </message>
     <message>
-        <location line="-355" />
+        <location line="-380" />
         <source>发送到打印机失败: %1</source>
         <translation type="unfinished" />
     </message>
     <message>
         <location line="+20" />
         <source>%1 objects selected</source>
-        <translation type="unfinished" />
+        <translation>已选 %1 个对象</translation>
     </message>
     <message>
-        <location line="+237" />
-        <location filename="../src/qml_gui/BackendDialogRouter.cpp" line="+642" />
+        <location line="+259" />
+        <location filename="../src/qml_gui/BackendDialogRouter.cpp" line="+656" />
         <source>项目保存失败</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+16" />
+        <location line="+17" />
         <source>Project backup saved: %1</source>
-        <translation type="unfinished" />
+        <translation>项目备份已保存：%1</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Auto backup</source>
-        <translation type="unfinished" />
+        <translation>自动备份</translation>
     </message>
     <message>
         <location line="+2" />
-        <location filename="../src/qml_gui/BackendDialogRouter.cpp" line="-262" />
+        <location filename="../src/qml_gui/BackendDialogRouter.cpp" line="-276" />
         <source>Project backup failed</source>
-        <translation type="unfinished" />
+        <translation>项目备份失败</translation>
     </message>
     <message>
-        <location line="+9" />
+        <location line="+11" />
         <source>模型已导出到: %1</source>
         <translation type="unfinished" />
     </message>
@@ -1125,12 +1254,12 @@
     <message>
         <location line="+18" />
         <source>%1 object(s) with zero volume were removed.</source>
-        <translation type="unfinished" />
+        <translation>已移除 %1 个零体积对象。</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Objects with zero volume removed</source>
-        <translation type="unfinished" />
+        <translation>已移除零体积对象</translation>
     </message>
     <message>
         <location line="+36" />
@@ -1150,54 +1279,67 @@
     <message>
         <location line="+2" />
         <source>Export failed</source>
-        <translation type="unfinished" />
+        <translation>导出失败</translation>
     </message>
     <message>
         <location line="+28" />
         <source>Project was saved by %1. Some settings may differ from this version.</source>
-        <translation type="unfinished" />
+        <translation>项目由 %1 保存。部分设置可能与当前版本不同。</translation>
     </message>
     <message>
+        <location line="+427" />
         <source>Export G-code</source>
         <translation>导出 G-code</translation>
     </message>
     <message>
+        <location line="+13" />
         <source>Save Project</source>
         <translation>保存项目</translation>
     </message>
     <message>
+        <location line="+5" />
         <source>busy</source>
         <translation>忙碌</translation>
     </message>
     <message>
+        <location line="-628" />
         <source>项目已保存到: %1</source>
         <translation>项目已保存到: %1</translation>
     </message>
     <message>
+        <location filename="../src/qml_gui/NotificationViewModel.cpp" line="+606" />
         <source>切片中</source>
         <translation>切片中</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>正在切片... %1%</source>
         <translation>正在切片... %1%</translation>
     </message>
     <message>
+        <location line="+1" />
+        <location line="+74" />
         <source>%1... %2%</source>
         <translation>%1... %2%</translation>
     </message>
     <message>
+        <location line="-56" />
         <source>切片完成</source>
         <translation>切片完成</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>切片已完成，可以预览或导出 G-code</source>
         <translation>切片已完成，可以预览或导出 G-code</translation>
     </message>
     <message>
+        <location line="+13" />
         <source>已导出到: %1</source>
         <translation>已导出到: %1</translation>
     </message>
     <message>
+        <location filename="../src/qml_gui/BackendContext.cpp" line="+38" />
+        <location filename="../src/qml_gui/NotificationViewModel.cpp" line="+1" />
         <source>导出完成</source>
         <translation>导出完成</translation>
     </message>
@@ -1217,10 +1359,12 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+225" />
         <source>导出中</source>
         <translation>导出中</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>正在导出 G-code...</source>
         <translation>正在导出 G-code...</translation>
     </message>
@@ -1235,54 +1379,67 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+11" />
         <source>工作区警告</source>
         <translation>工作区警告</translation>
     </message>
     <message>
+        <location line="+6" />
         <source>工作区错误</source>
         <translation>工作区错误</translation>
     </message>
     <message>
+        <location line="+6" />
         <source>验证错误</source>
         <translation>验证错误</translation>
     </message>
     <message>
+        <location line="+5" />
         <source>验证警告</source>
         <translation>验证警告</translation>
     </message>
     <message>
+        <location line="+10" />
         <source>排列中</source>
         <translation>排列中</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>正在自动排列... %1%</source>
         <translation>正在自动排列... %1%</translation>
     </message>
     <message>
+        <location line="+65" />
         <source>层高越小打印越精细，但耗时越长。常用范围: 0.1mm - 0.3mm。</source>
         <translation>层高越小打印越精细，但耗时越长。常用范围: 0.1mm - 0.3mm。</translation>
     </message>
     <message>
+        <location line="+3" />
         <source>填充密度影响模型强度和重量。20% 适合大多数场景，100% 为实心。</source>
         <translation>填充密度影响模型强度和重量。20% 适合大多数场景，100% 为实心。</translation>
     </message>
     <message>
+        <location line="+3" />
         <source>悬空角度超过 45° 的部分需要支撑。合理使用支撑可以提升打印质量。</source>
         <translation>悬空角度超过 45° 的部分需要支撑。合理使用支撑可以提升打印质量。</translation>
     </message>
     <message>
+        <location line="+3" />
         <source>打印速度越快效率越高，但可能影响表面质量。建议先慢后快测试。</source>
         <translation>打印速度越快效率越高，但可能影响表面质量。建议先慢后快测试。</translation>
     </message>
     <message>
+        <location line="+3" />
         <source>Brim（裙边）可以增加模型与热床的附着力，防止翘边。</source>
         <translation>Brim（裙边）可以增加模型与热床的附着力，防止翘边。</translation>
     </message>
     <message>
+        <location line="+70" />
         <source>你知道吗</source>
         <translation>你知道吗</translation>
     </message>
     <message>
+        <location filename="../src/qml_gui/ThemeViewModel.cpp" line="+229" />
         <source>未命名</source>
         <translation>未命名</translation>
     </message>
@@ -1356,26 +1513,26 @@
     <message>
         <location line="+64" />
         <source>There is 1 config imported.</source>
-        <translation type="unfinished" />
+        <translation>已导入 1 个配置。</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Import result</source>
-        <translation type="unfinished" />
+        <translation>导入结果</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Config import failed: %1</source>
-        <translation type="unfinished" />
+        <translation>配置导入失败：%1</translation>
     </message>
     <message>
         <location line="+82" />
-        <location line="+46" />
+        <location line="+54" />
         <source>切片/任务进行中，暂无法保存项目</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+42" />
+        <location line="+48" />
         <source>保存任务进行中，已忽略本次保存</source>
         <translation type="unfinished" />
     </message>
@@ -1383,6 +1540,7 @@
 <context>
     <name>BedShapeDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/BedShapeDialog.qml" line="+38" />
         <source>热床形状设置</source>
         <translation>热床形状设置</translation>
     </message>
@@ -1397,18 +1555,22 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+40" />
         <source>热床形状</source>
         <translation>热床形状</translation>
     </message>
     <message>
+        <location line="+10" />
         <source>矩形</source>
         <translation>矩形</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>圆形</source>
         <translation>圆形</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>自定义</source>
         <translation>自定义</translation>
     </message>
@@ -1418,6 +1580,7 @@
         <translation>设置</translation>
     </message>
     <message>
+        <location line="+14" />
         <source>尺寸</source>
         <translation>尺寸</translation>
     </message>
@@ -1448,6 +1611,7 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+20" />
         <source>直径</source>
         <translation>直径</translation>
     </message>
@@ -1489,6 +1653,7 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+229" />
         <source>从 STL 导入</source>
         <translation>从 STL 导入</translation>
     </message>
@@ -1511,10 +1676,12 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+35" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
     <message>
+        <location line="+6" />
         <source>确定</source>
         <translation>确定</translation>
     </message>
@@ -1527,14 +1694,19 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+20" />
         <source>清空校准历史</source>
         <translation>清空校准历史</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>确定要清空所有校准历史记录吗？此操作不可撤销。</source>
         <translation>确定要清空所有校准历史记录吗？此操作不可撤销。</translation>
     </message>
     <message>
+        <location line="+2" />
+        <location line="+89" />
+        <location line="+122" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
@@ -1578,7 +1750,7 @@
     <message>
         <location line="-328" />
         <source>0 &lt; K &lt; 2.0</source>
-        <translation type="unfinished" />
+        <translation>0 &lt; K &lt; 2.0</translation>
     </message>
     <message>
         <location line="+25" />
@@ -1621,6 +1793,7 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+169" />
         <source>暂无校准历史记录</source>
         <translation>暂无校准历史记录</translation>
     </message>
@@ -1647,16 +1820,17 @@
     <message>
         <location line="+74" />
         <source>Flow: %1</source>
-        <translation type="unfinished" />
+        <translation>流量：%1</translation>
     </message>
     <message>
+        <location line="+5" />
         <source>喷嘴: %1mm</source>
         <translation>喷嘴: %1mm</translation>
     </message>
     <message>
         <location line="+34" />
         <source>--</source>
-        <translation type="unfinished" />
+        <translation>--</translation>
     </message>
     <message>
         <location line="+13" />
@@ -1679,10 +1853,13 @@
         <translation>编辑</translation>
     </message>
     <message>
+        <location line="+26" />
         <source>共 %1 条记录</source>
         <translation>共 %1 条记录</translation>
     </message>
     <message>
+        <location line="-580" />
+        <location line="+592" />
         <source>清空</source>
         <translation>清空</translation>
     </message>
@@ -1690,6 +1867,7 @@
 <context>
     <name>CalibrationDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/CalibrationDialog.qml" line="+80" />
         <source>校准</source>
         <translation>校准</translation>
     </message>
@@ -1750,50 +1928,62 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+23" />
         <source>校准进行中，请勿移动打印机…</source>
         <translation>校准进行中，请勿移动打印机…</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>校准完成！</source>
         <translation>校准完成！</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>进度</source>
         <translation>进度</translation>
     </message>
     <message>
+        <location line="-222" />
         <source>微型激光雷达校准</source>
         <translation>微型激光雷达校准</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>热床调平</source>
         <translation>热床调平</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>振动补偿</source>
         <translation>振动补偿</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>电机降噪</source>
         <translation>电机降噪</translation>
     </message>
     <message>
+        <location line="+228" />
         <source>校准范围</source>
         <translation>校准范围</translation>
     </message>
     <message>
+        <location line="+6" />
         <source>编辑扫描范围（起始 / 结束 / 步长），覆盖默认值</source>
         <translation>编辑扫描范围（起始 / 结束 / 步长），覆盖默认值</translation>
     </message>
     <message>
+        <location line="+14" />
         <source>起始</source>
         <translation>起始</translation>
     </message>
     <message>
+        <location line="+25" />
         <source>结束</source>
         <translation>结束</translation>
     </message>
     <message>
+        <location line="+25" />
         <source>步长</source>
         <translation>步长</translation>
     </message>
@@ -1801,66 +1991,82 @@
 <context>
     <name>CalibrationPage</name>
     <message>
+        <location filename="../src/qml_gui/pages/CalibrationPage.qml" line="+201" />
         <source>Calibration Center</source>
         <translation>校准中心</translation>
     </message>
     <message>
+        <location line="+28" />
         <source>历史记录</source>
         <translation>历史记录</translation>
     </message>
     <message>
+        <location line="+25" />
         <source>All</source>
         <translation>全部</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Slice Calibration</source>
         <translation>切片校准</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Hardware Calibration</source>
         <translation>硬件校准</translation>
     </message>
     <message>
+        <location line="+63" />
         <source>SLICE CALIBRATION</source>
         <translation>切片校准</translation>
     </message>
     <message>
+        <location line="+182" />
         <source>In Progress</source>
         <translation>进行中</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Completed</source>
         <translation>已完成</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Failed</source>
         <translation>失败</translation>
     </message>
     <message>
+        <location line="+66" />
         <source>Calibration Steps</source>
         <translation>校准步骤</translation>
     </message>
     <message>
+        <location line="+74" />
         <source>Step %1: %2</source>
         <translation>步骤 %1：%2</translation>
     </message>
     <message>
+        <location line="+4" />
         <source>Calibration Complete</source>
         <translation>校准完成</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>Step 1: %1</source>
         <translation>步骤 1：%1</translation>
     </message>
     <message>
+        <location line="+14" />
         <source>Calibration finished successfully. Results have been saved.</source>
         <translation>校准成功完成。结果已保存。</translation>
     </message>
     <message>
+        <location line="+23" />
         <source>K 值</source>
         <translation>K 值</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>Pressure Advance</source>
         <translation>压力推进</translation>
     </message>
@@ -1870,10 +2076,12 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+32" />
         <source>N 值</source>
         <translation>N 值</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>Nozzle Diameter</source>
         <translation>喷嘴直径</translation>
     </message>
@@ -1883,14 +2091,17 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+51" />
         <source>校准结果</source>
         <translation>校准结果</translation>
     </message>
     <message>
+        <location line="+15" />
         <source>尚未获得校准结果，请先完成校准步骤</source>
         <translation>尚未获得校准结果，请先完成校准步骤</translation>
     </message>
     <message>
+        <location line="+16" />
         <source>保存到预设</source>
         <translation>保存到预设</translation>
     </message>
@@ -1900,38 +2111,47 @@
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+5" />
         <source>保存到历史</source>
         <translation>保存到历史</translation>
     </message>
     <message>
+        <location line="+33" />
         <source>耗材预设</source>
         <translation>耗材预设</translation>
     </message>
     <message>
+        <location line="+112" />
         <source>Progress</source>
         <translation>进度</translation>
     </message>
     <message>
+        <location line="+46" />
         <source>Preview area - connect printer to see real data</source>
         <translation>预览区域 - 连接打印机以查看实时数据</translation>
     </message>
     <message>
+        <location line="+23" />
         <source>Cancel Calibration</source>
         <translation>取消校准</translation>
     </message>
     <message>
+        <location line="+3" />
         <source>Unavailable</source>
         <translation>不可用</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>Recalibrate</source>
         <translation>重新校准</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Start Calibration</source>
         <translation>开始校准</translation>
     </message>
     <message>
+        <location line="+23" />
         <source>Reset Parameters</source>
         <translation>重置参数</translation>
     </message>
@@ -2914,7 +3134,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>ConfigViewModel</name>
     <message>
-        <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="+831" />
+        <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="+832" />
         <source>黄铜</source>
         <translation type="unfinished" />
     </message>
@@ -2962,29 +3182,29 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <location line="+46" />
         <location line="+69" />
         <source>Preset service is unavailable.</source>
-        <translation type="unfinished" />
+        <translation>预设服务不可用。</translation>
     </message>
     <message>
         <location line="-530" />
         <source>Failed to create custom printer preset "%1".</source>
-        <translation type="unfinished" />
+        <translation>创建自定义打印机预设 "%1" 失败。</translation>
     </message>
     <message>
         <location line="+67" />
         <location line="+310" />
         <location line="+51" />
         <source>Unsupported preset category.</source>
-        <translation type="unfinished" />
+        <translation>不支持的预设类别。</translation>
     </message>
     <message>
         <location line="-348" />
         <source>The selected parent preset no longer exists.</source>
-        <translation type="unfinished" />
+        <translation>所选父预设已不存在。</translation>
     </message>
     <message>
         <location line="+5" />
         <source>The selected parent belongs to another preset category.</source>
-        <translation type="unfinished" />
+        <translation>所选父预设属于其他预设类别。</translation>
     </message>
     <message>
         <location line="+13" />
@@ -2992,13 +3212,13 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <location line="+51" />
         <location line="+100" />
         <source>Preset name cannot be empty.</source>
-        <translation type="unfinished" />
+        <translation>预设名称不能为空。</translation>
     </message>
     <message>
         <location line="-432" />
         <location line="+39" />
         <source>A preset with this name already exists.</source>
-        <translation type="unfinished" />
+        <translation>此名称的预设已存在。</translation>
     </message>
     <message>
         <location line="-34" />
@@ -3006,7 +3226,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <location line="+250" />
         <location line="+52" />
         <source>Failed to save preset '%1' to disk.</source>
-        <translation type="unfinished" />
+        <translation>预设 '%1' 保存到磁盘失败。</translation>
     </message>
     <message>
         <location line="-57" />
@@ -3014,28 +3234,28 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <location line="+31" />
         <location line="+74" />
         <source>This preset is built-in or read-only.</source>
-        <translation type="unfinished" />
+        <translation>此预设为内置或只读。</translation>
     </message>
     <message>
         <location line="-79" />
         <location line="+74" />
         <source>Preset does not belong to the selected category.</source>
-        <translation type="unfinished" />
+        <translation>预设不属于所选类别。</translation>
     </message>
     <message>
         <location line="-64" />
         <source>Presets inherited by other presets cannot be deleted.</source>
-        <translation type="unfinished" />
+        <translation>被其他预设继承的预设不能删除。</translation>
     </message>
     <message>
         <location line="+74" />
         <source>A preset inherited by other presets cannot be renamed.</source>
-        <translation type="unfinished" />
+        <translation>被其他预设继承的预设不能重命名。</translation>
     </message>
     <message>
         <location line="+7" />
         <source>A preset with this name already exists or could not be saved.</source>
-        <translation type="unfinished" />
+        <translation>此名称的预设已存在或无法保存。</translation>
     </message>
     <message>
         <location line="+364" />
@@ -3045,22 +3265,22 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+10" />
         <source>The selected printer preset is unavailable.</source>
-        <translation type="unfinished" />
+        <translation>所选打印机预设不可用。</translation>
     </message>
     <message>
         <location line="+16" />
         <source>The selected filament preset is unavailable.</source>
-        <translation type="unfinished" />
+        <translation>所选耗材预设不可用。</translation>
     </message>
     <message>
-        <location line="+196" />
+        <location line="+273" />
         <source>默认</source>
         <translation>默认</translation>
     </message>
     <message>
         <location line="+108" />
         <source>The selected print preset is unavailable.</source>
-        <translation type="unfinished" />
+        <translation>所选工艺预设不可用。</translation>
     </message>
 </context>
 <context>
@@ -3071,6 +3291,8 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+176" />
+        <location line="+382" />
         <source>选择打印机</source>
         <translation>选择打印机</translation>
     </message>
@@ -3304,22 +3526,27 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-413" />
         <source>喷嘴直径:</source>
         <translation>喷嘴直径:</translation>
     </message>
     <message>
+        <location line="+115" />
         <source>打印机:</source>
         <translation>打印机:</translation>
     </message>
     <message>
+        <location line="-577" />
         <source>上一步</source>
         <translation>上一步</translation>
     </message>
     <message>
+        <location line="+15" />
         <source>完成</source>
         <translation>完成</translation>
     </message>
     <message>
+        <location line="-8" />
         <source>下一步</source>
         <translation>下一步</translation>
     </message>
@@ -3327,10 +3554,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>ConfirmDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/ConfirmDialog.qml" line="+44" />
         <source>确定</source>
         <translation>确定</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
@@ -3379,18 +3608,23 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>CreatePresetsDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/CreatePresetsDialog.qml" line="+56" />
         <source>创建预设</source>
         <translation>创建预设</translation>
     </message>
     <message>
+        <location line="+730" />
         <source>范围：</source>
         <translation>范围：</translation>
     </message>
     <message>
+        <location line="+7" />
+        <location line="+414" />
         <source>打印机</source>
         <translation>打印机</translation>
     </message>
     <message>
+        <location line="-414" />
         <source>工艺</source>
         <translation>工艺</translation>
     </message>
@@ -3400,22 +3634,30 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>耗材</translation>
     </message>
     <message>
+        <location line="+34" />
         <source>继承自：</source>
         <translation>继承自：</translation>
     </message>
     <message>
+        <location line="+23" />
         <source>名称：</source>
         <translation>名称：</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>输入预设名称</source>
         <translation>输入预设名称</translation>
     </message>
     <message>
+        <location line="+5" />
         <source>该名称的预设已存在</source>
         <translation>该名称的预设已存在</translation>
     </message>
     <message>
+        <location line="-650" />
+        <location line="+8" />
+        <location line="+466" />
+        <location line="+66" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
@@ -3564,6 +3806,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>mm</translation>
     </message>
     <message>
+        <location line="+13" />
         <source>创建</source>
         <translation>创建</translation>
     </message>
@@ -3869,19 +4112,22 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>CustomGcodeDialog</name>
     <message>
+        <location filename="../src/qml_gui/components/CustomGcodeDialog.qml" line="+17" />
         <source>Custom G-code</source>
         <translation>自定义 G-code</translation>
     </message>
     <message>
         <location line="+21" />
         <source>Enter Custom G-code used on current layer:</source>
-        <translation type="unfinished" />
+        <translation>输入当前层使用的自定义 G-code：</translation>
     </message>
     <message>
+        <location line="+56" />
         <source>Cancel</source>
         <translation>取消</translation>
     </message>
     <message>
+        <location line="-9" />
         <source>OK</source>
         <translation>确定</translation>
     </message>
@@ -3915,6 +4161,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>EditGCodeDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/EditGCodeDialog.qml" line="+37" />
         <source>编辑自定义 G-code</source>
         <translation>编辑自定义 G-code</translation>
     </message>
@@ -3954,58 +4201,72 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>打印机设置</translation>
     </message>
     <message>
+        <location line="+271" />
         <source>内置占位符（双击项添加到 G-code）：</source>
         <translation>内置占位符（双击项添加到 G-code）：</translation>
     </message>
     <message>
+        <location line="+39" />
         <source>搜索 G-code 占位符...</source>
         <translation>搜索 G-code 占位符...</translation>
     </message>
     <message>
+        <location line="+216" />
         <source>选择占位符</source>
         <translation>选择占位符</translation>
     </message>
     <message>
+        <location line="-53" />
         <source>将选中的占位符添加到 G-code</source>
         <translation>将选中的占位符添加到 G-code</translation>
     </message>
     <message>
+        <location line="+25" />
         <source>在此编辑自定义 G-code...</source>
         <translation>在此编辑自定义 G-code...</translation>
     </message>
     <message>
+        <location line="+81" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
     <message>
+        <location line="-9" />
         <source>确定</source>
         <translation>确定</translation>
     </message>
     <message>
+        <location line="-580" />
         <source>切片状态</source>
         <translation>切片状态</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>打印统计</source>
         <translation>打印统计</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>对象信息</source>
         <translation>对象信息</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>尺寸</source>
         <translation>尺寸</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>温度</source>
         <translation>温度</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>时间戳</source>
         <translation>时间戳</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>预设参数</source>
         <translation>预设参数</translation>
     </message>
@@ -4015,17 +4276,17 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="+1083" />
         <source>Text volume updated</source>
-        <translation type="unfinished" />
+        <translation>文字部件已更新</translation>
     </message>
     <message>
         <location line="+81" />
         <source>Simplify preview: %1 triangles</source>
-        <translation type="unfinished" />
+        <translation>简化预览：%1 个三角形</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Simplify preview failed</source>
-        <translation type="unfinished" />
+        <translation>简化预览失败</translation>
     </message>
     <message>
         <location line="+125" />
@@ -4057,17 +4318,17 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+96" />
         <source>SVG import failed</source>
-        <translation type="unfinished" />
+        <translation>SVG 导入失败</translation>
     </message>
     <message>
         <location line="+11" />
         <source>SVG placed on bed</source>
-        <translation type="unfinished" />
+        <translation>SVG 已放置到平台</translation>
     </message>
     <message>
         <location line="+16" />
         <source>Cut requires exactly one selected object</source>
-        <translation type="unfinished" />
+        <translation>切割需要选择恰好一个对象</translation>
     </message>
     <message>
         <location filename="../src/core/viewmodels/editor/EditorObjectActions.cpp" line="+36" />
@@ -4082,7 +4343,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+36" />
         <source>Orient</source>
-        <translation type="unfinished" />
+        <translation>定向</translation>
     </message>
     <message>
         <location line="+18" />
@@ -4107,7 +4368,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+8" />
         <source>Split to objects</source>
-        <translation type="unfinished" />
+        <translation>拆分到对象</translation>
     </message>
     <message>
         <location line="+10" />
@@ -4121,12 +4382,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     </message>
     <message>
         <location line="+38" />
-        <location line="+1259" />
+        <location line="+1294" />
         <source>网格修复完成</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="-1255" />
+        <location line="-1290" />
         <source>网格修复失败</source>
         <translation type="unfinished" />
     </message>
@@ -4184,7 +4445,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+6" />
         <source>Merge parts to an object</source>
-        <translation type="unfinished" />
+        <translation>合并部件为一个对象</translation>
     </message>
     <message>
         <location line="+19" />
@@ -4199,7 +4460,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+6" />
         <source>Mesh boolean</source>
-        <translation type="unfinished" />
+        <translation>网格布尔运算</translation>
     </message>
     <message>
         <location line="+28" />
@@ -4224,56 +4485,67 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+46" />
         <source>Set Number of Instances</source>
-        <translation type="unfinished" />
+        <translation>设置实例数量</translation>
     </message>
     <message>
         <location line="+63" />
-        <location filename="../src/core/viewmodels/editor/EditorWorkspaceActions.cpp" line="+882" />
+        <location filename="../src/core/viewmodels/editor/EditorWorkspaceActions.cpp" line="+1023" />
         <source>No free space left on the plate for another copy</source>
-        <translation type="unfinished" />
+        <translation>盘上没有足够空间放置另一个副本</translation>
     </message>
     <message>
         <location line="+10" />
         <source>Fill bed</source>
-        <translation type="unfinished" />
+        <translation>铺满平台</translation>
     </message>
     <message>
         <location line="+13" />
         <source>Array object</source>
-        <translation type="unfinished" />
+        <translation>阵列对象</translation>
     </message>
     <message>
         <location line="+45" />
         <source>Split to parts</source>
-        <translation type="unfinished" />
+        <translation>拆分到部件</translation>
     </message>
     <message>
         <location line="+28" />
         <source>Select at least one object to export</source>
-        <translation type="unfinished" />
+        <translation>请至少选择一个对象导出</translation>
     </message>
     <message>
         <location line="+7" />
         <location line="+30" />
         <source>Export completed</source>
-        <translation type="unfinished" />
+        <translation>导出完成</translation>
     </message>
     <message>
         <location line="-6" />
         <source>Nothing to export</source>
-        <translation type="unfinished" />
+        <translation>没有可导出内容</translation>
     </message>
     <message>
         <location line="+21" />
         <location line="+34" />
-        <location line="+69" />
+        <location line="+31" />
+        <location line="+73" />
         <source>Import</source>
-        <translation type="unfinished" />
+        <translation>导入</translation>
     </message>
     <message>
-        <location line="-53" />
+        <location line="-88" />
         <source>Dropped %1 file(s) imported</source>
-        <translation type="unfinished" />
+        <translation>已导入拖放的 %1 个文件</translation>
+    </message>
+    <message>
+        <location line="+34" />
+        <source>Imported %1 of %2 file(s); skipped %3</source>
+        <translation>已导入 %1/%2 个文件；跳过 %3 个</translation>
+    </message>
+    <message>
+        <location line="+1" />
+        <source>Imported %1 file(s)</source>
+        <translation>已导入 %1 个文件</translation>
     </message>
     <message>
         <location line="+137" />
@@ -4283,27 +4555,27 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+49" />
         <source>Convert units</source>
-        <translation type="unfinished" />
+        <translation>转换单位</translation>
     </message>
     <message>
         <location line="+58" />
         <source>No process settings are overridden on this selection</source>
-        <translation type="unfinished" />
+        <translation>此选区没有被覆盖的工艺设置</translation>
     </message>
     <message>
         <location line="+6" />
         <source>Process settings copied</source>
-        <translation type="unfinished" />
+        <translation>工艺设置已复制</translation>
     </message>
     <message>
         <location line="+12" />
         <source>Select a part to paste part process settings</source>
-        <translation type="unfinished" />
+        <translation>请选择一个部件以粘贴部件工艺设置</translation>
     </message>
     <message>
         <location line="+10" />
         <source>Process settings pasted</source>
-        <translation type="unfinished" />
+        <translation>工艺设置已粘贴</translation>
     </message>
     <message>
         <location line="+50" />
@@ -4313,12 +4585,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+85" />
         <source>Delete filament</source>
-        <translation type="unfinished" />
+        <translation>删除耗材</translation>
     </message>
     <message>
         <location line="+0" />
         <source>Merge filaments</source>
-        <translation type="unfinished" />
+        <translation>合并耗材</translation>
     </message>
     <message>
         <location line="+11" />
@@ -4412,60 +4684,60 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../src/core/viewmodels/editor/EditorSceneSelection.cpp" line="+1633" />
+        <location filename="../src/core/viewmodels/editor/EditorSceneSelection.cpp" line="+1638" />
         <source>Set Printable</source>
-        <translation type="unfinished" />
+        <translation>设置可打印</translation>
     </message>
     <message>
         <location filename="../src/core/viewmodels/editor/EditorTransformGizmo.cpp" line="-1535" />
         <source>Move object (assembly)</source>
-        <translation type="unfinished" />
+        <translation>移动对象（装配）</translation>
     </message>
     <message>
         <location line="+32" />
         <source>Move volume</source>
-        <translation type="unfinished" />
+        <translation>移动部件</translation>
     </message>
     <message>
         <location line="+0" />
         <source>Move object</source>
-        <translation type="unfinished" />
+        <translation>移动对象</translation>
     </message>
     <message>
         <location line="+196" />
         <source>Rotate object (assembly)</source>
-        <translation type="unfinished" />
+        <translation>旋转对象（装配）</translation>
     </message>
     <message>
         <location line="+29" />
         <source>Rotate volume</source>
-        <translation type="unfinished" />
+        <translation>旋转部件</translation>
     </message>
     <message>
         <location line="+0" />
         <source>Rotate object</source>
-        <translation type="unfinished" />
+        <translation>旋转对象</translation>
     </message>
     <message>
         <location line="+178" />
         <source>Scale object (assembly)</source>
-        <translation type="unfinished" />
+        <translation>缩放对象（装配）</translation>
     </message>
     <message>
         <location line="+29" />
         <source>Scale volume</source>
-        <translation type="unfinished" />
+        <translation>缩放部件</translation>
     </message>
     <message>
         <location line="+0" />
         <source>Scale object</source>
-        <translation type="unfinished" />
+        <translation>缩放对象</translation>
     </message>
     <message>
         <location line="+206" />
         <location line="+6" />
         <source>Reset rotation</source>
-        <translation type="unfinished" />
+        <translation>重置旋转</translation>
     </message>
     <message>
         <location line="+25" />
@@ -4476,32 +4748,32 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+250" />
         <source>Set position</source>
-        <translation type="unfinished" />
+        <translation>设置位置</translation>
     </message>
     <message>
         <location line="+29" />
         <source>Set orientation</source>
-        <translation type="unfinished" />
+        <translation>设置方向</translation>
     </message>
     <message>
         <location line="+33" />
         <source>Set absolute orientation</source>
-        <translation type="unfinished" />
+        <translation>设置绝对方向</translation>
     </message>
     <message>
         <location line="+41" />
         <source>Set size</source>
-        <translation type="unfinished" />
+        <translation>设置尺寸</translation>
     </message>
     <message>
         <location line="+31" />
         <source>Reset transform</source>
-        <translation type="unfinished" />
+        <translation>重置变换</translation>
     </message>
     <message>
         <location line="+343" />
         <source>Placed on face (Gizmo)</source>
-        <translation type="unfinished" />
+        <translation>已贴合平面（工具）</translation>
     </message>
     <message>
         <location line="+15" />
@@ -4511,12 +4783,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+5" />
         <source>Cut failed</source>
-        <translation type="unfinished" />
+        <translation>切割失败</translation>
     </message>
     <message>
         <location line="+17" />
         <source>Object cut</source>
-        <translation type="unfinished" />
+        <translation>对象已切割</translation>
     </message>
     <message>
         <location line="+24" />
@@ -4531,7 +4803,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+13" />
         <source>_upper</source>
-        <translation type="unfinished" />
+        <translation>_上部</translation>
     </message>
     <message>
         <location line="+23" />
@@ -4539,32 +4811,47 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../src/core/viewmodels/editor/EditorWorkspaceActions.cpp" line="-797" />
+        <location filename="../src/core/viewmodels/editor/EditorWorkspaceActions.cpp" line="-937" />
         <source>Units converted</source>
-        <translation type="unfinished" />
+        <translation>单位已转换</translation>
     </message>
     <message>
         <location line="+95" />
         <source>Scale To Fit</source>
-        <translation type="unfinished" />
+        <translation>缩放以适应</translation>
     </message>
     <message>
         <location line="+18" />
         <source>Selection scaled to fit (x%1)</source>
-        <translation type="unfinished" />
+        <translation>所选对象已缩放以适应（x%1）</translation>
     </message>
     <message>
-        <location line="+37" />
+        <location line="+60" />
+        <source>Exporting sliced file: %1</source>
+        <translation>正在导出切片文件：%1</translation>
+    </message>
+    <message>
+        <location line="+49" />
+        <source>Exporting project 3MF: %1</source>
+        <translation>正在导出项目 3MF：%1</translation>
+    </message>
+    <message>
+        <location line="+17" />
+        <source>Project 3MF exported: %1</source>
+        <translation>项目 3MF 已导出：%1</translation>
+    </message>
+    <message>
+        <location line="+11" />
         <source>Sliced file exported: %1</source>
-        <translation type="unfinished" />
+        <translation>切片文件已导出：%1</translation>
     </message>
     <message>
-        <location line="+173" />
+        <location line="+172" />
         <source>压缩包导入正在进行中</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+44" />
+        <location line="+85" />
         <source>已从压缩包导入 %1 个模型</source>
         <translation type="unfinished" />
     </message>
@@ -4586,18 +4873,18 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+206" />
         <source>Arrangement cancelled</source>
-        <translation type="unfinished" />
+        <translation>排列已取消</translation>
     </message>
     <message>
         <location line="+7" />
         <location line="+17" />
         <source>Arrangement failed</source>
-        <translation type="unfinished" />
+        <translation>排列失败</translation>
     </message>
     <message>
         <location line="-7" />
         <source>Model changed while arranging — arrangement discarded</source>
-        <translation type="unfinished" />
+        <translation>排列期间模型发生变化——排列结果已丢弃</translation>
     </message>
     <message>
         <location line="+46" />
@@ -4607,14 +4894,14 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>摆放全部</translation>
     </message>
     <message>
-        <location line="+199" />
+        <location line="+203" />
         <source>Select one object to enable painted fuzzy skin</source>
-        <translation type="unfinished" />
+        <translation>请选择一个对象以启用涂抹模糊表面</translation>
     </message>
     <message>
         <location line="+20" />
         <source>Painted fuzzy skin enabled for this object</source>
-        <translation type="unfinished" />
+        <translation>已为此对象启用涂抹模糊表面</translation>
     </message>
     <message>
         <location line="+36" />
@@ -4659,10 +4946,10 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+1" />
         <source>Supertack</source>
-        <translation type="unfinished" />
+        <translation>Supertack</translation>
     </message>
     <message>
-        <location filename="../src/core/viewmodels/EditorViewModel.h" line="+2535" />
+        <location filename="../src/core/viewmodels/EditorViewModel.h" line="+2637" />
         <source>就绪</source>
         <translation>就绪</translation>
     </message>
@@ -4670,66 +4957,82 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>EnableLiteModeDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/EnableLiteModeDialog.qml" line="+18" />
         <source>预览模式设置</source>
         <translation>预览模式设置</translation>
     </message>
     <message>
+        <location line="+54" />
         <source>精简预览模式</source>
         <translation>精简预览模式</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>启用精简模式可隐藏内部填充结构，仅显示关键工具路径，显著提升预览响应速度。建议在内存较低的设备上启用。</source>
         <translation>启用精简模式可隐藏内部填充结构，仅显示关键工具路径，显著提升预览响应速度。建议在内存较低的设备上启用。</translation>
     </message>
     <message>
+        <location line="+28" />
         <source>模式对比</source>
         <translation>模式对比</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>功能</source>
         <translation>功能</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>完整模式</source>
         <translation>完整模式</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>精简模式</source>
         <translation>精简模式</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>外壳轮廓</source>
         <translation>外壳轮廓</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>内部填充</source>
         <translation>内部填充</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>支撑结构</source>
         <translation>支撑结构</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>工具路径</source>
         <translation>工具路径</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>移动路径</source>
         <translation>移动路径</translation>
     </message>
     <message>
+        <location line="+20" />
         <source>启用精简预览模式</source>
         <translation>启用精简预览模式</translation>
     </message>
     <message>
+        <location line="+11" />
         <source>可在设置中随时切换</source>
         <translation>可在设置中随时切换</translation>
     </message>
     <message>
+        <location line="+29" />
         <source>确定</source>
         <translation>确定</translation>
     </message>
     <message>
+        <location line="+13" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
@@ -4739,28 +5042,33 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location filename="../src/qml_gui/components/ErrorBanner.qml" line="+188" />
         <source>More</source>
-        <translation type="unfinished" />
+        <translation>更多</translation>
     </message>
 </context>
 <context>
     <name>ErrorToast</name>
     <message>
+        <location filename="../src/qml_gui/components/ErrorToast.qml" line="+522" />
         <source>文档</source>
         <translation>文档</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>不再提示</source>
         <translation>不再提示</translation>
     </message>
     <message>
+        <location line="+20" />
         <source>预览</source>
         <translation>预览</translation>
     </message>
     <message>
+        <location line="+12" />
         <source>导出</source>
         <translation>导出</translation>
     </message>
     <message>
+        <location line="+11" />
         <source>关闭</source>
         <translation>关闭</translation>
     </message>
@@ -4775,15 +5083,18 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-144" />
+        <location line="+121" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
     <message>
         <location line="-222" />
         <source>More</source>
-        <translation type="unfinished" />
+        <translation>更多</translation>
     </message>
     <message>
+        <location line="+228" />
         <source>确认</source>
         <translation>确认</translation>
     </message>
@@ -4791,6 +5102,9 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>ExportPresetBundleDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/ExportPresetBundleDialog.qml" line="+29" />
+        <location line="+370" />
+        <location line="+25" />
         <source>导出预设包</source>
         <translation>导出预设包</translation>
     </message>
@@ -4850,6 +5164,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-40" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
@@ -4857,34 +5172,42 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>FilamentGroupPopup</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/FilamentGroupPopup.qml" line="+119" />
         <source>耗材分组</source>
         <translation>耗材分组</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>为本盘选择耗材到喷嘴的映射方式。</source>
         <translation>为本盘选择耗材到喷嘴的映射方式。</translation>
     </message>
     <message>
+        <location line="+15" />
         <source>省耗材</source>
         <translation>省耗材</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>最小化冲刷量（自动推荐）。</source>
         <translation>最小化冲刷量（自动推荐）。</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>便利</source>
         <translation>便利</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>匹配 AMS 已装载耗材（自动推荐）。</source>
         <translation>匹配 AMS 已装载耗材（自动推荐）。</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>自定义</source>
         <translation>自定义</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>使用显式的每喷嘴耗材映射。</source>
         <translation>使用显式的每喷嘴耗材映射。</translation>
     </message>
@@ -4894,14 +5217,17 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+41" />
         <source>自动推荐映射（模式 %1）</source>
         <translation>自动推荐映射（模式 %1）</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>（无喷嘴）</source>
         <translation>（无喷嘴）</translation>
     </message>
     <message>
+        <location line="+17" />
         <source>关闭</source>
         <translation>关闭</translation>
     </message>
@@ -4952,6 +5278,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>FirmwareDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/FirmwareDialog.qml" line="+12" />
         <source>固件升级</source>
         <translation>固件升级</translation>
     </message>
@@ -4966,6 +5293,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+30" />
         <source>关闭</source>
         <translation>关闭</translation>
     </message>
@@ -4973,58 +5301,82 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>GLToolbars</name>
     <message>
+        <location filename="../src/qml_gui/components/GLToolbars.qml" line="+55" />
         <source>Backend unavailable</source>
         <translation>后端不可用</translation>
     </message>
     <message>
+        <location line="+156" />
         <source>Add plate</source>
         <translation>添加打印盘</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Maximum plate count reached</source>
         <translation>已达到最大打印盘数量</translation>
     </message>
     <message>
+        <location line="-66" />
+        <location line="+85" />
         <source>Arrange all objects</source>
         <translation>排列所有对象</translation>
     </message>
     <message>
+        <location line="+12" />
+        <location line="+9" />
+        <location line="+9" />
+        <location line="+9" />
+        <location line="+9" />
         <source>Select one or more objects</source>
         <translation>请选择一个或多个对象</translation>
     </message>
     <message>
+        <location line="+30" />
         <source>Move</source>
         <translation>移动</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Rotate</source>
         <translation>旋转</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Scale</source>
         <translation>缩放</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Place on face</source>
         <translation>贴合平面</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Cut</source>
         <translation>切割</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>Support painting</source>
         <translation>支撑绘制</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Seam painting</source>
         <translation>接缝绘制</translation>
     </message>
     <message>
+        <location line="+9" />
+        <source>Brim ears</source>
+        <translation>裙边耳</translation>
+    </message>
+    <message>
+        <location line="+1" />
         <source>Measure</source>
         <translation>测量</translation>
     </message>
     <message>
+        <location line="-12" />
         <source>Mesh boolean</source>
         <translation>网格布尔</translation>
     </message>
@@ -5032,24 +5384,24 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <location line="-194" />
         <location line="+101" />
         <source>Auto orient all/selected objects</source>
-        <translation type="unfinished" />
+        <translation>自动定向全部/所选对象</translation>
     </message>
     <message>
         <location line="-90" />
         <location line="+91" />
         <source>Auto orient all objects on current plate</source>
-        <translation type="unfinished" />
+        <translation>自动定向当前盘上的全部对象</translation>
     </message>
     <message>
         <location line="-67" />
         <location line="+77" />
         <source>Arrange objects on selected plates</source>
-        <translation type="unfinished" />
+        <translation>排列所选盘上的对象</translation>
     </message>
     <message>
         <location line="-70" />
         <source>Cancel arrangement</source>
-        <translation type="unfinished" />
+        <translation>取消排列</translation>
     </message>
     <message>
         <location line="+42" />
@@ -5069,29 +5421,30 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+9" />
         <source>Split to objects</source>
-        <translation type="unfinished" />
+        <translation>拆分到对象</translation>
     </message>
     <message>
         <location line="+9" />
         <source>Split to parts</source>
-        <translation type="unfinished" />
+        <translation>拆分到部件</translation>
     </message>
     <message>
         <location line="+9" />
         <source>Variable layer height</source>
-        <translation type="unfinished" />
+        <translation>可变层高</translation>
     </message>
     <message>
         <location line="+42" />
         <source>Paint-on fuzzy skin</source>
-        <translation type="unfinished" />
+        <translation>涂抹模糊表面</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Multicolor painting</source>
-        <translation type="unfinished" />
+        <translation>多色涂抹</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Emboss</source>
         <translation>浮雕</translation>
     </message>
@@ -5099,10 +5452,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>HomePage</name>
     <message>
+        <location filename="../src/qml_gui/pages/HomePage.qml" line="+489" />
         <source>专业级 3D 打印切片软件</source>
         <translation>专业级 3D 打印切片软件</translation>
     </message>
     <message>
+        <location line="+11" />
         <source>登录账号</source>
         <translation>登录账号</translation>
     </message>
@@ -5112,22 +5467,28 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+40" />
         <source>%1 台设备</source>
         <translation>%1 台设备</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>无绑定设备</source>
         <translation>无绑定设备</translation>
     </message>
     <message>
+        <location line="+30" />
         <source>同步中...</source>
         <translation>同步中...</translation>
     </message>
     <message>
+        <location line="+36" />
         <source>云端设备</source>
         <translation>云端设备</translation>
     </message>
     <message>
+        <location line="-552" />
+        <location line="+612" />
         <source>解绑</source>
         <translation>解绑</translation>
     </message>
@@ -5152,38 +5513,50 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>关闭</translation>
     </message>
     <message>
+        <location line="+297" />
         <source>绑定设备</source>
         <translation>绑定设备</translation>
     </message>
     <message>
+        <location line="-627" />
+        <location line="+11" />
         <source>登录 OWzx 账号</source>
         <translation>登录 OWzx 账号</translation>
     </message>
     <message>
+        <location line="+12" />
         <source>用户名</source>
         <translation>用户名</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>输入用户名</source>
         <translation>输入用户名</translation>
     </message>
     <message>
+        <location line="+4" />
         <source>密码</source>
         <translation>密码</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>输入密码</source>
         <translation>输入密码</translation>
     </message>
     <message>
+        <location line="-60" />
+        <location line="+91" />
+        <location line="+213" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
     <message>
+        <location line="-307" />
         <source>解绑云设备</source>
         <translation>解绑云设备</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>确定要解绑该云设备吗？解绑后将不再显示该设备的状态。</source>
         <translation>确定要解绑该云设备吗？解绑后将不再显示该设备的状态。</translation>
     </message>
@@ -5193,6 +5566,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+17" />
         <source>登录</source>
         <translation>登录</translation>
     </message>
@@ -5214,14 +5588,17 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+10" />
         <source>设备名称</source>
         <translation>设备名称</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>例如：K1 Max</source>
         <translation>例如：K1 Max</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>PIN 码</source>
         <translation>PIN 码</translation>
     </message>
@@ -5241,14 +5618,18 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-707" />
         <source>绑定</source>
         <translation>绑定</translation>
     </message>
     <message>
+        <location line="+455" />
+        <location line="+58" />
         <source>每日提示</source>
         <translation>每日提示</translation>
     </message>
     <message>
+        <location line="+82" />
         <source>最近项目</source>
         <translation>最近项目</translation>
     </message>
@@ -5263,34 +5644,42 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+17" />
         <source>项目 </source>
         <translation>项目 </translation>
     </message>
     <message>
+        <location line="+20" />
         <source>快速入口</source>
         <translation>快速入口</translation>
     </message>
     <message>
+        <location line="+11" />
         <source>打开项目</source>
         <translation>打开项目</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>打开已有 3MF/STL 文件</source>
         <translation>打开已有 3MF/STL 文件</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>新建项目</source>
         <translation>新建项目</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>从空白开始创建</source>
         <translation>从空白开始创建</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>校准</source>
         <translation>校准</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>打印机校准向导</source>
         <translation>打印机校准向导</translation>
     </message>
@@ -5300,12 +5689,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location filename="../src/qml_gui/dialogs/KBShortcutsDialog.qml" line="+45" />
         <source>Keyboard Shortcuts</source>
-        <translation type="unfinished" />
+        <translation>快捷键</translation>
     </message>
     <message>
         <location line="+10" />
         <source>Global</source>
-        <translation type="unfinished" />
+        <translation>全局</translation>
     </message>
     <message>
         <location line="+1" />
@@ -5315,27 +5704,27 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+1" />
         <source>Toolbar</source>
-        <translation type="unfinished" />
+        <translation>工具栏</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Objects list</source>
-        <translation type="unfinished" />
+        <translation>对象列表</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Preview</source>
-        <translation type="unfinished" />
+        <translation>预览</translation>
     </message>
     <message>
         <location line="+7" />
         <source>New Project</source>
-        <translation type="unfinished" />
+        <translation>新建项目</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Open Project</source>
-        <translation type="unfinished" />
+        <translation>打开项目</translation>
     </message>
     <message>
         <location line="+1" />
@@ -5345,27 +5734,27 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+1" />
         <source>Save Project as</source>
-        <translation type="unfinished" />
+        <translation>项目另存为</translation>
     </message>
     <message>
         <location line="+4" />
         <source>Import geometry data from STL/STEP/3MF/OBJ/AMF files</source>
-        <translation type="unfinished" />
+        <translation>从 STL/STEP/3MF/OBJ/AMF 文件导入几何数据</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Export plate sliced file</source>
-        <translation type="unfinished" />
+        <translation>导出盘切片文件</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Slice plate</source>
-        <translation type="unfinished" />
+        <translation>切片盘</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Print plate</source>
-        <translation type="unfinished" />
+        <translation>打印盘</translation>
     </message>
     <message>
         <location line="+1" />
@@ -5375,52 +5764,52 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+1" />
         <source>Copy to clipboard</source>
-        <translation type="unfinished" />
+        <translation>复制到剪贴板</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Paste from clipboard</source>
-        <translation type="unfinished" />
+        <translation>从剪贴板粘贴</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Preferences</source>
-        <translation type="unfinished" />
+        <translation>偏好设置</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Switch table page</source>
-        <translation type="unfinished" />
+        <translation>切换参数页</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Delete selected</source>
-        <translation type="unfinished" />
+        <translation>删除所选</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Show keyboard shortcuts list</source>
-        <translation type="unfinished" />
+        <translation>显示快捷键列表</translation>
     </message>
     <message>
         <location line="+8" />
         <source>Rotate View</source>
-        <translation type="unfinished" />
+        <translation>旋转视图</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Pan View</source>
-        <translation type="unfinished" />
+        <translation>平移视图</translation>
     </message>
     <message>
         <location line="+5" />
         <source>Pan View (short click opens the context menu)</source>
-        <translation type="unfinished" />
+        <translation>平移视图（短击打开上下文菜单）</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Zoom View</source>
-        <translation type="unfinished" />
+        <translation>缩放视图</translation>
     </message>
     <message>
         <location line="+1" />
@@ -5430,211 +5819,211 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+5" />
         <source>Arrange objects on the current plate</source>
-        <translation type="unfinished" />
+        <translation>排列当前盘上的对象</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Auto orientate selected objects (or all)</source>
-        <translation type="unfinished" />
+        <translation>自动定向所选对象（或全部）</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Auto orientate objects on the active plate</source>
-        <translation type="unfinished" />
+        <translation>自动定向当前盘上的对象</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Auto orientate selected objects</source>
-        <translation type="unfinished" />
+        <translation>自动定向所选对象</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Collapse/Expand the sidebar</source>
-        <translation type="unfinished" />
+        <translation>折叠/展开侧栏</translation>
     </message>
     <message>
         <location line="+5" />
         <source>Select a part</source>
-        <translation type="unfinished" />
+        <translation>选择部件</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Select multiple objects</source>
-        <translation type="unfinished" />
+        <translation>选择多个对象</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Select objects by rectangle</source>
-        <translation type="unfinished" />
+        <translation>框选对象</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Move selection 10mm in positive Y direction</source>
-        <translation type="unfinished" />
+        <translation>沿 Y 正方向移动所选对象 10mm</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Move selection 10mm in negative Y direction</source>
-        <translation type="unfinished" />
+        <translation>沿 Y 负方向移动所选对象 10mm</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Move selection 10mm in negative X direction</source>
-        <translation type="unfinished" />
+        <translation>沿 X 负方向移动所选对象 10mm</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Move selection 10mm in positive X direction</source>
-        <translation type="unfinished" />
+        <translation>沿 X 正方向移动所选对象 10mm</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Movement step set to 1mm</source>
-        <translation type="unfinished" />
+        <translation>移动步长设为 1mm</translation>
     </message>
     <message>
         <location line="+1" />
         <location line="+56" />
         <source>Deselect All</source>
-        <translation type="unfinished" />
+        <translation>取消全选</translation>
     </message>
     <message>
         <location line="-55" />
         <source>Set filament for object/part (0 as second digit for 10..16)</source>
-        <translation type="unfinished" />
+        <translation>为对象/部件设置耗材（数字键 1-9 选槽位 1-9，0 前缀选 10-16）</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Camera view - Default</source>
-        <translation type="unfinished" />
+        <translation>相机视图 - 默认</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Camera view - Top</source>
-        <translation type="unfinished" />
+        <translation>相机视图 - 顶视</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Camera view - Bottom</source>
-        <translation type="unfinished" />
+        <translation>相机视图 - 仰视</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Camera view - Front</source>
-        <translation type="unfinished" />
+        <translation>相机视图 - 前视</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Camera view - Behind</source>
-        <translation type="unfinished" />
+        <translation>相机视图 - 后视</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Camera Angle - Left side</source>
-        <translation type="unfinished" />
+        <translation>相机角度 - 左侧</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Camera Angle - Right side</source>
-        <translation type="unfinished" />
+        <translation>相机角度 - 右侧</translation>
     </message>
     <message>
         <location line="+1" />
         <location line="+66" />
         <source>Select all objects</source>
-        <translation type="unfinished" />
+        <translation>全选对象</translation>
     </message>
     <message>
         <location line="-65" />
         <source>Delete all</source>
-        <translation type="unfinished" />
+        <translation>删除全部</translation>
     </message>
     <message>
         <location line="+1" />
         <location line="+67" />
         <source>Undo</source>
-        <translation type="unfinished" />
+        <translation>撤销</translation>
     </message>
     <message>
         <location line="-66" />
         <location line="+67" />
         <source>Redo</source>
-        <translation type="unfinished" />
+        <translation>重做</translation>
     </message>
     <message>
         <location line="-66" />
         <source>Gizmo move</source>
-        <translation type="unfinished" />
+        <translation>移动工具</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Gizmo rotate</source>
-        <translation type="unfinished" />
+        <translation>旋转工具</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Gizmo scale</source>
-        <translation type="unfinished" />
+        <translation>缩放工具</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Gizmo Place face on bed</source>
-        <translation type="unfinished" />
+        <translation>将平面贴放至平台</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Gizmo cut</source>
-        <translation type="unfinished" />
+        <translation>切割工具</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Gizmo mesh boolean</source>
-        <translation type="unfinished" />
+        <translation>网格布尔工具</translation>
     </message>
     <message>
         <location line="+4" />
         <source>Gizmo FDM paint-on fuzzy skin</source>
-        <translation type="unfinished" />
+        <translation>FDM 涂抹模糊表面工具</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Gizmo multi-material painting</source>
-        <translation type="unfinished" />
+        <translation>多材料涂抹工具</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Gizmo SLA support points</source>
-        <translation type="unfinished" />
+        <translation>SLA 支撑点工具</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Gizmo FDM paint-on seam</source>
-        <translation type="unfinished" />
+        <translation>FDM 涂抹接缝工具</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Gizmo Text emboss / engrave</source>
-        <translation type="unfinished" />
+        <translation>文字浮雕/雕刻工具</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Gizmo measure</source>
-        <translation type="unfinished" />
+        <translation>测量工具</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Gizmo assemble</source>
-        <translation type="unfinished" />
+        <translation>装配工具</translation>
     </message>
     <message>
         <location line="+5" />
         <source>Zoom in</source>
-        <translation type="unfinished" />
+        <translation>放大</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Zoom out</source>
-        <translation type="unfinished" />
+        <translation>缩小</translation>
     </message>
     <message>
         <location line="+5" />
@@ -5649,58 +6038,58 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+1" />
         <source>Rotate selection 45 degrees counterclockwise</source>
-        <translation type="unfinished" />
+        <translation>逆时针旋转所选对象 45°</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Rotate selection 45 degrees clockwise</source>
-        <translation type="unfinished" />
+        <translation>顺时针旋转所选对象 45°</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Toggle printable for selected object/part</source>
-        <translation type="unfinished" />
+        <translation>切换所选对象/部件的可打印状态</translation>
     </message>
     <message>
         <location line="+1" />
         <location line="+60" />
         <source>Switch between Prepare/Preview</source>
-        <translation type="unfinished" />
+        <translation>在准备/预览间切换</translation>
     </message>
     <message>
         <location line="-54" />
         <source>Open command palette</source>
-        <translation type="unfinished" />
+        <translation>打开命令面板</translation>
     </message>
     <message>
         <location line="+13" />
         <source>Support/Color Painting: adjust pen radius</source>
-        <translation type="unfinished" />
+        <translation>支撑/颜色涂抹：调整笔尖半径</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Support/Color Painting: adjust section position</source>
-        <translation type="unfinished" />
+        <translation>支撑/颜色涂抹：调整截面位置</translation>
     </message>
     <message>
         <location line="+5" />
         <source>Set extruder number for the objects and parts</source>
-        <translation type="unfinished" />
+        <translation>为对象和部件设置挤出机编号</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Delete selection</source>
-        <translation type="unfinished" />
+        <translation>删除所选</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Deselect all</source>
-        <translation type="unfinished" />
+        <translation>取消全选</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Copy selection</source>
-        <translation type="unfinished" />
+        <translation>复制所选</translation>
     </message>
     <message>
         <location line="+1" />
@@ -5710,90 +6099,94 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+1" />
         <source>Cut selection</source>
-        <translation type="unfinished" />
+        <translation>剪切所选</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Clone selected</source>
-        <translation type="unfinished" />
+        <translation>克隆所选</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Command palette</source>
-        <translation type="unfinished" />
+        <translation>命令面板</translation>
     </message>
     <message>
         <location line="+17" />
         <source>Horizontal slider - Move active thumb Left</source>
-        <translation type="unfinished" />
+        <translation>横向滑杆 - 活动滑块左移</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Horizontal slider - Move active thumb Right</source>
-        <translation type="unfinished" />
+        <translation>横向滑杆 - 活动滑块右移</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Move slider 10x faster</source>
-        <translation type="unfinished" />
+        <translation>滑杆移动加速 10 倍</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Move slider 100x faster</source>
-        <translation type="unfinished" />
+        <translation>滑杆移动加速 100 倍</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Layer slider: move 5x faster (wheel over the layer rail)</source>
-        <translation type="unfinished" />
+        <translation>层滑杆：加速 5 倍移动（在层轨道上滚轮）</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Layer slider - move one layer up (Shift: 10 layers)</source>
-        <translation type="unfinished" />
+        <translation>层滑杆 - 上移一层（Shift：10 层）</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Layer slider - move one layer down (Shift: 10 layers)</source>
-        <translation type="unfinished" />
+        <translation>层滑杆 - 下移一层（Shift：10 层）</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Play/Pause playback</source>
-        <translation type="unfinished" />
+        <translation>播放/暂停回放</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Toggle single-layer mode</source>
-        <translation type="unfinished" />
+        <translation>切换单层模式</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Toggle G-code window</source>
-        <translation type="unfinished" />
+        <translation>切换 G-code 窗口</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Horizontal slider - Move to start position</source>
-        <translation type="unfinished" />
+        <translation>横向滑杆 - 移到起始位置</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Horizontal slider - Move to last position</source>
-        <translation type="unfinished" />
+        <translation>横向滑杆 - 移到末尾位置</translation>
     </message>
 </context>
 <context>
     <name>LeftSidebar</name>
     <message>
+        <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="+193" />
         <source>打印机</source>
         <translation>打印机</translation>
     </message>
     <message>
+        <location line="+14" />
         <source>打印机设置</source>
         <translation>打印机设置</translation>
     </message>
     <message>
+        <location line="+76" />
+        <location line="+439" />
         <source>预设已修改（未保存）</source>
         <translation>预设已修改（未保存）</translation>
     </message>
@@ -5804,10 +6197,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-283" />
         <source>喷嘴</source>
         <translation>喷嘴</translation>
     </message>
     <message>
+        <location line="-122" />
         <source>打印机连接</source>
         <translation>打印机连接</translation>
     </message>
@@ -5895,18 +6290,22 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+4" />
         <source>耗材</source>
         <translation>耗材</translation>
     </message>
     <message>
+        <location line="-327" />
         <source>耗材设置</source>
         <translation>耗材设置</translation>
     </message>
     <message>
+        <location line="+150" />
         <source>工艺</source>
         <translation>工艺</translation>
     </message>
     <message>
+        <location line="+26" />
         <source>工艺设置</source>
         <translation>工艺设置</translation>
     </message>
@@ -6013,6 +6412,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>删除</translation>
     </message>
     <message>
+        <location line="+40" />
         <source>全局</source>
         <translation>全局</translation>
     </message>
@@ -6022,18 +6422,23 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-819" />
+        <location line="+814" />
         <source>对象</source>
         <translation>对象</translation>
     </message>
     <message>
+        <location line="-320" />
         <source>搜索设置...</source>
         <translation>搜索设置...</translation>
     </message>
     <message>
+        <location line="-1195" />
         <source>质量</source>
         <translation>质量</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>强度</source>
         <translation>强度</translation>
     </message>
@@ -6043,6 +6448,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>速度</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>支撑</source>
         <translation>支撑</translation>
     </message>
@@ -6062,10 +6468,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-18" />
         <source>其他</source>
         <translation>其他</translation>
     </message>
     <message>
+        <location line="+982" />
         <source>自定义</source>
         <translation>自定义</translation>
     </message>
@@ -6073,10 +6481,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>Legend</name>
     <message>
+        <location filename="../src/qml_gui/components/Legend.qml" line="+56" />
         <source>图例</source>
         <translation>图例</translation>
     </message>
     <message>
+        <location line="+153" />
         <source>暂无图例数据</source>
         <translation>暂无图例数据</translation>
     </message>
@@ -6093,7 +6503,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+1" />
         <source>%</source>
-        <translation type="unfinished" />
+        <translation>%</translation>
     </message>
     <message>
         <location line="+1" />
@@ -6147,161 +6557,216 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>MonitorPage</name>
     <message>
+        <location filename="../src/qml_gui/pages/MonitorPage.qml" line="+388" />
         <source>设备</source>
         <translation>设备</translation>
     </message>
     <message>
+        <location line="+118" />
         <source>搜索设备...</source>
         <translation>搜索设备...</translation>
     </message>
     <message>
+        <location line="+31" />
         <source>%1 台设备</source>
         <translation>%1 台设备</translation>
     </message>
     <message>
+        <location line="+139" />
+        <location line="+43" />
+        <location line="+588" />
+        <location line="+262" />
         <source>打印中</source>
         <translation>打印中</translation>
     </message>
     <message>
+        <location line="-892" />
+        <location line="+43" />
+        <location line="+588" />
         <source>空闲</source>
         <translation>空闲</translation>
     </message>
     <message>
+        <location line="-630" />
+        <location line="+43" />
+        <location line="+420" />
+        <location line="+168" />
         <source>离线</source>
         <translation>离线</translation>
     </message>
     <message>
+        <location line="-630" />
+        <location line="+43" />
+        <location line="+588" />
         <source>连接中</source>
         <translation>连接中</translation>
     </message>
     <message>
+        <location line="-528" />
         <source>未找到匹配的设备</source>
         <translation>未找到匹配的设备</translation>
     </message>
     <message>
+        <location line="+37" />
         <source>网络已连接</source>
         <translation>网络已连接</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>网络未连接</source>
         <translation>网络未连接</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>%1ms</source>
         <translation>%1 毫秒</translation>
     </message>
     <message>
+        <location line="+149" />
+        <location line="+1269" />
         <source>正在连接...</source>
         <translation>正在连接...</translation>
     </message>
     <message>
+        <location line="-1260" />
         <source>正在与打印机建立连接，请稍候</source>
         <translation>正在与打印机建立连接，请稍候</translation>
     </message>
     <message>
+        <location line="+24" />
         <source>连接已断开</source>
         <translation>连接已断开</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>打印机连接已断开，请重试或检查网络</source>
         <translation>打印机连接已断开，请重试或检查网络</translation>
     </message>
     <message>
+        <location line="+12" />
         <source>↻ 重新连接</source>
         <translation>↻ 重新连接</translation>
     </message>
     <message>
+        <location line="+41" />
         <source>未选择设备</source>
         <translation>未选择设备</translation>
     </message>
     <message>
+        <location line="+68" />
         <source>在线</source>
         <translation>在线</translation>
     </message>
     <message>
+        <location line="+33" />
+        <location line="+126" />
         <source>状态</source>
         <translation>状态</translation>
     </message>
     <message>
+        <location line="-125" />
         <source>SD 卡</source>
         <translation>SD 卡</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>视频</source>
         <translation>视频</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>HMS</source>
         <translation>HMS</translation>
     </message>
     <message>
+        <location line="+92" />
         <source>请从左侧选择一台设备</source>
         <translation>请从左侧选择一台设备</translation>
     </message>
     <message>
+        <location line="+67" />
         <source>喷头温度</source>
         <translation>喷头温度</translation>
     </message>
     <message>
+        <location line="+26" />
         <source>IP 地址</source>
         <translation>IP 地址</translation>
     </message>
     <message>
+        <location line="+17" />
         <source>↻ 刷新状态</source>
         <translation>↻ 刷新状态</translation>
     </message>
     <message>
+        <location line="+27" />
         <source>当前任务</source>
         <translation>当前任务</translation>
     </message>
     <message>
+        <location line="+16" />
         <source>未知任务</source>
         <translation>未知任务</translation>
     </message>
     <message>
+        <location line="+44" />
         <source>舱室灯</source>
         <translation>舱室灯</translation>
     </message>
     <message>
+        <location line="+21" />
         <source>工作灯</source>
         <translation>工作灯</translation>
     </message>
     <message>
+        <location line="+24" />
+        <location line="+841" />
         <source>录像</source>
         <translation>录像</translation>
     </message>
     <message>
+        <location line="-820" />
+        <location line="+781" />
+        <location line="+50" />
         <source>延时摄影</source>
         <translation>延时摄影</translation>
     </message>
     <message>
+        <location line="-798" />
         <source>加热中...</source>
         <translation>加热中...</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>首层打印中</source>
         <translation>首层打印中</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>冷却中...</source>
         <translation>冷却中...</translation>
     </message>
     <message>
+        <location line="+12" />
         <source>剩余 %1</source>
         <translation>剩余 %1</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>层 %1</source>
         <translation>层 %1</translation>
     </message>
     <message>
+        <location line="-1323" />
+        <location line="+1337" />
+        <location line="+732" />
         <source>断开</source>
         <translation>断开</translation>
     </message>
     <message>
         <location line="-2230" />
         <source>New Group1</source>
-        <translation type="unfinished" />
+        <translation>新建分组1</translation>
     </message>
     <message>
         <location line="+19" />
@@ -6340,14 +6805,18 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+25" />
         <source>断开设备</source>
         <translation>断开设备</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>确定要断开与该设备的连接吗？断开后可通过设备列表重新连接。</source>
         <translation>确定要断开与该设备的连接吗？断开后可通过设备列表重新连接。</translation>
     </message>
     <message>
+        <location line="+2" />
+        <location line="+2470" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
@@ -6387,6 +6856,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+60" />
         <source>刷新设备列表</source>
         <translation>刷新设备列表</translation>
     </message>
@@ -6396,6 +6866,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+4" />
         <source>扫描并添加新设备</source>
         <translation>扫描并添加新设备</translation>
     </message>
@@ -6417,7 +6888,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+456" />
         <source>No Data</source>
-        <translation type="unfinished" />
+        <translation>无数据</translation>
     </message>
     <message>
         <location line="+13" />
@@ -6445,25 +6916,30 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>更新</translation>
     </message>
     <message>
+        <location line="+438" />
+        <location line="+481" />
         <source>打印</source>
         <translation>打印</translation>
     </message>
     <message>
+        <location line="-472" />
         <source>暂停</source>
         <translation>暂停</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>继续</source>
         <translation>继续</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>停止</source>
         <translation>停止</translation>
     </message>
     <message>
         <location line="+17" />
         <source>⚠ </source>
-        <translation type="unfinished" />
+        <translation>⚠ </translation>
     </message>
     <message>
         <location line="+16" />
@@ -6516,17 +6992,20 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+9" />
+        <location line="+610" />
         <source>连接</source>
         <translation>连接</translation>
     </message>
     <message>
+        <location line="-573" />
         <source>连接方式</source>
         <translation>连接方式</translation>
     </message>
     <message>
         <location line="+6" />
         <source>MQTT</source>
-        <translation type="unfinished" />
+        <translation>MQTT</translation>
     </message>
     <message>
         <location line="+0" />
@@ -6570,30 +7049,37 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>确定</translation>
     </message>
     <message>
+        <location line="-944" />
         <source>信号强度</source>
         <translation>信号强度</translation>
     </message>
     <message>
+        <location line="+26" />
         <source>信号优秀</source>
         <translation>信号优秀</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>信号良好</source>
         <translation>信号良好</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>信号较弱</source>
         <translation>信号较弱</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>无信号</source>
         <translation>无信号</translation>
     </message>
     <message>
+        <location line="+22" />
         <source>序列号</source>
         <translation>序列号</translation>
     </message>
     <message>
+        <location line="+42" />
         <source>AMS 耗材</source>
         <translation>AMS 耗材</translation>
     </message>
@@ -6603,22 +7089,27 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+41" />
         <source>空</source>
         <translation>空</translation>
     </message>
     <message>
+        <location line="+54" />
         <source>当前活动</source>
         <translation>当前活动</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>槽</source>
         <translation>槽</translation>
     </message>
     <message>
+        <location line="+3" />
         <source>未选择</source>
         <translation>未选择</translation>
     </message>
     <message>
+        <location line="+98" />
         <source>删除</source>
         <translation>删除</translation>
     </message>
@@ -6638,22 +7129,27 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+103" />
         <source>摄像头未连接</source>
         <translation>摄像头未连接</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>已连接，等待视频流</source>
         <translation>已连接，等待视频流</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>视频流传输中，等待首帧...</source>
         <translation>视频流传输中，等待首帧...</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>连接失败</source>
         <translation>连接失败</translation>
     </message>
     <message>
+        <location line="+35" />
         <source>REC</source>
         <translation>录制</translation>
     </message>
@@ -6663,22 +7159,27 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>重试</translation>
     </message>
     <message>
+        <location line="+20" />
         <source>停止录像</source>
         <translation>停止录像</translation>
     </message>
     <message>
+        <location line="+11" />
         <source>停止延时</source>
         <translation>停止延时</translation>
     </message>
     <message>
+        <location line="+12" />
         <source>切换</source>
         <translation>切换</translation>
     </message>
     <message>
+        <location line="+23" />
         <source>分辨率:</source>
         <translation>分辨率:</translation>
     </message>
     <message>
+        <location line="+25" />
         <source>URL:</source>
         <translation>URL：</translation>
     </message>
@@ -6693,58 +7194,72 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+17" />
         <source>设备健康监控 (HMS)</source>
         <translation>设备健康监控 (HMS)</translation>
     </message>
     <message>
+        <location line="+4" />
         <source>%1 条未读</source>
         <translation>%1 条未读</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>暂无告警</source>
         <translation>暂无告警</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>共 %1 条记录</source>
         <translation>共 %1 条记录</translation>
     </message>
     <message>
+        <location line="+90" />
         <source>严重</source>
         <translation>严重</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>警告</source>
         <translation>警告</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>一般</source>
         <translation>一般</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>信息</source>
         <translation>信息</translation>
     </message>
     <message>
+        <location line="+44" />
         <source>喷头</source>
         <translation>喷头</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>热床</source>
         <translation>热床</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>挤出机</source>
         <translation>挤出机</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>其他</source>
         <translation>其他</translation>
     </message>
     <message>
+        <location line="+32" />
         <source>设备运行正常，暂无告警</source>
         <translation>设备运行正常，暂无告警</translation>
     </message>
     <message>
+        <location line="+17" />
         <source>全部标为已读</source>
         <translation>全部标为已读</translation>
     </message>
@@ -6752,10 +7267,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>MoveSlider</name>
     <message>
+        <location filename="../src/qml_gui/components/MoveSlider.qml" line="+35" />
         <source>暂停</source>
         <translation>暂停</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>播放</source>
         <translation>播放</translation>
     </message>
@@ -7013,6 +7530,8 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>MultiMachineViewModel</name>
     <message>
+        <location filename="../src/core/viewmodels/MultiMachineViewModel.cpp" line="+199" />
+        <location line="+1" />
         <source>No task</source>
         <translation>没有任务</translation>
     </message>
@@ -7103,6 +7622,31 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     </message>
 </context>
 <context>
+    <name>MultipartPromptDialog</name>
+    <message>
+        <location filename="../src/qml_gui/dialogs/MultipartPromptDialog.qml" line="+21" />
+        <source>Multi-part object detected</source>
+        <translation>检测到多部件对象</translation>
+    </message>
+    <message>
+        <location line="+30" />
+        <source>This file contains several objects positioned at multiple heights.
+Instead of considering them as multiple objects, should the file be loaded as a single object with multiple parts?</source>
+        <translation>此文件包含多个高度不同的对象。
+是否将其作为一个包含多个部件的单个对象加载，而不是多个独立对象？</translation>
+    </message>
+    <message>
+        <location line="+8" />
+        <source>Yes</source>
+        <translation>是</translation>
+    </message>
+    <message>
+        <location line="+9" />
+        <source>No</source>
+        <translation>否</translation>
+    </message>
+</context>
+<context>
     <name>NavigatorLabels</name>
     <message>
         <location filename="../src/qml_gui/components/NavigatorLabels.qml" line="+30" />
@@ -7183,10 +7727,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>NetworkTestDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/NetworkTestDialog.qml" line="+21" />
         <source>网络测试</source>
         <translation>网络测试</translation>
     </message>
     <message>
+        <location line="+20" />
         <source>DNS 解析</source>
         <translation>DNS 解析</translation>
     </message>
@@ -7214,7 +7760,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+11" />
         <source>Basic Info</source>
-        <translation type="unfinished" />
+        <translation>基本信息</translation>
     </message>
     <message>
         <location line="+10" />
@@ -7243,10 +7789,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+51" />
         <source>关闭</source>
         <translation>关闭</translation>
     </message>
     <message>
+        <location line="+5" />
         <source>开始测试</source>
         <translation>开始测试</translation>
     </message>
@@ -7267,6 +7815,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>NotificationCenter</name>
     <message>
+        <location filename="../src/qml_gui/components/NotificationCenter.qml" line="+86" />
         <source>通知中心</source>
         <translation>通知中心</translation>
     </message>
@@ -7286,6 +7835,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+119" />
         <source>暂无通知记录</source>
         <translation>暂无通知记录</translation>
     </message>
@@ -7315,7 +7865,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+32" />
         <source>+%1</source>
-        <translation type="unfinished" />
+        <translation>+%1</translation>
     </message>
     <message>
         <location line="+74" />
@@ -7331,6 +7881,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>ObjectLayersDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/ObjectLayersDialog.qml" line="+50" />
         <source>层高范围</source>
         <translation>层高范围</translation>
     </message>
@@ -7338,7 +7889,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <location line="+66" />
         <location line="+73" />
         <source>Invalid numeric.</source>
-        <translation type="unfinished" />
+        <translation>数值无效。</translation>
     </message>
     <message>
         <location line="-22" />
@@ -7351,27 +7902,29 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+22" />
         <source>为对象的不同高度设置不同层高（例如底部精细、上部加速）。</source>
         <translation>为对象的不同高度设置不同层高（例如底部精细、上部加速）。</translation>
     </message>
     <message>
+        <location line="+28" />
         <source>暂无层高范围（使用全局层高）</source>
         <translation>暂无层高范围（使用全局层高）</translation>
     </message>
     <message>
         <location line="+22" />
         <source>Height Range</source>
-        <translation type="unfinished" />
+        <translation>高度范围</translation>
     </message>
     <message>
         <location line="+13" />
         <source>to</source>
-        <translation type="unfinished" />
+        <translation>至</translation>
     </message>
     <message>
         <location line="+43" />
         <source>Add height range</source>
-        <translation type="unfinished" />
+        <translation>添加高度范围</translation>
     </message>
     <message>
         <location line="+1" />
@@ -7379,30 +7932,37 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-31" />
         <source>mm</source>
         <translation>mm</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>删除该范围</source>
         <translation>删除该范围</translation>
     </message>
     <message>
+        <location line="+64" />
         <source>起 mm</source>
         <translation>起 mm</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>止 mm</source>
         <translation>止 mm</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>层高 mm</source>
         <translation>层高 mm</translation>
     </message>
     <message>
+        <location line="+4" />
         <source>添加</source>
         <translation>添加</translation>
     </message>
     <message>
+        <location line="+14" />
         <source>关闭</source>
         <translation>关闭</translation>
     </message>
@@ -7668,10 +8228,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+254" />
         <source>Min</source>
         <translation>最小</translation>
     </message>
     <message>
+        <location line="+24" />
         <source>Max</source>
         <translation>最大</translation>
     </message>
@@ -7719,6 +8281,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>PluginManagerDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/PluginManagerDialog.qml" line="+60" />
         <source>插件管理</source>
         <translation>插件管理</translation>
     </message>
@@ -7735,7 +8298,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+71" />
         <source>N/A</source>
-        <translation type="unfinished" />
+        <translation>不适用</translation>
     </message>
     <message>
         <location line="+76" />
@@ -7761,7 +8324,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <location line="+102" />
         <location line="+60" />
         <source>Unsubscribe</source>
-        <translation type="unfinished" />
+        <translation>取消订阅</translation>
     </message>
     <message>
         <location line="-57" />
@@ -7771,58 +8334,64 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     <message>
         <location line="+3" />
         <source>Show in folder</source>
-        <translation type="unfinished" />
+        <translation>在文件夹中显示</translation>
     </message>
     <message>
         <location line="+4" />
         <source>Reinstall</source>
-        <translation type="unfinished" />
+        <translation>重新安装</translation>
     </message>
     <message>
         <location line="+3" />
         <source>Reload</source>
-        <translation type="unfinished" />
+        <translation>重新加载</translation>
     </message>
     <message>
         <location line="+3" />
         <source>Delete cache and reload</source>
-        <translation type="unfinished" />
+        <translation>删除缓存并重新加载</translation>
     </message>
     <message>
         <location line="+46" />
         <source>Unsubscribe plugin "%1"?
 
 This will stop tracking the plugin and delete any local plugin files.</source>
-        <translation type="unfinished" />
+        <translation>取消订阅插件 "%1"？
+
+这将停止跟踪该插件并删除本地插件文件。</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Delete Plugin</source>
-        <translation type="unfinished" />
+        <translation>删除插件</translation>
     </message>
     <message>
         <location line="+4" />
         <source>Delete plugin "%1"?
 
 This removes the local plugin files. The plugin stays in the cloud and can be reinstalled.</source>
-        <translation type="unfinished" />
+        <translation>删除插件 "%1"？
+
+这将删除本地插件文件。该插件仍保留在云端，可重新安装。</translation>
     </message>
     <message>
         <location line="+3" />
         <source>Delete plugin "%1"?
 
 This permanently removes the plugin folder.</source>
-        <translation type="unfinished" />
+        <translation>删除插件 "%1"？
+
+这将永久删除插件文件夹。</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Yes</source>
-        <translation type="unfinished" />
+        <translation>是</translation>
     </message>
     <message>
         <location line="+1" />
         <source>No</source>
-        <translation type="unfinished" />
+        <translation>否</translation>
     </message>
     <message>
         <location line="+61" />
@@ -8028,6 +8597,7 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-1400" />
         <source>启用</source>
         <translation>启用</translation>
     </message>
@@ -8874,245 +9444,342 @@ This permanently removes the plugin folder.</source>
 <context>
     <name>PrepareContextMenus</name>
     <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="+543" />
+        <location line="+159" />
+        <location line="+142" />
+        <location line="+60" />
         <source>Along X Axis</source>
         <translation>沿 X 轴镜像</translation>
     </message>
     <message>
+        <location line="-360" />
+        <location line="+159" />
+        <location line="+142" />
+        <location line="+60" />
         <source>Along Y Axis</source>
         <translation>沿 Y 轴镜像</translation>
     </message>
     <message>
+        <location line="-360" />
+        <location line="+159" />
+        <location line="+142" />
+        <location line="+60" />
         <source>Along Z Axis</source>
         <translation>沿 Z 轴镜像</translation>
     </message>
     <message>
+        <location line="-833" />
         <source>Set Filament for selected items</source>
         <translation>设置所选项的耗材丝</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>Change Filament</source>
         <translation>更换耗材丝</translation>
     </message>
     <message>
+        <location line="+28" />
         <source>Default</source>
         <translation>缺省</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>Filament %1</source>
         <translation>耗材 %1</translation>
     </message>
     <message>
+        <location line="+17" />
         <source>Flush Options</source>
         <translation>换料冲刷选项</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>Flush into objects' infill</source>
         <translation>冲刷到对象的填充</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>Flush into this object</source>
         <translation>冲刷到这个对象</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>Flush into objects' support</source>
         <translation>冲刷到对象的支撑</translation>
     </message>
     <message>
+        <location line="+12" />
         <source>Change Type</source>
         <translation>更改类型</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>Part</source>
         <translation>零件</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>Negative Part</source>
         <translation>负零件</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>Modifier</source>
         <translation>修改器</translation>
     </message>
     <message>
+        <location line="+17" />
         <source>Support Blocker</source>
         <translation>支撑去除器</translation>
     </message>
     <message>
+        <location line="+14" />
         <source>Support Enforcer</source>
         <translation>支撑添加器</translation>
     </message>
     <message>
+        <location line="+14" />
         <source>Convert from Inches</source>
         <translation>从英寸转换</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Restore to Inch</source>
         <translation>恢复到英寸</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Convert from Meters</source>
         <translation>从米转换</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Restore to Meter</source>
         <translation>恢复到米</translation>
     </message>
     <message>
+        <location line="+18" />
         <source>Add Part</source>
         <translation>添加部件</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Add Negative Part</source>
         <translation>添加负零件</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Add Modifier</source>
         <translation>添加修改器</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Add Support Blocker</source>
         <translation>添加支撑屏蔽器</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Add Support Enforcer</source>
         <translation>添加支撑生成器</translation>
     </message>
     <message>
+        <location line="+4" />
         <source>Load...</source>
         <translation>加载...</translation>
     </message>
     <message>
+        <location line="+10" />
+        <location line="+64" />
+        <location line="+766" />
         <source>Cube</source>
         <translation>立方体</translation>
     </message>
     <message>
+        <location line="-829" />
+        <location line="+64" />
+        <location line="+766" />
         <source>Cylinder</source>
         <translation>圆柱体</translation>
     </message>
     <message>
+        <location line="-829" />
+        <location line="+64" />
+        <location line="+766" />
         <source>Sphere</source>
         <translation>球</translation>
     </message>
     <message>
+        <location line="-828" />
+        <location line="+63" />
+        <location line="+766" />
         <source>Cone</source>
         <translation>锥体</translation>
     </message>
     <message>
+        <location line="-826" />
         <source>Cone is not available as an in-object primitive in this build</source>
         <translation>本版本不支持在对象内添加锥体基本体</translation>
     </message>
     <message>
+        <location line="+4" />
+        <location line="+57" />
+        <location line="+766" />
         <source>Disc</source>
         <translation>圆盘</translation>
     </message>
     <message>
+        <location line="-820" />
         <source>Disc is not available as an in-object primitive in this build</source>
         <translation>本版本不支持在对象内添加圆盘基本体</translation>
     </message>
     <message>
+        <location line="+3" />
+        <location line="+52" />
+        <location line="+766" />
         <source>Torus</source>
         <translation>环面</translation>
     </message>
     <message>
+        <location line="-812" />
+        <location line="+51" />
+        <location line="+766" />
         <source>Text</source>
         <translation>文字浮雕</translation>
     </message>
     <message>
+        <location line="-810" />
+        <location line="+48" />
+        <location line="+766" />
         <source>SVG</source>
         <translation>SVG矢量图</translation>
     </message>
     <message>
+        <location line="-785" />
+        <location line="+766" />
         <source>Add Primitive</source>
         <translation>添加标准模型</translation>
     </message>
     <message>
+        <location line="-742" />
+        <location line="+766" />
         <source>Add Handy models</source>
         <translation>添加实用模型</translation>
     </message>
     <message>
+        <location line="-765" />
+        <location line="+767" />
         <source>Orca Cube</source>
         <translation>Orca方块</translation>
     </message>
     <message>
+        <location line="-766" />
+        <location line="+767" />
         <source>OrcaSliced Combo</source>
         <translation>OrcaSliced 复合模型</translation>
     </message>
     <message>
+        <location line="-766" />
+        <location line="+767" />
         <source>Orca Badge</source>
         <translation>Orca 徽章</translation>
     </message>
     <message>
+        <location line="-766" />
+        <location line="+767" />
         <source>Orca Tolerance Test</source>
         <translation>Orca误差测试</translation>
     </message>
     <message>
+        <location line="-766" />
+        <location line="+767" />
         <source>3DBenchy</source>
         <translation>小船</translation>
     </message>
     <message>
+        <location line="-766" />
+        <location line="+767" />
         <source>Cali Cat</source>
         <translation>卡利猫</translation>
     </message>
     <message>
+        <location line="-766" />
+        <location line="+767" />
         <source>Autodesk FDM Test</source>
         <translation>欧特克FDM测试</translation>
     </message>
     <message>
+        <location line="-766" />
+        <location line="+767" />
         <source>Voron Cube</source>
         <translation>Voron方块</translation>
     </message>
     <message>
+        <location line="-766" />
+        <location line="+767" />
         <source>Stanford Bunny</source>
         <translation>斯坦福兔子</translation>
     </message>
     <message>
+        <location line="-766" />
+        <location line="+767" />
         <source>Orca String Hell</source>
         <translation>Orca拉丝地狱</translation>
     </message>
     <message>
+        <location line="-764" />
+        <location line="+767" />
         <source>Add Models</source>
         <translation>添加模型</translation>
     </message>
     <message>
+        <location line="-759" />
         <source>Show Labels</source>
         <translation>显示标签</translation>
     </message>
     <message>
+        <location line="+15" />
         <source>Rename</source>
         <translation>重命名</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>Add instance</source>
         <translation>增加实例</translation>
     </message>
     <message>
+        <location line="+5" />
         <source>Remove instance</source>
         <translation>移除实例</translation>
     </message>
     <message>
+        <location line="+5" />
         <source>Set number of instances...</source>
         <translation>设置实例数量...</translation>
     </message>
     <message>
+        <location line="+5" />
         <source>Fill bed with instances...</source>
         <translation>用实例铺满打印板...</translation>
     </message>
     <message>
+        <location line="+11" />
         <source>Set as Individual Objects</source>
         <translation>设置为独立对象</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Set as An Individual Object</source>
         <translation>设置为独立对象</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>Clone</source>
         <translation>克隆</translation>
     </message>
     <message>
         <location line="+0" />
         <source>Ctrl+</source>
-        <translation type="unfinished" />
+        <translation>Ctrl+</translation>
     </message>
     <message>
         <location line="+5" />
@@ -9140,194 +9807,297 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+13" />
+        <location line="+183" />
+        <location line="+152" />
+        <location line="+65" />
+        <location line="+66" />
         <source>Fix Model</source>
         <translation>修复模型</translation>
     </message>
     <message>
+        <location line="-461" />
+        <location line="+183" />
+        <location line="+152" />
+        <location line="+65" />
         <source>Simplify Model</source>
         <translation>简化模型</translation>
     </message>
     <message>
+        <location line="-394" />
+        <location line="+183" />
         <source>Subdivision mesh</source>
         <translation>细分网格</translation>
     </message>
     <message>
+        <location line="-183" />
+        <location line="+183" />
         <source>(Lost color)</source>
         <translation>（丢失的颜色）</translation>
     </message>
     <message>
+        <location line="-175" />
+        <location line="+229" />
         <source>Mesh boolean</source>
         <translation>网格布尔操作</translation>
     </message>
     <message>
+        <location line="-224" />
+        <location line="+175" />
+        <location line="+147" />
+        <location line="+110" />
         <source>Center</source>
         <translation>居中</translation>
     </message>
     <message>
+        <location line="-427" />
+        <location line="+175" />
+        <location line="+257" />
         <source>Drop</source>
         <translation>下降</translation>
     </message>
     <message>
+        <location line="-425" />
+        <location line="+224" />
         <source>Split</source>
         <translation>拆分</translation>
     </message>
     <message>
+        <location line="-221" />
+        <location line="+224" />
         <source>To Objects</source>
         <translation>拆分到对象</translation>
     </message>
     <message>
+        <location line="-219" />
+        <location line="+224" />
         <source>To Parts</source>
         <translation>到零件</translation>
     </message>
     <message>
+        <location line="-218" />
+        <location line="+159" />
+        <location line="+142" />
+        <location line="+60" />
         <source>Mirror</source>
         <translation>镜像</translation>
     </message>
     <message>
+        <location line="-352" />
+        <location line="+119" />
+        <location line="+152" />
+        <location line="+65" />
+        <location line="+76" />
         <source>Delete</source>
         <translation>删除</translation>
     </message>
     <message>
+        <location line="-412" />
+        <location line="+119" />
+        <location line="+152" />
+        <location line="+65" />
+        <location line="+76" />
         <source>Del</source>
         <translation>删除</translation>
     </message>
     <message>
+        <location line="-399" />
         <source>Height Range Modifier</source>
         <translation>高度范围修改器</translation>
     </message>
     <message>
+        <location line="+13" />
+        <location line="+397" />
         <source>Printable</source>
         <translation>可打印的</translation>
     </message>
     <message>
+        <location line="-383" />
+        <location line="+396" />
         <source>Auto Drop</source>
         <translation>自动落板</translation>
     </message>
     <message>
+        <location line="-394" />
+        <location line="+396" />
         <source>Per-selection auto drop is not available in this build</source>
         <translation>本版本不支持按所选对象自动落板</translation>
     </message>
     <message>
+        <location line="-389" />
+        <location line="+167" />
+        <location line="+84" />
+        <location line="+60" />
+        <location line="+83" />
         <source>Edit Process Settings</source>
         <translation>编辑工艺参数</translation>
     </message>
     <message>
+        <location line="-389" />
+        <location line="+167" />
+        <location line="+84" />
+        <location line="+60" />
+        <location line="+83" />
         <source>Copy process settings</source>
         <translation>复制工艺参数</translation>
     </message>
     <message>
+        <location line="-389" />
+        <location line="+167" />
+        <location line="+84" />
+        <location line="+60" />
+        <location line="+83" />
         <source>Paste process settings</source>
         <translation>粘贴工艺参数</translation>
     </message>
     <message>
+        <location line="-389" />
+        <location line="+188" />
+        <location line="+65" />
+        <location line="+60" />
         <source>Edit in Parameter Table</source>
         <translation>在参数表格中编辑</translation>
     </message>
     <message>
+        <location line="-307" />
+        <location line="+162" />
         <source>Reload from disk</source>
         <translation>从磁盘重新加载</translation>
     </message>
     <message>
+        <location line="-156" />
+        <location line="+163" />
         <source>Replace 3D file...</source>
         <translation>替换 3D 文件...</translation>
     </message>
     <message>
+        <location line="-158" />
+        <location line="+163" />
+        <location line="+216" />
+        <location line="+134" />
         <source>Replace all with 3D files...</source>
         <translation>全部替换为 3D 文件...</translation>
     </message>
     <message>
+        <location line="-508" />
+        <location line="+381" />
         <source>Export as one STL...</source>
         <translation>导出为一个STL...</translation>
     </message>
     <message>
+        <location line="-376" />
+        <location line="+386" />
         <source>Export as one DRC...</source>
         <translation>作为一个 DRC 导出...</translation>
     </message>
     <message>
+        <location line="-374" />
         <source>Invalidate cut info</source>
         <translation>解除切割关系</translation>
     </message>
     <message>
+        <location line="+66" />
+        <location line="+223" />
         <source>Assemble</source>
         <translation>组合</translation>
     </message>
     <message>
+        <location line="-215" />
         <source>Assemble the selected objects into an object with single part</source>
         <translation>组合所选对象为一个单零件对象</translation>
     </message>
     <message>
+        <location line="+20" />
         <source>Mesh boolean operations including union and subtraction</source>
         <translation>包括并集和差集的网格布尔运算</translation>
     </message>
     <message>
+        <location line="+68" />
         <source>Edit text</source>
         <translation>编辑文字</translation>
     </message>
     <message>
+        <location line="+65" />
         <source>Edit SVG</source>
         <translation>编辑SVG</translation>
     </message>
     <message>
+        <location line="+142" />
         <source>Export as STLs...</source>
         <translation>导出为多个STL...</translation>
     </message>
     <message>
+        <location line="+10" />
         <source>Export as DRCs...</source>
         <translation>导出为 DRC...</translation>
     </message>
     <message>
+        <location line="+12" />
         <source>Select All</source>
         <translation>全选</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>Select All Plates</source>
         <translation>全选所有打印板</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>Delete All</source>
         <translation>删除所有</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>Arrange</source>
         <translation>摆放全部</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>Reload All</source>
         <translation>重新加载</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>Auto Rotate</source>
         <translation>自动朝向</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>Delete Plate</source>
         <translation>删除盘</translation>
     </message>
     <message>
+        <location line="+60" />
         <source>Unlock</source>
         <translation>解锁</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>Lock</source>
         <translation>锁定</translation>
     </message>
     <message>
+        <location line="+6" />
         <source>Edit Plate Name</source>
         <translation>编辑盘名</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>Paste</source>
         <translation>粘贴</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>Set plate unprintable</source>
         <translation>设为不可打印</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>Set plate printable</source>
         <translation>设为可打印</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>Clone plate</source>
         <translation>克隆盘</translation>
     </message>
@@ -9337,14 +10107,17 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+5" />
         <source>Move plate left</source>
         <translation>左移盘</translation>
     </message>
     <message>
+        <location line="+6" />
         <source>Move plate right</source>
         <translation>右移盘</translation>
     </message>
     <message>
+        <location line="+12" />
         <source>Set number of instances</source>
         <translation>设置实例数量</translation>
     </message>
@@ -9359,6 +10132,7 @@ This permanently removes the plugin folder.</source>
         <translation>确定</translation>
     </message>
     <message>
+        <location line="+27" />
         <source>Select a model file to import as a part</source>
         <translation>选择要作为零件导入的模型文件</translation>
     </message>
@@ -9836,19 +10610,19 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+14" />
         <source>Add models to this plate</source>
-        <translation type="unfinished" />
+        <translation>将模型添加到此盘</translation>
     </message>
     <message>
         <location line="+3" />
         <location line="+31" />
         <source>3D model files (*.3mf *.stl *.obj *.step *.stp *.amf *.drc)</source>
-        <translation type="unfinished" />
+        <translation>3D 模型文件 (*.3mf *.stl *.obj *.step *.stp *.amf *.drc)</translation>
     </message>
     <message>
         <location line="-30" />
         <location line="+31" />
         <source>All files (*)</source>
-        <translation type="unfinished" />
+        <translation>全部文件 (*)</translation>
     </message>
     <message>
         <location line="-15" />
@@ -9863,22 +10637,22 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+9" />
         <source>Replace all models on this plate</source>
-        <translation type="unfinished" />
+        <translation>替换此盘上的全部模型</translation>
     </message>
     <message>
         <location line="+20" />
         <source>Export selected model</source>
-        <translation type="unfinished" />
+        <translation>导出所选模型</translation>
     </message>
     <message>
         <location line="+2" />
         <source>STL files (*.stl)</source>
-        <translation type="unfinished" />
+        <translation>STL 文件 (*.stl)</translation>
     </message>
     <message>
         <location line="+0" />
         <source>DRC files (*.drc)</source>
-        <translation type="unfinished" />
+        <translation>DRC 文件 (*.drc)</translation>
     </message>
 </context>
 <context>
@@ -10005,11 +10779,62 @@ This permanently removes the plugin folder.</source>
     </message>
     <message>
         <location line="+19" />
+        <location line="+118" />
         <source>删除全部 (%1)</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+28" />
+        <location line="-90" />
+        <source>边耳</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+10" />
+        <source>边耳半径:</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+19" />
+        <source>最大角度:</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+19" />
+        <source>检测半径:</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+19" />
+        <source>仅外轮廓:</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+11" />
+        <source>自动生成</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+6" />
+        <source>删除选中</source>
+        <translation type="unfinished">删除选中</translation>
+    </message>
+    <message>
+        <location line="+18" />
+        <source>警告：边耳类型未设置为“已绘制”，边耳将不生效！</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+7" />
+        <source>将此对象边耳类型设为“已绘制”</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+10" />
+        <source>警告: %1 个无效边耳</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+25" />
         <source>模型简化</source>
         <translation>模型简化</translation>
     </message>
@@ -10192,6 +11017,8 @@ This permanently removes the plugin folder.</source>
 <context>
     <name>PreparePage</name>
     <message>
+        <location filename="../src/qml_gui/pages/PreparePage.qml" line="+69" />
+        <location line="+11" />
         <source>删除选中</source>
         <translation>删除选中</translation>
     </message>
@@ -10213,60 +11040,73 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+408" />
         <source>Remove current plate (if not last one)</source>
-        <translation type="unfinished" />
+        <translation>移除当前盘（非最后一盘时）</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Auto orient objects on current plate</source>
-        <translation type="unfinished" />
+        <translation>自动定向当前盘上的对象</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Arrange objects on current plate</source>
-        <translation type="unfinished" />
+        <translation>排列当前盘上的对象</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Unlock plate</source>
-        <translation type="unfinished" />
+        <translation>解锁盘</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Lock plate</source>
-        <translation type="unfinished" />
+        <translation>锁定盘</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Customize current plate</source>
-        <translation type="unfinished" />
+        <translation>自定义当前盘</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Move plate to the front</source>
-        <translation type="unfinished" />
+        <translation>将盘移至最前</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Rename plate</source>
+        <translation>重命名盘</translation>
+    </message>
+    <message>
+        <location line="+65" />
+        <source>取消导出</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-544" />
+        <location line="+11" />
+        <location line="+13" />
         <source>删除</source>
         <translation>删除</translation>
     </message>
     <message>
+        <location line="-23" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
     <message>
+        <location line="-2" />
+        <location line="+11" />
         <source>确定要删除选中的对象吗？可通过撤销（Ctrl+Z）恢复。</source>
         <translation>确定要删除选中的对象吗？可通过撤销（Ctrl+Z）恢复。</translation>
     </message>
     <message>
+        <location line="+46" />
         <source>清空平板</source>
         <translation>清空平板</translation>
     </message>
     <message>
+        <location line="-34" />
         <source>删除平板</source>
         <translation>删除平板</translation>
     </message>
@@ -10751,7 +11591,7 @@ This permanently removes the plugin folder.</source>
 <context>
     <name>PrepareViewportBridge</name>
     <message>
-        <location filename="../src/qml_gui/panels/prepare/PrepareViewportBridge.qml" line="+155" />
+        <location filename="../src/qml_gui/panels/prepare/PrepareViewportBridge.qml" line="+156" />
         <source>松开以导入模型</source>
         <translation>松开以导入模型</translation>
     </message>
@@ -10759,6 +11599,7 @@ This permanently removes the plugin folder.</source>
 <context>
     <name>PresetDiffDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/PresetDiffDialog.qml" line="+50" />
         <source>预设对比</source>
         <translation>预设对比</translation>
     </message>
@@ -10805,18 +11646,22 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+21" />
         <source>范围：</source>
         <translation>范围：</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>打印机</source>
         <translation>打印机</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>材料</source>
         <translation>材料</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>工艺</source>
         <translation>工艺</translation>
     </message>
@@ -10865,18 +11710,22 @@ This permanently removes the plugin folder.</source>
 <context>
     <name>PresetListModel</name>
     <message>
+        <location filename="../src/core/model/PresetListModel.cpp" line="+99" />
         <source>打印质量</source>
         <translation>打印质量</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>耗材</source>
         <translation>耗材</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>打印机</source>
         <translation>打印机</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>其他</source>
         <translation>其他</translation>
     </message>
@@ -10894,62 +11743,62 @@ This permanently removes the plugin folder.</source>
 <context>
     <name>PresetService</name>
     <message>
-        <location filename="../src/core/services/PresetService.cpp" line="+1995" />
+        <location filename="../src/core/services/PresetService.cpp" line="+2122" />
         <location line="+85" />
         <source>Unknown preset category.</source>
-        <translation type="unfinished" />
+        <translation>未知预设类别。</translation>
     </message>
     <message>
         <location line="-81" />
         <location line="+83" />
         <source>Preset "%1" does not exist.</source>
-        <translation type="unfinished" />
+        <translation>预设 "%1" 不存在。</translation>
     </message>
     <message>
         <location line="-81" />
         <location line="+83" />
         <source>Preset "%1" belongs to another category.</source>
-        <translation type="unfinished" />
+        <translation>预设 "%1" 属于其他类别。</translation>
     </message>
     <message>
         <location line="-79" />
         <source>Printer preset "%1" does not exist.</source>
-        <translation type="unfinished" />
+        <translation>打印机预设 "%1" 不存在。</translation>
     </message>
     <message>
         <location line="+2" />
         <source>"%1" is not a printer preset.</source>
-        <translation type="unfinished" />
+        <translation>"%1" 不是打印机预设。</translation>
     </message>
     <message>
         <location line="+4" />
         <source>Printer preset "%1" is not the active printer.</source>
-        <translation type="unfinished" />
+        <translation>打印机预设 "%1" 不是当前打印机。</translation>
     </message>
     <message>
         <location line="+7" />
         <source>Preset "%1" uses unsupported printer compatibility expression.</source>
-        <translation type="unfinished" />
+        <translation>预设 "%1" 使用了不支持的打印机兼容性表达式。</translation>
     </message>
     <message>
         <location line="+9" />
         <source>Preset "%1" is not compatible with printer "%2".</source>
-        <translation type="unfinished" />
+        <translation>预设 "%1" 与打印机 "%2" 不兼容。</translation>
     </message>
     <message>
         <location line="+10" />
         <source>Filament "%1" requires nozzle %2-%3 mm; active printer uses %4 mm.</source>
-        <translation type="unfinished" />
+        <translation>耗材 "%1" 要求喷嘴 %2-%3 mm；当前打印机使用 %4 mm。</translation>
     </message>
     <message>
         <location line="+9" />
         <source>Filament "%1" requires nozzle temperature up to %2 C; active printer max is %3 C.</source>
-        <translation type="unfinished" />
+        <translation>耗材 "%1" 要求喷嘴温度最高 %2 C；当前打印机最高为 %3 C。</translation>
     </message>
     <message>
         <location line="+40" />
         <source>Preset "%1" is built-in or read-only. Use Save As to create an editable copy.</source>
-        <translation type="unfinished" />
+        <translation>预设 "%1" 为内置或只读。请使用另存为创建可编辑副本。</translation>
     </message>
 </context>
 <context>
@@ -10959,23 +11808,25 @@ This permanently removes the plugin folder.</source>
         <location line="+13" />
         <location line="+41" />
         <source>Z: %1 mm</source>
-        <translation type="unfinished" />
+        <translation>Z: %1 mm</translation>
     </message>
     <message>
         <location line="-40" />
         <source>Z: %1 - %2 mm</source>
-        <translation type="unfinished" />
+        <translation>Z: %1 - %2 mm</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>Top layer</source>
         <translation>顶层</translation>
     </message>
     <message>
         <location line="+10" />
         <source>Toggle single layer</source>
-        <translation type="unfinished" />
+        <translation>切换单层显示</translation>
     </message>
     <message>
+        <location line="+27" />
         <source>Move layer range up</source>
         <translation>上移图层范围</translation>
     </message>
@@ -10992,7 +11843,7 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+1" />
         <source>Custom Template</source>
-        <translation type="unfinished" />
+        <translation>自定义模板</translation>
     </message>
     <message>
         <location line="+1" />
@@ -11004,13 +11855,15 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="-333" />
         <source>Color Change</source>
-        <translation type="unfinished" />
+        <translation>换色</translation>
     </message>
     <message>
+        <location line="+100" />
         <source>Move layer range down</source>
         <translation>下移图层范围</translation>
     </message>
     <message>
+        <location line="+28" />
         <source>First layer</source>
         <translation>首层</translation>
     </message>
@@ -11021,58 +11874,59 @@ This permanently removes the plugin folder.</source>
         <translation>耗材 %1</translation>
     </message>
     <message>
+        <location line="-246" />
         <source>Add Pause</source>
         <translation>添加暂停</translation>
     </message>
     <message>
         <location line="+8" />
         <source>Insert a pause command at the beginning of this layer.</source>
-        <translation type="unfinished" />
+        <translation>在此层开头插入暂停命令。</translation>
     </message>
     <message>
         <location line="+7" />
         <source>Add Custom G-code</source>
-        <translation type="unfinished" />
+        <translation>添加自定义 G-code</translation>
     </message>
     <message>
         <location line="+5" />
         <source>Insert custom G-code at the beginning of this layer.</source>
-        <translation type="unfinished" />
+        <translation>在此层开头插入自定义 G-code。</translation>
     </message>
     <message>
         <location line="+10" />
         <source>Add Custom Template</source>
-        <translation type="unfinished" />
+        <translation>添加自定义模板</translation>
     </message>
     <message>
         <location line="+7" />
         <source>Insert template custom G-code at the beginning of this layer.</source>
-        <translation type="unfinished" />
+        <translation>在此层开头插入模板自定义 G-code。</translation>
     </message>
     <message>
         <location line="+19" />
         <source>Add Color Change...</source>
-        <translation type="unfinished" />
+        <translation>添加换色…</translation>
     </message>
     <message>
         <location line="+7" />
         <source>Insert a color change at the beginning of this layer.</source>
-        <translation type="unfinished" />
+        <translation>在此层开头插入换色指令。</translation>
     </message>
     <message>
         <location line="+7" />
         <source>Jump to layer</source>
-        <translation type="unfinished" />
+        <translation>跳转到层</translation>
     </message>
     <message>
         <location line="+18" />
         <source>Change filament at the beginning of this layer.</source>
-        <translation type="unfinished" />
+        <translation>在此层开头更换耗材。</translation>
     </message>
     <message>
         <location line="+123" />
         <source>Pick the extruder and color for layer %1:</source>
-        <translation type="unfinished" />
+        <translation>为第 %1 层选择挤出机和颜色：</translation>
     </message>
     <message>
         <location line="+52" />
@@ -11094,34 +11948,41 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="-36" />
         <source>Jump to Layer</source>
-        <translation type="unfinished" />
+        <translation>跳转到层</translation>
     </message>
     <message>
         <location line="+10" />
         <source>Please enter the layer number (%1 - %2):</source>
-        <translation type="unfinished" />
+        <translation>请输入层号（%1 - %2）：</translation>
     </message>
     <message>
+        <location line="-140" />
         <source>Add Color Change</source>
         <translation>添加换色</translation>
     </message>
     <message>
+        <location line="-87" />
         <source>Delete Pause</source>
         <translation>删除暂停</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>Delete Custom Template</source>
         <translation>删除自定义模板</translation>
     </message>
     <message>
+        <location line="+7" />
+        <location line="+56" />
         <source>Edit Custom G-code</source>
         <translation>编辑自定义 G-code</translation>
     </message>
     <message>
+        <location line="-45" />
         <source>Delete Custom G-code</source>
         <translation>删除自定义 G-code</translation>
     </message>
     <message>
+        <location line="+26" />
         <source>Delete Filament Change</source>
         <translation>删除换料</translation>
     </message>
@@ -11129,18 +11990,22 @@ This permanently removes the plugin folder.</source>
 <context>
     <name>PreviewPage</name>
     <message>
+        <location filename="../src/qml_gui/pages/PreviewPage.qml" line="+48" />
         <source>顶</source>
         <translation>顶</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>前</source>
         <translation>前</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>右</source>
         <translation>右</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>等轴</source>
         <translation>等轴</translation>
     </message>
@@ -11260,18 +12125,22 @@ This permanently removes the plugin folder.</source>
         <translation>层</translation>
     </message>
     <message>
+        <location line="-186" />
         <source>请先切片或载入 G-code</source>
         <translation>请先切片或载入 G-code</translation>
     </message>
     <message>
+        <location line="+263" />
         <source>G-code</source>
         <translation>G-code</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>行 %1 / %2</source>
         <translation>行 %1 / %2</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>行 -- / --</source>
         <translation>行 -- / --</translation>
     </message>
@@ -11297,17 +12166,17 @@ This permanently removes the plugin folder.</source>
         <location line="+6" />
         <location line="+10" />
         <source>-- / --</source>
-        <translation type="unfinished" />
+        <translation>-- / --</translation>
     </message>
     <message>
         <location line="-9" />
         <source>%1-%2 / %3</source>
-        <translation type="unfinished" />
+        <translation>%1-%2 / %3</translation>
     </message>
     <message>
         <location line="+10" />
         <source>%1 / %2</source>
-        <translation type="unfinished" />
+        <translation>%1 / %2</translation>
     </message>
     <message>
         <location line="+6" />
@@ -11347,67 +12216,67 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+94" />
         <source>View mode unavailable</source>
-        <translation type="unfinished" />
+        <translation>视图模式不可用</translation>
     </message>
     <message>
         <location line="+3" />
         <source>%1 data is not available in the current Preview payload</source>
-        <translation type="unfinished" />
+        <translation>当前预览数据中没有 %1</translation>
     </message>
     <message>
         <location line="+576" />
         <source>Height: </source>
-        <translation type="unfinished" />
+        <translation>高度：</translation>
     </message>
     <message>
         <location line="+3" />
         <source>Width: </source>
-        <translation type="unfinished" />
+        <translation>宽度：</translation>
     </message>
     <message>
         <location line="+3" />
         <source>Flow: </source>
-        <translation type="unfinished" />
+        <translation>流量：</translation>
     </message>
     <message>
         <location line="+3" />
         <source>Fan: </source>
-        <translation type="unfinished" />
+        <translation>风扇：</translation>
     </message>
     <message>
         <location line="+3" />
         <source>Temperature: </source>
-        <translation type="unfinished" />
+        <translation>温度：</translation>
     </message>
     <message>
         <location line="+4" />
         <source>Layer Time: </source>
-        <translation type="unfinished" />
+        <translation>层时间：</translation>
     </message>
     <message>
         <location line="+3" />
         <source>Tool: </source>
-        <translation type="unfinished" />
+        <translation>工具：</translation>
     </message>
     <message>
         <location line="+3" />
         <source>Color: </source>
-        <translation type="unfinished" />
+        <translation>颜色：</translation>
     </message>
     <message>
         <location line="+3" />
         <source>Acceleration: </source>
-        <translation type="unfinished" />
+        <translation>加速度：</translation>
     </message>
     <message>
         <location line="+3" />
         <source>Jerk: </source>
-        <translation type="unfinished" />
+        <translation>加加速度：</translation>
     </message>
     <message>
         <location line="+3" />
         <source>PA: </source>
-        <translation type="unfinished" />
+        <translation>PA：</translation>
     </message>
     <message>
         <location line="+727" />
@@ -11610,6 +12479,7 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+40" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
@@ -11669,82 +12539,82 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+30" />
         <source>PrusaLink</source>
-        <translation type="unfinished" />
+        <translation>PrusaLink</translation>
     </message>
     <message>
         <location line="+1" />
         <source>PrusaConnect</source>
-        <translation type="unfinished" />
+        <translation>PrusaConnect</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Octo/Klipper</source>
-        <translation type="unfinished" />
+        <translation>Octo/Klipper</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Duet</source>
-        <translation type="unfinished" />
+        <translation>Duet</translation>
     </message>
     <message>
         <location line="+1" />
         <source>FlashAir</source>
-        <translation type="unfinished" />
+        <translation>FlashAir</translation>
     </message>
     <message>
         <location line="+1" />
         <source>AstroBox</source>
-        <translation type="unfinished" />
+        <translation>AstroBox</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Repetier</source>
-        <translation type="unfinished" />
+        <translation>Repetier</translation>
     </message>
     <message>
         <location line="+1" />
         <source>MKS</source>
-        <translation type="unfinished" />
+        <translation>MKS</translation>
     </message>
     <message>
         <location line="+1" />
         <source>ESP3D</source>
-        <translation type="unfinished" />
+        <translation>ESP3D</translation>
     </message>
     <message>
         <location line="+1" />
         <source>CrealityPrint</source>
-        <translation type="unfinished" />
+        <translation>CrealityPrint</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Obico</source>
-        <translation type="unfinished" />
+        <translation>Obico</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Flashforge</source>
-        <translation type="unfinished" />
+        <translation>Flashforge</translation>
     </message>
     <message>
         <location line="+1" />
         <source>SimplyPrint</source>
-        <translation type="unfinished" />
+        <translation>SimplyPrint</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Elegoo Link</source>
-        <translation type="unfinished" />
+        <translation>Elegoo Link</translation>
     </message>
     <message>
         <location line="+1" />
         <source>3DPrinterOS</source>
-        <translation type="unfinished" />
+        <translation>3DPrinterOS</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Moonraker (Klipper)</source>
-        <translation type="unfinished" />
+        <translation>Moonraker (Klipper)</translation>
     </message>
     <message>
         <location line="+40" />
@@ -11806,10 +12676,12 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+11" />
         <source>主机类型</source>
         <translation>主机类型</translation>
     </message>
     <message>
+        <location line="+34" />
         <source>主机地址</source>
         <translation>主机地址</translation>
     </message>
@@ -11845,6 +12717,7 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+20" />
         <source>认证方式</source>
         <translation>认证方式</translation>
     </message>
@@ -11919,6 +12792,9 @@ This permanently removes the plugin folder.</source>
         <translation>所有文件 (*)</translation>
     </message>
     <message>
+        <location line="-226" />
+        <location line="+158" />
+        <location line="+51" />
         <source>确定</source>
         <translation>确定</translation>
     </message>
@@ -11938,6 +12814,8 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+40" />
+        <location line="+90" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
@@ -11945,22 +12823,28 @@ This permanently removes the plugin folder.</source>
 <context>
     <name>ProjectPage</name>
     <message>
+        <location filename="../src/qml_gui/pages/ProjectPage.qml" line="+76" />
         <source>3MF 项目 (*.3mf)</source>
         <translation>3MF 项目 (*.3mf)</translation>
     </message>
     <message>
+        <location line="-11" />
         <source>所有文件 (*)</source>
         <translation>所有文件 (*)</translation>
     </message>
     <message>
+        <location line="-1" />
+        <location line="+73" />
         <source>导入模型</source>
         <translation>导入模型</translation>
     </message>
     <message>
+        <location line="-72" />
         <source>模型 (*.stl *.3mf *.obj *.amf *.step *.stp)</source>
         <translation>模型 (*.stl *.3mf *.obj *.amf *.step *.stp)</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>保存项目</source>
         <translation>保存项目</translation>
     </message>
@@ -11980,18 +12864,22 @@ This permanently removes the plugin folder.</source>
         <translation>项目</translation>
     </message>
     <message>
+        <location line="+8" />
         <source>导出模型</source>
         <translation>导出模型</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>STL (*.stl)</source>
         <translation>STL (*.stl)</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>3MF (*.3mf)</source>
         <translation>3MF (*.3mf)</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>OBJ (*.obj)</source>
         <translation>OBJ (*.obj)</translation>
     </message>
@@ -12006,30 +12894,38 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+28" />
         <source>新建项目</source>
         <translation>新建项目</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>打开</source>
         <translation>打开</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>保存</source>
         <translation>保存</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>另存为</source>
         <translation>另存为</translation>
     </message>
     <message>
+        <location line="-30" />
+        <location line="+32" />
         <source>导出</source>
         <translation>导出</translation>
     </message>
     <message>
+        <location line="+33" />
         <source>● 未保存</source>
         <translation>● 未保存</translation>
     </message>
     <message>
+        <location line="+25" />
         <source>项目资源</source>
         <translation>项目资源</translation>
     </message>
@@ -12039,34 +12935,42 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+55" />
         <source>选择文件查看详情</source>
         <translation>选择文件查看详情</translation>
     </message>
     <message>
+        <location line="+17" />
         <source>属性</source>
         <translation>属性</translation>
     </message>
     <message>
+        <location line="+17" />
         <source>Path</source>
         <translation>路径</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>No project</source>
         <translation>无项目</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Format</source>
         <translation>格式</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Size</source>
         <translation>大小</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Modified</source>
         <translation>已修改</translation>
     </message>
     <message>
+        <location line="+29" />
         <source>无项目</source>
         <translation>无项目</translation>
     </message>
@@ -12117,164 +13021,168 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+25" />
         <source>Invalid subdivision target</source>
-        <translation type="unfinished" />
+        <translation>无效的细分目标</translation>
     </message>
     <message>
         <location line="+8" />
         <source>Invalid subdivision part</source>
-        <translation type="unfinished" />
+        <translation>无效的细分部件</translation>
     </message>
     <message>
         <location line="+17" />
         <source>Mesh subdivision requires a repaired mesh</source>
-        <translation type="unfinished" />
+        <translation>网格细分需要先修复网格</translation>
     </message>
     <message>
         <location line="+6" />
         <source>No printable mesh is available for subdivision</source>
-        <translation type="unfinished" />
+        <translation>没有可打印网格可细分</translation>
     </message>
     <message>
         <location line="+66" />
         <location line="+36" />
         <location line="+13" />
         <source>Invalid connector target</source>
-        <translation type="unfinished" />
+        <translation>无效的连接器目标</translation>
     </message>
     <message>
         <location line="-45" />
         <source>Connector radius/height must be positive</source>
-        <translation type="unfinished" />
+        <translation>连接器半径/高度必须为正数</translation>
     </message>
     <message>
         <location line="+102" />
         <location line="+74" />
         <source>Invalid cut target</source>
-        <translation type="unfinished" />
+        <translation>无效的切割目标</translation>
     </message>
     <message>
         <location line="-29" />
         <location line="+78" />
         <source>Cut produced no geometry</source>
-        <translation type="unfinished" />
+        <translation>切割未产生几何体</translation>
     </message>
     <message>
-        <location filename="../src/core/services/project/PlateLayoutService.cpp" line="+561" />
+        <location filename="../src/core/services/project/PlateLayoutService.cpp" line="+564" />
         <location line="+22" />
         <source>Invalid hollow target</source>
-        <translation type="unfinished" />
+        <translation>无效的挖空目标</translation>
     </message>
     <message>
         <location line="-16" />
         <source>Hole normal is degenerate</source>
-        <translation type="unfinished" />
+        <translation>孔法线退化</translation>
     </message>
     <message>
         <location filename="../src/core/services/project/Project3mfPersistence.cpp" line="+123" />
         <source>No printable mesh to export</source>
-        <translation type="unfinished" />
+        <translation>没有可打印网格可导出</translation>
     </message>
     <message>
-        <location line="+49" />
+        <location line="+63" />
+        <location line="+1619" />
         <source>Export path is empty</source>
-        <translation type="unfinished" />
+        <translation>导出路径为空</translation>
     </message>
     <message>
-        <location line="+10" />
+        <location line="-1603" />
         <source>Plate %1 has no export-ready sliced result</source>
-        <translation type="unfinished" />
+        <translation>盘 %1 没有可导出的切片结果</translation>
     </message>
     <message>
-        <location line="+7" />
-        <source>Sliced G-code not available: %1</source>
-        <translation type="unfinished" />
-    </message>
-    <message>
-        <location line="+7" />
-        <source>Sliced G-code is empty</source>
-        <translation type="unfinished" />
-    </message>
-    <message>
-        <location line="+5" />
-        <source>Invalid plate index</source>
-        <translation type="unfinished" />
-    </message>
-    <message>
-        <location line="+9" />
-        <source>Unable to create temp directory</source>
-        <translation type="unfinished" />
-    </message>
-    <message>
-        <location line="+13" />
-        <source>Unable to read the plate 3MF payload</source>
-        <translation type="unfinished" />
-    </message>
-    <message>
-        <location line="+9" />
-        <source>Unable to write %1</source>
-        <translation type="unfinished" />
-    </message>
-    <message>
-        <location line="+22" />
+        <location line="+90" />
         <source>Unable to assemble the sliced-file archive</source>
-        <translation type="unfinished" />
+        <translation>无法组装切片文件包</translation>
     </message>
     <message>
-        <location line="+103" />
+        <location line="+175" />
         <source>No export target was supplied</source>
-        <translation type="unfinished" />
+        <translation>未提供导出目标</translation>
     </message>
     <message>
         <location line="+5" />
-        <location filename="../src/core/services/project/ProjectIOService.cpp" line="+1657" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="+1563" />
         <source>No model is loaded</source>
-        <translation type="unfinished" />
+        <translation>未加载模型</translation>
     </message>
     <message>
         <location line="+10" />
         <source>Invalid export object</source>
-        <translation type="unfinished" />
+        <translation>无效的导出对象</translation>
     </message>
     <message>
         <location line="+10" />
         <source>Export directory does not exist</source>
-        <translation type="unfinished" />
+        <translation>导出目录不存在</translation>
     </message>
     <message>
         <location line="+37" />
         <source>Selected object has no printable mesh</source>
-        <translation type="unfinished" />
+        <translation>所选对象没有可打印网格</translation>
     </message>
     <message>
         <location line="+6" />
         <location line="+9" />
         <source>Export failed</source>
-        <translation type="unfinished" />
+        <translation>导出失败</translation>
     </message>
     <message>
         <location line="+107" />
         <location line="+132" />
-        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-539" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-432" />
         <location line="+33" />
         <source>加载中，无法保存</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="-68" />
+        <location line="-500" />
+        <location line="+48" />
+        <location line="+384" />
+        <location line="+1133" />
         <location filename="../src/core/services/project/Project3mfSidecars.cpp" line="+1076" />
         <source>3MF 保存异常: %1</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+5" />
+        <location line="-1667" />
+        <location line="+1629" />
+        <source>No model to export</source>
+        <translation>没有可导出的模型</translation>
+    </message>
+    <message>
+        <location line="-1595" />
+        <source>No export-ready sliced plate</source>
+        <translation>没有可导出的切片盘</translation>
+    </message>
+    <message>
+        <location line="+9" />
+        <source>Unable to prepare the sliced-file archive</source>
+        <translation>无法准备切片文件包</translation>
+    </message>
+    <message>
+        <location line="+63" />
+        <location line="+49" />
+        <location line="+384" />
+        <location line="+1133" />
         <source>3MF 保存异常</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+9" />
+        <location line="-1549" />
+        <location line="+1511" />
+        <source>3MF export already in progress</source>
+        <translation>3MF 导出已在进行中</translation>
+    </message>
+    <message>
+        <location line="-1474" />
+        <source>Sliced-file export cancelled</source>
+        <translation>切片文件导出已取消</translation>
+    </message>
+    <message>
+        <location line="+388" />
         <location filename="../src/core/services/project/Project3mfSidecars.cpp" line="-328" />
         <source>Unable to write OWzx plate state</source>
-        <translation type="unfinished" />
+        <translation>无法写入 OWzx 盘状态</translation>
     </message>
     <message>
         <location line="+102" />
@@ -12299,7 +13207,7 @@ This permanently removes the plugin folder.</source>
     </message>
     <message>
         <location line="+7" />
-        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-769" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-781" />
         <source>文件不存在: %1</source>
         <translation type="unfinished" />
     </message>
@@ -12313,6 +13221,11 @@ This permanently removes the plugin folder.</source>
         <location line="+607" />
         <source>JSON 解析失败: %1</source>
         <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+249" />
+        <source>Project 3MF export cancelled</source>
+        <translation>项目 3MF 导出已取消</translation>
     </message>
     <message>
         <location filename="../src/core/services/project/Project3mfSidecars.cpp" line="+346" />
@@ -12377,7 +13290,7 @@ This permanently removes the plugin folder.</source>
     </message>
     <message>
         <location line="+5" />
-        <location filename="../src/core/services/project/ProjectIOService.cpp" line="+1458" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="+1363" />
         <source>添加文字失败：文字内容为空</source>
         <translation type="unfinished" />
     </message>
@@ -12439,40 +13352,40 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+85" />
         <source>Text volume update failed: invalid object index</source>
-        <translation type="unfinished" />
+        <translation>文字部件更新失败：对象索引无效</translation>
     </message>
     <message>
         <location line="+6" />
         <source>Text volume update failed: invalid volume index</source>
-        <translation type="unfinished" />
+        <translation>文字部件更新失败：部件索引无效</translation>
     </message>
     <message>
         <location line="+6" />
         <source>Text volume update failed: null volume</source>
-        <translation type="unfinished" />
+        <translation>文字部件更新失败：部件为空</translation>
     </message>
     <message>
         <location line="+5" />
         <source>Text volume update failed: empty text</source>
-        <translation type="unfinished" />
+        <translation>文字部件更新失败：文字为空</translation>
     </message>
     <message>
         <location line="+11" />
         <source>Text volume update failed: cannot load font</source>
-        <translation type="unfinished" />
+        <translation>文字部件更新失败：无法加载字体</translation>
     </message>
     <message>
         <location line="+16" />
         <source>Text volume update failed: font rendering returned empty result</source>
-        <translation type="unfinished" />
+        <translation>文字部件更新失败：字体渲染结果为空</translation>
     </message>
     <message>
         <location line="+7" />
         <source>Text volume update failed: mesh generation failed</source>
-        <translation type="unfinished" />
+        <translation>文字部件更新失败：网格生成失败</translation>
     </message>
     <message>
-        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-647" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-540" />
         <source>重新加载失败：对象索引无效</source>
         <translation type="unfinished" />
     </message>
@@ -12524,95 +13437,106 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+8" />
         <source>Invalid part split target</source>
-        <translation type="unfinished" />
+        <translation>无效的部件拆分目标</translation>
     </message>
     <message>
         <location line="+6" />
-        <location filename="../src/core/services/project/ProjectModelStore.cpp" line="+1095" />
+        <location filename="../src/core/services/project/ProjectModelStore.cpp" line="+1108" />
         <location line="+59" />
         <source>Invalid model object</source>
-        <translation type="unfinished" />
+        <translation>无效的模型对象</translation>
     </message>
     <message>
         <location line="+6" />
         <source>Invalid model part</source>
-        <translation type="unfinished" />
+        <translation>无效的模型部件</translation>
     </message>
     <message>
         <location line="+11" />
         <source>Selected part cannot be split</source>
-        <translation type="unfinished" />
+        <translation>所选部件无法拆分</translation>
     </message>
     <message>
         <location line="+17" />
         <source>Invalid drop target</source>
-        <translation type="unfinished" />
+        <translation>无效的放置目标</translation>
+    </message>
+    <message>
+        <location filename="../src/core/services/project/GroupedImport.cpp" line="+108" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="+33" />
+        <source>Invalid plate import request</source>
+        <translation>无效的盘导入请求</translation>
+    </message>
+    <message>
+        <location line="-70" />
+        <source>Invalid model file</source>
+        <translation>无效的模型文件</translation>
     </message>
     <message>
         <location line="+27" />
-        <source>Invalid plate import request</source>
-        <translation type="unfinished" />
-    </message>
-    <message>
-        <location line="+21" />
-        <source>Invalid model file</source>
-        <translation type="unfinished" />
-    </message>
-    <message>
-        <location line="+19" />
         <source>Model file has no objects</source>
-        <translation type="unfinished" />
+        <translation>模型文件没有对象</translation>
     </message>
     <message>
-        <location line="+19" />
-        <location line="+271" />
+        <location line="+27" />
+        <source>%1: %2</source>
+        <translation>%1：%2</translation>
+    </message>
+    <message>
+        <location line="+35" />
+        <source>No importable model files</source>
+        <translation>没有可导入的模型文件</translation>
+    </message>
+    <message>
+        <location line="+46" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="+217" />
         <source>Target plate is unavailable</source>
-        <translation type="unfinished" />
+        <translation>目标盘不可用</translation>
     </message>
     <message>
-        <location line="-250" />
+        <location line="+23" />
         <source>Object %1</source>
-        <translation type="unfinished" />
+        <translation>对象 %1</translation>
     </message>
     <message>
-        <location line="+158" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-92" />
         <source>Unknown handy model</source>
-        <translation type="unfinished" />
+        <translation>未知随手模型</translation>
     </message>
     <message>
         <location line="+24" />
         <source>Handy model resource is unavailable</source>
-        <translation type="unfinished" />
+        <translation>随手模型资源不可用</translation>
     </message>
     <message>
         <location line="+12" />
         <source>Invalid plate replacement request</source>
-        <translation type="unfinished" />
+        <translation>无效的盘替换请求</translation>
     </message>
     <message>
         <location line="+20" />
         <source>Invalid replacement model file</source>
-        <translation type="unfinished" />
+        <translation>无效的替换模型文件</translation>
     </message>
     <message>
         <location line="+19" />
         <source>Replacement model has no objects</source>
-        <translation type="unfinished" />
+        <translation>替换模型没有对象</translation>
     </message>
     <message>
         <location line="+27" />
         <source>Target plate contains an invalid object</source>
-        <translation type="unfinished" />
+        <translation>目标盘包含无效对象</translation>
     </message>
     <message>
         <location line="+6" />
         <source>Replacement model belongs to more than one plate</source>
-        <translation type="unfinished" />
+        <translation>替换模型属于多个盘</translation>
     </message>
     <message>
         <location line="+40" />
         <source>Target plate was removed during replacement</source>
-        <translation type="unfinished" />
+        <translation>替换期间目标盘已被移除</translation>
     </message>
     <message>
         <location line="+114" />
@@ -12672,7 +13596,7 @@ This permanently removes the plugin folder.</source>
     </message>
     <message>
         <location line="+7" />
-        <location filename="../src/core/services/ProjectService.cpp" line="+227" />
+        <location filename="../src/core/services/ProjectService.cpp" line="+231" />
         <source>删除失败：对象索引无效</source>
         <translation type="unfinished" />
     </message>
@@ -12799,12 +13723,12 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+37" />
         <source>Invalid unit conversion target</source>
-        <translation type="unfinished" />
+        <translation>无效的单位转换目标</translation>
     </message>
     <message>
         <location line="+10" />
         <source>Unit conversion did not produce a model object</source>
-        <translation type="unfinished" />
+        <translation>单位转换未产生模型对象</translation>
     </message>
     <message>
         <location line="+31" />
@@ -12869,12 +13793,12 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+51" />
         <source>Invalid instance count target</source>
-        <translation type="unfinished" />
+        <translation>无效的实例数量目标</translation>
     </message>
     <message>
         <location line="+59" />
         <source>Invalid array parameters</source>
-        <translation type="unfinished" />
+        <translation>无效的阵列参数</translation>
     </message>
     <message>
         <location filename="../src/core/services/project/ProjectSnapshotStore.cpp" line="+275" />
@@ -12984,20 +13908,29 @@ This permanently removes the plugin folder.</source>
     </message>
     <message>
         <location line="+773" />
-        <location filename="../src/core/services/ProjectService.h" line="+1311" />
+        <location filename="../src/core/services/ProjectService.h" line="+1397" />
         <source>未命名项目</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../src/core/services/ProjectService.h" line="-19" />
+        <location filename="../src/core/services/ProjectService.h" line="-23" />
         <source>已有保存任务进行中</source>
         <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../src/core/services/project/BrimEarsService.cpp" line="+81" />
+        <location line="+24" />
+        <location line="+15" />
+        <location line="+14" />
+        <location line="+112" />
+        <source>Invalid brim ears target</source>
+        <translation>无效的裙边耳目标</translation>
     </message>
 </context>
 <context>
     <name>QObject</name>
     <message>
-        <location filename="../src/core/model/ConfigOptionModel.cpp" line="+1220" />
+        <location filename="../src/core/model/ConfigOptionModel.cpp" line="+1221" />
         <source>兼容打印机</source>
         <translation type="unfinished" />
     </message>
@@ -13017,66 +13950,87 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+275" />
+        <location line="+24" />
+        <location line="+2" />
         <source>质量</source>
         <translation>质量</translation>
     </message>
     <message>
+        <location line="-24" />
         <source>填充</source>
         <translation>填充</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>速度</source>
         <translation>速度</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>加速度</source>
         <translation>加速度</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>温度</source>
         <translation>温度</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>支撑</source>
         <translation>支撑</translation>
     </message>
     <message>
+        <location line="+2" />
+        <location line="+8" />
+        <location line="+8" />
         <source>底座</source>
         <translation>底座</translation>
     </message>
     <message>
+        <location line="-14" />
         <source>冷却</source>
         <translation>冷却</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>回退</source>
         <translation>回退</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>挤出机</source>
         <translation>挤出机</translation>
     </message>
     <message>
+        <location line="+4" />
         <source>输出</source>
         <translation>输出</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>打印空间</source>
         <translation>打印空间</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>运动能力</source>
         <translation>运动能力</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>多材料</source>
         <translation>多材料</translation>
     </message>
     <message>
+        <location line="+3" />
         <source>耗材</source>
         <translation>耗材</translation>
     </message>
     <message>
+        <location line="+1" />
+        <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="-680" />
         <source>其他</source>
         <translation>其他</translation>
     </message>
@@ -13088,86 +14042,86 @@ This permanently removes the plugin folder.</source>
     <message>
         <location filename="../src/core/services/GCodeExportService.cpp" line="+83" />
         <source>No G-code to export; slice first</source>
-        <translation type="unfinished" />
+        <translation>没有可导出的 G-code；请先切片</translation>
     </message>
     <message>
         <location line="+4" />
-        <location filename="../src/core/services/SliceService.cpp" line="+1818" />
+        <location filename="../src/core/services/SliceService.cpp" line="+1858" />
         <source>G-code source file does not exist</source>
-        <translation type="unfinished" />
+        <translation>G-code 源文件不存在</translation>
     </message>
     <message>
         <location line="+2" />
         <location filename="../src/core/services/SliceService.cpp" line="+2" />
         <source>G-code source file is empty</source>
-        <translation type="unfinished" />
+        <translation>G-code 源文件为空</translation>
     </message>
     <message>
         <location line="+4" />
         <source>Choose a G-code export path</source>
-        <translation type="unfinished" />
+        <translation>选择 G-code 导出路径</translation>
     </message>
     <message>
         <location line="+4" />
         <location filename="../src/core/services/SliceService.cpp" line="+2" />
         <source>G-code export target is a directory</source>
-        <translation type="unfinished" />
+        <translation>G-code 导出目标是目录</translation>
     </message>
     <message>
         <location line="+4" />
         <source>Failed to create G-code export directory</source>
-        <translation type="unfinished" />
+        <translation>创建 G-code 导出目录失败</translation>
     </message>
     <message>
         <location line="+4" />
         <location filename="../src/core/services/SliceService.cpp" line="+3" />
         <source>Choose a different G-code export path</source>
-        <translation type="unfinished" />
+        <translation>请选择其他 G-code 导出路径</translation>
     </message>
     <message>
         <location line="+24" />
         <location line="+29" />
         <source>Failed to read G-code source file</source>
-        <translation type="unfinished" />
+        <translation>读取 G-code 源文件失败</translation>
     </message>
     <message>
         <location line="-22" />
         <source>Failed to open G-code export target</source>
-        <translation type="unfinished" />
+        <translation>打开 G-code 导出目标失败</translation>
     </message>
     <message>
         <location line="+15" />
         <source>Export cancelled</source>
-        <translation type="unfinished" />
+        <translation>导出已取消</translation>
     </message>
     <message>
         <location line="+13" />
         <source>Failed to write G-code export target</source>
-        <translation type="unfinished" />
+        <translation>写入 G-code 导出目标失败</translation>
     </message>
     <message>
         <location line="+21" />
         <source>G-code export byte count mismatch</source>
-        <translation type="unfinished" />
+        <translation>G-code 导出字节数不一致</translation>
     </message>
     <message>
         <location line="+6" />
         <source>Failed to finalize G-code export</source>
-        <translation type="unfinished" />
+        <translation>完成 G-code 导出失败</translation>
     </message>
     <message>
         <location line="+7" />
         <source>G-code export verification failed</source>
-        <translation type="unfinished" />
+        <translation>G-code 导出校验失败</translation>
     </message>
     <message>
-        <location filename="../src/core/services/project/Project3mfPersistence.cpp" line="-550" />
+        <location filename="../src/core/services/project/Project3mfPersistence.cpp" line="-799" />
         <source>读取项目</source>
         <translation type="unfinished" />
     </message>
     <message>
         <location line="+129" />
-        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-1311" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-1204" />
         <source>平板 %1</source>
         <translation type="unfinished" />
     </message>
@@ -13243,7 +14197,7 @@ This permanently removes the plugin folder.</source>
         <translation>体积</translation>
     </message>
     <message>
-        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-359" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-370" />
         <location filename="../src/core/services/project/ProjectServiceInternal.cpp" line="-34" />
         <source>读取数据</source>
         <translation type="unfinished" />
@@ -13264,7 +14218,7 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+287" />
+        <location line="+298" />
         <location filename="../src/core/services/project/ProjectServiceInternal.cpp" line="+4" />
         <source>加载模型</source>
         <translation type="unfinished" />
@@ -13326,14 +14280,14 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location filename="../src/core/services/SliceService.cpp" line="-1647" />
+        <location filename="../src/core/services/SliceService.cpp" line="-1686" />
         <source>Preparing current plate model</source>
-        <translation type="unfinished" />
+        <translation>正在准备当前盘模型</translation>
     </message>
     <message>
         <location line="+13" />
         <source>Preparing slice parameters</source>
-        <translation type="unfinished" />
+        <translation>正在准备切片参数</translation>
     </message>
     <message>
         <location line="+23" />
@@ -13341,180 +14295,185 @@ This permanently removes the plugin folder.</source>
         <translation>正在切片</translation>
     </message>
     <message>
-        <location line="+4" />
+        <location line="+5" />
         <source>Applying slice parameters</source>
-        <translation type="unfinished" />
+        <translation>正在应用切片参数</translation>
     </message>
     <message>
         <location line="+29" />
         <source>Pre-slice validation</source>
-        <translation type="unfinished" />
+        <translation>切片预检</translation>
     </message>
     <message>
         <location line="+18" />
         <source>Running slice</source>
-        <translation type="unfinished" />
+        <translation>正在切片</translation>
     </message>
     <message>
-        <location line="+31" />
+        <location line="+18" />
+        <source>Cached slice data not usable — slicing normally</source>
+        <translation>缓存切片数据不可用——正常切片</translation>
+    </message>
+    <message>
+        <location line="+47" />
         <source>Slice worker finished</source>
-        <translation type="unfinished" />
+        <translation>切片工作线程已完成</translation>
     </message>
     <message>
         <location line="+23" />
         <source>Slicing failed</source>
-        <translation type="unfinished" />
+        <translation>切片失败</translation>
     </message>
     <message>
         <location line="+294" />
-        <location line="+500" />
-        <location line="+246" />
-        <location line="+745" />
-        <location filename="../src/core/viewmodels/ProjectViewModel.cpp" line="+119" />
+        <location line="+502" />
+        <location line="+247" />
+        <location line="+746" />
+        <location filename="../src/core/viewmodels/ProjectViewModel.cpp" line="+121" />
         <source>Plate %1</source>
-        <translation type="unfinished" />
+        <translation>盘 %1</translation>
     </message>
     <message>
-        <location line="-1251" />
+        <location line="-1253" />
         <location line="+314" />
-        <location line="+421" />
+        <location line="+423" />
         <location line="+11" />
         <source>Slicing cancelled</source>
-        <translation type="unfinished" />
+        <translation>切片已取消</translation>
     </message>
     <message>
-        <location line="-709" />
-        <location line="+716" />
+        <location line="-711" />
+        <location line="+718" />
         <location line="+20" />
         <location line="+463" />
         <source>Slice complete</source>
-        <translation type="unfinished" />
+        <translation>切片完成</translation>
     </message>
     <message>
-        <location line="-1043" />
+        <location line="-1045" />
         <source>Cancelling slice</source>
-        <translation type="unfinished" />
+        <translation>正在取消切片</translation>
     </message>
     <message>
         <location line="+31" />
         <source>G-code file does not exist</source>
-        <translation type="unfinished" />
+        <translation>G-code 文件不存在</translation>
     </message>
     <message>
         <location line="+16" />
         <source>Reusing existing G-code</source>
-        <translation type="unfinished" />
+        <translation>正在复用现有 G-code</translation>
     </message>
     <message>
         <location line="+53" />
         <source>Failed to reuse G-code</source>
-        <translation type="unfinished" />
+        <translation>复用 G-code 失败</translation>
     </message>
     <message>
         <location line="+58" />
-        <location line="+884" />
+        <location line="+886" />
         <source>Existing G-code reuse complete</source>
-        <translation type="unfinished" />
+        <translation>现有 G-code 复用完成</translation>
     </message>
     <message>
         <location line="-642" />
         <source>Slicing %1 plates</source>
-        <translation type="unfinished" />
+        <translation>正在切片 %1 个盘</translation>
     </message>
     <message>
         <location line="+246" />
         <location line="+107" />
         <source>No G-code result for plate %1</source>
-        <translation type="unfinished" />
+        <translation>盘 %1 没有 G-code 结果</translation>
     </message>
     <message>
         <location line="-95" />
         <source>Not all plates are ready for export</source>
-        <translation type="unfinished" />
+        <translation>并非所有盘都可导出</translation>
     </message>
     <message>
         <location line="+10" />
         <source>Choose a G-code export directory</source>
-        <translation type="unfinished" />
+        <translation>选择 G-code 导出目录</translation>
     </message>
     <message>
         <location line="+9" />
         <source>Failed to create export directory</source>
-        <translation type="unfinished" />
+        <translation>创建导出目录失败</translation>
     </message>
     <message>
         <location line="+7" />
         <source>G-code export target is not a directory</source>
-        <translation type="unfinished" />
+        <translation>G-code 导出目标不是目录</translation>
     </message>
     <message>
         <location line="+9" />
         <location line="+196" />
         <source>Cannot export while slicing</source>
-        <translation type="unfinished" />
+        <translation>切片进行中无法导出</translation>
     </message>
     <message>
         <location line="-195" />
         <location line="+197" />
         <source>A G-code export is already in progress</source>
-        <translation type="unfinished" />
+        <translation>G-code 导出已在进行中</translation>
     </message>
     <message>
         <location line="-109" />
         <source>G-code export targets collide</source>
-        <translation type="unfinished" />
+        <translation>G-code 导出目标冲突</translation>
     </message>
     <message>
         <location line="+15" />
         <source>No sliced plates to export</source>
-        <translation type="unfinished" />
+        <translation>没有可导出的切片盘</translation>
     </message>
     <message>
         <location line="+12" />
         <location line="+90" />
         <source>Exporting G-code</source>
-        <translation type="unfinished" />
+        <translation>正在导出 G-code</translation>
     </message>
     <message>
         <location line="-48" />
         <source>Exported all sliced plates</source>
-        <translation type="unfinished" />
+        <translation>已导出全部切片盘</translation>
     </message>
     <message>
         <location line="+95" />
         <source>Exported: %1</source>
-        <translation type="unfinished" />
+        <translation>已导出：%1</translation>
     </message>
     <message>
         <location line="+18" />
         <source>Cancelling G-code export</source>
-        <translation type="unfinished" />
+        <translation>正在取消 G-code 导出</translation>
     </message>
     <message>
         <location filename="../src/core/services/UndoCommands.cpp" line="+13" />
         <location line="+112" />
         <source>Transform</source>
-        <translation type="unfinished" />
+        <translation>变换</translation>
     </message>
     <message>
         <location line="-51" />
         <source>Assemble Transform</source>
-        <translation type="unfinished" />
+        <translation>装配变换</translation>
     </message>
     <message>
         <location line="+93" />
         <source>Delete Objects</source>
-        <translation type="unfinished" />
+        <translation>删除对象</translation>
     </message>
     <message>
         <location line="+144" />
         <source>Add Object</source>
-        <translation type="unfinished" />
+        <translation>添加对象</translation>
     </message>
     <message>
         <location line="+76" />
         <source>Select</source>
-        <translation type="unfinished" />
+        <translation>选择</translation>
     </message>
     <message>
         <location line="+23" />
@@ -13524,7 +14483,7 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+41" />
         <source>Move Object</source>
-        <translation type="unfinished" />
+        <translation>移动对象</translation>
     </message>
     <message>
         <location line="+30" />
@@ -13534,17 +14493,17 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+35" />
         <source>Delete Volume</source>
-        <translation type="unfinished" />
+        <translation>删除部件</translation>
     </message>
     <message>
         <location line="+71" />
         <source>Boolean Operation</source>
-        <translation type="unfinished" />
+        <translation>布尔运算</translation>
     </message>
     <message>
         <location line="+91" />
         <source>Drill</source>
-        <translation type="unfinished" />
+        <translation>打孔</translation>
     </message>
     <message>
         <location line="+35" />
@@ -13554,27 +14513,27 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+69" />
         <source>Simplify</source>
-        <translation type="unfinished" />
+        <translation>简化</translation>
     </message>
     <message>
         <location line="+34" />
         <source>Add Volume</source>
-        <translation type="unfinished" />
+        <translation>添加部件</translation>
     </message>
     <message>
         <location line="+41" />
         <source>Update Text Volume</source>
-        <translation type="unfinished" />
+        <translation>更新文字部件</translation>
     </message>
     <message>
         <location line="+87" />
         <source>Plate Operation</source>
-        <translation type="unfinished" />
+        <translation>盘操作</translation>
     </message>
     <message>
         <location line="+10" />
         <source>Add Plate</source>
-        <translation type="unfinished" />
+        <translation>添加盘</translation>
     </message>
     <message>
         <location line="+1" />
@@ -13584,27 +14543,27 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+1" />
         <source>Move Plate</source>
-        <translation type="unfinished" />
+        <translation>移动盘</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Clone Plate</source>
-        <translation type="unfinished" />
+        <translation>克隆盘</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Lock Plate</source>
-        <translation type="unfinished" />
+        <translation>锁定盘</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Plate Printable</source>
-        <translation type="unfinished" />
+        <translation>盘可打印</translation>
     </message>
     <message>
         <location line="+48" />
         <source>Paint</source>
-        <translation type="unfinished" />
+        <translation>涂抹</translation>
     </message>
     <message>
         <location line="+60" />
@@ -13614,17 +14573,17 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+62" />
         <source>Set Printable</source>
-        <translation type="unfinished" />
+        <translation>设置可打印</translation>
     </message>
     <message>
         <location line="+100" />
         <source>Set Number of Instances</source>
-        <translation type="unfinished" />
+        <translation>设置实例数量</translation>
     </message>
     <message>
         <location line="+50" />
         <source>Volume Transform</source>
-        <translation type="unfinished" />
+        <translation>部件变换</translation>
     </message>
     <message>
         <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="+1" />
@@ -13632,24 +14591,24 @@ This permanently removes the plugin folder.</source>
         <translation>参数</translation>
     </message>
     <message>
-        <location filename="../src/core/viewmodels/editor/EditorSceneSelection.cpp" line="-740" />
+        <location filename="../src/core/viewmodels/editor/EditorSceneSelection.cpp" line="-744" />
         <source>Delete %1 Volumes</source>
-        <translation type="unfinished" />
+        <translation>删除 %1 个部件</translation>
     </message>
     <message>
-        <location line="+813" />
+        <location line="+817" />
         <source>Clone %1 Objects</source>
-        <translation type="unfinished" />
+        <translation>克隆 %1 个对象</translation>
     </message>
     <message>
         <location line="+94" />
         <source>Paste %1 Objects</source>
-        <translation type="unfinished" />
+        <translation>粘贴 %1 个对象</translation>
     </message>
     <message>
         <location filename="../src/core/viewmodels/editor/EditorTransformGizmo.cpp" line="-688" />
         <source>Set scale</source>
-        <translation type="unfinished" />
+        <translation>设置缩放</translation>
     </message>
     <message>
         <location filename="../src/core/viewmodels/MultiMachineViewModel.cpp" line="-51" />
@@ -13668,22 +14627,22 @@ This permanently removes the plugin folder.</source>
     <message>
         <location filename="../src/qml_gui/dialogs/RecenterDialog.qml" line="+50" />
         <source>Confirm</source>
-        <translation type="unfinished" />
+        <translation>确认</translation>
     </message>
     <message>
         <location line="+35" />
         <source>Please home all axes (click &lt;img src="qrc:/qml/assets/icons/monitor_axis_home_icon.svg" width="24" height="24" valign="middle"&gt;) to locate the toolhead's position. This prevents device moving beyond the printable boundary and causing equipment wear.</source>
-        <translation type="unfinished" />
+        <translation>请回零所有轴（点击 &lt;img src="qrc:/qml/assets/icons/monitor_axis_home_icon.svg" width="24" height="24" valign="middle"&gt;）以定位工具头的位置。这可防止设备移出可打印边界并造成磨损。</translation>
     </message>
     <message>
         <location line="+17" />
         <source>Go Home</source>
-        <translation type="unfinished" />
+        <translation>回零</translation>
     </message>
     <message>
         <location line="+12" />
         <source>Close</source>
-        <translation type="unfinished" />
+        <translation>关闭</translation>
     </message>
 </context>
 <context>
@@ -13696,7 +14655,7 @@ This permanently removes the plugin folder.</source>
     <message>
         <location line="+11" />
         <source>Copy</source>
-        <translation type="unfinished" />
+        <translation>复制</translation>
     </message>
     <message>
         <location line="+41" />
@@ -13722,59 +14681,61 @@ This permanently removes the plugin folder.</source>
         <location line="+40" />
         <location line="+3" />
         <source>Name is invalid;</source>
-        <translation type="unfinished" />
+        <translation>名称无效；</translation>
     </message>
     <message>
         <location line="-2" />
         <source>illegal characters:</source>
-        <translation type="unfinished" />
+        <translation>非法字符：</translation>
     </message>
     <message>
         <location line="+3" />
         <source>illegal suffix:</source>
-        <translation type="unfinished" />
+        <translation>非法后缀：</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Name is unavailable.</source>
-        <translation type="unfinished" />
+        <translation>名称不可用。</translation>
     </message>
     <message>
         <location line="+2" />
         <source>Overwriting a system profile is not allowed.</source>
-        <translation type="unfinished" />
+        <translation>不允许覆盖系统预设。</translation>
     </message>
     <message>
         <location line="+2" />
         <source>The name field is not allowed to be empty.</source>
-        <translation type="unfinished" />
+        <translation>名称不能为空。</translation>
     </message>
     <message>
         <location line="+2" />
         <source>The name is not allowed to start with a space.</source>
-        <translation type="unfinished" />
+        <translation>名称不能以空格开头。</translation>
     </message>
     <message>
         <location line="+2" />
         <source>The name is not allowed to end with a space.</source>
-        <translation type="unfinished" />
+        <translation>名称不能以空格结尾。</translation>
     </message>
     <message>
         <location line="+2" />
         <source>The name cannot be the same as a preset alias name.</source>
-        <translation type="unfinished" />
+        <translation>名称不能与预设别名相同。</translation>
     </message>
     <message>
         <location line="+3" />
         <source>Preset "%1" already exists.
 Please note that saving will overwrite the current preset.</source>
-        <translation type="unfinished" />
+        <translation>预设 "%1" 已存在。
+请注意，保存将覆盖当前预设。</translation>
     </message>
     <message>
         <location line="+3" />
         <source>Preset "%1" already exists and is incompatible with the current printer.
 Please note that saving will overwrite the current preset.</source>
-        <translation type="unfinished" />
+        <translation>预设 "%1" 已存在且与当前打印机不兼容。
+请注意，保存将覆盖当前预设。</translation>
     </message>
     <message>
         <location line="+16" />
@@ -13849,19 +14810,20 @@ Please note that saving will overwrite the current preset.</source>
     <message>
         <location line="+6" />
         <source>Preset service is unavailable.</source>
-        <translation type="unfinished" />
+        <translation>预设服务不可用。</translation>
     </message>
     <message>
         <location line="+6" />
         <source>Unsupported preset category.</source>
-        <translation type="unfinished" />
+        <translation>不支持的预设类别。</translation>
     </message>
     <message>
         <location line="+39" />
         <source>Failed to save the preset.</source>
-        <translation type="unfinished" />
+        <translation>保存预设失败。</translation>
     </message>
     <message>
+        <location line="+5" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
@@ -14088,7 +15050,7 @@ Please note that saving will overwrite the current preset.</source>
     <message>
         <location line="+2" />
         <source>%1%</source>
-        <translation type="unfinished" />
+        <translation>%1%</translation>
     </message>
     <message>
         <location line="+1" />
@@ -14104,6 +15066,7 @@ Please note that saving will overwrite the current preset.</source>
 <context>
     <name>SelectionSettingsDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/SelectionSettingsDialog.qml" line="+45" />
         <source>对象设置</source>
         <translation>对象设置</translation>
     </message>
@@ -14193,10 +15156,12 @@ Please note that saving will overwrite the current preset.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+71" />
         <source>对象 %1 · 部件 %2</source>
         <translation>对象 %1 · 部件 %2</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>对象 %1</source>
         <translation>对象 %1</translation>
     </message>
@@ -14226,10 +15191,12 @@ Please note that saving will overwrite the current preset.</source>
         <translation>添加</translation>
     </message>
     <message>
+        <location line="+13" />
         <source>当前覆盖项：%1</source>
         <translation>当前覆盖项：%1</translation>
     </message>
     <message>
+        <location line="+13" />
         <source>关闭</source>
         <translation>关闭</translation>
     </message>
@@ -14237,46 +15204,58 @@ Please note that saving will overwrite the current preset.</source>
 <context>
     <name>SettingsDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/SettingsDialog.qml" line="+39" />
         <source>打印机设置</source>
         <translation>打印机设置</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>材料设置</source>
         <translation>材料设置</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>工艺设置</source>
         <translation>工艺设置</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>Settings</source>
         <translation>设置</translation>
     </message>
     <message>
+        <location line="+719" />
         <source>高级</source>
         <translation>高级</translation>
     </message>
     <message>
+        <location line="-302" />
         <source>预设已修改</source>
         <translation>预设已修改</translation>
     </message>
     <message>
+        <location line="+19" />
         <source>预设不兼容</source>
         <translation>预设不兼容</translation>
     </message>
     <message>
+        <location line="+16" />
         <source>保存</source>
         <translation>保存</translation>
     </message>
     <message>
+        <location line="-141" />
         <source>另存为</source>
         <translation>另存为</translation>
     </message>
     <message>
+        <location line="+7" />
         <source>比较预设</source>
         <translation>比较预设</translation>
     </message>
     <message>
+        <location line="+167" />
+        <location line="+14" />
         <source>搜索</source>
         <translation>搜索</translation>
     </message>
@@ -14496,7 +15475,7 @@ Please note that saving will overwrite the current preset.</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+55" />
+        <location line="+89" />
         <source>%1 of %2</source>
         <translation>第 %1 / %2 个</translation>
     </message>
@@ -14665,28 +15644,47 @@ Please note that saving will overwrite the current preset.</source>
     </message>
 </context>
 <context>
+    <name>SliceService</name>
+    <message>
+        <location filename="../src/core/services/SliceService.cpp" line="+181" />
+        <source>No sliced result for plate %1</source>
+        <translation>盘 %1 没有切片结果</translation>
+    </message>
+    <message>
+        <location line="+8" />
+        <source>export_cached_data failed for plate %1 (code %2)</source>
+        <translation>盘 %1 的 export_cached_data 失败（代码 %2）</translation>
+    </message>
+</context>
+<context>
     <name>StatsPanel</name>
     <message>
+        <location filename="../src/qml_gui/components/StatsPanel.qml" line="+51" />
         <source>标准</source>
         <translation>标准</translation>
     </message>
     <message>
+        <location line="+12" />
         <source>静音</source>
         <translation>静音</translation>
     </message>
     <message>
+        <location line="+32" />
         <source>显示空驶</source>
         <translation>显示空驶</translation>
     </message>
     <message>
+        <location line="+6" />
         <source>显示热床</source>
         <translation>显示热床</translation>
     </message>
     <message>
+        <location line="+6" />
         <source>显示工具位置</source>
         <translation>显示工具位置</translation>
     </message>
     <message>
+        <location line="-29" />
         <source>总时间</source>
         <translation>总时间</translation>
     </message>
@@ -14721,34 +15719,42 @@ Please note that saving will overwrite the current preset.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+15" />
         <source>层数</source>
         <translation>层数</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>移动</source>
         <translation>移动</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>挤出移动</source>
         <translation>挤出移动</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>空驶移动</source>
         <translation>空驶移动</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>耗材长度</source>
         <translation>耗材长度</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>耗材重量</source>
         <translation>耗材重量</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>平均速度</source>
         <translation>平均速度</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>工具切换</source>
         <translation>工具切换</translation>
     </message>
@@ -14768,18 +15774,22 @@ Please note that saving will overwrite the current preset.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-242" />
         <source>耗材用量</source>
         <translation>耗材用量</translation>
     </message>
     <message>
+        <location line="+24" />
         <source>挤出机 %1</source>
         <translation>挤出机 %1</translation>
     </message>
     <message>
+        <location line="+32" />
         <source>按类型耗时</source>
         <translation>按类型耗时</translation>
     </message>
     <message>
+        <location line="+52" />
         <source>层时间分布</source>
         <translation>层时间分布</translation>
     </message>
@@ -14794,14 +15804,17 @@ Please note that saving will overwrite the current preset.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+15" />
         <source>最短</source>
         <translation>最短</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>平均</source>
         <translation>平均</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>最长</source>
         <translation>最长</translation>
     </message>
@@ -14899,7 +15912,7 @@ Please note that saving will overwrite the current preset.</source>
     <message>
         <location line="+1" />
         <source>Build</source>
-        <translation type="unfinished" />
+        <translation>构建</translation>
     </message>
     <message>
         <location line="+1" />
@@ -14982,44 +15995,44 @@ Please note that saving will overwrite the current preset.</source>
     <message>
         <location filename="../src/qml_gui/components/ToolPositionTooltip.qml" line="+36" />
         <source>N/A</source>
-        <translation type="unfinished" />
+        <translation>不适用</translation>
     </message>
     <message>
         <location line="+71" />
         <source>Type</source>
-        <translation type="unfinished" />
+        <translation>类型</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Line Type</source>
-        <translation type="unfinished" />
+        <translation>线条类型</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Width</source>
-        <translation type="unfinished" />
+        <translation>宽度</translation>
     </message>
     <message>
         <location line="+0" />
         <location line="+1" />
         <location line="+1" />
         <source>%1 mm</source>
-        <translation type="unfinished" />
+        <translation>%1 mm</translation>
     </message>
     <message>
         <location line="-1" />
         <source>Height</source>
-        <translation type="unfinished" />
+        <translation>高度</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Length</source>
-        <translation type="unfinished" />
+        <translation>长度</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Layer</source>
-        <translation type="unfinished" />
+        <translation>层</translation>
     </message>
     <message>
         <location line="+1" />
@@ -15030,7 +16043,7 @@ Please note that saving will overwrite the current preset.</source>
         <location line="+0" />
         <location line="+2" />
         <source>%1 mm/s</source>
-        <translation type="unfinished" />
+        <translation>%1 mm/s</translation>
     </message>
     <message>
         <location line="-1" />
@@ -15040,42 +16053,42 @@ Please note that saving will overwrite the current preset.</source>
     <message>
         <location line="+0" />
         <source>%1 mm/s²</source>
-        <translation type="unfinished" />
+        <translation>%1 mm/s²</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Jerk</source>
-        <translation type="unfinished" />
+        <translation>加加速度</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Flow rate</source>
-        <translation type="unfinished" />
+        <translation>流量</translation>
     </message>
     <message>
         <location line="+0" />
         <source>%1 mm³/s</source>
-        <translation type="unfinished" />
+        <translation>%1 mm³/s</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Fan speed</source>
-        <translation type="unfinished" />
+        <translation>风扇转速</translation>
     </message>
     <message>
         <location line="+0" />
         <source>%1 %</source>
-        <translation type="unfinished" />
+        <translation>%1 %</translation>
     </message>
     <message>
         <location line="+1" />
         <source>Temperature</source>
-        <translation type="unfinished" />
+        <translation>温度</translation>
     </message>
     <message>
         <location line="+0" />
         <source>%1 ℃</source>
-        <translation type="unfinished" />
+        <translation>%1 ℃</translation>
     </message>
     <message>
         <location line="+1" />
@@ -15085,49 +16098,50 @@ Please note that saving will overwrite the current preset.</source>
     <message>
         <location line="+1" />
         <source>Time</source>
-        <translation type="unfinished" />
+        <translation>时间</translation>
     </message>
     <message>
         <location line="+0" />
         <source>%1 (%2s)</source>
-        <translation type="unfinished" />
+        <translation>%1 (%2s)</translation>
     </message>
     <message>
         <location line="+36" />
         <location line="+344" />
         <source>Position (mm)</source>
-        <translation type="unfinished" />
+        <translation>位置 (mm)</translation>
     </message>
     <message>
         <location line="-339" />
         <location line="+344" />
         <source>Speed (mm/s)</source>
-        <translation type="unfinished" />
+        <translation>速度 (mm/s)</translation>
     </message>
     <message>
         <location line="-278" />
         <source>Hide</source>
-        <translation type="unfinished" />
+        <translation>隐藏</translation>
     </message>
     <message>
         <location line="+0" />
         <source>Show</source>
-        <translation type="unfinished" />
+        <translation>显示</translation>
     </message>
     <message>
         <location line="+13" />
         <source>Actual speed profile</source>
-        <translation type="unfinished" />
+        <translation>实际速度曲线</translation>
     </message>
     <message>
         <location line="+122" />
         <source>Speed: %1</source>
-        <translation type="unfinished" />
+        <translation>速度：%1</translation>
     </message>
 </context>
 <context>
     <name>TroubleshootDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/TroubleshootDialog.qml" line="+37" />
         <source>设备排错</source>
         <translation>设备排错</translation>
     </message>
@@ -15513,6 +16527,7 @@ Please note that saving will overwrite the current preset.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+6" />
         <source>丢弃修改</source>
         <translation>丢弃修改</translation>
     </message>
@@ -15526,6 +16541,7 @@ Please note that saving will overwrite the current preset.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+6" />
         <source>保存为预设...</source>
         <translation>保存为预设...</translation>
     </message>
@@ -15581,6 +16597,7 @@ Please note that saving will overwrite the current preset.</source>
 <context>
     <name>WipeTowerDialog</name>
     <message>
+        <location filename="../src/qml_gui/dialogs/WipeTowerDialog.qml" line="+48" />
         <source>擦料塔设置</source>
         <translation>擦料塔设置</translation>
     </message>
@@ -15592,7 +16609,7 @@ Please note that saving will overwrite the current preset.</source>
     <message>
         <location line="+62" />
         <source>from/to</source>
-        <translation type="unfinished" />
+        <translation>从/至</translation>
     </message>
     <message>
         <location line="+189" />
@@ -15605,10 +16622,12 @@ Please note that saving will overwrite the current preset.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+15" />
         <source>擦洗倍率</source>
         <translation>擦洗倍率</translation>
     </message>
     <message>
+        <location line="+29" />
         <source>最小体积</source>
         <translation>最小体积</translation>
     </message>
@@ -15618,14 +16637,17 @@ Please note that saving will overwrite the current preset.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-317" />
         <source>计算</source>
         <translation>计算</translation>
     </message>
     <message>
+        <location line="+346" />
         <source>确定</source>
         <translation>确定</translation>
     </message>
     <message>
+        <location line="+20" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
@@ -15633,26 +16655,32 @@ Please note that saving will overwrite the current preset.</source>
 <context>
     <name>main</name>
     <message>
+        <location filename="../src/qml_gui/main.qml" line="+301" />
         <source>打开模型文件</source>
         <translation>打开模型文件</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>3MF 文件 (*.3mf)</source>
         <translation>3MF 文件 (*.3mf)</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>STL 文件 (*.stl)</source>
         <translation>STL 文件 (*.stl)</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>OBJ 文件 (*.obj)</source>
         <translation>OBJ 文件 (*.obj)</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>STEP 文件 (*.step *.stp)</source>
         <translation>STEP 文件 (*.step *.stp)</translation>
     </message>
     <message>
+        <location line="+1" />
         <source>AMF 文件 (*.amf)</source>
         <translation>AMF 文件 (*.amf)</translation>
     </message>
@@ -15668,47 +16696,62 @@ Please note that saving will overwrite the current preset.</source>
     </message>
     <message>
         <location line="+1" />
-        <location line="+837" />
+        <location line="+917" />
         <source>压缩包 (*.zip)</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-916" />
+        <location line="+68" />
+        <location line="+66" />
+        <location line="+742" />
+        <location line="+40" />
         <source>所有文件 (*)</source>
         <translation>所有文件 (*)</translation>
     </message>
     <message>
+        <location line="-849" />
+        <location line="+407" />
         <source>打开项目</source>
         <translation>打开项目</translation>
     </message>
     <message>
+        <location line="-406" />
         <source>项目文件 (*.3mf *.cxprj *.json)</source>
         <translation>项目文件 (*.3mf *.cxprj *.json)</translation>
     </message>
     <message>
+        <location line="+10" />
         <source>项目另存为</source>
         <translation>项目另存为</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>项目文件 (*.3mf *.cxprj)</source>
         <translation>项目文件 (*.3mf *.cxprj)</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>项目元数据 (*.json)</source>
         <translation>项目元数据 (*.json)</translation>
     </message>
     <message>
+        <location line="+15" />
         <source>导出模型</source>
         <translation>导出模型</translation>
     </message>
     <message>
+        <location line="+2" />
         <source>STL (*.stl)</source>
         <translation>STL (*.stl)</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>3MF (*.3mf)</source>
         <translation>3MF (*.3mf)</translation>
     </message>
     <message>
+        <location line="+0" />
         <source>OBJ (*.obj)</source>
         <translation>OBJ (*.obj)</translation>
     </message>
@@ -15733,25 +16776,24 @@ Please note that saving will overwrite the current preset.</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+36" />
         <source>导出全部平板 G-code</source>
         <translation>导出全部平板 G-code</translation>
     </message>
     <message>
+        <location line="+1284" />
         <source>关闭</source>
         <translation>关闭</translation>
     </message>
     <message>
-        <source>确定</source>
-        <translation>确定</translation>
-    </message>
-    <message>
+        <location line="-995" />
         <source>新建项目</source>
         <translation>新建项目</translation>
     </message>
     <message>
-        <location line="-225" />
+        <location line="-250" />
         <source>Device is no longer available in Monitor.</source>
-        <translation type="unfinished" />
+        <translation>设备已无法在监控页面使用。</translation>
     </message>
     <message>
         <location line="+1" />
@@ -15774,7 +16816,7 @@ Please note that saving will overwrite the current preset.</source>
         <translation>删除</translation>
     </message>
     <message>
-        <location line="+34" />
+        <location line="+51" />
         <source>对象过小</source>
         <translation type="unfinished" />
     </message>
@@ -15816,33 +16858,89 @@ Please note that saving will overwrite the current preset.</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <source>将创建新项目，当前未保存的更改将丢失。
-是否继续？</source>
-        <translation>将创建新项目，当前未保存的更改将丢失。
-是否继续？</translation>
-    </message>
-    <message>
-        <location line="+8" />
+        <location line="+117" />
         <source>记住我的选择（不再提醒）</source>
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="-528" />
+        <location line="+536" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
     <message>
+        <location line="-562" />
+        <source>多文件导入</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+9" />
+        <source>要将这些文件作为一个多部件对象导入吗？</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+9" />
+        <source>Auto-Drop（自动落底）</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+17" />
+        <source>作为多个对象导入</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+6" />
+        <source>作为多部件对象导入</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+190" />
+        <source>导出项目 3MF</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+2" />
+        <source>项目文件 (*.3mf)</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+302" />
+        <source>退出</source>
+        <translation type="unfinished">退出</translation>
+    </message>
+    <message>
+        <location line="+11" />
+        <source>当前项目有未保存的更改。
+是否保存？</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+23" />
+        <source>放弃</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+12" />
+        <source>保存</source>
+        <translation type="unfinished">保存</translation>
+    </message>
+    <message>
+        <location line="+436" />
         <source>切片当前平板</source>
         <translation>切片当前平板</translation>
     </message>
     <message>
+        <location line="+4" />
         <source>切片全部平板</source>
         <translation>切片全部平板</translation>
     </message>
     <message>
+        <location line="+9" />
         <source>发送打印</source>
         <translation>发送打印</translation>
     </message>
     <message>
+        <location line="+4" />
         <source>导出 G-code</source>
         <translation>导出 G-code</translation>
     </message>
@@ -15864,9 +16962,10 @@ Please note that saving will overwrite the current preset.</source>
     <message>
         <location line="+58" />
         <source>AI</source>
-        <translation type="unfinished" />
+        <translation>AI</translation>
     </message>
     <message>
+        <location line="+97" />
         <source>编辑自定义 G-code (%1)</source>
         <translation>编辑自定义 G-code (%1)</translation>
     </message>
@@ -15888,12 +16987,12 @@ Please note that saving will overwrite the current preset.</source>
     <message>
         <location line="+63" />
         <source>Export as one DRC</source>
-        <translation type="unfinished" />
+        <translation>导出为一个 DRC</translation>
     </message>
     <message>
         <location line="+2" />
         <source>DRC (*.drc)</source>
-        <translation type="unfinished" />
+        <translation>DRC (*.drc)</translation>
     </message>
     <message>
         <location line="+106" />
