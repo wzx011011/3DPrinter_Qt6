@@ -93,25 +93,31 @@ Item {
     function handlePreviewKey(event) {
         if (!root.previewVm)
             return
+        // Pin registry (Shortcuts.cpp PREVIEW entries + GLCanvas3D
+        // step_slider): Left/Right step the moves slider, Up/Down the layer
+        // slider; STEPPING bindings match with Shift or Ctrl added and
+        // step x5 while held. Home/End are REPEATING. L/C are plain SHORTCUT
+        // bindings (no modifiers, auto-repeat consumed but ignored).
+        // Shift+G opens go-to-layer. Space has no preview binding at the
+        // pin (GLOBAL SpeedDial, handled in main.qml on Prepare only).
+        const stepped = (event.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
         switch (event.key) {
-        case Qt.Key_Space:
-            root.previewVm.togglePlayPause()
+        case Qt.Key_Left:
+            root.previewVm.stepCurrentMove(stepped ? -5 : -1)
             event.accepted = true
             break
-        case Qt.Key_Left: {
-            const step = event.modifiers & Qt.ControlModifier ? 100
-                       : event.modifiers & Qt.ShiftModifier ? 10 : 1
-            root.previewVm.stepCurrentMove(-step)
+        case Qt.Key_Right:
+            root.previewVm.stepCurrentMove(stepped ? 5 : 1)
             event.accepted = true
             break
-        }
-        case Qt.Key_Right: {
-            const step = event.modifiers & Qt.ControlModifier ? 100
-                       : event.modifiers & Qt.ShiftModifier ? 10 : 1
-            root.previewVm.stepCurrentMove(step)
+        case Qt.Key_Up:
+            root.previewVm.moveLayerRange(stepped ? 5 : 1)
             event.accepted = true
             break
-        }
+        case Qt.Key_Down:
+            root.previewVm.moveLayerRange(stepped ? -5 : -1)
+            event.accepted = true
+            break
         case Qt.Key_Home:
             root.previewVm.setCurrentMove(0)
             event.accepted = true
@@ -120,23 +126,26 @@ Item {
             root.previewVm.setCurrentMove(root.previewVm.moveCount)
             event.accepted = true
             break
-        case Qt.Key_PageUp:
-            root.previewVm.moveLayerRange(event.modifiers & Qt.ShiftModifier ? 10 : 1)
-            event.accepted = true
-            break
-        case Qt.Key_PageDown:
-            root.previewVm.moveLayerRange(event.modifiers & Qt.ShiftModifier ? -10 : -1)
-            event.accepted = true
+        case Qt.Key_G:
+            if ((event.modifiers & Qt.ShiftModifier) && !(event.modifiers & Qt.ControlModifier)) {
+                if (root.hasPreviewData)
+                    previewLayerRail.openJumpToLayerDialog()
+                event.accepted = true
+            }
             break
         case Qt.Key_L:
-            root.previewVm.setSingleLayer(!root.previewVm.singleLayer)
-            event.accepted = true
+            if (!event.modifiers) {
+                if (!event.isAutoRepeat)
+                    root.previewVm.setSingleLayer(!root.previewVm.singleLayer)
+                event.accepted = true
+            }
             break
         case Qt.Key_C:
-            // Upstream preview table (KBShortcutsDialog.cpp): "C" = on/off
-            // the G-code window (show_gcode_window).
-            root.previewVm.setShowGcodeWindow(!root.previewVm.showGcodeWindow)
-            event.accepted = true
+            if (!event.modifiers) {
+                if (!event.isAutoRepeat)
+                    root.previewVm.setShowGcodeWindow(!root.previewVm.showGcodeWindow)
+                event.accepted = true
+            }
             break
         }
     }
@@ -483,6 +492,7 @@ Item {
                 border.color: Theme.borderSubtle
 
                 PreviewLayerRail {
+                    id: previewLayerRail
                     anchors.fill: parent
                     anchors.margins: 4
                     previewVm: root.previewVm

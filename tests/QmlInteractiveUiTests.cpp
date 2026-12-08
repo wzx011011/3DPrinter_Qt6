@@ -106,6 +106,7 @@ private slots:
   void createPresetsFormAlignmentAndButtons();
   void settingsDialogThemeEmptyStateAndModeSwitch();
   void prepareKeyboardRouting();
+  void previewKeyboardRouting();
 
 private:
   QVariant vmProp(const char *prop) const;
@@ -734,6 +735,170 @@ QtObject {
   QCOMPARE(dispatchCollect(int(Qt::Key_PageUp), int(Qt::ControlModifier), &accepted),
            QString());
   QVERIFY(!accepted);
+}
+
+
+void QmlInteractiveUiTests::previewKeyboardRouting()
+{
+  // Real PreviewPage in a real window with a recording mock previewVm;
+  // keys go through QTest::keyPress so focus routing (page root claims
+  // focus on show; dialog popup steals it) is part of the behavior under
+  // test, mirroring prepareKeyboardRouting's handler-level coverage for
+  // the Prepare page. Chords follow the pin Preview registry
+  // (Shortcuts.cpp PREVIEW + GLCanvas3D::step_slider): arrows step x1, or
+  // x5 while Shift/Ctrl is held; Home/End jump; L/C are plain toggles;
+  // Shift+G opens go-to-layer; Space/PageUp/PageDown are unbound there.
+  const QByteArray harness = R"QML(
+import QtQuick
+import OWzx
+
+Window {
+    id: win
+    width: 1100
+    height: 760
+    property var calls: []
+    property QtObject previewMock: QtObject {
+        property bool previewReady: true
+        property bool singleLayer: false
+        property bool showGcodeWindow: false
+        property int moveCount: 120
+        property int layerCount: 50
+        property int currentLayerMax: 50
+        property var viewModes: []
+        function stepCurrentMove(d) { win.calls.push("stepMove:" + d) }
+        function moveLayerRange(d) { win.calls.push("layerRange:" + d) }
+        function setCurrentMove(i) { win.calls.push("setMove:" + i) }
+        function setSingleLayer(v) { singleLayer = v; win.calls.push("singleLayer:" + v) }
+        function setShowGcodeWindow(v) { showGcodeWindow = v; win.calls.push("gcodeWin:" + v) }
+        function jumpToLayer(i) { win.calls.push("jumpLayer:" + i) }
+        function configuredExtruderCount() { return 1 }
+    }
+    property QtObject stubVm: QtObject {
+        property var viewModes: []
+        property int currentPlateIndex: 0
+    }
+    PreviewPage {
+        id: page
+        anchors.fill: parent
+        previewVm: win.previewMock
+        editorVm: win.stubVm
+        configVm: win.stubVm
+    }
+    function resetCalls() { calls = [] }
+    readonly property var pageRef: page
+}
+)QML";
+
+  QQmlComponent comp(engine_);
+  comp.setData(harness, QUrl(QStringLiteral("qrc:/qml/OWzx/panels/preview/KeyboardHarness.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  std::unique_ptr<QObject> root(comp.create());
+  QVERIFY2(root != nullptr, qPrintable(comp.errorString()));
+  auto *window = qobject_cast<QQuickWindow *>(root.get());
+  QVERIFY(window != nullptr);
+  window->show();
+  QTest::qWaitForWindowExposed(window);
+  QCoreApplication::processEvents();
+  QTest::qWait(150);
+  QCoreApplication::processEvents();
+
+  QObject *page = root->property("pageRef").value<QObject *>();
+  QVERIFY(page != nullptr);
+  auto *pageItem = qobject_cast<QQuickItem *>(page);
+  QVERIFY2(window->activeFocusItem() == pageItem,
+           qPrintable(QStringLiteral("PreviewPage root must hold active focus after show, got %1")
+                          .arg(window->activeFocusItem() ? window->activeFocusItem()->metaObject()->className()
+                                                         : QStringLiteral("null"))));
+
+  auto calls = [&]() {
+    return root->property("calls").toStringList().join(QStringLiteral(","));
+  };
+  auto reset = [&]() { QMetaObject::invokeMethod(root.get(), "resetCalls"); };
+  auto press = [&](Qt::Key key, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+    QTest::keyPress(window, key, mods);
+    QCoreApplication::processEvents();
+  };
+
+  // Moves slider: plain arrows step 1, held Shift/Ctrl steps 5 (pin
+  // STEPPING modifier variants), auto-repeat allowed.
+  press(Qt::Key_Left);
+  QCOMPARE(calls(), QStringLiteral("stepMove:-1"));
+  reset();
+  press(Qt::Key_Right);
+  QCOMPARE(calls(), QStringLiteral("stepMove:1"));
+  reset();
+  press(Qt::Key_Left, Qt::ShiftModifier);
+  QCOMPARE(calls(), QStringLiteral("stepMove:-5"));
+  reset();
+  press(Qt::Key_Right, Qt::ControlModifier);
+  QCOMPARE(calls(), QStringLiteral("stepMove:5"));
+  reset();
+
+  // Layer slider: Up/Down arrows, same x5 held-step rule.
+  press(Qt::Key_Up);
+  QCOMPARE(calls(), QStringLiteral("layerRange:1"));
+  reset();
+  press(Qt::Key_Down, Qt::ShiftModifier);
+  QCOMPARE(calls(), QStringLiteral("layerRange:-5"));
+  reset();
+
+  // Home/End jump to the moves-slider ends (REPEATING at the pin).
+  press(Qt::Key_Home);
+  QCOMPARE(calls(), QStringLiteral("setMove:0"));
+  reset();
+  press(Qt::Key_End);
+  QCOMPARE(calls(), QStringLiteral("setMove:120"));
+  reset();
+
+  // PageUp/PageDown and Space have no Preview binding at the pin
+  // (Space is the GLOBAL SpeedDial chord, handled on Prepare only here):
+  // nothing routes, nothing is accepted into the preview table.
+  press(Qt::Key_PageUp);
+  QCOMPARE(calls(), QStringLiteral(""));
+  press(Qt::Key_Space);
+  QCOMPARE(calls(), QStringLiteral(""));
+
+  // Plain L/C toggles fire once; auto-repeat is consumed but ignored
+  // (pin SHORTCUT entries are non-repeatable), and modified chords do
+  // not match the plain bindings.
+  press(Qt::Key_L);
+  QCOMPARE(calls(), QStringLiteral("singleLayer:true"));
+  reset();
+  {
+    QKeyEvent repeatEvent(QEvent::KeyPress, int(Qt::Key_L), Qt::NoModifier, QString(), true);
+    QGuiApplication::sendEvent(window->activeFocusItem(), &repeatEvent);
+    QCoreApplication::processEvents();
+    QCOMPARE(calls(), QStringLiteral(""));
+    QVERIFY(repeatEvent.isAccepted());
+  }
+  press(Qt::Key_L, Qt::ShiftModifier);
+  QCOMPARE(calls(), QStringLiteral(""));
+  press(Qt::Key_C);
+  QCOMPARE(calls(), QStringLiteral("gcodeWin:true"));
+  reset();
+
+  // Shift+G opens go-to-layer; while its dialog holds focus, arrow keys
+  // edit the dialog instead of stepping the preview (text/popup focus
+  // suppression, upstream canvas-focus model). Escape closes it and the
+  // page table works again.
+  press(Qt::Key_G, Qt::ShiftModifier);
+  QCoreApplication::processEvents();
+  QVERIFY2(window->activeFocusItem() != pageItem,
+           "go-to-layer dialog must take keyboard focus");
+  press(Qt::Key_Right);
+  QCOMPARE(calls(), QStringLiteral(""));
+  QTest::keyPress(window, Qt::Key_Escape);
+  QCoreApplication::processEvents();
+  QTest::qWait(120);
+  QCoreApplication::processEvents();
+  // Focus returns to the page root (visible-claim / popup close restore).
+  if (window->activeFocusItem() != pageItem)
+    pageItem->forceActiveFocus();
+  press(Qt::Key_Right);
+  QCOMPARE(calls(), QStringLiteral("stepMove:1"));
+  reset();
+
+  window->close();
 }
 
 int main(int argc, char *argv[])

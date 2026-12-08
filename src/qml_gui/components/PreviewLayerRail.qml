@@ -52,6 +52,10 @@ Item {
     // Upstream IMSlider::render_menu (IMSlider.cpp:1456-1474): a tick at the
     // active handle's layer routes to the edit menu, an empty slot to the
     // add menu -- both anchored to that same handle layer.
+    // Upstream GoToLayer shortcut (Shortcuts.cpp PREVIEW Shift+G):
+    // GLCanvas3D::handle_shortcut opens the go-to-layer dialog.
+    function openJumpToLayerDialog() { jumpToLayerDialog.open() }
+
     function openSliderMenu() {
         if (!root.previewVm || root.totalLayers <= 0)
             return

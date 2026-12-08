@@ -203,23 +203,19 @@ CxDialog {
         // panel yet (X6, 2026-10-10 dev plan §6c), so those rows are
         // dropped until the panel lands with the rename flow.
     ]
-    // Preview: slider/playback navigation keys as implemented in
-    // PreviewPage.handlePreviewKey (upstream Preview page,
-    // KBShortcutsDialog.cpp:301-315). U2 truth pass: Up/Down had no handler
-    // (dropped); the real arrow steps are x10 with Shift and x100 with Ctrl
-    // (the old "5x" wording copied upstream); the layer-rail wheel honors
-    // Shift only (PreviewLayerRail WheelHandler -> wheelLayer), so the
-    // Ctrl+wheel row is gone; Space play/pause and PgUp/PgDn layer steps
-    // are real and now listed.
+    // Preview: slider navigation keys as implemented in
+    // PreviewPage.handlePreviewKey (pin Shortcuts.cpp PREVIEW registry +
+    // GLCanvas3D::step_slider: held Shift/Ctrl steps x5; Up/Down drive the
+    // layer slider; Shift+G opens go-to-layer). Space has no preview
+    // binding at the pin (GLOBAL SpeedDial), so no play/pause row.
     readonly property var previewShortcuts: [
         { key: "Arrow Left", desc: qsTr("Horizontal slider - Move active thumb Left") },
         { key: "Arrow Right", desc: qsTr("Horizontal slider - Move active thumb Right") },
-        { key: "Shift+Any arrow", desc: qsTr("Move slider 10x faster") },
-        { key: "Ctrl+Any arrow", desc: qsTr("Move slider 100x faster") },
+        { key: "Arrow Up", desc: qsTr("Vertical slider - Move active thumb Up") },
+        { key: "Arrow Down", desc: qsTr("Vertical slider - Move active thumb Down") },
+        { key: "Shift/Ctrl+Arrow", desc: qsTr("Move slider 5x faster") },
         { key: "Shift+Mouse wheel", desc: qsTr("Layer slider: move 5x faster (wheel over the layer rail)") },
-        { key: "PageUp", desc: qsTr("Layer slider - move one layer up (Shift: 10 layers)") },
-        { key: "PageDown", desc: qsTr("Layer slider - move one layer down (Shift: 10 layers)") },
-        { key: "Space", desc: qsTr("Play/Pause playback") },
+        { key: "Shift+G", desc: qsTr("Jump to layer") },
         { key: "L", desc: qsTr("Toggle single-layer mode") },
         { key: "C", desc: qsTr("Toggle G-code window") },
         { key: "Tab", desc: qsTr("Switch between Prepare/Preview") },

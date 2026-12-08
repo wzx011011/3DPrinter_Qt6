@@ -12310,14 +12310,10 @@ void QmlUiAuditTests::platerHotkeysFollowCanvasFocus()
            "CANVAS-FOCUS: Tab must live in the window Shortcuts, not the page"
            " table (focus navigation consumes Tab before item Keys)");
 
-  const QString previewQml = readSource(QStringLiteral("src/qml_gui/pages/PreviewPage.qml"));
-  QVERIFY2(previewQml.contains(QStringLiteral("function handlePreviewKey(event)")),
-           "CANVAS-FOCUS: PreviewPage must expose handlePreviewKey(event) as a callable");
-  QVERIFY2(previewQml.contains(QStringLiteral("Keys.onPressed: (event) => root.handlePreviewKey(event)")),
-           "CANVAS-FOCUS: PreviewPage Keys.onPressed must delegate to handlePreviewKey");
-  QVERIFY2(previewQml.contains(QStringLiteral("onVisibleChanged: if (visible) forceActiveFocus()")),
-           "CANVAS-FOCUS: PreviewPage must claim active focus when it becomes"
-           " visible so the playback key table works without a prior click");
+  // PreviewPage key routing (handler existence, Keys delegation, focus
+  // claim on show) is behavior-locked by QmlInteractiveUiTests::
+  // previewKeyboardRouting with real key events; string asserts for it
+  // were removed as redundant (tracker §4.3).
 
   const QString rhiViewportSrc =
       readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.cpp"));

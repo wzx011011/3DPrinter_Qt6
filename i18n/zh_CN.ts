@@ -6052,12 +6052,12 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     </message>
     <message>
         <location line="+1" />
-        <location line="+60" />
+        <location line="+56" />
         <source>Switch between Prepare/Preview</source>
         <translation>在准备/预览间切换</translation>
     </message>
     <message>
-        <location line="-54" />
+        <location line="-50" />
         <source>Open command palette</source>
         <translation>打开命令面板</translation>
     </message>
@@ -6112,7 +6112,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>命令面板</translation>
     </message>
     <message>
-        <location line="+17" />
+        <location line="+14" />
         <source>Horizontal slider - Move active thumb Left</source>
         <translation>横向滑杆 - 活动滑块左移</translation>
     </message>
@@ -6123,36 +6123,31 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     </message>
     <message>
         <location line="+1" />
-        <source>Move slider 10x faster</source>
-        <translation>滑杆移动加速 10 倍</translation>
+        <source>Vertical slider - Move active thumb Up</source>
+        <translation>垂直滑杆 - 活动滑块上移</translation>
     </message>
     <message>
         <location line="+1" />
-        <source>Move slider 100x faster</source>
-        <translation>滑杆移动加速 100 倍</translation>
+        <source>Vertical slider - Move active thumb Down</source>
+        <translation>垂直滑杆 - 活动滑块下移</translation>
     </message>
     <message>
         <location line="+1" />
+        <source>Move slider 5x faster</source>
+        <translation>滑杆移动加速 5 倍</translation>
+    </message>
+    <message>
+        <location line="+2" />
+        <source>Jump to layer</source>
+        <translation>跳转到层</translation>
+    </message>
+    <message>
+        <location line="-1" />
         <source>Layer slider: move 5x faster (wheel over the layer rail)</source>
         <translation>层滑杆：加速 5 倍移动（在层轨道上滚轮）</translation>
     </message>
     <message>
-        <location line="+1" />
-        <source>Layer slider - move one layer up (Shift: 10 layers)</source>
-        <translation>层滑杆 - 上移一层（Shift：10 层）</translation>
-    </message>
-    <message>
-        <location line="+1" />
-        <source>Layer slider - move one layer down (Shift: 10 layers)</source>
-        <translation>层滑杆 - 下移一层（Shift：10 层）</translation>
-    </message>
-    <message>
-        <location line="+1" />
-        <source>Play/Pause playback</source>
-        <translation>播放/暂停回放</translation>
-    </message>
-    <message>
-        <location line="+1" />
+        <location line="+2" />
         <source>Toggle single-layer mode</source>
         <translation>切换单层模式</translation>
     </message>
@@ -11804,7 +11799,7 @@ This permanently removes the plugin folder.</source>
 <context>
     <name>PreviewLayerRail</name>
     <message>
-        <location filename="../src/qml_gui/components/PreviewLayerRail.qml" line="+98" />
+        <location filename="../src/qml_gui/components/PreviewLayerRail.qml" line="+102" />
         <location line="+13" />
         <location line="+41" />
         <source>Z: %1 mm</source>
@@ -12090,7 +12085,7 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+320" />
+        <location line="+329" />
         <source>盘 %1</source>
         <translation type="unfinished" />
     </message>
@@ -12105,7 +12100,7 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+113" />
+        <location line="+114" />
         <source>当前模式无数据</source>
         <translation type="unfinished" />
     </message>
@@ -12125,12 +12120,12 @@ This permanently removes the plugin folder.</source>
         <translation>层</translation>
     </message>
     <message>
-        <location line="-186" />
+        <location line="-187" />
         <source>请先切片或载入 G-code</source>
         <translation>请先切片或载入 G-code</translation>
     </message>
     <message>
-        <location line="+263" />
+        <location line="+264" />
         <source>G-code</source>
         <translation>G-code</translation>
     </message>
