@@ -13788,6 +13788,81 @@ void ViewModelSmokeTests::projectDirtyDerivesFromUndoAndPresetState()
     QTRY_VERIFY_WITH_TIMEOUT(!vm.isDirty(), 5000);
   }
 
+  // Same-count mesh swap through the real replaceVolume entry: perturb ONE
+  // vertex that the old sampled fingerprint never looked at (index 100 of a
+  // ~16k-vertex sphere). Must read dirty (full content digest, cached).
+  {
+    ProjectService proj2;
+    SliceService slice2(&proj2);
+    EditorViewModel editor2(&proj2, &slice2);
+    UndoRedoManager undo2;
+    editor2.setUndoRedoManager(&undo2);
+    ProjectViewModel vm2;
+    vm2.setProjectService(&proj2);
+    connect(&proj2, &ProjectService::projectChanged, &vm2, [&vm2]() { vm2.markDirty(); });
+    connect(undo2.stack(), &QUndoStack::indexChanged, &vm2, [&vm2]() { vm2.markDirty(); });
+    vm2.newProject();
+    QVERIFY(editor2.addPrimitiveToPlate(1));  // sphere, many vertices
+    editor2.rebuildAndNotify();
+    // Let async meshData production settle (it may recenter instances once)
+    // so the saved baseline captures the settled state, as a real save would.
+    {
+      quint64 prev = proj2.projectStateFingerprint();
+      QElapsedTimer settle;
+      settle.start();
+      while (settle.elapsed() < 5000)
+      {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        const quint64 now = proj2.projectStateFingerprint();
+        if (now == prev)
+          break;
+        prev = now;
+        QTest::qWait(10);
+      }
+    }
+    vm2.saveProject();
+    QVERIFY(!vm2.isDirty());
+
+    auto its = proj2.volumeMeshIts(0, 0);
+    QVERIFY(its != nullptr);
+    QVERIFY(its->vertices.size() > 1000);
+    QVERIFY(its->vertices.size() > 228);
+    indexed_triangle_set modified = *its;
+    modified.vertices[100].x() += 2.0f;  // interior, unsampled by the old scheme
+    QTemporaryDir dir2;
+    QVERIFY(dir2.isValid());
+    // Same base name as the live volume so replaceVolume's name assignment
+    // is a no-op: only the mesh CONTENT differs. (objectVolumeName()
+    // synthesizes a display name; use the stored name verbatim.)
+    const std::string volName = proj2.rawModel()->objects[0]->volumes[0]->name;
+    const QString swappedPath = dir2.path() + QStringLiteral("/") + QString::fromStdString(volName)
+        + QStringLiteral(".stl");
+    Slic3r::TriangleMesh swappedMesh(modified);
+    QVERIFY(Slic3r::store_stl(swappedPath.toStdString().c_str(), &swappedMesh, true));
+
+    QVERIFY(proj2.replaceVolume(0, 0, swappedPath));
+    QTRY_VERIFY_WITH_TIMEOUT(vm2.isDirty(), 5000);
+
+    // Precise leg (coordinator repro): the exact production mutation
+    // replaceVolume performs — vol->set_mesh(same-count mesh) retaining the
+    // volume id — perturbing ONE interior vertex the sampled fingerprint
+    // never reads (index 100). Restoring the original mesh first must read
+    // clean again (content digest equality, not allocation identity).
+    {
+      auto *vol = proj2.rawModel()->objects[0]->volumes[0];
+      vol->set_mesh(Slic3r::TriangleMesh(*its));
+      vm2.markDirty();  // replaceVolume emits projectChanged; mirror it here
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(!vm2.isDirty(), 5000);
+    {
+      auto *vol = proj2.rawModel()->objects[0]->volumes[0];
+      Slic3r::TriangleMesh swapped(modified);
+      vol->set_mesh(swapped);
+      vm2.markDirty();
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(vm2.isDirty(), 5000);
+  }
+
   // Presets dimension (AU-dirty review): fingerprint-based, so a second
   // edit of an already-dirty preset after a save re-dirties correctly (the
   // old boolean suppression missed exactly that case).

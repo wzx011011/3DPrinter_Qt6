@@ -87,38 +87,50 @@ quint64 ProjectService::projectStateFingerprint() const
     if (bits > 0)
       fnvMix(h, word);
   };
-  const auto mixMeshSample = [&h](const indexed_triangle_set &its) {
-    fnvMix(h, quint64(its.vertices.size()));
-    fnvMix(h, quint64(its.indices.size()));
-    if (its.vertices.empty())
-      return;
-    const auto mixVert = [&h](const Slic3r::Vec3f &v) {
-      fnvMixDouble(h, double(v.x()));
-      fnvMixDouble(h, double(v.y()));
-      fnvMixDouble(h, double(v.z()));
-    };
-    const size_t nv = its.vertices.size();
-    const size_t head = std::min<size_t>(nv, 64);
-    for (size_t i = 0; i < head; ++i)
-      mixVert(its.vertices[i]);
-    if (nv > 128)
-    {
-      const size_t mid = nv / 2;
-      for (size_t i = mid; i < std::min(nv, mid + 64); ++i)
-        mixVert(its.vertices[i]);
-      for (size_t i = nv - 64; i < nv; ++i)
-        mixVert(its.vertices[i]);
-    }
-    if (!its.indices.empty())
-    {
-      const size_t stride = std::max<size_t>(1, its.indices.size() / 4096);
-      for (size_t i = 0; i < its.indices.size(); i += stride)
+  // AU-dirty review: full mesh-content digest with identity caching. A
+  // sampled hash missed same-count interior edits (coordinator repro via
+  // replaceVolume/set_mesh); hashing every vertex per dirty-check would
+  // rescan multi-million-triangle meshes on each drag frame. The digest is
+  // therefore cached per volume and recomputed only when the mesh
+  // allocation itself changes (set_mesh always installs a fresh
+  // TriangleMesh; the cache holds a shared_ptr so its address cannot be
+  // recycled into a different mesh while cached).
+  QSet<quint64> seenVolumes;
+  const auto mixMeshDigest = [this, &seenVolumes](const Slic3r::ModelVolume *vol) -> quint64 {
+    const std::shared_ptr<const Slic3r::TriangleMesh> meshPtr = vol->mesh_ptr();
+    const indexed_triangle_set &its = meshPtr->its;
+    const quint64 volId = quint64(vol->id().id);
+    seenVolumes.insert(volId);
+    const auto cached = m_meshDigestCache.constFind(volId);
+    if (cached != m_meshDigestCache.constEnd() && cached->mesh.get() == meshPtr.get()
+        && cached->mesh->its.vertices.size() == its.vertices.size()
+        && cached->mesh->its.indices.size() == its.indices.size())
+      return cached->digest;
+    quint64 d = kFnvOffsetBasis;
+    const auto mixBytes = [&d](const void *bytes, size_t count) {
+      const unsigned char *p = static_cast<const unsigned char *>(bytes);
+      size_t i = 0;
+      for (; i + 8 <= count; i += 8)
       {
-        fnvMix(h, quint64(its.indices[i].x()));
-        fnvMix(h, quint64(its.indices[i].y()));
-        fnvMix(h, quint64(its.indices[i].z()));
+        quint64 word = 0;
+        std::memcpy(&word, p + i, 8);
+        d ^= word;
+        d *= kFnvPrime;
       }
-    }
+      for (; i < count; ++i)
+      {
+        d ^= quint64(p[i]);
+        d *= kFnvPrime;
+      }
+    };
+    fnvMix(d, quint64(its.vertices.size()));
+    fnvMix(d, quint64(its.indices.size()));
+    if (!its.vertices.empty())
+      mixBytes(its.vertices.data(), its.vertices.size() * sizeof(its.vertices.front()));
+    if (!its.indices.empty())
+      mixBytes(its.indices.data(), its.indices.size() * sizeof(its.indices.front()));
+    m_meshDigestCache.insert(volId, MeshDigestEntry{meshPtr, d});
+    return d;
   };
 
   quint64 effectiveObjects = 0;
@@ -180,7 +192,7 @@ quint64 ProjectService::projectStateFingerprint() const
       for (int r = 0; r < 4; ++r)
         for (int c = 0; c < 4; ++c)
           fnvMixDouble(h, vm(r, c));
-      mixMeshSample(vol->mesh().its);
+      fnvMix(h, mixMeshDigest(vol));
     }
     for (const Slic3r::ModelInstance *inst : obj->instances)
     {
@@ -192,6 +204,13 @@ quint64 ProjectService::projectStateFingerprint() const
           fnvMixDouble(h, m(r, c));
       fnvMix(h, quint64(inst->printable ? 1 : 0));
     }
+  }
+  for (auto it = m_meshDigestCache.begin(); it != m_meshDigestCache.end();)
+  {
+    if (!seenVolumes.contains(it.key()))
+      it = m_meshDigestCache.erase(it);
+    else
+      ++it;
   }
   return h;
 }

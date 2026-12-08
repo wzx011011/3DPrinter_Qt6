@@ -33,6 +33,7 @@ struct indexed_triangle_set;
 namespace Slic3r
 {
   class Model;
+  class TriangleMesh;
   class TriangleSelector;
 }
 
@@ -1414,6 +1415,19 @@ private:
   mutable QVector3D m_instanceChannelPlateShift{0.0f, 0.0f, 0.0f};
   mutable bool m_instanceChannelShiftValid = false;
   mutable OWzx::MeshBufferPool m_meshBufferPool;
+  // AU-dirty review: per-volume full mesh-content digest cache for
+  // projectStateFingerprint(). Entry validity: same volume id AND the same
+  // shared TriangleMesh allocation (pointer identity; the cache holds a
+  // shared_ptr copy so the address cannot be reused while cached) AND same
+  // vertex/index counts. set_mesh() always installs a fresh allocation, so
+  // replacement misses and rehashes exactly once; transform-only edits
+  // (drag) never rehash. Pruned to live volumes on every fingerprint pass.
+  struct MeshDigestEntry
+  {
+    std::shared_ptr<const Slic3r::TriangleMesh> mesh;
+    quint64 digest = 0;
+  };
+  mutable QHash<quint64, MeshDigestEntry> m_meshDigestCache;
   void applyCachedBedExcludeAreas();
   // FB-R2-06: authoritative bed footprint (see setBedSize()).
   int m_bedWidthMm = 220;
