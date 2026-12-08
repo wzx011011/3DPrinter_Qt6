@@ -24,7 +24,10 @@ class ModelInstance;
 }  // namespace Slic3r
 
 #include <libslic3r/Arrange.hpp>
+#include <libslic3r/Model.hpp>
 #include <libslic3r/Point.hpp>
+
+#include <QVector3D>
 
 namespace OWzx {
 
@@ -49,6 +52,80 @@ struct ArrangeSignatureEntry
         && offsetX == other.offsetX && offsetY == other.offsetY
         && rotationZ == other.rotationZ;
   }
+};
+
+// GUI-thread captured arrange inputs: shared immutable mesh handles plus
+// value copies (matrices, configs, plate metadata). The worker builds a
+// temporary model from these -- no deep mesh copies, no live-model reads.
+struct ArrangeSourceVolume
+{
+  std::shared_ptr<const Slic3r::TriangleMesh> mesh;
+  Slic3r::ModelVolumeType type = Slic3r::ModelVolumeType::MODEL_PART;
+  Slic3r::Transform3d volumeMatrix;
+  Slic3r::ModelConfig config;
+};
+
+struct ArrangeSourceObject
+{
+  int objectIndex = -1;
+  quint64 stableId = 0;
+  std::string name;
+  Slic3r::ModelConfig config;
+  QVector<ArrangeSourceVolume> volumes;
+  // Per-instance matrices in model order (parallel to instances).
+  QVector<Slic3r::Transform3d> instanceMatrices;
+  QVector<char> instancePrintable;
+};
+
+// Per-instance plate assignment captured on the GUI thread (values only).
+struct ArrangeInstancePlateInfo
+{
+  int plateIndex = 0;
+  bool locked = false;
+  double gridOffX = 0.0;
+  double gridOffY = 0.0;
+};
+
+// Value snapshot of one plate for the arrange snapshot stream (mirrors the
+// capturePlateListSnapshot field layout exactly).
+struct ArrangePlateMeta
+{
+  bool present = false;
+  QString name;
+  bool locked = false;
+  bool printable = true;
+  int bedType = 0;
+  int printSequence = 0;
+  int spiralMode = 0;
+  int firstLayerSeqChoice = 0;
+  QList<int> firstLayerSeqOrder;
+  int otherLayersSeqChoice = 0;
+  struct SeqEntry { int beginLayer = 0; int endLayer = 0; QList<int> order; };
+  QList<SeqEntry> otherEntries;
+  QList<int> filamentMaps;
+  int filamentMapMode = 0;
+  QList<std::pair<int, int>> members;
+  QList<std::pair<QString, QString>> configSerialized; // key -> serialize()
+};
+
+struct ArrangeSnapshotObjectMeta
+{
+  int index = -1;
+  quint64 stableId = 0;
+  QString name;
+  QVector3D pos, rot, scl;
+  bool printable = true;
+  bool visible = true;
+  int plateIndex = -1;
+};
+
+struct ArrangeSnapshotInput
+{
+  QList<ArrangePlateMeta> plates;
+  int currentPlateIndex = 0;
+  QStringList allObjectNames;
+  QList<quint64> stableIds;
+  QVector<ArrangeSnapshotObjectMeta> objects; // sorted plate-object union
 };
 
 struct ArrangeJob
@@ -93,6 +170,18 @@ struct ArrangeJob
   int signaturePlateWidthMm = 0;
   int signaturePlateDepthMm = 0;
 
+  // Set by the VM dispatcher when an undo snapshot is wanted: the worker
+  // then also produces before/after snapshot bytes from its temp model.
+  bool wantSnapshots = false;
+  // Captured mesh sources + plate metadata (GUI thread, values only);
+  // the worker builds its temporary model from these.
+  QVector<ArrangeSourceObject> sources;
+  QVector<ArrangeInstancePlateInfo> instancePlateInfo; // parallel to all instances in model order
+  ArrangeSnapshotInput snapshotInput;
+  // Single-center preconditions captured at prepare (worker computes the
+  // actual center from the shared meshes).
+  bool centerPossible = false;
+
   // FillBed only.
   int fillObjectIndex = -1;
   int fillPlateIndex = 0;
@@ -108,6 +197,17 @@ struct ArrangeOutcome
 {
   bool computed = false;
   bool cancelled = false;
+  // Plate-list snapshot bytes (before = dispatch state, after = applied
+  // state) captured on the worker from the temporary model; empty when
+  // the caller must fall back to a GUI-thread capture.
+  QByteArray beforeSnapshot;
+  QByteArray afterSnapshot;
+  // Nothing movable (all locked / off-plate / no existing fill items):
+  // the caller treats this as the old prepare-time invalid job (silent
+  // no-op for Arrange; fillBed failCode 0 for FillBed).
+  bool nothingMovable = false;
+  bool hasFillFailCode = false;
+  int fillFailCode = -1;
   QString error;
   Slic3r::arrangement::ArrangePolygons packed;
 };
@@ -124,6 +224,19 @@ struct ArrangeApplyResult
 // thread: touches only the job copies and the shared cancel flag.
 ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
                                  const std::shared_ptr<std::atomic_bool> &cancel);
+
+// Arrange snapshot capture/serialization (ProjectSnapshotStore.cpp):
+// captureArrangeSnapshotSource gathers value-state + shared mesh handles
+// from the live model (GUI thread, cheap); serializeArrangeSnapshot writes
+// the exact capturePlateListSnapshot stream layout from captured values
+// plus per-object full-3MF payloads (worker-safe: no live model access).
+// (captureArrangeSnapshotInput is a ProjectService method -- it reads the
+// GL-facing transform mirrors; see ProjectService.h.)
+QByteArray serializeArrangeSnapshot(const ArrangeSnapshotInput &input,
+                                    const QVector<QByteArray> &full3mfByObjectIndex);
+// Single-object BBS 3MF blob from a (temporary) model object, sharing its
+// volume meshes (worker thread).
+QByteArray captureArrangeObjectSnapshot(const Slic3r::ModelObject &obj);
 
 // Signature capture/verification + identity resolution (ArrangeCompute.cpp).
 QVector<ArrangeSignatureEntry> captureArrangeSignature(const Slic3r::Model &model);

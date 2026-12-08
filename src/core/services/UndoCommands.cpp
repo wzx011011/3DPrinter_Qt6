@@ -1,3 +1,4 @@
+#include <QElapsedTimer>
 #include "UndoCommands.h"
 #include "ProjectService.h"
 #include "core/viewmodels/EditorViewModel.h"
@@ -1095,11 +1096,12 @@ void MirrorCommand::redo()
 
 SceneSnapshotCommand::SceneSnapshotCommand(const QString &text,
                                            ProjectService *service,
+                                           bool deferred,
                                            QUndoCommand *parent)
     : QUndoCommand(text), m_service(service)
 {
   Q_UNUSED(parent)
-  if (m_service)
+  if (m_service && !deferred)
     m_before = m_service->capturePlateListSnapshot(/*deepObjects=*/true);
 }
 

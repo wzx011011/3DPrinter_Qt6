@@ -548,6 +548,8 @@ public:
   /// Captures the AFTER snapshot. Call after the operation succeeded and
   /// before push() (two-phase construction, same as TransformCommand).
   void setAfterState();
+  void setBeforeState(const QByteArray &before) { m_before = before; }
+  void setAfterStateBytes(const QByteArray &after) { m_after = after; }
 
   void undo() override;
   void redo() override;
@@ -643,12 +645,17 @@ class SceneSnapshotCommand : public QUndoCommand
 public:
   /// Captures the BEFORE deep snapshot. Construct BEFORE the structural
   /// operation runs. \a text is the undo history label ("Assemble", ...).
+  ///  deferred skips the BEFORE capture at construction; the caller
+  /// supplies both states later via setBeforeState/setAfterStateBytes
+  /// (arrange worker path -- capture must not block the GUI thread).
   SceneSnapshotCommand(const QString &text, ProjectService *service,
-                       QUndoCommand *parent = nullptr);
+                       bool deferred = false, QUndoCommand *parent = nullptr);
 
   /// Captures the AFTER snapshot. Call after the operation succeeded, before
   /// push() (two-phase construction, same as TransformCommand/PlateCommand).
   void setAfterState();
+  void setBeforeState(const QByteArray &before) { m_before = before; }
+  void setAfterStateBytes(const QByteArray &after) { m_after = after; }
 
   void undo() override;
   void redo() override;

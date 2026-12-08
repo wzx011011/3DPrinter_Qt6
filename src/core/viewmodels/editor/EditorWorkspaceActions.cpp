@@ -931,6 +931,9 @@ bool EditorViewModel::dispatchArrangeJob(std::unique_ptr<PendingArrange> pending
     return false;
   }
   pending->cancel = std::make_shared<std::atomic_bool>(false);
+  // Worker produces before/after snapshot bytes when an undo snapshot is
+  // wanted (deferred capture -- never on the GUI thread).
+  pending->job->wantSnapshots = pending->snapshotCmd != nullptr;
   if (!m_arrangeWatcher)
   {
     m_arrangeWatcher = new QFutureWatcher<OWzx::ArrangeOutcome>(this);
@@ -1027,7 +1030,13 @@ void EditorViewModel::onArrangeFinished()
   {
     if (applied.status == Status::Applied && m_undoManager && pending->snapshotCmd)
     {
-      pending->snapshotCmd->setAfterState();
+      if (!outcome.beforeSnapshot.isEmpty())
+      {
+        pending->snapshotCmd->setBeforeState(outcome.beforeSnapshot);
+        pending->snapshotCmd->setAfterStateBytes(outcome.afterSnapshot);
+      }
+      else
+        pending->snapshotCmd->setAfterState();
       m_undoManager->beginMacro(tr("Arrange"));
       m_undoManager->push(pending->snapshotCmd);
       pending->snapshotCmd = nullptr;
@@ -1086,7 +1095,7 @@ void EditorViewModel::arrangeAllObjects()
       pending->before.append(PendingArrange::BeforeEntry{
           index, projectService_->objectPosition(index),
           projectService_->objectRotation(index), projectService_->objectScale(index)});
-    pending->snapshotCmd = new SceneSnapshotCommand(tr("Arrange"), projectService_);
+    pending->snapshotCmd = new SceneSnapshotCommand(tr("Arrange"), projectService_, /*deferred=*/true);
   }
   dispatchArrangeJob(std::move(pending));
 }
@@ -1113,7 +1122,7 @@ bool EditorViewModel::arrangePlate(int plateIndex)
       pending->before.append(PendingArrange::BeforeEntry{
           index, projectService_->objectPosition(index),
           projectService_->objectRotation(index), projectService_->objectScale(index)});
-    pending->snapshotCmd = new SceneSnapshotCommand(tr("Arrange"), projectService_);
+    pending->snapshotCmd = new SceneSnapshotCommand(tr("Arrange"), projectService_, /*deferred=*/true);
   }
   return dispatchArrangeJob(std::move(pending));
 }

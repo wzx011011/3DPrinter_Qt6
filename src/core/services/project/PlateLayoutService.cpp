@@ -27,6 +27,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QElapsedTimer>
 #include <QDebug>
 #include <QVariant>
 #include <QSet>
@@ -1190,6 +1191,88 @@ QString ProjectService::bedPrintableAreaString() const
 {
   return QStringLiteral("0,0,%1,0,%1,%2,0,%2").arg(m_bedWidthMm).arg(m_bedDepthMm);
 }
+namespace {
+
+// Value-only capture for the arrange worker: shared immutable mesh handles
+// plus per-volume/instance matrices and configs. No geometry traversal --
+// polygon extraction (get_arrange_polys) happens on the worker's temporary
+// model built from these sources, so the GUI thread never walks meshes.
+QVector<OWzx::ArrangeSourceObject> captureArrangeSources(const Slic3r::Model &model)
+{
+  QVector<OWzx::ArrangeSourceObject> sources;
+  sources.reserve(int(model.objects.size()));
+  for (int oi = 0; oi < int(model.objects.size()); ++oi)
+  {
+    const Slic3r::ModelObject *obj = model.objects[size_t(oi)];
+    OWzx::ArrangeSourceObject src;
+    src.objectIndex = oi;
+    if (!obj)
+    {
+      sources.append(src);
+      continue;
+    }
+    src.stableId = quint64(obj->id().id);
+    src.name = obj->name;
+    src.config.assign_config(obj->config);
+    src.volumes.reserve(int(obj->volumes.size()));
+    for (const Slic3r::ModelVolume *vol : obj->volumes)
+    {
+      OWzx::ArrangeSourceVolume sv;
+      if (vol)
+      {
+        sv.mesh = vol->mesh_ptr();
+        sv.type = vol->type();
+        sv.volumeMatrix = vol->get_matrix();
+        sv.config.assign_config(vol->config);
+      }
+      src.volumes.append(sv);
+    }
+    src.instanceMatrices.reserve(int(obj->instances.size()));
+    src.instancePrintable.reserve(int(obj->instances.size()));
+    for (const Slic3r::ModelInstance *inst : obj->instances)
+    {
+      src.instanceMatrices.append(inst ? inst->get_matrix() : Slic3r::Transform3d::Identity());
+      src.instancePrintable.append(inst && inst->printable ? char(1) : char(0));
+    }
+    sources.append(src);
+  }
+  return sources;
+}
+
+// Per-instance plate assignment in model traversal order (objects outer,
+// instances inner) -- the same order get_arrange_polys emits polygons.
+QVector<OWzx::ArrangeInstancePlateInfo> captureArrangeInstancePlateInfo(
+    const Slic3r::Model &model, const OWzx::PartPlateList *plateList)
+{
+  QVector<OWzx::ArrangeInstancePlateInfo> infos;
+  for (const Slic3r::ModelObject *obj : model.objects)
+  {
+    if (!obj)
+      continue;
+    for (const Slic3r::ModelInstance *inst : obj->instances)
+    {
+      OWzx::ArrangeInstancePlateInfo info;
+      if (inst && plateList)
+      {
+        const Slic3r::Vec2d offset = inst->get_offset().head<2>();
+        info.plateIndex = plateList->computePlateIndex(offset.x(), offset.y());
+        if (info.plateIndex >= 0 && info.plateIndex < plateList->plateCount()
+            && plateList->plate(info.plateIndex))
+        {
+          info.locked = plateList->plate(info.plateIndex)->isLocked();
+          OWzx::PartPlateGridLayout::gridOffset(info.plateIndex, plateList->plateCount(),
+                                                plateList->plateWidth(), plateList->plateDepth(),
+                                                &info.gridOffX, &info.gridOffY);
+        }
+      }
+      infos.append(info);
+    }
+  }
+  return infos;
+}
+
+} // namespace
+
 std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareArrangeJob(
     float spacing, bool allowRotation, bool alignY, const QString &printableArea,
     const QVariantMap &wipeTowerContext, int onlyPlateIndex)
@@ -1242,27 +1325,23 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareArrangeJob(
           bed_shape.emplace_back(x, y);
       }
     }
+
+    // Value-only capture (this used to also extract arrange polygons and
+    // run the single-object bounds scan here -- measured at ~1.5-4.8s of
+    // main-thread time on 400k/2m models, dominated by the undo snapshot;
+    // polygon extraction now happens on the worker's temporary model).
+    job->sources = captureArrangeSources(*model_);
+    job->instancePlateInfo = captureArrangeInstancePlateInfo(*model_, m_plateList.get());
+    job->snapshotInput = captureArrangeSnapshotInput();
+    job->plateCountBefore = m_plateList ? m_plateList->plateCount() : 1;
+
     if (bed_shape.size() < 3)
     {
-      // InfiniteBed fallback (legacy arrange_objects(*model_, InfiniteBed)
-      // semantics: whole model, no plate grid, no plate rebuild). Built as
-      // a regular snapshot job so user-triggered runs stay off the GUI
-      // thread; apply writes translations directly.
-      Slic3r::ModelInstancePtrs allInstances;
-      auto allInput = Slic3r::get_arrange_polys(*model_, allInstances);
-      const auto idMap = OWzx::buildInstanceIdMap(*model_);
-      QVector<OWzx::ArrangeItemId> ids;
-      ids.reserve(qsizetype(allInstances.size()));
-      for (const Slic3r::ModelInstance *inst : allInstances)
-      {
-        const auto it = idMap.find(inst);
-        ids.append(it != idMap.end() ? it->second : OWzx::ArrangeItemId{});
-      }
-      job->input = std::move(allInput);
-      job->itemIds = std::move(ids);
+      // InfiniteBed fallback: whole model, no plate grid (the worker
+      // packs against InfiniteBed from the captured sources). Signature
+      // must still be captured here -- apply re-verifies it.
       job->signature = OWzx::captureArrangeSignature(*model_);
       OWzx::fillArrangeSignatureMeta(*job, m_plateList.get());
-      job->plateCountBefore = m_plateList ? m_plateList->plateCount() : 1;
       job->legacySync = true;
       job->infiniteBed = true;
       job->valid = true;
@@ -1272,9 +1351,6 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareArrangeJob(
     Slic3r::BoundingBox bed_bb(bed_shape);
     job->bedBb = bed_bb;
     job->hasBedShape = true;
-    // Derive plate width/depth from the same bed bounding box used by arrange.
-    // Keep grid decoding in the same unscaled millimeter space. (Legacy code
-    // performed this sync inline even when arrange later failed; preserved.)
     if (m_plateList)
     {
       const double width_mm = unscale_(bed_bb.size().x());
@@ -1284,13 +1360,15 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareArrangeJob(
       m_plateList->setModel(model_);  // backref for rebuildPlatesAfterArrangement
       m_plateList->setPlateSize(job->plateWidthMm, job->plateDepthMm, 0);
     }
+    // Signature AFTER the plate-size sync above: fillArrangeSignatureMeta
+    // records plate width/depth, and apply re-verifies them -- capturing
+    // earlier would stamp the pre-sync size and self-stale every apply.
     job->signature = OWzx::captureArrangeSignature(*model_);
     OWzx::fillArrangeSignatureMeta(*job, m_plateList.get());
-    job->plateCountBefore = m_plateList ? m_plateList->plateCount() : 1;
 
-    // A single object can be centered from exact transformed extents.
-    // Axis-aligned transforms only need the mesh's cached local extrema.
-    const bool canTrySingleObjectCenter =
+    // Single-object centering preconditions (cheap value checks only; the
+    // extents scan itself runs on the worker).
+    job->centerPossible =
         onlyPlateIndex < 0 && !allowRotation && !alignY && wipeTowerContext.isEmpty()
         && model_->objects.size() == 1 && model_->objects[0] != nullptr
         && model_->objects[0]->instances.size() == 1
@@ -1299,144 +1377,20 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareArrangeJob(
         && (!m_plateList || m_plateList->plateCount() <= 1)
         && (!m_plateList || m_plateList->plateCount() == 0
             || !m_plateList->plate(0) || !m_plateList->plate(0)->isLocked());
-    if (canTrySingleObjectCenter)
-    {
-      Slic3r::ModelObject *obj = model_->objects[0];
-      Slic3r::ModelInstance *inst = obj->instances[0];
-      size_t totalVerts = 0;
-      Slic3r::BoundingBoxf3 bounds;
-      const Slic3r::Transform3d instMatNoOffset = inst->get_matrix_no_offset();
-      for (const Slic3r::ModelVolume *vol : obj->volumes)
-      {
-        if (!vol || !vol->is_model_part())
-          continue;
-        const auto &mesh = vol->mesh();
-        if (mesh.empty())
-          continue;
-        totalVerts += mesh.its.vertices.size();
-        const Slic3r::Transform3d matrix = instMatNoOffset * vol->get_matrix();
-        if (matrix.linear().isDiagonal(0.0))
-        {
-          const auto &stats = mesh.stats();
-          const Slic3r::Vec3d a = matrix * stats.min.cast<double>();
-          const Slic3r::Vec3d b = matrix * stats.max.cast<double>();
-          bounds.merge(Slic3r::BoundingBoxf3(a.cwiseMin(b), a.cwiseMax(b)));
-        }
-        else
-        {
-          bounds.merge(mesh.transformed_bounding_box(matrix));
-        }
-      }
-      const double bedW = unscale_(bed_bb.size().x());
-      const double bedD = unscale_(bed_bb.size().y());
-      if (bounds.defined && totalVerts > 50000
-          && bounds.size().x() <= bedW && bounds.size().y() <= bedD)
-      {
-        const double bedCenterX = unscale_(bed_bb.center().x());
-        const double bedCenterY = unscale_(bed_bb.center().y());
-        const Slic3r::Vec3d center = bounds.center();
-        double offX = 0.0, offY = 0.0;
-        if (m_plateList && m_plateList->plateCount() > 0)
-          OWzx::PartPlateGridLayout::gridOffset(
-              0, m_plateList->plateCount(),
-              m_plateList->plateWidth(), m_plateList->plateDepth(),
-              &offX, &offY);
-        job->centerSingle = true;
-        job->centerWorldX = bedCenterX - center.x() + offX;
-        job->centerWorldY = bedCenterY - center.y() + offY;
-        job->centerRotationZ = inst->get_rotation(Slic3r::Z);
-        job->centerItem = OWzx::ArrangeItemId{0, 0};
-        job->valid = true;
-        return job;
-      }
-    }
+    if (job->centerPossible)
+      job->centerRotationZ = model_->objects[0]->instances[0]->get_rotation(Slic3r::Z);
 
-    // Locked exclusion (D-29-10/D-29-9): upstream pins ArrangePolygon.bed_idx
-    // to locked plate index before arrange (PartPlate.cpp:5388-5396). Qt6's
-    // arrange_objects overload operates on the whole model without exposing
-    // the ArrangePolygon list, so the minimal-determinism path preserves
-    // locked membership via rebuildPlatesAfterArrangement(exceptLocked=true)
-    // instead. Full preprocess_arrange_polygon (fixed-item/non-selected
-    // branches) deferred per CONTEXT.
-    // PLATE-PRINT-LIFECYCLE (batch 5): mirror upstream ArrangeJob by feeding
-    // the fixed virtual objects (wipe towers + exclude areas) into arrange
-    // through the two-list overload instead of the no-excludes
-    // arrange_objects convenience wrapper (ArrangeJob.cpp:248-251, :337-359;
-    // PartPlate.cpp:4586, :1739-1777).
-    // MP7 (dev plan 多盘 2026-10-20): the full upstream arrange pipeline
-    // as a translation layer around the fork-locked engine. The nester
-    // core already assigns multi-bed bin ids (Arrange.cpp:1144
-    // binId() -> bed_idx); the fork only dropped the world-stride
-    // writeback (ModelArrange.cpp:99-107). So, exactly like upstream:
-    // 1. preprocess -- virtualize every instance into bed-0 coords by
-    //    subtracting its plate's grid offset (preprocess_arrange_polygon,
-    //    PartPlate.cpp:5654-5697); locked plates' instances join the
-    //    FIXED list instead (upstream pins their bed_idx,
-    //    PartPlate.cpp:5388-5396 -- they neither move nor rearrange).
-    // 2. arrange once against the bed bounding box; the core packs
-    //    overflow onto virtual bed 1..N.
-    // 3. postprocess -- bed_idx N maps back to world by adding slot N's
-    //    grid offset; plates are created to cover the used beds (cap
-    //    kMaxPlateCount, upstream create_plate returns -1 at the cap).
-    //    A BIN_ID_UNFIT item (bed_idx < 0, larger than the bed alone)
-    //    gets a fresh plate at the bed corner (upstream parks it on a
-    //    new plate, postprocess_arrange_polygon PartPlate.cpp:5930-5954);
-    //    only when the cap is exhausted does the tolerant behavior
-    //    (keep the original transform) remain.
-    // 4. rebuild membership from the new world positions -- the existing
-    //    rebuildPlatesAfterArrangement recycles trailing empty plates
-    //    (upstream ArrangeJob::finalize, PartPlate.cpp:6371-6417).
-    Slic3r::ModelInstancePtrs allInstances;
-    auto allInput = Slic3r::get_arrange_polys(*model_, allInstances);
-    const auto idMap = OWzx::buildInstanceIdMap(*model_);
-    Slic3r::ArrangePolygons fixedObstacles;
-    appendArrangeExcludeAreas(m_plateList.get(), fixedObstacles);
-    appendArrangeWipeTowers(m_plateList.get(), model_, wipeTowerContext,
-                            fixedObstacles);
-    Slic3r::ArrangePolygons arrangeInput;
-    QVector<OWzx::ArrangeItemId> arrangeIds;
-    for (qsizetype i = 0; i < allInput.size(); ++i)
-    {
-      auto &ap = allInput[i];
-      const Slic3r::Vec2d offset = allInstances[size_t(i)]->get_offset().head<2>();
-      const int plateIdx = m_plateList
-          ? m_plateList->computePlateIndex(offset.x(), offset.y()) : 0;
-      // Plate-scoped arrange (upstream "selected plates"): instances on
-      // any other plate are neither moved nor treated as obstacles -- they
-      // are not on the bed being packed.
-      if (onlyPlateIndex >= 0 && plateIdx != onlyPlateIndex)
-        continue;
-      const bool locked = m_plateList && plateIdx >= 0
-          && plateIdx < m_plateList->plateCount()
-          && m_plateList->plate(plateIdx)->isLocked();
-      double offX = 0.0, offY = 0.0;
-      if (m_plateList && plateIdx >= 0 && plateIdx < m_plateList->plateCount())
-        OWzx::PartPlateGridLayout::gridOffset(
-            plateIdx, m_plateList->plateCount(),
-            m_plateList->plateWidth(), m_plateList->plateDepth(),
-            &offX, &offY);
-      // Virtualize into the bed-0 frame (gridOffset Y is already the
-      // slic3r negative-row convention).
-      ap.translation -= Slic3r::Vec2crd(scale_(offX), scale_(offY));
-      if (locked)
-        fixedObstacles.emplace_back(ap);  // pinned in place
-      else {
-        arrangeInput.emplace_back(ap);
-        const auto it = idMap.find(allInstances[size_t(i)]);
-        arrangeIds.append(it != idMap.end() ? it->second : OWzx::ArrangeItemId{});
-      }
-    }
-    if (arrangeInput.empty())
-      return job;  // nothing movable (everything locked/off-plate)
-    job->input = std::move(arrangeInput);
-    job->fixed = std::move(fixedObstacles);
-    job->itemIds = std::move(arrangeIds);
+    // Fixed obstacles that need no geometry traversal (exclude areas and
+    // wipe towers are value polygons) stay GUI-side; locked-instance
+    // polys are split out on the worker from the captured sources.
+    appendArrangeExcludeAreas(m_plateList.get(), job->fixed);
+    appendArrangeWipeTowers(m_plateList.get(), model_, wipeTowerContext, job->fixed);
     job->valid = true;
     return job;
   }
   catch (const std::exception &e)
   {
-    qDebug() << "arrange prepare failed:" << e.what();
+    qWarning() << "[DBGB22] arrange prepare failed:" << e.what();
     job->valid = false;
     return job;
   }
@@ -1482,7 +1436,7 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareFillBedJob(
   try
   {
     // The plate that holds the template instance is the plate being filled
-    // (FillBedJob::prepare selects the plate of the selected object).
+    // (cheap value check; polygon extraction moves to the worker).
     const Slic3r::Vec2d templateOffset = object->instances.front()->get_offset().head<2>();
     const int plateIdx = m_plateList
         ? m_plateList->computePlateIndex(templateOffset.x(), templateOffset.y()) : 0;
@@ -1496,9 +1450,8 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareFillBedJob(
     double offX = 0.0, offY = 0.0;
     if (m_plateList && plateIdx >= 0 && plateIdx < m_plateList->plateCount())
       OWzx::PartPlateGridLayout::gridOffset(plateIdx, m_plateList->plateCount(),
-                                            m_plateList->plateWidth(),
-                                            m_plateList->plateDepth(), &offX, &offY);
-    const Slic3r::Vec2crd plateShift(scale_(offX), scale_(offY));
+                                            m_plateList->plateWidth(), m_plateList->plateDepth(),
+                                            &offX, &offY);
     job->plateShiftX = offX;
     job->plateShiftY = offY;
 
@@ -1511,83 +1464,12 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareFillBedJob(
 
     job->signature = OWzx::captureArrangeSignature(*model_);
     OWzx::fillArrangeSignatureMeta(*job, m_plateList.get());
-
-    Slic3r::ModelInstancePtrs allInstances;
-    auto allInput = Slic3r::get_arrange_polys(*model_, allInstances);
-    const auto idMap = OWzx::buildInstanceIdMap(*model_);
-    Slic3r::ArrangePolygons fixedItems;
-    appendArrangeExcludeAreas(m_plateList.get(), fixedItems);
-    appendArrangeWipeTowers(m_plateList.get(), model_, wipeTowerContext, fixedItems);
-
-    Slic3r::ArrangePolygons items;
-    QVector<OWzx::ArrangeItemId> itemIds;
-    double fixedArea = 0.0;
-    for (qsizetype i = 0; i < allInput.size(); ++i)
-    {
-      Slic3r::ModelInstance *instance = allInstances[size_t(i)];
-      const Slic3r::Vec2d offset = instance->get_offset().head<2>();
-      const int instancePlate = m_plateList
-          ? m_plateList->computePlateIndex(offset.x(), offset.y()) : 0;
-      if (instancePlate != plateIdx)
-        continue;  // other plates are not part of this bed
-      auto ap = allInput[i];
-      ap.translation -= plateShift;  // virtualize into the bed-0 frame
-      if (instance->get_object() == object && instance->printable)
-      {
-        ++ap.priority;  // existing copies are always kept (FillBedJob ++priority)
-        items.emplace_back(ap);
-        const auto it = idMap.find(instance);
-        itemIds.append(it != idMap.end() ? it->second : OWzx::ArrangeItemId{});
-      }
-      else
-      {
-        ap.bed_idx = 0;
-        fixedItems.emplace_back(ap);
-        fixedArea += ap.poly.area();
-      }
-    }
-    if (items.empty())
-    {
-      job->failCode = 0;
-      return job;
-    }
-
-    // Candidate count: free bed area / footprint incl. half the spacing on
-    // each side (FillBedJob: "the real number will always be close but less").
-    const Slic3r::ExPolygon &templatePoly = items.front().poly;
-    const double footprint = (Slic3r::offset_ex(templatePoly, float(params.min_obj_distance) / 2.f).empty()
-                                  ? templatePoly
-                                  : Slic3r::offset_ex(templatePoly, float(params.min_obj_distance) / 2.f).front()).area();
-    if (footprint <= 0.0)
-    {
-      job->failCode = 0;
-      return job;
-    }
-    const double bedArea = Slic3r::Polygon(bedShape).area();
-    const double freeArea = bedArea - fixedArea - double(items.size()) * footprint;
-    // Upstream switches to a grid fill above 100 candidates; one nesting run
-    // over a bounded candidate set keeps this a single, short operation.
-    const int candidates = std::clamp(int(freeArea / footprint), 0, 200);
-    if (candidates == 0)
-    {
-      job->failCode = 0;
-      return job;
-    }
-    job->existingCount = items.size();
-    for (int k = 0; k < candidates; ++k)
-    {
-      auto ap = items.front();
-      ap.priority = 0;
-      // FillBedJob::prepare: candidates start "off the plates"
-      // (PartPlateList::MAX_PLATES_COUNT) so the nester places them.
-      ap.bed_idx = OWzx::kMaxPlateCount;
-      ap.itemid = -1;
-      items.emplace_back(ap);
-    }
-
-    job->input = std::move(items);
-    job->fixed = std::move(fixedItems);
-    job->itemIds = std::move(itemIds);
+    job->sources = captureArrangeSources(*model_);
+    job->instancePlateInfo = captureArrangeInstancePlateInfo(*model_, m_plateList.get());
+    job->snapshotInput = captureArrangeSnapshotInput();
+    job->plateCountBefore = m_plateList ? m_plateList->plateCount() : 1;
+    appendArrangeExcludeAreas(m_plateList.get(), job->fixed);
+    appendArrangeWipeTowers(m_plateList.get(), model_, wipeTowerContext, job->fixed);
     job->valid = true;
     return job;
   }
@@ -1598,7 +1480,6 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareFillBedJob(
     return job;
   }
 }
-
 
 OWzx::ArrangeApplyResult ProjectService::applyArrangeJob(
     const std::shared_ptr<OWzx::ArrangeJob> &job, const OWzx::ArrangeOutcome &outcome)

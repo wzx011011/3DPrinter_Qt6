@@ -12,6 +12,7 @@
 #include <memory>
 
 #include "core/model/PartPlateList.h"
+#include "core/services/project/ArrangeJob.h"
 #include "core/rendering/MeshBufferPool.h"
 
 class MultipartPrompt;
@@ -775,6 +776,10 @@ public:
   // blobs for every object referenced by any plate — delete-plate undo uses
   // this so members that die with the plate come back with their meshes.
   QByteArray capturePlateListSnapshot(bool deepObjects = false) const;
+  /// Value-only snapshot input for the arrange worker (plate metadata +
+  /// per-object transforms/ids from the mirrors); paired with
+  /// serializeArrangeSnapshot on the worker.
+  OWzx::ArrangeSnapshotInput captureArrangeSnapshotInput() const;
   // Rebuilds the plate list to the snapshot state: objects not present in the
   // snapshot name list are removed (clone-plate undo deletes the copies),
   // missing deep-snapshot objects are re-inserted at their original indices
