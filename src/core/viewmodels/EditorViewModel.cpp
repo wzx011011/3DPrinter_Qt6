@@ -595,7 +595,18 @@ bool EditorViewModel::syncExtruderPrintSnapshot()
   m_syncedPrintableArea = snap.bedShape;
   m_syncedPrintableHeight = snap.printableHeight;
   projectService_->setExtruderPrintVolumes(snap.areas, snap.heights, snap.bedShape,
-                                           snap.printableHeight);
+                                            snap.printableHeight);
+  {
+    const QVariantList fm = configViewModel_->mergedConfigValues()
+                                .value(QStringLiteral("filament_map")).toList();
+    std::vector<int> fmap;
+    fmap.reserve(fm.size());
+    for (const QVariant &v : fm)
+      fmap.push_back(v.toInt());
+    const int mode = configViewModel_->mergedConfigValues()
+                         .value(QStringLiteral("filament_map_mode"), 0).toInt();
+    projectService_->setGlobalFilamentMap(fmap, mode, configViewModel_->bedTypeTexturesActive());
+  }
   return true;
 }
 

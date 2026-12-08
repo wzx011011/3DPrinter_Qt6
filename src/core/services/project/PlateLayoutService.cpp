@@ -1212,7 +1212,7 @@ bool ProjectService::hasExtruderPrintVolumes() const
 
 namespace {
 
-// Cached stats-bbox corners; vertex iteration would be O(vertices).
+// Cached stats-bbox corners (O(8)); avoids vertex iteration.
 Slic3r::BoundingBoxf3 transformedVolumeBoundingBox(const Slic3r::ModelVolume *vol,
                                                    const Slic3r::Transform3d &trafo)
 {
@@ -1224,65 +1224,54 @@ Slic3r::BoundingBoxf3 transformedVolumeBoundingBox(const Slic3r::ModelVolume *vo
   }
   return out;
 }
-
 } // namespace
 
 QVector<bool> ProjectService::extruderInsideForInstance(int objectIndex, int instanceIndex) const
 {
   QVector<bool> out;
-  if (!m_plateList || !m_plateList->hasExtruderPrintVolumes() || !model_)
-    return out;
-  if (objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
-      || instanceIndex < 0)
-    return out;
+  if (!m_plateList || !m_plateList->hasExtruderPrintVolumes() || !model_) return out;
+  if (objectIndex < 0 || size_t(objectIndex) >= model_->objects.size() || instanceIndex < 0) return out;
   const Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
-  if (!obj || size_t(instanceIndex) >= obj->instances.size())
-    return out;
+  if (!obj || size_t(instanceIndex) >= obj->instances.size()) return out;
   const Slic3r::ModelInstance *inst = obj->instances[size_t(instanceIndex)];
-  if (!inst)
-    return out;
-  // Plate-local union of per-volume cached-stats bboxes (see helper above).
+  if (!inst) return out;
   Slic3r::BoundingBoxf3 local;
   { const Slic3r::Transform3d instMatrix = inst->get_transformation().get_matrix();
     for (const Slic3r::ModelVolume *vol : obj->volumes)
-    {
-      if (!vol || !vol->is_model_part())
-        continue;
-      local.merge(transformedVolumeBoundingBox(vol, instMatrix * vol->get_matrix()));
-    }
-  }
+      if (vol && vol->is_model_part()) local.merge(transformedVolumeBoundingBox(vol, instMatrix * vol->get_matrix())); }
   const Slic3r::Vec2d off = inst->get_offset().head<2>();
   const int plateIdx = m_plateList->computePlateIndex(off.x(), off.y());
-  if (plateIdx >= 0)
-  {
-    const Slic3r::Vec3d origin = m_plateList->computeOrigin(plateIdx, m_plateList->plateCols());
-    const Slic3r::Vec3d shift(-origin.x(), -origin.y(), 0.0);
-    local = Slic3r::BoundingBoxf3(local.min + shift, local.max + shift);
-  }
+  if (plateIdx >= 0) { const auto o = m_plateList->computeOrigin(plateIdx, m_plateList->plateCols()); local = Slic3r::BoundingBoxf3(local.min + Slic3r::Vec3d(-o.x(), -o.y(), 0), local.max + Slic3r::Vec3d(-o.x(), -o.y(), 0)); }
   std::vector<bool> inside;
   m_plateList->buildVolume().check_volume_bbox_state_with_extruder_areas(local, inside);
-  out.reserve(int(inside.size()));
-  for (bool b : inside)
-    out.append(b);
-  return out;
+  // Reconcile AABB-phantom entries with the exact hull check.
+  { const Slic3r::Transform3d instMatrix = inst->get_transformation().get_matrix();
+    for (size_t e = 0; e < inside.size(); ++e) {
+      if (inside[e]) continue;
+      bool allExact = true;
+      for (const Slic3r::ModelVolume *vol : obj->volumes) {
+        if (!vol || !vol->is_model_part()) continue;
+        Slic3r::Transform3d trafo = instMatrix * vol->get_matrix();
+        if (plateIdx >= 0) { const auto o = m_plateList->computeOrigin(plateIdx, m_plateList->plateCols()); trafo.translate(Slic3r::Vec3d(-o.x(), -o.y(), 0.0)); }
+        if (!OWzx::ProjectInternal::volumeInsideExtruderExact(m_plateList->buildVolume(), vol, trafo, int(e))) { allExact = false; break; }
+      }
+      if (allExact) inside[e] = true;
+    }
+  }
+  out.reserve(int(inside.size())); for (bool b : inside) out.append(b); return out;
 }
 
-QStringList ProjectService::extruderLimitedObjectNames() const
-{
-  return extruderLimitedObjectNamesForPlate(-1);
-}
+QStringList ProjectService::extruderLimitedObjectNames() const { return extruderLimitedObjectNamesForPlate(-1); }
 
 QStringList ProjectService::extruderLimitedObjectNamesForPlate(int plateFilter) const
 {
   QStringList names;
-  if (!m_plateList || !model_)
-    return names;
+  if (!m_plateList || !model_) return names;
   const auto &areas = m_plateList->extruderAreas();
   const auto &heights = m_plateList->extruderHeights();
   const int areaCount = int(areas.size());
   const int heightCount = int(heights.size());
-  if (areaCount == 0 && heightCount <= 1)
-    return names;
+  if (areaCount == 0 && heightCount <= 1) return names;
   const Slic3r::BuildVolume &buildVolume = m_plateList->buildVolume();
   for (int oi = 0; oi < int(model_->objects.size()); ++oi)
   {
@@ -1298,7 +1287,7 @@ QStringList ProjectService::extruderLimitedObjectNamesForPlate(int plateFilter) 
       const Slic3r::Transform3d instMatrix = inst->get_transformation().get_matrix();
       const Slic3r::Vec2d off = inst->get_offset().head<2>();
       const int plateIdx = m_plateList->computePlateIndex(off.x(), off.y());
-      // Per-plate scope (pin curr_plate): dock instances count to current plate.
+      // Dock instances count to the current plate (pin curr_plate).
       if (plateFilter >= 0 && (plateIdx >= 0 ? plateIdx : m_plateList->currentPlateIndex()) != plateFilter)
         continue;
       Slic3r::Vec3d plateShift(0.0, 0.0, 0.0);
@@ -1307,14 +1296,19 @@ QStringList ProjectService::extruderLimitedObjectNamesForPlate(int plateFilter) 
         const Slic3r::Vec3d origin = m_plateList->computeOrigin(plateIdx, m_plateList->plateCols());
         plateShift = Slic3r::Vec3d(-origin.x(), -origin.y(), 0.0);
       }
-      // Pin check_outside_state: per printable model-part volume, its own
-      // 1-based extruders vs 0-based masks; any excess extruder limits it.
       for (const Slic3r::ModelVolume *vol : obj->volumes)
       {
         if (!vol || !vol->is_model_part() || vol->is_modifier())
           continue;
-        const std::vector<int> extruders = vol->get_extruders();
-        if (extruders.empty())
+        const std::vector<int> filaments = vol->get_extruders();
+        if (filaments.empty())
+          continue;
+        std::vector<int> physical;
+        for (int f : filaments)
+          for (int e : physicalExtrudersForFilament(plateIdx >= 0 ? plateIdx : plateFilter, f))
+            if (std::find(physical.begin(), physical.end(), e) == physical.end())
+              physical.push_back(e);
+        if (physical.empty())
           continue;
         Slic3r::BoundingBoxf3 local =
             transformedVolumeBoundingBox(vol, instMatrix * vol->get_matrix());
@@ -1322,12 +1316,18 @@ QStringList ProjectService::extruderLimitedObjectNamesForPlate(int plateFilter) 
         std::vector<bool> insideMask;
         if (areaCount > 0)
           buildVolume.check_volume_bbox_state_with_extruder_areas(local, insideMask);
-        for (int eid1Based : extruders)
+        for (int e : physical)
         {
-          const int e = eid1Based - 1; // pin extruder ids are 1-based; masks 0-based
           if (e < 0)
             continue;
-          if (e < int(insideMask.size()) && !insideMask[size_t(e)])
+          bool insideE = e >= int(insideMask.size()) || insideMask[size_t(e)];
+          if (!insideE && areaCount > 0)
+          {
+            Slic3r::Transform3d trafo = instMatrix * vol->get_matrix();
+            trafo.translate(Slic3r::Vec3d(plateShift.x(), plateShift.y(), 0.0));
+            insideE = OWzx::ProjectInternal::volumeInsideExtruderExact(buildVolume, vol, trafo, e);
+          }
+          if (!insideE)
           {
             limited = true;
             break;

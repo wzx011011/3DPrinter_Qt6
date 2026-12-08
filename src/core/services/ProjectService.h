@@ -167,6 +167,14 @@ public:
   /// scoped (3DScene.cpp:1472 curr_plate build volume, GLCanvas3D.cpp:3797),
   /// and slice-all validates plate by plate, so slice readiness is per-plate.
   QStringList extruderLimitedObjectNamesForPlate(int plateIndex) const;
+  /// Synced global filament map + mode + BBL flag (SliceConfigBuilder's
+  /// filament_map is the slicing truth; pin bed_exclusion_extruder_for_filament
+  /// resolves a 1-based filament id to a physical extruder through it).
+  void setGlobalFilamentMap(const std::vector<int> &map, int mode, bool isBbl);
+  /// Physical 0-based extruders a 1-based filament id prints through on a
+  /// plate (pin bed_exclusion_extruder_for_filament + expand_mixed): manual
+  /// maps win; auto modes resolve via the plate/global map, else identity.
+  std::vector<int> physicalExtrudersForFilament(int plateIndex, int filamentId1Based) const;
   int bedWidthMm() const { return m_bedWidthMm; }
   int bedDepthMm() const { return m_bedDepthMm; }
   /// "0,0,W,0,W,D,0,D" -- the corner-origin rect arrangeObjects() consumes.
@@ -1540,4 +1548,8 @@ private:
   /// Phase 222: active filament colours synced from PresetService.
   /// Read first by plateFilamentColours()/filamentCount() (plate config fallback).
   QStringList m_activeFilamentColours;
+  std::vector<int> m_globalFilamentMap;
+  int m_globalFilamentMapMode = 0;
+  bool m_globalFilamentMapIsBbl = false;
+  bool m_globalFilamentMapKnown = false;
 };

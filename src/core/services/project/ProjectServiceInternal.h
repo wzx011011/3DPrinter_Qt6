@@ -32,6 +32,7 @@ class PartPlateList;
 
 namespace OWzx::ProjectInternal {
 
+bool volumeInsideExtruderExact(const Slic3r::BuildVolume &buildVolume, const Slic3r::ModelVolume *vol, const Slic3r::Transform3d &trafo, int extruder0Based);
 struct OwzxPlateFilamentState
 {
   int mode = int(OWzx::FilamentMapMode::fmmAutoForFlush);

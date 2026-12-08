@@ -13830,6 +13830,81 @@ void ViewModelSmokeTests::extruderPrintVolumesBehavior()
       slice.cancelSlice();
   }
 
+  // Exact-geometry + filament-map contract (pin 3DScene.cpp:1508-1536
+  // rectangle exact bbox / other shapes convex-hull engine check; and
+  // 1588-1598 expand_mixed + manual map resolution):
+  //  A) a long thin body rotated 45deg whose real footprint fits E0 but
+  //     whose AABB corners do not must NOT be flagged;
+  //  B) the same body genuinely crossing the boundary MUST be flagged;
+  //  C) a manual filament map (filament 1 -> extruder 2) re-targets the
+  //     check to the mapped physical extruder.
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config(&preset, &project);
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    editor.setConfigViewModel(&config);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    ConfigOptionModel *machineModel = setupMachine(config);
+    QVERIFY(machineModel);
+    const int areaRow = machineModel->indexOfKey(QStringLiteral("printable_area"));
+    QVERIFY(areaRow >= 0);
+    machineModel->setValue(areaRow, QVariantList{0.0, 0.0, 200.0, 0.0, 200.0, 200.0, 0.0, 200.0});
+    const int extAreaRow = machineModel->indexOfKey(QStringLiteral("extruder_printable_area"));
+    QVERIFY(extAreaRow >= 0);
+    machineModel->setValue(extAreaRow, QVariantList{QStringLiteral("0x0,100x0,100x200,0x200"),
+                                                    QStringLiteral("100x0,200x0,200x200,100x200")});
+    const int extHeightRow = machineModel->indexOfKey(QStringLiteral("extruder_printable_height"));
+    QVERIFY(extHeightRow >= 0);
+    machineModel->setValue(extHeightRow, QVariantList{100.0, 100.0});
+    QCoreApplication::processEvents();
+    QVERIFY2(project.hasExtruderPrintVolumes(), "preset snapshot must reach the service");
+
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    // Long thin body: 180x10 (GL x by depth) rotated 45deg in plan about
+    // slic3r Z (setObjectRotation.z), centered (50,100). The rotated AABB
+    // crosses E0's x=100 edge (phantom); real corners stay x<=~113? No:
+    // half-diag extent along x = (90+5)*cos45 ~ 67 -> x in [-17,117] is the
+    // AABB; real corner max x = 50+67=117 also exceeds... use shorter body:
+    // 120x10 -> corner max x = 50+46=96 < 100 legal, AABB max x still >100
+    // via corner mixing. Scale x=6 (120mm), depth scale 0.5 (10mm).
+    QVERIFY(project.setObjectScale(0, 6.0f, 0.5f, 1.0f));
+    QVERIFY(project.setObjectRotation(0, 0.0f, 0.0f, 45.0f));
+    // GL(-28,0,-8) -> slic3r offset (-28,8,0): composed center lands ~(50,100).
+    QVERIFY(project.setObjectPosition(0, 11.0f, 0.0f, -54.0f));
+    QCoreApplication::processEvents();
+    const QVector<bool> mask45 = project.extruderInsideForInstance(0, 0);
+    QVERIFY2(mask45.size() == 2 && mask45[0],
+             qPrintable(QStringLiteral("rotated long body inside E0 must pass exact check (mask E0=%1)")
+                            .arg(mask45.isEmpty() ? -1 : int(mask45[0]))));
+    QVERIFY2(!project.extruderLimitedObjectNames().contains(QStringLiteral("Cube")),
+             "rotated body fitting E0 must not be slice-blocked");
+
+    // Genuinely crossing: shift right so real corners exceed x=100.
+    QVERIFY(project.setObjectPosition(0, 41.0f, 0.0f, -54.0f));
+    QCoreApplication::processEvents();
+    QVERIFY2(project.extruderLimitedObjectNames().size() == 1,
+             "genuinely crossing rotated body must be flagged");
+
+    // Back inside, then manual filament map: filament 1 -> extruder 2
+    // (E1 area x>=100). The body sits in E0 only -> now LIMITED under E1.
+    QVERIFY(project.setObjectPosition(0, 11.0f, 0.0f, -54.0f));
+    QCoreApplication::processEvents();
+    QVERIFY2(project.extruderLimitedObjectNames().isEmpty(), "body back inside E0 must clear");
+    QVERIFY(project.setPlateFilamentMap(0, int(OWzx::FilamentMapMode::fmmManual), QList<int>{2}));
+    QCoreApplication::processEvents();
+    QVERIFY2(project.extruderLimitedObjectNames().size() == 1,
+             "manual map filament1->extruder2 must flag an E0-only body");
+    QVERIFY(project.setObjectPosition(0, 111.0f, 0.0f, -54.0f));
+    QCoreApplication::processEvents();
+    QVERIFY2(project.extruderLimitedObjectNames().isEmpty(),
+             "body inside mapped E1 must clear under manual map");
+  }
+
   // Default compatibility: no extruder areas -> plain bed arrange.
   {
     ProjectService project;

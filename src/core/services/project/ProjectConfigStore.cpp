@@ -879,3 +879,108 @@ QVariant ProjectService::layerRangeValue(int objectIndex, int rangeIndex, const 
   return it->at(rangeIndex).overrides.value(key, fallback);
 }
 
+void ProjectService::setGlobalFilamentMap(const std::vector<int> &map, int mode, bool isBbl)
+{
+  m_globalFilamentMap = map;
+  m_globalFilamentMapMode = mode;
+  m_globalFilamentMapIsBbl = isBbl;
+  m_globalFilamentMapKnown = true;
+}
+
+std::vector<int> ProjectService::physicalExtrudersForFilament(int plateIndex, int filamentId1Based) const
+{
+  std::vector<int> out;
+  if (filamentId1Based < 1)
+    return out;
+  const int areaCount = m_plateList ? int(m_plateList->extruderAreas().size()) : 0;
+  const int extruderCount = areaCount > 0 ? areaCount : 1;
+  const OWzx::PartPlate *p = plateIndex >= 0 && m_plateList ? m_plateList->plate(plateIndex) : nullptr;
+  const int plateMode = p ? int(p->filamentMapMode()) : int(OWzx::FilamentMapMode::fmmDefault);
+  const bool manual = plateMode == int(OWzx::FilamentMapMode::fmmManual)
+      || (plateMode == int(OWzx::FilamentMapMode::fmmDefault)
+          && m_globalFilamentMapMode == int(OWzx::FilamentMapMode::fmmManual));
+  const size_t idx = size_t(filamentId1Based - 1);
+  const auto fromMap = [&](const std::vector<int> &map) -> int {
+    if (idx < map.size() && map[idx] > 0 && map[idx] <= extruderCount)
+      return map[idx] - 1;
+    return -1;
+  };
+  int resolved = -1;
+  if (manual)
+  {
+    if (p)
+      resolved = fromMap(p->filamentMaps());
+    if (resolved < 0 && m_globalFilamentMapKnown)
+      resolved = fromMap(m_globalFilamentMap);
+  }
+  else
+  {
+    // Pin auto semantics: BBL regrouping is out of scope (no vendor API);
+    // otherwise the configured map wins, else identity (filament = tool).
+    if (p)
+      resolved = fromMap(p->filamentMaps());
+    if (resolved < 0 && m_globalFilamentMapKnown)
+      resolved = fromMap(m_globalFilamentMap);
+  }
+  if (resolved < 0)
+    resolved = (filamentId1Based - 1 < extruderCount) ? filamentId1Based - 1 : -1;
+  if (resolved >= 0)
+    out.push_back(resolved);
+  // Mixed filaments expand to their component filaments (pin
+  // expand_mixed_filament_ids) before mapping; resolve each component too.
+  if (p)
+  {
+    if (const Slic3r::DynamicPrintConfig *cfg = plateDynamicConfig(plateIndex))
+    {
+      const auto *isMixed = cfg->option<Slic3r::ConfigOptionBools>("filament_is_mixed");
+      const auto *comps = cfg->option<Slic3r::ConfigOptionStrings>("filament_mixed_components");
+      if (isMixed && idx < isMixed->values.size() && isMixed->values[idx] && comps
+          && idx < comps->values.size())
+      {
+        const std::string &spec = comps->values[idx];
+        size_t pos = 0;
+        while (pos <= spec.size())
+        {
+          const size_t comma = spec.find(',', pos);
+          const std::string tok = spec.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+          if (!tok.empty())
+          {
+            const int comp = std::atoi(tok.c_str());
+            if (comp >= 1 && comp != filamentId1Based)
+            {
+              if (int r = fromMap(p->filamentMaps()); r >= 0 && std::find(out.begin(), out.end(), r) == out.end())
+                out.push_back(r);
+              else if (m_globalFilamentMapKnown)
+              {
+                if (int r2 = fromMap(m_globalFilamentMap); r2 >= 0 && std::find(out.begin(), out.end(), r2) == out.end())
+                  out.push_back(r2);
+              }
+            }
+          }
+          if (comma == std::string::npos)
+            break;
+          pos = comma + 1;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+namespace OWzx::ProjectInternal {
+// Exact inside test (pin check_object_state_with_extruder_areas): convex
+// hull vertices through the engine. Called only when the cheap AABB cannot
+// prove fully-inside (pin's rectangle exact-bbox path is subsumed: the hull
+// vertex test is exact for convex areas and conservative-safe here).
+bool volumeInsideExtruderExact(const Slic3r::BuildVolume &buildVolume,
+                               const Slic3r::ModelVolume *vol,
+                               const Slic3r::Transform3d &trafo,
+                               int extruder0Based)
+{
+  const indexed_triangle_set &its = vol->get_convex_hull().its;
+  std::vector<bool> inside;
+  buildVolume.check_object_state_with_extruder_areas(its, trafo.cast<float>(), inside);
+
+  return extruder0Based < int(inside.size()) && inside[size_t(extruder0Based)];
+}
+}
