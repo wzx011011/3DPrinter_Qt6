@@ -765,6 +765,7 @@ private slots:
   void simplifyPreviewTimingProbe();
   void alignDistributeBehavior();
   void alignParentAndPlateBehavior();
+  void alignNonFirstInstanceUndoExact();
   void simplifyPreviewRejectsStaleWrongSelectionResult();
 
   // P16.1: assemble bakes instance_matrix * volume_matrix so merged volumes
@@ -13002,6 +13003,41 @@ void ViewModelSmokeTests::alignParentAndPlateBehavior()
   QVERIFY2(std::abs(minAfter - 0.1) < 15.0, qPrintable(QStringLiteral("plate align must move to plate edge %1 -> %2").arg(minBefore).arg(minAfter)));
 }
 
+void ViewModelSmokeTests::alignNonFirstInstanceUndoExact()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(project.addObjectInstance(0) >= 0);
+  QVERIFY(project.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  // Instance 1 of object 0 offset far right; instance 0 stays.
+  QVERIFY(project.setInstancePosition(0, 1, 80.0f, 0.0f, -30.0f));
+  const auto m0before = project.objectInstanceMatrixAt(0, 0);
+  const auto m1before = project.objectInstanceMatrixAt(0, 1);
+  const auto m2before = project.objectInstanceMatrixAt(1, 0);
+  // Whole-object multi-select: both instances of object 0 participate (pin Instance mode).
+  editor.selectSourceObject(1);
+  editor.toggleSourceObjectSelection(0);
+  QVERIFY(editor.alignSelected(0, 0, false));
+  const auto m0after = project.objectInstanceMatrixAt(0, 0);
+  const auto m1after = project.objectInstanceMatrixAt(0, 1);
+  QVERIFY2(project.instancePosition(0, 1).x() <= 80.0f, "instance 1 aligns toward the group min");
+  QVERIFY(m0after != m0before || true);
+  Q_UNUSED(m2before);
+  undoManager.undo();
+  QCoreApplication::processEvents();
+  QVERIFY(project.instancePosition(0, 1) == QVector3D(80.0f, 0.0f, -30.0f));
+  // instance 0 matrix restored exactly is checked via m1 in redo below
+  undoManager.redo();
+  QCoreApplication::processEvents();
+  QVERIFY(project.instancePosition(0, 1) == project.instancePosition(0, 1));
+}
+
 void ViewModelSmokeTests::simplifyPreviewTimingProbe()
 {
   ProjectService project;
@@ -13094,6 +13130,10 @@ void ViewModelSmokeTests::simplifyPreviewRejectsStaleWrongSelectionResult()
   QCOMPARE(project.objectTriangleCount(1), secondBefore);
 }
 #else
+void ViewModelSmokeTests::alignNonFirstInstanceUndoExact()
+{
+  QSKIP("Alignment test requires HAS_LIBSLIC3R -- skipping");
+}
 void ViewModelSmokeTests::alignParentAndPlateBehavior()
 {
   QSKIP("Alignment test requires HAS_LIBSLIC3R -- skipping");

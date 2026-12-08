@@ -1,0 +1,272 @@
+#include "core/viewmodels/EditorViewModel.h"
+#include "core/services/ProjectService.h"
+#include "core/services/UndoCommands.h"
+#include "core/services/UndoRedoManager.h"
+
+#include <cmath>
+#include <vector>
+
+namespace {
+
+struct AlignItem {
+  int obj = -1;
+  int inst = -1;
+  QVariantMap box;
+  QVector3D pos;
+};
+
+QString keyFor(int glIdx, bool minSide)
+{
+  const QString prefix = QString(minSide ? "min" : "max");
+  return prefix + QStringLiteral("XYZ").at(glIdx);
+}
+
+double coordOf(const QVariantMap &box, const QString &mn, const QString &mx, int kind)
+{
+  return kind == 0 ? box.value(mn).toDouble()
+         : kind == 2 ? box.value(mx).toDouble()
+                     : (box.value(mn).toDouble() + box.value(mx).toDouble()) / 2;
+}
+
+QVector3D deltaFor(int glIdx, double off)
+{
+  return glIdx == 0 ? QVector3D(float(off), 0, 0)
+         : glIdx == 1 ? QVector3D(0, float(off), 0)
+                      : QVector3D(0, 0, float(off));
+}
+
+// Apply + push one undo entry for instance-position moves.
+bool applyInstanceMoves(EditorViewModel *self, ProjectService *svc, UndoRedoManager *undo,
+                        const std::vector<AlignItem> &items, const std::vector<double> &offsets,
+                        int glIdx)
+{
+  QList<ArrangeUndoCommand::Entry> before, after;
+  struct UndoRedoManagerStub {};
+  (void)self; (void)undo;
+  for (size_t i = 0; i < items.size(); ++i)
+  {
+    if (std::abs(offsets[i]) <= 1e-6)
+      continue;
+    const auto &it = items[i];
+    ArrangeUndoCommand::Entry b, a;
+    b.objectIndex = it.obj; b.instanceIndex = it.inst;
+    b.stableId = svc->objectStableId(it.obj);
+    b.matrix = svc->objectInstanceMatrixAt(it.obj, it.inst);
+    const QVector3D np = it.pos + deltaFor(glIdx, offsets[i]);
+    svc->setInstancePosition(it.obj, it.inst, np.x(), np.y(), np.z());
+    a = b;
+    a.matrix = svc->objectInstanceMatrixAt(it.obj, it.inst);
+    before.append(b);
+    after.append(a);
+  }
+  if (before.isEmpty())
+    return true;
+  // ArrangeUndoCommand derives target instance counts from the entry set;
+  // include unchanged sibling instances (same matrix) so its count
+  // adjustment never deletes unselected instances of touched objects.
+  {
+    QSet<int> touched;
+    for (const auto &e : before) touched.insert(e.objectIndex);
+    for (int oi : touched)
+    {
+      const int n = svc->objectInstanceCount(oi);
+      for (int ii = 0; ii < n; ++ii)
+      {
+        bool present = false;
+        for (const auto &e : before)
+          if (e.objectIndex == oi && e.instanceIndex == ii) present = true;
+        if (present)
+          continue;
+        ArrangeUndoCommand::Entry sib;
+        sib.objectIndex = oi; sib.instanceIndex = ii;
+        sib.stableId = svc->objectStableId(oi);
+        sib.matrix = svc->objectInstanceMatrixAt(oi, ii);
+        before.append(sib);
+        after.append(sib);
+      }
+    }
+  }
+  const auto snap = svc->captureArrangeSnapshotInput();
+  auto *cmd = new ArrangeUndoCommand(before, snap.plates, snap.currentPlateIndex, svc, self);
+  cmd->setAfter(after, snap.plates, snap.currentPlateIndex);
+  if (undo)
+    undo->push(cmd);
+  else
+    delete cmd;
+  return true;
+}
+
+} // namespace
+
+bool EditorViewModel::canAlignSelected(int kind, bool alignParent) const
+{
+  Q_UNUSED(kind);
+  if (!projectService_) return false;
+  if (alignParent && selectedVolumeIndex() >= 0) return true;
+  return int(m_selectedSourceIndices.size()) >= 2 || selectedSourceObjectIndex() >= 0;
+}
+
+bool EditorViewModel::canDistributeSelected() const
+{
+  return projectService_ && int(m_selectedSourceIndices.size()) >= 3;
+}
+
+bool EditorViewModel::alignSelected(int axis, int kind, bool alignParent)
+{
+  if (!projectService_ || axis < 0 || axis > 2 || kind < 0 || kind > 2) return false;
+  const int glIdx = axis == 0 ? 0 : (axis == 1 ? 2 : 1);
+  const QString mnKey = keyFor(glIdx, true);
+  const QString mxKey = keyFor(glIdx, false);
+  if (alignParent && selectedVolumeIndex() >= 0)
+  {
+    const int oi = selectedSourceObjectIndex();
+    if (oi < 0 || projectService_->objectIsCut(oi)) return false;
+    const int instIdx = contextInstanceIndex() >= 0 ? contextInstanceIndex() : 0;
+    const QVariantMap parent = projectService_->instanceWorldBoundingBox(oi, instIdx, -1);
+    const QVariantMap sel = projectService_->instanceWorldBoundingBox(oi, instIdx, selectedVolumeIndex());
+    if (parent.isEmpty() || sel.isEmpty()) return false;
+    const double off = coordOf(parent, mnKey, mxKey, kind) - coordOf(sel, mnKey, mxKey, kind);
+    if (std::abs(off) <= 1e-6) return true;
+    const int vi = selectedVolumeIndex();
+    auto *vcmd = new VolumeTransformCommand(oi, vi, projectService_->volumePosition(oi, vi),
+                                            projectService_->volumeRotation(oi, vi),
+                                            projectService_->volumeScale(oi, vi), projectService_);
+    const QVector3D np = projectService_->volumePosition(oi, vi) + deltaFor(glIdx, off);
+    if (!projectService_->setVolumePosition(oi, vi, np.x(), np.y(), np.z()))
+    {
+      delete vcmd;
+      return false;
+    }
+    vcmd->setNewTransform(np, projectService_->volumeRotation(oi, vi), projectService_->volumeScale(oi, vi));
+    if (m_undoManager) m_undoManager->push(vcmd); else delete vcmd;
+    refreshMeshCacheAndFitHint();
+    rebuildObjectEntriesFromService();
+    for (int p : projectService_->platesForObjectInstances(oi))
+      invalidateSliceResultsForPlate(p);
+    emit stateChanged();
+    return true;
+  }
+  std::vector<AlignItem> items;
+  const int ctxInst = contextInstanceIndex();
+  for (int oi : m_selectedSourceIndices)
+  {
+    const int n = projectService_->objectInstanceCount(oi);
+    for (int ii = 0; ii < qMax(1, n); ++ii)
+    {
+      if (m_selectedSourceIndices.size() == 1 && ctxInst >= 0 && ii != ctxInst)
+        continue;
+      const QVariantMap box = projectService_->instanceWorldBoundingBox(oi, ii, -1);
+      if (!box.isEmpty())
+        items.push_back({oi, ii, box, projectService_->instancePosition(oi, ii)});
+    }
+  }
+  if (items.empty()) return false;
+  if (axis == 2 && !alignParent)
+    for (const auto &it : items)
+      if (projectService_->objectAutoDrop(it.obj)) return false;
+  std::vector<double> offsets(items.size(), 0.0);
+  if (alignParent)
+  {
+    if (axis == 2) return false;
+    const int plate = projectService_->plateIndexForObject(items.front().obj);
+    if (plate < 0) return false;
+    for (const auto &it : items)
+      if (projectService_->plateIndexForObject(it.obj) != plate) return false;
+    const QVariantMap pb = projectService_->plateWorldBoundingBox(plate);
+    if (pb.isEmpty()) return false;
+    const double lo = pb.value(mnKey).toDouble() + 0.1;
+    const double hi = pb.value(mxKey).toDouble() - 0.1;
+    const double target = kind == 0 ? lo : kind == 2 ? hi : (lo + hi) / 2;
+    double glo = 1e30, ghi = -1e30;
+    for (const auto &it : items) { glo = std::min(glo, it.box.value(mnKey).toDouble()); ghi = std::max(ghi, it.box.value(mxKey).toDouble()); }
+    const double cur = kind == 0 ? glo : kind == 2 ? ghi : (glo + ghi) / 2;
+    const double off = target - cur;
+    if (std::abs(off) <= 1e-6) return true;
+    for (double &o : offsets) o = off;
+  }
+  else
+  {
+    if (int(items.size()) < 2) return false;
+    double target = 0;
+    if (kind == 1)
+    {
+      double lo = 1e30, hi = -1e30;
+      for (const auto &it : items) { lo = std::min(lo, it.box.value(mnKey).toDouble()); hi = std::max(hi, it.box.value(mxKey).toDouble()); }
+      target = (lo + hi) / 2;
+    }
+    else
+    {
+      target = coordOf(items[0].box, mnKey, mxKey, kind);
+      for (const auto &it : items)
+      {
+        const double c = coordOf(it.box, mnKey, mxKey, kind);
+        target = kind == 0 ? std::min(target, c) : std::max(target, c);
+      }
+    }
+    for (size_t i = 0; i < items.size(); ++i)
+      offsets[i] = target - coordOf(items[i].box, mnKey, mxKey, kind);
+  }
+  if (!applyInstanceMoves(this, projectService_, m_undoManager, items, offsets, glIdx))
+    return false;
+  refreshMeshCacheAndFitHint();
+  rebuildObjectEntriesFromService();
+  for (const auto &it : items)
+    for (int p : projectService_->platesForObjectInstances(it.obj))
+      invalidateSliceResultsForPlate(p);
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::distributeSelected(int axis)
+{
+  if (!projectService_ || axis < 0 || axis > 2) return false;
+  const int glIdx = axis == 0 ? 0 : (axis == 1 ? 2 : 1);
+  const QString mnKey = keyFor(glIdx, true);
+  const QString mxKey = keyFor(glIdx, false);
+  struct Item { int obj; int inst; double center; double mn; double mx; QVector3D pos; };
+  std::vector<Item> items;
+  const int ctxInst = contextInstanceIndex();
+  for (int oi : m_selectedSourceIndices)
+  {
+    const int n = projectService_->objectInstanceCount(oi);
+    for (int ii = 0; ii < qMax(1, n); ++ii)
+    {
+      if (m_selectedSourceIndices.size() == 1 && ctxInst >= 0 && ii != ctxInst)
+        continue;
+      const QVariantMap box = projectService_->instanceWorldBoundingBox(oi, ii, -1);
+      if (!box.isEmpty())
+        items.push_back({oi, ii, (box.value(mnKey).toDouble() + box.value(mxKey).toDouble()) / 2,
+                         box.value(mnKey).toDouble(), box.value(mxKey).toDouble(),
+                         projectService_->instancePosition(oi, ii)});
+    }
+  }
+  if (items.size() < 3) return false;
+  if (axis == 2)
+    for (const auto &it : items)
+      if (projectService_->objectAutoDrop(it.obj)) return false;
+  std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.center < b.center; });
+  double lo = 1e30, hi = -1e30;
+  for (const auto &it : items) { lo = std::min(lo, it.mn); hi = std::max(hi, it.mx); }
+  const double minCenter = lo + (items.front().mx - items.front().mn) / 2;
+  const double maxCenter = hi - (items.back().mx - items.back().mn) / 2;
+  const double interval = (maxCenter - minCenter) / double(items.size() - 1);
+  std::vector<AlignItem> moveItems;
+  std::vector<double> offsets;
+  for (size_t i = 0; i < items.size(); ++i)
+  {
+    double off = 0;
+    if (i > 0 && i + 1 < items.size())
+      off = (minCenter + double(i) * interval) - items[i].center;
+    moveItems.push_back({items[i].obj, items[i].inst, {}, items[i].pos});
+    offsets.push_back(off);
+  }
+  if (!applyInstanceMoves(this, projectService_, m_undoManager, moveItems, offsets, glIdx))
+    return false;
+  refreshMeshCacheAndFitHint();
+  rebuildObjectEntriesFromService();
+  for (const auto &it : items)
+    for (int p : projectService_->platesForObjectInstances(it.obj))
+      invalidateSliceResultsForPlate(p);
+  emit stateChanged();
+  return true;
+}

@@ -283,6 +283,7 @@ endif()
         src/core/viewmodels/editor/EditorSceneSelection.cpp
         src/core/viewmodels/editor/EditorObjectActions.cpp
         src/core/viewmodels/editor/EditorPlateCoordinator.cpp
+        src/core/viewmodels/editor/EditorAlignCommands.cpp
         src/core/viewmodels/editor/EditorWorkspaceActions.cpp
         src/core/viewmodels/PreviewViewModel.cpp
         src/core/viewmodels/PreviewViewModel.h
