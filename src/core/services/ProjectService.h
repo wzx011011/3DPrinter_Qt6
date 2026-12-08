@@ -163,6 +163,11 @@ public:
   Slic3r::Model *rawModel() const { return model_; }
   quint64 currentPlateGeometrySignature() const;
   quint64 plateGeometrySignature(int plateIndex) const;
+  /// AU-dirty: light whole-project state fingerprint (ids, instance
+  /// transforms, config/annotation timestamps, brim/drain counts — no vertex
+  /// walk) for ProjectViewModel's derived dirty state. Undoing back to the
+  /// saved state reproduces the saved fingerprint exactly.
+  quint64 projectStateFingerprint() const;
 
   // Phase 122/123 (PAINT-04/05): write the painted TriangleSelector into the
   // ModelVolume FacetsAnnotation member for the given paint kind. Mirrors

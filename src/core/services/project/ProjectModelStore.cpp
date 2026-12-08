@@ -296,6 +296,7 @@ quint64 ProjectService::plateGeometrySignature(int plateIndex) const
   return h;
 }
 
+
 std::unique_ptr<Slic3r::Model> ProjectService::cloneCurrentPlateModel() const
 {
   return clonePlateModel(currentPlateIndex());

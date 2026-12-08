@@ -795,6 +795,7 @@ private slots:
   void brimEarsRightClickAndWheelRadius();
   void brimEarsHoverPreviewLifecycle();
   void presetRenamedFromAliasResolution();
+  void projectDirtyDerivesFromUndoAndPresetState();
   void i18nContextAlignmentResolvesRuntimeTranslations();
   void autoOrientUndoRestoresRotation();
   void orientAndFlattenRotateInstanceAndUndoRestoreWorldGeometry();
@@ -13715,6 +13716,68 @@ void ViewModelSmokeTests::presetRenamedFromAliasResolution()
   }
 #else
   QSKIP("Preset renamed_from alias resolution requires HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::projectDirtyDerivesFromUndoAndPresetState()
+{
+#ifdef HAS_LIBSLIC3R
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("ProjectDirtyDerivation"));
+
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  ProjectViewModel vm;
+  vm.setProjectService(&project);
+  connect(&project, &ProjectService::projectChanged, &vm, [&vm]() { vm.markDirty(); });
+  connect(undoManager.stack(), &QUndoStack::indexChanged, &vm, [&vm]() { vm.markDirty(); });
+
+  vm.newProject();
+  QVERIFY(!vm.isDirty());
+
+  // Two stacked primitives (direct service adds kill the clean baseline via
+  // the fingerprint), then baseline them with a save.
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  QTRY_VERIFY_WITH_TIMEOUT(vm.isDirty(), 5000);
+  vm.saveProject();
+  QVERIFY(!vm.isDirty());
+
+  // Undoable arrange: dirty again; undo back to the saved arrangement clears
+  // dirty (fingerprint returns to the saved value — upstream derivation).
+  editor.arrangeAllObjects();
+  QTRY_VERIFY_WITH_TIMEOUT(vm.isDirty(), 5000);
+  undoManager.undo();
+  QTRY_VERIFY_WITH_TIMEOUT(!vm.isDirty(), 5000);
+  undoManager.redo();
+  QTRY_VERIFY_WITH_TIMEOUT(vm.isDirty(), 5000);
+  undoManager.undo();
+  QTRY_VERIFY_WITH_TIMEOUT(!vm.isDirty(), 5000);
+
+  // Non-undo mutation (direct service edit) dirties via fingerprint and the
+  // next save re-baselines it.
+  QVERIFY(project.appendObjectBrimPoint(0, 0.0f, 0.0f, -10.0f, 3.0f));
+  QTRY_VERIFY_WITH_TIMEOUT(vm.isDirty(), 5000);
+  vm.saveProject();
+  QVERIFY(!vm.isDirty());
+
+  // Presets dimension: suppressed right after a save (new baseline), re-arms
+  // after a clean report, then drives dirty again.
+  vm.setPresetsDirty(true);
+  QVERIFY(!vm.isDirty());
+  vm.setPresetsDirty(false);
+  vm.setPresetsDirty(true);
+  QVERIFY(vm.isDirty());
+  QVERIFY(vm.presetsDirty());
+  vm.saveProject();
+  QVERIFY(!vm.isDirty());
+  QVERIFY(!vm.presetsDirty());
+#else
+  QSKIP("Project dirty derivation requires HAS_LIBSLIC3R");
 #endif
 }
 

@@ -441,6 +441,18 @@ BackendContext::BackendContext(QObject *parent)
   // topbarOpenProject (upstream Plater::load_file).
   homeViewModel_->setProjectViewModel(projectViewModel_);
   projectViewModel_->setProjectService(projectService_);
+  // AU-dirty: presets dimension feed (model dirty derives from the
+  // service fingerprint inside ProjectViewModel).
+  connect(configViewModel_, &ConfigViewModel::stateChanged, this, [this]() {
+    projectViewModel_->setPresetsDirty(configViewModel_->isPresetDirty());
+  });
+  // Undo/redo moves do not always re-emit projectChanged (command undo paths
+  // mutate through the stack), so drive the fingerprint recompute from the
+  // stack position as well (AU-dirty derivation).
+  connect(undoManager->stack(), &QUndoStack::indexChanged, this, [this]() {
+    projectViewModel_->markDirty();
+  });
+  projectViewModel_->setPresetsDirty(configViewModel_->isPresetDirty());
   calibrationViewModel_ = new CalibrationViewModel(calibrationService_, this);
   calibrationViewModel_->setPresetService(presetService_);
   multiMachineViewModel_ = new MultiMachineViewModel(this);
@@ -586,6 +598,7 @@ BackendContext::BackendContext(QObject *parent)
             {
               postError(error.isEmpty() ? tr("项目保存失败") : error, NotiError);
             }
+            emit projectSaveFinished(success, filePath, error);
           });
   // U8: auto-backup snapshots report here (triggerProjectBackup dispatches
   // and returns; the archive outcome arrives asynchronously). U13: a
@@ -921,23 +934,40 @@ bool BackendContext::openExternalGcode(const QString &filePath)
   return true;
 }
 
+int BackendContext::dirtyProjectChoice() const
+{
+  // Upstream Plater::close_with_confirm persists "yes"/"no" in app config.
+  // Migrate the legacy Qt6 bool key (discard remembered) to "no" on read.
+  QSettings settings;
+  const QString choice = settings.value(QStringLiteral("owzx/project/saveProjectChoise"),
+                                        QString()).toString();
+  if (choice == QStringLiteral("yes"))
+    return 1;
+  if (choice == QStringLiteral("no"))
+    return 2;
+  return settings.value(QStringLiteral("owzx/project/discardWarningRemembered"), false).toBool() ? 2 : 0;
+}
+
+void BackendContext::setDirtyProjectChoice(int choice)
+{
+  {
+    QSettings settings;
+    settings.setValue(QStringLiteral("owzx/project/saveProjectChoise"),
+                      choice == 1 ? QStringLiteral("yes")
+                                  : choice == 2 ? QStringLiteral("no") : QString());
+    settings.remove(QStringLiteral("owzx/project/discardWarningRemembered"));
+  }
+  emit dirtyProjectDiscardRememberedChanged();
+}
+
 bool BackendContext::dirtyProjectDiscardRemembered() const
 {
-  // GAP-7: upstream Plater.cpp:11125-11140 persists "save_project_choise".
-  QSettings settings;
-  return settings.value(QStringLiteral("owzx/project/discardWarningRemembered"),
-                        false)
-      .toBool();
+  return dirtyProjectChoice() == 2;
 }
 
 void BackendContext::setDirtyProjectDiscardRemembered(bool remembered)
 {
-  {
-    QSettings settings;
-    settings.setValue(QStringLiteral("owzx/project/discardWarningRemembered"),
-                      remembered);
-  }
-  emit dirtyProjectDiscardRememberedChanged();
+  setDirtyProjectChoice(remembered ? 2 : 0);
 }
 
 QObject *BackendContext::editorViewModel() const { return editorViewModel_; }

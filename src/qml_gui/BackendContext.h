@@ -522,12 +522,12 @@ public:
   Q_INVOKABLE void requestTheme(const QString &name);
   // Phase 4: dockable sidebar state aligns with upstream collapsed sidebar behavior.
   Q_INVOKABLE void requestToggleSidebar();           ///< Toggle sidebar collapsed state.
-  /// GAP-7: remember-the-choice persistence for the dirty-project guard
-  /// (upstream Plater.cpp:11125-11140 stores "save_project_choise" in the
-  /// app config). True = the user checked "remember" on the discard
-  /// warning, so future dirty guards proceed without prompting. Upstream
-  /// also remembers "save"; the Qt6 guard dialog currently only offers
-  /// discard, so only that choice is remembered.
+  /// GAP-7/AU-dirty: remember-the-choice persistence for the dirty-project
+  /// guard (upstream Plater::close_with_confirm stores "save_project_choise"
+  /// yes/no in app config). Tri-state: 0 = ask every time, 1 = always save
+  /// first, 2 = always discard. The legacy bool key migrates to 2.
+  Q_INVOKABLE int dirtyProjectChoice() const;
+  Q_INVOKABLE void setDirtyProjectChoice(int choice);
   Q_INVOKABLE bool dirtyProjectDiscardRemembered() const;
   Q_INVOKABLE void setDirtyProjectDiscardRemembered(bool remembered);
   Q_INVOKABLE void requestSetSidebarCollapsed(bool c);  ///< Set persisted sidebar collapsed state.
@@ -752,6 +752,10 @@ public:
 signals:
   /// GAP-7: emitted when the remembered dirty-guard choice flips.
   void dirtyProjectDiscardRememberedChanged();
+  /// AU-dirty: terminal outcome of the async project save (forwarded from
+  /// ProjectService::saveFinished) so the QML guard flow can continue the
+  /// pending close/new/open action on success and abort on failure.
+  void projectSaveFinished(bool success, const QString &filePath, const QString &error);
 
   void currentPageChanged();
   /// Phase 51 SHELL-03: bulk shell-state refresh signal for action gates + labels.

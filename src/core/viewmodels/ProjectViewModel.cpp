@@ -1,5 +1,7 @@
 #include "ProjectViewModel.h"
 #include "core/services/ProjectService.h"
+#include "core/services/UndoRedoManager.h"
+#include <QTimer>
 
 #include <QFileInfo>
 #include <QSettings>
@@ -131,36 +133,89 @@ void ProjectViewModel::refreshFileTree()
   emit projectChanged();
 }
 
+void ProjectViewModel::recomputeDirty()
+{
+  bool effective = m_presetsDirty || m_latchDirty;
+  if (!effective && m_hasSavedFingerprint && m_projectService)
+    effective = m_projectService->projectStateFingerprint() != m_savedFingerprint;
+  if (effective != m_isDirty)
+  {
+    m_isDirty = effective;
+    emit dirtyChanged();
+  }
+}
+
+void ProjectViewModel::resetDirtyBaseline()
+{
+  m_latchDirty = false;
+  m_presetsDirty = false;
+  m_presetsBaselineSuppressed = true;
+  m_savedFingerprint = m_projectService ? m_projectService->projectStateFingerprint() : 0;
+  m_hasSavedFingerprint = m_projectService != nullptr;
+  recomputeDirty();
+}
+
+void ProjectViewModel::markDirty()
+{
+  // Coalesce bursts (drag streams emit projectChanged per frame): the
+  // fingerprint comparison itself is the dirty derivation, so a mutation
+  // that was later undone within the same turn simply never shows dirty.
+  if (!m_projectService)
+  {
+    m_latchDirty = true;
+    recomputeDirty();
+    return;
+  }
+  if (m_dirtyCheckPending)
+    return;
+  m_dirtyCheckPending = true;
+  QTimer::singleShot(0, this, [this]() {
+    m_dirtyCheckPending = false;
+    recomputeDirty();
+  });
+}
+
+void ProjectViewModel::setPresetsDirty(bool dirty)
+{
+  if (!dirty)
+  {
+    m_presetsDirty = false;
+    m_presetsBaselineSuppressed = false;
+  }
+  else if (!m_presetsBaselineSuppressed)
+  {
+    m_presetsDirty = true;
+  }
+  recomputeDirty();
+}
+
 void ProjectViewModel::newProject()
 {
   m_currentProjectPath = "";
-  m_isDirty = false;
+  resetDirtyBaseline();
   refreshFileTree();
-  emit dirtyChanged();
 }
 
 void ProjectViewModel::openProject(const QString &path)
 {
   m_currentProjectPath = path;
-  m_isDirty = false;
+  resetDirtyBaseline();
   refreshFileTree();
   const QStringList before = m_recentProjects;
   prependRecent(m_recentProjects, path);
   if (before != m_recentProjects)
     persistRecentProjects();
-  emit dirtyChanged();
   if (before != m_recentProjects)
     emit recentChanged();
 }
 
 void ProjectViewModel::saveProject()
 {
-  m_isDirty = false;
+  resetDirtyBaseline();
   const QStringList before = m_recentProjects;
   prependRecent(m_recentProjects, m_currentProjectPath);
   if (before != m_recentProjects)
     persistRecentProjects();
-  emit dirtyChanged();
   if (before != m_recentProjects)
     emit recentChanged();
 }
@@ -168,13 +223,12 @@ void ProjectViewModel::saveProject()
 void ProjectViewModel::saveProjectAs(const QString &path)
 {
   m_currentProjectPath = path;
-  m_isDirty = false;
+  resetDirtyBaseline();
   refreshFileTree();
   const QStringList before = m_recentProjects;
   prependRecent(m_recentProjects, path);
   if (before != m_recentProjects)
     persistRecentProjects();
-  emit dirtyChanged();
   if (before != m_recentProjects)
     emit recentChanged();
 }
@@ -182,8 +236,7 @@ void ProjectViewModel::saveProjectAs(const QString &path)
 void ProjectViewModel::importModel(const QStringList &paths)
 {
   Q_UNUSED(paths)
-  m_isDirty = true;
-  emit dirtyChanged();
+  markDirty();
 }
 
 void ProjectViewModel::selectFile(const QString &path)

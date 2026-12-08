@@ -5,6 +5,7 @@
 #include <QStringList>
 
 class ProjectService;
+class UndoRedoManager;
 
 class ProjectViewModel : public QObject
 {
@@ -59,13 +60,21 @@ public slots:
   /// v5.16 (PLATE-05): real edit flows (object/plate/config mutations via
   /// ProjectService::projectChanged) mark the project dirty; the guard
   /// dialogs and title indicator consume it. Loading does NOT mark dirty.
-  void markDirty()
-  {
-    if (!m_isDirty) {
-      m_isDirty = true;
-      emit dirtyChanged();
-    }
-  }
+  ///
+  /// AU-dirty derivation (upstream ProjectDirtyStateManager): dirty is
+  /// stack-derived — undoing back to the saved stack position clears the
+  /// model-dirty half — plus a latch for non-undo mutations landing exactly
+  /// on the saved position, plus the presets dimension fed by
+  /// setPresetsDirty (upstream presets_dirty). saveProject/saveProjectAs/
+  /// newProject/openProject re-baseline all three.
+  void markDirty();
+  /// (Removed: dirty derivation is fingerprint-based, no undo-stack wiring.)
+  /// Presets dimension feed (BackendContext forwards ConfigViewModel's
+  /// isPresetDirty). After a project save the current presets become the
+  /// baseline (upstream reset_initial_presets): reports stay suppressed
+  /// until the feed first reports clean, then re-arm.
+  void setPresetsDirty(bool dirty);
+  bool presetsDirty() const { return m_presetsDirty; }
   /// Phase 241 (PAGE-02): rebuild the resource tree from the live project
   /// service state. Called by the QML page on projectChanged and after
   /// object-level edits so the tree does not go stale.
@@ -83,6 +92,15 @@ private:
   QList<FileEntry> m_fileEntries;
   QString m_currentProjectPath;
   bool m_isDirty = false;
+  // AU-dirty derivation state: saved light fingerprint + coalesced recompute.
+  quint64 m_savedFingerprint = 0;
+  bool m_hasSavedFingerprint = false;
+  bool m_latchDirty = false;  ///< pre-baseline fallback (no service/baseline yet)
+  bool m_dirtyCheckPending = false;
+  bool m_presetsDirty = false;
+  bool m_presetsBaselineSuppressed = false;
+  void recomputeDirty();
+  void resetDirtyBaseline();
   QString m_selectedFile;
   QStringList m_recentProjects;
   ProjectService *m_projectService = nullptr;

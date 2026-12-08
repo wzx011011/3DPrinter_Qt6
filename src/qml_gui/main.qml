@@ -73,48 +73,123 @@ ApplicationWindow {
     property string pendingGuardAction: ""
     property string pendingOpenPath: ""
     property bool openDialogGuardApproved: false
+    // AU-dirty guard flow (upstream Plater::close_with_confirm): tri-state
+    // remembered choice (Backend.dirtyProjectChoice 0=ask/1=save/2=discard).
+    property bool guardSaveInFlight: false
+    property bool guardSaveAsPending: false
+    property int guardRememberedAtOpen: 0
+
+    function guardIsDirty() {
+        return Backend.projectViewModel && Backend.projectViewModel.isDirty
+    }
+    function guardDecide() {
+        if (!root.guardIsDirty())
+            return "proceed"
+        var c = Backend.dirtyProjectChoice()
+        if (c === 2)
+            return "proceed"
+        if (c === 1)
+            return "save"
+        return "dialog"
+    }
+    function proceedGuardAction() {
+        var action = root.pendingGuardAction
+        var path = root.pendingOpenPath
+        root.pendingGuardAction = ""
+        root.pendingOpenPath = ""
+        root.guardSaveInFlight = false
+        root.guardSaveAsPending = false
+        if (action === "quit") {
+            root.forceClose = true
+            Qt.quit()
+        } else if (action === "open") {
+            if (path !== "")
+                Backend.topbarOpenProject(path)
+            else {
+                root.openDialogGuardApproved = true
+                openProjectDialog.open()
+            }
+        } else if (action === "new") {
+            Backend.topbarNewProject()
+        }
+    }
+    function abortGuard() {
+        root.pendingGuardAction = ""
+        root.pendingOpenPath = ""
+        root.guardSaveInFlight = false
+        root.guardSaveAsPending = false
+        newProjectDialog.close()
+    }
+    function startGuardSave() {
+        if (root.guardSaveInFlight)
+            return
+        if (rememberDiscardCheck.checked)
+            Backend.setDirtyProjectChoice(1)
+        root.guardSaveInFlight = true
+        if (Backend.projectViewModel && Backend.projectViewModel.currentProjectPath !== "") {
+            if (!Backend.topbarSaveProject())
+                root.onGuardSaveFinished(false)
+        } else {
+            root.guardSaveAsPending = true
+            newProjectDialog.close()
+            saveProjectAsDialog.open()
+        }
+    }
+    function onGuardSaveFinished(success) {
+        if (!root.guardSaveInFlight && !root.guardSaveAsPending)
+            return
+        root.guardSaveInFlight = false
+        root.guardSaveAsPending = false
+        if (success) {
+            newProjectDialog.close()
+            root.proceedGuardAction()
+        } else if (root.guardRememberedAtOpen === 1) {
+            // Upstream: a remembered "yes" whose save is cancelled proceeds
+            // as discard (Plater::close_with_confirm); a fresh choice aborts.
+            newProjectDialog.close()
+            root.proceedGuardAction()
+        } else {
+            root.abortGuard()
+        }
+    }
+    function handleGuard(action, path) {
+        if (root.guardSaveInFlight || newProjectDialog.visible)
+            return
+        var decision = root.guardDecide()
+        if (decision === "proceed") {
+            root.pendingGuardAction = action
+            root.pendingOpenPath = path || ""
+            root.proceedGuardAction()
+        } else if (decision === "save") {
+            root.pendingGuardAction = action
+            root.pendingOpenPath = path || ""
+            root.guardRememberedAtOpen = 1
+            root.startGuardSave()
+        } else {
+            root.pendingGuardAction = action
+            root.pendingOpenPath = path || ""
+            root.guardRememberedAtOpen = Backend.dirtyProjectChoice()
+            newProjectDialog.open()
+        }
+    }
+
     onClosing: function(close) {
         if (root.forceClose) {
             close.accepted = true
             return
         }
-        if (Backend.projectViewModel && Backend.projectViewModel.isDirty
-                && !Backend.dirtyProjectDiscardRemembered()) {
+        if (root.guardDecide() !== "proceed") {
             close.accepted = false
-            root.pendingGuardAction = "quit"
-            root.pendingOpenPath = ""
-            newProjectDialog.open()
+            root.handleGuard("quit", "")
         }
     }
 
-    // 当前 tab-switch latency token (BBLTopbar 写入, Connections onCurrentPageChanged 收尾)
-    // 替代旧的 pendingSwitchToken / pendingSwitchTargetPage（Plan 02-02 Pitfall 3 迁移）
-    property int activeTabSwitchToken: -1
-
-    // R-P0.6 (upstream MainFrame.cpp:443 close_with_confirm): the shared
-    // quit entry point. Dirty projects get the confirm dialog; clean projects
-    // (or an approved forceClose) quit directly.
     function requestQuit() {
-        if (Backend.projectViewModel && Backend.projectViewModel.isDirty
-                && !Backend.dirtyProjectDiscardRemembered()) {
-            root.pendingGuardAction = "quit"
-            root.pendingOpenPath = ""
-            newProjectDialog.open()
-            return
-        }
-        root.forceClose = true
-        Qt.quit()
+        root.handleGuard("quit", "")
     }
 
     function requestNewProject() {
-        if (Backend.projectViewModel && Backend.projectViewModel.isDirty
-                && !Backend.dirtyProjectDiscardRemembered()) {
-            root.pendingGuardAction = "new"
-            root.pendingOpenPath = ""
-            newProjectDialog.open()
-            return
-        }
-        Backend.topbarNewProject()
+        root.handleGuard("new", "")
     }
 
     function requestOpenProject(filePath) {
@@ -124,17 +199,16 @@ ApplicationWindow {
             Backend.topbarOpenProject(path)
             return
         }
-        if (Backend.projectViewModel && Backend.projectViewModel.isDirty
-                && !Backend.dirtyProjectDiscardRemembered()) {
-            root.pendingGuardAction = "open"
-            root.pendingOpenPath = path
-            newProjectDialog.open()
+        if (root.guardIsDirty() && root.guardDecide() === "proceed" && path === "") {
+            root.openDialogGuardApproved = true
+            openProjectDialog.open()
             return
         }
-        if (path !== "")
-            Backend.topbarOpenProject(path)
-        else
+        if (path === "" && !root.guardIsDirty()) {
             openProjectDialog.open()
+            return
+        }
+        root.handleGuard("open", path)
     }
 
     CxDialogHost {
@@ -204,6 +278,10 @@ ApplicationWindow {
         nameFilters: [qsTr("项目文件 (*.3mf *.cxprj)"), qsTr("项目元数据 (*.json)")]
         onAccepted: {
             Backend.topbarSaveProjectAs(selectedFile.toString())
+        }
+        onRejected: {
+            if (root.guardSaveAsPending)
+                root.onGuardSaveFinished(false)
         }
         }
     }
@@ -289,6 +367,12 @@ ApplicationWindow {
         }
     }
 
+    Connections {
+        target: Backend
+        function onProjectSaveFinished(success, filePath, error) {
+            root.onGuardSaveFinished(success)
+        }
+    }
     Connections {
         target: Backend
         function onCurrentPageChanged() {
@@ -534,18 +618,24 @@ ApplicationWindow {
     // under CxDialog's 44px header with the button row straddling the
     // bottom edge. Now the standard CxDialog chrome (ConfirmDialog idiom),
     // content-sized: no fixed height, the Column carries the implicit size.
+    // AU-dirty: close_with_confirm dialog (upstream Plater.cpp:19211):
+    // Save / Discard / Cancel + remember-my-choice (tri-state persisted).
+    // Save failure aborts the pending action (project kept); a pre-existing
+    // remembered "save" whose save is cancelled proceeds as discard.
     CxDialog {
         id: newProjectDialog
-        dialogTitle: qsTr("新建项目")
+        dialogTitle: root.pendingGuardAction === "quit" ? qsTr("退出")
+                     : root.pendingGuardAction === "open" ? qsTr("打开项目")
+                                                          : qsTr("新建项目")
         width: 380
-        height: 200
+        height: 210
         padding: Theme.spacingXL
 
         Column {
             anchors.fill: parent
             spacing: Theme.spacingLG
             Text {
-                text: qsTr("将创建新项目，当前未保存的更改将丢失。\n是否继续？")
+                text: qsTr("当前项目有未保存的更改。\n是否保存？")
                 color: Theme.textPrimary
                 font.pixelSize: Theme.fontSize13
                 wrapMode: Text.Wrap
@@ -562,38 +652,27 @@ ApplicationWindow {
                     cxStyle: CxButton.Style.Secondary
                     width: 80
                     text: qsTr("取消")
+                    enabled: !root.guardSaveInFlight
+                    onClicked: root.abortGuard()
+                }
+                CxButton {
+                    cxStyle: CxButton.Style.Secondary
+                    width: 80
+                    text: qsTr("放弃")
+                    enabled: !root.guardSaveInFlight
                     onClicked: {
-                        root.pendingGuardAction = ""
-                        root.pendingOpenPath = ""
+                        if (rememberDiscardCheck.checked)
+                            Backend.setDirtyProjectChoice(2)
                         newProjectDialog.close()
+                        root.proceedGuardAction()
                     }
                 }
                 CxButton {
                     cxStyle: CxButton.Style.Primary
                     width: 80
-                    text: qsTr("确定")
-                    onClicked: {
-                        if (rememberDiscardCheck.checked)
-                            Backend.setDirtyProjectDiscardRemembered(true)
-                        var action = root.pendingGuardAction
-                        var path = root.pendingOpenPath
-                        root.pendingGuardAction = ""
-                        root.pendingOpenPath = ""
-                        newProjectDialog.close()
-                        if (action === "quit") {
-                            root.forceClose = true
-                            Qt.quit()
-                        } else if (action === "open") {
-                            if (path !== "")
-                                Backend.topbarOpenProject(path)
-                            else {
-                                root.openDialogGuardApproved = true
-                                openProjectDialog.open()
-                            }
-                        } else if (action === "new") {
-                            Backend.topbarNewProject()
-                        }
-                    }
+                    text: qsTr("保存")
+                    enabled: !root.guardSaveInFlight
+                    onClicked: root.startGuardSave()
                 }
             }
         }
