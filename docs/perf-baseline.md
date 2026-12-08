@@ -283,6 +283,35 @@ Qt 6.10.2 → 6.12.0 底座切换（M2.5）后的 stage bench 锚点重定。**�
   参考点）不同机不可直接比；冷/热差异在本机同样本下不显著
   （591 vs 596ms 均值），均值噪声约 ±2%。
 
+## macOS 预览首帧基线（2026-12-08 建立，§4.3 收尾）
+
+- **口径**：Release 二进制真实 Cocoa + QRhi Metal 路径（非 offscreen），
+  固定输入为 owzx-cli 钉死配置切片的 `bench_sphere_400k.stl` G-code
+  （4,565,091 bytes，SHA-256
+  `43f5bbbaf3bbe409d32e5573eb4bf415c7a62f74c5bee98df1b778f3865fed70`，
+  834 层 / 1,059,465 moves）；启动参数
+  `--open-page preview --skip-first-run <gcode>`（位置参数走
+  `openExternalGcode` 真实入口），隔离 HOME 串行测量。
+  G-code 解析完成点 = `previewReady` 翻转（payload 已应用）；
+  首帧点 = 翻转后下一个 `QQuickWindow::frameSwapped`
+  （PreviewPage opt-in 诊断 `preview_first_frame_diag`，默认关闭、
+  仅 2 个 disabled Connections）。
+- **样本**（1 冷 + 5 热，同 HOME）：launch→首帧 冷 1247ms、热
+  871–942ms（均 917ms，50ms 轮询粒度）；ready→首帧呈现 冷 122ms、
+  热 95–106ms（均 ~103ms，含场景同步与首次上传）。解析段为残差
+  推导（总量 − 启动基线 ~596ms − ready→首帧）约 210ms，与同模型
+  PerfBench `preview_parse_ms` 33ms（250 层切片档）不同量纲
+  （本文件为 834 层全量），不互认。
+- **可重跑命令**：owzx-cli 切固定 G-code 后，
+  `HOME=<隔离目录> build/OWzxSlicer.app/Contents/MacOS/OWzxSlicer
+  --open-page preview --skip-first-run bench_sphere_400k.gcode`
+  （需先以 `defaults write com.owzx.UI preview_first_frame_diag
+  -bool true`  seeded 诊断开关，macOS 原生 QSettings 不随 $HOME
+  重定向——隔离靠测毕恢复 plist 备份校验；
+  stderr  grep `ready_to_frame_ms`）。
+- **局限**：`frameSwapped` 为呈现完成代理点（非逐帧 GPU 时间戳）；
+  单一模型档位；与 Windows 无可比参考点。
+
 ## macOS 同机回归复核（2026-12-08，STEP 进度 / 3MF 取消重入 / ZIP 中文名 / PatchStateCheck）
 
 - 机器：Apple M6（macOS 开发机），HEAD `a698a2ec`，`build/` 原生构建；

@@ -152,6 +152,38 @@ Item {
 
     Keys.onPressed: (event) => root.handlePreviewKey(event)
 
+    // Opt-in first-frame diagnostic (perf-baseline macOS preview section):
+    // with AppSettings preview_first_frame_diag=true, logs the delta from
+    // previewReady flipping true (parse complete, payload applied) to the
+    // next presented frame. Off by default: two disabled Connections, no
+    // per-frame work.
+    property bool previewDiagArmed: false
+    property double previewDiagReadyMs: 0
+    readonly property bool previewFirstFrameDiag: {
+        const v = AppSettings.value("preview_first_frame_diag", false)
+        return v === true || v === "true"
+    }
+    Connections {
+        target: root.previewVm
+        enabled: root.previewFirstFrameDiag
+        function onSliceLifecycleChanged() {
+            if (root.previewVm.previewReady && !root.previewDiagArmed) {
+                root.previewDiagArmed = true
+                root.previewDiagReadyMs = Date.now()
+            }
+        }
+    }
+    function onPreviewFrameSwapped() {
+        if (root.previewDiagArmed) {
+            console.log("[PREVIEW_FF] ready_to_frame_ms=" + (Date.now() - root.previewDiagReadyMs))
+            root.previewDiagArmed = false
+        }
+    }
+    Component.onCompleted: {
+        if (root.previewFirstFrameDiag && Window.window)
+            Window.window.frameSwapped.connect(root.onPreviewFrameSwapped)
+    }
+
     Rectangle {
         anchors.fill: parent
         color: Theme.borderStrong
