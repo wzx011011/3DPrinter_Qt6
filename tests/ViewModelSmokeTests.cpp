@@ -792,6 +792,7 @@ private slots:
   void arrangeInfiniteBedAndTeardownAreAsync();
   void brimEarsPlaceAutoGeneratePersistSliceAndUndo();
   void brimEarsRectSelectionDragAndMultiInstance();
+  void brimEarsRightClickAndWheelRadius();
   void i18nContextAlignmentResolvesRuntimeTranslations();
   void autoOrientUndoRestoresRotation();
   void orientAndFlattenRotateInstanceAndUndoRestoreWorldGeometry();
@@ -13422,6 +13423,103 @@ void ViewModelSmokeTests::brimEarsRectSelectionDragAndMultiInstance()
   QVERIFY2(qAbs(restoredX - placedX) < 0.01f, "undo must restore the pre-drag position");
 #else
   QSKIP("Brim ears rect selection requires HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::brimEarsRightClickAndWheelRadius()
+{
+#ifdef HAS_LIBSLIC3R
+  PresetService preset;
+  ProjectService project;
+  ConfigViewModel config(&preset, &project);
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+
+  // GL world of a stored-frame point via the render-batch channel (same lift
+  // the VM markers use), so test rays land on the intended points.
+  const auto worldGlOf = [&project](float lx, float ly, float lz) {
+    const QList<QMatrix4x4> channels = project.meshBatchInstanceTransforms();
+    const QList<int> objs = project.meshBatchSourceObjectIndices();
+    const QList<int> vols = project.meshBatchVolumeIndices();
+    for (int b = 0; b < channels.size() && b < objs.size() && b < vols.size(); ++b)
+    {
+      if (objs.at(b) == 0 && vols.at(b) == 0)
+      {
+        const Slic3r::Vec3d w =
+            OWzx::volumeWorldTransform(channels.at(b)) * Slic3r::Vec3d(lx, ly, lz);
+        return QVector3D(float(w.x()), float(w.y()), float(w.z()));
+      }
+    }
+    return QVector3D();
+  };
+  const auto rayAt = [&worldGlOf](float lx, float ly) {
+    const QVector3D top = worldGlOf(lx, ly, 10.0f);  // top face above local (lx, ly)
+    return QPair<QVector3D, QVector3D>(
+        QVector3D(top.x(), top.y() + 100.0f, top.z()), QVector3D(0.0f, -1.0f, 0.0f));
+  };
+
+  // Place two ears by clicking near opposite bottom corners (rays land on
+  // the top face; stored points are projected to the bed plane upstream-style).
+  {
+    const auto rayA = rayAt(-9.0f, -9.0f);
+    QVERIFY(editor.placeBrimEarPoint(0, rayA.first, rayA.second, 0));
+    const auto rayB = rayAt(9.0f, 9.0f);
+    QVERIFY(editor.placeBrimEarPoint(0, rayB.first, rayB.second, 0));
+    QCOMPARE(project.objectBrimPointCount(0), 2);
+  }
+
+  // Right-click on point A deletes only it (upstream RightDown hover path).
+  {
+    const auto ray = rayAt(-9.0f, -9.0f);
+    QVERIFY(editor.rightClickBrimEarPoint(0, ray.first, ray.second));
+    QCOMPARE(project.objectBrimPointCount(0), 1);
+  }
+  undoManager.undo();
+  QCOMPARE(project.objectBrimPointCount(0), 2);
+
+  // Right-click on empty mesh is not handled (context menu stays available).
+  {
+    const auto ray = rayAt(0.0f, 0.0f);
+    QVERIFY(!editor.rightClickBrimEarPoint(0, ray.first, ray.second));
+    QCOMPARE(project.objectBrimPointCount(0), 2);
+  }
+
+  // Ctrl+wheel burst: +0.3 over three notches live-applies to the selected
+  // point and commits as ONE undo entry.
+  {
+    const auto ray = rayAt(-9.0f, -9.0f);
+    QVERIFY(editor.placeBrimEarPoint(0, ray.first, ray.second, int(Qt::ShiftModifier)));
+    const float radiusBefore = editor.brimEarRadius();
+    const float pointRBefore = project.objectBrimPoints(0).at(0).toMap().value(QStringLiteral("r")).toFloat();
+    editor.adjustBrimEarRadiusByWheel(1);
+    editor.adjustBrimEarRadiusByWheel(1);
+    editor.adjustBrimEarRadiusByWheel(1);
+    QVERIFY2(qAbs(editor.brimEarRadius() - (radiusBefore + 0.3f)) < 0.001f,
+             "wheel steps must move the radius by 0.1 per notch");
+    const QVariantList pts = project.objectBrimPoints(0);
+    QVERIFY2(qAbs(pts.at(0).toMap().value(QStringLiteral("r")).toFloat() - editor.brimEarRadius()) < 0.001f,
+             "selected point radius must follow the wheel live");
+    editor.commitBrimEarRadiusChange();
+    undoManager.undo();
+    const float restoredR = project.objectBrimPoints(0).at(0).toMap().value(QStringLiteral("r")).toFloat();
+    QVERIFY2(qAbs(restoredR - pointRBefore) < 0.001f, "one undo must restore the pre-burst radius");
+  }
+
+  // Clamp at the upstream minimum; committing leaves the point radius there.
+  editor.adjustBrimEarRadiusByWheel(-10000);
+  QCOMPARE(editor.brimEarRadius(), 0.1f);
+  editor.commitBrimEarRadiusChange();
+  QVERIFY2(qAbs(project.objectBrimPoints(0).at(0).toMap().value(QStringLiteral("r")).toFloat() - 0.1f) < 0.001f,
+           "clamped wheel burst must reach the selected point");
+#else
+  QSKIP("Brim ears right-click/wheel requires HAS_LIBSLIC3R");
 #endif
 }
 

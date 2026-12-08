@@ -725,6 +725,17 @@ public:
   Q_INVOKABLE void moveBrimEarPointDrag(QVector3D rayOrigin, QVector3D rayDir);
   Q_INVOKABLE void endBrimEarPointDrag();
   Q_INVOKABLE void selectAllBrimEarPoints();
+  /// AU-3 review: right-click on an ear point selects only it and deletes
+  /// (upstream RightDown with hover). Returns true when a point was hit —
+  /// the bridge uses it to suppress the context menu for that click.
+  Q_INVOKABLE bool rightClickBrimEarPoint(int pickedSourceIndex, QVector3D rayOrigin, QVector3D rayDir);
+  /// AU-3 review: Ctrl+wheel radius step (upstream MouseWheelUp/Down with
+  /// control_down: ±0.1 clamped [0.1, 100], live-applied to selected points,
+  /// one undo entry per burst). steps is the signed notch count.
+  Q_INVOKABLE void adjustBrimEarRadiusByWheel(int steps);
+  /// Commit a pending radius burst as a single undo entry (upstream
+  /// apply_radius_change on the next non-wheel action / slider release).
+  Q_INVOKABLE void commitBrimEarRadiusChange();
   /// AU-3 review: rectangle select/deselect (upstream Shift/Alt drag +
   /// get_unobscured_idxs occlusion filter). Projects stored points through
   /// the given GL view/projection, keeps unoccluded hits inside `rect`
@@ -2796,6 +2807,10 @@ private:
   int m_brimEarsInvalidCount = 0;
   QSet<int> m_brimSelectedPoints;
   int m_brimDragIndex = -1;              ///< point being dragged (AU-3 review)
+  // AU-3 review radius burst (upstream begin/apply_radius_change pair).
+  bool m_brimRadiusPending = false;
+  QVariantList m_brimRadiusBefore;
+  QTimer *m_brimRadiusCommitTimer = nullptr;
   int m_brimDragObject = -1;
   QVariantList m_brimDragBefore;
   QByteArray m_brimEarsMarkerData;       ///< packed world-space disc vertices for renderer

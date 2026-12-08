@@ -17,28 +17,68 @@ float EditorViewModel::brimEarRadius() const { return m_brimEarRadius; }
 void EditorViewModel::setBrimEarRadius(float r)
 {
   const float clamped = std::clamp(r, 0.1f, 100.f);
-  if (!qFuzzyCompare(m_brimEarRadius, clamped)) { m_brimEarRadius = clamped; emit brimEarsToolChanged(); }
+  if (qFuzzyCompare(m_brimEarRadius, clamped))
+    return;
+  m_brimEarRadius = clamped;
+  // AU-3 review (upstream update_cache_radius): the slider/wheel live-applies
+  // the new radius to selected points; one undo entry per burst is pushed by
+  // commitBrimEarRadiusChange (idle timer or the next brim mutation).
+  const int obj = primarySelectedSourceIndex(this);
+  if (projectService_ && obj >= 0 && !m_brimSelectedPoints.isEmpty())
+  {
+    if (!m_brimRadiusPending)
+    {
+      m_brimRadiusBefore = projectService_->objectBrimPoints(obj);
+      m_brimRadiusPending = true;
+    }
+    QVariantList points = projectService_->objectBrimPoints(obj);
+    for (int idx : m_brimSelectedPoints)
+    {
+      if (idx < 0 || idx >= points.size())
+        continue;
+      QVariantMap pm = points.at(idx).toMap();
+      pm.insert(QStringLiteral("r"), clamped);
+      points[idx] = pm;
+    }
+    projectService_->setObjectBrimPoints(obj, points);
+    rebuildBrimEarMarkerData();
+    if (!m_brimRadiusCommitTimer)
+    {
+      m_brimRadiusCommitTimer = new QTimer(this);
+      m_brimRadiusCommitTimer->setSingleShot(true);
+      connect(m_brimRadiusCommitTimer, &QTimer::timeout, this,
+              &EditorViewModel::commitBrimEarRadiusChange);
+    }
+    m_brimRadiusCommitTimer->start(700);
+  }
+  emit brimEarsToolChanged();
 }
-float EditorViewModel::brimEarsMaxAngle() const { return m_brimEarsMaxAngle; }
-void EditorViewModel::setBrimEarsMaxAngle(float v)
+
+void EditorViewModel::adjustBrimEarRadiusByWheel(int steps)
 {
-  const float clamped = std::clamp(v, 0.f, 180.f);
-  if (!qFuzzyCompare(m_brimEarsMaxAngle, clamped)) { m_brimEarsMaxAngle = clamped; emit brimEarsToolChanged(); }
+  if (steps == 0)
+    return;
+  setBrimEarRadius(m_brimEarRadius + float(steps) * 0.1f);
 }
-float EditorViewModel::brimEarsDetectionLength() const { return m_brimEarsDetectionLength; }
-void EditorViewModel::setBrimEarsDetectionLength(float v)
+
+void EditorViewModel::commitBrimEarRadiusChange()
 {
-  const float clamped = std::max(v, 0.f);
-  if (!qFuzzyCompare(m_brimEarsDetectionLength, clamped)) { m_brimEarsDetectionLength = clamped; emit brimEarsToolChanged(); }
+  if (!m_brimRadiusPending)
+    return;
+  m_brimRadiusPending = false;
+  if (m_brimRadiusCommitTimer)
+    m_brimRadiusCommitTimer->stop();
+  const int obj = primarySelectedSourceIndex(this);
+  const QVariantList before = m_brimRadiusBefore;
+  m_brimRadiusBefore = {};
+  if (projectService_ && obj >= 0)
+  {
+    finishBrimPointsEdit(obj, before);
+    rebuildBrimEarMarkerData();
+  }
+  emit brimEarsToolChanged();
+  emit brimEarsDataChanged();
 }
-bool EditorViewModel::brimEarsOuterOnly() const { return m_brimEarsOuterOnly; }
-void EditorViewModel::setBrimEarsOuterOnly(bool on)
-{
-  if (m_brimEarsOuterOnly != on) { m_brimEarsOuterOnly = on; emit brimEarsToolChanged(); }
-}
-int EditorViewModel::brimEarPointCount() const { return m_brimEarPointCount; }
-int EditorViewModel::brimEarsInvalidCount() const { return m_brimEarsInvalidCount; }
-QByteArray EditorViewModel::brimEarsMarkerData() const { return m_brimEarsMarkerData; }
 
 bool EditorViewModel::brimEarsPainted() const
 {
@@ -117,6 +157,7 @@ std::vector<Slic3r::Transform3d> brimInstanceGlTransforms(ProjectService *servic
 bool EditorViewModel::placeBrimEarPoint(int pickedSourceIndex, QVector3D rayOrigin, QVector3D rayDir,
                                         int modifiers)
 {
+  commitBrimEarRadiusChange();
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
 
@@ -190,6 +231,59 @@ bool EditorViewModel::placeBrimEarPoint(int pickedSourceIndex, QVector3D rayOrig
   return true;
 }
 
+bool EditorViewModel::rightClickBrimEarPoint(int pickedSourceIndex, QVector3D rayOrigin,
+                                             QVector3D rayDir)
+{
+  commitBrimEarRadiusChange();
+  if (!projectService_ || pickedSourceIndex < 0)
+    return false;
+  const VolumeRaycastResult pick = raycastObjectVolumes(
+      projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir);
+  if (!pick.hasHit)
+    return false;
+  const OWzx::SceneRaycasterHit &hit = pick.hit;
+  const int obj = hit.objectIndex >= 0 ? hit.objectIndex : pickedSourceIndex;
+  const QVector3D stored =
+      brimStoredPointFromHit(projectService_, obj, hit.volumeIndex, hit.meshLocalPosition);
+  const QVariantList points = projectService_->objectBrimPoints(obj);
+  for (int i = 0; i < points.size(); ++i)
+  {
+    const QVariantMap pm = points.at(i).toMap();
+    const float dx = stored.x() - pm.value(QStringLiteral("x")).toFloat();
+    const float dy = stored.y() - pm.value(QStringLiteral("y")).toFloat();
+    const float dz = stored.z() - pm.value(QStringLiteral("z")).toFloat();
+    const float thresh = std::max(pm.value(QStringLiteral("r")).toFloat(), m_brimEarRadius) * 1.5f;
+    if (dx * dx + dy * dy + dz * dz <= thresh * thresh)
+    {
+      // Upstream RightDown: select only this point, then delete selected.
+      m_brimSelectedPoints = {i};
+      deleteSelectedBrimEarPoints();
+      return true;
+    }
+  }
+  return false;
+}
+float EditorViewModel::brimEarsMaxAngle() const { return m_brimEarsMaxAngle; }
+void EditorViewModel::setBrimEarsMaxAngle(float v)
+{
+  const float clamped = std::clamp(v, 0.f, 180.f);
+  if (!qFuzzyCompare(m_brimEarsMaxAngle, clamped)) { m_brimEarsMaxAngle = clamped; emit brimEarsToolChanged(); }
+}
+float EditorViewModel::brimEarsDetectionLength() const { return m_brimEarsDetectionLength; }
+void EditorViewModel::setBrimEarsDetectionLength(float v)
+{
+  const float clamped = std::max(v, 0.f);
+  if (!qFuzzyCompare(m_brimEarsDetectionLength, clamped)) { m_brimEarsDetectionLength = clamped; emit brimEarsToolChanged(); }
+}
+bool EditorViewModel::brimEarsOuterOnly() const { return m_brimEarsOuterOnly; }
+void EditorViewModel::setBrimEarsOuterOnly(bool on)
+{
+  if (m_brimEarsOuterOnly != on) { m_brimEarsOuterOnly = on; emit brimEarsToolChanged(); }
+}
+int EditorViewModel::brimEarPointCount() const { return m_brimEarPointCount; }
+int EditorViewModel::brimEarsInvalidCount() const { return m_brimEarsInvalidCount; }
+QByteArray EditorViewModel::brimEarsMarkerData() const { return m_brimEarsMarkerData; }
+
 void EditorViewModel::moveBrimEarPointDrag(QVector3D rayOrigin, QVector3D rayDir)
 {
   if (!projectService_ || m_brimDragIndex < 0 || m_brimDragObject < 0)
@@ -216,6 +310,7 @@ void EditorViewModel::moveBrimEarPointDrag(QVector3D rayOrigin, QVector3D rayDir
 
 void EditorViewModel::endBrimEarPointDrag()
 {
+  commitBrimEarRadiusChange();
   if (m_brimDragIndex < 0 || m_brimDragObject < 0 || !projectService_)
   {
     m_brimDragIndex = -1;
@@ -330,6 +425,7 @@ void EditorViewModel::applyBrimEarRectSelection(QRectF rect, QSize viewportSize,
 
 void EditorViewModel::deleteSelectedBrimEarPoints()
 {
+  commitBrimEarRadiusChange();
   const int obj = primarySelectedSourceIndex(this);
   if (!projectService_ || obj < 0 || m_brimSelectedPoints.isEmpty())
     return;
@@ -352,6 +448,7 @@ void EditorViewModel::deleteSelectedBrimEarPoints()
 
 void EditorViewModel::clearBrimEarPoints()
 {
+  commitBrimEarRadiusChange();
   const int obj = primarySelectedSourceIndex(this);
   if (!projectService_ || obj < 0)
     return;
@@ -369,6 +466,7 @@ void EditorViewModel::clearBrimEarPoints()
 
 void EditorViewModel::autoGenerateBrimEars()
 {
+  commitBrimEarRadiusChange();
   const int obj = primarySelectedSourceIndex(this);
   if (!projectService_ || obj < 0)
     return;
@@ -500,5 +598,4 @@ void EditorViewModel::rebuildBrimEarMarkerData()
   std::memcpy(out, &count, 4);
   std::memcpy(out + 4, verts.data(), verts.size() * sizeof(GizmoVertex));
 }
-
 

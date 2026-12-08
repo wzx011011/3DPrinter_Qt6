@@ -209,6 +209,31 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
       event->accept();
       return;
     }
+    // AU-3 review: right-click in BrimEars mode deletes the ear point under
+    // the cursor (upstream RightDown with hover). The signal is answered
+    // synchronously by the QML bridge (brimRightClickHandled); only a hit
+    // suppresses the context menu — a miss falls through to the arming below.
+    if (m_gizmoMode == GizmoBrimEars) {
+      const int pickedSourceIndex = pickSourceObjectAt(event->position());
+      if (pickedSourceIndex >= 0) {
+        const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
+        if (viewSize.width() > 1 && viewSize.height() > 1)
+        {
+          const float aspect = float(viewSize.width()) / float(viewSize.height());
+          auto [rayOrigin, rayDirection] = GizmoMath::computeRay(
+              float(event->position().x()), float(event->position().y()),
+              viewSize, m_camera.projMatrix(aspect), m_camera.viewMatrix());
+          m_brimRightClickHandled = false;
+          emit brimEarRightClickRequested(rayOrigin, rayDirection, pickedSourceIndex);
+          if (m_brimRightClickHandled) {
+            m_brimRightClickHandled = false;
+            m_contextPressActive = false;
+            event->accept();
+            return;
+          }
+        }
+      }
+    }
     m_contextPressPosition = event->position();
     m_contextPressActive = true;
     m_contextDragExceeded = false;
@@ -1146,6 +1171,16 @@ void RhiViewport::wheelEvent(QWheelEvent *event)
   // BucketFill steps the fill angle, GapFill steps the gap area, and the
   // pointer brush tunes nothing (upstream POINTER matches no branch -- the
   // wheel falls through to zoom).
+  // AU-3 review: Ctrl+wheel tunes the brim-ear radius (upstream
+  // GLGizmoBrimEars MouseWheelUp/Down with control_down, ±0.1 per notch).
+  if (m_gizmoMode == GizmoBrimEars && (event->modifiers() & Qt::ControlModifier)) {
+    const float delta = float(event->angleDelta().y()) / 120.0f;
+    if (delta != 0.f) {
+      emit brimEarRadiusWheelRequested(delta > 0.f ? 1 : -1);
+      event->accept();
+      return;
+    }
+  }
   const bool mmuTool = (m_gizmoMode == GizmoMmuSegmentation);
   const bool mmuPointerBrush =
       mmuTool && m_mmuPaintTool == 0 && m_brushCursorType == 2;

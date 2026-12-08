@@ -212,6 +212,7 @@ class RhiViewport : public QQuickRhiItem
   Q_PROPERTY(QByteArray hollowMarkerData READ hollowMarkerData WRITE setHollowMarkerData)
   // AU-3: brim-ear point marker stream (same packed format as hollow).
   Q_PROPERTY(QByteArray brimEarsMarkerData READ brimEarsMarkerData WRITE setBrimEarsMarkerData)
+  Q_PROPERTY(bool brimRightClickHandled READ brimRightClickHandled WRITE setBrimRightClickHandled)
   // v5.13: connector-pin marker byte stream (same format as hollowMarkerData;
   // EditorViewModel::advancedCutMarkerData producer).
   Q_PROPERTY(QByteArray advancedCutMarkerData READ advancedCutMarkerData WRITE setAdvancedCutMarkerData)
@@ -665,6 +666,8 @@ public:
   void setHollowMarkerData(const QByteArray &data);
   QByteArray brimEarsMarkerData() const { return m_brimEarsMarkerData; }
   void setBrimEarsMarkerData(const QByteArray &data);
+  bool brimRightClickHandled() const { return m_brimRightClickHandled; }
+  void setBrimRightClickHandled(bool v) { m_brimRightClickHandled = v; }
   QByteArray advancedCutMarkerData() const { return m_advancedCutMarkerData; }
   void setAdvancedCutMarkerData(const QByteArray &data);
   // Phase 121 (PAINT-03/OV-02/OV-05): brush params. Setters call update() so
@@ -956,6 +959,13 @@ signals:
   // AU-3 review: point drag streaming (press on an existing point) and
   // rectangle-selection finish (Shift/Alt release or mouse release).
   void brimEarDragMoveRequested(QVector3D worldOrigin, QVector3D worldDirection);
+  // AU-3 review: right-click point delete + Ctrl+wheel radius requests.
+  // The bridge answers right clicks synchronously via the
+  // brimRightClickHandled property below (set during emit) so the press
+  // handler can suppress the context menu exactly when a point was hit.
+  void brimEarRightClickRequested(QVector3D worldOrigin, QVector3D worldDirection,
+                                  int pickedSourceIndex);
+  void brimEarRadiusWheelRequested(int steps);
   void brimEarDragEndRequested();
   void brimRectSelectFinished(int modifiers, QRectF rect, QSize viewportSize,
                               QMatrix4x4 viewMatrix, QMatrix4x4 projectionMatrix);
@@ -1300,6 +1310,7 @@ private:
   // Flattened by EditorViewModel::hollowMarkerData (world-space disc fans).
   QByteArray m_hollowMarkerData;
   QByteArray m_brimEarsMarkerData;  // AU-3: packed brim-ear marker discs
+  bool m_brimRightClickHandled = false;  // AU-3 review: bridge-set during right-click emit
   // v5.13: connector-pin markers (EditorViewModel::advancedCutMarkerData).
   QByteArray m_advancedCutMarkerData;
   // Phase 121 (PAINT-03/OV-02/OV-05): brush params. emitPaintPickIfActive

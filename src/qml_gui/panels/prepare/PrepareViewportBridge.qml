@@ -351,6 +351,14 @@ Item {
                         if (root.editorVm)
                             root.editorVm.placeBrimEarPoint(pickedSourceIndex, worldOrigin, worldDirection, modifiers)
                     }
+                    function onBrimEarRightClickRequested(worldOrigin, worldDirection, pickedSourceIndex) {
+                        if (root.editorVm)
+                            root.viewport3d.brimRightClickHandled = root.editorVm.rightClickBrimEarPoint(pickedSourceIndex, worldOrigin, worldDirection)
+                    }
+                    function onBrimEarRadiusWheelRequested(steps) {
+                        if (root.editorVm)
+                            root.editorVm.adjustBrimEarRadiusByWheel(steps)
+                    }
                     function onBrimEarDragMoveRequested(worldOrigin, worldDirection) {
                         if (root.editorVm)
                             root.editorVm.moveBrimEarPointDrag(worldOrigin, worldDirection)
