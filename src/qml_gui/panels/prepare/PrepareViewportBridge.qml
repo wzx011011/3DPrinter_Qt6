@@ -194,6 +194,15 @@ Item {
                     function onObjectPickedSource(sourceIndex) {
                         if (!root.editorVm)
                             return
+                        if (root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoMeshBoolean) {
+                            // Plain signal carries no volume index (empty-canvas
+                            // -1 included): volume picks arrive via the
+                            // modifier-carrying signal; a miss changes nothing
+                            // in the pin gizmo state machine.
+                            if (sourceIndex >= 0)
+                                root.editorVm.booleanPickVolume(sourceIndex, -1)
+                            return
+                        }
                         if (sourceIndex < 0)
                             root.editorVm.clearObjectSelection()
                         else
@@ -202,6 +211,11 @@ Item {
                     function onObjectPickedSourceWithModifiers(sourceIndex, volumeIndex, modifiers) {
                         if (!root.editorVm)
                             return
+                        if (root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoMeshBoolean) {
+                            if (sourceIndex >= 0)
+                                root.editorVm.booleanPickVolume(sourceIndex, volumeIndex)
+                            return
+                        }
                         if ((modifiers & Qt.ControlModifier) !== 0)
                             root.editorVm.toggleSourceObjectSelection(sourceIndex)
                         else if ((modifiers & Qt.AltModifier) !== 0)

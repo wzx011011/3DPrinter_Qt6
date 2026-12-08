@@ -1035,7 +1035,11 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
       // SEL-MODIFIERS-RECT: Ctrl/Alt clicks route through the modifier-
       // carrying signal (Ctrl = additive toggle, Alt = part pick); the
       // no-modifier path keeps emitting objectPickedSource unchanged.
-      const bool modifierClick = (m_pressModifiers & (Qt::ControlModifier | Qt::AltModifier)) != 0;
+      // MeshBoolean gizmo picking needs the hit volumeIndex on plain
+      // clicks too (pin GLGizmoMeshBoolean::gizmo_event picks volumes):
+      // route those through the modifier-carrying signal as well.
+      const bool modifierClick = (m_pressModifiers & (Qt::ControlModifier | Qt::AltModifier)) != 0
+          || m_gizmoMode == GizmoMeshBoolean;
       if (modifierClick)
         emit objectPickedSourceWithModifiers(m_pressPickedSourceObjectIndex,
                                              m_pressPickedVolumeIndex,

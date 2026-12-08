@@ -331,7 +331,7 @@ public:
   /// consumed/modified; redo re-executes on the restored layout.
   BooleanCommand(int srcObjectIndex, int srcVolumeIndex,
                  int toolObjectIndex, int toolVolumeIndex,
-                 int operation, bool deleteToolVolume,
+                 int operation, bool deleteToolVolume, bool keepPainting,
                  ProjectService *service, EditorViewModel *viewModel,
                  QUndoCommand *parent = nullptr);
   /// Post-op object indices (toolAfter = -1 when the tool object was
@@ -360,6 +360,7 @@ private:
   int m_toolVolumeIndex;
   int m_operation; ///< 0=union, 1=diff, 2=intersect
   bool m_deleteToolVolume;
+  bool m_keepPainting = false;
   int m_srcAfter = -1;
   int m_toolAfter = -1;
   bool m_firstRedoDone = false;

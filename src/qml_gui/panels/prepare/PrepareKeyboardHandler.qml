@@ -99,6 +99,12 @@ Item {
             event.accepted = true
             break
         case Qt.Key_Escape:
+            if (viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoMeshBoolean
+                    && (root.editorVm.booleanSrcObjectIndex >= 0 || root.editorVm.booleanToolObjectIndex >= 0)) {
+                root.editorVm.cancelBooleanSelection()
+                event.accepted = true
+                return
+            }
             root.editorVm.clearObjectSelection()
             // Phase 115 REVIEW M2: also reset the two-click measure flow
             // so Escape cancels a pending A->B measurement cleanly.

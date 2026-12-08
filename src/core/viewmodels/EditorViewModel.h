@@ -863,6 +863,17 @@ public:
   void setBooleanDeleteInputDiff(bool v);
   bool booleanDeleteInputInter() const { return m_booleanDeleteInputInter; }
   void setBooleanDeleteInputInter(bool v);
+  /// Gizmo picking state (pin SelectSource -> SelectTool clicks): picked
+  /// source/tool volume (object+volume indices, -1 unset). The execute
+  /// path prefers a complete picked pair over the legacy two-object
+  /// selection fallback.
+  int booleanSrcObjectIndex() const { return m_booleanSrcObjectIndex; }
+  int booleanSrcVolumeIndex() const { return m_booleanSrcVolumeIndex; }
+  int booleanToolObjectIndex() const { return m_booleanToolObjectIndex; }
+  int booleanToolVolumeIndex() const { return m_booleanToolVolumeIndex; }
+  bool booleanSelectingTool() const { return m_booleanSrcObjectIndex >= 0 && m_booleanToolObjectIndex < 0; }
+  Q_INVOKABLE bool booleanPickVolume(int objectIndex, int volumeIndex);
+  Q_INVOKABLE void cancelBooleanSelection();
   Q_INVOKABLE bool booleanExecute();
 
   /// ── AdvancedCut gizmo properties (对齐上游 GLGizmoAdvancedCut) ──
@@ -1420,6 +1431,11 @@ public:
   /// MeshBoolean 设置（对齐上游 GLGizmoMeshBoolean）
   Q_PROPERTY(int booleanOperation READ booleanOperation WRITE setBooleanOperation NOTIFY meshToolChanged)
   Q_PROPERTY(bool booleanDeleteInputDiff READ booleanDeleteInputDiff WRITE setBooleanDeleteInputDiff NOTIFY meshToolChanged)
+  Q_PROPERTY(int booleanSrcObjectIndex READ booleanSrcObjectIndex NOTIFY meshToolChanged)
+  Q_PROPERTY(int booleanSrcVolumeIndex READ booleanSrcVolumeIndex NOTIFY meshToolChanged)
+  Q_PROPERTY(int booleanToolObjectIndex READ booleanToolObjectIndex NOTIFY meshToolChanged)
+  Q_PROPERTY(int booleanToolVolumeIndex READ booleanToolVolumeIndex NOTIFY meshToolChanged)
+  Q_PROPERTY(bool booleanSelectingTool READ booleanSelectingTool NOTIFY meshToolChanged)
   Q_PROPERTY(bool booleanDeleteInputInter READ booleanDeleteInputInter WRITE setBooleanDeleteInputInter NOTIFY meshToolChanged)
   /// AdvancedCut 设置（对齐上游 GLGizmoAdvancedCut）
   Q_PROPERTY(int advCutAxis READ advCutAxis WRITE setAdvCutAxis NOTIFY cutToolChanged)
@@ -2892,6 +2908,10 @@ private:
   // MeshBoolean (对齐上游 GLGizmoMeshBoolean)
   int m_booleanOperation = 1;             ///< 0=union, 1=diff, 2=intersect
   bool m_booleanDeleteInputDiff = false;  ///< pin m_diff_delete_input default
+  int m_booleanSrcObjectIndex = -1;
+  int m_booleanSrcVolumeIndex = -1;
+  int m_booleanToolObjectIndex = -1;
+  int m_booleanToolVolumeIndex = -1;
   bool m_booleanDeleteInputInter = false; ///< pin m_inter_delete_input default
 
   // Phase 69: move-gizmo drag coalescing state.

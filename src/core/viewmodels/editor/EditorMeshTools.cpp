@@ -1229,33 +1229,87 @@ void EditorViewModel::setBooleanDeleteInputInter(bool v)
   emit meshToolChanged();
 }
 
+bool EditorViewModel::booleanPickVolume(int objectIndex, int volumeIndex)
+{
+  if (!projectService_ || objectIndex < 0)
+    return false;
+  const Slic3r::ModelObject *obj =
+      (projectService_->rawModel() && size_t(objectIndex) < projectService_->rawModel()->objects.size())
+      ? projectService_->rawModel()->objects[size_t(objectIndex)] : nullptr;
+  if (!obj)
+    return false;
+  // Caller (viewport pick) may pass -1 for unknown volume: resolve to the
+  // first model-part volume, mirroring the legacy fallback.
+  int vol = volumeIndex;
+  if (vol < 0 || size_t(vol) >= obj->volumes.size() || !obj->volumes[size_t(vol)]
+      || !obj->volumes[size_t(vol)]->is_model_part())
+  {
+    vol = -1;
+    for (int i = 0; i < int(obj->volumes.size()); ++i)
+      if (obj->volumes[size_t(i)] && obj->volumes[size_t(i)]->is_model_part())
+      {
+        vol = i;
+        break;
+      }
+  }
+  if (vol < 0)
+    return false;
+
+  if (m_booleanSrcObjectIndex < 0)
+  {
+    m_booleanSrcObjectIndex = objectIndex;
+    m_booleanSrcVolumeIndex = vol;
+    m_booleanToolObjectIndex = -1;
+    m_booleanToolVolumeIndex = -1;
+    statusText_ = tr("再选择工具部件");
+  }
+  else if (m_booleanToolObjectIndex < 0)
+  {
+    if (objectIndex == m_booleanSrcObjectIndex && vol == m_booleanSrcVolumeIndex)
+    {
+      // Pin picking can re-hit the source volume; the same volume must
+      // never become both operands.
+      statusText_ = tr("源与工具不能为同一部件");
+      emit stateChanged();
+      emit meshToolChanged();
+      return false;
+    }
+    m_booleanToolObjectIndex = objectIndex;
+    m_booleanToolVolumeIndex = vol;
+    statusText_ = tr("布尔运算就绪");
+  }
+  else
+  {
+    // Both picked: pin stays in SelectTool, a new click replaces the tool.
+    if (objectIndex == m_booleanSrcObjectIndex && vol == m_booleanSrcVolumeIndex)
+    {
+      statusText_ = tr("源与工具不能为同一部件");
+      emit stateChanged();
+      emit meshToolChanged();
+      return false;
+    }
+    m_booleanToolObjectIndex = objectIndex;
+    m_booleanToolVolumeIndex = vol;
+  }
+  emit stateChanged();
+  emit meshToolChanged();
+  return true;
+}
+
+void EditorViewModel::cancelBooleanSelection()
+{
+  if (m_booleanSrcObjectIndex < 0 && m_booleanToolObjectIndex < 0)
+    return;
+  m_booleanSrcObjectIndex = -1;
+  m_booleanSrcVolumeIndex = -1;
+  m_booleanToolObjectIndex = -1;
+  m_booleanToolVolumeIndex = -1;
+  emit meshToolChanged();
+}
+
 bool EditorViewModel::booleanExecute()
 {
   if (!projectService_)
-    return false;
-
-  // Need exactly 2 selected objects: primary = source (A), secondary = tool (B)
-  // volume-level operands (pin GLGizmoMeshBoolean selects volumes by
-  // picking; here the selected volume of the source object and the first
-  // model-part volume of the tool).
-  if (m_selectedSourceIndices.size() != 2)
-  {
-    statusText_ = QStringLiteral("需选中 2 个对象");
-    emit stateChanged();
-    return false;
-  }
-
-  const int srcIndex = m_primarySelectedSourceIndex;
-  int toolIndex = -1;
-  for (int idx : m_selectedSourceIndices)
-  {
-    if (idx != srcIndex)
-    {
-      toolIndex = idx;
-      break;
-    }
-  }
-  if (srcIndex < 0 || toolIndex < 0)
     return false;
 
   const auto firstModelPartVolume = [](ProjectService *svc, int objIdx) {
@@ -1269,13 +1323,37 @@ bool EditorViewModel::booleanExecute()
         return i;
     return -1;
   };
-  int srcVolume = -1;
-  if (m_selectedVolumeObjectSourceIndex == srcIndex && m_selectedVolumeIndex >= 0)
-    srcVolume = m_selectedVolumeIndex;
+
+  int srcIndex = -1, srcVolume = -1, toolIndex = -1, toolVolume = -1;
+  const bool pickedMode = m_booleanSrcObjectIndex >= 0 && m_booleanToolObjectIndex >= 0;
+  if (pickedMode)
+  {
+    srcIndex = m_booleanSrcObjectIndex;
+    srcVolume = m_booleanSrcVolumeIndex;
+    toolIndex = m_booleanToolObjectIndex;
+    toolVolume = m_booleanToolVolumeIndex;
+  }
   else
-    srcVolume = firstModelPartVolume(projectService_, srcIndex);
-  const int toolVolume = firstModelPartVolume(projectService_, toolIndex);
-  if (srcVolume < 0 || toolVolume < 0)
+  {
+    // Legacy two-object selection fallback (panel/button path).
+    if (m_selectedSourceIndices.size() != 2)
+    {
+      statusText_ = QStringLiteral("需选中 2 个对象");
+      emit stateChanged();
+      return false;
+    }
+    srcIndex = m_primarySelectedSourceIndex;
+    for (int idx : m_selectedSourceIndices)
+      if (idx != srcIndex)
+        toolIndex = idx;
+    if (srcIndex < 0 || toolIndex < 0)
+      return false;
+    srcVolume = (m_selectedVolumeObjectSourceIndex == srcIndex && m_selectedVolumeIndex >= 0)
+        ? m_selectedVolumeIndex : firstModelPartVolume(projectService_, srcIndex);
+    toolVolume = firstModelPartVolume(projectService_, toolIndex);
+  }
+  if (srcIndex < 0 || toolIndex < 0 || srcVolume < 0 || toolVolume < 0
+      || (srcIndex == toolIndex && srcVolume == toolVolume))
   {
     statusText_ = QStringLiteral("布尔运算失败");
     emit stateChanged();
@@ -1286,13 +1364,17 @@ bool EditorViewModel::booleanExecute()
   // difference/intersection only when their checkbox is set.
   const bool deleteTool = m_booleanOperation == 0
       || (m_booleanOperation == 1 ? m_booleanDeleteInputDiff : m_booleanDeleteInputInter);
+  // Pin keep_painting preference (Preferences.cpp:2368, default false),
+  // read live from the same OWzx/UI store the checkbox writes.
+  const bool keepPainting =
+      QSettings(QStringLiteral("OWzx"), QStringLiteral("UI")).value(QStringLiteral("keep_painting"), false).toBool();
 
   auto *cmd = new BooleanCommand(srcIndex, srcVolume, toolIndex, toolVolume,
-                                   m_booleanOperation, deleteTool, projectService_, this);
+                                   m_booleanOperation, deleteTool, keepPainting, projectService_, this);
 
   const int countBefore = projectService_->modelCount();
   const bool ok = projectService_->meshBooleanVolumes(srcIndex, srcVolume, toolIndex, toolVolume,
-                                                      m_booleanOperation, deleteTool);
+                                                      m_booleanOperation, deleteTool, keepPainting);
   if (ok)
   {
     const bool toolObjectDeleted = projectService_->modelCount() < countBefore;
@@ -1303,6 +1385,8 @@ bool EditorViewModel::booleanExecute()
       m_undoManager->push(cmd);
     else
       delete cmd;
+    if (pickedMode)
+      cancelBooleanSelection();
     if (toolObjectDeleted)
     {
       m_selectedSourceIndices = {srcAfter};

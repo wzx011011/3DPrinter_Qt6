@@ -208,6 +208,22 @@ CxDialog {
                         }
                     }
 
+                    // Keep-painting preference (upstream keep_painting,
+                    // Preferences.cpp:2368; default off). Gates painting
+                    // remap after mesh-changing operations (boolean etc.).
+                    RowLayout {
+                        spacing: 16
+                        Text { text: qsTr("Keep painted feature after mesh change"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
+                        CxSwitch {
+                            function isEnabled() {
+                                const v = AppSettings.value("keep_painting", false)
+                                return v === true || v === "true"
+                            }
+                            checked: isEnabled()
+                            onToggled: AppSettings.setValue("keep_painting", checked)
+                        }
+                    }
+
                     // Default page
                     RowLayout {
                         spacing: 16

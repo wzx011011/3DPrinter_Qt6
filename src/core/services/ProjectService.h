@@ -687,7 +687,8 @@ public:
   /// （工具对象体积清空时整对象删除）；并集由调用方强制删除工具输入。
   Q_INVOKABLE bool meshBooleanVolumes(int srcObjectIndex, int srcVolumeIndex,
                                       int toolObjectIndex, int toolVolumeIndex,
-                                      int operation, bool deleteToolVolume);
+                                      int operation, bool deleteToolVolume,
+                                      bool keepPainting = false);
   /// X3: part-menu "Mesh boolean" backend (对齐上游 ObjectList::boolean,
   /// GUI_ObjectList.cpp:3294-3363) — combines ALL volumes of ONE object into
   /// a single mesh via the real CSG union (Plater::combine_mesh_fff,

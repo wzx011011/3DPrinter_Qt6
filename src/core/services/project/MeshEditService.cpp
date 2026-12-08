@@ -411,7 +411,7 @@ bool ProjectService::mirrorObject(int objectIndex, int axis)
 
 bool ProjectService::meshBooleanVolumes(int srcObjectIndex, int srcVolumeIndex,
                                         int toolObjectIndex, int toolVolumeIndex,
-                                        int operation, bool deleteToolVolume)
+                                        int operation, bool deleteToolVolume, bool keepPainting)
 {
   if (!model_)
     return false;
@@ -432,6 +432,20 @@ bool ProjectService::meshBooleanVolumes(int srcObjectIndex, int srcVolumeIndex,
 
   try
   {
+    // Pin save_painting (GLGizmoMeshBoolean.cpp:220-230): capture before
+    // the boolean, in trafo space; restored onto the result volume below
+    // (src always, tool only for union/intersection).
+    std::optional<Slic3r::TriangleSelector::SavedPainting> savedSrc, savedTool;
+    if (keepPainting)
+    {
+      savedSrc = srcVol->save_painting();
+      if (savedSrc)
+        savedSrc->mesh.transform(srcVol->get_matrix());
+      savedTool = toolVol->save_painting();
+      if (savedTool)
+        savedTool->mesh.transform(toolVol->get_matrix());
+    }
+
     // Pin gizmo frames: each operand mesh transformed by its VOLUME matrix
     // only (GLGizmoMeshBoolean.cpp m_src.trafo/m_tool.trafo assignment) --
     // object-local frames, instance transforms not baked in.
@@ -468,6 +482,10 @@ bool ProjectService::meshBooleanVolumes(int srcObjectIndex, int srcVolumeIndex,
     newVol->set_type(resultType);
     newVol->set_material_id(resultMaterial);
     newVol->set_new_unique_id();
+    if (savedSrc)
+      newVol->restore_painting(*savedSrc, true);
+    if (operation != 1 && savedTool)
+      newVol->restore_painting(*savedTool, true);
 
     const auto indexOfVolume = [](const Slic3r::ModelObject *obj, const Slic3r::ModelVolume *vol) {
       for (int i = 0; i < int(obj->volumes.size()); ++i)

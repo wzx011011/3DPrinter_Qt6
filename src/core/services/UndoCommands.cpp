@@ -583,13 +583,13 @@ void VolumeDeleteCommand::redo()
 
 BooleanCommand::BooleanCommand(int srcObjectIndex, int srcVolumeIndex,
                                int toolObjectIndex, int toolVolumeIndex,
-                               int operation, bool deleteToolVolume,
+                               int operation, bool deleteToolVolume, bool keepPainting,
                                ProjectService *service, EditorViewModel *viewModel,
                                QUndoCommand *parent)
     : QUndoCommand(QObject::tr("Boolean Operation")),
       m_srcObjectIndex(srcObjectIndex), m_srcVolumeIndex(srcVolumeIndex),
       m_toolObjectIndex(toolObjectIndex), m_toolVolumeIndex(toolVolumeIndex),
-      m_operation(operation), m_deleteToolVolume(deleteToolVolume),
+      m_operation(operation), m_deleteToolVolume(deleteToolVolume), m_keepPainting(keepPainting),
       m_service(service), m_viewModel(viewModel)
 {
   Q_UNUSED(parent)
@@ -620,12 +620,16 @@ void BooleanCommand::undo()
   const bool toolModified = m_deleteToolVolume || m_operation == 0;
   // Delete post-op objects (descending so indices stay valid), then
   // restore snapshots at their original indices.
-  int first = m_srcAfter, second = m_toolAfter;
+  // Only objects the operation actually replaced get deleted+restored:
+  // the source always; the tool only when its volume/object was consumed
+  // (union, or diff/inter with delete-input). Deleting an untouched tool
+  // and not restoring it was the diff-default undo corruption.
+  int first = m_srcAfter, second = toolModified ? m_toolAfter : -1;
   if (second > first)
     std::swap(first, second);
   if (first >= 0)
     m_service->deleteObject(first);
-  if (toolModified && second >= 0 && second != first)
+  if (second >= 0 && second != first)
     m_service->deleteObject(second);
 
   const auto restoreOne = [this](const ObjectSnapshot &snap) {
@@ -669,7 +673,7 @@ void BooleanCommand::redo()
   }
   // After undo both operands are back at their original indices/volumes.
   m_service->meshBooleanVolumes(m_srcObjectIndex, m_srcVolumeIndex, m_toolObjectIndex,
-                                m_toolVolumeIndex, m_operation, m_deleteToolVolume);
+                                m_toolVolumeIndex, m_operation, m_deleteToolVolume, m_keepPainting);
   if (m_viewModel)
     QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
 }
