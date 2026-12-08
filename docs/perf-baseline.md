@@ -245,3 +245,22 @@ Qt 6.10.2 → 6.12.0 底座切换（M2.5）后的 stage bench 锚点重定。**�
   峰值工作集 min/avg/max = **558.9 / 559.9 / 561.0 MiB**；峰值虚拟内存
   ≈5742 MiB。探针脚本为一次性工具未入库（build/g4_startup_probe.ps1，
   本次运行产物 build/perf_out/g4_startup_612.json）。
+
+## macOS 同机回归复核（2026-12-08，STEP 进度 / 3MF 取消重入 / ZIP 中文名 / PatchStateCheck）
+
+- 机器：Apple M6（macOS 开发机），HEAD `a698a2ec`，`build/` 原生构建；
+  PerfBench 错峰串行两轮（`build/perf_out/step3mf_stage_report_1/2.json`，
+  ~15–20s 间隔，无并行基准进程）。
+- 400k 稳定锚与同机 P3 轮（`p3_stage_report.json`）全等：meshdata_bytes
+  7,166,948、scene_vertex_count 199,082、pick_bvh_nodes 136,503、
+  pick_hits 32/32、pick_parity ok；pick_build_ms 21（基线 22）、
+  preview_parse_ms 32（基线 32）、slice_ms 476/481（基线 525）、
+  load_ms 22/9（基线 26，易变墙钟）——无回退，不重建基线。
+- 2m 档：meshdata_bytes 35,938,292、verts 998,286、nodes 679,913、
+  hits/parity 不变；pick_build_ms 92/91（同机 `stage_report.json` 99）。
+- 行为回归（同机）：`ViewModelSmokeTests` 新增四项（STEP 进度与取消后
+  重入、3MF 失败/取消后重导入、ZIP GBK/UTF-8 中文名、共享网格凸包
+  编辑隔离）全过；CTest 27/27（除 Windows 基线 `VisualRegressionTests`，
+  按 macOS 规范排除），含 `PatchStateCheck`。
+- 阻塞/暂缓：Windows canonical verify（`auto_verify_with_vcvars.ps1`）
+  按本轮指示暂缓，留待 Windows 门禁补跑；macOS 结果不替代 Windows 发布验证。
