@@ -92,6 +92,12 @@ QVector<ArrangeSignatureEntry> captureArrangeSignature(const Slic3r::Model &mode
 bool arrangeSignatureMatches(const ArrangeJob &job, const Slic3r::Model &model,
                              const PartPlateList *plateList)
 {
+  // Full identity sequence first: any object deletion/reorder anywhere
+  // (including dock objects with no plate membership, whose removal no
+  // membership entry can see) stales the run before any index-based
+  // resolution is trusted.
+  if (captureArrangeObjectSequence(model) != job.signatureObjectIds)
+    return false;
   if (captureArrangeSignature(model, plateList, job) != job.signature)
     return false;
   const int liveCount = plateList ? plateList->plateCount() : 0;
@@ -141,11 +147,43 @@ std::map<const Slic3r::ModelInstance *, ArrangeItemId> buildInstanceIdMap(
   return map;
 }
 
+Slic3r::ModelObject *findObjectByStableId(Slic3r::Model &model, quint64 stableId)
+{
+  if (stableId == 0)
+    return nullptr;
+  for (Slic3r::ModelObject *obj : model.objects)
+    if (obj && quint64(obj->id().id) == stableId)
+      return obj;
+  return nullptr;
+}
+
+QVector<quint64> captureArrangeObjectSequence(const Slic3r::Model &model)
+{
+  QVector<quint64> ids;
+  ids.reserve(int(model.objects.size()));
+  for (const Slic3r::ModelObject *obj : model.objects)
+    ids.append(obj ? quint64(obj->id().id) : quint64(0));
+  return ids;
+}
+
 Slic3r::ModelInstance *resolveInstance(Slic3r::Model &model, const ArrangeItemId &id)
 {
-  if (id.objectIndex < 0 || static_cast<size_t>(id.objectIndex) >= model.objects.size())
-    return nullptr;
-  Slic3r::ModelObject *obj = model.objects[size_t(id.objectIndex)];
+  Slic3r::ModelObject *obj = nullptr;
+  if (id.stableId != 0)
+  {
+    // Identity resolution (pin captures instance pointers): an object
+    // deleted since dispatch resolves to nothing (stale), never to the
+    // object that shifted into its old index.
+    obj = findObjectByStableId(model, id.stableId);
+    if (!obj)
+      return nullptr;
+  }
+  else
+  {
+    if (id.objectIndex < 0 || static_cast<size_t>(id.objectIndex) >= model.objects.size())
+      return nullptr;
+    obj = model.objects[size_t(id.objectIndex)];
+  }
   if (!obj || id.instanceIndex < 0
       || static_cast<size_t>(id.instanceIndex) >= obj->instances.size())
     return nullptr;
@@ -281,7 +319,8 @@ ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
           job->centerSingle = true;
           job->centerWorldX = unscale_(job->bedBb.center().x()) - bounds.center().x() + offX;
           job->centerWorldY = unscale_(job->bedBb.center().y()) - bounds.center().y() + offY;
-          job->centerItem = ArrangeItemId{0, 0};
+          job->centerItem = ArrangeItemId{0, 0,
+                                          job->sources.empty() ? quint64(0) : job->sources.front().stableId};
           outcome.computed = true;
           return outcome;
         }
@@ -303,7 +342,7 @@ ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
         for (int ii = 0; ii < int(src.instanceMatrices.size()); ++ii)
         {
           if (seen == flatIndex)
-            return ArrangeItemId{src.objectIndex, ii};
+            return ArrangeItemId{src.objectIndex, ii, src.stableId};
           ++seen;
         }
       return ArrangeItemId{};

@@ -239,7 +239,7 @@ dispatch 中位含 GUI 线程上的 job 多边形快照（与模型三角数成�
 | pick_build_ms / nodes | 21 / 136,503 | 94–96 / 679,913 |
 | slice_ms（门禁 JSON 管，采样） | 484–487 | —（档位不切片） |
 | preview_parse_ms（门禁 JSON 管，采样） | 32 | — |
-| arrange_async（dispatch/total） | ~0 / 1214 | ~0 / 3549 |
+| arrange_async（dispatch/total） | ~0 / 1166 | ~0 / 3544 |
 | arrange 首轮 total | 3292–3297 | 9911–9918 |
 | edit_move/add/delete 中位 | 4 / 111 / 1 | 21–24 / 115 / 8–10 |
 | cancel→cancelled/idle | 52–54 / 52–54 | — |
@@ -277,6 +277,16 @@ arrange 总时长为计算界、apears 不受影响。
 first/total 400k 1211/1214ms、2m 3595/3549ms——与第二步基线
 （1164/3498ms）同噪声带，无行数门禁退化；内存未测（`mem_after_load`
 仅载入点，本阶段无 RSS 采样）。
+**2026-12-08 完成生命周期复审注记（第四步）**：`onArrangeFinished`
+原先在置忙状态信号（同步发出）之后才读取共享 watcher 结果——
+直接连接的忙状态监听器可在此重派一轮并替换 future，旧回调遂
+消费新结果。已按 pin `ArrangeJob::finalize` 顺序原子化：先捕获
+本班次结果、静默消耗班次槽、应用+落栈，最后单点发布 busy=false
+（取消/陈旧分支同路）。身份侧：签名新增全对象稳定 ID 序（任意
+删除/重排含无盘成员的 dock 对象即陈旧），应用解析改稳定 ID
+（对应 pin 捕获实例指针语义），填充模板与撤销条目同样按 ID
+重解析；同变换替代实例不视为陈旧（布局结果不可区分）。复测
+400k first/total 1214/1166ms、2m 3538/3544ms，dispatch 仍 ~0ms。
 
 ## 启动耗时与内存峰值参考点（G4，2026-10-14 建立）
 

@@ -931,7 +931,7 @@ QList<ArrangeUndoCommand::Entry> EditorViewModel::captureArrangeEntries(ProjectS
     if (!obj)
       continue;
     for (int ii = 0; ii < int(obj->instances.size()); ++ii)
-      entries.append({oi, ii, svc->objectInstanceMatrixAt(oi, ii)});
+      entries.append({oi, ii, svc->objectInstanceMatrixAt(oi, ii), quint64(obj->id().id)});
   }
   return entries;
 }
@@ -967,16 +967,23 @@ bool EditorViewModel::dispatchArrangeJob(std::unique_ptr<PendingArrange> pending
 
 void EditorViewModel::onArrangeFinished()
 {
+  if (!m_arrangeWatcher)
+    return;
+  // Atomic completion (pin ArrangeJob::finalize order): capture THIS
+  // flight's outcome before any signal emission, consume the flight
+  // slot silently, apply + push undo from the stable post-apply state,
+  // and only then publish busy=false. A direct-connected listener on
+  // busyStateChanged may re-dispatch from that final emission; by then
+  // the outcome is attributed, the layout applied and the undo pushed,
+  // so the new flight snapshots the finished state. (Reading result()
+  // after setArranging(false) let such a listener replace the shared
+  // watcher future and hijack this flight's outcome.)
+  const OWzx::ArrangeOutcome outcome = m_arrangeWatcher->result();
   std::unique_ptr<PendingArrange> pending = std::move(m_pendingArrange);
-  // Reset the flight slot BEFORE any side effect: a reentrant dispatch
-  // from finish-side effects (signals/rebuild) starts a fresh flight
-  // instead of being rejected as concurrent.
   m_pendingArrange.reset();
-  setArranging(false);
-  if (!pending || !m_arrangeWatcher)
+  if (!pending)
     return;
 
-  const OWzx::ArrangeOutcome outcome = m_arrangeWatcher->result();
   const auto discardCmds = [&pending]() {
     delete pending->arrangeCmd;
     pending->arrangeCmd = nullptr;
@@ -986,99 +993,98 @@ void EditorViewModel::onArrangeFinished()
   {
     discardCmds();
     statusText_ = tr("Arrangement cancelled");
-    emit stateChanged();
-    return;
   }
-  if (!outcome.computed)
+  else if (!outcome.computed)
   {
     discardCmds();
     statusText_ = outcome.error.isEmpty() ? tr("Arrangement failed") : outcome.error;
-    emit stateChanged();
-    return;
-  }
-
-  const OWzx::ArrangeApplyResult applied = projectService_->applyArrangeJob(pending->job, outcome);
-  using Status = OWzx::ArrangeApplyStatus;
-  if (applied.status == Status::Stale)
-  {
-    discardCmds();
-    statusText_ = tr("Model changed while arranging — arrangement discarded");
-    emit stateChanged();
-    return;
-  }
-  if (applied.status == Status::Failed || applied.status == Status::Cancelled)
-  {
-    discardCmds();
-    statusText_ = tr("Arrangement failed");
-    emit stateChanged();
-    return;
-  }
-
-  // Applied or Partial (partial = some items unplaced at the plate cap;
-  // transforms sync either way, but only a full apply pushes the undo macro
-  // — the legacy synchronous path's observable semantics).
-  projectService_->syncTransformsFromModel();
-  refreshMeshCacheAndFitHint();
-  if (pending->fillBed)
-  {
-    // Same lightweight undo as arrange: entries cover every instance
-    // (fill copies added AND other existing instances the packing may
-    // have moved), with count adjustment in ArrangeUndoCommand::apply.
-    const QList<ArrangeUndoCommand::Entry> afterEntries = captureArrangeEntries(projectService_);
-    bool changed = applied.addedCount > 0;
-    if (!changed && pending->arrangeCmd)
-    {
-      const QList<ArrangeUndoCommand::Entry> &before = pending->arrangeCmd->beforeEntries();
-      if (before.size() != afterEntries.size())
-        changed = true;
-      else
-        for (size_t i = 0; i < before.size() && !changed; ++i)
-          changed = before[i].objectIndex != afterEntries[int(i)].objectIndex
-              || before[i].instanceIndex != afterEntries[int(i)].instanceIndex
-              || before[i].matrix != afterEntries[int(i)].matrix;
-    }
-    if (pending->arrangeCmd && changed)
-    {
-      const OWzx::ArrangeSnapshotInput afterInput = projectService_->captureArrangeSnapshotInput();
-      pending->arrangeCmd->setAfter(afterEntries, afterInput.plates,
-                                    afterInput.currentPlateIndex);
-      if (m_undoManager)
-        m_undoManager->push(pending->arrangeCmd);
-      else
-        delete pending->arrangeCmd;
-      pending->arrangeCmd = nullptr;
-    }
-    else
-    {
-      discardCmds();
-      statusText_ = tr("No free space left on the plate for another copy");
-    }
-    // Invalidate the plate the fill actually targeted (its template may
-    // live on a non-current plate), not whichever plate is current now.
-    if (changed)
-      invalidateSliceResultsForPlate(pending->job->fillPlateIndex);
   }
   else
   {
-    if (applied.status == Status::Applied && m_undoManager && pending->arrangeCmd)
+    const OWzx::ArrangeApplyResult applied = projectService_->applyArrangeJob(pending->job, outcome);
+    using Status = OWzx::ArrangeApplyStatus;
+    if (applied.status == Status::Stale)
     {
-      const OWzx::ArrangeSnapshotInput afterInput = projectService_->captureArrangeSnapshotInput();
-      pending->arrangeCmd->setAfter(captureArrangeEntries(projectService_),
-                                    afterInput.plates, afterInput.currentPlateIndex);
-      m_undoManager->push(pending->arrangeCmd);
-      pending->arrangeCmd = nullptr;
+      discardCmds();
+      statusText_ = tr("Model changed while arranging — arrangement discarded");
+    }
+    else if (applied.status == Status::Failed || applied.status == Status::Cancelled)
+    {
+      discardCmds();
+      statusText_ = tr("Arrangement failed");
     }
     else
     {
-      delete pending->arrangeCmd;
-      pending->arrangeCmd = nullptr;
+      // Applied or Partial (partial = some items unplaced at the plate cap;
+      // transforms sync either way, but only a full apply pushes the undo
+      // macro — the legacy synchronous path's observable semantics).
+      projectService_->syncTransformsFromModel();
+      refreshMeshCacheAndFitHint();
+      if (pending->fillBed)
+      {
+        // Same lightweight undo as arrange: entries cover every instance
+        // (fill copies added AND other existing instances the packing may
+        // have moved), with count adjustment in ArrangeUndoCommand::apply.
+        const QList<ArrangeUndoCommand::Entry> afterEntries = captureArrangeEntries(projectService_);
+        bool changed = applied.addedCount > 0;
+        if (!changed && pending->arrangeCmd)
+        {
+          const QList<ArrangeUndoCommand::Entry> &before = pending->arrangeCmd->beforeEntries();
+          if (before.size() != afterEntries.size())
+            changed = true;
+          else
+            for (size_t i = 0; i < before.size() && !changed; ++i)
+              changed = before[i].stableId != afterEntries[int(i)].stableId
+              || before[i].objectIndex != afterEntries[int(i)].objectIndex
+                  || before[i].instanceIndex != afterEntries[int(i)].instanceIndex
+                  || before[i].matrix != afterEntries[int(i)].matrix;
+        }
+        if (pending->arrangeCmd && changed)
+        {
+          const OWzx::ArrangeSnapshotInput afterInput = projectService_->captureArrangeSnapshotInput();
+          pending->arrangeCmd->setAfter(afterEntries, afterInput.plates,
+                                        afterInput.currentPlateIndex);
+          if (m_undoManager)
+            m_undoManager->push(pending->arrangeCmd);
+          else
+            delete pending->arrangeCmd;
+          pending->arrangeCmd = nullptr;
+        }
+        else
+        {
+          discardCmds();
+          statusText_ = tr("No free space left on the plate for another copy");
+        }
+        // Invalidate the plate the fill actually targeted (its template may
+        // live on a non-current plate), not whichever plate is current now.
+        if (changed)
+          invalidateSliceResultsForPlate(pending->job->fillPlateIndex);
+      }
+      else
+      {
+        if (applied.status == Status::Applied && m_undoManager && pending->arrangeCmd)
+        {
+          const OWzx::ArrangeSnapshotInput afterInput = projectService_->captureArrangeSnapshotInput();
+          pending->arrangeCmd->setAfter(captureArrangeEntries(projectService_),
+                                        afterInput.plates, afterInput.currentPlateIndex);
+          m_undoManager->push(pending->arrangeCmd);
+          pending->arrangeCmd = nullptr;
+        }
+        else
+        {
+          delete pending->arrangeCmd;
+          pending->arrangeCmd = nullptr;
+        }
+        if (pending->plateIndex >= 0)
+          invalidateSliceResultsForPlate(pending->plateIndex);
+        else
+          invalidateAllSliceResults();
+      }
     }
-    if (pending->plateIndex >= 0)
-      invalidateSliceResultsForPlate(pending->plateIndex);
-    else
-      invalidateAllSliceResults();
   }
-  emit stateChanged();
+  // Single publication point: busy=false (busyStateChanged + stateChanged)
+  // fires only now that apply/undo/invalidation reached a stable state.
+  setArranging(false);
 }
 
 void EditorViewModel::arrangeAllObjects()

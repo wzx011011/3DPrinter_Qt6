@@ -707,6 +707,24 @@ void ArrangeUndoCommand::apply(QList<Entry> &entries, QList<OWzx::ArrangePlateMe
 {
   if (!m_service)
     return;
+  // Resolve entries by stable object identity: indices captured at
+  // dispatch may have shifted (object deleted/reordered since); entries
+  // whose object is gone are skipped, never applied to the object that
+  // shifted into their place.
+  QHash<quint64, int> indexByStableId;
+  if (const Slic3r::Model *liveModel = m_service->rawModel())
+    for (int i = 0; i < int(liveModel->objects.size()); ++i)
+      if (liveModel->objects[size_t(i)])
+        indexByStableId.insert(quint64(liveModel->objects[size_t(i)]->id().id), i);
+  const auto resolveIndex = [&indexByStableId](const Entry &e) -> int {
+    if (e.stableId != 0)
+    {
+      const auto it = indexByStableId.constFind(e.stableId);
+      return it == indexByStableId.cend() ? -1 : it.value();
+    }
+    return e.objectIndex;
+  };
+
   // Affected plates (slice-cache invalidation): membership differences
   // vs the live state plus plates holding instances whose matrix this
   // apply actually changes. Untouched plates keep their slice validity.
@@ -722,11 +740,15 @@ void ArrangeUndoCommand::apply(QList<Entry> &entries, QList<OWzx::ArrangePlateMe
   }
   for (const Entry &e : entries)
   {
-    if (m_service->objectInstanceMatrixAt(e.objectIndex, e.instanceIndex) != e.matrix)
+    const int resolved = resolveIndex(e);
+    if (resolved < 0)
+      continue;
+    if (m_service->objectInstanceMatrixAt(resolved, e.instanceIndex) != e.matrix)
     {
       for (int i = 0; i < int(plates.size()); ++i)
         for (const auto &member : plates[size_t(i)].members)
-          if (member.first == e.objectIndex && member.second == e.instanceIndex)
+          if ((member.first == resolved || member.first == e.objectIndex)
+              && member.second == e.instanceIndex)
             affectedPlates.insert(i);
     }
   }
@@ -736,7 +758,11 @@ void ArrangeUndoCommand::apply(QList<Entry> &entries, QList<OWzx::ArrangePlateMe
   {
     QHash<int, int> targetCounts;
     for (const Entry &e : entries)
-      targetCounts[e.objectIndex] = std::max(targetCounts.value(e.objectIndex, 0), e.instanceIndex + 1);
+    {
+      const int resolved = resolveIndex(e);
+      if (resolved >= 0)
+        targetCounts[resolved] = std::max(targetCounts.value(resolved, 0), e.instanceIndex + 1);
+    }
     for (auto it = targetCounts.begin(); it != targetCounts.end(); ++it)
     {
       const int objectIndex = it.key();
@@ -762,7 +788,11 @@ void ArrangeUndoCommand::apply(QList<Entry> &entries, QList<OWzx::ArrangePlateMe
   {
     const QSignalBlocker blocker(*m_service);
     for (const Entry &e : entries)
-      m_service->setObjectInstanceMatrixAt(e.objectIndex, e.instanceIndex, e.matrix);
+    {
+      const int resolved = resolveIndex(e);
+      if (resolved >= 0)
+        m_service->setObjectInstanceMatrixAt(resolved, e.instanceIndex, e.matrix);
+    }
   }
   QMetaObject::invokeMethod(m_service, "projectChanged", Qt::DirectConnection);
   m_service->restoreArrangePlateMetas(plates, currentPlate);

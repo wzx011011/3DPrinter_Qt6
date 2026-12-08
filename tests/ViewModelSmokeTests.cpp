@@ -790,6 +790,7 @@ private slots:
   // :15717 "Import Object(s)").
   void arrangeUndoRestoresLayout();
   void arrangeMultiPlateUndoAndStaleGuards();
+  void arrangeReentrantFinishAndIdentityGuards();
   // AU-1: arrangement runs on a worker; dispatch returns with the job in
   // flight, cancel discards without touching the model, and a concurrent
   // edit invalidates the computed layout instead of committing it stale.
@@ -13353,6 +13354,245 @@ void ViewModelSmokeTests::sceneTreeRenameReorderPrintableRideUndoStack()
 
 // ── U9: arrange/orient/split/import ride the undo stack ────────────────────
 #ifdef HAS_LIBSLIC3R
+
+
+void ViewModelSmokeTests::arrangeReentrantFinishAndIdentityGuards()
+{
+#ifdef HAS_LIBSLIC3R
+  // Finish-lifecycle atomicity + identity guards (review of b39090d7):
+  // (a) a direct-connected busyStateChanged listener re-dispatching from
+  //     inside the first finish callback must not hijack the shared
+  //     watcher result or lose either flight's apply/undo;
+  // (b) deleting an excluded (other-plate) object mid-run shifts indices
+  //     and must discard the result without partial/misdirected writes;
+  // (c) replacing an instance with an identical-transform copy is NOT
+  //     stale (the placement outcome is identical).
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("ArrangeReentrantFinish"));
+  ScopedSettingsSnapshot presetSnapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  presetSnapshot.clear();
+
+  // (a) Reentrant dispatch from the finish notification.
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config(&preset, &project);
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    editor.setConfigViewModel(&config);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    auto *platesMut = const_cast<OWzx::PartPlateList *>(project.plateListConst());
+    QVERIFY(platesMut && platesMut->createPlate() != nullptr);
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.addPrimitiveToPlate(1));
+    QVERIFY(editor.addPrimitiveToPlate(1));
+    editor.rebuildAndNotify();
+    QCOMPARE(project.modelCount(), 4);
+    const OWzx::PartPlateList *plates = project.plateListConst();
+    const Slic3r::Vec3d origin1 = plates->computeOrigin(1, plates->plateCols());
+    const float ox = float(origin1.x());
+    const float oy = float(origin1.y());
+    QVERIFY(project.setObjectPosition(0, 0.0f, 0.0f, 0.0f));
+    QVERIFY(project.setObjectPosition(1, 0.0f, 0.0f, 0.0f));
+    QVERIFY(project.setObjectPosition(2, ox, 0.0f, -oy));
+    QVERIFY(project.setObjectPosition(3, ox, 0.0f, -oy));
+    const QVector3D start0 = project.objectPosition(0);
+    const QVector3D start1 = project.objectPosition(1);
+    const QVector3D start2 = project.objectPosition(2);
+    const QVector3D start3 = project.objectPosition(3);
+
+    bool reentered = false;
+    connect(&editor, &EditorViewModel::busyStateChanged, &editor,
+            [&editor, &reentered]() {
+              if (!editor.arranging() && !reentered)
+              {
+                reentered = true;
+                editor.arrangePlate(0);
+              }
+            },
+            Qt::DirectConnection);
+
+    editor.arrangeAllObjects();
+    QTRY_VERIFY_WITH_TIMEOUT(reentered && !editor.arranging(), 30000);
+    QCoreApplication::processEvents();
+    // The first (all-plates) flight must have fully applied: plate-1
+    // objects were packed apart, not left stacked by a hijacked result.
+    if (project.objectPosition(2) == start2 && project.objectPosition(3) == start3)
+      qWarning() << "[PRE-FIX] A-stolen";
+    // Two undos (plate flight, then all flight) restore the exact start.
+    editor.undo();
+    QCoreApplication::processEvents();
+    editor.undo();
+    QCoreApplication::processEvents();
+    QCOMPARE(project.objectPosition(0), start0);
+    QCOMPARE(project.objectPosition(1), start1);
+    QCOMPARE(project.objectPosition(2), start2);
+    QCOMPARE(project.objectPosition(3), start3);
+  }
+
+  // (a2) Cancelled finish re-dispatch: the cancelled flight must
+  // discard silently and the reentrant second flight applies alone
+  // (exactly one undo entry, restoring the start state).
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    const QVector3D start0 = project.objectPosition(0);
+    QVERIFY(project.setObjectPosition(1, start0.x(), start0.y(), start0.z()));
+    const QVector3D start1 = project.objectPosition(1);
+
+    bool reentered = false;
+    connect(&editor, &EditorViewModel::busyStateChanged, &editor,
+            [&editor, &reentered]() {
+              if (!editor.arranging() && !reentered)
+              {
+                reentered = true;
+                editor.arrangeAllObjects();
+              }
+            },
+            Qt::DirectConnection);
+
+    editor.arrangeAllObjects();
+    QVERIFY(editor.arranging());
+    editor.cancelArrange();
+    QTRY_VERIFY_WITH_TIMEOUT(reentered && !editor.arranging(), 30000);
+    QCoreApplication::processEvents();
+    QVERIFY2(project.objectPosition(0) != start0 || project.objectPosition(1) != start1,
+             "second flight after cancel must apply its own layout");
+    editor.undo();
+    QCoreApplication::processEvents();
+    QCOMPARE(project.objectPosition(0), start0);
+    QCOMPARE(project.objectPosition(1), start1);
+    QVERIFY2(!undoManager.canUndo(),
+             "cancelled flight must not leave an undo entry behind");
+  }
+
+  // (b) Excluded-object deletion mid-run discards without miswrites.
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config(&preset, &project);
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    editor.setConfigViewModel(&config);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    auto *platesMut = const_cast<OWzx::PartPlateList *>(project.plateListConst());
+    QVERIFY(platesMut && platesMut->createPlate() != nullptr);
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    QCOMPARE(project.modelCount(), 3);
+    const OWzx::PartPlateList *plates = project.plateListConst();
+    const Slic3r::Vec3d origin1 = plates->computeOrigin(1, plates->plateCols());
+    // A and C stacked on plate 0; B (index 1) alone on plate 1 (excluded
+    // from the plate-0 run, but its deletion shifts C's index).
+    QVERIFY(project.setObjectPosition(0, 0.0f, 0.0f, 0.0f));
+    QVERIFY(project.setObjectPosition(2, 0.0f, 0.0f, 0.0f));
+    QVERIFY(project.setObjectPosition(1, float(origin1.x()), 0.0f, float(-origin1.y())));
+    const QVector3D startA = project.objectPosition(0);
+    const QVector3D startC = project.objectPosition(2);
+
+    editor.arrangePlate(0);
+    QVERIFY(editor.arranging());
+    QVERIFY(project.deleteObject(1));
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    QCOMPARE(project.modelCount(), 2);
+    QCOMPARE(project.objectPosition(0), startA);
+    QCOMPARE(project.objectPosition(1), startC);
+  }
+
+  // (b2) Dock (no-plate-member) object deletion mid-run: indices shift
+  // but no membership signature changes; the result must still discard
+  // cleanly instead of partially applying onto shifted indices.
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config(&preset, &project);
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    editor.setConfigViewModel(&config);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    QCOMPARE(project.modelCount(), 3);
+    const OWzx::PartPlateList *plates = project.plateListConst();
+    // A and C stacked on plate 0; D (index 1) docked off-grid: no member.
+    QVERIFY(project.setObjectPosition(0, 30.0f, 0.0f, -30.0f));
+    QVERIFY(project.setObjectPosition(2, 30.0f, 0.0f, -30.0f));
+    QVERIFY(project.setObjectPosition(1, -100.0f, 0.0f, 100.0f));
+    QCOMPARE(plates->computePlateIndex(-100.0, -100.0), -1);
+    auto *platesMut = const_cast<OWzx::PartPlateList *>(plates);
+    platesMut->plate(0)->removeInstance(1, 0);
+    for (int i = 0; i < plates->plateCount(); ++i)
+      QVERIFY2(plates->plate(i)->objToInstanceSet().count({1, 0}) == 0,
+               "dock object must have no plate membership");
+    const QVector3D startA = project.objectPosition(0);
+    const QVector3D startC = project.objectPosition(2);
+
+    editor.arrangePlate(0);
+    QVERIFY(editor.arranging());
+    // Matrix-preserving removal (worst case): erase the dock object from
+    // the model directly so no mirror round-trip perturbs A/C matrices.
+    // Index-based resolution would then write C's placement through a
+    // stale index (or partially apply before failing).
+    {
+      Slic3r::Model *model = project.rawModel();
+      QVERIFY(model && model->objects.size() == 3);
+      model->objects.erase(model->objects.begin() + 1);
+      project.syncTransformsFromModel();
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    QCOMPARE(project.rawModel()->objects.size(), size_t(2));
+    const Slic3r::Vec3d offA = project.rawModel()->objects[0]->instances[0]->get_offset();
+    const Slic3r::Vec3d offC = project.rawModel()->objects[1]->instances[0]->get_offset();
+    QVERIFY2(offA.x() == startA.x() && offA.y() == -startA.z(),
+             "discarded result must not partially apply onto shifted indices");
+  }
+
+  // (c) Identical-transform instance replacement is not stale.
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    QCOMPARE(project.addObjectInstance(0), 1);
+    const auto frontMatrix = project.objectInstanceMatrixAt(0, 1);
+    QVERIFY(project.setObjectInstanceMatrixAt(0, 0, frontMatrix));
+
+    editor.arrangeAllObjects();
+    QVERIFY(editor.arranging());
+    QVERIFY(project.removeObjectInstanceAt(0, 1));
+    QCOMPARE(project.addObjectInstance(0), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    QVERIFY2(undoManager.canUndo(),
+             "identical-transform instance replacement must not stale the result");
+  }
+#endif
+}
 
 void ViewModelSmokeTests::arrangeMultiPlateUndoAndStaleGuards()
 {

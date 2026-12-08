@@ -380,9 +380,10 @@ class ArrangeUndoCommand : public QUndoCommand
 public:
   struct Entry
   {
-    int objectIndex = -1;
+    int objectIndex = -1; // dispatch-time index (fallback when stableId == 0)
     int instanceIndex = -1;
     std::array<double, 16> matrix{};
+    quint64 stableId = 0; // object identity; apply re-resolves by ID
   };
   ArrangeUndoCommand(QList<Entry> before,
                      QList<OWzx::ArrangePlateMeta> beforePlates, int beforeCurrentPlate,

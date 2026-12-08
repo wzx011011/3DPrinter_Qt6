@@ -1341,6 +1341,7 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareArrangeJob(
       // packs against InfiniteBed from the captured sources). Signature
       // must still be captured here -- apply re-verifies it.
       job->signature = OWzx::captureArrangeSignature(*model_, m_plateList.get(), *job);
+    job->signatureObjectIds = OWzx::captureArrangeObjectSequence(*model_);
       OWzx::fillArrangeSignatureMeta(*job, m_plateList.get());
       job->legacySync = true;
       job->infiniteBed = true;
@@ -1364,6 +1365,7 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareArrangeJob(
     // records plate width/depth, and apply re-verifies them -- capturing
     // earlier would stamp the pre-sync size and self-stale every apply.
     job->signature = OWzx::captureArrangeSignature(*model_, m_plateList.get(), *job);
+    job->signatureObjectIds = OWzx::captureArrangeObjectSequence(*model_);
     OWzx::fillArrangeSignatureMeta(*job, m_plateList.get());
 
     // Single-object centering preconditions (cheap value checks only; the
@@ -1403,6 +1405,10 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareFillBedJob(
   auto job = std::make_shared<OWzx::ArrangeJob>();
   job->kind = OWzx::ArrangeJob::Kind::FillBed;
   job->fillObjectIndex = objectIndex;
+  job->fillObjectStableId = (model_ && size_t(objectIndex) < model_->objects.size()
+                             && model_->objects[size_t(objectIndex)])
+      ? quint64(model_->objects[size_t(objectIndex)]->id().id)
+      : quint64(0);
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
   {
     job->failCode = -1;
@@ -1463,6 +1469,7 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareFillBedJob(
     job->params = params;
 
     job->signature = OWzx::captureArrangeSignature(*model_, m_plateList.get(), *job);
+    job->signatureObjectIds = OWzx::captureArrangeObjectSequence(*model_);
     OWzx::fillArrangeSignatureMeta(*job, m_plateList.get());
     job->sources = captureArrangeSources(*model_);
     job->instancePlateInfo = captureArrangeInstancePlateInfo(*model_, m_plateList.get());
@@ -1498,10 +1505,26 @@ OWzx::ArrangeApplyResult ProjectService::applyArrangeJob(
 
   if (job->kind == OWzx::ArrangeJob::Kind::FillBed)
   {
-    if (job->fillObjectIndex < 0
-        || static_cast<size_t>(job->fillObjectIndex) >= model_->objects.size())
+    Slic3r::ModelObject *object =
+        OWzx::findObjectByStableId(*model_, job->fillObjectStableId);
+    int fillObjectIndex = job->fillObjectIndex;
+    if (!object && job->fillObjectStableId == 0 && fillObjectIndex >= 0
+        && static_cast<size_t>(fillObjectIndex) < model_->objects.size())
+      object = model_->objects[size_t(fillObjectIndex)];
+    if (!object)
       return {Status::Stale, 0};
-    Slic3r::ModelObject *object = model_->objects[size_t(job->fillObjectIndex)];
+    if (job->fillObjectStableId != 0)
+    {
+      fillObjectIndex = -1;
+      for (int i = 0; i < int(model_->objects.size()); ++i)
+        if (model_->objects[size_t(i)] == object)
+        {
+          fillObjectIndex = i;
+          break;
+        }
+      if (fillObjectIndex < 0)
+        return {Status::Stale, 0};
+    }
     if (!object || object->instances.empty())
       return {Status::Stale, 0};
     const Slic3r::Vec2crd plateShift(scale_(job->plateShiftX), scale_(job->plateShiftY));
@@ -1540,7 +1563,7 @@ OWzx::ArrangeApplyResult ProjectService::applyArrangeJob(
         OWzx::PartPlate *plate = m_plateList->plate(job->fillPlateIndex);
         if (plate)
           for (int instanceIndex = 0; instanceIndex < int(object->instances.size()); ++instanceIndex)
-            plate->addInstance(job->fillObjectIndex, instanceIndex);
+            plate->addInstance(fillObjectIndex, instanceIndex);
         emit plateDataLoaded(m_plateList->plateCount());
       }
       syncTransformsFromModel();

@@ -35,8 +35,14 @@ class PartPlateList;
 
 struct ArrangeItemId
 {
-  int objectIndex = -1;
+  int objectIndex = -1; // dispatch-time index (hint/fallback)
   int instanceIndex = -1;
+  // Stable object identity captured at dispatch. Resolution at apply
+  // time goes through this ID (pin captures instance pointers; the Qt
+  // analogue re-resolves by ObjectID), so an index shift caused by an
+  // unrelated deletion can never misdirect a placement. 0 = legacy
+  // index-only resolution (worker-internal temp-model maps).
+  quint64 stableId = 0;
 };
 
 struct ArrangeSignatureVolume
@@ -198,6 +204,11 @@ struct ArrangeJob
   QVector<ArrangeSignatureEntry> signature;
   int signaturePlateCount = 0;
   QVector<char> signaturePlateLocked;
+  // Full object identity sequence at dispatch (all objects, in order):
+  // any deletion/reorder anywhere stales the run, so dispatch-time
+  // indices in itemIds/plate metas stay aligned at apply time.
+  QVector<quint64> signatureObjectIds;
+  quint64 fillObjectStableId = 0; // FillBed template identity
   int signaturePlateWidthMm = 0;
   int signaturePlateDepthMm = 0;
   QVector<QList<std::pair<int, int>>> signaturePlateMembers;
@@ -261,6 +272,8 @@ ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
 QVector<ArrangeSignatureEntry> captureArrangeSignature(const Slic3r::Model &model,
                                                        const PartPlateList *plateList,
                                                        const ArrangeJob &job);
+QVector<quint64> captureArrangeObjectSequence(const Slic3r::Model &model);
+Slic3r::ModelObject *findObjectByStableId(Slic3r::Model &model, quint64 stableId);
 bool arrangeSignatureMatches(const ArrangeJob &job, const Slic3r::Model &model,
                              const PartPlateList *plateList);
 std::map<const Slic3r::ModelInstance *, ArrangeItemId> buildInstanceIdMap(
