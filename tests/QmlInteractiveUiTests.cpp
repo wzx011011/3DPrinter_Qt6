@@ -105,6 +105,7 @@ private slots:
   void dialogHeaderNoOverlapAndButtonStyle();
   void createPresetsFormAlignmentAndButtons();
   void settingsDialogThemeEmptyStateAndModeSwitch();
+  void prepareKeyboardRouting();
 
 private:
   QVariant vmProp(const char *prop) const;
@@ -612,6 +613,127 @@ void QmlInteractiveUiTests::settingsDialogThemeEmptyStateAndModeSwitch()
   win->hide();
   win->deleteLater();
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+// Behavior lock for the Prepare canvas key table (tracking 4.3: page
+// shortcut routing was string-asserted only). The real
+// PrepareKeyboardHandler.qml runs against recording mocks; each dispatch
+// asserts the handler accepted the key AND routed to the upstream-mapped
+// operation (Shortcuts.cpp PLATER bindings):
+//   H -> GizmoFuzzySkin, N -> GizmoMmuSegmentation, A -> arrange all,
+//   Shift+A -> arrange current plate, +/- -> add/remove instance,
+//   PageUp/PageDown -> rotate selection +/-45 degrees about Z.
+// Modified chords (Ctrl+H) must fall through unaccepted.
+void QmlInteractiveUiTests::prepareKeyboardRouting()
+{
+  const QByteArray harness = R"QML(
+import QtQuick
+import OWzx
+
+QtObject {
+    id: root
+    property var calls: []
+    property QtObject editorMock: QtObject {
+        property bool hasSelection: true
+        property int currentPlateIndex: 2
+        property int selectedSourceObjectIndex: 0
+        function arrangeAllObjects() { root.calls.push("arrangeAll") }
+        function arrangePlate(i) { root.calls.push("arrangePlate:" + i); return true }
+        function addSelectedInstance() { root.calls.push("addInstance"); return true }
+        function removeSelectedInstance() { root.calls.push("removeInstance"); return true }
+        function applyRelativeRotation(axis, deg) { root.calls.push("rotate:" + axis + ":" + deg) }
+        function selectAllVisibleObjects() { root.calls.push("selectAll") }
+    }
+    property QtObject viewportMock: QtObject { property int gizmoMode: 0 }
+    property PrepareKeyboardHandler handler: PrepareKeyboardHandler {
+        editorVm: root.editorMock
+        viewport3d: root.viewportMock
+        setGizmoIfAvailable: function(mode) { root.calls.push("gizmo:" + mode); return true }
+        confirmDeleteFn: function() { root.calls.push("confirmDelete") }
+    }
+    function dispatch(key: int, mod: int): bool {
+        var ev = { key: key, modifiers: mod, accepted: false }
+        handler.handleCanvasKey(ev)
+        return ev.accepted
+    }
+    function resetCalls() { calls = [] }
+}
+)QML";
+
+  QQmlComponent comp(engine_);
+  comp.setData(harness, QUrl(QStringLiteral("qrc:/qml/OWzx/panels/prepare/KeyboardHarness.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  std::unique_ptr<QObject> root(comp.create());
+  QVERIFY2(root != nullptr, qPrintable(comp.errorString()));
+
+  auto calls = [&]() {
+    return root->property("calls").toStringList().join(QStringLiteral(","));
+  };
+  // Dispatch one synthetic key event through the real handler, returning
+  // the recorded mock calls (and the accepted flag) before resetting them.
+  auto dispatchCollect = [&](int key, int mod, bool *acceptedOut) -> QString {
+    bool accepted = false;
+    const bool invoked = QMetaObject::invokeMethod(root.get(), "dispatch",
+                                                   Q_RETURN_ARG(bool, accepted),
+                                                   Q_ARG(int, key), Q_ARG(int, mod));
+    // No QVERIFY2 here: its fail action is a bare return, invalid in a
+    // value-returning lambda. The empty result fails the caller's compare.
+    if (!invoked)
+      qWarning("harness dispatch() must be invokable");
+    *acceptedOut = accepted;
+    const QString recorded = calls();
+    QMetaObject::invokeMethod(root.get(), "resetCalls");
+    return recorded;
+  };
+
+  bool accepted = false;
+
+  // H / N plain keys reach the painter gizmos (mask-gated in the page).
+  QCOMPARE(dispatchCollect(int(Qt::Key_H), int(Qt::NoModifier), &accepted),
+           QStringLiteral("gizmo:%1").arg(int(RhiViewport::GizmoFuzzySkin)));
+  QVERIFY(accepted);
+  QCOMPARE(dispatchCollect(int(Qt::Key_N), int(Qt::NoModifier), &accepted),
+           QStringLiteral("gizmo:%1").arg(int(RhiViewport::GizmoMmuSegmentation)));
+  QVERIFY(accepted);
+
+  // A arranges all plates; Shift+A arranges only the current plate (mock
+  // currentPlateIndex = 2) and must NOT fall through to arrange-all.
+  QCOMPARE(dispatchCollect(int(Qt::Key_A), int(Qt::NoModifier), &accepted),
+           QStringLiteral("arrangeAll"));
+  QVERIFY(accepted);
+  QCOMPARE(dispatchCollect(int(Qt::Key_A), int(Qt::ShiftModifier), &accepted),
+           QStringLiteral("arrangePlate:2"));
+  QVERIFY(accepted);
+
+  // +/- add/remove instances through the same VM calls as the context menu.
+  QCOMPARE(dispatchCollect(int(Qt::Key_Plus), int(Qt::NoModifier), &accepted),
+           QStringLiteral("addInstance"));
+  QVERIFY(accepted);
+  QCOMPARE(dispatchCollect(int(Qt::Key_Minus), int(Qt::NoModifier), &accepted),
+           QStringLiteral("removeInstance"));
+  QVERIFY(accepted);
+
+  // PageUp/PageDown rotate the selection 45 degrees about the bed-normal
+  // axis (VM axis 2); the direction signs mirror upstream RotateSelection
+  // Left/Right.
+  QCOMPARE(dispatchCollect(int(Qt::Key_PageUp), int(Qt::NoModifier), &accepted),
+           QStringLiteral("rotate:2:45"));
+  QVERIFY(accepted);
+  QCOMPARE(dispatchCollect(int(Qt::Key_PageDown), int(Qt::NoModifier), &accepted),
+           QStringLiteral("rotate:2:-45"));
+  QVERIFY(accepted);
+
+  // Ctrl+H is not a Prepare binding (no upstream chord): falls through
+  // unaccepted and routes nowhere.
+  QCOMPARE(dispatchCollect(int(Qt::Key_H), int(Qt::ControlModifier), &accepted),
+           QString());
+  QVERIFY(!accepted);
+
+  // Ctrl+PageUp keeps the window/tab meaning: the canvas handler must not
+  // consume it as a rotate.
+  QCOMPARE(dispatchCollect(int(Qt::Key_PageUp), int(Qt::ControlModifier), &accepted),
+           QString());
+  QVERIFY(!accepted);
 }
 
 int main(int argc, char *argv[])

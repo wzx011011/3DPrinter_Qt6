@@ -97,11 +97,11 @@ CxDialog {
         { key: "Right mouse button", desc: qsTr("Pan View (short click opens the context menu)") },
         { key: "Mouse wheel", desc: qsTr("Zoom View") },
         { key: "A", desc: qsTr("Arrange all objects") },
-        // U2: upstream lists Shift+A "arrange on selected plates"
-        // (KBShortcutsDialog.cpp:223); this port's key table routes Shift+A
-        // through the same arrangeAllObjects() as plain A
-        // (PreparePage.handleCanvasKey), so the distinct row is dropped
-        // instead of documenting a behavior that does not exist.
+        // Upstream Shift+A "arrange on selected plates" (Shortcuts.cpp
+        // ArrangePlate) routes to arrangePlate(currentPlateIndex) in
+        // PrepareKeyboardHandler -- the single current plate is the Qt6
+        // mapping for upstream's selected-plate set.
+        { key: "Shift+A", desc: qsTr("Arrange objects on the current plate") },
         { key: "Q", desc: qsTr("Auto orientate selected objects (or all)") },
         { key: "Shift+Q", desc: qsTr("Auto orientate objects on the active plate") },
         { key: "Shift+R", desc: qsTr("Auto orientate selected objects") },
@@ -137,10 +137,11 @@ CxDialog {
         { key: "F", desc: qsTr("Gizmo Place face on bed") },
         { key: "C", desc: qsTr("Gizmo cut") },
         { key: "B", desc: qsTr("Gizmo mesh boolean") },
-        // U2: upstream "H" paint-on fuzzy skin (KBShortcutsDialog.cpp:283)
-        // has no canvas key here -- the gizmo exists as a toolbar button
-        // only (GLToolbars.qml, GizmoFuzzySkin), so the row is dropped
-        // until the key gets a real binding.
+        // Upstream "H" paint-on fuzzy skin (Shortcuts.cpp GizmoFuzzySkin)
+        // is bound in PrepareKeyboardHandler to the same gizmo mode the
+        // toolbar button activates (GLToolbars.qml, GizmoFuzzySkin).
+        { key: "H", desc: qsTr("Gizmo FDM paint-on fuzzy skin") },
+        { key: "N", desc: qsTr("Gizmo multi-material painting") },
         { key: "L", desc: qsTr("Gizmo SLA support points") },
         { key: "P", desc: qsTr("Gizmo FDM paint-on seam") },
         { key: "T", desc: qsTr("Gizmo Text emboss / engrave") },
@@ -152,6 +153,14 @@ CxDialog {
         // dropped.
         { key: "I", desc: qsTr("Zoom in") },
         { key: "O", desc: qsTr("Zoom out") },
+        // Upstream "+"/"-" add/remove instance and PageUp/PageDown
+        // rotate-selection-45-degrees (Shortcuts.cpp PLATER bindings) are
+        // routed by PrepareKeyboardHandler to the same VM operations the
+        // object context menu calls.
+        { key: "+", desc: qsTr("Add instance") },
+        { key: "-", desc: qsTr("Remove instance") },
+        { key: "Page Up", desc: qsTr("Rotate selection 45 degrees counterclockwise") },
+        { key: "Page Down", desc: qsTr("Rotate selection 45 degrees clockwise") },
         { key: "V", desc: qsTr("Toggle printable for selected object/part") },
         { key: "Tab", desc: qsTr("Switch between Prepare/Preview") },
         // U7: Space opens the command palette (main.qml window Shortcut,

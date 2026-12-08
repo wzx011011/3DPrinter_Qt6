@@ -514,6 +514,12 @@ private slots:
   // v3.8 Phase 70: rotate/scale gizmo drags coalesce into one undo command.
   void gizmoRotateDragCoalescesIntoSingleUndoCommand();
   void rotateAndScaleResetButtonsFollowUpstream();
+  // Prepare 5.1 behavior locks: combined transform reset, the visibility
+  // toggle alias of printable, and instance add/remove behind the +/-
+  // shortcuts and the object context menu.
+  void resetObjectTransformClearsRotationAndScaleAsOneUndoStep();
+  void toggleSelectedObjectsVisibilityFlipsPrintable();
+  void addRemoveSelectedInstanceChangesInstanceCount();
   void gizmoScaleDragCoalescesIntoSingleUndoCommand();
   // Phase 53-01: Prepare object/plate/gizmo gates live in C++, not QML.
   void prepareWorkflowGatesExposeSourceTruthState();
@@ -7835,6 +7841,96 @@ void ViewModelSmokeTests::rotateAndScaleResetButtonsFollowUpstream()
   QVERIFY(!editor.canResetScale());
   undoManager.undo();
   QVERIFY((project.objectScale(obj) - scaled).length() < 1e-4f);
+}
+
+// resetObjectTransform is the combined form of the two upstream reset
+// buttons: it clears rotation AND scale back to identity/unit in ONE undo
+// step, and a second call at identity is a no-op (no extra undo step).
+void ViewModelSmokeTests::resetObjectTransformClearsRotationAndScaleAsOneUndoStep()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.selectSourceObject(0));
+  const int obj = editor.selectedSourceObjectIndex();
+  QVERIFY(obj >= 0);
+
+  editor.setObjectRotZ(30.0f);
+  editor.setObjectScaleX(1.5f);
+  const QVector3D rotatedScaled = project.objectRotation(obj);
+  QVERIFY(qAbs(rotatedScaled.z() - 30.0f) < 1e-3f);
+
+  const int before = undoManager.stack()->count();
+  editor.resetObjectTransform();
+  QVERIFY(project.objectRotation(obj).length() < 1e-3f);
+  QVERIFY((project.objectScale(obj) - QVector3D(1, 1, 1)).length() < 1e-4f);
+  QCOMPARE(undoManager.stack()->count(), before + 1);
+
+  // Already at identity: no state change, no new undo step.
+  editor.resetObjectTransform();
+  QCOMPARE(undoManager.stack()->count(), before + 1);
+
+  undoManager.undo();
+  QVERIFY(qAbs(project.objectRotation(obj).z() - 30.0f) < 1e-3f);
+  QVERIFY(qAbs(project.objectScale(obj).x() - 1.5f) < 1e-4f);
+}
+
+// toggleSelectedObjectsVisibility has no distinct upstream entry in the pin:
+// the object-list eye IS the printable toggle (GUI_ObjectList.cpp
+// toggle_instance_printable) and ProjectService::setObjectVisible routes
+// through setObjectPrintable. The VM toggle must therefore flip the same
+// printable flag the eye/V-key/menu use, for every selected object.
+void ViewModelSmokeTests::toggleSelectedObjectsVisibilityFlipsPrintable()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.selectSourceObject(0));
+  const int first = editor.selectedSourceObjectIndex();
+  QVERIFY(first >= 0);
+  QVERIFY(editor.objectPrintable(first));
+
+  editor.toggleSelectedObjectsVisibility();
+  QVERIFY(!editor.objectPrintable(first));
+  QVERIFY(!project.objectVisible(first));
+
+  editor.toggleSelectedObjectsVisibility();
+  QVERIFY(editor.objectPrintable(first));
+  QVERIFY(project.objectVisible(first));
+}
+
+// The +/- Prepare shortcuts (Shortcuts.cpp AddInstance/RemoveInstance) and
+// the object context menu share addSelectedInstance/removeSelectedInstance:
+// add grows the instance list, remove shrinks it but never below one, and
+// both report failure honestly instead of mutating at the floor.
+void ViewModelSmokeTests::addRemoveSelectedInstanceChangesInstanceCount()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.selectSourceObject(0));
+  const int obj = editor.selectedSourceObjectIndex();
+  QVERIFY(obj >= 0);
+  QCOMPARE(project.objectInstanceCount(obj), 1);
+
+  // Floor: removing the only instance is refused.
+  QVERIFY(!editor.removeSelectedInstance());
+  QCOMPARE(project.objectInstanceCount(obj), 1);
+
+  QVERIFY(editor.addSelectedInstance());
+  QCOMPARE(project.objectInstanceCount(obj), 2);
+
+  QVERIFY(editor.removeSelectedInstance());
+  QCOMPARE(project.objectInstanceCount(obj), 1);
 }
 
 void ViewModelSmokeTests::gizmoRotateDragCoalescesIntoSingleUndoCommand()

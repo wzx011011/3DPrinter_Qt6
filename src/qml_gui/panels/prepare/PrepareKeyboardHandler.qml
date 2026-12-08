@@ -103,9 +103,61 @@ Item {
             if (mod & Qt.ControlModifier) {
                 root.editorVm.selectAllVisibleObjects()
                 event.accepted = true
+            } else if (mod & Qt.ShiftModifier) {
+                // Upstream Shift+A (Shortcuts.cpp ArrangePlate): arrange
+                // objects on the selected plate. Qt6 tracks one current
+                // plate, so the arrange targets currentPlateIndex.
+                event.accepted = root.editorVm.arrangePlate(root.editorVm.currentPlateIndex)
             } else if (!(mod & Qt.AltModifier)) {
                 // Upstream "A": arrange all objects.
                 root.editorVm.arrangeAllObjects()
+                event.accepted = true
+            }
+            break
+        case Qt.Key_H:
+            // Upstream "H": gizmo fuzzy skin (Shortcuts.cpp GizmoFuzzySkin).
+            if (!(mod & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier)))
+                event.accepted = root.setGizmoIfAvailable(GLViewport.GizmoFuzzySkin)
+            break
+        case Qt.Key_N:
+            // Upstream "N": gizmo MMU segmentation (Shortcuts.cpp
+            // GizmoMmuSegmentation). Plain N only; Ctrl+N is New Project
+            // (window Shortcut in main.qml).
+            if (!(mod & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier)))
+                event.accepted = root.setGizmoIfAvailable(GLViewport.GizmoMmuSegmentation)
+            break
+        case Qt.Key_Plus:
+            // Upstream "+": add instance (Shortcuts.cpp AddInstance,
+            // REPEATING). The VM guards on a usable selection.
+            if (!(mod & Qt.ControlModifier)) {
+                root.editorVm.addSelectedInstance()
+                event.accepted = true
+            }
+            break
+        case Qt.Key_Minus:
+            // Upstream "-": remove instance (Shortcuts.cpp RemoveInstance,
+            // REPEATING).
+            if (!(mod & Qt.ControlModifier)) {
+                root.editorVm.removeSelectedInstance()
+                event.accepted = true
+            }
+            break
+        case Qt.Key_PageUp:
+            // Upstream PageUp (Shortcuts.cpp RotateSelectionLeft, REPEATING):
+            // rotate the selection 45 degrees counterclockwise (about the
+            // bed-normal Z axis in the VM's axis numbering).
+            if (root.editorVm && root.editorVm.hasSelection
+                    && !(mod & Qt.ControlModifier)) {
+                root.editorVm.applyRelativeRotation(2, 45.0)
+                event.accepted = true
+            }
+            break
+        case Qt.Key_PageDown:
+            // Upstream PageDown (Shortcuts.cpp RotateSelectionRight,
+            // REPEATING): rotate the selection 45 degrees clockwise.
+            if (root.editorVm && root.editorVm.hasSelection
+                    && !(mod & Qt.ControlModifier)) {
+                root.editorVm.applyRelativeRotation(2, -45.0)
                 event.accepted = true
             }
             break
