@@ -831,29 +831,37 @@ void ProjectService::restoreArrangePlateMetas(const QList<OWzx::ArrangePlateMeta
 {
   if (!m_plateList)
     return;
-  // deletePlate keeps >= 1 plate (returns false on the last), so delete
-  // down to the target count and reuse plate 0 for the first meta.
+  // Exact rebuild: deletePlate keeps >= 1 plate, so delete down to the
+  // target count, create any missing plates, then CLEAR + rewrite every
+  // plate from its meta (reusing a plate without clearing left stale
+  // members/config from the pre-restore state).
   const int targetCount = std::max(1, int(plates.size()));
   while (m_plateList->plateCount() > targetCount)
     if (!m_plateList->deletePlate(m_plateList->plateCount() - 1))
       break;
-  if (m_plateList->plateCount() == 0)
-    m_plateList->createPlate();
-  bool first = true;
-  for (const OWzx::ArrangePlateMeta &meta : plates)
-  {
-    OWzx::PartPlate *plate = nullptr;
-    if (first)
-    {
-      plate = m_plateList->plate(0);
-      first = false;
-    }
-    else
-      plate = m_plateList->createPlate();
-    if (!plate)
+  while (m_plateList->plateCount() < targetCount)
+    if (!m_plateList->createPlate())
       break;
-    if (!meta.present)
+  const int count = std::min(targetCount, m_plateList->plateCount());
+  // Plates whose live state already equals the target meta are left
+  // completely untouched (identity, slice validity and any state the
+  // meta does not model survive); only changed plates are rewritten.
+  const QList<OWzx::ArrangePlateMeta> currentPlates = captureArrangeSnapshotInput().plates;
+  for (int i = 0; i < count; ++i)
+  {
+    OWzx::PartPlate *plate = m_plateList->plate(i);
+    if (!plate)
       continue;
+    if (i < int(currentPlates.size()) && i < int(plates.size())
+        && currentPlates[size_t(i)] == plates[size_t(i)])
+      continue;
+    plate->clearInstances();
+    try {
+      plate->config().clear();
+    } catch (...) {}
+    if (i >= int(plates.size()) || !plates[size_t(i)].present)
+      continue;
+    const OWzx::ArrangePlateMeta &meta = plates[size_t(i)];
     plate->setName(meta.name.toStdString());
     plate->setLocked(meta.locked);
     plate->setPrintable(meta.printable);
@@ -879,7 +887,7 @@ void ProjectService::restoreArrangePlateMetas(const QList<OWzx::ArrangePlateMeta
       } catch (...) {}
     }
   }
-  if (plates.isEmpty() && m_plateList->plateCount() == 0)
+  if (m_plateList->plateCount() == 0)
     m_plateList->createPlate();
   const int clamped = std::clamp(currentPlateIndex, 0, std::max(0, m_plateList->plateCount() - 1));
   m_plateList->setCurrentPlateIndex(clamped);

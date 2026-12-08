@@ -789,6 +789,7 @@ private slots:
   // Plater.cpp:17945 "Arrange", :13630 "Orient", :10338 "Split to Objects",
   // :15717 "Import Object(s)").
   void arrangeUndoRestoresLayout();
+  void arrangeMultiPlateUndoAndStaleGuards();
   // AU-1: arrangement runs on a worker; dispatch returns with the job in
   // flight, cancel discards without touching the model, and a concurrent
   // edit invalidates the computed layout instead of committing it stale.
@@ -13352,6 +13353,261 @@ void ViewModelSmokeTests::sceneTreeRenameReorderPrintableRideUndoStack()
 
 // ── U9: arrange/orient/split/import ride the undo stack ────────────────────
 #ifdef HAS_LIBSLIC3R
+
+void ViewModelSmokeTests::arrangeMultiPlateUndoAndStaleGuards()
+{
+#ifdef HAS_LIBSLIC3R
+  // Multi-plate undo exactness + stale-result guards for the lightweight
+  // arrange undo (minor review of ba573a34): before/after plate counts,
+  // per-plate membership, names and configs must restore EXACTLY on
+  // undo/redo, unrelated mid-run edits must survive, and relevant
+  // mid-run edits (sub-mm move, scale change) must discard the result.
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("ArrangeMultiPlateUndo"));
+  ScopedSettingsSnapshot presetSnapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  presetSnapshot.clear();
+
+  PresetService preset;
+  ProjectService project;
+  ConfigViewModel config(&preset, &project);
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  editor.setBedWidth(45.0f);
+  editor.setBedDepth(45.0f);
+  QCOMPARE(project.bedPrintableAreaString(), QStringLiteral("0,0,45,0,45,45,0,45"));
+  {
+    auto *machineModel = qobject_cast<ConfigOptionModel *>(config.machineOptions());
+    QVERIFY(machineModel);
+    const int areaRow = machineModel->indexOfKey(QStringLiteral("printable_area"));
+    QVERIFY(areaRow >= 0);
+    machineModel->setValue(areaRow,
+                           QVariantList{0.0, 0.0, 45.0, 0.0, 45.0, 45.0, 0.0, 45.0});
+    QCoreApplication::processEvents();
+  }
+  for (int i = 0; i < 10; ++i)
+    QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  QCOMPARE(project.modelCount(), 10);
+
+  const OWzx::PartPlateList *plates = project.plateListConst();
+  QVERIFY(plates && plates->plateCount() >= 1);
+  auto *platesMut = const_cast<OWzx::PartPlateList *>(plates);
+  platesMut->plate(0)->setName("Alpha");
+  platesMut->plate(0)->config().set_deserialize_strict("layer_height", "0.3", false);
+  // Force every object onto the same spot: arrange must do real packing
+  // (and overflow onto new plates) instead of keeping spawn slots.
+  for (int i = 0; i < project.modelCount(); ++i)
+    QVERIFY(project.setObjectPosition(i, 0.0f, 0.0f, 0.0f));
+  // Re-derive members after the forced stack (membership follows position
+  // only via plate assignment at spawn; normalize onto plate 0).
+  for (int i = 0; i < project.modelCount(); ++i)
+    project.setObjectPlateForIndex(i, 0);
+  // Second pre-existing plate with its own name/filament map/sequence
+  // order and a non-zero current plate: undo must restore all of it.
+  QVERIFY(platesMut->createPlate() != nullptr);
+  platesMut->plate(1)->setName("Beta");
+  platesMut->plate(1)->setFilamentMaps({2, 1});
+  platesMut->plate(1)->setFirstLayerSeqOrder({1, 0});
+  project.setObjectPlateForIndex(8, 1);
+  project.setObjectPlateForIndex(9, 1);
+  // Membership follows offset region: move 8/9 into plate 1's grid cell
+  // so plate-scoped arrange genuinely leaves them untouched.
+  {
+    // m_plate_cols is the live grid column count (createPlate kept it in
+    // sync); origin is a Vec3d (x, y, 0) in slic3r coords.
+    const Slic3r::Vec3d origin1 = plates->computeOrigin(1, plates->plateCols());
+    const float ox = float(origin1.x());
+    const float oy = float(origin1.y());
+    QVERIFY(project.setObjectPosition(8, ox, 0.0f, -oy));
+    QVERIFY(project.setObjectPosition(9, ox + 25.0f, 0.0f, -oy));
+    QCOMPARE(plates->computePlateIndex(ox + 1.0, oy + 1.0), 1);
+  }
+  platesMut->setCurrentPlateIndex(1);
+  QCoreApplication::processEvents();
+  const int platesBefore = plates->plateCount();
+  QCOMPARE(platesBefore, 2);
+  const QList<std::set<std::pair<int, int>>> membersBefore = [&]() {
+    QList<std::set<std::pair<int, int>>> out;
+    for (int i = 0; i < plates->plateCount(); ++i)
+      out.append(plates->plate(i)->objToInstanceSet());
+    return out;
+  }();
+  const QVector3D posBefore0 = project.objectPosition(0);
+  editor.arrangeAllObjects();
+  QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+  QVERIFY2(undoManager.canUndo(), "multi-plate arrange must push an undo command");
+  const int platesAfter = plates->plateCount();
+  QVERIFY2(platesAfter > platesBefore,
+           qPrintable(QStringLiteral("45mm bed must overflow to extra plates, before=%1 after=%2")
+                          .arg(platesBefore).arg(platesAfter)));
+  const QList<std::set<std::pair<int, int>>> membersAfter = [&]() {
+    QList<std::set<std::pair<int, int>>> out;
+    for (int i = 0; i < plates->plateCount(); ++i)
+      out.append(plates->plate(i)->objToInstanceSet());
+    return out;
+  }();
+
+  // Undo: exact plate count, membership, name and config restoration.
+  editor.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(plates->plateCount(), platesBefore);
+  QCOMPARE(plates->plate(0)->name(), std::string("Alpha"));
+  {
+    const auto *lh = dynamic_cast<const Slic3r::ConfigOptionFloat *>(
+        plates->plate(0)->config().option("layer_height"));
+    QVERIFY2(lh && std::abs(lh->value - 0.3f) < 1e-6,
+             "undo must restore plate 0 config exactly");
+  }
+  for (int i = 0; i < platesBefore; ++i)
+    QCOMPARE(plates->plate(i)->objToInstanceSet(), membersBefore.at(i));
+  QCOMPARE(project.objectPosition(0), posBefore0);
+  QCOMPARE(plates->plate(1)->name(), std::string("Beta"));
+  QCOMPARE(plates->plate(1)->filamentMaps(), std::vector<int>({2, 1}));
+  QCOMPARE(plates->plate(1)->firstLayerSeqOrder(), std::vector<int>({1, 0}));
+  QCOMPARE(plates->currentPlateIndex(), 1);
+
+  // Redo: exact after-state again.
+  editor.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(plates->plateCount(), platesAfter);
+  for (int i = 0; i < platesAfter; ++i)
+    QCOMPARE(plates->plate(i)->objToInstanceSet(), membersAfter.at(i));
+
+  // Plate-scoped arrange: the untouched plate keeps its slice validity
+  // through apply AND undo; the arranged plate is invalidated by undo.
+  {
+    editor.undo();
+    QCoreApplication::processEvents();
+    QCOMPARE(plates->plateCount(), platesBefore);
+    for (int i = 0; i < platesBefore; ++i)
+      project.setPlateSliceResultValid(i, true);
+    editor.arrangePlate(0);
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    QVERIFY2(plates->plate(1)->sliceResultValid(),
+             "plate-scoped arrange must not invalidate the untouched plate");
+    project.setPlateSliceResultValid(0, true); // simulate a sliced plate 0
+    // Command-level precision: EditorViewModel::undo() deliberately
+    // invalidates ALL plates (v5.16 upstream TakeSnapshot parity), so
+    // the affected-only contract is verified at the UndoRedoManager
+    // level the command itself implements.
+    undoManager.undo();
+    QCoreApplication::processEvents();
+    QVERIFY2(!plates->plate(0)->sliceResultValid(),
+             "arrange undo must invalidate the arranged plate's slice cache");
+    QVERIFY2(plates->plate(1)->sliceResultValid(),
+             "arrange undo must retain the untouched plate's slice cache");
+    QCOMPARE(plates->plateCount(), platesBefore);
+  }
+
+  // Stale guard: sub-millimetre move of an arranged instance mid-run must
+  // discard the computed layout (edited position survives untouched).
+  editor.undo();
+  QCoreApplication::processEvents();
+  {
+    editor.arrangeAllObjects();
+    QVERIFY(editor.arranging());
+    const QVector3D edited = posBefore0 + QVector3D(0.05f, 0, 0);
+    QVERIFY(project.setObjectPosition(0, edited.x(), edited.y(), edited.z()));
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    const QVector3D now = project.objectPosition(0);
+    QVERIFY2(std::abs(now.x() - edited.x()) < 0.001 && std::abs(now.z() - edited.z()) < 0.001,
+             qPrintable(QStringLiteral("stale arrange must not overwrite mid-run edit, pos=(%1,%2,%3) edited=(%4,%5,%6)")
+                            .arg(now.x()).arg(now.y()).arg(now.z()).arg(edited.x()).arg(edited.y()).arg(edited.z())));
+  }
+
+  // Stale guard: scale change mid-run must also discard.
+  {
+    editor.arrangeAllObjects();
+    QVERIFY(editor.arranging());
+    QVERIFY(project.setObjectScale(1, 1.1f, 1.0f, 1.0f));
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    const QVector3D sc = project.objectScale(1);
+    QVERIFY2(std::abs(sc.x() - 1.1f) < 0.001,
+             qPrintable(QStringLiteral("stale arrange must not apply over scale edit, scale=%1").arg(sc.x())));
+    // Restore scale for the remaining legs' determinism.
+    QVERIFY(project.setObjectScale(1, 1.0f, 1.0f, 1.0f));
+  }
+
+  // Stale guard: plate-membership change mid-run must discard.
+  {
+    const QVector3D prePos = project.objectPosition(0);
+    editor.arrangeAllObjects();
+    QVERIFY(editor.arranging());
+    project.setObjectPlateForIndex(0, 1);
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    QCOMPARE(project.objectPosition(0), prePos);
+  }
+
+  // Unrelated mid-run edit (rename) must survive both apply and undo:
+  // the lightweight undo records only transforms + plate meta.
+  {
+    const QString editedName = QStringLiteral("KeepMeName");
+    editor.arrangeAllObjects();
+    QVERIFY(editor.arranging());
+    QVERIFY(project.renameObject(2, editedName));
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    QCOMPARE(project.objectNames().value(2), editedName);
+    editor.undo();
+    QCoreApplication::processEvents();
+    QCOMPARE(project.objectNames().value(2), editedName);
+  }
+
+  // FillBed evidence (pin FillBedJob): only the fill object's own
+  // instances repack; other objects on the plate are fixed obstacles
+  // and must not move. The unified lightweight undo removes the added
+  // copies and restores the template instance; the other object stays
+  // byte-identical throughout.
+  {
+    PresetService preset2;
+    ProjectService project2;
+    ConfigViewModel config2(&preset2, &project2);
+    SliceService slice2(&project2);
+    EditorViewModel editor2(&project2, &slice2);
+    editor2.setConfigViewModel(&config2);
+    UndoRedoManager undoManager2;
+    editor2.setUndoRedoManager(&undoManager2);
+    editor2.setBedWidth(60.0f);
+    editor2.setBedDepth(60.0f);
+    {
+      auto *machineModel2 = qobject_cast<ConfigOptionModel *>(config2.machineOptions());
+      QVERIFY(machineModel2);
+      const int areaRow2 = machineModel2->indexOfKey(QStringLiteral("printable_area"));
+      QVERIFY(areaRow2 >= 0);
+      machineModel2->setValue(areaRow2,
+                              QVariantList{0.0, 0.0, 60.0, 0.0, 60.0, 60.0, 0.0, 60.0});
+      QCoreApplication::processEvents();
+    }
+    QVERIFY(editor2.addPrimitiveToPlate(0));
+    QVERIFY(editor2.addPrimitiveToPlate(0));
+    editor2.rebuildAndNotify();
+    QCOMPARE(project2.modelCount(), 2);
+    // Overlap the other object onto the template: as a fixed obstacle it
+    // must stay exactly there while copies pack around it.
+    const QVector3D stacked = project2.objectPosition(0);
+    QVERIFY(project2.setObjectPosition(1, stacked.x(), stacked.y(), stacked.z()));
+    const QVector3D otherBefore = project2.objectPosition(1);
+    QCOMPARE(project2.objectInstanceCount(0), 1);
+    editor2.selectObject(0);
+    QVERIFY(editor2.fillBedWithInstances());
+    QTRY_VERIFY_WITH_TIMEOUT(!editor2.arranging(), 30000);
+    QCOMPARE(project2.objectPosition(1), otherBefore);
+    QVERIFY2(project2.objectInstanceCount(0) > 1,
+             "fill must have added copies of the filled object");
+    editor2.undo();
+    QCoreApplication::processEvents();
+    QCOMPARE(project2.objectInstanceCount(0), 1);
+    QCOMPARE(project2.objectPosition(1), otherBefore);
+  }
+#endif
+}
+
 void ViewModelSmokeTests::arrangeUndoRestoresLayout()
 {
   ProjectService project;

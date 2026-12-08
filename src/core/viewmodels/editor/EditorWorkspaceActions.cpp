@@ -919,9 +919,7 @@ void EditorViewModel::cancelArrange()
     m_pendingArrange->cancel->store(true);
 }
 
-namespace {
-
-QList<ArrangeUndoCommand::Entry> captureArrangeEntries(ProjectService *svc)
+QList<ArrangeUndoCommand::Entry> EditorViewModel::captureArrangeEntries(ProjectService *svc)
 {
   QList<ArrangeUndoCommand::Entry> entries;
   if (!svc || !svc->rawModel())
@@ -938,8 +936,6 @@ QList<ArrangeUndoCommand::Entry> captureArrangeEntries(ProjectService *svc)
   return entries;
 }
 
-} // namespace
-
 bool EditorViewModel::dispatchArrangeJob(std::unique_ptr<PendingArrange> pending)
 {
   if (!pending || !pending->job || m_pendingArrange)
@@ -947,13 +943,13 @@ bool EditorViewModel::dispatchArrangeJob(std::unique_ptr<PendingArrange> pending
     if (pending)
     {
       delete pending->arrangeCmd;
-      delete pending->fillCmd;
     }
     return false;
   }
   pending->cancel = std::make_shared<std::atomic_bool>(false);
-  // Worker produces before/after snapshot bytes when an undo snapshot is
-  // wanted (deferred capture -- never on the GUI thread).
+  // The worker only computes placements from the job's captured inputs;
+  // undo state is the lightweight ArrangeUndoCommand captured at dispatch
+  // (transforms + plate metas, no snapshot bytes on either thread).
   if (!m_arrangeWatcher)
   {
     m_arrangeWatcher = new QFutureWatcher<OWzx::ArrangeOutcome>(this);
@@ -972,6 +968,9 @@ bool EditorViewModel::dispatchArrangeJob(std::unique_ptr<PendingArrange> pending
 void EditorViewModel::onArrangeFinished()
 {
   std::unique_ptr<PendingArrange> pending = std::move(m_pendingArrange);
+  // Reset the flight slot BEFORE any side effect: a reentrant dispatch
+  // from finish-side effects (signals/rebuild) starts a fresh flight
+  // instead of being rejected as concurrent.
   m_pendingArrange.reset();
   setArranging(false);
   if (!pending || !m_arrangeWatcher)
@@ -981,8 +980,6 @@ void EditorViewModel::onArrangeFinished()
   const auto discardCmds = [&pending]() {
     delete pending->arrangeCmd;
     pending->arrangeCmd = nullptr;
-    delete pending->fillCmd;
-    pending->fillCmd = nullptr;
   };
 
   if (outcome.cancelled || (pending->cancel && pending->cancel->load()))
@@ -1024,27 +1021,42 @@ void EditorViewModel::onArrangeFinished()
   refreshMeshCacheAndFitHint();
   if (pending->fillBed)
   {
-    if (applied.addedCount > 0)
+    // Same lightweight undo as arrange: entries cover every instance
+    // (fill copies added AND other existing instances the packing may
+    // have moved), with count adjustment in ArrangeUndoCommand::apply.
+    const QList<ArrangeUndoCommand::Entry> afterEntries = captureArrangeEntries(projectService_);
+    bool changed = applied.addedCount > 0;
+    if (!changed && pending->arrangeCmd)
     {
-      if (pending->fillCmd)
-      {
-        pending->fillCmd->setAfter(
-            projectService_->objectInstanceTransforms(pending->fillObjectIndex));
-        if (m_undoManager)
-          m_undoManager->push(pending->fillCmd);
-        else
-          delete pending->fillCmd;
-        pending->fillCmd = nullptr;
-      }
-      // Invalidate the plate the fill actually targeted (its template may
-      // live on a non-current plate), not whichever plate is current now.
-      invalidateSliceResultsForPlate(pending->job->fillPlateIndex);
+      const QList<ArrangeUndoCommand::Entry> &before = pending->arrangeCmd->beforeEntries();
+      if (before.size() != afterEntries.size())
+        changed = true;
+      else
+        for (size_t i = 0; i < before.size() && !changed; ++i)
+          changed = before[i].objectIndex != afterEntries[int(i)].objectIndex
+              || before[i].instanceIndex != afterEntries[int(i)].instanceIndex
+              || before[i].matrix != afterEntries[int(i)].matrix;
+    }
+    if (pending->arrangeCmd && changed)
+    {
+      const OWzx::ArrangeSnapshotInput afterInput = projectService_->captureArrangeSnapshotInput();
+      pending->arrangeCmd->setAfter(afterEntries, afterInput.plates,
+                                    afterInput.currentPlateIndex);
+      if (m_undoManager)
+        m_undoManager->push(pending->arrangeCmd);
+      else
+        delete pending->arrangeCmd;
+      pending->arrangeCmd = nullptr;
     }
     else
     {
       discardCmds();
       statusText_ = tr("No free space left on the plate for another copy");
     }
+    // Invalidate the plate the fill actually targeted (its template may
+    // live on a non-current plate), not whichever plate is current now.
+    if (changed)
+      invalidateSliceResultsForPlate(pending->job->fillPlateIndex);
   }
   else
   {

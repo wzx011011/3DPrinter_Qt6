@@ -4,6 +4,20 @@
 using namespace OWzx::EditorInternal;
 
 
+void EditorViewModel::rebuildAfterArrangeUndo()
+{
+  rebuildObjectEntriesFromService();
+  ensureValidObjectSelection(true);
+  refreshMeshCacheAndFitHint();
+  emit stateChanged();
+}
+
+void EditorViewModel::invalidateSliceResultsForPlates(const QList<int> &plateIndices)
+{
+  for (int plateIndex : plateIndices)
+    invalidateSliceResultsForPlate(plateIndex);
+}
+
 void EditorViewModel::invalidateSliceResultsForCurrentPlate()
 {
   const int plateIdx = projectService_ ? projectService_->currentPlateIndex() : -1;

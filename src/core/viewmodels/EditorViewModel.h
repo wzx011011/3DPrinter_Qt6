@@ -38,7 +38,6 @@
 
 class ProjectService;
 class SceneSnapshotCommand;
-class InstanceLayoutCommand;
 class UndoRedoManager;
 class ConfigViewModel;
 class SceneTreeModel;
@@ -1921,7 +1920,6 @@ private:
     std::shared_ptr<OWzx::ArrangeJob> job;
     std::shared_ptr<std::atomic_bool> cancel;
     ArrangeUndoCommand *arrangeCmd = nullptr;
-    InstanceLayoutCommand *fillCmd = nullptr;
     struct BeforeEntry
     {
       int index;
@@ -2505,6 +2503,16 @@ private:
   bool removeFilamentSlot(int from, int to);
   void invalidateSliceResultsForCurrentPlate();
   void invalidateSliceResultsForPlate(int plateIndex);
+public:
+  /// Batch slice invalidation for arrange undo/redo (ArrangeUndoCommand
+  /// queued-invokes this for the affected plates only).
+  Q_INVOKABLE void invalidateSliceResultsForPlates(const QList<int> &plateIndices);
+  /// rebuildAndNotify without its blanket current-plate slice invalidation:
+  /// arrange undo/redo invalidates exactly the affected plates itself.
+  Q_INVOKABLE void rebuildAfterArrangeUndo();
+  /// Shared dispatch-time capture for arrange/fill undo entries.
+  static QList<ArrangeUndoCommand::Entry> captureArrangeEntries(ProjectService *svc);
+private:
   /// Review P1-5: the wipe-tower arrange obstacle reads the GLOBAL merged
   /// preset config (upstream ArrangeJob reads preset_bundle::full_config,
   /// not the per-plate config). Built once per arrange call and handed to

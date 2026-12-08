@@ -390,6 +390,7 @@ public:
                      QUndoCommand *parent = nullptr);
   void setAfter(QList<Entry> after,
                 QList<OWzx::ArrangePlateMeta> afterPlates, int afterCurrentPlate);
+  const QList<Entry> &beforeEntries() const { return m_before; }
 
   void undo() override;
   void redo() override;
@@ -585,8 +586,6 @@ public:
   /// Captures the AFTER snapshot. Call after the operation succeeded and
   /// before push() (two-phase construction, same as TransformCommand).
   void setAfterState();
-  void setBeforeState(const QByteArray &before) { m_before = before; }
-  void setAfterStateBytes(const QByteArray &after) { m_after = after; }
 
   void undo() override;
   void redo() override;
@@ -682,17 +681,15 @@ class SceneSnapshotCommand : public QUndoCommand
 public:
   /// Captures the BEFORE deep snapshot. Construct BEFORE the structural
   /// operation runs. \a text is the undo history label ("Assemble", ...).
-  ///  deferred skips the BEFORE capture at construction; the caller
-  /// supplies both states later via setBeforeState/setAfterStateBytes
-  /// (arrange worker path -- capture must not block the GUI thread).
+  /// (The arrange worker path no longer uses this command: arrangement
+  /// undo is the lightweight ArrangeUndoCommand; deferred byte-supply
+  /// was removed with its last caller.)
   SceneSnapshotCommand(const QString &text, ProjectService *service,
-                       bool deferred = false, QUndoCommand *parent = nullptr);
+                       QUndoCommand *parent = nullptr);
 
   /// Captures the AFTER snapshot. Call after the operation succeeded, before
   /// push() (two-phase construction, same as TransformCommand/PlateCommand).
   void setAfterState();
-  void setBeforeState(const QByteArray &before) { m_before = before; }
-  void setAfterStateBytes(const QByteArray &after) { m_after = after; }
 
   void undo() override;
   void redo() override;
@@ -767,28 +764,6 @@ private:
   bool m_hasAfter = false;
   /// QUndoStack::push() invokes redo() once while the replacement is already
   /// applied — skip that first call (Qt skip-first pattern).
-  bool m_firstRedoDone = false;
-  ProjectService *m_service;
-};
-
-// ── InstanceLayoutCommand (C3 fill bed) ────────────────────────────────────
-/// Undo/redo of an operation that adds/moves instances of ONE object (upstream
-/// "Fill bed" snapshot): restores the whole instance list, count AND
-/// placements. Construct with the BEFORE layout, call setAfter() once the
-/// operation succeeded, then push (skip-first redo).
-class InstanceLayoutCommand : public QUndoCommand
-{
-public:
-  InstanceLayoutCommand(const QString &text, int objectIndex, const QVariantList &before,
-                        ProjectService *service, QUndoCommand *parent = nullptr);
-  void setAfter(const QVariantList &after) { m_after = after; }
-  void undo() override;
-  void redo() override;
-
-private:
-  int m_objectIndex;
-  QVariantList m_before;
-  QVariantList m_after;
   bool m_firstRedoDone = false;
   ProjectService *m_service;
 };

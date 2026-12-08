@@ -4,6 +4,9 @@
 #include "core/viewmodels/EditorViewModel.h"
 
 #include <QDebug>
+#include <QSignalBlocker>
+#include <QHash>
+#include <QSet>
 
 // ── TransformCommand ────────────────────────────────────────────────────────
 
@@ -238,7 +241,7 @@ void DeleteObjectsCommand::undo()
 
   // Trigger view model rebuild
   if (m_viewModel)
-    QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
+    QMetaObject::invokeMethod(m_viewModel, "rebuildAfterArrangeUndo", Qt::QueuedConnection);
 }
 
 void DeleteObjectsCommand::redo()
@@ -704,9 +707,75 @@ void ArrangeUndoCommand::apply(QList<Entry> &entries, QList<OWzx::ArrangePlateMe
 {
   if (!m_service)
     return;
+  // Affected plates (slice-cache invalidation): membership differences
+  // vs the live state plus plates holding instances whose matrix this
+  // apply actually changes. Untouched plates keep their slice validity.
+  const OWzx::ArrangeSnapshotInput beforeInput = m_service->captureArrangeSnapshotInput();
+  QSet<int> affectedPlates;
+  for (int i = 0; i < int(plates.size()); ++i)
+  {
+    if (i >= int(beforeInput.plates.size())
+        || beforeInput.plates[size_t(i)].members != plates[size_t(i)].members)
+    {
+      affectedPlates.insert(i);
+    }
+  }
   for (const Entry &e : entries)
-    m_service->setObjectInstanceMatrixAt(e.objectIndex, e.instanceIndex, e.matrix);
+  {
+    if (m_service->objectInstanceMatrixAt(e.objectIndex, e.instanceIndex) != e.matrix)
+    {
+      for (int i = 0; i < int(plates.size()); ++i)
+        for (const auto &member : plates[size_t(i)].members)
+          if (member.first == e.objectIndex && member.second == e.instanceIndex)
+            affectedPlates.insert(i);
+    }
+  }
+
+  // Instance-count adjustment (fill-bed adds instances; undo/redo must
+  // remove/re-add them): target counts derive from the entry set.
+  {
+    QHash<int, int> targetCounts;
+    for (const Entry &e : entries)
+      targetCounts[e.objectIndex] = std::max(targetCounts.value(e.objectIndex, 0), e.instanceIndex + 1);
+    for (auto it = targetCounts.begin(); it != targetCounts.end(); ++it)
+    {
+      const int objectIndex = it.key();
+      int count = m_service->objectInstanceCount(objectIndex);
+      while (count > it.value())
+      {
+        if (!m_service->removeObjectInstanceAt(objectIndex, count - 1))
+          break;
+        --count;
+      }
+      while (count < it.value())
+      {
+        if (m_service->addObjectInstance(objectIndex) < 0)
+          break;
+        ++count;
+      }
+    }
+  }
+
+  // Batch: block per-instance projectChanged spray during the matrix
+  // writes (same pattern as gizmo drags); one emission plus the plate
+  // restore's plateDataLoaded close the batch.
+  {
+    const QSignalBlocker blocker(*m_service);
+    for (const Entry &e : entries)
+      m_service->setObjectInstanceMatrixAt(e.objectIndex, e.instanceIndex, e.matrix);
+  }
+  QMetaObject::invokeMethod(m_service, "projectChanged", Qt::DirectConnection);
   m_service->restoreArrangePlateMetas(plates, currentPlate);
+
+  for (int plateIndex : affectedPlates)
+    m_service->setPlateSliceResultValid(plateIndex, false);
+  if (m_viewModel && !affectedPlates.isEmpty())
+  {
+    const QList<int> affected = affectedPlates.values();
+    QMetaObject::invokeMethod(m_viewModel,
+                              [this, affected]() { m_viewModel->invalidateSliceResultsForPlates(affected); },
+                              Qt::QueuedConnection);
+  }
   if (m_viewModel)
     QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
 }
@@ -1143,12 +1212,11 @@ void MirrorCommand::redo()
 
 SceneSnapshotCommand::SceneSnapshotCommand(const QString &text,
                                            ProjectService *service,
-                                           bool deferred,
                                            QUndoCommand *parent)
     : QUndoCommand(text), m_service(service)
 {
   Q_UNUSED(parent)
-  if (m_service && !deferred)
+  if (m_service)
     m_before = m_service->capturePlateListSnapshot(/*deepObjects=*/true);
 }
 
@@ -1288,31 +1356,6 @@ InstanceCountCommand::InstanceCountCommand(int objectIndex, int oldCount, int ne
       m_oldCount(oldCount), m_newCount(newCount), m_service(service)
 {
   Q_UNUSED(parent)
-}
-
-InstanceLayoutCommand::InstanceLayoutCommand(const QString &text, int objectIndex,
-                                             const QVariantList &before,
-                                             ProjectService *service, QUndoCommand *parent)
-    : QUndoCommand(text, parent), m_objectIndex(objectIndex), m_before(before),
-      m_service(service)
-{
-}
-
-void InstanceLayoutCommand::undo()
-{
-  if (m_service && !m_before.isEmpty())
-    m_service->setObjectInstanceTransforms(m_objectIndex, m_before);
-}
-
-void InstanceLayoutCommand::redo()
-{
-  if (!m_firstRedoDone)
-  {
-    m_firstRedoDone = true;  // push(): the fill result is already applied
-    return;
-  }
-  if (m_service && !m_after.isEmpty())
-    m_service->setObjectInstanceTransforms(m_objectIndex, m_after);
 }
 
 void InstanceCountCommand::undo()

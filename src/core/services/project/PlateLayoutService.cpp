@@ -1340,7 +1340,7 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareArrangeJob(
       // InfiniteBed fallback: whole model, no plate grid (the worker
       // packs against InfiniteBed from the captured sources). Signature
       // must still be captured here -- apply re-verifies it.
-      job->signature = OWzx::captureArrangeSignature(*model_);
+      job->signature = OWzx::captureArrangeSignature(*model_, m_plateList.get(), *job);
       OWzx::fillArrangeSignatureMeta(*job, m_plateList.get());
       job->legacySync = true;
       job->infiniteBed = true;
@@ -1363,7 +1363,7 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareArrangeJob(
     // Signature AFTER the plate-size sync above: fillArrangeSignatureMeta
     // records plate width/depth, and apply re-verifies them -- capturing
     // earlier would stamp the pre-sync size and self-stale every apply.
-    job->signature = OWzx::captureArrangeSignature(*model_);
+    job->signature = OWzx::captureArrangeSignature(*model_, m_plateList.get(), *job);
     OWzx::fillArrangeSignatureMeta(*job, m_plateList.get());
 
     // Single-object centering preconditions (cheap value checks only; the
@@ -1462,7 +1462,7 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareFillBedJob(
     params.progressind = [](unsigned, std::string) {};
     job->params = params;
 
-    job->signature = OWzx::captureArrangeSignature(*model_);
+    job->signature = OWzx::captureArrangeSignature(*model_, m_plateList.get(), *job);
     OWzx::fillArrangeSignatureMeta(*job, m_plateList.get());
     job->sources = captureArrangeSources(*model_);
     job->instancePlateInfo = captureArrangeInstancePlateInfo(*model_, m_plateList.get());

@@ -19,7 +19,34 @@ namespace OWzx {
 // (after the plate-size sync the legacy code performed inline) and
 // re-verified at apply; any offset/rotation/membership change meanwhile —
 // user edit, deletion, reload — makes the computed layout stale.
-QVector<ArrangeSignatureEntry> captureArrangeSignature(const Slic3r::Model &model)
+namespace {
+
+std::array<double, 16> transformToArray(const Slic3r::Transform3d &m)
+{
+  std::array<double, 16> out{};
+  for (int row = 0; row < 4; ++row)
+    for (int col = 0; col < 4; ++col)
+      out[size_t(row * 4 + col)] = m.matrix()(row, col);
+  return out;
+}
+
+// Inclusion rule mirrored from the worker split: Arrange includes every
+// instance except other plates' (plate-scoped runs); FillBed includes
+// the fill plate's instances (existing prefix + fixed obstacles).
+bool signatureIncludesInstance(int plateIndex, const ArrangeJob &job)
+{
+  if (job.kind == ArrangeJob::Kind::FillBed)
+    return plateIndex == job.fillPlateIndex;
+  if (job.onlyPlateIndex >= 0)
+    return plateIndex == job.onlyPlateIndex;
+  return true;
+}
+
+} // namespace
+
+QVector<ArrangeSignatureEntry> captureArrangeSignature(const Slic3r::Model &model,
+                                                       const PartPlateList *plateList,
+                                                       const ArrangeJob &job)
 {
   QVector<ArrangeSignatureEntry> entries;
   for (size_t oi = 0; oi < model.objects.size(); ++oi)
@@ -32,11 +59,31 @@ QVector<ArrangeSignatureEntry> captureArrangeSignature(const Slic3r::Model &mode
       const Slic3r::ModelInstance *inst = obj->instances[ii];
       if (!inst)
         continue;
-      const Slic3r::Vec3d off = inst->get_offset();
-      entries.append(ArrangeSignatureEntry{static_cast<int>(oi), static_cast<int>(ii),
-                                                  static_cast<long long>(off.x()),
-                                                  static_cast<long long>(off.y()),
-                                                  inst->get_rotation(Slic3r::Z)});
+      int plateIdx = 0;
+      if (plateList)
+      {
+        const Slic3r::Vec2d off = inst->get_offset().head<2>();
+        plateIdx = plateList->computePlateIndex(off.x(), off.y());
+      }
+      if (!signatureIncludesInstance(plateIdx, job))
+        continue;
+      ArrangeSignatureEntry e;
+      e.stableId = quint64(obj->id().id);
+      e.instanceIndex = int(ii);
+      e.plateIndex = plateIdx;
+      e.printable = inst->printable;
+      e.matrix = transformToArray(inst->get_matrix());
+      for (const Slic3r::ModelVolume *vol : obj->volumes)
+      {
+        if (!vol)
+          continue;
+        ArrangeSignatureVolume sv;
+        sv.mesh = static_cast<const void *>(vol->mesh_ptr().get());
+        sv.matrix = transformToArray(vol->get_matrix());
+        sv.type = int(vol->type());
+        e.volumes.append(sv);
+      }
+      entries.append(e);
     }
   }
   return entries;
@@ -45,7 +92,7 @@ QVector<ArrangeSignatureEntry> captureArrangeSignature(const Slic3r::Model &mode
 bool arrangeSignatureMatches(const ArrangeJob &job, const Slic3r::Model &model,
                              const PartPlateList *plateList)
 {
-  if (captureArrangeSignature(model) != job.signature)
+  if (captureArrangeSignature(model, plateList, job) != job.signature)
     return false;
   const int liveCount = plateList ? plateList->plateCount() : 0;
   if (liveCount != job.signaturePlateCount)
@@ -60,6 +107,18 @@ bool arrangeSignatureMatches(const ArrangeJob &job, const Slic3r::Model &model,
       const PartPlate *plate = plateList->plate(i);
       const char locked = (plate && plate->isLocked()) ? 1 : 0;
       if (locked != job.signaturePlateLocked.value(i, 0))
+        return false;
+    }
+    if (int(job.signaturePlateMembers.size()) != liveCount)
+      return false;
+    for (int i = 0; i < liveCount; ++i)
+    {
+      const PartPlate *plate = plateList->plate(i);
+      QList<std::pair<int, int>> live;
+      if (plate)
+        for (const auto &pair : plate->objToInstanceSet())
+          live.append(pair);
+      if (live != job.signaturePlateMembers[size_t(i)])
         return false;
     }
   }
@@ -99,10 +158,16 @@ void fillArrangeSignatureMeta(ArrangeJob &job, const PartPlateList *plateList)
   job.signaturePlateWidthMm = plateList ? plateList->plateWidth() : 0;
   job.signaturePlateDepthMm = plateList ? plateList->plateDepth() : 0;
   job.signaturePlateLocked.clear();
+  job.signaturePlateMembers.clear();
   for (int i = 0; i < job.signaturePlateCount; ++i)
   {
     const PartPlate *plate = plateList->plate(i);
     job.signaturePlateLocked.append((plate && plate->isLocked()) ? 1 : 0);
+    QList<std::pair<int, int>> members;
+    if (plate)
+      for (const auto &pair : plate->objToInstanceSet())
+        members.append(pair);
+    job.signaturePlateMembers.append(members);
   }
 }
 

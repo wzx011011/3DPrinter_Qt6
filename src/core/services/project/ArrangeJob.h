@@ -39,18 +39,36 @@ struct ArrangeItemId
   int instanceIndex = -1;
 };
 
+struct ArrangeSignatureVolume
+{
+  const void *mesh = nullptr; // shared mesh identity (no traversal)
+  std::array<double, 16> matrix{};
+  int type = 0;
+  bool operator==(const ArrangeSignatureVolume &other) const
+  {
+    return mesh == other.mesh && matrix == other.matrix && type == other.type;
+  }
+};
+
+// Exact arrange-dependency signature: stable object identity, full
+// instance matrix (sub-mm moves and scale changes count), printability,
+// plate assignment, and per-volume geometry identity (shared mesh handle
+// + exact volume matrix + type). Captured for included instances only
+// (movable + fixed obstacles of this run); unrelated edits elsewhere do
+// not stale the result.
 struct ArrangeSignatureEntry
 {
-  int objectIndex = -1;
+  quint64 stableId = 0;
   int instanceIndex = -1;
-  long long offsetX = 0;
-  long long offsetY = 0;
-  double rotationZ = 0.0;
+  int plateIndex = 0;
+  bool printable = true;
+  std::array<double, 16> matrix{};
+  QVector<ArrangeSignatureVolume> volumes;
   bool operator==(const ArrangeSignatureEntry &other) const
   {
-    return objectIndex == other.objectIndex && instanceIndex == other.instanceIndex
-        && offsetX == other.offsetX && offsetY == other.offsetY
-        && rotationZ == other.rotationZ;
+    return stableId == other.stableId && instanceIndex == other.instanceIndex
+        && plateIndex == other.plateIndex && printable == other.printable
+        && matrix == other.matrix && volumes == other.volumes;
   }
 };
 
@@ -100,12 +118,25 @@ struct ArrangePlateMeta
   int firstLayerSeqChoice = 0;
   QList<int> firstLayerSeqOrder;
   int otherLayersSeqChoice = 0;
-  struct SeqEntry { int beginLayer = 0; int endLayer = 0; QList<int> order; };
+  struct SeqEntry { int beginLayer = 0; int endLayer = 0; QList<int> order;
+    bool operator==(const SeqEntry &o) const { return beginLayer == o.beginLayer && endLayer == o.endLayer && order == o.order; } };
   QList<SeqEntry> otherEntries;
   QList<int> filamentMaps;
   int filamentMapMode = 0;
   QList<std::pair<int, int>> members;
   QList<std::pair<QString, QString>> configSerialized; // key -> serialize()
+  bool operator==(const ArrangePlateMeta &o) const
+  {
+    return present == o.present && name == o.name && locked == o.locked
+        && printable == o.printable && bedType == o.bedType
+        && printSequence == o.printSequence && spiralMode == o.spiralMode
+        && firstLayerSeqChoice == o.firstLayerSeqChoice
+        && firstLayerSeqOrder == o.firstLayerSeqOrder
+        && otherLayersSeqChoice == o.otherLayersSeqChoice
+        && otherEntries == o.otherEntries && filamentMaps == o.filamentMaps
+        && filamentMapMode == o.filamentMapMode && members == o.members
+        && configSerialized == o.configSerialized;
+  }
 };
 
 struct ArrangeSnapshotObjectMeta
@@ -169,6 +200,7 @@ struct ArrangeJob
   QVector<char> signaturePlateLocked;
   int signaturePlateWidthMm = 0;
   int signaturePlateDepthMm = 0;
+  QVector<QList<std::pair<int, int>>> signaturePlateMembers;
 
   // Captured mesh sources + plate metadata (GUI thread, values only);
   // the worker builds its temporary model from these.
@@ -226,7 +258,9 @@ ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
 // GL-facing transform mirrors; see ProjectService.h.)
 
 // Signature capture/verification + identity resolution (ArrangeCompute.cpp).
-QVector<ArrangeSignatureEntry> captureArrangeSignature(const Slic3r::Model &model);
+QVector<ArrangeSignatureEntry> captureArrangeSignature(const Slic3r::Model &model,
+                                                       const PartPlateList *plateList,
+                                                       const ArrangeJob &job);
 bool arrangeSignatureMatches(const ArrangeJob &job, const Slic3r::Model &model,
                              const PartPlateList *plateList);
 std::map<const Slic3r::ModelInstance *, ArrangeItemId> buildInstanceIdMap(

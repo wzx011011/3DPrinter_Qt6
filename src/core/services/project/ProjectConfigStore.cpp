@@ -319,6 +319,34 @@ int ProjectService::objectInstanceCount(int index) const
   return int(model_->objects[size_t(index)]->instances.size());
 }
 
+int ProjectService::addObjectInstance(int objectIndex)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)]
+      || model_->objects[size_t(objectIndex)]->instances.empty())
+    return -1;
+  Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+  Slic3r::ModelInstance *added = obj->add_instance(*obj->instances.front());
+  if (!added)
+    return -1;
+  emit projectChanged();
+  return int(obj->instances.size()) - 1;
+}
+
+bool ProjectService::removeObjectInstanceAt(int objectIndex, int instanceIndex)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)])
+    return false;
+  Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+  if (instanceIndex < 0 || size_t(instanceIndex) >= obj->instances.size()
+      || obj->instances.size() <= 1)
+    return false;
+  obj->delete_instance(size_t(instanceIndex));
+  emit projectChanged();
+  return true;
+}
+
 QString ProjectService::objectVolumeName(int objectIndex, int volumeIndex) const
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())

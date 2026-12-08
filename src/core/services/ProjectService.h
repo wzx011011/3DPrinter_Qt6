@@ -455,6 +455,12 @@ public:
   Q_INVOKABLE int objectInstanceCountForFrame(int objectIndex) const;
   /// 每个对象的实例数量（对齐上游 ModelObject::instances.size()）
   Q_INVOKABLE int objectInstanceCount(int index) const;
+  /// Append a copy of the object's first instance (fill-bed undo adjust).
+  /// Returns the new instance index or -1.
+  int addObjectInstance(int objectIndex);
+  /// Remove one instance (fill-bed undo adjust); refuses the last instance
+  /// and out-of-range indices. Model-level only, emits projectChanged.
+  bool removeObjectInstanceAt(int objectIndex, int instanceIndex);
   /// Full instance layout of an object: one 16-double row-major matrix per
   /// instance. setObjectInstanceTransforms resizes the instance list to the
   /// given layout and applies every matrix (undo/redo of instance-adding

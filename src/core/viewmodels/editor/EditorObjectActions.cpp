@@ -836,10 +836,10 @@ bool EditorViewModel::fillBedWithInstances()
   pending->job = std::move(job);
   pending->fillBed = true;
   pending->fillObjectIndex = sourceIndex;
-  pending->fillCmd = m_undoManager
-      ? new InstanceLayoutCommand(tr("Fill bed"), sourceIndex,
-                                  projectService_->objectInstanceTransforms(sourceIndex),
-                                  projectService_)
+  pending->arrangeCmd = m_undoManager
+      ? new ArrangeUndoCommand(captureArrangeEntries(projectService_),
+                               pending->job->snapshotInput.plates,
+                               pending->job->snapshotInput.currentPlateIndex, projectService_, this)
       : nullptr;
   return dispatchArrangeJob(std::move(pending));
 }
