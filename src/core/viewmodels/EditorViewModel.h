@@ -2719,6 +2719,7 @@ private:
   int m_preLoadModelCount = 0;
   QSet<int> m_selectedSourceIndices;
   QSet<QString> m_selectedInstanceKeysSet;
+  int m_primaryInstanceIndex = -1;
   QSet<QString> m_collapsedGroupKeys;
   QSet<int> m_collapsedObjectSourceIndices;
   QList<ObjectEntry> m_clipboard; ///< 剪贴板缓冲区

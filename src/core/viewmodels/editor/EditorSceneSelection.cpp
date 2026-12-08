@@ -1459,6 +1459,7 @@ void EditorViewModel::selectInstanceBySource(int sourceObjectIndex, int instance
   m_selectedVolumeIndex = -1;
   m_selectedInstanceKeysSet.clear();
   m_selectedInstanceKeysSet.insert(QStringLiteral("%1:%2").arg(sourceObjectIndex).arg(instanceIndex));
+  m_primaryInstanceIndex = instanceIndex;
   emitSelectionClusterChanged();
 }
 
@@ -1476,6 +1477,8 @@ void EditorViewModel::toggleInstanceSelectionBySource(int sourceObjectIndex, int
   {
     m_selectedInstanceKeysSet.insert(key);
   }
+  if (m_primaryInstanceIndex < 0)
+    m_primaryInstanceIndex = instanceIndex;
   if (!m_selectedInstanceKeysSet.isEmpty())
   {
     m_selectedSourceIndices.clear();

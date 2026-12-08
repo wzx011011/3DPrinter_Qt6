@@ -767,6 +767,8 @@ private slots:
   void alignParentAndPlateBehavior();
   void alignExactInstanceSelection();
   void alignReferenceBasisWorldVsObject();
+  void alignParentRotatedScaled();
+  void distributePrimaryBasisNotSortedFirst();
   void alignNonFirstInstanceUndoExact();
   void simplifyPreviewRejectsStaleWrongSelectionResult();
 
@@ -13091,6 +13093,96 @@ void ViewModelSmokeTests::alignReferenceBasisWorldVsObject()
     const double p1 = projMin(project, 1, 0, false);
     QVERIFY2(std::abs(p0 - p1) < 1.0, qPrintable(QStringLiteral("world mins must match (%1 vs %2)").arg(p0).arg(p1)));
   }
+}
+
+void ViewModelSmokeTests::alignParentRotatedScaled()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(project.addVolume(0, 0));
+  editor.rebuildAndNotify();
+  QVERIFY(project.setVolumePosition(0, 1, 15.0f, 0.0f, 0.0f));
+  QVERIFY(project.setObjectRotation(0, 0.0f, 0.0f, 45.0f));
+  QVERIFY(project.setObjectScale(0, 2.0f, 0.5f, 1.0f));
+  QVERIFY(editor.selectSourceObject(0));
+  editor.toggleVolumeSelection(0, 1);
+  editor.setCoordinatesType(1);
+  // Object-frame parent align X-min: selected volume's frame-space minX
+  // must equal parent frame minX afterward (actual vertices projection).
+  QVERIFY(editor.alignSelected(0, 0, true));
+  const auto projMin = [](ProjectService &p, int vol, bool parent) {
+    const auto *o = p.rawModel()->objects[0];
+    const auto *inst = o->instances[0];
+    const double c = std::cos(3.141592653589793 / 4.0);
+    const double s = std::sin(3.141592653589793 / 4.0);
+    double best = 1e30;
+    auto scan = [&](const Slic3r::ModelVolume *v) {
+      const auto trafo = inst->get_transformation().get_matrix() * v->get_matrix();
+      for (const auto &vv : v->mesh().its.vertices)
+      {
+        const Slic3r::Vec3d w = trafo * vv.cast<double>();
+        best = std::min(best, w.x() * c + w.y() * s);
+      }
+    };
+    if (parent) { for (const auto *v : o->volumes) if (v->is_model_part()) scan(v); }
+    else scan(o->volumes[size_t(vol)]);
+    return best;
+  };
+  const double sp = projMin(project, 1, false);
+  const double pp = projMin(project, 1, true);
+  QVERIFY2(std::abs(sp - pp) < 0.01, qPrintable(QStringLiteral("part frame min must equal parent frame min (%1 vs %2)").arg(sp).arg(pp)));
+}
+
+void ViewModelSmokeTests::distributePrimaryBasisNotSortedFirst()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(project.addObjectInstance(0) >= 0);
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  QVERIFY(project.setInstancePosition(0, 0, 0.0f, 0.0f, -20.0f));
+  QVERIFY(project.setInstancePosition(0, 1, 90.0f, 0.0f, -20.0f));
+  QVERIFY(project.setInstancePosition(1, 0, 45.0f, 0.0f, -20.0f));
+  QVERIFY(project.setObjectInstanceRotationAt(0, 1, 0.0f, 0.0f, 30.0f));
+  editor.selectInstanceBySource(0, 1);
+  editor.toggleInstanceSelectionBySource(1, 0);
+  editor.toggleInstanceSelectionBySource(0, 0);
+  editor.setCoordinatesType(1);
+  QVERIFY(editor.distributeSelected(0));
+  const auto projC = [](ProjectService &p, int obj, int inst) {
+    const auto *o = p.rawModel()->objects[size_t(obj)];
+    const auto *instance = o->instances[size_t(inst)];
+    const double c = std::cos(3.141592653589793 / 6.0);
+    const double s = std::sin(3.141592653589793 / 6.0);
+    double lo = 1e30, hi = -1e30;
+    for (const auto *v : o->volumes)
+    {
+      if (!v->is_model_part()) continue;
+      const auto trafo = instance->get_transformation().get_matrix() * v->get_matrix();
+      for (const auto &vv : v->mesh().its.vertices)
+      {
+        const Slic3r::Vec3d w = trafo * vv.cast<double>();
+        const double pr = w.x() * c + w.y() * s;
+        lo = std::min(lo, pr); hi = std::max(hi, pr);
+      }
+    }
+    return (lo + hi) / 2;
+  };
+  const double c0 = projC(project, 0, 0);
+  const double c1 = projC(project, 1, 0);
+  const double c2 = projC(project, 0, 1);
+  QVERIFY2(std::abs(c1 - (c0 + c2) / 2) < 2.0,
+           qPrintable(QStringLiteral("middle center must be midpoint in primary frame (%1 %2 %3)").arg(c0).arg(c1).arg(c2)));
 }
 
 void ViewModelSmokeTests::alignParentAndPlateBehavior()

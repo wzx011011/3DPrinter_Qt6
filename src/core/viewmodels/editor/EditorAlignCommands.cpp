@@ -161,16 +161,48 @@ bool EditorViewModel::alignSelected(int axis, int kind, bool alignParent)
     const int oi = selectedSourceObjectIndex();
     if (oi < 0 || projectService_->objectIsCut(oi)) return false;
     const int instIdx = contextInstanceIndex() >= 0 ? contextInstanceIndex() : 0;
-    const QVariantMap parent = projectService_->instanceWorldBoundingBox(oi, instIdx, -1);
-    const QVariantMap sel = projectService_->instanceWorldBoundingBox(oi, instIdx, selectedVolumeIndex());
-    if (parent.isEmpty() || sel.isEmpty()) return false;
-    const double off = coordOf(parent, mnKey, mxKey, kind) - coordOf(sel, mnKey, mxKey, kind);
-    if (std::abs(off) <= 1e-6) return true;
     const int vi = selectedVolumeIndex();
+    const bool parentCs = m_coordinatesType == 1;
+    double off = 0;
+    QVector3D worldDelta;
+    if (parentCs)
+    {
+      AlignItem probe{oi, instIdx, {}, {}};
+      const std::vector<AlignItem> probeItems{probe};
+      const auto basisP = referenceBasis(projectService_, probeItems, true);
+      const auto toFrameP = toFrameOf(basisP);
+      const QVariantMap parentF = projectService_->instanceBoundingBoxInFrame(oi, instIdx, -1, toFrameP);
+      const QVariantMap selF = projectService_->instanceBoundingBoxInFrame(oi, instIdx, vi, toFrameP);
+      if (parentF.isEmpty() || selF.isEmpty()) return false;
+      off = frameCoord(parentF, axis, kind) - frameCoord(selF, axis, kind);
+      worldDelta = worldDeltaFromFrame(basisP, axis, off);
+    }
+    else
+    {
+      const QVariantMap parent = projectService_->instanceWorldBoundingBox(oi, instIdx, -1);
+      const QVariantMap sel = projectService_->instanceWorldBoundingBox(oi, instIdx, vi);
+      if (parent.isEmpty() || sel.isEmpty()) return false;
+      off = coordOf(parent, mnKey, mxKey, kind) - coordOf(sel, mnKey, mxKey, kind);
+      worldDelta = deltaFor(glIdx, off);
+    }
+    if (std::abs(off) <= 1e-6) return true;
     auto *vcmd = new VolumeTransformCommand(oi, vi, projectService_->volumePosition(oi, vi),
                                             projectService_->volumeRotation(oi, vi),
                                             projectService_->volumeScale(oi, vi), projectService_);
-    const QVector3D np = projectService_->volumePosition(oi, vi) + deltaFor(glIdx, off);
+    // World delta -> volume local via inverse instance linear (pin translate on volume).
+    QVector3D npLocal;
+    {
+      const auto im = projectService_->objectInstanceMatrixAt(oi, instIdx);
+      Eigen::Matrix3d lin;
+      for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+          lin(r, c) = im[size_t(r * 4 + c)];
+      const Eigen::Vector3d wd(worldDelta.x(), -worldDelta.z(), worldDelta.y());
+      const Eigen::Vector3d ld = lin.inverse() * wd;
+      const QVector3D cur = projectService_->volumePosition(oi, vi);
+      npLocal = cur + QVector3D(float(ld.x()), float(ld.z()), float(-ld.y()));
+    }
+    const QVector3D np = npLocal;
     if (!projectService_->setVolumePosition(oi, vi, np.x(), np.y(), np.z()))
     {
       delete vcmd;
@@ -217,7 +249,7 @@ bool EditorViewModel::alignSelected(int axis, int kind, bool alignParent)
   if (items.empty()) return false;
   {
     const int priObj = selectedSourceObjectIndex();
-    const int priInst = contextInstanceIndex();
+    const int priInst = m_primaryInstanceIndex >= 0 ? m_primaryInstanceIndex : contextInstanceIndex();
     for (size_t i = 0; i < items.size(); ++i)
     {
       if (items[i].obj == priObj && (priInst < 0 || items[i].inst == priInst))
@@ -329,15 +361,28 @@ bool EditorViewModel::distributeSelected(int axis)
     }
   }
   if (items.size() < 3) return false;
+  {
+    const int priObj = 0;
+    const int priInst = m_primaryInstanceIndex >= 0 ? m_primaryInstanceIndex : contextInstanceIndex();
+    for (size_t i = 0; i < items.size(); ++i)
+    {
+      if (items[i].obj == priObj && (priInst < 0 || items[i].inst == priInst))
+      {
+        if (i > 0) std::rotate(items.begin(), items.begin() + long(i), items.begin() + long(i) + 1);
+        break;
+      }
+    }
+  }
   if (axis == 2)
     for (const auto &it : items)
       if (projectService_->objectAutoDrop(it.obj)) return false;
   const bool objectCsD = m_coordinatesType == 1;
+  std::array<double, 9> basisD{1, 0, 0, 0, 1, 0, 0, 0, 1};
   if (objectCsD)
   {
     std::vector<AlignItem> probe;
     for (const auto &it : items) probe.push_back({it.obj, it.inst, {}, it.pos});
-    const auto basisD = referenceBasis(projectService_, probe, true);
+    basisD = referenceBasis(projectService_, probe, true);
     const auto toFrameD = toFrameOf(basisD);
     for (auto &it : items)
     {
@@ -346,9 +391,6 @@ bool EditorViewModel::distributeSelected(int axis)
       it.mn = frameCoord(fb, axis, 0);
       it.mx = frameCoord(fb, axis, 2);
     }
-    // stash basis for delta conversion below via static thread_local-free approach:
-    // recompute at apply time (cheap, rotation-only).
-    (void)basisD;
   }
   std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.center < b.center; });
   double lo = 1e30, hi = -1e30;
@@ -368,12 +410,7 @@ bool EditorViewModel::distributeSelected(int axis)
   }
   std::vector<QVector3D> worldDeltasD;
   if (objectCsD)
-  {
-    std::vector<AlignItem> probe;
-    for (const auto &it : items) probe.push_back({it.obj, it.inst, {}, it.pos});
-    const auto basisD = referenceBasis(projectService_, probe, true);
     for (double o : offsets) worldDeltasD.push_back(worldDeltaFromFrame(basisD, axis, o));
-  }
   if (!applyInstanceMoves(this, projectService_, m_undoManager, moveItems, offsets, glIdx,
                           objectCsD ? &worldDeltasD : nullptr))
     return false;
