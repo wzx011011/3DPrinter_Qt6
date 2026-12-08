@@ -795,6 +795,7 @@ private slots:
   void brimEarsRightClickAndWheelRadius();
   void brimEarsHoverPreviewLifecycle();
   void presetRenamedFromAliasResolution();
+  void gcode3mfAllPlatesArchiveAndFailureSemantics();
   void projectDirtyDerivesFromUndoAndPresetState();
   void i18nContextAlignmentResolvesRuntimeTranslations();
   void autoOrientUndoRestoresRotation();
@@ -13878,6 +13879,145 @@ void ViewModelSmokeTests::projectDirtyDerivesFromUndoAndPresetState()
   QVERIFY(!vm.isDirty());
 #else
   QSKIP("Project dirty derivation requires HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::gcode3mfAllPlatesArchiveAndFailureSemantics()
+{
+#ifdef HAS_LIBSLIC3R
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("Gcode3mfAllPlates"));
+
+  PresetService preset;
+  ProjectService project;
+  ConfigViewModel config(&preset, &project);
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  // Two plates, each with the same real STL model, sliced for real.
+  const QString stlPath = QDir::cleanPath(
+      QStringLiteral(QT_TESTCASE_SOURCEDIR) +
+      QStringLiteral("/third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl"));
+  QVERIFY(QFileInfo::exists(stlPath));
+  {
+    QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+    QVERIFY(project.loadFile(stlPath));
+    QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  }
+  QVERIFY(editor.addPlate());
+  QVERIFY(editor.setCurrentPlateIndex(1));
+  QVERIFY(editor.addFilesToCurrentPlate(QStringList{stlPath}));
+  QCOMPARE(project.plateCount(), 2);
+
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  {
+    QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+    QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+    for (int plate = 0; plate < 2; ++plate)
+    {
+      finishedSpy.clear();
+      failedSpy.clear();
+      slice.startSlicePlate(plate);
+      QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+      QVERIFY2(failedSpy.count() == 0, "plate slice must succeed");
+    }
+  }
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.plateOutputPath(0).isEmpty()
+                               && !slice.plateOutputPath(1).isEmpty(),
+                           30000);
+  const QString plate1Gcode = slice.plateOutputPath(0);
+  const QString plate2Gcode = slice.plateOutputPath(1);
+  QVERIFY(QFileInfo::exists(plate1Gcode));
+  QVERIFY(QFileInfo::exists(plate2Gcode));
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString destPath = tempDir.filePath(QStringLiteral("all.gcode.3mf"));
+
+  QSignalSpy finishedSpy(&project, &ProjectService::gcode3mfExportFinished);
+  QVERIFY(finishedSpy.isValid());
+  QVERIFY(editor.requestExportGcode3mfAll(destPath));
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0, 60000);
+  QVERIFY2(finishedSpy.takeFirst().at(0).toBool(), "all-plates export must succeed");
+  QVERIFY(QFileInfo::exists(destPath));
+
+  // Archive audit: both plates' gcode + md5 entries, model geometry omitted.
+  mz_zip_archive archive;
+  mz_zip_zero_struct(&archive);
+  QVERIFY(Slic3r::open_zip_reader(&archive, QDir::toNativeSeparators(destPath).toStdString()));
+  QStringList entries;
+  const mz_uint count = mz_zip_reader_get_num_files(&archive);
+  for (mz_uint i = 0; i < count; ++i)
+  {
+    mz_zip_archive_file_stat stat;
+    if (mz_zip_reader_file_stat(&archive, i, &stat))
+      entries << QString::fromUtf8(stat.m_filename);
+  }
+  const auto entryBytes = [&archive](const char *name) {
+    const int idx = mz_zip_reader_locate_file(&archive, name, nullptr, 0);
+    if (idx < 0)
+      return QByteArray();
+    mz_zip_archive_file_stat stat;
+    if (!mz_zip_reader_file_stat(&archive, static_cast<mz_uint>(idx), &stat))
+      return QByteArray();
+    QByteArray bytes(static_cast<int>(stat.m_uncomp_size), Qt::Uninitialized);
+    if (!mz_zip_reader_extract_to_mem(&archive, static_cast<mz_uint>(idx), bytes.data(),
+                                      bytes.size(), 0))
+      return QByteArray();
+    return bytes;
+  };
+  QVERIFY2(entries.contains(QStringLiteral("Metadata/plate_1.gcode")), qPrintable(entries.join(QStringLiteral(","))));
+  QVERIFY2(entries.contains(QStringLiteral("Metadata/plate_2.gcode")), qPrintable(entries.join(QStringLiteral(","))));
+  QVERIFY(entries.contains(QStringLiteral("Metadata/plate_1.gcode.md5")));
+  QVERIFY(entries.contains(QStringLiteral("Metadata/plate_2.gcode.md5")));
+  QVERIFY(entries.contains(QStringLiteral("3D/3dmodel.model")));
+  bool hasMeshFile = false;
+  for (const QString &e : entries)
+    hasMeshFile = hasMeshFile || e.startsWith(QStringLiteral("3D/Objects/"));
+  QVERIFY2(!hasMeshFile, "SkipModel archive must omit per-object mesh files");
+
+  const QByteArray plate1Bytes = entryBytes("Metadata/plate_1.gcode");
+  QFile plate1File(plate1Gcode);
+  QVERIFY(plate1File.open(QIODevice::ReadOnly));
+  QCOMPARE(plate1Bytes, plate1File.readAll());
+  const QString md5Upper = QString::fromLatin1(
+      QCryptographicHash::hash(plate1Bytes, QCryptographicHash::Md5).toHex().toUpper());
+  QCOMPARE(QString::fromUtf8(entryBytes("Metadata/plate_1.gcode.md5")), md5Upper);
+  Slic3r::close_zip_reader(&archive);
+
+  // Failure: unwritable destination reports failure and leaves nothing behind.
+  const QString badDest = tempDir.filePath(QStringLiteral("no_such_dir/out.gcode.3mf"));
+  QVERIFY(editor.requestExportGcode3mfAll(badDest));
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0, 60000);
+  QVERIFY(!finishedSpy.takeFirst().at(0).toBool());
+  QVERIFY(!QFileInfo::exists(badDest));
+  QVERIFY(!QFileInfo::exists(badDest + QStringLiteral(".tmp")));
+
+  // Cancel: dispatch then cancel immediately — either a complete valid
+  // archive or no archive at all, never a partial file.
+  const QString cancelDest = tempDir.filePath(QStringLiteral("cancel.gcode.3mf"));
+  QVERIFY(editor.requestExportGcode3mfAll(cancelDest));
+  editor.cancelExportGcode3mf();
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0, 60000);
+  const bool cancelOk = finishedSpy.takeFirst().at(0).toBool();
+  if (cancelOk)
+  {
+    mz_zip_archive verify;
+    mz_zip_zero_struct(&verify);
+    QVERIFY(Slic3r::open_zip_reader(&verify, QDir::toNativeSeparators(cancelDest).toStdString()));
+    Slic3r::close_zip_reader(&verify);
+  }
+  else
+  {
+    QVERIFY2(!QFileInfo::exists(cancelDest), "cancelled export must not leave a partial archive");
+    QVERIFY2(!QFileInfo::exists(cancelDest + QStringLiteral(".tmp")),
+             "cancelled export must clean its temp staging file");
+  }
+#else
+  QSKIP("All-plates G-code 3MF requires HAS_LIBSLIC3R");
 #endif
 }
 

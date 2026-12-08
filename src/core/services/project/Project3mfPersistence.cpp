@@ -164,98 +164,208 @@ void ProjectService::cancelLoad()
   activeCancelFlag_->store(true);
 }
 
-bool ProjectService::exportGcode3mf(int plateIndex, const QString &destPath,
-                                        const QString &gcodeSourcePath)
+// Builds the export payload on the GUI thread: shared writer snapshot plus
+// the upstream sliced-file strategy (Silence|SplitModel|WithGcode|
+// SkipModel, Plater::export_gcode_3mf) and per-plate gcode assignments.
+// plateIndex -2 (PLATE_ALL_IDX, PartPlate.hpp:57) exports every ready plate
+// present in gcodeByPlate; a single index exports exactly that plate.
+// Mirrors upstream readiness: a plate contributes gcode only when its
+// sliced file exists (the engine then also emits plate_N.gcode.md5).
+bool ProjectService::prepareGcode3mfPayload(int plateIndex,
+                            const QMap<int, QString> &gcodeByPlate, const QString &destPath,
+                            const std::shared_ptr<std::atomic_bool> &cancel,
+                            std::shared_ptr<OWzx::ProjectInternal::ProjectSavePayload> &out, QString &error)
 {
+  if (!model_)
+  {
+    error = tr("No model to export");
+    return false;
+  }
   if (destPath.isEmpty())
   {
-    lastError_ = tr("Export path is empty");
+    error = tr("Export path is empty");
     return false;
   }
-  // B3 (upstream is_slice_result_ready_for_export, PartPlate.hpp:437): the
-  // plate must hold a valid slice result with printable, fully-placed
-  // instances before its sliced data may be exported.
-  const OWzx::PartPlate *exportPlate =
-      m_plateList ? m_plateList->plate(plateIndex) : nullptr;
-  if (!exportPlate || !exportPlate->isSliceResultReadyForExport())
+  const auto plateReadyWithGcode = [&](int idx) {
+    const OWzx::PartPlate *plate = m_plateList ? m_plateList->plate(idx) : nullptr;
+    if (!plate || !plate->isSliceResultReadyForExport())
+      return false;
+    const QString src = gcodeByPlate.value(idx);
+    QFileInfo fi(src);
+    return !src.isEmpty() && fi.exists() && fi.size() > 0;
+  };
+  QSet<int> exportedPlates;
+  if (plateIndex >= 0)
   {
-    lastError_ = tr("Plate %1 has no export-ready sliced result")
-                     .arg(plateIndex + 1);
-    return false;
+    if (!plateReadyWithGcode(plateIndex))
+    {
+      error = tr("Plate %1 has no export-ready sliced result").arg(plateIndex + 1);
+      return false;
+    }
+    exportedPlates.insert(plateIndex);
   }
-  QFile gcodeFile(gcodeSourcePath);
-  if (!gcodeFile.exists() || !gcodeFile.open(QIODevice::ReadOnly))
+  else
   {
-    lastError_ = tr("Sliced G-code not available: %1").arg(gcodeSourcePath);
-    return false;
-  }
-  const QByteArray gcodeBytes = gcodeFile.readAll();
-  gcodeFile.close();
-  if (gcodeBytes.isEmpty())
-  {
-    lastError_ = tr("Sliced G-code is empty");
-    return false;
-  }
-  if (plateIndex < 0)
-  {
-    lastError_ = tr("Invalid plate index");
-    return false;
-  }
-
-  // 1. Plate 3MF payload via the shared writer (upstream embeds the plate
-  //    model block through export_3mf, Plater.cpp:11562).
-  QTemporaryDir tempDir(QDir::temp().filePath(QStringLiteral("owzx-gcode3mf-XXXXXX")));
-  if (!tempDir.isValid())
-  {
-    lastError_ = tr("Unable to create temp directory");
-    return false;
-  }
-  const QString plate3mfPath = tempDir.filePath(QStringLiteral("plate.3mf"));
-  if (!storeProject3mf(plate3mfPath))
-    return false;
-
-  // 2. Copy every 3MF entry into the destination and append the G-code entry
-  //    (upstream entry name: Metadata/plate_{plateIndex+1}.gcode).
-  mz_zip_archive source;
-  mz_zip_zero_struct(&source);
-  if (!Slic3r::open_zip_reader(&source, QDir::toNativeSeparators(plate3mfPath).toStdString()))
-  {
-    lastError_ = tr("Unable to read the plate 3MF payload");
-    return false;
+    const int count = m_plateList ? m_plateList->plateCount() : 0;
+    for (int i = 0; i < count; ++i)
+      if (plateReadyWithGcode(i))
+        exportedPlates.insert(i);
+    if (exportedPlates.isEmpty())
+    {
+      error = tr("No export-ready sliced plate");
+      return false;
+    }
   }
 
-  mz_zip_archive target;
-  mz_zip_zero_struct(&target);
-  if (!Slic3r::open_zip_writer(&target, QDir::toNativeSeparators(destPath).toStdString()))
+  out = std::make_shared<ProjectSavePayload>();
+  if (!buildProjectSavePayload(model_, m_plateList.get(), m_projectConfigOverlay,
+                               m_projectEmbeddedPresets, destPath, *out))
   {
-    Slic3r::close_zip_reader(&source);
-    lastError_ = tr("Unable to write %1").arg(destPath);
+    error = tr("Unable to prepare the sliced-file archive");
     return false;
   }
-
-  bool ok = true;
-  const mz_uint fileCount = mz_zip_reader_get_num_files(&source);
-  for (mz_uint index = 0; ok && index < fileCount; ++index)
-    ok = mz_zip_writer_add_from_zip_reader(&target, &source, index);
-
-  const std::string gcodeEntry = "Metadata/plate_" + std::to_string(plateIndex + 1) + ".gcode";
-  if (ok)
-    ok = mz_zip_writer_add_mem(&target, gcodeEntry.c_str(), gcodeBytes.constData(),
-                               static_cast<size_t>(gcodeBytes.size()), MZ_DEFAULT_COMPRESSION);
-  if (ok)
-    ok = mz_zip_writer_finalize_archive(&target);
-
-  Slic3r::close_zip_writer(&target);
-  Slic3r::close_zip_reader(&source);
-
-  if (!ok)
+  // The slice-info writer dereferences these keys unconditionally
+  // (bbs_3mf.cpp _add_slice_info_config_file_to_archive); a bare overlay
+  // (no ConfigViewModel merged preset) would null-deref. Fill defaults.
+  for (const char *key : {"extruder_type", "nozzle_volume_type", "filament_map",
+                          "gcode_flavor", "timelapse_type", "nozzle_diameter"})
   {
-    QFile::remove(destPath);
-    lastError_ = tr("Unable to assemble the sliced-file archive");
-    return false;
+    if (!out->overlayConfig.has(key))
+    {
+      if (const Slic3r::ConfigOptionDef *def = Slic3r::print_config_def.get(key))
+        out->overlayConfig.set_key_value(key, def->create_default_option());
+    }
+  }
+  out->params.strategy = static_cast<Slic3r::SaveStrategy>(
+      static_cast<unsigned int>(Slic3r::SaveStrategy::Silence)
+      | static_cast<unsigned int>(Slic3r::SaveStrategy::SplitModel)
+      | static_cast<unsigned int>(Slic3r::SaveStrategy::WithGcode)
+      | static_cast<unsigned int>(Slic3r::SaveStrategy::SkipModel));
+  out->params.export_plate_idx = plateIndex;
+  for (Slic3r::PlateData *pd : out->plateData)
+  {
+    if (!pd || !exportedPlates.contains(pd->plate_index))
+      continue;
+    pd->gcode_file = gcodeByPlate.value(pd->plate_index).toStdString();
+    pd->is_sliced_valid = true;
+  }
+  if (cancel)
+  {
+    out->params.proFn = [cancel](int /*stage*/, int /*current*/, int /*total*/, bool &cbCancel) {
+      if (cancel->load())
+        cbCancel = true;
+    };
   }
   return true;
 }
+
+bool ProjectService::exportGcode3mf(int plateIndex, const QString &destPath,
+                                    const QString &gcodeSourcePath)
+{
+  QMap<int, QString> byPlate;
+  byPlate.insert(plateIndex, gcodeSourcePath);
+  auto payload = std::make_shared<ProjectSavePayload>();
+  QString error;
+  if (!prepareGcode3mfPayload(plateIndex, byPlate, destPath,
+                              nullptr, payload, error))
+  {
+    lastError_ = error;
+    return false;
+  }
+  QString errText;
+  bool ok = false;
+  try
+  {
+    ok = runStoreBbs3mf(*payload, errText);
+  }
+  catch (const std::exception &ex)
+  {
+    errText = tr("3MF 保存异常: %1").arg(QString::fromLatin1(ex.what()));
+  }
+  catch (...)
+  {
+    errText = tr("3MF 保存异常");
+  }
+  if (!ok)
+  {
+    QFile::remove(destPath + QStringLiteral(".tmp"));
+    lastError_ = errText.isEmpty() ? tr("Unable to assemble the sliced-file archive") : errText;
+    return false;
+  }
+  lastError_.clear();
+  return true;
+}
+
+bool ProjectService::exportGcode3mfAsync(int plateIndex, const QString &destPath,
+                                         const QMap<int, QString> &gcodeByPlate)
+{
+  if (m_exportingGcode3mf)
+  {
+    lastError_ = tr("Sliced-file export already in progress");
+    return false;
+  }
+  auto payload = std::make_shared<ProjectSavePayload>();
+  auto cancel = std::make_shared<std::atomic_bool>(false);
+  QString error;
+  if (!prepareGcode3mfPayload(plateIndex, gcodeByPlate, destPath,
+                              cancel, payload, error))
+  {
+    lastError_ = error;
+    return false;
+  }
+  m_gcode3mfCancel = cancel;
+  m_exportingGcode3mf = true;
+  emit gcode3mfExportingChanged();
+
+  const QPointer<ProjectService> receiver(this);
+  (void)QtConcurrent::run([receiver, payload, destPath, cancel]() {
+    QString errText;
+    bool ok = false;
+    try
+    {
+      ok = runStoreBbs3mf(*payload, errText);
+    }
+    catch (const std::exception &ex)
+    {
+      ok = false;
+      errText = ProjectService::tr("3MF 保存异常: %1").arg(QString::fromLatin1(ex.what()));
+    }
+    catch (...)
+    {
+      ok = false;
+      errText = ProjectService::tr("3MF 保存异常");
+    }
+    if (cancel->load())
+    {
+      ok = false;
+      errText = ProjectService::tr("Sliced-file export cancelled");
+    }
+    if (!ok)
+      QFile::remove(destPath + QStringLiteral(".tmp"));  // engine tmp staging
+    if (!receiver)
+      return;
+    QMetaObject::invokeMethod(receiver, [receiver, ok, destPath, errText]() {
+      if (!receiver)
+        return;
+      receiver->m_exportingGcode3mf = false;
+      receiver->m_gcode3mfCancel.reset();
+      emit receiver->gcode3mfExportingChanged();
+      if (!ok)
+        receiver->lastError_ = errText;
+      else
+        receiver->lastError_.clear();
+      emit receiver->gcode3mfExportFinished(ok, destPath, errText);
+    }, Qt::QueuedConnection);
+  });
+  return true;
+}
+
+void ProjectService::cancelGcode3mfExport()
+{
+  if (m_gcode3mfCancel)
+    m_gcode3mfCancel->store(true);
+}
+
 
 // Phase 112 (MEASURE-01): per-volume ITS accessor. See the ownership contract
 // in ProjectService.h (MI-02/MI-03/MI-04/MI-05/MI-06). Shallow-share via

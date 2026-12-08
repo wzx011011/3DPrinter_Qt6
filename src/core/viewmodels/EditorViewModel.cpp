@@ -1137,6 +1137,9 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
   // activePlateObjectIndices) and the selection (ensureValidObjectSelection
   // mutates the selected set silently), so the relay emits the plate and the
   // selection clusters together.
+  connect(projectService_, &ProjectService::gcode3mfExportFinished, this,
+          &EditorViewModel::onGcode3mfExportFinished);
+
   connect(projectService_, &ProjectService::plateSelectionChanged, this, [this]()
           {
         if (sliceService_ && projectService_)

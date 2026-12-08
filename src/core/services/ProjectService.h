@@ -22,6 +22,10 @@ struct ArrangeJob;
 struct ArrangeOutcome;
 struct ArrangeApplyResult;
 }  // namespace OWzx
+namespace OWzx::ProjectInternal
+{
+struct ProjectSavePayload;
+}  // namespace OWzx::ProjectInternal
 
 // Phase 112 (MEASURE-01): indexed_triangle_set lives at GLOBAL scope in
 // libslic3r (forward-declared before `namespace Slic3r` at Measure.hpp:9 and
@@ -1095,6 +1099,23 @@ public:
   /// writer failure (lastError_ carries the reason).
   Q_INVOKABLE bool exportGcode3mf(int plateIndex, const QString &destPath,
                                   const QString &gcodeSourcePath);
+  /// AU-gcode3mf: async sliced-file archive (upstream Plater::export_gcode_3mf
+  /// with PLATE_ALL_IDX=-2 for all plates). plateIndex>=0 exports that plate;
+  /// -2 exports every export-ready plate present in gcodeByPlate. The write
+  /// runs on a worker from a GUI-thread snapshot (SkipModel archive: gcode +
+  /// md5 entries, no mesh files); the engine writes dest+".tmp" and renames,
+  /// so failures/cancel never corrupt an existing dest file. Completion
+  /// arrives via gcode3mfExportFinished.
+  Q_INVOKABLE bool exportGcode3mfAsync(int plateIndex, const QString &destPath,
+                                       const QMap<int, QString> &gcodeByPlate);
+private:
+  bool prepareGcode3mfPayload(int plateIndex, const QMap<int, QString> &gcodeByPlate,
+                              const QString &destPath,
+                              const std::shared_ptr<std::atomic_bool> &cancel,
+                              std::shared_ptr<OWzx::ProjectInternal::ProjectSavePayload> &outPayload, QString &error);
+public:
+  Q_INVOKABLE void cancelGcode3mfExport();
+  Q_INVOKABLE bool isExportingGcode3mf() const { return m_exportingGcode3mf; }
   /// 加载项目元数据（对齐上游 Plater::load_project，Mock 模式从 JSON 恢复）
   Q_INVOKABLE bool loadProject(const QString &filePath);
   /// 保存项目元数据（对齐上游 MainFrame::do_save / Plater::save_project）
@@ -1243,6 +1264,8 @@ signals:
   /// applied the saveProject/saveProjectAs bookkeeping (sourceFilePath_ /
   /// currentProjectPath_ / projectName_) and emitted projectChanged.
   void saveFinished(bool success, const QString &filePath, const QString &error);
+  void gcode3mfExportFinished(bool success, const QString &filePath, const QString &error);
+  void gcode3mfExportingChanged();
   /// U8: async auto-backup snapshot settled (writeProjectSnapshotAsync).
   /// Emitted on the GUI thread; error carries the failure reason (empty on
   /// success). Snapshot outcomes never touch project bookkeeping.
@@ -1327,6 +1350,8 @@ private:
   /// the GUI thread (set in startAsyncSave, cleared in the delivery lambda),
   /// so no atomicity is required; the worker never touches it.
   bool saving_ = false;
+  bool m_exportingGcode3mf = false;
+  std::shared_ptr<std::atomic_bool> m_gcode3mfCancel;
   bool m_lastImportMergedIntoScene = false;
   /// R-P0.4: OWzx plate filament-state sidecar shared by saveProject and
   /// saveProjectAs so every save path writes the identical project payload.

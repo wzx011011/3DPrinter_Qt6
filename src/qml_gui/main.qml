@@ -73,6 +73,7 @@ ApplicationWindow {
     property string pendingGuardAction: ""
     property string pendingOpenPath: ""
     property bool openDialogGuardApproved: false
+    property bool gcode3mfExportAll: false  // AU-gcode3mf: dialog mode (single vs all plates)
     // AU-dirty guard flow (upstream Plater::close_with_confirm): tri-state
     // remembered choice (Backend.dirtyProjectChoice 0=ask/1=save/2=discard).
     property bool guardSaveInFlight: false
@@ -347,8 +348,12 @@ ApplicationWindow {
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("切片文件 (*.gcode.3mf)")]
         onAccepted: {
-            if (Backend.editorViewModel)
-                Backend.editorViewModel.requestExportGcode3mf(selectedFile.toString())
+            if (Backend.editorViewModel) {
+                if (root.gcode3mfExportAll)
+                    Backend.editorViewModel.requestExportGcode3mfAll(selectedFile.toString())
+                else
+                    Backend.editorViewModel.requestExportGcode3mf(selectedFile.toString())
+            }
         }
         }
     }
@@ -839,6 +844,7 @@ ApplicationWindow {
         sequence: "Ctrl+G"
         enabled: Backend.editorViewModel && Backend.editorViewModel.canExportGCode
         onActivated: {
+            root.gcode3mfExportAll = false
             exportGcode3mfDialog.setProp("currentFile", defaultSlicedFileUrl())
             exportGcode3mfDialog.open()
         }
@@ -1072,6 +1078,12 @@ ApplicationWindow {
                 onImportConfigsRequested: importConfigsDialog.open()
                 // Phase 237 (VIEW-06): export plate sliced file (.gcode.3mf).
                 onExportSlicedFileRequested: {
+                    root.gcode3mfExportAll = false
+                    exportGcode3mfDialog.setProp("currentFile", defaultSlicedFileUrl())
+                    exportGcode3mfDialog.open()
+                }
+                onExportAllGcode3mfRequested: {
+                    root.gcode3mfExportAll = true
                     exportGcode3mfDialog.setProp("currentFile", defaultSlicedFileUrl())
                     exportGcode3mfDialog.open()
                 }

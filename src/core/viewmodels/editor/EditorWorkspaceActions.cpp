@@ -200,42 +200,91 @@ double EditorViewModel::scaleSelectionToFitBed()
   return s;
 }
 
-// Phase 237 (VIEW-06): export the current plate's sliced G-code + 3MF block
-// as *.gcode.3mf (upstream Plater::export_gcode_3mf, Plater.cpp:11499-11573).
-bool EditorViewModel::requestExportGcode3mf(const QString &targetPath)
+// Phase 237 (VIEW-06) + AU-gcode3mf: export sliced G-code as *.gcode.3mf
+// (upstream Plater::export_gcode_3mf, Plater.cpp:19612). Single-plate and
+// all-plates (PLATE_ALL_IDX) share the async service dispatch; the write
+// runs on the service worker from a GUI-thread payload snapshot and the
+// terminal outcome lands in onGcode3mfExportFinished.
+bool EditorViewModel::dispatchGcode3mfExport(int plateIndex, const QString &targetPath)
 {
-  if (!projectService_ || !sliceService_)
+  if (!projectService_ || !sliceService_ || m_gcode3mfExporting)
     return false;
-  if (!canExportGCode())
-  {
-    statusText_ = exportActionHint();
-    emit stateChanged();
-    return false;
-  }
   QUrl url(targetPath);
   QString localPath = url.isLocalFile() ? url.toLocalFile() : targetPath;
   if (localPath.isEmpty())
     return false;
   // Upstream appends the .3mf suffix when the picked path lacks it
-  // (Plater.cpp:11546-11547); the sliced-file convention is *.gcode.3mf.
+  // (Plater.cpp:19658-19660); the sliced-file convention is *.gcode.3mf.
   if (!localPath.endsWith(QStringLiteral(".gcode.3mf"), Qt::CaseInsensitive)
       && !localPath.endsWith(QStringLiteral(".3mf"), Qt::CaseInsensitive))
     localPath += QStringLiteral(".gcode.3mf");
   else if (localPath.endsWith(QStringLiteral(".gcode"), Qt::CaseInsensitive))
     localPath += QStringLiteral(".3mf");
 
-  const int plate = currentPlateIndex();
-  const QString gcodeSource = sliceService_->plateOutputPath(plate);
-  // U4: the sliced-file container write (G-code + 3mf, potentially hundreds
-  // of MB) runs inline on the GUI thread -- same central busy-cursor state as
-  // exportModel; the async SliceService export worker covers itself through
-  // its exportBusy() state.
-  const SyncBusyScope busy(this, &EditorViewModel::m_exporting);
-  const bool ok = projectService_->exportGcode3mf(plate, localPath, gcodeSource);
-  statusText_ = ok ? tr("Sliced file exported: %1").arg(QFileInfo(localPath).fileName())
-                   : projectService_->lastError();
+  QMap<int, QString> gcodeByPlate;
+  if (plateIndex >= 0)
+  {
+    if (!canExportGCode())
+    {
+      statusText_ = exportActionHint();
+      emit stateChanged();
+      return false;
+    }
+    gcodeByPlate.insert(plateIndex, sliceService_->plateOutputPath(plateIndex));
+  }
+  else
+  {
+    for (int i = 0; i < plateCount(); ++i)
+    {
+      const QString path = sliceService_->plateOutputPath(i);
+      if (!path.isEmpty() && QFileInfo::exists(path))
+        gcodeByPlate.insert(i, path);
+    }
+    if (gcodeByPlate.isEmpty())
+    {
+      statusText_ = exportActionHint();
+      emit stateChanged();
+      return false;
+    }
+  }
+  if (!projectService_->exportGcode3mfAsync(plateIndex, localPath, gcodeByPlate))
+  {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  m_gcode3mfExporting = true;
+  emit gcode3mfExportingChanged();
+  statusText_ = tr("Exporting sliced file: %1").arg(QFileInfo(localPath).fileName());
   emit stateChanged();
-  return ok;
+  return true;
+}
+
+bool EditorViewModel::requestExportGcode3mf(const QString &targetPath)
+{
+  return dispatchGcode3mfExport(currentPlateIndex(), targetPath);
+}
+
+bool EditorViewModel::requestExportGcode3mfAll(const QString &targetPath)
+{
+  return dispatchGcode3mfExport(-2 /*PLATE_ALL_IDX*/, targetPath);
+}
+
+void EditorViewModel::cancelExportGcode3mf()
+{
+  if (projectService_)
+    projectService_->cancelGcode3mfExport();
+}
+
+void EditorViewModel::onGcode3mfExportFinished(bool success, const QString &filePath,
+                                               const QString &error)
+{
+  m_gcode3mfExporting = false;
+  emit gcode3mfExportingChanged();
+  statusText_ = success
+      ? tr("Sliced file exported: %1").arg(QFileInfo(filePath).fileName())
+      : (error.isEmpty() ? projectService_->lastError() : error);
+  emit stateChanged();
 }
 
 int EditorViewModel::checkObjectsOutsideBed()

@@ -605,6 +605,21 @@ Item {
                         prepareContextMenus.openResolved(family, popupX, popupY)
                 }
 
+        // AU-gcode3mf: sliced-file export in flight -> cancel affordance
+        // (the worker checks the shared cancel flag at stage boundaries).
+        CxButton {
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: Theme.insetMD
+            anchors.bottomMargin: Theme.insetMD
+            text: qsTr("取消导出")
+            compact: true
+            cxStyle: CxButton.Style.Secondary
+            visible: root.editorVm && root.editorVm.gcode3mfExporting
+            z: 96
+            onClicked: if (root.editorVm) root.editorVm.cancelExportGcode3mf()
+        }
+
         // ── 视口告警覆盖层（对齐上游 EWarning / Plater::_set_warning_notification）──
         Rectangle {
             anchors.bottom: parent.bottom

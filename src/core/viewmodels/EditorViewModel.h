@@ -1900,6 +1900,8 @@ private:
   };
   bool dispatchArrangeJob(std::unique_ptr<PendingArrange> pending);
   void onArrangeFinished();
+  void onGcode3mfExportFinished(bool success, const QString &filePath, const QString &error);
+  bool dispatchGcode3mfExport(int plateIndex, const QString &targetPath);
   void setArranging(bool value);
 public:
   bool arrangeAvoidCalibration() const;
@@ -2072,6 +2074,11 @@ public:
   /// when missing (upstream appends .3mf the same way, Plater.cpp:11546
   /// -11547). Returns false when no valid slice result exists.
   Q_INVOKABLE bool requestExportGcode3mf(const QString &targetPath);
+  /// AU-gcode3mf: all-plates sliced-file archive (upstream export_all=true).
+  Q_INVOKABLE bool requestExportGcode3mfAll(const QString &targetPath);
+  bool gcode3mfExporting() const { return m_gcode3mfExporting; }
+  Q_INVOKABLE void cancelExportGcode3mf();
+  Q_PROPERTY(bool gcode3mfExporting READ gcode3mfExporting NOTIFY gcode3mfExportingChanged)
   // Phase 236 (DLG-03): RecenterDialog plumbing (upstream
   // Plater::priv::update_undo_redo_gui / RecenterDialog). Re-runs the
   // outside-bed detection against the real bed Q_PROPERTYs and returns the
@@ -2356,6 +2363,7 @@ signals:
   void sliceProgressChanged();
   void sceneTopologyChanged();
   void busyStateChanged();
+  void gcode3mfExportingChanged();
   void paintDataChanged();
   // Phase B fine-grained domain signals replacing catch-all NOTIFY stateChanged.
   void workspaceStatusChanged();
@@ -2744,6 +2752,7 @@ private:
   bool m_importing = false;
   bool m_arranging = false;
   bool m_exporting = false;
+  bool m_gcode3mfExporting = false;  // AU-gcode3mf async sliced-file write
   //@}
   // AU-1: in-flight background arrangement (single flight). The job holds
   // polygon copies + a full-model signature; computeArrangeJob runs on a
