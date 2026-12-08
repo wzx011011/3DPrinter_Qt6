@@ -1166,6 +1166,12 @@ public:
   /// Plater.cpp:2738-2767). Thin sibling of addFilesToContextPlate that
   /// targets currentPlateIndex instead of the context-menu plate.
   Q_INVOKABLE bool addFilesToCurrentPlate(const QStringList &filePaths);
+  /// AU-grouping: multi-file import with the upstream grouping decision
+  /// applied (singleObject = convert to one multi-part object; autoDrop
+  /// drops instances to the bed, else authored Z is preserved). One
+  /// "Import" undo entry; bad files are skipped and reported in statusText.
+  Q_INVOKABLE bool addFilesToCurrentPlateGrouped(const QStringList &filePaths, bool singleObject,
+                                                 bool autoDrop);
   Q_INVOKABLE bool addHandyModelToContextPlate(const QString &modelId);
   Q_INVOKABLE bool replaceAllOnContextPlate(const QStringList &filePaths);
   Q_INVOKABLE bool dropSelectedObjectsToBed();
@@ -2444,6 +2450,9 @@ signals:
   /// U13: the zip-archive import sequence started by importArchiveEntries
   /// finished — imported of requested entries loaded successfully.
   void archiveImportFinished(int imported, int requested);
+  /// AU-grouping: archive multi-entry import awaits the QML grouping
+  /// decision (extracted file paths, temp dirs kept alive by the caller).
+  void importGroupingRequested(const QStringList &filePaths);
 
 private:
   void refreshMeshCacheAndFitHint();

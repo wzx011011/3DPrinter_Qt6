@@ -886,6 +886,15 @@ public:
                      bool drcFormat);
   /// Import model files into one explicit plate without changing other plates.
   bool addFilesToPlate(int plateIndex, const QStringList &filePaths);
+  /// AU-grouping: tolerant multi-file import with the upstream grouping
+  /// decision applied (Plater::load_files ask_multi): asSingleMultipart
+  /// merges all loaded objects via Model::convert_multipart_object;
+  /// autoDrop drops each resulting instance to the bed (else authored Z is
+  /// kept). Bad files are skipped and counted; returns false only when
+  /// nothing importable remains.
+  bool addFilesToPlateGrouped(int plateIndex, const QStringList &filePaths,
+                              bool asSingleMultipart, bool autoDrop,
+                              int *importedFileCount, int *skippedFileCount);
   /// FB-R7-01 (P0): append an already-parsed plain model's objects onto the
   /// current plate (centered on it, addFilesToPlate semantics) instead of
   /// replacing the whole project. Used by loadFile when the project already
@@ -1109,6 +1118,11 @@ public:
   Q_INVOKABLE bool exportGcode3mfAsync(int plateIndex, const QString &destPath,
                                        const QMap<int, QString> &gcodeByPlate);
 private:
+  bool loadImportModels(const QStringList &filePaths, bool failFast,
+                        QList<Slic3r::Model> &outModels, QStringList &outLoadedPaths,
+                        QStringList &outErrors, int &cancelledCount);
+  bool appendImportedModels(int plateIndex, QList<Slic3r::Model> &importedModels,
+                            const QString &firstLoadedPath, bool applyAutoDrop, bool autoDrop);
   bool prepareGcode3mfPayload(int plateIndex, const QMap<int, QString> &gcodeByPlate,
                               const QString &destPath,
                               const std::shared_ptr<std::atomic_bool> &cancel,

@@ -508,6 +508,47 @@ bool EditorViewModel::importArchiveEntries(const QString &archivePath, const QSt
     emit stateChanged();
     return false;
   }
+  // AU-grouping: a multi-entry archive with no .3mf/.amf member takes the
+  // upstream ask_multi path (Plater::load_files over the extracted set):
+  // extract everything first, then let the QML decision drive one grouped
+  // import. Temp dirs are intentionally leaked (async readers may still
+  // hold them; the OS reclaims /tmp).
+  {
+    bool hasProjectFile = false;
+    bool hasStepFile = false;
+    for (const QString &entry : entries)
+    {
+      const QString suffix = QFileInfo(entry).suffix().toLower();
+      if (suffix == QStringLiteral("3mf") || suffix == QStringLiteral("amf"))
+        hasProjectFile = true;
+      if (suffix == QStringLiteral("step") || suffix == QStringLiteral("stp"))
+        hasStepFile = true;
+    }
+    // STEP entries keep the sequential flow: their StepMeshDialog prompt
+    // fires during the per-entry load (cancel stops the sequence), which a
+    // pre-extraction grouping decision would break. Grouping applies to
+    // STEP-free multi-entry archives only (recorded boundary).
+    if (entries.size() > 1 && !hasProjectFile && !hasStepFile)
+    {
+      QStringList extractedPaths;
+      for (const QString &entry : entries)
+      {
+        QTemporaryDir tempDir(QDir::temp().filePath(QStringLiteral("owzx-archive-XXXXXX")));
+        tempDir.setAutoRemove(false);
+        if (!tempDir.isValid())
+          continue;
+        const QString extracted =
+            projectService_->extractArchiveEntry(archivePath, entry, tempDir.path());
+        if (!extracted.isEmpty())
+          extractedPaths.append(extracted);
+      }
+      if (!extractedPaths.isEmpty())
+      {
+        emit importGroupingRequested(extractedPaths);
+        return true;
+      }
+    }
+  }
   m_archiveImportActive = true;
   m_archiveImportArchivePath = archivePath;
   m_archiveImportPendingEntries = entries;

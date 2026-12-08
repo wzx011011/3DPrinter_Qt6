@@ -798,6 +798,7 @@ private slots:
   void gcode3mfAllPlatesArchiveAndFailureSemantics();
   void sliceDataCacheExportLoadMultiPlate();
   void project3mfCopyExportPreservesIdentity();
+  void multiFileImportGroupingModes();
   void projectDirtyDerivesFromUndoAndPresetState();
   void i18nContextAlignmentResolvesRuntimeTranslations();
   void autoOrientUndoRestoresRotation();
@@ -14173,7 +14174,6 @@ void ViewModelSmokeTests::sliceDataCacheExportLoadMultiPlate()
     QFile dbg(cacheDir + QStringLiteral("/2/") + plate2Jsons.first());
     QVERIFY(dbg.open(QIODevice::ReadOnly));
     const QByteArray head = dbg.readAll().left(300);
-    qWarning("[DBDBG] plate2 json head: %s", head.constData());
     QVERIFY2(head.contains("\"layers\""), "plate2 cache json must be an object with layers");
   }
   // Non-zero z triples (sloped-path shape) must load as a HIT with XY
@@ -14266,6 +14266,138 @@ void ViewModelSmokeTests::sliceDataCacheExportLoadMultiPlate()
              "malformed cache must fall back (slicing steps present)");
 #else
   QSKIP("Cached slice data requires HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::multiFileImportGroupingModes()
+{
+#ifdef HAS_LIBSLIC3R
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("MultiFileGrouping"));
+  ScopedSettingsSnapshot selectionSnapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  selectionSnapshot.clear();
+
+  // Two authored cubes: A centered at origin, B shifted +30mm in x. Both are
+  // uncentered on the bed (min z = -10mm in file coordinates), which is what
+  // makes auto-drop observable.
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const auto writeCube = [&tempDir](const QString &name, float xOff, float zOff = 0.0f) {
+    indexed_triangle_set its = Slic3r::its_make_cube(20, 20, 20);
+    for (Slic3r::Vec3f &v : its.vertices)
+    {
+      v.x() += xOff;
+      v.z() += zOff;
+    }
+    Slic3r::TriangleMesh mesh(its);
+    const QString path = tempDir.filePath(name);
+    return Slic3r::store_stl(path.toStdString().c_str(), &mesh, true) ? path : QString();
+  };
+  const QString fileA = writeCube(QStringLiteral("cube_a.stl"), 0.0f);
+  // B authored 20mm BELOW the bed plane: distinguishes no-drop (authored Z
+  // restored by convert) from auto-drop (landed at z=0).
+  const QString fileB = writeCube(QStringLiteral("cube_b.stl"), 30.0f, -20.0f);
+  QVERIFY(!fileA.isEmpty() && !fileB.isEmpty());
+
+  struct Stack
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config;
+    SliceService slice;
+    EditorViewModel editor;
+    UndoRedoManager undo;
+    Stack()
+        : config(&preset, &project), slice(&project), editor(&project, &slice)
+    {
+      editor.setConfigViewModel(&config);
+      editor.setUndoRedoManager(&undo);
+    }
+  };
+
+  // 1) Separate objects, no auto-drop: authored Z kept, relative XY kept.
+  {
+    Stack s;
+    QVERIFY(s.editor.addFilesToCurrentPlateGrouped({fileA, fileB}, false, false));
+    QCOMPARE(s.project.modelCount(), 2);
+    const QVector3D pa = s.project.objectPosition(0);
+    const QVector3D pb = s.project.objectPosition(1);
+    // libslic3r STL import centers each file's geometry on its own origin
+    // (ModelObject::add_volume modify_to_center_geometry), so cross-file
+    // authored XY offsets do not survive — upstream load_files behaves the
+    // same for STL. What must hold: both objects landed on the plate.
+    QVERIFY2(qAbs(pb.x() - pa.x()) < 0.5f && qAbs(pb.z() - pa.z()) < 0.5f,
+             "STL imports are centered per file (upstream libslic3r behavior)");
+    QVERIFY2(qAbs(pa.y()) < 0.5f, "no-drop must keep authored Z (instance GL y ~ 0 for centered cube)");
+  }
+
+  // 2) Separate objects with auto-drop: each instance lands on the bed.
+  {
+    Stack s;
+    QVERIFY(s.editor.addFilesToCurrentPlateGrouped({fileA, fileB}, false, true));
+    QCOMPARE(s.project.modelCount(), 2);
+    for (int i = 0; i < 2; ++i)
+    {
+      const QVariantMap box = s.project.selectionWorldBoundingBox({i});
+      const float minY = box.value(QStringLiteral("minY")).toFloat();
+      QVERIFY2(qAbs(minY) < 0.5f, qPrintable(QStringLiteral("auto-drop minY=%1").arg(minY)));
+    }
+  }
+
+  // 3) Multipart (convert), no auto-drop: ONE object, TWO volumes, span kept.
+  {
+    Stack s;
+    QVERIFY(s.editor.addFilesToCurrentPlateGrouped({fileA, fileB}, true, false));
+    QCOMPARE(s.project.modelCount(), 1);
+    QCOMPARE(s.project.objectVolumeCount(0), 2);
+    const QVariantMap box = s.project.selectionWorldBoundingBox({0});
+    const float widthX = box.value(QStringLiteral("maxX")).toFloat() - box.value(QStringLiteral("minX")).toFloat();
+    // convert_multipart_object bakes instance+volume transforms (reverting
+    // the per-file centering via origin_translation), so the authored
+    // 30mm offset survives in the merged object — upstream behavior.
+    QVERIFY2(qAbs(widthX - 50.0f) < 1.0f, qPrintable(QStringLiteral("multipart span=%1").arg(widthX)));
+    // selectionWorldBoundingBox goes through meshData production (bed-clamped);
+    // read the raw instance bbox for the authored-Z assertion.
+    const Slic3r::BoundingBoxf3 rawBox =
+        s.project.rawModel()->objects[0]->instance_bounding_box(0, false);
+    QVERIFY2(rawBox.min.z() < -5.0f, "no-drop multipart keeps authored Z");
+  }
+
+  // 4) Multipart with auto-drop: single object landed on the bed.
+  {
+    Stack s;
+    QVERIFY(s.editor.addFilesToCurrentPlateGrouped({fileA, fileB}, true, true));
+    QCOMPARE(s.project.modelCount(), 1);
+    QCOMPARE(s.project.objectVolumeCount(0), 2);
+    const QVariantMap box = s.project.selectionWorldBoundingBox({0});
+    QVERIFY2(qAbs(box.value(QStringLiteral("minY")).toFloat()) < 0.5f, "auto-drop multipart must sit on the bed");
+  }
+
+  // 5) Partial bad file: good files import, bad one skipped (upstream
+  // load_files continues past per-file failures).
+  {
+    Stack s;
+    const QString missing = tempDir.filePath(QStringLiteral("missing_cube.stl"));
+    QVERIFY(s.editor.addFilesToCurrentPlateGrouped({fileA, missing, fileB}, false, false));
+    QCOMPARE(s.project.modelCount(), 2);
+  }
+
+  // 6) Empty request is a no-op (dialog cancel path produces no import and
+  // no undo entry).
+  {
+    Stack s;
+    QVERIFY(s.editor.addPrimitiveToPlate(0));
+    const int objectsBefore = s.project.modelCount();
+    const int undoBefore = s.undo.stack()->index();
+    QVERIFY(!s.editor.addFilesToCurrentPlateGrouped({}, false, false));
+    QCOMPARE(s.project.modelCount(), objectsBefore);
+    QCOMPARE(s.undo.stack()->index(), undoBefore);
+  }
+#else
+  QSKIP("Multi-file grouping requires HAS_LIBSLIC3R");
 #endif
 }
 

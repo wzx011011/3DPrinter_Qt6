@@ -1371,6 +1371,12 @@ bool ProjectService::dropObjectToBed(int objectIndex)
 }
 
 
+// Shared per-file temp-model loader for plate imports. failFast preserves
+// the legacy addFilesToPlate contract (first bad file aborts everything,
+// nothing appended); tolerant mode (grouped import) collects per-file
+// errors and keeps the good files, mirroring upstream load_files which
+// reports failures per file and continues. STEP-dialog cancellations are
+// counted separately and never count as errors (upstream skips silently).
 bool ProjectService::addFilesToPlate(int plateIndex, const QStringList &filePaths)
 {
   if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount()
@@ -1385,132 +1391,19 @@ bool ProjectService::addFilesToPlate(int plateIndex, const QStringList &filePath
     return false;
   }
 
-  const QSet<QString> supportedSuffixes = {
-      QStringLiteral("3mf"), QStringLiteral("stl"), QStringLiteral("obj"),
-      QStringLiteral("step"), QStringLiteral("stp"), QStringLiteral("amf"),
-      QStringLiteral("drc"), QStringLiteral("svg")};  // upstream pattern_drop (Plater.cpp:17321)
   QList<Slic3r::Model> importedModels;
-  importedModels.reserve(filePaths.size());
-  for (const QString &pathValue : filePaths) {
-    const QUrl url(pathValue);
-    const QString localPath = url.isLocalFile() ? url.toLocalFile() : pathValue;
-    const QFileInfo fileInfo(localPath);
-    if (!fileInfo.isFile() || !supportedSuffixes.contains(fileInfo.suffix().toLower())) {
-      lastError_ = tr("Invalid model file");
-      return false;
-    }
-    try {
-      const Slic3r::LoadStrategy loadStrategy =
-          Slic3r::LoadStrategy::AddDefaultInstances | Slic3r::LoadStrategy::LoadModel;
-      bool stepCancelled = false;
-      Slic3r::Model imported;
-      if (isStepModelPath(localPath)) {
-        imported = readStepModel(fileInfo.absoluteFilePath(), loadStrategy, stepMeshPrompt_, &stepCancelled);
-      } else if (!tryReadBinaryStlFast(fileInfo.absoluteFilePath(), loadStrategy, imported, {})) {
-        imported = Slic3r::Model::read_from_file(
-            fileInfo.absoluteFilePath().toStdString(), nullptr, nullptr, loadStrategy);
-      }
-      if (stepCancelled)
-        continue;  // upstream skips a cancelled STEP file without an error
-      const bool hasImportableObject = std::any_of(imported.objects.cbegin(), imported.objects.cend(),
-          [](const Slic3r::ModelObject *object) { return object != nullptr; });
-      if (!hasImportableObject) {
-        lastError_ = tr("Model file has no objects");
-        return false;
-      }
-      importedModels.append(std::move(imported));
-    } catch (const std::exception &exception) {
-      lastError_ = QString::fromLatin1(exception.what());
-      return false;
-    }
-  }
-
-  if (importedModels.isEmpty()) {
-    lastError_.clear();  // every file was cancelled in StepMeshDialog
+  QStringList loadedPaths;
+  QStringList errors;
+  int cancelledCount = 0;
+  if (!loadImportModels(filePaths, true, importedModels, loadedPaths, errors, cancelledCount))
+  {
+    if (errors.isEmpty())
+      lastError_.clear();  // every file was cancelled in StepMeshDialog
     return false;
   }
 
-  if (!model_)
-    model_ = new Slic3r::Model();
-  OWzx::PartPlate *targetPlate = m_plateList->plate(plateIndex);
-  if (!targetPlate) {
-    lastError_ = tr("Target plate is unavailable");
-    return false;
-  }
-
-  // Every instance this call adds, so the batch can be placed on the target
-  // plate once the loop is done (see the placement block below).
-  std::vector<std::pair<Slic3r::ModelObject *, size_t>> addedInstances;
-  for (const Slic3r::Model &imported : importedModels) {
-    for (const Slic3r::ModelObject *importedObject : imported.objects) {
-      if (!importedObject)
-        continue;
-      Slic3r::ModelObject *addedObject = model_->add_object(*importedObject);
-      if (!addedObject)
-        continue;
-      if (addedObject->instances.empty())
-        addedObject->add_instance();
-      for (size_t instanceIdx = 0; instanceIdx < addedObject->instances.size(); ++instanceIdx)
-        addedInstances.emplace_back(addedObject, instanceIdx);
-
-      const int objectIndex = int(model_->objects.size()) - 1;
-      objectNames_.append(addedObject->name.empty()
-                              ? tr("Object %1").arg(objectIndex + 1)
-                              : QString::fromStdString(addedObject->name));
-      objectModuleNames_.append(addedObject->module_name.empty()
-                                    ? QStringLiteral("default")
-                                    : QString::fromStdString(addedObject->module_name));
-      const bool printable = !addedObject->instances.empty()
-          && addedObject->instances.front() && addedObject->instances.front()->printable;
-      objectPrintableStates_.append(printable);
-      objectVisibleStates_.append(printable);
-      objectPositions_.append(QVector3D(0, 0, 0));
-      objectRotations_.append(QVector3D(0, 0, 0));
-      objectScales_.append(QVector3D(1, 1, 1));
-      for (int instanceIndex = 0; instanceIndex < int(addedObject->instances.size()); ++instanceIndex) {
-        if (addedObject->instances[size_t(instanceIndex)])
-          targetPlate->addInstance(objectIndex, instanceIndex);
-      }
-    }
-  }
-
-  // Plate membership is derived from world position (computePlateIndex /
-  // rebuildPlateMembership, and the arrange pipeline re-buckets by position), so
-  // registering the instances on `targetPlate` alone is not enough: a model
-  // keeps the coordinates it was authored with (around the first plate), the
-  // next membership rebuild moves it to plate 0, and "add to plate N" silently
-  // landed on plate 1. Upstream Plater::load_files centres the imported batch
-  // on the target plate (center_instances_around_point of the plate); do the
-  // same, keeping the batch's relative layout.
-  const double plateW = m_plateList->plateWidth();
-  const double plateD = m_plateList->plateDepth();
-  if (!addedInstances.empty() && plateW > 0.0 && plateD > 0.0) {
-    Slic3r::BoundingBoxf3 batchBox;
-    for (const auto &entry : addedInstances)
-      batchBox.merge(entry.first->instance_bounding_box(entry.second, false));
-    if (batchBox.defined) {
-      double plateOffsetX = 0.0, plateOffsetY = 0.0;
-      OWzx::PartPlateGridLayout::gridOffset(plateIndex, m_plateList->plateCount(),
-                                            plateW, plateD, &plateOffsetX, &plateOffsetY);
-      const Slic3r::Vec3d batchCenter = batchBox.center();
-      const Slic3r::Vec3d delta(plateOffsetX + plateW * 0.5 - batchCenter.x(),
-                                plateOffsetY + plateD * 0.5 - batchCenter.y(), 0.0);
-      for (const auto &entry : addedInstances) {
-        Slic3r::ModelInstance *instance = entry.first->instances[entry.second];
-        instance->set_offset(instance->get_offset() + delta);
-      }
-    }
-  }
-  modelCount_ = objectNames_.size();
-  // Keep the source path in sync with addFilesToPlate(). SliceService uses
-  // this field as the real-model gate before cloning the current plate.
-  if (!filePaths.isEmpty())
-    sourceFilePath_ = QFileInfo(filePaths.first()).absoluteFilePath();
-  syncTransformsFromModel();
-  lastError_.clear();
-  emit projectChanged();
-  emit plateDataLoaded(m_plateList->plateCount());
-  return true;
+  return appendImportedModels(plateIndex, importedModels, loadedPaths.isEmpty() ? QString() : loadedPaths.first(),
+                              false, false);
 }
 
 // FB-R7-01 (P0, 2026-10-22): a plain-model import into a NON-EMPTY project

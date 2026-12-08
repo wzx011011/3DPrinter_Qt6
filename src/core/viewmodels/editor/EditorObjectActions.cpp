@@ -1030,6 +1030,41 @@ bool EditorViewModel::addFilesToCurrentPlate(const QStringList &filePaths)
   return true;
 }
 
+bool EditorViewModel::addFilesToCurrentPlateGrouped(const QStringList &filePaths, bool singleObject,
+                                                     bool autoDrop)
+{
+  if (!projectService_ || filePaths.isEmpty())
+    return false;
+  const int plate = currentPlateIndex();
+  if (plate < 0 || !projectService_->setCurrentPlateIndex(plate))
+    return false;
+  // Same "Import Object(s)" snapshot as addFilesToCurrentPlate so the whole
+  // grouped import (conversion included) is one undo step.
+  auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Import"), projectService_) : nullptr;
+  const SyncBusyScope busy(this, &EditorViewModel::m_importing);
+  int imported = 0, skipped = 0;
+  if (!projectService_->addFilesToPlateGrouped(plate, filePaths, singleObject, autoDrop,
+                                               &imported, &skipped)) {
+    delete cmd;
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForPlate(plate);
+  statusText_ = skipped > 0
+      ? tr("Imported %1 of %2 file(s); skipped %3").arg(imported).arg(filePaths.size()).arg(skipped)
+      : tr("Imported %1 file(s)").arg(imported);
+  emit stateChanged();
+  return true;
+}
+
 bool EditorViewModel::addHandyModelToContextPlate(const QString &modelId)
 {
   if (!projectService_ || m_contextPlateIndex < 0 || m_contextPlateIndex >= plateCount()

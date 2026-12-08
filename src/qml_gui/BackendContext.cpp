@@ -317,7 +317,24 @@ BackendContext::BackendContext(QObject *parent)
             if (paths.size() == 1)
               topbarImportModel(paths.first());
             else if (editorViewModel_)
-              editorViewModel_->addFilesToCurrentPlate(paths);
+            {
+              // AU-grouping: multi-file sets without any .3mf/.amf member
+              // take the upstream ask_multi decision in QML.
+              bool hasProjectFile = false;
+              bool hasStepFile = false;
+              for (const QString &p : paths)
+              {
+                const QString suffix = QFileInfo(p).suffix().toLower();
+                if (suffix == QStringLiteral("3mf") || suffix == QStringLiteral("amf"))
+                  hasProjectFile = true;
+                if (suffix == QStringLiteral("step") || suffix == QStringLiteral("stp"))
+                  hasStepFile = true;
+              }
+              if (hasProjectFile || hasStepFile)
+                editorViewModel_->addFilesToCurrentPlate(paths);
+              else
+                emit importGroupingRequested(paths);
+            }
             setCurrentPage(1);
           });
   {
@@ -668,6 +685,8 @@ BackendContext::BackendContext(QObject *parent)
   // U13: async model export + zip-archive import sequences report through
   // the EditorViewModel completion signals (the workers own the terminal
   // report, same discipline as the SliceService export family).
+  connect(editorViewModel_, &EditorViewModel::importGroupingRequested, this,
+          [this](const QStringList &paths) { emit importGroupingRequested(paths); });
   connect(editorViewModel_, &EditorViewModel::modelExportFinished, this,
           [this](bool success, const QString &filePath, const QString &error)
           {

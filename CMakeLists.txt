@@ -183,6 +183,7 @@ endif()
         src/core/services/project/ProjectStateFingerprint.cpp
         src/core/services/project/ProjectSnapshotStore.cpp
         src/core/services/project/ProjectIOService.cpp
+        src/core/services/project/GroupedImport.cpp
         src/core/services/project/BinaryStlFastReader.h
         src/core/services/project/BinaryStlFastReader.cpp
         src/core/services/project/Project3mfSidecars.cpp
@@ -1408,6 +1409,7 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/project/ProjectStateFingerprint.cpp
         src/core/services/project/ProjectSnapshotStore.cpp
         src/core/services/project/ProjectIOService.cpp
+        src/core/services/project/GroupedImport.cpp
         src/core/services/project/BinaryStlFastReader.h
         src/core/services/project/BinaryStlFastReader.cpp
         src/core/services/project/Project3mfSidecars.cpp

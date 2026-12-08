@@ -757,6 +757,9 @@ signals:
   /// ProjectService::saveFinished) so the QML guard flow can continue the
   /// pending close/new/open action on success and abort on failure.
   void projectSaveFinished(bool success, const QString &filePath, const QString &error);
+  /// AU-grouping: multi-file import awaits the grouping decision in QML
+  /// (upstream ask_multi). Emitted instead of importing directly.
+  void importGroupingRequested(const QStringList &filePaths);
 
   void currentPageChanged();
   /// Phase 51 SHELL-03: bulk shell-state refresh signal for action gates + labels.

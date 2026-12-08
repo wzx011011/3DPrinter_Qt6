@@ -153,6 +153,36 @@ ApplicationWindow {
             root.abortGuard()
         }
     }
+    // AU-grouping (upstream Plater::load_files ask_multi): multi-file sets
+    // without any .3mf/.amf member ask "single object with multiple parts?"
+    // plus Auto-Drop. Returns true when the dialog took over the import.
+    property var pendingImportPaths: []
+    function groupingApplicable(paths) {
+        if (!paths || paths.length < 2)
+            return false
+        for (var i = 0; i < paths.length; ++i) {
+            var lower = paths[i].toLowerCase()
+            if (lower.endsWith(".3mf") || lower.endsWith(".amf"))
+                return false
+        }
+        return true
+    }
+    function maybeGroupImport(paths) {
+        if (!root.groupingApplicable(paths))
+            return false
+        root.pendingImportPaths = paths.slice()
+        importGroupingDialog.open()
+        return true
+    }
+    function proceedGroupedImport(singleObject) {
+        var paths = root.pendingImportPaths
+        root.pendingImportPaths = []
+        importGroupingDialog.close()
+        if (Backend.editorViewModel && paths.length > 0)
+            Backend.editorViewModel.addFilesToCurrentPlateGrouped(
+                paths, singleObject, autoDropCheck.checked)
+    }
+
     function handleGuard(action, path) {
         if (root.guardSaveInFlight || newProjectDialog.visible)
             return
@@ -212,6 +242,58 @@ ApplicationWindow {
         root.handleGuard("open", path)
     }
 
+    // AU-grouping dialog (upstream RichMessageDialog ask_multi,
+    // Plater.cpp:10096-10124): single-object-with-parts choice + Auto-Drop.
+    CxDialog {
+        id: importGroupingDialog
+        dialogTitle: qsTr("多文件导入")
+        width: 420
+        height: 190
+        padding: Theme.spacingXL
+
+        Column {
+            anchors.fill: parent
+            spacing: Theme.spacingLG
+            Text {
+                text: qsTr("要将这些文件作为一个多部件对象导入吗？")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSize13
+                wrapMode: Text.Wrap
+                width: parent.width
+            }
+            CxCheckBox {
+                id: autoDropCheck
+                checked: true
+                text: qsTr("Auto-Drop（自动落底）")
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: Theme.spacingMD
+                CxButton {
+                    cxStyle: CxButton.Style.Secondary
+                    width: 80
+                    text: qsTr("取消")
+                    onClicked: {
+                        root.pendingImportPaths = []
+                        importGroupingDialog.close()
+                    }
+                }
+                CxButton {
+                    cxStyle: CxButton.Style.Secondary
+                    width: 130
+                    text: qsTr("作为多个对象导入")
+                    onClicked: root.proceedGroupedImport(false)
+                }
+                CxButton {
+                    cxStyle: CxButton.Style.Primary
+                    width: 150
+                    text: qsTr("作为多部件对象导入")
+                    onClicked: root.proceedGroupedImport(true)
+                }
+            }
+        }
+    }
+
     CxDialogHost {
         id: openModelDialog
         deferredGate: root.dialogsReady
@@ -229,6 +311,36 @@ ApplicationWindow {
             qsTr("所有文件 (*)")
         ]
         onAccepted: {
+            // AU-grouping: multi-selection routes through the ask_multi
+            // decision when applicable (upstream MultipleOther).
+            if (selectedFiles && selectedFiles.length > 1) {
+                var allPaths = []
+                for (var i = 0; i < selectedFiles.length; ++i)
+                    allPaths.push(selectedFiles[i].toLocalFile())
+                var hasSpecial = allPaths.some(function(p) {
+                    var l = p.toLowerCase()
+                    return l.endsWith(".zip") || l.endsWith(".gcode") || l.endsWith(".svg")
+                })
+                if (!hasSpecial) {
+                    if (root.maybeGroupImport(allPaths))
+                        return
+                    if (Backend.editorViewModel)
+                        Backend.editorViewModel.addFilesToCurrentPlate(allPaths)
+                    return
+                }
+                // Mixed special files: import model files only, note the rest.
+                var modelOnly = allPaths.filter(function(p) {
+                    var l = p.toLowerCase()
+                    return !(l.endsWith(".zip") || l.endsWith(".gcode") || l.endsWith(".svg"))
+                })
+                if (modelOnly.length > 0 && Backend.editorViewModel) {
+                    if (!root.maybeGroupImport(modelOnly))
+                        Backend.editorViewModel.addFilesToCurrentPlate(modelOnly)
+                    return
+                }
+                // fall through to single-file handling for the special pick
+                selectedFiles = [selectedFiles[0]]
+            }
             // Phase 236 (DLG-03): zip archives open the FileArchiveDialog tree
             // (upstream FileArchiveDialog) instead of a direct import.
             // FB-R1-03/04: selectedFile is a file:// URL — the zip/gcode
@@ -392,6 +504,9 @@ ApplicationWindow {
 
     Connections {
         target: Backend
+        function onImportGroupingRequested(filePaths) {
+            root.maybeGroupImport(filePaths.slice())
+        }
         function onProjectSaveFinished(success, filePath, error) {
             root.onGuardSaveFinished(success)
         }
@@ -582,6 +697,8 @@ ApplicationWindow {
                 fileArchiveDialog.invoke("openFor", paths[0])
                 return
             }
+            if (root.maybeGroupImport(paths))
+                return
             if (Backend.editorViewModel)
                 Backend.editorViewModel.addFilesToCurrentPlate(paths)
         }
