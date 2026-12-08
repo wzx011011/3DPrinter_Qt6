@@ -758,6 +758,7 @@ private slots:
   // mutating the model; Cancel-equivalent (plain drop) leaves the object
   // untouched.
   void simplifyPreviewDecimatesWithoutMutation();
+  void simplifyPreviewGeometryApplyUndoRedo();
   void simplifyPreviewRejectsStaleWrongSelectionResult();
 
   // P16.1: assemble bakes instance_matrix * volume_matrix so merged volumes
@@ -12808,6 +12809,40 @@ void ViewModelSmokeTests::simplifyPreviewDecimatesWithoutMutation()
                           .arg(before).arg(after)));
 }
 
+void ViewModelSmokeTests::simplifyPreviewGeometryApplyUndoRedo()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.loadFile(prusaStlPath()));
+  QTRY_VERIFY_WITH_TIMEOUT(project.modelCount() >= 1, 30000);
+  QVERIFY(editor.selectSourceObject(0));
+  const int before = project.objectTriangleCount(0);
+  QVERIFY(before > 500);
+  editor.setSimplifyWantedCount(before / 2);
+  editor.simplifyPreviewStart();
+  QTRY_VERIFY_WITH_TIMEOUT(editor.simplifyPreviewValid(), 30000);
+  const int previewCount = editor.simplifyPreviewTriangleCount();
+  QVERIFY2(previewCount > 0 && previewCount < before, "preview must decimate");
+  // Real preview geometry is staged for the viewport (pin init_model(result)).
+  QVERIFY2(editor.simplifyPreviewHasGeometry(), "preview must stage real geometry, not just a count");
+  QCOMPARE(project.objectTriangleCount(0), before);
+  const int undoBefore = undoManager.canUndo() ? 1 : 0;
+  editor.simplifyPreviewApply();
+  QCOMPARE(project.objectTriangleCount(0), previewCount);
+  QVERIFY2(!editor.simplifyPreviewValid(), "apply consumes the staged preview");
+  QVERIFY2(undoManager.canUndo() || undoBefore, "apply must push an undo entry");
+  undoManager.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.objectTriangleCount(0), before);
+  undoManager.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.objectTriangleCount(0), previewCount);
+}
+
 void ViewModelSmokeTests::simplifyPreviewRejectsStaleWrongSelectionResult()
 {
   ProjectService project;
@@ -12838,6 +12873,10 @@ void ViewModelSmokeTests::simplifyPreviewRejectsStaleWrongSelectionResult()
   QCOMPARE(project.objectTriangleCount(1), secondBefore);
 }
 #else
+void ViewModelSmokeTests::simplifyPreviewGeometryApplyUndoRedo()
+{
+  QSKIP("Simplify preview test requires HAS_LIBSLIC3R -- skipping");
+}
 void ViewModelSmokeTests::simplifyPreviewDecimatesWithoutMutation()
 {
   QSKIP("Simplify preview test requires HAS_LIBSLIC3R -- skipping");

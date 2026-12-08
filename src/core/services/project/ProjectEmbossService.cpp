@@ -689,6 +689,64 @@ int ProjectService::simplifyObjectPreview(int objectIndex, int wantedCount,
   }
 }
 
+bool ProjectService::applySimplifiedMeshes(
+    int objectIndex, const std::vector<std::shared_ptr<const indexed_triangle_set>> &meshes)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size() || meshes.empty())
+    return false;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  if (!obj)
+    return false;
+  size_t mi = 0;
+  for (auto *vol : obj->volumes)
+  {
+    if (!vol || !vol->is_model_part() || mi >= meshes.size() || !meshes[mi])
+      continue;
+    auto saved = vol->save_painting();
+    vol->set_mesh(*meshes[mi]);
+    vol->restore_painting(saved);
+    vol->calculate_convex_hull();
+    vol->invalidate_convex_hull_2d();
+    vol->set_new_unique_id();
+    ++mi;
+  }
+  if (mi == 0)
+    return false;
+  obj->invalidate_bounding_box();
+  obj->ensure_on_bed();
+  lastError_.clear();
+  emit projectChanged();
+  return true;
+}
+
+quint64 ProjectService::objectStableId(int objectIndex) const
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)])
+    return 0;
+  return quint64(model_->objects[size_t(objectIndex)]->id().id);
+}
+
+quint64 ProjectService::objectGeometryGeneration(int objectIndex) const
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)])
+    return 0;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  quint64 h = quint64(obj->volumes.size());
+  for (const auto *vol : obj->volumes)
+  {
+    if (!vol)
+      continue;
+    const auto &its = vol->mesh().its;
+    h ^= quint64(its.vertices.size()) * 0x9E3779B97F4A7C15ull;
+    h ^= quint64(its.indices.size()) * 0xC2B2AE3D27D4EB4Full;
+    if (!its.vertices.empty())
+      h ^= quint64(std::llround(double(its.vertices.front().x()) * 1000.0)) + 146959ull;
+  }
+  return h;
+}
+
 // Phase 240 (GIZ-06): read a volume's TextConfiguration (upstream
 // ModelVolume::text_configuration, Model.hpp:876) back for in-place editing.
 QVariantMap ProjectService::volumeTextConfiguration(int objectIndex,

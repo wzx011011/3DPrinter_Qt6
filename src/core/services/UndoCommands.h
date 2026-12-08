@@ -484,6 +484,7 @@ public:
 
   void undo() override;
   void redo() override;
+  void setAfterSnapshot(const QByteArray &after) { m_meshAfter = after; }
 
 private:
   int m_objectIndex;
@@ -492,6 +493,7 @@ private:
   ProjectService *m_service;
   EditorViewModel *m_viewModel;
   QByteArray m_meshSnapshot;
+  QByteArray m_meshAfter;
 };
 
 // ── AddVolumeCommand ──────────────────────────────────────────────────────

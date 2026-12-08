@@ -955,11 +955,12 @@ void SimplifyCommand::undo()
 
 void SimplifyCommand::redo()
 {
-  // The initial redo is a no-op (simplify was already performed before push).
-  // For subsequent redos after undo, re-execute the simplify operation.
   if (!m_service)
     return;
-  m_service->simplifyObject(m_objectIndex, m_wantedCount, m_maxError);
+  if (!m_meshAfter.isEmpty())
+    m_service->restoreObjectMeshSnapshot(m_objectIndex, m_meshAfter);
+  else
+    m_service->simplifyObject(m_objectIndex, m_wantedCount, m_maxError);
   if (m_viewModel)
     QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
 }

@@ -780,6 +780,8 @@ public:
   int simplifyPreviewTriangleCount() const { return m_simplifyPreviewTriangleCount; }
   /// True when a preview result is staged and Apply/Cancel is offered.
   bool simplifyPreviewValid() const { return m_simplifyPreviewTriangleCount >= 0; }
+  /// True when real preview geometry is staged (pin init_model(result)).
+  bool simplifyPreviewHasGeometry() const { return !m_simplifyPreviewMeshes.empty(); }
   Q_INVOKABLE int selectedObjectTriangleCount() const;
   // MMU segmentation gizmo (对齐上游 GLGizmoMmuSegmentation)
   int mmuSelectedExtruder() const;
@@ -2973,6 +2975,9 @@ private:
   int m_simplifyPreviewObjectIndex = -1;
   int m_simplifyPreviewWantedCount = 0;
   float m_simplifyPreviewMaxError = 0.f;
+  std::vector<std::shared_ptr<const indexed_triangle_set>> m_simplifyPreviewMeshes;
+  quint64 m_simplifyPreviewObjectId = 0;
+  quint64 m_simplifyPreviewGeometryGeneration = 0;
   // FaceDetector (对齐上游 GLGizmoFaceDetector)
   float m_faceDetectorAngle = 5.0f;
   int m_faceDetectorResultCount = 0;  ///< v5.12: faces found by detectFlatFaces
