@@ -359,6 +359,14 @@ Item {
                         if (root.editorVm)
                             root.editorVm.adjustBrimEarRadiusByWheel(steps)
                     }
+                    function onBrimEarHoverRequested(worldOrigin, worldDirection, pickedSourceIndex) {
+                        if (root.editorVm)
+                            root.editorVm.updateBrimEarHover(pickedSourceIndex, worldOrigin, worldDirection)
+                    }
+                    function onBrimEarHoverLeaveRequested() {
+                        if (root.editorVm)
+                            root.editorVm.clearBrimEarHover()
+                    }
                     function onBrimEarDragMoveRequested(worldOrigin, worldDirection) {
                         if (root.editorVm)
                             root.editorVm.moveBrimEarPointDrag(worldOrigin, worldDirection)

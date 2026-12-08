@@ -793,6 +793,7 @@ private slots:
   void brimEarsPlaceAutoGeneratePersistSliceAndUndo();
   void brimEarsRectSelectionDragAndMultiInstance();
   void brimEarsRightClickAndWheelRadius();
+  void brimEarsHoverPreviewLifecycle();
   void i18nContextAlignmentResolvesRuntimeTranslations();
   void autoOrientUndoRestoresRotation();
   void orientAndFlattenRotateInstanceAndUndoRestoreWorldGeometry();
@@ -13520,6 +13521,88 @@ void ViewModelSmokeTests::brimEarsRightClickAndWheelRadius()
            "clamped wheel burst must reach the selected point");
 #else
   QSKIP("Brim ears right-click/wheel requires HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::brimEarsHoverPreviewLifecycle()
+{
+#ifdef HAS_LIBSLIC3R
+  PresetService preset;
+  ProjectService project;
+  ConfigViewModel config(&preset, &project);
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  QVERIFY(project.appendObjectBrimPoint(0, -9.0f, -9.0f, -10.0f, 3.0f));
+  editor.refreshBrimEarMarkers();
+
+  const auto markerVertexCount = [&editor]() {
+    const QByteArray data = editor.brimEarsMarkerData();
+    if (data.size() < 4)
+      return 0;
+    quint32 n = 0;
+    std::memcpy(&n, data.constData(), 4);
+    return int(n);
+  };
+  const QVector3D objPos = project.objectPosition(0);
+  const QVector3D aboveCenter(objPos.x(), objPos.y() + 100.0f, objPos.z());
+  const QVector3D downDir(0.0f, -1.0f, 0.0f);
+
+  // Baseline: one stored point disc (12-seg fan = 36 verts), no hover.
+  QVERIFY(!editor.brimEarsHoverActive());
+  QCOMPARE(markerVertexCount(), 36);
+
+  // Hit: ghost disc appears at the current ear radius; model/undo untouched.
+  const int undoBefore = undoManager.stack()->index();
+  editor.updateBrimEarHover(0, aboveCenter, downDir);
+  QVERIFY(editor.brimEarsHoverActive());
+  QCOMPARE(markerVertexCount(), 72);
+  QCOMPARE(undoManager.stack()->index(), undoBefore);
+  QCOMPARE(project.objectBrimPointCount(0), 1);
+
+  // Radius follows the slider/wheel value (upstream update_cache_radius).
+  editor.setBrimEarRadius(6.0f);
+  {
+    const QByteArray data = editor.brimEarsMarkerData();
+    const float *verts = reinterpret_cast<const float *>(data.constData() + 4);
+    const float cx = verts[36 * 7 + 0], cy = verts[36 * 7 + 1], cz = verts[36 * 7 + 2];
+    float maxR = 0.0f;
+    for (int v = 36; v < 72; ++v)
+    {
+      const float dx = verts[v * 7 + 0] - cx, dy = verts[v * 7 + 1] - cy, dz = verts[v * 7 + 2] - cz;
+      maxR = std::max(maxR, std::sqrt(dx * dx + dy * dy + dz * dz));
+    }
+    QVERIFY2(maxR > 5.5f && maxR < 6.5f,
+             qPrintable(QStringLiteral("hover disc radius must follow brimEarRadius (got %1)").arg(maxR)));
+  }
+
+  // Miss: ray away from the object clears the ghost.
+  editor.updateBrimEarHover(0, QVector3D(objPos.x() + 500.0f, objPos.y() + 100.0f, objPos.z()), downDir);
+  QVERIFY(!editor.brimEarsHoverActive());
+  QCOMPARE(markerVertexCount(), 36);
+
+  // Hit again, then leave-viewport clear.
+  editor.updateBrimEarHover(0, aboveCenter, downDir);
+  QVERIFY(editor.brimEarsHoverActive());
+  editor.clearBrimEarHover();
+  QVERIFY(!editor.brimEarsHoverActive());
+  QCOMPARE(markerVertexCount(), 36);
+
+  // Deleting the hovered object clears the ghost (selection/delete hooks).
+  editor.updateBrimEarHover(0, aboveCenter, downDir);
+  QVERIFY(editor.brimEarsHoverActive());
+  editor.deleteSelectedObjects();
+  QVERIFY(!editor.brimEarsHoverActive());
+  // Only the deletion itself lands on the undo stack — hover cleanup adds none.
+  QCOMPARE(undoManager.stack()->index(), undoBefore + 1);
+#else
+  QSKIP("Brim ears hover requires HAS_LIBSLIC3R");
 #endif
 }
 

@@ -293,7 +293,12 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
   // pick + getFeature + the readout math. Mirrors upstream GLGizmoMeasure
   // gizmo_event handling LeftDown (the upstream two-click measure flow).
   if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoMeasure) {
-    emitMeasurePickIfActive(event->position(), event->modifiers());
+    // AU-3 review: brim-ear hover ghost follows the cursor over the mesh
+  // (upstream GLGizmoBrimEars Moving -> render_hover_point). Suppressed
+  // while a button is held (drag/rect own the stream) or a rect drag runs.
+  if (m_gizmoMode == GizmoBrimEars && m_dragButton == Qt::NoButton && !m_rectSelectActive)
+    emitBrimEarHoverIfActive(event->position());
+  emitMeasurePickIfActive(event->position(), event->modifiers());
     event->accept();
     return;
   }
@@ -302,7 +307,12 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
   // click must NOT be swallowed: the same click still toggles the assembly
   // two-volume selection the overlay anchors on. Emit without accept.
   if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoAssemblyMeasure)
-    emitMeasurePickIfActive(event->position(), event->modifiers());
+    // AU-3 review: brim-ear hover ghost follows the cursor over the mesh
+  // (upstream GLGizmoBrimEars Moving -> render_hover_point). Suppressed
+  // while a button is held (drag/rect own the stream) or a rect drag runs.
+  if (m_gizmoMode == GizmoBrimEars && m_dragButton == Qt::NoButton && !m_rectSelectActive)
+    emitBrimEarHoverIfActive(event->position());
+  emitMeasurePickIfActive(event->position(), event->modifiers());
 
   // Phase HOLLOW: a left click in the hollow gizmo places a drain hole at
   // the mesh surface under the cursor (对齐上游 GLGizmoHollow::on_mouse
@@ -1125,6 +1135,11 @@ void RhiViewport::hoverMoveEvent(QHoverEvent *event)
   // Phase 115 (MEASURE-04): drive the snap UX on mouse-move while the measure
   // gizmo is active. The ViewModel runs the two-stage pick + getFeature and
   // updates the readout live. Mirrors upstream GLGizmoMeasure on_mouse move.
+  // AU-3 review: brim-ear hover ghost follows the cursor over the mesh
+  // (upstream GLGizmoBrimEars Moving -> render_hover_point). Suppressed
+  // while a button is held (drag/rect own the stream) or a rect drag runs.
+  if (m_gizmoMode == GizmoBrimEars && m_dragButton == Qt::NoButton && !m_rectSelectActive)
+    emitBrimEarHoverIfActive(event->position());
   emitMeasurePickIfActive(event->position(), event->modifiers());
   // Phase 240 (GIZ-03): drive the flatten hover highlight on mouse-move
   // (upstream GLGizmoFlatten hover recolors the hovered plane,
@@ -1152,6 +1167,9 @@ void RhiViewport::hoverLeaveEvent(QHoverEvent *event)
   // leaves the viewport (pickedSourceIndex -1 clears it in the ViewModel).
   if (m_gizmoMode == GizmoFlatten)
     emitFlattenPickIfActive(event->position(), /*click=*/false);
+  // AU-3 review: cursor left the viewport — drop the brim hover ghost.
+  if (m_gizmoMode == GizmoBrimEars)
+    emit brimEarHoverLeaveRequested();
   // Phase 121 (PAINT-03): hide the brush cursor when the mouse leaves.
   updateBrushCursorState(event->position(), -1 /*hide*/);
   event->accept();
@@ -1469,6 +1487,23 @@ void RhiViewport::emitBrimEarPickIfActive(const QPointF &position,
       m_camera.projMatrix(aspect), m_camera.viewMatrix());
 
   emit brimEarPickRequested(rayOrigin, rayDirection, pickedSourceIndex, int(modifiers));
+}
+
+// AU-3 review: hover streaming (mirror of emitBrimEarPickIfActive, but a
+// stage-1 miss still emits with index -1 so the VM clears the ghost).
+void RhiViewport::emitBrimEarHoverIfActive(const QPointF &position)
+{
+  if (m_gizmoMode != GizmoBrimEars)
+    return;
+  const int pickedSourceIndex = pickSourceObjectAt(position);
+  const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
+  if (viewSize.width() <= 1 || viewSize.height() <= 1)
+    return;
+  const float aspect = float(viewSize.width()) / float(viewSize.height());
+  auto [rayOrigin, rayDirection] = GizmoMath::computeRay(
+      float(position.x()), float(position.y()),
+      viewSize, m_camera.projMatrix(aspect), m_camera.viewMatrix());
+  emit brimEarHoverRequested(rayOrigin, rayDirection, pickedSourceIndex);
 }
 
 // AU-3 review: finish the brim rectangle drag (upstream LeftUp/ShiftUp/

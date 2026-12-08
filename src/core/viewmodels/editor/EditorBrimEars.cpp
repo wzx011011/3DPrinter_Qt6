@@ -51,6 +51,8 @@ void EditorViewModel::setBrimEarRadius(float r)
     }
     m_brimRadiusCommitTimer->start(700);
   }
+  if (m_brimHoverValid)
+    rebuildBrimEarMarkerData();
   emit brimEarsToolChanged();
 }
 
@@ -352,6 +354,7 @@ void EditorViewModel::applyBrimEarRectSelection(QRectF rect, QSize viewportSize,
   const QVariantList points = projectService_->objectBrimPoints(obj);
   if (points.isEmpty())
     return;
+  m_brimHoverValid = false;
   const bool deselect = (modifiers & int(Qt::AltModifier)) != 0;
   const QMatrix4x4 viewProj = projection * view;
   const QVector3D camPos = view.inverted().map(QVector3D(0.0f, 0.0f, 0.0f));
@@ -525,6 +528,51 @@ void EditorViewModel::refreshBrimEarMarkers()
   emit brimEarsDataChanged();
 }
 
+bool EditorViewModel::brimEarsHoverActive() const { return m_brimHoverValid; }
+
+void EditorViewModel::clearBrimEarHover()
+{
+  if (!m_brimHoverValid)
+    return;
+  m_brimHoverValid = false;
+  m_brimHoverObject = -1;
+  rebuildBrimEarMarkerData();
+  emit brimEarsToolChanged();
+  emit brimEarsDataChanged();
+}
+
+void EditorViewModel::updateBrimEarHover(int pickedSourceIndex, QVector3D rayOrigin, QVector3D rayDir)
+{
+  if (!projectService_ || pickedSourceIndex < 0)
+  {
+    clearBrimEarHover();
+    return;
+  }
+  const VolumeRaycastResult pick = raycastObjectVolumes(
+      projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir);
+  if (!pick.hasHit)
+  {
+    clearBrimEarHover();
+    return;
+  }
+  const OWzx::SceneRaycasterHit &hit = pick.hit;
+  const int obj = hit.objectIndex >= 0 ? hit.objectIndex : pickedSourceIndex;
+  const QVector3D stored =
+      brimStoredPointFromHit(projectService_, obj, hit.volumeIndex, hit.meshLocalPosition);
+  const bool wasValid = m_brimHoverValid;
+  const bool sameSpot = wasValid && m_brimHoverObject == obj
+      && (stored - m_brimHoverStored).length() < 0.05f;
+  m_brimHoverObject = obj;
+  m_brimHoverStored = stored;
+  m_brimHoverValid = true;
+  if (sameSpot)
+    return;
+  rebuildBrimEarMarkerData();
+  if (!wasValid)
+    emit brimEarsToolChanged();
+  emit brimEarsDataChanged();
+}
+
 void EditorViewModel::rebuildBrimEarMarkerData()
 {
   // Packed format mirrors hollowMarkerData: [uint32 count] + N*GizmoVertex
@@ -546,9 +594,9 @@ void EditorViewModel::rebuildBrimEarMarkerData()
 
   std::vector<GizmoVertex> verts;
   constexpr int kSegs = 12;
-  static constexpr std::array<float, 4> kInvalidColor{0.95f, 0.3f, 0.3f, 0.9f};
-  static constexpr std::array<float, 4> kSelectedColor{1.0f, 0.55f, 0.1f, 0.95f};
-  static constexpr std::array<float, 4> kNormalColor{0.25f, 0.55f, 1.0f, 0.85f};
+  static constexpr std::array<float, 4> kInvalidColor{1.0f, 0.3f, 0.3f, 0.5f};  // ERR_COLOR
+  static constexpr std::array<float, 4> kSelectedColor{0.0f, 0.5f, 0.5f, 1.0f};  // SELECTED_COLOR
+  static constexpr std::array<float, 4> kNormalColor{0.7f, 0.7f, 0.7f, 1.0f};  // DEF_COLOR
 
   const std::vector<Slic3r::Transform3d> instGLs = brimInstanceGlTransforms(projectService_, obj);
   for (size_t inst = 0; inst < instGLs.size(); ++inst)
@@ -588,6 +636,38 @@ void EditorViewModel::rebuildBrimEarMarkerData()
         verts.push_back({a.x(), a.y(), a.z(), color[0], color[1], color[2], color[3]});
         verts.push_back({b.x(), b.y(), b.z(), color[0], color[1], color[2], color[3]});
       }
+    }
+  }
+
+  // AU-3 review: hover ghost disc (upstream render_hover_point appended to
+  // the render cache) — first instance only, current new-point radius,
+  // HOVER_COLOR = DEF grey at 50% alpha.
+  if (m_brimHoverValid && m_brimHoverObject == obj && !instGLs.empty())
+  {
+    static constexpr std::array<float, 4> kHoverColor{0.7f, 0.7f, 0.7f, 0.5f};
+    const Slic3r::Transform3d &instGL = instGLs.front();
+    const float hr = std::max(m_brimEarRadius, 0.5f);
+    const Slic3r::Vec3d centerD = instGL * Slic3r::Vec3d(double(m_brimHoverStored.x()),
+                                                         double(m_brimHoverStored.y()),
+                                                         double(m_brimHoverStored.z()));
+    const Slic3r::Vec3f center(float(centerD.x()), float(centerD.y()), float(centerD.z()));
+    for (int sg = 0; sg < kSegs; ++sg)
+    {
+      const float a0 = float(sg) * 2.f * float(M_PI) / float(kSegs);
+      const float a1 = float(sg + 1) * 2.f * float(M_PI) / float(kSegs);
+      const QVector3D hoverStored = m_brimHoverStored;
+      const auto ringPt = [&instGL, &hoverStored, hr](float ang) {
+        const Slic3r::Vec3d local(double(hoverStored.x()) + hr * std::cos(ang),
+                                  double(hoverStored.y()) + hr * std::sin(ang),
+                                  double(hoverStored.z()));
+        const Slic3r::Vec3d w = instGL * local;
+        return Slic3r::Vec3f(float(w.x()), float(w.y()), float(w.z()));
+      };
+      const Slic3r::Vec3f pa = ringPt(a0);
+      const Slic3r::Vec3f pb = ringPt(a1);
+      verts.push_back({center.x(), center.y(), center.z(), kHoverColor[0], kHoverColor[1], kHoverColor[2], kHoverColor[3]});
+      verts.push_back({pa.x(), pa.y(), pa.z(), kHoverColor[0], kHoverColor[1], kHoverColor[2], kHoverColor[3]});
+      verts.push_back({pb.x(), pb.y(), pb.z(), kHoverColor[0], kHoverColor[1], kHoverColor[2], kHoverColor[3]});
     }
   }
 

@@ -1173,6 +1173,7 @@ void EditorViewModel::setObjectPrintable(int i, bool printable)
 
 void EditorViewModel::deleteObject(int i)
 {
+  clearBrimEarHover();  // AU-3 review: hover ghost must not outlive its object
   const int sourceIndex = mapFilteredToSourceIndex(i);
   if (sourceIndex < 0)
   {
@@ -1212,6 +1213,7 @@ void EditorViewModel::deleteObject(int i)
 
 void EditorViewModel::deleteSelectedObjects()
 {
+  clearBrimEarHover();  // AU-3 review: see deleteObject
   if (!projectService_)
     return;
 
@@ -1285,6 +1287,7 @@ void EditorViewModel::selectObject(int i)
     return;
 
   simplifyPreviewCancel();
+  clearBrimEarHover();  // AU-3 review: hover belongs to the previous selection
   m_selectedSourceIndices.clear();
   m_selectedSourceIndices.insert(sourceIndex);
   m_primarySelectedSourceIndex = sourceIndex;
@@ -1333,6 +1336,7 @@ bool EditorViewModel::selectSourceObject(int sourceIndex)
     return true;
 
   simplifyPreviewCancel();
+  clearBrimEarHover();  // AU-3 review: hover belongs to the previous selection
   m_selectedSourceIndices.clear();
   m_selectedSourceIndices.insert(sourceIndex);
   m_primarySelectedSourceIndex = sourceIndex;

@@ -753,6 +753,12 @@ public:
   /// the merged config (initial_layer_line_width * 8, upstream
   /// get_brim_default_radius).
   Q_INVOKABLE void refreshBrimEarMarkers();
+  /// AU-3 review: hover ghost preview (upstream render_hover_point). Raycast
+  /// per move; hit shows a translucent disc at the current ear radius, miss
+  /// clears. Never writes the model or the undo stack.
+  Q_INVOKABLE void updateBrimEarHover(int pickedSourceIndex, QVector3D rayOrigin, QVector3D rayDir);
+  Q_INVOKABLE void clearBrimEarHover();
+  bool brimEarsHoverActive() const;
   // Simplify gizmo (对齐上游 GLGizmoSimplify)
   int simplifyWantedCount() const;
   void setSimplifyWantedCount(int count);
@@ -1359,6 +1365,7 @@ public:
   Q_PROPERTY(bool brimEarsPainted READ brimEarsPainted NOTIFY brimEarsToolChanged)
   Q_PROPERTY(int brimEarsInvalidCount READ brimEarsInvalidCount NOTIFY brimEarsToolChanged)
   Q_PROPERTY(QByteArray brimEarsMarkerData READ brimEarsMarkerData NOTIFY brimEarsDataChanged)
+  Q_PROPERTY(bool brimEarsHoverActive READ brimEarsHoverActive NOTIFY brimEarsToolChanged)
   /// 网格简化设置（对齐上游 GLGizmoSimplify）
   Q_PROPERTY(int simplifyWantedCount READ simplifyWantedCount WRITE setSimplifyWantedCount NOTIFY meshToolChanged)
   Q_PROPERTY(float simplifyMaxError READ simplifyMaxError WRITE setSimplifyMaxError NOTIFY meshToolChanged)
@@ -2807,6 +2814,9 @@ private:
   int m_brimEarsInvalidCount = 0;
   QSet<int> m_brimSelectedPoints;
   int m_brimDragIndex = -1;              ///< point being dragged (AU-3 review)
+  bool m_brimHoverValid = false;         ///< AU-3 review: hover ghost shown
+  int m_brimHoverObject = -1;
+  QVector3D m_brimHoverStored;
   // AU-3 review radius burst (upstream begin/apply_radius_change pair).
   bool m_brimRadiusPending = false;
   QVariantList m_brimRadiusBefore;

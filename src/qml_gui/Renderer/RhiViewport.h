@@ -959,6 +959,10 @@ signals:
   // AU-3 review: point drag streaming (press on an existing point) and
   // rectangle-selection finish (Shift/Alt release or mouse release).
   void brimEarDragMoveRequested(QVector3D worldOrigin, QVector3D worldDirection);
+  // AU-3 review: hover ghost preview streaming (move) and clear (leave).
+  void brimEarHoverRequested(QVector3D worldOrigin, QVector3D worldDirection,
+                             int pickedSourceIndex);
+  void brimEarHoverLeaveRequested();
   // AU-3 review: right-click point delete + Ctrl+wheel radius requests.
   // The bridge answers right clicks synchronously via the
   // brimRightClickHandled property below (set during emit) so the press
@@ -1148,6 +1152,7 @@ private:
   // emitHollowPickIfActive: stage-1 pick + world ray). No-op in other modes.
   void emitBrimEarPickIfActive(const QPointF &position,
                                Qt::KeyboardModifiers modifiers);
+  void emitBrimEarHoverIfActive(const QPointF &position);
   // AU-3 review: finish the brim rectangle drag (modifier release or mouse
   // release), emitting brimRectSelectFinished. No-op when not dragging.
   void finishBrimRectSelect();
