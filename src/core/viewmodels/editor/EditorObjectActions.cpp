@@ -1045,9 +1045,26 @@ bool EditorViewModel::addHandyModelToContextPlate(const QString &modelId)
   invalidateSliceResultsForPlate(m_contextPlateIndex);
   if (modelId == QStringLiteral("orca-cube")
       || modelId == QStringLiteral("orca-sliced-combo")) {
-    // U9: raw arrange (no undo push) — the arrange here is part of the
-    // import, not a user-initiated arrange step.
-    arrangePlateObjects(m_contextPlateIndex);
+    // U9 + AU-1 review: raw arrange (no undo push) dispatched through the
+    // same background split — the arrange is part of the import, not a
+    // user-initiated arrange step, and must not block the GUI thread either.
+    // Completion refreshes the mesh cache in onArrangeFinished.
+    const float spacing = (m_arrangeDistance > 0.f) ? m_arrangeDistance : 6.0f;
+    QString printableArea;
+    if (configViewModel_)
+      printableArea = owzx::flatPointCoordsString(
+          configViewModel_->mergedConfigValues().value(QStringLiteral("printable_area")));
+    if (auto job = projectService_->prepareArrangeJob(spacing, m_arrangeRotation,
+                                                      m_arrangeAlignY, printableArea,
+                                                      arrangeWipeTowerContext(),
+                                                      m_contextPlateIndex);
+        job && job->valid && !m_pendingArrange)
+    {
+      auto pending = std::make_unique<PendingArrange>();
+      pending->job = std::move(job);
+      pending->plateIndex = m_contextPlateIndex;
+      dispatchArrangeJob(std::move(pending));
+    }
     refreshMeshCacheAndFitHint();
   }
   emit stateChanged();

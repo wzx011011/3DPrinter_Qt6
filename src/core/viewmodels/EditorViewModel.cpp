@@ -956,14 +956,20 @@ QString EditorViewModel::measurePerpendicularDistanceText() const
 // does NOT instantiate the deleter at the header's point of incomplete type.
 EditorViewModel::~EditorViewModel()
 {
-  // AU-1: stop any in-flight background arrangement before teardown. The
-  // worker touches only job copies + the shared cancel flag (never this
-  // object or ProjectService), and waitForFinished bounds the join by the
-  // current nesting call; the watcher (child QObject) dies with us after.
+  // AU-1 review: cancel and detach instead of joining. The worker touches
+  // only job copies + the shared cancel flag (never this object or
+  // ProjectService), and the stopcondition lets it abandon the pack at the
+  // next nester checkpoint; destroying the watcher merely stops observing
+  // the future, so teardown never waits on a nesting run. The job/cancel
+  // shared_ptrs captured by the worker keep the copies alive until it exits.
   if (m_pendingArrange && m_pendingArrange->cancel)
     m_pendingArrange->cancel->store(true);
-  if (m_arrangeWatcher && m_arrangeWatcher->isRunning())
-    m_arrangeWatcher->waitForFinished();
+  if (m_arrangeWatcher)
+  {
+    disconnect(m_arrangeWatcher, nullptr, this, nullptr);
+    delete m_arrangeWatcher;
+    m_arrangeWatcher = nullptr;
+  }
 }
 
 namespace

@@ -57,9 +57,12 @@ struct ArrangeJob
 
   Kind kind = Kind::Arrange;
   bool valid = false;
-  // No usable bed polygon: caller must use the legacy synchronous
-  // arrange_objects(*model_, InfiniteBed) fallback.
+  // No usable bed polygon: the job packs against an InfiniteBed instead
+  // (whole model, no plate grid) — still computed/applied through the
+  // snapshot split so user-triggered runs never block the GUI thread. The
+  // synchronous ProjectService wrapper uses the same job.
   bool legacySync = false;
+  bool infiniteBed = false;
   // Single-object centering fast path: result already computed at prepare.
   bool centerSingle = false;
   double centerWorldX = 0.0;

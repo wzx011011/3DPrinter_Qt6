@@ -754,171 +754,6 @@ void EditorViewModel::resetArrangeSettings()
   emit stateChanged();
 }
 
-void EditorViewModel::arrangeAllObjectsSync()
-{
-  if (!projectService_)
-    return;
-  // Use upstream arrange_objects if available, fall back to 6mm default spacing
-  const float spacing = (m_arrangeDistance > 0.f) ? m_arrangeDistance : 6.0f;
-  // Get real bed shape from printer preset config (对齐上游 ArrangeJob get_bed_shape)
-  QString printableArea;
-  if (configViewModel_)
-  {
-    const auto merged = configViewModel_->mergedConfigValues();
-    printableArea = owzx::flatPointCoordsString(merged.value(QStringLiteral("printable_area")));
-  }
-  // U9: 排布前置整景快照（上游 Plater::arrange / fill_bed 系均先
-  // take_snapshot("Arrange")，Plater.cpp:17945/17954/20589）。注意双轨：
-  // restorePlateListSnapshot 只回填"重新插入"对象的变换（幸存对象保持
-  // 现位），纯位移的排布必须另配逐对象 TransformCommand 才能还原布局；
-  // 快照负责盘成员/盘结构（多盘溢出时 rebuildPlatesAfterArrangement 会
-  // 重排盘），TransformCommand 负责坐标，两者合成一个 "Arrange" 宏。
-  struct BeforeEntry
-  {
-    int index;
-    QVector3D position, rotation, scale;
-  };
-  QList<BeforeEntry> before;
-  if (m_undoManager)
-  {
-    for (int index = 0; index < projectService_->objectNames().size(); ++index)
-      before.append(BeforeEntry{index, projectService_->objectPosition(index),
-                                projectService_->objectRotation(index),
-                                projectService_->objectScale(index)});
-  }
-  auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Arrange"), projectService_) : nullptr;
-  // U4: the Slic3r::arrangement run blocks the GUI thread; the scope makes it
-  // observable for BackendContext's central busy cursor (set before the run,
-  // released on every path out).
-  const SyncBusyScope busy(this, &EditorViewModel::m_arranging);
-  const bool arranged = projectService_->arrangeObjects(spacing, m_arrangeRotation, m_arrangeAlignY, printableArea,
-                                      arrangeWipeTowerContext());
-  if (arranged)
-  {
-    // Real arrange succeeded — sync transforms from model to mock arrays
-    projectService_->syncTransformsFromModel();
-    if (m_undoManager && cmd)
-    {
-      cmd->setAfterState();
-      m_undoManager->beginMacro(tr("Arrange"));
-      m_undoManager->push(cmd);
-      for (const BeforeEntry &entry : before)
-      {
-        const QVector3D newPos = projectService_->objectPosition(entry.index);
-        const QVector3D newRot = projectService_->objectRotation(entry.index);
-        const QVector3D newScale = projectService_->objectScale(entry.index);
-        if (newPos == entry.position && newRot == entry.rotation && newScale == entry.scale)
-          continue;
-        auto *transformCmd = new TransformCommand(entry.index, entry.position,
-                                                  entry.rotation, entry.scale,
-                                                  projectService_);
-        transformCmd->setNewTransform(newPos, newRot, newScale);
-        m_undoManager->push(transformCmd);
-      }
-      m_undoManager->endMacro();
-    }
-    else
-    {
-      delete cmd;
-    }
-    invalidateAllSliceResults();
-    emit stateChanged();
-  }
-  else
-  {
-    delete cmd;
-  }
-  // If real arrange is not available (no HAS_LIBSLIC3R), the viewport fallback
-  // arrange path remains a no-op rather than mutating model state in QML.
-}
-
-bool EditorViewModel::arrangePlateObjects(int plateIndex)
-{
-  // U9: raw arrange run without undo bookkeeping. Shared by the user-facing
-  // arrangePlate() wrapper (which owns the "Arrange" snapshot push) and the
-  // handy-model import, whose arrange is part of the import itself and must
-  // not emit a stray "Arrange" undo step on top of it.
-  if (!projectService_ || !projectService_->setCurrentPlateIndex(plateIndex))
-    return false;
-
-  const float spacing = (m_arrangeDistance > 0.f) ? m_arrangeDistance : 6.0f;
-  QString printableArea;
-  if (configViewModel_)
-    printableArea = owzx::flatPointCoordsString(
-        configViewModel_->mergedConfigValues().value(QStringLiteral("printable_area")));
-
-  // U4: same synchronous long run as arrangeAllObjects -- same busy scope.
-  const SyncBusyScope busy(this, &EditorViewModel::m_arranging);
-  // Scoped to this plate: the other plates' objects stay put and no plate is
-  // recycled (the all-plates arrange is arrangeAllObjects).
-  const bool arranged = projectService_->arrangeObjects(spacing, m_arrangeRotation,
-                                                         m_arrangeAlignY, printableArea,
-                                                         arrangeWipeTowerContext(), plateIndex);
-  if (arranged) {
-    projectService_->syncTransformsFromModel();
-    invalidateSliceResultsForPlate(plateIndex);
-  }
-  return arranged;
-}
-
-bool EditorViewModel::arrangePlateSync(int plateIndex)
-{
-  if (!projectService_ || plateIndex < 0 || plateIndex >= plateCount())
-    return false;
-
-  // U9: same upstream "Arrange" snapshot + transform pair as
-  // arrangeAllObjects (Plater.cpp:17945/17954) — the per-plate arrange is
-  // undoable exactly like the all-plates one.
-  struct BeforeEntry
-  {
-    int index;
-    QVector3D position, rotation, scale;
-  };
-  QList<BeforeEntry> before;
-  if (m_undoManager)
-  {
-    for (int index = 0; index < projectService_->objectNames().size(); ++index)
-      before.append(BeforeEntry{index, projectService_->objectPosition(index),
-                                projectService_->objectRotation(index),
-                                projectService_->objectScale(index)});
-  }
-  auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Arrange"), projectService_) : nullptr;
-  const bool arranged = arrangePlateObjects(plateIndex);
-  if (arranged)
-  {
-    if (m_undoManager && cmd)
-    {
-      cmd->setAfterState();
-      m_undoManager->beginMacro(tr("Arrange"));
-      m_undoManager->push(cmd);
-      for (const BeforeEntry &entry : before)
-      {
-        const QVector3D newPos = projectService_->objectPosition(entry.index);
-        const QVector3D newRot = projectService_->objectRotation(entry.index);
-        const QVector3D newScale = projectService_->objectScale(entry.index);
-        if (newPos == entry.position && newRot == entry.rotation && newScale == entry.scale)
-          continue;
-        auto *transformCmd = new TransformCommand(entry.index, entry.position,
-                                                  entry.rotation, entry.scale,
-                                                  projectService_);
-        transformCmd->setNewTransform(newPos, newRot, newScale);
-        m_undoManager->push(transformCmd);
-      }
-      m_undoManager->endMacro();
-    }
-    else
-    {
-      delete cmd;
-    }
-  }
-  else
-  {
-    delete cmd;
-  }
-  emit stateChanged();
-  return arranged;
-}
-
 // --- AU-1: background arrangement dispatch/apply -------------------------
 // The nesting core (libslic3r arrangement::arrange) used to run inline on
 // the GUI thread inside arrangeObjects. The split mirrors upstream's
@@ -1022,6 +857,7 @@ void EditorViewModel::onArrangeFinished()
   // transforms sync either way, but only a full apply pushes the undo macro
   // — the legacy synchronous path's observable semantics).
   projectService_->syncTransformsFromModel();
+  refreshMeshCacheAndFitHint();
   if (pending->fillBed)
   {
     if (applied.addedCount > 0)
@@ -1036,8 +872,9 @@ void EditorViewModel::onArrangeFinished()
           delete pending->fillCmd;
         pending->fillCmd = nullptr;
       }
-      refreshMeshCacheAndFitHint();
-      invalidateSliceResultsForCurrentPlate();
+      // Invalidate the plate the fill actually targeted (its template may
+      // live on a non-current plate), not whichever plate is current now.
+      invalidateSliceResultsForPlate(pending->job->fillPlateIndex);
     }
     else
     {
@@ -1096,11 +933,9 @@ void EditorViewModel::arrangeAllObjects()
                                                 printableArea, arrangeWipeTowerContext(), -1);
   if (!job || !job->valid)
     return;
-  if (job->legacySync)
-  {
-    arrangeAllObjectsSync();
-    return;
-  }
+  // InfiniteBed jobs (no printable area) dispatch through the same
+  // snapshot/compute/apply split — user-triggered runs never fall back to
+  // a synchronous GUI-thread run.
   auto pending = std::make_unique<PendingArrange>();
   pending->job = std::move(job);
   pending->plateIndex = -1;
@@ -1128,8 +963,6 @@ bool EditorViewModel::arrangePlate(int plateIndex)
                                                 printableArea, arrangeWipeTowerContext(), plateIndex);
   if (!job || !job->valid)
     return false;
-  if (job->legacySync)
-    return arrangePlateSync(plateIndex);
   auto pending = std::make_unique<PendingArrange>();
   pending->job = std::move(job);
   pending->plateIndex = plateIndex;

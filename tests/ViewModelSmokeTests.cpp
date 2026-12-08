@@ -788,6 +788,7 @@ private slots:
   // flight, cancel discards without touching the model, and a concurrent
   // edit invalidates the computed layout instead of committing it stale.
   void arrangeAsyncDispatchCancelAndStaleDiscard();
+  void arrangeInfiniteBedAndTeardownAreAsync();
   void autoOrientUndoRestoresRotation();
   void orientAndFlattenRotateInstanceAndUndoRestoreWorldGeometry();
   void cutKeepModesReplaceSplitAndUndoRestore();
@@ -13054,6 +13055,61 @@ void ViewModelSmokeTests::arrangeAsyncDispatchCancelAndStaleDiscard()
   editor.cancelArrange();
   QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
   QCOMPARE(snapshotPositions(), beforePlate);
+}
+
+void ViewModelSmokeTests::arrangeInfiniteBedAndTeardownAreAsync()
+{
+  // Leg A: no ConfigViewModel -> no printable area -> InfiniteBed job. User
+  // arrange must still dispatch on a worker (arranging true at return),
+  // pack, and undo like the bed-shaped path.
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    const QVector3D planted0 = project.objectPosition(0);
+    editor.arrangeAllObjects();
+    QVERIFY2(editor.arranging(),
+             "no-bed arrange must dispatch async, not fall back to a sync GUI run");
+    QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+    QVERIFY2(undoManager.canUndo(), "infinite-bed arrange must push its undo macro");
+    bool anyMoved = false;
+    for (int i = 0; i < project.objectNames().size(); ++i)
+      anyMoved = anyMoved || project.objectPosition(i) != planted0;
+    QVERIFY(anyMoved);
+    undoManager.undo();
+    QCOMPARE(project.objectPosition(0), planted0);
+  }
+
+  // Leg B: tearing the EditorViewModel down mid-run cancels and detaches
+  // instead of joining the nesting call — destruction returns promptly and
+  // the orphaned worker finishing afterwards is harmless.
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config(&preset, &project);
+    SliceService slice(&project);
+    auto editor = std::make_unique<EditorViewModel>(&project, &slice);
+    editor->setConfigViewModel(&config);
+    for (int i = 0; i < 12; ++i)
+      QVERIFY(editor->addPrimitiveToPlate(0));
+    editor->rebuildAndNotify();
+    editor->arrangeAllObjects();
+    QVERIFY(editor->arranging());
+    QElapsedTimer timer;
+    timer.start();
+    editor.reset();
+    QVERIFY2(timer.elapsed() < 5000,
+             qPrintable(QStringLiteral("teardown blocked for %1 ms").arg(timer.elapsed())));
+    // Let the detached worker finish; no slot may fire into the dead VM.
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 200);
+    QTest::qWait(100);
+  }
 }
 
 void ViewModelSmokeTests::autoOrientUndoRestoresRotation()

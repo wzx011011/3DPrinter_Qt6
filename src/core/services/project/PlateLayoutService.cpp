@@ -1241,9 +1241,27 @@ std::shared_ptr<OWzx::ArrangeJob> ProjectService::prepareArrangeJob(
     }
     if (bed_shape.size() < 3)
     {
-      // InfiniteBed fallback mutates the live model through arrange_objects;
-      // it cannot be snapshotted, so the caller keeps the legacy sync path.
+      // InfiniteBed fallback (legacy arrange_objects(*model_, InfiniteBed)
+      // semantics: whole model, no plate grid, no plate rebuild). Built as
+      // a regular snapshot job so user-triggered runs stay off the GUI
+      // thread; apply writes translations directly.
+      Slic3r::ModelInstancePtrs allInstances;
+      auto allInput = Slic3r::get_arrange_polys(*model_, allInstances);
+      const auto idMap = OWzx::buildInstanceIdMap(*model_);
+      QVector<OWzx::ArrangeItemId> ids;
+      ids.reserve(qsizetype(allInstances.size()));
+      for (const Slic3r::ModelInstance *inst : allInstances)
+      {
+        const auto it = idMap.find(inst);
+        ids.append(it != idMap.end() ? it->second : OWzx::ArrangeItemId{});
+      }
+      job->input = std::move(allInput);
+      job->itemIds = std::move(ids);
+      job->signature = OWzx::captureArrangeSignature(*model_);
+      OWzx::fillArrangeSignatureMeta(*job, m_plateList.get());
+      job->plateCountBefore = m_plateList ? m_plateList->plateCount() : 1;
       job->legacySync = true;
+      job->infiniteBed = true;
       job->valid = true;
       return job;
     }
@@ -1648,6 +1666,29 @@ OWzx::ArrangeApplyResult ProjectService::applyArrangeJob(
     return {Status::Applied, added};
   }
 
+  if (job->infiniteBed)
+  {
+    // Legacy InfiniteBed semantics: translations are world coordinates as
+    // packed (no grid offset, no plate creation/rebuild). Unfit items
+    // (bed_idx < 0) keep their original transform — the tolerant outcome.
+    bool allPlaced = true;
+    for (qsizetype i = 0; i < outcome.packed.size(); ++i)
+    {
+      const auto &ap = outcome.packed[size_t(i)];
+      if (ap.bed_idx < 0)
+      {
+        allPlaced = false;
+        continue;
+      }
+      Slic3r::ModelInstance *instance = OWzx::resolveInstance(
+          *model_, i < job->itemIds.size() ? job->itemIds[size_t(i)] : OWzx::ArrangeItemId{});
+      if (!instance)
+        return {Status::Stale, 0};
+      instance->apply_arrange_result(ap.translation.cast<double>(), ap.rotation);
+    }
+    return {allPlaced ? Status::Applied : Status::Partial, 0};
+  }
+
   if (job->centerSingle)
   {
     Slic3r::ModelInstance *instance = OWzx::resolveInstance(*model_, job->centerItem);
@@ -1761,30 +1802,10 @@ bool ProjectService::arrangeObjects(float spacing, bool allowRotation, bool alig
                                wipeTowerContext, onlyPlateIndex);
   if (!job || !job->valid)
     return false;
-  if (job->legacySync)
-  {
-    if (!model_)
-      return false;
-    try
-    {
-      Slic3r::ArrangeParams params;
-      params.min_obj_distance = static_cast<coord_t>(scale_(spacing));
-      params.allow_rotations = allowRotation;
-      params.align_to_y_axis = alignY;
-      params.parallel = false; // Run synchronously in Qt thread
-      params.progressind = [](unsigned, std::string) {}; // Suppress console output
-      // Tolerant vfn (see prepareArrangeJob history): unfit items keep their
-      // original coordinates instead of throwing the whole arrange away.
-      Slic3r::VirtualBedFn tolerantVfn = [](Slic3r::arrangement::ArrangePolygon &) {};
-      Slic3r::InfiniteBed bed;
-      return Slic3r::arrange_objects(*model_, bed, params, tolerantVfn);
-    }
-    catch (const std::exception &e)
-    {
-      qDebug() << "arrange failed:" << e.what();
-      return false;
-    }
-  }
+  // Synchronous wrapper used by the load path (ProjectIOService runs it on
+  // its load worker, so ordering with thumbnail restore is preserved
+  // without ever blocking the GUI thread). InfiniteBed jobs take the same
+  // snapshot/compute/apply route instead of the old in-place call.
   const OWzx::ArrangeOutcome outcome = OWzx::computeArrangeJob(job, nullptr);
   if (!outcome.computed)
   {

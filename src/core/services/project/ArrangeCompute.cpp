@@ -107,7 +107,7 @@ ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
                                  const std::shared_ptr<std::atomic_bool> &cancel)
 {
   ArrangeOutcome outcome;
-  if (!job || !job->valid || job->legacySync)
+  if (!job || !job->valid)
     return outcome;
   if (cancel && cancel->load())
   {
@@ -134,6 +134,12 @@ ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
         stop = ap.bed_idx > 0 && ap.priority == 0;
       };
       Slic3r::arrangement::arrange(job->input, job->fixed, job->bedBb, params);
+    }
+    else if (job->infiniteBed)
+    {
+      params.stopcondition = [cancel]() { return cancel && cancel->load(); };
+      Slic3r::arrangement::InfiniteBed bed;
+      Slic3r::arrangement::arrange(job->input, job->fixed, bed, params);
     }
     else
     {

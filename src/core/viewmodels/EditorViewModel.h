@@ -1810,11 +1810,6 @@ public:
   /// or fill-bed). The computed layout is discarded; the model is untouched.
   Q_INVOKABLE void cancelArrange();
 private:
-  /// U9: raw per-plate arrange run (switch plate, arrange, sync, invalidate)
-  /// with NO undo bookkeeping — arrangePlate() wraps it with the "Arrange"
-  /// snapshot push; the handy-model import calls it directly so its built-in
-  /// arrange does not emit a stray undo step. Not invokable from QML.
-  bool arrangePlateObjects(int plateIndex);
   /// AU-1: pending background arrangement state (single flight). Job holds
   /// polygon copies + signature; undo entries captured at dispatch are
   /// deleted without push when the run is cancelled, fails, or is stale.
@@ -1834,8 +1829,6 @@ private:
     bool fillBed = false;
     int fillObjectIndex = -1;
   };
-  void arrangeAllObjectsSync();
-  bool arrangePlateSync(int plateIndex);
   bool dispatchArrangeJob(std::unique_ptr<PendingArrange> pending);
   void onArrangeFinished();
   void setArranging(bool value);
