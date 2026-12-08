@@ -75,6 +75,9 @@ class ConfigOptionModel final : public QAbstractListModel
   Q_PROPERTY(int extruderCount READ extruderCount NOTIFY extruderCountChanged)
   /// Extruder whose values the Extruder page rows show and edit.
   Q_PROPERTY(int activeExtruder READ activeExtruder WRITE setActiveExtruder NOTIFY activeExtruderChanged)
+  /// Print/filament tiers: variant column the *_options_with_variant rows
+  /// show and edit (upstream Tab variant combo / extruder switch index).
+  Q_PROPERTY(int activeVariant READ activeVariant WRITE setActiveVariant NOTIFY activeVariantChanged)
 
 public:
   enum Roles
@@ -266,6 +269,8 @@ public:
   int extruderCount() const { return m_extruderCount; }
   int activeExtruder() const { return m_activeExtruder; }
   void setActiveExtruder(int extruder);
+  int activeVariant() const { return m_activeVariant; }
+  void setActiveVariant(int variant);
   /// "Extruder 2" -> "Extruder"; other pages unchanged.
   Q_INVOKABLE QString basePageName(const QString &page) const;
   /// "Extruder N" -> N-1, "Extruder" -> 0, other pages -> -1.
@@ -365,6 +370,7 @@ signals:
   void hiddenPagesChanged();
   void extruderCountChanged();
   void activeExtruderChanged();
+  void activeVariantChanged();
 
 private:
   int findIndex(const QString &key) const;
@@ -386,11 +392,20 @@ private:
   bool dependencyConditionOff(const QString &conditionKey) const;
   int m_extruderCount = 1;
   int m_activeExtruder = 0;
-  /// Printer Extruder page vector rows edit one element (append_single_
-  /// option_line(key, extruder_idx)).
-  bool isExtruderRow(int row) const;
-  /// The row value as edited: a one-element list holding the active
-  /// extruder's entry for extruder rows, the stored value otherwise.
+  int m_activeVariant = 0;
+  /// Element index a vector row edits, or -1 for a plain row. Mirrors
+  /// upstream Tab::switch_excluder (Tab.cpp): printer variant_1 keys use the
+  /// variant column for the active extruder, variant_2 (Motion ability)
+  /// keys the same column at stride 2, remaining Extruder-page keys
+  /// (printer_extruder_options) the extruder index; print/filament variant
+  /// keys use the active variant column.
+  int indexedElementIndex(int row) const;
+  /// Upstream DynamicPrintConfig::get_index_for_extruder mirror over the
+  /// printer rows (printer_extruder_id/variant, extruder_variant_list,
+  /// extruder_type, nozzle_volume_type); falls back to the extruder slot.
+  int printerVariantIndex(unsigned stride) const;
+  /// The row value as edited: a one-element list holding the indexed entry
+  /// for indexed rows, the stored value otherwise.
   QVariant editValue(int row) const;
   void refreshExtruderCount();
   QHash<QString, QString> m_lineHeadByKey;          ///< member key -> head key

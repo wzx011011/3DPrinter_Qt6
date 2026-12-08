@@ -2813,6 +2813,8 @@ void ConfigViewModel::applyToggleRules(const QHash<QString, QVariant> &scopeValu
   ctx.filament = [&filamentValues](const QString &key) { return filamentValues.value(key); };
   ctx.project = ctx.print; // curr_bed_type rides on the merged scope values
   ctx.isBblPrinter = presetService_ && presetService_->isBblVendorPreset(currentPrinterPreset_);
+  ctx.supportWrappingDetection = presetService_
+      && presetService_->printerSupportsWrappingDetection(currentPrinterPreset_);
   ctx.isGlobalConfig = settingsScope_ == QStringLiteral("global") ||
                        (settingsScope_ != QStringLiteral("plate") && settingsTargetObjectIndex_ < 0);
   ctx.extruderIndex = machineOptions_ ? machineOptions_->activeExtruder() : 0;

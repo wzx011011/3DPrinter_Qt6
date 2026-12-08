@@ -23,6 +23,12 @@ namespace
 {
   // Defined with the line table below (upstream multi-option lines).
   static const QHash<QString, QString> &lineSubLabels();
+
+  // Membership test for libslic3r variant/extruder key sets (std::string sets).
+  bool keyInSet(const std::set<std::string> &keys, const QString &key)
+  {
+    return keys.count(key.toStdString()) > 0;
+  }
 } // namespace
 
 // Defined with the zh enum-label table below.
@@ -402,9 +408,14 @@ void ConfigOptionModel::writeValue(int row, const QVariant &value)
   if (row < 0 || row >= m_options.size())
     return;
   const auto &key = m_options[row].key;
-  if (isExtruderRow(row))
+  const int elementIndex = indexedElementIndex(row);
+  if (elementIndex >= 0
+      && (m_options[row].value.typeId() == QMetaType::QVariantList
+          || m_options[row].value.typeId() == QMetaType::QStringList))
   {
-    // Only the active extruder's entry changes; the others stay.
+    // Only the indexed entry changes; the other columns stay (upstream
+    // set_at on the addressed field). Extruder-sized rows pad up to the
+    // active extruder; variant columns clamp into the existing list.
     QVariant element = value;
     if (value.typeId() == QMetaType::QVariantList || value.typeId() == QMetaType::QStringList)
     {
@@ -412,9 +423,18 @@ void ConfigOptionModel::writeValue(int row, const QVariant &value)
       element = edited.isEmpty() ? QVariant() : edited.first();
     }
     QVariantList list = m_options[row].value.toList();
-    while (list.size() <= m_activeExtruder)
-      list.append(list.isEmpty() ? element : list.last());
-    list[m_activeExtruder] = element;
+    const bool extruderSized = m_hierarchyTier == 2
+        && keyInSet(Slic3r::printer_extruder_options, key);
+    if (list.isEmpty())
+      list.append(element);
+    else if (extruderSized)
+    {
+      while (list.size() <= elementIndex)
+        list.append(list.last());
+      list[elementIndex] = element;
+    }
+    else
+      list[std::clamp(elementIndex, 0, int(list.size()) - 1)] = element;
     m_options[row].value = list;
   }
   else
@@ -2382,10 +2402,142 @@ void ConfigOptionModel::setActiveExtruder(int extruder)
   emit dataVersionChanged();
 }
 
-bool ConfigOptionModel::isExtruderRow(int row) const
+void ConfigOptionModel::setActiveVariant(int variant)
 {
-  return m_hierarchyTier == 2 && row >= 0 && row < m_options.size() && m_options[row].isVector &&
-         m_options[row].page == QStringLiteral("Extruder");
+  variant = std::max(0, variant);
+  if (variant == m_activeVariant)
+    return;
+  m_activeVariant = variant;
+  emit activeVariantChanged();
+  if (!m_options.isEmpty())
+    emit dataChanged(index(0), index(m_options.size() - 1), {ValueRole});
+  ++m_dataVersion;
+  emit dataVersionChanged();
+}
+
+namespace {
+
+// Vector row values as a list, for both QVariantList and QStringList storage.
+QVariantList rowListValue(const QVariant &value)
+{
+  if (value.typeId() == QMetaType::QStringList)
+  {
+    QVariantList out;
+    const QStringList strs = value.toStringList();
+    out.reserve(strs.size());
+    for (const QString &s : strs)
+      out.append(s);
+    return out;
+  }
+  return value.toList();
+}
+
+int enumIntAt(const QVariantList &list, int index, int fallback)
+{
+  if (index < 0 || index >= list.size())
+    return fallback;
+  bool ok = false;
+  const int parsed = list.at(index).toInt(&ok);
+  return ok ? parsed : fallback;
+}
+
+} // namespace
+
+int ConfigOptionModel::printerVariantIndex(unsigned stride) const
+{
+  // Mirror of DynamicPrintConfig::get_index_for_extruder for the printer
+  // tier (PrintConfig.cpp): find the variant column whose variant string
+  // matches the active extruder's (extruder_type, nozzle_volume_type) and
+  // whose printer_extruder_id (or the generated extruder_variant_list
+  // mapping) equals the active extruder. Falls back to the extruder slot.
+  const int fallback = m_activeExtruder * int(stride);
+  const int variantRow = findIndex(QStringLiteral("printer_extruder_variant"));
+  if (variantRow < 0)
+    return fallback;
+  const QVariantList variants = rowListValue(m_options[variantRow].value);
+  if (variants.isEmpty())
+    return fallback;
+
+  const int idRow = findIndex(QStringLiteral("printer_extruder_id"));
+  const QVariantList ids = idRow >= 0 ? rowListValue(m_options[idRow].value) : QVariantList{};
+  const bool completeIdMap = int(ids.size()) >= int(variants.size());
+
+  // Generated id for a variant column from extruder_variant_list: each
+  // extruder contributes its comma-separated variant strings in order.
+  const int listRow = findIndex(QStringLiteral("extruder_variant_list"));
+  const QVariantList variantList =
+      listRow >= 0 ? rowListValue(m_options[listRow].value) : QVariantList{};
+  const auto generatedId = [&variantList](int targetIndex) {
+    int variantIndex = 0;
+    for (int extruderIndex = 0; extruderIndex < variantList.size(); ++extruderIndex)
+    {
+      const QStringList parts = variantList.at(extruderIndex).toString().split(QLatin1Char(','),
+                                                                                 Qt::SkipEmptyParts);
+      for (const QString &part : parts)
+      {
+        if (part.trimmed().isEmpty())
+          continue;
+        if (variantIndex == targetIndex)
+          return extruderIndex + 1;
+        ++variantIndex;
+      }
+    }
+    return 0;
+  };
+
+  int extruderType = 0;
+  if (const int typeRow = findIndex(QStringLiteral("extruder_type")); typeRow >= 0)
+    extruderType = enumIntAt(rowListValue(m_options[typeRow].value), m_activeExtruder, 0);
+  int nozzleType = int(Slic3r::nvtStandard);
+  // Upstream syncs project nozzle_volume_type from the preset's
+  // default_nozzle_volume_type (PresetBundle.cpp); the printer tier rows
+  // carry the default, so read it when no nozzle_volume_type row exists.
+  int nozzleRow = findIndex(QStringLiteral("nozzle_volume_type"));
+  if (nozzleRow < 0)
+    nozzleRow = findIndex(QStringLiteral("default_nozzle_volume_type"));
+  if (nozzleRow >= 0)
+    nozzleType = enumIntAt(rowListValue(m_options[nozzleRow].value), m_activeExtruder, int(Slic3r::nvtStandard));
+  if (nozzleType == int(Slic3r::nvtHybrid))
+    nozzleType = int(Slic3r::nvtStandard);
+
+  const std::string target = Slic3r::get_extruder_variant_string(
+      static_cast<Slic3r::ExtruderType>(extruderType),
+      static_cast<Slic3r::NozzleVolumeType>(nozzleType));
+  for (int i = 0; i < variants.size(); ++i)
+  {
+    if (variants.at(i).toString().toStdString() != target)
+      continue;
+    const int id = completeIdMap ? enumIntAt(ids, i, 0) : generatedId(i);
+    if (id == m_activeExtruder + 1)
+      return i * int(stride);
+  }
+  return fallback;
+}
+
+int ConfigOptionModel::indexedElementIndex(int row) const
+{
+  if (row < 0 || row >= m_options.size() || !m_options[row].isVector)
+    return -1;
+  const QString &key = m_options[row].key;
+  if (m_hierarchyTier == 2)
+  {
+    // Upstream Tab::switch_excluder: Motion ability keys are variant_2 at
+    // stride 2, Extruder-page variant_1 keys at stride 1, the remaining
+    // Extruder-page keys (printer_extruder_options) by extruder index.
+    if (keyInSet(Slic3r::printer_options_with_variant_2, key))
+      return printerVariantIndex(2);
+    if (keyInSet(Slic3r::printer_options_with_variant_1, key))
+      return printerVariantIndex(1);
+    if (m_options[row].page == QStringLiteral("Extruder")
+        && keyInSet(Slic3r::printer_extruder_options, key))
+      return m_activeExtruder;
+    return -1;
+  }
+  if (m_hierarchyTier == 1 && keyInSet(Slic3r::filament_options_with_variant, key))
+    return m_activeVariant;
+  if (m_hierarchyTier == 0 && keyInSet(Slic3r::print_options_with_variant, key))
+    return m_activeVariant;
+  return -1;
 }
 
 QVariant ConfigOptionModel::editValue(int row) const
@@ -2393,12 +2545,14 @@ QVariant ConfigOptionModel::editValue(int row) const
   if (row < 0 || row >= m_options.size())
     return {};
   const QVariant &value = m_options[row].value;
-  if (!isExtruderRow(row) || (value.typeId() != QMetaType::QVariantList && value.typeId() != QMetaType::QStringList))
+  const int elementIndex = indexedElementIndex(row);
+  if (elementIndex < 0
+      || (value.typeId() != QMetaType::QVariantList && value.typeId() != QMetaType::QStringList))
     return value;
   const QVariantList list = value.toList();
   if (list.isEmpty())
     return value;
-  return QVariantList{list.value(std::min<qsizetype>(m_activeExtruder, list.size() - 1))};
+  return QVariantList{list.value(std::clamp<qsizetype>(elementIndex, 0, list.size() - 1))};
 }
 
 void ConfigOptionModel::refreshExtruderCount()

@@ -31,6 +31,7 @@
 #include <memory>
 #include <QElapsedTimer>
 #include <QtTest>
+#include <QUuid>
 
 #ifdef HAS_LIBSLIC3R
 #include <libslic3r/Model.hpp>
@@ -60,6 +61,10 @@
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
+#include "core/services/SliceConfigBuilder.h"
+#include "core/services/OptionToggleRules.h"
+#include <libslic3r/Print.hpp>
+#include <libslic3r/Preset.hpp>
 #include "core/services/StepMeshPrompt.h"
 #include "core/services/PluginService.h"
 #include "core/services/UndoRedoManager.h"
@@ -256,6 +261,15 @@ private slots:
   void calibrationTowerPreservesLiveProject();
   // v5.16 (CIRC-04): per-slot filament presets hold independent selections.
   void filamentSlotPresetsAreIndependent();
+  // 4.3 slice-input vectors: SliceConfigBuilder composes the upstream
+  // full_config(false) shape and Print::apply resolves per-filament values.
+  void sliceConfigFilamentVectors();
+  // Per-extruder/variant option rows edit only their addressed column.
+  void variantRowEditsPreserveOtherColumns();
+  // Plugin pipeline field stays hidden without a runtime; values survive.
+  void slicingPipelinePluginStaysHiddenAndPreserved();
+  // Wrapping-detection rows follow the BBL device capability flag.
+  void wrappingDetectionFollowsDeviceCapability();
   // v5.16 (PLATE-01/02/03): plate-level UI settings land in the plate's
   // DynamicPrintConfig so slicing consumes them.
   void plateSettingsSyncIntoPlateConfig();
@@ -2495,7 +2509,11 @@ void ViewModelSmokeTests::testMachineEditFlowsToGlobal()
 
   auto merged = config.mergedConfigValues();
   QVERIFY(merged.contains(QStringLiteral("machine_max_speed_x")));
-  QCOMPARE(merged[QStringLiteral("machine_max_speed_x")].toDouble(), 999.0);
+  // machine_max_speed_x is a printer_options_with_variant_2 (stride-2)
+  // vector: editing the shown column replaces only that element.
+  const QVariantList speedX = merged[QStringLiteral("machine_max_speed_x")].toList();
+  QCOMPARE(speedX.size(), 2);
+  QCOMPARE(speedX.first().toDouble(), 999.0);
 }
 
 void ViewModelSmokeTests::testTierAwareSaveFiltersByTier()
@@ -2561,7 +2579,10 @@ void ViewModelSmokeTests::testTierAwareSaveFiltersByTier()
     // Verify the machine key was saved to the printer preset
     QVERIFY2(printerSaved.contains(QStringLiteral("machine_max_speed_x")),
              "machine_max_speed_x should be in printer preset after printer-tier save");
-    QCOMPARE(printerSaved[QStringLiteral("machine_max_speed_x")].toDouble(), 999.0);
+    const QVariantList savedSpeedX =
+        printerSaved[QStringLiteral("machine_max_speed_x")].toList();
+    QCOMPARE(savedSpeedX.size(), 2);
+    QCOMPARE(savedSpeedX.first().toDouble(), 999.0);
   }
 }
 
@@ -5012,6 +5033,311 @@ void ViewModelSmokeTests::filamentSlotPresetsAreIndependent()
     QVERIFY(config.requestFilamentPresetForSlot(0, names.constFirst()));
     QCOMPARE(config.currentFilamentPreset(), names.constFirst());
   }
+}
+
+void ViewModelSmokeTests::sliceConfigFilamentVectors()
+{
+#ifdef HAS_LIBSLIC3R
+  using namespace OWzx;
+  SliceConfigInputs inputs;
+  inputs.bedPoints = {QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)};
+
+  QHash<QString, QVariant> merged;
+  merged.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4, 0.4});
+  merged.insert(QStringLiteral("nozzle_volume_type"), QVariantList{0, 1}); // Standard, HighFlow
+  merged.insert(QStringLiteral("extruder_type"), QVariantList{0, 0});     // DirectDrive x2
+  merged.insert(QStringLiteral("printer_extruder_variant"),
+                QStringList{QStringLiteral("Direct Drive Standard"),
+                            QStringLiteral("Direct Drive High Flow"),
+                            QStringLiteral("Direct Drive Standard"),
+                            QStringLiteral("Direct Drive High Flow")});
+  merged.insert(QStringLiteral("printer_extruder_id"), QVariantList{1, 1, 2, 2});
+  // printer_options_with_variant_2 columns (variant x stride 2) pass through
+  // untouched for Print::apply to expand.
+  merged.insert(QStringLiteral("machine_max_speed_e"), QVariantList{25.0, 50.0, 26.0, 52.0});
+  merged.insert(QStringLiteral("support_filament"), 9);          // clamps to slot count
+  merged.insert(QStringLiteral("outer_wall_filament_id"), 9);    // resets to Default (0)
+  inputs.mergedPresetConfig = merged;
+
+  // Deliberately short: composition must pad to the slot count, not skip.
+  inputs.filamentSlotNames = {QStringLiteral("Slot A"), QStringLiteral("Slot B")};
+
+  QHash<QString, QVariant> slot0;
+  slot0.insert(QStringLiteral("filament_extruder_variant"),
+               QStringList{QStringLiteral("Direct Drive Standard"),
+                           QStringLiteral("Direct Drive High Flow")});
+  slot0.insert(QStringLiteral("nozzle_temperature"), QVariantList{210.0, 215.0});
+  slot0.insert(QStringLiteral("filament_diameter"), 1.75);
+  slot0.insert(QStringLiteral("filament_flow_ratio"), 0.98);
+  QHash<QString, QVariant> slot1;
+  slot1.insert(QStringLiteral("filament_extruder_variant"),
+               QStringList{QStringLiteral("Direct Drive High Flow")});
+  slot1.insert(QStringLiteral("nozzle_temperature"), QVariantList{220.0});
+  slot1.insert(QStringLiteral("filament_diameter"), 1.76);
+  slot1.insert(QStringLiteral("filament_flow_ratio"), 1.02);
+  QHash<QString, QVariant> slot2;
+  slot2.insert(QStringLiteral("filament_extruder_variant"),
+               QStringList{QStringLiteral("Direct Drive Standard")});
+  slot2.insert(QStringLiteral("nozzle_temperature"), QVariantList{230.0});
+  slot2.insert(QStringLiteral("filament_diameter"), 1.77);
+  slot2.insert(QStringLiteral("filament_flow_ratio"), 1.05);
+  inputs.filamentSlotValues = {slot0, slot1, slot2};
+  inputs.filamentSlotColours = {QStringLiteral("#FF0000"), QStringLiteral("#00FF00"),
+                                QStringLiteral("#0000FF")};
+
+  Slic3r::DynamicPrintConfig config = SliceConfigBuilder::buildSlicePrintConfig(inputs);
+
+  const auto *settingsId = config.option<Slic3r::ConfigOptionStrings>("filament_settings_id");
+  QVERIFY(settingsId);
+  QCOMPARE(settingsId->values.size(), size_t(3));
+  QCOMPARE(QString::fromStdString(settingsId->values.at(0)), QStringLiteral("Slot A"));
+  QVERIFY(QString::fromStdString(settingsId->values.at(2)).isEmpty());
+
+  const auto *filamentMap = config.option<Slic3r::ConfigOptionInts>("filament_map");
+  QVERIFY(filamentMap);
+  QCOMPARE(filamentMap->values.size(), size_t(3));
+  QCOMPARE(filamentMap->values.at(0), 1);
+  QCOMPARE(filamentMap->values.at(1), 2);
+  QCOMPARE(filamentMap->values.at(2), 2);
+
+  const auto *selfIndex = config.option<Slic3r::ConfigOptionInts>("filament_self_index");
+  QVERIFY(selfIndex);
+  QCOMPARE(selfIndex->values.size(), size_t(4));
+  QCOMPARE(selfIndex->values.at(0), 1);
+  QCOMPARE(selfIndex->values.at(1), 1);
+  QCOMPARE(selfIndex->values.at(2), 2);
+  QCOMPARE(selfIndex->values.at(3), 3);
+
+  const auto *volumeMap = config.option<Slic3r::ConfigOptionInts>("filament_volume_map");
+  QVERIFY(volumeMap);
+  QCOMPARE(volumeMap->values.size(), size_t(3));
+  QCOMPARE(volumeMap->values.at(0), 0);
+  QCOMPARE(volumeMap->values.at(2), 0);
+
+  // Variant-bearing keys concatenate per-slot variant columns.
+  const auto *temps = config.option<Slic3r::ConfigOptionInts>("nozzle_temperature");
+  QVERIFY(temps);
+  QCOMPARE(temps->values.size(), size_t(4));
+  QCOMPARE(temps->values.at(0), 210);
+  QCOMPARE(temps->values.at(1), 215);
+  QCOMPARE(temps->values.at(2), 220);
+  QCOMPARE(temps->values.at(3), 230);
+
+  const auto *diameters = config.option<Slic3r::ConfigOptionFloats>("filament_diameter");
+  QVERIFY(diameters);
+  QCOMPARE(diameters->values.size(), size_t(3));
+  QVERIFY(qFuzzyCompare(diameters->values.at(0), 1.75));
+  QVERIFY(qFuzzyCompare(diameters->values.at(1), 1.76));
+  QVERIFY(qFuzzyCompare(diameters->values.at(2), 1.77));
+
+  // Every non-variant filament vector option is sized to the slot count.
+  const std::set<std::string> variantKeys = Slic3r::filament_options_with_variant;
+  for (const std::string &key : Slic3r::Preset::filament_options())
+  {
+    if (key == "compatible_prints" || key == "compatible_printers"
+        || key == "compatible_prints_condition" || key == "compatible_printers_condition"
+        || key == "inherits" || variantKeys.count(key))
+      continue;
+    const Slic3r::ConfigOption *opt = config.option(key, false);
+    if (opt && opt->is_vector())
+    {
+      const auto *vec = static_cast<const Slic3r::ConfigOptionVectorBase *>(opt);
+      QVERIFY2(vec->size() == size_t(3), key.c_str());
+    }
+  }
+
+  QCOMPARE(config.option<Slic3r::ConfigOptionInt>("support_filament")->value, 3);
+  QCOMPARE(config.option<Slic3r::ConfigOptionInt>("outer_wall_filament_id")->value, 0);
+
+  // Printer variant columns survive for Print::apply.
+  const auto *speedE = config.option<Slic3r::ConfigOptionFloats>("machine_max_speed_e");
+  QVERIFY(speedE);
+  QCOMPARE(speedE->values.size(), size_t(4));
+  QVERIFY(qFuzzyCompare(speedE->values.at(2), 26.0));
+
+  const auto *colours = config.option<Slic3r::ConfigOptionStrings>("filament_colour");
+  QVERIFY(colours);
+  QCOMPARE(colours->values.size(), size_t(3));
+
+  // Single slot keeps its variant columns (no scalar collapse).
+  {
+    SliceConfigInputs single;
+    single.bedPoints = inputs.bedPoints;
+    single.mergedPresetConfig = merged;
+    single.filamentSlotNames = {QStringLiteral("Only")};
+    single.filamentSlotValues = {slot0};
+    Slic3r::DynamicPrintConfig singleConfig =
+        SliceConfigBuilder::buildSlicePrintConfig(single);
+    const auto *singleTemps =
+        singleConfig.option<Slic3r::ConfigOptionInts>("nozzle_temperature");
+    QVERIFY(singleTemps);
+    QCOMPARE(singleTemps->values.size(), size_t(2));
+    QCOMPARE(singleTemps->values.at(0), 210);
+    QCOMPARE(singleTemps->values.at(1), 215);
+    const auto *singleMap = singleConfig.option<Slic3r::ConfigOptionInts>("filament_map");
+    QVERIFY(singleMap);
+    QCOMPARE(singleMap->values.size(), size_t(1));
+    QCOMPARE(singleMap->values.at(0), 1);
+  }
+
+  // Actual engine input: Print::apply resolves each filament's variant.
+  QTemporaryDir temp;
+  QVERIFY(temp.isValid());
+  Slic3r::TriangleMesh cube(Slic3r::its_make_cube(20., 20., 20.));
+  const QString path = temp.filePath(QStringLiteral("cube.stl"));
+  QVERIFY(Slic3r::store_stl(path.toUtf8().constData(), &cube, true));
+  Slic3r::Model model;
+  QVERIFY(OWzx::ProjectInternal::tryReadBinaryStlFast(
+      path, Slic3r::LoadStrategy::AddDefaultInstances, model, {}));
+  QCOMPARE(model.objects.size(), size_t(1));
+
+  Slic3r::Print print;
+  const auto status = print.apply(model, config);
+  QVERIFY(status != Slic3r::PrintBase::APPLY_STATUS_UNCHANGED);
+  // Slot 0 (extruder 1, Standard) -> 210; slot 1 (extruder 2, HighFlow) ->
+  // 220; slot 2 (self-index fallback) -> 230.
+  QCOMPARE(print.config().nozzle_temperature.values.size(), size_t(3));
+  QCOMPARE(print.config().nozzle_temperature.values.at(0), 210);
+  QCOMPARE(print.config().nozzle_temperature.values.at(1), 220);
+  QCOMPARE(print.config().nozzle_temperature.values.at(2), 230);
+  QCOMPARE(print.config().filament_diameter.values.size(), size_t(3));
+  QVERIFY(qFuzzyCompare(print.config().filament_diameter.values.at(1), 1.76));
+#endif
+}
+
+void ViewModelSmokeTests::variantRowEditsPreserveOtherColumns()
+{
+#ifdef HAS_LIBSLIC3R
+  // Standalone models: the indexed write/display behavior under test is
+  // model-level (ConfigViewModel re-applies effective values on edits,
+  // which would mask direct model writes).
+  ConfigOptionModel printer;
+  printer.loadTierSchema(2);
+  QHash<QString, QVariant> machine;
+  machine.insert(QStringLiteral("printer_extruder_variant"),
+                 QStringList{QStringLiteral("Direct Drive Standard"),
+                             QStringLiteral("Direct Drive High Flow"),
+                             QStringLiteral("Direct Drive Standard"),
+                             QStringLiteral("Direct Drive High Flow")});
+  machine.insert(QStringLiteral("printer_extruder_id"), QVariantList{1, 1, 2, 2});
+  machine.insert(QStringLiteral("extruder_type"), QVariantList{0, 0});
+  machine.insert(QStringLiteral("default_nozzle_volume_type"), QVariantList{0, 1});
+  machine.insert(QStringLiteral("machine_max_speed_e"), QVariantList{25.0, 50.0, 26.0, 52.0});
+  machine.insert(QStringLiteral("retraction_length"), QVariantList{0.8, 0.9, 1.0, 1.1});
+  machine.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4, 0.6});
+  printer.applyValues(machine);
+
+  const auto editOf = [](const ConfigOptionModel *model, int row) {
+    return model->data(model->index(row), ConfigOptionModel::ValueRole).toList();
+  };
+
+  // Extruder 2 is HighFlow: variant column 1 (stride 1), column 2 (stride 2).
+  printer.setActiveExtruder(1);
+  const int speedRow = printer.indexOfKey(QStringLiteral("machine_max_speed_e"));
+  const int retractRow = printer.indexOfKey(QStringLiteral("retraction_length"));
+  const int nozzleRow = printer.indexOfKey(QStringLiteral("nozzle_diameter"));
+  QVERIFY(speedRow >= 0);
+  QVERIFY(retractRow >= 0);
+  QVERIFY(nozzleRow >= 0);
+  QCOMPARE(editOf(&printer, speedRow), QVariantList{26.0});
+  QCOMPARE(editOf(&printer, retractRow), QVariantList{0.9});
+  QCOMPARE(editOf(&printer, nozzleRow), QVariantList{0.6});
+
+  printer.setValue(speedRow, 30.0);
+  QCOMPARE(printer.valuesByKey().value(QStringLiteral("machine_max_speed_e")).toList(),
+           QVariantList({25.0, 50.0, 30.0, 52.0}));
+  printer.setValue(retractRow, 0.95);
+  QCOMPARE(printer.valuesByKey().value(QStringLiteral("retraction_length")).toList(),
+           QVariantList({0.8, 0.95, 1.0, 1.1}));
+
+  printer.setActiveExtruder(0);
+  QCOMPARE(editOf(&printer, speedRow), QVariantList{25.0});
+  QCOMPARE(editOf(&printer, retractRow), QVariantList{0.8});
+
+  // Filament tier: variant rows keep the unedited variant column.
+  ConfigOptionModel filament;
+  filament.loadTierSchema(1);
+  QHash<QString, QVariant> filamentValues;
+  filamentValues.insert(QStringLiteral("filament_extruder_variant"),
+                        QStringList{QStringLiteral("Direct Drive Standard"),
+                                    QStringLiteral("Direct Drive High Flow")});
+  filamentValues.insert(QStringLiteral("nozzle_temperature"), QVariantList{210.0, 215.0});
+  filament.applyValues(filamentValues);
+  const int tempRow = filament.indexOfKey(QStringLiteral("nozzle_temperature"));
+  QVERIFY(tempRow >= 0);
+  QCOMPARE(editOf(&filament, tempRow), QVariantList{210.0});
+  filament.setValue(tempRow, 212.0);
+  QCOMPARE(filament.valuesByKey().value(QStringLiteral("nozzle_temperature")).toList(),
+           QVariantList({212.0, 215.0}));
+  filament.setActiveVariant(1);
+  QCOMPARE(editOf(&filament, tempRow), QVariantList{215.0});
+  filament.setValue(tempRow, 216.0);
+  QCOMPARE(filament.valuesByKey().value(QStringLiteral("nozzle_temperature")).toList(),
+           QVariantList({212.0, 216.0}));
+
+  // Print tier: same preservation at the active variant column.
+  ConfigOptionModel print;
+  print.loadTierSchema(0);
+  QHash<QString, QVariant> printValues;
+  printValues.insert(QStringLiteral("initial_layer_speed"), QVariantList{30.0, 40.0});
+  print.applyValues(printValues);
+  const int speedPrimRow = print.indexOfKey(QStringLiteral("initial_layer_speed"));
+  QVERIFY(speedPrimRow >= 0);
+  print.setValue(speedPrimRow, 31.0);
+  QCOMPARE(print.valuesByKey().value(QStringLiteral("initial_layer_speed")).toList(),
+           QVariantList({31.0, 40.0}));
+#endif
+}
+
+void ViewModelSmokeTests::slicingPipelinePluginStaysHiddenAndPreserved()
+{
+  PresetService preset;
+  ProjectService project;
+  ConfigViewModel config(&preset, &project);
+
+  // No plugin runtime is linked (upstream embeds CPython + PluginManager in
+  // the GUI layer): the picker field must not surface as an editor row.
+  auto *print = qobject_cast<ConfigOptionModel *>(config.printOptions());
+  QVERIFY(print);
+  QCOMPARE(print->indexOfKey(QStringLiteral("slicing_pipeline_plugin")), -1);
+
+  // A preset value still round-trips untouched through the preset store.
+  const QStringList names = preset.presetNamesForCategory(PresetService::PrintCat);
+  QVERIFY(!names.isEmpty());
+  const QString derived = QStringLiteral("Plugin Pipeline Probe %1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+  QVERIFY(!preset.hasPreset(derived));
+  QHash<QString, QVariant> overrides;
+  overrides.insert(QStringLiteral("slicing_pipeline_plugin"),
+                   QStringList{QStringLiteral("probe_pipeline")});
+  QVERIFY(preset.deriveUserPresetFrom(names.first(), derived, overrides));
+  QCOMPARE(preset.presetValue(derived, QStringLiteral("slicing_pipeline_plugin")).toStringList(),
+           QStringList{QStringLiteral("probe_pipeline")});
+}
+
+void ViewModelSmokeTests::wrappingDetectionFollowsDeviceCapability()
+{
+  using namespace OWzx;
+  OptionToggleRules::Context ctx;
+  ctx.supportWrappingDetection = true;
+  const auto shown = OptionToggleRules::printToggles(ctx);
+  QVERIFY(!shown.hidden.contains(QStringLiteral("enable_wrapping_detection")));
+  const auto shownPrinter = OptionToggleRules::printerToggles(ctx);
+  QVERIFY(!shownPrinter.hidden.contains(QStringLiteral("wrapping_detection_gcode")));
+  ctx.supportWrappingDetection = false;
+  QVERIFY(OptionToggleRules::printToggles(ctx).hidden.contains(
+      QStringLiteral("enable_wrapping_detection")));
+  QVERIFY(OptionToggleRules::printerToggles(ctx).hidden.contains(
+      QStringLiteral("wrapping_detection_gcode")));
+
+  // Device-profile join: Bambu Lab H2D supports wrapping detection
+  // (resources/printers/O1D.json); a Creality builtin does not.
+  PresetService preset;
+  QVERIFY(preset.loadVendor(QStringLiteral("BBL")));
+  const QString h2d = QStringLiteral("Bambu Lab H2D 0.4 nozzle");
+  if (!preset.hasPreset(h2d))
+    QSKIP("BBL H2D preset not loaded in this environment");
+  QVERIFY(preset.printerSupportsWrappingDetection(h2d));
+  QVERIFY(!preset.printerSupportsWrappingDetection(QStringLiteral("Creality K1C 0.4")));
 }
 
 void ViewModelSmokeTests::plateSettingsSyncIntoPlateConfig()

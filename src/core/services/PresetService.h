@@ -71,6 +71,10 @@ public:
   /// v5.16 (BEDTYPE-TEX): upstream enables the bed-type texture system only
   /// for BBL-vendor printers (Tab.cpp on_presets_changed is_bbl_vendor).
   Q_INVOKABLE bool isBblVendorPreset(const QString &presetName) const;
+  /// Upstream DevPrinterConfigUtil::support_wrapping_detection: the BBL
+  /// device profile (resources/printers/<model>.json) capability flag,
+  /// joined here by display_name == preset printer_model.
+  Q_INVOKABLE bool printerSupportsWrappingDetection(const QString &presetName) const;
   /// v5.16 (CALI): upstream render_cali gate — BBL printer model ids
   /// BL-P001/BL-P002/C13 (Preset::has_cali_lines, Preset.cpp:754).
   Q_INVOKABLE bool presetHasCaliLines(const QString &presetName) const;
@@ -263,6 +267,9 @@ private:
   /// v5.15 (BEDTEX): printer preset name -> vendor profile dir (absolute),
   /// recorded by loadSingleVendor for bed-texture asset resolution.
   QMap<QString, QString> m_presetVendorDir;
+  /// printer_model -> support_wrapping_detection from the BBL device
+  /// profiles (resources/printers/*.json); empty value means "no match".
+  mutable QMap<QString, bool> m_wrappingDetectionByModel;
   QString validatedTexturePath(const QString &vendorDir, const QString &bedTexture) const;
 
   /// 初始化内置默认预设值（对齐上游 PresetBundle 默认值）

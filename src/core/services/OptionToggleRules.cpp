@@ -615,10 +615,9 @@ Result printToggles(const Context &ctx)
 
   t.line("infill_overhang_angle", pattern == ipLateralHoneycomb);
 
-  // DevPrinterConfigUtil::support_wrapping_detection reads BBL device
-  // profiles; no non-BBL printer supports it. BBL device capability tables
-  // are out of scope (tracker 5.2), so the line stays hidden here.
-  t.line("enable_wrapping_detection", false);
+  // DevPrinterConfigUtil::support_wrapping_detection(printer_type)
+  // (ConfigManipulation.cpp:1367 toggle_line).
+  t.line("enable_wrapping_detection", ctx.supportWrappingDetection);
 
   return result;
 }
@@ -644,8 +643,9 @@ Result printerToggles(const Context &ctx)
   t.line("support_air_filtration", !config.b("support_cooling_filter"));
   t.line("cooling_filter_enabled", config.b("support_cooling_filter"));
 
-  // Machine G-code: see printToggles for wrapping detection.
-  t.line("wrapping_detection_gcode", false);
+  // Machine G-code: see printToggles for wrapping detection
+  // (Tab.cpp:6812 toggle_line with the same capability).
+  t.line("wrapping_detection_gcode", ctx.supportWrappingDetection);
 
   // Multimaterial
   {

@@ -34,6 +34,7 @@ struct Context
   Lookup filament;  ///< effective filament preset values
   Lookup project;   ///< project-level values (curr_bed_type); may be empty
   bool isBblPrinter = false;  ///< PresetBundle::is_bbl_vendor()
+  bool supportWrappingDetection = false; ///< DevPrinterConfigUtil::support_wrapping_detection(printer_type)
   bool isGlobalConfig = true; ///< false for object / volume / plate scope
   /// Printer vectors read this extruder's entry (the Extruder N page shown;
   /// upstream TabPrinter::toggle_options runs per extruder page).
