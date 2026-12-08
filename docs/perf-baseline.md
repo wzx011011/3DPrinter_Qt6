@@ -246,6 +246,43 @@ Qt 6.10.2 → 6.12.0 底座切换（M2.5）后的 stage bench 锚点重定。**�
   ≈5742 MiB。探针脚本为一次性工具未入库（build/g4_startup_probe.ps1，
   本次运行产物 build/perf_out/g4_startup_612.json）。
 
+## macOS 启动耗时基线（2026-12-08 建立，§4.3 收尾）
+
+- **口径**（与上文 G4 同口径，本机可复现）：_release_ 二进制
+  `build/OWzxSlicer.app/Contents/MacOS/OWzxSlicer --open-page home
+  --skip-first-run` 真实桌面启动（默认 Cocoa 平台，QRhi Metal，
+  非 offscreen）；外部计时 = 进程创建 → `startup_diagnostics.log`
+  出现本轮新增 "Startup open-page handled" 行（frameSwapped 门 +
+  QueuedConnection 落盘 = 首帧已上屏代理点，只匹配本轮新增字节）；
+  2026-12-08 隔离 HOME（临时目录，真实 `~/Library/Preferences/com.owzx.*`
+  mtime 前后不变已核对）；每轮开始后 2.5s 采样 `ps` RSS（macOS 无
+  PeakWorkingSet 口径，为采样值非峰值），随后杀进程。无模型、
+  home 页。机器：Apple M6（12 核），macOS 27.0 (26A425)，Qt 6.12.0，
+  Release 构建（`build/`，HEAD `b4216dd0`）。
+- **样本**（1 冷 + 5 热，同 HOME 串行；外部耗时 = 脚本总量减 2.5s
+  等待，含 50ms 轮询粒度）：冷启动（全新 HOME）≈591ms；热启动
+  583 / 588 / 598 / 607 / 605ms（avg ≈596ms，极差 4%）。in-app
+  里程碑（日志时间戳）：QRhi 选型 → handled 316–330ms，其中
+  `engine->load(main.qml)` 171–176ms、load 返回 → handled 42–68ms；
+  QRhi 行之前（进程创建→日志首行）约 250–280ms。采样 RSS@+2.5s：
+  冷 401,536 KiB，热 402,704–404,816 KiB（≈392–395 MiB）。
+- **可重跑命令**（zsh，逐轮串行；偏移量防旧行误配与 G4 同法）：
+
+  ```zsh
+  BIN=build/OWzxSlicer.app/Contents/MacOS/OWzxSlicer
+  LOG=build/OWzxSlicer.app/Contents/MacOS/startup_diagnostics.log
+  OFF=$(stat -f %z "$LOG"); START=$(date +%s.%N)
+  HOME=/tmp/owzx_startup_home "$BIN" --open-page home --skip-first-run &
+  PID=$!
+  # 轮询 tail -c +$((OFF+1)) "$LOG" 出现 "Startup open-page handled"，
+  # 记录 FOUND 时刻后 sleep 2.5 采样 ps -o rss= -p $PID，再 kill $PID
+  ```
+
+- **局限**：真实 Cocoa/Metal 路径的窗口会短暂激活（测后即杀），
+  非 offscreen 数字；与 Windows G4 参考值（≈5036ms，Qt 6.12 首跑
+  参考点）不同机不可直接比；冷/热差异在本机同样本下不显著
+  （591 vs 596ms 均值），均值噪声约 ±2%。
+
 ## macOS 同机回归复核（2026-12-08，STEP 进度 / 3MF 取消重入 / ZIP 中文名 / PatchStateCheck）
 
 - 机器：Apple M6（macOS 开发机），HEAD `a698a2ec`，`build/` 原生构建；
