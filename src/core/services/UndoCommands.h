@@ -10,6 +10,7 @@
 
 class ProjectService;
 class EditorViewModel;
+namespace Slic3r { class TriangleMesh; }
 
 // ── TransformCommand ────────────────────────────────────────────────────────
 /// Records before/after position/rotation/scale for one object.
@@ -485,6 +486,15 @@ public:
   void undo() override;
   void redo() override;
   void setAfterSnapshot(const QByteArray &after) { m_meshAfter = after; }
+  /// Lightweight value binding (pin apply): shared before/after handles.
+  void setMeshHandles(int volumeIndex,
+                      const std::shared_ptr<const Slic3r::TriangleMesh> &before,
+                      const std::shared_ptr<const Slic3r::TriangleMesh> &after)
+  {
+    m_volumeIndex = volumeIndex;
+    m_meshBefore = before;
+    m_meshAfterHandle = after;
+  }
 
 private:
   int m_objectIndex;
@@ -494,6 +504,9 @@ private:
   EditorViewModel *m_viewModel;
   QByteArray m_meshSnapshot;
   QByteArray m_meshAfter;
+  int m_volumeIndex = -1;
+  std::shared_ptr<const Slic3r::TriangleMesh> m_meshBefore;
+  std::shared_ptr<const Slic3r::TriangleMesh> m_meshAfterHandle;
 };
 
 // ── AddVolumeCommand ──────────────────────────────────────────────────────

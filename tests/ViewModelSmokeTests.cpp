@@ -760,6 +760,7 @@ private slots:
   void simplifyPreviewDecimatesWithoutMutation();
   void simplifyPreviewGeometryApplyUndoRedo();
   void simplifyPreviewViewportReplacementLifecycle();
+  void simplifyApplyInvalidatesAllInstancePlates();
   void simplifyPreviewRejectsStaleWrongSelectionResult();
 
   // P16.1: assemble bakes instance_matrix * volume_matrix so merged volumes
@@ -12882,6 +12883,33 @@ void ViewModelSmokeTests::simplifyPreviewViewportReplacementLifecycle()
   QCOMPARE(restoredTris, baseTris);
 }
 
+void ViewModelSmokeTests::simplifyApplyInvalidatesAllInstancePlates()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.loadFile(prusaStlPath()));
+  QTRY_VERIFY_WITH_TIMEOUT(project.modelCount() >= 1, 30000);
+  QVERIFY(editor.addPlate());
+  QVERIFY(project.addObjectInstance(0) >= 0);
+  QVERIFY(editor.selectSourceObject(0));
+  const int before = project.objectTriangleCount(0);
+  QVERIFY(before > 100);
+  editor.setSimplifyWantedCount(std::max(1, before / 2));
+  editor.simplifyPreviewStart();
+  QTRY_VERIFY_WITH_TIMEOUT(editor.simplifyPreviewValid(), 30000);
+  const int previewCount = editor.simplifyPreviewTriangleCount();
+  editor.simplifyPreviewApply();
+  QCOMPARE(project.objectTriangleCount(0), previewCount);
+  const int s0 = editor.plateSliceResultStatus(0);
+  const int s1 = editor.plateSliceResultStatus(1);
+  QVERIFY2(s0 != int(EditorViewModel::SliceResultValid) && s1 != int(EditorViewModel::SliceResultValid),
+           qPrintable(QStringLiteral("apply must stale every instance plate (statuses %1/%2)").arg(s0).arg(s1)));
+}
+
 void ViewModelSmokeTests::simplifyPreviewRejectsStaleWrongSelectionResult()
 {
   ProjectService project;
@@ -12912,6 +12940,10 @@ void ViewModelSmokeTests::simplifyPreviewRejectsStaleWrongSelectionResult()
   QCOMPARE(project.objectTriangleCount(1), secondBefore);
 }
 #else
+void ViewModelSmokeTests::simplifyApplyInvalidatesAllInstancePlates()
+{
+  QSKIP("Simplify test requires HAS_LIBSLIC3R -- skipping");
+}
 void ViewModelSmokeTests::simplifyPreviewViewportReplacementLifecycle()
 {
   QSKIP("Simplify preview test requires HAS_LIBSLIC3R -- skipping");

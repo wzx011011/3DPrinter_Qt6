@@ -631,6 +631,13 @@ public:
   /// Stable volume id + shared source mesh identity (exact stale binding).
   quint64 volumeStableId(int objectIndex, int volumeIndex) const;
   const void *volumeSourceMeshPtr(int objectIndex, int volumeIndex) const;
+  /// Volume-local matrix (mesh_ptr space) for preview chunk building.
+  std::array<double, 16> volumeLocalMatrix(int objectIndex, int volumeIndex) const;
+  /// All plates holding at least one instance of the object (sorted, unique).
+  QList<int> platesForObjectInstances(int objectIndex) const;
+  /// Lightweight undo support: restore one volume to a shared mesh handle.
+  bool restoreVolumeMeshHandle(int objectIndex, int volumeIndex,
+                               const std::shared_ptr<const Slic3r::TriangleMesh> &mesh);
   /// 自动朝向指定对象（对齐上游 Slic3r::orientation::orient(ModelObject*)）
   /// HAS_LIBSLIC3R: 调用真实 orient API；Mock: 返回 false
   Q_INVOKABLE bool orientObject(int objectIndex);

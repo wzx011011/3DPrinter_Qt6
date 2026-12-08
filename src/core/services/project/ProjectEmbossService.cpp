@@ -716,6 +716,58 @@ bool ProjectService::applySimplifiedMeshes(
   return true;
 }
 
+std::array<double, 16> ProjectService::volumeLocalMatrix(int objectIndex, int volumeIndex) const
+{
+  std::array<double, 16> out{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)])
+    return out;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  if (volumeIndex < 0 || size_t(volumeIndex) >= obj->volumes.size() || !obj->volumes[size_t(volumeIndex)])
+    return out;
+  const double *d = obj->volumes[size_t(volumeIndex)]->get_transformation().get_matrix().matrix().data();
+  for (size_t k = 0; k < 16; ++k)
+    out[k] = d[k];
+  return out;
+}
+
+QList<int> ProjectService::platesForObjectInstances(int objectIndex) const
+{
+  QList<int> out;
+  if (!m_plateList || objectIndex < 0)
+    return out;
+  for (int ii = 0; ii < objectInstanceCount(objectIndex); ++ii)
+  {
+    const int p = m_plateList->findInstanceBelongs(objectIndex, ii);
+    if (p >= 0 && !out.contains(p))
+      out.append(p);
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+bool ProjectService::restoreVolumeMeshHandle(
+    int objectIndex, int volumeIndex, const std::shared_ptr<const Slic3r::TriangleMesh> &mesh)
+{
+  if (!model_ || !mesh || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return false;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || volumeIndex < 0 || size_t(volumeIndex) >= obj->volumes.size())
+    return false;
+  auto *vol = obj->volumes[size_t(volumeIndex)];
+  if (!vol)
+    return false;
+  { std::shared_ptr<const Slic3r::TriangleMesh> m = mesh; vol->set_mesh(m); }
+  vol->calculate_convex_hull();
+  vol->invalidate_convex_hull_2d();
+  vol->set_new_unique_id();
+  obj->invalidate_bounding_box();
+  obj->ensure_on_bed();
+  lastError_.clear();
+  emit projectChanged();
+  return true;
+}
+
 quint64 ProjectService::objectStableId(int objectIndex) const
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()

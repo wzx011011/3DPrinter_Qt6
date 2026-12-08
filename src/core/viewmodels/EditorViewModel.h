@@ -27,6 +27,8 @@
 // included so the Assembly-measure bounds helper can return ModelBounds values
 // (mirrors the GizmoCenter.h include pattern).
 #include "core/rendering/PrepareSceneData.h"
+#include "core/rendering/MeshBufferPool.h"
+#include "core/rendering/SceneRenderStore.h"
 #include "core/rendering/ViewportContextHit.h"
 // Phase 100 (WTREAD-01): SliceService.h defines the WipeTowerGeometry POD
 // struct captured by value in the worker; included here so the
@@ -2981,6 +2983,8 @@ private:
   int m_simplifyPreviewVolumeIndex = -1;
   const void *m_simplifyPreviewSourcePtr = nullptr;
   std::shared_ptr<std::atomic_bool> m_simplifyPreviewCancelFlag;
+  std::shared_ptr<const OWzx::MeshChunk> m_simplifyPreviewChunk;
+  std::shared_ptr<const OWzx::SceneSnapshot> m_simplifyPreviewBase;
   void publishSimplifyPreviewSnapshot();
   void restoreSceneSnapshotAfterSimplifyPreview();
   // FaceDetector (对齐上游 GLGizmoFaceDetector)

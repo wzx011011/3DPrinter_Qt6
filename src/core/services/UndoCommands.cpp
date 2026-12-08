@@ -946,9 +946,12 @@ SimplifyCommand::SimplifyCommand(int objectIndex, int wantedCount, float maxErro
 
 void SimplifyCommand::undo()
 {
-  if (!m_service || m_meshSnapshot.isEmpty())
+  if (!m_service)
     return;
-  m_service->restoreObjectMeshSnapshot(m_objectIndex, m_meshSnapshot);
+  if (m_meshBefore && m_volumeIndex >= 0)
+    m_service->restoreVolumeMeshHandle(m_objectIndex, m_volumeIndex, m_meshBefore);
+  else if (!m_meshSnapshot.isEmpty())
+    m_service->restoreObjectMeshSnapshot(m_objectIndex, m_meshSnapshot);
   if (m_viewModel)
     QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
 }
@@ -957,7 +960,9 @@ void SimplifyCommand::redo()
 {
   if (!m_service)
     return;
-  if (!m_meshAfter.isEmpty())
+  if (m_meshAfterHandle && m_volumeIndex >= 0)
+    m_service->restoreVolumeMeshHandle(m_objectIndex, m_volumeIndex, m_meshAfterHandle);
+  else if (!m_meshAfter.isEmpty())
     m_service->restoreObjectMeshSnapshot(m_objectIndex, m_meshAfter);
   else
     m_service->simplifyObject(m_objectIndex, m_wantedCount, m_maxError);

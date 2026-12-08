@@ -4602,7 +4602,7 @@ void QmlUiAuditTests::rendererViewmodelSafetyRegressionAudit()
   const QString rendererCpp = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
   const QString preparePage = readSource(QStringLiteral("src/qml_gui/pages/PreparePage.qml"));
 
-  QVERIFY2(vmCpp.contains(QStringLiteral("[source, wantedCount, maxError, cancel]"))
+  QVERIFY2(vmCpp.contains(QStringLiteral("[source, wantedCount, maxError, cancel, volMatrix, volumeId, sourcePtr]"))
                && !vmCpp.contains(QStringLiteral("QtConcurrent::run([this, idx]")),
            "Simplify preview workers must own shared immutable meshes and never capture live this/project state");
   QVERIFY2(vmCpp.contains(QStringLiteral("generation != m_simplifyPreviewGeneration"))
