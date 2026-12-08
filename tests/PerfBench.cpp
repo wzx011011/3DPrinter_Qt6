@@ -516,6 +516,70 @@ void PerfBench::benchModel(const QString &modelPath, bool includeSlice,
           "edit_commit", medianOf(moveMs), medianOf(addMs), medianOf(deleteMs));
   }
 
+  // ── Desktop arrange latency: EditorViewModel async path (request ->
+  // worker compute -> GUI-thread apply -> idle), the same chain the
+  // topbar/context-menu Arrange actions drive. Input is deterministic:
+  // the loaded model plus five primitives all forced onto one spot, so
+  // the packer always has real work (no single-object centering shortcut,
+  // no already-arranged free pass). Each iteration undoes back to the
+  // overlapped state; medians over 5 warm iterations, first iteration
+  // reported separately as the cold sample. No render publish involved.
+  {
+    SliceService arrangeSlice(&projectService);
+    EditorViewModel arrangeEditor(&projectService, &arrangeSlice);
+    UndoRedoManager arrangeUndo;
+    arrangeEditor.setUndoRedoManager(&arrangeUndo);
+    const int baseCount = projectService.modelCount();
+    for (int i = 0; i < 5; ++i)
+      QVERIFY(arrangeEditor.addPrimitiveToPlate(1));
+    const int objectCount = projectService.modelCount();
+    QVERIFY(objectCount >= baseCount + 5);
+    for (int i = 0; i < objectCount; ++i)
+      QVERIFY(projectService.setObjectPosition(i, 0.0f, 0.0f, 0.0f));
+    QCoreApplication::processEvents();
+
+    QVector<double> dispatchMs, totalMs;
+    double firstTotalMs = -1.0;
+    for (int iter = 0; iter < 6; ++iter)
+    {
+      QElapsedTimer arrangeTimer;
+      arrangeTimer.start();
+      arrangeEditor.arrangeAllObjects();
+      const double dispatchElapsed = double(arrangeTimer.elapsed());
+      QVERIFY2(arrangeEditor.arranging(), "arrangeAllObjects must dispatch asynchronously");
+      QTRY_VERIFY_WITH_TIMEOUT(!arrangeEditor.arranging(), 60000);
+      const double totalElapsed = double(arrangeTimer.elapsed());
+      // Writeback proof: at least one object actually moved off the stack.
+      bool anyMoved = false;
+      for (int i = 0; i < objectCount; ++i)
+      {
+        const QVector3D p = projectService.objectPosition(i);
+        if (p.x() > 1.0f || p.y() > 1.0f || p.z() > 1.0f || p.x() < -1.0f || p.y() < -1.0f || p.z() < -1.0f)
+          anyMoved = true;
+      }
+      QVERIFY2(anyMoved, "arrange must actually move overlapped objects");
+      if (iter == 0)
+        firstTotalMs = totalElapsed;
+      else
+      {
+        dispatchMs.append(dispatchElapsed);
+        totalMs.append(totalElapsed);
+      }
+      arrangeEditor.undo();
+      QCoreApplication::processEvents();
+    }
+    const auto medianOf = [](QVector<double> v) {
+      std::sort(v.begin(), v.end());
+      return v.isEmpty() ? -1.0 : v.at(v.size() / 2);
+    };
+    modelReport[QStringLiteral("arrange_dispatch_ms")] = medianOf(dispatchMs);
+    modelReport[QStringLiteral("arrange_total_ms")] = medianOf(totalMs);
+    modelReport[QStringLiteral("arrange_first_total_ms")] = firstTotalMs;
+    modelReport[QStringLiteral("arrange_object_count")] = double(objectCount);
+    qInfo("[BENCH] %-24s %8.1f ms | dispatch=%8.1f first=%8.1f objects=%d",
+          "arrange_async", medianOf(totalMs), medianOf(dispatchMs), firstTotalMs, objectCount);
+  }
+
   if (qEnvironmentVariableIntValue("PERF_BENCH_HULL") == 1
       && QFileInfo(modelPath).suffix().compare(QLatin1String("stl"), Qt::CaseInsensitive) == 0) {
     auto *model = projectService.rawModel();

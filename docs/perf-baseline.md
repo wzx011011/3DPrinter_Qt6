@@ -222,6 +222,34 @@ Qt 6.10.2 → 6.12.0 底座切换（M2.5）后的 stage bench 锚点重定。**�
   2m expand/pick_build）——证实忙机直跑不可作锚点对照源，锚点 Δ 只从
   两次安静官方跑计算；busy 轮仅用于同版数量级旁证。
 
+### macOS 同机锚点（2026-12-08 建立，Apple M6 / macOS 27.0 / Qt 6.12 Release）
+
+采样锚（非硬门槛；`slice_ms`/`preview_parse_ms` 硬判定仍以
+`tests/data/slice_gate_baseline.json` 为准）：两次串行整轮
+（`build/perf_out/arrange_stage_report_1/2.json`）。桌面排版为
+`EditorViewModel` 异步路径真实测量（6 对象：加载模型 + 5 原语
+强制同点重叠，请求→计算→写回→空闲，5 次热迭代中位，首轮单列）：
+dispatch 中位含 GUI 线程上的 job 多边形快照（与模型三角数成正比）。
+
+| Stage | 400k | 2m |
+|---|---:|---:|
+| load_ms（易变） | 21 | 108–111 |
+| meshdata_ms / bytes | 0 / 7,166,948 | 2 / 35,938,292 |
+| scene_expand_ms / verts | 2 / 199,082 | 9–12 / 998,286 |
+| pick_build_ms / nodes | 21 / 136,503 | 94–96 / 679,913 |
+| slice_ms（门禁 JSON 管，采样） | 484–487 | —（档位不切片） |
+| preview_parse_ms（门禁 JSON 管，采样） | 32 | — |
+| arrange_async（dispatch/total） | 1529–1534 / 3257–3259 | 4760–4765 / 9873–9891 |
+| arrange 首轮 total | 3292–3297 | 9911–9918 |
+| edit_move/add/delete 中位 | 4 / 111 / 1 | 21–24 / 115 / 8–10 |
+| cancel→cancelled/idle | 52–54 / 52–54 | — |
+| 内存采样（load 后） MiB | ~88 | ~652–664 |
+
+hull 模式 `first_arrange_ms`（引擎同步 arrange_objects_all）口径不变，
+与桌面异步路径不是同一指标，不互认。复跑：
+`PERF_BENCH_MODELS_DIR=$PWD/build/perf_models ./build/PerfBench`
+（阶段键 `arrange_*`/`edit_*`/`cancel_*`）。
+
 ## 启动耗时与内存峰值参考点（G4，2026-10-14 建立）
 
 - **6.10 侧基线缺失声明**：§6e G4 原文要求"升级前先留一份 6.10 基线"，
