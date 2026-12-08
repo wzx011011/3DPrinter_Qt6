@@ -1215,6 +1215,9 @@ public:
       if (!m_renderer.m_previewFirstFrameDone) {
         m_renderer.m_previewFirstFrameMs = m_renderer.m_previewLastFrameMs;
         m_renderer.m_previewFirstFrameDone = true;
+        if (rhiPreviewPerfEnabled() && m_renderer.m_viewportItem)
+          QMetaObject::invokeMethod(m_renderer.m_viewportItem.data(), "previewToolpathFramePresented",
+                                    Qt::QueuedConnection, Q_ARG(quint64, quint64(frame.sceneGeneration)));
       }
       if (rhiPreviewPerfEnabled()) {
         qInfo("[RHI-PERF] preview instanced frame=%lldms first=%lldms instances=%u lines=%u",
@@ -1294,6 +1297,9 @@ public:
     if (!m_renderer.m_previewFirstFrameDone) {
       m_renderer.m_previewFirstFrameMs = m_renderer.m_previewLastFrameMs;
       m_renderer.m_previewFirstFrameDone = true;
+      if (rhiPreviewPerfEnabled() && m_renderer.m_viewportItem)
+        QMetaObject::invokeMethod(m_renderer.m_viewportItem.data(), "previewToolpathFramePresented",
+                                  Qt::QueuedConnection, Q_ARG(quint64, quint64(frame.sceneGeneration)));
     }
     if (rhiPreviewPerfEnabled()) {
       qInfo("[RHI-PERF] preview frame=%lldms first=%lldms upload=%lldms segments=%u",

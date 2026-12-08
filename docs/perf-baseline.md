@@ -283,34 +283,42 @@ Qt 6.10.2 → 6.12.0 底座切换（M2.5）后的 stage bench 锚点重定。**�
   参考点）不同机不可直接比；冷/热差异在本机同样本下不显著
   （591 vs 596ms 均值），均值噪声约 ±2%。
 
-## macOS 预览首帧基线（2026-12-08 建立，§4.3 收尾）
+## macOS 预览首帧基线（2026-12-08 建立，2026-12-08 同日口径复核修正）
 
-- **口径**：Release 二进制真实 Cocoa + QRhi Metal 路径（非 offscreen），
-  固定输入为 owzx-cli 钉死配置切片的 `bench_sphere_400k.stl` G-code
-  （4,565,091 bytes，SHA-256
-  `43f5bbbaf3bbe409d32e5573eb4bf415c7a62f74c5bee98df1b778f3865fed70`，
-  834 层 / 1,059,465 moves）；启动参数
-  `--open-page preview --skip-first-run <gcode>`（位置参数走
-  `openExternalGcode` 真实入口），隔离 HOME 串行测量。
-  G-code 解析完成点 = `previewReady` 翻转（payload 已应用）；
-  首帧点 = 翻转后下一个 `QQuickWindow::frameSwapped`
-  （PreviewPage opt-in 诊断 `preview_first_frame_diag`，默认关闭、
-  仅 2 个 disabled Connections）。
-- **样本**（1 冷 + 5 热，同 HOME）：launch→首帧 冷 1247ms、热
-  871–942ms（均 917ms，50ms 轮询粒度）；ready→首帧呈现 冷 122ms、
-  热 95–106ms（均 ~103ms，含场景同步与首次上传）。解析段为残差
-  推导（总量 − 启动基线 ~596ms − ready→首帧）约 210ms，与同模型
-  PerfBench `preview_parse_ms` 33ms（250 层切片档）不同量纲
-  （本文件为 834 层全量），不互认。
-- **可重跑命令**：owzx-cli 切固定 G-code 后，
-  `HOME=<隔离目录> build/OWzxSlicer.app/Contents/MacOS/OWzxSlicer
-  --open-page preview --skip-first-run bench_sphere_400k.gcode`
-  （需先以 `defaults write com.owzx.UI preview_first_frame_diag
-  -bool true`  seeded 诊断开关，macOS 原生 QSettings 不随 $HOME
-  重定向——隔离靠测毕恢复 plist 备份校验；
-  stderr  grep `ready_to_frame_ms`）。
-- **局限**：`frameSwapped` 为呈现完成代理点（非逐帧 GPU 时间戳）；
-  单一模型档位；与 Windows 无可比参考点。
+- **口径**（与上文 G4 同口径，本机可复现）：_release_ 二进制
+  `build/OWzxSlicer.app/Contents/MacOS/OWzxSlicer --open-page preview
+  --skip-first-run <gcode>` 真实桌面启动（默认 Cocoa 平台，QRhi Metal，
+  非 offscreen）；固定输入为 owzx-cli 钉死配置切片的
+  `bench_sphere_400k.stl` G-code（4,565,091 bytes，本次 sha256
+  `0994b7a2e8b8947cdbe873c332e74caed257c39007d562fbc889db489fb96a6d`，
+  834 层 / 1,059,465 moves；G-code 头含时间戳，每次切片字节不同，
+  模型与配置不变）。
+- **直测分段**（opt-in 诊断，默认关）：解析段由
+  `PreviewViewModel::loadGCodeForPreview` 内 `OWZX_RHI_PREVIEW_PERF`
+  门控的 QElapsedTimer 直测（`[PREVIEW_FF] parse_ms`）；
+  ready→首帧段由 PreviewPage 诊断关联当前场景世代
+  （`RhiViewport::sceneGeneration`）与渲染器在
+  `GCodeToolpathPass` 真正记录轨迹绘制时发出的
+  `previewToolpathFramePresented(gen)` 信号（QueuedConnection 回 GUI
+  线程），空帧/旧世代帧不满足武装条件，重复 lifecycleChanged 不重臂。
+- **样本**（1 冷 + 5 热，同 HOME 串行；launch→首帧为外部计时含
+  50ms 轮询粒度）：launch→首含轨迹帧 冷 1235ms、热 881–943ms
+  （均 ~917ms）；解析直测 冷 68ms、热 68–70ms；ready→首含轨迹帧
+  冷 103ms、热 97–107ms（均 ~100ms）。launch 总量与启动基线
+  ~596ms、解析直测、ready→帧三段之和的残差约 150ms 为
+  applyPreviewPackage/场景同步段（未单独计时，不与解析混计）。
+- **可重跑命令**：owzx-cli 切固定 G-code 后，隔离 HOME 串行运行
+  `HOME=<隔离目录> OWZX_RHI_PREVIEW_PERF=1
+  build/OWzxSlicer.app/Contents/MacOS/OWzxSlicer --open-page preview
+  --skip-first-run bench_sphere_400k.gcode`，并预置
+  `preview_first_frame_diag=true`（macOS 原生 QSettings 不随 $HOME
+  重定向——经 `defaults write com.owzx.UI` 写入真实 plist，测毕以
+  备份字节级恢复并校验 sha256 一致）；stderr grep
+  `parse_ms` 与 `ready_to_toolpath_frame_ms`。
+- **局限**：`ready_to_toolpath_frame` 为 Date.now() 墙钟差（两端同钟，
+  非单调保证）；`frameSwapped` 代理口径（上一轮数值，ready→任意帧
+  均 ~103ms）已由本节世代关联直测取代，仅作历史对照保留在追踪表
+  提交记录中；单一模型档位；与 Windows 无可比参考点。
 
 ## macOS 同机回归复核（2026-12-08，STEP 进度 / 3MF 取消重入 / ZIP 中文名 / PatchStateCheck）
 

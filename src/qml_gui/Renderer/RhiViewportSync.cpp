@@ -76,6 +76,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_prepareScene.markCameraDirty();
     m_prepareScene.markDirty(PrepareSceneData::seedMaskForCanvas(m_canvasType));
   }
+  m_sceneGeneration = viewport->m_sceneGeneration;
   m_showSelectedOutline = viewport->m_showSelectedOutline;
   // Phase 91 (ASMEXPLODE-02): mirror upstream m_explosion_ratio
   // (GLCanvas3D.hpp:596). On the GPU-matrix indexed path, explosion offsets are

@@ -152,36 +152,47 @@ Item {
 
     Keys.onPressed: (event) => root.handlePreviewKey(event)
 
-    // Opt-in first-frame diagnostic (perf-baseline macOS preview section):
-    // with AppSettings preview_first_frame_diag=true, logs the delta from
-    // previewReady flipping true (parse complete, payload applied) to the
-    // next presented frame. Off by default: two disabled Connections, no
-    // per-frame work.
+    // Opt-in first-toolpath-frame diagnostic (perf-baseline macOS preview
+    // section): with AppSettings preview_first_frame_diag=true, arms on the
+    // previewReady false->true transition (parse complete) with the
+    // viewport's current scene generation, then logs monotonic elapsed
+    // when the renderer presents its first frame that actually drew
+    // (Date.now() wall-clock delta; both stamps share the same clock)
+    // toolpaths at that generation or newer. Frames from older
+    // generations (stale/empty) never satisfy the arm; duplicate
+    // sliceLifecycleChanged notifications while armed are ignored.
+    // Off by default: two disabled Connections, no per-frame work.
     property bool previewDiagArmed: false
     property double previewDiagReadyMs: 0
+    property double previewDiagArmedGen: -1
     readonly property bool previewFirstFrameDiag: {
         const v = AppSettings.value("preview_first_frame_diag", false)
         return v === true || v === "true"
     }
     Connections {
         target: root.previewVm
-        enabled: root.previewFirstFrameDiag
+        enabled: root.previewFirstFrameDiag && root.visible
         function onSliceLifecycleChanged() {
-            if (root.previewVm.previewReady && !root.previewDiagArmed) {
+            if (!root.previewVm.previewReady)
+                return
+            const vp = root.previewViewport
+            const gen = vp ? vp.sceneGeneration : -1
+            if (!root.previewDiagArmed || gen !== root.previewDiagArmedGen) {
                 root.previewDiagArmed = true
+                root.previewDiagArmedGen = gen
                 root.previewDiagReadyMs = Date.now()
             }
         }
     }
-    function onPreviewFrameSwapped() {
-        if (root.previewDiagArmed) {
-            console.log("[PREVIEW_FF] ready_to_frame_ms=" + (Date.now() - root.previewDiagReadyMs))
-            root.previewDiagArmed = false
+    Connections {
+        target: root.previewViewport
+        enabled: root.previewFirstFrameDiag
+        function onPreviewToolpathFramePresented(gen) {
+            if (root.previewDiagArmed && gen >= root.previewDiagArmedGen) {
+                console.log("[PREVIEW_FF] ready_to_toolpath_frame_ms=" + Math.round(Date.now() - root.previewDiagReadyMs) + " gen=" + gen)
+                root.previewDiagArmed = false
+            }
         }
-    }
-    Component.onCompleted: {
-        if (root.previewFirstFrameDiag && Window.window)
-            Window.window.frameSwapped.connect(root.onPreviewFrameSwapped)
     }
 
     Rectangle {

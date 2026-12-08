@@ -427,6 +427,7 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
       m_gizmoMode == 6 /*GizmoSupportPaint*/ || m_gizmoMode == 7 /*GizmoSeamPaint*/
       || m_gizmoMode == 10 /*GizmoMmuSegmentation*/;
   frame.pipelinesReady = ensurePipelines();
+  frame.sceneGeneration = m_sceneGeneration;
 
   if (frame.pipelinesReady) {
     ensureBoldLinePipeline();

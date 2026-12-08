@@ -19,6 +19,9 @@ struct RhiFrameContext final
   bool lookingDown = true;
   bool paintGizmoHidesPlate = false;
   bool pipelinesReady = false;
+  // Viewport scene generation mirrored in synchronize(): the scene this
+  // frame actually draws (diagnostic association only).
+  qint64 sceneGeneration = 0;
 };
 
 // Modular rendering pass contract implemented by BedGridPass, ModelMeshPass,

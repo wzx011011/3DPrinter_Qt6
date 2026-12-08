@@ -12,6 +12,7 @@
 
 #include <QColor>
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QPointer>
@@ -517,7 +518,15 @@ bool PreviewViewModel::loadGCodeForPreview(const QString &filePath)
   const QString preservedTime = estimatedTime_;
   const QString absPath = info.absoluteFilePath();
   ++gcodeTextParseCount_;
+  // Opt-in parse timing (same OWZX_RHI_PREVIEW_PERF gate as the renderer
+  // pass diagnostics): separates G-code parse from first presented frame.
+  static const bool perfDiag = qEnvironmentVariableIsSet("OWZX_RHI_PREVIEW_PERF");
+  QElapsedTimer parseTimer;
+  if (perfDiag)
+    parseTimer.start();
   auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(absPath, currentPackOptions(true));
+  if (perfDiag)
+    qInfo("[PREVIEW_FF] parse_ms=%lld", static_cast<long long>(parseTimer.elapsed()));
   if (!pkg)
   {
     lastLoadedPath_.clear();

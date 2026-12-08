@@ -167,6 +167,10 @@ class RhiViewport : public QQuickRhiItem
   Q_PROPERTY(bool conflictActive READ conflictActive WRITE setConflictActive)
   Q_PROPERTY(float conflictHeightMm READ conflictHeightMm WRITE setConflictHeightMm)
   Q_PROPERTY(int gizmoMode READ gizmoMode WRITE setGizmoMode NOTIFY gizmoModeChanged)
+  /// Monotonic scene-content generation (bumped by every scene-affecting
+  /// setter); read by the opt-in preview first-frame diagnostic to
+  /// associate a presented toolpath frame with the armed data generation.
+  Q_PROPERTY(qint64 sceneGeneration READ sceneGeneration)
   Q_PROPERTY(QString sidebarField READ sidebarField WRITE setSidebarField NOTIFY sidebarFieldChanged)
   Q_PROPERTY(bool uniformScale READ uniformScale WRITE setUniformScale NOTIFY uniformScaleChanged)
   // P15.11 (SIDEBAR-LOCAL-AXES): local-axis orientation for the sidebar
@@ -611,6 +615,7 @@ public:
   void setConflictHeightMm(float value);
 
   int gizmoMode() const { return m_gizmoMode; }
+  qint64 sceneGeneration() const { return m_sceneGeneration; }
   void setGizmoMode(int value);
   QString sidebarField() const { return m_sidebarField; }
   void setSidebarField(const QString &value);
@@ -863,6 +868,10 @@ signals:
   void darkThemeChanged();
   void assemblyMeasureSelectionChanged();
   void gizmoModeChanged();
+  /// Opt-in diagnostic (OWZX_RHI_PREVIEW_PERF): emitted (queued to the GUI
+  /// thread) from the first frame whose GCodeToolpathPass actually recorded
+  /// toolpath draws, carrying the scene generation that frame drew.
+  void previewToolpathFramePresented(quint64 sceneGeneration);
   void sidebarFieldChanged();
   void uniformScaleChanged();
   void hintLocalRotationChanged();
