@@ -1103,96 +1103,160 @@ void EditorViewModel::simplifyPreviewStart()
   const int objectIndex = selectedSourceObjectIndex();
   if (objectIndex < 0)
     return;
-
-  // Share the immutable volume ITS handles (no GUI deep copy); the worker
-  // copies each ITS once into its own decimation buffer.
-  std::vector<std::shared_ptr<const indexed_triangle_set>> sources;
-  const int volumeCount = std::max(1, projectService_->objectVolumeCount(objectIndex));
-  sources.reserve(size_t(volumeCount));
-  for (int volumeIndex = 0; volumeIndex < volumeCount; ++volumeIndex)
+  // Pin scope (on_is_activable/get_model_volume): exactly one selected
+  // volume; a full-object selection resolves to its sole primitive? No:
+  // upstream requires a single volume selection, else it refuses. Our
+  // selection model exposes selectedVolumeIndex (-1 = whole object);
+  // whole-object resolves only when the object has exactly one printable
+  // model-part volume (matches the single-volume selection upstream
+  // creates when a whole object is picked).
+  int volumeIndex = selectedVolumeIndex();
+  if (volumeIndex < 0)
   {
-    const auto mesh = projectService_->volumeMeshIts(objectIndex, volumeIndex);
-    if (mesh && !mesh->vertices.empty())
-      sources.push_back(mesh);
+    int found = -1;
+    int count = 0;
+    for (int v = 0; v < projectService_->objectVolumeCount(objectIndex); ++v)
+    {
+      if (projectService_->objectVolumeType(objectIndex, v) == 0) { found = v; ++count; }
+    }
+    if (count != 1)
+      return;
+    volumeIndex = found;
   }
-  if (sources.empty())
+  if (projectService_->objectVolumeType(objectIndex, volumeIndex) != 0)
+    return;
+  const auto source = projectService_->volumeMeshIts(objectIndex, volumeIndex);
+  if (!source || source->vertices.empty())
     return;
   const quint64 objectId = projectService_->objectStableId(objectIndex);
-  const quint64 geometryGen = projectService_->objectGeometryGeneration(objectIndex);
-
+  const quint64 volumeId = projectService_->volumeStableId(objectIndex, volumeIndex);
+  const void *sourcePtr = projectService_->volumeSourceMeshPtr(objectIndex, volumeIndex);
   const int wantedCount = m_simplifyWantedCount;
   const float maxError = m_simplifyMaxError;
   const quint64 generation = ++m_simplifyPreviewGeneration;
   m_simplifyPreviewRunning = true;
   m_simplifyPreviewTriangleCount = -1;
   m_simplifyPreviewObjectIndex = -1;
+  m_simplifyPreviewMeshes.clear();
   emit meshToolChanged();
 
+  auto cancel = std::make_shared<std::atomic_bool>(false);
+  m_simplifyPreviewCancelFlag = cancel;
   (void)QtConcurrent::run(
-      [sources = std::move(sources), wantedCount, maxError]()
-          -> std::pair<int, std::vector<std::shared_ptr<const indexed_triangle_set>>> {
-        std::vector<std::shared_ptr<const indexed_triangle_set>> out;
+      [source, wantedCount, maxError, cancel]()
+          -> std::pair<int, std::shared_ptr<const indexed_triangle_set>> {
         try
         {
-          int totalAfter = 0;
-          out.reserve(sources.size());
-          for (const auto &src : sources)
-          {
-            auto mesh = std::make_shared<indexed_triangle_set>(*src);
-            const uint32_t targetCount = wantedCount > 0 ? uint32_t(wantedCount) : 0;
-            float errorValue = maxError > 0.f ? maxError : std::numeric_limits<float>::max();
-            Slic3r::its_quadric_edge_collapse(*mesh, targetCount, &errorValue);
-            totalAfter += int(mesh->indices.size());
-            out.push_back(mesh);
-          }
-          return {totalAfter, std::move(out)};
+          auto mesh = std::make_shared<indexed_triangle_set>(*source);
+          const uint32_t targetCount = wantedCount > 0 ? uint32_t(wantedCount) : 0;
+          float errorValue = maxError > 0.f ? maxError : std::numeric_limits<float>::max();
+          Slic3r::its_quadric_edge_collapse(
+              *mesh, targetCount, &errorValue,
+              [cancel]() { if (cancel->load()) throw std::runtime_error("simplify cancelled"); });
+          return {int(mesh->indices.size()), mesh};
         }
         catch (const std::exception &)
         {
-          return {-1, {}};
+          return {-1, nullptr};
         }
-      }).then(this, [this, generation, objectIndex, objectId, geometryGen, wantedCount, maxError](
-                        std::pair<int, std::vector<std::shared_ptr<const indexed_triangle_set>>> result) {
+      }).then(this, [this, generation, objectIndex, volumeIndex, objectId, volumeId, sourcePtr, wantedCount, maxError](
+                        std::pair<int, std::shared_ptr<const indexed_triangle_set>> result) mutable {
         if (generation != m_simplifyPreviewGeneration)
           return;
         m_simplifyPreviewRunning = false;
-        if (selectedSourceObjectIndex() != objectIndex
+        const bool stale = selectedSourceObjectIndex() != objectIndex
             || projectService_->objectStableId(objectIndex) != objectId
-            || projectService_->objectGeometryGeneration(objectIndex) != geometryGen)
+            || projectService_->volumeStableId(objectIndex, volumeIndex) != volumeId
+            || projectService_->volumeSourceMeshPtr(objectIndex, volumeIndex) != sourcePtr;
+        if (stale || result.first < 0 || !result.second)
         {
           m_simplifyPreviewMeshes.clear();
           m_simplifyPreviewTriangleCount = -1;
           return;
         }
         m_simplifyPreviewTriangleCount = result.first;
-        m_simplifyPreviewMeshes = std::move(result.second);
-        m_simplifyPreviewObjectIndex = result.first >= 0 ? objectIndex : -1;
+        m_simplifyPreviewMeshes = {result.second};
+        m_simplifyPreviewObjectIndex = objectIndex;
+        m_simplifyPreviewVolumeIndex = volumeIndex;
         m_simplifyPreviewObjectId = objectId;
-        m_simplifyPreviewGeometryGeneration = geometryGen;
+        m_simplifyPreviewVolumeId = volumeId;
+        m_simplifyPreviewSourcePtr = sourcePtr;
         m_simplifyPreviewWantedCount = wantedCount;
         m_simplifyPreviewMaxError = maxError;
-        statusText_ = result.first >= 0
-                          ? tr("Simplify preview: %1 triangles").arg(result.first)
-                          : tr("Simplify preview failed");
+        statusText_ = tr("Simplify preview: %1 triangles").arg(result.first);
+        publishSimplifyPreviewSnapshot();
         emit meshToolChanged();
       });
+}
+
+void EditorViewModel::publishSimplifyPreviewSnapshot()
+{
+  if (!m_sceneRenderStore || !projectService_ || m_simplifyPreviewMeshes.empty()
+      || m_simplifyPreviewVolumeIndex < 0)
+    return;
+  const auto base = m_sceneRenderStore->sceneSnapshot();
+  if (!base)
+    return;
+  auto copy = std::make_shared<OWzx::SceneSnapshot>(*base);
+  const auto &mesh = m_simplifyPreviewMeshes.front();
+  // Build one preview chunk from the staged ITS (volume-local, AXES-ROT
+  // like buildSceneSnapshot) and substitute the bound volume's batches.
+  std::vector<float> positions;
+  positions.reserve(mesh->vertices.size() * 3);
+  PrepareSceneData::ModelBounds bounds{};
+  bool boundsInit = false;
+  for (const auto &v : mesh->vertices)
+  {
+    positions.push_back(v.x()); positions.push_back(v.z()); positions.push_back(-v.y());
+    if (!boundsInit) { bounds = {v.x(), v.z(), -v.y(), v.x(), v.z(), -v.y()}; boundsInit = true; }
+    else {
+      bounds.minX = std::min(bounds.minX, v.x()); bounds.maxX = std::max(bounds.maxX, v.x());
+      bounds.minY = std::min(bounds.minY, v.z()); bounds.maxY = std::max(bounds.maxY, v.z());
+      bounds.minZ = std::min(bounds.minZ, -v.y()); bounds.maxZ = std::max(bounds.maxZ, -v.y());
+    }
+  }
+  std::vector<quint32> indices;
+  indices.reserve(mesh->indices.size() * 3);
+  for (const auto &f : mesh->indices) { indices.push_back(quint32(f(0))); indices.push_back(quint32(f(1))); indices.push_back(quint32(f(2))); }
+  const quint64 previewVolId = m_simplifyPreviewVolumeId;
+  auto chunk = OWzx::MeshChunk::create(previewVolId, m_simplifyPreviewSourcePtr,
+                                       std::array<double, 16>{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1},
+                                       false, std::move(positions), std::move(indices), bounds, false);
+  for (auto &batch : copy->batches)
+  {
+    if (batch.sourceObjectIndex == m_simplifyPreviewObjectIndex && batch.volumeIndex == m_simplifyPreviewVolumeIndex)
+      batch.chunk = chunk;
+  }
+  m_sceneRenderStore->publishSceneSnapshot(std::move(copy));
+}
+
+void EditorViewModel::restoreSceneSnapshotAfterSimplifyPreview()
+{
+  if (!m_sceneRenderStore || !projectService_)
+    return;
+  auto snapshot = projectService_->buildSceneSnapshot();
+  if (snapshot)
+    m_sceneRenderStore->publishSceneSnapshot(std::move(snapshot));
 }
 
 void EditorViewModel::simplifyPreviewApply()
 {
   const int objectIndex = m_simplifyPreviewObjectIndex;
+  const int volumeIndex = m_simplifyPreviewVolumeIndex;
   const int wantedCount = m_simplifyPreviewWantedCount;
   const float maxError = m_simplifyPreviewMaxError;
-  if (!projectService_ || !simplifyPreviewValid() || objectIndex < 0
-      || selectedSourceObjectIndex() != objectIndex)
+  if (!projectService_ || !simplifyPreviewValid() || objectIndex < 0 || volumeIndex < 0
+      || selectedSourceObjectIndex() != objectIndex
+      || projectService_->objectStableId(objectIndex) != m_simplifyPreviewObjectId
+      || projectService_->volumeStableId(objectIndex, volumeIndex) != m_simplifyPreviewVolumeId
+      || projectService_->volumeSourceMeshPtr(objectIndex, volumeIndex) != m_simplifyPreviewSourcePtr
+      || m_simplifyPreviewMeshes.empty())
     return;
-
-  if (projectService_->objectStableId(objectIndex) != m_simplifyPreviewObjectId
-      || projectService_->objectGeometryGeneration(objectIndex) != m_simplifyPreviewGeometryGeneration)
-    return;
-  auto *cmd = new SimplifyCommand(objectIndex, wantedCount, maxError,
-                                  projectService_, this);
-  const bool ok = projectService_->applySimplifiedMeshes(objectIndex, m_simplifyPreviewMeshes);
+  const bool keepPainting =
+      QSettings(QStringLiteral("OWzx"), QStringLiteral("UI")).value(QStringLiteral("keep_painting"), false).toBool();
+  auto *cmd = new SimplifyCommand(objectIndex, wantedCount, maxError, projectService_, this);
+  const bool ok = projectService_->applySimplifiedMeshes(objectIndex, volumeIndex,
+                                                        m_simplifyPreviewMeshes.front(), keepPainting);
   if (!ok)
   {
     delete cmd;
@@ -1203,9 +1267,12 @@ void EditorViewModel::simplifyPreviewApply()
     m_undoManager->push(cmd);
   else
     delete cmd;
+  const int affectedPlate = projectService_->plateIndexForObject(objectIndex);
+  (void)affectedPlate;
   simplifyPreviewCancel();
   refreshMeshCacheAndFitHint();
   rebuildObjectEntriesFromService();
+  invalidateSliceResultsForCurrentPlate();
   emit stateChanged();
 }
 
@@ -1214,6 +1281,9 @@ void EditorViewModel::simplifyPreviewCancel()
   // Generation invalidation makes late worker completions no-ops. The preview
   // never mutated the model, so no mesh restoration is required.
   ++m_simplifyPreviewGeneration;
+  if (m_simplifyPreviewCancelFlag)
+    m_simplifyPreviewCancelFlag->store(true);
+  const bool hadPreview = simplifyPreviewHasGeometry();
   const bool changed = m_simplifyPreviewTriangleCount >= 0
       || m_simplifyPreviewRunning || m_simplifyPreviewObjectIndex >= 0;
   m_simplifyPreviewTriangleCount = -1;
@@ -1221,6 +1291,11 @@ void EditorViewModel::simplifyPreviewCancel()
   m_simplifyPreviewObjectIndex = -1;
   m_simplifyPreviewMeshes.clear();
   m_simplifyPreviewObjectId = 0;
+  m_simplifyPreviewVolumeId = 0;
+  m_simplifyPreviewVolumeIndex = -1;
+  m_simplifyPreviewSourcePtr = nullptr;
+  if (hadPreview)
+    restoreSceneSnapshotAfterSimplifyPreview();
   if (changed)
     emit meshToolChanged();
 }

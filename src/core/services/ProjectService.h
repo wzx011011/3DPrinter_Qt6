@@ -623,11 +623,14 @@ public:
   /// failure / without libslic3r.
   Q_INVOKABLE int simplifyObjectPreview(int objectIndex, int wantedCount, float maxError) const;
   /// Commit precomputed preview meshes (pin apply_simplify set_mesh(result)):
-  /// replaces each model-part volume mesh, recalculates hull, preserves paint.
-  bool applySimplifiedMeshes(int objectIndex,
-                             const std::vector<std::shared_ptr<const indexed_triangle_set>> &meshes);
+  /// replaces the bound volume mesh, recalculates hull, honors keepPainting.
+  bool applySimplifiedMeshes(int objectIndex, int volumeIndex,
+                             const std::shared_ptr<const indexed_triangle_set> &mesh,
+                             bool keepPainting);
   quint64 objectStableId(int objectIndex) const;
-  quint64 objectGeometryGeneration(int objectIndex) const;
+  /// Stable volume id + shared source mesh identity (exact stale binding).
+  quint64 volumeStableId(int objectIndex, int volumeIndex) const;
+  const void *volumeSourceMeshPtr(int objectIndex, int volumeIndex) const;
   /// 自动朝向指定对象（对齐上游 Slic3r::orientation::orient(ModelObject*)）
   /// HAS_LIBSLIC3R: 调用真实 orient API；Mock: 返回 false
   Q_INVOKABLE bool orientObject(int objectIndex);

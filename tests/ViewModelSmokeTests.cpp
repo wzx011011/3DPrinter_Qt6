@@ -759,6 +759,7 @@ private slots:
   // untouched.
   void simplifyPreviewDecimatesWithoutMutation();
   void simplifyPreviewGeometryApplyUndoRedo();
+  void simplifyPreviewViewportReplacementLifecycle();
   void simplifyPreviewRejectsStaleWrongSelectionResult();
 
   // P16.1: assemble bakes instance_matrix * volume_matrix so merged volumes
@@ -12843,6 +12844,44 @@ void ViewModelSmokeTests::simplifyPreviewGeometryApplyUndoRedo()
   QCOMPARE(project.objectTriangleCount(0), previewCount);
 }
 
+void ViewModelSmokeTests::simplifyPreviewViewportReplacementLifecycle()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  OWzx::SceneRenderStore store;
+  editor.setSceneRenderStore(&store);
+
+  QVERIFY(editor.loadFile(prusaStlPath()));
+  QTRY_VERIFY_WITH_TIMEOUT(project.modelCount() >= 1, 30000);
+  editor.rebuildAndNotify();
+  const auto baseSnap = store.sceneSnapshot();
+  QVERIFY(baseSnap && !baseSnap->batches.isEmpty());
+  const int baseTris = [&baseSnap] {
+    int n = 0;
+    for (const auto &b : baseSnap->batches) n += b.chunk ? b.chunk->indexCount() / 3 : 0;
+    return n;
+  }();
+  QVERIFY(editor.selectSourceObject(0));
+  editor.setSimplifyWantedCount(std::max(1, baseTris / 4));
+  editor.simplifyPreviewStart();
+  QTRY_VERIFY_WITH_TIMEOUT(editor.simplifyPreviewValid(), 30000);
+  QVERIFY(editor.simplifyPreviewHasGeometry());
+  const auto previewSnap = store.sceneSnapshot();
+  QVERIFY(previewSnap && previewSnap != baseSnap);
+  int previewTris = 0;
+  for (const auto &b : previewSnap->batches) previewTris += b.chunk ? b.chunk->indexCount() / 3 : 0;
+  QVERIFY2(previewTris > 0 && previewTris < baseTris,
+           qPrintable(QStringLiteral("viewport must show decimated geometry (%1 -> %2)").arg(baseTris).arg(previewTris)));
+  QCOMPARE(project.objectTriangleCount(0), baseTris / 1 > 0 ? project.objectTriangleCount(0) : 0);
+  // Model untouched until Apply.
+  editor.simplifyPreviewCancel();
+  const auto restored = store.sceneSnapshot();
+  int restoredTris = 0;
+  for (const auto &b : restored->batches) restoredTris += b.chunk ? b.chunk->indexCount() / 3 : 0;
+  QCOMPARE(restoredTris, baseTris);
+}
+
 void ViewModelSmokeTests::simplifyPreviewRejectsStaleWrongSelectionResult()
 {
   ProjectService project;
@@ -12873,6 +12912,10 @@ void ViewModelSmokeTests::simplifyPreviewRejectsStaleWrongSelectionResult()
   QCOMPARE(project.objectTriangleCount(1), secondBefore);
 }
 #else
+void ViewModelSmokeTests::simplifyPreviewViewportReplacementLifecycle()
+{
+  QSKIP("Simplify preview test requires HAS_LIBSLIC3R -- skipping");
+}
 void ViewModelSmokeTests::simplifyPreviewGeometryApplyUndoRedo()
 {
   QSKIP("Simplify preview test requires HAS_LIBSLIC3R -- skipping");

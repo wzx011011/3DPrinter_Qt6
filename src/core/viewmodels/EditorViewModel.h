@@ -2977,7 +2977,12 @@ private:
   float m_simplifyPreviewMaxError = 0.f;
   std::vector<std::shared_ptr<const indexed_triangle_set>> m_simplifyPreviewMeshes;
   quint64 m_simplifyPreviewObjectId = 0;
-  quint64 m_simplifyPreviewGeometryGeneration = 0;
+  quint64 m_simplifyPreviewVolumeId = 0;
+  int m_simplifyPreviewVolumeIndex = -1;
+  const void *m_simplifyPreviewSourcePtr = nullptr;
+  std::shared_ptr<std::atomic_bool> m_simplifyPreviewCancelFlag;
+  void publishSimplifyPreviewSnapshot();
+  void restoreSceneSnapshotAfterSimplifyPreview();
   // FaceDetector (对齐上游 GLGizmoFaceDetector)
   float m_faceDetectorAngle = 5.0f;
   int m_faceDetectorResultCount = 0;  ///< v5.12: faces found by detectFlatFaces
