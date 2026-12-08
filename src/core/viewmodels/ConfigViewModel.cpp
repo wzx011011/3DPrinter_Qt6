@@ -2864,6 +2864,22 @@ void ConfigViewModel::applyScopeValues()
     machineOptions_->setReferenceValues(referenceValuesForTier(QStringLiteral("printer")));
     machineOptions_->applyValues(effectivePresetValuesForTier(QStringLiteral("printer")));
   }
+  // Upstream project_config.nozzle_volume_type is synced from the printer
+  // preset's default_nozzle_volume_type (PresetBundle) and drives the
+  // Print/Object tab variant switch entries + column resolution. Push the
+  // same source into the print-tier model (shared by global and object
+  // scopes) so its switcher and indexed rows resolve identical columns.
+  {
+    const QVariantList nozzleTypes =
+        effectivePresetValuesForTier(QStringLiteral("printer"))
+            .value(QStringLiteral("default_nozzle_volume_type"))
+            .toList();
+    QVector<int> types;
+    types.reserve(nozzleTypes.size());
+    for (const QVariant &v : nozzleTypes)
+      types.append(v.toInt());
+    printOptions_->setNozzleVolumeTypes(types);
+  }
   if (filamentOptions_) {
     filamentOptions_->setReferenceValues(referenceValuesForTier(QStringLiteral("filament")));
     filamentOptions_->applyValues(effectivePresetValuesForTier(QStringLiteral("filament")));

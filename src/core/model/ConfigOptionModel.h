@@ -78,6 +78,14 @@ class ConfigOptionModel final : public QAbstractListModel
   /// Print/filament tiers: variant column the *_options_with_variant rows
   /// show and edit (upstream Tab variant combo / extruder switch index).
   Q_PROPERTY(int activeVariant READ activeVariant WRITE setActiveVariant NOTIFY activeVariantChanged)
+  /// Upstream Tab extruder/variant switch (m_extruder_switch /
+  /// m_variant_combo): one entry per (extruder x nozzle-volume type) for
+  /// Print/Printer tiers — Hybrid extruders contribute Standard and High
+  /// Flow entries — and one per filament variant column on the Filament
+  /// tier. Selection picks the column variant rows show and edit.
+  Q_PROPERTY(QStringList variantSwitchEntries READ variantSwitchEntries NOTIFY variantSwitchChanged)
+  Q_PROPERTY(int variantSwitchIndex READ variantSwitchIndex WRITE setVariantSwitchIndex NOTIFY variantSwitchChanged)
+  Q_PROPERTY(bool variantSwitchVisible READ variantSwitchVisible NOTIFY variantSwitchChanged)
 
 public:
   enum Roles
@@ -271,6 +279,14 @@ public:
   void setActiveExtruder(int extruder);
   int activeVariant() const { return m_activeVariant; }
   void setActiveVariant(int variant);
+  QStringList variantSwitchEntries() const { return m_variantSwitchEntries; }
+  int variantSwitchIndex() const { return m_variantSwitchIndex; }
+  void setVariantSwitchIndex(int index);
+  bool variantSwitchVisible() const { return m_variantSwitchVisible; }
+  /// Per-extruder nozzle volume types pushed by ConfigViewModel from the
+  /// effective printer values (upstream project_config.nozzle_volume_type
+  /// sync source); empty means derive from model rows.
+  void setNozzleVolumeTypes(const QVector<int> &types);
   /// "Extruder 2" -> "Extruder"; other pages unchanged.
   Q_INVOKABLE QString basePageName(const QString &page) const;
   /// "Extruder N" -> N-1, "Extruder" -> 0, other pages -> -1.
@@ -371,6 +387,7 @@ signals:
   void extruderCountChanged();
   void activeExtruderChanged();
   void activeVariantChanged();
+  void variantSwitchChanged();
 
 private:
   int findIndex(const QString &key) const;
@@ -393,6 +410,11 @@ private:
   int m_extruderCount = 1;
   int m_activeExtruder = 0;
   int m_activeVariant = 0;
+  QStringList m_variantSwitchEntries;
+  int m_variantSwitchIndex = 0;
+  bool m_variantSwitchVisible = false;
+  QVector<int> m_nozzleVolumeTypes;
+  QVector<int> m_actualNozzleTypes;
   /// Element index a vector row edits, or -1 for a plain row. Mirrors
   /// upstream Tab::switch_excluder (Tab.cpp): printer variant_1 keys use the
   /// variant column for the active extruder, variant_2 (Motion ability)
@@ -408,6 +430,12 @@ private:
   /// for indexed rows, the stored value otherwise.
   QVariant editValue(int row) const;
   void refreshExtruderCount();
+  /// Rebuilds variant switch entries from current values (upstream
+  /// Tab::update_extruder_switch / generate_extruder_options).
+  void refreshVariantSwitch();
+  /// Configured nozzle volume type for an extruder: pushed types first,
+  /// then the default_nozzle_volume_type / nozzle_volume_type rows.
+  int nozzleTypeForExtruder(int extruder) const;
   QHash<QString, QString> m_lineHeadByKey;          ///< member key -> head key
   QHash<QString, QStringList> m_lineMembersByHead;  ///< head key -> members (head first)
   QHash<QString, QString> m_lineLabelByHead;        ///< head key -> zh line label

@@ -860,6 +860,7 @@ void ConfigOptionModel::applyValues(const QHash<QString, QVariant> &values)
     emit dataVersionChanged();
   }
   refreshExtruderCount();
+  refreshVariantSwitch();
   // A stored list means "All" is off; the toggled state only matters while
   // the list is empty (Tab::reload_compatible_prints_widget).
   for (auto it = m_dependencyAll.begin(); it != m_dependencyAll.end();)
@@ -2396,11 +2397,39 @@ void ConfigOptionModel::setActiveExtruder(int extruder)
     return;
   m_activeExtruder = extruder;
   emit activeExtruderChanged();
+  if (m_hierarchyTier == 2)
+  {
+    if (m_variantSwitchIndex != extruder)
+    {
+      m_variantSwitchIndex = extruder;
+      emit variantSwitchChanged();
+    }
+  }
+  else if (m_hierarchyTier == 0 && !m_variantSwitchEntries.isEmpty())
+  {
+    // Upstream calculate_selection_index_for_extruder for the page-driven
+    // extruder change: walk counts Hybrid extruders twice.
+    const int count = std::max(m_extruderCount, int(m_nozzleVolumeTypes.size()));
+    int idx = 0;
+    for (int e = 0; e < extruder && e < count; ++e)
+      idx += nozzleTypeForExtruder(e) == int(Slic3r::nvtHybrid) ? 2 : 1;
+    const int actual = extruder < m_actualNozzleTypes.size() ? m_actualNozzleTypes[extruder] : -1;
+    if (actual == int(Slic3r::nvtHighFlow)
+        && nozzleTypeForExtruder(extruder) == int(Slic3r::nvtHybrid))
+      ++idx;
+    idx = std::clamp(idx, 0, int(m_variantSwitchEntries.size()) - 1);
+    if (idx != m_variantSwitchIndex)
+    {
+      m_variantSwitchIndex = idx;
+      emit variantSwitchChanged();
+    }
+  }
   if (!m_options.isEmpty())
     emit dataChanged(index(0), index(m_options.size() - 1), {ValueRole});
   ++m_dataVersion;
   emit dataVersionChanged();
 }
+
 
 void ConfigOptionModel::setActiveVariant(int variant)
 {
@@ -2442,6 +2471,179 @@ int enumIntAt(const QVariantList &list, int index, int fallback)
 }
 
 } // namespace
+
+namespace {
+
+// Upstream short_nozzle_volume_name (Tab.cpp): switch tags abbreviate the
+// volume type; the full names stay in variant strings and combo boxes.
+QString shortNozzleVolumeName(int nozzleVolumeType)
+{
+  switch (static_cast<Slic3r::NozzleVolumeType>(nozzleVolumeType)) {
+    case Slic3r::nvtStandard: return QStringLiteral("SF");
+    case Slic3r::nvtHighFlow: return QStringLiteral("HF");
+    case Slic3r::nvtTPUHighFlow: return QStringLiteral("TPU HF");
+    case Slic3r::nvtE3DHighFlow: return QStringLiteral("E3D HF");
+    case Slic3r::nvtExtraHighFlow: return QStringLiteral("XHF");
+    default:
+      return QString::fromStdString(
+          Slic3r::get_nozzle_volume_type_string(static_cast<Slic3r::NozzleVolumeType>(nozzleVolumeType)));
+  }
+}
+
+} // namespace
+
+int ConfigOptionModel::nozzleTypeForExtruder(int extruder) const
+{
+  if (extruder >= 0 && extruder < m_nozzleVolumeTypes.size() && m_nozzleVolumeTypes[extruder] >= 0)
+    return m_nozzleVolumeTypes[extruder];
+  int nozzleRow = findIndex(QStringLiteral("default_nozzle_volume_type"));
+  if (nozzleRow < 0)
+    nozzleRow = findIndex(QStringLiteral("nozzle_volume_type"));
+  if (nozzleRow >= 0)
+    return enumIntAt(rowListValue(m_options[nozzleRow].value), extruder, int(Slic3r::nvtStandard));
+  return int(Slic3r::nvtStandard);
+}
+
+void ConfigOptionModel::setNozzleVolumeTypes(const QVector<int> &types)
+{
+  if (types == m_nozzleVolumeTypes)
+    return;
+  m_nozzleVolumeTypes = types;
+  refreshVariantSwitch();
+}
+
+void ConfigOptionModel::setVariantSwitchIndex(int index)
+{
+  index = std::clamp(index, 0, std::max(0, int(m_variantSwitchEntries.size()) - 1));
+  if (index == m_variantSwitchIndex && !m_variantSwitchEntries.isEmpty())
+    return;
+  m_variantSwitchIndex = index;
+
+  if (m_hierarchyTier == 1)
+  {
+    // Filament combo: entry i is variant column i (upstream TabFilament
+    // m_variant_combo -> switch_excluder(selection)).
+    setActiveVariant(index);
+  }
+  else if (m_hierarchyTier == 2)
+  {
+    // Printer switch: one entry per extruder (generate_extruder_options).
+    setActiveExtruder(index);
+  }
+  else
+  {
+    // Print switch: entries walk extruders, Hybrid counting two
+    // (Standard, High Flow) — upstream parse_extruder_selection.
+    const int count = std::max(m_extruderCount, int(m_nozzleVolumeTypes.size()));
+    int current = 0;
+    for (int e = 0; e < count; ++e)
+    {
+      const int type = nozzleTypeForExtruder(e);
+      const bool hybrid = type == int(Slic3r::nvtHybrid);
+      const int width = hybrid ? 2 : 1;
+      if (index < current + width)
+      {
+        const int picked = hybrid && index == current + 1 ? int(Slic3r::nvtHighFlow) : (hybrid ? int(Slic3r::nvtStandard) : type);
+        if (int(m_actualNozzleTypes.size()) <= e)
+          m_actualNozzleTypes.resize(e + 1, -1);
+        m_actualNozzleTypes[e] = picked;
+        setActiveExtruder(e);
+        // Print-tier variant rows index by the flattened column, whose
+        // order is the same (extruder x its concrete types) walk.
+        setActiveVariant(index);
+        break;
+      }
+      current += width;
+    }
+  }
+  emit variantSwitchChanged();
+}
+
+void ConfigOptionModel::refreshVariantSwitch()
+{
+  QStringList entries;
+  bool visible = false;
+
+  if (m_hierarchyTier == 1)
+  {
+    // Filament combo: one entry per filament_extruder_variant column,
+    // labelled "<drive> <short nozzle>" (generate_extruder_options).
+    const int row = findIndex(QStringLiteral("filament_extruder_variant"));
+    if (row >= 0)
+    {
+      const QVariantList variants = rowListValue(m_options[row].value);
+      std::vector<std::pair<std::string, int>> known;
+      for (int nvt = 0; nvt <= int(Slic3r::nvtMaxNozzleVolumeType); ++nvt)
+      {
+        const std::string name = Slic3r::get_nozzle_volume_type_string(static_cast<Slic3r::NozzleVolumeType>(nvt));
+        if (!name.empty())
+          known.emplace_back(name, nvt);
+      }
+      std::sort(known.begin(), known.end(),
+                [](const auto &a, const auto &b) { return a.first.size() > b.first.size(); });
+      for (const QVariant &v : variants)
+      {
+        const QString text = v.toString();
+        QString drive = text;
+        QString suffix;
+        for (const auto &[name, nvt] : known)
+        {
+          const QString nozzle = QString::fromStdString(name);
+          if (text.size() > nozzle.size() + 1 && text.endsWith(nozzle)
+              && text.at(text.size() - nozzle.size() - 1) == QLatin1Char(' '))
+          {
+            drive = text.left(text.size() - nozzle.size() - 1);
+            suffix = shortNozzleVolumeName(nvt);
+            break;
+          }
+        }
+        entries.append(suffix.isEmpty() ? drive : QStringLiteral("%1 %2").arg(drive, suffix));
+      }
+    }
+    visible = entries.size() > 1;
+  }
+  else if (m_hierarchyTier == 2)
+  {
+    for (int e = 0; e < m_extruderCount; ++e)
+      entries.append(QStringLiteral("Extruder %1").arg(e + 1));
+    visible = m_extruderCount > 1;
+  }
+  else
+  {
+    const int count = std::max(m_extruderCount, int(m_nozzleVolumeTypes.size()));
+    bool anyHybrid = false;
+    bool anyDifference = false;
+    int firstType = -1;
+    for (int e = 0; e < count; ++e)
+    {
+      const int type = nozzleTypeForExtruder(e);
+      anyHybrid = anyHybrid || type == int(Slic3r::nvtHybrid);
+      if (firstType < 0)
+        firstType = type;
+      else if (type != firstType)
+        anyDifference = true;
+      if (type == int(Slic3r::nvtHybrid))
+      {
+        entries.append(QStringLiteral("T%1 %2").arg(e + 1).arg(shortNozzleVolumeName(int(Slic3r::nvtStandard))));
+        entries.append(QStringLiteral("T%1 %2").arg(e + 1).arg(shortNozzleVolumeName(int(Slic3r::nvtHighFlow))));
+      }
+      else
+        entries.append(QStringLiteral("T%1 %2").arg(e + 1).arg(shortNozzleVolumeName(type)));
+    }
+    // Upstream enables the switch when extruders differ or carry multiple
+    // variants (support_different_extruders: flattened variant set > 1).
+    visible = entries.size() > 1 && (count >= 2 ? (anyDifference || anyHybrid) : anyHybrid);
+  }
+
+  const int clamped = entries.isEmpty() ? 0 : std::clamp(m_variantSwitchIndex, 0, int(entries.size()) - 1);
+  const bool changed = entries != m_variantSwitchEntries || visible != m_variantSwitchVisible
+      || clamped != m_variantSwitchIndex;
+  m_variantSwitchEntries = entries;
+  m_variantSwitchVisible = visible;
+  m_variantSwitchIndex = clamped;
+  if (changed)
+    emit variantSwitchChanged();
+}
 
 int ConfigOptionModel::printerVariantIndex(unsigned stride) const
 {
@@ -2489,17 +2691,18 @@ int ConfigOptionModel::printerVariantIndex(unsigned stride) const
   if (const int typeRow = findIndex(QStringLiteral("extruder_type")); typeRow >= 0)
     extruderType = enumIntAt(rowListValue(m_options[typeRow].value), m_activeExtruder, 0);
   int nozzleType = int(Slic3r::nvtStandard);
-  // Upstream syncs project nozzle_volume_type from the preset's
-  // default_nozzle_volume_type (PresetBundle.cpp) and
-  // get_index_for_extruder reads the synced scalar. On the printer tier
-  // the authoritative row is default_nozzle_volume_type (per-extruder);
-  // a nozzle_volume_type row here only carries its schema default and
-  // must not shadow the preset's per-extruder defaults.
-  int nozzleRow = findIndex(QStringLiteral("default_nozzle_volume_type"));
-  if (nozzleRow < 0)
-    nozzleRow = findIndex(QStringLiteral("nozzle_volume_type"));
-  if (nozzleRow >= 0)
-    nozzleType = enumIntAt(rowListValue(m_options[nozzleRow].value), m_activeExtruder, int(Slic3r::nvtStandard));
+  // Upstream Tab keeps the switcher's chosen nozzle type per extruder
+  // (m_actual_nozzle_volumes) and get_index_for_extruder reads it; a
+  // Hybrid extruder therefore resolves to the concrete type the user
+  // picked, not always Standard. Fall back to the configured type:
+  // pushed project types first, then the printer tier's
+  // default_nozzle_volume_type row (a nozzle_volume_type row here only
+  // carries its schema default and must not shadow the preset).
+  if (m_activeExtruder < m_actualNozzleTypes.size() && m_actualNozzleTypes[m_activeExtruder] >= 0
+      && m_actualNozzleTypes[m_activeExtruder] != int(Slic3r::nvtHybrid))
+    nozzleType = m_actualNozzleTypes[m_activeExtruder];
+  else
+    nozzleType = nozzleTypeForExtruder(m_activeExtruder);
   if (nozzleType == int(Slic3r::nvtHybrid))
     nozzleType = int(Slic3r::nvtStandard);
 
@@ -2902,6 +3105,33 @@ void ConfigOptionModel::loadTierSchema(int tier)
   keyPointers.append(nullptr);
   loadSchemaFromKeys(keyPointers.constData());
   assignProcessHierarchyMetadata();
+
+  if (tier == 1 && findIndex(QStringLiteral("filament_extruder_variant")) < 0)
+  {
+    // Generated variant mapping row (upstream filament preset column
+    // source): not a hierarchy page key, but the variant combo entries
+    // and valuesByKey need it present.
+    const auto &def = Slic3r::print_config_def;
+    if (const auto *opt = def.get("filament_extruder_variant"))
+    {
+      ConfigOption entry;
+      entry.key = QString::fromUtf8(opt->opt_key.c_str());
+      entry.label = QString::fromUtf8(opt->label.c_str());
+      entry.type = mapType(opt->type);
+      entry.category = mapCategory(opt->category);
+      entry.value = extractDefault(opt);
+      entry.mode = static_cast<int>(opt->mode);
+      entry.isVector = ((opt->type & Slic3r::coVectorType) != 0);
+      entry.readonly = true;
+      const int newRow = m_options.size();
+      beginInsertRows(QModelIndex(), newRow, newRow);
+      m_options.append(entry);
+      m_defaultValues.insert(entry.key, entry.value);
+      m_baseReadonlyKeys.insert(entry.key);
+      endInsertRows();
+      emit countChanged();
+    }
+  }
 
   if (tier == 2)
   {

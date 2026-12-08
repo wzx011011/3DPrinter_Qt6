@@ -565,6 +565,40 @@ ApplicationWindow {
                 }
             }
 
+            // Upstream Tab variant switch (m_extruder_switch on Print/
+            // Printer tabs, m_variant_combo on the Filament tab): picks the
+            // (extruder x nozzle-volume type) column the variant rows below
+            // show and edit. Hidden when a single column exists.
+            Rectangle {
+                Layout.fillWidth: true
+                height: 36
+                visible: root.optionModel && root.optionModel.variantSwitchVisible
+                color: Theme.bgPanel
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spacingMD
+                    anchors.rightMargin: Theme.spacingMD
+                    spacing: Theme.spacingSM
+                    objectName: "variantSwitchRow"
+
+                    Repeater {
+                        model: root.optionModel ? root.optionModel.variantSwitchEntries : []
+
+                        delegate: CxButton {
+                            required property string modelData
+                            required property int index
+                            objectName: "variantSwitchButton"
+                            text: modelData
+                            cxStyle: root.optionModel && root.optionModel.variantSwitchIndex === index
+                                     ? CxButton.Style.Primary : CxButton.Style.Secondary
+                            onClicked: root.optionModel.variantSwitchIndex = index
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+            }
+
             // 2. Process tab strip
             Rectangle {
                 id: processTabStrip

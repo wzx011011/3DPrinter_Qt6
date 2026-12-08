@@ -832,6 +832,7 @@ private slots:
   void wallLoopsSyncsWallCount();
   void printerExtruderCountResizesVectorsAndTabs();
   void extruderCountChangeKeepsVariantWidths();
+  void variantSwitcherSelectsHybridColumns();
   void dynamicFilamentSlotCombosTrackSlotCount();
   void perTierDirtySaveAndRevertAreIndependent();
 
@@ -16053,6 +16054,156 @@ void ViewModelSmokeTests::extruderCountChangeKeepsVariantWidths()
   QCOMPARE(reopened.value(QStringLiteral("retraction_length")).toList(), QVariantList({0.8, 0.9}));
   QCOMPARE(reopened.value(QStringLiteral("printer_extruder_variant")).toList().size(), 2);
   QCOMPARE(reopened.value(QStringLiteral("extruder_variant_list")).toList().size(), 1);
+#endif
+}
+
+
+void ViewModelSmokeTests::variantSwitcherSelectsHybridColumns()
+{
+#ifdef HAS_LIBSLIC3R
+  // Leg A: Print tier model. One Hybrid extruder contributes two switch
+  // entries (SF/HF); selecting one retargets variant rows to that column.
+  {
+    ConfigOptionModel print;
+    print.loadFromUpstreamSchema();
+    print.setNozzleVolumeTypes({int(Slic3r::nvtHybrid)});
+    QHash<QString, QVariant> values;
+    values.insert(QStringLiteral("print_extruder_variant"),
+                  QStringList{QStringLiteral("Direct Drive Standard"),
+                              QStringLiteral("Direct Drive High Flow")});
+    values.insert(QStringLiteral("print_extruder_id"), QVariantList{1, 1});
+    values.insert(QStringLiteral("outer_wall_speed"), QVariantList{30.0, 50.0});
+    print.applyValues(values);
+
+    QCOMPARE(print.variantSwitchEntries(), QStringList({QStringLiteral("T1 SF"), QStringLiteral("T1 HF")}));
+    QVERIFY(print.variantSwitchVisible());
+    const int row = print.indexOfKey(QStringLiteral("outer_wall_speed"));
+    QVERIFY(row >= 0);
+    QCOMPARE(print.data(print.index(row), ConfigOptionModel::ValueRole).toList(), QVariantList{30.0});
+
+    print.setVariantSwitchIndex(1);
+    QCOMPARE(print.activeExtruder(), 0);
+    QCOMPARE(print.data(print.index(row), ConfigOptionModel::ValueRole).toList(), QVariantList{50.0});
+    print.setValue(row, 55.0);
+    QCOMPARE(print.valuesByKey().value(QStringLiteral("outer_wall_speed")).toList(),
+             QVariantList({30.0, 55.0}));
+
+    print.setVariantSwitchIndex(0);
+    QCOMPARE(print.data(print.index(row), ConfigOptionModel::ValueRole).toList(), QVariantList{30.0});
+  }
+
+  // Leg B: Filament tier model. Entries come from filament_extruder_variant
+  // columns; switching edits only the selected column.
+  {
+    ConfigOptionModel filament;
+    filament.loadTierSchema(1);
+    QHash<QString, QVariant> values;
+    values.insert(QStringLiteral("filament_extruder_variant"),
+                  QStringList{QStringLiteral("Direct Drive Standard"),
+                              QStringLiteral("Direct Drive High Flow")});
+    values.insert(QStringLiteral("nozzle_temperature"), QVariantList{210.0, 220.0});
+    filament.applyValues(values);
+
+    QCOMPARE(filament.variantSwitchEntries(),
+             QStringList({QStringLiteral("Direct Drive SF"), QStringLiteral("Direct Drive HF")}));
+    QVERIFY(filament.variantSwitchVisible());
+    const int row = filament.indexOfKey(QStringLiteral("nozzle_temperature"));
+    QVERIFY(row >= 0);
+    filament.setVariantSwitchIndex(1);
+    QCOMPARE(filament.data(filament.index(row), ConfigOptionModel::ValueRole).toList(), QVariantList{220.0});
+    filament.setValue(row, 225.0);
+    QCOMPARE(filament.valuesByKey().value(QStringLiteral("nozzle_temperature")).toList(),
+             QVariantList({210.0, 225.0}));
+    filament.setVariantSwitchIndex(0);
+    QCOMPARE(filament.data(filament.index(row), ConfigOptionModel::ValueRole).toList(), QVariantList{210.0});
+  }
+
+  // Leg C: end-to-end through ConfigViewModel object scope. The print
+  // model's switcher (shared by global/object scopes, upstream
+  // TabPrintObject inheriting the TabPrint switch) retargets the object
+  // override column; the global print preset stays untouched.
+  {
+    ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                          QStringLiteral("VariantSwitcherObjectScope"));
+    ScopedSettingsSnapshot snapshot({
+        QStringLiteral("presets/selectedPrint"),
+        QStringLiteral("presets/selectedFilament"),
+        QStringLiteral("presets/selectedPrinter")});
+    snapshot.clear();
+
+    PresetService preset;
+    ScopedUserPresetDir presetDir(preset);
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    ConfigViewModel config(&preset, &project);
+    config.setEditorViewModel(&editor);
+
+    // Hybrid single-extruder printer preset with dual-variant columns.
+    const QString parent = preset.defaultPresetForCategory(PresetService::PrinterCat);
+    QVERIFY(config.createCustomPreset(PresetService::PrinterCat,
+                                      QStringLiteral("UT Hybrid Printer"), parent));
+    QHash<QString, QVariant> printerValues =
+        preset.presetValues(QStringLiteral("UT Hybrid Printer"));
+    printerValues.insert(QStringLiteral("extruder_variant_list"),
+                         QStringList{QStringLiteral("Direct Drive Standard,Direct Drive High Flow")});
+    printerValues.insert(QStringLiteral("printer_extruder_variant"),
+                         QStringList{QStringLiteral("Direct Drive Standard"),
+                                     QStringLiteral("Direct Drive High Flow")});
+    printerValues.insert(QStringLiteral("printer_extruder_id"), QVariantList{1, 1});
+    printerValues.insert(QStringLiteral("default_nozzle_volume_type"), QVariantList{2});
+    printerValues.insert(QStringLiteral("extruders_count"), 1);
+    QVERIFY(preset.savePresetValues(QStringLiteral("UT Hybrid Printer"), printerValues));
+    config.setCurrentPrinterPreset(QStringLiteral("UT Hybrid Printer"));
+
+    // Print preset with dual-variant speed columns.
+    const QString printName = preset.selectedPresetForCategory(PresetService::PrintCat);
+    QVERIFY(!printName.isEmpty());
+    QHash<QString, QVariant> printValues = preset.presetValues(printName);
+    printValues.insert(QStringLiteral("print_extruder_variant"),
+                       QStringList{QStringLiteral("Direct Drive Standard"),
+                                   QStringLiteral("Direct Drive High Flow")});
+    printValues.insert(QStringLiteral("print_extruder_id"), QVariantList{1, 1});
+    printValues.insert(QStringLiteral("outer_wall_speed"), QVariantList{30.0, 50.0});
+    const QString derivedPrint = QStringLiteral("UT Variant Print");
+    QVERIFY(config.createCustomPreset(PresetService::PrintCat, derivedPrint, printName));
+    QVERIFY(preset.savePresetValues(derivedPrint, printValues));
+    config.setCurrentPrintPreset(derivedPrint);
+
+    auto *printModel = qobject_cast<ConfigOptionModel *>(config.printOptions());
+    QVERIFY(printModel);
+    QCOMPARE(printModel->variantSwitchEntries(),
+             QStringList({QStringLiteral("T1 SF"), QStringLiteral("T1 HF")}));
+    QVERIFY(printModel->variantSwitchVisible());
+
+    const QString fixturePath = QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR))
+                                    .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
+    QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+    QVERIFY(project.loadFile(fixturePath));
+    QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 30000);
+    QCOMPARE(project.modelCount(), 1);
+    editor.selectObject(0);
+    QVERIFY(config.requestObjectsModeScope());
+    QCOMPARE(config.settingsScope(), QStringLiteral("object"));
+
+    const int row = printModel->indexOfKey(QStringLiteral("outer_wall_speed"));
+    QVERIFY(row >= 0);
+    QCOMPARE(printModel->data(printModel->index(row), ConfigOptionModel::ValueRole).toList(),
+             QVariantList{30.0});
+    printModel->setVariantSwitchIndex(1);
+    QCOMPARE(printModel->data(printModel->index(row), ConfigOptionModel::ValueRole).toList(),
+             QVariantList{50.0});
+    printModel->setValue(row, 55.0);
+    // Object override carries the full vector with only HF column changed;
+    // the global print preset is untouched.
+    QCOMPARE(project.scopedOptionValue(0, -1, QStringLiteral("outer_wall_speed"), {}).toList(),
+             QVariantList({30.0, 55.0}));
+    QCOMPARE(preset.presetValues(derivedPrint).value(QStringLiteral("outer_wall_speed")).toList(),
+             QVariantList({30.0, 50.0}));
+    printModel->setVariantSwitchIndex(0);
+    QCOMPARE(printModel->data(printModel->index(row), ConfigOptionModel::ValueRole).toList(),
+             QVariantList{30.0});
+  }
 #endif
 }
 

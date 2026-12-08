@@ -282,6 +282,49 @@ namespace OWzx::ProjectInternal
     if (!option)
       return fallbackValue;
 
+    // Vector options (per-extruder / per-variant columns): read the whole
+    // vector so scoped overlays round-trip; the scalar switch below would
+    // throw BadOptionTypeException via getInt on these types.
+    if (option->type() & Slic3r::coVectorType)
+    {
+      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<double> *>(option))
+      {
+        QVariantList out;
+        for (double v : o->values)
+          out.append(v);
+        return out;
+      }
+      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<Slic3r::FloatOrPercent> *>(option))
+      {
+        QVariantList out;
+        for (const auto &v : o->values)
+          out.append(v.value);
+        return out;
+      }
+      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<int> *>(option))
+      {
+        QVariantList out;
+        for (int v : o->values)
+          out.append(v);
+        return out;
+      }
+      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<std::string> *>(option))
+      {
+        QStringList out;
+        for (const std::string &v : o->values)
+          out.append(QString::fromStdString(v));
+        return out;
+      }
+      if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<bool> *>(option))
+      {
+        QVariantList out;
+        for (bool v : o->values)
+          out.append(v);
+        return out;
+      }
+      return fallbackValue;
+    }
+
     // Use the option's actual type to determine how to read (对齐上游 ConfigOptionType)
     switch (option->type())
     {
@@ -361,6 +404,51 @@ namespace OWzx::ProjectInternal
       return false;
 
     std::unique_ptr<Slic3r::ConfigOption> next(defaultOption->clone());
+
+    // Vector values (per-extruder / per-variant columns): replace the whole
+    // vector. A scalar arriving for a vector option (legacy QML editors)
+    // becomes a single-element vector instead of falling through to setInt,
+    // which throws BadOptionTypeException on non-int options.
+    const auto writeVectorOption = [&next, &config, &stdKey](const QVariantList &list) -> bool {
+      if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<double> *>(next.get()))
+      {
+        o->values.clear();
+        for (const QVariant &v : list)
+          o->values.push_back(v.toDouble());
+      }
+      else if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<Slic3r::FloatOrPercent> *>(next.get()))
+      {
+        o->values.clear();
+        for (const QVariant &v : list)
+          o->values.emplace_back(v.toDouble(), false);
+      }
+      else if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<int> *>(next.get()))
+      {
+        o->values.clear();
+        for (const QVariant &v : list)
+          o->values.push_back(v.toInt());
+      }
+      else if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<std::string> *>(next.get()))
+      {
+        o->values.clear();
+        for (const QVariant &v : list)
+          o->values.push_back(v.toString().toStdString());
+      }
+      else if (auto *o = dynamic_cast<Slic3r::ConfigOptionVector<bool> *>(next.get()))
+      {
+        o->values.clear();
+        for (const QVariant &v : list)
+          o->values.push_back(v.toBool());
+      }
+      else
+        return false;
+      config->set_key_value(stdKey, next.release());
+      return true;
+    };
+    if (value.typeId() == QMetaType::QVariantList || value.typeId() == QMetaType::QStringList)
+      return writeVectorOption(value.toList());
+    if (dynamic_cast<Slic3r::ConfigOptionVectorBase *>(next.get()))
+      return writeVectorOption(QVariantList{value});
 
     // Handle string values (enum labels from QML combobox, or string options)
     if (value.typeId() == QMetaType::QString && !value.toString().isEmpty())

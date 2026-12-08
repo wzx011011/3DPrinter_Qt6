@@ -572,6 +572,45 @@ QVariant ProjectService::plateScopedOptionValue(int plateIndex, const QString &k
   const Slic3r::DynamicPrintConfig &cfg = p->config();
   const auto *opt = cfg.option(key.toUtf8().constData());
   if (!opt) return fallbackValue;
+  if (opt->type() & Slic3r::coVectorType)
+  {
+    if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<double> *>(opt))
+    {
+      QVariantList out;
+      for (double v : o->values)
+        out.append(v);
+      return out;
+    }
+    if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<Slic3r::FloatOrPercent> *>(opt))
+    {
+      QVariantList out;
+      for (const auto &v : o->values)
+        out.append(v.value);
+      return out;
+    }
+    if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<int> *>(opt))
+    {
+      QVariantList out;
+      for (int v : o->values)
+        out.append(v);
+      return out;
+    }
+    if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<std::string> *>(opt))
+    {
+      QStringList out;
+      for (const std::string &v : o->values)
+        out.append(QString::fromStdString(v));
+      return out;
+    }
+    if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionVector<bool> *>(opt))
+    {
+      QVariantList out;
+      for (bool v : o->values)
+        out.append(v);
+      return out;
+    }
+    return fallbackValue;
+  }
   // Dispatch by concrete ConfigOption type (Config.hpp: ConfigOptionInt/Float/Bool/String).
   if (const auto *o = dynamic_cast<const Slic3r::ConfigOptionInt *>(opt))
     return o->getInt();
