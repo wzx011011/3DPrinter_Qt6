@@ -767,6 +767,13 @@ public:
   float simplifyMaxError() const;
   void setSimplifyMaxError(float error);
   Q_INVOKABLE bool simplifySelected();
+  /// GLGizmoAlignment commands (pin align_objects/distribute_objects):
+  /// axis 0=X 1=Y(depth) 2=Z(height); kind 0=min 1=center 2=max.
+  /// alignParent: parts to their parent box, objects to plate (X/Y only).
+  Q_INVOKABLE bool alignSelected(int axis, int kind, bool alignParent);
+  Q_INVOKABLE bool distributeSelected(int axis);
+  Q_INVOKABLE bool canAlignSelected(int kind, bool alignParent) const;
+  Q_INVOKABLE bool canDistributeSelected() const;
   /// Phase 240 (GIZ-06): upstream GLGizmoSimplify three-stage flow (start /
   /// preview / apply + cancel, GLGizmoSimplify.cpp process / close / apply).
   /// simplifyPreviewStart runs the decimation on a mesh COPY off the model

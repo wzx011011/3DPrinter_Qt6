@@ -444,6 +444,71 @@ Item {
             enabled: root.ctxAvail("duplicate")
             onTriggered: root.requestObjectGridSelected()
         }
+        CxMenuItem {
+            text: qsTr("对齐 X 左")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelected(0, false)
+            onTriggered: root.editorVm.alignSelected(0, 0, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 X 中心")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelected(1, false)
+            onTriggered: root.editorVm.alignSelected(0, 1, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 X 右")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelected(2, false)
+            onTriggered: root.editorVm.alignSelected(0, 2, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 Y 前")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelected(0, false)
+            onTriggered: root.editorVm.alignSelected(1, 0, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 Y 中心")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelected(1, false)
+            onTriggered: root.editorVm.alignSelected(1, 1, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 Y 后")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelected(2, false)
+            onTriggered: root.editorVm.alignSelected(1, 2, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 Z 底")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelected(0, false)
+            onTriggered: root.editorVm.alignSelected(2, 0, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 Z 中心")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelected(1, false)
+            onTriggered: root.editorVm.alignSelected(2, 1, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐 Z 顶")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelected(2, false)
+            onTriggered: root.editorVm.alignSelected(2, 2, false)
+        }
+        CxMenuItem {
+            text: qsTr("对齐到父件/平板 X 中心")
+            enabled: !!root.editorVm && root.editorVm.canAlignSelected(1, true)
+            onTriggered: root.editorVm.alignSelected(0, 1, true)
+        }
+        CxMenuItem {
+            text: qsTr("沿 X 等距分布")
+            enabled: !!root.editorVm && root.editorVm.canDistributeSelected()
+            onTriggered: root.editorVm.distributeSelected(0)
+        }
+        CxMenuItem {
+            text: qsTr("沿 Y 等距分布")
+            enabled: !!root.editorVm && root.editorVm.canDistributeSelected()
+            onTriggered: root.editorVm.distributeSelected(1)
+        }
+        CxMenuItem {
+            text: qsTr("沿 Z 等距分布")
+            enabled: !!root.editorVm && root.editorVm.canDistributeSelected()
+            onTriggered: root.editorVm.distributeSelected(2)
+        }
         // R1C-03: scale the selection to fit the print volume (upstream
         // "Scale selection to fit print volume", GUI_Factories.cpp:1279;
         // API existed orphaned).

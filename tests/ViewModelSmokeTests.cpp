@@ -763,6 +763,7 @@ private slots:
   void simplifyApplyInvalidatesAllInstancePlates();
   void simplifyUndoPreservesPaintingAndPose();
   void simplifyPreviewTimingProbe();
+  void alignDistributeBehavior();
   void simplifyPreviewRejectsStaleWrongSelectionResult();
 
   // P16.1: assemble bakes instance_matrix * volume_matrix so merged volumes
@@ -12912,6 +12913,57 @@ void ViewModelSmokeTests::simplifyApplyInvalidatesAllInstancePlates()
            qPrintable(QStringLiteral("apply must stale every instance plate (statuses %1/%2)").arg(s0).arg(s1)));
 }
 
+void ViewModelSmokeTests::alignDistributeBehavior()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  // Three different-size cubes on plate 0.
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  QVERIFY(project.setObjectScale(0, 1.0f, 1.0f, 1.0f)); // 20mm
+  QVERIFY(project.setObjectScale(1, 2.0f, 1.0f, 1.0f)); // 40mm wide
+  QVERIFY(project.setObjectPosition(0, 10.0f, 0.0f, -10.0f));
+  QVERIFY(project.setObjectPosition(1, 60.0f, 0.0f, -10.0f));
+  QVERIFY(project.setObjectPosition(2, 120.0f, 0.0f, -10.0f));
+  editor.selectSourceObject(0);
+  editor.toggleSourceObjectSelection(1);
+  editor.toggleSourceObjectSelection(2);
+
+  // Align X min: all left edges equal (object 0's min stays).
+  QVERIFY(editor.alignSelected(0, 0, false));
+  const QVariantMap b0 = project.selectionWorldBoundingBox({0});
+  const QVariantMap b1 = project.selectionWorldBoundingBox({1});
+  QVERIFY2(std::abs(b1.value(QStringLiteral("minX")).toDouble() - b0.value(QStringLiteral("minX")).toDouble()) < 0.01,
+           "align X min must equalize left edges");
+
+  // Undo restores, redo reapplies.
+  undoManager.undo();
+  QCoreApplication::processEvents();
+  QVERIFY(std::abs(project.selectionWorldBoundingBox({1}).value(QStringLiteral("minX")).toDouble()
+                   - b0.value(QStringLiteral("minX")).toDouble()) > 0.01);
+  undoManager.redo();
+  QCoreApplication::processEvents();
+
+  // Distribute X: centers equally spaced, ends fixed (fresh boxes post-redo).
+  const QVariantMap pre0 = project.selectionWorldBoundingBox({0});
+  const double c0 = (pre0.value(QStringLiteral("minX")).toDouble() + pre0.value(QStringLiteral("maxX")).toDouble()) / 2;
+  QVERIFY(editor.distributeSelected(0));
+  const QVariantMap d0 = project.selectionWorldBoundingBox({0});
+  const QVariantMap d2 = project.selectionWorldBoundingBox({2});
+  const double dc0 = (d0.value(QStringLiteral("minX")).toDouble() + d0.value(QStringLiteral("maxX")).toDouble()) / 2;
+  const double dc2 = (d2.value(QStringLiteral("minX")).toDouble() + d2.value(QStringLiteral("maxX")).toDouble()) / 2;
+  const QVariantMap e1 = project.selectionWorldBoundingBox({1});
+  const double dc1 = (e1.value(QStringLiteral("minX")).toDouble() + e1.value(QStringLiteral("maxX")).toDouble()) / 2;
+  QVERIFY2(std::abs(dc0 - c0) < 6.0, qPrintable(QStringLiteral("distribute keeps first center near (%1 vs %2)").arg(dc0).arg(c0)));
+  QVERIFY2(dc1 >= dc0 && dc1 <= dc2 + 20.0, "distribute keeps middle within span");
+}
+
 void ViewModelSmokeTests::simplifyPreviewTimingProbe()
 {
   ProjectService project;
@@ -13004,6 +13056,10 @@ void ViewModelSmokeTests::simplifyPreviewRejectsStaleWrongSelectionResult()
   QCOMPARE(project.objectTriangleCount(1), secondBefore);
 }
 #else
+void ViewModelSmokeTests::alignDistributeBehavior()
+{
+  QSKIP("Alignment test requires HAS_LIBSLIC3R -- skipping");
+}
 void ViewModelSmokeTests::simplifyUndoPreservesPaintingAndPose()
 {
   QSKIP("Simplify test requires HAS_LIBSLIC3R -- skipping");

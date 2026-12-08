@@ -1618,3 +1618,179 @@ QString EditorViewModel::defaultExportGCodeFileName(int plateIndex) const
 {
   return sliceService_ ? sliceService_->defaultExportGCodeFileName(plateIndex) : QStringLiteral("output.gcode");
 }
+
+bool EditorViewModel::canAlignSelected(int kind, bool alignParent) const
+{
+  Q_UNUSED(kind);
+  if (!projectService_) return false;
+  if (alignParent && selectedVolumeIndex() >= 0) return true;
+  return int(m_selectedSourceIndices.size()) >= 2;
+}
+
+bool EditorViewModel::canDistributeSelected() const
+{
+  return projectService_ && int(m_selectedSourceIndices.size()) >= 3;
+}
+
+bool EditorViewModel::alignSelected(int axis, int kind, bool alignParent)
+{
+  if (!projectService_ || axis < 0 || axis > 2 || kind < 0 || kind > 2)     return false;
+  const int glIdx = axis == 0 ? 0 : (axis == 1 ? 2 : 1);
+  const QString mnKey = QStringLiteral("min") + QStringLiteral("XYZ").at(glIdx);
+  const QString mxKey = QStringLiteral("max") + QStringLiteral("XYZ").at(glIdx);
+  if (alignParent && selectedVolumeIndex() >= 0)
+  {
+    const int oi = selectedSourceObjectIndex();
+    if (oi < 0)       return false;
+    const QVariantMap parent = projectService_->selectionWorldBoundingBox({oi});
+    if (parent.isEmpty())
+      return false;
+    double target = 0;
+    if (kind == 0) target = parent.value(mnKey).toDouble();
+    else if (kind == 2) target = parent.value(mxKey).toDouble();
+    else target = (parent.value(mnKey).toDouble() + parent.value(mxKey).toDouble()) / 2;
+    const double cur = kind == 0 ? parent.value(mnKey).toDouble()
+                       : kind == 2 ? parent.value(mxKey).toDouble()
+                                   : (parent.value(mnKey).toDouble() + parent.value(mxKey).toDouble()) / 2;
+    const double off = target - cur;
+    if (std::abs(off) <= 1e-6)
+      return true;
+    const QVector3D delta = glIdx == 0 ? QVector3D(float(off), 0, 0) : glIdx == 1 ? QVector3D(0, float(off), 0) : QVector3D(0, 0, float(off));
+    const int vi = selectedVolumeIndex();
+    auto *vcmd = new VolumeTransformCommand(oi, vi, projectService_->volumePosition(oi, vi),
+                                            projectService_->volumeRotation(oi, vi),
+                                            projectService_->volumeScale(oi, vi), projectService_);
+    const QVector3D np = projectService_->volumePosition(oi, vi) + delta;
+    if (!projectService_->setVolumePosition(oi, vi, np.x(), np.y(), np.z()))
+    {
+      delete vcmd;
+      return false;
+    }
+    vcmd->setNewTransform(np, projectService_->volumeRotation(oi, vi), projectService_->volumeScale(oi, vi));
+    if (m_undoManager) m_undoManager->push(vcmd); else delete vcmd;
+    refreshMeshCacheAndFitHint();
+    rebuildObjectEntriesFromService();
+    for (int p : projectService_->platesForObjectInstances(oi))
+      invalidateSliceResultsForPlate(p);
+    emit stateChanged();
+    return true;
+  }
+  struct Item { int obj; QVariantMap box; QVector3D pos; };
+  std::vector<Item> items;
+  for (int oi : m_selectedSourceIndices)
+  {
+    const QVariantMap box = projectService_->selectionWorldBoundingBox({oi});
+    if (!box.isEmpty())
+      items.push_back({oi, box, projectService_->objectPosition(oi)});
+  }
+  const int need = alignParent ? 1 : 2;
+  if (int(items.size()) < need)
+    return false;
+  if (alignParent)
+  {
+    const int plate = projectService_->plateIndexForObject(items.front().obj);
+    if (plate < 0 || axis == 2)       return false;
+    for (const auto &it : items)
+      if (projectService_->plateIndexForObject(it.obj) != plate)
+        return false;
+  }
+  double target = 0;
+  if (kind == 1)
+  {
+    double lo = 1e30, hi = -1e30;
+    for (const auto &it : items) { lo = std::min(lo, it.box.value(mnKey).toDouble()); hi = std::max(hi, it.box.value(mxKey).toDouble()); }
+    target = (lo + hi) / 2;
+  }
+  else
+  {
+    target = items[0].box.value(kind == 0 ? mnKey : mxKey).toDouble();
+    for (const auto &it : items)
+    {
+      const double c = it.box.value(kind == 0 ? mnKey : mxKey).toDouble();
+      target = kind == 0 ? std::min(target, c) : std::max(target, c);
+    }
+  }
+  MultiTransformCommand *cmd = nullptr;
+  bool any = false;
+  for (const auto &it : items)
+  {
+    const double cur = kind == 0 ? it.box.value(mnKey).toDouble()
+                       : kind == 2 ? it.box.value(mxKey).toDouble()
+                                   : (it.box.value(mnKey).toDouble() + it.box.value(mxKey).toDouble()) / 2;
+    const double off = target - cur;
+    if (std::abs(off) <= 1e-6)
+      continue;
+    if (!cmd)
+      cmd = new MultiTransformCommand(projectService_);
+    const QVector3D delta = glIdx == 0 ? QVector3D(float(off), 0, 0) : glIdx == 1 ? QVector3D(0, float(off), 0) : QVector3D(0, 0, float(off));
+    const QVector3D np = it.pos + delta;
+    cmd->addTransform(it.obj, it.pos, projectService_->objectRotation(it.obj), projectService_->objectScale(it.obj),
+                      np, projectService_->objectRotation(it.obj), projectService_->objectScale(it.obj));
+    if (projectService_->setObjectPosition(it.obj, np.x(), np.y(), np.z()))
+      any = true;
+  }
+  if (!any)
+  {
+    delete cmd;
+    return true;
+  }
+  if (m_undoManager) m_undoManager->push(cmd); else delete cmd;
+  refreshMeshCacheAndFitHint();
+  rebuildObjectEntriesFromService();
+  for (const auto &it : items)
+    for (int p : projectService_->platesForObjectInstances(it.obj))
+      invalidateSliceResultsForPlate(p);
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::distributeSelected(int axis)
+{
+  if (!projectService_ || axis < 0 || axis > 2)     return false;
+  const int glIdx = axis == 0 ? 0 : (axis == 1 ? 2 : 1);
+  const QString mnKey = QStringLiteral("min") + QStringLiteral("XYZ").at(glIdx);
+  const QString mxKey = QStringLiteral("max") + QStringLiteral("XYZ").at(glIdx);
+  struct Item { int obj; double center; QVector3D pos; };
+  std::vector<Item> items;
+  for (int oi : m_selectedSourceIndices)
+  {
+    const QVariantMap box = projectService_->selectionWorldBoundingBox({oi});
+    if (!box.isEmpty())
+      items.push_back({oi, (box.value(mnKey).toDouble() + box.value(mxKey).toDouble()) / 2, projectService_->objectPosition(oi)});
+  }
+  if (items.size() < 3)
+    return false;
+  std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.center < b.center; });
+  const double lo = items.front().center, hi = items.back().center;
+  const double interval = (hi - lo) / double(items.size() - 1);
+  MultiTransformCommand *cmd = nullptr;
+  bool any = false;
+  for (size_t i = 1; i + 1 < items.size(); ++i)
+  {
+    const double off = (lo + double(i) * interval) - items[i].center;
+    if (std::abs(off) <= 1e-6)
+      continue;
+    if (!cmd)
+      cmd = new MultiTransformCommand(projectService_);
+    const QVector3D delta = glIdx == 0 ? QVector3D(float(off), 0, 0) : glIdx == 1 ? QVector3D(0, float(off), 0) : QVector3D(0, 0, float(off));
+    const QVector3D np = items[i].pos + delta;
+    cmd->addTransform(items[i].obj, items[i].pos, projectService_->objectRotation(items[i].obj), projectService_->objectScale(items[i].obj),
+                      np, projectService_->objectRotation(items[i].obj), projectService_->objectScale(items[i].obj));
+    if (projectService_->setObjectPosition(items[i].obj, np.x(), np.y(), np.z()))
+      any = true;
+  }
+  if (!any)
+  {
+    delete cmd;
+    return true;
+  }
+  if (m_undoManager) m_undoManager->push(cmd); else delete cmd;
+  refreshMeshCacheAndFitHint();
+  rebuildObjectEntriesFromService();
+  for (const auto &it : items)
+    for (int p : projectService_->platesForObjectInstances(it.obj))
+      invalidateSliceResultsForPlate(p);
+  emit stateChanged();
+  return true;
+}
+

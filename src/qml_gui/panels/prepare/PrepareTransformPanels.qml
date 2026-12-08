@@ -361,6 +361,46 @@ Item {
                     }
                 }
 
+                RowLayout {
+                    spacing: 6
+                    visible: !!root.editorVm && root.editorVm.hasSelection
+
+                    Text {
+                        text: qsTr("对齐")
+                        color: Theme.tipGlassText
+                        font.pixelSize: Theme.fontSizeXS
+                        font.bold: true
+                    }
+                    CxButton {
+                        objectName: "alignXMinButton"
+                        text: qsTr("X左")
+                        compact: true
+                        enabled: !!root.editorVm && root.editorVm.canAlignSelected(0, false)
+                        onClicked: if (root.editorVm) root.editorVm.alignSelected(0, 0, false)
+                    }
+                    CxButton {
+                        objectName: "alignXCenterButton"
+                        text: qsTr("X中")
+                        compact: true
+                        enabled: !!root.editorVm && root.editorVm.canAlignSelected(1, false)
+                        onClicked: if (root.editorVm) root.editorVm.alignSelected(0, 1, false)
+                    }
+                    CxButton {
+                        objectName: "alignXMaxButton"
+                        text: qsTr("X右")
+                        compact: true
+                        enabled: !!root.editorVm && root.editorVm.canAlignSelected(2, false)
+                        onClicked: if (root.editorVm) root.editorVm.alignSelected(0, 2, false)
+                    }
+                    CxButton {
+                        objectName: "distributeXButton"
+                        text: qsTr("X分布")
+                        compact: true
+                        enabled: !!root.editorVm && root.editorVm.canDistributeSelected()
+                        onClicked: if (root.editorVm) root.editorVm.distributeSelected(0)
+                    }
+                }
+
                 // Upstream GizmoObjectManipulation Scale Size (mm/in) row:
                 // direct dimensional input backed by activeTransformDimensions -> setTargetSize.
                 RowLayout {
