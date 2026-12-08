@@ -571,9 +571,17 @@ bool BackendContext::topbarSaveProject()
   const QString saveSuffix = QFileInfo(savePath).suffix().toLower();
   const bool jsonTarget = saveSuffix != QLatin1String("3mf")
                        && saveSuffix != QLatin1String("cxprj");
+  // AU-dirty review: capture the baseline fingerprints in the same GUI turn
+  // as the snapshot dispatch; edits during the async write stay dirty.
+  m_pendingSaveModelFingerprint = projectService_ ? projectService_->projectStateFingerprint() : 0;
+  m_pendingSavePresetsFingerprint = presetsFingerprintOf();
+  m_hasPendingSaveBaseline = true;
   const bool dispatched = projectService_ && projectService_->saveProjectAsync(savePath);
   if (!dispatched)
+  {
+    m_hasPendingSaveBaseline = false;
     return handleSaveDispatchRejected(jsonTarget, "topbar-save-project", start, QString());
+  }
   // U8: the sample now measures GUI dispatch latency; the write completes on
   // the worker and reports through saveFinished.
   pushLatencySample(QStringLiteral("topbar-save-project"), int(m_latencyClock.elapsed() - start), QString());
@@ -614,10 +622,16 @@ bool BackendContext::topbarSaveProjectAs(const QString &filePath)
   const QString asSuffix = QFileInfo(localPath).suffix().toLower();
   const bool jsonTarget = asSuffix != QLatin1String("3mf")
                        && asSuffix != QLatin1String("cxprj");
+  m_pendingSaveModelFingerprint = projectService_ ? projectService_->projectStateFingerprint() : 0;
+  m_pendingSavePresetsFingerprint = presetsFingerprintOf();
+  m_hasPendingSaveBaseline = true;
   const bool dispatched = projectService_
                               && projectService_->saveProjectAsAsync(localPath);
   if (!dispatched)
+  {
+    m_hasPendingSaveBaseline = false;
     return handleSaveDispatchRejected(jsonTarget, "topbar-save-project-as", start, localPath);
+  }
   pushLatencySample(QStringLiteral("topbar-save-project-as"), int(m_latencyClock.elapsed() - start), localPath);
   return true;
 }

@@ -69,12 +69,18 @@ public slots:
   /// newProject/openProject re-baseline all three.
   void markDirty();
   /// (Removed: dirty derivation is fingerprint-based, no undo-stack wiring.)
-  /// Presets dimension feed (BackendContext forwards ConfigViewModel's
-  /// isPresetDirty). After a project save the current presets become the
-  /// baseline (upstream reset_initial_presets): reports stay suppressed
-  /// until the feed first reports clean, then re-arm.
-  void setPresetsDirty(bool dirty);
-  bool presetsDirty() const { return m_presetsDirty; }
+  /// Presets dimension feed (BackendContext forwards a fingerprint of the
+  /// merged preset values). Dirty while the current fingerprint differs
+  /// from the saved baseline — further edits of an already-dirty preset
+  /// re-dirty correctly (the old boolean suppression could not).
+  void setPresetsFingerprint(quint64 fingerprint);
+  bool presetsDirty() const { return m_hasPresetsBaseline && m_presetsFingerprint != m_savedPresetsFingerprint; }
+  /// AU-dirty review: apply a save baseline captured at dispatch time
+  /// (async race: edits during the write must stay dirty).
+  void applySavedBaseline(quint64 modelFingerprint, quint64 presetsFingerprint);
+  /// Bookkeeping only (identity + recents), no baseline reset — the async
+  /// completion path pairs this with applySavedBaseline.
+  void noteSavedToPath(const QString &path);
   /// Phase 241 (PAGE-02): rebuild the resource tree from the live project
   /// service state. Called by the QML page on projectChanged and after
   /// object-level edits so the tree does not go stale.
@@ -97,8 +103,9 @@ private:
   bool m_hasSavedFingerprint = false;
   bool m_latchDirty = false;  ///< pre-baseline fallback (no service/baseline yet)
   bool m_dirtyCheckPending = false;
-  bool m_presetsDirty = false;
-  bool m_presetsBaselineSuppressed = false;
+  quint64 m_presetsFingerprint = 0;
+  quint64 m_savedPresetsFingerprint = 0;
+  bool m_hasPresetsBaseline = false;
   void recomputeDirty();
   void resetDirtyBaseline();
   QString m_selectedFile;

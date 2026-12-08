@@ -676,7 +676,8 @@ public:
   /// through PresetService::importBundle and posts an import-result
   /// notification. Returns true when at least one preset was imported.
   Q_INVOKABLE bool topbarImportConfigs(const QString &filePath);
-  Q_INVOKABLE bool topbarSaveProject();
+  Q_INVOKABLE quint64 presetsFingerprintOf() const;
+  bool topbarSaveProject();
   Q_INVOKABLE bool topbarSaveProjectAs(const QString &filePath);
   /// G-13: the current tier selections as an embeddable payload
   /// (setProjectEmbeddedPresets) -- see topbarSaveProject.
@@ -914,6 +915,11 @@ private:
   HomeViewModel *homeViewModel_ = nullptr;
   SettingsViewModel *settingsViewModel_ = nullptr;
   ProjectViewModel *projectViewModel_ = nullptr;
+  // AU-dirty review: fingerprints captured at async-save dispatch; applied
+  // as the saved baseline only on saveFinished success.
+  quint64 m_pendingSaveModelFingerprint = 0;
+  quint64 m_pendingSavePresetsFingerprint = 0;
+  bool m_hasPendingSaveBaseline = false;
   CalibrationViewModel *calibrationViewModel_ = nullptr;
   MultiMachineViewModel *multiMachineViewModel_ = nullptr;
   AmsMaterialsViewModel *amsMaterialsViewModel_ = nullptr;

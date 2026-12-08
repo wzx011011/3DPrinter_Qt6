@@ -135,9 +135,11 @@ void ProjectViewModel::refreshFileTree()
 
 void ProjectViewModel::recomputeDirty()
 {
-  bool effective = m_presetsDirty || m_latchDirty;
+  bool effective = m_latchDirty;
   if (!effective && m_hasSavedFingerprint && m_projectService)
     effective = m_projectService->projectStateFingerprint() != m_savedFingerprint;
+  if (!effective && m_hasPresetsBaseline)
+    effective = m_presetsFingerprint != m_savedPresetsFingerprint;
   if (effective != m_isDirty)
   {
     m_isDirty = effective;
@@ -148,11 +150,33 @@ void ProjectViewModel::recomputeDirty()
 void ProjectViewModel::resetDirtyBaseline()
 {
   m_latchDirty = false;
-  m_presetsDirty = false;
-  m_presetsBaselineSuppressed = true;
+  m_savedPresetsFingerprint = m_presetsFingerprint;
+  m_hasPresetsBaseline = true;
   m_savedFingerprint = m_projectService ? m_projectService->projectStateFingerprint() : 0;
   m_hasSavedFingerprint = m_projectService != nullptr;
   recomputeDirty();
+}
+
+void ProjectViewModel::applySavedBaseline(quint64 modelFingerprint, quint64 presetsFingerprint)
+{
+  m_latchDirty = false;
+  m_savedFingerprint = modelFingerprint;
+  m_hasSavedFingerprint = true;
+  m_savedPresetsFingerprint = presetsFingerprint;
+  m_hasPresetsBaseline = true;
+  recomputeDirty();
+}
+
+void ProjectViewModel::noteSavedToPath(const QString &path)
+{
+  m_currentProjectPath = path;
+  const QStringList before = m_recentProjects;
+  prependRecent(m_recentProjects, path);
+  if (before != m_recentProjects)
+  {
+    persistRecentProjects();
+    emit recentChanged();
+  }
 }
 
 void ProjectViewModel::markDirty()
@@ -175,17 +199,9 @@ void ProjectViewModel::markDirty()
   });
 }
 
-void ProjectViewModel::setPresetsDirty(bool dirty)
+void ProjectViewModel::setPresetsFingerprint(quint64 fingerprint)
 {
-  if (!dirty)
-  {
-    m_presetsDirty = false;
-    m_presetsBaselineSuppressed = false;
-  }
-  else if (!m_presetsBaselineSuppressed)
-  {
-    m_presetsDirty = true;
-  }
+  m_presetsFingerprint = fingerprint;
   recomputeDirty();
 }
 
@@ -211,26 +227,23 @@ void ProjectViewModel::openProject(const QString &path)
 
 void ProjectViewModel::saveProject()
 {
-  resetDirtyBaseline();
+  applySavedBaseline(m_projectService ? m_projectService->projectStateFingerprint() : 0,
+                      m_presetsFingerprint);
   const QStringList before = m_recentProjects;
   prependRecent(m_recentProjects, m_currentProjectPath);
   if (before != m_recentProjects)
+  {
     persistRecentProjects();
-  if (before != m_recentProjects)
     emit recentChanged();
+  }
 }
 
 void ProjectViewModel::saveProjectAs(const QString &path)
 {
-  m_currentProjectPath = path;
-  resetDirtyBaseline();
+  noteSavedToPath(path);
+  applySavedBaseline(m_projectService ? m_projectService->projectStateFingerprint() : 0,
+                      m_presetsFingerprint);
   refreshFileTree();
-  const QStringList before = m_recentProjects;
-  prependRecent(m_recentProjects, path);
-  if (before != m_recentProjects)
-    persistRecentProjects();
-  if (before != m_recentProjects)
-    emit recentChanged();
 }
 
 void ProjectViewModel::importModel(const QStringList &paths)

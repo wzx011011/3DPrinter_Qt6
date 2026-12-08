@@ -27,6 +27,43 @@
 #include "core/services/PluginService.h"
 #include "core/services/SliceService.h"
 #include "core/services/UndoRedoManager.h"
+#include "core/viewmodels/ConfigViewModel.h"
+
+// AU-dirty review: fingerprint of the merged preset values (all tiers).
+// Any preset edit — including a second edit of an already-dirty preset —
+// changes this value, unlike the old boolean isPresetDirty feed whose
+// post-save suppression could miss follow-up edits.
+quint64 BackendContext::presetsFingerprintOf() const
+{
+  const ConfigViewModel *configVm = configViewModel_;
+  quint64 h = 0xcbf29ce484222325ULL;
+  const auto mix = [&h](quint64 v) {
+    h ^= v;
+    h *= 0x00000100000001b3ULL;
+  };
+  if (!configVm)
+    return h;
+  const QHash<QString, QVariant> merged = configVm->mergedConfigValues();
+  QStringList keys = merged.keys();
+  keys.sort();
+  for (const QString &key : keys)
+  {
+    for (const QChar &c : key)
+      mix(quint64(c.unicode()));
+    QByteArray bytes;
+    {
+      QDataStream stream(&bytes, QIODevice::WriteOnly);
+      stream << merged.value(key);
+    }
+    mix(quint64(bytes.size()));
+    for (unsigned char c : bytes)
+      mix(quint64(c));
+  }
+  return h;
+}
+
+
+
 #include "core/services/AppSettingsService.h"
 #include "core/viewmodels/ConfigViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
@@ -444,7 +481,7 @@ BackendContext::BackendContext(QObject *parent)
   // AU-dirty: presets dimension feed (model dirty derives from the
   // service fingerprint inside ProjectViewModel).
   connect(configViewModel_, &ConfigViewModel::stateChanged, this, [this]() {
-    projectViewModel_->setPresetsDirty(configViewModel_->isPresetDirty());
+    projectViewModel_->setPresetsFingerprint(presetsFingerprintOf());
   });
   // Undo/redo moves do not always re-emit projectChanged (command undo paths
   // mutate through the stack), so drive the fingerprint recompute from the
@@ -452,7 +489,7 @@ BackendContext::BackendContext(QObject *parent)
   connect(undoManager->stack(), &QUndoStack::indexChanged, this, [this]() {
     projectViewModel_->markDirty();
   });
-  projectViewModel_->setPresetsDirty(configViewModel_->isPresetDirty());
+  projectViewModel_->setPresetsFingerprint(presetsFingerprintOf());
   calibrationViewModel_ = new CalibrationViewModel(calibrationService_, this);
   calibrationViewModel_->setPresetService(presetService_);
   multiMachineViewModel_ = new MultiMachineViewModel(this);
@@ -587,15 +624,25 @@ BackendContext::BackendContext(QObject *parent)
               return;
             if (success)
             {
-              if (filePath != projectViewModel_->currentProjectPath())
+              if (m_hasPendingSaveBaseline)
+              {
+                // AU-dirty review: baseline is the dispatch-time fingerprint,
+                // so edits made while the write was in flight stay dirty.
+                projectViewModel_->applySavedBaseline(m_pendingSaveModelFingerprint,
+                                                      m_pendingSavePresetsFingerprint);
+                projectViewModel_->noteSavedToPath(filePath);
+              }
+              else if (filePath != projectViewModel_->currentProjectPath())
                 projectViewModel_->saveProjectAs(filePath);
               else
                 projectViewModel_->saveProject();
+              m_hasPendingSaveBaseline = false;
               postError(tr("项目已保存到: %1").arg(QFileInfo(filePath).fileName()),
                         NotiSuccess);
             }
             else
             {
+              m_hasPendingSaveBaseline = false;
               postError(error.isEmpty() ? tr("项目保存失败") : error, NotiError);
             }
             emit projectSaveFinished(success, filePath, error);

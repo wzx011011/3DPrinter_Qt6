@@ -31,31 +31,32 @@ inline void fnvMixDouble(quint64 &h, double value)
 
 quint64 ProjectService::projectStateFingerprint() const
 {
-  // AU-dirty: value-based fingerprint (no timestamps — undo restores values
-  // but not timestamps, so timestamp mixing would never return to baseline).
+  // AU-dirty v2: value-based fingerprint (no timestamps — undo restores
+  // values but not timestamps). Covers everything serialization carries:
+  // object/volume names, config values (serialized), layer ranges, facet
+  // annotation bitstreams (full), drain holes (full tuples), brim points,
+  // instance/volume transforms, and mesh identity (counts + sampled
+  // vertex/index bytes — full vertex hashing is slice-time cost, reserved
+  // to plateGeometrySignature). A same-count mesh swap changes sampled
+  // bytes and/or volume identity with overwhelming probability; all
+  // in-app mesh replacements additionally mint new volume ids.
   if (!model_ || model_->objects.empty())
     return kFnvOffsetBasis;
   quint64 h = kFnvOffsetBasis;
-  {
-    quint64 effectiveObjects = 0;
-    for (const Slic3r::ModelObject *obj : model_->objects)
-      if (obj && !obj->volumes.empty())
-        ++effectiveObjects;
-    fnvMix(h, effectiveObjects);
-  }
-  const auto mixConfig = [&h](const auto &cfg) {
+  const auto mixString = [&h](const std::string &str) {
+    fnvMix(h, quint64(str.size()));
+    for (unsigned char c : str)
+      fnvMix(h, quint64(c));
+  };
+  const auto mixConfig = [&h, &mixString](const auto &cfg) {
     fnvMix(h, quint64(cfg.keys().size()));
     for (const std::string &key : cfg.keys())
     {
-      for (unsigned char c : key)
-        fnvMix(h, quint64(c));
+      mixString(key);
       const Slic3r::ConfigOption *opt = cfg.option(key);
       if (!opt)
         continue;
-      const std::string serialized = opt->serialize();
-      fnvMix(h, quint64(serialized.size()));
-      for (unsigned char c : serialized)
-        fnvMix(h, quint64(c));
+      mixString(opt->serialize());
     }
   };
   const auto mixFacets = [&h](const Slic3r::FacetsAnnotation &ann) {
@@ -64,22 +65,74 @@ quint64 ProjectService::projectStateFingerprint() const
       return;
     const auto &data = ann.get_data();
     fnvMix(h, quint64(data.triangles_to_split.size()));
-    quint64 idSum = 0;
     for (const auto &t : data.triangles_to_split)
-      idSum += quint64(t.triangle_idx) + 1;
-    fnvMix(h, idSum);
-    fnvMix(h, quint64(data.bitstream.size()));
-    if (!data.bitstream.empty())
     {
-      fnvMix(h, quint64(data.bitstream.front() ? 1 : 0));
-      fnvMix(h, quint64(data.bitstream.back() ? 1 : 0));
+      fnvMix(h, quint64(t.triangle_idx));
+      fnvMix(h, quint64(t.bitstream_start_idx));
+    }
+    // Full bitstream hash, packed 64 bits per mix.
+    quint64 word = 0;
+    int bits = 0;
+    for (bool b : data.bitstream)
+    {
+      if (b)
+        word |= (quint64(1) << bits);
+      if (++bits == 64)
+      {
+        fnvMix(h, word);
+        word = 0;
+        bits = 0;
+      }
+    }
+    if (bits > 0)
+      fnvMix(h, word);
+  };
+  const auto mixMeshSample = [&h](const indexed_triangle_set &its) {
+    fnvMix(h, quint64(its.vertices.size()));
+    fnvMix(h, quint64(its.indices.size()));
+    if (its.vertices.empty())
+      return;
+    const auto mixVert = [&h](const Slic3r::Vec3f &v) {
+      fnvMixDouble(h, double(v.x()));
+      fnvMixDouble(h, double(v.y()));
+      fnvMixDouble(h, double(v.z()));
+    };
+    const size_t nv = its.vertices.size();
+    const size_t head = std::min<size_t>(nv, 64);
+    for (size_t i = 0; i < head; ++i)
+      mixVert(its.vertices[i]);
+    if (nv > 128)
+    {
+      const size_t mid = nv / 2;
+      for (size_t i = mid; i < std::min(nv, mid + 64); ++i)
+        mixVert(its.vertices[i]);
+      for (size_t i = nv - 64; i < nv; ++i)
+        mixVert(its.vertices[i]);
+    }
+    if (!its.indices.empty())
+    {
+      const size_t stride = std::max<size_t>(1, its.indices.size() / 4096);
+      for (size_t i = 0; i < its.indices.size(); i += stride)
+      {
+        fnvMix(h, quint64(its.indices[i].x()));
+        fnvMix(h, quint64(its.indices[i].y()));
+        fnvMix(h, quint64(its.indices[i].z()));
+      }
     }
   };
+
+  quint64 effectiveObjects = 0;
+  for (const Slic3r::ModelObject *obj : model_->objects)
+    if (obj && !obj->volumes.empty())
+      ++effectiveObjects;
+  fnvMix(h, effectiveObjects);
+
   for (const Slic3r::ModelObject *obj : model_->objects)
   {
     if (!obj || obj->volumes.empty())
       continue;  // scaffold default object: carries no sliceable state
     fnvMix(h, quint64(obj->id().id));
+    mixString(obj->name);
     fnvMix(h, quint64(obj->volumes.size()));
     fnvMix(h, quint64(obj->instances.size()));
     fnvMix(h, quint64(obj->printable ? 1 : 0));
@@ -100,11 +153,23 @@ quint64 ProjectService::projectStateFingerprint() const
       fnvMixDouble(h, double(bp.head_front_radius));
     }
     fnvMix(h, quint64(obj->sla_drain_holes.size()));
+    for (const Slic3r::sla::DrainHole &dh : obj->sla_drain_holes)
+    {
+      fnvMixDouble(h, double(dh.pos.x()));
+      fnvMixDouble(h, double(dh.pos.y()));
+      fnvMixDouble(h, double(dh.pos.z()));
+      fnvMixDouble(h, double(dh.normal.x()));
+      fnvMixDouble(h, double(dh.normal.y()));
+      fnvMixDouble(h, double(dh.normal.z()));
+      fnvMixDouble(h, double(dh.radius));
+      fnvMixDouble(h, double(dh.height));
+    }
     for (const Slic3r::ModelVolume *vol : obj->volumes)
     {
       if (!vol)
         continue;
       fnvMix(h, quint64(vol->id().id));
+      mixString(vol->name);
       fnvMix(h, quint64(int(vol->type())));
       fnvMix(h, quint64(vol->extruder_id()));
       mixConfig(vol->config);
@@ -115,9 +180,7 @@ quint64 ProjectService::projectStateFingerprint() const
       for (int r = 0; r < 4; ++r)
         for (int c = 0; c < 4; ++c)
           fnvMixDouble(h, vm(r, c));
-      const auto &its = vol->mesh().its;
-      fnvMix(h, quint64(its.vertices.size()));
-      fnvMix(h, quint64(its.indices.size()));
+      mixMeshSample(vol->mesh().its);
     }
     for (const Slic3r::ModelInstance *inst : obj->instances)
     {

@@ -13765,17 +13765,42 @@ void ViewModelSmokeTests::projectDirtyDerivesFromUndoAndPresetState()
   vm.saveProject();
   QVERIFY(!vm.isDirty());
 
-  // Presets dimension: suppressed right after a save (new baseline), re-arms
-  // after a clean report, then drives dirty again.
-  vm.setPresetsDirty(true);
-  QVERIFY(!vm.isDirty());
-  vm.setPresetsDirty(false);
-  vm.setPresetsDirty(true);
+  // Async-save race: baseline captured at dispatch; an edit landing while
+  // the write is in flight must stay dirty after the success applies the
+  // dispatch-time baseline (not a completion-time snapshot).
+  {
+    const quint64 dispatchModelFp = project.projectStateFingerprint();
+    const quint64 dispatchPresetsFp = 0;  // presets untouched in this leg
+    QVERIFY(project.appendObjectBrimPoint(0, 1.0f, 2.0f, -10.0f, 2.0f));
+    vm.applySavedBaseline(dispatchModelFp, dispatchPresetsFp);
+    QTRY_VERIFY_WITH_TIMEOUT(vm.isDirty(), 5000);
+    vm.saveProject();
+    QVERIFY(!vm.isDirty());
+  }
+
+  // Rename is a real content change: dirty, and undoing the rename via the
+  // service back to the saved name clears it again.
+  {
+    const QString savedName = project.objectNames().at(0);
+    QVERIFY(project.renameObject(0, QStringLiteral("Renamed Cube")));
+    QTRY_VERIFY_WITH_TIMEOUT(vm.isDirty(), 5000);
+    QVERIFY(project.renameObject(0, savedName));
+    QTRY_VERIFY_WITH_TIMEOUT(!vm.isDirty(), 5000);
+  }
+
+  // Presets dimension (AU-dirty review): fingerprint-based, so a second
+  // edit of an already-dirty preset after a save re-dirties correctly (the
+  // old boolean suppression missed exactly that case).
+  vm.setPresetsFingerprint(111);
   QVERIFY(vm.isDirty());
   QVERIFY(vm.presetsDirty());
   vm.saveProject();
   QVERIFY(!vm.isDirty());
   QVERIFY(!vm.presetsDirty());
+  vm.setPresetsFingerprint(222);  // further edit of the same dirty preset
+  QVERIFY2(vm.isDirty(), "second preset edit after save must re-dirty");
+  vm.setPresetsFingerprint(111);  // back to the saved preset state
+  QVERIFY(!vm.isDirty());
 #else
   QSKIP("Project dirty derivation requires HAS_LIBSLIC3R");
 #endif
