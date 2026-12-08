@@ -52,6 +52,7 @@
 #include "qml_gui/BackendContext.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
+#include "core/services/UndoRedoManager.h"
 #include "core/viewmodels/EditorViewModel.h"
 #include "qml_gui/CameraImageProvider.h"
 #include "qml_gui/Renderer/RhiViewport.h"
@@ -113,6 +114,7 @@ private slots:
   void previewKeyboardRouting();
   void speedDialSpaceRouting();
   void objectLayerRangeEditing();
+  void assemblyViewDragBehavior();
 
 private:
   QVariant vmProp(const char *prop) const;
@@ -1366,6 +1368,142 @@ void QmlInteractiveUiTests::objectLayerRangeEditing()
   win->hide();
   win->deleteLater();
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+
+void QmlInteractiveUiTests::assemblyViewDragBehavior()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("assembly drag behavior requires libslic3r");
+#else
+  // Pin AssembleView contract (Selection.cpp assemble branch +
+  // GLGizmoMove): dragging a part on the assembly canvas writes the
+  // per-instance ASSEMBLE transform only (bed placement untouched), live
+  // during the drag, committed as one undoable move on release, and
+  // persisted in the project (<assemble> block). The VM entries driven
+  // here (beginGizmoMoveDrag / applyGizmoMoveDelta / endGizmoMoveDrag)
+  // are exactly the slots PrepareViewportBridge forwards viewport gizmo
+  // drag signals to; AssemblePage hosts them in a real window.
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+
+  QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/pages/AssemblePage.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QQuickWindow *win = new QQuickWindow;
+  win->resize(1200, 800);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"editorVm", QVariant::fromValue<QObject *>(&editor)},
+                  {"configVm", vmProp("configViewModel")}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  auto *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win->contentItem());
+  obj->setParent(win);
+  obj.release();
+  page->setWidth(1200);
+  page->setHeight(800);
+  win->show();
+  QTest::qWaitForWindowExposed(win);
+  QCoreApplication::processEvents();
+  QTest::qWait(200);
+  QCoreApplication::processEvents();
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  QCOMPARE(project.modelCount(), 2);
+
+  // Assemble canvas: drag routes to the assemble transform.
+  editor.setActiveCanvasType(2);
+  QCOMPARE(editor.activeCanvasType(), 2);
+  const QVector3D bedBefore = project.objectPosition(0);
+  const QVector3D startOff = project.assembleOffset(0);
+
+  editor.selectObject(0);
+  editor.beginGizmoMoveDrag();
+  editor.applyGizmoMoveDelta(5.0f, -3.0f, 2.0f);
+  QCoreApplication::processEvents();
+  const QVector3D midOff = project.assembleOffset(0);
+  QVERIFY2(std::abs(midOff.x() - (startOff.x() + 5.0f)) < 0.01
+               && std::abs(midOff.y() - (startOff.y() - 3.0f)) < 0.01
+               && std::abs(midOff.z() - (startOff.z() + 2.0f)) < 0.01,
+           qPrintable(QStringLiteral("live drag must move assemble offset, got (%1,%2,%3)")
+                          .arg(midOff.x()).arg(midOff.y()).arg(midOff.z())));
+  // Bed placement is a different scope: untouched by the assemble drag.
+  QCOMPARE(project.objectPosition(0), bedBefore);
+  editor.applyGizmoMoveDelta(1.0f, 1.0f, 1.0f);
+  editor.endGizmoMoveDrag();
+  const QVector3D finalOff = project.assembleOffset(0);
+  QVERIFY2(std::abs(finalOff.x() - (startOff.x() + 6.0f)) < 0.01
+               && std::abs(finalOff.y() - (startOff.y() - 2.0f)) < 0.01
+               && std::abs(finalOff.z() - (startOff.z() + 3.0f)) < 0.01,
+           "committed assemble offset must equal start + accumulated delta");
+
+  // One coalesced undo for the whole drag; redo re-applies it.
+  editor.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.assembleOffset(0), startOff);
+  editor.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.assembleOffset(0), finalOff);
+
+  // Mid-drag Esc-equivalent (selection cleared by the keyboard handler
+  // path): further deltas stop applying; release commits only what was
+  // applied before the clear (pin: Esc deselects, drag commits on release).
+  editor.selectObject(0);
+  editor.beginGizmoMoveDrag();
+  editor.applyGizmoMoveDelta(2.0f, 0.0f, 0.0f);
+  const QVector3D afterFirst = project.assembleOffset(0);
+  editor.clearObjectSelection();
+  editor.applyGizmoMoveDelta(5.0f, 0.0f, 0.0f);
+  QCOMPARE(project.assembleOffset(0), afterFirst);
+  editor.endGizmoMoveDrag();
+  QCOMPARE(project.assembleOffset(0), afterFirst);
+  editor.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.assembleOffset(0), finalOff);
+  editor.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.assembleOffset(0), afterFirst);
+
+  // Failure leg: drag with no selection is inert (no crash, no offset drift,
+  // no undo entry consumed).
+  editor.clearObjectSelection();
+  editor.beginGizmoMoveDrag();
+  editor.applyGizmoMoveDelta(9.0f, 9.0f, 9.0f);
+  editor.endGizmoMoveDrag();
+  QCOMPARE(project.assembleOffset(0), afterFirst);
+
+  // View switch: assemble pose persists across canvas scopes and never
+  // leaks into bed placement.
+  editor.setActiveCanvasType(0);
+  QCOMPARE(project.assembleOffset(0), afterFirst);
+  QCOMPARE(project.objectPosition(0), bedBefore);
+  editor.setActiveCanvasType(2);
+  QCOMPARE(project.assembleOffset(0), afterFirst);
+
+  // Persistence: assemble pose survives save/reopen.
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString saved = tempDir.filePath(QStringLiteral("assembly_drag.3mf"));
+  QVERIFY(project.saveProject(saved));
+  ProjectService reopened;
+  QSignalSpy loadSpy(&reopened, &ProjectService::loadFinished);
+  QVERIFY(reopened.loadFile(saved));
+  QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 30000);
+  QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(reopened.lastError()));
+  QCOMPARE(reopened.assembleOffset(0), afterFirst);
+  // Bed position is re-seeded by the loader's plate layout on reopen
+  // (pre-existing loader behavior, unrelated to assemble scope); only
+  // the assemble pose is asserted across the round-trip.
+
+  win->hide();
+  win->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+#endif
 }
 
 int main(int argc, char *argv[])
