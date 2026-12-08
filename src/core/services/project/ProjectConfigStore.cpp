@@ -1064,4 +1064,3 @@ bool ProjectService::objectIsCut(int objectIndex) const
     return false;
   return model_->objects[size_t(objectIndex)]->is_cut();
 }
-
