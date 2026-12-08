@@ -302,6 +302,38 @@ QVariantMap BackendContext::systemInfo() const
   return info;
 }
 
+bool BackendContext::presetsModified() const
+{
+  return configViewModel_ && configViewModel_->globalModifiedCount() > 0;
+}
+
+QString BackendContext::applyNewProjectPresetChoice(const QString &choice)
+{
+  if (!configViewModel_)
+    return QStringLiteral("none");
+  if (!presetsModified())
+    return QStringLiteral("none");
+  if (choice == QStringLiteral("keep"))
+    return QStringLiteral("keep");
+  if (choice == QStringLiteral("discard"))
+  {
+    for (const QString &tier : {QStringLiteral("printer"), QStringLiteral("filament"), QStringLiteral("print")})
+      configViewModel_->revertPresetForTier(tier);
+    return QStringLiteral("discard");
+  }
+  if (choice == QStringLiteral("save"))
+  {
+    bool ok = true;
+    for (const QString &tier : {QStringLiteral("printer"), QStringLiteral("filament"), QStringLiteral("print")})
+    {
+      if (configViewModel_->tierModifiedCount(tier) > 0)
+        ok = configViewModel_->savePresetForTier(tier) && ok;
+    }
+    return ok ? QStringLiteral("save") : QStringLiteral("failed");
+  }
+  return QStringLiteral("cancel");
+}
+
 void BackendContext::topbarNewProject()
 {
   const qint64 start = m_latencyClock.elapsed();

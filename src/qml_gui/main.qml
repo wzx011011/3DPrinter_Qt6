@@ -111,6 +111,13 @@ ApplicationWindow {
                 openProjectDialog.open()
             }
         } else if (action === "new") {
+            if (Backend.presetsModified()) {
+                root.pendingGuardAction = "newpreset"
+                presetGuardDialog.open()
+            } else {
+                Backend.topbarNewProject()
+            }
+        } else if (action === "newpreset") {
             Backend.topbarNewProject()
         }
     }
@@ -240,6 +247,52 @@ ApplicationWindow {
             return
         }
         root.handleGuard("open", path)
+    }
+
+    CxDialog {
+        id: presetGuardDialog
+        objectName: "presetGuardDialog"
+        dialogTitle: qsTr("新建项目")
+        width: 420
+        height: 220
+        padding: Theme.spacingXL
+        function discardPresets() {
+            var r = Backend.applyNewProjectPresetChoice("discard")
+            if (r !== "failed") { presetGuardDialog.close(); root.pendingGuardAction = ""; root.proceedGuardAction() }
+        }
+        function keepPresets() {
+            Backend.applyNewProjectPresetChoice("keep")
+            presetGuardDialog.close()
+            root.pendingGuardAction = "newpreset"
+            root.proceedGuardAction()
+        }
+        function savePresets() {
+            var r = Backend.applyNewProjectPresetChoice("save")
+            if (r === "save") { presetGuardDialog.close(); root.pendingGuardAction = "newpreset"; root.proceedGuardAction() }
+        }
+        function reject() {
+            presetGuardDialog.close()
+            root.abortGuard()
+        }
+        Column {
+            anchors.fill: parent
+            spacing: Theme.spacingLG
+            Text {
+                text: qsTr("部分预设已修改。\n可以保留修改用于新项目、放弃，或保存为新预设。")
+                color: Theme.textPrimary
+                font.pixelSize: Theme.fontSize13
+                wrapMode: Text.Wrap
+                width: parent.width
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: Theme.spacingMD
+                CxButton { width: 80; text: qsTr("取消"); onClicked: presetGuardDialog.reject() }
+                CxButton { width: 80; text: qsTr("放弃"); onClicked: presetGuardDialog.discardPresets() }
+                CxButton { width: 80; text: qsTr("保存"); onClicked: presetGuardDialog.savePresets() }
+                CxButton { width: 80; text: qsTr("保留"); cxStyle: CxButton.Style.Primary; onClicked: presetGuardDialog.keepPresets() }
+            }
+        }
     }
 
     // AU-grouping dialog (upstream RichMessageDialog ask_multi,

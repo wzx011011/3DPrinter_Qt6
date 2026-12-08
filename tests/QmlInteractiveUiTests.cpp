@@ -50,6 +50,8 @@
 #include "core/debug/CrashHandlerWin.h"
 #include "core/model/ConfigOptionFilterProxy.h"
 #include "qml_gui/BackendContext.h"
+#include "core/viewmodels/ConfigViewModel.h"
+#include "core/model/ConfigOptionModel.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 #include "core/services/UndoRedoManager.h"
@@ -115,6 +117,7 @@ private slots:
   void speedDialSpaceRouting();
   void objectLayerRangeEditing();
   void assemblyViewDragBehavior();
+  void newProjectPresetGuardFlow();
 
 private:
   QVariant vmProp(const char *prop) const;
@@ -1523,3 +1526,52 @@ int main(int argc, char *argv[])
 }
 
 #include "QmlInteractiveUiTests.moc"
+
+void QmlInteractiveUiTests::newProjectPresetGuardFlow()
+{
+  // Real window: modify a preset value only (no model change), then invoke
+  // the user New Project entry. The preset guard must appear and Cancel
+  // must preserve both the preset value and the current project.
+  engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
+  QVERIFY2(!engine_->rootObjects().isEmpty(), "main window must load");
+  auto *config = qobject_cast<ConfigViewModel *>(backend_->property("configViewModel").value<QObject *>());
+  QVERIFY(config != nullptr);
+  const QString tier = config->property("activePresetTier").toString();
+  QVERIFY(!tier.isEmpty());
+  const int before = config->tierModifiedCount(tier);
+  // Edit through the real option model path used by the settings UI.
+  auto *model = qobject_cast<ConfigOptionModel *>(config->property("printOptions").value<QObject *>());
+  if (!model)
+  {
+    QSKIP("print options model unavailable in this harness");
+  }
+  const int row = model->indexOfKey(QStringLiteral("layer_height"));
+  QVERIFY(row >= 0);
+  const QVariant orig = model->data(model->index(row), Qt::DisplayRole);
+  model->setValue(row, QVariant(0.31));
+  QCoreApplication::processEvents();
+  QVERIFY2(config->tierModifiedCount(tier) > before, "preset edit must register as modified");
+  // Invoke New Project through the top-level guard entry.
+  auto *root = engine_->rootObjects().constFirst();
+  QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
+  QTest::qWait(300);
+  QCoreApplication::processEvents();
+  QObject *dlg = nullptr;
+  for (QObject *child : root->findChildren<QObject*>(QStringLiteral("presetGuardDialog")))
+  { dlg = child; break; }
+  QVERIFY2(dlg != nullptr, "preset guard dialog must appear for preset-only changes");
+  QVERIFY2(dlg->property("visible").toBool(), "preset guard dialog must be visible");
+  // Cancel: preset value and project preserved.
+  QVERIFY(QMetaObject::invokeMethod(dlg, "reject"));
+  QCoreApplication::processEvents();
+  QVERIFY2(config->tierModifiedCount(tier) > before, "cancel must preserve the preset edit");
+  // Discard via the dialog helper: value reverts, new project proceeds.
+  QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
+  QCoreApplication::processEvents();
+  if (dlg->property("visible").toBool())
+  {
+    QVERIFY(QMetaObject::invokeMethod(dlg, "discardPresets"));
+    QCoreApplication::processEvents();
+  }
+  QCOMPARE(model->data(model->index(row), Qt::DisplayRole), orig);
+}

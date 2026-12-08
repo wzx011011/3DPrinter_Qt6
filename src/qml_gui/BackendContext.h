@@ -669,6 +669,11 @@ public:
   bool gcodePreviewLiteMode() const;
   void setGcodePreviewLiteMode(bool enabled);
   Q_INVOKABLE void topbarNewProject();
+  /// Preset guard for new-project (pin check_and_keep_current_preset_changes):
+  /// returns "none" | "keep" applied | "discard" applied | "save" handled.
+  /// keep=true keeps edits; discard reverts all tiers; save persists tiers.
+  Q_INVOKABLE QString applyNewProjectPresetChoice(const QString &choice);
+  Q_INVOKABLE bool presetsModified() const;
   Q_INVOKABLE bool topbarOpenProject(const QString &filePath);
   Q_INVOKABLE bool topbarImportModel(const QString &filePath);
   /// Phase 237 (VIEW-02): Import Configs entry (upstream MainFrame::
