@@ -2490,11 +2490,14 @@ int ConfigOptionModel::printerVariantIndex(unsigned stride) const
     extruderType = enumIntAt(rowListValue(m_options[typeRow].value), m_activeExtruder, 0);
   int nozzleType = int(Slic3r::nvtStandard);
   // Upstream syncs project nozzle_volume_type from the preset's
-  // default_nozzle_volume_type (PresetBundle.cpp); the printer tier rows
-  // carry the default, so read it when no nozzle_volume_type row exists.
-  int nozzleRow = findIndex(QStringLiteral("nozzle_volume_type"));
+  // default_nozzle_volume_type (PresetBundle.cpp) and
+  // get_index_for_extruder reads the synced scalar. On the printer tier
+  // the authoritative row is default_nozzle_volume_type (per-extruder);
+  // a nozzle_volume_type row here only carries its schema default and
+  // must not shadow the preset's per-extruder defaults.
+  int nozzleRow = findIndex(QStringLiteral("default_nozzle_volume_type"));
   if (nozzleRow < 0)
-    nozzleRow = findIndex(QStringLiteral("default_nozzle_volume_type"));
+    nozzleRow = findIndex(QStringLiteral("nozzle_volume_type"));
   if (nozzleRow >= 0)
     nozzleType = enumIntAt(rowListValue(m_options[nozzleRow].value), m_activeExtruder, int(Slic3r::nvtStandard));
   if (nozzleType == int(Slic3r::nvtHybrid))
@@ -2879,6 +2882,7 @@ void ConfigOptionModel::loadFromUpstreamSchema()
   keyPointers.append(nullptr);
   loadSchemaFromKeys(keyPointers.constData());
   assignProcessHierarchyMetadata();
+
 }
 
 void ConfigOptionModel::loadTierSchema(int tier)
@@ -2898,6 +2902,43 @@ void ConfigOptionModel::loadTierSchema(int tier)
   keyPointers.append(nullptr);
   loadSchemaFromKeys(keyPointers.constData());
   assignProcessHierarchyMetadata();
+
+  if (tier == 2)
+  {
+    // Generated variant-mapping rows (upstream extend_extruder_variant
+    // outputs): not hierarchy page keys, but printerVariantIndex and
+    // valuesByKey need them present so per-variant columns resolve by
+    // (id, variant) instead of the sequential fallback, and so the
+    // slicing assembly receives the same flattened mapping the UI edits.
+    static const char *const kVariantKeys[] = {"printer_extruder_id", "printer_extruder_variant",
+                                               "extruder_variant_list", "default_nozzle_volume_type"};
+    const auto &def = Slic3r::print_config_def;
+    for (const char *key : kVariantKeys)
+    {
+      if (findIndex(QString::fromUtf8(key)) >= 0)
+        continue;
+      const auto *opt = def.get(key);
+      if (!opt)
+        continue;
+      ConfigOption entry;
+      entry.key = QString::fromUtf8(opt->opt_key.c_str());
+      entry.label = QString::fromUtf8(opt->label.c_str());
+      entry.type = mapType(opt->type);
+      entry.category = mapCategory(opt->category);
+      entry.value = extractDefault(opt);
+      entry.mode = static_cast<int>(opt->mode);
+      entry.isVector = ((opt->type & Slic3r::coVectorType) != 0);
+      entry.readonly = true;
+      const int newRow = m_options.size();
+      beginInsertRows(QModelIndex(), newRow, newRow);
+      m_options.append(entry);
+      m_defaultValues.insert(entry.key, entry.value);
+      if (entry.readonly)
+        m_baseReadonlyKeys.insert(entry.key);
+      endInsertRows();
+    }
+    emit countChanged();
+  }
 }
 
 void ConfigOptionModel::loadMachineSchema()

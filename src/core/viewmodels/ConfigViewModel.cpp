@@ -15,6 +15,7 @@
 
 #include "core/services/OptionToggleRules.h"
 #include "core/services/PresetService.h"
+#include "core/services/SliceConfigBuilder.h"
 #include "core/services/ProjectService.h"
 #include "core/model/ConfigOptionModel.h"
 #include "core/model/PresetListModel.h"
@@ -2385,7 +2386,19 @@ void ConfigViewModel::setPrinterExtruderCount(int count)
 {
   const int target = qBound(1, count, 16);
 
-  auto toVariantList = [](const QVariant &raw) -> QVariantList {
+  // Upstream Tab printer flow calls DynamicPrintConfig::set_num_extruders,
+  // which (a) resizes extruder_variant_list to the new count padded with the
+  // first entry, (b) rebuilds the flattened printer_extruder_id /
+  // printer_extruder_variant columns from it, and (c) resizes every
+  // per-extruder vector to its variant-aware width
+  // (DynamicPrintConfig::get_parameter_size: variant_1 keys -> flattened
+  // variant count, variant_2 machine-limit keys -> count x 2, the rest ->
+  // extruder count), padding with the first value. Reuse that transform
+  // verbatim on an engine config seeded with the current printer values so
+  // the UI columns, the option models and the slicing assembly all share
+  // one shape; the previous hand resize to `count` truncated every
+  // variant-bearing vector of multi-variant presets.
+  const auto toVariantList = [](const QVariant &raw) -> QVariantList {
     if (raw.typeId() == QMetaType::QVariantList)
       return raw.toList();
     if (raw.typeId() == QMetaType::QStringList)
@@ -2393,44 +2406,109 @@ void ConfigViewModel::setPrinterExtruderCount(int count)
       QVariantList out;
       const QStringList strs = raw.toStringList();
       out.reserve(strs.size());
-      for (const QString &s : strs)
-        out.append(s);
+      for (const QString &str : strs)
+        out.append(str);
       return out;
     }
     if (raw.isValid() && !raw.isNull())
       return QVariantList{raw};
     return {};
   };
-
-  auto defaultElementForKey = [this](const QString &key) -> QVariant {
-    if (key == QLatin1String("nozzle_diameter"))
-      return 0.4;
-    if (key == QLatin1String("extruder_colour"))
-      return QString();
-    return machineOptions_ ? machineOptions_->defaultValuesByKey().value(key) : QVariant();
+  const auto optionToVariant = [](const Slic3r::ConfigOption *opt) -> QVariant {
+    if (const auto *floats = dynamic_cast<const Slic3r::ConfigOptionFloats *>(opt))
+    {
+      QVariantList out;
+      out.reserve(floats->values.size());
+      for (double v : floats->values)
+        out.append(v);
+      return out;
+    }
+    if (const auto *ints = dynamic_cast<const Slic3r::ConfigOptionInts *>(opt))
+    {
+      QVariantList out;
+      out.reserve(ints->values.size());
+      for (int v : ints->values)
+        out.append(v);
+      return out;
+    }
+    if (const auto *strings = dynamic_cast<const Slic3r::ConfigOptionStrings *>(opt))
+    {
+      QStringList out;
+      out.reserve(strings->values.size());
+      for (const std::string &v : strings->values)
+        out.append(QString::fromStdString(v));
+      return out;
+    }
+    if (const auto *bools = dynamic_cast<const Slic3r::ConfigOptionBools *>(opt))
+    {
+      QVariantList out;
+      out.reserve(bools->values.size());
+      for (bool v : bools->values)
+        out.append(v);
+      return out;
+    }
+    if (const auto *floatOpt = dynamic_cast<const Slic3r::ConfigOptionFloat *>(opt))
+      return floatOpt->value;
+    if (const auto *intOpt = dynamic_cast<const Slic3r::ConfigOptionInt *>(opt))
+      return intOpt->value;
+    if (const auto *stringOpt = dynamic_cast<const Slic3r::ConfigOptionString *>(opt))
+      return QString::fromStdString(stringOpt->value);
+    return {};
   };
 
   bool anyChanged = false;
-  for (const std::string &rawKey : Slic3r::print_config_def.extruder_option_keys())
+  try
   {
-    if (rawKey == "default_filament_profile")
-      continue;
-    const QString key = QString::fromStdString(rawKey);
-    const bool requiredKey =
-        (key == QLatin1String("nozzle_diameter") || key == QLatin1String("extruder_colour"));
-    if (!requiredKey && !printerPresetValues_.contains(key))
-      continue;
+    Slic3r::DynamicPrintConfig config = Slic3r::DynamicPrintConfig::full_print_config();
+    // extruder_variant_list is not part of FullPrintConfig defaults:
+    // upstream extend_extruder_variant creates it on demand. Seed it here
+    // so injectPresetConfig can apply the preset's own variant list
+    // instead of the hard-coded single-variant default.
+    if (!config.has("extruder_variant_list"))
+      config.set_key_value("extruder_variant_list", new Slic3r::ConfigOptionStrings());
+    OWzx::SliceConfigBuilder::injectPresetConfig(config, printerPresetValues_);
+    // extend_extruder_variant resizes extruder_variant_list using itself as
+    // the padding source; a preset carrying an empty list would dereference
+    // an empty vector. Upstream presets always carry at least the default
+    // variant — seed it when missing/empty.
+    if (auto *variantList = config.option<Slic3r::ConfigOptionStrings>("extruder_variant_list");
+        variantList && variantList->values.empty())
+      variantList->values.emplace_back("Direct Drive Standard");
+    config.set_num_extruders(static_cast<unsigned int>(target));
 
-    QVariantList list = toVariantList(printerPresetValues_.value(key));
-    const QVariant fill = list.isEmpty() ? defaultElementForKey(key) : list.first();
-    if (list.size() == target && printerPresetValues_.contains(key))
-      continue;
-    while (list.size() < target)
-      list.append(fill);
-    while (list.size() > target)
-      list.removeLast();
-    printerPresetValues_.insert(key, list);
-    anyChanged = true;
+    std::set<std::string> keys;
+    for (const std::string &key : Slic3r::print_config_def.extruder_option_keys())
+    {
+      if (key == "default_filament_profile")
+        continue;  // upstream never resizes this key (Dependencies page)
+      keys.insert(key);
+    }
+    for (const std::string &key : Slic3r::printer_options_with_variant_2)
+      keys.insert(key);
+    keys.insert("extruder_variant_list");
+    keys.insert("printer_extruder_id");
+    keys.insert("printer_extruder_variant");
+
+    for (const std::string &key : keys)
+    {
+      const Slic3r::ConfigOption *opt = config.option(key, false);
+      if (!opt)
+        continue;
+      const QVariant resized = optionToVariant(opt);
+      if (!resized.isValid())
+        continue;
+      const QString qkey = QString::fromStdString(key);
+      const bool hadKey = printerPresetValues_.contains(qkey);
+      if (hadKey && toVariantList(printerPresetValues_.value(qkey)) == toVariantList(resized))
+        continue;
+      printerPresetValues_.insert(qkey, resized);
+      anyChanged = true;
+    }
+  }
+  catch (const std::exception &exception)
+  {
+    qWarning() << "[ConfigViewModel] set_num_extruders failed:" << exception.what();
+    return;
   }
 
   // Expand per-slot filaments to cover all configured extruders.

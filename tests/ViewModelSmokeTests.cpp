@@ -831,6 +831,7 @@ private slots:
   void requestExportPlateGCodeEmitsSignalAndExports();
   void wallLoopsSyncsWallCount();
   void printerExtruderCountResizesVectorsAndTabs();
+  void extruderCountChangeKeepsVariantWidths();
   void dynamicFilamentSlotCombosTrackSlotCount();
   void perTierDirtySaveAndRevertAreIndependent();
 
@@ -5250,7 +5251,11 @@ void ViewModelSmokeTests::variantRowEditsPreserveOtherColumns()
     return model->data(model->index(row), ConfigOptionModel::ValueRole).toList();
   };
 
-  // Extruder 2 is HighFlow: variant column 1 (stride 1), column 2 (stride 2).
+  // Extruder 2 is HighFlow (default_nozzle_volume_type[1] = 1): real
+  // variant matching (rows now present in the tier-2 schema) resolves to
+  // column 3 for both strides — upstream get_index_for_extruder picks the
+  // column whose (id, variant) equals the active extruder's. (Previously
+  // this passed via the sequential fallback at columns 1/2.)
   printer.setActiveExtruder(1);
   const int speedRow = printer.indexOfKey(QStringLiteral("machine_max_speed_e"));
   const int retractRow = printer.indexOfKey(QStringLiteral("retraction_length"));
@@ -5258,16 +5263,16 @@ void ViewModelSmokeTests::variantRowEditsPreserveOtherColumns()
   QVERIFY(speedRow >= 0);
   QVERIFY(retractRow >= 0);
   QVERIFY(nozzleRow >= 0);
-  QCOMPARE(editOf(&printer, speedRow), QVariantList{26.0});
-  QCOMPARE(editOf(&printer, retractRow), QVariantList{0.9});
+  QCOMPARE(editOf(&printer, speedRow), QVariantList{52.0});
+  QCOMPARE(editOf(&printer, retractRow), QVariantList{1.1});
   QCOMPARE(editOf(&printer, nozzleRow), QVariantList{0.6});
 
   printer.setValue(speedRow, 30.0);
   QCOMPARE(printer.valuesByKey().value(QStringLiteral("machine_max_speed_e")).toList(),
-           QVariantList({25.0, 50.0, 30.0, 52.0}));
+           QVariantList({25.0, 50.0, 26.0, 30.0}));
   printer.setValue(retractRow, 0.95);
   QCOMPARE(printer.valuesByKey().value(QStringLiteral("retraction_length")).toList(),
-           QVariantList({0.8, 0.95, 1.0, 1.1}));
+           QVariantList({0.8, 0.9, 1.0, 0.95}));
 
   printer.setActiveExtruder(0);
   QCOMPARE(editOf(&printer, speedRow), QVariantList{25.0});
@@ -15927,6 +15932,128 @@ void ViewModelSmokeTests::printerExtruderCountResizesVectorsAndTabs()
   config.setPrinterExtruderCount(1);
   QCOMPARE(machineModel->extruderCount(), 1);
   QCOMPARE(machineModel->valuesByKey().value(QStringLiteral("nozzle_diameter")).toList().size(), 1);
+}
+
+
+void ViewModelSmokeTests::extruderCountChangeKeepsVariantWidths()
+{
+#ifdef HAS_LIBSLIC3R
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("ExtruderVariantWidths"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService preset;
+  ScopedUserPresetDir presetDir(preset);
+  ProjectService project;
+  ConfigViewModel config(&preset, &project);
+
+  // Dual-variant single-extruder printer preset: one extruder supporting
+  // Standard + High Flow. Upstream shapes (extend_extruder_variant):
+  // extruder_variant_list length == extruders, flattened variant columns
+  // == 2, per-variant_1 vectors length 2, variant_2 vectors length 4.
+  const QString parent = preset.defaultPresetForCategory(PresetService::PrinterCat);
+  QVERIFY(!parent.isEmpty());
+  QVERIFY(config.createCustomPreset(PresetService::PrinterCat,
+                                    QStringLiteral("UT Dual Variant Printer"), parent));
+  QCOMPARE(config.currentPrinterPreset(), QStringLiteral("UT Dual Variant Printer"));
+  QHash<QString, QVariant> values = preset.presetValues(QStringLiteral("UT Dual Variant Printer"));
+  values.insert(QStringLiteral("extruder_variant_list"),
+                QStringList{QStringLiteral("Direct Drive Standard,Direct Drive High Flow")});
+  values.insert(QStringLiteral("printer_extruder_variant"),
+                QStringList{QStringLiteral("Direct Drive Standard"),
+                            QStringLiteral("Direct Drive High Flow")});
+  values.insert(QStringLiteral("printer_extruder_id"), QVariantList{1, 1});
+  values.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4, 0.6});
+  values.insert(QStringLiteral("machine_max_speed_e"), QVariantList{25.0, 50.0, 26.0, 52.0});
+  values.insert(QStringLiteral("retraction_length"), QVariantList{0.8, 0.9});
+  values.insert(QStringLiteral("extruders_count"), 1);
+  QVERIFY(preset.savePresetValues(QStringLiteral("UT Dual Variant Printer"), values));
+  config.setCurrentPrinterPreset(QStringLiteral("UT Dual Variant Printer"));
+
+  auto *machineModel = qobject_cast<ConfigOptionModel *>(config.machineOptions());
+  QVERIFY(machineModel);
+  const auto listOf = [&machineModel](const QString &key) {
+    return machineModel->valuesByKey().value(key).toList();
+  };
+  QVERIFY2(machineModel->indexOfKey(QStringLiteral("printer_extruder_variant")) >= 0,
+           "printer_extruder_variant row must exist in machine tier");
+  QVERIFY2(machineModel->indexOfKey(QStringLiteral("extruder_variant_list")) >= 0,
+           "extruder_variant_list row must exist in machine tier");
+  QCOMPARE(listOf(QStringLiteral("nozzle_diameter")), QVariantList({0.4, 0.6}));
+  QCOMPARE(listOf(QStringLiteral("printer_extruder_variant")).size(), 2);
+
+  // 1 -> 2 extruders: both inherit the dual-variant string (upstream pads
+  // extruder_variant_list with its first entry), flattened columns double.
+  config.setPrinterExtruderCount(2);
+  QCOMPARE(machineModel->extruderCount(), 2);
+  QCOMPARE(listOf(QStringLiteral("extruder_variant_list")),
+           QVariantList({QStringLiteral("Direct Drive Standard,Direct Drive High Flow"),
+                         QStringLiteral("Direct Drive Standard,Direct Drive High Flow")}));
+  QCOMPARE(listOf(QStringLiteral("printer_extruder_id")), QVariantList({1, 1, 2, 2}));
+  QCOMPARE(listOf(QStringLiteral("printer_extruder_variant")).size(), 4);
+  // nozzle_diameter is a plain per-extruder key upstream (not variant_1):
+  // its width tracks the extruder count only.
+  QCOMPARE(listOf(QStringLiteral("nozzle_diameter")), QVariantList({0.4, 0.6}));
+  // retraction_length is variant_1: width tracks flattened variants;
+  // growth pads with the first value (engine ConfigOptionVector::resize).
+  QCOMPARE(listOf(QStringLiteral("retraction_length")), QVariantList({0.8, 0.9, 0.8, 0.8}));
+  // variant_2 key: flattened variants (4) x stride 2.
+  QCOMPARE(listOf(QStringLiteral("machine_max_speed_e")).size(), 8);
+  QCOMPARE(listOf(QStringLiteral("machine_max_speed_e")).at(0).toDouble(), 25.0);
+  QCOMPARE(listOf(QStringLiteral("machine_max_speed_e")).at(1).toDouble(), 50.0);
+
+  // Slicing sees the same shapes/values as the UI model.
+  {
+    Slic3r::DynamicPrintConfig sliceCfg = OWzx::SliceConfigBuilder::makeResolvedPlateConfig(
+        machineModel->valuesByKey(), nullptr);
+    const auto *retract = sliceCfg.option<Slic3r::ConfigOptionFloats>("retraction_length");
+    QVERIFY(retract);
+    QCOMPARE(retract->values.size(), size_t(4));
+    QVERIFY(std::abs(retract->values.at(2) - 0.8) < 1e-4);
+    QVERIFY(std::abs(retract->values.at(3) - 0.8) < 1e-4);
+  }
+
+  // Column isolation: editing extruder 2's Standard column (flat index 2)
+  // must not disturb the other three columns.
+  machineModel->setActiveExtruder(1);
+  const int retractRow = machineModel->indexOfKey(QStringLiteral("retraction_length"));
+  QVERIFY(retractRow >= 0);
+  QCOMPARE(machineModel->data(machineModel->index(retractRow), ConfigOptionModel::ValueRole).toList(),
+           QVariantList{0.8});
+  machineModel->setValue(retractRow, 1.0);
+  QCOMPARE(listOf(QStringLiteral("retraction_length")), QVariantList({0.8, 0.9, 1.0, 0.8}));
+  machineModel->setActiveExtruder(0);
+
+  // Back to 1 extruder: first extruder's columns survive intact.
+  config.setPrinterExtruderCount(1);
+  QCOMPARE(listOf(QStringLiteral("extruder_variant_list")).size(), 1);
+  QCOMPARE(listOf(QStringLiteral("printer_extruder_id")), QVariantList({1, 1}));
+  QCOMPARE(listOf(QStringLiteral("nozzle_diameter")), QVariantList{0.4});
+  QCOMPARE(listOf(QStringLiteral("retraction_length")), QVariantList({0.8, 0.9}));
+  QCOMPARE(listOf(QStringLiteral("machine_max_speed_e")).size(), 4);
+  {
+    Slic3r::DynamicPrintConfig sliceCfg = OWzx::SliceConfigBuilder::makeResolvedPlateConfig(
+        machineModel->valuesByKey(), nullptr);
+    const auto *retract = sliceCfg.option<Slic3r::ConfigOptionFloats>("retraction_length");
+    QVERIFY(retract);
+    QCOMPARE(retract->values.size(), size_t(2));
+    QVERIFY(std::abs(retract->values.at(1) - 0.9) < 1e-4);
+  }
+
+  // Save/reopen: persisted preset values keep the variant shapes.
+  QVERIFY(preset.savePresetValues(QStringLiteral("UT Dual Variant Printer"),
+                                  machineModel->valuesByKey()));
+  const QHash<QString, QVariant> reopened =
+      preset.presetValues(QStringLiteral("UT Dual Variant Printer"));
+  QCOMPARE(reopened.value(QStringLiteral("nozzle_diameter")).toList(), QVariantList{0.4});
+  QCOMPARE(reopened.value(QStringLiteral("retraction_length")).toList(), QVariantList({0.8, 0.9}));
+  QCOMPARE(reopened.value(QStringLiteral("printer_extruder_variant")).toList().size(), 2);
+  QCOMPARE(reopened.value(QStringLiteral("extruder_variant_list")).toList().size(), 1);
+#endif
 }
 
 void ViewModelSmokeTests::dynamicFilamentSlotCombosTrackSlotCount()
