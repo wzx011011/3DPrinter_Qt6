@@ -951,7 +951,14 @@ signals:
   // pick and appends a sla::DrainHole at the mesh-local intersection.
   void brimEarPickRequested(QVector3D worldOrigin,
                             QVector3D worldDirection,
-                            int pickedSourceIndex);
+                            int pickedSourceIndex,
+                            int modifiers);
+  // AU-3 review: point drag streaming (press on an existing point) and
+  // rectangle-selection finish (Shift/Alt release or mouse release).
+  void brimEarDragMoveRequested(QVector3D worldOrigin, QVector3D worldDirection);
+  void brimEarDragEndRequested();
+  void brimRectSelectFinished(int modifiers, QRectF rect, QSize viewportSize,
+                              QMatrix4x4 viewMatrix, QMatrix4x4 projectionMatrix);
   void hollowPickRequested(QVector3D worldOrigin,
                            QVector3D worldDirection,
                            int pickedSourceIndex);
@@ -1131,6 +1138,9 @@ private:
   // emitHollowPickIfActive: stage-1 pick + world ray). No-op in other modes.
   void emitBrimEarPickIfActive(const QPointF &position,
                                Qt::KeyboardModifiers modifiers);
+  // AU-3 review: finish the brim rectangle drag (modifier release or mouse
+  // release), emitting brimRectSelectFinished. No-op when not dragging.
+  void finishBrimRectSelect();
   // v5.13: emit advancedCutPickRequested for the AdvancedCut gizmo (connector
   // pin placement). Mirror of emitHollowPickIfActive.
   void emitAdvancedCutPickIfActive(const QPointF &position,

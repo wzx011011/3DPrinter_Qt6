@@ -86,6 +86,13 @@ Item {
             break
         case Qt.Key_Delete:
         case Qt.Key_Backspace:
+            // AU-3 review: in BrimEars mode Delete removes selected ear
+            // points (upstream gizmo Delete action), not objects.
+            if (viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoBrimEars) {
+                root.editorVm.deleteSelectedBrimEarPoints()
+                event.accepted = true
+                break
+            }
             // Phase 169 (XD-01): confirm before deleting selection (was
             // firing immediately — Delete is too easy to hit accidentally).
             root.confirmDeleteFn()
@@ -101,7 +108,12 @@ Item {
             break
         case Qt.Key_A:
             if (mod & Qt.ControlModifier) {
-                root.editorVm.selectAllVisibleObjects()
+                // AU-3 review: Ctrl+A in BrimEars mode selects all ear points
+                // (upstream SelectAll gizmo action), not all objects.
+                if (viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoBrimEars)
+                    root.editorVm.selectAllBrimEarPoints()
+                else
+                    root.editorVm.selectAllVisibleObjects()
                 event.accepted = true
             } else if (mod & Qt.ShiftModifier) {
                 // Upstream Shift+A (Shortcuts.cpp ArrangePlate): arrange

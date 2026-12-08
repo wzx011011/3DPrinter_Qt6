@@ -431,6 +431,11 @@ public:
   /// Object-level brim_type override is "painted" (upstream gizmo warning gate).
   Q_INVOKABLE bool objectBrimTypeIsPainted(int objectIndex) const;
   Q_INVOKABLE bool setObjectBrimTypePainted(int objectIndex);
+  /// AU-3 review: slic3r-frame matrices for exact brim-point frame conversion
+  /// (upstream stores points in the instance frame: vol_matrix * mesh_local).
+  QMatrix4x4 objectVolumeMatrix(int objectIndex, int volumeIndex) const;
+  QMatrix4x4 objectInstanceMatrix(int objectIndex, int instanceIndex) const;
+  Q_INVOKABLE int objectInstanceCountForFrame(int objectIndex) const;
   /// 每个对象的实例数量（对齐上游 ModelObject::instances.size()）
   Q_INVOKABLE int objectInstanceCount(int index) const;
   /// Full instance layout of an object: one 16-double row-major matrix per

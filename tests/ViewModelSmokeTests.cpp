@@ -76,6 +76,7 @@
 #include "core/viewmodels/ConfigViewModel.h"
 #include "core/viewmodels/CalibrationViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
+#include "core/rendering/SceneRaycaster.h"  // AU-3 review: volumeWorldTransform for expected projections
 #include "core/viewmodels/HomeViewModel.h"
 #include "core/viewmodels/MonitorViewModel.h"
 #include "core/viewmodels/PreviewViewModel.h"
@@ -790,6 +791,7 @@ private slots:
   void arrangeAsyncDispatchCancelAndStaleDiscard();
   void arrangeInfiniteBedAndTeardownAreAsync();
   void brimEarsPlaceAutoGeneratePersistSliceAndUndo();
+  void brimEarsRectSelectionDragAndMultiInstance();
   void i18nContextAlignmentResolvesRuntimeTranslations();
   void autoOrientUndoRestoresRotation();
   void orientAndFlattenRotateInstanceAndUndoRestoreWorldGeometry();
@@ -13164,7 +13166,9 @@ void ViewModelSmokeTests::brimEarsPlaceAutoGeneratePersistSliceAndUndo()
   const QVector3D rayDir(0.0f, -1.0f, 0.0f);
   QVERIFY(editor.placeBrimEarPoint(0, rayOrigin, rayDir));
   QCOMPARE(project.objectBrimPointCount(0), 1);
-  QVERIFY(editor.placeBrimEarPoint(0, rayOrigin, rayDir));
+  // Shift+click on the point toggles selection (upstream hover semantics);
+  // a plain click would begin a drag instead.
+  QVERIFY(editor.placeBrimEarPoint(0, rayOrigin, rayDir, int(Qt::ShiftModifier)));
   QCOMPARE(project.objectBrimPointCount(0), 1);  // toggled selection, no dup
   editor.deleteSelectedBrimEarPoints();
   QCOMPARE(project.objectBrimPointCount(0), 0);
@@ -13278,6 +13282,146 @@ void ViewModelSmokeTests::brimEarsPlaceAutoGeneratePersistSliceAndUndo()
   }
 #else
   QSKIP("Brim ears require HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::brimEarsRectSelectionDragAndMultiInstance()
+{
+#ifdef HAS_LIBSLIC3R
+  PresetService preset;
+  ProjectService project;
+  ConfigViewModel config(&preset, &project);
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));  // 20mm cube centered in local frame
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+
+  // Two bottom-corner ears in engine (object) space.
+  QVERIFY(project.appendObjectBrimPoint(0, -9.0f, -9.0f, -10.0f, 3.0f));
+  QVERIFY(project.appendObjectBrimPoint(0, 9.0f, 9.0f, -10.0f, 3.0f));
+  QCOMPARE(project.objectBrimPointCount(0), 2);
+
+  const QVector3D objPos = project.objectPosition(0);  // GL instance origin
+  // Expected GL world of a stored point via the same render-batch channel
+  // the VM lifts through (batch channel carries the frozen plate shift,
+  // objectPosition does not).
+  const auto worldGlOf = [&project](float lx, float ly, float lz) {
+    const QList<QMatrix4x4> channels = project.meshBatchInstanceTransforms();
+    const QList<int> objs = project.meshBatchSourceObjectIndices();
+    const QList<int> vols = project.meshBatchVolumeIndices();
+    for (int b = 0; b < channels.size() && b < objs.size() && b < vols.size(); ++b)
+    {
+      if (objs.at(b) == 0 && vols.at(b) == 0)
+      {
+        const Slic3r::Vec3d w =
+            OWzx::volumeWorldTransform(channels.at(b)) * Slic3r::Vec3d(lx, ly, lz);
+        return QVector3D(float(w.x()), float(w.y()), float(w.z()));
+      }
+    }
+    return QVector3D();
+  };
+  const auto makeCamera = [](const QVector3D &eye, const QVector3D &center,
+                             const QVector3D &upHint, QMatrix4x4 &view, QMatrix4x4 &proj) {
+    const QVector3D fwd = (center - eye).normalized();
+    const QVector3D rgt = QVector3D::crossProduct(fwd, upHint).normalized();
+    const QVector3D up = QVector3D::crossProduct(rgt, fwd).normalized();
+    view = QMatrix4x4(rgt.x(), rgt.y(), rgt.z(), -QVector3D::dotProduct(rgt, eye),
+                      up.x(), up.y(), up.z(), -QVector3D::dotProduct(up, eye),
+                      -fwd.x(), -fwd.y(), -fwd.z(), QVector3D::dotProduct(fwd, eye),
+                      0.0f, 0.0f, 0.0f, 1.0f);
+    const float f = 1.0f / std::tan(22.5f * float(M_PI) / 180.0f);
+    const float aspect = 800.0f / 600.0f;
+    const float nearP = 1.0f, farP = 1000.0f;
+    proj = QMatrix4x4(f / aspect, 0.0f, 0.0f, 0.0f,
+                      0.0f, f, 0.0f, 0.0f,
+                      0.0f, 0.0f, (farP + nearP) / (nearP - farP), 2.0f * farP * nearP / (nearP - farP),
+                      0.0f, 0.0f, -1.0f, 0.0f);
+  };
+  const auto screenPosOf = [](const QVector3D &worldGl,
+                              const QMatrix4x4 &view, const QMatrix4x4 &proj) {
+    const QVector4D clip = proj * view * QVector4D(worldGl, 1.0f);
+    const float nx = clip.x() / clip.w();
+    const float ny = clip.y() / clip.w();
+    return QPointF((nx + 1.0f) * 0.5f * 800.0f, (1.0f - ny) * 0.5f * 600.0f);
+  };
+
+  // Multi-instance markers: two instances -> each point disc twice.
+  QVERIFY(editor.setSelectedInstanceCount(2));
+  editor.refreshBrimEarMarkers();
+  {
+    const QByteArray markers = editor.brimEarsMarkerData();
+    QVERIFY(markers.size() >= 4);
+    quint32 vcount = 0;
+    std::memcpy(&vcount, markers.constData(), 4);
+    QCOMPARE(int(vcount), 2 /*points*/ * 2 /*instances*/ * 12 /*segs*/ * 3);
+  }
+
+  const QVector3D pointAWorld = worldGlOf(-9.0f, -9.0f, -10.0f);
+  const QVector3D pointBWorld = worldGlOf(9.0f, 9.0f, -10.0f);
+
+  // Occlusion: from above, the cube body hides both bottom ears — a rect
+  // around A selects nothing (upstream get_unobscured_idxs filter).
+  {
+    QMatrix4x4 view, proj;
+    makeCamera(QVector3D(objPos.x(), 200.0f, objPos.z()),
+               QVector3D(objPos.x(), 0.0f, objPos.z()), QVector3D(0, 0, -1), view, proj);
+    const QPointF sa = screenPosOf(pointAWorld, view, proj);
+    const QRectF rectA(sa.x() - 15, sa.y() - 15, 30, 30);
+    editor.applyBrimEarRectSelection(rectA, QSize(800, 600), view, proj, int(Qt::ShiftModifier));
+    editor.deleteSelectedBrimEarPoints();
+    QCOMPARE(project.objectBrimPointCount(0), 2);  // occluded: nothing selected/deleted
+  }
+
+  // From below the bed the ears face the camera: rect around A selects it.
+  {
+    QMatrix4x4 view, proj;
+    makeCamera(QVector3D(objPos.x(), -80.0f, objPos.z()),
+               QVector3D(objPos.x(), 0.0f, objPos.z()), QVector3D(0, 0, 1), view, proj);
+    const QPointF sa = screenPosOf(pointAWorld, view, proj);
+    const QRectF rectA(sa.x() - 15, sa.y() - 15, 30, 30);
+    editor.applyBrimEarRectSelection(rectA, QSize(800, 600), view, proj, int(Qt::ShiftModifier));
+    editor.deleteSelectedBrimEarPoints();
+    QCOMPARE(project.objectBrimPointCount(0), 1);  // only B remains
+    // Alt rectangle over B deselects (nothing selected -> no-op), then
+    // Shift selects B and delete removes it.
+    const QPointF sb = screenPosOf(pointBWorld, view, proj);
+    const QRectF rectB(sb.x() - 15, sb.y() - 15, 30, 30);
+    editor.applyBrimEarRectSelection(rectB, QSize(800, 600), view, proj,
+                                     int(Qt::ShiftModifier | Qt::AltModifier));
+    editor.applyBrimEarRectSelection(rectB, QSize(800, 600), view, proj, int(Qt::ShiftModifier));
+    editor.deleteSelectedBrimEarPoints();
+    QCOMPARE(project.objectBrimPointCount(0), 0);
+  }
+
+  // Drag: click-place at the top center, drag by an offset ray, release —
+  // the point follows in object XY and one undo restores the placed spot.
+  const QVector3D aboveCenter(objPos.x(), objPos.y() + 100.0f, objPos.z());
+  const QVector3D downDir(0.0f, -1.0f, 0.0f);
+  QVERIFY(editor.placeBrimEarPoint(0, aboveCenter, downDir, 0));
+  QCOMPARE(project.objectBrimPointCount(0), 1);
+  const QVariantList placed = project.objectBrimPoints(0);
+  const float placedX = placed.at(0).toMap().value(QStringLiteral("x")).toFloat();
+  // Press again on the point to begin the drag (plain click, upstream
+  // hover-drag initiation), move, release.
+  QVERIFY(editor.placeBrimEarPoint(0, aboveCenter, downDir, 0));
+  QCOMPARE(project.objectBrimPointCount(0), 1);
+  editor.moveBrimEarPointDrag(QVector3D(aboveCenter.x() + 5.0f, aboveCenter.y(), aboveCenter.z()),
+                              downDir);
+  editor.endBrimEarPointDrag();
+  const float draggedX = project.objectBrimPoints(0).at(0).toMap().value(QStringLiteral("x")).toFloat();
+  QVERIFY2(qAbs(draggedX - placedX) > 2.0f,
+           qPrintable(QStringLiteral("drag must move the point (placed x=%1 dragged x=%2)")
+                          .arg(placedX).arg(draggedX)));
+  undoManager.undo();
+  const float restoredX = project.objectBrimPoints(0).at(0).toMap().value(QStringLiteral("x")).toFloat();
+  QVERIFY2(qAbs(restoredX - placedX) < 0.01f, "undo must restore the pre-drag position");
+#else
+  QSKIP("Brim ears rect selection requires HAS_LIBSLIC3R");
 #endif
 }
 

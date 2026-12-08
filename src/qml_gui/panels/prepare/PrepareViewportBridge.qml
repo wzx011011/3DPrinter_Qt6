@@ -347,9 +347,21 @@ Item {
                                 root.editorVm.cutRotationZ = root.editorVm.cutRotationZ + deltaDegrees
                         }
                     }
-                    function onBrimEarPickRequested(worldOrigin, worldDirection, pickedSourceIndex) {
+                    function onBrimEarPickRequested(worldOrigin, worldDirection, pickedSourceIndex, modifiers) {
                         if (root.editorVm)
-                            root.editorVm.placeBrimEarPoint(pickedSourceIndex, worldOrigin, worldDirection)
+                            root.editorVm.placeBrimEarPoint(pickedSourceIndex, worldOrigin, worldDirection, modifiers)
+                    }
+                    function onBrimEarDragMoveRequested(worldOrigin, worldDirection) {
+                        if (root.editorVm)
+                            root.editorVm.moveBrimEarPointDrag(worldOrigin, worldDirection)
+                    }
+                    function onBrimEarDragEndRequested() {
+                        if (root.editorVm)
+                            root.editorVm.endBrimEarPointDrag()
+                    }
+                    function onBrimRectSelectFinished(modifiers, rect, viewportSize, viewMatrix, projectionMatrix) {
+                        if (root.editorVm)
+                            root.editorVm.applyBrimEarRectSelection(rect, viewportSize, viewMatrix, projectionMatrix, modifiers)
                     }
                     function onHollowPickRequested(worldOrigin, worldDirection, pickedSourceIndex) {
                         if (root.editorVm)

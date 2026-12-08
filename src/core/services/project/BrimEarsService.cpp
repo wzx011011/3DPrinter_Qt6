@@ -253,3 +253,47 @@ bool ProjectService::setObjectBrimTypePainted(int objectIndex)
   return true;
 }
 
+
+QMatrix4x4 ProjectService::objectVolumeMatrix(int objectIndex, int volumeIndex) const
+{
+  const Slic3r::ModelObject *obj =
+      (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+          ? nullptr
+          : model_->objects[size_t(objectIndex)];
+  if (!obj || volumeIndex < 0 || size_t(volumeIndex) >= obj->volumes.size() || !obj->volumes[size_t(volumeIndex)])
+    return QMatrix4x4{};
+  const Slic3r::Transform3d &m = obj->volumes[size_t(volumeIndex)]->get_matrix();
+  QMatrix4x4 out;
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c)
+      out(r, c) = float(m(r, c));
+  return out;
+}
+
+QMatrix4x4 ProjectService::objectInstanceMatrix(int objectIndex, int instanceIndex) const
+{
+  const Slic3r::ModelObject *obj =
+      (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+          ? nullptr
+          : model_->objects[size_t(objectIndex)];
+  if (!obj || obj->instances.empty())
+    return QMatrix4x4{};
+  const int idx = (instanceIndex >= 0 && size_t(instanceIndex) < obj->instances.size()) ? instanceIndex : 0;
+  if (!obj->instances[size_t(idx)])
+    return QMatrix4x4{};
+  const Slic3r::Transform3d &m = obj->instances[size_t(idx)]->get_transformation().get_matrix();
+  QMatrix4x4 out;
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c)
+      out(r, c) = float(m(r, c));
+  return out;
+}
+
+int ProjectService::objectInstanceCountForFrame(int objectIndex) const
+{
+  const Slic3r::ModelObject *obj =
+      (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+          ? nullptr
+          : model_->objects[size_t(objectIndex)];
+  return obj ? int(obj->instances.size()) : 0;
+}

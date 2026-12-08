@@ -718,7 +718,20 @@ public:
   /// Click placement (对齐上游 on_mouse): raycast the picked object; a click
   /// near an existing point toggles its selection, otherwise a new ear point
   /// is appended at the hit (object space). Undoable.
-  Q_INVOKABLE bool placeBrimEarPoint(int pickedSourceIndex, QVector3D rayOrigin, QVector3D rayDir);
+  Q_INVOKABLE bool placeBrimEarPoint(int pickedSourceIndex, QVector3D rayOrigin, QVector3D rayDir,
+                                     int modifiers = 0);
+  /// AU-3 review: point dragging (upstream on_dragging — hover point follows
+  /// the mesh hit, z kept). Begun by a plain press on an existing point.
+  Q_INVOKABLE void moveBrimEarPointDrag(QVector3D rayOrigin, QVector3D rayDir);
+  Q_INVOKABLE void endBrimEarPointDrag();
+  Q_INVOKABLE void selectAllBrimEarPoints();
+  /// AU-3 review: rectangle select/deselect (upstream Shift/Alt drag +
+  /// get_unobscured_idxs occlusion filter). Projects stored points through
+  /// the given GL view/projection, keeps unoccluded hits inside `rect`
+  /// (item-local pixels), selects (Shift) or deselects (Alt) them.
+  Q_INVOKABLE void applyBrimEarRectSelection(QRectF rect, QSize viewportSize,
+                                             QMatrix4x4 view, QMatrix4x4 projection,
+                                             int modifiers);
   Q_INVOKABLE void deleteSelectedBrimEarPoints();
   Q_INVOKABLE void clearBrimEarPoints();
   Q_INVOKABLE void autoGenerateBrimEars();
@@ -2782,6 +2795,9 @@ private:
   int m_brimEarPointCount = 0;
   int m_brimEarsInvalidCount = 0;
   QSet<int> m_brimSelectedPoints;
+  int m_brimDragIndex = -1;              ///< point being dragged (AU-3 review)
+  int m_brimDragObject = -1;
+  QVariantList m_brimDragBefore;
   QByteArray m_brimEarsMarkerData;       ///< packed world-space disc vertices for renderer
   QByteArray m_advancedCutMarkerData;    ///< v5.13: packed connector-pin marker vertices
   int m_simplifyWantedCount = 0;          ///< target triangle count (0=auto)

@@ -290,8 +290,18 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
   }
 
   // AU-3: Brim ears placement (click adds/selects an ear point at the mesh
-  // surface hit; 对齐上游 GLGizmoBrimEars::on_mouse LeftDown).
+  // surface hit; 对齐上游 GLGizmoBrimEars::on_mouse LeftDown). Shift/Alt press
+  // starts the selection rectangle instead (upstream gizmo_event LeftDown
+  // with shift_down||alt_down).
   if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoBrimEars) {
+    if (event->modifiers() & (Qt::ShiftModifier | Qt::AltModifier)) {
+      m_rectSelectActive = true;
+      m_pressModifiers = event->modifiers();
+      m_rectSelectStart = event->position();
+      updateSelectionRubberBand(event->position());
+      event->accept();
+      return;
+    }
     emitBrimEarPickIfActive(event->position(), event->modifiers());
     event->accept();
     return;
@@ -485,6 +495,24 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
     event->accept();
     return;
   }
+  // AU-3 review: brim-ear point drag streaming (press on an existing point
+  // armed the VM-side drag; moves raycast through the VM). No-op in the VM
+  // when no point drag is active.
+  if (m_dragButton == Qt::LeftButton && m_gizmoMode == GizmoBrimEars && !m_rectSelectActive) {
+    const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
+    if (viewSize.width() > 1 && viewSize.height() > 1)
+    {
+      const float aspect = float(viewSize.width()) / float(viewSize.height());
+      auto [rayOrigin, rayDirection] = GizmoMath::computeRay(
+          float(event->position().x()), float(event->position().y()),
+          viewSize, m_camera.projMatrix(aspect), m_camera.viewMatrix());
+      emit brimEarDragMoveRequested(rayOrigin, rayDirection);
+    }
+    m_lastMousePosition = event->position();
+    event->accept();
+    return;
+  }
+
   // Phase 120 (PAINT-01): continuous-paint-on-drag. While a paint gizmo is
   // active and the left button is held, every mouse-move drives the
   // TriangleSelector brush (mirrors upstream GLGizmoPainterBase on_mouse
@@ -625,6 +653,15 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
   // rectangle-selection drag is active, a left-drag only grows the rubber
   // band -- camera orbit and hover picking stay suppressed.
   if (m_rectSelectActive && m_dragButton == Qt::LeftButton) {
+    // AU-3 review: releasing Shift/Alt ends the brim rectangle even before
+    // mouse release (upstream ShiftUp/AltUp actions).
+    if (m_gizmoMode == GizmoBrimEars
+        && !(event->modifiers() & (Qt::ShiftModifier | Qt::AltModifier))) {
+      finishBrimRectSelect();
+      m_lastMousePosition = event->position();
+      event->accept();
+      return;
+    }
     updateSelectionRubberBand(event->position());
     m_lastMousePosition = event->position();
     event->accept();
@@ -891,6 +928,14 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
     return;
   }
 
+  // AU-3 review: end a brim-ear point drag (VM pushes the undo command).
+  if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoBrimEars && !m_rectSelectActive) {
+    emit brimEarDragEndRequested();
+    m_dragButton = Qt::NoButton;
+    event->accept();
+    return;
+  }
+
   // Phase 240 (GIZ-04): end the cut-plane grab (upstream on_stop_dragging
   // takes the "Move/Rotate cut plane" snapshot).
   if (m_cutPlaneGrab != 0 && event->button() == Qt::LeftButton)
@@ -907,6 +952,17 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
   // QML only forwards modifiers + rect + contained sources to
   // EditorViewModel::selectObjectsInRect, which owns the state change.
   if (event->button() == Qt::LeftButton && m_rectSelectActive) {
+    // AU-3 review: in BrimEars mode the rectangle drives point (de)selection
+    // (upstream gizmo_event LeftUp with rectangle dragging), never the
+    // object rubber-band selection.
+    if (m_gizmoMode == GizmoBrimEars) {
+      finishBrimRectSelect();
+      m_dragButton = Qt::NoButton;
+      m_pressPickedSourceObjectIndex = -1;
+      m_pressPickedVolumeIndex = -1;
+      event->accept();
+      return;
+    }
     m_rectSelectActive = false;
     const QRectF rect = m_selectionRubberBand;
     if (m_selectionRubberBandActive) {
@@ -1377,7 +1433,26 @@ void RhiViewport::emitBrimEarPickIfActive(const QPointF &position,
       viewSize,
       m_camera.projMatrix(aspect), m_camera.viewMatrix());
 
-  emit brimEarPickRequested(rayOrigin, rayDirection, pickedSourceIndex);
+  emit brimEarPickRequested(rayOrigin, rayDirection, pickedSourceIndex, int(modifiers));
+}
+
+// AU-3 review: finish the brim rectangle drag (upstream LeftUp/ShiftUp/
+// AltUp with the rectangle dragging). Emits the rect + camera matrices; the
+// ViewModel owns projection, occlusion and (de)selection.
+void RhiViewport::finishBrimRectSelect()
+{
+  if (!m_rectSelectActive)
+    return;
+  m_rectSelectActive = false;
+  const QRectF rect = m_selectionRubberBand;
+  if (m_selectionRubberBandActive) {
+    m_selectionRubberBandActive = false;
+    emit selectionRubberBandChanged();
+  }
+  const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
+  const float aspect = float(viewSize.width()) / float(viewSize.height());
+  emit brimRectSelectFinished(int(m_pressModifiers), rect, viewSize,
+                              m_camera.viewMatrix(), m_camera.projMatrix(aspect));
 }
 
 // ===========================================================================

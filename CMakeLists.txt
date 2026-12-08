@@ -275,6 +275,7 @@ endif()
         src/core/viewmodels/editor/EditorDomainViewModels.cpp
         src/core/viewmodels/editor/EditorTransformGizmo.cpp
         src/core/viewmodels/editor/EditorMeshTools.cpp
+        src/core/viewmodels/editor/EditorBrimEars.cpp
         src/core/viewmodels/editor/EditorPaintAndMeasure.cpp
         src/core/viewmodels/editor/EditorSceneSelection.cpp
         src/core/viewmodels/editor/EditorObjectActions.cpp
