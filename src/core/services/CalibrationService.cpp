@@ -33,6 +33,9 @@ constexpr int kCalibModeTempTower  = static_cast<int>(Slic3r::CalibMode::Calib_T
 constexpr int kCalibModeVolSpeed   = static_cast<int>(Slic3r::CalibMode::Calib_Vol_speed_Tower);
 constexpr int kCalibModeVFA        = static_cast<int>(Slic3r::CalibMode::Calib_VFA_Tower);
 constexpr int kCalibModeRetract    = static_cast<int>(Slic3r::CalibMode::Calib_Retraction_tower);
+constexpr int kCalibModeISFreq     = static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_freq);
+constexpr int kCalibModeISDamp     = static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_damp);
+constexpr int kCalibModeCornering  = static_cast<int>(Slic3r::CalibMode::Calib_Cornering);
 } // namespace
 
 CalibrationService::CalibrationService(QObject *parent)
@@ -386,11 +389,107 @@ void CalibrationService::initCalibrationCatalog()
         {"save",   tr("Save Result"), tr("Review cleanest retraction length and save result.")}
     };
 
+    // Calib_Input_shaping_freq (calib.hpp sweep across layers, GCode.cpp
+    // Calib_Input_shaping_freq branch emits per-layer SET_INPUT_SHAPER /
+    // M593 via GCodeWriter::set_input_shaping). Defaults mirror the upstream
+    // Input_Shaping_Freq_Test_Dlg (calib_dlg.cpp): X/Y frequency 15 -> 110 Hz,
+    // shaper type selection 0 == Default (empty shaper_type upstream).
+    CalibrationType inputShapingFreq;
+    inputShapingFreq.id = "input_shaping_freq";
+    inputShapingFreq.name = tr("Input Shaping Frequency");
+    inputShapingFreq.icon = "";
+    inputShapingFreq.category = "slice";
+    inputShapingFreq.description = tr("Input shaping frequency sweep test");
+    inputShapingFreq.longDesc = tr(
+        "Input Shaping Frequency calibration prints the ringing tower while "
+        "the input shaper frequency sweeps from start to end across layers.\n\n"
+        "Inspect the printed tower: the layer band with the least ringing "
+        "marks the resonance frequency to use for your printer.");
+    inputShapingFreq.previewLabel = tr("Ringing tower frequency test pattern");
+    inputShapingFreq.implemented = true;
+    inputShapingFreq.startable = true;
+    inputShapingFreq.calibMode = kCalibModeISFreq;
+    inputShapingFreq.calibStart = 0.0;
+    inputShapingFreq.calibEnd = 0.0;
+    inputShapingFreq.calibStep = 0.0;
+    inputShapingFreq.freqStartX = 15.0;
+    inputShapingFreq.freqEndX = 110.0;
+    inputShapingFreq.freqStartY = 15.0;
+    inputShapingFreq.freqEndY = 110.0;
+    inputShapingFreq.steps = {
+        {"start",  tr("Introduction"), tr("Learn when to use the input shaping frequency test.")},
+        {"preset", tr("Select Parameters"), tr("Choose the frequency sweep range.")},
+        {"cali",   tr("Calibrate"), tr("Send the input shaping frequency tower to slicer.")},
+        {"save",   tr("Save Result"), tr("Review the least-ringing band and save the frequency.")}
+    };
+
+    // Calib_Input_shaping_damp: frequency fixed per axis, damping ratio
+    // sweeps start -> end (upstream Input_Shaping_Damp_Test_Dlg defaults:
+    // 30 Hz X/Y, damping 0.00 -> 0.40; engine GCode.cpp damp branch).
+    CalibrationType inputShapingDamp;
+    inputShapingDamp.id = "input_shaping_damp";
+    inputShapingDamp.name = tr("Input Shaping Damping");
+    inputShapingDamp.icon = "";
+    inputShapingDamp.category = "slice";
+    inputShapingDamp.description = tr("Input shaping damping sweep test");
+    inputShapingDamp.longDesc = tr(
+        "Input Shaping Damping calibration prints the ringing tower at a "
+        "fixed frequency while the damping ratio sweeps across layers.\n\n"
+        "Inspect the printed tower: the layer band with the cleanest "
+        "response marks the damping ratio to use for your printer.");
+    inputShapingDamp.previewLabel = tr("Ringing tower damping test pattern");
+    inputShapingDamp.implemented = true;
+    inputShapingDamp.startable = true;
+    inputShapingDamp.calibMode = kCalibModeISDamp;
+    inputShapingDamp.calibStart = 0.0;
+    inputShapingDamp.calibEnd = 0.40;
+    inputShapingDamp.calibStep = 0.0;
+    inputShapingDamp.freqStartX = 30.0;
+    inputShapingDamp.freqEndX = 30.0;
+    inputShapingDamp.freqStartY = 30.0;
+    inputShapingDamp.freqEndY = 30.0;
+    inputShapingDamp.steps = {
+        {"start",  tr("Introduction"), tr("Learn when to use the input shaping damping test.")},
+        {"preset", tr("Select Parameters"), tr("Choose the frequency and damping range.")},
+        {"cali",   tr("Calibrate"), tr("Send the input shaping damping tower to slicer.")},
+        {"save",   tr("Save Result"), tr("Review the cleanest band and save the damping ratio.")}
+    };
+
+    // Calib_Cornering: junction deviation (or jerk, by flavor/config at
+    // export time) sweeps start -> end across layers (engine GCode.cpp
+    // Calib_Cornering branch). Defaults mirror the upstream Cornering_Test_Dlg
+    // junction-deviation branch: 0.000 -> 0.250 mm.
+    CalibrationType cornering;
+    cornering.id = "cornering";
+    cornering.name = tr("Cornering");
+    cornering.icon = "";
+    cornering.category = "slice";
+    cornering.description = tr("Cornering (junction deviation) sweep test");
+    cornering.longDesc = tr(
+        "Cornering calibration prints the SCV tower while the cornering "
+        "limit sweeps from start to end across layers.\n\n"
+        "Inspect the printed tower: each band shows the corner quality at "
+        "its limit; pick the highest value that still keeps corners clean.");
+    cornering.previewLabel = tr("SCV cornering test pattern");
+    cornering.implemented = true;
+    cornering.startable = true;
+    cornering.calibMode = kCalibModeCornering;
+    cornering.calibStart = 0.0;
+    cornering.calibEnd = 0.25;
+    cornering.calibStep = 0.0;
+    cornering.steps = {
+        {"start",  tr("Introduction"), tr("Learn when to use the cornering test.")},
+        {"preset", tr("Select Parameters"), tr("Choose the cornering sweep range.")},
+        {"cali",   tr("Calibrate"), tr("Send the cornering tower to slicer.")},
+        {"save",   tr("Save Result"), tr("Review corner quality per band and save the limit.")}
+    };
+
     m_calibTypes = {
         flowDynamics, paPattern, paTower, flowRate, tempTower,
         toleranceTest, // F4a: load-only upstream Tolerance Test
         bedLeveling, vibration,
-        maxVolSpeed, vfaTower, retractionTune
+        maxVolSpeed, vfaTower, retractionTune,
+        inputShapingFreq, inputShapingDamp, cornering
     };
 
     // Initialize all statuses as NotStarted
@@ -673,7 +772,10 @@ void CalibrationService::startCalibration(int itemIndex)
                     connect(m_projectService, &ProjectService::loadFinished, this,
                             [this, mode = calibType.calibMode, start = calibType.calibStart,
                              end = calibType.calibEnd, step = calibType.calibStep,
-                             printNumbers = calibType.printNumbers, projectName]
+                             printNumbers = calibType.printNumbers, projectName,
+                             freqStartX = calibType.freqStartX, freqEndX = calibType.freqEndX,
+                             freqStartY = calibType.freqStartY, freqEndY = calibType.freqEndY,
+                             shaperType = calibType.shaperType]
                             (bool ok, const QString & /*msg*/) {
                         if (!m_pendingCalibTowerLoad) return;
                         m_pendingCalibTowerLoad = false;
@@ -687,7 +789,9 @@ void CalibrationService::startCalibration(int itemIndex)
                             emit calibrationFinished(false);
                             return;
                         }
-                        m_sliceService->setCalibParams(mode, start, end, step, printNumbers);
+                        m_sliceService->setCalibParams(mode, start, end, step, printNumbers, 0,
+                                                       freqStartX, freqEndX, freqStartY, freqEndY,
+                                                       shaperType);
                         m_sliceService->startSlice(projectName);
                     });
                     m_projectService->loadFile(towerTempPath);
@@ -703,7 +807,10 @@ void CalibrationService::startCalibration(int itemIndex)
             if (!dispatchedRealSlice) {
                 // Legacy / fallback path: slice the current-plate geometry as-is.
                 m_sliceService->setCalibParams(calibType.calibMode, calibType.calibStart, calibType.calibEnd,
-                                               calibType.calibStep, calibType.printNumbers);
+                                               calibType.calibStep, calibType.printNumbers, 0,
+                                               calibType.freqStartX, calibType.freqEndX,
+                                               calibType.freqStartY, calibType.freqEndY,
+                                               calibType.shaperType);
                 m_sliceService->startSlice(projectName);
                 dispatchedRealSlice = true;
                 qDebug("[Calib] calib slice dispatched: mode=%d start=%.3f end=%.3f step=%.4f",
@@ -1220,6 +1327,13 @@ QString CalibrationService::towerModelQrcPathForMode(int calibMode, int flowRate
         // Phase 241 (PAGE-03): PA Tower uses the upstream tower-with-seam
         // model; the engine sweeps PA per layer (GCode.cpp:3721).
         case kCalibModePA_Tower: return QStringLiteral(":/qml/assets/calib/tower_with_seam.stl");
+        // Input shaping uses the ringing tower (upstream Plater::
+        // calib_input_shaping_freq/damp load ringing_tower.drc for
+        // test_model 0); Cornering uses the dedicated SCV-V2 model
+        // (Plater::Calib_Cornering test_model 2).
+        case kCalibModeISFreq:
+        case kCalibModeISDamp: return QStringLiteral(":/qml/assets/calib/ringing_tower.drc");
+        case kCalibModeCornering: return QStringLiteral(":/qml/assets/calib/SCV-V2.drc");
         // Phase 241 (PAGE-03): Flow Rate two-pass flow — pass1 coarse /
         // pass2 fine (upstream Plater.cpp:9784-9791 loads
         // flowrate-test-pass1.3mf / flowrate-test-pass2.3mf).

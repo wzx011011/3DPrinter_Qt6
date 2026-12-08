@@ -53,6 +53,11 @@ struct SlicePlateJobInput
   double calibEnd = 0.0;
   double calibStep = 0.0;
   bool calibPrintNumbers = false;
+  double calibFreqStartX = 0.0;
+  double calibFreqEndX = 0.0;
+  double calibFreqStartY = 0.0;
+  double calibFreqEndY = 0.0;
+  std::string calibShaperType;
   OWzx::PreviewPackOptions packOptions;
   bool buildPreviewPackage = true;
   quint64 generation = 0;
@@ -220,6 +225,11 @@ SlicePlateJobOutput executePlateSliceJob(
       cp.end = job.calibEnd;
       cp.step = job.calibStep;
       cp.print_numbers = job.calibPrintNumbers;
+      cp.freqStartX = job.calibFreqStartX;
+      cp.freqEndX = job.calibFreqEndX;
+      cp.freqStartY = job.calibFreqStartY;
+      cp.freqEndY = job.calibFreqEndY;
+      cp.shaper_type = job.calibShaperType;
       print.set_calib_params(cp);
       job.persistentSlot->calibParamsApplied = true;
     }
@@ -756,6 +766,11 @@ void SliceService::startSlice(const QString &projectName)
   jobPtr->calibEnd = calibSnapshot.end;
   jobPtr->calibStep = calibSnapshot.step;
   jobPtr->calibPrintNumbers = calibSnapshot.printNumbers;
+  jobPtr->calibFreqStartX = calibSnapshot.freqStartX;
+  jobPtr->calibFreqEndX = calibSnapshot.freqEndX;
+  jobPtr->calibFreqStartY = calibSnapshot.freqStartY;
+  jobPtr->calibFreqEndY = calibSnapshot.freqEndY;
+  jobPtr->calibShaperType = calibSnapshot.shaperType;
   jobPtr->packOptions = packOptionsSnapshot;
   jobPtr->buildPreviewPackage = buildPreviewPackage;
   jobPtr->generation = generation;
@@ -1352,6 +1367,11 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
     job.calibEnd = calibSnapshot.end;
     job.calibStep = calibSnapshot.step;
     job.calibPrintNumbers = calibSnapshot.printNumbers;
+    job.calibFreqStartX = calibSnapshot.freqStartX;
+    job.calibFreqEndX = calibSnapshot.freqEndX;
+    job.calibFreqStartY = calibSnapshot.freqStartY;
+    job.calibFreqEndY = calibSnapshot.freqEndY;
+    job.calibShaperType = calibSnapshot.shaperType;
 
     if (projectService_) {
       job.plateGeometrySignature = projectService_->plateGeometrySignature(plateIndex);
@@ -2098,7 +2118,12 @@ void SliceService::setBedShape(const QVector<QPointF> &pointsMm)
 }
 
 void SliceService::setCalibParams(int mode, double start, double end, double step,
-                                  bool printNumbers, int testModel)
+                                  bool printNumbers, int testModel,
+                                  double freqStartX, double freqEndX,
+                                  double freqStartY, double freqEndY,
+                                  const QString &shaperType)
 {
-  calibConfig_ = {mode, start, end, step, printNumbers, testModel};
+  calibConfig_ = {mode,   start,       end,      step,    printNumbers, testModel,
+                  freqStartX, freqEndX, freqStartY, freqEndY,
+                  shaperType.toStdString()};
 }

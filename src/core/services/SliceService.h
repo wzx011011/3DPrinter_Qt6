@@ -463,7 +463,10 @@ public:
   /// GCode::do_export then generates calibration G-code for supported calibration modes.
   /// mode=0 means normal slicing.
   void setCalibParams(int mode, double start, double end, double step,
-                      bool printNumbers = false, int testModel = 0);
+                      bool printNumbers = false, int testModel = 0,
+                      double freqStartX = 0.0, double freqEndX = 0.0,
+                      double freqStartY = 0.0, double freqEndY = 0.0,
+                      const QString &shaperType = QString());
 
   /// v2.8 W3: inject AppSettingsService for persisted bed size lookup.
   void setAppSettings(AppSettingsService *appSettings) { appSettings_ = appSettings; }
@@ -610,6 +613,13 @@ private:
     double step = 0.0;
     bool printNumbers = false;
     int testModel = 0;
+    // Input-shaping sweep fields (Calib_Params::freqStartX/Y, freqEndX/Y,
+    // shaper_type); consumed by the Calib_Input_shaping_* GCode branches.
+    double freqStartX = 0.0;
+    double freqEndX = 0.0;
+    double freqStartY = 0.0;
+    double freqEndY = 0.0;
+    std::string shaperType;
   } calibConfig_;
 
   /// App settings service for persisted bed size.

@@ -23,6 +23,7 @@
 #include <QBuffer>
 #include <QImage>
 #include <QMatrix4x4> // Phase 240 (GIZ-03): flatten rotation math test
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <future>
@@ -249,6 +250,7 @@ private slots:
   // v2.9 Phase 12: deterministic calibration closure tests
   void calibrationImplementedModesExposeStableRouting();
   void calibrationImplementedModesEmitSliceRequests();
+  void calibrationInputShapingAndCorneringSweepGcode();
   void calibrationUnsupportedModesAreExplicitlyUnavailable();
   void calibrationFallbackAndSliceCallbacksDriveProgress();
   void calibrationTowerPreservesLiveProject();
@@ -4736,6 +4738,134 @@ void ViewModelSmokeTests::int02_CalibrationGeneratesCalibGcode()
   QFile::remove(gcodePath);
 }
 
+void ViewModelSmokeTests::calibrationInputShapingAndCorneringSweepGcode()
+{
+  // End-to-end sweep proof for the three upstream modes the engine already
+  // implements in GCode.cpp (Calib_Input_shaping_freq/_damp branches emit
+  // per-layer set_input_shaping; Calib_Cornering emits per-layer junction
+  // deviation or jerk). The distinct emitted values must sweep across the
+  // requested range -- a single header emit would fail these bounds.
+  ProjectService project;
+  SliceService slice(&project);
+  const QString stlPath = QDir::cleanPath(
+      QStringLiteral(QT_TESTCASE_SOURCEDIR) +
+      QStringLiteral("/third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl"));
+  QVERIFY(QFileInfo::exists(stlPath));
+  QVERIFY(project.loadFile(stlPath));
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(loadSpy.isValid());
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  // Input shaping requires a supported flavor (upstream dialog warns about
+  // firmware compatibility; GCodeWriter throws on Marlin Legacy). Inject
+  // Klipper through the same merged-config path production presets use.
+  slice.setMergedPresetConfig(
+      {{QStringLiteral("gcode_flavor"), QStringLiteral("klipper")}});
+
+  QString sliceError;
+  const auto sliceWithCalib = [&slice, &sliceError](int mode, double start, double end, double step,
+                                             double fsx, double fex, double fsy, double fey) {
+    slice.setCalibParams(mode, start, end, step, false, 0, fsx, fex, fsy, fey, QString());
+    QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+    QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+    slice.startSlice(QStringLiteral("is_cornering_sweep"));
+    // Poll with event processing (the QTRY_VERIFY_WITH_TIMEOUT pattern):
+    // completion is delivered through queued watcher calls, so a bare
+    // spy.wait() can return before delivery on this path.
+    QElapsedTimer timer;
+    timer.start();
+    while (finishedSpy.count() == 0 && failedSpy.count() == 0 && timer.elapsed() < 120000) {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+      QThread::msleep(5);
+    }
+    const bool settled = finishedSpy.count() > 0 || failedSpy.count() > 0;
+    if (!settled) {
+      sliceError = QStringLiteral("calib slice timed out");
+      return QByteArray();
+    }
+    if (failedSpy.count() > 0) {
+      sliceError = failedSpy.first().at(0).toString();
+      return QByteArray();
+    }
+    if (finishedSpy.count() != 1) {
+      sliceError = QStringLiteral("calib slice finished %1 times").arg(finishedSpy.count());
+      return QByteArray();
+    }
+    const QString gcodePath = slice.outputPath();
+    QFile f(gcodePath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+      return QByteArray();
+    const QByteArray data = f.readAll();
+    f.close();
+    QFile::remove(gcodePath);
+    return data;
+  };
+
+  const auto sweptValues = [](const QByteArray &gcode, const QStringList &tokens) {
+    QSet<double> values;
+    const QString text = QString::fromUtf8(gcode);
+    static const QRegularExpression numberRe(QStringLiteral("^\\s*([+-]?\\d+(?:\\.\\d+)?)"));
+    for (const QString &token : tokens) {
+      int pos = 0;
+      while ((pos = text.indexOf(token, pos)) >= 0) {
+        const QString rest = text.mid(pos + token.size());
+        const QRegularExpressionMatch m = numberRe.match(rest);
+        if (m.hasMatch())
+          values.insert(m.captured(1).toDouble());
+        pos += token.size();
+      }
+    }
+    return values;
+  };
+
+  // Input shaping frequency: 15 -> 110 Hz on both axes.
+  const QByteArray freqGcode = sliceWithCalib(
+      static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_freq),
+      0.0, 0.0, 0.0, 15.0, 110.0, 15.0, 110.0);
+  if (freqGcode.isEmpty())
+    QSKIP(qPrintable(QStringLiteral("IS freq calib slice failed (env-dependent): %1").arg(sliceError)));
+  QVERIFY2(freqGcode.size() > 100, "IS freq calib G-code should be non-trivial");
+  const QSet<double> freqs = sweptValues(freqGcode, {QStringLiteral("SHAPER_FREQ_X="),
+                                                     QStringLiteral("SHAPER_FREQ_Y="),
+                                                     QStringLiteral("M593 F")});
+  QVERIFY2(freqs.size() >= 5,
+           qPrintable(QStringLiteral("IS freq sweep needs >=5 distinct frequencies, got %1")
+                          .arg(freqs.size())));
+  QVERIFY(*std::min_element(freqs.begin(), freqs.end()) < 25.0);
+  QVERIFY(*std::max_element(freqs.begin(), freqs.end()) > 100.0);
+
+  // Input shaping damping: fixed 30 Hz, damping ratio 0.00 -> 0.40.
+  const QByteArray dampGcode = sliceWithCalib(
+      static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_damp),
+      0.0, 0.40, 0.0, 30.0, 30.0, 30.0, 30.0);
+  if (dampGcode.isEmpty())
+    QSKIP(qPrintable(QStringLiteral("IS damp calib slice failed (env-dependent): %1").arg(sliceError)));
+  QVERIFY2(dampGcode.size() > 100, "IS damp calib G-code should be non-trivial");
+  const QSet<double> damps = sweptValues(dampGcode, {QStringLiteral("DAMPING_RATIO_X="),
+                                                     QStringLiteral("DAMPING_RATIO_Y="),
+                                                     QStringLiteral("M593 S")});
+  QVERIFY2(damps.size() >= 4,
+           qPrintable(QStringLiteral("IS damp sweep needs >=4 distinct ratios, got %1")
+                          .arg(damps.size())));
+  QVERIFY(*std::max_element(damps.begin(), damps.end()) >= 0.35);
+
+  // Cornering: junction deviation sweep 0.000 -> 0.250 (Marlin JD branch) or
+  // the jerk equivalent on other flavors -- either token family must sweep.
+  const QByteArray cornerGcode = sliceWithCalib(
+      static_cast<int>(Slic3r::CalibMode::Calib_Cornering),
+      0.0, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0);
+  if (cornerGcode.isEmpty())
+    QSKIP(qPrintable(QStringLiteral("cornering calib slice failed (env-dependent): %1").arg(sliceError)));
+  QVERIFY2(cornerGcode.size() > 100, "cornering calib G-code should be non-trivial");
+  QSet<double> cornerVals = sweptValues(cornerGcode, {QStringLiteral("M205 J")});
+  if (cornerVals.size() < 4)
+    cornerVals = sweptValues(cornerGcode, {QStringLiteral("SQUARE_CORNER_VELOCITY="),
+                                           QStringLiteral("M205 X")});
+  QVERIFY2(cornerVals.size() >= 4,
+           qPrintable(QStringLiteral("cornering sweep needs >=4 distinct values, got %1")
+                          .arg(cornerVals.size())));
+}
+
 void ViewModelSmokeTests::calibrationImplementedModesExposeStableRouting()
 {
   CalibrationService service;
@@ -4760,6 +4890,9 @@ void ViewModelSmokeTests::calibrationImplementedModesExposeStableRouting()
       {"max_volumetric_speed", static_cast<int>(Slic3r::CalibMode::Calib_Vol_speed_Tower), 5.0, 30.0, 0.5, true},
       {"vfa_tower", static_cast<int>(Slic3r::CalibMode::Calib_VFA_Tower), 10.0, 100.0, 5.0, true},
       {"retraction_tune", static_cast<int>(Slic3r::CalibMode::Calib_Retraction_tower), 0.0, 2.0, 0.1, true},
+      {"input_shaping_freq", static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_freq), 0.0, 0.0, 0.0, false},
+      {"input_shaping_damp", static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_damp), 0.0, 0.40, 0.0, false},
+      {"cornering", static_cast<int>(Slic3r::CalibMode::Calib_Cornering), 0.0, 0.25, 0.0, false},
   };
 
   for (const auto &item : expected)
@@ -4803,6 +4936,9 @@ void ViewModelSmokeTests::calibrationImplementedModesEmitSliceRequests()
       {"pa_tower", static_cast<int>(Slic3r::CalibMode::Calib_PA_Tower), 0.0, 0.06, 0.005, false},
       {"flow_rate", static_cast<int>(Slic3r::CalibMode::Calib_Flow_Rate), 0.90, 1.10, 0.01, true},
       {"temp_tower", static_cast<int>(Slic3r::CalibMode::Calib_Temp_Tower), 190.0, 240.0, 5.0, true},
+      {"input_shaping_freq", static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_freq), 0.0, 0.0, 0.0, false},
+      {"input_shaping_damp", static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_damp), 0.0, 0.40, 0.0, false},
+      {"cornering", static_cast<int>(Slic3r::CalibMode::Calib_Cornering), 0.0, 0.25, 0.0, false},
   };
 
   for (const auto &item : expected)

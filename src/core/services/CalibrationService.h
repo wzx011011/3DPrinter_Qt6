@@ -39,6 +39,13 @@ struct CalibrationType
     double      calibEnd = 0.0;
     double      calibStep = 0.0;
     bool        printNumbers = false;
+    // Input-shaping sweep fields forwarded to SliceService::setCalibParams
+    // (upstream Calib_Params::freqStartX/Y, freqEndX/Y, shaper_type).
+    double      freqStartX = 0.0;
+    double      freqEndX = 0.0;
+    double      freqStartY = 0.0;
+    double      freqEndY = 0.0;
+    QString     shaperType;
 };
 
 // Status of a calibration type

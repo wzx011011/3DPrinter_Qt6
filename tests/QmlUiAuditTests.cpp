@@ -10280,6 +10280,9 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
       QStringLiteral("src/qml_gui/assets/calib/SpeedTestStructure.step"),
       QStringLiteral("src/qml_gui/assets/calib/VFA.stl"),
       QStringLiteral("src/qml_gui/assets/calib/retraction_tower.stl"),
+      QStringLiteral("src/qml_gui/assets/calib/ringing_tower.drc"),
+      QStringLiteral("src/qml_gui/assets/calib/fast_tower_test.drc"),
+      QStringLiteral("src/qml_gui/assets/calib/SCV-V2.drc"),
     };
     for (const QString &path : towerModels) {
       QVERIFY2(QFileInfo::exists(sourceDir.filePath(path)),
@@ -10287,7 +10290,11 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
     }
   }
   // (b) CalibrationService must materialize the qrc tower into a temp file
-  // for libslic3r's read_from_file, and must NOT carry the legacy ".drc" term.
+  // for libslic3r's read_from_file, and must NOT carry the legacy ".drc" term
+  // beyond the bundled upstream calibration assets: the Input Shaping /
+  // Cornering towers ship upstream as .drc (resources/calib/input_shaping,
+  // resources/calib/cornering at the pin) and libslic3r loads them natively,
+  // so those two asset names are the only sanctioned ".drc" occurrences.
   {
     const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
     QVERIFY2(!calibSvc.isEmpty(), "GATE-01/FEAT-02: Unable to read CalibrationService.cpp");
@@ -10297,8 +10304,11 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
              "GATE-01/FEAT-02: CalibrationService must keep extractQrcToTempFile (qrc -> temp file bridge for libslic3r)");
     QVERIFY2(calibSvc.contains(QStringLiteral("QTemporaryFile")),
              "GATE-01/FEAT-02: CalibrationService must use QTemporaryFile for the tower materialization");
-    QVERIFY2(!calibSvc.contains(QStringLiteral(".drc")),
-             "GATE-01/FEAT-02: CalibrationService must not carry the legacy '.drc' term (3DPrinter is an FDM slicer)");
+    QString calibSvcNoBundled = calibSvc;
+    calibSvcNoBundled.remove(QStringLiteral("ringing_tower.drc"));
+    calibSvcNoBundled.remove(QStringLiteral("SCV-V2.drc"));
+    QVERIFY2(!calibSvcNoBundled.contains(QStringLiteral(".drc")),
+             "GATE-01/FEAT-02: CalibrationService must not carry the legacy '.drc' term beyond the bundled upstream IS/cornering towers");
   }
 
   // -- v5.6 FEAT-03 (Phase 198): object tree deepening.

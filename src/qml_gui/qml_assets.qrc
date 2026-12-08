@@ -313,6 +313,9 @@
         <file>assets/calib/flowrate-test-pass1.3mf</file>
         <file>assets/calib/flowrate-test-pass2.3mf</file>
         <file>assets/calib/tower_with_seam.stl</file>
+        <file>assets/calib/ringing_tower.drc</file>
+        <file>assets/calib/fast_tower_test.drc</file>
+        <file>assets/calib/SCV-V2.drc</file>
         <file>assets/icons/orca_edit.svg</file>
         <file>assets/icons/orca_add_filament.svg</file>
         <file>assets/icons/orca_delete_filament.svg</file>
