@@ -673,6 +673,9 @@ public:
   /// returns "none" | "keep" applied | "discard" applied | "save" handled.
   /// keep=true keeps edits; discard reverts all tiers; save persists tiers.
   Q_INVOKABLE QString applyNewProjectPresetChoice(const QString &choice);
+  /// Save selected modified tiers as NEW presets (pin save-to-new): names
+  /// per tier in "print=Name;filament=Name;printer=Name" form. No overwrite.
+  Q_INVOKABLE QString applyNewProjectPresetSaveAs(const QString &namesSpec);
   Q_INVOKABLE bool presetsModified() const;
   Q_INVOKABLE bool topbarOpenProject(const QString &filePath);
   Q_INVOKABLE bool topbarImportModel(const QString &filePath);

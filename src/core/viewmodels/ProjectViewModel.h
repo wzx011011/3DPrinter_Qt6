@@ -31,7 +31,6 @@ public:
   bool isDirty() const { return m_isDirty; }
   bool modelDirty() const { return m_modelDirty; }
   QString windowTitle() const;
-  void markPresetsDirtyForTest();
   /// New project keeping preset edits (pin KEEP): reset model baseline only.
   void newProjectKeepingPresets();
   QVariantList fileTree() const;

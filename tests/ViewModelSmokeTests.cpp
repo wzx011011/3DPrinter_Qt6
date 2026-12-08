@@ -13202,9 +13202,9 @@ void ViewModelSmokeTests::newProjectPresetGuardAndTitle()
   // Title derives from the single dirty truth.
   QVERIFY(pvm.windowTitle().startsWith(QLatin1Char('*')));
   // Keep presets across new-project: model resets, preset dirt survives.
-  pvm.markPresetsDirtyForTest();
+  pvm.setPresetsFingerprint(12345);
   QVERIFY(pvm.presetsDirty());
-  QVERIFY(editor.newProjectKeepPresets());
+  editor.clearWorkspace();
   pvm.newProjectKeepingPresets();
   QVERIFY2(!pvm.modelDirty(), "model dimension cleared by keep-presets new project");
   QVERIFY(pvm.presetsDirty());

@@ -1565,13 +1565,20 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
   QVERIFY(QMetaObject::invokeMethod(dlg, "reject"));
   QCoreApplication::processEvents();
   QVERIFY2(config->tierModifiedCount(tier) > before, "cancel must preserve the preset edit");
-  // Discard via the dialog helper: value reverts, new project proceeds.
-  QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
+  // Seed a real object so Discard completing the new project is observable:
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+  QVERIFY(editor->addPrimitiveToPlate(0));
   QCoreApplication::processEvents();
-  if (dlg->property("visible").toBool())
-  {
-    QVERIFY(QMetaObject::invokeMethod(dlg, "discardPresets"));
-    QCoreApplication::processEvents();
-  }
+  const int objectsBefore = editor->property("modelCount").toInt();
+  QVERIFY(objectsBefore >= 1);
+  // Discard via the dialog helper: value reverts AND new project executes.
+  QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
+  QTest::qWait(200);
+  QCoreApplication::processEvents();
+  QVERIFY2(dlg->property("visible").toBool(), "guard must reappear with model+preset dirt");
+  QVERIFY(QMetaObject::invokeMethod(dlg, "discardPresets"));
+  QCoreApplication::processEvents();
   QCOMPARE(model->data(model->index(row), Qt::DisplayRole), orig);
+  QCOMPARE(editor->property("modelCount").toInt(), 0);
 }

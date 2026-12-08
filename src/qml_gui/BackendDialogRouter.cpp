@@ -322,16 +322,48 @@ QString BackendContext::applyNewProjectPresetChoice(const QString &choice)
     return QStringLiteral("discard");
   }
   if (choice == QStringLiteral("save"))
-  {
-    bool ok = true;
-    for (const QString &tier : {QStringLiteral("printer"), QStringLiteral("filament"), QStringLiteral("print")})
-    {
-      if (configViewModel_->tierModifiedCount(tier) > 0)
-        ok = configViewModel_->savePresetForTier(tier) && ok;
-    }
-    return ok ? QStringLiteral("save") : QStringLiteral("failed");
-  }
+    return QStringLiteral("needsnames");
   return QStringLiteral("cancel");
+}
+
+QString BackendContext::applyNewProjectPresetSaveAs(const QString &namesSpec)
+{
+  if (!configViewModel_ || !presetsModified())
+    return QStringLiteral("none");
+  QHash<QString, QString> names;
+  for (const QString &part : namesSpec.split(QLatin1Char(';'), Qt::SkipEmptyParts))
+  {
+    const int eq = part.indexOf(QLatin1Char('='));
+    if (eq <= 0)
+      return QStringLiteral("failed");
+    names.insert(part.left(eq).trimmed(), part.mid(eq + 1).trimmed());
+  }
+  static const struct { const char *tier; int category; } kTiers[] = {
+      {"print", 0}, {"filament", 1}, {"printer", 2}};
+  for (const auto &kt : kTiers)
+  {
+    const QString tier = QString::fromLatin1(kt.tier);
+    if (configViewModel_->tierModifiedCount(tier) <= 0)
+      continue;
+    const QString newName = names.value(tier);
+    if (newName.isEmpty())
+      return QStringLiteral("failed");
+    if (configViewModel_->savePresetNameErrorCode(kt.category, newName) != 0)
+      return QStringLiteral("failed");
+    const QString base = tier == QStringLiteral("printer") ? configViewModel_->currentPrinterPreset()
+                       : tier == QStringLiteral("filament") ? configViewModel_->currentFilamentPreset()
+                                                            : configViewModel_->currentPrintPreset();
+    QVariantMap overrides;
+    for (int i = 0; i < configViewModel_->tierModifiedCount(tier); ++i)
+    {
+      const QString key = configViewModel_->tierModifiedKey(tier, i);
+      if (!key.isEmpty())
+        overrides.insert(key, configViewModel_->mergedConfigValues().value(key));
+    }
+    if (!configViewModel_->createPresetFromBase(kt.category, newName, base, overrides, false))
+      return QStringLiteral("failed");
+  }
+  return QStringLiteral("save");
 }
 
 void BackendContext::topbarNewProject()

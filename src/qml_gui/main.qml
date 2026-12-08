@@ -258,7 +258,7 @@ ApplicationWindow {
         padding: Theme.spacingXL
         function discardPresets() {
             var r = Backend.applyNewProjectPresetChoice("discard")
-            if (r !== "failed") { presetGuardDialog.close(); root.pendingGuardAction = ""; root.proceedGuardAction() }
+            if (r !== "failed") { presetGuardDialog.close(); root.pendingGuardAction = "newpreset"; root.proceedGuardAction() }
         }
         function keepPresets() {
             Backend.applyNewProjectPresetChoice("keep")

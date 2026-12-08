@@ -139,12 +139,6 @@ QString ProjectViewModel::windowTitle() const
   return m_isDirty ? (QLatin1Char('*') + name) : name;
 }
 
-void ProjectViewModel::markPresetsDirtyForTest()
-{
-  m_presetsFingerprint ^= 0x9E3779B97F4A7C15ull;
-  recomputeDirty();
-}
-
 void ProjectViewModel::recomputeDirty()
 {
   bool modelEff = m_latchDirty;
