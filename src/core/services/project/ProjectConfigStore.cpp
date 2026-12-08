@@ -244,6 +244,46 @@ bool ProjectService::setObjectInstanceMatrix(int index, const std::array<double,
   return true;
 }
 
+std::array<double, 16> ProjectService::objectInstanceMatrixAt(int objectIndex, int instanceIndex) const
+{
+  std::array<double, 16> out{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  if (model_ && objectIndex >= 0 && size_t(objectIndex) < model_->objects.size()
+      && model_->objects[size_t(objectIndex)] && instanceIndex >= 0
+      && size_t(instanceIndex) < model_->objects[size_t(objectIndex)]->instances.size())
+  {
+    if (const auto *inst = model_->objects[size_t(objectIndex)]->instances[size_t(instanceIndex)])
+    {
+      const Slic3r::Transform3d &m = inst->get_transformation().get_matrix();
+      for (int row = 0; row < 4; ++row)
+        for (int col = 0; col < 4; ++col)
+          out[size_t(row * 4 + col)] = m.matrix()(row, col);
+    }
+  }
+  return out;
+}
+
+bool ProjectService::setObjectInstanceMatrixAt(int objectIndex, int instanceIndex,
+                                               const std::array<double, 16> &matrix)
+{
+  if (objectIndex < 0 || objectIndex >= objectNames_.size() || instanceIndex < 0)
+    return false;
+  if (model_ && size_t(objectIndex) < model_->objects.size()
+      && model_->objects[size_t(objectIndex)]
+      && size_t(instanceIndex) < model_->objects[size_t(objectIndex)]->instances.size())
+  {
+    if (auto *inst = model_->objects[size_t(objectIndex)]->instances[size_t(instanceIndex)])
+    {
+      Slic3r::Transform3d m = Slic3r::Transform3d::Identity();
+      for (int row = 0; row < 4; ++row)
+        for (int col = 0; col < 4; ++col)
+          m.matrix()(row, col) = matrix[size_t(row * 4 + col)];
+      inst->set_transformation(Slic3r::Geometry::Transformation(m));
+    }
+  }
+  emit projectChanged();
+  return true;
+}
+
 bool ProjectService::objectVisible(int index) const
 {
   if (index < 0 || index >= objectVisibleStates_.size())

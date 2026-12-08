@@ -679,6 +679,53 @@ void BooleanCommand::redo()
     QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
 }
 
+// ── ArrangeUndoCommand ────────────────────────────────────────────────────
+
+ArrangeUndoCommand::ArrangeUndoCommand(QList<Entry> before,
+                                       QList<OWzx::ArrangePlateMeta> beforePlates, int beforeCurrentPlate,
+                                       ProjectService *service, EditorViewModel *viewModel,
+                                       QUndoCommand *parent)
+    : QUndoCommand(QObject::tr("Arrange")),
+      m_before(std::move(before)), m_beforePlates(std::move(beforePlates)),
+      m_beforeCurrent(beforeCurrentPlate), m_service(service), m_viewModel(viewModel)
+{
+  Q_UNUSED(parent)
+}
+
+void ArrangeUndoCommand::setAfter(QList<Entry> after,
+                                  QList<OWzx::ArrangePlateMeta> afterPlates, int afterCurrentPlate)
+{
+  m_after = std::move(after);
+  m_afterPlates = std::move(afterPlates);
+  m_afterCurrent = afterCurrentPlate;
+}
+
+void ArrangeUndoCommand::apply(QList<Entry> &entries, QList<OWzx::ArrangePlateMeta> &plates, int currentPlate)
+{
+  if (!m_service)
+    return;
+  for (const Entry &e : entries)
+    m_service->setObjectInstanceMatrixAt(e.objectIndex, e.instanceIndex, e.matrix);
+  m_service->restoreArrangePlateMetas(plates, currentPlate);
+  if (m_viewModel)
+    QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
+}
+
+void ArrangeUndoCommand::undo()
+{
+  apply(m_before, m_beforePlates, m_beforeCurrent);
+}
+
+void ArrangeUndoCommand::redo()
+{
+  if (!m_firstRedoDone)
+  {
+    m_firstRedoDone = true;
+    return;
+  }
+  apply(m_after, m_afterPlates, m_afterCurrent);
+}
+
 // ── DrillCommand ────────────────────────────────────────────────────────────
 
 DrillCommand::DrillCommand(int objectIndex, float radius, float depth,

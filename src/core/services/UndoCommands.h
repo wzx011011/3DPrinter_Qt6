@@ -5,6 +5,7 @@
 #include <QByteArray>
 #include <QVector3D>
 #include <QSet>
+#include "core/services/project/ArrangeJob.h"
 #include <QString>
 
 class ProjectService;
@@ -368,6 +369,42 @@ private:
   EditorViewModel *m_viewModel;
   ObjectSnapshot m_srcSnapshot;
   ObjectSnapshot m_toolSnapshot;
+};
+
+/// Lightweight arrange undo: records per-instance matrices before/after
+/// plus plate metadata before/after (values only -- no mesh serialization).
+/// Arrange never adds/removes instances in the Arrange kind, so undo/redo
+/// are exact transform + plate-list restores.
+class ArrangeUndoCommand : public QUndoCommand
+{
+public:
+  struct Entry
+  {
+    int objectIndex = -1;
+    int instanceIndex = -1;
+    std::array<double, 16> matrix{};
+  };
+  ArrangeUndoCommand(QList<Entry> before,
+                     QList<OWzx::ArrangePlateMeta> beforePlates, int beforeCurrentPlate,
+                     ProjectService *service, EditorViewModel *viewModel,
+                     QUndoCommand *parent = nullptr);
+  void setAfter(QList<Entry> after,
+                QList<OWzx::ArrangePlateMeta> afterPlates, int afterCurrentPlate);
+
+  void undo() override;
+  void redo() override;
+
+private:
+  void apply(QList<Entry> &entries, QList<OWzx::ArrangePlateMeta> &plates, int currentPlate);
+  QList<Entry> m_before;
+  QList<Entry> m_after;
+  QList<OWzx::ArrangePlateMeta> m_beforePlates;
+  QList<OWzx::ArrangePlateMeta> m_afterPlates;
+  int m_beforeCurrent = 0;
+  int m_afterCurrent = 0;
+  bool m_firstRedoDone = false;
+  ProjectService *m_service;
+  EditorViewModel *m_viewModel;
 };
 
 // ── DrillCommand ────────────────────────────────────────────────────────────

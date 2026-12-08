@@ -404,6 +404,10 @@ public:
   /// per-axis mirror vector cannot restore them; undo snapshots the matrix.
   std::array<double, 16> objectInstanceMatrix(int index) const;
   bool setObjectInstanceMatrix(int index, const std::array<double, 16> &matrix);
+  std::array<double, 16> objectInstanceMatrixAt(int objectIndex, int instanceIndex) const;
+  bool setObjectInstanceMatrixAt(int objectIndex, int instanceIndex, const std::array<double, 16> &matrix);
+  /// Rebuilds the plate list from captured ArrangePlateMeta values (the
+  /// lightweight arrange-undo restore; no mesh serialization involved).
   Q_INVOKABLE bool objectVisible(int index) const;
   Q_INVOKABLE bool setObjectVisible(int index, bool visible);
   Q_INVOKABLE int objectVolumeCount(int index) const;
@@ -780,6 +784,9 @@ public:
   /// per-object transforms/ids from the mirrors); paired with
   /// serializeArrangeSnapshot on the worker.
   OWzx::ArrangeSnapshotInput captureArrangeSnapshotInput() const;
+  /// Rebuilds the plate list from captured ArrangePlateMeta values (the
+  /// lightweight arrange-undo restore; no mesh serialization involved).
+  void restoreArrangePlateMetas(const QList<OWzx::ArrangePlateMeta> &plates, int currentPlateIndex);
   // Rebuilds the plate list to the snapshot state: objects not present in the
   // snapshot name list are removed (clone-plate undo deletes the copies),
   // missing deep-snapshot objects are re-inserted at their original indices

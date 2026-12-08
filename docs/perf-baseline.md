@@ -239,7 +239,7 @@ dispatch 中位含 GUI 线程上的 job 多边形快照（与模型三角数成�
 | pick_build_ms / nodes | 21 / 136,503 | 94–96 / 679,913 |
 | slice_ms（门禁 JSON 管，采样） | 484–487 | —（档位不切片） |
 | preview_parse_ms（门禁 JSON 管，采样） | 32 | — |
-| arrange_async（dispatch/total） | ~0 / 4319–4345 | ~0 / 13348–13396 |
+| arrange_async（dispatch/total） | ~0 / 1164 | ~0 / 3498 |
 | arrange 首轮 total | 3292–3297 | 9911–9918 |
 | edit_move/add/delete 中位 | 4 / 111 / 1 | 21–24 / 115 / 8–10 |
 | cancel→cancelled/idle | 52–54 / 52–54 | — |
@@ -250,16 +250,18 @@ hull 模式 `first_arrange_ms`（引擎同步 arrange_objects_all）口径不变
 `PERF_BENCH_MODELS_DIR=$PWD/build/perf_models ./build/PerfBench`
 （阶段键 `arrange_*`/`edit_*`/`cancel_*`）。
 
-**2026-12-08 排版主线程停顿修复注记**：上表 arrange dispatch 原为
+**2026-12-08 排版主线程停顿修复注记（两步）**：上表 arrange dispatch 原为
 GUI 线程同步段（400k ~1530ms / 2m ~4760ms，主导项是整项目快照
 `capturePlateListSnapshot(deepObjects=true)` 的逐对象 3MF 写出，
-400k 实测 ~1516ms）。现 prepare 只做值捕获（参数/签名/盘元数据 +
-共享网格句柄 + 每实例矩阵），多边形提取、临时模型构建与前后快照
-序列化全部移至既有后台任务；dispatch 实测 ~0ms，total 增至
-400k ~4330ms / 2m ~13370ms（临时模型构建 + 双份快照写出计入后台
-总时长，为响应性换总吞吐的明示取舍）。几何输入与摆放语义未变
-（同模型临时模型重建、同引擎 nesting；几何一致性由既有排版行为
-测试锁定）。
+400k 实测 ~1516ms）。第一步（`b5dbf374`）把多边形提取与前后快照
+序列化移至后台临时模型，dispatch 降至 ~0ms 但 total 升至
+400k ~4330ms / 2m ~13370ms。第二步（本次）根治吞吐回退：撤销改用
+轻量 `ArrangeUndoCommand`（仅记录实际改变的实例矩阵与盘元数据，
+不做整工程双份 3MF 归档），worker 不再序列化快照，总时长回落至
+400k ~1164ms / 2m ~3498ms——优于修复前总时长且主线程分发 ~0ms。
+几何输入与摆放语义未变（同引擎 nesting；几何一致性由既有排版
+行为测试锁定）。注：本轮 load_ms 受系统负载（load avg ~4）抬升，
+arrange 总时长为计算界、apears 不受影响。
 
 ## 启动耗时与内存峰值参考点（G4，2026-10-14 建立）
 

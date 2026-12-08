@@ -919,13 +919,34 @@ void EditorViewModel::cancelArrange()
     m_pendingArrange->cancel->store(true);
 }
 
+namespace {
+
+QList<ArrangeUndoCommand::Entry> captureArrangeEntries(ProjectService *svc)
+{
+  QList<ArrangeUndoCommand::Entry> entries;
+  if (!svc || !svc->rawModel())
+    return entries;
+  const Slic3r::Model &model = *svc->rawModel();
+  for (int oi = 0; oi < int(model.objects.size()); ++oi)
+  {
+    const Slic3r::ModelObject *obj = model.objects[size_t(oi)];
+    if (!obj)
+      continue;
+    for (int ii = 0; ii < int(obj->instances.size()); ++ii)
+      entries.append({oi, ii, svc->objectInstanceMatrixAt(oi, ii)});
+  }
+  return entries;
+}
+
+} // namespace
+
 bool EditorViewModel::dispatchArrangeJob(std::unique_ptr<PendingArrange> pending)
 {
   if (!pending || !pending->job || m_pendingArrange)
   {
     if (pending)
     {
-      delete pending->snapshotCmd;
+      delete pending->arrangeCmd;
       delete pending->fillCmd;
     }
     return false;
@@ -933,7 +954,6 @@ bool EditorViewModel::dispatchArrangeJob(std::unique_ptr<PendingArrange> pending
   pending->cancel = std::make_shared<std::atomic_bool>(false);
   // Worker produces before/after snapshot bytes when an undo snapshot is
   // wanted (deferred capture -- never on the GUI thread).
-  pending->job->wantSnapshots = pending->snapshotCmd != nullptr;
   if (!m_arrangeWatcher)
   {
     m_arrangeWatcher = new QFutureWatcher<OWzx::ArrangeOutcome>(this);
@@ -959,8 +979,8 @@ void EditorViewModel::onArrangeFinished()
 
   const OWzx::ArrangeOutcome outcome = m_arrangeWatcher->result();
   const auto discardCmds = [&pending]() {
-    delete pending->snapshotCmd;
-    pending->snapshotCmd = nullptr;
+    delete pending->arrangeCmd;
+    pending->arrangeCmd = nullptr;
     delete pending->fillCmd;
     pending->fillCmd = nullptr;
   };
@@ -1028,37 +1048,18 @@ void EditorViewModel::onArrangeFinished()
   }
   else
   {
-    if (applied.status == Status::Applied && m_undoManager && pending->snapshotCmd)
+    if (applied.status == Status::Applied && m_undoManager && pending->arrangeCmd)
     {
-      if (!outcome.beforeSnapshot.isEmpty())
-      {
-        pending->snapshotCmd->setBeforeState(outcome.beforeSnapshot);
-        pending->snapshotCmd->setAfterStateBytes(outcome.afterSnapshot);
-      }
-      else
-        pending->snapshotCmd->setAfterState();
-      m_undoManager->beginMacro(tr("Arrange"));
-      m_undoManager->push(pending->snapshotCmd);
-      pending->snapshotCmd = nullptr;
-      for (const PendingArrange::BeforeEntry &entry : pending->before)
-      {
-        const QVector3D newPos = projectService_->objectPosition(entry.index);
-        const QVector3D newRot = projectService_->objectRotation(entry.index);
-        const QVector3D newScale = projectService_->objectScale(entry.index);
-        if (newPos == entry.position && newRot == entry.rotation && newScale == entry.scale)
-          continue;
-        auto *transformCmd = new TransformCommand(entry.index, entry.position,
-                                                  entry.rotation, entry.scale,
-                                                  projectService_);
-        transformCmd->setNewTransform(newPos, newRot, newScale);
-        m_undoManager->push(transformCmd);
-      }
-      m_undoManager->endMacro();
+      const OWzx::ArrangeSnapshotInput afterInput = projectService_->captureArrangeSnapshotInput();
+      pending->arrangeCmd->setAfter(captureArrangeEntries(projectService_),
+                                    afterInput.plates, afterInput.currentPlateIndex);
+      m_undoManager->push(pending->arrangeCmd);
+      pending->arrangeCmd = nullptr;
     }
     else
     {
-      delete pending->snapshotCmd;
-      pending->snapshotCmd = nullptr;
+      delete pending->arrangeCmd;
+      pending->arrangeCmd = nullptr;
     }
     if (pending->plateIndex >= 0)
       invalidateSliceResultsForPlate(pending->plateIndex);
@@ -1095,7 +1096,9 @@ void EditorViewModel::arrangeAllObjects()
       pending->before.append(PendingArrange::BeforeEntry{
           index, projectService_->objectPosition(index),
           projectService_->objectRotation(index), projectService_->objectScale(index)});
-    pending->snapshotCmd = new SceneSnapshotCommand(tr("Arrange"), projectService_, /*deferred=*/true);
+    pending->arrangeCmd = new ArrangeUndoCommand(
+        captureArrangeEntries(projectService_), pending->job->snapshotInput.plates,
+        pending->job->snapshotInput.currentPlateIndex, projectService_, this);
   }
   dispatchArrangeJob(std::move(pending));
 }
@@ -1122,7 +1125,9 @@ bool EditorViewModel::arrangePlate(int plateIndex)
       pending->before.append(PendingArrange::BeforeEntry{
           index, projectService_->objectPosition(index),
           projectService_->objectRotation(index), projectService_->objectScale(index)});
-    pending->snapshotCmd = new SceneSnapshotCommand(tr("Arrange"), projectService_, /*deferred=*/true);
+    pending->arrangeCmd = new ArrangeUndoCommand(
+        captureArrangeEntries(projectService_), pending->job->snapshotInput.plates,
+        pending->job->snapshotInput.currentPlateIndex, projectService_, this);
   }
   return dispatchArrangeJob(std::move(pending));
 }

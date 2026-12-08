@@ -826,145 +826,64 @@ OWzx::ArrangeSnapshotInput ProjectService::captureArrangeSnapshotInput() const
   return input;
 }
 
-QByteArray OWzx::serializeArrangeSnapshot(const ArrangeSnapshotInput &input,
-                                          const QVector<QByteArray> &full3mfByObjectIndex)
+void ProjectService::restoreArrangePlateMetas(const QList<OWzx::ArrangePlateMeta> &plates,
+                                              int currentPlateIndex)
 {
-  QByteArray buffer;
-  QDataStream ds(&buffer, QIODevice::WriteOnly);
-  ds << kPlateSnapshotMagic << kPlateSnapshotVersion;
-  ds << qint32(input.plates.size()) << qint32(input.currentPlateIndex);
-  for (const ArrangePlateMeta &meta : input.plates)
+  if (!m_plateList)
+    return;
+  // deletePlate keeps >= 1 plate (returns false on the last), so delete
+  // down to the target count and reuse plate 0 for the first meta.
+  const int targetCount = std::max(1, int(plates.size()));
+  while (m_plateList->plateCount() > targetCount)
+    if (!m_plateList->deletePlate(m_plateList->plateCount() - 1))
+      break;
+  if (m_plateList->plateCount() == 0)
+    m_plateList->createPlate();
+  bool first = true;
+  for (const OWzx::ArrangePlateMeta &meta : plates)
   {
-    ds << meta.present;
+    OWzx::PartPlate *plate = nullptr;
+    if (first)
+    {
+      plate = m_plateList->plate(0);
+      first = false;
+    }
+    else
+      plate = m_plateList->createPlate();
+    if (!plate)
+      break;
     if (!meta.present)
       continue;
-    ds << meta.name;
-    ds << meta.locked << meta.printable;
-    ds << qint32(meta.bedType) << qint32(meta.printSequence) << qint32(meta.spiralMode);
-    ds << qint32(meta.firstLayerSeqChoice);
-    ds << qint32(meta.firstLayerSeqOrder.size());
-    for (int v : meta.firstLayerSeqOrder)
-      ds << qint32(v);
-    ds << qint32(meta.otherLayersSeqChoice);
-    ds << qint32(meta.otherEntries.size());
+    plate->setName(meta.name.toStdString());
+    plate->setLocked(meta.locked);
+    plate->setPrintable(meta.printable);
+    plate->setBedType(meta.bedType);
+    plate->setPrintSequence(meta.printSequence);
+    plate->setSpiralMode(meta.spiralMode);
+    plate->setFirstLayerSeqChoice(meta.firstLayerSeqChoice);
+    plate->setFirstLayerSeqOrder(
+        std::vector<int>(meta.firstLayerSeqOrder.begin(), meta.firstLayerSeqOrder.end()));
+    plate->setOtherLayersSeqChoice(meta.otherLayersSeqChoice);
+    std::vector<OWzx::LayerSeqEntry> entries;
     for (const auto &e : meta.otherEntries)
-    {
-      ds << qint32(e.beginLayer) << qint32(e.endLayer);
-      ds << qint32(e.order.size());
-      for (int v : e.order)
-        ds << qint32(v);
-    }
-    ds << qint32(meta.filamentMaps.size());
-    for (int v : meta.filamentMaps)
-      ds << qint32(v);
-    ds << qint32(meta.filamentMapMode);
-    ds << qint32(meta.members.size());
+      entries.push_back({e.beginLayer, e.endLayer, std::vector<int>(e.order.begin(), e.order.end())});
+    plate->setOtherLayersSeqEntries(entries);
+    plate->setFilamentMaps(std::vector<int>(meta.filamentMaps.begin(), meta.filamentMaps.end()));
+    plate->setFilamentMapMode(OWzx::FilamentMapMode(meta.filamentMapMode));
     for (const auto &pair : meta.members)
-      ds << qint32(pair.first) << qint32(pair.second);
-    ds << qint32(meta.configSerialized.size());
+      plate->addInstance(pair.first, pair.second);
     for (const auto &kv : meta.configSerialized)
-      ds << kv.first << kv.second;
-  }
-  ds << qint32(input.allObjectNames.size());
-  for (const QString &n : input.allObjectNames)
-    ds << n;
-  ds << qint32(input.stableIds.size());
-  for (quint64 id : input.stableIds)
-    ds << id;
-  ds << qint32(input.objects.size());
-  for (const ArrangeSnapshotObjectMeta &e : input.objects)
-  {
-    const QByteArray full3mf =
-        (e.index >= 0 && size_t(e.index) < full3mfByObjectIndex.size())
-        ? full3mfByObjectIndex[size_t(e.index)] : QByteArray{};
-    ds << qint32(e.index) << quint64(e.stableId) << full3mf << e.name;
-    ds << double(e.pos.x()) << double(e.pos.y()) << double(e.pos.z());
-    ds << double(e.rot.x()) << double(e.rot.y()) << double(e.rot.z());
-    ds << double(e.scl.x()) << double(e.scl.y()) << double(e.scl.z());
-    ds << e.printable << e.visible << qint32(e.plateIndex);
-  }
-  return buffer;
-}
-
-QByteArray OWzx::captureArrangeObjectSnapshot(const Slic3r::ModelObject &obj)
-{
-  try
-  {
-    // Scratch single-object model sharing the source volumes' meshes
-    // (add_volume(const ModelVolume&) shares the mesh pointer), serialized
-    // through the same BBS writer invariants as captureFullObjectSnapshot.
-    Slic3r::Model single;
-    Slic3r::ModelObject *copy = single.add_object();
-    if (!copy)
-      return {};
-    copy->name = obj.name;
-    copy->config.assign_config(obj.config);
-    for (const Slic3r::ModelVolume *vol : obj.volumes)
     {
-      if (!vol)
-        continue;
-      Slic3r::ModelVolume *nv = copy->add_volume(*vol);
-      if (!nv)
-        continue;
-      nv->name = vol->name;
+      try {
+        plate->config().set_deserialize_strict(kv.first.toStdString(), kv.second.toStdString(), false);
+      } catch (...) {}
     }
-    if (copy->volumes.empty())
-      return {};
-    for (const Slic3r::ModelInstance *inst : obj.instances)
-    {
-      Slic3r::ModelInstance *ni = copy->add_instance();
-      if (!ni)
-        continue;
-      ni->set_transformation(inst->get_transformation());
-      ni->printable = inst->printable;
-    }
-    if (copy->instances.empty())
-      single.add_default_instances();
-    if (single.objects.empty() || !single.objects.front())
-      return {};
-
-    QTemporaryDir snapDir;
-    if (!snapDir.isValid())
-      return {};
-    const QString snapPath = snapDir.filePath(QStringLiteral("owzx_obj_snap.3mf"));
-    const QByteArray pathBytes = snapPath.toUtf8();
-    Slic3r::StoreParams params;
-    params.path = pathBytes.constData();
-    params.model = &single;
-    params.strategy = Slic3r::SaveStrategy::Zip64;
-    params.config = nullptr;
-    Slic3r::PlateData *scratchPlate = new Slic3r::PlateData();
-    scratchPlate->plate_index = 0;
-    const size_t instCount = std::max<size_t>(1, single.objects.front()->instances.size());
-    for (size_t ii = 0; ii < instCount; ++ii)
-      scratchPlate->objects_and_instances.emplace_back(0, int(ii));
-    params.plate_data_list.push_back(scratchPlate);
-    Slic3r::ThumbnailData *thumbPlaceholder = new Slic3r::ThumbnailData();
-    params.thumbnail_data.push_back(thumbPlaceholder);
-    bool stored = false;
-    const int backoffMs[] = {0, 200, 800};
-    for (int attempt = 0; attempt < 3 && !stored; ++attempt)
-    {
-      if (attempt > 0)
-        QThread::msleep(backoffMs[attempt]);
-      stored = Slic3r::store_bbs_3mf(params);
-    }
-    delete scratchPlate;
-    delete thumbPlaceholder;
-    if (!stored)
-      return {};
-    QFile result(snapPath);
-    if (!result.open(QIODevice::ReadOnly))
-      return {};
-    const QByteArray blob = result.readAll();
-    result.close();
-    QFile::remove(snapPath);
-    return blob;
   }
-  catch (...)
-  {
-    return {};
-  }
+  if (plates.isEmpty() && m_plateList->plateCount() == 0)
+    m_plateList->createPlate();
+  const int clamped = std::clamp(currentPlateIndex, 0, std::max(0, m_plateList->plateCount() - 1));
+  m_plateList->setCurrentPlateIndex(clamped);
+  emit plateDataLoaded(m_plateList->plateCount());
 }
 
 int ProjectService::indexOfStableId(quint64 stableId) const

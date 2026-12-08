@@ -170,9 +170,6 @@ struct ArrangeJob
   int signaturePlateWidthMm = 0;
   int signaturePlateDepthMm = 0;
 
-  // Set by the VM dispatcher when an undo snapshot is wanted: the worker
-  // then also produces before/after snapshot bytes from its temp model.
-  bool wantSnapshots = false;
   // Captured mesh sources + plate metadata (GUI thread, values only);
   // the worker builds its temporary model from these.
   QVector<ArrangeSourceObject> sources;
@@ -197,11 +194,6 @@ struct ArrangeOutcome
 {
   bool computed = false;
   bool cancelled = false;
-  // Plate-list snapshot bytes (before = dispatch state, after = applied
-  // state) captured on the worker from the temporary model; empty when
-  // the caller must fall back to a GUI-thread capture.
-  QByteArray beforeSnapshot;
-  QByteArray afterSnapshot;
   // Nothing movable (all locked / off-plate / no existing fill items):
   // the caller treats this as the old prepare-time invalid job (silent
   // no-op for Arrange; fillBed failCode 0 for FillBed).
@@ -232,11 +224,6 @@ ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
 // plus per-object full-3MF payloads (worker-safe: no live model access).
 // (captureArrangeSnapshotInput is a ProjectService method -- it reads the
 // GL-facing transform mirrors; see ProjectService.h.)
-QByteArray serializeArrangeSnapshot(const ArrangeSnapshotInput &input,
-                                    const QVector<QByteArray> &full3mfByObjectIndex);
-// Single-object BBS 3MF blob from a (temporary) model object, sharing its
-// volume meshes (worker thread).
-QByteArray captureArrangeObjectSnapshot(const Slic3r::ModelObject &obj);
 
 // Signature capture/verification + identity resolution (ArrangeCompute.cpp).
 QVector<ArrangeSignatureEntry> captureArrangeSignature(const Slic3r::Model &model);

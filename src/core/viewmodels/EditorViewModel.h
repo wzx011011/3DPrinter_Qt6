@@ -16,6 +16,7 @@
 #include <QHash>
 #include <memory>
 
+#include "core/services/UndoCommands.h"
 #include "core/rendering/SupportPaintTypes.h"
 // Phase 93 (ASMROUTE-02): AssembleView data pool — caches per-object info for
 // the AssembleView gizmos. Pure data (no libslic3r, no QRhi). See
@@ -1919,7 +1920,7 @@ private:
   {
     std::shared_ptr<OWzx::ArrangeJob> job;
     std::shared_ptr<std::atomic_bool> cancel;
-    SceneSnapshotCommand *snapshotCmd = nullptr;
+    ArrangeUndoCommand *arrangeCmd = nullptr;
     InstanceLayoutCommand *fillCmd = nullptr;
     struct BeforeEntry
     {
