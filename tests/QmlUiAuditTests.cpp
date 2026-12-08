@@ -8143,8 +8143,10 @@ void QmlUiAuditTests::v50TechDebtRegressionLocked()
   // DEBT-01: intersection op==2 must call MeshBoolean::cgal::intersect (not minus).
   QVERIFY2(projSvc.contains(QStringLiteral("MeshBoolean::cgal::intersect")),
            "DEBT-01: meshBoolean op==2 must call MeshBoolean::cgal::intersect (not minus)");
-  QVERIFY2(projSvc.contains(QStringLiteral("operation != 2")),
-           "DEBT-01: tool object must NOT be deleted after intersection (operation != 2 gate)");
+  // Pin delete-input defaults (GLGizmoMeshBoolean.hpp:93-94, both false):
+  // only union consumes the tool; difference/intersection keep it.
+  QVERIFY2(projSvc.contains(QStringLiteral("operation == 0")),
+           "DEBT-01: tool object must be deleted only after union (operation == 0 gate)");
 
   // DEBT-02: the orphaned CxMenuItem + meshBooleanSelected stub are gone. The
   // working boolean dialog path (booleanExecute) is unchanged. Note: a documentation

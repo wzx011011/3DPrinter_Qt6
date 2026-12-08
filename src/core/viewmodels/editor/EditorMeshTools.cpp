@@ -1250,12 +1250,15 @@ bool EditorViewModel::booleanExecute()
   {
     if (m_undoManager)
       m_undoManager->push(cmd);
-    // Source object was updated and tool was deleted
-    // Update srcIndex if toolIndex < srcIndex (tool removed before source, shifting source index down)
-    if (toolIndex < srcIndex)
-      --srcIndex;
-    m_selectedSourceIndices = {srcIndex};
-    m_primarySelectedSourceIndex = srcIndex;
+    // Pin delete-input defaults: only union consumes the tool; difference
+    // and intersection keep it (checkboxes default off upstream).
+    if (m_booleanOperation == 0)
+    {
+      if (toolIndex < srcIndex)
+        --srcIndex;
+      m_selectedSourceIndices = {srcIndex};
+      m_primarySelectedSourceIndex = srcIndex;
+    }
     rebuildObjectEntriesFromService();
     refreshMeshCacheAndFitHint();
     statusText_ = QStringLiteral("布尔运算完成");

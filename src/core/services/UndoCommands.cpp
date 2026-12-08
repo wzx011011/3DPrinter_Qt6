@@ -589,82 +589,70 @@ BooleanCommand::BooleanCommand(int srcObjectIndex, int toolObjectIndex, int oper
       m_operation(operation), m_service(service), m_viewModel(viewModel)
 {
   Q_UNUSED(parent)
-
-  // Capture source mesh snapshot BEFORE the boolean operation modifies it
-  m_srcMeshSnapshot = m_service ? m_service->captureObjectMeshSnapshot(m_srcObjectIndex) : QByteArray();
-
-  // Capture tool object snapshot (same pattern as DeleteObjectsCommand)
-  if (m_service)
-  {
-    m_toolSnapshot.name = service->objectNames().value(m_toolObjectIndex);
-    m_toolSnapshot.pos = service->objectPosition(m_toolObjectIndex);
-    m_toolSnapshot.rot = service->objectRotation(m_toolObjectIndex);
-    m_toolSnapshot.scale = service->objectScale(m_toolObjectIndex);
-    m_toolSnapshot.printable = service->objectPrintable(m_toolObjectIndex);
-    m_toolSnapshot.visible = service->objectVisible(m_toolObjectIndex);
-    m_toolSnapshot.volumeCount = service->objectVolumeCount(m_toolObjectIndex);
-    m_toolSnapshot.plateIndex = service->plateIndexForObject(m_toolObjectIndex);
-  }
+  const auto capture = [](ProjectService *svc, int idx, ObjectSnapshot &snap) {
+    snap.originalIndex = idx;
+    if (!svc || idx < 0)
+      return;
+    snap.name = svc->objectNames().value(idx);
+    snap.pos = svc->objectPosition(idx);
+    snap.rot = svc->objectRotation(idx);
+    snap.scale = svc->objectScale(idx);
+    snap.printable = svc->objectPrintable(idx);
+    snap.visible = svc->objectVisible(idx);
+    snap.plateIndex = svc->plateIndexForObject(idx);
+    snap.full3mf = svc->captureFullObjectSnapshot(idx);
+  };
+  capture(m_service, m_srcObjectIndex, m_srcSnapshot);
+  capture(m_service, m_toolObjectIndex, m_toolSnapshot);
 }
 
 void BooleanCommand::undo()
 {
   if (!m_service)
     return;
+  // The tool was consumed only by union (pin defaults: diff/intersect keep
+  // the input unless deleted via checkbox, not surfaced in this port), so
+  // the live source index shifts down only in that case.
+  const bool toolConsumed = m_operation == 0;
+  int curSrc = m_srcObjectIndex;
+  if (toolConsumed && m_toolObjectIndex < m_srcObjectIndex)
+    --curSrc;
+  if (curSrc >= 0)
+    m_service->deleteObject(curSrc);
 
-  // Restore source object mesh to its pre-boolean state
-  if (!m_srcMeshSnapshot.isEmpty())
-    m_service->restoreObjectMeshSnapshot(m_srcObjectIndex, m_srcMeshSnapshot);
+  const auto restoreOne = [this](const ObjectSnapshot &snap) {
+    if (snap.full3mf.isEmpty())
+      return;
+    const int newIdx = m_service->restoreFullObjectSnapshot(
+        snap.full3mf, snap.originalIndex, snap.name, snap.printable, snap.visible, snap.plateIndex);
+    if (newIdx >= 0)
+    {
+      m_service->setObjectPosition(newIdx, snap.pos.x(), snap.pos.y(), snap.pos.z());
+      m_service->setObjectRotation(newIdx, snap.rot.x(), snap.rot.y(), snap.rot.z());
+      m_service->setObjectScale(newIdx, snap.scale.x(), snap.scale.y(), snap.scale.z());
+    }
+  };
+  restoreOne(m_srcSnapshot);
+  if (toolConsumed)
+    restoreOne(m_toolSnapshot);
 
-  // Re-insert the tool object at its original position
-  int newIdx = m_service->addObject(m_toolSnapshot.name);
-  if (newIdx >= 0)
-  {
-    m_service->setObjectPosition(newIdx, m_toolSnapshot.pos.x(), m_toolSnapshot.pos.y(), m_toolSnapshot.pos.z());
-    m_service->setObjectRotation(newIdx, m_toolSnapshot.rot.x(), m_toolSnapshot.rot.y(), m_toolSnapshot.rot.z());
-    m_service->setObjectScale(newIdx, m_toolSnapshot.scale.x(), m_toolSnapshot.scale.y(), m_toolSnapshot.scale.z());
-    m_service->setObjectPrintable(newIdx, m_toolSnapshot.printable);
-    m_service->setObjectVisible(newIdx, m_toolSnapshot.visible);
-    if (m_toolSnapshot.plateIndex >= 0)
-      m_service->setObjectPlateForIndex(newIdx, m_toolSnapshot.plateIndex);
-  }
-
-  // Trigger view model rebuild
   if (m_viewModel)
     QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
 }
 
 void BooleanCommand::redo()
 {
-  // The initial redo is a no-op (operation was already performed before push).
-  // For subsequent redos after undo, re-execute the boolean operation.
   if (!m_service)
     return;
-
-  // Find source and tool objects by name to handle potential index shifts after undo re-inserted the tool
-  const QStringList currentNames = m_service->objectNames();
-
-  // Find the source object (its name should still end with the suffix from meshBoolean,
-  // but we match by checking the original position -- use name prefix matching)
-  int srcIdx = -1;
-  int toolIdx = -1;
-  for (int i = 0; i < currentNames.size(); ++i)
+  // QUndoStack::push() re-invokes redo() right after the operation already
+  // ran -- skip that first call (DeleteObjectsCommand pattern).
+  if (!m_firstRedoDone)
   {
-    if (toolIdx < 0 && currentNames[i] == m_toolSnapshot.name)
-      toolIdx = i;
-  }
-  // Source object: its name was modified by meshBoolean with a suffix (_union/_diff/_inter).
-  // We need to find it. After undo, the source name still has the suffix.
-  // Use the index -- after undo, the source should be at m_srcObjectIndex
-  // (since tool was re-inserted at a different position, indices may shift)
-  if (m_srcObjectIndex >= 0 && m_srcObjectIndex < currentNames.size())
-    srcIdx = m_srcObjectIndex;
-
-  if (srcIdx < 0 || toolIdx < 0)
+    m_firstRedoDone = true;
     return;
-
-  m_service->meshBoolean(srcIdx, toolIdx, m_operation);
-
+  }
+  // After undo both operands are back at their original indices.
+  m_service->meshBoolean(m_srcObjectIndex, m_toolObjectIndex, m_operation);
   if (m_viewModel)
     QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
 }

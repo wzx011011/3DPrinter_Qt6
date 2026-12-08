@@ -425,76 +425,78 @@ bool ProjectService::meshBoolean(int srcObjectIndex, int toolObjectIndex, int op
 
   try
   {
-    // Collect source mesh (all model_part volumes, with transform)
-    Slic3r::TriangleMesh srcMesh;
-    for (auto *vol : srcObj->volumes)
-    {
-      if (vol->is_model_part())
-      {
-        auto m = vol->mesh();
-        m.transform(vol->get_matrix());
-        Slic3r::its_merge(srcMesh.its, m.its);
-      }
+    // Collect world-space meshes (pin GLGizmoMeshBoolean transforms each
+    // volume by its full trafo: instance matrix * volume matrix). Using
+    // volume-local matrices only made positioned objects coincident.
+    const auto collectWorldMesh = [](const Slic3r::ModelObject *obj) {
+      Slic3r::TriangleMesh merged;
+      const auto appendVolumes = [&merged](const Slic3r::Transform3d &base, const Slic3r::ModelObject *o) {
+        for (const auto *vol : o->volumes)
+        {
+          if (!vol->is_model_part())
+            continue;
+          Slic3r::TriangleMesh m(vol->mesh());
+          m.transform(base * vol->get_matrix());
+          Slic3r::its_merge(merged.its, m.its);
+        }
+      };
+      if (obj->instances.empty())
+        appendVolumes(Slic3r::Transform3d::Identity(), obj);
+      else
+        for (const auto *inst : obj->instances)
+          appendVolumes(inst->get_matrix(), obj);
+      return merged;
+    };
+
+    Slic3r::TriangleMesh srcMesh = collectWorldMesh(srcObj);
+    Slic3r::TriangleMesh toolMesh = collectWorldMesh(toolObj);
+    if (srcMesh.its.indices.empty() || toolMesh.its.indices.empty())
+      return false;
+
+    // operation: 0=union, 1=difference(A-B), 2=intersection (pin
+    // MeshBooleanOperation; gizmo drives mcut at the pin, OWzx keeps its
+    // CGAL/igl engines -- same boolean semantics).
+    if (operation == 1) {
+      Slic3r::MeshBoolean::minus(srcMesh, toolMesh);
+    } else if (operation == 0) {
+      Slic3r::its_merge(srcMesh.its, toolMesh.its);
+      Slic3r::MeshBoolean::self_union(srcMesh);
+    } else {
+      Slic3r::MeshBoolean::cgal::intersect(srcMesh, toolMesh);
     }
     if (srcMesh.its.indices.empty())
       return false;
 
-    // Collect tool mesh (all model_part volumes, with transform)
-    Slic3r::TriangleMesh toolMesh;
-    for (auto *vol : toolObj->volumes)
-    {
-      if (vol->is_model_part())
-      {
-        auto m = vol->mesh();
-        m.transform(vol->get_matrix());
-        Slic3r::its_merge(toolMesh.its, m.its);
-      }
-    }
-    if (toolMesh.its.indices.empty())
+    // Store the world-space result as the source object's single volume
+    // (pin generate_new_volume: add_volume centers the result and carries
+    // the source volume's identity/config). Instances collapse to one
+    // identity instance so the volume offset alone carries placement.
+    while (!srcObj->volumes.empty())
+      srcObj->delete_volume(0);
+    Slic3r::ModelVolume *newVol = srcObj->add_volume(std::move(srcMesh));
+    if (!newVol)
       return false;
-
-    // Phase 137 (CGAL-02): perform boolean operation via libslic3r MeshBoolean
-    // (CGAL corefinement). operation: 0=union, 1=difference(A-B), 2=intersection.
-    // Phase 136 patched MeshBoolean.cpp for CGAL 5.4 compat.
-    if (operation == 1) {
-      // difference: srcMesh = srcMesh - toolMesh
-      Slic3r::MeshBoolean::minus(srcMesh, toolMesh);
-    } else if (operation == 0) {
-      // union: merge tool into source
-      Slic3r::its_merge(srcMesh.its, toolMesh.its);
-      Slic3r::MeshBoolean::self_union(srcMesh);
-    } else {
-      // intersection (Phase 141 / DEBT-01): real A∩B via CGAL corefine_and_compute_intersection.
-      // Upstream MeshBoolean::cgal::intersect wraps _cgal_intersection (MeshBoolean.cpp:268-272);
-      // signature is the TriangleMesh& overload at MeshBoolean.hpp:54 (inside namespace cgal).
-      // Previously this branch silently ran MeshBoolean::minus (v4.8 tech debt — CGAL-02 partial).
-      Slic3r::MeshBoolean::cgal::intersect(srcMesh, toolMesh);
+    newVol->set_new_unique_id();
+    if (srcObj->instances.empty())
+      srcObj->add_instance();
+    while (srcObj->instances.size() > 1)
+      srcObj->delete_instance(1);
+    if (!srcObj->instances.empty())
+    {
+      auto *inst = srcObj->instances.front();
+      inst->set_offset(Slic3r::Vec3d::Zero());
+      inst->set_rotation(Slic3r::Vec3d::Zero());
+      inst->set_scaling_factor(Slic3r::Vec3d::Ones());
     }
 
-    // Replace source object's first model_part volume with result mesh
-    bool replaced = false;
-    for (auto *vol : srcObj->volumes)
+    // Tool consumption (pin defaults): union always deletes the tool
+    // input; difference/intersection keep it unless the gizmo checkbox
+    // (m_diff/m_inter_delete_input, default false -- not surfaced in this
+    // port) is set. OWzx previously deleted it for difference too.
+    int adjustedSrc = srcObjectIndex;
+    if (operation == 0)
     {
-      if (vol->is_model_part())
-      {
-        vol->set_mesh(std::move(srcMesh));
-        vol->set_new_unique_id();
-        replaced = true;
-        break;
-      }
-    }
-
-    // Delete tool object from model (对齐上游: delete_input = true for union/difference).
-    // For intersection (operation==2) the tool object is NOT deleted: A∩B keeps the
-    // shared volume in A and the tool may still be useful for further operations
-    // (Phase 141 / DEBT-01 — v4.8 tech debt: tool was deleted for all ops, which is
-    // semantically wrong for intersection).
-    if (replaced && operation != 2)
-    {
-      // Remove tool object from model_ internal list
-      model_->objects.erase(model_->objects.begin() + toolObjectIndex);
-
-      // Sync mock arrays: remove tool object entry
+      model_->delete_object(size_t(toolObjectIndex));
       if (toolObjectIndex >= 0 && toolObjectIndex < objectNames_.size())
       {
         objectNames_.removeAt(toolObjectIndex);
@@ -508,14 +510,13 @@ bool ProjectService::meshBoolean(int srcObjectIndex, int toolObjectIndex, int op
         m_mockLayerRanges.remove(toolObjectIndex);
         modelCount_ = objectNames_.size();
 
-        // Update plate instance membership: drop tool object, shift higher indices down.
         if (m_plateList) {
           for (int pi = 0; pi < m_plateList->plateCount(); ++pi) {
             OWzx::PartPlate *p = m_plateList->plate(pi);
             if (!p) continue;
             std::set<std::pair<int,int>> rebuilt;
             for (const auto &pair : p->objToInstanceSet()) {
-              if (pair.first == toolObjectIndex) continue;  // dropped
+              if (pair.first == toolObjectIndex) continue;
               int adj = pair.first > toolObjectIndex ? pair.first - 1 : pair.first;
               if (adj >= 0 && adj < modelCount_)
                 rebuilt.insert({adj, pair.second});
@@ -526,23 +527,20 @@ bool ProjectService::meshBoolean(int srcObjectIndex, int toolObjectIndex, int op
           }
         }
 
-        // Update source index if it shifted
         if (srcObjectIndex > toolObjectIndex)
-          --srcObjectIndex;
-
-        // Refresh source object name to indicate boolean result
-        if (srcObjectIndex >= 0 && srcObjectIndex < objectNames_.size())
-        {
-          const char *suffix[] = {"_union", "_diff", "_inter"};
-          objectNames_[srcObjectIndex] += QString(suffix[operation]);
-        }
+          --adjustedSrc;
       }
-
-      emit projectChanged();
-      emit plateDataLoaded(m_plateList ? m_plateList->plateCount() : 0);
     }
 
-    return replaced;
+    if (adjustedSrc >= 0 && adjustedSrc < objectNames_.size())
+    {
+      const char *suffix[] = {"_union", "_diff", "_inter"};
+      objectNames_[adjustedSrc] += QString(suffix[operation]);
+    }
+
+    emit projectChanged();
+    emit plateDataLoaded(m_plateList ? m_plateList->plateCount() : 0);
+    return true;
   }
   catch (const std::exception &e)
   {

@@ -324,10 +324,10 @@ private:
 class BooleanCommand : public QUndoCommand
 {
 public:
-  /// Captures source mesh snapshot and tool object snapshot before the
-  /// actual boolean operation is performed.
-  /// \a adjustedSrcIndex is the source index AFTER the tool is deleted
-  /// (may differ from original if toolIndex < srcIndex).
+  /// Captures FULL 3MF snapshots of both operands before the boolean runs
+  /// (same pattern as DeleteObjectsCommand): undo deletes the boolean
+  /// result and restores source (+tool when consumed) at their original
+  /// indices; redo re-executes the operation on the restored layout.
   BooleanCommand(int srcObjectIndex, int toolObjectIndex, int operation,
                  ProjectService *service, EditorViewModel *viewModel,
                  QUndoCommand *parent = nullptr);
@@ -336,23 +336,23 @@ public:
   void redo() override;
 
 private:
-  int m_srcObjectIndex;   ///< original source index before any deletion
-  int m_toolObjectIndex;  ///< original tool index before deletion
-  int m_operation;        ///< 0=union, 1=diff, 2=intersect
-  ProjectService *m_service;
-  EditorViewModel *m_viewModel;
-  // Tool object snapshot (for re-insertion on undo)
   struct ObjectSnapshot {
     QString name;
     QVector3D pos, rot, scale;
-    bool printable;
-    bool visible;
-    int volumeCount;
-    int plateIndex;
+    bool printable = true;
+    bool visible = true;
+    int plateIndex = -1;
+    int originalIndex = -1;
+    QByteArray full3mf;
   };
+  int m_srcObjectIndex;
+  int m_toolObjectIndex;
+  int m_operation; ///< 0=union, 1=diff, 2=intersect
+  ProjectService *m_service;
+  EditorViewModel *m_viewModel;
+  ObjectSnapshot m_srcSnapshot;
   ObjectSnapshot m_toolSnapshot;
-  // Source mesh snapshot stored as QByteArray (serialized indexed_triangle_set)
-  QByteArray m_srcMeshSnapshot;
+  bool m_firstRedoDone = false;
 };
 
 // ── DrillCommand ────────────────────────────────────────────────────────────

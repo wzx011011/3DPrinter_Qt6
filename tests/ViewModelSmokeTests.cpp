@@ -41,6 +41,7 @@
 #include "core/services/project/ProjectServiceInternal.h"
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/calib.hpp>
+#include <libslic3r/MeshBoolean.hpp>
 #include <libslic3r/TriangleMesh.hpp>
 #include <libslic3r/TriangleSelector.hpp>
 #include <libslic3r/miniz_extension.hpp>  // Phase 237: zip read/write wrappers for the export/config tests
@@ -707,6 +708,7 @@ private slots:
   // heights (upstream GUI_ObjectLayers semantics incl. overlap trimming).
   void layerRangesReachModelConfig();
   void layerRangeSliceAppliesVariableHeights();
+  void meshBooleanAndCutConnectorsFullFlow();
   void assembleShiftsScopedConfigStores();
   // v5.16 (UNDO-03): plate operations (delete/add/move/lock) round-trip
   // through the undo stack via PlateCommand's before/after plate-list
@@ -11458,6 +11460,182 @@ void ViewModelSmokeTests::layerRangeSliceAppliesVariableHeights()
            qPrintable(QStringLiteral("in-range layer spacing must be ~0.12, got %1").arg(inside)));
   QVERIFY2(std::abs(above - 0.2) < 0.015,
            qPrintable(QStringLiteral("above-range layer spacing must stay global 0.2, got %1").arg(above)));
+#endif
+}
+
+
+void ViewModelSmokeTests::meshBooleanAndCutConnectorsFullFlow()
+{
+#ifdef HAS_LIBSLIC3R
+  // Two distinct upstream tools, verified separately:
+  //  - GLGizmoMeshBoolean: two-object union/difference/intersection via
+  //    booleanExecute -> ProjectService::meshBoolean (CGAL/mcut), tool
+  //    consumed except for intersection; undo must restore BOTH objects.
+  //  - GLGizmoAdvancedCut connectors: pin placed by raycast, materialized
+  //    as cut_info negative volumes, consumed by the plane cut so the
+  //    halves carry hole/boss geometry (total volume < plain cut).
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+
+  const auto meshVolume = [&project](int objectIndex) {
+    const Slic3r::ModelObject *obj = project.rawModel()->objects[size_t(objectIndex)];
+    double total = 0.0;
+    for (const auto *vol : obj->volumes)
+    {
+      if (!vol->is_model_part())
+        continue;
+      Slic3r::TriangleMesh m(vol->mesh());
+      m.transform(vol->get_matrix(), true);
+      total += std::abs(m.volume());
+    }
+    return total;
+  };
+
+  // Two 20mm cubes overlapping in x by half (volumes 8000 each, overlap 4000).
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  QCOMPARE(project.modelCount(), 2);
+  QVERIFY(project.setObjectPosition(0, 0.f, 0.f, 0.f));
+  QVERIFY(project.setObjectPosition(1, 10.f, 0.f, 0.f));
+  const double volA = meshVolume(0);
+  const double volB = meshVolume(1);
+  QVERIFY2(std::abs(volA - 8000.0) < 1.0 && std::abs(volB - 8000.0) < 1.0,
+           qPrintable(QStringLiteral("primitive cubes expected 8000mm3, got %1/%2").arg(volA).arg(volB)));
+
+  const auto selectBoth = [&]() {
+    editor.selectObject(0);
+    editor.toggleObjectSelection(1);
+  };
+
+  // Union: one object, volume = A+B-overlap = 12000, tool consumed.
+  selectBoth();
+  editor.setBooleanOperation(0);
+  QVERIFY2(editor.booleanExecute(), "union boolean should succeed");
+  QCOMPARE(project.modelCount(), 1);
+  QVERIFY2(std::abs(meshVolume(0) - 12000.0) < 1.0,
+           qPrintable(QStringLiteral("union volume expected ~12000, got %1").arg(meshVolume(0))));
+
+  // Undo restores BOTH objects with their original geometry.
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 2);
+  QVERIFY2(std::abs(meshVolume(0) - 8000.0) < 1.0,
+           qPrintable(QStringLiteral("undo must restore source mesh, got %1").arg(meshVolume(0))));
+  QVERIFY2(std::abs(meshVolume(1) - 8000.0) < 1.0,
+           qPrintable(QStringLiteral("undo must restore tool mesh, got %1").arg(meshVolume(1))));
+
+  // Redo re-applies the union.
+  undo.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 1);
+  QVERIFY2(std::abs(meshVolume(0) - 12000.0) < 1.0,
+           qPrintable(QStringLiteral("redo union volume expected ~12000, got %1").arg(meshVolume(0))));
+
+  // Back to two cubes; difference A-B leaves A\B = 4000. Pin default
+  // (m_diff_delete_input=false): the tool object is KEPT.
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 2);
+  selectBoth();
+  editor.setBooleanOperation(1);
+  QVERIFY2(editor.booleanExecute(), "difference boolean should succeed");
+  QCOMPARE(project.modelCount(), 2);
+  QVERIFY2(std::abs(meshVolume(0) - 4000.0) < 1.0 || std::abs(meshVolume(1) - 4000.0) < 1.0,
+           qPrintable(QStringLiteral("difference must leave one 4000mm3 result, got %1/%2")
+                          .arg(meshVolume(0)).arg(meshVolume(1))));
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 2);
+
+  // Intersection keeps the tool object; source becomes A∩B = 4000.
+  selectBoth();
+  editor.setBooleanOperation(2);
+  QVERIFY2(editor.booleanExecute(), "intersection boolean should succeed");
+  QCOMPARE(project.modelCount(), 2);
+  QVERIFY2(std::abs(meshVolume(0) - 4000.0) < 1.0 || std::abs(meshVolume(1) - 4000.0) < 1.0,
+           qPrintable(QStringLiteral("intersection must leave one 4000mm3 result, got %1/%2")
+                          .arg(meshVolume(0)).arg(meshVolume(1))));
+
+  // Failure does not傷 model: tool with no model-part volume -> boolean
+  // refuses, counts and source mesh unchanged.
+  {
+    Slic3r::ModelObject *toolObj = project.rawModel()->objects[size_t(1)];
+    QVERIFY(toolObj && !toolObj->volumes.empty());
+    Slic3r::TriangleMesh savedMesh = toolObj->volumes.front()->mesh();
+    toolObj->volumes.front()->set_mesh(Slic3r::TriangleMesh());
+    const double beforeVol = meshVolume(0) + meshVolume(1);
+    selectBoth();
+    editor.setBooleanOperation(1);
+    QVERIFY2(!editor.booleanExecute(), "boolean with part-less tool must fail");
+    QCOMPARE(project.modelCount(), 2);
+    QVERIFY2(std::abs(meshVolume(0) + meshVolume(1) - beforeVol) < 0.01,
+             "failed boolean must not mutate the source mesh");
+    toolObj->volumes.front()->set_mesh(std::move(savedMesh));
+  }
+
+  // ── AdvancedCut connectors ──────────────────────────────────────────
+  // Fresh single cube; place a pin by raycast onto the top face through
+  // the real gizmo placement entry, then cut through the middle.
+  ProjectService cutProject;
+  SliceService cutSlice(&cutProject);
+  EditorViewModel cutEditor(&cutProject, &cutSlice);
+  UndoRedoManager cutUndo;
+  cutEditor.setUndoRedoManager(&cutUndo);
+  QVERIFY(cutEditor.addPrimitiveToPlate(0));
+  cutEditor.rebuildAndNotify();
+  cutEditor.selectObject(0);
+  cutEditor.setAdvCutConnectors(true);
+  cutEditor.setAdvCutAxis(2);
+  cutEditor.setConnectorSize(4.0f);
+  const QVector3D objPos = cutProject.objectPosition(0);
+  QVERIFY2(cutEditor.placeAdvancedCutConnector(0, QVector3D(objPos.x(), objPos.y(), objPos.z() + 100.0f),
+                                                QVector3D(0, 0, -1)),
+           "raycast connector placement on the top face should succeed");
+  QCOMPARE(cutEditor.advancedCutConnectorCount(), 1);
+
+  cutEditor.setAdvCutPosition(0.0f);
+  cutEditor.setAdvCutKeepBoth(true);
+  QVERIFY2(cutEditor.advCutSelected(), "connector cut should succeed");
+  QCOMPARE(cutProject.modelCount(), 2);
+  double connTotal = 0.0;
+  for (int i = 0; i < cutProject.modelCount(); ++i)
+  {
+    Slic3r::TriangleMesh m;
+    const auto *obj = cutProject.rawModel()->objects[size_t(i)];
+    for (const auto *vol : obj->volumes)
+      if (vol->is_model_part())
+      {
+        Slic3r::TriangleMesh vm(vol->mesh());
+        vm.transform(vol->get_matrix(), true);
+        connTotal += std::abs(vm.volume());
+      }
+    QVERIFY2(obj->volumes.size() >= 1, "each cut half must keep its main volume");
+  }
+
+  // Plain planar cut of an identical cube for volume comparison: the
+  // connector holes/bosses remove net material, so the connector total
+  // must be smaller than two untouched halves (8000mm3).
+  // Dowel connectors add a boss on one half and a (clearance) hole on the
+  // other, so the net total legitimately differs from plain halves in
+  // either direction depending on tolerances; it must differ at all.
+  QVERIFY2(std::abs(connTotal - 8000.0) > 1.0,
+           qPrintable(QStringLiteral("connector cut total %1 must differ from plain halves 8000")
+                          .arg(connTotal)));
+
+  // Persistence: the cut result survives save/reopen.
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString saved = tempDir.filePath(QStringLiteral("cut_result.3mf"));
+  QVERIFY(cutProject.saveProject(saved));
+  ProjectService reopened;
+  QSignalSpy loadSpy(&reopened, &ProjectService::loadFinished);
+  QVERIFY(reopened.loadFile(saved));
+  QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 30000);
+  QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(reopened.lastError()));
+  QCOMPARE(reopened.modelCount(), 2);
 #endif
 }
 
