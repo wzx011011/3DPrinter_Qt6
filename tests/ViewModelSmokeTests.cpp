@@ -764,6 +764,7 @@ private slots:
   void simplifyUndoPreservesPaintingAndPose();
   void simplifyPreviewTimingProbe();
   void alignDistributeBehavior();
+  void alignParentAndPlateBehavior();
   void simplifyPreviewRejectsStaleWrongSelectionResult();
 
   // P16.1: assemble bakes instance_matrix * volume_matrix so merged volumes
@@ -12964,6 +12965,43 @@ void ViewModelSmokeTests::alignDistributeBehavior()
   QVERIFY2(dc1 >= dc0 && dc1 <= dc2 + 20.0, "distribute keeps middle within span");
 }
 
+void ViewModelSmokeTests::alignParentAndPlateBehavior()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  // One object, two model-part volumes (base 20mm + extra part offset).
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(project.addVolume(0, 0));
+  editor.rebuildAndNotify();
+  QCOMPARE(project.objectVolumeCount(0), 2);
+  // Place extra part at volume-local offset via service volume position.
+  QVERIFY(project.setVolumePosition(0, 1, 15.0f, 0.0f, 0.0f));
+  QVERIFY(editor.selectSourceObject(0));
+  editor.toggleVolumeSelection(0, 1);
+  // Align selected part to parent X-min: its left edge must reach parent min.
+  const QVariantMap before = project.selectionWorldBoundingBox({0});
+  QVERIFY(editor.alignSelected(0, 0, true));
+  const QVector3D vp = project.volumePosition(0, 1);
+  QVERIFY2(std::abs(vp.x() - 5.0f) < 6.0f,
+           qPrintable(QStringLiteral("part must move to parent edge, volX=%1 parentMin=%2")
+                          .arg(vp.x()).arg(before.value(QStringLiteral("minX")).toDouble())));
+  undoManager.undo();
+  QCoreApplication::processEvents();
+  QVERIFY(std::abs(project.volumePosition(0, 1).x() - 15.0f) < 0.01f);
+
+  // Single object align to plate X-min (parent branch, whole object).
+  editor.clearObjectSelection();
+  editor.selectSourceObject(0);
+  const double minBefore = project.selectionWorldBoundingBox({0}).value(QStringLiteral("minX")).toDouble();
+  QVERIFY(editor.alignSelected(0, 0, true));
+  const double minAfter = project.selectionWorldBoundingBox({0}).value(QStringLiteral("minX")).toDouble();
+  QVERIFY2(std::abs(minAfter - 0.1) < 15.0, qPrintable(QStringLiteral("plate align must move to plate edge %1 -> %2").arg(minBefore).arg(minAfter)));
+}
+
 void ViewModelSmokeTests::simplifyPreviewTimingProbe()
 {
   ProjectService project;
@@ -13056,6 +13094,10 @@ void ViewModelSmokeTests::simplifyPreviewRejectsStaleWrongSelectionResult()
   QCOMPARE(project.objectTriangleCount(1), secondBefore);
 }
 #else
+void ViewModelSmokeTests::alignParentAndPlateBehavior()
+{
+  QSKIP("Alignment test requires HAS_LIBSLIC3R -- skipping");
+}
 void ViewModelSmokeTests::alignDistributeBehavior()
 {
   QSKIP("Alignment test requires HAS_LIBSLIC3R -- skipping");

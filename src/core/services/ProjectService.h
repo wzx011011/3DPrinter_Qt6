@@ -1181,6 +1181,15 @@ public:
   /// an empty map when libslic3r is unavailable or no object resolves.
   /// Backs scaleSelectionToFitBed (upstream Selection::get_bounding_box).
   QVariantMap selectionWorldBoundingBox(const QList<int> &objectIndices) const;
+  /// GL-frame bbox (minX/minY/minZ..) for one instance / one volume (-1=all).
+  QVariantMap instanceWorldBoundingBox(int objectIndex, int instanceIndex, int volumeIndex = -1) const;
+  /// GL position of one instance (first-instance proxy via objectPosition).
+  QVector3D instancePosition(int objectIndex, int instanceIndex) const;
+  bool setInstancePosition(int objectIndex, int instanceIndex, float x, float y, float z);
+  /// Plate GL box (minX..maxZ) for align-to-plate targets.
+  QVariantMap plateWorldBoundingBox(int plateIndex) const;
+  bool objectAutoDrop(int objectIndex) const;
+  bool objectIsCut(int objectIndex) const;
   /// Phase 237 (VIEW-06): export the current plate's sliced G-code plus the
   /// plate 3MF block into one zip named *.gcode.3mf (upstream
   /// Plater::export_gcode_3mf, Plater.cpp:11499-11573; the G-code entry

@@ -984,3 +984,84 @@ bool volumeInsideExtruderExact(const Slic3r::BuildVolume &buildVolume,
   return extruder0Based < int(inside.size()) && inside[size_t(extruder0Based)];
 }
 }
+
+QVariantMap ProjectService::instanceWorldBoundingBox(int objectIndex, int instanceIndex, int volumeIndex) const
+{
+  QVariantMap box;
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return box;
+  const auto *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || instanceIndex < 0 || size_t(instanceIndex) >= obj->instances.size())
+    return box;
+  const auto *inst = obj->instances[size_t(instanceIndex)];
+  if (!inst)
+    return box;
+  Slic3r::BoundingBoxf3 sb;
+  if (volumeIndex >= 0)
+  {
+    if (size_t(volumeIndex) >= obj->volumes.size() || !obj->volumes[size_t(volumeIndex)])
+      return box;
+    const auto *vol = obj->volumes[size_t(volumeIndex)];
+    sb = vol->mesh_for_extents().transformed_bounding_box(inst->get_transformation().get_matrix() * vol->get_matrix());
+  }
+  else
+    sb = obj->instance_bounding_box(size_t(instanceIndex));
+  if (!sb.defined)
+    return box;
+  box.insert(QStringLiteral("minX"), sb.min.x()); box.insert(QStringLiteral("maxX"), sb.max.x());
+  box.insert(QStringLiteral("minY"), sb.min.z()); box.insert(QStringLiteral("maxY"), sb.max.z());
+  box.insert(QStringLiteral("minZ"), -sb.max.y()); box.insert(QStringLiteral("maxZ"), -sb.min.y());
+  return box;
+}
+
+QVector3D ProjectService::instancePosition(int objectIndex, int instanceIndex) const
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return {};
+  const auto *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || instanceIndex < 0 || size_t(instanceIndex) >= obj->instances.size() || !obj->instances[size_t(instanceIndex)])
+    return {};
+  const auto off = obj->instances[size_t(instanceIndex)]->get_offset();
+  return QVector3D(float(off.x()), float(off.z()), float(-off.y()));
+}
+
+bool ProjectService::setInstancePosition(int objectIndex, int instanceIndex, float x, float y, float z)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return false;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || instanceIndex < 0 || size_t(instanceIndex) >= obj->instances.size() || !obj->instances[size_t(instanceIndex)])
+    return false;
+  obj->instances[size_t(instanceIndex)]->set_offset(Slic3r::Vec3d(x, -z, y));
+  obj->invalidate_bounding_box();
+  emit projectChanged();
+  return true;
+}
+
+QVariantMap ProjectService::plateWorldBoundingBox(int plateIndex) const
+{
+  QVariantMap box;
+  if (!m_plateList || plateIndex < 0)
+    return box;
+  const auto origin = m_plateList->computeOrigin(plateIndex, m_plateList->plateCols());
+  const double w = m_bedWidthMm, d = m_bedDepthMm;
+  box.insert(QStringLiteral("minX"), origin.x()); box.insert(QStringLiteral("maxX"), origin.x() + w);
+  box.insert(QStringLiteral("minY"), 0.0); box.insert(QStringLiteral("maxY"), 0.0);
+  box.insert(QStringLiteral("minZ"), -(origin.y() + d)); box.insert(QStringLiteral("maxZ"), -origin.y());
+  return box;
+}
+
+bool ProjectService::objectAutoDrop(int objectIndex) const
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])
+    return false;
+  return model_->objects[size_t(objectIndex)]->auto_drop;
+}
+
+bool ProjectService::objectIsCut(int objectIndex) const
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])
+    return false;
+  return model_->objects[size_t(objectIndex)]->is_cut();
+}
+
