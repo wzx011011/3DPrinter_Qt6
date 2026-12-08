@@ -85,6 +85,9 @@ public:
   Q_INVOKABLE QStringList defaultBedTypes() const;
 
   /// 获取指定预设的值映射（不存在则返回空）
+  /// AU-4: resolve a preset name through renamed_from aliases (exact current
+  /// name wins; multi-step chains followed). Unknown names return unchanged.
+  Q_INVOKABLE QString resolvePresetName(const QString &presetName) const;
   QHash<QString, QVariant> presetValues(const QString &presetName) const;
   /// 获取指定预设中单个 key 的值（不存在返回无效 QVariant）
   /// Q_INVOKABLE so the ConfigWizard can read per-preset temperatures.
@@ -260,6 +263,9 @@ private:
   QMap<int, QStringList> m_categoryPresets;
   /// 预设继承关系（预设名 → 父预设名）
   QMap<QString, QString> m_presetInherits;
+  /// AU-4: renamed_from alias map (old name -> current preset name), built
+  /// first-wins at load like upstream update_map_system_profile_renamed.
+  QMap<QString, QString> m_presetRenamedFrom;
   QMap<QString, PresetMetadata> m_presetMetadata;
   QMap<int, QString> m_selectedPresets;
   /// 已加载的厂商文件名集合（loadSingleVendor 去重，避免重复解析）
@@ -277,6 +283,7 @@ private:
   bool isValidCategory(int category) const;
   void registerPresetMetadata(const QString &name, int category, bool builtin, bool readOnly,
                               const QString &vendor = QString(), const QString &settingId = QString());
+  void registerRenamedFrom(const QString &presetName, const QStringList &aliases);
   void loadSelectedPresets();
   void updateSelectedPresetFallback(int category);
   static QString selectionSettingsKey(int category);

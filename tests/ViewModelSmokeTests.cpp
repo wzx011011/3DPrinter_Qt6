@@ -794,6 +794,7 @@ private slots:
   void brimEarsRectSelectionDragAndMultiInstance();
   void brimEarsRightClickAndWheelRadius();
   void brimEarsHoverPreviewLifecycle();
+  void presetRenamedFromAliasResolution();
   void i18nContextAlignmentResolvesRuntimeTranslations();
   void autoOrientUndoRestoresRotation();
   void orientAndFlattenRotateInstanceAndUndoRestoreWorldGeometry();
@@ -13603,6 +13604,117 @@ void ViewModelSmokeTests::brimEarsHoverPreviewLifecycle()
   QCOMPARE(undoManager.stack()->index(), undoBefore + 1);
 #else
   QSKIP("Brim ears hover requires HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::presetRenamedFromAliasResolution()
+{
+#ifdef HAS_LIBSLIC3R
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("RenamedFromAlias"));
+  ScopedSettingsSnapshot selectionSnapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  selectionSnapshot.clear();
+
+  const auto presetFilePath = [](const QString &name) {
+    // Mirrors PresetService::presetJsonFilePath + safePresetFileName.
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+        + QStringLiteral("/user/presets/filament/");
+    return dir + name + QStringLiteral("--") + digest + QStringLiteral(".json");
+  };
+  const auto addRenamedFrom = [&presetFilePath](const QString &name, const QString &aliases) {
+    QFile f(presetFilePath(name));
+    if (!f.open(QIODevice::ReadOnly))
+      return false;
+    QJsonParseError err;
+    QJsonObject root = QJsonDocument::fromJson(f.readAll(), &err).object();
+    f.close();
+    if (err.error != QJsonParseError::NoError)
+      return false;
+    root[QStringLiteral("renamed_from")] = aliases;
+    if (!f.open(QIODevice::WriteOnly))
+      return false;
+    f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    f.close();
+    return true;
+  };
+
+  // Seed user presets, then stamp renamed_from like a vendor sync would.
+  {
+    PresetService seed;
+    QHash<QString, QVariant> v1;
+    v1.insert(QStringLiteral("filament_flow_ratio"), 0.91);
+    QVERIFY(seed.createCustomPreset(PresetService::FilamentCat, QStringLiteral("Alias New"), v1));
+    QHash<QString, QVariant> v2;
+    v2.insert(QStringLiteral("filament_flow_ratio"), 0.92);
+    QVERIFY(seed.createCustomPreset(PresetService::FilamentCat, QStringLiteral("Alias Twin"), v2));
+    QHash<QString, QVariant> v3;
+    v3.insert(QStringLiteral("filament_flow_ratio"), 0.93);
+    QVERIFY(seed.createCustomPreset(PresetService::FilamentCat, QStringLiteral("Alias Old"), v3));
+    QHash<QString, QVariant> vbase;
+    vbase.insert(QStringLiteral("retraction_length"), 0.8);
+    QVERIFY(seed.createCustomPreset(PresetService::FilamentCat, QStringLiteral("Base Parent"), vbase));
+  }
+  QVERIFY(addRenamedFrom(QStringLiteral("Alias New"), QStringLiteral("Alias Old;Shared Old")));
+  QVERIFY(addRenamedFrom(QStringLiteral("Alias Twin"), QStringLiteral("Shared Old")));
+  QVERIFY(addRenamedFrom(QStringLiteral("Base Parent"), QStringLiteral("Base Old")));
+
+  PresetService preset;
+
+  // Current-name priority: the literal "Alias Old" preset wins over aliases.
+  QCOMPARE(preset.resolvePresetName(QStringLiteral("Alias Old")), QStringLiteral("Alias Old"));
+  QCOMPARE(preset.resolvePresetName(QStringLiteral("Alias New")), QStringLiteral("Alias New"));
+  // Alias resolution (second entry of the semicolon list included).
+  QCOMPARE(preset.resolvePresetName(QStringLiteral("Shared Old")), QStringLiteral("Alias New"));
+  // Conflict: first claim in load order (Alias New.json before Alias Twin.json) wins.
+  QVERIFY(preset.presetValues(QStringLiteral("Shared Old")).value(QStringLiteral("filament_flow_ratio")).toDouble() == 0.91);
+  // Unknown names pass through unresolved with empty values.
+  QCOMPARE(preset.resolvePresetName(QStringLiteral("Nope Missing")), QStringLiteral("Nope Missing"));
+  QVERIFY(preset.presetValues(QStringLiteral("Nope Missing")).isEmpty());
+  QVERIFY(!preset.hasPreset(QStringLiteral("Nope Missing")));
+  QVERIFY(preset.hasPreset(QStringLiteral("Alias New")));
+
+  // Selection by alias stores the canonical current name.
+  QVERIFY(preset.setSelectedPresetForCategory(PresetService::FilamentCat, QStringLiteral("Shared Old")));
+  QCOMPARE(preset.selectedPresetForCategory(PresetService::FilamentCat), QStringLiteral("Alias New"));
+
+  // Inheritance through an alias parent name merges the parent's values.
+  QVERIFY(preset.createCustomPreset(PresetService::FilamentCat, QStringLiteral("Alias Child"),
+                                    QHash<QString, QVariant>{{QStringLiteral("filament_flow_ratio"), 0.55}},
+                                    QStringLiteral("Base Old")));
+  QCOMPARE(preset.presetValue(QStringLiteral("Alias Child"), QStringLiteral("retraction_length")).toDouble(), 0.8);
+  QCOMPARE(preset.presetValue(QStringLiteral("Alias Child"), QStringLiteral("filament_flow_ratio")).toDouble(), 0.55);
+
+  // Saving through an alias writes the canonical preset (exact-name preset
+  // removed first so the alias is the only resolution path).
+  QVERIFY(preset.deletePreset(QStringLiteral("Alias Old")));
+  QCOMPARE(preset.resolvePresetName(QStringLiteral("Alias Old")), QStringLiteral("Alias New"));
+  QHash<QString, QVariant> saved = preset.presetValues(QStringLiteral("Alias New"));
+  saved.insert(QStringLiteral("filament_flow_ratio"), 0.99);
+  QVERIFY(preset.savePresetValues(QStringLiteral("Alias Old"), saved));
+  QCOMPARE(preset.presetValue(QStringLiteral("Alias New"), QStringLiteral("filament_flow_ratio")).toDouble(), 0.99);
+
+  // Round trip: a fresh service reloaded from disk keeps the alias behavior,
+  // and the user-preset file itself carries no renamed_from after a save.
+  {
+    PresetService reloaded;
+    // The save through the alias cleared renamed_from from the user file
+    // (upstream user-save semantics), so the alias no longer resolves —
+    // but the canonical preset and its saved values round-trip intact.
+    QCOMPARE(reloaded.resolvePresetName(QStringLiteral("Alias Old")), QStringLiteral("Alias Old"));
+    QCOMPARE(reloaded.presetValue(QStringLiteral("Alias New"), QStringLiteral("filament_flow_ratio")).toDouble(), 0.99);
+    QFile f(presetFilePath(QStringLiteral("Alias New")));
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    QVERIFY2(!root.contains(QStringLiteral("renamed_from")),
+             "user saves must clear renamed_from (upstream Preset.cpp:3310)");
+  }
+#else
+  QSKIP("Preset renamed_from alias resolution requires HAS_LIBSLIC3R");
 #endif
 }
 

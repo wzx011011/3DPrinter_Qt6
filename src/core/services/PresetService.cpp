@@ -17,6 +17,7 @@
 #include <cmath>
 #include "core/FlushVolCalculator.h"  // v5.12: flush matrix calc
 
+#include <libslic3r/Config.hpp>  // AU-4: unescape_strings_cstyle (renamed_from parsing)
 #include <libslic3r/PrintConfig.hpp>
 
 namespace
@@ -97,6 +98,7 @@ bool isUserPresetHeaderKey(const QString &key)
   return key == QStringLiteral("version") || key == QStringLiteral("name") ||
          key == QStringLiteral("from") || key == QStringLiteral("is_custom") ||
          key == QStringLiteral("type") || key == QStringLiteral("inherits") ||
+         key == QStringLiteral("renamed_from") ||
          key == QStringLiteral("setting_id") || key == QStringLiteral("vendor") ||
          key == QStringLiteral("readonly");
 }
@@ -402,7 +404,11 @@ bool PresetService::writePresetJsonFile(const QString &baseDir, int category, co
   if (!inherits.isEmpty())
     root[QStringLiteral("inherits")] = inherits;
   for (auto it = values.constBegin(); it != values.constEnd(); ++it)
+  {
+    if (it.key() == QStringLiteral("renamed_from"))
+      continue;  // AU-4: user saves clear renamed_from (upstream Preset.cpp:3310)
     root[it.key()] = QJsonValue::fromVariant(it.value());
+  }
 
   QSaveFile f(presetJsonFilePath(baseDir, category, name));
   if (!f.open(QIODevice::WriteOnly))
@@ -451,6 +457,35 @@ bool PresetService::removeUserPresetFile(int category, const QString &name) cons
   return legacyPath == path || !QFile::exists(legacyPath) || QFile::remove(legacyPath);
 }
 
+namespace {
+
+// AU-4: parse a preset file's "renamed_from" value with the upstream engine
+// parser (unescape_strings_cstyle: quoted/semicolon-separated C-style list,
+// PresetBundle.cpp:8485). A JSON array of strings is also accepted.
+QStringList parseRenamedFrom(const QJsonObject &root)
+{
+  const QJsonValue value = root.value(QStringLiteral("renamed_from"));
+  QStringList out;
+  if (value.isString())
+  {
+    std::vector<std::string> parsed;
+    if (!Slic3r::unescape_strings_cstyle(value.toString().toStdString(), parsed))
+      return out;
+    for (const std::string &one : parsed)
+      out.append(QString::fromUtf8(one).trimmed());
+  }
+  else if (value.isArray())
+  {
+    for (const QJsonValue &item : value.toArray())
+      if (item.isString() && !item.toString().trimmed().isEmpty())
+        out.append(item.toString().trimmed());
+  }
+  out.removeAll(QString());
+  return out;
+}
+
+}  // namespace
+
 bool PresetService::loadUserPresetJson(const QString &filePath, int category)
 {
   QFile f(filePath);
@@ -477,10 +512,49 @@ bool PresetService::loadUserPresetJson(const QString &filePath, int category)
 
   m_presetStore[name] = values;
   registerPresetMetadata(name, category, false, false);
+  registerRenamedFrom(name, parseRenamedFrom(root));
   const QString inherits = root.value(QStringLiteral("inherits")).toString();
   if (!inherits.isEmpty())
     m_presetInherits[name] = inherits;
   return true;
+}
+
+
+void PresetService::registerRenamedFrom(const QString &presetName, const QStringList &aliases)
+{
+  // Mirror PresetCollection::update_map_system_profile_renamed: first claim
+  // wins, later conflicts are dropped with an error (never overwrite).
+  for (const QString &alias : aliases)
+  {
+    if (alias.isEmpty() || alias == presetName)
+      continue;
+    if (m_presetRenamedFrom.contains(alias))
+    {
+      if (m_presetRenamedFrom.value(alias) != presetName)
+        qWarning("[Preset] preset \"%s\" was marked as renamed from \"%s\", though preset \"%s\" was marked as renamed from the same name; keeping the first.",
+                 qPrintable(presetName), qPrintable(alias),
+                 qPrintable(m_presetRenamedFrom.value(alias)));
+      continue;
+    }
+    m_presetRenamedFrom.insert(alias, presetName);
+  }
+}
+
+QString PresetService::resolvePresetName(const QString &presetName) const
+{
+  QString current = presetName;
+  QSet<QString> seen;
+  for (int step = 0; step < 32 && !seen.contains(current); ++step)
+  {
+    if (m_presetStore.contains(current))
+      return current;  // exact current name always wins (upstream find_preset)
+    seen.insert(current);
+    const auto it = m_presetRenamedFrom.constFind(current);
+    if (it == m_presetRenamedFrom.constEnd())
+      break;
+    current = it.value();
+  }
+  return m_presetStore.contains(current) ? current : presetName;
 }
 
 void PresetService::loadUserPresets()
@@ -876,6 +950,17 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
 
       m_presetStore[entry.name] = cleanValues;
       registerPresetMetadata(entry.name, category, true, true, vendorName);
+      {
+        QFile renamedFile(filePath);
+        if (renamedFile.open(QIODevice::ReadOnly))
+        {
+          QJsonParseError renamedErr;
+          const QJsonObject renamedRoot =
+              QJsonDocument::fromJson(renamedFile.readAll(), &renamedErr).object();
+          if (renamedErr.error == QJsonParseError::NoError)
+            registerRenamedFrom(entry.name, parseRenamedFrom(renamedRoot));
+        }
+      }
       // v5.15 (BEDTEX): remember the vendor directory so relative asset keys
       // like bed_texture can be resolved to absolute file paths (mirrors
       // upstream PresetUtils::system_printer_bed_texture's profiles-dir join).
@@ -952,14 +1037,15 @@ QString PresetService::selectedPrinterModel() const
 
 QString PresetService::bedTextureFileForPreset(const QString &presetName) const
 {
+  const QString resolvedPresetName = resolvePresetName(presetName);
   // v5.15 (BEDTEX): mirrors upstream Plater::set_bed_shape ->
   // PresetUtils::system_printer_bed_texture (Preset.cpp:3561-3571). The
   // machine preset links its machine_model JSON via the printer_model key;
   // that model JSON carries the bed_texture asset filename, resolved against
   // the vendor profile directory. Only .png/.svg files that exist are
   // returned (upstream update_logo_texture_filename validation).
-  const QString vendorDir = m_presetVendorDir.value(presetName);
-  const QHash<QString, QVariant> resolved = m_presetStore.value(presetName);
+  const QString vendorDir = m_presetVendorDir.value(resolvedPresetName);
+  const QHash<QString, QVariant> resolved = m_presetStore.value(resolvedPresetName);
   QString printerModel = resolved.value(QStringLiteral("printer_model")).toString();
   if (vendorDir.isEmpty() || printerModel.isEmpty()) {
     // Fallback for presets without a machine_model link: a direct relative
@@ -986,11 +1072,12 @@ QString PresetService::bedTextureFileForPreset(const QString &presetName) const
 
 QString PresetService::bedModelFileForPreset(const QString &presetName) const
 {
+  const QString resolvedPresetName = resolvePresetName(presetName);
   // v5.16 (BEDMODEL): mirrors the bed_texture resolution but for the
   // machine_model JSON's bed_model STL (upstream Bed3D::detect_type ->
   // PresetUtils::system_printer_bed_model path join).
-  const QString vendorDir = m_presetVendorDir.value(presetName);
-  const QHash<QString, QVariant> resolved = m_presetStore.value(presetName);
+  const QString vendorDir = m_presetVendorDir.value(resolvedPresetName);
+  const QHash<QString, QVariant> resolved = m_presetStore.value(resolvedPresetName);
   QString printerModel = resolved.value(QStringLiteral("printer_model")).toString();
   if (vendorDir.isEmpty() || printerModel.isEmpty())
     return {};
@@ -1011,9 +1098,10 @@ QString PresetService::bedModelFileForPreset(const QString &presetName) const
 
 bool PresetService::isBblVendorPreset(const QString &presetName) const
 {
+  const QString resolvedPresetName = resolvePresetName(presetName);
   // Upstream Tab.cpp:1817 gate: bed-type textures render only for the BBL
   // vendor; every other vendor uses the printer's own bed_texture image.
-  const QString vendorDir = m_presetVendorDir.value(presetName);
+  const QString vendorDir = m_presetVendorDir.value(resolvedPresetName);
   if (vendorDir.isEmpty())
     return false;
   const QString key = QFileInfo(vendorDir).fileName();
@@ -1022,11 +1110,12 @@ bool PresetService::isBblVendorPreset(const QString &presetName) const
 
 bool PresetService::printerSupportsWrappingDetection(const QString &presetName) const
 {
+  const QString resolvedPresetName = resolvePresetName(presetName);
   // Upstream DevPrinterConfigUtil::support_wrapping_detection(type_str)
   // reads resources/printers/<type_str>.json ["00.00.00.00"]
   // .support_wrapping_detection (DevConfigUtil.h). The Qt join key is the
   // device profile display_name, which equals the preset printer_model.
-  const QVariant rawModel = presetValue(presetName, QStringLiteral("printer_model"));
+  const QVariant rawModel = presetValue(resolvedPresetName, QStringLiteral("printer_model"));
   QString model;
   if (rawModel.typeId() == QMetaType::Type::QVariantList)
     model = rawModel.toList().value(0).toString();
@@ -1065,9 +1154,10 @@ bool PresetService::printerSupportsWrappingDetection(const QString &presetName) 
 
 bool PresetService::presetHasCaliLines(const QString &presetName) const
 {
+  const QString resolvedPresetName = resolvePresetName(presetName);
   // Upstream Preset::has_cali_lines (Preset.cpp:754-761): only specific BBL
   // machine model ids carry the calibration-line bed overlay.
-  const QHash<QString, QVariant> resolved = m_presetStore.value(presetName);
+  const QHash<QString, QVariant> resolved = m_presetStore.value(resolvedPresetName);
   const QString printerModel = resolved.value(QStringLiteral("printer_model")).toString();
   return printerModel == QStringLiteral("BL-P001")
       || printerModel == QStringLiteral("BL-P002")
@@ -1249,6 +1339,31 @@ QHash<QString, QVariant> PresetService::resolveInheritance(
       const QString candidate = fileDir.filePath(parentFileName);
       if (QFileInfo::exists(candidate))
         result = resolveInheritance(inherits, candidate, resolvedConfigs, inheritMap);
+      else
+      {
+        // AU-4: the parent preset may have been renamed (file renamed too);
+        // upstream resolves inherits through renamed_from (Preset.cpp:3047).
+        // Scan siblings for a name/alias match on a miss only.
+        const QStringList siblings =
+            fileDir.entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name);
+        for (const QString &sibling : siblings)
+        {
+          const QString siblingPath = fileDir.filePath(sibling);
+          QFile sf(siblingPath);
+          if (!sf.open(QIODevice::ReadOnly))
+            continue;
+          QJsonParseError perr;
+          const QJsonObject sroot = QJsonDocument::fromJson(sf.readAll(), &perr).object();
+          if (perr.error != QJsonParseError::NoError)
+            continue;
+          const QString siblingName = sroot.value(QStringLiteral("name")).toString();
+          if (siblingName == inherits || parseRenamedFrom(sroot).contains(inherits))
+          {
+            result = resolveInheritance(siblingName, siblingPath, resolvedConfigs, inheritMap);
+            break;
+          }
+        }
+      }
     }
   }
 
@@ -1374,13 +1489,14 @@ QString PresetService::defaultPresetForCategory(int category) const
 
 int PresetService::presetCategory(const QString &presetName) const
 {
-  const auto it = m_presetMetadata.constFind(presetName);
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  const auto it = m_presetMetadata.constFind(resolvedPresetName);
   if (it != m_presetMetadata.constEnd())
     return it->category;
 
   for (auto catIt = m_categoryPresets.constBegin(); catIt != m_categoryPresets.constEnd(); ++catIt)
   {
-    if (catIt.value().contains(presetName))
+    if (catIt.value().contains(resolvedPresetName))
       return catIt.key();
   }
   return -1;
@@ -1388,43 +1504,49 @@ int PresetService::presetCategory(const QString &presetName) const
 
 bool PresetService::isReadOnlyPreset(const QString &presetName) const
 {
-  const auto it = m_presetMetadata.constFind(presetName);
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  const auto it = m_presetMetadata.constFind(resolvedPresetName);
   if (it != m_presetMetadata.constEnd())
     return it->readOnly || it->builtin;
-  return m_builtinPresetNames.contains(presetName);
+  return m_builtinPresetNames.contains(resolvedPresetName);
 }
 
 bool PresetService::isUserPreset(const QString &presetName) const
 {
-  const auto it = m_presetMetadata.constFind(presetName);
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  const auto it = m_presetMetadata.constFind(resolvedPresetName);
   return it != m_presetMetadata.constEnd() && !it->builtin && !it->readOnly;
 }
 
 int PresetService::presetValueCount(const QString &presetName) const
 {
-  return m_presetStore.value(presetName).size();
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  return m_presetStore.value(resolvedPresetName).size();
 }
 
 QString PresetService::presetVendor(const QString &presetName) const
 {
-  const auto it = m_presetMetadata.constFind(presetName);
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  const auto it = m_presetMetadata.constFind(resolvedPresetName);
   return it == m_presetMetadata.constEnd() ? QString() : it->vendor;
 }
 
 QString PresetService::presetSettingId(const QString &presetName) const
 {
-  const auto it = m_presetMetadata.constFind(presetName);
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  const auto it = m_presetMetadata.constFind(resolvedPresetName);
   return it == m_presetMetadata.constEnd() ? QString() : it->settingId;
 }
 
 bool PresetService::setSelectedPresetForCategory(int category, const QString &presetName)
 {
-  if (!isValidCategory(category) || presetCategory(presetName) != category)
+  const QString resolvedName = resolvePresetName(presetName);
+  if (!isValidCategory(category) || presetCategory(resolvedName) != category)
     return false;
 
-  m_selectedPresets[category] = presetName;
+  m_selectedPresets[category] = resolvedName;
   QSettings settings;
-  settings.setValue(selectionSettingsKey(category), presetName);
+  settings.setValue(selectionSettingsKey(category), resolvedName);
   settings.sync();
   return true;
 }
@@ -1434,7 +1556,7 @@ QString PresetService::selectedPresetForCategory(int category) const
   if (!isValidCategory(category))
     return {};
 
-  const QString selected = m_selectedPresets.value(category);
+  const QString selected = resolvePresetName(m_selectedPresets.value(category));
   if (!selected.isEmpty() && presetCategory(selected) == category)
     return selected;
   return defaultPresetForCategory(category);
@@ -1735,24 +1857,27 @@ QStringList PresetService::bedTypesForPrinterModel(const QString &model) const
 
 QHash<QString, QVariant> PresetService::presetValues(const QString &presetName) const
 {
-  return m_presetStore.value(presetName);
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  return m_presetStore.value(resolvedPresetName);
 }
 
 QVariant PresetService::presetValue(const QString &presetName, const QString &key) const
 {
-  const auto &vals = m_presetStore.value(presetName);
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  const auto &vals = m_presetStore.value(resolvedPresetName);
   return vals.value(key);
 }
 
 bool PresetService::savePresetValues(const QString &presetName, const QHash<QString, QVariant> &values)
 {
-  if (!m_presetStore.contains(presetName) || isReadOnlyPreset(presetName))
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  if (!m_presetStore.contains(resolvedPresetName) || isReadOnlyPreset(resolvedPresetName))
     return false;
 
   // Persist first so a failed durable write cannot make memory diverge from disk.
-  if (!writeUserPresetFile(presetCategory(presetName), presetName, values))
+  if (!writeUserPresetFile(presetCategory(resolvedPresetName), resolvedPresetName, values))
     return false;
-  m_presetStore[presetName] = values;
+  m_presetStore[resolvedPresetName] = values;
   return true;
 }
 
@@ -1760,23 +1885,24 @@ bool PresetService::deriveUserPresetFrom(const QString &sourceName,
                                          const QString &newName,
                                          const QHash<QString, QVariant> &overrides)
 {
+  const QString resolvedPresetName = resolvePresetName(sourceName);
   // F1 (R1C-10): system presets are read-only for savePresetValues; a user
   // colour edit derives a durable "<name> (modified)" user preset carrying
   // the source values plus the overrides, registered into the category
   // enumeration so the lists and activeFilamentColours() see it.
-  if (!m_presetStore.contains(sourceName) || newName.isEmpty())
+  if (!m_presetStore.contains(resolvedPresetName) || newName.isEmpty())
     return false;
   if (m_presetStore.contains(newName))
     return false;
-  QHash<QString, QVariant> values = m_presetStore.value(sourceName);
+  QHash<QString, QVariant> values = m_presetStore.value(resolvedPresetName);
   for (auto it = overrides.constBegin(); it != overrides.constEnd(); ++it)
     values.insert(it.key(), it.value());
-  const int category = presetCategory(sourceName);
+  const int category = presetCategory(resolvedPresetName);
   if (!writeUserPresetFile(category, newName, values))
     return false;
   m_presetStore[newName] = values;
   registerPresetMetadata(newName, category, false, false);
-  const QString inherits = m_presetInherits.value(sourceName);
+  const QString inherits = m_presetInherits.value(resolvedPresetName);
   if (!inherits.isEmpty())
     m_presetInherits[newName] = inherits;
   m_categoryPresets[category].append(newName);
@@ -1785,7 +1911,8 @@ bool PresetService::deriveUserPresetFrom(const QString &sourceName,
 
 bool PresetService::hasPreset(const QString &presetName) const
 {
-  return m_presetStore.contains(presetName);
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  return m_presetStore.contains(resolvedPresetName);
 }
 
 // v2.4 IO-04: 导出预设包（JSON 格式，简化版）
@@ -2407,8 +2534,10 @@ int PresetService::importBundleIni(const QString &dirPath)
 QVariantList PresetService::comparePresets(const QString &presetA, const QString &presetB) const
 {
   QVariantList result;
-  const auto itA = m_presetStore.constFind(presetA);
-  const auto itB = m_presetStore.constFind(presetB);
+  const QString resolvedA = resolvePresetName(presetA);
+  const QString resolvedB = resolvePresetName(presetB);
+  const auto itA = m_presetStore.constFind(resolvedA);
+  const auto itB = m_presetStore.constFind(resolvedB);
   if (itA == m_presetStore.constEnd() || itB == m_presetStore.constEnd())
   {
     qWarning("[Preset] comparePresets: missing preset A=%s B=%s",
@@ -2470,7 +2599,7 @@ bool PresetService::createCustomPreset(int category, const QString &name,
   // values already carry its full resolved chain (resolveInheritance output
   // captured at vendor-load time), so overlaying `values` on top reproduces
   // upstream Preset inheritance semantics at creation.
-  const QString parent = inherits.trimmed();
+  const QString parent = resolvePresetName(inherits.trimmed());
   if (!parent.isEmpty())
   {
     if (!m_presetStore.contains(parent) || presetCategory(parent) != category)
@@ -2636,21 +2765,30 @@ bool PresetService::mergePresetValues(const QString &presetName, const QHash<QSt
 
 bool PresetService::deletePreset(const QString &presetName)
 {
-  if (!m_presetStore.contains(presetName) || isReadOnlyPreset(presetName))
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  if (!m_presetStore.contains(resolvedPresetName) || isReadOnlyPreset(resolvedPresetName))
     return false;
 
-  const int category = presetCategory(presetName);
-  if (hasPresetChildren(presetName))
+  const int category = presetCategory(resolvedPresetName);
+  if (hasPresetChildren(resolvedPresetName))
     return false;
-  if (!removeUserPresetFile(category, presetName))
+  if (!removeUserPresetFile(category, resolvedPresetName))
     return false;
-  m_presetStore.remove(presetName);
-  m_presetMetadata.remove(presetName);
-  m_builtinPresetNames.remove(presetName);
-  m_presetInherits.remove(presetName);
+  m_presetStore.remove(resolvedPresetName);
+  m_presetMetadata.remove(resolvedPresetName);
+  m_builtinPresetNames.remove(resolvedPresetName);
+  m_presetInherits.remove(resolvedPresetName);
   // 从所有分类中移除
   for (auto it = m_categoryPresets.begin(); it != m_categoryPresets.end(); ++it)
-    it->removeAll(presetName);
+    it->removeAll(resolvedPresetName);
+  // AU-4: drop aliases pointing at the deleted preset (and its own alias keys).
+  for (auto it = m_presetRenamedFrom.begin(); it != m_presetRenamedFrom.end();)
+  {
+    if (it.value() == resolvedPresetName)
+      it = m_presetRenamedFrom.erase(it);
+    else
+      ++it;
+  }
   updateSelectedPresetFallback(category);
   if (isValidCategory(category))
   {
@@ -2663,47 +2801,58 @@ bool PresetService::deletePreset(const QString &presetName)
 
 bool PresetService::renamePreset(const QString &oldName, const QString &newName)
 {
+  const QString resolvedOldName = resolvePresetName(oldName);
   // 内置预设和不存在预设不可重命名
-  if (!m_presetStore.contains(oldName) || isReadOnlyPreset(oldName))
+  if (!m_presetStore.contains(resolvedOldName) || isReadOnlyPreset(resolvedOldName))
     return false;
   const QString trimmedNewName = newName.trimmed();
   if (trimmedNewName.isEmpty() || m_presetStore.contains(trimmedNewName))
     return false;
 
-  const int category = presetCategory(oldName);
+  const int category = presetCategory(resolvedOldName);
+  // AU-4: aliases of the renamed preset follow it to the new name.
   // A rename would otherwise leave child JSON files pointing at an absent
   // parent. Keep the tree valid until child-rename propagation is explicit.
-  if (hasPresetChildren(oldName))
+  if (hasPresetChildren(resolvedOldName))
     return false;
-  const QHash<QString, QVariant> values = m_presetStore.value(oldName);
-  const QString inherits = m_presetInherits.value(oldName);
+  const QHash<QString, QVariant> values = m_presetStore.value(resolvedOldName);
+  const QString inherits = m_presetInherits.value(resolvedOldName);
   // Write the replacement first. If deleting the old file fails, remove the
   // replacement and leave the in-memory identity unchanged.
   if (!writePresetJsonFile(userPresetDirResolved(), category, trimmedNewName, values, inherits))
     return false;
-  if (!removeUserPresetFile(category, oldName))
+  if (!removeUserPresetFile(category, resolvedOldName))
   {
     removeUserPresetFile(category, trimmedNewName);
     return false;
   }
 
   // 移动预设值
-  m_presetStore.insert(trimmedNewName, m_presetStore.take(oldName));
-  if (m_presetMetadata.contains(oldName))
-    m_presetMetadata.insert(trimmedNewName, m_presetMetadata.take(oldName));
-  if (m_presetInherits.contains(oldName))
-    m_presetInherits.insert(trimmedNewName, m_presetInherits.take(oldName));
+  m_presetStore.insert(trimmedNewName, m_presetStore.take(resolvedOldName));
+  if (m_presetMetadata.contains(resolvedOldName))
+    m_presetMetadata.insert(trimmedNewName, m_presetMetadata.take(resolvedOldName));
+  if (m_presetInherits.contains(resolvedOldName))
+    m_presetInherits.insert(trimmedNewName, m_presetInherits.take(resolvedOldName));
   // 更新分类列表中的名称
   for (auto it = m_categoryPresets.begin(); it != m_categoryPresets.end(); ++it)
   {
     for (int i = 0; i < it->size(); ++i)
     {
-      if (it->at(i) == oldName)
+      if (it->at(i) == resolvedOldName)
         (*it)[i] = trimmedNewName;
     }
   }
-  if (isValidCategory(category) && m_selectedPresets.value(category) == oldName)
+  if (isValidCategory(category) && m_selectedPresets.value(category) == resolvedOldName)
     setSelectedPresetForCategory(category, trimmedNewName);
+  for (auto it = m_presetRenamedFrom.begin(); it != m_presetRenamedFrom.end();)
+  {
+    if (it.value() == resolvedOldName)
+      it.value() = trimmedNewName;
+    if (it.key() == resolvedOldName)
+      it = m_presetRenamedFrom.erase(it);
+    else
+      ++it;
+  }
   return true;
 }
 
