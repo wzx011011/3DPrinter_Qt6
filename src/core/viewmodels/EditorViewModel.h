@@ -1901,6 +1901,7 @@ private:
   bool dispatchArrangeJob(std::unique_ptr<PendingArrange> pending);
   void onArrangeFinished();
   void onGcode3mfExportFinished(bool success, const QString &filePath, const QString &error);
+  void onProject3mfExportFinished(bool success, const QString &filePath, const QString &error);
   bool dispatchGcode3mfExport(int plateIndex, const QString &targetPath);
   void setArranging(bool value);
 public:
@@ -2076,7 +2077,13 @@ public:
   Q_INVOKABLE bool requestExportGcode3mf(const QString &targetPath);
   /// AU-gcode3mf: all-plates sliced-file archive (upstream export_all=true).
   Q_INVOKABLE bool requestExportGcode3mfAll(const QString &targetPath);
+  /// AU-gcode3mf follow-up: ordinary project 3MF pure export
+  /// (upstream export_3mf_copy); never touches project identity/dirty.
+  Q_INVOKABLE bool requestExportProject3mfCopy(const QString &targetPath);
+  Q_INVOKABLE void cancelExportProject3mf();
+  Q_PROPERTY(bool project3mfExporting READ project3mfExporting NOTIFY project3mfExportingChanged)
   bool gcode3mfExporting() const { return m_gcode3mfExporting; }
+  bool project3mfExporting() const { return m_project3mfExporting; }
   Q_INVOKABLE void cancelExportGcode3mf();
   Q_PROPERTY(bool gcode3mfExporting READ gcode3mfExporting NOTIFY gcode3mfExportingChanged)
   // Phase 236 (DLG-03): RecenterDialog plumbing (upstream
@@ -2364,6 +2371,7 @@ signals:
   void sceneTopologyChanged();
   void busyStateChanged();
   void gcode3mfExportingChanged();
+  void project3mfExportingChanged();
   void paintDataChanged();
   // Phase B fine-grained domain signals replacing catch-all NOTIFY stateChanged.
   void workspaceStatusChanged();
@@ -2753,6 +2761,7 @@ private:
   bool m_arranging = false;
   bool m_exporting = false;
   bool m_gcode3mfExporting = false;  // AU-gcode3mf async sliced-file write
+  bool m_project3mfExporting = false;  // AU-gcode3mf follow-up: project copy export
   //@}
   // AU-1: in-flight background arrangement (single flight). The job holds
   // polygon copies + a full-model signature; computeArrangeJob runs on a

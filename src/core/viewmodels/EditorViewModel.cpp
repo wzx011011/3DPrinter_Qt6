@@ -1139,6 +1139,8 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
   // selection clusters together.
   connect(projectService_, &ProjectService::gcode3mfExportFinished, this,
           &EditorViewModel::onGcode3mfExportFinished);
+  connect(projectService_, &ProjectService::project3mfExportFinished, this,
+          &EditorViewModel::onProject3mfExportFinished);
 
   connect(projectService_, &ProjectService::plateSelectionChanged, this, [this]()
           {

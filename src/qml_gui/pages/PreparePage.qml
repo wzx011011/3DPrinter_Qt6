@@ -615,9 +615,16 @@ Item {
             text: qsTr("取消导出")
             compact: true
             cxStyle: CxButton.Style.Secondary
-            visible: root.editorVm && root.editorVm.gcode3mfExporting
+            visible: root.editorVm && (root.editorVm.gcode3mfExporting || root.editorVm.project3mfExporting)
             z: 96
-            onClicked: if (root.editorVm) root.editorVm.cancelExportGcode3mf()
+            onClicked: {
+                if (!root.editorVm)
+                    return
+                if (root.editorVm.gcode3mfExporting)
+                    root.editorVm.cancelExportGcode3mf()
+                else
+                    root.editorVm.cancelExportProject3mf()
+            }
         }
 
         // ── 视口告警覆盖层（对齐上游 EWarning / Plater::_set_warning_notification）──

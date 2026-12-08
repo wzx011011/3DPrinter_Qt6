@@ -1115,6 +1115,14 @@ private:
                               std::shared_ptr<OWzx::ProjectInternal::ProjectSavePayload> &outPayload, QString &error);
 public:
   Q_INVOKABLE void cancelGcode3mfExport();
+  /// AU-gcode3mf follow-up: ordinary project 3MF pure export (upstream
+  /// Plater::export_3mf_copy semantics: Silence|SplitModel|ShareMesh, no
+  /// FullPathSources, no project bookkeeping — current path, dirty state
+  /// and saved baseline are untouched). Async from a GUI snapshot;
+  /// completion via project3mfExportFinished, cancellable.
+  Q_INVOKABLE bool exportProject3mfCopyAsync(const QString &destPath);
+  Q_INVOKABLE void cancelProject3mfExport();
+  Q_INVOKABLE bool isExportingProject3mf() const { return m_exportingProject3mf; }
   Q_INVOKABLE bool isExportingGcode3mf() const { return m_exportingGcode3mf; }
   /// 加载项目元数据（对齐上游 Plater::load_project，Mock 模式从 JSON 恢复）
   Q_INVOKABLE bool loadProject(const QString &filePath);
@@ -1265,6 +1273,8 @@ signals:
   /// currentProjectPath_ / projectName_) and emitted projectChanged.
   void saveFinished(bool success, const QString &filePath, const QString &error);
   void gcode3mfExportFinished(bool success, const QString &filePath, const QString &error);
+  void project3mfExportFinished(bool success, const QString &filePath, const QString &error);
+  void project3mfExportingChanged();
   void gcode3mfExportingChanged();
   /// U8: async auto-backup snapshot settled (writeProjectSnapshotAsync).
   /// Emitted on the GUI thread; error carries the failure reason (empty on
@@ -1352,6 +1362,8 @@ private:
   bool saving_ = false;
   bool m_exportingGcode3mf = false;
   std::shared_ptr<std::atomic_bool> m_gcode3mfCancel;
+  bool m_exportingProject3mf = false;
+  std::shared_ptr<std::atomic_bool> m_project3mfCancel;
   bool m_lastImportMergedIntoScene = false;
   /// R-P0.4: OWzx plate filament-state sidecar shared by saveProject and
   /// saveProjectAs so every save path writes the identical project payload.

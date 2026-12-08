@@ -276,6 +276,56 @@ void EditorViewModel::cancelExportGcode3mf()
     projectService_->cancelGcode3mfExport();
 }
 
+
+// AU-gcode3mf follow-up: ordinary project 3MF pure export (upstream
+// Plater::export_3mf_copy). Async via the service snapshot/worker; project
+// identity, dirty baseline and recents are untouched by construction.
+bool EditorViewModel::requestExportProject3mfCopy(const QString &targetPath)
+{
+  if (!projectService_ || m_project3mfExporting || m_gcode3mfExporting)
+    return false;
+  if (projectService_->modelCount() == 0)
+  {
+    statusText_ = exportActionHint();
+    emit stateChanged();
+    return false;
+  }
+  QUrl url(targetPath);
+  QString localPath = url.isLocalFile() ? url.toLocalFile() : targetPath;
+  if (localPath.isEmpty())
+    return false;
+  if (!localPath.endsWith(QStringLiteral(".3mf"), Qt::CaseInsensitive))
+    localPath += QStringLiteral(".3mf");
+  if (!projectService_->exportProject3mfCopyAsync(localPath))
+  {
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  m_project3mfExporting = true;
+  emit project3mfExportingChanged();
+  statusText_ = tr("Exporting project 3MF: %1").arg(QFileInfo(localPath).fileName());
+  emit stateChanged();
+  return true;
+}
+
+void EditorViewModel::cancelExportProject3mf()
+{
+  if (projectService_)
+    projectService_->cancelProject3mfExport();
+}
+
+void EditorViewModel::onProject3mfExportFinished(bool success, const QString &filePath,
+                                                 const QString &error)
+{
+  m_project3mfExporting = false;
+  emit project3mfExportingChanged();
+  statusText_ = success
+      ? tr("Project 3MF exported: %1").arg(QFileInfo(filePath).fileName())
+      : (error.isEmpty() ? projectService_->lastError() : error);
+  emit stateChanged();
+}
+
 void EditorViewModel::onGcode3mfExportFinished(bool success, const QString &filePath,
                                                const QString &error)
 {

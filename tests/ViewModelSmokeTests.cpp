@@ -796,6 +796,7 @@ private slots:
   void brimEarsHoverPreviewLifecycle();
   void presetRenamedFromAliasResolution();
   void gcode3mfAllPlatesArchiveAndFailureSemantics();
+  void project3mfCopyExportPreservesIdentity();
   void projectDirtyDerivesFromUndoAndPresetState();
   void i18nContextAlignmentResolvesRuntimeTranslations();
   void autoOrientUndoRestoresRotation();
@@ -14018,6 +14019,104 @@ void ViewModelSmokeTests::gcode3mfAllPlatesArchiveAndFailureSemantics()
   }
 #else
   QSKIP("All-plates G-code 3MF requires HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::project3mfCopyExportPreservesIdentity()
+{
+#ifdef HAS_LIBSLIC3R
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("Project3mfCopyExport"));
+
+  PresetService preset;
+  ProjectService project;
+  ConfigViewModel config(&preset, &project);
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  ProjectViewModel vm;
+  vm.setProjectService(&project);
+  connect(&project, &ProjectService::projectChanged, &vm, [&vm]() { vm.markDirty(); });
+  connect(undoManager.stack(), &QUndoStack::indexChanged, &vm, [&vm]() { vm.markDirty(); });
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPlate());
+  QVERIFY(editor.setCurrentPlateIndex(1));
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  QVERIFY(project.renameObject(0, QStringLiteral("KeepMe3mf")));
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString pathA = tempDir.filePath(QStringLiteral("identity.3mf"));
+  vm.saveProjectAs(pathA);  // bookkeeping baseline (no file written)
+  QVERIFY(!vm.isDirty());
+
+  // A real edit after the baseline: dirty must survive the copy export.
+  QVERIFY(project.appendObjectBrimPoint(0, 1.0f, 2.0f, -10.0f, 3.0f));
+  QTRY_VERIFY_WITH_TIMEOUT(vm.isDirty(), 5000);
+
+  QSignalSpy finishedSpy(&project, &ProjectService::project3mfExportFinished);
+  QVERIFY(finishedSpy.isValid());
+  const QString destB = tempDir.filePath(QStringLiteral("copy.3mf"));
+  QVERIFY(editor.requestExportProject3mfCopy(destB));
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0, 60000);
+  QVERIFY2(finishedSpy.takeFirst().at(0).toBool(), "project copy export must succeed");
+  QVERIFY(QFileInfo::exists(destB));
+
+  // Identity + dirty baseline untouched by the pure export.
+  QCOMPARE(vm.currentProjectPath(), pathA);
+  QVERIFY2(vm.isDirty(), "copy export must not clean the dirty baseline");
+  QCOMPARE(project.objectBrimPointCount(0), 1);
+
+  // Re-read: objects, rename, plates and brim point all round-trip.
+  {
+    ProjectService reload;
+    QSignalSpy loadSpy(&reload, &ProjectService::loadFinished);
+    QVERIFY(reload.loadFile(destB));
+    QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+    QVERIFY(loadSpy.takeFirst().at(0).toBool());
+    QVERIFY2(reload.objectNames().contains(QStringLiteral("KeepMe3mf")),
+             "renamed object must round-trip through the copy export");
+    QCOMPARE(reload.plateCount(), 2);
+    QCOMPARE(reload.objectBrimPointCount(0), 1);
+  }
+
+  // Failure: unwritable destination reports failure, leaves nothing, and
+  // identity/dirty are untouched.
+  const QString badDest = tempDir.filePath(QStringLiteral("no_such_dir/out.3mf"));
+  QVERIFY(editor.requestExportProject3mfCopy(badDest));
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0, 60000);
+  QVERIFY(!finishedSpy.takeFirst().at(0).toBool());
+  QVERIFY(!QFileInfo::exists(badDest));
+  QVERIFY(!QFileInfo::exists(badDest + QStringLiteral(".tmp")));
+  QCOMPARE(vm.currentProjectPath(), pathA);
+  QVERIFY(vm.isDirty());
+
+  // Cancel: either a complete valid archive or nothing at all.
+  const QString cancelDest = tempDir.filePath(QStringLiteral("cancel.3mf"));
+  QVERIFY(editor.requestExportProject3mfCopy(cancelDest));
+  editor.cancelExportProject3mf();
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0, 60000);
+  const bool cancelOk = finishedSpy.takeFirst().at(0).toBool();
+  if (cancelOk)
+  {
+    mz_zip_archive verify;
+    mz_zip_zero_struct(&verify);
+    QVERIFY(Slic3r::open_zip_reader(&verify, QDir::toNativeSeparators(cancelDest).toStdString()));
+    Slic3r::close_zip_reader(&verify);
+  }
+  else
+  {
+    QVERIFY2(!QFileInfo::exists(cancelDest), "cancelled copy export must not leave a partial archive");
+    QVERIFY2(!QFileInfo::exists(cancelDest + QStringLiteral(".tmp")),
+             "cancelled copy export must clean its temp staging file");
+  }
+  QCOMPARE(vm.currentProjectPath(), pathA);
+#else
+  QSKIP("Project 3MF copy export requires HAS_LIBSLIC3R");
 #endif
 }
 

@@ -358,6 +358,24 @@ ApplicationWindow {
         }
     }
 
+    // AU-gcode3mf follow-up: ordinary project 3MF pure export dialog
+    // (upstream "Export Generic 3MF" menu semantics via export_3mf_copy:
+    // archives the whole project without becoming the project file).
+    CxDialogHost {
+        id: exportProject3mfDialog
+        deferredGate: root.dialogsReady
+        sourceComponent: FileDialog {
+        title: qsTr("导出项目 3MF")
+        fileMode: FileDialog.SaveFile
+        nameFilters: [qsTr("项目文件 (*.3mf)")]
+        defaultSuffix: "3mf"
+        onAccepted: {
+            if (Backend.editorViewModel)
+                Backend.editorViewModel.requestExportProject3mfCopy(selectedFile.toString())
+        }
+        }
+    }
+
     // Latency 跟踪迁移：endLatency 在 currentPage 改变后触发
     // (替代旧 onFrameSwapped + pendingSwitchTargetPage 逻辑 — Pitfall 3)
     CxDialogHost {
@@ -1081,6 +1099,9 @@ ApplicationWindow {
                     root.gcode3mfExportAll = false
                     exportGcode3mfDialog.setProp("currentFile", defaultSlicedFileUrl())
                     exportGcode3mfDialog.open()
+                }
+                onExportProject3mfRequested: {
+                    exportProject3mfDialog.open()
                 }
                 onExportAllGcode3mfRequested: {
                     root.gcode3mfExportAll = true

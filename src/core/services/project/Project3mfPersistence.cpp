@@ -299,9 +299,9 @@ bool ProjectService::exportGcode3mf(int plateIndex, const QString &destPath,
 bool ProjectService::exportGcode3mfAsync(int plateIndex, const QString &destPath,
                                          const QMap<int, QString> &gcodeByPlate)
 {
-  if (m_exportingGcode3mf)
+  if (m_exportingGcode3mf || m_exportingProject3mf)
   {
-    lastError_ = tr("Sliced-file export already in progress");
+    lastError_ = tr("3MF export already in progress");
     return false;
   }
   auto payload = std::make_shared<ProjectSavePayload>();
@@ -1791,4 +1791,94 @@ bool ProjectService::loadProject(const QString &filePath)
   emit loadingChanged();
   emit loadFinished(true, filePath);
   return true;
+}
+
+// AU-gcode3mf follow-up: ordinary project 3MF pure export
+// (Plater::export_3mf_copy, Plater.cpp:19742): Silence|SplitModel|ShareMesh
+// (never FullPathSources — a copy is for sharing, those are paths on this
+// machine), design-info normalized on the payload copy only, and NO
+// project bookkeeping (identity, dirty baseline and recents untouched).
+bool ProjectService::exportProject3mfCopyAsync(const QString &destPath)
+{
+  if (destPath.isEmpty())
+  {
+    lastError_ = tr("Export path is empty");
+    return false;
+  }
+  if (!model_)
+  {
+    lastError_ = tr("No model to export");
+    return false;
+  }
+  if (m_exportingGcode3mf || m_exportingProject3mf)
+  {
+    lastError_ = tr("3MF export already in progress");
+    return false;
+  }
+  auto payload = std::make_shared<OWzx::ProjectInternal::ProjectSavePayload>();
+  if (!buildProjectSavePayload(model_, m_plateList.get(), m_projectConfigOverlay,
+                               m_projectEmbeddedPresets, destPath, *payload))
+    return false;
+  payload->params.strategy = static_cast<Slic3r::SaveStrategy>(
+      static_cast<unsigned int>(Slic3r::SaveStrategy::Silence)
+      | static_cast<unsigned int>(Slic3r::SaveStrategy::SplitModel)
+      | static_cast<unsigned int>(Slic3r::SaveStrategy::ShareMesh));
+  if (payload->modelCopy && !payload->modelCopy->design_info)
+    payload->modelCopy->design_info = std::make_shared<Slic3r::ModelDesignInfo>();
+  auto cancel = std::make_shared<std::atomic_bool>(false);
+  payload->params.proFn = [cancel](int /*stage*/, int /*current*/, int /*total*/, bool &cbCancel) {
+    if (cancel->load())
+      cbCancel = true;
+  };
+  m_project3mfCancel = cancel;
+  m_exportingProject3mf = true;
+  emit project3mfExportingChanged();
+
+  const QPointer<ProjectService> receiver(this);
+  (void)QtConcurrent::run([receiver, payload, destPath, cancel]() {
+    QString errText;
+    bool ok = false;
+    try
+    {
+      ok = runStoreBbs3mf(*payload, errText);
+    }
+    catch (const std::exception &ex)
+    {
+      ok = false;
+      errText = ProjectService::tr("3MF 保存异常: %1").arg(QString::fromLatin1(ex.what()));
+    }
+    catch (...)
+    {
+      ok = false;
+      errText = ProjectService::tr("3MF 保存异常");
+    }
+    if (cancel->load())
+    {
+      ok = false;
+      errText = ProjectService::tr("Project 3MF export cancelled");
+    }
+    if (!ok)
+      QFile::remove(destPath + QStringLiteral(".tmp"));
+    if (!receiver)
+      return;
+    QMetaObject::invokeMethod(receiver, [receiver, ok, destPath, errText]() {
+      if (!receiver)
+        return;
+      receiver->m_exportingProject3mf = false;
+      receiver->m_project3mfCancel.reset();
+      emit receiver->project3mfExportingChanged();
+      if (!ok)
+        receiver->lastError_ = errText;
+      else
+        receiver->lastError_.clear();
+      emit receiver->project3mfExportFinished(ok, destPath, errText);
+    }, Qt::QueuedConnection);
+  });
+  return true;
+}
+
+void ProjectService::cancelProject3mfExport()
+{
+  if (m_project3mfCancel)
+    m_project3mfCancel->store(true);
 }

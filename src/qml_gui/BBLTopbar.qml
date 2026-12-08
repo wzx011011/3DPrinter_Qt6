@@ -49,6 +49,7 @@ Item {
     signal exportAllGcodeRequested()
     signal exportProjectRequested()
     signal exportAllGcode3mfRequested()
+    signal exportProject3mfRequested()
     signal exportModelRequested()
     // RG-R1-03/06: one STL per object (upstream "Export all objects as
     // STLs...", GUI_Factories export menu) — FolderDialog lives in main.qml.
@@ -1135,6 +1136,11 @@ Item {
                 enabled: Backend.canExport
                 text: qsTr("导出全部盘切片文件 (.gcode.3mf)")
                 onTriggered: root.exportAllGcode3mfRequested()
+            }
+            CxMenuItem {
+                enabled: Backend.canExport
+                text: qsTr("导出项目 3MF...")
+                onTriggered: root.exportProject3mfRequested()
             }
             CxMenuItem {
                 enabled: Backend.canExport
