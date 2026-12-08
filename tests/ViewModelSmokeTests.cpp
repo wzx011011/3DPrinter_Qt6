@@ -11480,100 +11480,172 @@ void ViewModelSmokeTests::meshBooleanAndCutConnectorsFullFlow()
   UndoRedoManager undo;
   editor.setUndoRedoManager(&undo);
 
-  const auto meshVolume = [&project](int objectIndex) {
+  const auto volumeOf = [](const Slic3r::ModelVolume *vol) {
+    Slic3r::TriangleMesh m(vol->mesh());
+    m.transform(vol->get_matrix(), true);
+    return std::abs(m.volume());
+  };
+  const auto meshVolume = [&project, &volumeOf](int objectIndex) {
     const Slic3r::ModelObject *obj = project.rawModel()->objects[size_t(objectIndex)];
     double total = 0.0;
     for (const auto *vol : obj->volumes)
-    {
-      if (!vol->is_model_part())
-        continue;
-      Slic3r::TriangleMesh m(vol->mesh());
-      m.transform(vol->get_matrix(), true);
-      total += std::abs(m.volume());
-    }
+      if (vol->is_model_part())
+        total += volumeOf(vol);
     return total;
   };
 
-  // Two 20mm cubes overlapping in x by half (volumes 8000 each, overlap 4000).
+  // Source: primitive cube (vol0, 8000mm3 local) + a second small volume
+  // (vol1) that boolean ops must never touch; two instances.
   QVERIFY(project.addPrimitiveToPlate(0) >= 0);
   QVERIFY(project.addPrimitiveToPlate(0) >= 0);
   QCOMPARE(project.modelCount(), 2);
-  QVERIFY(project.setObjectPosition(0, 0.f, 0.f, 0.f));
-  QVERIFY(project.setObjectPosition(1, 10.f, 0.f, 0.f));
-  const double volA = meshVolume(0);
-  const double volB = meshVolume(1);
-  QVERIFY2(std::abs(volA - 8000.0) < 1.0 && std::abs(volB - 8000.0) < 1.0,
-           qPrintable(QStringLiteral("primitive cubes expected 8000mm3, got %1/%2").arg(volA).arg(volB)));
+  // toggleObjectSelection makes the toggled object primary (booleanExecute
+  // treats primary as source), so the prepared source is objects[1] and
+  // the scaled tool is objects[0].
+  Slic3r::ModelObject *srcObj = project.rawModel()->objects[1];
+  QCOMPARE(int(srcObj->volumes.size()), 1);
+  srcObj->volumes[0]->set_material_id("7");
+  srcObj->volumes[0]->config.set_key_value("layer_height", new Slic3r::ConfigOptionFloat(0.12));
+  {
+    Slic3r::TriangleMesh small(Slic3r::its_make_cube(5., 5., 5.));
+    Slic3r::ModelVolume *extra = srcObj->add_volume(std::move(small));
+    QVERIFY(extra != nullptr);
+    extra->name = "keepme";
+  }
+  srcObj->add_instance();
+  const double keepVolBefore = volumeOf(srcObj->volumes[1]);
+  QVERIFY(keepVolBefore > 0);
+  const int srcInstancesBefore = int(srcObj->instances.size());
+  QVERIFY(srcInstancesBefore >= 2);
+
+  // Tool: primitive cube shrunk to 10mm in its volume-local frame, so the
+  // local-frame overlap with src vol0 ([0,20]^3) is [5,15]^3 = 1000mm3.
+  Slic3r::ModelObject *toolObj = project.rawModel()->objects[0];
+  toolObj->volumes[0]->set_mesh(Slic3r::TriangleMesh(Slic3r::its_make_cube(10., 10., 10.)));
+  {
+    // Second tool volume: deleting the tool VOLUME must leave it (and the
+    // tool object) in place, pin delete_from_model_and_list semantics.
+    Slic3r::TriangleMesh extra(Slic3r::its_make_cube(4., 4., 4.));
+    Slic3r::ModelVolume *extraVol = toolObj->add_volume(std::move(extra));
+    QVERIFY(extraVol != nullptr);
+    extraVol->name = "toolkeep";
+  }
+  const double toolVol = volumeOf(toolObj->volumes[0]);
+  QVERIFY2(std::abs(toolVol - 1000.0) < 1.0,
+           qPrintable(QStringLiteral("tool local volume expected ~1000, got %1").arg(toolVol)));
 
   const auto selectBoth = [&]() {
     editor.selectObject(0);
     editor.toggleObjectSelection(1);
   };
+  const auto srcVolumeCount = [&]() {
+    return int(project.rawModel()->objects[1]->volumes.size());
+  };
 
-  // Union: one object, volume = A+B-overlap = 12000, tool consumed.
+  // Union: src vol0 replaced (vol count still 2), other volume + instances
+  // untouched, tool consumed (object gone).
   selectBoth();
   editor.setBooleanOperation(0);
   QVERIFY2(editor.booleanExecute(), "union boolean should succeed");
-  QCOMPARE(project.modelCount(), 1);
-  QVERIFY2(std::abs(meshVolume(0) - 12000.0) < 1.0,
-           qPrintable(QStringLiteral("union volume expected ~12000, got %1").arg(meshVolume(0))));
+  // Tool VOLUME consumed; the tool object keeps its second volume (pin
+  // deletes the volume item, not the whole object).
+  QCOMPARE(project.modelCount(), 2);
+  QCOMPARE(int(project.rawModel()->objects[0]->volumes.size()), 1);
+  QCOMPARE(srcVolumeCount(), 2);
+  QVERIFY2(std::abs(volumeOf(project.rawModel()->objects[1]->volumes[0]) - 8000.0) < 1.0,
+           qPrintable(QStringLiteral("union of coincident locals = 8000, got %1")
+                          .arg(volumeOf(project.rawModel()->objects[1]->volumes[0]))));
+  QVERIFY2(std::abs(volumeOf(project.rawModel()->objects[1]->volumes[1]) - keepVolBefore) < 0.01,
+           "non-target source volume must be untouched by union");
+  QCOMPARE(int(project.rawModel()->objects[1]->instances.size()), srcInstancesBefore);
 
-  // Undo restores BOTH objects with their original geometry.
+  // Undo restores both objects (full snapshots), instances included.
   undo.undo();
   QCoreApplication::processEvents();
   QCOMPARE(project.modelCount(), 2);
-  QVERIFY2(std::abs(meshVolume(0) - 8000.0) < 1.0,
-           qPrintable(QStringLiteral("undo must restore source mesh, got %1").arg(meshVolume(0))));
-  QVERIFY2(std::abs(meshVolume(1) - 8000.0) < 1.0,
-           qPrintable(QStringLiteral("undo must restore tool mesh, got %1").arg(meshVolume(1))));
+  QVERIFY2(std::abs(meshVolume(1) - (8000.0 + keepVolBefore)) < 1.0,
+           qPrintable(QStringLiteral("undo must restore source volumes, got %1").arg(meshVolume(1))));
+  QVERIFY2(std::abs(meshVolume(0) - 1064.0) < 1.0,
+           qPrintable(QStringLiteral("undo must restore tool meshes (1000+64), got %1").arg(meshVolume(0))));
+  QCOMPARE(int(project.rawModel()->objects[1]->instances.size()), srcInstancesBefore);
 
   // Redo re-applies the union.
   undo.redo();
   QCoreApplication::processEvents();
-  QCOMPARE(project.modelCount(), 1);
-  QVERIFY2(std::abs(meshVolume(0) - 12000.0) < 1.0,
-           qPrintable(QStringLiteral("redo union volume expected ~12000, got %1").arg(meshVolume(0))));
+  QCOMPARE(project.modelCount(), 2);
+  QCOMPARE(srcVolumeCount(), 2);
 
-  // Back to two cubes; difference A-B leaves A\B = 4000. Pin default
-  // (m_diff_delete_input=false): the tool object is KEPT.
+  // Back to two objects; difference with delete-input OFF keeps the tool.
   undo.undo();
   QCoreApplication::processEvents();
   QCOMPARE(project.modelCount(), 2);
   selectBoth();
   editor.setBooleanOperation(1);
+  editor.setBooleanDeleteInputDiff(false);
   QVERIFY2(editor.booleanExecute(), "difference boolean should succeed");
   QCOMPARE(project.modelCount(), 2);
-  QVERIFY2(std::abs(meshVolume(0) - 4000.0) < 1.0 || std::abs(meshVolume(1) - 4000.0) < 1.0,
-           qPrintable(QStringLiteral("difference must leave one 4000mm3 result, got %1/%2")
-                          .arg(meshVolume(0)).arg(meshVolume(1))));
+  QVERIFY2(std::abs(volumeOf(project.rawModel()->objects[1]->volumes[0]) - 7000.0) < 1.0,
+           qPrintable(QStringLiteral("difference 8000-1000=7000 expected, got %1")
+                          .arg(volumeOf(project.rawModel()->objects[1]->volumes[0]))));
+  QVERIFY2(std::abs(volumeOf(project.rawModel()->objects[1]->volumes[1]) - keepVolBefore) < 0.01,
+           "non-target source volume must be untouched by difference");
+  QVERIFY2(std::abs(meshVolume(0) - 1064.0) < 1.0, "tool must survive difference by default");
+  {
+    const auto *resVol = project.rawModel()->objects[1]->volumes[0];
+    QVERIFY2(QString::fromStdString(resVol->name).contains(QStringLiteral("difference")),
+             qPrintable(QStringLiteral("result volume name must carry suffix, got %1")
+                            .arg(QString::fromStdString(resVol->name))));
+    QCOMPARE(QString::fromStdString(resVol->material_id()), QStringLiteral("7"));
+    const auto *lh = dynamic_cast<const Slic3r::ConfigOptionFloat *>(resVol->config.option("layer_height"));
+    QVERIFY(lh && std::abs(lh->value - 0.12f) < 1e-6);
+  }
+
+  // Undo, then difference with delete-input ON removes the tool volume
+  // (and with it the now-empty tool object).
+  undo.undo();
+  QCoreApplication::processEvents();
+  selectBoth();
+  editor.setBooleanDeleteInputDiff(true);
+  QVERIFY2(editor.booleanExecute(), "difference with delete-input should succeed");
+  QCOMPARE(project.modelCount(), 2);
+  QCOMPARE(int(project.rawModel()->objects[0]->volumes.size()), 1);
+  QVERIFY2(std::abs(volumeOf(project.rawModel()->objects[1]->volumes[0]) - 7000.0) < 1.0,
+           "difference result must persist after tool consumption");
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 2);
+  editor.setBooleanDeleteInputDiff(false);
+
+  // Intersection: source becomes the overlap (1000), tool kept by default.
+  selectBoth();
+  editor.setBooleanOperation(2);
+  editor.setBooleanDeleteInputInter(false);
+  QVERIFY2(editor.booleanExecute(), "intersection boolean should succeed");
+  QCOMPARE(project.modelCount(), 2);
+  QVERIFY2(std::abs(volumeOf(project.rawModel()->objects[0]->volumes[0]) - 1000.0) < 1.0,
+           qPrintable(QStringLiteral("intersection volume expected ~1000, got %1")
+                          .arg(volumeOf(project.rawModel()->objects[1]->volumes[0]))));
+  QVERIFY2(std::abs(volumeOf(project.rawModel()->objects[1]->volumes[1]) - keepVolBefore) < 0.01,
+           "non-target source volume must be untouched by intersection");
   undo.undo();
   QCoreApplication::processEvents();
   QCOMPARE(project.modelCount(), 2);
 
-  // Intersection keeps the tool object; source becomes A∩B = 4000.
-  selectBoth();
-  editor.setBooleanOperation(2);
-  QVERIFY2(editor.booleanExecute(), "intersection boolean should succeed");
-  QCOMPARE(project.modelCount(), 2);
-  QVERIFY2(std::abs(meshVolume(0) - 4000.0) < 1.0 || std::abs(meshVolume(1) - 4000.0) < 1.0,
-           qPrintable(QStringLiteral("intersection must leave one 4000mm3 result, got %1/%2")
-                          .arg(meshVolume(0)).arg(meshVolume(1))));
-
-  // Failure does not傷 model: tool with no model-part volume -> boolean
-  // refuses, counts and source mesh unchanged.
+  // Failure does not傷 model: empty tool mesh -> execute refuses, counts
+  // and meshes unchanged.
   {
-    Slic3r::ModelObject *toolObj = project.rawModel()->objects[size_t(1)];
-    QVERIFY(toolObj && !toolObj->volumes.empty());
-    Slic3r::TriangleMesh savedMesh = toolObj->volumes.front()->mesh();
-    toolObj->volumes.front()->set_mesh(Slic3r::TriangleMesh());
-    const double beforeVol = meshVolume(0) + meshVolume(1);
+    Slic3r::ModelObject *toolNow = project.rawModel()->objects[size_t(1)];
+    Slic3r::TriangleMesh savedMesh = toolNow->volumes.front()->mesh();
+    toolNow->volumes.front()->set_mesh(Slic3r::TriangleMesh());
+    const double before0 = meshVolume(0);
+    const double before1 = meshVolume(1);
     selectBoth();
     editor.setBooleanOperation(1);
-    QVERIFY2(!editor.booleanExecute(), "boolean with part-less tool must fail");
+    QVERIFY2(!editor.booleanExecute(), "boolean with empty tool mesh must fail");
     QCOMPARE(project.modelCount(), 2);
-    QVERIFY2(std::abs(meshVolume(0) + meshVolume(1) - beforeVol) < 0.01,
-             "failed boolean must not mutate the source mesh");
-    toolObj->volumes.front()->set_mesh(std::move(savedMesh));
+    QVERIFY2(std::abs(meshVolume(0) - before0) < 0.01, "failed boolean must not mutate source");
+    QVERIFY2(std::abs(meshVolume(1) - before1) < 0.01, "failed boolean must not mutate tool");
+    toolNow->volumes.front()->set_mesh(std::move(savedMesh));
   }
 
   // ── AdvancedCut connectors ──────────────────────────────────────────

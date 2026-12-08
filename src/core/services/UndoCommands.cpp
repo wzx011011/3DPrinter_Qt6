@@ -581,12 +581,16 @@ void VolumeDeleteCommand::redo()
 
 // ── BooleanCommand ──────────────────────────────────────────────────────────
 
-BooleanCommand::BooleanCommand(int srcObjectIndex, int toolObjectIndex, int operation,
+BooleanCommand::BooleanCommand(int srcObjectIndex, int srcVolumeIndex,
+                               int toolObjectIndex, int toolVolumeIndex,
+                               int operation, bool deleteToolVolume,
                                ProjectService *service, EditorViewModel *viewModel,
                                QUndoCommand *parent)
     : QUndoCommand(QObject::tr("Boolean Operation")),
-      m_srcObjectIndex(srcObjectIndex), m_toolObjectIndex(toolObjectIndex),
-      m_operation(operation), m_service(service), m_viewModel(viewModel)
+      m_srcObjectIndex(srcObjectIndex), m_srcVolumeIndex(srcVolumeIndex),
+      m_toolObjectIndex(toolObjectIndex), m_toolVolumeIndex(toolVolumeIndex),
+      m_operation(operation), m_deleteToolVolume(deleteToolVolume),
+      m_service(service), m_viewModel(viewModel)
 {
   Q_UNUSED(parent)
   const auto capture = [](ProjectService *svc, int idx, ObjectSnapshot &snap) {
@@ -601,6 +605,9 @@ BooleanCommand::BooleanCommand(int srcObjectIndex, int toolObjectIndex, int oper
     snap.visible = svc->objectVisible(idx);
     snap.plateIndex = svc->plateIndexForObject(idx);
     snap.full3mf = svc->captureFullObjectSnapshot(idx);
+    if (svc->rawModel() && idx >= 0 && size_t(idx) < svc->rawModel()->objects.size())
+      for (const auto *vol : svc->rawModel()->objects[size_t(idx)]->volumes)
+        snap.volumeMaterialIds.append(QString::fromStdString(vol->material_id()));
   };
   capture(m_service, m_srcObjectIndex, m_srcSnapshot);
   capture(m_service, m_toolObjectIndex, m_toolSnapshot);
@@ -610,21 +617,30 @@ void BooleanCommand::undo()
 {
   if (!m_service)
     return;
-  // The tool was consumed only by union (pin defaults: diff/intersect keep
-  // the input unless deleted via checkbox, not surfaced in this port), so
-  // the live source index shifts down only in that case.
-  const bool toolConsumed = m_operation == 0;
-  int curSrc = m_srcObjectIndex;
-  if (toolConsumed && m_toolObjectIndex < m_srcObjectIndex)
-    --curSrc;
-  if (curSrc >= 0)
-    m_service->deleteObject(curSrc);
+  const bool toolModified = m_deleteToolVolume || m_operation == 0;
+  // Delete post-op objects (descending so indices stay valid), then
+  // restore snapshots at their original indices.
+  int first = m_srcAfter, second = m_toolAfter;
+  if (second > first)
+    std::swap(first, second);
+  if (first >= 0)
+    m_service->deleteObject(first);
+  if (toolModified && second >= 0 && second != first)
+    m_service->deleteObject(second);
 
   const auto restoreOne = [this](const ObjectSnapshot &snap) {
     if (snap.full3mf.isEmpty())
       return;
     const int newIdx = m_service->restoreFullObjectSnapshot(
         snap.full3mf, snap.originalIndex, snap.name, snap.printable, snap.visible, snap.plateIndex);
+    if (newIdx >= 0 && m_service->rawModel()
+        && size_t(newIdx) < m_service->rawModel()->objects.size())
+    {
+      auto *obj = m_service->rawModel()->objects[size_t(newIdx)];
+      const int n = std::min(int(obj->volumes.size()), int(snap.volumeMaterialIds.size()));
+      for (int vi = 0; vi < n; ++vi)
+        obj->volumes[size_t(vi)]->set_material_id(snap.volumeMaterialIds.at(vi).toStdString());
+    }
     if (newIdx >= 0)
     {
       m_service->setObjectPosition(newIdx, snap.pos.x(), snap.pos.y(), snap.pos.z());
@@ -633,7 +649,7 @@ void BooleanCommand::undo()
     }
   };
   restoreOne(m_srcSnapshot);
-  if (toolConsumed)
+  if (toolModified)
     restoreOne(m_toolSnapshot);
 
   if (m_viewModel)
@@ -645,14 +661,15 @@ void BooleanCommand::redo()
   if (!m_service)
     return;
   // QUndoStack::push() re-invokes redo() right after the operation already
-  // ran -- skip that first call (DeleteObjectsCommand pattern).
+  // ran -- skip that first call.
   if (!m_firstRedoDone)
   {
     m_firstRedoDone = true;
     return;
   }
-  // After undo both operands are back at their original indices.
-  m_service->meshBoolean(m_srcObjectIndex, m_toolObjectIndex, m_operation);
+  // After undo both operands are back at their original indices/volumes.
+  m_service->meshBooleanVolumes(m_srcObjectIndex, m_srcVolumeIndex, m_toolObjectIndex,
+                                m_toolVolumeIndex, m_operation, m_deleteToolVolume);
   if (m_viewModel)
     QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
 }

@@ -4289,7 +4289,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>简化预览失败</translation>
     </message>
     <message>
-        <location line="+125" />
+        <location line="+177" />
         <location filename="../src/core/viewmodels/editor/EditorTransformGizmo.cpp" line="+1907" />
         <source>切割操作仅支持选中单个对象</source>
         <translation type="unfinished" />
@@ -4949,7 +4949,7 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation>Supertack</translation>
     </message>
     <message>
-        <location filename="../src/core/viewmodels/EditorViewModel.h" line="+2637" />
+        <location filename="../src/core/viewmodels/EditorViewModel.h" line="+2646" />
         <source>就绪</source>
         <translation>就绪</translation>
     </message>
@@ -10964,7 +10964,13 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+2" />
+        <location line="+7" />
+        <location line="+6" />
+        <source>删除工具体积</source>
+        <translation type="unfinished" />
+    </message>
+    <message>
+        <location line="+5" />
         <source>需选中 2 个以上对象</source>
         <translation>需选中 2 个以上对象</translation>
     </message>
@@ -12978,7 +12984,7 @@ This permanently removes the plugin folder.</source>
 <context>
     <name>ProjectService</name>
     <message>
-        <location filename="../src/core/services/project/MeshEditService.cpp" line="+583" />
+        <location filename="../src/core/services/project/MeshEditService.cpp" line="+576" />
         <source>加载中，无法执行网格布尔</source>
         <translation type="unfinished" />
     </message>
@@ -13101,7 +13107,7 @@ This permanently removes the plugin folder.</source>
     </message>
     <message>
         <location line="+5" />
-        <location filename="../src/core/services/project/ProjectIOService.cpp" line="+1563" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="+1565" />
         <source>No model is loaded</source>
         <translation>未加载模型</translation>
     </message>
@@ -13207,7 +13213,7 @@ This permanently removes the plugin folder.</source>
     </message>
     <message>
         <location line="+7" />
-        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-781" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-783" />
         <source>文件不存在: %1</source>
         <translation type="unfinished" />
     </message>
@@ -13290,7 +13296,7 @@ This permanently removes the plugin folder.</source>
     </message>
     <message>
         <location line="+5" />
-        <location filename="../src/core/services/project/ProjectIOService.cpp" line="+1363" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="+1365" />
         <source>添加文字失败：文字内容为空</source>
         <translation type="unfinished" />
     </message>
@@ -13908,7 +13914,7 @@ This permanently removes the plugin folder.</source>
     </message>
     <message>
         <location line="+773" />
-        <location filename="../src/core/services/ProjectService.h" line="+1397" />
+        <location filename="../src/core/services/ProjectService.h" line="+1405" />
         <source>未命名项目</source>
         <translation type="unfinished" />
     </message>
@@ -14121,7 +14127,7 @@ This permanently removes the plugin folder.</source>
     </message>
     <message>
         <location line="+129" />
-        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-1204" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-1206" />
         <source>平板 %1</source>
         <translation type="unfinished" />
     </message>
@@ -14129,13 +14135,13 @@ This permanently removes the plugin folder.</source>
         <location line="+130" />
         <location line="+94" />
         <location filename="../src/core/services/project/ProjectIOService.cpp" line="+139" />
-        <location line="+161" />
+        <location line="+163" />
         <source>平板 1</source>
         <translation type="unfinished" />
     </message>
     <message>
         <location line="-84" />
-        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-96" />
+        <location filename="../src/core/services/project/ProjectIOService.cpp" line="-98" />
         <source>已取消加载</source>
         <translation type="unfinished" />
     </message>
@@ -14230,7 +14236,7 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+178" />
+        <location line="+180" />
         <source>加载完成</source>
         <translation type="unfinished" />
     </message>
@@ -14496,12 +14502,12 @@ This permanently removes the plugin folder.</source>
         <translation>删除部件</translation>
     </message>
     <message>
-        <location line="+71" />
+        <location line="+73" />
         <source>Boolean Operation</source>
         <translation>布尔运算</translation>
     </message>
     <message>
-        <location line="+91" />
+        <location line="+83" />
         <source>Drill</source>
         <translation>打孔</translation>
     </message>

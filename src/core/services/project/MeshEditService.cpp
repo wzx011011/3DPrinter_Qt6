@@ -409,53 +409,39 @@ bool ProjectService::mirrorObject(int objectIndex, int axis)
   }
 }
 
-bool ProjectService::meshBoolean(int srcObjectIndex, int toolObjectIndex, int operation)
+bool ProjectService::meshBooleanVolumes(int srcObjectIndex, int srcVolumeIndex,
+                                        int toolObjectIndex, int toolVolumeIndex,
+                                        int operation, bool deleteToolVolume)
 {
   if (!model_)
     return false;
-  if (srcObjectIndex < 0 || size_t(srcObjectIndex) >= model_->objects.size())
+  if (srcObjectIndex < 0 || size_t(srcObjectIndex) >= model_->objects.size()
+      || toolObjectIndex < 0 || size_t(toolObjectIndex) >= model_->objects.size())
     return false;
-  if (toolObjectIndex < 0 || size_t(toolObjectIndex) >= model_->objects.size())
+  Slic3r::ModelObject *srcObj = model_->objects[size_t(srcObjectIndex)];
+  Slic3r::ModelObject *toolObj = model_->objects[size_t(toolObjectIndex)];
+  if (!srcObj || !toolObj)
     return false;
-
-  auto *srcObj = model_->objects[size_t(srcObjectIndex)];
-  auto *toolObj = model_->objects[size_t(toolObjectIndex)];
-  if (!srcObj || !toolObj || srcObj->volumes.empty() || toolObj->volumes.empty())
+  if (srcVolumeIndex < 0 || size_t(srcVolumeIndex) >= srcObj->volumes.size()
+      || toolVolumeIndex < 0 || size_t(toolVolumeIndex) >= toolObj->volumes.size())
+    return false;
+  Slic3r::ModelVolume *srcVol = srcObj->volumes[size_t(srcVolumeIndex)];
+  Slic3r::ModelVolume *toolVol = toolObj->volumes[size_t(toolVolumeIndex)];
+  if (!srcVol || !toolVol || !srcVol->is_model_part() || !toolVol->is_model_part())
     return false;
 
   try
   {
-    // Collect world-space meshes (pin GLGizmoMeshBoolean transforms each
-    // volume by its full trafo: instance matrix * volume matrix). Using
-    // volume-local matrices only made positioned objects coincident.
-    const auto collectWorldMesh = [](const Slic3r::ModelObject *obj) {
-      Slic3r::TriangleMesh merged;
-      const auto appendVolumes = [&merged](const Slic3r::Transform3d &base, const Slic3r::ModelObject *o) {
-        for (const auto *vol : o->volumes)
-        {
-          if (!vol->is_model_part())
-            continue;
-          Slic3r::TriangleMesh m(vol->mesh());
-          m.transform(base * vol->get_matrix());
-          Slic3r::its_merge(merged.its, m.its);
-        }
-      };
-      if (obj->instances.empty())
-        appendVolumes(Slic3r::Transform3d::Identity(), obj);
-      else
-        for (const auto *inst : obj->instances)
-          appendVolumes(inst->get_matrix(), obj);
-      return merged;
-    };
-
-    Slic3r::TriangleMesh srcMesh = collectWorldMesh(srcObj);
-    Slic3r::TriangleMesh toolMesh = collectWorldMesh(toolObj);
+    // Pin gizmo frames: each operand mesh transformed by its VOLUME matrix
+    // only (GLGizmoMeshBoolean.cpp m_src.trafo/m_tool.trafo assignment) --
+    // object-local frames, instance transforms not baked in.
+    Slic3r::TriangleMesh srcMesh(srcVol->mesh());
+    srcMesh.transform(srcVol->get_matrix());
+    Slic3r::TriangleMesh toolMesh(toolVol->mesh());
+    toolMesh.transform(toolVol->get_matrix());
     if (srcMesh.its.indices.empty() || toolMesh.its.indices.empty())
       return false;
 
-    // operation: 0=union, 1=difference(A-B), 2=intersection (pin
-    // MeshBooleanOperation; gizmo drives mcut at the pin, OWzx keeps its
-    // CGAL/igl engines -- same boolean semantics).
     if (operation == 1) {
       Slic3r::MeshBoolean::minus(srcMesh, toolMesh);
     } else if (operation == 0) {
@@ -467,84 +453,93 @@ bool ProjectService::meshBoolean(int srcObjectIndex, int toolObjectIndex, int op
     if (srcMesh.its.indices.empty())
       return false;
 
-    // Store the world-space result as the source object's single volume
-    // (pin generate_new_volume: add_volume centers the result and carries
-    // the source volume's identity/config). Instances collapse to one
-    // identity instance so the volume offset alone carries placement.
-    while (!srcObj->volumes.empty())
-      srcObj->delete_volume(0);
+    // Pin generate_new_volume: append the result as a new volume carrying
+    // the source volume's name+" - <op>", config, type and material, then
+    // swap-delete the old source volume (other volumes/instances stay).
+    const char *suffix = operation == 0 ? "union" : (operation == 1 ? "difference" : "intersection");
+    const std::string resultName = srcVol->name + " - " + suffix;
+    const Slic3r::ModelVolumeType resultType = srcVol->type();
+    const auto resultMaterial = srcVol->material_id();
     Slic3r::ModelVolume *newVol = srcObj->add_volume(std::move(srcMesh));
     if (!newVol)
       return false;
+    newVol->name = resultName;
+    newVol->config.assign_config(srcVol->config);
+    newVol->set_type(resultType);
+    newVol->set_material_id(resultMaterial);
     newVol->set_new_unique_id();
-    if (srcObj->instances.empty())
-      srcObj->add_instance();
-    while (srcObj->instances.size() > 1)
-      srcObj->delete_instance(1);
-    if (!srcObj->instances.empty())
-    {
-      auto *inst = srcObj->instances.front();
-      inst->set_offset(Slic3r::Vec3d::Zero());
-      inst->set_rotation(Slic3r::Vec3d::Zero());
-      inst->set_scaling_factor(Slic3r::Vec3d::Ones());
-    }
 
-    // Tool consumption (pin defaults): union always deletes the tool
-    // input; difference/intersection keep it unless the gizmo checkbox
-    // (m_diff/m_inter_delete_input, default false -- not surfaced in this
-    // port) is set. OWzx previously deleted it for difference too.
+    const auto indexOfVolume = [](const Slic3r::ModelObject *obj, const Slic3r::ModelVolume *vol) {
+      for (int i = 0; i < int(obj->volumes.size()); ++i)
+        if (obj->volumes[size_t(i)] == vol)
+          return i;
+      return -1;
+    };
+    const auto swapDeleteVolume = [&indexOfVolume](Slic3r::ModelObject *obj, Slic3r::ModelVolume *vol) {
+      const int idx = indexOfVolume(obj, vol);
+      if (idx < 0)
+        return;
+      std::swap(obj->volumes[size_t(idx)], obj->volumes.back());
+      obj->delete_volume(obj->volumes.size() - 1);
+    };
+
     int adjustedSrc = srcObjectIndex;
-    if (operation == 0)
+    bool toolObjectDeleted = false;
+    if (deleteToolVolume)
     {
-      model_->delete_object(size_t(toolObjectIndex));
-      if (toolObjectIndex >= 0 && toolObjectIndex < objectNames_.size())
+      const bool sameObject = toolObj == srcObj;
+      swapDeleteVolume(toolObj, toolVol);
+      if (toolObj->volumes.empty())
       {
-        objectNames_.removeAt(toolObjectIndex);
-        objectModuleNames_.removeAt(toolObjectIndex);
-        objectPrintableStates_.removeAt(toolObjectIndex);
-        objectVisibleStates_.removeAt(toolObjectIndex);
-        objectPositions_.removeAt(toolObjectIndex);
-        objectRotations_.removeAt(toolObjectIndex);
-        objectScales_.removeAt(toolObjectIndex);
-        m_mockObjectOverrides.remove(toolObjectIndex);
-        m_mockLayerRanges.remove(toolObjectIndex);
-        modelCount_ = objectNames_.size();
-
-        if (m_plateList) {
-          for (int pi = 0; pi < m_plateList->plateCount(); ++pi) {
-            OWzx::PartPlate *p = m_plateList->plate(pi);
-            if (!p) continue;
-            std::set<std::pair<int,int>> rebuilt;
-            for (const auto &pair : p->objToInstanceSet()) {
-              if (pair.first == toolObjectIndex) continue;
-              int adj = pair.first > toolObjectIndex ? pair.first - 1 : pair.first;
-              if (adj >= 0 && adj < modelCount_)
-                rebuilt.insert({adj, pair.second});
+        // Last volume gone -- the tool object itself goes (pin
+        // delete_from_model_and_list on the volume item).
+        model_->delete_object(size_t(toolObjectIndex));
+        toolObjectDeleted = true;
+        if (toolObjectIndex >= 0 && toolObjectIndex < objectNames_.size())
+        {
+          objectNames_.removeAt(toolObjectIndex);
+          objectModuleNames_.removeAt(toolObjectIndex);
+          objectPrintableStates_.removeAt(toolObjectIndex);
+          objectVisibleStates_.removeAt(toolObjectIndex);
+          objectPositions_.removeAt(toolObjectIndex);
+          objectRotations_.removeAt(toolObjectIndex);
+          objectScales_.removeAt(toolObjectIndex);
+          m_mockObjectOverrides.remove(toolObjectIndex);
+          m_mockLayerRanges.remove(toolObjectIndex);
+          modelCount_ = objectNames_.size();
+          if (m_plateList) {
+            for (int pi = 0; pi < m_plateList->plateCount(); ++pi) {
+              OWzx::PartPlate *p = m_plateList->plate(pi);
+              if (!p) continue;
+              std::set<std::pair<int,int>> rebuilt;
+              for (const auto &pair : p->objToInstanceSet()) {
+                if (pair.first == toolObjectIndex) continue;
+                int adj = pair.first > toolObjectIndex ? pair.first - 1 : pair.first;
+                if (adj >= 0 && adj < modelCount_)
+                  rebuilt.insert({adj, pair.second});
+              }
+              p->clearInstances();
+              for (const auto &pair : rebuilt)
+                p->addInstance(pair.first, pair.second);
             }
-            p->clearInstances();
-            for (const auto &pair : rebuilt)
-              p->addInstance(pair.first, pair.second);
           }
+          if (toolObjectIndex < srcObjectIndex)
+            --adjustedSrc;
         }
-
-        if (srcObjectIndex > toolObjectIndex)
-          --adjustedSrc;
+        (void) sameObject;
       }
     }
-
-    if (adjustedSrc >= 0 && adjustedSrc < objectNames_.size())
-    {
-      const char *suffix[] = {"_union", "_diff", "_inter"};
-      objectNames_[adjustedSrc] += QString(suffix[operation]);
-    }
+    swapDeleteVolume(srcObj, srcVol);
+    (void) adjustedSrc;
 
     emit projectChanged();
-    emit plateDataLoaded(m_plateList ? m_plateList->plateCount() : 0);
+    if (toolObjectDeleted)
+      emit plateDataLoaded(m_plateList ? m_plateList->plateCount() : 0);
     return true;
   }
   catch (const std::exception &e)
   {
-    qWarning() << "meshBoolean failed:" << e.what();
+    qWarning() << "meshBooleanVolumes failed:" << e.what();
     return false;
   }
 }

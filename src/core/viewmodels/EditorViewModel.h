@@ -856,6 +856,13 @@ public:
   /// ── MeshBoolean gizmo properties (对齐上游 GLGizmoMeshBoolean) ──
   int booleanOperation() const; // 0=union, 1=diff, 2=intersect
   void setBooleanOperation(int op);
+  /// Pin gizmo Delete-input checkboxes (GLGizmoMeshBoolean.hpp:93-94,
+  /// both default false): delete the tool VOLUME after difference /
+  /// intersection. Union always consumes the tool volume.
+  bool booleanDeleteInputDiff() const { return m_booleanDeleteInputDiff; }
+  void setBooleanDeleteInputDiff(bool v);
+  bool booleanDeleteInputInter() const { return m_booleanDeleteInputInter; }
+  void setBooleanDeleteInputInter(bool v);
   Q_INVOKABLE bool booleanExecute();
 
   /// ── AdvancedCut gizmo properties (对齐上游 GLGizmoAdvancedCut) ──
@@ -1412,6 +1419,8 @@ public:
   Q_PROPERTY(float svgDepthModifier READ svgDepthModifier WRITE setSvgDepthModifier NOTIFY meshToolChanged)
   /// MeshBoolean 设置（对齐上游 GLGizmoMeshBoolean）
   Q_PROPERTY(int booleanOperation READ booleanOperation WRITE setBooleanOperation NOTIFY meshToolChanged)
+  Q_PROPERTY(bool booleanDeleteInputDiff READ booleanDeleteInputDiff WRITE setBooleanDeleteInputDiff NOTIFY meshToolChanged)
+  Q_PROPERTY(bool booleanDeleteInputInter READ booleanDeleteInputInter WRITE setBooleanDeleteInputInter NOTIFY meshToolChanged)
   /// AdvancedCut 设置（对齐上游 GLGizmoAdvancedCut）
   Q_PROPERTY(int advCutAxis READ advCutAxis WRITE setAdvCutAxis NOTIFY cutToolChanged)
   Q_PROPERTY(float advCutPosition READ advCutPosition WRITE setAdvCutPosition NOTIFY cutToolChanged)
@@ -2882,6 +2891,8 @@ private:
   float m_svgDepthModifier = 1.0f;
   // MeshBoolean (对齐上游 GLGizmoMeshBoolean)
   int m_booleanOperation = 1;             ///< 0=union, 1=diff, 2=intersect
+  bool m_booleanDeleteInputDiff = false;  ///< pin m_diff_delete_input default
+  bool m_booleanDeleteInputInter = false; ///< pin m_inter_delete_input default
 
   // Phase 69: move-gizmo drag coalescing state.
   bool m_gizmoMoveDragActive = false;

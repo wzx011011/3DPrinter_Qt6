@@ -618,6 +618,22 @@ Item {
                 Text { text: qsTr("运算类型"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
                 CxComboBox { Layout.preferredWidth: 100; model: [qsTr("并集"), qsTr("差集"), qsTr("交集")]; currentIndex: root.editorVm ? root.editorVm.booleanOperation : 1; onActivated: if (root.editorVm) root.editorVm.booleanOperation = currentIndex }
 
+                // Pin delete-input checkboxes (GLGizmoMeshBoolean): default
+                // off for both diff and inter modes; union always consumes
+                // the tool volume.
+                CxCheckBox {
+                    visible: root.editorVm && root.editorVm.booleanOperation === 1
+                    text: qsTr("删除工具体积")
+                    checked: root.editorVm ? root.editorVm.booleanDeleteInputDiff : false
+                    onToggled: if (root.editorVm) root.editorVm.booleanDeleteInputDiff = checked
+                }
+                CxCheckBox {
+                    visible: root.editorVm && root.editorVm.booleanOperation === 2
+                    text: qsTr("删除工具体积")
+                    checked: root.editorVm ? root.editorVm.booleanDeleteInputInter : false
+                    onToggled: if (root.editorVm) root.editorVm.booleanDeleteInputInter = checked
+                }
+
                 Text { text: qsTr("需选中 2 个以上对象"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; Layout.alignment: Qt.AlignHCenter }
 
                 // Phase 173 (CL-03): migrated from Rectangle+Text+MouseArea

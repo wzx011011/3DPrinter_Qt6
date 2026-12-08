@@ -680,10 +680,14 @@ public:
                                         bool placeOnCut = false, bool cutAsParts = false);
   /// 镜像对象（对齐上游 ModelInstance::set_mirror）
   Q_INVOKABLE bool mirrorObject(int objectIndex, int axis);
-  /// 布尔运算（对齐上游 GLGizmoMeshBoolean::execute_mesh_boolean）
-  /// operation: 0=union(A+B), 1=difference(A-B), 2=intersection(A∩B)
-  /// Replaces srcObject mesh with the result, deletes toolObject
-  Q_INVOKABLE bool meshBoolean(int srcObjectIndex, int toolObjectIndex, int operation);
+  /// 布尔运算（对齐上游 GLGizmoMeshBoolean 的体积级操作）：operation
+  /// 0=union(A+B), 1=difference(A-B), 2=intersection(A∩B)。只替换 srcVolume，
+  /// 保留源对象其他体积与全部实例；结果帧为源体积本地帧（pin m_src.trafo =
+  /// volume get_matrix()，不含实例变换）。deleteToolVolume 时删除工具体积
+  /// （工具对象体积清空时整对象删除）；并集由调用方强制删除工具输入。
+  Q_INVOKABLE bool meshBooleanVolumes(int srcObjectIndex, int srcVolumeIndex,
+                                      int toolObjectIndex, int toolVolumeIndex,
+                                      int operation, bool deleteToolVolume);
   /// X3: part-menu "Mesh boolean" backend (对齐上游 ObjectList::boolean,
   /// GUI_ObjectList.cpp:3294-3363) — combines ALL volumes of ONE object into
   /// a single mesh via the real CSG union (Plater::combine_mesh_fff,

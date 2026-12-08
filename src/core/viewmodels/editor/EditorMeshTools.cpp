@@ -1213,13 +1213,31 @@ void EditorViewModel::simplifyPreviewCancel()
 
 int EditorViewModel::booleanOperation() const { return m_booleanOperation; }
 void EditorViewModel::setBooleanOperation(int op) { m_booleanOperation = op; emit meshToolChanged(); }
+void EditorViewModel::setBooleanDeleteInputDiff(bool v)
+{
+  if (m_booleanDeleteInputDiff == v)
+    return;
+  m_booleanDeleteInputDiff = v;
+  emit meshToolChanged();
+}
+
+void EditorViewModel::setBooleanDeleteInputInter(bool v)
+{
+  if (m_booleanDeleteInputInter == v)
+    return;
+  m_booleanDeleteInputInter = v;
+  emit meshToolChanged();
+}
+
 bool EditorViewModel::booleanExecute()
 {
   if (!projectService_)
     return false;
 
   // Need exactly 2 selected objects: primary = source (A), secondary = tool (B)
-  // (对齐上游: select source volume, then tool volume)
+  // volume-level operands (pin GLGizmoMeshBoolean selects volumes by
+  // picking; here the selected volume of the source object and the first
+  // model-part volume of the tool).
   if (m_selectedSourceIndices.size() != 2)
   {
     statusText_ = QStringLiteral("需选中 2 个对象");
@@ -1227,8 +1245,7 @@ bool EditorViewModel::booleanExecute()
     return false;
   }
 
-  // Primary selected = source, other = tool
-  int srcIndex = m_primarySelectedSourceIndex;
+  const int srcIndex = m_primarySelectedSourceIndex;
   int toolIndex = -1;
   for (int idx : m_selectedSourceIndices)
   {
@@ -1241,23 +1258,55 @@ bool EditorViewModel::booleanExecute()
   if (srcIndex < 0 || toolIndex < 0)
     return false;
 
-  // Capture undo snapshot before boolean operation
-  auto *cmd = new BooleanCommand(srcIndex, toolIndex, m_booleanOperation, projectService_, this);
+  const auto firstModelPartVolume = [](ProjectService *svc, int objIdx) {
+    const Slic3r::ModelObject *obj =
+        (svc && svc->rawModel() && objIdx >= 0 && size_t(objIdx) < svc->rawModel()->objects.size())
+        ? svc->rawModel()->objects[size_t(objIdx)] : nullptr;
+    if (!obj)
+      return -1;
+    for (int i = 0; i < int(obj->volumes.size()); ++i)
+      if (obj->volumes[size_t(i)] && obj->volumes[size_t(i)]->is_model_part())
+        return i;
+    return -1;
+  };
+  int srcVolume = -1;
+  if (m_selectedVolumeObjectSourceIndex == srcIndex && m_selectedVolumeIndex >= 0)
+    srcVolume = m_selectedVolumeIndex;
+  else
+    srcVolume = firstModelPartVolume(projectService_, srcIndex);
+  const int toolVolume = firstModelPartVolume(projectService_, toolIndex);
+  if (srcVolume < 0 || toolVolume < 0)
+  {
+    statusText_ = QStringLiteral("布尔运算失败");
+    emit stateChanged();
+    return false;
+  }
 
-  // Delegate to real MeshBoolean API (对齐上游 Slic3r::MeshBoolean::cgal)
-  bool ok = projectService_->meshBoolean(srcIndex, toolIndex, m_booleanOperation);
+  // Pin delete-input defaults: union always consumes the tool volume;
+  // difference/intersection only when their checkbox is set.
+  const bool deleteTool = m_booleanOperation == 0
+      || (m_booleanOperation == 1 ? m_booleanDeleteInputDiff : m_booleanDeleteInputInter);
+
+  auto *cmd = new BooleanCommand(srcIndex, srcVolume, toolIndex, toolVolume,
+                                   m_booleanOperation, deleteTool, projectService_, this);
+
+  const int countBefore = projectService_->modelCount();
+  const bool ok = projectService_->meshBooleanVolumes(srcIndex, srcVolume, toolIndex, toolVolume,
+                                                      m_booleanOperation, deleteTool);
   if (ok)
   {
+    const bool toolObjectDeleted = projectService_->modelCount() < countBefore;
+    const int srcAfter = srcIndex - (toolObjectDeleted && toolIndex < srcIndex ? 1 : 0);
+    const int toolAfter = toolObjectDeleted ? -1 : toolIndex;
+    cmd->setPostOpIndices(srcAfter, toolAfter);
     if (m_undoManager)
       m_undoManager->push(cmd);
-    // Pin delete-input defaults: only union consumes the tool; difference
-    // and intersection keep it (checkboxes default off upstream).
-    if (m_booleanOperation == 0)
+    else
+      delete cmd;
+    if (toolObjectDeleted)
     {
-      if (toolIndex < srcIndex)
-        --srcIndex;
-      m_selectedSourceIndices = {srcIndex};
-      m_primarySelectedSourceIndex = srcIndex;
+      m_selectedSourceIndices = {srcAfter};
+      m_primarySelectedSourceIndex = srcAfter;
     }
     rebuildObjectEntriesFromService();
     refreshMeshCacheAndFitHint();

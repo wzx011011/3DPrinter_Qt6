@@ -324,13 +324,19 @@ private:
 class BooleanCommand : public QUndoCommand
 {
 public:
-  /// Captures FULL 3MF snapshots of both operands before the boolean runs
-  /// (same pattern as DeleteObjectsCommand): undo deletes the boolean
-  /// result and restores source (+tool when consumed) at their original
-  /// indices; redo re-executes the operation on the restored layout.
-  BooleanCommand(int srcObjectIndex, int toolObjectIndex, int operation,
+  /// Volume-level boolean (pin GLGizmoMeshBoolean): captures FULL 3MF
+  /// snapshots of BOTH objects before the operation (same pattern as
+  /// DeleteObjectsCommand). Undo deletes the post-op objects and
+  /// restores both snapshots at their original indices when the tool was
+  /// consumed/modified; redo re-executes on the restored layout.
+  BooleanCommand(int srcObjectIndex, int srcVolumeIndex,
+                 int toolObjectIndex, int toolVolumeIndex,
+                 int operation, bool deleteToolVolume,
                  ProjectService *service, EditorViewModel *viewModel,
                  QUndoCommand *parent = nullptr);
+  /// Post-op object indices (toolAfter = -1 when the tool object was
+  /// deleted). Set by the executor after a successful run.
+  void setPostOpIndices(int srcAfter, int toolAfter) { m_srcAfter = srcAfter; m_toolAfter = toolAfter; }
 
   void undo() override;
   void redo() override;
@@ -344,15 +350,23 @@ private:
     int plateIndex = -1;
     int originalIndex = -1;
     QByteArray full3mf;
+    // Per-volume material ids: the single-object 3MF snapshot round-trip
+    // does not preserve them, so undo reapplies them by volume index.
+    QStringList volumeMaterialIds;
   };
   int m_srcObjectIndex;
+  int m_srcVolumeIndex;
   int m_toolObjectIndex;
+  int m_toolVolumeIndex;
   int m_operation; ///< 0=union, 1=diff, 2=intersect
+  bool m_deleteToolVolume;
+  int m_srcAfter = -1;
+  int m_toolAfter = -1;
+  bool m_firstRedoDone = false;
   ProjectService *m_service;
   EditorViewModel *m_viewModel;
   ObjectSnapshot m_srcSnapshot;
   ObjectSnapshot m_toolSnapshot;
-  bool m_firstRedoDone = false;
 };
 
 // ── DrillCommand ────────────────────────────────────────────────────────────
