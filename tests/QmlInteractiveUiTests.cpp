@@ -50,6 +50,9 @@
 #include "core/debug/CrashHandlerWin.h"
 #include "core/model/ConfigOptionFilterProxy.h"
 #include "qml_gui/BackendContext.h"
+#include "core/services/ProjectService.h"
+#include "core/services/SliceService.h"
+#include "core/viewmodels/EditorViewModel.h"
 #include "qml_gui/CameraImageProvider.h"
 #include "qml_gui/Renderer/RhiViewport.h"
 
@@ -109,6 +112,7 @@ private slots:
   void prepareKeyboardRouting();
   void previewKeyboardRouting();
   void speedDialSpaceRouting();
+  void objectLayerRangeEditing();
 
 private:
   QVariant vmProp(const char *prop) const;
@@ -1081,6 +1085,287 @@ void QmlInteractiveUiTests::speedDialSpaceRouting()
   QVERIFY2(!paletteVisible(), "palette must stay closed under control focus");
 
   window->hide();
+}
+
+
+void QmlInteractiveUiTests::objectLayerRangeEditing()
+{
+  // Pin contract (GUI_ObjectLayers.cpp): LayerRangeEditor is a numeric
+  // text editor per bound (NOT a drag widget -- the tracker wording is
+  // corrected accordingly). Min-Z edits clamp the new max to min+0.5 when
+  // pushed past it; max-Z edits below min are rejected; same-value edits
+  // are no-ops; unparseable/negative input reverts (Invalid numeric.).
+  // +/- row buttons add/remove ranges; commits carry the per-range
+  // layer_height override across the erase+insert (edit_layer_range).
+  // Drive the real dialog with real pointer/key events.
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  QVERIFY(editor.addObjectLayerRange(0, 0.0, 10.0));
+  QVERIFY(editor.setLayerRangeValue(0, 0, QStringLiteral("layer_height"), QStringLiteral("0.12")));
+
+  // Hosted the production way: PreparePage owns the dialog instance and
+  // binds editorVm/objectIndex from selection (PreparePage.qml:170).
+  QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/pages/PreparePage.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+
+  QQuickWindow *win = new QQuickWindow;
+  win->resize(1200, 800);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"editorVm", QVariant::fromValue<QObject *>(&editor)},
+                  {"configVm", vmProp("configViewModel")}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  auto *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win->contentItem());
+  obj->setParent(win);
+  obj.release();
+  page->setWidth(1200);
+  page->setHeight(800);
+  win->show();
+  QTest::qWaitForWindowExposed(win);
+  QCoreApplication::processEvents();
+  QTest::qWait(250);
+  QCoreApplication::processEvents();
+
+  QObject *dialog = nullptr;
+  const QList<QObject *> allObjs =
+      page->findChildren<QObject *>(QString(), Qt::FindChildrenRecursively);
+  for (QObject *child : allObjs)
+    if (std::strstr(child->metaObject()->className(), "ObjectLayersDialog") != nullptr)
+      dialog = child;
+  QVERIFY2(dialog != nullptr, "ObjectLayersDialog instance not found in PreparePage");
+  editor.selectObject(0);
+  QCoreApplication::processEvents();
+  QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+  QCoreApplication::processEvents();
+  QTest::qWait(250);
+  QCoreApplication::processEvents();
+  // Force a render/layout pass so ListView delegates and their layout
+  // children are created (offscreen polish is otherwise lazy).
+  for (int pump = 0; pump < 12; ++pump)
+  {
+    (void)win->grabWindow();
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+  }
+
+  // ListView delegates are parented by item, not by QObject ownership, so
+  // collect via the item tree (dialog contentItem -> childItems recursive).
+  const auto allItems = [&]() {
+    QList<QQuickItem *> out;
+    auto *content = dialog->property("contentItem").value<QQuickItem *>();
+    if (!content)
+      return out;
+    const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+      out.append(item);
+      for (QQuickItem *child : item->childItems())
+        walk(child);
+    };
+    walk(content);
+    return out;
+  };
+  const auto textFields = [&]() {
+    QList<QQuickItem *> fields;
+    const QList<QQuickItem *> all = allItems();
+    for (QQuickItem *it : all)
+      if (std::strstr(it->metaObject()->className(), "TextField") != nullptr && it->isVisible())
+        fields.append(it);
+    std::sort(fields.begin(), fields.end(), [](QQuickItem *a, QQuickItem *b) {
+      const QPointF pa = a->mapToScene(QPointF(0, 0));
+      const QPointF pb = b->mapToScene(QPointF(0, 0));
+      if (std::abs(pa.y() - pb.y()) > 4.0)
+        return pa.y() < pb.y();
+      return pa.x() < pb.x();
+    });
+    return fields;
+  };
+  const auto clickCenter = [&](QQuickItem *item) {
+    const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+    QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+  };
+  const auto setFieldText = [&](QQuickItem *field, const QString &text) {
+    clickCenter(field);
+    QTest::keyPress(win, Qt::Key_A, Qt::ControlModifier);
+    QTest::keyRelease(win, Qt::Key_A, Qt::ControlModifier);
+    for (const QChar ch : text)
+      QTest::keyClick(win, Qt::Key(int(ch.toUpper().unicode())));
+    QTest::keyPress(win, Qt::Key_Return);
+    QTest::keyRelease(win, Qt::Key_Return);
+    QCoreApplication::processEvents();
+    QTest::qWait(80);
+    QCoreApplication::processEvents();
+  };
+  const auto ranges = [&]() { return project.objectLayerRanges(0); };
+  qWarning() << "[DBGL2] selIdx:" << editor.selectedObjectIndex()
+             << "dlgObjIdx:" << dialog->property("objectIndex")
+             << "dlgVisible:" << dialog->property("visible");
+  for (QObject *o : dialog->findChildren<QObject *>(QString(), Qt::FindChildrenRecursively))
+    if (std::strstr(o->metaObject()->className(), "ListModel") != nullptr)
+      qWarning() << "[DBGL2] listmodel rows:" << o->property("count");
+  for (QQuickItem *it : dialog->findChildren<QQuickItem *>(QString(), Qt::FindChildrenRecursively))
+    if (std::strstr(it->metaObject()->className(), "TextField") != nullptr)
+      qWarning() << "[DBGL2] tf:" << it->property("text") << "vis:" << it->isVisible()
+                 << "y:" << it->mapToScene(QPointF(0, 0)).y() << "h:" << it->height();
+  for (QQuickItem *it : dialog->findChildren<QQuickItem *>(QString(), Qt::FindChildrenRecursively))
+    if (std::strstr(it->metaObject()->className(), "ListView") != nullptr)
+      qWarning() << "[DBGL2] listview h:" << it->height() << "w:" << it->width() << "vis:" << it->isVisible()
+                 << "count:" << it->property("count") << "contentH:" << it->property("contentHeight")
+                 << "children:" << it->findChildren<QQuickItem *>(QString(), Qt::FindChildrenRecursively).size();
+  auto fields = textFields();
+  QCOMPARE(fields.size(), 5); // row min,max + add-row min,max,lh
+  QCOMPARE(fields.at(0)->property("text").toString(), QStringLiteral("0"));
+  QCOMPARE(fields.at(1)->property("text").toString(), QStringLiteral("10"));
+
+  // Min-Z edit commits and carries the layer_height override across.
+  setFieldText(fields.at(0), QStringLiteral("2"));
+  QCOMPARE(ranges().size(), 1);
+  QVERIFY(qFuzzyCompare(ranges().at(0).minZ, 2.0));
+  QVERIFY(qFuzzyCompare(ranges().at(0).maxZ, 10.0));
+  QCOMPARE(ranges().at(0).overrides.value(QStringLiteral("layer_height")).toString(),
+           QStringLiteral("0.12"));
+
+  // Min pushed past max: new max clamps to min + 0.5 (pin rule).
+  fields = textFields();
+  setFieldText(fields.at(0), QStringLiteral("12"));
+  QCOMPARE(ranges().size(), 1);
+  QVERIFY(qFuzzyCompare(ranges().at(0).minZ, 12.0));
+  QVERIFY(qFuzzyCompare(ranges().at(0).maxZ, 12.5));
+
+  // Same-value edit is a no-op (epsilon guard): range unchanged.
+  fields = textFields();
+  setFieldText(fields.at(0), QStringLiteral("12"));
+  QCOMPARE(ranges().size(), 1);
+  QVERIFY(qFuzzyCompare(ranges().at(0).minZ, 12.0));
+
+  // Max-Z pulled below min: rejected, field reverts, model unchanged.
+  fields = textFields();
+  setFieldText(fields.at(1), QStringLiteral("5"));
+  QCOMPARE(ranges().size(), 1);
+  QVERIFY(qFuzzyCompare(ranges().at(0).maxZ, 12.5));
+  QCOMPARE(textFields().at(1)->property("text").toString(), QStringLiteral("12.5"));
+
+  // Invalid numeric: reverts and reports (inline hint, upstream modal text).
+  fields = textFields();
+  setFieldText(fields.at(1), QStringLiteral("abc"));
+  QVERIFY(qFuzzyCompare(ranges().at(0).maxZ, 12.5));
+  QCOMPARE(textFields().at(1)->property("text").toString(), QStringLiteral("12.5"));
+  bool hintShown = false;
+  for (QQuickItem *it : allItems())
+  {
+    const QString t = it->property("text").toString();
+    if (it->isVisible() && (t.contains(QStringLiteral("Invalid numeric"))
+                            || t.contains(QStringLiteral("数值无效"))))
+      hintShown = true;
+  }
+  QVERIFY2(hintShown, "invalid numeric input must surface the Invalid numeric. hint");
+
+  // '+' row button inserts [maxZ, maxZ+2] after the current range;
+  // fields refresh to three visible rows (2 ranges + add row).
+  auto iconButtons = [&]() {
+    QList<QQuickItem *> btns;
+    const QList<QQuickItem *> all = allItems();
+    for (QQuickItem *it : all)
+      if (std::strstr(it->metaObject()->className(), "IconButton") != nullptr && it->isVisible())
+        btns.append(it);
+    std::sort(btns.begin(), btns.end(), [](QQuickItem *a, QQuickItem *b) {
+      const QPointF pa = a->mapToScene(QPointF(0, 0));
+      const QPointF pb = b->mapToScene(QPointF(0, 0));
+      if (std::abs(pa.y() - pb.y()) > 4.0)
+        return pa.y() < pb.y();
+      return pa.x() < pb.x();
+    });
+    return btns;
+  };
+  auto btns = iconButtons();
+  QVERIFY(btns.size() >= 2);
+  clickCenter(btns.at(1)); // '+' (delete is first by x)
+  QCoreApplication::processEvents();
+  QCOMPARE(ranges().size(), 2);
+  bool sawInserted = false;
+  for (const MockLayerRange &r : ranges())
+    if (qFuzzyCompare(r.minZ, 12.5) && qFuzzyCompare(r.maxZ, 14.5))
+      sawInserted = true;
+  QVERIFY2(sawInserted, "'+' must insert [maxZ, maxZ+2] after the current range");
+
+  // Add-row inputs: typed bounds + layer height commit on the Add button.
+  fields = textFields();
+  QVERIFY(fields.size() >= 5);
+  const int base = fields.size() - 3;
+  setFieldText(fields.at(base), QStringLiteral("20"));
+  // setFieldText presses Enter (editingFinished on an uncommitted add row
+  // is a no-op for the dialog); fields list may refresh -- reacquire.
+  fields = textFields();
+  setFieldText(fields.at(fields.size() - 2), QStringLiteral("22"));
+  fields = textFields();
+  setFieldText(fields.at(fields.size() - 1), QStringLiteral("0.3"));
+  QQuickItem *addButton = nullptr;
+  const QList<QQuickItem *> all2 = allItems();
+  for (QQuickItem *it : all2)
+  {
+    if (std::strstr(it->metaObject()->className(), "Button") != nullptr && it->isVisible()
+        && it->property("text").toString() == QStringLiteral("添加"))
+      addButton = it;
+  }
+  QVERIFY2(addButton != nullptr, "add-row button not found");
+  clickCenter(addButton);
+  QCoreApplication::processEvents();
+  QCOMPARE(ranges().size(), 3);
+  bool sawAdded = false;
+  for (const MockLayerRange &r : ranges())
+  {
+    if (qFuzzyCompare(r.minZ, 20.0) && qFuzzyCompare(r.maxZ, 22.0))
+    {
+      sawAdded = true;
+      QCOMPARE(r.overrides.value(QStringLiteral("layer_height")).toString(), QStringLiteral("0.3"));
+    }
+  }
+  QVERIFY2(sawAdded, "add row must create [20,22] with layer_height 0.3");
+
+  // Overlapping add is trimmed by the Backend (no overlapping ranges).
+  QVERIFY(editor.addObjectLayerRange(0, 21.0, 21.5));
+  {
+    double prevEnd = -1.0;
+    for (const MockLayerRange &r : ranges())
+    {
+      QVERIFY2(r.minZ >= prevEnd && r.minZ < r.maxZ, "ranges must stay disjoint and non-empty");
+      prevEnd = r.maxZ;
+    }
+  }
+
+  // Delete button removes its row's range.
+  btns = iconButtons();
+  QVERIFY(btns.size() >= 2);
+  const int beforeDelete = ranges().size();
+  clickCenter(btns.at(0)); // 'x' delete on first row
+  QCoreApplication::processEvents();
+  QCOMPARE(ranges().size(), beforeDelete - 1);
+
+  // Persistence: ranges + overrides survive save/reopen.
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString savedPath = tempDir.filePath(QStringLiteral("layers.3mf"));
+  QVERIFY(project.saveProject(savedPath));
+  ProjectService reopened;
+  QSignalSpy loadSpy(&reopened, &ProjectService::loadFinished);
+  QVERIFY(reopened.loadFile(savedPath));
+  QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 30000);
+  QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(reopened.lastError()));
+  const QList<MockLayerRange> back = reopened.objectLayerRanges(0);
+  QCOMPARE(back.size(), ranges().size());
+  for (int i = 0; i < back.size(); ++i)
+  {
+    QVERIFY(qFuzzyCompare(back.at(i).minZ, ranges().at(i).minZ));
+    QVERIFY(qFuzzyCompare(back.at(i).maxZ, ranges().at(i).maxZ));
+    QCOMPARE(back.at(i).overrides, ranges().at(i).overrides);
+  }
+
+  QMetaObject::invokeMethod(dialog, "close");
+  win->hide();
+  win->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
 int main(int argc, char *argv[])

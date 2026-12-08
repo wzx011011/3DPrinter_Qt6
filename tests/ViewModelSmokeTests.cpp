@@ -706,6 +706,7 @@ private slots:
   // ModelObject::layer_config_ranges so slicing consumes variable layer
   // heights (upstream GUI_ObjectLayers semantics incl. overlap trimming).
   void layerRangesReachModelConfig();
+  void layerRangeSliceAppliesVariableHeights();
   void assembleShiftsScopedConfigStores();
   // v5.16 (UNDO-03): plate operations (delete/add/move/lock) round-trip
   // through the undo stack via PlateCommand's before/after plate-list
@@ -11390,6 +11391,76 @@ void ViewModelSmokeTests::volumeDeleteUndoRestoresMesh()
 }
 
 // -- v5.16 Phase 234 (UNDO-06): layer ranges reach ModelObject::layer_config_ranges --
+
+void ViewModelSmokeTests::layerRangeSliceAppliesVariableHeights()
+{
+#ifdef HAS_LIBSLIC3R
+  // Slice-time application: the per-range layer_height override synced
+  // into ModelObject::layer_config_ranges must change the actual sliced
+  // layer heights inside [0, 2] while the global layer_height applies
+  // above it (upstream PrintObjectSlice consumes the ranges).
+  ProjectService project;
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  QVERIFY(project.addObjectLayerRange(0, 0.0, 2.0));
+  QVERIFY(project.setLayerRangeValue(0, 0, QStringLiteral("layer_height"), 0.12));
+
+  OWzx::SliceConfigInputs inputs;
+  inputs.bedPoints = {QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)};
+  QHash<QString, QVariant> merged;
+  merged.insert(QStringLiteral("layer_height"), 0.2);
+  inputs.mergedPresetConfig = merged;
+  inputs.filamentSlotNames = {QStringLiteral("Slot")};
+  QHash<QString, QVariant> slot;
+  slot.insert(QStringLiteral("filament_extruder_variant"),
+              QStringList{QStringLiteral("Direct Drive Standard")});
+  slot.insert(QStringLiteral("filament_diameter"), 1.75);
+  inputs.filamentSlotValues = {slot};
+  const Slic3r::DynamicPrintConfig config = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+
+  Slic3r::Model model = *project.rawModel();
+  Slic3r::Print print;
+  const auto status = print.apply(model, config);
+  QVERIFY(status != Slic3r::PrintBase::APPLY_STATUS_UNCHANGED);
+  print.process();
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString gcodePath = tempDir.filePath(QStringLiteral("range.gcode"));
+  // export_gcode returns the produced file path on success.
+  const std::string produced = print.export_gcode(gcodePath.toStdString(), nullptr);
+  QVERIFY2(!produced.empty() && QFileInfo::exists(QString::fromStdString(produced)),
+           produced.c_str());
+
+  QFile gcode(QString::fromStdString(produced));
+  QVERIFY(gcode.open(QIODevice::ReadOnly | QIODevice::Text));
+  QVector<double> layerZs;
+  for (const QString &line : QString::fromUtf8(gcode.readAll()).split(QLatin1Char('\n')))
+  {
+    const QString t = line.trimmed();
+    if (t.startsWith(QStringLiteral(";Z:")))
+      layerZs.append(t.mid(3).toDouble());
+  }
+  QVERIFY2(layerZs.size() > 15, "sliced cube must produce many layers");
+  const auto spacingIn = [&](double lo, double hi) {
+    double sum = 0.0;
+    int n = 0;
+    for (int i = 1; i < layerZs.size(); ++i)
+      if (layerZs.at(i) > lo && layerZs.at(i) <= hi)
+      {
+        sum += layerZs.at(i) - layerZs.at(i - 1);
+        ++n;
+      }
+    return n > 0 ? sum / n : -1.0;
+  };
+  const double inside = spacingIn(0.3, 2.0);
+  const double above = spacingIn(3.0, 5.0);
+  QVERIFY2(std::abs(inside - 0.12) < 0.015,
+           qPrintable(QStringLiteral("in-range layer spacing must be ~0.12, got %1").arg(inside)));
+  QVERIFY2(std::abs(above - 0.2) < 0.015,
+           qPrintable(QStringLiteral("above-range layer spacing must stay global 0.2, got %1").arg(above)));
+#endif
+}
+
 void ViewModelSmokeTests::layerRangesReachModelConfig()
 {
 #ifndef HAS_LIBSLIC3R

@@ -819,6 +819,10 @@ public:
   /// ModelObject::layer_config_ranges so slicing consumes variable layer
   /// heights (upstream GUI_ObjectLayers -> ModelObject::layer_config_ranges).
   void syncLayerRangesToModel(int objectIndex);
+  /// Rebuilds the mock layer-range mirror from the loaded model's
+  /// layer_config_ranges (engine 3MF Metadata/layer_config_ranges.xml).
+  /// Called after a successful load so dialog queries see persisted ranges.
+  void rebuildMockLayerRangesFromModel();
 
   Q_INVOKABLE bool deleteObject(int index);
 

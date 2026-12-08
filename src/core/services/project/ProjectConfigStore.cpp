@@ -705,9 +705,49 @@ bool ProjectService::addObjectLayerRange(int objectIndex, double minZ, double ma
     else
       ranges.removeAt(i); // fully covered by the new range
   }
+  // The mock list mirrors ModelObject::layer_config_ranges (a std::map
+  // keyed by range): keep it sorted by (minZ, maxZ) so index-based access
+  // (dialog rows, layerRangeValue) sees the same order the engine map
+  // iterates. Trimming above can leave a split upper neighbor after the
+  // appended range; without this the list order diverges from the map.
+  std::sort(ranges.begin(), ranges.end(), [](const MockLayerRange &a, const MockLayerRange &b) {
+    if (a.minZ != b.minZ)
+      return a.minZ < b.minZ;
+    return a.maxZ < b.maxZ;
+  });
   syncLayerRangesToModel(objectIndex);
   emit projectChanged();
   return true;
+}
+
+void ProjectService::rebuildMockLayerRangesFromModel()
+{
+  m_mockLayerRanges.clear();
+  if (!model_)
+    return;
+  for (int oi = 0; oi < int(model_->objects.size()); ++oi)
+  {
+    const auto *obj = model_->objects[size_t(oi)];
+    if (!obj || obj->layer_config_ranges.empty())
+      continue;
+    QList<MockLayerRange> ranges;
+    for (const auto &kv : obj->layer_config_ranges)
+    {
+      MockLayerRange range;
+      range.minZ = kv.first.first;
+      range.maxZ = kv.first.second;
+      for (const std::string &key : kv.second.keys())
+      {
+        const QString qkey = QString::fromStdString(key);
+        const QVariant v = configOptionToVariant(qkey, kv.second.option(key), QVariant());
+        if (v.isValid())
+          range.overrides.insert(qkey, v);
+      }
+      ranges.append(range);
+    }
+    if (!ranges.isEmpty())
+      m_mockLayerRanges.insert(oi, ranges);
+  }
 }
 
 void ProjectService::syncLayerRangesToModel(int objectIndex)
