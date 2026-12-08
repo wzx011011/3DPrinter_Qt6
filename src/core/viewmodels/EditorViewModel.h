@@ -771,6 +771,14 @@ public:
   /// axis 0=X 1=Y(depth) 2=Z(height); kind 0=min 1=center 2=max.
   /// alignParent: parts to their parent box, objects to plate (X/Y only).
   Q_INVOKABLE bool alignSelected(int axis, int kind, bool alignParent);
+  /// Instance-scoped selection (scene-tree instance rows / viewport picks):
+  /// plain click replaces, Ctrl toggles. Empty = whole-object semantics.
+  Q_INVOKABLE void selectInstanceBySource(int sourceObjectIndex, int instanceIndex);
+  Q_INVOKABLE void toggleInstanceSelectionBySource(int sourceObjectIndex, int instanceIndex);
+  Q_INVOKABLE void selectInstance(int filteredObjectIndex, int instanceIndex);
+  /// Selected (object,instance) pairs as "obj:inst" strings; empty = whole objects.
+  Q_PROPERTY(QStringList selectedInstanceKeys READ selectedInstanceKeys NOTIFY selectionChanged)
+  QStringList selectedInstanceKeys() const;
   Q_INVOKABLE bool distributeSelected(int axis);
   Q_INVOKABLE bool canAlignSelected(int kind, bool alignParent) const;
   Q_INVOKABLE bool canDistributeSelected() const;
@@ -2710,6 +2718,7 @@ private:
   bool m_pendingLoadIsModelImport = false;
   int m_preLoadModelCount = 0;
   QSet<int> m_selectedSourceIndices;
+  QSet<QString> m_selectedInstanceKeysSet;
   QSet<QString> m_collapsedGroupKeys;
   QSet<int> m_collapsedObjectSourceIndices;
   QList<ObjectEntry> m_clipboard; ///< 剪贴板缓冲区

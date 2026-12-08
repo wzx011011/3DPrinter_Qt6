@@ -765,6 +765,7 @@ private slots:
   void simplifyPreviewTimingProbe();
   void alignDistributeBehavior();
   void alignParentAndPlateBehavior();
+  void alignExactInstanceSelection();
   void alignNonFirstInstanceUndoExact();
   void simplifyPreviewRejectsStaleWrongSelectionResult();
 
@@ -12966,6 +12967,35 @@ void ViewModelSmokeTests::alignDistributeBehavior()
   QVERIFY2(dc1 >= dc0 && dc1 <= dc2 + 20.0, "distribute keeps middle within span");
 }
 
+void ViewModelSmokeTests::alignExactInstanceSelection()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(project.addObjectInstance(0) >= 0);
+  QVERIFY(project.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  QVERIFY(project.setInstancePosition(0, 0, 0.0f, 0.0f, -20.0f));
+  QVERIFY(project.setInstancePosition(0, 1, 80.0f, 0.0f, -20.0f));
+  QVERIFY(project.setInstancePosition(1, 0, 40.0f, 0.0f, -20.0f));
+  // Exact instances: obj0 inst1 + obj1 inst0; obj0 inst0 must not move.
+  editor.selectInstanceBySource(0, 1);
+  editor.toggleInstanceSelectionBySource(1, 0);
+  QVERIFY(editor.alignSelected(0, 0, false));
+  QVERIFY2(project.instancePosition(0, 0) == QVector3D(0.0f, 0.0f, -20.0f),
+           "unselected sibling instance must not move");
+  QVERIFY2(std::abs(project.instancePosition(0, 1).x() - project.instancePosition(1, 0).x()) < 60.0f,
+           "selected instances align toward common edge");
+  undoManager.undo();
+  QCoreApplication::processEvents();
+  QVERIFY(project.instancePosition(0, 1) == QVector3D(80.0f, 0.0f, -20.0f));
+  QVERIFY(project.instancePosition(0, 0) == QVector3D(0.0f, 0.0f, -20.0f));
+}
+
 void ViewModelSmokeTests::alignParentAndPlateBehavior()
 {
   ProjectService project;
@@ -13131,6 +13161,10 @@ void ViewModelSmokeTests::simplifyPreviewRejectsStaleWrongSelectionResult()
 }
 #else
 void ViewModelSmokeTests::alignNonFirstInstanceUndoExact()
+{
+  QSKIP("Alignment test requires HAS_LIBSLIC3R -- skipping");
+}
+void ViewModelSmokeTests::alignExactInstanceSelection()
 {
   QSKIP("Alignment test requires HAS_LIBSLIC3R -- skipping");
 }

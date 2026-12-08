@@ -41,8 +41,7 @@ bool applyInstanceMoves(EditorViewModel *self, ProjectService *svc, UndoRedoMana
                         int glIdx)
 {
   QList<ArrangeUndoCommand::Entry> before, after;
-  struct UndoRedoManagerStub {};
-  (void)self; (void)undo;
+  (void)self;
   for (size_t i = 0; i < items.size(); ++i)
   {
     if (std::abs(offsets[i]) <= 1e-6)
@@ -147,17 +146,32 @@ bool EditorViewModel::alignSelected(int axis, int kind, bool alignParent)
     return true;
   }
   std::vector<AlignItem> items;
-  const int ctxInst = contextInstanceIndex();
-  for (int oi : m_selectedSourceIndices)
+  if (!m_selectedInstanceKeysSet.isEmpty())
   {
-    const int n = projectService_->objectInstanceCount(oi);
-    for (int ii = 0; ii < qMax(1, n); ++ii)
+    for (const QString &k : m_selectedInstanceKeysSet)
     {
-      if (m_selectedSourceIndices.size() == 1 && ctxInst >= 0 && ii != ctxInst)
-        continue;
+      const auto parts = k.split(QLatin1Char(':'));
+      const int oi = parts.at(0).toInt();
+      const int ii = parts.at(1).toInt();
       const QVariantMap box = projectService_->instanceWorldBoundingBox(oi, ii, -1);
       if (!box.isEmpty())
         items.push_back({oi, ii, box, projectService_->instancePosition(oi, ii)});
+    }
+  }
+  else
+  {
+    const int ctxInst = contextInstanceIndex();
+    for (int oi : m_selectedSourceIndices)
+    {
+      const int n = projectService_->objectInstanceCount(oi);
+      for (int ii = 0; ii < qMax(1, n); ++ii)
+      {
+        if (m_selectedSourceIndices.size() == 1 && ctxInst >= 0 && ii != ctxInst)
+          continue;
+        const QVariantMap box = projectService_->instanceWorldBoundingBox(oi, ii, -1);
+        if (!box.isEmpty())
+          items.push_back({oi, ii, box, projectService_->instancePosition(oi, ii)});
+      }
     }
   }
   if (items.empty()) return false;
@@ -225,14 +239,25 @@ bool EditorViewModel::distributeSelected(int axis)
   const QString mxKey = keyFor(glIdx, false);
   struct Item { int obj; int inst; double center; double mn; double mx; QVector3D pos; };
   std::vector<Item> items;
-  const int ctxInst = contextInstanceIndex();
-  for (int oi : m_selectedSourceIndices)
+  if (!m_selectedInstanceKeysSet.isEmpty())
+  {
+    for (const QString &k : m_selectedInstanceKeysSet)
+    {
+      const auto parts = k.split(QLatin1Char(':'));
+      const int oi = parts.at(0).toInt();
+      const int ii = parts.at(1).toInt();
+      const QVariantMap box = projectService_->instanceWorldBoundingBox(oi, ii, -1);
+      if (!box.isEmpty())
+        items.push_back({oi, ii, (box.value(mnKey).toDouble() + box.value(mxKey).toDouble()) / 2,
+                         box.value(mnKey).toDouble(), box.value(mxKey).toDouble(),
+                         projectService_->instancePosition(oi, ii)});
+    }
+  }
+  else for (int oi : m_selectedSourceIndices)
   {
     const int n = projectService_->objectInstanceCount(oi);
     for (int ii = 0; ii < qMax(1, n); ++ii)
     {
-      if (m_selectedSourceIndices.size() == 1 && ctxInst >= 0 && ii != ctxInst)
-        continue;
       const QVariantMap box = projectService_->instanceWorldBoundingBox(oi, ii, -1);
       if (!box.isEmpty())
         items.push_back({oi, ii, (box.value(mnKey).toDouble() + box.value(mxKey).toDouble()) / 2,

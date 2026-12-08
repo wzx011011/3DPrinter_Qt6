@@ -663,7 +663,10 @@ Rectangle {
         } else if (row.nodeType === root.nodeVolume) {
             root.editorVm.selectVolumeBySource(row.sourceObjectIndex, row.volumeIndex)
         } else if (row.nodeType === root.nodeInstance) {
-            root.editorVm.selectSourceObject(row.sourceObjectIndex)
+            if (modifiers & Qt.ControlModifier)
+                root.editorVm.toggleInstanceSelectionBySource(row.sourceObjectIndex, row.instanceIndex)
+            else
+                root.editorVm.selectInstanceBySource(row.sourceObjectIndex, row.instanceIndex)
         } else if (row.nodeType === root.nodePlate) {
             // MP6 (dev plan 多盘 2026-10-20): the synthetic Outside group
             // (plateIndex -1) is not a switchable plate.

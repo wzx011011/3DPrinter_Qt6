@@ -1393,6 +1393,7 @@ void EditorViewModel::clearObjectSelection()
     return;
 
   m_selectedSourceIndices.clear();
+  m_selectedInstanceKeysSet.clear();
   m_primarySelectedSourceIndex = -1;
   m_selectedVolumeObjectSourceIndex = -1;
   m_selectedVolumeIndices.clear();
@@ -1436,6 +1437,68 @@ void EditorViewModel::toggleSourceObjectSelection(int sourceIndex)
   // S1: selection edits fan the transform cluster too -- the
         // manipulation panel re-reads the new selection's transform.
         emitSelectionClusterChanged();
+}
+
+QStringList EditorViewModel::selectedInstanceKeys() const
+{
+  QStringList out = m_selectedInstanceKeysSet.values();
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+void EditorViewModel::selectInstanceBySource(int sourceObjectIndex, int instanceIndex)
+{
+  if (sourceObjectIndex < 0 || instanceIndex < 0)
+    return;
+  simplifyPreviewCancel();
+  m_selectedSourceIndices.clear();
+  m_selectedSourceIndices.insert(sourceObjectIndex);
+  m_primarySelectedSourceIndex = sourceObjectIndex;
+  m_selectedVolumeObjectSourceIndex = -1;
+  m_selectedVolumeIndices.clear();
+  m_selectedVolumeIndex = -1;
+  m_selectedInstanceKeysSet.clear();
+  m_selectedInstanceKeysSet.insert(QStringLiteral("%1:%2").arg(sourceObjectIndex).arg(instanceIndex));
+  emitSelectionClusterChanged();
+}
+
+void EditorViewModel::toggleInstanceSelectionBySource(int sourceObjectIndex, int instanceIndex)
+{
+  if (sourceObjectIndex < 0 || instanceIndex < 0)
+    return;
+  simplifyPreviewCancel();
+  const QString key = QStringLiteral("%1:%2").arg(sourceObjectIndex).arg(instanceIndex);
+  if (m_selectedInstanceKeysSet.contains(key))
+  {
+    m_selectedInstanceKeysSet.remove(key);
+  }
+  else
+  {
+    m_selectedInstanceKeysSet.insert(key);
+  }
+  if (!m_selectedInstanceKeysSet.isEmpty())
+  {
+    m_selectedSourceIndices.clear();
+    for (const QString &k : m_selectedInstanceKeysSet)
+      m_selectedSourceIndices.insert(k.split(QLatin1Char(':')).at(0).toInt());
+    m_primarySelectedSourceIndex = sourceObjectIndex;
+    m_selectedVolumeObjectSourceIndex = -1;
+    m_selectedVolumeIndices.clear();
+    m_selectedVolumeIndex = -1;
+  }
+  else
+  {
+    m_selectedSourceIndices.clear();
+    m_primarySelectedSourceIndex = -1;
+  }
+  emitSelectionClusterChanged();
+}
+
+void EditorViewModel::selectInstance(int filteredObjectIndex, int instanceIndex)
+{
+  const int src = mapFilteredToSourceIndex(filteredObjectIndex);
+  if (src >= 0)
+    selectInstanceBySource(src, instanceIndex);
 }
 
 // SEL-MODIFIERS-RECT (upstream GLCanvas3D.cpp:4135 Alt = volume selection
