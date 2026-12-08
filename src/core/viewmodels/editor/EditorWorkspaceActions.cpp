@@ -754,7 +754,7 @@ void EditorViewModel::resetArrangeSettings()
   emit stateChanged();
 }
 
-void EditorViewModel::arrangeAllObjects()
+void EditorViewModel::arrangeAllObjectsSync()
 {
   if (!projectService_)
     return;
@@ -861,7 +861,7 @@ bool EditorViewModel::arrangePlateObjects(int plateIndex)
   return arranged;
 }
 
-bool EditorViewModel::arrangePlate(int plateIndex)
+bool EditorViewModel::arrangePlateSync(int plateIndex)
 {
   if (!projectService_ || plateIndex < 0 || plateIndex >= plateCount())
     return false;
@@ -917,6 +917,231 @@ bool EditorViewModel::arrangePlate(int plateIndex)
   }
   emit stateChanged();
   return arranged;
+}
+
+// --- AU-1: background arrangement dispatch/apply -------------------------
+// The nesting core (libslic3r arrangement::arrange) used to run inline on
+// the GUI thread inside arrangeObjects. The split mirrors upstream's
+// background ArrangeJob shape adapted to QtConcurrent: prepare captures
+// polygon copies + a full-model signature on this thread, the worker packs
+// the copies (polling the shared cancel flag via stopcondition), and
+// applyArrangeJob re-verifies the signature before mutating anything — a
+// model edited/deleted-from during the run discards the stale result.
+
+void EditorViewModel::setArranging(bool value)
+{
+  if (m_arranging == value)
+    return;
+  m_arranging = value;
+  emit busyStateChanged();
+  emit stateChanged();
+}
+
+void EditorViewModel::cancelArrange()
+{
+  if (m_pendingArrange && m_pendingArrange->cancel)
+    m_pendingArrange->cancel->store(true);
+}
+
+bool EditorViewModel::dispatchArrangeJob(std::unique_ptr<PendingArrange> pending)
+{
+  if (!pending || !pending->job || m_pendingArrange)
+  {
+    if (pending)
+    {
+      delete pending->snapshotCmd;
+      delete pending->fillCmd;
+    }
+    return false;
+  }
+  pending->cancel = std::make_shared<std::atomic_bool>(false);
+  if (!m_arrangeWatcher)
+  {
+    m_arrangeWatcher = new QFutureWatcher<OWzx::ArrangeOutcome>(this);
+    connect(m_arrangeWatcher, &QFutureWatcher<OWzx::ArrangeOutcome>::finished, this,
+            &EditorViewModel::onArrangeFinished);
+  }
+  const std::shared_ptr<OWzx::ArrangeJob> job = pending->job;
+  const std::shared_ptr<std::atomic_bool> cancel = pending->cancel;
+  m_pendingArrange = std::move(pending);
+  setArranging(true);
+  m_arrangeWatcher->setFuture(QtConcurrent::run(
+      [job, cancel]() { return OWzx::computeArrangeJob(job, cancel); }));
+  return true;
+}
+
+void EditorViewModel::onArrangeFinished()
+{
+  std::unique_ptr<PendingArrange> pending = std::move(m_pendingArrange);
+  m_pendingArrange.reset();
+  setArranging(false);
+  if (!pending || !m_arrangeWatcher)
+    return;
+
+  const OWzx::ArrangeOutcome outcome = m_arrangeWatcher->result();
+  const auto discardCmds = [&pending]() {
+    delete pending->snapshotCmd;
+    pending->snapshotCmd = nullptr;
+    delete pending->fillCmd;
+    pending->fillCmd = nullptr;
+  };
+
+  if (outcome.cancelled || (pending->cancel && pending->cancel->load()))
+  {
+    discardCmds();
+    statusText_ = tr("Arrangement cancelled");
+    emit stateChanged();
+    return;
+  }
+  if (!outcome.computed)
+  {
+    discardCmds();
+    statusText_ = outcome.error.isEmpty() ? tr("Arrangement failed") : outcome.error;
+    emit stateChanged();
+    return;
+  }
+
+  const OWzx::ArrangeApplyResult applied = projectService_->applyArrangeJob(pending->job, outcome);
+  using Status = OWzx::ArrangeApplyStatus;
+  if (applied.status == Status::Stale)
+  {
+    discardCmds();
+    statusText_ = tr("Model changed while arranging — arrangement discarded");
+    emit stateChanged();
+    return;
+  }
+  if (applied.status == Status::Failed || applied.status == Status::Cancelled)
+  {
+    discardCmds();
+    statusText_ = tr("Arrangement failed");
+    emit stateChanged();
+    return;
+  }
+
+  // Applied or Partial (partial = some items unplaced at the plate cap;
+  // transforms sync either way, but only a full apply pushes the undo macro
+  // — the legacy synchronous path's observable semantics).
+  projectService_->syncTransformsFromModel();
+  if (pending->fillBed)
+  {
+    if (applied.addedCount > 0)
+    {
+      if (pending->fillCmd)
+      {
+        pending->fillCmd->setAfter(
+            projectService_->objectInstanceTransforms(pending->fillObjectIndex));
+        if (m_undoManager)
+          m_undoManager->push(pending->fillCmd);
+        else
+          delete pending->fillCmd;
+        pending->fillCmd = nullptr;
+      }
+      refreshMeshCacheAndFitHint();
+      invalidateSliceResultsForCurrentPlate();
+    }
+    else
+    {
+      discardCmds();
+      statusText_ = tr("No free space left on the plate for another copy");
+    }
+  }
+  else
+  {
+    if (applied.status == Status::Applied && m_undoManager && pending->snapshotCmd)
+    {
+      pending->snapshotCmd->setAfterState();
+      m_undoManager->beginMacro(tr("Arrange"));
+      m_undoManager->push(pending->snapshotCmd);
+      pending->snapshotCmd = nullptr;
+      for (const PendingArrange::BeforeEntry &entry : pending->before)
+      {
+        const QVector3D newPos = projectService_->objectPosition(entry.index);
+        const QVector3D newRot = projectService_->objectRotation(entry.index);
+        const QVector3D newScale = projectService_->objectScale(entry.index);
+        if (newPos == entry.position && newRot == entry.rotation && newScale == entry.scale)
+          continue;
+        auto *transformCmd = new TransformCommand(entry.index, entry.position,
+                                                  entry.rotation, entry.scale,
+                                                  projectService_);
+        transformCmd->setNewTransform(newPos, newRot, newScale);
+        m_undoManager->push(transformCmd);
+      }
+      m_undoManager->endMacro();
+    }
+    else
+    {
+      delete pending->snapshotCmd;
+      pending->snapshotCmd = nullptr;
+    }
+    if (pending->plateIndex >= 0)
+      invalidateSliceResultsForPlate(pending->plateIndex);
+    else
+      invalidateAllSliceResults();
+  }
+  emit stateChanged();
+}
+
+void EditorViewModel::arrangeAllObjects()
+{
+  if (!projectService_ || m_pendingArrange)
+    return;
+  const float spacing = (m_arrangeDistance > 0.f) ? m_arrangeDistance : 6.0f;
+  QString printableArea;
+  if (configViewModel_)
+  {
+    const auto merged = configViewModel_->mergedConfigValues();
+    printableArea = owzx::flatPointCoordsString(merged.value(QStringLiteral("printable_area")));
+  }
+  auto job = projectService_->prepareArrangeJob(spacing, m_arrangeRotation, m_arrangeAlignY,
+                                                printableArea, arrangeWipeTowerContext(), -1);
+  if (!job || !job->valid)
+    return;
+  if (job->legacySync)
+  {
+    arrangeAllObjectsSync();
+    return;
+  }
+  auto pending = std::make_unique<PendingArrange>();
+  pending->job = std::move(job);
+  pending->plateIndex = -1;
+  if (m_undoManager)
+  {
+    for (int index = 0; index < projectService_->objectNames().size(); ++index)
+      pending->before.append(PendingArrange::BeforeEntry{
+          index, projectService_->objectPosition(index),
+          projectService_->objectRotation(index), projectService_->objectScale(index)});
+    pending->snapshotCmd = new SceneSnapshotCommand(tr("Arrange"), projectService_);
+  }
+  dispatchArrangeJob(std::move(pending));
+}
+
+bool EditorViewModel::arrangePlate(int plateIndex)
+{
+  if (!projectService_ || m_pendingArrange || plateIndex < 0 || plateIndex >= plateCount())
+    return false;
+  const float spacing = (m_arrangeDistance > 0.f) ? m_arrangeDistance : 6.0f;
+  QString printableArea;
+  if (configViewModel_)
+    printableArea = owzx::flatPointCoordsString(
+        configViewModel_->mergedConfigValues().value(QStringLiteral("printable_area")));
+  auto job = projectService_->prepareArrangeJob(spacing, m_arrangeRotation, m_arrangeAlignY,
+                                                printableArea, arrangeWipeTowerContext(), plateIndex);
+  if (!job || !job->valid)
+    return false;
+  if (job->legacySync)
+    return arrangePlateSync(plateIndex);
+  auto pending = std::make_unique<PendingArrange>();
+  pending->job = std::move(job);
+  pending->plateIndex = plateIndex;
+  if (m_undoManager)
+  {
+    for (int index = 0; index < projectService_->objectNames().size(); ++index)
+      pending->before.append(PendingArrange::BeforeEntry{
+          index, projectService_->objectPosition(index),
+          projectService_->objectRotation(index), projectService_->objectScale(index)});
+    pending->snapshotCmd = new SceneSnapshotCommand(tr("Arrange"), projectService_);
+  }
+  return dispatchArrangeJob(std::move(pending));
 }
 
 bool EditorViewModel::canActivateGizmo(int gizmoMode) const

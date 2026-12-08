@@ -15,7 +15,13 @@
 #include "core/rendering/MeshBufferPool.h"
 
 class StepMeshPrompt;
-namespace OWzx { struct SceneSnapshot; }
+namespace OWzx
+{
+struct SceneSnapshot;
+struct ArrangeJob;
+struct ArrangeOutcome;
+struct ArrangeApplyResult;
+}  // namespace OWzx
 
 // Phase 112 (MEASURE-01): indexed_triangle_set lives at GLOBAL scope in
 // libslic3r (forward-declared before `namespace Slic3r` at Measure.hpp:9 and
@@ -562,7 +568,23 @@ public:
   Q_INVOKABLE bool arrangeObjects(float spacing, bool allowRotation, bool alignY,
                                     const QString &printableArea = QString(),
                                     const QVariantMap &wipeTowerContext = {},
-                                    int onlyPlateIndex = -1);  /// WIPE-TOWER-BEDTEMP-GATE test seam: the per-plate "does this plate need
+                                    int onlyPlateIndex = -1);
+  // AU-1: snapshot/compute/apply split of arrangeObjects/fillBedWithInstances.
+  // prepare* capture polygon copies + a full-model signature on the calling
+  // thread; OWzx::computeArrangeJob runs the nesting on a worker (see
+  // ArrangeJob.h); apply* re-verifies the signature on the GUI thread and
+  // commits only when the model is unchanged. arrangeObjects() above remains
+  // the synchronous wrapper (load-path callers keep their ordering).
+  std::shared_ptr<OWzx::ArrangeJob> prepareArrangeJob(float spacing, bool allowRotation,
+                                                      bool alignY, const QString &printableArea,
+                                                      const QVariantMap &wipeTowerContext,
+                                                      int onlyPlateIndex = -1);
+  std::shared_ptr<OWzx::ArrangeJob> prepareFillBedJob(int objectIndex, float spacing,
+                                                      bool allowRotation,
+                                                      const QString &printableArea,
+                                                      const QVariantMap &wipeTowerContext);
+  OWzx::ArrangeApplyResult applyArrangeJob(const std::shared_ptr<OWzx::ArrangeJob> &job,
+                                           const OWzx::ArrangeOutcome &outcome);  /// WIPE-TOWER-BEDTEMP-GATE test seam: the per-plate "does this plate need
   /// the wipe-tower arrange obstacle" decision over the same context map
   /// arrangeObjects consumes. Truth-table unit tests exercise the gate
   /// (enable gate, seq print, smooth timelapse, multi-extruder object,

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <atomic>
 #include <functional>
+#include <QFutureWatcher>
 #include <QObject>
 #include <QList>
 #include <QRectF>
@@ -34,11 +36,15 @@
 #include "core/services/SequentialClearanceCompute.h"
 
 class ProjectService;
+class SceneSnapshotCommand;
+class InstanceLayoutCommand;
 class UndoRedoManager;
 class ConfigViewModel;
 class SceneTreeModel;
 class QTimer;
 namespace OWzx {
+struct ArrangeJob;
+struct ArrangeOutcome;
 class MeasureEngine;
 class SceneRaycaster;  // Phase 115 (MEASURE-04): two-stage pick stage-2.
 class PaintEngine;     // Phase 120 (PAINT-01): per-volume TriangleSelector owner.
@@ -1795,14 +1801,44 @@ public:
   bool arrangeMultiMaterial() const;
   void setArrangeMultiMaterial(bool v);
   /// 自动排列全部对象（对齐上游 Plater::priv::on_arrange → arrange_objects）
+  /// AU-1: dispatched asynchronously (snapshot/compute on a worker/apply on
+  /// the GUI thread); returns immediately with `arranging` true. A second
+  /// dispatch while one runs is ignored.
   Q_INVOKABLE void arrangeAllObjects();
   Q_INVOKABLE bool arrangePlate(int plateIndex);
+  /// AU-1: cancel the in-flight background arrangement (all-plates, per-plate
+  /// or fill-bed). The computed layout is discarded; the model is untouched.
+  Q_INVOKABLE void cancelArrange();
 private:
   /// U9: raw per-plate arrange run (switch plate, arrange, sync, invalidate)
   /// with NO undo bookkeeping — arrangePlate() wraps it with the "Arrange"
   /// snapshot push; the handy-model import calls it directly so its built-in
   /// arrange does not emit a stray undo step. Not invokable from QML.
   bool arrangePlateObjects(int plateIndex);
+  /// AU-1: pending background arrangement state (single flight). Job holds
+  /// polygon copies + signature; undo entries captured at dispatch are
+  /// deleted without push when the run is cancelled, fails, or is stale.
+  struct PendingArrange
+  {
+    std::shared_ptr<OWzx::ArrangeJob> job;
+    std::shared_ptr<std::atomic_bool> cancel;
+    SceneSnapshotCommand *snapshotCmd = nullptr;
+    InstanceLayoutCommand *fillCmd = nullptr;
+    struct BeforeEntry
+    {
+      int index;
+      QVector3D position, rotation, scale;
+    };
+    QList<BeforeEntry> before;
+    int plateIndex = -1;
+    bool fillBed = false;
+    int fillObjectIndex = -1;
+  };
+  void arrangeAllObjectsSync();
+  bool arrangePlateSync(int plateIndex);
+  bool dispatchArrangeJob(std::unique_ptr<PendingArrange> pending);
+  void onArrangeFinished();
+  void setArranging(bool value);
 public:
   bool arrangeAvoidCalibration() const;
   void setArrangeAvoidCalibration(bool v);
@@ -2640,6 +2676,13 @@ private:
   bool m_importing = false;
   bool m_arranging = false;
   bool m_exporting = false;
+  //@}
+  // AU-1: in-flight background arrangement (single flight). The job holds
+  // polygon copies + a full-model signature; computeArrangeJob runs on a
+  // worker thread, applyArrangeJob re-verifies the signature on this thread.
+  std::unique_ptr<PendingArrange> m_pendingArrange;
+  QFutureWatcher<OWzx::ArrangeOutcome> *m_arrangeWatcher = nullptr;
+  //@{
   // ── U13: GUI-freeze removal ──────────────────────────────────────────────
   /// Target path of the 3MF model export dispatched through
   /// ProjectService::writeProjectSnapshotAsync; consumed by

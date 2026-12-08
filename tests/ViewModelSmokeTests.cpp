@@ -784,6 +784,10 @@ private slots:
   // Plater.cpp:17945 "Arrange", :13630 "Orient", :10338 "Split to Objects",
   // :15717 "Import Object(s)").
   void arrangeUndoRestoresLayout();
+  // AU-1: arrangement runs on a worker; dispatch returns with the job in
+  // flight, cancel discards without touching the model, and a concurrent
+  // edit invalidates the computed layout instead of committing it stale.
+  void arrangeAsyncDispatchCancelAndStaleDiscard();
   void autoOrientUndoRestoresRotation();
   void orientAndFlattenRotateInstanceAndUndoRestoreWorldGeometry();
   void cutKeepModesReplaceSplitAndUndoRestore();
@@ -12946,7 +12950,10 @@ void ViewModelSmokeTests::arrangeUndoRestoresLayout()
 
   // Upstream "A": Plater::arrange takes an "Arrange" snapshot before the job
   // (Plater.cpp:17945/17954); the Qt arrange must push the equivalent.
+  // AU-1: the run is background now — dispatch returns immediately and the
+  // apply (with its undo macro) lands when the worker finishes.
   editor.arrangeAllObjects();
+  QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
   QVERIFY2(undoManager.canUndo(), "a successful arrange must push an undo command");
 
   const QVector3D pos0After = project.objectPosition(0);
@@ -12960,6 +12967,93 @@ void ViewModelSmokeTests::arrangeUndoRestoresLayout()
   undoManager.redo();
   QCOMPARE(project.objectPosition(0), pos0After);
   QCOMPARE(project.objectPosition(1), pos1After);
+}
+
+void ViewModelSmokeTests::arrangeAsyncDispatchCancelAndStaleDiscard()
+{
+  // A ConfigViewModel is required so the arrange dispatch sees a printable
+  // area (without one the job takes the legacy synchronous InfiniteBed path
+  // and there is no background run to observe).
+  PresetService preset;
+  ProjectService project;
+  ConfigViewModel config(&preset, &project);
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+
+  const auto snapshotPositions = [&project]() {
+    QVector<QVector3D> out;
+    for (int i = 0; i < project.objectNames().size(); ++i)
+      out.append(project.objectPosition(i));
+    return out;
+  };
+  const QVector<QVector3D> planted = snapshotPositions();
+  QVERIFY(planted.size() >= 3);
+
+  // (1) UI stays responsive + dispatch is truly async: arranging() is still
+  // true when arrangeAllObjects returns (the synchronous implementation
+  // completed before returning), and the GUI event loop keeps turning
+  // (a queued timer fires) while the worker nests.
+  editor.arrangeAllObjects();
+  QVERIFY2(editor.arranging(),
+           "arrange dispatch must return with the background job in flight");
+  bool timerFired = false;
+  QTimer::singleShot(0, this, [&timerFired]() { timerFired = true; });
+  QTRY_VERIFY_WITH_TIMEOUT(timerFired, 5000);
+  QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+  const QVector<QVector3D> arranged = snapshotPositions();
+  bool anyMoved = false;
+  for (qsizetype i = 0; i < planted.size(); ++i)
+    anyMoved = anyMoved || arranged[size_t(i)] != planted[size_t(i)];
+  QVERIFY2(anyMoved, "background arrange must apply a packed layout");
+  QVERIFY2(undoManager.canUndo(), "completed arrange must push its undo macro");
+
+  // Undo back to the planted layout so the cancel leg starts clean.
+  undoManager.undo();
+  QCOMPARE(snapshotPositions(), planted);
+
+  // (2) Cancel: dispatch then cancel immediately; the model must be
+  // untouched and no new undo entry may appear.
+  const int undoIndexBefore = undoManager.stack()->index();
+  editor.arrangeAllObjects();
+  QVERIFY(editor.arranging());
+  editor.cancelArrange();
+  QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+  QCOMPARE(snapshotPositions(), planted);
+  QCOMPARE(undoManager.stack()->index(), undoIndexBefore);
+
+  // (3) Concurrent edit: dispatch, move object 0 while the worker runs,
+  // and the stale computed layout must be discarded (user edit survives).
+  editor.arrangeAllObjects();
+  QVERIFY(editor.arranging());
+  const QVector3D userMoved(42.0f, 17.0f, planted.at(0).z());
+  QVERIFY(project.setObjectPosition(0, userMoved.x(), userMoved.y(), userMoved.z()));
+  QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+  QCOMPARE(project.objectPosition(0), userMoved);
+
+  // (4) Deletion during the run: dispatch, delete an object, settle — no
+  // crash and no stale commit.
+  editor.arrangeAllObjects();
+  QVERIFY(editor.arranging());
+  QVERIFY(project.deleteObject(1));
+  QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+  QVERIFY(project.objectNames().size() >= 1);
+
+  // (5) Per-plate scope shares the same dispatch: arrangePlate returns
+  // accepted=true with the job in flight, and cancel leaves the plate as-is.
+  const QVector<QVector3D> beforePlate = snapshotPositions();
+  QVERIFY(editor.arrangePlate(0));
+  QVERIFY(editor.arranging());
+  editor.cancelArrange();
+  QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
+  QCOMPARE(snapshotPositions(), beforePlate);
 }
 
 void ViewModelSmokeTests::autoOrientUndoRestoresRotation()
@@ -13235,6 +13329,9 @@ void ViewModelSmokeTests::fillBedWithCopiesAddsInstancesAndUndoRestores()
   QElapsedTimer timer;
   timer.start();
   editor.fillBedWithCopies();
+  // AU-1: fill-bed nesting now runs on a worker; wait for the apply to land
+  // (the elapsed bound below now measures dispatch+apply completion).
+  QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
   QVERIFY2(timer.elapsed() < 60000,
            qPrintable(QStringLiteral("fill took %1 ms").arg(timer.elapsed())));
   const int filled = project.objectInstanceCount(0);

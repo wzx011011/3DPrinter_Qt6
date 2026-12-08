@@ -154,6 +154,13 @@ Item {
             enabled: root.editorVm && root.editorVm.canArrangeObjects
             onTriggered: if (root.editorVm) root.editorVm.arrangePlate(root.editorVm.currentPlateIndex)
         }
+        CxMenuItem {
+            // AU-1: background arrangement is cancellable; the computed
+            // layout is discarded and the model left untouched on cancel.
+            text: qsTr("Cancel arrangement")
+            visible: root.editorVm && root.editorVm.arranging
+            onTriggered: if (root.editorVm) root.editorVm.cancelArrange()
+        }
     }
 
     // The single floating strip: upstream nine-button main toolbar, then the

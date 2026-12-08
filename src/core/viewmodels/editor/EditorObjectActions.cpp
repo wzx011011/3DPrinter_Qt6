@@ -806,7 +806,7 @@ bool EditorViewModel::removeSelectedInstance()
 bool EditorViewModel::fillBedWithInstances()
 {
   const int sourceIndex = selectedSourceObjectIndex();
-  if (!projectService_ || sourceIndex < 0)
+  if (!projectService_ || sourceIndex < 0 || m_pendingArrange)
     return false;
 
   const QString printableArea = QStringLiteral("0,0,%1,0,%1,%2,0,%2")
@@ -818,34 +818,30 @@ bool EditorViewModel::fillBedWithInstances()
   // plate's other objects fixed, wrapped in a "Fill bed" undo snapshot. The
   // former loop re-arranged the whole bed once per added copy (minutes on the
   // GUI thread), moved every other object, and could not be undone.
-  auto *cmd = m_undoManager
+  // AU-1: the nesting run itself now executes on a worker thread via the
+  // shared snapshot/compute/apply split; the undo command is captured at
+  // dispatch and pushed only on a verified apply (onArrangeFinished).
+  auto job = projectService_->prepareFillBedJob(sourceIndex, m_arrangeDistance,
+                                                m_arrangeRotation, printableArea,
+                                                arrangeWipeTowerContext());
+  if (!job || !job->valid)
+  {
+    statusText_ = (job && job->failCode == 0)
+        ? tr("No free space left on the plate for another copy")
+        : projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  auto pending = std::make_unique<PendingArrange>();
+  pending->job = std::move(job);
+  pending->fillBed = true;
+  pending->fillObjectIndex = sourceIndex;
+  pending->fillCmd = m_undoManager
       ? new InstanceLayoutCommand(tr("Fill bed"), sourceIndex,
                                   projectService_->objectInstanceTransforms(sourceIndex),
                                   projectService_)
       : nullptr;
-  int added = 0;
-  {
-    const SyncBusyScope busy(this, &EditorViewModel::m_arranging);
-    added = projectService_->fillBedWithInstances(sourceIndex, m_arrangeDistance,
-                                                  m_arrangeRotation, printableArea,
-                                                  arrangeWipeTowerContext());
-  }
-  if (added > 0) {
-    if (cmd) {
-      cmd->setAfter(projectService_->objectInstanceTransforms(sourceIndex));
-      m_undoManager->push(cmd);
-      cmd = nullptr;
-    }
-    refreshMeshCacheAndFitHint();
-    invalidateSliceResultsForCurrentPlate();
-  } else if (added == 0) {
-    statusText_ = tr("No free space left on the plate for another copy");
-  } else {
-    statusText_ = projectService_->lastError();
-  }
-  delete cmd;
-  emit stateChanged();
-  return added > 0;
+  return dispatchArrangeJob(std::move(pending));
 }
 
 bool EditorViewModel::arraySelectedObject(int rows, int cols, float spacingX, float spacingY)

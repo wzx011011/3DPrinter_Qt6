@@ -954,7 +954,17 @@ QString EditorViewModel::measurePerpendicularDistanceText() const
 }
 // the cleanup. Defined here (not = default in the header) so the compiler
 // does NOT instantiate the deleter at the header's point of incomplete type.
-EditorViewModel::~EditorViewModel() = default;
+EditorViewModel::~EditorViewModel()
+{
+  // AU-1: stop any in-flight background arrangement before teardown. The
+  // worker touches only job copies + the shared cancel flag (never this
+  // object or ProjectService), and waitForFinished bounds the join by the
+  // current nesting call; the watcher (child QObject) dies with us after.
+  if (m_pendingArrange && m_pendingArrange->cancel)
+    m_pendingArrange->cancel->store(true);
+  if (m_arrangeWatcher && m_arrangeWatcher->isRunning())
+    m_arrangeWatcher->waitForFinished();
+}
 
 namespace
 {

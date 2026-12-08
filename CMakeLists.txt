@@ -189,6 +189,7 @@ endif()
         src/core/services/project/ProjectEmbossService.cpp
         src/core/services/project/MeshEditService.cpp
         src/core/services/project/PlateLayoutService.cpp
+        src/core/services/project/ArrangeCompute.cpp
         src/core/services/StepMeshPrompt.cpp
         src/core/services/StepMeshPrompt.h
         src/core/services/OptionToggleRules.cpp
@@ -1410,6 +1411,7 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/project/ProjectEmbossService.cpp
         src/core/services/project/MeshEditService.cpp
         src/core/services/project/PlateLayoutService.cpp
+        src/core/services/project/ArrangeCompute.cpp
         src/core/services/StepMeshPrompt.cpp
         src/core/services/StepMeshPrompt.h
         src/core/services/SliceService.cpp

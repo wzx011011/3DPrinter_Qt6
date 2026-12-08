@@ -7,6 +7,8 @@
 #include "core/services/SliceService.h"
 #include "core/services/UndoRedoManager.h"
 #include "core/services/UndoCommands.h"
+#include "core/services/project/ArrangeJob.h"  // AU-1: arrange snapshot/compute types
+#include <QtConcurrent/QtConcurrentRun>
 #include "core/model/PartPlateList.h"
 // X6: the object-list panel scene-tree bridge lives in core/model (next to
 // PartPlate); it reads this VM's service and signals, and routes mutations
