@@ -1,41 +1,51 @@
 From: OWzx <owzx@local>
-Subject: [PATCH 0026] fix(engine): accept array-form polylines in cached-data load
+Subject: [PATCH 0026] fix(engine): read Polyline3-array polylines in cached-data load
 
-Print::export_cached_data serializes ExtrusionPath polylines via their
-Polyline3 array-of-[x,y,z]-triples form, but load_cached_data reads them
-through from_json(Polyline) which only accepts the 2D {points,arc_fitting}
-object form. Every cached load threw nlohmann type_error.305
-("cannot use operator[] with a string argument with array") in
-convert_extrusion_from_json and silently fell back to a full reslice
-(verified at pin 40ecc66f on macOS: standalone nowide+nlohmann parse of the
-exported file succeeds; the throw is in the processing phase).
+Print::export_cached_data serializes ExtrusionPath polylines (Polyline3)
+as arrays of [x,y,z] triples, but the loader read them through the 2D
+Polyline from_json ({points, arc_fitting} object form), throwing
+nlohmann type_error.305 on every cached load and silently falling back to
+a full reslice (verified at pin 40ecc66f on macOS; standalone
+nowide+nlohmann parse of the exported file succeeds, the throw is in the
+processing phase).
 
-Accept the array form the writer actually emits (x,y per triple, arc
-fitting empty) in addition to the object form. The on-disk cached_data
-format is unchanged; files exported before this patch load correctly.
+Read the array form at the ExtrusionPath site with full z fidelity
+(sloped/contoured paths carry per-point z; regular paths write z=0) and
+reject malformed points with FileIOError so the whole cache falls back
+explicitly instead of truncating paths. The legacy 2D object form keeps
+working. The on-disk cached_data format is unchanged; files exported
+before this patch load correctly.
 diff --git a/src/libslic3r/Print.cpp b/src/libslic3r/Print.cpp
-index 5e4d8669..56357f54 100644
+index 5e4d8669..7d20d76e 100644
 --- a/src/libslic3r/Print.cpp
 +++ b/src/libslic3r/Print.cpp
-@@ -6323,6 +6323,21 @@ static void from_json(const json& j, ArcSegment& arc_seg) {
+@@ -6344,8 +6344,27 @@ static void from_json(const json& j, Polyline& poly_line) {
+ }
  
- 
- static void from_json(const json& j, Polyline& poly_line) {
-+    if (j.is_array()) {
-+        // OWzx (2026-12-08): export_cached_data serializes ExtrusionPath
-+        // polylines (Polyline3) as an array of [x,y,z] triples, but this
-+        // reader only accepted the 2D {points, arc_fitting} object form —
-+        // every cached-data load threw type_error.305 and silently fell
-+        // back to a full reslice. Accept the array form the writer emits.
-+        poly_line.points.clear();
-+        poly_line.fitting_result.clear();
-+        for (const json &pt : j)
+ static void from_json(const json& j, ExtrusionPath& extrusion_path) {
+-    Polyline temp_polyline = j[JSON_EXTRUSION_POLYLINE];
+-    extrusion_path.polyline = Polyline3(temp_polyline);
++    const json &polyline_json = j[JSON_EXTRUSION_POLYLINE];
++    if (polyline_json.is_array()) {
++        // OWzx (2026-12-08): export_cached_data writes ExtrusionPath
++        // polylines (Polyline3) as an array of [x,y,z] triples. Read them
++        // back at full fidelity here — the 2D Polyline reader expects the
++        // {points, arc_fitting} object form and threw type_error.305 on
++        // every cached load. Malformed points reject the whole cache
++        // (FileIOError -> upstream fallback), never silently truncate.
++        Polyline3 points;
++        points.points.reserve(polyline_json.size());
++        for (const json &pt : polyline_json)
 +        {
-+            if (pt.is_array() && pt.size() >= 2)
-+                poly_line.points.emplace_back(coord_t(pt[0].get<coord_t>()), coord_t(pt[1].get<coord_t>()));
++            if (!pt.is_array() || pt.size() != 3 || !pt[0].is_number() || !pt[1].is_number() || !pt[2].is_number())
++                throw FileIOError("cached ExtrusionPath polyline point must be an [x,y,z] numeric triple");
++            points.points.emplace_back(coord_t(pt[0].get<coord_t>()), coord_t(pt[1].get<coord_t>()), coord_t(pt[2].get<coord_t>()));
 +        }
-+        return;
++        extrusion_path.polyline = std::move(points);
++    } else {
++        Polyline temp_polyline = polyline_json;
++        extrusion_path.polyline = Polyline3(temp_polyline);
 +    }
-     poly_line.points = j[JSON_POINTS];
- 
-     int arc_fitting_count = j[JSON_ARC_FITTING].size();
+     extrusion_path.mm3_per_mm             =    j[JSON_EXTRUSION_MM3_PER_MM];
+     extrusion_path.width                  =    j[JSON_EXTRUSION_WIDTH];
+     extrusion_path.height                 =    j[JSON_EXTRUSION_HEIGHT];

@@ -14176,6 +14176,30 @@ void ViewModelSmokeTests::sliceDataCacheExportLoadMultiPlate()
     qWarning("[DBDBG] plate2 json head: %s", head.constData());
     QVERIFY2(head.contains("\"layers\""), "plate2 cache json must be an object with layers");
   }
+  // Non-zero z triples (sloped-path shape) must load as a HIT with XY
+  // intact: rewrite the first path point's z in plate 2's cache file.
+  // (Raw-text edit: a QJsonDocument round-trip would lossy-convert the
+  // uint64 config_hash values and break region matching for the wrong
+  // reason.)
+  {
+    const QDir plate2Dir(cacheDir + QStringLiteral("/2"));
+    const QStringList jsons = plate2Dir.entryList({QStringLiteral("obj_*.json")}, QDir::Files);
+    QVERIFY(!jsons.isEmpty());
+    const QString cacheFile = plate2Dir.filePath(jsons.first());
+    QFile f(cacheFile);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QString text = QString::fromUtf8(f.readAll());
+    f.close();
+    const QRegularExpression tripleRe(QStringLiteral("\"polyline\"\\s*:\\s*\\[\\s*\\[\\s*(-?\\d+)\\s*,\\s*(-?\\d+)\\s*,\\s*(-?\\d+)\\s*\\]"));
+    const QRegularExpressionMatch m = tripleRe.match(text);
+    QVERIFY(m.hasMatch());
+    text.replace(m.capturedStart(), m.capturedLength(),
+                 QStringLiteral("\"polyline\": [[%1, %2, 777000]").arg(m.captured(1), m.captured(2)));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(text.toUtf8());
+    f.close();
+  }
+
   // Consume the cache for plate 2: toolpaths regenerate from cached layers
   // and produce the same G-code payload (line count) as the fresh slice.
   const QString gcodeBefore = slice.plateOutputPath(1);
@@ -14208,6 +14232,38 @@ void ViewModelSmokeTests::sliceDataCacheExportLoadMultiPlate()
              "cached load must still export G-code");
   }
   Q_UNUSED(g1Before);
+
+  // Malformed point shape (2-element point) must reject the cache and
+  // fall back to a normal slice (timeline gains the slicing steps back).
+  {
+    const QDir plate2Dir(cacheDir + QStringLiteral("/2"));
+    const QStringList jsons = plate2Dir.entryList({QStringLiteral("obj_*.json")}, QDir::Files);
+    QVERIFY(!jsons.isEmpty());
+    const QString cacheFile = plate2Dir.filePath(jsons.first());
+    QFile f(cacheFile);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    QString text = QString::fromUtf8(f.readAll());
+    f.close();
+    const QRegularExpression tripleRe(QStringLiteral("\"polyline\"\\s*:\\s*\\[\\s*\\[\\s*(-?\\d+)\\s*,\\s*(-?\\d+)\\s*,\\s*(-?\\d+)\\s*\\]"));
+    const QRegularExpressionMatch m = tripleRe.match(text);
+    QVERIFY(m.hasMatch());
+    text.replace(m.capturedStart(), m.capturedLength(),
+                 QStringLiteral("\"polyline\": [[1, 2]"));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(text.toUtf8());
+    f.close();
+  }
+
+    QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+    QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+    slice.startSlicePlate(1);
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+    QVERIFY2(failedSpy.count() == 0, "malformed cache must fall back to a normal slice");
+    QStringList keys;
+    for (const auto &step : slice.sliceStepTimeline())
+      keys.append(step.key);
+    QVERIFY2(keys.contains(QStringLiteral("mesh_slicing")),
+             "malformed cache must fall back (slicing steps present)");
 #else
   QSKIP("Cached slice data requires HAS_LIBSLIC3R");
 #endif
