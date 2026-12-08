@@ -273,3 +273,6 @@ Qt 6.10.2 → 6.12.0 底座切换（M2.5）后的 stage bench 锚点重定。**�
   时的配置发现与 Windows 门禁环境不同，属环境差异而非本集成集的切片
   代码改动（同机 CTest 的 CliTests/E2EWorkflowTests 平台内切片断言全过）；
   金样复现留待 Windows 门禁补跑，macOS 侧记为待验证。
+- 四路集成复核（2026-12-08，合入 Prepare/Preview/参数耗材三路后）：
+  同钉死配置两模型 normalized 输出与集成前同机结果逐字节一致
+  （sha 全等），PerfBench 400k slice_ms 489（集成前 490），无回退。
