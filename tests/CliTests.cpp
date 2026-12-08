@@ -4,6 +4,9 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QTemporaryFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 struct CliResult {
     int exitCode;
@@ -86,6 +89,8 @@ private slots:
         QVERIFY(r.stdout_.contains(QLatin1String("--export-stl")));
         QVERIFY(r.stdout_.contains(QLatin1String("--export-3mf")));
         QVERIFY(r.stdout_.contains(QLatin1String("--export-slicedata")));
+        QVERIFY(r.stdout_.contains(QLatin1String("--load-slicedata")));
+        QVERIFY(r.stdout_.contains(QLatin1String("--export-gcode3mf")));
     }
 
     void testNoArgs()
@@ -131,6 +136,110 @@ private slots:
         QString gcode = findGcodeInDir(tmpDir.path());
         QVERIFY2(!gcode.isEmpty(), "No .gcode file found in output dir");
         QVERIFY2(validateGcode(gcode), qPrintable(QStringLiteral("Gcode validation failed: ") + gcode));
+    }
+
+    void testExportLoadSliceDataRoundTrip()
+    {
+        // AU-slicedata: upstream cached_data semantics — export writes
+        // <dir>/1/obj_<id>.json (layers/support_layers), load consumes it.
+        QTemporaryDir tmpDir;
+        QVERIFY(tmpDir.isValid());
+        const QString cacheDir = tmpDir.path() + QStringLiteral("/cache");
+        const QString out1 = tmpDir.path() + QStringLiteral("/out1");
+        auto r1 = runCli({
+            QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
+            QStringLiteral("--slice"),
+            QStringLiteral("--export-slicedata"), cacheDir,
+            QStringLiteral("--output-dir"), out1
+        }, 120000);
+        QCOMPARE(r1.exitCode, 0);
+        const QString gcode1 = findGcodeInDir(out1);
+        QVERIFY2(!gcode1.isEmpty(), "first slice must produce G-code");
+        QVERIFY(validateGcode(gcode1));
+
+        const QDir plateDir(cacheDir + QStringLiteral("/1"));
+        const QStringList jsons = plateDir.entryList({QStringLiteral("obj_*.json")}, QDir::Files);
+        QVERIFY2(!jsons.isEmpty(), "export-slicedata must write cache/1/obj_*.json");
+        {
+            QFile f(plateDir.filePath(jsons.first()));
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+            QVERIFY(doc.isObject());
+            const QJsonObject root = doc.object();
+            QVERIFY(root.contains(QStringLiteral("layers")));
+            QVERIFY(root.contains(QStringLiteral("identify_id")));
+            QVERIFY(root.value(QStringLiteral("layers")).toArray().size() > 0);
+        }
+
+        const QString out2 = tmpDir.path() + QStringLiteral("/out2");
+        auto r2 = runCli({
+            QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
+            QStringLiteral("--slice"),
+            QStringLiteral("--load-slicedata"), cacheDir,
+            QStringLiteral("--output-dir"), out2
+        }, 120000);
+        QCOMPARE(r2.exitCode, 0);
+        const QString gcode2 = findGcodeInDir(out2);
+        QVERIFY2(!gcode2.isEmpty(), "cached load must produce G-code");
+        QVERIFY(validateGcode(gcode2));
+        const auto countG1 = [](const QString &path) {
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly))
+                return -1;
+            const QByteArray data = f.readAll();
+            int n = 0;
+            for (const QByteArray &line : data.split('\n'))
+                if (line.startsWith("G1 "))
+                    ++n;
+            return n;
+        };
+        QCOMPARE(countG1(gcode2), countG1(gcode1));
+    }
+
+    void testLoadSliceDataMissingFallsBack()
+    {
+        // Upstream: load_cached_data failure warns and slices normally.
+        QTemporaryDir tmpDir;
+        QVERIFY(tmpDir.isValid());
+        auto r = runCli({
+            QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
+            QStringLiteral("--slice"),
+            QStringLiteral("--load-slicedata"), tmpDir.path() + QStringLiteral("/missing_cache"),
+            QStringLiteral("--output-dir"), tmpDir.path()
+        }, 120000);
+        QCOMPARE(r.exitCode, 0);
+        const QString gcode = findGcodeInDir(tmpDir.path());
+        QVERIFY2(!gcode.isEmpty(), "missing cache must fall back to normal slicing");
+        QVERIFY(validateGcode(gcode));
+    }
+
+    void testSliceDataMutualExclusion()
+    {
+        auto r = runCli({
+            QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
+            QStringLiteral("--slice"),
+            QStringLiteral("--load-slicedata"), QStringLiteral("/tmp/owzx_sd_a"),
+            QStringLiteral("--export-slicedata"), QStringLiteral("/tmp/owzx_sd_b")
+        });
+        QVERIFY2(r.exitCode != 0, "load+export slicedata together must be rejected");
+    }
+
+    void testExportGcode3mfPerPlate()
+    {
+        // The former (misnamed) --export-slicedata behavior lives on under
+        // its accurate name: per-plate .gcode.3mf files.
+        QTemporaryDir tmpDir;
+        QVERIFY(tmpDir.isValid());
+        const QString g3Dir = tmpDir.path() + QStringLiteral("/g3mf");
+        auto r = runCli({
+            QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
+            QStringLiteral("--slice"),
+            QStringLiteral("--export-gcode3mf"), g3Dir,
+            QStringLiteral("--output-dir"), tmpDir.path() + QStringLiteral("/out")
+        }, 120000);
+        QCOMPARE(r.exitCode, 0);
+        const QStringList files = QDir(g3Dir).entryList({QStringLiteral("*.gcode.3mf")}, QDir::Files);
+        QVERIFY2(!files.isEmpty(), "export-gcode3mf must write per-plate .gcode.3mf files");
     }
 
     void testSliceBlock20XY()
@@ -319,13 +428,16 @@ private slots:
 
     void testExportSlicedataAfterSlice()
     {
+        // AU-slicedata: the per-plate .gcode.3mf bundle behavior moved to
+        // --export-gcode3mf (accurate name); --export-slicedata now carries
+        // upstream cached_data semantics (covered by the round-trip test).
         QTemporaryDir tmpDir;
         QVERIFY(tmpDir.isValid());
         const QString sdDir = tmpDir.path() + QStringLiteral("/sd");
         auto r = runCli({
             QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
             QStringLiteral("--slice"),
-            QStringLiteral("--export-slicedata"), sdDir,
+            QStringLiteral("--export-gcode3mf"), sdDir,
             QStringLiteral("--output-dir"), tmpDir.path()
         }, 180000);
         QCOMPARE(r.exitCode, 0);

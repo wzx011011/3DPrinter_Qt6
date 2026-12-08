@@ -796,6 +796,7 @@ private slots:
   void brimEarsHoverPreviewLifecycle();
   void presetRenamedFromAliasResolution();
   void gcode3mfAllPlatesArchiveAndFailureSemantics();
+  void sliceDataCacheExportLoadMultiPlate();
   void project3mfCopyExportPreservesIdentity();
   void projectDirtyDerivesFromUndoAndPresetState();
   void i18nContextAlignmentResolvesRuntimeTranslations();
@@ -14117,6 +14118,84 @@ void ViewModelSmokeTests::project3mfCopyExportPreservesIdentity()
   QCOMPARE(vm.currentProjectPath(), pathA);
 #else
   QSKIP("Project 3MF copy export requires HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::sliceDataCacheExportLoadMultiPlate()
+{
+#ifdef HAS_LIBSLIC3R
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("SliceDataCacheMultiPlate"));
+  PresetService preset;
+  ProjectService project;
+  ConfigViewModel config(&preset, &project);
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+
+  const QString stlPath = QDir::cleanPath(
+      QStringLiteral(QT_TESTCASE_SOURCEDIR) +
+      QStringLiteral("/third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl"));
+  QVERIFY(QFileInfo::exists(stlPath));
+  {
+    QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+    QVERIFY(project.loadFile(stlPath));
+    QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  }
+  QVERIFY(editor.addPlate());
+  QVERIFY(editor.setCurrentPlateIndex(1));
+  QVERIFY(editor.addFilesToCurrentPlate(QStringList{stlPath}));
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString cacheDir = tempDir.path() + QStringLiteral("/cache");
+
+  for (int plate = 0; plate < 2; ++plate)
+  {
+    QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+    QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+    slice.startSlicePlate(plate);
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+    QVERIFY2(failedSpy.count() == 0, "plate slice must succeed");
+    QString error;
+    QVERIFY2(slice.exportPlateCachedData(plate, cacheDir + QStringLiteral("/") + QString::number(plate + 1), error),
+             qPrintable(error));
+  }
+  // Upstream numbering: <dir>/<plate_index+1>/obj_<identify_id>.json.
+  QVERIFY(QFileInfo::exists(cacheDir + QStringLiteral("/1")));
+  QVERIFY(QFileInfo::exists(cacheDir + QStringLiteral("/2")));
+  const QStringList plate2Jsons =
+      QDir(cacheDir + QStringLiteral("/2")).entryList({QStringLiteral("obj_*.json")}, QDir::Files);
+  QVERIFY(!plate2Jsons.isEmpty());
+
+  {
+    QFile dbg(cacheDir + QStringLiteral("/2/") + plate2Jsons.first());
+    QVERIFY(dbg.open(QIODevice::ReadOnly));
+    const QByteArray head = dbg.readAll().left(300);
+    qWarning("[DBDBG] plate2 json head: %s", head.constData());
+    QVERIFY2(head.contains("\"layers\""), "plate2 cache json must be an object with layers");
+  }
+  // Consume the cache for plate 2: toolpaths regenerate from cached layers
+  // and produce the same G-code payload (line count) as the fresh slice.
+  const QString gcodeBefore = slice.plateOutputPath(1);
+  QFile beforeFile(gcodeBefore);
+  QVERIFY(beforeFile.open(QIODevice::ReadOnly));
+  const int g1Before = int(beforeFile.readAll().count("\nG1 "));
+  beforeFile.close();
+  slice.setLoadCachedDataDir(cacheDir);
+  {
+    QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+    QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+    slice.startSlicePlate(1);
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+    QVERIFY2(failedSpy.count() == 0, "cached-load slice must succeed");
+  }
+  QFile afterFile(slice.plateOutputPath(1));
+  QVERIFY(afterFile.open(QIODevice::ReadOnly));
+  QCOMPARE(int(afterFile.readAll().count("\nG1 ")), g1Before);
+#else
+  QSKIP("Cached slice data requires HAS_LIBSLIC3R");
 #endif
 }
 

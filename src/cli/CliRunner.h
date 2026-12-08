@@ -77,6 +77,8 @@ private:
     bool exportStl_ = false;
     QString export3mfPath_;
     QString exportSlicedataDir_;
+    QString loadSlicedataDir_;
+    QString exportGcode3mfDir_;
 
     /// Phase 241 (CLI-02): arbitrary PrintConfig key overrides (QString
     /// values; SliceService's injectPresetConfig deserializes them through

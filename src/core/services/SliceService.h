@@ -462,6 +462,16 @@ public:
   /// Called before startSlice(); the worker injects params after print.apply() and before process().
   /// GCode::do_export then generates calibration G-code for supported calibration modes.
   /// mode=0 means normal slicing.
+  /// AU-slicedata: when set, plate slices try Print::load_cached_data
+  /// (<dir>/<plate+1>) first and generate toolpaths from the cached layers
+  /// (upstream OrcaSlicer.cpp load_slicedata); any failure falls back to a
+  /// normal slice. Empty = disabled.
+  void setLoadCachedDataDir(const QString &dir) { m_loadCachedDataDir = dir; }
+  /// AU-slicedata: export one plate's sliced layers as cached_data JSON
+  /// (upstream Print::export_cached_data) from its persistent Print slot.
+  /// GUI-thread only, after that plate's slice completed.
+  bool exportPlateCachedData(int plateIndex, const QString &dir, QString &error);
+
   void setCalibParams(int mode, double start, double end, double step,
                       bool printNumbers = false, int testModel = 0,
                       double freqStartX = 0.0, double freqEndX = 0.0,
@@ -621,6 +631,7 @@ private:
     double freqEndY = 0.0;
     std::string shaperType;
   } calibConfig_;
+  QString m_loadCachedDataDir;  ///< AU-slicedata: --load-slicedata root (empty=off)
 
   /// App settings service for persisted bed size.
   AppSettingsService *appSettings_ = nullptr;

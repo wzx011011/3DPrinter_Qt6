@@ -183,9 +183,18 @@ int CliRunner::run()
         QStringLiteral("output.3mf"));
     QCommandLineOption exportSlicedataOption(
         QStringLiteral("export-slicedata"),
-        QStringLiteral("Directory for sliced data (.gcode.3mf per plate). Requires --slice."),
+        QStringLiteral("Export slicing data (cached_data JSON per plate). Requires --slice."),
         QStringLiteral("dir"),
         QStringLiteral("cached_data"));
+    QCommandLineOption loadSlicedataOption(
+        QStringLiteral("load-slicedata"),
+        QStringLiteral("Load cached slicing data from directory (falls back to normal slicing). Requires --slice."),
+        QStringLiteral("dir"),
+        QStringLiteral("cached_data"));
+    QCommandLineOption exportGcode3mfOption(
+        QStringLiteral("export-gcode3mf"),
+        QStringLiteral("Directory for per-plate .gcode.3mf sliced files. Requires --slice."),
+        QStringLiteral("dir"));
 
     parser.addOption(loadOption);
     parser.addOption(loadSettingsOption);
@@ -203,6 +212,8 @@ int CliRunner::run()
     parser.addOption(exportStlOption);
     parser.addOption(export3mfOption);
     parser.addOption(exportSlicedataOption);
+    parser.addOption(loadSlicedataOption);
+    parser.addOption(exportGcode3mfOption);
 
     // Phase 241 (CLI-02): arbitrary `--key value` PrintConfig overrides.
     // QCommandLineParser rejects unknown long options, so unrecognized
@@ -218,6 +229,7 @@ int CliRunner::run()
         QStringLiteral("assemble"), QStringLiteral("repair"),
         QStringLiteral("scale-to-fit"), QStringLiteral("export-stl"),
         QStringLiteral("export-3mf"), QStringLiteral("export-slicedata"),
+        QStringLiteral("load-slicedata"), QStringLiteral("export-gcode3mf"),
         QStringLiteral("help"), QStringLiteral("version"),
         QStringLiteral("h"), QStringLiteral("v"),
     };
@@ -286,6 +298,27 @@ int CliRunner::run()
         export3mfPath_ = parser.value(export3mfOption);
     if (parser.isSet(exportSlicedataOption))
         exportSlicedataDir_ = parser.value(exportSlicedataOption);
+    if (parser.isSet(loadSlicedataOption))
+        loadSlicedataDir_ = parser.value(loadSlicedataOption);
+    if (parser.isSet(exportGcode3mfOption))
+        exportGcode3mfDir_ = parser.value(exportGcode3mfOption);
+    // Upstream pairing guards (OrcaSlicer.cpp:6306-6322, 6433-6443):
+    // load+export together is an error; both require slicing.
+    if (!loadSlicedataDir_.isEmpty() && !exportSlicedataDir_.isEmpty()) {
+        QTextStream err(stderr);
+        err << "Error: should not set load_slicedata and export_slicedata together.\n";
+        return CLI_INVALID_PARAMS;
+    }
+    if (!loadSlicedataDir_.isEmpty() && !doSlice_) {
+        QTextStream err(stderr);
+        err << "Error: --load-slicedata requires --slice\n";
+        return CLI_INVALID_PARAMS;
+    }
+    if (!exportGcode3mfDir_.isEmpty() && !doSlice_) {
+        QTextStream err(stderr);
+        err << "Error: --export-gcode3mf requires --slice\n";
+        return CLI_INVALID_PARAMS;
+    }
     if (parser.isSet(scaleToFitOption)) {
         const QStringList parts = parser.value(scaleToFitOption).split(
             QLatin1Char(','), Qt::SkipEmptyParts);
@@ -354,7 +387,8 @@ int CliRunner::run()
 
     // No actions specified — show help
     if (loadFiles_.isEmpty() && !doSlice_ && !exportStl_
-        && export3mfPath_.isEmpty() && exportSlicedataDir_.isEmpty()) {
+        && export3mfPath_.isEmpty() && exportSlicedataDir_.isEmpty()
+        && loadSlicedataDir_.isEmpty() && exportGcode3mfDir_.isEmpty()) {
         parser.showHelp(CLI_SUCCESS);
     }
 
@@ -431,7 +465,9 @@ void CliRunner::printUsage()
         << "  --scale-to-fit <x,y,z>  Uniformly scale to fit X,Y,Z mm\n"
         << "  --export-stl            Export merged STL (input basename)\n"
         << "  --export-3mf <file>     Export project 3MF\n"
-        << "  --export-slicedata <dir> Per-plate .gcode.3mf (needs --slice)\n"
+        << "  --export-slicedata <dir> Export slicing data cached_data (needs --slice)\n"
+        << "  --load-slicedata <dir>   Load cached slicing data (needs --slice)\n"
+        << "  --export-gcode3mf <dir>  Per-plate .gcode.3mf files (needs --slice)\n"
         << "  --<key> <value>         PrintConfig override (e.g. --layer_height 0.3)\n"
         << "  --quiet                 Suppress progress\n"
         << "  --help                  Show this help\n"
@@ -715,15 +751,14 @@ int CliRunner::runExports(const QHash<int, QString> &slicedGcodes)
             out << "3MF written: " << target << "\n";
     }
 
-    // --export-slicedata: per-plate .gcode.3mf (upstream export_slicedata
-    // stores the sliced plate data into a directory; OWzx writes the
-    // upstream GCODE_FILE_FORMAT pair: <name>_plate<N>.gcode.3mf per sliced
-    // plate via ProjectService::exportGcode3mf).
-    if (!exportSlicedataDir_.isEmpty()) {
-        QDir().mkpath(exportSlicedataDir_);
+    // --export-gcode3mf: per-plate .gcode.3mf sliced files (the former
+    // --export-slicedata behavior, renamed so --export-slicedata matches
+    // upstream cached_data semantics).
+    if (!exportGcode3mfDir_.isEmpty()) {
+        QDir().mkpath(exportGcode3mfDir_);
         if (slicedGcodes.isEmpty()) {
             QTextStream err(stderr);
-            err << "Error: --export-slicedata found no sliced plates "
+            err << "Error: --export-gcode3mf found no sliced plates "
                    "(requires --slice)\n";
             return CLI_SLICING_ERROR;
         }
@@ -731,11 +766,11 @@ int CliRunner::runExports(const QHash<int, QString> &slicedGcodes)
                                      ? QStringLiteral("output")
                                      : QFileInfo(loadFiles_.first()).completeBaseName();
         for (auto it = slicedGcodes.constBegin(); it != slicedGcodes.constEnd(); ++it) {
-            const QString dest = exportSlicedataDir_ + QStringLiteral("/")
+            const QString dest = exportGcode3mfDir_ + QStringLiteral("/")
                                  + baseName + QStringLiteral("_plate%1.gcode.3mf").arg(it.key() + 1);
             if (!projectService_->exportGcode3mf(it.key(), dest, it.value())) {
                 QTextStream err(stderr);
-                err << "Error: --export-slicedata failed for plate "
+                err << "Error: --export-gcode3mf failed for plate "
                     << (it.key() + 1) << "\n";
                 return CLI_SLICING_ERROR;
             }
@@ -886,6 +921,12 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
         return CLI_SLICING_ERROR;
     }
 
+    if (!loadSlicedataDir_.isEmpty())
+        sliceService_->setLoadCachedDataDir(loadSlicedataDir_);
+    // export_cached_data creates only the per-plate leaf directory.
+    if (!exportSlicedataDir_.isEmpty())
+        QDir().mkpath(exportSlicedataDir_);
+
     // Connect progress once for the whole queue
     if (!quiet_) {
         connect(sliceService_, &SliceService::progressUpdated,
@@ -979,6 +1020,22 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
 
         if (!quiet_)
             out << "G-code written: " << gcodeDest << "\n";
+
+        // AU-slicedata: upstream export_cached_data per plate (dir/<plate+1>/obj_*.json).
+        if (!exportSlicedataDir_.isEmpty()) {
+            const QString plateDir = exportSlicedataDir_ + QStringLiteral("/")
+                + QString::number(plate + 1);
+            QString cacheError;
+            if (!sliceService_->exportPlateCachedData(plate, plateDir, cacheError)) {
+                QDir(plateDir).removeRecursively();
+                QTextStream err(stderr);
+                err << "Error: --export-slicedata failed for plate " << (plate + 1)
+                    << ": " << cacheError << "\n";
+                return CLI_SLICING_ERROR;
+            }
+            if (!quiet_)
+                out << "Slice data written: " << plateDir << "\n";
+        }
 
         // Phase 241 (CLI-02): record the per-plate gcode path so
         // --export-slicedata can bundle them as .gcode.3mf.

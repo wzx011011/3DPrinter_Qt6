@@ -58,6 +58,7 @@ struct SlicePlateJobInput
   double calibFreqStartY = 0.0;
   double calibFreqEndY = 0.0;
   std::string calibShaperType;
+  QString loadCachedDataDir;  // AU-slicedata: per-job cache root (empty=off)
   OWzx::PreviewPackOptions packOptions;
   bool buildPreviewPackage = true;
   quint64 generation = 0;
@@ -192,7 +193,7 @@ SlicePlateJobOutput executePlateSliceJob(
     Slic3r::DynamicPrintConfig config =
         OWzx::SliceConfigBuilder::buildSlicePrintConfig(job.configInputs);
 
-    print.set_status_callback([&](const Slic3r::PrintBase::SlicingStatus &st) {
+    auto printStatusCb = [&](const Slic3r::PrintBase::SlicingStatus &st) {
       if (!st.text.empty()) {
         stepRecorder->record(OWzx::SliceArtifactExtractor::stepKeyForEngineText(st.text),
                              QString::fromStdString(st.text),
@@ -213,7 +214,8 @@ SlicePlateJobOutput executePlateSliceJob(
       const int p = qBound(0, st.percent, 100);
       const QString label = st.text.empty() ? QObject::tr("Slicing") : QString::fromStdString(st.text);
       emitThrottledProgress(p, label);
-    });
+    };
+    print.set_status_callback(printStatusCb);
 
     notify("param_apply", 18, QObject::tr("Applying slice parameters"));
     print.apply(*modelForSlicePtr, config);
@@ -263,7 +265,41 @@ SlicePlateJobOutput executePlateSliceJob(
     }
 
     notify("validate", 25, QObject::tr("Running slice"));
-    print.process();
+    // AU-slicedata: cached layers -> toolpaths only (upstream
+    // OrcaSlicer.cpp load_slicedata branch); any load failure falls back
+    // to a normal slice of the current model/config.
+    bool usedCachedData = false;
+    if (!job.loadCachedDataDir.isEmpty() && job.calibMode == 0)
+    {
+      const std::string plateDir =
+          QDir(job.loadCachedDataDir)
+              .filePath(QString::number(job.targetPlateIndex + 1))
+              .toStdString();
+      if (print.load_cached_data(plateDir) == 0)
+      {
+        print.process(nullptr, true);
+        usedCachedData = true;
+      }
+      else if (stepWarningCb)
+      {
+        stepWarningCb(QObject::tr("Cached slice data not usable — slicing normally"), false);
+      }
+      if (!usedCachedData)
+      {
+        // load_cached_data clears layers before parsing; a failed load
+        // leaves partial state behind on a reused slot (steps still DONE).
+        // Rebuild the slot's Print in place and re-apply so the fallback
+        // slice runs from scratch — upstream's fresh-Print CLI path never
+        // hits this (its fallback process() starts from a clean Print).
+        Slic3r::Print *printStorage = job.persistentSlot->print.get();
+        printStorage->~Print();
+        new (printStorage) Slic3r::Print();
+        print.set_status_callback(printStatusCb);
+        print.apply(*modelForSlicePtr, config);
+      }
+    }
+    if (!usedCachedData)
+      print.process();
     if (cancelFlag && cancelFlag->load()) {
       print.cancel();
       throw std::runtime_error("Slicing cancelled");
@@ -726,6 +762,7 @@ void SliceService::startSlice(const QString &projectName)
   }
 
   const CalibConfig calibSnapshot = calibConfig_;
+  const QString loadCachedDataDirSnapshot = m_loadCachedDataDir;
   calibConfig_.mode = 0;
   const OWzx::PreviewPackOptions packOptionsSnapshot = preferredPackOptions_;
   const bool buildPreviewPackage = buildPreviewPackageEnabled_;
@@ -771,6 +808,7 @@ void SliceService::startSlice(const QString &projectName)
   jobPtr->calibFreqStartY = calibSnapshot.freqStartY;
   jobPtr->calibFreqEndY = calibSnapshot.freqEndY;
   jobPtr->calibShaperType = calibSnapshot.shaperType;
+  jobPtr->loadCachedDataDir = loadCachedDataDirSnapshot;
   jobPtr->packOptions = packOptionsSnapshot;
   jobPtr->buildPreviewPackage = buildPreviewPackage;
   jobPtr->generation = generation;
@@ -1336,6 +1374,7 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
   const QStringList plateNames = projectService_ ? projectService_->plateNames() : QStringList{};
   const quint64 generation = sliceGeneration_;
   const CalibConfig calibSnapshot = calibConfig_;
+  const QString loadCachedDataDirSnapshot = m_loadCachedDataDir;
   calibConfig_.mode = 0;
   const OWzx::PreviewPackOptions packOptionsSnapshot = preferredPackOptions_;
   const bool buildPreviewPackage = buildPreviewPackageEnabled_;
@@ -1372,6 +1411,7 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
     job.calibFreqStartY = calibSnapshot.freqStartY;
     job.calibFreqEndY = calibSnapshot.freqEndY;
     job.calibShaperType = calibSnapshot.shaperType;
+    job.loadCachedDataDir = loadCachedDataDirSnapshot;
 
     if (projectService_) {
       job.plateGeometrySignature = projectService_->plateGeometrySignature(plateIndex);
@@ -2180,6 +2220,27 @@ void SliceService::removePlateResult(int plateIndex)
 void SliceService::setBedShape(const QVector<QPointF> &pointsMm)
 {
   bedShape_ = pointsMm;
+}
+
+bool SliceService::exportPlateCachedData(int plateIndex, const QString &dir, QString &error)
+{
+  const int key = resultKeyForPlateIndex(plateIndex);
+  const auto it = persistentSlices_.find(key);
+  if (it == persistentSlices_.end() || !it->second || !it->second->print)
+  {
+    error = tr("No sliced result for plate %1").arg(plateIndex + 1);
+    return false;
+  }
+  // export_cached_data creates only the leaf plate directory.
+  QDir().mkpath(QFileInfo(dir).absolutePath());
+  const int ret = it->second->print->export_cached_data(QDir(dir).absolutePath().toStdString(), false);
+  if (ret != 0)
+  {
+    error = tr("export_cached_data failed for plate %1 (code %2)").arg(plateIndex + 1).arg(ret);
+    return false;
+  }
+  error.clear();
+  return true;
 }
 
 void SliceService::setCalibParams(int mode, double start, double end, double step,
