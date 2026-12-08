@@ -1386,6 +1386,10 @@ bool RhiViewportRenderer::uploadBedBuffers(QRhiResourceUpdateBatch *updates, qui
   // BEDAUDIT v4: border/contour ride the same pipeline with a never-fade
   // spacing (the projected spacing can never undersample 1e6mm).
   fineStripVertices += expandStrips(m_prepareScene.bedEdgeLines(), 1.0e6f);
+  // Per-extruder area contours: prepare-only (upstream draws extruder-only
+  // areas on PartPlate; the preview bed has no such overlay).
+  if (m_canvasType != RhiViewport::CanvasPreview)
+    fineStripVertices += expandStrips(m_prepareScene.extruderAreaLines(), 1.0e6f);
   // The thumbnail pass renders through its own Vertex-layout line pipeline,
   // so it gets the fine grid as a plain 1px line list.
   QList<PrepareSceneData::Vertex> fineThumbSource;

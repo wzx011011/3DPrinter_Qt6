@@ -386,7 +386,10 @@ bool ProjectService::isPlateReadyForSlice(int plateIndex) const
 {
   if (!m_plateList) return false;
   const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
-  return p && p->canSlice();
+  if (!p || !p->canSlice())
+    return false;
+  // Pin model_fits is per-plate (GLCanvas3D.cpp:3790/3797): all entries share this.
+  return extruderLimitedObjectNamesForPlate(plateIndex).isEmpty();
 }
 
 bool ProjectService::currentPlateCanSlice() const
@@ -1207,6 +1210,23 @@ bool ProjectService::hasExtruderPrintVolumes() const
   return m_plateList && m_plateList->hasExtruderPrintVolumes();
 }
 
+namespace {
+
+// Cached stats-bbox corners; vertex iteration would be O(vertices).
+Slic3r::BoundingBoxf3 transformedVolumeBoundingBox(const Slic3r::ModelVolume *vol,
+                                                   const Slic3r::Transform3d &trafo)
+{
+  const Slic3r::BoundingBoxf3 &bb = vol->mesh_for_extents().bounding_box();
+  Slic3r::BoundingBoxf3 out;
+  for (int i = 0; i < 8; ++i) {
+    const Slic3r::Vec3d c((i & 1) ? bb.max.x() : bb.min.x(), (i & 2) ? bb.max.y() : bb.min.y(), (i & 4) ? bb.max.z() : bb.min.z());
+    out.merge(trafo * c);
+  }
+  return out;
+}
+
+} // namespace
+
 QVector<bool> ProjectService::extruderInsideForInstance(int objectIndex, int instanceIndex) const
 {
   QVector<bool> out;
@@ -1221,9 +1241,16 @@ QVector<bool> ProjectService::extruderInsideForInstance(int objectIndex, int ins
   const Slic3r::ModelInstance *inst = obj->instances[size_t(instanceIndex)];
   if (!inst)
     return out;
-  // Plate-local bbox (pin check_outside_state works plate-local):
-  // world bbox minus the origin of the instance's plate.
-  Slic3r::BoundingBoxf3 local = obj->instance_bounding_box(size_t(instanceIndex));
+  // Plate-local union of per-volume cached-stats bboxes (see helper above).
+  Slic3r::BoundingBoxf3 local;
+  { const Slic3r::Transform3d instMatrix = inst->get_transformation().get_matrix();
+    for (const Slic3r::ModelVolume *vol : obj->volumes)
+    {
+      if (!vol || !vol->is_model_part())
+        continue;
+      local.merge(transformedVolumeBoundingBox(vol, instMatrix * vol->get_matrix()));
+    }
+  }
   const Slic3r::Vec2d off = inst->get_offset().head<2>();
   const int plateIdx = m_plateList->computePlateIndex(off.x(), off.y());
   if (plateIdx >= 0)
@@ -1241,6 +1268,11 @@ QVector<bool> ProjectService::extruderInsideForInstance(int objectIndex, int ins
 }
 
 QStringList ProjectService::extruderLimitedObjectNames() const
+{
+  return extruderLimitedObjectNamesForPlate(-1);
+}
+
+QStringList ProjectService::extruderLimitedObjectNamesForPlate(int plateFilter) const
 {
   QStringList names;
   if (!m_plateList || !model_)
@@ -1266,21 +1298,17 @@ QStringList ProjectService::extruderLimitedObjectNames() const
       const Slic3r::Transform3d instMatrix = inst->get_transformation().get_matrix();
       const Slic3r::Vec2d off = inst->get_offset().head<2>();
       const int plateIdx = m_plateList->computePlateIndex(off.x(), off.y());
+      // Per-plate scope (pin curr_plate): dock instances count to current plate.
+      if (plateFilter >= 0 && (plateIdx >= 0 ? plateIdx : m_plateList->currentPlateIndex()) != plateFilter)
+        continue;
       Slic3r::Vec3d plateShift(0.0, 0.0, 0.0);
       if (plateIdx >= 0)
       {
         const Slic3r::Vec3d origin = m_plateList->computeOrigin(plateIdx, m_plateList->plateCols());
         plateShift = Slic3r::Vec3d(-origin.x(), -origin.y(), 0.0);
       }
-      // Pin GLVolumeCollection::check_outside_state (3DScene.cpp:1503-1599):
-      // per PRINTABLE model-part volume (modifiers/support/negative excluded
-      // by is_model_part + is_modifier, exactly the volumes GLVolume renders
-      // with shader_outside_printer_detection_enabled), the volume's own
-      // extruders (ModelVolume::get_extruders, 1-based, incl. MMU-segmented
-      // facets, inheritance already resolved by extruder_id()) are tested
-      // against the per-extruder area/height masks (0-based). A volume is
-      // limited when ANY of its extruders cannot contain it; multipart
-      // objects are judged per volume, not by the union bbox.
+      // Pin check_outside_state: per printable model-part volume, its own
+      // 1-based extruders vs 0-based masks; any excess extruder limits it.
       for (const Slic3r::ModelVolume *vol : obj->volumes)
       {
         if (!vol || !vol->is_model_part() || vol->is_modifier())
@@ -1289,7 +1317,7 @@ QStringList ProjectService::extruderLimitedObjectNames() const
         if (extruders.empty())
           continue;
         Slic3r::BoundingBoxf3 local =
-            vol->mesh_for_extents().transformed_bounding_box(instMatrix * vol->get_matrix());
+            transformedVolumeBoundingBox(vol, instMatrix * vol->get_matrix());
         local = Slic3r::BoundingBoxf3(local.min + plateShift, local.max + plateShift);
         std::vector<bool> insideMask;
         if (areaCount > 0)

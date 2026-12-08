@@ -254,7 +254,7 @@ void PrepareSceneDataTests::extruderAreaOutlinesAndHeightTintFollowPinGates()
   scene.setBed(220.0f, 220.0f, 0.0f, 0.0f, 0, 220.0f);
   scene.setPlateContext(0, 2, {});
   scene.takeDirtyFlags();
-  const qsizetype baseEdges = scene.bedEdgeLines().size();
+  const qsizetype baseEdges = scene.extruderAreaLines().size();
   QVERIFY(!scene.printVolume().extruderHeightTint);
 
   scene.setExtruderPrintableAreas(QVariantList{
@@ -262,11 +262,11 @@ void PrepareSceneDataTests::extruderAreaOutlinesAndHeightTintFollowPinGates()
       QVariantList{80.0, 0.0, 220.0, 0.0, 220.0, 220.0, 80.0, 220.0}});
   QVERIFY((scene.peekDirtyFlags() & PrepareSceneData::DirtyBed) != 0);
   // 2 plates x 2 areas x 4 closed-contour edges.
-  QCOMPARE(scene.bedEdgeLines().size(), baseEdges + 16);
+  QCOMPARE(scene.extruderAreaLines().size(), baseEdges + 16);
 
   const float strideX = 220.0f * 1.2f;
   auto hasEdge = [&scene](float x0, float y0, float x1, float y1, float r, float g, float b) {
-    for (const auto &line : scene.bedEdgeLines()) {
+    for (const auto &line : scene.extruderAreaLines()) {
       if (qFuzzyCompare(line.x0, x0) && qFuzzyCompare(line.y0, y0)
           && qFuzzyCompare(line.x1, x1) && qFuzzyCompare(line.y1, y1)
           && qFuzzyCompare(line.r, r) && qFuzzyCompare(line.g, g)
@@ -295,7 +295,7 @@ void PrepareSceneDataTests::extruderAreaOutlinesAndHeightTintFollowPinGates()
   // Malformed groups (<3 points) are skipped, valid ones still drawn.
   scene.setExtruderPrintableAreas(QVariantList{QVariantList{1.0, 2.0},
                                                QVariantList{0.0, 0.0, 10.0, 0.0, 10.0, 10.0}});
-  QCOMPARE(scene.bedEdgeLines().size(), baseEdges + 6);
+  QCOMPARE(scene.extruderAreaLines().size(), baseEdges + 6);
 }
 
 // v5.16 (HTLIMIT): active limits draw ground->rod verticals + rod ring in the

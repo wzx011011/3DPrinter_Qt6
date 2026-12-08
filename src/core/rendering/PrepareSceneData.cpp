@@ -1990,6 +1990,7 @@ void PrepareSceneData::rebuildBedGeometry()
   m_bedBoldLines.clear();
   m_bedFineLines.clear();
   m_bedEdgeLines.clear();
+  m_extruderAreaLines.clear();
   m_bedLimitVertices.clear();
   m_bedAxesVertices.clear();
 
@@ -2683,7 +2684,7 @@ void PrepareSceneData::appendExtruderAreaOutlines(float plateLeft, float plateTo
       float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
       if (!pointAt(i, x0, y0) || !pointAt(i + 1, x1, y1))
         continue;
-      m_bedEdgeLines.append(BoldLine{x0, y0, x1, y1, color[0], color[1], color[2], 0.95f});
+      m_extruderAreaLines.append(BoldLine{x0, y0, x1, y1, color[0], color[1], color[2], 0.95f});
     }
   }
 }

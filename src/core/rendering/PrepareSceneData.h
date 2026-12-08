@@ -624,6 +624,10 @@ public:
   // outline also rides the analytic-AA strip pipeline; the 1px line buffer
   // keeps serving the thumbnail pass.
   const QList<BoldLine> &bedEdgeLines() const;
+  // Per-extruder printable-area contours (separate sink so the Preview
+  // canvas can exclude them: upstream draws extruder-only areas only on
+  // the prepare PartPlate, never on the preview bed).
+  const QList<BoldLine> &extruderAreaLines() const { return m_extruderAreaLines; }
   // P15.5 (SINK): white bed-plane contour bands of sinking batches
   // (upstream GLVolume::SinkingContours, 3DScene.cpp:108-161), split into
   // per-batch ranges so the renderer can draw hovered/displaced ranges
@@ -800,6 +804,7 @@ private:
   QList<BoldLine> m_bedFineLines;
   // BEDAUDIT v4: border/contour records (never-fade).
   QList<BoldLine> m_bedEdgeLines;
+  QList<BoldLine> m_extruderAreaLines;
   // P15.5 (SINK): white contour bands (Triangles) + per-batch ranges.
   QList<ModelVertex> m_sinkingContourVertices;
   QList<SinkingContourRange> m_sinkingContourRanges;

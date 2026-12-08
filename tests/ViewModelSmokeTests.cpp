@@ -13682,6 +13682,154 @@ void ViewModelSmokeTests::extruderPrintVolumesBehavior()
              "non-printing modifier volumes must not flag the object");
   }
 
+  // Multi-plate scope (pin curr-plate check + per-plate slice-ready):
+  // a limited object on plate 0 must not block plate 1's single slice,
+  // must be the only plate excluded from slice-all, and must fail the
+  // backend SliceService entry directly. The banner follows the CURRENT
+  // plate. Real slice entries are exercised (not just readiness flags).
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config(&preset, &project);
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    editor.setConfigViewModel(&config);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+
+    ConfigOptionModel *machineModel = setupMachine(config);
+    QVERIFY(machineModel);
+    const int areaRow = machineModel->indexOfKey(QStringLiteral("printable_area"));
+    QVERIFY(areaRow >= 0);
+    machineModel->setValue(areaRow, QVariantList{0.0, 0.0, 200.0, 0.0, 200.0, 200.0, 0.0, 200.0});
+    const int extAreaRow = machineModel->indexOfKey(QStringLiteral("extruder_printable_area"));
+    QVERIFY(extAreaRow >= 0);
+    machineModel->setValue(extAreaRow, QVariantList{QStringLiteral("0x0,120x0,120x200,0x200"),
+                                                    QStringLiteral("80x0,200x0,200x200,80x200")});
+    const int extHeightRow = machineModel->indexOfKey(QStringLiteral("extruder_printable_height"));
+    QVERIFY(extHeightRow >= 0);
+    machineModel->setValue(extHeightRow, QVariantList{100.0, 100.0});
+    QCoreApplication::processEvents();
+
+    // A real import sets sourceFilePath so canRequestSlice can pass on a
+    // good plate; delete the imported object and use known 20mm primitives.
+    QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+    QVERIFY(loadSpy.isValid());
+    QVERIFY(editor.loadFile(kStlPath));
+    QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+    QVERIFY(project.modelCount() >= 1);
+    editor.deleteObject(0);
+    QCoreApplication::processEvents();
+    QVERIFY(project.modelCount() == 0);
+    // The import re-synced (and dropped) the extruder snapshot; restore it
+    // through the service entry directly (the VM snapshot cache is stale
+    // after the import-time preset re-sync, and setValue alone would not
+    // re-push it).
+    {
+      const Slic3r::Pointfs e0{{0.0, 0.0}, {120.0, 0.0}, {120.0, 200.0}, {0.0, 200.0}};
+      const Slic3r::Pointfs e1{{80.0, 0.0}, {200.0, 0.0}, {200.0, 200.0}, {80.0, 200.0}};
+      const std::vector<Slic3r::Vec2d> bed{{0.0, 0.0}, {200.0, 0.0}, {200.0, 200.0}, {0.0, 200.0}};
+      project.setExtruderPrintVolumes({e0, e1}, {100.0, 100.0}, bed, 100.0);
+    }
+    QCoreApplication::processEvents();
+    QVERIFY2(project.hasExtruderPrintVolumes(), "extruder snapshot must be restored after import");
+
+    QVERIFY(editor.addPlate());
+    const int goodIdx = project.modelCount();
+    QVERIFY(editor.addPrimitiveToPlate(1));
+    const int badIdx = project.modelCount();
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    // BadObj on plate 0 in E1-only territory (default E0 assignment ->
+    // limited). GoodObj on plate 1 at plate-local (90,10): fits E0.
+    QVERIFY(project.setObjectPosition(badIdx, 150.0f, 0.0f, -10.0f));
+    QVERIFY(project.setObjectPosition(goodIdx, 330.0f, 0.0f, -10.0f)); // plate1 origin x=240 + 90
+    QVERIFY(project.renameObject(badIdx, QStringLiteral("Plate0Bad")));
+    QVERIFY(project.renameObject(goodIdx, QStringLiteral("Plate1Good")));
+    // addPrimitiveToPlate registers membership by plate index; the
+    // import+delete churn above left both objects unassigned, so assign
+    // membership explicitly (service entry, same as a plate move).
+    project.setObjectPlateForIndex(badIdx, 0);
+    project.setObjectPlateForIndex(goodIdx, 1);
+    QCoreApplication::processEvents();
+
+    QVERIFY2(project.extruderLimitedObjectNamesForPlate(0).contains(QStringLiteral("Plate0Bad")),
+             "plate 0 must report its limited object");
+    QVERIFY2(project.extruderLimitedObjectNamesForPlate(1).isEmpty(),
+             "plate 1 must have no limited objects");
+    QVERIFY2(!project.isPlateReadyForSlice(0), "plate 0 must not be slice-ready");
+    QVERIFY2(project.isPlateReadyForSlice(1), "plate 1 must be slice-ready despite plate 0");
+
+    // Backend entry directly: plate 0 fails, plate 1 slices for real.
+    QSignalSpy sliceFailedSpy(&slice, &SliceService::sliceFailed);
+    QVERIFY(sliceFailedSpy.isValid());
+    slice.startSlicePlate(0);
+    QCoreApplication::processEvents();
+    QVERIFY2(sliceFailedSpy.count() > 0 && !slice.slicing(),
+             "SliceService::startSlicePlate must refuse the extruder-limited plate");
+
+    // Current-plate banner + single-slice readiness follow the plate.
+    QVERIFY(editor.setCurrentPlateIndex(1));
+    QCoreApplication::processEvents();
+    QVERIFY2(editor.extruderRangeWarning().isEmpty(),
+             "banner on the good plate must not name plate 0's object");
+    QVERIFY2(editor.canRequestSlice() || editor.plateSliceResultStatus(1) == int(EditorViewModel::SliceResultStale),
+             qPrintable(QStringLiteral("good plate readiness: %1").arg(editor.sliceReadinessReason())));
+
+    QVERIFY(editor.setCurrentPlateIndex(0));
+    QCoreApplication::processEvents();
+    QVERIFY2(editor.extruderRangeWarning().contains(QStringLiteral("Plate0Bad")),
+             "banner on plate 0 must name its limited object");
+    QVERIFY2(!editor.canRequestSlice(), "limited current plate must not be sliceable");
+
+    // Slice-all queues ONLY the ready plate (plate 1) and really slices it.
+    editor.requestSliceAll();
+    QTRY_VERIFY_WITH_TIMEOUT(editor.isPlateSliced(1), 60000);
+    QVERIFY2(!editor.isPlateSliced(0), "slice-all must not slice the limited plate 0");
+    if (slice.slicing())
+      slice.cancelSlice();
+
+    // Per-plate reslice entry: switch to plate 1, transform the good object
+    // through the gizmo path (invalidates its result), rotate back, and
+    // slice through the VM entry again.
+    QVERIFY(editor.setCurrentPlateIndex(1));
+    QCoreApplication::processEvents();
+    QVERIFY(editor.selectSourceObject(goodIdx));
+    editor.applyRelativeRotation(0, 0.5f);
+    editor.applyRelativeRotation(0, -0.5f);
+    QCoreApplication::processEvents();
+    QVERIFY2(editor.canRequestSlice() || editor.plateSliceResultStatus(1) == int(EditorViewModel::SliceResultStale),
+             qPrintable(QStringLiteral("moved good plate readiness: %1").arg(editor.sliceReadinessReason())));
+    QSignalSpy completedSpy(&slice, &SliceService::plateSliceCompleted);
+    QVERIFY(completedSpy.isValid());
+    const QStringList gcodeBefore = [] {
+      QStringList names;
+      const QDir dir(QStringLiteral("build"));
+      for (const QFileInfo &info : dir.entryInfoList({QStringLiteral("hotend_p1_*.gcode")}, QDir::Files, QDir::Time))
+        names.append(info.filePath());
+      return names;
+    }();
+    editor.requestSlice();
+    // A stale result reopens via the STALE branch (canRequestSlice false
+    // while hasSliceResult is true), so drive the reslice through the
+    // preview-reslice entry, which is the user-visible per-plate reslice.
+    if (!slice.slicing())
+      editor.switchToPreview();
+    QTRY_VERIFY_WITH_TIMEOUT(slice.slicing(), 30000);
+    QTRY_COMPARE_WITH_TIMEOUT(slice.slicing(), false, 180000);
+    const QStringList gcodeAfter = [] {
+      QStringList names;
+      const QDir dir(QStringLiteral("build"));
+      for (const QFileInfo &info : dir.entryInfoList({QStringLiteral("hotend_p1_*.gcode")}, QDir::Files, QDir::Time))
+        names.append(info.filePath());
+      return names;
+    }();
+    QVERIFY2(gcodeAfter.size() > gcodeBefore.size() || completedSpy.count() >= 1,
+             "per-plate reslice must write a fresh G-code (real SliceService completion)");
+    if (slice.slicing())
+      slice.cancelSlice();
+  }
+
   // Default compatibility: no extruder areas -> plain bed arrange.
   {
     ProjectService project;

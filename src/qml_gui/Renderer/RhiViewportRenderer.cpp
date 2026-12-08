@@ -1096,7 +1096,11 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates, 
   packed.printVolumeZ[1] = pv.zMax;
   packed.extruderHeightData[0] = pv.extruderHeights[0];
   packed.extruderHeightData[1] = pv.extruderHeights[1];
-  packed.extruderHeightData[2] = pv.extruderHeightTint ? 2.0f : 0.0f;
+  // Tint scope: model-volume canvases only (pin sets the uniform in
+  // GLVolumeCollection::render; the preview toolpath shader has no such
+  // term). Assemble keeps it, matching upstream's shared render path.
+  const bool extruderTintActive = pv.extruderHeightTint && m_canvasType != RhiViewport::CanvasPreview;
+  packed.extruderHeightData[2] = extruderTintActive ? 2.0f : 0.0f;
   // SHADER-PORT v6 (gouraud_light.fs:4 / gouraud.fs:263): the prepare scene
   // never emits (emission 0.0; upstream passes 0.0 for models and the bed
   // model, 3DBed.cpp:694, GCodeViewer.cpp:257) and model volumes mix toward
@@ -1149,7 +1153,7 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates, 
     updates->updateDynamicBuffer(m_bedLitUniformBuffer.get(), 0, 192, &packed);
     packed.mixTarget = 0.0f;
     packed.printVolumeZ[0] = pv.zMin;
-    packed.extruderHeightData[2] = pv.extruderHeightTint ? 2.0f : 0.0f;
+    packed.extruderHeightData[2] = extruderTintActive ? 2.0f : 0.0f;
     if (!m_bedLitSrb) {
       m_bedLitSrb.reset(rhi()->newShaderResourceBindings());
       m_bedLitSrb->setBindings({
@@ -1167,7 +1171,7 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates, 
     packed.printVolumeType = -1.0f; // gouraud_light has no print-volume test
     packed.extruderHeightData[2] = 0.0f;
     updates->updateDynamicBuffer(m_axesLitUniformBuffer.get(), 0, 192, &packed);
-    packed.extruderHeightData[2] = pv.extruderHeightTint ? 2.0f : 0.0f;
+    packed.extruderHeightData[2] = extruderTintActive ? 2.0f : 0.0f;
     packed.printVolumeType = float(pv.type);
     if (!m_axesLitSrb) {
       m_axesLitSrb.reset(rhi()->newShaderResourceBindings());

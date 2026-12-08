@@ -162,6 +162,11 @@ public:
   /// Names of objects limited for at least one of their used extruders
   /// (pin construct_extruder_unprintable_error aggregation, generic form).
   QStringList extruderLimitedObjectNames() const;
+  /// Same, restricted to instances on one plate (plateIndex < 0 = all).
+  /// Pin check_outside_state + update_slice_ready_status are current-plate
+  /// scoped (3DScene.cpp:1472 curr_plate build volume, GLCanvas3D.cpp:3797),
+  /// and slice-all validates plate by plate, so slice readiness is per-plate.
+  QStringList extruderLimitedObjectNamesForPlate(int plateIndex) const;
   int bedWidthMm() const { return m_bedWidthMm; }
   int bedDepthMm() const { return m_bedDepthMm; }
   /// "0,0,W,0,W,D,0,D" -- the corner-origin rect arrangeObjects() consumes.

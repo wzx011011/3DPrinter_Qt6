@@ -1155,9 +1155,13 @@ void EditorViewModel::checkViewportWarnings()
   // PrintableError, recomputed on every model/transform change in
   // _on_model_change): cached here so the QML-visible banner (PreparePage
   // viewport warning overlay) and extruderRangeWarning share one scan.
+  // Scope is the CURRENT plate (pin check_outside_state builds its volume
+  // from curr_plate, 3DScene.cpp:1472): switching plates re-derives the
+  // banner, exactly like upstream's per-plate slice-ready status.
   QString extruderWarning;
   {
-    const QStringList names = projectService_->extruderLimitedObjectNames();
+    const QStringList names =
+        projectService_->extruderLimitedObjectNamesForPlate(projectService_->currentPlateIndex());
     if (!names.isEmpty())
       extruderWarning = tr("The position or size of the model %1 exceeds the assigned extruder's printable range. "
                            "Please check and adjust the part's position or size to fit the printable range.")
@@ -1273,10 +1277,10 @@ bool EditorViewModel::canRequestSlice() const
     return false;
   if (!projectService_->currentPlateCanSlice())
     return false;
-  // Pin model_fits (GLCanvas3D.cpp:3790) requires the extruder-unprintable
-  // conflict set to be empty before slicing is offered.
-  if (!m_extruderRangeWarning.isEmpty())
-    return false;
+  // The extruder-unprintable block lives in the backend per-plate judgment
+  // (ProjectService::isPlateReadyForSlice, reached via currentPlateCanSlice
+  // above) — never in this cached banner text, so every entry (single,
+  // slice-all, per-plate reslice, SliceService direct) agrees.
 
   return currentPlateHasPrintableObjects();
 }
@@ -1319,7 +1323,7 @@ QString EditorViewModel::sliceReadinessReason() const
     return QStringLiteral("当前平板已有有效切片结果；修改对象或参数后将重新启用切片");
   if (!currentPlateHasPrintableObjects())
     return QStringLiteral("当前平板没有可切片对象");
-  if (!m_extruderRangeWarning.isEmpty())
+  if (!projectService_->extruderLimitedObjectNamesForPlate(projectService_->currentPlateIndex()).isEmpty())
     return QStringLiteral("当前平板有模型超出其耗材的打印范围，无法切片");
   if (!projectService_->currentPlateCanSlice())
     return QStringLiteral("当前平板有模型超出打印范围，无法切片");
