@@ -36,6 +36,8 @@
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
 #include "core/util/PerfLog.h"
+#include "core/services/UndoRedoManager.h"
+#include "core/viewmodels/EditorViewModel.h"
 #include "core/viewmodels/PreviewViewModel.h"
 #include "core/rendering/PrepareSceneData.h"
 
@@ -437,6 +439,81 @@ void PerfBench::benchModel(const QString &modelPath, bool includeSlice,
               "preview_recolor", recolorMs);
       }
     }
+
+    // ── Slice cancel latency: request -> Cancelled state -> idle
+    // (reentrant). Two attempts; the reported values are the second
+    // (warm-worker) attempt. Signal enqueue alone never counts: the
+    // Cancelled state and slicing()==false are the completion proofs.
+    {
+      double lastToCancelled = -1.0;
+      double lastToIdle = -1.0;
+      for (int attempt = 0; attempt < 2; ++attempt)
+      {
+        sliceService.startSlice(projectService.projectName());
+        QTRY_VERIFY_WITH_TIMEOUT(sliceService.slicing(), 10000);
+        // Let the worker get genuinely underway, then cancel mid-slice.
+        QElapsedTimer warmTimer;
+        warmTimer.start();
+        while (sliceService.progress() <= 0 && warmTimer.elapsed() < 3000)
+          QCoreApplication::processEvents();
+        const qint64 cancelT0 = warmTimer.elapsed();
+        sliceService.cancelSlice();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            sliceService.sliceState() == SliceService::State::Cancelled, 30000);
+        const qint64 toCancelled = warmTimer.elapsed() - cancelT0;
+        QTRY_VERIFY_WITH_TIMEOUT(!sliceService.slicing(), 30000);
+        const qint64 toIdle = warmTimer.elapsed() - cancelT0;
+        lastToCancelled = double(toCancelled);
+        lastToIdle = double(toIdle);
+        qInfo("[BENCH] %-24s %8.1f ms | cancel->idle=%8.1f ms (attempt %d)",
+              "slice_cancel", lastToCancelled, lastToIdle, attempt + 1);
+      }
+      modelReport[QStringLiteral("cancel_to_cancelled_ms")] = lastToCancelled;
+      modelReport[QStringLiteral("cancel_to_idle_ms")] = lastToIdle;
+    }
+  }
+
+  // ── Edit commit latency: VM request -> model/undo commit (no render;
+  // signals emit synchronously inside the calls). Move drag (begin +
+  // 2 deltas + end), add primitive, delete object; 5 iterations, median.
+  {
+    SliceService editSlice(&projectService);
+    EditorViewModel editor(&projectService, &editSlice);
+    UndoRedoManager undoManager;
+    editor.setUndoRedoManager(&undoManager);
+    const auto medianOf = [](QVector<double> v) {
+      std::sort(v.begin(), v.end());
+      return v.isEmpty() ? -1.0 : v.at(v.size() / 2);
+    };
+    QVector<double> moveMs, addMs, deleteMs;
+    for (int iter = 0; iter < 5; ++iter)
+    {
+      editor.selectObject(0);
+      timer.start();
+      editor.beginGizmoMoveDrag();
+      editor.applyGizmoMoveDelta(1.0f, 0.0f, 0.0f);
+      editor.applyGizmoMoveDelta(1.0f, 0.0f, 0.0f);
+      editor.endGizmoMoveDrag();
+      moveMs.append(double(timer.elapsed()));
+      editor.undo();
+      QCoreApplication::processEvents();
+    }
+    for (int iter = 0; iter < 5; ++iter)
+    {
+      timer.start();
+      const int addedIdx = projectService.addPrimitiveToPlate(1);
+      addMs.append(double(timer.elapsed()));
+      QVERIFY(addedIdx >= 0);
+      timer.start();
+      QVERIFY(projectService.deleteObject(addedIdx));
+      deleteMs.append(double(timer.elapsed()));
+      QCoreApplication::processEvents();
+    }
+    modelReport[QStringLiteral("edit_move_ms")] = medianOf(moveMs);
+    modelReport[QStringLiteral("edit_add_ms")] = medianOf(addMs);
+    modelReport[QStringLiteral("edit_delete_ms")] = medianOf(deleteMs);
+    qInfo("[BENCH] %-24s %8.1f ms | add=%8.1f del=%8.1f (median of 5)",
+          "edit_commit", medianOf(moveMs), medianOf(addMs), medianOf(deleteMs));
   }
 
   if (qEnvironmentVariableIntValue("PERF_BENCH_HULL") == 1

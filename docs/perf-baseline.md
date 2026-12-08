@@ -283,6 +283,26 @@ Qt 6.10.2 → 6.12.0 底座切换（M2.5）后的 stage bench 锚点重定。**�
   参考点）不同机不可直接比；冷/热差异在本机同样本下不显著
   （591 vs 596ms 均值），均值噪声约 ±2%。
 
+## macOS 编辑提交与取消时延基线（2026-12-08 建立，§4.3 收尾）
+
+- **编辑提交**（PerfBench `edit_commit` 阶段，VM 信号入口、同步提交至
+  模型/撤销栈，信号在调用内同步发出；不含渲染发布）：
+  400k 档 move 中位 4ms、add 原语中位 111ms、delete 中位 1ms；
+  2m 档 move 21ms、add 114–115ms、delete 8ms（两轮运行一致；
+  每档 5 次迭代取中位，move 含 undo 复位不计时）。
+  add 的 ~110ms 与模型规模无关（原语创建+场景登记固定成本）。
+- **切片取消**（PerfBench `slice_cancel` 阶段，400k 档，两次尝试
+  取第二次）：`cancelSlice()` 调用 → sliceState==Cancelled 中位
+  52–54ms → slicing()==false（ worker 完成、可重入）同为 52–54ms
+  （Cancelled 状态与空闲在同一交付点翻转）；取消后立即再次
+  startSlice 并成功进入 Slicing 再取消，证可重入。信号入队不计时。
+- **复跑**：`PERF_BENCH_MODELS_DIR=$PWD/build/perf_models
+  PERF_BENCH_REPORT=build/perf_out/editcancel_stage_report.json
+  ./build/PerfBench`（offscreen 测试进程；编辑提交为 CPU 同步路径，
+  无渲染 शामिल；取消时延为 worker 轮询粒度内的交付延迟）。
+  机器与构建口径同启动基线节（Apple M6 / macOS 27.0 / Qt 6.12 /
+  Release）。
+
 ## macOS 预览首帧基线（2026-12-08 建立，2026-12-08 同日口径复核修正）
 
 - **口径**（与上文 G4 同口径，本机可复现）：_release_ 二进制
@@ -316,9 +336,10 @@ Qt 6.10.2 → 6.12.0 底座切换（M2.5）后的 stage bench 锚点重定。**�
   备份字节级恢复并校验 sha256 一致）；stderr grep
   `parse_ms` 与 `ready_to_toolpath_frame_ms`。
 - **局限**：`ready_to_toolpath_frame` 为 Date.now() 墙钟差（两端同钟，
-  非单调保证）；`frameSwapped` 代理口径（上一轮数值，ready→任意帧
-  均 ~103ms）已由本节世代关联直测取代，仅作历史对照保留在追踪表
-  提交记录中；单一模型档位；与 Windows 无可比参考点。
+  非单调保证）；终点为含轨迹帧的绘制指令记录完成经 Qt 信号回传的
+  时刻，未验证操作系统合成器呈现时刻（`frameSwapped` 代理口径的
+  上一轮数值已由本节世代关联直测取代，仅作历史对照保留在提交
+  记录中）；单一模型档位；与 Windows 无可比参考点。
 
 ## macOS 同机回归复核（2026-12-08，STEP 进度 / 3MF 取消重入 / ZIP 中文名 / PatchStateCheck）
 
