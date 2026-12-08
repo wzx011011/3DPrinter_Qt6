@@ -769,6 +769,7 @@ private slots:
   void alignReferenceBasisWorldVsObject();
   void alignParentRotatedScaled();
   void distributePrimaryBasisNotSortedFirst();
+  void alignMultiPartGroup();
   void alignNonFirstInstanceUndoExact();
   void simplifyPreviewRejectsStaleWrongSelectionResult();
 
@@ -13183,6 +13184,41 @@ void ViewModelSmokeTests::distributePrimaryBasisNotSortedFirst()
   const double c2 = projC(project, 0, 1);
   QVERIFY2(std::abs(c1 - (c0 + c2) / 2) < 2.0,
            qPrintable(QStringLiteral("middle center must be midpoint in primary frame (%1 %2 %3)").arg(c0).arg(c1).arg(c2)));
+}
+
+void ViewModelSmokeTests::alignMultiPartGroup()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(project.addVolume(0, 0));
+  QVERIFY(project.addVolume(0, 0));
+  QVERIFY(project.addVolume(0, 0));
+  editor.rebuildAndNotify();
+  QCOMPARE(project.objectVolumeCount(0), 4);
+  QVERIFY(project.setVolumePosition(0, 0, 0.0f, 0.0f, 0.0f));
+  QVERIFY(project.setVolumePosition(0, 1, 30.0f, 0.0f, 0.0f));
+  QVERIFY(project.setVolumePosition(0, 2, 55.0f, 0.0f, 0.0f));
+  QVERIFY(project.setVolumePosition(0, 3, 100.0f, 0.0f, 0.0f));
+  QVERIFY(editor.selectSourceObject(0));
+  editor.toggleVolumeSelection(0, 0);
+  editor.toggleVolumeSelection(0, 1);
+  editor.toggleVolumeSelection(0, 2);
+  QVERIFY2(editor.canDistributeSelected(), "3 selected parts must be distributable");
+  QVERIFY(editor.distributeSelected(0));
+  const float x0 = project.volumePosition(0, 0).x();
+  const float x1 = project.volumePosition(0, 1).x();
+  const float x2 = project.volumePosition(0, 2).x();
+  QVERIFY2(std::abs(x1 - (x0 + x2) / 2) < 1.0f,
+           qPrintable(QStringLiteral("middle part centered (%1 %2 %3)").arg(x0).arg(x1).arg(x2)));
+  QVERIFY(project.volumePosition(0, 3).x() == 100.0f);
+  undoManager.undo();
+  QCoreApplication::processEvents();
+  QVERIFY(project.volumePosition(0, 1).x() == 30.0f);
 }
 
 void ViewModelSmokeTests::alignParentAndPlateBehavior()

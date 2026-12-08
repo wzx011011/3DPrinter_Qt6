@@ -141,14 +141,36 @@ bool EditorViewModel::canAlignSelected(int kind, bool alignParent) const
 {
   Q_UNUSED(kind);
   if (!projectService_) return false;
+  if (m_selectedVolumeObjectSourceIndex >= 0 && !m_selectedVolumeIndices.isEmpty())
+  {
+    if (projectService_->objectIsCut(m_selectedVolumeObjectSourceIndex))
+      return false;
+    return true;
+  }
   if (alignParent && selectedVolumeIndex() >= 0) return true;
   return int(m_selectedSourceIndices.size()) >= 2 || selectedSourceObjectIndex() >= 0;
 }
 
 bool EditorViewModel::canDistributeSelected() const
 {
-  return projectService_ && int(m_selectedSourceIndices.size()) >= 3;
+  if (!projectService_) return false;
+  if (m_selectedVolumeObjectSourceIndex >= 0 && !m_selectedVolumeIndices.isEmpty())
+    return int(m_selectedVolumeIndices.size()) >= 3 && !projectService_->objectIsCut(m_selectedVolumeObjectSourceIndex);
+  return int(m_selectedSourceIndices.size()) >= 3;
 }
+
+namespace {
+
+// Parts-group align/distribute (pin is_parts_selection): selected volumes
+// of one object/instance; parent = whole instance box. Frame math reuses
+// the reference frame; volume moves go through inverse instance linear.
+bool alignPartsGroup(EditorViewModel *self, ProjectService *svc, UndoRedoManager *undo,
+                     int oi, int instIdx, const QSet<int> &vols, int axis, int kind, bool toParent,
+                     int glIdx, const QString &mnKey, const QString &mxKey);
+bool distributePartsGroup(EditorViewModel *self, ProjectService *svc, UndoRedoManager *undo,
+                          int oi, int instIdx, const QSet<int> &vols, int axis, int glIdx);
+
+} // namespace
 
 bool EditorViewModel::alignSelected(int axis, int kind, bool alignParent)
 {
@@ -156,6 +178,14 @@ bool EditorViewModel::alignSelected(int axis, int kind, bool alignParent)
   const int glIdx = axis == 0 ? 0 : (axis == 1 ? 2 : 1);
   const QString mnKey = keyFor(glIdx, true);
   const QString mxKey = keyFor(glIdx, false);
+  if (m_selectedVolumeObjectSourceIndex >= 0 && !m_selectedVolumeIndices.isEmpty()
+      && int(m_selectedVolumeIndices.size()) >= 1)
+  {
+    const int oi = m_selectedVolumeObjectSourceIndex;
+    const int instIdx = contextInstanceIndex() >= 0 ? contextInstanceIndex() : 0;
+    return alignPartsGroup(this, projectService_, m_undoManager, oi, instIdx,
+                           m_selectedVolumeIndices, axis, kind, alignParent, glIdx, mnKey, mxKey);
+  }
   if (alignParent && selectedVolumeIndex() >= 0)
   {
     const int oi = selectedSourceObjectIndex();
@@ -329,6 +359,13 @@ bool EditorViewModel::alignSelected(int axis, int kind, bool alignParent)
 bool EditorViewModel::distributeSelected(int axis)
 {
   if (!projectService_ || axis < 0 || axis > 2) return false;
+  if (m_selectedVolumeObjectSourceIndex >= 0 && int(m_selectedVolumeIndices.size()) >= 3)
+  {
+    const int glIdxP = axis == 0 ? 0 : (axis == 1 ? 2 : 1);
+    const int instIdxP = contextInstanceIndex() >= 0 ? contextInstanceIndex() : 0;
+    return distributePartsGroup(this, projectService_, m_undoManager, m_selectedVolumeObjectSourceIndex,
+                                instIdxP, m_selectedVolumeIndices, axis, glIdxP);
+  }
   const int glIdx = axis == 0 ? 0 : (axis == 1 ? 2 : 1);
   const QString mnKey = keyFor(glIdx, true);
   const QString mxKey = keyFor(glIdx, false);
@@ -422,3 +459,162 @@ bool EditorViewModel::distributeSelected(int axis)
   emit stateChanged();
   return true;
 }
+
+namespace {
+
+QVector3D volumeLocalDelta(ProjectService *svc, int oi, int instIdx, const QVector3D &worldDeltaGl)
+{
+  const auto im = svc->objectInstanceMatrixAt(oi, instIdx);
+  Eigen::Matrix3d lin;
+  for (int r = 0; r < 3; ++r)
+    for (int c = 0; c < 3; ++c)
+      lin(r, c) = im[size_t(r * 4 + c)];
+  const Eigen::Vector3d wd(worldDeltaGl.x(), -worldDeltaGl.z(), worldDeltaGl.y());
+  const Eigen::Vector3d ld = lin.inverse() * wd;
+  return QVector3D(float(ld.x()), float(ld.z()), float(-ld.y()));
+}
+
+bool alignPartsGroup(EditorViewModel *self, ProjectService *svc, UndoRedoManager *undo,
+                     int oi, int instIdx, const QSet<int> &vols, int axis, int kind, bool toParent,
+                     int glIdx, const QString &mnKey, const QString &mxKey)
+{
+  Q_UNUSED(self);
+  if (svc->objectIsCut(oi))
+    return false;
+  AlignItem probe{oi, instIdx, {}, {}};
+  const std::vector<AlignItem> probes{probe};
+  const bool objectCs = self->coordinatesType() == 1;
+  const auto basis = referenceBasis(svc, probes, objectCs && !toParent ? false : objectCs);
+  const auto toFrame = toFrameOf(basis);
+  auto boxFor = [&](int vol) {
+    return objectCs ? svc->instanceBoundingBoxInFrame(oi, instIdx, vol, toFrame)
+                    : svc->instanceWorldBoundingBox(oi, instIdx, vol);
+  };
+  const QVariantMap parentBox = boxFor(-1);
+  double glo = 1e30, ghi = -1e30;
+  std::vector<std::pair<int, QVariantMap>> selBoxes;
+  for (int vi : vols)
+  {
+    const QVariantMap b = boxFor(vi);
+    if (b.isEmpty())
+      return false;
+    selBoxes.push_back({vi, b});
+    glo = std::min(glo, b.value(mnKey).toDouble());
+    ghi = std::max(ghi, b.value(mxKey).toDouble());
+  }
+  double target = 0;
+  if (toParent)
+    target = frameCoord(parentBox, axis, kind);
+  else if (kind == 0)
+    target = glo;
+  else if (kind == 2)
+    target = ghi;
+  else
+    target = (glo + ghi) / 2;
+  struct Move { int vi; QVector3D oldPos; QVector3D newPos; };
+  std::vector<Move> moves;
+  const double groupCur = kind == 0 ? glo : kind == 2 ? ghi : (glo + ghi) / 2;
+  const double groupOff = toParent ? (target - groupCur) : 0.0;
+  for (const auto &[vi, b] : selBoxes)
+  {
+    const double cur = frameCoord(b, axis, kind);
+    const double off = toParent ? groupOff : (target - cur);
+    if (std::abs(off) <= 1e-6)
+      continue;
+    const QVector3D wd = objectCs ? worldDeltaFromFrame(basis, axis, off) : deltaFor(glIdx, off);
+    const QVector3D ld = volumeLocalDelta(svc, oi, instIdx, wd);
+    moves.push_back({vi, svc->volumePosition(oi, vi), svc->volumePosition(oi, vi) + ld});
+  }
+  if (moves.empty())
+    return true;
+  // Single undo entry via macro of per-volume commands is avoided: use one
+  // VolumeTransformCommand per move inside a macro? Existing pattern: push
+  // first, rest as siblings is not single-step. Use QUndoStack macro via
+  // UndoRedoManager when available.
+  bool first = true;
+  if (undo)
+    undo->beginMacro(QStringLiteral("Align Parts"));
+  for (const auto &mv : moves)
+  {
+    auto *vcmd = new VolumeTransformCommand(oi, mv.vi, mv.oldPos, svc->volumeRotation(oi, mv.vi),
+                                            svc->volumeScale(oi, mv.vi), svc);
+    if (!svc->setVolumePosition(oi, mv.vi, mv.newPos.x(), mv.newPos.y(), mv.newPos.z()))
+    {
+      delete vcmd;
+      continue;
+    }
+    vcmd->setNewTransform(mv.newPos, svc->volumeRotation(oi, mv.vi), svc->volumeScale(oi, mv.vi));
+    if (undo)
+      undo->push(vcmd);
+    else
+      delete vcmd;
+    first = false;
+  }
+  (void)first;
+  if (undo)
+    undo->endMacro();
+  return true;
+}
+
+bool distributePartsGroup(EditorViewModel *self, ProjectService *svc, UndoRedoManager *undo,
+                          int oi, int instIdx, const QSet<int> &vols, int axis, int glIdx)
+{
+  Q_UNUSED(self);
+  if (svc->objectIsCut(oi) || int(vols.size()) < 3)
+    return false;
+  if (axis == 2 && svc->objectAutoDrop(oi))
+    return false;
+  AlignItem probe{oi, instIdx, {}, {}};
+  const std::vector<AlignItem> probes{probe};
+  const bool objectCs = self->coordinatesType() == 1;
+  const auto basis = referenceBasis(svc, probes, objectCs);
+  const auto toFrame = toFrameOf(basis);
+  struct Entry { int vi; double center; double mn; double mx; };
+  std::vector<Entry> entries;
+  double lo = 1e30, hi = -1e30;
+  for (int vi : vols)
+  {
+    const QVariantMap b = objectCs ? svc->instanceBoundingBoxInFrame(oi, instIdx, vi, toFrame)
+                                   : svc->instanceWorldBoundingBox(oi, instIdx, vi);
+    if (b.isEmpty())
+      return false;
+    const double mn = frameCoord(b, axis, 0);
+    const double mx = frameCoord(b, axis, 2);
+    entries.push_back({vi, (mn + mx) / 2, mn, mx});
+    lo = std::min(lo, mn);
+    hi = std::max(hi, mx);
+  }
+  std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) { return a.center < b.center; });
+  const double minCenter = lo + (entries.front().mx - entries.front().mn) / 2;
+  const double maxCenter = hi - (entries.back().mx - entries.back().mn) / 2;
+  const double interval = (maxCenter - minCenter) / double(entries.size() - 1);
+  if (undo)
+    undo->beginMacro(QStringLiteral("Distribute Parts"));
+  for (size_t i = 1; i + 1 < entries.size(); ++i)
+  {
+    const double off = (minCenter + double(i) * interval) - entries[i].center;
+    if (std::abs(off) <= 1e-6)
+      continue;
+    const int vi = entries[i].vi;
+    auto *vcmd = new VolumeTransformCommand(oi, vi, svc->volumePosition(oi, vi), svc->volumeRotation(oi, vi),
+                                            svc->volumeScale(oi, vi), svc);
+    const QVector3D wd = objectCs ? worldDeltaFromFrame(basis, axis, off) : deltaFor(glIdx, off);
+    const QVector3D ld = volumeLocalDelta(svc, oi, instIdx, wd);
+    const QVector3D np = svc->volumePosition(oi, vi) + ld;
+    if (!svc->setVolumePosition(oi, vi, np.x(), np.y(), np.z()))
+    {
+      delete vcmd;
+      continue;
+    }
+    vcmd->setNewTransform(np, svc->volumeRotation(oi, vi), svc->volumeScale(oi, vi));
+    if (undo)
+      undo->push(vcmd);
+    else
+      delete vcmd;
+  }
+  if (undo)
+    undo->endMacro();
+  return true;
+}
+
+} // namespace
