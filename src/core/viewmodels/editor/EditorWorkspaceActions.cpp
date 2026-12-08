@@ -999,6 +999,9 @@ bool EditorViewModel::canActivateGizmo(int gizmoMode) const
   case 6: // Support paint
   case 7: // Seam paint
     return kViewportTrianglePickingAvailable && hasSingleObject;
+  case 21: // BrimEars (AU-3): upstream GLGizmoBrimEars activates on a single
+           // selected object (single full instance, painter-family gate).
+    return hasSingleObject;
   case 20: // FuzzySkin (P3): upstream painter-family activation gate — FFF +
            // single full instance (GLGizmoPainterBase.cpp:1098-1102
            // is_single_full_instance). The ported config channel needs no
@@ -1065,6 +1068,7 @@ QString EditorViewModel::gizmoStatusText(int gizmoMode) const
   case 7:
     return QStringLiteral("Requires one selected object");
   case 20: // FuzzySkin (P3) — same painter-family selection gate.
+  case 21: // BrimEars (AU-3) — same single-object gate.
     return QStringLiteral("Requires one selected object");
   case 11:
     // Phase 137: CGAL MeshBoolean is now available; gate on selection instead.

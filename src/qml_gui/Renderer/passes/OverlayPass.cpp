@@ -756,6 +756,76 @@ void RhiViewportRenderer::renderHollowMarkers(QRhiCommandBuffer *cb)
   cb->draw(m_hollowMarkerVertexCount);
 }
 
+// AU-3: brim-ear marker upload + render (mirror of hollow markers above).
+bool RhiViewportRenderer::uploadBrimEarsMarkerBuffer(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr)
+    return false;
+  if (m_brimEarsMarkerBufferUploaded)
+    return true;
+
+  QVector<Vertex> vertices;
+  // Header: uint32 vertex count (little-endian), then raw GizmoVertex stream.
+  if (m_brimEarsMarkerData.size() >= 4) {
+    quint32 count = 0;
+    std::memcpy(&count, m_brimEarsMarkerData.constData(), 4);
+    const qint64 expected = 4 + qint64(count) * qint64(sizeof(GizmoVertex));
+    if (count > 0 && m_brimEarsMarkerData.size() >= expected) {
+      const auto *gv = reinterpret_cast<const GizmoVertex *>(
+          m_brimEarsMarkerData.constData() + 4);
+      vertices.reserve(int(count));
+      for (quint32 i = 0; i < count; ++i) {
+        Vertex v;
+        // S4 re-review fix: the marker stream is already in the rendered
+        // world frame (shared pick/render chain lift in
+        // EditorViewModel::rebuildHollowMarkerData) -- upload verbatim, same
+        // as buildModelVertices. The retired (X,Y,Z)->(X,Z,Y) swap drew the
+        // markers off the mesh.
+        v.x = gv[i].x;
+        v.y = gv[i].y;
+        v.z = gv[i].z;
+        v.r = gv[i].r;
+        v.g = gv[i].g;
+        v.b = gv[i].b;
+        v.a = gv[i].a;
+        vertices.append(v);
+      }
+    }
+  }
+
+  const quint32 byteSize = quint32(vertices.size() * int(sizeof(Vertex)));
+  if (!ensureBuffer(m_brimEarsMarkerBuffer, byteSize, m_brimEarsMarkerBufferBytes,
+                    QRhiBuffer::VertexBuffer))
+    return false;
+
+  m_brimEarsMarkerVertexCount = quint32(vertices.size());
+  if (m_brimEarsMarkerBuffer && byteSize > 0) {
+    updates->uploadStaticBuffer(m_brimEarsMarkerBuffer.get(), 0, byteSize,
+                                vertices.constData());
+  }
+  m_brimEarsMarkerBufferUploaded = true;
+  return true;
+}
+
+void RhiViewportRenderer::renderBrimEarsMarkers(QRhiCommandBuffer *cb)
+{
+  if (cb == nullptr)
+    return;
+  // Gate to the BrimEars gizmo only (对齐上游 GLGizmoBrimEars active render).
+  if (m_gizmoMode != 21)
+    return;
+  if (m_translucentFillPipeline == nullptr || m_brimEarsMarkerBuffer == nullptr ||
+      m_brimEarsMarkerVertexCount == 0)
+    return;
+
+  setSrb(cb, m_srb.get());
+  // Translucent fill: depth-tested, no depth write (discs don't occlude mesh).
+  setPipeline(cb, m_translucentFillPipeline.get());
+  const QRhiCommandBuffer::VertexInput binding(m_brimEarsMarkerBuffer.get(), 0);
+  cb->setVertexInput(0, 1, &binding);
+  cb->draw(m_brimEarsMarkerVertexCount);
+}
+
 // ===========================================================================
 // v5.13: AdvancedCut connector-pin marker upload + render.
 // Same packed format as the hollow markers ([uint32 count][GizmoVertex...]);
@@ -1296,6 +1366,10 @@ public:
           && m_renderer.uploadHollowMarkerBuffer(updates)) {
         handled |= PrepareSceneData::DirtyHollowMarker;
       }
+      if ((channels & PrepareSceneData::DirtyBrimEarsMarker)
+          && m_renderer.uploadBrimEarsMarkerBuffer(updates)) {
+        handled |= PrepareSceneData::DirtyBrimEarsMarker;
+      }
       if ((channels & PrepareSceneData::DirtyAdvancedCutMarker)
           && m_renderer.uploadAdvancedCutMarkerBuffer(updates)) {
         handled |= PrepareSceneData::DirtyAdvancedCutMarker;
@@ -1327,6 +1401,7 @@ public:
 
     m_renderer.renderPaintOverlay(cb);
     m_renderer.renderHollowMarkers(cb);
+    m_renderer.renderBrimEarsMarkers(cb);
     m_renderer.renderAdvancedCutMarkers(cb);
     m_renderer.renderMeasureOverlay(cb);
     m_renderer.renderFlattenHover(cb);

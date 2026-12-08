@@ -219,6 +219,7 @@ public:
     DirtyBedBuffers = 1u << 29,         // PREVIEW-BED: bed vertex upload on the
                                         // preview canvas (derived from the
                                         // DirtyBed/DirtyPlate payload by routing)
+    DirtyBrimEarsMarker = 1u << 30,     // AU-3: brim-ear point marker stream
   };
 
   // Registry layout constants (pure data, locked by static_asserts below and
@@ -248,7 +249,7 @@ public:
       | DirtySequentialClearance | DirtyPlateIconAtlas | DirtyPlateIconQuads
       | DirtyBedTexture | DirtyBedModel | DirtyBedTypeParts
       | DirtyPreviewSegment | DirtyToolMarker
-      | DirtyPreviewCap | DirtyNavigator | DirtyBedBuffers;
+      | DirtyPreviewCap | DirtyNavigator | DirtyBedBuffers | DirtyBrimEarsMarker;
   // Channels routable per canvas family. Canvas values mirror
   // RhiViewport::CanvasType (equality is locked by static_assert in
   // RhiViewport.h — PrepareSceneData cannot include that header).
@@ -260,7 +261,8 @@ public:
       | DirtyPaintOverlay | DirtyBrushCursor | DirtyHollowMarker
       | DirtyAdvancedCutMarker | DirtyMeasureOverlay | DirtyFlattenHover
       | DirtySequentialClearance | DirtyPlateIconAtlas | DirtyPlateIconQuads
-      | DirtyBedTexture | DirtyBedModel | DirtyBedTypeParts | DirtyNavigator;
+      | DirtyBedTexture | DirtyBedModel | DirtyBedTypeParts | DirtyNavigator
+      | DirtyBrimEarsMarker;
   static constexpr quint32 kPreviewCanvasChannelMask =
       DirtyPreviewSegment | DirtyToolMarker
       | DirtyPreviewCap | DirtyNavigator | DirtyBedBuffers

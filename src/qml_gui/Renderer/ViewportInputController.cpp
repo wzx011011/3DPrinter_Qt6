@@ -289,6 +289,14 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
     return;
   }
 
+  // AU-3: Brim ears placement (click adds/selects an ear point at the mesh
+  // surface hit; 对齐上游 GLGizmoBrimEars::on_mouse LeftDown).
+  if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoBrimEars) {
+    emitBrimEarPickIfActive(event->position(), event->modifiers());
+    event->accept();
+    return;
+  }
+
   // v5.13: AdvancedCut connector-pin placement (VM guards the toggle).
   if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoAdvancedCut) {
     emitAdvancedCutPickIfActive(event->position(), event->modifiers());
@@ -1341,6 +1349,35 @@ void RhiViewport::emitHollowPickIfActive(const QPointF &position,
       m_camera.projMatrix(aspect), m_camera.viewMatrix());
 
   emit hollowPickRequested(rayOrigin, rayDirection, pickedSourceIndex);
+}
+
+// AU-3: BrimEars pick emit (mirror of emitHollowPickIfActive).
+void RhiViewport::emitBrimEarPickIfActive(const QPointF &position,
+                                         Qt::KeyboardModifiers modifiers)
+{
+  // Only the BrimEars gizmo drives this path (mirror of emitMeasurePickIfActive).
+  if (m_gizmoMode != GizmoBrimEars)
+    return;
+
+  Q_UNUSED(modifiers); // hollow placement is single-click, no modifier branching
+
+  // Stage-1: cheap ray->AABB prefilter over the scene vertices.
+  const int pickedSourceIndex = pickSourceObjectAt(position);
+  if (pickedSourceIndex < 0)
+    return; // missed every object's AABB -- no ear placed
+
+  // Build the world-space pick ray (same GizmoMath::computeRay the measure
+  // path uses). The ViewModel feeds this to SceneRaycaster::hitTest.
+  const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
+  if (viewSize.width() <= 1 || viewSize.height() <= 1)
+    return;
+  const float aspect = float(viewSize.width()) / float(viewSize.height());
+  auto [rayOrigin, rayDirection] = GizmoMath::computeRay(
+      float(position.x()), float(position.y()),
+      viewSize,
+      m_camera.projMatrix(aspect), m_camera.viewMatrix());
+
+  emit brimEarPickRequested(rayOrigin, rayDirection, pickedSourceIndex);
 }
 
 // ===========================================================================

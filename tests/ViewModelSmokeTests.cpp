@@ -789,6 +789,7 @@ private slots:
   // edit invalidates the computed layout instead of committing it stale.
   void arrangeAsyncDispatchCancelAndStaleDiscard();
   void arrangeInfiniteBedAndTeardownAreAsync();
+  void brimEarsPlaceAutoGeneratePersistSliceAndUndo();
   void i18nContextAlignmentResolvesRuntimeTranslations();
   void autoOrientUndoRestoresRotation();
   void orientAndFlattenRotateInstanceAndUndoRestoreWorldGeometry();
@@ -13138,6 +13139,146 @@ void ViewModelSmokeTests::i18nContextAlignmentResolvesRuntimeTranslations()
   QCoreApplication::removeTranslator(&translator);
   QCOMPARE(QCoreApplication::translate("CalibrationService", "Input Shaping Frequency"),
            QStringLiteral("Input Shaping Frequency"));
+}
+
+void ViewModelSmokeTests::brimEarsPlaceAutoGeneratePersistSliceAndUndo()
+{
+#ifdef HAS_LIBSLIC3R
+  PresetService preset;
+  ProjectService project;
+  ConfigViewModel config(&preset, &project);
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));  // 20mm cube, local frame centered
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+
+  // --- Click placement: ray down onto the top face adds a point; a second
+  // click at the same spot toggles selection instead of adding another.
+  const QVector3D objPos = project.objectPosition(0);
+  const QVector3D rayOrigin(objPos.x(), objPos.y() + 100.0f, objPos.z());
+  const QVector3D rayDir(0.0f, -1.0f, 0.0f);
+  QVERIFY(editor.placeBrimEarPoint(0, rayOrigin, rayDir));
+  QCOMPARE(project.objectBrimPointCount(0), 1);
+  QVERIFY(editor.placeBrimEarPoint(0, rayOrigin, rayDir));
+  QCOMPARE(project.objectBrimPointCount(0), 1);  // toggled selection, no dup
+  editor.deleteSelectedBrimEarPoints();
+  QCOMPARE(project.objectBrimPointCount(0), 0);
+  undoManager.undo();
+  QCOMPARE(project.objectBrimPointCount(0), 1);
+  undoManager.undo();
+  QCOMPARE(project.objectBrimPointCount(0), 0);
+
+  // --- Auto-generate: square first-layer outline yields its corner ears.
+  editor.autoGenerateBrimEars();
+  const int autoCount = project.objectBrimPointCount(0);
+  QVERIFY2(autoCount >= 4, qPrintable(QStringLiteral("auto ears=%1").arg(autoCount)));
+  undoManager.undo();
+  QCOMPARE(project.objectBrimPointCount(0), 0);
+
+  // --- Painted-type warning gate + action (upstream link behavior).
+  QVERIFY(!editor.brimEarsPainted());
+  editor.setBrimTypePainted();
+  QVERIFY(editor.brimEarsPainted());
+
+  // --- Slice: painted ears on a real file model must add first-layer
+  // toolpath beyond the no-points baseline (engine Brim.cpp ear loops).
+  {
+    ProjectService proj2;
+    SliceService slice2(&proj2);
+    EditorViewModel editor2(&proj2, &slice2);
+    ConfigViewModel config2(&preset, &proj2);
+    editor2.setConfigViewModel(&config2);
+    const QString stlPath = QDir::cleanPath(
+        QStringLiteral(QT_TESTCASE_SOURCEDIR) +
+        QStringLiteral("/third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl"));
+    QVERIFY(QFileInfo::exists(stlPath));
+    QVERIFY(proj2.loadFile(stlPath));
+    QSignalSpy loadSpy2(&proj2, &ProjectService::loadFinished);
+    QTRY_VERIFY_WITH_TIMEOUT(loadSpy2.count() > 0, 10000);
+    editor2.selectObject(0);
+    editor2.setBrimTypePainted();
+    QVERIFY(editor2.brimEarsPainted());
+
+    const auto countFirstLayerG1 = [&]() {
+      slice2.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+      QSignalSpy finishedSpy(&slice2, &SliceService::sliceFinished);
+      QSignalSpy failedSpy(&slice2, &SliceService::sliceFailed);
+      slice2.startSlice(QStringLiteral("brimears_probe"));
+      QElapsedTimer waitTimer;
+      waitTimer.start();
+      while (finishedSpy.count() == 0 && failedSpy.count() == 0 && waitTimer.elapsed() < 120000)
+      {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(5);
+      }
+      if (failedSpy.count() > 0)
+        return -1;
+      QFile gcode(slice2.outputPath());
+      if (!gcode.open(QIODevice::ReadOnly | QIODevice::Text))
+        return -1;
+      const QString text = QString::fromUtf8(gcode.readAll());
+      QFile::remove(slice2.outputPath());
+      const QRegularExpression reZ(QStringLiteral("Z([\\-0-9.]+)"));
+      double curZ = 1e9;
+      int count = 0;
+      for (const QString &line : text.split(QLatin1Char('\n')))
+      {
+        if (line.startsWith(QLatin1String("G1 ")) || line.startsWith(QLatin1String("G0 ")))
+        {
+          if (auto m = reZ.match(line); m.hasMatch())
+            curZ = m.captured(1).toDouble();
+          if (curZ < 0.35)
+            ++count;
+        }
+      }
+      return count;
+    };
+
+    QVERIFY(proj2.clearObjectBrimPoints(0));
+    const int withoutEars = countFirstLayerG1();
+    editor2.autoGenerateBrimEars();
+    QVERIFY2(proj2.objectBrimPointCount(0) > 0, "auto-generated ears expected on the STL outline");
+    const int withEars = countFirstLayerG1();
+    QVERIFY2(withoutEars > 0 && withEars > withoutEars + 20,
+             qPrintable(QStringLiteral("painted ears must add first-layer toolpath (with=%1 without=%2)")
+                            .arg(withEars).arg(withoutEars)));
+  }
+
+  // --- Persistence: points + painted type survive a 3MF round trip.
+  for (float sx : {-9.0f, 9.0f})
+    for (float sy : {-9.0f, 9.0f})
+      QVERIFY(project.appendObjectBrimPoint(0, sx, sy, -10.0f, 3.0f));
+  const QVariantList before = project.objectBrimPoints(0);
+  QVERIFY(before.size() == 4);
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.path() + QStringLiteral("/brimears.3mf");
+  QVERIFY(project.saveProject(path));
+  ProjectService reload;
+  QSignalSpy loadSpy(&reload, &ProjectService::loadFinished);
+  QVERIFY(reload.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY(loadSpy.takeFirst().at(0).toBool());
+  QCOMPARE(reload.objectBrimPointCount(0), 4);
+  QVERIFY(reload.objectBrimTypeIsPainted(0));
+  const QVariantList after = reload.objectBrimPoints(0);
+  for (qsizetype i = 0; i < before.size() && i < after.size(); ++i)
+  {
+    const QVariantMap b = before.at(i).toMap();
+    const QVariantMap a = after.at(i).toMap();
+    QVERIFY2(qAbs(a.value(QStringLiteral("x")).toFloat() - b.value(QStringLiteral("x")).toFloat()) < 0.01f,
+             "brim point x must round-trip");
+    QVERIFY2(qAbs(a.value(QStringLiteral("r")).toFloat() - b.value(QStringLiteral("r")).toFloat()) < 0.01f,
+             "brim point radius must round-trip");
+  }
+#else
+  QSKIP("Brim ears require HAS_LIBSLIC3R");
+#endif
 }
 
 void ViewModelSmokeTests::autoOrientUndoRestoresRotation()

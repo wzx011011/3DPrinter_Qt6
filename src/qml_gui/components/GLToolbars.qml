@@ -103,6 +103,8 @@ Item {
             return base + "toolbar_mmu_segmentation.svg"
         case GLViewport.GizmoFuzzySkin:
             return base + "toolbar_fuzzy_skin_paint.svg"
+        case GLViewport.GizmoBrimEars:
+            return base + "toolbar_brimears.svg"
         default:
             return base + "toolbar_box.svg"
         }
@@ -318,6 +320,9 @@ Item {
             GizmoToolButton { toolId: GLViewport.GizmoFuzzySkin; textTip: qsTr("Paint-on fuzzy skin") }
             GizmoToolButton { toolId: GLViewport.GizmoMmuSegmentation; textTip: qsTr("Multicolor painting") }
             GizmoToolButton { toolId: GLViewport.GizmoEmboss; textTip: qsTr("Emboss") }
+            // AU-3: upstream BrimEars gizmo (GLGizmosManager EType::BrimEars)
+            // registered in the strip after Emboss, matching upstream order.
+            GizmoToolButton { toolId: GLViewport.GizmoBrimEars; textTip: qsTr("Brim ears") }
             GizmoToolButton { toolId: GLViewport.GizmoMeasure; textTip: qsTr("Measure") }
         }
     }

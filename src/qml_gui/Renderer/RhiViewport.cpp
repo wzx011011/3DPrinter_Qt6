@@ -1053,6 +1053,12 @@ void RhiViewport::setHollowMarkerData(const QByteArray &data)
   update();
 }
 
+void RhiViewport::setBrimEarsMarkerData(const QByteArray &data)
+{
+  m_brimEarsMarkerData = data;
+  update();
+}
+
 void RhiViewport::setAdvancedCutMarkerData(const QByteArray &data)
 {
   m_advancedCutMarkerData = data;

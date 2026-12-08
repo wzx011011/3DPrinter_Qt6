@@ -785,6 +785,14 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_prepareScene.markDirty(PrepareSceneData::DirtyHollowMarker);
   }
 
+  // AU-3: brim-ear marker byte stream (same pipe as hollow).
+  const QByteArray prevBrimEarsMarker = m_brimEarsMarkerData;
+  m_brimEarsMarkerData = viewport->m_brimEarsMarkerData;
+  if (m_brimEarsMarkerData != prevBrimEarsMarker) {
+    m_brimEarsMarkerBufferUploaded = false;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyBrimEarsMarker);
+  }
+
   // v5.13: connector-pin marker byte stream (same pipe pattern).
   const QByteArray prevAdvCutMarker = m_advancedCutMarkerData;
   m_advancedCutMarkerData = viewport->m_advancedCutMarkerData;

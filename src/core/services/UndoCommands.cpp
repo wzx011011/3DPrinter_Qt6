@@ -1322,3 +1322,29 @@ bool VolumeTransformCommand::mergeWith(const QUndoCommand *other)
   m_newScale = otherCmd->m_newScale;
   return true;
 }
+
+// ── BrimPointsCommand ─────────────────────────────────────────────────────
+
+BrimPointsCommand::BrimPointsCommand(int objectIndex, const QVariantList &before,
+                                     const QVariantList &after, ProjectService *service,
+                                     QUndoCommand *parent)
+    : QUndoCommand(parent),
+      m_objectIndex(objectIndex),
+      m_before(before),
+      m_after(after),
+      m_service(service)
+{
+  setText(QStringLiteral("Brim ears"));
+}
+
+void BrimPointsCommand::undo()
+{
+  if (m_service)
+    m_service->setObjectBrimPoints(m_objectIndex, m_before);
+}
+
+void BrimPointsCommand::redo()
+{
+  if (m_service)
+    m_service->setObjectBrimPoints(m_objectIndex, m_after);
+}

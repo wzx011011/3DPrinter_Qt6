@@ -282,6 +282,150 @@ Item {
             }
         }
 
+        // Brim Ears 边耳控制面板（对齐上游 GLGizmoBrimEars::on_render_input_window）
+        Rectangle {
+            anchors.top: parent.top
+            anchors.topMargin: root.gizmoPanelTopOffset
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: brimEarsContent.implicitWidth + 24
+            height: brimEarsContent.implicitHeight + 16
+            radius: Theme.radiusMD
+            color: Theme.bgFloating
+            border.color: Theme.borderSubtle
+            visible: Boolean(root.viewport3d) && root.viewport3d.gizmoMode === GLViewport.GizmoBrimEars && root.editorVm
+
+            ColumnLayout {
+                id: brimEarsContent
+                anchors.centerIn: parent
+                spacing: 6
+
+                Text {
+                    text: qsTr("边耳")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSizeSM
+                    font.bold: true
+                    Layout.alignment: Qt.AlignHCenter
+                }
+
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    Text { text: qsTr("边耳半径:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSlider {
+                        from: 0.1; to: 100; stepSize: 0.1
+                        value: root.editorVm ? root.editorVm.brimEarRadius : 3.2
+                        implicitWidth: 100
+                        onMoved: if (root.editorVm) root.editorVm.brimEarRadius = value
+                    }
+                    Text {
+                        text: root.editorVm ? root.editorVm.brimEarRadius.toFixed(1) : "3.2"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 30
+                    }
+                }
+
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    Text { text: qsTr("最大角度:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSlider {
+                        from: 0; to: 180; stepSize: 1
+                        value: root.editorVm ? root.editorVm.brimEarsMaxAngle : 125
+                        implicitWidth: 100
+                        onMoved: if (root.editorVm) root.editorVm.brimEarsMaxAngle = value
+                    }
+                    Text {
+                        text: root.editorVm ? root.editorVm.brimEarsMaxAngle.toFixed(0) : "125"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 30
+                    }
+                }
+
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    Text { text: qsTr("检测半径:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSlider {
+                        from: 0; to: 10; stepSize: 0.1
+                        value: root.editorVm ? root.editorVm.brimEarsDetectionLength : 1
+                        implicitWidth: 100
+                        onMoved: if (root.editorVm) root.editorVm.brimEarsDetectionLength = value
+                    }
+                    Text {
+                        text: root.editorVm ? root.editorVm.brimEarsDetectionLength.toFixed(1) : "1.0"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                        Layout.preferredWidth: 30
+                    }
+                }
+
+                RowLayout {
+                    spacing: 8
+                    Layout.alignment: Qt.AlignHCenter
+                    Text { text: qsTr("仅外轮廓:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSwitch {
+                        checked: root.editorVm ? root.editorVm.brimEarsOuterOnly : false
+                        onToggled: if (root.editorVm) root.editorVm.brimEarsOuterOnly = checked
+                    }
+                }
+
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    CxButton {
+                        text: qsTr("自动生成")
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: if (root.editorVm) root.editorVm.autoGenerateBrimEars()
+                    }
+                    CxButton {
+                        text: qsTr("删除选中")
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: if (root.editorVm) root.editorVm.deleteSelectedBrimEarPoints()
+                    }
+                    CxButton {
+                        text: qsTr("删除全部 (%1)").arg(root.editorVm ? root.editorVm.brimEarPointCount : 0)
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        onClicked: if (root.editorVm) root.editorVm.clearBrimEarPoints()
+                    }
+                }
+
+                // 上游警告：brim_type 未设 painted 时边耳不生效（GLGizmoBrimEars.cpp:781）
+                ColumnLayout {
+                    spacing: 4
+                    visible: root.editorVm && !root.editorVm.brimEarsPainted
+                    Text {
+                        text: qsTr("警告：边耳类型未设置为“已绘制”，边耳将不生效！")
+                        color: Theme.statusWarning
+                        font.pixelSize: Theme.fontSizeXS
+                        wrapMode: Text.WordWrap
+                        Layout.maximumWidth: 240
+                    }
+                    CxButton {
+                        text: qsTr("将此对象边耳类型设为“已绘制”")
+                        compact: true
+                        cxStyle: CxButton.Style.Secondary
+                        Layout.alignment: Qt.AlignHCenter
+                        onClicked: if (root.editorVm) root.editorVm.setBrimTypePainted()
+                    }
+                }
+
+                Text {
+                    visible: root.editorVm && root.editorVm.brimEarsInvalidCount > 0
+                    text: root.editorVm ? qsTr("警告: %1 个无效边耳").arg(root.editorVm.brimEarsInvalidCount) : ""
+                    color: Theme.statusWarning
+                    font.pixelSize: Theme.fontSizeXS
+                }
+            }
+        }
+
         // 简化模型控制面板（对齐上游 GLGizmoSimplify）
         Rectangle {
             anchors.top: parent.top

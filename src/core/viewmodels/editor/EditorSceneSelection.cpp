@@ -133,8 +133,9 @@ int EditorViewModel::availableGizmoMask() const
   int mask = 0;
   // Prepare-path enumeration covers every GizmoMode the Prepare canvas
   // advertises. Mode 19 (GizmoAssemblyMeasure) is AssembleView-routed (see
-  // the branch above); P3 added mode 20 (GizmoFuzzySkin) to this path.
-  for (int mode = 0; mode <= 20; ++mode)
+  // the branch above); P3 added mode 20 (GizmoFuzzySkin), AU-3 added mode
+  // 21 (GizmoBrimEars) to this path.
+  for (int mode = 0; mode <= 21; ++mode)
   {
     if (canActivateGizmo(mode))
       mask |= (1 << mode);

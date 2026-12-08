@@ -222,6 +222,18 @@ quint64 ProjectService::plateGeometrySignature(int plateIndex) const
     fnvMix(h, quint64(obj->id().id));
     fnvMix(h, quint64(obj->volumes.size()));
     fnvMix(h, quint64(obj->instances.size()));
+    // AU-3: painted brim ears change slicing (Brim.cpp ear loops) without
+    // touching mesh or config timestamps — hash them like the facet
+    // annotations below so edits force a slot rebuild instead of reusing
+    // stale G-code.
+    fnvMix(h, quint64(obj->brim_points.size()));
+    for (const Slic3r::BrimPoint &bp : obj->brim_points)
+    {
+      fnvMixDouble(h, double(bp.pos.x()));
+      fnvMixDouble(h, double(bp.pos.y()));
+      fnvMixDouble(h, double(bp.pos.z()));
+      fnvMixDouble(h, double(bp.head_front_radius));
+    }
     fnvMix(h, quint64(obj->printable ? 1 : 0));
     fnvMix(h, quint64(obj->config.ModelConfig::timestamp()));
     fnvMix(h, quint64(obj->layer_config_ranges.size()));

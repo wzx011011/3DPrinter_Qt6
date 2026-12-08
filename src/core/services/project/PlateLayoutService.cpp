@@ -10,6 +10,9 @@
 
 #include "core/services/ProjectService.h"
 #include "core/services/project/ArrangeJob.h"
+#include <libslic3r/ClipperUtils.hpp>        // AU-3: union_ex/diff_ex for first-layer slice
+#include <libslic3r/MultiPoint.hpp>          // AU-3: _douglas_peucker decimation
+#include <libslic3r/TriangleMeshSlicer.hpp>  // AU-3: slice_mesh_ex first-layer contours
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/StepMeshPrompt.h"

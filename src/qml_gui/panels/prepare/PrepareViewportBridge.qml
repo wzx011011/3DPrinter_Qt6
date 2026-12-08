@@ -71,6 +71,7 @@ Item {
                                 wipeTowerMeshVertices: root.editorVm ? root.editorVm.wipeTowerMeshVertices : []
                                 paintOverlayData: root.editorVm ? root.editorVm.paintOverlayData : null
                                 hollowMarkerData: root.editorVm ? root.editorVm.hollowMarkerData : null
+                                brimEarsMarkerData: root.editorVm ? root.editorVm.brimEarsMarkerData : null
                                 advancedCutMarkerData: root.editorVm ? root.editorVm.advancedCutMarkerData : null
                                 extrudersColors: root.editorVm ? root.editorVm.extrudersColors : []
                                 reverseZoom: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.reverseZoom : false
@@ -185,6 +186,8 @@ Item {
                             root.editorVm.activePaintKind = 2
                         if (mode === GLViewport.GizmoHollow)
                             root.editorVm.refreshHollowMarkers()
+                        else if (mode === GLViewport.GizmoBrimEars)
+                            root.editorVm.refreshBrimEarMarkers()
                         else if (mode === GLViewport.GizmoAdvancedCut)
                             root.editorVm.refreshAdvancedCutConnectors()
                     }
@@ -343,6 +346,10 @@ Item {
                             else
                                 root.editorVm.cutRotationZ = root.editorVm.cutRotationZ + deltaDegrees
                         }
+                    }
+                    function onBrimEarPickRequested(worldOrigin, worldDirection, pickedSourceIndex) {
+                        if (root.editorVm)
+                            root.editorVm.placeBrimEarPoint(pickedSourceIndex, worldOrigin, worldDirection)
                     }
                     function onHollowPickRequested(worldOrigin, worldDirection, pickedSourceIndex) {
                         if (root.editorVm)

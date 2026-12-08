@@ -756,3 +756,25 @@ private:
   int m_newCount;
   ProjectService *m_service;
 };
+
+// ── BrimPointsCommand (AU-3) ────────────────────────────────────────────────
+/// Painted brim-ear point list replacement (upstream snapshot around gizmo
+/// edits). Stores before/after QVariantList forms ({x,y,z,r} object space)
+/// and re-applies through ProjectService::setObjectBrimPoints. Callers
+/// pre-apply then push (two-phase pattern); redo is idempotent.
+class BrimPointsCommand : public QUndoCommand
+{
+public:
+  BrimPointsCommand(int objectIndex, const QVariantList &before,
+                    const QVariantList &after, ProjectService *service,
+                    QUndoCommand *parent = nullptr);
+
+  void undo() override;
+  void redo() override;
+
+private:
+  int m_objectIndex;
+  QVariantList m_before;
+  QVariantList m_after;
+  ProjectService *m_service;
+};

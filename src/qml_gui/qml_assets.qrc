@@ -150,6 +150,7 @@
         <file>assets/icons/toolbar_cut.svg</file>
         <file>assets/icons/toolbar_support.svg</file>
         <file>assets/icons/toolbar_seam.svg</file>
+        <file>assets/icons/toolbar_brimears.svg</file>
         <file>assets/icons/toolbar_measure.svg</file>
         <file>assets/icons/toolbar_meshboolean.svg</file>
         <file>assets/icons/toolbar_text.svg</file>
@@ -176,6 +177,7 @@
         <file>assets/icons/dark/toolbar_cut.svg</file>
         <file>assets/icons/dark/toolbar_support.svg</file>
         <file>assets/icons/dark/toolbar_seam.svg</file>
+        <file>assets/icons/dark/toolbar_brimears.svg</file>
         <file>assets/icons/dark/toolbar_measure.svg</file>
         <file>assets/icons/dark/toolbar_meshboolean.svg</file>
         <file>assets/icons/dark/toolbar_text.svg</file>
@@ -208,6 +210,7 @@
         <file>assets/icons/accent/toolbar_cut.svg</file>
         <file>assets/icons/accent/toolbar_support.svg</file>
         <file>assets/icons/accent/toolbar_seam.svg</file>
+        <file>assets/icons/accent/toolbar_brimears.svg</file>
         <file>assets/icons/accent/toolbar_measure.svg</file>
         <file>assets/icons/accent/toolbar_meshboolean.svg</file>
         <file>assets/icons/accent/toolbar_text.svg</file>

@@ -470,6 +470,289 @@ bool EditorViewModel::placeHollowPoint(int pickedSourceIndex, QVector3D rayOrigi
   return true;
 }
 
+// --- AU-3 Brim Ears (对齐上游 GLGizmoBrimEars) ----------------------------
+// Painted ear points live on ModelObject::brim_points (object space, the
+// volume-0 chain frame — the same frame the hollow markers lift through).
+// Mutations capture before/after lists and push one BrimPointsCommand, so
+// place/select/delete/auto-generate all ride the undo stack; slicing reads
+// the points through the engine (Brim.cpp) when brim_type == painted.
+
+float EditorViewModel::brimEarRadius() const { return m_brimEarRadius; }
+void EditorViewModel::setBrimEarRadius(float r)
+{
+  const float clamped = std::clamp(r, 0.1f, 100.f);
+  if (!qFuzzyCompare(m_brimEarRadius, clamped)) { m_brimEarRadius = clamped; emit brimEarsToolChanged(); }
+}
+float EditorViewModel::brimEarsMaxAngle() const { return m_brimEarsMaxAngle; }
+void EditorViewModel::setBrimEarsMaxAngle(float v)
+{
+  const float clamped = std::clamp(v, 0.f, 180.f);
+  if (!qFuzzyCompare(m_brimEarsMaxAngle, clamped)) { m_brimEarsMaxAngle = clamped; emit brimEarsToolChanged(); }
+}
+float EditorViewModel::brimEarsDetectionLength() const { return m_brimEarsDetectionLength; }
+void EditorViewModel::setBrimEarsDetectionLength(float v)
+{
+  const float clamped = std::max(v, 0.f);
+  if (!qFuzzyCompare(m_brimEarsDetectionLength, clamped)) { m_brimEarsDetectionLength = clamped; emit brimEarsToolChanged(); }
+}
+bool EditorViewModel::brimEarsOuterOnly() const { return m_brimEarsOuterOnly; }
+void EditorViewModel::setBrimEarsOuterOnly(bool on)
+{
+  if (m_brimEarsOuterOnly != on) { m_brimEarsOuterOnly = on; emit brimEarsToolChanged(); }
+}
+int EditorViewModel::brimEarPointCount() const { return m_brimEarPointCount; }
+int EditorViewModel::brimEarsInvalidCount() const { return m_brimEarsInvalidCount; }
+QByteArray EditorViewModel::brimEarsMarkerData() const { return m_brimEarsMarkerData; }
+
+bool EditorViewModel::brimEarsPainted() const
+{
+  const int obj = primarySelectedSourceIndex(this);
+  if (!projectService_ || obj < 0)
+    return false;
+  if (projectService_->objectBrimTypeIsPainted(obj))
+    return true;
+  if (configViewModel_)
+  {
+    const QVariant v = configViewModel_->mergedConfigValues().value(QStringLiteral("brim_type"));
+    return v.toString() == QStringLiteral("painted");
+  }
+  return false;
+}
+
+void EditorViewModel::finishBrimPointsEdit(int obj, const QVariantList &before)
+{
+  const QVariantList after = projectService_->objectBrimPoints(obj);
+  if (after != before && m_undoManager)
+    m_undoManager->push(new BrimPointsCommand(obj, before, after, projectService_));
+  const int plate = projectService_->plateIndexForObject(obj);
+  if (plate >= 0)
+    invalidateSliceResultsForPlate(plate);
+  else
+    invalidateAllSliceResults();
+}
+
+bool EditorViewModel::placeBrimEarPoint(int pickedSourceIndex, QVector3D rayOrigin, QVector3D rayDir)
+{
+  if (!projectService_ || pickedSourceIndex < 0)
+    return false;
+
+  const VolumeRaycastResult pick = raycastObjectVolumes(
+      projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir);
+  if (!pick.hasHit)
+    return false;
+  const OWzx::SceneRaycasterHit &hit = pick.hit;
+  const int obj = hit.objectIndex >= 0 ? hit.objectIndex : pickedSourceIndex;
+
+  // World hit -> stored object space (volume-0 chain frame, the frame the
+  // engine transforms from via the first instance — see header note).
+  const Slic3r::Transform3d chain0 =
+      volumeChainFor(loadVolumeChainSource(projectService_), obj, 0);
+  const Slic3r::Vec3d worldD = pick.worldTransform * hit.meshLocalPosition.cast<double>();
+  const Slic3r::Vec3d storedD = chain0.inverse() * worldD;
+  const Slic3r::Vec3f stored(float(storedD.x()), float(storedD.y()), float(storedD.z()));
+
+  const QVariantList points = projectService_->objectBrimPoints(obj);
+  // Click near an existing point toggles its selection (upstream hover-id
+  // selection); anywhere else appends a new ear.
+  for (int i = 0; i < points.size(); ++i)
+  {
+    const QVariantMap pm = points.at(i).toMap();
+    const float dx = stored.x() - pm.value(QStringLiteral("x")).toFloat();
+    const float dy = stored.y() - pm.value(QStringLiteral("y")).toFloat();
+    const float dz = stored.z() - pm.value(QStringLiteral("z")).toFloat();
+    const float thresh = std::max(pm.value(QStringLiteral("r")).toFloat(), m_brimEarRadius) * 1.5f;
+    if (dx * dx + dy * dy + dz * dz <= thresh * thresh)
+    {
+      if (m_brimSelectedPoints.contains(i))
+        m_brimSelectedPoints.remove(i);
+      else
+        m_brimSelectedPoints.insert(i);
+      rebuildBrimEarMarkerData();
+      emit brimEarsToolChanged();
+      emit brimEarsDataChanged();
+      return true;
+    }
+  }
+
+  const QVariantList before = points;
+  if (!projectService_->appendObjectBrimPoint(obj, stored.x(), stored.y(), stored.z(),
+                                              m_brimEarRadius))
+    return false;
+  m_brimSelectedPoints.clear();
+  finishBrimPointsEdit(obj, before);
+  rebuildBrimEarMarkerData();
+  emit brimEarsToolChanged();
+  emit brimEarsDataChanged();
+  emit stateChanged();
+  return true;
+}
+
+void EditorViewModel::deleteSelectedBrimEarPoints()
+{
+  const int obj = primarySelectedSourceIndex(this);
+  if (!projectService_ || obj < 0 || m_brimSelectedPoints.isEmpty())
+    return;
+  const QVariantList before = projectService_->objectBrimPoints(obj);
+  QVariantList after;
+  for (int i = 0; i < before.size(); ++i)
+    if (!m_brimSelectedPoints.contains(i))
+      after.append(before.at(i));
+  if (after == before)
+    return;
+  const QVariantList beforeCopy = before;
+  projectService_->setObjectBrimPoints(obj, after);
+  m_brimSelectedPoints.clear();
+  finishBrimPointsEdit(obj, beforeCopy);
+  rebuildBrimEarMarkerData();
+  emit brimEarsToolChanged();
+  emit brimEarsDataChanged();
+  emit stateChanged();
+}
+
+void EditorViewModel::clearBrimEarPoints()
+{
+  const int obj = primarySelectedSourceIndex(this);
+  if (!projectService_ || obj < 0)
+    return;
+  const QVariantList before = projectService_->objectBrimPoints(obj);
+  if (before.isEmpty())
+    return;
+  projectService_->clearObjectBrimPoints(obj);
+  m_brimSelectedPoints.clear();
+  finishBrimPointsEdit(obj, before);
+  rebuildBrimEarMarkerData();
+  emit brimEarsToolChanged();
+  emit brimEarsDataChanged();
+  emit stateChanged();
+}
+
+void EditorViewModel::autoGenerateBrimEars()
+{
+  const int obj = primarySelectedSourceIndex(this);
+  if (!projectService_ || obj < 0)
+    return;
+  const QVariantList before = projectService_->objectBrimPoints(obj);
+  const int added = projectService_->autoGenerateObjectBrimPoints(
+      obj, m_brimEarsMaxAngle, m_brimEarsDetectionLength, m_brimEarRadius, m_brimEarsOuterOnly);
+  if (added <= 0)
+  {
+    if (projectService_->lastError() != QString())
+      statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return;
+  }
+  m_brimSelectedPoints.clear();
+  finishBrimPointsEdit(obj, before);
+  rebuildBrimEarMarkerData();
+  emit brimEarsToolChanged();
+  emit brimEarsDataChanged();
+  emit stateChanged();
+}
+
+void EditorViewModel::setBrimTypePainted()
+{
+  const int obj = primarySelectedSourceIndex(this);
+  if (!projectService_ || obj < 0)
+    return;
+  if (projectService_->setObjectBrimTypePainted(obj))
+  {
+    const int plate = projectService_->plateIndexForObject(obj);
+    if (plate >= 0)
+      invalidateSliceResultsForPlate(plate);
+    else
+      invalidateAllSliceResults();
+    emit brimEarsToolChanged();
+    emit stateChanged();
+  }
+}
+
+void EditorViewModel::refreshBrimEarMarkers()
+{
+  // Seed the new-point radius like upstream get_brim_default_radius():
+  // clamp(initial_layer_line_width * 8, 0.1, 100), with nozzle_diameter
+  // as the line-width fallback (upstream's own fallback).
+  if (configViewModel_)
+  {
+    const auto merged = configViewModel_->mergedConfigValues();
+    double lineWidth = merged.value(QStringLiteral("initial_layer_line_width")).toDouble();
+    if (lineWidth <= 0.0)
+      lineWidth = merged.value(QStringLiteral("nozzle_diameter"), 0.4).toDouble();
+    if (lineWidth > 0.0)
+      m_brimEarRadius = std::clamp(float(lineWidth * 8.0), 0.1f, 100.f);
+  }
+  m_brimSelectedPoints.clear();
+  rebuildBrimEarMarkerData();
+  emit brimEarsToolChanged();
+  emit brimEarsDataChanged();
+}
+
+void EditorViewModel::rebuildBrimEarMarkerData()
+{
+  // Packed format mirrors hollowMarkerData: [uint32 count] + N*GizmoVertex
+  // world-space discs (12-segment fans) lifted through the volume-0 chain.
+  // Selected = orange, normal = blue, invalid (world z > 0: the engine
+  // skips those) = red — upstream renders invalid ears distinctly too.
+  m_brimEarsMarkerData.clear();
+  m_brimEarPointCount = 0;
+  m_brimEarsInvalidCount = 0;
+  const int obj = primarySelectedSourceIndex(this);
+  if (!projectService_ || obj < 0)
+    return;
+  const QVariantList points = projectService_->objectBrimPoints(obj);
+  if (points.isEmpty())
+    return;
+
+  const Slic3r::Transform3d chain0 =
+      volumeChainFor(loadVolumeChainSource(projectService_), obj, 0);
+  std::vector<GizmoVertex> verts;
+  constexpr int kSegs = 12;
+  for (int i = 0; i < points.size(); ++i)
+  {
+    const QVariantMap pm = points.at(i).toMap();
+    const Slic3r::Vec3f local(pm.value(QStringLiteral("x")).toFloat(),
+                              pm.value(QStringLiteral("y")).toFloat(),
+                              pm.value(QStringLiteral("z")).toFloat());
+    const float radius = std::max(pm.value(QStringLiteral("r")).toFloat(), 0.5f);
+    const Slic3r::Vec3d worldD = chain0 * local.cast<double>();
+    const Slic3r::Vec3f center(float(worldD.x()), float(worldD.y()), float(worldD.z()));
+    const bool invalid = worldD.z() > 0.05;
+    if (invalid)
+      ++m_brimEarsInvalidCount;
+    static constexpr std::array<float, 4> kInvalidColor{0.95f, 0.3f, 0.3f, 0.9f};
+    static constexpr std::array<float, 4> kSelectedColor{1.0f, 0.55f, 0.1f, 0.95f};
+    static constexpr std::array<float, 4> kNormalColor{0.25f, 0.55f, 1.0f, 0.85f};
+    const std::array<float, 4> &color = invalid             ? kInvalidColor
+                                        : m_brimSelectedPoints.contains(i) ? kSelectedColor
+                                                                           : kNormalColor;
+    auto W = [&chain0](const Slic3r::Vec3f &p) {
+      const Slic3r::Vec3d wp = chain0 * p.cast<double>();
+      return Slic3r::Vec3f(float(wp.x()), float(wp.y()), float(wp.z()));
+    };
+    std::vector<Slic3r::Vec3f> ring(kSegs);
+    for (int s = 0; s < kSegs; ++s)
+    {
+      const float ang = float(s) * 2.f * float(M_PI) / float(kSegs);
+      ring[size_t(s)] = local + Slic3r::Vec3f(std::cos(ang) * radius, std::sin(ang) * radius, 0.f);
+    }
+    for (int s = 0; s < kSegs; ++s)
+    {
+      const Slic3r::Vec3f &a = W(ring[size_t(s)]);
+      const Slic3r::Vec3f &b = W(ring[size_t((s + 1) % kSegs)]);
+      verts.push_back({center.x(), center.y(), center.z(), color[0], color[1], color[2], color[3]});
+      verts.push_back({a.x(), a.y(), a.z(), color[0], color[1], color[2], color[3]});
+      verts.push_back({b.x(), b.y(), b.z(), color[0], color[1], color[2], color[3]});
+    }
+  }
+  m_brimEarPointCount = points.size();
+
+  const uint32_t count = uint32_t(verts.size());
+  const int totalBytes = 4 + int(verts.size()) * int(sizeof(GizmoVertex));
+  m_brimEarsMarkerData.resize(totalBytes);
+  char *out = m_brimEarsMarkerData.data();
+  std::memcpy(out, &count, 4);
+  std::memcpy(out + 4, verts.data(), verts.size() * sizeof(GizmoVertex));
+}
+
 void EditorViewModel::rebuildHollowMarkerData()
 {
   // Flatten the selected object's drain holes into a packed world-space

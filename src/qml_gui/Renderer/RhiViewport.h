@@ -210,6 +210,8 @@ class RhiViewport : public QQuickRhiItem
   // editorVm.hollowMarkerData, the setter stashes it, and synchronize() hands
   // it to the renderer for upload.
   Q_PROPERTY(QByteArray hollowMarkerData READ hollowMarkerData WRITE setHollowMarkerData)
+  // AU-3: brim-ear point marker stream (same packed format as hollow).
+  Q_PROPERTY(QByteArray brimEarsMarkerData READ brimEarsMarkerData WRITE setBrimEarsMarkerData)
   // v5.13: connector-pin marker byte stream (same format as hollowMarkerData;
   // EditorViewModel::advancedCutMarkerData producer).
   Q_PROPERTY(QByteArray advancedCutMarkerData READ advancedCutMarkerData WRITE setAdvancedCutMarkerData)
@@ -390,7 +392,11 @@ public:
     // no paint cursor to draw and no facets to show. Activation =
     // single-object selection like the upstream painter family
     // (GLGizmoPainterBase.cpp:1098-1102 is_single_full_instance).
-    GizmoFuzzySkin = 20
+    GizmoFuzzySkin = 20,
+    // AU-3: Brim ears gizmo (upstream GLGizmoBrimEars, EType::BrimEars).
+    // Click places/selects ear points; markers render via the translucent
+    // fill pipeline gated on this mode (mirrors GizmoHollow plumbing).
+    GizmoBrimEars = 21
   };
   Q_ENUM(GizmoMode)
 
@@ -657,6 +663,8 @@ public:
   void setPaintOverlayData(const QByteArray &data);
   QByteArray hollowMarkerData() const { return m_hollowMarkerData; }
   void setHollowMarkerData(const QByteArray &data);
+  QByteArray brimEarsMarkerData() const { return m_brimEarsMarkerData; }
+  void setBrimEarsMarkerData(const QByteArray &data);
   QByteArray advancedCutMarkerData() const { return m_advancedCutMarkerData; }
   void setAdvancedCutMarkerData(const QByteArray &data);
   // Phase 121 (PAINT-03/OV-02/OV-05): brush params. Setters call update() so
@@ -941,6 +949,9 @@ signals:
   // (m_gizmoMode == GizmoHollow). QML forwards to
   // EditorViewModel::placeHollowPoint, which runs the stage-2 SceneRaycaster
   // pick and appends a sla::DrainHole at the mesh-local intersection.
+  void brimEarPickRequested(QVector3D worldOrigin,
+                            QVector3D worldDirection,
+                            int pickedSourceIndex);
   void hollowPickRequested(QVector3D worldOrigin,
                            QVector3D worldDirection,
                            int pickedSourceIndex);
@@ -1116,6 +1127,10 @@ private:
   // when m_gizmoMode != GizmoHollow.
   void emitHollowPickIfActive(const QPointF &position,
                               Qt::KeyboardModifiers modifiers);
+  // AU-3: emit brimEarPickRequested for the active BrimEars gizmo (mirror of
+  // emitHollowPickIfActive: stage-1 pick + world ray). No-op in other modes.
+  void emitBrimEarPickIfActive(const QPointF &position,
+                               Qt::KeyboardModifiers modifiers);
   // v5.13: emit advancedCutPickRequested for the AdvancedCut gizmo (connector
   // pin placement). Mirror of emitHollowPickIfActive.
   void emitAdvancedCutPickIfActive(const QPointF &position,
@@ -1274,6 +1289,7 @@ private:
   QByteArray m_paintOverlayData;
   // Flattened by EditorViewModel::hollowMarkerData (world-space disc fans).
   QByteArray m_hollowMarkerData;
+  QByteArray m_brimEarsMarkerData;  // AU-3: packed brim-ear marker discs
   // v5.13: connector-pin markers (EditorViewModel::advancedCutMarkerData).
   QByteArray m_advancedCutMarkerData;
   // Phase 121 (PAINT-03/OV-02/OV-05): brush params. emitPaintPickIfActive

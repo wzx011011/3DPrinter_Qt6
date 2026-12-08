@@ -702,6 +702,33 @@ public:
   /// a sla::DrainHole to ModelObject::sla_drain_holes via ProjectService.
   /// Returns true if a hole was placed.
   Q_INVOKABLE bool placeHollowPoint(int pickedSourceIndex, QVector3D rayOrigin, QVector3D rayDir);
+  // AU-3 Brim Ears gizmo (对齐上游 GLGizmoBrimEars)
+  float brimEarRadius() const;
+  void setBrimEarRadius(float r);
+  float brimEarsMaxAngle() const;
+  void setBrimEarsMaxAngle(float v);
+  float brimEarsDetectionLength() const;
+  void setBrimEarsDetectionLength(float v);
+  bool brimEarsOuterOnly() const;
+  void setBrimEarsOuterOnly(bool on);
+  int brimEarPointCount() const;
+  bool brimEarsPainted() const;
+  int brimEarsInvalidCount() const;
+  QByteArray brimEarsMarkerData() const;
+  /// Click placement (对齐上游 on_mouse): raycast the picked object; a click
+  /// near an existing point toggles its selection, otherwise a new ear point
+  /// is appended at the hit (object space). Undoable.
+  Q_INVOKABLE bool placeBrimEarPoint(int pickedSourceIndex, QVector3D rayOrigin, QVector3D rayDir);
+  Q_INVOKABLE void deleteSelectedBrimEarPoints();
+  Q_INVOKABLE void clearBrimEarPoints();
+  Q_INVOKABLE void autoGenerateBrimEars();
+  /// Upstream warning-link action: set this object's brim_type to "painted".
+  Q_INVOKABLE void setBrimTypePainted();
+  /// Rebuild markers/counts for the current selection (QML gizmo-enter call,
+  /// mirrors refreshHollowMarkers). Also seeds the default ear radius from
+  /// the merged config (initial_layer_line_width * 8, upstream
+  /// get_brim_default_radius).
+  Q_INVOKABLE void refreshBrimEarMarkers();
   // Simplify gizmo (对齐上游 GLGizmoSimplify)
   int simplifyWantedCount() const;
   void setSimplifyWantedCount(int count);
@@ -1297,6 +1324,17 @@ public:
   /// rendering). A packed vertex byte stream (world-space small-disc per hole)
   /// consumed by RhiViewportRenderer. Refreshed whenever holes change.
   Q_PROPERTY(QByteArray hollowMarkerData READ hollowMarkerData NOTIFY hollowDataChanged)
+  /// AU-3 Brim Ears gizmo (对齐上游 GLGizmoBrimEars): painted ear radius for
+  /// new points, auto-generate angle/detection parameters, point count, and
+  /// the world-space marker disc stream for the renderer.
+  Q_PROPERTY(float brimEarRadius READ brimEarRadius WRITE setBrimEarRadius NOTIFY brimEarsToolChanged)
+  Q_PROPERTY(float brimEarsMaxAngle READ brimEarsMaxAngle WRITE setBrimEarsMaxAngle NOTIFY brimEarsToolChanged)
+  Q_PROPERTY(float brimEarsDetectionLength READ brimEarsDetectionLength WRITE setBrimEarsDetectionLength NOTIFY brimEarsToolChanged)
+  Q_PROPERTY(bool brimEarsOuterOnly READ brimEarsOuterOnly WRITE setBrimEarsOuterOnly NOTIFY brimEarsToolChanged)
+  Q_PROPERTY(int brimEarPointCount READ brimEarPointCount NOTIFY brimEarsToolChanged)
+  Q_PROPERTY(bool brimEarsPainted READ brimEarsPainted NOTIFY brimEarsToolChanged)
+  Q_PROPERTY(int brimEarsInvalidCount READ brimEarsInvalidCount NOTIFY brimEarsToolChanged)
+  Q_PROPERTY(QByteArray brimEarsMarkerData READ brimEarsMarkerData NOTIFY brimEarsDataChanged)
   /// 网格简化设置（对齐上游 GLGizmoSimplify）
   Q_PROPERTY(int simplifyWantedCount READ simplifyWantedCount WRITE setSimplifyWantedCount NOTIFY meshToolChanged)
   Q_PROPERTY(float simplifyMaxError READ simplifyMaxError WRITE setSimplifyMaxError NOTIFY meshToolChanged)
@@ -2188,6 +2226,10 @@ public:
   /// object's drain holes (mesh-local → world). Emits hollowDataChanged via
   /// callers; this only mutates m_hollowMarkerData.
   void rebuildHollowMarkerData();
+  /// AU-3: rebuild the packed brim-ear marker disc stream for the selection.
+  void rebuildBrimEarMarkerData();
+  /// AU-3: push the BrimPointsCommand for a just-applied edit + slice invalidation.
+  void finishBrimPointsEdit(int obj, const QVariantList &before);
   /// v5.13: rebuild the connector-pin marker byte stream from the selected
   /// object's cut_connectors（同 hollow 标记打包格式）。
   void rebuildAdvancedCutConnectorMarkers();
@@ -2289,6 +2331,7 @@ signals:
   void historyAndClipboardChanged();
   void cutToolChanged();
   void hollowToolChanged();
+  void brimEarsToolChanged();
   void meshToolChanged();
   void arrangeOptionsChanged();
   void sliceReadinessChanged();
@@ -2304,6 +2347,7 @@ signals:
   /// deterministically instead of polling stateChanged.
   void sliceFailed(const QString &message);
   void hollowDataChanged();
+  void brimEarsDataChanged();
   void advancedCutConnectorDataChanged();
   void bedShapeChanged();
   // U02 (FGATE): emitted when setMachineSyncReady flips the gate so the
@@ -2730,6 +2774,15 @@ private:
   float m_hollowClosingDistance = 2.0f;    ///< m_closing_d_stash
   int m_hollowHoleCount = 0;      ///< selected drain holes count
   QByteArray m_hollowMarkerData;         ///< packed world-space disc vertices for renderer
+  // AU-3 Brim Ears gizmo (对齐上游 GLGizmoBrimEars)
+  float m_brimEarRadius = 3.2f;          ///< m_new_point_head_radius (seeded from config on refresh)
+  float m_brimEarsMaxAngle = 125.0f;     ///< brim_ears_max_angle default
+  float m_brimEarsDetectionLength = 1.0f;///< brim_ears_detection_length default
+  bool m_brimEarsOuterOnly = false;      ///< brim_ears_outer_only default
+  int m_brimEarPointCount = 0;
+  int m_brimEarsInvalidCount = 0;
+  QSet<int> m_brimSelectedPoints;
+  QByteArray m_brimEarsMarkerData;       ///< packed world-space disc vertices for renderer
   QByteArray m_advancedCutMarkerData;    ///< v5.13: packed connector-pin marker vertices
   int m_simplifyWantedCount = 0;          ///< target triangle count (0=auto)
   float m_simplifyMaxError = 0.0f;       ///< max quadric error (0=auto)

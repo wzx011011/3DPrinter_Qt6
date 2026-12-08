@@ -409,6 +409,28 @@ public:
                                          float nx, float ny, float nz,
                                          float radius, float height);
   Q_INVOKABLE bool clearObjectDrainHoles(int objectIndex);
+  // AU-3 Brim Ears (upstream GLGizmoBrimEars): painted brim-ear points live
+  // on ModelObject::brim_points in object space (pos + head_front_radius,
+  // mm), persist through the engine 3MF writer (brim_points_format_version),
+  // and are consumed by libslic3r Brim.cpp when brim_type == painted.
+  Q_INVOKABLE int objectBrimPointCount(int objectIndex) const;
+  /// Each point is QVariantMap{x,y,z,r} in object space (mm).
+  Q_INVOKABLE QVariantList objectBrimPoints(int objectIndex) const;
+  /// Replace all points of an object (undo apply path). Emits projectChanged.
+  Q_INVOKABLE bool setObjectBrimPoints(int objectIndex, const QVariantList &points);
+  Q_INVOKABLE bool appendObjectBrimPoint(int objectIndex, float x, float y, float z, float radius);
+  Q_INVOKABLE bool removeObjectBrimPoint(int objectIndex, int pointIndex);
+  Q_INVOKABLE bool clearObjectBrimPoints(int objectIndex);
+  /// Upstream GLGizmoBrimEars::auto_generate: slice the first layer at
+  /// z=0.1, Douglas-Peucker decimate by detectionLengthMm, then place ears
+  /// at convex (outer) / concave (holes, unless outerOnly) outline points
+  /// whose angle exceeds maxAngleDeg. Appends; returns points added.
+  Q_INVOKABLE int autoGenerateObjectBrimPoints(int objectIndex, float maxAngleDeg,
+                                                 float detectionLengthMm, float radiusMm,
+                                                 bool outerOnly);
+  /// Object-level brim_type override is "painted" (upstream gizmo warning gate).
+  Q_INVOKABLE bool objectBrimTypeIsPainted(int objectIndex) const;
+  Q_INVOKABLE bool setObjectBrimTypePainted(int objectIndex);
   /// 每个对象的实例数量（对齐上游 ModelObject::instances.size()）
   Q_INVOKABLE int objectInstanceCount(int index) const;
   /// Full instance layout of an object: one 16-double row-major matrix per
