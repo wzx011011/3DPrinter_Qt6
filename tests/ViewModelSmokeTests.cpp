@@ -761,6 +761,8 @@ private slots:
   void simplifyPreviewGeometryApplyUndoRedo();
   void simplifyPreviewViewportReplacementLifecycle();
   void simplifyApplyInvalidatesAllInstancePlates();
+  void simplifyUndoPreservesPaintingAndPose();
+  void simplifyPreviewTimingProbe();
   void simplifyPreviewRejectsStaleWrongSelectionResult();
 
   // P16.1: assemble bakes instance_matrix * volume_matrix so merged volumes
@@ -12910,6 +12912,68 @@ void ViewModelSmokeTests::simplifyApplyInvalidatesAllInstancePlates()
            qPrintable(QStringLiteral("apply must stale every instance plate (statuses %1/%2)").arg(s0).arg(s1)));
 }
 
+void ViewModelSmokeTests::simplifyPreviewTimingProbe()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  QVERIFY(editor.loadFile(prusaStlPath()));
+  QTRY_VERIFY_WITH_TIMEOUT(project.modelCount() >= 1, 30000);
+  QVERIFY(editor.selectSourceObject(0));
+  const int before = project.objectTriangleCount(0);
+  editor.setSimplifyWantedCount(std::max(1, before / 4));
+  const auto t0 = std::chrono::steady_clock::now();
+  editor.simplifyPreviewStart();
+  const auto tDispatch = std::chrono::steady_clock::now();
+  QTRY_VERIFY_WITH_TIMEOUT(editor.simplifyPreviewValid(), 120000);
+  const auto tReady = std::chrono::steady_clock::now();
+  editor.simplifyPreviewApply();
+  const auto tApply = std::chrono::steady_clock::now();
+  const auto ms = [](auto a, auto b) { return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
+  qWarning() << "SIMPLIFY-TIMING tris=" << before << "->" << project.objectTriangleCount(0)
+             << "dispatchMs=" << ms(t0, tDispatch) << "workerMs=" << ms(tDispatch, tReady) << "applyMs=" << ms(tReady, tApply);
+}
+
+void ViewModelSmokeTests::simplifyUndoPreservesPaintingAndPose()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.selectSourceObject(0));
+  auto *vol = project.rawModel()->objects[0]->volumes[0];
+  {
+    Slic3r::TriangleSelector selector(vol->mesh());
+    const auto &its0 = vol->mesh().its;
+    const Slic3r::Vec3i32 f0 = its0.indices.front();
+    const Slic3r::Vec3f center = (its0.vertices[size_t(f0.x())] + its0.vertices[size_t(f0.y())] + its0.vertices[size_t(f0.z())]) / 3.f;
+    OWzx::applyPaintToSelector(selector, 0, center, 8.0f, OWzx::PaintCursorType::Sphere, Slic3r::EnforcerBlockerType::ENFORCER, Slic3r::Transform3d::Identity(), center);
+    vol->seam_facets.set(selector);
+    QVERIFY(vol->is_seam_painted());
+  }
+  QVERIFY(project.setObjectPosition(0, 30.0f, 5.0f, -30.0f));
+  const auto poseBefore = project.objectInstanceMatrixAt(0, 0);
+  editor.setSimplifyWantedCount(6);
+  editor.simplifyPreviewStart();
+  QTRY_VERIFY_WITH_TIMEOUT(editor.simplifyPreviewValid(), 30000);
+  editor.simplifyPreviewApply();
+  QVERIFY(project.objectTriangleCount(0) < 12);
+  undoManager.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.objectTriangleCount(0), 12);
+  QVERIFY2(project.rawModel()->objects[0]->volumes[0]->is_seam_painted(), "undo must restore original painting");
+  const auto poseAfterUndo = project.objectInstanceMatrixAt(0, 0);
+  for (int i = 0; i < 16; ++i)
+    QVERIFY2(std::abs(poseAfterUndo[size_t(i)] - poseBefore[size_t(i)]) < 1e-9,
+             qPrintable(QStringLiteral("undo must restore exact pose at %1").arg(i)));
+  undoManager.redo();
+  QCoreApplication::processEvents();
+  QVERIFY(project.objectTriangleCount(0) < 12);
+}
+
 void ViewModelSmokeTests::simplifyPreviewRejectsStaleWrongSelectionResult()
 {
   ProjectService project;
@@ -12940,6 +13004,10 @@ void ViewModelSmokeTests::simplifyPreviewRejectsStaleWrongSelectionResult()
   QCOMPARE(project.objectTriangleCount(1), secondBefore);
 }
 #else
+void ViewModelSmokeTests::simplifyUndoPreservesPaintingAndPose()
+{
+  QSKIP("Simplify test requires HAS_LIBSLIC3R -- skipping");
+}
 void ViewModelSmokeTests::simplifyApplyInvalidatesAllInstancePlates()
 {
   QSKIP("Simplify test requires HAS_LIBSLIC3R -- skipping");

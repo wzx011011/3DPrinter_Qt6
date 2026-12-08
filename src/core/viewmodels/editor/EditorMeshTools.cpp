@@ -1216,10 +1216,15 @@ void EditorViewModel::publishSimplifyPreviewSnapshot()
     return;
   m_simplifyPreviewBase = base;
   auto copy = std::make_shared<OWzx::SceneSnapshot>(*base);
+  m_simplifyPreviewOrigChunks.clear();
   for (auto &batch : copy->batches)
   {
     if (batch.sourceObjectIndex == m_simplifyPreviewObjectIndex && batch.volumeIndex == m_simplifyPreviewVolumeIndex)
+    {
+      const quint64 key = (quint64(uint32_t(batch.sourceObjectIndex)) << 32) | (uint32_t(batch.volumeIndex) << 16) | uint32_t(batch.instanceIndex);
+      m_simplifyPreviewOrigChunks.insert(key, batch.chunk);
       batch.chunk = m_simplifyPreviewChunk;
+    }
   }
   m_sceneRenderStore->publishSceneSnapshot(std::move(copy));
 }
@@ -1228,16 +1233,18 @@ void EditorViewModel::restoreSceneSnapshotAfterSimplifyPreview()
 {
   if (!m_sceneRenderStore)
     return;
-  if (m_simplifyPreviewBase)
+  const auto current = m_sceneRenderStore->sceneSnapshot();
+  if (!current || m_simplifyPreviewOrigChunks.isEmpty())
+    return;
+  auto copy = std::make_shared<OWzx::SceneSnapshot>(*current);
+  for (auto &batch : copy->batches)
   {
-    m_sceneRenderStore->publishSceneSnapshot(std::make_shared<OWzx::SceneSnapshot>(*m_simplifyPreviewBase));
-    return;
+    const quint64 key = (quint64(uint32_t(batch.sourceObjectIndex)) << 32) | (uint32_t(batch.volumeIndex) << 16) | uint32_t(batch.instanceIndex);
+    const auto it = m_simplifyPreviewOrigChunks.constFind(key);
+    if (it != m_simplifyPreviewOrigChunks.constEnd() && it.value())
+      batch.chunk = it.value();
   }
-  if (!projectService_)
-    return;
-  auto snapshot = projectService_->buildSceneSnapshot();
-  if (snapshot)
-    m_sceneRenderStore->publishSceneSnapshot(std::move(snapshot));
+  m_sceneRenderStore->publishSceneSnapshot(std::move(copy));
 }
 
 void EditorViewModel::simplifyPreviewApply()
@@ -1256,6 +1263,7 @@ void EditorViewModel::simplifyPreviewApply()
   const bool keepPainting =
       QSettings(QStringLiteral("OWzx"), QStringLiteral("UI")).value(QStringLiteral("keep_painting"), false).toBool();
   const auto beforeMesh = projectService_->volumeMeshTriangleMesh(objectIndex, volumeIndex);
+  const auto stateBefore = projectService_->captureSimplifyUndoState(objectIndex, volumeIndex);
   auto *cmd = new SimplifyCommand(objectIndex, wantedCount, maxError, projectService_, this);
   const bool ok = projectService_->applySimplifiedMeshes(objectIndex, volumeIndex,
                                                         m_simplifyPreviewMeshes.front(), keepPainting);
@@ -1267,6 +1275,7 @@ void EditorViewModel::simplifyPreviewApply()
   {
     const auto afterMesh = projectService_->volumeMeshTriangleMesh(objectIndex, volumeIndex);
     cmd->setMeshHandles(volumeIndex, beforeMesh, afterMesh);
+    cmd->setExactStates(stateBefore, projectService_->captureSimplifyUndoState(objectIndex, volumeIndex));
   }
   if (m_undoManager)
     m_undoManager->push(cmd);
@@ -1288,6 +1297,8 @@ void EditorViewModel::simplifyPreviewCancel()
   if (m_simplifyPreviewCancelFlag)
     m_simplifyPreviewCancelFlag->store(true);
   const bool hadPreview = simplifyPreviewHasGeometry();
+  if (hadPreview)
+    restoreSceneSnapshotAfterSimplifyPreview();
   const bool changed = m_simplifyPreviewTriangleCount >= 0
       || m_simplifyPreviewRunning || m_simplifyPreviewObjectIndex >= 0;
   m_simplifyPreviewTriangleCount = -1;
@@ -1296,12 +1307,11 @@ void EditorViewModel::simplifyPreviewCancel()
   m_simplifyPreviewMeshes.clear();
   m_simplifyPreviewChunk.reset();
   m_simplifyPreviewBase.reset();
+  m_simplifyPreviewOrigChunks.clear();
   m_simplifyPreviewObjectId = 0;
   m_simplifyPreviewVolumeId = 0;
   m_simplifyPreviewVolumeIndex = -1;
   m_simplifyPreviewSourcePtr = nullptr;
-  if (hadPreview)
-    restoreSceneSnapshotAfterSimplifyPreview();
   if (changed)
     emit meshToolChanged();
 }

@@ -768,6 +768,77 @@ bool ProjectService::restoreVolumeMeshHandle(
   return true;
 }
 
+ProjectService::SimplifyUndoState ProjectService::captureSimplifyUndoState(int objectIndex, int volumeIndex) const
+{
+  SimplifyUndoState st;
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)])
+    return st;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  if (volumeIndex >= 0 && size_t(volumeIndex) < obj->volumes.size() && obj->volumes[size_t(volumeIndex)])
+  {
+    auto *vol = obj->volumes[size_t(volumeIndex)];
+    st.painting = vol->save_painting();
+    st.volumeId = quint64(vol->id().id);
+  }
+  for (const auto *inst : obj->instances)
+  {
+    if (!inst)
+      continue;
+    std::array<double, 16> m{};
+    const double *d = inst->get_transformation().get_matrix().matrix().data();
+    for (size_t k = 0; k < 16; ++k)
+      m[k] = d[k];
+    st.instanceMatrices.push_back(m);
+  }
+  return st;
+}
+
+bool ProjectService::restoreVolumeMeshHandleExact(
+    int objectIndex, int volumeIndex, const std::shared_ptr<const Slic3r::TriangleMesh> &mesh,
+    const SimplifyUndoState &state)
+{
+  if (!model_ || !mesh || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return false;
+  auto *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || volumeIndex < 0 || size_t(volumeIndex) >= obj->volumes.size())
+    return false;
+  auto *vol = obj->volumes[size_t(volumeIndex)];
+  if (!vol)
+    return false;
+  { std::shared_ptr<const Slic3r::TriangleMesh> m = mesh; vol->set_mesh(m); }
+  if (state.painting && state.painting->mesh.its.vertices.size() == vol->mesh().its.vertices.size()
+      && state.painting->mesh.its.indices == vol->mesh().its.indices)
+  {
+    // Identical geometry: restore counts verbatim (no spatial remap loss).
+    vol->supported_facets.set_data(Slic3r::TriangleSelector::TriangleSplittingData(state.painting->supported));
+    vol->seam_facets.set_data(Slic3r::TriangleSelector::TriangleSplittingData(state.painting->seam));
+    vol->mmu_segmentation_facets.set_data(Slic3r::TriangleSelector::TriangleSplittingData(state.painting->mmu));
+    vol->fuzzy_skin_facets.set_data(Slic3r::TriangleSelector::TriangleSplittingData(state.painting->fuzzy));
+  }
+  else
+    vol->restore_painting(state.painting);
+  vol->calculate_convex_hull();
+  vol->invalidate_convex_hull_2d();
+  vol->set_new_unique_id();
+  obj->invalidate_bounding_box();
+  // Exact instance poses (no ensure_on_bed re-drop).
+  size_t ii = 0;
+  for (auto *inst : obj->instances)
+  {
+    if (!inst || ii >= state.instanceMatrices.size())
+      continue;
+    Eigen::Matrix<double, 4, 4> mat;
+    for (size_t k = 0; k < 16; ++k)
+      mat.data()[k] = state.instanceMatrices[ii][k];
+    inst->set_transformation(Slic3r::Geometry::Transformation(Slic3r::Transform3d(mat)));
+    ++ii;
+  }
+  lastError_.clear();
+  emit projectChanged();
+  return true;
+}
+
 quint64 ProjectService::objectStableId(int objectIndex) const
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()

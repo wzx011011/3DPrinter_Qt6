@@ -948,7 +948,9 @@ void SimplifyCommand::undo()
 {
   if (!m_service)
     return;
-  if (m_meshBefore && m_volumeIndex >= 0)
+  if (m_hasExact && m_meshBefore && m_volumeIndex >= 0)
+    m_service->restoreVolumeMeshHandleExact(m_objectIndex, m_volumeIndex, m_meshBefore, m_stateBefore);
+  else if (m_meshBefore && m_volumeIndex >= 0)
     m_service->restoreVolumeMeshHandle(m_objectIndex, m_volumeIndex, m_meshBefore);
   else if (!m_meshSnapshot.isEmpty())
     m_service->restoreObjectMeshSnapshot(m_objectIndex, m_meshSnapshot);
@@ -960,7 +962,9 @@ void SimplifyCommand::redo()
 {
   if (!m_service)
     return;
-  if (m_meshAfterHandle && m_volumeIndex >= 0)
+  if (m_hasExact && m_meshAfterHandle && m_volumeIndex >= 0)
+    m_service->restoreVolumeMeshHandleExact(m_objectIndex, m_volumeIndex, m_meshAfterHandle, m_stateAfter);
+  else if (m_meshAfterHandle && m_volumeIndex >= 0)
     m_service->restoreVolumeMeshHandle(m_objectIndex, m_volumeIndex, m_meshAfterHandle);
   else if (!m_meshAfter.isEmpty())
     m_service->restoreObjectMeshSnapshot(m_objectIndex, m_meshAfter);

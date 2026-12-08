@@ -2985,6 +2985,7 @@ private:
   std::shared_ptr<std::atomic_bool> m_simplifyPreviewCancelFlag;
   std::shared_ptr<const OWzx::MeshChunk> m_simplifyPreviewChunk;
   std::shared_ptr<const OWzx::SceneSnapshot> m_simplifyPreviewBase;
+  QHash<quint64, std::shared_ptr<const OWzx::MeshChunk>> m_simplifyPreviewOrigChunks;
   void publishSimplifyPreviewSnapshot();
   void restoreSceneSnapshotAfterSimplifyPreview();
   // FaceDetector (对齐上游 GLGizmoFaceDetector)

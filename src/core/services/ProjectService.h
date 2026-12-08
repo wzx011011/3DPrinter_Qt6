@@ -14,6 +14,7 @@
 
 #include "core/model/PartPlateList.h"
 #include "core/services/project/ArrangeJob.h"
+#include "core/services/UndoCommands.h"
 #include "core/rendering/MeshBufferPool.h"
 
 class MultipartPrompt;
@@ -638,6 +639,12 @@ public:
   /// Lightweight undo support: restore one volume to a shared mesh handle.
   bool restoreVolumeMeshHandle(int objectIndex, int volumeIndex,
                                const std::shared_ptr<const Slic3r::TriangleMesh> &mesh);
+  /// Exact simplify-undo state: saved painting, instance transforms, volume id.
+  using SimplifyUndoState = ::SimplifyUndoState;
+  SimplifyUndoState captureSimplifyUndoState(int objectIndex, int volumeIndex) const;
+  bool restoreVolumeMeshHandleExact(int objectIndex, int volumeIndex,
+                                    const std::shared_ptr<const Slic3r::TriangleMesh> &mesh,
+                                    const SimplifyUndoState &state);
   /// 自动朝向指定对象（对齐上游 Slic3r::orientation::orient(ModelObject*)）
   /// HAS_LIBSLIC3R: 调用真实 orient API；Mock: 返回 false
   Q_INVOKABLE bool orientObject(int objectIndex);

@@ -6,6 +6,8 @@
 #include <QVector3D>
 #include <QSet>
 #include "core/services/project/ArrangeJob.h"
+#include <optional>
+#include <libslic3r/TriangleSelector.hpp>
 #include <QString>
 
 class ProjectService;
@@ -475,6 +477,13 @@ private:
 // ── SimplifyCommand ───────────────────────────────────────────────────────
 /// Records object mesh before simplification. On undo, restores the original mesh.
 /// On redo, re-executes the simplify operation.
+namespace Slic3r { class TriangleSelector; }
+struct SimplifyUndoState {
+  std::optional<Slic3r::TriangleSelector::SavedPainting> painting;
+  std::vector<std::array<double, 16>> instanceMatrices;
+  quint64 volumeId = 0;
+};
+
 class SimplifyCommand : public QUndoCommand
 {
 public:
@@ -495,6 +504,13 @@ public:
     m_meshBefore = before;
     m_meshAfterHandle = after;
   }
+  void setExactStates(const SimplifyUndoState &before,
+                      const SimplifyUndoState &after)
+  {
+    m_stateBefore = before;
+    m_stateAfter = after;
+    m_hasExact = true;
+  }
 
 private:
   int m_objectIndex;
@@ -507,6 +523,9 @@ private:
   int m_volumeIndex = -1;
   std::shared_ptr<const Slic3r::TriangleMesh> m_meshBefore;
   std::shared_ptr<const Slic3r::TriangleMesh> m_meshAfterHandle;
+  SimplifyUndoState m_stateBefore;
+  SimplifyUndoState m_stateAfter;
+  bool m_hasExact = false;
 };
 
 // ── AddVolumeCommand ──────────────────────────────────────────────────────
