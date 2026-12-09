@@ -51,6 +51,7 @@
 #include "core/model/ConfigOptionFilterProxy.h"
 #include "qml_gui/BackendContext.h"
 #include "core/viewmodels/ConfigViewModel.h"
+#include "core/viewmodels/ProjectViewModel.h"
 #include "core/services/PresetService.h"
 #include "core/model/ConfigOptionModel.h"
 #include "core/services/ProjectService.h"
@@ -1538,6 +1539,7 @@ void QmlInteractiveUiTests::newProjectPresetRememberReplay()
   auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
   QVERIFY(config && editor);
   backend_->setPresetGuardChoice(0); // isolate from prior runs
+  backend_->setDirtyProjectChoice(0);
   backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
   auto *model = qobject_cast<ConfigOptionModel *>(config->property("printOptions").value<QObject *>());
   QVERIFY(model != nullptr);
@@ -1554,7 +1556,10 @@ void QmlInteractiveUiTests::newProjectPresetRememberReplay()
     { c->setProperty("checked", on); return true; }
     return false;
   };
-  // First: edit + Keep with remember -> choice persisted, dialog skipped next time.
+  // First: clean project (no model dirt), edit preset, Keep with remember.
+  editor->clearWorkspace();
+  auto *pvm2 = qobject_cast<ProjectViewModel *>(backend_->property("projectViewModel").value<QObject *>());
+  if (pvm2) pvm2->newProjectKeepingPresets();
   model->setValue(row, QVariant(0.47));
   QCoreApplication::processEvents();
   QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
