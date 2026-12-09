@@ -2740,11 +2740,12 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
         // Pin chain semantics: each segment emits start-ring (if path
         // start) or a corner ring at the joint, then side walls from the
         // previous ring to this segment's end ring; caps only at path ends.
-        // Pin chain: each segment emits from its start ring to its end
-        // ring; internal joints add corner wedges (Straight/Right/Left).
+        // Pin chain: for every non-last segment, build the joint at its
+        // end (incomingEnd + outgoingStart); the outgoing ring becomes the
+        // next segment's start ring. Caps only at path ends.
         std::array<size_t, 4> prevEndRing{};
         bool havePrev = false;
-        auto emitRingWalls = [&](const std::array<size_t, 4> &a, const std::array<size_t, 4> &b) {
+        auto emitWalls = [&](const std::array<size_t, 4> &a, const std::array<size_t, 4> &b) {
           for (int k = 0; k < 4; ++k)
           {
             tri(a[size_t(k)], b[size_t(k)], b[size_t((k + 1) & 3)]);
@@ -2759,11 +2760,11 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
           const Axes a12 = axesOf(p1, p2);
           const float w = s.width > 0 ? s.width : 0.4f;
           const float h = s.height > 0 ? s.height : 0.2f;
-          const bool first = !havePrev;
+          const bool firstSeg = !havePrev;
           const bool last = i + 1 == segs.size() || !connected(&s, segs[i + 1]);
           os << "\nusemtl material_" << (colorId(s.baseR, s.baseG, s.baseB) + 1) << "\n";
           std::array<size_t, 4> startRing;
-          if (first)
+          if (firstSeg)
           {
             const CS r1 = ringAt(p1, a12.right, a12.up, w, h);
             startRing = {r1.right, r1.top, r1.left, r1.bottom};
@@ -2775,54 +2776,14 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
           else
           {
             startRing = prevEndRing;
-            if (!last)
-            {
-              const auto &nx = *segs[i + 1];
-              const QVector3D np2(nx.x2, nx.y2, nx.z2);
-              const Axes a23 = axesOf(p2, np2);
-              const float dot = QVector3D::dotProduct(a12.fwd, a23.fwd);
-              enum Corner { Straight, RightTurn, LeftTurn };
-              Corner corner = Corner::Straight;
-              if (std::abs(std::abs(dot) - 1.0f) >= 1e-4f)
-              {
-                const QVector3D cross = QVector3D::crossProduct(a12.fwd, a23.fwd);
-                corner = QVector3D::dotProduct(a12.up, cross) < 0.0f ? Corner::RightTurn : Corner::LeftTurn;
-              }
-              if (corner == Corner::Straight)
-              {
-                const CS ncs = ringAt(p2, a12.right, a12.up, w, h);
-                const std::array<size_t, 4> nr{ncs.right, ncs.top, ncs.left, ncs.bottom};
-                emitRingWalls(startRing, nr);
-                startRing = nr;
-              }
-              else
-              {
-                const QVector3D rbSum = a12.right + a23.right;
-                const QVector3D rb = rbSum.lengthSquared() > 1e-12f ? rbSum.normalized() : a12.right;
-                const CS ccs = ringAt(p2, rb, a12.up, w, h);
-                const std::array<size_t, 4> cornerRing{ccs.right, ccs.top, ccs.left, ccs.bottom};
-                const CS ncs23 = ringAt(p2, a23.right, a23.up, w, h);
-                const std::array<size_t, 4> outRing{ncs23.right, ncs23.top, ncs23.left, ncs23.bottom};
-                if (corner == Corner::RightTurn)
-                {
-                  // Wedge (pin RightTurn vertex order).
-                  emitRingWalls(startRing, cornerRing);
-                  emitRingWalls(cornerRing, outRing);
-                }
-                else
-                {
-                  emitRingWalls(startRing, cornerRing);
-                  emitRingWalls(cornerRing, outRing);
-                }
-                startRing = outRing;
-              }
-            }
           }
-          const CS r2 = ringAt(p2, a12.right, a12.up, w, h);
-          const std::array<size_t, 4> endRing{r2.right, r2.top, r2.left, r2.bottom};
-          emitRingWalls(startRing, endRing);
+          // Joint / end ring for this segment.
+          std::array<size_t, 4> endRing;
           if (last)
           {
+            const CS r2 = ringAt(p2, a12.right, a12.up, w, h);
+            endRing = {r2.right, r2.top, r2.left, r2.bottom};
+            emitWalls(startRing, endRing);
             const QVector3D apex = p2 + a12.fwd * (capF * w);
             const size_t aid = vert(apex.x(), apex.y(), apex.z(), a12.fwd.x(), a12.fwd.y(), a12.fwd.z());
             for (int k = 0; k < 4; ++k)
@@ -2831,6 +2792,56 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
           }
           else
           {
+            const auto &nx = *segs[i + 1];
+            const QVector3D np2(nx.x2, nx.y2, nx.z2);
+            const Axes a23 = axesOf(p2, np2);
+            const float dot = QVector3D::dotProduct(a12.fwd, a23.fwd);
+            enum Corner { Straight, RightTurn, LeftTurn };
+            Corner corner = Corner::Straight;
+            if (std::abs(std::abs(dot) - 1.0f) >= 1e-4f)
+            {
+              const QVector3D cross = QVector3D::crossProduct(a12.fwd, a23.fwd);
+              corner = QVector3D::dotProduct(a12.up, cross) < 0.0f ? Corner::RightTurn : Corner::LeftTurn;
+            }
+            const CS ncs12 = ringAt(p2, a12.right, a12.up, w, h);
+            if (corner == Corner::Straight)
+            {
+              endRing = {ncs12.right, ncs12.top, ncs12.left, ncs12.bottom};
+              emitWalls(startRing, endRing);
+            }
+            else
+            {
+              // Welded pin wedge: top/bottom shared with bisector ring
+              // (same up axis), outer bisector vertex, inner bisector
+              // vertex; incoming and outgoing outer vertices distinct.
+              const QVector3D rbSum = a12.right + a23.right;
+              const QVector3D rb = rbSum.lengthSquared() > 1e-12f ? rbSum.normalized() : a12.right;
+              const bool rightTurn = corner == Corner::RightTurn;
+              const QVector3D outerBisPos = p2 + rb * (w * 0.5f) * (rightTurn ? 1.0f : -1.0f);
+              // Welded rings: inRing = ncs12 (reuse its top/bottom),
+              // bisOuter single vertex, outRing inner shares bis inner pos.
+              const CS ncsOut = ringAt(p2, a23.right, a23.up, w, h);
+              const std::array<size_t, 4> inRing{ncs12.right, ncs12.top, ncs12.left, ncs12.bottom};
+              emitWalls(startRing, inRing);
+              const std::array<size_t, 4> outRing{ncsOut.right, ncs12.top, ncsOut.left, ncs12.bottom};
+              // Wedge: quad-strip inRing->outRing (top/bottom shared indices),
+              // plus outer bisector fan closing the outer side.
+              const size_t outerId = vert(outerBisPos.x(), outerBisPos.y(), outerBisPos.z(),
+                                          rb.x() * (rightTurn ? 1.0f : -1.0f), rb.y() * (rightTurn ? 1.0f : -1.0f), rb.z() * (rightTurn ? 1.0f : -1.0f));
+              const size_t inOuter = rightTurn ? inRing[0] : inRing[2];
+              const size_t outOuter = rightTurn ? outRing[0] : outRing[2];
+              tri(outerId, inOuter, inRing[1]);
+              tri(outerId, inRing[1], outOuter);
+              tri(outerId, outOuter, inRing[3]);
+              tri(outerId, inRing[3], inOuter);
+              {
+                const size_t inInner = rightTurn ? inRing[2] : inRing[0];
+                const size_t outInner = rightTurn ? outRing[2] : outRing[0];
+                tri(inInner, inRing[1], outInner);
+                tri(inInner, outInner, inRing[3]);
+              }
+              endRing = outRing;
+            }
             prevEndRing = endRing;
             havePrev = true;
           }
