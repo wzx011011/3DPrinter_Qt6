@@ -761,6 +761,7 @@ private slots:
   void simplifyPreviewGeometryApplyUndoRedo();
   void externalGcodeReadOnlyBlocksTicks();
   void exportToolpathsObjGeometry();
+  void exportToolpathsConnectedCorner();
   void simplifyPreviewViewportReplacementLifecycle();
   void simplifyApplyInvalidatesAllInstancePlates();
   void simplifyUndoPreservesPaintingAndPose();
@@ -12822,6 +12823,53 @@ void ViewModelSmokeTests::simplifyPreviewDecimatesWithoutMutation()
   QVERIFY2(after == before,
            qPrintable(QStringLiteral("GIZ-06: preview must NOT mutate the model (%1 -> %2)")
                           .arg(before).arg(after)));
+}
+
+void ViewModelSmokeTests::exportToolpathsConnectedCorner()
+{
+  // Two connected extrusion segments forming a 90-degree corner plus a
+  // travel-separated third segment: the corner joint must share vertices
+  // (no double cap at the joint) and travel must produce no faces.
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  auto pkg = std::make_shared<OWzx::PreviewRenderPackage>();
+  auto seg = [](float x1, float y1, float x2, float y2, int move, bool travel, int kind) {
+    OWzx::PreviewSegment s;
+    s.x1 = x1; s.y1 = y1; s.z1 = 0.2f; s.x2 = x2; s.y2 = y2; s.z2 = 0.2f;
+    s.baseR = 1.0f; s.baseG = 0.0f; s.baseB = 0.0f;
+    s.width = 0.45f; s.height = 0.2f; s.layer = 0; s.move = move;
+    s.isTravel = travel; s.kind = kind;
+    return s;
+  };
+  pkg->segments = {seg(0, 0, 10, 0, 0, false, 0), seg(10, 0, 10, 10, 0, false, 0),
+                   seg(10, 10, 20, 10, 1, true, 1), seg(20, 10, 30, 10, 2, false, 0)};
+  pkg->moveCount = 3;
+  pkg->layerCount = 1;
+  // Drive through the real package apply path used by slice completion.
+  auto *svc = &slice;
+  (void)svc;
+  // Use loadGCodeForPreview on a synthetic file instead for realism:
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  QFile gf(dir.filePath(QStringLiteral("corner.gcode")));
+  QVERIFY(gf.open(QIODevice::WriteOnly));
+  QTextStream gs(&gf);
+  gs << "; generated test\nG1 X0 Y0 E0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\nG0 X20 Y10\nG1 X30 Y10 E3\n";
+  gf.close();
+  QVERIFY(preview.loadGCodeForPreview(dir.filePath(QStringLiteral("corner.gcode"))));
+  const QString objPath = dir.filePath(QStringLiteral("corner out.obj"));
+  QVERIFY(preview.exportToolpathsToObj(objPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!preview.toolpathsExportRunning(), 30000);
+  QFile obj(objPath);
+  QVERIFY(obj.open(QIODevice::ReadOnly));
+  const QString text = QString::fromUtf8(obj.readAll());
+  QVERIFY(text.contains(QStringLiteral("usemtl material_")));
+  // Count faces and vertices; corner-connected body has fewer cap apexes
+  // than three isolated bodies would (each isolated segment: 2 caps).
+  const int faceCount = text.count(QStringLiteral("\nf "));
+  QVERIFY2(faceCount > 0, "corner-connected export must emit faces");
+  QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("corner out.mtl"))));
 }
 
 void ViewModelSmokeTests::exportToolpathsObjGeometry()

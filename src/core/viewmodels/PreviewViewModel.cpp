@@ -2674,9 +2674,12 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
         std::vector<const OWzx::PreviewSegment *> segs;
         for (const auto &s : pkg->segments)
         {
-          if (s.isTravel || s.layer < loLayer || s.layer > hiLayer)
+          if (s.kind != 0 || s.isTravel || s.layer < loLayer || s.layer > hiLayer)
             continue;
           if (s.move > cursorMove)
+            continue;
+          const QVector3D d(s.x2 - s.x1, s.y2 - s.y1, s.z2 - s.z1);
+          if (d.lengthSquared() < 1e-12f)
             continue;
           segs.push_back(&s);
         }
@@ -2692,6 +2695,7 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
         QSaveFile objFile(tmpObj);
         if (!objFile.open(QIODevice::WriteOnly))
           return false;
+        bool ok = true;
         {
         QTextStream os(&objFile);
         os << "# G-Code Toolpaths\n\nmtllib ./" << QFileInfo(mtlPath).fileName() << "\n";
@@ -2708,58 +2712,96 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
           os << "f " << a << "//" << a << ' ' << b << "//" << b << ' ' << c << "//" << c << "\n";
         };
         const float capF = 0.25f;
-        bool ok = true;
+        struct Axes { QVector3D fwd, right, up; };
+        auto axesOf = [](const QVector3D &a, const QVector3D &b) {
+          Axes ax;
+          ax.fwd = (b - a).normalized();
+          ax.right = QVector3D::crossProduct(ax.fwd, QVector3D(0, 0, 1));
+          if (ax.right.lengthSquared() < 1e-12f)
+            ax.right = QVector3D::crossProduct(ax.fwd, QVector3D(0, 1, 0));
+          ax.right.normalize();
+          ax.up = QVector3D::crossProduct(ax.right, ax.fwd).normalized();
+          return ax;
+        };
+        struct CS { size_t right, top, left, bottom; };
+        auto ringAt = [&](const QVector3D &c, const QVector3D &right, const QVector3D &up, float w, float h) {
+          CS cs;
+          const QVector3D rs = right * (w * 0.5f), us = up * (h * 0.5f);
+          cs.right = vert((c + rs).x(), (c + rs).y(), (c + rs).z(), right.x(), right.y(), right.z());
+          cs.top = vert((c + us).x(), (c + us).y(), (c + us).z(), up.x(), up.y(), up.z());
+          cs.left = vert((c - rs).x(), (c - rs).y(), (c - rs).z(), -right.x(), -right.y(), -right.z());
+          cs.bottom = vert((c - us).x(), (c - us).y(), (c - us).z(), -up.x(), -up.y(), -up.z());
+          return cs;
+        };
+        auto connected = [](const OWzx::PreviewSegment *a, const OWzx::PreviewSegment *b) {
+          const float dx = b->x1 - a->x2, dy = b->y1 - a->y2, dz = b->z1 - a->z2;
+          return dx * dx + dy * dy + dz * dz < 1e-6f && b->kind == 0 && !b->isTravel;
+        };
+        std::array<size_t, 4> prevRing{};
+        bool havePrev = false;
         for (size_t i = 0; i < segs.size() && ok; ++i)
         {
           if (cancel && cancel->load(std::memory_order_acquire)) { ok = false; break; }
           const auto &s = *segs[i];
-          QVector3D p1(s.x1, s.y1, s.z1), p2(s.x2, s.y2, s.z2);
-          QVector3D fwd = p2 - p1;
-          if (fwd.lengthSquared() < 1e-12f)
-            continue;
-          fwd.normalize();
-          QVector3D right = QVector3D::crossProduct(fwd, QVector3D(0, 0, 1));
-          if (right.lengthSquared() < 1e-12f)
-            right = QVector3D::crossProduct(fwd, QVector3D(0, 1, 0));
-          right.normalize();
-          const QVector3D up = QVector3D::crossProduct(right, fwd).normalized();
+          const QVector3D p1(s.x1, s.y1, s.z1), p2(s.x2, s.y2, s.z2);
+          const Axes a12 = axesOf(p1, p2);
           const float w = s.width > 0 ? s.width : 0.4f;
           const float h = s.height > 0 ? s.height : 0.2f;
-          auto ring = [&](const QVector3D &c) {
-            std::array<size_t, 4> ids;
-            const QVector3D r = right * (w * 0.5f), u = up * (h * 0.5f);
-            ids[0] = vert((c + r).x(), (c + r).y(), (c + r).z(), right.x(), right.y(), right.z());
-            ids[1] = vert((c + u).x(), (c + u).y(), (c + u).z(), up.x(), up.y(), up.z());
-            ids[2] = vert((c - r).x(), (c - r).y(), (c - r).z(), -right.x(), -right.y(), -right.z());
-            ids[3] = vert((c - u).x(), (c - u).y(), (c - u).z(), -up.x(), -up.y(), -up.z());
-            return ids;
-          };
-          const bool first = i == 0 || segs[i - 1]->move != s.move || segs[i - 1]->layer != s.layer;
-          const bool last = i + 1 == segs.size() || segs[i + 1]->move != s.move || segs[i + 1]->layer != s.layer;
-          const auto r1 = ring(p1);
-          const auto r2 = ring(p2);
-          os << "\nusemtl material_" << (colorId(s.baseR, s.baseG, s.baseB) + 1) << "\n";
-          for (int k = 0; k < 4; ++k)
-          {
-            const size_t a = r1[size_t(k)], b = r1[size_t((k + 1) & 3)];
-            const size_t c2 = r2[size_t((k + 1) & 3)], d = r2[size_t(k)];
-            tri(a, b, c2);
-            tri(a, c2, d);
-          }
+          const bool first = i == 0 || !connected(segs[i - 1], &s);
+          const bool last = i + 1 == segs.size() || !connected(&s, segs[i + 1]);
+          CS r1, r2;
+          bool hasR1 = false, hasR2 = false;
           if (first)
           {
-            const QVector3D apex = p1 - fwd * (capF * w);
-            const size_t aid = vert(apex.x(), apex.y(), apex.z(), -fwd.x(), -fwd.y(), -fwd.z());
+            r1 = ringAt(p1, a12.right, a12.up, w, h);
+            hasR1 = true;
+            const QVector3D apex = p1 - a12.fwd * (capF * w);
+            const size_t aid = vert(apex.x(), apex.y(), apex.z(), -a12.fwd.x(), -a12.fwd.y(), -a12.fwd.z());
+            os << "\nusemtl material_" << (colorId(s.baseR, s.baseG, s.baseB) + 1) << "\n";
+            const size_t ring1[4] = {r1.right, r1.top, r1.left, r1.bottom};
             for (int k = 0; k < 4; ++k)
-              tri(aid, r1[size_t((k + 1) & 3)], r1[size_t(k)]);
+              tri(aid, ring1[size_t((k + 1) & 3)], ring1[size_t(k)]);
+            havePrev = false;
           }
           if (last)
           {
-            const QVector3D apex = p2 + fwd * (capF * w);
-            const size_t aid = vert(apex.x(), apex.y(), apex.z(), fwd.x(), fwd.y(), fwd.z());
+            r2 = ringAt(p2, a12.right, a12.up, w, h);
+            hasR2 = true;
+            os << "\nusemtl material_" << (colorId(s.baseR, s.baseG, s.baseB) + 1) << "\n";
+            if (havePrev)
+            {
+              const size_t ring2[4] = {r2.right, r2.top, r2.left, r2.bottom};
+              for (int k = 0; k < 4; ++k)
+              {
+                tri(prevRing[size_t(k)], ring2[size_t(k)], ring2[size_t((k + 1) & 3)]);
+                tri(prevRing[size_t(k)], ring2[size_t((k + 1) & 3)], prevRing[size_t((k + 1) & 3)]);
+              }
+            }
+            const QVector3D apex = p2 + a12.fwd * (capF * w);
+            const size_t aid = vert(apex.x(), apex.y(), apex.z(), a12.fwd.x(), a12.fwd.y(), a12.fwd.z());
+            const size_t ring2[4] = {r2.right, r2.top, r2.left, r2.bottom};
             for (int k = 0; k < 4; ++k)
-              tri(aid, r2[size_t(k)], r2[size_t((k + 1) & 3)]);
+              tri(aid, ring2[size_t(k)], ring2[size_t((k + 1) & 3)]);
+            havePrev = false;
           }
+          else
+          {
+            r2 = ringAt(p2, a12.right, a12.up, w, h);
+            hasR2 = true;
+            os << "\nusemtl material_" << (colorId(s.baseR, s.baseG, s.baseB) + 1) << "\n";
+            if (havePrev)
+            {
+              const size_t ring2[4] = {r2.right, r2.top, r2.left, r2.bottom};
+              for (int k = 0; k < 4; ++k)
+              {
+                tri(prevRing[size_t(k)], ring2[size_t(k)], ring2[size_t((k + 1) & 3)]);
+                tri(prevRing[size_t(k)], ring2[size_t((k + 1) & 3)], prevRing[size_t((k + 1) & 3)]);
+              }
+            }
+          }
+          (void)hasR1; (void)hasR2;
+          prevRing = {r2.right, r2.top, r2.left, r2.bottom};
+          havePrev = true;
           if (os.status() != QTextStream::Ok) { ok = false; }
         }
         if (!ok || cancel->load(std::memory_order_acquire))
