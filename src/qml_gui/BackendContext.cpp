@@ -990,10 +990,9 @@ bool BackendContext::openExternalGcode(const QString &filePath)
   {
     BusyWorkScope busyScope(this);
     prepared = previewViewModel_->prepareExternalGcode(filePath);
-    if (!prepared)
+    if (!prepared || !previewViewModel_->packageIsPreviewable(prepared))
       return false;
   }
-  previewViewModel_->prepareExternalGcodeLoad();
   if (editorViewModel_)
     editorViewModel_->clearWorkspace();
   if (!previewViewModel_->applyPreparedExternalGcode(prepared, filePath))

@@ -114,6 +114,8 @@ ApplicationWindow {
                 root.openDialogGuardApproved = true
                 openProjectDialog.open()
             }
+        } else if (action === "gcode") {
+            Backend.openExternalGcode(path)
         } else if (action === "new") {
             if (Backend.presetsModified()) {
                 var pc = Backend.presetGuardChoice()
@@ -612,7 +614,7 @@ ApplicationWindow {
             // the preview-only context (upstream Plater::load_gcode,
             // Plater.cpp:10037-10058).
             if (modelPath.toLowerCase().substring(modelPath.length - 6) === ".gcode") {
-                Backend.openExternalGcode(modelPath)
+                root.handleGuard("gcode", modelPath)
                 return
             }
             // R1C-02 / C10: an .svg becomes an embossed part of the selection,
@@ -947,7 +949,7 @@ ApplicationWindow {
                 // Same GAP-6 routing as the Ctrl+I openModelDialog onAccepted:
                 // a new preview-only project; openExternalGcode switches to
                 // the Preview tab itself (BackendContext::openExternalGcode).
-                Backend.openExternalGcode(gcodePaths[0])
+                root.handleGuard("gcode", gcodePaths[0])
                 return
             }
             if (paths.length === 0)

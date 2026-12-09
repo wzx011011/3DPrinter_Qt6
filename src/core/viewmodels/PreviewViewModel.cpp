@@ -252,11 +252,6 @@ PreviewViewModel::PreviewViewModel(ProjectService *projectService, SliceService 
       emitAllPreviewSignals();
     });
     connect(sliceService_, &SliceService::sliceResultCleared, this, [this]() {
-      if (suppressNextSliceClear_)
-      {
-        suppressNextSliceClear_ = false;
-        return;
-      }
       lastLoadedPath_.clear();
       resetPreviewState();
       emitAllPreviewSignals();
@@ -507,6 +502,17 @@ void PreviewViewModel::syncPreferredPackOptionsToService()
 {
   if (sliceService_)
     sliceService_->setPreferredPreviewPackOptions(currentPackOptions(true));
+}
+
+bool PreviewViewModel::packageIsPreviewable(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg) const
+{
+  if (!pkg || pkg->segments.empty() || pkg->moveCount <= 0)
+    return false;
+  if (OWzx::PreviewGeometryBuilder::hasAnyVisibleSegment(pkg->segments, currentPackOptions(true)))
+    return true;
+  // Travel-only files are still browsable (pin shows toolpaths even with
+  // travel emphasis off when segments exist).
+  return pkg->extrudeMoveCount > 0 || pkg->travelMoveCount > 0;
 }
 
 std::shared_ptr<const OWzx::PreviewRenderPackage> PreviewViewModel::prepareExternalGcode(const QString &filePath)
@@ -1764,6 +1770,7 @@ QVariantMap PreviewViewModel::legendItem(const QString &label, const QString &co
 
 void PreviewViewModel::resetPreviewState()
 {
+  externalGcodeReadOnly_ = false;
   cancelPendingSourceIndex();
   if (playTimer_)
     playTimer_->stop();

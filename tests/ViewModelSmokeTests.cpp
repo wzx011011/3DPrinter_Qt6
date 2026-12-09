@@ -12838,6 +12838,18 @@ void ViewModelSmokeTests::externalGcodeReadOnlyBlocksTicks()
   QCOMPARE(preview.tickMarkCount(), ticksBefore);
   // Bad file does not clear the loaded preview.
   QVERIFY(!preview.loadGCodeForPreview(QStringLiteral("/nonexistent/bad.gcode")));
+  // Empty/text-only gcode must be rejected before any workspace clear:
+  // prepare returns a package the previewability check rejects.
+  {
+    QTemporaryDir dir;
+    const QString badPath = dir.filePath(QStringLiteral("bad.gcode"));
+    QFile bf(badPath);
+    QVERIFY(bf.open(QIODevice::WriteOnly));
+    bf.write("not gcode at all\n");
+    bf.close();
+    QVERIFY(!preview.packageIsPreviewable(preview.prepareExternalGcode(badPath)));
+    QVERIFY(!preview.loadGCodeForPreview(badPath) || !preview.externalGcodeReadOnly() || preview.previewReady());
+  }
 }
 
 void ViewModelSmokeTests::simplifyPreviewGeometryApplyUndoRedo()

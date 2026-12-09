@@ -254,7 +254,7 @@ public:
   QString estimatedTime() const;
   bool previewReady() const;
   bool externalGcodeReadOnly() const { return externalGcodeReadOnly_; }
-  void prepareExternalGcodeLoad() { suppressNextSliceClear_ = true; }
+  bool packageIsPreviewable(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg) const;
   std::shared_ptr<const OWzx::PreviewRenderPackage> prepareExternalGcode(const QString &filePath);
   bool applyPreparedExternalGcode(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg,
                                   const QString &filePath);
@@ -642,7 +642,6 @@ private:
   bool m_lastPackFullColor = true;
   bool hasRenderablePreview_ = false;
   bool externalGcodeReadOnly_ = false;
-  bool suppressNextSliceClear_ = false;
   OWzx::PreviewViewState m_lastViewState;
   QVariantList legendItems_;
   int m_legendType = 0;

@@ -57,7 +57,7 @@ Item {
     function openJumpToLayerDialog() { jumpToLayerDialog.open() }
 
     function openSliderMenu() {
-        if (!root.previewVm || root.totalLayers <= 0)
+        if (!root.previewVm || root.totalLayers <= 0 || root.previewVm.externalGcodeReadOnly)
             return
         var layer = root.activeHandleLayer()
         var tick = root.previewVm.tickAtLayer(layer)
