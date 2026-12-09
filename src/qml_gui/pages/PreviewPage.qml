@@ -1041,7 +1041,10 @@ Item {
         nameFilters: ["Wavefront OBJ (*.obj)"]
         defaultSuffix: "obj"
         onAccepted: {
-            if (root.previewVm) root.previewVm.exportToolpathsToObj(selectedFile.toLocalFile())
+            // selectedFile is a url: hand its string over and let the
+            // view model decode the file:// path (QML url values expose no
+            // toLocalFile(); same hand-over as PrepareFileDialogs.qml).
+            if (root.previewVm) root.previewVm.exportToolpathsToObj(selectedFile.toString())
         }
     }
 

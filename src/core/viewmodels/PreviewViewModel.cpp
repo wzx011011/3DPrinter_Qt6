@@ -24,6 +24,7 @@
 #include <QSet>
 #include <QSettings>
 #include <QTimer>
+#include <QUrl>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
@@ -2648,15 +2649,22 @@ bool PreviewViewModel::canExportToolpathsObj() const
 
 bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
 {
-  if (!canExportToolpathsObj() || objPath.isEmpty() || toolpathsExportRunning_)
+  // The QML FileDialog hands over its selectedFile as a file:// URL string
+  // (PreviewPage.qml; QML url values expose no toLocalFile()). Accept that
+  // and a plain local path alike, decoding the URL to its local path once
+  // here (same normalization as BackendDialogRouter), so CJK/space names
+  // resolve for every caller.
+  const QUrl url(objPath);
+  const QString resolved = url.isLocalFile() ? url.toLocalFile() : objPath;
+  if (!canExportToolpathsObj() || resolved.isEmpty() || toolpathsExportRunning_)
     return false;
-  const QFileInfo info(objPath);
+  const QFileInfo info(resolved);
   if (info.suffix().compare(QStringLiteral("obj"), Qt::CaseInsensitive) != 0)
     return false;
   const QString mtlPath = info.dir().filePath(info.completeBaseName() + QStringLiteral(".mtl"));
-  if (QFileInfo::exists(objPath) || QFileInfo::exists(mtlPath))
+  if (QFileInfo::exists(resolved) || QFileInfo::exists(mtlPath))
     return false;
-  if (QFileInfo(objPath).absoluteFilePath() == QFileInfo(mtlPath).absoluteFilePath())
+  if (QFileInfo(resolved).absoluteFilePath() == QFileInfo(mtlPath).absoluteFilePath())
     return false;
   const auto pkg = activePackage_;
   const int loLayer = m_topLayerOnly ? 0 : currentLayerMin_;
@@ -2667,10 +2675,10 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
   toolpathsExportRunning_ = true;
   toolpathsExportProgress_ = 0.0;
   emit toolpathsExportChanged();
-  const QString tmpObj = objPath + QStringLiteral(".") + QString::number(quint64(QRandomGenerator::global()->generate64())) + QStringLiteral(".tmp");
+  const QString tmpObj = resolved + QStringLiteral(".") + QString::number(quint64(QRandomGenerator::global()->generate64())) + QStringLiteral(".tmp");
   const QString tmpMtl = mtlPath + QStringLiteral(".") + QString::number(quint64(QRandomGenerator::global()->generate64())) + QStringLiteral(".tmp");
   toolpathsExportFuture_ = QtConcurrent::run(
-      [pkg, loLayer, hiLayer, cursorMove, objPath, mtlPath, tmpObj, tmpMtl, cancel]() -> bool {
+      [pkg, loLayer, hiLayer, cursorMove, objPath = resolved, mtlPath, tmpObj, tmpMtl, cancel]() -> bool {
         std::vector<const OWzx::PreviewSegment *> segs;
         for (const auto &s : pkg->segments)
         {
@@ -2713,36 +2721,59 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
         };
         const float capF = 0.25f;
         struct Axes { QVector3D fwd, right, up; };
-        auto axesOf = [](const QVector3D &a, const QVector3D &b) {
+        // Unit vector along v, or the null vector when v has no direction.
+        // This is the pin's Eigen normalized(): every non-zero vector is
+        // normalized. QVector3D::normalized()/normalize() also nulls (or
+        // leaves unscaled) vectors below their fuzzy-zero length, which
+        // would collapse the section of very short segments and of
+        // near-reversal bisectors; above it the result is bit-identical.
+        auto unit = [](const QVector3D &v) {
+          const float len = std::sqrt(v.lengthSquared());
+          return len > 0.0f ? v / len : QVector3D();
+        };
+        // segment_local_axes (GCodeViewer.cpp:2853-2860): right = forward x Z,
+        // up = right x forward. A vertical forward has no right axis at the
+        // pin (zero section); fall back to the Y axis so such a move still
+        // exports a tube.
+        auto axesOf = [unit](const QVector3D &a, const QVector3D &b) {
           Axes ax;
-          ax.fwd = (b - a).normalized();
+          ax.fwd = unit(b - a);
           ax.right = QVector3D::crossProduct(ax.fwd, QVector3D(0, 0, 1));
           if (ax.right.lengthSquared() < 1e-12f)
             ax.right = QVector3D::crossProduct(ax.fwd, QVector3D(0, 1, 0));
-          ax.right.normalize();
-          ax.up = QVector3D::crossProduct(ax.right, ax.fwd).normalized();
+          ax.right = unit(ax.right);
+          ax.up = unit(QVector3D::crossProduct(ax.right, ax.fwd));
           return ax;
         };
         struct CS { size_t right, top, left, bottom; };
+        // Upstream cross_section() (GCodeViewer.cpp:2875-2887): one of the
+        // four section corners right/top/left/bottom (a diamond with half
+        // diagonals width/2 and height/2), c +/- dir * extent/2, carrying
+        // its own outward face normal.
+        auto vertAt = [&](const QVector3D &c, const QVector3D &dir, float extent) {
+          const QVector3D p = c + dir * (extent * 0.5f);
+          return vert(p.x(), p.y(), p.z(), dir.x(), dir.y(), dir.z());
+        };
+        // Ring order right/top/left/bottom is the winding every table below
+        // (walls, caps, corner fan) is written against at the pin.
         auto ringAt = [&](const QVector3D &c, const QVector3D &right, const QVector3D &up, float w, float h) {
           CS cs;
-          const QVector3D rs = right * (w * 0.5f), us = up * (h * 0.5f);
-          cs.right = vert((c + rs).x(), (c + rs).y(), (c + rs).z(), right.x(), right.y(), right.z());
-          cs.top = vert((c + us).x(), (c + us).y(), (c + us).z(), up.x(), up.y(), up.z());
-          cs.left = vert((c - rs).x(), (c - rs).y(), (c - rs).z(), -right.x(), -right.y(), -right.z());
-          cs.bottom = vert((c - us).x(), (c - us).y(), (c - us).z(), -up.x(), -up.y(), -up.z());
+          cs.right = vertAt(c, right, w);
+          cs.top = vertAt(c, up, h);
+          cs.left = vertAt(c, -right, w);
+          cs.bottom = vertAt(c, -up, h);
           return cs;
         };
         auto connected = [](const OWzx::PreviewSegment *a, const OWzx::PreviewSegment *b) {
           const float dx = b->x1 - a->x2, dy = b->y1 - a->y2, dz = b->z1 - a->z2;
           return dx * dx + dy * dy + dz * dz < 1e-6f && b->kind == 0 && !b->isTravel;
         };
-        // Pin chain semantics: each segment emits start-ring (if path
-        // start) or a corner ring at the joint, then side walls from the
-        // previous ring to this segment's end ring; caps only at path ends.
-        // Pin chain: for every non-last segment, build the joint at its
-        // end (incomingEnd + outgoingStart); the outgoing ring becomes the
-        // next segment's start ring. Caps only at path ends.
+        // Pin chain semantics (ToolpathsObjExporter::export_segment,
+        // GCodeViewer.cpp:2913-3033): a path start emits its start cap, a
+        // joint emits the incoming segment's end ring (straight) or the
+        // six-vertex corner (turn), and that ring is the next segment's start
+        // ring; caps only at path ends. Vertex order per joint follows the
+        // pin's export_vertex sequence.
         std::array<size_t, 4> prevEndRing{};
         bool havePrev = false;
         auto emitWalls = [&](const std::array<size_t, 4> &a, const std::array<size_t, 4> &b) {
@@ -2766,12 +2797,15 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
           std::array<size_t, 4> startRing;
           if (firstSeg)
           {
-            const CS r1 = ringAt(p1, a12.right, a12.up, w, h);
-            startRing = {r1.right, r1.top, r1.left, r1.bottom};
+            // Starting cap (GCodeViewer.cpp:2920-2934): apex behind the start
+            // ring, then the ring; the fan faces backwards, away from the
+            // tube: (apex, ring[k], ring[k+1]).
             const QVector3D apex = p1 - a12.fwd * (capF * w);
             const size_t aid = vert(apex.x(), apex.y(), apex.z(), -a12.fwd.x(), -a12.fwd.y(), -a12.fwd.z());
+            const CS r1 = ringAt(p1, a12.right, a12.up, w, h);
+            startRing = {r1.right, r1.top, r1.left, r1.bottom};
             for (int k = 0; k < 4; ++k)
-              tri(aid, startRing[size_t((k + 1) & 3)], startRing[size_t(k)]);
+              tri(aid, startRing[size_t(k)], startRing[size_t((k + 1) & 3)]);
           }
           else
           {
@@ -2781,13 +2815,17 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
           std::array<size_t, 4> endRing;
           if (last)
           {
+            // Ending cap (GCodeViewer.cpp:2936-2960): apex beyond the end
+            // ring; the fan faces forward, (apex, ring[k+1], ring[k]), in the
+            // pin's triangle order (left-top, top-right, right-bottom,
+            // bottom-left).
+            const QVector3D apex = p2 + a12.fwd * (capF * w);
+            const size_t aid = vert(apex.x(), apex.y(), apex.z(), a12.fwd.x(), a12.fwd.y(), a12.fwd.z());
             const CS r2 = ringAt(p2, a12.right, a12.up, w, h);
             endRing = {r2.right, r2.top, r2.left, r2.bottom};
             emitWalls(startRing, endRing);
-            const QVector3D apex = p2 + a12.fwd * (capF * w);
-            const size_t aid = vert(apex.x(), apex.y(), apex.z(), a12.fwd.x(), a12.fwd.y(), a12.fwd.z());
-            for (int k = 0; k < 4; ++k)
-              tri(aid, endRing[size_t(k)], endRing[size_t((k + 1) & 3)]);
+            for (const int k : {1, 0, 3, 2})
+              tri(aid, endRing[size_t((k + 1) & 3)], endRing[size_t(k)]);
             havePrev = false;
           }
           else
@@ -2796,6 +2834,9 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
             const QVector3D np2(nx.x2, nx.y2, nx.z2);
             const Axes a23 = axesOf(p2, np2);
             const float dot = QVector3D::dotProduct(a12.fwd, a23.fwd);
+            // corner_cross_section() (GCodeViewer.cpp:2901-2911): collinear
+            // (within epsilon, which also covers the 180-degree reversal) is
+            // Straight; otherwise the side is read off the turn direction.
             enum Corner { Straight, RightTurn, LeftTurn };
             Corner corner = Corner::Straight;
             if (std::abs(std::abs(dot) - 1.0f) >= 1e-4f)
@@ -2803,44 +2844,58 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
               const QVector3D cross = QVector3D::crossProduct(a12.fwd, a23.fwd);
               corner = QVector3D::dotProduct(a12.up, cross) < 0.0f ? Corner::RightTurn : Corner::LeftTurn;
             }
-            const CS ncs12 = ringAt(p2, a12.right, a12.up, w, h);
             if (corner == Corner::Straight)
             {
+              // GCodeViewer.cpp:2967-2982: the plain incoming ring closes the
+              // walls and is reused as the outgoing start ring.
+              const CS ncs12 = ringAt(p2, a12.right, a12.up, w, h);
               endRing = {ncs12.right, ncs12.top, ncs12.left, ncs12.bottom};
               emitWalls(startRing, endRing);
             }
             else
             {
-              // Welded pin wedge: top/bottom shared with bisector ring
-              // (same up axis), outer bisector vertex, inner bisector
-              // vertex; incoming and outgoing outer vertices distinct.
+              // Turn joint: exactly the pin's six vertices, in its
+              // export_vertex order (GCodeViewer.cpp:2984-3031). Left turn:
+              // incoming outer wall corner, outer bisector apex (center of
+              // the four-triangle outer fan), outgoing outer wall corner,
+              // top, inner bisector (shared with the next ring), bottom.
+              // Right turn: incoming outer wall corner, outer bisector apex,
+              // inner bisector, top, outgoing outer wall corner, bottom.
+              // The bisector of the two right axes (a degenerate sum falls
+              // back to the incoming right axis) is taken around the incoming
+              // up axis, as corner_cross_section().
               const QVector3D rbSum = a12.right + a23.right;
-              const QVector3D rb = rbSum.lengthSquared() > 1e-12f ? rbSum.normalized() : a12.right;
-              const bool rightTurn = corner == Corner::RightTurn;
-              const QVector3D outerBisPos = p2 + rb * (w * 0.5f) * (rightTurn ? -1.0f : 1.0f);
-              // Welded rings: inRing = ncs12 (reuse its top/bottom),
-              // bisOuter single vertex, outRing inner shares bis inner pos.
-              const CS ncsOut = ringAt(p2, a23.right, a23.up, w, h);
-              const std::array<size_t, 4> inRing{ncs12.right, ncs12.top, ncs12.left, ncs12.bottom};
-              emitWalls(startRing, inRing);
-              const std::array<size_t, 4> outRing{ncsOut.right, ncs12.top, ncsOut.left, ncs12.bottom};
-              // Wedge: quad-strip inRing->outRing (top/bottom shared indices),
-              // plus outer bisector fan closing the outer side.
-              const size_t outerId = vert(outerBisPos.x(), outerBisPos.y(), outerBisPos.z(),
-                                          rb.x() * (rightTurn ? -1.0f : 1.0f), rb.y() * (rightTurn ? -1.0f : 1.0f), rb.z() * (rightTurn ? -1.0f : 1.0f));
-              const size_t inOuter = rightTurn ? inRing[2] : inRing[0];
-              const size_t outOuter = rightTurn ? outRing[2] : outRing[0];
-              tri(outerId, inOuter, inRing[1]);
-              tri(outerId, inRing[1], outOuter);
-              tri(outerId, outOuter, inRing[3]);
-              tri(outerId, inRing[3], inOuter);
+              const QVector3D rb = rbSum.lengthSquared() > 1e-12f ? unit(rbSum) : a12.right;
+              if (corner == Corner::RightTurn)
               {
-                const size_t inInner = rightTurn ? inRing[0] : inRing[2];
-                const size_t outInner = rightTurn ? outRing[0] : outRing[2];
-                tri(inInner, inRing[1], outInner);
-                tri(inInner, outInner, inRing[3]);
+                const size_t v0 = vertAt(p2, -a12.right, w); // ncs12.left
+                const size_t v1 = vertAt(p2, -rb, w); // ccs.left
+                const size_t v2 = vertAt(p2, rb, w); // ccs.right
+                const size_t v3 = vertAt(p2, a12.up, h); // ncs12.top
+                const size_t v4 = vertAt(p2, -a23.right, w); // ncs23.left
+                const size_t v5 = vertAt(p2, -a12.up, h); // ncs12.bottom
+                emitWalls(startRing, {v2, v3, v0, v5});
+                tri(v1, v0, v3);
+                tri(v1, v3, v4);
+                tri(v1, v4, v5);
+                tri(v1, v5, v0);
+                endRing = {v2, v3, v4, v5};
               }
-              endRing = outRing;
+              else
+              {
+                const size_t v0 = vertAt(p2, a12.right, w); // ncs12.right
+                const size_t v1 = vertAt(p2, rb, w); // ccs.right
+                const size_t v2 = vertAt(p2, a23.right, w); // ncs23.right
+                const size_t v3 = vertAt(p2, a12.up, h); // ncs12.top
+                const size_t v4 = vertAt(p2, -rb, w); // ccs.left
+                const size_t v5 = vertAt(p2, -a12.up, h); // ncs12.bottom
+                emitWalls(startRing, {v0, v3, v4, v5});
+                tri(v1, v2, v3);
+                tri(v1, v3, v0);
+                tri(v1, v0, v5);
+                tri(v1, v5, v2);
+                endRing = {v2, v3, v4, v5};
+              }
             }
             prevEndRing = endRing;
             havePrev = true;

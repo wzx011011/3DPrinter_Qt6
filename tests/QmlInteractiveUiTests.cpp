@@ -1534,36 +1534,121 @@ int main(int argc, char *argv[])
 
 void QmlInteractiveUiTests::previewToolpathsObjFileDialogChain()
 {
+  // Real window chain: PreviewPage's FileDialog accepted handler (which
+  // hands the file:// URL string of selectedFile to the view model; the view
+  // model decodes the local path) -> background export -> published
+  // OBJ/MTL pair. Main builds its Plater (PreparePage + PreviewPage) in a
+  // deferred Loader, so the preview tab is entered first and the page's
+  // dialog is awaited by object name -- no class-name stand-in.
+  const int pageBefore = backend_->property("currentPage").toInt();
+  const int rootsBefore = engine_->rootObjects().size();
   engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
-  QVERIFY2(!engine_->rootObjects().isEmpty(), "main window must load");
-  auto *config = qobject_cast<ConfigViewModel *>(backend_->property("configViewModel").value<QObject *>());
+  QTRY_COMPARE_WITH_TIMEOUT(engine_->rootObjects().size(), rootsBefore + 1, 10000);
+  auto *window = qobject_cast<QQuickWindow *>(engine_->rootObjects().constLast());
+  QVERIFY2(window != nullptr, "Main must load as a window");
+  window->show();
+  QTest::qWaitForWindowExposed(window);
+  QCoreApplication::processEvents();
+
   auto *preview = qobject_cast<PreviewViewModel *>(backend_->property("previewViewModel").value<QObject *>());
-  QVERIFY(config && preview);
+  QVERIFY(preview != nullptr);
   const QString gcode = QDir(tempDir_->path()).filePath(QStringLiteral("win lr.gcode"));
-  QFile gf(gcode);
-  QVERIFY(gf.open(QIODevice::WriteOnly));
-  QTextStream gs(&gf);
-  gs << "; win\nG1 X0 Y0 E0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\n";
-  gf.close();
-  QVERIFY(preview->loadGCodeForPreview(gcode));
-  auto *root = engine_->rootObjects().constLast();
-  QObject *dlg = nullptr;
-  for (QObject *c : root->findChildren<QObject *>())
   {
-    if (c->objectName() == QStringLiteral("toolpathsObjDialog")) { dlg = c; break; }
+    QFile gf(gcode);
+    QVERIFY(gf.open(QIODevice::WriteOnly));
+    QTextStream gs(&gf);
+    gs << "; win\nG1 X0 Y0 E0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\n";
   }
-  if (!dlg)
-    for (QObject *c : root->findChildren<QObject *>())
-      if (QString::fromLatin1(c->metaObject()->className()).contains(QStringLiteral("FileDialog"))) { dlg = c; break; }
+  QVERIFY(preview->loadGCodeForPreview(gcode));
+
+  const int tpPreview = backend_->property("tpPreview").toInt();
+  backend_->requestSelectTab(tpPreview);
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(), tpPreview, 8000);
+  QTRY_VERIFY_WITH_TIMEOUT(window->findChild<QObject *>(QStringLiteral("toolpathsObjDialog")) != nullptr, 15000);
+  QObject *dlg = window->findChild<QObject *>(QStringLiteral("toolpathsObjDialog"));
   QVERIFY(dlg != nullptr);
+  // It is the real PreviewPage dialog: the OBJ save dialog parented to the
+  // page whose previewVm is the Backend's view model.
+  QCOMPARE(dlg->property("defaultSuffix").toString(), QStringLiteral("obj"));
+  QObject *page = dlg->parent();
+  QVERIFY(page != nullptr);
+  QCOMPARE(page->property("previewVm").value<QObject *>(),
+           backend_->property("previewViewModel").value<QObject *>());
+
+  QSignalSpy acceptedSpy(dlg, SIGNAL(accepted()));
+  QSignalSpy exportSpy(preview, &PreviewViewModel::toolpathsExportChanged);
+  QVERIFY(acceptedSpy.isValid());
+  QVERIFY(exportSpy.isValid());
+
+  auto fileBytes = [](const QString &path) {
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+  };
+  auto residue = [&]() {
+    return QDir(tempDir_->path())
+        .entryList(QStringList{QStringLiteral("中文 空格 out.*.tmp")}, QDir::Files | QDir::Hidden);
+  };
+  // The page's save flow: the dialog is opened (as the export button does),
+  // a file is picked and accepted. FileDialog only accepts while it is open.
+  auto saveTo = [&](const QUrl &file) {
+    // The pick is set before the dialog opens; the dialog takes it as its
+    // current file, and accept() hands it to the page's accepted handler.
+    QVERIFY(dlg->setProperty("selectedFile", QVariant::fromValue(file)));
+    QVERIFY(QMetaObject::invokeMethod(dlg, "open"));
+    QTRY_VERIFY_WITH_TIMEOUT(dlg->property("visible").toBool(), 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(dlg->property("currentFile").toUrl(), file, 5000);
+    const int acceptedBefore = int(acceptedSpy.count());
+    QVERIFY(QMetaObject::invokeMethod(dlg, "accept"));
+    QTRY_COMPARE_WITH_TIMEOUT(acceptedSpy.count(), acceptedBefore + 1, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!dlg->property("visible").toBool(), 5000);
+    QVERIFY2(dlg->property("selectedFile").toUrl() == file,
+             qPrintable(QStringLiteral("dialog must accept the picked file %1, got %2")
+                            .arg(file.toString(), dlg->property("selectedFile").toUrl().toString())));
+  };
+
+  // FileDialog.selectedFile is a file:// URL; the page hands over its
+  // string, and the CJK/space name must come out as the real local path.
   const QString outPath = QDir(tempDir_->path()).filePath(QStringLiteral("中文 空格 out.obj"));
-  dlg->setProperty("selectedFile", QUrl::fromLocalFile(outPath));
-  QVERIFY(QMetaObject::invokeMethod(dlg, "accept"));
-  QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(outPath), 10000);
-  QVERIFY(QFileInfo::exists(QDir(tempDir_->path()).filePath(QStringLiteral("中文 空格 out.mtl"))));
-  QFile obj(outPath);
-  QVERIFY(obj.open(QIODevice::ReadOnly));
-  QVERIFY(QString::fromUtf8(obj.readAll()).contains(QStringLiteral("mtllib ./中文 空格 out.mtl")));
+  const QString mtlPath = QDir(tempDir_->path()).filePath(QStringLiteral("中文 空格 out.mtl"));
+  QVERIFY(!QFileInfo::exists(outPath) && !QFileInfo::exists(mtlPath));
+  const QUrl outUrl = QUrl::fromLocalFile(outPath);
+  QVERIFY(outUrl.isLocalFile());
+  QVERIFY(outUrl.toString().startsWith(QStringLiteral("file:///")));
+  saveTo(outUrl);
+  // The accepted handler reached the view model: one export started and
+  // finished (the view model reports both).
+  QTRY_VERIFY_WITH_TIMEOUT(exportSpy.count() >= 2, 10000);
+  QCOMPARE(exportSpy.count(), 2);
+  QVERIFY2(QFileInfo::exists(outPath) && QFileInfo::exists(mtlPath),
+           "export must publish the OBJ and MTL pair");
+  QVERIFY2(residue().isEmpty(), "publish must leave no temporary file");
+  const QByteArray firstObj = fileBytes(outPath);
+  const QByteArray firstMtl = fileBytes(mtlPath);
+  QVERIFY2(QString::fromUtf8(firstObj).contains(QStringLiteral("mtllib ./中文 空格 out.mtl")),
+           "OBJ must reference its MTL by the decoded file name");
+  QVERIFY(firstObj.contains("\nv ") && firstObj.contains("\nf "));
+  QVERIFY2(QString::fromUtf8(firstMtl).contains(QStringLiteral("newmtl material_")),
+           "MTL must define the toolpath materials");
+
+  // Same target again through the same real dialog: the handler runs once
+  // more and the view model refuses to overwrite -- no export starts, both
+  // files keep their bytes and no temporary file appears.
+  saveTo(outUrl);
+  QTest::qWait(200);
+  QCoreApplication::processEvents();
+  QCOMPARE(exportSpy.count(), 2);
+  QCOMPARE(fileBytes(outPath), firstObj);
+  QCOMPARE(fileBytes(mtlPath), firstMtl);
+  QVERIFY2(residue().isEmpty(), "a refused export must leave no temporary file");
+
+  // Release this round's Main window so later cases start from the same
+  // engine root list, and leave the shell on the page it was before.
+  window->hide();
+  window->deleteLater();
+  backend_->requestSelectTab(pageBefore);
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  QCoreApplication::processEvents();
+  QCOMPARE(engine_->rootObjects().size(), rootsBefore);
 }
 
 void QmlInteractiveUiTests::newProjectPresetRememberReplay()

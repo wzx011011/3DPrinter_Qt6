@@ -17,6 +17,7 @@
 #include <QSettings>
 #include <QTimer>
 #include <QStandardPaths>
+#include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QHostAddress>
 #include <QUdpSocket>
@@ -12826,153 +12827,573 @@ void ViewModelSmokeTests::simplifyPreviewDecimatesWithoutMutation()
                           .arg(before).arg(after)));
 }
 
+// ===========================================================================
+// Toolpaths OBJ export (upstream ToolpathsObjExporter,
+// GCodeViewer.cpp:2779-3079): shared OBJ reader and topology audits.
+// ===========================================================================
+namespace
+{
+  constexpr double kObjGeomTol = 1e-4; // 6 significant digits in the pin's "%g" output
+
+  struct ObjMesh
+  {
+    QList<QVector3D> positions;          // OBJ 1-based index = declaration order
+    QList<std::array<int, 3>> triangles; // indices into positions; pin writes "i//i"
+    QStringList errors;
+  };
+
+  // Double-precision vector math for the audits below (QVector3D is float).
+  struct D3
+  {
+    double x = 0.0, y = 0.0, z = 0.0;
+  };
+  D3 toD3(const QVector3D &v) { return D3{double(v.x()), double(v.y()), double(v.z())}; }
+  D3 sub(const D3 &a, const D3 &b) { return D3{a.x - b.x, a.y - b.y, a.z - b.z}; }
+  D3 add(const D3 &a, const D3 &b) { return D3{a.x + b.x, a.y + b.y, a.z + b.z}; }
+  D3 mul(const D3 &a, double k) { return D3{a.x * k, a.y * k, a.z * k}; }
+  double dot(const D3 &a, const D3 &b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+  D3 cross(const D3 &a, const D3 &b)
+  {
+    return D3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+  }
+  D3 normalized(const D3 &a) { return mul(a, 1.0 / std::sqrt(dot(a, a))); }
+  double length(const D3 &a) { return std::sqrt(dot(a, a)); }
+  double distance(const D3 &a, const D3 &b) { return length(sub(a, b)); }
+
+  QString indexListText(const QList<int> &indices)
+  {
+    QStringList parts;
+    for (const int i : indices) parts << QString::number(i);
+    return parts.join(QStringLiteral(","));
+  }
+
+  QString describe(const D3 &p)
+  {
+    return QStringLiteral("(%1, %2, %3)")
+        .arg(p.x, 0, 'f', 6).arg(p.y, 0, 'f', 6).arg(p.z, 0, 'f', 6);
+  }
+
+  ObjMesh readObjMesh(const QString &path)
+  {
+    ObjMesh mesh;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+      mesh.errors << QStringLiteral("cannot open %1").arg(path);
+      return mesh;
+    }
+    int lineNo = 0;
+    for (const QString &line : QString::fromUtf8(file.readAll()).split(QLatin1Char('\n')))
+    {
+      ++lineNo;
+      const QStringList tokens = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+      if (tokens.value(0) == QStringLiteral("v"))
+      {
+        bool okX = false, okY = false, okZ = false;
+        const float x = tokens.value(1).toFloat(&okX);
+        const float y = tokens.value(2).toFloat(&okY);
+        const float z = tokens.value(3).toFloat(&okZ);
+        if (okX && okY && okZ)
+          mesh.positions.append(QVector3D(x, y, z));
+        else
+          mesh.errors << QStringLiteral("line %1: malformed vertex '%2'").arg(lineNo).arg(line);
+      }
+      else if (tokens.value(0) == QStringLiteral("f"))
+      {
+        std::array<int, 3> t{0, 0, 0};
+        bool ok = tokens.size() == 4;
+        for (int k = 0; ok && k < 3; ++k)
+        {
+          // Pin format (export_triangle, GCodeViewer.cpp:3046-3048): "i//i",
+          // one index for the position and for its normal.
+          const QStringList corner = tokens[k + 1].split(QLatin1Char('/'));
+          ok = corner.size() == 3 && corner[1].isEmpty() && corner[0] == corner[2];
+          if (ok)
+          {
+            t[size_t(k)] = corner[0].toInt(&ok);
+            ok = ok && t[size_t(k)] >= 1 && t[size_t(k)] <= mesh.positions.size();
+          }
+        }
+        if (ok)
+          mesh.triangles.append(t);
+        else
+          mesh.errors << QStringLiteral("line %1: malformed face '%2'").arg(lineNo).arg(line);
+      }
+    }
+    return mesh;
+  }
+
+  // OBJ indices no triangle references.
+  QList<int> isolatedVertices(const ObjMesh &mesh)
+  {
+    std::vector<int> uses(size_t(mesh.positions.size()), 0);
+    for (const auto &t : mesh.triangles)
+      for (const int i : t) ++uses[size_t(i - 1)];
+    QList<int> out;
+    for (size_t i = 0; i < uses.size(); ++i)
+      if (uses[i] == 0) out << int(i) + 1;
+    return out;
+  }
+
+  // Directed half-edge audit of an orientable closed surface: every directed
+  // edge (a, b) occurs exactly once and its opposite (b, a) exactly once. A
+  // hole, a non-manifold edge or one flipped triangle breaks this.
+  QStringList halfEdgeViolations(const ObjMesh &mesh)
+  {
+    QMap<QPair<int, int>, int> directed;
+    for (const auto &t : mesh.triangles)
+      for (int e = 0; e < 3; ++e)
+        ++directed[{t[size_t(e)], t[size_t((e + 1) % 3)]}];
+    QStringList out;
+    for (auto it = directed.cbegin(); it != directed.cend(); ++it)
+    {
+      const int a = it.key().first, b = it.key().second;
+      if (it.value() != 1)
+        out << QStringLiteral("directed edge %1->%2 occurs %3 times (want 1)").arg(a).arg(b).arg(it.value());
+      else if (directed.value({b, a}, 0) != 1)
+        out << QStringLiteral("directed edge %1->%2 has %3 opposites (want 1)")
+                   .arg(a).arg(b).arg(directed.value({b, a}, 0));
+    }
+    return out;
+  }
+
+  // Length of (b - a) x (c - a): twice the triangle area.
+  double triangleCrossLength(const D3 &a, const D3 &b, const D3 &c)
+  {
+    return length(cross(sub(b, a), sub(c, a)));
+  }
+
+  // Face-connected components (edge-sharing triangles), as sorted OBJ indices.
+  QList<QList<int>> faceComponents(const ObjMesh &mesh)
+  {
+    QMap<int, int> parentOf;
+    const std::function<int(int)> findRoot = [&](int x) {
+      while (parentOf.value(x, x) != x) x = parentOf.value(x, x);
+      return x;
+    };
+    for (const auto &t : mesh.triangles)
+      for (const int i : t) parentOf.insert(i, i);
+    for (const auto &t : mesh.triangles)
+      for (int e = 0; e < 3; ++e)
+      {
+        const int ra = findRoot(t[size_t(e)]), rb = findRoot(t[size_t((e + 1) % 3)]);
+        if (ra != rb) parentOf[rb] = ra;
+      }
+    QMap<int, QList<int>> byRoot;
+    for (auto it = parentOf.cbegin(); it != parentOf.cend(); ++it) byRoot[findRoot(it.key())].append(it.key());
+    QList<QList<int>> out;
+    for (auto it = byRoot.cbegin(); it != byRoot.cend(); ++it)
+    {
+      QList<int> vertices = it.value();
+      std::sort(vertices.begin(), vertices.end());
+      out.append(vertices);
+    }
+    return out;
+  }
+
+  // sum(dot(v0, cross(v1, v2))) / 6 over a closed, consistently wound
+  // component: positive exactly when the faces point out of what they enclose.
+  double signedVolume(const ObjMesh &mesh, const QList<int> &vertices)
+  {
+    const QSet<int> inSet(vertices.cbegin(), vertices.cend());
+    D3 centroid;
+    for (const int v : vertices) centroid = add(centroid, toD3(mesh.positions.at(size_t(v - 1))));
+    centroid = mul(centroid, 1.0 / double(vertices.size()));
+    double volume = 0.0;
+    for (const auto &t : mesh.triangles)
+    {
+      if (!inSet.contains(t[0])) continue;
+      const D3 a = sub(toD3(mesh.positions.at(size_t(t[0] - 1))), centroid);
+      const D3 b = sub(toD3(mesh.positions.at(size_t(t[1] - 1))), centroid);
+      const D3 c = sub(toD3(mesh.positions.at(size_t(t[2] - 1))), centroid);
+      volume += dot(a, cross(b, c)) / 6.0;
+    }
+    return volume;
+  }
+
+  // OBJ indices sharing a triangle with v.
+  QList<int> neighboursOf(const ObjMesh &mesh, int v)
+  {
+    QList<int> out;
+    for (const auto &t : mesh.triangles)
+    {
+      if (std::find(t.cbegin(), t.cend(), v) == t.cend()) continue;
+      for (const int n : t)
+        if (n != v && !out.contains(n)) out.append(n);
+    }
+    return out;
+  }
+
+  int incidentFaceCount(const ObjMesh &mesh, int v)
+  {
+    int count = 0;
+    for (const auto &t : mesh.triangles)
+      if (std::find(t.cbegin(), t.cend(), v) != t.cend()) ++count;
+    return count;
+  }
+
+  double distanceToLine(const D3 &point, const D3 &through, const D3 &direction)
+  {
+    const D3 q = sub(point, through);
+    return length(sub(q, mul(direction, dot(q, direction))));
+  }
+
+  // The pin's outer-corner signature (GCodeViewer.cpp:3002-3005, 3026-3029):
+  // a four-triangle fan whose four neighbours all sit on the joint cross at
+  // p2 -- the two wall lines (r1, r2) and the vertical (u1). Only the
+  // bisector apex on the outer side has it: the wall corners, top and bottom
+  // link out to the segment rings, and the shared inner bisector links to
+  // both rings at once.
+  bool isJointFanCentre(const ObjMesh &mesh, int v, const D3 &p2, const D3 &r1, const D3 &r2, const D3 &u1)
+  {
+    const QList<int> neighbours = neighboursOf(mesh, v);
+    if (neighbours.size() != 4 || incidentFaceCount(mesh, v) != 4) return false;
+    for (const int n : neighbours)
+    {
+      const D3 q = toD3(mesh.positions.at(size_t(n - 1)));
+      const double offCross = std::min({distanceToLine(q, p2, r1), distanceToLine(q, p2, r2),
+                                        distanceToLine(q, p2, u1)});
+      if (offCross > kObjGeomTol) return false;
+    }
+    return true;
+  }
+
+  D3 closestPointOnSegment(const D3 &p, const D3 &a, const D3 &b)
+  {
+    const D3 ab = sub(b, a);
+    const double len2 = dot(ab, ab);
+    const double t = len2 > 0.0 ? std::clamp(dot(sub(p, a), ab) / len2, 0.0, 1.0) : 0.0;
+    return add(a, mul(ab, t));
+  }
+
+  D3 closestPointOnPolyline(const D3 &p, const QList<D3> &line)
+  {
+    D3 best = line.first();
+    double bestDist2 = 1e300;
+    for (int i = 0; i + 1 < line.size(); ++i)
+    {
+      const D3 q = closestPointOnSegment(p, line[i], line[i + 1]);
+      const double dist2 = dot(sub(q, p), sub(q, p));
+      if (dist2 < bestDist2)
+      {
+        bestDist2 = dist2;
+        best = q;
+      }
+    }
+    return best;
+  }
+}
+
 void ViewModelSmokeTests::exportToolpathsLeftRightCorners()
 {
+  // Two mirrored 90-degree extrusion chains through the real G-code parser:
+  //   left turn  (0,0) -> (10,0) -> (10,10)        outer corner in (+X, -Y)
+  //   right turn (0,-20) -> (10,-20) -> (10,-30)   outer corner in (+X, +Y)
+  // The pin builds each turn joint from exactly six vertices
+  // (GCodeViewer.cpp:2984-3031): a four-triangle fan around the bisector
+  // apex on the outer side, while the inner bisector vertex is shared by the
+  // incoming and the outgoing ring.
   ProjectService project;
   SliceService slice(&project);
   PreviewViewModel preview(&project, &slice);
   QTemporaryDir dir;
   QVERIFY(dir.isValid());
-  QFile gf(dir.filePath(QStringLiteral("lr.gcode")));
-  QVERIFY(gf.open(QIODevice::WriteOnly));
-  QTextStream gs(&gf);
-  gs << "; lr\nG1 X0 Y0 E0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\nG0 X0 Y-20\nG1 X10 Y-20 E3\nG1 X10 Y-30 E4\n";
-  gf.close();
-  QVERIFY(preview.loadGCodeForPreview(dir.filePath(QStringLiteral("lr.gcode"))));
+  const QString gcodePath = dir.filePath(QStringLiteral("lr.gcode"));
+  {
+    QFile gf(gcodePath);
+    QVERIFY(gf.open(QIODevice::WriteOnly));
+    QTextStream gs(&gf);
+    gs << "; lr\nG1 Z0.2 F600\n;WIDTH:0.45\n;HEIGHT:0.2\n"
+          "G1 X0 Y0 E0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\n"
+          "G0 X0 Y-20\nG1 X10 Y-20 E3\nG1 X10 Y-30 E4\n";
+  }
+  // Expectations derive from what the exporter consumes -- the parsed
+  // package's own dimensions -- never from the OBJ output.
+  const auto pkg = preview.prepareExternalGcode(gcodePath);
+  QVERIFY(pkg != nullptr);
+  QList<const OWzx::PreviewSegment *> extrusions;
+  for (const auto &s : pkg->segments)
+    if (s.kind == 0 && !s.isTravel) extrusions.append(&s);
+  QCOMPARE(extrusions.size(), 4);
+  for (const auto *s : extrusions)
+  {
+    QVERIFY2(std::abs(s->width - 0.45f) < 1e-6f, "tagged WIDTH must reach the export");
+    QVERIFY2(std::abs(s->height - 0.20f) < 1e-6f, "tagged HEIGHT must reach the export");
+    QCOMPARE(s->z1, s->z2);
+    QCOMPARE(s->z1, extrusions.constFirst()->z1);
+  }
+  const double w = double(extrusions.constFirst()->width);
+  const double h = double(extrusions.constFirst()->height);
+  const double z0 = double(extrusions.constFirst()->z1);
+  QVERIFY(preview.applyPreparedExternalGcode(pkg, gcodePath));
+  QVERIFY(preview.canExportToolpathsObj());
+
   const QString objPath = dir.filePath(QStringLiteral("lr.obj"));
   QVERIFY(preview.exportToolpathsToObj(objPath));
   QTRY_VERIFY_WITH_TIMEOUT(!preview.toolpathsExportRunning(), 30000);
-  QFile obj(objPath);
-  QVERIFY(obj.open(QIODevice::ReadOnly));
-  const QString text = QString::fromUtf8(obj.readAll());
-  // Parse vertices; outer apexes near joints (10,0) and (10,-20) must lie
-  // on opposite Y sides relative to segment directions.
-  QList<QVector3D> verts;
-  for (const QString &line : text.split(QLatin1Char('\n')))
+  QVERIFY2(QFileInfo::exists(objPath), "export must publish the OBJ");
+  const ObjMesh mesh = readObjMesh(objPath);
+  QVERIFY2(mesh.errors.isEmpty(), qPrintable(mesh.errors.join(QStringLiteral("; "))));
+  QCOMPARE(mesh.positions.size(), 32); // (cap 5 + corner 6 + cap 5) per chain
+  QCOMPARE(mesh.triangles.size(), 56);
+
+  // (1) Pin face list in chain-local indices: the pin exporter's own output
+  // for a two-segment chain (start cap, walls, corner, walls, end cap), so
+  // every winding and diagonal below is the pin's.
+  const QList<std::array<int, 3>> kLeftTurnChain = {
+      {1, 2, 3}, {1, 3, 4}, {1, 4, 5}, {1, 5, 2},
+      {2, 6, 9}, {2, 9, 3}, {3, 9, 10}, {3, 10, 4},
+      {4, 10, 11}, {4, 11, 5}, {5, 11, 6}, {5, 6, 2},
+      {7, 8, 9}, {7, 9, 6}, {7, 6, 11}, {7, 11, 8},
+      {8, 13, 14}, {8, 14, 9}, {9, 14, 15}, {9, 15, 10},
+      {10, 15, 16}, {10, 16, 11}, {11, 16, 13}, {11, 13, 8},
+      {12, 15, 14}, {12, 14, 13}, {12, 13, 16}, {12, 16, 15}};
+  const QList<std::array<int, 3>> kRightTurnChain = {
+      {1, 2, 3}, {1, 3, 4}, {1, 4, 5}, {1, 5, 2},
+      {2, 8, 9}, {2, 9, 3}, {3, 9, 6}, {3, 6, 4},
+      {4, 6, 11}, {4, 11, 5}, {5, 11, 8}, {5, 8, 2},
+      {7, 6, 9}, {7, 9, 10}, {7, 10, 11}, {7, 11, 6},
+      {8, 13, 14}, {8, 14, 9}, {9, 14, 15}, {9, 15, 10},
+      {10, 15, 16}, {10, 16, 11}, {11, 16, 13}, {11, 13, 8},
+      {12, 15, 14}, {12, 14, 13}, {12, 13, 16}, {12, 16, 15}};
+  QList<std::array<int, 3>> expected = kLeftTurnChain;
+  for (auto t : kRightTurnChain)
   {
-    if (line.startsWith(QStringLiteral("v ")))
-    {
-      const QStringList p = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-      verts.append(QVector3D(p.at(1).toFloat(), p.at(2).toFloat(), p.at(3).toFloat()));
-    }
+    for (int &i : t) i += 16;
+    expected.append(t);
   }
-  QVERIFY(verts.size() > 20);
-  auto hasOuterLeft = [&]() {
-    for (const auto &v : verts)
-      if (std::abs(v.x() - 10.225f) < 0.3f && std::abs(v.y() - 0.225f) < 0.3f) return true;
-    return false;
+  QVERIFY2(mesh.triangles == expected, "face list must equal the pin exporter's output for both chains");
+
+  struct JointCase
+  {
+    const char *name;
+    D3 p1, p2, p3;
+    double outerSx, outerSy; // world quadrant holding the outer corner at p2
+    int base;                // OBJ index of the chain's first vertex minus one
   };
-  auto hasOuterRight = [&]() {
-    for (const auto &v : verts)
-      if (std::abs(v.x() - 10.225f) < 0.3f && std::abs(v.y() + 19.775f) < 0.3f) return true;
-    return false;
-  };
-  QVERIFY2(hasOuterLeft(), "left-turn outer apex must be at joint outer quadrant");
-  QVERIFY2(hasOuterRight(), "right-turn outer apex must be at joint outer quadrant");
+  const JointCase joints[2] = {
+      {"left turn", D3{0, 0, z0}, D3{10, 0, z0}, D3{10, 10, z0}, +1.0, -1.0, 0},
+      {"right turn", D3{0, -20, z0}, D3{10, -20, z0}, D3{10, -30, z0}, +1.0, +1.0, 16}};
+  const double halfW = 0.5 * w, halfH = 0.5 * h;
+  const double capOffset = 0.25 * w;         // Cap_Rounding_Factor (GCodeViewer.cpp:3079)
+  const double bisector = halfW / std::sqrt(2.0); // bisector offset along each axis
+  const double straightLength = 10.0;
+
+  // (2) Topology: no isolated vertex; every directed half-edge exactly once
+  // with exactly one opposite (closed, uniformly wound surface).
+  const QList<int> isolated = isolatedVertices(mesh);
+  QVERIFY2(isolated.isEmpty(),
+           qPrintable(QStringLiteral("isolated vertices: %1").arg(indexListText(isolated))));
+  const QStringList halfEdges = halfEdgeViolations(mesh);
+  QVERIFY2(halfEdges.isEmpty(), qPrintable(halfEdges.join(QStringLiteral("; "))));
+
+  // (3) Geometry: no degenerate face; two closed components, each enclosing
+  // a strictly positive volume. With every half-edge conserved (2), a
+  // positive total volume means the one consistent winding points outward.
+  for (int fi = 0; fi < mesh.triangles.size(); ++fi)
+  {
+    const auto &t = mesh.triangles.at(fi);
+    const double area = 0.5 * triangleCrossLength(toD3(mesh.positions.at(size_t(t[0] - 1))),
+                                                  toD3(mesh.positions.at(size_t(t[1] - 1))),
+                                                  toD3(mesh.positions.at(size_t(t[2] - 1))));
+    QVERIFY2(area > 1e-6, qPrintable(QStringLiteral("face %1 has area %2").arg(fi + 1).arg(area, 0, 'g', 9)));
+  }
+  const QList<QList<int>> components = faceComponents(mesh);
+  QCOMPARE(components.size(), 2);
+  for (const JointCase &joint : joints)
+  {
+    QList<int> own;
+    for (int vi = joint.base + 1; vi <= joint.base + 16; ++vi) own.append(vi);
+    QVERIFY2(components.contains(own), "each chain must be one closed 16-vertex component");
+    const double volume = signedVolume(mesh, own);
+    QVERIFY2(volume > 0.0,
+             qPrintable(QStringLiteral("%1: the closed chain encloses signed volume %2 (must be > 0)")
+                            .arg(QLatin1String(joint.name)).arg(volume, 0, 'f', 6)));
+  }
+
+  // (4) Pin vertex census and the outer-corner quadrant, joint by joint;
+  // (5) every face of the chain points away from its own path.
+  const D3 up{0, 0, 1};
+  for (const JointCase &joint : joints)
+  {
+    // Pin section frames (segment_local_axes, GCodeViewer.cpp:2853-2860):
+    // right = forward x Z, up = right x forward; corner right axis = the
+    // normalized sum of both right axes (corner_cross_section).
+    const D3 f1 = normalized(sub(joint.p2, joint.p1)), f2 = normalized(sub(joint.p3, joint.p2));
+    const D3 r1 = cross(f1, up), r2 = cross(f2, up);
+    const D3 u1 = cross(r1, f1), u2 = cross(r2, f2);
+    const D3 rb = normalized(add(r1, r2));
+    auto sectionAt = [&](const D3 &c, const D3 &right, const D3 &sectionUp) {
+      // cross_section (GCodeViewer.cpp:2875-2887) in ring order.
+      return QList<D3>{add(c, mul(right, halfW)), add(c, mul(sectionUp, halfH)), sub(c, mul(right, halfW)),
+                       sub(c, mul(sectionUp, halfH))};
+    };
+    // corner_cross_section (GCodeViewer.cpp:2901-2911) turn side.
+    const bool leftTurn = dot(u1, cross(f1, f2)) >= 0.0;
+    QCOMPARE(leftTurn, QLatin1String(joint.name) == QLatin1String("left turn"));
+    // Corner vertices in the pin's export_vertex order (GCodeViewer.cpp:
+    // 2985-2990 right turn, 3009-3014 left turn). Left turn: incoming outer
+    // wall corner, outer bisector apex, outgoing outer wall corner, top,
+    // inner bisector, bottom. Right turn: incoming outer wall corner, outer
+    // bisector apex, inner bisector, top, outgoing outer wall corner, bottom.
+    const QList<D3> corner = leftTurn
+        ? QList<D3>{add(joint.p2, mul(r1, halfW)), add(joint.p2, mul(rb, halfW)), add(joint.p2, mul(r2, halfW)),
+                   add(joint.p2, mul(u1, halfH)), sub(joint.p2, mul(rb, halfW)), sub(joint.p2, mul(u1, halfH))}
+        : QList<D3>{sub(joint.p2, mul(r1, halfW)), sub(joint.p2, mul(rb, halfW)), add(joint.p2, mul(rb, halfW)),
+                   add(joint.p2, mul(u1, halfH)), sub(joint.p2, mul(r2, halfW)), sub(joint.p2, mul(u1, halfH))};
+    QList<D3> expectedPositions;
+    expectedPositions.append(sub(joint.p1, mul(f1, capOffset))); // start apex
+    expectedPositions += sectionAt(joint.p1, r1, u1);
+    expectedPositions += corner;
+    expectedPositions.append(add(joint.p3, mul(f2, capOffset))); // end apex
+    expectedPositions += sectionAt(joint.p3, r2, u2);
+    QCOMPARE(expectedPositions.size(), 16);
+    for (int k = 0; k < expectedPositions.size(); ++k)
+    {
+      const D3 got = toD3(mesh.positions.at(size_t(joint.base + k)));
+      QVERIFY2(distance(got, expectedPositions.at(k)) <= kObjGeomTol,
+               qPrintable(QStringLiteral("%1: vertex %2 is %3, pin expects %4")
+                              .arg(QLatin1String(joint.name)).arg(joint.base + k + 1)
+                              .arg(describe(got)).arg(describe(expectedPositions.at(k)))));
+    }
+
+    // Quadrant census of the joint neighbourhood (horizontal distance below
+    // 1.5 * half width from p2 holds exactly the six corner vertices).
+    const D3 outerApex{joint.p2.x + joint.outerSx * bisector, joint.p2.y + joint.outerSy * bisector, z0};
+    const D3 innerApex{joint.p2.x - joint.outerSx * bisector, joint.p2.y - joint.outerSy * bisector, z0};
+    int onCross = 0, outerVertices = 0, innerVertices = 0, sideVertices = 0;
+    int outerApexVertex = 0, innerApexVertex = 0, fanCentresOutsideOuter = 0;
+    for (int vi = 1; vi <= mesh.positions.size(); ++vi)
+    {
+      const D3 p = toD3(mesh.positions.at(size_t(vi - 1)));
+      const double dx = p.x - joint.p2.x, dy = p.y - joint.p2.y;
+      if (dx * dx + dy * dy >= 1.5 * halfW * 1.5 * halfW) continue;
+      const bool fanCentre = isJointFanCentre(mesh, vi, joint.p2, r1, r2, u1);
+      const int sx = dx > kObjGeomTol ? 1 : (dx < -kObjGeomTol ? -1 : 0);
+      const int sy = dy > kObjGeomTol ? 1 : (dy < -kObjGeomTol ? -1 : 0);
+      const bool inOuter = sx == int(joint.outerSx) && sy == int(joint.outerSy);
+      if (fanCentre && !inOuter) ++fanCentresOutsideOuter;
+      if (sx == 0 || sy == 0)
+      {
+        ++onCross;
+        QVERIFY2(!fanCentre, "a vertex on the joint cross cannot be the outer fan centre");
+        continue;
+      }
+      if (inOuter)
+      {
+        ++outerVertices;
+        outerApexVertex = vi;
+        QVERIFY2(distance(p, outerApex) <= kObjGeomTol,
+                 qPrintable(QStringLiteral("%1: outer-corner vertex %2 must be the bisector apex %3, got %4")
+                                .arg(QLatin1String(joint.name)).arg(vi).arg(describe(outerApex)).arg(describe(p))));
+        QVERIFY2(fanCentre, "the outer-corner apex must centre the four-triangle outer fan");
+      }
+      else if (sx == -int(joint.outerSx) && sy == -int(joint.outerSy))
+      {
+        ++innerVertices;
+        innerApexVertex = vi;
+        QVERIFY2(distance(p, innerApex) <= kObjGeomTol,
+                 qPrintable(QStringLiteral("%1: opposite-quadrant vertex %2 must be the inner bisector %3, got %4")
+                                .arg(QLatin1String(joint.name)).arg(vi).arg(describe(innerApex)).arg(describe(p))));
+        QVERIFY2(!fanCentre, "the opposite quadrant must not hold an outer-corner apex");
+      }
+      else
+      {
+        ++sideVertices;
+        QVERIFY2(!fanCentre, "only the outer quadrant may hold an outer-corner apex");
+      }
+    }
+    QCOMPARE(onCross, 4); // incoming wall corner, outgoing wall corner, top, bottom
+    QCOMPARE(outerVertices, 1);
+    QCOMPARE(innerVertices, 1);
+    QCOMPARE(sideVertices, 0);
+    QCOMPARE(fanCentresOutsideOuter, 0); // no outer apex in any other quadrant
+    QCOMPARE(outerApexVertex, joint.base + 7); // pin corner vertex v1
+    QCOMPARE(innerApexVertex, joint.base + (leftTurn ? 10 : 8)); // v4 (left) / v2 (right)
+    // The inner bisector is a ring vertex shared by both segments (three
+    // incoming wall faces, three outgoing ones) and reaches both end rings.
+    {
+      int incoming = 0, outgoing = 0;
+      for (const int n : neighboursOf(mesh, innerApexVertex))
+      {
+        const D3 q = toD3(mesh.positions.at(size_t(n - 1)));
+        if (distance(q, joint.p1) < straightLength) ++incoming;
+        if (distance(q, joint.p3) < straightLength) ++outgoing;
+      }
+      QVERIFY2(incoming > 0 && outgoing > 0,
+               qPrintable(QStringLiteral("%1: the inner bisector must be shared by both segment rings")
+                              .arg(QLatin1String(joint.name))));
+      QCOMPARE(incidentFaceCount(mesh, innerApexVertex), 6);
+      QCOMPARE(incidentFaceCount(mesh, outerApexVertex), 4);
+    }
+
+    const QList<D3> polyline{joint.p1, joint.p2, joint.p3};
+    int checked = 0;
+    for (const auto &t : mesh.triangles)
+    {
+      if (t[0] <= joint.base || t[0] > joint.base + 16) continue;
+      const D3 a = toD3(mesh.positions.at(size_t(t[0] - 1)));
+      const D3 b = toD3(mesh.positions.at(size_t(t[1] - 1)));
+      const D3 c = toD3(mesh.positions.at(size_t(t[2] - 1)));
+      const D3 centroid = mul(add(add(a, b), c), 1.0 / 3.0);
+      const D3 outward = sub(centroid, closestPointOnPolyline(centroid, polyline));
+      QVERIFY2(dot(cross(sub(b, a), sub(c, a)), outward) > 0.0,
+               qPrintable(QStringLiteral("%1: face %2 %3 %4 points into the toolpath")
+                              .arg(QLatin1String(joint.name)).arg(t[0]).arg(t[1]).arg(t[2])));
+      ++checked;
+    }
+    QCOMPARE(checked, 28);
+  }
 }
 
 void ViewModelSmokeTests::exportToolpathsConnectedCorner()
 {
   // Two connected extrusion segments forming a 90-degree corner plus a
-  // travel-separated third segment: the corner joint must share vertices
-  // (no double cap at the joint) and travel must produce no faces.
+  // travel-separated third segment, through the real parser: the corner
+  // joint shares its ring vertices (no cap at the joint), the travel move
+  // adds nothing, and each chain is a closed, uniformly wound component.
   ProjectService project;
   SliceService slice(&project);
   PreviewViewModel preview(&project, &slice);
-  auto pkg = std::make_shared<OWzx::PreviewRenderPackage>();
-  auto seg = [](float x1, float y1, float x2, float y2, int move, bool travel, int kind) {
-    OWzx::PreviewSegment s;
-    s.x1 = x1; s.y1 = y1; s.z1 = 0.2f; s.x2 = x2; s.y2 = y2; s.z2 = 0.2f;
-    s.baseR = 1.0f; s.baseG = 0.0f; s.baseB = 0.0f;
-    s.width = 0.45f; s.height = 0.2f; s.layer = 0; s.move = move;
-    s.isTravel = travel; s.kind = kind;
-    return s;
-  };
-  pkg->segments = {seg(0, 0, 10, 0, 0, false, 0), seg(10, 0, 10, 10, 0, false, 0),
-                   seg(10, 10, 20, 10, 1, true, 1), seg(20, 10, 30, 10, 2, false, 0)};
-  pkg->moveCount = 3;
-  pkg->layerCount = 1;
-  // Drive through the real package apply path used by slice completion.
-  auto *svc = &slice;
-  (void)svc;
-  // Use loadGCodeForPreview on a synthetic file instead for realism:
   QTemporaryDir dir;
   QVERIFY(dir.isValid());
-  QFile gf(dir.filePath(QStringLiteral("corner.gcode")));
-  QVERIFY(gf.open(QIODevice::WriteOnly));
-  QTextStream gs(&gf);
-  gs << "; generated test\nG1 X0 Y0 E0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\nG0 X20 Y10\nG1 X30 Y10 E3\n";
-  gf.close();
-  QVERIFY(preview.loadGCodeForPreview(dir.filePath(QStringLiteral("corner.gcode"))));
+  const QString gcodePath = dir.filePath(QStringLiteral("corner.gcode"));
+  {
+    QFile gf(gcodePath);
+    QVERIFY(gf.open(QIODevice::WriteOnly));
+    QTextStream gs(&gf);
+    gs << "; generated test\nG1 X0 Y0 E0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\nG0 X20 Y10\nG1 X30 Y10 E3\n";
+  }
+  QVERIFY(preview.loadGCodeForPreview(gcodePath));
   const QString objPath = dir.filePath(QStringLiteral("corner out.obj"));
   QVERIFY(preview.exportToolpathsToObj(objPath));
   QTRY_VERIFY_WITH_TIMEOUT(!preview.toolpathsExportRunning(), 30000);
+  QVERIFY2(QFileInfo::exists(dir.filePath(QStringLiteral("corner out.mtl"))),
+           "the MTL must be published beside the OBJ");
+  const ObjMesh mesh = readObjMesh(objPath);
+  QVERIFY2(mesh.errors.isEmpty(), qPrintable(mesh.errors.join(QStringLiteral("; "))));
   QFile obj(objPath);
   QVERIFY(obj.open(QIODevice::ReadOnly));
-  const QString text = QString::fromUtf8(obj.readAll());
-  QVERIFY(text.contains(QStringLiteral("usemtl material_")));
-  // Topology: parse faces; every undirected edge exactly twice (closed
-  // components), exactly two components (L-chain + isolated third), and
-  // every vertex index within range.
-  {
-    QMap<QPair<int, int>, int> edgeUse;
-    int vCount = 0;
-    int faceCount = 0;
-    for (const QString &line : text.split(QLatin1Char('\n')))
-    {
-      if (line.startsWith(QStringLiteral("v "))) ++vCount;
-      else if (line.startsWith(QStringLiteral("f ")))
-      {
-        ++faceCount;
-        const QStringList toks = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-        QVERIFY(toks.size() == 4);
-        int idx[3];
-        for (int k = 0; k < 3; ++k)
-        {
-          idx[k] = toks[k + 1].split(QLatin1Char('/')).at(0).toInt();
-          QVERIFY(idx[k] >= 1);
-        }
-        for (int e = 0; e < 3; ++e)
-        {
-          int a = idx[e], b = idx[(e + 1) % 3];
-          if (a > b) std::swap(a, b);
-          edgeUse[{a, b}]++;
-        }
-      }
-    }
-    QVERIFY(faceCount > 0);
-    for (auto it = edgeUse.cbegin(); it != edgeUse.cend(); ++it)
-    {
-      QVERIFY(it.key().first >= 1 && it.key().second <= vCount);
-      QVERIFY2(it.value() == 2, qPrintable(QStringLiteral("edge %1-%2 used %3 times (want 2)").arg(it.key().first).arg(it.key().second).arg(it.value())));
-    }
-    // Exactly two connected components (L-chain + isolated post-travel segment).
-    {
-      QMap<int, int> parentOf;
-      const std::function<int(int)> findRoot = [&](int x) {
-        int r = x;
-        while (parentOf.value(r, r) != r) r = parentOf.value(r, r);
-        return r;
-      };
-      for (auto it = edgeUse.cbegin(); it != edgeUse.cend(); ++it)
-      {
-        const int a = it.key().first, b = it.key().second;
-        if (!parentOf.contains(a)) parentOf[a] = a;
-        if (!parentOf.contains(b)) parentOf[b] = b;
-        const int ra = findRoot(a), rb = findRoot(b);
-        if (ra != rb) parentOf[rb] = ra;
-      }
-      QSet<int> roots;
-      for (auto it = parentOf.cbegin(); it != parentOf.cend(); ++it) roots.insert(findRoot(it.key()));
-      QCOMPARE(roots.size(), 2);
-    }
-    QVERIFY(text.contains(QStringLiteral("usemtl material_")));
-  }
-  QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("corner out.mtl"))));
+  QVERIFY(QString::fromUtf8(obj.readAll()).contains(QStringLiteral("usemtl material_")));
+  // Pin accounting: the L-chain is start cap 5 + corner 6 + end cap 5 = 16
+  // vertices and 28 triangles, the lone third segment 10 and 16.
+  QCOMPARE(mesh.positions.size(), 26);
+  QCOMPARE(mesh.triangles.size(), 44);
+  QVERIFY2(isolatedVertices(mesh).isEmpty(), "every exported vertex must be used by a face");
+  QVERIFY2(halfEdgeViolations(mesh).isEmpty(),
+           qPrintable(halfEdgeViolations(mesh).join(QStringLiteral("; "))));
+  QList<int> componentSizes;
+  for (const QList<int> &component : faceComponents(mesh)) componentSizes.append(component.size());
+  std::sort(componentSizes.begin(), componentSizes.end());
+  QCOMPARE(componentSizes, (QList<int>{10, 16}));
 }
 
 void ViewModelSmokeTests::exportToolpathsObjGeometry()
 {
+  // (a) Real Orca G-code fixture through the real parser: the OBJ/MTL pair
+  // is published and the chain emission is one closed, uniformly wound
+  // surface over every joint kind the file contains -- no exported vertex
+  // unused, every directed half-edge exactly once with exactly one opposite.
   ProjectService project;
   SliceService slice(&project);
   PreviewViewModel preview(&project, &slice);
@@ -12992,13 +13413,249 @@ void ViewModelSmokeTests::exportToolpathsObjGeometry()
   QVERIFY(text.contains(QStringLiteral("vn ")));
   QVERIFY(text.contains(QStringLiteral("f ")));
   QVERIFY(text.contains(QStringLiteral("usemtl material_")));
+  const ObjMesh mesh = readObjMesh(objPath);
+  QVERIFY2(mesh.errors.isEmpty(), qPrintable(mesh.errors.join(QStringLiteral("; "))));
+  QVERIFY2(!mesh.positions.isEmpty() && !mesh.triangles.isEmpty(),
+           "real fixture must export geometry");
+  QVERIFY2(isolatedVertices(mesh).isEmpty(),
+           qPrintable(QStringLiteral("real fixture: isolated vertices %1")
+                          .arg(indexListText(isolatedVertices(mesh).mid(0, 10)))));
+  QVERIFY2(halfEdgeViolations(mesh).isEmpty(),
+           qPrintable(QStringLiteral("real fixture: %1 half-edge violations over %2 faces (first: %3)")
+                          .arg(halfEdgeViolations(mesh).size()).arg(mesh.triangles.size())
+                          .arg(halfEdgeViolations(mesh).mid(0, 5).join(QStringLiteral("; ")))));
+
+  // (b) Deterministic pseudo-random toolpath through the same parser and
+  // exporter: straight joints, left and right turns of 3..150 degrees,
+  // reversals, sloped and very short segments, lone vertical moves (no right
+  // axis at the pin) and segments shorter than QVector3D's fuzzy-zero length.
+  // Over all of that the emission must stay one closed, uniformly wound
+  // surface per chain, with exactly the pin's accounting: 8 wall triangles
+  // per segment, a 5-vertex / 4-triangle cap at each chain end (apex + ring),
+  // and at a joint either the 4-vertex straight ring or the 6-vertex corner
+  // with its 4-triangle outer fan.
+  QTemporaryDir randomDir;
+  QVERIFY(randomDir.isValid());
+  const QString randomGcode = randomDir.filePath(QStringLiteral("random.gcode"));
+  struct TinyChain
+  {
+    QVector3D start;
+    float halfW, halfH;
+  };
+  const QList<TinyChain> tinyChains = {
+      {QVector3D(5.f, -5.f, 0.2f), 0.225f, 0.1f},
+      {QVector3D(6.f, -5.f, 0.2f), 0.225f, 0.1f},
+      {QVector3D(7.f, -5.f, 0.2f), 0.225f, 0.1f}};
+  const char *const tinyEnds[3] = {"5.0000021", "6.0000045", "7.0000089"};
+  {
+    QRandomGenerator rng(20261209u);
+    const auto num = [](double v) { return QString::number(v, 'f', 6); };
+    QString gcode = QStringLiteral("; pseudo-random toolpath\n");
+    double e = 0.0; // one rising filament total: every G1 below extrudes
+    for (int c = 0; c < 40; ++c)
+    {
+      const double w = 0.3 + 0.3 * rng.generateDouble();
+      const double h = 0.15 + 0.15 * rng.generateDouble();
+      double x = 60.0 + 20.0 * rng.generateDouble(), y = 60.0 + 20.0 * rng.generateDouble();
+      double z = 0.2 + 0.2 * double(rng.bounded(50));
+      double heading = 360.0 * rng.generateDouble();
+      // Climb angle of the run: kept across straight joints, so they stay
+      // collinear in 3D; a turn may pick a new one.
+      double slope = c % 2 == 0 ? 0.0 : 50.0 * rng.generateDouble();
+      gcode += QString(QStringLiteral("\n;WIDTH:%1\n;HEIGHT:%2\nG0 X%3 Y%4 Z%5\n"))
+                   .arg(num(w), num(h), num(x), num(y), num(z));
+      const int segments = 1 + int(rng.bounded(7));
+      for (int k = 0; k < segments; ++k)
+      {
+        double turn = 0.0;
+        if (k > 0)
+        {
+          const double pick = rng.generateDouble();
+          if (pick < 0.25)
+            turn = 0.0; // straight
+          else if (pick < 0.33 && slope == 0.0)
+            turn = 180.0; // reversal: collinear, a straight joint at the pin
+          else
+          {
+            const double signed147 = rng.generateDouble() * 2.0 - 1.0;
+            turn = (signed147 < 0.0 ? -1.0 : 1.0) * (3.0 + 147.0 * std::abs(signed147));
+            if (rng.generateDouble() < 0.4) slope = 50.0 * rng.generateDouble();
+          }
+        }
+        heading += turn;
+        double len = 0.6 + 7.4 * rng.generateDouble();
+        if (rng.generateDouble() < 0.3) len = std::pow(10.0, -2.4 + 1.9 * rng.generateDouble());
+        x += len * std::cos(slope * M_PI / 180.0) * std::cos(heading * M_PI / 180.0);
+        y += len * std::cos(slope * M_PI / 180.0) * std::sin(heading * M_PI / 180.0);
+        z += len * std::sin(slope * M_PI / 180.0);
+        e += 0.5;
+        gcode += QString(QStringLiteral("G1 X%1 Y%2 Z%3 E%4\n")).arg(num(x), num(y), num(z), num(e));
+      }
+    }
+    for (int c = 0; c < 3; ++c)
+    {
+      // Lone vertical extrusion moves.
+      e += 0.5;
+      gcode += QString(QStringLiteral("\n;WIDTH:0.45\n;HEIGHT:0.2\nG0 X%1 Y-5 Z0.2\nG1 X%1 Y-5 Z%2 E%3\n"))
+                   .arg(num(double(c * 5 - 10)), num(0.2 + 0.3 * double(c + 1)), num(e));
+      // Lone moves of 2..9 micrometres: above the exporter's own zero-length
+      // cutoff (1e-6) but below the length QVector3D::normalized() nulls.
+      e += 0.5;
+      gcode += QString(QStringLiteral("\n;WIDTH:0.45\n;HEIGHT:0.2\nG0 X%1 Y-5 Z0.2\nG1 X%2 Y-5 Z0.2 E%3\n"))
+                   .arg(num(double(c + 5)), QLatin1String(tinyEnds[c]), num(e));
+    }
+    QFile gf(randomGcode);
+    QVERIFY(gf.open(QIODevice::WriteOnly));
+    gf.write(gcode.toUtf8());
+  }
+  ProjectService randomProject;
+  SliceService randomSlice(&randomProject);
+  PreviewViewModel randomVm(&randomProject, &randomSlice);
+  const auto randomPkg = randomVm.prepareExternalGcode(randomGcode);
+  QVERIFY(randomPkg != nullptr);
+  QVERIFY(randomVm.applyPreparedExternalGcode(randomPkg, randomGcode));
+  QVERIFY(randomVm.canExportToolpathsObj());
+  const QString randomObj = randomDir.filePath(QStringLiteral("random.obj"));
+  QVERIFY(randomVm.exportToolpathsToObj(randomObj));
+  QTRY_VERIFY_WITH_TIMEOUT(!randomVm.toolpathsExportRunning(), 30000);
+  QVERIFY2(QFileInfo::exists(randomObj), "export must publish the OBJ");
+  const ObjMesh randomMesh = readObjMesh(randomObj);
+  QVERIFY2(randomMesh.errors.isEmpty(), qPrintable(randomMesh.errors.join(QStringLiteral("; "))));
+
+  // Pin accounting replayed over the parsed extrusion segments, with the
+  // exporter's own chain split (same start/end point) and the pin's straight
+  // test (corner_cross_section, GCodeViewer.cpp:2903).
+  QList<const OWzx::PreviewSegment *> kept;
+  for (const auto &s : randomPkg->segments)
+  {
+    const QVector3D d(s.x2 - s.x1, s.y2 - s.y1, s.z2 - s.z1);
+    if (s.kind == 0 && !s.isTravel && d.lengthSquared() >= 1e-12f) kept.append(&s);
+  }
+  auto joins = [](const OWzx::PreviewSegment &a, const OWzx::PreviewSegment &b) {
+    const float dx = b.x1 - a.x2, dy = b.y1 - a.y2, dz = b.z1 - a.z2;
+    return dx * dx + dy * dy + dz * dz < 1e-6f;
+  };
+  auto direction = [](const OWzx::PreviewSegment &s) {
+    return QVector3D(s.x2 - s.x1, s.y2 - s.y1, s.z2 - s.z1).normalized();
+  };
+  int expectedVertices = 0, expectedTriangles = 0, chainsSeen = 0, corners = 0, straightJoints = 0;
+  for (int i = 0; i < kept.size(); ++i)
+  {
+    const OWzx::PreviewSegment &s = *kept[i];
+    const bool first = i == 0 || !joins(*kept[i - 1], s);
+    const bool last = i + 1 == kept.size() || !joins(s, *kept[i + 1]);
+    if (first)
+    {
+      expectedVertices += 5;  // start cap: apex + ring
+      expectedTriangles += 4; // start cap fan
+      ++chainsSeen;
+    }
+    if (last)
+    {
+      expectedVertices += 5;
+      expectedTriangles += 4;
+    }
+    else
+    {
+      const float deviation = std::abs(std::abs(QVector3D::dotProduct(direction(s), direction(*kept[i + 1]))) - 1.0f);
+      QVERIFY2(deviation < 6e-5f || deviation > 4e-4f,
+               qPrintable(QStringLiteral("fixture joint %1 sits in the pin's straight/corner ambiguity band (%2)")
+                              .arg(i).arg(double(deviation), 0, 'g', 3)));
+      if (deviation < 1e-4f)
+      {
+        expectedVertices += 4; // straight ring
+        ++straightJoints;
+      }
+      else
+      {
+        expectedVertices += 6;  // corner vertices
+        expectedTriangles += 4; // outer fan
+        ++corners;
+      }
+    }
+    expectedTriangles += 8; // walls
+  }
+  QVERIFY(chainsSeen >= 40);
+  QVERIFY2(straightJoints > 20 && corners > 40,
+           qPrintable(QStringLiteral("fixture must cover both joint kinds (straight %1, corners %2)")
+                          .arg(straightJoints).arg(corners)));
+  QCOMPARE(randomMesh.positions.size(), expectedVertices);
+  QCOMPARE(randomMesh.triangles.size(), expectedTriangles);
+  QVERIFY2(isolatedVertices(randomMesh).isEmpty(),
+           qPrintable(QStringLiteral("pseudo-random: isolated vertices %1")
+                          .arg(indexListText(isolatedVertices(randomMesh).mid(0, 10)))));
+  QVERIFY2(halfEdgeViolations(randomMesh).isEmpty(),
+           qPrintable(QStringLiteral("pseudo-random: %1 half-edge violations over %2 faces (first: %3)")
+                          .arg(halfEdgeViolations(randomMesh).size()).arg(randomMesh.triangles.size())
+                          .arg(halfEdgeViolations(randomMesh).mid(0, 5).join(QStringLiteral("; ")))));
+  const QList<QList<int>> randomComponents = faceComponents(randomMesh);
+  QCOMPARE(randomComponents.size(), chainsSeen);
+  for (const QList<int> &component : randomComponents)
+    QVERIFY2(component.size() >= 10, "a chain closes with at least its two caps (5 vertices each)");
+
+  // The micrometre moves still get a full-size section: right/left corners
+  // one half width and top/bottom one half height off the move's start, at
+  // both of its end rings.
+  for (const TinyChain &tiny : tinyChains)
+  {
+    const QVector3D offsets[4] = {
+        QVector3D(0.f, -tiny.halfW, 0.f), QVector3D(0.f, 0.f, tiny.halfH),
+        QVector3D(0.f, tiny.halfW, 0.f), QVector3D(0.f, 0.f, -tiny.halfH)};
+    for (const QVector3D &offset : offsets)
+    {
+      int hits = 0;
+      for (const QVector3D &p : randomMesh.positions)
+        if ((p - (tiny.start + offset)).length() < kObjGeomTol) ++hits;
+      QVERIFY2(hits >= 2,
+               qPrintable(QStringLiteral("micrometre move at (%1, %2): section corner %3 %4 %5 found %6 times")
+                              .arg(double(tiny.start.x()), 0, 'f', 3).arg(double(tiny.start.y()), 0, 'f', 3)
+                              .arg(double(offset.x()), 0, 'f', 3).arg(double(offset.y()), 0, 'f', 3)
+                              .arg(double(offset.z()), 0, 'f', 3).arg(hits)));
+    }
+  }
   const QString mtlPath = dir.filePath(QStringLiteral("toolpaths.mtl"));
   QVERIFY(QFileInfo::exists(mtlPath));
   QFile mtl(mtlPath);
   QVERIFY(mtl.open(QIODevice::ReadOnly));
   QVERIFY(QString::fromUtf8(mtl.readAll()).contains(QStringLiteral("newmtl material_")));
-  // Second export to same path must fail without overwriting.
+
+  // (c) Entry forms. The QML FileDialog hands over a file:// URL string; a
+  // CJK/space name must decode to the local path. The plain path form keeps
+  // working, an existing target is refused in either form without
+  // overwriting, and none of the exports leaves a temporary file.
+  auto readText = [](const QString &path) {
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
+  };
+  const QString spacedObj = dir.filePath(QStringLiteral("中文 空格 轨迹.obj"));
+  const QString spacedMtl = dir.filePath(QStringLiteral("中文 空格 轨迹.mtl"));
+  const QString spacedUrl = QUrl::fromLocalFile(spacedObj).toString();
+  QVERIFY2(spacedUrl.startsWith(QStringLiteral("file:///")) && spacedUrl.contains(QStringLiteral("中文 空格")),
+           "precondition: the URL string is a decoded file:// URL");
+  QVERIFY(preview.exportToolpathsToObj(spacedUrl));
+  QTRY_VERIFY_WITH_TIMEOUT(!preview.toolpathsExportRunning(), 30000);
+  QVERIFY2(QFileInfo::exists(spacedObj) && QFileInfo::exists(spacedMtl),
+           "URL-form target must publish the OBJ/MTL pair at the decoded path");
+  QVERIFY(readText(spacedObj).contains(QStringLiteral("mtllib ./中文 空格 轨迹.mtl")));
+  QVERIFY(readText(spacedMtl).contains(QStringLiteral("newmtl material_")));
+  const QString spacedBytes = readText(spacedObj);
+  const QString plainObj = dir.filePath(QStringLiteral("plain name.obj"));
+  QVERIFY(preview.exportToolpathsToObj(plainObj));
+  QTRY_VERIFY_WITH_TIMEOUT(!preview.toolpathsExportRunning(), 30000);
+  QVERIFY(QFileInfo::exists(plainObj));
+  QVERIFY(readText(dir.filePath(QStringLiteral("plain name.mtl"))).contains(QStringLiteral("newmtl material_")));
+  // Existing targets are refused (both forms) and nothing is rewritten.
+  QVERIFY(!preview.exportToolpathsToObj(spacedUrl));
+  QVERIFY(!preview.exportToolpathsToObj(spacedObj));
   QVERIFY(!preview.exportToolpathsToObj(objPath));
+  QVERIFY(!preview.toolpathsExportRunning());
+  QCOMPARE(readText(spacedObj), spacedBytes);
+  QVERIFY(readText(objPath) == text);
+  const QStringList tmpLeft =
+      QDir(dir.path()).entryList(QStringList{QStringLiteral("*.tmp")}, QDir::Files | QDir::Hidden);
+  QVERIFY2(tmpLeft.isEmpty(),
+           qPrintable(QStringLiteral("no temporary file may survive a published or refused export: %1")
+                          .arg(tmpLeft.join(QStringLiteral(", ")))));
 }
 
 void ViewModelSmokeTests::externalGcodeReadOnlyBlocksTicks()
