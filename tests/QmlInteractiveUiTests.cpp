@@ -1602,6 +1602,8 @@ void QmlInteractiveUiTests::newProjectPresetRememberReplay()
   QCOMPARE(backend_->presetGuardChoice(), 0);
   backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
   QCOMPARE(model->data(model->index(row), Qt::DisplayRole), orig);
+  delete root;
+  QCoreApplication::processEvents();
 }
 
 void QmlInteractiveUiTests::saveAsBatchRollbackOnSecondTierFailure()
