@@ -1660,17 +1660,36 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
   bool unchecked = false;
   {
     const QString want = QStringLiteral("presetSaveAsKeyCheck-print-wall_loops");
-    for (QObject *c : saveDlg->findChildren<QObject *>(want))
+    auto *content = saveDlg->property("contentItem").value<QQuickItem *>();
+    while (!unchecked && content)
     {
-      c->setProperty("checked", false);
-      unchecked = true;
-      break;
+      const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+        if (unchecked || !item) return;
+        if (item->objectName() == want && item->isVisible())
+        {
+          item->setProperty("checked", false);
+          unchecked = true;
+          return;
+        }
+        for (QQuickItem *child : item->childItems())
+          walk(child);
+      };
+      walk(content);
+      if (!unchecked) QTest::qWait(50);
+    }
+    if (unchecked)
+    {
+      const QVariantMap all = saveDlg->property("checkedKeysByTier").toMap();
+      QVERIFY2(!all.value(tier).toStringList().contains(QStringLiteral("wall_loops")),
+               "checkedKeysByTier must drop wall_loops after uncheck");
     }
   }
   QVERIFY2(unchecked, "wall_loops checkbox must be found and unchecked");
   QVERIFY2(config->tierModifiedCount(tier) >= 2, "both edited keys must be dirty before uncheck");
+  QVERIFY(QMetaObject::invokeMethod(saveDlg, "submitSaveAs"));
   QTest::qWait(300);
   QCoreApplication::processEvents();
+  QVERIFY2(!saveDlg->property("visible").toBool(), "save-as dialog must close after submit");
   {
     QStringList found;
     QDirIterator it(savedPresetRoot, QStringList{QStringLiteral("*.json")}, QDir::Files, QDirIterator::Subdirectories);
