@@ -315,6 +315,7 @@ ApplicationWindow {
         padding: Theme.spacingXL
         property string saveError: ""
         property var checkedKeysByTier: ({})
+        property var dirtyKeysByTier: ({})
         function resetSelection() {
             var all = {}
             var tiers = ["print", "filament", "printer"]
@@ -328,6 +329,7 @@ ApplicationWindow {
                 all[tier] = keys
             }
             presetSaveAsDialog.checkedKeysByTier = all
+            presetSaveAsDialog.dirtyKeysByTier = all
             presetSaveAsDialog.saveError = ""
             printNameField.text = ""
             filamentNameField.text = ""
@@ -362,16 +364,16 @@ ApplicationWindow {
             Column {
                 visible: Backend.modifiedPresetTiers().indexOf("print") >= 0
                 Repeater {
-                    model: Backend.configViewModel ? Backend.configViewModel.tierModifiedCount("print") : 0
+                    model: presetSaveAsDialog.dirtyKeysByTier["print"] || []
                     Row {
                         spacing: Theme.spacingMD
                         CxCheckBox {
-                            objectName: "presetSaveAsKeyCheck"
+                            objectName: "presetSaveAsKeyCheck-print-" + modelData
                             checked: true
-                            text: Backend.configViewModel ? Backend.configViewModel.tierModifiedKey("print", index) : ""
+                            text: modelData
                             onCheckedChanged: {
                                 var keys = (presetSaveAsDialog.checkedKeysByTier["print"] || []).slice()
-                                var k = Backend.configViewModel.tierModifiedKey("print", index)
+                                var k = modelData
                                 var at = keys.indexOf(k)
                                 if (checked && at < 0) keys.push(k)
                                 if (!checked && at >= 0) keys.splice(at, 1)
@@ -392,16 +394,16 @@ ApplicationWindow {
             Column {
                 visible: Backend.modifiedPresetTiers().indexOf("filament") >= 0
                 Repeater {
-                    model: Backend.configViewModel ? Backend.configViewModel.tierModifiedCount("filament") : 0
+                    model: presetSaveAsDialog.dirtyKeysByTier["filament"] || []
                     Row {
                         spacing: Theme.spacingMD
                         CxCheckBox {
-                            objectName: "presetSaveAsKeyCheckFilament"
+                            objectName: "presetSaveAsKeyCheck-filament-" + modelData
                             checked: true
-                            text: Backend.configViewModel ? Backend.configViewModel.tierModifiedKey("filament", index) : ""
+                            text: modelData
                             onCheckedChanged: {
                                 var keys = (presetSaveAsDialog.checkedKeysByTier["filament"] || []).slice()
-                                var k = Backend.configViewModel.tierModifiedKey("filament", index)
+                                var k = modelData
                                 var at = keys.indexOf(k)
                                 if (checked && at < 0) keys.push(k)
                                 if (!checked && at >= 0) keys.splice(at, 1)
@@ -422,16 +424,16 @@ ApplicationWindow {
             Column {
                 visible: Backend.modifiedPresetTiers().indexOf("printer") >= 0
                 Repeater {
-                    model: Backend.configViewModel ? Backend.configViewModel.tierModifiedCount("printer") : 0
+                    model: presetSaveAsDialog.dirtyKeysByTier["printer"] || []
                     Row {
                         spacing: Theme.spacingMD
                         CxCheckBox {
-                            objectName: "presetSaveAsKeyCheckPrinter"
+                            objectName: "presetSaveAsKeyCheck-printer-" + modelData
                             checked: true
-                            text: Backend.configViewModel ? Backend.configViewModel.tierModifiedKey("printer", index) : ""
+                            text: modelData
                             onCheckedChanged: {
                                 var keys = (presetSaveAsDialog.checkedKeysByTier["printer"] || []).slice()
-                                var k = Backend.configViewModel.tierModifiedKey("printer", index)
+                                var k = modelData
                                 var at = keys.indexOf(k)
                                 if (checked && at < 0) keys.push(k)
                                 if (!checked && at >= 0) keys.splice(at, 1)

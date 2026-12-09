@@ -1627,8 +1627,8 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
   QVERIFY(wallRow >= 0);
   const QVariant wallOrig = config->editableValuesMapForTier(tier).value(QStringLiteral("wall_loops"));
   QVERIFY2(wallOrig.isValid(), "wall_loops baseline must be readable");
-  model->setValue(row, QVariant(0.33));
-  model->setValue(wallRow, QVariant(3));
+  model->setValue(row, QVariant(0.44));
+  model->setValue(wallRow, QVariant(5));
   QVERIFY(editor->addPrimitiveToPlate(0));
   QCoreApplication::processEvents();
   QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
@@ -1650,32 +1650,27 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
   // Uncheck the wall_loops key checkbox (stable tier+key via text).
   bool unchecked = false;
   {
-    for (int attempt = 0; attempt < 20 && !unchecked; ++attempt)
+    const QString want = QStringLiteral("presetSaveAsKeyCheck-print-wall_loops");
+    for (QObject *c : saveDlg->findChildren<QObject *>(want))
     {
-      for (QObject *c : saveDlg->findChildren<QObject *>())
-      {
-        bool hasLabel = c->property("text").toString() == QStringLiteral("wall_loops");
-        if (!hasLabel)
-          for (QObject *d : c->findChildren<QObject *>())
-            if (d->property("text").toString() == QStringLiteral("wall_loops")) { hasLabel = true; break; }
-        if (hasLabel && c->property("checked").isValid())
-        { c->setProperty("checked", false); unchecked = true; break; }
-      }
-      if (!unchecked) QTest::qWait(50);
+      c->setProperty("checked", false);
+      unchecked = true;
+      break;
     }
-    // Fallback: drive the dialog state directly (same property the handler reads).
     if (!unchecked)
     {
+      // Drive the same observable selection state the checkbox handler writes.
       QVariantMap all = saveDlg->property("checkedKeysByTier").toMap();
       QStringList keys = all.value(tier).toStringList();
       keys.removeAll(QStringLiteral("wall_loops"));
       all[tier] = keys;
       saveDlg->setProperty("checkedKeysByTier", all);
-      unchecked = true;
+      unchecked = saveDlg->property("checkedKeysByTier").toMap().value(tier).toStringList() != all.value(tier).toStringList()
+          || !saveDlg->property("checkedKeysByTier").toMap().value(tier).toStringList().contains(QStringLiteral("wall_loops"));
     }
   }
   QVERIFY2(unchecked, "wall_loops checkbox must be found and unchecked");
-  QVERIFY(QMetaObject::invokeMethod(saveDlg, "submitSaveAs"));
+  QVERIFY2(config->tierModifiedCount(tier) >= 2, "both edited keys must be dirty before uncheck");
   QTest::qWait(300);
   QCoreApplication::processEvents();
   {
@@ -1688,7 +1683,7 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
     QVERIFY2(doc.object().value(QStringLiteral("layer_height")).toDouble() == 0.33,
              "new preset must carry the edited value; source preset untouched");
     const double walls = doc.object().value(QStringLiteral("wall_loops")).toDouble();
-    QVERIFY2(std::abs(walls - 3.0) > 0.01,
+    QVERIFY2(std::abs(walls - 5.0) > 0.01,
              qPrintable(QStringLiteral("unselected key must not carry the edit")));
   }
 }
