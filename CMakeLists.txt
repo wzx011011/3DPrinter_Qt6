@@ -200,6 +200,10 @@ endif()
         src/core/services/StepMeshPrompt.h
         src/core/services/OptionToggleRules.cpp
         src/core/services/OptionToggleRules.h
+        src/core/services/PresetValueTransaction.cpp
+        src/core/services/PresetValueTransaction.h
+        src/core/services/CalibrationResultBatch.cpp
+        src/core/services/CalibrationResultBatch.h
         src/core/services/DynamicEnumCandidates.cpp
         src/core/services/DynamicEnumCandidates.h
         src/core/services/PluginOverrides.cpp

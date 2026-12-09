@@ -52,6 +52,33 @@ CxDialog {
         root.calibrationVm.startCalibration()
     }
 
+    // WP3: metadata-driven snapshot of the selected mode's dialog
+    // parameters; rebuilt whenever the mode, the run state or the edited
+    // values change (Q_INVOKABLE reads do not auto-refresh bindings).
+    property var _paramRows: []
+    property string _paramError: ""
+    property string _paramWarning: ""
+    function reloadParams() {
+        var rows = []
+        if (root.calibrationVm && root.calibrationVm.printerPresetWriteSupported) {
+            var n = root.calibrationVm.paramFieldCount()
+            for (var i = 0; i < n; ++i) {
+                var fid = root.calibrationVm.paramFieldId(i)
+                rows.push({
+                    id: fid,
+                    label: root.calibrationVm.paramFieldLabel(i),
+                    unit: root.calibrationVm.paramFieldUnit(i),
+                    decimals: root.calibrationVm.paramFieldDecimals(i),
+                    isChoice: fid === "shaper_type",
+                    isModel: fid === "test_model"
+                })
+            }
+        }
+        _paramRows = rows
+        _paramError = root.calibrationVm ? root.calibrationVm.validateStartParams() : ""
+        _paramWarning = root.calibrationVm ? root.calibrationVm.startParamWarning() : ""
+    }
+
     // Step indicator snapshot, rebuilt on every VM step/run/state change
     // (Q_INVOKABLE step accessors do not auto-refresh bindings).
     property var _stepItems: []
@@ -68,13 +95,27 @@ CxDialog {
         }
         _stepItems = arr
     }
-    onOpened: reloadSteps()
+    onOpened: {
+        // Upstream re-creates the IS/cornering dialog per run; the open
+        // is the per-run boundary that re-seeds dialect defaults.
+        root.calibrationVm.applyDialectDefaults()
+        reloadSteps()
+        reloadParams()
+    }
     Connections {
         target: root.calibrationVm
+        function onSelectionChanged() { root.reloadParams(); root.reloadSteps() }
+        function onCalibrationParamsChanged() { root.reloadParams() }
+        function onCalibrationStartRejected(message) {
+            root.reloadParams()
+            Backend.postError(message, 1)
+        }
+        function onCalibrationStartWarning(message) {
+            Backend.postError(message, 1)
+        }
         function onStepChanged() { root.reloadSteps() }
         function onRunningChanged() { root.reloadSteps() }
         function onProgressChanged() { root.reloadSteps() }
-        function onSelectionChanged() { root.reloadSteps() }
     }
 
     dialogTitle: root.calibrationVm ? root.calibrationVm.selectedTitle : qsTr("校准")
@@ -448,13 +489,15 @@ CxDialog {
         // Defaults come from the selected CalibrationType (Phase 124 hardcoded
         // seeds); the user can override before starting. The edited values flow
         // CalibrationViewModel -> CalibrationService::setCalibParams ->
-        // startSlice. Shown only when idle and a software-sliceable mode is
-        // selected (hardware modes have no sweep range).
+        // startSlice. Shown only when idle and a software-sliceable mode
+        // WITHOUT dialog metadata is selected (hardware modes and the WP3
+        // printer-preset modes have their own sections).
         ColumnLayout {
             Layout.fillWidth: true
             spacing: Theme.spacingMD
             visible: (!root.calibrationVm || !root.calibrationVm.isRunning)
                      && root.calibrationVm && root.calibrationVm.selectedCategory === "slice"
+                     && !root.calibrationVm.printerPresetWriteSupported
 
             Text {
                 text: qsTr("校准范围")
@@ -552,6 +595,183 @@ CxDialog {
             // Reset to defaults: switching away and back to the mode reloads its
             // hardcoded seeds (Phase 124 defaults). The text fields re-bind via
             // the calibStart/calibEnd/calibStep NOTIFY on selectionChanged.
+        }
+
+        // WP3: metadata-driven dialog parameters for the printer-preset
+        // modes (Input Shaping frequency / damping, cornering). Every field,
+        // choice list and validation rule comes from the view model /
+        // service metadata -- zero business logic here (upstream
+        // Input_Shaping_Freq/Damp_Test_Dlg + Cornering_Test_Dlg).
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spacingMD
+            visible: (!root.calibrationVm || !root.calibrationVm.isRunning)
+                     && root.calibrationVm && root.calibrationVm.printerPresetWriteSupported
+
+            Text {
+                text: qsTr("校准参数")
+                color: Theme.textSecondary
+                font.pixelSize: Theme.fontSizeSM
+                font.bold: true
+            }
+
+            Repeater {
+                model: root._paramRows
+
+                delegate: RowLayout {
+                    id: paramRow
+                    required property var modelData
+                    Layout.fillWidth: true
+                    spacing: Theme.spacingMD
+
+                    visible: !paramRow.modelData.isChoice && !paramRow.modelData.isModel
+
+                    Text {
+                        text: paramRow.modelData.label
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeSM
+                        Layout.preferredWidth: 110
+                    }
+
+                    CxTextField {
+                        Layout.fillWidth: true
+                        property real paramValue: root.calibrationVm
+                            ? root.calibrationVm.calibParam(paramRow.modelData.id).valueOf() : 0
+                        text: paramValue.toFixed(paramRow.modelData.decimals)
+                        validator: DoubleValidator {
+                            decimals: 6
+                            notation: DoubleValidator.StandardNotation
+                        }
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeSM
+                        onEditingFinished: {
+                            if (!root.calibrationVm) return
+                            var v = parseFloat(text)
+                            if (!isNaN(v) && root.calibrationVm.setCalibParam(paramRow.modelData.id, v))
+                                text = root.calibrationVm.calibParam(paramRow.modelData.id).valueOf().toFixed(paramRow.modelData.decimals)
+                            else
+                                text = paramValue.toFixed(paramRow.modelData.decimals)
+                            root.reloadParams()
+                        }
+                    }
+
+                    Text {
+                        visible: paramRow.modelData.unit !== ""
+                        text: paramRow.modelData.unit
+                        color: Theme.textTertiary
+                        font.pixelSize: Theme.fontSizeXS
+                        Layout.preferredWidth: 24
+                    }
+                }
+            }
+
+            // Shaper type choice row (dialect-filtered, Disable excluded).
+            RowLayout {
+                visible: root._paramRows.some(function (r) { return r.isChoice })
+                Layout.fillWidth: true
+                spacing: Theme.spacingMD
+
+                Text {
+                    text: qsTr("整形器类型")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSizeSM
+                    Layout.preferredWidth: 110
+                }
+
+                CxComboBox {
+                    Layout.fillWidth: true
+                    model: root.calibrationVm ? root.calibrationVm.shaperTypeChoices() : []
+                    currentIndex: {
+                        var choices = root.calibrationVm ? root.calibrationVm.shaperTypeChoices() : []
+                        var current = root.calibrationVm ? String(root.calibrationVm.calibParam("shaper_type")) : ""
+                        return choices.indexOf(current) >= 0 ? choices.indexOf(current) : 0
+                    }
+                    onActivated: function (i) {
+                        if (!root.calibrationVm) return
+                        var choices = root.calibrationVm.shaperTypeChoices()
+                        if (i >= 0 && i < choices.length)
+                            root.calibrationVm.setCalibParam("shaper_type", choices[i])
+                    }
+                }
+            }
+
+            // Test model radio row (upstream RadioGroup, default = Ringing Tower).
+            RowLayout {
+                visible: root._paramRows.some(function (r) { return r.isModel })
+                Layout.fillWidth: true
+                spacing: Theme.spacingMD
+
+                Text {
+                    text: qsTr("测试模型")
+                    color: Theme.textPrimary
+                    font.pixelSize: Theme.fontSizeSM
+                    Layout.preferredWidth: 110
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spacingLG
+
+                    Repeater {
+                        model: root.calibrationVm ? root.calibrationVm.testModelCount() : 0
+
+                        delegate: RowLayout {
+                            id: modelChoice
+                            required property int index
+                            spacing: 6
+
+                            Rectangle {
+                                width: 16; height: 16; radius: Theme.radiusSM
+                                color: (root.calibrationVm
+                                        && root.calibrationVm.calibParam("test_model") === modelChoice.index)
+                                       ? Theme.accent : "transparent"
+                                border.color: Theme.borderInput
+                                border.width: 1.5
+                                Text {
+                                    anchors.centerIn: parent
+                                    visible: (root.calibrationVm
+                                              && root.calibrationVm.calibParam("test_model") === modelChoice.index)
+                                    text: "✓"
+                                    color: Theme.textOnAccent
+                                    font.pixelSize: Theme.fontSizeSM
+                                    font.bold: true
+                                }
+                            }
+                            Text {
+                                text: root.calibrationVm ? root.calibrationVm.testModelLabel(modelChoice.index) : ""
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontSizeSM
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: if (root.calibrationVm)
+                                    root.calibrationVm.setCalibParam("test_model", modelChoice.index)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live validation + the non-blocking cornering high-value note
+            // (upstream on_start MessageDialogs). Start refuses on error --
+            // the VM guards the same rule.
+            Text {
+                visible: root._paramError !== ""
+                text: root._paramError
+                color: Theme.statusError
+                font.pixelSize: Theme.fontSizeXS
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+            }
+            Text {
+                visible: root._paramWarning !== ""
+                text: root._paramWarning
+                color: Theme.textTertiary
+                font.pixelSize: Theme.fontSizeXS
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+            }
         }
     }
 }

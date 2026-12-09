@@ -563,6 +563,27 @@ public:
   Q_INVOKABLE QHash<QString, QVariant> mergedConfigValues() const;
   Q_INVOKABLE void applyProjectConfig(const QHash<QString, QVariant> &config);
 
+  // -- WP1: upstream Tab::apply_preset_config_values port ------------------
+  /// Write a batch of settings into `tier`'s edited (global) preset through
+  /// the same path as a hand edit (Tab.hpp:440-461, Tab.cpp:1700-1771). The
+  /// whole batch validates first (unknown keys / readonly rows / invalid
+  /// values abort before any state changes); a failed or throwing commit
+  /// restores the pre-batch snapshot. Nothing is saved to disk -- the tier
+  /// only becomes dirty, exactly like a manual edit. Independent of the
+  /// current object/plate scope. Recognized tier aliases: printer/machine,
+  /// filament, print/process; anything else is rejected instead of falling
+  /// back to print. Returns
+  /// {ok: bool, error, key, message, writtenKeys, inactiveKeys} with
+  /// error in none | no_service | unsupported_tier | unknown_key |
+  /// readonly_key | invalid_value | apply_failed. inactiveKeys lists the
+  /// written keys the toggle rules disabled or hid after the recompute
+  /// (D2: the caller surfaces a hint instead of silently no-op values).
+  Q_INVOKABLE QVariantMap applyPresetConfigValues(const QString &tier, const QVariantMap &values);
+  /// Effective value of `key` for `tier` (def defaults merged with the
+  /// tier's edited mapping) -- the read half of the write-back contract,
+  /// e.g. the calibration flow reading gcode_flavor / machine_max_junction_deviation.
+  Q_INVOKABLE QVariant effectiveTierValue(const QString &tier, const QString &key) const;
+
   Q_INVOKABLE QString globalModifiedKey(int index) const;
   Q_INVOKABLE QString globalModifiedCurrentValue(const QString &key) const;
   Q_INVOKABLE QString globalModifiedDefaultValue(const QString &key) const;
@@ -645,6 +666,10 @@ private:
 
   void applyScopeValues();
   void handleOptionValueChanged(const QString &key, const QVariant &value);
+  /// The global-branch tier-map write of handleOptionValueChanged, shared
+  /// with the batch path so both write the mapping identically (upstream
+  /// commit_preset_config_value, Tab.cpp:1674-1686).
+  void commitTierEdit(const QString &tier, const QString &key, const QVariant &value);
   QVariant scopedValueForKey(const QString &key, const QVariant &fallback) const;
   QHash<QString, QVariant> buildScopeValues() const;
   QSet<QString> readonlyKeysForCurrentScope() const;
@@ -750,6 +775,10 @@ private:
   int settingsTargetPlateIndex_ = -1;
   bool applyingScopeValues_ = false;
   bool applyingForcedValues_ = false;
+  /// True while applyPresetConfigValues writes its batch: the per-key
+  /// value-change signal must not re-route into object/plate overrides nor
+  /// re-run the heavy pipeline per key (one convergence pass at the end).
+  bool applyingPresetBatch_ = false;
   /// True while programmatic value writes (reset_invalid_filament repairs,
   /// the input_shaping_type dialect reset) propagate through the models, so
   /// handleOptionValueChanged does not record them as hand edits.

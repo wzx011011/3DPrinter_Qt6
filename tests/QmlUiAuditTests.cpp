@@ -10471,8 +10471,11 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
     QVERIFY2(calibSvc.contains(QStringLiteral("QTemporaryFile")),
              "GATE-01/FEAT-02: CalibrationService must use QTemporaryFile for the tower materialization");
     QString calibSvcNoBundled = calibSvc;
+    // The bundled upstream IS/cornering towers (Plater.cpp:17929-17932 /
+    // 18060-18063 load exactly these three by Calib_Params::test_model).
     calibSvcNoBundled.remove(QStringLiteral("ringing_tower.drc"));
     calibSvcNoBundled.remove(QStringLiteral("SCV-V2.drc"));
+    calibSvcNoBundled.remove(QStringLiteral("fast_tower_test.drc"));
     QVERIFY2(!calibSvcNoBundled.contains(QStringLiteral(".drc")),
              "GATE-01/FEAT-02: CalibrationService must not carry the legacy '.drc' term beyond the bundled upstream IS/cornering towers");
   }

@@ -17,6 +17,19 @@ struct CalibrationStep
     QString description; // Guidance text shown on this step
 };
 
+// One upstream dialog parameter (an editable sweep input) or one result
+// field (a value read from the printed part in the save step). The unit of
+// the cornering result field is resolved by the view model from the printer
+// dialect (mm vs mm/s), so the stored unit may stay empty.
+struct CalibrationField
+{
+    QString id;             // unified storage id (see CalibrationService::calibParam)
+    QString label;          // upstream dialog label
+    QString unit;           // "Hz" / "" ; cornering resolved by the view model
+    double  defaultValue = 0.0;
+    int     decimals = 2;
+};
+
 // A calibration type (e.g. Flow Dynamics, Bed Leveling)
 struct CalibrationType
 {
@@ -46,6 +59,14 @@ struct CalibrationType
     double      freqStartY = 0.0;
     double      freqEndY = 0.0;
     QString     shaperType;
+    // Upstream Calib_Params::test_model (RadioGroup selection, 0-based).
+    int         testModel = 0;
+    // WP2/WP3: dialog parameter + save-step result metadata (calib_dlg.cpp).
+    // Empty paramFields/resultFields = the legacy start/end/step-only modes.
+    QList<CalibrationField> paramFields;
+    QList<CalibrationField> resultFields;
+    bool        writesPrinterPreset = false;
+    QStringList testModelLabels;   // RadioGroup labels, index = test_model value
 };
 
 // Status of a calibration type
@@ -143,6 +164,45 @@ public:
     /// CalibrationType so startCalibration dispatches the edited sweep. No-op
     /// when start/end/step are not finite or the index is out of range.
     Q_INVOKABLE void setCalibRange(int typeIndex, double start, double end, double step);
+
+    // -- WP2/WP3: unified dialog parameter storage + save-step metadata --
+    /// Editable dialog parameter rows of one mode (empty for the legacy
+    /// start/end/step modes). IDs live in the unified storage
+    /// start | end | step | print_numbers | test_model | freq_start_x |
+    /// freq_end_x | freq_start_y | freq_end_y | shaper_type.
+    Q_INVOKABLE int paramFieldCount(int typeIndex) const;
+    Q_INVOKABLE QString paramFieldId(int typeIndex, int i) const;
+    Q_INVOKABLE QString paramFieldLabel(int typeIndex, int i) const;
+    Q_INVOKABLE QString paramFieldUnit(int typeIndex, int i) const;
+    Q_INVOKABLE double paramFieldDefault(int typeIndex, int i) const;
+    Q_INVOKABLE int paramFieldDecimals(int typeIndex, int i) const;
+    /// Save-step result fields read from the printed part (upstream
+    /// CalibrationWizardSavePage inputs). Empty for manual-interpretation
+    /// modes without a preset write.
+    Q_INVOKABLE int resultFieldCount(int typeIndex) const;
+    Q_INVOKABLE QString resultFieldId(int typeIndex, int i) const;
+    Q_INVOKABLE QString resultFieldLabel(int typeIndex, int i) const;
+    Q_INVOKABLE QString resultFieldUnit(int typeIndex, int i) const;
+    Q_INVOKABLE int resultFieldDecimals(int typeIndex, int i) const;
+    /// True when the mode's save step writes the edited printer preset
+    /// (IS frequency / damping, cornering).
+    Q_INVOKABLE bool writesPrinterPreset(int typeIndex) const;
+    /// Test model radio rows (upstream RadioGroup labels, index =
+    /// Calib_Params::test_model) and their default selection.
+    Q_INVOKABLE int testModelCount(int typeIndex) const;
+    Q_INVOKABLE QString testModelLabel(int typeIndex, int i) const;
+    Q_INVOKABLE int testModelDefault(int typeIndex) const;
+    /// Unified parameter storage readback (start / end / step /
+    /// print_numbers / test_model / freq_start_x / freq_end_x /
+    /// freq_start_y / freq_end_y / shaper_type). Invalid QVariant for an
+    /// unknown field or index.
+    Q_INVOKABLE QVariant calibParam(int typeIndex, const QString &fieldId) const;
+    /// Unified parameter storage write. Doubles must be finite; test_model
+    /// must index testModels. Returns false when rejected. Dialect-dependent
+    /// validation (ranges, RRF Y sync, shaper choices) lives in the pure
+    /// CalibrationResultBatch + the view model, which own the printer
+    /// context this service deliberately does not hold.
+    Q_INVOKABLE bool setCalibParam(int typeIndex, const QString &fieldId, const QVariant &value);
 
     // Progress
     int progress() const { return m_progress; }
@@ -246,7 +306,7 @@ private:
     /// calib_VFA:9971, calib_retraction:9930).
     /// Phase 241 (PAGE-03): flowRatePass selects the bundled FlowRate model
     /// (1 = flowrate-test-pass1.3mf coarse, 2 = pass2.3mf fine).
-    static QString towerModelQrcPathForMode(int calibMode, int flowRatePass = 1);
+    static QString towerModelQrcPathForMode(int calibMode, int flowRatePass = 1, int testModel = 0);
     /// Phase 197: extract a bundled qrc tower model to a temp file so
     /// libslic3r's Model::read_from_file (which uses plain filesystem I/O, not
     /// Qt's qrc virtual FS) can load it. Returns the temp file path on success

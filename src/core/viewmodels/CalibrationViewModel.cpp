@@ -1,6 +1,10 @@
 #include "CalibrationViewModel.h"
 #include "../services/CalibrationService.h"
 #include "../services/PresetService.h"
+#include "ConfigViewModel.h"
+#include "../services/CalibrationResultBatch.h"
+#include "../services/DynamicEnumCandidates.h"
+#include "../services/OptionToggleRules.h"
 #include <QDateTime>
 
 CalibrationViewModel::CalibrationViewModel(CalibrationService *service, QObject *parent)
@@ -34,6 +38,12 @@ void CalibrationViewModel::setPresetService(PresetService *service)
     m_presetService = service;
     m_selectedFilamentPreset = service ? service->defaultPresetForCategory(PresetService::FilamentCat) : QString{};
     emit stateChanged();
+}
+
+void CalibrationViewModel::setConfigViewModel(ConfigViewModel *vm)
+{
+    m_configVm = vm;
+    emit calibrationParamsChanged();
 }
 
 // --- Item accessors (delegated to service) ---
@@ -120,6 +130,12 @@ void CalibrationViewModel::selectItem(int index)
 {
     if (m_selectedIndex == index) return;
     m_selectedIndex = index;
+    // A mode switch invalidates the run snapshot, the readings and the
+    // applied state; the sweep defaults re-seed per dialect (upstream
+    // re-creates the dialog per run with fresh defaults).
+    m_lastRunParams = RunParams{};
+    resetPrinterResults();
+    applyDialectDefaults();
     emit selectionChanged();
     emit calibrationParamsChanged();
 }
@@ -243,6 +259,36 @@ void CalibrationViewModel::setHardwareOptions(bool lidar, bool bedLevel, bool vi
 void CalibrationViewModel::startCalibration()
 {
     if (m_selectedIndex < 0) return;
+    // WP3: upstream on_start validates the edited fields before dispatch
+    // (calib_dlg.cpp on_start MessageDialogs); a refusal keeps the wizard
+    // state untouched. The non-blocking cornering note flows to the dialog
+    // while the run proceeds.
+    QString warning;
+    const QString error = validateStartParamsImpl(&warning);
+    if (!error.isEmpty())
+    {
+        emit calibrationStartRejected(error);
+        return;
+    }
+
+    // WP2: snapshot the swept parameters for the save step -- readings
+    // validate against the range this run actually used (plan 5.2 section
+    // 2.4E), never against the possibly re-edited current values.
+    m_lastRunParams.valid = true;
+    m_lastRunParams.modeId = m_service ? m_service->calibTypeId(m_selectedIndex) : QString();
+    m_lastRunParams.freqStartX = m_service ? m_service->calibParam(m_selectedIndex, QStringLiteral("freq_start_x")).toDouble() : 0.0;
+    m_lastRunParams.freqEndX = m_service ? m_service->calibParam(m_selectedIndex, QStringLiteral("freq_end_x")).toDouble() : 0.0;
+    m_lastRunParams.freqStartY = m_service ? m_service->calibParam(m_selectedIndex, QStringLiteral("freq_start_y")).toDouble() : 0.0;
+    m_lastRunParams.freqEndY = m_service ? m_service->calibParam(m_selectedIndex, QStringLiteral("freq_end_y")).toDouble() : 0.0;
+    m_lastRunParams.start = m_service ? m_service->calibTypeStart(m_selectedIndex) : 0.0;
+    m_lastRunParams.end = m_service ? m_service->calibTypeEnd(m_selectedIndex) : 0.0;
+    m_lastRunParams.shaperType = m_service ? m_service->calibParam(m_selectedIndex, QStringLiteral("shaper_type")).toString() : QString();
+    m_lastRunParams.allowedShaperKeys = shaperTypeChoices();
+    resetPrinterResults();
+
+    if (!warning.isEmpty())
+        emit calibrationStartWarning(warning);
+
     // U03: the hardware bits flushed by setHardwareOptions() travel with the
     // start request upstream (Calibration.cpp:333-341); the mock dispatches
     // by mode only, so they remain recorded VM state here.
@@ -323,10 +369,26 @@ void CalibrationViewModel::setCurrentNValue(float v)
     emit calibrationParamsChanged();
 }
 
+float CalibrationViewModel::primaryValueMin() const
+{
+    return isFlowRateSelection() ? 0.5f : 0.0f;
+}
+
+float CalibrationViewModel::primaryValueMax() const
+{
+    return isFlowRateSelection() ? 1.5f : 1.0f;
+}
+
 bool CalibrationViewModel::showParamInputs() const
 {
     const QString id = currentStepId();
     return id.contains(QStringLiteral("cali"));
+}
+
+bool CalibrationViewModel::isFlowRateSelection() const
+{
+    return m_service && m_selectedIndex >= 0
+        && m_service->calibTypeId(m_selectedIndex) == QStringLiteral("flow_rate");
 }
 
 bool CalibrationViewModel::hasCalibrationResult() const
@@ -340,10 +402,39 @@ QString CalibrationViewModel::calibrationResultSummary() const
     if (!hasCalibrationResult())
         return {};
 
+    // B5 fix: the summary follows the mode. Flow Rate keeps its flow ratio
+    // line; the printer-preset modes report their actual sweep and point at
+    // the reading inputs instead of showing a fabricated K.
+    const QString modeId = m_service->calibTypeId(m_selectedIndex);
     if (m_service->calibTypeMode(m_selectedIndex) == CalibrationService::calibModeFlowRate()) {
         return QStringLiteral("Flow ratio = %1, nozzle = %2 mm")
             .arg(m_currentFlowRate, 0, 'f', 3)
             .arg(m_currentNValue, 0, 'f', 2);
+    }
+    if (modeId == QLatin1String("input_shaping_freq")) {
+        CalibrationResultBatch::RunContext ctx = makeRunContext(/*snapshot=*/true);
+        return tr("Frequency sweep: X %1 - %2 Hz, Y %3 - %4 Hz. Read the least-ringing band "
+                  "from the print and enter it below.")
+            .arg(QString::number(qMin(ctx.freqStartX, ctx.freqEndX), 'f', 1),
+                 QString::number(qMax(ctx.freqStartX, ctx.freqEndX), 'f', 1),
+                 QString::number(qMin(ctx.freqStartY, ctx.freqEndY), 'f', 1),
+                 QString::number(qMax(ctx.freqStartY, ctx.freqEndY), 'f', 1));
+    }
+    if (modeId == QLatin1String("input_shaping_damp")) {
+        CalibrationResultBatch::RunContext ctx = makeRunContext(/*snapshot=*/true);
+        return tr("Damping sweep: %1 - %2 at X/Y %3 Hz. Read the cleanest band from the "
+                  "print and enter it below.")
+            .arg(QString::number(qMin(ctx.start, ctx.end), 'f', 3),
+                 QString::number(qMax(ctx.start, ctx.end), 'f', 3),
+                 QString::number(ctx.freqStartX, 'f', 1));
+    }
+    if (modeId == QLatin1String("cornering")) {
+        CalibrationResultBatch::RunContext ctx = makeRunContext(/*snapshot=*/true);
+        return tr("Cornering sweep: %1 - %2 %3. Read the highest clean-corner band from "
+                  "the print and enter it below.")
+            .arg(QString::number(qMin(ctx.start, ctx.end), 'f', 3),
+                 QString::number(qMax(ctx.start, ctx.end), 'f', 3),
+                 CalibrationResultBatch::corneringResultUnit(ctx));
     }
     return QStringLiteral("K = %1, nozzle = %2 mm")
         .arg(m_currentKValue, 0, 'f', 4)
@@ -650,4 +741,457 @@ QString CalibrationViewModel::historyFilamentName(int index) const
     if (id == QStringLiteral("default") && m_presetService)
         return m_presetService->defaultPresetForCategory(PresetService::FilamentCat);
     return id;
+}
+
+// -- WP2/WP3: printer-preset write-back + dialect-aware parameters ----------
+
+CalibrationResultBatch::RunContext CalibrationViewModel::makeRunContext(bool snapshot) const
+{
+    CalibrationResultBatch::RunContext ctx;
+    const int index = m_selectedIndex;
+    ctx.modeId = m_service && index >= 0 ? m_service->calibTypeId(index) : QString();
+    // Printer dialect flags always read live (a flavor / JD switch between
+    // runs changes the cornering dimension and the RRF behavior).
+    if (m_configVm)
+    {
+        const QVariant flavor = m_configVm->effectiveTierValue(QStringLiteral("printer"),
+                                                               QStringLiteral("gcode_flavor"));
+        ctx.reprapFirmware =
+            OptionToggleRules::gcodeFlavorOf([flavor](const QString &key) {
+                return key == QLatin1String("gcode_flavor") ? flavor : QVariant();
+            }) == Slic3r::GCodeFlavor::gcfRepRapFirmware;
+        const QVariant jd = m_configVm->effectiveTierValue(
+            QStringLiteral("printer"), QStringLiteral("machine_max_junction_deviation"));
+        ctx.junctionDeviation = OptionToggleRules::printerUsesJunctionDeviation(
+            [flavor, jd](const QString &key) {
+                if (key == QLatin1String("gcode_flavor")) return flavor;
+                if (key == QLatin1String("machine_max_junction_deviation")) return jd;
+                return QVariant();
+            });
+    }
+
+    if (snapshot && m_lastRunParams.valid)
+    {
+        ctx.freqStartX = m_lastRunParams.freqStartX;
+        ctx.freqEndX = m_lastRunParams.freqEndX;
+        ctx.freqStartY = m_lastRunParams.freqStartY;
+        ctx.freqEndY = m_lastRunParams.freqEndY;
+        ctx.start = m_lastRunParams.start;
+        ctx.end = m_lastRunParams.end;
+        ctx.shaperType = m_lastRunParams.shaperType;
+        ctx.allowedShaperKeys = m_lastRunParams.allowedShaperKeys;
+        return ctx;
+    }
+
+    // Current edited parameters.
+    if (m_service && index >= 0)
+    {
+        ctx.freqStartX = m_service->calibParam(index, QStringLiteral("freq_start_x")).toDouble();
+        ctx.freqEndX = m_service->calibParam(index, QStringLiteral("freq_end_x")).toDouble();
+        ctx.freqStartY = m_service->calibParam(index, QStringLiteral("freq_start_y")).toDouble();
+        ctx.freqEndY = m_service->calibParam(index, QStringLiteral("freq_end_y")).toDouble();
+        ctx.start = m_service->calibTypeStart(index);
+        ctx.end = m_service->calibTypeEnd(index);
+        ctx.shaperType = m_service->calibParam(index, QStringLiteral("shaper_type")).toString();
+        ctx.allowedShaperKeys = shaperTypeChoices();
+    }
+    return ctx;
+}
+
+QString CalibrationViewModel::validateStartParamsImpl(QString *warning) const
+{
+    if (!m_service || m_selectedIndex < 0)
+        return {};
+    return CalibrationResultBatch::validateStartParams(makeRunContext(/*snapshot=*/false), warning);
+}
+
+QString CalibrationViewModel::validateStartParams() const
+{
+    return validateStartParamsImpl(nullptr);
+}
+
+QString CalibrationViewModel::startParamWarning() const
+{
+    QString warning;
+    validateStartParamsImpl(&warning);
+    return warning;
+}
+
+bool CalibrationViewModel::reprapFirmware() const
+{
+    return makeRunContext(/*snapshot=*/false).reprapFirmware;
+}
+
+bool CalibrationViewModel::corneringUsesJunctionDeviation() const
+{
+    return makeRunContext(/*snapshot=*/false).junctionDeviation;
+}
+
+QStringList CalibrationViewModel::shaperTypeChoices() const
+{
+    // Upstream get_shaper_type_values (calib_dlg.cpp:85-114): the dialect
+    // list minus Disable; falls back to the def front ("Default").
+    if (!m_configVm)
+        return {QStringLiteral("Default")};
+    const QVariant flavor = m_configVm->effectiveTierValue(QStringLiteral("printer"),
+                                                           QStringLiteral("gcode_flavor"));
+    const Slic3r::GCodeFlavor flavorEnum = OptionToggleRules::gcodeFlavorOf(
+        [flavor](const QString &key) {
+            return key == QLatin1String("gcode_flavor") ? flavor : QVariant();
+        });
+    QStringList choices;
+    const DynamicEnumCandidates::Candidates allowed = DynamicEnumCandidates::shaperTypes(flavorEnum);
+    for (const QString &key : allowed.values)
+    {
+        if (key == QLatin1String("Disable"))
+            continue;
+        choices.append(key);
+    }
+    if (choices.isEmpty())
+        choices.append(QStringLiteral("Default"));
+    return choices;
+}
+
+QVariant CalibrationViewModel::calibParam(const QString &fieldId) const
+{
+    return m_service && m_selectedIndex >= 0
+               ? m_service->calibParam(m_selectedIndex, fieldId)
+               : QVariant();
+}
+
+bool CalibrationViewModel::setCalibParam(const QString &fieldId, const QVariant &value)
+{
+    if (!m_service || m_selectedIndex < 0)
+        return false;
+    if (!m_service->setCalibParam(m_selectedIndex, fieldId, value))
+        return false;
+    emit calibrationParamsChanged();
+    // RRF uses one frequency range for both axes (calib_dlg.cpp:1254-1264 /
+    // 1464-1469): the dialog hides Y and the storage keeps Y = X.
+    if (reprapFirmware())
+    {
+        if (fieldId == QLatin1String("freq_start_x"))
+            m_service->setCalibParam(m_selectedIndex, QStringLiteral("freq_start_y"), value);
+        else if (fieldId == QLatin1String("freq_end_x"))
+            m_service->setCalibParam(m_selectedIndex, QStringLiteral("freq_end_y"), value);
+    }
+    return true;
+}
+
+int CalibrationViewModel::paramFieldSourceIndex(int i) const
+{
+    if (!m_service || m_selectedIndex < 0 || i < 0)
+        return -1;
+    // RRF: the Y-axis parameter rows hide and follow X upstream
+    // (calib_dlg.cpp:1254-1264 / 1464-1469), so the metadata view skips
+    // them instead of exposing dead fields.
+    int serviceIndex = i;
+    const int total = m_service->paramFieldCount(m_selectedIndex);
+    if (reprapFirmware())
+    {
+        int visible = -1;
+        serviceIndex = -1;
+        for (int scan = 0; scan < total; ++scan)
+        {
+            const QString id = m_service->paramFieldId(m_selectedIndex, scan);
+            if (id.endsWith(QStringLiteral("_y")))
+                continue;
+            ++visible;
+            if (visible == i)
+            {
+                serviceIndex = scan;
+                break;
+            }
+        }
+        if (serviceIndex < 0)
+            return -1;
+    }
+    return serviceIndex < total ? serviceIndex : -1;
+}
+
+int CalibrationViewModel::paramFieldCount() const
+{
+    if (!m_service || m_selectedIndex < 0)
+        return 0;
+    int count = 0;
+    for (int i = 0; paramFieldSourceIndex(i) >= 0; ++i)
+        ++count;
+    return count;
+}
+
+QString CalibrationViewModel::paramFieldId(int i) const
+{
+    const int src = paramFieldSourceIndex(i);
+    return src >= 0 ? m_service->paramFieldId(m_selectedIndex, src) : QString{};
+}
+
+QString CalibrationViewModel::paramFieldLabel(int i) const
+{
+    const int src = paramFieldSourceIndex(i);
+    return src >= 0 ? m_service->paramFieldLabel(m_selectedIndex, src) : QString{};
+}
+
+QString CalibrationViewModel::paramFieldUnit(int i) const
+{
+    const int src = paramFieldSourceIndex(i);
+    return src >= 0 ? m_service->paramFieldUnit(m_selectedIndex, src) : QString{};
+}
+
+double CalibrationViewModel::paramFieldDefault(int i) const
+{
+    const int src = paramFieldSourceIndex(i);
+    return src >= 0 ? m_service->paramFieldDefault(m_selectedIndex, src) : 0.0;
+}
+
+int CalibrationViewModel::paramFieldDecimals(int i) const
+{
+    const int src = paramFieldSourceIndex(i);
+    return src >= 0 ? m_service->paramFieldDecimals(m_selectedIndex, src) : 2;
+}
+
+int CalibrationViewModel::testModelCount() const
+{
+    return m_service && m_selectedIndex >= 0 ? m_service->testModelCount(m_selectedIndex) : 0;
+}
+
+QString CalibrationViewModel::testModelLabel(int i) const
+{
+    return m_service && m_selectedIndex >= 0 ? m_service->testModelLabel(m_selectedIndex, i) : QString{};
+}
+
+void CalibrationViewModel::applyDialectDefaults()
+{
+    if (!m_service || m_selectedIndex < 0)
+        return;
+    if (m_service->calibTypeId(m_selectedIndex) != QLatin1String("cornering"))
+        return;
+    // Upstream re-creates Cornering_Test_Dlg per run and seeds the sweep by
+    // dimension at open (calib_dlg.cpp:1622-1636): JD 0.000 -> 0.250 mm,
+    // else 1.0 -> 15.0 mm/s. The selection is the per-run boundary here --
+    // edits made while the mode is selected persist until it is left.
+    const bool jd = corneringUsesJunctionDeviation();
+    m_service->setCalibRange(m_selectedIndex, jd ? 0.0 : 1.0, jd ? 0.25 : 15.0,
+                             m_service->calibTypeStep(m_selectedIndex));
+}
+
+bool CalibrationViewModel::hasRunSnapshot() const
+{
+    return m_lastRunParams.valid && m_service && m_selectedIndex >= 0
+        && m_service->calibTypeId(m_selectedIndex) == m_lastRunParams.modeId;
+}
+
+void CalibrationViewModel::resetPrinterResults()
+{
+    if (m_printerResults.isEmpty() && !m_printerResultApplied && m_printerInactiveKeys.isEmpty())
+        return;
+    m_printerResults.clear();
+    m_printerResultApplied = false;
+    m_printerInactiveKeys.clear();
+    emit calibrationParamsChanged();
+}
+
+bool CalibrationViewModel::printerPresetWriteSupported() const
+{
+    return m_service && m_selectedIndex >= 0 && m_service->writesPrinterPreset(m_selectedIndex);
+}
+
+bool CalibrationViewModel::filamentPresetSaveSupported() const
+{
+    if (!m_service || m_selectedIndex < 0)
+        return false;
+    const int mode = m_service->calibTypeMode(m_selectedIndex);
+    return mode == CalibrationService::calibModePaLine()
+        || mode == CalibrationService::calibModePaPattern()
+        || mode == CalibrationService::calibModePaTower()
+        || mode == CalibrationService::calibModeFlowRate();
+}
+
+bool CalibrationViewModel::printerResultReady() const
+{
+    return printerPresetWriteSupported() && hasCalibrationResult();
+}
+
+bool CalibrationViewModel::printerResultApplied() const
+{
+    // The written keys stay "applied" only while the printer tier is dirty;
+    // after a successful save the dirty state clears and the section folds.
+    return m_printerResultApplied && m_configVm && m_configVm->isPrinterPresetDirty();
+}
+
+QString CalibrationViewModel::printerPresetTarget() const
+{
+    return m_configVm ? m_configVm->currentPrinterPreset() : QString();
+}
+
+QString CalibrationViewModel::printerApplyMessage() const
+{
+    if (m_printerInactiveKeys.isEmpty())
+        return QString();
+    // D2: one generic hint -- the conditions live in the toggle rules, the
+    // UI must not duplicate them.
+    return tr("The following settings are currently disabled in the printer preset: %1.\n"
+              "Enable their prerequisites under Printer settings -> Motion ability.")
+        .arg(m_printerInactiveKeys.join(QStringLiteral(", ")));
+}
+
+int CalibrationViewModel::printerResultSourceIndex(int i) const
+{
+    if (!m_service || m_selectedIndex < 0 || i < 0)
+        return -1;
+    // RRF keeps one result field per axis pair: Y rides X upstream
+    // (calib_dlg.cpp:1254-1264 / 1464-1469), so the *_y fields are omitted
+    // by id -- modes without axis pairs (cornering) are untouched.
+    const bool rrf = reprapFirmware();
+    int visible = -1;
+    const int total = m_service->resultFieldCount(m_selectedIndex);
+    for (int scan = 0; scan < total; ++scan)
+    {
+        if (rrf && m_service->resultFieldId(m_selectedIndex, scan).endsWith(QStringLiteral("_y")))
+            continue;
+        ++visible;
+        if (visible == i)
+            return scan;
+    }
+    return -1;
+}
+
+int CalibrationViewModel::printerResultFieldCount() const
+{
+    if (!printerResultReady())
+        return 0;
+    int count = 0;
+    for (int i = 0; printerResultSourceIndex(i) >= 0; ++i)
+        ++count;
+    return count;
+}
+
+QString CalibrationViewModel::printerResultFieldId(int i) const
+{
+    const int src = printerResultSourceIndex(i);
+    return src >= 0 ? m_service->resultFieldId(m_selectedIndex, src) : QString{};
+}
+
+QString CalibrationViewModel::printerResultFieldLabel(int i) const
+{
+    const int src = printerResultSourceIndex(i);
+    return src >= 0 ? m_service->resultFieldLabel(m_selectedIndex, src) : QString{};
+}
+
+QString CalibrationViewModel::printerResultFieldUnit(int i) const
+{
+    const int src = printerResultSourceIndex(i);
+    if (src < 0)
+        return QString{};
+    if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("cornering"))
+        return CalibrationResultBatch::corneringResultUnit(makeRunContext(/*snapshot=*/true));
+    return m_service->resultFieldUnit(m_selectedIndex, src);
+}
+
+int CalibrationViewModel::printerResultFieldDecimals(int i) const
+{
+    const int src = printerResultSourceIndex(i);
+    return src >= 0 ? m_service->resultFieldDecimals(m_selectedIndex, src) : 2;
+}
+
+double CalibrationViewModel::printerResultValue(const QString &fieldId) const
+{
+    return m_printerResults.value(fieldId, 0.0).toDouble();
+}
+
+void CalibrationViewModel::setPrinterResultValue(const QString &fieldId, double v)
+{
+    m_printerResults.insert(fieldId, v);
+    emit calibrationParamsChanged();
+}
+
+QString CalibrationViewModel::printerResultFieldError(const QString &fieldId) const
+{
+    // Same pure validator the apply path runs -- a field can never display
+    // valid and be rejected at apply time.
+    if (!printerResultReady() || !hasRunSnapshot())
+        return QString();
+    const CalibrationResultBatch::Verdict verdict = CalibrationResultBatch::validateReading(
+        makeRunContext(/*snapshot=*/true), fieldId, printerResultValue(fieldId));
+    return verdict.ok ? QString() : verdict.message;
+}
+
+QVariantMap CalibrationViewModel::applyPrinterResultToPreset()
+{
+    QVariantMap out;
+    out.insert(QStringLiteral("ok"), false);
+    out.insert(QStringLiteral("error"), QStringLiteral("none"));
+    if (!printerResultReady() || !m_configVm)
+    {
+        out.insert(QStringLiteral("error"), QStringLiteral("no_service"));
+        out.insert(QStringLiteral("message"), tr("The printer preset write-back is unavailable."));
+        return out;
+    }
+    if (!hasRunSnapshot())
+    {
+        out.insert(QStringLiteral("error"), QStringLiteral("invalid_value"));
+        out.insert(QStringLiteral("message"),
+                   tr("Run the calibration first; readings validate against the swept range."));
+        return out;
+    }
+
+    const CalibrationResultBatch::RunContext ctx = makeRunContext(/*snapshot=*/true);
+    QVector<CalibrationResultBatch::Reading> readings;
+    for (int i = 0; i < printerResultFieldCount(); ++i)
+    {
+        const QString id = printerResultFieldId(i);
+        readings.append({id, printerResultValue(id)});
+        const CalibrationResultBatch::Verdict verdict =
+            CalibrationResultBatch::validateReading(ctx, id, readings.last().value);
+        if (!verdict.ok)
+        {
+            out.insert(QStringLiteral("error"), QStringLiteral("invalid_value"));
+            out.insert(QStringLiteral("key"), id);
+            out.insert(QStringLiteral("message"), verdict.message);
+            return out;
+        }
+    }
+
+    const QVariantMap batch = CalibrationResultBatch::buildBatch(ctx, readings);
+    if (batch.isEmpty())
+    {
+        out.insert(QStringLiteral("error"), QStringLiteral("invalid_value"));
+        out.insert(QStringLiteral("message"), tr("No writable values for this mode."));
+        return out;
+    }
+
+    const QVariantMap applied = m_configVm->applyPresetConfigValues(QStringLiteral("printer"), batch);
+    if (!applied.value(QStringLiteral("ok")).toBool())
+    {
+        // Validation / apply failures surface the same codes the transaction
+        // layer produced; nothing was written.
+        return applied;
+    }
+
+    m_printerResultApplied = true;
+    m_printerInactiveKeys = applied.value(QStringLiteral("inactiveKeys")).toStringList();
+
+    // Upstream wizard saves also append a history entry.
+    m_service->addHistoryEntry(
+        m_service->calibTypeName(m_selectedIndex),
+        m_configVm->currentPrinterPreset(),
+        0.0f,
+        m_currentNValue,
+        QDateTime::currentDateTime().toString(Qt::ISODate),
+        false,
+        QStringLiteral("printer preset updated (%1)").arg(batch.keys().join(QStringLiteral(", "))),
+        0.0f);
+
+    out.insert(QStringLiteral("ok"), true);
+    out.insert(QStringLiteral("writtenKeys"), applied.value(QStringLiteral("writtenKeys")));
+    out.insert(QStringLiteral("inactiveKeys"), m_printerInactiveKeys);
+    emit calibrationParamsChanged();
+    return out;
+}
+
+bool CalibrationViewModel::savePrinterPreset()
+{
+    // The only disk path is the standard preset save: a user preset is
+    // overwritten, a read-only preset routes to saveAsRequired (the
+    // SavePresetDialog flow).
+    return m_configVm && m_configVm->requestSavePresetForTier(QStringLiteral("printer"));
 }

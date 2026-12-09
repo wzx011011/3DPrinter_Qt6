@@ -416,6 +416,26 @@ void CalibrationService::initCalibrationCatalog()
     inputShapingFreq.freqEndX = 110.0;
     inputShapingFreq.freqStartY = 15.0;
     inputShapingFreq.freqEndY = 110.0;
+    // WP3: upstream dialog metadata (Input_Shaping_Freq_Test_Dlg,
+    // calib_dlg.cpp:1178-1354). The damping factor rides the unified "start"
+    // storage (m_params.start upstream); the shaper choices are filtered by
+    // the printer dialect in the view model (get_shaper_type_values,
+    // calib_dlg.cpp:85-114).
+    inputShapingFreq.testModelLabels = {tr("Ringing Tower"), tr("Fast Tower")};
+    inputShapingFreq.writesPrinterPreset = true;
+    inputShapingFreq.paramFields = {
+        {QStringLiteral("test_model"), tr("Test model"), QString(), 0, 0},
+        {QStringLiteral("shaper_type"), tr("Shaper type"), QString(), 0, 0},
+        {QStringLiteral("freq_start_x"), tr("X start"), tr("Hz"), 15.0, 0},
+        {QStringLiteral("freq_end_x"), tr("X end"), tr("Hz"), 110.0, 0},
+        {QStringLiteral("freq_start_y"), tr("Y start"), tr("Hz"), 15.0, 0},
+        {QStringLiteral("freq_end_y"), tr("Y end"), tr("Hz"), 110.0, 0},
+        {QStringLiteral("start"), tr("Damp"), QString(), 0.15, 3},
+    };
+    inputShapingFreq.resultFields = {
+        {QStringLiteral("result_freq_x"), tr("X frequency"), tr("Hz"), 0.0, 2},
+        {QStringLiteral("result_freq_y"), tr("Y frequency"), tr("Hz"), 0.0, 2},
+    };
     inputShapingFreq.steps = {
         {"start",  tr("Introduction"), tr("Learn when to use the input shaping frequency test.")},
         {"preset", tr("Select Parameters"), tr("Choose the frequency sweep range.")},
@@ -448,6 +468,23 @@ void CalibrationService::initCalibrationCatalog()
     inputShapingDamp.freqEndX = 30.0;
     inputShapingDamp.freqStartY = 30.0;
     inputShapingDamp.freqEndY = 30.0;
+    // WP3: upstream dialog metadata (Input_Shaping_Damp_Test_Dlg,
+    // calib_dlg.cpp:1383-1554): fixed per-axis frequency inputs (one text
+    // field per axis feeding freqStartX/Y) plus the damping sweep.
+    inputShapingDamp.testModelLabels = {tr("Ringing Tower"), tr("Fast Tower")};
+    inputShapingDamp.writesPrinterPreset = true;
+    inputShapingDamp.paramFields = {
+        {QStringLiteral("test_model"), tr("Test model"), QString(), 0, 0},
+        {QStringLiteral("shaper_type"), tr("Shaper type"), QString(), 0, 0},
+        {QStringLiteral("freq_start_x"), tr("X frequency"), tr("Hz"), 30.0, 0},
+        {QStringLiteral("freq_start_y"), tr("Y frequency"), tr("Hz"), 30.0, 0},
+        {QStringLiteral("start"), tr("Damping start"), QString(), 0.0, 3},
+        {QStringLiteral("end"), tr("Damping end"), QString(), 0.40, 3},
+    };
+    inputShapingDamp.resultFields = {
+        {QStringLiteral("result_damp_x"), tr("X damping"), QString(), 0.0, 3},
+        {QStringLiteral("result_damp_y"), tr("Y damping"), QString(), 0.0, 3},
+    };
     inputShapingDamp.steps = {
         {"start",  tr("Introduction"), tr("Learn when to use the input shaping damping test.")},
         {"preset", tr("Select Parameters"), tr("Choose the frequency and damping range.")},
@@ -477,6 +514,22 @@ void CalibrationService::initCalibrationCatalog()
     cornering.calibStart = 0.0;
     cornering.calibEnd = 0.25;
     cornering.calibStep = 0.0;
+    // WP3: upstream dialog metadata (Cornering_Test_Dlg, calib_dlg.cpp:
+    // 1584-1768). The sweep dimension (junction deviation mm vs classic jerk
+    // mm/s) and the range defaults are re-seeded by the view model from the
+    // printer dialect at selection (RadioGroup default index 0 = Ringing
+    // Tower, calib_dlg.cpp:1598 + Widgets/RadioGroup.cpp). The result unit
+    // is resolved the same way by the view model.
+    cornering.testModelLabels = {tr("Ringing Tower"), tr("Fast Tower"), tr("SCV-V2")};
+    cornering.writesPrinterPreset = true;
+    cornering.paramFields = {
+        {QStringLiteral("test_model"), tr("Test model"), QString(), 0, 0},
+        {QStringLiteral("start"), tr("Start"), QString(), 0.0, 3},
+        {QStringLiteral("end"), tr("End"), QString(), 0.25, 3},
+    };
+    cornering.resultFields = {
+        {QStringLiteral("result_cornering"), tr("Cornering limit"), QString(), 0.0, 3},
+    };
     cornering.steps = {
         {"start",  tr("Introduction"), tr("Learn when to use the cornering test.")},
         {"preset", tr("Select Parameters"), tr("Choose the cornering sweep range.")},
@@ -598,6 +651,181 @@ void CalibrationService::setCalibRange(int typeIndex, double start, double end, 
     calibType.calibStep = step;
     qDebug("[Calib] range override type='%s' start=%.4f end=%.4f step=%.4f",
            calibType.id.toUtf8().constData(), start, end, step);
+}
+
+// -- WP2/WP3: unified parameter storage + save-step metadata ----------------
+
+QVariant CalibrationService::calibParam(int typeIndex, const QString &fieldId) const
+{
+    if (typeIndex < 0 || typeIndex >= m_calibTypes.size())
+        return {};
+    const CalibrationType &t = m_calibTypes[typeIndex];
+    if (fieldId == QLatin1String("start")) return t.calibStart;
+    if (fieldId == QLatin1String("end")) return t.calibEnd;
+    if (fieldId == QLatin1String("step")) return t.calibStep;
+    if (fieldId == QLatin1String("print_numbers")) return t.printNumbers;
+    if (fieldId == QLatin1String("test_model")) return t.testModel;
+    if (fieldId == QLatin1String("freq_start_x")) return t.freqStartX;
+    if (fieldId == QLatin1String("freq_end_x")) return t.freqEndX;
+    if (fieldId == QLatin1String("freq_start_y")) return t.freqStartY;
+    if (fieldId == QLatin1String("freq_end_y")) return t.freqEndY;
+    if (fieldId == QLatin1String("shaper_type")) return t.shaperType;
+    return {};
+}
+
+bool CalibrationService::setCalibParam(int typeIndex, const QString &fieldId, const QVariant &value)
+{
+    if (typeIndex < 0 || typeIndex >= m_calibTypes.size())
+        return false;
+    CalibrationType &t = m_calibTypes[typeIndex];
+    if (fieldId == QLatin1String("start") || fieldId == QLatin1String("end")
+        || fieldId == QLatin1String("step")
+        || fieldId == QLatin1String("freq_start_x") || fieldId == QLatin1String("freq_end_x")
+        || fieldId == QLatin1String("freq_start_y") || fieldId == QLatin1String("freq_end_y"))
+    {
+        bool ok = false;
+        const double v = value.toDouble(&ok);
+        if (!ok || !std::isfinite(v))
+            return false;
+        if (fieldId == QLatin1String("start")) t.calibStart = v;
+        else if (fieldId == QLatin1String("end")) t.calibEnd = v;
+        else if (fieldId == QLatin1String("step")) t.calibStep = v;
+        else if (fieldId == QLatin1String("freq_start_x")) t.freqStartX = v;
+        else if (fieldId == QLatin1String("freq_end_x")) t.freqEndX = v;
+        else if (fieldId == QLatin1String("freq_start_y")) t.freqStartY = v;
+        else t.freqEndY = v;
+        return true;
+    }
+    if (fieldId == QLatin1String("print_numbers"))
+    {
+        t.printNumbers = value.toBool();
+        return true;
+    }
+    if (fieldId == QLatin1String("test_model"))
+    {
+        bool ok = false;
+        const int v = value.toInt(&ok);
+        if (!ok || v < 0 || v >= qMax(1, t.testModelLabels.size()))
+            return false;
+        t.testModel = v;
+        return true;
+    }
+    if (fieldId == QLatin1String("shaper_type"))
+    {
+        // Dialect membership is validated by the view model (it owns the
+        // printer context); the service stores the chosen enum_values key.
+        t.shaperType = value.toString();
+        return true;
+    }
+    return false;
+}
+
+int CalibrationService::paramFieldCount(int typeIndex) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size()) ? m_calibTypes[typeIndex].paramFields.size() : 0;
+}
+
+QString CalibrationService::paramFieldId(int typeIndex, int i) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size() && i >= 0
+            && i < m_calibTypes[typeIndex].paramFields.size())
+               ? m_calibTypes[typeIndex].paramFields[i].id
+               : QString{};
+}
+
+QString CalibrationService::paramFieldLabel(int typeIndex, int i) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size() && i >= 0
+            && i < m_calibTypes[typeIndex].paramFields.size())
+               ? m_calibTypes[typeIndex].paramFields[i].label
+               : QString{};
+}
+
+QString CalibrationService::paramFieldUnit(int typeIndex, int i) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size() && i >= 0
+            && i < m_calibTypes[typeIndex].paramFields.size())
+               ? m_calibTypes[typeIndex].paramFields[i].unit
+               : QString{};
+}
+
+double CalibrationService::paramFieldDefault(int typeIndex, int i) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size() && i >= 0
+            && i < m_calibTypes[typeIndex].paramFields.size())
+               ? m_calibTypes[typeIndex].paramFields[i].defaultValue
+               : 0.0;
+}
+
+int CalibrationService::paramFieldDecimals(int typeIndex, int i) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size() && i >= 0
+            && i < m_calibTypes[typeIndex].paramFields.size())
+               ? m_calibTypes[typeIndex].paramFields[i].decimals
+               : 2;
+}
+
+int CalibrationService::resultFieldCount(int typeIndex) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size()) ? m_calibTypes[typeIndex].resultFields.size() : 0;
+}
+
+QString CalibrationService::resultFieldId(int typeIndex, int i) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size() && i >= 0
+            && i < m_calibTypes[typeIndex].resultFields.size())
+               ? m_calibTypes[typeIndex].resultFields[i].id
+               : QString{};
+}
+
+QString CalibrationService::resultFieldLabel(int typeIndex, int i) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size() && i >= 0
+            && i < m_calibTypes[typeIndex].resultFields.size())
+               ? m_calibTypes[typeIndex].resultFields[i].label
+               : QString{};
+}
+
+QString CalibrationService::resultFieldUnit(int typeIndex, int i) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size() && i >= 0
+            && i < m_calibTypes[typeIndex].resultFields.size())
+               ? m_calibTypes[typeIndex].resultFields[i].unit
+               : QString{};
+}
+
+int CalibrationService::resultFieldDecimals(int typeIndex, int i) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size() && i >= 0
+            && i < m_calibTypes[typeIndex].resultFields.size())
+               ? m_calibTypes[typeIndex].resultFields[i].decimals
+               : 2;
+}
+
+bool CalibrationService::writesPrinterPreset(int typeIndex) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size()) ? m_calibTypes[typeIndex].writesPrinterPreset : false;
+}
+
+int CalibrationService::testModelCount(int typeIndex) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size()) ? m_calibTypes[typeIndex].testModelLabels.size() : 0;
+}
+
+QString CalibrationService::testModelLabel(int typeIndex, int i) const
+{
+    return (typeIndex >= 0 && typeIndex < m_calibTypes.size() && i >= 0
+            && i < m_calibTypes[typeIndex].testModelLabels.size())
+               ? m_calibTypes[typeIndex].testModelLabels[i]
+               : QString{};
+}
+
+int CalibrationService::testModelDefault(int typeIndex) const
+{
+    // RadioGroup default selection 0 (Widgets/RadioGroup.cpp m_selectedIndex(0)):
+    // Ringing Tower for every mode that carries test models.
+    Q_UNUSED(typeIndex);
+    return 0;
 }
 
 // --- Step accessors ---
@@ -723,6 +951,9 @@ void CalibrationService::startCalibration(int itemIndex)
     // We never construct CalibPressureAdvanceLine directly (its only construction site is inside
     // do_export, needing a live GCode engine).
     const auto &calibType = m_calibTypes[itemIndex];
+    // WP3: the selected test model travels to the slice (upstream
+    // Calib_Params::test_model picks the tower model at add_model time).
+    const int testModel = calibType.testModel;
     qDebug("[Calib] starting real calibration: %s", calibType.id.toUtf8().constData());
 
     if (m_sliceService) {
@@ -761,7 +992,7 @@ void CalibrationService::startCalibration(int itemIndex)
             // setCalibParams/startSlice to onCalibTowerLoadFinished. When
             // ProjectService is unavailable or extraction fails, fall
             // back to the legacy cloneCurrentPlateModel() geometry path.
-            const QString towerQrc = towerModelQrcPathForMode(calibType.calibMode, m_flowRatePass);
+            const QString towerQrc = towerModelQrcPathForMode(calibType.calibMode, m_flowRatePass, testModel);
             if (m_projectService && !towerQrc.isEmpty()) {
                 const QString towerTempPath = extractQrcToTempFile(towerQrc);
                 if (!towerTempPath.isEmpty()) {
@@ -773,6 +1004,7 @@ void CalibrationService::startCalibration(int itemIndex)
                             [this, mode = calibType.calibMode, start = calibType.calibStart,
                              end = calibType.calibEnd, step = calibType.calibStep,
                              printNumbers = calibType.printNumbers, projectName,
+                             testModel = calibType.testModel,
                              freqStartX = calibType.freqStartX, freqEndX = calibType.freqEndX,
                              freqStartY = calibType.freqStartY, freqEndY = calibType.freqEndY,
                              shaperType = calibType.shaperType]
@@ -789,7 +1021,7 @@ void CalibrationService::startCalibration(int itemIndex)
                             emit calibrationFinished(false);
                             return;
                         }
-                        m_sliceService->setCalibParams(mode, start, end, step, printNumbers, 0,
+                        m_sliceService->setCalibParams(mode, start, end, step, printNumbers, testModel,
                                                        freqStartX, freqEndX, freqStartY, freqEndY,
                                                        shaperType);
                         m_sliceService->startSlice(projectName);
@@ -807,7 +1039,7 @@ void CalibrationService::startCalibration(int itemIndex)
             if (!dispatchedRealSlice) {
                 // Legacy / fallback path: slice the current-plate geometry as-is.
                 m_sliceService->setCalibParams(calibType.calibMode, calibType.calibStart, calibType.calibEnd,
-                                               calibType.calibStep, calibType.printNumbers, 0,
+                                               calibType.calibStep, calibType.printNumbers, testModel,
                                                calibType.freqStartX, calibType.freqEndX,
                                                calibType.freqStartY, calibType.freqEndY,
                                                calibType.shaperType);
@@ -1315,7 +1547,7 @@ void CalibrationService::setProjectService(ProjectService *project)
 // intentionally have no tower model here: their geometry is generated by the
 // slicing engine / CalibPressureAdvancePattern, so those modes keep using the
 // current-plate geometry / the generation path.
-QString CalibrationService::towerModelQrcPathForMode(int calibMode, int flowRatePass)
+QString CalibrationService::towerModelQrcPathForMode(int calibMode, int flowRatePass, int testModel)
 {
     switch (calibMode) {
         // v5.16 (CIRC-02): symbolic cases — the old ints 6/7/8/9 predate the
@@ -1327,13 +1559,20 @@ QString CalibrationService::towerModelQrcPathForMode(int calibMode, int flowRate
         // Phase 241 (PAGE-03): PA Tower uses the upstream tower-with-seam
         // model; the engine sweeps PA per layer (GCode.cpp:3721).
         case kCalibModePA_Tower: return QStringLiteral(":/qml/assets/calib/tower_with_seam.stl");
-        // Input shaping uses the ringing tower (upstream Plater::
-        // calib_input_shaping_freq/damp load ringing_tower.drc for
-        // test_model 0); Cornering uses the dedicated SCV-V2 model
-        // (Plater::Calib_Cornering test_model 2).
+        // WP3: the test model picks the tower like upstream add_model --
+        // input shaping: ringing_tower.drc for test_model < 1, else
+        // fast_tower_test.drc (Plater.cpp:17929-17932); cornering: 0 =
+        // ringing_tower.drc, 1 = fast_tower_test.drc, 2 = SCV-V2.drc
+        // (Plater.cpp:18060-18063). The SCV-V2 default is dropped per the
+        // upstream RadioGroup default (index 0 = Ringing Tower).
         case kCalibModeISFreq:
-        case kCalibModeISDamp: return QStringLiteral(":/qml/assets/calib/ringing_tower.drc");
-        case kCalibModeCornering: return QStringLiteral(":/qml/assets/calib/SCV-V2.drc");
+        case kCalibModeISDamp:
+            return testModel < 1 ? QStringLiteral(":/qml/assets/calib/ringing_tower.drc")
+                                 : QStringLiteral(":/qml/assets/calib/fast_tower_test.drc");
+        case kCalibModeCornering:
+            return testModel == 0 ? QStringLiteral(":/qml/assets/calib/ringing_tower.drc")
+                 : testModel == 1 ? QStringLiteral(":/qml/assets/calib/fast_tower_test.drc")
+                                  : QStringLiteral(":/qml/assets/calib/SCV-V2.drc");
         // Phase 241 (PAGE-03): Flow Rate two-pass flow — pass1 coarse /
         // pass2 fine (upstream Plater.cpp:9784-9791 loads
         // flowrate-test-pass1.3mf / flowrate-test-pass2.3mf).

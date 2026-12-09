@@ -1003,4 +1003,54 @@ Result filamentToggles(const Context &ctx)
   return result;
 }
 
+Slic3r::GCodeFlavor gcodeFlavorOf(const Lookup &printerValues)
+{
+  using Slic3r::GCodeFlavor;
+  GCodeFlavor flavor = GCodeFlavor::gcfMarlinLegacy; // def default (index 0)
+  if (!printerValues)
+    return flavor;
+  QVariant v = printerValues(QStringLiteral("gcode_flavor"));
+  if (v.typeId() == QMetaType::QVariantList || v.typeId() == QMetaType::QStringList)
+  {
+    const QVariantList list = v.toList();
+    v = list.isEmpty() ? QVariant() : list.first();
+  }
+  if (v.typeId() == QMetaType::QString)
+  {
+    // The def enum_values key form ("marlin" / "klipper" / ...); the engine
+    // keys map is the single source for key -> enum.
+    const auto &keyMap = Slic3r::ConfigOptionEnum<GCodeFlavor>::get_enum_values();
+    const auto it = keyMap.find(v.toString().toStdString());
+    if (it != keyMap.end())
+      flavor = static_cast<GCodeFlavor>(it->second);
+    return flavor;
+  }
+  bool ok = false;
+  const int numeric = v.toInt(&ok);
+  if (ok)
+    flavor = static_cast<GCodeFlavor>(numeric);
+  return flavor;
+}
+
+bool printerUsesJunctionDeviation(const Lookup &printerValues)
+{
+  // Plater.cpp:1403-1416 has_junction_deviation: Marlin firmware dialect and
+  // a nonzero first machine_max_junction_deviation entry.
+  if (!printerValues)
+    return false;
+  if (gcodeFlavorOf(printerValues) != Slic3r::GCodeFlavor::gcfMarlinFirmware)
+    return false;
+  QVariant jd = printerValues(QStringLiteral("machine_max_junction_deviation"));
+  if (jd.typeId() == QMetaType::QVariantList || jd.typeId() == QMetaType::QStringList)
+  {
+    const QVariantList list = jd.toList();
+    jd = list.isEmpty() ? QVariant() : list.first();
+  }
+  if (!jd.isValid())
+    return false;
+  bool ok = false;
+  const double first = jd.toDouble(&ok);
+  return ok && first > 0.0;
+}
+
 } // namespace OptionToggleRules

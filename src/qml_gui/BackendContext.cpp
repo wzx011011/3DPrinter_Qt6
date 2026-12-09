@@ -511,6 +511,9 @@ BackendContext::BackendContext(QObject *parent)
   projectViewModel_->setPresetsFingerprint(presetsFingerprintOf());
   calibrationViewModel_ = new CalibrationViewModel(calibrationService_, this);
   calibrationViewModel_->setPresetService(presetService_);
+  // WP2: the calibration write-back reads the printer dialect and writes
+  // the edited printer preset through the config view model.
+  calibrationViewModel_->setConfigViewModel(configViewModel_);
   multiMachineViewModel_ = new MultiMachineViewModel(this);
   // Phase 201 (v5.6 AMS Architecture Cleanup): mock data + persistence for
   // AMSSettingsDialog. Data source stays mock; persistence is local QSettings.

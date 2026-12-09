@@ -2,9 +2,14 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QVariantMap>
 
 class CalibrationService;
+class ConfigViewModel;
 class PresetService;
+namespace CalibrationResultBatch {
+struct RunContext;
+}
 
 class CalibrationViewModel : public QObject
 {
@@ -33,6 +38,13 @@ class CalibrationViewModel : public QObject
     Q_PROPERTY(float currentFlowRate READ currentFlowRate WRITE setCurrentFlowRate NOTIFY calibrationParamsChanged)
     /// N 值参数（对齐上游 CalibrationWizardCaliPage N-value / nozzle diameter input）
     Q_PROPERTY(float currentNValue READ currentNValue WRITE setCurrentNValue NOTIFY calibrationParamsChanged)
+    /// WP3: the result-adjustment bounds per selected mode, so the page does
+    /// not carry hardcoded K / flow ranges (flow ratio 0.5 - 1.5, PA
+    /// K-value 0 - 1, nozzle 0.10 - 2.00 mm).
+    Q_PROPERTY(float primaryValueMin READ primaryValueMin NOTIFY calibrationParamsChanged)
+    Q_PROPERTY(float primaryValueMax READ primaryValueMax NOTIFY calibrationParamsChanged)
+    Q_PROPERTY(float nozzleValueMin READ nozzleValueMin NOTIFY calibrationParamsChanged)
+    Q_PROPERTY(float nozzleValueMax READ nozzleValueMax NOTIFY calibrationParamsChanged)
     /// 当前步骤是否为校准/精调步骤（显示参数输入）
     Q_PROPERTY(bool showParamInputs READ showParamInputs NOTIFY calibrationParamsChanged)
     /// 校准结果摘要（对齐上游 CalibrationWizardSavePage）
@@ -69,12 +81,35 @@ class CalibrationViewModel : public QObject
     /// OWzx history is local, so the VM holds the selected filter value and
     /// the dialog filters entries against it.
     Q_PROPERTY(float historyNozzleFilter READ historyNozzleFilter WRITE setHistoryNozzleFilter NOTIFY historyFilterChanged)
+    // -- WP2: printer-preset write-back (plan 5.2 section 2.4E) -------------
+    /// The selected mode's save step writes the edited printer preset
+    /// (IS frequency / damping, cornering).
+    Q_PROPERTY(bool printerPresetWriteSupported READ printerPresetWriteSupported NOTIFY calibrationParamsChanged)
+    /// The selected mode's save step can write a filament preset through the
+    /// existing direct-write path (PA Line / Pattern / Tower, Flow Rate).
+    Q_PROPERTY(bool filamentPresetSaveSupported READ filamentPresetSaveSupported NOTIFY calibrationParamsChanged)
+    /// Write supported and a result is present: the save step shows the
+    /// printer-preset result inputs.
+    Q_PROPERTY(bool printerResultReady READ printerResultReady NOTIFY calibrationParamsChanged)
+    /// The last apply succeeded and the written keys are still dirty on the
+    /// printer tier (after a successful save the dirty state clears).
+    Q_PROPERTY(bool printerResultApplied READ printerResultApplied NOTIFY calibrationParamsChanged)
+    /// Printer preset the save step targets (the current printer selection).
+    Q_PROPERTY(QString printerPresetTarget READ printerPresetTarget NOTIFY calibrationParamsChanged)
+    /// Set when the last apply wrote keys the toggle rules disabled or hid
+    /// (D2: a generic hint instead of silently inert values); empty otherwise.
+    Q_PROPERTY(QString printerApplyMessage READ printerApplyMessage NOTIFY calibrationParamsChanged)
 
 public:
     explicit CalibrationViewModel(CalibrationService *service, QObject *parent = nullptr);
 
     /// Set the preset service for filament preset access
     void setPresetService(PresetService *service);
+    /// WP2: inject the config view model for the printer-preset write-back
+    /// (dialect reads via effectiveTierValue, writes via
+    /// applyPresetConfigValues, save via requestSavePresetForTier). Wired by
+    /// BackendContext right after construction.
+    void setConfigViewModel(ConfigViewModel *vm);
 
     // Individual item accessors - use these from QML to avoid Qt6 V4 VariantAssociationObject crash
     Q_INVOKABLE int calibItemCount() const;
@@ -124,6 +159,10 @@ public:
     void setCurrentFlowRate(float v);
     float currentNValue() const { return m_currentNValue; }
     void setCurrentNValue(float v);
+    float primaryValueMin() const;
+    float primaryValueMax() const;
+    float nozzleValueMin() const { return 0.10f; }
+    float nozzleValueMax() const { return 2.00f; }
     bool showParamInputs() const;
     bool hasCalibrationResult() const;
     QString calibrationResultSummary() const;
@@ -188,6 +227,65 @@ public:
     /// PresetService queries.
     Q_INVOKABLE QString historyFilamentName(int index) const;
 
+    // -- WP2/WP3: printer-preset write-back + dialect-aware parameters --
+    bool printerPresetWriteSupported() const;
+    bool filamentPresetSaveSupported() const;
+    bool printerResultReady() const;
+    bool printerResultApplied() const;
+    QString printerPresetTarget() const;
+    QString printerApplyMessage() const;
+    /// Save-step result inputs (RRF drops the Y entries, upstream
+    /// calib_dlg.cpp:1254-1264 / 1464-1469).
+    Q_INVOKABLE int printerResultFieldCount() const;
+    Q_INVOKABLE QString printerResultFieldId(int i) const;
+    Q_INVOKABLE QString printerResultFieldLabel(int i) const;
+    /// Cornering resolves mm vs mm/s from the printer dialect; the other
+    /// units come from the service metadata.
+    Q_INVOKABLE QString printerResultFieldUnit(int i) const;
+    Q_INVOKABLE int printerResultFieldDecimals(int i) const;
+    Q_INVOKABLE double printerResultValue(const QString &fieldId) const;
+    Q_INVOKABLE void setPrinterResultValue(const QString &fieldId, double v);
+    /// Empty string = valid; shares CalibrationResultBatch with apply.
+    Q_INVOKABLE QString printerResultFieldError(const QString &fieldId) const;
+    /// Validate the readings against the run snapshot, build the batch and
+    /// apply it to the edited printer preset (no disk write; the tier only
+    /// becomes dirty). Returns {ok, error, key, message, inactiveKeys}.
+    Q_INVOKABLE QVariantMap applyPrinterResultToPreset();
+    /// requestSavePresetForTier("printer"): true = saved over the user
+    /// preset; false = read-only (saveAsRequired emitted) or failed.
+    Q_INVOKABLE bool savePrinterPreset();
+    /// Printer dialect helpers for the parameter dialog (the service holds
+    /// no preset state by design).
+    Q_INVOKABLE bool reprapFirmware() const;
+    Q_INVOKABLE bool corneringUsesJunctionDeviation() const;
+    /// Dialect-filtered input shaper choices, Disable excluded (upstream
+    /// get_shaper_type_values, calib_dlg.cpp:85-114).
+    Q_INVOKABLE QStringList shaperTypeChoices() const;
+    /// Upstream on_start validation of the edited parameters; empty = valid.
+    /// Non-blocking cornering high-value note via startParamWarning().
+    Q_INVOKABLE QString validateStartParams() const;
+    Q_INVOKABLE QString startParamWarning() const;
+    /// Unified parameter accessors for the selected mode (service storage,
+    /// plus the RRF X=Y sync on write).
+    Q_INVOKABLE QVariant calibParam(const QString &fieldId) const;
+    Q_INVOKABLE bool setCalibParam(const QString &fieldId, const QVariant &value);
+    /// Dialog parameter metadata of the selected mode (service pass-through).
+    Q_INVOKABLE int paramFieldCount() const;
+    Q_INVOKABLE QString paramFieldId(int i) const;
+    Q_INVOKABLE QString paramFieldLabel(int i) const;
+    Q_INVOKABLE QString paramFieldUnit(int i) const;
+    Q_INVOKABLE double paramFieldDefault(int i) const;
+    Q_INVOKABLE int paramFieldDecimals(int i) const;
+    Q_INVOKABLE int testModelCount() const;
+    Q_INVOKABLE QString testModelLabel(int i) const;
+    /// Cornering: re-seed the sweep defaults from the printer dialect
+    /// (upstream re-creates the dialog per run, calib_dlg.cpp:1622-1636);
+    /// selection is the per-run boundary.
+    Q_INVOKABLE void applyDialectDefaults();
+    /// True when the run snapshot is present and still matches the selected
+    /// mode (guards the result inputs against stale sweeps).
+    Q_INVOKABLE bool hasRunSnapshot() const;
+
     /// 保存校准结果到历史（对齐上游 CalibrationWizardSavePage save）
     Q_INVOKABLE void saveCalibrationResult();
     /// Phase 241 (PAGE-03): write the measured value into the selected
@@ -224,6 +322,11 @@ signals:
     void historyChanged();
     void calibrationParamsChanged();
     void historyFilterChanged();
+    /// startCalibration refused the edited parameters (upstream on_start
+    /// MessageDialog); carries the upstream validation message.
+    void calibrationStartRejected(const QString &message);
+    /// Non-blocking cornering high-value note shown while starting.
+    void calibrationStartWarning(const QString &message);
 
 public slots:
     void startCalibration();
@@ -232,15 +335,55 @@ public slots:
     void resetParameters();
 
 private:
+    /// Run-context builder for CalibrationResultBatch: the CURRENT edited
+    /// parameters when `snapshot` is false, the start-time snapshot
+    /// otherwise. The printer dialect flags always read live (a flavor
+    /// switch between runs changes the dimension).
+    CalibrationResultBatch::RunContext makeRunContext(bool snapshot) const;
+    /// validateStartParams / startParamWarning share this; the invokables
+    /// wrap it for QML.
+    QString validateStartParamsImpl(QString *warning) const;
+    /// True when the selected mode adjusts the flow ratio instead of the PA
+    /// K-value (drives the result-input bounds).
+    bool isFlowRateSelection() const;
+    /// Result field index -> service result-field index (RRF drops Y).
+    int printerResultSourceIndex(int i) const;
+    /// Dialog parameter index -> service index (RRF drops the Y rows, the
+    /// same rule that hides them upstream).
+    int paramFieldSourceIndex(int i) const;
+    void resetPrinterResults();
+
     int m_selectedIndex = -1;
     CalibrationService *m_service = nullptr;
     PresetService *m_presetService = nullptr;
+    ConfigViewModel *m_configVm = nullptr;
     QString m_selectedFilamentPreset;
     float m_currentKValue = 0.0f;
     float m_currentFlowRate = 1.0f;
     float m_currentNValue = 0.4f;
     bool m_hasResult = false;
     int m_resultMode = -1;
+    /// Start-time snapshot of the mode's swept parameters (plan 5.2
+    /// section 2.4E): result readings validate against the range the run
+    /// actually used, not the possibly re-edited current values.
+    struct RunParams
+    {
+        bool valid = false;
+        QString modeId;
+        double freqStartX = 0.0;
+        double freqEndX = 0.0;
+        double freqStartY = 0.0;
+        double freqEndY = 0.0;
+        double start = 0.0;
+        double end = 0.0;
+        QString shaperType;
+        QStringList allowedShaperKeys;
+    };
+    RunParams m_lastRunParams;
+    /// Save-step readings keyed by result field id; cleared per run.
+    QVariantMap m_printerResults;
+    bool m_printerResultApplied = false;
+    QStringList m_printerInactiveKeys;
     // U03: hardware option bits (defaults mirror Calibration.cpp:53-65 --
     // every option checked except bed_cali).
     bool m_hwLidar = true;

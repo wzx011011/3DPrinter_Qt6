@@ -57,6 +57,8 @@
 #include "core/model/ConfigOptionFilterProxy.h"
 #include "qml_gui/BackendContext.h"
 #include "core/viewmodels/ConfigViewModel.h"
+#include "core/services/CalibrationService.h"
+#include "core/viewmodels/CalibrationViewModel.h"
 #include "core/viewmodels/PreviewViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
@@ -246,6 +248,11 @@ private slots:
   // the rename dialog chain leaves the candidates consistent.
   void supportFilamentRowIsAComboBoxWithColorChips();
   void filamentComboUpdatesAfterRenameThroughSettingsUi();
+  // W1/W2 (5.2 WP1-WP3): the calibration save step opens the printer-tier
+  // SavePresetDialog for a read-only target, and the topbar menu reaches
+  // the cornering / input-shaping modes.
+  void calibrationPrinterWriteBackOpensSaveAsDialog();
+  void topbarCalibrationMenuReachesCorneringAndInputShaping();
   void newProjectPresetGuardFlow();
   void saveAsBatchRollbackOnSecondTierFailure();
   void newProjectPresetRememberReplay();
@@ -3611,5 +3618,219 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
              qPrintable(QStringLiteral("unselected key must equal resolved baseline %1 (got %2)").arg(wallOrig.toDouble()).arg(walls)));
   }
 }
+// W1: the calibration save step writes the edited printer preset and, for a
+// read-only target, the Save-as entry opens the printer-tier
+// SavePresetDialog (upstream wizard save flow routed through the standard
+// preset save path).
+void QmlInteractiveUiTests::calibrationPrinterWriteBackOpensSaveAsDialog()
+{
+  // Scratch identity so the app config's current printer preset is the
+  // read-only builtin and the user preset tree starts clean.
+  const QString prevOrg = QCoreApplication::organizationName();
+  const QString prevApp = QCoreApplication::applicationName();
+  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
+  QCoreApplication::setApplicationName(QStringLiteral("W1CalibSaveAs"));
+  QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+      .removeRecursively();
+
+  QObject *cfgVm = backend_->property("configViewModel").value<QObject *>();
+  QVERIFY(cfgVm != nullptr);
+
+  // Local calibration stack: no SliceService injected, so the sweep rides
+  // the service's mock timer and completes like the viewmodel tests. The
+  // write-back goes through the app's ConfigViewModel (builtin printer
+  // preset = read-only Save-as branch).
+  PresetService presets;
+  CalibrationService calib;
+  CalibrationViewModel calibrationVm(&calib);
+  calibrationVm.setPresetService(&presets);
+  calibrationVm.setConfigViewModel(qobject_cast<ConfigViewModel *>(cfgVm));
+
+  const char *harness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: root
+        required property QtObject calibrationVm
+        width: 1100; height: 800
+        CalibrationPage { anchors.fill: parent; calibrationVm: root.calibrationVm }
+    }
+  )QML";
+
+  QQmlComponent comp(engine_);
+  comp.setData(QByteArray(harness),
+               QUrl(QStringLiteral("qrc:/qml/OWzx/pages/CalibrationSaveAsHarness.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QQuickWindow *win = new QQuickWindow;
+  win->resize(1100, 800);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"calibrationVm", QVariant::fromValue<QObject *>(&calibrationVm)}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  QQuickItem *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win->contentItem());
+  obj->setParent(win);
+  obj.release();
+  win->show();
+  QTest::qWaitForWindowExposed(win);
+  pumpWindow(win);
+
+  // Cornering sweep through the VM: the mock timer completes and the save
+  // step becomes ready (the readings validate against the snapshot taken
+  // at start).
+  QVERIFY(calibrationVm.selectItemById(QStringLiteral("cornering")));
+  calibrationVm.startCalibration();
+  const QDeadlineTimer deadline(15000);
+  while (calibrationVm.isRunning() && !deadline.hasExpired())
+  {
+    QTest::qWait(50);
+    QCoreApplication::processEvents();
+  }
+  QVERIFY(!calibrationVm.isRunning());
+  QVERIFY(calibrationVm.hasCalibrationResult());
+  QVERIFY(calibrationVm.printerResultReady());
+
+  calibrationVm.setPrinterResultValue(QStringLiteral("result_cornering"), 12.0);
+  const QVariantMap applied = calibrationVm.applyPrinterResultToPreset();
+  QVERIFY2(applied.value(QStringLiteral("ok")).toBool(),
+           qPrintable(applied.value(QStringLiteral("message")).toString()));
+  QVERIFY(calibrationVm.printerResultApplied());
+  QVERIFY(cfgVm->property("isPrinterPresetDirty").toBool());
+
+  // The Save-as button shows for a read-only target; a real click opens the
+  // printer-tier SavePresetDialog.
+  bool clicked = false;
+  const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+    const QMetaObject *mo = item->metaObject();
+    if (!clicked && mo && mo->className()
+        && std::strstr(mo->className(), "CxButton") != nullptr
+        && item->isVisible()
+        && item->property("text").toString() == QStringLiteral("另存为…"))
+    {
+      const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+      QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+      QCoreApplication::processEvents();
+      QTest::qWait(60);
+      clicked = true;
+      return;
+    }
+    for (QQuickItem *child : item->childItems())
+      walk(child);
+  };
+  walk(page);
+  QVERIFY2(clicked, "the Save-as entry must render for a read-only printer preset");
+
+  QObject *saveAsDialog = nullptr;
+  const QList<QObject *> allObjects = win->findChildren<QObject *>();
+  for (QObject *candidate : allObjects)
+  {
+    const QMetaObject *mo = candidate->metaObject();
+    if (mo && mo->className() && std::strstr(mo->className(), "SavePresetDialog") != nullptr)
+    {
+      saveAsDialog = candidate;
+      break;
+    }
+  }
+  QVERIFY2(saveAsDialog != nullptr, "the printer-tier SavePresetDialog must open");
+  QTRY_VERIFY_WITH_TIMEOUT(saveAsDialog->property("visible").toBool(), 2000);
+  // The dirty indicator survives until the dialog completes the save.
+  QVERIFY(cfgVm->property("isPrinterPresetDirty").toBool());
+
+  // Leave the shared config viewmodel as we found it: the write-back edits
+  // and the tier switch must not leak into later slots of this process.
+  bool reverted = false;
+  QVERIFY(QMetaObject::invokeMethod(cfgVm, "requestCancelPendingChanges"));
+  QVERIFY(QMetaObject::invokeMethod(cfgVm, "revertPresetForTier",
+                                    Q_RETURN_ARG(bool, reverted),
+                                    Q_ARG(QString, QStringLiteral("printer"))));
+  QVERIFY(reverted);
+  QVERIFY(QMetaObject::invokeMethod(cfgVm, "setActivePresetTier",
+                                    Q_ARG(QString, QStringLiteral("print"))));
+  QTRY_VERIFY_WITH_TIMEOUT(!cfgVm->property("isPrinterPresetDirty").toBool(), 2000);
+
+  win->hide();
+  win->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  QCoreApplication::setOrganizationName(prevOrg);
+  QCoreApplication::setApplicationName(prevApp);
+}
+
+// W2: the topbar calibration menu reaches the cornering and input-shaping
+// entries (upstream MainWindow.cpp:3712-3729 Cornering entry + the Input
+// Shaping submenu, rendered flat here).
+void QmlInteractiveUiTests::topbarCalibrationMenuReachesCorneringAndInputShaping()
+{
+  QQuickWindow *win = loadMainWindow();
+  QVERIFY(win != nullptr);
+  QQuickItem *calibButton = nullptr;
+  const std::function<void(QQuickItem *)> find = [&](QQuickItem *item) {
+    if (item->objectName() == QStringLiteral("topbarCalibrationButton"))
+      calibButton = item;
+    for (QQuickItem *child : item->childItems())
+      find(child);
+  };
+  find(win->contentItem());
+  QVERIFY2(calibButton != nullptr && calibButton->isVisible(),
+           "the topbar calibration button must render");
+  const QPointF c = calibButton->mapToScene(QPointF(calibButton->width() * 0.5,
+                                                    calibButton->height() * 0.5));
+  QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+
+  QObject *popup = win->findChild<QObject *>(QStringLiteral("calibMenuPopup"));
+  QVERIFY2(popup != nullptr, "the calibration popup must be instantiated");
+  QTRY_VERIFY_WITH_TIMEOUT(popup->property("visible").toBool(), 2000);
+
+  // Click the flat Input Shaping Frequency row (its Item hosts the label
+  // Text; the row itself handles the mouse). CxPopup is a Popup wrapper --
+  // the rows live in its contentItem.
+  QQuickItem *popupItem = popup->property("contentItem").value<QQuickItem *>();
+  QVERIFY2(popupItem != nullptr, "the calibration popup must host a content item");
+  QQuickItem *freqRow = nullptr;
+  QQuickItem *corneringRow = nullptr;
+  QList<QQuickItem *> all;
+  const std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+    all.append(item);
+    for (QQuickItem *child : item->childItems())
+      collect(child);
+  };
+  collect(popupItem);
+  for (QQuickItem *item : all)
+  {
+    const QString text = item->property("label").toString();
+    if (text.contains(QStringLiteral("输入整形频率")))
+      freqRow = item;
+    if (text.contains(QStringLiteral("转角")))
+      corneringRow = item;
+  }
+  QVERIFY2(corneringRow != nullptr && corneringRow->isVisible(),
+           "the cornering row must be listed and enabled");
+  QVERIFY2(freqRow != nullptr && freqRow->isVisible(),
+           "the input shaping frequency row must be listed");
+  QVERIFY(freqRow->property("enabledRow").toBool());
+
+  const QPointF rowC = freqRow->mapToScene(QPointF(freqRow->width() * 0.5, freqRow->height() * 0.5));
+  QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, rowC.toPoint());
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+
+  QObject *calibrationVm = backend_->property("calibrationViewModel").value<QObject *>();
+  QVERIFY(calibrationVm != nullptr);
+  QTRY_VERIFY_WITH_TIMEOUT(
+      calibrationVm->property("selectedTitle").toString()
+          == QStringLiteral("Input Shaping Frequency"),
+      2000);
+  // The cornering entry reaches its mode too.
+  QVERIFY(QMetaObject::invokeMethod(calibrationVm, "selectItemById",
+                                    Q_ARG(QString, QStringLiteral("cornering"))));
+  QTRY_VERIFY_WITH_TIMEOUT(
+      calibrationVm->property("selectedTitle").toString()
+          == QStringLiteral("Cornering"),
+      2000);
+
+  releaseMainWindow(win);
+}
+
 #include "QmlInteractiveUiTests.moc"
 

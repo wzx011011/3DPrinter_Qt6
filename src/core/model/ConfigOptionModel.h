@@ -207,9 +207,23 @@ public:
   /// Combo index for an enum value in any stored form: preset key
   /// ("klipper"), upstream label, or a row index written by older edits.
   Q_INVOKABLE int enumIndexOf(int row, const QVariant &value) const;
+  /// Strict enum lookup: index of `value` in the row's current runtime
+  /// candidates (enum_values key, upstream/localized label, or a legacy
+  /// numeric index inside range); -1 when it matches nothing. Programmatic
+  /// writers use this to validate before committing (upstream Choice::
+  /// set_value resolves through the live list, Field.cpp:1783-1784).
+  int enumValueIndex(int row, const QVariant &value) const;
   /// Writes the enum_values key for a combo index -- the form preset JSON
   /// and set_deserialize use (an int index never deserializes into an enum).
   Q_INVOKABLE void setEnumIndex(int row, int index);
+  /// Programmatic write validation (upstream Tab::apply_preset_config_value's
+  /// strict deserialization, Tab.cpp:1729, with the clamped semantics of the
+  /// already-built fields, :1676-1679). Returns an empty string when `value`
+  /// is writable, otherwise a user-facing reason. Readonly rows, unknown
+  /// enum candidates, non-finite / out-of-bounds numbers and unsupported
+  /// compound types are rejected; vector rows validate the scalar that lands
+  /// in the active column.
+  Q_INVOKABLE QString validateValue(int row, const QVariant &value) const;
 
   // ── Plugin capability overrides (upstream GUIType::plugin_config) ──────
   // Wrappers over core PluginOverrides for PluginsConfigDialog.qml; the
@@ -411,6 +425,11 @@ signals:
 
 private:
   int findIndex(const QString &key) const;
+  /// Parse half of setOpenEnumText shared with validateValue: resolve a
+  /// label to its enum value and parse the base type ("int"/"float"/
+  /// "floatOrPercent"/"string"). Returns false on unparsable / empty text
+  /// and fills `parsed` on success.
+  bool parseOpenEnumValue(int row, const QString &rawText, QVariant *parsed) const;
   void assignProcessHierarchyMetadata();
   /// Real write path behind setData(ValueRole) and the setValue(row,value)
   /// Q_INVOKABLE wrapper: value write → dirty bookkeeping → dataChanged →

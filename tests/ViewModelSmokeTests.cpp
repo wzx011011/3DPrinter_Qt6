@@ -66,6 +66,8 @@
 #include "core/services/NetworkService.h"
 #include "core/services/OptionToggleRules.h"
 #include "core/services/DynamicEnumCandidates.h"
+#include "core/services/PresetValueTransaction.h"
+#include "core/services/CalibrationResultBatch.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
@@ -871,6 +873,20 @@ private slots:
   void variantSwitcherSelectsHybridColumns();
   void scopedVectorRoundTripPreservesPercentAndNil();
   void dynamicFilamentSlotCombosTrackSlotCount();
+  // WP1: upstream Tab::apply_preset_config_values port (plan 5.2 section 2.7).
+  void applyPresetConfigValuesValidatesWholeBatchBeforeWriting();
+  void applyPresetConfigValuesWritesThroughHandEditPath();
+  void applyPresetConfigValuesRollsBackWhenCommitFails();
+  void applyPresetConfigValuesForcedCorrectionStaysAuthoritative();
+  // WP2: printer-preset write-back + WP3 dialog alignment.
+  void calibrationPrinterResultWritesEditsAndSavesUserPreset();
+  void calibrationPrinterResultSaveAsForReadOnlyPrinterPreset();
+  void calibrationPrinterResultRejectsInvalidReadings();
+  void calibrationPrinterResultSurvivesReload();
+  void calibrationPrinterResultReportsInactiveKeys();
+  void calibrationPrinterResultFollowsRunParamsAndFlavor();
+  void calibrationPrinterPresetSaveFailureKeepsDirtyMemory();
+  void calibrationDialogParamsMatchUpstreamDialogs();
   void filamentCandidatesMatchUpstreamDynamicFilamentList();
   void physicalFilamentCandidatesSkipMixedSlots();
   void filamentCandidatesFollowSlotAddRemoveRenameAndDirectWrites();
@@ -1346,6 +1362,10 @@ void ViewModelSmokeTests::monitor_refresh_updates_network_and_device()
 {
   DeviceServiceMock device;
   NetworkService network;
+  // The slicing-heavy slots before this one leave spinning TBB workers that
+  // push the first HTTP probe past a 3s cap on a loaded machine; raise the
+  // cap so the slot asserts the honest online reflection, not wall-clock.
+  network.setProbeTimeoutMs(15000);
   CameraService camera;
   MonitorViewModel monitor(&device, &network, &camera);
 
@@ -1357,6 +1377,15 @@ void ViewModelSmokeTests::monitor_refresh_updates_network_and_device()
 
   QTRY_VERIFY_WITH_TIMEOUT(spy.count() >= 1, 5000);
   QVERIFY(monitor.monitorState() != beforeState || monitor.latencyMs() != beforeLatency);
+  // The probe is a live HTTP request; one transient network blip can fail a
+  // single attempt even when the network is reachable. The bounded retry
+  // keeps the assertion on the honest online reflection, not on one
+  // packet's luck.
+  for (int attempt = 0; attempt < 2 && !monitor.networkOnline(); ++attempt)
+  {
+    monitor.refresh();
+    QTRY_VERIFY_WITH_TIMEOUT(monitor.networkOnline(), 10000);
+  }
   QVERIFY(monitor.networkOnline());
 }
 
@@ -1791,6 +1820,17 @@ void ViewModelSmokeTests::optionToggleRulesForceDependentValues()
 // the inherited value, unchecking writes nil.
 void ViewModelSmokeTests::filamentSettingOverridesFollowUpstream()
 {
+  // Isolation: the model-write leg must not depend on the ambient identity's
+  // selected user presets (a stray selected printer preset without z_hop
+  // breaks the inherited-value chain).
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("FilSettingOverrides"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
   QHash<QString, QVariant> print;
   QHash<QString, QVariant> printer;
   QHash<QString, QVariant> filament;
@@ -2565,6 +2605,14 @@ void ViewModelSmokeTests::testEnumerationExcludesUpstreamDefaults()
 
 void ViewModelSmokeTests::testMachineEditFlowsToGlobal()
 {
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("MachineEditFlow"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
   PresetService preset;
   ProjectService project;
   ConfigViewModel config(&preset, &project);
@@ -19872,6 +19920,808 @@ void ViewModelSmokeTests::dynamicFilamentSlotCombosTrackSlotCount()
   QCOMPARE(printModel->optEnumLabelsList(supRow).size(), 3);
   QCOMPARE(printModel->optEnumLabelsList(wipeRow).size(), 3);
   QVERIFY(machineModel->rowCount() > 0);
+}
+
+// -- WP1: applyPresetConfigValues (plan 5.2 section 2.7 T1-T4) --------------
+
+// T1: the whole batch validates before anything is written -- a single bad
+// key aborts with no dirty state change (Tab.cpp:1712-1733).
+void ViewModelSmokeTests::applyPresetConfigValuesValidatesWholeBatchBeforeWriting()
+{
+  PresetService presetService;
+  ProjectService project;
+  ConfigViewModel config(&presetService, &project);
+  auto *machineModel = qobject_cast<ConfigOptionModel *>(config.machineOptions());
+  QVERIFY(machineModel);
+
+  const int beforeModified = config.tierModifiedCount(QStringLiteral("printer"));
+  const QString freqKey = QStringLiteral("input_shaping_freq_x");
+
+  // One invalid value rejects the whole batch (JD is bounded at 0.3).
+  QVariantMap batch{
+      {QStringLiteral("input_shaping_freq_x"), 57.5},
+      {QStringLiteral("machine_max_junction_deviation"), QVariantList{9.0}},
+  };
+  QVariantMap result = config.applyPresetConfigValues(QStringLiteral("printer"), batch);
+  QCOMPARE(result.value(QStringLiteral("ok")).toBool(), false);
+  QCOMPARE(result.value(QStringLiteral("error")).toString(), QStringLiteral("invalid_value"));
+  QCOMPARE(result.value(QStringLiteral("key")).toString(), QStringLiteral("machine_max_junction_deviation"));
+  QVERIFY(!result.value(QStringLiteral("message")).toString().isEmpty());
+  QVERIFY(!config.isPrinterPresetDirty());
+  QCOMPARE(config.tierModifiedCount(QStringLiteral("printer")), beforeModified);
+  QVERIFY(machineModel->optValue(machineModel->indexOfKey(freqKey)).toDouble() != 57.5);
+
+  // Unknown keys never deserialize.
+  result = config.applyPresetConfigValues(QStringLiteral("printer"),
+                                          QVariantMap{{QStringLiteral("not_a_printer_key"), 1}});
+  QCOMPARE(result.value(QStringLiteral("error")).toString(), QStringLiteral("unknown_key"));
+  QCOMPARE(result.value(QStringLiteral("key")).toString(), QStringLiteral("not_a_printer_key"));
+
+  // extruders_count is a derived UI key, not part of Preset::printer_options.
+  result = config.applyPresetConfigValues(QStringLiteral("printer"),
+                                          QVariantMap{{QStringLiteral("extruders_count"), 2}});
+  QCOMPARE(result.value(QStringLiteral("error")).toString(), QStringLiteral("unknown_key"));
+
+  // Readonly rows reject.
+  const QStringList printerNames = config.printerPresetNames();
+  QVERIFY(!printerNames.isEmpty());
+  int readonlyRow = -1;
+  for (int i = 0; i < machineModel->rowCount() && readonlyRow < 0; ++i)
+    if (machineModel->optReadonly(i))
+      readonlyRow = i;
+  if (readonlyRow >= 0)
+  {
+    result = config.applyPresetConfigValues(
+        QStringLiteral("printer"),
+        QVariantMap{{machineModel->optKey(readonlyRow), QStringLiteral("x")}});
+    QCOMPARE(result.value(QStringLiteral("error")).toString(), QStringLiteral("readonly_key"));
+  }
+
+  // Unknown tier strings are rejections, not print fallbacks.
+  result = config.applyPresetConfigValues(QStringLiteral("no_such_tier"),
+                                          QVariantMap{{QStringLiteral("layer_height"), 0.2}});
+  QCOMPARE(result.value(QStringLiteral("error")).toString(), QStringLiteral("unsupported_tier"));
+}
+
+// T2: a valid batch writes through the hand-edit path -- tier keys modified,
+// merged values updated, one slice-invalidation pass, independent of the
+// active object scope.
+void ViewModelSmokeTests::applyPresetConfigValuesWritesThroughHandEditPath()
+{
+  PresetService presetService;
+  ProjectService project;
+  ConfigViewModel config(&presetService, &project);
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+
+  QSignalSpy sliceSpy(&config, &ConfigViewModel::sliceAffectingConfigChanged);
+  QVariantMap batch{
+      {QStringLiteral("input_shaping_freq_x"), 57.5},
+      {QStringLiteral("input_shaping_freq_y"), 62.5},
+  };
+  QVariantMap result = config.applyPresetConfigValues(QStringLiteral("printer"), batch);
+  QCOMPARE(result.value(QStringLiteral("ok")).toBool(), true);
+  QCOMPARE(config.isPrinterPresetDirty(), true);
+  QCOMPARE(sliceSpy.count(), 1);
+
+  bool foundX = false;
+  bool foundY = false;
+  for (int i = 0; i < config.tierModifiedCount(QStringLiteral("printer")); ++i)
+  {
+    const QString key = config.tierModifiedKey(QStringLiteral("printer"), i);
+    foundX = foundX || key == QStringLiteral("input_shaping_freq_x");
+    foundY = foundY || key == QStringLiteral("input_shaping_freq_y");
+  }
+  QVERIFY(foundX);
+  QVERIFY(foundY);
+  QCOMPARE(config.mergedConfigValues().value(QStringLiteral("input_shaping_freq_x")).toDouble(), 57.5);
+  QCOMPARE(config.mergedConfigValues().value(QStringLiteral("input_shaping_freq_y")).toDouble(), 62.5);
+  // The machine model row shows the written value too (dataChanged path).
+  auto *machineModel = qobject_cast<ConfigOptionModel *>(config.machineOptions());
+  QVERIFY(machineModel);
+  QCOMPARE(machineModel->optValue(machineModel->indexOfKey(QStringLiteral("input_shaping_freq_x"))).toDouble(), 57.5);
+
+  // The batch is scope-independent: in an object scope the same write still
+  // lands on the printer tier, never on the object override.
+  config.activateObjectScope(QStringLiteral("object"), QStringLiteral("Object 1"), 0, -1);
+  const int overridesBefore = config.scopeOverrideCount();
+  result = config.applyPresetConfigValues(QStringLiteral("printer"),
+                                          QVariantMap{{QStringLiteral("input_shaping_freq_x"), 71.0}});
+  QCOMPARE(result.value(QStringLiteral("ok")).toBool(), true);
+  QCOMPARE(config.scopeOverrideCount(), overridesBefore);
+  QCOMPARE(config.mergedConfigValues().value(QStringLiteral("input_shaping_freq_x")).toDouble(), 71.0);
+}
+
+// T3: the commit primitive is all-or-nothing -- a failing or throwing write
+// invokes restore exactly once (Tab.cpp:1735-1763).
+void ViewModelSmokeTests::applyPresetConfigValuesRollsBackWhenCommitFails()
+{
+  // plan() keeps caller order and rejects unknown keys first.
+  PresetService presetService;
+  ProjectService project;
+  ConfigViewModel config(&presetService, &project);
+  auto *printModel = qobject_cast<ConfigOptionModel *>(config.printOptions());
+  QVERIFY(printModel);
+  const int layerRow = printModel->indexOfKey(QStringLiteral("layer_height"));
+  QVERIFY(layerRow >= 0);
+  const int speedRow = printModel->indexOfKey(QStringLiteral("outer_wall_speed"));
+  QVERIFY(speedRow >= 0);
+
+  const auto tierGate = [](const QString &key) {
+    return key == QLatin1String("layer_height") || key == QLatin1String("outer_wall_speed");
+  };
+  // Upstream carries an ordered pair vector (Tab.hpp:448-449: the batch
+  // order is preserved and duplicates are rejected).
+  const QVector<QPair<QString, QVariant>> ordered{
+      {QStringLiteral("outer_wall_speed"), 60.0},
+      {QStringLiteral("layer_height"), 0.15},
+  };
+  const PresetValueTransaction::Plan plan =
+      PresetValueTransaction::plan(*printModel, tierGate, ordered);
+  QVERIFY(plan.ok);
+  QCOMPARE(plan.writes.size(), 2);
+  QCOMPARE(plan.writes.at(0).key, QStringLiteral("outer_wall_speed"));
+  QCOMPARE(plan.writes.at(1).key, QStringLiteral("layer_height"));
+
+  // Empty batch: ok with no writes; duplicates are rejected.
+  const PresetValueTransaction::Plan emptyPlan =
+      PresetValueTransaction::plan(*printModel, tierGate, {});
+  QVERIFY(emptyPlan.ok);
+  QVERIFY(emptyPlan.writes.isEmpty());
+  const PresetValueTransaction::Plan duplicatePlan =
+      PresetValueTransaction::plan(*printModel, tierGate,
+                                   {{QStringLiteral("layer_height"), 0.15},
+                                    {QStringLiteral("layer_height"), 0.18}});
+  QVERIFY(!duplicatePlan.ok);
+  QCOMPARE(duplicatePlan.errorKey, QStringLiteral("layer_height"));
+
+  // A failing second write restores and reports failure.
+  int restoreCalls = 0;
+  int writes = 0;
+  const bool ok = PresetValueTransaction::commit(
+      plan.writes,
+      [&writes](int, const QVariant &) { return ++writes < 2; },
+      [&restoreCalls]() { ++restoreCalls; });
+  QVERIFY(!ok);
+  QCOMPARE(restoreCalls, 1);
+  QCOMPARE(writes, 2);
+
+  // A throwing write also restores.
+  restoreCalls = 0;
+  const bool threw = PresetValueTransaction::commit(
+      plan.writes,
+      [](int, const QVariant &) -> bool { throw std::runtime_error("boom"); },
+      [&restoreCalls]() { ++restoreCalls; });
+  QVERIFY(!threw);
+  QCOMPARE(restoreCalls, 1);
+}
+
+// T4: the toggle-rule forced corrections stay authoritative over batch
+// writes (upstream apply(config, &new_conf) rewrites dependent values). A
+// non-SEMM printer forces manual_filament_change off -- a batch write of
+// true must not survive the convergence pass.
+void ViewModelSmokeTests::applyPresetConfigValuesForcedCorrectionStaysAuthoritative()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("ApplyPresetForced"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService presetService;
+  ProjectService project;
+  ConfigViewModel config(&presetService, &project);
+  const QString forcedKey = QStringLiteral("manual_filament_change");
+  QVERIFY(presetService.createCustomPreset(
+      PresetService::PrinterCat, QStringLiteral("T4 No SEMM Printer"),
+      QHash<QString, QVariant>{
+          {QStringLiteral("nozzle_diameter"), 0.4},
+          // The def default of single_extruder_multi_material is TRUE
+          // (PrintConfig.cpp:7030): the force needs the key explicitly off.
+          {QStringLiteral("single_extruder_multi_material"), false},
+          {forcedKey, true}}));
+  config.setCurrentPrinterPreset(QStringLiteral("T4 No SEMM Printer"));
+  // The stored preset carries true; the selection pass already forced the
+  // edited tier to false for a non-SEMM printer.
+  QCOMPARE(presetService.presetValue(QStringLiteral("T4 No SEMM Printer"), forcedKey), QVariant(true));
+  QCOMPARE(config.effectiveTierValue(QStringLiteral("printer"), forcedKey).toBool(), false);
+
+  QVariantMap result = config.applyPresetConfigValues(
+      QStringLiteral("printer"), QVariantMap{{forcedKey, true}});
+  QCOMPARE(result.value(QStringLiteral("ok")).toBool(), true);
+  // OptionToggleRules::printerToggles forces the value back to false for a
+  // non-SEMM printer; the batch write must not revert it.
+  QCOMPARE(config.mergedConfigValues().value(forcedKey).toBool(), false);
+  QCOMPARE(config.effectiveTierValue(QStringLiteral("printer"), forcedKey).toBool(), false);
+}
+
+// -- WP2/WP3: printer-preset write-back (plan 5.2 section 2.7 T5-T11) -------
+
+namespace
+{
+// Drive a local fallback sweep to completion (same harness the filament
+// save-to-preset test uses): the service falls back to its mock timer when
+// no SliceService is injected, and onTick advances it to the result.
+void runCalibrationSweep(CalibrationViewModel &vm, CalibrationService &calib, int typeIndex)
+{
+  // The sweep starts through the view model so the save step gets the
+  // start-time parameter snapshot (plan 5.2 section 2.4E).
+  vm.startCalibration();
+  for (int i = 0; i < 200 && calib.isRunning(); ++i)
+    QVERIFY(QMetaObject::invokeMethod(&calib, "onTick", Qt::DirectConnection));
+  QVERIFY(!calib.isRunning());
+}
+} // namespace
+
+// T5: cornering writes the JD limit onto the edited printer preset through
+// the transaction path; the standard save persists it and clears the dirty
+// state. IS frequency writes both axes the same way.
+void ViewModelSmokeTests::calibrationPrinterResultWritesEditsAndSavesUserPreset()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("CalibPrinterWrite"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService preset;
+  ProjectService project;
+  CalibrationService calib;
+  CalibrationViewModel vm(&calib);
+  vm.setPresetService(&preset);
+  ConfigViewModel config(&preset, &project);
+  vm.setConfigViewModel(&config);
+
+  // Marlin firmware + a nonzero JD: the cornering dimension is junction
+  // deviation in mm (Plater.cpp:1403-1416).
+  const QString printerName = QStringLiteral("T5 Marlin JD Printer");
+  QVERIFY(preset.createCustomPreset(
+      PresetService::PrinterCat, printerName,
+      QHash<QString, QVariant>{
+          {QStringLiteral("gcode_flavor"), QStringLiteral("marlin2")},
+          {QStringLiteral("machine_max_junction_deviation"), QVariantList{0.05}}}));
+  config.setCurrentPrinterPreset(printerName);
+  QVERIFY(vm.corneringUsesJunctionDeviation());
+
+  QVERIFY(vm.selectItemById(QStringLiteral("cornering")));
+  // Cornering seeds the JD branch default 0.000 -> 0.250 mm
+  // (calib_dlg.cpp:1622-1630) instead of the legacy SCV sweep.
+  QCOMPARE(vm.calibParam(QStringLiteral("start")).toDouble(), 0.0);
+  QCOMPARE(vm.calibParam(QStringLiteral("end")).toDouble(), 0.25);
+  runCalibrationSweep(vm, calib, calib.calibTypeIndexById(QStringLiteral("cornering")));
+  QVERIFY(vm.hasCalibrationResult());
+  QVERIFY(vm.printerResultReady());
+  QCOMPARE(vm.printerResultFieldCount(), 1);
+  QCOMPARE(vm.printerResultFieldId(0), QStringLiteral("result_cornering"));
+  QCOMPARE(vm.printerResultFieldUnit(0), QStringLiteral("mm"));
+
+  vm.setPrinterResultValue(QStringLiteral("result_cornering"), 0.12);
+  QVERIFY(vm.printerResultFieldError(QStringLiteral("result_cornering")).isEmpty());
+  QVariantMap result = vm.applyPrinterResultToPreset();
+  QCOMPARE(result.value(QStringLiteral("ok")).toBool(), true);
+  QVERIFY(result.value(QStringLiteral("inactiveKeys")).toStringList().isEmpty());
+  QVERIFY(config.isPrinterPresetDirty());
+  QVERIFY(vm.printerResultApplied());
+
+  QVERIFY(vm.savePrinterPreset());
+  QVERIFY(!config.isPrinterPresetDirty());
+  const QVariant stored = preset.presetValue(printerName, QStringLiteral("machine_max_junction_deviation"));
+  QCOMPARE(stored.toList().value(0).toDouble(), 0.12);
+
+  // IS frequency writes both axes plus the chosen shaper type.
+  QVERIFY(vm.selectItemById(QStringLiteral("input_shaping_freq")));
+  runCalibrationSweep(vm, calib, calib.calibTypeIndexById(QStringLiteral("input_shaping_freq")));
+  QVERIFY(vm.printerResultReady());
+  QCOMPARE(vm.printerResultFieldCount(), 2);
+  vm.setPrinterResultValue(QStringLiteral("result_freq_x"), 57.5);
+  vm.setPrinterResultValue(QStringLiteral("result_freq_y"), 63.0);
+  result = vm.applyPrinterResultToPreset();
+  QCOMPARE(result.value(QStringLiteral("ok")).toBool(), true);
+  // The apply writes the edited tier; the standard save persists it.
+  QVERIFY(vm.savePrinterPreset());
+  QCOMPARE(preset.presetValue(printerName, QStringLiteral("input_shaping_freq_x")).toDouble(), 57.5);
+  QCOMPARE(preset.presetValue(printerName, QStringLiteral("input_shaping_freq_y")).toDouble(), 63.0);
+}
+
+// T6: a read-only (builtin) printer preset applies the edit and routes the
+// save to the Save-as flow; the builtin stays untouched.
+void ViewModelSmokeTests::calibrationPrinterResultSaveAsForReadOnlyPrinterPreset()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("CalibPrinterSaveAs"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService preset;
+  ProjectService project;
+  CalibrationService calib;
+  CalibrationViewModel vm(&calib);
+  vm.setPresetService(&preset);
+  ConfigViewModel config(&preset, &project);
+  vm.setConfigViewModel(&config);
+
+  const QString builtinPrinter = config.currentPrinterPreset();
+  QVERIFY(!builtinPrinter.isEmpty());
+  QVERIFY(preset.isReadOnlyPreset(builtinPrinter));
+  const QVariant beforeJd = preset.presetValue(builtinPrinter, QStringLiteral("machine_max_jerk_x"));
+
+  QVERIFY(vm.selectItemById(QStringLiteral("cornering")));
+  runCalibrationSweep(vm, calib, calib.calibTypeIndexById(QStringLiteral("cornering")));
+  vm.setPrinterResultValue(QStringLiteral("result_cornering"), 12.0);
+  QVariantMap result = vm.applyPrinterResultToPreset();
+  QCOMPARE(result.value(QStringLiteral("ok")).toBool(), true);
+  QVERIFY(config.isPrinterPresetDirty());
+
+  QSignalSpy saveAsSpy(&config, &ConfigViewModel::saveAsRequired);
+  QVERIFY(!vm.savePrinterPreset());
+  QCOMPARE(saveAsSpy.count(), 1);
+  QCOMPARE(config.savePresetNameErrorCode(PresetService::PrinterCat, builtinPrinter),
+           ConfigViewModel::SavePresetNameSystemOverwrite);
+
+  // Save-as: the dirty tier edits become a new user preset.
+  QVERIFY(config.createCustomPreset(PresetService::PrinterCat, QStringLiteral("K1C Cornering")));
+  QCOMPARE(config.currentPrinterPreset(), QStringLiteral("K1C Cornering"));
+  QVERIFY(!config.isPrinterPresetDirty());
+  QCOMPARE(preset.presetValue(QStringLiteral("K1C Cornering"),
+                              QStringLiteral("machine_max_jerk_x"))
+               .toList()
+               .value(0)
+               .toDouble(),
+           12.0);
+  // The builtin preset never changed.
+  QCOMPARE(preset.presetValue(builtinPrinter, QStringLiteral("machine_max_jerk_x")), beforeJd);
+}
+
+// T7: invalid readings are rejected before anything is written.
+void ViewModelSmokeTests::calibrationPrinterResultRejectsInvalidReadings()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("CalibPrinterInvalid"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService preset;
+  ProjectService project;
+  CalibrationService calib;
+  CalibrationViewModel vm(&calib);
+  vm.setPresetService(&preset);
+  ConfigViewModel config(&preset, &project);
+  vm.setConfigViewModel(&config);
+
+  QVERIFY(vm.selectItemById(QStringLiteral("input_shaping_freq")));
+  runCalibrationSweep(vm, calib, calib.calibTypeIndexById(QStringLiteral("input_shaping_freq")));
+  const int beforeModified = config.tierModifiedCount(QStringLiteral("printer"));
+  const int beforeFiles = QDir(preset.userPresetDir() + QStringLiteral("/printer"))
+                              .entryList(QDir::Files)
+                              .size();
+
+  const QList<double> badReadings = {
+      std::numeric_limits<double>::quiet_NaN(), -1.0, 0.0, 200.0, 600.0};
+  for (const double bad : badReadings)
+  {
+    vm.setPrinterResultValue(QStringLiteral("result_freq_x"), bad);
+    vm.setPrinterResultValue(QStringLiteral("result_freq_y"), bad);
+    QVERIFY2(!vm.printerResultFieldError(QStringLiteral("result_freq_x")).isEmpty(),
+             qPrintable(QStringLiteral("reading %1 must be rejected").arg(bad)));
+    QVariantMap result = vm.applyPrinterResultToPreset();
+    QCOMPARE(result.value(QStringLiteral("ok")).toBool(), false);
+    QCOMPARE(result.value(QStringLiteral("error")).toString(), QStringLiteral("invalid_value"));
+    QCOMPARE(config.tierModifiedCount(QStringLiteral("printer")), beforeModified);
+    QVERIFY(!config.isPrinterPresetDirty());
+  }
+  QCOMPARE(QDir(preset.userPresetDir() + QStringLiteral("/printer"))
+               .entryList(QDir::Files)
+               .size(),
+           beforeFiles);
+
+  // A valid in-sweep reading passes.
+  vm.setPrinterResultValue(QStringLiteral("result_freq_x"), 57.5);
+  vm.setPrinterResultValue(QStringLiteral("result_freq_y"), 57.5);
+  QVERIFY(vm.printerResultFieldError(QStringLiteral("result_freq_x")).isEmpty());
+}
+
+// T8: the persisted write-back survives a service / viewmodel reload.
+void ViewModelSmokeTests::calibrationPrinterResultSurvivesReload()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("CalibPrinterReload"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  QString userDir;
+  const QString printerName = QStringLiteral("T8 JD Printer");
+  {
+    PresetService preset;
+    ProjectService project;
+    CalibrationService calib;
+    CalibrationViewModel vm(&calib);
+    vm.setPresetService(&preset);
+    ConfigViewModel config(&preset, &project);
+    vm.setConfigViewModel(&config);
+    QVERIFY(preset.createCustomPreset(
+        PresetService::PrinterCat, printerName,
+        QHash<QString, QVariant>{
+            {QStringLiteral("gcode_flavor"), QStringLiteral("marlin2")},
+            {QStringLiteral("machine_max_junction_deviation"), QVariantList{0.02}}}));
+    config.setCurrentPrinterPreset(printerName);
+    QVERIFY(vm.selectItemById(QStringLiteral("cornering")));
+    runCalibrationSweep(vm, calib, calib.calibTypeIndexById(QStringLiteral("cornering")));
+    vm.setPrinterResultValue(QStringLiteral("result_cornering"), 0.22);
+    QVERIFY(vm.applyPrinterResultToPreset().value(QStringLiteral("ok")).toBool());
+    QVERIFY(vm.savePrinterPreset());
+    userDir = preset.userPresetDir();
+  }
+
+  // Fresh service + viewmodel over the same directory.
+  PresetService reloaded;
+  reloaded.setUserPresetDir(userDir);
+  QCOMPARE(reloaded.presetValue(printerName, QStringLiteral("machine_max_junction_deviation"))
+               .toList()
+               .value(0)
+               .toDouble(),
+           0.22);
+  ProjectService project;
+  ConfigViewModel config(&reloaded, &project);
+  config.setCurrentPrinterPreset(printerName);
+  QCOMPARE(config.effectiveTierValue(QStringLiteral("printer"),
+                                     QStringLiteral("machine_max_junction_deviation"))
+               .toList()
+               .value(0)
+               .toDouble(),
+           0.22);
+}
+
+// T9 (D2): writes the toggle rules disable or hide come back as
+// inactiveKeys; enabled writes return none. The emit switches are never
+// touched.
+void ViewModelSmokeTests::calibrationPrinterResultReportsInactiveKeys()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("CalibPrinterInactive"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService preset;
+  ProjectService project;
+  CalibrationService calib;
+  CalibrationViewModel vm(&calib);
+  vm.setPresetService(&preset);
+  ConfigViewModel config(&preset, &project);
+  vm.setConfigViewModel(&config);
+
+  // Klipper hides the whole input-shaping line block (Tab.cpp motion rules).
+  const QString klipperName = QStringLiteral("T9 Klipper Printer");
+  QVERIFY(preset.createCustomPreset(PresetService::PrinterCat, klipperName,
+                                    QHash<QString, QVariant>{
+                                        {QStringLiteral("gcode_flavor"), QStringLiteral("klipper")}}));
+  config.setCurrentPrinterPreset(klipperName);
+  QVERIFY(vm.selectItemById(QStringLiteral("input_shaping_freq")));
+  runCalibrationSweep(vm, calib, calib.calibTypeIndexById(QStringLiteral("input_shaping_freq")));
+  vm.setPrinterResultValue(QStringLiteral("result_freq_x"), 57.5);
+  vm.setPrinterResultValue(QStringLiteral("result_freq_y"), 57.5);
+  QVariantMap result = vm.applyPrinterResultToPreset();
+  QCOMPARE(result.value(QStringLiteral("ok")).toBool(), true);
+  const QStringList inactive = result.value(QStringLiteral("inactiveKeys")).toStringList();
+  QVERIFY(inactive.contains(QStringLiteral("input_shaping_freq_x")));
+  QVERIFY(!vm.printerApplyMessage().isEmpty());
+
+  // Marlin firmware with both emit switches on: nothing inactive, and the
+  // switches themselves are unchanged by the batch.
+  const QString marlinName = QStringLiteral("T9 Marlin Emit Printer");
+  QVERIFY(preset.createCustomPreset(
+      PresetService::PrinterCat, marlinName,
+      QHash<QString, QVariant>{
+          {QStringLiteral("gcode_flavor"), QStringLiteral("marlin2")},
+          {QStringLiteral("emit_machine_limits_to_gcode"), true},
+          {QStringLiteral("input_shaping_emit"), true}}));
+  config.setCurrentPrinterPreset(marlinName);
+  QVERIFY(vm.selectItemById(QStringLiteral("input_shaping_freq")));
+  runCalibrationSweep(vm, calib, calib.calibTypeIndexById(QStringLiteral("input_shaping_freq")));
+  vm.setPrinterResultValue(QStringLiteral("result_freq_x"), 57.5);
+  vm.setPrinterResultValue(QStringLiteral("result_freq_y"), 57.5);
+  result = vm.applyPrinterResultToPreset();
+  QCOMPARE(result.value(QStringLiteral("ok")).toBool(), true);
+  QVERIFY(result.value(QStringLiteral("inactiveKeys")).toStringList().isEmpty());
+  QVERIFY(vm.printerApplyMessage().isEmpty());
+  // D2: the emit switches themselves are untouched by the batch (the
+  // fixture created the preset with both on).
+  QCOMPARE(preset.presetValue(marlinName, QStringLiteral("input_shaping_emit")), QVariant(true));
+  QCOMPARE(preset.presetValue(marlinName, QStringLiteral("emit_machine_limits_to_gcode")), QVariant(true));
+}
+
+// T10: readings validate against the start-time snapshot, RRF writes only
+// the X axis, and the cornering dimension follows the flavor.
+void ViewModelSmokeTests::calibrationPrinterResultFollowsRunParamsAndFlavor()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("CalibPrinterFlavor"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService preset;
+  ProjectService project;
+  CalibrationService calib;
+  CalibrationViewModel vm(&calib);
+  vm.setPresetService(&preset);
+  ConfigViewModel config(&preset, &project);
+  vm.setConfigViewModel(&config);
+
+  // RRF: only the X result field exists and only X lands on the preset.
+  const QString rrfName = QStringLiteral("T10 RRF Printer");
+  QVERIFY(preset.createCustomPreset(PresetService::PrinterCat, rrfName,
+                                    QHash<QString, QVariant>{
+                                        {QStringLiteral("gcode_flavor"), QStringLiteral("reprapfirmware")}}));
+  config.setCurrentPrinterPreset(rrfName);
+  QVERIFY(vm.reprapFirmware());
+  QVERIFY(vm.selectItemById(QStringLiteral("input_shaping_freq")));
+  runCalibrationSweep(vm, calib, calib.calibTypeIndexById(QStringLiteral("input_shaping_freq")));
+  QCOMPARE(vm.printerResultFieldCount(), 1);
+  QCOMPARE(vm.printerResultFieldId(0), QStringLiteral("result_freq_x"));
+  vm.setPrinterResultValue(QStringLiteral("result_freq_x"), 57.5);
+  QVariantMap result = vm.applyPrinterResultToPreset();
+  QCOMPARE(result.value(QStringLiteral("ok")).toBool(), true);
+  QVERIFY(vm.savePrinterPreset());
+  QVERIFY(preset.presetValue(rrfName, QStringLiteral("input_shaping_freq_x")).isValid());
+  QCOMPARE(preset.presetValue(rrfName, QStringLiteral("input_shaping_freq_y")).isValid(), false);
+
+  // The snapshot governs the reading bounds: re-editing the sweep after the
+  // run cannot widen them.
+  QVERIFY(vm.selectItemById(QStringLiteral("input_shaping_damp")));
+  runCalibrationSweep(vm, calib, calib.calibTypeIndexById(QStringLiteral("input_shaping_damp")));
+  vm.setPrinterResultValue(QStringLiteral("result_damp_x"), 0.20);
+  QVERIFY(vm.printerResultFieldError(QStringLiteral("result_damp_x")).isEmpty());
+  QVERIFY(vm.setCalibParam(QStringLiteral("start"), 0.30));
+  QVERIFY(vm.setCalibParam(QStringLiteral("end"), 0.40));
+  // The reading 0.20 was inside the run's 0.00-0.40 sweep; against the
+  // snapshot it stays valid, against the re-edited sweep it would fail --
+  // the snapshot wins.
+  QVERIFY(vm.printerResultFieldError(QStringLiteral("result_damp_x")).isEmpty());
+  result = vm.applyPrinterResultToPreset();
+  QCOMPARE(result.value(QStringLiteral("ok")).toBool(), true);
+  QVERIFY(vm.savePrinterPreset());
+  QCOMPARE(preset.presetValue(rrfName, QStringLiteral("input_shaping_damp_x")).toDouble(), 0.20);
+
+  // Cornering dimension: the jerk branch (no JD on this RRF printer) writes
+  // the jerk pair; a JD printer writes the JD key.
+  QVERIFY(!vm.corneringUsesJunctionDeviation());
+  QVERIFY(vm.selectItemById(QStringLiteral("cornering")));
+  // Same selection index as the marlin leg: the dialog open re-seeds the
+  // dialect defaults (upstream creates a fresh dialog per run).
+  vm.applyDialectDefaults();
+  QCOMPARE(vm.calibParam(QStringLiteral("start")).toDouble(), 1.0);
+  QCOMPARE(vm.calibParam(QStringLiteral("end")).toDouble(), 15.0);
+  QCOMPARE(vm.printerResultFieldUnit(0), QStringLiteral("mm/s"));
+  runCalibrationSweep(vm, calib, calib.calibTypeIndexById(QStringLiteral("cornering")));
+  vm.setPrinterResultValue(QStringLiteral("result_cornering"), 9.5);
+  result = vm.applyPrinterResultToPreset();
+  if (!result.value(QStringLiteral("ok")).toBool())
+    qWarning() << "[dbg] cornering apply:" << result;
+  QCOMPARE(result.value(QStringLiteral("ok")).toBool(), true);
+  QVERIFY(vm.savePrinterPreset());
+  QCOMPARE(preset.presetValue(rrfName, QStringLiteral("machine_max_jerk_x")).toList().value(0).toDouble(), 9.5);
+  QCOMPARE(preset.presetValue(rrfName, QStringLiteral("machine_max_jerk_y")).toList().value(0).toDouble(), 9.5);
+  QCOMPARE(preset.presetValue(rrfName, QStringLiteral("machine_max_junction_deviation")).isValid(), false);
+}
+
+// T11: a failing disk save keeps the dirty in-memory edits and recovers on
+// retry once the blocker is gone.
+void ViewModelSmokeTests::calibrationPrinterPresetSaveFailureKeepsDirtyMemory()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("CalibPrinterSaveFail"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService preset;
+  ProjectService project;
+  CalibrationService calib;
+  CalibrationViewModel vm(&calib);
+  vm.setPresetService(&preset);
+  ConfigViewModel config(&preset, &project);
+  vm.setConfigViewModel(&config);
+
+  const QString printerName = QStringLiteral("T11 JD Printer");
+  QVERIFY(preset.createCustomPreset(
+      PresetService::PrinterCat, printerName,
+      QHash<QString, QVariant>{
+          {QStringLiteral("gcode_flavor"), QStringLiteral("marlin2")},
+          {QStringLiteral("machine_max_junction_deviation"), QVariantList{0.05}}}));
+  config.setCurrentPrinterPreset(printerName);
+  QVERIFY(vm.selectItemById(QStringLiteral("cornering")));
+  runCalibrationSweep(vm, calib, calib.calibTypeIndexById(QStringLiteral("cornering")));
+  vm.setPrinterResultValue(QStringLiteral("result_cornering"), 0.18);
+  QVERIFY(vm.applyPrinterResultToPreset().value(QStringLiteral("ok")).toBool());
+  QVERIFY(config.isPrinterPresetDirty());
+
+  // Block the preset's own JSON file (read-only): the persistence write
+  // fails while the file stays readable for the service.
+  const QDir printerDir(preset.userPresetDir() + QStringLiteral("/printer"));
+  const QStringList presetFiles =
+      printerDir.entryList({QStringLiteral("T11 JD Printer--*.json")}, QDir::Files);
+  QCOMPARE(presetFiles.size(), 1);
+  QFile blockerFile(printerDir.absoluteFilePath(presetFiles.first()));
+  QVERIFY2(blockerFile.exists(), qPrintable(blockerFile.fileName()));
+  QVERIFY(blockerFile.setPermissions(QFile::ReadOwner | QFile::ReadUser));
+  QVERIFY(!vm.savePrinterPreset());
+  // Dirty, in-memory edits survive: the merged view still carries 0.18 and
+  // the tier stays dirty (upstream save failure keeps the tab dirty).
+  QVERIFY(config.isPrinterPresetDirty());
+  QCOMPARE(config.effectiveTierValue(QStringLiteral("printer"),
+                                     QStringLiteral("machine_max_junction_deviation"))
+               .toList()
+               .value(0)
+               .toDouble(),
+           0.18);
+  QVERIFY(blockerFile.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ReadUser
+                                     | QFile::WriteUser));
+  QVERIFY(vm.savePrinterPreset());
+  QVERIFY(!config.isPrinterPresetDirty());
+  QCOMPARE(preset.presetValue(printerName, QStringLiteral("machine_max_junction_deviation"))
+               .toList()
+               .value(0)
+               .toDouble(),
+           0.18);
+}
+
+// WP3: the dialog parameter metadata, start validation messages, RRF Y=X
+// sync, cornering defaults/warning and shaper filtering match the upstream
+// dialogs (calib_dlg.cpp 1155-1768).
+void ViewModelSmokeTests::calibrationDialogParamsMatchUpstreamDialogs()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("CalibDialogParams"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService preset;
+  ProjectService project;
+  CalibrationService calib;
+  CalibrationViewModel vm(&calib);
+  vm.setPresetService(&preset);
+  ConfigViewModel config(&preset, &project);
+  vm.setConfigViewModel(&config);
+
+  const QString marlinName = QStringLiteral("WP3 Marlin JD Printer");
+  QVERIFY(preset.createCustomPreset(
+      PresetService::PrinterCat, marlinName,
+      QHash<QString, QVariant>{
+          {QStringLiteral("gcode_flavor"), QStringLiteral("marlin2")},
+          {QStringLiteral("machine_max_junction_deviation"), QVariantList{0.05}}}));
+  config.setCurrentPrinterPreset(marlinName);
+
+  // IS frequency fields + test models (RadioGroup defaults to index 0).
+  QVERIFY(vm.selectItemById(QStringLiteral("input_shaping_freq")));
+  QCOMPARE(vm.paramFieldCount(), 7);
+  QCOMPARE(vm.paramFieldDefault(2), 15.0);  // freq_start_x
+  QCOMPARE(vm.paramFieldDefault(3), 110.0); // freq_end_x
+  QCOMPARE(vm.paramFieldUnit(2), QStringLiteral("Hz"));
+  QCOMPARE(vm.testModelCount(), 2);
+  QCOMPARE(vm.testModelLabel(0), QStringLiteral("Ringing Tower"));
+  QCOMPARE(vm.calibParam(QStringLiteral("test_model")).toInt(), 0);
+  QVERIFY(vm.calibParam(QStringLiteral("shaper_type")).toString().isEmpty());
+
+  // Upstream start validation: sweep bounds and the damping factor.
+  QVERIFY(vm.setCalibParam(QStringLiteral("freq_start_x"), -1.0));
+  QVERIFY(vm.validateStartParams().contains(QStringLiteral("0 < FreqStart < FreqEnd < 500")));
+  QVERIFY(vm.setCalibParam(QStringLiteral("freq_start_x"), 15.0));
+  QVERIFY(vm.setCalibParam(QStringLiteral("freq_end_x"), 110.0));
+  QVERIFY(vm.setCalibParam(QStringLiteral("start"), 1.5));
+  QVERIFY(vm.validateStartParams().contains(QStringLiteral("0 < Damping/zeta factor <= 1")));
+  QVERIFY(vm.setCalibParam(QStringLiteral("start"), 0.15));
+  QVERIFY(vm.validateStartParams().isEmpty());
+
+  // IS damping: fixed frequency validation message + damping sweep rule.
+  QVERIFY(vm.selectItemById(QStringLiteral("input_shaping_damp")));
+  QCOMPARE(vm.paramFieldCount(), 6);
+  QVERIFY(vm.setCalibParam(QStringLiteral("freq_start_x"), 600.0));
+  QVERIFY(vm.validateStartParams().contains(QStringLiteral("0 < Freq < 500")));
+  QVERIFY(vm.setCalibParam(QStringLiteral("freq_start_x"), 30.0));
+  QVERIFY(vm.setCalibParam(QStringLiteral("start"), 0.5));
+  QVERIFY(vm.setCalibParam(QStringLiteral("end"), 0.4));
+  QVERIFY(vm.validateStartParams().contains(
+      QStringLiteral("0 <= DampingStart < DampingEnd <= 1")));
+  QVERIFY(vm.setCalibParam(QStringLiteral("start"), 0.0));
+  QVERIFY(vm.setCalibParam(QStringLiteral("end"), 0.4));
+  QVERIFY(vm.validateStartParams().isEmpty());
+
+  // Cornering on the JD printer: mm dimension, 0.3 ceiling, 0.25 warning.
+  QVERIFY(vm.selectItemById(QStringLiteral("cornering")));
+  QCOMPARE(vm.paramFieldCount(), 3);
+  QCOMPARE(vm.testModelCount(), 3);
+  QCOMPARE(vm.testModelLabel(2), QStringLiteral("SCV-V2"));
+  QCOMPARE(vm.calibParam(QStringLiteral("start")).toDouble(), 0.0);
+  QCOMPARE(vm.calibParam(QStringLiteral("end")).toDouble(), 0.25);
+  QVERIFY(vm.setCalibParam(QStringLiteral("end"), 0.4));
+  QVERIFY(vm.validateStartParams().contains(QStringLiteral("0 <= Cornering <= 0.300")));
+  QVERIFY(vm.setCalibParam(QStringLiteral("end"), 0.28));
+  QVERIFY(vm.validateStartParams().isEmpty());
+  QCOMPARE(vm.startParamWarning(), QStringLiteral("NOTE: High values may cause Layer shift (>0.250)"));
+  QVERIFY(vm.setCalibParam(QStringLiteral("end"), 0.24));
+  QVERIFY(vm.startParamWarning().isEmpty());
+
+  // The jerk printer seeds the classic sweep 1.0 -> 15.0 mm/s instead
+  // (calib_dlg.cpp:1631-1636) and warns past 20 mm/s.
+  const QString jerkPrinter = QStringLiteral("WP3 RRF Jerk Printer");
+  QVERIFY(preset.createCustomPreset(PresetService::PrinterCat, jerkPrinter,
+                                    QHash<QString, QVariant>{
+                                        {QStringLiteral("gcode_flavor"), QStringLiteral("reprapfirmware")}}));
+  config.setCurrentPrinterPreset(jerkPrinter);
+  QVERIFY(!vm.corneringUsesJunctionDeviation());
+  QVERIFY(vm.selectItemById(QStringLiteral("cornering")));
+  vm.applyDialectDefaults();
+  QCOMPARE(vm.calibParam(QStringLiteral("start")).toDouble(), 1.0);
+  QCOMPARE(vm.calibParam(QStringLiteral("end")).toDouble(), 15.0);
+  QVERIFY(vm.setCalibParam(QStringLiteral("end"), 25.0));
+  QVERIFY(vm.startParamWarning().contains(QStringLiteral("Layer shift")));
+
+  // RRF: editing the X frequency syncs Y (calib_dlg.cpp:1329-1337).
+  QVERIFY(vm.selectItemById(QStringLiteral("input_shaping_freq")));
+  QVERIFY(vm.reprapFirmware());
+  QVERIFY(vm.setCalibParam(QStringLiteral("freq_start_x"), 40.0));
+  QVERIFY(vm.setCalibParam(QStringLiteral("freq_end_x"), 120.0));
+  QCOMPARE(vm.calibParam(QStringLiteral("freq_start_y")).toDouble(), 40.0);
+  QCOMPARE(vm.calibParam(QStringLiteral("freq_end_y")).toDouble(), 120.0);
+  // Y fields are hidden from the dialog rows.
+  bool sawY = false;
+  for (int i = 0; i < vm.paramFieldCount(); ++i)
+    sawY = sawY || vm.paramFieldId(i).endsWith(QStringLiteral("_y"));
+  QVERIFY(!sawY);
+
+  // Shaper choices follow the dialect with Disable excluded
+  // (get_shaper_type_values, calib_dlg.cpp:85-114). The current printer is
+  // the RRF one here: RepRapFirmware minus Disable.
+  QCOMPARE(vm.shaperTypeChoices(),
+           (QStringList{QStringLiteral("Default"), QStringLiteral("MZV"), QStringLiteral("ZVD"),
+                        QStringLiteral("ZVDD"), QStringLiteral("ZVDDD"), QStringLiteral("EI2"),
+                        QStringLiteral("EI3"), QStringLiteral("DAA")}));
+  config.setCurrentPrinterPreset(marlinName);
+  QCOMPARE(vm.shaperTypeChoices(), QStringList{QStringLiteral("ZV")});
+  const QString klipperPrinter = QStringLiteral("WP3 Klipper Printer");
+  QVERIFY(preset.createCustomPreset(PresetService::PrinterCat, klipperPrinter,
+                                    QHash<QString, QVariant>{
+                                        {QStringLiteral("gcode_flavor"), QStringLiteral("klipper")}}));
+  config.setCurrentPrinterPreset(klipperPrinter);
+  const QStringList klipperChoices = vm.shaperTypeChoices();
+  QCOMPARE(klipperChoices,
+           (QStringList{QStringLiteral("Default"), QStringLiteral("ZV"), QStringLiteral("MZV"),
+                        QStringLiteral("ZVD"), QStringLiteral("EI"), QStringLiteral("2HUMP_EI"),
+                        QStringLiteral("3HUMP_EI")}));
+  QVERIFY(!klipperChoices.contains(QStringLiteral("Disable")));
+
+  // The result-adjustment bounds ride the VM per selected mode; the page
+  // carries no hardcoded K / flow ranges.
+  QVERIFY(vm.selectItemById(QStringLiteral("flow_rate")));
+  QCOMPARE(vm.primaryValueMin(), 0.5f);
+  QCOMPARE(vm.primaryValueMax(), 1.5f);
+  QVERIFY(vm.selectItemById(QStringLiteral("pa_tower")));
+  QCOMPARE(vm.primaryValueMin(), 0.0f);
+  QCOMPARE(vm.primaryValueMax(), 1.0f);
+  QCOMPARE(vm.nozzleValueMin(), 0.10f);
+  QCOMPARE(vm.nozzleValueMax(), 2.00f);
 }
 
 // Shared fixture for the D-series tests: three filament presets whose

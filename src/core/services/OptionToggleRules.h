@@ -7,6 +7,8 @@
 
 #include <functional>
 
+#include <libslic3r/PrintConfig.hpp>
+
 // OptionToggleRules - port of the upstream dependent-option rules that grey
 // out (toggle_field / toggle_option) or hide (toggle_line) settings rows from
 // the values of other settings:
@@ -83,4 +85,19 @@ struct Result
 Result printToggles(const Context &ctx);
 Result printerToggles(const Context &ctx);
 Result filamentToggles(const Context &ctx);
+
+/// Resolve a printer preset's G-code flavor to the engine enum from any
+/// stored form (def enum_values key, English / zh label, legacy index).
+/// Defaults to gcfMarlinLegacy (the def default, index 0) when unresolvable.
+/// Shared by the flavor-dependent rules and the calibration flows so the
+/// key->enum mapping lives in exactly one place.
+Slic3r::GCodeFlavor gcodeFlavorOf(const Lookup &printerValues);
+
+/// Upstream has_junction_deviation (Plater.cpp:1403-1416): the Marlin
+/// firmware dialect with a nonzero first machine_max_junction_deviation
+/// entry. Drives the cornering dimension (mm vs mm/s), the cornering write
+/// key and the IS/Cornering defaults. Deliberately NOT the jerk gating rule
+/// -- upstream toggle_option keeps jerk disabled while ANY JD entry is
+/// nonzero (Tab.cpp:7036-7046, all-of-zero), a different predicate.
+bool printerUsesJunctionDeviation(const Lookup &printerValues);
 } // namespace OptionToggleRules

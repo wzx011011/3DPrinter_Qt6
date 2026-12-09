@@ -33,7 +33,7 @@ void NetworkService::probe()
 
     auto *nam = new QNetworkAccessManager(this);
     QNetworkRequest req(QUrl("http://www.baidu.com"));  // 国内可达
-    req.setTransferTimeout(3000);
+    req.setTransferTimeout(probeTimeoutMs_);
 
     QNetworkReply *reply = nam->head(req);
 
@@ -43,7 +43,8 @@ void NetworkService::probe()
         reply->deleteLater();
         nam->deleteLater();
         emit networkChanged();
-        qDebug("[Network] probe: online=%d latency=%dms", online_, latencyMs_);
+        qDebug("[Network] probe: online=%d latency=%dms error=%s", online_, latencyMs_,
+               online_ ? "-" : reply->errorString().toUtf8().constData());
     });
 }
 

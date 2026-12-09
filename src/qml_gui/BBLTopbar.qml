@@ -390,6 +390,7 @@ Item {
             // 校准按钮（对齐上游 ID_CALIB & shotScreen/准备页.png: [icon] 校准）
             Rectangle {
                 id: calibToolSlot
+                objectName: "topbarCalibrationButton"
                 Layout.preferredWidth: calibBtnRow.implicitWidth + 14
                 Layout.preferredHeight: 28
                 radius: Theme.radiusSM
@@ -432,6 +433,8 @@ Item {
 
                 CxPopup {
                     id: calibMenuPopup
+                    // W2 (QmlInteractiveUiTests) opens and inspects the popup.
+                    objectName: "calibMenuPopup"
                     width: 250
                     padding: Theme.spacingXS
                     modal: true
@@ -480,8 +483,13 @@ Item {
                         CalibMenuRow { label: qsTr("压力前进 (Pressure advance)") ; calibId: "pa_tower" }
                         CalibMenuRow { label: qsTr("流量比 (Flow ratio)") ; calibId: "flow_rate" }
                         CalibMenuRow { label: qsTr("回抽 (Retraction)") ; calibId: "retraction_tune" }
-                        CalibMenuRow { label: qsTr("转角 (Cornering)") ; calibId: "" ; enabledRow: false }
-                        CalibMenuRow { label: qsTr("输入整形 (Input Shaping)") ; calibId: "" ; enabledRow: false }
+                        // Upstream menu (MainWindow.cpp:3712-3729): the Cornering
+                        // entry plus an Input Shaping submenu (Frequency /
+                        // Damping-zeta factor). This popup is a flat list and
+                        // stays flat.
+                        CalibMenuRow { label: qsTr("转角 (Cornering)") ; calibId: "cornering" }
+                        CalibMenuRow { label: qsTr("输入整形频率 (Input Shaping Frequency)") ; calibId: "input_shaping_freq" }
+                        CalibMenuRow { label: qsTr("输入整形阻尼 (Input Shaping Damping)") ; calibId: "input_shaping_damp" }
                         CalibMenuRow { label: qsTr("VFA") ; calibId: "vfa_tower" }
                         CalibMenuRow { label: qsTr("校准指南 (Calibration Guide)") ; calibId: "" }
                         Rectangle { width: parent.width - 2 * Theme.spacingSM; height: 1; anchors.horizontalCenter: parent.horizontalCenter; color: Theme.borderSubtle }

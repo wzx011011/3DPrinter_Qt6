@@ -56,9 +56,8 @@ Item {
 
     function adjustPrimaryValue(delta) {
         var current = isFlowRateCalibration ? calibrationVm.currentFlowRate : calibrationVm.currentKValue
-        var minimum = isFlowRateCalibration ? 0.5 : 0.0
-        var maximum = isFlowRateCalibration ? 1.5 : 1.0
-        var adjusted = Math.max(minimum, Math.min(maximum, current + delta))
+        // Bounds ride the VM per selected mode (flow ratio 0.5-1.5, PA K 0-1).
+        var adjusted = Math.max(calibrationVm.primaryValueMin, Math.min(calibrationVm.primaryValueMax, current + delta))
         if (isFlowRateCalibration)
             calibrationVm.setCurrentFlowRate(adjusted)
         else
@@ -66,7 +65,7 @@ Item {
     }
 
     function adjustNozzleDiameter(delta) {
-        calibrationVm.setCurrentNValue(Math.max(0.10, Math.min(2.00, calibrationVm.currentNValue + delta)))
+        calibrationVm.setCurrentNValue(Math.max(calibrationVm.nozzleValueMin, Math.min(calibrationVm.nozzleValueMax, calibrationVm.currentNValue + delta)))
     }
 
     function reloadSteps() {
@@ -97,6 +96,24 @@ Item {
     CalibrationDialog {
         id: calibDlg
         calibrationVm: root.calibrationVm
+    }
+
+    // WP2: the printer-preset Save-as flow. requestSavePresetForTier("printer")
+    // routes a read-only target to saveAsRequired; the lazy settings dialogs
+    // are not alive on the calibration page, so the save step hosts its own
+    // printer-tier SavePresetDialog (upstream wizard save flow).
+    SavePresetDialog {
+        id: printerSaveAsDialog
+        configVm: root.configVm
+        presetTier: "printer"
+    }
+
+    Connections {
+        target: root.configVm
+        function onSaveAsRequired() {
+            if (root.configVm && root.configVm.activePresetTier === "printer")
+                printerSaveAsDialog.open()
+        }
     }
 
     CaliHistoryDialog {
@@ -702,8 +719,8 @@ Item {
                                                 value: Math.round((root.isFlowRateCalibration
                                                                    ? root.calibrationVm.currentFlowRate
                                                                    : root.calibrationVm.currentKValue) * 1000)
-                                                from: root.isFlowRateCalibration ? 500 : 0
-                                                to: root.isFlowRateCalibration ? 1500 : 1000
+                                                from: Math.round(root.calibrationVm.primaryValueMin * 1000)
+                                                to: Math.round(root.calibrationVm.primaryValueMax * 1000)
                                                 stepSize: 1
                                                 editable: true
                                                 property real realValue: value / 1000.0
@@ -722,8 +739,12 @@ Item {
                                                 ToolTip.visible: kSpinHover.hovered
                                                 ToolTip.delay: 400
                                                 ToolTip.text: root.isFlowRateCalibration
-                                                    ? qsTr("Filament Flow Ratio（挤出流量比率），校准结果微调起点，范围 0.500 ~ 1.500")
-                                                    : qsTr("Pressure Advance K 值（压力提前补偿），校准结果微调起点，范围 0.000 ~ 1.000")
+                                                    ? qsTr("Filament Flow Ratio（挤出流量比率），校准结果微调起点，范围 %1 ~ %2")
+                                                        .arg(root.calibrationVm.primaryValueMin.toFixed(3))
+                                                        .arg(root.calibrationVm.primaryValueMax.toFixed(3))
+                                                    : qsTr("Pressure Advance K 值（压力提前补偿），校准结果微调起点，范围 %1 ~ %2")
+                                                        .arg(root.calibrationVm.primaryValueMin.toFixed(3))
+                                                        .arg(root.calibrationVm.primaryValueMax.toFixed(3))
                                             }
 
                                             // Fine adjustment buttons
@@ -772,8 +793,8 @@ Item {
                                             CxSpinBox {
                                                 id: nSpinBox
                                                 value: Math.round(root.calibrationVm.currentNValue * 100)
-                                                from: 10
-                                                to: 200
+                                                from: Math.round(root.calibrationVm.nozzleValueMin * 100)
+                                                to: Math.round(root.calibrationVm.nozzleValueMax * 100)
                                                 stepSize: 5
                                                 editable: true
                                                 property real realValue: value / 100.0
@@ -784,7 +805,9 @@ Item {
                                                 HoverHandler { id: nSpinHover }
                                                 ToolTip.visible: nSpinHover.hovered
                                                 ToolTip.delay: 400
-                                                ToolTip.text: qsTr("喷嘴直径（mm），用于流量与线宽换算，范围 0.10 ~ 2.00")
+                                                ToolTip.text: qsTr("喷嘴直径（mm），用于流量与线宽换算，范围 %1 ~ %2")
+                                                    .arg(root.calibrationVm.nozzleValueMin.toFixed(2))
+                                                    .arg(root.calibrationVm.nozzleValueMax.toFixed(2))
                                             }
 
                                             // Fine adjustment buttons
@@ -864,11 +887,16 @@ Item {
                                                     // pressure_advance, FlowRate
                                                     // stores filament_flow_ratio
                                                     // (upstream CalibrationWizard-
-                                                    // SavePage on_save).
+                                                    // SavePage on_save). WP2 gates
+                                                    // the button on the modes the
+                                                    // filament direct-write path
+                                                    // actually supports instead of
+                                                    // offering a guaranteed failure.
                                                     CxButton {
                                                         text: qsTr("保存到预设")
                                                         cxStyle: CxButton.Style.Primary
                                                         enabled: root.calibrationVm.hasCalibrationResult
+                                                                 && root.calibrationVm.filamentPresetSaveSupported
                                                         onClicked: {
                                                             var ok = root.calibrationVm.saveCalibrationResultToPreset()
                                                             if (!ok)
@@ -883,6 +911,136 @@ Item {
                                                         onClicked: root.calibrationVm.saveCalibrationResult()
                                                     }
                                                 }
+                                            }
+                                        }
+                                    }
+
+                                    // WP2: printer-preset write-back panel
+                                    // (upstream CalibrationWizardSavePage
+                                    // inputs, IS / damping / cornering). The
+                                    // readings validate against the run's
+                                    // actual sweep; the write lands on the
+                                    // edited printer preset and the standard
+                                    // save / Save-as flow persists it.
+                                    ColumnLayout {
+                                        visible: root.calibrationVm.printerResultReady
+                                        Layout.fillWidth: true
+                                        spacing: Theme.spacingMD
+
+                                        Text {
+                                            text: qsTr("从打印件读取结果")
+                                            color: Theme.textPrimary
+                                            font.pixelSize: Theme.fontSizeSM
+                                            font.bold: true
+                                        }
+
+                                        Repeater {
+                                            model: root.calibrationVm.printerResultFieldCount()
+
+                                            delegate: RowLayout {
+                                                id: printerResultRow
+                                                required property int index
+                                                Layout.fillWidth: true
+                                                spacing: Theme.spacingMD
+
+                                                readonly property string fieldId:
+                                                    root.calibrationVm.printerResultFieldId(index)
+
+                                                Text {
+                                                    text: root.calibrationVm.printerResultFieldLabel(printerResultRow.index)
+                                                    color: Theme.textPrimary
+                                                    font.pixelSize: Theme.fontSizeSM
+                                                    Layout.preferredWidth: 90
+                                                }
+
+                                                CxNumericEdit {
+                                                    id: printerResultEdit
+                                                    Layout.preferredWidth: 130
+                                                    decimals: root.calibrationVm.printerResultFieldDecimals(printerResultRow.index)
+                                                    suffix: root.calibrationVm.printerResultFieldUnit(printerResultRow.index)
+                                                    text: root.calibrationVm.printerResultValue(printerResultRow.fieldId).toFixed(
+                                                              root.calibrationVm.printerResultFieldDecimals(printerResultRow.index))
+                                                    // The field-level validator runs on the
+                                                    // VM; the error text renders beside the
+                                                    // editor instead of a second clamp here.
+                                                    onCommit: function (valueText) {
+                                                        var v = parseFloat(valueText)
+                                                        if (!isNaN(v))
+                                                            root.calibrationVm.setPrinterResultValue(
+                                                                printerResultRow.fieldId, v)
+                                                    }
+                                                }
+
+                                                Text {
+                                                    visible: {
+                                                        root.calibrationVm.printerResultValue(printerResultRow.fieldId)
+                                                        return root.calibrationVm.printerResultFieldError(printerResultRow.fieldId) !== ""
+                                                    }
+                                                    text: root.calibrationVm.printerResultFieldError(printerResultRow.fieldId)
+                                                    color: Theme.statusError
+                                                    font.pixelSize: Theme.fontSizeXS
+                                                    Layout.fillWidth: true
+                                                    wrapMode: Text.WordWrap
+                                                }
+                                            }
+                                        }
+
+                                        Text {
+                                            visible: root.calibrationVm.printerApplyMessage !== ""
+                                            text: root.calibrationVm.printerApplyMessage
+                                            color: Theme.textTertiary
+                                            font.pixelSize: Theme.fontSizeXS
+                                            Layout.fillWidth: true
+                                            wrapMode: Text.WordWrap
+                                        }
+
+                                        RowLayout {
+                                            spacing: Theme.spacingMD
+
+                                            CxButton {
+                                                visible: !root.calibrationVm.printerResultApplied
+                                                text: qsTr("写入打印机预设")
+                                                cxStyle: CxButton.Style.Primary
+                                                onClicked: {
+                                                    var result = root.calibrationVm.applyPrinterResultToPreset()
+                                                    if (!result.ok)
+                                                        Backend.postError(result.message || qsTr("写入打印机预设失败"), 1)
+                                                }
+                                            }
+
+                                            // Applied: the edits live on the
+                                            // printer tier; save over the user
+                                            // preset or Save-as for a read-only one.
+                                            CxButton {
+                                                visible: root.calibrationVm.printerResultApplied
+                                                         && root.calibrationVm.printerPresetTarget !== ""
+                                                         && !root.configVm.presetIsReadOnly(root.calibrationVm.printerPresetTarget)
+                                                text: qsTr("保存打印机预设")
+                                                cxStyle: CxButton.Style.Primary
+                                                onClicked: {
+                                                    if (!root.calibrationVm.savePrinterPreset())
+                                                        Backend.postError(qsTr("保存打印机预设失败"), 1)
+                                                }
+                                            }
+
+                                            CxButton {
+                                                visible: root.calibrationVm.printerResultApplied
+                                                         && root.calibrationVm.printerPresetTarget !== ""
+                                                         && root.configVm.presetIsReadOnly(root.calibrationVm.printerPresetTarget)
+                                                text: qsTr("另存为…")
+                                                cxStyle: CxButton.Style.Primary
+                                                // Read-only target: requestSavePresetForTier
+                                                // emits saveAsRequired; the settings dialog
+                                                // opens its printer-tier SavePresetDialog.
+                                                onClicked: root.calibrationVm.savePrinterPreset()
+                                            }
+
+                                            Text {
+                                                visible: root.calibrationVm.printerResultApplied
+                                                         && root.calibrationVm.printerPresetTarget !== ""
+                                                text: qsTr("已写入 %1（未保存）").arg(root.calibrationVm.printerPresetTarget)
+                                                color: Theme.textSecondary
+                                                font.pixelSize: Theme.fontSizeXS
                                             }
                                         }
                                     }

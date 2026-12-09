@@ -6,6 +6,7 @@
 
 #include <QByteArray>
 #include <algorithm>
+#include <cmath>
 #include <QColor>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1281,7 +1282,7 @@ QString ConfigOptionModel::openEnumText(int row, const QVariant &value) const
   return index >= 0 && index < o.enumLabels.size() ? o.enumLabels.at(index) : text;
 }
 
-bool ConfigOptionModel::setOpenEnumText(int row, const QString &rawText)
+bool ConfigOptionModel::parseOpenEnumValue(int row, const QString &rawText, QVariant *parsed) const
 {
   if (row < 0 || row >= m_options.size())
     return false;
@@ -1292,23 +1293,33 @@ bool ConfigOptionModel::setOpenEnumText(int row, const QString &rawText)
   if (labelIndex >= 0 && labelIndex < o.enumValues.size())
     valueText = o.enumValues.at(labelIndex);
 
-  QVariant parsed;
   bool ok = true;
   if (o.openBase == QStringLiteral("int"))
-    parsed = valueText.toInt(&ok);
+    *parsed = valueText.toInt(&ok);
   else if (o.openBase == QStringLiteral("float"))
-    parsed = valueText.toDouble(&ok);
+    *parsed = valueText.toDouble(&ok);
   else if (o.openBase == QStringLiteral("floatOrPercent"))
   {
     // ConfigOptionFloatOrPercent::deserialize: "N" or "N%".
     const bool percent = valueText.endsWith(QLatin1Char('%'));
     valueText.chop(percent ? 1 : 0);
     const double number = valueText.trimmed().toDouble(&ok);
-    parsed = percent ? QVariant(QString::number(number, 'g', 12) + QLatin1Char('%')) : QVariant(number);
+    *parsed = percent ? QVariant(QString::number(number, 'g', 12) + QLatin1Char('%')) : QVariant(number);
   }
   else
-    parsed = valueText;
+    *parsed = valueText;
   if (!ok || (o.openBase == QStringLiteral("string") && valueText.isEmpty()))
+    return false;
+  return true;
+}
+
+bool ConfigOptionModel::setOpenEnumText(int row, const QString &rawText)
+{
+  if (row < 0 || row >= m_options.size())
+    return false;
+  const ConfigOption &o = m_options[row];
+  QVariant parsed;
+  if (!parseOpenEnumValue(row, rawText, &parsed))
     return false;
 
   const QVariant current = editValue(row);
@@ -1326,10 +1337,10 @@ bool ConfigOptionModel::setOpenEnumText(int row, const QString &rawText)
   return true;
 }
 
-int ConfigOptionModel::enumIndexOf(int row, const QVariant &value) const
+int ConfigOptionModel::enumValueIndex(int row, const QVariant &value) const
 {
   if (row < 0 || row >= m_options.size())
-    return 0;
+    return -1;
   const ConfigOption &o = m_options[row];
   QVariant v = value;
   if (v.typeId() == QMetaType::QVariantList || v.typeId() == QMetaType::QStringList)
@@ -1351,7 +1362,7 @@ int ConfigOptionModel::enumIndexOf(int row, const QVariant &value) const
     const int numeric = text.toInt(&isNumber);
     if (isNumber && numeric >= 0 && numeric < o.enumLabels.size())
       return numeric;
-    return 0;
+    return -1;
   }
   bool ok = false;
   const int numeric = v.toInt(&ok);
@@ -1363,7 +1374,89 @@ int ConfigOptionModel::enumIndexOf(int row, const QVariant &value) const
     if (numeric >= 0 && numeric < o.enumLabels.size())
       return numeric;
   }
-  return 0;
+  return -1;
+}
+
+int ConfigOptionModel::enumIndexOf(int row, const QVariant &value) const
+{
+  // Combo display lookup: an unmatched value keeps the first entry selected
+  // (historical behavior); strict validation goes through enumValueIndex.
+  return qMax(0, enumValueIndex(row, value));
+}
+
+QString ConfigOptionModel::validateValue(int row, const QVariant &value) const
+{
+  // Upstream Tab::apply_preset_config_value: strict deserialization on a
+  // scratch copy, then the already-built fields write their clamped value
+  // (Tab.cpp:1729 / :1676-1679). One user-facing reason per rejected write.
+  if (row < 0 || row >= m_options.size())
+    return QObject::tr("Unknown option.");
+  const ConfigOption &o = m_options[row];
+  if (o.readonly)
+    return QObject::tr("This option is read-only.");
+
+  // Dedicated upstream controls: the value never passes through this API
+  // (ColourPicker / PointCtrl / the Dependencies and plugin dialogs).
+  if (o.type == QStringLiteral("point") || o.type == QStringLiteral("points"))
+    return QObject::tr("Point options are edited in their dedicated X/Y control.");
+  if (o.type == QStringLiteral("compatible_list"))
+    return QObject::tr("Dependency lists are edited through the Dependencies page.");
+  if (o.type == QStringLiteral("plugin_config"))
+    return QObject::tr("Plugin capability overrides are edited in the plugin dialog.");
+  if (o.type == QStringLiteral("color"))
+    return QObject::tr("Colour options are edited through the colour picker.");
+
+  // Vector rows store the scalar into the active column (writeValue routes
+  // it), so scalar validation covers the write.
+  QVariant v = value;
+  if (v.typeId() == QMetaType::QVariantList || v.typeId() == QMetaType::QStringList)
+  {
+    const QVariantList list = v.toList();
+    v = list.isEmpty() ? QVariant() : list.first();
+  }
+  if (o.serialized && o.type == QStringLiteral("string"))
+    return v.toString().isNull() ? QObject::tr("Invalid value.") : QString();
+
+  if (o.type == QStringLiteral("enum"))
+  {
+    if (enumValueIndex(row, v) < 0)
+      return QObject::tr("Value is not one of the available options.");
+    return QString();
+  }
+  if (o.type == QStringLiteral("enum_open"))
+  {
+    QVariant parsed;
+    const QString text = v.typeId() == QMetaType::Double
+                             ? QString::number(v.toDouble(), 'g', 12)
+                             : v.toString();
+    if (!parseOpenEnumValue(row, text, &parsed))
+      return QObject::tr("Value cannot be parsed as %1.").arg(o.openBase);
+    return QString();
+  }
+
+  const bool numericType = o.type == QStringLiteral("int") || o.type == QStringLiteral("percent")
+      || o.type == QStringLiteral("double");
+  if (numericType)
+  {
+    bool ok = false;
+    const double number = v.toDouble(&ok);
+    if (!ok || !std::isfinite(number))
+      return QObject::tr("Value must be a finite number.");
+    // Integer rows reject fractions with the deserializer's strictness.
+    if ((o.type == QStringLiteral("int") || o.type == QStringLiteral("percent"))
+        && std::abs(number - std::round(number)) > 1e-9)
+      return QObject::tr("Value must be a whole number.");
+    if (o.max > o.min && (number < o.min || number > o.max))
+      return QObject::tr("Value must be between %1 and %2.")
+          .arg(QString::number(o.min, 'g', 10), QString::number(o.max, 'g', 10));
+    return QString();
+  }
+
+  // bool / string accept every value writeValue stores.
+  if (o.type == QStringLiteral("bool") || o.type == QStringLiteral("string"))
+    return QString();
+
+  return QObject::tr("This option does not support programmatic writes.");
 }
 
 void ConfigOptionModel::setEnumIndex(int row, int index)
@@ -3042,7 +3135,14 @@ void ConfigOptionModel::loadSchemaFromKeys(const char *const keys[])
     // Range
     entry.min = static_cast<double>(opt->min);
     entry.max = static_cast<double>(opt->max);
-    if (opt->type == Slic3r::coFloat || opt->type == Slic3r::coFloatOrPercent)
+    // max_literal bounds the LITERAL (non-percent) form of coFloatOrPercent
+    // options only ("to check if it's not a typo and a % is missing",
+    // Config.hpp:2616-2617; e.g. small_perimeter_speed caps "120" at its
+    // literal ceiling while "120%" rides max). A plain coFloat has no
+    // percent form -- its absolute bound is max, and overriding it with the
+    // unused max_literal default (1) silently clamped every unbounded float
+    // (input_shaping_freq_x 0..1000 became 0..1).
+    if (opt->type == Slic3r::coFloatOrPercent)
       entry.max = opt->max_literal;
 
     // Step

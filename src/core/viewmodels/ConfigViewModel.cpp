@@ -15,6 +15,7 @@
 
 #include "core/services/OptionToggleRules.h"
 #include "core/services/PresetService.h"
+#include "core/services/PresetValueTransaction.h"
 #include "core/services/SliceConfigBuilder.h"
 #include "core/services/DynamicEnumCandidates.h"
 #include "core/services/ProjectService.h"
@@ -3346,9 +3347,20 @@ void ConfigViewModel::applyToggleRules(const QHash<QString, QVariant> &scopeValu
   }
 }
 
+void ConfigViewModel::commitTierEdit(const QString &tier, const QString &key, const QVariant &value)
+{
+  const QString normalized = normalizedTier(tier);
+  if (normalized == QStringLiteral("printer"))
+    printerPresetValues_.insert(key, value);
+  else if (normalized == QStringLiteral("filament"))
+    filamentPresetValues_.insert(key, value);
+  else
+    printPresetValues_.insert(key, value);
+}
+
 void ConfigViewModel::handleOptionValueChanged(const QString &key, const QVariant &value)
 {
-  if (applyingScopeValues_)
+  if (applyingScopeValues_ || applyingPresetBatch_)
     return;
 
   if (settingsScope_ == QStringLiteral("global") || (settingsScope_ != QStringLiteral("plate") && settingsTargetObjectIndex_ < 0))
@@ -3371,12 +3383,7 @@ void ConfigViewModel::handleOptionValueChanged(const QString &key, const QVarian
     // path under applyingDerivedValues_ and must not raise the flag.
     if (!applyingDerivedValues_)
       markTierHandEdited(tier);
-    if (printerEdit)
-      printerPresetValues_.insert(key, value);
-    else if (tier == QStringLiteral("filament"))
-      filamentPresetValues_.insert(key, value);
-    else
-      printPresetValues_.insert(key, value);
+    commitTierEdit(tier, key, value);
     updateMergedPresetValues();
     applyScopeValues();
     emit stateChanged();
@@ -4196,6 +4203,162 @@ int ConfigViewModel::tierModifiedCount(const QString &tierName) const
 QHash<QString, QVariant> ConfigViewModel::mergedConfigValues() const
 {
   return globalOptionValues_;
+}
+
+QVariant ConfigViewModel::effectiveTierValue(const QString &tier, const QString &key) const
+{
+  return effectivePresetValuesForTier(tier).value(key);
+}
+
+namespace
+{
+/// preset_type_options gate (Tab.cpp:1645-1654): the key must belong to the
+/// tier's upstream option set (Slic3r::Preset::printer/filament/print_options).
+bool keyBelongsToTier(const QString &tier, const QString &key)
+{
+  const QByteArray keyUtf8 = key.toUtf8();
+  const std::string keyStd = keyUtf8.toStdString();
+  if (tier == QStringLiteral("printer"))
+  {
+    const auto options = Slic3r::Preset::printer_options();
+    return std::find(options.begin(), options.end(), keyStd) != options.end();
+  }
+  if (tier == QStringLiteral("filament"))
+  {
+    const auto options = Slic3r::Preset::filament_options();
+    return std::find(options.begin(), options.end(), keyStd) != options.end();
+  }
+  const auto options = Slic3r::Preset::print_options();
+  return std::find(options.begin(), options.end(), keyStd) != options.end();
+}
+} // namespace
+
+QVariantMap ConfigViewModel::applyPresetConfigValues(const QString &tierName, const QVariantMap &values)
+{
+  // Upstream Tab::apply_preset_config_values (Tab.hpp:440-461,
+  // Tab.cpp:1700-1771): validate the whole batch on a scratch basis, then
+  // write every key through the hand-edit path, mark the tier dirty without
+  // saving, and roll back on failure. The caller's QVariantMap result
+  // mirrors the upstream std::invalid_argument contract.
+  QVariantMap result;
+  result.insert(QStringLiteral("ok"), false);
+  result.insert(QStringLiteral("error"), QStringLiteral("none"));
+
+  // Explicit tier validation: unlike normalizedTier, an unknown string is a
+  // rejection here, not a silent fallback to print (Tab.cpp:1645-1654).
+  QString tier;
+  if (tierName == QStringLiteral("printer") || tierName == QStringLiteral("machine"))
+    tier = QStringLiteral("printer");
+  else if (tierName == QStringLiteral("filament"))
+    tier = QStringLiteral("filament");
+  else if (tierName == QStringLiteral("print") || tierName == QStringLiteral("process"))
+    tier = QStringLiteral("print");
+  else
+  {
+    result.insert(QStringLiteral("error"), QStringLiteral("unsupported_tier"));
+    result.insert(QStringLiteral("message"),
+                  tr("'%1' is not a preset tier.").arg(tierName));
+    return result;
+  }
+  if (!presetService_)
+  {
+    result.insert(QStringLiteral("error"), QStringLiteral("no_service"));
+    result.insert(QStringLiteral("message"), tr("Preset service is unavailable."));
+    return result;
+  }
+  ConfigOptionModel *model = optionModelForTier(tier);
+  if (!model)
+  {
+    result.insert(QStringLiteral("error"), QStringLiteral("no_service"));
+    result.insert(QStringLiteral("message"), tr("Option model is unavailable."));
+    return result;
+  }
+
+  // Phase 1: the whole batch validates before any state changes
+  // (Tab.cpp:1712-1733). The Q_INVOKABLE surface carries a QVariantMap (no
+  // duplicates possible); the sorted-key order is the deterministic write
+  // order for the same reason upstream rejects duplicates.
+  QVector<QPair<QString, QVariant>> pairs;
+  pairs.reserve(values.size());
+  for (auto it = values.constBegin(); it != values.constEnd(); ++it)
+    pairs.append({it.key(), it.value()});
+  const PresetValueTransaction::Plan plan =
+      PresetValueTransaction::plan(*model,
+                                   [&tier](const QString &key) { return keyBelongsToTier(tier, key); },
+                                   pairs);
+  if (!plan.ok)
+  {
+    result.insert(QStringLiteral("error"), plan.errorKind);
+    result.insert(QStringLiteral("key"), plan.errorKey);
+    result.insert(QStringLiteral("message"), plan.errorMessage);
+    return result;
+  }
+
+  const QHash<QString, QVariant> before = editableValuesForTier(tier);
+  QStringList writtenKeys;
+  applyingPresetBatch_ = true;
+
+  // Phase 2: all-or-nothing through the hand-edit path. Enum entries write
+  // their normalized enum_values key / int (setEnumIndex), everything else
+  // the raw value (Tab.cpp:1674-1686 commit_preset_config_value).
+  bool ok = PresetValueTransaction::commit(
+      plan.writes,
+      [this, model, &tier, &writtenKeys](int row, const QVariant &value) {
+        const QString key = model->optKey(row);
+        const int enumIdx = model->enumValueIndex(row, value);
+        if (enumIdx >= 0 && model->optType(row) == QStringLiteral("enum"))
+          model->setEnumIndex(row, enumIdx);
+        else
+          model->setValue(row, value);
+        commitTierEdit(tier, key, model->optValue(row));
+        writtenKeys.append(key);
+        return true;
+      },
+      [this, &tier, &before]() {
+        // Roll back to the pre-batch snapshot (Tab.cpp:1735-1763) and let
+        // the tail pass recompute every derived state from it.
+        if (tier == QStringLiteral("printer"))
+          printerPresetValues_ = before;
+        else if (tier == QStringLiteral("filament"))
+          filamentPresetValues_ = before;
+        else
+          printPresetValues_ = before;
+      });
+
+  applyingPresetBatch_ = false;
+
+  // Single convergence pass for either outcome -- the restored snapshot and
+  // the written values both flow through the same pipeline as a hand edit
+  // (Tab.cpp:1765-1770 reload_config + update_dirty + update).
+  updateMergedPresetValues();
+  applyScopeValues();
+  emit stateChanged();
+  emit sliceAffectingConfigChanged();
+
+  if (!ok)
+  {
+    result.insert(QStringLiteral("error"), QStringLiteral("apply_failed"));
+    result.insert(QStringLiteral("message"),
+                  tr("Applying the preset values failed; the previous values were restored."));
+    return result;
+  }
+
+  // A batch write IS a hand edit: the queued presetsChanged refresh must
+  // never reload this tier over it.
+  markTierHandEdited(tier);
+
+  // inactiveKeys after the recompute (D2): the caller hints instead of
+  // letting disabled / hidden writes look like no-ops.
+  QStringList inactiveKeys;
+  for (const QString &key : std::as_const(writtenKeys))
+  {
+    if (model->isFieldDisabled(key) || model->isLineHidden(key))
+      inactiveKeys.append(key);
+  }
+  result.insert(QStringLiteral("ok"), true);
+  result.insert(QStringLiteral("writtenKeys"), writtenKeys);
+  result.insert(QStringLiteral("inactiveKeys"), inactiveKeys);
+  return result;
 }
 
 void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
