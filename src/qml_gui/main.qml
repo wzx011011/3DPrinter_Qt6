@@ -78,6 +78,7 @@ ApplicationWindow {
     // remembered choice (Backend.dirtyProjectChoice 0=ask/1=save/2=discard).
     property bool guardSaveInFlight: false
     property bool guardSaveAsPending: false
+    property bool guardProjectSavedThisRound: false
     property int guardRememberedAtOpen: 0
 
     function guardIsDirty() {
@@ -100,6 +101,8 @@ ApplicationWindow {
         root.pendingOpenPath = ""
         root.guardSaveInFlight = false
         root.guardSaveAsPending = false
+        if (action !== "newpreset")
+            root.guardProjectSavedThisRound = false
         if (action === "quit") {
             root.forceClose = true
             Qt.quit()
@@ -126,6 +129,7 @@ ApplicationWindow {
         root.pendingOpenPath = ""
         root.guardSaveInFlight = false
         root.guardSaveAsPending = false
+        root.guardProjectSavedThisRound = false
         newProjectDialog.close()
         presetGuardDialog.close()
         presetSaveAsDialog.close()
@@ -151,6 +155,7 @@ ApplicationWindow {
         root.guardSaveInFlight = false
         root.guardSaveAsPending = false
         if (success) {
+            root.guardProjectSavedThisRound = true
             newProjectDialog.close()
             root.proceedGuardAction()
         } else if (root.guardRememberedAtOpen === 1) {
@@ -291,7 +296,7 @@ ApplicationWindow {
                 spacing: Theme.spacingMD
                 CxButton { width: 80; text: qsTr("取消"); onClicked: presetGuardDialog.reject() }
                 CxButton { width: 80; text: qsTr("放弃"); onClicked: presetGuardDialog.discardPresets() }
-                CxButton { width: 80; text: qsTr("保存"); onClicked: presetGuardDialog.savePresets() }
+                CxButton { width: 80; text: qsTr("保存"); enabled: !root.guardProjectSavedThisRound; opacity: root.guardProjectSavedThisRound ? 0.35 : 1.0; onClicked: presetGuardDialog.savePresets() }
                 CxButton { width: 80; text: qsTr("保留"); cxStyle: CxButton.Style.Primary; onClicked: presetGuardDialog.keepPresets() }
             }
         }
