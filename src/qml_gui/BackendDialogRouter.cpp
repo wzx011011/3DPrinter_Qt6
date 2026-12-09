@@ -380,6 +380,47 @@ QString BackendContext::applyNewProjectPresetSaveAsMap(const QVariantMap &namesB
   return QStringLiteral("save");
 }
 
+QString BackendContext::applyNewProjectPresetSaveAsSelected(const QVariantMap &namesByTier,
+                                                              const QVariantMap &keysByTier)
+{
+  if (!configViewModel_ || !presetsModified())
+    return QStringLiteral("none");
+  static const struct { const char *tier; int category; } kTiers[] = {
+      {"print", 0}, {"filament", 1}, {"printer", 2}};
+  for (const auto &kt : kTiers)
+  {
+    const QString tier = QString::fromLatin1(kt.tier);
+    if (configViewModel_->tierModifiedCount(tier) <= 0)
+      continue;
+    const QString newName = namesByTier.value(tier).toString().trimmed();
+    if (newName.isEmpty() || configViewModel_->savePresetNameErrorCode(kt.category, newName) != 0)
+      return QStringLiteral("failed");
+  }
+  for (const auto &kt : kTiers)
+  {
+    const QString tier = QString::fromLatin1(kt.tier);
+    if (configViewModel_->tierModifiedCount(tier) <= 0)
+      continue;
+    const QString newName = namesByTier.value(tier).toString().trimmed();
+    const QString base = tier == QStringLiteral("printer") ? configViewModel_->currentPrinterPreset()
+                       : tier == QStringLiteral("filament") ? configViewModel_->currentFilamentPreset()
+                                                            : configViewModel_->currentPrintPreset();
+    const QStringList selected = keysByTier.value(tier).toStringList();
+    const QVariantMap edited = configViewModel_->editableValuesMapForTier(tier);
+    QVariantMap overrides;
+    for (int i = 0; i < configViewModel_->tierModifiedCount(tier); ++i)
+    {
+      const QString key = configViewModel_->tierModifiedKey(tier, i);
+      if (!key.isEmpty() && edited.contains(key)
+          && (selected.isEmpty() || selected.contains(key)))
+        overrides.insert(key, edited.value(key));
+    }
+    if (!configViewModel_->createPresetFromBase(kt.category, newName, base, overrides, false))
+      return QStringLiteral("failed");
+  }
+  return QStringLiteral("save");
+}
+
 void BackendContext::topbarNewProject()
 {
   const qint64 start = m_latencyClock.elapsed();

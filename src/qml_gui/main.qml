@@ -101,7 +101,7 @@ ApplicationWindow {
         root.pendingOpenPath = ""
         root.guardSaveInFlight = false
         root.guardSaveAsPending = false
-        if (action !== "newpreset")
+        if (action === "quit" || action === "open")
             root.guardProjectSavedThisRound = false
         if (action === "quit") {
             root.forceClose = true
@@ -118,9 +118,11 @@ ApplicationWindow {
                 root.pendingGuardAction = "newpreset"
                 presetGuardDialog.open()
             } else {
+                root.guardProjectSavedThisRound = false
                 Backend.topbarNewProject()
             }
         } else if (action === "newpreset") {
+            root.guardProjectSavedThisRound = false
             Backend.topbarNewProject()
         }
     }
@@ -310,12 +312,13 @@ ApplicationWindow {
         height: 260
         padding: Theme.spacingXL
         property string saveError: ""
+        property var checkedKeysByTier: ({})
         function submitSaveAs() {
             var names = {}
             if (printNameField.text.trim() !== "") names["print"] = printNameField.text.trim()
             if (filamentNameField.text.trim() !== "") names["filament"] = filamentNameField.text.trim()
             if (printerNameField.text.trim() !== "") names["printer"] = printerNameField.text.trim()
-            var r = Backend.applyNewProjectPresetSaveAsMap(names)
+            var r = Backend.applyNewProjectPresetSaveAsSelected(names, presetSaveAsDialog.checkedKeysByTier)
             if (r === "save") {
                 presetSaveAsDialog.saveError = ""
                 presetSaveAsDialog.close()
@@ -335,6 +338,30 @@ ApplicationWindow {
                 spacing: Theme.spacingMD
                 Text { text: qsTr("打印配置文件"); width: 110; color: Theme.textPrimary }
                 TextField { id: printNameField; objectName: "presetSaveAsPrintName"; width: 220; placeholderText: qsTr("新名称") }
+            }
+            Column {
+                visible: Backend.modifiedPresetTiers().indexOf("print") >= 0
+                Repeater {
+                    model: Backend.configViewModel ? Backend.configViewModel.tierModifiedCount("print") : 0
+                    Row {
+                        spacing: Theme.spacingMD
+                        CxCheckBox {
+                            objectName: "presetSaveAsKeyCheck"
+                            checked: true
+                            text: Backend.configViewModel ? Backend.configViewModel.tierModifiedKey("print", index) : ""
+                            onCheckedChanged: {
+                                var keys = (presetSaveAsDialog.checkedKeysByTier["print"] || []).slice()
+                                var k = Backend.configViewModel.tierModifiedKey("print", index)
+                                var at = keys.indexOf(k)
+                                if (checked && at < 0) keys.push(k)
+                                if (!checked && at >= 0) keys.splice(at, 1)
+                                var all = presetSaveAsDialog.checkedKeysByTier
+                                all["print"] = keys
+                                presetSaveAsDialog.checkedKeysByTier = all
+                            }
+                        }
+                    }
+                }
             }
             Row {
                 visible: Backend.modifiedPresetTiers().indexOf("filament") >= 0

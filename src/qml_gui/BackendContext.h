@@ -678,6 +678,9 @@ public:
   /// Structured save-as: namesByTier QVariantMap tier->newName. Prevalidates
   /// all tiers before writing any preset; never overwrites existing presets.
   Q_INVOKABLE QString applyNewProjectPresetSaveAsMap(const QVariantMap &namesByTier);
+  /// Key-selected save-as: keysByTier tier->selected keys (all modified if absent).
+  Q_INVOKABLE QString applyNewProjectPresetSaveAsSelected(const QVariantMap &namesByTier,
+                                                         const QVariantMap &keysByTier);
   Q_INVOKABLE QStringList modifiedPresetTiers() const;
   Q_INVOKABLE bool presetsModified() const;
   Q_INVOKABLE bool topbarOpenProject(const QString &filePath);
