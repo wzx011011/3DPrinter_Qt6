@@ -127,6 +127,8 @@ ApplicationWindow {
         root.guardSaveInFlight = false
         root.guardSaveAsPending = false
         newProjectDialog.close()
+        presetGuardDialog.close()
+        presetSaveAsDialog.close()
     }
     function startGuardSave() {
         if (root.guardSaveInFlight)
@@ -191,7 +193,7 @@ ApplicationWindow {
     }
 
     function handleGuard(action, path) {
-        if (root.guardSaveInFlight || newProjectDialog.visible)
+        if (root.guardSaveInFlight || newProjectDialog.visible || presetGuardDialog.visible || presetSaveAsDialog.visible)
             return
         var decision = root.guardDecide()
         if (decision === "proceed") {
@@ -267,6 +269,7 @@ ApplicationWindow {
             root.proceedGuardAction()
         }
         function savePresets() {
+            presetGuardDialog.close()
             presetSaveAsDialog.open()
         }
         function reject() {
@@ -311,6 +314,7 @@ ApplicationWindow {
             if (r === "save") {
                 presetSaveAsDialog.saveError = ""
                 presetSaveAsDialog.close()
+                presetGuardDialog.close()
                 root.pendingGuardAction = "newpreset"
                 root.proceedGuardAction()
             } else {
@@ -349,7 +353,7 @@ ApplicationWindow {
             Row {
                 anchors.right: parent.right
                 spacing: Theme.spacingMD
-                CxButton { width: 80; text: qsTr("取消"); onClicked: { presetSaveAsDialog.close(); root.abortGuard() } }
+                CxButton { width: 80; text: qsTr("取消"); onClicked: { presetSaveAsDialog.close(); presetGuardDialog.open() } }
                 CxButton { width: 80; text: qsTr("保存"); cxStyle: CxButton.Style.Primary; onClicked: presetSaveAsDialog.submitSaveAs() }
             }
         }

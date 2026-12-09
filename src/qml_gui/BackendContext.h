@@ -675,7 +675,6 @@ public:
   Q_INVOKABLE QString applyNewProjectPresetChoice(const QString &choice);
   /// Save selected modified tiers as NEW presets (pin save-to-new): names
   /// per tier in "print=Name;filament=Name;printer=Name" form. No overwrite.
-  Q_INVOKABLE QString applyNewProjectPresetSaveAs(const QString &namesSpec);
   /// Structured save-as: namesByTier QVariantMap tier->newName. Prevalidates
   /// all tiers before writing any preset; never overwrites existing presets.
   Q_INVOKABLE QString applyNewProjectPresetSaveAsMap(const QVariantMap &namesByTier);

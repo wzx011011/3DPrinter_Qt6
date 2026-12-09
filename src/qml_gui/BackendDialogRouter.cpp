@@ -322,7 +322,7 @@ QString BackendContext::applyNewProjectPresetChoice(const QString &choice)
     return QStringLiteral("discard");
   }
   if (choice == QStringLiteral("save"))
-    return QStringLiteral("needsnames");
+    return QStringLiteral("failed");
   return QStringLiteral("cancel");
 }
 
@@ -365,29 +365,19 @@ QString BackendContext::applyNewProjectPresetSaveAsMap(const QVariantMap &namesB
                        : tier == QStringLiteral("filament") ? configViewModel_->currentFilamentPreset()
                                                             : configViewModel_->currentPrintPreset();
     QVariantMap overrides;
-    for (int i = 0; i < configViewModel_->tierModifiedCount(tier); ++i)
     {
-      const QString key = configViewModel_->tierModifiedKey(tier, i);
-      if (!key.isEmpty())
-        overrides.insert(key, configViewModel_->mergedConfigValues().value(key));
+      const QVariantMap edited = configViewModel_->editableValuesMapForTier(tier);
+      for (int i = 0; i < configViewModel_->tierModifiedCount(tier); ++i)
+      {
+        const QString key = configViewModel_->tierModifiedKey(tier, i);
+        if (!key.isEmpty() && edited.contains(key))
+          overrides.insert(key, edited.value(key));
+      }
     }
     if (!configViewModel_->createPresetFromBase(kt.category, newName, base, overrides, false))
       return QStringLiteral("failed");
   }
   return QStringLiteral("save");
-}
-
-QString BackendContext::applyNewProjectPresetSaveAs(const QString &namesSpec)
-{
-  QVariantMap map;
-  for (const QString &part : namesSpec.split(QLatin1Char(';'), Qt::SkipEmptyParts))
-  {
-    const int eq = part.indexOf(QLatin1Char('='));
-    if (eq <= 0)
-      return QStringLiteral("failed");
-    map.insert(part.left(eq).trimmed(), part.mid(eq + 1).trimmed());
-  }
-  return applyNewProjectPresetSaveAsMap(map);
 }
 
 void BackendContext::topbarNewProject()

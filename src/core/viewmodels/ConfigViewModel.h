@@ -308,6 +308,7 @@ public:
   QString pendingUnsavedTier() const { return pendingUnsavedTier_; }
   int globalModifiedCount() const;
   Q_INVOKABLE int tierModifiedCount(const QString &tier) const;
+  Q_INVOKABLE QVariantMap editableValuesMapForTier(const QString &tier) const;
 
   // ── R-P1.J layering governance: wizard / wipe-tower preset proxies ──
   // ConfigWizardDialog / WipeTowerDialog must not touch the service

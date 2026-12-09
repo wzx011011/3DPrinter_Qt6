@@ -3786,6 +3786,14 @@ int ConfigViewModel::globalModifiedCount() const
   return tierModifiedCount(activePresetTier_);
 }
 
+QVariantMap ConfigViewModel::editableValuesMapForTier(const QString &tier) const
+{
+  QVariantMap out;
+  for (auto it = editableValuesForTier(tier).cbegin(); it != editableValuesForTier(tier).cend(); ++it)
+    out.insert(it.key(), it.value());
+  return out;
+}
+
 int ConfigViewModel::tierModifiedCount(const QString &tierName) const
 {
   const QString tier = normalizedTier(tierName);
