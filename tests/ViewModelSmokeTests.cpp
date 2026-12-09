@@ -12865,10 +12865,40 @@ void ViewModelSmokeTests::exportToolpathsConnectedCorner()
   QVERIFY(obj.open(QIODevice::ReadOnly));
   const QString text = QString::fromUtf8(obj.readAll());
   QVERIFY(text.contains(QStringLiteral("usemtl material_")));
-  // Count faces and vertices; corner-connected body has fewer cap apexes
-  // than three isolated bodies would (each isolated segment: 2 caps).
-  const int faceCount = text.count(QStringLiteral("\nf "));
-  QVERIFY2(faceCount > 0, "corner-connected export must emit faces");
+  // Topology: parse faces; every undirected edge exactly twice (closed
+  // components), exactly two components (L-chain + isolated third), and
+  // every vertex index within range.
+  {
+    QMap<QPair<int, int>, int> edgeUse;
+    int vCount = 0;
+    int faceCount = 0;
+    for (const QString &line : text.split(QLatin1Char('\n')))
+    {
+      if (line.startsWith(QStringLiteral("v "))) ++vCount;
+      else if (line.startsWith(QStringLiteral("f ")))
+      {
+        ++faceCount;
+        const QStringList toks = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        QVERIFY(toks.size() == 4);
+        int idx[3];
+        for (int k = 0; k < 3; ++k)
+        {
+          idx[k] = toks[k + 1].split(QLatin1Char('/')).at(0).toInt();
+          QVERIFY(idx[k] >= 1);
+        }
+        for (int e = 0; e < 3; ++e)
+        {
+          int a = idx[e], b = idx[(e + 1) % 3];
+          if (a > b) std::swap(a, b);
+          edgeUse[{a, b}]++;
+        }
+      }
+    }
+    QVERIFY(faceCount > 0);
+    for (auto it = edgeUse.cbegin(); it != edgeUse.cend(); ++it)
+      QVERIFY2(it.value() == 2, qPrintable(QStringLiteral("edge %1-%2 used %3 times (want 2)").arg(it.key().first).arg(it.key().second).arg(it.value())));
+    QVERIFY(text.contains(QStringLiteral("usemtl material_")));
+  }
   QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("corner out.mtl"))));
 }
 

@@ -2737,7 +2737,10 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
           const float dx = b->x1 - a->x2, dy = b->y1 - a->y2, dz = b->z1 - a->z2;
           return dx * dx + dy * dy + dz * dz < 1e-6f && b->kind == 0 && !b->isTravel;
         };
-        std::array<size_t, 4> prevRing{};
+        // Pin chain semantics: each segment emits start-ring (if path
+        // start) or a corner ring at the joint, then side walls from the
+        // previous ring to this segment's end ring; caps only at path ends.
+        std::array<size_t, 4> prevEndRing{};
         bool havePrev = false;
         for (size_t i = 0; i < segs.size() && ok; ++i)
         {
@@ -2747,61 +2750,59 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
           const Axes a12 = axesOf(p1, p2);
           const float w = s.width > 0 ? s.width : 0.4f;
           const float h = s.height > 0 ? s.height : 0.2f;
-          const bool first = i == 0 || !connected(segs[i - 1], &s);
+          const bool first = !havePrev;
           const bool last = i + 1 == segs.size() || !connected(&s, segs[i + 1]);
-          CS r1, r2;
-          bool hasR1 = false, hasR2 = false;
+          os << "\nusemtl material_" << (colorId(s.baseR, s.baseG, s.baseB) + 1) << "\n";
+          std::array<size_t, 4> startRing;
           if (first)
           {
-            r1 = ringAt(p1, a12.right, a12.up, w, h);
-            hasR1 = true;
+            const CS r1 = ringAt(p1, a12.right, a12.up, w, h);
+            startRing = {r1.right, r1.top, r1.left, r1.bottom};
             const QVector3D apex = p1 - a12.fwd * (capF * w);
             const size_t aid = vert(apex.x(), apex.y(), apex.z(), -a12.fwd.x(), -a12.fwd.y(), -a12.fwd.z());
-            os << "\nusemtl material_" << (colorId(s.baseR, s.baseG, s.baseB) + 1) << "\n";
-            const size_t ring1[4] = {r1.right, r1.top, r1.left, r1.bottom};
             for (int k = 0; k < 4; ++k)
-              tri(aid, ring1[size_t((k + 1) & 3)], ring1[size_t(k)]);
-            havePrev = false;
+              tri(aid, startRing[size_t((k + 1) & 3)], startRing[size_t(k)]);
+          }
+          else
+          {
+            startRing = prevEndRing;
+            if (!last)
+            {
+              const auto &nx = *segs[i + 1];
+              const Axes a23 = axesOf(p2, QVector3D(nx.x2, nx.y2, nx.z2));
+              const QVector3D rightBis = (a12.right + a23.right);
+              const QVector3D rb = rightBis.lengthSquared() > 1e-12f ? rightBis.normalized() : a12.right;
+              // Corner wedge: side walls startRing -> bisector ring at p2.
+              const CS ccs = ringAt(p2, rb, a12.up, w, h);
+              const std::array<size_t, 4> cornerRing{ccs.right, ccs.top, ccs.left, ccs.bottom};
+              for (int k = 0; k < 4; ++k)
+              {
+                tri(startRing[size_t(k)], cornerRing[size_t(k)], cornerRing[size_t((k + 1) & 3)]);
+                tri(startRing[size_t(k)], cornerRing[size_t((k + 1) & 3)], startRing[size_t((k + 1) & 3)]);
+              }
+              startRing = cornerRing;
+            }
+          }
+          const CS r2 = ringAt(p2, a12.right, a12.up, w, h);
+          const std::array<size_t, 4> endRing{r2.right, r2.top, r2.left, r2.bottom};
+          for (int k = 0; k < 4; ++k)
+          {
+            tri(startRing[size_t(k)], endRing[size_t(k)], endRing[size_t((k + 1) & 3)]);
+            tri(startRing[size_t(k)], endRing[size_t((k + 1) & 3)], startRing[size_t((k + 1) & 3)]);
           }
           if (last)
           {
-            r2 = ringAt(p2, a12.right, a12.up, w, h);
-            hasR2 = true;
-            os << "\nusemtl material_" << (colorId(s.baseR, s.baseG, s.baseB) + 1) << "\n";
-            if (havePrev)
-            {
-              const size_t ring2[4] = {r2.right, r2.top, r2.left, r2.bottom};
-              for (int k = 0; k < 4; ++k)
-              {
-                tri(prevRing[size_t(k)], ring2[size_t(k)], ring2[size_t((k + 1) & 3)]);
-                tri(prevRing[size_t(k)], ring2[size_t((k + 1) & 3)], prevRing[size_t((k + 1) & 3)]);
-              }
-            }
             const QVector3D apex = p2 + a12.fwd * (capF * w);
             const size_t aid = vert(apex.x(), apex.y(), apex.z(), a12.fwd.x(), a12.fwd.y(), a12.fwd.z());
-            const size_t ring2[4] = {r2.right, r2.top, r2.left, r2.bottom};
             for (int k = 0; k < 4; ++k)
-              tri(aid, ring2[size_t(k)], ring2[size_t((k + 1) & 3)]);
+              tri(aid, endRing[size_t(k)], endRing[size_t((k + 1) & 3)]);
             havePrev = false;
           }
           else
           {
-            r2 = ringAt(p2, a12.right, a12.up, w, h);
-            hasR2 = true;
-            os << "\nusemtl material_" << (colorId(s.baseR, s.baseG, s.baseB) + 1) << "\n";
-            if (havePrev)
-            {
-              const size_t ring2[4] = {r2.right, r2.top, r2.left, r2.bottom};
-              for (int k = 0; k < 4; ++k)
-              {
-                tri(prevRing[size_t(k)], ring2[size_t(k)], ring2[size_t((k + 1) & 3)]);
-                tri(prevRing[size_t(k)], ring2[size_t((k + 1) & 3)], prevRing[size_t((k + 1) & 3)]);
-              }
-            }
+            prevEndRing = endRing;
+            havePrev = true;
           }
-          (void)hasR1; (void)hasR2;
-          prevRing = {r2.right, r2.top, r2.left, r2.bottom};
-          havePrev = true;
           if (os.status() != QTextStream::Ok) { ok = false; }
         }
         if (!ok || cancel->load(std::memory_order_acquire))
