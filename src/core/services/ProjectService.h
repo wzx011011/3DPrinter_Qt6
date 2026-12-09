@@ -817,7 +817,8 @@ public:
                                 const QString &name, bool printable, bool visible,
                                 int plateIndex);
 
-  // ── v5.16 UNDO-02: volume 级网格快照（deleteVolume undo 保真）──
+  // -- v5.16 UNDO-02: per-volume mesh snapshots (undo fidelity for
+  // deleteObjectVolume volume deletions) --
   // 序列化指定 volume 的 its + 类型/耗材/4x4 变换矩阵（名字由调用方保存）。
   // 失败返回空。
   QByteArray captureVolumeMeshSnapshot(int objectIndex, int volumeIndex) const;

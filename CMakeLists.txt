@@ -179,6 +179,8 @@ endif()
         src/core/services/project/ProjectServiceInternal.h
         src/core/services/project/ProjectServiceInternal.cpp
         src/core/services/project/ProjectConfigStore.cpp
+        src/core/services/project/PrimitiveGeometry.h
+        src/core/services/project/PrimitiveGeometry.cpp
         src/core/services/project/ProjectModelStore.cpp
         src/core/services/project/ProjectStateFingerprint.cpp
         src/core/services/project/ProjectSnapshotStore.cpp
@@ -1407,6 +1409,8 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/project/ProjectServiceInternal.h
         src/core/services/project/ProjectServiceInternal.cpp
         src/core/services/project/ProjectConfigStore.cpp
+        src/core/services/project/PrimitiveGeometry.h
+        src/core/services/project/PrimitiveGeometry.cpp
         src/core/services/project/ProjectModelStore.cpp
         src/core/services/project/ProjectStateFingerprint.cpp
         src/core/services/project/ProjectSnapshotStore.cpp

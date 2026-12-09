@@ -270,27 +270,17 @@ Item {
         }
         MenuSeparator { }
         // Upstream primitive order Cube/Cylinder/Sphere/Cone/Disc/Torus
-        // (:556-572). The Qt6 in-object primitive Backend only covers
-        // cube/sphere/cylinder/torus (ProjectService::addPrimitive), so
-        // Cone and Disc stay honestly disabled with a tooltip.
+        // (:556-572). All six map onto the canonical primitive enum shared by
+        // ProjectService::addPrimitive and addPrimitiveToPlate
+        // (OWzx::Primitives: 0=cube, 1=sphere, 2=cylinder, 3=cone, 4=torus,
+        // 5=disc), so every entry builds the real upstream create_mesh
+        // geometry.
         CxMenuItem { text: qsTr("Cube"); onTriggered: root.editorVm.addPrimitive(root.editorVm.selectedObjectIndex, 0, addVolMenu.volumeType) }
         CxMenuItem { text: qsTr("Cylinder"); onTriggered: root.editorVm.addPrimitive(root.editorVm.selectedObjectIndex, 2, addVolMenu.volumeType) }
         CxMenuItem { text: qsTr("Sphere"); onTriggered: root.editorVm.addPrimitive(root.editorVm.selectedObjectIndex, 1, addVolMenu.volumeType) }
-        CxMenuItem {
-            text: qsTr("Cone")
-            enabled: false
-            ToolTip.visible: coneHover.hovered
-            ToolTip.text: qsTr("Cone is not available as an in-object primitive in this build")
-            HoverHandler { id: coneHover }
-        }
-        CxMenuItem {
-            text: qsTr("Disc")
-            enabled: false
-            ToolTip.visible: discHover.hovered
-            ToolTip.text: qsTr("Disc is not available as an in-object primitive in this build")
-            HoverHandler { id: discHover }
-        }
-        CxMenuItem { text: qsTr("Torus"); onTriggered: root.editorVm.addPrimitive(root.editorVm.selectedObjectIndex, 3, addVolMenu.volumeType) }
+        CxMenuItem { text: qsTr("Cone"); onTriggered: root.editorVm.addPrimitive(root.editorVm.selectedObjectIndex, 3, addVolMenu.volumeType) }
+        CxMenuItem { text: qsTr("Disc"); onTriggered: root.editorVm.addPrimitive(root.editorVm.selectedObjectIndex, 5, addVolMenu.volumeType) }
+        CxMenuItem { text: qsTr("Torus"); onTriggered: root.editorVm.addPrimitive(root.editorVm.selectedObjectIndex, 4, addVolMenu.volumeType) }
         MenuSeparator { visible: addVolMenu.volumeType <= 2 }
         CxMenuItem {
             visible: addVolMenu.volumeType <= 2
@@ -341,8 +331,8 @@ Item {
             CxMenuItem { text: qsTr("Cylinder"); onTriggered: root.editorVm.addPrimitiveToContextPlate(2) }
             CxMenuItem { text: qsTr("Sphere"); onTriggered: root.editorVm.addPrimitiveToContextPlate(1) }
             CxMenuItem { text: qsTr("Cone"); onTriggered: root.editorVm.addPrimitiveToContextPlate(3) }
-            CxMenuItem { text: qsTr("Disc"); onTriggered: root.editorVm.addPrimitiveToContextPlate(6) }
-            CxMenuItem { text: qsTr("Torus"); onTriggered: root.editorVm.addPrimitiveToContextPlate(5) }
+            CxMenuItem { text: qsTr("Disc"); onTriggered: root.editorVm.addPrimitiveToContextPlate(5) }
+            CxMenuItem { text: qsTr("Torus"); onTriggered: root.editorVm.addPrimitiveToContextPlate(4) }
             MenuSeparator { }
             // INVALID-typed Text / SVG (GUI_Factories.cpp:689-697): with no
             // object to attach to they create a new text / SVG object.
@@ -1172,8 +1162,8 @@ Item {
             CxMenuItem { text: qsTr("Cylinder"); onTriggered: root.editorVm.addPrimitiveToContextPlate(2) }
             CxMenuItem { text: qsTr("Sphere"); onTriggered: root.editorVm.addPrimitiveToContextPlate(1) }
             CxMenuItem { text: qsTr("Cone"); onTriggered: root.editorVm.addPrimitiveToContextPlate(3) }
-            CxMenuItem { text: qsTr("Disc"); onTriggered: root.editorVm.addPrimitiveToContextPlate(6) }
-            CxMenuItem { text: qsTr("Torus"); onTriggered: root.editorVm.addPrimitiveToContextPlate(5) }
+            CxMenuItem { text: qsTr("Disc"); onTriggered: root.editorVm.addPrimitiveToContextPlate(5) }
+            CxMenuItem { text: qsTr("Torus"); onTriggered: root.editorVm.addPrimitiveToContextPlate(4) }
             MenuSeparator { }
             // INVALID-typed Text / SVG (GUI_Factories.cpp:689-697): with no
             // object to attach to they create a new text / SVG object.

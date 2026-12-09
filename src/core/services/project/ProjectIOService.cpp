@@ -10,6 +10,7 @@
 
 #include "core/services/MultipartPrompt.h"
 #include "core/services/ProjectService.h"
+#include "core/services/project/PrimitiveGeometry.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/services/project/BinaryStlFastReader.h"
 #include "core/rendering/SceneRenderStore.h"
@@ -1789,17 +1790,20 @@ int ProjectService::addTextObjectToPlate(const QString &text)
 
 int ProjectService::addPrimitiveToPlate(int type)
 {
+  // Object display names in OWzx::Primitives::Type order
+  // (cube/sphere/cylinder/cone/torus/disc); upstream names each new
+  // primitive after its type as well (GUI_ObjectList.cpp load_generic_subobject).
   static const char *primNames[] = {
       QT_TRANSLATE_NOOP("ProjectService", "立方体"),
       QT_TRANSLATE_NOOP("ProjectService", "球体"),
       QT_TRANSLATE_NOOP("ProjectService", "圆柱体"),
       QT_TRANSLATE_NOOP("ProjectService", "圆锥体"),
-      QT_TRANSLATE_NOOP("ProjectService", "截头锥体"),
       QT_TRANSLATE_NOOP("ProjectService", "圆环体"),
       QT_TRANSLATE_NOOP("ProjectService", "圆盘"),
   };
-  constexpr int kTypeCount = sizeof(primNames) / sizeof(primNames[0]);
-  if (type < 0 || type >= kTypeCount)
+  static_assert(sizeof(primNames) / sizeof(primNames[0]) == OWzx::Primitives::kTypeCount,
+                "primitive name table must match the canonical primitive enum");
+  if (!OWzx::Primitives::isValidType(type))
   {
     lastError_ = tr("创建原始体失败：类型无效");
     return -1;
@@ -1816,19 +1820,9 @@ int ProjectService::addPrimitiveToPlate(int type)
     auto *obj = model_->add_object();
     obj->name = primNames[type];
 
-    indexed_triangle_set its;
-    switch (type)
-    {
-    case 0: its = Slic3r::its_make_cube(20, 20, 20); break;
-    case 1: its = Slic3r::its_make_sphere(10, 2.0 * M_PI / 360.0); break;
-    case 2: its = Slic3r::its_make_cylinder(10, 20, 2.0 * M_PI / 360.0); break;
-    case 3: its = Slic3r::its_make_cylinder(5, 20, 2.0 * M_PI / 360.0); break; // cone = narrow cylinder stub
-    case 4: its = Slic3r::its_make_cylinder(8, 15, 2.0 * M_PI / 360.0); break; // truncated cone stub
-    case 5: its = Slic3r::its_make_sphere(10, 2.0 * M_PI / 360.0); break;      // torus = sphere stub
-    default: its = Slic3r::its_make_cube(20, 5, 20); break;                     // disc
-    }
-
-    obj->add_volume(Slic3r::TriangleMesh(std::move(its)));
+    // Same geometry source as addPrimitive: upstream create_mesh
+    // (GUI_ObjectList.cpp:2581-2604) via OWzx::Primitives::makeIndexedMesh.
+    obj->add_volume(Slic3r::TriangleMesh(OWzx::Primitives::makeIndexedMesh(type)));
     Slic3r::ModelInstance *primInstance = obj->add_instance();
     // FB-R5-06: instance offsets are absolute plate-grid coordinates (the
     // render path no longer re-centres the scene), so a new primitive must be

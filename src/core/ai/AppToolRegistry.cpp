@@ -1212,19 +1212,18 @@ void AppToolRegistry::buildTools() {
   tools_.push_back(AppTool{
       QStringLiteral("add_primitive"),
       QStringLiteral("Add a primitive shape object to the current plate: "
-                     "0=cube, 1=sphere, 2=cylinder, 3=cone, 4=truncated "
-                     "cone, 5=torus, 6=disc."),
+                     "0=cube, 1=sphere, 2=cylinder, 3=cone, 4=torus, "
+                     "5=disc."),
       objSchema({{QStringLiteral("shape"),
                   intProp(QStringLiteral("0=cube, 1=sphere, 2=cylinder, "
-                                          "3=cone, 4=truncated cone, "
-                                          "5=torus, 6=disc"))}},
+                                          "3=cone, 4=torus, 5=disc"))}},
                 {QStringLiteral("shape")}),
       false,
       [this](const QJsonObject &args) -> AppToolResult {
         const int shape = args.value(QStringLiteral("shape")).toInt(-1);
-        if (shape < 0 || shape > 6)
+        if (shape < 0 || shape > 5)
           return AppToolResult::failure(
-              QStringLiteral("shape must be 0..6"));
+              QStringLiteral("shape must be 0..5"));
         // The agent has no viewport hit, so the context-plate variant (right
         // click) never applies; addPrimitiveToPlate targets the current plate
         // through the same undoable VM flow.
@@ -1272,13 +1271,14 @@ void AppToolRegistry::buildTools() {
       QStringLiteral("Add a primitive volume INSIDE an existing object: "
                      "negative volume (hole), parameter modifier, support "
                      "blocker or enforcer. shape: 0=cube, 1=sphere, "
-                     "2=cylinder, 3=ring. volumeType: 1=negative, "
-                     "2=modifier, 3=support blocker, 4=support enforcer."),
+                     "2=cylinder, 3=cone, 4=torus, 5=disc. volumeType: "
+                     "1=negative, 2=modifier, 3=support blocker, "
+                     "4=support enforcer."),
       objSchema({{QStringLiteral("objectIndex"),
                   intProp(QStringLiteral("Object to add the volume into"))},
                  {QStringLiteral("shape"),
                   intProp(QStringLiteral("0=cube, 1=sphere, 2=cylinder, "
-                                          "3=ring"))},
+                                          "3=cone, 4=torus, 5=disc"))},
                  {QStringLiteral("volumeType"),
                   intProp(QStringLiteral("1=negative, 2=modifier, "
                                           "3=support blocker, "

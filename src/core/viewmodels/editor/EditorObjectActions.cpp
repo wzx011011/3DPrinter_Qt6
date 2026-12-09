@@ -57,22 +57,6 @@ void EditorViewModel::cutSelectedObjects()
   deleteSelectedObjects();
 }
 
-void EditorViewModel::toggleSelectedObjectsVisibility()
-{
-  if (!canTransformSelection())
-    return;
-
-  for (int srcIdx : m_selectedSourceIndices)
-  {
-    bool current = projectService_->objectVisible(srcIdx);
-    projectService_->setObjectVisible(srcIdx, !current);
-  }
-
-  rebuildObjectEntriesFromService();
-  refreshMeshCacheAndFitHint();
-  emit stateChanged();
-}
-
 void EditorViewModel::autoOrientSelected()
 {
   if (!canTransformSelection())

@@ -9,6 +9,7 @@
 #include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
 
 #include "core/services/ProjectService.h"
+#include "core/services/project/PrimitiveGeometry.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/StepMeshPrompt.h"
@@ -659,7 +660,10 @@ bool ProjectService::addPrimitive(int objectIndex, int primitiveType, int volume
     return false;
   }
 
-  if (primitiveType < 0 || primitiveType > 3)
+  // Canonical primitive enum shared with addPrimitiveToPlate
+  // (OWzx::Primitives::Type); an unhandled type must never fall through to
+  // another shape.
+  if (!OWzx::Primitives::isValidType(primitiveType))
   {
     lastError_ = tr("创建原始体失败：原始体类型无效");
     return false;
@@ -679,20 +683,12 @@ bool ProjectService::addPrimitive(int objectIndex, int primitiveType, int volume
   auto *obj = model_->objects[size_t(objectIndex)];
   try
   {
-    static const char *typeNames[] = {"Cube", "Sphere", "Cylinder", "Torus"};
-    indexed_triangle_set its;
-
-    switch (primitiveType)
-    {
-    case 0: its = Slic3r::its_make_cube(20, 20, 20); break;
-    case 1: its = Slic3r::its_make_sphere(10, 2.0 * M_PI / 360.0); break;
-    case 2: its = Slic3r::its_make_cylinder(10, 20, 2.0 * M_PI / 360.0); break;
-    default: its = Slic3r::its_make_sphere(10, 2.0 * M_PI / 360.0); break;
-    }
-
-    auto *newVol = obj->add_volume(Slic3r::TriangleMesh(std::move(its)),
-                                   static_cast<Slic3r::ModelVolumeType>(volumeType));
-    newVol->name = std::string(typeNames[primitiveType]);
+    // Same geometry source as addPrimitiveToPlate: upstream create_mesh
+    // (GUI_ObjectList.cpp:2581-2604) via OWzx::Primitives::makeIndexedMesh.
+    auto *newVol = obj->add_volume(
+        Slic3r::TriangleMesh(OWzx::Primitives::makeIndexedMesh(primitiveType)),
+        static_cast<Slic3r::ModelVolumeType>(volumeType));
+    newVol->name = OWzx::Primitives::displayName(primitiveType);
 
     lastError_.clear();
     emit projectChanged();

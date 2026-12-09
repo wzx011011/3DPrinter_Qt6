@@ -27,6 +27,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
+#include <vector>
 #include <future>
 #include <limits>
 #include <memory>
@@ -39,6 +41,7 @@
 #include <libslic3r/Format/STL.hpp>
 #include <libslic3r/Geometry/ConvexHull.hpp>
 #include "core/services/project/BinaryStlFastReader.h"
+#include "core/services/project/PrimitiveGeometry.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/calib.hpp>
@@ -533,12 +536,11 @@ private slots:
   // v3.8 Phase 70: rotate/scale gizmo drags coalesce into one undo command.
   void gizmoRotateDragCoalescesIntoSingleUndoCommand();
   void rotateAndScaleResetButtonsFollowUpstream();
-  // Prepare 5.1 behavior locks: combined transform reset, the visibility
-  // toggle alias of printable, and instance add/remove behind the +/-
-  // shortcuts and the object context menu.
-  void resetObjectTransformClearsRotationAndScaleAsOneUndoStep();
-  void toggleSelectedObjectsVisibilityFlipsPrintable();
+  // Prepare 5.1 behavior locks: instance add/remove behind the +/- shortcuts
+  // and the object context menu, and the real primitive geometry contract for
+  // both creation entry points.
   void addRemoveSelectedInstanceChangesInstanceCount();
+  void primitiveGeometriesMatchUpstreamRealShapes();
   void gizmoScaleDragCoalescesIntoSingleUndoCommand();
   // Phase 53-01: Prepare object/plate/gizmo gates live in C++, not QML.
   void prepareWorkflowGatesExposeSourceTruthState();
@@ -8222,67 +8224,167 @@ void ViewModelSmokeTests::rotateAndScaleResetButtonsFollowUpstream()
   QVERIFY((project.objectScale(obj) - scaled).length() < 1e-4f);
 }
 
-// resetObjectTransform is the combined form of the two upstream reset
-// buttons: it clears rotation AND scale back to identity/unit in ONE undo
-// step, and a second call at identity is a no-op (no extra undo step).
-void ViewModelSmokeTests::resetObjectTransformClearsRotationAndScaleAsOneUndoStep()
+namespace {
+// Real-geometry invariants for one primitive mesh: signed volume, Euler
+// characteristic V - E + F (2 for a closed genus-0 surface, 0 for the
+// genus-1 torus), open-edge count, bounding-box extent and how many vertices
+// sit on the top plane (apex / rim topology).
+struct PrimitiveMeshStats
 {
-  ProjectService project;
-  SliceService slice(&project);
-  EditorViewModel editor(&project, &slice);
-  UndoRedoManager undoManager;
-  editor.setUndoRedoManager(&undoManager);
+    double volume = 0.0;
+    double euler = 0.0;
+    size_t openEdges = 0;
+    Slic3r::Vec3d extent = Slic3r::Vec3d::Zero();
+    int zMaxVertexCount = 0;
+};
 
-  QVERIFY(editor.addPrimitiveToPlate(0));
-  QVERIFY(editor.selectSourceObject(0));
-  const int obj = editor.selectedSourceObjectIndex();
-  QVERIFY(obj >= 0);
-
-  editor.setObjectRotZ(30.0f);
-  editor.setObjectScaleX(1.5f);
-  const QVector3D rotatedScaled = project.objectRotation(obj);
-  QVERIFY(qAbs(rotatedScaled.z() - 30.0f) < 1e-3f);
-
-  const int before = undoManager.stack()->count();
-  editor.resetObjectTransform();
-  QVERIFY(project.objectRotation(obj).length() < 1e-3f);
-  QVERIFY((project.objectScale(obj) - QVector3D(1, 1, 1)).length() < 1e-4f);
-  QCOMPARE(undoManager.stack()->count(), before + 1);
-
-  // Already at identity: no state change, no new undo step.
-  editor.resetObjectTransform();
-  QCOMPARE(undoManager.stack()->count(), before + 1);
-
-  undoManager.undo();
-  QVERIFY(qAbs(project.objectRotation(obj).z() - 30.0f) < 1e-3f);
-  QVERIFY(qAbs(project.objectScale(obj).x() - 1.5f) < 1e-4f);
+qint64 uniqueUndirectedEdgeCount(const indexed_triangle_set &its)
+{
+    std::vector<std::pair<qint64, qint64>> edges;
+    edges.reserve(its.indices.size() * 3);
+    for (const Slic3r::Vec3i32 &face : its.indices) {
+        for (int k = 0; k < 3; ++k) {
+            qint64 a = face(k);
+            qint64 b = face((k + 1) % 3);
+            if (a > b)
+                std::swap(a, b);
+            edges.emplace_back(a, b);
+        }
+    }
+    std::sort(edges.begin(), edges.end());
+    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    return qint64(edges.size());
 }
 
-// toggleSelectedObjectsVisibility has no distinct upstream entry in the pin:
-// the object-list eye IS the printable toggle (GUI_ObjectList.cpp
-// toggle_instance_printable) and ProjectService::setObjectVisible routes
-// through setObjectPrintable. The VM toggle must therefore flip the same
-// printable flag the eye/V-key/menu use, for every selected object.
-void ViewModelSmokeTests::toggleSelectedObjectsVisibilityFlipsPrintable()
+// QtTest macros expand to bare "return;" so the collector must be void; the
+// stats out-param carries the measured invariants back to the caller.
+void collectPrimitiveMeshStats(const indexed_triangle_set &its, PrimitiveMeshStats &stats)
+{
+    QVERIFY(!its.vertices.empty());
+    stats.volume = double(Slic3r::its_volume(its));
+    stats.openEdges = Slic3r::its_num_open_edges(its);
+    stats.euler = double(its.vertices.size()) - double(uniqueUndirectedEdgeCount(its))
+                  + double(its.indices.size());
+    Slic3r::Vec3f mn = its.vertices.front();
+    Slic3r::Vec3f mx = its.vertices.front();
+    for (const Slic3r::Vec3f &v : its.vertices) {
+        mn = mn.cwiseMin(v);
+        mx = mx.cwiseMax(v);
+    }
+    stats.extent = (mx - mn).cast<double>();
+    const float zMax = mx.z();
+    for (const Slic3r::Vec3f &v : its.vertices) {
+        if (std::abs(double(v.z()) - double(zMax)) < 1e-3)
+            ++stats.zMaxVertexCount;
+    }
+}
+} // namespace
+
+// Both primitive creation entry points (plate-level addPrimitiveToPlate and
+// in-object addPrimitive) must build the real upstream create_mesh geometry
+// for every canonical type (OWzx::Primitives::Type, upstream
+// GUI_ObjectList.cpp:2581-2604). Assertions are real geometric invariants --
+// watertightness, Euler characteristic (genus), volume, bounding box and
+// apex/rim topology -- so a stub fallback (the historical torus-as-sphere,
+// cone-as-cylinder and disc-as-box shapes) cannot pass.
+void ViewModelSmokeTests::primitiveGeometriesMatchUpstreamRealShapes()
 {
   ProjectService project;
   SliceService slice(&project);
   EditorViewModel editor(&project, &slice);
 
-  QVERIFY(editor.addPrimitiveToPlate(0));
-  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(0)); // in-object host object (cube)
   QVERIFY(editor.selectSourceObject(0));
-  const int first = editor.selectedSourceObjectIndex();
-  QVERIFY(first >= 0);
-  QVERIFY(editor.objectPrintable(first));
 
-  editor.toggleSelectedObjectsVisibility();
-  QVERIFY(!editor.objectPrintable(first));
-  QVERIFY(!project.objectVisible(first));
+  const double cylinderVolume = M_PI * 10.0 * 10.0 * 20.0; // r=10, h=20
+  struct Expected
+  {
+    double volume;
+    double volumeRelTol;
+    double xyExtent;
+    double zExtent;
+  };
+  const Expected expected[int(OWzx::Primitives::kTypeCount)] = {
+      /* Cube     */ {20.0 * 20.0 * 20.0, 1e-3, 20.0, 20.0},
+      /* Sphere   */ {4.0 / 3.0 * M_PI * 10.0 * 10.0 * 10.0, 0.02, 20.0, 20.0},
+      /* Cylinder */ {cylinderVolume, 0.01, 20.0, 20.0},
+      /* Cone     */ {cylinderVolume / 3.0, 0.01, 20.0, 20.0},
+      /* Torus    */ {2.0 * M_PI * M_PI * 10.0 * 2.5 * 2.5, 0.02, 25.0, 5.0},
+      /* Disc     */ {M_PI * 10.0 * 10.0 * 0.2, 0.01, 20.0, 0.2},
+  };
+  const double extentSlack = 0.05; // mm; sampled rim extents undershoot the ideal by < 0.01
 
-  editor.toggleSelectedObjectsVisibility();
-  QVERIFY(editor.objectPrintable(first));
-  QVERIFY(project.objectVisible(first));
+  for (int type = 0; type < int(OWzx::Primitives::kTypeCount); ++type) {
+    const Expected &want = expected[type];
+
+    // Plate-level path: the new object's only volume is the primitive mesh.
+    const int plateIdx = project.addPrimitiveToPlate(type);
+    QVERIFY2(plateIdx > 0, "plate-level primitive creation failed");
+    Slic3r::ModelObject *plateObj = project.rawModel()->objects[size_t(plateIdx)];
+    QCOMPARE(plateObj->volumes.size(), size_t(1));
+    const indexed_triangle_set &plateIts =
+        plateObj->volumes.front()->mesh().its;
+    PrimitiveMeshStats plateStats;
+    collectPrimitiveMeshStats(plateIts, plateStats);
+
+    // In-object path: the same primitive appended as a volume of the host.
+    QVERIFY2(editor.addPrimitive(0, type, 0), "in-object primitive creation failed");
+    Slic3r::ModelObject *hostObj = project.rawModel()->objects[0];
+    QCOMPARE(hostObj->volumes.size(), size_t(2 + type));
+    const indexed_triangle_set &volumeIts =
+        hostObj->volumes.back()->mesh().its;
+    PrimitiveMeshStats volumeStats;
+    collectPrimitiveMeshStats(volumeIts, volumeStats);
+
+    const auto checkStats = [&](const PrimitiveMeshStats &stats, const char *origin) {
+      QCOMPARE(stats.openEdges, size_t(0)); // watertight
+      QVERIFY2(stats.volume > 0.0, "primitive mesh must be non-degenerate");
+      // Genus: every primitive is a sphere-topology closed surface except the
+      // torus, which is genus 1. A stub fallback (torus built as a sphere)
+      // flips this comparison.
+      if (type == int(OWzx::Primitives::Type::Torus))
+        QCOMPARE(stats.euler, 0.0);
+      else
+        QCOMPARE(stats.euler, 2.0);
+      QVERIFY2(std::abs(stats.volume - want.volume) <= want.volumeRelTol * want.volume,
+               qPrintable(QStringLiteral("%1: type %2 volume %3 vs expected %4")
+                              .arg(origin).arg(type).arg(stats.volume).arg(want.volume)));
+      QVERIFY2(std::abs(stats.extent.x() - want.xyExtent) <= extentSlack
+                   && std::abs(stats.extent.y() - want.xyExtent) <= extentSlack,
+               qPrintable(QStringLiteral("%1: type %2 lateral extent (%3, %4) vs expected %5")
+                              .arg(origin).arg(type)
+                              .arg(stats.extent.x()).arg(stats.extent.y()).arg(want.xyExtent)));
+      QVERIFY2(std::abs(stats.extent.z() - want.zExtent) <= extentSlack,
+               qPrintable(QStringLiteral("%1: type %2 z extent %3 vs expected %4")
+                              .arg(origin).arg(type).arg(stats.extent.z()).arg(want.zExtent)));
+    };
+    checkStats(plateStats, "plate object");
+    checkStats(volumeStats, "in-object volume");
+
+    // Single geometry source lock: both entry points must produce the exact
+    // same mesh for a type.
+    QCOMPARE(volumeStats.volume, plateStats.volume);
+
+    // Type-specific shape topology.
+    if (type == int(OWzx::Primitives::Type::Cone)) {
+      // The apex is a single vertex on the top plane; a cylinder stub has a
+      // full rim ring there.
+      QCOMPARE(plateStats.zMaxVertexCount, 1);
+      QCOMPARE(volumeStats.zMaxVertexCount, 1);
+    } else if (type == int(OWzx::Primitives::Type::Cylinder)) {
+      QVERIFY(plateStats.zMaxVertexCount >= 100);
+      QVERIFY(volumeStats.zMaxVertexCount >= 100);
+    } else if (type == int(OWzx::Primitives::Type::Cube)) {
+      QCOMPARE(plateStats.zMaxVertexCount, 4);
+      QCOMPARE(volumeStats.zMaxVertexCount, 4);
+    } else if (type == int(OWzx::Primitives::Type::Disc)) {
+      // Disc is a flat cylinder: height far below diameter and a volume that
+      // matches the cylinder formula (the historical box stub was 5 mm tall
+      // with volume 2000 mm^3).
+      QVERIFY(plateStats.extent.z() * 10.0 < plateStats.extent.x());
+      QVERIFY(volumeStats.extent.z() * 10.0 < volumeStats.extent.x());
+    }
+  }
 }
 
 // The +/- Prepare shortcuts (Shortcuts.cpp AddInstance/RemoveInstance) and

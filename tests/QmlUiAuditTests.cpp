@@ -765,6 +765,13 @@ private slots:
   // Keys handler routes the key table; Tab/Shift+Tab are window Shortcuts
   // gated on text-focus (focus navigation eats Tab before item Keys).
   void platerHotkeysFollowCanvasFocus();
+  // Section 5.1 batch 3 cleanup lock (2026-12 audit): the five dead
+  // EditorViewModel entry points deleted with the audit must stay absent from
+  // src/. Their sanctioned replacements are the wired routes (deleteSelection
+  // -> deleteSelectedVolumesBySource, the object-list eye / V-key / menu
+  // printable toggles, resetObjectRotation / resetObjectScale, the shared
+  // estimatedPrintTime label). Deterministically fails CI if any reappear.
+  void section51DeadInterfacesStayAbsent();
 
 private:
   QString readSource(const QString &relativePath) const;
@@ -5593,6 +5600,57 @@ void QmlUiAuditTests::assembleViewPlaceholderArtifactsStayAbsent()
            qPrintable(QStringLiteral("qml.qrc must have exactly one pages/AssemblePage.qml "
                                      "entry, got %1")
                           .arg(assemblePageEntries)));
+}
+
+void QmlUiAuditTests::section51DeadInterfacesStayAbsent()
+{
+  // Section 5.1 batch 3 cleanup lock: the five zero-caller EditorViewModel
+  // entry points removed by the 2026-12 audit must stay absent from every
+  // src/ source file. Mirrors the assembleViewPlaceholderArtifactsStayAbsent
+  // pattern (token list + source scan + QVERIFY2 with a file-named message).
+  // The sanctioned routes that replaced them (deleteSelection ->
+  // deleteSelectedVolumesBySource -> ProjectService::deleteObjectVolume, the
+  // printable toggles, resetObjectRotation / resetObjectScale, the plate-wide
+  // estimatedPrintTime) use different symbols and stay unaffected.
+  const QStringList forbiddenTokens = {
+      QStringLiteral("resetObjectTransform"),
+      QStringLiteral("toggleSelectedObjectsVisibility"),
+      QStringLiteral("estimatePrintTimeForObject"),
+      QStringLiteral("addVolumeToObject"),
+      QStringLiteral("deleteVolume"),
+  };
+  const QStringList suffixes = {QStringLiteral(".h"), QStringLiteral(".hpp"),
+                                QStringLiteral(".cpp"), QStringLiteral(".c"),
+                                QStringLiteral(".cc"), QStringLiteral(".qml"),
+                                QStringLiteral(".js")};
+  QDirIterator it(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)).filePath(QStringLiteral("src")),
+                  QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+  int checkedFiles = 0;
+  while (it.hasNext()) {
+    const QString path = it.next();
+    bool isSource = false;
+    for (const QString &suffix : suffixes) {
+      if (path.endsWith(suffix, Qt::CaseInsensitive)) {
+        isSource = true;
+        break;
+      }
+    }
+    if (!isSource)
+      continue;
+    const QString content = readExactFile(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR))
+                                              .relativeFilePath(path));
+    if (content.isEmpty())
+      continue; // unreadable files are caught by the build itself
+    ++checkedFiles;
+    for (const QString &token : forbiddenTokens) {
+      QVERIFY2(!content.contains(token),
+               qPrintable(QStringLiteral("%1 reintroduced the deleted section 5.1 "
+                                         "interface %2")
+                              .arg(path, token)));
+    }
+  }
+  QVERIFY2(checkedFiles > 300,
+           qPrintable(QStringLiteral("src scan covered too few files: %1").arg(checkedFiles)));
 }
 
 void QmlUiAuditTests::rhiViewportThumbnailCaptureUsesRealReadback()

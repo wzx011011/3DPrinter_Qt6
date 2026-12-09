@@ -1001,7 +1001,6 @@ public:
   Q_INVOKABLE void captureRotateToolInitial();
   Q_INVOKABLE void resetObjectRotation(bool toInitial);
   Q_INVOKABLE void resetObjectScale();
-  Q_INVOKABLE void resetObjectTransform();
   Q_INVOKABLE void applyScaleFactor(float factor);
 
   // Object list accessors (safe Q_INVOKABLE — no QVariantList)
@@ -1051,10 +1050,6 @@ public:
   Q_INVOKABLE bool isVolumeSelected(int i, int volumeIndex) const;
   Q_INVOKABLE void selectVolume(int i, int volumeIndex);
   Q_INVOKABLE void toggleVolumeSelection(int i, int volumeIndex);
-  Q_INVOKABLE void deleteVolume(int i, int volumeIndex);
-  /// Add a volume to the selected object (对齐上游 GUI_ObjectList::load_subobject / load_generic_subobject)
-  /// volumeType: 0=ModelPart, 1=NegativeVolume, 2=ParameterModifier, 3=SupportBlocker, 4=SupportEnforcer
-  Q_INVOKABLE bool addVolumeToObject(int volumeType);
   /// Change volume type (对齐上游 GUI_ObjectList::load_generic_subobject type conversion)
   Q_INVOKABLE bool changeVolumeType(int newVolumeType);
   /// Volume-level extruder assignment (对齐上游 ModelVolume::extruder_id)
@@ -1123,8 +1118,6 @@ public:
   /// 剪贴板是否有内容
   Q_PROPERTY(bool hasClipboardContent READ hasClipboardContent NOTIFY historyAndClipboardChanged)
   bool hasClipboardContent() const;
-  /// 切换选中对象可见性（对齐上游 Plater::set_selected_visible）
-  Q_INVOKABLE void toggleSelectedObjectsVisibility();
   /// 镜像选中对象（对齐上游 ModelInstance::set_mirror，同步真实模型）
   Q_INVOKABLE void mirrorSelectedObjects(int axis);
   /// 自动朝向（对齐上游 Plater::orient() / AutoOrienter）
@@ -1921,7 +1914,6 @@ public:
   QString modelSizeText() const;
   QString avgPrintSpeed() const;
   QString estimatedPrintTime() const;
-  Q_INVOKABLE QString estimatePrintTimeForObject(int objectIndex) const;
   int viewportWarning() const;
   QString viewportWarningMessage() const;
   bool hasViewportWarning() const;

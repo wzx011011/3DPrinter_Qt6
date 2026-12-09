@@ -980,16 +980,6 @@ QString EditorViewModel::estimatedPrintTime() const
   return sliceService_ ? sliceService_->estimatedTimeLabel() : QStringLiteral("--");
 }
 
-QString EditorViewModel::estimatePrintTimeForObject(int objectIndex) const
-{
-  if (!projectService_ || !sliceService_)
-    return QStringLiteral("--");
-  const int plateIdx = projectService_->plateIndexForObject(objectIndex);
-  if (plateIdx >= 0 && !isPlateSliced(plateIdx))
-    return QStringLiteral("--");
-  return estimatedPrintTime();
-}
-
 // ── 视口告警系统（对齐上游 EWarning / Plater::_set_warning_notification）──
 
 int EditorViewModel::viewportWarning() const { return m_viewportWarning; }
