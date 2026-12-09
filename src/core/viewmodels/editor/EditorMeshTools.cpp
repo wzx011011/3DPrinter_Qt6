@@ -1,5 +1,7 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 
+#include "core/util/LocalPath.h"
+
 using namespace OWzx::EditorInternal;
 
 
@@ -1797,13 +1799,15 @@ bool EditorViewModel::addTextObjectToContextPlate()
 
 bool EditorViewModel::addSvgObjectToContextPlate(const QString &filePath)
 {
-  if (!projectService_ || filePath.isEmpty())
+  // A dialog pick arrives as a local path or a file:// URL string.
+  const QString localPath = OWzx::urlToLocalPath(filePath);
+  if (!projectService_ || localPath.isEmpty())
     return false;
   if (m_contextPlateIndex < 0)
     m_contextPlateIndex = currentPlateIndex();
-  setSvgFilePath(filePath);
+  setSvgFilePath(localPath);
   const int before = projectService_->modelCount();
-  if (!addFilesToContextPlate(QStringList{filePath}))
+  if (!addFilesToContextPlate(QStringList{localPath}))
     return false;
   if (projectService_->modelCount() > before)
     selectSourceObject(projectService_->modelCount() - 1);

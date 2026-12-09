@@ -556,6 +556,7 @@ ApplicationWindow {
         id: openModelDialog
         deferredGate: root.dialogsReady
         sourceComponent: FileDialog {
+        objectName: "openModelFileDialog"
         title: qsTr("打开模型文件")
         nameFilters: [
             qsTr("3MF 文件 (*.3mf)"),
@@ -574,7 +575,7 @@ ApplicationWindow {
             if (selectedFiles && selectedFiles.length > 1) {
                 var allPaths = []
                 for (var i = 0; i < selectedFiles.length; ++i)
-                    allPaths.push(selectedFiles[i].toLocalFile())
+                    allPaths.push(Backend.urlToLocalPath(selectedFiles[i]))
                 var hasSpecial = allPaths.some(function(p) {
                     var l = p.toLowerCase()
                     return l.endsWith(".zip") || l.endsWith(".gcode") || l.endsWith(".svg")
@@ -602,10 +603,12 @@ ApplicationWindow {
             // Phase 236 (DLG-03): zip archives open the FileArchiveDialog tree
             // (upstream FileArchiveDialog) instead of a direct import.
             // FB-R1-03/04: selectedFile is a file:// URL — the zip/gcode
-            // branches hand it to APIs that expect a local path, so normalize
-            // once here (topbarImportModel normalizes internally, the other
-            // two branches did not and silently no-op'd).
-            var modelPath = selectedFile.toLocalFile()
+            // branches hand it to APIs that expect a local path, so decode
+            // it once here (topbarImportModel normalizes internally, the
+            // other two branches did not and silently no-op'd). QML url
+            // values expose no toLocalFile(): the one decoder is
+            // BackendContext::urlToLocalPath.
+            var modelPath = Backend.urlToLocalPath(selectedFile)
             if (modelPath.toLowerCase().substring(modelPath.length - 4) === ".zip") {
                 fileArchiveDialog.invoke("openFor", modelPath)
                 return
@@ -1453,6 +1456,15 @@ ApplicationWindow {
                 onExportStlsRequested: exportStlsFolderDialog.open()
                 onExportOneDrcRequested: exportOneDrcDialog.open()
                 onExportDrcsRequested: exportDrcsFolderDialog.open()
+                // Upstream "Export toolpaths as OBJ..." (MainFrame.cpp:3164-
+                // 3167 -> Plater::export_toolpaths_to_obj, Plater.cpp:20784-
+                // 20795). The menu entry is enabled only while the preview is
+                // shown, so the Plater and its Preview page exist here.
+                onExportToolpathsObjRequested: {
+                    const page = platerLoader.item ? platerLoader.item.previewPageRef : null
+                    if (page)
+                        page.exportToolpathsObj()
+                }
                 onUndoRequested: if (Backend.currentPage === Backend.tp3DEditor) { const p = root.preparePage(); if (p) p.undoFromTopbar() }
                 onRedoRequested: if (Backend.currentPage === Backend.tp3DEditor) { const p = root.preparePage(); if (p) p.redoFromTopbar() }
                 // MENU-EDIT-EXPAND (upstream MainFrame.cpp:2400-2467): the
@@ -2094,6 +2106,7 @@ ApplicationWindow {
         id: exportOneDrcDialog
         deferredGate: root.dialogsReady
         sourceComponent: FileDialog {
+            objectName: "exportOneDrcFileDialog"
             title: qsTr("Export as one DRC")
             fileMode: FileDialog.SaveFile
             nameFilters: [qsTr("DRC (*.drc)")]
@@ -2102,7 +2115,7 @@ ApplicationWindow {
                 const vm = Backend.editorViewModel
                 // Upstream "Export all objects as one DRC" (MainFrame.cpp:2902).
                 if (vm && selectedFile)
-                    vm.exportAllObjects(selectedFile.toLocalFile(), false, true)
+                    vm.exportAllObjects(Backend.urlToLocalPath(selectedFile), false, true)
             }
         }
     }
@@ -2110,11 +2123,12 @@ ApplicationWindow {
         id: exportDrcsFolderDialog
         deferredGate: root.dialogsReady
         sourceComponent: FolderDialog {
+            objectName: "exportDrcsFolderDialog"
             onAccepted: {
                 const vm = Backend.editorViewModel
                 if (!vm || !selectedFolder)
                     return
-                vm.exportAllObjects(selectedFolder.toLocalFile(), true, true)
+                vm.exportAllObjects(Backend.urlToLocalPath(selectedFolder), true, true)
             }
         }
     }
@@ -2126,11 +2140,12 @@ ApplicationWindow {
         id: exportStlsFolderDialog
         deferredGate: root.dialogsReady
         sourceComponent: FolderDialog {
+            objectName: "exportStlsFolderDialog"
             onAccepted: {
                 const vm = Backend.editorViewModel
                 if (!vm || !selectedFolder)
                     return
-                vm.exportAllObjects(selectedFolder.toLocalFile(), true, false)
+                vm.exportAllObjects(Backend.urlToLocalPath(selectedFolder), true, false)
             }
         }
     }

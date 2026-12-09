@@ -432,6 +432,7 @@ CxDialog {
             }
             CxTextField {
                 id: caFileField
+                objectName: "printHostCaFileField"
                 Layout.fillWidth: true
                 implicitHeight: 24
                 font.pixelSize: Theme.fontSizeSM
@@ -740,9 +741,10 @@ CxDialog {
     // CA certificate file picker (masks from PhysicalPrinterDialog.cpp:351).
     FileDialog {
         id: caFileDialog
+        objectName: "printHostCaFileDialog"
         nameFilters: [qsTr("证书文件 (*.crt *.pem)"), qsTr("所有文件 (*)")]
         onAccepted: {
-            caFileField.text = selectedFile.toString().replace(/^file:\/\/\//, "")
+            caFileField.text = Backend.urlToLocalPath(selectedFile)
         }
     }
 }

@@ -49,7 +49,7 @@
 #include <iterator>
 #include <type_traits>
 #include <utility>
-#include <QUrl>
+#include "core/util/LocalPath.h"
 #include <algorithm>
 #include <QTimer>
 #include <QRandomGenerator>
@@ -485,11 +485,15 @@ QString BackendContext::triggerProjectBackup()
   return backupPath;
 }
 
+QString BackendContext::urlToLocalPath(const QUrl &url) const
+{
+  return OWzx::urlToLocalPath(url);
+}
+
 bool BackendContext::topbarOpenProject(const QString &filePath)
 {
   const qint64 start = m_latencyClock.elapsed();
-  const QUrl url(filePath);
-  const QString localPath = url.isLocalFile() ? url.toLocalFile() : filePath;
+  const QString localPath = OWzx::urlToLocalPath(filePath);
   if (localPath.isEmpty())
     return false;
 
@@ -556,8 +560,7 @@ bool BackendContext::topbarOpenProject(const QString &filePath)
 bool BackendContext::topbarImportConfigs(const QString &filePath)
 {
   const qint64 start = m_latencyClock.elapsed();
-  const QUrl url(filePath);
-  const QString localPath = url.isLocalFile() ? url.toLocalFile() : filePath;
+  const QString localPath = OWzx::urlToLocalPath(filePath);
   if (localPath.isEmpty() || !presetService_)
     return false;
 
@@ -575,8 +578,7 @@ bool BackendContext::topbarImportConfigs(const QString &filePath)
 bool BackendContext::topbarImportModel(const QString &filePath)
 {
   const qint64 start = m_latencyClock.elapsed();
-  const QUrl url(filePath);
-  const QString localPath = url.isLocalFile() ? url.toLocalFile() : filePath;
+  const QString localPath = OWzx::urlToLocalPath(filePath);
   if (localPath.isEmpty())
     return false;
 
@@ -706,8 +708,7 @@ bool BackendContext::topbarSaveProjectAs(const QString &filePath)
     return false;
   }
 
-  const QUrl url(filePath);
-  const QString localPath = url.isLocalFile() ? url.toLocalFile() : filePath;
+  const QString localPath = OWzx::urlToLocalPath(filePath);
   if (localPath.isEmpty())
     return false;
 

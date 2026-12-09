@@ -1687,18 +1687,20 @@ CxDialog {
     // Hot Bed STL picker (upstream load_model_stl, wxFileDialog FT_STL)
     FileDialog {
         id: bedStlDialog
+        objectName: "createPresetsBedStlDialog"
         nameFilters: [qsTr("STL 文件 (*.stl)"), qsTr("所有文件 (*)")]
         onAccepted: {
-            root.bedStlPath = selectedFile.toString().replace(/^file:\/\/\//, "")
+            root.bedStlPath = Backend.urlToLocalPath(selectedFile)
         }
     }
 
     // Hot Bed SVG picker (upstream load_texture, wxFileDialog FT_TEX)
     FileDialog {
         id: bedSvgDialog
+        objectName: "createPresetsBedSvgDialog"
         nameFilters: [qsTr("图片文件 (*.png *.svg)"), qsTr("所有文件 (*)")]
         onAccepted: {
-            root.bedSvgPath = selectedFile.toString().replace(/^file:\/\/\//, "")
+            root.bedSvgPath = Backend.urlToLocalPath(selectedFile)
         }
     }
 

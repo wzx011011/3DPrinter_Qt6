@@ -1,10 +1,12 @@
 #include "BackendContext.h"
 #include "NotificationViewModel.h"
+
 #include "ThemeViewModel.h"
 
 #include <QFileInfo>
 
 #include "core/rendering/SceneRenderStore.h"
+#include "core/util/LocalPath.h"
 #include "core/services/DeviceServiceMock.h"
 #include "core/services/MoonrakerDeviceService.h"
 #include "core/services/NetworkService.h"
@@ -981,21 +983,23 @@ bool BackendContext::openExternalGcode(const QString &filePath)
   // context -- the workspace resets (upstream load_gcode clears the plater)
   // and the Preview page consumes the file through PreviewViewModel's
   // parser. The plate grid stays empty, so there is nothing to slice or
-  // export until the user imports models again.
-  if (filePath.isEmpty() || !QFileInfo::exists(filePath))
+  // export until the user imports models again. The path arrives from a
+  // dialog pick or a drop, as a local path or a file:// URL string.
+  const QString localPath = OWzx::urlToLocalPath(filePath);
+  if (localPath.isEmpty() || !QFileInfo::exists(localPath))
     return false;
   if (!previewViewModel_)
     return false;
   std::shared_ptr<const OWzx::PreviewRenderPackage> prepared;
   {
     BusyWorkScope busyScope(this);
-    prepared = previewViewModel_->prepareExternalGcode(filePath);
+    prepared = previewViewModel_->prepareExternalGcode(localPath);
     if (!prepared || !previewViewModel_->packageIsPreviewable(prepared))
       return false;
   }
   if (editorViewModel_)
     editorViewModel_->clearWorkspace();
-  if (!previewViewModel_->applyPreparedExternalGcode(prepared, filePath))
+  if (!previewViewModel_->applyPreparedExternalGcode(prepared, localPath))
     return false;
   requestSelectTab(tpPreview());
   return true;

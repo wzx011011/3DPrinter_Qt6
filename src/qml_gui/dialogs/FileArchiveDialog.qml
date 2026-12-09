@@ -35,6 +35,7 @@ CxDialog {
     // Upstream runs as a modal wx dialog — Esc cancels, outside presses are
     // blocked by modality (FileArchiveDialog.cpp:173-175 wxDEFAULT_DIALOG_STYLE).
     closePolicy: Popup.CloseOnEscape
+    objectName: "fileArchiveDialog"
     dialogTitle: qsTr("压缩包导入")
     width: 450   // upstream 45 * em_unit() (FileArchiveDialog.cpp:174)
     height: 400

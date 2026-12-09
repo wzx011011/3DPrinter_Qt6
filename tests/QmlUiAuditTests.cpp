@@ -1758,12 +1758,66 @@ void QmlUiAuditTests::importEntryPointsAdvertiseConsistentModelFormats()
   }
 
   // FB-R1-03/04: the zip/gcode branches need a local path, so main.qml
-  // normalizes selectedFile.toLocalFile() once and every branch routes
-  // through that variable (topbarImportModel still the sink).
-  QVERIFY2(mainQml.contains(QStringLiteral("var modelPath = selectedFile.toLocalFile()")),
-           "Topbar import dialog must normalize the picked URL to a local path");
-  QVERIFY2(mainQml.contains(QStringLiteral("Backend.topbarImportModel(modelPath)")),
+  // decodes the picked url once through BackendContext::urlToLocalPath and
+  // every branch routes through that variable (topbarImportModel still the
+  // sink). The multi-file branch and the batch export dialogs decode the
+  // same way; the real-window accept chains are covered by
+  // QmlInteractiveUiTests (topbarImportDialogChain*, batchExportDialogs*).
+  const QString mainQmlNormalized = normalizedSource(mainQml);
+  QVERIFY2(mainQmlNormalized.contains(
+               QStringLiteral("var modelPath = Backend.urlToLocalPath(selectedFile)")),
+           "Topbar import dialog must decode the picked url through BackendContext::urlToLocalPath");
+  QVERIFY2(mainQmlNormalized.contains(QStringLiteral("Backend.topbarImportModel(modelPath)")),
            "Topbar import dialog must route through BackendContext::topbarImportModel");
+  QVERIFY2(mainQmlNormalized.contains(
+               QStringLiteral("allPaths.push(Backend.urlToLocalPath(selectedFiles[i]))")),
+           "Topbar multi-file import must decode every picked url");
+  QVERIFY2(mainQmlNormalized.contains(QStringLiteral(
+                   "vm.exportAllObjects(Backend.urlToLocalPath(selectedFile), false, true)"))
+               && mainQmlNormalized.contains(QStringLiteral(
+                      "vm.exportAllObjects(Backend.urlToLocalPath(selectedFolder), true, true)"))
+               && mainQmlNormalized.contains(QStringLiteral(
+                      "vm.exportAllObjects(Backend.urlToLocalPath(selectedFolder), true, false)")),
+           "Export-all DRC/STL dialogs must decode the picked url or folder url");
+
+  // Absence lock over every QML source: QML `url` values expose no
+  // toLocalFile() (Qt 6 -- the call throws TypeError and aborts the
+  // handler), and a hand-written decode in QML is wrong by construction --
+  // the file:/// regex dropped the POSIX root slash and left reserved
+  // characters percent-encoded. Dialog picks decode through
+  // BackendContext::urlToLocalPath (or a C++ sink that accepts the url
+  // string) and nowhere else.
+  {
+    QDir qmlDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR))
+                    .filePath(QStringLiteral("src/qml_gui")));
+    QVERIFY2(qmlDir.exists(), "src/qml_gui must exist");
+    static const QRegularExpression jsLocalFileCall(QStringLiteral("\\.toLocalFile\\s*\\("));
+    static const QRegularExpression regexUrlDecode(
+        QStringLiteral("replace\\s*\\(\\s*/\\s*\\^\\s*file\\s*:"));
+    int scanned = 0;
+    QStringList offenders;
+    // Whole-line comments are dropped first so prose about the banned calls
+    // cannot trip the lock (inline `//` is kept: "file://" literals).
+    static const QRegularExpression commentLine(
+        QStringLiteral("(^|\\n)[ \\t]*//[^\\n]*"));
+    QDirIterator it(qmlDir.path(), QStringList{QStringLiteral("*.qml")}, QDir::Files,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+      const QString path = it.next();
+      QString source = readExactFile(
+          QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)).relativeFilePath(path));
+      source.remove(commentLine);
+      ++scanned;
+      if (jsLocalFileCall.match(source).hasMatch())
+        offenders << path + QStringLiteral(" (.toLocalFile())");
+      if (regexUrlDecode.match(source).hasMatch())
+        offenders << path + QStringLiteral(" (file:// regex decode)");
+    }
+    QVERIFY2(scanned > 100, qPrintable(QStringLiteral("expected the QML tree, scanned %1 files").arg(scanned)));
+    QVERIFY2(offenders.isEmpty(),
+             qPrintable(QStringLiteral("QML must not decode dialog urls itself: %1")
+                            .arg(offenders.join(QStringLiteral("; ")))));
+  }
   QVERIFY2(preparePage.contains(QStringLiteral("root.editorVm.loadFile(selectedFile.toString())")),
            "Prepare import dialog must route through EditorViewModel::loadFile");
   // FB-R7-07: the raw-URL replace stripped the root slash; the import now

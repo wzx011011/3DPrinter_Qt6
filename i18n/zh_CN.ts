@@ -1082,7 +1082,12 @@
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+71" />
+        <location line="+5" />
+        <source>导出轨迹 OBJ...</source>
+        <translation>导出轨迹 OBJ...</translation>
+    </message>
+    <message>
+        <location line="+66" />
         <source>全部删除</source>
         <translation type="unfinished" />
     </message>
@@ -12136,7 +12141,18 @@ This permanently removes the plugin folder.</source>
         <translation>请先切片或载入 G-code</translation>
     </message>
     <message>
-        <location line="+264" />
+        <location line="+28" />
+        <location line="+585" />
+        <source>导出轨迹 OBJ</source>
+        <translation>导出轨迹 OBJ</translation>
+    </message>
+    <message>
+        <location line="-544" />
+        <source>正在导出轨迹 OBJ...</source>
+        <translation>正在导出轨迹 OBJ...</translation>
+    </message>
+    <message>
+        <location line="+195" />
         <source>G-code</source>
         <translation>G-code</translation>
     </message>

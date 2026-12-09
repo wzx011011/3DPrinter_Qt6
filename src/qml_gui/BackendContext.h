@@ -14,6 +14,7 @@ class QNetworkAccessManager;
 #include <QQueue>
 #include <QDateTime>
 #include <QSettings>
+#include <QUrl>
 
 #include "core/ai/AppToolRegistry.h"
 
@@ -685,6 +686,12 @@ public:
                                                          const QVariantMap &keysByTier);
   Q_INVOKABLE QStringList modifiedPresetTiers() const;
   Q_INVOKABLE bool presetsModified() const;
+  /// Local path of a dialog pick -- the one QML-facing URL decoder. QML
+  /// `url` values expose no toLocalFile(), and decoding in QML (regex,
+  /// substring) is fragile and platform-dependent. A file url is decoded
+  /// with QUrl::toLocalFile() (CJK, spaces and '%' intact on every
+  /// platform); a url that is not a file is handed back as its string.
+  Q_INVOKABLE QString urlToLocalPath(const QUrl &url) const;
   Q_INVOKABLE bool topbarOpenProject(const QString &filePath);
   Q_INVOKABLE bool topbarImportModel(const QString &filePath);
   /// Phase 237 (VIEW-02): Import Configs entry (upstream MainFrame::

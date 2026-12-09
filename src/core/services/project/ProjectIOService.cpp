@@ -32,7 +32,7 @@
 #include <QStringDecoder>
 #include <QTextStream>
 #include <QTemporaryDir>
-#include <QUrl>
+#include "core/util/LocalPath.h"
 #include <QTemporaryFile>
 #include <QDataStream>
 #include <QImage>
@@ -1573,8 +1573,7 @@ bool ProjectService::replaceAllOnPlateWithFiles(int plateIndex, const QStringLis
   QList<Slic3r::Model> importedModels;
   importedModels.reserve(filePaths.size());
   for (const QString &pathValue : filePaths) {
-    const QUrl url(pathValue);
-    const QString localPath = url.isLocalFile() ? url.toLocalFile() : pathValue;
+    const QString localPath = OWzx::urlToLocalPath(pathValue);
     const QFileInfo fileInfo(localPath);
     if (!fileInfo.isFile() || !supportedSuffixes.contains(fileInfo.suffix().toLower())) {
       lastError_ = tr("Invalid replacement model file");

@@ -1,4 +1,5 @@
 #include "core/services/MultipartPrompt.h"
+#include "core/util/LocalPath.h"
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 
 using namespace OWzx::EditorInternal;
@@ -6,9 +7,8 @@ using namespace OWzx::EditorInternal;
 
 bool EditorViewModel::loadFile(const QString &filePath)
 {
-  // Accept both local paths and file:// URLs (from QML FileDialog)
-  QUrl url(filePath);
-  const QString localPath = url.isLocalFile() ? url.toLocalFile() : filePath;
+  // Accepts a local path or the file:// URL string a QML dialog hands over.
+  const QString localPath = OWzx::urlToLocalPath(filePath);
   // Phase 236 (DLG-03): remember the .obj import for the mtl-color prompt.
   // Cleared in the loadFinished handler (both outcomes).
   m_pendingObjCheckPath = QFileInfo(localPath).suffix().compare(
@@ -210,8 +210,7 @@ bool EditorViewModel::dispatchGcode3mfExport(int plateIndex, const QString &targ
 {
   if (!projectService_ || !sliceService_ || m_gcode3mfExporting)
     return false;
-  QUrl url(targetPath);
-  QString localPath = url.isLocalFile() ? url.toLocalFile() : targetPath;
+  QString localPath = OWzx::urlToLocalPath(targetPath);
   if (localPath.isEmpty())
     return false;
   // Upstream appends the .3mf suffix when the picked path lacks it
@@ -291,8 +290,7 @@ bool EditorViewModel::requestExportProject3mfCopy(const QString &targetPath)
     emit stateChanged();
     return false;
   }
-  QUrl url(targetPath);
-  QString localPath = url.isLocalFile() ? url.toLocalFile() : targetPath;
+  QString localPath = OWzx::urlToLocalPath(targetPath);
   if (localPath.isEmpty())
     return false;
   if (!localPath.endsWith(QStringLiteral(".3mf"), Qt::CaseInsensitive))
@@ -482,7 +480,8 @@ int EditorViewModel::recenterObjectsOutsideBed()
 
 QStringList EditorViewModel::listArchiveEntries(const QString &archivePath) const
 {
-  return projectService_ ? projectService_->listArchiveEntries(archivePath) : QStringList();
+  return projectService_ ? projectService_->listArchiveEntries(OWzx::urlToLocalPath(archivePath))
+                         : QStringList();
 }
 
 bool EditorViewModel::importArchiveEntries(const QString &archivePath, const QStringList &entries)
@@ -501,7 +500,8 @@ bool EditorViewModel::importArchiveEntries(const QString &archivePath, const QSt
   // runs first) counts the outcome and dispatches the next. The old return
   // value counted entries whose load had merely STARTED — the delivered
   // archiveImportFinished count now reflects actual load outcomes.
-  if (!projectService_ || archivePath.isEmpty() || entries.isEmpty())
+  const QString localArchivePath = OWzx::urlToLocalPath(archivePath);
+  if (!projectService_ || localArchivePath.isEmpty() || entries.isEmpty())
     return false;
   if (m_archiveImportActive)
   {
@@ -539,7 +539,7 @@ bool EditorViewModel::importArchiveEntries(const QString &archivePath, const QSt
         if (!tempDir.isValid())
           continue;
         const QString extracted =
-            projectService_->extractArchiveEntry(archivePath, entry, tempDir.path());
+            projectService_->extractArchiveEntry(localArchivePath, entry, tempDir.path());
         if (!extracted.isEmpty())
           extractedPaths.append(extracted);
       }
@@ -551,7 +551,7 @@ bool EditorViewModel::importArchiveEntries(const QString &archivePath, const QSt
     }
   }
   m_archiveImportActive = true;
-  m_archiveImportArchivePath = archivePath;
+  m_archiveImportArchivePath = localArchivePath;
   m_archiveImportPendingEntries = entries;
   m_archiveImportTotalCount = entries.size();
   m_archiveImportedCount = 0;
@@ -785,8 +785,7 @@ bool EditorViewModel::requestExportGCode(const QString &targetPath)
     emit stateChanged();
     return false;
   }
-  QUrl url(targetPath);
-  const QString localPath = url.isLocalFile() ? url.toLocalFile() : targetPath;
+  const QString localPath = OWzx::urlToLocalPath(targetPath);
   const bool ok = sliceService_->exportGCodeToPath(localPath);
   statusText_ = sliceService_->statusLabel();
   emit stateChanged();
@@ -814,8 +813,7 @@ bool EditorViewModel::exportPlateGCodeToPath(int plateIndex, const QString &targ
     emit stateChanged();
     return false;
   }
-  QUrl url(targetPath);
-  const QString localPath = url.isLocalFile() ? url.toLocalFile() : targetPath;
+  const QString localPath = OWzx::urlToLocalPath(targetPath);
   const bool ok = sliceService_->exportPlateGCodeToPath(plateIndex, localPath);
   statusText_ = sliceService_->statusLabel();
   emit stateChanged();
@@ -833,8 +831,7 @@ bool EditorViewModel::requestExportAllGCode(const QString &directoryPath, const 
     return false;
   }
 
-  QUrl url(directoryPath);
-  const QString localPath = url.isLocalFile() ? url.toLocalFile() : directoryPath;
+  const QString localPath = OWzx::urlToLocalPath(directoryPath);
   const bool ok = sliceService_->exportAllPlateGCodeToDirectory(localPath, baseName);
   statusText_ = sliceService_->statusLabel();
   emit stateChanged();
@@ -1610,8 +1607,7 @@ bool EditorViewModel::fileExists(const QString &path) const
   // 334-341/:427-434). Accepts a local path or a file URL.
   if (path.isEmpty())
     return false;
-  const QUrl url(path);
-  const QString local = url.isLocalFile() ? url.toLocalFile() : path;
+  const QString local = OWzx::urlToLocalPath(path);
   return QFileInfo::exists(local);
 }
 
@@ -1630,8 +1626,7 @@ bool EditorViewModel::bedAssetExists(const QString &kind, const QString &path) c
       : configViewModel_->bedTextureFile();
   if (resolved.isEmpty())
     return false;
-  const QUrl url(path);
-  const QString local = url.isLocalFile() ? url.toLocalFile() : path;
+  const QString local = OWzx::urlToLocalPath(path);
   return QFileInfo(resolved).fileName() == QFileInfo(local).fileName();
 }
 

@@ -39,7 +39,6 @@ struct GCodeBatchExportOutcome
 class GCodeExportService
 {
 public:
-  static QString localPathFromDialogValue(const QString &pathOrUrl);
   static QString comparablePath(const QFileInfo &info);
   static QString sanitizeFileStem(const QString &stem);
   static QString ensureGcodeSuffix(QString fileName);

@@ -1,5 +1,7 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 
+#include "core/util/LocalPath.h"
+
 #include <functional>
 
 using namespace OWzx::EditorInternal;
@@ -929,7 +931,7 @@ bool EditorViewModel::exportSelectedObjects(const QString &outputPath,
     return false;
   }
   const QList<int> sourceIndices = m_selectedSourceIndices.values();
-  const bool ok = projectService_->exportObjects(sourceIndices, outputPath,
+  const bool ok = projectService_->exportObjects(sourceIndices, OWzx::urlToLocalPath(outputPath),
                                                   separateFiles, drcFormat);
   statusText_ = ok ? tr("Export completed") : projectService_->lastError();
   emit stateChanged();
@@ -938,12 +940,14 @@ bool EditorViewModel::exportSelectedObjects(const QString &outputPath,
 
 bool EditorViewModel::importSvgFile(const QString &filePath)
 {
-  if (filePath.isEmpty())
+  // A dialog pick arrives as a local path or a file:// URL string.
+  const QString localPath = OWzx::urlToLocalPath(filePath);
+  if (localPath.isEmpty())
     return false;
-  setSvgFilePath(filePath);
+  setSvgFilePath(localPath);
   if (hasSelection())
     return importSVG();
-  return addFilesToCurrentPlate(QStringList{filePath});
+  return addFilesToCurrentPlate(QStringList{localPath});
 }
 
 bool EditorViewModel::exportAllObjects(const QString &outputPath, bool separateFiles,
@@ -959,7 +963,7 @@ bool EditorViewModel::exportAllObjects(const QString &outputPath, bool separateF
     emit stateChanged();
     return false;
   }
-  const bool ok = projectService_->exportObjects(sourceIndices, outputPath,
+  const bool ok = projectService_->exportObjects(sourceIndices, OWzx::urlToLocalPath(outputPath),
                                                   separateFiles, drcFormat);
   statusText_ = ok ? tr("Export completed") : projectService_->lastError();
   emit stateChanged();
@@ -971,6 +975,8 @@ bool EditorViewModel::addFilesToContextPlate(const QStringList &filePaths)
   if (!projectService_ || m_contextPlateIndex < 0 || m_contextPlateIndex >= plateCount()
       || !projectService_->setCurrentPlateIndex(m_contextPlateIndex))
     return false;
+  // Dialog picks and drops arrive as local paths or file:// URL strings.
+  const QStringList localPaths = OWzx::urlsToLocalPaths(filePaths);
   // U4: Slic3r::Model::read_from_file parses each dropped file synchronously
   // on the GUI thread -- the same import family as the async load worker, so
   // the central busy cursor must cover it too (state, not call-site cursor).
@@ -978,7 +984,7 @@ bool EditorViewModel::addFilesToContextPlate(const QStringList &filePaths)
   // "Import Object(s)"（Plater.cpp:15717/17531），导入后 Ctrl+Z 可整体撤下。
   auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Import"), projectService_) : nullptr;
   const SyncBusyScope busy(this, &EditorViewModel::m_importing);
-  if (!projectService_->addFilesToPlate(m_contextPlateIndex, filePaths)) {
+  if (!projectService_->addFilesToPlate(m_contextPlateIndex, localPaths)) {
     delete cmd;
     statusText_ = projectService_->lastError();
     emit stateChanged();
@@ -1007,12 +1013,13 @@ bool EditorViewModel::addFilesToCurrentPlate(const QStringList &filePaths)
   const int plate = currentPlateIndex();
   if (plate < 0 || !projectService_->setCurrentPlateIndex(plate))
     return false;
+  const QStringList localPaths = OWzx::urlsToLocalPaths(filePaths);
   // U4: same synchronous file parse as addFilesToContextPlate (drop/import).
   // U9: same "Import Object(s)" snapshot as the context-plate variant
   // (upstream Plater.cpp:15717/17531) so drops and Ctrl+I both undo.
   auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Import"), projectService_) : nullptr;
   const SyncBusyScope busy(this, &EditorViewModel::m_importing);
-  if (!projectService_->addFilesToPlate(plate, filePaths)) {
+  if (!projectService_->addFilesToPlate(plate, localPaths)) {
     delete cmd;
     statusText_ = projectService_->lastError();
     emit stateChanged();
@@ -1044,8 +1051,8 @@ bool EditorViewModel::addFilesToCurrentPlateGrouped(const QStringList &filePaths
   auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Import"), projectService_) : nullptr;
   const SyncBusyScope busy(this, &EditorViewModel::m_importing);
   int imported = 0, skipped = 0;
-  if (!projectService_->addFilesToPlateGrouped(plate, filePaths, singleObject, autoDrop,
-                                               &imported, &skipped)) {
+  if (!projectService_->addFilesToPlateGrouped(plate, OWzx::urlsToLocalPaths(filePaths), singleObject,
+                                               autoDrop, &imported, &skipped)) {
     delete cmd;
     statusText_ = projectService_->lastError();
     emit stateChanged();

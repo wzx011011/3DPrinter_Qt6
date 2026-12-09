@@ -46,6 +46,10 @@ class PreviewViewModel final : public QObject
   Q_PROPERTY(bool previewReady READ previewReady NOTIFY sliceLifecycleChanged)
   Q_PROPERTY(bool externalGcodeReadOnly READ externalGcodeReadOnly NOTIFY sliceLifecycleChanged)
   Q_PROPERTY(bool canExportToolpathsObj READ canExportToolpathsObj NOTIFY sliceLifecycleChanged)
+  /// Background OBJ export state for the page (in-flight pill, cancel) and
+  /// the File > Export entry gate.
+  Q_PROPERTY(bool toolpathsExportRunning READ toolpathsExportRunning NOTIFY toolpathsExportChanged)
+  Q_PROPERTY(double toolpathsExportProgress READ toolpathsExportProgress NOTIFY toolpathsExportChanged)
   Q_PROPERTY(QString previewStatusText READ previewStatusText NOTIFY sliceLifecycleChanged)
   Q_PROPERTY(QString currentLayerLabel READ currentLayerLabel NOTIFY layerRangeChanged)
   Q_PROPERTY(QString currentMoveLabel READ currentMoveLabel NOTIFY cursorChanged)

@@ -566,10 +566,11 @@ CxDialog {
     // BedShapeDialog.cpp:552). The projection itself runs in the VM.
     FileDialog {
         id: stlDialog
+        objectName: "bedShapeStlDialog"
         nameFilters: [qsTr("STL 文件 (*.stl)"), qsTr("所有文件 (*)")]
         onAccepted: {
             if (!root.editorVm) return
-            const path = selectedFile.toString().replace(/^file:\/\/\//, "")
+            const path = Backend.urlToLocalPath(selectedFile)
             const outline = root.editorVm.bedShapeProjectionFromStl(path)
             if (outline.length === 0) {
                 // Upstream error branch (BedShapeDialog.cpp:577-585): empty /
@@ -584,18 +585,20 @@ CxDialog {
     // Texture picker (PNG/SVG, upstream load_texture :598-614)
     FileDialog {
         id: textureDialog
+        objectName: "bedShapeTextureDialog"
         nameFilters: [qsTr("图片文件 (*.png *.svg)"), qsTr("所有文件 (*)")]
         onAccepted: {
-            root.customTexture = selectedFile.toString().replace(/^file:\/\/\//, "")
+            root.customTexture = Backend.urlToLocalPath(selectedFile)
         }
     }
 
     // Model picker (STL, upstream load_model :616-633)
     FileDialog {
         id: modelDialog
+        objectName: "bedShapeModelDialog"
         nameFilters: [qsTr("STL 文件 (*.stl)"), qsTr("所有文件 (*)")]
         onAccepted: {
-            root.customModel = selectedFile.toString().replace(/^file:\/\/\//, "")
+            root.customModel = Backend.urlToLocalPath(selectedFile)
         }
     }
 
@@ -671,9 +674,9 @@ CxDialog {
             originYField.text = editorVm.bedOriginY
             diameterField.text = editorVm.bedDiameter
             root.customTexture = editorVm.bedTextureUrl !== undefined
-                ? (editorVm.bedTextureUrl + "").replace(/^file:\/\/\//, "") : ""
+                ? Backend.urlToLocalPath(editorVm.bedTextureUrl) : ""
             root.customModel = editorVm.bedModelUrl !== undefined
-                ? (editorVm.bedModelUrl + "").replace(/^file:\/\/\//, "") : ""
+                ? Backend.urlToLocalPath(editorVm.bedModelUrl) : ""
         }
     }
 }

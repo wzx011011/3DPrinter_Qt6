@@ -498,13 +498,52 @@ Item {
                         text: qsTr("导出轨迹 OBJ")
                         compact: true
                         enabled: !!root.previewVm && !!root.previewVm.canExportToolpathsObj && !root.previewVm.toolpathsExportRunning
-                        onClicked: toolpathsObjDialog.open()
+                        onClicked: root.exportToolpathsObj()
+                    }
+                }
+            }
+
+            // Toolpath OBJ export in flight. The export runs in the
+            // background, so its state and the cancel command must not depend
+            // on the conflict banner: File > Export > "导出轨迹 OBJ..." and
+            // the banner button both land here.
+            Rectangle {
+                id: toolpathsExportPill
+                objectName: "toolpathsExportPill"
+                readonly property bool exporting: !!root.previewVm && !!root.previewVm.toolpathsExportRunning
+                visible: exporting
+                anchors.top: parent.top
+                anchors.topMargin: conflictBanner.visible ? conflictBanner.anchors.topMargin + conflictBanner.height + 10 : 10
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: toolpathsExportRow.implicitWidth + 24
+                height: 38
+                radius: Theme.radiusMD
+                color: Theme.bgFloating
+                border.width: 1
+                border.color: Theme.borderSubtle
+                z: 4
+
+                RowLayout {
+                    id: toolpathsExportRow
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 8
+                    spacing: 8
+
+                    CxBusyIndicator {
+                        running: toolpathsExportPill.exporting
+                        size: 16
+                        Layout.alignment: Qt.AlignVCenter
+                    }
+                    Label {
+                        text: qsTr("正在导出轨迹 OBJ...")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSizeSM
                     }
                     CxButton {
                         objectName: "cancelToolpathsObjButton"
-                        text: qsTr("取消导出")
+                        text: qsTr("取消")
                         compact: true
-                        visible: !!root.previewVm && !!root.previewVm.toolpathsExportRunning
                         onClicked: if (root.previewVm) root.previewVm.cancelToolpathsExport()
                     }
                 }
@@ -1033,6 +1072,11 @@ Item {
             onActivated: sidePanelHeaderRoot.viewModeSelected(currentIndex)
         }
     }
+    // File > Export > "导出轨迹 OBJ..." (BBLTopbar -> main.qml -> here) and
+    // the conflict-banner button share this one dialog and export path.
+    function exportToolpathsObj() {
+        toolpathsObjDialog.open()
+    }
     FileDialog {
         id: toolpathsObjDialog
         objectName: "toolpathsObjDialog"
@@ -1044,7 +1088,8 @@ Item {
             // selectedFile is a url: hand its string over and let the
             // view model decode the file:// path (QML url values expose no
             // toLocalFile(); same hand-over as PrepareFileDialogs.qml).
-            if (root.previewVm) root.previewVm.exportToolpathsToObj(selectedFile.toString())
+            if (root.previewVm)
+                root.previewVm.exportToolpathsToObj(selectedFile.toString())
         }
     }
 

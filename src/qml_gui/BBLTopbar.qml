@@ -58,6 +58,11 @@ Item {
     // right-click export family) surfaced in the Export menu.
     signal exportOneDrcRequested()
     signal exportDrcsRequested()
+    /// Upstream "Export toolpaths as OBJ..." (MainFrame.cpp:3164-3167,
+    /// menu_export_toolpaths) in the File > Export submenu. The save dialog
+    /// lives in the Preview page, which owns the export state; main.qml
+    /// routes the request there like every other dialog route.
+    signal exportToolpathsObjRequested()
     signal undoRequested()
     signal redoRequested()
     // MENU-EDIT-EXPAND (upstream MainFrame.cpp:2400-2467): Edit-menu entries
@@ -307,6 +312,7 @@ Item {
 
                 MouseArea {
                     id: fileBtnMouse
+                    objectName: "topbarFileButton"
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
@@ -1007,6 +1013,7 @@ Item {
     // 顺序：New / Open / Recent / Save / Save As / Import(3MF/STL/OBJ/STEP/AMF) / Export(G-code/3MF/Model) / Quit
     CxMenu {
         id: fileMenu
+        objectName: "topbarFileMenu"
 
         CxMenuItem {
             text: qsTr("新建项目")
@@ -1147,22 +1154,40 @@ Item {
                 text: qsTr("Export Model")
                 onTriggered: root.exportModelRequested()
             }
+            // The model exports below follow upstream can_export_model()
+            // (MainFrame.cpp:2027-2030, the gate of MainFrame.cpp:3139-3151):
+            // the platter holds at least one object. They export meshes, so
+            // they need no slice result -- Backend.canExport is the G-code
+            // export gate (a valid current-plate slice).
             CxMenuItem {
-                enabled: Backend.canExport && Backend.editorViewModel
+                enabled: !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0
                 text: qsTr("Export all objects as STLs...")
                 onTriggered: root.exportStlsRequested()
             }
             // Upstream export family (MainFrame.cpp:2895-2906): every model
             // object, as one Draco-compressed DRC or one DRC per object.
             CxMenuItem {
-                enabled: Backend.canExport && Backend.editorViewModel
+                enabled: !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0
                 text: qsTr("Export all objects as one DRC...")
                 onTriggered: root.exportOneDrcRequested()
             }
             CxMenuItem {
-                enabled: Backend.canExport && Backend.editorViewModel
+                enabled: !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0
                 text: qsTr("Export all objects as DRCs...")
                 onTriggered: root.exportDrcsRequested()
+            }
+            // Upstream "Export toolpaths as OBJ..." (MainFrame.cpp:3164-3167).
+            // Gate = MainFrame::can_export_toolpaths() (MainFrame.cpp:2032-
+            // 2034): the preview is shown and holds toolpaths to export; an
+            // export already in flight keeps the entry off until it lands.
+            CxMenuItem {
+                objectName: "exportToolpathsObjMenuItem"
+                enabled: Backend.currentViewMode === Backend.vmPreview
+                         && !!Backend.previewViewModel
+                         && Backend.previewViewModel.canExportToolpathsObj
+                         && !Backend.previewViewModel.toolpathsExportRunning
+                text: qsTr("导出轨迹 OBJ...")
+                onTriggered: root.exportToolpathsObjRequested()
             }
             MenuSeparator {}
             // Phase 236 (DLG-01): Export Preset Bundle entry (upstream

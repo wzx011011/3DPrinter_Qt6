@@ -29,7 +29,7 @@
 #include <QRegularExpression>
 #include <QTextStream>
 #include <QTemporaryDir>
-#include <QUrl>
+#include "core/util/LocalPath.h"
 #include <QTemporaryFile>
 #include <QDataStream>
 #include <QImage>
@@ -484,8 +484,7 @@ bool ProjectService::exportObjects(const QList<int> &objectIndices,
     }
   }
 
-  const QUrl outputUrl(outputPath);
-  const QString localOutputPath = outputUrl.isLocalFile() ? outputUrl.toLocalFile() : outputPath;
+  const QString localOutputPath = OWzx::urlToLocalPath(outputPath);
   const QFileInfo outputInfo(localOutputPath);
   QDir outputDirectory = separateFiles ? QDir(localOutputPath) : outputInfo.absoluteDir();
   if (!outputDirectory.exists()) {

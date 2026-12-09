@@ -13,6 +13,7 @@
 #include "core/services/ProjectService.h"
 #include "core/services/SliceArtifactExtractor.h"
 #include "core/services/SliceConfigBuilder.h"
+#include "core/util/LocalPath.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -1748,7 +1749,7 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
   }
 
   const QString cleanDirectory =
-      QDir::cleanPath(OWzx::GCodeExportService::localPathFromDialogValue(directoryPath).trimmed());
+      QDir::cleanPath(OWzx::urlToLocalPath(directoryPath).trimmed());
   if (cleanDirectory.isEmpty())
   {
     setExportStatus(State::Completed, progress_, QObject::tr("Choose a G-code export directory"));

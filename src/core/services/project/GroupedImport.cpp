@@ -7,7 +7,7 @@ using namespace OWzx::ProjectInternal;
 
 #include <QDir>
 #include <QFileInfo>
-#include <QUrl>
+#include "core/util/LocalPath.h"
 
 // AU-grouping: grouped multi-file plate import (extracted from
 // ProjectIOService.cpp for the file-size gate). Shared temp-model loading
@@ -29,8 +29,7 @@ bool ProjectService::loadImportModels(const QStringList &filePaths, bool failFas
   outModels.reserve(filePaths.size());
   for (const QString &pathValue : filePaths)
   {
-    const QUrl url(pathValue);
-    const QString localPath = url.isLocalFile() ? url.toLocalFile() : pathValue;
+    const QString localPath = OWzx::urlToLocalPath(pathValue);
     const QFileInfo fileInfo(localPath);
     QString error;
     if (!fileInfo.isFile() || !supportedSuffixes.contains(fileInfo.suffix().toLower()))

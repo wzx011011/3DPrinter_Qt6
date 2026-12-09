@@ -785,7 +785,7 @@ CxDialog {
         id: packDestDialog
         title: qsTr("选择 ZIP 导出位置")
         onAccepted: {
-            var dest = selectedFolder.toString().replace(/^file:\/\/\//, "")
+            var dest = Backend.urlToLocalPath(selectedFolder)
             if (dest !== "")
                 root.packTo(dest)
         }
@@ -795,7 +795,7 @@ CxDialog {
         id: logsDestDialog
         title: qsTr("选择 ZIP 导出位置")
         onAccepted: {
-            var dest = selectedFolder.toString().replace(/^file:\/\/\//, "")
+            var dest = Backend.urlToLocalPath(selectedFolder)
             if (dest !== "")
                 root.packTo(dest)
         }
@@ -805,11 +805,12 @@ CxDialog {
     // TroubleshootDialog.cpp:1201-1233).
     FileDialog {
         id: exportJsonDialog
+        objectName: "troubleshootExportJsonDialog"
         title: qsTr("选择 JSON 导出位置")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("JSON 文件 (*.json)")]
         onAccepted: {
-            var path = selectedFile.toString().replace(/^file:\/\/\//, "")
+            var path = Backend.urlToLocalPath(selectedFile)
             var ok = path !== "" && root.monitorVm
                      && root.monitorVm.writeTextFile(path, root.buildOverviewJson())
             root.notify(ok ? qsTr("导出成功")

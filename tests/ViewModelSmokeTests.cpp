@@ -54,6 +54,7 @@
 #include "core/model/SceneTreeModel.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/model/PartPlateList.h"
+#include "core/util/LocalPath.h"
 #include "core/util/PrintableArea.h"
 #include "core/services/CameraService.h"
 #include "core/services/CalibrationService.h"
@@ -764,6 +765,7 @@ private slots:
   void exportToolpathsObjGeometry();
   void exportToolpathsConnectedCorner();
   void exportToolpathsLeftRightCorners();
+  void editorSinksAcceptDialogUrls();
   void simplifyPreviewViewportReplacementLifecycle();
   void simplifyApplyInvalidatesAllInstancePlates();
   void simplifyUndoPreservesPaintingAndPose();
@@ -13656,6 +13658,125 @@ void ViewModelSmokeTests::exportToolpathsObjGeometry()
   QVERIFY2(tmpLeft.isEmpty(),
            qPrintable(QStringLiteral("no temporary file may survive a published or refused export: %1")
                           .arg(tmpLeft.join(QStringLiteral(", ")))));
+}
+
+void ViewModelSmokeTests::editorSinksAcceptDialogUrls()
+{
+  // The C++ sinks a QML dialog feeds take a local path or the url string the
+  // dialog was handed (OWzx::urlToLocalPath): a caller that skips the
+  // decode still lands on the file. The picks sit under CJK/space names,
+  // which is where a hand-written decode goes wrong.
+  struct Stack
+  {
+    PresetService preset;
+    ProjectService project;
+    ConfigViewModel config;
+    SliceService slice;
+    EditorViewModel editor;
+    UndoRedoManager undo;
+    Stack()
+        : config(&preset, &project), slice(&project), editor(&project, &slice)
+    {
+      editor.setConfigViewModel(&config);
+      editor.setUndoRedoManager(&undo);
+    }
+  };
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString srcDir = QString::fromUtf8(QT_TESTCASE_SOURCEDIR);
+  const QString pickDir = dir.filePath(QStringLiteral("中文 边界 目录"));
+  QVERIFY(QDir().mkpath(pickDir));
+  const QString modelA = QDir(pickDir).filePath(QStringLiteral("模型 甲.stl"));
+  const QString modelB = QDir(pickDir).filePath(QStringLiteral("模型 乙.stl"));
+  const QString svgPath = QDir(pickDir).filePath(QStringLiteral("贴花 丙.svg"));
+  const QString archivePath = QDir(pickDir).filePath(QStringLiteral("压缩 包.zip"));
+  const QString trickyPath = QDir(pickDir).filePath(QStringLiteral("文件 #1 ?100%.stl"));
+  QVERIFY(QFile::copy(QDir(srcDir).filePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
+                      modelA));
+  QVERIFY(QFile::copy(QDir(srcDir).filePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
+                      modelB));
+  QVERIFY(QFile::copy(QDir(srcDir).filePath(QStringLiteral("tests/data/archive_chinese_names.zip")), archivePath));
+  {
+    QFile svg(svgPath);
+    QVERIFY(svg.open(QIODevice::WriteOnly));
+    svg.write("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20mm\" height=\"20mm\" "
+              "viewBox=\"0 0 20 20\"><path d=\"M0 0 L20 0 L20 20 L0 20 Z\" fill=\"#000000\"/></svg>");
+  }
+  auto urlOf = [](const QString &path) { return QUrl::fromLocalFile(path).toString(); };
+
+  // The shared decoder: exact for a file url -- reserved characters included
+  // -- and anything else is a local path already.
+  QCOMPARE(OWzx::urlToLocalPath(urlOf(modelA)), modelA);
+  QCOMPARE(OWzx::urlToLocalPath(QUrl::fromLocalFile(modelA)), modelA);
+  QCOMPARE(OWzx::urlToLocalPath(urlOf(trickyPath)), trickyPath);
+  QCOMPARE(OWzx::urlToLocalPath(trickyPath), trickyPath);
+  QCOMPARE(OWzx::urlToLocalPath(QStringLiteral("relative/out.obj")), QStringLiteral("relative/out.obj"));
+  QCOMPARE(OWzx::urlToLocalPath(QString()), QString());
+  QCOMPARE(OWzx::urlsToLocalPaths(QStringList{urlOf(modelA), modelB}),
+           (QStringList{modelA, modelB}));
+
+  // loadFile: the url string loads the CJK-named model.
+  {
+    Stack s;
+    QSignalSpy loadSpy(&s.project, &ProjectService::loadFinished);
+    QVERIFY(s.editor.loadFile(urlOf(modelA)));
+    QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 30000);
+    QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(s.project.lastError()));
+    QCOMPARE(s.project.modelCount(), 1);
+  }
+
+  // addFilesToCurrentPlate / addFilesToCurrentPlateGrouped (the ask_multi
+  // continuation): every url in the list is decoded.
+  {
+    Stack s;
+    QVERIFY2(s.editor.addFilesToCurrentPlate(QStringList{urlOf(modelA), urlOf(modelB)}),
+             qPrintable(s.project.lastError()));
+    QCOMPARE(s.project.modelCount(), 2);
+  }
+  {
+    Stack s;
+    QVERIFY2(s.editor.addFilesToCurrentPlateGrouped({urlOf(modelA), urlOf(modelB)}, false, false),
+             qPrintable(s.project.lastError()));
+    QCOMPARE(s.project.modelCount(), 2);
+  }
+
+  // importSvgFile: the url is decoded (no selection: its own object).
+  {
+    Stack s;
+    QVERIFY2(s.editor.importSvgFile(urlOf(svgPath)), qPrintable(s.project.lastError()));
+    QCOMPARE(s.project.modelCount(), 1);
+  }
+
+  // exportAllObjects: one DRC at a url-named file, one STL per object in a
+  // url-named folder.
+  {
+    Stack s;
+    QVERIFY(s.editor.addPrimitiveToPlate(0));
+    QCOMPARE(s.project.modelCount(), 1);
+    const QString drcPath = dir.filePath(QStringLiteral("中文 全部 对象.drc"));
+    QVERIFY2(s.editor.exportAllObjects(urlOf(drcPath), false, true), qPrintable(s.project.lastError()));
+    QVERIFY(QFileInfo::exists(drcPath) && QFileInfo(drcPath).size() > 0);
+    const QString stlDir = dir.filePath(QStringLiteral("中文 分别 STL"));
+    QVERIFY(QDir().mkpath(stlDir));
+    QVERIFY2(s.editor.exportAllObjects(urlOf(stlDir), true, false), qPrintable(s.project.lastError()));
+    const QStringList stls = QDir(stlDir).entryList({QStringLiteral("*.stl")}, QDir::Files);
+    QCOMPARE(stls.size(), 1);
+    QVERIFY(QFileInfo(QDir(stlDir).filePath(stls.first())).size() > 0);
+  }
+
+  // Archive import: the entries of a url-named archive are listed, and one
+  // is extracted and loaded from it.
+  {
+    Stack s;
+    const QStringList entries = s.editor.listArchiveEntries(urlOf(archivePath));
+    QCOMPARE(entries.size(), 2);
+    QVERIFY(entries.contains(QStringLiteral("utf8模型.stl")));
+    QSignalSpy loadSpy(&s.project, &ProjectService::loadFinished);
+    QVERIFY(s.editor.importArchiveEntries(urlOf(archivePath), {QStringLiteral("utf8模型.stl")}));
+    QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 30000);
+    QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(s.project.lastError()));
+    QCOMPARE(s.project.modelCount(), 1);
+  }
 }
 
 void ViewModelSmokeTests::externalGcodeReadOnlyBlocksTicks()

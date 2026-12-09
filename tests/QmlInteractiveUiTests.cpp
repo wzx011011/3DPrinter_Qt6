@@ -43,8 +43,13 @@
 #include <QTemporaryDir>
 #include <QWindow>
 #include <QShortcut>
+#include <QElapsedTimer>
+#include <QMutex>
+#include <QMutexLocker>
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <memory>
 
 #include "core/debug/CrashHandlerWin.h"
@@ -103,6 +108,110 @@ bool imageHasMultipleColors(const QImage &img)
   return false;
 }
 
+// QML script errors raised while an instance lives. QML `url` values expose
+// no toLocalFile() (Qt 6): a dialog handler that calls it throws a TypeError
+// and silently aborts, leaving the user's action without effect. The QtTest
+// handler still receives every message, so the log stays as before.
+class QmlScriptErrorCapture
+{
+public:
+  QmlScriptErrorCapture()
+      : previous_(qInstallMessageHandler(&QmlScriptErrorCapture::handle))
+  {
+    capturing().store(this, std::memory_order_release);
+  }
+  ~QmlScriptErrorCapture()
+  {
+    capturing().store(nullptr, std::memory_order_release);
+    qInstallMessageHandler(previous_);
+  }
+  QStringList messages() const
+  {
+    QMutexLocker locker(&mutex_);
+    return messages_;
+  }
+
+private:
+  // Engine threads log through the same handler.
+  static std::atomic<QmlScriptErrorCapture *> &capturing()
+  {
+    static std::atomic<QmlScriptErrorCapture *> instance;
+    return instance;
+  }
+  static void handle(QtMsgType type, const QMessageLogContext &context, const QString &message)
+  {
+    QmlScriptErrorCapture *self = capturing().load(std::memory_order_acquire);
+    if (self
+        && (message.contains(QStringLiteral("TypeError:"))
+            || message.contains(QStringLiteral("ReferenceError:"))))
+    {
+      QMutexLocker locker(&self->mutex_);
+      self->messages_.append(message);
+    }
+    if (self && self->previous_)
+      self->previous_(type, context, message);
+  }
+  QtMessageHandler previous_ = nullptr;
+  mutable QMutex mutex_;
+  QStringList messages_;
+};
+
+// Polls `ready` on the event loop until it holds or the timeout passes.
+bool waitUntil(const std::function<bool()> &ready, int timeoutMs)
+{
+  QElapsedTimer timer;
+  timer.start();
+  while (!ready()) {
+    if (timer.elapsed() > timeoutMs)
+      return false;
+    QTest::qWait(10);
+  }
+  return true;
+}
+
+bool writeTextFile(const QString &path, const QString &text)
+{
+  QDir().mkpath(QFileInfo(path).absolutePath());
+  QFile file(path);
+  if (!file.open(QIODevice::WriteOnly))
+    return false;
+  file.write(text.toUtf8());
+  return true;
+}
+
+QString readTextFile(const QString &path)
+{
+  QFile file(path);
+  return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+}
+
+// Source-tree fixture (absolute), e.g. the Prusa.stl model or the
+// two-entry archive_chinese_names.zip.
+QString fixturePath(const QString &relativePath)
+{
+  return QDir(QString::fromUtf8(QT_TESTCASE_SOURCEDIR)).filePath(relativePath);
+}
+
+bool isNonEmptyFile(const QString &path)
+{
+  return QFileInfo::exists(path) && QFileInfo(path).size() > 0;
+}
+
+bool isFolderDialog(QObject *dialog)
+{
+  return dialog->metaObject()->indexOfProperty("selectedFolder") >= 0;
+}
+
+// What a dialog hands back on accept: FileDialog.selectedFile or
+// FolderDialog.selectedFolder, preset before the dialog opens. The QtQuick
+// implementations rebuild the pick from their own state: a value set while
+// they are open is ignored, the preset is what they keep.
+bool presetPick(QObject *dialog, const QUrl &pick)
+{
+  return dialog->setProperty(isFolderDialog(dialog) ? "selectedFolder" : "selectedFile",
+                             QVariant::fromValue(pick));
+}
+
 } // namespace
 
 class QmlInteractiveUiTests : public QObject
@@ -125,8 +234,17 @@ private slots:
   void saveAsBatchRollbackOnSecondTierFailure();
   void newProjectPresetRememberReplay();
   void previewToolpathsObjFileDialogChain();
+  void fileMenuExportsToolpathsObj();
+  void topbarImportDialogChainDecodesUrls();
+  void batchExportDialogsDecodeUrls();
+  void dialogPickDecodesThroughBackend();
 
 private:
+  QQuickWindow *loadMainWindow();
+  void releaseMainWindow(QQuickWindow *window);
+  bool clickFileMenuPath(QQuickWindow *window, const QStringList &path);
+  bool acceptOpenDialog(QObject *dialog, const QUrl &pick);
+
   QVariant vmProp(const char *prop) const;
   QImage grabRenderedFrame(QQuickWindow *window, const QString &optionalShotName = QString(),
                            const QRect &crop = QRect());
@@ -136,6 +254,9 @@ private:
   std::unique_ptr<QTemporaryDir> tempDir_;
   QQmlApplicationEngine *engine_ = nullptr;
   QString shotsDir_;
+  /// Shell page before loadMainWindow() took the window under test around
+  /// the workflow; releaseMainWindow() puts the shell back on it.
+  int pageBeforeMainWindow_ = -1;
 };
 
 void QmlInteractiveUiTests::initTestCase()
@@ -1514,6 +1635,551 @@ void QmlInteractiveUiTests::assemblyViewDragBehavior()
   win->deleteLater();
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 #endif
+}
+
+bool QmlInteractiveUiTests::acceptOpenDialog(QObject *dialog, const QUrl &pick)
+{
+  // The QtQuick dialogs only accept while open. A FileDialog must have taken
+  // its preset as the current pick; what was accepted is read back after.
+  const char *selectedProperty = isFolderDialog(dialog) ? "selectedFolder" : "selectedFile";
+  if (!waitUntil([&]() { return dialog->property("visible").toBool(); }, 5000))
+    return false;
+  if (!isFolderDialog(dialog)
+      && !waitUntil([&]() { return dialog->property("currentFile").toUrl() == pick; }, 5000))
+    return false;
+  if (!QMetaObject::invokeMethod(dialog, "accept"))
+    return false;
+  return waitUntil([&]() { return !dialog->property("visible").toBool(); }, 5000)
+         && dialog->property(selectedProperty).toUrl() == pick;
+}
+
+QQuickWindow *QmlInteractiveUiTests::loadMainWindow()
+{
+  // The shell comes up with the first-run ConfigWizard over it, which is
+  // modal and would take every mouse click.
+  backend_->setProperty("configWizardCompleted", true);
+  pageBeforeMainWindow_ = backend_->property("currentPage").toInt();
+  const int rootsBefore = engine_->rootObjects().size();
+  engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
+  if (engine_->rootObjects().size() != rootsBefore + 1)
+    return nullptr;
+  auto *window = qobject_cast<QQuickWindow *>(engine_->rootObjects().constLast());
+  if (!window)
+    return nullptr;
+  window->show();
+  QTest::qWaitForWindowExposed(window);
+  // The shell opens maximized, and the offscreen platform gives that window
+  // no geometry: real clicks would never reach its items. Windowed at the
+  // harness viewport instead.
+  window->setVisibility(QWindow::Windowed);
+  window->resize(kViewportWidth, kViewportHeight);
+  // Let the deferred UI build: the Plater carries the Preview page.
+  waitUntil([&]() {
+    return window->findChild<QObject *>(QStringLiteral("toolpathsObjDialog")) != nullptr;
+  }, 15000);
+  QCoreApplication::processEvents();
+  return window;
+}
+
+void QmlInteractiveUiTests::releaseMainWindow(QQuickWindow *window)
+{
+  backend_->requestSelectTab(pageBeforeMainWindow_);
+  window->hide();
+  window->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  QCoreApplication::processEvents();
+}
+
+bool QmlInteractiveUiTests::clickFileMenuPath(QQuickWindow *window, const QStringList &path)
+{
+  // Real clicks, the way a user walks the menu: the File button, then each
+  // step in order -- a submenu title or an item text.
+  auto clickItem = [window](QQuickItem *item) -> bool {
+    if (!item || !item->isVisible())
+      return false;
+    const QPointF centre = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centre.toPoint());
+    QTest::qWait(40);
+    QCoreApplication::processEvents();
+    return true;
+  };
+  auto itemText = [](QObject *item) {
+    return item->property("text").toString().section(QLatin1Char('\t'), 0, 0).trimmed();
+  };
+  auto menuHas = [&itemText](QObject *menu, const QString &text) -> QQuickItem * {
+    const int count = menu->property("count").toInt();
+    for (int i = 0; i < count; ++i) {
+      QQuickItem *item = nullptr;
+      if (!QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i)))
+        continue;
+      if (item && itemText(item) == text)
+        return item;
+    }
+    return nullptr;
+  };
+  QObject *fileMenu = window->findChild<QObject *>(QStringLiteral("topbarFileMenu"));
+  bool walked = clickItem(qobject_cast<QQuickItem *>(window->findChild<QObject *>(QStringLiteral("topbarFileButton"))))
+                 && fileMenu && fileMenu->property("visible").toBool();
+  QObject *menu = fileMenu;
+  for (int step = 0; walked && step < path.size(); ++step) {
+    QQuickItem *item = menuHas(menu, path.at(step));
+    walked = clickItem(item);
+    if (QObject *subMenu = item->property("subMenu").value<QObject *>()) {
+      walked = walked && subMenu->property("visible").toBool();
+      menu = subMenu;
+    }
+  }
+  // A disabled item takes the click without triggering, and leaves the menu
+  // open: never hand an open menu back to the next step.
+  if (fileMenu)
+    QMetaObject::invokeMethod(fileMenu, "close");
+  return walked;
+}
+
+void QmlInteractiveUiTests::fileMenuExportsToolpathsObj()
+{
+  // Upstream keeps "Export toolpaths as OBJ..." in File > Export
+  // (MainFrame.cpp:3164-3167), gated by MainFrame::can_export_toolpaths
+  // (MainFrame.cpp:2032-2034): the preview is shown and holds toolpaths.
+  // The route is driven with real mouse clicks through the topbar menu, with
+  // no collision conflict: the page's conflict-banner button stays hidden,
+  // so the menu is the only way in.
+  QmlScriptErrorCapture scriptErrors;
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  auto *preview = qobject_cast<PreviewViewModel *>(backend_->property("previewViewModel").value<QObject *>());
+  QVERIFY(preview != nullptr);
+  // A clean project: no toolpaths left over from anything earlier.
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  QObject *menuItem = window->findChild<QObject *>(QStringLiteral("exportToolpathsObjMenuItem"));
+  QVERIFY2(menuItem != nullptr, "File > Export must carry the toolpaths OBJ entry");
+  QCOMPARE(menuItem->property("text").toString(), QStringLiteral("导出轨迹 OBJ..."));
+  QObject *dialog = window->findChild<QObject *>(QStringLiteral("toolpathsObjDialog"));
+  QVERIFY(dialog != nullptr);
+  const QStringList menuPath{QStringLiteral("导出"), QStringLiteral("导出轨迹 OBJ...")};
+
+  // No toolpaths: the entry is disabled and clicking it opens nothing.
+  QVERIFY(!preview->canExportToolpathsObj());
+  QVERIFY(!menuItem->property("enabled").toBool());
+  QVERIFY(clickFileMenuPath(window, menuPath));
+  QTest::qWait(150);
+  QVERIFY(!dialog->property("visible").toBool());
+
+  // Toolpaths loaded while the Prepare canvas is shown (upstream
+  // is_preview_shown()): still disabled.
+  const QString gcodePath = QDir(tempDir_->path()).filePath(QStringLiteral("中文 轨迹.gcode"));
+  QVERIFY(writeTextFile(gcodePath, QStringLiteral(
+      "; toolpaths\nG1 X0 Y0 E0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\nG0 X0 Y-20\n"
+      "G1 X10 Y-20 E3\nG1 X10 Y-30 E4\n")));
+  QVERIFY(preview->loadGCodeForPreview(gcodePath));
+  QVERIFY(preview->canExportToolpathsObj());
+  QVERIFY(!preview->property("hasConflict").toBool());
+  backend_->requestSelectTab(backend_->tp3DEditor());
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(), backend_->tp3DEditor(), 8000);
+  QVERIFY(!menuItem->property("enabled").toBool());
+
+  // Preview shown without any conflict: the menu is the live route.
+  const int tpPreview = backend_->property("tpPreview").toInt();
+  backend_->requestSelectTab(tpPreview);
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(), tpPreview, 8000);
+  QTRY_VERIFY_WITH_TIMEOUT(menuItem->property("enabled").toBool(), 15000);
+  auto *bannerButton = qobject_cast<QQuickItem *>(window->findChild<QObject *>(QStringLiteral("exportToolpathsObjButton")));
+  QVERIFY2(bannerButton && !bannerButton->isVisible(),
+           "without a conflict the conflict-banner button stays hidden: the menu is the entry");
+  const QUrl pick = QUrl::fromLocalFile(QDir(tempDir_->path()).filePath(QStringLiteral("中文 轨迹 导出.obj")));
+  QVERIFY(pick.isLocalFile());
+  QVERIFY(presetPick(dialog, pick));
+  QVERIFY(clickFileMenuPath(window, menuPath));
+  QSignalSpy exportSpy(preview, &PreviewViewModel::toolpathsExportChanged);
+  QVERIFY2(acceptOpenDialog(dialog, pick), "the menu entry must open the page's save dialog with the pick");
+  // The accepted handler reached the view model: one export started and
+  // finished (it reports both).
+  QTRY_VERIFY_WITH_TIMEOUT(exportSpy.count() >= 2, 10000);
+  QCOMPARE(exportSpy.count(), 2);
+  QVERIFY2(QFileInfo::exists(pick.toLocalFile())
+               && QFileInfo::exists(QDir(tempDir_->path()).filePath(QStringLiteral("中文 轨迹 导出.mtl"))),
+           "the menu entry must publish the OBJ/MTL pair at the picked path");
+  QVERIFY2(readTextFile(pick.toLocalFile()).contains(QStringLiteral("mtllib ./中文 轨迹 导出.mtl")),
+           "the OBJ must reference its MTL by the decoded name");
+
+  // In flight: a large toolpath keeps the background export running long
+  // enough to see the state on the page and to cancel it. The entry is off
+  // while an export runs, the page shows the in-flight pill whatever the
+  // conflict state, and its cancel command aborts without publishing.
+  QString large;
+  {
+    QTextStream out(&large);
+    out.setRealNumberNotation(QTextStream::FixedNotation);
+    out.setRealNumberPrecision(3);
+    for (int i = 0; i < 250000; ++i)
+      out << "G1 X" << (i % 200) << " Y" << ((i / 200) % 200) << " E" << 0.001 * i << "\n";
+  }
+  const QString largePath = QDir(tempDir_->path()).filePath(QStringLiteral("中文 大轨迹.gcode"));
+  QVERIFY(writeTextFile(largePath, QStringLiteral("; large toolpaths\nG1 X0 Y0 E0\n") + large));
+  QVERIFY(preview->loadGCodeForPreview(largePath));
+  QVERIFY(!preview->property("hasConflict").toBool());
+  QQuickItem *pill = qobject_cast<QQuickItem *>(window->findChild<QObject *>(QStringLiteral("toolpathsExportPill")));
+  QVERIFY(pill != nullptr);
+  QVERIFY(!pill->isVisible());
+  const QUrl cancelledPick = QUrl::fromLocalFile(QDir(tempDir_->path()).filePath(QStringLiteral("中文 取消 导出.obj")));
+  QVERIFY(presetPick(dialog, cancelledPick));
+  QVERIFY(clickFileMenuPath(window, menuPath));
+  QVERIFY(acceptOpenDialog(dialog, cancelledPick));
+  QVERIFY2(preview->toolpathsExportRunning(), "the export must still be in flight after the accept");
+  QTRY_VERIFY_WITH_TIMEOUT(pill->isVisible(), 5000);
+  QVERIFY2(!menuItem->property("enabled").toBool(), "the File > Export entry must stay off while an export runs");
+  QObject *cancel = window->findChild<QObject *>(QStringLiteral("cancelToolpathsObjButton"));
+  QVERIFY(cancel != nullptr);
+  QVERIFY(cancel->property("visible").toBool());
+  QVERIFY(QMetaObject::invokeMethod(cancel, "clicked"));
+  QTRY_VERIFY_WITH_TIMEOUT(!preview->toolpathsExportRunning(), 15000);
+  QTRY_VERIFY_WITH_TIMEOUT(!pill->isVisible(), 5000);
+  QVERIFY(!QFileInfo::exists(cancelledPick.toLocalFile()));
+  QVERIFY(menuItem->property("enabled").toBool());
+  const QStringList residue = QDir(tempDir_->path()).entryList(
+      QStringList{QStringLiteral("*.tmp")}, QDir::Files | QDir::Hidden);
+  QVERIFY2(residue.isEmpty(), qPrintable(QStringLiteral("export left temporary files: %1").arg(residue.join(QStringLiteral(", ")))));
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1").arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
+}
+
+void QmlInteractiveUiTests::topbarImportDialogChainDecodesUrls()
+{
+  // The topbar import dialog (File > Import) hands what was picked to
+  // main.qml as urls; every branch there decodes them through
+  // BackendContext::urlToLocalPath before routing by suffix (model, SVG,
+  // zip archive, external G-code). Every pick below sits under a CJK/space
+  // name, which is what a hand-written decode gets wrong.
+  QmlScriptErrorCapture scriptErrors;
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
+  auto *preview = qobject_cast<PreviewViewModel *>(backend_->property("previewViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+  QVERIFY(preview != nullptr);
+  // Start from an empty project, and let the G-code decision at the end go
+  // straight through (no unsaved-changes confirm along the way).
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("modelCount").toInt(), 0);
+
+  const QString pickDir = QDir(tempDir_->path()).filePath(QStringLiteral("中文 导入 目录"));
+  QVERIFY(QDir().mkpath(pickDir));
+  const QString modelPath = QDir(pickDir).filePath(QStringLiteral("中文 模型.stl"));
+  const QString svgPath = QDir(pickDir).filePath(QStringLiteral("中文 贴花.svg"));
+  const QString zipPath = QDir(pickDir).filePath(QStringLiteral("中文 压缩 包.zip"));
+  const QString gcodePath = QDir(pickDir).filePath(QStringLiteral("中文 外部 切片.gcode"));
+  QVERIFY(QFile::copy(fixturePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
+                      modelPath));
+  QVERIFY(writeTextFile(svgPath, QStringLiteral(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20mm\" height=\"20mm\" "
+      "viewBox=\"0 0 20 20\"><path d=\"M0 0 L20 0 L20 20 L0 20 Z\" fill=\"#000000\"/></svg>")));
+  // tests/data/archive_chinese_names.zip holds two STL entries.
+  QVERIFY(QFile::copy(fixturePath(QStringLiteral("tests/data/archive_chinese_names.zip")), zipPath));
+  QVERIFY(writeTextFile(gcodePath, QStringLiteral(
+      "; external\nG1 X0 Y0 E0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\n")));
+
+  // The shell's dialogs are built on first use: the menu entry itself
+  // creates and opens the model dialog.
+  const QStringList importStl{QStringLiteral("导入"), QStringLiteral("Import STL")};
+  QVERIFY(clickFileMenuPath(window, importStl));
+  QObject *dialog = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (dialog = window->findChild<QObject *>(QStringLiteral("openModelFileDialog"))) != nullptr, 5000);
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 5000);
+  QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 5000);
+  QCOMPARE(editor->property("modelCount").toInt(), 0);
+
+  auto objectNames = [editor]() {
+    QStringList names;
+    const int count = editor->property("modelCount").toInt();
+    for (int i = 0; i < count; ++i) {
+      QString name;
+      QMetaObject::invokeMethod(editor, "objectName", Q_RETURN_ARG(QString, name), Q_ARG(int, i));
+      names.append(name);
+    }
+    return names;
+  };
+  // One import through the dialog: preset the pick, take the menu route,
+  // accept what the dialog hands back.
+  auto importPick = [&](const QString &path) -> bool {
+    const QUrl pick = QUrl::fromLocalFile(path);
+    return pick.isLocalFile() && presetPick(dialog, pick)
+        && clickFileMenuPath(window, importStl) && acceptOpenDialog(dialog, pick);
+  };
+
+  // Model: topbarImportModel receives the decoded path, and the model under
+  // the CJK name loads.
+  QVERIFY2(importPick(modelPath), "the Import STL entry must open the model dialog with the pick");
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
+  QVERIFY2(objectNames().join(QLatin1Char('|')).contains(QStringLiteral("中文 模型")),
+           qPrintable(QStringLiteral("the CJK-named model must load, got: %1")
+                          .arg(objectNames().join(QStringLiteral(" | ")))));
+
+  // SVG: importSvgFile receives the decoded path. With nothing selected it
+  // imports as its own object (with a selection it would emboss onto it).
+  QVERIFY(QMetaObject::invokeMethod(editor, "clearObjectSelection"));
+  QCoreApplication::processEvents();
+  QVERIFY(!editor->property("hasSelection").toBool());
+  QVERIFY(importPick(svgPath));
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 2, 30000);
+
+  // Zip archive: the archive tree dialog opens on the decoded path and
+  // lists the archive's models (an undecoded url string lists nothing).
+  QVERIFY(importPick(zipPath));
+  QObject *archiveDialog = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (archiveDialog = window->findChild<QObject *>(QStringLiteral("fileArchiveDialog"))) != nullptr, 5000);
+  QTRY_COMPARE_WITH_TIMEOUT(archiveDialog->property("archivePath").toString(), zipPath, 5000);
+  QTRY_COMPARE_WITH_TIMEOUT(archiveDialog->property("entries").toList().size(), 2, 5000);
+  QVERIFY(archiveDialog->property("visible").toBool());
+  QVERIFY(QMetaObject::invokeMethod(archiveDialog, "reject"));
+  QTRY_VERIFY_WITH_TIMEOUT(!archiveDialog->property("visible").toBool(), 5000);
+  QCOMPARE(editor->property("modelCount").toInt(), 2);
+
+  // External G-code: routed through the preview-only entry and opened as
+  // the project's preview (the workspace is reset for it).
+  QVERIFY(importPick(gcodePath));
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(),
+                            backend_->property("tpPreview").toInt(), 15000);
+  QVERIFY(preview->externalGcodeReadOnly());
+  QVERIFY(preview->canExportToolpathsObj());
+  QCOMPARE(editor->property("modelCount").toInt(), 0);
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
+}
+
+void QmlInteractiveUiTests::batchExportDialogsDecodeUrls()
+{
+  // File > Export > "Export all objects as STLs..." / "... as one DRC..." /
+  // "... as DRCs..." hand the picked url to main.qml, which decodes it
+  // through BackendContext::urlToLocalPath before EditorViewModel::
+  // exportAllObjects. The picks are CJK/space folders and file names.
+  QmlScriptErrorCapture scriptErrors;
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("modelCount").toInt(), 0);
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("modelCount").toInt(), 1);
+  QString objectName;
+  QVERIFY(QMetaObject::invokeMethod(editor, "objectName", Q_RETURN_ARG(QString, objectName), Q_ARG(int, 0)));
+  QVERIFY(!objectName.isEmpty());
+
+  const QString outDir = QDir(tempDir_->path()).filePath(QStringLiteral("中文 批量 导出"));
+  const QString stlDir = QDir(outDir).filePath(QStringLiteral("分别 STL"));
+  const QString drcDir = QDir(outDir).filePath(QStringLiteral("分别 DRC"));
+  QVERIFY(QDir().mkpath(stlDir));
+  QVERIFY(QDir().mkpath(drcDir));
+
+  // The shell's dialogs are built on first use: the menu entry itself
+  // creates and opens the dialog. The pick is then preset and the same
+  // menu route is taken again.
+  auto exportThrough = [&](const char *dialogName, const QString &menuText, const QUrl &pick) -> bool {
+    const QStringList path{QStringLiteral("导出"), menuText};
+    QObject *dialog = nullptr;
+    const bool opened = clickFileMenuPath(window, path)
+        && waitUntil([&]() {
+             return (dialog = window->findChild<QObject *>(QLatin1String(dialogName))) != nullptr;
+           }, 5000)
+        && waitUntil([&]() { return dialog->property("visible").toBool(); }, 5000);
+    if (!opened)
+      return false;
+    if (!QMetaObject::invokeMethod(dialog, "reject")
+        || !waitUntil([&]() { return !dialog->property("visible").toBool(); }, 5000))
+      return false;
+    return presetPick(dialog, pick) && clickFileMenuPath(window, path)
+        && acceptOpenDialog(dialog, pick);
+  };
+
+  // One STL per object, into the picked folder.
+  QVERIFY2(exportThrough("exportStlsFolderDialog", QStringLiteral("Export all objects as STLs..."),
+                         QUrl::fromLocalFile(stlDir)),
+           "the STLs entry must open the folder dialog with the pick");
+  QVERIFY2(isNonEmptyFile(QDir(stlDir).filePath(objectName + QStringLiteral(".stl"))),
+           qPrintable(QStringLiteral("per-object STL missing in the picked folder: %1").arg(stlDir)));
+
+  // Every object as one DRC, at the picked file.
+  const QString oneDrc = QDir(outDir).filePath(QStringLiteral("全部 对象 空格.drc"));
+  QVERIFY2(exportThrough("exportOneDrcFileDialog", QStringLiteral("Export all objects as one DRC..."),
+                         QUrl::fromLocalFile(oneDrc)),
+           "the one-DRC entry must open the save dialog with the pick");
+  QVERIFY2(isNonEmptyFile(oneDrc),
+           qPrintable(QStringLiteral("one DRC missing at the picked path: %1").arg(oneDrc)));
+
+  // One DRC per object, into the picked folder.
+  QVERIFY2(exportThrough("exportDrcsFolderDialog", QStringLiteral("Export all objects as DRCs..."),
+                         QUrl::fromLocalFile(drcDir)),
+           "the DRCs entry must open the folder dialog with the pick");
+  QVERIFY2(isNonEmptyFile(QDir(drcDir).filePath(objectName + QStringLiteral(".drc"))),
+           qPrintable(QStringLiteral("per-object DRC missing in the picked folder: %1").arg(drcDir)));
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
+}
+
+void QmlInteractiveUiTests::dialogPickDecodesThroughBackend()
+{
+  // BackendContext::urlToLocalPath is the one QML-facing decoder: a file
+  // url decodes exactly -- CJK, spaces and reserved characters alike --
+  // and anything else keeps its string. The pickers that used to strip
+  // "file:///" with a regex (which drops the POSIX root slash and leaves
+  // reserved characters percent-encoded) now go through it; their real
+  // accept chains are driven below with names a regex cannot handle.
+  QmlScriptErrorCapture scriptErrors;
+  const QString pickDir = QDir(tempDir_->path()).filePath(QStringLiteral("中文 选择 %23 目录"));
+  QVERIFY(QDir().mkpath(pickDir));
+  const QString stlPath = QDir(pickDir).filePath(QStringLiteral("文件 #1 ?100%.stl"));
+  const QString svgPath = QDir(pickDir).filePath(QStringLiteral("贴花 #2.svg"));
+  const QString jsonPath = QDir(pickDir).filePath(QStringLiteral("概览 #3.json"));
+  QVERIFY(QFile::copy(fixturePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
+                      stlPath));
+  QVERIFY(writeTextFile(svgPath, QStringLiteral(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20mm\" height=\"20mm\" "
+      "viewBox=\"0 0 20 20\"><path d=\"M0 0 L20 0 L20 20 L0 20 Z\" fill=\"#000000\"/></svg>")));
+  const QUrl stlPick = QUrl::fromLocalFile(stlPath);
+  QVERIFY(stlPick.isLocalFile());
+  QVERIFY(stlPick != QUrl(stlPath)); // the url is percent-encoded where the path is not
+
+  // The decoder contract, called from QML itself.
+  {
+    QQmlComponent comp(engine_);
+    comp.setData(R"QML(
+import QtQuick
+import OWzx
+QtObject {
+    property url pick: ""
+    readonly property string decoded: Backend.urlToLocalPath(pick)
+    readonly property string notAFileUrl: Backend.urlToLocalPath("/tmp/plain #1.obj")
+}
+)QML",
+                  QUrl(QStringLiteral("qrc:/qml/OWzx/panels/preview/UrlDecodeProbe.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    std::unique_ptr<QObject> probe(comp.createWithInitialProperties(
+        QVariantMap{{"pick", QVariant::fromValue(stlPick)}}));
+    QVERIFY2(probe != nullptr, qPrintable(comp.errorString()));
+    QCOMPARE(probe->property("decoded").toString(), stlPath);
+    QCOMPARE(probe->property("notAFileUrl").toString(), QStringLiteral("/tmp/plain #1.obj"));
+  }
+
+  // The converted pickers, each driven through a real open / accept.
+  struct Standalone
+  {
+    QObject *dialog;
+    QQuickWindow *window;
+  };
+  QList<Standalone> opened;
+  auto openStandalone = [&](const QString &qmlFile, const QVariantMap &props) -> QObject * {
+    QQmlComponent comp(engine_, QUrl(qmlFile));
+    if (comp.isError())
+      return nullptr;
+    auto *win = new QQuickWindow;
+    win->resize(900, 700);
+    QVariantMap all = props;
+    all.insert(QStringLiteral("parent"), QVariant::fromValue(win->contentItem()));
+    std::unique_ptr<QObject> obj(comp.createWithInitialProperties(all));
+    if (!obj)
+      return nullptr;
+    QObject *dlg = obj.release();
+    dlg->setParent(win);
+    opened.append(Standalone{dlg, win});
+    win->show();
+    QCoreApplication::processEvents();
+    QMetaObject::invokeMethod(dlg, "open");
+    QCoreApplication::processEvents();
+    return dlg;
+  };
+  auto pickerOf = [](QObject *dialog, const char *objectName) -> QObject * {
+    return dialog->findChild<QObject *>(QLatin1String(objectName));
+  };
+  // What the picker's own button does (open), then the user's accept.
+  auto pickThrough = [this](QObject *picker, const QUrl &pick) -> bool {
+    return picker != nullptr && presetPick(picker, pick)
+        && QMetaObject::invokeMethod(picker, "open") && acceptOpenDialog(picker, pick);
+  };
+
+  // CreatePresetsDialog: the hot-bed model / texture pickers store the
+  // decoded path for the new printer preset.
+  QObject *presets = openStandalone(
+      QStringLiteral("qrc:/qml/OWzx/dialogs/CreatePresetsDialog.qml"),
+      QVariantMap{{"configVm", vmProp("configViewModel")}, {"selectedCategory", 0}});
+  QVERIFY2(presets != nullptr, "CreatePresetsDialog must open");
+  QVERIFY2(pickThrough(pickerOf(presets, "createPresetsBedStlDialog"), stlPick),
+           "the hot-bed model picker must accept the pick");
+  QCOMPARE(presets->property("bedStlPath").toString(), stlPath);
+  QVERIFY(pickThrough(pickerOf(presets, "createPresetsBedSvgDialog"), QUrl::fromLocalFile(svgPath)));
+  QCOMPARE(presets->property("bedSvgPath").toString(), svgPath);
+
+  // BedShapeDialog: the custom-page STL picker projects the decoded file
+  // (Prusa.stl yields an outline) and the texture picker stores the decoded
+  // path; opening the dialog itself seeds both from the bed asset urls.
+  QObject *bedShape = openStandalone(
+      QStringLiteral("qrc:/qml/OWzx/dialogs/BedShapeDialog.qml"),
+      QVariantMap{{"editorVm", vmProp("editorViewModel")}});
+  QVERIFY2(bedShape != nullptr, "BedShapeDialog must open");
+  {
+    // Opening the dialog seeds the texture / model paths from the bed asset
+    // urls: the seeded value is the url's local path ("" without an asset).
+    auto *editorVm = backend_->property("editorViewModel").value<QObject *>();
+    const QUrl textureUrl = editorVm->property("bedTextureUrl").toUrl();
+    const QUrl modelUrl = editorVm->property("bedModelUrl").toUrl();
+    QCOMPARE(bedShape->property("customTexture").toString(),
+             textureUrl.isLocalFile() ? textureUrl.toLocalFile() : QString());
+    QCOMPARE(bedShape->property("customModel").toString(),
+             modelUrl.isLocalFile() ? modelUrl.toLocalFile() : QString());
+  }
+  QVERIFY(pickThrough(pickerOf(bedShape, "bedShapeStlDialog"), stlPick));
+  QVERIFY2(bedShape->property("customOutline").toList().size() > 0,
+           "the picked STL must project to a page outline");
+  QVERIFY(pickThrough(pickerOf(bedShape, "bedShapeTextureDialog"), QUrl::fromLocalFile(svgPath)));
+  QCOMPARE(bedShape->property("customTexture").toString(), svgPath);
+
+  // PrintHostDialog: the CA certificate picker fills the path field.
+  QObject *printHost = openStandalone(QStringLiteral("qrc:/qml/OWzx/dialogs/PrintHostDialog.qml"),
+                                      QVariantMap());
+  QVERIFY2(printHost != nullptr, "PrintHostDialog must open");
+  QVERIFY(pickThrough(pickerOf(printHost, "printHostCaFileDialog"), stlPick));
+  QObject *caField = printHost->findChild<QObject *>(QStringLiteral("printHostCaFileField"));
+  QVERIFY2(caField != nullptr, "PrintHostDialog must expose its CA certificate path field");
+  QCOMPARE(caField->property("text").toString(), stlPath);
+
+  // TroubleshootDialog: the overview export writes its JSON to the decoded
+  // path through the monitor view model.
+  QObject *troubleshoot = openStandalone(
+      QStringLiteral("qrc:/qml/OWzx/dialogs/TroubleshootDialog.qml"),
+      QVariantMap{{"monitorVm", vmProp("monitorViewModel")}});
+  QVERIFY2(troubleshoot != nullptr, "TroubleshootDialog must open");
+  QVERIFY(pickThrough(pickerOf(troubleshoot, "troubleshootExportJsonDialog"), QUrl::fromLocalFile(jsonPath)));
+  QVERIFY2(!readTextFile(jsonPath).trimmed().isEmpty(),
+           "the overview JSON must be written to the decoded path");
+
+  for (const Standalone &item : opened) {
+    QMetaObject::invokeMethod(item.dialog, "close");
+    item.window->hide();
+    item.window->deleteLater();
+  }
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  QCoreApplication::processEvents();
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
 }
 
 int main(int argc, char *argv[])

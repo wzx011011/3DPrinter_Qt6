@@ -24,7 +24,7 @@
 #include <QSet>
 #include <QSettings>
 #include <QTimer>
-#include <QUrl>
+#include "core/util/LocalPath.h"
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
@@ -2654,8 +2654,7 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
   // and a plain local path alike, decoding the URL to its local path once
   // here (same normalization as BackendDialogRouter), so CJK/space names
   // resolve for every caller.
-  const QUrl url(objPath);
-  const QString resolved = url.isLocalFile() ? url.toLocalFile() : objPath;
+  const QString resolved = OWzx::urlToLocalPath(objPath);
   if (!canExportToolpathsObj() || resolved.isEmpty() || toolpathsExportRunning_)
     return false;
   const QFileInfo info(resolved);

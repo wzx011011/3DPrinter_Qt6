@@ -5,16 +5,10 @@
 #include <QFile>
 #include <QObject>
 #include <QSaveFile>
-#include <QUrl>
+#include "core/util/LocalPath.h"
 
 namespace OWzx
 {
-
-QString GCodeExportService::localPathFromDialogValue(const QString &pathOrUrl)
-{
-  const QUrl url(pathOrUrl);
-  return url.isLocalFile() ? url.toLocalFile() : pathOrUrl;
-}
 
 QString GCodeExportService::comparablePath(const QFileInfo &info)
 {
@@ -82,13 +76,13 @@ bool GCodeExportService::validateSingleExportPaths(const QString &sourcePath,
   if (sourcePath.isEmpty())
     return fail(QObject::tr("No G-code to export; slice first"));
 
-  const QFileInfo srcInfo(localPathFromDialogValue(sourcePath));
+  const QFileInfo srcInfo(urlToLocalPath(sourcePath));
   if (!srcInfo.exists() || !srcInfo.isFile())
     return fail(QObject::tr("G-code source file does not exist"));
   if (srcInfo.size() <= 0)
     return fail(QObject::tr("G-code source file is empty"));
 
-  const QString cleanTarget = QDir::cleanPath(localPathFromDialogValue(targetPath).trimmed());
+  const QString cleanTarget = QDir::cleanPath(urlToLocalPath(targetPath).trimmed());
   if (cleanTarget.isEmpty())
     return fail(QObject::tr("Choose a G-code export path"));
 
