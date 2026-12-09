@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QObject>
+
+#include "core/services/PrintHostPrinterList.h"
 #include <QTimer>
 #include <QtQml/QtQml>
 #include <QColor>
@@ -733,6 +735,21 @@ public:
   /// out as HTTP Basic credentials (upstream atUserPassword).
   Q_INVOKABLE void testPrintHost(const QString &hostUrl, const QString &apiKey = {},
                                  const QString &user = {}, const QString &password = {});
+  /// WP10 (plan 5.2 section 3.3.6): refresh the `printhost_port` printer
+  /// roster through the injectable core provider
+  /// (PrintHostPrinterList::Provider). Emits printHostPrintersRefreshed
+  /// with the normalized candidates (leading "" per upstream Choice::
+  /// set_values) and the provider error text (empty = success). Without an
+  /// injected provider the roster falls back to the local device roster --
+  /// a temporary mock until the Print Host upload task lands the real
+  /// Repetier / Obico PrintHost::get_printers.
+  Q_INVOKABLE void refreshPrintHostPrinters(const QString &hostType, const QString &hostUrl,
+                                            const QString &apiKey = {},
+                                            const QString &user = {},
+                                            const QString &password = {},
+                                            const QString &caFile = {});
+  /// Test / future-host injection point: replace the default roster source.
+  void setPrintHostPrinterListProvider(PrintHostPrinterList::Provider provider);
 
   QString lastErrorMessage() const;
   int lastErrorSeverity() const;
@@ -851,6 +868,11 @@ signals:
   void networkTestFinished(bool dnsOk, bool online, int latencyMs, const QString &detail);
   /// Dead-control elimination: PrintHostDialog connection test result.
   void printHostTestFinished(bool ok, const QString &detail);
+  /// WP10: the printhost_port roster refresh finished. `printers` carries
+  /// the normalized candidates (leading "" when non-empty); `error` is
+  /// empty on success, otherwise the provider failure text and `printers`
+  /// stays empty (the existing candidates must not be overwritten).
+  void printHostPrintersRefreshed(const QStringList &printers, const QString &error);
   void updateCheckRunningChanged();
   // U11: send-print（FTP+MQTT）桥接信号。
   /// printSendUploadActive / printSendUploadProgress 任一变化。
@@ -861,6 +883,9 @@ signals:
   void printSendFinished(bool success, const QString &error);
 
 private:
+  /// WP10: the printhost_port roster source (see refreshPrintHostPrinters).
+  /// Empty = the default local-device-roster mock.
+  PrintHostPrinterList::Provider m_printHostPrinterListProvider;
   /// U4: the busy-cursor manager. guiBusyNow() recomputes the aggregate; when
   /// it flips, updateGuiBusyCursor() applies (or removes) exactly one
   /// QGuiApplication override cursor at this single point. No other code in

@@ -1,0 +1,212 @@
+#include "core/services/CalibrationSliceOverlay.h"
+
+#include <libslic3r/Model.hpp>
+#include <libslic3r/PrintConfig.hpp>
+
+#include <algorithm>
+#include <cmath>
+
+namespace OWzx::CalibrationSliceOverlay
+{
+namespace
+{
+using namespace Slic3r;
+
+// Plater.cpp:1403-1416 has_junction_deviation: Marlin firmware dialect with
+// a nonzero first machine_max_junction_deviation entry.
+bool hasJunctionDeviation(const DynamicPrintConfig &printer)
+{
+  const auto *flavor = printer.option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor");
+  const auto *jd = printer.option<ConfigOptionFloats>("machine_max_junction_deviation");
+  return flavor && flavor->value == GCodeFlavor::gcfMarlinFirmware && jd
+      && !jd->values.empty() && jd->values.front() > 0.0;
+}
+
+// Plater.cpp:385-396 set_config_values: overwrite every existing element of
+// the nullable vector in place; skip (with the same intent as the upstream
+// log line) when the key is absent or the vector empty.
+template <typename OptionType, typename T>
+void setAllElements(DynamicPrintConfig &config, const char *key, T value)
+{
+  auto *opt = config.option<OptionType>(key);
+  if (!opt)
+    return;
+  for (size_t i = 0; i < opt->values.size(); ++i)
+    opt->values[i] = value;
+}
+
+// First element of a printer vector, or NaN when empty/absent (upstream
+// dereferences unguarded; the caller skips the derived write instead).
+double firstOrNaN(const DynamicPrintConfig &printer, const char *key)
+{
+  const auto *opt = printer.option<ConfigOptionFloats>(key);
+  if (!opt || opt->values.empty())
+    return std::numeric_limits<double>::quiet_NaN();
+  return opt->values.front();
+}
+
+// Plater.cpp:401-421 zero_pressure_advance_where_disabled: every extruder
+// variant with pressure advance disabled is forced to an explicit 0 so the
+// stored value cannot skew the sweep; enabled variants keep their value.
+void zeroPressureAdvanceWhereDisabled(DynamicPrintConfig &filament)
+{
+  auto *enablePa = filament.option<ConfigOptionBools>("enable_pressure_advance");
+  auto *pa = filament.option<ConfigOptionFloats>("pressure_advance");
+  auto *adaptivePa = filament.option<ConfigOptionBools>("adaptive_pressure_advance");
+  if (!enablePa || !pa || !adaptivePa || pa->empty() || adaptivePa->empty())
+    return;
+  // All variant keys share the variant count; widen a short one rather than
+  // index past it (upstream resize semantics).
+  if (pa->size() < enablePa->size())
+    pa->resize(enablePa->size());
+  if (adaptivePa->size() < enablePa->size())
+    adaptivePa->resize(enablePa->size());
+  for (size_t variant = 0; variant < enablePa->size(); ++variant)
+  {
+    if (enablePa->get_at(variant))
+      continue;
+    enablePa->values[variant] = true;
+    pa->values[variant] = 0.0;
+    adaptivePa->values[variant] = false;
+  }
+}
+
+// The shared body of all three modes (Plater.cpp:17936-17979 /
+// 18005-18046 / 18063-18114 differ only where flagged).
+void applyCommon(Slic3r::DynamicPrintConfig &config,
+                 Slic3r::Model &model,
+                 const Calib_Params &params,
+                 bool isCornering,
+                 bool zeroLayerHeightTo02)
+{
+  DynamicPrintConfig &printer = config;
+  const bool jd = hasJunctionDeviation(printer);
+  if (jd)
+  {
+    if (isCornering)
+      printer.set_key_value("machine_max_junction_deviation",
+                            new ConfigOptionFloats{params.end});
+    else
+      printer.set_key_value(
+          "machine_max_junction_deviation",
+          new ConfigOptionFloats{std::max(firstOrNaN(printer, "machine_max_junction_deviation"), 0.25)});
+    setAllElements<ConfigOptionFloatsNullable>(config, "default_junction_deviation", 0.0);
+  }
+  else
+  {
+    if (isCornering)
+    {
+      printer.set_key_value("machine_max_jerk_x", new ConfigOptionFloats{params.end});
+      printer.set_key_value("machine_max_jerk_y", new ConfigOptionFloats{params.end});
+    }
+    else
+    {
+      // Klipper floors at 5.0, every other dialect at 10.0 (Plater.cpp:17938).
+      const auto *flavor = printer.option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor");
+      const double jerkValue =
+          flavor && flavor->value == GCodeFlavor::gcfKlipper ? 5.0 : 10.0;
+      printer.set_key_value(
+          "machine_max_jerk_x",
+          new ConfigOptionFloats{std::max(firstOrNaN(printer, "machine_max_jerk_x"), jerkValue)});
+      printer.set_key_value(
+          "machine_max_jerk_y",
+          new ConfigOptionFloats{std::max(firstOrNaN(printer, "machine_max_jerk_y"), jerkValue)});
+    }
+    setAllElements<ConfigOptionFloatsNullable>(config, "default_jerk", 0.0);
+  }
+
+  zeroPressureAdvanceWhereDisabled(config);
+
+  printer.set_key_value("resonance_avoidance", new ConfigOptionBool{false});
+  if (isCornering)
+  {
+    printer.set_key_value("input_shaping_emit", new ConfigOptionBool{true});
+    printer.set_key_value("input_shaping_type",
+                          new ConfigOptionEnum<InputShaperType>(InputShaperType::Disable));
+  }
+  else
+  {
+    printer.set_key_value("input_shaping_emit", new ConfigOptionBool{false});
+  }
+
+  config.set_key_value("slow_down_layer_time", new ConfigOptionFloats{0.0});
+  config.set_key_value("slow_down_min_speed", new ConfigOptionFloats{0.0});
+  config.set_key_value("slow_down_for_layer_cooling", new ConfigOptionBools{false});
+
+  if (isCornering)
+  {
+    // Plater.cpp:18076-18077: raise the volumetric ceiling to at least
+    // 200 mm3/s so the cornering sweep is not flow-limited.
+    auto *maxVol = config.option<ConfigOptionFloats>("filament_max_volumetric_speed");
+    if (maxVol && !maxVol->values.empty())
+      config.set_key_value(
+          "filament_max_volumetric_speed",
+          new ConfigOptionFloats{std::max(maxVol->values.front(), 200.0)});
+  }
+
+  setAllElements<ConfigOptionBools>(config, "enable_overhang_speed", false);
+  if (!isCornering)
+  {
+    // A 100% factor sends Klipper MINIMUM_CRUISE_RATIO=0 with every
+    // acceleration change for the whole test (Plater.cpp:18013-18015).
+    // Cornering does not set these (verified against 18063-18114).
+    config.set_key_value("accel_to_decel_enable", new ConfigOptionBool{true});
+    config.set_key_value("accel_to_decel_factor", new ConfigOptionPercent{100});
+  }
+  if (zeroLayerHeightTo02)
+    config.set_key_value("layer_height", new ConfigOptionFloat{0.2});
+  config.set_key_value("timelapse_type", new ConfigOptionEnum<TimelapseType>(TimelapseType::tlTraditional));
+  config.set_key_value("wall_loops", new ConfigOptionInt{1});
+  config.set_key_value("top_shell_layers", new ConfigOptionInt{0});
+  config.set_key_value("bottom_shell_layers", new ConfigOptionInt{1});
+  config.set_key_value("sparse_infill_density", new ConfigOptionPercent{0});
+  config.set_key_value("detect_thin_wall", new ConfigOptionBool{false});
+  config.set_key_value("spiral_mode", new ConfigOptionBool{true});
+  config.set_key_value("spiral_mode_smooth", new ConfigOptionBool{false});
+  config.set_key_value("bottom_surface_pattern", new ConfigOptionEnum<InfillPattern>(InfillPattern::ipRectilinear));
+
+  const double maxSpeedX = firstOrNaN(printer, "machine_max_speed_x");
+  const double maxSpeedY = firstOrNaN(printer, "machine_max_speed_y");
+  const double maxAccel = firstOrNaN(printer, "machine_max_acceleration_extruding");
+  // Derived machine reads skip their write when the source vector is empty
+  // (upstream dereferences unguarded; the slice worker must not crash).
+  if (std::isfinite(maxSpeedX) && std::isfinite(maxSpeedY))
+    setAllElements<ConfigOptionFloatsNullable>(config, "outer_wall_speed",
+                                               std::min(maxSpeedX, maxSpeedY));
+  if (std::isfinite(maxAccel))
+  {
+    setAllElements<ConfigOptionFloatsNullable>(config, "default_acceleration", maxAccel);
+    setAllElements<ConfigOptionFloatsNullable>(config, "outer_wall_acceleration", maxAccel);
+  }
+  config.set_key_value("precise_z_height", new ConfigOptionBool{false});
+
+  if (!model.objects.empty() && model.objects.front())
+  {
+    ModelObject *object = model.objects.front();
+    object->config.set_key_value("brim_type", new ConfigOptionEnum<BrimType>(BrimType::btOuterOnly));
+    object->config.set_key_value("brim_width", new ConfigOptionFloat{3.0});
+    object->config.set_key_value("brim_object_gap", new ConfigOptionFloat{0.0});
+  }
+}
+} // namespace
+
+bool apply(Slic3r::DynamicPrintConfig &config,
+           Slic3r::Model &model,
+           const Calib_Params &params)
+{
+  switch (params.mode)
+  {
+  case CalibMode::Calib_Input_shaping_freq:
+    applyCommon(config, model, params, /*isCornering=*/false, /*zeroLayerHeightTo02=*/true);
+    return true;
+  case CalibMode::Calib_Input_shaping_damp:
+    applyCommon(config, model, params, /*isCornering=*/false, /*zeroLayerHeightTo02=*/false);
+    return true;
+  case CalibMode::Calib_Cornering:
+    applyCommon(config, model, params, /*isCornering=*/true, /*zeroLayerHeightTo02=*/false);
+    return true;
+  default:
+    return false;
+  }
+}
+} // namespace OWzx::CalibrationSliceOverlay

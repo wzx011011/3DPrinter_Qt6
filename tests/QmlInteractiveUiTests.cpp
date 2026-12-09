@@ -253,6 +253,9 @@ private slots:
   // the cornering / input-shaping modes.
   void calibrationPrinterWriteBackOpensSaveAsDialog();
   void topbarCalibrationMenuReachesCorneringAndInputShaping();
+  // WP10: the printhost_port Refresh button drives the core provider and
+  // renders the normalized roster (error keeps existing candidates).
+  void printHostRefreshUsesCoreProvider();
   void newProjectPresetGuardFlow();
   void saveAsBatchRollbackOnSecondTierFailure();
   void newProjectPresetRememberReplay();
@@ -3830,6 +3833,141 @@ void QmlInteractiveUiTests::topbarCalibrationMenuReachesCorneringAndInputShaping
       2000);
 
   releaseMainWindow(win);
+}
+
+// WP10 (plan 5.2 section 3.5 D7): the PrintHostDialog Refresh button drives
+// the core provider (Backend.refreshPrintHostPrinters) -- a success
+// populates the port combo with the normalized roster (leading ""), and a
+// provider failure surfaces the error while keeping the existing
+// candidates.
+void QmlInteractiveUiTests::printHostRefreshUsesCoreProvider()
+{
+  const char *harness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: root
+        width: 560; height: 720
+        PrintHostDialog { id: dialog; anchors.centerIn: parent }
+        Component.onCompleted: dialog.open()
+    }
+  )QML";
+
+  QQmlComponent comp(engine_);
+  comp.setData(QByteArray(harness),
+               QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/PrintHostRefreshHarness.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QQuickWindow *win = new QQuickWindow;
+  win->resize(560, 720);
+  std::unique_ptr<QObject> obj(comp.create());
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  QQuickItem *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win->contentItem());
+  obj->setParent(win);
+  obj.release();
+  win->show();
+  QTest::qWaitForWindowExposed(win);
+  pumpWindow(win);
+
+  QObject *dialog = page->findChild<QObject *>(QStringLiteral("printHostDialogHarness"));
+  QVERIFY2(dialog != nullptr, "PrintHostDialog must be instantiated");
+  // Repetier (index 6) is a multi-printer host: only that branch shows the
+  // printhost_port row (upstream :637 / showPortRow = hostCaps.multi).
+  QVERIFY(dialog->setProperty("hostTypeIndex", 6));
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+
+  QObject *cfgVm = backend_->property("configViewModel").value<QObject *>();
+  QVERIFY(cfgVm != nullptr);
+  auto *backend = qobject_cast<BackendContext *>(backend_);
+  QVERIFY(backend != nullptr);
+  QSignalSpy refreshedSpy(backend, &BackendContext::printHostPrintersRefreshed);
+  QVERIFY(refreshedSpy.isValid());
+
+  // The combo starts with only the "" entry (Choice::set_values seed).
+  // The dialog's visual tree lives under the window content (popup
+  // overlay), so the walk starts there; the port combo is the last
+  // CxComboBox of the dialog (host type / url / api key / user / password /
+  // port order).
+  QQuickItem *combo = nullptr;
+  const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+    if (item->metaObject() && item->metaObject()->className()
+        && std::strstr(item->metaObject()->className(), "CxComboBox") != nullptr)
+      combo = item;  // keep the LAST one
+    for (QQuickItem *child : item->childItems())
+      walk(child);
+  };
+  walk(win->contentItem());
+  QVERIFY2(combo != nullptr, "the port combo must render");
+  QVERIFY2(combo->isVisible(), "the port combo must be visible on a multi-host type");
+  QCOMPARE(combo->property("count").toInt(), 1);
+
+  // Success provider: {"a", "b"} -> {"", "a", "b"} and the combo enables.
+  backend->setPrintHostPrinterListProvider(
+      [](const PrintHostPrinterList::PrintHostPrinterQuery &, QString *error) {
+        if (error)
+          error->clear();
+        return QStringList{QStringLiteral("a"), QStringLiteral("b")};
+      });
+  QQuickItem *refreshButton = nullptr;
+  const std::function<void(QQuickItem *)> findRefresh = [&](QQuickItem *item) {
+    if (refreshButton)
+      return;
+    if (item->metaObject() && item->metaObject()->className()
+        && std::strstr(item->metaObject()->className(), "CxButton") != nullptr
+        && item->isVisible()
+        && item->property("text").toString().contains(QStringLiteral("刷新")))
+    {
+      refreshButton = item;
+      return;
+    }
+    for (QQuickItem *child : item->childItems())
+      findRefresh(child);
+  };
+  findRefresh(win->contentItem());
+  QVERIFY2(refreshButton != nullptr && refreshButton->isVisible(),
+           "the Refresh button must render on a multi-host type");
+  {
+    // Surface any QML TypeError from the click handler directly.
+    QmlScriptErrorCapture scriptErrors;
+    QMetaObject::invokeMethod(refreshButton, "clicked");
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+    QVERIFY2(scriptErrors.messages().isEmpty(),
+             qPrintable(QStringLiteral("refresh handler QML errors: %1")
+                            .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  }
+  QTRY_VERIFY_WITH_TIMEOUT(refreshedSpy.count() >= 1, 2000);
+  QCOMPARE(refreshedSpy.first().at(0).toStringList(),
+           (QStringList{QString(), QStringLiteral("a"), QStringLiteral("b")}));
+  QTRY_VERIFY_WITH_TIMEOUT(combo->property("count").toInt() == 3, 2000);
+  QCOMPARE(combo->property("enabled").toBool(), true);
+
+  // Failure provider: the error surfaces (popup) and the combo model keeps
+  // its previous candidates.
+  refreshedSpy.clear();
+  backend->setPrintHostPrinterListProvider(
+      [](const PrintHostPrinterList::PrintHostPrinterQuery &, QString *error) {
+        if (error)
+          *error = QStringLiteral("Connection to printers connected via the print host failed.");
+        return QStringList();
+      });
+  QMetaObject::invokeMethod(refreshButton, "clicked");
+  // After clear(), the failure refresh is the only expected entry.
+  QTRY_VERIFY_WITH_TIMEOUT(refreshedSpy.count() >= 1, 2000);
+  QCOMPARE(refreshedSpy.at(refreshedSpy.count() - 1).at(0).toStringList(), QStringList());
+  QVERIFY(!refreshedSpy.first().at(1).toString().isEmpty());
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  QCOMPARE(combo->property("count").toInt(), 3);
+
+  // Restore the default roster mock for later slots.
+  backend->setPrintHostPrinterListProvider({});
+
+  win->hide();
+  win->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
 #include "QmlInteractiveUiTests.moc"

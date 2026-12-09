@@ -16,6 +16,9 @@ import OWzx
 
 CxDialog {
     id: root
+    // W-level tests (QmlInteractiveUiTests) locate the dialog through the
+    // object tree.
+    objectName: "printHostDialogHarness"
 
     // Upstream binds the window close to EndModal(wxID_NO) -- closing
     // discards, and no Cancel button exists (PhysicalPrinterDialog.cpp:117).
@@ -410,15 +413,19 @@ CxDialog {
                 cxStyle: CxButton.Style.Secondary
                 iconSource: "qrc:/qml/assets/icons/monitor_signal_strong.svg"
                 onClicked: {
-                    // update_printers (:732-758) mock: OWzx has no Repetier /
-                    // Obico server probe, so the combo fills from the device
-                    // roster and disables when it comes back empty (:753).
-                    const vm = typeof Backend !== "undefined" && Backend
-                        ? Backend.monitorViewModel : null
-                    const roster = vm ? vm.discoveredPrinters() : []
-                    const names = roster.map(function(d) { return d.name })
-                    portCombo.model = names
-                    portCombo.enabled = names.length > 0
+                    // WP10 (upstream update_printers, PhysicalPrinterDialog
+                    // .cpp:786-804): the roster lives in core
+                    // (PrintHostPrinterList provider) -- this button only
+                    // requests the refresh; the result arrives through the
+                    // onPrintHostPrintersRefreshed connection below.
+                    if (typeof Backend !== "undefined" && Backend)
+                        Backend.refreshPrintHostPrinters(
+                            root.hostCaps.label,
+                            hostUrlField.text.trim(),
+                            root.showApiKeyRow ? apiKeyField.text.trim() : "",
+                            root.showUserPasswordRows ? userField.text.trim() : "",
+                            root.showUserPasswordRows ? passwordField.text.trim() : "",
+                            "")
                 }
             }
         }
@@ -687,6 +694,21 @@ CxDialog {
             testResultPopup.isError = !ok
             testResultPopup.message = detail
             testResultPopup.open()
+        }
+        // WP10 (upstream update_printers, PhysicalPrinterDialog.cpp:786-804):
+        // a provider failure surfaces the error and keeps the existing
+        // candidates; a success replaces the combo model with the normalized
+        // roster (leading "" per Choice::set_values) and enables the combo
+        // only when a real entry exists (:753 disables on an empty roster).
+        function onPrintHostPrintersRefreshed(printers, error) {
+            if (error !== "") {
+                testResultPopup.isError = true
+                testResultPopup.message = error
+                testResultPopup.open()
+                return
+            }
+            portCombo.model = printers
+            portCombo.enabled = printers.length > 1
         }
     }
 

@@ -202,6 +202,10 @@ endif()
         src/core/services/OptionToggleRules.h
         src/core/services/PresetValueTransaction.cpp
         src/core/services/PresetValueTransaction.h
+        src/core/services/CalibrationSliceOverlay.cpp
+        src/core/services/CalibrationSliceOverlay.h
+        src/core/services/PrintHostPrinterList.cpp
+        src/core/services/PrintHostPrinterList.h
         src/core/services/CalibrationResultBatch.cpp
         src/core/services/CalibrationResultBatch.h
         src/core/services/DynamicEnumCandidates.cpp
@@ -1440,6 +1444,8 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/PreviewRenderPackage.h
         src/core/services/SliceConfigBuilder.cpp
         src/core/services/SliceConfigBuilder.h
+        src/core/services/CalibrationSliceOverlay.cpp
+        src/core/services/CalibrationSliceOverlay.h
         src/core/services/SliceArtifactExtractor.cpp
         src/core/services/SliceArtifactExtractor.h
         src/core/services/GCodeExportService.cpp

@@ -1,0 +1,62 @@
+#pragma once
+
+#include <libslic3r/PrintConfig.hpp>
+#include <libslic3r/calib.hpp>
+
+namespace Slic3r
+{
+class Model;
+}
+
+// CalibrationSliceOverlay - the generation-time job config overlay for the
+// three printer-preset calibration modes (plan 5.2 WP4, upstream
+// Plater.cpp:17916-18118). Upstream mutates the active calibration project's
+// printer / print / filament / object[0] configs before slicing so user
+// settings (resonance avoidance, low jerk/JD limits, active input shaper,
+// pressure advance, cooling slowdown, infill/walls, non-spiral mode, ...)
+// do not skew the sweep tower. OWzx slices calibration jobs without an
+// isolated user-preset project, so the same rules are applied to the slice
+// worker's job-local DynamicPrintConfig and cloned Model -- ConfigViewModel
+// and user presets are never touched.
+namespace OWzx::CalibrationSliceOverlay
+{
+/// Apply upstream Plater::calib_input_shaping_freq / calib_input_shaping_damp
+/// / Calib_Cornering generation-time overrides onto a job-local config and
+/// cloned model. Returns true when an overlay was applied (the mode is one
+/// of the three printer-preset calibration modes); returns false and leaves
+/// config / model completely untouched for every other mode (mode 0, PA,
+/// Flow, Temp tower, VFA, Retraction, ...).
+///
+/// Verbatim upstream rules (Plater.cpp:17916-18118, the branch per mode):
+/// - printer: machine_max_junction_deviation / machine_max_jerk_x+y raised
+///   (freq/damp) or set to params.end (cornering) by the
+///   has_junction_deviation branch; resonance_avoidance=false;
+///   input_shaping_emit=false (freq/damp) / true + input_shaping_type=
+///   Disable (cornering).
+/// - print: default_junction_deviation or default_jerk zeroed on every
+///   element (branch-specific, set_config_values semantics); freq/damp also
+///   accel_to_decel_enable=true + accel_to_decel_factor=100% (cornering does
+///   not); enable_overhang_speed=false, timelapse_type=tlTraditional,
+///   wall_loops=1, top_shell_layers=0, bottom_shell_layers=1,
+///   sparse_infill_density=0%, detect_thin_wall=false, spiral_mode=true,
+///   spiral_mode_smooth=false, bottom_surface_pattern=ipRectilinear,
+///   outer_wall_speed=min(machine_max_speed_x[0], machine_max_speed_y[0]),
+///   default_acceleration=outer_wall_acceleration=
+///   machine_max_acceleration_extruding[0], precise_z_height=false;
+///   freq additionally layer_height=0.2.
+/// - filament: zero_pressure_advance_where_disabled (Plater.cpp:401-421 --
+///   every variant with enable_pressure_advance=false gets enable=true,
+///   pressure_advance=0, adaptive_pressure_advance=false, short vectors
+///   widened); slow_down_layer_time={0}, slow_down_min_speed={0},
+///   slow_down_for_layer_cooling={false}; cornering additionally raises
+///   filament_max_volumetric_speed to max(current, 200).
+/// - model.objects[0] (when present): brim_type=btOuterOnly, brim_width=3.0,
+///   brim_object_gap=0.0.
+///
+/// Upstream dereferences printer vectors unguarded (front() / get_at(0));
+/// here an empty vector skips its derived write instead of crashing the
+/// slice worker (the only intentional deviation, documented per site).
+bool apply(Slic3r::DynamicPrintConfig &config,
+           Slic3r::Model &model,
+           const Slic3r::Calib_Params &params);
+} // namespace OWzx::CalibrationSliceOverlay

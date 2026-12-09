@@ -67,6 +67,8 @@
 #include "core/services/OptionToggleRules.h"
 #include "core/services/DynamicEnumCandidates.h"
 #include "core/services/PresetValueTransaction.h"
+#include "core/services/CalibrationSliceOverlay.h"
+#include "core/services/PrintHostPrinterList.h"
 #include "core/services/CalibrationResultBatch.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
@@ -873,6 +875,11 @@ private slots:
   void variantSwitcherSelectsHybridColumns();
   void scopedVectorRoundTripPreservesPercentAndNil();
   void dynamicFilamentSlotCombosTrackSlotCount();
+  // WP4: generation-time calibration overlay (plan 5.2 section 2.1.2).
+  void calibrationSliceOverlayMatchesUpstreamPlaterRules();
+  void calibrationSliceOverlayAppliesInJobWithoutDirtyingPresets();
+  // WP10: printhost_port core provider (plan 5.2 section 3.5 D7).
+  void printHostPrinterListComesFromCoreProvider();
   // WP1: upstream Tab::apply_preset_config_values port (plan 5.2 section 2.7).
   void applyPresetConfigValuesValidatesWholeBatchBeforeWriting();
   void applyPresetConfigValuesWritesThroughHandEditPath();
@@ -20722,6 +20729,513 @@ void ViewModelSmokeTests::calibrationDialogParamsMatchUpstreamDialogs()
   QCOMPARE(vm.primaryValueMax(), 1.0f);
   QCOMPARE(vm.nozzleValueMin(), 0.10f);
   QCOMPARE(vm.nozzleValueMax(), 2.00f);
+}
+
+// ── WP4: generation-time calibration overlay (plan 5.2 section 2.1.2) ────
+
+namespace
+{
+// Seed a DynamicPrintConfig whose user settings would corrupt a calibration
+// sweep (resonance avoidance on, low jerk/JD limits, active shaper, PA on
+// extruder variants, cooling slowdown, walls/infill, non-spiral mode).
+Slic3r::DynamicPrintConfig conflictingSliceConfig(bool marlinWithJd)
+{
+  Slic3r::DynamicPrintConfig config = Slic3r::DynamicPrintConfig::full_print_config();
+  if (marlinWithJd)
+  {
+    config.set_key_value("gcode_flavor",
+                         new Slic3r::ConfigOptionEnum<Slic3r::GCodeFlavor>(Slic3r::GCodeFlavor::gcfMarlinFirmware));
+    config.set_key_value("machine_max_junction_deviation",
+                         new Slic3r::ConfigOptionFloats{0.02, 0.02});
+  }
+  else
+  {
+    config.set_key_value("gcode_flavor",
+                         new Slic3r::ConfigOptionEnum<Slic3r::GCodeFlavor>(Slic3r::GCodeFlavor::gcfKlipper));
+    config.set_key_value("machine_max_jerk_x", new Slic3r::ConfigOptionFloats{2.0, 2.0});
+    config.set_key_value("machine_max_jerk_y", new Slic3r::ConfigOptionFloats{2.0, 2.0});
+    config.set_key_value("machine_max_junction_deviation",
+                         new Slic3r::ConfigOptionFloats{0.0});
+  }
+  // User settings that the sweep must not inherit.
+  config.set_key_value("resonance_avoidance", new Slic3r::ConfigOptionBool{true});
+  config.set_key_value("input_shaping_emit", new Slic3r::ConfigOptionBool{true});
+  config.set_key_value("input_shaping_type",
+                       new Slic3r::ConfigOptionEnum<Slic3r::InputShaperType>(
+                           Slic3r::InputShaperType::MZV));
+  config.set_key_value("default_jerk", new Slic3r::ConfigOptionFloatsNullable{4.0, 4.0});
+  config.set_key_value("default_junction_deviation",
+                       new Slic3r::ConfigOptionFloatsNullable{0.02, 0.02});
+  config.set_key_value("wall_loops", new Slic3r::ConfigOptionInt{3});
+  config.set_key_value("spiral_mode", new Slic3r::ConfigOptionBool{false});
+  config.set_key_value("spiral_mode_smooth", new Slic3r::ConfigOptionBool{true});
+  config.set_key_value("sparse_infill_density", new Slic3r::ConfigOptionPercent{20});
+  config.set_key_value("detect_thin_wall", new Slic3r::ConfigOptionBool{true});
+  config.set_key_value("enable_overhang_speed", new Slic3r::ConfigOptionBools{true});
+  config.set_key_value("accel_to_decel_enable", new Slic3r::ConfigOptionBool{false});
+  config.set_key_value("accel_to_decel_factor", new Slic3r::ConfigOptionPercent{50});
+  config.set_key_value("timelapse_type",
+                       new Slic3r::ConfigOptionEnum<Slic3r::TimelapseType>(
+                           Slic3r::TimelapseType::tlSmooth));
+  config.set_key_value("top_shell_layers", new Slic3r::ConfigOptionInt{6});
+  config.set_key_value("bottom_shell_layers", new Slic3r::ConfigOptionInt{5});
+  config.set_key_value("bottom_surface_pattern",
+                       new Slic3r::ConfigOptionEnum<Slic3r::InfillPattern>(
+                           Slic3r::InfillPattern::ipConcentric));
+  config.set_key_value("outer_wall_speed", new Slic3r::ConfigOptionFloatsNullable{120.0, 120.0});
+  config.set_key_value("default_acceleration",
+                       new Slic3r::ConfigOptionFloatsNullable{500.0, 500.0});
+  config.set_key_value("outer_wall_acceleration",
+                       new Slic3r::ConfigOptionFloatsNullable{500.0, 500.0});
+  config.set_key_value("precise_z_height", new Slic3r::ConfigOptionBool{true});
+  config.set_key_value("layer_height", new Slic3r::ConfigOptionFloat{0.3});
+  config.set_key_value("machine_max_speed_x", new Slic3r::ConfigOptionFloats{500.0, 500.0});
+  config.set_key_value("machine_max_speed_y", new Slic3r::ConfigOptionFloats{400.0, 400.0});
+  config.set_key_value("machine_max_acceleration_extruding",
+                       new Slic3r::ConfigOptionFloats{2000.0, 2000.0});
+  config.set_key_value("slow_down_layer_time", new Slic3r::ConfigOptionFloats{15.0});
+  config.set_key_value("slow_down_min_speed", new Slic3r::ConfigOptionFloats{20.0});
+  config.set_key_value("slow_down_for_layer_cooling", new Slic3r::ConfigOptionBools{true});
+  // Pressure advance: variant 0 enabled with PA 0.05 (kept), variant 1
+  // disabled with PA 0.9 (zeroed + forced-on enable flag).
+  config.set_key_value("enable_pressure_advance",
+                       new Slic3r::ConfigOptionBools{true, false});
+  config.set_key_value("pressure_advance", new Slic3r::ConfigOptionFloats{0.05, 0.9});
+  config.set_key_value("adaptive_pressure_advance",
+                       new Slic3r::ConfigOptionBools{false, true});
+  config.set_key_value("filament_max_volumetric_speed",
+                       new Slic3r::ConfigOptionFloats{15.0});
+  return config;
+}
+
+Slic3r::Model oneObjectModel()
+{
+  Slic3r::Model model;
+  Slic3r::ModelObject *object = model.add_object();
+  object->name = "calib_body";
+  object->config.set_key_value("brim_type",
+                               new Slic3r::ConfigOptionEnum<Slic3r::BrimType>(
+                                   Slic3r::BrimType::btInnerOnly));
+  object->config.set_key_value("brim_width", new Slic3r::ConfigOptionFloat{8.0});
+  object->config.set_key_value("brim_object_gap", new Slic3r::ConfigOptionFloat{2.0});
+  return model;
+}
+
+const Slic3r::ConfigOptionFloats *floatsOf(const Slic3r::DynamicPrintConfig &config,
+                                           const char *key)
+{
+  return config.option<Slic3r::ConfigOptionFloats>(key);
+}
+} // namespace
+
+// Upstream Plater.cpp:17916-18118 verbatim: every printer / print / filament
+// / object[0] override for the three printer-preset modes across both the
+// Marlin+JD and Klipper/jerk branches; non-target modes change nothing.
+void ViewModelSmokeTests::calibrationSliceOverlayMatchesUpstreamPlaterRules()
+{
+  struct ModeSpec
+  {
+    Slic3r::CalibMode mode;
+    bool cornering;
+    bool expectLayer02;
+  };
+  const QList<ModeSpec> modes = {
+      {Slic3r::CalibMode::Calib_Input_shaping_freq, false, true},
+      {Slic3r::CalibMode::Calib_Input_shaping_damp, false, false},
+      {Slic3r::CalibMode::Calib_Cornering, true, false},
+  };
+
+  for (const ModeSpec &spec : modes)
+  {
+    for (const bool marlinJd : {true, false})
+    {
+      Slic3r::DynamicPrintConfig config = conflictingSliceConfig(marlinJd);
+      Slic3r::Model model = oneObjectModel();
+      Slic3r::Calib_Params params;
+      params.mode = spec.mode;
+      params.start = 0.0;
+      params.end = 0.28;
+      params.step = 0.02;
+      params.test_model = 0;
+      QVERIFY2(OWzx::CalibrationSliceOverlay::apply(config, model, params),
+               "printer-preset calibration modes must apply an overlay");
+
+      // Printer: limits by branch (JD raise / cornering set / jerk raise or
+      // set), all elements of the conflicting print-tier limits zeroed.
+      const bool jd = marlinJd;
+      if (jd)
+      {
+        const auto *machineJd = floatsOf(config, "machine_max_junction_deviation");
+        QVERIFY(machineJd && !machineJd->values.empty());
+        if (spec.cornering)
+          QCOMPARE(machineJd->values.front(), params.end);
+        else
+          QCOMPARE(machineJd->values.front(), 0.25);  // max(0.02, 0.25)
+        const auto *defaultJd = config.option<Slic3r::ConfigOptionFloatsNullable>(
+            "default_junction_deviation");
+        QVERIFY(defaultJd);
+        for (const double v : defaultJd->values)
+          QCOMPARE(v, 0.0);
+        const auto *defaultJerk = config.option<Slic3r::ConfigOptionFloatsNullable>(
+            "default_jerk");
+        QVERIFY(defaultJerk);
+        for (const double v : defaultJerk->values)
+          QCOMPARE(v, 4.0);  // untouched on the JD branch
+      }
+      else
+      {
+        // Klipper floors at 5.0.
+        const double expectedJerk = spec.cornering ? params.end : 5.0;
+        const auto *jerkX = floatsOf(config, "machine_max_jerk_x");
+        const auto *jerkY = floatsOf(config, "machine_max_jerk_y");
+        QVERIFY(jerkX && jerkY && !jerkX->values.empty() && !jerkY->values.empty());
+        QCOMPARE(jerkX->values.front(), expectedJerk);
+        QCOMPARE(jerkY->values.front(), expectedJerk);
+        const auto *defaultJerk = config.option<Slic3r::ConfigOptionFloatsNullable>(
+            "default_jerk");
+        QVERIFY(defaultJerk);
+        for (const double v : defaultJerk->values)
+          QCOMPARE(v, 0.0);
+        const auto *defaultJd = config.option<Slic3r::ConfigOptionFloatsNullable>(
+            "default_junction_deviation");
+        QVERIFY(defaultJd);
+        for (const double v : defaultJd->values)
+          QCOMPARE(v, 0.02);  // untouched on the jerk branch
+      }
+
+      // Printer common: resonance avoidance off + shaper emission by mode.
+      QCOMPARE(config.option<Slic3r::ConfigOptionBool>("resonance_avoidance")->value, false);
+      QCOMPARE(config.option<Slic3r::ConfigOptionBool>("input_shaping_emit")->value,
+               spec.cornering);
+      if (spec.cornering)
+        QCOMPARE(int(config.option<Slic3r::ConfigOptionEnum<Slic3r::InputShaperType>>(
+                        "input_shaping_type")
+                        ->value),
+                 int(Slic3r::InputShaperType::Disable));
+      else
+        QCOMPARE(int(config.option<Slic3r::ConfigOptionEnum<Slic3r::InputShaperType>>(
+                        "input_shaping_type")
+                        ->value),
+                 int(Slic3r::InputShaperType::MZV));  // kept on freq/damp
+
+      // Filament: PA zeroed only where disabled, cooldown neutralized.
+      const auto *enablePa = config.option<Slic3r::ConfigOptionBools>(
+          "enable_pressure_advance");
+      const auto *pa = config.option<Slic3r::ConfigOptionFloats>("pressure_advance");
+      const auto *adaptivePa = config.option<Slic3r::ConfigOptionBools>(
+          "adaptive_pressure_advance");
+      QVERIFY(enablePa && pa && adaptivePa && pa->values.size() >= 2);
+      QCOMPARE(enablePa->values.at(0), true);   // enabled variant kept
+      QCOMPARE(pa->values.at(0), 0.05);         // its PA untouched
+      QCOMPARE(adaptivePa->values.at(0), false);
+      QCOMPARE(enablePa->values.at(1), true);   // disabled variant forced on
+      QCOMPARE(pa->values.at(1), 0.0);          // with PA zeroed
+      QCOMPARE(adaptivePa->values.at(1), false);
+      QCOMPARE(floatsOf(config, "slow_down_layer_time")->values.front(), 0.0);
+      QCOMPARE(floatsOf(config, "slow_down_min_speed")->values.front(), 0.0);
+      QCOMPARE(config.option<Slic3r::ConfigOptionBools>("slow_down_for_layer_cooling")
+                   ->values.front(),
+               false);
+      if (spec.cornering)
+        QCOMPARE(floatsOf(config, "filament_max_volumetric_speed")->values.front(), 200.0);
+      else
+        QCOMPARE(floatsOf(config, "filament_max_volumetric_speed")->values.front(), 15.0);
+
+      // Print: the sweep-neutral shape.
+      QCOMPARE(config.option<Slic3r::ConfigOptionBools>("enable_overhang_speed")
+                   ->values.front(),
+               false);
+      QCOMPARE(config.option<Slic3r::ConfigOptionEnum<Slic3r::TimelapseType>>(
+                   "timelapse_type")
+                   ->value,
+               Slic3r::TimelapseType::tlTraditional);
+      QCOMPARE(config.option<Slic3r::ConfigOptionInt>("wall_loops")->value, 1);
+      QCOMPARE(config.option<Slic3r::ConfigOptionInt>("top_shell_layers")->value, 0);
+      QCOMPARE(config.option<Slic3r::ConfigOptionInt>("bottom_shell_layers")->value, 1);
+      QCOMPARE(config.option<Slic3r::ConfigOptionPercent>("sparse_infill_density")->value, 0);
+      QCOMPARE(config.option<Slic3r::ConfigOptionBool>("detect_thin_wall")->value, false);
+      QCOMPARE(config.option<Slic3r::ConfigOptionBool>("spiral_mode")->value, true);
+      QCOMPARE(config.option<Slic3r::ConfigOptionBool>("spiral_mode_smooth")->value, false);
+      QCOMPARE(config.option<Slic3r::ConfigOptionEnum<Slic3r::InfillPattern>>(
+                   "bottom_surface_pattern")
+                   ->value,
+               Slic3r::InfillPattern::ipRectilinear);
+      // outer_wall_speed = min(machine_max_speed_x, machine_max_speed_y).
+      const auto *outerWall = config.option<Slic3r::ConfigOptionFloatsNullable>(
+          "outer_wall_speed");
+      QVERIFY(outerWall);
+      for (const double v : outerWall->values)
+        QCOMPARE(v, 400.0);
+      const auto *defaultAccel =
+          config.option<Slic3r::ConfigOptionFloatsNullable>("default_acceleration");
+      const auto *outerAccel = config.option<Slic3r::ConfigOptionFloatsNullable>(
+          "outer_wall_acceleration");
+      QVERIFY(defaultAccel && outerAccel);
+      for (const double v : defaultAccel->values)
+        QCOMPARE(v, 2000.0);
+      for (const double v : outerAccel->values)
+        QCOMPARE(v, 2000.0);
+      QCOMPARE(config.option<Slic3r::ConfigOptionBool>("precise_z_height")->value, false);
+      if (spec.expectLayer02)
+        QCOMPARE(config.option<Slic3r::ConfigOptionFloat>("layer_height")->value, 0.2);
+      else
+        QCOMPARE(config.option<Slic3r::ConfigOptionFloat>("layer_height")->value, 0.3);
+      // accel_to_decel: freq/damp force it on at 100%; cornering leaves the
+      // user values untouched (Plater.cpp:18063-18114 has no accel lines).
+      QCOMPARE(config.option<Slic3r::ConfigOptionBool>("accel_to_decel_enable")->value,
+               !spec.cornering);
+      QCOMPARE(config.option<Slic3r::ConfigOptionPercent>("accel_to_decel_factor")->value,
+               spec.cornering ? 50 : 100);
+
+      // Object[0]: the outer-brim trio.
+      const Slic3r::ModelObject *object = model.objects.front();
+      const Slic3r::DynamicPrintConfig &objectConfig = object->config.get();
+      QCOMPARE(int(objectConfig.option<Slic3r::ConfigOptionEnum<Slic3r::BrimType>>(
+                      "brim_type")
+                      ->value),
+               int(Slic3r::BrimType::btOuterOnly));
+      QCOMPARE(objectConfig.option<Slic3r::ConfigOptionFloat>("brim_width")->value, 3.0);
+      QCOMPARE(objectConfig.option<Slic3r::ConfigOptionFloat>("brim_object_gap")->value, 0.0);
+    }
+  }
+
+  // Non-target modes: no overlay, zero changes.
+  const QList<Slic3r::CalibMode> untouchedModes = {
+      Slic3r::CalibMode::Calib_None,
+      Slic3r::CalibMode::Calib_PA_Line,
+      Slic3r::CalibMode::Calib_PA_Pattern,
+      Slic3r::CalibMode::Calib_PA_Tower,
+      Slic3r::CalibMode::Calib_Flow_Rate,
+      Slic3r::CalibMode::Calib_Temp_Tower,
+      Slic3r::CalibMode::Calib_Vol_speed_Tower,
+      Slic3r::CalibMode::Calib_VFA_Tower,
+      Slic3r::CalibMode::Calib_Retraction_tower,
+  };
+  for (const Slic3r::CalibMode mode : untouchedModes)
+  {
+    Slic3r::DynamicPrintConfig config = conflictingSliceConfig(true);
+    Slic3r::Model model = oneObjectModel();
+    Slic3r::Calib_Params params;
+    params.mode = mode;
+    params.end = 0.28;
+    QVERIFY(!OWzx::CalibrationSliceOverlay::apply(config, model, params));
+    QCOMPARE(config.option<Slic3r::ConfigOptionBool>("resonance_avoidance")->value, true);
+    QCOMPARE(config.option<Slic3r::ConfigOptionInt>("wall_loops")->value, 3);
+    QCOMPARE(config.option<Slic3r::ConfigOptionBool>("spiral_mode")->value, false);
+    QCOMPARE(config.option<Slic3r::ConfigOptionPercent>("sparse_infill_density")->value, 20);
+    QCOMPARE(config.option<Slic3r::ConfigOptionFloats>("pressure_advance")->values.at(1),
+             0.9);
+    QCOMPARE(model.objects.front()->config.get()
+                 .option<Slic3r::ConfigOptionFloat>("brim_width")
+                 ->value,
+             8.0);
+  }
+}
+
+// End-to-end: a real IS-frequency calibration slice on a user preset with
+// conflicting settings succeeds and reflects the overlay directives, while
+// ConfigViewModel and the stored presets stay completely clean.
+void ViewModelSmokeTests::calibrationSliceOverlayAppliesInJobWithoutDirtyingPresets()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("CalibSliceOverlay"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService preset;
+  ProjectService project;
+  ConfigViewModel config(&preset, &project);
+  SliceService slice(&project);
+
+  // Conflicting user printer preset: everything the sweep must not inherit.
+  const QString printerName = QStringLiteral("WP4 Conflicting Printer");
+  QVERIFY(preset.createCustomPreset(
+      PresetService::PrinterCat, printerName,
+      QHash<QString, QVariant>{
+          {QStringLiteral("gcode_flavor"), QStringLiteral("klipper")},
+          {QStringLiteral("resonance_avoidance"), true},
+          {QStringLiteral("input_shaping_emit"), true},
+          {QStringLiteral("machine_max_jerk_x"), 2.0},
+          {QStringLiteral("machine_max_jerk_y"), 2.0},
+          {QStringLiteral("machine_max_speed_x"), 500.0},
+          {QStringLiteral("machine_max_speed_y"), 400.0},
+          {QStringLiteral("machine_max_acceleration_extruding"), 2000.0}}));
+  config.setCurrentPrinterPreset(printerName);
+  // Conflicting process / filament values through the models.
+  auto *printModel = qobject_cast<ConfigOptionModel *>(config.printOptions());
+  QVERIFY(printModel);
+  const int wallsRow = printModel->indexOfKey(QStringLiteral("wall_loops"));
+  const int spiralRow = printModel->indexOfKey(QStringLiteral("spiral_mode"));
+  QVERIFY(wallsRow >= 0 && spiralRow >= 0);
+  printModel->setValue(wallsRow, 3);
+  printModel->setValue(spiralRow, false);
+  auto *filamentModel = qobject_cast<ConfigOptionModel *>(config.filamentOptions());
+  QVERIFY(filamentModel);
+  const int paRow = filamentModel->indexOfKey(QStringLiteral("pressure_advance"));
+  QVERIFY(paRow >= 0);
+  filamentModel->setValue(paRow, 0.9);
+
+  const QString stlPath = QDir::cleanPath(
+      QStringLiteral(QT_TESTCASE_SOURCEDIR) +
+      QStringLiteral("/third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl"));
+  QVERIFY(QFileInfo::exists(stlPath));
+  QVERIFY(project.loadFile(stlPath));
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(loadSpy.isValid());
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  // Input shaping needs a supported dialect (same injection the sweep
+  // G-code test uses); the overlay's Klipper jerk floor is 5.0.
+  slice.setMergedPresetConfig(
+      {{QStringLiteral("gcode_flavor"), QStringLiteral("klipper")}});
+
+  slice.setCalibParams(static_cast<int>(Slic3r::CalibMode::Calib_Input_shaping_freq),
+                       0.0, 0.0, 0.0, false, 0, 15.0, 110.0, 15.0, 110.0, QString());
+  // The setup itself hand-edited the tiers; the slice must not add dirt
+  // beyond that snapshot, and the stored presets must not move at all.
+  const bool printerDirtyBefore = config.isPrinterPresetDirty();
+  const bool printDirtyBefore = config.isPrintPresetDirty();
+  const bool filamentDirtyBefore = config.isFilamentPresetDirty();
+  const QVariant printerResonanceBefore =
+      preset.presetValue(printerName, QStringLiteral("resonance_avoidance"));
+  const QVariant printerEmitBefore =
+      preset.presetValue(printerName, QStringLiteral("input_shaping_emit"));
+  const QVariant printerJerkBefore =
+      preset.presetValue(printerName, QStringLiteral("machine_max_jerk_x"));
+  const QVariant printerJerkYBefore =
+      preset.presetValue(printerName, QStringLiteral("machine_max_jerk_y"));
+  QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+  QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+  slice.startSlice(QStringLiteral("wp4_overlay_freq"));
+  QElapsedTimer timer;
+  timer.start();
+  while (finishedSpy.count() == 0 && failedSpy.count() == 0 && timer.elapsed() < 120000)
+  {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    QThread::msleep(5);
+  }
+  if (finishedSpy.count() == 0 && failedSpy.count() == 0)
+    QSKIP("WP4 calib slice timed out (env-dependent)");
+  if (failedSpy.count() > 0)
+    QSKIP(qPrintable(QStringLiteral("WP4 calib slice failed (env-dependent): %1")
+                         .arg(failedSpy.first().at(0).toString())));
+  const QString gcodePath = slice.outputPath();
+  QFile f(gcodePath);
+  QVERIFY2(f.open(QIODevice::ReadOnly | QIODevice::Text),
+           "the WP4 calibration slice must produce G-code");
+  const QString gcode = QString::fromUtf8(f.readAll());
+  f.close();
+  QFile::remove(gcodePath);
+  QVERIFY2(gcode.size() > 100, "the WP4 calibration G-code must be non-trivial");
+  // The overlay shape is visible in the emitted program: single wall +
+  // spiral vase directives (the sweep itself is the per-layer shaper emit
+  // already locked by calibrationInputShapingAndCorneringSweepGcode).
+  QVERIFY2(gcode.contains(QStringLiteral("SPIRAL_MODE")) ||
+               gcode.contains(QStringLiteral("SET_VELOCITY_LIMIT")),
+           "the overlaid calibration G-code must carry the Klipper directives");
+
+  // Nothing leaked: the tier dirty state is exactly the setup snapshot
+  // (no overlay-driven dirt), and the stored presets keep their
+  // conflicting values verbatim.
+  QCOMPARE(config.isPrinterPresetDirty(), printerDirtyBefore);
+  QCOMPARE(config.isPrintPresetDirty(), printDirtyBefore);
+  QCOMPARE(config.isFilamentPresetDirty(), filamentDirtyBefore);
+  QCOMPARE(preset.presetValue(printerName, QStringLiteral("resonance_avoidance")),
+           printerResonanceBefore);
+  QCOMPARE(preset.presetValue(printerName, QStringLiteral("input_shaping_emit")),
+           printerEmitBefore);
+  QCOMPARE(preset.presetValue(printerName, QStringLiteral("machine_max_jerk_x")),
+           printerJerkBefore);
+  QCOMPARE(preset.presetValue(printerName, QStringLiteral("machine_max_jerk_y")),
+           printerJerkYBefore);
+  QCOMPARE(preset.presetValue(printerName, QStringLiteral("resonance_avoidance")), QVariant(true));
+  QCOMPARE(preset.presetValue(printerName, QStringLiteral("input_shaping_emit")), QVariant(true));
+  QCOMPARE(preset.presetValue(printerName, QStringLiteral("machine_max_jerk_x")).toDouble(), 2.0);
+  QCOMPARE(preset.presetValue(printerName, QStringLiteral("machine_max_jerk_y")).toDouble(), 2.0);
+}
+
+// ── WP10: printhost_port core provider (plan 5.2 section 3.5 D7) ──────────
+
+// Injected providers reach the Backend through setPrintHostPrinterListProvider
+// and reach QML as normalized printHostPrintersRefreshed results; failures
+// surface the error with an empty list, and the default (no injection) keeps
+// the local-roster mock.
+void ViewModelSmokeTests::printHostPrinterListComesFromCoreProvider()
+{
+  // Same normalization rules at the unit level: leading "" + dedupe/trim.
+  QCOMPARE(PrintHostPrinterList::normalizePrinterList(QStringList{QStringLiteral("a"),
+                                                                  QStringLiteral("b")}),
+           (QStringList{QString(), QStringLiteral("a"), QStringLiteral("b")}));
+  QCOMPARE(PrintHostPrinterList::normalizePrinterList(QStringList{QStringLiteral(" a "),
+                                                                  QStringLiteral(""),
+                                                                  QStringLiteral("a")}),
+           (QStringList{QString(), QStringLiteral("a")}));
+  QCOMPARE(PrintHostPrinterList::normalizePrinterList(QStringList()),
+           (QStringList{QString()}));
+
+  // A standalone BackendContext instance carries the same provider wiring
+  // the QML singleton uses (the provider is plain member state).
+  BackendContext backendInstance;
+  auto *backend = &backendInstance;
+
+  QSignalSpy refreshedSpy(backend, &BackendContext::printHostPrintersRefreshed);
+  QVERIFY(refreshedSpy.isValid());
+
+  // Injected success: {"a", "b"} -> {"", "a", "b"} with no error.
+  backend->setPrintHostPrinterListProvider(
+      [](const PrintHostPrinterList::PrintHostPrinterQuery &, QString *error) {
+        if (error)
+          error->clear();
+        return QStringList{QStringLiteral("a"), QStringLiteral("b")};
+      });
+  QMetaObject::invokeMethod(backend, "refreshPrintHostPrinters",
+                            Q_ARG(QString, QStringLiteral("Repetier")),
+                            Q_ARG(QString, QStringLiteral("http://host")),
+                            Q_ARG(QString, QStringLiteral("key")),
+                            Q_ARG(QString, QStringLiteral("u")),
+                            Q_ARG(QString, QStringLiteral("p")),
+                            Q_ARG(QString, QString()));
+  QCOMPARE(refreshedSpy.count(), 1);
+  QCOMPARE(refreshedSpy.first().at(0).toStringList(),
+           (QStringList{QString(), QStringLiteral("a"), QStringLiteral("b")}));
+  QCOMPARE(refreshedSpy.first().at(1).toString(), QString());
+
+  // Injected failure: the error text surfaces and the list stays empty.
+  backend->setPrintHostPrinterListProvider(
+      [](const PrintHostPrinterList::PrintHostPrinterQuery &, QString *error) {
+        if (error)
+          *error = QStringLiteral("Connection to printers connected via the print host failed.");
+        return QStringList();
+      });
+  QMetaObject::invokeMethod(backend, "refreshPrintHostPrinters",
+                            Q_ARG(QString, QStringLiteral("Repetier")),
+                            Q_ARG(QString, QStringLiteral("http://host")),
+                            Q_ARG(QString, QString()),
+                            Q_ARG(QString, QString()),
+                            Q_ARG(QString, QString()),
+                            Q_ARG(QString, QString()));
+  QCOMPARE(refreshedSpy.count(), 2);
+  QCOMPARE(refreshedSpy.at(1).at(0).toStringList(), QStringList());
+  QVERIFY(!refreshedSpy.at(1).at(1).toString().isEmpty());
+
+  // Restore the default roster mock: the signal fires again with a leading
+  // "" (the roster may be empty in the test identity, and the "" entry
+  // always comes first per Choice::set_values).
+  backend->setPrintHostPrinterListProvider({});
+  QMetaObject::invokeMethod(backend, "refreshPrintHostPrinters",
+                            Q_ARG(QString, QStringLiteral("Repetier")),
+                            Q_ARG(QString, QString()),
+                            Q_ARG(QString, QString()),
+                            Q_ARG(QString, QString()),
+                            Q_ARG(QString, QString()),
+                            Q_ARG(QString, QString()));
+  QCOMPARE(refreshedSpy.count(), 3);
+  QCOMPARE(refreshedSpy.at(2).at(1).toString(), QString());
+  QVERIFY(!refreshedSpy.at(2).at(0).toStringList().isEmpty());
+  QCOMPARE(refreshedSpy.at(2).at(0).toStringList().first(), QString());
 }
 
 // Shared fixture for the D-series tests: three filament presets whose

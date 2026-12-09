@@ -482,6 +482,60 @@ void BackendContext::testPrintHost(const QString &hostUrl, const QString &apiKey
   });
 }
 
+void BackendContext::setPrintHostPrinterListProvider(
+    PrintHostPrinterList::Provider provider)
+{
+  // WP10 (plan 5.2 section 3.3.6): tests and the future Repetier / Obico
+  // host integration replace the default roster source through this point;
+  // an empty provider restores the default local-device roster mock.
+  m_printHostPrinterListProvider = std::move(provider);
+}
+
+void BackendContext::refreshPrintHostPrinters(const QString &hostType,
+                                              const QString &hostUrl,
+                                              const QString &apiKey,
+                                              const QString &user,
+                                              const QString &password,
+                                              const QString &caFile)
+{
+  // WP10: the printhost_port roster lives in core
+  // (PrintHostPrinterList::Provider) -- QML only renders the result.
+  // Default provider (no injection): the local device roster. This is an
+  // explicitly temporary mock until the Print Host upload task lands the
+  // real Repetier / Obico PrintHost::get_printers probe; the dialog's
+  // previous inline roster mapping moved here verbatim.
+  PrintHostPrinterList::PrintHostPrinterQuery query;
+  query.hostType = hostType;
+  query.hostUrl = hostUrl;
+  query.apiKey = apiKey;
+  query.user = user;
+  query.password = password;
+  query.caFile = caFile;
+  QString error;
+  QStringList printers;
+  if (m_printHostPrinterListProvider) {
+    printers = m_printHostPrinterListProvider(query, &error);
+    if (!error.isEmpty()) {
+      // Upstream update_printers surfaces the failure and keeps the
+      // existing candidates; the refresh result carries the error text
+      // with an empty list.
+      emit printHostPrintersRefreshed(QStringList(), error);
+      return;
+    }
+    emit printHostPrintersRefreshed(PrintHostPrinterList::normalizePrinterList(printers),
+                                    QString());
+    return;
+  }
+  // Default provider: the local device roster (temporary mock -- see the
+  // method comment).
+  const QVariantList roster =
+      monitorViewModel_ ? monitorViewModel_->discoveredPrinters() : QVariantList();
+  for (const QVariant &entry : roster)
+    printers.append(entry.toMap().value(QStringLiteral("name")).toString());
+  emit printHostPrintersRefreshed(PrintHostPrinterList::normalizePrinterList(printers),
+                                  QString());
+}
+
 namespace OWzx
 {
 

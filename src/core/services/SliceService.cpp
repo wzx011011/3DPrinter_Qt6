@@ -13,6 +13,7 @@
 #include "core/services/ProjectService.h"
 #include "core/services/SliceArtifactExtractor.h"
 #include "core/services/SliceConfigBuilder.h"
+#include "core/services/CalibrationSliceOverlay.h"
 #include "core/util/LocalPath.h"
 
 #include <QCoreApplication>
@@ -54,6 +55,7 @@ struct SlicePlateJobInput
   double calibEnd = 0.0;
   double calibStep = 0.0;
   bool calibPrintNumbers = false;
+  int calibTestModel = 0;
   double calibFreqStartX = 0.0;
   double calibFreqEndX = 0.0;
   double calibFreqStartY = 0.0;
@@ -219,20 +221,28 @@ SlicePlateJobOutput executePlateSliceJob(
     print.set_status_callback(printStatusCb);
 
     notify("param_apply", 18, QObject::tr("Applying slice parameters"));
-    print.apply(*modelForSlicePtr, config);
-
+    // WP4: the calibration params must exist before print.apply so the
+    // job-scoped generation-time overlay (upstream Plater.cpp:17916-18118)
+    // receives the exact job's Calib_Params and can rewrite the job-local
+    // config / cloned model without touching ConfigViewModel or presets.
+    Slic3r::Calib_Params cp;
+    cp.mode = static_cast<Slic3r::CalibMode>(job.calibMode);
     if (job.calibMode != 0) {
-      Slic3r::Calib_Params cp;
-      cp.mode = static_cast<Slic3r::CalibMode>(job.calibMode);
       cp.start = job.calibStart;
       cp.end = job.calibEnd;
       cp.step = job.calibStep;
       cp.print_numbers = job.calibPrintNumbers;
+      cp.test_model = job.calibTestModel;
       cp.freqStartX = job.calibFreqStartX;
       cp.freqEndX = job.calibFreqEndX;
       cp.freqStartY = job.calibFreqStartY;
       cp.freqEndY = job.calibFreqEndY;
       cp.shaper_type = job.calibShaperType;
+      OWzx::CalibrationSliceOverlay::apply(config, *modelForSlicePtr, cp);
+    }
+    print.apply(*modelForSlicePtr, config);
+
+    if (job.calibMode != 0) {
       print.set_calib_params(cp);
       job.persistentSlot->calibParamsApplied = true;
     }
@@ -804,6 +814,7 @@ void SliceService::startSlice(const QString &projectName)
   jobPtr->calibEnd = calibSnapshot.end;
   jobPtr->calibStep = calibSnapshot.step;
   jobPtr->calibPrintNumbers = calibSnapshot.printNumbers;
+  jobPtr->calibTestModel = calibSnapshot.testModel;
   jobPtr->calibFreqStartX = calibSnapshot.freqStartX;
   jobPtr->calibFreqEndX = calibSnapshot.freqEndX;
   jobPtr->calibFreqStartY = calibSnapshot.freqStartY;
@@ -1407,6 +1418,7 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
     job.calibEnd = calibSnapshot.end;
     job.calibStep = calibSnapshot.step;
     job.calibPrintNumbers = calibSnapshot.printNumbers;
+    job.calibTestModel = calibSnapshot.testModel;
     job.calibFreqStartX = calibSnapshot.freqStartX;
     job.calibFreqEndX = calibSnapshot.freqEndX;
     job.calibFreqStartY = calibSnapshot.freqStartY;
