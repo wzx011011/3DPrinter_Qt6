@@ -174,6 +174,10 @@ QVariant ConfigOptionModel::data(const QModelIndex &index, int role) const
     return m_overrideStates.value(o.key).value(QStringLiteral("inheritedValue"));
   case SubLabelRole:
     return lineSubLabels().value(o.key, OptionLabelTable::rowLabels().value(o.key, o.label));
+  case EnumValuesRole:
+    return o.enumValues;
+  case EnumColorsRole:
+    return o.enumColors;
   default:
     return {};
   }
@@ -249,6 +253,8 @@ QHash<int, QByteArray> ConfigOptionModel::roleNames() const
       {OverrideRole, "optOverride"},
       {OverrideEnabledRole, "optOverrideEnabled"},
       {InheritedValueRole, "optInheritedValue"},
+      {EnumValuesRole, "optEnumValues"},
+      {EnumColorsRole, "optEnumColors"},
   };
 }
 
@@ -281,6 +287,16 @@ QString ConfigOptionModel::optEnumLabel(int i, int j) const
     return {};
   const auto &e = m_options[i].enumLabels;
   return (j >= 0 && j < e.size()) ? e[j] : QString{};
+}
+
+QStringList ConfigOptionModel::optEnumValuesList(int i) const
+{
+  return (i >= 0 && i < m_options.size()) ? m_options[i].enumValues : QStringList{};
+}
+
+QStringList ConfigOptionModel::optEnumColorsList(int i) const
+{
+  return (i >= 0 && i < m_options.size()) ? m_options[i].enumColors : QStringList{};
 }
 
 QStringList ConfigOptionModel::optEnumLabelsList(int i) const
@@ -1378,6 +1394,7 @@ void ConfigOptionModel::setEnumIndex(int row, int index)
 void ConfigOptionModel::setDynamicEnumOptions(const QString &key,
                                               const QStringList &labels,
                                               const QStringList &values,
+                                              const QStringList &colors,
                                               bool intValues,
                                               bool openEnum)
 {
@@ -1389,15 +1406,16 @@ void ConfigOptionModel::setDynamicEnumOptions(const QString &key,
   const QString targetBase =
       openEnum ? (intValues ? QStringLiteral("int") : QStringLiteral("string")) : QString();
   if (o.type == targetType && o.openBase == targetBase && o.enumLabels == labels
-      && o.enumValues == values && o.enumIntValues == intValues)
+      && o.enumValues == values && o.enumColors == colors && o.enumIntValues == intValues)
     return;
   o.type = targetType;
   o.openBase = targetBase;
   o.enumLabels = labels;
   o.enumValues = values;
+  o.enumColors = colors;
   o.enumIntValues = intValues;
   const QModelIndex idx = index(row);
-  emit dataChanged(idx, idx, {TypeRole, EnumLabelsRole, ValueRole});
+  emit dataChanged(idx, idx, {TypeRole, EnumLabelsRole, EnumValuesRole, EnumColorsRole, ValueRole});
   ++m_dataVersion;
   emit dataVersionChanged();
 }

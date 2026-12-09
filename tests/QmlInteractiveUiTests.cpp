@@ -241,6 +241,11 @@ private slots:
   // SEMM gate opens Edit / Merge with / Delete, non-SEMM goes straight to
   // settings, merges remap slot data through the undoable path.
   void filamentSlotRowMenuGateAndUnifiedDelete();
+  // W3/W4 (5.2 WP7/WP8): the 9 filament slot keys render as swatch
+  // CxComboBox (not spin editors) and a real click lands the dirty edit;
+  // the rename dialog chain leaves the candidates consistent.
+  void supportFilamentRowIsAComboBoxWithColorChips();
+  void filamentComboUpdatesAfterRenameThroughSettingsUi();
   void newProjectPresetGuardFlow();
   void saveAsBatchRollbackOnSecondTierFailure();
   void newProjectPresetRememberReplay();
@@ -1957,6 +1962,518 @@ void QmlInteractiveUiTests::filamentSlotRowMenuGateAndUnifiedDelete()
   // gate also hides them (their visible bindings read canAddRemoveFilamentSlots).
   QVERIFY(!config.canAddRemoveFilamentSlots());
 
+  QCoreApplication::setOrganizationName(prevOrg);
+  QCoreApplication::setApplicationName(prevApp);
+}
+
+namespace
+{
+// Shared helpers for the W3/W4 fixtures (5.2 WP7/WP8 window tests).
+void collectItems(QQuickItem *root, QList<QQuickItem *> &out)
+{
+  if (!root)
+    return;
+  out.append(root);
+  for (QQuickItem *child : root->childItems())
+    collectItems(child, out);
+}
+
+QQuickItem *findOptionRowFor(QQuickItem *pageRoot, const QString &key)
+{
+  QList<QQuickItem *> all;
+  collectItems(pageRoot, all);
+  for (QQuickItem *item : all)
+  {
+    const QMetaObject *mo = item->metaObject();
+    if (mo && mo->className() && std::strstr(mo->className(), "OptionRow") != nullptr
+        && item->property("oKey").toString() == key)
+      return item;
+  }
+  return nullptr;
+}
+
+QQuickItem *findFirstByClassName(QQuickItem *root, const char *needle)
+{
+  QList<QQuickItem *> all;
+  collectItems(root, all);
+  for (QQuickItem *item : all)
+  {
+    const QMetaObject *mo = item->metaObject();
+    if (mo && mo->className() && std::strstr(mo->className(), needle) != nullptr)
+      return item;
+  }
+  return nullptr;
+}
+
+bool clickItemCenter(QQuickWindow *win, QQuickItem *item)
+{
+  if (!win || !item || !item->isVisible())
+    return false;
+  const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+  QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  return true;
+}
+
+void pumpWindow(QQuickWindow *win)
+{
+  QCoreApplication::processEvents();
+  for (int pump = 0; pump < 8; ++pump)
+  {
+    (void)win->grabWindow();
+    QCoreApplication::processEvents();
+    QTest::qWait(40);
+  }
+}
+} // namespace
+
+// W3: with three filament slots the process settings' support_filament row
+// renders the runtime candidates as a read-only CxComboBox carrying the slot
+// colour chips (upstream DynamicFilamentList + get_extruder_color_icons,
+// Plater.cpp:1346-1348), not a spin / numeric editor; a real click on the
+// popup lands the write through the hand-edit path and dirties the print
+// tier.
+void QmlInteractiveUiTests::supportFilamentRowIsAComboBoxWithColorChips()
+{
+  const char *harness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: root
+        required property QtObject optionModel
+        width: 720; height: 560
+
+        ConfigOptionFilterProxy {
+            id: supportProxy
+            sourceModel: root.optionModel
+            group: "Filament for Supports"
+            viewMode: 2
+        }
+
+        Column {
+            id: rows
+            width: parent.width
+            Repeater {
+                model: supportProxy
+                delegate: Item {
+                    id: supportRowDelegate
+                    required property int index
+                    required property int optIdx
+                    required property string optType
+                    required property string optKey
+                    required property string displayLabel
+                    required property var optValue
+                    required property double optMin
+                    required property double optMax
+                    required property double optStep
+                    required property bool optReadonly
+                    required property bool optEnabled
+                    required property bool optMultiline
+                    required property string optLineHead
+                    required property string optLineLabel
+                    required property bool optDirty
+                    required property string optTooltip
+                    required property string optUnit
+                    required property string optSidetext
+                    required property bool optNullable
+                    required property bool optIsVector
+                    required property var optEnumLabels
+                    required property var optEnumValues
+                    required property var optEnumColors
+                    required property string valueSource
+
+                    width: root.width
+                    height: supportRow.totalHeight
+
+                    OptionRow {
+                        id: supportRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        optionModel: root.optionModel
+                        optIdx: supportRowDelegate.optIdx
+                        rowIndex: supportRowDelegate.index
+                        compact: true
+                        compactLabelWidth: 210
+                        compactFieldWidth: 119
+                        compactEnumWidth: 190
+                        valueSource: supportRowDelegate.valueSource
+                        oType: supportRowDelegate.optType
+                        oKey: supportRowDelegate.optKey
+                        oLabel: supportRowDelegate.optLineHead !== "" ? supportRowDelegate.optLineLabel : supportRowDelegate.displayLabel
+                        lineHead: supportRowDelegate.optLineHead
+                        lineViewMode: 2
+                        oVal: supportRowDelegate.optValue
+                        oMin: supportRowDelegate.optMin
+                        oMax: supportRowDelegate.optMax
+                        oStep: supportRowDelegate.optStep
+                        oRO: supportRowDelegate.optReadonly
+                        oEnabled: supportRowDelegate.optEnabled
+                        oMultiline: supportRowDelegate.optMultiline
+                        oDirty: supportRowDelegate.optDirty
+                        oTip: supportRowDelegate.optTooltip
+                        oUnit: supportRowDelegate.optUnit
+                        oSidetext: supportRowDelegate.optSidetext
+                        oNullable: supportRowDelegate.optNullable
+                        oIsVector: supportRowDelegate.optIsVector
+                        oEnumLabels: supportRowDelegate.optEnumLabels
+                        oEnumValues: supportRowDelegate.optEnumValues
+                        oEnumColors: supportRowDelegate.optEnumColors
+                    }
+                }
+            }
+        }
+    }
+  )QML";
+
+  // The Backend singleton shares the app PresetService; switch to a scratch
+  // identity and wipe the user preset tree (same isolation as the merge
+  // window test).
+  const QString prevOrg = QCoreApplication::organizationName();
+  const QString prevApp = QCoreApplication::applicationName();
+  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
+  QCoreApplication::setApplicationName(QStringLiteral("W3SupportCombo"));
+  QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+      .removeRecursively();
+
+  QObject *cfgVm = backend_->property("configViewModel").value<QObject *>();
+  QVERIFY(cfgVm != nullptr);
+
+  // A typed slot 0 preset so the label leg reads a real filament type, and
+  // distinct project-level slot colours for the chip leg.
+  bool ok = false;
+  const QVariantMap plaOverrides{
+      {QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")}}};
+  QVERIFY(QMetaObject::invokeMethod(cfgVm, "createPresetFromBase", Q_RETURN_ARG(bool, ok),
+                                    Q_ARG(int, 1), Q_ARG(QString, QStringLiteral("W3 PLA")),
+                                    Q_ARG(QString, QStringLiteral("Creality Generic PLA")),
+                                    Q_ARG(QVariantMap, plaOverrides),
+                                    Q_ARG(bool, false)));
+  QVERIFY(ok);
+  QVERIFY(QMetaObject::invokeMethod(cfgVm, "requestCurrentFilamentPreset",
+                                    Q_RETURN_ARG(bool, ok),
+                                    Q_ARG(QString, QStringLiteral("W3 PLA"))));
+  QVERIFY(ok);
+  QMetaObject::invokeMethod(cfgVm, "setExtruderCount", Q_ARG(int, 3));
+  int slotCount = 0;
+  QVERIFY(QMetaObject::invokeMethod(cfgVm, "filamentSlotCount", Q_RETURN_ARG(int, slotCount)));
+  QCOMPARE(slotCount, 3);
+  QVERIFY(QMetaObject::invokeMethod(cfgVm, "setFilamentColourForSlot", Q_RETURN_ARG(bool, ok),
+                                    Q_ARG(int, 0), Q_ARG(QString, QStringLiteral("#FF0000"))));
+  QVERIFY(QMetaObject::invokeMethod(cfgVm, "setFilamentColourForSlot", Q_RETURN_ARG(bool, ok),
+                                    Q_ARG(int, 1), Q_ARG(QString, QStringLiteral("#00FF00"))));
+  QVERIFY(QMetaObject::invokeMethod(cfgVm, "setFilamentColourForSlot", Q_RETURN_ARG(bool, ok),
+                                    Q_ARG(int, 2), Q_ARG(QString, QStringLiteral("#0000FF"))));
+  QVERIFY(!cfgVm->property("isPrintPresetDirty").toBool());
+
+  QQmlComponent comp(engine_);
+  comp.setData(QByteArray(harness),
+               QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/SupportRowHarness.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QQuickWindow *win = new QQuickWindow;
+  win->resize(720, 560);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"optionModel", QVariant::fromValue<QObject *>(
+                                      cfgVm->property("printOptions").value<QObject *>())}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  QQuickItem *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win->contentItem());
+  obj->setParent(win);
+  obj.release();
+  win->show();
+  QTest::qWaitForWindowExposed(win);
+  pumpWindow(win);
+
+  // Upstream greys the support_filament field until support is on
+  // (ConfigManipulation::toggle_print_fff_options); turn support on through
+  // the model write path so the row becomes editable.
+  auto *printModel = qobject_cast<ConfigOptionModel *>(
+      cfgVm->property("printOptions").value<QObject *>());
+  QVERIFY(printModel != nullptr);
+  printModel->setValueForKey(QStringLiteral("enable_support"), true);
+  pumpWindow(win);
+
+  QQuickItem *supportRowItem = findOptionRowFor(page, QStringLiteral("support_filament"));
+  QVERIFY2(supportRowItem != nullptr, "support_filament OptionRow must render");
+  QCOMPARE(supportRowItem->property("oType").toString(), QStringLiteral("enum"));
+
+  // No spin / numeric editor inside the row: the runtime list is a
+  // non-editable combo (Field.cpp Choice registered list rendering).
+  QVERIFY2(findFirstByClassName(supportRowItem, "CxSpinBox") == nullptr,
+           "support_filament must not render a spin editor");
+  QVERIFY2(findFirstByClassName(supportRowItem, "CxNumericEdit") == nullptr,
+           "support_filament must not render a numeric editor");
+
+  QQuickItem *combo = findFirstByClassName(supportRowItem, "CxComboBox");
+  QVERIFY2(combo != nullptr, "support_filament must render a CxComboBox");
+  QVERIFY(combo->isVisible());
+  QCOMPARE(combo->property("count").toInt(), 4);
+  QStringList labels;
+  const QVariantList modelList = combo->property("model").toList();
+  for (const QVariant &entry : modelList)
+    labels.append(entry.toString());
+  QCOMPARE(labels.size(), 4);
+  QCOMPARE(labels.at(0), QStringLiteral("默认"));
+  QCOMPARE(labels.at(1), QStringLiteral("PLA"));
+  const QList<QVariant> swatchColors = combo->property("swatchColors").toList();
+  QCOMPARE(swatchColors.size(), 4);
+  QCOMPARE(swatchColors.at(0).toString(), QString());
+  QCOMPARE(swatchColors.at(1).toString(), QStringLiteral("#FF0000"));
+  QCOMPARE(swatchColors.at(2).toString(), QStringLiteral("#00FF00"));
+  QCOMPARE(swatchColors.at(3).toString(), QStringLiteral("#0000FF"));
+  const QList<QVariant> swatchLabels = combo->property("swatchLabels").toList();
+  QCOMPARE(swatchLabels.size(), 4);
+  QCOMPARE(swatchLabels.at(2).toString(), QStringLiteral("2"));
+
+  // Real click: open the popup, then click the slot-2 entry.
+  QVERIFY(clickItemCenter(win, combo));
+  QVariant popupVar = combo->property("popup");
+  QObject *popup = popupVar.value<QObject *>();
+  QVERIFY(popup != nullptr);
+  QTRY_VERIFY_WITH_TIMEOUT(popup->property("visible").toBool(), 2000);
+  QQuickItem *listView = nullptr;
+  {
+    // The popup reparents to the window content, not the harness page.
+    QList<QQuickItem *> winItems;
+    collectItems(win->contentItem(), winItems);
+    for (QQuickItem *item : winItems)
+    {
+      const QMetaObject *mo = item->metaObject();
+      if (mo && mo->className() && std::strstr(mo->className(), "ListView") != nullptr
+          && item->isVisible())
+      {
+        listView = item;
+        break;
+      }
+    }
+  }
+  QVERIFY2(listView != nullptr, "the combo popup must host a ListView");
+  QQuickItem *entry = nullptr;
+  QMetaObject::invokeMethod(listView, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, entry), Q_ARG(int, 2));
+  QVERIFY2(entry != nullptr && entry->isVisible(), "popup entry 2 must be instantiated");
+  // The chip row renders for the slot entries (one SwatchChip per colour).
+  QList<QQuickItem *> entryItems;
+  collectItems(entry, entryItems);
+  int chipCount = 0;
+  for (QQuickItem *item : entryItems)
+  {
+    const QMetaObject *mo = item->metaObject();
+    if (mo && mo->className() && std::strstr(mo->className(), "SwatchChip") != nullptr
+        && item->isVisible())
+      ++chipCount;
+  }
+  QVERIFY2(chipCount >= 1, "the slot entry must render its colour chip");
+  QVERIFY(clickItemCenter(win, entry));
+  QTRY_VERIFY_WITH_TIMEOUT(!popup->property("visible").toBool(), 2000);
+
+  QCOMPARE(combo->property("currentIndex").toInt(), 2);
+  QVERIFY(cfgVm->property("isPrintPresetDirty").toBool());
+  bool foundKey = false;
+  int modified = 0;
+  QVERIFY(QMetaObject::invokeMethod(cfgVm, "tierModifiedCount", Q_RETURN_ARG(int, modified),
+                                    Q_ARG(QString, QStringLiteral("print"))));
+  for (int i = 0; i < modified; ++i)
+  {
+    QString key;
+    QVERIFY(QMetaObject::invokeMethod(cfgVm, "tierModifiedKey", Q_RETURN_ARG(QString, key),
+                                      Q_ARG(QString, QStringLiteral("print")), Q_ARG(int, i)));
+    if (key == QStringLiteral("support_filament"))
+      foundKey = true;
+  }
+  QVERIFY2(foundKey, "the click must land support_filament as a print-tier edit");
+
+  cfgVm->setProperty("userMode", 0);
+  win->hide();
+  win->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  QCoreApplication::setOrganizationName(prevOrg);
+  QCoreApplication::setApplicationName(prevApp);
+}
+
+// W4: the real rename chain (row edit button -> preset edit menu ->
+// rename dialog -> configVm.renamePreset) keeps the candidates consistent:
+// the sidebar combo shows the new name and the runtime dropdown still
+// resolves the same filament types on the next event loop.
+void QmlInteractiveUiTests::filamentComboUpdatesAfterRenameThroughSettingsUi()
+{
+  const char *harness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: root
+        required property QtObject editorVm
+        required property QtObject configVm
+        width: 460; height: 720
+        LeftSidebar {
+            anchors.fill: parent
+            editorVm: root.editorVm
+            configVm: root.configVm
+        }
+    }
+  )QML";
+
+  const QString prevOrg = QCoreApplication::organizationName();
+  const QString prevApp = QCoreApplication::applicationName();
+  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
+  QCoreApplication::setApplicationName(QStringLiteral("W4RenameCombo"));
+  QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+      .removeRecursively();
+  QSettings settingsIsolation;
+  settingsIsolation.remove(QStringLiteral("presets/selectedPrinter"));
+  settingsIsolation.sync();
+
+  PresetService presets;
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  ConfigViewModel config(&presets, &project);
+  editor.setConfigViewModel(&config);
+
+  // A plain printer preset closes the SEMM action-menu gate so the row edit
+  // button goes straight to the preset edit menu (the rename chain under
+  // test, LeftSidebar.qml onClicked).
+  {
+    QHash<QString, QVariant> plainPreset;
+    plainPreset.insert(QStringLiteral("nozzle_diameter"), 0.4);
+    QVERIFY(presets.createCustomPreset(PresetService::PrinterCat,
+                                       QStringLiteral("W4 Plain Machine"), plainPreset));
+    QVERIFY(config.requestCurrentPrinterPreset(QStringLiteral("W4 Plain Machine")));
+  }
+
+  auto makeFilament = [&](const QString &name, const QString &type) {
+    QHash<QString, QVariant> v;
+    v.insert(QStringLiteral("filament_type"), QStringList{type});
+    return presets.createCustomPreset(PresetService::FilamentCat, name, v);
+  };
+  QVERIFY(makeFilament(QStringLiteral("W4 PLA"), QStringLiteral("PLA")));
+  QVERIFY(makeFilament(QStringLiteral("W4 PETG"), QStringLiteral("PETG")));
+  QVERIFY(config.requestCurrentFilamentPreset(QStringLiteral("W4 PLA")));
+  QMetaObject::invokeMethod(&config, "setExtruderCount", Q_ARG(int, 3));
+  QVERIFY(config.requestFilamentPresetForSlot(1, QStringLiteral("W4 PETG")));
+  QVERIFY(!config.filamentActionMenuAvailable());
+
+  QQmlComponent comp(engine_);
+  comp.setData(QByteArray(harness),
+               QUrl(QStringLiteral("qrc:/qml/OWzx/panels/prepare/LeftSidebarHarness.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QQuickWindow *win = new QQuickWindow;
+  win->resize(460, 720);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"editorVm", QVariant::fromValue<QObject *>(&editor)},
+                  {"configVm", QVariant::fromValue<QObject *>(&config)}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  QQuickItem *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win->contentItem());
+  obj->setParent(win);
+  obj.release();
+  win->show();
+  QTest::qWaitForWindowExposed(win);
+  pumpWindow(win);
+
+  // Candidates before the rename: the runtime dropdown reads the types, and
+  // the slot mapping points at the still-current names.
+  auto *printModel = qobject_cast<ConfigOptionModel *>(config.printOptions());
+  QVERIFY(printModel);
+  const int supRow = printModel->indexOfKey(QStringLiteral("support_filament"));
+  QVERIFY(supRow >= 0);
+  QCOMPARE(printModel->optEnumLabelsList(supRow),
+           (QStringList{QStringLiteral("默认"), QStringLiteral("PLA"), QStringLiteral("PETG"),
+                        QStringLiteral("PLA")}));
+
+  // Real chain: row edit button (non-SEMM gate goes straight to the preset
+  // edit menu) -> rename entry -> dialog. The row edit buttons carry
+  // objectName filamentRowEditButton<i>.
+  QQuickItem *rowEdit = nullptr;
+  {
+    QList<QQuickItem *> all;
+    collectItems(page, all);
+    for (QQuickItem *item : all)
+      if (item->objectName() == QStringLiteral("filamentRowEditButton0"))
+        rowEdit = item;
+  }
+  QVERIFY2(rowEdit != nullptr && rowEdit->isVisible(), "row 0 edit button must render");
+  QVERIFY(clickItemCenter(win, rowEdit));
+  QObject *presetMenu = win->findChild<QObject *>(QStringLiteral("presetEditMenu"));
+  QVERIFY2(presetMenu != nullptr, "the preset edit menu must be instantiated");
+  QTRY_VERIFY_WITH_TIMEOUT(presetMenu->property("visible").toBool(), 2000);
+
+  QQuickItem *renameEntry = nullptr;
+  {
+    const int count = presetMenu->property("count").toInt();
+    for (int i = 0; i < count; ++i)
+    {
+      QQuickItem *item = nullptr;
+      if (!QMetaObject::invokeMethod(presetMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, item),
+                                     Q_ARG(int, i)))
+        continue;
+      if (item && item->isVisible()
+          && item->property("text").toString().contains(QStringLiteral("重命名")))
+      {
+        renameEntry = item;
+        break;
+      }
+    }
+  }
+  QVERIFY2(renameEntry != nullptr, "the rename entry must be listed");
+  QVERIFY(clickItemCenter(win, renameEntry));
+
+  QObject *renameDialog = win->findChild<QObject *>(QStringLiteral("renamePresetDialog"));
+  QVERIFY2(renameDialog != nullptr, "the rename dialog must be instantiated");
+  QTRY_VERIFY_WITH_TIMEOUT(renameDialog->property("visible").toBool(), 2000);
+  // The dialog is a Popup wrapper: walk its contentItem for the text input
+  // (the dialog names the field only by id, and the sidebar's own search
+  // field must not match).
+  QQuickItem *dialogContent =
+      renameDialog->property("contentItem").value<QQuickItem *>();
+  QVERIFY2(dialogContent != nullptr, "the rename dialog must host a content item");
+  QList<QQuickItem *> dialogItems;
+  collectItems(dialogContent, dialogItems);
+  QQuickItem *nameField = nullptr;
+  for (QQuickItem *item : dialogItems)
+  {
+    const QMetaObject *mo = item->metaObject();
+    if (mo && mo->className() && std::strstr(mo->className(), "CxTextField") != nullptr)
+    {
+      nameField = item;
+      break;
+    }
+  }
+  QVERIFY2(nameField != nullptr, "the rename field must render");
+  nameField->setProperty("text", QStringLiteral("W4 PLA Renamed"));
+  // Accept through the dialog's real handler (the same onAccepted the
+  // Return key's onAccepted -> accept() path drives).
+  QVERIFY(QMetaObject::invokeMethod(renameDialog, "accept"));
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+
+  // The rename went through configVm.renamePreset: the slot follows the new
+  // name and the sidebar combo model refreshes.
+  QString slotPreset;
+  QVERIFY(QMetaObject::invokeMethod(&config, "filamentPresetForSlot",
+                                    Q_RETURN_ARG(QString, slotPreset), Q_ARG(int, 0)));
+  QCOMPARE(slotPreset, QStringLiteral("W4 PLA Renamed"));
+  const QVariantList decorated = config.property("decoratedFilamentPresetNames").toList();
+  QStringList decoratedNames;
+  for (const QVariant &entry : decorated)
+    decoratedNames.append(entry.toString());
+  QVERIFY2(decoratedNames.join(QLatin1Char('|'))
+               .contains(QStringLiteral("W4 PLA Renamed")),
+           "the sidebar combo model must show the renamed preset");
+  // The runtime dropdown stays consistent after the queued preset-store
+  // refresh: same type labels, no stale name anywhere.
+  QCoreApplication::processEvents();
+  QTest::qWait(30);
+  QCoreApplication::processEvents();
+  QCOMPARE(printModel->optEnumLabelsList(supRow),
+           (QStringList{QStringLiteral("默认"), QStringLiteral("PLA"), QStringLiteral("PETG"),
+                        QStringLiteral("PLA")}));
+  QCOMPARE(printModel->optEnumColorsList(supRow).size(), 4);
+
+  win->hide();
+  win->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   QCoreApplication::setOrganizationName(prevOrg);
   QCoreApplication::setApplicationName(prevApp);
 }

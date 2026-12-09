@@ -20,6 +20,9 @@ struct ConfigOption
   double step = 1;
   QStringList enumLabels{};
   QStringList enumValues{}; // upstream ConfigOptionDef::enum_values (preset keys), same order as enumLabels
+  /// Per-entry "#RRGGBB" swatch ("" = no chip), same order as enumLabels.
+  /// Filled only by runtime candidate pushes (DynamicEnumCandidates).
+  QStringList enumColors{};
   QString category{}; // "质量" | "填充" | "速度" | "温度" | "支撑" | "底座" | "冷却" | "回退" | "其他"
   QString group{};   // 对齐上游 ConfigOptionsGroup — 子分组标题
   QString page{};     // 对齐上游 Tab Page — 顶层页面 (Quality/Strength/Speed/Support/Other) (empty = auto-detect)
@@ -130,7 +133,13 @@ public:
     // Filament "Setting Overrides" near-label checkbox (OptionToggleRules).
     OverrideRole,       // optOverride: 0 = no checkbox, 1 = override on, 2 = off (value inherited)
     OverrideEnabledRole,// optOverrideEnabled: checkbox enabled
-    InheritedValueRole  // optInheritedValue: printer / process value shown while off
+    InheritedValueRole, // optInheritedValue: printer / process value shown while off
+    // Runtime enum candidates pushed by ConfigViewModel
+    // (DynamicEnumCandidates): the write-back form of every combo entry and
+    // its "#RRGGBB" swatch ("" = no chip). Consumed by the CxComboBox
+    // swatch rendering through the delegates.
+    EnumValuesRole,     // optEnumValues: setDynamicEnumOptions values
+    EnumColorsRole      // optEnumColors: setDynamicEnumOptions colors
   };
   Q_ENUM(Roles)
 
@@ -159,6 +168,12 @@ public:
   Q_INVOKABLE QString optEnumLabel(int i, int j) const;
   /// Returns all enum labels for option i as QStringList (replaces QML inline enumOptionLabels)
   Q_INVOKABLE QStringList optEnumLabelsList(int i) const;
+  /// Returns the write-back values of the runtime candidate push (same order
+  /// as optEnumLabelsList; 1-based slot numbers for the filament tables).
+  Q_INVOKABLE QStringList optEnumValuesList(int i) const;
+  /// Returns the per-entry swatch colours pushed with the runtime candidates
+  /// ("" = no chip, same order as optEnumLabelsList).
+  Q_INVOKABLE QStringList optEnumColorsList(int i) const;
   /// Returns the display unit string based on option key (replaces QML inline regex unit detection)
   Q_INVOKABLE QString optUnit(int i) const;
   /// 返回选项的帮助文案
@@ -368,8 +383,8 @@ public:
   void setReferenceValues(const QHash<QString, QVariant> &values);
   void setReadonlyKeys(const QSet<QString> &keys);
   void setDynamicEnumOptions(const QString &key, const QStringList &labels,
-                             const QStringList &values, bool intValues = false,
-                             bool openEnum = false);
+                             const QStringList &values, const QStringList &colors = {},
+                             bool intValues = false, bool openEnum = false);
 
   // Populate model from upstream libslic3r print_config_def.
   // Replaces the hardcoded option list with schema-driven options.

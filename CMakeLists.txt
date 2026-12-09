@@ -200,6 +200,8 @@ endif()
         src/core/services/StepMeshPrompt.h
         src/core/services/OptionToggleRules.cpp
         src/core/services/OptionToggleRules.h
+        src/core/services/DynamicEnumCandidates.cpp
+        src/core/services/DynamicEnumCandidates.h
         src/core/services/PluginOverrides.cpp
         src/core/services/PluginOverrides.h
         src/core/services/UndoRedoManager.cpp

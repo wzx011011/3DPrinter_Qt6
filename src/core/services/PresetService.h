@@ -12,9 +12,14 @@ class PresetService final : public QObject
   Q_OBJECT
 
 signals:
-  /// G-13: emitted after in-project embedded presets from a loaded 3MF were
-  /// registered, so the preset lists refresh.
-  void projectEmbeddedPresetsAdopted();
+  /// Preset-store change notification (the upstream chain behind
+  /// PresetComboBox updates + Tab::on_presets_changed): emitted after every
+  /// successful store mutation. `category` is a PresetService::Category;
+  /// batch operations (vendor load, bundle import) emit once per affected
+  /// category. ConfigViewModel observes this to keep preset-derived state
+  /// (list model, runtime dropdown candidates, tier value mirrors) in sync
+  /// without every call site remembering to refresh.
+  void presetsChanged(int category);
 
 public:
   explicit PresetService(QObject *parent = nullptr);

@@ -16,6 +16,7 @@
 #include "core/services/OptionToggleRules.h"
 #include "core/services/PresetService.h"
 #include "core/services/SliceConfigBuilder.h"
+#include "core/services/DynamicEnumCandidates.h"
 #include "core/services/ProjectService.h"
 #include "core/model/ConfigOptionModel.h"
 #include "core/model/PresetListModel.h"
@@ -139,6 +140,13 @@ ConfigViewModel::ConfigViewModel(PresetService *presetService, ProjectService *p
   // of the constructor is the second leg of the guarantee — either path
   // alone suffices; the O(n) diff guard makes the duplicate harmless.
   connect(this, &ConfigViewModel::stateChanged, this, &ConfigViewModel::refreshFilamentSlotCompatibility);
+  // WP6: the preset store is observable. Queued + coalesced so a mutation
+  // batch lands as one refresh on the next event-loop pass and this
+  // viewmodel's own bookkeeping (which runs after the service call inside
+  // its own mutation functions) is never read mid-flight.
+  if (presetService_)
+    connect(presetService_, &PresetService::presetsChanged, this,
+            &ConfigViewModel::onPresetsChanged, Qt::QueuedConnection);
   loadDefault();
   refreshFilamentSlotCompatibility();
   refreshDynamicEnumOptions();
@@ -295,6 +303,80 @@ QHash<QString, QVariant> ConfigViewModel::effectivePresetValuesForTier(const QSt
   return values;
 }
 
+void ConfigViewModel::reloadTierValues(const QString &tier)
+{
+  if (!presetService_)
+    return;
+  const QString normalized = normalizedTier(tier);
+  if (normalized == QStringLiteral("printer"))
+    printerPresetValues_ = presetService_->presetValues(currentPrinterPreset_);
+  else if (normalized == QStringLiteral("filament"))
+    filamentPresetValues_ = presetService_->presetValues(currentFilamentPreset_);
+  else
+    printPresetValues_ = presetService_->presetValues(currentPrintPreset_);
+}
+
+void ConfigViewModel::markTierHandEdited(const QString &tier)
+{
+  handEditedTiers_.insert(normalizedTier(tier));
+}
+
+void ConfigViewModel::clearTierHandEdited(const QString &tier)
+{
+  handEditedTiers_.remove(normalizedTier(tier));
+}
+
+void ConfigViewModel::onPresetsChanged(int category)
+{
+  pendingPresetCategories_.insert(category);
+  if (presetRefreshScheduled_)
+    return;
+  presetRefreshScheduled_ = true;
+  QMetaObject::invokeMethod(this, &ConfigViewModel::processPendingPresetChanges,
+                            Qt::QueuedConnection);
+}
+
+void ConfigViewModel::processPendingPresetChanges()
+{
+  presetRefreshScheduled_ = false;
+  const QSet<int> pending = pendingPresetCategories_;
+  pendingPresetCategories_.clear();
+
+  // External direct writes (e.g. CalibrationViewModel::saveCalibrationResultToPreset,
+  // the SEMM merge, the diff transfer) change the stored preset under the
+  // current selection. When that tier carries no dirty hand edits, re-read
+  // the stored mapping so the UI and the slice pipeline see the new values
+  // on the next event loop (upstream wizard save_preset ends with
+  // update_presets_from_to reloading the tabs, CalibrationWizard.cpp:328).
+  // A dirty tier keeps its in-memory edits: the user's unsaved work is never
+  // overwritten by a background reload.
+  for (const int category : pending)
+  {
+    const QString tier = category == PresetService::PrinterCat ? QStringLiteral("printer")
+                         : category == PresetService::FilamentCat ? QStringLiteral("filament")
+                                                                  : QStringLiteral("print");
+    if (!tierHasHandEdits(tier))
+    {
+      reloadTierValues(tier);
+      clearTierHandEdited(tier);
+      mergePresetHierarchy();
+    }
+  }
+
+  refreshPresetDerivedState();
+}
+
+void ConfigViewModel::refreshPresetDerivedState()
+{
+  // The service store changed: drop the per-preset filament-type cache,
+  // rebuild the preset list model and recompute the runtime dropdown
+  // candidates. setDynamicEnumOptions' diff guard keeps this silent when the
+  // candidates did not actually move.
+  filamentTypeByPreset_.clear();
+  refreshPresetListModel();
+  refreshDynamicEnumOptions();
+}
+
 void ConfigViewModel::setCurrentPresetTierValue(const QString &tier, const QString &presetName)
 {
   const QString normalized = normalizedTier(tier);
@@ -334,8 +416,8 @@ void ConfigViewModel::setCurrentPresetTierValue(const QString &tier, const QStri
         }
       }
     }
-    printerPresetValues_ = presetService_ ? presetService_->presetValues(currentPrinterPreset_)
-                                          : QHash<QString, QVariant>{};
+    reloadTierValues(QStringLiteral("printer"));
+    clearTierHandEdited(QStringLiteral("printer"));
     return;
   }
 
@@ -344,8 +426,8 @@ void ConfigViewModel::setCurrentPresetTierValue(const QString &tier, const QStri
     if (presetService_ && !presetService_->setSelectedPresetForCategory(PresetService::FilamentCat, presetName))
       return;
     currentFilamentPreset_ = presetName;
-    filamentPresetValues_ = presetService_ ? presetService_->presetValues(currentFilamentPreset_)
-                                           : QHash<QString, QVariant>{};
+    reloadTierValues(QStringLiteral("filament"));
+    clearTierHandEdited(QStringLiteral("filament"));
     return;
   }
 
@@ -353,8 +435,8 @@ void ConfigViewModel::setCurrentPresetTierValue(const QString &tier, const QStri
     return;
   currentPrintPreset_ = presetName;
   currentPreset_ = presetName;
-  printPresetValues_ = presetService_ ? presetService_->presetValues(currentPrintPreset_)
-                                      : QHash<QString, QVariant>{};
+  reloadTierValues(QStringLiteral("print"));
+  clearTierHandEdited(QStringLiteral("print"));
 }
 
 void ConfigViewModel::updateMergedPresetValues()
@@ -565,6 +647,7 @@ void ConfigViewModel::loadDefault()
     filamentPresetValues_ = presetService_->presetValues(currentFilamentPreset_);
     printPresetValues_ = presetService_->presetValues(currentPrintPreset_);
   }
+  handEditedTiers_.clear();
   printSpeed_ = 300;
   supportEnabled_ = false;
   infillDensity_ = 15;
@@ -630,7 +713,7 @@ bool ConfigViewModel::importBundle(const QString &filePath)
     if (!presetService_) return false;
     const bool ok = presetService_->importBundle(filePath);
     if (ok) {
-      refreshPresetListModel();
+      refreshPresetDerivedState();
       emit stateChanged();
     }
     return ok;
@@ -652,7 +735,7 @@ int ConfigViewModel::importBundleIni(const QString &dirPath)
     if (!presetService_) return -1;
     const int imported = presetService_->importBundleIni(dirPath);
     if (imported > 0) {
-      refreshPresetListModel();
+      refreshPresetDerivedState();
       emit stateChanged();
     }
     return imported;
@@ -700,6 +783,7 @@ bool ConfigViewModel::savePresetForTier(const QString &tierName)
     filamentPresetValues_ = tierValues;
   else
     printPresetValues_ = tierValues;
+  clearTierHandEdited(tier);
   updateMergedPresetValues();
   applyScopeValues();
   emit stateChanged();
@@ -746,6 +830,9 @@ bool ConfigViewModel::setFilamentColourForSlot(int slot, const QString &colour)
   if (filamentSlotColours_.at(slot) == normalized)
     return true;
   filamentSlotColours_[slot] = normalized;
+  // Upstream refreshes the dynamic filament list on colour changes
+  // (Plater.cpp:21593-21601): the dropdown chips carry the slot colour.
+  refreshDynamicEnumOptions();
   emit stateChanged();
   // The colour lands in the G-code header/preview and the flush matrix.
   emit sliceAffectingConfigChanged();
@@ -1491,7 +1578,7 @@ bool ConfigViewModel::createCustomPreset(int category, const QString &name, cons
 
   setCurrentPresetTierValue(tier, trimmedName);
 
-  refreshPresetListModel();
+  refreshPresetDerivedState();
   mergePresetHierarchy();
   emit stateChanged();
   if (hasPendingUnsavedChanges())
@@ -1525,7 +1612,7 @@ bool ConfigViewModel::createPresetFromBase(int category, const QString &name,
     return false;
   }
 
-  refreshPresetListModel();
+  refreshPresetDerivedState();
   mergePresetHierarchy();
   emit stateChanged();
   return true;
@@ -1542,7 +1629,7 @@ void ConfigViewModel::refreshPresetLists()
 {
   // G-13: re-read the service store (e.g. after in-project embedded presets
   // from a loaded 3MF were adopted) and surface the change.
-  refreshPresetListModel();
+  refreshPresetDerivedState();
   mergePresetHierarchy();
   emit stateChanged();
 }
@@ -1775,7 +1862,7 @@ bool ConfigViewModel::overwriteUserPreset(int category, const QString &name)
     return false;
   }
 
-  refreshPresetListModel();
+  refreshPresetDerivedState();
   mergePresetHierarchy();
   emit stateChanged();
   if (hasPendingUnsavedChanges())
@@ -1827,7 +1914,7 @@ bool ConfigViewModel::detachPresetFromParent(int category, const QString &name)
     return false;
   }
 
-  refreshPresetListModel();
+  refreshPresetDerivedState();
   mergePresetHierarchy();
   emit stateChanged();
   return true;
@@ -1886,7 +1973,11 @@ bool ConfigViewModel::deletePreset(int category, const QString &name)
     }
     if (slotsChanged)
       emit sliceAffectingConfigChanged();
-    refreshPresetListModel();
+    // The slot count itself did not change here, but a slot preset swap can
+    // change filament types under existing selectors; the repair pass is a
+    // no-op unless something is genuinely out of range.
+    repairOutOfRangeFilamentSlotKeys(filamentSlotCount());
+    refreshPresetDerivedState();
     emit stateChanged();
   }
   return ok;
@@ -1954,7 +2045,7 @@ bool ConfigViewModel::renamePreset(int category, const QString &oldName, const Q
       if (slot == oldName)
         slot = newName.trimmed();
     }
-    refreshPresetListModel();
+    refreshPresetDerivedState();
     emit stateChanged();
   }
   return ok;
@@ -2392,6 +2483,9 @@ void ConfigViewModel::restoreFilamentSlots(const FilamentSlots &state)
       presetService_->setSelectedPresetForCategory(PresetService::FilamentCat, currentFilamentPreset_);
     mergePresetHierarchy();
   }
+  // A shrinking restore can strand selectors past the last slot; bring the
+  // edited global values back in range before the candidates re-render.
+  repairOutOfRangeFilamentSlotKeys(filamentSlotCount());
   refreshFilamentSlotCompatibility();
   refreshDynamicEnumOptions();
   emit stateChanged();
@@ -2437,6 +2531,13 @@ void ConfigViewModel::setExtruderCount(int count)
   // Colours follow the slot vector (slot 0 + the per-slot entries).
   while (filamentSlotColours_.size() > slotCount + 1)
     filamentSlotColours_.removeLast();
+  // The resized printer vectors are unsaved user work: a background reload
+  // after an external preset write must not drop them.
+  markTierHandEdited(QStringLiteral("printer"));
+  // Shrink: selectors past the new last slot fall back to 0 (upstream
+  // reset_invalid_filament made active on the global tier) so the stored
+  // value and the dropdown display agree.
+  repairOutOfRangeFilamentSlotKeys(filamentSlotCount());
   refreshDynamicEnumOptions();
   emit stateChanged();
 }
@@ -2582,71 +2683,250 @@ void ConfigViewModel::setPrinterExtruderCount(int count)
 
   updateMergedPresetValues();
   applyScopeValues();
+  // A shrink strands selectors past the new last slot (upstream
+  // reset_invalid_filament); repair after the scope pass so the repaired
+  // values propagate through one more merge.
+  repairOutOfRangeFilamentSlotKeys(filamentSlotCount());
   refreshDynamicEnumOptions();
   emit stateChanged();
   emit sliceAffectingConfigChanged();
 }
 
+namespace
+{
+// Upstream TabPrinter::update_input_shaper_menu trigger (Tab.cpp:6705-6711):
+// the G-code dialect of the edited printer preset. The stored form is the
+// def enum_values key ("marlin"/"klipper"/...); the combo-index resolution
+// through the printer model also absorbs label / legacy-index forms.
+Slic3r::GCodeFlavor printerGCodeFlavor(const QHash<QString, QVariant> &printerValues,
+                                       const ConfigOptionModel *machineOptions)
+{
+  Slic3r::GCodeFlavor flavor = Slic3r::gcfMarlinLegacy;  // def default (index 0)
+  if (!machineOptions)
+    return flavor;
+  const int row = machineOptions->indexOfKey(QStringLiteral("gcode_flavor"));
+  if (row < 0)
+    return flavor;
+  const QStringList keys = machineOptions->optEnumValuesList(row);
+  const int idx = machineOptions->enumIndexOf(row, printerValues.value(QStringLiteral("gcode_flavor")));
+  if (idx < 0 || idx >= keys.size())
+    return flavor;
+  const auto &keyMap = Slic3r::ConfigOptionEnum<Slic3r::GCodeFlavor>::get_enum_values();
+  const auto it = keyMap.find(keys.at(idx).toStdString());
+  if (it != keyMap.end())
+    flavor = static_cast<Slic3r::GCodeFlavor>(it->second);
+  return flavor;
+}
+
+// Inject the three keys DynamicPrintConfig::get_filament_type reads
+// (PrintConfig.cpp:10707-10780) from one slot preset's stored values.
+void injectFilamentTypeKeys(Slic3r::DynamicPrintConfig &config, const QHash<QString, QVariant> &values)
+{
+  auto addStrings = [&values](Slic3r::DynamicPrintConfig &cfg, const char *key) {
+    const QVariant raw = values.value(QLatin1String(key));
+    QStringList entries;
+    if (raw.typeId() == QMetaType::QStringList)
+      entries = raw.toStringList();
+    else if (raw.typeId() == QMetaType::QVariantList)
+      for (const QVariant &item : raw.toList())
+        entries.append(item.toString());
+    else if (raw.isValid() && !raw.isNull())
+      entries.append(raw.toString());
+    if (entries.isEmpty())
+      return;
+    auto *opt = new Slic3r::ConfigOptionStrings();
+    opt->values.reserve(entries.size());
+    for (const QString &entry : entries)
+      opt->values.push_back(entry.toStdString());
+    cfg.set_key_value(key, opt);
+  };
+  addStrings(config, "filament_type");
+  addStrings(config, "filament_id");
+  const QVariant rawSupport = values.value(QStringLiteral("filament_is_support"));
+  if (rawSupport.isValid() && !rawSupport.isNull())
+  {
+    auto *opt = new Slic3r::ConfigOptionBools();
+    const auto appendBool = [&opt](const QVariant &item) {
+      if (item.typeId() == QMetaType::Bool)
+        opt->values.push_back(item.toBool() ? 1 : 0);
+      else if (item.typeId() == QMetaType::QString)
+        opt->values.push_back(item.toString() == QLatin1String("1") ? 1 : 0);
+      else
+        opt->values.push_back(item.toBool() ? 1 : 0);
+    };
+    if (rawSupport.typeId() == QMetaType::QVariantList || rawSupport.typeId() == QMetaType::QStringList)
+    {
+      for (const QVariant &item : rawSupport.toList())
+        appendBool(item);
+    }
+    else
+      appendBool(rawSupport);
+    config.set_key_value("filament_is_support", opt);
+  }
+}
+} // namespace
+
+QString ConfigViewModel::filamentTypeForPreset(const QString &presetName)
+{
+  const auto cached = filamentTypeByPreset_.constFind(presetName);
+  if (cached != filamentTypeByPreset_.constEnd())
+    return cached.value();
+  QString display;
+  if (presetService_ && !presetName.isEmpty())
+  {
+    try
+    {
+      Slic3r::DynamicPrintConfig config;
+      injectFilamentTypeKeys(config, presetService_->presetValues(presetName));
+      std::string type;
+      config.get_filament_type(type, 0);
+      display = QString::fromStdString(type);
+    }
+    catch (const std::exception &e)
+    {
+      qWarning() << "[ConfigViewModel] filament type lookup failed:" << e.what();
+    }
+  }
+  filamentTypeByPreset_.insert(presetName, display);
+  return display;
+}
+
+void ConfigViewModel::repairOutOfRangeFilamentSlotKeys(int newSlotCount)
+{
+  if (!printOptions_ || newSlotCount <= 0)
+    return;
+  for (const DynamicEnumCandidates::Binding &binding : DynamicEnumCandidates::bindings())
+  {
+    if (binding.source != DynamicEnumCandidates::Source::FilamentSlots
+        && binding.source != DynamicEnumCandidates::Source::PhysicalFilamentSlots)
+      continue;
+    const QString key = QString::fromLatin1(binding.key);
+    const QVariant stored = printPresetValues_.value(key);
+    const QVariant first = stored.typeId() == QMetaType::QVariantList
+                               || stored.typeId() == QMetaType::QStringList
+                               ? stored.toList().value(0)
+                               : stored;
+    bool ok = false;
+    const int value = first.toInt(&ok);
+    if (!ok || value <= newSlotCount)
+      continue;
+    // Write through the owning model so dirty marking, dataChanged and the
+    // tier-mapping / merged-value propagation follow the same path as a
+    // hand edit (the row write itself reports the change to the tier map).
+    // The write itself is derived, not a hand edit -- replayed under the
+    // derived-write guard so the hand-edit flag stays honest.
+    applyingDerivedValues_ = true;
+    printOptions_->setValueForKey(key, 0);
+    applyingDerivedValues_ = false;
+  }
+}
+
 void ConfigViewModel::refreshDynamicEnumOptions()
 {
-  if (printOptions_)
+  // Filament slot tables (upstream DynamicFilamentList): labels are the
+  // preset's filament display type from the engine, values are 1-based slot
+  // numbers, colors are the effective slot colours.
+  const int count = filamentSlotCount();
+  QStringList slotTypes;
+  QStringList slotColours;
+  slotTypes.reserve(count);
+  slotColours.reserve(count);
+  for (int slot = 0; slot < count; ++slot)
   {
-    const int count = filamentSlotCount();
-    QStringList labels;
-    QStringList values;
-    labels.reserve(count + 1);
-    values.reserve(count + 1);
-    labels.append(tr("默认"));
-    values.append(QStringLiteral("0"));
-    for (int slot = 0; slot < count; ++slot)
-    {
-      const QString preset = filamentPresetForSlot(slot);
-      labels.append(preset.isEmpty() ? QString::number(slot + 1)
-                                     : QStringLiteral("%1: %2").arg(slot + 1).arg(preset));
-      values.append(QString::number(slot + 1));
-    }
-    static const char *const kFilamentSlotKeys[] = {
-        "support_filament",
-        "support_interface_filament",
-        "outer_wall_filament_id",
-        "inner_wall_filament_id",
-        "sparse_infill_filament_id",
-        "internal_solid_filament_id",
-        "top_surface_filament_id",
-        "bottom_surface_filament_id",
-        "wipe_tower_filament",
-    };
-    for (const char *rawKey : kFilamentSlotKeys)
-      printOptions_->setDynamicEnumOptions(QString::fromLatin1(rawKey), labels, values,
-                                           /*intValues=*/true, /*openEnum=*/false);
-
-    QStringList extLabels;
-    QStringList extValues;
-    extLabels.reserve(count);
-    extValues.reserve(count);
-    for (int slot = 0; slot < count; ++slot)
-    {
-      const QString preset = filamentPresetForSlot(slot);
-      extLabels.append(preset.isEmpty() ? QString::number(slot + 1)
-                                        : QStringLiteral("%1: %2").arg(slot + 1).arg(preset));
-      extValues.append(QString::number(slot + 1));
-    }
-    printOptions_->setDynamicEnumOptions(QStringLiteral("extruder"), extLabels, extValues,
-                                         /*intValues=*/true, /*openEnum=*/false);
+    slotTypes.append(filamentTypeForPreset(filamentPresetForSlot(slot)));
+    slotColours.append(filamentColourForSlot(slot));
   }
+  // Qt has no mixed (MMU blend) slots yet, so the physical filter passes an
+  // all-clear bit array and stays dormant -- the D2 unit test pins it.
+  const QBitArray mixedSlots(qMax(count, 0), false);
+  const DynamicEnumCandidates::Candidates fullList =
+      DynamicEnumCandidates::filamentSlots(slotTypes, slotColours, mixedSlots, /*physicalOnly=*/false);
+  const DynamicEnumCandidates::Candidates physicalList =
+      DynamicEnumCandidates::filamentSlots(slotTypes, slotColours, mixedSlots, /*physicalOnly=*/true);
 
-  if (machineOptions_)
+  for (const DynamicEnumCandidates::Binding &binding : DynamicEnumCandidates::bindings())
   {
-    const QString host =
-        printerPresetValues_.value(QStringLiteral("printhost_port")).toString().trimmed();
-    if (!host.isEmpty())
-      machineOptions_->setDynamicEnumOptions(QStringLiteral("printhost_port"), {host}, {host},
-                                             /*intValues=*/false, /*openEnum=*/true);
-    const QString agent =
-        printerPresetValues_.value(QStringLiteral("printer_agent")).toString().trimmed();
-    if (!agent.isEmpty())
-      machineOptions_->setDynamicEnumOptions(QStringLiteral("printer_agent"), {agent}, {agent},
-                                             /*intValues=*/false, /*openEnum=*/true);
+    const QString key = QString::fromLatin1(binding.key);
+    switch (binding.source)
+    {
+    case DynamicEnumCandidates::Source::FilamentSlots:
+      printOptions_->setDynamicEnumOptions(key, fullList.labels, fullList.values, fullList.colors,
+                                           fullList.intValues, fullList.openEnum);
+      break;
+    case DynamicEnumCandidates::Source::PhysicalFilamentSlots:
+      printOptions_->setDynamicEnumOptions(key, physicalList.labels, physicalList.values,
+                                           physicalList.colors, physicalList.intValues,
+                                           physicalList.openEnum);
+      break;
+    case DynamicEnumCandidates::Source::ShaperTypesForFlavor:
+    {
+      if (!machineOptions_)
+        break;
+      const int row = machineOptions_->indexOfKey(key);
+      if (row < 0)
+        break;
+      // Tab.cpp:6604-6641: allowed InputShaperType entries per dialect, in
+      // upstream order; labels ride the row's (translated) def labels.
+      const DynamicEnumCandidates::Candidates allowed =
+          DynamicEnumCandidates::shaperTypes(printerGCodeFlavor(printerPresetValues_, machineOptions_));
+      const QStringList defValues = machineOptions_->optEnumValuesList(row);
+      const QStringList defLabels = machineOptions_->optEnumLabelsList(row);
+      QStringList labels;
+      labels.reserve(allowed.values.size());
+      for (const QString &valueKey : allowed.values)
+      {
+        const int idx = defValues.indexOf(valueKey);
+        labels.append(idx >= 0 && idx < defLabels.size() ? defLabels.at(idx) : valueKey);
+      }
+      machineOptions_->setDynamicEnumOptions(key, labels, allowed.values, allowed.colors,
+                                             allowed.intValues, allowed.openEnum);
+      // Tab.cpp:6652-6660: a stored value outside the dialect resets to the
+      // first allowed entry, through the same path as a hand edit. The
+      // membership probe resolves the stored key / zh-label / legacy-index
+      // forms explicitly -- enumIndexOf's unmatched->0 fallback would mask
+      // an invalid value as "the first entry".
+      const QVariant storedValue = machineOptions_->optValue(row);
+      const QStringList rowValues = machineOptions_->optEnumValuesList(row);
+      QString currentKey;
+      if (storedValue.typeId() == QMetaType::QString)
+      {
+        const QString text = storedValue.toString();
+        int vi = rowValues.indexOf(text);
+        if (vi < 0)
+          vi = labels.indexOf(text);
+        if (vi >= 0 && vi < allowed.values.size())
+          currentKey = allowed.values.at(vi);
+      }
+      else
+      {
+        bool ok = false;
+        const int numeric = storedValue.toInt(&ok);
+        if (ok && numeric >= 0 && numeric < allowed.values.size())
+          currentKey = allowed.values.at(numeric);
+      }
+      if (allowed.values.isEmpty() || allowed.values.contains(currentKey))
+        break;
+      // Tab.cpp:6652-6660 applies through the config-manipulation path; here
+      // the reset replays the hand-edit write path (model write -> tier map)
+      // under the derived-write guard so it is not recorded as a user edit.
+      applyingDerivedValues_ = true;
+      machineOptions_->setEnumIndex(row, 0);
+      applyingDerivedValues_ = false;
+      if (applyingScopeValues_)
+      {
+        // Inside applyScopeValues the value-change signal is swallowed by
+        // the re-entrancy guard, so the tier mapping is written here and one
+        // follow-up pass re-runs the toggle rules on the reset value (same
+        // pattern as the toggle-rule forced re-apply).
+        printerPresetValues_.insert(key, machineOptions_->optValue(row));
+        updateMergedPresetValues();
+        reapplyAfterScopeValues_ = true;
+      }
+      // Outside it the optionValueChanged handler already ran the full
+      // hand-edit path (tier mapping + merged values + applyScopeValues).
+      break;
+    }
+    }
   }
 }
 
@@ -2830,6 +3110,7 @@ bool ConfigViewModel::requestDiscardPendingChanges()
     filamentPresetValues_ = selectedPresetValuesForTier(tier);
   else
     printPresetValues_ = selectedPresetValuesForTier(tier);
+  clearTierHandEdited(tier);
 
   updateMergedPresetValues();
   applyScopeValues();
@@ -2900,6 +3181,7 @@ bool ConfigViewModel::transferPendingChanges(const QStringList &keys)
     filamentPresetValues_ = selectedPresetValuesForTier(tier);
   else
     printPresetValues_ = selectedPresetValuesForTier(tier);
+  clearTierHandEdited(tier);
   updateMergedPresetValues();
   applyScopeValues();
 
@@ -2952,6 +3234,15 @@ void ConfigViewModel::applyScopeValues()
   applyToggleRules(values);
   refreshDynamicEnumOptions();
   applyingScopeValues_ = false;
+  // The input_shaping_type dialect reset (and the object-scope filament
+  // repairs) rewrote values mid-pass; run one more pass so the toggle rules
+  // and the merged view see them (same tail as the forced re-apply).
+  if (reapplyAfterScopeValues_)
+  {
+    reapplyAfterScopeValues_ = false;
+    mergePresetHierarchy();
+    emit stateChanged();
+  }
 }
 
 void ConfigViewModel::applyToggleRules(const QHash<QString, QVariant> &scopeValues)
@@ -2971,6 +3262,9 @@ void ConfigViewModel::applyToggleRules(const QHash<QString, QVariant> &scopeValu
   ctx.isGlobalConfig = settingsScope_ == QStringLiteral("global") ||
                        (settingsScope_ != QStringLiteral("plate") && settingsTargetObjectIndex_ < 0);
   ctx.extruderIndex = machineOptions_ ? machineOptions_->activeExtruder() : 0;
+  // reset_invalid_filament: slot count + the plater global config fallback.
+  ctx.filamentCount = filamentSlotCount();
+  ctx.globalConfig = [this](const QString &key) { return globalOptionValues_.value(key); };
 
   // The rules read libslic3r option defs; a def-level exception must never
   // escape into the value-change path (rows simply keep their last state).
@@ -3018,6 +3312,33 @@ void ConfigViewModel::applyToggleRules(const QHash<QString, QVariant> &scopeValu
       applyingScopeValues_ = wasApplying;
       applyingForcedValues_ = false;
     }
+
+    // Upstream reset_invalid_filament applies to the config being edited,
+    // whatever scope owns it (ConfigManipulation.cpp:655-663 reads the plater
+    // global as the fallback). Object / plate overrides write the repair into
+    // their own storage; the global tier is repaired by the slot-shrink
+    // entries instead (upstream's global pass falls back to itself = no-op).
+    if (!ctx.isGlobalConfig && !print.filamentRepairs.isEmpty() && projectService_)
+    {
+      bool repairedAny = false;
+      for (auto it = print.filamentRepairs.cbegin(); it != print.filamentRepairs.cend(); ++it)
+      {
+        bool stored = false;
+        if (settingsScope_ == QStringLiteral("plate") && settingsTargetPlateIndex_ >= 0)
+          stored = projectService_->setPlateScopedOptionValue(settingsTargetPlateIndex_, it.key(), it.value());
+        else if (settingsTargetObjectIndex_ >= 0)
+          stored = projectService_->setScopedOptionValue(settingsTargetObjectIndex_,
+                                                         settingsTargetVolumeIndex_, it.key(), it.value());
+        repairedAny = repairedAny || stored;
+      }
+      if (repairedAny)
+      {
+        const bool wasApplying = applyingScopeValues_;
+        applyingScopeValues_ = false;
+        applyScopeValues();
+        applyingScopeValues_ = wasApplying;
+      }
+    }
   }
   catch (const std::exception &e)
   {
@@ -3045,6 +3366,11 @@ void ConfigViewModel::handleOptionValueChanged(const QString &key, const QVarian
       setPrinterExtruderCount(value.toInt());
       return;
     }
+    // A user write through the models is a hand edit; derived writes (the
+    // reset_invalid_filament repairs, the dialect reset) replay the same
+    // path under applyingDerivedValues_ and must not raise the flag.
+    if (!applyingDerivedValues_)
+      markTierHandEdited(tier);
     if (printerEdit)
       printerPresetValues_.insert(key, value);
     else if (tier == QStringLiteral("filament"))
@@ -3972,6 +4298,12 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
       continue;
     printPresetValues_[key] = it.value();
   }
+  if (!config.isEmpty())
+  {
+    // Project overlays are unsaved work: a background preset-store reload
+    // must not drop the imported parameters.
+    markTierHandEdited(QStringLiteral("print"));
+  }
 
   updateMergedPresetValues();
   applyScopeValues();
@@ -4138,6 +4470,7 @@ void ConfigViewModel::resetAllOptionsForTier(const QString &tierName)
     filamentPresetValues_ = presetValues;
   else
     printPresetValues_ = presetValues;
+  clearTierHandEdited(tier);
   updateMergedPresetValues();
   applyScopeValues();
   emit stateChanged();
@@ -4161,6 +4494,7 @@ bool ConfigViewModel::revertPresetForTier(const QString &tierName)
     filamentPresetValues_ = selectedPresetValuesForTier(tier);
   else
     printPresetValues_ = selectedPresetValuesForTier(tier);
+  clearTierHandEdited(tier);
   updateMergedPresetValues();
   applyScopeValues();
   emit stateChanged();
@@ -4198,6 +4532,7 @@ bool ConfigViewModel::restoreSystemValuesForTier(const QString &tierName)
     filamentPresetValues_ = systemValues;
   else
     printPresetValues_ = systemValues;
+  clearTierHandEdited(tier);
   updateMergedPresetValues();
   applyScopeValues();
   emit stateChanged();

@@ -224,6 +224,11 @@ Item {
     property bool oNullable: false
     property bool oIsVector: false
     property var oEnumLabels: []
+    // Runtime candidate push (DynamicEnumCandidates): the write-back values
+    // (1-based slot numbers -> the chip text) and the "#RRGGBB" swatches
+    // ("" = no chip). Presentation only; empty keeps the plain combo.
+    property var oEnumValues: []
+    property var oEnumColors: []
 
     readonly property bool isNumeric: root.oType === "int" || root.oType === "double" || root.oType === "percent"
     // optMin/optMax are ConfigOption schema bounds, not a two-value option.
@@ -614,6 +619,10 @@ Item {
                             // maps any stored form to the combo row and writes
                             // the key back (upstream preset / deserialize form).
                             currentIndex: root.optionModel ? root.optionModel.enumIndexOf(root.optIdx, root.oVal) : 0
+                            // Filament slot chips (upstream DynamicFilamentList
+                            // icons): the value IS the 1-based slot number.
+                            swatchColors: root.oEnumColors
+                            swatchLabels: root.oEnumValues
                             onActivated: (i) => root.optionModel.setEnumIndex(root.optIdx, i)
                         }
                     }

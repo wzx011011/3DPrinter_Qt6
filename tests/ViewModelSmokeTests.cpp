@@ -65,6 +65,7 @@
 #include "core/services/DeviceServiceMock.h"
 #include "core/services/NetworkService.h"
 #include "core/services/OptionToggleRules.h"
+#include "core/services/DynamicEnumCandidates.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
@@ -870,6 +871,13 @@ private slots:
   void variantSwitcherSelectsHybridColumns();
   void scopedVectorRoundTripPreservesPercentAndNil();
   void dynamicFilamentSlotCombosTrackSlotCount();
+  void filamentCandidatesMatchUpstreamDynamicFilamentList();
+  void physicalFilamentCandidatesSkipMixedSlots();
+  void filamentCandidatesFollowSlotAddRemoveRenameAndDirectWrites();
+  void filamentCandidatesFollowSlotColour();
+  void externalPresetWriteReloadsCleanSelectedTier();
+  void shaperTypeCandidatesFollowFlavorAndResetInvalidValue();
+  void outOfRangeFilamentIdsAreRepairedWhenSlotsShrink();
   void perTierDirtySaveAndRevertAreIndependent();
 
 private:
@@ -1993,10 +2001,13 @@ void ViewModelSmokeTests::openEnumOptionsAcceptListAndFreeText()
   QVERIFY(!print->setOpenEnumText(anchorRow, QStringLiteral("abc")));
   QCOMPARE(print->optValue(anchorRow).toString(), QStringLiteral("50%"));
 
-  // Runtime-filled lists (filament ids) keep their plain editor.
+  // Runtime-filled lists (the 9 filament slot keys) become read-only combos:
+  // ConfigViewModel::refreshDynamicEnumOptions converts them to "enum" in the
+  // constructor via DynamicEnumCandidates (upstream Choice::register_dynamic_list
+  // renders registered lists as non-editable comboboxes, Field.cpp:1541-1560).
   const int idRow = print->indexOfKey(QStringLiteral("sparse_infill_filament_id"));
   if (idRow >= 0)
-    QVERIFY(print->optType(idRow) != QStringLiteral("enum_open"));
+    QCOMPARE(print->optType(idRow), QStringLiteral("enum"));
 }
 
 // TabPrinter::build_unregular_pages: one "Extruder N" page per extruder
@@ -18986,18 +18997,22 @@ void ViewModelSmokeTests::deleteAndMergeFilamentSlotsRemapExtruders()
   QCOMPARE(config.filamentColourForSlot(1), QStringLiteral("#00FF00"));
   QCOMPARE(project.volumeExtruderId(0, 1), 2);
   QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu)), mergedPaint);
-  // Plate and global legs restore verbatim with the same undo step.
+  // Plate and global legs restore verbatim with the same undo step: each
+  // operation pushed its own command, so undoing the delete restores the
+  // pre-delete (= post-merge) values -- maps 2, first-layer order 3, the
+  // other-layer entry still folded to 2 extruders, and the merge-remapped
+  // global selectors (support/wipe pointing at the removed slot stayed 0).
   {
     const OWzx::PartPlate *plate0 = project.plateListMut()->plate(0);
     QCOMPARE(int(plate0->filamentMaps().size()), 2);
     QCOMPARE(int(plate0->firstLayerSeqOrder().size()), 3);
-    QCOMPARE(int(plate0->otherLayersSeqEntries().front().extruderOrder.size()), 3);
+    QCOMPARE(int(plate0->otherLayersSeqEntries().front().extruderOrder.size()), 2);
   }
   {
     const auto globals = config.filamentSlotKeyValues();
-    QCOMPARE(globals.value(QStringLiteral("support_filament")).toInt(), 3);
+    QCOMPARE(globals.value(QStringLiteral("support_filament")).toInt(), 0);
     QCOMPARE(globals.value(QStringLiteral("support_interface_filament")).toInt(), 2);
-    QCOMPARE(globals.value(QStringLiteral("wipe_tower_filament")).toInt(), 3);
+    QCOMPARE(globals.value(QStringLiteral("wipe_tower_filament")).toInt(), 0);
   }
   editor.undo();
   QCOMPARE(config.filamentSlotCount(), 3);
@@ -19857,6 +19872,476 @@ void ViewModelSmokeTests::dynamicFilamentSlotCombosTrackSlotCount()
   QCOMPARE(printModel->optEnumLabelsList(supRow).size(), 3);
   QCOMPARE(printModel->optEnumLabelsList(wipeRow).size(), 3);
   QVERIFY(machineModel->rowCount() > 0);
+}
+
+// Shared fixture for the D-series tests: three filament presets whose
+// display types read PLA / PETG / Sup.PLA through the engine
+// (filament_id GFS00 + filament_is_support), selected into the three slots.
+namespace
+{
+struct D1Fixture
+{
+  PresetService presetService;
+  ProjectService project;
+  ConfigViewModel config;
+  explicit D1Fixture() : config(&presetService, &project) {}
+
+  static void makePresets(PresetService &service)
+  {
+    {
+      QHash<QString, QVariant> v;
+      v.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")});
+      v.insert(QStringLiteral("default_filament_colour"), QStringLiteral("#FF0000"));
+      QVERIFY(service.createCustomPreset(PresetService::FilamentCat,
+                                         QStringLiteral("D1 PLA"), v));
+    }
+    {
+      QHash<QString, QVariant> v;
+      v.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("PETG")});
+      v.insert(QStringLiteral("default_filament_colour"), QStringLiteral("#00FF00"));
+      QVERIFY(service.createCustomPreset(PresetService::FilamentCat,
+                                         QStringLiteral("D1 PETG"), v));
+    }
+    {
+      QHash<QString, QVariant> v;
+      v.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")});
+      v.insert(QStringLiteral("filament_id"), QStringList{QStringLiteral("GFS00")});
+      v.insert(QStringLiteral("filament_is_support"), QVariantList{true});
+      v.insert(QStringLiteral("default_filament_colour"), QStringLiteral("#0000FF"));
+      QVERIFY(service.createCustomPreset(PresetService::FilamentCat,
+                                         QStringLiteral("D1 Support PLA"), v));
+    }
+  }
+
+  void fillSlots()
+  {
+    QVERIFY(config.requestCurrentFilamentPreset(QStringLiteral("D1 PLA")));
+    config.setExtruderCount(3);
+    QCOMPARE(config.filamentSlotCount(), 3);
+    QVERIFY(config.requestFilamentPresetForSlot(1, QStringLiteral("D1 PETG")));
+    QVERIFY(config.requestFilamentPresetForSlot(2, QStringLiteral("D1 Support PLA")));
+  }
+};
+} // namespace
+
+// D1 (plan 5.2 section 3.5): the 9 filament slot combos carry the upstream
+// DynamicFilamentList candidates -- labels are the presets' filament display
+// types from the engine (Plater.cpp:1392-1396, "Sup.PLA" for a support
+// material), the first entry is "Default" with value "0" and no colour chip,
+// each slot entry carries its slot colour, values are 1-based decimal slot
+// numbers, and "extruder" is not registered (upstream never registered it).
+void ViewModelSmokeTests::filamentCandidatesMatchUpstreamDynamicFilamentList()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("DynEnumD1"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  D1Fixture fixture;
+  D1Fixture::makePresets(fixture.presetService);
+  fixture.fillSlots();
+  auto *printModel = qobject_cast<ConfigOptionModel *>(fixture.config.printOptions());
+  QVERIFY(printModel);
+
+  static const char *const kKeys[] = {
+      "support_filament", "support_interface_filament", "wipe_tower_filament",
+      "outer_wall_filament_id", "inner_wall_filament_id", "sparse_infill_filament_id",
+      "internal_solid_filament_id", "top_surface_filament_id", "bottom_surface_filament_id",
+  };
+  const QStringList expectedLabels = {
+      QStringLiteral("默认"), QStringLiteral("PLA"), QStringLiteral("PETG"),
+      QStringLiteral("Sup.PLA")};
+  const QStringList expectedValues = {
+      QStringLiteral("0"), QStringLiteral("1"), QStringLiteral("2"), QStringLiteral("3")};
+  for (const char *rawKey : kKeys)
+  {
+    const QString key = QString::fromLatin1(rawKey);
+    const int row = printModel->indexOfKey(key);
+    QVERIFY2(row >= 0, qPrintable(QStringLiteral("missing row for %1").arg(key)));
+    QCOMPARE(printModel->optType(row), QStringLiteral("enum"));
+    QCOMPARE(printModel->optEnumLabelsList(row), expectedLabels);
+    QCOMPARE(printModel->optEnumValuesList(row), expectedValues);
+    const QStringList colors = printModel->optEnumColorsList(row);
+    QCOMPARE(colors.size(), 4);
+    QCOMPARE(colors.at(0), QString());
+    QCOMPARE(colors.at(1), fixture.config.filamentColourForSlot(0));
+    QCOMPARE(colors.at(2), fixture.config.filamentColourForSlot(1));
+    QCOMPARE(colors.at(3), fixture.config.filamentColourForSlot(2));
+    QCOMPARE(colors.at(1), QStringLiteral("#FF0000"));
+    QCOMPARE(colors.at(2), QStringLiteral("#00FF00"));
+    QCOMPARE(colors.at(3), QStringLiteral("#0000FF"));
+  }
+  // Extruder never got a dynamic registration (upstream Plater.cpp:2777-2785).
+  QCOMPARE(printModel->indexOfKey(QStringLiteral("extruder")), -1);
+}
+
+// D2: the physical-only table (support_*, wipe_tower_filament) skips mixed
+// slots while the per-feature *_filament_id table lists every slot
+// (Plater.cpp:1390-1391 + PresetBundle::is_mixed_filament).
+void ViewModelSmokeTests::physicalFilamentCandidatesSkipMixedSlots()
+{
+  const QBitArray mixed(3, false);
+  QBitArray mixedMiddle(3, false);
+  mixedMiddle.setBit(1, true);
+  const QStringList types = {QStringLiteral("PLA"), QStringLiteral("PETG"), QStringLiteral("PLA")};
+  const QStringList colours = {QStringLiteral("#101010"), QStringLiteral("#202020"),
+                               QStringLiteral("#303030")};
+
+  const auto full = DynamicEnumCandidates::filamentSlots(types, colours, mixed, false);
+  QCOMPARE(full.values, (QStringList{QStringLiteral("0"), QStringLiteral("1"),
+                                     QStringLiteral("2"), QStringLiteral("3")}));
+  const auto physical = DynamicEnumCandidates::filamentSlots(types, colours, mixedMiddle, true);
+  QCOMPARE(physical.labels, (QStringList{QStringLiteral("默认"), QStringLiteral("PLA"),
+                                         QStringLiteral("PLA")}));
+  QCOMPARE(physical.values, (QStringList{QStringLiteral("0"), QStringLiteral("1"),
+                                         QStringLiteral("3")}));
+  QCOMPARE(physical.colors, (QStringList{QString(), QStringLiteral("#101010"),
+                                         QStringLiteral("#303030")}));
+  // The full table keeps every slot; the binding table itself matches the
+  // upstream registration set (9 filament keys + input_shaping_type, no
+  // extruder / printhost_port / printer_agent).
+  const auto &bindings = DynamicEnumCandidates::bindings();
+  QCOMPARE(bindings.size(), 10);
+  int physicalCount = 0;
+  int fullCount = 0;
+  int shaperCount = 0;
+  for (const DynamicEnumCandidates::Binding &b : bindings)
+  {
+    if (b.source == DynamicEnumCandidates::Source::PhysicalFilamentSlots)
+      ++physicalCount;
+    else if (b.source == DynamicEnumCandidates::Source::FilamentSlots)
+      ++fullCount;
+    else
+      ++shaperCount;
+    QVERIFY(strcmp(b.key, "extruder") != 0);
+    QVERIFY(strcmp(b.key, "printhost_port") != 0);
+    QVERIFY(strcmp(b.key, "printer_agent") != 0);
+  }
+  QCOMPARE(physicalCount, 3);
+  QCOMPARE(fullCount, 6);
+  QCOMPARE(shaperCount, 1);
+}
+
+// D3: the candidates follow slot add/remove, renames, service-level direct
+// writes and imports (the presetsChanged chain), with no stale preset name
+// left behind.
+void ViewModelSmokeTests::filamentCandidatesFollowSlotAddRemoveRenameAndDirectWrites()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("DynEnumD3"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  D1Fixture fixture;
+  D1Fixture::makePresets(fixture.presetService);
+  fixture.fillSlots();
+  auto *printModel = qobject_cast<ConfigOptionModel *>(fixture.config.printOptions());
+  QVERIFY(printModel);
+  const int supRow = printModel->indexOfKey(QStringLiteral("support_filament"));
+  QVERIFY(supRow >= 0);
+
+  // Slot growth appends entries immediately.
+  fixture.config.setExtruderCount(4);
+  QCOMPARE(printModel->optEnumLabelsList(supRow).size(), 5);
+  fixture.config.setExtruderCount(3);
+  QCOMPARE(printModel->optEnumLabelsList(supRow).size(), 4);
+
+  // A rename updates the slot's preset without leaving stale labels (the
+  // label is the display type; the slot mapping itself must keep pointing at
+  // the renamed preset).
+  QVERIFY(fixture.config.renamePreset(PresetService::FilamentCat,
+                                      QStringLiteral("D1 PETG"), QStringLiteral("D3 PETG Renamed")));
+  QCOMPARE(fixture.config.filamentPresetForSlot(1), QStringLiteral("D3 PETG Renamed"));
+  QCOMPARE(printModel->optEnumLabelsList(supRow).at(2), QStringLiteral("PETG"));
+
+  // A service-level direct write (bypassing the viewmodel) lands in the
+  // candidates on the next event-loop pass: PETG becomes ABS via the engine.
+  QHash<QString, QVariant> write;
+  write.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("ABS")});
+  QVERIFY(fixture.presetService.mergePresetValues(QStringLiteral("D3 PETG Renamed"), write));
+  QTRY_COMPARE_WITH_TIMEOUT(printModel->optEnumLabelsList(supRow).at(2),
+                            QStringLiteral("ABS"), 5000);
+
+  // Deleting a non-selected slot preset drops that slot back to the global
+  // selection (its type label follows).
+  QVERIFY(fixture.config.deletePreset(PresetService::FilamentCat, QStringLiteral("D1 Support PLA")));
+  QCOMPARE(fixture.config.filamentPresetForSlot(2), fixture.config.filamentPresetForSlot(0));
+  QCOMPARE(printModel->optEnumLabelsList(supRow).at(3), QStringLiteral("PLA"));
+
+  // An upstream-shaped bundle import registers the new preset and its type
+  // appears once the queued refresh lands.
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString catDir = dir.filePath(QStringLiteral("filament"));
+  QVERIFY(QDir().mkpath(catDir));
+  {
+    QFile f(catDir + QStringLiteral("/D3 Imported ABS.json"));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    QJsonObject root;
+    root.insert(QStringLiteral("name"), QStringLiteral("D3 Imported ABS"));
+    root.insert(QStringLiteral("type"), QStringLiteral("filament"));
+    root.insert(QStringLiteral("filament_type"), QJsonArray{QStringLiteral("HIPS")});
+    f.write(QJsonDocument(root).toJson());
+  }
+  QVERIFY(fixture.config.importBundleIni(dir.path()) > 0);
+  QVERIFY(fixture.config.filamentPresetNames().contains(QStringLiteral("D3 Imported ABS")));
+  QCOMPARE(fixture.presetService.presetValues(QStringLiteral("D3 Imported ABS"))
+               .value(QStringLiteral("filament_type"))
+               .toStringList()
+               .value(0),
+           QStringLiteral("HIPS"));
+  // The candidates cache was invalidated by the import refresh: re-reading a
+  // slot that falls back to the global selection still resolves a type.
+  QCOMPARE(printModel->optEnumLabelsList(supRow).size(), 4);
+}
+
+// D4: editing a slot colour refreshes the pushed swatches
+// (Plater.cpp:21593-21601 refreshes the dynamic list on colour changes).
+void ViewModelSmokeTests::filamentCandidatesFollowSlotColour()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("DynEnumD4"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  D1Fixture fixture;
+  D1Fixture::makePresets(fixture.presetService);
+  fixture.fillSlots();
+  auto *printModel = qobject_cast<ConfigOptionModel *>(fixture.config.printOptions());
+  QVERIFY(printModel);
+  const int supRow = printModel->indexOfKey(QStringLiteral("support_filament"));
+  QVERIFY(supRow >= 0);
+  QCOMPARE(printModel->optEnumColorsList(supRow).at(2), QStringLiteral("#00FF00"));
+
+  QVERIFY(fixture.config.setFilamentColourForSlot(1, QStringLiteral("#00FF7F")));
+  QCOMPARE(printModel->optEnumColorsList(supRow).at(2), QStringLiteral("#00FF7F"));
+}
+
+// D4b (defect N1): a service-level direct write to the CURRENTLY SELECTED
+// preset reaches the merged view on the next event-loop pass when the tier
+// is clean; a tier with hand edits keeps them.
+void ViewModelSmokeTests::externalPresetWriteReloadsCleanSelectedTier()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("DynEnumD4b"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService presetService;
+  ProjectService project;
+  ConfigViewModel config(&presetService, &project);
+  auto *filamentModel = qobject_cast<ConfigOptionModel *>(config.filamentOptions());
+  QVERIFY(filamentModel);
+
+  const QString name = QStringLiteral("D4B Filament");
+  {
+    QHash<QString, QVariant> v;
+    v.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")});
+    v.insert(QStringLiteral("pressure_advance"), 0.02);
+    QVERIFY(presetService.createCustomPreset(PresetService::FilamentCat, name, v));
+  }
+  QVERIFY(config.requestCurrentFilamentPreset(name));
+  QCOMPARE(config.mergedConfigValues().value(QStringLiteral("pressure_advance")).toDouble(), 0.02);
+  QCOMPARE(config.filamentSlotCount(), 1);
+  QVERIFY(!config.isFilamentPresetDirty());
+
+  // Clean tier: the write lands after one event-loop pass.
+  QHash<QString, QVariant> write;
+  write.insert(QStringLiteral("pressure_advance"), 0.05);
+  QVERIFY(presetService.savePresetValues(name, write));
+  QTRY_COMPARE_WITH_TIMEOUT(
+      config.mergedConfigValues().value(QStringLiteral("pressure_advance")).toDouble(), 0.05, 5000);
+  QVERIFY(!config.isFilamentPresetDirty());
+
+  // Dirty tier: hand edits survive the same direct write.
+  const int paRow = filamentModel->indexOfKey(QStringLiteral("filament_flow_ratio"));
+  QVERIFY(paRow >= 0);
+  filamentModel->setValue(paRow, 1.05);
+  QVERIFY(config.isFilamentPresetDirty());
+  QCOMPARE(config.mergedConfigValues().value(QStringLiteral("filament_flow_ratio")).toDouble(), 1.05);
+  QHash<QString, QVariant> write2;
+  write2.insert(QStringLiteral("pressure_advance"), 0.09);
+  QVERIFY(presetService.savePresetValues(name, write2));
+  // One event-loop pass must NOT overwrite the in-memory edit.
+  QCoreApplication::processEvents();
+  QCoreApplication::processEvents();
+  QTest::qWait(50);
+  QCoreApplication::processEvents();
+  QCOMPARE(config.mergedConfigValues().value(QStringLiteral("filament_flow_ratio")).toDouble(), 1.05);
+  QCOMPARE(config.mergedConfigValues().value(QStringLiteral("pressure_advance")).toDouble(), 0.05);
+  QVERIFY(config.isFilamentPresetDirty());
+}
+
+// D5: input_shaping_type candidates follow the G-code dialect
+// (Tab.cpp:6604-6641) and a stored value outside the dialect resets to the
+// first allowed entry through the hand-edit path (Tab.cpp:6652-6660).
+void ViewModelSmokeTests::shaperTypeCandidatesFollowFlavorAndResetInvalidValue()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("DynEnumD5"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService presetService;
+  ProjectService project;
+  ConfigViewModel config(&presetService, &project);
+  auto *machineModel = qobject_cast<ConfigOptionModel *>(config.machineOptions());
+  QVERIFY(machineModel);
+  const int shaperRow = machineModel->indexOfKey(QStringLiteral("input_shaping_type"));
+  QVERIFY(shaperRow >= 0);
+
+  auto createPrinter = [&](const QString &name, const QString &flavor) {
+    QHash<QString, QVariant> v;
+    v.insert(QStringLiteral("gcode_flavor"), flavor);
+    return presetService.createCustomPreset(PresetService::PrinterCat, name, v);
+  };
+  QVERIFY(createPrinter(QStringLiteral("D5 Klipper"), QStringLiteral("klipper")));
+  QVERIFY(createPrinter(QStringLiteral("D5 Marlin2"), QStringLiteral("marlin2")));
+  QVERIFY(createPrinter(QStringLiteral("D5 RRF"), QStringLiteral("reprapfirmware")));
+  QVERIFY(createPrinter(QStringLiteral("D5 Repetier"), QStringLiteral("repetier")));
+
+  const QStringList klipper = {QStringLiteral("Default"), QStringLiteral("ZV"),
+                               QStringLiteral("MZV"), QStringLiteral("ZVD"), QStringLiteral("EI"),
+                               QStringLiteral("2HUMP_EI"), QStringLiteral("3HUMP_EI"),
+                               QStringLiteral("Disable")};
+  const QStringList rrf = {QStringLiteral("Default"), QStringLiteral("MZV"), QStringLiteral("ZVD"),
+                           QStringLiteral("ZVDD"), QStringLiteral("ZVDDD"), QStringLiteral("EI2"),
+                           QStringLiteral("EI3"), QStringLiteral("DAA"), QStringLiteral("Disable")};
+  const QStringList marlinFirmware = {QStringLiteral("ZV"), QStringLiteral("Disable")};
+  const QStringList other = {QStringLiteral("Default"), QStringLiteral("Disable")};
+
+  auto checkFlavor = [&](const QString &printerName, const QStringList &expected) {
+    if (!config.requestCurrentPrinterPreset(printerName))
+    {
+      // A dialect reset of a previous preset left unsaved edits; the switch
+      // is deferred behind the unsaved-changes guard -- discard (drop the
+      // edits) to proceed, like the upstream UnsavedChangesDialog "No".
+      QVERIFY2(config.requestDiscardPendingChanges(),
+               qPrintable(QStringLiteral("discard pending for %1").arg(printerName)));
+    }
+    QCOMPARE(machineModel->optEnumValuesList(shaperRow), expected);
+    // The labels ride the (translated) def labels paired with the same keys.
+    QCOMPARE(machineModel->optEnumLabelsList(shaperRow).size(), expected.size());
+  };
+  checkFlavor(QStringLiteral("D5 Klipper"), klipper);
+  checkFlavor(QStringLiteral("D5 Marlin2"), marlinFirmware);
+  checkFlavor(QStringLiteral("D5 RRF"), rrf);
+  checkFlavor(QStringLiteral("D5 Repetier"), other);
+
+  // Klipper: store MZV, then change the dialect inside the preset (upstream
+  // on_gcode_flavor_changed, Tab.cpp:6705-6711) -- the out-of-dialect value
+  // resets to the first allowed entry through the hand-edit path
+  // (Tab.cpp:6652-6660).
+  checkFlavor(QStringLiteral("D5 Klipper"), klipper);
+  const int mzvIndex = machineModel->optEnumValuesList(shaperRow).indexOf(QStringLiteral("MZV"));
+  QVERIFY(mzvIndex > 0);
+  machineModel->setEnumIndex(shaperRow, mzvIndex);
+  QCOMPARE(machineModel->optValue(shaperRow).toString(), QStringLiteral("MZV"));
+  const int flavorRow = machineModel->indexOfKey(QStringLiteral("gcode_flavor"));
+  QVERIFY(flavorRow >= 0);
+  const int marlin2Index = machineModel->optEnumValuesList(flavorRow).indexOf(QStringLiteral("marlin2"));
+  QVERIFY(marlin2Index > 0);
+  machineModel->setEnumIndex(flavorRow, marlin2Index);
+  QCOMPARE(machineModel->optValue(shaperRow).toString(), QStringLiteral("ZV"));
+  QCOMPARE(config.mergedConfigValues().value(QStringLiteral("input_shaping_type")).toString(),
+           QStringLiteral("ZV"));
+
+  // The dialect reset writes through the hand-edit path, so the printer tier
+  // reports the reset as a modified key (upstream apply -> update_dirty).
+  QVERIFY(config.isPrinterPresetDirty());
+  bool foundResetKey = false;
+  for (int i = 0; i < config.tierModifiedCount(QStringLiteral("printer")); ++i)
+  {
+    if (config.tierModifiedKey(QStringLiteral("printer"), i) == QStringLiteral("input_shaping_type"))
+      foundResetKey = true;
+  }
+  QVERIFY(foundResetKey);
+}
+
+// D6: shrinking the slot count repairs the edited global values of the 9
+// filament keys (reset_invalid_filament made active on the global tier), and
+// the toggle rules fall object overrides back to the global value.
+void ViewModelSmokeTests::outOfRangeFilamentIdsAreRepairedWhenSlotsShrink()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("DynEnumD6"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  PresetService presetService;
+  ProjectService project;
+  ConfigViewModel config(&presetService, &project);
+  auto *printModel = qobject_cast<ConfigOptionModel *>(config.printOptions());
+  QVERIFY(printModel);
+  const int supRow = printModel->indexOfKey(QStringLiteral("support_filament"));
+  const int wallRow = printModel->indexOfKey(QStringLiteral("outer_wall_filament_id"));
+  QVERIFY(supRow >= 0);
+  QVERIFY(wallRow >= 0);
+
+  config.setExtruderCount(3);
+  printModel->setEnumIndex(supRow, 3);
+  printModel->setEnumIndex(wallRow, 3);
+  QCOMPARE(printModel->optValue(supRow).toInt(), 3);
+  QCOMPARE(printModel->optValue(wallRow).toInt(), 3);
+  QVERIFY(config.isPrintPresetDirty());
+
+  config.setExtruderCount(2);
+  // The stored value and the dropdown display agree after the repair.
+  QCOMPARE(printModel->optValue(supRow).toInt(), 0);
+  QCOMPARE(printModel->optValue(wallRow).toInt(), 0);
+  QCOMPARE(config.mergedConfigValues().value(QStringLiteral("support_filament")).toInt(), 0);
+  QCOMPARE(config.mergedConfigValues().value(QStringLiteral("outer_wall_filament_id")).toInt(), 0);
+  // In-range values stay untouched.
+  printModel->setEnumIndex(supRow, 1);
+  config.setExtruderCount(1);
+  QCOMPARE(printModel->optValue(supRow).toInt(), 1);
+
+  // Object overrides: the toggle rules fall an out-of-range value back to
+  // the plater global value (ConfigManipulation.cpp:636-667).
+  OptionToggleRules::Context ctx;
+  const QVariantMap printValues{
+      {QStringLiteral("support_filament"), 3},
+      {QStringLiteral("enable_support"), true},
+  };
+  const QVariantMap globalValues{
+      {QStringLiteral("support_filament"), 2},
+  };
+  ctx.print = [&printValues](const QString &key) { return printValues.value(key); };
+  ctx.printer = {};
+  ctx.filament = {};
+  ctx.globalConfig = [&globalValues](const QString &key) { return globalValues.value(key); };
+  ctx.isGlobalConfig = false;
+  ctx.filamentCount = 2;
+  const OptionToggleRules::Result repaired = OptionToggleRules::printToggles(ctx);
+  QCOMPARE(repaired.filamentRepairs.value(QStringLiteral("support_filament")).toInt(), 2);
+  // An in-range value never lands in the repair set.
+  const QVariantMap printValuesOk{{QStringLiteral("support_filament"), 2}};
+  OptionToggleRules::Context ctxOk = ctx;
+  ctxOk.print = [&printValuesOk](const QString &key) { return printValuesOk.value(key); };
+  const OptionToggleRules::Result clean = OptionToggleRules::printToggles(ctxOk);
+  QVERIFY(clean.filamentRepairs.isEmpty());
+  // No slot count, no repair pass.
+  OptionToggleRules::Context ctxNoCount = ctx;
+  ctxNoCount.filamentCount = 0;
+  QVERIFY(OptionToggleRules::printToggles(ctxNoCount).filamentRepairs.isEmpty());
 }
 
 void ViewModelSmokeTests::perTierDirtySaveAndRevertAreIndependent()

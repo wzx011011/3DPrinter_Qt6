@@ -76,10 +76,12 @@ Item {
                 required property bool optNullable
                 required property bool optIsVector
                 required property var optEnumLabels
+                required property var optEnumValues
+                required property var optEnumColors
 
                 readonly property int controlWidth:
                     optType === "bool" ? 24
-                    : optType === "enum" ? root.enumWidth
+                    : (optType === "enum" || optType === "enum_open") ? root.enumWidth
                     : root.memberFieldWidth
 
                 height: root.memberHeight
@@ -123,6 +125,8 @@ Item {
                     oNullable: member.optNullable
                     oIsVector: member.optIsVector
                     oEnumLabels: member.optEnumLabels
+                    oEnumValues: member.optEnumValues
+                    oEnumColors: member.optEnumColors
                 }
 
                 Text {

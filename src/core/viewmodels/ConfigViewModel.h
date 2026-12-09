@@ -655,6 +655,11 @@ private:
   QHash<QString, QVariant> persistedEffectiveValuesForTier(const QString &tier) const;
   QHash<QString, QVariant> persistedComparisonValuesForTier(const QString &tier) const;
   void refreshDynamicEnumOptions();
+  /// Filament display type of one slot preset via the engine
+  /// (DynamicPrintConfig::get_filament_type, Plater.cpp:1392-1396), cached by
+  /// preset name so value edits do not rebuild an engine config per edit.
+  /// Invalidated by refreshPresetDerivedState on every preset-store change.
+  QString filamentTypeForPreset(const QString &presetName);
   ConfigOptionModel *optionModelForTier(const QString &tier) const;
   /// Runs the upstream toggle_field / toggle_line rules (OptionToggleRules)
   /// over the current values and pushes the result into the three models.
@@ -670,10 +675,43 @@ private:
   /// size, item i = isFilamentCompatible(filamentPresetForSlot(i))); emits
   /// filamentSlotCompatibilityChanged only on a real diff.
   void refreshFilamentSlotCompatibility();
+  /// PresetService::presetsChanged observer: coalesces the notification and
+  /// processes it on the next event-loop pass (Qt::QueuedConnection), so a
+  /// mutation batch lands as one refresh and the viewmodel's own
+  /// bookkeeping (which often runs after the service call) is not read
+  /// mid-flight.
+  void onPresetsChanged(int category);
+  void processPendingPresetChanges();
+  /// Single convergence point for preset-store-derived state: the preset
+  /// list model, the runtime dropdown candidates and the filament type
+  /// cache. Light on purpose -- regular changes must not re-run the heavy
+  /// applyScopeValues(); only processPendingPresetChanges's clean-tier
+  /// reload does, after an external direct write.
+  void refreshPresetDerivedState();
+  /// Upstream "edited preset is dirty" flag semantics (Tab::m_presets
+  /// is_dirty): tiers whose editable mapping carries unsaved hand edits
+  /// (user writes via handleOptionValueChanged, project overlays, extruder
+  /// resizes). isPresetDirtyForTier compares values against the service
+  /// store, so an external direct write to the selected preset flips it to
+  /// dirty even with no user edit -- exactly the ambiguity the preset-change
+  /// reload must resolve, and why it gates on this flag instead.
+  void markTierHandEdited(const QString &tier);
+  void clearTierHandEdited(const QString &tier);
+  bool tierHasHandEdits(const QString &tier) const { return handEditedTiers_.contains(normalizedTier(tier)); }
+  /// WP9: zero the edited global values of the 9 filament slot keys that
+  /// point past `newSlotCount` (upstream reset_invalid_filament made active
+  /// for the global tier: the dropdown display and the stored value must
+  /// agree once a slot vanishes).
+  void repairOutOfRangeFilamentSlotKeys(int newSlotCount);
   bool queuePendingAction(const QString &action, const QString &target);
   void clearPendingAction();
   bool applyPendingAction();
   void setCurrentPresetTierValue(const QString &tier, const QString &presetName);
+  /// Re-read the tier mapping of the currently selected preset from
+  /// PresetService (the "load stored values by name" half of
+  /// setCurrentPresetTierValue, without selection changes) -- the external
+  /// direct-write reload path.
+  void reloadTierValues(const QString &tier);
   void mergePresetHierarchy();
   /// v5.16 (PSET2-05): shared builder for the three decorated* Q_PROPERTYs.
   QStringList decoratedPresetNamesForCategory(int category) const;
@@ -712,7 +750,17 @@ private:
   int settingsTargetPlateIndex_ = -1;
   bool applyingScopeValues_ = false;
   bool applyingForcedValues_ = false;
+  /// True while programmatic value writes (reset_invalid_filament repairs,
+  /// the input_shaping_type dialect reset) propagate through the models, so
+  /// handleOptionValueChanged does not record them as hand edits.
+  bool applyingDerivedValues_ = false;
+  /// One more applyScopeValues pass is owed after the current one (e.g. the
+  /// input_shaping_type dialect reset changed a value mid-pass and the
+  /// toggle rules must re-run on it).
+  bool reapplyAfterScopeValues_ = false;
   bool firmwareRetractionConflict_ = false;
+  /// Tiers with unsaved hand edits (see markTierHandEdited).
+  QSet<QString> handEditedTiers_;
   QHash<QString, QVariant> globalOptionValues_;
   QSet<QString> scopedWritableKeys_;
 
@@ -730,6 +778,11 @@ private:
   QHash<QString, QVariant> printerPresetValues_;
   QHash<QString, QVariant> filamentPresetValues_;
   QHash<QString, QVariant> printPresetValues_;
+  /// Preset name -> filament display type (see filamentTypeForPreset).
+  QHash<QString, QString> filamentTypeByPreset_;
+  /// PresetService::presetsChanged coalescing state (see onPresetsChanged).
+  QSet<int> pendingPresetCategories_;
+  bool presetRefreshScheduled_ = false;
   QHash<QString, QString> valueSources_;
   QString pendingUnsavedAction_;
   QString pendingUnsavedTarget_;

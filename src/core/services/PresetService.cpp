@@ -560,6 +560,7 @@ QString PresetService::resolvePresetName(const QString &presetName) const
 void PresetService::loadUserPresets()
 {
   const QString base = userPresetDirResolved();
+  QSet<int> loadedCategories;
   for (int category : {PrintCat, FilamentCat, PrinterCat})
   {
     QDir dir(base + QStringLiteral("/") + userPresetCategoryDir(category));
@@ -567,7 +568,8 @@ void PresetService::loadUserPresets()
       continue;
     const QStringList files = dir.entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name);
     for (const QString &fileName : files)
-      loadUserPresetJson(dir.absoluteFilePath(fileName), category);
+      if (loadUserPresetJson(dir.absoluteFilePath(fileName), category))
+        loadedCategories.insert(category);
   }
 
   // User presets list ahead of the system presets (upstream combo layout:
@@ -585,6 +587,11 @@ void PresetService::loadUserPresets()
     if (!userNames.isEmpty())
       it.value() = userNames + systemNames;
   }
+
+  // One notification per category that actually gained presets, so observers
+  // re-read the store after the (re)scan.
+  for (int category : loadedCategories)
+    emit presetsChanged(category);
 }
 
 void PresetService::initBuiltinDefaults()
@@ -925,7 +932,8 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
   int registered = 0;
 
   // Reusable register lambda: resolve + clean metadata + store + register.
-  auto registerCategory = [&](const QList<SubFileEntry> &entries, int category) {
+  auto registerCategory = [&](const QList<SubFileEntry> &entries, int category) -> int {
+    int count = 0;
     for (const auto &entry : entries)
     {
       const QString filePath = vendorDir + QStringLiteral("/") + entry.subPath;
@@ -969,15 +977,30 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
       if (!inheritMap.value(entry.name).isEmpty())
         m_presetInherits[entry.name] = inheritMap[entry.name];
       ++registered;
+      ++count;
     }
+    return count;
   };
 
-  registerCategory(machineEntries, PrinterCat);
-  registerCategory(filamentEntries, FilamentCat);
-  registerCategory(processEntries, PrintCat);
+  const int machineRegistered = registerCategory(machineEntries, PrinterCat);
+  const int filamentRegistered = registerCategory(filamentEntries, FilamentCat);
+  const int processRegistered = registerCategory(processEntries, PrintCat);
 
   if (registered > 0)
+  {
     m_loadedVendors.append(vendorKey);
+    // One notification per affected category so observers re-read the store
+    // once the whole vendor bundle is in place.
+    QSet<int> touched;
+    if (machineRegistered > 0)
+      touched.insert(PrinterCat);
+    if (filamentRegistered > 0)
+      touched.insert(FilamentCat);
+    if (processRegistered > 0)
+      touched.insert(PrintCat);
+    for (int category : touched)
+      emit presetsChanged(category);
+  }
   return registered;
 }
 
@@ -1808,6 +1831,8 @@ bool PresetService::saveFlushVolumes(const QList<QList<double>> &rows)
     m_presetStore[name] = updated;
     wroteAny = true;
   }
+  if (wroteAny)
+    emit presetsChanged(FilamentCat);
   return wroteAny;
 }
 
@@ -1886,6 +1911,7 @@ bool PresetService::savePresetValues(const QString &presetName, const QHash<QStr
   if (!writeUserPresetFile(presetCategory(resolvedPresetName), resolvedPresetName, values))
     return false;
   m_presetStore[resolvedPresetName] = values;
+  emit presetsChanged(presetCategory(resolvedPresetName));
   return true;
 }
 
@@ -1914,6 +1940,7 @@ bool PresetService::deriveUserPresetFrom(const QString &sourceName,
   if (!inherits.isEmpty())
     m_presetInherits[newName] = inherits;
   m_categoryPresets[category].append(newName);
+  emit presetsChanged(category);
   return true;
 }
 
@@ -2084,6 +2111,13 @@ bool PresetService::importBundle(const QString &filePath)
     if (!item.inherits.isEmpty())
       m_presetInherits[item.name] = item.inherits;
   }
+
+  // One notification per affected category, after the whole bundle landed.
+  QSet<int> touched;
+  for (const ImportPreset &item : pending)
+    touched.insert(item.category);
+  for (int category : touched)
+    emit presetsChanged(category);
 
   qDebug("[Preset] imported %d presets from: %s", int(pending.size()), filePath.toUtf8().constData());
   return true;
@@ -2528,6 +2562,9 @@ int PresetService::importBundleIni(const QString &dirPath)
         if (!item.vendor.isEmpty()) metaIt->vendor = item.vendor;
         if (!item.settingId.isEmpty()) metaIt->settingId = item.settingId;
       }
+      // createCustomPreset emits presetsChanged(category) per imported
+      // preset; observers coalesce per event-loop pass, so no extra batch
+      // notification is needed here.
       ++imported;
     }
   }
@@ -2639,6 +2676,7 @@ bool PresetService::createCustomPreset(int category, const QString &name,
   if (!parent.isEmpty())
     m_presetInherits[trimmedName] = parent;
   setSelectedPresetForCategory(category, trimmedName);
+  emit presetsChanged(category);
   return true;
 }
 
@@ -2664,6 +2702,7 @@ bool PresetService::overwriteUserPreset(int category, const QString &name,
     return false;
 
   m_presetStore[trimmedName] = resolved;
+  emit presetsChanged(category);
   return true;
 }
 
@@ -2729,6 +2768,7 @@ bool PresetService::detachPresetFromParent(int category, const QString &name,
 
   m_presetStore[trimmedName] = resolved;
   m_presetInherits.remove(trimmedName);
+  emit presetsChanged(category);
   return true;
 }
 
@@ -2750,7 +2790,9 @@ bool PresetService::adoptProjectEmbeddedPreset(int category, const QString &name
   registerPresetMetadata(trimmedName, category, false, false);
   if (!inherits.isEmpty())
     m_presetInherits[trimmedName] = inherits;
-  emit projectEmbeddedPresetsAdopted();
+  // G-13: the former projectEmbeddedPresetsAdopted signal (which had no
+  // listener) is now a plain presetsChanged case.
+  emit presetsChanged(category);
   return true;
 }
 
@@ -2768,6 +2810,7 @@ bool PresetService::mergePresetValues(const QString &presetName, const QHash<QSt
   if (!writeUserPresetFile(presetCategory(presetName), presetName, target))
     return false;
   m_presetStore[presetName] = target;
+  emit presetsChanged(presetCategory(presetName));
   return true;
 }
 
@@ -2804,6 +2847,7 @@ bool PresetService::deletePreset(const QString &presetName)
     settings.setValue(selectionSettingsKey(category), m_selectedPresets.value(category));
     settings.sync();
   }
+  emit presetsChanged(category);
   return true;
 }
 
@@ -2861,6 +2905,7 @@ bool PresetService::renamePreset(const QString &oldName, const QString &newName)
     else
       ++it;
   }
+  emit presetsChanged(category);
   return true;
 }
 

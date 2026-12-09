@@ -25,6 +25,51 @@ ComboBox {
     // feedback stays with the hosting cell.
     property bool frameless: false
 
+    // Filament slot swatches (upstream DynamicFilamentList entries carry
+    // get_extruder_color_icons bitmaps, Plater.cpp:1346-1348 /
+    // wxExtensions.cpp:572-620): per-entry "#RRGGBB" chips ("" = no chip)
+    // and their 1-based slot numbers. Both default empty, which renders
+    // exactly as before; presentation only.
+    property var swatchColors: []
+    property var swatchLabels: []
+
+    function swatchColorAt(i) {
+        if (!swatchColors || swatchColors.length === 0 || i < 0 || i >= swatchColors.length)
+            return ""
+        return swatchColors[i] || ""
+    }
+
+    function swatchLabelAt(i) {
+        if (!swatchLabels || swatchLabels.length === 0 || i < 0 || i >= swatchLabels.length)
+            return ""
+        return swatchLabels[i] || ""
+    }
+
+    // One slot chip: the colour block with the black/white slot number by
+    // luminance (wxExtensions.cpp:572-620); light colours get the gray rim.
+    component SwatchChip: Rectangle {
+        property string chipColor: ""
+        property string chipText: ""
+        readonly property color parsedColor: chipColor !== "" ? Qt.color(chipColor) : "transparent"
+        readonly property bool lightChip: chipColor !== ""
+            && (0.299 * parsedColor.r + 0.587 * parsedColor.g + 0.114 * parsedColor.b) >= 0.51
+        implicitWidth: 16
+        implicitHeight: 16
+        radius: 3
+        color: chipColor !== "" ? chipColor : "transparent"
+        border.width: chipColor !== "" && lightChip ? 1 : 0
+        border.color: "#999999"
+
+        Text {
+            anchors.centerIn: parent
+            visible: chipText !== ""
+            text: chipText
+            color: lightChip ? "#000000" : "#FFFFFF"
+            font.pixelSize: Theme.fontSizeXS
+            font.bold: true
+        }
+    }
+
     background: Rectangle {
         radius: Theme.radiusSM
         // ctl-12: flat base, same color as the hosting panel. Upstream reacts
@@ -58,14 +103,32 @@ ComboBox {
         opacity: root.enabled ? 1.0 : 0.45
     }
 
-    contentItem: Text {
-        leftPadding: Theme.spacingMD
-        rightPadding: root.indicator.width + Theme.spacingXS
-        text: root.displayText
-        color: root.enabled ? Theme.textPrimary : Theme.textDisabled
-        font: root.font
-        elide: Text.ElideRight
-        verticalAlignment: Text.AlignVCenter
+    contentItem: Item {
+        implicitWidth: currentChip.visible ? currentChip.width + currentText.implicitWidth + 6
+                                           : currentText.implicitWidth
+        readonly property string currentSwatch: root.swatchColorAt(root.currentIndex)
+
+        SwatchChip {
+            id: currentChip
+            visible: parent.currentSwatch !== ""
+            chipColor: parent.currentSwatch
+            chipText: root.swatchLabelAt(root.currentIndex)
+            x: Theme.spacingMD
+            anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Text {
+            id: currentText
+            anchors.left: currentChip.visible ? currentChip.right : parent.left
+            anchors.leftMargin: currentChip.visible ? 6 : Theme.spacingMD
+            anchors.right: parent.right
+            rightPadding: root.indicator.width + Theme.spacingXS
+            text: root.displayText
+            color: root.enabled ? Theme.textPrimary : Theme.textDisabled
+            font: root.font
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
+        }
     }
 
     indicator: Canvas {
@@ -173,6 +236,8 @@ ComboBox {
         readonly property string entryText: root.textRole
             ? (Array.isArray(root.model) ? modelData[root.textRole] : model[root.textRole])
             : modelData
+        readonly property string entrySwatch: root.swatchColorAt(index)
+        readonly property string entrySwatchLabel: root.swatchLabelAt(index)
         // v5.16 (PSET2-05): section headers ("— … —") and incompatible
         // entries ("… (不兼容)") are disabled so they never activate.
         readonly property bool isSection: typeof entryText === "string"
@@ -196,17 +261,36 @@ ComboBox {
                  : comboItem.hovered ? Theme.tint(Theme.accent, 0.1)
                  : "transparent"
         }
-        contentItem: Text {
-            leftPadding: Theme.spacingLG
-            text: comboItem.entryText
-            color: comboItem.isSection ? Theme.textMuted
-                 : comboItem.enabled ? Theme.textPrimary
-                 : Theme.textDisabled
-            font.pixelSize: comboItem.isSection ? Theme.fontSizeXS : Theme.fontSizeMD
-            font.bold: comboItem.isSection
-            horizontalAlignment: comboItem.isSection ? Text.AlignHCenter : Text.AlignLeft
-            elide: Text.ElideRight
-            verticalAlignment: Text.AlignVCenter
+        contentItem: Item {
+            implicitWidth: comboItem.isSection
+                ? entryLabel.implicitWidth
+                : (entryChip.visible ? entryChip.width + entryLabel.implicitWidth + 6
+                                     : entryLabel.implicitWidth)
+
+            SwatchChip {
+                id: entryChip
+                visible: !comboItem.isSection && comboItem.entrySwatch !== ""
+                chipColor: comboItem.entrySwatch
+                chipText: comboItem.entrySwatchLabel
+                x: Theme.spacingLG
+                anchors.verticalCenter: parent.verticalCenter
+            }
+
+            Text {
+                id: entryLabel
+                anchors.left: entryChip.visible ? entryChip.right : parent.left
+                anchors.leftMargin: entryChip.visible ? 6 : Theme.spacingLG
+                anchors.right: parent.right
+                text: comboItem.entryText
+                color: comboItem.isSection ? Theme.textMuted
+                     : comboItem.enabled ? Theme.textPrimary
+                     : Theme.textDisabled
+                font.pixelSize: comboItem.isSection ? Theme.fontSizeXS : Theme.fontSizeMD
+                font.bold: comboItem.isSection
+                horizontalAlignment: comboItem.isSection ? Text.AlignHCenter : Text.AlignLeft
+                elide: Text.ElideRight
+                verticalAlignment: Text.AlignVCenter
+            }
         }
     }
 }

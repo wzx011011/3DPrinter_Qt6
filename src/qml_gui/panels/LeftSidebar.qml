@@ -1206,6 +1206,8 @@ Rectangle {
                                             required property bool optNullable
                                             required property bool optIsVector
                                             required property var optEnumLabels
+                                            required property var optEnumValues
+                                            required property var optEnumColors
                                             required property string valueSource
 
                                             // optPrevGroup is the proxy-fed
@@ -1261,6 +1263,8 @@ Rectangle {
                                                 oNullable: paramsDelegate.optNullable
                                                 oIsVector: paramsDelegate.optIsVector
                                                 oEnumLabels: paramsDelegate.optEnumLabels
+                                                oEnumValues: paramsDelegate.optEnumValues
+                                                oEnumColors: paramsDelegate.optEnumColors
                                             }
                                         }
                                     }
@@ -1478,6 +1482,9 @@ Rectangle {
 
     CxMenu {
         id: presetEditMenu
+        // W4 (QmlInteractiveUiTests) drives the real rename chain through the
+        // preset edit menu -> rename dialog.
+        objectName: "presetEditMenu"
 
         CxMenuItem {
             text: qsTr("重命名…")
@@ -1508,6 +1515,8 @@ Rectangle {
     // Inline rename dialog (upstream SavePresetDialog rename path).
     CxDialog {
         id: renamePresetDialog
+        // W4 (QmlInteractiveUiTests) locates the dialog through the window.
+        objectName: "renamePresetDialog"
         modal: true
         dialogTitle: qsTr("重命名预设")
         width: 380

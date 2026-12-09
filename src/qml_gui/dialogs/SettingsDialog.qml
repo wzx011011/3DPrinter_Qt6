@@ -892,6 +892,8 @@ ApplicationWindow {
                                             required property bool optNullable
                                             required property bool optIsVector
                                             required property var optEnumLabels
+                                            required property var optEnumValues
+                                            required property var optEnumColors
                                             required property string valueSource
 
                                             width: processGroupColumn.width
@@ -936,6 +938,8 @@ ApplicationWindow {
                                                 oNullable: processOptionDelegate.optNullable
                                                 oIsVector: processOptionDelegate.optIsVector
                                                 oEnumLabels: processOptionDelegate.optEnumLabels
+                                                oEnumValues: processOptionDelegate.optEnumValues
+                                                oEnumColors: processOptionDelegate.optEnumColors
                                             }
                                         }
                                     }
