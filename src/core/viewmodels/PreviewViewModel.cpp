@@ -536,6 +536,7 @@ bool PreviewViewModel::loadGCodeForPreview(const QString &filePath)
   }
 
   applyPreviewPackage(pkg, pkg->sourceIndex, preservedTime);
+  externalGcodeReadOnly_ = true;
   lastLoadedPath_ = absPath;
   qInfo("[PreviewViewModel] payload file=%s bytes=%lld layers=%d moves=%d segments=%d travelVisible=%d",
         absPath.toUtf8().constData(),
@@ -560,6 +561,7 @@ bool PreviewViewModel::loadFromProcessorResult(const Slic3r::GCodeProcessorResul
     return false;
   }
 
+  externalGcodeReadOnly_ = false;
   const bool ready = applyPreviewPackage(pkg, {}, preservedTime);
   qInfo("[PreviewViewModel] payload direct moves=%zu layers=%d segments=%zu travelVisible=%d",
         result.moves.size(),
@@ -2360,6 +2362,7 @@ int PreviewViewModel::tickMarkCount() const { return tickMarks_.size(); }
 
 void PreviewViewModel::addPauseAtLayer(int layer)
 {
+  if (externalGcodeReadOnly_) return;
   for (const auto &tc : tickMarks_)
   {
     if (tc.tick == layer)
@@ -2379,6 +2382,7 @@ void PreviewViewModel::addPauseAtLayer(int layer)
 
 void PreviewViewModel::addCustomGcodeAtLayer(int layer, const QString &gcode)
 {
+  if (externalGcodeReadOnly_) return;
   for (const auto &tc : tickMarks_)
   {
     if (tc.tick == layer)
@@ -2399,6 +2403,7 @@ void PreviewViewModel::addCustomGcodeAtLayer(int layer, const QString &gcode)
 
 void PreviewViewModel::removeTickAtLayer(int layer)
 {
+  if (externalGcodeReadOnly_) return;
   for (int i = 0; i < tickMarks_.size(); ++i)
   {
     if (tickMarks_[i].tick == layer)
@@ -2413,6 +2418,7 @@ void PreviewViewModel::removeTickAtLayer(int layer)
 
 void PreviewViewModel::editCustomGcodeAtLayer(int layer, const QString &newGcode)
 {
+  if (externalGcodeReadOnly_) return;
   for (int i = 0; i < tickMarks_.size(); ++i)
   {
     if (tickMarks_[i].tick == layer)
@@ -2428,6 +2434,7 @@ void PreviewViewModel::editCustomGcodeAtLayer(int layer, const QString &newGcode
 
 void PreviewViewModel::addFilamentChangeAtLayer(int layer, int extruderId)
 {
+  if (externalGcodeReadOnly_) return;
   for (const auto &tc : tickMarks_)
   {
     if (tc.tick == layer)
@@ -2448,6 +2455,7 @@ void PreviewViewModel::addFilamentChangeAtLayer(int layer, int extruderId)
 
 void PreviewViewModel::editFilamentChangeAtLayer(int layer, int extruderId)
 {
+  if (externalGcodeReadOnly_) return;
   for (auto &tc : tickMarks_)
   {
     if (tc.tick == layer && tc.type == OWzx::TickType::ToolChange)
@@ -2465,6 +2473,7 @@ void PreviewViewModel::editFilamentChangeAtLayer(int layer, int extruderId)
 
 void PreviewViewModel::addColorChangeAtLayer(int layer, int extruder, const QString &color)
 {
+  if (externalGcodeReadOnly_) return;
   for (const auto &tc : tickMarks_)
   {
     if (tc.tick == layer)
@@ -2486,6 +2495,7 @@ void PreviewViewModel::addColorChangeAtLayer(int layer, int extruder, const QStr
 
 void PreviewViewModel::addTemplateAtLayer(int layer)
 {
+  if (externalGcodeReadOnly_) return;
   for (const auto &tc : tickMarks_)
   {
     if (tc.tick == layer)
@@ -2505,6 +2515,7 @@ void PreviewViewModel::addTemplateAtLayer(int layer)
 
 bool PreviewViewModel::moveTick(int fromLayer, int toLayer)
 {
+  if (externalGcodeReadOnly_) return false;
   if (fromLayer == toLayer)
     return true;
   int fromIndex = -1;
@@ -2556,6 +2567,7 @@ QVariantMap PreviewViewModel::tickAtLayer(int layer) const
 
 void PreviewViewModel::clearAllTicks()
 {
+  if (externalGcodeReadOnly_) return;
   if (tickMarks_.isEmpty())
     return;
   tickMarks_.clear();

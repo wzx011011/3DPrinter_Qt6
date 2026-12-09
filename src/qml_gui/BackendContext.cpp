@@ -986,16 +986,13 @@ bool BackendContext::openExternalGcode(const QString &filePath)
     return false;
   if (!previewViewModel_)
     return false;
-  if (editorViewModel_)
-    editorViewModel_->clearWorkspace();
   {
-    // U4: rebuildFromGCode parses the (possibly multi-hundred-MB) G-code on
-    // the GUI thread. The RAII scope applies the central busy cursor for the
-    // parse and releases it on every path -- the early return below included.
     BusyWorkScope busyScope(this);
     if (!previewViewModel_->loadGCodeForPreview(filePath))
       return false;
   }
+  if (editorViewModel_)
+    editorViewModel_->clearWorkspace();
   requestSelectTab(tpPreview());
   return true;
 }

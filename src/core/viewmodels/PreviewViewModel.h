@@ -44,6 +44,7 @@ class PreviewViewModel final : public QObject
   Q_PROPERTY(double playbackSpeed READ playbackSpeed WRITE setPlaybackSpeed NOTIFY playbackChanged)
   Q_PROPERTY(QString estimatedTime READ estimatedTime NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(bool previewReady READ previewReady NOTIFY sliceLifecycleChanged)
+  Q_PROPERTY(bool externalGcodeReadOnly READ externalGcodeReadOnly NOTIFY sliceLifecycleChanged)
   Q_PROPERTY(QString previewStatusText READ previewStatusText NOTIFY sliceLifecycleChanged)
   Q_PROPERTY(QString currentLayerLabel READ currentLayerLabel NOTIFY layerRangeChanged)
   Q_PROPERTY(QString currentMoveLabel READ currentMoveLabel NOTIFY cursorChanged)
@@ -252,6 +253,7 @@ public:
   double playbackSpeed() const;
   QString estimatedTime() const;
   bool previewReady() const;
+  bool externalGcodeReadOnly() const { return externalGcodeReadOnly_; }
   QString previewStatusText() const;
   QString currentLayerLabel() const;
   QString currentMoveLabel() const;
@@ -635,6 +637,7 @@ private:
   mutable bool gcv1Dirty_ = false;
   bool m_lastPackFullColor = true;
   bool hasRenderablePreview_ = false;
+  bool externalGcodeReadOnly_ = false;
   OWzx::PreviewViewState m_lastViewState;
   QVariantList legendItems_;
   int m_legendType = 0;

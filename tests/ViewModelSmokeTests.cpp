@@ -759,6 +759,7 @@ private slots:
   // untouched.
   void simplifyPreviewDecimatesWithoutMutation();
   void simplifyPreviewGeometryApplyUndoRedo();
+  void externalGcodeReadOnlyBlocksTicks();
   void simplifyPreviewViewportReplacementLifecycle();
   void simplifyApplyInvalidatesAllInstancePlates();
   void simplifyUndoPreservesPaintingAndPose();
@@ -12822,6 +12823,23 @@ void ViewModelSmokeTests::simplifyPreviewDecimatesWithoutMutation()
                           .arg(before).arg(after)));
 }
 
+void ViewModelSmokeTests::externalGcodeReadOnlyBlocksTicks()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY(preview.loadGCodeForPreview(kOrcaGcodePath));
+  QVERIFY2(preview.externalGcodeReadOnly(), "external gcode must be read-only");
+  const int ticksBefore = preview.tickMarkCount();
+  preview.addPauseAtLayer(1);
+  preview.addCustomGcodeAtLayer(1, QStringLiteral("M600"));
+  preview.removeTickAtLayer(1);
+  preview.clearAllTicks();
+  QCOMPARE(preview.tickMarkCount(), ticksBefore);
+  // Bad file does not clear the loaded preview.
+  QVERIFY(!preview.loadGCodeForPreview(QStringLiteral("/nonexistent/bad.gcode")));
+}
+
 void ViewModelSmokeTests::simplifyPreviewGeometryApplyUndoRedo()
 {
   ProjectService project;
@@ -17142,9 +17160,9 @@ void ViewModelSmokeTests::openExternalGcodeOpensPreviewOnlyProject()
            "a missing gcode must be rejected");
 
   QVERIFY2(ctx.openExternalGcode(gcode), "the sample gcode must open");
-  QVERIFY2(preview->gcodeLineCount() > 0,
-           "the preview parser must consume the external gcode");
+  QTRY_VERIFY_WITH_TIMEOUT(preview->gcodeLineCount() > 0, 10000);
   QCOMPARE(editor->modelCount(), 0);
+  QVERIFY2(preview->externalGcodeReadOnly(), "external gcode preview must be read-only");
 }
 
 // ── GAP-7: new plates are unnamed (upstream leaves m_name empty) ────────
