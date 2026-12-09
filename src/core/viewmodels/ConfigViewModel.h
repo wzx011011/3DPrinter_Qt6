@@ -663,7 +663,9 @@ private:
   QStringList decoratedPresetNamesForCategory(int category) const;
   /// v5.16 (PSET2-05): refresh presetList_ from the service including the
   /// per-preset section + compatibility data for the active printer.
-  void refreshPresetListModel();
+public:
+  Q_INVOKABLE void refreshPresetListModel();
+private:
   /// Current tier selection used by the SavePresetDialog helpers (mirrors
   /// saveCurrentPreset's tier lookup, including the legacy currentPreset_
   /// fallback for the print tier).

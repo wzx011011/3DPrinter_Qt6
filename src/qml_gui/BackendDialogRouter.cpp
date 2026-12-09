@@ -395,6 +395,8 @@ QString BackendContext::applyNewProjectPresetSaveAsSelected(const QVariantMap &n
       for (const QString &n : created)
         if (presetService_)
           presetService_->deletePreset(n);
+      if (configViewModel_)
+        configViewModel_->refreshPresetListModel();
       return QStringLiteral("failed");
     }
     created.append(p.newName);

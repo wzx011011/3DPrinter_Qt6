@@ -119,6 +119,7 @@ private slots:
   void objectLayerRangeEditing();
   void assemblyViewDragBehavior();
   void newProjectPresetGuardFlow();
+  void saveAsBatchRollbackOnSecondTierFailure();
 
 private:
   QVariant vmProp(const char *prop) const;
@@ -1524,6 +1525,67 @@ int main(int argc, char *argv[])
 
   QmlInteractiveUiTests tc;
   return QTest::qExec(&tc, argc, argv);
+}
+
+void QmlInteractiveUiTests::saveAsBatchRollbackOnSecondTierFailure()
+{
+  engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
+  QVERIFY2(!engine_->rootObjects().isEmpty(), "main window must load");
+  auto *config = qobject_cast<ConfigViewModel *>(backend_->property("configViewModel").value<QObject *>());
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
+  auto *presetSvc = qobject_cast<PresetService *>(backend_->presetService());
+  QVERIFY(config && editor && presetSvc);
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  const QString root = tempDir_->path() + QStringLiteral("/batchfail");
+  QVERIFY(QDir().mkpath(root + QStringLiteral("/process")));
+  // Occupy the filament category dir with a regular file.
+  QFile blocker(root + QStringLiteral("/filament"));
+  QVERIFY(blocker.open(QIODevice::WriteOnly));
+  blocker.write("block");
+  blocker.close();
+  presetSvc->setUserPresetDir(root);
+  // Dirty print tier.
+  auto *printModel = qobject_cast<ConfigOptionModel *>(config->property("printOptions").value<QObject *>());
+  QVERIFY(printModel != nullptr);
+  const int lhRow = printModel->indexOfKey(QStringLiteral("layer_height"));
+  QVERIFY(lhRow >= 0);
+  printModel->setValue(lhRow, QVariant(0.41));
+  // Dirty filament tier (nozzle_temperature if present, else first editable key).
+  auto *filModel = qobject_cast<ConfigOptionModel *>(config->property("filamentOptions").value<QObject *>());
+  QVERIFY(filModel != nullptr);
+  int filRow = filModel->indexOfKey(QStringLiteral("nozzle_temperature"));
+  if (filRow < 0)
+    filRow = 0;
+  QVERIFY(filRow >= 0);
+  filModel->setValue(filRow, QVariant(215));
+  QCoreApplication::processEvents();
+  const QString filKey = config->tierModifiedKey(QStringLiteral("filament"), 0);
+  QVERIFY2(!filKey.isEmpty(), "filament dirty key must resolve after edit");
+  QCoreApplication::processEvents();
+  QVERIFY2(config->tierModifiedCount(QStringLiteral("print")) > 0, "print tier must be dirty");
+  QVERIFY2(config->tierModifiedCount(QStringLiteral("filament")) > 0, "filament tier must be dirty");
+  const int objectsBefore = editor->property("modelCount").toInt();
+  QVariantMap names; names[QStringLiteral("print")] = QStringLiteral("BatchPrint1"); names[QStringLiteral("filament")] = QStringLiteral("BatchFil1 szinte");
+  names[QStringLiteral("filament")] = QStringLiteral("BatchFil1");
+  QVariantMap keys;
+  keys[QStringLiteral("print")] = QStringList{QStringLiteral("layer_height")};
+  keys[QStringLiteral("filament")] = QStringList{filKey};
+  const QString r1 = backend_->applyNewProjectPresetSaveAsSelected(names, keys);
+  QCOMPARE(r1, QStringLiteral("failed"));
+  QVERIFY2(!presetSvc->hasPreset(QStringLiteral("BatchPrint1")), "first tier preset must be rolled back");
+  QVERIFY(!presetSvc->hasPreset(QStringLiteral("BatchFil1")));
+  QVERIFY(!config->property("printPresetNames").toStringList().contains(QStringLiteral("BatchPrint1")));
+  QVERIFY(QDir(root + QStringLiteral("/process")).entryList({QStringLiteral("*.json")}, QDir::Files).isEmpty());
+  QCOMPARE(editor->property("modelCount").toInt(), objectsBefore);
+  QVERIFY(config->tierModifiedCount(QStringLiteral("print")) > 0);
+  QVERIFY(config->tierModifiedCount(QStringLiteral("filament")) > 0);
+  // Remove blocker; retry same request succeeds for both files.
+  QVERIFY(QFile::remove(root + QStringLiteral("/filament")));
+  const QString r2 = backend_->applyNewProjectPresetSaveAsSelected(names, keys);
+  QCOMPARE(r2, QStringLiteral("save"));
+  QVERIFY(presetSvc->hasPreset(QStringLiteral("BatchPrint1")));
+  QVERIFY(presetSvc->hasPreset(QStringLiteral("BatchFil1")));
+  presetSvc->setUserPresetDir(QString());
 }
 
 void QmlInteractiveUiTests::newProjectPresetGuardFlow()
