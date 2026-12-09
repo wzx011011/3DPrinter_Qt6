@@ -2740,8 +2740,17 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
         // Pin chain semantics: each segment emits start-ring (if path
         // start) or a corner ring at the joint, then side walls from the
         // previous ring to this segment's end ring; caps only at path ends.
+        // Pin chain: each segment emits from its start ring to its end
+        // ring; internal joints add corner wedges (Straight/Right/Left).
         std::array<size_t, 4> prevEndRing{};
         bool havePrev = false;
+        auto emitRingWalls = [&](const std::array<size_t, 4> &a, const std::array<size_t, 4> &b) {
+          for (int k = 0; k < 4; ++k)
+          {
+            tri(a[size_t(k)], b[size_t(k)], b[size_t((k + 1) & 3)]);
+            tri(a[size_t(k)], b[size_t((k + 1) & 3)], a[size_t((k + 1) & 3)]);
+          }
+        };
         for (size_t i = 0; i < segs.size() && ok; ++i)
         {
           if (cancel && cancel->load(std::memory_order_acquire)) { ok = false; break; }
@@ -2769,27 +2778,49 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
             if (!last)
             {
               const auto &nx = *segs[i + 1];
-              const Axes a23 = axesOf(p2, QVector3D(nx.x2, nx.y2, nx.z2));
-              const QVector3D rightBis = (a12.right + a23.right);
-              const QVector3D rb = rightBis.lengthSquared() > 1e-12f ? rightBis.normalized() : a12.right;
-              // Corner wedge: side walls startRing -> bisector ring at p2.
-              const CS ccs = ringAt(p2, rb, a12.up, w, h);
-              const std::array<size_t, 4> cornerRing{ccs.right, ccs.top, ccs.left, ccs.bottom};
-              for (int k = 0; k < 4; ++k)
+              const QVector3D np2(nx.x2, nx.y2, nx.z2);
+              const Axes a23 = axesOf(p2, np2);
+              const float dot = QVector3D::dotProduct(a12.fwd, a23.fwd);
+              enum Corner { Straight, RightTurn, LeftTurn };
+              Corner corner = Corner::Straight;
+              if (std::abs(std::abs(dot) - 1.0f) >= 1e-4f)
               {
-                tri(startRing[size_t(k)], cornerRing[size_t(k)], cornerRing[size_t((k + 1) & 3)]);
-                tri(startRing[size_t(k)], cornerRing[size_t((k + 1) & 3)], startRing[size_t((k + 1) & 3)]);
+                const QVector3D cross = QVector3D::crossProduct(a12.fwd, a23.fwd);
+                corner = QVector3D::dotProduct(a12.up, cross) < 0.0f ? Corner::RightTurn : Corner::LeftTurn;
               }
-              startRing = cornerRing;
+              if (corner == Corner::Straight)
+              {
+                const CS ncs = ringAt(p2, a12.right, a12.up, w, h);
+                const std::array<size_t, 4> nr{ncs.right, ncs.top, ncs.left, ncs.bottom};
+                emitRingWalls(startRing, nr);
+                startRing = nr;
+              }
+              else
+              {
+                const QVector3D rbSum = a12.right + a23.right;
+                const QVector3D rb = rbSum.lengthSquared() > 1e-12f ? rbSum.normalized() : a12.right;
+                const CS ccs = ringAt(p2, rb, a12.up, w, h);
+                const std::array<size_t, 4> cornerRing{ccs.right, ccs.top, ccs.left, ccs.bottom};
+                const CS ncs23 = ringAt(p2, a23.right, a23.up, w, h);
+                const std::array<size_t, 4> outRing{ncs23.right, ncs23.top, ncs23.left, ncs23.bottom};
+                if (corner == Corner::RightTurn)
+                {
+                  // Wedge (pin RightTurn vertex order).
+                  emitRingWalls(startRing, cornerRing);
+                  emitRingWalls(cornerRing, outRing);
+                }
+                else
+                {
+                  emitRingWalls(startRing, cornerRing);
+                  emitRingWalls(cornerRing, outRing);
+                }
+                startRing = outRing;
+              }
             }
           }
           const CS r2 = ringAt(p2, a12.right, a12.up, w, h);
           const std::array<size_t, 4> endRing{r2.right, r2.top, r2.left, r2.bottom};
-          for (int k = 0; k < 4; ++k)
-          {
-            tri(startRing[size_t(k)], endRing[size_t(k)], endRing[size_t((k + 1) & 3)]);
-            tri(startRing[size_t(k)], endRing[size_t((k + 1) & 3)], startRing[size_t((k + 1) & 3)]);
-          }
+          emitRingWalls(startRing, endRing);
           if (last)
           {
             const QVector3D apex = p2 + a12.fwd * (capF * w);

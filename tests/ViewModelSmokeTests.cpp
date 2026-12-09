@@ -12896,7 +12896,30 @@ void ViewModelSmokeTests::exportToolpathsConnectedCorner()
     }
     QVERIFY(faceCount > 0);
     for (auto it = edgeUse.cbegin(); it != edgeUse.cend(); ++it)
+    {
+      QVERIFY(it.key().first >= 1 && it.key().second <= vCount);
       QVERIFY2(it.value() == 2, qPrintable(QStringLiteral("edge %1-%2 used %3 times (want 2)").arg(it.key().first).arg(it.key().second).arg(it.value())));
+    }
+    // Exactly two connected components (L-chain + isolated post-travel segment).
+    {
+      QMap<int, int> parentOf;
+      const std::function<int(int)> findRoot = [&](int x) {
+        int r = x;
+        while (parentOf.value(r, r) != r) r = parentOf.value(r, r);
+        return r;
+      };
+      for (auto it = edgeUse.cbegin(); it != edgeUse.cend(); ++it)
+      {
+        const int a = it.key().first, b = it.key().second;
+        if (!parentOf.contains(a)) parentOf[a] = a;
+        if (!parentOf.contains(b)) parentOf[b] = b;
+        const int ra = findRoot(a), rb = findRoot(b);
+        if (ra != rb) parentOf[rb] = ra;
+      }
+      QSet<int> roots;
+      for (auto it = parentOf.cbegin(); it != parentOf.cend(); ++it) roots.insert(findRoot(it.key()));
+      QCOMPARE(roots.size(), 2);
+    }
     QVERIFY(text.contains(QStringLiteral("usemtl material_")));
   }
   QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("corner out.mtl"))));
