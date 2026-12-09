@@ -1624,8 +1624,13 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
     QCoreApplication::processEvents();
     backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
   }
-  // Save-as: re-edit, guard -> Save button -> naming dialog -> confirm.
+  // Save-as: re-edit two keys, uncheck wall_loops only.
+  const int wallRow = model->indexOfKey(QStringLiteral("wall_loops"));
+  QVERIFY(wallRow >= 0);
+  const QVariant wallOrig = config->editableValuesMapForTier(tier).value(QStringLiteral("wall_loops"));
+  QVERIFY2(wallOrig.isValid(), "wall_loops baseline must be readable");
   model->setValue(row, QVariant(0.33));
+  model->setValue(wallRow, QVariant(3));
   QVERIFY(editor->addPrimitiveToPlate(0));
   QCoreApplication::processEvents();
   QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
@@ -1644,6 +1649,21 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
   for (QObject *c : saveDlg->findChildren<QObject *>(QStringLiteral("presetSaveAsPrintName"))) { field = c; break; }
   QVERIFY(field != nullptr);
   field->setProperty("text", QStringLiteral("GuardTestPrint999"));
+  // Uncheck the wall_loops key checkbox (stable tier+key via text).
+  bool unchecked = false;
+  {
+    const auto boxes = saveDlg->findChildren<QObject *>(QStringLiteral("presetSaveAsKeyCheck"));
+    for (QObject *c : boxes)
+    {
+      // Match by order against tierModifiedKey order.
+      const int boxesIdx = boxes.indexOf(c);
+      const QString key = config->tierModifiedKey(tier, boxesIdx);
+      if (key == QStringLiteral("wall_loops"))
+      { c->setProperty("checked", false); unchecked = true; break; }
+    }
+  }
+  qWarning() << "DEBUG boxes=" << saveDlg->findChildren<QObject *>(QStringLiteral("presetSaveAsKeyCheck")).size() << "modified=" << config->tierModifiedCount(tier);
+  QVERIFY2(unchecked, "wall_loops checkbox must be found and unchecked");
   QVERIFY(QMetaObject::invokeMethod(saveDlg, "submitSaveAs"));
   QTest::qWait(300);
   QCoreApplication::processEvents();
@@ -1656,9 +1676,8 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
     QVERIFY2(doc.object().value(QStringLiteral("layer_height")).toDouble() == 0.33,
              "new preset must carry the edited value; source preset untouched");
-    // Only selected key written: wall_loops (unselected edit) stays baseline.
     const double walls = doc.object().value(QStringLiteral("wall_loops")).toDouble();
-    QVERIFY2(std::abs(walls - 2.0) < 0.01 || walls != 7.0,
-             qPrintable(QStringLiteral("unselected key must not carry edit (wall_loops=%1)").arg(walls)));
+    QVERIFY2(std::abs(walls - wallOrig.toDouble()) < 0.01,
+             qPrintable(QStringLiteral("unselected key must equal source baseline %1 (got %2)").arg(wallOrig.toDouble()).arg(walls)));
   }
 }
