@@ -103,6 +103,7 @@ ApplicationWindow {
         root.guardSaveAsPending = false
         if (action === "quit" || action === "open")
             root.guardProjectSavedThisRound = false
+        // action "new" keeps the flag until the preset stage resolves
         if (action === "quit") {
             root.forceClose = true
             Qt.quit()
@@ -277,6 +278,7 @@ ApplicationWindow {
         }
         function savePresets() {
             presetGuardDialog.close()
+            presetSaveAsDialog.resetSelection()
             presetSaveAsDialog.open()
         }
         function reject() {
@@ -313,6 +315,24 @@ ApplicationWindow {
         padding: Theme.spacingXL
         property string saveError: ""
         property var checkedKeysByTier: ({})
+        function resetSelection() {
+            var all = {}
+            var tiers = ["print", "filament", "printer"]
+            for (var ti = 0; ti < tiers.length; ++ti) {
+                var tier = tiers[ti]
+                var keys = []
+                if (Backend.configViewModel && Backend.modifiedPresetTiers().indexOf(tier) >= 0) {
+                    var n = Backend.configViewModel.tierModifiedCount(tier)
+                    for (var i = 0; i < n; ++i) keys.push(Backend.configViewModel.tierModifiedKey(tier, i))
+                }
+                all[tier] = keys
+            }
+            presetSaveAsDialog.checkedKeysByTier = all
+            presetSaveAsDialog.saveError = ""
+            printNameField.text = ""
+            filamentNameField.text = ""
+            printerNameField.text = ""
+        }
         function submitSaveAs() {
             var names = {}
             if (printNameField.text.trim() !== "") names["print"] = printNameField.text.trim()
@@ -369,11 +389,59 @@ ApplicationWindow {
                 Text { text: qsTr("耗材配置文件"); width: 110; color: Theme.textPrimary }
                 TextField { id: filamentNameField; objectName: "presetSaveAsFilamentName"; width: 220; placeholderText: qsTr("新名称") }
             }
+            Column {
+                visible: Backend.modifiedPresetTiers().indexOf("filament") >= 0
+                Repeater {
+                    model: Backend.configViewModel ? Backend.configViewModel.tierModifiedCount("filament") : 0
+                    Row {
+                        spacing: Theme.spacingMD
+                        CxCheckBox {
+                            objectName: "presetSaveAsKeyCheckFilament"
+                            checked: true
+                            text: Backend.configViewModel ? Backend.configViewModel.tierModifiedKey("filament", index) : ""
+                            onCheckedChanged: {
+                                var keys = (presetSaveAsDialog.checkedKeysByTier["filament"] || []).slice()
+                                var k = Backend.configViewModel.tierModifiedKey("filament", index)
+                                var at = keys.indexOf(k)
+                                if (checked && at < 0) keys.push(k)
+                                if (!checked && at >= 0) keys.splice(at, 1)
+                                var all = presetSaveAsDialog.checkedKeysByTier
+                                all["filament"] = keys
+                                presetSaveAsDialog.checkedKeysByTier = all
+                            }
+                        }
+                    }
+                }
+            }
             Row {
                 visible: Backend.modifiedPresetTiers().indexOf("printer") >= 0
                 spacing: Theme.spacingMD
                 Text { text: qsTr("打印机配置文件"); width: 110; color: Theme.textPrimary }
                 TextField { id: printerNameField; objectName: "presetSaveAsPrinterName"; width: 220; placeholderText: qsTr("新名称") }
+            }
+            Column {
+                visible: Backend.modifiedPresetTiers().indexOf("printer") >= 0
+                Repeater {
+                    model: Backend.configViewModel ? Backend.configViewModel.tierModifiedCount("printer") : 0
+                    Row {
+                        spacing: Theme.spacingMD
+                        CxCheckBox {
+                            objectName: "presetSaveAsKeyCheckPrinter"
+                            checked: true
+                            text: Backend.configViewModel ? Backend.configViewModel.tierModifiedKey("printer", index) : ""
+                            onCheckedChanged: {
+                                var keys = (presetSaveAsDialog.checkedKeysByTier["printer"] || []).slice()
+                                var k = Backend.configViewModel.tierModifiedKey("printer", index)
+                                var at = keys.indexOf(k)
+                                if (checked && at < 0) keys.push(k)
+                                if (!checked && at >= 0) keys.splice(at, 1)
+                                var all = presetSaveAsDialog.checkedKeysByTier
+                                all["printer"] = keys
+                                presetSaveAsDialog.checkedKeysByTier = all
+                            }
+                        }
+                    }
+                }
             }
             Text {
                 visible: presetSaveAsDialog.saveError !== ""

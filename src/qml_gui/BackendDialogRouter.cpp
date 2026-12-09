@@ -405,16 +405,19 @@ QString BackendContext::applyNewProjectPresetSaveAsSelected(const QVariantMap &n
     const QString base = tier == QStringLiteral("printer") ? configViewModel_->currentPrinterPreset()
                        : tier == QStringLiteral("filament") ? configViewModel_->currentFilamentPreset()
                                                             : configViewModel_->currentPrintPreset();
+    if (keysByTier.contains(tier) && keysByTier.value(tier).toStringList().isEmpty())
+      continue;
     const QStringList selected = keysByTier.value(tier).toStringList();
     const QVariantMap edited = configViewModel_->editableValuesMapForTier(tier);
     QVariantMap overrides;
     for (int i = 0; i < configViewModel_->tierModifiedCount(tier); ++i)
     {
       const QString key = configViewModel_->tierModifiedKey(tier, i);
-      if (!key.isEmpty() && edited.contains(key)
-          && (selected.isEmpty() || selected.contains(key)))
+      if (!key.isEmpty() && edited.contains(key) && selected.contains(key))
         overrides.insert(key, edited.value(key));
     }
+    if (overrides.isEmpty())
+      continue;
     if (!configViewModel_->createPresetFromBase(kt.category, newName, base, overrides, false))
       return QStringLiteral("failed");
   }
