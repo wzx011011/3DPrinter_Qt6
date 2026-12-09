@@ -256,7 +256,10 @@ public:
   bool previewReady() const;
   bool externalGcodeReadOnly() const { return externalGcodeReadOnly_; }
   bool canExportToolpathsObj() const;
+  bool toolpathsExportRunning() const { return toolpathsExportRunning_; }
+  double toolpathsExportProgress() const { return toolpathsExportProgress_; }
   Q_INVOKABLE bool exportToolpathsToObj(const QString &objPath);
+  Q_INVOKABLE void cancelToolpathsExport();
   bool packageIsPreviewable(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg) const;
   std::shared_ptr<const OWzx::PreviewRenderPackage> prepareExternalGcode(const QString &filePath);
   bool applyPreparedExternalGcode(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg,
@@ -591,6 +594,7 @@ signals:
   void viewOptionsChanged();
   void gcodeWindowChanged();
   void tickMarksChanged();
+  void toolpathsExportChanged();
 
 private:
   void emitAllPreviewSignals();
@@ -737,6 +741,10 @@ private:
   quint64 sourceIndexGeneration_ = 0;
   std::shared_ptr<std::atomic_bool> sourceIndexCancelFlag_;
   QFuture<void> sourceIndexFuture_;
+  QFuture<bool> toolpathsExportFuture_;
+  std::shared_ptr<std::atomic_bool> toolpathsExportCancel_;
+  bool toolpathsExportRunning_ = false;
+  double toolpathsExportProgress_ = 0.0;
   qint64 gcodeTextParseCount_ = 0;
   qint64 previewPackageApplyCount_ = 0;
 };

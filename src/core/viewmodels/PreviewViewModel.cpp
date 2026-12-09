@@ -16,6 +16,7 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QSaveFile>
+#include <QRandomGenerator>
 #include <QTextStream>
 #include <QMetaObject>
 #include <QPointer>
@@ -2647,135 +2648,170 @@ bool PreviewViewModel::canExportToolpathsObj() const
 
 bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
 {
-  if (!canExportToolpathsObj() || objPath.isEmpty())
+  if (!canExportToolpathsObj() || objPath.isEmpty() || toolpathsExportRunning_)
     return false;
-  const QString mtlPath = [&objPath] {
-    QFileInfo info(objPath);
-    return info.dir().filePath(info.completeBaseName() + QStringLiteral(".mtl"));
-  }();
+  const QFileInfo info(objPath);
+  if (info.suffix().compare(QStringLiteral("obj"), Qt::CaseInsensitive) != 0)
+    return false;
+  const QString mtlPath = info.dir().filePath(info.completeBaseName() + QStringLiteral(".mtl"));
   if (QFileInfo::exists(objPath) || QFileInfo::exists(mtlPath))
     return false;
-  // Visible range: pin exports visible moves (top-layer-only exception
-  // expands to full range). We export extrusion segments in the current
-  // layer window [currentLayerMin_, currentLayerMax_] by move index range
-  // derived from segments in that window; travel segments are excluded.
-  struct Seg { const OWzx::PreviewSegment *s; };
-  std::vector<Seg> segs;
-  const int loMove = 0;
-  const int hiMove = moveCount_;
-  (void)loMove; (void)hiMove;
-  for (const auto &s : activePackage_->segments)
-  {
-    if (s.isTravel)
-      continue;
-    if (s.layer < currentLayerMin_ || s.layer > currentLayerMax_)
-      continue;
-    segs.push_back({&s});
-  }
-  if (segs.empty())
+  if (QFileInfo(objPath).absoluteFilePath() == QFileInfo(mtlPath).absoluteFilePath())
     return false;
-  // Build OBJ+MTL in memory first; publish via temp files + rename pair.
-  QByteArray objData;
-  QByteArray mtlData;
-  {
-    QTextStream os(&objData);
-    os << "# G-Code Toolpaths\n\nmtllib ./" << QFileInfo(mtlPath).fileName() << "\n";
-    size_t vcount = 0;
-    std::vector<std::array<float, 3>> colors;
-    auto colorId = [&](float r, float g, float b) -> size_t {
-      for (size_t i = 0; i < colors.size(); ++i)
-        if (colors[i][0] == r && colors[i][1] == g && colors[i][2] == b) return i;
-      colors.push_back({r, g, b});
-      return colors.size() - 1;
-    };
-    auto vert = [&](float x, float y, float z, float nx, float ny, float nz) {
-      os << "v " << QString::number(x, 'g', 6) << ' ' << QString::number(y, 'g', 6) << ' '
-         << QString::number(z, 'g', 6) << "\n";
-      os << "vn " << QString::number(nx, 'g', 6) << ' ' << QString::number(ny, 'g', 6) << ' '
-         << QString::number(nz, 'g', 6) << "\n";
-      ++vcount;
-      return vcount;
-    };
-    auto tri = [&](size_t a, size_t b, size_t c) {
-      os << "f " << a << "//" << a << ' ' << b << "//" << b << ' ' << c << "//" << c << "\n";
-    };
-    const float cap = 0.25f;
-    for (size_t i = 0; i < segs.size(); ++i)
-    {
-      const auto &s = *segs[i].s;
-      QVector3D p1(s.x1, s.y1, s.z1), p2(s.x2, s.y2, s.z2);
-      QVector3D fwd = p2 - p1;
-      if (fwd.lengthSquared() < 1e-12f)
-        continue;
-      fwd.normalize();
-      QVector3D right = QVector3D::crossProduct(fwd, QVector3D(0, 0, 1));
-      if (right.lengthSquared() < 1e-12f)
-        right = QVector3D::crossProduct(fwd, QVector3D(0, 1, 0));
-      right.normalize();
-      const QVector3D up = QVector3D::crossProduct(right, fwd).normalized();
-      const float w = s.width > 0 ? s.width : 0.4f;
-      const float h = s.height > 0 ? s.height : 0.2f;
-      auto ring = [&](const QVector3D &c) {
-        std::array<size_t, 4> ids;
-        const QVector3D r = right * (w * 0.5f), u = up * (h * 0.5f);
-        ids[0] = vert((c + r).x(), (c + r).y(), (c + r).z(), right.x(), right.y(), right.z());
-        ids[1] = vert((c + u).x(), (c + u).y(), (c + u).z(), up.x(), up.y(), up.z());
-        ids[2] = vert((c - r).x(), (c - r).y(), (c - r).z(), -right.x(), -right.y(), -right.z());
-        ids[3] = vert((c - u).x(), (c - u).y(), (c - u).z(), -up.x(), -up.y(), -up.z());
-        return ids;
-      };
-      const bool first = i == 0 || segs[i - 1].s->move != s.move || segs[i - 1].s->layer != s.layer;
-      const bool last = i + 1 == segs.size() || segs[i + 1].s->move != s.move || segs[i + 1].s->layer != s.layer;
-      const auto r1 = ring(p1);
-      const auto r2 = ring(p2);
-      os << "\nusemtl material_" << (colorId(s.baseR, s.baseG, s.baseB) + 1) << "\n";
-      for (int k = 0; k < 4; ++k)
-      {
-        const size_t a = r1[size_t(k)], b = r1[size_t((k + 1) & 3)];
-        const size_t c2 = r2[size_t((k + 1) & 3)], d = r2[size_t(k)];
-        tri(a, b, c2);
-        tri(a, c2, d);
-      }
-      if (first)
-      {
-        const QVector3D apex = p1 - fwd * (cap * w);
-        const size_t aid = vert(apex.x(), apex.y(), apex.z(), -fwd.x(), -fwd.y(), -fwd.z());
-        for (int k = 0; k < 4; ++k)
-          tri(aid, r1[size_t((k + 1) & 3)], r1[size_t(k)]);
-      }
-      if (last)
-      {
-        const QVector3D apex = p2 + fwd * (cap * w);
-        const size_t aid = vert(apex.x(), apex.y(), apex.z(), fwd.x(), fwd.y(), fwd.z());
-        for (int k = 0; k < 4; ++k)
-          tri(aid, r2[size_t(k)], r2[size_t((k + 1) & 3)]);
-      }
-    }
-    QTextStream ms(&mtlData);
-    ms << "# G-Code Toolpaths Materials\n";
-    for (size_t i = 0; i < colors.size(); ++i)
-    {
-      ms << "\nnewmtl material_" << (i + 1) << "\nKa 1 1 1\n";
-      ms << "Kd " << QString::number(colors[i][0], 'g', 6) << ' ' << QString::number(colors[i][1], 'g', 6) << ' '
-         << QString::number(colors[i][2], 'g', 6) << "\nKs 0 0 0\n";
-    }
-  }
-  const QString tmpObj = objPath + QStringLiteral(".tmp");
-  const QString tmpMtl = mtlPath + QStringLiteral(".tmp");
-  auto cleanup = [&]() { QFile::remove(tmpObj); QFile::remove(tmpMtl); };
-  {
-    QSaveFile f(tmpObj);
-    if (!f.open(QIODevice::WriteOnly) || f.write(objData) != objData.size() || !f.commit()) { cleanup(); return false; }
-  }
-  {
-    QSaveFile f(tmpMtl);
-    if (!f.open(QIODevice::WriteOnly) || f.write(mtlData) != mtlData.size() || !f.commit()) { cleanup(); return false; }
-  }
-  if (!QFile::rename(tmpObj, objPath) || !QFile::rename(tmpMtl, mtlPath))
-  {
-    QFile::remove(objPath);
-    cleanup();
-    return false;
-  }
+  const auto pkg = activePackage_;
+  const int loLayer = m_topLayerOnly ? 0 : currentLayerMin_;
+  const int hiLayer = currentLayerMax_;
+  toolpathsExportCancel_ = std::make_shared<std::atomic_bool>(false);
+  const auto cancel = toolpathsExportCancel_;
+  toolpathsExportRunning_ = true;
+  toolpathsExportProgress_ = 0.0;
+  emit toolpathsExportChanged();
+  const QString tmpObj = objPath + QStringLiteral(".") + QString::number(quint64(QRandomGenerator::global()->generate64())) + QStringLiteral(".tmp");
+  const QString tmpMtl = mtlPath + QStringLiteral(".") + QString::number(quint64(QRandomGenerator::global()->generate64())) + QStringLiteral(".tmp");
+  toolpathsExportFuture_ = QtConcurrent::run(
+      [pkg, loLayer, hiLayer, objPath, mtlPath, tmpObj, tmpMtl, cancel]() -> bool {
+        std::vector<const OWzx::PreviewSegment *> segs;
+        for (const auto &s : pkg->segments)
+        {
+          if (s.isTravel || s.layer < loLayer || s.layer > hiLayer)
+            continue;
+          segs.push_back(&s);
+        }
+        if (segs.empty())
+          return false;
+        std::vector<std::array<float, 3>> colors;
+        auto colorId = [&](float r, float g, float b) -> size_t {
+          for (size_t i = 0; i < colors.size(); ++i)
+            if (colors[i][0] == r && colors[i][1] == g && colors[i][2] == b) return i;
+          colors.push_back({r, g, b});
+          return colors.size() - 1;
+        };
+        QSaveFile objFile(tmpObj);
+        if (!objFile.open(QIODevice::WriteOnly))
+          return false;
+        QTextStream os(&objFile);
+        os << "# G-Code Toolpaths\n\nmtllib ./" << QFileInfo(mtlPath).fileName() << "\n";
+        size_t vcount = 0;
+        auto vert = [&](float x, float y, float z, float nx, float ny, float nz) {
+          os << "v " << QString::number(x, 'g', 6) << ' ' << QString::number(y, 'g', 6) << ' '
+             << QString::number(z, 'g', 6) << "\n";
+          os << "vn " << QString::number(nx, 'g', 6) << ' ' << QString::number(ny, 'g', 6) << ' '
+             << QString::number(nz, 'g', 6) << "\n";
+          ++vcount;
+          return vcount;
+        };
+        auto tri = [&](size_t a, size_t b, size_t c) {
+          os << "f " << a << "//" << a << ' ' << b << "//" << b << ' ' << c << "//" << c << "\n";
+        };
+        const float capF = 0.25f;
+        bool ok = true;
+        for (size_t i = 0; i < segs.size() && ok; ++i)
+        {
+          if (cancel && cancel->load(std::memory_order_acquire)) { ok = false; break; }
+          const auto &s = *segs[i];
+          QVector3D p1(s.x1, s.y1, s.z1), p2(s.x2, s.y2, s.z2);
+          QVector3D fwd = p2 - p1;
+          if (fwd.lengthSquared() < 1e-12f)
+            continue;
+          fwd.normalize();
+          QVector3D right = QVector3D::crossProduct(fwd, QVector3D(0, 0, 1));
+          if (right.lengthSquared() < 1e-12f)
+            right = QVector3D::crossProduct(fwd, QVector3D(0, 1, 0));
+          right.normalize();
+          const QVector3D up = QVector3D::crossProduct(right, fwd).normalized();
+          const float w = s.width > 0 ? s.width : 0.4f;
+          const float h = s.height > 0 ? s.height : 0.2f;
+          auto ring = [&](const QVector3D &c) {
+            std::array<size_t, 4> ids;
+            const QVector3D r = right * (w * 0.5f), u = up * (h * 0.5f);
+            ids[0] = vert((c + r).x(), (c + r).y(), (c + r).z(), right.x(), right.y(), right.z());
+            ids[1] = vert((c + u).x(), (c + u).y(), (c + u).z(), up.x(), up.y(), up.z());
+            ids[2] = vert((c - r).x(), (c - r).y(), (c - r).z(), -right.x(), -right.y(), -right.z());
+            ids[3] = vert((c - u).x(), (c - u).y(), (c - u).z(), -up.x(), -up.y(), -up.z());
+            return ids;
+          };
+          const bool first = i == 0 || segs[i - 1]->move != s.move || segs[i - 1]->layer != s.layer;
+          const bool last = i + 1 == segs.size() || segs[i + 1]->move != s.move || segs[i + 1]->layer != s.layer;
+          const auto r1 = ring(p1);
+          const auto r2 = ring(p2);
+          os << "\nusemtl material_" << (colorId(s.baseR, s.baseG, s.baseB) + 1) << "\n";
+          for (int k = 0; k < 4; ++k)
+          {
+            const size_t a = r1[size_t(k)], b = r1[size_t((k + 1) & 3)];
+            const size_t c2 = r2[size_t((k + 1) & 3)], d = r2[size_t(k)];
+            tri(a, b, c2);
+            tri(a, c2, d);
+          }
+          if (first)
+          {
+            const QVector3D apex = p1 - fwd * (capF * w);
+            const size_t aid = vert(apex.x(), apex.y(), apex.z(), -fwd.x(), -fwd.y(), -fwd.z());
+            for (int k = 0; k < 4; ++k)
+              tri(aid, r1[size_t((k + 1) & 3)], r1[size_t(k)]);
+          }
+          if (last)
+          {
+            const QVector3D apex = p2 + fwd * (capF * w);
+            const size_t aid = vert(apex.x(), apex.y(), apex.z(), fwd.x(), fwd.y(), fwd.z());
+            for (int k = 0; k < 4; ++k)
+              tri(aid, r2[size_t(k)], r2[size_t((k + 1) & 3)]);
+          }
+          if (os.status() != QTextStream::Ok) { ok = false; }
+        }
+        if (!ok || cancel->load(std::memory_order_acquire))
+        {
+          objFile.cancelWriting();
+          return false;
+        }
+        QSaveFile mtlFile(tmpMtl);
+        if (!mtlFile.open(QIODevice::WriteOnly))
+        {
+          objFile.cancelWriting();
+          return false;
+        }
+        {
+          QTextStream ms(&mtlFile);
+          ms << "# G-Code Toolpaths Materials\n";
+          for (size_t i = 0; i < colors.size(); ++i)
+          {
+            ms << "\nnewmtl material_" << (i + 1) << "\nKa 1 1 1\n";
+            ms << "Kd " << QString::number(colors[i][0], 'g', 6) << ' ' << QString::number(colors[i][1], 'g', 6) << ' '
+               << QString::number(colors[i][2], 'g', 6) << "\nKs 0 0 0\n";
+            if (cancel && cancel->load(std::memory_order_acquire)) { mtlFile.cancelWriting(); objFile.cancelWriting(); return false; }
+          }
+        }
+        if (!mtlFile.commit() || !objFile.commit())
+          return false;
+        // Publish owned pair only: rename obj first; on failure remove ONLY tmp files.
+        if (QFileInfo::exists(objPath) || QFileInfo::exists(mtlPath))
+        {
+          QFile::remove(tmpObj);
+          QFile::remove(tmpMtl);
+          return false;
+        }
+        if (!QFile::rename(tmpObj, objPath))
+        {
+          QFile::remove(tmpObj);
+          QFile::remove(tmpMtl);
+          return false;
+        }
+        if (!QFile::rename(tmpMtl, mtlPath))
+        {
+          QFile::remove(objPath);
+          return false;
+        }
+        return true;
+      });
+  (void)toolpathsExportFuture_.then(this, [this](bool ok) {
+    toolpathsExportRunning_ = false;
+    toolpathsExportProgress_ = ok ? 1.0 : 0.0;
+    emit toolpathsExportChanged();
+  });
   return true;
+}
+
+void PreviewViewModel::cancelToolpathsExport()
+{
+  if (toolpathsExportCancel_)
+    toolpathsExportCancel_->store(true, std::memory_order_release);
 }

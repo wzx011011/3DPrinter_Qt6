@@ -12835,6 +12835,8 @@ void ViewModelSmokeTests::exportToolpathsObjGeometry()
   QVERIFY(dir.isValid());
   const QString objPath = dir.filePath(QStringLiteral("toolpaths.obj"));
   QVERIFY(preview.exportToolpathsToObj(objPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!preview.toolpathsExportRunning(), 30000);
+  QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(objPath), 10000);
   QFile obj(objPath);
   QVERIFY(obj.open(QIODevice::ReadOnly));
   const QString text = QString::fromUtf8(obj.readAll());
