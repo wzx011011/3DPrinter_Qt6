@@ -1532,21 +1532,28 @@ int main(int argc, char *argv[])
 void QmlInteractiveUiTests::newProjectPresetRememberReplay()
 {
   backend_->setPresetGuardChoice(0);
-  backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
-  engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
-  QVERIFY2(!engine_->rootObjects().isEmpty(), "main window must load");
-  auto *config = qobject_cast<ConfigViewModel *>(backend_->property("configViewModel").value<QObject *>());
-  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
-  QVERIFY(config && editor);
-  backend_->setPresetGuardChoice(0); // isolate from prior runs
   backend_->setDirtyProjectChoice(0);
   backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
+  const int rootsBefore = engine_->rootObjects().size();
+  engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
+  QVERIFY2(engine_->rootObjects().size() > rootsBefore, "new main window must be created for this case");
+  auto *root = engine_->rootObjects().constLast();
+  auto *config = qobject_cast<ConfigViewModel *>(backend_->property("configViewModel").value<QObject *>());
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
+  auto *pvm = qobject_cast<ProjectViewModel *>(backend_->property("projectViewModel").value<QObject *>());
+  QVERIFY(config && editor && pvm);
   auto *model = qobject_cast<ConfigOptionModel *>(config->property("printOptions").value<QObject *>());
   QVERIFY(model != nullptr);
   const int row = model->indexOfKey(QStringLiteral("layer_height"));
   QVERIFY(row >= 0);
+  // Clean project baseline via the real topbar path, then preset-only dirty.
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  QVERIFY2(!pvm->modelDirty(), "project must start clean");
   const QVariant orig = model->data(model->index(row), Qt::DisplayRole);
-  auto *root = engine_->rootObjects().constFirst();
+  model->setValue(row, QVariant(0.47));
+  QCoreApplication::processEvents();
+  QVERIFY2(config->tierModifiedCount(QStringLiteral("print")) > 0, "preset dirty key must register");
   auto findDlg = [&]() {
     for (QObject *c : root->findChildren<QObject *>(QStringLiteral("presetGuardDialog"))) return c;
     return (QObject *)nullptr;
@@ -1556,15 +1563,7 @@ void QmlInteractiveUiTests::newProjectPresetRememberReplay()
     { c->setProperty("checked", on); return true; }
     return false;
   };
-  // First: clean project (no model dirt), edit preset, Keep with remember.
-  editor->clearWorkspace();
-  auto *pvm2 = qobject_cast<ProjectViewModel *>(backend_->property("projectViewModel").value<QObject *>());
-  if (pvm2) pvm2->newProjectKeepingPresets();
-  model->setValue(row, QVariant(0.47));
-  QCoreApplication::processEvents();
   QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
-  QTest::qWait(200);
-  QCoreApplication::processEvents();
   QObject *dlg = findDlg();
   QTRY_VERIFY_WITH_TIMEOUT(dlg && dlg->property("visible").toBool(), 3000);
   QVERIFY(setRemember(true));
@@ -1573,15 +1572,32 @@ void QmlInteractiveUiTests::newProjectPresetRememberReplay()
   QCoreApplication::processEvents();
   QCOMPARE(backend_->presetGuardChoice(), 1);
   QVERIFY(config->tierModifiedCount(QStringLiteral("print")) > 0);
-  // Second new project: remembered Keep replays without dialog; edits kept.
+  // Second: dirty model too -> project confirmation first, Discard button,
+  // then remembered Keep must skip the preset dialog and keep the edit.
   QVERIFY(editor->addPrimitiveToPlate(0));
+  QCoreApplication::processEvents();
+  pvm->markDirty();
   QCoreApplication::processEvents();
   QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
   QTest::qWait(300);
   QCoreApplication::processEvents();
-  QVERIFY2(!dlg->property("visible").toBool(), "remembered Keep must skip preset dialog");
+  if (!dlg->property("visible").toBool())
+  {
+    bool clicked = false;
+    for (QObject *c : root->findChildren<QObject *>())
+    {
+      if (!c->property("visible").toBool()) continue;
+      if (c->property("text").toString() == QStringLiteral("放弃"))
+      { clicked = QMetaObject::invokeMethod(c, "clicked"); break; }
+    }
+    QVERIFY2(clicked, "project Discard button must be clickable in double-dirty chain");
+    QTest::qWait(300);
+    QCoreApplication::processEvents();
+  }
+  QVERIFY2(!dlg->property("visible").toBool(), "remembered Keep must skip preset dialog after project stage");
   QVERIFY2(config->tierModifiedCount(QStringLiteral("print")) > 0, "kept edits survive replay");
-  // Clear memory; Discard leg restores baseline.
+  QCOMPARE(editor->property("modelCount").toInt(), 0);
+  // Clear memory via UI leg: next preset change must ask again.
   backend_->setPresetGuardChoice(0);
   QCOMPARE(backend_->presetGuardChoice(), 0);
   backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
