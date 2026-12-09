@@ -2,6 +2,7 @@ import QtQuick
 pragma ComponentBehavior: Bound
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs
 import OWzx
 
 Item {
@@ -491,6 +492,13 @@ Item {
                         text: qsTr("定位冲突层")
                         compact: true
                         onClicked: if (root.previewVm) root.previewVm.jumpToConflictLayer()
+                    }
+                    CxButton {
+                        objectName: "exportToolpathsObjButton"
+                        text: qsTr("导出轨迹 OBJ")
+                        compact: true
+                        enabled: !!root.previewVm && root.previewVm.canExportToolpathsObj
+                        onClicked: toolpathsObjDialog.open()
                     }
                 }
             }
@@ -1018,4 +1026,16 @@ Item {
             onActivated: sidePanelHeaderRoot.viewModeSelected(currentIndex)
         }
     }
+    FileDialog {
+        id: toolpathsObjDialog
+        objectName: "toolpathsObjDialog"
+        title: qsTr("导出轨迹 OBJ")
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["Wavefront OBJ (*.obj)"]
+        defaultSuffix: "obj"
+        onAccepted: {
+            if (root.previewVm) root.previewVm.exportToolpathsToObj(selectedFile.toString())
+        }
+    }
+
 }

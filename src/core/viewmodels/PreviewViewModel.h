@@ -45,6 +45,7 @@ class PreviewViewModel final : public QObject
   Q_PROPERTY(QString estimatedTime READ estimatedTime NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(bool previewReady READ previewReady NOTIFY sliceLifecycleChanged)
   Q_PROPERTY(bool externalGcodeReadOnly READ externalGcodeReadOnly NOTIFY sliceLifecycleChanged)
+  Q_PROPERTY(bool canExportToolpathsObj READ canExportToolpathsObj NOTIFY sliceLifecycleChanged)
   Q_PROPERTY(QString previewStatusText READ previewStatusText NOTIFY sliceLifecycleChanged)
   Q_PROPERTY(QString currentLayerLabel READ currentLayerLabel NOTIFY layerRangeChanged)
   Q_PROPERTY(QString currentMoveLabel READ currentMoveLabel NOTIFY cursorChanged)
@@ -254,6 +255,8 @@ public:
   QString estimatedTime() const;
   bool previewReady() const;
   bool externalGcodeReadOnly() const { return externalGcodeReadOnly_; }
+  bool canExportToolpathsObj() const;
+  Q_INVOKABLE bool exportToolpathsToObj(const QString &objPath);
   bool packageIsPreviewable(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg) const;
   std::shared_ptr<const OWzx::PreviewRenderPackage> prepareExternalGcode(const QString &filePath);
   bool applyPreparedExternalGcode(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg,

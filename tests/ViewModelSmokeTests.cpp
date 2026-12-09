@@ -760,6 +760,7 @@ private slots:
   void simplifyPreviewDecimatesWithoutMutation();
   void simplifyPreviewGeometryApplyUndoRedo();
   void externalGcodeReadOnlyBlocksTicks();
+  void exportToolpathsObjGeometry();
   void simplifyPreviewViewportReplacementLifecycle();
   void simplifyApplyInvalidatesAllInstancePlates();
   void simplifyUndoPreservesPaintingAndPose();
@@ -12821,6 +12822,34 @@ void ViewModelSmokeTests::simplifyPreviewDecimatesWithoutMutation()
   QVERIFY2(after == before,
            qPrintable(QStringLiteral("GIZ-06: preview must NOT mutate the model (%1 -> %2)")
                           .arg(before).arg(after)));
+}
+
+void ViewModelSmokeTests::exportToolpathsObjGeometry()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY(preview.loadGCodeForPreview(kOrcaGcodePath));
+  QVERIFY(preview.canExportToolpathsObj());
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString objPath = dir.filePath(QStringLiteral("toolpaths.obj"));
+  QVERIFY(preview.exportToolpathsToObj(objPath));
+  QFile obj(objPath);
+  QVERIFY(obj.open(QIODevice::ReadOnly));
+  const QString text = QString::fromUtf8(obj.readAll());
+  QVERIFY(text.contains(QStringLiteral("mtllib ./toolpaths.mtl")));
+  QVERIFY(text.contains(QStringLiteral("v ")));
+  QVERIFY(text.contains(QStringLiteral("vn ")));
+  QVERIFY(text.contains(QStringLiteral("f ")));
+  QVERIFY(text.contains(QStringLiteral("usemtl material_")));
+  const QString mtlPath = dir.filePath(QStringLiteral("toolpaths.mtl"));
+  QVERIFY(QFileInfo::exists(mtlPath));
+  QFile mtl(mtlPath);
+  QVERIFY(mtl.open(QIODevice::ReadOnly));
+  QVERIFY(QString::fromUtf8(mtl.readAll()).contains(QStringLiteral("newmtl material_")));
+  // Second export to same path must fail without overwriting.
+  QVERIFY(!preview.exportToolpathsToObj(objPath));
 }
 
 void ViewModelSmokeTests::externalGcodeReadOnlyBlocksTicks()
