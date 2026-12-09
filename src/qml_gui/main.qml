@@ -356,24 +356,26 @@ ApplicationWindow {
             spacing: Theme.spacingMD
             Text { text: qsTr("为每个已修改的预设层输入新名称（不会覆盖已有预设）："); color: Theme.textPrimary; font.pixelSize: Theme.fontSize13; wrapMode: Text.Wrap; width: parent.width }
             Row {
-                visible: Backend.modifiedPresetTiers().indexOf("print") >= 0
+                visible: (presetSaveAsDialog.dirtyKeysByTier["print"] || []).length > 0
                 spacing: Theme.spacingMD
                 Text { text: qsTr("打印配置文件"); width: 110; color: Theme.textPrimary }
                 TextField { id: printNameField; objectName: "presetSaveAsPrintName"; width: 220; placeholderText: qsTr("新名称") }
             }
             Column {
-                visible: Backend.modifiedPresetTiers().indexOf("print") >= 0
+                visible: (presetSaveAsDialog.dirtyKeysByTier["print"] || []).length > 0
                 Repeater {
                     model: presetSaveAsDialog.dirtyKeysByTier["print"] || []
                     Row {
+                        id: rowPrint
+                        required property var modelData
                         spacing: Theme.spacingMD
                         CxCheckBox {
-                            objectName: "presetSaveAsKeyCheck-print-" + modelData
+                            objectName: "presetSaveAsKeyCheck-print-" + rowPrint.modelData
                             checked: true
-                            text: modelData
+                            text: rowPrint.modelData
                             onCheckedChanged: {
                                 var keys = (presetSaveAsDialog.checkedKeysByTier["print"] || []).slice()
-                                var k = modelData
+                                var k = rowPrint.modelData
                                 var at = keys.indexOf(k)
                                 if (checked && at < 0) keys.push(k)
                                 if (!checked && at >= 0) keys.splice(at, 1)
@@ -386,24 +388,26 @@ ApplicationWindow {
                 }
             }
             Row {
-                visible: Backend.modifiedPresetTiers().indexOf("filament") >= 0
+                visible: (presetSaveAsDialog.dirtyKeysByTier["filament"] || []).length > 0
                 spacing: Theme.spacingMD
                 Text { text: qsTr("耗材配置文件"); width: 110; color: Theme.textPrimary }
                 TextField { id: filamentNameField; objectName: "presetSaveAsFilamentName"; width: 220; placeholderText: qsTr("新名称") }
             }
             Column {
-                visible: Backend.modifiedPresetTiers().indexOf("filament") >= 0
+                visible: (presetSaveAsDialog.dirtyKeysByTier["filament"] || []).length > 0
                 Repeater {
                     model: presetSaveAsDialog.dirtyKeysByTier["filament"] || []
                     Row {
+                        id: rowFilament
+                        required property var modelData
                         spacing: Theme.spacingMD
                         CxCheckBox {
-                            objectName: "presetSaveAsKeyCheck-filament-" + modelData
+                            objectName: "presetSaveAsKeyCheck-filament-" + rowFilament.modelData
                             checked: true
-                            text: modelData
+                            text: rowFilament.modelData
                             onCheckedChanged: {
                                 var keys = (presetSaveAsDialog.checkedKeysByTier["filament"] || []).slice()
-                                var k = modelData
+                                var k = rowFilament.modelData
                                 var at = keys.indexOf(k)
                                 if (checked && at < 0) keys.push(k)
                                 if (!checked && at >= 0) keys.splice(at, 1)
@@ -416,24 +420,26 @@ ApplicationWindow {
                 }
             }
             Row {
-                visible: Backend.modifiedPresetTiers().indexOf("printer") >= 0
+                visible: (presetSaveAsDialog.dirtyKeysByTier["printer"] || []).length > 0
                 spacing: Theme.spacingMD
                 Text { text: qsTr("打印机配置文件"); width: 110; color: Theme.textPrimary }
                 TextField { id: printerNameField; objectName: "presetSaveAsPrinterName"; width: 220; placeholderText: qsTr("新名称") }
             }
             Column {
-                visible: Backend.modifiedPresetTiers().indexOf("printer") >= 0
+                visible: (presetSaveAsDialog.dirtyKeysByTier["printer"] || []).length > 0
                 Repeater {
                     model: presetSaveAsDialog.dirtyKeysByTier["printer"] || []
                     Row {
+                        id: rowPrinter
+                        required property var modelData
                         spacing: Theme.spacingMD
                         CxCheckBox {
-                            objectName: "presetSaveAsKeyCheck-printer-" + modelData
+                            objectName: "presetSaveAsKeyCheck-printer-" + rowPrinter.modelData
                             checked: true
-                            text: modelData
+                            text: rowPrinter.modelData
                             onCheckedChanged: {
                                 var keys = (presetSaveAsDialog.checkedKeysByTier["printer"] || []).slice()
-                                var k = modelData
+                                var k = rowPrinter.modelData
                                 var at = keys.indexOf(k)
                                 if (checked && at < 0) keys.push(k)
                                 if (!checked && at >= 0) keys.splice(at, 1)

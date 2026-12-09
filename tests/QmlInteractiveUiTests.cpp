@@ -51,6 +51,7 @@
 #include "core/model/ConfigOptionFilterProxy.h"
 #include "qml_gui/BackendContext.h"
 #include "core/viewmodels/ConfigViewModel.h"
+#include "core/services/PresetService.h"
 #include "core/model/ConfigOptionModel.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
@@ -1622,7 +1623,15 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
     QCoreApplication::processEvents();
     backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
   }
-  // Save-as: re-edit two keys, uncheck wall_loops only.
+  // Save-as: isolated preset root for this leg (no fixed-hash reads).
+  auto *presetSvc = qobject_cast<PresetService *>(backend_->presetService());
+  QVERIFY(presetSvc != nullptr);
+  const QString savedPresetRoot = tempDir_->path() + QStringLiteral("/guard-presets");
+  presetSvc->setUserPresetDir(savedPresetRoot);
+  QVERIFY(!presetSvc->hasPreset(QStringLiteral("GuardIsoPrint1")));
+  // Save-as: re-edit two keys, uncheck wall_loops by its real checkbox.
+  model->setValue(row, QVariant(0.44));
+  // (row re-resolved below after possible model refresh)
   const int wallRow = model->indexOfKey(QStringLiteral("wall_loops"));
   QVERIFY(wallRow >= 0);
   const QVariant wallOrig = config->editableValuesMapForTier(tier).value(QStringLiteral("wall_loops"));
@@ -1646,7 +1655,7 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
   QObject *field = nullptr;
   for (QObject *c : saveDlg->findChildren<QObject *>(QStringLiteral("presetSaveAsPrintName"))) { field = c; break; }
   QVERIFY(field != nullptr);
-  field->setProperty("text", QStringLiteral("GuardTestPrint999"));
+  field->setProperty("text", QStringLiteral("GuardIsoPrint1"));
   // Uncheck the wall_loops key checkbox (stable tier+key via text).
   bool unchecked = false;
   {
@@ -1657,34 +1666,25 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
       unchecked = true;
       break;
     }
-    if (!unchecked)
-    {
-      // Drive the same observable selection state the checkbox handler writes.
-      QVariantMap all = saveDlg->property("checkedKeysByTier").toMap();
-      QStringList keys = all.value(tier).toStringList();
-      keys.removeAll(QStringLiteral("wall_loops"));
-      all[tier] = keys;
-      saveDlg->setProperty("checkedKeysByTier", all);
-      unchecked = saveDlg->property("checkedKeysByTier").toMap().value(tier).toStringList() != all.value(tier).toStringList()
-          || !saveDlg->property("checkedKeysByTier").toMap().value(tier).toStringList().contains(QStringLiteral("wall_loops"));
-    }
   }
   QVERIFY2(unchecked, "wall_loops checkbox must be found and unchecked");
   QVERIFY2(config->tierModifiedCount(tier) >= 2, "both edited keys must be dirty before uncheck");
   QTest::qWait(300);
   QCoreApplication::processEvents();
   {
-    const QString presetFile = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-        + QStringLiteral("/user/presets/process/GuardTestPrint999--5d9112290adcd33f.json");
-    QFile f(presetFile);
-    QVERIFY2(f.exists(), qPrintable(QStringLiteral("new user preset must exist: %1").arg(presetFile)));
+    QStringList found;
+    QDirIterator it(savedPresetRoot, QStringList{QStringLiteral("*.json")}, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) found.append(it.next());
+    QVERIFY2(found.size() == 1, qPrintable(QStringLiteral("exactly one new preset file expected, got %1").arg(found.join(QStringLiteral(",")))));
+    QFile f(found.constFirst());
     QVERIFY2(f.open(QIODevice::ReadOnly), "new preset must be readable");
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-    QVERIFY2(doc.object().value(QStringLiteral("layer_height")).toDouble() == 0.33,
+    QVERIFY2(doc.object().value(QStringLiteral("layer_height")).toDouble() == 0.44,
              "new preset must carry the edited value; source preset untouched");
-    const double walls = doc.object().value(QStringLiteral("wall_loops")).toDouble();
-    QVERIFY2(std::abs(walls - 5.0) > 0.01,
-             qPrintable(QStringLiteral("unselected key must not carry the edit")));
+    const double walls = presetSvc->presetValues(QStringLiteral("GuardIsoPrint1")).value(QStringLiteral("wall_loops")).toDouble();
+    presetSvc->setUserPresetDir(QString());
+    QVERIFY2(std::abs(walls - wallOrig.toDouble()) < 0.01,
+             qPrintable(QStringLiteral("unselected key must equal resolved baseline %1 (got %2)").arg(wallOrig.toDouble()).arg(walls)));
   }
 }
 #include "QmlInteractiveUiTests.moc"
