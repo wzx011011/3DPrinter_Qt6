@@ -509,6 +509,36 @@ void PreviewViewModel::syncPreferredPackOptionsToService()
     sliceService_->setPreferredPreviewPackOptions(currentPackOptions(true));
 }
 
+std::shared_ptr<const OWzx::PreviewRenderPackage> PreviewViewModel::prepareExternalGcode(const QString &filePath)
+{
+  const QFileInfo info(filePath);
+  if (!info.exists() || !info.isFile())
+    return nullptr;
+  ++gcodeTextParseCount_;
+  auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(info.absoluteFilePath(), currentPackOptions(true));
+  if (!pkg)
+    return nullptr;
+  qInfo("[PreviewViewModel] prepared external file=%s bytes=%lld layers=%d moves=%d",
+        info.absoluteFilePath().toUtf8().constData(), static_cast<long long>(info.size()),
+        pkg->layerCount, int(pkg->segments.size()));
+  return pkg;
+}
+
+bool PreviewViewModel::applyPreparedExternalGcode(
+    const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg, const QString &filePath)
+{
+  if (!pkg)
+    return false;
+  const QString preservedTime = estimatedTime_;
+  const bool ready = applyPreviewPackage(pkg, pkg->sourceIndex, preservedTime);
+  if (!ready)
+    return false;
+  externalGcodeReadOnly_ = true;
+  lastLoadedPath_ = QFileInfo(filePath).absoluteFilePath();
+  emitAllPreviewSignals();
+  return true;
+}
+
 bool PreviewViewModel::loadGCodeForPreview(const QString &filePath)
 {
   const QFileInfo info(filePath);

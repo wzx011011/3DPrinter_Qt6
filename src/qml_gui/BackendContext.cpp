@@ -986,14 +986,18 @@ bool BackendContext::openExternalGcode(const QString &filePath)
     return false;
   if (!previewViewModel_)
     return false;
+  std::shared_ptr<const OWzx::PreviewRenderPackage> prepared;
   {
     BusyWorkScope busyScope(this);
-    previewViewModel_->prepareExternalGcodeLoad();
-    if (!previewViewModel_->loadGCodeForPreview(filePath))
+    prepared = previewViewModel_->prepareExternalGcode(filePath);
+    if (!prepared)
       return false;
   }
+  previewViewModel_->prepareExternalGcodeLoad();
   if (editorViewModel_)
     editorViewModel_->clearWorkspace();
+  if (!previewViewModel_->applyPreparedExternalGcode(prepared, filePath))
+    return false;
   requestSelectTab(tpPreview());
   return true;
 }

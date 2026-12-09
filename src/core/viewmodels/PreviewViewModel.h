@@ -255,6 +255,9 @@ public:
   bool previewReady() const;
   bool externalGcodeReadOnly() const { return externalGcodeReadOnly_; }
   void prepareExternalGcodeLoad() { suppressNextSliceClear_ = true; }
+  std::shared_ptr<const OWzx::PreviewRenderPackage> prepareExternalGcode(const QString &filePath);
+  bool applyPreparedExternalGcode(const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg,
+                                  const QString &filePath);
   QString previewStatusText() const;
   QString currentLayerLabel() const;
   QString currentMoveLabel() const;
