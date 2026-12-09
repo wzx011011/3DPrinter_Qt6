@@ -53,7 +53,9 @@ Item {
                     }
                 }
 
-                // 切割模式（对齐上游 GLGizmoCut Planar/TongueAndGroove）
+                // Cut mode (upstream GLGizmoCut Planar/TongueAndGroove).
+                // Locked while connector pins exist (upstream
+                // GLGizmoCut.cpp:2917 locks the mode combo with connectors).
                 Row {
                     spacing: 4
                     Layout.alignment: Qt.AlignHCenter
@@ -66,17 +68,23 @@ Item {
                             compact: true
                             cxStyle: CxButton.Style.Segment
                             selected: root.editorVm && root.editorVm.cutMode === index
+                            enabled: root.editorVm
+                                     && root.editorVm.advancedCutConnectorCount === 0
+                                     && !root.editorVm.advCutConnectors
                             text: modelData
                             onClicked: if (root.editorVm) root.editorVm.cutMode = index
                         }
                     }
                 }
 
-                // 连接器类型（对齐上游 GLGizmoCut connector type: Plug/Dowel/Snap）
+                // Connector type (upstream GLGizmoCut connector type:
+                // Plug/Dowel/Snap). Upstream keeps the connector rows in the
+                // Planar mode only (:2938-2944, "Add connectors" is a
+                // planar-mode affordance).
                 Row {
                     spacing: 4
                     Layout.alignment: Qt.AlignHCenter
-                    visible: root.editorVm ? root.editorVm.cutMode === 1 : false
+                    visible: root.editorVm ? (root.editorVm.cutMode === 0 && root.editorVm.advCutConnectors) : false
                     Text { text: qsTr("类型:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; anchors.verticalCenter: parent.verticalCenter }
                     Repeater {
                         model: [qsTr("Plug"), qsTr("Dowel"), qsTr("Snap")]
@@ -97,7 +105,7 @@ Item {
                 Row {
                     spacing: 4
                     Layout.alignment: Qt.AlignHCenter
-                    visible: root.editorVm ? root.editorVm.cutMode === 1 : false
+                    visible: root.editorVm ? (root.editorVm.cutMode === 0 && root.editorVm.advCutConnectors) : false
                     enabled: root.editorVm ? root.editorVm.connectorType === 0 : false
                     opacity: enabled ? 1.0 : 0.45
                     Text { text: qsTr("样式:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; anchors.verticalCenter: parent.verticalCenter }
@@ -121,7 +129,7 @@ Item {
                 Row {
                     spacing: Theme.spacingXS
                     Layout.alignment: Qt.AlignHCenter
-                    visible: root.editorVm ? root.editorVm.cutMode === 1 : false
+                    visible: root.editorVm ? (root.editorVm.cutMode === 0 && root.editorVm.advCutConnectors) : false
                     enabled: root.editorVm ? root.editorVm.connectorType !== 2 : false
                     opacity: enabled ? 1.0 : 0.45
                     Text { text: qsTr("形状:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; anchors.verticalCenter: parent.verticalCenter }
@@ -141,11 +149,12 @@ Item {
                     }
                 }
 
-                // 连接器尺寸/深度（对齐上游 connector size/depth_ratio）
+                // Connector size/depth (upstream Size/Depth sliders; Depth
+                // is the pin height in mm, GLGizmoCut.cpp:2477-2483/:3891-3894).
                 RowLayout {
                     spacing: 8
                     Layout.alignment: Qt.AlignHCenter
-                    visible: root.editorVm ? root.editorVm.cutMode === 1 : false
+                    visible: root.editorVm ? (root.editorVm.cutMode === 0 && root.editorVm.advCutConnectors) : false
                     Text { text: qsTr("尺寸:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
                     CxSlider {
                         from: 2; to: 20; stepSize: 0.5
@@ -162,25 +171,29 @@ Item {
                     }
                     Text { text: qsTr("深度:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
                     CxSlider {
-                        from: 0.1; to: 1.0; stepSize: 0.05
-                        value: root.editorVm ? root.editorVm.connectorDepth : 0.5
+                        from: 0.5; to: 10; stepSize: 0.5
+                        value: root.editorVm ? root.editorVm.connectorDepth : 3
                         implicitWidth: 60
                         onMoved: if (root.editorVm) root.editorVm.connectorDepth = value
                     }
                     Text {
-                        text: root.editorVm ? (root.editorVm.connectorDepth * 100).toFixed(0) + "%" : "50%"
+                        text: root.editorVm ? root.editorVm.connectorDepth.toFixed(1) + " mm" : "3.0 mm"
                         color: Theme.textPrimary
                         font.pixelSize: Theme.fontSizeXS
                         font.family: Theme.fontMono
-                        Layout.preferredWidth: 30
+                        Layout.preferredWidth: 44
                     }
                 }
 
-                // v5.13: 离散连接销开关 + 计数 + 清除（对齐上游 connectors 编辑）。
-                // 开启后：点击模型表面放置销钉；执行切割走 connector 消费路径。
+                // Connector pin toggle + count + clear (upstream "Add
+                // connectors" editing, planar mode only). While on, a click
+                // places a pin on the cut plane (the viewport computes the
+                // plane hit C++-side and the VM stores it mesh-local); the
+                // execute entry routes the connector cut.
                 RowLayout {
                     spacing: 8
                     Layout.alignment: Qt.AlignHCenter
+                    visible: root.editorVm ? root.editorVm.cutMode === 0 : false
                     CxSwitch {
                         checked: root.editorVm ? root.editorVm.advCutConnectors : false
                         onToggled: if (root.editorVm) root.editorVm.advCutConnectors = checked
@@ -273,6 +286,21 @@ Item {
                     }
                 }
 
+                // Tongue-and-groove parameters (upstream T&G mode rows,
+                // GLGizmoCut.cpp:2946-2959). Zero values fall back to the
+                // connectorSize-derived defaults (VM effectiveGrooveParams).
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: root.editorVm ? root.editorVm.cutMode === 1 : false
+                    Text { text: qsTr("槽深:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.grooveDepth : 0; from: 0; to: 50; onValueModified: if (root.editorVm) root.editorVm.grooveDepth = value }
+                    Text { text: qsTr("槽宽:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.grooveWidth : 0; from: 0; to: 50; onValueModified: if (root.editorVm) root.editorVm.grooveWidth = value }
+                    Text { text: qsTr("翼角:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.grooveFlapsAngle : 60; from: 0; to: 89; onValueModified: if (root.editorVm) root.editorVm.grooveFlapsAngle = value }
+                }
+
                 // RG-R4-02 (F8-e): the two upstream cut-panel switches
                 // (GLGizmoCut.cpp:2830 "Place on cut" / :2848 "Cut to parts";
                 // zh labels from the upstream po).
@@ -308,23 +336,16 @@ Item {
                         cxStyle: CxButton.Style.Secondary
                         onClicked: if (root.editorVm) root.editorVm.centerCutPlane()
                     }
+                    // Unified execute entry: the C++ side validates
+                    // canPerformCut (upstream can_perform_cut) and dispatches
+                    // groove / connector / plane (rotated) on the panel state;
+                    // QML never picks the method.
                     CxButton {
                         text: qsTr("执行切割")
                         compact: true
                         cxStyle: CxButton.Style.Primary
-                        onClicked: {
-                            // Phase 240 (GIZ-04): rotated plane goes through
-                            // cutSelectedWithRotation; a 0/0/0 tilt keeps the
-                            // legacy axis-aligned path byte-for-byte.
-                            if (root.editorVm) {
-                                if (root.editorVm.cutRotationX !== 0
-                                        || root.editorVm.cutRotationY !== 0
-                                        || root.editorVm.cutRotationZ !== 0)
-                                    root.editorVm.cutSelectedWithRotation()
-                                else
-                                    root.editorVm.cutSelected(root.editorVm.cutAxis, root.editorVm.cutPosition)
-                            }
-                        }
+                        enabled: root.editorVm ? root.editorVm.canPerformCut : false
+                        onClicked: if (root.editorVm) root.editorVm.performCut()
                     }
                 }
                 Text {
@@ -332,113 +353,6 @@ Item {
                     color: Theme.textTertiary
                     font.pixelSize: Theme.fontSizeXS
                     Layout.alignment: Qt.AlignHCenter
-                }
-            }
-        }
-
-        // Seam 缝线绘制控制面板（对齐上游 GLGizmoSeam::on_render_input_window）
-
-        Rectangle {
-            anchors.top: parent.top
-            anchors.topMargin: root.gizmoPanelTopOffset
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: cutContent.implicitWidth + 24
-            height: cutContent.implicitHeight + 16
-            radius: Theme.radiusMD
-            color: Theme.bgFloating
-            border.color: Theme.borderSubtle
-            visible: Boolean(root.viewport3d) && root.viewport3d.gizmoMode === GLViewport.GizmoAdvancedCut && root.editorVm
-
-            ColumnLayout {
-                id: advCutContent
-                anchors.centerIn: parent
-                spacing: 6
-
-                Text { text: qsTr("高级切割"); color: Theme.textPrimary; font.pixelSize: Theme.fontSizeSM; font.bold: true; Layout.alignment: Qt.AlignHCenter }
-
-                // v5.16 (CIRC-03): mode selector aligned with advCutSelected's
-                // dispatch — 0 planar / 1 tongue-groove / discrete connectors.
-                // (The executor branches on cutMode==1 then advCutConnectors.)
-                // X2: hand-drawn chips → system CxButton Segments.
-                RowLayout {
-                    spacing: 4
-                    Layout.alignment: Qt.AlignHCenter
-                    Repeater {
-                        model: [qsTr("平面"), qsTr("舌槽"), qsTr("连接销")]
-                        CxButton {
-                            required property var modelData
-                            required property int index
-                            width: 52
-                            compact: true
-                            cxStyle: CxButton.Style.Segment
-                            readonly property bool activeMode: index === 2
-                                ? (root.editorVm && root.editorVm.advCutConnectors)
-                                : (root.editorVm && root.editorVm.cutMode === index && !root.editorVm.advCutConnectors)
-                            selected: activeMode
-                            text: modelData
-                            onClicked: if (root.editorVm) {
-                                if (index === 2) {
-                                    root.editorVm.advCutConnectors = true
-                                } else {
-                                    root.editorVm.advCutConnectors = false
-                                    root.editorVm.cutMode = index
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Text { text: qsTr("切割轴"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
-                CxComboBox { Layout.preferredWidth: 80; model: ["X", "Y", "Z"]; currentIndex: root.editorVm ? root.editorVm.advCutAxis : 2; onActivated: if (root.editorVm) root.editorVm.advCutAxis = currentIndex }
-
-                Text { text: qsTr("位置"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
-                CxSpinBox { Layout.preferredWidth: 80; value: root.editorVm ? root.editorVm.advCutPosition : 0; from: -500; to: 500; onValueModified: if (root.editorVm) root.editorVm.advCutPosition = value }
-
-                CxCheckBox { text: qsTr("保留两侧"); checked: root.editorVm ? root.editorVm.advCutKeepBoth : true; onToggled: if (root.editorVm) root.editorVm.advCutKeepBoth = checked }
-
-                // Tongue-groove parameters (executor: independent groove params
-                // if >0, else connectorSize-derived defaults — upstream Cut::Groove).
-                RowLayout {
-                    spacing: 6
-                    Layout.alignment: Qt.AlignHCenter
-                    visible: root.editorVm ? (root.editorVm.cutMode === 1 && !root.editorVm.advCutConnectors) : false
-                    Text { text: qsTr("槽深:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
-                    CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.grooveDepth : 0; from: 0; to: 50; onValueModified: if (root.editorVm) root.editorVm.grooveDepth = value }
-                    Text { text: qsTr("槽宽:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
-                    CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.grooveWidth : 0; from: 0; to: 50; onValueModified: if (root.editorVm) root.editorVm.grooveWidth = value }
-                    Text { text: qsTr("翼角:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
-                    CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.grooveFlapsAngle : 60; from: 0; to: 89; onValueModified: if (root.editorVm) root.editorVm.grooveFlapsAngle = value }
-                }
-
-                // Discrete connector pins: click the model surface to place
-                // (click routing is active in GizmoAdvancedCut mode).
-                RowLayout {
-                    spacing: 6
-                    Layout.alignment: Qt.AlignHCenter
-                    visible: root.editorVm ? root.editorVm.advCutConnectors : false
-                    Text {
-                        text: qsTr("已放连接销: %1").arg(root.editorVm ? root.editorVm.advancedCutConnectorCount : 0)
-                        color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS
-                    }
-                    CxButton {
-                        text: qsTr("清除")
-                        compact: true
-                        cxStyle: CxButton.Style.Secondary
-                        visible: root.editorVm && root.editorVm.advancedCutConnectorCount > 0
-                        onClicked: if (root.editorVm) root.editorVm.clearAdvancedCutConnectors()
-                    }
-                }
-
-                // Phase 173 (CL-03): migrated from Rectangle+Text+MouseArea
-                // pseudo-button to CxButton (compact Secondary).
-                // v5.16 (CIRC-03): executes the real groove/connector executor
-                // advCutSelected() — was wired to plain cutSelected().
-                CxButton {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("执行切割")
-                    compact: true
-                    cxStyle: CxButton.Style.Secondary
-                    onClicked: if (root.editorVm) root.editorVm.advCutSelected()
                 }
             }
         }

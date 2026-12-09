@@ -1544,10 +1544,15 @@ void EditorViewModel::setCutToParts(bool on)
   emit cutToolChanged();
 }
 
-// Cut connector settings (对齐上游 GLGizmoCut connector)
+// Cut connector settings (upstream GLGizmoCut connector)
 int EditorViewModel::cutMode() const { return m_cutMode; }
 void EditorViewModel::setCutMode(int mode)
 {
+  // Upstream GLGizmoCut.cpp:2917: the mode selector is locked while placed
+  // connector pins exist -- a tongue-and-groove switch would orphan them
+  // (the groove path never consumes pins).
+  if (advancedCutConnectorCount() > 0)
+    return;
   if (m_cutMode != mode)
   {
     m_cutMode = mode;
@@ -1831,12 +1836,13 @@ bool EditorViewModel::flattenPickFace(int pickedSourceIndex,
 // Shared tail of the plane-cut entry points. Cut replaces the object's volumes
 // and appends the second piece, so the undo step is a whole-scene snapshot
 // (the same fidelity as Split / Mesh boolean; upstream takes
-// Plater::TakeSnapshot "Cut by Plane" and swaps whole objects). The former
-// CutCommand only snapshotted one mesh and its undo spun forever (FB-R4-03).
-bool EditorViewModel::runCutOperation(const std::function<int()> &performCut, int srcIdx, int keepMode)
+// Plater::TakeSnapshot "Cut by Plane" and swaps whole objects). The retired
+// per-mesh cut undo command only snapshotted one mesh and its undo spun
+// forever (FB-R4-03).
+bool EditorViewModel::runCutOperation(const std::function<int()> &cutOperation, int srcIdx, int keepMode)
 {
   auto *cmd = m_undoManager ? new SceneSnapshotCommand(tr("Cut"), projectService_) : nullptr;
-  const int cutNewIdx = performCut();
+  const int cutNewIdx = cutOperation();
   if (cutNewIdx < 0)
   {
     delete cmd;
@@ -1863,70 +1869,4 @@ bool EditorViewModel::runCutOperation(const std::function<int()> &performCut, in
   refreshMeshCacheAndFitHint();
   emit stateChanged();
   return true;
-}
-void EditorViewModel::cutSelected(int axis, double position)
-{
-  if (!projectService_ || m_selectedSourceIndices.isEmpty())
-    return;
-
-  // 对齐上游 GLGizmoCut::perform_cut()
-  // 仅支持单对象切割
-  if (m_selectedSourceIndices.size() != 1)
-  {
-    statusText_ = tr("切割操作仅支持选中单个对象");
-    emit stateChanged();
-    return;
-  }
-
-  const int srcIdx = *m_selectedSourceIndices.constBegin();
-  const QString origName = (srcIdx >= 0 && srcIdx < m_objects.size())
-                               ? m_objects[srcIdx].name
-                               : tr("对象");
-  statusText_ = tr("正在切割对象...");
-  emit stateChanged();
-
-  runCutOperation([&]() {
-                    return projectService_->cutObject(srcIdx, axis, position, m_cutKeepMode,
-                                                      m_cutPlaceOnCut, m_cutToParts);
-                  },
-                  srcIdx, m_cutKeepMode);
-  return;
-  // Capture undo command before cut (captures source mesh snapshot and object count)
-  auto *cmd = new CutCommand(srcIdx, axis, position, m_cutKeepMode, projectService_, this);
-  cmd->setCutOptions(m_cutPlaceOnCut, m_cutToParts);
-  // Mock mode: 将对象沿指定轴切割为上下两部分
-  const int newIdx = projectService_->addObject(origName + tr("_upper"));
-  if (newIdx >= 0)
-  {
-    if (m_undoManager)
-      m_undoManager->push(cmd);
-
-    // Mock: 缩放上半部分和下半部分
-    projectService_->setObjectPosition(newIdx,
-                                       projectService_->objectPosition(srcIdx).x() + 2,
-                                       projectService_->objectPosition(srcIdx).y(),
-                                       projectService_->objectPosition(srcIdx).z() + (axis == 2 ? 5 : 0));
-
-    if (m_cutKeepMode != 2) // 保留上半
-    {
-      m_selectedSourceIndices.clear();
-      m_selectedSourceIndices.insert(srcIdx);
-      m_selectedSourceIndices.insert(newIdx);
-    }
-    else // 仅保留下半
-    {
-      m_selectedSourceIndices.clear();
-      m_selectedSourceIndices.insert(srcIdx);
-    }
-    statusText_ = tr("已切割为 2 个部分（Mock）");
-  }
-  else
-  {
-    delete cmd;
-    statusText_ = tr("切割失败");
-  }
-
-  rebuildObjectEntriesFromService();
-  refreshMeshCacheAndFitHint();
-  emit stateChanged();
 }

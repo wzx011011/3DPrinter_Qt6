@@ -485,8 +485,8 @@ public:
   int connectorShape() const;
   void setConnectorShape(int v);
   float connectorSize() const;
-  /// v5.12 gap-closure: independent groove parameters (对齐上游 Cut::Groove).
-  /// When set, these override the connectorSize-derived defaults in advCutSelected.
+  /// v5.12 gap-closure: independent groove parameters (upstream Cut::Groove).
+  /// When set, these override the connectorSize-derived defaults in performCut.
   float grooveDepth() const;
   float grooveWidth() const;
   float grooveFlapsAngle() const;  // radians
@@ -895,29 +895,24 @@ public:
   Q_INVOKABLE void cancelBooleanSelection();
   Q_INVOKABLE bool booleanExecute();
 
-  /// ── AdvancedCut gizmo properties (对齐上游 GLGizmoAdvancedCut) ──
-  int advCutAxis() const; // 0=X, 1=Y, 2=Z
-  void setAdvCutAxis(int a);
-  float advCutPosition() const;
-  void setAdvCutPosition(float p);
-  bool advCutKeepBoth() const;
-  void setAdvCutKeepBoth(bool v);
+  /// ── Cut connector editing (upstream GLGizmoCut3D m_connectors_editing,
+  /// riding the unified GizmoCut panel) ──
   bool advCutConnectors() const;
   void setAdvCutConnectors(bool v);
-  Q_INVOKABLE bool advCutSelected();
-  /// v5.13 gap-closure: place a connector pin on the mesh surface hit by the
-  /// given world ray（对齐上游 GLGizmoAdvancedCut add_connector）。The pin's
-  /// axis aligns to the current adv-cut axis; radius/height/type/style/shape
-  /// come from the connector* properties. Returns true when placed.
-  Q_INVOKABLE bool placeAdvancedCutConnector(int pickedSourceIndex,
-                                             QVector3D rayOrigin, QVector3D rayDir);
-  /// v5.13: placed connector count on the selected object（面板显示）。
+  /// Place a connector pin at the given rendered-world intersection of the
+  /// pick ray with the real cut plane (upstream add_connector +
+  /// unproject_on_cut_plane, GLGizmoCut.cpp:3880-3911/:3694; the viewport
+  /// computes the plane hit and routes it through the bridge). The pin's axis
+  /// aligns to the current cut axis; radius/height/type/style/shape come from
+  /// the connector* properties. Returns true when placed.
+  Q_INVOKABLE bool placeCutConnector(int pickedSourceIndex, QVector3D worldPlaneHit);
+  /// Placed connector count on the selected object（面板显示）。
   Q_INVOKABLE int advancedCutConnectorCount() const;
   QByteArray advancedCutMarkerData() const;
-  /// v5.13: rebuild pin markers on gizmo entry (called from QML
+  /// Rebuild pin markers on gizmo entry (called from QML
   /// onGizmoModeChanged), mirroring refreshHollowMarkers.
   Q_INVOKABLE void refreshAdvancedCutConnectors();
-  /// v5.13: clear the selected object's connector pins.
+  /// Clear the selected object's connector pins.
   Q_INVOKABLE bool clearAdvancedCutConnectors();
 
   /// ── FaceDetector gizmo properties (对齐上游 GLGizmoFaceDetector) ──
@@ -1267,17 +1262,23 @@ public:
   /// it compiles without HAS_LIBSLIC3R.
   static QVector3D flattenRotationForNormal(const QVector3D &oldRotationDeg,
                                             const QVector3D &worldNormal);
-  /// 切割选中对象（对齐上游 GLGizmoCut）— 沿指定轴/位置切割
-  Q_INVOKABLE void cutSelected(int axis, double position);
-  /// Phase 240 (GIZ-04): cut execution carrying the interactive plane
-  /// rotation (upstream GLGizmoCut3D m_rotation -> get_cut_matrix,
-  /// GLGizmoCut.cpp:3234-3253). cutRotationX/Y/Z tilt the cut plane normal
-  /// around the world X/Y axes (degrees); 0/0/0 keeps the legacy axis-
-  /// aligned cut byte-for-byte.
-  Q_INVOKABLE bool cutSelectedWithRotation();
+  /// Unified cut execution (upstream GLGizmoCut3D perform_cut): validates
+  /// canPerformCut, then dispatches on the panel state -- cutMode == 1 runs
+  /// the tongue-and-groove cut, placed connector pins run the connector cut,
+  /// otherwise the plane cut (with the interactive tilt when any cutRotation*
+  /// is non-zero). QML binds the execute button here and never picks the
+  /// method itself.
+  Q_INVOKABLE bool performCut();
+  /// Execute gate mirroring upstream can_perform_cut (GLGizmoCut.cpp
+  /// :3422-3434): needs exactly one selected object, refuses while connector
+  /// editing is on or the effective groove parameters are invalid
+  /// (has_valid_groove).
+  Q_PROPERTY(bool canPerformCut READ canPerformCut NOTIFY cutToolChanged)
+  bool canPerformCut() const;
   /// Phase 240 (GIZ-04): interactive cut-plane tilt (upstream GLGizmoCut3D
   /// rotation grabbers, GLGizmoCut.cpp:1635-1644). Euler XYZ degrees applied
-  /// on top of the base axis alignment when the plane is rendered + cut.
+  /// on top of the base axis alignment; any non-zero tilt routes performCut
+  /// through the rotated-plane cut.
   Q_PROPERTY(float cutRotationX READ cutRotationX WRITE setCutRotationX NOTIFY cutToolChanged)
   Q_PROPERTY(float cutRotationY READ cutRotationY WRITE setCutRotationY NOTIFY cutToolChanged)
   Q_PROPERTY(float cutRotationZ READ cutRotationZ WRITE setCutRotationZ NOTIFY cutToolChanged)
@@ -1287,17 +1288,6 @@ public:
   void setCutRotationX(float v) { if (!qFuzzyCompare(m_cutRotationX, v)) { m_cutRotationX = v; emit cutToolChanged(); } }
   void setCutRotationY(float v) { if (!qFuzzyCompare(m_cutRotationY, v)) { m_cutRotationY = v; emit cutToolChanged(); } }
   void setCutRotationZ(float v) { if (!qFuzzyCompare(m_cutRotationZ, v)) { m_cutRotationZ = v; emit cutToolChanged(); } }
-  /// Phase 240 (GIZ-04): same as cutRotationX/Y/Z but for the AdvancedCut
-  /// gizmo's plane (advCutPosition's sibling state).
-  Q_PROPERTY(float advCutRotationX READ advCutRotationX WRITE setAdvCutRotationX NOTIFY cutToolChanged)
-  Q_PROPERTY(float advCutRotationY READ advCutRotationY WRITE setAdvCutRotationY NOTIFY cutToolChanged)
-  Q_PROPERTY(float advCutRotationZ READ advCutRotationZ WRITE setAdvCutRotationZ NOTIFY cutToolChanged)
-  float advCutRotationX() const { return m_advCutRotationX; }
-  float advCutRotationY() const { return m_advCutRotationY; }
-  float advCutRotationZ() const { return m_advCutRotationZ; }
-  void setAdvCutRotationX(float v) { if (!qFuzzyCompare(m_advCutRotationX, v)) { m_advCutRotationX = v; emit cutToolChanged(); } }
-  void setAdvCutRotationY(float v) { if (!qFuzzyCompare(m_advCutRotationY, v)) { m_advCutRotationY = v; emit cutToolChanged(); } }
-  void setAdvCutRotationZ(float v) { if (!qFuzzyCompare(m_advCutRotationZ, v)) { m_advCutRotationZ = v; emit cutToolChanged(); } }
   /// 切割平面属性（对齐上游 GLGizmoCut 控制面板）
   Q_PROPERTY(int cutAxis READ cutAxis WRITE setCutAxis NOTIFY cutToolChanged)
   Q_PROPERTY(qreal cutPosition READ cutPosition WRITE setCutPosition NOTIFY cutToolChanged)
@@ -1449,10 +1439,8 @@ public:
   Q_PROPERTY(int booleanToolVolumeIndex READ booleanToolVolumeIndex NOTIFY meshToolChanged)
   Q_PROPERTY(bool booleanSelectingTool READ booleanSelectingTool NOTIFY meshToolChanged)
   Q_PROPERTY(bool booleanDeleteInputInter READ booleanDeleteInputInter WRITE setBooleanDeleteInputInter NOTIFY meshToolChanged)
-  /// AdvancedCut 设置（对齐上游 GLGizmoAdvancedCut）
-  Q_PROPERTY(int advCutAxis READ advCutAxis WRITE setAdvCutAxis NOTIFY cutToolChanged)
-  Q_PROPERTY(float advCutPosition READ advCutPosition WRITE setAdvCutPosition NOTIFY cutToolChanged)
-  Q_PROPERTY(bool advCutKeepBoth READ advCutKeepBoth WRITE setAdvCutKeepBoth NOTIFY cutToolChanged)
+  /// Cut connector editing toggle (upstream GLGizmoCut3D
+  /// m_connectors_editing, unified into the GizmoCut panel).
   Q_PROPERTY(bool advCutConnectors READ advCutConnectors WRITE setAdvCutConnectors NOTIFY cutToolChanged)
   /// v5.13: placed connector pin count on the selected object.
   Q_PROPERTY(int advancedCutConnectorCount READ advancedCutConnectorCount NOTIFY cutToolChanged)
@@ -2566,11 +2554,15 @@ private:
   /// caller, so a slice-all that ran before the first single-plate slice
   /// sliced with factory defaults (layer_height 0.2 instead of the preset).
   void pushSliceConfigToService();
-  /// Shared tail of every plane-cut entry point (cutSelected, the rotated cut
-  /// and the advanced cut): whole-scene undo snapshot around \a performCut,
-  /// selection, refresh. \a performCut returns the index of the last
-  /// resulting object or -1 on failure.
-  bool runCutOperation(const std::function<int()> &performCut, int srcIdx, int keepMode);
+  /// Shared tail of every plane-cut dispatch (plain, rotated, groove,
+  /// connector): whole-scene undo snapshot around \a cutOperation,
+  /// selection of the cut pieces, refresh. \a cutOperation returns the index
+  /// of the first resulting object or -1 on failure.
+  bool runCutOperation(const std::function<int()> &cutOperation, int srcIdx, int keepMode);
+  /// Effective tongue-and-groove parameters for performCut / canPerformCut
+  /// (independent groove values when >0, else the connectorSize-derived
+  /// defaults; flaps angle converted to radians).
+  void effectiveGrooveParams(float *depthOut, float *widthOut, float *flapsAngleRadOut) const;
   /// Phase 240 (GIZ-02): shared paint commit path. Mirrors the painted
   /// TriangleSelector into the Qt data layer (setTriangleSupportState),
   /// writes the FacetsAnnotation back to the ModelVolume (so the slice
@@ -2763,13 +2755,13 @@ private:
   int m_connectorStyle = 0;       ///< 0=Prism, 1=Frustum
   int m_connectorShape = 3;       ///< 0=Triangle, 1=Square, 2=Hexagon, 3=Circle
   float m_connectorSize = 5.0f;   ///< 连接器尺寸 mm
-  /// v5.12 gap-closure: independent groove params (对齐上游 Cut::Groove).
+  /// v5.12 gap-closure: independent groove params (upstream Cut::Groove).
   /// When >0, override the connectorSize-derived defaults. grooveFlapsAngle
-  /// is in degrees from QML; advCutSelected converts to radians.
+  /// is in degrees from QML; performCut converts to radians.
   float m_grooveDepth = 0.0f;         ///< 0 = use connectorSize default
   float m_grooveWidth = 0.0f;         ///< 0 = use connectorSize*4 default
   float m_grooveFlapsAngle = 0.0f;    ///< 0 = use 60° (PI/3) default
-  float m_connectorDepth = 0.5f;  ///< 深度比 0-1
+  float m_connectorDepth = 3.0f;  ///< connector height in mm (upstream Depth slider value, GLGizmoCut.cpp:3891-3894)
   // Measure selection (upstream GLGizmoMeasure)
   int m_measureSelectionMode = 0; ///< 0=Default point, 1=Feature selection
   OWzx::SceneRenderStore *m_sceneRenderStore = nullptr;
@@ -2969,15 +2961,9 @@ private:
   QVector3D m_gizmoScaleDragStartScale;
   int m_gizmoScaleDragSourceIndex = -1;
   int m_gizmoScaleDragVolumeIndex = -1;
-  // AdvancedCut (对齐上游 GLGizmoAdvancedCut)
-  int m_advCutAxis = 2;                  ///< 0=X, 1=Y, 2=Z
-  float m_advCutPosition = 0.0f;
-  bool m_advCutKeepBoth = true;
+  // Cut connector editing toggle (upstream GLGizmoCut3D
+  // m_connectors_editing, unified into the GizmoCut panel).
   bool m_advCutConnectors = false;
-  /// Phase 240 (GIZ-04): interactive plane tilt for the AdvancedCut plane.
-  float m_advCutRotationX = 0.0f;
-  float m_advCutRotationY = 0.0f;
-  float m_advCutRotationZ = 0.0f;
   // Phase 240 (GIZ-06): simplify three-stage preview state (upstream
   // GLGizmoSimplify m_state running/success + preview triangle count).
   bool m_simplifyPreviewRunning = false;

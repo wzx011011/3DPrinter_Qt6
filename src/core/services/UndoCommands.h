@@ -439,41 +439,6 @@ private:
   QByteArray m_meshSnapshot;
 };
 
-// ── CutCommand ────────────────────────────────────────────────────────────
-/// Records source mesh before cut and object count. On undo, restores source mesh
-/// and removes cut-result objects. On redo, re-executes the cut.
-class CutCommand : public QUndoCommand
-{
-public:
-  /// Captures source mesh snapshot and object count before the cut.
-  CutCommand(int srcObjectIndex, int axis, double position, int keepMode,
-             ProjectService *service, EditorViewModel *viewModel,
-             QUndoCommand *parent = nullptr);
-  /// RG-R4-02 (F8-e): the two upstream cut-panel switches ride the redo
-  /// re-execution; undo stays snapshot-based so they need no extra state.
-  void setCutOptions(bool placeOnCut, bool cutToParts);
-
-  /// Call after cut succeeds to record the new object index and its name.
-  void setResult(int newObjectIndex, const QString &newObjectName);
-
-  void undo() override;
-  void redo() override;
-
-private:
-  int m_srcObjectIndex;
-  int m_axis;
-  double m_position;
-  int m_keepMode;
-  bool m_placeOnCut = false;
-  bool m_cutToParts = false;
-  int m_objectCountBefore;    ///< total object count before cut
-  QByteArray m_srcMeshSnapshot;
-  // Cut result object snapshot (for re-insertion on redo)
-  QString m_newObjectName;
-  ProjectService *m_service;
-  EditorViewModel *m_viewModel;
-};
-
 // ── SimplifyCommand ───────────────────────────────────────────────────────
 /// Records object mesh before simplification. On undo, restores the original mesh.
 /// On redo, re-executes the simplify operation.

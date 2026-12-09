@@ -772,6 +772,12 @@ private slots:
   // printable toggles, resetObjectRotation / resetObjectScale, the shared
   // estimatedPrintTime label). Deterministically fails CI if any reappear.
   void section51DeadInterfacesStayAbsent();
+  // Cut unification lock (batch 1, 2026-12 audit): the retired
+  // AdvancedCut-only execution chain must stay absent from src/ -- the
+  // unified GizmoCut performCut entry is the only cut executor now. The
+  // retired enum value stays as a numeric placeholder under a different
+  // name, so the plain token scan is exact.
+  void cutUnificationRetiredSymbolsStayAbsent();
 
 private:
   QString readSource(const QString &relativePath) const;
@@ -3308,9 +3314,8 @@ void QmlUiAuditTests::rhiCutPlaneAndWipeTowerStayCppOwned()
   const int nextRender = rendererSource.indexOf(QStringLiteral("\nvoid RhiViewportRenderer::renderWipeTower"), cutRenderStart);
   const QString cutRenderBlock = rendererSource.mid(cutRenderStart, nextRender > cutRenderStart ? nextRender - cutRenderStart : 1200);
   QVERIFY2(cutRenderBlock.contains(QStringLiteral("m_gizmoMode != 5"))
-               && cutRenderBlock.contains(QStringLiteral("m_gizmoMode != 14"))
                && cutRenderBlock.contains(QStringLiteral("selectedSourceObjectIndex() < 0")),
-           "RHI cut plane render must be gated to Cut/AdvancedCut mode and selected objects");
+           "RHI cut plane render must be gated to the unified Cut mode and selected objects");
 
   QVERIFY2(preparePage.contains(QStringLiteral("cutAxis: root.editorVm ? root.editorVm.cutAxis : 2"))
                && preparePage.contains(QStringLiteral("cutPosition: root.editorVm ? root.editorVm.cutPosition : 0.0")),
@@ -3664,8 +3669,8 @@ void QmlUiAuditTests::gizmoDepthAndNotificationSourceAudit()
            "GIZ-04: RhiViewport must emit the plane-rotate signal");
   QVERIFY2(preparePage.contains(QStringLiteral("onCutPlaneDragRequested")),
            "GIZ-04: QML must route plane drags into editorVm.cutPosition");
-  QVERIFY2(preparePage.contains(QStringLiteral("cutSelectedWithRotation")),
-           "GIZ-04: the cut panel must execute through the rotated-cut path");
+  QVERIFY2(preparePage.contains(QStringLiteral("performCut")),
+           "GIZ-04: the cut panel must execute through the unified performCut entry (the rotated plane rides the same dispatch)");
   QVERIFY2(serviceHeader.contains(QStringLiteral("cutObjectWithRotation")),
            "GIZ-04: the service must perform the rotated plane cut");
 
@@ -5646,6 +5651,53 @@ void QmlUiAuditTests::section51DeadInterfacesStayAbsent()
       QVERIFY2(!content.contains(token),
                qPrintable(QStringLiteral("%1 reintroduced the deleted section 5.1 "
                                          "interface %2")
+                              .arg(path, token)));
+    }
+  }
+  QVERIFY2(checkedFiles > 300,
+           qPrintable(QStringLiteral("src scan covered too few files: %1").arg(checkedFiles)));
+}
+
+void QmlUiAuditTests::cutUnificationRetiredSymbolsStayAbsent()
+{
+  // Cut unification lock (batch 1): the retired AdvancedCut-only executor
+  // and its dedicated undo command must stay absent from every src/ source
+  // file. The sanctioned surface is the unified GizmoCut chain (EditorViewModel
+  // performCut + MeshEditService cutObjectWithGroove / cutObjectWithConnectors
+  // / cutObjectWithRotation) and the numeric enum placeholder
+  // GizmoRetiredAdvancedCut in RhiViewport.h, whose name deliberately does
+  // not contain any scanned token.
+  const QStringList forbiddenTokens = {
+      QStringLiteral("GizmoAdvancedCut"),
+      QStringLiteral("advCutSelected"),
+      QStringLiteral("CutCommand"),
+  };
+  const QStringList suffixes = {QStringLiteral(".h"), QStringLiteral(".hpp"),
+                                QStringLiteral(".cpp"), QStringLiteral(".c"),
+                                QStringLiteral(".cc"), QStringLiteral(".qml"),
+                                QStringLiteral(".js")};
+  QDirIterator it(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)).filePath(QStringLiteral("src")),
+                  QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+  int checkedFiles = 0;
+  while (it.hasNext()) {
+    const QString path = it.next();
+    bool isSource = false;
+    for (const QString &suffix : suffixes) {
+      if (path.endsWith(suffix, Qt::CaseInsensitive)) {
+        isSource = true;
+        break;
+      }
+    }
+    if (!isSource)
+      continue;
+    const QString content = readExactFile(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR))
+                                              .relativeFilePath(path));
+    if (content.isEmpty())
+      continue; // unreadable files are caught by the build itself
+    ++checkedFiles;
+    for (const QString &token : forbiddenTokens) {
+      QVERIFY2(!content.contains(token),
+               qPrintable(QStringLiteral("%1 reintroduced the retired cut symbol %2")
                               .arg(path, token)));
     }
   }

@@ -648,7 +648,7 @@ Item {
             }
         }
 
-        // AdvancedCut control panel (对齐上游 GLGizmoAdvancedCut)
+        // FaceDetector control panel follows in the Rectangle below.
 
         Rectangle {
             anchors.top: parent.top

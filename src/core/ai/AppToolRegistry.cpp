@@ -1080,8 +1080,14 @@ void AppToolRegistry::buildTools() {
                 {QStringLiteral("axis"), QStringLiteral("position")}),
       false,
       [this](const QJsonObject &args) -> AppToolResult {
-        editor_->cutSelected(args.value(QStringLiteral("axis")).toInt(0),
-                             args.value(QStringLiteral("position")).toDouble());
+        // The unified execute entry (upstream GLGizmoCut3D perform_cut):
+        // set the panel state, then dispatch through the same validated
+        // path the panel button uses.
+        editor_->setCutAxis(args.value(QStringLiteral("axis")).toInt(0));
+        editor_->setCutPosition(args.value(QStringLiteral("position")).toDouble());
+        if (!editor_->performCut())
+          return AppToolResult::failure(
+              QStringLiteral("performCut failed (one object must be selected)"));
         return AppToolResult::success({{QStringLiteral("cut"), true}});
       }});
 

@@ -74,7 +74,7 @@ bool RhiViewportRenderer::uploadCutPlaneBuffers(QRhiResourceUpdateBatch *updates
   QVector<Vertex> fillVertices;
   QVector<Vertex> outlineVertices;
   const int selectedSourceObjectIndex = m_prepareScene.selectedSourceObjectIndex();
-  if ((m_gizmoMode == 5 || m_gizmoMode == 14) && selectedSourceObjectIndex >= 0)
+  if (m_gizmoMode == 5 /*GizmoCut*/ && selectedSourceObjectIndex >= 0)
   {
     bool found = false;
     PrepareSceneData::ModelBounds selectedBounds;
@@ -653,7 +653,7 @@ void RhiViewportRenderer::renderCutPlane(QRhiCommandBuffer *cb)
 {
   if (cb == nullptr)
     return;
-  if (m_gizmoMode != 5 /*GizmoCut*/ && m_gizmoMode != 14 /*GizmoAdvancedCut*/)
+  if (m_gizmoMode != 5 /*GizmoCut*/)
     return;
   if (m_prepareScene.selectedSourceObjectIndex() < 0)
     return;

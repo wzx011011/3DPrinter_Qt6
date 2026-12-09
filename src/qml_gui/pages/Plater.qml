@@ -134,6 +134,7 @@ Item {
         paintOverlayData: root.editorVm ? root.editorVm.paintOverlayData : null
         hollowMarkerData: root.editorVm ? root.editorVm.hollowMarkerData : null
         advancedCutMarkerData: root.editorVm ? root.editorVm.advancedCutMarkerData : null
+        cutConnectorEditing: root.editorVm ? root.editorVm.advCutConnectors : false
         hintLocalRotation: root.editorVm ? root.editorVm.selectedHintLocalRotation : []
         coordinatesType: root.editorVm ? root.editorVm.coordinatesType : 0
         brushRadius: root.editorVm ? preparePage._activeBrushRadius() : 2

@@ -1515,74 +1515,127 @@ bool EditorViewModel::booleanExecute()
   return ok;
 }
 
-// ── AdvancedCut gizmo (对齐上游 GLGizmoAdvancedCut) ──
+// ── Cut connector editing (upstream GLGizmoCut3D connectors, unified into
+// the GizmoCut panel) ──────────────────────────────────────────────────────
 
-int EditorViewModel::advCutAxis() const { return m_advCutAxis; }
-void EditorViewModel::setAdvCutAxis(int a) { m_advCutAxis = a; emit cutToolChanged(); }
-float EditorViewModel::advCutPosition() const { return m_advCutPosition; }
-void EditorViewModel::setAdvCutPosition(float p) { m_advCutPosition = p; emit cutToolChanged(); }
-bool EditorViewModel::advCutKeepBoth() const { return m_advCutKeepBoth; }
-void EditorViewModel::setAdvCutKeepBoth(bool v) { m_advCutKeepBoth = v; emit cutToolChanged(); }
 bool EditorViewModel::advCutConnectors() const { return m_advCutConnectors; }
 void EditorViewModel::setAdvCutConnectors(bool v) { m_advCutConnectors = v; emit cutToolChanged(); }
-bool EditorViewModel::advCutSelected()
-{
-  if (!projectService_ || m_selectedSourceIndices.isEmpty())
-    return false;
 
-  if (m_selectedSourceIndices.size() != 1)
+// Effective tongue-and-groove parameters for performCut / canPerformCut:
+// independent groove params when set (>0), else the connectorSize-derived
+// defaults (upstream Cut::Groove; flaps angle defaults to 60 degrees).
+void EditorViewModel::effectiveGrooveParams(float *depthOut, float *widthOut,
+                                            float *flapsAngleRadOut) const
+{
+  *depthOut = m_grooveDepth > 0.f ? m_grooveDepth : m_connectorSize;
+  *widthOut = m_grooveWidth > 0.f ? m_grooveWidth : m_connectorSize * 4.0f;
+  const float flapsAngleDeg = m_grooveFlapsAngle > 0.f ? m_grooveFlapsAngle : 60.0f;
+  *flapsAngleRadOut = flapsAngleDeg * float(M_PI) / 180.0f;
+}
+
+// Unified execute gate (upstream can_perform_cut, GLGizmoCut.cpp:3422-3434):
+// exactly one selected object, no connector editing in progress, and a valid
+// groove when tongue-and-groove mode is active.
+bool EditorViewModel::canPerformCut() const
+{
+  if (!projectService_ || m_selectedSourceIndices.size() != 1)
+    return false;
+  if (m_advCutConnectors)
+    return false;
+  if (m_cutMode != 1)
+    return true;
+  float depth = 0.f, width = 0.f, flapsAngle = 0.f;
+  effectiveGrooveParams(&depth, &width, &flapsAngle);
+  // has_valid_groove: the flap widening must fit inside the groove width
+  // (GLGizmoCut.cpp:3440-3444).
+  const float flapsWidth = (flapsAngle > 0.001f)
+      ? -2.0f * depth / std::tan(flapsAngle)
+      : 0.0f;
+  return flapsWidth <= width;
+}
+
+// Unified cut execution (upstream perform_cut, GLGizmoCut.cpp:3579-3675).
+// Dispatch order mirrors upstream: groove mode first (connectors are skipped
+// there), placed connector pins next, otherwise the plane cut carrying the
+// interactive tilt when one is set.
+bool EditorViewModel::performCut()
+{
+  if (!canPerformCut())
   {
-    statusText_ = tr("切割操作仅支持选中单个对象");
+    statusText_ = m_selectedSourceIndices.isEmpty()
+                      ? tr("请先选中一个对象")
+                      : (m_selectedSourceIndices.size() != 1
+                             ? tr("切割操作仅支持选中单个对象")
+                             : tr("切割条件不满足"));
     emit stateChanged();
     return false;
   }
 
   const int srcIdx = *m_selectedSourceIndices.constBegin();
-  const int keepMode = m_advCutKeepBoth ? 0 : 1; // 0=all, 1=upper only
 
   statusText_ = tr("正在执行切割...");
   emit stateChanged();
 
-  return runCutOperation(
+  if (m_cutMode == 1)
+  {
+    // Tongue and Groove mode (upstream CutMode::cutTongueAndGroove).
+    float grooveDepth = 0.f, grooveWidth = 0.f, grooveFlapsAngle = 0.f;
+    effectiveGrooveParams(&grooveDepth, &grooveWidth, &grooveFlapsAngle);
+    const bool ok = runCutOperation(
+        [&]() -> int {
+          return projectService_->cutObjectWithGroove(
+              srcIdx, m_cutAxis, m_cutPosition, m_cutKeepMode,
+              grooveDepth, grooveWidth, grooveFlapsAngle, /*grooveAngle=*/0.0f);
+        },
+        srcIdx, m_cutKeepMode);
+    if (!ok)
+      statusText_ = tr("切割失败");
+    return ok;
+  }
+
+  if (m_advCutConnectors || advancedCutConnectorCount() > 0)
+  {
+    // Discrete connector-pin cut: materialized pins ride perform_with_plane
+    // (process_connector_cut). keepPaint follows the shared keep-painting
+    // preference (upstream reads the same preference in perform_cut,
+    // GLGizmoCut.cpp:3591).
+    const bool keepPaint =
+        QSettings(QStringLiteral("OWzx"), QStringLiteral("UI"))
+            .value(QStringLiteral("keep_painting"), false).toBool();
+    const bool ok = runCutOperation(
+        [&]() -> int {
+          return projectService_->cutObjectWithConnectors(
+              srcIdx, m_cutAxis, m_cutPosition, m_cutKeepMode, keepPaint);
+        },
+        srcIdx, m_cutKeepMode);
+    if (!ok)
+      statusText_ = tr("切割失败");
+    return ok;
+  }
+
+  // Planar cut; any non-zero tilt routes the rotated-plane path (0/0/0 keeps
+  // the axis-aligned path byte-for-byte).
+  const bool tilted = !qFuzzyIsNull(m_cutRotationX) || !qFuzzyIsNull(m_cutRotationY)
+                      || !qFuzzyIsNull(m_cutRotationZ);
+  const bool ok = runCutOperation(
       [&]() -> int {
-    if (m_cutMode == 1)
-    {
-      // Tongue and Groove mode (对齐上游 CutMode::cutTongueAndGroove).
-      // v5.12 gap-closure: use independent groove params if set (>0), else fall
-      // back to the connectorSize-derived defaults (对齐上游 Cut::Groove struct).
-      const float grooveDepth = m_grooveDepth > 0.f ? m_grooveDepth : m_connectorSize;
-      const float grooveWidth = m_grooveWidth > 0.f ? m_grooveWidth : m_connectorSize * 4.0f;
-      // grooveFlapsAngle stored in degrees from QML; convert to radians. 0 = default 60°.
-      const float grooveFlapsAngleDeg = m_grooveFlapsAngle > 0.f ? m_grooveFlapsAngle : 60.0f;
-      const float grooveFlapsAngle = grooveFlapsAngleDeg * float(M_PI) / 180.0f;
-      const float grooveAngle = 0.0f;
-
-      return projectService_->cutObjectWithGroove(
-          srcIdx, m_advCutAxis, m_advCutPosition, keepMode,
-          grooveDepth, grooveWidth, grooveFlapsAngle, grooveAngle);
-    }
-    else if (m_advCutConnectors)
-    {
-      // v5.13 gap-closure: discrete connector-pin mode（对齐上游
-      // GLGizmoAdvancedCut connectors 分支）。若有已放置连接器，先物化为负
-      // 体积再走 perform_with_plane（process_connector_cut 消费）。
-      return projectService_->cutObjectWithConnectors(
-          srcIdx, m_advCutAxis, m_advCutPosition, keepMode);
-    }
-    else
-    {
-      // Planar cut mode (对齐上游 CutMode::cutPlanar)
-      return projectService_->cutObject(srcIdx, m_advCutAxis, m_advCutPosition, keepMode);
-    }
+        if (tilted)
+        {
+          return projectService_->cutObjectWithRotation(
+              srcIdx, m_cutAxis, m_cutPosition,
+              m_cutRotationX, m_cutRotationY, m_cutRotationZ,
+              m_cutKeepMode, m_cutPlaceOnCut, m_cutToParts);
+        }
+        return projectService_->cutObject(srcIdx, m_cutAxis, m_cutPosition, m_cutKeepMode,
+                                          m_cutPlaceOnCut, m_cutToParts);
       },
-      srcIdx, keepMode);
-
-  statusText_ = tr("切割失败");
-  emit stateChanged();
-  return false;
+      srcIdx, m_cutKeepMode);
+  if (!ok)
+    statusText_ = tr("切割失败");
+  return ok;
 }
 
-// ── v5.13 gap-closure: discrete AdvancedCut connector pins ────────────────
+// ── v5.13 gap-closure: discrete cut connector pins ────────────────
 
 int EditorViewModel::advancedCutConnectorCount() const
 {
@@ -1611,38 +1664,43 @@ bool EditorViewModel::clearAdvancedCutConnectors()
   return ok;
 }
 
-bool EditorViewModel::placeAdvancedCutConnector(int pickedSourceIndex,
-                                                QVector3D rayOrigin, QVector3D rayDir)
+bool EditorViewModel::placeCutConnector(int pickedSourceIndex, QVector3D worldPlaneHit)
 {
-  // 对齐上游 GLGizmoAdvancedCut::add_connector：世界射线 → 网格表面命中 →
-  // 以 mesh-local 命中点放置连接器（Z 轴对齐当前切割轴）。复用共享的
-  // SceneRaycaster（measure/paint/hollow 同一实例）与 S4 共享变换链。
+  // Upstream add_connector (GLGizmoCut.cpp:3880-3911): the viewport has
+  // already intersected the pick ray with the real cut plane
+  // (unproject_on_cut_plane, :3694) and hands over that world hit. Convert
+  // it back to the pin's mesh-local frame through the shared S4 volume chain
+  // (the same chain the marker rebuild lifts the stored pins with).
   if (!projectService_ || pickedSourceIndex < 0 || !m_advCutConnectors)
     return false;
 
-  const VolumeRaycastResult pick = raycastObjectVolumes(
-      projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir);
-  if (!pick.hasHit)
-    return false;
-  const OWzx::SceneRaycasterHit &hit = pick.hit;
+  const Slic3r::Transform3d worldTransform =
+      volumeChainFor(loadVolumeChainSource(projectService_), pickedSourceIndex, 0);
+  const Slic3r::Vec3d meshLocal =
+      worldTransform.inverse()
+      * Slic3r::Vec3d(double(worldPlaneHit.x()), double(worldPlaneHit.y()),
+                      double(worldPlaneHit.z()));
 
-  // Pin dimensions (对齐上游 add_connector 的量纲)：radius = size/2（size 是
-  // 直径语义的滑块值），height = size × depth 比例。
+  // Pin dimensions (upstream add_connector dimensioning): radius = size / 2
+  // (the size slider is a diameter), height = the Depth slider value in mm
+  // (GLGizmoCut.cpp:3891-3894 stores the slider value directly).
   const float pinRadius = m_connectorSize * 0.5f;
-  const float pinHeight = std::max(0.5f, m_connectorSize * m_connectorDepth);
+  const float pinHeight = m_connectorDepth;
   const bool ok = projectService_->addCutConnector(
-      hit.objectIndex,
-      double(hit.meshLocalPosition.x()), double(hit.meshLocalPosition.y()),
-      double(hit.meshLocalPosition.z()),
+      pickedSourceIndex,
+      double(meshLocal.x()), double(meshLocal.y()), double(meshLocal.z()),
       pinRadius, pinHeight,
       int(m_connectorType), int(m_connectorStyle), int(m_connectorShape),
-      m_advCutAxis);
+      m_cutAxis);
   if (!ok) {
     statusText_ = projectService_->lastError();
     emit stateChanged();
     return false;
   }
   rebuildAdvancedCutConnectorMarkers();
+  // The placed-pin count and the mode-chip lock ride cutToolChanged (upstream
+  // re-renders the connector state after add_connector, GLGizmoCut.cpp:3901).
+  emit cutToolChanged();
   emit stateChanged();
   return true;
 }
@@ -1891,28 +1949,6 @@ int EditorViewModel::placeSvgAtBedPoint(const QString &svgPath, float bedX, floa
   return newIdx;
 }
 
-// Phase 240 (GIZ-04): cut execution carrying the interactive plane rotation
-// (upstream GLGizmoCut3D rotated plane -> Cut::perform_with_plane with
-// get_cut_matrix's rotated m_rotation_m, GLGizmoCut.cpp:3234-3253).
-bool EditorViewModel::cutSelectedWithRotation()
-{
-  if (!projectService_ || m_selectedSourceIndices.isEmpty())
-    return false;
-  if (m_selectedSourceIndices.size() != 1)
-  {
-    statusText_ = tr("Cut requires exactly one selected object");
-    emit stateChanged();
-    return false;
-  }
-  const int srcIdx = *m_selectedSourceIndices.constBegin();
-  return runCutOperation(
-      [&]() {
-        return projectService_->cutObjectWithRotation(srcIdx, m_cutAxis, m_cutPosition,
-                                                      m_cutRotationX, m_cutRotationY, m_cutRotationZ,
-                                                      m_cutKeepMode, m_cutPlaceOnCut, m_cutToParts);
-      },
-      srcIdx, m_cutKeepMode);
-}
 void EditorViewModel::flipCutPlane()
 {
   // 翻转切割位置到对称侧 (对齐上游 GLGizmoCut::flip_cut_plane)

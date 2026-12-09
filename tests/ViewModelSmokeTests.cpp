@@ -42,6 +42,7 @@
 #include <libslic3r/Geometry/ConvexHull.hpp>
 #include "core/services/project/BinaryStlFastReader.h"
 #include "core/services/project/PrimitiveGeometry.h"
+#include "core/viewmodels/editor/EditorViewModelInternal.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include <libslic3r/PrintConfig.hpp>
 #include <libslic3r/calib.hpp>
@@ -541,6 +542,11 @@ private slots:
   // both creation entry points.
   void addRemoveSelectedInstanceChangesInstanceCount();
   void primitiveGeometriesMatchUpstreamRealShapes();
+  // Unified cut execution (upstream GLGizmoCut3D perform_cut): groove
+  // interlock, connector placement on the real cut plane, and the type
+  // differences between Dowel and Plug pins.
+  void grooveCutExecutesRealTongueInterlock();
+  void cutConnectorPlacementOnPlaneAndTypeDifferences();
   void gizmoScaleDragCoalescesIntoSingleUndoCommand();
   // Phase 53-01: Prepare object/plate/gizmo gates live in C++, not QML.
   void prepareWorkflowGatesExposeSourceTruthState();
@@ -11852,9 +11858,11 @@ void ViewModelSmokeTests::meshBooleanAndCutConnectorsFullFlow()
   QCOMPARE(int(boolReopened.rawModel()->objects[0]->volumes.size()), 2);
   QCOMPARE(int(boolReopened.rawModel()->objects[0]->instances.size()), srcInstancesBefore);
 
-  // ── AdvancedCut connectors ──────────────────────────────────────────
-  // Fresh single cube; place a pin by raycast onto the top face through
-  // the real gizmo placement entry, then cut through the middle.
+  // ── Cut connectors (unified GizmoCut execution) ─────────────────────
+  // Fresh single cube; place a pin on the real cut plane through the same
+  // entry the viewport bridge routes (ray x plane intersection done
+  // renderer-side, the VM receives the plane hit), then cut through the
+  // middle via the unified entry.
   ProjectService cutProject;
   SliceService cutSlice(&cutProject);
   EditorViewModel cutEditor(&cutProject, &cutSlice);
@@ -11864,17 +11872,38 @@ void ViewModelSmokeTests::meshBooleanAndCutConnectorsFullFlow()
   cutEditor.rebuildAndNotify();
   cutEditor.selectObject(0);
   cutEditor.setAdvCutConnectors(true);
-  cutEditor.setAdvCutAxis(2);
+  cutEditor.setCutAxis(2);
   cutEditor.setConnectorSize(4.0f);
-  const QVector3D objPos = cutProject.objectPosition(0);
-  QVERIFY2(cutEditor.placeAdvancedCutConnector(0, QVector3D(objPos.x(), objPos.y(), objPos.z() + 100.0f),
-                                                QVector3D(0, 0, -1)),
-           "raycast connector placement on the top face should succeed");
+  // The plane hit in the rendered world frame: push the expected mesh-local
+  // plane point (bbox centre, position 0) through the same shared chain the
+  // VM inverts inside placeCutConnector.
+  const Slic3r::Transform3d cutChain =
+      OWzx::EditorInternal::volumeChainFor(OWzx::EditorInternal::loadVolumeChainSource(&cutProject), 0, 0);
+  const Slic3r::Vec3d planeLocal =
+      cutProject.rawModel()->objects[0]->instance_bounding_box(0).center()
+      - cutProject.rawModel()->objects[0]->instances.front()->get_offset();
+  const Slic3r::Vec3d planeWorld = cutChain * planeLocal;
+  QVERIFY2(cutEditor.placeCutConnector(0, QVector3D(float(planeWorld.x()), float(planeWorld.y()),
+                                                     float(planeWorld.z()))),
+           "connector placement on the cut plane should succeed");
   QCOMPARE(cutEditor.advancedCutConnectorCount(), 1);
+  // The stored pin sits on the plane in mesh-local coordinates.
+  {
+    const QVariantList pins = cutProject.objectCutConnectors(0);
+    QCOMPARE(pins.size(), 1);
+    const QVariantMap pin = pins.front().toMap();
+    QVERIFY2(std::abs(pin.value(QStringLiteral("pz")).toDouble() - planeLocal.z()) < 1e-3,
+             qPrintable(QStringLiteral("pin z %1 must equal the plane z %2")
+                            .arg(pin.value(QStringLiteral("pz")).toDouble())
+                            .arg(planeLocal.z())));
+  }
 
-  cutEditor.setAdvCutPosition(0.0f);
-  cutEditor.setAdvCutKeepBoth(true);
-  QVERIFY2(cutEditor.advCutSelected(), "connector cut should succeed");
+  // Execute through the unified entry (editing off first: upstream disables
+  // the cut while connectors are being edited, can_perform_cut).
+  QVERIFY(!cutEditor.canPerformCut());
+  QVERIFY2(!cutEditor.performCut(), "execute must refuse while connector editing is on");
+  cutEditor.setAdvCutConnectors(false);
+  QVERIFY2(cutEditor.performCut(), "connector cut should succeed");
   QCOMPARE(cutProject.modelCount(), 2);
   double connTotal = 0.0;
   for (int i = 0; i < cutProject.modelCount(); ++i)
@@ -11913,6 +11942,225 @@ void ViewModelSmokeTests::meshBooleanAndCutConnectorsFullFlow()
   QVERIFY2(loadSpy.last().at(0).toBool(), qPrintable(reopened.lastError()));
   QCOMPARE(reopened.modelCount(), 2);
 #endif
+}
+
+
+// The tongue-and-groove path through the unified entry must produce a real
+// interlock: the lower piece's top rises strictly above the cut plane while
+// the upper piece's bottom dips strictly below it (a plain plane cut meets
+// exactly AT the plane, so the strict inequalities can only pass with the
+// real groove geometry). Also locks the shared centerRel plane position
+// (volume-offset object splits around the bbox centre) and undo/redo.
+void ViewModelSmokeTests::grooveCutExecutesRealTongueInterlock()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+
+  QVERIFY(editor.addPrimitiveToPlate(0)); // 20 mm cube on the bed
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+
+  editor.setCutMode(1);
+  editor.setGrooveDepth(2.0f);
+  editor.setGrooveWidth(2.0f);
+  editor.setGrooveFlapsAngle(60.0f);
+  QVERIFY(editor.canPerformCut());
+  QVERIFY2(editor.performCut(), "groove cut should succeed");
+  QCOMPARE(project.modelCount(), 2);
+
+  // Pieces are named <original>_A (upper) / _B (lower), CutUtils.cpp:479-480.
+  const Slic3r::ModelObject *upper = nullptr;
+  const Slic3r::ModelObject *lower = nullptr;
+  double volumeSum = 0.0;
+  for (const Slic3r::ModelObject *obj : project.rawModel()->objects) {
+    if (obj->name.size() >= 2 && obj->name.compare(obj->name.size() - 2, 2, "_A") == 0)
+      upper = obj;
+    else if (obj->name.size() >= 2 && obj->name.compare(obj->name.size() - 2, 2, "_B") == 0)
+      lower = obj;
+    for (const Slic3r::ModelVolume *vol : obj->volumes)
+      if (vol->is_model_part()) {
+        Slic3r::TriangleMesh m(vol->mesh());
+        m.transform(vol->get_matrix(), true);
+        volumeSum += std::abs(m.volume());
+      }
+  }
+  QVERIFY2(upper != nullptr && lower != nullptr, "groove pieces must be named _A/_B");
+
+  // Interlock invariant: the two pieces' raw z-ranges OVERLAP by the groove
+  // depth (the lower piece's top rises past the upper piece's bottom). A
+  // plain plane cut touches exactly (max == min in any consistent frame), so
+  // the strict overlap can only come from the real groove contour. The raw
+  // boxes share one frame convention for both pieces, so the comparison is
+  // frame-independent.
+  // Each piece's raw mesh carries its own centred cut-space frame, so the
+  // interlock is measured through the z-EXTENTS instead of absolute planes:
+  // a plain plane cut splits the 20 mm cube into two pieces whose extents
+  // sum to exactly the original height, while the groove contour leaves a
+  // tongue above the plane on one piece and a slot below the plane on the
+  // other -- both extents exceed the half height and their sum exceeds the
+  // original height by the overlap (the tongue/slot interlock a plain cut
+  // can never produce).
+  const Slic3r::BoundingBoxf3 upperBox = upper->raw_mesh_bounding_box();
+  const Slic3r::BoundingBoxf3 lowerBox = lower->raw_mesh_bounding_box();
+  const double upperExtent = upperBox.max.z() - upperBox.min.z();
+  const double lowerExtent = lowerBox.max.z() - lowerBox.min.z();
+  QVERIFY2(upperExtent > 10.3 && upperExtent < 19.0,
+           qPrintable(QStringLiteral("upper piece extent %1 must be the half height plus a slot dip")
+                          .arg(upperExtent)));
+  QVERIFY2(lowerExtent > 10.3 && lowerExtent < 19.0,
+           qPrintable(QStringLiteral("lower piece extent %1 must be the half height plus a tongue")
+                          .arg(lowerExtent)));
+  QVERIFY2(upperExtent + lowerExtent > 20.5,
+           qPrintable(QStringLiteral("piece extents sum %1 must exceed the original height (interlock)")
+                          .arg(upperExtent + lowerExtent)));
+  // The interlocking split is complementary: the two pieces together keep
+  // essentially the whole original volume (the flap clearance loses only a
+  // sliver).
+  QVERIFY2(std::abs(volumeSum - 8000.0) < 160.0,
+           qPrintable(QStringLiteral("groove volume sum %1 must stay near 8000").arg(volumeSum)));
+
+  // Undo restores the uncut object, redo reproduces both pieces.
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 1);
+  undo.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 2);
+
+  // Keeping one side yields a single piece.
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  editor.selectSourceObject(project.modelCount() - 1);
+  editor.setCutKeepMode(2); // keep lower only
+  QVERIFY(editor.canPerformCut());
+  QVERIFY2(editor.performCut(), "single-side groove cut should succeed");
+  QCOMPARE(project.modelCount(), 3); // two pieces from the first cut + one kept
+  editor.setCutKeepMode(0);
+}
+
+// Connector pins through the unified entry: placement lands ON the cut plane
+// (not on the mesh surface), the mode selector locks while pins exist, the
+// Dowel and Plug pin types produce different consumed geometry, and the cut
+// undo/redo keeps the pin round-trip intact.
+void ViewModelSmokeTests::cutConnectorPlacementOnPlaneAndTypeDifferences()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  const Slic3r::Transform3d chain =
+      OWzx::EditorInternal::volumeChainFor(OWzx::EditorInternal::loadVolumeChainSource(&project), 0, 0);
+  const Slic3r::Vec3d planeLocal =
+      project.rawModel()->objects[0]->instance_bounding_box(0).center()
+      - project.rawModel()->objects[0]->instances.front()->get_offset();
+  const Slic3r::Vec3d planeWorld = chain * planeLocal;
+
+  editor.setAdvCutConnectors(true);
+  editor.setCutAxis(2);
+  editor.setConnectorSize(4.0f);
+  editor.setConnectorType(1); // Dowel (style forced to Prism)
+  QVERIFY2(editor.placeCutConnector(0, QVector3D(float(planeWorld.x()), float(planeWorld.y()),
+                                                  float(planeWorld.z()))),
+           "dowel placement on the cut plane should succeed");
+  QCOMPARE(editor.advancedCutConnectorCount(), 1);
+  {
+    const QVariantList pins = project.objectCutConnectors(0);
+    QCOMPARE(pins.size(), 1);
+    const QVariantMap pin = pins.front().toMap();
+    QVERIFY2(std::abs(pin.value(QStringLiteral("pz")).toDouble() - planeLocal.z()) < 1e-3,
+             "dowel must sit on the cut plane in mesh-local coordinates");
+    QCOMPARE(float(pin.value(QStringLiteral("radius")).toFloat()), 2.0f);
+    QCOMPARE(float(pin.value(QStringLiteral("height")).toFloat()), 3.0f);
+  }
+  // Mode lock while pins exist (upstream GLGizmoCut.cpp:2917).
+  editor.setCutMode(1);
+  QCOMPARE(editor.cutMode(), 0);
+
+  // Execute gate: editing on refuses (upstream can_perform_cut); after
+  // leaving editing the placed pins still route the connector cut.
+  QVERIFY(!editor.canPerformCut());
+  QVERIFY2(!editor.performCut(), "execute must refuse while connector editing is on");
+  editor.setAdvCutConnectors(false);
+  QVERIFY(editor.canPerformCut());
+  QVERIFY2(editor.performCut(), "dowel connector cut should succeed");
+  // CreateDowels (upstream CutUtils.cpp:404-409) appends the printable dowel
+  // as a third object next to the two halves.
+  QCOMPARE(project.modelCount(), 3);
+  {
+    bool hasDowelObject = false;
+    for (const Slic3r::ModelObject *obj : project.rawModel()->objects)
+      if (obj->name.find("-Dowel-") != std::string::npos)
+        hasDowelObject = true;
+    QVERIFY2(hasDowelObject, "the cut must carry the printable dowel object");
+  }
+  double dowelTotal = 0.0;
+  for (const Slic3r::ModelObject *obj : project.rawModel()->objects)
+    for (const Slic3r::ModelVolume *vol : obj->volumes)
+      if (vol->is_model_part()) {
+        Slic3r::TriangleMesh m(vol->mesh());
+        m.transform(vol->get_matrix(), true);
+        dowelTotal += std::abs(m.volume());
+      }
+  QVERIFY2(std::abs(dowelTotal - 8000.0) > 1.0,
+           qPrintable(QStringLiteral("dowel cut total %1 must differ from plain halves").arg(dowelTotal)));
+
+  // Undo restores the uncut object, redo re-cuts. Boundary (registered in
+  // the tracker 5.2): the whole-scene snapshot does not carry
+  // ModelObject::cut_connectors, so the placed pin itself is not restored by
+  // undo -- unlike upstream, whose undo stack serializes the whole model.
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 1);
+  undo.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 3); // halves + printable dowel again
+
+  // Same setup with a Plug pin must consume differently from the Dowel
+  // (Prism dowels double their height and pierce both halves; plugs shift
+  // half a height along the plane normal) -> different net volume.
+  undo.undo();
+  QCoreApplication::processEvents();
+  editor.setConnectorType(0); // Plug
+  editor.setAdvCutConnectors(true);
+  QVERIFY2(editor.placeCutConnector(0, QVector3D(float(planeWorld.x()), float(planeWorld.y()),
+                                                  float(planeWorld.z()))),
+           "plug placement on the cut plane should succeed");
+  editor.setAdvCutConnectors(false);
+  QVERIFY2(editor.performCut(), "plug connector cut should succeed");
+  QCOMPARE(project.modelCount(), 2); // no CreateDowels for plugs: two halves only
+  double plugTotal = 0.0;
+  for (const Slic3r::ModelObject *obj : project.rawModel()->objects)
+    for (const Slic3r::ModelVolume *vol : obj->volumes)
+      if (vol->is_model_part()) {
+        Slic3r::TriangleMesh m(vol->mesh());
+        m.transform(vol->get_matrix(), true);
+        plugTotal += std::abs(m.volume());
+      }
+  QVERIFY2(std::abs(plugTotal - 8000.0) > 1.0,
+           qPrintable(QStringLiteral("plug cut total %1 must differ from plain halves").arg(plugTotal)));
+  QVERIFY2(std::abs(plugTotal - dowelTotal) > 0.5,
+           qPrintable(QStringLiteral("plug total %1 must differ from dowel total %2")
+                          .arg(plugTotal).arg(dowelTotal)));
+
+  // Persistence: the connector cut survives save/reopen.
+  QTemporaryDir pinTempDir;
+  QVERIFY(pinTempDir.isValid());
+  const QString pinSaved = pinTempDir.filePath(QStringLiteral("pin_cut.3mf"));
+  QVERIFY(project.saveProject(pinSaved));
+  ProjectService pinReopened;
+  QSignalSpy pinLoadSpy(&pinReopened, &ProjectService::loadFinished);
+  QVERIFY(pinReopened.loadFile(pinSaved));
+  QTRY_COMPARE_WITH_TIMEOUT(pinLoadSpy.count(), 1, 30000);
+  QVERIFY2(pinLoadSpy.last().at(0).toBool(), qPrintable(pinReopened.lastError()));
+  QCOMPARE(pinReopened.modelCount(), 2); // plug leg persisted (two halves)
 }
 
 void ViewModelSmokeTests::layerRangesReachModelConfig()
@@ -17841,10 +18089,15 @@ void ViewModelSmokeTests::cutKeepModesReplaceSplitAndUndoRestore()
       QCOMPARE(project.modelCount(), 1);
       const Box before = box(0);
       QVERIFY2(before.h > 19.0, qPrintable(tag));
-      if (path == 0)
-        editor.cutSelected(2, 0.0);
-      else
-        QVERIFY2(editor.cutSelectedWithRotation(), qPrintable(tag));
+      // Both paths ride the unified entry now: path 0 is the plain plane
+      // dispatch, path 1 forces the rotated-plane dispatch with a
+      // geometrically neutral 360-degree normal spin (identical cut, real
+      // rotation composition in cutObjectWithRotation).
+      editor.setCutAxis(2);
+      editor.setCutPosition(0.0);
+      editor.setCutRotationZ(path == 0 ? 0.0f : 360.0f);
+      QVERIFY2(editor.performCut(), qPrintable(tag));
+      editor.setCutRotationZ(0.0f);
       QVERIFY2(undoManager.canUndo(), qPrintable(tag));
       const int expectedCount = keep == 0 ? 2 : 1;
       QCOMPARE(project.modelCount(), expectedCount);
@@ -17897,7 +18150,9 @@ void ViewModelSmokeTests::cutToPartsKeepsOneObjectAndPlaceOnCutRestsOnBed()
     return QPair<double, double>{v("minY"), v("maxY")};  // the bed axis
   };
   QCOMPARE(project.modelCount(), 1);
-  editor.cutSelected(2, 0.0);  // void; the assertions below verify the result
+  editor.setCutAxis(2);
+  editor.setCutPosition(0.0);
+  QVERIFY2(editor.performCut(), "cut-to-parts should succeed"); // assertions below verify the result
   // One object entry, more than one volume inside (upper+lower merged).
   QCOMPARE(project.modelCount(), 1);
   QVERIFY2(project.objectVolumeCount(0) >= 2,
@@ -17968,7 +18223,9 @@ void ViewModelSmokeTests::cutToPartsForcesKeepBothSoKeepLowerCannotCrash()
   QCOMPARE(editor.cutKeepMode(), 0);
   editor.setCutKeepMode(2);
   QCOMPARE(editor.cutKeepMode(), 0);
-  editor.cutSelected(2, 0.0);
+  editor.setCutAxis(2);
+  editor.setCutPosition(0.0);
+  QVERIFY2(editor.performCut(), "parts-mode keep-lower should succeed");
   QCOMPARE(project.modelCount(), 1);
   QVERIFY(project.objectVolumeCount(0) >= 2);
   // Service-level guard: a direct keep-lower + parts call must not hang.

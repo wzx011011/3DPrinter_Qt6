@@ -301,11 +301,13 @@ Item {
             // and BrimEars (hpp:89) still have no Qt6 gizmo mode
             // (RhiViewport.h) -- registered gap, no fabricated buttons. The
             // former separate Text button duplicated the single upstream
-            // GLGizmoEmboss; the former Qt6-only Hollow/FaceDetector/Drill/
-            // AdvancedCut buttons are non-upstream (Hollow is commented out
-            // at hpp:96) and were removed on 2026-10-09 -- their gizmo
-            // modes stay registered in RhiViewport pending an OWzx-only
-            // product decision.
+            // GLGizmoEmboss; the former Qt6-only Hollow/FaceDetector/Drill
+            // buttons are non-upstream (Hollow is commented out in the pin's
+            // GLGizmosManager.hpp) and were removed on 2026-10-09 -- their
+            // gizmo modes stay registered in RhiViewport pending an OWzx-only
+            // product decision. The retired advanced-cut mode was folded back
+            // into the single upstream-style Cut tool (groove + connector
+            // pins ride GizmoCut) with mode 14 kept as a numeric placeholder.
             GizmoToolButton { toolId: GLViewport.GizmoMove; textTip: qsTr("Move") }
             GizmoToolButton { toolId: GLViewport.GizmoRotate; textTip: qsTr("Rotate") }
             GizmoToolButton { toolId: GLViewport.GizmoScale; textTip: qsTr("Scale") }

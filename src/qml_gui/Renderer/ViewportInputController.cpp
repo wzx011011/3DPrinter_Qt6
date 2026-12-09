@@ -342,9 +342,13 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
     return;
   }
 
-  // v5.13: AdvancedCut connector-pin placement (VM guards the toggle).
-  if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoAdvancedCut) {
-    emitAdvancedCutPickIfActive(event->position(), event->modifiers());
+  // v5.13: cut connector-pin placement. Only consumes the click while the
+  // connector editing toggle is on (bridge-bound from the VM), so the plane
+  // grabbers below stay reachable otherwise (upstream keeps "Add connectors"
+  // and the plane manipulation mutually exclusive, GLGizmoCut.cpp:2938-2944).
+  if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoCut
+      && m_cutConnectorEditing) {
+    emitCutConnectorPickIfActive(event->position(), event->modifiers());
     event->accept();
     return;
   }
@@ -352,8 +356,7 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
   // Phase 240 (GIZ-04): interactive cut-plane grab. The plane body drags the
   // cut position along the axis; the border grabbers tilt the plane normal
   // (upstream GLGizmoCut3D use_grabbers, GLGizmoCut.cpp:271-345).
-  if (event->button() == Qt::LeftButton &&
-      (m_gizmoMode == GizmoCut || m_gizmoMode == GizmoAdvancedCut))
+  if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoCut)
   {
     const int grab = pickCutPlaneAt(event->position());
     if (grab != 0)
@@ -1530,16 +1533,23 @@ void RhiViewport::finishBrimRectSelect()
 }
 
 // ===========================================================================
-// v5.13: AdvancedCut connector-pin pick wiring (place connector on click)
+// v5.13: cut connector-pin pick wiring (place connector on click). The
+// placement point is the pick ray's intersection with the REAL cut plane
+// (upstream unproject_on_cut_plane, GLGizmoCut.cpp:3694) -- not the mesh
+// surface hit -- so the pin always straddles the plane that actually cuts.
 // ===========================================================================
-void RhiViewport::emitAdvancedCutPickIfActive(const QPointF &position,
-                                              Qt::KeyboardModifiers modifiers)
+void RhiViewport::emitCutConnectorPickIfActive(const QPointF &position,
+                                               Qt::KeyboardModifiers modifiers)
 {
-  // Only the AdvancedCut gizmo drives this path. The ViewModel's
-  // placeAdvancedCutConnector no-ops unless the connectors toggle is on.
-  if (m_gizmoMode != GizmoAdvancedCut)
+  // Only the unified cut gizmo with connector editing on drives this path
+  // (the press branch additionally guards m_cutConnectorEditing).
+  if (m_gizmoMode != GizmoCut || !m_cutConnectorEditing)
     return;
   Q_UNUSED(modifiers);
+
+  QVector3D planeCenter, planeNormal;
+  if (!cutPlacementPlane(planeCenter, planeNormal))
+    return;
 
   const int pickedSourceIndex = pickSourceObjectAt(position);
   if (pickedSourceIndex < 0)
@@ -1554,7 +1564,73 @@ void RhiViewport::emitAdvancedCutPickIfActive(const QPointF &position,
       viewSize,
       m_camera.projMatrix(aspect), m_camera.viewMatrix());
 
-  emit advancedCutPickRequested(rayOrigin, rayDirection, pickedSourceIndex);
+  const float denom = QVector3D::dotProduct(planeNormal, rayDirection);
+  if (qFuzzyIsNull(denom))
+    return; // ray parallel to the cut plane
+  const float t = QVector3D::dotProduct(planeNormal, planeCenter - rayOrigin) / denom;
+  if (t <= 0.f)
+    return; // plane behind the camera
+  emit cutConnectorPickRequested(rayOrigin + rayDirection * t, pickedSourceIndex);
+}
+
+// Real cut-plane frame in scene coordinates for connector placement. The
+// service cut (MeshEditService buildCutPlaneFrame) passes the plane through
+// the instance bounding-box centre offset by cutPosition along the MODEL
+// axis; the scene frame permutes the model axes (model (x,y,z) renders as
+// scene (x, z, -y)). The rendered plane quad still uses the legacy scene-axis
+// slot convention (pre-existing Phase 240 behaviour), so placement derives
+// the plane here from the model semantics instead of reusing that centre.
+bool RhiViewport::cutPlacementPlane(QVector3D &centerOut, QVector3D &normalOut) const
+{
+  const_cast<RhiViewport *>(this)->updatePickingMetadata();
+  const int selected = m_selectedSourceObjectIndex;
+  if (selected < 0)
+    return false;
+  bool found = false;
+  float minX = 0.f, minY = 0.f, minZ = 0.f, maxX = 0.f, maxY = 0.f, maxZ = 0.f;
+  for (const PrepareSceneData::ModelBatch &batch : m_pickBatches) {
+    if (batch.sourceObjectIndex != selected)
+      continue;
+    if (!found) {
+      minX = batch.bounds.minX; minY = batch.bounds.minY; minZ = batch.bounds.minZ;
+      maxX = batch.bounds.maxX; maxY = batch.bounds.maxY; maxZ = batch.bounds.maxZ;
+      found = true;
+      continue;
+    }
+    minX = std::min(minX, batch.bounds.minX);
+    minY = std::min(minY, batch.bounds.minY);
+    minZ = std::min(minZ, batch.bounds.minZ);
+    maxX = std::max(maxX, batch.bounds.maxX);
+    maxY = std::max(maxY, batch.bounds.maxY);
+    maxZ = std::max(maxZ, batch.bounds.maxZ);
+  }
+  if (!found)
+    return false;
+  // Scene bounds centre -> model frame (inverse of model (x,y,z) -> scene
+  // (x, z, -y)), shift along the model axis, then map back to scene.
+  const QVector3D sceneCenter((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f);
+  QVector3D modelCenter(sceneCenter.x(), -sceneCenter.z(), sceneCenter.y());
+  const float posOnAxis = float(m_cutPosition);
+  switch (m_cutAxis) {
+  case 0: modelCenter.setX(modelCenter.x() + posOnAxis); break;
+  case 1: modelCenter.setY(modelCenter.y() + posOnAxis); break;
+  default: modelCenter.setZ(modelCenter.z() + posOnAxis); break;
+  }
+  centerOut = QVector3D(modelCenter.x(), modelCenter.z(), -modelCenter.y());
+  // Model axis normals in scene coordinates (model Y renders as scene -Z,
+  // model Z as scene Y), tilted by the interactive plane rotation with the
+  // same world->scene axis mapping the rendered quad and grabbers use.
+  QVector3D axisScene(1.f, 0.f, 0.f);
+  if (m_cutAxis == 1)
+    axisScene = QVector3D(0.f, 0.f, -1.f);
+  else if (m_cutAxis == 2)
+    axisScene = QVector3D(0.f, 1.f, 0.f);
+  QMatrix4x4 tilt;
+  tilt.rotate(m_cutRotationX, 1.f, 0.f, 0.f);
+  tilt.rotate(m_cutRotationY, 0.f, 0.f, 1.f);
+  tilt.rotate(m_cutRotationZ, 0.f, 1.f, 0.f);
+  normalOut = tilt.mapVector(axisScene).normalized();
+  return true;
 }
 
 // ===========================================================================
@@ -1756,7 +1832,7 @@ QVector3D RhiViewport::cutPlaneCenter() const
 
 int RhiViewport::pickCutPlaneAt(const QPointF &position)
 {
-  if (m_gizmoMode != GizmoCut && m_gizmoMode != GizmoAdvancedCut)
+  if (m_gizmoMode != GizmoCut)
     return 0;
   if (m_selectedSourceObjectIndex < 0)
     return 0;

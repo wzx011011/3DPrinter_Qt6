@@ -75,6 +75,7 @@ Item {
                                 hollowMarkerData: root.editorVm ? root.editorVm.hollowMarkerData : null
                                 brimEarsMarkerData: root.editorVm ? root.editorVm.brimEarsMarkerData : null
                                 advancedCutMarkerData: root.editorVm ? root.editorVm.advancedCutMarkerData : null
+                                cutConnectorEditing: root.editorVm ? root.editorVm.advCutConnectors : false
                                 extrudersColors: root.editorVm ? root.editorVm.extrudersColors : []
                                 reverseZoom: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.reverseZoom : false
                                 zoomToMouse: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.zoomToMouse : true
@@ -190,7 +191,7 @@ Item {
                             root.editorVm.refreshHollowMarkers()
                         else if (mode === GLViewport.GizmoBrimEars)
                             root.editorVm.refreshBrimEarMarkers()
-                        else if (mode === GLViewport.GizmoAdvancedCut)
+                        else if (mode === GLViewport.GizmoCut)
                             root.editorVm.refreshAdvancedCutConnectors()
                     }
                     function onObjectPickedSource(sourceIndex) {
@@ -335,33 +336,16 @@ Item {
                         if (!root.editorVm)
                             return
                         root.editorVm.cutPosition = position
-                        if (root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoAdvancedCut)
-                            root.editorVm.advCutPosition = position
                     }
                     function onCutPlaneRotateRequested(rotationAxis, deltaDegrees) {
                         if (!root.editorVm)
                             return
-                        if (root.viewport3d && root.viewport3d.gizmoMode === GLViewport.GizmoAdvancedCut) {
-                            if (rotationAxis === 1)
-                                root.editorVm.advCutRotationX = root.editorVm.advCutRotationX + deltaDegrees
-                            else if (rotationAxis === 2)
-                                root.editorVm.advCutRotationY = root.editorVm.advCutRotationY + deltaDegrees
-                            else
-                                root.editorVm.advCutRotationZ = root.editorVm.advCutRotationZ + deltaDegrees
-                            if (rotationAxis === 1)
-                                root.editorVm.cutRotationX = root.editorVm.cutRotationX + deltaDegrees
-                            else if (rotationAxis === 2)
-                                root.editorVm.cutRotationY = root.editorVm.cutRotationY + deltaDegrees
-                            else
-                                root.editorVm.cutRotationZ = root.editorVm.cutRotationZ + deltaDegrees
-                        } else {
-                            if (rotationAxis === 1)
-                                root.editorVm.cutRotationX = root.editorVm.cutRotationX + deltaDegrees
-                            else if (rotationAxis === 2)
-                                root.editorVm.cutRotationY = root.editorVm.cutRotationY + deltaDegrees
-                            else
-                                root.editorVm.cutRotationZ = root.editorVm.cutRotationZ + deltaDegrees
-                        }
+                        if (rotationAxis === 1)
+                            root.editorVm.cutRotationX = root.editorVm.cutRotationX + deltaDegrees
+                        else if (rotationAxis === 2)
+                            root.editorVm.cutRotationY = root.editorVm.cutRotationY + deltaDegrees
+                        else
+                            root.editorVm.cutRotationZ = root.editorVm.cutRotationZ + deltaDegrees
                     }
                     function onBrimEarPickRequested(worldOrigin, worldDirection, pickedSourceIndex, modifiers) {
                         if (root.editorVm)
@@ -399,9 +383,9 @@ Item {
                         if (root.editorVm)
                             root.editorVm.placeHollowPoint(pickedSourceIndex, worldOrigin, worldDirection)
                     }
-                    function onAdvancedCutPickRequested(worldOrigin, worldDirection, pickedSourceIndex) {
+                    function onCutConnectorPickRequested(worldPlaneHit, pickedSourceIndex) {
                         if (root.editorVm)
-                            root.editorVm.placeAdvancedCutConnector(pickedSourceIndex, worldOrigin, worldDirection)
+                            root.editorVm.placeCutConnector(pickedSourceIndex, worldPlaneHit)
                     }
                 }
 

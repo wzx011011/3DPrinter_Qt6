@@ -58,6 +58,7 @@
 #include "core/viewmodels/ConfigViewModel.h"
 #include "core/viewmodels/PreviewViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
+#include "core/viewmodels/editor/EditorViewModelInternal.h"
 #include "core/viewmodels/ProjectViewModel.h"
 #include "core/services/PresetService.h"
 #include "core/model/ConfigOptionModel.h"
@@ -230,6 +231,11 @@ private slots:
   void speedDialSpaceRouting();
   void objectLayerRangeEditing();
   void assemblyViewDragBehavior();
+  // Unified cut panel (upstream GLGizmoCut3D): groove mode shows the groove
+  // rows and hides the connector rows, the execute button rides the single
+  // performCut entry gated by canPerformCut, and placed connector pins lock
+  // the mode selector until cleared.
+  void cutPanelUnifiedExecuteAndGating();
   void newProjectPresetGuardFlow();
   void saveAsBatchRollbackOnSecondTierFailure();
   void newProjectPresetRememberReplay();
@@ -1501,6 +1507,206 @@ void QmlInteractiveUiTests::objectLayerRangeEditing()
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
+
+
+// Drive the real PrepareCutPanels surface: mode chips, groove/connector row
+// gating, the mode lock with placed pins, and the unified execute entry.
+void QmlInteractiveUiTests::cutPanelUnifiedExecuteAndGating()
+{
+  const char *harness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: root
+        required property QtObject editorVm
+        property QtObject viewportMock: QtObject { property int gizmoMode: 5 }
+        width: 900; height: 640
+        PrepareCutPanels {
+            anchors.fill: parent
+            editorVm: root.editorVm
+            viewport3d: root.viewportMock
+            gizmoPanelTopOffset: 0
+        }
+    }
+  )QML";
+
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+
+  QQmlComponent comp(engine_);
+  comp.setData(QByteArray(harness), QUrl(QStringLiteral("qrc:/qml/OWzx/panels/prepare/CutPanelHarness.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QQuickWindow win;
+  win.resize(900, 640);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"editorVm", QVariant::fromValue<QObject *>(&editor)}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  auto *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win.contentItem());
+  obj->setParent(&win);
+  obj.release();
+  win.show();
+  QTest::qWaitForWindowExposed(&win);
+  QCoreApplication::processEvents();
+  for (int pump = 0; pump < 8; ++pump) {
+    (void)win.grabWindow();
+    QCoreApplication::processEvents();
+    QTest::qWait(50);
+  }
+
+  const auto allItems = [&]() {
+    QList<QQuickItem *> out;
+    const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+      out.append(item);
+      for (QQuickItem *child : item->childItems())
+        walk(child);
+    };
+    walk(page);
+    return out;
+  };
+  const auto visibleTexts = [&]() {
+    QStringList texts;
+    for (QQuickItem *it : allItems())
+      if (it->isVisible() && std::strstr(it->metaObject()->className(), "Text") != nullptr)
+        texts << it->property("text").toString();
+    return texts;
+  };
+  const auto findButton = [&](const QString &text) -> QQuickItem * {
+    for (QQuickItem *it : allItems())
+      if (it->isVisible() && it->property("text").toString() == text
+          && std::strstr(it->metaObject()->className(), "Button") != nullptr)
+        return it;
+    return nullptr;
+  };
+  const auto clickCenter = [&](QQuickItem *item) {
+    const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+    QTest::mouseClick(&win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+  };
+
+  // Planar mode, no pins: connector rows hidden, groove rows hidden, the pin
+  // switch row visible.
+  QCOMPARE(editor.cutMode(), 0);
+  QVERIFY(!visibleTexts().contains(QStringLiteral("\u69fd\u6df1:")));      // groove depth label
+  QVERIFY(!visibleTexts().contains(QStringLiteral("\u7c7b\u578b:")));      // connector type label
+
+  // Groove mode: groove rows appear, connector rows stay hidden.
+  QQuickItem *grooveChip = findButton(QStringLiteral("\u820c\u69fd\u6a21\u5f0f")); // groove mode chip
+  QVERIFY2(grooveChip != nullptr, "groove mode chip must be visible in planar mode");
+  clickCenter(grooveChip);
+  QCOMPARE(editor.cutMode(), 1);
+  QVERIFY(visibleTexts().contains(QStringLiteral("\u69fd\u6df1:")));      // groove depth label
+  QVERIFY(visibleTexts().contains(QStringLiteral("\u69fd\u5bbd:")));      // groove width label
+  QVERIFY(visibleTexts().contains(QStringLiteral("\u7ffc\u89d2:")));      // groove flaps angle label
+  QVERIFY(!visibleTexts().contains(QStringLiteral("\u7c7b\u578b:")));     // connector type label
+
+  // Execute the groove cut through the unified entry.
+  editor.setGrooveDepth(2.0f);
+  editor.setGrooveWidth(2.0f);
+  editor.setGrooveFlapsAngle(60.0f);
+  QVERIFY(editor.canPerformCut());
+  QQuickItem *execute = findButton(QStringLiteral("\u6267\u884c\u5207\u5272")); // execute chip
+  QVERIFY2(execute != nullptr, "execute button must be visible");
+  QVERIFY(execute->isEnabled());
+  clickCenter(execute);
+  QCOMPARE(project.modelCount(), 2);
+
+  // Phase 2: planar mode with connector pins. A fresh harness/project keeps
+  // the piece-selection side effects of the cut out of the picture.
+  ProjectService project2;
+  SliceService slice2(&project2);
+  EditorViewModel editor2(&project2, &slice2);
+  QVERIFY(project2.addPrimitiveToPlate(0) >= 0);
+  editor2.rebuildAndNotify();
+  editor2.selectObject(0);
+  editor2.setAdvCutConnectors(true);
+
+  QQmlComponent comp2(engine_);
+  comp2.setData(QByteArray(harness), QUrl(QStringLiteral("qrc:/qml/OWzx/panels/prepare/CutPanelHarness.qml")));
+  QVERIFY2(!comp2.isError(), qPrintable(comp2.errorString()));
+  QQuickWindow win2;
+  win2.resize(900, 640);
+  std::unique_ptr<QObject> obj2(comp2.createWithInitialProperties(
+      QVariantMap{{"editorVm", QVariant::fromValue<QObject *>(&editor2)}}));
+  QVERIFY2(obj2, qPrintable(comp2.errorString()));
+  auto *page2 = qobject_cast<QQuickItem *>(obj2.get());
+  QVERIFY(page2 != nullptr);
+  page2->setParentItem(win2.contentItem());
+  obj2->setParent(&win2);
+  obj2.release();
+  win2.show();
+  QTest::qWaitForWindowExposed(&win2);
+  QCoreApplication::processEvents();
+  for (int pump = 0; pump < 8; ++pump) {
+    (void)win2.grabWindow();
+    QCoreApplication::processEvents();
+    QTest::qWait(50);
+  }
+  const auto allItems2 = [&]() {
+    QList<QQuickItem *> out;
+    const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+      out.append(item);
+      for (QQuickItem *child : item->childItems())
+        walk(child);
+    };
+    walk(page2);
+    return out;
+  };
+  const auto visibleTexts2 = [&]() {
+    QStringList texts;
+    for (QQuickItem *it : allItems2())
+      if (it->isVisible() && std::strstr(it->metaObject()->className(), "Text") != nullptr)
+        texts << it->property("text").toString();
+    return texts;
+  };
+  const auto findButton2 = [&](const QString &text) -> QQuickItem * {
+    for (QQuickItem *it : allItems2())
+      if (it->isVisible() && it->property("text").toString() == text
+          && std::strstr(it->metaObject()->className(), "Button") != nullptr)
+        return it;
+    return nullptr;
+  };
+  const auto clickCenter2 = [&](QQuickItem *item) {
+    const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+    QTest::mouseClick(&win2, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+  };
+
+  // Connector rows visible while the pin switch is on (planar mode).
+  QVERIFY(visibleTexts2().contains(QStringLiteral("\u7c7b\u578b:")));     // connector type label
+  QVERIFY(!visibleTexts2().contains(QStringLiteral("\u69fd\u6df1:")));    // groove depth label
+
+  // Place a pin on the cut plane through the bridge-routed entry, then check
+  // the count readout and the mode lock.
+  const Slic3r::Transform3d chain =
+      OWzx::EditorInternal::volumeChainFor(OWzx::EditorInternal::loadVolumeChainSource(&project2), 0, 0);
+  const Slic3r::Vec3d planeLocal =
+      project2.rawModel()->objects[0]->instance_bounding_box(0).center()
+      - project2.rawModel()->objects[0]->instances.front()->get_offset();
+  const Slic3r::Vec3d planeWorld = chain * planeLocal;
+  QVERIFY2(editor2.placeCutConnector(0, QVector3D(float(planeWorld.x()), float(planeWorld.y()),
+                                                   float(planeWorld.z()))),
+           "connector placement on the cut plane should succeed");
+  QCOMPARE(editor2.advancedCutConnectorCount(), 1);
+  QVERIFY(visibleTexts2().join(QLatin1Char(' ')).contains(QStringLiteral("\u5df2\u653e 1"))); // "placed 1" count readout
+  QQuickItem *grooveChip2 = findButton2(QStringLiteral("\u820c\u69fd\u6a21\u5f0f"));
+  QVERIFY2(grooveChip2 != nullptr, "groove chip must exist in planar mode");
+  QVERIFY2(!grooveChip2->isEnabled(), "mode chips must be locked while pins exist");
+
+  // Execute refuses while editing is on, then runs through the unified entry.
+  QQuickItem *execute2 = findButton2(QStringLiteral("\u6267\u884c\u5207\u5272"));
+  QVERIFY2(execute2 != nullptr, "execute button must be visible");
+  QVERIFY2(!execute2->isEnabled(), "execute must be gated while connector editing is on");
+  editor2.setAdvCutConnectors(false);
+  QVERIFY2(execute2->isEnabled(), "execute re-enables after leaving connector editing");
+  clickCenter2(execute2);
+  QCOMPARE(project2.modelCount(), 2);
+}
 
 void QmlInteractiveUiTests::assemblyViewDragBehavior()
 {

@@ -709,8 +709,8 @@ public:
   /// Returns the index of the new object created (≥0 on success, -1 on failure)
   Q_INVOKABLE int cutObjectWithGroove(int objectIndex, int axis, double position, int keepMode,
                                        float grooveDepth, float grooveWidth, float grooveFlapsAngle, float grooveAngle);
-  /// ── v5.13 gap-closure: discrete AdvancedCut connector pins（对齐上游
-  /// GLGizmoAdvancedCut 的 connector 系统）──
+  /// ── v5.13 gap-closure: discrete cut connector pins (upstream GLGizmoCut3D
+  /// connector system) ──
   /// 连接器存在 ModelObject::cut_connectors（mesh-local pos + 轴向旋转）。
   /// applyCutConnectorsInModel 把它们物化为 NEGATIVE_VOLUME（cut_info 置位），
   /// cutObjectWithConnectors 走 Cut::perform_with_plane（内部
@@ -726,12 +726,20 @@ public:
                                    float radius, float height,
                                    int type, int style, int shape, int axis);
   Q_INVOKABLE bool clearCutConnectors(int objectIndex);
-  /// 上游 GLGizmoCut3D::apply_cut_connectors 的移植：把 cut_connectors 物化为
-  /// 带 cut_info 的负体积。返回物化数量（0=无连接器/失败）。
-  int applyCutConnectorsInModel(int objectIndex);
+  /// Upstream apply_cut_connectors port plus the apply_connectors_in_model
+  /// pre-processing (GLGizmoCut.cpp:3479-3501): pins are re-oriented onto the
+  /// cut plane (planeRotation), Dowel+Prism doubles the height and counts
+  /// into dowelsCount, other types shift half a height along the plane
+  /// normal. Materializes the pins as cut_info negative volumes; returns the
+  /// materialized count (0 = no connectors / failure).
+  int applyCutConnectorsInModel(int objectIndex, const Slic3r::Transform3d &planeRotation,
+                                int &dowelsCount);
   /// 走 Cut::perform_with_plane 的平面切（与 cutObject 的裸 cut_mesh 不同，
-  /// 该路径消费连接器体积）。返回新对象索引（≥0 成功）。
-  Q_INVOKABLE int cutObjectWithConnectors(int objectIndex, int axis, double position, int keepMode);
+  /// 该路径消费连接器体积）。keepPaint rides the engine KeepPaint attribute
+  /// (upstream reads the keep_painting preference, GLGizmoCut.cpp:3591).
+  /// Returns the new object index (>=0 on success).
+  Q_INVOKABLE int cutObjectWithConnectors(int objectIndex, int axis, double position,
+                                          int keepMode, bool keepPaint = false);
   /// Phase 240 (GIZ-04): plane cut with an interactively rotated cut plane
   /// (upstream GLGizmoCut3D get_cut_matrix, GLGizmoCut.cpp:3234-3253: the
   /// matrix is translation(cut_center_offset) * m_rotation_m). rotX/rotY/

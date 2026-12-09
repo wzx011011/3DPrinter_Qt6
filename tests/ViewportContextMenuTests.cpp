@@ -24,6 +24,17 @@ namespace
   }
 
   template <typename Viewport>
+  void sendLeftClick(Viewport &viewport, const QPointF &position)
+  {
+    QMouseEvent press(QEvent::MouseButtonPress, position, position,
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&viewport, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, position, position,
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&viewport, &release);
+  }
+
+  template <typename Viewport>
   void sendRightDrag(Viewport &viewport, const QPointF &start, const QPointF &end)
   {
     QMouseEvent press(QEvent::MouseButtonPress, start, start,
@@ -118,6 +129,7 @@ private slots:
   void rhiExposesContextSignal();
   void selectedOutlinePropertyNotifiesAndRetainsState();
   void directRightClickClassificationMatchesRhiViewport();
+  void cutConnectorPickIntersectsWithTheRealCutPlane();
   void dragToolLayerAndWipeSuppressContextRequests();
   void perModeCameraRigIsolatesPreparePreviewAndAssemble();
 };
@@ -173,6 +185,45 @@ void ViewportContextMenuTests::directRightClickClassificationMatchesRhiViewport(
   rhi.setGizmoMode(RhiViewport::GizmoMove);
   verifyMenuRequest(rhi, center, int(ViewportContextTarget::Plate));
   verifyMenuRequest(rhi, outside, int(ViewportContextTarget::Empty));
+}
+
+
+// Connector placement in the unified cut mode must intersect the REAL cut
+// plane (model-frame plane through the bounds centre + cutPosition), not the
+// mesh surface: a click whose ray crosses the plane high above the ground
+// triangle must report the plane hit (scene y == plane height) while the
+// legacy mesh-surface placement would have reported y ~= 0.
+void ViewportContextMenuTests::cutConnectorPickIntersectsWithTheRealCutPlane()
+{
+  RhiViewport rhi;
+  configureViewport(rhi, true);
+  rhi.setSelectedSourceObjectIndex(7);
+  rhi.setGizmoMode(RhiViewport::GizmoCut);
+  rhi.setCutAxis(2);
+  rhi.setCutPosition(20.0f);
+  rhi.setCutConnectorEditing(true);
+
+  // Click on the projection of an on-mesh point (inside the ground triangle,
+  // scene y = 0): the camera sits above, so the ray crosses the cut plane at
+  // scene y = 20 well before reaching the mesh.
+  const QPointF click = rhi.projectWorldToScreen(0.0f, 0.0f, -20.0f);
+  QVERIFY2(click.x() > 0.0 && click.y() > 0.0, "mesh point must project into the viewport");
+  QSignalSpy spy(&rhi, &RhiViewport::cutConnectorPickRequested);
+  sendLeftClick(rhi, click);
+  QCOMPARE(spy.count(), 1);
+  const QList<QVariant> arguments = spy.takeFirst();
+  const QVector3D planeHit = arguments.at(0).value<QVector3D>();
+  QCOMPARE(arguments.at(1).toInt(), 7);
+  QVERIFY2(qAbs(planeHit.y() - 20.0f) < 0.5f,
+           qPrintable(QStringLiteral("plane hit y %1 must sit on the cut plane y=20")
+                          .arg(planeHit.y())));
+
+  // Without the editing toggle the click must not emit (plane grabbing owns
+  // the gesture instead).
+  rhi.setCutConnectorEditing(false);
+  QSignalSpy quietSpy(&rhi, &RhiViewport::cutConnectorPickRequested);
+  sendLeftClick(rhi, click);
+  QCOMPARE(quietSpy.count(), 0);
 }
 
 void ViewportContextMenuTests::dragToolLayerAndWipeSuppressContextRequests()

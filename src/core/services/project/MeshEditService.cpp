@@ -164,6 +164,40 @@ Slic3r::ModelObjectCutAttributes planeCutAttributes(int keepMode, bool placeOnCu
          Slic3r::only_if(placeOnCut && (keepMode == 0 || keepMode == 1), MCA::PlaceOnCutUpper) |
          Slic3r::only_if(placeOnCut && (keepMode == 0 || keepMode == 2), MCA::PlaceOnCutLower);
 }
+// Offset of the instance bounding-box centre from the instance origin, the
+// frame every cut plane position is expressed in (upstream get_cut_matrix
+// subtracts the same centre, GLGizmoCut.cpp:3234-3253). Without it a plane
+// through "0" grazes the bottom face of objects whose volumes carry an
+// offset instead of passing through the middle.
+Slic3r::Vec3d cutCenterRel(const Slic3r::ModelObject *obj)
+{
+  return obj->instance_bounding_box(0).center() - obj->instances.front()->get_offset();
+}
+// Shared cut-plane frame for every cut path (plain, rotated, groove,
+// connectors): rotation aligns the cut axis with +Z, cut_matrix =
+// translation(centerRel + position along the axis) * rotation. Upstream
+// composes the same product in get_cut_matrix (GLGizmoCut.cpp:3234-3253).
+void buildCutPlaneFrame(int axis, double position, const Slic3r::Vec3d &centerRel,
+                        Slic3r::Transform3d &rotation_m, Slic3r::Transform3d &cut_matrix)
+{
+  rotation_m = Slic3r::Transform3d::Identity();
+  Slic3r::Vec3d cut_translation = Slic3r::Vec3d::Zero();
+  if (axis == 0)
+  {
+    rotation_m = Eigen::AngleAxisd(-M_PI / 2.0, Slic3r::Vec3d::UnitY()) * Slic3r::Transform3d::Identity();
+    cut_translation = Slic3r::Vec3d(centerRel.x() + position, 0.0, 0.0);
+  }
+  else if (axis == 1)
+  {
+    rotation_m = Eigen::AngleAxisd(M_PI / 2.0, Slic3r::Vec3d::UnitX()) * Slic3r::Transform3d::Identity();
+    cut_translation = Slic3r::Vec3d(0.0, centerRel.y() + position, 0.0);
+  }
+  else
+  {
+    cut_translation = Slic3r::Vec3d(0.0, 0.0, centerRel.z() + position);
+  }
+  cut_matrix = Eigen::Translation3d(cut_translation) * rotation_m;
+}
 // Plater::apply_cut_object_to_model for the in-place object list: the cut
 // results are appended as NEW objects (placed side by side so the pieces do
 // not overlap, each resting on the bed, on the plate that held the cut
@@ -265,51 +299,22 @@ int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double positi
 
   try
   {
-    // Build the cut_matrix: translation to cut plane position + rotation aligning cut axis with Z
-    // The Cut class expects a transform that maps the model into a space where the cut
-    // happens at z=0 in the XY plane.
-    // For groove cut: cut_matrix = translation(position along cut axis) * rotation(axis->Z)
-    // rotation_m (second param to perform_with_groove) is just the rotation part.
-
-    using Vec3d = Eigen::Matrix<double, 3, 1, Eigen::DontAlign>;
-
-    // Build rotation: align the cut axis with Z
-    Slic3r::Transform3d rotation_m = Slic3r::Transform3d::Identity();
-    Vec3d cut_translation = Vec3d::Zero();
-
-    if (axis == 0)
-    {
-      // X axis: rotate Y by -90 degrees so X->Z
-      rotation_m = Eigen::AngleAxisd(-M_PI / 2.0, Vec3d::UnitY()) * Slic3r::Transform3d::Identity();
-      cut_translation = Vec3d(position, 0.0, 0.0);
-    }
-    else if (axis == 1)
-    {
-      // Y axis: rotate X by +90 degrees so Y->Z
-      rotation_m = Eigen::AngleAxisd(M_PI / 2.0, Vec3d::UnitX()) * Slic3r::Transform3d::Identity();
-      cut_translation = Vec3d(0.0, position, 0.0);
-    }
-    else
-    {
-      // Z axis: no rotation needed, cut at z=position
-      rotation_m = Slic3r::Transform3d::Identity();
-      cut_translation = Vec3d(0.0, 0.0, position);
-    }
-
-    // cut_matrix = translation to cut position * rotation (aligns cut axis with Z)
-    // This follows upstream: get_cut_matrix() = translation_transform(cut_center_offset) * m_rotation_m
+    // Shared cut-plane frame: the groove plane rides the same centerRel +
+    // position semantics as the plane/rotated/connector paths (upstream
+    // get_cut_matrix, GLGizmoCut.cpp:3234-3253); rotation_m is also the
+    // rotation argument of perform_with_groove.
+    Slic3r::Transform3d rotation_m;
     Slic3r::Transform3d cut_matrix;
-    cut_matrix = Eigen::Translation3d(cut_translation) * rotation_m;
+    buildCutPlaneFrame(axis, position, cutCenterRel(obj), rotation_m, cut_matrix);
 
-    // Build attributes based on keepMode: 0=all, 1=upper, 2=lower
-    // Follow upstream pattern: only_if(condition, enum) to build bitmask
-    using MCA = Slic3r::ModelObjectCutAttribute;
-    Slic3r::ModelObjectCutAttributes attributes =
-        Slic3r::only_if(keepMode == 0 || keepMode == 1, MCA::KeepUpper) |
-        Slic3r::only_if(keepMode == 0 || keepMode == 2, MCA::KeepLower) |
-        MCA::KeepAsParts;
+    // Same attribute construction as the plane paths. The former hardwired
+    // KeepAsParts here was dead weight: perform_with_groove only honours its
+    // own keep_as_parts parameter (CutUtils.cpp:568-573), never the
+    // attribute, and a groove is a tongue interlock, not a "cut to parts".
+    const Slic3r::ModelObjectCutAttributes attributes =
+        planeCutAttributes(keepMode, /*placeOnCut=*/false, /*cutAsParts=*/false);
 
-    // Build Groove struct (对齐上游 Cut::Groove)
+    // Build Groove struct (upstream Cut::Groove)
     Slic3r::Cut::Groove groove;
     groove.depth = grooveDepth;
     groove.width = grooveWidth;
@@ -323,7 +328,7 @@ int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double positi
     groove.width_tolerance = 0.1f;
 
     // Validate groove: flaps_width must not exceed groove.width
-    // (对齐上游 has_valid_groove check)
+    // (upstream has_valid_groove check, GLGizmoCut.cpp:3440-3444)
     const float flaps_width = (grooveFlapsAngle > 0.001f)
         ? -2.0f * grooveDepth / std::tan(grooveFlapsAngle)
         : 0.0f;
@@ -331,13 +336,14 @@ int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double positi
     {
       qDebug() << "cutObjectWithGroove: invalid groove - flaps_width" << flaps_width
                << "> groove.width" << grooveWidth;
+      lastError_ = tr("Invalid groove: flaps width exceeds groove width");
       return -1;
     }
 
     // Use instance 0 (single instance model)
     const int instance_idx = 0;
 
-    // Perform the groove cut (对齐上游 perform_cut → cut.perform_with_groove).
+    // Perform the groove cut (upstream perform_cut -> cut.perform_with_groove).
     // 8b93cc5df: perform_with_groove gained groove_count/groove_gap/m_radius
     // (upstream GLGizmoCut.cpp:2562). A single centered groove reproduces the
     // previous single-groove behaviour (gap is unused at count==1); the
@@ -351,17 +357,30 @@ int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double positi
         objectRadius, /*keep_as_parts=*/false);
 
     if (new_objects.empty())
+    {
+      lastError_ = tr("Cut produced no geometry");
       return -1;
+    }
 
     // Same result handling as the plane cut (new objects + delete original).
     const int newObjectIdx = replaceObjectWithCutResults(*this, objectIndex, new_objects);
-    if (newObjectIdx >= 0)
-      syncTransformsFromModel();
+    if (newObjectIdx < 0)
+    {
+      if (lastError_.isEmpty())
+        lastError_ = tr("Cut produced no geometry");
+      return -1;
+    }
+    syncTransformsFromModel();
+    lastError_.clear();
+    emit projectChanged();
+    if (m_plateList)
+      emit plateDataLoaded(m_plateList->plateCount());
     return newObjectIdx;
   }
   catch (const std::exception &e)
   {
     qDebug() << "cutObjectWithGroove failed for object" << objectIndex << ":" << e.what();
+    lastError_ = QString::fromLatin1(e.what());
     return -1;
   }
 }
@@ -1004,11 +1023,12 @@ bool ProjectService::subdivideObject(int objectIndex, int volumeIndex)
 }
 
 
-// ── v5.13 gap-closure: discrete AdvancedCut connector pins ─────────────────
-// 对齐上游 GLGizmoAdvancedCut 的 connector 系统。上游的网格生成器
-// apply_cut_connectors 位于 GUI 层（不参与编译），此处是其移植：
-// cut_connectors（CutConnector 列表）→ NEGATIVE_VOLUME（cut_info 置位）→
-// Cut::perform_with_plane 内部 process_connector_cut 消费（两半各生成孔/凸台）。
+// ── v5.13 gap-closure: discrete cut connector pins ──────────────────────
+// Upstream GLGizmoCut3D connector system port. The GUI-side generators
+// (apply_cut_connectors) live in the upstream GUI layer; this is the port:
+// cut_connectors (CutConnector list) -> NEGATIVE_VOLUME (cut_info set) ->
+// consumed inside Cut::perform_with_plane process_connector_cut (hole/boss
+// on both halves).
 
 int ProjectService::objectCutConnectorCount(int objectIndex) const
 {
@@ -1093,8 +1113,11 @@ bool ProjectService::clearCutConnectors(int objectIndex)
   return true;
 }
 
-int ProjectService::applyCutConnectorsInModel(int objectIndex)
+int ProjectService::applyCutConnectorsInModel(int objectIndex,
+                                              const Slic3r::Transform3d &planeRotation,
+                                              int &dowelsCount)
 {
+  dowelsCount = 0;
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
     lastError_ = tr("Invalid connector target");
@@ -1105,10 +1128,27 @@ int ProjectService::applyCutConnectorsInModel(int objectIndex)
     return 0;
   try {
     using Slic3r::CutConnectorShape;
+    // Upstream pre-processing (GLGizmoCut.cpp apply_connectors_in_model
+    // :3479-3501): every pin is re-oriented onto the cut plane; Dowel pins
+    // count toward CreateDowels (Prism dowels double their height so the
+    // boss pierces both halves), every other type shifts half a height along
+    // the plane normal so the pin body straddles the plane.
+    const Slic3r::Vec3d cutNormal = (planeRotation * Slic3r::Vec3d::UnitZ()).normalized();
+    for (Slic3r::CutConnector &connector : obj->cut_connectors) {
+      connector.rotation_m = planeRotation;
+      if (connector.attribs.type == Slic3r::CutConnectorType::Dowel) {
+        if (connector.attribs.style == Slic3r::CutConnectorStyle::Prism)
+          connector.height *= 2.0f;
+        ++dowelsCount;
+      } else {
+        connector.pos += cutNormal * (0.5 * double(connector.height));
+      }
+    }
+
     int applied = 0;
     for (const Slic3r::CutConnector &connector : obj->cut_connectors) {
-      // 对齐上游 GLGizmoCut3D::get_connector_mesh：按 shape 取 sectorCount，
-      // 按 type/style 选 its_make_* 原型网格（单位 1x1，后经 scale 变换）。
+      // Upstream get_connector_mesh: sectorCount from the shape, prototype
+      // mesh from type/style (unit 1x1, scaled by the transform below).
       int sectorCount = 1;
       switch (connector.attribs.shape) {
       case CutConnectorShape::Triangle: sectorCount = 3; break;
@@ -1129,7 +1169,7 @@ int ProjectService::applyCutConnectorsInModel(int objectIndex)
           std::move(mesh), Slic3r::ModelVolumeType::NEGATIVE_VOLUME);
       if (!vol)
         continue;
-      // 对齐上游变换：translation * rotation_m * rotZ(-z_angle) * scale(r,r,h)
+      // Upstream transform: translation * rotation_m * rotZ(-z_angle) * scale(r,r,h)
       vol->set_transformation(
           Slic3r::Geometry::translation_transform(connector.pos)
           * connector.rotation_m
@@ -1150,7 +1190,8 @@ int ProjectService::applyCutConnectorsInModel(int objectIndex)
   }
 }
 
-int ProjectService::cutObjectWithConnectors(int objectIndex, int axis, double position, int keepMode)
+int ProjectService::cutObjectWithConnectors(int objectIndex, int axis, double position,
+                                            int keepMode, bool keepPaint)
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
@@ -1159,41 +1200,41 @@ int ProjectService::cutObjectWithConnectors(int objectIndex, int axis, double po
   }
   Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
   try {
-    // 先物化连接器（若有）。物化后的 NEGATIVE_VOLUME 由 perform_with_plane
-    // 内部 process_connector_cut 消费。
-    if (!obj->cut_connectors.empty())
-      applyCutConnectorsInModel(objectIndex);
+    // Shared cut-plane frame (identical to the plane/rotated/groove paths).
+    Slic3r::Transform3d rotation_m;
+    Slic3r::Transform3d cut_matrix;
+    buildCutPlaneFrame(axis, position, cutCenterRel(obj), rotation_m, cut_matrix);
 
-    // cut_matrix 构造与 cutObjectWithGroove 相同（axis → Z 对齐旋转 + 平移）。
-    Slic3r::Transform3d rotation_m = Slic3r::Transform3d::Identity();
-    Slic3r::Vec3d cut_translation = Slic3r::Vec3d::Zero();
-    // The gizmo position is the offset from the object's bounding-box centre
-    // (0.0 mm = through the middle, the panel default). Cut interprets the
-    // plane relative to the instance origin, which is not the centre of the
-    // mesh for objects whose volume carries an offset (a plane through the
-    // origin then just grazed the bottom face and produced no lower part).
-    const Slic3r::Vec3d centerRel =
-        obj->instance_bounding_box(0).center() - obj->instances.front()->get_offset();
-    if (axis == 0) {
-      rotation_m = Eigen::AngleAxisd(-M_PI / 2.0, Slic3r::Vec3d::UnitY()) * Slic3r::Transform3d::Identity();
-      cut_translation = Slic3r::Vec3d(centerRel.x() + position, 0.0, 0.0);
-    } else if (axis == 1) {
-      rotation_m = Eigen::AngleAxisd(M_PI / 2.0, Slic3r::Vec3d::UnitX()) * Slic3r::Transform3d::Identity();
-      cut_translation = Slic3r::Vec3d(0.0, centerRel.y() + position, 0.0);
-    } else {
-      cut_translation = Slic3r::Vec3d(0.0, 0.0, centerRel.z() + position);
-    }
-    Slic3r::Transform3d cut_matrix = Eigen::Translation3d(cut_translation) * rotation_m;
+    // Materialize the placed pins first (if any). The resulting
+    // NEGATIVE_VOLUMEs are consumed inside perform_with_plane
+    // (process_connector_cut). Upstream apply_connectors_in_model skips the
+    // pins in tongue-and-groove mode; the unified dispatch never routes
+    // groove cuts here, which is the same guarantee expressed structurally.
+    const bool hasConnectors = !obj->cut_connectors.empty();
+    int dowelsCount = 0;
+    if (hasConnectors)
+      applyCutConnectorsInModel(objectIndex, rotation_m, dowelsCount);
 
-    // Connector path: the place-on-cut / to-parts switches ride the
-    // plain-cut chain only (the connector panel keeps its own flow).
+    // Upstream perform_cut attribute construction (GLGizmoCut.cpp:3592-3601):
+    // with connectors present both halves are forced to survive and
+    // "cut to parts" is dropped; CreateDowels rides when any Dowel pin was
+    // materialized and KeepPaint follows the keep-painting preference.
+    // A cut plane with pins cannot merge into one part: the connector holes
+    // must pair across two separate halves.
     const Slic3r::ModelObjectCutAttributes attributes =
-        planeCutAttributes(keepMode, false, false);
+        planeCutAttributes(hasConnectors ? 0 : keepMode, /*placeOnCut=*/false,
+                           /*cutAsParts=*/false)
+        | Slic3r::only_if(dowelsCount > 0, Slic3r::ModelObjectCutAttribute::CreateDowels)
+        | Slic3r::only_if(keepPaint, Slic3r::ModelObjectCutAttribute::KeepPaint);
     const int instance_idx = 0;
     Slic3r::Cut cut(obj, instance_idx, cut_matrix, attributes);
     const Slic3r::ModelObjectPtrs &new_objects = cut.perform_with_plane();
     if (new_objects.empty())
+    {
+      if (lastError_.isEmpty())
+        lastError_ = tr("Cut produced no geometry");
       return -1;
+    }
 
     const int newObjectIdx = replaceObjectWithCutResults(*this, objectIndex, new_objects);
     if (newObjectIdx < 0)
@@ -1233,25 +1274,11 @@ int ProjectService::cutObjectWithRotation(int objectIndex, int axis,
   }
   Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
   try {
-    // Base axis alignment (same as cutObjectWithConnectors).
-    Slic3r::Transform3d rotation_m = Slic3r::Transform3d::Identity();
-    Slic3r::Vec3d cut_translation = Slic3r::Vec3d::Zero();
-    // The gizmo position is the offset from the object's bounding-box centre
-    // (0.0 mm = through the middle, the panel default). Cut interprets the
-    // plane relative to the instance origin, which is not the centre of the
-    // mesh for objects whose volume carries an offset (a plane through the
-    // origin then just grazed the bottom face and produced no lower part).
-    const Slic3r::Vec3d centerRel =
-        obj->instance_bounding_box(0).center() - obj->instances.front()->get_offset();
-    if (axis == 0) {
-      rotation_m = Eigen::AngleAxisd(-M_PI / 2.0, Slic3r::Vec3d::UnitY()) * Slic3r::Transform3d::Identity();
-      cut_translation = Slic3r::Vec3d(centerRel.x() + position, 0.0, 0.0);
-    } else if (axis == 1) {
-      rotation_m = Eigen::AngleAxisd(M_PI / 2.0, Slic3r::Vec3d::UnitX()) * Slic3r::Transform3d::Identity();
-      cut_translation = Slic3r::Vec3d(0.0, centerRel.y() + position, 0.0);
-    } else {
-      cut_translation = Slic3r::Vec3d(0.0, 0.0, centerRel.z() + position);
-    }
+    // Base axis alignment + centerRel plane position (shared frame builder,
+    // same as the groove/connector paths).
+    Slic3r::Transform3d rotation_m;
+    Slic3r::Transform3d cut_matrix;
+    buildCutPlaneFrame(axis, position, cutCenterRel(obj), rotation_m, cut_matrix);
 
     // User tilt (Euler XYZ degrees around the world axes, upstream
     // m_rotation_m from the rotation grabbers).
@@ -1263,7 +1290,8 @@ int ProjectService::cutObjectWithRotation(int objectIndex, int axis,
     // rotation_m is Transform3d in this codebase's pattern (AngleAxis *
     // Identity), so compose via matrix product.
     const Slic3r::Transform3d plane_rotation = tilt * rotation_m;
-    Slic3r::Transform3d cut_matrix = Eigen::Translation3d(cut_translation) * plane_rotation;
+    cut_matrix = Eigen::Translation3d(
+        cut_matrix.translation()) * plane_rotation;
 
     const Slic3r::ModelObjectCutAttributes attributes =
         planeCutAttributes(keepMode, placeOnCut, cutAsParts);

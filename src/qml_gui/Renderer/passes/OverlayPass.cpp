@@ -827,11 +827,11 @@ void RhiViewportRenderer::renderBrimEarsMarkers(QRhiCommandBuffer *cb)
 }
 
 // ===========================================================================
-// v5.13: AdvancedCut connector-pin marker upload + render.
+// v5.13: cut connector-pin marker upload + render.
 // Same packed format as the hollow markers ([uint32 count][GizmoVertex...]);
 // since S4 the stream is already in the rendered world frame and uploads
-// verbatim (re-review fix). Gated to GizmoAdvancedCut (mode 14); translucent
-// fill so pins don't occlude the mesh.
+// verbatim (re-review fix). Gated to GizmoCut (mode 5); translucent fill so
+// pins don't occlude the mesh.
 // ===========================================================================
 bool RhiViewportRenderer::uploadAdvancedCutMarkerBuffer(QRhiResourceUpdateBatch *updates)
 {
@@ -884,8 +884,9 @@ void RhiViewportRenderer::renderAdvancedCutMarkers(QRhiCommandBuffer *cb)
 {
   if (cb == nullptr)
     return;
-  // Gate to the AdvancedCut gizmo only (mode 14).
-  if (m_gizmoMode != 14)
+  // Gate to the unified cut gizmo (mode 5); the marker stream is only
+  // populated while connector pins exist.
+  if (m_gizmoMode != 5)
     return;
   if (m_translucentFillPipeline == nullptr || m_advancedCutMarkerBuffer == nullptr ||
       m_advancedCutMarkerVertexCount == 0)

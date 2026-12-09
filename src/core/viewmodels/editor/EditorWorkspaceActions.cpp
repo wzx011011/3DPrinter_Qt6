@@ -1164,7 +1164,6 @@ bool EditorViewModel::canActivateGizmo(int gizmoMode) const
   case 4: // Flatten
   case 5: // Cut
   case 9: // Simplify
-  case 14: // Advanced Cut
     return hasSingleObject;
   case 3: // Measure
     return projectService_->modelCount() > 0;
@@ -1232,7 +1231,6 @@ QString EditorViewModel::gizmoStatusText(int gizmoMode) const
   case 5:
   case 9:
   case 12:
-  case 14:
   case 16:
   case 17:
     return QStringLiteral("Requires one selected object");

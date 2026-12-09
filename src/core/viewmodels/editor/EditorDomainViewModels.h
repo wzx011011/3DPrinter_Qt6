@@ -86,7 +86,6 @@ public:
 
   Q_INVOKABLE void centerSelectedObjects();
   Q_INVOKABLE bool dropSelectedObjectsToBed();
-  Q_INVOKABLE void cutSelected(int axis, double position);
 
 signals:
   void transformChanged();

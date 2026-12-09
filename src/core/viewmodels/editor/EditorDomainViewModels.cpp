@@ -61,7 +61,6 @@ void TransformGizmoViewModel::setCutPosition(double pos) { if (m_editor) m_edito
 
 void TransformGizmoViewModel::centerSelectedObjects() { if (m_editor) m_editor->centerSelectedObjects(); }
 bool TransformGizmoViewModel::dropSelectedObjectsToBed() { return m_editor && m_editor->dropSelectedObjectsToBed(); }
-void TransformGizmoViewModel::cutSelected(int axis, double position) { if (m_editor) m_editor->cutSelected(axis, position); }
 
 PlateViewModel::PlateViewModel(EditorViewModel *editor, QObject *parent)
     : QObject(parent)
