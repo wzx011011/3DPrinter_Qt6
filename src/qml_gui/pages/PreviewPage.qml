@@ -497,8 +497,15 @@ Item {
                         objectName: "exportToolpathsObjButton"
                         text: qsTr("导出轨迹 OBJ")
                         compact: true
-                        enabled: !!root.previewVm && root.previewVm.canExportToolpathsObj
+                        enabled: !!root.previewVm && !!root.previewVm.canExportToolpathsObj && !root.previewVm.toolpathsExportRunning
                         onClicked: toolpathsObjDialog.open()
+                    }
+                    CxButton {
+                        objectName: "cancelToolpathsObjButton"
+                        text: qsTr("取消导出")
+                        compact: true
+                        visible: !!root.previewVm && !!root.previewVm.toolpathsExportRunning
+                        onClicked: if (root.previewVm) root.previewVm.cancelToolpathsExport()
                     }
                 }
             }
@@ -1034,7 +1041,7 @@ Item {
         nameFilters: ["Wavefront OBJ (*.obj)"]
         defaultSuffix: "obj"
         onAccepted: {
-            if (root.previewVm) root.previewVm.exportToolpathsToObj(selectedFile.toString())
+            if (root.previewVm) root.previewVm.exportToolpathsToObj(selectedFile.toLocalFile())
         }
     }
 

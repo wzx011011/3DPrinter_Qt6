@@ -2661,6 +2661,7 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
   const auto pkg = activePackage_;
   const int loLayer = m_topLayerOnly ? 0 : currentLayerMin_;
   const int hiLayer = currentLayerMax_;
+  const int cursorMove = currentMove_;
   toolpathsExportCancel_ = std::make_shared<std::atomic_bool>(false);
   const auto cancel = toolpathsExportCancel_;
   toolpathsExportRunning_ = true;
@@ -2669,11 +2670,13 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
   const QString tmpObj = objPath + QStringLiteral(".") + QString::number(quint64(QRandomGenerator::global()->generate64())) + QStringLiteral(".tmp");
   const QString tmpMtl = mtlPath + QStringLiteral(".") + QString::number(quint64(QRandomGenerator::global()->generate64())) + QStringLiteral(".tmp");
   toolpathsExportFuture_ = QtConcurrent::run(
-      [pkg, loLayer, hiLayer, objPath, mtlPath, tmpObj, tmpMtl, cancel]() -> bool {
+      [pkg, loLayer, hiLayer, cursorMove, objPath, mtlPath, tmpObj, tmpMtl, cancel]() -> bool {
         std::vector<const OWzx::PreviewSegment *> segs;
         for (const auto &s : pkg->segments)
         {
           if (s.isTravel || s.layer < loLayer || s.layer > hiLayer)
+            continue;
+          if (s.move > cursorMove)
             continue;
           segs.push_back(&s);
         }
@@ -2689,6 +2692,7 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
         QSaveFile objFile(tmpObj);
         if (!objFile.open(QIODevice::WriteOnly))
           return false;
+        {
         QTextStream os(&objFile);
         os << "# G-Code Toolpaths\n\nmtllib ./" << QFileInfo(mtlPath).fileName() << "\n";
         size_t vcount = 0;
@@ -2763,6 +2767,10 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
           objFile.cancelWriting();
           return false;
         }
+        if (os.status() != QTextStream::Ok) { objFile.cancelWriting(); return false; }
+        os.flush();
+        if (os.status() != QTextStream::Ok) { objFile.cancelWriting(); return false; }
+        } // stream scope: flushes tail before commit
         QSaveFile mtlFile(tmpMtl);
         if (!mtlFile.open(QIODevice::WriteOnly))
         {
@@ -2780,8 +2788,17 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
             if (cancel && cancel->load(std::memory_order_acquire)) { mtlFile.cancelWriting(); objFile.cancelWriting(); return false; }
           }
         }
-        if (!mtlFile.commit() || !objFile.commit())
+        if (!mtlFile.commit())
+        {
+          objFile.cancelWriting();
+          QFile::remove(tmpMtl);
           return false;
+        }
+        if (!objFile.commit())
+        {
+          QFile::remove(tmpMtl);
+          return false;
+        }
         // Publish owned pair only: rename obj first; on failure remove ONLY tmp files.
         if (QFileInfo::exists(objPath) || QFileInfo::exists(mtlPath))
         {
@@ -2797,6 +2814,7 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
         }
         if (!QFile::rename(tmpMtl, mtlPath))
         {
+          QFile::remove(tmpMtl);
           QFile::remove(objPath);
           return false;
         }
