@@ -337,54 +337,13 @@ QStringList BackendContext::modifiedPresetTiers() const
   return out;
 }
 
-QString BackendContext::applyNewProjectPresetSaveAsMap(const QVariantMap &namesByTier)
-{
-  if (!configViewModel_ || !presetsModified())
-    return QStringLiteral("none");
-  static const struct { const char *tier; int category; } kTiers[] = {
-      {"print", 0}, {"filament", 1}, {"printer", 2}};
-  // Prevalidate ALL tiers before writing anything.
-  for (const auto &kt : kTiers)
-  {
-    const QString tier = QString::fromLatin1(kt.tier);
-    if (configViewModel_->tierModifiedCount(tier) <= 0)
-      continue;
-    const QString newName = namesByTier.value(tier).toString().trimmed();
-    if (newName.isEmpty())
-      return QStringLiteral("failed");
-    if (configViewModel_->savePresetNameErrorCode(kt.category, newName) != 0)
-      return QStringLiteral("failed");
-  }
-  for (const auto &kt : kTiers)
-  {
-    const QString tier = QString::fromLatin1(kt.tier);
-    if (configViewModel_->tierModifiedCount(tier) <= 0)
-      continue;
-    const QString newName = namesByTier.value(tier).toString().trimmed();
-    const QString base = tier == QStringLiteral("printer") ? configViewModel_->currentPrinterPreset()
-                       : tier == QStringLiteral("filament") ? configViewModel_->currentFilamentPreset()
-                                                            : configViewModel_->currentPrintPreset();
-    QVariantMap overrides;
-    {
-      const QVariantMap edited = configViewModel_->editableValuesMapForTier(tier);
-      for (int i = 0; i < configViewModel_->tierModifiedCount(tier); ++i)
-      {
-        const QString key = configViewModel_->tierModifiedKey(tier, i);
-        if (!key.isEmpty() && edited.contains(key))
-          overrides.insert(key, edited.value(key));
-      }
-    }
-    if (!configViewModel_->createPresetFromBase(kt.category, newName, base, overrides, false))
-      return QStringLiteral("failed");
-  }
-  return QStringLiteral("save");
-}
-
 QString BackendContext::applyNewProjectPresetSaveAsSelected(const QVariantMap &namesByTier,
                                                               const QVariantMap &keysByTier)
 {
   if (!configViewModel_ || !presetsModified())
     return QStringLiteral("none");
+  struct Plan { QString tier; int category; QString newName; QString base; QVariantMap overrides; };
+  std::vector<Plan> plan;
   static const struct { const char *tier; int category; } kTiers[] = {
       {"print", 0}, {"filament", 1}, {"printer", 2}};
   for (const auto &kt : kTiers)
@@ -392,19 +351,6 @@ QString BackendContext::applyNewProjectPresetSaveAsSelected(const QVariantMap &n
     const QString tier = QString::fromLatin1(kt.tier);
     if (configViewModel_->tierModifiedCount(tier) <= 0)
       continue;
-    const QString newName = namesByTier.value(tier).toString().trimmed();
-    if (newName.isEmpty() || configViewModel_->savePresetNameErrorCode(kt.category, newName) != 0)
-      return QStringLiteral("failed");
-  }
-  for (const auto &kt : kTiers)
-  {
-    const QString tier = QString::fromLatin1(kt.tier);
-    if (configViewModel_->tierModifiedCount(tier) <= 0)
-      continue;
-    const QString newName = namesByTier.value(tier).toString().trimmed();
-    const QString base = tier == QStringLiteral("printer") ? configViewModel_->currentPrinterPreset()
-                       : tier == QStringLiteral("filament") ? configViewModel_->currentFilamentPreset()
-                                                            : configViewModel_->currentPrintPreset();
     if (keysByTier.contains(tier) && keysByTier.value(tier).toStringList().isEmpty())
       continue;
     const QStringList selected = keysByTier.value(tier).toStringList();
@@ -413,12 +359,31 @@ QString BackendContext::applyNewProjectPresetSaveAsSelected(const QVariantMap &n
     for (int i = 0; i < configViewModel_->tierModifiedCount(tier); ++i)
     {
       const QString key = configViewModel_->tierModifiedKey(tier, i);
-      if (!key.isEmpty() && edited.contains(key) && selected.contains(key))
-        overrides.insert(key, edited.value(key));
+      if (key.isEmpty() || !edited.contains(key))
+        continue;
+      if (keysByTier.contains(tier) && !selected.contains(key))
+        continue;
+      overrides.insert(key, edited.value(key));
     }
     if (overrides.isEmpty())
       continue;
-    if (!configViewModel_->createPresetFromBase(kt.category, newName, base, overrides, false))
+    const QString newName = namesByTier.value(tier).toString().trimmed();
+    plan.push_back({tier, kt.category, newName,
+                    tier == QStringLiteral("printer") ? configViewModel_->currentPrinterPreset()
+                    : tier == QStringLiteral("filament") ? configViewModel_->currentFilamentPreset()
+                                                         : configViewModel_->currentPrintPreset(),
+                    overrides});
+  }
+  if (plan.empty())
+    return QStringLiteral("failed");
+  for (const auto &p : plan)
+  {
+    if (p.newName.isEmpty() || configViewModel_->savePresetNameErrorCode(p.category, p.newName) != 0)
+      return QStringLiteral("failed");
+  }
+  for (const auto &p : plan)
+  {
+    if (!configViewModel_->createPresetFromBase(p.category, p.newName, p.base, p.overrides, false))
       return QStringLiteral("failed");
   }
   return QStringLiteral("save");

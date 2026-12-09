@@ -677,7 +677,6 @@ public:
   /// per tier in "print=Name;filament=Name;printer=Name" form. No overwrite.
   /// Structured save-as: namesByTier QVariantMap tier->newName. Prevalidates
   /// all tiers before writing any preset; never overwrites existing presets.
-  Q_INVOKABLE QString applyNewProjectPresetSaveAsMap(const QVariantMap &namesByTier);
   /// Key-selected save-as: keysByTier tier->selected keys (all modified if absent).
   Q_INVOKABLE QString applyNewProjectPresetSaveAsSelected(const QVariantMap &namesByTier,
                                                          const QVariantMap &keysByTier);
@@ -691,7 +690,7 @@ public:
   /// notification. Returns true when at least one preset was imported.
   Q_INVOKABLE bool topbarImportConfigs(const QString &filePath);
   Q_INVOKABLE quint64 presetsFingerprintOf() const;
-  bool topbarSaveProject();
+  Q_INVOKABLE bool topbarSaveProject();
   Q_INVOKABLE bool topbarSaveProjectAs(const QString &filePath);
   /// G-13: the current tier selections as an embeddable payload
   /// (setProjectEmbeddedPresets) -- see topbarSaveProject.

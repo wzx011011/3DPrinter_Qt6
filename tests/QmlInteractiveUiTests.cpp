@@ -1581,32 +1581,47 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
   QCoreApplication::processEvents();
   QCOMPARE(model->data(model->index(row), Qt::DisplayRole), orig);
   QCOMPARE(editor->property("modelCount").toInt(), 0);
-  // Double-dirty with project saved this round: preset guard must hide Save.
+  // Double-dirty real chain: save project async to a temp file first.
   {
     model->setValue(row, QVariant(0.35));
     QVERIFY(editor->addPrimitiveToPlate(0));
     QCoreApplication::processEvents();
-    // Drive project save success through the guard path helper.
+    const QString projPath = QDir(tempDir_->path()).filePath(QStringLiteral("guard_double_dirty.3mf"));
+    QSignalSpy saveSpy(backend_, &BackendContext::projectSaveFinished);
+    QVERIFY(saveSpy.isValid());
+    QVERIFY(backend_->topbarSaveProjectAs(projPath));
+    QTRY_VERIFY_WITH_TIMEOUT(saveSpy.count() >= 1, 30000);
+    QVERIFY2(QFileInfo::exists(projPath), "async save must write the project file");
+    // Now dirty both dimensions again and drive New -> project Save button.
+    model->setValue(row, QVariant(0.36));
+    QVERIFY(editor->addPrimitiveToPlate(0));
+    QCoreApplication::processEvents();
     QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
     QTest::qWait(200);
     QCoreApplication::processEvents();
-    // Project dialog (if visible) -> invoke its save finished success path.
-    root->setProperty("guardSaveInFlight", true);
-    QVERIFY(QMetaObject::invokeMethod(root, "onGuardSaveFinished", Q_ARG(QVariant, true)));
+    // Find and click the project dialog Save button (text 保存).
+    bool clickedSave = false;
+    for (QObject *c : root->findChildren<QObject *>())
+    {
+      if (!c->property("visible").toBool())
+        continue;
+      if (c->property("text").toString() == QStringLiteral("保存"))
+      { clickedSave = QMetaObject::invokeMethod(c, "clicked"); break; }
+    }
+    QVERIFY2(clickedSave, "project Save button must be clickable");
+    QTRY_VERIFY_WITH_TIMEOUT(saveSpy.count() >= 2, 30000);
     QTest::qWait(200);
     QCoreApplication::processEvents();
-    QVERIFY2(dlg->property("visible").toBool(), "preset guard must follow project save");
-    bool saveBtnVisible = true;
-    QTest::qWait(100);
+    QVERIFY2(dlg->property("visible").toBool(), "preset guard must follow real project save");
+    bool saveEnabled = true;
     for (QObject *c : dlg->findChildren<QObject *>())
     {
       if (c->property("text").toString() == QStringLiteral("保存"))
-      { saveBtnVisible = c->property("enabled").toBool(); break; }
+      { saveEnabled = c->property("enabled").toBool(); break; }
     }
-    QVERIFY2(!saveBtnVisible, "Save must be disabled after project saved this round");
+    QVERIFY2(!saveEnabled, "preset Save must be disabled after project saved this round");
     QVERIFY(QMetaObject::invokeMethod(dlg, "reject"));
     QCoreApplication::processEvents();
-    // Clean up: discard preset edit via backend for isolation.
     backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
   }
   // Save-as: re-edit, guard -> Save button -> naming dialog -> confirm.
