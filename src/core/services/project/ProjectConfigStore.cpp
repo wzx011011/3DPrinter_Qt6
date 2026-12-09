@@ -508,6 +508,23 @@ struct ProjectService::FilamentSlotRemap
     Slic3r::TriangleSelector::TriangleSplittingData before;
     Slic3r::TriangleSelector::TriangleSplittingData after;
   };
+  // Per-plate data following the removed slot (upstream
+  // PartPlate::on_filament_deleted, PartPlate.cpp:5930-5954, shrinks the
+  // filament map and remaps the layer sequences; OWzx carries filament_maps
+  // + first-layer order + other-layer entries, no nozzle/volume maps).
+  struct PlateState {
+    int plateIndex;
+    std::vector<int> filamentMaps;
+    std::vector<int> firstLayerSeqOrder;
+    std::vector<OWzx::LayerSeqEntry> otherLayersSeqEntries;
+  };
+  std::vector<PlateState> plates;
+  // Per-plate custom G-code (upstream Plater::on_filaments_delete tail,
+  // Plater.cpp:21505-21519: tool-change items at the removed extruder are
+  // erased or retargeted, higher extruders shift down).
+  std::map<int, Slic3r::CustomGCode::Info> customGcodes;
+  int removedSlot = -1;
+  int mergeTargetSlot = -1;
   std::vector<Assignment> assignments;
   std::vector<Paint> paintedVolumes;
 };
@@ -525,6 +542,22 @@ ProjectService::prepareFilamentSlotRemap(int removedSlot, int mergeTargetSlot) c
   };
 
   auto changes = std::make_shared<FilamentSlotRemap>();
+  changes->removedSlot = removedSlot;
+  changes->mergeTargetSlot = mergeTargetSlot;
+  if (m_plateList)
+  {
+    for (int pi = 0; pi < m_plateList->plateCount(); ++pi)
+    {
+      const OWzx::PartPlate *p = m_plateList->plate(pi);
+      if (!p)
+        continue;
+      changes->plates.push_back({pi, p->filamentMaps(), p->firstLayerSeqOrder(),
+                                 p->otherLayersSeqEntries()});
+    }
+  }
+  if (model_)
+    changes->customGcodes = model_->plates_custom_gcodes;
+
   if (!model_)
     return changes;
 
@@ -581,6 +614,120 @@ bool ProjectService::applyFilamentSlotRemap(const FilamentSlotRemap &remap, bool
   for (const auto &entry : remap.paintedVolumes)
     if (!valid(entry.object, int(entry.volume)))
       return false;
+
+  // Per-plate leg (upstream PartPlate::on_filament_deleted +
+  // update_first_layer_print_sequence_when_delete_filament). Forward
+  // shrinks/remaps in place; backward restores the captured state exactly.
+  const int removedSlotValue = remap.removedSlot;
+  const int mergeTargetSlotValue = remap.mergeTargetSlot;
+  const auto remapOrder = [removed1 = removedSlotValue + 1,
+                           target1 = std::max(1, mergeTargetSlotValue + 1
+                                                    - (mergeTargetSlotValue > removedSlotValue ? 1 : 0)),
+                           merging = mergeTargetSlotValue >= 0](
+                              std::vector<int> &orders) {
+    // 1-based extruder order: drop the removed slot, fold merge sources into
+    // the target, shift the higher slots down.
+    if (!merging)
+      orders.erase(std::remove_if(orders.begin(), orders.end(),
+                                  [removed1](int v) { return v == removed1; }),
+                   orders.end());
+    else
+      std::replace(orders.begin(), orders.end(), removed1, target1);
+    for (int &v : orders)
+      if (v > removed1)
+        --v;
+  };
+  const auto syncPlateConfig = [](OWzx::PartPlate *p) {
+    if (p->firstLayerSeqChoice() != 0) {
+      if (auto *opt = p->config().option<Slic3r::ConfigOptionInts>("first_layer_print_sequence", true)) {
+        const auto &order = p->firstLayerSeqOrder();
+        opt->values.assign(order.begin(), order.end());
+      }
+    }
+    syncPlateOtherLayersSeqConfig(p);
+  };
+  if (m_plateList && forward)
+  {
+    for (const auto &plateState : remap.plates)
+    {
+      OWzx::PartPlate *p = m_plateList->plate(plateState.plateIndex);
+      if (!p)
+        continue;
+      // Upstream erases the map entry at the removed filament index.
+      auto maps = plateState.filamentMaps;
+      if (remap.removedSlot >= 0 && remap.removedSlot < int(maps.size()))
+        maps.erase(maps.begin() + remap.removedSlot);
+      p->setFilamentMaps(std::move(maps));
+      auto firstOrder = plateState.firstLayerSeqOrder;
+      remapOrder(firstOrder);
+      p->setFirstLayerSeqOrder(std::move(firstOrder));
+      auto entries = plateState.otherLayersSeqEntries;
+      for (auto &entry : entries)
+        remapOrder(entry.extruderOrder);
+      p->setOtherLayersSeqEntries(std::move(entries));
+      syncPlateConfig(p);
+    }
+  }
+  else if (m_plateList)
+  {
+    for (const auto &plateState : remap.plates)
+    {
+      OWzx::PartPlate *p = m_plateList->plate(plateState.plateIndex);
+      if (!p)
+        continue;
+      p->setFilamentMaps(plateState.filamentMaps);
+      p->setFirstLayerSeqOrder(plateState.firstLayerSeqOrder);
+      p->setOtherLayersSeqEntries(plateState.otherLayersSeqEntries);
+      syncPlateConfig(p);
+    }
+  }
+
+  // Custom G-code leg (upstream Plater.cpp:21505-21519): tool changes at the
+  // removed extruder are erased, a merge retargets the first one to the
+  // target slot, higher extruders shift down. Backward restores verbatim.
+  if (model_)
+  {
+    if (forward)
+    {
+      const int removed1 = remap.removedSlot + 1;
+      const int replace1 = remap.mergeTargetSlot < 0
+          ? -1
+          : std::max(1, remap.mergeTargetSlot + 1
+                            - (remap.mergeTargetSlot > remap.removedSlot ? 1 : 0));
+      for (auto &plateEntry : model_->plates_custom_gcodes)
+      {
+        auto &items = plateEntry.second.gcodes;
+        bool sawRemoved = false;
+        for (size_t i = 0; i < items.size();)
+        {
+          Slic3r::CustomGCode::Item &item = items[i];
+          const bool matches = item.type == Slic3r::CustomGCode::Type::ToolChange
+                               && item.extruder == removed1;
+          if (!matches)
+          {
+            if (item.type == Slic3r::CustomGCode::Type::ToolChange && item.extruder > removed1)
+              --item.extruder;
+            ++i;
+            continue;
+          }
+          if (replace1 >= 0 && !sawRemoved)
+          {
+            // Merge: keep one tool change at this position, aimed at the
+            // target slot.
+            item.extruder = replace1;
+            sawRemoved = true;
+            ++i;
+            continue;
+          }
+          items.erase(items.begin() + std::ptrdiff_t(i));
+        }
+      }
+    }
+    else
+    {
+      model_->plates_custom_gcodes = remap.customGcodes;
+    }
+  }
 
   for (const auto &entry : remap.assignments)
   {

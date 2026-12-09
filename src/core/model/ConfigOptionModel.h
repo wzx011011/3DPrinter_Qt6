@@ -358,6 +358,11 @@ public:
 
   QHash<QString, QVariant> valuesByKey() const;
   QHash<QString, QVariant> defaultValuesByKey() const;
+  // Key-addressed single-option access for programmatic remaps (the filament
+  // slot delete/merge global-key remap); invalid QVariant when the key has no
+  // row, write through the same path as the UI (writeValue).
+  QVariant optionValueForKey(const QString &key) const;
+  void setValueForKey(const QString &key, const QVariant &value);
   void resetToDefaults();
   void applyValues(const QHash<QString, QVariant> &values);
   void setReferenceValues(const QHash<QString, QVariant> &values);

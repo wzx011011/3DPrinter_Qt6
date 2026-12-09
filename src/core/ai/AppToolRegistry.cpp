@@ -1749,15 +1749,31 @@ void AppToolRegistry::buildTools() {
   tools_.push_back(AppTool{
       QStringLiteral("set_extruder_count"),
       QStringLiteral("Set the number of filament slots (extruders) for the "
-                     "current printer profile."),
+                     "current printer profile. Shrinking remaps object and "
+                     "volume assignments through the unified undoable "
+                     "delete path (one step per removed slot)."),
       objSchema({{QStringLiteral("count"),
                   intProp(QStringLiteral("Extruder count, 1..5"))}},
                 {QStringLiteral("count")}),
       false,
       [this](const QJsonObject &args) -> AppToolResult {
-        config_->setExtruderCount(
-            args.value(QStringLiteral("count")).toInt(1));
-        return AppToolResult::success({{QStringLiteral("set"), true}});
+        const int count = qBound(1, args.value(QStringLiteral("count")).toInt(1), 64);
+        // Shrinking must not leave objects assigned to dead extruder
+        // indices: go through the same remap/undo path as the sidebar
+        // delete (upstream delete_filament per slot). Growth keeps the
+        // preset-vector resize path.
+        int current = config_->filamentSlotCount();
+        while (current > count)
+        {
+          if (!editor_->deleteFilamentSlot(current - 1))
+            return AppToolResult::failure(
+                QStringLiteral("deleteFilamentSlot failed while shrinking"));
+          current = config_->filamentSlotCount();
+        }
+        if (count > current)
+          config_->setExtruderCount(count);
+        return AppToolResult::success({{QStringLiteral("set"), true},
+                                       {QStringLiteral("slots"), current}});
       }});
 
   tools_.push_back(AppTool{

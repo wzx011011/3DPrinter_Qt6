@@ -1094,6 +1094,65 @@ bool ConfigViewModel::bedCaliLinesActive() const
       && presetService_->presetHasCaliLines(currentPrinterPreset_);
 }
 
+namespace {
+// The global per-feature filament selectors that follow the slot count.
+// Upstream remaps support_filament / support_interface_filament in
+// Plater::on_filaments_delete (Plater.cpp:21488-21496); OWzx carries the
+// same selector semantics across every key wired to the slot-count dynamic
+// enum (refreshDynamicEnumOptions kFilamentSlotKeys).
+const char *const kFilamentSlotValueKeys[] = {
+    "support_filament",
+    "support_interface_filament",
+    "outer_wall_filament_id",
+    "inner_wall_filament_id",
+    "sparse_infill_filament_id",
+    "internal_solid_filament_id",
+    "top_surface_filament_id",
+    "bottom_surface_filament_id",
+    "wipe_tower_filament",
+};
+} // namespace
+
+// Upstream Sidebar::should_show_SEMM_buttons: the edited printer preset's
+// single_extruder_multi_material flag or a BBL-vendor preset.
+bool ConfigViewModel::filamentActionMenuAvailable() const
+{
+  if (presetService_ == nullptr || currentPrinterPreset_.isEmpty())
+    return false;
+  if (presetService_->isBblVendorPreset(currentPrinterPreset_))
+    return true;
+  return presetService_->presetConfigValue(currentPrinterPreset_,
+                                           QStringLiteral("single_extruder_multi_material")).toBool();
+}
+
+bool ConfigViewModel::canAddRemoveFilamentSlots() const
+{
+  return filamentActionMenuAvailable();
+}
+
+QHash<QString, QVariant> ConfigViewModel::filamentSlotKeyValues() const
+{
+  QHash<QString, QVariant> values;
+  if (printOptions_ == nullptr)
+    return values;
+  for (const char *rawKey : kFilamentSlotValueKeys) {
+    const QVariant value = printOptions_->optionValueForKey(QString::fromLatin1(rawKey));
+    if (!value.isValid())
+      continue;
+    values.insert(QString::fromLatin1(rawKey), value);
+  }
+  return values;
+}
+
+void ConfigViewModel::applyFilamentSlotKeyValues(const QHash<QString, QVariant> &values)
+{
+  if (printOptions_ == nullptr)
+    return;
+  for (auto it = values.constBegin(); it != values.constEnd(); ++it)
+    printOptions_->setValueForKey(it.key(), it.value());
+}
+
+
 QString ConfigViewModel::bedTypeImagesDir() const
 {
   return presetService_ ? presetService_->resourcesImagesDir() : QString();

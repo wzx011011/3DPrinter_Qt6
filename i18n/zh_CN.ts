@@ -6242,6 +6242,26 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <translation type="unfinished" />
     </message>
     <message>
+        <location line="+800" />
+        <source>编辑</source>
+        <translation>编辑</translation>
+    </message>
+    <message>
+        <location line="+11" />
+        <source>合并到</source>
+        <translation>合并到</translation>
+    </message>
+    <message>
+        <location line="+10" />
+        <source>耗材 %1</source>
+        <translation>耗材 %1</translation>
+    </message>
+    <message>
+        <location line="+14" />
+        <source>删除</source>
+        <translation>删除</translation>
+    </message>
+    <message>
         <location line="+22" />
         <source>切换参数显示模式</source>
         <translation type="unfinished" />

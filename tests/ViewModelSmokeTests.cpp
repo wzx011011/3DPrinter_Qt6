@@ -18901,6 +18901,21 @@ void ViewModelSmokeTests::deleteAndMergeFilamentSlotsRemapExtruders()
   QVERIFY(project.setVolumeExtruderId(0, 1, 2));
   QVERIFY(project.setScopedOptionValue(1, -1, QStringLiteral("extruder"), 1));
 
+  // Plate-level data and global per-feature selectors follow the slots the
+  // same way (upstream PartPlate::on_filament_deleted +
+  // Plater::on_filaments_delete): seed them before the first remap.
+  {
+    OWzx::PartPlate *plate0 = project.plateListMut()->plate(0);
+    QVERIFY(plate0 != nullptr);
+    plate0->setFilamentMaps({1, 2, 3});
+    plate0->setFirstLayerSeqOrder({3, 1, 2});
+    plate0->setOtherLayersSeqEntries({OWzx::LayerSeqEntry{2, 8, {3, 1}}});
+  }
+  config.applyFilamentSlotKeyValues(QHash<QString, QVariant>{
+      {QStringLiteral("support_filament"), 3},
+      {QStringLiteral("support_interface_filament"), 2},
+      {QStringLiteral("wipe_tower_filament"), 3}});
+
   auto *volume = project.rawModel()->objects.at(0)->volumes.at(0);
   Slic3r::TriangleSelector paint(volume->mesh());
   paint.set_facet(0, Slic3r::EnforcerBlockerType::Extruder2);
@@ -18921,6 +18936,30 @@ void ViewModelSmokeTests::deleteAndMergeFilamentSlotsRemapExtruders()
   QVERIFY(!volume->mmu_segmentation_facets.has_facets(
       *volume, Slic3r::EnforcerBlockerType::Extruder3));
 
+  // Plate leg after the merge: the filament map entry for the removed slot
+  // is erased (upstream PartPlate.cpp:5937-5941), the first-layer order
+  // folds the merge source into the target, the other-layer entry follows.
+  {
+    const OWzx::PartPlate *plate0 = project.plateListMut()->plate(0);
+    const auto maps = plate0->filamentMaps();
+    QCOMPARE(int(maps.size()), 2);
+    const auto &firstOrder = plate0->firstLayerSeqOrder();
+    QCOMPARE(int(firstOrder.size()), 3);
+    QVERIFY(std::find(firstOrder.begin(), firstOrder.end(), 3) == firstOrder.end());
+    QCOMPARE(int(plate0->otherLayersSeqEntries().front().extruderOrder.size()), 2);
+    QVERIFY(std::find(plate0->otherLayersSeqEntries().front().extruderOrder.begin(),
+                      plate0->otherLayersSeqEntries().front().extruderOrder.end(),
+                      3) == plate0->otherLayersSeqEntries().front().extruderOrder.end());
+  }
+  // Global selector leg: pointing at the removed slot resets to the default,
+  // lower slots stay (upstream Plater.cpp:21488-21496).
+  {
+    const auto globals = config.filamentSlotKeyValues();
+    QCOMPARE(globals.value(QStringLiteral("support_filament")).toInt(), 0);
+    QCOMPARE(globals.value(QStringLiteral("support_interface_filament")).toInt(), 2);
+    QCOMPARE(globals.value(QStringLiteral("wipe_tower_filament")).toInt(), 0);
+  }
+
   // Delete slot 0 (#FF0000): slot 1 becomes slot 0, object 0 & volume 1 shift 2 -> 1.
   QVERIFY(editor.deleteFilamentSlot(0));
   QCOMPARE(config.filamentSlotCount(), 1);
@@ -18929,6 +18968,17 @@ void ViewModelSmokeTests::deleteAndMergeFilamentSlotsRemapExtruders()
   QCOMPARE(project.volumeExtruderId(0, 1), 1);
   QCOMPARE(volume->mmu_segmentation_facets.get_facets_strict(
       *volume, Slic3r::EnforcerBlockerType::Extruder1).indices.size(), size_t(2));
+  // Plate leg after the delete: the map entry for slot 0 is gone and the
+  // first-layer order shifts the higher slots down
+  // (PartPlate.cpp:5743-5754 semantics on the OWzx fields).
+  {
+    const OWzx::PartPlate *plate0 = project.plateListMut()->plate(0);
+    QCOMPARE(int(plate0->filamentMaps().size()), 1);
+    const auto &firstOrder = plate0->firstLayerSeqOrder();
+    QCOMPARE(int(firstOrder.size()), 2);
+    QVERIFY(std::all_of(firstOrder.begin(), firstOrder.end(),
+                        [](int v) { return v == 1; }));
+  }
 
   editor.undo();
   QCOMPARE(config.filamentSlotCount(), 2);
@@ -18936,6 +18986,19 @@ void ViewModelSmokeTests::deleteAndMergeFilamentSlotsRemapExtruders()
   QCOMPARE(config.filamentColourForSlot(1), QStringLiteral("#00FF00"));
   QCOMPARE(project.volumeExtruderId(0, 1), 2);
   QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu)), mergedPaint);
+  // Plate and global legs restore verbatim with the same undo step.
+  {
+    const OWzx::PartPlate *plate0 = project.plateListMut()->plate(0);
+    QCOMPARE(int(plate0->filamentMaps().size()), 2);
+    QCOMPARE(int(plate0->firstLayerSeqOrder().size()), 3);
+    QCOMPARE(int(plate0->otherLayersSeqEntries().front().extruderOrder.size()), 3);
+  }
+  {
+    const auto globals = config.filamentSlotKeyValues();
+    QCOMPARE(globals.value(QStringLiteral("support_filament")).toInt(), 3);
+    QCOMPARE(globals.value(QStringLiteral("support_interface_filament")).toInt(), 2);
+    QCOMPARE(globals.value(QStringLiteral("wipe_tower_filament")).toInt(), 3);
+  }
   editor.undo();
   QCOMPARE(config.filamentSlotCount(), 3);
   QCOMPARE(config.filamentColourForSlot(2), QStringLiteral("#0000FF"));
@@ -18946,6 +19009,21 @@ void ViewModelSmokeTests::deleteAndMergeFilamentSlotsRemapExtruders()
   editor.redo();
   QCOMPARE(config.filamentSlotCount(), 1);
   QCOMPARE(project.volumeExtruderId(0, 1), 1);
+
+  // Titlebar-minus equivalence: deleting the last slot through the same
+  // entry pushes an undo step and remaps the surviving data (the sidebar
+  // button now routes here instead of the unmapped setExtruderCount
+  // shortcut).
+  config.setExtruderCount(2);
+  QVERIFY(editor.selectSourceObject(0));
+  QSignalSpy slotChangeSpy(&editor, &EditorViewModel::stateChanged);
+  QVERIFY(editor.deleteFilamentSlot(1));
+  QCOMPARE(config.filamentSlotCount(), 1);
+  QVERIFY(undoManager.canUndo());
+  // The unified path refreshes the scene + invalidates slices in the same
+  // step (stateChanged carries the refresh; the stale-flag contract is
+  // separately locked by sidebarPresetChangeInvalidatesSliceResults).
+  QVERIFY(slotChangeSpy.count() >= 1);
 }
 
 void ViewModelSmokeTests::binaryStlPreservesHullSupportAfterRotation()

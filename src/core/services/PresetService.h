@@ -78,6 +78,11 @@ public:
   /// v5.16 (CALI): upstream render_cali gate — BBL printer model ids
   /// BL-P001/BL-P002/C13 (Preset::has_cali_lines, Preset.cpp:754).
   Q_INVOKABLE bool presetHasCaliLines(const QString &presetName) const;
+  /// One parsed key from a preset's stored key/value set (upstream reads the
+  /// edited printer preset's DynamicPrintConfig, e.g. the SEMM flag in
+  /// Sidebar::should_show_SEMM_buttons, Plater.cpp:6574-6581). Invalid
+  /// QVariant when the preset or key is absent.
+  QVariant presetConfigValue(const QString &presetName, const QString &key) const;
   /// v5.16: upstream resources/images dir (bed-type/cali SVG assets).
   Q_INVOKABLE QString resourcesImagesDir() const;
   /// Default bed-surface list (4 entries) shared by the wizard when a model

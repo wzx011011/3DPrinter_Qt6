@@ -46,6 +46,7 @@
 #include <QElapsedTimer>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QStandardPaths>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -236,6 +237,10 @@ private slots:
   // performCut entry gated by canPerformCut, and placed connector pins lock
   // the mode selector until cleared.
   void cutPanelUnifiedExecuteAndGating();
+  // Unified filament slot row menu (upstream filament action menu, batch 2):
+  // SEMM gate opens Edit / Merge with / Delete, non-SEMM goes straight to
+  // settings, merges remap slot data through the undoable path.
+  void filamentSlotRowMenuGateAndUnifiedDelete();
   void newProjectPresetGuardFlow();
   void saveAsBatchRollbackOnSecondTierFailure();
   void newProjectPresetRememberReplay();
@@ -1706,6 +1711,254 @@ void QmlInteractiveUiTests::cutPanelUnifiedExecuteAndGating()
   QVERIFY2(execute2->isEnabled(), "execute re-enables after leaving connector editing");
   clickCenter2(execute2);
   QCOMPARE(project2.modelCount(), 2);
+}
+
+
+// Drive the real LeftSidebar filament rows: the SEMM-gated action menu with a
+// real "Merge with" click (slots shrink, assignments remap, undo restores),
+// the non-SEMM fallback straight into settings, and the titlebar minus
+// routed through the unified remap/delete entry.
+void QmlInteractiveUiTests::filamentSlotRowMenuGateAndUnifiedDelete()
+{
+  const char *harness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: root
+        required property QtObject editorVm
+        required property QtObject configVm
+        width: 460; height: 720
+        LeftSidebar {
+            anchors.fill: parent
+            editorVm: root.editorVm
+            configVm: root.configVm
+        }
+    }
+  )QML";
+
+  // User presets persist under AppDataLocation/user/presets keyed by the
+  // org/app identity; switch to a scratch identity and wipe that tree so
+  // every run starts from the same on-disk state (same isolation the
+  // ViewModelSmokeTests preset fixtures use).
+  const QString prevOrg = QCoreApplication::organizationName();
+  const QString prevApp = QCoreApplication::applicationName();
+  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
+  QCoreApplication::setApplicationName(QStringLiteral("Batch2FilMenu"));
+  QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+      .removeRecursively();
+  QSettings settingsIsolation;
+  settingsIsolation.remove(QStringLiteral("presets/selectedPrinter"));
+  settingsIsolation.sync();
+
+  PresetService presets;
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  ConfigViewModel config(&presets, &project);
+  editor.setConfigViewModel(&config);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  editor.rebuildAndNotify();
+
+  // Two printer presets: one carrying the SEMM flag, one without (the two
+  // upstream gate branches, Sidebar::should_show_SEMM_buttons).
+  QHash<QString, QVariant> semmPreset;
+  semmPreset.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4, 0.4, 0.4});
+  semmPreset.insert(QStringLiteral("single_extruder_multi_material"), true);
+  QVERIFY(presets.createCustomPreset(PresetService::PrinterCat,
+                                     QStringLiteral("Q10 SEMM Machine"), semmPreset));
+  QHash<QString, QVariant> plainPreset;
+  plainPreset.insert(QStringLiteral("nozzle_diameter"), 0.4);
+  QVERIFY(presets.createCustomPreset(PresetService::PrinterCat,
+                                     QStringLiteral("Q10 Plain Machine"), plainPreset));
+
+  const auto buildHarness = [&](QQuickWindow **windowOut, std::unique_ptr<QObject> *objOut,
+                                QQuickItem **pageOut, EditorViewModel *vm) {
+    QQmlComponent comp(engine_);
+    comp.setData(QByteArray(harness),
+                 QUrl(QStringLiteral("qrc:/qml/OWzx/panels/prepare/LeftSidebarHarness.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QQuickWindow *win = new QQuickWindow;
+    win->resize(460, 720);
+    std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+        QVariantMap{{"editorVm", QVariant::fromValue<QObject *>(vm)},
+                    {"configVm", QVariant::fromValue<QObject *>(&config)}}));
+    QVERIFY2(obj, qPrintable(comp.errorString()));
+    QQuickItem *page = qobject_cast<QQuickItem *>(obj.get());
+    QVERIFY(page != nullptr);
+    page->setParentItem(win->contentItem());
+    obj->setParent(win);
+    obj.release();
+    win->show();
+    QTest::qWaitForWindowExposed(win);
+    QCoreApplication::processEvents();
+    for (int pump = 0; pump < 8; ++pump) {
+      (void)win->grabWindow();
+      QCoreApplication::processEvents();
+      QTest::qWait(40);
+    }
+    *windowOut = win;
+    *objOut = std::move(obj);
+    *pageOut = page;
+  };
+  const auto visibleMenus = [&](QQuickItem *page) {
+    QList<QObject *> menus;
+    const QList<QQuickItem *> all = [page]() {
+      QList<QQuickItem *> out;
+      const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+        out.append(item);
+        for (QQuickItem *child : item->childItems())
+          walk(child);
+      };
+      walk(page);
+      return out;
+    }();
+    for (QQuickItem *it : all) {
+      QObject *mo = static_cast<QObject *>(it);
+      if (mo && mo->metaObject()->className() && std::strstr(mo->metaObject()->className(), "Menu") != nullptr
+          && mo->property("visible").toBool())
+        menus.append(mo);
+    }
+    return menus;
+  };
+  const auto clickButton = [&](QQuickWindow *win, QQuickItem *page, const QString &objectName) {
+    QQuickItem *target = nullptr;
+    const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+      if (item->objectName() == objectName)
+        target = item;
+      for (QQuickItem *child : item->childItems())
+        walk(child);
+    };
+    walk(page);
+    if (!target || !target->isVisible())
+      return false;
+    const QPointF c = target->mapToScene(QPointF(target->width() * 0.5, target->height() * 0.5));
+    QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+    return true;
+  };
+
+  // ── SEMM machine: the gate is open, the row edit opens the menu. ──
+  config.setCurrentPrinterPreset(QStringLiteral("Q10 SEMM Machine"));
+  QVERIFY(config.filamentActionMenuAvailable());
+  config.setExtruderCount(3);
+  QCOMPARE(config.filamentSlotCount(), 3);
+  QQuickWindow *win = nullptr;
+  std::unique_ptr<QObject> obj;
+  QQuickItem *page = nullptr;
+  buildHarness(&win, &obj, &page, &editor);
+
+  QQuickItem *editButton = nullptr;
+  const std::function<void(QQuickItem *)> findEdit = [&](QQuickItem *item) {
+    if (item->objectName() == QStringLiteral("filamentRowEditButton0"))
+      editButton = item;
+    for (QQuickItem *child : item->childItems())
+      findEdit(child);
+  };
+  findEdit(page);
+  QVERIFY2(editButton != nullptr && editButton->isVisible(),
+           "row 0 edit button must exist and be visible");
+  QVERIFY2(clickButton(win, page, QStringLiteral("filamentRowEditButton0")),
+           "the row edit button must be clickable");
+  // Menu popups parent to the window contentItem, not the harness page, so
+  // the lookup goes through the window.
+  QObject *actionMenu = win->findChild<QObject *>(QStringLiteral("filamentActionMenu"));
+  QVERIFY2(actionMenu != nullptr, "filament action menu must be instantiated");
+  QTRY_VERIFY_WITH_TIMEOUT(actionMenu->property("visible").toBool(), 2000);
+
+  // Walk Edit -> Merge with -> slot 1 entry with real clicks.
+  auto menuClickText = [win](QObject *menu, const QString &text) -> bool {
+    const int count = menu->property("count").toInt();
+    for (int i = 0; i < count; ++i) {
+      QQuickItem *item = nullptr;
+      if (!QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i)))
+        continue;
+      if (!item || !item->isVisible())
+        continue;
+      const QString itemText =
+          item->property("text").toString().section(QLatin1Char('\t'), 0, 0).trimmed();
+      if (itemText != text)
+        continue;
+      const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+      QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+      QCoreApplication::processEvents();
+      QTest::qWait(60);
+      return true;
+    }
+    return false;
+  };
+  QVERIFY(menuClickText(actionMenu, QStringLiteral("\u5408\u5e76\u5230"))); // 合并到
+  QObject *mergeMenu = win->findChild<QObject *>(QStringLiteral("mergeWithMenu"));
+  QVERIFY2(mergeMenu != nullptr && mergeMenu->property("visible").toBool(),
+           "the merge submenu must open");
+  // No filament preset is selected in this fixture, so the target slot
+  // carries the fallback "N" label (upstream labels by preset when known).
+  // Targets are labelled "<slot>: <preset>" like upstream's preset-labelled
+  // entries (GUI_Factories.cpp:1920-1936); the source row is excluded. The
+  // preset suffix varies, so the target matches by its slot prefix.
+  bool clickedMergeTarget = false;
+  const int mergeCount = mergeMenu->property("count").toInt();
+  for (int i = 0; i < mergeCount && !clickedMergeTarget; ++i) {
+    QQuickItem *item = nullptr;
+    if (!QMetaObject::invokeMethod(mergeMenu, "itemAt", Q_RETURN_ARG(QQuickItem *, item),
+                                   Q_ARG(int, i)))
+      continue;
+    if (!item || !item->isVisible())
+      continue;
+    if (!item->property("text").toString().startsWith(QStringLiteral("2: ")))
+      continue;
+    const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+    QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+    clickedMergeTarget = true;
+  }
+  QVERIFY2(clickedMergeTarget, "the merge submenu must list slot 2 by its preset label");
+
+  // The merge ran through the unified path: slots shrink, undo restores.
+  QCOMPARE(config.filamentSlotCount(), 2);
+  QVERIFY(undo.canUndo());
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(config.filamentSlotCount(), 3);
+  undo.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(config.filamentSlotCount(), 2);
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(config.filamentSlotCount(), 3);
+
+  // ── Non-SEMM machine: the gate is closed, the edit button goes straight
+  // to settings (the preset edit menu, not the action menu). ──
+  config.setCurrentPrinterPreset(QStringLiteral("Q10 Plain Machine"));
+  QVERIFY(!config.filamentActionMenuAvailable());
+  QQuickWindow *win2 = nullptr;
+  std::unique_ptr<QObject> obj2;
+  QQuickItem *page2 = nullptr;
+  buildHarness(&win2, &obj2, &page2, &editor);
+  QQuickItem *editButton2 = nullptr;
+  const std::function<void(QQuickItem *)> findEdit2 = [&](QQuickItem *item) {
+    if (item->objectName() == QStringLiteral("filamentRowEditButton0"))
+      editButton2 = item;
+    for (QQuickItem *child : item->childItems())
+      findEdit2(child);
+  };
+  findEdit2(page2);
+  QVERIFY(editButton2 != nullptr && editButton2->isVisible());
+  clickButton(win2, page2, QStringLiteral("filamentRowEditButton0"));
+  QObject *actionMenu2 = win2->findChild<QObject *>(QStringLiteral("filamentActionMenu"));
+  QVERIFY(actionMenu2 != nullptr);
+  QVERIFY2(!actionMenu2->property("visible").toBool(),
+           "the action menu must stay closed without the SEMM gate");
+  // The titlebar +/- and the row menu share the same gate, so the closed
+  // gate also hides them (their visible bindings read canAddRemoveFilamentSlots).
+  QVERIFY(!config.canAddRemoveFilamentSlots());
+
+  QCoreApplication::setOrganizationName(prevOrg);
+  QCoreApplication::setApplicationName(prevApp);
 }
 
 void QmlInteractiveUiTests::assemblyViewDragBehavior()

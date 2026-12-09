@@ -765,6 +765,19 @@ void ConfigOptionModel::setValueSources(const QHash<QString, QString> &sources)
   }
 }
 
+QVariant ConfigOptionModel::optionValueForKey(const QString &key) const
+{
+  const int row = findIndex(key);
+  return row >= 0 ? m_options[row].value : QVariant{};
+}
+
+void ConfigOptionModel::setValueForKey(const QString &key, const QVariant &value)
+{
+  const int row = findIndex(key);
+  if (row >= 0)
+    writeValue(row, value);
+}
+
 QHash<QString, QVariant> ConfigOptionModel::valuesByKey() const
 {
   QHash<QString, QVariant> result;

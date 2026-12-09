@@ -447,11 +447,17 @@ Rectangle {
             // a single filament, Plater.cpp:3013). Flushing volumes maps to
             // the WipeTowerDialog (the WipingDialog.html port).
             extraActions: [
-                { icon: "qrc:/qml/assets/icons/orca_add_filament.svg", tooltip: qsTr("添加一根耗材丝") },
+                // Upstream shows + for the SEMM/BBL gate alone and - only for
+                // the gate with >1 slots (Plater.cpp:6589-6597
+                // m_bpButton_add_filament->Show(single_or_bbl) /
+                // m_bpButton_del_filament->Show(is_multi)).
+                { icon: "qrc:/qml/assets/icons/orca_add_filament.svg", tooltip: qsTr("添加一根耗材丝"),
+                  visible: root.configVm ? root.configVm.canAddRemoveFilamentSlots : false },
                 { icon: "qrc:/qml/assets/icons/orca_flush_volumes.svg", tooltip: qsTr("冲刷体积") },
                 { icon: "qrc:/qml/assets/icons/automatic_material_renewal.svg", tooltip: qsTr("自动匹配兼容耗材") },
                 { icon: "qrc:/qml/assets/icons/orca_delete_filament.svg", tooltip: qsTr("删除最后一根耗材丝"),
-                  visible: root.filamentRowCount > 1 }
+                  visible: root.configVm && root.configVm.canAddRemoveFilamentSlots
+                           && root.filamentRowCount > 1 }
             ]
             onExtraActionTriggered: (index) => {
                 if (index === 0) {
@@ -466,11 +472,13 @@ Rectangle {
                     if (root.configVm)
                         root.configVm.autoMatchFilament()
                 } else if (index === 3) {
-                    if (root.filamentRowCount > 1) {
-                        root.filamentRowCount -= 1
-                        if (root.configVm)
-                            root.configVm.setExtruderCount(root.filamentRowCount)
-                    }
+                    // Unified delete entry: the slot shrink rides the same
+                    // remap/undo/slice-invalidation flow as the row delete
+                    // (upstream titlebar delete_filament, Plater.cpp:3355-3360;
+                    // the former setExtruderCount shortcut skipped the
+                    // remap entirely).
+                    if (root.editorVm && root.filamentRowCount > 1)
+                        root.editorVm.deleteFilamentSlot(root.filamentRowCount - 1)
                 }
             }
             actionIcon: "qrc:/qml/assets/icons/orca_settings.svg"
@@ -595,16 +603,30 @@ Rectangle {
                 }
 
                 // Row tail edit button (upstream menu_filament, borderless outside
-                // the preset box matching shotScreen/准备页.png).
+                // the preset box matching shotScreen/准备页.png). Under the SEMM
+                // gate it opens the upstream filament action menu
+                // (Plater.cpp:3740-3760: Edit / Merge with / Delete); without
+                // the gate it goes straight to the filament settings, like
+                // upstream's :3752-3760 fallback.
                 CxIconButton {
+                    objectName: "filamentRowEditButton" + filamentPixelRow.index
                     buttonSize: 26
                     iconSize: 15
                     cxStyle: CxIconButton.Style.Ghost
                     bareBorder: true
                     iconSource: "qrc:/qml/assets/icons/orca_edit.svg"
                     toolTipText: qsTr("点击编辑预设")
-                    onClicked: root.editPreset(1, root.configVm
-                        ? root.configVm.filamentPresetForSlot(filamentPixelRow.index) : "")
+                    onClicked: {
+                        if (!root.configVm)
+                            return
+                        const row = filamentPixelRow.index
+                        if (root.configVm.filamentActionMenuAvailable && root.filamentRowCount > 1) {
+                            filamentActionMenu.menuRow = row
+                            filamentActionMenu.popup()
+                        } else {
+                            root.editPreset(1, root.configVm.filamentPresetForSlot(row))
+                        }
+                    }
                 }
                 CxIconButton {
                     buttonSize: 24
@@ -1390,6 +1412,68 @@ Rectangle {
         root.presetEditCategory = category
         root.presetEditName = currentName
         presetEditMenu.popup()
+    }
+
+    // Upstream filament action menu (Plater.cpp:3740-3760 +
+    // MenuFactory::create_filament_action_menu, GUI_Factories.cpp:1906-1956):
+    // Edit / Merge with (every other slot, labelled by its preset) / Delete
+    // at the end against accidental clicks. Decompose Color has no OWzx
+    // counterpart and stays out.
+    CxMenu {
+        id: filamentActionMenu
+        objectName: "filamentActionMenu"
+        property int menuRow: -1
+
+        CxMenuItem {
+            text: qsTr("编辑")
+            onTriggered: {
+                if (!root.configVm || filamentActionMenu.menuRow < 0)
+                    return
+                root.editPreset(1, root.configVm.filamentPresetForSlot(filamentActionMenu.menuRow))
+            }
+        }
+        CxMenu {
+            id: mergeWithMenu
+            objectName: "mergeWithMenu"
+            title: qsTr("合并到")
+            // Instantiator + insertItem so the entries are real Menu items
+            // (Menu.count/itemAt drive CxMenu's width sizing and the test
+            // clicks; a Repeater's items stay invisible to both).
+            Instantiator {
+                model: root.configVm ? root.configVm.filamentSlotCount() : 0
+                delegate: CxMenuItem {
+                    required property int index
+                    // Merge targets list every other slot, labelled by its
+                    // preset like upstream's icon entries
+                    // (GUI_Factories.cpp:1920-1936 use the preset label).
+                    readonly property bool isSourceRow: index === filamentActionMenu.menuRow
+                    text: {
+                        if (isSourceRow || !root.configVm)
+                            return ""
+                        const preset = root.configVm.filamentPresetForSlot(index)
+                        return preset && preset.length > 0
+                            ? qsTr("%1: %2").arg(index + 1).arg(preset)
+                            : qsTr("耗材 %1").arg(index + 1)
+                    }
+                    visible: !isSourceRow
+                    enabled: !isSourceRow
+                    onTriggered: if (root.editorVm) root.editorVm.mergeFilamentSlots(
+                                     filamentActionMenu.menuRow, index)
+                }
+                onObjectAdded: (index, object) => mergeWithMenu.insertItem(index, object)
+                onObjectRemoved: (index, object) => mergeWithMenu.removeItem(object)
+            }
+        }
+        MenuSeparator {}
+        CxMenuItem {
+            text: qsTr("删除")
+            // Upstream keeps Delete gated to >1 slots and the SEMM gate
+            // (GUI_Factories.cpp:1948-1955); the gate is already checked at
+            // popup time.
+            visible: root.filamentRowCount > 1
+            onTriggered: if (root.editorVm && filamentActionMenu.menuRow >= 0)
+                             root.editorVm.deleteFilamentSlot(filamentActionMenu.menuRow)
+        }
     }
 
     CxMenu {

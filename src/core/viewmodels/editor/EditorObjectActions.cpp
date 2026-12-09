@@ -1446,6 +1446,11 @@ bool EditorViewModel::removeFilamentSlot(int from, int to)
   };
 
   const auto before = configViewModel_->filamentSlots();
+  // Global per-feature filament selectors follow the removed slot the same
+  // way the preset slots do (upstream Plater::on_filaments_delete support
+  // key handling, Plater.cpp:21488-21496); capture them so the undo restores
+  // both sides.
+  const auto globalBefore = configViewModel_->filamentSlotKeyValues();
   if (!projectService_->applyFilamentSlotRemap(*remap, true))
     return false;
   if (!configViewModel_->removeFilamentSlotAt(from))
@@ -1453,6 +1458,19 @@ bool EditorViewModel::removeFilamentSlot(int from, int to)
     projectService_->applyFilamentSlotRemap(*remap, false);
     return false;
   }
+  // Upstream semantics for the selectors (1-based slot, 0 = default):
+  // pointing at the removed slot resets to the default, higher slots shift
+  // down; a merge does not retarget them.
+  auto globalAfter = globalBefore;
+  for (auto it = globalAfter.begin(); it != globalAfter.end(); ++it)
+  {
+    const int value = it.value().toInt();
+    if (value == from + 1)
+      it.value() = 0;
+    else if (value > from + 1)
+      it.value() = value - 1;
+  }
+  configViewModel_->applyFilamentSlotKeyValues(globalAfter);
   if (m_undoManager)
   {
     const auto after = configViewModel_->filamentSlots();
@@ -1460,12 +1478,14 @@ bool EditorViewModel::removeFilamentSlot(int from, int to)
     const QPointer<ConfigViewModel> config(configViewModel_);
     m_undoManager->push(new FilamentSlotCommand(
         to < 0 ? tr("Delete filament") : tr("Merge filaments"),
-        [editor, config, remap, before, after, refresh](bool forward) {
+        [editor, config, remap, before, after, globalBefore, globalAfter,
+         refresh](bool forward) {
           if (editor && config && editor->configViewModel_ == config.data()
               && editor->projectService_
               && editor->projectService_->applyFilamentSlotRemap(*remap, forward))
           {
             config->restoreFilamentSlots(forward ? after : before);
+            config->applyFilamentSlotKeyValues(forward ? globalAfter : globalBefore);
             refresh();
           }
         }));

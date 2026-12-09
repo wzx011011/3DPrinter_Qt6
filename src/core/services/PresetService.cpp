@@ -1152,6 +1152,14 @@ bool PresetService::printerSupportsWrappingDetection(const QString &presetName) 
   return supported;
 }
 
+QVariant PresetService::presetConfigValue(const QString &presetName, const QString &key) const
+{
+  const QString resolvedPresetName = resolvePresetName(presetName);
+  if (resolvedPresetName.isEmpty())
+    return QVariant{};
+  return m_presetStore.value(resolvedPresetName).value(key);
+}
+
 bool PresetService::presetHasCaliLines(const QString &presetName) const
 {
   const QString resolvedPresetName = resolvePresetName(presetName);

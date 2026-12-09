@@ -145,6 +145,22 @@ public:
   QString bedModelFile() const;
   bool bedTypeTexturesActive() const;
   bool bedCaliLinesActive() const;
+  /// Upstream Sidebar::should_show_SEMM_buttons (Plater.cpp:6574-6581):
+  /// the edited printer preset carries single_extruder_multi_material or is
+  /// a BBL-vendor preset. Gates the filament row action menu
+  /// (Plater.cpp:3740-3760) and the titlebar +/- buttons (:6589-6597).
+  Q_PROPERTY(bool filamentActionMenuAvailable READ filamentActionMenuAvailable NOTIFY stateChanged)
+  bool filamentActionMenuAvailable() const;
+  /// Same predicate from the plater side; the row count conditions stay at
+  /// the call sites (+ shows for the gate alone, - only with >1 slots).
+  Q_PROPERTY(bool canAddRemoveFilamentSlots READ canAddRemoveFilamentSlots NOTIFY stateChanged)
+  bool canAddRemoveFilamentSlots() const;
+  /// Global per-feature filament selectors whose values follow the removed
+  /// slot (upstream Plater::on_filaments_delete handles support_filament /
+  /// support_interface_filament; OWzx carries the same rule across every
+  /// key wired to the slot-count dynamic enum).
+  QHash<QString, QVariant> filamentSlotKeyValues() const;
+  void applyFilamentSlotKeyValues(const QHash<QString, QVariant> &values);
   QString bedTypeImagesDir() const;
   QString currentFilamentPreset() const { return currentFilamentPreset_; }
   QString currentPrintPreset() const { return currentPrintPreset_; }
