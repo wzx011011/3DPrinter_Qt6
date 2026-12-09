@@ -254,6 +254,7 @@ public:
   QString estimatedTime() const;
   bool previewReady() const;
   bool externalGcodeReadOnly() const { return externalGcodeReadOnly_; }
+  void prepareExternalGcodeLoad() { suppressNextSliceClear_ = true; }
   QString previewStatusText() const;
   QString currentLayerLabel() const;
   QString currentMoveLabel() const;
@@ -638,6 +639,7 @@ private:
   bool m_lastPackFullColor = true;
   bool hasRenderablePreview_ = false;
   bool externalGcodeReadOnly_ = false;
+  bool suppressNextSliceClear_ = false;
   OWzx::PreviewViewState m_lastViewState;
   QVariantList legendItems_;
   int m_legendType = 0;

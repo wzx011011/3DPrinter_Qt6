@@ -252,6 +252,11 @@ PreviewViewModel::PreviewViewModel(ProjectService *projectService, SliceService 
       emitAllPreviewSignals();
     });
     connect(sliceService_, &SliceService::sliceResultCleared, this, [this]() {
+      if (suppressNextSliceClear_)
+      {
+        suppressNextSliceClear_ = false;
+        return;
+      }
       lastLoadedPath_.clear();
       resetPreviewState();
       emitAllPreviewSignals();

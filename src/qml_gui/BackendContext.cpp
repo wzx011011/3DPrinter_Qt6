@@ -988,6 +988,7 @@ bool BackendContext::openExternalGcode(const QString &filePath)
     return false;
   {
     BusyWorkScope busyScope(this);
+    previewViewModel_->prepareExternalGcodeLoad();
     if (!previewViewModel_->loadGCodeForPreview(filePath))
       return false;
   }
