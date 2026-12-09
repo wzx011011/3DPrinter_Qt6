@@ -216,6 +216,17 @@ ApplicationWindow {
     function handleGuard(action, path) {
         if (root.guardSaveInFlight || newProjectDialog.visible || presetGuardDialog.visible || presetSaveAsDialog.visible)
             return
+        // Pin close_with_confirm: an empty project (no model dirt, no
+        // objects) short-circuits the project stage straight to the preset
+        // check, even though the combined isDirty star includes presets.
+        if (action === "new" && Backend.projectViewModel
+            && !Backend.projectViewModel.modelDirty
+            && Backend.editorViewModel && Backend.editorViewModel.modelCount === 0) {
+            root.pendingGuardAction = action
+            root.pendingOpenPath = path || ""
+            root.proceedGuardAction()
+            return
+        }
         var decision = root.guardDecide()
         if (decision === "proceed") {
             root.pendingGuardAction = action
@@ -1058,6 +1069,7 @@ ApplicationWindow {
                     onClicked: root.abortGuard()
                 }
                 CxButton {
+                    objectName: "guardProjectDiscardButton"
                     cxStyle: CxButton.Style.Secondary
                     width: 80
                     text: qsTr("放弃")

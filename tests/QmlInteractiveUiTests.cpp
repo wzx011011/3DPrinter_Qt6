@@ -1584,11 +1584,11 @@ void QmlInteractiveUiTests::newProjectPresetRememberReplay()
   if (!dlg->property("visible").toBool())
   {
     bool clicked = false;
-    for (QObject *c : root->findChildren<QObject *>())
+    for (QObject *c : root->findChildren<QObject *>(QStringLiteral("guardProjectDiscardButton")))
     {
       if (!c->property("visible").toBool()) continue;
-      if (c->property("text").toString() == QStringLiteral("放弃"))
-      { clicked = QMetaObject::invokeMethod(c, "clicked"); break; }
+      clicked = QMetaObject::invokeMethod(c, "clicked");
+      break;
     }
     QVERIFY2(clicked, "project Discard button must be clickable in double-dirty chain");
     QTest::qWait(300);
