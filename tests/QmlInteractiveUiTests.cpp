@@ -51,6 +51,8 @@
 #include "core/model/ConfigOptionFilterProxy.h"
 #include "qml_gui/BackendContext.h"
 #include "core/viewmodels/ConfigViewModel.h"
+#include "core/viewmodels/PreviewViewModel.h"
+#include "core/viewmodels/EditorViewModel.h"
 #include "core/viewmodels/ProjectViewModel.h"
 #include "core/services/PresetService.h"
 #include "core/model/ConfigOptionModel.h"
@@ -122,6 +124,7 @@ private slots:
   void newProjectPresetGuardFlow();
   void saveAsBatchRollbackOnSecondTierFailure();
   void newProjectPresetRememberReplay();
+  void previewToolpathsObjFileDialogChain();
 
 private:
   QVariant vmProp(const char *prop) const;
@@ -1527,6 +1530,40 @@ int main(int argc, char *argv[])
 
   QmlInteractiveUiTests tc;
   return QTest::qExec(&tc, argc, argv);
+}
+
+void QmlInteractiveUiTests::previewToolpathsObjFileDialogChain()
+{
+  engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
+  QVERIFY2(!engine_->rootObjects().isEmpty(), "main window must load");
+  auto *config = qobject_cast<ConfigViewModel *>(backend_->property("configViewModel").value<QObject *>());
+  auto *preview = qobject_cast<PreviewViewModel *>(backend_->property("previewViewModel").value<QObject *>());
+  QVERIFY(config && preview);
+  const QString gcode = QDir(tempDir_->path()).filePath(QStringLiteral("win lr.gcode"));
+  QFile gf(gcode);
+  QVERIFY(gf.open(QIODevice::WriteOnly));
+  QTextStream gs(&gf);
+  gs << "; win\nG1 X0 Y0 E0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\n";
+  gf.close();
+  QVERIFY(preview->loadGCodeForPreview(gcode));
+  auto *root = engine_->rootObjects().constLast();
+  QObject *dlg = nullptr;
+  for (QObject *c : root->findChildren<QObject *>())
+  {
+    if (c->objectName() == QStringLiteral("toolpathsObjDialog")) { dlg = c; break; }
+  }
+  if (!dlg)
+    for (QObject *c : root->findChildren<QObject *>())
+      if (QString::fromLatin1(c->metaObject()->className()).contains(QStringLiteral("FileDialog"))) { dlg = c; break; }
+  QVERIFY(dlg != nullptr);
+  const QString outPath = QDir(tempDir_->path()).filePath(QStringLiteral("中文 空格 out.obj"));
+  dlg->setProperty("selectedFile", QUrl::fromLocalFile(outPath));
+  QVERIFY(QMetaObject::invokeMethod(dlg, "accept"));
+  QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(outPath), 10000);
+  QVERIFY(QFileInfo::exists(QDir(tempDir_->path()).filePath(QStringLiteral("中文 空格 out.mtl"))));
+  QFile obj(outPath);
+  QVERIFY(obj.open(QIODevice::ReadOnly));
+  QVERIFY(QString::fromUtf8(obj.readAll()).contains(QStringLiteral("mtllib ./中文 空格 out.mtl")));
 }
 
 void QmlInteractiveUiTests::newProjectPresetRememberReplay()

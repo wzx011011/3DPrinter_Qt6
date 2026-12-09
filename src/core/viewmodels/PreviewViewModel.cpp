@@ -2817,7 +2817,7 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
               const QVector3D rbSum = a12.right + a23.right;
               const QVector3D rb = rbSum.lengthSquared() > 1e-12f ? rbSum.normalized() : a12.right;
               const bool rightTurn = corner == Corner::RightTurn;
-              const QVector3D outerBisPos = p2 + rb * (w * 0.5f) * (rightTurn ? 1.0f : -1.0f);
+              const QVector3D outerBisPos = p2 + rb * (w * 0.5f) * (rightTurn ? -1.0f : 1.0f);
               // Welded rings: inRing = ncs12 (reuse its top/bottom),
               // bisOuter single vertex, outRing inner shares bis inner pos.
               const CS ncsOut = ringAt(p2, a23.right, a23.up, w, h);
@@ -2827,16 +2827,16 @@ bool PreviewViewModel::exportToolpathsToObj(const QString &objPath)
               // Wedge: quad-strip inRing->outRing (top/bottom shared indices),
               // plus outer bisector fan closing the outer side.
               const size_t outerId = vert(outerBisPos.x(), outerBisPos.y(), outerBisPos.z(),
-                                          rb.x() * (rightTurn ? 1.0f : -1.0f), rb.y() * (rightTurn ? 1.0f : -1.0f), rb.z() * (rightTurn ? 1.0f : -1.0f));
-              const size_t inOuter = rightTurn ? inRing[0] : inRing[2];
-              const size_t outOuter = rightTurn ? outRing[0] : outRing[2];
+                                          rb.x() * (rightTurn ? -1.0f : 1.0f), rb.y() * (rightTurn ? -1.0f : 1.0f), rb.z() * (rightTurn ? -1.0f : 1.0f));
+              const size_t inOuter = rightTurn ? inRing[2] : inRing[0];
+              const size_t outOuter = rightTurn ? outRing[2] : outRing[0];
               tri(outerId, inOuter, inRing[1]);
               tri(outerId, inRing[1], outOuter);
               tri(outerId, outOuter, inRing[3]);
               tri(outerId, inRing[3], inOuter);
               {
-                const size_t inInner = rightTurn ? inRing[2] : inRing[0];
-                const size_t outInner = rightTurn ? outRing[2] : outRing[0];
+                const size_t inInner = rightTurn ? inRing[0] : inRing[2];
+                const size_t outInner = rightTurn ? outRing[0] : outRing[2];
                 tri(inInner, inRing[1], outInner);
                 tri(inInner, outInner, inRing[3]);
               }

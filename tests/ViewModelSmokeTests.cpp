@@ -762,6 +762,7 @@ private slots:
   void externalGcodeReadOnlyBlocksTicks();
   void exportToolpathsObjGeometry();
   void exportToolpathsConnectedCorner();
+  void exportToolpathsLeftRightCorners();
   void simplifyPreviewViewportReplacementLifecycle();
   void simplifyApplyInvalidatesAllInstancePlates();
   void simplifyUndoPreservesPaintingAndPose();
@@ -12823,6 +12824,51 @@ void ViewModelSmokeTests::simplifyPreviewDecimatesWithoutMutation()
   QVERIFY2(after == before,
            qPrintable(QStringLiteral("GIZ-06: preview must NOT mutate the model (%1 -> %2)")
                           .arg(before).arg(after)));
+}
+
+void ViewModelSmokeTests::exportToolpathsLeftRightCorners()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  QFile gf(dir.filePath(QStringLiteral("lr.gcode")));
+  QVERIFY(gf.open(QIODevice::WriteOnly));
+  QTextStream gs(&gf);
+  gs << "; lr\nG1 X0 Y0 E0\nG1 X10 Y0 E1\nG1 X10 Y10 E2\nG0 X0 Y-20\nG1 X10 Y-20 E3\nG1 X10 Y-30 E4\n";
+  gf.close();
+  QVERIFY(preview.loadGCodeForPreview(dir.filePath(QStringLiteral("lr.gcode"))));
+  const QString objPath = dir.filePath(QStringLiteral("lr.obj"));
+  QVERIFY(preview.exportToolpathsToObj(objPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!preview.toolpathsExportRunning(), 30000);
+  QFile obj(objPath);
+  QVERIFY(obj.open(QIODevice::ReadOnly));
+  const QString text = QString::fromUtf8(obj.readAll());
+  // Parse vertices; outer apexes near joints (10,0) and (10,-20) must lie
+  // on opposite Y sides relative to segment directions.
+  QList<QVector3D> verts;
+  for (const QString &line : text.split(QLatin1Char('\n')))
+  {
+    if (line.startsWith(QStringLiteral("v ")))
+    {
+      const QStringList p = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+      verts.append(QVector3D(p.at(1).toFloat(), p.at(2).toFloat(), p.at(3).toFloat()));
+    }
+  }
+  QVERIFY(verts.size() > 20);
+  auto hasOuterLeft = [&]() {
+    for (const auto &v : verts)
+      if (std::abs(v.x() - 10.225f) < 0.3f && std::abs(v.y() - 0.225f) < 0.3f) return true;
+    return false;
+  };
+  auto hasOuterRight = [&]() {
+    for (const auto &v : verts)
+      if (std::abs(v.x() - 10.225f) < 0.3f && std::abs(v.y() + 19.775f) < 0.3f) return true;
+    return false;
+  };
+  QVERIFY2(hasOuterLeft(), "left-turn outer apex must be at joint outer quadrant");
+  QVERIFY2(hasOuterRight(), "right-turn outer apex must be at joint outer quadrant");
 }
 
 void ViewModelSmokeTests::exportToolpathsConnectedCorner()
