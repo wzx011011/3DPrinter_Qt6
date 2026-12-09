@@ -528,6 +528,9 @@ public:
   /// first, 2 = always discard. The legacy bool key migrates to 2.
   Q_INVOKABLE int dirtyProjectChoice() const;
   Q_INVOKABLE void setDirtyProjectChoice(int choice);
+  /// Preset-guard remembered choice (independent key): 0=ask 1=keep 2=discard.
+  Q_INVOKABLE int presetGuardChoice() const;
+  Q_INVOKABLE void setPresetGuardChoice(int choice);
   Q_INVOKABLE bool dirtyProjectDiscardRemembered() const;
   Q_INVOKABLE void setDirtyProjectDiscardRemembered(bool remembered);
   Q_INVOKABLE void requestSetSidebarCollapsed(bool c);  ///< Set persisted sidebar collapsed state.

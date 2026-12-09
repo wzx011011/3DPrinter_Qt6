@@ -120,6 +120,7 @@ private slots:
   void assemblyViewDragBehavior();
   void newProjectPresetGuardFlow();
   void saveAsBatchRollbackOnSecondTierFailure();
+  void newProjectPresetRememberReplay();
 
 private:
   QVariant vmProp(const char *prop) const;
@@ -1525,6 +1526,61 @@ int main(int argc, char *argv[])
 
   QmlInteractiveUiTests tc;
   return QTest::qExec(&tc, argc, argv);
+}
+
+void QmlInteractiveUiTests::newProjectPresetRememberReplay()
+{
+  backend_->setPresetGuardChoice(0);
+  backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
+  engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
+  QVERIFY2(!engine_->rootObjects().isEmpty(), "main window must load");
+  auto *config = qobject_cast<ConfigViewModel *>(backend_->property("configViewModel").value<QObject *>());
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(config && editor);
+  backend_->setPresetGuardChoice(0); // isolate from prior runs
+  backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
+  auto *model = qobject_cast<ConfigOptionModel *>(config->property("printOptions").value<QObject *>());
+  QVERIFY(model != nullptr);
+  const int row = model->indexOfKey(QStringLiteral("layer_height"));
+  QVERIFY(row >= 0);
+  const QVariant orig = model->data(model->index(row), Qt::DisplayRole);
+  auto *root = engine_->rootObjects().constFirst();
+  auto findDlg = [&]() {
+    for (QObject *c : root->findChildren<QObject *>(QStringLiteral("presetGuardDialog"))) return c;
+    return (QObject *)nullptr;
+  };
+  auto setRemember = [&](bool on) {
+    for (QObject *c : root->findChildren<QObject *>(QStringLiteral("rememberPresetCheck")))
+    { c->setProperty("checked", on); return true; }
+    return false;
+  };
+  // First: edit + Keep with remember -> choice persisted, dialog skipped next time.
+  model->setValue(row, QVariant(0.47));
+  QCoreApplication::processEvents();
+  QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
+  QTest::qWait(200);
+  QCoreApplication::processEvents();
+  QObject *dlg = findDlg();
+  QTRY_VERIFY_WITH_TIMEOUT(dlg && dlg->property("visible").toBool(), 3000);
+  QVERIFY(setRemember(true));
+  QVERIFY(QMetaObject::invokeMethod(dlg, "keepPresets"));
+  QTest::qWait(200);
+  QCoreApplication::processEvents();
+  QCOMPARE(backend_->presetGuardChoice(), 1);
+  QVERIFY(config->tierModifiedCount(QStringLiteral("print")) > 0);
+  // Second new project: remembered Keep replays without dialog; edits kept.
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QCoreApplication::processEvents();
+  QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
+  QTest::qWait(300);
+  QCoreApplication::processEvents();
+  QVERIFY2(!dlg->property("visible").toBool(), "remembered Keep must skip preset dialog");
+  QVERIFY2(config->tierModifiedCount(QStringLiteral("print")) > 0, "kept edits survive replay");
+  // Clear memory; Discard leg restores baseline.
+  backend_->setPresetGuardChoice(0);
+  QCOMPARE(backend_->presetGuardChoice(), 0);
+  backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
+  QCOMPARE(model->data(model->index(row), Qt::DisplayRole), orig);
 }
 
 void QmlInteractiveUiTests::saveAsBatchRollbackOnSecondTierFailure()

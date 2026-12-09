@@ -116,8 +116,21 @@ ApplicationWindow {
             }
         } else if (action === "new") {
             if (Backend.presetsModified()) {
-                root.pendingGuardAction = "newpreset"
-                presetGuardDialog.open()
+                var pc = Backend.presetGuardChoice()
+                if (pc === 1) {
+                    Backend.applyNewProjectPresetChoice("keep")
+                    root.guardProjectSavedThisRound = false
+                    Backend.topbarNewProject()
+                } else if (pc === 2) {
+                    var rr = Backend.applyNewProjectPresetChoice("discard")
+                    if (rr !== "failed") {
+                        root.guardProjectSavedThisRound = false
+                        Backend.topbarNewProject()
+                    }
+                } else {
+                    root.pendingGuardAction = "newpreset"
+                    presetGuardDialog.open()
+                }
             } else {
                 root.guardProjectSavedThisRound = false
                 Backend.topbarNewProject()
@@ -267,10 +280,12 @@ ApplicationWindow {
         height: 220
         padding: Theme.spacingXL
         function discardPresets() {
+            if (rememberPresetCheck.checked) Backend.setPresetGuardChoice(2)
             var r = Backend.applyNewProjectPresetChoice("discard")
             if (r !== "failed") { presetGuardDialog.close(); root.pendingGuardAction = "newpreset"; root.proceedGuardAction() }
         }
         function keepPresets() {
+            if (rememberPresetCheck.checked) Backend.setPresetGuardChoice(1)
             Backend.applyNewProjectPresetChoice("keep")
             presetGuardDialog.close()
             root.pendingGuardAction = "newpreset"
@@ -294,6 +309,11 @@ ApplicationWindow {
                 font.pixelSize: Theme.fontSize13
                 wrapMode: Text.Wrap
                 width: parent.width
+            }
+            CxCheckBox {
+                id: rememberPresetCheck
+                objectName: "rememberPresetCheck"
+                text: qsTr("记住我的选择（不再提醒）")
             }
             Row {
                 anchors.right: parent.right

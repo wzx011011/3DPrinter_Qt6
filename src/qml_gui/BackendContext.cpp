@@ -1026,6 +1026,22 @@ void BackendContext::setDirtyProjectChoice(int choice)
   emit dirtyProjectDiscardRememberedChanged();
 }
 
+int BackendContext::presetGuardChoice() const
+{
+  QSettings settings;
+  const QString choice = settings.value(QStringLiteral("owzx/project/presetGuardChoise"),
+                                        QString()).toString();
+  return choice == QStringLiteral("keep") ? 1 : choice == QStringLiteral("discard") ? 2 : 0;
+}
+
+void BackendContext::setPresetGuardChoice(int choice)
+{
+  QSettings settings;
+  settings.setValue(QStringLiteral("owzx/project/presetGuardChoise"),
+                    choice == 1 ? QStringLiteral("keep")
+                                : choice == 2 ? QStringLiteral("discard") : QString());
+}
+
 bool BackendContext::dirtyProjectDiscardRemembered() const
 {
   return dirtyProjectChoice() == 2;
