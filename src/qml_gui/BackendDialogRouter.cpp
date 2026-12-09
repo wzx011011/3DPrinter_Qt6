@@ -376,15 +376,28 @@ QString BackendContext::applyNewProjectPresetSaveAsSelected(const QVariantMap &n
   }
   if (plan.empty())
     return QStringLiteral("failed");
-  for (const auto &p : plan)
   {
-    if (p.newName.isEmpty() || configViewModel_->savePresetNameErrorCode(p.category, p.newName) != 0)
-      return QStringLiteral("failed");
+    QSet<QString> seenNames;
+    for (const auto &p : plan)
+    {
+      if (p.newName.isEmpty() || configViewModel_->savePresetNameErrorCode(p.category, p.newName) != 0)
+        return QStringLiteral("failed");
+      if (seenNames.contains(p.newName))
+        return QStringLiteral("failed");
+      seenNames.insert(p.newName);
+    }
   }
+  QStringList created;
   for (const auto &p : plan)
   {
     if (!configViewModel_->createPresetFromBase(p.category, p.newName, p.base, p.overrides, false))
+    {
+      for (const QString &n : created)
+        if (presetService_)
+          presetService_->deletePreset(n);
       return QStringLiteral("failed");
+    }
+    created.append(p.newName);
   }
   return QStringLiteral("save");
 }

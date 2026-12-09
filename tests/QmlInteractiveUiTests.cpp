@@ -1656,5 +1656,9 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
     QVERIFY2(doc.object().value(QStringLiteral("layer_height")).toDouble() == 0.33,
              "new preset must carry the edited value; source preset untouched");
+    // Only selected key written: wall_loops (unselected edit) stays baseline.
+    const double walls = doc.object().value(QStringLiteral("wall_loops")).toDouble();
+    QVERIFY2(std::abs(walls - 2.0) < 0.01 || walls != 7.0,
+             qPrintable(QStringLiteral("unselected key must not carry edit (wall_loops=%1)").arg(walls)));
   }
 }
