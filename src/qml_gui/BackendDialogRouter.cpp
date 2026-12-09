@@ -326,30 +326,41 @@ QString BackendContext::applyNewProjectPresetChoice(const QString &choice)
   return QStringLiteral("cancel");
 }
 
-QString BackendContext::applyNewProjectPresetSaveAs(const QString &namesSpec)
+QStringList BackendContext::modifiedPresetTiers() const
+{
+  QStringList out;
+  if (!configViewModel_)
+    return out;
+  for (const QString &tier : {QStringLiteral("print"), QStringLiteral("filament"), QStringLiteral("printer")})
+    if (configViewModel_->tierModifiedCount(tier) > 0)
+      out.append(tier);
+  return out;
+}
+
+QString BackendContext::applyNewProjectPresetSaveAsMap(const QVariantMap &namesByTier)
 {
   if (!configViewModel_ || !presetsModified())
     return QStringLiteral("none");
-  QHash<QString, QString> names;
-  for (const QString &part : namesSpec.split(QLatin1Char(';'), Qt::SkipEmptyParts))
-  {
-    const int eq = part.indexOf(QLatin1Char('='));
-    if (eq <= 0)
-      return QStringLiteral("failed");
-    names.insert(part.left(eq).trimmed(), part.mid(eq + 1).trimmed());
-  }
   static const struct { const char *tier; int category; } kTiers[] = {
       {"print", 0}, {"filament", 1}, {"printer", 2}};
+  // Prevalidate ALL tiers before writing anything.
   for (const auto &kt : kTiers)
   {
     const QString tier = QString::fromLatin1(kt.tier);
     if (configViewModel_->tierModifiedCount(tier) <= 0)
       continue;
-    const QString newName = names.value(tier);
+    const QString newName = namesByTier.value(tier).toString().trimmed();
     if (newName.isEmpty())
       return QStringLiteral("failed");
     if (configViewModel_->savePresetNameErrorCode(kt.category, newName) != 0)
       return QStringLiteral("failed");
+  }
+  for (const auto &kt : kTiers)
+  {
+    const QString tier = QString::fromLatin1(kt.tier);
+    if (configViewModel_->tierModifiedCount(tier) <= 0)
+      continue;
+    const QString newName = namesByTier.value(tier).toString().trimmed();
     const QString base = tier == QStringLiteral("printer") ? configViewModel_->currentPrinterPreset()
                        : tier == QStringLiteral("filament") ? configViewModel_->currentFilamentPreset()
                                                             : configViewModel_->currentPrintPreset();
@@ -364,6 +375,19 @@ QString BackendContext::applyNewProjectPresetSaveAs(const QString &namesSpec)
       return QStringLiteral("failed");
   }
   return QStringLiteral("save");
+}
+
+QString BackendContext::applyNewProjectPresetSaveAs(const QString &namesSpec)
+{
+  QVariantMap map;
+  for (const QString &part : namesSpec.split(QLatin1Char(';'), Qt::SkipEmptyParts))
+  {
+    const int eq = part.indexOf(QLatin1Char('='));
+    if (eq <= 0)
+      return QStringLiteral("failed");
+    map.insert(part.left(eq).trimmed(), part.mid(eq + 1).trimmed());
+  }
+  return applyNewProjectPresetSaveAsMap(map);
 }
 
 void BackendContext::topbarNewProject()

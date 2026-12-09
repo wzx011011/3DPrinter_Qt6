@@ -267,8 +267,7 @@ ApplicationWindow {
             root.proceedGuardAction()
         }
         function savePresets() {
-            var r = Backend.applyNewProjectPresetChoice("save")
-            if (r === "save") { presetGuardDialog.close(); root.pendingGuardAction = "newpreset"; root.proceedGuardAction() }
+            presetSaveAsDialog.open()
         }
         function reject() {
             presetGuardDialog.close()
@@ -291,6 +290,67 @@ ApplicationWindow {
                 CxButton { width: 80; text: qsTr("放弃"); onClicked: presetGuardDialog.discardPresets() }
                 CxButton { width: 80; text: qsTr("保存"); onClicked: presetGuardDialog.savePresets() }
                 CxButton { width: 80; text: qsTr("保留"); cxStyle: CxButton.Style.Primary; onClicked: presetGuardDialog.keepPresets() }
+            }
+        }
+    }
+
+    CxDialog {
+        id: presetSaveAsDialog
+        objectName: "presetSaveAsDialog"
+        dialogTitle: qsTr("另存为新预设")
+        width: 420
+        height: 260
+        padding: Theme.spacingXL
+        property string saveError: ""
+        function submitSaveAs() {
+            var names = {}
+            if (printNameField.text.trim() !== "") names["print"] = printNameField.text.trim()
+            if (filamentNameField.text.trim() !== "") names["filament"] = filamentNameField.text.trim()
+            if (printerNameField.text.trim() !== "") names["printer"] = printerNameField.text.trim()
+            var r = Backend.applyNewProjectPresetSaveAsMap(names)
+            if (r === "save") {
+                presetSaveAsDialog.saveError = ""
+                presetSaveAsDialog.close()
+                root.pendingGuardAction = "newpreset"
+                root.proceedGuardAction()
+            } else {
+                presetSaveAsDialog.saveError = qsTr("保存失败：名称非法、已存在或缺少必填项，原工程未清除。")
+            }
+        }
+        Column {
+            anchors.fill: parent
+            spacing: Theme.spacingMD
+            Text { text: qsTr("为每个已修改的预设层输入新名称（不会覆盖已有预设）："); color: Theme.textPrimary; font.pixelSize: Theme.fontSize13; wrapMode: Text.Wrap; width: parent.width }
+            Row {
+                visible: Backend.modifiedPresetTiers().indexOf("print") >= 0
+                spacing: Theme.spacingMD
+                Text { text: qsTr("打印配置文件"); width: 110; color: Theme.textPrimary }
+                TextField { id: printNameField; objectName: "presetSaveAsPrintName"; width: 220; placeholderText: qsTr("新名称") }
+            }
+            Row {
+                visible: Backend.modifiedPresetTiers().indexOf("filament") >= 0
+                spacing: Theme.spacingMD
+                Text { text: qsTr("耗材配置文件"); width: 110; color: Theme.textPrimary }
+                TextField { id: filamentNameField; objectName: "presetSaveAsFilamentName"; width: 220; placeholderText: qsTr("新名称") }
+            }
+            Row {
+                visible: Backend.modifiedPresetTiers().indexOf("printer") >= 0
+                spacing: Theme.spacingMD
+                Text { text: qsTr("打印机配置文件"); width: 110; color: Theme.textPrimary }
+                TextField { id: printerNameField; objectName: "presetSaveAsPrinterName"; width: 220; placeholderText: qsTr("新名称") }
+            }
+            Text {
+                visible: presetSaveAsDialog.saveError !== ""
+                text: presetSaveAsDialog.saveError
+                color: Theme.statusError
+                wrapMode: Text.Wrap
+                width: parent.width
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: Theme.spacingMD
+                CxButton { width: 80; text: qsTr("取消"); onClicked: { presetSaveAsDialog.close(); root.abortGuard() } }
+                CxButton { width: 80; text: qsTr("保存"); cxStyle: CxButton.Style.Primary; onClicked: presetSaveAsDialog.submitSaveAs() }
             }
         }
     }

@@ -1576,9 +1576,42 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
   QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
   QTest::qWait(200);
   QCoreApplication::processEvents();
-  QVERIFY2(dlg->property("visible").toBool(), "guard must reappear with model+preset dirt");
+  QVERIFY2(dlg->property("visible").toBool(), "preset guard must appear (project stage already passed)");
   QVERIFY(QMetaObject::invokeMethod(dlg, "discardPresets"));
   QCoreApplication::processEvents();
   QCOMPARE(model->data(model->index(row), Qt::DisplayRole), orig);
   QCOMPARE(editor->property("modelCount").toInt(), 0);
+  // Save-as: re-edit, guard -> Save button -> naming dialog -> confirm.
+  model->setValue(row, QVariant(0.33));
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QCoreApplication::processEvents();
+  QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
+  QTest::qWait(200);
+  QCoreApplication::processEvents();
+  // Drive preset stage directly (project stage covered by discard leg above):
+  // invoke the dialog's savePresets helper as its Save button does.
+  QVERIFY(QMetaObject::invokeMethod(dlg, "savePresets"));
+  QTest::qWait(200);
+  QCoreApplication::processEvents();
+  QObject *saveDlg = nullptr;
+  for (QObject *c : root->findChildren<QObject *>(QStringLiteral("presetSaveAsDialog"))) { saveDlg = c; break; }
+  QVERIFY2(saveDlg != nullptr, "save-as naming dialog must appear");
+  QVERIFY2(saveDlg->property("visible").toBool(), "save-as dialog must be visible");
+  QObject *field = nullptr;
+  for (QObject *c : saveDlg->findChildren<QObject *>(QStringLiteral("presetSaveAsPrintName"))) { field = c; break; }
+  QVERIFY(field != nullptr);
+  field->setProperty("text", QStringLiteral("GuardTestPrint999"));
+  QVERIFY(QMetaObject::invokeMethod(saveDlg, "submitSaveAs"));
+  QTest::qWait(300);
+  QCoreApplication::processEvents();
+  {
+    const QString presetFile = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+        + QStringLiteral("/user/presets/process/GuardTestPrint999--5d9112290adcd33f.json");
+    QFile f(presetFile);
+    QVERIFY2(f.exists(), qPrintable(QStringLiteral("new user preset must exist: %1").arg(presetFile)));
+    QVERIFY2(f.open(QIODevice::ReadOnly), "new preset must be readable");
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    QVERIFY2(doc.object().value(QStringLiteral("layer_height")).toDouble() == 0.33,
+             "new preset must carry the edited value; source preset untouched");
+  }
 }
