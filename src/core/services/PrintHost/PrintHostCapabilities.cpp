@@ -78,6 +78,8 @@ QVector<PrintHostCapabilities> buildTable()
       true, false, false, false,
       PostActionStartPrint, PrintHostAuthKind::ApiKeyHeader, "",
       false, false, false, false);
+  // D1 batch B: the real async client landed (OctoPrintHostClient).
+  table.back().implemented = true;
   // Duet: Duet.hpp:27-29 StartPrint|StartSimulation.
   row(PrintHostType::Duet, "duet", "Duet",
       false, false, false, false,
@@ -106,6 +108,8 @@ QVector<PrintHostCapabilities> buildTable()
       false, false, false, true,
       PostActionStartPrint, PrintHostAuthKind::ApiKeyHeader, "",
       false, false, false, false);
+  // D1 batch B: the real async client landed (RepetierHostClient).
+  table.back().implemented = true;
   // MKS: MKS.hpp:25-27.
   row(PrintHostType::MKS, "mks", "MKS",
       false, false, false, false,
@@ -128,6 +132,8 @@ QVector<PrintHostCapabilities> buildTable()
       false, true, false, true,
       PostActionStartPrint, PrintHostAuthKind::Bearer, "https://app.obico.io",
       false, false, false, false);
+  // D1 batch B: the real async client landed (ObicoHostClient).
+  table.back().implemented = true;
   // Flashforge: Flashforge.hpp:44-46.
   row(PrintHostType::Flashforge, "flashforge", "Flashforge",
       true, false, false, false,

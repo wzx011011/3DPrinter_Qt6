@@ -41,6 +41,9 @@
 #include <QSettings>
 #include <QStyleHints>
 #include <QTemporaryDir>
+// 5.2 Print Host batch B: the shared loopback stub for the real-client
+// window tests.
+#include "PrintHostStubServer.h"
 #include <QWindow>
 #include <QShortcut>
 #include <QElapsedTimer>
@@ -272,6 +275,12 @@ private slots:
   // drives the row visibility, and OK persists the edits so a reopen
   // hydrates them back identically.
   void printHostDialogHydratesAndPersistsPresetConfig();
+  // 5.2 Print Host batch B: real BackendContext routing + the REAL roster
+  // provider against a loopback stub + the queue dialog states.
+  void testPrintHostRoutesByHostType();
+  void refreshProviderRealClientIntegration();
+  void printhostPortPersistedFromRoster();
+  void queueDialogJobStates();
   void newProjectPresetGuardFlow();
   void saveAsBatchRollbackOnSecondTierFailure();
   void newProjectPresetRememberReplay();
@@ -5992,6 +6001,384 @@ void QmlInteractiveUiTests::printHostDialogHydratesAndPersistsPresetConfig()
   if (!originalPreset.isEmpty())
     QMetaObject::invokeMethod(configVm, "setCurrentPrinterPreset", Q_ARG(QString, originalPreset));
   presetSvc->setUserPresetDir(savedPresetDir);
+}
+
+
+// ── 5.2 Print Host batch B: real routing + roster + queue window tests ────
+// Case 11 shares the roster window flow: the slug picked from the refreshed
+// combo saves through OK and the persisted port seeds the reopened combo
+// (asserted inside refreshProviderRealClientIntegration's second half).
+void QmlInteractiveUiTests::printhostPortPersistedFromRoster()
+{
+  refreshProviderRealClientIntegration();
+}
+
+
+// testPrintHost routes by host type: an implemented host (OctoPrint) runs
+// the real per-host validation over the loopback stub; a wrong version
+// text fails with the upstream mismatch message; an unimplemented host
+// reports honestly.
+void QmlInteractiveUiTests::testPrintHostRoutesByHostType()
+{
+  StubHttpServer stub;
+  QVERIFY(stub.start());
+  stub.routes.insert(QStringLiteral("GET /api/version"),
+                     StubHttpServer::Response{200, QByteArray("{\"api\": \"1.0\", \"text\": \"OctoPrint 1.9.3\"}")});
+  auto *backend = qobject_cast<BackendContext *>(backend_);
+  QVERIFY(backend != nullptr);
+  QSignalSpy spy(backend, &BackendContext::printHostTestFinished);
+  QVERIFY(spy.isValid());
+
+  // The happy path.
+  backend->testPrintHost(QStringLiteral("octoprint"), stub.baseUrl(),
+                         QStringLiteral("win-key"), QString(), QString(), QString());
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+  QCOMPARE(spy.first().at(0).toBool(), true);
+  QVERIFY2(spy.first().at(1).toString()
+               .contains(QStringLiteral("Connection to OctoPrint is working correctly")),
+           qPrintable(spy.first().at(1).toString()));
+
+  // A mismatched version text fails with the upstream message.
+  stub.routes[QStringLiteral("GET /api/version")] =
+      StubHttpServer::Response{200, QByteArray("{\"api\": \"1.0\", \"text\": \"Klipper\"}")};
+  spy.clear();
+  backend->testPrintHost(QStringLiteral("octoprint"), stub.baseUrl(),
+                         QStringLiteral("win-key"), QString(), QString(), QString());
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+  QCOMPARE(spy.first().at(0).toBool(), false);
+  QVERIFY2(spy.first().at(1).toString()
+               .contains(QStringLiteral("Mismatched type of print host: Klipper")),
+           qPrintable(spy.first().at(1).toString()));
+
+  // An unimplemented host stays honest.
+  spy.clear();
+  backend->testPrintHost(QStringLiteral("simplyprint"), stub.baseUrl(),
+                         QString(), QString(), QString(), QString());
+  QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+  QCOMPARE(spy.first().at(0).toBool(), false);
+  QVERIFY2(spy.first().at(1).toString().contains(QStringLiteral("not implemented")),
+           qPrintable(spy.first().at(1).toString()));
+}
+
+// The REAL default roster provider (no injection): the dialog Refresh click
+// resolves Repetier through the real client over the loopback stub; a dead
+// stub surfaces the error and keeps the previous candidates.
+void QmlInteractiveUiTests::refreshProviderRealClientIntegration()
+{
+  const char *harness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: root
+        width: 560; height: 720
+        PrintHostDialog { id: dialog; anchors.centerIn: parent }
+        Component.onCompleted: dialog.open()
+    }
+  )QML";
+
+  auto *presetSvc = qobject_cast<PresetService *>(backend_->presetService());
+  QVERIFY(presetSvc != nullptr);
+  const QString savedPresetDir = presetSvc->userPresetDir();
+  const QString scratchDir = QDir(tempDir_->path()).filePath(QStringLiteral("repetier roster presets"));
+  QVERIFY(QDir().mkpath(scratchDir));
+  presetSvc->setUserPresetDir(scratchDir);
+  QObject *configVm = backend_->property("configViewModel").value<QObject *>();
+  QVERIFY(configVm != nullptr);
+  const QString originalPreset = configVm->property("currentPrinterPreset").toString();
+
+  StubHttpServer stub;
+  QVERIFY(stub.start());
+  stub.routes.insert(QStringLiteral("GET /printer/info"),
+                     StubHttpServer::Response{200, QByteArray("{\"software\": \"Repetier-Server\"}")});
+  stub.routes.insert(QStringLiteral("GET /printer/list"),
+                     StubHttpServer::Response{200,
+                                              QByteArray("{\"data\":[{\"slug\":\"k1\"},{\"slug\":\"voron-2\"}]}")});
+
+  // A user printer preset pointing at the stub Repetier server.
+  const QVariantMap hostValues{
+      {QStringLiteral("host_type"), QStringLiteral("repetier")},
+      {QStringLiteral("print_host"), stub.baseUrl()},
+      {QStringLiteral("print_host_webui"), QString()},
+      {QStringLiteral("printhost_authorization_type"), 0},
+      {QStringLiteral("printhost_apikey"), QStringLiteral("roster-key")},
+      {QStringLiteral("printhost_cafile"), QString()},
+      {QStringLiteral("printhost_user"), QString()},
+      {QStringLiteral("printhost_password"), QString()},
+      {QStringLiteral("printhost_port"), QString()},
+  };
+  bool saved = false;
+  QVERIFY(QMetaObject::invokeMethod(configVm, "savePrinterHostConfig",
+                                    Q_RETURN_ARG(bool, saved),
+                                    Q_ARG(QString, QStringLiteral("Roster Printer")),
+                                    Q_ARG(QVariantMap, hostValues)));
+  QVERIFY(saved);
+
+  QQmlComponent comp(engine_);
+  comp.setData(QByteArray(harness),
+               QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/PrintHostRosterHarness.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QQuickWindow win;
+  win.resize(560, 720);
+  std::unique_ptr<QObject> obj(comp.create());
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  QQuickItem *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win.contentItem());
+  obj->setParent(&win);
+  obj.release();
+  win.show();
+  QTest::qWaitForWindowExposed(&win);
+  pumpWindow(&win);
+  QObject *dialog = page->findChild<QObject *>(QStringLiteral("printHostDialogHarness"));
+  QVERIFY2(dialog != nullptr, "PrintHostDialog must be instantiated");
+
+  // Hydration put the preset's Repetier row + stub address in place; make
+  // sure the port row carries the roster key (the hydration seeded it).
+  QCOMPARE(dialog->property("hostConfigValue").toString(), QStringLiteral("repetier"));
+  QCOMPARE(dialog->property("showPortRow").toBool(), true);
+
+  // NO provider injected: the real default provider path runs the real
+  // client. Click Refresh.
+  auto *backend = qobject_cast<BackendContext *>(backend_);
+  QVERIFY(backend != nullptr);
+  QSignalSpy refreshedSpy(backend, &BackendContext::printHostPrintersRefreshed);
+  QVERIFY(refreshedSpy.isValid());
+  QQuickItem *refreshButton = nullptr;
+  const std::function<void(QQuickItem *)> findRefresh = [&](QQuickItem *item) {
+    if (refreshButton)
+      return;
+    if (item->metaObject() && item->metaObject()->className()
+        && std::strstr(item->metaObject()->className(), "CxButton") != nullptr
+        && item->isVisible()
+        && item->property("text").toString().contains(QStringLiteral("刷新")))
+      refreshButton = item;
+    for (QQuickItem *child : item->childItems())
+      findRefresh(child);
+  };
+  findRefresh(win.contentItem());
+  QVERIFY2(refreshButton != nullptr, "the Refresh button must render");
+  {
+    QmlScriptErrorCapture scriptErrors;
+    QMetaObject::invokeMethod(refreshButton, "clicked");
+    QTRY_COMPARE_WITH_TIMEOUT(refreshedSpy.count(), 1, 8000);
+    QVERIFY2(scriptErrors.messages().isEmpty(),
+             qPrintable(QStringLiteral("refresh QML errors: %1")
+                            .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  }
+  const QList<QVariant> args = refreshedSpy.first();
+  QVERIFY(args.at(1).toString().isEmpty());
+  QCOMPARE(args.at(0).toStringList(),
+           (QStringList{QString(), QStringLiteral("k1"), QStringLiteral("voron-2")}));
+
+  // The combo populated (3 candidates, enabled).
+  QQuickItem *combo = nullptr;
+  const std::function<void(QQuickItem *)> walkCombo = [&](QQuickItem *item) {
+    if (item->metaObject() && item->metaObject()->className()
+        && std::strstr(item->metaObject()->className(), "CxComboBox") != nullptr)
+      combo = item; // keep the LAST one (the port combo)
+    for (QQuickItem *child : item->childItems())
+      walkCombo(child);
+  };
+  walkCombo(win.contentItem());
+  QVERIFY2(combo != nullptr, "the port combo must render");
+  QTRY_VERIFY_WITH_TIMEOUT(combo->property("count").toInt() == 3, 3000);
+  QCOMPARE(combo->property("enabled").toBool(), true);
+
+  // ── printhostPortPersistedFromRoster: pick the first slug, save, and the
+  // port round-trips through the preset (combo seeded from it on reopen).
+  QVERIFY(combo->setProperty("currentIndex", 1));
+  QCoreApplication::processEvents();
+  QObject *okButton = nullptr;
+  const std::function<void(QQuickItem *)> findOk = [&](QQuickItem *item) {
+    if (okButton)
+      return;
+    if (item->metaObject() && item->metaObject()->className()
+        && std::strstr(item->metaObject()->className(), "CxButton") != nullptr
+        && item->isVisible()
+        && item->property("text").toString() == QStringLiteral("确定"))
+      okButton = item;
+    for (QQuickItem *child : item->childItems())
+      findOk(child);
+  };
+  findOk(win.contentItem());
+  QVERIFY2(okButton != nullptr, "the OK button must render");
+  QVERIFY(okButton->property("enabled").toBool());
+  QMetaObject::invokeMethod(okButton, "clicked");
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  QVariantMap stored;
+  QVERIFY(QMetaObject::invokeMethod(configVm, "currentPrinterHostConfig",
+                                    Q_RETURN_ARG(QVariantMap, stored)));
+  QCOMPARE(stored.value(QStringLiteral("printhost_port")).toString(),
+           QStringLiteral("k1"));
+
+  // Reopen: the port combo seeds from the persisted slug.
+  QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  QCOMPARE(combo->property("count").toInt(), 1);
+  QCOMPARE(combo->property("currentText").toString(), QStringLiteral("k1"));
+
+  // Dead stub: the refresh reports the error and the roster survives in the
+  // combo until the next successful refresh.
+  QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+  QCoreApplication::processEvents();
+  stub.close();
+  refreshedSpy.clear();
+  QMetaObject::invokeMethod(refreshButton, "clicked");
+  QTRY_COMPARE_WITH_TIMEOUT(refreshedSpy.count(), 1, 12000);
+  QVERIFY2(!refreshedSpy.first().at(1).toString().isEmpty(),
+           "a dead stub must surface a refresh error");
+  QCOMPARE(combo->property("count").toInt(), 1); // the persisted slug remains
+
+  // Restore the shared preset library + selection for later slots.
+  win.hide();
+  if (!originalPreset.isEmpty())
+    QMetaObject::invokeMethod(configVm, "setCurrentPrinterPreset", Q_ARG(QString, originalPreset));
+  presetSvc->setUserPresetDir(savedPresetDir);
+}
+
+// The queue dialog renders the live Backend.printHostJobs rows: one job
+// completes (status 已完成), one fails with the error text, and the
+// in-flight job's cancel button works (upstream PrintHostQueueDialog
+// states, PrintHostDialogs.hpp:75-158).
+void QmlInteractiveUiTests::queueDialogJobStates()
+{
+  const char *harness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: root
+        width: 640; height: 640
+        PrintHostQueueDialog { id: dialog; anchors.centerIn: parent }
+        Component.onCompleted: dialog.open()
+    }
+  )QML";
+
+  StubHttpServer stub;
+  QVERIFY(stub.start());
+  stub.routes.insert(QStringLiteral("GET /api/version"),
+                     StubHttpServer::Response{200, QByteArray("{\"api\": \"1.0\", \"text\": \"OctoPrint\"}")});
+  stub.routes.insert(QStringLiteral("POST /api/files/local"),
+                     StubHttpServer::Response{201, QByteArray("{}")});
+  stub.routes.insert(QStringLiteral("GET /printer/info"),
+                     StubHttpServer::Response{200, QByteArray("{\"software\": \"Repetier-Server\"}")});
+  stub.routes.insert(QStringLiteral("POST /printer/model/9"),
+                     StubHttpServer::Response{500, QByteArray("rejected")});
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  auto *backend = qobject_cast<BackendContext *>(backend_);
+  QVERIFY(backend != nullptr);
+
+  QQmlComponent comp(engine_);
+  comp.setData(QByteArray(harness),
+               QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/PrintHostQueueHarness.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QQuickWindow win;
+  win.resize(640, 640);
+  std::unique_ptr<QObject> obj(comp.create());
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  QQuickItem *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win.contentItem());
+  obj->setParent(&win);
+  obj.release();
+  win.show();
+  QTest::qWaitForWindowExposed(&win);
+  pumpWindow(&win);
+  QObject *dialog = page->findChild<QObject *>(QStringLiteral("printHostQueueDialogHarness"));
+  QVERIFY2(dialog != nullptr, "PrintHostQueueDialog must be instantiated");
+
+  QSignalSpy finishedSpy(backend, &BackendContext::printHostJobFinished);
+  QSignalSpy failedSpy(backend, &BackendContext::printHostJobFailed);
+
+  // Job 1: OctoPrint upload against the 201 route (succeeds).
+  const QString good = tempDir.filePath(QStringLiteral("queue-good.gcode"));
+  { QFile f(good); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(QByteArray(512, 'g')); }
+  const int goodId = backend->printHostEnqueue(QVariantMap{
+      {QStringLiteral("hostType"), QStringLiteral("octoprint")},
+      {QStringLiteral("hostUrl"), stub.baseUrl()},
+      {QStringLiteral("apiKey"), QStringLiteral("q-key")},
+      {QStringLiteral("sourcePath"), good},
+      {QStringLiteral("uploadPath"), good},
+      {QStringLiteral("switchToDeviceTab"), false}});
+  QVERIFY(goodId > 0);
+  QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 10000);
+
+  // Job 2: Repetier upload against the 500 route (fails with the HTTP
+  // error text).
+  const QString bad = tempDir.filePath(QStringLiteral("queue-bad.gcode"));
+  { QFile f(bad); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(QByteArray(512, 'b')); }
+  const int badId = backend->printHostEnqueue(QVariantMap{
+      {QStringLiteral("hostType"), QStringLiteral("repetier")},
+      {QStringLiteral("hostUrl"), stub.baseUrl()},
+      {QStringLiteral("apiKey"), QStringLiteral("q-key")},
+      {QStringLiteral("port"), QStringLiteral("9")},
+      {QStringLiteral("sourcePath"), bad},
+      {QStringLiteral("uploadPath"), bad},
+      {QStringLiteral("switchToDeviceTab"), false}});
+  QVERIFY(badId > goodId);
+  QTRY_COMPARE_WITH_TIMEOUT(failedSpy.count(), 1, 10000);
+
+  // The dialog rows show the settled states.
+  QVariantList rows = backend->property("printHostJobs").value<QVariantList>();
+  QCOMPARE(rows.size(), 2);
+  QCOMPARE(rows.at(0).toMap().value(QStringLiteral("status")).toInt(), 5); // Completed
+  QCOMPARE(rows.at(1).toMap().value(QStringLiteral("status")).toInt(), 2); // Error
+  QVERIFY2(rows.at(1).toMap().value(QStringLiteral("error")).toString()
+               .contains(QStringLiteral("HTTP 500")),
+           qPrintable(rows.at(1).toMap().value(QStringLiteral("error")).toString()));
+  QCOMPARE(rows.at(0).toMap().value(QStringLiteral("cancellable")).toBool(), false);
+  QCOMPARE(rows.at(1).toMap().value(QStringLiteral("cancellable")).toBool(), false);
+
+  // Job 3: an in-flight upload against a silent route (never answered) --
+  // the row shows 上传中 with a working cancel button.
+  stub.silentPaths.push_back(QStringLiteral("/api/files/local"));
+  const QString held = tempDir.filePath(QStringLiteral("queue-held.gcode"));
+  { QFile f(held); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(QByteArray(2 * 1024 * 1024, 'h')); }
+  QSignalSpy cancelledSpy(backend, &BackendContext::printHostJobCancelled);
+  const int heldId = backend->printHostEnqueue(QVariantMap{
+      {QStringLiteral("hostType"), QStringLiteral("octoprint")},
+      {QStringLiteral("hostUrl"), stub.baseUrl()},
+      {QStringLiteral("apiKey"), QStringLiteral("q-key")},
+      {QStringLiteral("sourcePath"), held},
+      {QStringLiteral("uploadPath"), held},
+      {QStringLiteral("switchToDeviceTab"), false}});
+  QTRY_COMPARE_WITH_TIMEOUT(backend->property("printHostJobs").value<QVariantList>().size(), 3, 5000);
+  rows = backend->property("printHostJobs").value<QVariantList>();
+  QCOMPARE(rows.at(2).toMap().value(QStringLiteral("status")).toInt(), 1); // Progress
+  QCOMPARE(rows.at(2).toMap().value(QStringLiteral("cancellable")).toBool(), true);
+
+  {
+    // The cancel button lives on the third row of the rendered list view.
+    QmlScriptErrorCapture scriptErrors;
+    QQuickItem *cancelButton = nullptr;
+    const std::function<void(QQuickItem *)> findCancel = [&](QQuickItem *item) {
+      if (cancelButton)
+        return;
+      if (item->metaObject() && item->metaObject()->className()
+          && std::strstr(item->metaObject()->className(), "CxButton") != nullptr
+          && item->isVisible()
+          && item->property("text").toString() == QStringLiteral("取消"))
+        cancelButton = item;
+      for (QQuickItem *child : item->childItems())
+        findCancel(child);
+    };
+    findCancel(win.contentItem());
+    QVERIFY2(cancelButton != nullptr, "the in-flight row must expose a cancel button");
+    QMetaObject::invokeMethod(cancelButton, "clicked");
+    QTRY_COMPARE_WITH_TIMEOUT(cancelledSpy.count(), 1, 8000);
+    QCOMPARE(cancelledSpy.first().at(0).toInt(), heldId);
+    QVERIFY2(scriptErrors.messages().isEmpty(),
+             qPrintable(QStringLiteral("queue dialog QML errors: %1")
+                            .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+    QTRY_COMPARE_WITH_TIMEOUT(
+        backend->property("printHostJobs").value<QVariantList>().at(2)
+            .toMap().value(QStringLiteral("status")).toInt(), 4, 5000); // Cancelled
+  }
+
+  win.hide();
 }
 
 #include "QmlInteractiveUiTests.moc"

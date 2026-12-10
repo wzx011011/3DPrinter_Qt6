@@ -443,44 +443,137 @@ void BackendContext::runNetworkTest()
   Q_UNUSED(dnsTimer);
 }
 
-void BackendContext::testPrintHost(const QString &hostUrl, const QString &apiKey,
-                                   const QString &user, const QString &password)
+namespace
 {
-  // Upstream PrintHostDialog "test connection": reachability GET against the
-  // configured host (PhysicalPrinterDialog.cpp:210-265 -> PrintHost::test).
-  // Any HTTP response counts as reachable. The dialog's credential fields are
-  // carried along: apiKey goes out as the OctoPrint-style X-Api-Key header
-  // (upstream atKeyPassword auth), user/password as HTTP Basic credentials
-  // (upstream atUserPassword uses digest -- Http::set_auth; Qt's
-  // challenge-based QAuthenticator is not wired into this probe, so a
-  // digest-only server will still reject the request).
-  QString url = hostUrl.trimmed();
-  if (url.isEmpty()) {
-    emit printHostTestFinished(false, tr("主机地址为空"));
+
+// 5.2 batch B: accept the engine host_type config value ("repetier") or the
+// display label ("Repetier"), case-insensitively, and map it to the table
+// row (PrintHostCapabilities).
+bool resolvePrintHostType(const QString &hostType, OWzx::PrintHostType &out)
+{
+  const QString needle = hostType.trimmed();
+  if (needle.isEmpty())
+    return false;
+  for (const OWzx::PrintHostCapabilities &caps : OWzx::allCapabilities()) {
+    if (caps.configValue.compare(needle, Qt::CaseInsensitive) == 0
+        || caps.displayLabel.compare(needle, Qt::CaseInsensitive) == 0) {
+      out = caps.type;
+      return true;
+    }
+  }
+  return false;
+}
+
+OWzx::PrintHostConfig printHostConfigFrom(const QString &hostUrl,
+                                          const QString &apiKey,
+                                          const QString &user,
+                                          const QString &password,
+                                          const QString &caFile,
+                                          const QString &port = QString())
+{
+  OWzx::PrintHostConfig config;
+  config.url = hostUrl.trimmed();
+  config.apiKey = apiKey;
+  config.user = user;
+  config.password = password;
+  config.caFile = caFile;
+  config.port = port;
+  return config;
+}
+
+} // namespace
+
+// 5.2 batch B: upstream PrintHost::test routed by host type. The three D1
+// clients run the real per-host validation; an unimplemented host reports
+// honestly (never a fake validation).
+void BackendContext::testPrintHost(const QString &hostType, const QString &hostUrl,
+                                   const QString &apiKey,
+                                   const QString &user,
+                                   const QString &password,
+                                   const QString &caFile)
+{
+  OWzx::PrintHostType resolved;
+  if (!resolvePrintHostType(hostType, resolved)) {
+    emit printHostTestFinished(false, tr("Unknown print host type: %1").arg(hostType));
     return;
   }
-  if (!url.startsWith(QStringLiteral("http://")) && !url.startsWith(QStringLiteral("https://")))
-    url.prepend(QStringLiteral("http://"));
-  const QUrl targetUrl(url);
-  QNetworkRequest hostProbe(targetUrl);
-  hostProbe.setRawHeader("User-Agent", "OWzxSlicer");
-  if (!apiKey.isEmpty())
-    hostProbe.setRawHeader("X-Api-Key", apiKey.toUtf8());
-  if (!user.isEmpty()) {
-    QByteArray credentials = (user + ":" + password).toUtf8().toBase64();
-    hostProbe.setRawHeader("Authorization", "Basic " + credentials);
+  // Shared ownership: the probe is async, the client must outlive this
+  // method (the lambda captures the shared_ptr).
+  const std::shared_ptr<OWzx::PrintHostClient> client =
+      OWzx::createPrintHostClient(
+          resolved, printHostConfigFrom(hostUrl, apiKey, user, password, caFile));
+  if (!client) {
+    emit printHostTestFinished(
+        false, tr("Upload to %1 is not implemented yet.")
+                   .arg(OWzx::capabilities(resolved).displayLabel));
+    return;
   }
-  hostProbe.setTransferTimeout(8000);
-  QNetworkReply *reply = probeNam()->get(hostProbe);
-  connect(reply, &QNetworkReply::finished, this, [this, reply] {
-    reply->deleteLater();
-    const QVariant status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
-    const bool ok = reply->error() == QNetworkReply::NoError || status.isValid();
-    const QString detail = ok
-        ? tr("连接成功（HTTP %1）").arg(status.isValid() ? status.toString() : QStringLiteral("OK"))
-        : tr("连接失败：%1").arg(reply->errorString());
-    emit printHostTestFinished(ok, detail);
+  client->test(probeNam(), [this, client](const OWzx::PrintHostTestOutcome &outcome) {
+    emit printHostTestFinished(outcome.ok, outcome.message);
   });
+}
+
+// 5.2 batch B: the roster refresh. The injected provider (test hook) wins;
+// otherwise the REAL host client answers and the batch-B anti-revival lock
+// keeps the old local-device mock out of this path.
+void BackendContext::refreshPrintHostPrinters(const QString &hostType,
+                                              const QString &hostUrl,
+                                              const QString &apiKey,
+                                              const QString &user,
+                                              const QString &password,
+                                              const QString &caFile)
+{
+  PrintHostPrinterList::PrintHostPrinterQuery query;
+  query.hostType = hostType;
+  query.hostUrl = hostUrl;
+  query.apiKey = apiKey;
+  query.user = user;
+  query.password = password;
+  query.caFile = caFile;
+  QString error;
+  QStringList printers;
+  if (m_printHostPrinterListProvider) {
+    printers = m_printHostPrinterListProvider(query, &error);
+    if (!error.isEmpty()) {
+      // Upstream update_printers surfaces the failure and keeps the
+      // existing candidates; the refresh result carries the error text
+      // with an empty list.
+      emit printHostPrintersRefreshed(QStringList(), error);
+      return;
+    }
+    emit printHostPrintersRefreshed(PrintHostPrinterList::normalizePrinterList(printers),
+                                    QString());
+    return;
+  }
+
+  // Real provider path: resolve the host type and ask the client for its
+  // roster (Repetier printer/list, Obico api/v1/printers/); a host without
+  // a roster or a client reports honestly.
+  OWzx::PrintHostType resolved;
+  if (!resolvePrintHostType(hostType, resolved)) {
+    emit printHostPrintersRefreshed(QStringList(),
+                                    tr("Unknown print host type: %1").arg(hostType));
+    return;
+  }
+  const std::shared_ptr<OWzx::PrintHostClient> client =
+      OWzx::createPrintHostClient(
+          resolved, printHostConfigFrom(hostUrl, apiKey, user, password, caFile));
+  if (!client) {
+    emit printHostPrintersRefreshed(
+        QStringList(), tr("A printer roster requires an implemented host client "
+                          "(%1 is not implemented yet).")
+                           .arg(OWzx::capabilities(resolved).displayLabel));
+    return;
+  }
+  client->fetchPrinters(probeNam(),
+                        [this, client](const QStringList &roster, const QString &rosterError) {
+                          if (!rosterError.isEmpty()) {
+                            emit printHostPrintersRefreshed(QStringList(), rosterError);
+                            return;
+                          }
+                          emit printHostPrintersRefreshed(
+                              PrintHostPrinterList::normalizePrinterList(roster), QString());
+                        });
 }
 
 void BackendContext::setPrintHostPrinterListProvider(
@@ -522,6 +615,136 @@ QVariantList BackendContext::printHostCapabilityTable() const
   return rows;
 }
 
+// ── 5.2 batch B: the upload queue projection ───────────────────────────────
+
+OWzx::PrintHostUploadQueue *BackendContext::printHostQueue()
+{
+  if (!m_printHostUploadQueue) {
+    m_printHostUploadQueue = std::make_unique<OWzx::PrintHostUploadQueue>(this);
+    // Forward the queue surface onto the BackendContext signals the QML
+    // dialogs consume (pure signal plumbing).
+    connect(m_printHostUploadQueue.get(), &OWzx::PrintHostUploadQueue::jobEnqueued,
+            this, [this](int id, const QString &filename, const QString &host,
+                         qint64 sizeBytes) {
+              emit printHostJobEnqueued(id, filename, host, sizeBytes);
+            });
+    connect(m_printHostUploadQueue.get(), &OWzx::PrintHostUploadQueue::jobProgress,
+            this, [this](int id, int percent) { emit printHostJobProgress(id, percent); });
+    connect(m_printHostUploadQueue.get(), &OWzx::PrintHostUploadQueue::jobCancelled,
+            this, [this](int id) { emit printHostJobCancelled(id); });
+    connect(m_printHostUploadQueue.get(), &OWzx::PrintHostUploadQueue::jobFailed,
+            this, [this](int id, const QString &message) {
+              emit printHostJobFailed(id, message);
+            });
+    connect(m_printHostUploadQueue.get(), &OWzx::PrintHostUploadQueue::jobFinished,
+            this, [this](int id, bool switchToDeviceTab) {
+              emit printHostJobFinished(id, switchToDeviceTab);
+              // Upstream perform_job's switch_to_device_tab: the finished
+              // upload jumps to the Device/Monitor tab.
+              if (switchToDeviceTab)
+                requestSelectTab(tpDevice());
+            });
+    connect(m_printHostUploadQueue.get(), &OWzx::PrintHostUploadQueue::jobsChanged,
+            this, &BackendContext::printHostJobsChanged);
+  }
+  return m_printHostUploadQueue.get();
+}
+
+QVariantList BackendContext::printHostJobs() const
+{
+  return const_cast<BackendContext *>(this)->printHostQueue()->jobs();
+}
+
+int BackendContext::printHostEnqueue(const QVariantMap &jobSpec)
+{
+  OWzx::PrintHostJob job;
+  const QString hostType = jobSpec.value(QStringLiteral("hostType")).toString();
+  if (!resolvePrintHostType(hostType, job.hostType)) {
+    emit printHostJobFailed(-1, tr("Unknown print host type: %1").arg(hostType));
+    return -1;
+  }
+  job.config = printHostConfigFrom(
+      jobSpec.value(QStringLiteral("hostUrl")).toString(),
+      jobSpec.value(QStringLiteral("apiKey")).toString(),
+      jobSpec.value(QStringLiteral("user")).toString(),
+      jobSpec.value(QStringLiteral("password")).toString(),
+      jobSpec.value(QStringLiteral("caFile")).toString(),
+      jobSpec.value(QStringLiteral("port")).toString());
+  job.upload.sourcePath = jobSpec.value(QStringLiteral("sourcePath")).toString();
+  job.upload.uploadPath = jobSpec.value(QStringLiteral("uploadPath")).toString();
+  job.upload.group = jobSpec.value(QStringLiteral("group")).toString();
+  job.upload.postAction = unsigned(jobSpec.value(QStringLiteral("postAction")).toInt());
+  job.upload.plateIndex = jobSpec.value(QStringLiteral("plateIndex")).toInt();
+  job.upload.use3mf = jobSpec.value(QStringLiteral("use3mf")).toBool();
+  job.upload.removeSource = jobSpec.value(QStringLiteral("removeSource")).toBool();
+  job.upload.switchToDeviceTab = jobSpec.value(QStringLiteral("switchToDeviceTab")).toBool();
+  if (job.upload.sourcePath.isEmpty()
+      || !QFileInfo::exists(job.upload.sourcePath)) {
+    emit printHostJobFailed(-1, tr("Upload source file is missing: %1")
+                                    .arg(job.upload.sourcePath));
+    return -1;
+  }
+  return printHostQueue()->enqueue(job);
+}
+
+void BackendContext::cancelPrintHostJob(int jobId)
+{
+  printHostQueue()->cancel(jobId);
+}
+
+bool BackendContext::hasActivePrintHostJobs() const
+{
+  return m_printHostUploadQueue && m_printHostUploadQueue->hasActiveJobs();
+}
+
+void BackendContext::fetchPrintHostGroups(const QString &hostType,
+                                          const QString &hostUrl,
+                                          const QString &apiKey,
+                                          const QString &port,
+                                          const QString &caFile)
+{
+  OWzx::PrintHostType resolved;
+  if (!resolvePrintHostType(hostType, resolved)) {
+    emit printHostGroupsFetched(QStringList(),
+                                tr("Unknown print host type: %1").arg(hostType));
+    return;
+  }
+  const std::shared_ptr<OWzx::PrintHostClient> client =
+      OWzx::createPrintHostClient(
+          resolved, printHostConfigFrom(hostUrl, apiKey, QString(), QString(), caFile, port));
+  if (!client) {
+    emit printHostGroupsFetched(
+        QStringList(), tr("Model groups require an implemented host client."));
+    return;
+  }
+  client->fetchGroups(probeNam(), [this, client](const QStringList &groups,
+                                                 const QString &error) {
+    emit printHostGroupsFetched(groups, error);
+  });
+}
+
+QString BackendContext::recentUploadPathPrefix() const
+{
+  return appSettings_ ? appSettings_->recentUploadPathPrefix() : QString();
+}
+
+void BackendContext::setRecentUploadPathPrefix(const QString &prefix)
+{
+  if (appSettings_)
+    appSettings_->setRecentUploadPathPrefix(prefix);
+}
+
+bool BackendContext::openDeviceTabPostUpload() const
+{
+  return appSettings_ ? appSettings_->openDeviceTabPostUpload() : true;
+}
+
+void BackendContext::setOpenDeviceTabPostUpload(bool enabled)
+{
+  if (appSettings_)
+    appSettings_->setOpenDeviceTabPostUpload(enabled);
+}
+
 QVariantMap BackendContext::printHostCapabilities(const QString &configValue) const
 {
   const OWzx::PrintHostCapabilities &caps =
@@ -543,51 +766,6 @@ QVariantMap BackendContext::printHostCapabilities(const QString &configValue) co
   row.insert(QStringLiteral("userPasswordSupported"), caps.userPasswordSupported);
   row.insert(QStringLiteral("implemented"), caps.implemented);
   return row;
-}
-
-void BackendContext::refreshPrintHostPrinters(const QString &hostType,
-                                              const QString &hostUrl,
-                                              const QString &apiKey,
-                                              const QString &user,
-                                              const QString &password,
-                                              const QString &caFile)
-{
-  // WP10: the printhost_port roster lives in core
-  // (PrintHostPrinterList::Provider) -- QML only renders the result.
-  // Default provider (no injection): the local device roster. This is an
-  // explicitly temporary mock until the Print Host upload task lands the
-  // real Repetier / Obico PrintHost::get_printers probe; the dialog's
-  // previous inline roster mapping moved here verbatim.
-  PrintHostPrinterList::PrintHostPrinterQuery query;
-  query.hostType = hostType;
-  query.hostUrl = hostUrl;
-  query.apiKey = apiKey;
-  query.user = user;
-  query.password = password;
-  query.caFile = caFile;
-  QString error;
-  QStringList printers;
-  if (m_printHostPrinterListProvider) {
-    printers = m_printHostPrinterListProvider(query, &error);
-    if (!error.isEmpty()) {
-      // Upstream update_printers surfaces the failure and keeps the
-      // existing candidates; the refresh result carries the error text
-      // with an empty list.
-      emit printHostPrintersRefreshed(QStringList(), error);
-      return;
-    }
-    emit printHostPrintersRefreshed(PrintHostPrinterList::normalizePrinterList(printers),
-                                    QString());
-    return;
-  }
-  // Default provider: the local device roster (temporary mock -- see the
-  // method comment).
-  const QVariantList roster =
-      monitorViewModel_ ? monitorViewModel_->discoveredPrinters() : QVariantList();
-  for (const QVariant &entry : roster)
-    printers.append(entry.toMap().value(QStringLiteral("name")).toString());
-  emit printHostPrintersRefreshed(PrintHostPrinterList::normalizePrinterList(printers),
-                                  QString());
 }
 
 namespace OWzx

@@ -2003,6 +2003,24 @@ ApplicationWindow {
     CxDialogHost { id: sysInfoDialog; deferredGate: root.dialogsReady
         sourceComponent: SysInfoDialog { } }
 
+    // 5.2 Print Host batch B (D5): the upload queue dialog (upstream
+    // PrintHostQueueDialog) reachable from any page via Ctrl+J. The dialog
+    // is pure presentation: rows render Backend.printHostJobs and the
+    // cancel buttons call Backend.cancelPrintHostJob.
+    PrintHostQueueDialog {
+        id: printHostQueueDialog
+        objectName: "printHostQueueDialogHost"
+    }
+
+    // D5: the global Ctrl+J accelerator (upstream Shortcuts.cpp
+    // PrintHostQueue = Ctrl+J). Same gates as the other global shortcuts:
+    // text edits keep the key and an open dialog eats it.
+    Shortcut {
+        sequence: "Ctrl+J"
+        enabled: !root.textEditHoldFocus && !root.popupHoldsFocus
+        onActivated: printHostQueueDialog.open()
+    }
+
     // Dead-control elimination — Help > 每日提示 (upstream Show Tip of the
     // Day, MainFrame.cpp:2149 dailytips open). Content comes from the same
     // hints.json database the HomePage Daily Tips card reads.

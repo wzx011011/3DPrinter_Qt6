@@ -305,4 +305,30 @@ Item {
                 root.editorVm.exportSelectedObjects(selectedFile.toString(), separateFiles, drcFormat)
         }
     }
+
+    // ── 5.2 Print Host batch B (D2): the preset-driven send flow ─────────
+    // The Print-Host send dialog wins when the current edited printer
+    // preset carries a host URL AND that host has a real client
+    // (implemented); the device channel (printDlg) stays the default
+    // otherwise, so no existing device workflow regresses. The device
+    // dialog rides along as the dual-channel fallback inside SendToHostDialog.
+    function openSendToHostOrPrint(variantDialog) {
+        const configVm = typeof Backend !== "undefined" && Backend
+            ? Backend.configViewModel : null
+        const cfg = configVm ? configVm.currentPrinterHostConfig() : null
+        const caps = cfg && cfg.print_host && cfg.print_host.trim().length > 0
+            ? Backend.printHostCapabilities(cfg.host_type) : null
+        if (caps && caps.implemented) {
+            sendToHostDlg.deviceDialog = variantDialog
+            sendToHostDlg.open()
+            return
+        }
+        if (variantDialog)
+            variantDialog.open()
+    }
+
+    SendToHostDialog {
+        id: sendToHostDlg
+        editorVm: root.editorVm
+    }
 }

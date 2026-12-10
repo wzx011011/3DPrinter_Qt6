@@ -57,6 +57,14 @@ public:
   /// type has no saved size).
   QString primitiveSize(int type) const;
   void setPrimitiveSize(int type, const QString &saved);
+  /// 5.2 Print Host batch B: the SendToHostDialog recent filename prefix
+  /// (upstream AppConfig "recent/upload_path"; empty = none).
+  QString recentUploadPathPrefix() const;
+  void setRecentUploadPathPrefix(const QString &prefix);
+  /// The "Switch to Device tab after upload." persistence (upstream
+  /// AppConfig "open_device_tab_post_upload", default true).
+  bool openDeviceTabPostUpload() const;
+  void setOpenDeviceTabPostUpload(bool enabled);
   /// Whether cloning auto-arranges the plate afterwards (upstream
   /// "auto_arrange", default true -- AppConfig.cpp:512-513).
   bool cloneAutoArrange() const { return cloneAutoArrange_; }

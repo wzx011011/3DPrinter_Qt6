@@ -146,6 +146,10 @@ qt_add_qml_module(owzx_qml
         dialogs/FirmwareDialog.qml
         dialogs/WipeTowerDialog.qml
         dialogs/PrintHostDialog.qml
+        # 5.2 Print Host batch B: the send + queue dialogs (D2 dispatch and
+        # the global Ctrl+J queue entry).
+        dialogs/SendToHostDialog.qml
+        dialogs/PrintHostQueueDialog.qml
         dialogs/PluginManagerDialog.qml
         dialogs/EnableLiteModeDialog.qml
         dialogs/KBShortcutsDialog.qml

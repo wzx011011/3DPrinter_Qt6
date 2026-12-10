@@ -22813,9 +22813,10 @@ void ViewModelSmokeTests::printHostPrinterListComesFromCoreProvider()
   QCOMPARE(refreshedSpy.at(1).at(0).toStringList(), QStringList());
   QVERIFY(!refreshedSpy.at(1).at(1).toString().isEmpty());
 
-  // Restore the default roster mock: the signal fires again with a leading
-  // "" (the roster may be empty in the test identity, and the "" entry
-  // always comes first per Choice::set_values).
+  // 5.2 batch B: without an injected provider the REAL host client answers
+  // (the local-device roster mock is retired behind the
+  // printHostMockRosterStaysAbsent lock). An unreachable host (empty URL)
+  // emits the refresh ASYNC with the failure text and an empty list.
   backend->setPrintHostPrinterListProvider({});
   QMetaObject::invokeMethod(backend, "refreshPrintHostPrinters",
                             Q_ARG(QString, QStringLiteral("Repetier")),
@@ -22824,10 +22825,10 @@ void ViewModelSmokeTests::printHostPrinterListComesFromCoreProvider()
                             Q_ARG(QString, QString()),
                             Q_ARG(QString, QString()),
                             Q_ARG(QString, QString()));
-  QCOMPARE(refreshedSpy.count(), 3);
-  QCOMPARE(refreshedSpy.at(2).at(1).toString(), QString());
-  QVERIFY(!refreshedSpy.at(2).at(0).toStringList().isEmpty());
-  QCOMPARE(refreshedSpy.at(2).at(0).toStringList().first(), QString());
+  QTRY_COMPARE_WITH_TIMEOUT(refreshedSpy.count(), 3, 8000);
+  QVERIFY2(!refreshedSpy.at(2).at(1).toString().isEmpty(),
+           qPrintable(refreshedSpy.at(2).at(1).toString()));
+  QVERIFY(refreshedSpy.at(2).at(0).toStringList().isEmpty());
 }
 
 // Shared fixture for the D-series tests: three filament presets whose

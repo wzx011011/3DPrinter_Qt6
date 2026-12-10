@@ -333,7 +333,7 @@ CxDialog {
             CxButton {
                 // m_printhost_browse_btn: shown iff has_auto_discovery (:598).
                 // X2: system CxButton (was the ParameterButton copy).
-                visible: root.hostCaps.browse
+                visible: root.hostCaps ? root.hostCaps.browse : false
                 text: qsTr("浏览…")  // _L("Browse") + dots :153
                 compact: true
                 cxStyle: CxButton.Style.Secondary
@@ -343,7 +343,7 @@ CxDialog {
             CxButton {
                 // m_printhost_test_btn: "Login/Test" for cloud hosts (:509).
                 // X2: system CxButton (was the ParameterButton copy).
-                text: root.hostCaps.cloud ? qsTr("登录/测试") : qsTr("测试")
+                text: root.hostCaps && root.hostCaps.cloud ? qsTr("登录/测试") : qsTr("测试")
                 compact: true
                 cxStyle: CxButton.Style.Secondary
                 iconSource: "qrc:/qml/assets/icons/printer_host_test.svg"
@@ -353,12 +353,15 @@ CxDialog {
                     && hostUrlField.text.trim().length > 0
                 onClicked: {
                     root.testRunning = true
-                    // show_error branch for a missing host never triggers
-                    // here: can_test() is true for every host type.
-                    Backend.testPrintHost(hostUrlField.text.trim(),
+                    // 5.2 batch B: the probe routes by host type -- the
+                    // implemented hosts (OctoPrint / Repetier / Obico) run
+                    // the real upstream validation.
+                    Backend.testPrintHost(root.hostConfigValue,
+                                          hostUrlField.text.trim(),
                                           root.showApiKeyRow ? apiKeyField.text : "",
                                           root.showUserPasswordRows ? userField.text : "",
-                                          root.showUserPasswordRows ? passwordField.text : "")
+                                          root.showUserPasswordRows ? passwordField.text : "",
+                                          caFileField.text.trim())
                 }
             }
             CxButton {
@@ -366,7 +369,8 @@ CxDialog {
                 // and shown iff is_logged_in (:599) -- only SimplyPrint /
                 // 3DPrinterOS report it (and only with stored credentials).
                 // X2: system CxButton (was the ParameterButton copy).
-                visible: root.hostCaps.login && apiKeyField.text.length > 0
+                visible: root.hostCaps && root.hostCaps.login
+                    && apiKeyField.text.length > 0
                 text: qsTr("退出登录")
                 compact: true
                 cxStyle: CxButton.Style.Secondary
@@ -479,19 +483,20 @@ CxDialog {
                 cxStyle: CxButton.Style.Secondary
                 iconSource: "qrc:/qml/assets/icons/monitor_signal_strong.svg"
                 onClicked: {
-                    // WP10 (upstream update_printers, PhysicalPrinterDialog
-                    // .cpp:786-804): the roster lives in core
-                    // (PrintHostPrinterList provider) -- this button only
-                    // requests the refresh; the result arrives through the
+                    // WP10 / 5.2 batch B (upstream update_printers,
+                    // PhysicalPrinterDialog.cpp:786-804): the roster comes
+                    // from the REAL host client (Repetier / Obico) or the
+                    // injected provider -- this button only requests the
+                    // refresh; the result arrives through the
                     // onPrintHostPrintersRefreshed connection below.
                     if (typeof Backend !== "undefined" && Backend)
                         Backend.refreshPrintHostPrinters(
-                            root.hostCaps.label,
+                            root.hostConfigValue,
                             hostUrlField.text.trim(),
                             root.showApiKeyRow ? apiKeyField.text.trim() : "",
                             root.showUserPasswordRows ? userField.text.trim() : "",
                             root.showUserPasswordRows ? passwordField.text.trim() : "",
-                            "")
+                            caFileField.text.trim())
                 }
             }
         }

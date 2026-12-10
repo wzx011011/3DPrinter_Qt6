@@ -165,6 +165,36 @@ QString AppSettingsService::primitiveSize(int type) const
                             QLatin1Char('/') + key).toString();
 }
 
+QString AppSettingsService::recentUploadPathPrefix() const
+{
+    // Upstream AppConfig "recent/upload_path" (PrintHostSendDialog).
+    return settings_->value(QStringLiteral("recent/upload_path")).toString();
+}
+
+void AppSettingsService::setRecentUploadPathPrefix(const QString &prefix)
+{
+    const QString trimmed = prefix.trimmed();
+    if (settings_->value(QStringLiteral("recent/upload_path")).toString() == trimmed)
+        return;
+    settings_->setValue(QStringLiteral("recent/upload_path"), trimmed);
+    settings_->sync();
+}
+
+bool AppSettingsService::openDeviceTabPostUpload() const
+{
+    // Upstream AppConfig "open_device_tab_post_upload" (default true,
+    // PrintHostDialogs.cpp).
+    return settings_->value(QStringLiteral("open_device_tab_post_upload"), true).toBool();
+}
+
+void AppSettingsService::setOpenDeviceTabPostUpload(bool enabled)
+{
+    if (settings_->value(QStringLiteral("open_device_tab_post_upload"), true).toBool() == enabled)
+        return;
+    settings_->setValue(QStringLiteral("open_device_tab_post_upload"), enabled);
+    settings_->sync();
+}
+
 void AppSettingsService::setPrimitiveSize(int type, const QString &saved)
 {
     const QString key = primitiveSizeKey(type);

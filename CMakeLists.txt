@@ -216,6 +216,18 @@ endif()
         # enum_values strings).
         src/core/services/PrintHost/PrintHostCapabilities.cpp
         src/core/services/PrintHost/PrintHostCapabilities.h
+        # 5.2 Print Host batch B (D1): the real async Qt Network clients
+        # (OctoPrint / Repetier / Obico) + the FIFO upload queue.
+        src/core/services/PrintHost/PrintHostClient.cpp
+        src/core/services/PrintHost/PrintHostClient.h
+        src/core/services/PrintHost/OctoPrintHostClient.cpp
+        src/core/services/PrintHost/OctoPrintHostClient.h
+        src/core/services/PrintHost/RepetierHostClient.cpp
+        src/core/services/PrintHost/RepetierHostClient.h
+        src/core/services/PrintHost/ObicoHostClient.cpp
+        src/core/services/PrintHost/ObicoHostClient.h
+        src/core/services/PrintHost/PrintHostUploadQueue.cpp
+        src/core/services/PrintHost/PrintHostUploadQueue.h
         src/core/services/CalibrationResultBatch.cpp
         src/core/services/CalibrationResultBatch.h
         src/core/services/DynamicEnumCandidates.cpp
@@ -930,10 +942,12 @@ if(BUILD_TESTING)
         ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
     )
 
-    # 5.2 Print Host batch A: the 17-row capability table vs the live engine
-    # host_type def + the dialog form <-> printer preset read/write binding
-    # (temp user dir; no network -- the HTTP clients are batch B).
-    qt_add_executable(PrintHostServiceTests tests/PrintHostServiceTests.cpp)
+    # 5.2 Print Host batch A/B: the 17-row capability table vs the live
+    # engine host_type def, the dialog form <-> printer preset binding, and
+    # the D1 async clients + upload queue over the loopback stub (no
+    # external network).
+    qt_add_executable(PrintHostServiceTests tests/PrintHostServiceTests.cpp
+        tests/PrintHostStubServer.h)
     target_link_libraries(PrintHostServiceTests PRIVATE owzx_app_core
         Qt6::Core Qt6::Gui Qt6::Network Qt6::Test
     )

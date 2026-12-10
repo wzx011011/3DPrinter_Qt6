@@ -784,6 +784,11 @@ private slots:
   // the core table through Backend.printHostCapabilityTable /
   // Backend.printHostCapabilities instead.
   void printHostQmlCapabilityTableStaysAbsent();
+  // 5.2 Print Host batch B anti-revival lock: the temporary local-device
+  // roster mock (monitorViewModel_->discoveredPrinters) that used to
+  // answer refreshPrintHostPrinters must not come back -- the real host
+  // clients (or the injected test provider) are the only roster sources.
+  void printHostMockRosterStaysAbsent();
 
 private:
   QString readSource(const QString &relativePath) const;
@@ -10976,10 +10981,6 @@ void QmlUiAuditTests::rhiViewportHostsUpstream3dNavigator()
            "canonical verifier must build and run NavigatorCubeTests");
 }
 
-QTEST_MAIN(QmlUiAuditTests)
-#include "QmlUiAuditTests.moc"
-
-
 // ── v5.15 (BEDTEX/MODELLIT) ─────────────────────────────────────────────────
 // Source-audit guards for the two upstream render-parity features:
 // 1. Bed texture: the printer profile's bed_texture image (PNG/SVG) drawn as
@@ -11195,6 +11196,10 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
   };
   const QMap<QString, QString> triggerTable = {
       {QStringLiteral("PrintDialog.qml"), QStringLiteral("openPrintDialog()")},
+      // 5.2 Print Host batch B: the D2 send dispatch (PreparePage) and the
+      // global Ctrl+J queue entry (main.qml).
+      {QStringLiteral("SendToHostDialog.qml"), QStringLiteral("sendToHostDlg.open()")},
+      {QStringLiteral("PrintHostQueueDialog.qml"), QStringLiteral("printHostQueueDialog.open()")},
       {QStringLiteral("CalibrationDialog.qml"), QStringLiteral("calibDlg.open()")},
       {QStringLiteral("CaliHistoryDialog.qml"), QStringLiteral("historyDlg.open()")},
       {QStringLiteral("AboutDialog.qml"), QStringLiteral("aboutDialog.open()")},
@@ -12959,3 +12964,25 @@ void QmlUiAuditTests::printHostQmlCapabilityTableStaysAbsent()
            "PRINTHOST-CAPS: the projection must read the core "
            "PrintHostCapabilities table");
 }
+
+void QmlUiAuditTests::printHostMockRosterStaysAbsent()
+{
+  const QString themeVm = readSource(QStringLiteral("src/qml_gui/ThemeViewModel.cpp"));
+  QVERIFY2(!themeVm.isEmpty(), "Unable to read ThemeViewModel.cpp");
+
+  // The roster refresh must never fall back to the device-list mock again:
+  // the injected provider (test hook) or the REAL host client are the only
+  // sources (upstream PhysicalPrinterDialog::update_printers asks the
+  // configured host).
+  QVERIFY2(!themeVm.contains(QStringLiteral("discoveredPrinters")),
+           "PRINTHOST-MOCK: refreshPrintHostPrinters must not read the "
+           "local device roster mock");
+  QVERIFY2(!themeVm.contains(QStringLiteral("temporary mock")),
+           "PRINTHOST-MOCK: the temporary-mock wording must stay retired");
+  QVERIFY2(themeVm.contains(QStringLiteral("fetchPrinters")),
+           "PRINTHOST-MOCK: the real client fetchPrinters path must be "
+           "present");
+}
+
+QTEST_MAIN(QmlUiAuditTests)
+#include "QmlUiAuditTests.moc"

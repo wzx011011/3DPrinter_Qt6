@@ -265,7 +265,9 @@ Item {
             root.editorVm.redo()
     }
     function openPrintDialog() {
-        printDlg.open()
+        // 5.2 Print Host batch B (D2): the preset-driven send dialog wins
+        // when a real client is configured; the device channel otherwise.
+        fileDialogs.openSendToHostOrPrint(printDlg)
     }
     function openExportDialog() {
         if (!root.editorVm || !root.editorVm.canExportGCode) {

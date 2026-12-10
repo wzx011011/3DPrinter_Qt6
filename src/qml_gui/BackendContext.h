@@ -3,6 +3,7 @@
 #include <QObject>
 
 #include "core/services/PrintHostPrinterList.h"
+#include "core/services/PrintHost/PrintHostUploadQueue.h" // 5.2 batch B
 #include <QTimer>
 #include <QtQml/QtQml>
 #include <QColor>
@@ -729,20 +730,23 @@ public:
   /// Upstream NetworkTestDialog connectivity probe: DNS resolve + HTTPS GET
   /// latency. Emits networkTestFinished.
   Q_INVOKABLE void runNetworkTest();
-  /// Upstream PrintHostDialog "test connection": HTTP GET against the
-  /// configured host. Emits printHostTestFinished. Optional apiKey goes out
-  /// as an X-Api-Key header (upstream atKeyPassword auth); user/password go
-  /// out as HTTP Basic credentials (upstream atUserPassword).
-  Q_INVOKABLE void testPrintHost(const QString &hostUrl, const QString &apiKey = {},
-                                 const QString &user = {}, const QString &password = {});
-  /// WP10 (plan 5.2 section 3.3.6): refresh the `printhost_port` printer
-  /// roster through the injectable core provider
-  /// (PrintHostPrinterList::Provider). Emits printHostPrintersRefreshed
-  /// with the normalized candidates (leading "" per upstream Choice::
-  /// set_values) and the provider error text (empty = success). Without an
-  /// injected provider the roster falls back to the local device roster --
-  /// a temporary mock until the Print Host upload task lands the real
-  /// Repetier / Obico PrintHost::get_printers.
+  /// 5.2 Print Host batch B: upstream PrintHost::test routed by host type.
+  /// Implemented hosts (OctoPrint / Repetier / Obico) run the real per-host
+  /// validation through the async core clients; an unimplemented host type
+  /// reports an honest not-implemented failure (never a fake validation).
+  /// Emits printHostTestFinished(ok, message) with the upstream
+  /// get_test_ok_msg / get_test_failed_msg text.
+  Q_INVOKABLE void testPrintHost(const QString &hostType, const QString &hostUrl,
+                                 const QString &apiKey = {},
+                                 const QString &user = {},
+                                 const QString &password = {},
+                                 const QString &caFile = {});
+  /// WP10 / 5.2 batch B: refresh the `printhost_port` printer roster. The
+  /// injected provider (test hook) wins; otherwise the real host client
+  /// answers (Repetier printer/list slugs, Obico "name [id]" rows) and the
+  /// result is normalized per upstream Choice::set_values. The former
+  /// local-device roster mock is retired (the batch B anti-revival lock
+  /// enforces that). Emits printHostPrintersRefreshed(list, error).
   Q_INVOKABLE void refreshPrintHostPrinters(const QString &hostType, const QString &hostUrl,
                                             const QString &apiKey = {},
                                             const QString &user = {},
@@ -750,6 +754,32 @@ public:
                                             const QString &caFile = {});
   /// Test / future-host injection point: replace the default roster source.
   void setPrintHostPrinterListProvider(PrintHostPrinterList::Provider provider);
+  /// 5.2 batch B: Repetier model groups for the SendToHostDialog dropdown
+  /// (upstream PrintHost::get_groups). Emits printHostGroupsFetched.
+  Q_INVOKABLE void fetchPrintHostGroups(const QString &hostType, const QString &hostUrl,
+                                        const QString &apiKey, const QString &port,
+                                        const QString &caFile);
+  /// ── 5.2 batch B: the upload queue projection ──
+  /// Queue rows for PrintHostQueueDialog (id / progress / status / host /
+  /// sizeBytes / filename / error / cancellable).
+  Q_PROPERTY(QVariantList printHostJobs READ printHostJobs NOTIFY printHostJobsChanged)
+  QVariantList printHostJobs() const;
+  /// Enqueue one upload (upstream Plater::send_gcode_legacy -> PrintHostJob
+  /// -> PrintHostJobQueue). jobSpec keys: hostType (config string or display
+  /// label), hostUrl, apiKey, user, password, caFile, port, sourcePath,
+  /// uploadPath, group, postAction (0 none / 1 start print / 4 queue),
+  /// plateIndex, use3mf, removeSource, switchToDeviceTab. Returns the job id.
+  Q_INVOKABLE int printHostEnqueue(const QVariantMap &jobSpec);
+  Q_INVOKABLE void cancelPrintHostJob(int jobId);
+  bool hasActivePrintHostJobs() const;
+  /// Upstream PrintHostSendDialog recent-prefix memory (AppConfig
+  /// "recent/upload_path" -> AppSettingsService).
+  Q_INVOKABLE QString recentUploadPathPrefix() const;
+  Q_INVOKABLE void setRecentUploadPathPrefix(const QString &prefix);
+  /// The "Switch to Device tab after upload." persistence (AppConfig
+  /// "open_device_tab_post_upload").
+  Q_INVOKABLE bool openDeviceTabPostUpload() const;
+  Q_INVOKABLE void setOpenDeviceTabPostUpload(bool enabled);
   /// 5.2 Print Host batch A: read-only projection of the core
   /// PrintHostCapabilities table -- all 17 rows in upstream
   /// Slic3r::PrintHostType order, each {configValue, label, browse, cloud,
@@ -879,6 +909,15 @@ signals:
   void networkTestFinished(bool dnsOk, bool online, int latencyMs, const QString &detail);
   /// Dead-control elimination: PrintHostDialog connection test result.
   void printHostTestFinished(bool ok, const QString &detail);
+  // 5.2 batch B: queue / roster / groups signal surface.
+  void printHostJobEnqueued(int id, const QString &filename, const QString &host,
+                            qint64 sizeBytes);
+  void printHostJobProgress(int id, int percent);
+  void printHostJobCancelled(int id);
+  void printHostJobFailed(int id, const QString &message);
+  void printHostJobFinished(int id, bool switchToDeviceTab);
+  void printHostJobsChanged();
+  void printHostGroupsFetched(QStringList groups, QString error);
   /// WP10: the printhost_port roster refresh finished. `printers` carries
   /// the normalized candidates (leading "" when non-empty); `error` is
   /// empty on success, otherwise the provider failure text and `printers`
@@ -897,6 +936,11 @@ private:
   /// WP10: the printhost_port roster source (see refreshPrintHostPrinters).
   /// Empty = the default local-device-roster mock.
   PrintHostPrinterList::Provider m_printHostPrinterListProvider;
+  // 5.2 batch B: the upload queue (owned; the NAM lives inside) -- full
+  // type via core/services/PrintHost/PrintHostUploadQueue.h.
+  std::unique_ptr<OWzx::PrintHostUploadQueue> m_printHostUploadQueue;
+  /// Lazy queue construction + one-time signal forwarding.
+  OWzx::PrintHostUploadQueue *printHostQueue();
   /// U4: the busy-cursor manager. guiBusyNow() recomputes the aggregate; when
   /// it flips, updateGuiBusyCursor() applies (or removes) exactly one
   /// QGuiApplication override cursor at this single point. No other code in
