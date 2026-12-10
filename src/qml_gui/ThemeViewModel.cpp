@@ -8,6 +8,7 @@
 #include "core/services/MoonrakerDeviceService.h"
 #include "core/services/NetworkService.h"
 #include "core/services/CameraService.h"
+#include "core/services/PrintHost/PrintHostCapabilities.h" // 5.2 Print Host batch A
 #include <QSettings>
 #include <QUuid>
 
@@ -489,6 +490,59 @@ void BackendContext::setPrintHostPrinterListProvider(
   // host integration replace the default roster source through this point;
   // an empty provider restores the default local-device roster mock.
   m_printHostPrinterListProvider = std::move(provider);
+}
+
+// 5.2 Print Host batch A: read-only core capability projections. The
+// PrintHostDialog used to carry a hardcoded 16-row literal table (with the
+// UltiMaker row missing and the index space shifted against the engine
+// enum); the QML now reads these instead.
+
+QVariantList BackendContext::printHostCapabilityTable() const
+{
+  QVariantList rows;
+  const auto &table = OWzx::allCapabilities();
+  rows.reserve(table.size());
+  for (const OWzx::PrintHostCapabilities &caps : table) {
+    QVariantMap row;
+    row.insert(QStringLiteral("configValue"), caps.configValue);
+    row.insert(QStringLiteral("label"), caps.displayLabel);
+    row.insert(QStringLiteral("browse"), caps.browse);
+    row.insert(QStringLiteral("cloud"), caps.cloud);
+    row.insert(QStringLiteral("login"), caps.login);
+    row.insert(QStringLiteral("multiPrinter"), caps.multiPrinter);
+    row.insert(QStringLiteral("canTest"), caps.canTest);
+    row.insert(QStringLiteral("defaultUrl"), caps.defaultUrl);
+    row.insert(QStringLiteral("webuiHidden"), caps.webuiHidden);
+    row.insert(QStringLiteral("caDisabled"), caps.caDisabled);
+    row.insert(QStringLiteral("apiKeyHidden"), caps.apiKeyHidden);
+    row.insert(QStringLiteral("userPasswordSupported"), caps.userPasswordSupported);
+    row.insert(QStringLiteral("implemented"), caps.implemented);
+    rows.append(row);
+  }
+  return rows;
+}
+
+QVariantMap BackendContext::printHostCapabilities(const QString &configValue) const
+{
+  const OWzx::PrintHostCapabilities &caps =
+      OWzx::capabilities(OWzx::hostTypeFromConfigValue(configValue));
+  QVariantMap row;
+  row.insert(QStringLiteral("configValue"), caps.configValue);
+  row.insert(QStringLiteral("label"), caps.displayLabel);
+  row.insert(QStringLiteral("browse"), caps.browse);
+  row.insert(QStringLiteral("cloud"), caps.cloud);
+  row.insert(QStringLiteral("login"), caps.login);
+  row.insert(QStringLiteral("multiPrinter"), caps.multiPrinter);
+  row.insert(QStringLiteral("canTest"), caps.canTest);
+  row.insert(QStringLiteral("postActions"), unsigned(caps.postActions));
+  row.insert(QStringLiteral("auth"), int(caps.auth));
+  row.insert(QStringLiteral("defaultUrl"), caps.defaultUrl);
+  row.insert(QStringLiteral("webuiHidden"), caps.webuiHidden);
+  row.insert(QStringLiteral("caDisabled"), caps.caDisabled);
+  row.insert(QStringLiteral("apiKeyHidden"), caps.apiKeyHidden);
+  row.insert(QStringLiteral("userPasswordSupported"), caps.userPasswordSupported);
+  row.insert(QStringLiteral("implemented"), caps.implemented);
+  return row;
 }
 
 void BackendContext::refreshPrintHostPrinters(const QString &hostType,

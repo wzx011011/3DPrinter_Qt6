@@ -211,6 +211,11 @@ endif()
         src/core/services/CalibrationSliceOverlay.h
         src/core/services/PrintHostPrinterList.cpp
         src/core/services/PrintHostPrinterList.h
+        # 5.2 Print Host batch A: per-host dialog capability table (the
+        # upstream PrintHost virtual surface, keyed by the engine host_type
+        # enum_values strings).
+        src/core/services/PrintHost/PrintHostCapabilities.cpp
+        src/core/services/PrintHost/PrintHostCapabilities.h
         src/core/services/CalibrationResultBatch.cpp
         src/core/services/CalibrationResultBatch.h
         src/core/services/DynamicEnumCandidates.cpp
@@ -922,6 +927,23 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME MoonrakerDeviceServiceTests COMMAND MoonrakerDeviceServiceTests)
     set_tests_properties(MoonrakerDeviceServiceTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+    )
+
+    # 5.2 Print Host batch A: the 17-row capability table vs the live engine
+    # host_type def + the dialog form <-> printer preset read/write binding
+    # (temp user dir; no network -- the HTTP clients are batch B).
+    qt_add_executable(PrintHostServiceTests tests/PrintHostServiceTests.cpp)
+    target_link_libraries(PrintHostServiceTests PRIVATE owzx_app_core
+        Qt6::Core Qt6::Gui Qt6::Network Qt6::Test
+    )
+    if(MSVC)
+        target_link_options(PrintHostServiceTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(PrintHostServiceTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME PrintHostServiceTests COMMAND PrintHostServiceTests)
+    set_tests_properties(PrintHostServiceTests PROPERTIES
         ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
     )
 

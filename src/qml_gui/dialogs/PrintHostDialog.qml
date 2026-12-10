@@ -45,56 +45,49 @@ CxDialog {
     readonly property var configVm: typeof Backend !== "undefined" && Backend
         ? Backend.configViewModel : null
 
-    // ── Host-type enum (PrintConfig.cpp:5385-5424) ────────────────────────
-    // Per-host capability flags consumed by update_printhost_buttons
-    // (:594-602): browse = has_auto_discovery (Browse button), cloud =
-    // is_cloud ("Login/Test" relabel :509), login = is_logged_in (Log Out),
-    // multi = supports_multiple_printers (Printer line :722-723). Values from
-    // Utils/{OctoPrint,Duet,FlashAir,AstroBox,Repetier,MKS,ESP3D,
-    // CrealityPrint,Obico,Flashforge,SimplyPrint,ElegooLink,3DPrinterOS,
-    // Moonraker}.hpp overrides; everything unset keeps the base defaults.
-    readonly property var hostTypes: [
-        { label: qsTr("PrusaLink"),          browse: true,  cloud: false, login: false, multi: false },
-        { label: qsTr("PrusaConnect"),       browse: true,  cloud: false, login: false, multi: false },
-        { label: qsTr("Octo/Klipper"),       browse: true,  cloud: false, login: false, multi: false },
-        { label: qsTr("Duet"),               browse: false, cloud: false, login: false, multi: false },
-        { label: qsTr("FlashAir"),           browse: false, cloud: false, login: false, multi: false },
-        { label: qsTr("AstroBox"),           browse: true,  cloud: false, login: false, multi: false },
-        { label: qsTr("Repetier"),           browse: false, cloud: false, login: false, multi: true },
-        { label: qsTr("MKS"),                browse: false, cloud: false, login: false, multi: false },
-        { label: qsTr("ESP3D"),              browse: false, cloud: false, login: false, multi: false },
-        { label: qsTr("CrealityPrint"),      browse: true,  cloud: false, login: false, multi: false },
-        { label: qsTr("Obico"),              browse: false, cloud: true,  login: false, multi: true },
-        { label: qsTr("Flashforge"),         browse: true,  cloud: false, login: false, multi: false },
-        { label: qsTr("SimplyPrint"),        browse: false, cloud: true,  login: true,  multi: false },
-        { label: qsTr("Elegoo Link"),        browse: false, cloud: false, login: false, multi: false },
-        { label: qsTr("3DPrinterOS"),        browse: false, cloud: true,  login: true,  multi: false },
-        { label: qsTr("Moonraker (Klipper)"), browse: false, cloud: false, login: false, multi: false }
-    ]
-    // Default htOctoPrint = "Octo/Klipper" (PrintConfig.cpp:5424).
+    // ── Host-type capability table (5.2 Print Host batch A) ───────────────
+    // The 17 rows live in core (Backend.printHostCapabilityTable, the
+    // upstream PrintHost virtual surface keyed by the engine host_type
+    // enum_values strings, PrintConfig.cpp:5759-5800). This dialog holds no
+    // capability literals: the combo model is the core table and every
+    // visibility/default/button state reads the per-host capability map.
+    readonly property var hostTable: typeof Backend !== "undefined" && Backend
+        ? Backend.printHostCapabilityTable() : []
+    // Combo index into hostTable; default = the engine default host type
+    // htOctoPrint (PrintConfig.cpp:5800) = index 2 in the upstream order.
     property int hostTypeIndex: 2
-    readonly property var hostCaps: hostTypes[hostTypeIndex]
+    readonly property string hostConfigValue:
+        hostTypeIndex >= 0 && hostTypeIndex < hostTable.length
+            ? hostTable[hostTypeIndex].configValue : "octoprint"
+    readonly property var hostCaps: typeof Backend !== "undefined" && Backend
+        ? Backend.printHostCapabilities(hostConfigValue) : null
 
     // ── update() visibility branches (:601-730) ───────────────────────────
-    readonly property bool isPrusaLink: hostTypeIndex === 0
-    // printhost_authorization_type default atKeyPassword (PrintConfig.cpp:1083);
-    // combo labels "API key"/"HTTP digest" (PrintConfig.cpp:1079-1080).
+    readonly property bool isPrusaLink: hostConfigValue === "prusalink"
+    // printhost_authorization_type default atKeyPassword (PrintConfig.cpp);
+    // combo labels "API key"/"HTTP digest" (upstream enum labels).
     property int authTypeIndex: 0
     readonly property bool authIsKey: authTypeIndex === 0
-    // PrusaLink shows the combo and swaps apikey <-> user/password (:624-629);
-    // every other host hides the combo, always shows the apikey (except
-    // SimplyPrint/3DPrinterOS which hide it, :683/:701) and hides the pair.
+    // PrusaLink shows the combo and swaps apikey <-> user/password (:626-631);
+    // every other host hides the combo. The apikey row hides for the hosts
+    // whose capability row says apiKeyHidden (SimplyPrint :685, 3DPrinterOS
+    // :698, UltiMaker :711); UltiMaker swaps in the user/password pair
+    // (:715-716), carried by userPasswordSupported + apiKeyHidden.
     readonly property bool showAuthTypeRow: isPrusaLink
     readonly property bool showApiKeyRow: isPrusaLink ? authIsKey
-        : !(hostTypeIndex === 12 || hostTypeIndex === 14)
-    readonly property bool showUserPasswordRows: isPrusaLink && !authIsKey
-    readonly property bool showPortRow: hostCaps.multi
-    readonly property bool showWebuiRow: !(hostTypeIndex === 12 || hostTypeIndex === 14)
+        : (hostCaps ? !hostCaps.apiKeyHidden : true)
+    readonly property bool showUserPasswordRows: isPrusaLink ? !authIsKey
+        : (hostCaps ? hostCaps.userPasswordSupported && hostCaps.apiKeyHidden : false)
+    // supports_multiple_printers (Repetier / Obico only, :637) drives the
+    // printhost_port row + Refresh (:745-746).
+    readonly property bool showPortRow: hostCaps ? hostCaps.multiPrinter : false
+    readonly property bool showWebuiRow: hostCaps ? !hostCaps.webuiHidden : true
     // The fake coBool only shows for SimplyPrint + BBL vendor (:672-673);
     // this BBL-lineage fork always satisfies the vendor half.
-    readonly property bool showBblWebuiRow: hostTypeIndex === 12
-    // SimplyPrint disables printhost_cafile and its Browse button (:686-692).
-    readonly property bool caRowEnabled: hostTypeIndex !== 12
+    readonly property bool showBblWebuiRow: hostConfigValue === "simplyprint"
+    // SimplyPrint disables printhost_cafile and its Browse button (:686-692);
+    // UltiMaker hides the whole CA row (:714,719-721).
+    readonly property bool caRowEnabled: hostCaps ? !hostCaps.caDisabled : true
 
     // Async probe state (Backend.testPrintHost -> onPrintHostTestFinished).
     property bool testRunning: false
@@ -157,6 +150,84 @@ CxDialog {
             presetNameField.text = current
     }
 
+    // ── Preset read/write binding (5.2 Print Host batch A) ────────────────
+    // Open hydrates all nine print-host keys from the current printer preset
+    // (upstream binds the option group straight onto the edited preset
+    // config); OK persists them through savePrinterHostConfig under the
+    // validated name.
+    function hydrateFromPreset() {
+        saveError = ""
+        if (!configVm)
+            return
+        const cfg = configVm.currentPrinterHostConfig()
+        if (!cfg)
+            return
+        let idx = 2 // engine default htOctoPrint
+        for (let i = 0; i < hostTable.length; ++i) {
+            if (hostTable[i].configValue === cfg.host_type) {
+                idx = i
+                break
+            }
+        }
+        hostTypeIndex = idx
+        authTypeIndex = cfg.printhost_authorization_type === 1 ? 1 : 0
+        hostUrlField.text = cfg.print_host
+        webuiField.text = cfg.print_host_webui
+        bblWebuiCheck.checked = cfg.print_host_webui.length > 0
+        apiKeyField.text = cfg.printhost_apikey
+        caFileField.text = cfg.printhost_cafile
+        userField.text = cfg.printhost_user
+        passwordField.text = cfg.printhost_password
+        // The port combo always seeds from the config, even when empty
+        // (upstream update_printers seeds Choice with the stored port,
+        // PhysicalPrinterDialog.cpp:492-497).
+        portCombo.model = [cfg.printhost_port]
+        portCombo.currentIndex = 0
+    }
+    onOpened: hydrateFromPreset()
+
+    // update() host-type switch branches, data-driven off the capability
+    // rows (:613-699): a stale preconfigured default clears from the URL
+    // field first (:613-625), then the new row's default address fills an
+    // empty field (:639-699). SimplyPrint pins the panel URL (overwrite,
+    // :660) and mirrors the webui state into the Device-tab checkbox.
+    function onHostTypeSwitched() {
+        const caps = hostCaps
+        if (!caps)
+            return
+        for (let i = 0; i < hostTable.length; ++i) {
+            const stale = hostTable[i].defaultUrl
+            if (stale.length > 0 && hostUrlField.text === stale) {
+                hostUrlField.text = ""
+                break
+            }
+        }
+        if (caps.defaultUrl.length > 0) {
+            if (hostUrlField.text.length === 0 || caps.defaultUrl === "https://simplyprint.io/panel")
+                hostUrlField.text = caps.defaultUrl
+        }
+        if (showBblWebuiRow)
+            bblWebuiCheck.checked = webuiField.text.length > 0
+    }
+
+    // All nine print-host keys as the save payload. Hidden rows keep their
+    // hydrated values so a persisted key never silently drops.
+    function collectHostValues() {
+        const port = portCombo.currentText !== undefined && portCombo.currentText !== null
+            ? String(portCombo.currentText) : ""
+        return {
+            "host_type": hostConfigValue,
+            "print_host": hostUrlField.text.trim(),
+            "print_host_webui": webuiField.text.trim(),
+            "printhost_authorization_type": authTypeIndex,
+            "printhost_apikey": apiKeyField.text,
+            "printhost_cafile": caFileField.text.trim(),
+            "printhost_user": userField.text,
+            "printhost_password": passwordField.text,
+            "printhost_port": port
+        }
+    }
+
     contentItem: ScrollView {
         id: hostScroll
         clip: true
@@ -184,6 +255,7 @@ CxDialog {
             border.color: Theme.borderDefault
             TextField {
                 id: presetNameField
+                objectName: "printHostPresetNameField"
                 anchors.fill: parent
                 anchors.leftMargin: 12
                 anchors.rightMargin: 12
@@ -223,27 +295,16 @@ CxDialog {
             }
             CxComboBox {
                 id: hostTypeCombo
+                objectName: "printHostTypeCombo"
                 Layout.fillWidth: true
                 implicitHeight: 24
                 font.pixelSize: Theme.fontSizeSM
                 textRole: "label"
-                model: root.hostTypes
+                model: root.hostTable
                 currentIndex: root.hostTypeIndex
                 onActivated: function(idx) {
                     root.hostTypeIndex = idx
-                    // update() default-address branches (:644-707).
-                    if (idx === 1 && hostUrlField.text.length === 0) {
-                        hostUrlField.text = "https://connect.prusa3d.com"
-                    } else if (idx === 10 && hostUrlField.text.length === 0) {
-                        hostUrlField.text = "https://app.obico.io"
-                    } else if (idx === 12) {
-                        // SimplyPrint pins the host and mirrors the webui
-                        // state into the Device-tab checkbox (:662-682).
-                        hostUrlField.text = "https://simplyprint.io/panel"
-                        bblWebuiCheck.checked = webuiField.text.length > 0
-                    } else if (idx === 14 && hostUrlField.text.length === 0) {
-                        hostUrlField.text = "https://cloud.3dprinteros.com"
-                    }
+                    root.onHostTypeSwitched()
                 }
             }
         }
@@ -257,6 +318,7 @@ CxDialog {
             }
             CxTextField {
                 id: hostUrlField
+                objectName: "printHostUrlField"
                 Layout.fillWidth: true
                 implicitHeight: 24
                 font.pixelSize: Theme.fontSizeSM
@@ -322,6 +384,7 @@ CxDialog {
             }
             CxTextField {
                 id: webuiField
+                objectName: "printHostWebuiField"
                 Layout.fillWidth: true
                 implicitHeight: 24
                 font.pixelSize: Theme.fontSizeSM
@@ -358,6 +421,7 @@ CxDialog {
             }
             CxComboBox {
                 id: authTypeCombo
+                objectName: "printHostAuthTypeCombo"
                 Layout.fillWidth: true
                 implicitHeight: 24
                 font.pixelSize: Theme.fontSizeSM
@@ -381,6 +445,7 @@ CxDialog {
             }
             CxTextField {
                 id: apiKeyField
+                objectName: "printHostApiKeyField"
                 Layout.fillWidth: true
                 implicitHeight: 24
                 font.pixelSize: Theme.fontSizeSM
@@ -398,6 +463,7 @@ CxDialog {
             }
             CxComboBox {
                 id: portCombo
+                objectName: "printHostPortCombo"
                 Layout.fillWidth: true
                 implicitHeight: 24
                 font.pixelSize: Theme.fontSizeSM
@@ -476,6 +542,7 @@ CxDialog {
             }
             CxTextField {
                 id: userField
+                objectName: "printHostUserField"
                 Layout.fillWidth: true
                 implicitHeight: 24
                 font.pixelSize: Theme.fontSizeSM
@@ -490,6 +557,7 @@ CxDialog {
             }
             CxTextField {
                 id: passwordField
+                objectName: "printHostPasswordField"
                 Layout.fillWidth: true
                 implicitHeight: 24
                 font.pixelSize: Theme.fontSizeSM
@@ -530,11 +598,11 @@ CxDialog {
                 enabled: root.okEnabled
                 onClicked: {
                     // OnOK (:792-797): save the printer preset under the
-                    // typed name; keep the dialog open when persistence
-                    // rejects it.
+                    // typed name, carrying the nine print-host keys; keep
+                    // the dialog open when persistence rejects it.
                     if (root.configVm) {
                         const name = presetNameField.text.trim()
-                        if (!root.configVm.createCustomPreset(2, name)) {
+                        if (!root.configVm.savePrinterHostConfig(name, root.collectHostValues())) {
                             root.saveError = root.configVm.lastPresetError.length > 0
                                 ? root.configVm.lastPresetError : qsTr("保存预设失败。")
                             return

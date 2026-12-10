@@ -750,6 +750,17 @@ public:
                                             const QString &caFile = {});
   /// Test / future-host injection point: replace the default roster source.
   void setPrintHostPrinterListProvider(PrintHostPrinterList::Provider provider);
+  /// 5.2 Print Host batch A: read-only projection of the core
+  /// PrintHostCapabilities table -- all 17 rows in upstream
+  /// Slic3r::PrintHostType order, each {configValue, label, browse, cloud,
+  /// login, multiPrinter, canTest, defaultUrl, webuiHidden, caDisabled,
+  /// apiKeyHidden, userPasswordSupported, implemented}. The dialog's
+  /// hardcoded capability literals moved here (single source of truth).
+  Q_INVOKABLE QVariantList printHostCapabilityTable() const;
+  /// 5.2 Print Host batch A: the capability map for one host_type config
+  /// value (same shape as one table row); an unknown value resolves to the
+  /// engine default host type (htOctoPrint).
+  Q_INVOKABLE QVariantMap printHostCapabilities(const QString &configValue) const;
 
   QString lastErrorMessage() const;
   int lastErrorSeverity() const;

@@ -18,6 +18,7 @@
 #include "core/services/PresetValueTransaction.h"
 #include "core/services/SliceConfigBuilder.h"
 #include "core/services/DynamicEnumCandidates.h"
+#include "core/services/PrintHost/PrintHostCapabilities.h" // 5.2 Print Host batch A
 #include "core/services/ProjectService.h"
 #include "core/model/ConfigOptionModel.h"
 #include "core/model/PresetListModel.h"
@@ -1579,6 +1580,157 @@ bool ConfigViewModel::createCustomPreset(int category, const QString &name, cons
 
   setCurrentPresetTierValue(tier, trimmedName);
 
+  refreshPresetDerivedState();
+  mergePresetHierarchy();
+  emit stateChanged();
+  if (hasPendingUnsavedChanges())
+    return applyPendingAction();
+  return true;
+}
+
+// ── 5.2 Print Host batch A: dialog form <-> printer preset binding ────────
+
+// The nine print-host keys (upstream printer_options / PhysicalPrinterDialog
+// option group; they live in printer presets, never in the settings-tab
+// option model rows).
+static const char *kPrinterHostKeys[9] = {
+    "host_type",
+    "print_host",
+    "print_host_webui",
+    "printhost_authorization_type",
+    "printhost_apikey",
+    "printhost_cafile",
+    "printhost_user",
+    "printhost_password",
+    "printhost_port",
+};
+
+QVariantMap ConfigViewModel::currentPrinterHostConfig() const
+{
+  QVariantMap out;
+  const QHash<QString, QVariant> effective =
+      effectivePresetValuesForTier(QStringLiteral("printer"));
+
+  // host_type: accept the engine enum id (int) or the exact config string;
+  // anything unrecognized falls back to the engine default htOctoPrint
+  // (PrintConfig.cpp:5800), the same coercion ConfigOptionEnum applies.
+  QString hostType;
+  const QVariant hostRaw = effective.value(QStringLiteral("host_type"));
+  if (hostRaw.userType() == QMetaType::Int || hostRaw.userType() == QMetaType::LongLong)
+    hostType = OWzx::configValueForHostType(OWzx::PrintHostType(hostRaw.toInt()));
+  else if (OWzx::hostTypeConfigValues().contains(hostRaw.toString()))
+    hostType = hostRaw.toString();
+  else
+    hostType = OWzx::configValueForHostType(OWzx::PrintHostType::OctoPrint);
+  out.insert(QStringLiteral("host_type"), hostType);
+
+  for (const char *key : kPrinterHostKeys) {
+    const QString k = QString::fromLatin1(key);
+    if (k == QLatin1String("host_type"))
+      continue;
+    out.insert(k, effective.value(k).toString());
+  }
+
+  // printhost_authorization_type: engine enum key/user (PrintConfig.cpp
+  // printhost_authorization_type enum_values) normalized to the dialog's
+  // 0=API key / 1=HTTP digest index; absent resolves to the upstream
+  // default atKeyPassword (0).
+  const QVariant authRaw = effective.value(QStringLiteral("printhost_authorization_type"));
+  int auth = 0;
+  if (authRaw.userType() == QMetaType::Int || authRaw.userType() == QMetaType::LongLong) {
+    const int raw = authRaw.toInt();
+    if (raw == 1)
+      auth = 1;
+  } else if (authRaw.toString().compare(QStringLiteral("user"), Qt::CaseInsensitive) == 0) {
+    auth = 1;
+  }
+  out.insert(QStringLiteral("printhost_authorization_type"), auth);
+  return out;
+}
+
+bool ConfigViewModel::savePrinterHostConfig(const QString &presetName,
+                                            const QVariantMap &hostValues)
+{
+  lastPresetError_.clear();
+  if (!presetService_) {
+    lastPresetError_ = tr("Preset service is unavailable.");
+    emit stateChanged();
+    return false;
+  }
+  const QString name = presetName.trimmed();
+  if (name.isEmpty()) {
+    lastPresetError_ = tr("Preset name cannot be empty.");
+    emit stateChanged();
+    return false;
+  }
+
+  // Only the nine host keys participate; an unknown host_type is rejected
+  // instead of silently coercing to the engine default.
+  QHash<QString, QVariant> hostKeys;
+  for (const char *key : kPrinterHostKeys) {
+    const QString k = QString::fromLatin1(key);
+    if (!hostValues.contains(k))
+      continue;
+    QVariant value = hostValues.value(k);
+    if (k == QLatin1String("host_type")) {
+      const QString configValue = value.toString();
+      if (!OWzx::hostTypeConfigValues().contains(configValue)) {
+        lastPresetError_ = tr("Unknown print host type '%1'.").arg(configValue);
+        emit stateChanged();
+        return false;
+      }
+    } else if (k == QLatin1String("printhost_authorization_type")) {
+      // Persist the upstream enum string ("key"/"user", PrintConfig.cpp
+      // printhost_authorization_type enum_values) so the stored preset
+      // stays engine-shaped; the dialog hands the 0/1 index over.
+      const int authIndex = value.toInt();
+      value = authIndex == 1 ? QStringLiteral("user") : QStringLiteral("key");
+    } else {
+      value = value.toString();
+    }
+    hostKeys.insert(k, value);
+  }
+
+  if (presetService_->hasPreset(name)) {
+    if (!presetService_->isUserPreset(name)) {
+      lastPresetError_ = tr("不允许覆盖系统配置。");
+      emit stateChanged();
+      return false;
+    }
+    // Overwrite in place: the target keeps its own stored values (the
+    // resolved chain) and only the nine keys change.
+    QHash<QString, QVariant> values = presetService_->presetValues(name);
+    for (auto it = hostKeys.constBegin(); it != hostKeys.constEnd(); ++it)
+      values.insert(it.key(), it.value());
+    if (!presetService_->overwriteUserPreset(PresetService::PrinterCat, name, values)) {
+      lastPresetError_ = tr("Failed to save preset '%1' to disk.").arg(name);
+      emit stateChanged();
+      return false;
+    }
+  } else {
+    // New user printer preset: seed from the current edited printer tier
+    // values (the same seeding the previous createCustomPreset path used)
+    // plus the nine host keys, inheriting the current preset's parent chain
+    // when that parent is a valid printer preset (a vendor structural
+    // parent outside the printer store falls back to a standalone copy).
+    QHash<QString, QVariant> values = editableValuesForTier(QStringLiteral("printer"));
+    for (auto it = hostKeys.constBegin(); it != hostKeys.constEnd(); ++it)
+      values.insert(it.key(), it.value());
+    QString inherits = presetInheritsParent(currentPrinterPreset_);
+    if (!inherits.isEmpty()
+        && (!presetService_->hasPreset(inherits)
+            || presetService_->presetCategory(inherits) != PresetService::PrinterCat))
+      inherits.clear();
+    if (!presetService_->createCustomPreset(PresetService::PrinterCat, name, values, inherits)) {
+      lastPresetError_ = tr("Failed to save preset '%1' to disk.").arg(name);
+      emit stateChanged();
+      return false;
+    }
+  }
+
+  // Select the target and keep printerPresetValues_ / presetsChanged in
+  // sync (same tail as createCustomPreset).
+  setCurrentPresetTierValue(QStringLiteral("printer"), name);
   refreshPresetDerivedState();
   mergePresetHierarchy();
   emit stateChanged();

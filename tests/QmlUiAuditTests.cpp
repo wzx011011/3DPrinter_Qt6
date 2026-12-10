@@ -778,6 +778,12 @@ private slots:
   // retired enum value stays as a numeric placeholder under a different
   // name, so the plain token scan is exact.
   void cutUnificationRetiredSymbolsStayAbsent();
+  // 5.2 Print Host batch A anti-revival lock: the hardcoded 16-row
+  // capability literal table (browse:/cloud:/multi: object rows) that used
+  // to live in PrintHostDialog.qml must not come back -- the dialog reads
+  // the core table through Backend.printHostCapabilityTable /
+  // Backend.printHostCapabilities instead.
+  void printHostQmlCapabilityTableStaysAbsent();
 
 private:
   QString readSource(const QString &relativePath) const;
@@ -12907,4 +12913,49 @@ void QmlUiAuditTests::architectureBoundaryGuards()
   const QString bedPassSrc = readExactFile(QStringLiteral("src/qml_gui/Renderer/passes/BedGridPass.cpp"));
   QVERIFY2(bedPassSrc.contains(QStringLiteral("m_boldLinePipeline->setDepthTest(false)")),
            "BEDGRID-ZFIGHT: m_boldLinePipeline must disable depthTest to prevent grid-line z-fighting with m_bedFillBuffer");
+}
+
+void QmlUiAuditTests::printHostQmlCapabilityTableStaysAbsent()
+{
+  const QString printHostDlg = readSource(QStringLiteral("src/qml_gui/dialogs/PrintHostDialog.qml"));
+  const QString backendH = readSource(QStringLiteral("src/qml_gui/BackendContext.h"));
+  const QString backendSource = readSource(QStringLiteral("src/qml_gui/ThemeViewModel.cpp"));
+  QVERIFY2(!printHostDlg.isEmpty(), "Unable to read PrintHostDialog.qml");
+  QVERIFY2(!backendH.isEmpty(), "Unable to read BackendContext.h");
+  QVERIFY2(!backendSource.isEmpty(), "Unable to read ThemeViewModel.cpp");
+
+  // The literal per-host capability rows (the old 16-row hostTypes table:
+  // `{ label: ..., browse: true, cloud: false, ... }` object literals) must
+  // not reappear in the dialog -- capability data lives in core
+  // (PrintHostCapabilities), keyed by the engine host_type config strings.
+  static const char *bannedRowTokens[] = {
+      "browse: true",  "browse: false",
+      "cloud: true",   "cloud: false",
+      "multi: true",   "multi: false",
+      "login: true",   "login: false",
+  };
+  for (const char *token : bannedRowTokens) {
+    QVERIFY2(!printHostDlg.contains(QString::fromLatin1(token)),
+             qPrintable(QStringLiteral("PRINTHOST-CAPS: the hardcoded capability row token '%1' "
+                                      "must not reappear in PrintHostDialog.qml")
+                            .arg(QString::fromLatin1(token))));
+  }
+
+  // The dialog must delegate to the core projections: the combo model is
+  // the core table and every capability read goes through the map.
+  QVERIFY2(printHostDlg.contains(QStringLiteral("Backend.printHostCapabilityTable")),
+           "PRINTHOST-CAPS: the host-type combo model must come from "
+           "Backend.printHostCapabilityTable");
+  QVERIFY2(printHostDlg.contains(QStringLiteral("Backend.printHostCapabilities")),
+           "PRINTHOST-CAPS: the per-host capability reads must go through "
+           "Backend.printHostCapabilities");
+
+  // The core projections exist and are declared Q_INVOKABLE.
+  QVERIFY2(backendH.contains(QStringLiteral("printHostCapabilityTable"))
+               && backendH.contains(QStringLiteral("printHostCapabilities")),
+           "PRINTHOST-CAPS: BackendContext must declare the read-only "
+           "capability projections");
+  QVERIFY2(backendSource.contains(QStringLiteral("OWzx::allCapabilities")),
+           "PRINTHOST-CAPS: the projection must read the core "
+           "PrintHostCapabilities table");
 }

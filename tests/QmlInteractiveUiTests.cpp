@@ -267,6 +267,11 @@ private slots:
   // WP10: the printhost_port Refresh button drives the core provider and
   // renders the normalized roster (error keeps existing candidates).
   void printHostRefreshUsesCoreProvider();
+  // 5.2 Print Host batch A: the dialog hydrates the nine print-host keys
+  // from the current printer preset on open, the core capability table
+  // drives the row visibility, and OK persists the edits so a reopen
+  // hydrates them back identically.
+  void printHostDialogHydratesAndPersistsPresetConfig();
   void newProjectPresetGuardFlow();
   void saveAsBatchRollbackOnSecondTierFailure();
   void newProjectPresetRememberReplay();
@@ -5720,9 +5725,10 @@ void QmlInteractiveUiTests::printHostRefreshUsesCoreProvider()
 
   QObject *dialog = page->findChild<QObject *>(QStringLiteral("printHostDialogHarness"));
   QVERIFY2(dialog != nullptr, "PrintHostDialog must be instantiated");
-  // Repetier (index 6) is a multi-printer host: only that branch shows the
-  // printhost_port row (upstream :637 / showPortRow = hostCaps.multi).
-  QVERIFY(dialog->setProperty("hostTypeIndex", 6));
+  // Repetier (upstream PrintHostType order index 7, "repetier" in the core
+  // capability table) is a multi-printer host: only that branch shows the
+  // printhost_port row (upstream :637 / showPortRow = caps.multiPrinter).
+  QVERIFY(dialog->setProperty("hostTypeIndex", 7));
   QCoreApplication::processEvents();
   QTest::qWait(60);
 
@@ -5816,6 +5822,176 @@ void QmlInteractiveUiTests::printHostRefreshUsesCoreProvider()
   win->hide();
   win->deleteLater();
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+// 5.2 Print Host batch A (upstream PhysicalPrinterDialog binds the option
+// group straight onto the edited printer preset): opening PrintHostDialog
+// hydrates the nine print-host keys from the current printer preset
+// (configVm.currentPrinterHostConfig), the core capability table drives the
+// row visibility (Repetier shows the port row), and OK persists the edited
+// keys through configVm.savePrinterHostConfig so a reopen hydrates them back
+// identically.
+void QmlInteractiveUiTests::printHostDialogHydratesAndPersistsPresetConfig()
+{
+  const char *harness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: root
+        width: 560; height: 720
+        PrintHostDialog { id: dialog; anchors.centerIn: parent }
+    }
+  )QML";
+
+  auto *presetSvc = qobject_cast<PresetService *>(backend_->presetService());
+  QVERIFY(presetSvc != nullptr);
+  // A scratch user preset dir keeps the app preset library untouched.
+  const QString savedPresetDir = presetSvc->userPresetDir();
+  const QString scratchDir = QDir(tempDir_->path()).filePath(QStringLiteral("printhost presets"));
+  QVERIFY(QDir().mkpath(scratchDir));
+  presetSvc->setUserPresetDir(scratchDir);
+  QObject *configVm = backend_->property("configViewModel").value<QObject *>();
+  QVERIFY(configVm != nullptr);
+  const QString originalPreset = configVm->property("currentPrinterPreset").toString();
+
+  // Seed a user printer preset carrying an OctoPrint host config (a
+  // non-multi host: the port row starts hidden).
+  const QVariantMap octoValues{
+      {QStringLiteral("host_type"), QStringLiteral("octoprint")},
+      {QStringLiteral("print_host"), QStringLiteral("http://192.168.0.30")},
+      {QStringLiteral("print_host_webui"), QStringLiteral("http://192.168.0.30/")},
+      {QStringLiteral("printhost_authorization_type"), 0},
+      {QStringLiteral("printhost_apikey"), QStringLiteral("seed-key-1")},
+      {QStringLiteral("printhost_cafile"), QStringLiteral("")},
+      {QStringLiteral("printhost_user"), QStringLiteral("")},
+      {QStringLiteral("printhost_password"), QStringLiteral("")},
+      {QStringLiteral("printhost_port"), QStringLiteral("")},
+  };
+  bool saved = false;
+  QVERIFY(QMetaObject::invokeMethod(configVm, "savePrinterHostConfig",
+                                    Q_RETURN_ARG(bool, saved),
+                                    Q_ARG(QString, QStringLiteral("HostFlow Printer")),
+                                    Q_ARG(QVariantMap, octoValues)));
+  QVERIFY(saved);
+  QCOMPARE(configVm->property("currentPrinterPreset").toString(),
+           QStringLiteral("HostFlow Printer"));
+
+  QQmlComponent comp(engine_);
+  comp.setData(QByteArray(harness),
+               QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/PrintHostHydrateHarness.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QQuickWindow win;
+  win.resize(560, 720);
+  std::unique_ptr<QObject> obj(comp.create());
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  QQuickItem *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win.contentItem());
+  obj->setParent(&win);
+  obj.release();
+  win.show();
+  QTest::qWaitForWindowExposed(&win);
+  pumpWindow(&win);
+  QObject *dialog = page->findChild<QObject *>(QStringLiteral("printHostDialogHarness"));
+  QVERIFY2(dialog != nullptr, "PrintHostDialog must be instantiated");
+
+  const auto fieldText = [&](const QString &objectName) -> QString {
+    QObject *field = dialog->findChild<QObject *>(objectName);
+    return field ? field->property("text").toString() : QString();
+  };
+  const auto setFieldText = [&](const QString &objectName, const QString &value) {
+    QObject *field = dialog->findChild<QObject *>(objectName);
+    QVERIFY2(field != nullptr, qPrintable(QStringLiteral("%1 must exist").arg(objectName)));
+    QVERIFY(field->setProperty("text", value));
+  };
+
+  // ── Hydration on open ──────────────────────────────────────────────────
+  QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  QCOMPARE(dialog->property("hostConfigValue").toString(), QStringLiteral("octoprint"));
+  QCOMPARE(dialog->property("showPortRow").toBool(), false);
+  QCOMPARE(fieldText(QStringLiteral("printHostUrlField")), QStringLiteral("http://192.168.0.30"));
+  QCOMPARE(fieldText(QStringLiteral("printHostWebuiField")), QStringLiteral("http://192.168.0.30/"));
+  QCOMPARE(fieldText(QStringLiteral("printHostApiKeyField")), QStringLiteral("seed-key-1"));
+  QCOMPARE(dialog->property("authTypeIndex").toInt(), 0);
+
+  // ── Switch to Repetier: the port row appears (multiPrinter capability) ──
+  QVERIFY(dialog->setProperty("hostTypeIndex", 7));
+  QVERIFY(QMetaObject::invokeMethod(dialog, "onHostTypeSwitched"));
+  QCoreApplication::processEvents();
+  QTest::qWait(30);
+  QCOMPARE(dialog->property("hostConfigValue").toString(), QStringLiteral("repetier"));
+  QCOMPARE(dialog->property("showPortRow").toBool(), true);
+
+  // Edit the persisted keys; the port combo was seeded from the preset (one
+  // entry, the stored port) -- pick the roster value it would carry.
+  setFieldText(QStringLiteral("printHostUrlField"), QStringLiteral("http://10.1.2.3"));
+  setFieldText(QStringLiteral("printHostApiKeyField"), QStringLiteral("edited-key-9"));
+  setFieldText(QStringLiteral("printHostWebuiField"), QStringLiteral("http://10.1.2.3/"));
+  setFieldText(QStringLiteral("printHostCaFileField"), QStringLiteral("/etc/ssl/host.pem"));
+  QObject *portCombo = dialog->findChild<QObject *>(QStringLiteral("printHostPortCombo"));
+  QVERIFY(portCombo != nullptr);
+  QVERIFY(portCombo->setProperty("model", QStringList{QStringLiteral("voron-350")}));
+  QVERIFY(portCombo->setProperty("currentIndex", 0));
+  QCoreApplication::processEvents();
+
+  // ── OK persists the nine keys under the validated preset name ─────────
+  QObject *okButton = nullptr;
+  const std::function<void(QQuickItem *)> findOk = [&](QQuickItem *item) {
+    if (okButton)
+      return;
+    if (item->metaObject() && item->metaObject()->className()
+        && std::strstr(item->metaObject()->className(), "CxButton") != nullptr
+        && item->isVisible()
+        && item->property("text").toString() == QStringLiteral("确定"))
+      okButton = item;
+    for (QQuickItem *child : item->childItems())
+      findOk(child);
+  };
+  findOk(win.contentItem());
+  QVERIFY2(okButton != nullptr, "the OK button must render");
+  QVERIFY(okButton->property("enabled").toBool());
+  {
+    QmlScriptErrorCapture scriptErrors;
+    QMetaObject::invokeMethod(okButton, "clicked");
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+    QVERIFY2(scriptErrors.messages().isEmpty(),
+             qPrintable(QStringLiteral("OK handler QML errors: %1")
+                            .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  }
+  {
+    // The service already carries the edits (the binding wrote through).
+    QVariantMap stored;
+    QVERIFY(QMetaObject::invokeMethod(configVm, "currentPrinterHostConfig",
+                                      Q_RETURN_ARG(QVariantMap, stored)));
+    QCOMPARE(stored.value(QStringLiteral("host_type")).toString(), QStringLiteral("repetier"));
+    QCOMPARE(stored.value(QStringLiteral("print_host")).toString(), QStringLiteral("http://10.1.2.3"));
+    QCOMPARE(stored.value(QStringLiteral("printhost_apikey")).toString(), QStringLiteral("edited-key-9"));
+    QCOMPARE(stored.value(QStringLiteral("print_host_webui")).toString(), QStringLiteral("http://10.1.2.3/"));
+    QCOMPARE(stored.value(QStringLiteral("printhost_cafile")).toString(), QStringLiteral("/etc/ssl/host.pem"));
+    QCOMPARE(stored.value(QStringLiteral("printhost_port")).toString(), QStringLiteral("voron-350"));
+  }
+
+  // ── Reopen hydrates every field back identically ───────────────────────
+  QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  QCOMPARE(dialog->property("hostConfigValue").toString(), QStringLiteral("repetier"));
+  QCOMPARE(dialog->property("showPortRow").toBool(), true);
+  QCOMPARE(fieldText(QStringLiteral("printHostUrlField")), QStringLiteral("http://10.1.2.3"));
+  QCOMPARE(fieldText(QStringLiteral("printHostWebuiField")), QStringLiteral("http://10.1.2.3/"));
+  QCOMPARE(fieldText(QStringLiteral("printHostApiKeyField")), QStringLiteral("edited-key-9"));
+  QCOMPARE(fieldText(QStringLiteral("printHostCaFileField")), QStringLiteral("/etc/ssl/host.pem"));
+  QCOMPARE(portCombo->property("count").toInt(), 1);
+  QCOMPARE(portCombo->property("currentText").toString(), QStringLiteral("voron-350"));
+
+  // Restore the shared preset library + selection for later slots.
+  win.hide();
+  if (!originalPreset.isEmpty())
+    QMetaObject::invokeMethod(configVm, "setCurrentPrinterPreset", Q_ARG(QString, originalPreset));
+  presetSvc->setUserPresetDir(savedPresetDir);
 }
 
 #include "QmlInteractiveUiTests.moc"

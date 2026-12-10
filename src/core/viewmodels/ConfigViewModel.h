@@ -398,6 +398,21 @@ public:
   /// preset's values start from the parent's resolved chain (CreatePresetsDialog
   /// "inherits from" selection, upstream CreatePresetsDialog.cpp).
   Q_INVOKABLE bool createCustomPreset(int category, const QString &name, const QString &inherits);
+  /// 5.2 Print Host batch A (upstream PhysicalPrinterDialog reads/writes the
+  /// printer preset config directly): the effective values of the nine
+  /// print-host keys on the CURRENT printer preset. host_type normalizes to
+  /// the exact engine config string (PrintHostCapabilities), unknown/absent
+  /// falls back to the engine default htOctoPrint, printhost_authorization_type
+  /// normalizes to the 0=key / 1=user dialog index, the remaining keys stay
+  /// plain strings (empty = unset).
+  Q_INVOKABLE QVariantMap currentPrinterHostConfig() const;
+  /// 5.2 Print Host batch A: persist the nine print-host keys onto the named
+  /// user printer preset. An existing USER preset is overwritten in place
+  /// (only the nine keys change); a new name derives a user printer preset
+  /// from the current edited printer tier values + the keys, then selects
+  /// it. Read-only/system targets are refused through lastPresetError so
+  /// the dialog's saveError path surfaces the failure.
+  Q_INVOKABLE bool savePrinterHostConfig(const QString &presetName, const QVariantMap &hostValues);
   /// True when any stored preset already uses this exact name -- the probe
   /// behind the upstream create-flow duplicate warnings (CreatePresetsDialog
   /// is_alias_exist / find_preset, CreatePresetsDialog.cpp:1132/2778).
