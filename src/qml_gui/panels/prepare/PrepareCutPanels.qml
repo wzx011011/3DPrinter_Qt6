@@ -77,6 +77,35 @@ Item {
                     }
                 }
 
+                // 5.2 batch B6: contour selection status (upstream renders
+                // the part colors in the viewport, GLGizmoCut.cpp:438-446
+                // RightDown toggle + PartSelection::render). Pure
+                // presentation: the state lines read the VM properties and
+                // the reset entry calls the VM; zero geometry logic here.
+                RowLayout {
+                    spacing: 8
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: root.editorVm ? root.editorVm.cutMode === 0 : false
+                    Text {
+                        text: root.editorVm && root.editorVm.cutContourActive
+                              ? qsTr("轮廓选择: %1 块 / 已选 %2")
+                                    .arg(root.editorVm.cutContourPartCount)
+                                    .arg(root.editorVm.cutContourSelectedCount)
+                              : qsTr("右键点击模型切换轮廓归属")
+                        color: root.editorVm && root.editorVm.cutContourIsOneObject
+                                   ? "#E5484D" : Theme.textMuted
+                        font.pixelSize: Theme.fontSizeXS
+                    }
+                    CxButton {
+                        objectName: "resetCutContourButton"
+                        compact: true
+                        cxStyle: CxButton.Style.Chip
+                        visible: root.editorVm ? root.editorVm.cutContourActive : false
+                        text: qsTr("重置轮廓选择")
+                        onClicked: if (root.editorVm) root.editorVm.resetCutContourSelection()
+                    }
+                }
+
                 // Connector type (upstream GLGizmoCut connector type:
                 // Plug/Dowel/Snap). Upstream keeps the connector rows in the
                 // Planar mode only (:2938-2944, "Add connectors" is a

@@ -4,6 +4,12 @@
 #include <QtTest>
 #include <cstring>
 
+// 5.2 batch B6: the arch fixture builds a real welded mesh.
+#include <libslic3r/Model.hpp>
+#include <libslic3r/TriangleMesh.hpp>
+#include <libslic3r/MeshBoolean.hpp>
+#include <libslic3r/Geometry.hpp>
+
 #include "core/debug/CrashHandlerWin.h"
 #include "qml_gui/Renderer/RhiViewport.h"
 #include "core/rendering/CutPlaneFrame.h"
@@ -204,6 +210,9 @@ private slots:
   // clicks still place, the Shift-drag rectangle selects the contained pins,
   // and the VM Delete routing removes pins instead of the object.
   void viewportConnectorPickAndDeleteKey();
+  // 5.2 batch B6: right-click in planar cut mode toggles the contour part
+  // and suppresses the context menu; connector editing / non-cut keep it.
+  void viewportRightClickTogglesCutContour();
   void dragToolLayerAndWipeSuppressContextRequests();
   void perModeCameraRigIsolatesPreparePreviewAndAssemble();
   // 5.2 batch 3: the assemble canvas resolves the three assemble menu
@@ -665,6 +674,153 @@ void ViewportContextMenuTests::assembleHiddenKeySyncParsesAndGatesByCanvas()
   viewport.setCanvasType(RhiViewport::CanvasAssembleView);
   viewport.setAssembleHiddenVolumeKeys(keys);
   QCOMPARE(viewport.assembleHiddenVolumeKeys().size(), 2);
+}
+
+// 5.2 batch B6 (upstream GLGizmoCut.cpp:438-446 RightDown): a right click in
+// planar cut mode with no modifiers and connector editing off toggles the
+// contour part under the ray and suppresses the context menu; connector
+// editing mode and non-cut gizmos keep the menu behavior.
+void ViewportContextMenuTests::viewportRightClickTogglesCutContour()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  QVERIFY(editor.addPrimitiveToPlate(0) >= 0);
+  // Centered multi-branch arch on the instance origin at bed (100,100,z10):
+  // scene bbox x 90..110, y 0..20, z -102..-98 (AXES-ROT bed -> scene).
+  {
+    auto appendBox = [](indexed_triangle_set &dst, float x0, float x1,
+                        float y0, float y1, float z0, float z1) {
+      indexed_triangle_set box = Slic3r::its_make_cube(x1 - x0, y1 - y0, z1 - z0);
+      for (Slic3r::Vec3f &v : box.vertices)
+        v += Slic3r::Vec3f(x0, y0, z0);
+      Slic3r::its_merge(dst, box);
+    };
+    indexed_triangle_set soup;
+    appendBox(soup, -10.f, -6.f, -2.f, 2.f, -10.f, 10.f);
+    appendBox(soup, 6.f, 10.f, -2.f, 2.f, -10.f, 10.f);
+    appendBox(soup, -10.f, 10.f, -2.f, 2.f, 6.f, 10.f);
+    Slic3r::TriangleMesh mesh(soup);
+    Slic3r::MeshBoolean::self_union(mesh);
+    const Slic3r::Vec3f c = mesh.bounding_box().center().cast<float>();
+    mesh.translate(-c.x(), -c.y(), -c.z());
+    Slic3r::ModelObject *obj = project.rawModel()->objects[0];
+    obj->volumes[0]->set_mesh(std::move(mesh));
+    obj->volumes[0]->set_transformation(Slic3r::Geometry::Transformation());
+    obj->instances.front()->set_offset(Slic3r::Vec3d(100.0, 100.0, 10.0));
+    obj->invalidate_bounding_box();
+  }
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+
+  // Scene snapshot over the arch bounds, sourceObjectIndex 0 so the picked
+  // index matches the VM's cut target (the shared helpers pin 7).
+  const PrepareSceneData::ModelBounds archBounds{
+      90.f, 0.f, -102.f, 110.f, 20.f, -98.f};
+  RhiViewport rhi;
+  {
+    rhi.setWidth(220);
+    rhi.setHeight(220);
+    rhi.setBedWidth(200.0f);
+    rhi.setBedDepth(200.0f);
+    rhi.setBedOriginX(-100.0f);
+    rhi.setBedOriginY(-100.0f);
+    rhi.setCurrentPlateIndex(0);
+    rhi.setPlateCount(1);
+    rhi.setActivePlateObjectIndices(QVariantList{0});
+    rhi.setMeshBatchSourceObjectIndices(QVariantList{0});
+    rhi.setMeshBatchVolumeIndices(QVariantList{0});
+    rhi.setMeshBatchInstanceIndices(QVariantList{0});
+    // Closed-box stage-1 scene over the arch bounds, tagged object 0 (the
+    // buildBoxSnapshot helper pins 7; the VM here owns object 0).
+    const float x0 = archBounds.minX, y0 = archBounds.minY, z0 = archBounds.minZ;
+    const float x1 = archBounds.maxX, y1 = archBounds.maxY, z1 = archBounds.maxZ;
+    std::vector<float> positions;
+    const float corners[8][3] = {
+        {x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
+        {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1},
+    };
+    for (const auto &corner : corners) {
+      positions.push_back(corner[0]);
+      positions.push_back(corner[1]);
+      positions.push_back(corner[2]);
+    }
+    std::vector<quint32> indices = {
+        0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4,
+        3, 7, 6, 3, 6, 2, 1, 2, 6, 1, 6, 5, 0, 4, 7, 0, 7, 3,
+    };
+    auto chunk = OWzx::MeshChunk::create(
+        1, nullptr, std::array<double, 16>{}, false,
+        std::move(positions), std::move(indices), archBounds);
+    auto snap = std::make_shared<OWzx::SceneSnapshot>();
+    snap->worldBounds = archBounds;
+    snap->hasWorldBounds = true;
+    OWzx::SceneBatchSnapshot batch;
+    batch.renderObjectId = 101;
+    batch.sourceObjectIndex = 0;
+    batch.volumeIndex = 0;
+    batch.instanceIndex = 0;
+    batch.blobIndex = 0;
+    batch.worldBounds = archBounds;
+    batch.chunk = std::move(chunk);
+    snap->batches.append(std::move(batch));
+    auto *store = new OWzx::SceneRenderStore(&rhi);
+    store->publishSceneSnapshot(snap);
+    rhi.setRenderStore(store);
+    const QVector3D center((archBounds.minX + archBounds.maxX) * 0.5f,
+                           (archBounds.minY + archBounds.maxY) * 0.5f,
+                           (archBounds.minZ + archBounds.maxZ) * 0.5f);
+    rhi.requestFitView(center.x(), center.y(), center.z(), 15.0f);
+    // Horizontal front view: the click ray stays at its scene height, so it
+    // cannot graze the upper part before reaching the lower pillar face.
+    rhi.selectView(QStringLiteral("front"));
+  }
+  rhi.setGizmoMode(RhiViewport::GizmoCut);
+  rhi.setCutMode(0);
+  rhi.setCutAxis(2);
+  rhi.setCutPosition(0.0f);
+  rhi.setCutConnectorEditing(false);
+
+  // The bridge handshake, wired exactly like PrepareViewportBridge.qml.
+  QObject::connect(&rhi, &RhiViewport::cutContourRightClickRequested, &rhi,
+                   [&rhi, &editor](QVector3D origin, QVector3D dir, int picked) {
+                     rhi.setCutContourRightClickHandled(
+                         editor.toggleCutContourByRay(origin, dir, picked));
+                   });
+
+  // Click the left pillar face, clearly inside the LOWER half (bed
+  // (92, 100, 5) -> scene (92, 5, -100)); a mid-height click would graze
+  // the cut plane itself.
+  const QPointF click = rhi.projectWorldToScreen(92.f, 5.f, -100.f);
+  QVERIFY2(click.x() > 0.0 && click.y() > 0.0 && click.x() < 220.0 && click.y() < 220.0,
+           qPrintable(QStringLiteral("pillar point must project into the viewport: %1,%2")
+                          .arg(click.x()).arg(click.y())));
+
+  QSignalSpy contourSpy(&rhi, &RhiViewport::cutContourRightClickRequested);
+  QSignalSpy menuSpy(&rhi, &RhiViewport::contextMenuRequested);
+  sendRightClick(rhi, click);
+  QCOMPARE(contourSpy.count(), 1);
+  QCOMPARE(menuSpy.count(), 0); // the consumed right click never opens the menu
+  QCOMPARE(editor.cutContourPartCount(), 3);
+  QVERIFY(editor.cutContourActive());
+  QCOMPARE(editor.cutContourSelectedCount(), 2);
+
+  // Connector editing mode: the same right click keeps the menu behavior and
+  // must not toggle contour parts (upstream refuses while m_connectors_editing).
+  rhi.setCutConnectorEditing(true);
+  editor.resetCutContourSelection();
+  sendRightClick(rhi, click);
+  QCOMPARE(menuSpy.count(), 1);
+  QCOMPARE(editor.cutContourPartCount(), 0);
+  rhi.setCutConnectorEditing(false);
+
+  // Non-cut gizmo: the contour gesture is gone, the menu stays.
+  rhi.setGizmoMode(RhiViewport::GizmoMove);
+  sendRightClick(rhi, click);
+  QCOMPARE(menuSpy.count(), 2);
+  QCOMPARE(editor.cutContourPartCount(), 0);
 }
 
 #include "ViewportContextMenuTests.moc"

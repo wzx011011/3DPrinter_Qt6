@@ -137,6 +137,10 @@ Item {
         // 5.2 batch B4: pin world positions for the viewport pin hit test.
         advancedCutConnectorPositions: root.editorVm ? root.editorVm.advancedCutConnectorWorldPositions : []
         cutConnectorEditing: root.editorVm ? root.editorVm.advCutConnectors : false
+        // 5.2 batch B6: contour part overlay bytes + the panel cut mode the
+        // right-click gesture gates on (planar only, upstream GLGizmoCut.cpp:438).
+        cutContourOverlayData: root.editorVm ? root.editorVm.cutContourOverlayData : null
+        cutMode: root.editorVm ? root.editorVm.cutMode : 0
         hintLocalRotation: root.editorVm ? root.editorVm.selectedHintLocalRotation : []
         coordinatesType: root.editorVm ? root.editorVm.coordinatesType : 0
         brushRadius: root.editorVm ? preparePage._activeBrushRadius() : 2

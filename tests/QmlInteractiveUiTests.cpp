@@ -75,6 +75,7 @@
 #ifdef HAS_LIBSLIC3R
 #include <libslic3r/Model.hpp>
 #include <libslic3r/TriangleMesh.hpp>  // 5.2 B5: open-shell injection + its_num_open_edges
+#include <libslic3r/MeshBoolean.hpp>   // 5.2 B6: arch fixture CSG union
 #endif
 
 namespace {
@@ -302,6 +303,11 @@ private slots:
   // dialog opens once per open-edge cut with working Decline/Accept branches.
   void cutConnectorPerPinPanelAndDeleteFlow();
   void cutNonManifoldDialogAcceptAndDecline();
+  // 5.2 batch B6: the real cut panel shows the contour status line + the
+  // 重置轮廓选择 entry while a contour selection is live; the collapsed
+  // (isOneObject) state disables 执行切割, and the reset click restores a
+  // clean panel.
+  void cutByContourPanelGatingAndReset();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -4862,6 +4868,152 @@ void QmlInteractiveUiTests::cutNonManifoldDialogAcceptAndDecline()
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
   releaseMainWindow(window);
+}
+
+// 5.2 batch B6: the real cut panel carries the contour status line + the
+// 重置轮廓选择 entry while a contour selection is live, the collapsed
+// (isOneObject) state disables 执行切割, and a real reset click restores the
+// clean panel (the toggle itself is driven through the VM entry here; the
+// viewport right-click path is locked by ViewportContextMenuTests::
+// viewportRightClickTogglesCutContour on the real RhiViewport).
+void QmlInteractiveUiTests::cutByContourPanelGatingAndReset()
+{
+  const char *harness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: root
+        required property QtObject editorVm
+        property QtObject viewportMock: QtObject { property int gizmoMode: 5 }
+        width: 900; height: 640
+        PrepareCutPanels {
+            anchors.fill: parent
+            editorVm: root.editorVm
+            viewport3d: root.viewportMock
+            gizmoPanelTopOffset: 0
+        }
+    }
+  )QML";
+
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+
+  // Multi-branch arch (two pillars + top bar, CSG-welded), centered on the
+  // instance origin so the default Z plane cuts mid-height.
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  {
+    auto appendBox = [](indexed_triangle_set &dst, float x0, float x1,
+                        float y0, float y1, float z0, float z1) {
+      indexed_triangle_set box = Slic3r::its_make_cube(x1 - x0, y1 - y0, z1 - z0);
+      for (Slic3r::Vec3f &v : box.vertices)
+        v += Slic3r::Vec3f(x0, y0, z0);
+      Slic3r::its_merge(dst, box);
+    };
+    indexed_triangle_set soup;
+    appendBox(soup, -10.f, -6.f, -2.f, 2.f, -10.f, 10.f);
+    appendBox(soup, 6.f, 10.f, -2.f, 2.f, -10.f, 10.f);
+    appendBox(soup, -10.f, 10.f, -2.f, 2.f, 6.f, 10.f);
+    Slic3r::TriangleMesh mesh(soup);
+    Slic3r::MeshBoolean::self_union(mesh);
+    const Slic3r::Vec3f c = mesh.bounding_box().center().cast<float>();
+    mesh.translate(-c.x(), -c.y(), -c.z());
+    Slic3r::ModelObject *obj = project.rawModel()->objects[0];
+    obj->volumes[0]->set_mesh(std::move(mesh));
+    obj->volumes[0]->set_transformation(Slic3r::Geometry::Transformation());
+    obj->invalidate_bounding_box();
+  }
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+
+  QQmlComponent comp(engine_);
+  comp.setData(QByteArray(harness), QUrl(QStringLiteral("qrc:/qml/OWzx/panels/prepare/CutContourHarness.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QQuickWindow win;
+  win.resize(900, 640);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"editorVm", QVariant::fromValue<QObject *>(&editor)}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  auto *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win.contentItem());
+  obj->setParent(&win);
+  obj.release();
+  win.show();
+  QTest::qWaitForWindowExposed(&win);
+  QCoreApplication::processEvents();
+  for (int pump = 0; pump < 8; ++pump) {
+    (void)win.grabWindow();
+    QCoreApplication::processEvents();
+    QTest::qWait(50);
+  }
+
+  QmlScriptErrorCapture scriptErrors;
+  const auto allItems = [&]() {
+    QList<QQuickItem *> out;
+    const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+      out.append(item);
+      for (QQuickItem *child : item->childItems())
+        walk(child);
+    };
+    walk(page);
+    return out;
+  };
+  const auto findNamed = [&](const QString &objectName) -> QQuickItem * {
+    for (QQuickItem *it : allItems())
+      if (it->isVisible() && it->objectName() == objectName)
+        return it;
+    return nullptr;
+  };
+  const auto clickCenter = [&](QQuickItem *item) {
+    const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+    QTest::mouseClick(&win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+  };
+
+  // Idle panel: only the hint shows, no reset entry.
+  QVERIFY(!editor.cutContourActive());
+  QVERIFY(findNamed(QStringLiteral("resetCutContourButton")) == nullptr);
+
+  // Trigger the contour toggle through the VM entry (the headless
+  // equivalent of the viewport right click).
+  QVERIFY2(editor.toggleCutContourAtPart(1), "contour toggle must build + flip");
+  QCOMPARE(editor.cutContourPartCount(), 3);
+  QVERIFY(editor.cutContourActive());
+
+  QQuickItem *resetButton = findNamed(QStringLiteral("resetCutContourButton"));
+  QVERIFY2(resetButton != nullptr, "the reset entry must appear when active");
+  bool foundStatus = false;
+  for (QQuickItem *it : allItems()) {
+    if (it->isVisible() && std::strstr(it->metaObject()->className(), "Text") != nullptr
+        && it->property("text").toString().contains(QStringLiteral("轮廓选择")))
+      foundStatus = true;
+  }
+  QVERIFY2(foundStatus, "the contour status line must be visible");
+  QVERIFY(editor.canPerformCut());
+
+  // Collapse the split (toggle the remaining lower part): isOneObject
+  // disables the execute entry (upstream :3430-3431) and the connector
+  // toggle gate (:2941).
+  QVERIFY(editor.toggleCutContourAtPart(2));
+  QVERIFY(editor.cutContourIsOneObject());
+  QVERIFY(!editor.canPerformCut());
+  QVERIFY(!editor.advCutConnectorsAvailable());
+
+  // Real click on 重置轮廓选择: the selection drops and the panel clears.
+  clickCenter(resetButton);
+  QVERIFY(!editor.cutContourActive());
+  QCOMPARE(editor.cutContourPartCount(), 0);
+  QVERIFY(editor.canPerformCut());
+  QVERIFY(editor.advCutConnectorsAvailable());
+  QVERIFY(findNamed(QStringLiteral("resetCutContourButton")) == nullptr);
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
 }
 
 int main(int argc, char *argv[])

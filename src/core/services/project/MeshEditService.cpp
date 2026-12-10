@@ -10,6 +10,7 @@
 
 #include "core/services/ProjectService.h"
 #include "core/services/project/ProjectServiceInternal.h"
+#include "core/services/project/CutContourSelection.h" // 5.2 B6: contour part selection
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/StepMeshPrompt.h"
 
@@ -1326,6 +1327,76 @@ bool ProjectService::repairObjectVolumesWithCgal(
   return true;
 }
 
+// Core of applyCutConnectorsInModel over a raw object. 5.2 batch B6: the
+// contour cut materializes the pins onto the TEMPORARY contour source object
+// (upstream apply_connectors_in_model runs on cut_mo, GLGizmoCut.cpp:3615),
+// which is not an index into the project model, so the body is shared with
+// the index-based wrapper below. May throw; the caller translates errors.
+static int applyCutConnectorsOnObjectRaw(Slic3r::ModelObject *obj,
+                                         const Slic3r::Transform3d &planeRotation,
+                                         int &dowelsCount)
+{
+  dowelsCount = 0;
+  if (!obj || obj->cut_connectors.empty())
+    return 0;
+  using Slic3r::CutConnectorShape;
+  // Upstream pre-processing (GLGizmoCut.cpp apply_connectors_in_model
+  // :3479-3501): every pin is re-oriented onto the cut plane; Dowel pins
+  // count toward CreateDowels (Prism dowels double their height so the
+  // boss pierces both halves), every other type shifts half a height along
+  // the plane normal so the pin body straddles the plane.
+  const Slic3r::Vec3d cutNormal = (planeRotation * Slic3r::Vec3d::UnitZ()).normalized();
+  for (Slic3r::CutConnector &connector : obj->cut_connectors) {
+    connector.rotation_m = planeRotation;
+    if (connector.attribs.type == Slic3r::CutConnectorType::Dowel) {
+      if (connector.attribs.style == Slic3r::CutConnectorStyle::Prism)
+        connector.height *= 2.0f;
+      ++dowelsCount;
+    } else {
+      connector.pos += cutNormal * (0.5 * double(connector.height));
+    }
+  }
+
+  int applied = 0;
+  for (const Slic3r::CutConnector &connector : obj->cut_connectors) {
+    // Upstream get_connector_mesh: sectorCount from the shape, prototype
+    // mesh from type/style (unit 1x1, scaled by the transform below).
+    int sectorCount = 1;
+    switch (connector.attribs.shape) {
+    case CutConnectorShape::Triangle: sectorCount = 3; break;
+    case CutConnectorShape::Square:   sectorCount = 4; break;
+    case CutConnectorShape::Circle:   sectorCount = 360; break;
+    case CutConnectorShape::Hexagon:  sectorCount = 6; break;
+    default: break;
+    }
+    indexed_triangle_set its;
+    if (connector.attribs.style == Slic3r::CutConnectorStyle::Prism)
+      its = Slic3r::its_make_cylinder(1.0, 1.0, 2.0 * M_PI / double(sectorCount));
+    else if (connector.attribs.type == Slic3r::CutConnectorType::Plug)
+      its = Slic3r::its_make_frustum(1.0, 1.0, 2.0 * M_PI / double(sectorCount));
+    else
+      its = Slic3r::its_make_frustum_dowel(1.0, 1.0, sectorCount);
+    Slic3r::TriangleMesh mesh(std::move(its));
+    Slic3r::ModelVolume *vol = obj->add_volume(
+        std::move(mesh), Slic3r::ModelVolumeType::NEGATIVE_VOLUME);
+    if (!vol)
+      continue;
+    // Upstream transform: translation * rotation_m * rotZ(-z_angle) * scale(r,r,h)
+    vol->set_transformation(
+        Slic3r::Geometry::translation_transform(connector.pos)
+        * connector.rotation_m
+        * Slic3r::Geometry::rotation_transform(-double(connector.z_angle) * Slic3r::Vec3d::UnitZ())
+        * Slic3r::Geometry::scale_transform(
+              Slic3r::Vec3f(connector.radius, connector.radius, connector.height).cast<double>()));
+    vol->cut_info = Slic3r::ModelVolume::CutInfo(
+        connector.attribs.type, connector.radius_tolerance, connector.height_tolerance);
+    vol->name = "Connector-" + std::to_string(size_t(applied) + 1);
+    ++applied;
+  }
+  obj->cut_connectors.clear();
+  return applied;
+}
+
 int ProjectService::applyCutConnectorsInModel(int objectIndex,
                                               const Slic3r::Transform3d &planeRotation,
                                               int &dowelsCount)
@@ -1336,67 +1407,9 @@ int ProjectService::applyCutConnectorsInModel(int objectIndex,
     lastError_ = tr("Invalid connector target");
     return 0;
   }
-  Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
-  if (obj->cut_connectors.empty())
-    return 0;
   try {
-    using Slic3r::CutConnectorShape;
-    // Upstream pre-processing (GLGizmoCut.cpp apply_connectors_in_model
-    // :3479-3501): every pin is re-oriented onto the cut plane; Dowel pins
-    // count toward CreateDowels (Prism dowels double their height so the
-    // boss pierces both halves), every other type shifts half a height along
-    // the plane normal so the pin body straddles the plane.
-    const Slic3r::Vec3d cutNormal = (planeRotation * Slic3r::Vec3d::UnitZ()).normalized();
-    for (Slic3r::CutConnector &connector : obj->cut_connectors) {
-      connector.rotation_m = planeRotation;
-      if (connector.attribs.type == Slic3r::CutConnectorType::Dowel) {
-        if (connector.attribs.style == Slic3r::CutConnectorStyle::Prism)
-          connector.height *= 2.0f;
-        ++dowelsCount;
-      } else {
-        connector.pos += cutNormal * (0.5 * double(connector.height));
-      }
-    }
-
-    int applied = 0;
-    for (const Slic3r::CutConnector &connector : obj->cut_connectors) {
-      // Upstream get_connector_mesh: sectorCount from the shape, prototype
-      // mesh from type/style (unit 1x1, scaled by the transform below).
-      int sectorCount = 1;
-      switch (connector.attribs.shape) {
-      case CutConnectorShape::Triangle: sectorCount = 3; break;
-      case CutConnectorShape::Square:   sectorCount = 4; break;
-      case CutConnectorShape::Circle:   sectorCount = 360; break;
-      case CutConnectorShape::Hexagon:  sectorCount = 6; break;
-      default: break;
-      }
-      indexed_triangle_set its;
-      if (connector.attribs.style == Slic3r::CutConnectorStyle::Prism)
-        its = Slic3r::its_make_cylinder(1.0, 1.0, 2.0 * M_PI / double(sectorCount));
-      else if (connector.attribs.type == Slic3r::CutConnectorType::Plug)
-        its = Slic3r::its_make_frustum(1.0, 1.0, 2.0 * M_PI / double(sectorCount));
-      else
-        its = Slic3r::its_make_frustum_dowel(1.0, 1.0, sectorCount);
-      Slic3r::TriangleMesh mesh(std::move(its));
-      Slic3r::ModelVolume *vol = obj->add_volume(
-          std::move(mesh), Slic3r::ModelVolumeType::NEGATIVE_VOLUME);
-      if (!vol)
-        continue;
-      // Upstream transform: translation * rotation_m * rotZ(-z_angle) * scale(r,r,h)
-      vol->set_transformation(
-          Slic3r::Geometry::translation_transform(connector.pos)
-          * connector.rotation_m
-          * Slic3r::Geometry::rotation_transform(-double(connector.z_angle) * Slic3r::Vec3d::UnitZ())
-          * Slic3r::Geometry::scale_transform(
-                Slic3r::Vec3f(connector.radius, connector.radius, connector.height).cast<double>()));
-      vol->cut_info = Slic3r::ModelVolume::CutInfo(
-          connector.attribs.type, connector.radius_tolerance, connector.height_tolerance);
-      vol->name = "Connector-" + std::to_string(size_t(applied) + 1);
-      ++applied;
-    }
-    obj->cut_connectors.clear();
-    lastError_.clear();
-    return applied;
+    return applyCutConnectorsOnObjectRaw(model_->objects[size_t(objectIndex)],
+                                         planeRotation, dowelsCount);
   } catch (const std::exception &exception) {
     lastError_ = QString::fromLatin1(exception.what());
     return 0;
@@ -1550,6 +1563,165 @@ int ProjectService::cutObjectWithRotationPerHalf(int objectIndex, int axis,
       emit plateDataLoaded(m_plateList->plateCount());
     return newObjectIdx;
   } catch (const std::exception &exception) {
+    lastError_ = QString::fromLatin1(exception.what());
+    return -1;
+  }
+}
+
+// 5.2 batch B6 (upstream GLGizmoCut.cpp:2601-2627 process_contours planar
+// branch): build the contour part classification for the cut plane defined
+// by axis/position/tilt over the given object. The frame composition is
+// byte-identical to cutObjectWithRotationPerHalf so the classification and
+// the eventual cut always agree on the plane. Returns false (and resets
+// `out`) for an invalid target or an engine failure.
+bool ProjectService::buildCutContourSelection(
+    int objectIndex, int axis, double position,
+    float rotX, float rotY, float rotZ,
+    OWzx::CutContourSelection &out) const
+{
+  out.reset();
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)])
+    return false;
+  const Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || obj->volumes.empty() || obj->instances.empty())
+    return false;
+  try
+  {
+    Slic3r::Transform3d rotation_m;
+    Slic3r::Transform3d cut_matrix;
+    buildCutPlaneFrame(axis, position, cutCenterRel(obj), rotation_m, cut_matrix);
+    // User tilt (Euler XYZ degrees around the world axes), the exact
+    // composition of cutObjectWithRotationPerHalf.
+    const float degToRad = float(M_PI) / 180.0f;
+    Slic3r::Transform3d tilt = Slic3r::Transform3d::Identity();
+    tilt *= Eigen::AngleAxisd(double(rotX * degToRad), Slic3r::Vec3d::UnitX());
+    tilt *= Eigen::AngleAxisd(double(rotY * degToRad), Slic3r::Vec3d::UnitY());
+    tilt *= Eigen::AngleAxisd(double(rotZ * degToRad), Slic3r::Vec3d::UnitZ());
+    const Slic3r::Transform3d plane_rotation = tilt * rotation_m;
+    cut_matrix = Eigen::Translation3d(cut_matrix.translation()) * plane_rotation;
+    return out.build(obj, /*instanceIdx=*/0, cut_matrix);
+  }
+  catch (const std::exception &exception)
+  {
+    qDebug() << "buildCutContourSelection failed for object" << objectIndex
+             << ":" << exception.what();
+    out.reset();
+    return false;
+  }
+}
+
+// 5.2 batch B6 (upstream GLGizmoCut.cpp:3579-3637 perform_cut contour
+// branch): execute the contour cut through Cut::perform_by_contour. The
+// selection (split source object + per-part flags) and the cut plane must
+// come from the same buildCutContourSelection call state; the placed pins
+// ride the contour source (upstream :3600-3601 copies cut_connectors onto
+// cut_mo) and force keep-both with CreateDowels. Results replace the
+// original object exactly like the other cut paths.
+int ProjectService::cutObjectByContour(
+    int objectIndex, int axis, double position,
+    float rotX, float rotY, float rotZ,
+    int keepMode,
+    bool placeUpper, bool placeLower, bool flipUpper, bool flipLower,
+    bool cutAsParts,
+    const OWzx::CutContourSelection &selection,
+    bool keepPaint)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)]) {
+    lastError_ = tr("Invalid cut target");
+    return -1;
+  }
+  Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+  if (!selection.valid() || !selection.modelObject() || obj->instances.empty()) {
+    lastError_ = tr("Invalid contour selection");
+    return -1;
+  }
+  const Slic3r::ModelObject *contourSource = selection.modelObject();
+  const std::vector<Slic3r::Cut::Part> parts = selection.cutParts();
+  // Every volume of the contour source must be spoken for by exactly one
+  // part entry (perform_by_contour indexes volumes by part order).
+  if (parts.empty() || parts.size() != contourSource->volumes.size()) {
+    lastError_ = tr("Invalid contour selection");
+    return -1;
+  }
+  try
+  {
+    // Shared cut-plane frame: byte-identical composition to
+    // buildCutContourSelection.
+    Slic3r::Transform3d rotation_m;
+    Slic3r::Transform3d cut_matrix;
+    buildCutPlaneFrame(axis, position, cutCenterRel(obj), rotation_m, cut_matrix);
+    const float degToRad = float(M_PI) / 180.0f;
+    Slic3r::Transform3d tilt = Slic3r::Transform3d::Identity();
+    tilt *= Eigen::AngleAxisd(double(rotX * degToRad), Slic3r::Vec3d::UnitX());
+    tilt *= Eigen::AngleAxisd(double(rotY * degToRad), Slic3r::Vec3d::UnitY());
+    tilt *= Eigen::AngleAxisd(double(rotZ * degToRad), Slic3r::Vec3d::UnitZ());
+    const Slic3r::Transform3d plane_rotation = tilt * rotation_m;
+    cut_matrix = Eigen::Translation3d(cut_matrix.translation()) * plane_rotation;
+
+    // Upstream :3606-3615: with placed pins, the CONTOUR SOURCE carries the
+    // pins and apply_connectors_in_model materializes them there before the
+    // engine Cut clones it. The clone below keeps the live selection
+    // untouched when the cut fails (upstream destroys the whole selection in
+    // the same scope; the clone is the safer equivalent).
+    const bool hasConnectors = !obj->cut_connectors.empty();
+    Slic3r::Model ownerModel;
+    ownerModel.add_object(*contourSource);
+    Slic3r::ModelObject *cutSource = ownerModel.objects.front();
+    int dowelsCount = 0;
+    if (hasConnectors) {
+      cutSource->cut_connectors = obj->cut_connectors;
+      applyCutConnectorsOnObjectRaw(cutSource, plane_rotation, dowelsCount);
+    }
+
+    // Upstream :3620-3629 with connectors present: keep both halves forced,
+    // parts mode dropped (CreateDowels rides the dowel count). The
+    // per-half Place/Flip flags stay planar-cut-only (the established OWzx
+    // connector-path convention: pins clear the placement flags).
+    const bool keepUpper = hasConnectors || keepMode == 0 || keepMode == 1;
+    const bool keepLower = hasConnectors || keepMode == 0 || keepMode == 2;
+    const bool asParts = !hasConnectors && cutAsParts;
+    using MCA = Slic3r::ModelObjectCutAttribute;
+    const Slic3r::ModelObjectCutAttributes attributes =
+        Slic3r::only_if(keepUpper, MCA::KeepUpper) |
+        Slic3r::only_if(keepLower, MCA::KeepLower) |
+        Slic3r::only_if(asParts, MCA::KeepAsParts) |
+        Slic3r::only_if(!hasConnectors && placeUpper && keepUpper, MCA::PlaceOnCutUpper) |
+        Slic3r::only_if(!hasConnectors && placeLower && keepLower, MCA::PlaceOnCutLower) |
+        Slic3r::only_if(!hasConnectors && flipUpper && keepUpper, MCA::FlipUpper) |
+        Slic3r::only_if(!hasConnectors && flipLower && keepLower, MCA::FlipLower) |
+        Slic3r::only_if(dowelsCount > 0, MCA::CreateDowels) |
+        Slic3r::only_if(keepPaint, MCA::KeepPaint);
+
+    Slic3r::Cut cut(cutSource, /*instance=*/0, cut_matrix, attributes);
+    const Slic3r::ModelObjectPtrs &new_objects =
+        cut.perform_by_contour(obj, parts, dowelsCount);
+    if (new_objects.empty())
+    {
+      if (lastError_.isEmpty())
+        lastError_ = tr("Cut produced no geometry");
+      return -1;
+    }
+
+    const int newObjectIdx = replaceObjectWithCutResults(*this, objectIndex, new_objects);
+    if (newObjectIdx < 0)
+    {
+      if (lastError_.isEmpty())
+        lastError_ = tr("Cut produced no geometry");
+      return -1;
+    }
+    syncTransformsFromModel();
+    lastError_.clear();
+    emit projectChanged();
+    if (m_plateList)
+      emit plateDataLoaded(m_plateList->plateCount());
+    return newObjectIdx;
+  }
+  catch (const std::exception &exception)
+  {
+    qDebug() << "cutObjectByContour failed for object" << objectIndex
+             << ":" << exception.what();
     lastError_ = QString::fromLatin1(exception.what());
     return -1;
   }

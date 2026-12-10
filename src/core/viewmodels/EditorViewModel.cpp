@@ -1,5 +1,6 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 #include "core/viewmodels/editor/EditorDomainViewModels.h"
+#include "core/services/project/CutContourSelection.h" // 5.2 B6: unique_ptr<...> dtor needs the complete type
 
 using namespace OWzx::EditorInternal;
 

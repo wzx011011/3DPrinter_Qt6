@@ -1118,6 +1118,16 @@ void RhiViewport::setAdvancedCutMarkerData(const QByteArray &data)
   update();
 }
 
+// 5.2 batch B6: contour part overlay byte pipe (same pattern as the
+// marker setters; synchronize() detects the change and re-uploads).
+void RhiViewport::setCutContourOverlayData(const QByteArray &data)
+{
+  if (m_cutContourOverlayData == data)
+    return;
+  m_cutContourOverlayData = data;
+  update();
+}
+
 // Phase 121 (PAINT-03/OV-02/OV-05): brush param setters. Each calls update()
 // so renderBrushCursor + the overlay stay in sync with the UI controls.
 void RhiViewport::setBrushRadius(float r)

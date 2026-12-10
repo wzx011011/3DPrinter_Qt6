@@ -192,6 +192,10 @@ endif()
         src/core/services/project/Project3mfPersistence.cpp
         src/core/services/project/ProjectEmbossService.cpp
         src/core/services/project/MeshEditService.cpp
+        # 5.2 batch B6: Cut by contour -- PartSelection port as a pure
+        # libslic3r-backed unit (split classification + contour map + ray pick).
+        src/core/services/project/CutContourSelection.h
+        src/core/services/project/CutContourSelection.cpp
         src/core/services/project/PlateLayoutService.cpp
         src/core/services/project/PlateFillBedService.cpp
         src/core/services/project/BrimEarsService.cpp
@@ -295,6 +299,9 @@ endif()
         # non-manifold prompt / real ModelVolume::repair flow (PHASE-E-SIZE
         # slice out of EditorMeshTools/EditorTransformGizmo).
         src/core/viewmodels/editor/EditorCutConnectorActions.cpp
+        # 5.2 batch B6: contour selection state + gates + overlay feed
+        # (PHASE-E-SIZE slice, mirrors the B4/B5 connector TU split).
+        src/core/viewmodels/editor/EditorCutContourActions.cpp
         src/core/viewmodels/editor/EditorBrimEars.cpp
         src/core/viewmodels/editor/EditorPaintAndMeasure.cpp
         src/core/viewmodels/editor/EditorSceneSelection.cpp
@@ -1447,6 +1454,10 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/project/Project3mfPersistence.cpp
         src/core/services/project/ProjectEmbossService.cpp
         src/core/services/project/MeshEditService.cpp
+        # 5.2 batch B6: Cut by contour -- PartSelection port as a pure
+        # libslic3r-backed unit (split classification + contour map + ray pick).
+        src/core/services/project/CutContourSelection.h
+        src/core/services/project/CutContourSelection.cpp
         src/core/services/project/PlateLayoutService.cpp
         src/core/services/project/PlateFillBedService.cpp
         src/core/services/project/BrimEarsService.cpp

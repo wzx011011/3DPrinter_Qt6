@@ -820,6 +820,14 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_prepareScene.markDirty(PrepareSceneData::DirtyAdvancedCutMarker);
   }
 
+  // 5.2 B6: contour part overlay byte stream (same pipe pattern).
+  const QByteArray prevCutContourOverlay = m_cutContourOverlayData;
+  m_cutContourOverlayData = viewport->m_cutContourOverlayData;
+  if (m_cutContourOverlayData != prevCutContourOverlay) {
+    m_cutContourOverlayBufferUploaded = false;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyCutContourOverlay);
+  }
+
   // Phase 240 (GIZ-05): measure overlay line stream (same pipe pattern).
   const QByteArray prevMeasureOverlay = m_measureOverlayData;
   m_measureOverlayData = viewport->m_measureOverlayData;

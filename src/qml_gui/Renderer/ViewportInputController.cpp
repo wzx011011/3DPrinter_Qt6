@@ -235,6 +235,36 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
         }
       }
     }
+    // 5.2 batch B6 (upstream GLGizmoCut.cpp:438-446 RightDown): in planar
+    // cut mode with no modifiers and connector editing off, a right click
+    // on the cut object toggles the contour part under the ray instead of
+    // opening the context menu. The bridge answers synchronously via the
+    // cutContourRightClickHandled property; a miss (no part hit / the
+    // clicked object is not the cut target) falls through to the arming
+    // below so the menu keeps its legacy behavior.
+    if (m_gizmoMode == GizmoCut && m_cutMode == 0 && !m_cutConnectorEditing
+        && event->modifiers() == Qt::NoModifier) {
+      const int pickedSourceIndex = pickSourceObjectAt(event->position());
+      if (pickedSourceIndex >= 0) {
+        const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
+        if (viewSize.width() > 1 && viewSize.height() > 1)
+        {
+          const float aspect = float(viewSize.width()) / float(viewSize.height());
+          auto [rayOrigin, rayDirection] = GizmoMath::computeRay(
+              float(event->position().x()), float(event->position().y()),
+              viewSize, m_camera.projMatrix(aspect), m_camera.viewMatrix());
+          m_cutContourRightClickHandled = false;
+          emit cutContourRightClickRequested(rayOrigin, rayDirection,
+                                             pickedSourceIndex);
+          if (m_cutContourRightClickHandled) {
+            m_cutContourRightClickHandled = false;
+            m_contextPressActive = false;
+            event->accept();
+            return;
+          }
+        }
+      }
+    }
     m_contextPressPosition = event->position();
     m_contextPressActive = true;
     m_contextDragExceeded = false;

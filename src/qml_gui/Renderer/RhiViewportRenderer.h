@@ -240,6 +240,11 @@ private:
   // v5.13: connector-pin marker upload + render (AdvancedCut gizmo).
   bool uploadAdvancedCutMarkerBuffer(QRhiResourceUpdateBatch *updates);
   void renderAdvancedCutMarkers(QRhiCommandBuffer *cb);
+  // 5.2 batch B6: contour part overlay upload + render (translucent fill,
+  // GizmoCut only). Same packed format as the marker streams; the VM emits
+  // scene-frame triangles colored by part side.
+  bool uploadCutContourOverlayBuffer(QRhiResourceUpdateBatch *updates);
+  void renderCutContourOverlay(QRhiCommandBuffer *cb);
   // Phase 240 (GIZ-05): measure overlay line upload + render (line
   // pipeline, GizmoMeasure only). Parses m_measureOverlayData
   // ([int32 segmentCount][x,y,z pairs]) into GizmoVertex line soup.
@@ -735,6 +740,7 @@ private:
   std::unique_ptr<QRhiBuffer> m_hollowMarkerBuffer;
   std::unique_ptr<QRhiBuffer> m_brimEarsMarkerBuffer;
   std::unique_ptr<QRhiBuffer> m_advancedCutMarkerBuffer;  // v5.13
+  std::unique_ptr<QRhiBuffer> m_cutContourOverlayBuffer;  // 5.2 B6
   // Phase 240 (GIZ-05): measure overlay line buffer (line pipeline).
   std::unique_ptr<QRhiBuffer> m_measureOverlayBuffer;
   // Phase 240 (GIZ-03): flatten hovered-facet highlight buffer (translucent
@@ -763,6 +769,7 @@ private:
   bool m_hollowMarkerBufferUploaded = false;
   bool m_brimEarsMarkerBufferUploaded = false;
   bool m_advancedCutMarkerBufferUploaded = false;  // v5.13
+  bool m_cutContourOverlayBufferUploaded = false;  // 5.2 B6
   // Phase 240 (GIZ-05/GIZ-03): overlay upload flags.
   bool m_measureOverlayBufferUploaded = false;
   bool m_flattenHoverBufferUploaded = false;
@@ -780,6 +787,7 @@ private:
   quint32 m_hollowMarkerBufferBytes = 0;
   quint32 m_brimEarsMarkerBufferBytes = 0;
   quint32 m_advancedCutMarkerBufferBytes = 0;  // v5.13
+  quint32 m_cutContourOverlayBufferBytes = 0;  // 5.2 B6
   quint32 m_measureOverlayBufferBytes = 0;   // Phase 240 (GIZ-05)
   quint32 m_flattenHoverBufferBytes = 0;     // Phase 240 (GIZ-03)
   quint32 m_brushCursorBufferBytes = 0;
@@ -881,6 +889,7 @@ private:
   quint32 m_hollowMarkerVertexCount = 0;
   quint32 m_brimEarsMarkerVertexCount = 0;
   quint32 m_advancedCutMarkerVertexCount = 0;  // v5.13
+  quint32 m_cutContourOverlayVertexCount = 0;  // 5.2 B6
   quint32 m_measureOverlayVertexCount = 0;   // Phase 240 (GIZ-05)
   quint32 m_flattenHoverVertexCount = 0;     // Phase 240 (GIZ-03)
   quint32 m_brushCursorVertexCount = 0;
@@ -990,6 +999,8 @@ private:
   // v5.13: connector-pin marker byte stream from
   // EditorViewModel::advancedCutMarkerData.
   QByteArray m_advancedCutMarkerData;
+  // 5.2 B6: contour part overlay bytes
+  QByteArray m_cutContourOverlayData;
   // Phase 240 (GIZ-05): measure overlay line stream from
   // EditorViewModel::measureOverlayData.
   QByteArray m_measureOverlayData;

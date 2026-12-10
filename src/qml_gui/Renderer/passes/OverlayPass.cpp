@@ -900,6 +900,77 @@ void RhiViewportRenderer::renderAdvancedCutMarkers(QRhiCommandBuffer *cb)
 }
 
 // ===========================================================================
+// 5.2 batch B6: contour part overlay upload + render. Same packed format as
+// the marker streams ([uint32 count][GizmoVertex...]); the VM emits the
+// split parts already in the rendered scene frame (AXES-ROT lift), so the
+// upload is verbatim. Translucent fill so the overlay tints the mesh
+// without occluding it (the upstream gizmo draws the colored parts the
+// same way, GLGizmoCut.cpp PartSelection::render).
+// ===========================================================================
+bool RhiViewportRenderer::uploadCutContourOverlayBuffer(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr)
+    return false;
+  if (m_cutContourOverlayBufferUploaded)
+    return true;
+
+  QVector<Vertex> vertices;
+  if (m_cutContourOverlayData.size() >= 4) {
+    quint32 count = 0;
+    std::memcpy(&count, m_cutContourOverlayData.constData(), 4);
+    const qint64 expected = 4 + qint64(count) * qint64(sizeof(GizmoVertex));
+    if (count > 0 && m_cutContourOverlayData.size() >= expected) {
+      const auto *gv = reinterpret_cast<const GizmoVertex *>(
+          m_cutContourOverlayData.constData() + 4);
+      vertices.reserve(int(count));
+      for (quint32 i = 0; i < count; ++i) {
+        Vertex v;
+        v.x = gv[i].x;
+        v.y = gv[i].y;
+        v.z = gv[i].z;
+        v.r = gv[i].r;
+        v.g = gv[i].g;
+        v.b = gv[i].b;
+        v.a = gv[i].a;
+        vertices.append(v);
+      }
+    }
+  }
+
+  const quint32 byteSize = quint32(vertices.size() * int(sizeof(Vertex)));
+  if (!ensureBuffer(m_cutContourOverlayBuffer, byteSize, m_cutContourOverlayBufferBytes,
+                    QRhiBuffer::VertexBuffer))
+    return false;
+
+  m_cutContourOverlayVertexCount = quint32(vertices.size());
+  if (m_cutContourOverlayBuffer && byteSize > 0) {
+    updates->uploadStaticBuffer(m_cutContourOverlayBuffer.get(), 0, byteSize,
+                                vertices.constData());
+  }
+  m_cutContourOverlayBufferUploaded = true;
+  return true;
+}
+
+void RhiViewportRenderer::renderCutContourOverlay(QRhiCommandBuffer *cb)
+{
+  if (cb == nullptr)
+    return;
+  // Gate to the unified cut gizmo (mode 5); the stream is only populated
+  // while a contour selection is live.
+  if (m_gizmoMode != 5)
+    return;
+  if (m_translucentFillPipeline == nullptr || m_cutContourOverlayBuffer == nullptr ||
+      m_cutContourOverlayVertexCount == 0)
+    return;
+
+  setSrb(cb, m_srb.get());
+  setPipeline(cb, m_translucentFillPipeline.get());
+  const QRhiCommandBuffer::VertexInput binding(m_cutContourOverlayBuffer.get(), 0);
+  cb->setVertexInput(0, 1, &binding);
+  cb->draw(m_cutContourOverlayVertexCount);
+}
+
+// ===========================================================================
 // Phase 240 (GIZ-05): measure overlay lines. Parses the
 // [int32 segmentCount][x,y,z pair]* stream from
 // EditorViewModel::measureOverlayData into a GizmoVertex line soup (white,
@@ -1375,6 +1446,10 @@ public:
           && m_renderer.uploadAdvancedCutMarkerBuffer(updates)) {
         handled |= PrepareSceneData::DirtyAdvancedCutMarker;
       }
+      if ((channels & PrepareSceneData::DirtyCutContourOverlay)
+          && m_renderer.uploadCutContourOverlayBuffer(updates)) {
+        handled |= PrepareSceneData::DirtyCutContourOverlay;
+      }
       if ((channels & PrepareSceneData::DirtyMeasureOverlay)
           && m_renderer.uploadMeasureOverlayBuffer(updates)) {
         handled |= PrepareSceneData::DirtyMeasureOverlay;
@@ -1404,6 +1479,7 @@ public:
     m_renderer.renderHollowMarkers(cb);
     m_renderer.renderBrimEarsMarkers(cb);
     m_renderer.renderAdvancedCutMarkers(cb);
+    m_renderer.renderCutContourOverlay(cb);
     m_renderer.renderMeasureOverlay(cb);
     m_renderer.renderFlattenHover(cb);
     if (m_renderer.m_showSelectedOutline && m_renderer.m_highlightVertexBuffer

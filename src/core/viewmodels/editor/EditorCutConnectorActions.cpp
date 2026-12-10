@@ -12,6 +12,7 @@
 //   after a cut plus the real ModelVolume::repair CGAL repair / dismiss flow
 //   (D3 = engine parity, zero admesh fallback).
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
+#include "core/services/project/CutContourSelection.h" // 5.2 B6: contour gates
 
 #include <algorithm>
 
@@ -130,12 +131,17 @@ void EditorViewModel::refreshAdvancedCutConnectors()
 bool EditorViewModel::advCutConnectors() const { return m_advCutConnectors; }
 
 // Upstream GLGizmoCut.cpp:2941 renders the connector entry only in planar
-// mode with both halves kept and no "Cut to parts"; turning the toggle ON is
+// mode with both halves kept and no "Cut to parts"; 5.2 batch B6 adds the
+// contour clause of the same line -- a contour selection collapsed to one
+// object also disables the entry (:2941
+// `part_selection.valid() && is_one_object()`). Turning the toggle ON is
 // refused outside that state (turning OFF always works and drops the
 // selection, matching unselect_all_connectors on leaving editing).
 bool EditorViewModel::advCutConnectorsAvailable() const
 {
-  return m_cutMode == 0 && m_cutKeepMode == 0 && !m_cutToParts;
+  return m_cutMode == 0 && m_cutKeepMode == 0 && !m_cutToParts
+      && !(m_cutContourSelection && m_cutContourSelection->valid()
+           && m_cutContourSelection->isOneObject());
 }
 
 void EditorViewModel::setAdvCutConnectors(bool v)
@@ -146,6 +152,12 @@ void EditorViewModel::setAdvCutConnectors(bool v)
   m_advCutConnectors = on;
   if (!on)
     unselectAllCutConnectors();
+  // 5.2 batch B6: connector editing and contour toggling are mutually
+  // exclusive gestures (upstream RightDown refuses contour toggles while
+  // m_connectors_editing, GLGizmoCut.cpp:438); entering editing drops any
+  // live contour selection.
+  if (on)
+    resetCutContourState();
   emit cutToolChanged();
 }
 
@@ -268,6 +280,9 @@ void EditorViewModel::setCutMode(int mode)
   if (m_cutMode != mode)
   {
     m_cutMode = mode;
+    // 5.2 batch B6: a mode switch invalidates the contour selection
+    // (upstream reset_cut_by_contours re-runs per mode, :2588-2599).
+    resetCutContourState();
     emit cutToolChanged();
   }
 }

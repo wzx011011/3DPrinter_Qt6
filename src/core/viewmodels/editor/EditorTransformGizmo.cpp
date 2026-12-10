@@ -1,4 +1,5 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
+#include "core/services/project/CutContourSelection.h" // 5.2 B6: contour gates
 
 #include <libslic3r/CutUtils.hpp>  // 5.2 B3: Cut::Groove + calculate_groove_width for the spacing readout
 
@@ -1507,14 +1508,19 @@ void EditorViewModel::applyScaleFactor(float factor)
 
 // --- Flatten / Cut (对齐上游 GLGizmoFlatten / GLGizmoCut) ---
 
+// 5.2 batch B6: any cut-plane frame change invalidates the contour
+// selection (upstream reset_cut_by_contours on plane drag/rotate, and the
+// plane move resets m_part_selection, GLGizmoCut.cpp:2546/:2588-2599).
 void EditorViewModel::setCutAxis(int axis)
 {
   m_cutAxis = axis;
+  resetCutContourState();
   emit cutToolChanged();
 }
 void EditorViewModel::setCutPosition(double pos)
 {
   m_cutPosition = pos;
+  resetCutContourState();
   emit cutToolChanged();
 }
 void EditorViewModel::setCutKeepMode(int mode)

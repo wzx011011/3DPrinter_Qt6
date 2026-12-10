@@ -41,6 +41,7 @@
 #include <libslic3r/Format/STL.hpp>
 #include <libslic3r/Geometry/ConvexHull.hpp>
 #include <libslic3r/CutUtils.hpp>  // 5.2 B3: Cut::calculate_groove_width parity
+#include "core/services/project/CutContourSelection.h"  // 5.2 B6: contour selection
 #include "core/services/project/BinaryStlFastReader.h"
 #include "core/services/project/PrimitiveGeometry.h"
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
@@ -558,6 +559,12 @@ private slots:
   // engine-backed spacing, count=1 compat, undo).
   void cutPerHalfPlaceAndFlipAttributes();
   void grooveMultiSlotGeometry();
+  // 5.2 batch B6 (Cut by contour, upstream Cut::perform_by_contour +
+  // PartSelection): selective multi-branch split, the isOneObject gates and
+  // the plane-move reset, and the connector pins riding the contour source.
+  void cutByContourMultiBranchSelectiveSplit();
+  void cutByContourIsOneObjectGateBlocksCutAndConnectors();
+  void cutByContourWithConnectorsPreservesPins();
   void gizmoScaleDragCoalescesIntoSingleUndoCommand();
   // Phase 53-01: Prepare object/plate/gizmo gates live in C++, not QML.
   void prepareWorkflowGatesExposeSourceTruthState();
@@ -12546,6 +12553,252 @@ void ViewModelSmokeTests::cutConnectorPlacementOnPlaneAndTypeDifferences()
   QTRY_COMPARE_WITH_TIMEOUT(pinLoadSpy.count(), 1, 30000);
   QVERIFY2(pinLoadSpy.last().at(0).toBool(), qPrintable(pinReopened.lastError()));
   QCOMPARE(pinReopened.modelCount(), 2); // plug leg persisted (two halves)
+}
+
+// ── 5.2 batch B6: Cut by contour ──────────────────────────────────────────
+
+// The multi-branch fixture: two vertical pillars joined by a top bar,
+// welded into ONE watertight mesh via the real CSG union (MeshBoolean::
+// self_union, the same engine the mesh-boolean service calls). A horizontal
+// plane through pillar mid-height intersects TWO disconnected lobes.
+static indexed_triangle_set makeArchMesh()
+{
+  using namespace Slic3r;
+  auto appendBox = [](indexed_triangle_set &dst, float x0, float x1,
+                      float y0, float y1, float z0, float z1) {
+    indexed_triangle_set box = its_make_cube(x1 - x0, y1 - y0, z1 - z0);
+    for (Vec3f &v : box.vertices)
+      v += Vec3f(x0, y0, z0);
+    its_merge(dst, box);
+  };
+  indexed_triangle_set soup;
+  appendBox(soup, -10.f, -6.f, -2.f, 2.f, -10.f, 10.f); // left pillar
+  appendBox(soup, 6.f, 10.f, -2.f, 2.f, -10.f, 10.f);   // right pillar
+  appendBox(soup, -10.f, 10.f, -2.f, 2.f, 6.f, 10.f);   // top bar
+  TriangleMesh mesh(soup);
+  MeshBoolean::self_union(mesh);
+  return mesh.its;
+}
+
+// Swap the primitive's volume mesh for the centered arch on the instance
+// origin (identity volume frame), so the default Z cut plane at position 0
+// passes through mid-height and centerRel == 0.
+static void injectArchFixture(ProjectService &project, EditorViewModel &editor)
+{
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  Slic3r::ModelObject *obj = project.rawModel()->objects[0];
+  QVERIFY(obj != nullptr && !obj->volumes.empty());
+  Slic3r::TriangleMesh arch(makeArchMesh());
+  const Slic3r::Vec3f center = arch.bounding_box().center().cast<float>();
+  arch.translate(-center.x(), -center.y(), -center.z());
+  obj->volumes[0]->set_mesh(std::move(arch));
+  obj->volumes[0]->set_transformation(Slic3r::Geometry::Transformation());
+  obj->instances.front()->set_offset(Slic3r::Vec3d(100.0, 100.0, 10.0));
+  obj->invalidate_bounding_box();
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+}
+
+static double archObjectVolume(const ProjectService &project, int objectIndex)
+{
+  const Slic3r::ModelObject *obj = project.rawModel()->objects[size_t(objectIndex)];
+  double volume = 0.0;
+  for (const Slic3r::ModelVolume *vol : obj->volumes)
+    if (vol->is_model_part()) {
+      Slic3r::TriangleMesh m(vol->mesh());
+      m.transform(vol->get_matrix(), true);
+      volume += std::abs(m.volume());
+    }
+  return volume;
+}
+
+// The arch builds a 3-part classification (upper arch + two lower pillar
+// feet); toggling ONE lower foot onto the upper side and executing splits
+// ONLY the untoggled pillar -- the toggled foot stays fused with the upper
+// arch (piece volumes 800/160 prove the selective contour split; an
+// ordinary planar cut can only ever produce 480/480). Undo restores the
+// arch verbatim, redo reproduces the contour cut.
+void ViewModelSmokeTests::cutByContourMultiBranchSelectiveSplit()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  injectArchFixture(project, editor);
+  QCOMPARE(editor.cutAxis(), 2);
+  QCOMPARE(editor.cutPosition(), 0.0);
+
+  // First toggle builds the classification lazily (upstream process_contours
+  // on the first RightDown). Default parts: [upper arch, lower foot, lower
+  // foot]; flipping part 1 moves that foot onto the upper side.
+  QVERIFY2(editor.toggleCutContourAtPart(1), "lazy contour build + toggle");
+  QCOMPARE(editor.cutContourPartCount(), 3);
+  QVERIFY(editor.cutContourActive());
+  QVERIFY(!editor.cutContourIsOneObject());
+  QVERIFY(editor.cutContourPartSelected(0)); // upper arch rides above the plane
+  QVERIFY(editor.cutContourPartSelected(1)); // the toggled foot joined it
+  QCOMPARE(editor.cutContourSelectedCount(), 2);
+  QVERIFY(editor.canPerformCut());
+  QVERIFY(editor.advCutConnectorsAvailable());
+  QVERIFY(!editor.cutContourOverlayData().isEmpty());
+
+  // The contour cut: the toggled foot joins the upper side.
+  QSignalSpy spy(&editor, &EditorViewModel::cutNonManifoldDetected);
+  QVERIFY2(editor.performCut(), "contour cut should succeed");
+  QCOMPARE(project.modelCount(), 2);
+  // The B5 scan rides every successful cut; a watertight contour split of a
+  // watertight arch produces no open edges, hence no prompt.
+  QCOMPARE(editor.pendingNonManifoldVolumeCount(), 0);
+
+  // The selection died with the cut (upstream part_selection_killer).
+  QCOMPARE(editor.cutContourPartCount(), 0);
+  QVERIFY(!editor.cutContourActive());
+  QVERIFY(editor.cutContourOverlayData().isEmpty());
+
+  // Selective split proof: upper = pillar tops(2x160) + bar(320) minus the
+  // bar/pillar overlap(128) + toggled foot(160) = 672; lower = the untouched
+  // foot = 160. A planar cut can only produce 416/416, so this pair pins the
+  // behavior to the contour distribution.
+  const Slic3r::ModelObject *upper = project.rawModel()->objects[0];
+  const Slic3r::ModelObject *lower = project.rawModel()->objects[1];
+  QVERIFY2(upper->name.size() >= 2 &&
+               upper->name.compare(upper->name.size() - 2, 2, "_A") == 0 &&
+               lower->name.size() >= 2 &&
+               lower->name.compare(lower->name.size() - 2, 2, "_B") == 0,
+           "contour pieces must keep the upstream _A/_B names");
+  const double upperVolume = archObjectVolume(project, 0);
+  const double lowerVolume = archObjectVolume(project, 1);
+  QVERIFY2(std::abs(upperVolume - 672.0) < 12.0,
+           qPrintable(QStringLiteral("upper piece volume %1 must be the fused arch")
+                          .arg(upperVolume)));
+  QVERIFY2(std::abs(lowerVolume - 160.0) < 8.0,
+           qPrintable(QStringLiteral("lower piece volume %1 must be one pillar foot")
+                          .arg(lowerVolume)));
+  // The upper piece spans the full arch height (foot fused below the bar);
+  // a planar upper half never reaches below the plane.
+  const Slic3r::BoundingBoxf3 upperBox = upper->raw_mesh_bounding_box();
+  QVERIFY2(upperBox.size().z() > 19.0,
+           qPrintable(QStringLiteral("upper z extent %1 must cover pillar + bar")
+                          .arg(upperBox.size().z())));
+
+  // Undo restores the original arch verbatim, redo reproduces the split.
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 1);
+  QVERIFY2(std::abs(archObjectVolume(project, 0) - 832.0) < 12.0,
+           "undo must restore the whole arch volume");
+  undo.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 2);
+  QVERIFY2(std::abs(archObjectVolume(project, 0) - 672.0) < 12.0,
+           "redo must reproduce the selective contour split");
+  QVERIFY2(std::abs(archObjectVolume(project, 1) - 160.0) < 8.0,
+           "redo must keep the untouched pillar foot alone");
+}
+
+// Toggling every part onto the same side collapses the split (upstream
+// is_one_object, :2259-2271): the execute gate refuses (:3430-3431) and the
+// connector entry disables (:2941). Moving the cut plane resets the
+// selection and both gates open again (upstream reset_cut_by_contours on
+// plane changes).
+void ViewModelSmokeTests::cutByContourIsOneObjectGateBlocksCutAndConnectors()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  injectArchFixture(project, editor);
+
+  QVERIFY(editor.toggleCutContourAtPart(1));
+  QCOMPARE(editor.cutContourPartCount(), 3);
+  QVERIFY(editor.canPerformCut());
+
+  // Drive everything onto the upper side: parts [upper, foot, foot].
+  QVERIFY(editor.toggleCutContourAtPart(0)); // upper -> lower side...
+  QVERIFY(editor.toggleCutContourAtPart(0)); // ...and back (flip is a toggle)
+  QVERIFY(editor.toggleCutContourAtPart(2));
+  QVERIFY(editor.cutContourIsOneObject());
+  QVERIFY(!editor.canPerformCut());
+  QVERIFY(!editor.advCutConnectorsAvailable());
+
+  // Any cut-plane move invalidates the classification (upstream
+  // reset_cut_by_contours); both gates reopen.
+  editor.setCutPosition(5.0);
+  QCOMPARE(editor.cutContourPartCount(), 0);
+  QVERIFY(!editor.cutContourActive());
+  QVERIFY(editor.canPerformCut());
+  QVERIFY(editor.advCutConnectorsAvailable());
+
+  // A fresh selection at the new plane position rebuilds cleanly.
+  QVERIFY(editor.toggleCutContourAtPart(1));
+  QCOMPARE(editor.cutContourPartCount(), 3);
+  QVERIFY(editor.canPerformCut());
+  editor.resetCutContourSelection();
+  QCOMPARE(editor.cutContourPartCount(), 0);
+  QVERIFY(editor.canPerformCut());
+}
+
+// Upstream :3600-3601: a contour cut with placed pins copies cut_connectors
+// onto the contour source object and materializes them there, so the pins
+// survive into the split (CreateDowels adds the printable dowel object).
+void ViewModelSmokeTests::cutByContourWithConnectorsPreservesPins()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  injectArchFixture(project, editor);
+
+  // Place a Dowel pin on the cut plane inside the left pillar (mesh-local
+  // (-8, 0, 0), lifted to world through the shared render chain).
+  editor.setConnectorType(1); // Dowel (style forced to Prism)
+  editor.setAdvCutConnectors(true);
+  const Slic3r::Transform3d chain = OWzx::EditorInternal::volumeChainFor(
+      OWzx::EditorInternal::loadVolumeChainSource(&project), 0, 0);
+  const Slic3r::Vec3d pinWorld = chain * Slic3r::Vec3d(-8.0, 0.0, 0.0);
+  QVERIFY2(editor.placeCutConnector(
+               0, QVector3D(float(pinWorld.x()), float(pinWorld.y()),
+                            float(pinWorld.z()))),
+           "dowel placement on the cut plane should succeed");
+  QCOMPARE(editor.advancedCutConnectorCount(), 1);
+  editor.setAdvCutConnectors(false);
+
+  // Toggle one pillar foot onto the upper side, then execute: the contour
+  // branch must win over the plain connector path (upstream :3604) and
+  // carry the pins onto the source object.
+  QVERIFY(editor.toggleCutContourAtPart(1));
+  QCOMPARE(editor.cutContourPartCount(), 3);
+  QVERIFY(editor.canPerformCut());
+  QVERIFY2(editor.performCut(), "contour cut with connectors should succeed");
+
+  // CreateDowels: two fused pieces + the printable dowel object.
+  QCOMPARE(project.modelCount(), 3);
+  bool hasDowel = false;
+  bool hasUpper = false;
+  bool hasLower = false;
+  for (const Slic3r::ModelObject *obj : project.rawModel()->objects) {
+    if (obj->name.find("-Dowel-") != std::string::npos)
+      hasDowel = true;
+    if (obj->name.size() >= 2 && obj->name.compare(obj->name.size() - 2, 2, "_A") == 0)
+      hasUpper = true;
+    if (obj->name.size() >= 2 && obj->name.compare(obj->name.size() - 2, 2, "_B") == 0)
+      hasLower = true;
+  }
+  QVERIFY2(hasDowel, "the contour cut must carry the printable dowel object");
+  QVERIFY2(hasUpper && hasLower, "both contour pieces must exist");
+  // The pins were consumed into the split: no live pins on any result.
+  for (int i = 0; i < project.modelCount(); ++i)
+    QCOMPARE(project.objectCutConnectorCount(i), 0);
+  // The split stayed selective around the pin: upper fused with one foot.
+  QVERIFY2(std::abs(archObjectVolume(project, 0) - 672.0) < 12.0,
+           qPrintable(QStringLiteral("fused upper piece volume %1").arg(
+               archObjectVolume(project, 0))));
+  QVERIFY2(std::abs(archObjectVolume(project, 1) - 160.0) < 12.0,
+           qPrintable(QStringLiteral("lone lower piece volume %1").arg(
+               archObjectVolume(project, 1))));
 }
 
 // 5.2 batch B2 (upstream GLGizmoCut.hpp:128-131 defaults + cpp:3011-3013

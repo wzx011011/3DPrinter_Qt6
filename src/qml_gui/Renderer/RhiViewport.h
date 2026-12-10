@@ -197,6 +197,10 @@ class RhiViewport : public QQuickRhiItem
   Q_PROPERTY(QVariantList roleVisibility READ roleVisibility WRITE setRoleVisibility NOTIFY roleVisibilityChanged)
   Q_PROPERTY(int cutAxis READ cutAxis WRITE setCutAxis)
   Q_PROPERTY(float cutPosition READ cutPosition WRITE setCutPosition)
+  // 5.2 batch B6: the unified cut panel mode (0=planar, 1=T&G). The contour
+  // right-click gesture is a planar-mode-only affordance (upstream
+  // GLGizmoCut.cpp:438-446 gates on CutMode::cutPlanar).
+  Q_PROPERTY(int cutMode READ cutMode WRITE setCutMode)
   // Phase 240 (GIZ-04): interactive cut-plane tilt (upstream GLGizmoCut3D
   // rotation grabbers). The renderer rotates the plane quad around its
   // on-axis center point by these Euler XYZ degrees.
@@ -233,6 +237,17 @@ class RhiViewport : public QQuickRhiItem
   // v5.13: connector-pin marker byte stream (same format as hollowMarkerData;
   // EditorViewModel::advancedCutMarkerData producer).
   Q_PROPERTY(QByteArray advancedCutMarkerData READ advancedCutMarkerData WRITE setAdvancedCutMarkerData)
+  // 5.2 batch B6: contour part overlay byte stream (same packed format;
+  // EditorViewModel::cutContourOverlayData producer, scene-frame triangle
+  // soup colored by part side). Rendered with the translucent fill pipeline
+  // while gizmoMode == GizmoCut.
+  Q_PROPERTY(QByteArray cutContourOverlayData READ cutContourOverlayData WRITE setCutContourOverlayData)
+  // 5.2 batch B6: synchronous right-click handshake (the brimEar pattern).
+  // The press emits cutContourRightClickRequested; the QML bridge routes it
+  // to EditorViewModel::toggleCutContourByRay and writes the result back so
+  // a consumed click (part toggled) suppresses the context menu (upstream
+  // GLGizmoCut.cpp:438-446 consumes the RightDown).
+  Q_PROPERTY(bool cutContourRightClickHandled READ cutContourRightClickHandled WRITE setCutContourRightClickHandled)
   // Cut connector editing toggle (EditorViewModel::advCutConnectors): while
   // set, a left click in GizmoCut places a connector pin on the cut plane
   // instead of grabbing the plane handles (mutual exclusion, upstream
@@ -689,6 +704,11 @@ public:
   float cutPosition() const { return m_cutPosition; }
   void setCutPosition(float value);
 
+  // 5.2 batch B6: unified cut panel mode (0=planar, 1=T&G) for the contour
+  // right-click gate.
+  int cutMode() const { return m_cutMode; }
+  void setCutMode(int v) { m_cutMode = v; }
+
   // Phase 240 (GIZ-04): cut-plane rotation getters/setters.
   float cutRotationX() const { return m_cutRotationX; }
   void setCutRotationX(float v) { m_cutRotationX = v; updateCutPlane(); }
@@ -726,6 +746,11 @@ public:
   }
   QByteArray advancedCutMarkerData() const { return m_advancedCutMarkerData; }
   void setAdvancedCutMarkerData(const QByteArray &data);
+  // 5.2 batch B6: contour part overlay byte-pipe getter/setter.
+  QByteArray cutContourOverlayData() const { return m_cutContourOverlayData; }
+  void setCutContourOverlayData(const QByteArray &data);
+  bool cutContourRightClickHandled() const { return m_cutContourRightClickHandled; }
+  void setCutContourRightClickHandled(bool v) { m_cutContourRightClickHandled = v; }
   // 5.2 batch B4: world-space pin base positions (pin order) fed next to the
   // marker blob; drives the pin-proximity hit test and the rectangle
   // selection. Render-side pass-through is not needed (the blob carries the
@@ -1061,6 +1086,14 @@ signals:
   // process_selection_rectangle, GLGizmoCut.cpp:3959-3978).
   void cutConnectorRectSelectFinished(QVariantList pinIndices, bool additive);
   void cutConnectorEditingChanged();
+  // 5.2 batch B6 (upstream GLGizmoCut.cpp:438-446 RightDown): right click in
+  // planar cut mode with no modifiers and connector editing off. The bridge
+  // routes the scene-frame ray to EditorViewModel::toggleCutContourByRay and
+  // answers synchronously via cutContourRightClickHandled so a consumed
+  // click (part toggled) suppresses the context menu exactly when a contour
+  // part was hit.
+  void cutContourRightClickRequested(QVector3D rayOrigin, QVector3D rayDir,
+                                     int pickedSourceIndex);
   // Phase 115 (MEASURE-04): emitted on cursor-leave while the measure gizmo
   // is active. QML forwards to EditorViewModel::clearMeasureReadout so no
   // stale feature highlight lingers off-mesh.
@@ -1402,6 +1435,7 @@ private:
   QVariantList m_roleVisibility;
   int m_cutAxis = 2;
   float m_cutPosition = 0.f;
+  int m_cutMode = 0;  // 5.2 B6: unified cut panel mode (0=planar, 1=T&G)
   // Phase 240 (GIZ-04): interactive cut-plane tilt + drag state.
   float m_cutRotationX = 0.f;
   float m_cutRotationY = 0.f;
@@ -1425,6 +1459,10 @@ private:
   QByteArray m_advancedCutMarkerData;
   QVariantList m_advancedCutConnectorPositions;  // 5.2 B4: pin world positions (pin order)
   bool m_cutConnectorEditing = false;  // GizmoCut connector editing toggle
+  // 5.2 B6: contour part overlay bytes (EditorViewModel::cutContourOverlayData)
+  // + the synchronous right-click handshake flag (brimEar pattern).
+  QByteArray m_cutContourOverlayData;
+  bool m_cutContourRightClickHandled = false;
   // Phase 121 (PAINT-03/OV-02/OV-05): brush params. emitPaintPickIfActive
   // forwards brushRadius/brushCursorType/paintState; renderBrushCursor uses
   // brushMouseScreenX/Y + brushButtonState for the sphere cursor.

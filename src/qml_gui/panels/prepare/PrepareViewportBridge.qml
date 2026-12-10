@@ -79,6 +79,10 @@ Item {
                                 // viewport's pin-proximity hit test + rect selection.
                                 advancedCutConnectorPositions: root.editorVm ? root.editorVm.advancedCutConnectorWorldPositions : []
                                 cutConnectorEditing: root.editorVm ? root.editorVm.advCutConnectors : false
+                                // 5.2 batch B6: contour part overlay bytes +
+                                // the cut mode the right-click gesture gates on.
+                                cutContourOverlayData: root.editorVm ? root.editorVm.cutContourOverlayData : null
+                                cutMode: root.editorVm ? root.editorVm.cutMode : 0
                                 extrudersColors: root.editorVm ? root.editorVm.extrudersColors : []
                                 reverseZoom: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.reverseZoom : false
                                 zoomToMouse: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.zoomToMouse : true
@@ -404,6 +408,18 @@ Item {
                     function onCutConnectorRectSelectFinished(pinIndices, additive) {
                         if (root.editorVm)
                             root.editorVm.selectCutConnectorsInList(pinIndices, additive)
+                    }
+                    // 5.2 batch B6 (upstream GLGizmoCut.cpp:438-446): a right
+                    // click in planar cut mode toggles the contour part under
+                    // the cursor. The handshake mirrors brimRightClickHandled:
+                    // a consumed click (part toggled) suppresses the context
+                    // menu, a miss keeps it. Pure forwarder: the pick math
+                    // stays in the viewport + the view model.
+                    function onCutContourRightClickRequested(originPoint, dirPoint, pickedSourceIndex) {
+                        if (!root.editorVm)
+                            return
+                        root.viewport3d.cutContourRightClickHandled =
+                            root.editorVm.toggleCutContourByRay(originPoint, dirPoint, pickedSourceIndex)
                     }
                 }
 

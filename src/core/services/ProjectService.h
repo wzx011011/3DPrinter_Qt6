@@ -26,6 +26,7 @@ struct SceneSnapshot;
 struct ArrangeJob;
 struct ArrangeOutcome;
 struct ArrangeApplyResult;
+class CutContourSelection; // 5.2 B6: contour part selection (full type in project/CutContourSelection.h)
 // 5.2 batch B4: partial connector update (upstream apply_selected_connectors
 // writes only the field the user touched, GLGizmoCut.cpp:2413-2501). A nullopt
 // field stays untouched on every targeted pin.
@@ -807,6 +808,27 @@ public:
                                    int keepMode,
                                    bool placeUpper, bool placeLower,
                                    bool flipUpper, bool flipLower, bool cutAsParts);
+  /// 5.2 batch B6 (upstream GLGizmoCut.cpp:2601-2627 process_contours planar
+  /// branch + PartSelection ctor): build the contour part classification for
+  /// the cut plane (axis/position/Euler tilt degrees) over the object. The
+  /// frame composition matches cutObjectWithRotationPerHalf byte for byte.
+  /// Returns false (and resets `out`) on an invalid target / engine failure.
+  bool buildCutContourSelection(int objectIndex, int axis, double position,
+                                float rotX, float rotY, float rotZ,
+                                OWzx::CutContourSelection &out) const;
+  /// 5.2 batch B6 (upstream GLGizmoCut.cpp:3579-3637 perform_cut contour
+  /// branch): Cut::perform_by_contour over the built selection. Placed pins
+  /// are copied onto the contour source (:3600-3601), materialized there and
+  /// force keep-both + CreateDowels. Results replace the original object via
+  /// the shared cut-result path; returns the first new object index.
+  int cutObjectByContour(int objectIndex, int axis, double position,
+                         float rotX, float rotY, float rotZ,
+                         int keepMode,
+                         bool placeUpper, bool placeLower,
+                         bool flipUpper, bool flipLower,
+                         bool cutAsParts,
+                         const OWzx::CutContourSelection &selection,
+                         bool keepPaint = false);
   /// 镜像对象（对齐上游 ModelInstance::set_mirror）
   Q_INVOKABLE bool mirrorObject(int objectIndex, int axis);
   /// 布尔运算（对齐上游 GLGizmoMeshBoolean 的体积级操作）：operation

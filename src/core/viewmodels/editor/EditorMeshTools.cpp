@@ -1,4 +1,5 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
+#include "core/services/project/CutContourSelection.h" // 5.2 B6: contour gates
 
 #include "core/util/LocalPath.h"
 
@@ -1460,15 +1461,21 @@ void EditorViewModel::effectiveGrooveParams(float *depthOut, float *widthOut,
 
 // Unified execute gate (upstream can_perform_cut, GLGizmoCut.cpp:3422-3434):
 // exactly one selected object, no connector editing in progress, and a valid
-// groove when tongue-and-groove mode is active.
+// groove when tongue-and-groove mode is active. 5.2 batch B6: a valid
+// contour selection additionally requires !is_one_object (:3430-3431) --
+// toggling every part onto one side leaves nothing to split.
 bool EditorViewModel::canPerformCut() const
 {
   if (!projectService_ || m_selectedSourceIndices.size() != 1)
     return false;
   if (m_advCutConnectors)
     return false;
-  if (m_cutMode != 1)
+  if (m_cutMode != 1) {
+    if (m_cutContourSelection && m_cutContourSelection->valid()
+        && m_cutContourSelection->isOneObject())
+      return false;
     return true;
+  }
   float depth = 0.f, width = 0.f, flapsAngle = 0.f;
   effectiveGrooveParams(&depth, &width, &flapsAngle);
   // has_valid_groove: the flap widening must fit inside the groove width
@@ -1527,6 +1534,48 @@ bool EditorViewModel::performCut()
     else
       raiseNonManifoldIfNeeded(firstNewObjectIndex);
     return ok;
+  }
+
+  // 5.2 batch B6 (upstream :3604 cut_by_contour = !cut_with_groove &&
+  // m_part_selection.valid()): a valid contour selection routes the contour
+  // path, pins included -- the service copies them onto the contour source
+  // (:3600-3601) and forces keep-both. The selection dies with the cut
+  // (upstream part_selection_killer :3601). A classification stale against
+  // the live (object, plane frame) drops to the ordinary path instead of
+  // cutting with mismatched parts.
+  if (m_cutMode != 1 && m_cutContourSelection && m_cutContourSelection->valid())
+  {
+    if (!cutContourStateCurrent(srcIdx))
+    {
+      resetCutContourState();
+      emit cutToolChanged();
+    }
+    else
+    {
+      const bool keepPaint =
+          QSettings(QStringLiteral("OWzx"), QStringLiteral("UI"))
+              .value(QStringLiteral("keep_painting"), false).toBool();
+      int firstNewObjectIndex = -1;
+      const bool ok = runCutOperation(
+          [&]() -> int {
+            firstNewObjectIndex = projectService_->cutObjectByContour(
+                srcIdx, m_cutAxis, m_cutPosition,
+                m_cutRotationX, m_cutRotationY, m_cutRotationZ,
+                m_cutKeepMode,
+                m_cutPlaceOnCutUpper, m_cutPlaceOnCutLower,
+                m_cutFlipUpper, m_cutFlipLower, m_cutToParts,
+                *m_cutContourSelection, keepPaint);
+            return firstNewObjectIndex;
+          },
+          srcIdx, m_cutKeepMode);
+      resetCutContourState();
+      emit cutToolChanged();
+      if (!ok)
+        statusText_ = tr("切割失败");
+      else
+        raiseNonManifoldIfNeeded(firstNewObjectIndex);
+      return ok;
+    }
   }
 
   if (m_advCutConnectors || advancedCutConnectorCount() > 0)

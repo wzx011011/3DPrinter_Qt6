@@ -64,6 +64,10 @@ namespace OWzx
   // 5.2 batch B4: partial connector update payload (defined in
   // ProjectService.h; const-ref parameters only need the declaration).
   struct CutConnectorPatch;
+  // 5.2 batch B6: contour part classification (defined in
+  // project/CutContourSelection.h; unique_ptr member only needs the
+  // declaration because the EditorViewModel destructor lives in the .cpp).
+  class CutContourSelection;
 }
 
 class EditorViewModel final : public QObject
@@ -1422,6 +1426,33 @@ public:
   /// (has_valid_groove).
   Q_PROPERTY(bool canPerformCut READ canPerformCut NOTIFY cutToolChanged)
   bool canPerformCut() const;
+  /// 5.2 batch B6 contour selection (upstream m_part_selection lifecycle).
+  /// toggleCutContourAtPart lazily builds the classification for the current
+  /// object + cut plane frame, then flips the part's side flag. Returns
+  /// whether the state changed.
+  Q_INVOKABLE bool toggleCutContourAtPart(int partIdx);
+  /// Viewport right-click entry (upstream GLGizmoCut.cpp:438-446): raycast
+  /// the parts under the scene-frame ray, flip the nearest hit. Returns
+  /// false (no toggle) on a miss so the context menu keeps its behavior.
+  Q_INVOKABLE bool toggleCutContourByRay(QVector3D rayOriginScene,
+                                         QVector3D rayDirScene,
+                                         int objectIndex);
+  /// Per-part selected-state read (tests + future UI).
+  Q_INVOKABLE bool cutContourPartSelected(int partIdx) const;
+  /// Drops the contour selection + overlay (upstream reset_cut_by_contours).
+  Q_INVOKABLE void resetCutContourSelection();
+  /// Lazily builds the selection for the primary selected object at the
+  /// current cut plane frame; keeps an existing valid selection. Exposed as
+  /// a plain method (not INVOKABLE): QML builds only via the toggles.
+  bool ensureCutContourSelection();
+  /// True when the live selection exists for exactly this object and the
+  /// current cut-plane frame (the structural freshness contract).
+  bool cutContourStateCurrent(int objectIndex) const;
+  bool cutContourActive() const;
+  bool cutContourIsOneObject() const;
+  int cutContourPartCount() const;
+  int cutContourSelectedCount() const;
+  QByteArray cutContourOverlayData() const;
   /// Phase 240 (GIZ-04): interactive cut-plane tilt (upstream GLGizmoCut3D
   /// rotation grabbers, GLGizmoCut.cpp:1635-1644). Euler XYZ degrees applied
   /// on top of the base axis alignment; any non-zero tilt routes performCut
@@ -1432,9 +1463,11 @@ public:
   float cutRotationX() const { return m_cutRotationX; }
   float cutRotationY() const { return m_cutRotationY; }
   float cutRotationZ() const { return m_cutRotationZ; }
-  void setCutRotationX(float v) { if (!qFuzzyCompare(m_cutRotationX, v)) { m_cutRotationX = v; emit cutToolChanged(); } }
-  void setCutRotationY(float v) { if (!qFuzzyCompare(m_cutRotationY, v)) { m_cutRotationY = v; emit cutToolChanged(); } }
-  void setCutRotationZ(float v) { if (!qFuzzyCompare(m_cutRotationZ, v)) { m_cutRotationZ = v; emit cutToolChanged(); } }
+  // 5.2 batch B6: a tilt change moves the cut plane frame, so the contour
+  // selection resets with it (upstream reset_cut_by_contours).
+  void setCutRotationX(float v) { if (!qFuzzyCompare(m_cutRotationX, v)) { m_cutRotationX = v; resetCutContourState(); emit cutToolChanged(); } }
+  void setCutRotationY(float v) { if (!qFuzzyCompare(m_cutRotationY, v)) { m_cutRotationY = v; resetCutContourState(); emit cutToolChanged(); } }
+  void setCutRotationZ(float v) { if (!qFuzzyCompare(m_cutRotationZ, v)) { m_cutRotationZ = v; resetCutContourState(); emit cutToolChanged(); } }
   /// 切割平面属性（对齐上游 GLGizmoCut 控制面板）
   Q_PROPERTY(int cutAxis READ cutAxis WRITE setCutAxis NOTIFY cutToolChanged)
   Q_PROPERTY(qreal cutPosition READ cutPosition WRITE setCutPosition NOTIFY cutToolChanged)
@@ -1614,6 +1647,21 @@ public:
   Q_PROPERTY(QVariantList advancedCutConnectorWorldPositions READ advancedCutConnectorWorldPositions NOTIFY advancedCutConnectorDataChanged)
   // ── 5.2 batch B5: non-manifold prompt state (once per cut) ──
   Q_PROPERTY(int pendingNonManifoldVolumeCount READ pendingNonManifoldVolumeCount NOTIFY cutNonManifoldStateChanged)
+  // ── 5.2 batch B6: Cut by contour (upstream GLGizmoCut3D m_part_selection,
+  //    ported as the core CutContourSelection service) ──
+  /// True when a contour selection is valid AND at least one part has been
+  /// toggled away from the default above/below classification.
+  Q_PROPERTY(bool cutContourActive READ cutContourActive NOTIFY cutToolChanged)
+  /// Upstream PartSelection::is_one_object (:2259): every non-modifier part
+  /// shares one side, so no split can happen; drives the execute + connector
+  /// gates (:2941, :3430-3431).
+  Q_PROPERTY(bool cutContourIsOneObject READ cutContourIsOneObject NOTIFY cutToolChanged)
+  Q_PROPERTY(int cutContourPartCount READ cutContourPartCount NOTIFY cutToolChanged)
+  Q_PROPERTY(int cutContourSelectedCount READ cutContourSelectedCount NOTIFY cutToolChanged)
+  /// Colored part triangle soup for the viewport overlay (packed
+  /// [uint32 count][GizmoVertex...] like advancedCutMarkerData; scene-frame
+  /// coordinates, cyan above / magenta below the plane per the panel markers).
+  Q_PROPERTY(QByteArray cutContourOverlayData READ cutContourOverlayData NOTIFY cutToolChanged)
   /// FaceDetector 设置（对齐上游 GLGizmoFaceDetector）
   Q_PROPERTY(float faceDetectorAngle READ faceDetectorAngle WRITE setFaceDetectorAngle NOTIFY paintDataChanged)
   /// v5.12 gap-closure: number of flat faces found by detectFlatFaces.
@@ -2503,6 +2551,14 @@ public:
   /// v5.13: rebuild the connector-pin marker byte stream from the selected
   /// object's cut_connectors（同 hollow 标记打包格式）。
   void rebuildAdvancedCutConnectorMarkers();
+  /// 5.2 batch B6 (EditorCutContourActions.cpp): rebuild the contour part
+  /// overlay byte stream from the live CutContourSelection (scene-frame
+  /// triangle soup, packed like the marker streams).
+  void rebuildCutContourOverlay();
+  /// 5.2 batch B6: drop the contour selection + overlay WITHOUT notifying
+  /// (the callers emit cutToolChanged themselves, upstream
+  /// reset_cut_by_contours on any plane-frame/mode change).
+  void resetCutContourState();
   // ── 5.2 batches B4/B5 (EditorCutConnectorActions.cpp) ──
   /// Bulk-edit tail shared by the connector property setters: applies the
   /// patch to the selected pins inside an undoable in-object snapshot and
@@ -3193,6 +3249,21 @@ private:
   // repair prompt decision (upstream once-per-cut prompt state).
   QList<int> m_advancedCutSelectedConnectors;
   QList<QPair<int, int>> m_pendingNonManifoldVolumes;
+  // 5.2 batch B6: contour part classification (upstream GLGizmoCut3D
+  // m_part_selection) owned by the VM; rebuilt on demand and reset whenever
+  // the cut plane frame, cut mode, connector editing or selection changes.
+  std::unique_ptr<OWzx::CutContourSelection> m_cutContourSelection;
+  bool m_cutContourToggled = false; ///< any part flipped away from default
+  QByteArray m_cutContourOverlayData;  ///< packed scene-frame part triangles
+  // The (object, cut-plane frame) signature the selection was built for;
+  // ensureCutContourSelection rebuilds when the live state drifts, so the
+  // gates can never consume a classification from a stale plane.
+  int m_cutContourObjectIndex = -1;
+  int m_cutContourFrameAxis = -1;
+  double m_cutContourFramePosition = 0.0;
+  float m_cutContourFrameRotX = 0.f;
+  float m_cutContourFrameRotY = 0.f;
+  float m_cutContourFrameRotZ = 0.f;
   /// 5.2 batch B4: world-space pin base positions (pin order) rebuilt with
   /// the marker blob; feeds the viewport pin hit test + rect selection.
   QVariantList m_advancedCutConnectorWorldPositions;
