@@ -199,6 +199,11 @@ private slots:
   void directRightClickClassificationMatchesRhiViewport();
   void cutConnectorPickIntersectsWithTheRealCutPlane();
   void cutPlaneSceneFrameMatchesPlacementPlane();
+  // 5.2 batch B4: clicking an existing pin SELECTS it (never places a
+  // duplicate), Shift-click carries the additive modifier, empty-plane
+  // clicks still place, the Shift-drag rectangle selects the contained pins,
+  // and the VM Delete routing removes pins instead of the object.
+  void viewportConnectorPickAndDeleteKey();
   void dragToolLayerAndWipeSuppressContextRequests();
   void perModeCameraRigIsolatesPreparePreviewAndAssemble();
   // 5.2 batch 3: the assemble canvas resolves the three assemble menu
@@ -439,6 +444,124 @@ void ViewportContextMenuTests::cutPlaneSceneFrameMatchesPlacementPlane()
       }
     }
   }
+}
+
+// 5.2 batch B4 (upstream GLGizmoCut.cpp:3945-3978 connector click/rect
+// selection + :4039-4043 Delete routing): the real viewport resolves a pin
+// click by screen proximity BEFORE the plane-placement pick, the modifier
+// set rides the signal, and the VM-level Delete routing deletes pins --
+// never the object.
+void ViewportContextMenuTests::viewportConnectorPickAndDeleteKey()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+
+  const PrepareSceneData::ModelBounds boxBounds{-30.f, 0.f, -30.f, 30.f, 40.f, 30.f};
+  RhiViewport rhi;
+  configureViewportBounds(rhi, boxBounds);
+  rhi.setSelectedSourceObjectIndex(7);
+  rhi.setGizmoMode(RhiViewport::GizmoCut);
+  rhi.setCutAxis(2);
+  rhi.setCutPosition(0.0f);
+  rhi.setCutConnectorEditing(true);
+  editor.setAdvCutConnectors(true); // void; the gate is asserted on the VM side
+
+  // Two pins sitting on the real cut plane (plane center = bounds center at
+  // cut position 0): (0, 20, -10) and (0, 20, +10) in scene coordinates.
+  const QVector3D pinA(0.f, 20.f, -10.f);
+  const QVector3D pinB(0.f, 20.f, 10.f);
+  QVariantList positions;
+  positions << QVariant::fromValue(pinA) << QVariant::fromValue(pinB);
+  rhi.setAdvancedCutConnectorPositions(positions);
+
+  QSignalSpy pinSpy(&rhi, &RhiViewport::cutConnectorPinPicked);
+  QSignalSpy placeSpy(&rhi, &RhiViewport::cutConnectorPickRequested);
+  QSignalSpy rectSpy(&rhi, &RhiViewport::cutConnectorRectSelectFinished);
+
+  // Plain click on pin A: the pin signal fires, the plane placement does not.
+  const QPointF clickA = rhi.projectWorldToScreen(pinA.x(), pinA.y(), pinA.z());
+  QVERIFY2(clickA.x() > 0.0 && clickA.y() > 0.0, "pin A must project into the viewport");
+  sendLeftClick(rhi, clickA);
+  QCOMPARE(pinSpy.count(), 1);
+  QCOMPARE(pinSpy.takeFirst().at(0).toInt(), 0);
+  QCOMPARE(placeSpy.count(), 0);
+  QCOMPARE(rectSpy.count(), 0);
+
+  // Shift-click on pin B: the same pin signal with the Shift modifier.
+  const QPointF clickB = rhi.projectWorldToScreen(pinB.x(), pinB.y(), pinB.z());
+  QVERIFY2(clickB.x() > 0.0 && clickB.y() > 0.0, "pin B must project into the viewport");
+  {
+    QMouseEvent press(QEvent::MouseButtonPress, clickB, clickB,
+                      Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+    QCoreApplication::sendEvent(&rhi, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, clickB, clickB,
+                        Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+    QCoreApplication::sendEvent(&rhi, &release);
+    QCoreApplication::processEvents();
+  }
+  QCOMPARE(pinSpy.count(), 1);
+  QCOMPARE(pinSpy.takeFirst().at(0).toInt(), 1);
+  QCOMPARE(placeSpy.count(), 0);
+
+  // Plain click on empty cut-plane space still requests a placement.
+  const QVector3D emptySpot(22.f, 20.f, 0.f);
+  const QPointF clickEmpty = rhi.projectWorldToScreen(emptySpot.x(), emptySpot.y(),
+                                                     emptySpot.z());
+  QVERIFY2(clickEmpty.x() > 0.0 && clickEmpty.y() > 0.0, "empty spot must project");
+  sendLeftClick(rhi, clickEmpty);
+  QCOMPARE(placeSpy.count(), 1);
+  QCOMPARE(pinSpy.count(), 0);
+
+  // Shift-drag rectangle over BOTH pins: the release emits the rect result
+  // with both indices, additive.
+  const QPointF dragStart = clickA + QPointF(-40.0, -40.0);
+  const QPointF dragEnd = clickB + QPointF(40.0, 40.0);
+  {
+    QMouseEvent press(QEvent::MouseButtonPress, dragStart, dragStart,
+                      Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+    QCoreApplication::sendEvent(&rhi, &press);
+    QMouseEvent move(QEvent::MouseMove, dragEnd, dragEnd,
+                     Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+    QCoreApplication::sendEvent(&rhi, &move);
+    QMouseEvent release(QEvent::MouseButtonRelease, dragEnd, dragEnd,
+                        Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
+    QCoreApplication::sendEvent(&rhi, &release);
+    QCoreApplication::processEvents();
+  }
+  QCOMPARE(rectSpy.count(), 1);
+  const QList<QVariant> rectArgs = rectSpy.takeFirst();
+  const QVariantList inside = rectArgs.at(0).toList();
+  QCOMPARE(inside.size(), 2);
+  QCOMPARE(rectArgs.at(1).toBool(), true);
+  QCOMPARE(placeSpy.count(), 1); // the drag never placed a pin
+
+  // VM Delete routing: two real pins in the service, pin 0 selected ->
+  // deleteSelection() removes the PIN, not the object.
+  // The instance bounding box is world-frame, so the plane hits are plain
+  // world points (placeCutConnector converts them to mesh-local itself).
+  const Slic3r::Vec3d center =
+      project.rawModel()->objects[0]->instance_bounding_box(0).center();
+  for (const double dz : {-3.0, 3.0})
+  {
+    const Slic3r::Vec3d world = center + Slic3r::Vec3d(0.0, 0.0, dz);
+    QVERIFY(editor.placeCutConnector(0, QVector3D(float(world.x()), float(world.y()),
+                                                  float(world.z()))));
+  }
+  QCOMPARE(editor.advancedCutConnectorCount(), 2);
+  QCOMPARE(project.modelCount(), 1);
+  editor.selectCutConnector(0);
+  editor.deleteSelection();
+  QCOMPARE(editor.advancedCutConnectorCount(), 1);
+  QCOMPARE(project.modelCount(), 1);
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor.advancedCutConnectorCount(), 2);
+  QCOMPARE(project.modelCount(), 1);
 }
 
 QTEST_MAIN(ViewportContextMenuTests)

@@ -37,6 +37,7 @@
 #include <QBuffer>
 #include <QThread>
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <QMetaObject>
 #include <QPointer>
@@ -73,6 +74,7 @@
 #include <libslic3r/MeshBoolean.hpp>
 #include <libslic3r/Geometry.hpp>
 #include <libslic3r/CutUtils.hpp>
+#include <libslic3r/MeshRepair.hpp>  // 5.2 B5: MeshRepairStats for ModelVolume::repair
 #include <libslic3r/Semver.hpp>
 #include <libslic3r/SLA/Hollowing.hpp>   // Phase HOLLOW: sla::DrainHole for hollow gizmo
 #include <libslic3r/miniz_extension.hpp>  // Phase 97: open_zip_reader/close_zip_reader for thumbnail extraction
@@ -1084,6 +1086,12 @@ QVariantList ProjectService::objectCutConnectors(int objectIndex) const
     m.insert(QStringLiteral("nx"), n.x());
     m.insert(QStringLiteral("ny"), n.y());
     m.insert(QStringLiteral("nz"), n.z());
+    // 5.2 batch B4: the per-pin attribute set + rotation so the panel can
+    // sync selected-pin properties and tests can lock the bulk edits.
+    m.insert(QStringLiteral("type"), int(c.attribs.type));
+    m.insert(QStringLiteral("style"), int(c.attribs.style));
+    m.insert(QStringLiteral("shape"), int(c.attribs.shape));
+    m.insert(QStringLiteral("zAngle"), c.z_angle);
     result.append(m);
   }
   return result;
@@ -1137,6 +1145,184 @@ bool ProjectService::clearCutConnectors(int objectIndex)
   model_->objects[size_t(objectIndex)]->cut_connectors.clear();
   lastError_.clear();
   emit projectChanged();
+  return true;
+}
+
+// 5.2 batch B4 (upstream GLGizmoCut.cpp:3910-3931 delete_selected_connectors):
+// erase in DESCENDING order so the remaining indices stay valid while
+// removing; invalid and duplicate entries are skipped.
+bool ProjectService::removeCutConnectors(int objectIndex, const QList<int> &connectorIndices)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)]) {
+    lastError_ = tr("Invalid connector target");
+    return false;
+  }
+  Slic3r::CutConnectors &connectors = model_->objects[size_t(objectIndex)]->cut_connectors;
+  QList<int> sorted = connectorIndices;
+  std::sort(sorted.begin(), sorted.end(), std::greater<int>());
+  bool removedAny = false;
+  int lastIndex = -1;
+  for (int idx : sorted) {
+    if (idx < 0 || idx >= int(connectors.size()) || idx == lastIndex)
+      continue;
+    lastIndex = idx;
+    connectors.erase(connectors.begin() + idx);
+    removedAny = true;
+  }
+  if (!removedAny) {
+    lastError_ = tr("No matching connector to remove");
+    return false;
+  }
+  lastError_.clear();
+  emit projectChanged();
+  return true;
+}
+
+// 5.2 batch B4 (upstream GLGizmoCut.cpp:2413-2501 apply_selected_connectors):
+// only the set patch fields land, only on the listed pins. Dowel keeps its
+// Prism style and Snap keeps its Circle shape exactly like the panel setters
+// enforce upstream (GLGizmoCut.cpp:2432-2451).
+bool ProjectService::updateCutConnectors(int objectIndex, const QList<int> &connectorIndices,
+                                         const OWzx::CutConnectorPatch &patch)
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+      || !model_->objects[size_t(objectIndex)]) {
+    lastError_ = tr("Invalid connector target");
+    return false;
+  }
+  Slic3r::CutConnectors &connectors = model_->objects[size_t(objectIndex)]->cut_connectors;
+  bool changedAny = false;
+  QList<int> seen;
+  for (int idx : connectorIndices) {
+    if (idx < 0 || idx >= int(connectors.size()) || seen.contains(idx))
+      continue;
+    seen.append(idx);
+    Slic3r::CutConnector &connector = connectors[size_t(idx)];
+    if (patch.type.has_value()
+        && int(connector.attribs.type) != *patch.type
+        && *patch.type >= 0 && *patch.type <= 2) {
+      connector.attribs.type = Slic3r::CutConnectorType(*patch.type);
+      changedAny = true;
+    }
+    if (patch.style.has_value()
+        && int(connector.attribs.style) != *patch.style
+        && *patch.style >= 0 && *patch.style <= 1) {
+      connector.attribs.style = Slic3r::CutConnectorStyle(*patch.style);
+      changedAny = true;
+    }
+    if (patch.shape.has_value()
+        && int(connector.attribs.shape) != *patch.shape
+        && *patch.shape >= 0 && *patch.shape <= 3) {
+      connector.attribs.shape = Slic3r::CutConnectorShape(*patch.shape);
+      changedAny = true;
+    }
+    if (patch.radius.has_value() && *patch.radius > 0.f
+        && !qFuzzyCompare(connector.radius, *patch.radius)) {
+      connector.radius = *patch.radius;
+      changedAny = true;
+    }
+    if (patch.height.has_value() && *patch.height > 0.f
+        && !qFuzzyCompare(connector.height, *patch.height)) {
+      connector.height = *patch.height;
+      changedAny = true;
+    }
+    if (patch.zAngle.has_value()
+        && !qFuzzyCompare(connector.z_angle, *patch.zAngle)) {
+      connector.z_angle = *patch.zAngle;
+      changedAny = true;
+    }
+  }
+  if (!changedAny)
+    return false;
+  lastError_.clear();
+  emit projectChanged();
+  return true;
+}
+
+// 5.2 batch B5 (upstream GLGizmoCut.cpp:3645-3650 walks
+// its_num_open_edges(new_objects[i]->volumes[j]->mesh().its)): the pure
+// open-edge scan over the requested objects.
+QList<QPair<int, int>> ProjectService::findOpenEdgeVolumes(const QList<int> &objectIndices) const
+{
+  QList<QPair<int, int>> openVolumes;
+  if (!model_)
+    return openVolumes;
+  for (int objectIndex : objectIndices) {
+    if (objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+      continue;
+    const Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+    if (!obj)
+      continue;
+    for (size_t v = 0; v < obj->volumes.size(); ++v) {
+      const Slic3r::ModelVolume *vol = obj->volumes[v];
+      if (!vol || !vol->is_model_part())
+        continue;
+      if (Slic3r::its_num_open_edges(vol->mesh().its) > 0)
+        openVolumes.append({objectIndex, int(v)});
+    }
+  }
+  return openVolumes;
+}
+
+// 5.2 batch B5 (D3 = engine parity): the REAL upstream CGAL repair --
+// ModelVolume::repair(keep_painting, &stats, &error, progress) is exactly
+// what FixModelByCgal.cpp:83-84 calls per volume; the wx wrapper only adds
+// progress plumbing the Qt dialog handles itself. Bounding boxes are
+// invalidated once at the end (FixModelByCgal.cpp:94).
+bool ProjectService::repairObjectVolumesWithCgal(
+    const QList<QPair<int, int>> &objectVolumePairs, bool keepPainting,
+    QString *errorOut)
+{
+  if (!model_) {
+    if (errorOut)
+      *errorOut = tr("No project model");
+    return false;
+  }
+  QString errors;
+  bool anyFailed = false;
+  for (const QPair<int, int> &pair : objectVolumePairs) {
+    const int objectIndex = pair.first;
+    const int volumeIndex = pair.second;
+    if (objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
+        || !model_->objects[size_t(objectIndex)])
+      continue;
+    Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+    if (volumeIndex < 0 || size_t(volumeIndex) >= obj->volumes.size()
+        || !obj->volumes[size_t(volumeIndex)])
+      continue;
+    Slic3r::ModelVolume *vol = obj->volumes[size_t(volumeIndex)];
+    Slic3r::MeshRepairStats stats;
+    std::string error;
+    // No per-volume progress callback: the Qt prompt shows one busy state
+    // for the whole batch (the wx wrapper's ProgressDialog is GUI plumbing,
+    // not engine behavior).
+    if (!vol->repair(keepPainting, &stats, &error, {})) {
+      anyFailed = true;
+      if (!error.empty()) {
+        if (!errors.isEmpty())
+          errors += QLatin1Char('\n');
+        errors += QString::fromStdString(error);
+      }
+    }
+  }
+  // Repair writes new meshes in place: refresh every derived geometry cache
+  // (same tail FixModelByCgal runs after its worker thread joins).
+  for (const QPair<int, int> &pair : objectVolumePairs) {
+    if (pair.first < 0 || size_t(pair.first) >= model_->objects.size())
+      continue;
+    if (Slic3r::ModelObject *obj = model_->objects[size_t(pair.first)])
+      obj->invalidate_bounding_box();
+  }
+  if (anyFailed) {
+    lastError_ = errors.isEmpty() ? tr("Repair failed") : errors;
+    if (errorOut)
+      *errorOut = lastError_;
+    return false;
+  }
+  lastError_.clear();
+  if (errorOut)
+    errorOut->clear();
   return true;
 }
 

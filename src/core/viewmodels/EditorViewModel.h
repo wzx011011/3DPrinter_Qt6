@@ -61,6 +61,9 @@ namespace OWzx
   class TransformGizmoViewModel;
   class PlateViewModel;
   class MeshToolViewModel;
+  // 5.2 batch B4: partial connector update payload (defined in
+  // ProjectService.h; const-ref parameters only need the declaration).
+  struct CutConnectorPatch;
 }
 
 class EditorViewModel final : public QObject
@@ -69,6 +72,10 @@ class EditorViewModel final : public QObject
   // Phase 93 (ASMROUTE-02): test access to private pool/members for the
   // assembleViewDataPoolIsolatedFromPrepareAndPreview isolation slot.
   friend class ViewModelSmokeTests;
+  // 5.2 batch B5: the real-window dialog test injects the open-shell volume
+  // through the app's live projectService_ (the STL import path arrives
+  // repaired, so no public API can create the non-manifold source).
+  friend class QmlInteractiveUiTests;
   Q_PROPERTY(QString projectName READ projectName NOTIFY workspaceStatusChanged)
   Q_PROPERTY(QObject *sceneSelectionViewModel READ sceneSelectionViewModel CONSTANT)
   Q_PROPERTY(QObject *transformGizmoViewModel READ transformGizmoViewModel CONSTANT)
@@ -965,11 +972,40 @@ public:
   /// Placed connector count on the selected object（面板显示）。
   Q_INVOKABLE int advancedCutConnectorCount() const;
   QByteArray advancedCutMarkerData() const;
+  /// 5.2 batch B4: world-space pin base positions (one entry per pin, pin
+  /// order) for the viewport's pin-proximity hit test and rect selection.
+  QVariantList advancedCutConnectorWorldPositions() const;
   /// Rebuild pin markers on gizmo entry (called from QML
   /// onGizmoModeChanged), mirroring refreshHollowMarkers.
   Q_INVOKABLE void refreshAdvancedCutConnectors();
   /// Clear the selected object's connector pins.
   Q_INVOKABLE bool clearAdvancedCutConnectors();
+  // ── 5.2 batch B4: per-pin selection / delete / bulk edit (upstream
+  // m_selected + unselect_all_connectors / delete_selected_connectors /
+  // apply_selected_connectors, GLGizmoCut.cpp:2400-2501/:3910-3985) ──
+  /// Selected pin indices on the selected cut object (pin order).
+  const QList<int> &advancedCutSelectedConnectors() const { return m_advancedCutSelectedConnectors; }
+  int advancedCutSelectedConnectorCount() const { return m_advancedCutSelectedConnectors.size(); }
+  /// Upstream is_selection_changed (GLGizmoCut.cpp:3945-3957): a plain click
+  /// resets the selection to `index`; `additive` (Shift) selects without
+  /// clearing; `remove` (Alt) deselects `index`.
+  Q_INVOKABLE void selectCutConnector(int index, bool additive = false, bool remove = false);
+  /// Select a set of pins (rect selection; additive=false replaces).
+  Q_INVOKABLE void selectCutConnectorsInList(const QList<int> &indices, bool additive = false);
+  Q_INVOKABLE void unselectAllCutConnectors();
+  /// Upstream delete_selected_connectors (:3910-3931) as an undoable
+  /// in-object snapshot ("Delete connector"); clears the selection, rebuilds
+  /// markers, emits cutToolChanged.
+  Q_INVOKABLE bool deleteSelectedCutConnectors();
+  /// Upstream GLGizmoCut.cpp:2941 gate: the connector toggle needs planar
+  /// mode, both halves kept, and no "Cut to parts".
+  bool advCutConnectorsAvailable() const;
+  // ── 5.2 batch B5: non-manifold prompt + real ModelVolume::repair (D3) ──
+  int pendingNonManifoldVolumeCount() const { return int(m_pendingNonManifoldVolumes.size()); }
+  /// Fired once per successful cut whose results carry open edges
+  /// (upstream shows the prompt once per cut, GLGizmoCut.cpp:3653-3659).
+  Q_INVOKABLE bool repairPendingNonManifoldCutResults();
+  Q_INVOKABLE void dismissPendingNonManifoldCutResults();
 
   /// ── FaceDetector gizmo properties (对齐上游 GLGizmoFaceDetector) ──
   float faceDetectorAngle() const;
@@ -1569,6 +1605,15 @@ public:
   /// [uint32 count][GizmoVertex...] format as hollowMarkerData; one
   /// axis-aligned cylinder per pin, world space).
   Q_PROPERTY(QByteArray advancedCutMarkerData READ advancedCutMarkerData NOTIFY advancedCutConnectorDataChanged)
+  // ── 5.2 batch B4: per-pin selection + upstream connector toggle gate ──
+  Q_PROPERTY(QList<int> advancedCutSelectedConnectors READ advancedCutSelectedConnectors NOTIFY cutToolChanged)
+  Q_PROPERTY(int advancedCutSelectedConnectorCount READ advancedCutSelectedConnectorCount NOTIFY cutToolChanged)
+  /// GLGizmoCut.cpp:2941: planar mode + both halves kept + not cut-to-parts.
+  Q_PROPERTY(bool advCutConnectorsAvailable READ advCutConnectorsAvailable NOTIFY cutToolChanged)
+  /// 5.2 batch B4: world-space pin base positions for the viewport hit test.
+  Q_PROPERTY(QVariantList advancedCutConnectorWorldPositions READ advancedCutConnectorWorldPositions NOTIFY advancedCutConnectorDataChanged)
+  // ── 5.2 batch B5: non-manifold prompt state (once per cut) ──
+  Q_PROPERTY(int pendingNonManifoldVolumeCount READ pendingNonManifoldVolumeCount NOTIFY cutNonManifoldStateChanged)
   /// FaceDetector 设置（对齐上游 GLGizmoFaceDetector）
   Q_PROPERTY(float faceDetectorAngle READ faceDetectorAngle WRITE setFaceDetectorAngle NOTIFY paintDataChanged)
   /// v5.12 gap-closure: number of flat faces found by detectFlatFaces.
@@ -2458,6 +2503,15 @@ public:
   /// v5.13: rebuild the connector-pin marker byte stream from the selected
   /// object's cut_connectors（同 hollow 标记打包格式）。
   void rebuildAdvancedCutConnectorMarkers();
+  // ── 5.2 batches B4/B5 (EditorCutConnectorActions.cpp) ──
+  /// Bulk-edit tail shared by the connector property setters: applies the
+  /// patch to the selected pins inside an undoable in-object snapshot and
+  /// rebuilds the markers. Returns true when at least one pin changed.
+  bool applySelectedConnectorPatch(const OWzx::CutConnectorPatch &patch, const QString &undoText);
+  /// B5 tail of a successful cut: scan [firstNewObjectIndex, modelCount) for
+  /// open edges; non-empty stores the pending list and emits
+  /// cutNonManifoldDetected once (upstream GLGizmoCut.cpp:3639-3682).
+  void raiseNonManifoldIfNeeded(int firstNewObjectIndex);
   /// Phase 222 (FIL-COLOUR): sync the active filament colours from
   /// PresetService (via ConfigViewModel) into ProjectService so
   /// plateFilamentColours()/filamentCount() reflect the configured filaments.
@@ -2589,6 +2643,11 @@ signals:
   void brimEarsDataChanged();
   void advancedCutConnectorDataChanged();
   void bedShapeChanged();
+  // 5.2 batch B5: fired ONCE per successful cut whose results carry open
+  // edges (upstream shows the prompt once per cut, GLGizmoCut.cpp:3653-3659);
+  // cutNonManifoldStateChanged rides the pending-list mutations.
+  void cutNonManifoldDetected(int affectedVolumeCount);
+  void cutNonManifoldStateChanged();
   // U02 (FGATE): emitted when setMachineSyncReady flips the gate so the
   // FilamentGroupPopup Convenience-mode bindings refresh.
   void machineSyncReadyChanged();
@@ -3129,6 +3188,14 @@ private:
   // Cut connector editing toggle (upstream GLGizmoCut3D
   // m_connectors_editing, unified into the GizmoCut panel).
   bool m_advCutConnectors = false;
+  // 5.2 batch B4: selected pin indices on the selected cut object (pin
+  // order); B5: open-edge (objectIndex, volumeIndex) pairs awaiting the
+  // repair prompt decision (upstream once-per-cut prompt state).
+  QList<int> m_advancedCutSelectedConnectors;
+  QList<QPair<int, int>> m_pendingNonManifoldVolumes;
+  /// 5.2 batch B4: world-space pin base positions (pin order) rebuilt with
+  /// the marker blob; feeds the viewport pin hit test + rect selection.
+  QVariantList m_advancedCutConnectorWorldPositions;
   // Phase 240 (GIZ-06): simplify three-stage preview state (upstream
   // GLGizmoSimplify m_state running/success + preview triangle count).
   bool m_simplifyPreviewRunning = false;

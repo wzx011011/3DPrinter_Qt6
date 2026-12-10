@@ -75,6 +75,9 @@ Item {
                                 hollowMarkerData: root.editorVm ? root.editorVm.hollowMarkerData : null
                                 brimEarsMarkerData: root.editorVm ? root.editorVm.brimEarsMarkerData : null
                                 advancedCutMarkerData: root.editorVm ? root.editorVm.advancedCutMarkerData : null
+                                // 5.2 batch B4: pin world positions drive the
+                                // viewport's pin-proximity hit test + rect selection.
+                                advancedCutConnectorPositions: root.editorVm ? root.editorVm.advancedCutConnectorWorldPositions : []
                                 cutConnectorEditing: root.editorVm ? root.editorVm.advCutConnectors : false
                                 extrudersColors: root.editorVm ? root.editorVm.extrudersColors : []
                                 reverseZoom: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.reverseZoom : false
@@ -386,6 +389,21 @@ Item {
                     function onCutConnectorPickRequested(worldPlaneHit, pickedSourceIndex) {
                         if (root.editorVm)
                             root.editorVm.placeCutConnector(pickedSourceIndex, worldPlaneHit)
+                    }
+                    // 5.2 batch B4: a click ON an existing pin selects it
+                    // (Shift adds, Alt deselects) instead of placing a
+                    // duplicate pin on top of it (upstream
+                    // is_selection_changed, GLGizmoCut.cpp:3945-3957).
+                    function onCutConnectorPinPicked(pinIndex, modifiers) {
+                        if (!root.editorVm)
+                            return
+                        const shift = (modifiers & Qt.ShiftModifier) !== 0
+                        const alt = (modifiers & Qt.AltModifier) !== 0
+                        root.editorVm.selectCutConnector(pinIndex, shift, alt)
+                    }
+                    function onCutConnectorRectSelectFinished(pinIndices, additive) {
+                        if (root.editorVm)
+                            root.editorVm.selectCutConnectorsInList(pinIndices, additive)
                     }
                 }
 

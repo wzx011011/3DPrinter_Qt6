@@ -238,6 +238,10 @@ class RhiViewport : public QQuickRhiItem
   // instead of grabbing the plane handles (mutual exclusion, upstream
   // m_connectors_editing).
   Q_PROPERTY(bool cutConnectorEditing READ cutConnectorEditing WRITE setCutConnectorEditing NOTIFY cutConnectorEditingChanged)
+  // 5.2 batch B4: world-space pin base positions (pin order) for the
+  // pin-proximity hit test + rectangle selection (no NOTIFY -- the marker
+  // blob refresh re-renders; picks read the list on demand).
+  Q_PROPERTY(QVariantList advancedCutConnectorPositions READ advancedCutConnectorPositions WRITE setAdvancedCutConnectorPositions)
   // Phase 121 (PAINT-03/OV-02/OV-05): brush params. emitPaintPickIfActive
   // forwards these to the ViewModel instead of the Phase 120 hardcoded
   // defaults (2.0/1/1). brushRadius is the world-space sphere/circle radius
@@ -722,6 +726,17 @@ public:
   }
   QByteArray advancedCutMarkerData() const { return m_advancedCutMarkerData; }
   void setAdvancedCutMarkerData(const QByteArray &data);
+  // 5.2 batch B4: world-space pin base positions (pin order) fed next to the
+  // marker blob; drives the pin-proximity hit test and the rectangle
+  // selection. Render-side pass-through is not needed (the blob carries the
+  // geometry); this list lives on the item for picking only.
+  QVariantList advancedCutConnectorPositions() const { return m_advancedCutConnectorPositions; }
+  void setAdvancedCutConnectorPositions(const QVariantList &positions)
+  {
+    if (m_advancedCutConnectorPositions == positions)
+      return;
+    m_advancedCutConnectorPositions = positions;
+  }
   // Phase 121 (PAINT-03/OV-02/OV-05): brush params. Setters call update() so
   // the renderer re-renders the sphere cursor + overlay on every change.
   float brushRadius() const { return m_brushRadius; }
@@ -1037,6 +1052,14 @@ signals:
   // (upstream unproject_on_cut_plane, GLGizmoCut.cpp:3694). QML forwards to
   // EditorViewModel::placeCutConnector.
   void cutConnectorPickRequested(QVector3D worldPlaneHit, int pickedSourceIndex);
+  // 5.2 batch B4: a click landed ON an existing pin (screen-proximity hit
+  // test) -- the VM selects/toggles/deselects it instead of placing a
+  // duplicate pin. `modifiers` carries Shift (additive) / Alt (deselect).
+  void cutConnectorPinPicked(int pinIndex, int modifiers);
+  // 5.2 batch B4: a Shift/Alt rubber-band drag finished; pinIndices are the
+  // pins whose projected positions lie inside the rect (upstream
+  // process_selection_rectangle, GLGizmoCut.cpp:3959-3978).
+  void cutConnectorRectSelectFinished(QVariantList pinIndices, bool additive);
   void cutConnectorEditingChanged();
   // Phase 115 (MEASURE-04): emitted on cursor-leave while the measure gizmo
   // is active. QML forwards to EditorViewModel::clearMeasureReadout so no
@@ -1215,9 +1238,20 @@ private:
   void finishBrimRectSelect();
   // Emit cutConnectorPickRequested for GizmoCut with connector editing on
   // (connector pin placement; ray x cut-plane intersection). Mirror of
-  // emitHollowPickIfActive.
-  void emitCutConnectorPickIfActive(const QPointF &position,
+  // emitHollowPickIfActive. 5.2 batch B4: a pin-proximity hit emits
+  // cutConnectorPinPicked instead (select, never place a duplicate), and a
+  // Shift/Alt press on empty plane space starts the pin rectangle drag
+  // (returns true when the press turned into a rect-select start so the
+  // press branch arms the drag button).
+  bool emitCutConnectorPickIfActive(const QPointF &position,
                                     Qt::KeyboardModifiers modifiers);
+  // 5.2 batch B4: nearest pin whose projected base position is within the
+  // grabber tolerance of the cursor (-1 = miss).
+  int pickCutConnectorPinAt(const QPointF &position) const;
+  // 5.2 batch B4: finish the pin rectangle drag, emitting
+  // cutConnectorRectSelectFinished with the contained pin indices. No-op
+  // when not dragging.
+  void finishPinRectSelect();
   // Real cut-plane frame in scene coordinates (centre + normal) for the
   // connector placement intersection; false when nothing is selected.
   bool cutPlacementPlane(QVector3D &centerOut, QVector3D &normalOut) const;
@@ -1389,6 +1423,7 @@ private:
   bool m_brimRightClickHandled = false;  // AU-3 review: bridge-set during right-click emit
   // v5.13: connector-pin markers (EditorViewModel::advancedCutMarkerData).
   QByteArray m_advancedCutMarkerData;
+  QVariantList m_advancedCutConnectorPositions;  // 5.2 B4: pin world positions (pin order)
   bool m_cutConnectorEditing = false;  // GizmoCut connector editing toggle
   // Phase 121 (PAINT-03/OV-02/OV-05): brush params. emitPaintPickIfActive
   // forwards brushRadius/brushCursorType/paintState; renderBrushCursor uses

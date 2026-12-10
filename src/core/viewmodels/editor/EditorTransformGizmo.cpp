@@ -1579,6 +1579,8 @@ void EditorViewModel::setCutToParts(bool on)
   // Upstream GLGizmoCut.cpp:2961-2965: ticking "Cut to parts" forces both
   // halves kept and drops the Place/Flip flags. Without KeepUpper, KeepAsParts
   // makes Cut::perform_with_plane dereference a null upper object (C1).
+  // 5.2 batch B4: the connector toggle is unavailable in parts mode
+  // (:2941), so an active connector editing session drops with it.
   m_cutToParts = on;
   if (on)
   {
@@ -1587,72 +1589,15 @@ void EditorViewModel::setCutToParts(bool on)
     m_cutPlaceOnCutLower = false;
     m_cutFlipUpper = false;
     m_cutFlipLower = false;
+    if (m_advCutConnectors)
+    {
+      m_advCutConnectors = false;
+      unselectAllCutConnectors();
+    }
   }
   emit cutToolChanged();
 }
 
-// Cut connector settings (upstream GLGizmoCut connector)
-int EditorViewModel::cutMode() const { return m_cutMode; }
-void EditorViewModel::setCutMode(int mode)
-{
-  // Upstream GLGizmoCut.cpp:2917: the mode selector is locked while placed
-  // connector pins exist -- a tongue-and-groove switch would orphan them
-  // (the groove path never consumes pins).
-  if (advancedCutConnectorCount() > 0)
-    return;
-  if (m_cutMode != mode)
-  {
-    m_cutMode = mode;
-    emit cutToolChanged();
-  }
-}
-int EditorViewModel::connectorType() const { return m_connectorType; }
-void EditorViewModel::setConnectorType(int v)
-{
-  if (m_connectorType == v)
-    return;
-
-  m_connectorType = v;
-
-  // 对齐上游 GLGizmoCut: Dowel 固定 Prism，Snap 固定 Circle。
-  if (m_connectorType == 1)
-    m_connectorStyle = 0;
-  else if (m_connectorType == 2)
-    m_connectorShape = 3;
-
-  emit cutToolChanged();
-}
-int EditorViewModel::connectorStyle() const { return m_connectorStyle; }
-void EditorViewModel::setConnectorStyle(int v)
-{
-  if (m_connectorType != 0)
-    v = 0;
-  if (m_connectorStyle != v)
-  {
-    m_connectorStyle = v;
-    emit cutToolChanged();
-  }
-}
-int EditorViewModel::connectorShape() const { return m_connectorShape; }
-void EditorViewModel::setConnectorShape(int v)
-{
-  if (m_connectorType == 2)
-    v = 3;
-  if (m_connectorShape != v)
-  {
-    m_connectorShape = v;
-    emit cutToolChanged();
-  }
-}
-float EditorViewModel::connectorSize() const { return m_connectorSize; }
-void EditorViewModel::setConnectorSize(float v)
-{
-  if (!qFuzzyCompare(m_connectorSize, v))
-  {
-    m_connectorSize = v;
-    emit cutToolChanged();
-  }
-}
 // v5.12 gap-closure: independent groove params (对齐上游 Cut::Groove).
 float EditorViewModel::grooveDepth() const { return m_grooveDepth; }
 void EditorViewModel::setGrooveDepth(float v) { m_grooveDepth = v; emit cutToolChanged(); }
@@ -1732,6 +1677,11 @@ void EditorViewModel::setConnectorDepth(float v)
   {
     m_connectorDepth = v;
     emit cutToolChanged();
+    // 5.2 batch B4: the Depth change lands on every selected pin too (the
+    // slider value is stored directly, GLGizmoCut.cpp:2471-2477).
+    OWzx::CutConnectorPatch patch;
+    patch.height = v;
+    applySelectedConnectorPatch(patch, tr("Edit connector"));
   }
 }
 

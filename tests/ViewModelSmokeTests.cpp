@@ -738,6 +738,12 @@ private slots:
   void cutUndoRestoresPlacedConnectors();
   void fullObjectSnapshotCarriesConnectorsAndLegacyBlobs();
   void cutConnectorsSurviveSceneSnapshotCommandRoundTrip();
+  // 5.2 batch B4: per-pin selection / delete / bulk edit + the connector
+  // toggle gate; Delete-key routing removes pins, never the object.
+  void connectorSelectDeleteAndBulkEditPerPin();
+  // 5.2 batch B5: the once-per-cut non-manifold prompt, the decline branch,
+  // and the REAL ModelVolume::repair CGAL repair with undo.
+  void cutNonManifoldPromptAndCgalRepairFlow();
   void assembleShiftsScopedConfigStores();
   // v5.16 (UNDO-03): plate operations (delete/add/move/lock) round-trip
   // through the undo stack via PlateCommand's before/after plate-list
@@ -12847,6 +12853,233 @@ void ViewModelSmokeTests::grooveMultiSlotGeometry()
   undo.redo();
   QCoreApplication::processEvents();
   QCOMPARE(project.modelCount(), 2);
+}
+
+// 5.2 batch B4 (upstream GLGizmoCut.cpp m_selected machinery): per-pin
+// selection, delete-selected (undoable, pins restored verbatim), bulk edit
+// landing ONLY on the selected pins, the connector toggle gate
+// (:2941), and the Delete-key routing that removes pins instead of the
+// object while pins are selected.
+void ViewModelSmokeTests::connectorSelectDeleteAndBulkEditPerPin()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+
+  // Toggle gate (GLGizmoCut.cpp:2941): planar + keep both + no parts.
+  QVERIFY(editor.advCutConnectorsAvailable());
+  editor.setAdvCutConnectors(true);
+  QVERIFY(editor.advCutConnectors());
+  editor.setCutKeepMode(1);
+  QVERIFY(!editor.advCutConnectorsAvailable());
+  editor.setAdvCutConnectors(true);
+  QVERIFY2(!editor.advCutConnectors(),
+          "the toggle must refuse to turn on while a half is dropped");
+  editor.setCutKeepMode(0);
+  editor.setCutToParts(true);
+  QVERIFY(!editor.advCutConnectorsAvailable());
+  editor.setCutToParts(false);
+  editor.setCutMode(1);
+  QVERIFY(!editor.advCutConnectorsAvailable());
+  editor.setCutMode(0);
+  QVERIFY(editor.advCutConnectorsAvailable());
+  editor.setAdvCutConnectors(true); // re-arm after the gate probes above
+
+  // Place three distinct pins on the cut plane through the unified entry.
+  const Slic3r::Transform3d chain = OWzx::EditorInternal::volumeChainFor(
+      OWzx::EditorInternal::loadVolumeChainSource(&project), 0, 0);
+  const Slic3r::Vec3d center =
+      project.rawModel()->objects[0]->instance_bounding_box(0).center();
+  const auto placeAt = [&](double dx, double dy) {
+    const Slic3r::Vec3d world = chain * (center + Slic3r::Vec3d(dx, dy, 0.0));
+    return editor.placeCutConnector(0, QVector3D(float(world.x()), float(world.y()),
+                                                float(world.z())));
+  };
+  QVERIFY(placeAt(0.0, 0.0));
+  QVERIFY(placeAt(3.0, 0.0));
+  QVERIFY(placeAt(-3.0, 0.0));
+  QCOMPARE(editor.advancedCutConnectorCount(), 3);
+  QVERIFY2(editor.advancedCutSelectedConnectorCount() == 0,
+          "a fresh placement must start with an empty pin selection");
+
+  // Select pin 1 alone, delete it: pins 0 and 2 survive with their exact
+  // original geometry.
+  const QVariantList before = project.objectCutConnectors(0);
+  editor.selectCutConnector(1);
+  QCOMPARE(editor.advancedCutSelectedConnectorCount(), 1);
+  QVERIFY(editor.deleteSelectedCutConnectors());
+  QCOMPARE(editor.advancedCutConnectorCount(), 2);
+  QCOMPARE(editor.advancedCutSelectedConnectorCount(), 0);
+  const QVariantList afterDelete = project.objectCutConnectors(0);
+  QCOMPARE(afterDelete.size(), 2);
+  const auto posAt = [](const QVariantList &list, int idx) {
+    const QVariantMap m = list.at(idx).toMap();
+    return QVector3D(m.value("px").toFloat(), m.value("py").toFloat(),
+                     m.value("pz").toFloat());
+  };
+  QVERIFY2((posAt(before, 0) - posAt(afterDelete, 0)).length() < 1e-6,
+           "pin 0 must survive the selected delete untouched");
+  QVERIFY2((posAt(before, 2) - posAt(afterDelete, 1)).length() < 1e-6,
+           "pin 2 must survive the selected delete untouched");
+
+  // Undo restores all three pins VERBATIM (the OWZXOBJ sidecar carries the
+  // deleted pin), redo re-deletes.
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor.advancedCutConnectorCount(), 3);
+  const QVariantList restored = project.objectCutConnectors(0);
+  for (int i = 0; i < 3; ++i)
+    QVERIFY2((posAt(before, i) - posAt(restored, i)).length() < 1e-6,
+              qPrintable(QStringLiteral("undo must restore pin %1 verbatim").arg(i)));
+  undo.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor.advancedCutConnectorCount(), 2);
+
+  // Bulk edit: additive-select pins 0 and the surviving pin 2, then change
+  // the connector size and type -- ONLY the selected pins change.
+  editor.selectCutConnector(0);
+  editor.selectCutConnector(1, /*additive=*/true); // current index 1 == original pin 2
+  QCOMPARE(editor.advancedCutSelectedConnectorCount(), 2);
+  editor.setConnectorSize(8.0f);
+  editor.setConnectorType(1); // Dowel (style coerced to Prism)
+  const QVariantList patched = project.objectCutConnectors(0);
+  QCOMPARE(patched.size(), 2);
+  for (int i = 0; i < 2; ++i) {
+    const QVariantMap m = patched.at(i).toMap();
+    QVERIFY2(qFuzzyCompare(m.value("radius").toFloat(), 4.0f),
+             "selected pins must take the new size / 2 radius");
+    QCOMPARE(m.value("type").toInt(), 1);
+    QCOMPARE(m.value("style").toInt(), 0);
+  }
+  // The bulk edits pushed one snapshot each (size, then type): undoing twice
+  // walks back to the pre-bulk-edit pins.
+  undo.undo();
+  undo.undo();
+  QCoreApplication::processEvents();
+  const QVariantList unpatched = project.objectCutConnectors(0);
+  QVERIFY2(qFuzzyCompare(unpatched.at(0).toMap().value("radius").toFloat(),
+                         before.at(0).toMap().value("radius").toFloat()),
+           "undo must restore the pre-bulk-edit radius");
+
+  // Delete-key safety: with pins selected, deleteSelection() removes the
+  // PINS and never the object (upstream Delete routing, :4039-4043).
+  editor.selectCutConnector(0);
+  QCOMPARE(project.modelCount(), 1);
+  editor.deleteSelection();
+  QCOMPARE(editor.advancedCutConnectorCount(), 1);
+  QCOMPARE(project.modelCount(), 1);
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor.advancedCutConnectorCount(), 2);
+}
+
+// 5.2 batch B5 (upstream GLGizmoCut.cpp:3639-3682): a cut of an open-shell
+// object leaves open edges -> the prompt state fires once per cut; the
+// decline branch keeps the geometry untouched; the confirm branch runs the
+// REAL engine CGAL repair (ModelVolume::repair) down to
+// its_num_open_edges == 0 and undo restores the un-repaired state.
+void ViewModelSmokeTests::cutNonManifoldPromptAndCgalRepairFlow()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  // Swap the volume mesh for an OPEN SHELL: a 20 mm cube missing its bottom
+  // face (5 quads = 10 triangles, 8 vertices, 4 boundary edges at z = 0).
+  // The STL import path arrives repaired, so the open volume is injected
+  // in place -- exactly the state upstream's prompt targets after a cut of
+  // a non-manifold source.
+  {
+    Slic3r::ModelObject *obj = project.rawModel()->objects[0];
+    QVERIFY(obj != nullptr && !obj->volumes.empty());
+    const float x0 = -10.f, x1 = 10.f, y0 = -10.f, y1 = 10.f, z0 = 0.f, z1 = 20.f;
+    indexed_triangle_set open;
+    open.vertices = {
+        {x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
+        {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1},
+    };
+    const Slic3r::Vec3i32 walls[] = {
+        {0, 1, 2}, {0, 2, 3}, // south wall
+        {1, 5, 6}, {1, 6, 2}, // east wall
+        {3, 2, 6}, {3, 6, 7}, // north wall
+        {0, 3, 7}, {0, 7, 4}, // west wall
+        {4, 7, 6}, {4, 6, 5}, // top face
+    };
+    open.indices.insert(open.indices.end(), std::begin(walls), std::end(walls));
+    QVERIFY(Slic3r::its_num_open_edges(open) == 4);
+    obj->volumes[0]->set_mesh(Slic3r::TriangleMesh(open));
+    obj->invalidate_bounding_box();
+  }
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  QVERIFY2(project.findOpenEdgeVolumes({0}).size() > 0,
+           "the open-shell source must report open edges");
+
+  // Cut the open shell in half at mid height.
+  editor.setCutAxis(2);
+  editor.setCutPosition(0.0);
+  QSignalSpy detectedSpy(&editor, &EditorViewModel::cutNonManifoldDetected);
+  QVERIFY2(editor.performCut(), "the open-shell cut should succeed");
+  QCOMPARE(project.modelCount(), 2);
+  QCOMPARE(detectedSpy.count(), 1);
+  QCOMPARE(detectedSpy.takeFirst().at(0).toInt(), editor.pendingNonManifoldVolumeCount());
+  QVERIFY(editor.pendingNonManifoldVolumeCount() > 0);
+
+  QList<QPair<int, int>> openBefore = project.findOpenEdgeVolumes({0, 1});
+  QVERIFY2(openBefore.size() > 0,
+           "the cut results of an open shell must carry open edges");
+
+  // Decline: the pending list clears and the open edges stay untouched.
+  editor.dismissPendingNonManifoldCutResults();
+  QCOMPARE(editor.pendingNonManifoldVolumeCount(), 0);
+  QCOMPARE(project.findOpenEdgeVolumes({0, 1}).size(), int(openBefore.size()));
+
+  // Confirm leg: cut the first piece AGAIN to re-raise the prompt (the
+  // upstream prompt fires once per cut), then repair through the VM entry.
+  editor.selectObject(0);
+  QVERIFY2(editor.performCut(), "the second open-shell cut should succeed");
+  QCOMPARE(detectedSpy.count(), 1); // takeFirst consumed the first detection
+  QVERIFY(editor.pendingNonManifoldVolumeCount() > 0);
+  // After the second cut the model is [declined half = 0, new pieces = 1, 2]
+  // (the cut source at index 0 was deleted, shifting everything down).
+
+  QSignalSpy stateSpy(&editor, &EditorViewModel::cutNonManifoldStateChanged);
+  QVERIFY2(editor.repairPendingNonManifoldCutResults(),
+           qPrintable(QStringLiteral("repair failed: %1")
+                          .arg(project.lastError().isEmpty()
+                                   ? QStringLiteral("<no error text>")
+                                   : project.lastError())));
+  QCOMPARE(editor.pendingNonManifoldVolumeCount(), 0);
+  QVERIFY2(project.findOpenEdgeVolumes({1, 2}).isEmpty(),
+           "ModelVolume::repair must close every pending volume");
+  // The declined half (object 0) keeps its open edges: the repair targets
+  // exactly the prompt's volume list.
+  QVERIFY2(project.findOpenEdgeVolumes({0}).size() > 0,
+           "the declined half must stay untouched");
+  QVERIFY2(stateSpy.count() >= 1,
+           "the repair's pending-list clear must notify (the raise-time "
+           "notifications predate this spy)");
+
+  // Undo restores the un-repaired (open) cut results; redo repairs again.
+  // The declined half (object 0) never enters the snapshot math: only its
+  // own open volumes exist both before and after the undo/redo pair.
+  const int declinedOnlyOpen = project.findOpenEdgeVolumes({0}).size();
+  QVERIFY(declinedOnlyOpen > 0);
+  undo.undo();
+  QCoreApplication::processEvents();
+  QVERIFY2(project.findOpenEdgeVolumes({0, 1, 2}).size() > declinedOnlyOpen,
+           "undo of the repair must restore the open meshes");
+  undo.redo();
+  QCoreApplication::processEvents();
+  QVERIFY2(project.findOpenEdgeVolumes({0, 1, 2}).size() == declinedOnlyOpen,
+           "redo must re-run the repair");
 }
 
 void ViewModelSmokeTests::layerRangesReachModelConfig()

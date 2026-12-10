@@ -347,9 +347,12 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
   // connector editing toggle is on (bridge-bound from the VM), so the plane
   // grabbers below stay reachable otherwise (upstream keeps "Add connectors"
   // and the plane manipulation mutually exclusive, GLGizmoCut.cpp:2938-2944).
+  // 5.2 batch B4: a Shift/Alt press on empty plane space turns into the pin
+  // rectangle drag, which arms the drag button like the object rect select.
   if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoCut
       && m_cutConnectorEditing) {
-    emitCutConnectorPickIfActive(event->position(), event->modifiers());
+    if (emitCutConnectorPickIfActive(event->position(), event->modifiers()))
+      m_dragButton = Qt::LeftButton;
     event->accept();
     return;
   }
@@ -692,10 +695,14 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
   // band -- camera orbit and hover picking stay suppressed.
   if (m_rectSelectActive && m_dragButton == Qt::LeftButton) {
     // AU-3 review: releasing Shift/Alt ends the brim rectangle even before
-    // mouse release (upstream ShiftUp/AltUp actions).
-    if (m_gizmoMode == GizmoBrimEars
+    // mouse release (upstream ShiftUp/AltUp actions). 5.2 B4: the pin
+    // rectangle follows the same rule in connector editing.
+    if ((m_gizmoMode == GizmoBrimEars || (m_gizmoMode == GizmoCut && m_cutConnectorEditing))
         && !(event->modifiers() & (Qt::ShiftModifier | Qt::AltModifier))) {
-      finishBrimRectSelect();
+      if (m_gizmoMode == GizmoBrimEars)
+        finishBrimRectSelect();
+      else
+        finishPinRectSelect();
       m_lastMousePosition = event->position();
       event->accept();
       return;
@@ -992,9 +999,13 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
   if (event->button() == Qt::LeftButton && m_rectSelectActive) {
     // AU-3 review: in BrimEars mode the rectangle drives point (de)selection
     // (upstream gizmo_event LeftUp with rectangle dragging), never the
-    // object rubber-band selection.
-    if (m_gizmoMode == GizmoBrimEars) {
-      finishBrimRectSelect();
+    // object rubber-band selection. 5.2 B4: connector editing resolves the
+    // rect against the projected pin positions the same way.
+    if (m_gizmoMode == GizmoBrimEars || (m_gizmoMode == GizmoCut && m_cutConnectorEditing)) {
+      if (m_gizmoMode == GizmoBrimEars)
+        finishBrimRectSelect();
+      else
+        finishPinRectSelect();
       m_dragButton = Qt::NoButton;
       m_pressPickedSourceObjectIndex = -1;
       m_pressPickedVolumeIndex = -1;
@@ -1530,67 +1541,6 @@ void RhiViewport::finishBrimRectSelect()
   const float aspect = float(viewSize.width()) / float(viewSize.height());
   emit brimRectSelectFinished(int(m_pressModifiers), rect, viewSize,
                               m_camera.viewMatrix(), m_camera.projMatrix(aspect));
-}
-
-// ===========================================================================
-// v5.13: cut connector-pin pick wiring (place connector on click). The
-// placement point is the pick ray's intersection with the REAL cut plane
-// (upstream unproject_on_cut_plane, GLGizmoCut.cpp:3694) -- not the mesh
-// surface hit -- so the pin always straddles the plane that actually cuts.
-// ===========================================================================
-void RhiViewport::emitCutConnectorPickIfActive(const QPointF &position,
-                                               Qt::KeyboardModifiers modifiers)
-{
-  // Only the unified cut gizmo with connector editing on drives this path
-  // (the press branch additionally guards m_cutConnectorEditing).
-  if (m_gizmoMode != GizmoCut || !m_cutConnectorEditing)
-    return;
-  Q_UNUSED(modifiers);
-
-  QVector3D planeCenter, planeNormal;
-  if (!cutPlacementPlane(planeCenter, planeNormal))
-    return;
-
-  const int pickedSourceIndex = pickSourceObjectAt(position);
-  if (pickedSourceIndex < 0)
-    return;
-
-  const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
-  if (viewSize.width() <= 1 || viewSize.height() <= 1)
-    return;
-  const float aspect = float(viewSize.width()) / float(viewSize.height());
-  auto [rayOrigin, rayDirection] = GizmoMath::computeRay(
-      float(position.x()), float(position.y()),
-      viewSize,
-      m_camera.projMatrix(aspect), m_camera.viewMatrix());
-
-  const float denom = QVector3D::dotProduct(planeNormal, rayDirection);
-  if (qFuzzyIsNull(denom))
-    return; // ray parallel to the cut plane
-  const float t = QVector3D::dotProduct(planeNormal, planeCenter - rayOrigin) / denom;
-  if (t <= 0.f)
-    return; // plane behind the camera
-  emit cutConnectorPickRequested(rayOrigin + rayDirection * t, pickedSourceIndex);
-}
-
-// Real cut-plane frame in scene coordinates for connector placement. Shares
-// the single-source cutPlaneSceneFrame with the rendered quad, the drag/pick
-// axis and the grabber tangents (the model-frame mapping the service cut
-// uses), so a pin can only land on the plane the preview draws. The
-// interactive tilt rotates the plane normal with the shared scene Euler
-// mapping (CutPlaneFrame.h cutPlaneTiltMatrix); the center is tilt-invariant
-// because the tilt rotates about it.
-bool RhiViewport::cutPlacementPlane(QVector3D &centerOut, QVector3D &normalOut) const
-{
-  OWzx::CutPlaneSceneFrame frame;
-  if (!cutPlaneFrameForSelection(frame))
-    return false;
-  centerOut = frame.center;
-  normalOut = OWzx::cutPlaneTiltMatrix(m_cutRotationX, m_cutRotationY,
-                                       m_cutRotationZ)
-                  .mapVector(frame.normal)
-                  .normalized();
-  return true;
 }
 
 // ===========================================================================

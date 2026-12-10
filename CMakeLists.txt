@@ -291,6 +291,10 @@ endif()
         src/core/viewmodels/editor/EditorDomainViewModels.cpp
         src/core/viewmodels/editor/EditorTransformGizmo.cpp
         src/core/viewmodels/editor/EditorMeshTools.cpp
+        # 5.2 batches B4/B5: connector per-pin select/delete/bulk edit +
+        # non-manifold prompt / real ModelVolume::repair flow (PHASE-E-SIZE
+        # slice out of EditorMeshTools/EditorTransformGizmo).
+        src/core/viewmodels/editor/EditorCutConnectorActions.cpp
         src/core/viewmodels/editor/EditorBrimEars.cpp
         src/core/viewmodels/editor/EditorPaintAndMeasure.cpp
         src/core/viewmodels/editor/EditorSceneSelection.cpp
@@ -336,6 +340,9 @@ endif()
         src/qml_gui/Renderer/RhiViewport.cpp
         src/qml_gui/Renderer/RhiViewport.h
         src/qml_gui/Renderer/ViewportPlateIcons.cpp
+        # 5.2 batch B4: connector-pin pick + rect selection (PHASE-E-SIZE
+        # slice of ViewportInputController.cpp).
+        src/qml_gui/Renderer/ViewportCutConnectorPick.cpp
         src/qml_gui/Renderer/ViewportInputController.cpp
         src/qml_gui/Renderer/RhiViewportRenderer.cpp
         src/qml_gui/Renderer/RhiViewportRenderer.h

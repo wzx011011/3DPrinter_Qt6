@@ -61,4 +61,29 @@ Item {
         primitiveSizeDialog.volumeType = volumeType
         primitiveSizeDialog.open()
     }
+
+    // ── 5.2 batch B5: non-manifold cut-result prompt (upstream GLGizmoCut.cpp
+    // :3639-3682 shows the YES/NO dialog once per cut whose results carry open
+    // edges; YES repairs with the engine ModelVolume::repair, NO declines).
+    // Pure presentation: the VM owns the pending list, the undoable repair,
+    // and the dismiss.
+    ConfirmDialog {
+        id: cutNonManifoldDialog
+        objectName: "cutNonManifoldDialog"
+        dialogTitle: qsTr("非流形边警告")
+        message: qsTr("切割工具产生了非流形边，是否立即修复？")
+        confirmText: qsTr("立即修复")
+        cancelText: qsTr("否")
+        destructive: true
+        onRejected: if (root.editorVm) root.editorVm.dismissPendingNonManifoldCutResults()
+    }
+    Connections {
+        target: root.editorVm
+        function onCutNonManifoldDetected(affectedVolumeCount) {
+            cutNonManifoldDialog.openWithAction(function() {
+                if (root.editorVm)
+                    root.editorVm.repairPendingNonManifoldCutResults()
+            })
+        }
+    }
 }

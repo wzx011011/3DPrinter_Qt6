@@ -187,15 +187,20 @@ Item {
 
                 // Connector pin toggle + count + clear (upstream "Add
                 // connectors" editing, planar mode only). While on, a click
-                // places a pin on the cut plane (the viewport computes the
-                // plane hit C++-side and the VM stores it mesh-local); the
-                // execute entry routes the connector cut.
+                // on empty cut-plane space places a pin (the viewport computes
+                // the plane hit C++-side and the VM stores it mesh-local);
+                // clicking an existing pin SELECTS it, Shift adds / Alt
+                // deselects, Shift-drag draws a selection rectangle, and
+                // Delete removes the selected pins (upstream connector
+                // editing, GLGizmoCut.cpp:2941 gate). The execute entry routes
+                // the connector cut.
                 RowLayout {
                     spacing: 8
                     Layout.alignment: Qt.AlignHCenter
                     visible: root.editorVm ? root.editorVm.cutMode === 0 : false
                     CxSwitch {
                         checked: root.editorVm ? root.editorVm.advCutConnectors : false
+                        enabled: root.editorVm ? root.editorVm.advCutConnectorsAvailable : false
                         onToggled: if (root.editorVm) root.editorVm.advCutConnectors = checked
                     }
                     Text {
@@ -210,8 +215,31 @@ Item {
                         cxStyle: CxButton.Style.Chip
                         visible: root.editorVm && root.editorVm.advCutConnectors
                                  && root.editorVm.advancedCutConnectorCount > 0
-                        text: qsTr("清除")
+                        text: qsTr("清除全部")
                         onClicked: if (root.editorVm) root.editorVm.clearAdvancedCutConnectors()
+                    }
+                }
+                // 5.2 batch B4: per-pin selection row (upstream
+                // delete_selected_connectors; the count text and the enable
+                // gate stay pure reads of the VM).
+                RowLayout {
+                    spacing: 8
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: root.editorVm && root.editorVm.advCutConnectors
+                             && root.editorVm.advancedCutSelectedConnectorCount > 0
+                    Text {
+                        text: root.editorVm
+                                  ? qsTr("已选 %1").arg(root.editorVm.advancedCutSelectedConnectorCount)
+                                  : ""
+                        color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS
+                    }
+                    CxButton {
+                        objectName: "deleteSelectedCutConnectorsButton"
+                        compact: true
+                        cxStyle: CxButton.Style.Chip
+                        enabled: root.editorVm ? root.editorVm.advancedCutSelectedConnectorCount > 0 : false
+                        text: qsTr("删除选中")
+                        onClicked: if (root.editorVm) root.editorVm.deleteSelectedCutConnectors()
                     }
                 }
 

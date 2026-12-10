@@ -134,6 +134,8 @@ Item {
         paintOverlayData: root.editorVm ? root.editorVm.paintOverlayData : null
         hollowMarkerData: root.editorVm ? root.editorVm.hollowMarkerData : null
         advancedCutMarkerData: root.editorVm ? root.editorVm.advancedCutMarkerData : null
+        // 5.2 batch B4: pin world positions for the viewport pin hit test.
+        advancedCutConnectorPositions: root.editorVm ? root.editorVm.advancedCutConnectorWorldPositions : []
         cutConnectorEditing: root.editorVm ? root.editorVm.advCutConnectors : false
         hintLocalRotation: root.editorVm ? root.editorVm.selectedHintLocalRotation : []
         coordinatesType: root.editorVm ? root.editorVm.coordinatesType : 0

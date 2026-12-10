@@ -1228,6 +1228,9 @@ void EditorViewModel::selectObject(int i)
   const int sourceIndex = mapFilteredToSourceIndex(i);
   if (sourceIndex < 0)
     return;
+  // 5.2 batch B4: the pin selection belongs to the previously selected cut
+  // object; a new object selection drops it.
+  unselectAllCutConnectors();
 
   if (m_selectedSourceIndices.size() == 1 && m_selectedSourceIndices.contains(sourceIndex) && m_primarySelectedSourceIndex == sourceIndex)
     return;
@@ -1251,6 +1254,9 @@ bool EditorViewModel::selectSourceObject(int sourceIndex)
 {
   if (!projectService_ || sourceIndex < 0 || sourceIndex >= m_objects.size())
     return false;
+  // 5.2 batch B4: the pin selection belongs to the previously selected cut
+  // object; a new object selection drops it.
+  unselectAllCutConnectors();
 
   // Phase 90 (ASMROUTE-01): selection on the AssembleView canvas routes through
   // the same shared ProjectService model (90-CONTEXT.md decision 2 — no
@@ -1385,6 +1391,8 @@ void EditorViewModel::toggleObjectSelection(int i)
 void EditorViewModel::clearObjectSelection()
 {
   simplifyPreviewCancel();
+  // 5.2 batch B4: no selected object means no pin selection either.
+  unselectAllCutConnectors();
   if (m_selectedSourceIndices.isEmpty() && m_primarySelectedSourceIndex < 0)
     return;
 
@@ -1712,6 +1720,15 @@ void EditorViewModel::setSelectedObjectsPrintable(bool printable)
 
 void EditorViewModel::deleteSelection()
 {
+  // 5.2 batch B4 (upstream GLGizmoCut.cpp:4039-4043 routes the Delete key to
+  // delete_selected_connectors while connector editing has a selection):
+  // with connector editing on and pins selected, Delete removes the PINS,
+  // never the whole 3D object.
+  if (m_advCutConnectors && !m_advancedCutSelectedConnectors.isEmpty())
+  {
+    deleteSelectedCutConnectors();
+    return;
+  }
   if (hasSelectedVolume())
   {
     deleteSelectedVolumesBySource();

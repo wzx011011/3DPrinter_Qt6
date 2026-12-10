@@ -72,6 +72,10 @@
 #include "qml_gui/CameraImageProvider.h"
 #include "qml_gui/Renderer/RhiViewport.h"
 #include "core/services/project/PrimitiveGeometry.h"
+#ifdef HAS_LIBSLIC3R
+#include <libslic3r/Model.hpp>
+#include <libslic3r/TriangleMesh.hpp>  // 5.2 B5: open-shell injection + its_num_open_edges
+#endif
 
 namespace {
 
@@ -292,6 +296,12 @@ private slots:
   // and 定位对象 selects both conflicted objects and switches to Prepare
   // (upstream NotificationManager Jump-to), with zero QML script errors.
   void previewConflictBannerLocatesLayerAndObjects();
+  // 5.2 batches B4/B5: the real cut panel exposes the per-pin selection
+  // readout + delete-selected entry (real click deletes, undo restores),
+  // parts mode disables the connector toggle; and the real non-manifold
+  // dialog opens once per open-edge cut with working Decline/Accept branches.
+  void cutConnectorPerPinPanelAndDeleteFlow();
+  void cutNonManifoldDialogAcceptAndDecline();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -4599,6 +4609,259 @@ void QmlInteractiveUiTests::cutPanelAfterCutAndGrooveControls()
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
+
+// 5.2 batch B4: the real cut panel carries the per-pin selection readout and
+// the 删除选中 entry (upstream delete_selected_connectors via the unified
+// entry); a real click on it deletes only the selected pin, undo restores,
+// and 切割为零件 disables the connector toggle (GLGizmoCut.cpp:2941 gate).
+void QmlInteractiveUiTests::cutConnectorPerPinPanelAndDeleteFlow()
+{
+  const char *harness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: root
+        required property QtObject editorVm
+        property QtObject viewportMock: QtObject { property int gizmoMode: 5 }
+        width: 900; height: 640
+        PrepareCutPanels {
+            anchors.fill: parent
+            editorVm: root.editorVm
+            viewport3d: root.viewportMock
+            gizmoPanelTopOffset: 0
+        }
+    }
+  )QML";
+
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+
+  QQmlComponent comp(engine_);
+  comp.setData(QByteArray(harness), QUrl(QStringLiteral("qrc:/qml/OWzx/panels/prepare/CutPanelHarness.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QQuickWindow win;
+  win.resize(900, 640);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"editorVm", QVariant::fromValue<QObject *>(&editor)}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  auto *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win.contentItem());
+  obj->setParent(&win);
+  obj.release();
+  win.show();
+  QTest::qWaitForWindowExposed(&win);
+  QCoreApplication::processEvents();
+  for (int pump = 0; pump < 8; ++pump) {
+    (void)win.grabWindow();
+    QCoreApplication::processEvents();
+    QTest::qWait(50);
+  }
+
+  QmlScriptErrorCapture scriptErrors;
+  const auto allItems = [&]() {
+    QList<QQuickItem *> out;
+    const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+      out.append(item);
+      for (QQuickItem *child : item->childItems())
+        walk(child);
+    };
+    walk(page);
+    return out;
+  };
+  const auto findObjectItem = [&](const QString &name) -> QQuickItem * {
+    for (QQuickItem *it : allItems())
+      if (it->objectName() == name && it->isVisible())
+        return it;
+    return nullptr;
+  };
+  const auto clickCenter = [&](QQuickItem *item) {
+    const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+    QTest::mouseClick(&win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+  };
+  const auto visibleTexts = [&]() {
+    QStringList texts;
+    for (QQuickItem *it : allItems())
+      if (it->isVisible() && std::strstr(it->metaObject()->className(), "Text") != nullptr)
+        texts << it->property("text").toString();
+    return texts;
+  };
+
+  // Connector editing on, two pins placed through the unified VM entry.
+  editor.setAdvCutConnectors(true);
+  QVERIFY(editor.advCutConnectors());
+  const Slic3r::Transform3d chain = OWzx::EditorInternal::volumeChainFor(
+      OWzx::EditorInternal::loadVolumeChainSource(&project), 0, 0);
+  const Slic3r::Vec3d center =
+      project.rawModel()->objects[0]->instance_bounding_box(0).center();
+  for (const double dz : {-3.0, 3.0})
+  {
+    const Slic3r::Vec3d world = chain * (center + Slic3r::Vec3d(0.0, 0.0, dz));
+    QVERIFY(editor.placeCutConnector(0, QVector3D(float(world.x()), float(world.y()),
+                                                  float(world.z()))));
+  }
+  QCOMPARE(editor.advancedCutConnectorCount(), 2);
+
+  // Select one pin: the readout shows 已选 1 and 删除选中 appears enabled.
+  editor.selectCutConnector(1);
+  QCOMPARE(editor.advancedCutSelectedConnectorCount(), 1);
+  QTRY_VERIFY_WITH_TIMEOUT(visibleTexts().join(QLatin1Char(' ')).contains(
+                               QStringLiteral("已选 1")), 3000);
+  QQuickItem *deleteSelected = findObjectItem(QStringLiteral("deleteSelectedCutConnectorsButton"));
+  QVERIFY2(deleteSelected != nullptr && deleteSelected->isEnabled(),
+           "删除选中 must be visible and enabled with a selected pin");
+  // Real click on 删除选中: only the selected pin goes; undo restores it.
+  clickCenter(deleteSelected);
+  QCOMPARE(editor.advancedCutConnectorCount(), 1);
+  QCOMPARE(editor.advancedCutSelectedConnectorCount(), 0);
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor.advancedCutConnectorCount(), 2);
+
+  // 切割为零件 disables the connector toggle (GLGizmoCut.cpp:2941 gate).
+  editor.setCutToParts(true);
+  QVERIFY(!editor.advCutConnectorsAvailable());
+  QVERIFY(!editor.advCutConnectors());
+  editor.setCutToParts(false);
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
+
+// 5.2 batch B5: a cut of an open-shell object opens the REAL 非流形边警告
+// dialog in the live window; Decline keeps the open edges, Accept repairs
+// them through the engine ModelVolume::repair, both via real clicks, with
+// zero QML script errors.
+void QmlInteractiveUiTests::cutNonManifoldDialogAcceptAndDecline()
+{
+  QmlScriptErrorCapture scriptErrors;
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+
+  // Clean project + one primitive whose volume mesh is swapped for an open
+  // shell (cube missing its bottom face) through the live service -- the STL
+  // import path arrives repaired, so no public API can create the source.
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
+  {
+    QVERIFY(editor->projectService_ != nullptr);
+    Slic3r::ModelObject *obj = editor->projectService_->rawModel()->objects.at(0);
+    QVERIFY(obj != nullptr && !obj->volumes.empty());
+    const float x0 = -10.f, x1 = 10.f, y0 = -10.f, y1 = 10.f, z0 = 0.f, z1 = 20.f;
+    indexed_triangle_set open;
+    open.vertices = {
+        {x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
+        {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1},
+    };
+    const Slic3r::Vec3i32 walls[] = {
+        {0, 1, 2}, {0, 2, 3}, // south wall
+        {1, 5, 6}, {1, 6, 2}, // east wall
+        {3, 2, 6}, {3, 6, 7}, // north wall
+        {0, 3, 7}, {0, 7, 4}, // west wall
+        {4, 7, 6}, {4, 6, 5}, // top face
+    };
+    open.indices.insert(open.indices.end(), std::begin(walls), std::end(walls));
+    QVERIFY(Slic3r::its_num_open_edges(open) == 4);
+    obj->volumes[0]->set_mesh(Slic3r::TriangleMesh(open));
+    obj->invalidate_bounding_box();
+  }
+  editor->rebuildAndNotify();
+  editor->selectObject(0);
+
+  // First cut: the dialog opens on the real window. Decline keeps the open
+  // edges (real 否 click).
+  editor->setCutAxis(2);
+  editor->setCutPosition(0.0);
+  QVERIFY(editor->performCut());
+  QTRY_VERIFY_WITH_TIMEOUT(editor->property("pendingNonManifoldVolumeCount").toInt() > 0, 8000);
+  auto *dialog = window->findChild<QObject *>(QStringLiteral("cutNonManifoldDialog"));
+  QVERIFY2(dialog != nullptr, "the page shell must host the non-manifold dialog");
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 8000);
+  const int declinedOpen = [editor]() {
+    QList<int> all;
+    for (int i = 0; i < editor->projectService_->modelCount(); ++i)
+      all.append(i);
+    return editor->projectService_->findOpenEdgeVolumes(all).size();
+  }();
+  QVERIFY(declinedOpen > 0);
+  // The dialog buttons live deep under the popup's content item: walk the
+  // live window's item tree for the visible button with the matching text.
+  const auto findVisibleButtonItem = [&](QQuickItem *parent,
+                                         const QString &text) -> QQuickItem * {
+    QQuickItem *found = nullptr;
+    const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+      if (found || !item)
+        return;
+      if (item->isVisible() && std::strstr(item->metaObject()->className(), "Button") != nullptr
+          && item->property("text").toString() == text) {
+        found = item;
+        return;
+      }
+      for (QQuickItem *child : item->childItems())
+        walk(child);
+    };
+    walk(parent);
+    return found;
+  };
+  QQuickItem *declineButton = findVisibleButtonItem(
+      window->contentItem(), QStringLiteral("否"));
+  QVERIFY2(declineButton != nullptr, "the 否 button must be reachable");
+  {
+    const QPointF c = declineButton->mapToScene(
+        QPointF(declineButton->width() * 0.5, declineButton->height() * 0.5));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+  }
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 5000);
+  QCOMPARE(editor->property("pendingNonManifoldVolumeCount").toInt(), 0);
+  QList<int> allAfterDecline;
+  for (int i = 0; i < editor->projectService_->modelCount(); ++i)
+    allAfterDecline.append(i);
+  QCOMPARE(editor->projectService_->findOpenEdgeVolumes(allAfterDecline).size(), declinedOpen);
+
+  // Second cut re-raises the prompt: Accept repairs the pending volumes
+  // (real 立即修复 click), leaving only the declined half open.
+  editor->selectObject(0);
+  QVERIFY(editor->performCut());
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 8000);
+  QQuickItem *repairButton = findVisibleButtonItem(
+      window->contentItem(), QStringLiteral("立即修复"));
+  QVERIFY2(repairButton != nullptr, "the 立即修复 button must be reachable");
+  {
+    const QPointF c = repairButton->mapToScene(
+        QPointF(repairButton->width() * 0.5, repairButton->height() * 0.5));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+  }
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 30000);
+  QCOMPARE(editor->property("pendingNonManifoldVolumeCount").toInt(), 0);
+  QList<int> allAfterRepair;
+  for (int i = 0; i < editor->projectService_->modelCount(); ++i)
+    allAfterRepair.append(i);
+  QVERIFY2(editor->projectService_->findOpenEdgeVolumes(allAfterRepair).size() > 0,
+           "only the declined half stays open after the repair");
+  QVERIFY2(editor->projectService_->findOpenEdgeVolumes(allAfterRepair).size() < declinedOpen,
+           "the accepted repair must reduce the open-edge volume count");
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
 }
 
 int main(int argc, char *argv[])

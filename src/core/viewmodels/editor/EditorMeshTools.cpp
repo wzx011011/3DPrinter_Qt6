@@ -565,78 +565,6 @@ void EditorViewModel::rebuildHollowMarkerData()
   std::memcpy(out + 4, verts.data(), verts.size() * sizeof(GizmoVertex));
 }
 
-void EditorViewModel::rebuildAdvancedCutConnectorMarkers()
-{
-  // v5.13: connector-pin 标记（同 hollow 圆柱标记的打包格式，供
-  // renderAdvancedCutMarkers 消费）。每个 pin 是一根沿其轴向的 16 段圆柱，
-  // 以 pos 为底、沿 normal 延伸 height（mesh-local → world）。
-  m_advancedCutMarkerData.clear();
-  const int obj = primarySelectedSourceIndex(this);
-  if (!projectService_ || obj < 0)
-    return;
-  const QVariantList connectors = projectService_->objectCutConnectors(obj);
-  if (connectors.isEmpty())
-    return;
-
-  // S4: shared pick/render chain for the mesh-local -> world lift (volume 0,
-  // the body volume the pins are seeded from) -- same freshness contract as
-  // the hollow markers above.
-  const Slic3r::Transform3d worldTransform =
-      volumeChainFor(loadVolumeChainSource(projectService_), obj, 0);
-
-  std::vector<GizmoVertex> verts;
-  constexpr float kColor[4] = {0.30f, 0.65f, 0.95f, 0.85f}; // blue-ish pins
-  constexpr int kSegs = 16;
-  verts.reserve(int(connectors.size()) * 96 * 3);
-  // kColor is constexpr so odr-use inside the lambda would need a capture on
-  // gcc (MSVC tolerates it); pass it through the capture list explicitly.
-  auto pushTri = [&verts, &kColor](const Slic3r::Vec3f &a, const Slic3r::Vec3f &b, const Slic3r::Vec3f &c) {
-    verts.push_back({a.x(), a.y(), a.z(), kColor[0], kColor[1], kColor[2], kColor[3]});
-    verts.push_back({b.x(), b.y(), b.z(), kColor[0], kColor[1], kColor[2], kColor[3]});
-    verts.push_back({c.x(), c.y(), c.z(), kColor[0], kColor[1], kColor[2], kColor[3]});
-  };
-  for (const QVariant &cv : connectors) {
-    const QVariantMap cm = cv.toMap();
-    const Slic3r::Vec3f pos(cm.value(QStringLiteral("px")).toFloat(),
-                            cm.value(QStringLiteral("py")).toFloat(),
-                            cm.value(QStringLiteral("pz")).toFloat());
-    const Slic3r::Vec3f n(cm.value(QStringLiteral("nx")).toFloat(),
-                          cm.value(QStringLiteral("ny")).toFloat(),
-                          cm.value(QStringLiteral("nz")).toFloat());
-    const float radius = cm.value(QStringLiteral("radius")).toFloat();
-    const float height = cm.value(QStringLiteral("height")).toFloat();
-    Slic3r::Vec3f nn = (n.norm() > 1e-6f) ? n.normalized() : Slic3r::Vec3f::UnitZ();
-    Slic3r::Vec3f axis = std::abs(nn.x()) > 0.9f ? Slic3r::Vec3f::UnitY()
-                                                 : Slic3r::Vec3f::UnitX();
-    Slic3r::Vec3f u = nn.cross(axis).normalized();
-    Slic3r::Vec3f v = nn.cross(u).normalized();
-    const Slic3r::Vec3f top = pos + nn * height;
-    std::vector<Slic3r::Vec3f> baseRing(kSegs), topRing(kSegs);
-    for (int s = 0; s < kSegs; ++s) {
-      const float ang = float(s) * 2.f * float(M_PI) / float(kSegs);
-      const Slic3r::Vec3f off = (u * std::cos(ang) + v * std::sin(ang)) * radius;
-      baseRing[s] = pos + off;
-      topRing[s] = top + off;
-    }
-    for (int s = 0; s < kSegs; ++s) {
-      const int s2 = (s + 1) % kSegs;
-      auto W = [&](const Slic3r::Vec3f &p) {
-        const Slic3r::Vec3d wp = worldTransform * p.cast<double>();
-        return Slic3r::Vec3f(float(wp.x()), float(wp.y()), float(wp.z()));
-      };
-      pushTri(W(baseRing[s]), W(baseRing[s2]), W(topRing[s]));
-      pushTri(W(baseRing[s2]), W(topRing[s2]), W(topRing[s]));
-    }
-  }
-  const uint32_t cnt = uint32_t(verts.size());
-  const int bytes = 4 + int(verts.size()) * int(sizeof(GizmoVertex));
-  m_advancedCutMarkerData.resize(bytes);
-  char *out = m_advancedCutMarkerData.data();
-  std::memcpy(out, &cnt, 4);
-  std::memcpy(out + 4, verts.data(), verts.size() * sizeof(GizmoVertex));
-  emit advancedCutConnectorDataChanged();
-}
-
 // ── Simplify gizmo (对齐上游 GLGizmoSimplify) ──
 
 int EditorViewModel::simplifyWantedCount() const { return m_simplifyWantedCount; }
@@ -1515,11 +1443,7 @@ bool EditorViewModel::booleanExecute()
   return ok;
 }
 
-// ── Cut connector editing (upstream GLGizmoCut3D connectors, unified into
-// the GizmoCut panel) ──────────────────────────────────────────────────────
-
-bool EditorViewModel::advCutConnectors() const { return m_advCutConnectors; }
-void EditorViewModel::setAdvCutConnectors(bool v) { m_advCutConnectors = v; emit cutToolChanged(); }
+// ── Cut connector editing moved to EditorCutConnectorActions.cpp (5.2 B4) ──
 
 // Effective tongue-and-groove parameters for performCut / canPerformCut:
 // independent groove params when set (>0), else the connectorSize-derived
@@ -1586,18 +1510,22 @@ bool EditorViewModel::performCut()
     // radians (upstream feeds m_groove.angle straight into the rotation
     // transforms, CutUtils.cpp).
     const float grooveAngleRad = float(m_cutGrooveAngle) * float(M_PI) / 180.0f;
+    int firstNewObjectIndex = -1;
     const bool ok = runCutOperation(
         [&]() -> int {
-          return projectService_->cutObjectWithGroove(
+          firstNewObjectIndex = projectService_->cutObjectWithGroove(
               srcIdx, m_cutAxis, m_cutPosition, m_cutKeepMode,
               grooveDepth, grooveWidth, grooveFlapsAngle, grooveAngleRad,
               m_cutGrooveCount, float(m_cutGrooveGap),
               m_cutPlaceOnCutUpper, m_cutPlaceOnCutLower,
               m_cutFlipUpper, m_cutFlipLower);
+          return firstNewObjectIndex;
         },
         srcIdx, m_cutKeepMode);
     if (!ok)
       statusText_ = tr("切割失败");
+    else
+      raiseNonManifoldIfNeeded(firstNewObjectIndex);
     return ok;
   }
 
@@ -1610,14 +1538,18 @@ bool EditorViewModel::performCut()
     const bool keepPaint =
         QSettings(QStringLiteral("OWzx"), QStringLiteral("UI"))
             .value(QStringLiteral("keep_painting"), false).toBool();
+    int firstNewObjectIndex = -1;
     const bool ok = runCutOperation(
         [&]() -> int {
-          return projectService_->cutObjectWithConnectors(
+          firstNewObjectIndex = projectService_->cutObjectWithConnectors(
               srcIdx, m_cutAxis, m_cutPosition, m_cutKeepMode, keepPaint);
+          return firstNewObjectIndex;
         },
         srcIdx, m_cutKeepMode);
     if (!ok)
       statusText_ = tr("切割失败");
+    else
+      raiseNonManifoldIfNeeded(firstNewObjectIndex);
     return ok;
   }
 
@@ -1627,25 +1559,32 @@ bool EditorViewModel::performCut()
   // attributes to every cut path, GLGizmoCut.cpp:3604-3611).
   const bool tilted = !qFuzzyIsNull(m_cutRotationX) || !qFuzzyIsNull(m_cutRotationY)
                       || !qFuzzyIsNull(m_cutRotationZ);
+  int firstNewObjectIndex = -1;
   const bool ok = runCutOperation(
       [&]() -> int {
         if (tilted)
         {
-          return projectService_->cutObjectWithRotationPerHalf(
+          firstNewObjectIndex = projectService_->cutObjectWithRotationPerHalf(
               srcIdx, m_cutAxis, m_cutPosition,
               m_cutRotationX, m_cutRotationY, m_cutRotationZ,
               m_cutKeepMode,
               m_cutPlaceOnCutUpper, m_cutPlaceOnCutLower,
               m_cutFlipUpper, m_cutFlipLower, m_cutToParts);
         }
-        return projectService_->cutObjectPerHalf(
-            srcIdx, m_cutAxis, m_cutPosition, m_cutKeepMode,
-            m_cutPlaceOnCutUpper, m_cutPlaceOnCutLower,
-            m_cutFlipUpper, m_cutFlipLower, m_cutToParts);
+        else
+        {
+          firstNewObjectIndex = projectService_->cutObjectPerHalf(
+              srcIdx, m_cutAxis, m_cutPosition, m_cutKeepMode,
+              m_cutPlaceOnCutUpper, m_cutPlaceOnCutLower,
+              m_cutFlipUpper, m_cutFlipLower, m_cutToParts);
+        }
+        return firstNewObjectIndex;
       },
       srcIdx, m_cutKeepMode);
   if (!ok)
     statusText_ = tr("切割失败");
+  else
+    raiseNonManifoldIfNeeded(firstNewObjectIndex);
   return ok;
 }
 
@@ -1655,68 +1594,6 @@ int EditorViewModel::advancedCutConnectorCount() const
 {
   const int obj = primarySelectedSourceIndex(this);
   return (obj >= 0 && projectService_) ? projectService_->objectCutConnectorCount(obj) : 0;
-}
-
-QByteArray EditorViewModel::advancedCutMarkerData() const { return m_advancedCutMarkerData; }
-void EditorViewModel::refreshAdvancedCutConnectors()
-{
-  // v5.13: rebuild pin markers + count for the current selection (gizmo entry).
-  rebuildAdvancedCutConnectorMarkers();
-  emit stateChanged();
-}
-
-bool EditorViewModel::clearAdvancedCutConnectors()
-{
-  const int obj = primarySelectedSourceIndex(this);
-  if (obj < 0 || !projectService_)
-    return false;
-  const bool ok = projectService_->clearCutConnectors(obj);
-  if (ok) {
-    rebuildAdvancedCutConnectorMarkers();
-    emit cutToolChanged();
-  }
-  return ok;
-}
-
-bool EditorViewModel::placeCutConnector(int pickedSourceIndex, QVector3D worldPlaneHit)
-{
-  // Upstream add_connector (GLGizmoCut.cpp:3880-3911): the viewport has
-  // already intersected the pick ray with the real cut plane
-  // (unproject_on_cut_plane, :3694) and hands over that world hit. Convert
-  // it back to the pin's mesh-local frame through the shared S4 volume chain
-  // (the same chain the marker rebuild lifts the stored pins with).
-  if (!projectService_ || pickedSourceIndex < 0 || !m_advCutConnectors)
-    return false;
-
-  const Slic3r::Transform3d worldTransform =
-      volumeChainFor(loadVolumeChainSource(projectService_), pickedSourceIndex, 0);
-  const Slic3r::Vec3d meshLocal =
-      worldTransform.inverse()
-      * Slic3r::Vec3d(double(worldPlaneHit.x()), double(worldPlaneHit.y()),
-                      double(worldPlaneHit.z()));
-
-  // Pin dimensions (upstream add_connector dimensioning): radius = size / 2
-  // (the size slider is a diameter), height = the Depth slider value in mm
-  // (GLGizmoCut.cpp:3891-3894 stores the slider value directly).
-  const float pinRadius = m_connectorSize * 0.5f;
-  const float pinHeight = m_connectorDepth;
-  const bool ok = projectService_->addCutConnector(
-      pickedSourceIndex,
-      double(meshLocal.x()), double(meshLocal.y()), double(meshLocal.z()),
-      pinRadius, pinHeight,
-      int(m_connectorType), int(m_connectorStyle), int(m_connectorShape),
-      m_cutAxis);
-  if (!ok) {
-    statusText_ = projectService_->lastError();
-    emit stateChanged();
-    return false;
-  }
-  rebuildAdvancedCutConnectorMarkers();
-  // The placed-pin count and the mode-chip lock ride cutToolChanged (upstream
-  // re-renders the connector state after add_connector, GLGizmoCut.cpp:3901).
-  emit cutToolChanged();
-  emit stateChanged();
-  return true;
 }
 
 // ── FaceDetector gizmo (对齐上游 GLGizmoFaceDetector) ──

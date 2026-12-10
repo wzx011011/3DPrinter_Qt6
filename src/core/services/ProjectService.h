@@ -9,6 +9,7 @@
 #include <QMatrix4x4>
 #include <QVector3D>
 #include <atomic>
+#include <optional>
 #include <vector>
 #include <memory>
 
@@ -25,6 +26,18 @@ struct SceneSnapshot;
 struct ArrangeJob;
 struct ArrangeOutcome;
 struct ArrangeApplyResult;
+// 5.2 batch B4: partial connector update (upstream apply_selected_connectors
+// writes only the field the user touched, GLGizmoCut.cpp:2413-2501). A nullopt
+// field stays untouched on every targeted pin.
+struct CutConnectorPatch
+{
+  std::optional<int> type;      // CutConnectorType as int (0=Plug 1=Dowel 2=Snap)
+  std::optional<int> style;     // CutConnectorStyle as int (0=Prism 1=Frustum)
+  std::optional<int> shape;     // CutConnectorShape as int (0=Tri 1=Square 2=Hex 3=Circle)
+  std::optional<float> radius;  // mm
+  std::optional<float> height;  // mm
+  std::optional<float> zAngle;  // degrees (connector rotation about its axis)
+};
 }  // namespace OWzx
 namespace OWzx::ProjectInternal
 {
@@ -751,6 +764,18 @@ public:
                                    float radius, float height,
                                    int type, int style, int shape, int axis);
   Q_INVOKABLE bool clearCutConnectors(int objectIndex);
+  /// 5.2 batch B4 (upstream GLGizmoCut.cpp:3910-3931 delete_selected_connectors):
+  /// removes the listed pin indices (invalid entries skipped, duplicates
+  /// ignored, indices erased in descending order so earlier indices stay
+  /// valid). Returns true when at least one pin was removed.
+  bool removeCutConnectors(int objectIndex, const QList<int> &connectorIndices);
+  /// 5.2 batch B4 (upstream GLGizmoCut.cpp:2413-2501 apply_selected_connectors):
+  /// applies ONLY the patch fields set on `patch` to ONLY the listed pin
+  /// indices. type 0=Plug 1=Dowel 2=Snap; style 0=Prism 1=Frustum;
+  /// shape 0=Triangle 1=Square 2=Hexagon 3=Circle; radius/height in mm;
+  /// zAngle in degrees. Returns true when at least one pin changed.
+  bool updateCutConnectors(int objectIndex, const QList<int> &connectorIndices,
+                           const OWzx::CutConnectorPatch &patch);
   /// Upstream apply_cut_connectors port plus the apply_connectors_in_model
   /// pre-processing (GLGizmoCut.cpp:3479-3501): pins are re-oriented onto the
   /// cut plane (planeRotation), Dowel+Prism doubles the height and counts
@@ -1044,6 +1069,21 @@ public:
   void fixMeshForObject(int objectIndex);
   /// 修复网格并返回结果（对齐上游 MeshRepairDialog / fix_mesh）
   bool fixMesh(int objectIndex);
+  /// 5.2 batch B5 (upstream GLGizmoCut.cpp:3639-3682 walks
+  /// its_num_open_edges over the cut results): returns (objectIndex,
+  /// volumeIndex) pairs whose volume mesh carries open edges
+  /// (Slic3r::its_num_open_edges > 0, TriangleMesh.hpp:238). Only the listed
+  /// object indices are inspected.
+  QList<QPair<int, int>> findOpenEdgeVolumes(const QList<int> &objectIndices) const;
+  /// 5.2 batch B5 (D3 = engine parity): repairs the listed (objectIndex,
+  /// volumeIndex) pairs with the REAL upstream CGAL repair
+  /// (Slic3r::ModelVolume::repair(keep_painting, &stats, &error, progress),
+  /// Model.hpp:1071 -- the same entry FixModelByCgal.cpp:83-84 wraps).
+  /// Invalidates bounding boxes afterwards (FixModelByCgal.cpp:94). Returns
+  /// false when any volume fails to repair (errorOut carries the reason);
+  /// volumes repaired before a failure keep their new mesh (upstream).
+  bool repairObjectVolumesWithCgal(const QList<QPair<int, int>> &objectVolumePairs,
+                                   bool keepPainting, QString *errorOut = nullptr);
   /// 从磁盘重新加载对象源文件（对齐上游 Plater::reload_from_disk）
   bool reloadFromDisk(int objectIndex);
   /// 用 STL 文件替换指定 volume 的网格（对齐上游 GUI_ObjectList::load_subobject）
