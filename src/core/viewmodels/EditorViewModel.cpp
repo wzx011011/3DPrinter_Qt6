@@ -318,6 +318,10 @@ QVector4D EditorViewModel::computeSelectedMeasureDimensions() const
 
 void EditorViewModel::rebuildObjectEntriesFromService()
 {
+  // 5.2 batch 3: a topology rebuild invalidates the assemble hidden-volume
+  // set (pure render state; upstream scene reloads rebuild GLVolumes visible
+  // again). Called for every add/delete/duplicate/import/cut-restore path.
+  clearAssembleHiddenVolumes();
   m_objects.clear();
   if (!projectService_)
     return;

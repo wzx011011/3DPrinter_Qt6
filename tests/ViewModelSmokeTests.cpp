@@ -875,6 +875,10 @@ private slots:
   void cloneDialogFlowCreatesExactCopiesAndUndo();
   void cloneWithAutoArrangeUndoRevertsLayout();
   void cloneBoundsClampAndGuard();
+  // 5.2 batch 3: assemble-canvas pure-render Hide/Show (D2: zero Model /
+  // printable writes, no undo command; the hidden set clears on topology).
+  void assembleHideShowNeverTouchesModelOrPrintable();
+  void assembleHiddenSetClearedOnSceneTopologyChange();
   void embossAddsMillimetreTextOnceAndUndoRemovesIt();
   void splitUndoRestoresMergedObject();
   void importAndDropRideUndoStack();
@@ -19035,6 +19039,98 @@ void ViewModelSmokeTests::cloneBoundsClampAndGuard()
 #else
   QSKIP("clone bounds requires HAS_LIBSLIC3R");
 #endif
+}
+
+// ── 5.2 batch 3: assemble-canvas pure-render Hide/Show ─────────────────────
+
+void ViewModelSmokeTests::assembleHideShowNeverTouchesModelOrPrintable()
+{
+  // Upstream GLCanvas3D::set_selected_visible (GLCanvas3D.cpp:3107-3117) only
+  // flips GLVolume render colors; coordinator decision D2 keeps the Qt port
+  // at the same strictness: the hidden set is render-only -- zero Model
+  // writes, zero printable writes, no undo command. Show restores an empty
+  // set.
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  QVERIFY(editor.addPrimitiveToPlate(0)); // host object (cube)
+  editor.rebuildAndNotify();
+  // Second volume via the non-undoable programmatic path (5.2 batch 2).
+  QVERIFY2(editor.addPrimitive(0, int(OWzx::Primitives::Type::Cone), 0, QVariantList{}, false),
+           qPrintable(project.lastError()));
+  QCOMPARE(project.objectVolumeCount(0), 2);
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  QCOMPARE(editor.assembleHiddenVolumeKeys().size(), 0);
+  QCOMPARE(editor.assembleSelectionHasShown(), true);
+  QCOMPARE(editor.assembleSelectionHasHidden(), false);
+
+  const QList<bool> printableBefore = {
+      project.objectPrintable(0), project.objectPrintable(0)};
+  Q_UNUSED(printableBefore);
+  const bool printable0Before = project.objectPrintable(0);
+  const int volumeCountBefore = project.objectVolumeCount(0);
+  const int modelCountBefore = project.modelCount();
+  const bool canUndoBefore = undoManager.canUndo();
+
+  // Hide: every volume of the selected object lands in the render-only set.
+  editor.setSelectedAssembleVisible(false);
+  QCOMPARE(editor.assembleHiddenVolumeKeys().size(), 2);
+  QCOMPARE(editor.assembleSelectionHasHidden(), true);
+  QCOMPARE(editor.assembleSelectionHasShown(), false);
+  // Render-only contract: nothing else moved.
+  QCOMPARE(project.objectPrintable(0), printable0Before);
+  QCOMPARE(project.objectVolumeCount(0), volumeCountBefore);
+  QCOMPARE(project.modelCount(), modelCountBefore);
+  QCOMPARE(undoManager.canUndo(), canUndoBefore);
+  QCOMPARE(editor.undoRedoManager()->canUndo(), canUndoBefore);
+  // The keys carry (sourceObjectIndex, volumeIndex) pairs.
+  {
+    const QVariantList keys = editor.assembleHiddenVolumeKeys();
+    QSet<QPair<int, int>> parsed;
+    for (const QVariant &entry : keys) {
+      const QVariantList pair = entry.toList();
+      QCOMPARE(pair.size(), 2);
+      parsed.insert({pair.at(0).toInt(), pair.at(1).toInt()});
+    }
+    QVERIFY(parsed.contains({0, 0}));
+    QVERIFY(parsed.contains({0, 1}));
+    QCOMPARE(parsed.size(), 2);
+  }
+
+  // Show: the set empties again, still render-only.
+  editor.setSelectedAssembleVisible(true);
+  QCOMPARE(editor.assembleHiddenVolumeKeys().size(), 0);
+  QCOMPARE(editor.assembleSelectionHasShown(), true);
+  QCOMPARE(editor.assembleSelectionHasHidden(), false);
+  QCOMPARE(project.objectPrintable(0), printable0Before);
+  QCOMPARE(project.objectVolumeCount(0), volumeCountBefore);
+  QCOMPARE(undoManager.canUndo(), canUndoBefore);
+}
+
+void ViewModelSmokeTests::assembleHiddenSetClearedOnSceneTopologyChange()
+{
+  // D2 invalidation: a scene topology rebuild clears the render-only hidden
+  // set the same way upstream's scene reload rebuilds GLVolumes visible.
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(1)); // second object to delete later
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  editor.setSelectedAssembleVisible(false);
+  QCOMPARE(editor.assembleHiddenVolumeKeys().size(), 1); // object 0's volume
+  QSignalSpy visibilitySpy(&editor, &EditorViewModel::assembleVisibilityChanged);
+  editor.deleteObject(1);
+  editor.rebuildAndNotify();
+  QCOMPARE(editor.assembleHiddenVolumeKeys().size(), 0);
+  QVERIFY2(visibilitySpy.count() >= 1, "the topology clear must emit assembleVisibilityChanged");
+  QCOMPARE(editor.assembleSelectionHasShown(), true);
 }
 
 void ViewModelSmokeTests::embossAddsMillimetreTextOnceAndUndoRemovesIt()

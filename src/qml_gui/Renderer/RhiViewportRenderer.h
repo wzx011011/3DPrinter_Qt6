@@ -6,6 +6,7 @@
 #include <QImage>
 #include <QMatrix4x4>
 #include <QPointer>
+#include <QSet>
 #include <QQuickRhiItem>
 #include <QVariant>
 #include <QVariantList>
@@ -912,6 +913,11 @@ private:
   // identity (no compose). Applied to each vertex in buildModelVertices on the
   // CanvasAssembleView branch.
   QHash<int, QMatrix4x4> m_assembleTransformBySource;
+  // 5.2 batch 3: hidden assemble volume set, rebuilt in synchronize() from
+  // the viewport's assembleHiddenVolumeKeys. Consumed by the assemble render
+  // pass (MODEL_HIDDEN_COL tint, GLCanvas3D.cpp:3107-3117); Prepare/Preview
+  // canvases ignore it entirely.
+  QSet<QPair<int, int>> m_assembleHiddenPairs;
   // Phase 92 (ASMMEASURE-02): the two selected source indices the overlay
   // annotates. Mirrored from RhiViewport in synchronize(); a change forces an
   // overlay re-upload. Default -1 = not set (nothing drawn).

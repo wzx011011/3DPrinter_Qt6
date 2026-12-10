@@ -278,6 +278,10 @@ private slots:
   // Preferences toggle re-enables). Zero QML script errors throughout.
   void cloneDialogRealFlow();
   void primitiveSizeDialogRealFlow();
+  // 5.2 batch 3: the assemble canvas menus (Hide/Show + Delete + Change
+  // Filament) with pure-render hide/show (D2); uniform-scale fix leg lives
+  // in primitiveSizeDialogRealFlow.
+  void assembleContextMenusAndPureRenderHideShow();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -3850,6 +3854,129 @@ void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
                             .arg(rows.value(0).toString(), rows.value(1).toString(),
                                  rows.value(2).toString())));
   }
+  // 3b. Coordinator-review fix leg: Uniform scale now uses the PREVIOUS
+  //     last-valid values as the ratio baseline (0d16548f computed
+  //     newValue/newValue = 1, a no-op). Check Uniform scale, double X via
+  //     real typing, and the sibling Y/Z fields must show exactly 2x their
+  //     seeded values immediately (direct sibling text writes); OK produces
+  //     a uniformly scaled mesh.
+  {
+    // The dialog is open from leg 3 with 40/30/20 seeded.
+    QList<QQuickItem *> dialogItems;
+    QQuickItem *dialogItem = dialog->property("contentItem").value<QQuickItem *>();
+    QVERIFY(dialogItem != nullptr);
+    const std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+      dialogItems.append(item);
+      for (QQuickItem *child : item->childItems())
+        collect(child);
+    };
+    collect(dialogItem);
+    QQuickItem *uniformBox = nullptr;
+    QList<QQuickItem *> fields;
+    for (QQuickItem *item : dialogItems) {
+      if (std::strstr(item->metaObject()->className(), "CheckBox") != nullptr
+          && item->isVisible()
+          && item->property("text").toString() == QStringLiteral("Uniform scale"))
+        uniformBox = item;
+      if (std::strstr(item->metaObject()->className(), "TextField") != nullptr
+          && item->isVisible())
+        fields.append(item);
+    }
+    QVERIFY2(uniformBox != nullptr && fields.size() == 3, "the cube rows must be live");
+    QVERIFY2(clickCenter(uniformBox), "the Uniform scale checkbox must be clickable");
+
+    // Double X: 40 -> 80 via real typing on the X field. The fields are
+    // located by their seeded text (the childItems walk order is not
+    // guaranteed to match the row order), and the click-focus is verified
+    // with a retry (the popup's enter animation can swallow the first hit).
+    QQuickItem *xField = nullptr;
+    QList<QQuickItem *> seedFields;
+    for (QQuickItem *field : fields) {
+      const QString text = field->property("text").toString();
+      if (text.startsWith(QStringLiteral("40")))
+        xField = field;
+      else
+        seedFields.append(field);
+    }
+    QVERIFY2(xField != nullptr && seedFields.size() == 2,
+             qPrintable(QStringLiteral("seed texts: %1|%2|%3")
+                            .arg(fields[0]->property("text").toString(),
+                                 fields[1]->property("text").toString(),
+                                 fields[2]->property("text").toString())));
+    {
+      const auto focusAndType = [win, xField](const QString &digits) {
+        const QPointF c = xField->mapToScene(QPointF(xField->width() * 0.5,
+                                                     xField->height() * 0.5));
+        QTest::mouseDClick(win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+        QCoreApplication::processEvents();
+        if (!xField->hasActiveFocus()) {
+          QTest::qWait(120);
+          QTest::mouseDClick(win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+          QCoreApplication::processEvents();
+        }
+        QTest::keyClick(win, Qt::Key_A, Qt::ControlModifier);
+        for (const QChar digit : digits) {
+          const auto key = static_cast<Qt::Key>(Qt::Key_0 + (digit.toLatin1() - '0'));
+          QTest::keyClick(win, key);
+        }
+        QCoreApplication::processEvents();
+        QTest::qWait(30);
+      };
+      focusAndType(QStringLiteral("80"));
+      if (!xField->property("text").toString().startsWith(QStringLiteral("80"))) {
+        // The first hit landed elsewhere (popup transition): retry once.
+        focusAndType(QStringLiteral("80"));
+      }
+    }
+    QCoreApplication::processEvents();
+    QTest::qWait(30);
+    // The siblings updated in place through the direct text writes: each
+    // seeded sibling (30/20) shows exactly 2x (the 80/40 ratio).
+    QCOMPARE(seedFields[0]->property("text").toString(), QStringLiteral("60.00"));
+    QCOMPARE(seedFields[1]->property("text").toString(), QStringLiteral("40.00"));
+
+    QQuickItem *okUniform = findButtonByText(QStringLiteral("确定"));
+    QVERIFY2(clickCenter(okUniform), "the OK button must be visible");
+    QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(project.modelCount(), 2, 30000);
+    {
+      // The uniform cube is exactly 80 x 60 x 40 (the 40/30/20 seeds scaled
+      // by the edited/lastValid ratio 80/40 = 2).
+      const Slic3r::ModelVolume *vol = project.rawModel()->objects[1]->volumes[0];
+      Slic3r::TriangleMesh m(vol->mesh());
+      Slic3r::BoundingBoxf3 bb;
+      for (const Slic3r::Vec3f &v : m.its.vertices)
+        bb.merge(v.cast<double>());
+      QVERIFY2(std::abs(bb.size().x() - 80.0) < 1e-6 && std::abs(bb.size().y() - 60.0) < 1e-6
+                   && std::abs(bb.size().z() - 40.0) < 1e-6,
+               qPrintable(QStringLiteral("uniform cube bbox %1 x %2 x %3")
+                              .arg(bb.size().x()).arg(bb.size().y()).arg(bb.size().z())));
+    }
+  }
+
+  // 3c. Reopen: the checkboxes reset to unchecked (the 0d16548f review fix
+  //     -- no stale carry-over from the prior confirmation) and the fields
+  //     seed from the saved 40/30/20 (the uniform run did not save).
+  QVERIFY2(invokeAddFlow(0, -1), "the re-open flow must run");
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+  {
+    QQuickItem *uniformBox = findCheckBoxByText(QStringLiteral("Uniform scale"));
+    QVERIFY2(uniformBox != nullptr, "the uniform checkbox must exist");
+    QCOMPARE(uniformBox->property("checked").toBool(), false);
+    QQuickItem *saveBox = findCheckBoxByText(QStringLiteral("Save these settings as default"));
+    QVERIFY2(saveBox != nullptr && !saveBox->property("checked").toBool(),
+             "the save-as-default checkbox must reset");
+    QQuickItem *dontBox = findCheckBoxByText(QStringLiteral("Don't show again"));
+    QVERIFY2(dontBox != nullptr && !dontBox->property("checked").toBool(),
+             "the don't-show-again checkbox must reset");
+    const QVariantList rows = dialog->property("_rows").toList();
+    QVERIFY2(rows.value(0).toString().startsWith(QStringLiteral("40"))
+                 && rows.value(1).toString().startsWith(QStringLiteral("30"))
+                 && rows.value(2).toString().startsWith(QStringLiteral("20")),
+             qPrintable(QStringLiteral("re-seeded rows: %1|%2|%3")
+                            .arg(rows.value(0).toString(), rows.value(1).toString(),
+                                 rows.value(2).toString())));
+  }
   QQuickItem *cancel2 = findButtonByText(QStringLiteral("取消"));
   QVERIFY2(clickCenter(cancel2), "the cancel button must be visible");
   QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
@@ -3903,6 +4030,270 @@ void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
   QCoreApplication::processEvents();
   QCoreApplication::setOrganizationName(prevOrg);
   QCoreApplication::setApplicationName(prevApp);
+}
+
+// ── 5.2 batch 3: real-window assemble context menus + pure-render hide/show ─
+
+void QmlInteractiveUiTests::assembleContextMenusAndPureRenderHideShow()
+{
+  // The assemble canvas gains its three right-click menus (Hide/Show +
+  // Delete + Change Filament, upstream GUI_Factories.cpp:2283-2374). Hide is
+  // pure render state (D2): the hidden keys move, printable/model/undo stay
+  // untouched, and the Prepare canvas is unaffected. Zero QML script errors.
+  QmlScriptErrorCapture scriptErrors;
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  auto *editor = qobject_cast<EditorViewModel *>(
+      backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("modelCount").toInt(), 1);
+  QVERIFY(QMetaObject::invokeMethod(editor, "selectObject", Q_ARG(int, 0)));
+  QCoreApplication::processEvents();
+
+  // Switch to the assemble view through the same handler the topbar view
+  // menu item triggers (BBLTopbar.qml:1436).
+  const int assembleMode = backend_->property("vmAssembleView").toInt();
+  QVERIFY(QMetaObject::invokeMethod(backend_, "requestChangeViewMode",
+                                    Q_ARG(int, assembleMode)));
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentViewMode").toInt(), assembleMode, 5000);
+  // The shell editor now routes on the assemble canvas.
+  QCOMPARE(editor->activeCanvasType(), 2);
+
+  QQuickItem *assemblePageItem = nullptr;
+  const std::function<void(QQuickItem *)> findPage = [&](QQuickItem *item) {
+    if (item->metaObject()->className() && std::strstr(item->metaObject()->className(),
+                                                       "AssemblePage") != nullptr)
+      assemblePageItem = item;
+    for (QQuickItem *child : item->childItems())
+      findPage(child);
+  };
+  findPage(window->contentItem());
+  QVERIFY2(assemblePageItem != nullptr, "the shell must build the assemble page");
+  QObject *assembleMenus = nullptr;
+  {
+    const QList<QObject *> children = assemblePageItem->findChildren<QObject *>();
+    for (QObject *child : children) {
+      if (child->metaObject()->className()
+          && std::strstr(child->metaObject()->className(), "PrepareContextMenus") != nullptr) {
+        assembleMenus = child;
+        break;
+      }
+    }
+  }
+  QVERIFY2(assembleMenus != nullptr, "the assemble page must host the context menus");
+
+  const auto clickCenter = [window](QQuickItem *item) -> bool {
+    if (!item || !item->isVisible())
+      return false;
+    const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+    QTest::qWait(40);
+    return true;
+  };
+  const auto popupItems = [](QObject *menu) {
+    QList<QQuickItem *> items;
+    const int count = menu->property("count").toInt();
+    for (int i = 0; i < count; ++i) {
+      QQuickItem *item = nullptr;
+      if (QMetaObject::invokeMethod(menu, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i)))
+        items.append(item);
+    }
+    return items;
+  };
+  const auto itemText = [](QQuickItem *item) {
+    return item ? item->property("text").toString().section(QLatin1Char('\t'), 0, 0).trimmed()
+                : QString();
+  };
+  const auto findMenuItem = [popupItems, itemText](QObject *menu, const QString &text) -> QQuickItem * {
+    for (QQuickItem *item : popupItems(menu)) {
+      if (item && item->isVisible() && itemText(item) == text)
+        return item;
+    }
+    return nullptr;
+  };
+  const auto closeMenu = [](QObject *menu) { QMetaObject::invokeMethod(menu, "close"); };
+  // Resolve the family the way onContextMenuRequested does, open through
+  // openResolved, then return the VISIBLE menu instance.
+  // No QVERIFY inside the lambda (QTest macros expand to `return;`, which
+  // is illegal in a non-void block); the family QCOMPAREs below carry the
+  // failure reporting.
+  const auto resolveFamily = [editor](int target, int sourceObject, int volume) -> int {
+    int family = -1;
+    QMetaObject::invokeMethod(editor, "synchronizeViewportContext",
+                              Q_RETURN_ARG(int, family),
+                              Q_ARG(int, target), Q_ARG(int, sourceObject),
+                              Q_ARG(int, volume), Q_ARG(int, 0), Q_ARG(int, 0));
+    return family;
+  };
+  QObject *visibleMenu = nullptr;
+  const auto openAssembleFamily = [assembleMenus, &visibleMenu](int family) -> bool {
+    if (!QMetaObject::invokeMethod(assembleMenus, "openResolved",
+                                   Q_ARG(QVariant, QVariant(family)),
+                                   Q_ARG(QVariant, QVariant(220.0)),
+                                   Q_ARG(QVariant, QVariant(220.0))))
+      return false;
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+    visibleMenu = nullptr;
+    const QList<QObject *> children = assembleMenus->findChildren<QObject *>();
+    for (QObject *child : children) {
+      // QML-declared CxMenu instances carry the QML type name
+      // (CxMenu_QMLTYPE_...), not the C++ QQuickMenu class name.
+      if (child->metaObject()->className()
+          && std::strstr(child->metaObject()->className(), "Menu") != nullptr
+          && child->property("count").isValid()
+          && child->property("visible").toBool()) {
+        visibleMenu = child;
+        break;
+      }
+    }
+    return visibleMenu != nullptr;
+  };
+
+  // Single plain object hit: the assemble OBJECT family (7).
+  QCOMPARE(resolveFamily(1, 0, 0), 7);
+  QVERIFY2(openAssembleFamily(7), "the assemble object menu must open");
+
+  // The menu carries the upstream trio: 隐藏 + 删除 + Change Filament.
+  QQuickItem *hideItem = findMenuItem(visibleMenu, QStringLiteral("隐藏"));
+  QVERIFY2(hideItem != nullptr, "the Hide item must be present and visible");
+  QVERIFY2(findMenuItem(visibleMenu, QStringLiteral("删除")) != nullptr,
+           "the Delete item must be present");
+  bool hasFilament = false;
+  for (QQuickItem *item : popupItems(visibleMenu)) {
+    QObject *sub = item ? item->property("subMenu").value<QObject *>() : nullptr;
+    if (sub && itemText(item).contains(QStringLiteral("Filament")))
+      hasFilament = true;
+  }
+  QVERIFY2(hasFilament, "the Change Filament submenu must be present");
+
+  // Hide via the real menu click: the hidden keys move; printable/model/undo
+  // are untouched (D2).
+  const bool printable0 = editor->objectPrintable(0);
+  const bool canUndoBefore = editor->undoRedoManager()->canUndo();
+  QVERIFY2(clickCenter(hideItem), "the Hide item must be clickable");
+  closeMenu(visibleMenu);
+  QTRY_VERIFY_WITH_TIMEOUT(!visibleMenu->property("visible").toBool(), 3000);
+  QCOMPARE(editor->assembleHiddenVolumeKeys().size(), 1);
+  QCOMPARE(editor->assembleSelectionHasHidden(), true);
+  QCOMPARE(editor->objectPrintable(0), printable0);
+  QCOMPARE(editor->undoRedoManager()->canUndo(), canUndoBefore);
+
+  // Reopen through the family chain: the label flipped to 显示 (upstream
+  // has_one_shown refresh), and the click restores the shown state.
+  QCOMPARE(resolveFamily(1, 0, 0), 7);
+  QVERIFY2(openAssembleFamily(7), "the reopened assemble menu must open");
+  QQuickItem *showItem = findMenuItem(visibleMenu, QStringLiteral("显示"));
+  QVERIFY2(showItem != nullptr, "the label must flip to Show while hidden");
+  QVERIFY2(clickCenter(showItem), "the Show item must be clickable");
+  closeMenu(visibleMenu);
+  QTRY_VERIFY_WITH_TIMEOUT(!visibleMenu->property("visible").toBool(), 3000);
+  QCOMPARE(editor->assembleHiddenVolumeKeys().size(), 0);
+
+  // Delete leg: the menu's 删除 opens the page confirm; accepting deletes
+  // the selection through the same chain as every other delete entry.
+  QCOMPARE(resolveFamily(1, 0, 0), 7);
+  QVERIFY2(openAssembleFamily(7), "the delete-leg menu must open");
+  QQuickItem *deleteItem = findMenuItem(visibleMenu, QStringLiteral("删除"));
+  QVERIFY2(deleteItem != nullptr, "the Delete item must be present");
+  QVERIFY2(clickCenter(deleteItem), "the Delete item must be clickable");
+  closeMenu(visibleMenu);
+  QObject *confirm = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT((confirm = window->findChild<QObject *>(
+                                QStringLiteral("assembleDeleteConfirm"))) != nullptr, 3000);
+  QTRY_VERIFY_WITH_TIMEOUT(confirm->property("visible").toBool(), 3000);
+  // The action runs on the confirm BUTTON click (ConfirmDialog keeps the
+  // stored action for the button; a bare accept() only closes).
+  {
+    const QList<QObject *> children = confirm->findChildren<QObject *>();
+    QQuickItem *confirmButton = nullptr;
+    for (QObject *child : children) {
+      if (child->isQuickItemType() // QQuickItem
+          && child->metaObject()->className()
+          && std::strstr(child->metaObject()->className(), "Button") != nullptr
+          && child->property("text").toString() == QStringLiteral("删除")) {
+        confirmButton = qobject_cast<QQuickItem *>(child);
+        break;
+      }
+    }
+    QVERIFY2(confirmButton != nullptr, "the confirm button must exist");
+    QVERIFY2(clickCenter(confirmButton), "the confirm button must be clickable");
+  }
+  QTRY_VERIFY_WITH_TIMEOUT(!confirm->property("visible").toBool(), 3000);
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 0, 30000);
+
+  // Change Filament leg on a fresh object: the submenu opens and a filament
+  // row routes setExtruderForSelectedItems without errors. The upstream gate
+  // (can_change_extruder analog) requires more than one filament slot, so
+  // widen the preset to three extruders first.
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QCoreApplication::processEvents();
+  {
+    // The upstream gate (can_change_extruder analog) requires more than one
+    // filament slot: widen the preset to three extruders and re-sync the
+    // service colours (the same push the preset pipeline triggers).
+    QObject *cfgVm = backend_->property("configViewModel").value<QObject *>();
+    QVERIFY(cfgVm != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(cfgVm, "setExtruderCount", Q_ARG(int, 3)));
+    QCoreApplication::processEvents();
+    editor->syncFilamentColours();
+  }
+  QVERIFY(QMetaObject::invokeMethod(editor, "selectObject", Q_ARG(int, 0)));
+  QCOMPARE(resolveFamily(1, 0, 0), 7);
+  QVERIFY2(editor->contextActionAvailable(QStringLiteral("changeFilament")),
+           "the change-filament gate must open for a multi-slot preset with "
+           "the context probes set");
+  QVERIFY2(openAssembleFamily(7), "the filament-leg menu must open");
+  QQuickItem *filamentTitle = nullptr;
+  for (QQuickItem *item : popupItems(visibleMenu)) {
+    if (item && itemText(item).contains(QStringLiteral("Filament")))
+      filamentTitle = item;
+  }
+  QVERIFY2(filamentTitle != nullptr, "the Change Filament submenu must exist");
+  QObject *filamentMenu = filamentTitle->property("subMenu").value<QObject *>();
+  QVERIFY2(filamentMenu != nullptr, "the filament submenu must attach");
+  // Submenu popups open on hover/click with transition races: click, wait,
+  // and retry once (the same pattern the AD-1 add-part walk uses).
+  if (!clickCenter(filamentTitle)
+      || !waitUntil([&]() { return filamentMenu->property("visible").toBool(); }, 300)) {
+    QTest::qWait(120);
+    QVERIFY2(clickCenter(filamentTitle), "the filament submenu title must be clickable again");
+  }
+  QTRY_VERIFY_WITH_TIMEOUT(filamentMenu->property("visible").toBool(), 3000);
+  // The first visible row is the first filament slot (the Default row hides
+  // without a modifier volume in the selection).
+  QQuickItem *filamentRow = nullptr;
+  for (QQuickItem *item : popupItems(filamentMenu)) {
+    if (item && item->isVisible() && !item->property("subMenu").value<QObject *>()
+        && itemText(item).length() > 0) {
+      filamentRow = item;
+      break;
+    }
+  }
+  QVERIFY2(filamentRow != nullptr, "a filament row must be visible");
+  QVERIFY2(clickCenter(filamentRow), "the filament row must be clickable");
+  closeMenu(visibleMenu);
+  QCoreApplication::processEvents();
+
+  // Back to the Prepare canvas: the page still builds and the object list is
+  // intact (render-only proof: nothing about the model moved).
+  const int prepareMode = backend_->property("vmView3D").toInt();
+  QVERIFY(QMetaObject::invokeMethod(backend_, "requestChangeViewMode",
+                                    Q_ARG(int, prepareMode)));
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentViewMode").toInt(), prepareMode, 5000);
+  QCOMPARE(editor->property("modelCount").toInt(), 1);
+  QCOMPARE(editor->assembleHiddenVolumeKeys().size(), 0);
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
 }
 
 int main(int argc, char *argv[])

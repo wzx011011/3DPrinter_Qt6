@@ -178,6 +178,9 @@ Item {
         assembleOffsets: root.editorVm ? root.editorVm.assembleOffsets : []
         assembleRotations: root.editorVm ? root.editorVm.assembleRotations : []
         assembleScales: root.editorVm ? root.editorVm.assembleScales : []
+        // 5.2 batch 3: the assemble hidden-volume set rides the same property
+        // family; the tint applies only on the CanvasAssembleView path.
+        assembleHiddenVolumeKeys: root.editorVm ? root.editorVm.assembleHiddenVolumeKeys : []
         assemblyMeasureSelectedA: assemblePage.assemblyMeasureSelectedAValue
         assemblyMeasureSelectedB: assemblePage.assemblyMeasureSelectedBValue
     }

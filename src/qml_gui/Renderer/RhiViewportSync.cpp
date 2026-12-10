@@ -78,6 +78,16 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   }
   m_sceneGeneration = viewport->m_sceneGeneration;
   m_showSelectedOutline = viewport->m_showSelectedOutline;
+
+  // 5.2 batch 3: rebuild the hidden assemble volume set from the viewport's
+  // key list (compact [sourceObjectIndex, volumeIndex] pairs). The tint is
+  // applied only on the CanvasAssembleView render path (InstancedModelPass);
+  // Prepare/Preview ignore the set entirely, and picking is untouched --
+  // hidden volumes stay pickable exactly like upstream, where the picking
+  // pass ignores GLVolume::visible (GLCanvas3D.cpp:3107-3117 only flips
+  // render colors).
+  m_assembleHiddenPairs =
+      RhiViewport::assembleHiddenPairsFromKeys(viewport->m_assembleHiddenVolumeKeys);
   // Phase 91 (ASMEXPLODE-02): mirror upstream m_explosion_ratio
   // (GLCanvas3D.hpp:596). On the GPU-matrix indexed path, explosion offsets are
   // folded into BatchBlock matrices (64B UBO update, no VB rebuild); the legacy

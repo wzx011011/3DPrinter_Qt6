@@ -35,6 +35,21 @@ CxDialog {
     // Locale-free label ids captured at open (presentation maps them to
     // translated labels; core stays qsTr-free).
     property var _labelIds: []
+    // Live input fields in ROW order (registered by the delegates; a plain
+    // contentItem walk does not guarantee row order).
+    property var _inputs: []
+    function registerInput(row, input) {
+        const next = root._inputs.slice()
+        next[row] = input
+        root._inputs = next
+    }
+    function unregisterInput(row, input) {
+        if (root._inputs[row] === input) {
+            const next = root._inputs.slice()
+            next[row] = null
+            root._inputs = next
+        }
+    }
     // Last valid numeric value per field (upstream m_last_values).
     property var _lastValid: []
 
@@ -99,53 +114,56 @@ CxDialog {
         root._labelIds = labels
         root._rows = texts
         root._lastValid = valid
-    }
-
-    function applyUniformScale(changedIndex, text) {
-        const parsed = root.parseField(text)
-        if (!parsed.ok)
-            return
-        if (!uniformScale.checked)
-            return
-        const scaled = root.editorVm
-            ? root.editorVm.computeUniformScaledPrimitiveSize(changedIndex, parsed.value, root._lastValid)
-            : []
-        const next = []
-        const nextValid = []
-        for (let i = 0; i < scaled.length; ++i) {
-            next.push(root.formatField(scaled[i]))
-            nextValid.push(scaled[i])
-        }
-        root._rows = next
-        root._lastValid = nextValid
+        // Direct text writes: fields edited in a previous confirmation have
+        // broken their declarative text bindings, so _rows alone would not
+        // re-seed them for this open.
+        const inputs = root.fieldInputs()
+        for (let i = 0; i < texts.length && i < inputs.length; ++i)
+            inputs[i].text = texts[i]
     }
 
     function onFieldEdited(changedIndex, text) {
-        // Track the last valid value of the edited field even without
-        // uniform scaling (upstream on_input_changed tail).
+        // Upstream PrimitiveSizeDialog::on_input_changed: the ratio baseline
+        // is the PREVIOUS last-valid value of the edited field -- compute the
+        // uniform-scale result BEFORE adopting the new value, otherwise the
+        // ratio degenerates to newValue/newValue = 1 (a no-op).
         const parsed = root.parseField(text)
-        if (parsed.ok) {
+        if (!parsed.ok)
+            return
+        if (uniformScale.checked) {
+            const scaled = root.editorVm
+                ? root.editorVm.computeUniformScaledPrimitiveSize(changedIndex, parsed.value, root._lastValid)
+                : []
+            const nextValid = []
+            // Sibling fields get direct text writes (a user-edited field has
+            // already broken its declarative text binding, so a _rows
+            // reassignment would not refresh it); the row-ordered input list
+            // keeps walk position == row index, so the currently edited field
+            // keeps the user's raw text and cursor.
+            const inputs = root.fieldInputs()
+            for (let i = 0; i < scaled.length; ++i) {
+                nextValid.push(scaled[i])
+                if (i !== changedIndex && i < inputs.length)
+                    inputs[i].text = root.formatField(scaled[i])
+            }
+            root._lastValid = nextValid
+        } else {
+            // Non-uniform path: track the last valid value of the edited
+            // field only (upstream on_input_changed tail).
             const nextValid = root._lastValid.slice()
             nextValid[changedIndex] = parsed.value
             root._lastValid = nextValid
         }
-        root.applyUniformScale(changedIndex, text)
     }
 
-    // The live input fields in row order (the typed text lives in the
+    // The live input fields in ROW order (the typed text lives in the
     // TextFields; _rows only mirrors the seeded/uniform-scaled state).
     function fieldInputs() {
         const out = []
-        const walk = (it) => {
-            const kids = it.children
-            for (let i = 0; i < kids.length; ++i) {
-                const child = kids[i]
-                if (child instanceof TextField)
-                    out.push(child)
-                walk(child)
-            }
+        for (let i = 0; i < root._inputs.length; ++i) {
+            if (root._inputs[i])
+                out.push(root._inputs[i])
         }
-        walk(root.contentItem)
         return out
     }
 
@@ -177,7 +195,15 @@ CxDialog {
         root.accept()
     }
 
-    onOpened: root.seedFields()
+    onOpened: {
+        // Upstream builds the dialog fresh per creation; this instance is
+        // reused, so every checkbox resets per open (no stale carry-over
+        // from the prior confirmation).
+        root.seedFields()
+        uniformScale.checked = false
+        saveDefault.checked = false
+        dontShow.checked = false
+    }
 
     contentItem: ColumnLayout {
         width: root.width - 32
@@ -206,6 +232,8 @@ CxDialog {
                     text: root._rows[fieldRow.index] !== undefined ? root._rows[fieldRow.index] : ""
                     onTextEdited: root.onFieldEdited(fieldRow.index, text)
                     onAccepted: root.commit()
+                    Component.onCompleted: root.registerInput(fieldRow.index, fieldInput)
+                    Component.onDestruction: root.unregisterInput(fieldRow.index, fieldInput)
                 }
 
                     Text {

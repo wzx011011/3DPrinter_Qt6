@@ -138,6 +138,14 @@ class EditorViewModel final : public QObject
   // rotate/scale drags reflect in the live render (v4.8 tech debt: translate-only).
   Q_PROPERTY(QVariantList assembleRotations READ assembleRotations NOTIFY transformChanged)
   Q_PROPERTY(QVariantList assembleScales READ assembleScales NOTIFY transformChanged)
+  // 5.2 batch 3 (upstream GLCanvas3D.cpp:3107-3117 pure render state): the
+  // assemble-canvas hidden volume set as compact [sourceObjectIndex,
+  // volumeIndex] pairs. Render-only: the renderer dims hidden assemble
+  // batches (upstream MODEL_HIDDEN_COL), and the set clears on scene
+  // topology rebuilds -- zero Model writes, zero printable writes, no undo
+  // command (coordinator decision D2).
+  Q_PROPERTY(QVariantList assembleHiddenVolumeKeys READ assembleHiddenVolumeKeys
+             NOTIFY assembleVisibilityChanged)
   Q_PROPERTY(QString statusText READ statusText NOTIFY workspaceStatusChanged)
   Q_PROPERTY(int loadProgress READ loadProgress NOTIFY busyStateChanged)
   Q_PROPERTY(bool loading READ loading NOTIFY busyStateChanged)
@@ -325,7 +333,13 @@ public:
     ContextMenuMulti = 3,
     ContextMenuPlate = 4,
     ContextMenuText = 5,
-    ContextMenuSvg = 6
+    ContextMenuSvg = 6,
+    // 5.2 batch 3 (upstream Plater.cpp:14245-14256): the three
+    // CanvasAssembleView menus, routed when the active canvas is the
+    // assemble view (same current_panel == assemble_view dispatch).
+    ContextMenuAssembleObject = 7,
+    ContextMenuAssemblePart = 8,
+    ContextMenuAssembleMulti = 9
   };
   Q_ENUM(ContextMenuFamily)
 
@@ -370,6 +384,16 @@ public:
   // Phase 141 (DEBT-04): per-source-object assemble rotation/scale lists.
   QVariantList assembleRotations() const;
   QVariantList assembleScales() const;
+  // 5.2 batch 3: the assemble-canvas hidden volume set (render-only; see
+  // the property comment above). The label probes mirror upstream
+  // append_menu_item_set_visible's has_one_shown (GUI_Factories.cpp:571-581)
+  // and setSelectedAssembleVisible mirrors Plater::set_selected_visible
+  // without the Model/snapshot side effects (D2: no undo command).
+  QVariantList assembleHiddenVolumeKeys() const;
+  Q_INVOKABLE bool assembleSelectionHasShown() const;
+  Q_INVOKABLE bool assembleSelectionHasHidden() const;
+  Q_INVOKABLE void setSelectedAssembleVisible(bool visible);
+  Q_INVOKABLE void clearAssembleHiddenVolumes();
   QString statusText() const;
   int loadProgress() const;
   bool loading() const;
@@ -2410,6 +2434,10 @@ public:
   /// Rebuild object list and notify (called by undo/redo commands after model changes)
   Q_INVOKABLE void rebuildAndNotify();
   UndoRedoManager *undoRedoManager() const { return m_undoManager; }
+  // 5.2 batch 3: the target volumes of the assemble visibility action --
+  // the volume selection when present, else all volumes of each selected
+  // source object (upstream selection.get_volume_idxs()).
+  QList<QPair<int, int>> assembleSelectionTargetVolumes() const;
 
 private slots:
   /// Phase 100 (WTREAD-01): receives the captured-by-value wipe-tower geometry
@@ -2472,6 +2500,8 @@ signals:
   /// Clone auto-arrange preference changed (persisted through
   /// AppSettingsService).
   void cloneAutoArrangePreferredChanged();
+  /// The assemble hidden-volume set changed (render-only state).
+  void assembleVisibilityChanged();
   /// MP5 (dev plan 多盘 2026-10-20): slice-all advanced to the next plate
   /// (upstream on_process_completed -> select_plate + select_plate_view,
   /// Plater.cpp:12761-12782) -- the viewport answers with a topfront
@@ -2736,6 +2766,12 @@ private:
   // Primitive-size dialog + clone preferences (upstream app_config);
   // optional so plain test/service builds use the built-in defaults.
   AppSettingsService *m_appSettings = nullptr;
+  // 5.2 batch 3: the assemble-canvas hidden volume set, keyed
+  // (sourceObjectIndex, volumeIndex) -- pure render state (see the
+  // assembleHiddenVolumeKeys property comment). Cleared whenever the scene
+  // topology rebuilds (rebuildObjectEntriesFromService), matching upstream
+  // where a scene reload rebuilds GLVolumes visible again.
+  QSet<QPair<int, int>> m_assembleHiddenVolumes;
   // X6: object-list panel scene-tree bridge (see the sceneTreeModel
   // Q_PROPERTY above). Owned by this VM; reads the service source-index
   // surface, mutates only through this VM's undo-wired methods.

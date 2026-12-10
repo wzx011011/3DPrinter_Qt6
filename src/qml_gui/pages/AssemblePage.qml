@@ -204,6 +204,30 @@ Item {
         processCategory: root.processCategory
     }
 
+    // ── 5.2 batch 3: assemble context menus + delete confirm ──
+    // The three assemble families (7/8/9) reuse the PrepareContextMenus
+    // component file: each menu carries exactly the upstream trio
+    // Hide/Show + Delete + Change Filament (GUI_Factories.cpp:2283-2374).
+    // Delete rides the standard confirm dialog like every other delete
+    // entry (upstream append_menu_item_delete -> Plater::remove_selected).
+    PrepareContextMenus {
+        id: assembleContextMenus
+        editorVm: root.editorVm
+        configVm: root.configVm
+        onRequestConfirmDelete: {
+            assembleDeleteConfirm.dialogTitle = qsTr("删除选中")
+            assembleDeleteConfirm.message = qsTr("确定要删除选中的对象吗？可通过撤销（Ctrl+Z）恢复。")
+            assembleDeleteConfirm.confirmText = qsTr("删除")
+            assembleDeleteConfirm.openWithAction(function() {
+                if (root.editorVm) root.editorVm.deleteSelection()
+            })
+        }
+    }
+    ConfirmDialog {
+        id: assembleDeleteConfirm
+        objectName: "assembleDeleteConfirm"
+    }
+
     // ── Region 3: central CanvasAssembleView host ──
     Item {
         id: assembleViewportHost
@@ -239,6 +263,7 @@ Item {
                     assembleOffsets: root.editorVm ? root.editorVm.assembleOffsets : []
                     assembleRotations: root.editorVm ? root.editorVm.assembleRotations : []
                     assembleScales: root.editorVm ? root.editorVm.assembleScales : []
+                    assembleHiddenVolumeKeys: root.editorVm ? root.editorVm.assembleHiddenVolumeKeys : []
                     selectedSourceObjectIndex: root.editorVm ? root.editorVm.selectedSourceObjectIndex : -1
                 }
             }
@@ -260,6 +285,19 @@ Item {
         function onObjectPickedSource(sourceIndex) {
             if (root.editorVm)
                 root.editorVm.selectSourceObject(sourceIndex)
+        }
+        function onContextMenuRequested(targetKind, sourceObjectIndex, volumeIndex, instanceIndex, plateIndex, popupX, popupY) {
+            // 5.2 batch 3 (upstream Plater.cpp:14214-14265): the assemble
+            // canvas routes right-clicks into the three assemble menu
+            // families; synchronizeViewportContext classifies them (the
+            // current-plate gate is skipped for this canvas).
+            if (!root.editorVm)
+                return
+            var family = root.editorVm.synchronizeViewportContext(
+                        targetKind, sourceObjectIndex, volumeIndex,
+                        instanceIndex, plateIndex)
+            if (family >= 7)
+                assembleContextMenus.openResolved(family, popupX, popupY)
         }
         function onGizmoDragBegin() {
             if (root.editorVm && root.assembleViewport) {

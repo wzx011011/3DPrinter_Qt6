@@ -320,6 +320,14 @@ Item {
             textMenu.popup(x, y)
         else if (family === 6)
             svgMenu.popup(x, y)
+        // 5.2 batch 3: the three CanvasAssembleView families (upstream
+        // Plater.cpp:14245-14256 routes by current_panel == assemble_view).
+        else if (family === 7)
+            assembleObjectMenu.popup(x, y)
+        else if (family === 8)
+            assemblePartMenu.popup(x, y)
+        else if (family === 9)
+            assembleMultiMenu.popup(x, y)
     }
 
     CxMenu {
@@ -1098,6 +1106,64 @@ Item {
             enabled: root.ctxAvail("export")
             onTriggered: root.requestExport(true, true)
         }
+    }
+
+    // ── 5.2 batch 3: the three CanvasAssembleView menus ──────────────────────
+    // Upstream assemble_object_menu / assemble_part_menu /
+    // assemble_multi_selection_menu (GUI_Factories.cpp:2283-2374): each
+    // carries exactly Hide/Show + Delete + Change Filament (the PS-menu
+    // extras are commented out in the pin). Hide/Show mirrors
+    // append_menu_item_set_visible (:571-581): the label is "Hide" when ANY
+    // selected volume is visible, and the action calls
+    // setSelectedAssembleVisible(!hasShown) -- pure render state, no
+    // Model/printable write, no undo command (D2).
+
+    component AssembleSetVisibleItem: CxMenuItem {
+        // G-07: the label re-evaluates per popup via menuRefreshTick
+        // (Q_INVOKABLE reads are not tracked by the QML engine).
+        text: {
+            void root.menuRefreshTick
+            return (root.editorVm && root.editorVm.assembleSelectionHasShown())
+                ? qsTr("隐藏") : qsTr("显示")
+        }
+        onTriggered: if (root.editorVm)
+            root.editorVm.setSelectedAssembleVisible(!root.editorVm.assembleSelectionHasShown())
+    }
+
+    component AssembleDeleteItem: CxMenuItem {
+        text: qsTr("删除")
+        enabled: root.ctxAvail("delete")
+        onTriggered: root.requestConfirmDelete()
+    }
+
+    CxMenu {
+        id: assembleObjectMenu
+        onAboutToShow: ++root.menuRefreshTick
+        AssembleSetVisibleItem { }
+        MenuSeparator { }
+        AssembleDeleteItem { }
+        MenuSeparator { }
+        ChangeFilamentSubmenu { }
+    }
+
+    CxMenu {
+        id: assemblePartMenu
+        onAboutToShow: ++root.menuRefreshTick
+        AssembleSetVisibleItem { }
+        MenuSeparator { }
+        AssembleDeleteItem { }
+        MenuSeparator { }
+        ChangeFilamentSubmenu { }
+    }
+
+    CxMenu {
+        id: assembleMultiMenu
+        onAboutToShow: ++root.menuRefreshTick
+        AssembleSetVisibleItem { }
+        MenuSeparator { }
+        AssembleDeleteItem { }
+        MenuSeparator { }
+        ChangeFilamentSubmenu { }
     }
 
     CxMenu {

@@ -9,6 +9,13 @@
 #include "core/rendering/MeshBufferPool.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/rendering/ViewportContextHit.h"
+// 5.2 batch 3: the assemble context-menu family resolution drives the real
+// EditorViewModel + ProjectService stack.
+#include "core/services/ProjectService.h"
+#include "core/services/SliceService.h"
+#include "core/services/UndoRedoManager.h"
+#include "core/viewmodels/EditorViewModel.h"
+#include "core/services/project/PrimitiveGeometry.h"
 
 namespace
 {
@@ -132,6 +139,12 @@ private slots:
   void cutConnectorPickIntersectsWithTheRealCutPlane();
   void dragToolLayerAndWipeSuppressContextRequests();
   void perModeCameraRigIsolatesPreparePreviewAndAssemble();
+  // 5.2 batch 3: the assemble canvas resolves the three assemble menu
+  // families (upstream Plater.cpp:14245-14256), skipping the prepare-canvas
+  // current-plate membership gate; the hidden-key sync contract parses and
+  // gates by canvas (assemble-only tint).
+  void assembleContextMenuFamilyResolution();
+  void assembleHiddenKeySyncParsesAndGatesByCanvas();
 };
 
 void ViewportContextMenuTests::initTestCase()
@@ -289,4 +302,106 @@ void ViewportContextMenuTests::perModeCameraRigIsolatesPreparePreviewAndAssemble
 }
 
 QTEST_MAIN(ViewportContextMenuTests)
+
+void ViewportContextMenuTests::assembleContextMenuFamilyResolution()
+{
+  // Upstream Plater::priv::on_right_click (Plater.cpp:14245-14256): on the
+  // assemble canvas a volume hit routes to assemble_part_menu, a single
+  // full instance/object hit to assemble_object_menu, and everything else
+  // (multi selection) to assemble_multi_selection_menu -- and the
+  // prepare-canvas current-plate membership gate is skipped, so an object
+  // on a non-current plate still resolves.
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(0)); // second object for multi
+  editor.rebuildAndNotify();
+
+  editor.setActiveCanvasType(2); // CanvasAssembleView
+
+  // Single-volume object hit: a plain object with one volume is NOT a part
+  // selection (the same rule the prepare canvas applies), so it resolves to
+  // the assemble OBJECT family.
+  QCOMPARE(editor.synchronizeViewportContext(1 /*Object target*/, 0, 0, 0, 0),
+           int(EditorViewModel::ContextMenuFamily::ContextMenuAssembleObject));
+
+  // Multi-volume object part hit: the volume selection on a multi-volume
+  // object resolves to the assemble PART family. Build a 2-volume object
+  // via the non-undoable programmatic primitive path.
+  QVERIFY(editor.addPrimitive(0, int(OWzx::Primitives::Type::Cone), 0, QVariantList{}, false));
+  editor.rebuildAndNotify();
+  QCOMPARE(project.objectVolumeCount(0), 2);
+  QCOMPARE(editor.synchronizeViewportContext(1 /*Part target (ViewportContextTarget::Part)*/,
+                                              0, 1, 0, 0),
+           int(EditorViewModel::ContextMenuFamily::ContextMenuAssemblePart));
+
+  // Multi selection: select both objects and hit one of them.
+  editor.selectObject(0);
+  editor.toggleObjectSelection(1);
+  QCOMPARE(editor.synchronizeViewportContext(1 /*Object target*/, 1, 0, 0, 0),
+           int(EditorViewModel::ContextMenuFamily::ContextMenuAssembleMulti));
+
+  // The prepare-canvas current-plate gate is skipped on the assemble canvas:
+  // object 1 (single volume) sits on plate 0 while plate 1 is current -- the
+  // hit still resolves to the assemble OBJECT family. A fresh single
+  // selection first (the multi leg left both objects selected and the hit on
+  // a selected object keeps the multi set, which is the upstream multi menu
+  // routing).
+  editor.selectObject(1);
+  QVERIFY(editor.addPlate());
+  QVERIFY(editor.setCurrentPlateIndex(1));
+  QCOMPARE(editor.synchronizeViewportContext(1 /*Object target*/, 1, 0, 0, 1),
+           int(EditorViewModel::ContextMenuFamily::ContextMenuAssembleObject));
+
+  // The prepare canvas still enforces the gate: the same hit on canvas 0
+  // resolves nothing (object 1 is not on the current plate).
+  editor.setActiveCanvasType(0);
+  QCOMPARE(editor.synchronizeViewportContext(1 /*Object target*/, 1, 0, 0, 1),
+           int(EditorViewModel::ContextMenuFamily::ContextMenuNone));
+}
+
+void ViewportContextMenuTests::assembleHiddenKeySyncParsesAndGatesByCanvas()
+{
+  // The sync contract of editorVm.assembleHiddenVolumeKeys -> renderer pair
+  // set, exercised without an RHI device through the pure statics the sync
+  // and the assemble pass share (RhiViewport::assembleHiddenPairsFromKeys /
+  // assembleBatchShouldTint).
+  QVariantList keys;
+  {
+    QVariantList pair0;
+    pair0 << 2 << 1;
+    QVariantList pair1;
+    pair1 << 2 << 3;
+    keys.append(QVariant(pair0));
+    keys.append(QVariant(pair1));
+  }
+  const QSet<QPair<int, int>> pairs = RhiViewport::assembleHiddenPairsFromKeys(keys);
+  QCOMPARE(pairs.size(), 2);
+  QVERIFY(pairs.contains({2, 1}));
+  QVERIFY(pairs.contains({2, 3}));
+  // Malformed entries are dropped, never crash the sync.
+  QVariantList broken;
+  broken << QVariant(QVariantList{5}) << QVariant(QStringLiteral("junk")) << keys.at(0);
+  QCOMPARE(RhiViewport::assembleHiddenPairsFromKeys(broken).size(), 1);
+
+  // Canvas gating: the tint applies ONLY on CanvasAssembleView.
+  QVERIFY(RhiViewport::assembleBatchShouldTint(pairs, RhiViewport::CanvasAssembleView, 2, 1));
+  QVERIFY(RhiViewport::assembleBatchShouldTint(pairs, RhiViewport::CanvasAssembleView, 2, 3));
+  QVERIFY(!RhiViewport::assembleBatchShouldTint(pairs, RhiViewport::CanvasAssembleView, 2, 2));
+  QVERIFY(!RhiViewport::assembleBatchShouldTint(pairs, RhiViewport::CanvasAssembleView, -1, 1));
+  for (const int canvas : {RhiViewport::CanvasView3D, RhiViewport::CanvasPreview}) {
+    QVERIFY2(!RhiViewport::assembleBatchShouldTint(pairs, canvas, 2, 1),
+             "Prepare/Preview canvases must never read the assemble hidden set");
+  }
+
+  // The viewport property retains the list (the QML binding writes here).
+  RhiViewport viewport;
+  viewport.setCanvasType(RhiViewport::CanvasAssembleView);
+  viewport.setAssembleHiddenVolumeKeys(keys);
+  QCOMPARE(viewport.assembleHiddenVolumeKeys().size(), 2);
+}
+
 #include "ViewportContextMenuTests.moc"

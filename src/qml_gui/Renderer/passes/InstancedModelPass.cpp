@@ -121,6 +121,11 @@ QRhiVertexInputLayout instancedModelVertexInputLayout(quint32 instanceStride)
   return inputLayout;
 }
 
+// 5.2 batch 3: upstream MODEL_HIDDEN_COL (3DScene.cpp:199) -- hidden assemble
+// volumes render as this near-invisible dark translucent color rather than
+// being culled, so they stay pickable and the Show label stays reachable.
+constexpr float kAssembleHiddenColor[4] = {0.0f, 0.0f, 0.0f, 0.3f};
+
 void resolveBatchColor(const OWzx::SceneBatchSnapshot &snapBatch,
                        const QList<QVector4D> &extruderColors,
                        float &outR, float &outG, float &outB, float &outA)
@@ -490,6 +495,19 @@ bool RhiViewportRenderer::prepareInstancedModelFrame(QRhiResourceUpdateBatch *up
 
     float r = 0.8f, g = 0.8f, bcol = 0.8f, a = 1.0f;
     resolveBatchColor(b, m_extrudersColorsParsed, r, g, bcol, a);
+    // 5.2 batch 3 (upstream GLCanvas3D.cpp:3107-3117 + 3DScene.cpp:199/405):
+    // hidden assemble volumes render with MODEL_HIDDEN_COL {0,0,0,0.3} --
+    // near-invisible dark translucent, NOT culled, so they stay reachable
+    // for the Show label (upstream hidden volumes remain pickable; the
+    // picking pass ignores GLVolume::visible). Strictly gated to the
+    // assemble canvas: Prepare/Preview never read the hidden set.
+    if (RhiViewport::assembleBatchShouldTint(m_assembleHiddenPairs, m_canvasType,
+                                             b.sourceObjectIndex, b.volumeIndex)) {
+      r = kAssembleHiddenColor[0];
+      g = kAssembleHiddenColor[1];
+      bcol = kAssembleHiddenColor[2];
+      a = kAssembleHiddenColor[3];
+    }
     const bool translucent = (a < 0.999f);
     if (!translucent) {
       InstancedDrawGroup shadowStub;

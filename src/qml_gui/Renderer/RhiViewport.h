@@ -128,6 +128,13 @@ class RhiViewport : public QQuickRhiItem
   // gizmo drags reflect in the live CanvasAssembleView render (v4.8 tech debt).
   Q_PROPERTY(QVariantList assembleRotations READ assembleRotations WRITE setAssembleRotations)
   Q_PROPERTY(QVariantList assembleScales READ assembleScales WRITE setAssembleScales)
+  // 5.2 batch 3: the assemble-canvas hidden volume set from
+  // editorVm.assembleHiddenVolumeKeys (compact [sourceObjectIndex,
+  // volumeIndex] pairs). Render-only: the assemble pass dims hidden batches
+  // with the upstream MODEL_HIDDEN_COL tint (GLCanvas3D.cpp:3107-3117 /
+  // 3DScene.cpp:199); Prepare/Preview ignore the list entirely.
+  Q_PROPERTY(QVariantList assembleHiddenVolumeKeys READ assembleHiddenVolumeKeys
+             WRITE setAssembleHiddenVolumeKeys)
   Q_PROPERTY(int selectedSourceObjectIndex READ selectedSourceObjectIndex WRITE setSelectedSourceObjectIndex)
   // P15.11 (MULTICENTER): ALL selected source object indices (upstream
   // Selection::get_bounding_box() unions every selected volume's bounds). The
@@ -574,6 +581,19 @@ public:
   void setAssembleRotations(const QVariantList &value);
   QVariantList assembleScales() const { return m_assembleScales; }
   void setAssembleScales(const QVariantList &value);
+  // 5.2 batch 3: hidden assemble volume keys (see the Q_PROPERTY above).
+  QVariantList assembleHiddenVolumeKeys() const { return m_assembleHiddenVolumeKeys; }
+  void setAssembleHiddenVolumeKeys(const QVariantList &value);
+  // Pure parse of the compact [sourceObjectIndex, volumeIndex] key pairs
+  // into the renderer's hidden set. Static so the sync contract is unit
+  // testable without an RHI device (ViewportContextMenuTests).
+  static QSet<QPair<int, int>> assembleHiddenPairsFromKeys(const QVariantList &keys);
+  // Pure canvas gating for the hidden tint: true only on the assemble canvas
+  // (Prepare/Preview are never tinted) for a hidden (sourceObjectIndex,
+  // volumeIndex) batch.
+  static bool assembleBatchShouldTint(const QSet<QPair<int, int>> &hiddenPairs,
+                                      int canvasType, int sourceObjectIndex,
+                                      int volumeIndex);
   int selectedSourceObjectIndex() const { return m_selectedSourceObjectIndex; }
   void setSelectedSourceObjectIndex(int value);
   // P15.11 (MULTICENTER): full multi-selection list (see the Q_PROPERTY above).
@@ -1299,6 +1319,9 @@ private:
   // Phase 141 (DEBT-04): parallel rotation/scale lists.
   QVariantList m_assembleRotations;
   QVariantList m_assembleScales;
+  // 5.2 batch 3: hidden assemble volume keys ([sourceObjectIndex,
+  // volumeIndex] pair lists; consumed in synchronize()).
+  QVariantList m_assembleHiddenVolumeKeys;
   int m_selectedSourceObjectIndex = -1;
   // P15.11 (MULTICENTER): all selected source object indices (see the Q_PROPERTY).
   QVariantList m_selectedSourceObjectIndices;

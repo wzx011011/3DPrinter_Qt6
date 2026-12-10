@@ -295,6 +295,7 @@ endif()
         src/core/viewmodels/editor/EditorPaintAndMeasure.cpp
         src/core/viewmodels/editor/EditorSceneSelection.cpp
         src/core/viewmodels/editor/EditorObjectActions.cpp
+        src/core/viewmodels/editor/EditorAssembleActions.cpp
         src/core/viewmodels/editor/EditorCloneActions.cpp
         src/core/viewmodels/editor/EditorPlateCoordinator.cpp
         src/core/viewmodels/editor/EditorAlignCommands.cpp

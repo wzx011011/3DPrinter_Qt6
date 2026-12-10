@@ -383,12 +383,25 @@ int EditorViewModel::synchronizeViewportContext(int targetKind,
 
   if (target == ViewportContextTarget::Object || target == ViewportContextTarget::Part) {
     const int currentPlate = projectService_->currentPlateIndex();
-    if (sourceObjectIndex < 0 || sourceObjectIndex >= projectService_->modelCount()
-        || projectService_->plateIndexForObject(sourceObjectIndex) != currentPlate
-        || instanceIndex < 0
-        || instanceIndex >= projectService_->objectInstanceCount(sourceObjectIndex)) {
+    // 5.2 batch 3 (upstream Plater.cpp:14245-14256): on the assemble canvas
+    // the same hit predicates route into the three assemble menu families,
+    // and the prepare-canvas current-plate membership gate is SKIPPED --
+    // assemble view renders the whole scene, not just the current plate.
+    const bool assembleCanvas = m_activeCanvasType == 2;
+    if (!assembleCanvas
+        && (sourceObjectIndex < 0 || sourceObjectIndex >= projectService_->modelCount()
+            || projectService_->plateIndexForObject(sourceObjectIndex) != currentPlate
+            || instanceIndex < 0
+            || instanceIndex >= projectService_->objectInstanceCount(sourceObjectIndex))) {
       // S1: clearContextState() touched the context probes -- selection
       // cluster.
+      emitSelectionClusterChanged();
+      return int(m_contextMenuFamily);
+    }
+    if (assembleCanvas
+        && (sourceObjectIndex < 0 || sourceObjectIndex >= projectService_->modelCount()
+            || instanceIndex < 0
+            || instanceIndex >= projectService_->objectInstanceCount(sourceObjectIndex))) {
       emitSelectionClusterChanged();
       return int(m_contextMenuFamily);
     }
@@ -424,24 +437,37 @@ int EditorViewModel::synchronizeViewportContext(int targetKind,
       m_selectedVolumeIndices.insert(volumeIndex);
       m_selectedVolumeIndex = volumeIndex;
       m_contextVolumeIndex = volumeIndex;
-      switch (projectService_->objectVolumeType(sourceObjectIndex, volumeIndex)) {
-      case int(ProjectVolumeType::TextEmboss):
-        m_contextMenuFamily = ContextMenuText;
-        break;
-      case int(ProjectVolumeType::SvgEmboss):
-        m_contextMenuFamily = ContextMenuSvg;
-        break;
-      default:
-        m_contextMenuFamily = projectService_->objectVolumeCount(sourceObjectIndex) > 1
-            ? ContextMenuPart : ContextMenuObject;
-        break;
+      if (assembleCanvas) {
+        // Upstream routes every assemble part hit to assemble_part_menu
+        // (no Text/SVG special menus on this canvas, Plater.cpp:14252-14254).
+        m_contextMenuFamily = ContextMenuAssemblePart;
+      } else {
+        switch (projectService_->objectVolumeType(sourceObjectIndex, volumeIndex)) {
+        case int(ProjectVolumeType::TextEmboss):
+          m_contextMenuFamily = ContextMenuText;
+          break;
+        case int(ProjectVolumeType::SvgEmboss):
+          m_contextMenuFamily = ContextMenuSvg;
+          break;
+        default:
+          m_contextMenuFamily = projectService_->objectVolumeCount(sourceObjectIndex) > 1
+              ? ContextMenuPart : ContextMenuObject;
+          break;
+        }
       }
     } else {
       m_selectedVolumeObjectSourceIndex = -1;
       m_selectedVolumeIndices.clear();
       m_selectedVolumeIndex = -1;
-      m_contextMenuFamily = m_selectedSourceIndices.size() > 1
-          ? ContextMenuMulti : ContextMenuObject;
+      if (assembleCanvas) {
+        // Upstream: single full instance/object -> assemble_object_menu,
+        // everything else (multi selection) -> assemble_multi_selection_menu.
+        m_contextMenuFamily = m_selectedSourceIndices.size() > 1
+            ? ContextMenuAssembleMulti : ContextMenuAssembleObject;
+      } else {
+        m_contextMenuFamily = m_selectedSourceIndices.size() > 1
+            ? ContextMenuMulti : ContextMenuObject;
+      }
     }
   } else if (target == ViewportContextTarget::Plate) {
     if (plateIndex < 0 || plateIndex >= projectService_->plateCount()

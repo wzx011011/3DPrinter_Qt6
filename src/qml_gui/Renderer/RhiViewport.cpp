@@ -747,6 +747,43 @@ void RhiViewport::setAssembleScales(const QVariantList &value)
   update();
 }
 
+// 5.2 batch 3: hidden assemble volume keys. update() triggers
+// synchronize() so the renderer rebuilds its hidden-pair set and the next
+// assemble frame tints the newly hidden batches.
+void RhiViewport::setAssembleHiddenVolumeKeys(const QVariantList &value)
+{
+  if (m_assembleHiddenVolumeKeys == value)
+    return;
+  m_assembleHiddenVolumeKeys = value;
+  update();
+}
+
+QSet<QPair<int, int>> RhiViewport::assembleHiddenPairsFromKeys(const QVariantList &keys)
+{
+  QSet<QPair<int, int>> pairs;
+  pairs.reserve(keys.size());
+  for (const QVariant &entry : keys) {
+    const QVariantList pair = entry.toList();
+    if (pair.size() != 2)
+      continue;
+    pairs.insert({pair.at(0).toInt(), pair.at(1).toInt()});
+  }
+  return pairs;
+}
+
+bool RhiViewport::assembleBatchShouldTint(const QSet<QPair<int, int>> &hiddenPairs,
+                                          int canvasType, int sourceObjectIndex,
+                                          int volumeIndex)
+{
+  // Upstream set_selected_visible only mutates the CanvasAssembleView render
+  // state (GLCanvas3D.cpp:3107-3117); Prepare/Preview canvases are untouched.
+  if (canvasType != CanvasAssembleView)
+    return false;
+  if (sourceObjectIndex < 0 || volumeIndex < 0)
+    return false;
+  return hiddenPairs.contains({sourceObjectIndex, volumeIndex});
+}
+
 void RhiViewport::setSelectedSourceObjectIndex(int value)
 {
   if (m_selectedSourceObjectIndex == value)
