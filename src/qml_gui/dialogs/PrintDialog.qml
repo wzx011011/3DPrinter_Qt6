@@ -18,6 +18,7 @@ import OWzx
 // copied.
 CxDialog {
     id: root
+    objectName: "printDialogHarness"
     required property var editorVm
     property var monitorVm: null  // v2.5 DEV-05: device list / send path
     // G-03: true while an on-demand slice requested from this dialog is in

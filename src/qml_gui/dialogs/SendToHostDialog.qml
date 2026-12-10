@@ -36,7 +36,10 @@ CxDialog {
     // device-channel dialog as the fallback.
     property var deviceDialog: null
 
-    readonly property var hostConfig: configVm ? configVm.currentPrinterHostConfig() : null
+    // Set on every open (onOpenedHydrate): currentPrinterHostConfig() is a
+    // plain invokable with no notify, so a creation-time binding would cache
+    // whatever preset was selected when the shell loaded.
+    property var hostConfig: null
     readonly property var hostCaps: (typeof Backend !== "undefined" && Backend && hostConfig)
         ? Backend.printHostCapabilities(hostConfig.host_type) : null
     readonly property bool isRepetier: hostConfig ? hostConfig.host_type === "repetier" : false
@@ -49,14 +52,18 @@ CxDialog {
     property string saveError: ""
 
     function defaultFileName() {
-        const stem = editorVm && editorVm.projectName && editorVm.projectName.length > 0
-            ? editorVm.projectName : "plate"
-        return stem + ".gcode"
+        if (editorVm && typeof editorVm.defaultExportGCodeFileName === "function") {
+            const name = editorVm.defaultExportGCodeFileName()
+            if (name.length > 0)
+                return name
+        }
+        return "plate.gcode"
     }
 
     function onOpenedHydrate() {
         saveError = ""
         groupModel = [qsTr("Default")]
+        hostConfig = configVm ? configVm.currentPrinterHostConfig() : null
         const prefix = typeof Backend !== "undefined" && Backend
             ? Backend.recentUploadPathPrefix() : ""
         const name = defaultFileName()
@@ -91,7 +98,10 @@ CxDialog {
         Backend.setRecentUploadPathPrefix(prefix)
         Backend.setOpenDeviceTabPostUpload(deviceTabCheck.checked)
         const uploadPath = prefix + name
-        Backend.printHostEnqueue({
+        // sourcePath stays empty: Backend.printHostEnqueue resolves the
+        // local sliced file in C++ (temp export of the sliced plate or the
+        // last slice output) -- zero source-resolution logic in QML.
+        const jobId = Backend.printHostEnqueue({
             "hostType": hostConfig.host_type,
             "hostUrl": hostConfig.print_host,
             "apiKey": hostConfig.printhost_apikey,
@@ -99,7 +109,7 @@ CxDialog {
             "password": hostConfig.printhost_password,
             "caFile": hostConfig.printhost_cafile,
             "port": hostConfig.printhost_port,
-            "sourcePath": path,
+            "sourcePath": "",
             "uploadPath": uploadPath,
             "group": groupRow.visible ? groupCombo.currentText : "",
             "postAction": postAction,
@@ -108,11 +118,25 @@ CxDialog {
             "removeSource": false,
             "switchToDeviceTab": deviceTabCheck.checked
         })
+        if (jobId < 0) {
+            // The refusal arrived through onPrintHostJobFailed(-1) below
+            // (a direct connection, so saveError is already set); the
+            // fallback keeps the message honest if it ever raced.
+            if (root.saveError.length === 0)
+                root.saveError = qsTr("上传失败，请先切片后再试。")
+            return // keep the dialog open: the user can slice and retry
+        }
         root.close()
     }
 
     Connections {
         target: typeof Backend !== "undefined" ? Backend : null
+        function onPrintHostJobFailed(id, message) {
+            // The pre-enqueue refusals carry id -1 (unknown host type, no
+            // sliced file): surface the reason on the dialog.
+            if (id === -1)
+                root.saveError = message
+        }
         function onPrintHostGroupsFetched(groups, error) {
             if (error !== "") {
                 root.saveError = error

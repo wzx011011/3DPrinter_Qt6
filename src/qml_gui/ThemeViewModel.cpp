@@ -678,8 +678,38 @@ int BackendContext::printHostEnqueue(const QVariantMap &jobSpec)
   job.upload.use3mf = jobSpec.value(QStringLiteral("use3mf")).toBool();
   job.upload.removeSource = jobSpec.value(QStringLiteral("removeSource")).toBool();
   job.upload.switchToDeviceTab = jobSpec.value(QStringLiteral("switchToDeviceTab")).toBool();
-  if (job.upload.sourcePath.isEmpty()
-      || !QFileInfo::exists(job.upload.sourcePath)) {
+  if (job.upload.sourcePath.isEmpty()) {
+    // 5.2 batch B fix (coordinator review): the SendToHostDialog sends only
+    // the REMOTE upload path -- the local sliced file resolves here in C++
+    // (mirroring upstream Plater::send_gcode_legacy: export the active
+    // plate to a temp file cleaned up with the job, or reuse the last
+    // slice output). Explicit sourcePath callers keep their behavior.
+    if (editorViewModel_ && editorViewModel_->canExportGCode()) {
+      const QString tempPath = QDir::tempPath()
+          + QStringLiteral("/owzx-sendhost-%1.gcode")
+                .arg(QUuid::createUuid().toString(QUuid::Id128));
+      if (editorViewModel_->exportPlateGCodeToPath(
+              editorViewModel_->currentPlateIndex(), tempPath)
+          && QFileInfo::exists(tempPath)) {
+        job.upload.sourcePath = tempPath;
+        job.upload.removeSource = true;
+      }
+    }
+    if (job.upload.sourcePath.isEmpty()) {
+      const QString lastGcode =
+          editorViewModel_ ? editorViewModel_->lastGcodePath() : QString();
+      if (!lastGcode.isEmpty() && QFileInfo::exists(lastGcode)) {
+        job.upload.sourcePath = lastGcode;
+        job.upload.removeSource = false;
+      }
+    }
+    if (job.upload.sourcePath.isEmpty()) {
+      emit printHostJobFailed(
+          -1, tr("No sliced G-code is available to upload. Please slice the "
+                 "plate first."));
+      return -1;
+    }
+  } else if (!QFileInfo::exists(job.upload.sourcePath)) {
     emit printHostJobFailed(-1, tr("Upload source file is missing: %1")
                                     .arg(job.upload.sourcePath));
     return -1;

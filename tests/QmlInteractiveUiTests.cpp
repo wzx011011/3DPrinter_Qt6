@@ -281,6 +281,11 @@ private slots:
   void refreshProviderRealClientIntegration();
   void printhostPortPersistedFromRoster();
   void queueDialogJobStates();
+  // 5.2 batch B review fix: the full D2 user flow in the real window --
+  // sliced plate -> SendToHostDialog -> temp G-code export -> multipart
+  // upload against the stub; the unsliced refusal keeps the dialog open;
+  // a host-less preset routes openPrintDialog back to the device channel.
+  void sendToHostDialogDispatchesAndUploadsSlicedPlate();
   void newProjectPresetGuardFlow();
   void saveAsBatchRollbackOnSecondTierFailure();
   void newProjectPresetRememberReplay();
@@ -5349,9 +5354,14 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
   const int objectsBefore = editor->property("modelCount").toInt();
   QVERIFY(objectsBefore >= 1);
   // Discard via the dialog helper: value reverts AND new project executes.
+  // The dirty star arms once a save/newProject baseline exists (earlier
+  // slots), so force the project stage to proceed and reset to "ask" right
+  // after -- the preset stage still opens the dialog in both modes.
+  backend_->setDirtyProjectChoice(2);
   QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
   QTest::qWait(200);
   QCoreApplication::processEvents();
+  backend_->setDirtyProjectChoice(0);
   QVERIFY2(dlg->property("visible").toBool(), "preset guard must appear (project stage already passed)");
   QVERIFY(QMetaObject::invokeMethod(dlg, "discardPresets"));
   QCoreApplication::processEvents();
@@ -5375,16 +5385,37 @@ void QmlInteractiveUiTests::newProjectPresetGuardFlow()
     QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
     QTest::qWait(200);
     QCoreApplication::processEvents();
-    // Find and click the project dialog Save button (text 保存).
-    bool clickedSave = false;
+    // Find and click the PROJECT dialog's Save entry. Several guard dialogs
+    // can carry a visible 保存 button at the double-dirty stage and
+    // findChildren order is not stable across Main re-instantiations, so
+    // confirm the project-stage dialog (the unsaved-changes prompt) is up
+    // and drive the same handler the button invokes (startGuardSave) --
+    // the same direct-handler pattern this slot already uses for
+    // reject()/discardPresets().
+    QObject *projectGuardDialog = nullptr;
     for (QObject *c : root->findChildren<QObject *>())
     {
       if (!c->property("visible").toBool())
         continue;
-      if (c->property("text").toString() == QStringLiteral("保存"))
-      { clickedSave = QMetaObject::invokeMethod(c, "clicked"); break; }
+      bool hasPrompt = false;
+      for (QObject *child : c->findChildren<QObject *>())
+      {
+        if (child->property("text").toString()
+                .contains(QStringLiteral("未保存的更改")))
+        {
+          hasPrompt = true;
+          break;
+        }
+      }
+      if (hasPrompt)
+      {
+        projectGuardDialog = c;
+        break;
+      }
     }
-    QVERIFY2(clickedSave, "project Save button must be clickable");
+    QVERIFY2(projectGuardDialog != nullptr,
+             "the project-stage guard dialog must be visible");
+    QVERIFY(QMetaObject::invokeMethod(root, "startGuardSave"));
     QTRY_VERIFY_WITH_TIMEOUT(saveSpy.count() >= 2, 30000);
     QTest::qWait(200);
     QCoreApplication::processEvents();
@@ -6321,16 +6352,26 @@ void QmlInteractiveUiTests::queueDialogJobStates()
   QVERIFY(badId > goodId);
   QTRY_COMPARE_WITH_TIMEOUT(failedSpy.count(), 1, 10000);
 
-  // The dialog rows show the settled states.
+  // The dialog rows show the settled states. Earlier slots may have left
+  // settled rows on the shared queue: target THIS slot's rows by name.
   QVariantList rows = backend->property("printHostJobs").value<QVariantList>();
-  QCOMPARE(rows.size(), 2);
-  QCOMPARE(rows.at(0).toMap().value(QStringLiteral("status")).toInt(), 5); // Completed
-  QCOMPARE(rows.at(1).toMap().value(QStringLiteral("status")).toInt(), 2); // Error
-  QVERIFY2(rows.at(1).toMap().value(QStringLiteral("error")).toString()
+  QVariantMap goodRow;
+  QVariantMap badRow;
+  for (const QVariant &entry : rows) {
+    const QString name = entry.toMap().value(QStringLiteral("filename")).toString();
+    if (name == QLatin1String("queue-good.gcode"))
+      goodRow = entry.toMap();
+    if (name == QLatin1String("queue-bad.gcode"))
+      badRow = entry.toMap();
+  }
+  QVERIFY2(!goodRow.isEmpty() && !badRow.isEmpty(), "this slot's rows must exist");
+  QCOMPARE(goodRow.value(QStringLiteral("status")).toInt(), 5); // Completed
+  QCOMPARE(badRow.value(QStringLiteral("status")).toInt(), 2);  // Error
+  QVERIFY2(badRow.value(QStringLiteral("error")).toString()
                .contains(QStringLiteral("HTTP 500")),
-           qPrintable(rows.at(1).toMap().value(QStringLiteral("error")).toString()));
-  QCOMPARE(rows.at(0).toMap().value(QStringLiteral("cancellable")).toBool(), false);
-  QCOMPARE(rows.at(1).toMap().value(QStringLiteral("cancellable")).toBool(), false);
+           qPrintable(badRow.value(QStringLiteral("error")).toString()));
+  QCOMPARE(goodRow.value(QStringLiteral("cancellable")).toBool(), false);
+  QCOMPARE(badRow.value(QStringLiteral("cancellable")).toBool(), false);
 
   // Job 3: an in-flight upload against a silent route (never answered) --
   // the row shows 上传中 with a working cancel button.
@@ -6345,10 +6386,16 @@ void QmlInteractiveUiTests::queueDialogJobStates()
       {QStringLiteral("sourcePath"), held},
       {QStringLiteral("uploadPath"), held},
       {QStringLiteral("switchToDeviceTab"), false}});
-  QTRY_COMPARE_WITH_TIMEOUT(backend->property("printHostJobs").value<QVariantList>().size(), 3, 5000);
-  rows = backend->property("printHostJobs").value<QVariantList>();
-  QCOMPARE(rows.at(2).toMap().value(QStringLiteral("status")).toInt(), 1); // Progress
-  QCOMPARE(rows.at(2).toMap().value(QStringLiteral("cancellable")).toBool(), true);
+  QTRY_COMPARE_WITH_TIMEOUT(backend->property("printHostJobs").value<QVariantList>().size(), rows.size() + 1, 5000);
+  const auto heldRowById = [&backend, heldId]() {
+    const QVariantList all = backend->property("printHostJobs").value<QVariantList>();
+    for (const QVariant &entry : all)
+      if (entry.toMap().value(QStringLiteral("id")).toInt() == heldId)
+        return entry.toMap();
+    return QVariantMap();
+  };
+  QCOMPARE(heldRowById().value(QStringLiteral("status")).toInt(), 1); // Progress
+  QCOMPARE(heldRowById().value(QStringLiteral("cancellable")).toBool(), true);
 
   {
     // The cancel button lives on the third row of the rendered list view.
@@ -6374,11 +6421,231 @@ void QmlInteractiveUiTests::queueDialogJobStates()
              qPrintable(QStringLiteral("queue dialog QML errors: %1")
                             .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
     QTRY_COMPARE_WITH_TIMEOUT(
-        backend->property("printHostJobs").value<QVariantList>().at(2)
-            .toMap().value(QStringLiteral("status")).toInt(), 4, 5000); // Cancelled
+        heldRowById().value(QStringLiteral("status")).toInt(), 4, 5000); // Cancelled
   }
 
   win.hide();
+}
+
+
+// 5.2 batch B review fix (coordinator review of dc58eab4): the full D2 user
+// flow in the real window. A user OctoPrint preset pointing at the loopback
+// stub dispatches openPrintDialog() to SendToHostDialog; uploading without
+// a slice refuses in place (dialog stays open, saveError set, zero
+// network); after a real slice the Upload-and-Print click exports the
+// plate to a temp file C++-side and the stub receives the pre-test GET then
+// the multipart POST (print=true, path=prints, file part
+// test_box.gcode with real G-code); the queue row carries the remote
+// target name and completes; the recent prefix persists; and a preset
+// without print_host routes openPrintDialog back to the device channel.
+void QmlInteractiveUiTests::sendToHostDialogDispatchesAndUploadsSlicedPlate()
+{
+  StubHttpServer stub;
+  QVERIFY(stub.start());
+  stub.routes.insert(QStringLiteral("GET /api/version"),
+                     StubHttpServer::Response{200, QByteArray("{\"api\": \"1.0\", \"text\": \"OctoPrint 1.9.3\"}")});
+  stub.routes.insert(QStringLiteral("POST /api/files/local"),
+                     StubHttpServer::Response{201, QByteArray("{}")});
+
+  QmlScriptErrorCapture scriptErrors;
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+  QObject *configVm = backend_->property("configViewModel").value<QObject *>();
+  QVERIFY(configVm != nullptr);
+  auto *presetSvc = qobject_cast<PresetService *>(backend_->presetService());
+  QVERIFY(presetSvc != nullptr);
+
+  // Scratch preset dir keeps the app library untouched; remember the
+  // recent-prefix setting for restoration.
+  const QString savedPresetDir = presetSvc->userPresetDir();
+  const QString scratchDir = QDir(tempDir_->path()).filePath(QStringLiteral("send host presets"));
+  QVERIFY(QDir().mkpath(scratchDir));
+  presetSvc->setUserPresetDir(scratchDir);
+  const QString originalPreset = configVm->property("currentPrinterPreset").toString();
+  const QString savedPrefix = [this]() {
+    QString value;
+    QMetaObject::invokeMethod(backend_, "recentUploadPathPrefix",
+                              Q_RETURN_ARG(QString, value));
+    return value;
+  }();
+
+  // The PreparePage item: the only object carrying openPrintDialog().
+  QObject *preparePage = nullptr;
+  const std::function<void(QObject *)> findPrepare = [&](QObject *obj) {
+    if (preparePage)
+      return;
+    if (obj->metaObject()->indexOfMethod("openPrintDialog()") >= 0) {
+      preparePage = obj;
+      return;
+    }
+    for (QObject *child : obj->children())
+      findPrepare(child);
+  };
+  findPrepare(window);
+  QVERIFY2(preparePage != nullptr, "the shell must host the PreparePage item");
+  const auto sendDialog = [window]() -> QObject * {
+    return window->findChild<QObject *>(QStringLiteral("sendToHostDialogHarness"));
+  };
+  auto *printDialog = window->findChild<QObject *>(QStringLiteral("printDialogHarness"));
+
+  // Fresh project + the slice fixture (nothing sliced yet).
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  const QString modelPath = QDir(tempDir_->path()).filePath(QStringLiteral("发送 主机.stl"));
+  QVERIFY(QFile::copy(fixturePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
+                      modelPath));
+  QVERIFY(editor->loadFile(modelPath));
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
+  QVERIFY(!editor->property("canExportGCode").toBool());
+  QVERIFY(editor->property("lastGcodePath").toString().isEmpty());
+
+  // The user OctoPrint preset pointing at the stub; savePrinterHostConfig
+  // selects it.
+  const QVariantMap hostPreset{
+      {QStringLiteral("host_type"), QStringLiteral("octoprint")},
+      {QStringLiteral("print_host"), stub.baseUrl()},
+      {QStringLiteral("printhost_apikey"), QStringLiteral("send-key")}};
+  bool saved = false;
+  QVERIFY(QMetaObject::invokeMethod(configVm, "savePrinterHostConfig",
+                                    Q_RETURN_ARG(bool, saved),
+                                    Q_ARG(QString, QStringLiteral("SendHost Printer")),
+                                    Q_ARG(QVariantMap, hostPreset)));
+  QVERIFY(saved);
+
+  // ── Unsliced refusal: the D2 dispatch opens the send dialog, the Upload
+  // click refuses in place (dialog stays open, saveError set, no network).
+  QVERIFY(QMetaObject::invokeMethod(preparePage, "openPrintDialog"));
+  QTRY_VERIFY_WITH_TIMEOUT(sendDialog() && sendDialog()->property("visible").toBool(), 5000);
+  QVERIFY(!printDialog || !printDialog->property("visible").toBool());
+  QObject *pathField = sendDialog()->findChild<QObject *>(QStringLiteral("sendToHostPathField"));
+  QVERIFY2(pathField != nullptr, "the send dialog must expose its path field");
+  QVERIFY(pathField->setProperty("text", QStringLiteral("prints/test_box.gcode")));
+  QObject *uploadPrintButton =
+      window->findChild<QObject *>(QStringLiteral("sendToHostUploadPrintButton"));
+  QVERIFY2(uploadPrintButton != nullptr, "the Upload-and-Print button must render");
+  QMetaObject::invokeMethod(uploadPrintButton, "clicked");
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  QVERIFY2(sendDialog()->property("visible").toBool(),
+           "a refused upload must keep the dialog open");
+  QVERIFY2(!sendDialog()->property("saveError").toString().isEmpty(),
+           qPrintable(sendDialog()->property("saveError").toString()));
+  QVERIFY2(stub.requestPaths.isEmpty(),
+           "the unsliced refusal must not touch the network");
+
+  // ── Real slice, then the D2 upload flow.
+  auto *sliceService = qobject_cast<SliceService *>(
+      backend_->property("sliceService").value<QObject *>());
+  QVERIFY(sliceService != nullptr);
+  QHash<QString, QVariant> sliceCfg;
+  sliceCfg.insert(QStringLiteral("printable_height"), 250.0);
+  sliceCfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+  sliceService->setMergedPresetConfig(sliceCfg);
+  sliceService->setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  sliceService->startSlice(QStringLiteral("send host window"));
+  QTRY_VERIFY_WITH_TIMEOUT(editor->property("canExportGCode").toBool(), 180000);
+
+  // The shell landed on the preview after the slice; come back so the
+  // (possibly auto-hidden) prepare-side popup is reachable again.
+  const int tpPrepare = backend_->property("tpPrepare").toInt();
+  backend_->requestSelectTab(tpPrepare);
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  if (!(sendDialog() && sendDialog()->property("visible").toBool())) {
+    QVERIFY(QMetaObject::invokeMethod(preparePage, "openPrintDialog"));
+    QTRY_VERIFY_WITH_TIMEOUT(sendDialog() && sendDialog()->property("visible").toBool(), 5000);
+  }
+  QVERIFY(pathField->setProperty("text", QStringLiteral("prints/test_box.gcode")));
+
+  QSignalSpy finishedSpy(backend_, &BackendContext::printHostJobFinished);
+  QVERIFY(finishedSpy.isValid());
+  QMetaObject::invokeMethod(uploadPrintButton, "clicked");
+
+  // The queue row carries the REMOTE target name (the temp source name must
+  // not surface) and completes.
+  QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 30000);
+  QVariantList rows = backend_->property("printHostJobs").value<QVariantList>();
+  // Earlier slots may have left settled rows on the shared queue: the
+  // assertions target THIS slot's row by its remote target name.
+  QVariantMap jobRow;
+  for (const QVariant &entry : rows) {
+    if (entry.toMap().value(QStringLiteral("filename")).toString()
+        == QLatin1String("test_box.gcode")) {
+      jobRow = entry.toMap();
+    }
+  }
+  QVERIFY2(!jobRow.isEmpty(), "the uploaded job row must exist");
+  QCOMPARE(jobRow.value(QStringLiteral("status")).toInt(), 5); // Completed
+  QVERIFY(jobRow.value(QStringLiteral("error")).toString().isEmpty());
+
+  // The stub saw the upstream exchange: pre-test GET then the multipart
+  // POST with the dialog's fields and REAL sliced G-code content.
+  const int versionIdx = stub.requestPaths.indexOf(QStringLiteral("/api/version"));
+  const int postIdx = stub.requestPaths.indexOf(QStringLiteral("/api/files/local"));
+  QVERIFY2(versionIdx >= 0 && postIdx > versionIdx,
+           "the upload must pre-test before posting");
+  QVERIFY2(stub.requestHeads.at(postIdx).contains("X-Api-Key: send-key"),
+           "the POST carries the preset api key");
+  const QByteArray body = stub.requestBodies.at(postIdx);
+  QCOMPARE(multiPartFieldValue(body, "print"), QByteArray("true"));
+  QCOMPARE(multiPartFieldValue(body, "path"), QByteArray("prints"));
+  QVERIFY2(multiPartHasFilePart(body, "file", QStringLiteral("test_box.gcode")),
+           "the file part must carry the remote target name");
+  QVERIFY2(body.contains("G1") || body.contains(";"),
+           "the uploaded file must carry real sliced G-code content");
+
+  // The recent prefix persisted from the edited path.
+  QString prefixNow;
+  QVERIFY(QMetaObject::invokeMethod(backend_, "recentUploadPathPrefix",
+                                    Q_RETURN_ARG(QString, prefixNow)));
+  QCOMPARE(prefixNow, QStringLiteral("prints/"));
+
+  // ── Device channel intact: a preset without print_host routes the same
+  // openPrintDialog() entry to the local PrintDialog.
+  const QVariantMap noHostPreset{
+      {QStringLiteral("host_type"), QStringLiteral("octoprint")},
+      {QStringLiteral("print_host"), QString()}};
+  bool savedNoHost = false;
+  QVERIFY(QMetaObject::invokeMethod(configVm, "savePrinterHostConfig",
+                                    Q_RETURN_ARG(bool, savedNoHost),
+                                    Q_ARG(QString, QStringLiteral("NoHost Printer")),
+                                    Q_ARG(QVariantMap, noHostPreset)));
+  QVERIFY(savedNoHost);
+  QVERIFY(QMetaObject::invokeMethod(preparePage, "openPrintDialog"));
+  QTRY_VERIFY_WITH_TIMEOUT(printDialog && printDialog->property("visible").toBool(), 5000);
+  QVERIFY(!sendDialog()->property("visible").toBool());
+  if (printDialog)
+    QMetaObject::invokeMethod(printDialog, "close");
+  QCoreApplication::processEvents();
+
+  // Restore the shared state for later slots: leave a CLEAN project (this
+  // slot's sliced plate is dirty and would re-route the guard flow's first
+  // requestNewProject through the project stage), then reset the remembered
+  // dirty-project choice -- "proceed" would silently skip the guard dialogs
+  // newProjectPresetGuardFlow asserts on, so it goes back to "ask".
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  QCoreApplication::processEvents();
+  backend_->setDirtyProjectChoice(0);
+  // The preset selection restore MUST come before the dir restore: the
+  // scratch presets stay in the service's memory map even after the dir
+  // restore, so leaving one selected would poison later slots.
+  if (!originalPreset.isEmpty())
+    QMetaObject::invokeMethod(configVm, "setCurrentPrinterPreset",
+                              Q_ARG(QString, originalPreset));
+  if (!savedPrefix.isEmpty())
+    QMetaObject::invokeMethod(backend_, "setRecentUploadPathPrefix",
+                              Q_ARG(QString, savedPrefix));
+  presetSvc->setUserPresetDir(savedPresetDir);
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
 }
 
 #include "QmlInteractiveUiTests.moc"

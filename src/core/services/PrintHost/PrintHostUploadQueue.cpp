@@ -51,8 +51,12 @@ int PrintHostUploadQueue::enqueue(const PrintHostJob &job)
   record.id = m_nextId++;
   record.job = job;
   // The dialog row identity: the target file name and the host label
-  // (upstream PrintHostQueueDialog columns).
-  record.filename = QFileInfo(job.upload.sourcePath).fileName();
+  // (upstream PrintHostQueueDialog columns). The remote target name wins --
+  // a temp sliced source must not surface its temp name.
+  record.filename = QFileInfo(job.upload.uploadPath.isEmpty()
+                                  ? job.upload.sourcePath
+                                  : job.upload.uploadPath)
+                        .fileName();
   record.hostLabel = capabilities(job.hostType).displayLabel;
   const QFileInfo sourceInfo(job.upload.sourcePath);
   record.sizeBytes = sourceInfo.exists() ? sourceInfo.size() : qint64(0);
