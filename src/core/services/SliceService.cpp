@@ -344,8 +344,16 @@ SlicePlateJobOutput executePlateSliceJob(
     engineLock.unlock();
 
     if (job.buildPreviewPackage && !processorResult->moves.empty()) {
+      // Same resolved config the slice ran with -> printable_height for the
+      // upstream contained_in_bed toolpath check (BuildVolume::all_paths_inside).
+      double printableHeightMm = 0.0;
+      if (const Slic3r::ConfigOption *heightOption = config.option("printable_height"))
+        printableHeightMm = double(heightOption->getFloat());
+      OWzx::PreviewBedContext bed;
+      bed.polygonMm = job.configInputs.bedPoints;
+      bed.maxPrintHeightMm = printableHeightMm;
       out.previewPackage = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(
-          *processorResult, out.outputPath, job.packOptions);
+          *processorResult, out.outputPath, job.packOptions, bed);
       processorResult.reset();
     } else if (!processorResult->moves.empty()) {
       out.processorResult = std::move(processorResult);

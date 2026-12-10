@@ -383,7 +383,10 @@ QString PreviewViewModel::conflictMessage() const
     return {};
   const QString name1 = conflictObjectName1_.isEmpty() ? tr("擦拭塔") : conflictObjectName1_;
   const QString name2 = conflictObjectName2_.isEmpty() ? tr("模型") : conflictObjectName2_;
-  return tr("检测到打印冲突：%1 与 %2 在 Z=%3 mm（第 %4 层）处碰撞")
+  // Upstream facts + remediation hint in one string
+  // (GLCanvas3D.cpp:12370-12390: "... Please separate the conflicted
+  // objects farther (%s <-> %s).").
+  return tr("检测到打印冲突：%1 与 %2 在 Z=%3 mm（第 %4 层）处碰撞，请将冲突对象进一步分开")
       .arg(name1, name2)
       .arg(conflictHeightMm_, 0, 'f', 2)
       .arg(qMax(1, conflictLayer_ + 1));
@@ -395,6 +398,19 @@ void PreviewViewModel::jumpToConflictLayer()
     return;
   const int target = qBound(0, conflictLayer_ >= 0 ? conflictLayer_ : 0, layerCount_ - 1);
   setLayerRange(singleLayer_ ? target : 0, target);
+}
+
+// Upstream "Jump to" affordance (NotificationManager.cpp:2717-2762): the
+// notification callback switches to the Prepare tab and selects the two
+// conflicted ModelObjects. OWzx keeps the pure-VM contract: the banner
+// button calls this, the signal carries both names (name1 stays empty for
+// the wipe-tower case), and the page shell owns the tab switch + selection
+// resolution.
+void PreviewViewModel::locateConflict()
+{
+  if (!hasConflict_)
+    return;
+  emit conflictLocateRequested(conflictObjectName1_, conflictObjectName2_);
 }
 
 QString PreviewViewModel::currentTime() const
@@ -740,6 +756,9 @@ bool PreviewViewModel::applyPreviewPackage(
   conflictObjectName2_ = pkg->conflictInfo.objName2;
   conflictHeightMm_ = double(pkg->conflictInfo.heightMm);
   conflictLayer_ = pkg->conflictInfo.layer;
+  // Upstream GCodeViewer.cpp:1688 m_contained_in_bed -- computed off-thread
+  // in the package builder (empty bed shape keeps the default true).
+  toolpathsContainedInBed_ = pkg->toolpathsContainedInBed;
 
   buildRoleTimeBreakdown(pkg->roleTimeAccum);
   updateToolPositionData();
@@ -1818,6 +1837,7 @@ void PreviewViewModel::resetPreviewState()
   conflictObjectName2_.clear();
   conflictHeightMm_ = 0.0;
   conflictLayer_ = -1;
+  toolpathsContainedInBed_ = true;
   gcodeLineCount_ = 0;
   currentGcodeLine_ = 0;
   currentGcodeRowIndex_ = -1;

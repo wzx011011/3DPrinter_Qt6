@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QList>
 #include <QMap>
+#include <QPointF>
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
@@ -136,6 +137,17 @@ struct PreviewToolChangePos
 {
   int moveIndex = 0;
   int extruderId = 0;
+};
+
+// The build-volume snapshot the slice ran against, for the upstream
+// `contained_in_bed` toolpath check (BuildVolume::all_paths_inside,
+// BuildVolume.cpp:532; consumed by GCodeViewer.cpp:1688
+// m_contained_in_bed). Empty polygonMm keeps the check permissive
+// (contained = true, e.g. external G-code loads with no bed shape).
+struct PreviewBedContext
+{
+  QVector<QPointF> polygonMm;      // bed shape polygon (slic3r XY, mm)
+  double maxPrintHeightMm = 0.0;   // printable_height; 0 = unbounded (upstream m_max_print_height == 0)
 };
 
 struct PreviewConflictInfo
@@ -313,6 +325,11 @@ struct PreviewRenderPackage
 
   QList<TickCode> tickMarks;
   PreviewConflictInfo conflictInfo;
+  // Upstream GCodeViewer m_contained_in_bed (GCodeViewer.cpp:1688): true
+  // unless a valid extrusion move leaves the build volume. Feeds the
+  // PreviewViewModel banner gate (the outside error takes precedence over
+  // the conflict warning, GLCanvas3D.cpp:12314-12342).
+  bool toolpathsContainedInBed = true;
 
   // Pre-packed GCV1 payload built off-thread for the preferred view options
   // (populated lazily on demand when GPU instancing consumes segments directly).
@@ -359,7 +376,8 @@ public:
   static std::shared_ptr<PreviewRenderPackage> buildFromProcessorResult(
       const Slic3r::GCodeProcessorResult &result,
       const QString &gcodePath,
-      const PreviewPackOptions &packOptions = defaultPrepackOptions());
+      const PreviewPackOptions &packOptions = defaultPrepackOptions(),
+      const PreviewBedContext &bed = PreviewBedContext{});
 
   static std::shared_ptr<PreviewRenderPackage> buildFromGCodeFile(
       const QString &filePath,

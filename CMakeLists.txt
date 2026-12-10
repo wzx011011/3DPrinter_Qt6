@@ -1209,6 +1209,11 @@ if(BUILD_TESTING)
         tests/GizmoGeometryTests.cpp
         src/core/rendering/GizmoGeometry.cpp
         src/core/rendering/GizmoGeometry.h
+        # 5.2 batch B1: the cut-plane frame helper is header-only
+        # (CutPlaneFrame.h); the drag-contract test drives the real
+        # GizmoMath::rayToAxisT, so GizmoMath.cpp links here too.
+        src/core/rendering/GizmoMath.cpp
+        src/core/rendering/GizmoMath.h
     )
     target_include_directories(GizmoGeometryTests PRIVATE src)
     target_link_libraries(GizmoGeometryTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui)

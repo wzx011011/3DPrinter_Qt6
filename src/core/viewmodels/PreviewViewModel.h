@@ -115,6 +115,14 @@ class PreviewViewModel final : public QObject
   Q_PROPERTY(double conflictHeightMm READ conflictHeightMm NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(int conflictLayer READ conflictLayer NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QString conflictMessage READ conflictMessage NOTIFY statisticsAndLegendChanged)
+  /// Upstream GLCanvas3D.cpp:12314-12342 gates the conflict warning on
+  /// `has_data && is_contained_in_bed && conflict` -- when the toolpaths
+  /// already lie outside the build volume, the outside error takes
+  /// precedence and the conflict banner stays hidden. Computed off-thread in
+  /// PreviewGeometryBuilder from the sliced extrusion moves vs the bed shape
+  /// (upstream BuildVolume::all_paths_inside); stays true while no bed shape
+  /// is known (e.g. external G-code loads).
+  Q_PROPERTY(bool toolpathsContainedInBed READ toolpathsContainedInBed NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QStringList viewModes READ viewModes CONSTANT)
   Q_PROPERTY(int viewModeIndex READ viewModeIndex WRITE setViewModeIndex NOTIFY viewOptionsChanged)
   Q_PROPERTY(bool currentViewModeAvailable READ currentViewModeAvailable NOTIFY viewOptionsChanged)
@@ -325,7 +333,13 @@ public:
   double conflictHeightMm() const { return conflictHeightMm_; }
   int conflictLayer() const { return conflictLayer_; }
   QString conflictMessage() const;
+  bool toolpathsContainedInBed() const { return toolpathsContainedInBed_; }
   Q_INVOKABLE void jumpToConflictLayer();
+  /// Upstream NotificationManager.cpp:2717-2762 "Jump to" affordance: the
+  /// conflict banner's locate entry emits conflictLocateRequested(name1,
+  /// name2) so the page shell can select the conflicted objects in the
+  /// Prepare tab. No-op while no conflict is loaded.
+  Q_INVOKABLE void locateConflict();
   /// Per-role time breakdown aligned with upstream PrintEstimatedStatistics::roles_times.
   Q_INVOKABLE int roleTimeCount() const;
   Q_INVOKABLE QString roleTimeName(int i) const;
@@ -599,6 +613,10 @@ signals:
   void gcodeWindowChanged();
   void tickMarksChanged();
   void toolpathsExportChanged();
+  /// Fired by locateConflict(): the two conflicted object names (name1 empty
+  /// for the wipe-tower case). The page shell resolves them via
+  /// EditorViewModel::selectObjectsByNames and switches to the Prepare tab.
+  void conflictLocateRequested(const QString &name1, const QString &name2);
 
 private:
   void emitAllPreviewSignals();
@@ -678,6 +696,7 @@ private:
   QString conflictObjectName2_;
   double conflictHeightMm_ = 0.0;
   int conflictLayer_ = -1;
+  bool toolpathsContainedInBed_ = true;
   int gcodeLineCount_ = 0;
   int currentGcodeLine_ = 0;
   int currentGcodeRowIndex_ = -1;

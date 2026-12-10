@@ -21,6 +21,7 @@ class QTimer;
 #include <vector>
 
 #include "CameraController.h"
+#include "core/rendering/CutPlaneFrame.h"
 #include "core/rendering/ObjectPicking.h"
 #include "core/rendering/PrepareSceneData.h"
 #include "core/rendering/SceneRenderStore.h"
@@ -1220,6 +1221,11 @@ private:
   // Real cut-plane frame in scene coordinates (centre + normal) for the
   // connector placement intersection; false when nothing is selected.
   bool cutPlacementPlane(QVector3D &centerOut, QVector3D &normalOut) const;
+  // Single-source cut-plane frame (CutPlaneFrame.h) over the selected
+  // object's union batch bounds: center/normal/u/v/halfU/halfV shared by the
+  // placement plane, drag/pick axis, grabber tangents and quad center
+  // (cutPlaneCenter). False when nothing is selected or no batch matches.
+  bool cutPlaneFrameForSelection(OWzx::CutPlaneSceneFrame &frameOut) const;
   // Phase 120 (PAINT-01): emit paintPickRequested for the active paint gizmos
   // (GizmoSupportPaint / GizmoSeamPaint / GizmoMmuSegmentation). Mirrors
   // emitMeasurePickIfActive: stage-1 pick (pickSourceObjectAt) for the candidate

@@ -282,6 +282,11 @@ private slots:
   // Filament) with pure-render hide/show (D2); uniform-scale fix leg lives
   // in primitiveSizeDialogRealFlow.
   void assembleContextMenusAndPureRenderHideShow();
+  // 5.2 batch A1: the real-window conflict chain -- a real slice of two
+  // overlapping objects shows the inline banner, 定位冲突层 jumps the layer,
+  // and 定位对象 selects both conflicted objects and switches to Prepare
+  // (upstream NotificationManager Jump-to), with zero QML script errors.
+  void previewConflictBannerLocatesLayerAndObjects();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -4289,6 +4294,101 @@ void QmlInteractiveUiTests::assembleContextMenusAndPureRenderHideShow()
   QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentViewMode").toInt(), prepareMode, 5000);
   QCOMPARE(editor->property("modelCount").toInt(), 1);
   QCOMPARE(editor->assembleHiddenVolumeKeys().size(), 0);
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
+}
+
+// 5.2 batch A1 (upstream GLCanvas3D.cpp:12314-12390 conflict warning +
+// NotificationManager.cpp:2717-2762 Jump-to): a REAL slice of two overlapping
+// objects drives the inline banner in the live window; 定位冲突层 jumps the
+// layer rail to the conflict layer, and 定位对象 selects both conflicted
+// objects and switches the shell to the Prepare tab. Zero QML script errors.
+void QmlInteractiveUiTests::previewConflictBannerLocatesLayerAndObjects()
+{
+  QmlScriptErrorCapture scriptErrors;
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  auto *preview = qobject_cast<PreviewViewModel *>(backend_->property("previewViewModel").value<QObject *>());
+  QVERIFY(preview != nullptr);
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+
+  // Clean project, then a genuinely overlapping pair with distinct names:
+  // import one model, duplicate it in place (same instance offset -> the
+  // slicer must report the path collision), rename both.
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  const QString modelPath = QDir(tempDir_->path()).filePath(QStringLiteral("冲突 模型.stl"));
+  QVERIFY(QFile::copy(fixturePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
+                      modelPath));
+  QVERIFY(editor->loadFile(modelPath));
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
+  editor->selectObject(0);
+  editor->duplicateSelectedObjects();
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 2, 30000);
+  QVERIFY(editor->renameObject(0, QStringLiteral("PartA")));
+  QVERIFY(editor->renameObject(1, QStringLiteral("PartB")));
+  editor->rebuildAndNotify();
+  QCOMPARE(editor->sourceIndexForObjectName(QStringLiteral("PartA")), 0);
+  QCOMPARE(editor->sourceIndexForObjectName(QStringLiteral("PartB")), 1);
+
+  // Real slice through the backend's SliceService with the minimal printer
+  // config (the same recipe the C++ real-slice suites use -- the shell's
+  // preset store is not seeded in the harness, so requestSlice's
+  // pushSliceConfigToService would fail validation). The worker -> package
+  // -> VM -> shell routing stays fully real.
+  auto *sliceService = qobject_cast<SliceService *>(
+      backend_->property("sliceService").value<QObject *>());
+  QVERIFY(sliceService != nullptr);
+  QHash<QString, QVariant> sliceCfg;
+  sliceCfg.insert(QStringLiteral("printable_height"), 250.0);
+  sliceCfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+  sliceService->setMergedPresetConfig(sliceCfg);
+  sliceService->setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  sliceService->startSlice(QStringLiteral("conflict window"));
+  QTRY_VERIFY_WITH_TIMEOUT(preview->property("previewReady").toBool(), 180000);
+  QTRY_VERIFY_WITH_TIMEOUT(preview->property("hasConflict").toBool(), 30000);
+  QVERIFY2(preview->property("toolpathsContainedInBed").toBool(),
+           "on-bed toolpaths must keep the banner gate open");
+  QVERIFY(!preview->conflictObjectName1().isEmpty());
+  QVERIFY(!preview->conflictObjectName2().isEmpty());
+
+  // The shell lands on the preview after a slice; the inline banner with the
+  // three entries is visible there.
+  const int tpPreview = backend_->property("tpPreview").toInt();
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(), tpPreview, 8000);
+  auto *banner = qobject_cast<QQuickItem *>(window->findChild<QObject *>(QStringLiteral("conflictBanner")));
+  QVERIFY2(banner != nullptr, "the preview page must expose the conflict banner");
+  QTRY_VERIFY_WITH_TIMEOUT(banner->isVisible(), 8000);
+
+  // 定位冲突层: the layer rail jumps to the conflict layer.
+  const int conflictLayer = preview->property("conflictLayer").toInt();
+  QVERIFY(conflictLayer >= 0);
+  auto *layerButton = qobject_cast<QQuickItem *>(
+      window->findChild<QObject *>(QStringLiteral("locateConflictLayerButton")));
+  QVERIFY2(layerButton != nullptr && layerButton->isVisible(),
+           "the conflict banner must carry the layer-locate entry");
+  QVERIFY(clickItemCenter(window, layerButton));
+  QCOMPARE(preview->property("currentLayerMax").toInt(), conflictLayer);
+
+  // 定位对象: both conflicted objects selected in the shared editor VM and
+  // the shell switches to the Prepare tab (upstream TAB_ID_PREPARE jump).
+  auto *locateButton = qobject_cast<QQuickItem *>(
+      window->findChild<QObject *>(QStringLiteral("locateConflictObjectButton")));
+  QVERIFY2(locateButton != nullptr && locateButton->isVisible() && locateButton->isEnabled(),
+           "the conflict banner must carry the enabled object-locate entry");
+  QVERIFY(clickItemCenter(window, locateButton));
+  QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(),
+                            backend_->property("tp3DEditor").toInt(), 8000);
+  QCOMPARE(editor->property("selectedObjectCount").toInt(), 2);
+  // Primary = the first name the engine reported (order is engine-owned);
+  // both conflicted objects must be in the selection set.
+  const int primarySelected = editor->property("selectedSourceObjectIndex").toInt();
+  QVERIFY(primarySelected == 0 || primarySelected == 1);
 
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")

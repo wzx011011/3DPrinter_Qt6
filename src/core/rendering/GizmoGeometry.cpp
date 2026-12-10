@@ -1,5 +1,7 @@
 #include "GizmoGeometry.h"
 
+#include "core/rendering/CutPlaneFrame.h"
+
 #include <algorithm>
 #include <cmath>
 #include <QMatrix4x4>
@@ -181,11 +183,6 @@ namespace
     out.append({p[0], p[1], p[2], color[0], color[1], color[2], color[3]});
   }
 
-  inline float component(const QVector3D &v, int axis)
-  {
-    return axis == 0 ? v.x() : axis == 1 ? v.y() : v.z();
-  }
-
   static const float kCutFillColors[3][4] = {
       {1.0f, 0.3f, 0.3f, 0.30f},
       {0.3f, 1.0f, 0.3f, 0.30f},
@@ -198,26 +195,25 @@ namespace
                             float cutPosition,
                             float corners[4][3])
   {
-    const int axis = std::clamp(cutAxis, 0, 2);
-    const int a1 = (axis + 1) % 3;
-    const int a2 = (axis + 2) % 3;
-    float lo1 = component(boundsMin, a1);
-    float hi1 = component(boundsMax, a1);
-    float lo2 = component(boundsMin, a2);
-    float hi2 = component(boundsMax, a2);
-
-    const float e1 = (hi1 - lo1) * 0.05f;
-    const float e2 = (hi2 - lo2) * 0.05f;
-    lo1 -= e1;
-    hi1 += e1;
-    lo2 -= e2;
-    hi2 += e2;
-
+    // Single source of truth (CutPlaneFrame.h): the model-frame axis+position
+    // maps into the SCENE frame (model (x,y,z) renders as scene (x,z,-y)),
+    // so axis 2 (model Z, the default) draws a horizontal plane at
+    // scene Y = boundsCenter.y + cutPosition and axis 1 maps to scene -Z.
+    // The former per-slot writes pinned the model axis index onto a scene
+    // slot, which put the Y/Z previews on a vertical quad that never agreed
+    // with the real cut plane.
+    const OWzx::CutPlaneSceneFrame frame =
+        OWzx::cutPlaneSceneFrame(cutAxis, cutPosition, boundsMin, boundsMax);
     for (int i = 0; i < 4; ++i)
     {
-      corners[i][axis] = cutPosition;
-      corners[i][a1] = (i < 2) ? lo1 : hi1;
-      corners[i][a2] = (i % 2 == 0) ? lo2 : hi2;
+      const float uSign = (i < 2) ? -1.0f : 1.0f;
+      const float vSign = (i % 2 == 0) ? -1.0f : 1.0f;
+      const QVector3D p = frame.center
+                          + frame.u * (frame.halfU * uSign)
+                          + frame.v * (frame.halfV * vSign);
+      corners[i][0] = p.x();
+      corners[i][1] = p.y();
+      corners[i][2] = p.z();
     }
   }
 } // namespace

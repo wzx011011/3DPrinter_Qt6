@@ -458,9 +458,14 @@ Item {
             }
 
             // Floating top-center collision warning banner when engine reports a conflict.
+            // Upstream gate (GLCanvas3D.cpp:12314-12342): show only when the
+            // data is ready AND the toolpaths stay inside the build volume --
+            // the outside-bed error takes precedence over the conflict.
             Rectangle {
                 id: conflictBanner
+                objectName: "conflictBanner"
                 visible: root.hasPreviewData && root.previewVm && root.previewVm.hasConflict
+                         && root.previewVm.toolpathsContainedInBed
                 anchors.top: parent.top
                 anchors.topMargin: 10
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -489,9 +494,23 @@ Item {
                     }
 
                     CxButton {
+                        objectName: "locateConflictLayerButton"
                         text: qsTr("定位冲突层")
                         compact: true
                         onClicked: if (root.previewVm) root.previewVm.jumpToConflictLayer()
+                    }
+                    // Upstream NotificationManager.cpp:2717-2762 "Jump to":
+                    // select the conflicted objects and switch to the Prepare
+                    // tab. Enabled while either name resolves in the project
+                    // (the wipe-tower case keeps only name2 non-empty).
+                    CxButton {
+                        objectName: "locateConflictObjectButton"
+                        text: qsTr("定位对象")
+                        compact: true
+                        enabled: !!root.previewVm && !!root.editorVm
+                                 && (root.editorVm.sourceIndexForObjectName(root.previewVm.conflictObjectName1) >= 0
+                                     || root.editorVm.sourceIndexForObjectName(root.previewVm.conflictObjectName2) >= 0)
+                        onClicked: if (root.previewVm) root.previewVm.locateConflict()
                     }
                     CxButton {
                         objectName: "exportToolpathsObjButton"
@@ -500,6 +519,20 @@ Item {
                         enabled: !!root.previewVm && !!root.previewVm.canExportToolpathsObj && !root.previewVm.toolpathsExportRunning
                         onClicked: root.exportToolpathsObj()
                     }
+                }
+            }
+
+            // Jump-to-Prepare wiring (upstream NotificationManager.cpp:2717-2762):
+            // the locate entry selects every resolvable conflicted object in
+            // the shared EditorViewModel, then the shell switches to the
+            // Prepare tab (upstream switches to TAB_ID_PREPARE).
+            Connections {
+                target: root.previewVm
+                function onConflictLocateRequested(name1, name2) {
+                    if (!root.editorVm)
+                        return
+                    if (root.editorVm.selectObjectsByNames([name1, name2]))
+                        Backend.requestSelectTab(Backend.tp3DEditor)
                 }
             }
 

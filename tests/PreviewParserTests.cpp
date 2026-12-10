@@ -24,6 +24,7 @@
 
 #ifdef HAS_LIBSLIC3R
 #include <libslic3r/GCode/GCodeProcessor.hpp>
+#include <libslic3r/Model.hpp>
 #endif
 
 #include <QDir>
@@ -37,6 +38,7 @@
 #include "core/services/PreviewRenderPackage.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
+#include "core/viewmodels/EditorViewModel.h"
 #include "core/viewmodels/PreviewViewModel.h"
 
 #ifdef HAS_LIBSLIC3R
@@ -97,6 +99,12 @@ private slots:
   void test_multi_plate_switch_hits_preview_cache_without_text_reparse();
   void test_conflict_result_propagates_to_package_and_viewmodel();
   void test_conflict_layer_resolution_boundaries();
+  // 5.2 batch A1 close-out: the engine really produces the conflict result
+  // from real overlapping geometry (permanent closure of the stale
+  // "slice side must produce it first" premise), and the Jump-to-Prepare /
+  // contained-in-bed residuals.
+  void sliceConflictEndToEnd();
+  void conflictLocateResolvesBothObjects();
   void test_layer_time_and_cumulative_semantics();
   void test_playback_animation_behavior();
   void test_move_slider_and_stats_chart_sync_contract();
@@ -1610,6 +1618,286 @@ void PreviewParserTests::test_conflict_layer_resolution_boundaries()
   QCOMPARE(preview.conflictLayer(), 1);
   QVERIFY2(preview.conflictMessage().contains(QStringLiteral("2")),
            "conflict message must show the 1-based layer number");
+#endif
+}
+
+// 5.2 batch A1 real-slice close-out (upstream Print::process ->
+// ConflictChecker::find_inter_of_lines_in_diff_objs -> export_gcode hand-off
+// -> GCodeProcessorResult::conflict_result -> package -> VM): two genuinely
+// overlapping 20 mm cubes on one plate MUST produce a valid conflict with
+// both object names, a height inside the overlap Z range and a layer inside
+// the table -- plus the contained-in-bed verdict of the same package.
+// Negative control: two separated cubes slice clean (no conflict).
+void PreviewParserTests::sliceConflictEndToEnd()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Requires HAS_LIBSLIC3R");
+#else
+  ScopedAppIdentity identity(QStringLiteral("SliceConflictE2E"));
+
+  // One slice leg per project (fresh state); plain bool result + message so
+  // QTest macros never early-return from the lambda. A real model import is
+  // required (the slice dispatch keys on the project source path), then a
+  // 20 mm cube: arrange separates them for the negative leg, and the overlap
+  // leg parks the cube on the model's exact instance offset instead.
+  const auto sliceTwoCubes = [](bool overlap, QString *gcodePathOut,
+                                QString *errorOut) -> bool {
+    ProjectService project;
+    SliceService slice(&project);
+    PreviewViewModel preview(&project, &slice);
+    slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+    QHash<QString, QVariant> cfg;
+    cfg.insert(QStringLiteral("printable_height"), 250.0);
+    cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+    slice.setMergedPresetConfig(cfg);
+
+    QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+    const QString stlPath = QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR))
+                                .filePath(QStringLiteral(
+                                    "third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl"));
+    if (!project.loadFile(stlPath) && loadSpy.isEmpty())
+    {
+      *errorOut = QStringLiteral("loadFile did not start");
+      return false;
+    }
+    if (!loadSpy.wait(30000) && loadSpy.isEmpty())
+    {
+      *errorOut = QStringLiteral("loadFile did not finish");
+      return false;
+    }
+    if (!loadSpy.takeFirst().at(0).toBool())
+    {
+      *errorOut = QStringLiteral("loadFile failed");
+      return false;
+    }
+    if (project.addPrimitiveToPlate(0) < 0)
+    {
+      *errorOut = QStringLiteral("addPrimitiveToPlate failed");
+      return false;
+    }
+    project.arrangeObjects(5.0f, false, false, QStringLiteral("0,0,220,0,220,220,0,220"));
+    if (overlap)
+    {
+      // Park the cube on the model's world bbox corner -> their extrusion
+      // paths must collide (setObjectPosition writes the real ModelInstance;
+      // the GL frame round-trip x->x, z->y, -y->z is lossless).
+      const Slic3r::Model *setupModel = project.rawModel();
+      if (!setupModel || setupModel->objects.size() < 2
+          || setupModel->objects[0]->instances.empty()
+          || setupModel->objects[1]->instances.empty())
+      {
+        *errorOut = QStringLiteral("setup model missing objects");
+        return false;
+      }
+      const Slic3r::BoundingBoxf3 modelBox = setupModel->objects[0]->instance_bounding_box(0);
+      const Slic3r::BoundingBoxf3 cubeBox = setupModel->objects[1]->instance_bounding_box(0);
+      const Slic3r::Vec3d delta = modelBox.min - cubeBox.min;
+      const Slic3r::Vec3d cubeOffset = setupModel->objects[1]->instances.front()->get_offset()
+                                       + delta;
+      if (!project.setObjectPosition(1, float(cubeOffset.x()), float(cubeOffset.z()),
+                                     float(-cubeOffset.y())))
+      {
+        *errorOut = QStringLiteral("setObjectPosition failed");
+        return false;
+      }
+    }
+
+    QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+    QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+    slice.startSlice(QStringLiteral("conflict_e2e"));
+    QElapsedTimer guard;
+    guard.start();
+    while (finishedSpy.isEmpty() && failedSpy.isEmpty() && guard.elapsed() < 180000)
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 200);
+    if (!failedSpy.isEmpty() || finishedSpy.isEmpty())
+    {
+      *errorOut = QStringLiteral("slice did not finish: failed=%1 reason=%2")
+                      .arg(failedSpy.isEmpty() ? 0 : failedSpy.count())
+                      .arg(failedSpy.isEmpty() ? QString() : failedSpy.front().at(0).toString());
+      return false;
+    }
+    *gcodePathOut = slice.outputPath();
+    if (!preview.previewReady())
+    {
+      *errorOut = QStringLiteral("preview not ready after slice");
+      return false;
+    }
+    if (!overlap)
+    {
+      // Negative control: separated cubes slice clean.
+      if (preview.hasConflict())
+      {
+        *errorOut = QStringLiteral("separated cubes must not conflict: %1")
+                        .arg(preview.conflictMessage());
+        return false;
+      }
+      return true;
+    }
+    // Overlap leg: the engine must report the collision.
+    if (!preview.hasConflict())
+    {
+      *errorOut = QStringLiteral("overlapping cubes produced no conflict "
+                                 "(path=%1 moves=%2 layers=%3)")
+                      .arg(slice.outputPath())
+                      .arg(preview.moveCount())
+                      .arg(preview.layerCount());
+      return false;
+    }
+    if (preview.conflictObjectName1().isEmpty() || preview.conflictObjectName2().isEmpty())
+    {
+      *errorOut = QStringLiteral("conflict object names must be non-empty (%1 <-> %2)")
+                      .arg(preview.conflictObjectName1(), preview.conflictObjectName2());
+      return false;
+    }
+    // The engine reports the conflicting bucket's bottom Z (upstream
+    // conflictPrintZ = bottomZs[i]); a first-layer collision reports 0.
+    if (preview.conflictHeightMm() < 0.0 || preview.conflictHeightMm() >= 20.0)
+    {
+      *errorOut = QStringLiteral("conflict height %1 must be inside the 0..20 overlap Z range")
+                      .arg(preview.conflictHeightMm());
+      return false;
+    }
+    if (preview.conflictLayer() < 0 || preview.conflictLayer() >= preview.layerCount())
+    {
+      *errorOut = QStringLiteral("conflict layer %1 outside [0, %2)")
+                      .arg(preview.conflictLayer())
+                      .arg(preview.layerCount());
+      return false;
+    }
+    if (!preview.toolpathsContainedInBed())
+    {
+      *errorOut = QStringLiteral("fully on-bed toolpaths must report contained");
+      return false;
+    }
+    return true;
+  };
+
+  QString gcodePath;
+  QString error;
+  QVERIFY2(sliceTwoCubes(true, &gcodePath, &error),
+           qPrintable(QStringLiteral("overlap leg failed: %1").arg(error)));
+  if (!gcodePath.isEmpty() && QFileInfo::exists(gcodePath))
+    QFile::remove(gcodePath);
+
+  QVERIFY2(sliceTwoCubes(false, &gcodePath, &error),
+           qPrintable(QStringLiteral("separated leg failed: %1").arg(error)));
+  if (!gcodePath.isEmpty() && QFileInfo::exists(gcodePath))
+    QFile::remove(gcodePath);
+#endif
+}
+
+// 5.2 batch A1 (upstream NotificationManager.cpp:2717-2762 Jump-to +
+// GCodeViewer.cpp:1688 contained_in_bed): the locate entry carries BOTH
+// conflicted names, the EditorViewModel resolves exact names and selects the
+// whole resolved pair, and an outside-bed package drives
+// toolpathsContainedInBed == false through the view model (the banner gate).
+void PreviewParserTests::conflictLocateResolvesBothObjects()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Requires HAS_LIBSLIC3R");
+#else
+  using MoveVertex = Slic3r::GCodeProcessorResult::MoveVertex;
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  editor.rebuildAndNotify();
+  QVERIFY(editor.renameObject(0, QStringLiteral("PartA")));
+  QVERIFY(editor.renameObject(1, QStringLiteral("PartB")));
+  editor.rebuildAndNotify();
+
+  // Exact-name resolution: first exact match wins; unknown / empty -> -1.
+  QCOMPARE(editor.sourceIndexForObjectName(QStringLiteral("PartA")), 0);
+  QCOMPARE(editor.sourceIndexForObjectName(QStringLiteral("PartB")), 1);
+  QCOMPARE(editor.sourceIndexForObjectName(QStringLiteral("Missing")), -1);
+  QCOMPARE(editor.sourceIndexForObjectName(QString()), -1);
+
+  // Synthetic conflict package with the two real object names.
+  // GCodeProcessorResult is neither copyable nor movable (it owns a mutex),
+  // so the fixture refills an out-param in place.
+  const auto fillResult = [](Slic3r::GCodeProcessorResult &out, bool withConflict) {
+    MoveVertex m0;
+    m0.type = Slic3r::EMoveType::Extrude;
+    m0.extrusion_role = Slic3r::erExternalPerimeter;
+    m0.position = Slic3r::Vec3f(50.0f, 50.0f, 0.2f);
+    m0.print_z = 0.2f;
+    m0.delta_extruder = 1.0f;
+    m0.width = 0.45f;
+    m0.height = 0.2f;
+    m0.feedrate = 60.0f;
+    m0.layer_id = 0;
+    out.moves.push_back(m0);
+    if (withConflict)
+    {
+      out.conflict_result =
+          Slic3r::ConflictResult(QStringLiteral("PartA").toStdString(),
+                                 QStringLiteral("PartB").toStdString(), 0.2, nullptr, nullptr);
+      out.conflict_result->layer = 0;
+    }
+  };
+  Slic3r::GCodeProcessorResult result;
+  fillResult(result, /*withConflict=*/true);
+
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY(preview.loadFromProcessorResult(result, {}));
+  QVERIFY(preview.hasConflict());
+
+  // locateConflict() emits both names once, and is a no-op without conflict.
+  QSignalSpy locateSpy(&preview, &PreviewViewModel::conflictLocateRequested);
+  preview.locateConflict();
+  QCOMPARE(locateSpy.count(), 1);
+  const QList<QVariant> arguments = locateSpy.takeFirst();
+  QCOMPARE(arguments.at(0).toString(), QStringLiteral("PartA"));
+  QCOMPARE(arguments.at(1).toString(), QStringLiteral("PartB"));
+  preview.setLayerRange(0, 0); // any state; then a conflict-free reload below guards the no-op
+  {
+    Slic3r::GCodeProcessorResult clean;
+    fillResult(clean, /*withConflict=*/false);
+    QVERIFY(preview.loadFromProcessorResult(clean, {}));
+    QVERIFY(!preview.hasConflict());
+    QSignalSpy quietSpy(&preview, &PreviewViewModel::conflictLocateRequested);
+    preview.locateConflict();
+    QCOMPARE(quietSpy.count(), 0);
+  }
+
+  // Reload the conflicted package (the clean reload above reset it).
+  QVERIFY(preview.loadFromProcessorResult(result, {}));
+  QVERIFY(preview.hasConflict());
+
+  // selectObjectsByNames selects BOTH resolved objects (upstream selects the
+  // whole pair); partial resolution selects whichever resolves; nothing
+  // resolvable reports false and leaves the selection alone.
+  QVERIFY(editor.selectObjectsByNames({QStringLiteral("PartA"), QStringLiteral("PartB")}));
+  QCOMPARE(editor.selectedObjectCount(), 2);
+  QVERIFY(editor.selectObjectsByNames({QStringLiteral("Missing")}) == false);
+  QCOMPARE(editor.selectedObjectCount(), 2);
+  QVERIFY(editor.selectObjectsByNames({QStringLiteral("PartB"), QStringLiteral("Missing")}));
+  QCOMPARE(editor.selectedObjectCount(), 1);
+  QCOMPARE(editor.selectedSourceObjectIndex(), 1);
+  QVERIFY(editor.selectObjectsByNames({QString(), QStringLiteral("PartA")}));
+  QCOMPARE(editor.selectedObjectCount(), 1);
+  QCOMPARE(editor.selectedSourceObjectIndex(), 0);
+
+  // contained_in_bed verdicts flow package -> VM. Same moves, different bed:
+  // the 0..10 mm rect bed excludes the x=50 move; the 0..200 mm bed keeps it.
+  const OWzx::PreviewBedContext smallBed{{QPointF(0, 0), QPointF(10, 0), QPointF(10, 10), QPointF(0, 10)}, 250.0};
+  const OWzx::PreviewBedContext bigBed{{QPointF(0, 0), QPointF(200, 0), QPointF(200, 200), QPointF(0, 200)}, 250.0};
+  auto pkgSmall = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(result, {}, {}, smallBed);
+  auto pkgBig = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(result, {}, {}, bigBed);
+  QVERIFY(pkgSmall && pkgBig);
+  QCOMPARE(pkgSmall->toolpathsContainedInBed, false);
+  QCOMPARE(pkgBig->toolpathsContainedInBed, true);
+
+  const QString externalPath = QDir(QCoreApplication::applicationDirPath())
+                                   .filePath(QStringLiteral("conflict_outside_bed.gcode"));
+  QVERIFY(preview.applyPreparedExternalGcode(pkgSmall, externalPath));
+  QVERIFY(preview.hasConflict());
+  QCOMPARE(preview.toolpathsContainedInBed(), false);
+  QVERIFY(preview.applyPreparedExternalGcode(pkgBig, externalPath));
+  QVERIFY(preview.hasConflict());
+  QCOMPARE(preview.toolpathsContainedInBed(), true);
+  QFile::remove(externalPath);
 #endif
 }
 

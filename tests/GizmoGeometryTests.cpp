@@ -15,10 +15,13 @@
 #include <QtTest>
 #include <QDir>
 #include <QFile>
+#include <QMatrix4x4>
 #include <QVector>
 #include <QVector3D>
 
+#include "core/rendering/CutPlaneFrame.h"
 #include "core/rendering/GizmoGeometry.h"
+#include "core/rendering/GizmoMath.h"
 #include "core/rendering/GizmoVertex.h"
 
 #include <cmath>
@@ -82,6 +85,9 @@ private slots:
   // Cut plane + wipe tower
   void testCutPlaneGeometry();
   void testCutPlaneAxisColors();
+  void testCutPlaneFrameCenterRelativeOnArbitraryBounds();
+  void cutPlaneSceneFrameMatchesPlacementPlaneMath();
+  void cutPlaneDragMovesRealCutPlane();
   void testWipeTowerGeometry();
   void testWipeTowerRejectsInvalidDimensions();
 
@@ -450,10 +456,17 @@ void GizmoGeometryTests::testSidebarHintLocalAxisOrientation()
 // Cut plane + wipe tower
 // ===========================================================================
 
+// 5.2 batch B1 (cut-plane preview axis fix): the quad must draw the REAL
+// model->scene cut plane. Axis 2 (model Z, the default) is the horizontal
+// plane at scene Y = boundsCenterY + cutPosition spanning scene X & Z
+// (AXES-ROT: model (x,y,z) renders as scene (x,z,-y)). Bounds here keep the
+// scene center at (10, 0, 0), so the center-relative offset equals the
+// absolute scene coordinate and the literal lock "scene Y == cutPosition"
+// holds exactly.
 void GizmoGeometryTests::testCutPlaneGeometry()
 {
-  const QVector3D boundsMin(-10.f, -5.f, 0.f);
-  const QVector3D boundsMax(30.f, 15.f, 40.f);
+  const QVector3D boundsMin(-10.f, -10.f, -20.f);
+  const QVector3D boundsMax(30.f, 10.f, 20.f);
   const auto fill = GizmoGeometry::buildCutPlaneVertices(boundsMin, boundsMax, 2, 12.5f);
   const auto outline = GizmoGeometry::buildCutPlaneOutlineVertices(boundsMin, boundsMax, 2, 12.5f);
 
@@ -462,38 +475,41 @@ void GizmoGeometryTests::testCutPlaneGeometry()
 
   float minX = FLT_MAX;
   float maxX = -FLT_MAX;
-  float minY = FLT_MAX;
-  float maxY = -FLT_MAX;
+  float minZ = FLT_MAX;
+  float maxZ = -FLT_MAX;
   for (const auto &v : fill)
   {
-    QVERIFY2(approx(v.z, 12.5f), msgF("cut plane z should equal cutPosition, got %f", v.z, 0, 0));
+    QVERIFY2(approx(v.y, 12.5f), msgF("cut plane scene Y should equal cutPosition, got %f", v.y, 0, 0));
     QVERIFY2(approx(v.r, 0.3f) && approx(v.g, 0.3f) && approx(v.b, 1.0f),
              "Z cut plane fill should be blue");
     QVERIFY2(approx(v.a, 0.30f), msgF("cut plane fill alpha should be 0.30, got %f", v.a, 0, 0));
     minX = std::min(minX, v.x);
     maxX = std::max(maxX, v.x);
-    minY = std::min(minY, v.y);
-    maxY = std::max(maxY, v.y);
+    minZ = std::min(minZ, v.z);
+    maxZ = std::max(maxZ, v.z);
   }
 
-  // X span 40 expands by 5 percent on each side -> [-12, 32].
+  // X span 40 (center 10) expands by 5 percent on each side -> [-12, 32].
   QVERIFY2(approx(minX, -12.f), msgF("cut plane min X should be -12, got %f", minX, 0, 0));
   QVERIFY2(approx(maxX, 32.f), msgF("cut plane max X should be 32, got %f", maxX, 0, 0));
-  // Y span 20 expands by 5 percent on each side -> [-6, 16].
-  QVERIFY2(approx(minY, -6.f), msgF("cut plane min Y should be -6, got %f", minY, 0, 0));
-  QVERIFY2(approx(maxY, 16.f), msgF("cut plane max Y should be 16, got %f", maxY, 0, 0));
+  // Z span 40 (center 0) expands by 5 percent on each side -> [-22, 22].
+  QVERIFY2(approx(minZ, -22.f), msgF("cut plane min Z should be -22, got %f", minZ, 0, 0));
+  QVERIFY2(approx(maxZ, 22.f), msgF("cut plane max Z should be 22, got %f", maxZ, 0, 0));
 
   for (const auto &v : outline)
   {
-    QVERIFY2(approx(v.z, 12.5f), msgF("outline z should equal cutPosition, got %f", v.z, 0, 0));
+    QVERIFY2(approx(v.y, 12.5f), msgF("outline scene Y should equal cutPosition, got %f", v.y, 0, 0));
     QVERIFY2(approx(v.a, 0.90f), msgF("outline alpha should be 0.90, got %f", v.a, 0, 0));
   }
 }
 
+// Per-axis model->scene slot locks (5.2 batch B1): axis 0 keeps scene X ==
+// cutPosition, axis 1 maps to scene -Z (scene Z == -cutPosition), axis 2 maps
+// to scene up (scene Y == cutPosition). Fill colors stay per-axis.
 void GizmoGeometryTests::testCutPlaneAxisColors()
 {
-  const QVector3D boundsMin(0.f, 0.f, 0.f);
-  const QVector3D boundsMax(10.f, 20.f, 30.f);
+  const QVector3D boundsMin(-10.f, -10.f, -15.f);
+  const QVector3D boundsMax(10.f, 10.f, 15.f);
 
   const auto xFill = GizmoGeometry::buildCutPlaneVertices(boundsMin, boundsMax, 0, 4.f);
   const auto yFill = GizmoGeometry::buildCutPlaneVertices(boundsMin, boundsMax, 1, 5.f);
@@ -511,6 +527,158 @@ void GizmoGeometryTests::testCutPlaneAxisColors()
   QVERIFY2(approx(zFill.first().r, 0.3f) && approx(zFill.first().g, 0.3f)
                && approx(zFill.first().b, 1.0f) && approx(zFill.first().a, 0.30f),
            "Z cut fill should be blue with alpha 0.30");
+
+  // Slot locks: every quad vertex sits on the mapped scene slot.
+  for (const auto &v : xFill)
+    QVERIFY2(approx(v.x, 4.f), msgF("axis 0 plane must sit at scene X == cutPosition, got %f", v.x, 0, 0));
+  for (const auto &v : yFill)
+    QVERIFY2(approx(v.z, -5.f), msgF("axis 1 plane must sit at scene Z == -cutPosition, got %f", v.z, 0, 0));
+  for (const auto &v : zFill)
+    QVERIFY2(approx(v.y, 6.f), msgF("axis 2 plane must sit at scene Y == cutPosition, got %f", v.y, 0, 0));
+
+  // Frame normals carry the same mapping.
+  const OWzx::CutPlaneSceneFrame fx =
+      OWzx::cutPlaneSceneFrame(0, 4.f, boundsMin, boundsMax);
+  const OWzx::CutPlaneSceneFrame fy =
+      OWzx::cutPlaneSceneFrame(1, 5.f, boundsMin, boundsMax);
+  const OWzx::CutPlaneSceneFrame fz =
+      OWzx::cutPlaneSceneFrame(2, 6.f, boundsMin, boundsMax);
+  QVERIFY(approx(fx.normal.x(), 1.f) && approx(fx.normal.y(), 0.f) && approx(fx.normal.z(), 0.f));
+  QVERIFY(approx(fy.normal.x(), 0.f) && approx(fy.normal.y(), 0.f) && approx(fy.normal.z(), -1.f));
+  QVERIFY(approx(fz.normal.x(), 0.f) && approx(fz.normal.y(), 1.f) && approx(fz.normal.z(), 0.f));
+  // Orthonormal tangents always lie IN the plane.
+  const OWzx::CutPlaneSceneFrame *frames[3] = {&fx, &fy, &fz};
+  for (const OWzx::CutPlaneSceneFrame *f : frames)
+  {
+    QVERIFY(approx(f->u.lengthSquared(), 1.f) && approx(f->v.lengthSquared(), 1.f));
+    QVERIFY(std::abs(QVector3D::dotProduct(f->u, f->normal)) < 1e-5f);
+    QVERIFY(std::abs(QVector3D::dotProduct(f->v, f->normal)) < 1e-5f);
+    QVERIFY(std::abs(QVector3D::dotProduct(f->u, f->v)) < 1e-5f);
+  }
+}
+
+// The helper is CENTER-RELATIVE (the cut panel slider and the viewport drag
+// carry an offset from the object center, and MeshEditService::buildCutPlaneFrame
+// / RhiViewport::cutPlacementPlane both place the plane at center + offset).
+// On arbitrary off-origin bounds the quad must shift by the bounds center --
+// the previous absolute-slot writes drew the plane at the world origin.
+void GizmoGeometryTests::testCutPlaneFrameCenterRelativeOnArbitraryBounds()
+{
+  const QVector3D boundsMin(-10.f, -5.f, 0.f);
+  const QVector3D boundsMax(30.f, 15.f, 40.f);
+  // Scene bounds center = (10, 5, 20).
+  const auto fill = GizmoGeometry::buildCutPlaneVertices(boundsMin, boundsMax, 2, 12.5f);
+  QCOMPARE(fill.size(), 6);
+  for (const auto &v : fill)
+    QVERIFY2(approx(v.y, 17.5f),
+             msgF("axis 2 plane must ride the bounds center (5 + 12.5), got %f", v.y, 0, 0));
+
+  const OWzx::CutPlaneSceneFrame fy =
+      OWzx::cutPlaneSceneFrame(1, 5.f, boundsMin, boundsMax);
+  // Axis 1: center.z = boundsCenter.z - position = 20 - 5.
+  QVERIFY(approx(fy.center.z(), 15.f));
+  QVERIFY(approx(fy.center.x(), 10.f) && approx(fy.center.y(), 5.f));
+  const OWzx::CutPlaneSceneFrame fx =
+      OWzx::cutPlaneSceneFrame(0, 4.f, boundsMin, boundsMax);
+  QVERIFY(approx(fx.center.x(), 14.f));
+  QVERIFY(approx(fx.center.y(), 5.f) && approx(fx.center.z(), 20.f));
+}
+
+// Parity with the placement-plane derivation the connector pick uses
+// (RhiViewport::cutPlacementPlane): scene bounds center -> model frame,
+// shift along the model axis, map back through (x, z, -y). The full
+// viewport-level parity (real batches + tilt) is locked in
+// ViewportContextMenuTests::cutPlaneSceneFrameMatchesPlacementPlane.
+void GizmoGeometryTests::cutPlaneSceneFrameMatchesPlacementPlaneMath()
+{
+  const QVector3D boundsMin(2.f, -30.f, -70.f);
+  const QVector3D boundsMax(50.f, 24.f, -10.f);
+  const QVector3D sceneCenter((boundsMin.x() + boundsMax.x()) * 0.5f,
+                              (boundsMin.y() + boundsMax.y()) * 0.5f,
+                              (boundsMin.z() + boundsMax.z()) * 0.5f);
+  for (int axis = 0; axis < 3; ++axis)
+  {
+    const float positions[3] = {-7.5f, 0.f, 13.25f};
+    for (float position : positions)
+    {
+      const OWzx::CutPlaneSceneFrame frame =
+          OWzx::cutPlaneSceneFrame(axis, position, boundsMin, boundsMax);
+      // cutPlacementPlane's derivation, verbatim.
+      QVector3D modelCenter(sceneCenter.x(), -sceneCenter.z(), sceneCenter.y());
+      if (axis == 0)
+        modelCenter.setX(modelCenter.x() + position);
+      else if (axis == 1)
+        modelCenter.setY(modelCenter.y() + position);
+      else
+        modelCenter.setZ(modelCenter.z() + position);
+      const QVector3D mapped(modelCenter.x(), modelCenter.z(), -modelCenter.y());
+      QVERIFY2(approx(frame.center.x(), mapped.x(), 1e-3f)
+                   && approx(frame.center.y(), mapped.y(), 1e-3f)
+                   && approx(frame.center.z(), mapped.z(), 1e-3f),
+               "cutPlaneSceneFrame center must equal the placement-plane mapping");
+      // And with the interactive tilt applied, the placement normal equals
+      // tilt * frame.normal for every axis.
+      const OWzx::CutPlaneSceneFrame untilted =
+          OWzx::cutPlaneSceneFrame(axis, 0.f, boundsMin, boundsMax);
+      const QMatrix4x4 tilt = OWzx::cutPlaneTiltMatrix(20.f, -35.f, 50.f);
+      QVector3D axisScene(1.f, 0.f, 0.f);
+      if (axis == 1)
+        axisScene = QVector3D(0.f, 0.f, -1.f);
+      else if (axis == 2)
+        axisScene = QVector3D(0.f, 1.f, 0.f);
+      const QVector3D tilted = tilt.mapVector(axisScene).normalized();
+      const QVector3D frameTilted = tilt.mapVector(untilted.normal).normalized();
+      QVERIFY2(approx(tilted.x(), frameTilted.x(), 1e-4f)
+                   && approx(tilted.y(), frameTilted.y(), 1e-4f)
+                   && approx(tilted.z(), frameTilted.z(), 1e-4f),
+               "tilted frame normal must equal the legacy placement normal");
+    }
+  }
+}
+
+// Pure-math lock of the drag contract (5.2 batch B1): a cursor drag whose ray
+// sweeps along the frame normal must move cutPosition with the mapped sign so
+// the real cut plane follows the previewed plane exactly
+// (MeshEditService::buildCutPlaneFrame puts the plane at
+// modelCenter + axis * cutPosition; the scene frame center moves by
+// normal * delta, which is the same plane mapped through AXES-ROT).
+void GizmoGeometryTests::cutPlaneDragMovesRealCutPlane()
+{
+  const QVector3D boundsMin(0.f, -40.f, -30.f);
+  const QVector3D boundsMax(60.f, 40.f, 30.f);
+  for (int axis = 0; axis < 3; ++axis)
+  {
+    const OWzx::CutPlaneSceneFrame frame =
+        OWzx::cutPlaneSceneFrame(axis, 5.f, boundsMin, boundsMax);
+    // Two synthetic rays perpendicular to the normal, anchored at
+    // center + normal * t: rayToAxisT must report exactly t (the projection
+    // parameter along the axis line through the center).
+    const QVector3D perp = frame.u; // orthogonal to the normal by construction
+    const auto rayAt = [&](float t) {
+      const QVector3D orig = frame.center + frame.normal * t;
+      return GizmoMath::rayToAxisT(orig, perp, frame.normal, frame.center);
+    };
+    const float t0 = rayAt(0.f);
+    const float t1 = rayAt(8.5f);
+    const float deltaT = t1 - t0;
+    QVERIFY2(std::abs(deltaT - 8.5f) < 1e-3f,
+             "drag delta along the scene normal must reach cutPosition one-to-one");
+    // The real cut plane after the drag: center moves by normal * delta
+    // (center-relative semantics), i.e. the plane the engine cuts at
+    // (model center + axis * (position + delta)) mapped to the scene.
+    const OWzx::CutPlaneSceneFrame dragged =
+        OWzx::cutPlaneSceneFrame(axis, 5.f + deltaT, boundsMin, boundsMax);
+    const QVector3D expected = frame.center + frame.normal * deltaT;
+    QVERIFY2(approx(dragged.center.x(), expected.x(), 1e-3f)
+                 && approx(dragged.center.y(), expected.y(), 1e-3f)
+                 && approx(dragged.center.z(), expected.z(), 1e-3f),
+             "dragged cutPosition must land the preview on the real cut plane");
+    // Sign: sweeping the ray toward scene +normal must INCREASE the plane
+    // offset along the mapped axis (axis 2 -> scene up raises the cut;
+    // axis 1 -> scene -Z raises it along model +Y).
+    QVERIFY2(QVector3D::dotProduct(dragged.center - frame.center, frame.normal) > 0.f,
+             "drag toward +normal must move the plane along +normal");
+  }
 }
 
 void GizmoGeometryTests::testWipeTowerGeometry()

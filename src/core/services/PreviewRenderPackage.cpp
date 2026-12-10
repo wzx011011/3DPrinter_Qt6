@@ -18,6 +18,7 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -336,6 +337,123 @@ int kindForMoveType(Slic3r::EMoveType type)
     case Slic3r::EMoveType::Seam:      return PreviewKindSeam;
     default:                           return -1;
   }
+}
+
+// Upstream BuildVolume::all_paths_inside (BuildVolume.cpp:532) for the Qt
+// package: a valid extrusion move (Extrude, role != erCustom, non-zero
+// width/height -- the same move_valid predicate) must lie inside the build
+// volume. Axis-aligned rectangular beds short-circuit on the extrusion
+// bounding box (upstream Rectangle branch, ignore_bottom = true); any other
+// bed shape tests each valid move's endpoint against the bed polygon
+// (upstream Circle/Convex/Custom branches). maxPrintHeightMm == 0 keeps the
+// z bound unbounded, matching upstream m_max_print_height == 0. No valid
+// moves -> contained (upstream !m_paths_bounding_box.defined short-circuit,
+// GCodeViewer.cpp:1688).
+bool toolpathsContainedInBed(const Slic3r::GCodeProcessorResult &result,
+                             const PreviewBedContext &bed)
+{
+  if (bed.polygonMm.isEmpty())
+    return true;
+  constexpr double kBedEpsilon = 3e-4; // upstream BedEpsilon = 3 * EPSILON (mm)
+
+  const auto moveValid = [](const Slic3r::GCodeProcessorResult::MoveVertex &m) {
+    return m.type == Slic3r::EMoveType::Extrude
+        && m.extrusion_role != Slic3r::erCustom
+        && m.width != 0.f && m.height != 0.f;
+  };
+
+  // Rectangle fast path: every polygon vertex sits on the bbox border pair
+  // for both axes.
+  double polyMinX = 0, polyMinY = 0, polyMaxX = 0, polyMaxY = 0;
+  bool first = true;
+  for (const QPointF &p : bed.polygonMm)
+  {
+    if (first)
+    {
+      polyMinX = polyMaxX = double(p.x());
+      polyMinY = polyMaxY = double(p.y());
+      first = false;
+      continue;
+    }
+    polyMinX = std::min(polyMinX, double(p.x()));
+    polyMaxX = std::max(polyMaxX, double(p.x()));
+    polyMinY = std::min(polyMinY, double(p.y()));
+    polyMaxY = std::max(polyMaxY, double(p.y()));
+  }
+  bool isRectangle = true;
+  for (const QPointF &p : bed.polygonMm)
+  {
+    const bool onX = std::abs(double(p.x()) - polyMinX) <= kBedEpsilon
+                  || std::abs(double(p.x()) - polyMaxX) <= kBedEpsilon;
+    const bool onY = std::abs(double(p.y()) - polyMinY) <= kBedEpsilon
+                  || std::abs(double(p.y()) - polyMaxY) <= kBedEpsilon;
+    if (!(onX && onY))
+    {
+      isRectangle = false;
+      break;
+    }
+  }
+
+  if (isRectangle)
+  {
+    // Rectangle branch: bbox corners vs the inflated build volume. The
+    // bottom (min z) is never a rejection reason (ignore_bottom = true).
+    float bMinX = FLT_MAX, bMinY = FLT_MAX, bMaxX = -FLT_MAX, bMaxY = -FLT_MAX;
+    float bMaxZ = -FLT_MAX;
+    bool hasValid = false;
+    for (const Slic3r::GCodeProcessorResult::MoveVertex &mv : result.moves)
+    {
+      if (!moveValid(mv))
+        continue;
+      hasValid = true;
+      bMinX = std::min(bMinX, mv.position.x());
+      bMinY = std::min(bMinY, mv.position.y());
+      bMaxX = std::max(bMaxX, mv.position.x());
+      bMaxY = std::max(bMaxY, mv.position.y());
+      bMaxZ = std::max(bMaxZ, mv.position.z());
+    }
+    if (!hasValid)
+      return true;
+    if (bMinX < polyMinX - kBedEpsilon || bMaxX > polyMaxX + kBedEpsilon
+        || bMinY < polyMinY - kBedEpsilon || bMaxY > polyMaxY + kBedEpsilon)
+      return false;
+    if (bed.maxPrintHeightMm > 0.0
+        && double(bMaxZ) > bed.maxPrintHeightMm + kBedEpsilon)
+      return false;
+    return true;
+  }
+
+  // General polygon branch: even-odd containment per valid move endpoint,
+  // plus the printable-height cap when one is configured.
+  const auto insidePolygon = [&](double px, double py) {
+    bool inside = false;
+    const int n = bed.polygonMm.size();
+    for (int i = 0, j = n - 1; i < n; j = i++)
+    {
+      const double xi = double(bed.polygonMm[i].x());
+      const double yi = double(bed.polygonMm[i].y());
+      const double xj = double(bed.polygonMm[j].x());
+      const double yj = double(bed.polygonMm[j].y());
+      if ((yi > py) != (yj > py)
+          && px < (xj - xi) * (py - yi) / (yj - yi) + xi)
+        inside = !inside;
+    }
+    return inside;
+  };
+  const double zLimit = bed.maxPrintHeightMm > 0.0
+                            ? bed.maxPrintHeightMm + kBedEpsilon
+                            : std::numeric_limits<double>::max();
+  for (const Slic3r::GCodeProcessorResult::MoveVertex &mv : result.moves)
+  {
+    if (!moveValid(mv))
+      continue;
+    if (!insidePolygon(double(mv.position.x()), double(mv.position.y()))
+        || double(mv.position.z()) > zLimit)
+      return false;
+  }
+  // Every valid move is inside (or there were none): contained, matching the
+  // upstream !m_paths_bounding_box.defined short-circuit for the empty case.
+  return true;
 }
 
 int classifyMoveKind(float dE, bool xyMoved, bool zMoved, bool wiping)
@@ -1313,10 +1431,15 @@ PreviewPackOutput PreviewGeometryBuilder::packSegments(
 std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessorResult(
     const Slic3r::GCodeProcessorResult &result,
     const QString &gcodePath,
-    const PreviewPackOptions &packOptions)
+    const PreviewPackOptions &packOptions,
+    const PreviewBedContext &bed)
 {
   auto pkg = std::make_shared<PreviewRenderPackage>();
   pkg->sourceGcodePath = gcodePath;
+  // Upstream contained_in_bed (BuildVolume::all_paths_inside -> GCodeViewer
+  // m_contained_in_bed): computed here off the raw moves while the package
+  // is built off-thread; the VM exposes it for the conflict banner gate.
+  pkg->toolpathsContainedInBed = toolpathsContainedInBed(result, bed);
 
   pkg->segments.reserve(result.moves.size());
   pkg->moveAccumulatedTime.reserve(result.moves.size());

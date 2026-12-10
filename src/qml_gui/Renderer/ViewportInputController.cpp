@@ -1,6 +1,7 @@
 #include "RhiViewport.h"
 
 #include "core/model/PartPlateList.h"
+#include "core/rendering/CutPlaneFrame.h"
 #include "core/rendering/GizmoCenter.h"
 #include "core/rendering/GizmoMath.h"
 #include "core/rendering/NavigatorCube.h"
@@ -366,9 +367,10 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
       const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
       const float aspect = float(viewSize.width()) / float(viewSize.height());
       const QVector3D center = cutPlaneCenter();
-      const QVector3D axisDir = (m_cutAxis == 0) ? QVector3D(1.f, 0.f, 0.f)
-                                 : (m_cutAxis == 1) ? QVector3D(0.f, 1.f, 0.f)
-                                                    : QVector3D(0.f, 0.f, 1.f);
+      // Drag axis = the true plane normal in scene coordinates (model axis
+      // mapped through AXES-ROT): dragging along the normal moves the real
+      // cut plane the same way (axis 2 -> scene up, axis 1 -> scene -Z).
+      const QVector3D axisDir = OWzx::cutPlaneModelAxisInScene(m_cutAxis);
       auto [orig, dir] = GizmoMath::computeRay(
           float(event->position().x()), float(event->position().y()),
           viewSize, m_camera.projMatrix(aspect), m_camera.viewMatrix());
@@ -590,9 +592,7 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
       event->accept();
       return;
     }
-    const QVector3D axisDir = (m_cutAxis == 0) ? QVector3D(1.f, 0.f, 0.f)
-                           : (m_cutAxis == 1) ? QVector3D(0.f, 1.f, 0.f)
-                                              : QVector3D(0.f, 0.f, 1.f);
+    const QVector3D axisDir = OWzx::cutPlaneModelAxisInScene(m_cutAxis);
     auto [orig, dir] = GizmoMath::computeRay(
         float(event->position().x()), float(event->position().y()), viewSize,
         m_camera.projMatrix(aspect), m_camera.viewMatrix());
@@ -1573,63 +1573,23 @@ void RhiViewport::emitCutConnectorPickIfActive(const QPointF &position,
   emit cutConnectorPickRequested(rayOrigin + rayDirection * t, pickedSourceIndex);
 }
 
-// Real cut-plane frame in scene coordinates for connector placement. The
-// service cut (MeshEditService buildCutPlaneFrame) passes the plane through
-// the instance bounding-box centre offset by cutPosition along the MODEL
-// axis; the scene frame permutes the model axes (model (x,y,z) renders as
-// scene (x, z, -y)). The rendered plane quad still uses the legacy scene-axis
-// slot convention (pre-existing Phase 240 behaviour), so placement derives
-// the plane here from the model semantics instead of reusing that centre.
+// Real cut-plane frame in scene coordinates for connector placement. Shares
+// the single-source cutPlaneSceneFrame with the rendered quad, the drag/pick
+// axis and the grabber tangents (the model-frame mapping the service cut
+// uses), so a pin can only land on the plane the preview draws. The
+// interactive tilt rotates the plane normal with the shared scene Euler
+// mapping (CutPlaneFrame.h cutPlaneTiltMatrix); the center is tilt-invariant
+// because the tilt rotates about it.
 bool RhiViewport::cutPlacementPlane(QVector3D &centerOut, QVector3D &normalOut) const
 {
-  const_cast<RhiViewport *>(this)->updatePickingMetadata();
-  const int selected = m_selectedSourceObjectIndex;
-  if (selected < 0)
+  OWzx::CutPlaneSceneFrame frame;
+  if (!cutPlaneFrameForSelection(frame))
     return false;
-  bool found = false;
-  float minX = 0.f, minY = 0.f, minZ = 0.f, maxX = 0.f, maxY = 0.f, maxZ = 0.f;
-  for (const PrepareSceneData::ModelBatch &batch : m_pickBatches) {
-    if (batch.sourceObjectIndex != selected)
-      continue;
-    if (!found) {
-      minX = batch.bounds.minX; minY = batch.bounds.minY; minZ = batch.bounds.minZ;
-      maxX = batch.bounds.maxX; maxY = batch.bounds.maxY; maxZ = batch.bounds.maxZ;
-      found = true;
-      continue;
-    }
-    minX = std::min(minX, batch.bounds.minX);
-    minY = std::min(minY, batch.bounds.minY);
-    minZ = std::min(minZ, batch.bounds.minZ);
-    maxX = std::max(maxX, batch.bounds.maxX);
-    maxY = std::max(maxY, batch.bounds.maxY);
-    maxZ = std::max(maxZ, batch.bounds.maxZ);
-  }
-  if (!found)
-    return false;
-  // Scene bounds centre -> model frame (inverse of model (x,y,z) -> scene
-  // (x, z, -y)), shift along the model axis, then map back to scene.
-  const QVector3D sceneCenter((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f);
-  QVector3D modelCenter(sceneCenter.x(), -sceneCenter.z(), sceneCenter.y());
-  const float posOnAxis = float(m_cutPosition);
-  switch (m_cutAxis) {
-  case 0: modelCenter.setX(modelCenter.x() + posOnAxis); break;
-  case 1: modelCenter.setY(modelCenter.y() + posOnAxis); break;
-  default: modelCenter.setZ(modelCenter.z() + posOnAxis); break;
-  }
-  centerOut = QVector3D(modelCenter.x(), modelCenter.z(), -modelCenter.y());
-  // Model axis normals in scene coordinates (model Y renders as scene -Z,
-  // model Z as scene Y), tilted by the interactive plane rotation with the
-  // same world->scene axis mapping the rendered quad and grabbers use.
-  QVector3D axisScene(1.f, 0.f, 0.f);
-  if (m_cutAxis == 1)
-    axisScene = QVector3D(0.f, 0.f, -1.f);
-  else if (m_cutAxis == 2)
-    axisScene = QVector3D(0.f, 1.f, 0.f);
-  QMatrix4x4 tilt;
-  tilt.rotate(m_cutRotationX, 1.f, 0.f, 0.f);
-  tilt.rotate(m_cutRotationY, 0.f, 0.f, 1.f);
-  tilt.rotate(m_cutRotationZ, 0.f, 1.f, 0.f);
-  normalOut = tilt.mapVector(axisScene).normalized();
+  centerOut = frame.center;
+  normalOut = OWzx::cutPlaneTiltMatrix(m_cutRotationX, m_cutRotationY,
+                                       m_cutRotationZ)
+                  .mapVector(frame.normal)
+                  .normalized();
   return true;
 }
 
@@ -1793,16 +1753,17 @@ void RhiViewport::emitFlattenPickIfActive(const QPointF &position, bool click)
 // ===========================================================================
 // Phase 240 (GIZ-04): interactive cut-plane pick + drag helpers
 // ===========================================================================
-QVector3D RhiViewport::cutPlaneCenter() const
+// Union scene bounds of the selected object's batches (same data source the
+// renderer's uploadCutPlaneBuffers uses) -> the single-source cut-plane frame
+// (CutPlaneFrame.h). Every cut-plane consumer (quad center, drag/pick axis,
+// grabber tangents, connector placement plane) derives from this frame so the
+// preview can never drift from the real service cut.
+bool RhiViewport::cutPlaneFrameForSelection(OWzx::CutPlaneSceneFrame &frameOut) const
 {
-  // The plane sits on the cut axis at cutPosition inside the selected
-  // object's bounds; the renderer builds the quad from the same bounds.
-  // Rebuild them from the picking scene batches (same data source the
-  // renderer's uploadCutPlaneBuffers uses).
   const_cast<RhiViewport *>(this)->updatePickingMetadata();
   const int selected = m_selectedSourceObjectIndex;
   if (selected < 0)
-    return {};
+    return false;
   bool found = false;
   float minX = 0.f, minY = 0.f, minZ = 0.f, maxX = 0.f, maxY = 0.f, maxZ = 0.f;
   for (const PrepareSceneData::ModelBatch &batch : m_pickBatches) {
@@ -1822,12 +1783,19 @@ QVector3D RhiViewport::cutPlaneCenter() const
     maxZ = std::max(maxZ, batch.bounds.maxZ);
   }
   if (!found)
+    return false;
+  frameOut = OWzx::cutPlaneSceneFrame(m_cutAxis, float(m_cutPosition),
+                                      QVector3D(minX, minY, minZ),
+                                      QVector3D(maxX, maxY, maxZ));
+  return true;
+}
+
+QVector3D RhiViewport::cutPlaneCenter() const
+{
+  OWzx::CutPlaneSceneFrame frame;
+  if (!cutPlaneFrameForSelection(frame))
     return {};
-  switch (m_cutAxis) {
-  case 0: return QVector3D(m_cutPosition, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f);
-  case 1: return QVector3D((minX + maxX) * 0.5f, m_cutPosition, (minZ + maxZ) * 0.5f);
-  default: return QVector3D((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, m_cutPosition);
-  }
+  return frame.center;
 }
 
 int RhiViewport::pickCutPlaneAt(const QPointF &position)
@@ -1843,23 +1811,19 @@ int RhiViewport::pickCutPlaneAt(const QPointF &position)
   const QMatrix4x4 proj = m_camera.projMatrix(aspect);
   const QMatrix4x4 view = m_camera.viewMatrix();
 
-  const QVector3D center = cutPlaneCenter();
+  OWzx::CutPlaneSceneFrame frame;
+  const QVector3D center = cutPlaneFrameForSelection(frame) ? frame.center : QVector3D();
   if (center.isNull())
     return 0;
 
   // Grabber screen hit test (upstream GLGizmoCut3D rotation grabbers sit on
-  // the plane border). Two tilt grabbers: one on +X side of the plane (tilt
-  // around world X), one on +Y side (tilt around world Y). 14px hit radius
-  // matches the gizmo axis hit tolerance.
-  const QVector3D axisX = QVector3D(1.f, 0.f, 0.f);
-  const QVector3D axisY = QVector3D(0.f, 1.f, 0.f);
-  // Plane-local frame: the two axes perpendicular to the cut axis.
-  QVector3D u, v;
-  switch (m_cutAxis) {
-  case 0: u = QVector3D(0.f, 1.f, 0.f); v = QVector3D(0.f, 0.f, 1.f); break;
-  case 1: u = QVector3D(1.f, 0.f, 0.f); v = QVector3D(0.f, 0.f, 1.f); break;
-  default: u = QVector3D(1.f, 0.f, 0.f); v = QVector3D(0.f, 1.f, 0.f); break;
-  }
+  // the plane border). Two tilt grabbers: one on +u side of the plane (tilt
+  // around world X), one on +v side (tilt around world Y). 14px hit radius
+  // matches the gizmo axis hit tolerance. u/v come from the shared
+  // cut-plane frame so the grabbers always lie IN the plane (the legacy
+  // scene-slot tangents stuck out along the normal on the Y axis).
+  const QVector3D u = frame.u;
+  const QVector3D v = frame.v;
   auto projectToScreen = [&](const QVector3D &world) -> QVector2D {
     const QVector4D clip = proj * view * QVector4D(world, 1.f);
     if (qFuzzyIsNull(clip.w()))
@@ -1868,13 +1832,12 @@ int RhiViewport::pickCutPlaneAt(const QPointF &position)
     return QVector2D((ndc.x() * 0.5f + 0.5f) * float(viewSize.width()),
                      (1.f - (ndc.y() * 0.5f + 0.5f)) * float(viewSize.height()));
   };
-  // Grabber extent: a small world-space offset along the plane axes so the
-  // handles sit on the plane border area; the plane tilt rotates the
-  // offsets so the pick stays glued to the rendered grabbers.
-  QMatrix4x4 grabRot;
-  grabRot.rotate(m_cutRotationX, 1.f, 0.f, 0.f);   // world X -> scene X
-  grabRot.rotate(m_cutRotationY, 0.f, 0.f, 1.f);   // world Y -> scene Z
-  grabRot.rotate(m_cutRotationZ, 0.f, 1.f, 0.f);   // world Z -> scene Y
+  // Grabber extent: a small world-space offset along the plane tangents so
+  // the handles sit on the plane border area; the plane tilt (shared scene
+  // Euler mapping) rotates the offsets so the pick stays glued to the
+  // rendered grabbers.
+  const QMatrix4x4 grabRot = OWzx::cutPlaneTiltMatrix(
+      m_cutRotationX, m_cutRotationY, m_cutRotationZ);
   const QVector3D g1 = center + grabRot.mapVector(u * 6.f);
   const QVector3D g2 = center + grabRot.mapVector(v * 6.f);
   const QVector2D s1 = projectToScreen(g1);
@@ -1892,8 +1855,8 @@ int RhiViewport::pickCutPlaneAt(const QPointF &position)
   // cut plane).
   auto [orig, dir] = GizmoMath::computeRay(
       float(position.x()), float(position.y()), viewSize, proj, view);
-  const QVector3D axisDir =
-      (m_cutAxis == 0) ? axisX : (m_cutAxis == 1) ? axisY : QVector3D(0.f, 0.f, 1.f);
+  // Drag/pick axis = the true plane normal in scene coordinates.
+  const QVector3D axisDir = frame.normal;
   const float t = GizmoMath::rayToAxisT(orig, dir, axisDir, center);
   if (t <= -1e6f)
     return 0; // ray parallel to axis -- treat as miss

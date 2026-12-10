@@ -1,6 +1,7 @@
 #include "../RhiViewportRenderer.h"
 #include "../RhiViewport.h"
 #include "core/rendering/AssemblyMeasureGeometry.h"
+#include "core/rendering/CutPlaneFrame.h"
 #include "core/rendering/GizmoCenter.h"
 #include "core/rendering/GizmoGeometry.h"
 #include "core/rendering/GizmoMath.h"
@@ -107,26 +108,24 @@ bool RhiViewportRenderer::uploadCutPlaneBuffers(QRhiResourceUpdateBatch *updates
       outlineVertices = GizmoGeometry::buildCutPlaneOutlineVertices(boundsMin, boundsMax,
                                                                      m_cutAxis, m_cutPosition);
 
+      // Single-source cut-plane frame (CutPlaneFrame.h): center/tangents the
+      // tilt + grabbers below must share with the quad just built and with
+      // the viewport's drag/pick/placement math.
+      const OWzx::CutPlaneSceneFrame cutFrame =
+          OWzx::cutPlaneSceneFrame(m_cutAxis, m_cutPosition, boundsMin, boundsMax);
+
       // Phase 240 (GIZ-04): interactive plane tilt (upstream GLGizmoCut3D
       // m_rotation). Rotate the plane quad around its on-axis center point.
       // The world (libslic3r X,Y,Z) Euler maps to the scene frame as
-      // X->X, Y->Z, Z->Y (the renderer applies the same swap per vertex).
-      // The quad is pre-expanded by sqrt(2) so the rotated plane still spans
-      // the object's bounding box diagonal.
+      // X->X, Y->Z, Z->Y (shared cutPlaneTiltMatrix). The quad is
+      // pre-expanded by sqrt(2) so the rotated plane still spans the
+      // object's bounding box diagonal.
       if (!qFuzzyIsNull(m_cutRotationX) || !qFuzzyIsNull(m_cutRotationY)
           || !qFuzzyIsNull(m_cutRotationZ))
       {
-        QVector3D center = (boundsMin + boundsMax) * 0.5f;
-        if (m_cutAxis == 0)
-          center.setX(m_cutPosition);
-        else if (m_cutAxis == 1)
-          center.setY(m_cutPosition);
-        else
-          center.setZ(m_cutPosition);
-        QMatrix4x4 rot;
-        rot.rotate(m_cutRotationX, 1.f, 0.f, 0.f);   // world X -> scene X
-        rot.rotate(m_cutRotationY, 0.f, 0.f, 1.f);   // world Y -> scene Z
-        rot.rotate(m_cutRotationZ, 0.f, 1.f, 0.f);   // world Z -> scene Y
+        const QVector3D center = cutFrame.center;
+        const QMatrix4x4 rot = OWzx::cutPlaneTiltMatrix(
+            m_cutRotationX, m_cutRotationY, m_cutRotationZ);
         const float expand = 1.41421362f;            // sqrt(2) diagonal cover
         auto tiltVertex = [&, this](Vertex &v) {
           QVector3D p(v.x, v.y, v.z);
@@ -145,25 +144,15 @@ bool RhiViewportRenderer::uploadCutPlaneBuffers(QRhiResourceUpdateBatch *updates
       // Phase 240 (GIZ-04): rotation grabbers (upstream GLGizmoCut3D renders
       // rotation grabbers on the plane border, GLGizmoCut.cpp render_grabber).
       // Two small spheres mark the tilt handles (world-X tilt / world-Y tilt);
-      // pickCutPlaneAt hit-tests the SAME positions (+/- 14px).
+      // pickCutPlaneAt hit-tests the SAME positions (+/- 14px). The tangents
+      // ride the shared frame so the grabbers always lie IN the cut plane
+      // (never sticking out along the normal).
       {
-        QVector3D center = (boundsMin + boundsMax) * 0.5f;
-        if (m_cutAxis == 0)
-          center.setX(m_cutPosition);
-        else if (m_cutAxis == 1)
-          center.setY(m_cutPosition);
-        else
-          center.setZ(m_cutPosition);
-        QVector3D u, v;
-        switch (m_cutAxis) {
-        case 0: u = QVector3D(0.f, 1.f, 0.f); v = QVector3D(0.f, 0.f, 1.f); break;
-        case 1: u = QVector3D(1.f, 0.f, 0.f); v = QVector3D(0.f, 0.f, 1.f); break;
-        default: u = QVector3D(1.f, 0.f, 0.f); v = QVector3D(0.f, 1.f, 0.f); break;
-        }
-        QMatrix4x4 grabRot;
-        grabRot.rotate(m_cutRotationX, 1.f, 0.f, 0.f);
-        grabRot.rotate(m_cutRotationY, 0.f, 0.f, 1.f);
-        grabRot.rotate(m_cutRotationZ, 0.f, 1.f, 0.f);
+        const QVector3D center = cutFrame.center;
+        const QMatrix4x4 grabRot = OWzx::cutPlaneTiltMatrix(
+            m_cutRotationX, m_cutRotationY, m_cutRotationZ);
+        const QVector3D u = cutFrame.u;
+        const QVector3D v = cutFrame.v;
         const float grabberColor1[4] = {0.118f, 0.565f, 1.0f, 1.0f};  // X tilt: blue
         const float grabberColor2[4] = {0.2f, 0.8f, 0.4f, 1.0f};      // Y tilt: green
         const float grabRadius = std::max(

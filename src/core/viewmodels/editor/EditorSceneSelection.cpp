@@ -1297,6 +1297,57 @@ bool EditorViewModel::selectSourceObject(int sourceIndex)
   return true;
 }
 
+// 5.2 batch A1 (upstream NotificationManager.cpp:2717-2762 Jump-to):
+// exact-name resolution over the project model mirror. First exact match
+// wins (upstream resolves ModelObject name -> object id the same way);
+// -1 when absent or the name is empty.
+int EditorViewModel::sourceIndexForObjectName(const QString &name) const
+{
+  if (name.isEmpty())
+    return -1;
+  for (int sourceIndex = 0; sourceIndex < m_objects.size(); ++sourceIndex)
+  {
+    if (m_objects[sourceIndex].name == name)
+      return sourceIndex;
+  }
+  return -1;
+}
+
+// Selects every non-empty name that resolves (both conflicted objects
+// upstream -- NotificationManager selects the whole pair); reports whether
+// at least one object was selected. Follows the selectAllVisibleObjects
+// state shape (multi-selection set + primary + cleared volume selection).
+bool EditorViewModel::selectObjectsByNames(const QStringList &names)
+{
+  QList<int> resolved;
+  for (const QString &name : names)
+  {
+    if (name.isEmpty())
+      continue;
+    const int sourceIndex = sourceIndexForObjectName(name);
+    if (sourceIndex >= 0 && !resolved.contains(sourceIndex))
+      resolved.append(sourceIndex);
+  }
+  if (resolved.isEmpty())
+    return false;
+
+  simplifyPreviewCancel();
+  clearBrimEarHover();
+  m_selectedSourceIndices.clear();
+  for (int sourceIndex : resolved)
+    m_selectedSourceIndices.insert(sourceIndex);
+  m_primarySelectedSourceIndex = resolved.front();
+  m_selectedVolumeObjectSourceIndex = -1;
+  m_selectedVolumeIndices.clear();
+  m_selectedVolumeIndex = -1;
+  if (m_coordinatesType == 2)
+    m_coordinatesType = 0;
+  // S1: selection edits fan the transform cluster too -- the
+  // manipulation panel re-reads the new selection's transform.
+  emitSelectionClusterChanged();
+  return true;
+}
+
 void EditorViewModel::toggleObjectSelection(int i)
 {
   simplifyPreviewCancel();

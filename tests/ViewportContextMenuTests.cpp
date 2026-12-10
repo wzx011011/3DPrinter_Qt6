@@ -6,6 +6,7 @@
 
 #include "core/debug/CrashHandlerWin.h"
 #include "qml_gui/Renderer/RhiViewport.h"
+#include "core/rendering/CutPlaneFrame.h"
 #include "core/rendering/MeshBufferPool.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/rendering/ViewportContextHit.h"
@@ -82,6 +83,55 @@ namespace
     return snap;
   }
 
+  // 5.2 batch B1: a closed 8-vertex box snapshot with exact bounds so the
+  // cut-plane parity test can drive the real cutPlacementPlane over
+  // deliberately off-origin bounds (the flat ground triangle above keeps
+  // scene Y == 0, which would mask a center-relative offset).
+  std::shared_ptr<OWzx::SceneSnapshot> buildBoxSnapshot(
+      const PrepareSceneData::ModelBounds &bounds)
+  {
+    const float x0 = bounds.minX, y0 = bounds.minY, z0 = bounds.minZ;
+    const float x1 = bounds.maxX, y1 = bounds.maxY, z1 = bounds.maxZ;
+    std::vector<float> positions;
+    positions.reserve(8 * 3);
+    const float corners[8][3] = {
+        {x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
+        {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1},
+    };
+    for (const auto &c : corners)
+    {
+      positions.push_back(c[0]);
+      positions.push_back(c[1]);
+      positions.push_back(c[2]);
+    }
+    // 12 closed-box triangles over the corner indices above.
+    std::vector<quint32> indices = {
+        0, 2, 1, 0, 3, 2, // bottom (scene y0)
+        4, 5, 6, 4, 6, 7, // top (scene y1)
+        0, 1, 5, 0, 5, 4, // z0 face
+        3, 7, 6, 3, 6, 2, // z1 face
+        1, 2, 6, 1, 6, 5, // x1 face
+        0, 4, 7, 0, 7, 3, // x0 face
+    };
+    auto chunk = OWzx::MeshChunk::create(
+        1, nullptr, std::array<double, 16>{}, false,
+        std::move(positions), std::move(indices), bounds);
+
+    auto snap = std::make_shared<OWzx::SceneSnapshot>();
+    snap->worldBounds = bounds;
+    snap->hasWorldBounds = true;
+    OWzx::SceneBatchSnapshot batch;
+    batch.renderObjectId = 101;
+    batch.sourceObjectIndex = 7;
+    batch.volumeIndex = 2;
+    batch.instanceIndex = 3;
+    batch.blobIndex = 0;
+    batch.worldBounds = bounds;
+    batch.chunk = std::move(chunk);
+    snap->batches.append(std::move(batch));
+    return snap;
+  }
+
   template <typename Viewport>
   void configureViewport(Viewport &viewport, bool includeModel)
   {
@@ -103,6 +153,17 @@ namespace
     viewport.setRenderStore(store);
     viewport.requestFitView(0.0f, 0.0f, 0.0f, 100.0f);
     viewport.requestViewPreset(0);
+  }
+
+  // 5.2 batch B1: same camera rig, but the scene is the exact-bounds box so
+  // the cut-plane parity test controls the batch bounds precisely.
+  void configureViewportBounds(RhiViewport &viewport,
+                               const PrepareSceneData::ModelBounds &bounds)
+  {
+    configureViewport(viewport, true);
+    auto *store = new OWzx::SceneRenderStore(&viewport);
+    store->publishSceneSnapshot(buildBoxSnapshot(bounds));
+    viewport.setRenderStore(store);
   }
 
   template <typename Viewport>
@@ -137,6 +198,7 @@ private slots:
   void selectedOutlinePropertyNotifiesAndRetainsState();
   void directRightClickClassificationMatchesRhiViewport();
   void cutConnectorPickIntersectsWithTheRealCutPlane();
+  void cutPlaneSceneFrameMatchesPlacementPlane();
   void dragToolLayerAndWipeSuppressContextRequests();
   void perModeCameraRigIsolatesPreparePreviewAndAssemble();
   // 5.2 batch 3: the assemble canvas resolves the three assemble menu
@@ -299,6 +361,84 @@ void ViewportContextMenuTests::perModeCameraRigIsolatesPreparePreviewAndAssemble
 
   viewport.setCanvasType(RhiViewport::CanvasAssembleView);
   QVERIFY((viewport.cameraEye() - assembleEye).length() < 1e-2f);
+}
+
+// 5.2 batch B1: the single-source cut-plane frame (CutPlaneFrame.h) must
+// agree with the REAL cutPlacementPlane the connector pick drives -- for all
+// three model axes, arbitrary off-origin bounds, and the interactive tilt
+// (upstream MeshEditService::buildCutPlaneFrame parity: model axis+center
+// offset expressed in scene coordinates through AXES-ROT).
+void ViewportContextMenuTests::cutPlaneSceneFrameMatchesPlacementPlane()
+{
+  const PrepareSceneData::ModelBounds boxBounds{-40.f, 4.f, -35.f, 20.f, 46.f, 15.f};
+  const float tiltSets[2][3] = {{0.f, 0.f, 0.f}, {18.f, -24.f, 40.f}};
+  for (int axis = 0; axis < 3; ++axis)
+  {
+    for (const float position : {-6.5f, 8.f})
+    {
+      for (const auto &tilt : tiltSets)
+      {
+        RhiViewport rhi;
+        configureViewportBounds(rhi, boxBounds);
+        rhi.setSelectedSourceObjectIndex(7);
+        rhi.setGizmoMode(RhiViewport::GizmoCut);
+        rhi.setCutAxis(axis);
+        rhi.setCutPosition(position);
+        rhi.setCutRotationX(tilt[0]);
+        rhi.setCutRotationY(tilt[1]);
+        rhi.setCutRotationZ(tilt[2]);
+        // Route the click through the connector-placement plane path (the
+        // same gate the existing cutConnectorPick test uses).
+        rhi.setCutConnectorEditing(true);
+
+        // Expected frame from the single-source helper + shared tilt matrix.
+        const OWzx::CutPlaneSceneFrame frame = OWzx::cutPlaneSceneFrame(
+            axis, position,
+            QVector3D(boxBounds.minX, boxBounds.minY, boxBounds.minZ),
+            QVector3D(boxBounds.maxX, boxBounds.maxY, boxBounds.maxZ));
+        const QVector3D expectedNormal =
+            OWzx::cutPlaneTiltMatrix(tilt[0], tilt[1], tilt[2])
+                .mapVector(frame.normal)
+                .normalized();
+        const QVector3D expectedCenter = frame.center;
+        // The tilt leg must genuinely change the plane, otherwise the
+        // comparison carries no information.
+        if (tilt[0] != 0.f || tilt[1] != 0.f || tilt[2] != 0.f)
+          QVERIFY2((expectedNormal - frame.normal).length() > 1e-3f,
+                   "the tilt set must rotate the plane normal");
+
+        // Click the projection of the expected center: the ray passes
+        // through the plane center, so the REAL placement plane (driven
+        // through the connector pick path) must return exactly that point
+        // when it agrees with the helper frame.
+        const QPointF click = rhi.projectWorldToScreen(
+            expectedCenter.x(), expectedCenter.y(), expectedCenter.z());
+        QVERIFY2(click.x() > 0.0 && click.y() > 0.0,
+                 "cut plane center must project into the viewport");
+        QSignalSpy spy(&rhi, &RhiViewport::cutConnectorPickRequested);
+        sendLeftClick(rhi, click);
+        QCOMPARE(spy.count(), 1);
+        const QList<QVariant> arguments = spy.takeFirst();
+        QCOMPARE(arguments.at(1).toInt(), 7);
+        const QVector3D planeHit = arguments.at(0).value<QVector3D>();
+        QVERIFY2((planeHit - expectedCenter).length() < 1e-3f,
+                 qPrintable(QStringLiteral(
+                                "axis %1 pos %2 tilt %3/%4/%5: pick hit (%6, %7, %8) "
+                                "must sit on the helper plane center (%9, %10, %11)")
+                                .arg(axis)
+                                .arg(position)
+                                .arg(tilt[0])
+                                .arg(tilt[1])
+                                .arg(tilt[2])
+                                .arg(double(planeHit.x()), 0, 'f', 3)
+                                .arg(double(planeHit.y()), 0, 'f', 3)
+                                .arg(double(planeHit.z()), 0, 'f', 3)
+                                .arg(double(expectedCenter.x()), 0, 'f', 3)
+                                .arg(double(expectedCenter.y()), 0, 'f', 3)
+                                .arg(double(expectedCenter.z()), 0, 'f', 3)));
+      }
+    }
+  }
 }
 
 QTEST_MAIN(ViewportContextMenuTests)

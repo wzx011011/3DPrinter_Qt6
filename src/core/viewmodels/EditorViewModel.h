@@ -1101,6 +1101,13 @@ public:
   Q_INVOKABLE void deleteSelectedObjects();
   Q_INVOKABLE void selectObject(int i);
   Q_INVOKABLE bool selectSourceObject(int sourceIndex);
+  // 5.2 batch A1 (upstream NotificationManager.cpp:2717-2762 Jump-to):
+  // exact-name -> source object index lookup over the project model mirror
+  // (-1 when absent), and the conflict-banner entry that selects ALL
+  // resolved names (both conflicted objects upstream) and reports whether
+  // anything was selected.
+  Q_INVOKABLE int sourceIndexForObjectName(const QString &name) const;
+  Q_INVOKABLE bool selectObjectsByNames(const QStringList &names);
   Q_INVOKABLE void toggleObjectSelection(int i);
   // SEL-MODIFIERS-RECT (upstream GLCanvas3D.cpp:4152-4168, Ctrl+click removes
   // an already selected volume / adds a missed one additively): source-index
