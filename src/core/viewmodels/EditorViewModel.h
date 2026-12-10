@@ -2499,7 +2499,8 @@ public:
                                                 QVector3D volumeTranslation,
                                                 QVector3D volumeRotationRad,
                                                 QVector3D volumeScale,
-                                                bool onlySelectPlane);
+                                                bool onlySelectPlane,
+                                                bool forcePointFeature = false);
   /// Phase 114 (MEASURE-03): clear the cached measurement readout (sends
   /// the measure* Q_PROPERTYs back to their invalid defaults). Call on
   /// cursor-leave / gizmo-deactivate so no stale readout lingers.
@@ -2577,8 +2578,9 @@ public:
   /// Returns 0 when no Measuring is cached (or HAS_LIBSLIC3R is off).
   int measureEngineCachedCount() const;
   // Phase 92: first-two selected source indices, for the RhiViewport overlay
-  // selection bindings (AssemblePage forwards them to the renderer).
-  QList<int> assemblyMeasureSelectedSourceIndices() const;
+  // selection bindings (AssemblePage calls it from QML -- the gizmo's A/B
+  // overlay selection source -- so it must stay Q_INVOKABLE).
+  Q_INVOKABLE QList<int> assemblyMeasureSelectedSourceIndices() const;
   /// Config preset injection (对齐上游 PresetBundle::full_fff_config → BackgroundSlicingProcess)
   void setConfigViewModel(ConfigViewModel *vm);
   Q_INVOKABLE void undo();
@@ -3413,6 +3415,10 @@ private:
   // m_measureHoverWorldPosition below).
   bool m_measureFromFeatureValid = false;
   QVector3D m_measureFromWorldPoint;
+  // 5.2 batch C: whether the stashed "from" pick was a Shift (PointSelection)
+  // pick -- the from-feature re-resolves as the raw point, matching the
+  // current-click side (GLGizmoMeasure.cpp:409-442).
+  bool m_measureFromForcePoint = false;
   // Phase 115 (MEASURE-04): the most recently picked feature kind + world
   // position (drives the gizmo overlay highlight). Reset to Undef/origin by
   // clearMeasureReadout() (mirrors WTREAD-02 / FMAP-01 always-emit pattern).

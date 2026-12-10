@@ -943,6 +943,11 @@ private slots:
   void shaperTypeCandidatesFollowFlavorAndResetInvalidValue();
   void outOfRangeFilamentIdsAreRepairedWhenSlotsShrink();
   void perTierDirtySaveAndRevertAreIndependent();
+  // 5.2 batch C (section 2.3 measure snap UX, runtime side): shiftHeld forces the
+  // PointSelection mode (raw hit as a Point feature, GLGizmoMeasure.cpp
+  // 409-442), the two-click A/B flow produces a real readout, and
+  // clearMeasureReadout resets the stash + readout.
+  void measureShiftForcesPointSelection();
 
 private:
   bool hasLibslic3r() const;
@@ -23336,6 +23341,92 @@ void ViewModelSmokeTests::perTierDirtySaveAndRevertAreIndependent()
 
   QVERIFY(config.revertPresetForTier(QStringLiteral("print")));
   QVERIFY(!config.isPrintPresetDirty());
+}
+
+// 5.2 batch C (section 2.3 measure snap UX): the ViewModel-side Shift behavior on
+// a REAL loaded mesh. Upstream GLGizmoMeasure.cpp:409-442: holding Shift
+// forces EMode::PointSelection -- the raw world hit point IS the feature (no
+// edge/circle/plane snapping). The VM-level contract under lock:
+//   - pickMeasureFeatureAt(..., shiftHeld=true) reports kind=Point at the
+//     raw hit (the un-shifted pick of the same flat face snaps to Plane);
+//   - the two-click A/B flow produces a valid readout whose direct distance
+//     equals the exact world distance between the two raw hits;
+//   - clearMeasureReadout() resets measureReadoutValid (the A/B stash).
+void ViewModelSmokeTests::measureShiftForcesPointSelection()
+{
+  if (!hasLibslic3r())
+    QSKIP("ViewModel smoke tests require HAS_LIBSLIC3R -- skipping all tests");
+
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+
+  // A deterministic cube: the committed 20mm OBJ fixture (corner at the
+  // origin, arranged onto the plate center by the import path).
+  const QString cubePath = QDir::cleanPath(
+      QStringLiteral(QT_TESTCASE_SOURCEDIR)
+      + QStringLiteral("/third_party/OrcaSlicer/tests/data/20mm_cube.obj"));
+  QVERIFY2(QFileInfo::exists(cubePath),
+           qPrintable(QStringLiteral("cube fixture missing: %1").arg(cubePath)));
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(loadSpy.isValid());
+  QVERIFY(editor.loadFile(cubePath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY2(loadSpy.takeFirst().at(0).toBool(), "cube import should complete");
+
+  // The import centers the object on the plate AND centers the volume mesh
+  // at its origin. The pick chain runs in the RENDER world frame:
+  // volumeWorldTransform maps the centered mesh (x, y, z) into the scene as
+  // (x + 100, -z, y - 100) for this bed-centered instance (chain translation
+  // (100, 0, -100)), so the 20mm cube spans world x [90,110], y [-10,10],
+  // z [-110,-90]. Straight down-Y rays 2mm apart in world X at the cube's
+  // mid-depth (world z=-100) land on two exactly-2mm-apart face points.
+  const QVector3D rayA(100.0f, 200.0f, -100.0f);
+  const QVector3D rayB(102.0f, 200.0f, -100.0f);
+  const QVector3D down(0.0f, -1.0f, 0.0f);
+
+  // Click A (shift held): the raw hit becomes the Point "from" feature. The
+  // first pick stashes and reports no readout yet.
+
+  QCOMPARE(editor.pickMeasureFeatureAt(rayA, down, 0, /*shiftHeld=*/true), true);
+  QCOMPARE(editor.property("measureHoverFeatureKind").toInt(),
+           int(OWzx::FeatureKind::Point));
+  QCOMPARE(editor.property("measureReadoutValid").toBool(), false);
+  const QVector3D pointA = editor.property("measureHoverWorldPosition").value<QVector3D>();
+  QVERIFY2(std::abs(pointA.x() - 100.0f) < 1e-3f && std::abs(pointA.z() + 100.0f) < 1e-3f,
+           qPrintable(QStringLiteral("the raw hit must sit on the ray column, got %1,%2,%3")
+                          .arg(pointA.x()).arg(pointA.y()).arg(pointA.z())));
+
+  // Click B (shift held): the readout computes Point-Point between the two
+  // raw hits -- exactly 2mm.
+  QCOMPARE(editor.pickMeasureFeatureAt(rayB, down, 0, /*shiftHeld=*/true), true);
+  QCOMPARE(editor.property("measureHoverFeatureKind").toInt(),
+           int(OWzx::FeatureKind::Point));
+  QCOMPARE(editor.property("measureReadoutValid").toBool(), true);
+  QCOMPARE(editor.property("measureDirectDistance").toFloat(), 2.0f);
+  const QVector3D pointB = editor.property("measureHoverWorldPosition").value<QVector3D>();
+  QVERIFY2(std::abs((pointB - pointA).length() - 2.0f) < 1e-3f,
+           qPrintable(QStringLiteral("the raw hits must be 2mm apart, got %1")
+                          .arg((pointB - pointA).length())));
+
+  // The un-shifted pick of the same flat top face snaps to the Plane (the
+  // default FeatureSelection path) -- the Shift override is what made the
+  // picks above Points.
+  QCOMPARE(editor.pickMeasureFeatureAt(rayB, down, 0, /*shiftHeld=*/false), true);
+  QCOMPARE(editor.property("measureHoverFeatureKind").toInt(),
+           int(OWzx::FeatureKind::Plane));
+
+  // clearMeasureReadout (cursor-leave / gizmo-deactivate) resets the
+  // readout; the next pick restarts the A/B flow from the stash.
+  editor.clearMeasureReadout();
+  QCOMPARE(editor.property("measureReadoutValid").toBool(), false);
+  QCOMPARE(editor.pickMeasureFeatureAt(rayB, down, 0, /*shiftHeld=*/true), true);
+  QCOMPARE(editor.property("measureReadoutValid").toBool(), false);
+  QCOMPARE(editor.pickMeasureFeatureAt(rayA, down, 0, /*shiftHeld=*/true), true);
+  QCOMPARE(editor.property("measureReadoutValid").toBool(), true);
+  QCOMPARE(editor.property("measureDirectDistance").toFloat(), 2.0f);
+  editor.clearMeasureReadout();
+  QCOMPARE(editor.property("measureReadoutValid").toBool(), false);
 }
 
 QTEST_MAIN(ViewModelSmokeTests)

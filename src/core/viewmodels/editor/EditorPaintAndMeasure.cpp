@@ -129,6 +129,7 @@ void EditorViewModel::clearMeasureReadout()
   m_measureFromVolumeTranslation = {};
   m_measureFromVolumeRotationRad = {};
   m_measureFromVolumeScale = QVector3D(1.0f, 1.0f, 1.0f);
+  m_measureFromForcePoint = false;
   // Phase 115 (MEASURE-04): clear the hovered-feature highlight so no stale
   // overlay marker lingers on cursor-leave / gizmo-deactivate.
   m_measureHoverFeatureKind = 0;
@@ -186,7 +187,8 @@ bool EditorViewModel::computeMeasureReadoutFromHit(int objectIndex,
                                                    QVector3D volumeTranslation,
                                                    QVector3D volumeRotationRad,
                                                    QVector3D volumeScale,
-                                                   bool onlySelectPlane)
+                                                   bool onlySelectPlane,
+                                                   bool forcePointFeature)
 {
   // Phase 114 (MEASURE-03): drive a measurement readout from a Phase 113
   // SceneRaycaster hit. This is the production wiring of MeasureEngine to
@@ -231,9 +233,23 @@ bool EditorViewModel::computeMeasureReadoutFromHit(int objectIndex,
 
   // Resolve the feature at this hit (ME-02). The returned QtFeature is
   // pure POD (pitfall 6 scrubbed) -- safe to hold across calls.
-  OWzx::QtFeature feature = m_measureEngine->getFeature(
-      objectIndex, volumeIndex, static_cast<std::size_t>(facetIdx), worldPt,
-      worldTran, onlySelectPlane);
+  // 5.2 batch C: forcePointFeature implements the upstream Shift toggle
+  // END TO END (GLGizmoMeasure.cpp:409-442): with Shift held the raw hit
+  // point IS the feature (EMode::PointSelection, no edge/circle/plane
+  // snapping) -- for the hover highlight AND for the A/B measurement, not
+  // just the highlight. Measuring the snapped feature under Shift would
+  // read Plane-Plane 0.0 between two hits on the same face where upstream
+  // reads the true Point-Point distance.
+  OWzx::QtFeature feature;
+  if (forcePointFeature) {
+    feature.valid = true;
+    feature.kind = OWzx::FeatureKind::Point;
+    feature.pt1 = worldPoint;
+  } else {
+    feature = m_measureEngine->getFeature(
+        objectIndex, volumeIndex, static_cast<std::size_t>(facetIdx), worldPt,
+        worldTran, onlySelectPlane);
+  }
   if (!feature.valid)
     return false; // ray missed / facet out of range / no mesh
 
@@ -254,6 +270,7 @@ bool EditorViewModel::computeMeasureReadoutFromHit(int objectIndex,
     m_measureFromVolumeTranslation = volumeTranslation;
     m_measureFromVolumeRotationRad = volumeRotationRad;
     m_measureFromVolumeScale = volumeScale;
+    m_measureFromForcePoint = forcePointFeature;
     m_measureReadout = MeasureReadout{};
     emit measureReadoutChanged();
     return false;
@@ -277,10 +294,19 @@ bool EditorViewModel::computeMeasureReadoutFromHit(int objectIndex,
           : rebuildWorldTransform(m_measureFromVolumeTranslation,
                                   m_measureFromVolumeRotationRad,
                                   m_measureFromVolumeScale);
-  OWzx::QtFeature fromFeature = m_measureEngine->getFeature(
-      m_measureFromObjectIndex, m_measureFromVolumeIndex,
-      static_cast<std::size_t>(m_measureFromFacetIdx), fromWorldPt,
-      fromWorldTran, onlySelectPlane);
+  // The from-side re-resolve honors the stash's Shift mode so both sides of
+  // the A/B measurement use the same feature kind (Point-Point under Shift).
+  OWzx::QtFeature fromFeature;
+  if (m_measureFromForcePoint) {
+    fromFeature.valid = true;
+    fromFeature.kind = OWzx::FeatureKind::Point;
+    fromFeature.pt1 = m_measureFromWorldPoint;
+  } else {
+    fromFeature = m_measureEngine->getFeature(
+        m_measureFromObjectIndex, m_measureFromVolumeIndex,
+        static_cast<std::size_t>(m_measureFromFacetIdx), fromWorldPt,
+        fromWorldTran, onlySelectPlane);
+  }
   if (!fromFeature.valid) {
     // The "from" feature is no longer resolvable (mesh changed without an
     // invalidate). Fall back: this hit becomes the new "from" feature.
@@ -373,6 +399,8 @@ bool EditorViewModel::pickMeasureFeatureAt(QVector3D rayOrigin,
   // FeatureSelection path needs no extra work here. The decomposed triplet is
   // only the readout core's no-channel fallback seam -- the core resolves the
   // exact shared chain from the render channel itself.
+  // 5.2 batch C: shiftHeld threads the upstream PointSelection toggle through
+  // the whole flow (raw point = the feature, GLGizmoMeasure.cpp:409-442).
   const QVector3D worldHit(float(hit.worldPosition.x()),
                            float(hit.worldPosition.y()),
                            float(hit.worldPosition.z()));
@@ -380,19 +408,7 @@ bool EditorViewModel::pickMeasureFeatureAt(QVector3D rayOrigin,
   computeMeasureReadoutFromHit(hit.objectIndex, hit.volumeIndex,
                                int(hit.facetIdx), worldHit,
                                QVector3D(), QVector3D(), QVector3D(),
-                               onlySelectPlane);
-  if (shiftHeld) {
-    // Upstream EMode::PointSelection (GLGizmoMeasure.cpp:413): the raw hit
-    // point is the feature, NOT the snapped edge/circle/plane. Override the
-    // hover highlight (which computeMeasureReadoutFromHit set from the
-    // resolved feature) to a Point at the raw world hit position. The readout
-    // math (measureFeatures) still works because Measure::get_measurement
-    // accepts any feature pair -- the resolved feature feeds the A->B measure
-    // correctly regardless of the highlight override.
-    m_measureHoverFeatureKind = static_cast<int>(OWzx::FeatureKind::Point);
-    m_measureHoverWorldPosition = worldHit;
-    emit measureReadoutChanged();
-  }
+                               onlySelectPlane, /*forcePointFeature=*/shiftHeld);
   return true;
 }
 

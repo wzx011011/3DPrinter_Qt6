@@ -74,6 +74,13 @@ public:
   void viewIso();
   // Upstream Camera::select_view("plate") / "topfront": oblique bed view.
   void viewPlate();
+  // Upstream PartPlateList::select_plate_view (PartPlate.cpp:8058-8066,
+  // GLCanvas3D::select_plate -> Ctrl+7 ViewPlate): Camera::look_at moves the
+  // target while keeping the eye->target distance (Camera.cpp:141-142), then
+  // select_view("topfront") applies the oblique plate orientation. Qt
+  // equivalent: re-target at `center` (validated) and re-orient; the
+  // distance is kept so the user's zoom survives the plate view.
+  void viewPlateOver(const QVector3D &center);
   // Phase 237 (VIEW-01): remaining upstream Camera::select_view directions
   // (Camera.cpp:86-107). Azimuth/elevation table derived from the established
   // Qt6 mapping (Y-up, azimuth measured from +Z toward +X, front=+Z,

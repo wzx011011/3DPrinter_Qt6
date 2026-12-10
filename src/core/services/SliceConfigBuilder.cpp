@@ -356,6 +356,20 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
   if (inputs.plateDynamicConfig && !inputs.plateDynamicConfig->empty())
     config.apply(*inputs.plateDynamicConfig);
 
+  // BT-DEFAULT-01: upstream PartPlate::set_bed_type(btDefault) ERASES the
+  // plate key (PartPlate.cpp:314-317) and PartPlate::get_bed_type treats
+  // btDefault as "unset" (falls back to the project/preset default btPC,
+  // PartPlate.cpp:1941-1947 + PrintConfig.cpp curr_bed_type default). A
+  // btDefault value must therefore never survive into the print config:
+  // GCode::get_bed_temp_key has no btDefault arm and returns "" (PrintConfig
+  // .hpp:733-757), which makes GCode::get_highest_bed_temperature dereference
+  // a null option lookup (GCode.cpp:5589-5593) -- a hard SIGSEGV at export.
+  if (const Slic3r::ConfigOption *bedTypeOpt = config.option("curr_bed_type", false))
+  {
+    if (bedTypeOpt->getInt() == int(Slic3r::BedType::btDefault))
+      config.erase("curr_bed_type");
+  }
+
   // nozzle_volume_type sync (upstream PresetBundle::update_nozzle_volume_type
   // / reset_default_nozzle_volume_type, PresetBundle.cpp): the project-level
   // per-extruder nozzle types start from the printer preset's

@@ -74,11 +74,15 @@ CxDialog {
         { key: "Ctrl+G", desc: qsTr("Export plate sliced file") },
         { key: "Ctrl+R", desc: qsTr("Slice plate") },
         { key: "Ctrl+Shift+G", desc: qsTr("Print plate") },
-        { key: "Ctrl+X", desc: qsTr("Cut") },
-        { key: "Ctrl+C", desc: qsTr("Copy to clipboard") },
-        { key: "Ctrl+V", desc: qsTr("Paste from clipboard") },
+        // Cut/Copy/Paste are PLATER|OBJECT_LIST context upstream
+        // (Shortcuts.cpp:81-83): they live on the Prepare page below.
         { key: "Ctrl+P", desc: qsTr("Preferences") },
-        { key: "Ctrl+Tab", desc: qsTr("Switch table page") },
+        { key: "Ctrl+Tab", desc: qsTr("Switch to the next tab") },
+        // TabPrevious (Shortcuts.cpp:178): the same cycle in reverse.
+        { key: "Ctrl+Shift+Tab", desc: qsTr("Switch to the previous tab") },
+        // PrintHostQueue (Shortcuts.cpp:72): the print-host upload queue
+        // dialog (PrintHostQueueDialogHost).
+        { key: "Ctrl+J", desc: qsTr("Print host upload queue") },
         { key: "Del", desc: qsTr("Delete selected") },
         { key: "?", desc: qsTr("Show keyboard shortcuts list") },
         // Pin SpeedDial is GLOBAL (Shortcuts.cpp:184): Space opens the
@@ -132,8 +136,17 @@ CxDialog {
         { key: "Ctrl+4", desc: qsTr("Camera view - Behind") },
         { key: "Ctrl+5", desc: qsTr("Camera Angle - Left side") },
         { key: "Ctrl+6", desc: qsTr("Camera Angle - Right side") },
+        // ViewPlate (Shortcuts.cpp:148): the oblique plate view aimed at the
+        // current plate with the camera distance kept.
+        { key: "Ctrl+7", desc: qsTr("Camera view - Current plate") },
         { key: "Ctrl+A", desc: qsTr("Select all objects") },
         { key: "Ctrl+D", desc: qsTr("Delete all") },
+        // Upstream Plater page edit chords (Shortcuts.cpp:81-86): PLATER
+        // context, bound as window Shortcuts gated on the Prepare page.
+        { key: "Ctrl+X", desc: qsTr("Cut") },
+        { key: "Ctrl+C", desc: qsTr("Copy to clipboard") },
+        { key: "Ctrl+V", desc: qsTr("Paste from clipboard") },
+        { key: "Ctrl+K", desc: qsTr("Clone Selected") },
         { key: "Ctrl+Z", desc: qsTr("Undo") },
         { key: "Ctrl+Y", desc: qsTr("Redo") },
         { key: "M", desc: qsTr("Gizmo move") },

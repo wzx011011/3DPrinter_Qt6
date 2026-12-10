@@ -242,6 +242,46 @@ class PartPlateTests final : public QObject {
 #else
   void measureEngineProducesFeatureAndReadout() { QSKIP("Requires HAS_LIBSLIC3R"); }
 #endif
+
+  // -- 5.2 batch C (2.3): the remaining measure-feature behaviors, all on
+  //    the REAL OWzx::MeasureEngine + Slic3r::Measure::Measuring pair. --
+  // A top-face hit inside the 0.5mm feature_hover_limit of an edge snaps to
+  // that exact Edge (endpoints asserted); a hit clear of every edge falls
+  // back to the Plane.
+#ifdef HAS_LIBSLIC3R
+  void measureEdgeFeatureWithinHoverLimit();
+#else
+  void measureEdgeFeatureWithinHoverLimit() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
+  // A rim hit on a real its_make_cylinder resolves to the top-rim Circle
+  // with the exact center, axis normal and radius.
+#ifdef HAS_LIBSLIC3R
+  void measureCircleFeatureOnCylinderRim();
+#else
+  void measureCircleFeatureOnCylinderRim() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
+  // Two orthogonal Edge features produce a real AngleAndEdges readout of
+  // exactly 90 degrees through measureFeatures.
+#ifdef HAS_LIBSLIC3R
+  void measureAngleBetweenTwoEdges();
+#else
+  void measureAngleBetweenTwoEdges() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
+  // Plane-Point measurement carries the perpendicular distance
+  // (distance_infinite) and Point-Point carries the strict distance +
+  // distance XYZ -- the honest has-flag matrix of the readout table.
+#ifdef HAS_LIBSLIC3R
+  void measurePerpendicularVsStrictDistance();
+#else
+  void measurePerpendicularVsStrictDistance() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
+  // invalidate() drops the cached Measuring and the next getFeature rebuilds
+  // on the UPDATED mesh -- zero stale-cache coordinates.
+#ifdef HAS_LIBSLIC3R
+  void measureInvalidationOnModelChange();
+#else
+  void measureInvalidationOnModelChange() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
 };
 
 void PartPlateTests::initTestCase() {
@@ -2495,6 +2535,249 @@ void PartPlateTests::measureEngineProducesFeatureAndReadout()
   // combos). Assert the has-flag is honest.
   QVERIFY2(!m.hasAngle,
            "MEASURE-03/ME-04: Point-Point measurement must NOT populate angle (honest has-flag)");
+}
+
+// -- 5.2 batch C (2.3): real Measure::Measuring feature behaviors ------
+// Shared helper: mesh-local bounding box of an ITS (the primitive mesh
+// frames are not documented invariants, so the expectations derive from the
+// measured frame).
+static Slic3r::BoundingBoxf3 measureTestItsBbox(const indexed_triangle_set &its)
+{
+  Slic3r::BoundingBoxf3 bb;
+  for (const auto &v : its.vertices)
+    bb.merge(v.cast<double>());
+  return bb;
+}
+
+// A top-face hit within the 0.5mm feature_hover_limit of an edge must snap
+// to that Edge (Measure.cpp:38,550 closest-feature sniff), carrying the
+// exact edge endpoints; a hit clear of every edge falls back to the Plane.
+void PartPlateTests::measureEdgeFeatureWithinHoverLimit()
+{
+  // 2mm cube, corner at the origin, top face at z=2. A hit at (0.4, 0.05)
+  // on the top face is 0.05mm from the y=0 top edge and 0.4mm from the x=0
+  // edge -- the closest one wins.
+  auto cubeIts = std::make_shared<indexed_triangle_set>(Slic3r::its_make_cube(2.0, 2.0, 2.0));
+  QVERIFY2(!cubeIts->indices.empty(), "MEASURE: cube ITS must have triangles");
+  OWzx::MeshRaycaster raycaster(cubeIts);
+
+  const OWzx::MeshRaycasterHit nearEdgeHit =
+      raycaster.rayCast(Slic3r::Vec3d(0.4, 0.05, 5.0), Slic3r::Vec3d(0.0, 0.0, -1.0));
+  QVERIFY2(nearEdgeHit.hit, "MEASURE: the near-edge ray must hit the top face");
+
+  OWzx::MeasureEngine engine(
+      [cubeIts](int, int) -> std::shared_ptr<const indexed_triangle_set> { return cubeIts; });
+  const Slic3r::Transform3d identity = Slic3r::Transform3d::Identity();
+  const OWzx::QtFeature edge =
+      engine.getFeature(1, 1, nearEdgeHit.facetIdx,
+                        nearEdgeHit.position.cast<double>(), identity,
+                        /*onlySelectPlane=*/false);
+  QVERIFY2(edge.valid, "MEASURE: the near-edge hit must resolve a feature");
+  QCOMPARE(int(edge.kind), int(OWzx::FeatureKind::Edge));
+  // The snapped edge is the y=0 top edge: endpoints (0,0,2) and (2,0,2).
+  const auto isClose = [](const QVector3D &a, const QVector3D &b) {
+    return (a - b).length() < 1e-3f;
+  };
+  const bool matchesEdge =
+      (isClose(edge.pt1, QVector3D(0.f, 0.f, 2.f)) && isClose(edge.pt2, QVector3D(2.f, 0.f, 2.f)))
+      || (isClose(edge.pt2, QVector3D(0.f, 0.f, 2.f)) && isClose(edge.pt1, QVector3D(2.f, 0.f, 2.f)));
+  QVERIFY2(matchesEdge,
+           qPrintable(QStringLiteral(
+                          "MEASURE: the snapped edge must be the y=0 top edge "
+                          "(got pt1=%1,%2,%3 pt2=%4,%5,%6)")
+                          .arg(edge.pt1.x()).arg(edge.pt1.y()).arg(edge.pt1.z())
+                          .arg(edge.pt2.x()).arg(edge.pt2.y()).arg(edge.pt2.z())));
+
+  // A hit clear of every edge (>=0.5mm from all of them) falls back to the
+  // Plane (the center of a 2mm top face is 1mm from every edge).
+  const OWzx::MeshRaycasterHit centerHit =
+      raycaster.rayCast(Slic3r::Vec3d(1.0, 1.0, 5.0), Slic3r::Vec3d(0.0, 0.0, -1.0));
+  QVERIFY2(centerHit.hit, "MEASURE: the center ray must hit the top face");
+  const OWzx::QtFeature plane =
+      engine.getFeature(1, 1, centerHit.facetIdx, centerHit.position.cast<double>(),
+                        identity, false);
+  QVERIFY2(plane.valid, "MEASURE: the center hit must resolve a feature");
+  QCOMPARE(int(plane.kind), int(OWzx::FeatureKind::Plane));
+}
+
+// A rim hit on a real its_make_cylinder must snap to the top-rim Circle with
+// the exact center, axis-aligned normal and radius.
+void PartPlateTests::measureCircleFeatureOnCylinderRim()
+{
+  auto cylIts = std::make_shared<indexed_triangle_set>(Slic3r::its_make_cylinder(2.0, 10.0, 0.05));
+  QVERIFY2(!cylIts->indices.empty(), "MEASURE: cylinder ITS must have triangles");
+  const Slic3r::BoundingBoxf3 bb = measureTestItsBbox(*cylIts);
+  const double topZ = bb.max.z();
+
+  OWzx::MeshRaycaster raycaster(cylIts);
+  // Straight down 0.1mm inside the rim (radius 2): inside the hover limit.
+  const OWzx::MeshRaycasterHit rimHit =
+      raycaster.rayCast(Slic3r::Vec3d(1.9, 0.0, topZ + 5.0), Slic3r::Vec3d(0.0, 0.0, -1.0));
+  QVERIFY2(rimHit.hit, "MEASURE: the rim ray must hit the cylinder top cap");
+
+  OWzx::MeasureEngine engine(
+      [cylIts](int, int) -> std::shared_ptr<const indexed_triangle_set> { return cylIts; });
+  const Slic3r::Transform3d identity = Slic3r::Transform3d::Identity();
+  const OWzx::QtFeature circle =
+      engine.getFeature(1, 1, rimHit.facetIdx, rimHit.position.cast<double>(),
+                        identity, false);
+  QVERIFY2(circle.valid, "MEASURE: the rim hit must resolve a feature");
+  QCOMPARE(int(circle.kind), int(OWzx::FeatureKind::Circle));
+  // Center = the top-cap center on the cylinder axis.
+  QVERIFY2(std::abs(circle.pt1.x()) < 1e-3f && std::abs(circle.pt1.y()) < 1e-3f,
+           "MEASURE: the circle center must sit on the cylinder axis");
+  QVERIFY2(std::abs(circle.pt1.z() - float(topZ)) < 1e-3f,
+           qPrintable(QStringLiteral("MEASURE: the circle center must sit on the top rim plane "
+                                     "(z=%1, expected %2)")
+                          .arg(circle.pt1.z()).arg(topZ)));
+  // Normal parallel to the cylinder axis (sign follows the cap winding).
+  QVERIFY2(std::abs(circle.pt2.x()) < 1e-3f && std::abs(circle.pt2.y()) < 1e-3f
+               && std::abs(std::abs(circle.pt2.z()) - 1.0f) < 1e-3f,
+           "MEASURE: the circle normal must be the cylinder axis");
+  QVERIFY2(std::abs(circle.radius - 2.0f) < 1e-3f,
+           qPrintable(QStringLiteral("MEASURE: the circle radius must be 2mm, got %1")
+                          .arg(circle.radius)));
+}
+
+// Two orthogonal cube edges produce a real AngleAndEdges readout of exactly
+// 90 degrees through MeasureEngine::measureFeatures.
+void PartPlateTests::measureAngleBetweenTwoEdges()
+{
+  auto cubeIts = std::make_shared<indexed_triangle_set>(Slic3r::its_make_cube(2.0, 2.0, 2.0));
+  OWzx::MeshRaycaster raycaster(cubeIts);
+  OWzx::MeasureEngine engine(
+      [cubeIts](int, int) -> std::shared_ptr<const indexed_triangle_set> { return cubeIts; });
+  const Slic3r::Transform3d identity = Slic3r::Transform3d::Identity();
+
+  // Hover near the y=0 top edge, then near the x=0 top edge.
+  const OWzx::MeshRaycasterHit hitA =
+      raycaster.rayCast(Slic3r::Vec3d(0.4, 0.05, 5.0), Slic3r::Vec3d(0.0, 0.0, -1.0));
+  QVERIFY2(hitA.hit, "MEASURE: edge A ray must hit");
+  const OWzx::QtFeature edgeA =
+      engine.getFeature(1, 1, hitA.facetIdx, hitA.position.cast<double>(), identity, false);
+  QVERIFY2(edgeA.valid && edgeA.kind == OWzx::FeatureKind::Edge,
+           "MEASURE: edge A must snap to an Edge");
+  const OWzx::MeshRaycasterHit hitB =
+      raycaster.rayCast(Slic3r::Vec3d(0.05, 0.4, 5.0), Slic3r::Vec3d(0.0, 0.0, -1.0));
+  QVERIFY2(hitB.hit, "MEASURE: edge B ray must hit");
+  const OWzx::QtFeature edgeB =
+      engine.getFeature(1, 1, hitB.facetIdx, hitB.position.cast<double>(), identity, false);
+  QVERIFY2(edgeB.valid && edgeB.kind == OWzx::FeatureKind::Edge,
+           "MEASURE: edge B must snap to an Edge");
+
+  const OWzx::QtMeasurement m = engine.measureFeatures(edgeA, edgeB, identity);
+  QVERIFY2(m.valid && m.hasAngle,
+           "MEASURE: Edge-Edge measurement must populate the angle (AngleAndEdges)");
+  const float angleDeg = qRadiansToDegrees(m.angleRad);
+  QVERIFY2(std::abs(std::abs(angleDeg) - 90.0f) < 1e-2f,
+           qPrintable(QStringLiteral("MEASURE: orthogonal cube edges must measure 90deg, got %1")
+                          .arg(angleDeg)));
+}
+
+// Plane-Point carries the perpendicular distance (distance_infinite);
+// Point-Point carries the strict distance + distance XYZ.
+void PartPlateTests::measurePerpendicularVsStrictDistance()
+{
+  auto cubeIts = std::make_shared<indexed_triangle_set>(Slic3r::its_make_cube(2.0, 2.0, 2.0));
+  OWzx::MeshRaycaster raycaster(cubeIts);
+  OWzx::MeasureEngine engine(
+      [cubeIts](int, int) -> std::shared_ptr<const indexed_triangle_set> { return cubeIts; });
+  const Slic3r::Transform3d identity = Slic3r::Transform3d::Identity();
+
+  // The top-face Plane (forced via onlySelectPlane) has normal +Z at z=2.
+  const OWzx::MeshRaycasterHit topHit =
+      raycaster.rayCast(Slic3r::Vec3d(1.0, 1.0, 5.0), Slic3r::Vec3d(0.0, 0.0, -1.0));
+  QVERIFY2(topHit.hit, "MEASURE: the top-face ray must hit");
+  const OWzx::QtFeature plane =
+      engine.getFeature(1, 1, topHit.facetIdx, topHit.position.cast<double>(),
+                        identity, /*onlySelectPlane=*/true);
+  QVERIFY2(plane.valid && plane.kind == OWzx::FeatureKind::Plane,
+           "MEASURE: the forced top-face pick must be the Plane");
+
+  // Plane-Point 1mm above the plane: perpendicular distance = 1.
+  OWzx::QtFeature pointAbove;
+  pointAbove.valid = true;
+  pointAbove.kind = OWzx::FeatureKind::Point;
+  pointAbove.pt1 = QVector3D(1.0f, 1.0f, 3.0f);
+  const OWzx::QtMeasurement planePoint =
+      engine.measureFeatures(plane, pointAbove, identity);
+  QVERIFY2(planePoint.valid && planePoint.hasPerpendicularDistance,
+           "MEASURE: Plane-Point measurement must populate the perpendicular distance");
+  QVERIFY2(std::abs(planePoint.perpendicularDistance - 1.0f) < 1e-3f,
+           qPrintable(QStringLiteral("MEASURE: Plane-Point perpendicular distance must be 1mm, got %1")
+                          .arg(planePoint.perpendicularDistance)));
+  if (planePoint.hasDirectDistance)
+    QVERIFY2(std::abs(planePoint.directDistance - 1.0f) < 1e-3f,
+             "MEASURE: Plane-Point strict distance (closest point) must also be 1mm");
+  // Upstream Plane-Point populates distance_infinite ONLY -- no distance_xyz
+  // (Measure.cpp:912-917, the strict branch is a TODO). The has-flag must be
+  // honest about that.
+  QVERIFY2(!planePoint.hasDistanceXyz,
+           "MEASURE: Plane-Point must NOT populate distance XYZ (upstream leaves it unset)");
+
+  // Point-Point 3-4-5 diagonal: strict distance 5, distance XYZ (3,4,0).
+  OWzx::QtFeature pointA;
+  pointA.valid = true;
+  pointA.kind = OWzx::FeatureKind::Point;
+  pointA.pt1 = QVector3D(0.f, 0.f, 0.f);
+  OWzx::QtFeature pointB;
+  pointB.valid = true;
+  pointB.kind = OWzx::FeatureKind::Point;
+  pointB.pt1 = QVector3D(3.f, 4.f, 0.f);
+  const OWzx::QtMeasurement pointPoint = engine.measureFeatures(pointA, pointB, identity);
+  QVERIFY2(pointPoint.valid && pointPoint.hasDirectDistance,
+           "MEASURE: Point-Point measurement must populate the strict distance");
+  QVERIFY2(std::abs(pointPoint.directDistance - 5.0f) < 1e-3f,
+           qPrintable(QStringLiteral("MEASURE: Point-Point strict distance must be 5mm, got %1")
+                          .arg(pointPoint.directDistance)));
+  QVERIFY2(pointPoint.hasDistanceXyz
+               && std::abs(pointPoint.distanceXyz.x() - 3.0f) < 1e-3f
+               && std::abs(pointPoint.distanceXyz.y() - 4.0f) < 1e-3f
+               && std::abs(pointPoint.distanceXyz.z()) < 1e-3f,
+           "MEASURE: Point-Point distance XYZ must be (3,4,0)");
+}
+
+// invalidate() drops the cached Measuring and the next getFeature rebuilds
+// on the UPDATED mesh: zero stale-cache coordinates.
+void PartPlateTests::measureInvalidationOnModelChange()
+{
+  auto holder = std::make_shared<std::shared_ptr<const indexed_triangle_set>>(
+      std::make_shared<indexed_triangle_set>(Slic3r::its_make_cube(2.0, 2.0, 2.0)));
+  OWzx::MeasureEngine engine(
+      [holder](int, int) -> std::shared_ptr<const indexed_triangle_set> { return *holder; });
+  const Slic3r::Transform3d identity = Slic3r::Transform3d::Identity();
+
+  // Query the 2mm cube: the forced top-face plane sits at z=2.
+  OWzx::MeshRaycaster raycaster(*holder);
+  const OWzx::MeshRaycasterHit hit = raycaster.rayCast(
+      Slic3r::Vec3d(1.0, 1.0, 5.0), Slic3r::Vec3d(0.0, 0.0, -1.0));
+  QVERIFY2(hit.hit, "MEASURE: the ray must hit the 2mm cube top face");
+  const OWzx::QtFeature plane2 =
+      engine.getFeature(1, 1, hit.facetIdx, hit.position.cast<double>(), identity, true);
+  QVERIFY2(plane2.valid && plane2.kind == OWzx::FeatureKind::Plane,
+           "MEASURE: the 2mm cube must produce the top-face plane");
+  QCOMPARE(engine.cachedMeasuringCount(), std::size_t(1));
+
+  // Mutate the model (swap the mesh the source hands out) and invalidate.
+  *holder = std::make_shared<indexed_triangle_set>(Slic3r::its_make_cube(4.0, 4.0, 4.0));
+  engine.invalidate();
+  QCOMPARE(engine.cachedMeasuringCount(), std::size_t(0));
+
+  // The rebuilt Measuring serves the UPDATED geometry: the top face is at
+  // z=4 now (world hit recomputed against the new mesh).
+  OWzx::MeshRaycaster raycaster2(*holder);
+  const OWzx::MeshRaycasterHit hit4 = raycaster2.rayCast(
+      Slic3r::Vec3d(2.0, 2.0, 10.0), Slic3r::Vec3d(0.0, 0.0, -1.0));
+  QVERIFY2(hit4.hit, "MEASURE: the ray must hit the 4mm cube top face");
+  const OWzx::QtFeature plane4 =
+      engine.getFeature(1, 1, hit4.facetIdx, hit4.position.cast<double>(), identity, true);
+  QVERIFY2(plane4.valid && plane4.kind == OWzx::FeatureKind::Plane,
+           "MEASURE: the rebuilt engine must produce the updated plane");
+  QVERIFY2(std::abs(plane4.pt2.z() - 4.0f) < 1e-3f,
+           qPrintable(QStringLiteral("MEASURE: the rebuilt plane must sit on the NEW top face "
+                                     "(z=%1, expected 4) -- zero stale cache")
+                          .arg(plane4.pt2.z())));
+  QCOMPARE(engine.cachedMeasuringCount(), std::size_t(1));
 }
 #endif  // HAS_LIBSLIC3R
 

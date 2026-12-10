@@ -1442,10 +1442,19 @@ bool ProjectService::loadProject(const QString &filePath)
               if (pi < receiver->pendingPlateLocked_.size()) p->setLocked(receiver->pendingPlateLocked_[pi]);
               if (pi < receiver->pendingPlateBedType_.size()) {
                 p->setBedType(receiver->pendingPlateBedType_[pi]);
-                // v5.16 (PLATE-01): this rebuilt plate starts with an empty
-                // config — sync the key so slicing consumes the bed type.
-                if (auto *opt = p->config().option("curr_bed_type", true))
-                  opt->setInt(receiver->pendingPlateBedType_[pi]);
+                // v5.16 (PLATE-01) + BT-DEFAULT-01: this rebuilt plate starts
+                // with an empty config - sync the key so slicing consumes the
+                // bed type. Upstream set_bed_type(btDefault) ERASES the key
+                // (PartPlate.cpp:314-317): btDefault means "unset" and the
+                // slice falls back to the preset default (btPC). Writing the
+                // raw 0 made every restored project carry
+                // curr_bed_type=btDefault, which GCode::get_bed_temp_key
+                // cannot resolve ("" -> null-deref SIGSEGV at export).
+                const int restoredBedType = receiver->pendingPlateBedType_[pi];
+                if (restoredBedType == int(Slic3r::BedType::btDefault))
+                  p->config().erase("curr_bed_type");
+                else if (auto *opt = p->config().option("curr_bed_type", true))
+                  opt->setInt(restoredBedType);
               }
               if (pi < receiver->pendingPlatePrintSeq_.size()) {
                 const int printSequence = receiver->pendingPlatePrintSeq_[pi];
@@ -1709,7 +1718,12 @@ bool ProjectService::loadProject(const QString &filePath)
     // the restored bed type / spiral / filament sequences reach slicing.
     {
       auto &cfg = pp->config();
-      if (auto *opt = cfg.option("curr_bed_type", true))
+      // BT-DEFAULT-01: mirror upstream set_bed_type -- btDefault erases the
+      // key ("unset"; slicing falls back to the preset default btPC) instead
+      // of persisting a curr_bed_type=0 the G-code export cannot resolve.
+      if (pp->bedType() == int(Slic3r::BedType::btDefault))
+        cfg.erase("curr_bed_type");
+      else if (auto *opt = cfg.option("curr_bed_type", true))
         opt->setInt(pp->bedType());
       syncPlatePrintSequenceConfig(cfg, pp->printSequence());
       if (auto *opt = cfg.option<Slic3r::ConfigOptionBool>("spiral_mode", true))

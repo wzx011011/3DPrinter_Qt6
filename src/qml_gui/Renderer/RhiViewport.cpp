@@ -165,7 +165,10 @@ void RhiViewport::setCanvasType(int value)
     if (m_canvasType == CanvasPreview)
       fitPreviewCameraToData();
     else if (m_canvasType == CanvasAssembleView)
-      selectView(QStringLiteral("plate"));
+      // Assemble opens on the fitted oblique plate framing = the upstream
+      // ViewDefault preset (select_view("plate") + zoom_to_bed); the
+      // distance-keeping ViewPlate preset is the user-invoked Ctrl+7 only.
+      selectView(QStringLiteral("default"));
   }
   m_camera.setFreeCamera(m_freeCamera);
   m_cameraDirty = true;
@@ -1307,17 +1310,22 @@ void RhiViewport::requestViewPreset(int preset)
 
 // Phase 237 (VIEW-01): upstream-named view selection (upstream
 // GLCanvas3D::select_view -> Camera::select_view, Camera.cpp:86-107). The
-// direction strings match the upstream Ctrl+0..6 key map
-// (GLCanvas3D.cpp:3192-3201) and the View-menu items
-// (MainFrame.cpp:2213-2235 add_common_view_menu_items):
-//   "plate"  -> select_view("plate") + zoom_to_bed()
+// direction strings match the upstream Ctrl+0..7 key map and the View-menu
+// items (MainFrame.cpp:2213-2235 add_common_view_menu_items):
+//   "default" -> Ctrl+0 ViewDefault (MainFrame.cpp:961-966): select_view(
+//               "plate") + zoom_to_bed() -- the oblique plate orientation
+//               fitted to the whole bed/grid (fitCameraToPlateGrid is the
+//               zoom_to_bed equivalent; upstream zoom_to_bed expands the
+//               PartPlateList box, GLCanvas3D.cpp:1741-1743).
+//   "plate"   -> Ctrl+7 ViewPlate (MainFrame.cpp:973-976 ->
+//               PartPlateList::select_plate_view, PartPlate.cpp:8058):
+//               oblique plate orientation aimed at the CURRENT plate's
+//               bounding-box center, keeping the camera distance.
 //   "top" / "bottom" / "front" / "rear" / "left" / "right" -> orientation only
-// "plate" zooms to the bed using the same bed Q_PROPERTYs the renderer draws
-// with (upstream MainFrame.cpp:2216-2219 pairs the two calls).
 void RhiViewport::selectView(const QString &direction)
 {
   const QString dir = direction.toLower();
-  if (dir == QLatin1String("plate"))
+  if (dir == QLatin1String("default") || dir == QLatin1String("plate"))
     m_camera.viewPlate();
   else if (dir == QLatin1String("top"))
     m_camera.viewTop();
@@ -1331,10 +1339,10 @@ void RhiViewport::selectView(const QString &direction)
     m_camera.viewLeft();
   else if (dir == QLatin1String("right"))
     m_camera.viewRight();
-  else // "plate" / "iso" / unknown: default orientation
+  else // "iso" / unknown: isometric default orientation
     m_camera.viewIso();
 
-  if (dir == QLatin1String("plate"))
+  if (dir == QLatin1String("default"))
   {
     // zoom_to_bed equivalent: fit the camera to the bed rectangle. The bed
     // lives in the GL XZ plane (Y up); bedOriginX/bedOriginY are raw slic3r
@@ -1345,6 +1353,22 @@ void RhiViewport::selectView(const QString &direction)
     // fitCameraToPlateGrid, which also keeps the icon column overhang
     // (~2.2% of the width, PartPlate.cpp:641-655) in frame.
     fitCameraToPlateGrid();
+  }
+  else if (dir == QLatin1String("plate"))
+  {
+    // ViewPlate keeps the camera distance and re-aims at the current plate
+    // (upstream select_plate_view keeps m_distance through look_at). The
+    // grid-offset math is the same one requestZoomToPlate / BedGridPass use.
+    const int count = qMax(1, m_plateCount);
+    const int index = qBound(0, m_currentPlateIndex, count - 1);
+    float offX = 0.0f;
+    float offY = 0.0f;
+    PrepareSceneData::plateGridOffset(index, count, m_bedWidth, m_bedDepth,
+                                      offX, offY);
+    const float w = qMax(1.0f, m_bedWidth);
+    const float d = qMax(1.0f, m_bedDepth);
+    m_camera.viewPlateOver(QVector3D(m_bedOriginX + w * 0.5f + offX, 0.0f,
+                                     -(m_bedOriginY + d * 0.5f) + offY));
   }
   m_viewPreset = 3; // isometric family; legacy int preset stays for GLToolbars
   m_cameraDirty = true;

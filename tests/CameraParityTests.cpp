@@ -54,6 +54,9 @@ private slots:
   void zoomBoundsFollowSceneBox();
   void translateWorldClampsTargetTo3xSceneBox();
   void plateViewMatchesUpstreamTopFront();
+  // 5.2 batch C (D6): the Ctrl+7 ViewPlate preset keeps the camera distance
+  // and re-aims at the given plate center with the topfront orientation.
+  void viewPlateOverKeepsDistanceAndReAims();
   void fitViewPreservesOrientation();
   void groundPointOnPlaneRoundTrip();
   void viewPlanePointRoundTrip();
@@ -253,6 +256,36 @@ void CameraParityTests::plateViewMatchesUpstreamTopFront()
   QVERIFY(std::abs(eyeDirection.y() - std::sqrt(0.5f)) < 1e-3f);
   QVERIFY(std::abs(eyeDirection.z() - std::sqrt(0.5f)) < 1e-3f);
   QVERIFY(std::abs(cam.elevation() - 45.0f) < 1e-3f);
+}
+
+void CameraParityTests::viewPlateOverKeepsDistanceAndReAims()
+{
+  // Upstream Ctrl+7 ViewPlate: PartPlateList::select_plate_view keeps the
+  // camera distance through Camera::look_at and re-aims at the current
+  // plate center, then select_view("topfront") applies the oblique
+  // orientation (PartPlate.cpp:8058-8066 + Camera.cpp:109-113). The window
+  // shell routes Ctrl+7 here through RhiViewport::selectView("plate");
+  // ViewDefault (Ctrl+0) is the FITTED variant (zoom_to_bed).
+  CameraController cam;
+  cam.setSceneExtent(220.0f, 220.0f, 120.0f, 0.0f);
+  cam.viewPlate();
+  cam.fitView(110.0f, 0.0f, -110.0f, 110.0f); // the Ctrl+0 default fit
+  const float fittedDistance = cam.distance();
+  cam.zoom(2.0); // the user zooms in before asking for the plate view
+  const float zoomedDistance = cam.distance();
+  QVERIFY2(zoomedDistance < fittedDistance,
+           "precondition: the zoom must have moved the camera closer");
+  cam.viewPlateOver(QVector3D(110.0f, 0.0f, -100.0f));
+  // The zoom is KEPT -- ViewPlate never refits (that is ViewDefault).
+  QCOMPARE(cam.distance(), zoomedDistance);
+  // The oblique topfront orientation (azimuth 0, elevation 45).
+  QVERIFY(qAbs(cam.azimuth()) < 1e-3f);
+  QVERIFY(qAbs(cam.elevation() - 45.0f) < 1e-3f);
+  // The target re-aimed at the requested plate center (scene frame).
+  const QVector3D target = cam.target();
+  QVERIFY(qAbs(target.x() - 110.0f) < 1e-3f);
+  QVERIFY(qAbs(target.y()) < 1e-3f);
+  QVERIFY(qAbs(target.z() + 100.0f) < 1e-3f);
 }
 
 void CameraParityTests::fitViewPreservesOrientation()

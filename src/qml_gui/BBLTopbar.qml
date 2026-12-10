@@ -1323,7 +1323,17 @@ Item {
                                                 || Backend.currentPage === Backend.tpPreview
 
             CxMenuItem {
+                // Upstream ViewDefault (MainFrame.cpp:3001-3005): the oblique
+                // plate orientation fitted to the bed (Ctrl+0).
                 text: qsTr("默认视图") + "\tCtrl+0"
+                enabled: viewMenu.viewEnabled && root.activeViewport !== null
+                onTriggered: root.selectViewOnActiveViewport("default")
+            }
+            CxMenuItem {
+                // Upstream ViewPlate (Shortcuts.cpp:148, Ctrl+7): the same
+                // oblique orientation aimed at the current plate, camera
+                // distance kept (select_plate_view).
+                text: qsTr("") + "\tCtrl+7"
                 enabled: viewMenu.viewEnabled && root.activeViewport !== null
                 onTriggered: root.selectViewOnActiveViewport("plate")
             }

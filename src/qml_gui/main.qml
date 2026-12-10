@@ -1127,10 +1127,13 @@ ApplicationWindow {
                  && !root.textEditHoldFocus
         onActivated: { const p = root.preparePage(); if (p) p.redoFromTopbar() }
     }
-    // Ctrl+Tab (upstream KBShortcutsDialog global "Switch table page",
-    // MainFrame tab order): cycle the top-level pages through the guarded
-    // requestSelectTab. Skips the unmapped debug slot; pages that map to no
-    // route keep their current upstream-equivalent no-op.
+    // Ctrl+Tab / Ctrl+Shift+Tab (upstream Shortcuts.cpp:177-178 TabNext /
+    // TabPrevious, "Switch to the next/previous tab"): cycle the top-level
+    // pages through the guarded requestSelectTab in the MainFrame tab order.
+    // Skips the unmapped debug slot; pages that map to no route keep their
+    // current upstream-equivalent no-op. The cycle list and the
+    // enable_multi_machine gate are shared by both directions (the hidden
+    // multi-device tab must not be reachable through either cycle).
     Shortcut {
         sequences: ["Ctrl+Tab"]
         onActivated: {
@@ -1148,6 +1151,23 @@ ApplicationWindow {
         }
     }
     Shortcut {
+        // TabPrevious (upstream Shortcuts.cpp:178): the same cycle walked in
+        // reverse. The -1 step stays in range through the +order.length term,
+        // mirroring the forward wrap.
+        sequences: ["Ctrl+Shift+Tab"]
+        onActivated: {
+            var order = [Backend.tpHome, Backend.tp3DEditor, Backend.tpPreview,
+                         Backend.tpDevice, Backend.tpMultiDevice, Backend.tpProject,
+                         Backend.tpCalibration]
+            var mmEnabled = AppSettings.value("enable_multi_machine", false)
+            if (!(mmEnabled === true || mmEnabled === "true"))
+                order = order.filter(function (p) { return p !== Backend.tpMultiDevice })
+            var cur = order.indexOf(Backend.currentPage)
+            var prev = order[(cur - 1 + order.length) % order.length]
+            Backend.requestSelectTab(prev)
+        }
+    }
+    Shortcut {
         sequence: "Delete"
         enabled: Backend.currentPage === Backend.tp3DEditor
                  && Backend.editorViewModel
@@ -1162,27 +1182,34 @@ ApplicationWindow {
         sequence: "Ctrl+O"
         onActivated: root.requestOpenProject("")
     }
+    // Cut/Copy/Paste/Clone are PLATER|OBJECT_LIST context upstream
+    // (Shortcuts.cpp:81-86): they act only while the Prepare page owns the
+    // window, never from Home/Device/Calibration/Project.
     Shortcut {
         sequence: "Ctrl+X"
-        enabled: Backend.editorViewModel && Backend.editorViewModel.hasSelection
+        enabled: Backend.currentPage === Backend.tp3DEditor
+                 && Backend.editorViewModel && Backend.editorViewModel.hasSelection
                  && !root.textEditHoldFocus
         onActivated: Backend.editorViewModel.cutSelectedObjects()
     }
     Shortcut {
         sequence: "Ctrl+C"
-        enabled: Backend.editorViewModel && Backend.editorViewModel.hasSelection
+        enabled: Backend.currentPage === Backend.tp3DEditor
+                 && Backend.editorViewModel && Backend.editorViewModel.hasSelection
                  && !root.textEditHoldFocus
         onActivated: Backend.editorViewModel.copySelectedObjects()
     }
     Shortcut {
         sequence: "Ctrl+V"
-        enabled: Backend.editorViewModel && Backend.editorViewModel.hasClipboardContent
+        enabled: Backend.currentPage === Backend.tp3DEditor
+                 && Backend.editorViewModel && Backend.editorViewModel.hasClipboardContent
                  && !root.textEditHoldFocus
         onActivated: Backend.editorViewModel.pasteObjects()
     }
     Shortcut {
         sequence: "Ctrl+K"
-        enabled: Backend.editorViewModel && Backend.editorViewModel.hasSelection
+        enabled: Backend.currentPage === Backend.tp3DEditor
+                 && Backend.editorViewModel && Backend.editorViewModel.hasSelection
         // Upstream Ctrl+K routes through clone_selection -> CloneDialog
         // (Shortcuts.cpp:86, MainFrame.cpp:3252).
         onActivated: Backend.editorViewModel.requestCloneDialog()
@@ -1240,8 +1267,11 @@ ApplicationWindow {
     }
     Shortcut {
         // Preferences (upstream Ctrl+P, KBShortcutsDialog.cpp:197 /
-        // MainFrame.cpp:2697)
+        // MainFrame.cpp:2697). An open dialog eats the accelerator
+        // (popupHoldsFocus, upstream modal semantics): no re-open while the
+        // Preferences (or any other) dialog already holds the Overlay.
         sequence: "Ctrl+P"
+        enabled: !root.popupHoldsFocus
         onActivated: preferencesDialog.open()
     }
     Shortcut {
@@ -1274,9 +1304,11 @@ ApplicationWindow {
     // active-viewport routing lives on BBLTopbar (same helper the View menu
     // uses; upstream routes to the current canvas3D, MainFrame.cpp:3455).
     Shortcut {
+        // Ctrl+0 = upstream ViewDefault (Shortcuts.cpp:141, MainFrame.cpp:961
+        // -966): select_view("plate") + zoom_to_bed.
         sequence: "Ctrl+0"
         enabled: Backend.currentPage === Backend.tp3DEditor || Backend.currentPage === Backend.tpPreview
-        onActivated: bblTopbar.selectViewOnActiveViewport("plate")
+        onActivated: bblTopbar.selectViewOnActiveViewport("default")
     }
     Shortcut {
         sequence: "Ctrl+1"
@@ -1307,6 +1339,14 @@ ApplicationWindow {
         sequence: "Ctrl+6"
         enabled: Backend.currentPage === Backend.tp3DEditor || Backend.currentPage === Backend.tpPreview
         onActivated: bblTopbar.selectViewOnActiveViewport("right")
+    }
+    Shortcut {
+        // Ctrl+7 = upstream ViewPlate (Shortcuts.cpp:148, MainFrame.cpp:973
+        // -976 -> GLCanvas3D::select_plate -> select_plate_view): oblique
+        // plate view aimed at the current plate, camera distance kept.
+        sequence: "Ctrl+7"
+        enabled: Backend.currentPage === Backend.tp3DEditor || Backend.currentPage === Backend.tpPreview
+        onActivated: bblTopbar.selectViewOnActiveViewport("plate")
     }
 
     // True while a text-input item holds active focus (TextInput / TextEdit

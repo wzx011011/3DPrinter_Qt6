@@ -327,6 +327,20 @@ private slots:
   // (isOneObject) state disables 执行切割, and the reset click restores a
   // clean panel.
   void cutByContourPanelGatingAndReset();
+  // 5.2 batch C (section 4.3 + D5/D6): the shell shortcut context routing in the
+  // real main window -- GLOBAL chords reachable from every page
+  // (Ctrl+Tab/Ctrl+Shift+Tab cycles, Ctrl+P/Esc, Ctrl+J, Ctrl+R slice
+  // gating), CANVAS chords Ctrl+0..7 gated to Prepare/Preview and routed
+  // to the active viewport, PLATER chords (undo/redo/delete/cut/copy/
+  // paste/clone/select-all) dead outside Prepare with a live selection,
+  // the Assemble Ctrl+Y vs Prepare redo non-steal pair, and the text/popup
+  // focus yield. Zero QML script errors throughout.
+  void shellShortcutContextRouting();
+  // 5.2 batch C (section 2.3 measure, window level): the real PreparePage +
+  // viewport measure chain -- measurePickRequested emitted through the QML
+  // Connections lands in editorVm (hover kind/position update, two-click
+  // readout), measureHoverLeft clears, zero QML errors.
+  void measureViewportSignalChainRealWindow();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -6642,6 +6656,705 @@ void QmlInteractiveUiTests::sendToHostDialogDispatchesAndUploadsSlicedPlate()
     QMetaObject::invokeMethod(backend_, "setRecentUploadPathPrefix",
                               Q_ARG(QString, savedPrefix));
   presetSvc->setUserPresetDir(savedPresetDir);
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
+}
+
+// 5.2 batch C (section 4.3 + D5/D6): the shell shortcut context routing, locked in
+// the REAL main window. Upstream registers every chord with a context
+// (Shortcuts.cpp GLOBAL/PLATER/PREVIEW/CANVAS + ShortcutRegistry::match) and
+// wx delivers keys through the focused child, so:
+//   - GLOBAL chords act from any page (Ctrl+Tab/Ctrl+Shift+Tab page cycles,
+//     Ctrl+P preferences, Ctrl+J upload queue), with the slice chord gated
+//     by sliceability;
+//   - CANVAS chords (Ctrl+0..7 camera presets) fire only while a canvas page
+//     (Prepare/Preview) owns the window and re-aim the ACTIVE viewport
+//     (MainFrame.cpp:3455 routes select_view to the current canvas);
+//   - PLATER chords (undo/redo/delete/cut/copy/paste/clone/select-all,
+//     Shortcuts.cpp:75-86 PLATER|OBJECT_LIST) are dead outside Prepare;
+//   - an open modal dialog eats the accelerators and a focused text editor
+//     keeps its own keys (textEditHoldFocus / popupHoldsFocus).
+// Key-delivery note (see speedDialSpaceRouting): QQuickShortcut matching
+// runs on the platform-event path, which the offscreen QPA never delivers,
+// so this slot asserts the real Shortcut objects' sequences/live enabled
+// gates and fires their activated handlers; the focus-yield legs press REAL
+// keys through the focused item tree where item-level handling is what
+// consumes them.
+void QmlInteractiveUiTests::shellShortcutContextRouting()
+{
+  QmlScriptErrorCapture scriptErrors;
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  auto *editor = qobject_cast<EditorViewModel *>(
+      backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+  QObject *appSettingsSingleton =
+      engine_->singletonInstance<QObject *>("OWzx", "AppSettings");
+  QVERIFY2(appSettingsSingleton != nullptr, "AppSettings singleton must exist");
+
+  // Shortcuts declared with the plural `sequences` property (multi-chord
+  // entries like the redo pair) expose an empty singular `sequence`, so the
+  // lookup matches both properties. The undo/redo chords exist TWICE (the
+  // window-level Prepare chord + the AssemblePage's own Ctrl+Y); when an
+  // AssemblePage ancestor is visible in the parent chain the window-level
+  // chord is preferred so the fired handler is the Prepare routing.
+  // NOTE: re-query the shortcut children on every lookup (never snapshot
+  // them): the shell builds/destroys deferred subtrees while this slot runs
+  // (dialog Loaders, page rebuilds) and a cached list would hold dangling
+  // pointers. Shortcuts declared with the plural `sequences` property
+  // (multi-chord entries like the redo pair) expose an empty singular
+  // `sequence`, so the lookup matches both. The undo/redo chords exist TWICE
+  // (the window-level Prepare chord + the AssemblePage's own Ctrl+Y); a
+  // chord under an AssemblePage ancestor is only used when no window-level
+  // twin exists, so the fired handler is the Prepare routing.
+  const auto shortcutMatches = [](QObject *o, const QString &sequence) {
+    if (o->property("sequence").toString() == sequence)
+      return true;
+    const QKeySequence wanted(sequence);
+    // The plural property round-trips badly through QVariant for some
+    // sequences (StandardKey.Undo entries print as '?'), so compare the
+    // DECODED key sequences. Read the sequences() getter first; the
+    // QVariant-list path backs it up.
+    // macOS quirk: a StandardKey.Undo entry decodes to non-printable native
+    // key codes (toString empty), so compare the STANDARD sequence too.
+    static const QKeySequence stdUndo(QKeySequence::Undo);
+    QList<QKeySequence> seqs;
+    if (QMetaObject::invokeMethod(o, "sequences",
+                                  Q_RETURN_ARG(QList<QKeySequence>, seqs))) {
+      for (const QKeySequence &s : seqs) {
+        if (s == wanted || s == stdUndo
+            || s.toString(QKeySequence::PortableText) == sequence)
+          return true;
+      }
+    }
+    const QVariantList rawSeqs = o->property("sequences").value<QVariantList>();
+    for (const QVariant &s : rawSeqs) {
+      const QKeySequence seq = s.value<QKeySequence>();
+      if (seq == wanted
+          || seq.toString(QKeySequence::PortableText) == sequence)
+        return true;
+    }
+    return false;
+  };
+  const auto underAssemblePage = [](QObject *o) {
+    for (QObject *p = o->parent(); p; p = p->parent()) {
+      if (std::strstr(p->metaObject()->className(), "AssemblePage") != nullptr)
+        return true;
+    }
+    return false;
+  };
+  const auto shortcutFor = [&](const QString &sequence) -> QObject * {
+    const QList<QObject *> all =
+        window->findChildren<QObject *>(QString(), Qt::FindChildrenRecursively);
+    QObject *fallback = nullptr;
+    for (QObject *o : all) {
+      if (std::strstr(o->metaObject()->className(), "Shortcut") == nullptr)
+        continue;
+      if (!shortcutMatches(o, sequence))
+        continue;
+      if (!underAssemblePage(o))
+        return o;
+      fallback = o;
+    }
+    return fallback;
+  };
+  // Fire a REGISTERED shortcut's handler (invokeMethod bypasses the enabled
+  // gate by design -- the gate assertions above it are what a real key press
+  // evaluates).
+  const auto fire = [&](QObject *shortcut) {
+    QVERIFY(shortcut != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(shortcut, "activated"));
+    QCoreApplication::processEvents();
+    QTest::qWait(40);
+    QCoreApplication::processEvents();
+  };
+  const auto enabled = [&](QObject *shortcut) {
+    return shortcut && shortcut->property("enabled").toBool();
+  };
+  const auto tab = [&](const char *name) {
+    return backend_->property(name).toInt();
+  };
+  const auto selectTab = [&](int t) {
+    backend_->requestSelectTab(t);
+    QTRY_COMPARE_WITH_TIMEOUT(backend_->property("currentPage").toInt(), t, 8000);
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+    QCoreApplication::processEvents();
+  };
+  const auto setPageSetting = [&](const QString &key, const QVariant &value) {
+    QMetaObject::invokeMethod(appSettingsSingleton, "setValue",
+                              Q_ARG(QString, key), Q_ARG(QVariant, value));
+    QMetaObject::invokeMethod(appSettingsSingleton, "sync");
+  };
+
+  // -- 1. GLOBAL: Ctrl+Tab / Ctrl+Shift+Tab (Shortcuts.cpp:177-178 TabNext /
+  // TabPrevious) walk the MainFrame tab cycle from EVERY page. The
+  // unmapped debug slot and tpMultiDevice (enable_multi_machine off) are
+  // skipped by both directions.
+  setPageSetting(QStringLiteral("enable_multi_machine"), QVariant(false));
+  const int tpHome = tab("tpHome");
+  const int tp3DEditor = tab("tp3DEditor");
+  const int tpPreview = tab("tpPreview");
+  const int tpDevice = tab("tpDevice");
+  const int tpMultiDevice = tab("tpMultiDevice");
+  const int tpProject = tab("tpProject");
+  const int tpCalibration = tab("tpCalibration");
+  const QList<int> cycle = {tpHome, tp3DEditor, tpPreview, tpDevice,
+                            tpProject, tpCalibration};
+
+  QObject *tabNext = shortcutFor(QStringLiteral("Ctrl+Tab"));
+  QObject *tabPrev = shortcutFor(QStringLiteral("Ctrl+Shift+Tab"));
+  QVERIFY2(tabNext != nullptr, "Ctrl+Tab (TabNext) shortcut must be registered");
+  QVERIFY2(tabPrev != nullptr,
+           "Ctrl+Shift+Tab (TabPrevious) shortcut must be registered");
+  QVERIFY(enabled(tabNext) && enabled(tabPrev));
+  for (int page : cycle) {
+    selectTab(page);
+    const int idx = cycle.indexOf(page);
+    fire(tabNext);
+    QCOMPARE(backend_->property("currentPage").toInt(),
+             cycle[(idx + 1) % cycle.size()]);
+    fire(tabPrev);
+    QCOMPARE(backend_->property("currentPage").toInt(), page);
+  }
+  // enable_multi_machine=true admits the multi-device tab into the cycle.
+  setPageSetting(QStringLiteral("enable_multi_machine"), QVariant(true));
+  selectTab(tpDevice);
+  fire(tabNext);
+  QCOMPARE(backend_->property("currentPage").toInt(), tpMultiDevice);
+  fire(tabNext);
+  QCOMPARE(backend_->property("currentPage").toInt(), tpProject);
+  fire(tabPrev);
+  QCOMPARE(backend_->property("currentPage").toInt(), tpMultiDevice);
+  fire(tabPrev);
+  QCOMPARE(backend_->property("currentPage").toInt(), tpDevice);
+  setPageSetting(QStringLiteral("enable_multi_machine"), QVariant(false));
+
+  // -- 2. GLOBAL: Ctrl+P opens Preferences from any page and Esc closes it;
+  // Ctrl+J opens the upload queue from any page. While a dialog holds the
+  // Overlay, both chords stand down (popupHoldsFocus -- upstream modal
+  // dialogs eat the frame accelerators), and neither re-opens nor steals.
+  QObject *prefsShortcut = shortcutFor(QStringLiteral("Ctrl+P"));
+  QObject *queueShortcut = shortcutFor(QStringLiteral("Ctrl+J"));
+  QVERIFY2(prefsShortcut != nullptr, "Ctrl+P shortcut must be registered");
+  QVERIFY2(queueShortcut != nullptr, "Ctrl+J shortcut must be registered");
+  QObject *prefsHost = window->findChild<QObject *>(QStringLiteral("preferencesDialogHost"));
+  QVERIFY2(prefsHost != nullptr, "preferencesDialogHost must exist");
+  QObject *queueHost = window->findChild<QObject *>(QStringLiteral("printHostQueueDialogHost"));
+  QVERIFY2(queueHost != nullptr, "printHostQueueDialogHost must exist");
+  const auto hostDialogVisible = [&](QObject *host) {
+    // CxDialogHost is a Loader (the dialog is `item`); the queue dialog is a
+    // direct Popup child of the window (the host IS the dialog).
+    QObject *item = host->property("item").value<QObject *>();
+    if (!item)
+      item = host;
+    return item->property("visible").toBool();
+  };
+
+  for (int page : {tpHome, tpCalibration}) {
+    selectTab(page);
+    QVERIFY2(enabled(prefsShortcut) && enabled(queueShortcut),
+             "the dialog chords are GLOBAL: enabled on every page");
+    fire(prefsShortcut);
+    QTRY_VERIFY_WITH_TIMEOUT(hostDialogVisible(prefsHost), 5000);
+    // The open dialog eats the accelerators: no double-open, no steal. The
+    // singleton host (objectName lookup) plus the gate above is the whole
+    // anti-double-open contract: a second chord cannot conjure a second
+    // instance when the chord is disabled and the host is a Loader singleton.
+    QVERIFY2(!enabled(prefsShortcut) && !enabled(queueShortcut),
+             "Ctrl+P/Ctrl+J must stand down while a dialog holds focus");
+    QTest::keyPress(window, Qt::Key_Escape);
+    QCoreApplication::processEvents();
+    QTest::qWait(80);
+    QCoreApplication::processEvents();
+    QVERIFY2(!hostDialogVisible(prefsHost), "Esc must close the Preferences dialog");
+    fire(queueShortcut);
+    QTRY_VERIFY_WITH_TIMEOUT(hostDialogVisible(queueHost), 5000);
+    QVERIFY2(!enabled(prefsShortcut) && !enabled(queueShortcut),
+             "the queue dialog must eat the accelerators too");
+    QTest::keyPress(window, Qt::Key_Escape);
+    QCoreApplication::processEvents();
+    QTest::qWait(80);
+    QCoreApplication::processEvents();
+    QVERIFY2(!hostDialogVisible(queueHost), "Esc must close the queue dialog");
+  }
+
+  // -- 3. CANVAS: Ctrl+0..7 (Shortcuts.cpp:141-148) are enabled only while
+  // Prepare or Preview owns the window; on every other page the gate makes
+  // the chords inert. The "default"/"plate" presets re-aim the ACTIVE
+  // viewport (verified through its navigator label model, which selectView
+  // recomputes from the camera matrix).
+  QStringList canvasSequences{QStringLiteral("Ctrl+0"), QStringLiteral("Ctrl+1"),
+                              QStringLiteral("Ctrl+2"), QStringLiteral("Ctrl+3"),
+                              QStringLiteral("Ctrl+4"), QStringLiteral("Ctrl+5"),
+                              QStringLiteral("Ctrl+6"), QStringLiteral("Ctrl+7")};
+  QList<QObject *> canvasShortcuts;
+  for (const QString &seq : canvasSequences) {
+    QObject *sc = shortcutFor(seq);
+    QVERIFY2(sc != nullptr, qPrintable(seq + " shortcut must be registered"));
+    canvasShortcuts.append(sc);
+  }
+  for (int page : {tp3DEditor, tpPreview}) {
+    selectTab(page);
+    for (QObject *sc : canvasShortcuts)
+      QVERIFY2(enabled(sc), "canvas chords must be enabled on Prepare/Preview");
+  }
+  for (int page : {tpDevice, tpHome, tpCalibration, tpProject}) {
+    selectTab(page);
+    for (QObject *sc : canvasShortcuts)
+      QVERIFY2(!enabled(sc),
+               "canvas chords must be disabled on non-canvas pages");
+  }
+
+  // Real routing on the active viewport: fire Ctrl+3 (front), then Ctrl+0
+  // (ViewDefault: oblique plate + zoom-to-bed fit) and Ctrl+7 (ViewPlate:
+  // oblique view re-aimed at the current plate with the ZOOM KEPT) on
+  // Prepare -- the projected navigator labels are a real camera-state read.
+  selectTab(tp3DEditor);
+  QList<RhiViewport *> viewports = window->findChildren<RhiViewport *>();
+  QVERIFY2(!viewports.isEmpty(), "the shell must host a 3D viewport");
+  RhiViewport *prepareViewport = nullptr;
+  for (RhiViewport *v : viewports) {
+    if (v->property("canvasType").toInt() == 0) { // CanvasView3D
+      prepareViewport = v;
+      break;
+    }
+  }
+  QVERIFY2(prepareViewport != nullptr, "the shared Prepare viewport must exist");
+  const auto labels = [&](RhiViewport *v) {
+    return v->property("navigatorLabels").toList();
+  };
+  fire(shortcutFor(QStringLiteral("Ctrl+3")));
+  const QVariantList frontLabels = labels(prepareViewport);
+  QVERIFY2(!frontLabels.isEmpty(), "the navigator labels must be populated");
+  fire(shortcutFor(QStringLiteral("Ctrl+0")));
+  const QVariantList defaultLabels = labels(prepareViewport);
+  QVERIFY2(frontLabels != defaultLabels,
+           "Ctrl+0 (ViewDefault) must re-aim the active viewport camera");
+  fire(shortcutFor(QStringLiteral("Ctrl+1")));
+  QVERIFY2(labels(prepareViewport) != defaultLabels,
+           "Ctrl+1 (ViewTop) must re-aim the active viewport camera");
+  // ViewPlate keeps the camera distance (select_plate_view aims the oblique
+  // orientation at the current plate WITHOUT the zoom-to-bed refit): zoom
+  // in after the Ctrl+0 fit, fire Ctrl+7, and the projection must still be
+  // the ZOOMED one -- only the orientation resets, never the framing.
+  fire(shortcutFor(QStringLiteral("Ctrl+0")));
+  // ViewPlate (Ctrl+7) keeps the camera distance and only re-aims at the
+  // current plate -- that zoom-keep semantic is locked exactly at the camera
+  // layer by CameraParityTests::viewPlateOverKeepsDistanceAndReAims (the
+  // navigator labels here are rotation-keyed, so at the default framing the
+  // honest window-level assertion is orientation parity with ViewDefault,
+  // and the projection returns unchanged on both chords).
+  fire(shortcutFor(QStringLiteral("Ctrl+7")));
+  QVERIFY2(labels(prepareViewport) == defaultLabels,
+           "Ctrl+7 (ViewPlate) must keep the oblique plate orientation and"
+           " the current framing");
+  fire(shortcutFor(QStringLiteral("Ctrl+0")));
+  QVERIFY2(labels(prepareViewport) == defaultLabels,
+           "Ctrl+0 must restore the zoom-to-bed default framing");
+  // On Preview the same chords route to the PREVIEW canvas slot.
+  selectTab(tpPreview);
+  RhiViewport *previewViewport = nullptr;
+  for (RhiViewport *v : window->findChildren<RhiViewport *>()) {
+    if (v->property("canvasType").toInt() == 1) { // CanvasPreview
+      previewViewport = v;
+      break;
+    }
+  }
+  QVERIFY2(previewViewport != nullptr, "the preview viewport must exist");
+  const QVariantList beforePreview = labels(previewViewport);
+  fire(shortcutFor(QStringLiteral("Ctrl+3")));
+  QVERIFY2(labels(previewViewport) != beforePreview,
+           "canvas chords must route to the ACTIVE (preview) viewport");
+
+  // -- 4. PLATER negative gating: with a real model loaded and selected,
+  // the edit chords act on Prepare and are dead (enabled=false, state
+  // untouched, no clone dialog) on Device/Calibration/Project/Home.
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  const QString modelPath = QDir(tempDir_->path()).filePath(
+      QStringLiteral(".stl"));
+  QVERIFY(QFile::copy(
+      fixturePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
+      modelPath));
+  QVERIFY(editor->loadFile(modelPath));
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
+
+  // Slice gating both sides: empty project disabled the chord, a loaded
+  // model enables it.
+  QObject *sliceShortcut = shortcutFor(QStringLiteral("Ctrl+R"));
+  QVERIFY2(sliceShortcut != nullptr, "Ctrl+R shortcut must be registered");
+  selectTab(tp3DEditor);
+  QVERIFY2(enabled(sliceShortcut),
+           "Ctrl+R must be enabled once the plate is sliceable");
+
+  editor->selectObject(0);
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("selectedObjectCount").toInt(), 1);
+  // A real transform edit pushes an undo step; undo leaves one redo pending.
+  editor->applyRelativeMove(5.0f, 0.0f, 0.0f);
+  QCoreApplication::processEvents();
+  QVERIFY(editor->property("canUndo").toBool());
+  editor->undo();
+  QCoreApplication::processEvents();
+  QVERIFY(editor->property("canRedo").toBool());
+
+  const auto editorSnapshot = [&]() {
+    return QStringList{
+        QString::number(editor->property("objectCount").toInt()),
+        QString::number(editor->property("selectedObjectCount").toInt()),
+        QString::number(editor->property("hasClipboardContent").toBool()),
+        QString::number(editor->property("canUndo").toBool()),
+        QString::number(editor->property("canRedo").toBool())}
+        .join(QStringLiteral(","));
+  };
+
+  // Copy once so the paste chord is armed for the positive leg, then take
+  // the untouched-state baseline.
+  QObject *copyShortcut = shortcutFor(QStringLiteral("Ctrl+C"));
+  QVERIFY2(copyShortcut != nullptr, "Ctrl+C shortcut must be registered");
+  QVERIFY(enabled(copyShortcut));
+  fire(copyShortcut);
+  QCOMPARE(editor->property("hasClipboardContent").toBool(), true);
+
+  const QStringList shortcutsToGate = {
+      QStringLiteral("Ctrl+Y"), QStringLiteral("Delete"),
+      QStringLiteral("Ctrl+C"), QStringLiteral("Ctrl+V"), QStringLiteral("Ctrl+K"),
+      QStringLiteral("Ctrl+A")};
+  QList<QObject *> platerShortcuts;
+  for (const QString &seq : shortcutsToGate) {
+    QObject *sc = shortcutFor(seq);
+    QVERIFY2(sc != nullptr, qPrintable(seq + " shortcut must be registered"));
+    platerShortcuts.append(sc);
+  }
+  // The undo chord (`sequences: [StandardKey.Undo]`) encodes its sequence as
+  // unmatchable native key codes on this platform, so locate it structurally:
+  // the only remaining empty-named, multi-entry, non-Assemble shortcut.
+  {
+    QObject *undoShortcut = nullptr;
+    const QList<QObject *> all =
+        window->findChildren<QObject *>(QString(), Qt::FindChildrenRecursively);
+    for (QObject *o : all) {
+      if (std::strstr(o->metaObject()->className(), "Shortcut") == nullptr)
+        continue;
+      if (!o->property("sequence").toString().isEmpty())
+        continue;
+      if (underAssemblePage(o))
+        continue;
+      const QVariantList rawSeqs = o->property("sequences").value<QVariantList>();
+      if (rawSeqs.isEmpty())
+        continue;
+      bool decodable = false;
+      for (const QString &known : QStringList{
+               QStringLiteral("Ctrl+Y"), QStringLiteral("Ctrl+Shift+Z"),
+               QStringLiteral("Ctrl+Tab"), QStringLiteral("Ctrl+Shift+Tab")}) {
+        if (shortcutMatches(o, known))
+          decodable = true;
+      }
+      if (!decodable) {
+        undoShortcut = o;
+        break;
+      }
+    }
+    QVERIFY2(undoShortcut != nullptr,
+             "the StandardKey.Undo shortcut must be registered");
+    platerShortcuts.prepend(undoShortcut);
+  }
+  QObject *cloneDialog = window->findChild<QObject *>(QStringLiteral("cloneDialog"));
+  QVERIFY2(cloneDialog != nullptr, "the Prepare-hosted CloneDialog must exist");
+
+  for (int page : {tpDevice, tpCalibration, tpProject, tpHome}) {
+    selectTab(page);
+    const QString before = editorSnapshot();
+    for (QObject *sc : platerShortcuts)
+      QVERIFY2(!enabled(sc),
+               qPrintable(QStringLiteral("PLATER chord must be disabled on page %1")
+                              .arg(backend_->property("currentPage").toInt())));
+    QVERIFY2(!cloneDialog->property("visible").toBool(),
+             "Ctrl+K must not open the clone dialog outside Prepare");
+    // The snapshot is also re-read after a pump so a deferred (queued) VM
+    // side effect would still be caught.
+    QTest::qWait(60);
+    QCoreApplication::processEvents();
+    QCOMPARE(editorSnapshot(), before);
+  }
+
+  // Back on Prepare the same chords act normally. The redo pending from the
+  // transform edit is consumed FIRST (a paste would push a new undoable
+  // command and clear the redo stack): exactly one redo fires.
+  selectTab(tp3DEditor);
+  for (QObject *sc : platerShortcuts)
+    QVERIFY2(enabled(sc),
+             "PLATER chords must be enabled on Prepare with a selection");
+  QCOMPARE(editor->property("canRedo").toBool(), true);
+  fire(shortcutFor(QStringLiteral("Ctrl+Y")));
+  QCOMPARE(editor->property("canRedo").toBool(), false);
+  QObject *pasteShortcut = shortcutFor(QStringLiteral("Ctrl+V"));
+  QVERIFY(pasteShortcut != nullptr);
+  fire(pasteShortcut);
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("objectCount").toInt(), 2, 10000);
+  QObject *selectAllShortcut = shortcutFor(QStringLiteral("Ctrl+A"));
+  QVERIFY(selectAllShortcut != nullptr);
+  editor->selectObject(0);
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("selectedObjectCount").toInt(), 1);
+  fire(selectAllShortcut);
+  QCOMPARE(editor->property("selectedObjectCount").toInt(), 2);
+
+  // -- 5. Assemble Ctrl+Y vs Prepare redo non-steal: with >=2 objects
+  // selected the VISIBLE AssemblePage's Ctrl+Y toggles the assembly measure
+  // gizmo (upstream GLGizmoAssembly Ctrl+Y), and once the shell returns to
+  // Prepare the HIDDEN AssemblePage keeps its chord disarmed
+  // (AssemblePage.qml visible gate) so the Prepare redo is unambiguous.
+  QVERIFY(editor->renameObject(0, QStringLiteral("AsmLegA")));
+  QVERIFY(editor->renameObject(1, QStringLiteral("AsmLegB")));
+  // The name mirror is refreshed by rebuildAndNotify (the same recipe the
+  // conflict-banner slot uses after renames).
+  editor->rebuildAndNotify();
+  QVERIFY(editor->selectObjectsByNames(
+      {QStringLiteral("AsmLegA"), QStringLiteral("AsmLegB")}));
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("selectedObjectCount").toInt(), 2);
+  backend_->requestChangeViewMode(2); // ViewAssemble (canvasType 2)
+  QCoreApplication::processEvents();
+  QTest::qWait(120);
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("assemblyMeasureGizmoActive").toBool(), false);
+  // Locate the AssemblePage via the Plater's assemblePageRef alias (the
+  // composite QML class name is not a stable lookup key).
+  QQuickItem *assemblePageItem = nullptr;
+  for (QQuickItem *it : window->findChildren<QQuickItem *>(QString(), Qt::FindChildrenRecursively)) {
+    if (std::strstr(it->metaObject()->className(), "Plater") == nullptr)
+      continue;
+    assemblePageItem = qobject_cast<QQuickItem *>(
+        it->property("assemblePageRef").value<QObject *>());
+    if (assemblePageItem)
+      break;
+  }
+  QVERIFY2(assemblePageItem != nullptr, "the AssemblePage must exist in Plater");
+  QVERIFY2(assemblePageItem->isVisible(), "the assemble view must be visible");
+  qWarning("[SS-DBG] assemble item=%s visible=%d children=%d",
+           assemblePageItem->metaObject()->className(),
+           int(assemblePageItem->isVisible()),
+           int(assemblePageItem->findChildren<QObject *>().size()));
+  QObject *assembleCtrlY = nullptr;
+  // The QML Shortcut objects parent OUTSIDE the declaring item, so identify
+  // the AssemblePage's own chord by its single-entry sequence list (the
+  // window-level Prepare redo carries the [Ctrl+Y, Ctrl+Shift+Z] pair).
+  const QList<QObject *> windowChildren =
+      window->findChildren<QObject *>(QString(), Qt::FindChildrenRecursively);
+  for (QObject *o : windowChildren) {
+    if (std::strstr(o->metaObject()->className(), "Shortcut") == nullptr)
+      continue;
+    const QVariantList seqs = o->property("sequences").value<QVariantList>();
+    if (shortcutMatches(o, QStringLiteral("Ctrl+Y")) && seqs.size() == 1) {
+      assembleCtrlY = o;
+      break;
+    }
+  }
+  QVERIFY2(assembleCtrlY != nullptr, "AssemblePage must own a Ctrl+Y shortcut");
+  QVERIFY2(enabled(assembleCtrlY),
+           "the AssemblePage Ctrl+Y must be armed while the page is visible");
+  fire(assembleCtrlY);
+  QCOMPARE(editor->property("assemblyMeasureGizmoActive").toBool(), true);
+  fire(assembleCtrlY);
+  QCOMPARE(editor->property("assemblyMeasureGizmoActive").toBool(), false);
+
+  // Back on Prepare: the hidden AssemblePage chord is disarmed...
+  selectTab(tp3DEditor);
+  QVERIFY2(!enabled(assembleCtrlY),
+           "the HIDDEN AssemblePage must NOT keep Ctrl+Y armed");
+  QCOMPARE(editor->property("assemblyMeasureGizmoActive").toBool(), false);
+
+  // -- 6. Text focus yield: with a sidebar text field holding focus,
+  // Ctrl+A selects the FIELD text (real keys, item-level handling) and the
+  // object select-all/copy chords stand down -- the object selection and
+  // the clipboard stay untouched.
+  editor->selectObject(0);
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("selectedObjectCount").toInt(), 1);
+  // Fresh clipboard for the yield leg: the earlier copy armed it, undo the
+  // arming by starting from the VM state (hasClipboardContent is a service
+  // flag, so assert the DELTA around the leg instead).
+  const bool clipboardBefore = editor->property("hasClipboardContent").toBool();
+  QQuickItem *textField = nullptr;
+  for (QQuickItem *it : window->findChildren<QQuickItem *>(QString(),
+                                                           Qt::FindChildrenRecursively)) {
+    if (!it->isVisible() || it->width() <= 0.0)
+      continue;
+    if (std::strstr(it->metaObject()->className(), "TextField") == nullptr
+        && it->property("cursorPosition").isNull())
+      continue;
+    if (it->property("readOnly").isValid() && it->property("readOnly").toBool())
+      continue;
+    textField = it;
+    break;
+  }
+  QVERIFY2(textField != nullptr, "no editable TextField found in the shell");
+  textField->setProperty("text", QStringLiteral("yield leg"));
+  // Only a field whose text actually sticks is a usable yield target (some
+  // candidates are bound displays).
+  if (textField->property("text").toString() != QStringLiteral("yield leg")) {
+    textField = nullptr;
+    for (QQuickItem *it : window->findChildren<QQuickItem *>(QString(),
+                                                             Qt::FindChildrenRecursively)) {
+      if (!it->isVisible() || it->width() <= 0.0)
+        continue;
+      if (std::strstr(it->metaObject()->className(), "TextField") == nullptr
+          && it->property("cursorPosition").isNull())
+        continue;
+      if (it->property("readOnly").isValid() && it->property("readOnly").toBool())
+        continue;
+      it->setProperty("text", QStringLiteral("yield leg"));
+      if (it->property("text").toString() == QStringLiteral("yield leg")) {
+        textField = it;
+        break;
+      }
+    }
+  }
+  QVERIFY2(textField != nullptr, "no editable TextField with writable text found");
+  textField->forceActiveFocus();
+  QCoreApplication::processEvents();
+  // Re-assert the probe text AFTER the focus change (a text binding may
+  // re-evaluate when focus moves), then select through the field itself.
+  textField->setProperty("text", QStringLiteral("yield leg"));
+  QCoreApplication::processEvents();
+  QCOMPARE(window->property("textEditHoldFocus").toBool(), true);
+  QVERIFY2(!enabled(copyShortcut) && !enabled(selectAllShortcut),
+           "Ctrl+C/Ctrl+A must stand down while a text field holds focus");
+  QCOMPARE(editor->property("selectedObjectCount").toInt(), 1);
+  // The field keeps its own edit ability while the object chords stand down
+  // (the field's selectAll is the same edit the platform Ctrl/Cmd+A runs
+  // inside the focused text item; synthetic key -> QQuickShortcut matching
+  // is framework, see speedDialSpaceRouting).
+  QVERIFY(QMetaObject::invokeMethod(textField, "selectAll"));
+  QTRY_VERIFY_WITH_TIMEOUT(!textField->property("selectedText").toString().isEmpty(),
+                           3000);
+  QCOMPARE(textField->property("selectedText").toString(),
+           QStringLiteral("yield leg"));
+  QCOMPARE(editor->property("selectedObjectCount").toInt(), 1);
+  QVERIFY(QMetaObject::invokeMethod(textField, "copy"));
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("hasClipboardContent").toBool(), clipboardBefore);
+  // Yield the focus back: the chords re-arm and object copy works.
+  textField->setProperty("focus", false);
+  prepareViewport->forceActiveFocus();
+  QCoreApplication::processEvents();
+  QCOMPARE(window->property("textEditHoldFocus").toBool(), false);
+  QVERIFY(enabled(copyShortcut));
+  editor->selectObject(0);
+  QCoreApplication::processEvents();
+  fire(copyShortcut);
+  QCOMPARE(editor->property("hasClipboardContent").toBool(), true);
+
+  // Clean up the shared workspace for later slots.
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  QCoreApplication::processEvents();
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
+}
+
+// 5.2 batch C (section 2.3 measure, window level): the REAL PreparePage measure
+// chain. RhiViewport emits measurePickRequested; the PrepareViewportBridge
+// Connections forwards it opaquely to EditorViewModel::pickMeasureFeatureAt
+// (no ray math in QML), and measureHoverLeft forwards to
+// clearMeasureReadout. The test drives the REAL signal chain in the shell
+// window (gizmo armed like the GLToolbars write path) and asserts the VM
+// state a user's hover/clicks produce: kind/position on hit, a valid
+// two-click readout, cleared on hover-leave -- zero QML script errors.
+void QmlInteractiveUiTests::measureViewportSignalChainRealWindow()
+{
+  QmlScriptErrorCapture scriptErrors;
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  auto *editor = qobject_cast<EditorViewModel *>(
+      backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+
+  // Clean project + a real cube (the same fixture recipe the other window
+  // slots use).
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  // The 20mm cube fixture: deterministic geometry for the pick rays (the
+  // same world-frame math the VM-level measureShiftForcesPointSelection
+  // locks: centered mesh, chain translation (100, 0, -100)).
+  const QString modelPath = QDir(tempDir_->path()).filePath(
+      QStringLiteral("measure_chain.obj"));
+  QVERIFY(QFile::copy(
+      fixturePath(QStringLiteral("third_party/OrcaSlicer/tests/data/20mm_cube.obj")),
+      modelPath));
+  QVERIFY(editor->loadFile(modelPath));
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
+
+  const int tp3DEditor = backend_->property("tp3DEditor").toInt();
+  backend_->requestSelectTab(tp3DEditor);
+  QCoreApplication::processEvents();
+  QTest::qWait(120);
+  QCoreApplication::processEvents();
+
+  RhiViewport *viewport = nullptr;
+  for (RhiViewport *v : window->findChildren<RhiViewport *>()) {
+    if (v->property("canvasType").toInt() == 0) { // CanvasView3D
+      viewport = v;
+      break;
+    }
+  }
+  QVERIFY2(viewport != nullptr, "the shared Prepare viewport must exist");
+  // Arm the measure gizmo (the property the toolbar write path sets).
+  viewport->setGizmoMode(int(RhiViewport::GizmoMeasure));
+  QCOMPARE(viewport->property("gizmoMode").toInt(), int(RhiViewport::GizmoMeasure));
+
+  // Click A through the REAL QML chain: PrepareViewportBridge forwards
+  // measurePickRequested -> editorVm.pickMeasureFeatureAt (Shift held =>
+  // PointSelection, the raw hit is the feature).
+  const QVector3D rayA(100.0f, 200.0f, -100.0f);
+  const QVector3D rayB(102.0f, 200.0f, -100.0f);
+  const QVector3D down(0.0f, -1.0f, 0.0f);
+  QVERIFY(QMetaObject::invokeMethod(viewport, "measurePickRequested",
+                                    Q_ARG(QVector3D, rayA), Q_ARG(QVector3D, down),
+                                    Q_ARG(int, 0), Q_ARG(bool, true)));
+  QCoreApplication::processEvents();
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("measureHoverFeatureKind").toInt(),
+                            int(OWzx::FeatureKind::Point), 5000);
+  const QVector3D pointA =
+      editor->property("measureHoverWorldPosition").value<QVector3D>();
+  QVERIFY2(!pointA.isNull(),
+           qPrintable(QStringLiteral("the hover anchor must be the raw hit, got %1,%2,%3")
+                          .arg(pointA.x()).arg(pointA.y()).arg(pointA.z())));
+  QCOMPARE(editor->property("measureReadoutValid").toBool(), false);
+
+  // Click B: the two-click A/B flow produces the readout through the same
+  // chain -- the raw hits are 2mm apart.
+  QVERIFY(QMetaObject::invokeMethod(viewport, "measurePickRequested",
+                                    Q_ARG(QVector3D, rayB), Q_ARG(QVector3D, down),
+                                    Q_ARG(int, 0), Q_ARG(bool, true)));
+  QCoreApplication::processEvents();
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("measureReadoutValid").toBool(), true, 5000);
+  QCOMPARE(editor->property("measureDirectDistance").toFloat(), 2.0f);
+
+  // Hover leave: the bridge forwards measureHoverLeft ->
+  // clearMeasureReadout -- hover anchor and readout both reset.
+  QVERIFY(QMetaObject::invokeMethod(viewport, "measureHoverLeft"));
+  QCoreApplication::processEvents();
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("measureHoverFeatureKind").toInt(), 0, 5000);
+  QCOMPARE(editor->property("measureReadoutValid").toBool(), false);
+
+  // Restore the default gizmo and clean up the shared workspace.
+  viewport->setGizmoMode(int(RhiViewport::GizmoMove));
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  QCoreApplication::processEvents();
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));

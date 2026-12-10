@@ -6837,238 +6837,94 @@ void QmlUiAuditTests::meshAndSceneRaycasterPorted()
 
 void QmlUiAuditTests::measureEngineInstantiatedPerVolume()
 {
-  // MEASURE-03 / Phase 114-01: source-audit lock for the Measure::Measuring
-  // instantiation + get_feature wiring + SurfaceFeature boundary scrubbing.
-  // This is the precise single-feature measurement path that Phase 115 (snap
-  // UX) consumes. A future refactor that drops the engine, strips the
-  // upstream anchor cite, weakens the per-volume cache / scrubbing contract,
-  // forgets the EditorViewModel readout API, or fails to register the files
-  // in CMake fails here. Mirrors the Phase 113 meshAndSceneRaycasterPorted
-  // source-audit pattern (QFile + QT_TESTCASE_SOURCEDIR + QString::contains
-  // + QVERIFY2 with MEASURE-03-named messages). Source-level only; runs in
-  // the regression ctest.
-
+  // MEASURE-03: slim anti-revival lock (5.2 batch C convergence). The full
+  // behavioral truth lives in the real runtime suites and is NOT re-derived
+  // here from brittle string matches:
+  //   - PartPlateTests::measureEngineProducesFeatureAndReadout (plane/cache/
+  //     POD scrubbing/Point-Point distance),
+  //   - PartPlateTests::measureEdgeFeatureWithinHoverLimit,
+  //     measureCircleFeatureOnCylinderRim, measureAngleBetweenTwoEdges,
+  //     measurePerpendicularVsStrictDistance, measureInvalidationOnModelChange
+  //     (5.2 batch C engine suite: edge/circle/angle/has-flag/invalidate),
+  //   - ViewModelSmokeTests::measureShiftForcesPointSelection (the snap UX
+  //     entry through the real VM).
+  // This lock only pins the structural invariants whose loss would be a
+  // silent architecture regression: the engine still INSTANTIATES
+  // Measure::Measuring (never a reimplementation), the per-volume cache and
+  // its invalidation hooks exist, the get_feature wiring is the upstream
+  // resolver, and the libslic3r back-pointer members stay out of the Qt
+  // layer.
   const QString engineHeader = readSource(QStringLiteral("src/core/rendering/MeasureEngine.h"));
   QVERIFY2(!engineHeader.isEmpty(), "Unable to read MeasureEngine.h");
   const QString engineSource = readSource(QStringLiteral("src/core/rendering/MeasureEngine.cpp"));
   QVERIFY2(!engineSource.isEmpty(), "Unable to read MeasureEngine.cpp");
   const QString editorHeader = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.h"));
   QVERIFY2(!editorHeader.isEmpty(), "Unable to read EditorViewModel.h");
-  const QString editorSource = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.cpp"));
-  QVERIFY2(!editorSource.isEmpty(), "Unable to read EditorViewModel.cpp");
-  const QString cmakeLists = readSource(QStringLiteral("CMakeLists.txt"));
-  QVERIFY2(!cmakeLists.isEmpty(), "Unable to read CMakeLists.txt");
-  const QString partPlateTests = readSource(QStringLiteral("tests/PartPlateTests.cpp"));
-  QVERIFY2(!partPlateTests.isEmpty(), "Unable to read PartPlateTests.cpp");
-  const QString asmGeo = readSource(QStringLiteral("src/core/rendering/AssemblyMeasureGeometry.h"));
-  QVERIFY2(!asmGeo.isEmpty(), "Unable to read AssemblyMeasureGeometry.h");
 
-  // ME-01: MeasureEngine.h must instantiate Measure::Measuring directly (NOT
-  // reimplement the math). Locking the instantiate-don't-reimplement truth
-  // keeps a future refactor honest about which layer owns the math.
-  QVERIFY2(engineHeader.contains(QStringLiteral("INSTANTIATE, NOT REIMPLEMENT")),
-           "MEASURE-03/ME-01: MeasureEngine.h must document the instantiate-don't-reimplement truth");
-  QVERIFY2(engineHeader.contains(QStringLiteral("Measure::Measuring")),
-           "MEASURE-03/ME-01: MeasureEngine.h must name Measure::Measuring (the upstream class it instantiates)");
-  QVERIFY2(engineHeader.contains(QStringLiteral("ME-01")),
-           "MEASURE-03/ME-01: MeasureEngine.h must name the ME-01 truth it implements");
-  // The .cpp must actually construct the Measuring (the instantiation
-  // evidence, not just a doc claim).
-  QVERIFY2(engineSource.contains(QStringLiteral("make_shared<Slic3r::Measure::Measuring>")),
-           "MEASURE-03/ME-01: MeasureEngine.cpp must instantiate Measure::Measuring via make_shared (the real construction)");
-
-  // ME-01 cache: the per-volume cache + invalidate must be present so a model
-  // change drops stale Measuring instances (pitfall 6 rebuild signal).
-  QVERIFY2(engineHeader.contains(QStringLiteral("cachedMeasuringCount")),
-           "MEASURE-03/ME-01: MeasureEngine must expose cachedMeasuringCount() (diagnostic / test hook for the per-volume cache)");
-  QVERIFY2(engineHeader.contains(QStringLiteral("void invalidate()")),
-           "MEASURE-03/ME-01: MeasureEngine must expose invalidate() (drop cached Measuring on model change)");
-  QVERIFY2(engineHeader.contains(QStringLiteral("invalidateVolume(")),
-           "MEASURE-03/ME-01: MeasureEngine must expose granular invalidateVolume(object, volume)");
-
-  // ME-02 get_feature wiring: the getFeature entry point must take the Phase
-  // 113 hit fields (objectIndex, volumeIndex, facetIdx, worldPoint,
-  // worldTransform) and call Measuring::get_feature.
-  QVERIFY2(engineHeader.contains(QStringLiteral("getFeature(")),
-           "MEASURE-03/ME-02: MeasureEngine must expose getFeature(object, volume, facet, point, worldTran, onlySelectPlane)");
-  QVERIFY2(engineSource.contains(QStringLiteral("->get_feature(")),
-           "MEASURE-03/ME-02: MeasureEngine.cpp must call Measuring::get_feature (the upstream feature resolver)");
-  QVERIFY2(engineHeader.contains(QStringLiteral("ME-02")),
-           "MEASURE-03/ME-02: MeasureEngine.h must name the ME-02 get_feature-wiring truth");
-
-  // ME-03 pitfall-6 scrubbing: the QtFeature + QtMeasurement PODs must be
-  // Qt-owned types only (FeatureKind enum + QVector3D + float/int), and the
-  // header must document the scrubbing contract. The libslic3r SurfaceFeature
-  // back-pointer members must NOT appear as Qt-side members (the grep returns
-  // zero in MeasureEngine.h/.cpp).
-  QVERIFY2(engineHeader.contains(QStringLiteral("struct QtFeature")),
-           "MEASURE-03/ME-03: MeasureEngine must define the QtFeature POD (Qt-owned VALUE mirror of SurfaceFeature)");
-  QVERIFY2(engineHeader.contains(QStringLiteral("struct QtMeasurement")),
-           "MEASURE-03/ME-03: MeasureEngine must define the QtMeasurement POD (Qt-owned VALUE mirror of MeasurementResult)");
-  QVERIFY2(engineHeader.contains(QStringLiteral("FeatureKind")),
-           "MEASURE-03/ME-03: MeasureEngine must define the FeatureKind enum (Qt-owned SurfaceFeatureType mirror)");
-  QVERIFY2(engineHeader.contains(QStringLiteral("pitfall 6")),
-           "MEASURE-03/ME-03: MeasureEngine.h must document the pitfall-6 scrubbing contract (no libslic3r back-pointer escapes)");
-  QVERIFY2(engineSource.contains(QStringLiteral("scrubSurfaceFeature")),
-           "MEASURE-03/ME-03: MeasureEngine.cpp must implement the scrubSurfaceFeature helper (the boundary scrubber)");
-  // The literal libslic3r back-pointer member names must NOT be stored on
-  // the Qt side. A grep for them in MeasureEngine.h/.cpp returns ZERO (the
-  // audit re-runs the same grep the plan's verify step requires).
+  // ME-01: instantiate, never reimplement (the construction is the proof).
+  QVERIFY2(engineHeader.contains(QStringLiteral("Measure::Measuring"))
+               && engineSource.contains(QStringLiteral("make_shared<Slic3r::Measure::Measuring>")),
+           "MEASURE-03/ME-01: MeasureEngine must still instantiate Measure::Measuring directly (no reimplementation)");
+  // ME-01 cache hooks: a model change must be able to drop stale Measuring.
+  QVERIFY2(engineHeader.contains(QStringLiteral("cachedMeasuringCount"))
+               && engineHeader.contains(QStringLiteral("invalidate")),
+           "MEASURE-03/ME-01: the per-volume cache + invalidate hooks must stay (PartPlateTests::measureInvalidationOnModelChange locks the behavior)");
+  // ME-02: the feature resolution is the upstream Measuring::get_feature.
+  QVERIFY2(engineHeader.contains(QStringLiteral("getFeature("))
+               && engineSource.contains(QStringLiteral("->get_feature(")),
+           "MEASURE-03/ME-02: getFeature must keep wiring Measuring::get_feature (the upstream feature resolver)");
+  // ME-03 pitfall-6: the libslic3r plane-index back-pointer member must
+  // never reappear in the Qt-side engine sources.
   QVERIFY2(!engineHeader.contains(QStringLiteral("plane_indices")),
-           "MEASURE-03/ME-03: MeasureEngine.h must NOT store the libslic3r plane-index-vector back-pointer member (pitfall 6)");
+           "MEASURE-03/ME-03: MeasureEngine.h must NOT store the libslic3r plane-index back-pointer member (pitfall 6)");
   QVERIFY2(!engineSource.contains(QStringLiteral("plane_indices")),
-           "MEASURE-03/ME-03: MeasureEngine.cpp must NOT store the libslic3r plane-index-vector back-pointer member (pitfall 6)");
-
-  // ME-04 readout API on EditorViewModel: the measure* Q_PROPERTYs + the
-  // computeMeasureReadoutFromHit Q_INVOKABLE + the measureReadoutChanged
-  // NOTIFY signal. Phase 115 snap UX binds these.
-  QVERIFY2(editorHeader.contains(QStringLiteral("measureReadoutValid")),
-           "MEASURE-03/ME-04: EditorViewModel must expose measureReadoutValid (the readout gate)");
-  QVERIFY2(editorHeader.contains(QStringLiteral("measureAngleText")),
-           "MEASURE-03/ME-04: EditorViewModel must expose measureAngleText (angle readout)");
-  QVERIFY2(editorHeader.contains(QStringLiteral("measurePerpendicularDistanceText")),
-           "MEASURE-03/ME-04: EditorViewModel must expose measurePerpendicularDistanceText (perpendicular distance readout)");
-  QVERIFY2(editorHeader.contains(QStringLiteral("measureDirectDistanceText")),
-           "MEASURE-03/ME-04: EditorViewModel must expose measureDirectDistanceText (direct distance readout)");
-  QVERIFY2(editorHeader.contains(QStringLiteral("measureDistanceXyzText")),
-           "MEASURE-03/ME-04: EditorViewModel must expose measureDistanceXyzText (distance XYZ readout)");
-  QVERIFY2(editorHeader.contains(QStringLiteral("computeMeasureReadoutFromHit")),
-           "MEASURE-03/ME-04: EditorViewModel must expose computeMeasureReadoutFromHit (the Q_INVOKABLE that drives a readout from a Phase 113 hit)");
-  QVERIFY2(editorHeader.contains(QStringLiteral("measureReadoutChanged")),
-           "MEASURE-03/ME-04: EditorViewModel must emit measureReadoutChanged (the NOTIFY signal for the measure* Q_PROPERTYs)");
-  QVERIFY2(editorHeader.contains(QStringLiteral("invalidateMeasureEngine")),
-           "MEASURE-03/ME-04: EditorViewModel must expose invalidateMeasureEngine (drop the per-volume Measuring cache on mesh change)");
-
-  // ME-05 AABB-stub relationship: MeasureEngine.h must document the
-  // AssemblyMeasureGeometry relationship (AssemblyMeasureGeometry stays as
-  // the coarse Assembly multi-volume fallback; MeasureEngine is the precise
-  // single-feature path). AssemblyMeasureGeometry.h itself must still exist
-  // (the AABB stub is NOT deleted).
-  QVERIFY2(engineHeader.contains(QStringLiteral("AssemblyMeasureGeometry")),
-           "MEASURE-03/ME-05: MeasureEngine.h must document the AssemblyMeasureGeometry relationship (AABB-stub coarse fallback vs precise single-feature)");
-  QVERIFY2(engineHeader.contains(QStringLiteral("ME-05")),
-           "MEASURE-03/ME-05: MeasureEngine.h must name the ME-05 AABB-stub-relationship truth");
-  QVERIFY2(asmGeo.contains(QStringLiteral("AssemblyMeasureResult")),
-           "MEASURE-03/ME-05: AssemblyMeasureGeometry.h must still exist with its AssemblyMeasureResult (the AABB stub is NOT deleted -- it stays as the coarse fallback)");
-
-  // ME-06 CMake registration: both MeasureEngine files must be in the
-  // owzx_app_core target source list.
-  QVERIFY2(cmakeLists.contains(QStringLiteral("src/core/rendering/MeasureEngine.cpp")),
-           "MEASURE-03/ME-06: CMakeLists.txt must register MeasureEngine.cpp in owzx_app_core");
-  QVERIFY2(cmakeLists.contains(QStringLiteral("src/core/rendering/MeasureEngine.h")),
-           "MEASURE-03/ME-06: CMakeLists.txt must register MeasureEngine.h in owzx_app_core");
-
-  // ME-07 regression slot: the deterministic feature + readout runtime test
-  // must exist in PartPlateTests.
-  QVERIFY2(partPlateTests.contains(QStringLiteral("void measureEngineProducesFeatureAndReadout()")),
-           "MEASURE-03/ME-07: PartPlateTests must declare measureEngineProducesFeatureAndReadout");
-  QVERIFY2(partPlateTests.contains(QStringLiteral("void PartPlateTests::measureEngineProducesFeatureAndReadout()")),
-           "MEASURE-03/ME-07: PartPlateTests must define measureEngineProducesFeatureAndReadout");
-
-  // ME-08: this source-audit slot must exist (a removal drops the audit
-  // coverage). The declaration is checked implicitly by the slot running.
-  QVERIFY2(partPlateTests.contains(QStringLiteral("MEASURE-03/ME-02")),
-           "MEASURE-03/ME-08: PartPlateTests regression must cite MEASURE-03 truth names in QVERIFY2 messages (audit-message discipline)");
+           "MEASURE-03/ME-03: MeasureEngine.cpp must NOT store the libslic3r plane-index back-pointer member (pitfall 6)");
+  // ME-04: the EditorViewModel readout API the snap UX binds must stay.
+  QVERIFY2(editorHeader.contains(QStringLiteral("measureReadoutValid"))
+               && editorHeader.contains(QStringLiteral("computeMeasureReadoutFromHit"))
+               && editorHeader.contains(QStringLiteral("invalidateMeasureEngine")),
+           "MEASURE-03/ME-04: EditorViewModel must keep the measure readout API (measureReadoutValid / computeMeasureReadoutFromHit / invalidateMeasureEngine)");
 }
 
 void QmlUiAuditTests::glGizmoMeasureSnapUxWired()
 {
-  // MEASURE-04 / Phase 115-01: source-audit lock for the GLGizmoMeasure snap
-  // UX wiring (mouse-move -> raycast -> getFeature -> Shift toggle -> visual
-  // feedback + two-click measurement). This is the user-facing interaction
-  // layer that closes MEASURE-04. A future refactor that drops the signals,
-  // removes the Shift toggle, breaks the SceneRaycaster::hitTest wiring,
-  // forgets the 4 SurfaceFeatureTypes handling, or unbinds the QML forwarding
-  // fails here. Mirrors the Phase 114 measureEngineInstantiatedPerVolume
-  // source-audit pattern (QFile + QT_TESTCASE_SOURCEDIR + QString::contains
-  // + QVERIFY2 with MEASURE-04-named messages). Source-level only; runs in
-  // the regression ctest. Runtime visual interaction is not unit-tested per
-  // STATE.md (the source-audit + the Phase 114 readout test are the bar).
-
+  // MEASURE-04: slim anti-revival lock (5.2 batch C convergence). The
+  // snap-UX behavior is locked by the real runtime suites and is NOT
+  // re-derived here:
+  //   - QmlInteractiveUiTests::measureViewportSignalChainRealWindow (the
+  //     real PreparePage signal chain: pick -> VM hover state -> two-click
+  //     readout -> hover-leave clear, zero QML errors),
+  //   - ViewModelSmokeTests::measureShiftForcesPointSelection (the Shift
+  //     PointSelection toggle + A/B stash semantics, GLGizmoMeasure.cpp
+  //     409-442),
+  //   - the PartPlateTests engine suite (feature resolution truth).
+  // This lock only pins the structural invariants whose loss would be a
+  // silent regression: the viewport signal surface, the VM entry points,
+  // and the QML forwarding still exist.
   const QString rhiViewportHeader = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.h"));
   QVERIFY2(!rhiViewportHeader.isEmpty(), "Unable to read RhiViewport.h");
-  const QString rhiViewportSource = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.cpp"));
-  QVERIFY2(!rhiViewportSource.isEmpty(), "Unable to read RhiViewport.cpp");
   const QString editorHeader = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.h"));
   QVERIFY2(!editorHeader.isEmpty(), "Unable to read EditorViewModel.h");
-  const QString editorSource = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.cpp"));
-  QVERIFY2(!editorSource.isEmpty(), "Unable to read EditorViewModel.cpp");
+  // readSource("PreparePage.qml") aggregates the modularized prepare panels
+  // (PrepareViewportBridge hosts the Connections handlers).
   const QString preparePage = readSource(QStringLiteral("src/qml_gui/pages/PreparePage.qml"));
   QVERIFY2(!preparePage.isEmpty(), "Unable to read PreparePage.qml");
 
-  // MS-01 (mouse-move -> raycast -> getFeature): RhiViewport must emit the
-  // measurePickRequested signal on mouse-move while the measure gizmo is
-  // active, and EditorViewModel::pickMeasureFeatureAt must drive
-  // SceneRaycaster::hitTest + MeasureEngine::getFeature.
-  QVERIFY2(rhiViewportHeader.contains(QStringLiteral("void measurePickRequested(")),
-           "MEASURE-04/MS-01: RhiViewport.h must declare the measurePickRequested signal (mouse-move -> raycast path)");
-  QVERIFY2(rhiViewportHeader.contains(QStringLiteral("void measureHoverLeft()")),
-           "MEASURE-04/MS-01: RhiViewport.h must declare the measureHoverLeft signal (cursor-leave clear)");
-  QVERIFY2(rhiViewportSource.contains(QStringLiteral("emitMeasurePickIfActive")),
-           "MEASURE-04/MS-01: RhiViewport.cpp must implement emitMeasurePickIfActive (the measure-gizmo pick helper)");
-  QVERIFY2(rhiViewportSource.contains(QStringLiteral("m_gizmoMode == GizmoMeasure")),
-           "MEASURE-04/MS-01: RhiViewport.cpp must gate the measure pick on m_gizmoMode == GizmoMeasure");
-  QVERIFY2(editorHeader.contains(QStringLiteral("pickMeasureFeatureAt")),
-           "MEASURE-04/MS-01: EditorViewModel must expose pickMeasureFeatureAt Q_INVOKABLE (the snap-UX entry point)");
-  QVERIFY2(editorSource.contains(QStringLiteral("->hitTest(")),
-           "MEASURE-04/MS-01: EditorViewModel.cpp must call SceneRaycaster::hitTest (the two-stage pick stage-2)");
-  QVERIFY2(editorSource.contains(QStringLiteral("computeMeasureReadoutFromHit(")),
-           "MEASURE-04/MS-01: EditorViewModel.cpp must drive computeMeasureReadoutFromHit (Phase 114 MeasureEngine::getFeature)");
-
-  // MS-02 (Shift toggle): RhiViewport must read Qt::ShiftModifier and forward
-  // it as the shiftHeld arg. Mirrors upstream GLGizmoMeasure.cpp:409-442.
-  QVERIFY2(rhiViewportSource.contains(QStringLiteral("Qt::ShiftModifier")),
-           "MEASURE-04/MS-02: RhiViewport.cpp must read Qt::ShiftModifier for the Shift toggle (FeatureSelection vs PointSelection)");
-  QVERIFY2(rhiViewportSource.contains(QStringLiteral("shiftHeld")),
-           "MEASURE-04/MS-02: RhiViewport.cpp must forward the shiftHeld arg through measurePickRequested");
-  QVERIFY2(rhiViewportSource.contains(QStringLiteral("GLGizmoMeasure.cpp:409-442")),
-           "MEASURE-04/MS-02: RhiViewport.cpp must cite the upstream Shift-toggle anchor (GLGizmoMeasure.cpp:409-442)");
-
-  // MS-03 (visual feedback + 4 SurfaceFeatureTypes): the FeatureKind enum
-  // must be surfaced via the measureHoverFeatureKind Q_PROPERTY (the live
-  // hover-feature type drives the overlay). The 4 SurfaceFeatureTypes
-  // (Point/Edge/Circle/Plane, Measure.hpp:16-22) are resolved by
-  // MeasureEngine (Phase 114, audited by measureEngineInstantiatedPerVolume);
-  // Phase 115 surfaces the resolved kind via the Q_PROPERTY + the QML
-  // indicator. PointSelection (Shift) overrides the kind to Point.
-  QVERIFY2(editorSource.contains(QStringLiteral("FeatureKind::Point")),
-           "MEASURE-04/MS-03: EditorViewModel.cpp must reference FeatureKind::Point (the Shift/PointSelection override)");
-  QVERIFY2(editorHeader.contains(QStringLiteral("measureHoverFeatureKind")),
-           "MEASURE-04/MS-03: EditorViewModel must expose measureHoverFeatureKind (the live hover-feature type for the overlay)");
-  QVERIFY2(editorHeader.contains(QStringLiteral("measureHoverWorldPosition")),
-           "MEASURE-04/MS-03: EditorViewModel must expose measureHoverWorldPosition (the live hover-feature position for the overlay)");
-  QVERIFY2(preparePage.contains(QStringLiteral("measureHoverFeatureKind")),
-           "MEASURE-04/MS-03: PreparePage.qml must surface measureHoverFeatureKind (the live feature-type indicator)");
-
-  // MS-04 (two-click measurement): the Phase 114 m_measureFromFeatureValid
-  // stash must be reused (first click = A, second click = B). The
-  // clearMeasureReadout path must reset it.
-  QVERIFY2(editorHeader.contains(QStringLiteral("m_measureFromFeatureValid")),
-           "MEASURE-04/MS-04: EditorViewModel must hold m_measureFromFeatureValid (the two-click A/B stash)");
-  QVERIFY2(editorHeader.contains(QStringLiteral("clearMeasureReadout")),
-           "MEASURE-04/MS-04: EditorViewModel must expose clearMeasureReadout (reset the two-click flow on cursor-leave / Escape)");
-
-  // MS-05 (pitfall-7 mitigation): the candidate list must be the SINGLE
-  // stage-1 survivor, NOT a whole-scene loop. The SceneRaycaster is lazily
-  // built from the same ITS source MeasureEngine uses.
-  QVERIFY2(editorSource.contains(QStringLiteral("SceneRaycasterCandidate")),
-           "MEASURE-04/MS-05: EditorViewModel.cpp must use SceneRaycasterCandidate (the stage-2 candidate type -- pitfall-7 mitigation)");
-  QVERIFY2(editorSource.contains(QStringLiteral("m_sceneRaycaster")),
-           "MEASURE-04/MS-05: EditorViewModel.cpp must hold a SceneRaycaster member (lazily built, cached per-volume)");
-
-  // QML wiring: PreparePage.qml must forward the signals to the ViewModel.
-  QVERIFY2(preparePage.contains(QStringLiteral("onMeasurePickRequested")),
-           "MEASURE-04/QML: PreparePage.qml must handle onMeasurePickRequested (forward to editorVm.pickMeasureFeatureAt)");
-  QVERIFY2(preparePage.contains(QStringLiteral("onMeasureHoverLeft")),
-           "MEASURE-04/QML: PreparePage.qml must handle onMeasureHoverLeft (forward to editorVm.clearMeasureReadout)");
-  QVERIFY2(preparePage.contains(QStringLiteral("pickMeasureFeatureAt")),
-           "MEASURE-04/QML: PreparePage.qml must call editorVm.pickMeasureFeatureAt (the snap-UX binding)");
-
-  // MS-06: this source-audit slot must exist (a removal drops the audit
-  // coverage). The declaration is checked implicitly by the slot running.
-  // The runtime visual evidence bar is documented as blocked per STATE.md
-  // (the source-audit + the Phase 114 readout test are the verification
-  // surface -- the plan's MS-06 truth names this explicitly).
+  // The viewport signal surface (mouse-move -> raycast -> QML).
+  QVERIFY2(rhiViewportHeader.contains(QStringLiteral("measurePickRequested"))
+               && rhiViewportHeader.contains(QStringLiteral("measureHoverLeft")),
+           "MEASURE-04/MS-01: RhiViewport must keep the measurePickRequested/measureHoverLeft signal surface");
+  // The VM entry points (pick + hover state + two-click reset).
+  QVERIFY2(editorHeader.contains(QStringLiteral("pickMeasureFeatureAt"))
+               && editorHeader.contains(QStringLiteral("measureHoverFeatureKind"))
+               && editorHeader.contains(QStringLiteral("measureHoverWorldPosition"))
+               && editorHeader.contains(QStringLiteral("clearMeasureReadout")),
+           "MEASURE-04/MS-03: EditorViewModel must keep the snap-UX API (pickMeasureFeatureAt / measureHover* / clearMeasureReadout)");
+  // The QML forwarding (PreparePage aggregate) still routes to the VM.
+  QVERIFY2(preparePage.contains(QStringLiteral("onMeasurePickRequested"))
+               && preparePage.contains(QStringLiteral("onMeasureHoverLeft"))
+               && preparePage.contains(QStringLiteral("pickMeasureFeatureAt")),
+           "MEASURE-04/QML: the prepare page aggregate must keep forwarding the measure signals to editorVm");
 }
 
 void QmlUiAuditTests::v45CrossWorkstreamRegressionLocked()
@@ -11608,130 +11464,64 @@ void QmlUiAuditTests::viewMenuShortcutsAndImportSourceAudit()
            "VIEW-06: ProjectService must expose selectionWorldBoundingBox");
 }
 
-// GAP-4 (HOTKEYS-UPSTREAM-ALIGN): the Prepare canvas keys must mirror the
-// upstream Plater table (KBShortcutsDialog.cpp:222-274, on_char
-// GLCanvas3D.cpp:3089-3306): M/S/R gizmos, C cut, F place-face-on-bed,
-// P seam paint, T text emboss, A / Shift+A arrange, Shift+R auto orient,
-// I / O zoom, Tab Prepare<->Preview, Shift+Tab sidebar, 1-9(0) extruder,
-// and no per-page Ctrl+D (main.qml owns upstream Ctrl+D = Delete all).
+// GAP-4 (HOTKEYS-UPSTREAM-ALIGN): slim anti-revival lock (5.2 batch C
+// convergence). The routing truth is locked by the real runtime suites and
+// is NOT re-derived here from per-case string matches:
+//   - QmlInteractiveUiTests::shellShortcutContextRouting (GLOBAL chord
+//     reachability across pages, CANVAS Ctrl+0..7 gating + active-viewport
+//     routing, PLATER edit chords dead outside Prepare, Assemble Ctrl+Y vs
+//     Prepare redo, popup/text focus yield, D5/D6 chord alignment),
+//   - QmlInteractiveUiTests::prepareKeyboardRouting and
+//     previewKeyboardRouting (the canvas key tables through real handlers),
+//   - QmlInteractiveUiTests::speedDialSpaceRouting (the GLOBAL Space chord).
+// This lock only pins the structural invariants: the upstream Plater key
+// table stays bound on the Prepare canvas, the window-level Tab/Shift+Tab
+// route through BackendContext, the KBShortcutsDialog still documents the
+// table, and the retired self-invented bindings stay absent.
 void QmlUiAuditTests::platerHotkeysMatchUpstreamTable()
 {
   const QString preparePage = readSource(QStringLiteral("src/qml_gui/pages/PreparePage.qml"));
   const QString kbDialog = readSource(QStringLiteral("src/qml_gui/dialogs/KBShortcutsDialog.qml"));
-  const QString rhiHeader = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.h"));
-  QVERIFY2(!preparePage.isEmpty() && !kbDialog.isEmpty() && !rhiHeader.isEmpty(),
-           "Unable to read PreparePage.qml / KBShortcutsDialog.qml / RhiViewport.h");
-
-  // Gizmo keys (upstream "M"/"S"/"R"/"C"/"F"/"P"/"T"). S7: whitespace-
-  // normalized sequence locks — key → action wiring, not indentation.
-  QVERIFY2(preparePage.contains(QStringLiteral("case Qt.Key_M:"))
-               && preparePage.contains(QStringLiteral("Key_M:"))
-               && normalizedSource(preparePage).contains(QStringLiteral(
-                   "case Qt.Key_M: event.accepted = root.setGizmoIfAvailable(GLViewport.GizmoMove)")),
-           "HOTKEYS: plain M must select the move gizmo (upstream Gizmo move)");
-  QVERIFY2(preparePage.contains(QStringLiteral("case Qt.Key_S:")),
-           "HOTKEYS: plain S must select the scale gizmo (upstream Gizmo scale)");
-  QVERIFY2(preparePage.contains(QStringLiteral("Key_R:"))
-               && preparePage.contains(QStringLiteral("autoOrientSelected()")),
-           "HOTKEYS: R must select rotate and Shift+R must auto-orientate"
-           " (upstream Shift+R)");
-  QVERIFY2(normalizedSource(preparePage).contains(QStringLiteral(
-               "Key_C: if (mod & Qt.ControlModifier) { root.editorVm.copySelectedObjects()")),
-           "HOTKEYS: Ctrl+C must stay clipboard copy");
-  QVERIFY2(preparePage.contains(QStringLiteral("setGizmoIfAvailable(GLViewport.GizmoCut)")),
-           "HOTKEYS: plain C must select the cut gizmo (upstream Gizmo cut)");
-  QVERIFY2(preparePage.contains(QStringLiteral("setGizmoIfAvailable(GLViewport.GizmoFlatten)")),
-           "HOTKEYS: plain F must select place-face-on-bed (upstream Gizmo F)");
-  QVERIFY2(preparePage.contains(QStringLiteral("setGizmoIfAvailable(GLViewport.GizmoSeamPaint)")),
-           "HOTKEYS: plain P must select the seam paint gizmo (upstream P)");
-  QVERIFY2(preparePage.contains(QStringLiteral("setGizmoIfAvailable(GLViewport.GizmoText)")),
-           "HOTKEYS: plain T must select the text emboss gizmo (upstream T)");
-
-  // Restored upstream plater keys (KBShortcutsDialog.cpp plater table):
-  // B / L / U / Y / Q(+Shift) / V.
-  QVERIFY2(preparePage.contains(QStringLiteral("setGizmoIfAvailable(GLViewport.GizmoMeshBoolean)")),
-           "HOTKEYS: plain B must select the mesh boolean gizmo (upstream B)");
-  QVERIFY2(preparePage.contains(QStringLiteral("setGizmoIfAvailable(GLViewport.GizmoSlaSupports)")),
-           "HOTKEYS: plain L must select the SLA support points gizmo (upstream L)");
-  QVERIFY2(preparePage.contains(QStringLiteral("Key_Y:"))
-               && preparePage.contains(QStringLiteral("setGizmoIfAvailable(GLViewport.GizmoAssemblyMeasure)")),
-           "HOTKEYS: plain Y must select the assemble gizmo (upstream Y); Ctrl+Y stays redo");
-  QVERIFY2(preparePage.contains(QStringLiteral("root.editorVm.autoOrientContextPlate()")),
-           "HOTKEYS: Shift+Q must auto-orientate the active plate (upstream Shift+Q)");
-  QVERIFY2(preparePage.contains(QStringLiteral("root.editorVm.setObjectPrintable(si, !root.editorVm.objectPrintable(si))")),
-           "HOTKEYS: plain V must toggle printable on the selected object (upstream V)");
-  QVERIFY2(kbDialog.contains(QStringLiteral("Gizmo mesh boolean"))
-               && kbDialog.contains(QStringLiteral("Gizmo SLA support points"))
-               && kbDialog.contains(QStringLiteral("Gizmo assemble"))
-               && kbDialog.contains(QStringLiteral("Auto orientate objects on the active plate"))
-               && kbDialog.contains(QStringLiteral("Toggle printable for selected object/part")),
-           "HOTKEYS: the shortcuts dialog table must list the restored plater keys");
-
-  // Upstream preview keys: C toggles the G-code window, L single-layer mode.
-  const QString previewPage = readSource(QStringLiteral("src/qml_gui/pages/PreviewPage.qml"));
-  QVERIFY2(previewPage.contains(QStringLiteral("case Qt.Key_C:"))
-               && previewPage.contains(QStringLiteral("setShowGcodeWindow(!root.previewVm.showGcodeWindow)")),
-           "HOTKEYS: preview C must toggle the G-code window (upstream preview C)");
-  QVERIFY2(previewPage.contains(QStringLiteral("case Qt.Key_L:"))
-               && previewPage.contains(QStringLiteral("setSingleLayer(!root.previewVm.singleLayer)")),
-           "HOTKEYS: preview L must toggle single-layer mode (upstream preview L)");
-  QVERIFY2(kbDialog.contains(QStringLiteral("Toggle G-code window"))
-               && kbDialog.contains(QStringLiteral("Toggle single-layer mode")),
-           "HOTKEYS: the shortcuts dialog table must list the preview C/L keys");
-
-  // Arrange keys (upstream "A" / "Shift+A").
-  QVERIFY2(preparePage.contains(QStringLiteral("root.editorVm.arrangeAllObjects()")),
-           "HOTKEYS: plain A must arrange all objects");
-  QVERIFY2(normalizedSource(preparePage).contains(QStringLiteral(
-               "Key_A: if (mod & Qt.ControlModifier) {")),
-           "HOTKEYS: Ctrl+A must stay select-all");
-
-  // Zoom keys (upstream "I"/"O") route into the viewport camera zoom.
-  QVERIFY2(preparePage.contains(QStringLiteral("viewport3d.requestZoom(1.0)"))
-               && preparePage.contains(QStringLiteral("viewport3d.requestZoom(-1.0)")),
-           "HOTKEYS: I/O must zoom through the viewport camera");
-  QVERIFY2(rhiHeader.contains(QStringLiteral("Q_INVOKABLE void requestZoom(float delta);")),
-           "HOTKEYS: RhiViewport must expose requestZoom(delta)");
-
-  // Tab / Shift+Tab route through the Backend page/sidebar actions -- as
-  // window Shortcuts in main.qml (HOTKEY-FWD: focus navigation consumes Tab
-  // before item Keys, so the binding must live at the window level).
   const QString mainQmlHotkeys = readSource(QStringLiteral("src/qml_gui/main.qml"));
+  QVERIFY2(!preparePage.isEmpty() && !kbDialog.isEmpty() && !mainQmlHotkeys.isEmpty(),
+           "Unable to read PreparePage.qml / KBShortcutsDialog.qml / main.qml");
+
+  // The upstream Plater gizmo/arrange/zoom key routing stays on the Prepare
+  // canvas (shellShortcutContextRouting + prepareKeyboardRouting lock the
+  // behavior; this only pins that the wiring was not ripped out).
+  QVERIFY2(preparePage.contains(QStringLiteral("setGizmoIfAvailable("))
+               && preparePage.contains(QStringLiteral("GLViewport.GizmoMove"))
+               && preparePage.contains(QStringLiteral("GLViewport.GizmoCut"))
+               && preparePage.contains(QStringLiteral("GLViewport.GizmoAssemblyMeasure")),
+           "HOTKEYS: the Prepare canvas must keep the upstream gizmo key routing"
+           " (M/S/R/C/F/P/T/B/L/U/Y -- behavior locked by prepareKeyboardRouting)");
+  QVERIFY2(preparePage.contains(QStringLiteral("root.editorVm.arrangeAllObjects()"))
+               && preparePage.contains(QStringLiteral("viewport3d.requestZoom(1.0)"))
+               && preparePage.contains(QStringLiteral("setExtruderForSelectedItems(")),
+           "HOTKEYS: arrange/zoom/extruder keys must keep routing through the"
+           " ViewModel and viewport");
+  // Tab / Shift+Tab stay window Shortcuts routed through BackendContext
+  // (HOTKEY-FWD: focus navigation consumes Tab before item Keys see it).
   QVERIFY2(mainQmlHotkeys.contains(QStringLiteral("Backend.requestSelectTab("))
                && mainQmlHotkeys.contains(QStringLiteral("Backend.requestToggleSidebar()")),
-           "HOTKEYS: Tab must switch Prepare/Preview and Shift+Tab must toggle"
-           " the sidebar through BackendContext (window Shortcuts in main.qml)");
+           "HOTKEYS: Tab/Shift+Tab must keep routing through BackendContext"
+           " (window Shortcuts in main.qml)");
+  // The KBShortcutsDialog still documents the upstream plater table.
+  QVERIFY2(kbDialog.contains(QStringLiteral("Gizmo move"))
+               && kbDialog.contains(QStringLiteral("Auto orientate selected objects"))
+               && kbDialog.contains(QStringLiteral("Zoom in"))
+               && kbDialog.contains(QStringLiteral("Camera view - Current plate")),
+           "HOTKEYS: the shortcuts dialog must keep documenting the upstream"
+           " plater table (incl. the D6 Ctrl+7 ViewPlate row)");
 
-  // Extruder digits route through the ViewModel (no QML business logic).
-  QVERIFY2(preparePage.contains(QStringLiteral("setExtruderForSelectedItems(")),
-           "HOTKEYS: digits must set the extruder through the viewmodel");
-  QVERIFY2(preparePage.contains(QStringLiteral("interval: 500")),
-           "HOTKEYS: the two-digit filament window must be 500ms (upstream"
-           " on_char timer)");
-
-  // The Blender-style self-invented keys are gone.
+  // The retired self-invented bindings stay absent.
   QVERIFY2(!preparePage.contains(QStringLiteral("case Qt.Key_W:")),
-           "HOTKEYS: the self-invented W binding must be removed");
+           "HOTKEYS: the self-invented W binding must stay removed");
   QVERIFY2(!preparePage.contains(QStringLiteral("case Qt.Key_E:")),
-           "HOTKEYS: the self-invented E binding must be removed");
-  QVERIFY2(!preparePage.contains(QStringLiteral("Key_G:")),
-           "HOTKEYS: the self-invented G flatten binding must be removed"
-           " (flatten moved to upstream F)");
-
-  // Ctrl+D is Delete all in main.qml only; the per-page duplicate binding
-  // (the conflict) must be gone while duplicate stays menu/toolbar
-  // reachable.
+           "HOTKEYS: the self-invented E binding must stay removed");
   QVERIFY2(!preparePage.contains(QStringLiteral("Key_D:")),
            "HOTKEYS: PreparePage must not swallow Ctrl+D (upstream Ctrl+D is"
            " Delete all, bound in main.qml)");
-
-  // The shortcuts dialog documents the upstream plater table.
-  QVERIFY2(kbDialog.contains(QStringLiteral("{ key: \"M\", desc: qsTr(\"Gizmo move\") }")),
-           "HOTKEYS: the help dialog must document M = gizmo move");
-  QVERIFY2(kbDialog.contains(QStringLiteral("{ key: \"Shift+R\", desc: qsTr(\"Auto orientate selected objects\") }")),
-           "HOTKEYS: the help dialog must document Shift+R auto orientate");
-  QVERIFY2(kbDialog.contains(QStringLiteral("{ key: \"I\", desc: qsTr(\"Zoom in\") }")),
-           "HOTKEYS: the help dialog must document I/O zoom");
 }
 
 

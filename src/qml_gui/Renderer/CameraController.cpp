@@ -252,6 +252,18 @@ void CameraController::viewPlate()
   setRotationAzEl(0.0f, 45.0f);
 }
 
+void CameraController::viewPlateOver(const QVector3D &center)
+{
+  // Upstream select_plate_view: look_at(position above the plate center at
+  // the current distance) then select_view("topfront") -- i.e. the target
+  // moves to the plate center and the distance is kept (Camera::look_at
+  // writes m_target and derives m_distance from |position - target|, which
+  // equals the incoming distance). The Qt mapping re-targets (validated like
+  // every other target mutation) and re-applies the topfront orientation.
+  m_target = clampTarget(center);
+  viewPlate();
+}
+
 // Phase 237 (VIEW-01): remaining Camera::select_view directions (upstream
 // Camera.cpp:94-101). Qt6 Y-up mapping: bottom = -Y, rear = -Z, left = -X.
 void CameraController::viewBottom()

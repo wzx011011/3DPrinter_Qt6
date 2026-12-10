@@ -15,17 +15,25 @@
 #include <QTemporaryFile>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <cmath>
+#include <numeric>
 #include <cstring>
 
 #include "core/services/GCodeExportService.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
+#include "core/services/PreviewRenderPackage.h"
+#include "core/services/UndoRedoManager.h"
 #include "core/viewmodels/ConfigViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
 #include "core/viewmodels/PreviewViewModel.h"
 #include "qml_gui/BackendContext.h"
 #include "core/model/ConfigOptionModel.h"
+#include "core/services/project/PrimitiveGeometry.h"
+#ifdef HAS_LIBSLIC3R
+#include <libslic3r/TriangleMesh.hpp>
+#endif
 
 namespace
 {
@@ -144,6 +152,27 @@ private slots:
   // Phase 56-01: Wave 0 RED test scaffolds for SETTINGS-07.
   void testSettingsEditInvalidatesSlice();
   void testDirtyOverridesPersistAcrossProjectSaveRestore();
+
+  // 5.2 batch C (4.3 cross-volume end-to-end): real MODEL_PART +
+  // PARAMETER_MODIFIER + NEGATIVE_VOLUME volumes through the real
+  // ProjectService -> SliceService -> G-code -> PreviewRenderPackage
+  // pipeline.
+  // A negative cylinder drilled through the cube must remove material: the
+  // slice is strictly smaller than the solid baseline and the drilled core
+  // carries zero extrusion.
+  void crossVolumeSliceNegativeSubtractsMaterial();
+  // An overlapping PARAMETER_MODIFIER with extruder 2 must reach the G-code:
+  // a tool change appears and the second extruder carries real extrusion
+  // length (the modifier's per-volume config override).
+  void crossVolumeModifierChangesExtruderAndParams();
+  // Per-volume translate/rotate/scale through the real EditorViewModel
+  // setters plus structural volume delete/add: every step restores the
+  // exact per-volume state under undo and redo.
+  void crossVolumeTransformUndoRedoRoundTrip();
+  // Save a multi-volume project to .3mf, reload it into a fresh
+  // ProjectService, verify every volume's type/name/transform/extruder
+  // survived, and prove the reslice is byte-stable per layer.
+  void crossVolume3mfRoundTripPreservesVolumesAndResliceStable();
 
 private:
   bool hasLibslic3r() const;
@@ -2408,6 +2437,634 @@ void E2EWorkflowTests::testDirtyOverridesPersistAcrossProjectSaveRestore()
   const QHash<QString, QVariant> restored = config2.mergedConfigValues();
   QVERIFY2(restored.contains(key), "Restored config must include the edited key");
   QCOMPARE(restored.value(key), mutated);
+}
+
+// === 5.2 batch C (4.3): cross-volume end-to-end behavioral suite ===
+//
+// Upstream semantics under lock (libslic3r Print::process over a
+// multi-volume ModelObject): a NEGATIVE_VOLUME subtracts material, a
+// PARAMETER_MODIFIER overrides the region's per-volume config (extruder,
+// speeds, infill...), and every volume rides the same 3MF project round
+// trip. The suite runs the REAL ProjectService -> cloneCurrentPlateModel ->
+// Print::apply/process -> G-code -> PreviewRenderPackage pipeline and
+// asserts on extrusion geometry, not source strings.
+
+namespace
+{
+
+// Volume type ints mirrored from libslic3r ModelVolumeType (Model.hpp:355):
+// MODEL_PART = 0, NEGATIVE_VOLUME = 1, PARAMETER_MODIFIER = 2.
+constexpr int kVolumeModelPart = 0;
+constexpr int kVolumeNegative = 1;
+constexpr int kVolumeModifier = 2;
+
+// The primitive type indices from OWzx::Primitives::Type.
+constexpr int kPrimCube = int(OWzx::Primitives::Type::Cube);
+constexpr int kPrimCylinder = int(OWzx::Primitives::Type::Cylinder);
+
+// One real slice of the current plate: waits for the worker, parses the
+// produced G-code through the real preview builder, and returns the package.
+// Never asserts: the caller owns the failure reporting so QVERIFY2's early
+// return escapes the test function (the same rule as
+// E2E_REQUIRE_SLICE_SUCCEEDED).
+struct CrossVolumeSliceRun
+{
+  bool ok = false;
+  QString failReason;
+  QString outputPath;
+  std::shared_ptr<const OWzx::PreviewRenderPackage> package;
+};
+
+CrossVolumeSliceRun crossVolumeRunSlice(SliceService &slice)
+{
+  CrossVolumeSliceRun run;
+  QSignalSpy finished(&slice, &SliceService::sliceFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  if (!finished.isValid() || !failed.isValid()) {
+    run.failReason = QStringLiteral("slice result spies invalid");
+    return run;
+  }
+  slice.startSlice(QStringLiteral("cross_volume"));
+  QElapsedTimer timer;
+  timer.start();
+  while (finished.count() == 0 && failed.count() == 0 && timer.elapsed() < 180000)
+    QTest::qWait(50);
+  if (failed.count() > 0) {
+    run.failReason = failed.first().at(0).toString();
+    return run;
+  }
+  if (finished.count() == 0) {
+    run.failReason = QStringLiteral("slice timed out after 180s");
+    return run;
+  }
+  run.outputPath = slice.outputPath();
+  if (run.outputPath.isEmpty() || !QFileInfo::exists(run.outputPath)) {
+    run.failReason = QStringLiteral("slice output missing: %1").arg(run.outputPath);
+    return run;
+  }
+  run.package = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(run.outputPath);
+  if (!run.package || run.package->layerCount <= 0 || run.package->extrudeMoveCount <= 0) {
+    run.failReason = QStringLiteral(
+        "preview package empty (layers=%1 extrudes=%2)")
+        .arg(run.package ? run.package->layerCount : -1)
+        .arg(run.package ? run.package->extrudeMoveCount : -1);
+    return run;
+  }
+  run.ok = true;
+  return run;
+}
+
+// Wait for ProjectService::loadFile's queued import to finish (the load is
+// async; slicing before completion races the model assignment).
+void waitImportFinished(ProjectService &project)
+{
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QElapsedTimer timer;
+  timer.start();
+  while (loadSpy.count() == 0 && timer.elapsed() < 30000)
+    QTest::qWait(20);
+}
+
+// Local mesh bounding box (min/max) of a volume, read from the REAL
+// per-volume ITS (ProjectService::volumeMeshIts -- the same accessor the
+// render/raycast path consumes). The primitive mesh frames are not
+// documented invariants (its_make_cylinder arrives z-centered, its_make_cube
+// arrives bottom-seated), so the volume placement derives from the measured
+// frame instead of assuming one.
+#ifdef HAS_LIBSLIC3R
+struct CrossVolumeMeshFrame
+{
+  Slic3r::Vec3d min;
+  Slic3r::Vec3d max;
+  bool valid = false;
+};
+
+CrossVolumeMeshFrame crossVolumeVolumeMeshFrame(const ProjectService &project,
+                                                int objectIndex, int volumeIndex)
+{
+  CrossVolumeMeshFrame frame;
+  const auto its = project.volumeMeshIts(objectIndex, volumeIndex);
+  if (!its || its->vertices.empty())
+    return frame;
+  frame.min = Slic3r::Vec3d::Zero();
+  frame.max = Slic3r::Vec3d::Zero();
+  for (const auto &v : its->vertices) {
+    const Slic3r::Vec3d p = v.cast<double>();
+    frame.min = frame.min.cwiseMin(p);
+    frame.max = frame.max.cwiseMax(p);
+  }
+  frame.valid = true;
+  return frame;
+}
+#endif
+
+// Persist the in-memory project through a real .3mf save + reload on the
+// SAME service: the round trip is the production path that stamps
+// sourceFilePath (startSlice refuses to run without one), and it doubles as
+// a persistence gate in front of every slice below.
+bool persistThroughProjectFile(ProjectService &project, const QString &stem)
+{
+  const QString path = QDir::tempPath()
+      + QStringLiteral("/owzx_%1_%2.3mf").arg(stem,
+                                             QString::number(QCoreApplication::applicationPid()));
+  if (!project.saveProject(path))
+    return false;
+  // loadProject parses on a worker; the file must outlive the parse.
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  if (!loadSpy.isValid())
+    return false;
+  if (!project.loadProject(path)) {
+    QFile::remove(path);
+    return false;
+  }
+  QElapsedTimer timer;
+  timer.start();
+  while (loadSpy.count() == 0 && timer.elapsed() < 30000)
+    QTest::qWait(20);
+  QFile::remove(path);
+  return loadSpy.count() > 0 && loadSpy.first().at(0).toBool();
+}
+
+// Total extruded filament length (mm) across every extruder -- the real
+// G-code processor's accumulation, not an estimate.
+double crossVolumeTotalFilament(const OWzx::PreviewRenderPackage &package)
+{
+  double total = 0.0;
+  for (auto it = package.extruderUsedLength.cbegin();
+       it != package.extruderUsedLength.cend(); ++it)
+    total += it.value();
+  return total;
+}
+
+// Extruded length per layer, mm (sum of the segment lengths of every
+// extrusion move) -- the reslice fingerprint.
+QMap<int, double> crossVolumeLayerExtrusionFingerprint(
+    const OWzx::PreviewRenderPackage &package)
+{
+  QMap<int, double> perLayer;
+  for (const OWzx::PreviewSegment &seg : package.segments) {
+    if (seg.kind != OWzx::PreviewKindExtrude)
+      continue;
+    const double dx = double(seg.x2) - double(seg.x1);
+    const double dy = double(seg.y2) - double(seg.y1);
+    const double dz = double(seg.z2) - double(seg.z1);
+    perLayer[int(seg.layer)] += std::sqrt(dx * dx + dy * dy + dz * dz);
+  }
+  return perLayer;
+}
+
+// A minimal two-extruder printer config: two nozzles plus the per-slot
+// filament values the SliceConfigBuilder appends into the per-extruder
+// vector options (upstream full_fff_config with two filament slots).
+void crossVolumeApplyTwoExtruderConfig(SliceService &slice)
+{
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220),
+                     QPointF(0, 220)});
+  QHash<QString, QVariant> cfg;
+  cfg.insert(QStringLiteral("printable_height"), 250.0);
+  cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4, 0.4});
+  // flush_volumes_matrix must be filament_count^2 (GCode.cpp
+  // append_full_config check): a 2x2 purge table for the two filaments.
+  cfg.insert(QStringLiteral("flush_volumes_matrix"),
+             QVariantList{0.0, 280.0, 280.0, 0.0});
+  slice.setMergedPresetConfig(cfg);
+
+  QHash<QString, QVariant> slot;
+  slot.insert(QStringLiteral("filament_diameter"), 1.75);
+  slot.insert(QStringLiteral("filament_type"), QStringLiteral("PLA"));
+  slot.insert(QStringLiteral("nozzle_temperature"), 220.0);
+  slice.setFilamentSlots(QStringList{QStringLiteral("Slot A"), QStringLiteral("Slot B")},
+                         QList<QHash<QString, QVariant>>{slot, slot},
+                         QStringList{QStringLiteral("#FF4000"), QStringLiteral("#40FF40")});
+}
+
+} // namespace
+
+// Baseline cube vs. the same cube with a NEGATIVE_VOLUME cylinder drilled
+// straight through its center: the slice is strictly smaller AND the core
+// the drill removed carries zero extrusion points on every layer.
+void E2EWorkflowTests::crossVolumeSliceNegativeSubtractsMaterial()
+{
+  if (const QString envProblem = sliceEnvironmentProblem(); !envProblem.isEmpty()) {
+    noteEnvironmentSkip(QStringLiteral("crossVolumeSliceNegativeSubtractsMaterial"), envProblem);
+    QSKIP(qPrintable(QStringLiteral("E2E slicing prerequisites missing: %1").arg(envProblem)));
+  }
+
+  // -- Baseline: one solid 20mm cube (the committed OBJ fixture -- the
+  // import path stamps sourceFilePath, which startSlice requires).
+  ProjectService baselineProject;
+  SliceService baselineSlice(&baselineProject);
+  QVERIFY(baselineProject.loadFile(kObjPath));
+  waitImportFinished(baselineProject);
+  applyMinimalPrinterConfig(baselineSlice, baselineProject);
+  const CrossVolumeSliceRun base = crossVolumeRunSlice(baselineSlice);
+  QVERIFY2(base.ok, qPrintable(QStringLiteral("baseline slice failed: %1").arg(base.failReason)));
+  const double baselineFilament = crossVolumeTotalFilament(*base.package);
+  QVERIFY2(baselineFilament > 0.0, "baseline must extrude material");
+
+  // -- Cut: the same cube + a NEGATIVE 12x30x30 slab through the front-left
+  // half (world x < 108 removes ~40% of the volume, so the strict
+  // filament comparison cannot be outweighed by hole-wall costs).
+  // setVolumePosition writes the volume offset in the OBJECT frame
+  // (Qt x/y/z -> slic3r offset (x, -z, y)); the offset derives from the
+  // MEASURED primitive mesh frame (its_make_cylinder arrives z-centered,
+  // its_make_cube bottom-seated -- no assumed convention).
+  ProjectService project;
+  SliceService slice(&project);
+  QVERIFY(project.loadFile(kObjPath));
+  waitImportFinished(project);
+  QCOMPARE(project.objectVolumeCount(0), 1);
+  QVERIFY(project.addPrimitive(0, kPrimCube, kVolumeNegative,
+                               std::vector<double>{12.0, 30.0, 30.0}));
+  QCOMPARE(project.objectVolumeCount(0), 2);
+  QCOMPARE(project.objectVolumeType(0, 1), kVolumeNegative);
+#ifdef HAS_LIBSLIC3R
+  {
+    const CrossVolumeMeshFrame frame = crossVolumeVolumeMeshFrame(project, 0, 1);
+    QVERIFY(frame.valid);
+    // World slab: x [96, 108], y [95, 125], z [0, 30] (covers the cube
+    // footprint [100,120]^2 x [0,20] up to x=108).
+    const double sx = -4.0 - frame.min.x();
+    const double sy = -5.0 - frame.min.y();
+    const double sz = -frame.min.z();
+    QVERIFY(project.setVolumePosition(0, 1, float(sx), float(sz), float(-sy)));
+  }
+#else
+  QVERIFY(project.setVolumePosition(0, 1, -4.0f, 15.0f, 5.0f));
+#endif
+  applyMinimalPrinterConfig(slice, project);
+  const CrossVolumeSliceRun cut = crossVolumeRunSlice(slice);
+  QVERIFY2(cut.ok,
+           qPrintable(QStringLiteral("cut slice failed: %1").arg(cut.failReason)));
+
+  // 1) Strictly less material than the solid baseline: the NEGATIVE volume
+  // must subtract material from the toolpaths.
+  const double cutFilament = crossVolumeTotalFilament(*cut.package);
+  QVERIFY2(cutFilament < baselineFilament,
+           qPrintable(QStringLiteral("cut filament %1 must be smaller than "
+                                     "baseline %2 (the NEGATIVE volume must "
+                                     "subtract material)")
+                          .arg(cutFilament)
+                          .arg(baselineFilament)));
+
+  // 2) The subtracted region carries ZERO extrusion: no extrusion endpoint
+  // inside the removed slab clear of its own wall (world x < 107, the slab
+  // wall at x=108 minus a wall-width margin).
+  qint64 intruders = 0;
+  for (const OWzx::PreviewSegment &seg : cut.package->segments) {
+    if (seg.kind != OWzx::PreviewKindExtrude)
+      continue;
+    for (const QPointF p : {QPointF(seg.x1, seg.y1), QPointF(seg.x2, seg.y2)}) {
+      if (p.x() < 107.0 && p.y() > 100.5 && p.y() < 119.5 && seg.z1 >= -0.01
+          && seg.z1 <= 20.01)
+        ++intruders;
+    }
+  }
+  QCOMPARE(intruders, qint64(0));
+
+  // Cleanup.
+  if (!base.outputPath.isEmpty())
+    QFile::remove(base.outputPath);
+  if (!cut.outputPath.isEmpty())
+    QFile::remove(cut.outputPath);
+}
+
+// An overlapping PARAMETER_MODIFIER with extruder 2 must change the G-code:
+// the modifier's per-volume config override reaches Print::process as a
+// second region, producing a tool change and real extrusion attributed to
+// extruder 2 (unlike a MODEL_PART-only baseline which never tool-changes).
+void E2EWorkflowTests::crossVolumeModifierChangesExtruderAndParams()
+{
+  if (const QString envProblem = sliceEnvironmentProblem(); !envProblem.isEmpty()) {
+    noteEnvironmentSkip(QStringLiteral("crossVolumeModifierChangesExtruderAndParams"), envProblem);
+    QSKIP(qPrintable(QStringLiteral("E2E slicing prerequisites missing: %1").arg(envProblem)));
+  }
+
+  // -- Baseline: solid cube, single extruder, no tool change possible.
+  ProjectService baselineProject;
+  SliceService baselineSlice(&baselineProject);
+  QVERIFY(baselineProject.addPrimitiveToPlate(kPrimCube) >= 0);
+  QVERIFY(persistThroughProjectFile(baselineProject, QStringLiteral("xvol_mod_base")));
+  applyMinimalPrinterConfig(baselineSlice, baselineProject);
+  const CrossVolumeSliceRun base = crossVolumeRunSlice(baselineSlice);
+  QVERIFY2(base.ok, qPrintable(QStringLiteral("baseline slice failed: %1").arg(base.failReason)));
+  QCOMPARE(base.package->toolChangeCount, 0);
+
+  // -- Modified: cube + an overlapping 10mm PARAMETER_MODIFIER cube seated
+  // at the print-object center (object frame (10,10,4) -> Qt (10, 4, -10)
+  // through the (x, -z, y) offset mapping). extruder = 2 on the modifier.
+  ProjectService project;
+  SliceService slice(&project);
+  QVERIFY(project.addPrimitiveToPlate(kPrimCube) >= 0);
+  QVERIFY(project.addPrimitive(0, kPrimCube, kVolumeModifier,
+                               std::vector<double>{10.0, 10.0, 10.0}));
+  QCOMPARE(project.objectVolumeType(0, 1), kVolumeModifier);
+  // Seat the modifier at world z [4, 14] (inside the 0..20 cube) using the
+  // measured mesh frame (Qt y carries the slic3r z offset).
+#ifdef HAS_LIBSLIC3R
+  {
+    const CrossVolumeMeshFrame frame = crossVolumeVolumeMeshFrame(project, 0, 1);
+    QVERIFY(frame.valid);
+    QVERIFY(project.setVolumePosition(0, 1, 10.0f, float(4.0 - frame.min.z()), -10.0f));
+  }
+#else
+  QVERIFY(project.setVolumePosition(0, 1, 10.0f, 4.0f, -10.0f));
+#endif
+  QVERIFY(project.setVolumeExtruderId(0, 1, 2));
+  QCOMPARE(project.volumeExtruderId(0, 1), 2);
+  QVERIFY(persistThroughProjectFile(project, QStringLiteral("xvol_modified")));
+  QCOMPARE(project.objectVolumeType(0, 1), kVolumeModifier);
+  QCOMPARE(project.volumeExtruderId(0, 1), 2);
+  crossVolumeApplyTwoExtruderConfig(slice);
+  const CrossVolumeSliceRun modified = crossVolumeRunSlice(slice);
+  QVERIFY2(modified.ok,
+           qPrintable(QStringLiteral("modified slice failed: %1").arg(modified.failReason)));
+
+  // The modifier's extruder override reaches the G-code: a tool change to
+  // extruder 2 exists and extruder 2 carries real extrusion length.
+  // (PreviewRenderPackage extruder ids are 0-BASED: extruder 1 -> 0,
+  // extruder 2 -> 1.)
+  QVERIFY2(modified.package->toolChangeCount > 0,
+           qPrintable(QStringLiteral("the modifier must force a tool change, got %1")
+                          .arg(modified.package->toolChangeCount)));
+  QVERIFY2(modified.package->extruderUsedLength.contains(1)
+               && modified.package->extruderUsedLength.value(1) > 0.0,
+           qPrintable(QStringLiteral(
+                          "extruder 2 must carry real extrusion length, extruders=[%1]")
+                          .arg(std::accumulate(
+                              modified.package->extruderUsedLength.keyBegin(),
+                              modified.package->extruderUsedLength.keyEnd(),
+                              QString(),
+                              [](const QString &acc, int key) {
+                                  return acc.isEmpty()
+                                             ? QString::number(key)
+                                             : acc + QStringLiteral(",") + QString::number(key);
+                              }))));
+  // And the modifier must not have silently replaced the whole object:
+  // extruder 1 still carries the bulk of the material.
+  QVERIFY2(modified.package->extruderUsedLength.value(0, 0.0) > 0.0,
+           "extruder 1 must keep printing the base part");
+
+  // The modifier's Z band (world z 4..14mm) is where extruder 2 lives;
+  // below it (first layers) only extruder 1 extrudes.
+  bool sawExtruder1BelowBand = false;
+  bool sawExtruder2InBand = false;
+  for (const OWzx::PreviewSegment &seg : modified.package->segments) {
+    if (seg.kind != OWzx::PreviewKindExtrude)
+      continue;
+    if (seg.z1 < 3.0 && seg.extruder_id == 0)
+      sawExtruder1BelowBand = true;
+    if (seg.z1 > 5.0 && seg.z1 < 13.0 && seg.extruder_id == 1)
+      sawExtruder2InBand = true;
+  }
+  QVERIFY2(sawExtruder1BelowBand,
+           "the base part must print below the modifier band with extruder 1");
+  QVERIFY2(sawExtruder2InBand,
+           "extruder 2 must extrude inside the modifier's Z band");
+
+  // Cleanup.
+  if (!base.outputPath.isEmpty())
+    QFile::remove(base.outputPath);
+  if (!modified.outputPath.isEmpty())
+    QFile::remove(modified.outputPath);
+}
+
+// Per-volume transforms and structural volume edits through the real
+// EditorViewModel setters: every undo/redo restores the exact per-volume
+// state (position/rotation/scale), and volume delete/add round-trips the
+// volume count, types, names, transforms and extruders.
+void E2EWorkflowTests::crossVolumeTransformUndoRedoRoundTrip()
+{
+  if (const QString envProblem = sliceEnvironmentProblem(); !envProblem.isEmpty()) {
+    noteEnvironmentSkip(QStringLiteral("crossVolumeTransformUndoRedoRoundTrip"), envProblem);
+    QSKIP(qPrintable(QStringLiteral("E2E slicing prerequisites missing: %1").arg(envProblem)));
+  }
+
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  // The shell wires the shared UndoRedoManager through BackendContext; the
+  // standalone VM needs the same manager for the transform/delete/add
+  // commands below to be undoable at all.
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  QVERIFY(project.addPrimitiveToPlate(kPrimCube) >= 0);                    // vol 0 MODEL_PART
+  QVERIFY(editor.addPrimitive(0, kPrimCylinder, kVolumeModifier, {8.0, 12.0})); // vol 1
+  QVERIFY(editor.addPrimitive(0, kPrimCube, kVolumeNegative, {6.0, 6.0, 6.0}));       // vol 2
+  QCOMPARE(project.objectVolumeCount(0), 3);
+  QCOMPARE(project.objectVolumeType(0, 1), kVolumeModifier);
+  QCOMPARE(project.objectVolumeType(0, 2), kVolumeNegative);
+  QVERIFY(project.setVolumeExtruderId(0, 1, 2));
+  QVERIFY(project.setVolumePosition(0, 1, 10.0f, 2.0f, -10.0f));
+
+  // Capture the pristine structural state.
+  const int baseCount = project.objectVolumeCount(0);
+  const auto volumeState = [&](int volumeIndex) {
+    return QStringList{
+        QString::number(project.objectVolumeType(0, volumeIndex)),
+        project.objectVolumeName(0, volumeIndex),
+        QString::number(project.volumeExtruderId(0, volumeIndex)),
+        QString::number(double(project.volumePosition(0, volumeIndex).x()), 'f', 4),
+        QString::number(double(project.volumePosition(0, volumeIndex).y()), 'f', 4),
+        QString::number(double(project.volumePosition(0, volumeIndex).z()), 'f', 4),
+        QString::number(double(project.volumeRotation(0, volumeIndex).x()), 'f', 4),
+        QString::number(double(project.volumeRotation(0, volumeIndex).y()), 'f', 4),
+        QString::number(double(project.volumeRotation(0, volumeIndex).z()), 'f', 4),
+        QString::number(double(project.volumeScale(0, volumeIndex).x()), 'f', 4),
+        QString::number(double(project.volumeScale(0, volumeIndex).y()), 'f', 4),
+        QString::number(double(project.volumeScale(0, volumeIndex).z()), 'f', 4)}
+        .join(QStringLiteral("|"));
+  };
+  const QString modifierBefore = volumeState(1);
+  const QString negativeBefore = volumeState(2);
+
+  // -- Per-volume transforms through the REAL EditorViewModel setters:
+  // select the modifier volume, drive the same manipulation-panel setters
+  // the sidebar uses, one undoable step each.
+  editor.selectVolume(0, 1);
+  QCOMPARE(editor.property("hasSelectedVolume").toBool(), true);
+  editor.setObjectPosX(editor.property("objectPosX").toFloat() + 1.5f);
+  editor.setObjectRotZ(editor.property("objectRotZ").toFloat() + 30.0f);
+  editor.setObjectScaleX(editor.property("objectScaleX").toFloat() * 1.2f);
+  QCoreApplication::processEvents();
+  const QString modifierTransformed = volumeState(1);
+  QVERIFY2(modifierTransformed != modifierBefore,
+           "the transform edits must change the modifier volume state");
+
+  // Every step restores exactly: undo x3 lands back on the pristine state,
+  // redo x3 lands back on the transformed state.
+  QVERIFY(editor.property("canUndo").toBool());
+  editor.undo();
+  QVERIFY2(volumeState(1) != modifierTransformed, "scale undo must revert");
+  editor.undo();
+  editor.undo();
+  QTRY_COMPARE_WITH_TIMEOUT(volumeState(1), modifierBefore, 5000);
+  QCOMPARE(volumeState(2), negativeBefore);
+  QVERIFY(editor.property("canRedo").toBool());
+  editor.redo();
+  editor.redo();
+  editor.redo();
+  QTRY_COMPARE_WITH_TIMEOUT(volumeState(1), modifierTransformed, 5000);
+  QCOMPARE(volumeState(2), negativeBefore);
+
+  // -- Structural round trip: delete the negative volume (undoable via
+  // VolumeDeleteCommand), verify the count drop, then undo restores the
+  // EXACT state (type, name, transform, extruder) and redo re-deletes.
+  editor.selectVolume(0, 2);
+  editor.deleteSelection();
+  QCoreApplication::processEvents();
+  QTRY_COMPARE_WITH_TIMEOUT(project.objectVolumeCount(0), baseCount - 1, 5000);
+  QCOMPARE(volumeState(1), modifierTransformed);
+  editor.undo();
+  QCoreApplication::processEvents();
+  QTRY_COMPARE_WITH_TIMEOUT(project.objectVolumeCount(0), baseCount, 5000);
+  QCOMPARE(project.objectVolumeType(0, 2), kVolumeNegative);
+  QCOMPARE(volumeState(1), modifierTransformed);
+  QCOMPARE(volumeState(2), negativeBefore);
+  editor.redo();
+  QCoreApplication::processEvents();
+  QTRY_COMPARE_WITH_TIMEOUT(project.objectVolumeCount(0), baseCount - 1, 5000);
+  // ... and undo once more so the remaining legs keep the pristine shape.
+  editor.undo();
+  QTRY_COMPARE_WITH_TIMEOUT(project.objectVolumeCount(0), baseCount, 5000);
+  QCOMPARE(volumeState(2), negativeBefore);
+
+  // -- Structural add round trip through the real undoable addPrimitive:
+  // add -> undo (count back) -> redo (added again, exact type).
+  // The interactive size-dialog flow passes undoable=true (the VM default
+  // false is the programmatic/AI path); undo must remove the added volume.
+  QVERIFY(editor.addPrimitive(0, kPrimCube, kVolumeNegative, {4.0, 4.0, 4.0},
+                              /*undoable=*/true));
+  QCOMPARE(project.objectVolumeCount(0), baseCount + 1);
+  QCOMPARE(project.objectVolumeType(0, 3), kVolumeNegative);
+  editor.undo();
+  QCoreApplication::processEvents();
+  QTRY_COMPARE_WITH_TIMEOUT(project.objectVolumeCount(0), baseCount, 5000);
+  editor.redo();
+  QCoreApplication::processEvents();
+  QTRY_COMPARE_WITH_TIMEOUT(project.objectVolumeCount(0), baseCount + 1, 5000);
+  QCOMPARE(project.objectVolumeType(0, 3), kVolumeNegative);
+}
+
+// Save the three-volume project to .3mf, reload into a fresh
+// ProjectService, verify every volume's type/name/transform/extruder
+// survived, and prove the reslice produces the same per-layer extrusion
+// fingerprint as the pre-save slice.
+void E2EWorkflowTests::crossVolume3mfRoundTripPreservesVolumesAndResliceStable()
+{
+  if (const QString envProblem = sliceEnvironmentProblem(); !envProblem.isEmpty()) {
+    noteEnvironmentSkip(QStringLiteral("crossVolume3mfRoundTripPreservesVolumesAndResliceStable"),
+                        envProblem);
+    QSKIP(qPrintable(QStringLiteral("E2E slicing prerequisites missing: %1").arg(envProblem)));
+  }
+
+  ProjectService project;
+  SliceService slice(&project);
+  QVERIFY(project.addPrimitiveToPlate(kPrimCube) >= 0);
+  // Primitive size vectors must match the per-type field count exactly
+  // (cylinder = {Diameter, Height}, cube = {X,Y,Z}); a wrong count silently
+  // falls back to the 20mm reference defaults.
+  QVERIFY(project.addPrimitive(0, kPrimCylinder, kVolumeModifier,
+                               std::vector<double>{8.0, 16.0}));
+  QVERIFY(project.addPrimitive(0, kPrimCube, kVolumeNegative,
+                               std::vector<double>{6.0, 30.0, 30.0}));
+  QCOMPARE(project.objectVolumeCount(0), 3);
+  QVERIFY(project.setVolumeExtruderId(0, 1, 2));
+#ifdef HAS_LIBSLIC3R
+  {
+    const CrossVolumeMeshFrame modFrame = crossVolumeVolumeMeshFrame(project, 0, 1);
+    QVERIFY(modFrame.valid);
+    QVERIFY(project.setVolumePosition(0, 1, 10.0f, float(4.0 - modFrame.min.z()), -10.0f));
+    const CrossVolumeMeshFrame drillFrame = crossVolumeVolumeMeshFrame(project, 0, 2);
+    QVERIFY(drillFrame.valid);
+    QVERIFY(project.setVolumePosition(0, 2, 10.0f, float(-drillFrame.min.z()), -10.0f));
+  }
+#else
+  QVERIFY(project.setVolumePosition(0, 1, 10.0f, 4.0f, -10.0f));
+  QVERIFY(project.setVolumePosition(0, 2, 10.0f, 15.0f, -10.0f));
+#endif
+  QVERIFY(project.renameVolume(0, 1, QStringLiteral("mod-band")));
+  QVERIFY(project.renameVolume(0, 2, QStringLiteral("drill")));
+  // startSlice requires a stamped source file: persist + reload the project
+  // first (also proving the in-memory volumes survive a real .3mf save).
+  QVERIFY(persistThroughProjectFile(project, QStringLiteral("xvol_3mf")));
+  QCOMPARE(project.objectVolumeCount(0), 3);
+  crossVolumeApplyTwoExtruderConfig(slice);
+
+  const CrossVolumeSliceRun before = crossVolumeRunSlice(slice);
+  QVERIFY2(before.ok,
+           qPrintable(QStringLiteral("pre-save slice failed: %1").arg(before.failReason)));
+  const QMap<int, double> fingerprintBefore =
+      crossVolumeLayerExtrusionFingerprint(*before.package);
+  QVERIFY2(!fingerprintBefore.isEmpty(), "pre-save fingerprint must be populated");
+
+  // -- Save + reload into a FRESH service.
+  const QString projectPath = QDir::tempPath()
+      + QStringLiteral("/owzx_cross_volume_%1.3mf").arg(QCoreApplication::applicationPid());
+  QVERIFY2(project.saveProject(projectPath),
+           qPrintable(QStringLiteral("saveProject failed: %1").arg(project.lastError())));
+  QVERIFY(QFileInfo::exists(projectPath));
+  ProjectService reloaded;
+  QVERIFY2(reloaded.loadProject(projectPath),
+           qPrintable(QStringLiteral("loadProject failed: %1").arg(reloaded.lastError())));
+  waitImportFinished(reloaded); // loadProject parses on a worker
+  QCOMPARE(reloaded.modelCount(), project.modelCount());
+  QCOMPARE(reloaded.objectVolumeCount(0), 3);
+  for (int volumeIndex = 0; volumeIndex < 3; ++volumeIndex) {
+    QCOMPARE(reloaded.objectVolumeType(0, volumeIndex),
+             project.objectVolumeType(0, volumeIndex));
+    QCOMPARE(reloaded.objectVolumeName(0, volumeIndex),
+             project.objectVolumeName(0, volumeIndex));
+    QCOMPARE(reloaded.volumeExtruderId(0, volumeIndex),
+             project.volumeExtruderId(0, volumeIndex));
+    const QVector3D posA = project.volumePosition(0, volumeIndex);
+    const QVector3D posB = reloaded.volumePosition(0, volumeIndex);
+    QVERIFY2((posA - posB).length() < 1e-3f,
+             qPrintable(QStringLiteral("volume %1 position drifted: %2 vs %3")
+                            .arg(volumeIndex)
+                            .arg(QString::fromLatin1("[%1 %2 %3]").arg(posA.x()).arg(posA.y()).arg(posA.z()), QString::fromLatin1("[%1 %2 %3]").arg(posB.x()).arg(posB.y()).arg(posB.z()))));
+    const QVector3D rotA = project.volumeRotation(0, volumeIndex);
+    const QVector3D rotB = reloaded.volumeRotation(0, volumeIndex);
+    QVERIFY2((rotA - rotB).length() < 1e-3f,
+             qPrintable(QStringLiteral("volume %1 rotation drifted: %2 vs %3")
+                            .arg(volumeIndex)
+                            .arg(QString::fromLatin1("[%1 %2 %3]").arg(rotA.x()).arg(rotA.y()).arg(rotA.z()), QString::fromLatin1("[%1 %2 %3]").arg(rotB.x()).arg(rotB.y()).arg(rotB.z()))));
+    const QVector3D sclA = project.volumeScale(0, volumeIndex);
+    const QVector3D sclB = reloaded.volumeScale(0, volumeIndex);
+    QVERIFY2((sclA - sclB).length() < 1e-3f,
+             qPrintable(QStringLiteral("volume %1 scale drifted: %2 vs %3")
+                            .arg(volumeIndex)
+                            .arg(QString::fromLatin1("[%1 %2 %3]").arg(sclA.x()).arg(sclA.y()).arg(sclA.z()), QString::fromLatin1("[%1 %2 %3]").arg(sclB.x()).arg(sclB.y()).arg(sclB.z()))));
+  }
+
+  // -- Reslice stability: the reloaded project slices into the SAME
+  // per-layer extrusion fingerprint (same layer count; every layer's
+  // extruded length equal within 1e-3 mm).
+  SliceService reslice(&reloaded);
+  crossVolumeApplyTwoExtruderConfig(reslice);
+  const CrossVolumeSliceRun after = crossVolumeRunSlice(reslice);
+  QVERIFY2(after.ok,
+           qPrintable(QStringLiteral("post-load slice failed: %1").arg(after.failReason)));
+  const QMap<int, double> fingerprintAfter =
+      crossVolumeLayerExtrusionFingerprint(*after.package);
+  QCOMPARE(fingerprintAfter.size(), fingerprintBefore.size());
+  QCOMPARE(after.package->layerCount, before.package->layerCount);
+  for (auto it = fingerprintBefore.cbegin(); it != fingerprintBefore.cend(); ++it) {
+    QVERIFY2(fingerprintAfter.contains(it.key()),
+             qPrintable(QStringLiteral("layer %1 missing from the reslice fingerprint")
+                            .arg(it.key())));
+    QVERIFY2(std::abs(fingerprintAfter.value(it.key()) - it.value()) < 1e-3,
+             qPrintable(QStringLiteral("layer %1 extrusion drifted: %2 vs %3")
+                            .arg(it.key())
+                            .arg(it.value())
+                            .arg(fingerprintAfter.value(it.key()))));
+  }
+
+  QFile::remove(projectPath);
+  if (!before.outputPath.isEmpty())
+    QFile::remove(before.outputPath);
+  if (!after.outputPath.isEmpty())
+    QFile::remove(after.outputPath);
 }
 
 QTEST_MAIN(E2EWorkflowTests)
