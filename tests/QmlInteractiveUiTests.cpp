@@ -264,6 +264,11 @@ private slots:
   void topbarImportDialogChainDecodesUrls();
   void batchExportDialogsDecodeUrls();
   void dialogPickDecodesThroughBackend();
+  // AD-1 sweep (5.2 batch 1): the last three hand-written file:// decoders
+  // (PrepareContextMenus add-part, ExportPresetBundleDialog folder pick,
+  // ProjectPage local urlToLocalPath duplicate) route through
+  // Backend.urlToLocalPath; real accept chains under CJK + space paths.
+  void ad1ConvertedDialogsDecodeThroughBackend();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -1641,6 +1646,8 @@ void QmlInteractiveUiTests::cutPanelUnifiedExecuteAndGating()
   ProjectService project2;
   SliceService slice2(&project2);
   EditorViewModel editor2(&project2, &slice2);
+  UndoRedoManager undo2;
+  editor2.setUndoRedoManager(&undo2);
   QVERIFY(project2.addPrimitiveToPlate(0) >= 0);
   editor2.rebuildAndNotify();
   editor2.selectObject(0);
@@ -1726,6 +1733,29 @@ void QmlInteractiveUiTests::cutPanelUnifiedExecuteAndGating()
   QVERIFY2(execute2->isEnabled(), "execute re-enables after leaving connector editing");
   clickCenter2(execute2);
   QCOMPARE(project2.modelCount(), 2);
+
+  // 5.2 batch 1 (tracker: the scene undo snapshot carries cut_connectors):
+  // undo of the connector cut restores the pinned object through the
+  // SceneSnapshotCommand snapshot path (EditorViewModel::undo is what
+  // undoFromTopbar routes to) with the marker blob and count refreshed
+  // immediately -- no manual re-select; zero QML script errors along the way.
+  {
+    QmlScriptErrorCapture scriptErrors;
+    QSignalSpy markerSpy(&editor2, &EditorViewModel::advancedCutConnectorDataChanged);
+    editor2.undo();
+    QCOMPARE(project2.modelCount(), 1);
+    QCOMPARE(editor2.advancedCutConnectorCount(), 1);
+    QVERIFY(markerSpy.count() >= 1);
+    QVERIFY2(editor2.advancedCutMarkerData().size() > 4,
+             "connector markers must be present right after the undo");
+    editor2.redo();
+    QCOMPARE(project2.modelCount(), 2);
+    QCOMPARE(editor2.advancedCutConnectorCount(), 0);
+    QCOMPARE(editor2.advancedCutMarkerData().size(), 0); // pins consumed again
+    QVERIFY2(scriptErrors.messages().isEmpty(),
+             qPrintable(QStringLiteral("QML script errors during cut undo: %1")
+                            .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  }
 }
 
 
@@ -3162,6 +3192,270 @@ QtObject {
   }
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   QCoreApplication::processEvents();
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
+
+void QmlInteractiveUiTests::ad1ConvertedDialogsDecodeThroughBackend()
+{
+  // AD-1 sweep (5.2 batch 1): the last hand-written file:// decoders
+  // (substring + percent decode duplicating the Backend contract) route
+  // through BackendContext::urlToLocalPath. Every accept chain below runs
+  // for real under a CJK/space name a hand decoder cannot recover.
+  QmlScriptErrorCapture scriptErrors;
+  const QString pickDir = QDir(tempDir_->path()).filePath(QStringLiteral("中文 目录 %23"));
+  QVERIFY(QDir().mkpath(pickDir));
+  const QString stlPath = QDir(pickDir).filePath(QStringLiteral("零件 #1 ?100%.stl"));
+  QVERIFY(QFile::copy(fixturePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
+                      stlPath));
+  const QUrl stlPick = QUrl::fromLocalFile(stlPath);
+  QVERIFY(stlPick.isLocalFile());
+  const char *loadContextName = "PrepareContextMenus";
+  const QString loadItemText = QCoreApplication::translate(loadContextName, "Load...");
+  const QString loadItemFallback = QStringLiteral("Load...");
+
+  // 1. ProjectPage import: the page-local urlToLocalPath duplicate is gone;
+  //    the pick decodes through Backend.urlToLocalPath and
+  //    EditorViewModel::loadFile really loads the model.
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/pages/ProjectPage.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QQuickWindow win;
+    win.resize(900, 700);
+    QObject *projectVm = backend_->property("projectViewModel").value<QObject *>();
+    QVERIFY(projectVm != nullptr);
+    std::unique_ptr<QObject> page(comp.createWithInitialProperties(QVariantMap{
+        {QStringLiteral("projectVm"), QVariant::fromValue<QObject *>(projectVm)},
+        {QStringLiteral("editorVm"), QVariant::fromValue<QObject *>(&editor)}}));
+    QVERIFY2(page != nullptr, qPrintable(comp.errorString()));
+    QQuickItem *pageItem = qobject_cast<QQuickItem *>(page.get());
+    QVERIFY(pageItem != nullptr);
+    pageItem->setParentItem(win.contentItem());
+    page->setParent(&win);
+    page.release();
+    win.show();
+    QTest::qWaitForWindowExposed(&win);
+    QCoreApplication::processEvents();
+
+    QObject *dlg = pageItem->findChild<QObject *>(QStringLiteral("projectPageImportModelDialog"));
+    QVERIFY2(dlg != nullptr, "the ProjectPage import dialog must expose its objectName");
+    QVERIFY(presetPick(dlg, stlPick));
+    QVERIFY(QMetaObject::invokeMethod(dlg, "open"));
+    QVERIFY(acceptOpenDialog(dlg, stlPick));
+    QTRY_COMPARE_WITH_TIMEOUT(editor.property("modelCount").toInt(), 1, 30000);
+    win.hide();
+  }
+
+  // 2. ExportPresetBundleDialog folder pick: the FolderDialog accept
+  //    decodes through Backend.urlToLocalPath and hands the path to
+  //    ConfigViewModel::exportBundleIni; a real user preset is exported so
+  //    the outcome notification embeds the decoded CJK directory verbatim.
+  {
+    const QString bundleDir = QDir(tempDir_->path()).filePath(QStringLiteral("导出 目录 %25"));
+    QVERIFY(QDir().mkpath(bundleDir));
+    // A scratch user preset dir keeps the app preset library untouched.
+    auto *presetSvc = qobject_cast<PresetService *>(backend_->presetService());
+    QVERIFY(presetSvc != nullptr);
+    const QString scratchPresetDir = QDir(tempDir_->path()).filePath(QStringLiteral("ad1 presets"));
+    QVERIFY(QDir().mkpath(scratchPresetDir));
+    presetSvc->setUserPresetDir(scratchPresetDir);
+    QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/ExportPresetBundleDialog.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QQuickWindow win;
+    win.resize(900, 700);
+    QObject *configVm = backend_->property("configViewModel").value<QObject *>();
+    QVERIFY(configVm != nullptr);
+    // A scratch user preset so the export writes for real (and its outcome
+    // notification embeds the decoded path).
+    bool ok = false;
+    const QVariantMap plaOverrides{
+        {QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")}}};
+    QVERIFY(QMetaObject::invokeMethod(configVm, "createPresetFromBase", Q_RETURN_ARG(bool, ok),
+                                      Q_ARG(int, 1), Q_ARG(QString, QStringLiteral("AD1ExportPLA")),
+                                      Q_ARG(QString, QStringLiteral("Creality Generic PLA")),
+                                      Q_ARG(QVariantMap, plaOverrides),
+                                      Q_ARG(bool, false)));
+    QVERIFY(ok);
+    std::unique_ptr<QObject> dlgObj(comp.createWithInitialProperties(QVariantMap{
+        {QStringLiteral("configVm"), QVariant::fromValue<QObject *>(configVm)},
+        {QStringLiteral("parent"), QVariant::fromValue(win.contentItem())}}));
+    QVERIFY2(dlgObj != nullptr, qPrintable(comp.errorString()));
+    dlgObj->setParent(&win);
+    QObject *bundleDialog = dlgObj.get();
+    dlgObj.release();
+    win.show();
+    QTest::qWaitForWindowExposed(&win);
+    QCoreApplication::processEvents();
+
+    QObject *dialog = win.findChild<QObject *>(QStringLiteral("exportPresetBundleFolderDialog"));
+    QVERIFY2(dialog != nullptr, "the export folder dialog must expose its objectName");
+    QObject *notifications = backend_->property("notificationViewModel").value<QObject *>();
+    QVERIFY(notifications != nullptr);
+    const int stackBefore = notifications->property("notificationStack").toList().size();
+    const QUrl folderPick = QUrl::fromLocalFile(bundleDir);
+    // The real chain opens the CxDialog first; the folder picker hangs off
+    // its chrome. The QtQuick FolderDialog writes its default folder back
+    // over a preset on the first open, so take the same route the shell
+    // tests use: open once, reject, preset the pick, then accept.
+    QVERIFY(QMetaObject::invokeMethod(bundleDialog, "open"));
+    QCoreApplication::processEvents();
+    QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+    QVERIFY(waitUntil([&]() { return dialog->property("visible").toBool(); }, 5000));
+    QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+    QVERIFY(waitUntil([&]() { return !dialog->property("visible").toBool(); }, 5000));
+    // Select the scratch preset so the export writes for real.
+    QVERIFY(bundleDialog->setProperty("selectedPresets",
+                                      QVariantMap{{QStringLiteral("AD1ExportPLA"), true}}));
+    QVERIFY(presetPick(dialog, folderPick));
+    QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+    QVERIFY(acceptOpenDialog(dialog, folderPick));
+
+    // The bundle really writes into the decoded CJK directory and the
+    // outcome notification embeds the same decoded path.
+    QTRY_VERIFY_WITH_TIMEOUT(
+        QFileInfo::exists(QDir(bundleDir).filePath(QStringLiteral("index.json"))), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(notifications->property("notificationStack").toList().size() > stackBefore,
+                             5000);
+    const QVariantList stack = notifications->property("notificationStack").toList();
+    bool sawDecodedPath = false;
+    for (const QVariant &entry : stack)
+      sawDecodedPath = sawDecodedPath
+          || entry.toMap().value(QStringLiteral("message")).toString().contains(bundleDir);
+    QVERIFY2(sawDecodedPath,
+             qPrintable(QStringLiteral("the export outcome must embed the decoded CJK path, got: %1")
+                            .arg(stack.first().toMap().value(QStringLiteral("message")).toString())));
+    presetSvc->setUserPresetDir(QString());
+    win.hide();
+  }
+
+  // 3. PrepareContextMenus add-part dialog through the REAL menu walk: the
+  //    object context menu's "Load..." item creates the FileDialog, whose
+  //    accept decodes through Backend.urlToLocalPath and really imports the
+  //    STL as a part volume of the selected object.
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    QVERIFY(editor.addPrimitiveToPlate(0) >= 0);
+    editor.rebuildAndNotify();
+    editor.selectObject(0);
+    // The bridge sets the context probes before opening the menu
+    // (ViewportContextTarget::Object + the object's instance); addVolume is
+    // gated on hasObject.
+    QCOMPARE(editor.synchronizeViewportContext(0, 0, -1, 0, 0), 1); // ContextMenuObject
+    QVERIFY(editor.contextActionAvailable(QStringLiteral("addVolume")));
+
+    QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/components/PrepareContextMenus.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QQuickWindow win;
+    win.resize(900, 700);
+    std::unique_ptr<QObject> menusObj(comp.createWithInitialProperties(QVariantMap{
+        {QStringLiteral("editorVm"), QVariant::fromValue<QObject *>(&editor)}}));
+    QVERIFY2(menusObj != nullptr, qPrintable(comp.errorString()));
+    QQuickItem *menusItem = qobject_cast<QQuickItem *>(menusObj.get());
+    QVERIFY(menusItem != nullptr);
+    menusItem->setParentItem(win.contentItem());
+    menusObj->setParent(&win);
+    QObject *menusRoot = menusObj.get();
+    menusObj.release();
+    win.show();
+    QTest::qWaitForWindowExposed(&win);
+    QCoreApplication::processEvents();
+
+    const auto clickItem = [&win](QQuickItem *item) -> bool {
+      if (!item || !item->isVisible())
+        return false;
+      const QPointF centre = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+      QTest::mouseClick(&win, Qt::LeftButton, Qt::NoModifier, centre.toPoint());
+      QTest::qWait(40);
+      QCoreApplication::processEvents();
+      return true;
+    };
+    const auto itemText = [](QQuickItem *item) {
+      return item->property("text").toString().section(QLatin1Char('\t'), 0, 0).trimmed();
+    };
+    const auto isLoadItem = [&itemText, &loadItemText, &loadItemFallback](QQuickItem *item) {
+      const QString text = itemText(item);
+      return text == loadItemText || text == loadItemFallback;
+    };
+
+    bool openedFileDialog = false;
+    // QML Menus are object children, not visual items: walk the object tree.
+    const QList<QObject *> allChildren = menusRoot->findChildren<QObject *>();
+    for (QObject *menuObj : allChildren) {
+      if (menuObj->parent() != menusRoot)
+        continue; // top-level menus only; nested ones are reached by walking
+      if (menuObj->metaObject()->indexOfMethod("itemAt(int)") < 0
+          || menuObj->metaObject()->indexOfMethod("open()") < 0)
+        continue;
+      if (!QMetaObject::invokeMethod(menuObj, "open"))
+        continue;
+      QCoreApplication::processEvents();
+      const int count = menuObj->property("count").toInt();
+      for (int i = 0; i < count && !openedFileDialog; ++i) {
+        QQuickItem *item = nullptr;
+        if (!QMetaObject::invokeMethod(menuObj, "itemAt", Q_RETURN_ARG(QQuickItem *, item), Q_ARG(int, i)))
+          continue;
+        QObject *subMenu = item ? item->property("subMenu").value<QObject *>() : nullptr;
+        if (!subMenu)
+          continue;
+        // Nested popup clicks race the popup transitions under offscreen
+        // software rendering, so the walk drives each submenu open
+        // directly; what stays real is the Load item trigger and the
+        // accept chain behind it.
+        QMetaObject::invokeMethod(subMenu, "close");
+        if (!QMetaObject::invokeMethod(subMenu, "open")
+            || !waitUntil([&]() { return subMenu->property("visible").toBool(); }, 3000)) {
+          QMetaObject::invokeMethod(subMenu, "close");
+          continue;
+        }
+        const int subCount = subMenu->property("count").toInt();
+        for (int j = 0; j < subCount && !openedFileDialog; ++j) {
+          QQuickItem *subItem = nullptr;
+          if (!QMetaObject::invokeMethod(subMenu, "itemAt",
+                                         Q_RETURN_ARG(QQuickItem *, subItem), Q_ARG(int, j)))
+            continue;
+          if (!subItem || !isLoadItem(subItem))
+            continue;
+          // Trigger the real onTriggered chain: the item's action first
+          // (fires the handler without popup-click races), a real click
+          // as the fallback.
+          QObject *action = subItem->property("action").value<QObject *>();
+          if (action && QMetaObject::invokeMethod(action, "trigger"))
+            openedFileDialog = true;
+          else if (clickItem(subItem))
+            openedFileDialog = true;
+          QVERIFY2(openedFileDialog, "the Load item must be enabled for a selected object");
+          break;
+        }
+        QMetaObject::invokeMethod(subMenu, "close");
+      }
+      QMetaObject::invokeMethod(menuObj, "close");
+      if (openedFileDialog)
+        break;
+    }
+    QVERIFY2(openedFileDialog, "the Add Part > Load... menu walk must reach the file dialog");
+
+    QObject *dlg = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT(
+        (dlg = win.findChild<QObject *>(QStringLiteral("prepareAddPartFileDialog"))) != nullptr,
+        5000);
+    // The menu trigger already opened the picker; a preset set while it is
+    // open is ignored, so reject once, preset, then take the accept route.
+    QVERIFY(waitUntil([&]() { return dlg->property("visible").toBool(); }, 5000));
+    QVERIFY(QMetaObject::invokeMethod(dlg, "reject"));
+    QVERIFY(waitUntil([&]() { return !dlg->property("visible").toBool(); }, 5000));
+    QVERIFY(presetPick(dlg, stlPick));
+    QVERIFY(QMetaObject::invokeMethod(dlg, "open"));
+    QVERIFY(acceptOpenDialog(dlg, stlPick));
+    QTRY_COMPARE_WITH_TIMEOUT(int(project.rawModel()->objects[0]->volumes.size()), 2, 15000);
+    win.hide();
+  }
 
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")

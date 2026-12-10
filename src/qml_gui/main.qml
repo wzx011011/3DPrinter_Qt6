@@ -672,17 +672,10 @@ ApplicationWindow {
             // FB-R7-07 (P1): replace("file:///", "") stripped the LEADING
             // SLASH, so the export ran against a relative path
             // ("home/...") that its_write_stl_binary could not open --
-            // silently. Decode the URL the same way the drop handler above
-            // does (substring(8) keeps the root slash, decodeURIComponent
-            // resolves %20-style escapes).
-            var exportUrl = selectedFile.toString()
-            var path
-            if (exportUrl.indexOf("file:///") === 0)
-                path = decodeURIComponent(exportUrl.substring(8))
-            else if (exportUrl.indexOf("file://") === 0)
-                path = decodeURIComponent(exportUrl.substring(7))
-            else
-                path = exportUrl
+            // silently. The pick decodes through the single QML-side
+            // decoder Backend.urlToLocalPath (keeps the root slash,
+            // resolves CJK/spaces/% escapes).
+            var path = Backend.urlToLocalPath(selectedFile)
             // FB-R7-07 follow-up: the QtQuick dialog can accept with a
             // scheme-less breadcrumb path that lost the root slash
             // ("home/..."); the exporter needs an absolute path.
@@ -909,14 +902,17 @@ ApplicationWindow {
             var gcodePaths = []
             var ignoredCount = 0
             for (var i = 0; i < drop.urls.length; ++i) {
-                var path = drop.urls[i].toString()
+                var rawUrl = drop.urls[i].toString()
                 // Local file URLs only (upstream OnDropFiles receives paths);
                 // anything else counts as an unsupported drop.
-                if (path.indexOf("file:///") !== 0) {
+                if (rawUrl.indexOf("file:///") !== 0) {
                     ++ignoredCount
                     continue
                 }
-                path = decodeURIComponent(path.substring(8))
+                // The pick decodes through the single QML-side decoder
+                // Backend.urlToLocalPath (keeps the root slash, resolves
+                // CJK/spaces/% escapes).
+                var path = Backend.urlToLocalPath(rawUrl)
                 var dot = path.lastIndexOf(".")
                 var suffix = dot >= 0 ? path.substring(dot + 1).toLowerCase() : ""
                 if (suffix === "gcode")

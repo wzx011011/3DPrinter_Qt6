@@ -1216,6 +1216,15 @@ void EditorViewModel::rebuildAndNotify()
   ensureValidObjectSelection(true);
   refreshMeshCacheAndFitHint();
   invalidateSliceResultsForCurrentPlate();
+  // Cut-connector pins are scene state: after any structural rebuild (the
+  // SceneSnapshotCommand undo/redo of a Cut restoring the pinned object,
+  // loads, deletes) the cached pin-marker blob and the count property must
+  // re-read the restored object exactly like upstream's Cut gizmo
+  // re-reading mo->cut_connectors on data_changed (GLGizmoCut.cpp:479...).
+  // Without this an undo leaves stale/empty markers and a stale
+  // advancedCutConnectorCount until the user re-selects.
+  rebuildAdvancedCutConnectorMarkers();
+  emit cutToolChanged();
   emit stateChanged();
 }
 

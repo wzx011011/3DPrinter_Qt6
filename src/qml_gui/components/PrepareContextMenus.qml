@@ -1316,21 +1316,15 @@ Item {
         id: addPartFileDialogComp
         FileDialog {
             required property int volumeType
+            objectName: "prepareAddPartFileDialog"
             title: qsTr("Select a model file to import as a part")
             nameFilters: ["Model files (*.stl *.obj *.3mf)", "All files (*)"]
             onAccepted: {
-                // FB-R7-07 family: decode the file URL without eating the
-                // root slash (main.qml drop-handler idiom).
-                var partUrl = selectedFile.toString()
-                var partPath
-                if (partUrl.indexOf("file:///") === 0)
-                    partPath = decodeURIComponent(partUrl.substring(8))
-                else if (partUrl.indexOf("file://") === 0)
-                    partPath = decodeURIComponent(partUrl.substring(7))
-                else
-                    partPath = partUrl
-                if (partPath.length > 0 && partPath.charAt(0) !== "/")
-                    partPath = "/" + partPath
+                // FB-R7-07 family: the pick decodes through the single
+                // QML-side decoder Backend.urlToLocalPath, which keeps the
+                // POSIX root slash and resolves CJK/spaces/% escapes
+                // (QML url values expose no toLocalFile()).
+                var partPath = Backend.urlToLocalPath(selectedFile)
                 if (root.editorVm)
                     root.editorVm.addVolumeFromFile(root.editorVm.selectedObjectIndex,
                                                     partPath,

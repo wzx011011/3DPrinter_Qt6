@@ -78,6 +78,17 @@
 #include <libslic3r/miniz_extension.hpp>  // Phase 97: open_zip_reader/close_zip_reader for thumbnail extraction
 #include <cstring> // memcpy
 
+// Full-object snapshot sidecar (UNDO-01a): the cereal binary archive
+// round-trips (cut_connectors, cut_id) exactly like upstream
+// ModelObject::save/load (Model.hpp:707-735). Only the archives are needed
+// here: CutConnector::serialize (Model.hpp:346), CutConnectorAttributes::
+// serialize (Model.hpp:313) and CutObjectBase::serialize (ObjectID.hpp:204)
+// already exist in libslic3r, and the Eigen leaf types are covered by the
+// cereal free serializers in libslic3r/Point.hpp.
+#include <cereal/archives/binary.hpp>
+#include <cereal/types/vector.hpp>
+#include <sstream>
+
 // Phase 97 (THUMBRT-01): forward declaration -- the definition (with full
 // root-cause writeup) is below near qimageToThumbnailData. The model-load
 // read blocks (loadFile/loadProject) call it before the definition site.
@@ -179,6 +190,28 @@ bool ProjectService::restoreObjectMeshSnapshot(int objectIndex, const QByteArray
 
 // ── v5.16 UNDO-01/UNDO-05: 整对象快照（对齐上游 Plater::_take_snapshot）──
 
+namespace {
+// UNDO-01a: versioned full-object snapshot container. The proven 3MF blob
+// keeps carrying meshes/volumes/config (P16.8a), but the 3MF format never
+// persists ModelObject::cut_connectors / cut_id -- upstream 3mf.cpp has zero
+// references to them, and upstream undo fidelity for those fields comes from
+// the cereal binary undo stack (ModelObject::save/load, Model.hpp:707-735,
+// tail pair "cut_connectors, cut_id"). A cut on an object with placed
+// connector pins therefore restored pin-less objects through
+// SceneSnapshotCommand. The container wraps the unchanged 3MF blob with a
+// cereal sidecar carrying exactly the upstream (cut_connectors, cut_id)
+// pair, so the fields ride every deep snapshot consumer (cut undo,
+// delete-plate undo, duplicate-plate) in one place.
+//
+// Layout: 8 raw magic bytes, then a QDataStream (little endian, Qt_6_0)
+// holding quint32 version + threeMf + connectorSidecar. The magic is
+// deliberately distinct from the legacy bare-3MF zip magic "PK\x03\x04":
+// restoreFullObjectSnapshot falls back to the old bare-blob path whenever
+// the header does not match, so in-flight/recorded snapshots stay loadable.
+constexpr char kFullObjectSnapshotMagic[8] = {'O', 'W', 'Z', 'X', 'O', 'B', 'J', '\0'};
+constexpr quint32 kFullObjectSnapshotVersion = 1;
+}  // namespace
+
 QByteArray ProjectService::captureFullObjectSnapshot(int objectIndex) const
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
@@ -258,7 +291,33 @@ QByteArray ProjectService::captureFullObjectSnapshot(int objectIndex) const
     const QByteArray blob = result.readAll();
     result.close();
     QFile::remove(snapPath);
-    return blob;
+
+    // UNDO-01a sidecar: cereal-archive (cut_connectors, cut_id) off the
+    // SOURCE object -- the identical field pair and order of
+    // ModelObject::save/load (Model.hpp:727/:734). The scratch object is
+    // NOT usable for this: ModelObject::assign_copy(Model.cpp:1279) copies
+    // cut_id (cut_id.copy) but drops cut_connectors entirely, so reading
+    // the pins off the deep copy would serialize an empty vector. A cereal
+    // failure lands in the catch below and fails the capture outright -- a
+    // silently pin-less snapshot is exactly the defect this sidecar exists
+    // to prevent.
+    std::ostringstream sidecarStream;
+    cereal::BinaryOutputArchive sidecarArchive(sidecarStream);
+    sidecarArchive(obj->cut_connectors, obj->cut_id);
+    const std::string &sidecarData = sidecarStream.str();
+
+    // Versioned container: magic + QDataStream(version, threeMf, sidecar).
+    QByteArray container;
+    container.reserve(int(8 + sidecarData.size()) + blob.size() + 16);
+    container.append(kFullObjectSnapshotMagic, int(sizeof(kFullObjectSnapshotMagic)));
+    {
+      QDataStream ds(&container, QIODevice::WriteOnly | QIODevice::Append);
+      ds.setByteOrder(QDataStream::LittleEndian);
+      ds.setVersion(QDataStream::Qt_6_0);
+      ds << kFullObjectSnapshotVersion << blob
+         << QByteArray(sidecarData.data(), int(sidecarData.size()));
+    }
+    return container;
   }
   catch (...)
   {
@@ -287,13 +346,45 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
       model_->add_default_instances();
     }
 
+    // UNDO-01a: unpack the versioned container, or fall back to the legacy
+    // bare-3MF blob ("PK..." zip magic) for every snapshot captured before
+    // the sidecar existed -- those stay loadable, pin-less exactly as when
+    // they were recorded. An unknown container version fails the restore
+    // outright instead of misreading the payload.
+    QByteArray threeMfData;
+    QByteArray connectorSidecar;
+    if (snapshot.size() >= int(sizeof(kFullObjectSnapshotMagic))
+        && std::memcmp(snapshot.constData(), kFullObjectSnapshotMagic,
+                       sizeof(kFullObjectSnapshotMagic)) == 0)
+    {
+      QDataStream ds(snapshot);
+      ds.setByteOrder(QDataStream::LittleEndian);
+      ds.setVersion(QDataStream::Qt_6_0);
+      if (ds.skipRawData(int(sizeof(kFullObjectSnapshotMagic)))
+              != int(sizeof(kFullObjectSnapshotMagic)))
+        return -1;
+      quint32 version = 0;
+      ds >> version;
+      if (version != kFullObjectSnapshotVersion)
+        return -1;
+      ds >> threeMfData >> connectorSidecar;
+      if (ds.status() != QDataStream::Ok)
+        return -1;
+      if (threeMfData.isEmpty())
+        return -1;
+    }
+    else
+    {
+      threeMfData = snapshot;
+    }
+
     // 写临时文件 → read_from_file（.3mf 分发到 load_bbs_3mf，Model.cpp:259）
     QTemporaryFile temp(QDir::temp().absoluteFilePath(
         QStringLiteral("owzx_obj_restore_XXXXXX.3mf")));
     temp.setAutoRemove(true);
     if (!temp.open())
       return -1;
-    temp.write(snapshot);
+    temp.write(threeMfData);
     temp.close();
 
     Slic3r::Model loaded = Slic3r::Model::read_from_file(
@@ -344,6 +435,24 @@ int ProjectService::restoreFullObjectSnapshot(const QByteArray &snapshot, int in
     }
     if (!restored)
       return -1;
+
+    // UNDO-01a: reinstate (cut_connectors, cut_id) from the cereal sidecar
+    // after the object joined model_ -- the same deserialization route
+    // upstream's undo stack takes (ModelObject::load restores both, and the
+    // Cut gizmo re-reads them on data_changed so the pins reappear). The
+    // archived ids describe cut lineage only; the ModelObject keeps the
+    // fresh id add_object assigned, so the G-06 stable-id reconciliation of
+    // the enclosing plate snapshot is untouched. An empty sidecar (legacy
+    // snapshots) leaves the restored object pin-less as recorded; a
+    // malformed sidecar throws cereal::Exception and fails the restore in
+    // the catch below.
+    if (!connectorSidecar.isEmpty())
+    {
+      std::istringstream sidecarStream(
+          std::string(connectorSidecar.constData(), size_t(connectorSidecar.size())));
+      cereal::BinaryInputArchive sidecarArchive(sidecarStream);
+      sidecarArchive(restored->cut_connectors, restored->cut_id);
+    }
 
     // add_object 追加到尾部；insertAt 合法时把指针旋转到目标位置（vector
     // 内指针搬移，所有权始终归 model_）。

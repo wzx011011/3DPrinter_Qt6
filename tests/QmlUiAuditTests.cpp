@@ -1748,9 +1748,13 @@ void QmlUiAuditTests::importEntryPointsAdvertiseConsistentModelFormats()
   const QString mainQml = readSource(QStringLiteral("src/qml_gui/main.qml"));
   const QString preparePage = readSource(QStringLiteral("src/qml_gui/pages/PreparePage.qml"));
   const QString projectPage = readSource(QStringLiteral("src/qml_gui/pages/ProjectPage.qml"));
+  const QString contextMenus = readSource(QStringLiteral("src/qml_gui/components/PrepareContextMenus.qml"));
+  const QString exportBundleDialog = readSource(QStringLiteral("src/qml_gui/dialogs/ExportPresetBundleDialog.qml"));
   QVERIFY2(!mainQml.isEmpty(), "Unable to read main.qml");
   QVERIFY2(!preparePage.isEmpty(), "Unable to read PreparePage.qml");
   QVERIFY2(!projectPage.isEmpty(), "Unable to read ProjectPage.qml");
+  QVERIFY2(!contextMenus.isEmpty(), "Unable to read PrepareContextMenus.qml");
+  QVERIFY2(!exportBundleDialog.isEmpty(), "Unable to read ExportPresetBundleDialog.qml");
 
   const QStringList requiredExtensions = {
     QStringLiteral("*.3mf"),
@@ -1797,7 +1801,8 @@ void QmlUiAuditTests::importEntryPointsAdvertiseConsistentModelFormats()
   // toLocalFile() (Qt 6 -- the call throws TypeError and aborts the
   // handler), and a hand-written decode in QML is wrong by construction --
   // the file:/// regex dropped the POSIX root slash and left reserved
-  // characters percent-encoded. Dialog picks decode through
+  // characters percent-encoded, and the substring + percent-decode idiom
+  // duplicated the decoder across every dialog. Dialog picks decode through
   // BackendContext::urlToLocalPath (or a C++ sink that accepts the url
   // string) and nowhere else.
   {
@@ -1807,6 +1812,8 @@ void QmlUiAuditTests::importEntryPointsAdvertiseConsistentModelFormats()
     static const QRegularExpression jsLocalFileCall(QStringLiteral("\\.toLocalFile\\s*\\("));
     static const QRegularExpression regexUrlDecode(
         QStringLiteral("replace\\s*\\(\\s*/\\s*\\^\\s*file\\s*:"));
+    static const QRegularExpression percentUrlDecode(
+        QStringLiteral("decodeURIComponent\\s*\\("));
     int scanned = 0;
     QStringList offenders;
     // Whole-line comments are dropped first so prose about the banned calls
@@ -1825,6 +1832,8 @@ void QmlUiAuditTests::importEntryPointsAdvertiseConsistentModelFormats()
         offenders << path + QStringLiteral(" (.toLocalFile())");
       if (regexUrlDecode.match(source).hasMatch())
         offenders << path + QStringLiteral(" (file:// regex decode)");
+      if (percentUrlDecode.match(source).hasMatch())
+        offenders << path + QStringLiteral(" (percent url decode)");
     }
     QVERIFY2(scanned > 100, qPrintable(QStringLiteral("expected the QML tree, scanned %1 files").arg(scanned)));
     QVERIFY2(offenders.isEmpty(),
@@ -1833,10 +1842,25 @@ void QmlUiAuditTests::importEntryPointsAdvertiseConsistentModelFormats()
   }
   QVERIFY2(preparePage.contains(QStringLiteral("root.editorVm.loadFile(selectedFile.toString())")),
            "Prepare import dialog must route through EditorViewModel::loadFile");
-  // FB-R7-07: the raw-URL replace stripped the root slash; the import now
-  // decodes through ProjectPage.urlToLocalPath (still loadFile-routed).
-  QVERIFY2(projectPage.contains(QStringLiteral("root.editorVm.loadFile(urlToLocalPath(currentFile))")),
+  // FB-R7-07: the raw-URL replace stripped the root slash; the import
+  // decodes through BackendContext::urlToLocalPath (still loadFile-routed).
+  QVERIFY2(projectPage.contains(QStringLiteral("root.editorVm.loadFile(Backend.urlToLocalPath(currentFile))")),
            "Project import dialog must route through EditorViewModel::loadFile");
+  // AD-1 sweep (5.2 batch 1): the last three hand-written file:// decoders
+  // (substring + percent-decode idiom duplicating the Backend contract)
+  // route through BackendContext::urlToLocalPath too.
+  QVERIFY2(contextMenus.contains(
+               QStringLiteral("var partPath = Backend.urlToLocalPath(selectedFile)")),
+           "Prepare add-part dialog must decode the picked url through BackendContext::urlToLocalPath");
+  QVERIFY2(contextMenus.contains(QStringLiteral("root.editorVm.addVolumeFromFile(root.editorVm.selectedObjectIndex,")),
+           "Prepare add-part dialog must hand the decoded path to EditorViewModel::addVolumeFromFile");
+  QVERIFY2(exportBundleDialog.contains(
+               QStringLiteral("var path = Backend.urlToLocalPath(selectedFolder)")),
+           "Export-preset-bundle dialog must decode the picked folder url through BackendContext::urlToLocalPath");
+  QVERIFY2(mainQml.contains(QStringLiteral("var path = Backend.urlToLocalPath(selectedFile)")),
+           "Topbar export-model dialog must decode the picked url through BackendContext::urlToLocalPath");
+  QVERIFY2(mainQml.contains(QStringLiteral("var path = Backend.urlToLocalPath(rawUrl)")),
+           "Window drop handler must decode every dropped url through BackendContext::urlToLocalPath");
 }
 
 void QmlUiAuditTests::previewRhiRendererBindsPreviewStateAndUsesExactDrawSpans()

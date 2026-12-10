@@ -396,22 +396,15 @@ CxDialog {
 
     FolderDialog {
         id: exportFolderDialog
+        objectName: "exportPresetBundleFolderDialog"
         title: qsTr("导出预设包")
         onAccepted: {
             // v5.16 (PSET2-04): per-preset upstream-shape JSON export
             // (configVm.exportBundleIni → PresetService::exportBundleIni).
-            // FB-R7-07 family: keep the root slash when decoding the
-            // folder URL (the old replace() yielded "home/...").
-            var folderUrl = selectedFolder.toString()
-            var path
-            if (folderUrl.indexOf("file:///") === 0)
-                path = decodeURIComponent(folderUrl.substring(8))
-            else if (folderUrl.indexOf("file://") === 0)
-                path = decodeURIComponent(folderUrl.substring(7))
-            else
-                path = folderUrl
-            if (path.length > 0 && path.charAt(0) !== "/")
-                path = "/" + path
+            // FB-R7-07 family: the folder pick decodes through the single
+            // QML-side decoder Backend.urlToLocalPath, which keeps the
+            // POSIX root slash and resolves CJK/spaces/% escapes.
+            var path = Backend.urlToLocalPath(selectedFolder)
             if (root.configVm && path.length > 0) {
                 var selected = []
                 for (var name in root.selectedPresets)

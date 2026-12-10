@@ -39,33 +39,19 @@ Item {
 
     Rectangle { anchors.fill: parent; color: Theme.bgBase }
 
-    // PAGE-01: Project operation file dialogs.
-    // FB-R7-07 family: "file:///x" minus "file:///" is "x" -- the leading
-    // slash must survive (the old replace() silently produced relative
-    // paths like "home/..."). decodeURIComponent resolves %20-style escapes
-    // (same idiom as main.qml's drop handler).
-    function urlToLocalPath(url) {
-        var s = url.toString()
-        if (s.indexOf("file:///") === 0)
-            s = decodeURIComponent(s.substring(8))
-        if (s.indexOf("file://") === 0)
-            s = decodeURIComponent(s.substring(7))
-        // FB-R7-07 follow-up: the QtQuick SaveFile dialog can hand out a
-        // SCHEME-LESS breadcrumb path ("home/.../x.stl") that lost the root
-        // slash (same root-default-dir defect as the "/" default folder);
-        // every consumer needs an absolute path, so re-anchor it.
-        if (s.length > 0 && s.charAt(0) !== "/")
-            s = "/" + s
-        return s
-    }
+    // PAGE-01: Project operation file dialogs. The picks decode through the
+    // single QML-side decoder Backend.urlToLocalPath: it keeps the POSIX
+    // root slash and resolves CJK/spaces/% escapes (FB-R7-07 family; QML
+    // url values expose no toLocalFile()).
 
     FileDialog {
         id: importModelDlg
+        objectName: "projectPageImportModelDialog"
         title: qsTr("导入模型")
         nameFilters: [qsTr("模型 (*.stl *.3mf *.obj *.amf *.step *.stp)"), qsTr("所有文件 (*)")]
         onAccepted: {
             if (root.editorVm)
-                root.editorVm.loadFile(urlToLocalPath(currentFile))
+                root.editorVm.loadFile(Backend.urlToLocalPath(currentFile))
         }
     }
 
@@ -77,7 +63,13 @@ Item {
         defaultSuffix: "3mf"
         onAccepted: {
             // v2.4 IO-03: Save through EditorViewModel and ProjectService.
-            var path = urlToLocalPath(currentFile)
+            var path = Backend.urlToLocalPath(currentFile)
+            // FB-R7-07 follow-up: the QtQuick SaveFile dialog can hand out
+            // a SCHEME-LESS breadcrumb path ("home/.../x.3mf") that lost
+            // the root slash (same root-default-dir defect as the "/"
+            // default folder); saving needs an absolute path.
+            if (path.length > 0 && path.charAt(0) !== "/")
+                path = "/" + path
             if (root.editorVm) {
                 var ok = root.editorVm.saveProjectAs(path)
                 if (Backend)
@@ -95,7 +87,11 @@ Item {
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("STL (*.stl)"), qsTr("3MF (*.3mf)"), qsTr("OBJ (*.obj)")]
         onAccepted: {
-            var path = urlToLocalPath(currentFile)
+            var path = Backend.urlToLocalPath(currentFile)
+            // FB-R7-07 follow-up: re-anchor a scheme-less breadcrumb path
+            // that lost the root slash (see saveProjectDlg above).
+            if (path.length > 0 && path.charAt(0) !== "/")
+                path = "/" + path
             // Infer the export format from the file extension.
             var ext = path.split('.').pop().toLowerCase()
             if (root.editorVm) {

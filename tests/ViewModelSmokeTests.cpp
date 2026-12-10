@@ -724,6 +724,14 @@ private slots:
   void layerRangesReachModelConfig();
   void layerRangeSliceAppliesVariableHeights();
   void meshBooleanAndCutConnectorsFullFlow();
+  // 5.2 batch 1 (tracker: the scene undo snapshot carries
+  // ModelObject::cut_connectors): the versioned OWZXOBJ snapshot container
+  // wraps the 3MF blob with the upstream cereal (cut_connectors, cut_id)
+  // sidecar, so the SceneSnapshotCommand undo of a Cut restores the placed
+  // pins and legacy bare-3MF blobs stay loadable.
+  void cutUndoRestoresPlacedConnectors();
+  void fullObjectSnapshotCarriesConnectorsAndLegacyBlobs();
+  void cutConnectorsSurviveSceneSnapshotCommandRoundTrip();
   void assembleShiftsScopedConfigStores();
   // v5.16 (UNDO-03): plate operations (delete/add/move/lock) round-trip
   // through the undo stack via PlateCommand's before/after plate-list
@@ -12010,8 +12018,288 @@ void ViewModelSmokeTests::meshBooleanAndCutConnectorsFullFlow()
 #endif
 }
 
+// 5.2 batch 1 (tracker: the scene undo snapshot carries cut_connectors).
+// A Cut through the unified entry pushes a SceneSnapshotCommand whose
+// before/after deep plate snapshots embed captureFullObjectSnapshot blobs;
+// undo must bring the placed pins back with every stored field equal to the
+// pre-cut values (the bare 3MF blob alone drops cut_connectors/cut_id --
+// upstream undo fidelity for those fields is the cereal ModelObject::save/
+// load tail pair, which is exactly what the OWZXOBJ sidecar carries).
 
-// The tongue-and-groove path through the unified entry must produce a real
+namespace
+{
+  // Field-exact pin equality: CutConnector declares operator== but never
+  // defines it upstream, and every field the cereal sidecar round-trips is
+  // bit-exact (BinaryArchive saveBinary), so compare each one directly.
+  bool sameCutPin(const Slic3r::CutConnector &a, const Slic3r::CutConnector &b)
+  {
+    return a.pos == b.pos
+        && a.radius == b.radius && a.height == b.height
+        && a.radius_tolerance == b.radius_tolerance
+        && a.height_tolerance == b.height_tolerance
+        && a.z_angle == b.z_angle
+        && a.rotation_m.matrix() == b.rotation_m.matrix()
+        && a.attribs.type == b.attribs.type
+        && a.attribs.style == b.attribs.style
+        && a.attribs.shape == b.attribs.shape;
+  }
+  bool sameCutPins(const Slic3r::CutConnectors &a, const Slic3r::CutConnectors &b)
+  {
+    if (a.size() != b.size())
+      return false;
+    for (size_t i = 0; i < a.size(); ++i)
+      if (!sameCutPin(a[i], b[i]))
+        return false;
+    return true;
+  }
+}
+
+void ViewModelSmokeTests::cutUndoRestoresPlacedConnectors()
+{
+#ifdef HAS_LIBSLIC3R
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  editor.setAdvCutConnectors(true);
+  editor.setCutAxis(2);
+
+  // Pin A rides the bridge-routed placeCutConnector (radius = size / 2,
+  // height = depth); pin B gets distinct dimensions and a distinct type.
+  editor.setConnectorSize(4.0f);   // radius 2.0
+  editor.setConnectorDepth(6.0f);
+  const Slic3r::Transform3d chain =
+      OWzx::EditorInternal::volumeChainFor(OWzx::EditorInternal::loadVolumeChainSource(&project), 0, 0);
+  const Slic3r::Vec3d planeLocal =
+      project.rawModel()->objects[0]->instance_bounding_box(0).center()
+      - project.rawModel()->objects[0]->instances.front()->get_offset();
+  const Slic3r::Vec3d planeWorld = chain * planeLocal;
+  QVERIFY2(editor.placeCutConnector(0, QVector3D(float(planeWorld.x()), float(planeWorld.y()),
+                                                 float(planeWorld.z()))),
+           "connector placement on the cut plane should succeed");
+  editor.setConnectorSize(5.0f);   // radius 2.5
+  editor.setConnectorDepth(9.0f);
+  editor.setConnectorType(1);      // Dowel (style locked to Prism)
+  const Slic3r::Vec3d secondWorld = chain * (planeLocal + Slic3r::Vec3d(2.5, -1.25, 0.0));
+  QVERIFY2(editor.placeCutConnector(0, QVector3D(float(secondWorld.x()), float(secondWorld.y()),
+                                                 float(secondWorld.z()))),
+           "second connector placement should succeed");
+  QCOMPARE(editor.advancedCutConnectorCount(), 2);
+
+  // Pre-cut ground truth: the QVariant view (pos/radius/height/normal) plus
+  // the raw connector record (tolerances, z_angle, type/style/shape, the
+  // cut lineage id cut_id carries into the sidecar).
+  const QVariantList pinsBefore = project.objectCutConnectors(0);
+  QCOMPARE(pinsBefore.size(), 2);
+  const Slic3r::CutConnectors rawPinsBefore = project.rawModel()->objects[0]->cut_connectors;
+  QCOMPARE(int(rawPinsBefore[0].attribs.type), int(Slic3r::CutConnectorType::Plug));
+  QCOMPARE(int(rawPinsBefore[1].attribs.type), int(Slic3r::CutConnectorType::Dowel));
+  const quint64 cutIdBefore = quint64(project.rawModel()->objects[0]->cut_id.id().id);
+  const size_t cutChecksumBefore = project.rawModel()->objects[0]->cut_id.check_sum();
+  const size_t cutConnectorCntBefore = project.rawModel()->objects[0]->cut_id.connectors_cnt();
+
+  // Execute the real cut through the unified entry (the editing switch must
+  // leave first -- upstream can_perform_cut refuses while pins are edited).
+  QVERIFY(!editor.canPerformCut());
+  QVERIFY(!editor.performCut());
+  editor.setAdvCutConnectors(false);
+  QVERIFY2(editor.performCut(), "connector cut should succeed");
+  // Two halves + the CreateDowels print object (upstream fires CreateDowels
+  // when a Dowel pin was materialized, GLGizmoCut.cpp:3592-3601).
+  QCOMPARE(project.modelCount(), 3);
+  for (int i = 0; i < project.modelCount(); ++i)
+    QCOMPARE(project.objectCutConnectors(i).size(), 0); // pins consumed by the cut
+
+  // Undo restores the pinned object: exact field equality on every pin.
+  // editor.undo() is the real UI entry (undoFromTopbar routes here) -- the
+  // marker/count refresh rides its rebuildAndNotify.
+  QSignalSpy markerSpy(&editor, &EditorViewModel::advancedCutConnectorDataChanged);
+  QSignalSpy cutToolSpy(&editor, &EditorViewModel::cutToolChanged);
+  editor.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 1);
+  const QVariantList pinsAfter = project.objectCutConnectors(0);
+  QCOMPARE(pinsAfter.size(), 2);
+  for (int i = 0; i < 2; ++i)
+  {
+    const QVariantMap a = pinsBefore[i].toMap();
+    const QVariantMap b = pinsAfter[i].toMap();
+    for (const char *key : {"px", "py", "pz", "radius", "height", "nx", "ny", "nz"})
+      QVERIFY2(a.value(QLatin1String(key)) == b.value(QLatin1String(key)),
+               qPrintable(QStringLiteral("pin %1 field %2 must survive the snapshot round trip")
+                              .arg(i).arg(QLatin1String(key))));
+  }
+  const Slic3r::CutConnectors &rawPinsAfter = project.rawModel()->objects[0]->cut_connectors;
+  QCOMPARE(int(rawPinsAfter.size()), 2);
+  QVERIFY2(sameCutPins(rawPinsBefore, rawPinsAfter),
+           "every raw connector field (pos/rotation/radius/height/tolerances/"
+           "z_angle/type/style/shape) must survive the snapshot round trip");
+  QCOMPARE(int(rawPinsAfter[0].attribs.type), int(Slic3r::CutConnectorType::Plug));
+  QCOMPARE(int(rawPinsAfter[1].attribs.type), int(Slic3r::CutConnectorType::Dowel));
+  // The cut lineage id rides the sidecar exactly like upstream's undo stack.
+  QCOMPARE(quint64(project.rawModel()->objects[0]->cut_id.id().id), cutIdBefore);
+  QCOMPARE(project.rawModel()->objects[0]->cut_id.check_sum(), cutChecksumBefore);
+  QCOMPARE(project.rawModel()->objects[0]->cut_id.connectors_cnt(), cutConnectorCntBefore);
+
+  // The marker/count refresh runs inside undo (rebuildAndNotify): no manual
+  // re-select needed.
+  QCOMPARE(editor.advancedCutConnectorCount(), 2);
+  QVERIFY(markerSpy.count() >= 1);
+  QVERIFY(cutToolSpy.count() >= 1);
+  QVERIFY2(editor.advancedCutMarkerData().size() > 4,
+           "marker rebuild must produce non-empty marker data after undo");
+  {
+    quint32 markerCount = 0;
+    std::memcpy(&markerCount, editor.advancedCutMarkerData().constData(), 4);
+    QVERIFY(markerCount > 0);
+  }
+
+  // Redo reproduces the cut: pieces back, pins consumed again.
+  editor.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 3);
+  for (int i = 0; i < project.modelCount(); ++i)
+    QCOMPARE(project.objectCutConnectors(i).size(), 0);
+  QCOMPARE(editor.advancedCutConnectorCount(), 0);
+  QCOMPARE(editor.advancedCutMarkerData().size(), 0);
+#else
+  QSKIP("cut connector snapshot undo requires HAS_LIBSLIC3R");
+#endif
+}
+
+// Service-level lock of the container format itself: the OWZXOBJ magic
+// header, a restore into a fresh service reinstating the pins byte-equal,
+// and the legacy bare-3MF ("PK") blob falling back to the pre-sidecar path
+// (recorded without pins, restored without pins).
+void ViewModelSmokeTests::fullObjectSnapshotCarriesConnectorsAndLegacyBlobs()
+{
+#ifdef HAS_LIBSLIC3R
+  ProjectService project;
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  QVERIFY2(project.addCutConnector(0, 1.0, 2.0, 3.0, 2.0f, 8.0f,
+                                   int(Slic3r::CutConnectorType::Dowel),
+                                   int(Slic3r::CutConnectorStyle::Prism),
+                                   int(Slic3r::CutConnectorShape::Square), 2),
+           qPrintable(project.lastError()));
+  QVERIFY2(project.addCutConnector(0, -2.0, 1.0, 3.0, 1.5f, 5.0f,
+                                   int(Slic3r::CutConnectorType::Plug),
+                                   int(Slic3r::CutConnectorStyle::Prism),
+                                   int(Slic3r::CutConnectorShape::Circle), 2),
+           qPrintable(project.lastError()));
+  const Slic3r::CutConnectors pinsBefore = project.rawModel()->objects[0]->cut_connectors;
+  QCOMPARE(int(pinsBefore.size()), 2);
+  const quint64 cutIdBefore = quint64(project.rawModel()->objects[0]->cut_id.id().id);
+  const size_t cutChecksumBefore = project.rawModel()->objects[0]->cut_id.check_sum();
+  const size_t cutConnectorCntBefore = project.rawModel()->objects[0]->cut_id.connectors_cnt();
+
+  const QByteArray blob = project.captureFullObjectSnapshot(0);
+  QVERIFY(!blob.isEmpty());
+  QVERIFY2(blob.startsWith(QByteArrayLiteral("OWZXOBJ")),
+           "the container must carry the versioned magic header, not a bare 3MF zip");
+
+  // Restore into a fresh service: pins and cut lineage come back equal.
+  ProjectService restoredService;
+  const int restoredIdx = restoredService.restoreFullObjectSnapshot(
+      blob, -1, QStringLiteral("restored"), /*printable=*/true, /*visible=*/true, 0);
+  QVERIFY2(restoredIdx == 0, qPrintable(restoredService.lastError()));
+  QCOMPARE(restoredService.modelCount(), 1);
+  const Slic3r::CutConnectors &pinsAfter = restoredService.rawModel()->objects[0]->cut_connectors;
+  QCOMPARE(int(pinsAfter.size()), 2);
+  QVERIFY2(sameCutPins(pinsBefore, pinsAfter),
+           "every pin field must come back bit-equal through the sidecar");
+  QCOMPARE(quint64(restoredService.rawModel()->objects[0]->cut_id.id().id), cutIdBefore);
+  QCOMPARE(restoredService.rawModel()->objects[0]->cut_id.check_sum(), cutChecksumBefore);
+  QCOMPARE(restoredService.rawModel()->objects[0]->cut_id.connectors_cnt(), cutConnectorCntBefore);
+
+  // Legacy bare-3MF blob (pre-sidecar snapshot): unwrap the container's
+  // inner 3mf and feed it back as the old format. It must restore cleanly
+  // through the "PK" fallback path, pin-less exactly as recorded.
+  QByteArray legacy;
+  {
+    QDataStream ds(blob);
+    ds.setByteOrder(QDataStream::LittleEndian);
+    ds.setVersion(QDataStream::Qt_6_0);
+    QVERIFY(ds.skipRawData(8) == 8);
+    quint32 version = 0;
+    QByteArray threeMf, sidecar;
+    ds >> version >> threeMf >> sidecar;
+    QCOMPARE(version, quint32(1));
+    QVERIFY(!threeMf.isEmpty());
+    QVERIFY(!sidecar.isEmpty()); // the sidecar is always cereal-archived
+    legacy = threeMf;
+  }
+  QVERIFY2(legacy.startsWith(QByteArrayLiteral("PK")),
+           "the inner blob must be the bare 3MF zip the legacy path expects");
+  ProjectService legacyService;
+  const int legacyIdx = legacyService.restoreFullObjectSnapshot(
+      legacy, -1, QStringLiteral("legacy"), /*printable=*/true, /*visible=*/true, 0);
+  QVERIFY2(legacyIdx == 0, qPrintable(legacyService.lastError()));
+  QCOMPARE(legacyService.modelCount(), 1);
+  QCOMPARE(int(legacyService.rawModel()->objects[0]->cut_connectors.size()), 0);
+#else
+  QSKIP("full object snapshot sidecar requires HAS_LIBSLIC3R");
+#endif
+}
+
+// The SceneSnapshotCommand path itself: the deep plate-list snapshot embeds
+// the per-object full snapshots (pinned object + an untouched neighbor);
+// undo/redo must reinstate both objects and every pin identically.
+void ViewModelSmokeTests::cutConnectorsSurviveSceneSnapshotCommandRoundTrip()
+{
+#ifdef HAS_LIBSLIC3R
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(0)); // the second, innocent object
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  QCOMPARE(project.modelCount(), 2);
+  QVERIFY2(project.addCutConnector(0, 0.5, 0.5, 5.0, 2.0f, 7.0f,
+                                   int(Slic3r::CutConnectorType::Snap),
+                                   int(Slic3r::CutConnectorStyle::Prism),
+                                   int(Slic3r::CutConnectorShape::Hexagon), 2),
+           qPrintable(project.lastError()));
+  const Slic3r::CutConnectors pinsBefore = project.rawModel()->objects[0]->cut_connectors;
+  QCOMPARE(int(pinsBefore.size()), 1);
+  const int neighborVolumes = int(project.rawModel()->objects[1]->volumes.size());
+  QCOMPARE(neighborVolumes, 1);
+
+  // Push a SceneSnapshotCommand over a synthetic mutation (the same
+  // before/after shape runCutOperation builds around a real Cut; the direct
+  // construction isolates the command's snapshot embedding from the cut
+  // entry covered by cutUndoRestoresPlacedConnectors). Deleting the PINNED
+  // object makes the undo reinstate it through the deep per-object blob --
+  // i.e. the pins themselves ride the cereal sidecar.
+  SceneSnapshotCommand *cmd = new SceneSnapshotCommand(QStringLiteral("Cut"), &project);
+  project.deleteObject(0);
+  cmd->setAfterState();
+  undo.push(cmd); // QUndoStack::push runs redo() once: SceneSnapshotCommand skips it
+  QCOMPARE(project.modelCount(), 1);
+
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 2);
+  QVERIFY2(sameCutPins(project.rawModel()->objects[0]->cut_connectors, pinsBefore),
+           "the pins must ride the sidecar through the SceneSnapshotCommand undo");
+  QCOMPARE(int(project.rawModel()->objects[1]->volumes.size()), neighborVolumes);
+
+  undo.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 1);
+  QCOMPARE(int(project.rawModel()->objects[0]->volumes.size()), neighborVolumes);
+#else
+  QSKIP("SceneSnapshotCommand round trip requires HAS_LIBSLIC3R");
+#endif
+}
 // interlock: the lower piece's top rises strictly above the cut plane while
 // the upper piece's bottom dips strictly below it (a plain plane cut meets
 // exactly AT the plane, so the strict inequalities can only pass with the
@@ -12178,22 +12466,27 @@ void ViewModelSmokeTests::cutConnectorPlacementOnPlaneAndTypeDifferences()
   QVERIFY2(std::abs(dowelTotal - 8000.0) > 1.0,
            qPrintable(QStringLiteral("dowel cut total %1 must differ from plain halves").arg(dowelTotal)));
 
-  // Undo restores the uncut object, redo re-cuts. Boundary (registered in
-  // the tracker 5.2): the whole-scene snapshot does not carry
-  // ModelObject::cut_connectors, so the placed pin itself is not restored by
-  // undo -- unlike upstream, whose undo stack serializes the whole model.
+  // Undo restores the uncut object, redo re-cuts. 5.2 batch 1 closed the
+  // tracker boundary: the scene snapshot sidecar now reinstates the placed
+  // pin with the object (upstream undo-stack semantics), so the undo below
+  // brings the Dowel pin back instead of leaving a pin-less object.
   undo.undo();
   QCoreApplication::processEvents();
   QCOMPARE(project.modelCount(), 1);
+  QCOMPARE(project.objectCutConnectors(0).size(), 1); // the pin rides the sidecar
   undo.redo();
   QCoreApplication::processEvents();
   QCOMPARE(project.modelCount(), 3); // halves + printable dowel again
 
   // Same setup with a Plug pin must consume differently from the Dowel
   // (Prism dowels double their height and pierce both halves; plugs shift
-  // half a height along the plane normal) -> different net volume.
+  // half a height along the plane normal) -> different net volume. Undo
+  // brings back the object with its Dowel pin (sidecar), so clear it first
+  // to exercise the Plug path in isolation.
   undo.undo();
   QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 1);
+  QVERIFY(project.clearCutConnectors(0));
   editor.setConnectorType(0); // Plug
   editor.setAdvCutConnectors(true);
   QVERIFY2(editor.placeCutConnector(0, QVector3D(float(planeWorld.x()), float(planeWorld.y()),
