@@ -1788,7 +1788,7 @@ int ProjectService::addTextObjectToPlate(const QString &text)
   }
 }
 
-int ProjectService::addPrimitiveToPlate(int type)
+int ProjectService::addPrimitiveToPlate(int type, const std::vector<double> &size)
 {
   // Object display names in OWzx::Primitives::Type order
   // (cube/sphere/cylinder/cone/torus/disc); upstream names each new
@@ -1821,8 +1821,10 @@ int ProjectService::addPrimitiveToPlate(int type)
     obj->name = primNames[type];
 
     // Same geometry source as addPrimitive: upstream create_mesh
-    // (GUI_ObjectList.cpp:2581-2604) via OWzx::Primitives::makeIndexedMesh.
-    obj->add_volume(Slic3r::TriangleMesh(OWzx::Primitives::makeIndexedMesh(type)));
+    // (GUI_ObjectList.cpp:2581-2604) via OWzx::Primitives::makeIndexedMesh,
+    // now honoring the size dialog's per-type dimensions ({} -> the
+    // built-in 20 mm reference defaults).
+    obj->add_volume(Slic3r::TriangleMesh(OWzx::Primitives::makeIndexedMesh(type, size)));
     Slic3r::ModelInstance *primInstance = obj->add_instance();
     // FB-R5-06: instance offsets are absolute plate-grid coordinates (the
     // render path no longer re-centres the scene), so a new primitive must be

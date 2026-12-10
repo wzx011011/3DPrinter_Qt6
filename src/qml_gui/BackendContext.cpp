@@ -398,6 +398,10 @@ BackendContext::BackendContext(QObject *parent)
   themeViewModel_ = new OWzx::ThemeViewModel(this, this);
   editorViewModel_ = new EditorViewModel(projectService_, sliceService_, this);
   editorViewModel_->setSceneRenderStore(sceneRenderStore_);
+  // Primitive-size dialog + clone preferences ride the app settings store
+  // (upstream app_config: enable_primitive_size_dialog / primitive_size /
+  // auto_arrange).
+  editorViewModel_->setAppSettingsService(appSettings_);
   connect(editorViewModel_, &EditorViewModel::workspaceStatusChanged,
           this, &BackendContext::displayProjectTitleChanged);
   connect(editorViewModel_, &EditorViewModel::selectionChanged, this, [this]() {

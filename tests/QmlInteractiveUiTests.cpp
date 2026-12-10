@@ -71,6 +71,7 @@
 #include "core/viewmodels/EditorViewModel.h"
 #include "qml_gui/CameraImageProvider.h"
 #include "qml_gui/Renderer/RhiViewport.h"
+#include "core/services/project/PrimitiveGeometry.h"
 
 namespace {
 
@@ -269,6 +270,14 @@ private slots:
   // ProjectPage local urlToLocalPath duplicate) route through
   // Backend.urlToLocalPath; real accept chains under CJK + space paths.
   void ad1ConvertedDialogsDecodeThroughBackend();
+  // 5.2 batch 2: the real CloneDialog flow (Ctrl+K / requestCloneDialog
+  // opens it, OK clones N, Fill runs the instances fill, Cancel is a no-op)
+  // and the real PrimitiveSizeDialog flow (cancel creates nothing and no
+  // undo entry, custom size + save-as-default lands a sized mesh with
+  // working undo/redo, don't-show-again makes the next add immediate, the
+  // Preferences toggle re-enables). Zero QML script errors throughout.
+  void cloneDialogRealFlow();
+  void primitiveSizeDialogRealFlow();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -3460,6 +3469,440 @@ void QmlInteractiveUiTests::ad1ConvertedDialogsDecodeThroughBackend()
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+}
+
+// ── 5.2 batch 2: real-window CloneDialog + PrimitiveSizeDialog flows ───────
+
+void QmlInteractiveUiTests::cloneDialogRealFlow()
+{
+  // Every Clone entry routes through editorVm.requestCloneDialog() and the
+  // page shell opens the real CloneDialog (upstream Plater::clone_selection
+  // -> CloneDialog, reachable from the object context menu, the Edit menu
+  // and Ctrl+K). OK clones N inside one "Selection-clone" macro, the Fill
+  // button runs the instances fill (upstream CloneDialog.cpp:45-51) and
+  // Cancel changes nothing. The Preferences primitive-size switch rides the
+  // same window. Zero QML script errors throughout.
+  QmlScriptErrorCapture scriptErrors;
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  auto *editor = qobject_cast<EditorViewModel *>(
+      backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("modelCount").toInt(), 1);
+  // The user selects the object they want to clone before hitting the
+  // Clone entry (upstream clone_selection guards on the selection).
+  QVERIFY(QMetaObject::invokeMethod(editor, "selectObject", Q_ARG(int, 0)));
+  QCoreApplication::processEvents();
+
+  const auto clickCenter = [window](QQuickItem *item) -> bool {
+    if (!item || !item->isVisible())
+      return false;
+    const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+    QTest::qWait(40);
+    return true;
+  };
+  const auto findButtonByText = [window](const QString &text) -> QQuickItem * {
+    QList<QQuickItem *> all;
+    const std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+      all.append(item);
+      for (QQuickItem *child : item->childItems())
+        collect(child);
+    };
+    collect(window->contentItem());
+    for (QQuickItem *item : all) {
+      if (item->isVisible()
+          && std::strstr(item->metaObject()->className(), "Button") != nullptr
+          && item->property("text").toString() == text)
+        return item;
+    }
+    return nullptr;
+  };
+
+  // Ctrl+K opens the real dialog (the shortcut routes through
+  // requestCloneDialog like every other entry).
+  // First verify the shared entry opens the dialog (the handler every menu
+  // entry calls), then drive the real Ctrl+K chord on top.
+  QVERIFY(QMetaObject::invokeMethod(editor, "requestCloneDialog"));
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  QObject *dialog = window->findChild<QObject *>(QStringLiteral("cloneDialog"));
+  QVERIFY2(dialog != nullptr, "requestCloneDialog must open the real CloneDialog");
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+  QQuickItem *cancelFirst = findButtonByText(QStringLiteral("取消"));
+  QVERIFY2(clickCenter(cancelFirst), "the cancel button must be visible");
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
+  QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+
+  // Cancel: real click, no change and no undo entry.
+  QQuickItem *cancelButton = findButtonByText(QStringLiteral("取消"));
+  QVERIFY2(clickCenter(cancelButton), "the cancel button must be visible");
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
+  QCOMPARE(editor->property("modelCount").toInt(), 1);
+  // (The Add-Primitive step itself pushed undo; the cancel added none.)
+
+  // OK: seed the count through the spin box's own value property (the same
+  // writable state the step buttons edit) and click 确定 for real.
+  QVERIFY(QMetaObject::invokeMethod(editor, "requestCloneDialog"));
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+  {
+    bool seeded = false;
+    const QList<QObject *> children = dialog->findChildren<QObject *>();
+    for (QObject *child : children) {
+      if (child->metaObject()->className()
+          && std::strstr(child->metaObject()->className(), "SpinBox") != nullptr
+          && child->property("value").isValid()) {
+        QVERIFY(child->setProperty("value", 3));
+        seeded = true;
+        break;
+      }
+    }
+    QVERIFY2(seeded, "the clone count spin box must exist inside the dialog");
+  }
+  QQuickItem *okButton = findButtonByText(QStringLiteral("确定"));
+  QVERIFY2(clickCenter(okButton), "the OK button must be visible");
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 4, 30000);
+  QVERIFY(editor->undoRedoManager()->canUndo());
+  editor->undoRedoManager()->undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("modelCount").toInt(), 1);
+  editor->undoRedoManager()->redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("modelCount").toInt(), 4);
+
+  // Fill: the left 铺满 button runs the instances fill and closes; the
+  // selected object (the last clone round) gains instances.
+  const int fillInstanceBefore =
+      editor->objectInstanceCount(editor->selectedObjectIndex());
+  QVERIFY(QMetaObject::invokeMethod(editor, "requestCloneDialog"));
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+  QQuickItem *fillButton = findButtonByText(QStringLiteral("铺满"));
+  QVERIFY2(fillButton != nullptr, "the Fill button must exist");
+  QVERIFY2(clickCenter(fillButton), "the Fill button must be visible");
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
+  QTRY_VERIFY_WITH_TIMEOUT(!editor->property("arranging").toBool(), 30000);
+  QVERIFY2(editor->objectInstanceCount(editor->selectedObjectIndex()) > fillInstanceBefore,
+           "the instances fill must add instances of the selected object");
+  QVERIFY(editor->undoRedoManager()->canUndo());
+
+  // Empty-selection guard: upstream clone_selection refuses silently.
+  QVERIFY(QMetaObject::invokeMethod(editor, "clearObjectSelection"));
+  QCoreApplication::processEvents();
+  QVERIFY(QMetaObject::invokeMethod(editor, "requestCloneDialog"));
+  QVERIFY(!dialog->property("visible").toBool());
+
+  // The real Preferences switch flips the primitive-size dialog preference
+  // (upstream Preferences.cpp:1892 toggle; the dialog's Don't-show-again
+  // writes the same store through the VM).
+  editor->setPrimitiveSizeDialogEnabled(true);
+  QCOMPARE(editor->primitiveSizeDialogEnabled(), true);
+  {
+    QObject *host = window->findChild<QObject *>(QStringLiteral("preferencesDialogHost"));
+    QVERIFY2(host != nullptr, "the preferences dialog host must exist in the shell");
+    // The toggle lives on the General page; force the category before open
+    // (the persisted category may point elsewhere).
+    QObject *settingsVm = backend_->property("settingsViewModel").value<QObject *>();
+    QVERIFY(settingsVm != nullptr);
+    settingsVm->setProperty("prefCategory", 0);
+    QVERIFY(QMetaObject::invokeMethod(host, "open"));
+    QTRY_VERIFY_WITH_TIMEOUT(host->property("visible").toBool(), 5000);
+    QQuickItem *rowText = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT(rowText != nullptr || [&]() {
+      QList<QQuickItem *> all;
+      const std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+        all.append(item);
+        for (QQuickItem *child : item->childItems())
+          collect(child);
+      };
+      collect(window->contentItem());
+      for (QQuickItem *item : all) {
+        if (item->isVisible() && item->property("text").toString()
+                == QStringLiteral("添加原始体时询问尺寸")) {
+          rowText = item;
+          return true;
+        }
+      }
+      return false;
+    }(), 5000);
+    QQuickItem *sw = nullptr;
+    const std::function<void(QQuickItem *)> findSwitch = [&](QQuickItem *item) {
+      if (std::strstr(item->metaObject()->className(), "Switch") != nullptr)
+        sw = item;
+      for (QQuickItem *child : item->childItems())
+        findSwitch(child);
+    };
+    findSwitch(rowText->parentItem());
+    QVERIFY2(sw != nullptr && sw->isVisible(), "the preferences switch must render");
+    QVERIFY2(clickCenter(sw), "the preferences switch must be clickable");
+    QTRY_COMPARE_WITH_TIMEOUT(editor->primitiveSizeDialogEnabled(), false, 3000);
+    QVERIFY2(clickCenter(sw), "the preferences switch must be clickable again");
+    QTRY_COMPARE_WITH_TIMEOUT(editor->primitiveSizeDialogEnabled(), true, 3000);
+    QMetaObject::invokeMethod(host, "close");
+  }
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
+}
+
+void QmlInteractiveUiTests::primitiveSizeDialogRealFlow()
+{
+  // The add-primitive flow through the real size dialog, hosted on a real
+  // PreparePage (the same composition the shell builds): cancel creates
+  // nothing (and no undo entry); a custom size with save-as-default lands
+  // an exactly sized mesh with working undo/redo; the dialog re-opens
+  // seeded with the saved size; don't-show-again makes the next in-object
+  // add immediate; the VM toggle (the Preferences switch handler)
+  // re-enables. Zero QML script errors.
+  QmlScriptErrorCapture scriptErrors;
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  // The save-as-default / don't-show-again preferences ride the app
+  // settings store; run against a scratch identity so nothing persists.
+  const QString prevOrg = QCoreApplication::organizationName();
+  const QString prevApp = QCoreApplication::applicationName();
+  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
+  QCoreApplication::setApplicationName(QStringLiteral("PrimitiveSizeFlow"));
+  {
+    QSettings cleanup;
+    cleanup.clear();
+  }
+  AppSettingsService scratchSettings;
+  editor.setAppSettingsService(&scratchSettings);
+
+  QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/pages/PreparePage.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QQuickWindow *win = new QQuickWindow;
+  win->resize(1200, 800);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"editorVm", QVariant::fromValue<QObject *>(&editor)},
+                  {"configVm", vmProp("configViewModel")}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  auto *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win->contentItem());
+  obj->setParent(win);
+  obj.release();
+  page->setWidth(1200);
+  page->setHeight(800);
+  win->show();
+  QTest::qWaitForWindowExposed(win);
+  QCoreApplication::processEvents();
+  QCoreApplication::processEvents();
+
+  const auto clickCenter = [win](QQuickItem *item) -> bool {
+    if (!item || !item->isVisible())
+      return false;
+    const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+    QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+    QTest::qWait(40);
+    return true;
+  };
+  const auto findButtonByText = [win](const QString &text) -> QQuickItem * {
+    QList<QQuickItem *> all;
+    const std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+      all.append(item);
+      for (QQuickItem *child : item->childItems())
+        collect(child);
+    };
+    collect(win->contentItem());
+    for (QQuickItem *item : all) {
+      if (item->isVisible()
+          && std::strstr(item->metaObject()->className(), "Button") != nullptr
+          && item->property("text").toString() == text)
+        return item;
+    }
+    return nullptr;
+  };
+  const auto findCheckBoxByText = [win](const QString &text) -> QQuickItem * {
+    QList<QQuickItem *> all;
+    const std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+      all.append(item);
+      for (QQuickItem *child : item->childItems())
+        collect(child);
+    };
+    collect(win->contentItem());
+    for (QQuickItem *item : all) {
+      if (item->isVisible()
+          && std::strstr(item->metaObject()->className(), "CheckBox") != nullptr
+          && item->property("text").toString() == text)
+        return item;
+    }
+    return nullptr;
+  };
+  const auto invokeAddFlow = [page](int primitiveType, int volumeType) -> bool {
+    return QMetaObject::invokeMethod(page, "requestAddPrimitiveFlow",
+                                     Q_ARG(QVariant, QVariant(primitiveType)),
+                                     Q_ARG(QVariant, QVariant(volumeType)));
+  };
+  QObject *dialog = win->findChild<QObject *>(QStringLiteral("primitiveSizeDialog"));
+  QVERIFY2(dialog != nullptr, "PreparePage must host the PrimitiveSizeDialog");
+
+  // 1. Empty bed + Cancel: no object, no undo entry (upstream: the snapshot
+  //    is taken after the dialog confirms, so a cancel leaves nothing).
+  QVERIFY2(invokeAddFlow(0, -1), "the add-primitive flow must run");
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+  QQuickItem *cancelButton = findButtonByText(QStringLiteral("取消"));
+  QVERIFY2(clickCenter(cancelButton), "the cancel button must be visible");
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
+  QCOMPARE(project.modelCount(), 0);
+  QVERIFY(!undoManager.canUndo());
+
+  // 2. Custom size + Save as default + OK: a 40x30x20 cube lands. The field
+  //    edits go through the real text inputs.
+  QVERIFY2(invokeAddFlow(0, -1), "the add-primitive flow must run again");
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+  {
+    QList<QQuickItem *> dialogItems;
+    QQuickItem *dialogItem = dialog->property("contentItem").value<QQuickItem *>();
+    QVERIFY(dialogItem != nullptr);
+    const std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+      dialogItems.append(item);
+      for (QQuickItem *child : item->childItems())
+        collect(child);
+    };
+    collect(dialogItem);
+    // Let the popup transition finish before the first field interaction
+    // (a click during the fade-in lands on the dim overlay).
+    for (int pump = 0; pump < 6; ++pump) {
+      (void)win->grabWindow();
+      QCoreApplication::processEvents();
+      QTest::qWait(50);
+    }
+    QList<QQuickItem *> fields;
+    for (QQuickItem *item : dialogItems) {
+      if (std::strstr(item->metaObject()->className(), "TextField") != nullptr
+          && item->isVisible())
+        fields.append(item);
+    }
+    QVERIFY2(fields.size() == 3, qPrintable(QStringLiteral("cube fields: %1").arg(fields.size())));
+    const double sizes[3] = {40.0, 30.0, 20.0};
+    for (int i = 0; i < fields.size(); ++i) {
+      // Real text entry: focus the field, select all, type the new size.
+      const QPointF c = fields[i]->mapToScene(QPointF(fields[i]->width() * 0.5,
+                                                      fields[i]->height() * 0.5));
+      QTest::mouseDClick(win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+      QCoreApplication::processEvents();
+      QTest::keyClick(win, Qt::Key_A, Qt::ControlModifier);
+      // QTest::keyClicks is gone in Qt 6.12: send the digit keys directly
+      // (the sizes are plain integers).
+      const QString digits = QString::number(sizes[i], 'f', 0);
+      for (const QChar digit : digits) {
+        const auto key = static_cast<Qt::Key>(Qt::Key_0 + (digit.toLatin1() - '0'));
+        QTest::keyClick(win, key);
+      }
+      QCoreApplication::processEvents();
+      QTest::qWait(30);
+    }
+    QQuickItem *saveDefault = findCheckBoxByText(QStringLiteral("Save these settings as default"));
+    QVERIFY2(saveDefault != nullptr, "the save-as-default checkbox must exist");
+    QVERIFY2(clickCenter(saveDefault), "the save-as-default checkbox must be clickable");
+  }
+  QQuickItem *okButton = findButtonByText(QStringLiteral("确定"));
+  QVERIFY2(clickCenter(okButton), "the OK button must be visible");
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
+  QTRY_COMPARE_WITH_TIMEOUT(project.modelCount(), 1, 30000);
+  // The created cube is exactly 40 x 30 x 20.
+  {
+    const Slic3r::ModelVolume *vol = project.rawModel()->objects[0]->volumes[0];
+    Slic3r::TriangleMesh m(vol->mesh());
+    Slic3r::BoundingBoxf3 bb;
+    for (const Slic3r::Vec3f &v : m.its.vertices)
+      bb.merge(v.cast<double>());
+    QVERIFY2(std::abs(bb.size().x() - 40.0) < 1e-6 && std::abs(bb.size().y() - 30.0) < 1e-6
+                 && std::abs(bb.size().z() - 20.0) < 1e-6,
+             qPrintable(QStringLiteral("cube bbox %1 x %2 x %3")
+                            .arg(bb.size().x()).arg(bb.size().y()).arg(bb.size().z())));
+  }
+  QVERIFY(undoManager.canUndo());
+  undoManager.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 0);
+  undoManager.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 1);
+
+  // 3. Re-open: the fields are seeded with the saved 40/30/20.
+  QVERIFY2(invokeAddFlow(0, -1), "the add-primitive flow must run again");
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+  {
+    const QVariantList rows = dialog->property("_rows").toList();
+    QVERIFY2(rows.size() == 3, "the cube dialog must show three fields");
+    QVERIFY2(rows.value(0).toString().startsWith(QStringLiteral("40"))
+                 && rows.value(1).toString().startsWith(QStringLiteral("30"))
+                 && rows.value(2).toString().startsWith(QStringLiteral("20")),
+             qPrintable(QStringLiteral("seeded rows: %1|%2|%3")
+                            .arg(rows.value(0).toString(), rows.value(1).toString(),
+                                 rows.value(2).toString())));
+  }
+  QQuickItem *cancel2 = findButtonByText(QStringLiteral("取消"));
+  QVERIFY2(clickCenter(cancel2), "the cancel button must be visible");
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
+
+  // 4. In-object Add Part with Don't show again: this creation runs, and
+  //    the NEXT add is immediate (no dialog). Add the in-object host first.
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  QCoreApplication::processEvents();
+  QVERIFY2(invokeAddFlow(int(OWzx::Primitives::Type::Torus), 0), "the add-part flow must run");
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+  QQuickItem *dontShow = findCheckBoxByText(QStringLiteral("Don't show again"));
+  QVERIFY2(dontShow != nullptr, "the don't-show-again checkbox must exist");
+  QVERIFY2(clickCenter(dontShow), "the don't-show-again checkbox must be clickable");
+  QQuickItem *ok2 = findButtonByText(QStringLiteral("确定"));
+  QVERIFY2(clickCenter(ok2), "the OK button must be visible");
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
+  QTRY_COMPARE_WITH_TIMEOUT(project.objectVolumeCount(0), 2, 30000);
+  QCOMPARE(QString::fromStdString(project.rawModel()->objects[0]->volumes[1]->name),
+           QStringLiteral("Generic-Torus"));
+  {
+    const int volumesBefore = project.objectVolumeCount(0);
+    // The next add is immediate: the dialog never opens.
+    QVERIFY2(invokeAddFlow(int(OWzx::Primitives::Type::Torus), 0), "the immediate add must run");
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+    QVERIFY2(!dialog->property("visible").toBool(),
+             "the size dialog must stay closed when disabled");
+    QTRY_COMPARE_WITH_TIMEOUT(project.objectVolumeCount(0), volumesBefore + 1, 30000);
+    QCOMPARE(QString::fromStdString(project.rawModel()->objects[0]->volumes[2]->name),
+             QStringLiteral("Generic-Torus"));
+    QCOMPARE(editor.primitiveSizeDialogEnabled(), false);
+  }
+
+  // 5. Re-enable through the VM (the exact handler the Preferences switch
+  //    invokes): the dialog opens again.
+  editor.setPrimitiveSizeDialogEnabled(true);
+  QVERIFY2(invokeAddFlow(0, -1), "the re-enabled flow must run");
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 3000);
+  QQuickItem *cancel3 = findButtonByText(QStringLiteral("取消"));
+  QVERIFY2(clickCenter(cancel3), "the cancel button must be visible");
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 3000);
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  win->hide();
+  win->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  QCoreApplication::processEvents();
+  QCoreApplication::setOrganizationName(prevOrg);
+  QCoreApplication::setApplicationName(prevApp);
 }
 
 int main(int argc, char *argv[])

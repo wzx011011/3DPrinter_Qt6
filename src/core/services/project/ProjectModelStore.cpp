@@ -652,7 +652,8 @@ bool ProjectService::addVolumeFromFile(int objectIndex, const QString &filePath,
   }
 }
 
-bool ProjectService::addPrimitive(int objectIndex, int primitiveType, int volumeType)
+bool ProjectService::addPrimitive(int objectIndex, int primitiveType, int volumeType,
+                                   const std::vector<double> &size)
 {
   if (objectIndex < 0 || objectIndex >= objectNames_.size())
   {
@@ -681,14 +682,62 @@ bool ProjectService::addPrimitive(int objectIndex, int primitiveType, int volume
   }
 
   auto *obj = model_->objects[size_t(objectIndex)];
+  if (obj->instances.empty())
+  {
+    lastError_ = tr("创建原始体失败：对象没有实例");
+    return false;
+  }
   try
   {
-    // Same geometry source as addPrimitiveToPlate: upstream create_mesh
-    // (GUI_ObjectList.cpp:2581-2604) via OWzx::Primitives::makeIndexedMesh.
-    auto *newVol = obj->add_volume(
-        Slic3r::TriangleMesh(OWzx::Primitives::makeIndexedMesh(primitiveType)),
-        static_cast<Slic3r::ModelVolumeType>(volumeType));
-    newVol->name = OWzx::Primitives::displayName(primitiveType);
+    // Upstream load_generic_subobject (GUI_ObjectList.cpp:2644-2673), the
+    // in-object Add Part/Negative/Modifier path:
+    // - mesh from create_mesh with the dialog's size vector ({} -> built-in
+    //   20 mm reference defaults, the non-interactive compat path);
+    // - volume transform = instance matrix without offset, inverted, so the
+    //   new volume aligns with the print bed inside the object frame;
+    // - placement at the instance bounding box left-front corner lifted to
+    //   the bed (the Slab special case has no canonical type here and never
+    //   applies);
+    // - name "Generic-<Type>" (AD-2: was the bare type name);
+    // - default extruder from the object config for parts (0 otherwise,
+    //   :2669-2672 -- the key is always written so the UI can edit it);
+    // - source.is_from_builtin_objects = true (:2673).
+    Slic3r::ModelObject &host = *obj;
+    // Bounding box of the first instance in world coordinates including the
+    // translation (upstream uses the selected instance; this entry carries
+    // only the object index, so instance 0 is the analogue).
+    const int instanceIdx = 0;
+    const Slic3r::BoundingBoxf3 instanceBb = host.instance_bounding_box(instanceIdx);
+    Slic3r::TriangleMesh mesh(OWzx::Primitives::makeIndexedMesh(primitiveType, size));
+    Slic3r::ModelVolume *newVol = host.add_volume(std::move(mesh),
+                                                  static_cast<Slic3r::ModelVolumeType>(volumeType));
+    if (!newVol)
+    {
+      lastError_ = tr("创建原始体失败：无法添加部件");
+      return false;
+    }
+    const Slic3r::Transform3d instanceNoOffset =
+        host.instances[size_t(instanceIdx)]->get_transformation().get_matrix_no_offset();
+    newVol->set_transformation(instanceNoOffset.inverse());
+    // Raw mesh bounding box (volume-local frame, transformation not applied).
+    const Slic3r::BoundingBoxf3 meshBb = newVol->mesh().bounding_box();
+    // Translate the new volume to be pickable: the left front corner of the
+    // instance's bounding box, lifted to the print bed (:2650-2657).
+    const Slic3r::Vec3d instanceOffset = host.instances[size_t(instanceIdx)]->get_offset();
+    const Slic3r::Vec3d offset =
+        Slic3r::Vec3d(instanceBb.max.x(), instanceBb.min.y(), instanceBb.min.z())
+        + 0.5 * meshBb.size() - instanceOffset;
+    newVol->set_offset(instanceNoOffset.inverse() * offset);
+
+    const char *typeName = OWzx::Primitives::displayName(primitiveType);
+    newVol->name = std::string("Generic-") + (typeName ? typeName : "");
+
+    // Default extruder value, since the user can't add it manually (:2669-2672).
+    int extruderId = 0;
+    if (newVol->type() == Slic3r::ModelVolumeType::MODEL_PART && host.config.has("extruder"))
+      extruderId = host.config.opt_int("extruder");
+    newVol->config.set_key_value("extruder", new Slic3r::ConfigOptionInt(extruderId));
+    newVol->source.is_from_builtin_objects = true;
 
     lastError_.clear();
     emit projectChanged();

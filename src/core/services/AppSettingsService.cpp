@@ -1,4 +1,7 @@
 #include "AppSettingsService.h"
+
+#include "core/services/project/PrimitiveGeometry.h"
+
 #include <QDebug>
 #include <QLocale>
 #include <QStandardPaths>
@@ -12,6 +15,11 @@ static constexpr double kDefaultBedDepth = 220.0;
 static const char kGroupCloud[] = "Cloud";
 static const char kKeyCloudRegion[] = "Region";
 static const char kKeyDownloadPath[] = "ModelDownloadPath";
+
+// Primitive size dialog + clone preferences (upstream app_config keys).
+static const char kGroupPrimitiveSize[] = "primitive_size";
+static const char kKeyEnablePrimitiveSizeDialog[] = "enable_primitive_size_dialog";
+static const char kKeyAutoArrange[] = "auto_arrange";
 
 AppSettingsService::AppSettingsService(QObject *parent)
     : QObject(parent)
@@ -37,6 +45,12 @@ void AppSettingsService::loadSettings()
     modelDownloadPath_ = settings_->value(
         kKeyDownloadPath, defaultModelDownloadPath()).toString();
     settings_->endGroup();
+
+    // Upstream AppConfig.cpp:708-709 seeds enable_primitive_size_dialog=true;
+    // AppConfig.cpp:512-513 seeds auto_arrange=true.
+    primitiveSizeDialogEnabled_ =
+        settings_->value(kKeyEnablePrimitiveSizeDialog, true).toBool();
+    cloneAutoArrange_ = settings_->value(kKeyAutoArrange, true).toBool();
     qDebug("[AppSettings] loaded: bed=%.1fx%.1f, cloudRegion=%s",
            bedWidth_, bedDepth_, qPrintable(cloudRegion_));
 }
@@ -52,6 +66,9 @@ void AppSettingsService::saveSettings()
     settings_->setValue(kKeyCloudRegion, cloudRegion_);
     settings_->setValue(kKeyDownloadPath, modelDownloadPath_);
     settings_->endGroup();
+
+    settings_->setValue(kKeyEnablePrimitiveSizeDialog, primitiveSizeDialogEnabled_);
+    settings_->setValue(kKeyAutoArrange, cloneAutoArrange_);
     settings_->sync();
     qDebug("[AppSettings] saved: bed=%.1fx%.1f", bedWidth_, bedDepth_);
 }
@@ -93,9 +110,13 @@ void AppSettingsService::resetToDefaults()
     bedDepth_ = kDefaultBedDepth;
     cloudRegion_ = defaultCloudRegion();
     modelDownloadPath_ = defaultModelDownloadPath();
+    primitiveSizeDialogEnabled_ = true;
+    cloneAutoArrange_ = true;
     saveSettings();
     emit bedConfigChanged();
     emit cloudSettingsChanged();
+    emit primitiveSizeSettingsChanged();
+    emit cloneAutoArrangeChanged();
 }
 
 void AppSettingsService::setCloudRegion(const QString &region)
@@ -116,6 +137,55 @@ void AppSettingsService::setModelDownloadPath(const QString &path)
     modelDownloadPath_ = path;
     saveSettings();
     emit cloudSettingsChanged();
+}
+
+QString AppSettingsService::primitiveSizeKey(int type)
+{
+    // Keyed by the canonical primitive type name (upstream stores the
+    // remembered size under the primitive's type name).
+    const char *name = OWzx::Primitives::displayName(type);
+    return name ? QString::fromLatin1(name) : QString();
+}
+
+void AppSettingsService::setPrimitiveSizeDialogEnabled(bool enabled)
+{
+    if (primitiveSizeDialogEnabled_ == enabled)
+        return;
+    primitiveSizeDialogEnabled_ = enabled;
+    saveSettings();
+    emit primitiveSizeSettingsChanged();
+}
+
+QString AppSettingsService::primitiveSize(int type) const
+{
+    const QString key = primitiveSizeKey(type);
+    if (key.isEmpty())
+        return QString();
+    return settings_->value(QString::fromLatin1(kGroupPrimitiveSize) +
+                            QLatin1Char('/') + key).toString();
+}
+
+void AppSettingsService::setPrimitiveSize(int type, const QString &saved)
+{
+    const QString key = primitiveSizeKey(type);
+    if (key.isEmpty())
+        return;
+    const QString fullKey = QString::fromLatin1(kGroupPrimitiveSize) +
+                            QLatin1Char('/') + key;
+    if (settings_->value(fullKey).toString() == saved)
+        return;
+    settings_->setValue(fullKey, saved);
+    settings_->sync();
+    emit primitiveSizeSettingsChanged();
+}
+
+void AppSettingsService::setCloneAutoArrange(bool enabled)
+{
+    if (cloneAutoArrange_ == enabled)
+        return;
+    cloneAutoArrange_ = enabled;
+    saveSettings();
+    emit cloneAutoArrangeChanged();
 }
 
 QString AppSettingsService::defaultCloudRegion()

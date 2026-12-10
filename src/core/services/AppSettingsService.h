@@ -46,6 +46,22 @@ public:
   void setCloudRegion(const QString &region);
   void setModelDownloadPath(const QString &path);
 
+  // ── Primitive size dialog + clone preferences (upstream app_config) ─────
+  /// Whether adding a primitive opens the size dialog before the mesh is
+  /// built (upstream "enable_primitive_size_dialog", default true --
+  /// AppConfig.cpp:708-709; Preferences.cpp:1892 toggle).
+  bool primitiveSizeDialogEnabled() const { return primitiveSizeDialogEnabled_; }
+  void setPrimitiveSizeDialogEnabled(bool enabled);
+  /// Remembered primitive dimensions, space-joined, keyed by the canonical
+  /// primitive type name (upstream "primitive_size" section; empty when the
+  /// type has no saved size).
+  QString primitiveSize(int type) const;
+  void setPrimitiveSize(int type, const QString &saved);
+  /// Whether cloning auto-arranges the plate afterwards (upstream
+  /// "auto_arrange", default true -- AppConfig.cpp:512-513).
+  bool cloneAutoArrange() const { return cloneAutoArrange_; }
+  void setCloneAutoArrange(bool enabled);
+
   /// Set bed dimensions.
   void setBedWidth(double width);
   void setBedDepth(double depth);
@@ -61,6 +77,10 @@ signals:
   void bedConfigChanged();
   /// Batch notification for the cloud group (region, download path).
   void cloudSettingsChanged();
+  /// Primitive-size dialog preference (enabled flag + remembered sizes).
+  void primitiveSizeSettingsChanged();
+  /// Clone auto-arrange preference.
+  void cloneAutoArrangeChanged();
 
 private:
   void loadSettings();
@@ -68,10 +88,14 @@ private:
   /// Locale-derived first-launch defaults (not persisted until first save).
   static QString defaultCloudRegion();
   static QString defaultModelDownloadPath();
+  /// QSettings key for a remembered primitive size (type name as the key).
+  static QString primitiveSizeKey(int type);
 
   QSettings *settings_;
   double bedWidth_ = 220.0;   // Default 220x220.
   double bedDepth_ = 220.0;
   QString cloudRegion_;
   QString modelDownloadPath_;
+  bool primitiveSizeDialogEnabled_ = true;
+  bool cloneAutoArrange_ = true;
 };

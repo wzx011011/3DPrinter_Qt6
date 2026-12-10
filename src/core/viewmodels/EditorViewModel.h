@@ -17,6 +17,8 @@
 #include <memory>
 
 #include "core/services/UndoCommands.h"
+// AppSettingsService backs the primitive-size dialog and clone preferences.
+#include "core/services/AppSettingsService.h"
 #include "core/rendering/SupportPaintTypes.h"
 // Phase 93 (ASMROUTE-02): AssembleView data pool — caches per-object info for
 // the AssembleView gizmos. Pure data (no libslic3r, no QRhi). See
@@ -1054,8 +1056,16 @@ public:
   Q_INVOKABLE bool setVolumeExtruderId(int objectIndex, int volumeIndex, int extruderId);
   /// 从外部文件导入 volume（对齐上游 GUI_ObjectList::load_generic_subobject 文件加载）
   Q_INVOKABLE bool addVolumeFromFile(int objectIndex, const QString &filePath, int volumeType);
-  /// 添加原始体 volume（对齐上游 create_mesh + add_volume）
-  Q_INVOKABLE bool addPrimitive(int objectIndex, int primitiveType, int volumeType = 0);
+  /// 添加原始体 volume（对齐上游 create_mesh + add_volume）. size carries the
+  /// size dialog's dimensions ({} -> built-in defaults); with undoable=true
+  /// an ObjectSnapshotCommand("Add primitive") is captured before the
+  /// mutation (upstream take_snapshot ordering: after the dialog confirms,
+  /// before the object is touched). Default undoable=false keeps the
+  /// non-interactive programmatic callers (AI tools, tests) byte-compatible;
+  /// the interactive size-dialog flow passes true, and a cancelled dialog
+  /// never calls this, so it leaves no undo entry.
+  Q_INVOKABLE bool addPrimitive(int objectIndex, int primitiveType, int volumeType = 0,
+                                const QVariantList &size = {}, bool undoable = false);
   /// 添加文字浮雕 volume（对齐上游 GLGizmoText）
   Q_INVOKABLE bool addTextVolume(int objectIndex, const QString &text);
   /// 添加 SVG 浮雕 volume（对齐上游 GLGizmoSVG）
@@ -1106,6 +1116,25 @@ public:
   Q_INVOKABLE void deleteSelection();
   /// 复制选中对象（对齐上游 Plater::clone_selection）
   Q_INVOKABLE void duplicateSelectedObjects();
+  // ── CloneDialog flow (upstream Plater::clone_selection -> CloneDialog) ──
+  /// Number of selected objects (upstream clone_selection's empty guard).
+  Q_INVOKABLE int cloneSelectionCount() const;
+  /// Opens the CloneDialog through the page shell: emits
+  /// cloneDialogRequested() when the selection is cloneable. Every Clone
+  /// entry (object context menu, Edit menu, Ctrl+K) routes here --
+  /// upstream MainFrame.cpp:3252 / Plater.cpp:22528.
+  Q_INVOKABLE void requestCloneDialog();
+  /// Upstream CloneDialog OK path: one "Selection-clone" undo macro that
+  /// duplicates each selected object N times (1..1000), selects the last
+  /// round's clones and, with autoArrange, re-arranges the plate inside the
+  /// same macro so a single Undo reverts clone + layout.
+  Q_INVOKABLE bool cloneSelectedObjects(int copies, bool autoArrange);
+  /// Whether cloning auto-arranges afterwards; persisted through
+  /// AppSettingsService ("auto_arrange", upstream default true).
+  Q_PROPERTY(bool cloneAutoArrangePreferred READ cloneAutoArrangePreferred
+             WRITE setCloneAutoArrangePreferred NOTIFY cloneAutoArrangePreferredChanged)
+  bool cloneAutoArrangePreferred() const;
+  void setCloneAutoArrangePreferred(bool preferred);
   /// 剪贴板操作（对齐上游 Selection::copy_to_clipboard / paste_objects_from_clipboard）
   Q_INVOKABLE void copySelectedObjects();
   Q_INVOKABLE void pasteObjects();
@@ -1205,7 +1234,8 @@ public:
   Q_INVOKABLE bool copyContextProcessSettings();
   Q_INVOKABLE bool pasteContextProcessSettings();
   Q_INVOKABLE bool hasContextProcessSettingsClipboard() const;
-  Q_INVOKABLE bool addPrimitiveToContextPlate(int type);
+  Q_INVOKABLE bool addPrimitiveToContextPlate(int type, const QVariantList &size = {},
+                                              bool undoable = false);
   Q_INVOKABLE bool pasteToContextPlate();
   Q_INVOKABLE bool autoOrientContextPlate();
   /// 获取选中 volume 的类型枚举（对齐上游 ModelVolumeType）
@@ -1220,8 +1250,28 @@ public:
   /// when a modifier is among the selected items (GUI_Factories.cpp:2271-2278,
   /// loop start :2280).
   Q_INVOKABLE bool selectionHasModifierVolume() const;
-  /// 添加原始几何体到当前平板（对齐上游 create_mesh + add_volume）
-  Q_INVOKABLE bool addPrimitiveToPlate(int type);
+  /// 添加原始几何体到当前平板（对齐上游 create_mesh + add_volume）. size
+  /// carries the size dialog's dimensions ({} -> built-in defaults); with
+  /// undoable=true a SceneSnapshotCommand("Add Primitive") is captured
+  /// before the mutation (upstream load_shape_object ordering). Default
+  /// undoable=false keeps the non-interactive programmatic callers
+  /// byte-compatible; the interactive size-dialog flow passes true.
+  Q_INVOKABLE bool addPrimitiveToPlate(int type, const QVariantList &size = {},
+                                       bool undoable = false);
+  /// Size-dialog support (upstream primitive_size_fields / primitive_size,
+  /// GUI_ObjectList.cpp:2511-2568): per-type field rows with the bed
+  /// default overlaid by the saved size; the uniform-scale ratio math;
+  /// the enable_primitive_size_dialog preference; and the remembered-size
+  /// store. All rules live here so QML stays presentation-only.
+  Q_INVOKABLE QVariantList primitiveSizeFields(int type) const;
+  Q_INVOKABLE QVariantList computeUniformScaledPrimitiveSize(int changedIndex, double newValue,
+                                                             const QVariantList &lastValidValues) const;
+  Q_INVOKABLE bool primitiveSizeDialogEnabled() const;
+  Q_INVOKABLE void setPrimitiveSizeDialogEnabled(bool enabled);
+  Q_INVOKABLE void savePrimitiveSizeDefault(int type, const QVariantList &values);
+  /// AppSettingsService for the preferences above; optional so plain
+  /// test/service builds fall back to the built-in defaults.
+  void setAppSettingsService(AppSettingsService *settings);
   /// 删除指定耗材槽位（对齐上游 filament slot management）
   Q_INVOKABLE bool deleteFilamentSlot(int index);
   /// 合并两个耗材槽位的预设（对齐上游 filament slot merge）
@@ -1699,8 +1749,12 @@ public:
   Q_INVOKABLE int plateExtruderCount(int plateIndex) const;
   /// 居中选中对象到热床（对齐上游 Plater::priv::on_center / ModelObject::center_instances）
   Q_INVOKABLE void centerSelectedObjects();
-  /// 铺满热床副本（对齐上游 Plater::priv::on_fill_bed）
-  Q_INVOKABLE void fillBedWithCopies();
+  /// 铺满热床副本（对齐上游 Plater::fill_bed_with_copies -> FillBedJob(false)）:
+  /// packs the current plate and adds NEW distinct ModelObjects
+  /// (deep copies named "<name> <seq>" with the arranged transforms) inside
+  /// one undoable command, unlike fillBedWithInstances which adds instances
+  /// of the template (upstream CloneDialog's Fill button).
+  Q_INVOKABLE bool fillBedWithCopies();
   /// 导出选中对象为 STL（对齐上游 Plater::priv::on_export_stl）
   Q_INVOKABLE void exportSelectedAsStl();
 
@@ -1940,7 +1994,15 @@ private:
     QList<BeforeEntry> before;
     int plateIndex = -1;
     bool fillBed = false;
+    // FillBed mode selector: false = upstream FillBedJob(true) (instances of
+    // the template), true = upstream FillBedJob(false) (new distinct
+    // objects, fillBedWithCopies). The undo carrier switches with it:
+    // instance fill keeps the lightweight ArrangeUndoCommand, object fill
+    // rides a whole-scene SceneSnapshotCommand (undo must delete objects,
+    // not only adjust instance counts).
+    bool fillWithObjects = false;
     int fillObjectIndex = -1;
+    SceneSnapshotCommand *sceneCmd = nullptr;
   };
   bool dispatchArrangeJob(std::unique_ptr<PendingArrange> pending);
   void onArrangeFinished();
@@ -2404,6 +2466,12 @@ signals:
   /// the per-switch GL-thumbnail re-request (PreparePage
   /// onCurrentPlateIndexChanged) does not fire on every plate-scoped edit.
   void currentPlateIndexChanged();
+  /// CloneDialog flow: emitted by requestCloneDialog() when the selection
+  /// is cloneable; the page shell opens the pure-presentation dialog.
+  void cloneDialogRequested();
+  /// Clone auto-arrange preference changed (persisted through
+  /// AppSettingsService).
+  void cloneAutoArrangePreferredChanged();
   /// MP5 (dev plan 多盘 2026-10-20): slice-all advanced to the next plate
   /// (upstream on_process_completed -> select_plate + select_plate_view,
   /// Plater.cpp:12761-12782) -- the viewport answers with a topfront
@@ -2665,6 +2733,9 @@ private:
   SliceService *sliceService_ = nullptr;
   ConfigViewModel *configViewModel_ = nullptr;
   UndoRedoManager *m_undoManager = nullptr;
+  // Primitive-size dialog + clone preferences (upstream app_config);
+  // optional so plain test/service builds use the built-in defaults.
+  AppSettingsService *m_appSettings = nullptr;
   // X6: object-list panel scene-tree bridge (see the sceneTreeModel
   // Q_PROPERTY above). Owned by this VM; reads the service source-index
   // surface, mutates only through this VM's undo-wired methods.

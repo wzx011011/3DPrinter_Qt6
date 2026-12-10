@@ -552,7 +552,12 @@ public:
   /// volumeType: target ModelVolumeType (P16.5 add-volume submenu ports the
   /// upstream append_submenu_add_generic per-type submenus, GUI_Factories.cpp:675;
   /// 0=ModelPart keeps the historical single-type behaviour).
-  Q_INVOKABLE bool addPrimitive(int objectIndex, int primitiveType, int volumeType = 0);
+  /// size carries the size dialog's per-type dimensions ({} -> the built-in
+  /// 20 mm reference defaults); the placement/naming/extruder/builtin-flag
+  /// details mirror upstream load_generic_subobject
+  /// (GUI_ObjectList.cpp:2644-2673).
+  Q_INVOKABLE bool addPrimitive(int objectIndex, int primitiveType, int volumeType = 0,
+                                const std::vector<double> &size = {});
   /// 添加文字浮雕 volume（对齐上游 GLGizmoText）
   /// Mock 模式：创建 TextEmboss 类型 volume
   Q_INVOKABLE bool addTextVolume(int objectIndex, const QString &text);
@@ -685,9 +690,15 @@ public:
   std::shared_ptr<OWzx::ArrangeJob> prepareFillBedJob(int objectIndex, float spacing,
                                                       bool allowRotation,
                                                       const QString &printableArea,
-                                                      const QVariantMap &wipeTowerContext);
+                                                      const QVariantMap &wipeTowerContext,
+                                                      bool fillWithObjects = false);
   OWzx::ArrangeApplyResult applyArrangeJob(const std::shared_ptr<OWzx::ArrangeJob> &job,
-                                           const OWzx::ArrangeOutcome &outcome);  /// WIPE-TOWER-BEDTEMP-GATE test seam: the per-plate "does this plate need
+                                           const OWzx::ArrangeOutcome &outcome);
+  /// The FillBed apply step (PlateFillBedService.cpp): materializes the
+  /// packed outcome as added instances (fillWithObjects=false, upstream
+  /// FillBedJob(true)) or NEW distinct objects (true, FillBedJob(false)).
+  OWzx::ArrangeApplyResult applyFillBedArrangeJob(
+      const std::shared_ptr<OWzx::ArrangeJob> &job, const OWzx::ArrangeOutcome &outcome);  /// WIPE-TOWER-BEDTEMP-GATE test seam: the per-plate "does this plate need
   /// the wipe-tower arrange obstacle" decision over the same context map
   /// arrangeObjects consumes. Truth-table unit tests exercise the gate
   /// (enable gate, seq print, smooth timelapse, multi-extruder object,
@@ -1031,7 +1042,9 @@ public:
   bool duplicateInstanceAsObject(int objectIndex, int instanceIndex);
   /// 创建原始几何体到当前平板（对齐上游 create_mesh + add_volume）
   /// type: 0=Cube, 1=Sphere, 2=Cylinder, 3=Cone, 4=TruncatedCone, 5=Torus, 6=Disc
-  Q_INVOKABLE int addPrimitiveToPlate(int type);
+  /// size carries the size dialog's per-type dimensions ({} -> the built-in
+  /// 20 mm reference defaults); the current-plate center placement is kept.
+  Q_INVOKABLE int addPrimitiveToPlate(int type, const std::vector<double> &size = {});
   /// Upstream emboss create with nothing selected (GLGizmoEmboss::
   /// create_volume(INVALID) -> start_create_object_job): a new object named
   /// after the text, holding one text volume, on the current plate's

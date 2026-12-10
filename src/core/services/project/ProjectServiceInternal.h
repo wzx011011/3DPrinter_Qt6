@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "core/services/project/ArrangeJob.h"  // arrange capture helper types
 #include <libslic3r/Format/3mf.hpp>
 #include <libslic3r/Format/bbs_3mf.hpp>
 #include <libslic3r/Model.hpp>
@@ -151,5 +152,21 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
                              const QString &filePath,
                              ProjectSavePayload &out);
 bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText);
+
+
+// ── Arrange worker capture helpers (PlateLayoutService.cpp, shared with the
+//    FillBed lane in PlateFillBedService.cpp) ────────────────────────────────
+QVector<OWzx::ArrangeSourceObject> captureArrangeSources(const Slic3r::Model &model);
+QVector<OWzx::ArrangeInstancePlateInfo> captureArrangeInstancePlateInfo(
+    const Slic3r::Model &model, const OWzx::PartPlateList *plateList);
+/// Upstream PartPlateList::preprocess_exclude_areas: per-plate virtual
+/// exclude-area polygons appended to the fixed set.
+void appendArrangeExcludeAreas(const OWzx::PartPlateList *plateList,
+                               Slic3r::arrangement::ArrangePolygons &unselected);
+/// Wipe-tower bed footprint polygons appended to the fixed set.
+void appendArrangeWipeTowers(const OWzx::PartPlateList *plateList,
+                             const Slic3r::Model *model,
+                             const QVariantMap &towerContext,
+                             Slic3r::arrangement::ArrangePolygons &unselected);
 
 } // namespace OWzx::ProjectInternal

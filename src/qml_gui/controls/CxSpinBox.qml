@@ -15,6 +15,14 @@ SpinBox {
 
     // Unit suffix rendered inside the field, right-aligned (upstream side text).
     property string suffix: ""
+    // The embedded editable TextInput's accepted() (Return key) forwarded as
+    // a regular signal, so callers can submit on Enter without a
+    // Connections whose target type is only known at completion time.
+    signal editAccepted()
+    Component.onCompleted: {
+        if (contentItem && contentItem.accepted !== undefined)
+            contentItem.accepted.connect(editAccepted)
+    }
 
     implicitHeight: Theme.controlHeightSM
     implicitWidth: 90

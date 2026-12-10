@@ -224,6 +224,23 @@ CxDialog {
                         }
                     }
 
+                    // Primitive size dialog (upstream
+                    // enable_primitive_size_dialog, default on:
+                    // AppConfig.cpp:708-709; Preferences.cpp:1892 toggle).
+                    // Adding a primitive asks for its dimensions unless this
+                    // is off; "Don't show again" in the dialog flips the same
+                    // store.
+                    RowLayout {
+                        spacing: 16
+                        Text { text: qsTr("添加原始体时询问尺寸"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
+                        CxSwitch {
+                            checked: Backend.editorViewModel
+                                     ? Backend.editorViewModel.primitiveSizeDialogEnabled() : true
+                            onToggled: if (Backend.editorViewModel)
+                                           Backend.editorViewModel.setPrimitiveSizeDialogEnabled(checked)
+                        }
+                    }
+
                     // Default page
                     RowLayout {
                         spacing: 16

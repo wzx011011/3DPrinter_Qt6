@@ -440,4 +440,27 @@ inline VolumeRaycastResult raycastObjectVolumes(
   return out;
 }
 
+
+// ── Size-dialog value conversion (primitive size flow, 5.2 batch 2) ────────
+// QVariantList <-> double-vector bridges shared by the EditorViewModel
+// slices; non-numeric or non-finite entries map to 0 and let the mesh
+// builder fall back to the built-in defaults.
+inline std::vector<double> variantListToSizes(const QVariantList &values)
+{
+  std::vector<double> out;
+  out.reserve(size_t(values.size()));
+  for (const QVariant &v : values)
+    out.push_back(v.toDouble());
+  return out;
+}
+
+inline QVariantList sizesToVariantList(const std::vector<double> &values)
+{
+  QVariantList out;
+  out.reserve(qsizetype(values.size()));
+  for (double v : values)
+    out.append(v);
+  return out;
+}
+
 } // namespace OWzx::EditorInternal

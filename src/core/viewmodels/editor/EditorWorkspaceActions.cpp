@@ -942,6 +942,7 @@ bool EditorViewModel::dispatchArrangeJob(std::unique_ptr<PendingArrange> pending
     if (pending)
     {
       delete pending->arrangeCmd;
+      delete pending->sceneCmd;
     }
     return false;
   }
@@ -986,6 +987,8 @@ void EditorViewModel::onArrangeFinished()
   const auto discardCmds = [&pending]() {
     delete pending->arrangeCmd;
     pending->arrangeCmd = nullptr;
+    delete pending->sceneCmd;
+    pending->sceneCmd = nullptr;
   };
 
   if (outcome.cancelled || (pending->cancel && pending->cancel->load()))
@@ -1019,7 +1022,32 @@ void EditorViewModel::onArrangeFinished()
       // macro — the legacy synchronous path's observable semantics).
       projectService_->syncTransformsFromModel();
       refreshMeshCacheAndFitHint();
-      if (pending->fillBed)
+      if (pending->fillBed && pending->fillWithObjects)
+      {
+        // fillBedWithCopies: the apply added NEW distinct objects; the VM's
+        // object entry list must rebuild and the undo carrier is the
+        // whole-scene snapshot command (undo deletes the added objects and
+        // restores the layout; redo reproduces the filled state exactly).
+        rebuildObjectEntriesFromService();
+        if (applied.addedCount > 0 && pending->sceneCmd)
+        {
+          pending->sceneCmd->setAfterState();
+          if (m_undoManager)
+            m_undoManager->push(pending->sceneCmd);
+          else
+            delete pending->sceneCmd;
+          pending->sceneCmd = nullptr;
+          invalidateSliceResultsForPlate(pending->job->fillPlateIndex);
+          statusText_ = tr("已填充 %1 个副本").arg(applied.addedCount);
+        }
+        else
+        {
+          delete pending->sceneCmd;
+          pending->sceneCmd = nullptr;
+          statusText_ = tr("No free space left on the plate for another copy");
+        }
+      }
+      else if (pending->fillBed)
       {
         // Same lightweight undo as arrange: entries cover every instance
         // (fill copies added AND other existing instances the packing may

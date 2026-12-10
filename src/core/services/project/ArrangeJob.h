@@ -235,6 +235,11 @@ struct ArrangeJob
   size_t existingCount = 0;
   double plateShiftX = 0.0;
   double plateShiftY = 0.0;
+  // FillBed mode: false = upstream FillBedJob(true) (instances of the
+  // template object), true = upstream FillBedJob(false) (new distinct
+  // ModelObjects named "<name> <seq>", FillBedJob.cpp:208-217). The
+  // packing is identical for both; only the apply step differs.
+  bool fillWithObjects = false;
   // Prepare-time failure code mirroring the legacy fillBedWithInstances
   // return contract (-1 invalid input, 0 plate full/locked).
   int failCode = 0;
@@ -260,6 +265,9 @@ struct ArrangeApplyResult
 {
   ArrangeApplyStatus status = ArrangeApplyStatus::Failed;
   int addedCount = 0;  // FillBed only
+  // FillBed with fillWithObjects: indices of the newly created objects, in
+  // packed order (the undo carrier needs the exact added-object set).
+  QList<int> addedObjectIndices;
 };
 
 // Runs the nesting core on the job's copies. Safe to call from a worker

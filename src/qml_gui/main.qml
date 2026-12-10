@@ -993,6 +993,7 @@ ApplicationWindow {
     // Backend.showPreferencesDialog() (--open-dialog preferences).
     CxDialogHost {
         id: preferencesDialog
+        objectName: "preferencesDialogHost"
         deferredGate: root.dialogsReady
         sourceComponent: PreferencesDialog {
         settingsVm: Backend.settingsViewModel
@@ -1182,7 +1183,9 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+K"
         enabled: Backend.editorViewModel && Backend.editorViewModel.hasSelection
-        onActivated: Backend.editorViewModel.duplicateSelectedObjects()
+        // Upstream Ctrl+K routes through clone_selection -> CloneDialog
+        // (Shortcuts.cpp:86, MainFrame.cpp:3252).
+        onActivated: Backend.editorViewModel.requestCloneDialog()
     }
     // ── Phase 237 (VIEW-02): upstream global shortcut bindings ────────────
     // Each binding calls a real existing API (upstream KBShortcutsDialog.cpp
@@ -1471,7 +1474,11 @@ ApplicationWindow {
                 onEditCopyRequested: if (Backend.editorViewModel) Backend.editorViewModel.copySelectedObjects()
                 onEditPasteRequested: if (Backend.editorViewModel) Backend.editorViewModel.pasteObjects()
                 onEditDeleteRequested: if (Backend.currentPage === Backend.tp3DEditor) { const p = root.preparePage(); if (p) p.confirmDeleteSelection() }
-                onEditCloneRequested: if (Backend.editorViewModel) Backend.editorViewModel.duplicateSelectedObjects()
+                // Upstream every Clone entry opens the dialog
+                // (MainFrame.cpp:3252 -> Plater::clone_selection ->
+                // CloneDialog); the VM signal reaches the page shell's
+                // CloneDialog.
+                onEditCloneRequested: if (Backend.editorViewModel) Backend.editorViewModel.requestCloneDialog()
                 onEditDuplicatePlateRequested: if (Backend.editorViewModel) Backend.editorViewModel.clonePlate(Backend.editorViewModel.currentPlateIndex)
                 onCalibrationRequested: Backend.requestSelectTab(Backend.tpCalibration)
                 onPreferencesRequested: preferencesDialog.open()

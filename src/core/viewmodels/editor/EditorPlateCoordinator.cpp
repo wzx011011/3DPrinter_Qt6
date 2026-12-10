@@ -838,9 +838,48 @@ void EditorViewModel::centerSelectedObjects()
   emit stateChanged();
 }
 
-void EditorViewModel::fillBedWithCopies()
+bool EditorViewModel::fillBedWithCopies()
 {
-  fillBedWithInstances();
+  const int sourceIndex = selectedSourceObjectIndex();
+  if (!projectService_ || sourceIndex < 0 || m_pendingArrange)
+    return false;
+  if (projectService_->objectInstanceCount(sourceIndex) < 1)
+    return false;
+
+  const QString printableArea = QStringLiteral("0,0,%1,0,%1,%2,0,%2")
+      .arg(m_bedWidth).arg(m_bedDepth);
+  // Upstream Plater::fill_bed_with_copies -> FillBedJob(false)
+  // (FillBedJob.cpp:208-217): ONE packing run with the plate's other
+  // objects fixed; every packed candidate becomes a NEW distinct ModelObject
+  // (deep copy named "<name> <seq>" with the arranged transforms) instead
+  // of an added instance of the template (that instance variant is the
+  // CloneDialog Fill button's fillBedWithInstances).
+  auto job = projectService_->prepareFillBedJob(sourceIndex, m_arrangeDistance,
+                                                m_arrangeRotation, printableArea,
+                                                arrangeWipeTowerContext(),
+                                                /*fillWithObjects=*/true);
+  if (!job || !job->valid)
+  {
+    statusText_ = (job && job->failCode == 0)
+        ? tr("No free space left on the plate for another copy")
+        : projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+  auto pending = std::make_unique<PendingArrange>();
+  pending->job = std::move(job);
+  pending->fillBed = true;
+  pending->fillWithObjects = true;
+  pending->fillObjectIndex = sourceIndex;
+  // The undo must delete exactly the added objects (instance-count
+  // bookkeeping cannot remove objects), so the whole mutation rides a
+  // single whole-scene snapshot command: the before-state is captured here
+  // (pre-dispatch, state untouched) and the after-state once the apply
+  // verifies. A stale/failed apply discards the command.
+  pending->sceneCmd = m_undoManager
+      ? new SceneSnapshotCommand(tr("Fill bed with copies"), projectService_)
+      : nullptr;
+  return dispatchArrangeJob(std::move(pending));
 }
 
 void EditorViewModel::exportSelectedAsStl()

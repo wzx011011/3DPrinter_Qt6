@@ -2482,7 +2482,16 @@ void QmlUiAuditTests::prepareViewportContextMenuWorkflowIsCppOwned()
                && editorHeader.contains(QStringLiteral("replaceAllOnContextPlate"))
                && projectService.contains(QStringLiteral("replaceAllOnPlateWithFiles")),
            "Plate replacement must use the context plate and a concrete service path");
-  QVERIFY2(menuComponent.contains(QStringLiteral("addPrimitiveToContextPlate"))
+  // 5.2 batch 2: the primitive entries route through the page-shell size
+  // flow (requestAddPrimitive -> PrimitiveSizeDialog or the undoable VM
+  // call), so the context-plate C++ entry lives in the flow files now.
+  // The dialog composition lives in PrepareDialogHosts (the page stays
+  // within its PHASE-E-QML line budget); the flow's C++ route moves with it.
+  const QString dialogHosts = readSource(QStringLiteral("src/qml_gui/components/PrepareDialogHosts.qml"));
+  QVERIFY2(!dialogHosts.isEmpty(), "Unable to read PrepareDialogHosts.qml");
+  QVERIFY2(menuComponent.contains(QStringLiteral("requestAddPrimitive"))
+               && preparePage.contains(QStringLiteral("requestAddPrimitiveFlow"))
+               && dialogHosts.contains(QStringLiteral("addPrimitiveToPlate(primitiveType, values, true)"))
                && menuComponent.contains(QStringLiteral("pasteToContextPlate"))
                && menuComponent.contains(QStringLiteral("autoOrientContextPlate")),
            "Plate actions must use explicit context-plate C++ routes");
@@ -11230,6 +11239,10 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
       // signal when a mall download starts.
       {QStringLiteral("CloudDownloadDialog.qml"),
        QStringLiteral("cloudDownloadDialog.open()")},
+      // 5.2 batch 2: hosted in PreparePage; requestCloneDialog() (the entry
+      // every Clone route calls) and requestAddPrimitiveFlow open them.
+      {QStringLiteral("CloneDialog.qml"), QStringLiteral("cloneDialog.open()")},
+      {QStringLiteral("PrimitiveSizeDialog.qml"), QStringLiteral("primitiveSizeDialog.open()")},
   };
 
   // 1. Every dialogs/*.qml on disk is qrc-registered and present in the table.

@@ -96,6 +96,7 @@ qt_add_qml_module(owzx_qml
         components/ErrorBanner.qml
         components/CustomGcodeDialog.qml
         components/MoveSlider.qml
+        components/PrepareDialogHosts.qml
         components/PreviewLayerRail.qml
         components/Legend.qml
         components/VisibilityFilter.qml
@@ -157,6 +158,8 @@ qt_add_qml_module(owzx_qml
         dialogs/SelectionSettingsDialog.qml
         dialogs/ObjectLayersDialog.qml
         dialogs/ExportPresetBundleDialog.qml
+        dialogs/PrimitiveSizeDialog.qml
+        dialogs/CloneDialog.qml
         dialogs/FilamentGroupPopup.qml
         dialogs/SettingsDialog.qml
         dialogs/NetworkTestDialog.qml

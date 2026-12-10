@@ -32,6 +32,13 @@ Item {
     }
 
     signal requestAddModels()
+    // Add-primitive flow: the page shell checks
+    // editorVm.primitiveSizeDialogEnabled() and either invokes the undoable
+    // VM API with bed-scaled/saved defaults or opens PrimitiveSizeDialog
+    // (upstream ObjectList::primitive_size, GUI_ObjectList.cpp:2543-2568).
+    // volumeType < 0 = whole object on the context plate (upstream
+    // ModelVolumeType::INVALID -> load_shape_object).
+    signal requestAddPrimitive(int primitiveType, int volumeType)
     signal requestReplacePart()
     signal requestReplaceAll()
     signal requestExport(bool separateFiles, bool drcFormat)
@@ -275,12 +282,12 @@ Item {
         // (OWzx::Primitives: 0=cube, 1=sphere, 2=cylinder, 3=cone, 4=torus,
         // 5=disc), so every entry builds the real upstream create_mesh
         // geometry.
-        CxMenuItem { text: qsTr("Cube"); onTriggered: root.editorVm.addPrimitive(root.editorVm.selectedObjectIndex, 0, addVolMenu.volumeType) }
-        CxMenuItem { text: qsTr("Cylinder"); onTriggered: root.editorVm.addPrimitive(root.editorVm.selectedObjectIndex, 2, addVolMenu.volumeType) }
-        CxMenuItem { text: qsTr("Sphere"); onTriggered: root.editorVm.addPrimitive(root.editorVm.selectedObjectIndex, 1, addVolMenu.volumeType) }
-        CxMenuItem { text: qsTr("Cone"); onTriggered: root.editorVm.addPrimitive(root.editorVm.selectedObjectIndex, 3, addVolMenu.volumeType) }
-        CxMenuItem { text: qsTr("Disc"); onTriggered: root.editorVm.addPrimitive(root.editorVm.selectedObjectIndex, 5, addVolMenu.volumeType) }
-        CxMenuItem { text: qsTr("Torus"); onTriggered: root.editorVm.addPrimitive(root.editorVm.selectedObjectIndex, 4, addVolMenu.volumeType) }
+        CxMenuItem { text: qsTr("Cube"); onTriggered: root.requestAddPrimitive(0, addVolMenu.volumeType) }
+        CxMenuItem { text: qsTr("Cylinder"); onTriggered: root.requestAddPrimitive(2, addVolMenu.volumeType) }
+        CxMenuItem { text: qsTr("Sphere"); onTriggered: root.requestAddPrimitive(1, addVolMenu.volumeType) }
+        CxMenuItem { text: qsTr("Cone"); onTriggered: root.requestAddPrimitive(3, addVolMenu.volumeType) }
+        CxMenuItem { text: qsTr("Disc"); onTriggered: root.requestAddPrimitive(5, addVolMenu.volumeType) }
+        CxMenuItem { text: qsTr("Torus"); onTriggered: root.requestAddPrimitive(4, addVolMenu.volumeType) }
         MenuSeparator { visible: addVolMenu.volumeType <= 2 }
         CxMenuItem {
             visible: addVolMenu.volumeType <= 2
@@ -327,12 +334,12 @@ Item {
             // INVALID-typed append_submenu_add_generic (:556-572): no
             // "Load..." row, six primitives in upstream order, then the
             // Text/SVG gizmo rows (:575-576 + :689-697 whitelist INVALID).
-            CxMenuItem { text: qsTr("Cube"); onTriggered: root.editorVm.addPrimitiveToContextPlate(0) }
-            CxMenuItem { text: qsTr("Cylinder"); onTriggered: root.editorVm.addPrimitiveToContextPlate(2) }
-            CxMenuItem { text: qsTr("Sphere"); onTriggered: root.editorVm.addPrimitiveToContextPlate(1) }
-            CxMenuItem { text: qsTr("Cone"); onTriggered: root.editorVm.addPrimitiveToContextPlate(3) }
-            CxMenuItem { text: qsTr("Disc"); onTriggered: root.editorVm.addPrimitiveToContextPlate(5) }
-            CxMenuItem { text: qsTr("Torus"); onTriggered: root.editorVm.addPrimitiveToContextPlate(4) }
+            CxMenuItem { text: qsTr("Cube"); onTriggered: root.requestAddPrimitive(0, -1) }
+            CxMenuItem { text: qsTr("Cylinder"); onTriggered: root.requestAddPrimitive(2, -1) }
+            CxMenuItem { text: qsTr("Sphere"); onTriggered: root.requestAddPrimitive(1, -1) }
+            CxMenuItem { text: qsTr("Cone"); onTriggered: root.requestAddPrimitive(3, -1) }
+            CxMenuItem { text: qsTr("Disc"); onTriggered: root.requestAddPrimitive(5, -1) }
+            CxMenuItem { text: qsTr("Torus"); onTriggered: root.requestAddPrimitive(4, -1) }
             MenuSeparator { }
             // INVALID-typed Text / SVG (GUI_Factories.cpp:689-697): with no
             // object to attach to they create a new text / SVG object.
@@ -427,7 +434,7 @@ Item {
         CxMenuItem {
             text: qsTr("Clone") + "\t" + qsTr("Ctrl+") + "K"
             enabled: root.ctxAvail("duplicate")
-            onTriggered: root.editorVm.duplicateSelectedObjects()
+            onTriggered: root.editorVm.requestCloneDialog()
         }
         CxMenuItem {
             text: qsTr("阵列...")
@@ -508,11 +515,14 @@ Item {
             onTriggered: root.editorVm.scaleSelectionToFitBed()
         }
         // Upstream "Fill bed with instances" (GUI_Factories.cpp:2031; the
-        // "Fill bed with copies" variant at :903 is disabled upstream, :1470)
-        // -- fills the plate's free area with instances of the selected
-        // object (FillBedJob, one arrange run, undoable).
+        // D3 (5.2 batch 2): true upstream "Fill bed with copies" semantics
+        // (GUI_Factories.cpp:991-998 -> Plater::fill_bed_with_copies ->
+        // FillBedJob(false), FillBedJob.cpp:208-217): packs the plate's free
+        // area with NEW distinct objects of the selected template (one
+        // arrange run, undoable). The instances variant is the CloneDialog
+        // Fill button (fillBedWithInstances).
         CxMenuItem {
-            text: qsTr("用实例铺满打印板...")
+            text: qsTr("用副本铺满打印板...")
             enabled: root.editorVm && root.editorVm.selectedObjectCount === 1
             onTriggered: root.editorVm.fillBedWithCopies()
         }
@@ -1158,12 +1168,12 @@ Item {
             // Same INVALID-typed submenu as the default menu (upstream
             // create_plate_menu reuses append_submenu_add_generic with
             // ModelVolumeType::INVALID, :1789): six primitives plus Text/SVG.
-            CxMenuItem { text: qsTr("Cube"); onTriggered: root.editorVm.addPrimitiveToContextPlate(0) }
-            CxMenuItem { text: qsTr("Cylinder"); onTriggered: root.editorVm.addPrimitiveToContextPlate(2) }
-            CxMenuItem { text: qsTr("Sphere"); onTriggered: root.editorVm.addPrimitiveToContextPlate(1) }
-            CxMenuItem { text: qsTr("Cone"); onTriggered: root.editorVm.addPrimitiveToContextPlate(3) }
-            CxMenuItem { text: qsTr("Disc"); onTriggered: root.editorVm.addPrimitiveToContextPlate(5) }
-            CxMenuItem { text: qsTr("Torus"); onTriggered: root.editorVm.addPrimitiveToContextPlate(4) }
+            CxMenuItem { text: qsTr("Cube"); onTriggered: root.requestAddPrimitive(0, -1) }
+            CxMenuItem { text: qsTr("Cylinder"); onTriggered: root.requestAddPrimitive(2, -1) }
+            CxMenuItem { text: qsTr("Sphere"); onTriggered: root.requestAddPrimitive(1, -1) }
+            CxMenuItem { text: qsTr("Cone"); onTriggered: root.requestAddPrimitive(3, -1) }
+            CxMenuItem { text: qsTr("Disc"); onTriggered: root.requestAddPrimitive(5, -1) }
+            CxMenuItem { text: qsTr("Torus"); onTriggered: root.requestAddPrimitive(4, -1) }
             MenuSeparator { }
             // INVALID-typed Text / SVG (GUI_Factories.cpp:689-697): with no
             // object to attach to they create a new text / SVG object.

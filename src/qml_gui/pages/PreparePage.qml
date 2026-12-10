@@ -109,6 +109,18 @@ Item {
         volumeIndex: root.editorVm ? root.editorVm.selectedVolumeIndex : -1
     }
 
+    // ── 5.2 batch 2: CloneDialog + PrimitiveSizeDialog hosting ──────────────
+    // The two dialogs and the add-primitive flow live in the
+    // PrepareDialogHosts composition component; the page exposes the flow
+    // entry the context menu routes to.
+    PrepareDialogHosts {
+        id: prepareDialogHosts
+        editorVm: root.editorVm
+    }
+    function requestAddPrimitiveFlow(primitiveType, volumeType) {
+        prepareDialogHosts.requestAddPrimitiveFlow(primitiveType, volumeType)
+    }
+
     PrepareContextMenus {
         id: prepareContextMenus
         editorVm: root.editorVm
@@ -116,6 +128,7 @@ Item {
         // submenu (upstream preset_bundle->filament_presets lookup).
         configVm: root.configVm
         onRequestAddModels: fileDialogs.openAddModels()
+        onRequestAddPrimitive: (primitiveType, volumeType) => root.requestAddPrimitiveFlow(primitiveType, volumeType)
         onRequestAddSvgObject: fileDialogs.openAddSvg()
         onRequestReplacePart: fileDialogs.openReplaceWithStl()
         onRequestReplaceAll: fileDialogs.openReplaceAll()

@@ -992,18 +992,37 @@ bool EditorViewModel::addVolumeFromFile(int objectIndex, const QString &filePath
   return ok;
 }
 
-bool EditorViewModel::addPrimitive(int objectIndex, int primitiveType, int volumeType)
+bool EditorViewModel::addPrimitive(int objectIndex, int primitiveType, int volumeType,
+                                   const QVariantList &size, bool undoable)
 {
   if (!projectService_)
     return false;
   const int sourceIndex = mapFilteredToSourceIndex(objectIndex);
   if (sourceIndex < 0)
     return false;
-  bool ok = projectService_->addPrimitive(sourceIndex, primitiveType, volumeType);
+  // Upstream load_generic_subobject takes the "Add primitive" snapshot
+  // after the size dialog confirms and BEFORE the object is touched
+  // (GUI_ObjectList.cpp:2644). Constructing the command here reproduces
+  // that ordering: a cancelled dialog never reaches this call, so it
+  // leaves no undo entry.
+  auto *cmd = (undoable && m_undoManager)
+      ? new ObjectSnapshotCommand(sourceIndex, tr("Add primitive"), projectService_)
+      : nullptr;
+  bool ok = projectService_->addPrimitive(sourceIndex, primitiveType, volumeType,
+                                          OWzx::EditorInternal::variantListToSizes(size));
   if (ok)
   {
+    if (cmd)
+    {
+      cmd->setAfterState();
+      m_undoManager->push(cmd);
+    }
     rebuildObjectEntriesFromService();
     emit stateChanged();
+  }
+  else
+  {
+    delete cmd;
   }
   return ok;
 }

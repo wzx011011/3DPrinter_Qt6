@@ -1,7 +1,9 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 
 #include "core/util/LocalPath.h"
+#include "core/services/project/PrimitiveGeometry.h"
 
+#include <algorithm>
 #include <functional>
 
 using namespace OWzx::EditorInternal;
@@ -1130,14 +1132,6 @@ bool EditorViewModel::replaceAllOnContextPlate(const QStringList &filePaths)
   return true;
 }
 
-bool EditorViewModel::addPrimitiveToContextPlate(int type)
-{
-  if (!projectService_ || m_contextPlateIndex < 0 || m_contextPlateIndex >= plateCount()
-      || !projectService_->setCurrentPlateIndex(m_contextPlateIndex))
-    return false;
-  return addPrimitiveToPlate(type);
-}
-
 bool EditorViewModel::pasteToContextPlate()
 {
   if (!projectService_ || m_contextPlateIndex < 0 || m_contextPlateIndex >= plateCount()
@@ -1357,26 +1351,6 @@ bool EditorViewModel::selectionHasModifierVolume() const
   return projectService_->objectVolumeType(m_selectedVolumeObjectSourceIndex,
                                            m_selectedVolumeIndex)
       == int(ProjectVolumeType::ParameterModifier);
-}
-
-bool EditorViewModel::addPrimitiveToPlate(int type)
-{
-  if (!projectService_)
-    return false;
-
-  int newIdx = projectService_->addPrimitiveToPlate(type);
-  if (newIdx < 0)
-  {
-    statusText_ = projectService_->lastError();
-    emit stateChanged();
-    return false;
-  }
-
-  rebuildObjectEntriesFromService();
-  refreshMeshCacheAndFitHint();
-  statusText_ = tr("已添加原始体");
-  emit stateChanged();
-  return true;
 }
 
 namespace

@@ -864,7 +864,17 @@ private slots:
   // FB-TA-01: fillBedWithCopies stalls >300s on small objects (the
   // fill loop re-arranges the whole bed per added instance, up to 1000) —
   // test stays skipped until the fill is batched.
-  void fillBedWithCopiesAddsInstancesAndUndoRestores();
+  void fillBedWithCopiesCreatesNewObjects();
+  // 5.2 batch 2: PrimitiveSizeDialog support + CloneDialog flow.
+  void primitiveSizeSpecMatchesUpstreamFields();
+  void primitiveMeshHonorsRequestedSize();
+  void applySavedPrimitiveSizeValidationRules();
+  void addPrimitiveUndoSnapshotRoundTrip();
+  void addPrimitiveToPlateUndo();
+  void primitiveSizeDialogPreferencePersistence();
+  void cloneDialogFlowCreatesExactCopiesAndUndo();
+  void cloneWithAutoArrangeUndoRevertsLayout();
+  void cloneBoundsClampAndGuard();
   void embossAddsMillimetreTextOnceAndUndoRemovesIt();
   void splitUndoRestoresMergedObject();
   void importAndDropRideUndoStack();
@@ -18598,15 +18608,15 @@ void ViewModelSmokeTests::cutToPartsForcesKeepBothSoKeepLowerCannotCrash()
   QCOMPARE(editor.cutKeepMode(), 2);
 }
 
-void ViewModelSmokeTests::fillBedWithCopiesAddsInstancesAndUndoRestores()
+void ViewModelSmokeTests::fillBedWithCopiesCreatesNewObjects()
 {
-  // Track A (api-orphans): the 填满打印板 context-menu item wires the
-  // orphaned fillBedWithCopies (upstream "Fill bed with copies",
-  // GUI_Factories.cpp:903 — fills the remaining bed area with instances of
-  // the single selected object). Undo must restore the single object.
-  // C3 (review 2026-11-03): the fill is ONE arrange run (upstream
-  // FillBedJob), so it finishes quickly; it adds INSTANCES of the object
-  // (not objects), keeps other objects in place and is undoable.
+  // 5.2 batch 2 / D3: fillBedWithCopies is upstream
+  // Plater::fill_bed_with_copies -> FillBedJob(false)
+  // (FillBedJob.cpp:208-217): one packing run with the other objects fixed,
+  // every packed candidate becoming a NEW distinct ModelObject (deep copy
+  // named "<name> <seq>" with the arranged transforms) -- NOT an added
+  // instance of the template (that is fillBedWithInstances, the CloneDialog
+  // Fill button). Undo removes exactly the added objects.
   ProjectService project;
   SliceService slice(&project);
   EditorViewModel editor(&project, &slice);
@@ -18616,26 +18626,415 @@ void ViewModelSmokeTests::fillBedWithCopiesAddsInstancesAndUndoRestores()
   QVERIFY(project.addPrimitiveToPlate(0) >= 0);
   editor.rebuildAndNotify();
   const QVector3D otherBefore = project.objectPosition(1);
+  const QString firstName = project.objectNames().value(0);
   editor.selectObject(0);
   QCOMPARE(project.objectInstanceCount(0), 1);
-  QElapsedTimer timer;
-  timer.start();
-  editor.fillBedWithCopies();
-  // AU-1: fill-bed nesting now runs on a worker; wait for the apply to land
-  // (the elapsed bound below now measures dispatch+apply completion).
+  const int countBefore = project.modelCount();
+  QVERIFY2(editor.fillBedWithCopies(), qPrintable(editor.statusText()));
+  // AU-1: fill-bed nesting runs on a worker; wait for the apply to land.
   QTRY_VERIFY_WITH_TIMEOUT(!editor.arranging(), 30000);
-  QVERIFY2(timer.elapsed() < 60000,
-           qPrintable(QStringLiteral("fill took %1 ms").arg(timer.elapsed())));
-  const int filled = project.objectInstanceCount(0);
-  QVERIFY2(filled > 1, qPrintable(QStringLiteral("instances=%1 after fill").arg(filled)));
-  QCOMPARE(project.modelCount(), 2);
+  const int added = project.modelCount() - countBefore;
+  QVERIFY2(added >= 2, qPrintable(QStringLiteral("added %1 objects").arg(added)));
+  // Distinct objects, not instances: the template keeps exactly one
+  // instance and every copy is its own object list entry.
+  QCOMPARE(project.objectInstanceCount(0), 1);
+  for (int i = countBefore; i < project.modelCount(); ++i)
+    QCOMPARE(project.objectInstanceCount(i), 1);
+  // Upstream naming: "<name> <seq>" (FillBedJob.cpp:214).
+  QVERIFY2(project.objectNames().value(countBefore).startsWith(firstName + QLatin1Char(' ')),
+           qPrintable(project.objectNames().value(countBefore)));
   // The other object is a fixed obstacle, not re-packed.
   QCOMPARE(project.objectPosition(1), otherBefore);
   QVERIFY(undoManager.canUndo());
   undoManager.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), countBefore);
   QCOMPARE(project.objectInstanceCount(0), 1);
   undoManager.redo();
-  QCOMPARE(project.objectInstanceCount(0), filled);
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), countBefore + added);
+  QCOMPARE(project.objectInstanceCount(0), 1);
+}
+
+// ── 5.2 batch 2: PrimitiveSizeDialog support (pure core) ───────────────────
+
+void ViewModelSmokeTests::primitiveSizeSpecMatchesUpstreamFields()
+{
+  using namespace OWzx::Primitives;
+  // Upstream primitive_size_fields (GUI_ObjectList.cpp:2511-2526) with
+  // side = 0.1 * maxBedDim; a 1000 mm bed gives side = 100.
+  const double side = defaultSideForBed(1000.0);
+  QCOMPARE(side, 100.0);
+  QCOMPARE(defaultSideForBed(0.0), 20.0); // unknown bed -> reference side
+  QCOMPARE(defaultSideForBed(-5.0), 20.0);
+
+  struct Want { int type; const char *labels[3]; double values[3]; int count; };
+  const Want want[] = {
+      {int(Type::Cube), {"X", "Y", "Z"}, {100, 100, 100}, 3},
+      {int(Type::Sphere), {"Diameter"}, {100}, 1},
+      {int(Type::Cylinder), {"Diameter", "Height"}, {100, 100}, 2},
+      {int(Type::Cone), {"Diameter", "Height"}, {100, 100}, 2},
+      {int(Type::Torus), {"Inner diameter", "Tube diameter"}, {75, 25}, 2},
+      {int(Type::Disc), {"Diameter", "Height"}, {100, 0.2}, 2},
+  };
+  for (const Want &w : want)
+  {
+    const PrimitiveSizeSpec spec = primitiveSizeSpec(w.type, side);
+    QCOMPARE(int(spec.labelIds.size()), w.count);
+    QCOMPARE(int(spec.defaults.size()), w.count);
+    for (int i = 0; i < w.count; ++i)
+    {
+      QCOMPARE(spec.labelIds[size_t(i)], QString::fromLatin1(w.labels[i]));
+      QVERIFY2(std::abs(spec.defaults[size_t(i)] - w.values[i]) < 1e-9,
+               qPrintable(QStringLiteral("type %1 field %2: %3 != %4")
+                              .arg(w.type).arg(i)
+                              .arg(spec.defaults[size_t(i)]).arg(w.values[i])));
+    }
+  }
+  // Invalid type -> empty spec.
+  QVERIFY(primitiveSizeSpec(-1, side).labelIds.empty());
+  QVERIFY(primitiveSizeSpec(int(kTypeCount), side).defaults.empty());
+}
+
+void ViewModelSmokeTests::primitiveMeshHonorsRequestedSize()
+{
+#ifdef HAS_LIBSLIC3R
+  using namespace OWzx::Primitives;
+  // Cube consumes {X,Y,Z} exactly (its_make_cube frame, corner at origin).
+  {
+    const indexed_triangle_set mesh = makeIndexedMesh(int(Type::Cube), {30, 20, 10});
+    Slic3r::BoundingBoxf3 bb; for (const Slic3r::Vec3f &v : mesh.vertices) bb.merge(v.cast<double>());
+    QVERIFY2(std::abs(bb.size().x() - 30.0) < 1e-6 && std::abs(bb.size().y() - 20.0) < 1e-6
+                 && std::abs(bb.size().z() - 10.0) < 1e-6,
+             qPrintable(QStringLiteral("cube bbox %1 x %2 x %3")
+                            .arg(bb.size().x()).arg(bb.size().y()).arg(bb.size().z())));
+    QVERIFY2(std::abs(bb.min.z()) < 1e-9, "cube must sit on the bed (min z = 0)");
+  }
+  // Torus from {inner, tube}: ring radius = inner/2 + tube/2 (upstream
+  // GUI_ObjectList.cpp:2598-2602).
+  {
+    const indexed_triangle_set mesh = makeIndexedMesh(int(Type::Torus), {60, 20});
+    Slic3r::BoundingBoxf3 bb; for (const Slic3r::Vec3f &v : mesh.vertices) bb.merge(v.cast<double>());
+    // ring radius 30+10=40, tube radius 10 -> outer extent 100, height 20.
+    QVERIFY2(std::abs(bb.size().x() - 100.0) < 0.05 && std::abs(bb.size().z() - 20.0) < 0.05,
+             qPrintable(QStringLiteral("torus bbox %1 x %2")
+                            .arg(bb.size().x()).arg(bb.size().z())));
+  }
+  // Cylinder/Disc ride the Cylinder branch: {diameter, height}.
+  {
+    const indexed_triangle_set mesh = makeIndexedMesh(int(Type::Cylinder), {40, 12});
+    Slic3r::BoundingBoxf3 bb; for (const Slic3r::Vec3f &v : mesh.vertices) bb.merge(v.cast<double>());
+    QVERIFY2(std::abs(bb.size().x() - 40.0) < 0.05 && std::abs(bb.size().z() - 12.0) < 1e-6,
+             qPrintable(QStringLiteral("cylinder bbox %1 x %2")
+                            .arg(bb.size().x()).arg(bb.size().z())));
+  }
+  // Sphere: {diameter} centered at 0 (half below the bed, half above).
+  {
+    const indexed_triangle_set mesh = makeIndexedMesh(int(Type::Sphere), {50});
+    Slic3r::BoundingBoxf3 bb; for (const Slic3r::Vec3f &v : mesh.vertices) bb.merge(v.cast<double>());
+    QVERIFY2(std::abs(bb.size().x() - 50.0) < 0.05 && std::abs(bb.min.z() + 25.0) < 0.05,
+             qPrintable(QStringLiteral("sphere bbox %1, min z %2")
+                            .arg(bb.size().x()).arg(bb.min.z())));
+  }
+  // Wrong-count size falls back to the 20 mm reference defaults, never a
+  // wrong-shape mesh; the no-size overload stays geometry-compatible.
+  {
+    const indexed_triangle_set fallback = makeIndexedMesh(int(Type::Cube), {1.0});
+    Slic3r::BoundingBoxf3 bb; for (const Slic3r::Vec3f &v : fallback.vertices) bb.merge(v.cast<double>());
+    QVERIFY2(std::abs(bb.size().x() - 20.0) < 1e-6, "wrong-count size must fall back to defaults");
+    const indexed_triangle_set plain = makeIndexedMesh(int(Type::Cube));
+    Slic3r::BoundingBoxf3 plainBb; for (const Slic3r::Vec3f &v : plain.vertices) plainBb.merge(v.cast<double>());
+    QCOMPARE(int(plain.vertices.size()), int(fallback.vertices.size()));
+    QVERIFY2(std::abs(plainBb.size().x() - 20.0) < 1e-6, "no-size overload keeps 20 mm defaults");
+  }
+#else
+  QSKIP("primitive mesh build requires HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::applySavedPrimitiveSizeValidationRules()
+{
+  using namespace OWzx::Primitives;
+  PrimitiveSizeSpec spec = primitiveSizeSpec(int(Type::Cube), 100.0);
+  // Exact count + finite positive tokens overlay the defaults.
+  QVERIFY(applySavedPrimitiveSize(spec, QStringLiteral("30 20 10")));
+  QVERIFY2(std::abs(spec.defaults[0] - 30.0) < 1e-12
+               && std::abs(spec.defaults[1] - 20.0) < 1e-12
+               && std::abs(spec.defaults[2] - 10.0) < 1e-12,
+           "overlay must replace every field");
+  // Token count mismatch keeps the defaults (upstream apply_saved_primitive_size).
+  QVERIFY(!applySavedPrimitiveSize(spec, QStringLiteral("30 20")));
+  QVERIFY2(std::abs(spec.defaults[0] - 30.0) < 1e-12, "mismatch must not touch the fields");
+  // Non-finite or non-positive token keeps the defaults.
+  QVERIFY(!applySavedPrimitiveSize(spec, QStringLiteral("30 -5 10")));
+  QVERIFY(!applySavedPrimitiveSize(spec, QStringLiteral("30 0 10")));
+  QVERIFY(!applySavedPrimitiveSize(spec, QStringLiteral("30 abc 10")));
+  QVERIFY(!applySavedPrimitiveSize(spec, QStringLiteral("30 nan 10")));
+  QVERIFY2(std::abs(spec.defaults[1] - 20.0) < 1e-12, "invalid tokens must not touch the fields");
+  // Decimal comma accepted (upstream string_to_double_decimal_point).
+  QVERIFY(applySavedPrimitiveSize(spec, QStringLiteral("30,5 20 10")));
+  QVERIFY2(std::abs(spec.defaults[0] - 30.5) < 1e-12, "comma decimal separator must parse");
+  // Round trip: format then parse reproduces the values.
+  const QString saved = formatSavedPrimitiveSize(spec.defaults);
+  PrimitiveSizeSpec roundTrip = primitiveSizeSpec(int(Type::Cube), 100.0);
+  QVERIFY(applySavedPrimitiveSize(roundTrip, saved));
+  for (size_t i = 0; i < spec.defaults.size(); ++i)
+    QVERIFY2(std::abs(roundTrip.defaults[i] - spec.defaults[i]) < 1e-12,
+             qPrintable(QStringLiteral("round trip mismatch at %1").arg(int(i))));
+}
+
+void ViewModelSmokeTests::addPrimitiveUndoSnapshotRoundTrip()
+{
+#ifdef HAS_LIBSLIC3R
+  // In-object Add Part through the size flow: the ObjectSnapshotCommand
+  // captured before the mutation restores the object without the new
+  // volume on undo, and redo reinstates an identical volume (upstream
+  // take_snapshot("Add primitive") ordering, GUI_ObjectList.cpp:2644).
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  QVERIFY(editor.addPrimitiveToPlate(0)); // host object (cube)
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  QCOMPARE(project.objectVolumeCount(0), 1);
+
+  QVERIFY2(editor.addPrimitive(0, int(OWzx::Primitives::Type::Cone), 0,
+                               QVariantList{25.0, 40.0}, true),
+           qPrintable(project.lastError()));
+  QCOMPARE(project.objectVolumeCount(0), 2);
+  // AD-2: the new volume carries the upstream "Generic-<Type>" name and its
+  // mesh honors the requested size.
+  const Slic3r::ModelObject *host = project.rawModel()->objects[0];
+  QCOMPARE(int(host->volumes.size()), 2);
+  const Slic3r::ModelVolume *cone = host->volumes[1];
+  QCOMPARE(QString::fromStdString(cone->name), QStringLiteral("Generic-Cone"));
+  QCOMPARE(int(cone->type()), int(Slic3r::ModelVolumeType::MODEL_PART));
+  QVERIFY(cone->source.is_from_builtin_objects);
+  {
+    Slic3r::TriangleMesh m(cone->mesh());
+    Slic3r::BoundingBoxf3 bb; for (const Slic3r::Vec3f &v : m.its.vertices) bb.merge(v.cast<double>());
+    QVERIFY2(std::abs(bb.size().x() - 25.0) < 0.05
+                 && std::abs(bb.size().z() - 40.0) < 0.05,
+             qPrintable(QStringLiteral("cone bbox %1 x %2")
+                            .arg(bb.size().x()).arg(bb.size().z())));
+  }
+  // AD-2: the default extruder rides the volume config (0 for the part when
+  // the object has no extruder override).
+  {
+    const auto *extruder = dynamic_cast<const Slic3r::ConfigOptionInt *>(
+        cone->config.option("extruder"));
+    QVERIFY(extruder != nullptr);
+    QCOMPARE(extruder->value, 0);
+  }
+  QVERIFY(undoManager.canUndo());
+  undoManager.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.objectVolumeCount(0), 1);
+  undoManager.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.objectVolumeCount(0), 2);
+  const Slic3r::ModelVolume *coneAgain = project.rawModel()->objects[0]->volumes[1];
+  QCOMPARE(QString::fromStdString(coneAgain->name), QStringLiteral("Generic-Cone"));
+  {
+    Slic3r::TriangleMesh m(coneAgain->mesh());
+    Slic3r::BoundingBoxf3 bb; for (const Slic3r::Vec3f &v : m.its.vertices) bb.merge(v.cast<double>());
+    QVERIFY2(std::abs(bb.size().x() - 25.0) < 0.05 && std::abs(bb.size().z() - 40.0) < 0.05,
+             "redo must reinstate an identically sized volume");
+  }
+#else
+  QSKIP("add primitive undo requires HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::addPrimitiveToPlateUndo()
+{
+#ifdef HAS_LIBSLIC3R
+  // Plate-level Add Primitive rides the whole-scene snapshot (the object
+  // list grows): undo removes the object, redo restores it at the same
+  // plate with the same transform (upstream load_shape_object ordering).
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  QCOMPARE(project.modelCount(), 1);
+
+  QVERIFY2(editor.addPrimitiveToPlate(int(OWzx::Primitives::Type::Torus),
+                                      QVariantList{60.0, 20.0}, true),
+           qPrintable(editor.statusText()));
+  QCOMPARE(project.modelCount(), 2);
+  const int torusIdx = 1;
+  const QVector3D torusPos = project.objectPosition(torusIdx);
+  const int torusPlate = project.plateIndexForObject(torusIdx);
+  {
+    const Slic3r::ModelVolume *vol = project.rawModel()->objects[1]->volumes[0];
+    Slic3r::TriangleMesh m(vol->mesh());
+    Slic3r::BoundingBoxf3 bb; for (const Slic3r::Vec3f &v : m.its.vertices) bb.merge(v.cast<double>());
+    QVERIFY2(std::abs(bb.size().x() - 100.0) < 0.1 && std::abs(bb.size().z() - 20.0) < 0.1,
+             qPrintable(QStringLiteral("torus bbox %1 x %2")
+                            .arg(bb.size().x()).arg(bb.size().z())));
+  }
+  QVERIFY(undoManager.canUndo());
+  undoManager.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 1);
+  undoManager.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 2);
+  QCOMPARE(project.objectPosition(1), torusPos);
+  QCOMPARE(project.plateIndexForObject(1), torusPlate);
+#else
+  QSKIP("add primitive to plate undo requires HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::primitiveSizeDialogPreferencePersistence()
+{
+  // AppSettingsService round trip of enable_primitive_size_dialog +
+  // primitive_size/<Type> + auto_arrange. Defaults: dialog on (upstream
+  // AppConfig.cpp:708-709), auto-arrange on (AppConfig.cpp:512-513).
+  const QString prevOrg = QCoreApplication::organizationName();
+  const QString prevApp = QCoreApplication::applicationName();
+  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
+  QCoreApplication::setApplicationName(QStringLiteral("PrimitiveSizePrefs"));
+  {
+    // Scratch store for this test only.
+    QSettings cleanup;
+    cleanup.clear();
+
+    AppSettingsService first;
+    QCOMPARE(first.primitiveSizeDialogEnabled(), true);
+    QCOMPARE(first.cloneAutoArrange(), true);
+    QCOMPARE(first.primitiveSize(int(OWzx::Primitives::Type::Cube)), QString());
+
+    first.setPrimitiveSizeDialogEnabled(false);
+    first.setPrimitiveSize(int(OWzx::Primitives::Type::Cube), QStringLiteral("40 30 20"));
+    first.setCloneAutoArrange(false);
+  }
+  {
+    AppSettingsService second;
+    QCOMPARE(second.primitiveSizeDialogEnabled(), false);
+    QCOMPARE(second.cloneAutoArrange(), false);
+    QCOMPARE(second.primitiveSize(int(OWzx::Primitives::Type::Cube)),
+             QStringLiteral("40 30 20"));
+    QCOMPARE(second.primitiveSize(int(OWzx::Primitives::Type::Torus)), QString());
+  }
+  QCoreApplication::setOrganizationName(prevOrg);
+  QCoreApplication::setApplicationName(prevApp);
+}
+
+// ── 5.2 batch 2: CloneDialog flow ───────────────────────────────────────────
+
+void ViewModelSmokeTests::cloneDialogFlowCreatesExactCopiesAndUndo()
+{
+#ifdef HAS_LIBSLIC3R
+  // Upstream CloneDialog OK path: one "Selection-clone" undo macro that
+  // duplicates the selection N times; undo returns to the baseline and redo
+  // reproduces all copies.
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(1));
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  editor.toggleObjectSelection(1);
+  QCOMPARE(editor.cloneSelectionCount(), 2);
+  QCOMPARE(project.objectInstanceCount(0), 1);
+  QCOMPARE(project.objectInstanceCount(1), 1);
+  const QStringList namesBefore = project.objectNames();
+
+  QVERIFY2(editor.cloneSelectedObjects(5, false), qPrintable(editor.statusText()));
+  QCOMPARE(project.modelCount(), 12);
+  // Every clone is a distinct object with the source's instance count.
+  for (int i = 2; i < 12; ++i)
+    QCOMPARE(project.objectInstanceCount(i), 1);
+  // The last round's clones are selected (indices 10, 11).
+  QCOMPARE(editor.selectedObjectCount(), 2);
+  QVERIFY(undoManager.canUndo());
+  undoManager.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 2);
+  QCOMPARE(project.objectNames(), namesBefore);
+  undoManager.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 12);
+#else
+  QSKIP("clone flow requires HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::cloneWithAutoArrangeUndoRevertsLayout()
+{
+#ifdef HAS_LIBSLIC3R
+  // autoArrange rides the SAME "Selection-clone" macro: a single undo
+  // reverts both the object set and the pre-clone layout (upstream
+  // CloneDialog.cpp:68-88 where the arrange lands inside one snapshot).
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(project.setObjectPosition(1, 40.0f, 0.0f, 0.0f));
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  editor.toggleObjectSelection(1);
+  const QVector3D pos0Before = project.objectPosition(0);
+  const QVector3D pos1Before = project.objectPosition(1);
+
+  QVERIFY2(editor.cloneSelectedObjects(3, true), qPrintable(editor.statusText()));
+  QCOMPARE(project.modelCount(), 8);
+  // The synchronous arrange lane runs inside cloneSelectedObjects; the
+  // stack must hold one macro reverting clones + layout together.
+  QVERIFY(undoManager.canUndo());
+  undoManager.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 2);
+  // One undo reverts the layout exactly.
+  QCOMPARE(project.objectPosition(0), pos0Before);
+  QCOMPARE(project.objectPosition(1), pos1Before);
+  undoManager.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 8);
+#else
+  QSKIP("clone auto-arrange requires HAS_LIBSLIC3R");
+#endif
+}
+
+void ViewModelSmokeTests::cloneBoundsClampAndGuard()
+{
+#ifdef HAS_LIBSLIC3R
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  // Empty selection: refuse (upstream clone_selection's empty guard).
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  editor.clearObjectSelection();
+  QCOMPARE(editor.cloneSelectionCount(), 0);
+  QVERIFY2(!editor.cloneSelectedObjects(3, false), "empty selection must refuse");
+  QCOMPARE(project.modelCount(), 1);
+  // copies < 1: refuse.
+  editor.selectObject(0);
+  QVERIFY2(!editor.cloneSelectedObjects(0, false), "copies=0 must refuse");
+  QVERIFY2(!editor.cloneSelectedObjects(-3, false), "negative copies must refuse");
+  QCOMPARE(project.modelCount(), 1);
+  // The upper bound clamps to 1000 (upstream CloneDialog SpinInput max).
+  QVERIFY(editor.cloneSelectedObjects(1001, false));
+  QCOMPARE(project.modelCount(), 1001); // 1 original + 1000 clones (1001 clamped)
+#else
+  QSKIP("clone bounds requires HAS_LIBSLIC3R");
+#endif
 }
 
 void ViewModelSmokeTests::embossAddsMillimetreTextOnceAndUndoRemovesIt()
@@ -18761,7 +19160,7 @@ void ViewModelSmokeTests::cutKeepModesReplaceSplitAndUndoRestore() { QSKIP("FB-R
 void ViewModelSmokeTests::cutToPartsKeepsOneObjectAndPlaceOnCutRestsOnBed() { QSKIP("needs libslic3r"); }
 void ViewModelSmokeTests::cutToPartsForcesKeepBothSoKeepLowerCannotCrash() { QSKIP("needs libslic3r"); }
 void ViewModelSmokeTests::svgImportWithoutSelectionCreatesObject() { QSKIP("needs libslic3r"); }
-void ViewModelSmokeTests::fillBedWithCopiesAddsInstancesAndUndoRestores() { QSKIP("FB-TA-01: fill-bed stalls >300s on small objects — perf defect pending batching"); }
+void ViewModelSmokeTests::fillBedWithCopiesCreatesNewObjects() { QSKIP("fill-bed copies requires HAS_LIBSLIC3R"); }
 void ViewModelSmokeTests::embossAddsMillimetreTextOnceAndUndoRemovesIt() { QSKIP("needs libslic3r"); }
 void ViewModelSmokeTests::splitUndoRestoresMergedObject()
 {

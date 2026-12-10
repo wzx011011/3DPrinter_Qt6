@@ -193,6 +193,7 @@ endif()
         src/core/services/project/ProjectEmbossService.cpp
         src/core/services/project/MeshEditService.cpp
         src/core/services/project/PlateLayoutService.cpp
+        src/core/services/project/PlateFillBedService.cpp
         src/core/services/project/BrimEarsService.cpp
         src/core/services/project/ArrangeCompute.cpp
         src/core/services/StepMeshPrompt.cpp
@@ -294,6 +295,7 @@ endif()
         src/core/viewmodels/editor/EditorPaintAndMeasure.cpp
         src/core/viewmodels/editor/EditorSceneSelection.cpp
         src/core/viewmodels/editor/EditorObjectActions.cpp
+        src/core/viewmodels/editor/EditorCloneActions.cpp
         src/core/viewmodels/editor/EditorPlateCoordinator.cpp
         src/core/viewmodels/editor/EditorAlignCommands.cpp
         src/core/viewmodels/editor/EditorWorkspaceActions.cpp
@@ -1433,6 +1435,7 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/project/ProjectEmbossService.cpp
         src/core/services/project/MeshEditService.cpp
         src/core/services/project/PlateLayoutService.cpp
+        src/core/services/project/PlateFillBedService.cpp
         src/core/services/project/BrimEarsService.cpp
         src/core/services/project/ArrangeCompute.cpp
         src/core/services/StepMeshPrompt.cpp
