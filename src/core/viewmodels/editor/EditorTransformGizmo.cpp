@@ -1,5 +1,9 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 
+#include <libslic3r/CutUtils.hpp>  // 5.2 B3: Cut::Groove + calculate_groove_width for the spacing readout
+
+#include <algorithm>
+
 using namespace OWzx::EditorInternal;
 
 
@@ -1523,23 +1527,66 @@ void EditorViewModel::setCutKeepMode(int mode)
   emit cutToolChanged();
 }
 
-void EditorViewModel::setCutPlaceOnCut(bool on)
+// 5.2 batch B2: per-half After-cut setters (upstream render_part_action_line,
+// GLGizmoCut.cpp:3011-3013 — checking "Place on cut" clears "Flip" in the
+// same half, checking "Flip" clears "Place on cut"; both checkboxes are
+// disabled in parts mode, :2984-2997). The halves stay independent.
+void EditorViewModel::setCutPlaceOnCutUpper(bool on)
 {
-  // Upstream GLGizmoCut.cpp:2943: "Place on cut" is disabled in parts mode.
-  m_cutPlaceOnCut = on && !m_cutToParts;
+  m_cutPlaceOnCutUpper = on && !m_cutToParts;
+  if (m_cutPlaceOnCutUpper)
+    m_cutFlipUpper = false;
   emit cutToolChanged();
+}
+void EditorViewModel::setCutPlaceOnCutLower(bool on)
+{
+  m_cutPlaceOnCutLower = on && !m_cutToParts;
+  if (m_cutPlaceOnCutLower)
+    m_cutFlipLower = false;
+  emit cutToolChanged();
+}
+void EditorViewModel::setCutFlipUpper(bool on)
+{
+  m_cutFlipUpper = on && !m_cutToParts;
+  if (m_cutFlipUpper)
+    m_cutPlaceOnCutUpper = false;
+  emit cutToolChanged();
+}
+void EditorViewModel::setCutFlipLower(bool on)
+{
+  m_cutFlipLower = on && !m_cutToParts;
+  if (m_cutFlipLower)
+    m_cutPlaceOnCutLower = false;
+  emit cutToolChanged();
+}
+
+// Panel enable gates (upstream GLGizmoCut.cpp:3011-3013 disables the
+// Place/Flip checkboxes of an unkept half; :3604-3611 forces keep-both and
+// drops the flags with placed connector pins or parts mode).
+bool EditorViewModel::cutUpperActionEnabled() const
+{
+  return !m_cutToParts && (m_cutKeepMode == 0 || m_cutKeepMode == 1)
+      && advancedCutConnectorCount() == 0;
+}
+bool EditorViewModel::cutLowerActionEnabled() const
+{
+  return !m_cutToParts && (m_cutKeepMode == 0 || m_cutKeepMode == 2)
+      && advancedCutConnectorCount() == 0;
 }
 
 void EditorViewModel::setCutToParts(bool on)
 {
   // Upstream GLGizmoCut.cpp:2961-2965: ticking "Cut to parts" forces both
-  // halves kept and clears place-on-cut. Without KeepUpper, KeepAsParts makes
-  // Cut::perform_with_plane dereference a null upper object (C1).
+  // halves kept and drops the Place/Flip flags. Without KeepUpper, KeepAsParts
+  // makes Cut::perform_with_plane dereference a null upper object (C1).
   m_cutToParts = on;
   if (on)
   {
     m_cutKeepMode = 0;
-    m_cutPlaceOnCut = false;
+    m_cutPlaceOnCutUpper = false;
+    m_cutPlaceOnCutLower = false;
+    m_cutFlipUpper = false;
+    m_cutFlipLower = false;
   }
   emit cutToolChanged();
 }
@@ -1611,8 +1658,73 @@ float EditorViewModel::grooveDepth() const { return m_grooveDepth; }
 void EditorViewModel::setGrooveDepth(float v) { m_grooveDepth = v; emit cutToolChanged(); }
 float EditorViewModel::grooveWidth() const { return m_grooveWidth; }
 void EditorViewModel::setGrooveWidth(float v) { m_grooveWidth = v; emit cutToolChanged(); }
+// Upstream clamps the Flap Angle input to 30..120 degrees
+// (GLGizmoCut.cpp:2955 render_groove_angle_input) with a PI/3 (60 deg)
+// default (:1982); the setter enforces the same window.
 float EditorViewModel::grooveFlapsAngle() const { return m_grooveFlapsAngle; }
-void EditorViewModel::setGrooveFlapsAngle(float v) { m_grooveFlapsAngle = v; emit cutToolChanged(); }
+void EditorViewModel::setGrooveFlapsAngle(float v)
+{
+  m_grooveFlapsAngle = std::clamp(v, 30.0f, 120.0f);
+  emit cutToolChanged();
+}
+// 5.2 batch B3: multi-slot groove setters (the getters ride the header's
+// inline members). Upstream Count input clamps 1..100, GLGizmoCut.cpp:2767;
+// the Gap input is disabled at count == 1 so a single-slot cut ignores it;
+// the Groove Angle input spans 0..15, :2956).
+void EditorViewModel::setCutGrooveCount(int v)
+{
+  const int clamped = std::clamp(v, 1, 100);
+  if (m_cutGrooveCount == clamped)
+    return;
+  m_cutGrooveCount = clamped;
+  emit cutToolChanged();
+}
+void EditorViewModel::setCutGrooveGap(double v)
+{
+  const double clamped = std::max(0.0, v);
+  if (qFuzzyCompare(m_cutGrooveGap, clamped))
+    return;
+  m_cutGrooveGap = clamped;
+  emit cutToolChanged();
+}
+void EditorViewModel::setCutGrooveAngle(double v)
+{
+  const double clamped = std::clamp(v, 0.0, 15.0);
+  if (qFuzzyCompare(m_cutGrooveAngle, clamped))
+    return;
+  m_cutGrooveAngle = clamped;
+  emit cutToolChanged();
+}
+
+// 5.2 batch B3: read-only slot spacing for the panel (upstream renders
+// Spacing = gap + Cut::calculate_groove_width(groove, m_radius) disabled,
+// GLGizmoCut.cpp:2976-2984, with m_radius = bounding-sphere radius of the
+// selection, :1916). The geometry math stays in the engine; this only
+// composes the same inputs the cut dispatch uses. 0 when nothing is selected.
+double EditorViewModel::cutGrooveSpacing() const
+{
+  if (!projectService_)
+    return 0.0;
+  const int obj = primarySelectedSourceIndex(this);
+  if (obj < 0 || !projectService_->rawModel()
+      || size_t(obj) >= projectService_->rawModel()->objects.size()
+      || !projectService_->rawModel()->objects[size_t(obj)]
+      || projectService_->rawModel()->objects[size_t(obj)]->instances.empty())
+    return 0.0;
+  float depth = 0.f, width = 0.f, flapsAngleRad = 0.f;
+  effectiveGrooveParams(&depth, &width, &flapsAngleRad);
+  Slic3r::Cut::Groove groove;
+  groove.depth = depth;
+  groove.width = width;
+  groove.flaps_angle = flapsAngleRad;
+  groove.angle = float(m_cutGrooveAngle) * float(M_PI) / 180.0f;
+  const float radius =
+      float(projectService_->rawModel()->objects[size_t(obj)]
+                ->instance_bounding_box(0)
+                .radius());
+  return double(m_cutGrooveGap)
+       + double(Slic3r::Cut::calculate_groove_width(groove, radius));
+}
 float EditorViewModel::connectorDepth() const { return m_connectorDepth; }
 void EditorViewModel::setConnectorDepth(float v)
 {

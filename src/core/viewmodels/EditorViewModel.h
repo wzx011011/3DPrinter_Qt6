@@ -496,8 +496,24 @@ public:
   qreal cutPosition() const { return m_cutPosition; }
   void setCutPosition(qreal pos);
   int cutKeepMode() const { return m_cutKeepMode; }
-  bool cutPlaceOnCut() const { return m_cutPlaceOnCut; }
-  void setCutPlaceOnCut(bool on);
+  // 5.2 batch B2: per-half After-cut flags (upstream GLGizmoCut.hpp:128-131
+  // defaults: upper place=true, lower place=false, flips=false; the setters
+  // enforce the per-half Place/Flip mutual exclusivity of
+  // GLGizmoCut.cpp:3011-3013 and no-op while parts mode is active).
+  bool cutPlaceOnCutUpper() const { return m_cutPlaceOnCutUpper; }
+  void setCutPlaceOnCutUpper(bool on);
+  bool cutPlaceOnCutLower() const { return m_cutPlaceOnCutLower; }
+  void setCutPlaceOnCutLower(bool on);
+  bool cutFlipUpper() const { return m_cutFlipUpper; }
+  void setCutFlipUpper(bool on);
+  bool cutFlipLower() const { return m_cutFlipLower; }
+  void setCutFlipLower(bool on);
+  /// Panel enable gates (GLGizmoCut.cpp:3011-3013 render gates): the half
+  /// must be kept, "Cut to parts" and placed connector pins disable both
+  /// rows (:3604-3611 forces keep-both and drops the flags there). QML only
+  /// reads these -- zero business logic in the panel.
+  bool cutUpperActionEnabled() const;
+  bool cutLowerActionEnabled() const;
   bool cutToParts() const { return m_cutToParts; }
   void setCutToParts(bool on);
   void setCutKeepMode(int mode);
@@ -515,7 +531,21 @@ public:
   /// When set, these override the connectorSize-derived defaults in performCut.
   float grooveDepth() const;
   float grooveWidth() const;
-  float grooveFlapsAngle() const;  // radians
+  float grooveFlapsAngle() const;  // degrees, clamped 30..120 (upstream input range)
+  /// 5.2 batch B3: multi-slot groove parameters (upstream GLGizmoCut.cpp
+  /// :2956-2959 Count 1..100, Gap disabled at count == 1, Groove Angle 0..15).
+  int cutGrooveCount() const { return m_cutGrooveCount; }
+  void setCutGrooveCount(int v);
+  double cutGrooveGap() const { return m_cutGrooveGap; }
+  void setCutGrooveGap(double v);
+  double cutGrooveAngle() const { return m_cutGrooveAngle; }
+  void setCutGrooveAngle(double v);
+  /// Read-only slot spacing (upstream renders Spacing = gap +
+  /// Cut::calculate_groove_width(groove, m_radius), GLGizmoCut.cpp:2976-2984;
+  /// m_radius is the selected object's bounding-sphere radius, :1916).
+  /// Computed in C++ against the engine -- QML only displays it.
+  Q_INVOKABLE double cutGrooveSpacing() const;
+  Q_PROPERTY(double cutGrooveSpacing READ cutGrooveSpacing NOTIFY cutToolChanged)
   void setConnectorSize(float v);
   void setGrooveDepth(float v);
   void setGrooveWidth(float v);
@@ -1373,9 +1403,15 @@ public:
   Q_PROPERTY(int cutAxis READ cutAxis WRITE setCutAxis NOTIFY cutToolChanged)
   Q_PROPERTY(qreal cutPosition READ cutPosition WRITE setCutPosition NOTIFY cutToolChanged)
   Q_PROPERTY(int cutKeepMode READ cutKeepMode WRITE setCutKeepMode NOTIFY cutToolChanged)
-  // RG-R4-02 (F8-e): the two upstream cut-panel switches (GLGizmoCut.cpp
-  // :2830 "Place on cut" / :2848 "Cut to parts").
-  Q_PROPERTY(bool cutPlaceOnCut READ cutPlaceOnCut WRITE setCutPlaceOnCut NOTIFY cutToolChanged)
+  // RG-R4-02 (F8-e) + 5.2 batch B2: the upstream After-cut group
+  // (GLGizmoCut.cpp:3011-3013 render_part_action_line) as per-half
+  // Place on cut / Flip flags with per-row enable gates.
+  Q_PROPERTY(bool cutPlaceOnCutUpper READ cutPlaceOnCutUpper WRITE setCutPlaceOnCutUpper NOTIFY cutToolChanged)
+  Q_PROPERTY(bool cutPlaceOnCutLower READ cutPlaceOnCutLower WRITE setCutPlaceOnCutLower NOTIFY cutToolChanged)
+  Q_PROPERTY(bool cutFlipUpper READ cutFlipUpper WRITE setCutFlipUpper NOTIFY cutToolChanged)
+  Q_PROPERTY(bool cutFlipLower READ cutFlipLower WRITE setCutFlipLower NOTIFY cutToolChanged)
+  Q_PROPERTY(bool cutUpperActionEnabled READ cutUpperActionEnabled NOTIFY cutToolChanged)
+  Q_PROPERTY(bool cutLowerActionEnabled READ cutLowerActionEnabled NOTIFY cutToolChanged)
   Q_PROPERTY(bool cutToParts READ cutToParts WRITE setCutToParts NOTIFY cutToolChanged)
   /// 切割连接器设置（对齐上游 GLGizmoCut connector type/shape/size）
   Q_PROPERTY(int cutMode READ cutMode WRITE setCutMode NOTIFY cutToolChanged)
@@ -1387,6 +1423,10 @@ public:
   Q_PROPERTY(float grooveDepth READ grooveDepth WRITE setGrooveDepth NOTIFY cutToolChanged)
   Q_PROPERTY(float grooveWidth READ grooveWidth WRITE setGrooveWidth NOTIFY cutToolChanged)
   Q_PROPERTY(float grooveFlapsAngle READ grooveFlapsAngle WRITE setGrooveFlapsAngle NOTIFY cutToolChanged)
+  /// 5.2 batch B3: multi-slot groove params (upstream Count/Gap/Groove Angle).
+  Q_PROPERTY(int cutGrooveCount READ cutGrooveCount WRITE setCutGrooveCount NOTIFY cutToolChanged)
+  Q_PROPERTY(double cutGrooveGap READ cutGrooveGap WRITE setCutGrooveGap NOTIFY cutToolChanged)
+  Q_PROPERTY(double cutGrooveAngle READ cutGrooveAngle WRITE setCutGrooveAngle NOTIFY cutToolChanged)
   Q_PROPERTY(float connectorDepth READ connectorDepth WRITE setConnectorDepth NOTIFY cutToolChanged)
   /// 测量拾取模式（对齐上游 GLGizmoMeasure feature/point selection）
   Q_PROPERTY(int measureSelectionMode READ measureSelectionMode WRITE setMeasureSelectionMode NOTIFY selectionChanged)
@@ -2854,8 +2894,13 @@ private:
   int m_cutAxis = 2;              ///< 0=X, 1=Y, 2=Z (默认沿 Z 轴切割)
   qreal m_cutPosition = 0.0;
   int m_cutKeepMode = 0;          ///< 0=全部保留, 1=保留上半, 2=保留下半
-  // RG-R4-02 (F8-e): upstream cut-panel switches.
-  bool m_cutPlaceOnCut = false;
+  // RG-R4-02 (F8-e) + 5.2 batch B2: upstream per-half After-cut flags with
+  // the D2 defaults (GLGizmoCut.hpp:128-131: upper place=true, everything
+  // else false).
+  bool m_cutPlaceOnCutUpper = true;
+  bool m_cutPlaceOnCutLower = false;
+  bool m_cutFlipUpper = false;
+  bool m_cutFlipLower = false;
   bool m_cutToParts = false;
   /// Phase 240 (GIZ-03/GIZ-04): flatten hover highlight payload + interactive
   /// cut-plane tilt (upstream GLGizmoCut3D m_rotation).
@@ -2874,7 +2919,13 @@ private:
   /// is in degrees from QML; performCut converts to radians.
   float m_grooveDepth = 0.0f;         ///< 0 = use connectorSize default
   float m_grooveWidth = 0.0f;         ///< 0 = use connectorSize*4 default
-  float m_grooveFlapsAngle = 0.0f;    ///< 0 = use 60° (PI/3) default
+  float m_grooveFlapsAngle = 60.0f;   ///< degrees, clamped 30..120 (upstream default PI/3 = 60)
+  // 5.2 batch B3: multi-slot groove params (upstream GLGizmoCut.hpp:135-139:
+  // count 1, gap 10 in the gizmo; the OWzx panel seeds gap 0 per the locked
+  // B3 contract, and the gap only matters at count > 1).
+  int m_cutGrooveCount = 1;
+  double m_cutGrooveGap = 0.0;
+  double m_cutGrooveAngle = 0.0;      ///< degrees 0..15 (upstream input range)
   float m_connectorDepth = 3.0f;  ///< connector height in mm (upstream Depth slider value, GLGizmoCut.cpp:3891-3894)
   // Measure selection (upstream GLGizmoMeasure)
   int m_measureSelectionMode = 0; ///< 0=Default point, 1=Feature selection

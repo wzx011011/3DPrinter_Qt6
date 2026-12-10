@@ -1523,7 +1523,8 @@ void EditorViewModel::setAdvCutConnectors(bool v) { m_advCutConnectors = v; emit
 
 // Effective tongue-and-groove parameters for performCut / canPerformCut:
 // independent groove params when set (>0), else the connectorSize-derived
-// defaults (upstream Cut::Groove; flaps angle defaults to 60 degrees).
+// defaults (upstream Cut::Groove; flaps angle defaults to 60 degrees and the
+// panel clamps it to 30..120, GLGizmoCut.cpp:2955/:1982).
 void EditorViewModel::effectiveGrooveParams(float *depthOut, float *widthOut,
                                             float *flapsAngleRadOut) const
 {
@@ -1581,11 +1582,18 @@ bool EditorViewModel::performCut()
     // Tongue and Groove mode (upstream CutMode::cutTongueAndGroove).
     float grooveDepth = 0.f, grooveWidth = 0.f, grooveFlapsAngle = 0.f;
     effectiveGrooveParams(&grooveDepth, &grooveWidth, &grooveFlapsAngle);
+    // The Groove Angle panel input is degrees; the engine Groove field is
+    // radians (upstream feeds m_groove.angle straight into the rotation
+    // transforms, CutUtils.cpp).
+    const float grooveAngleRad = float(m_cutGrooveAngle) * float(M_PI) / 180.0f;
     const bool ok = runCutOperation(
         [&]() -> int {
           return projectService_->cutObjectWithGroove(
               srcIdx, m_cutAxis, m_cutPosition, m_cutKeepMode,
-              grooveDepth, grooveWidth, grooveFlapsAngle, /*grooveAngle=*/0.0f);
+              grooveDepth, grooveWidth, grooveFlapsAngle, grooveAngleRad,
+              m_cutGrooveCount, float(m_cutGrooveGap),
+              m_cutPlaceOnCutUpper, m_cutPlaceOnCutLower,
+              m_cutFlipUpper, m_cutFlipLower);
         },
         srcIdx, m_cutKeepMode);
     if (!ok)
@@ -1614,20 +1622,26 @@ bool EditorViewModel::performCut()
   }
 
   // Planar cut; any non-zero tilt routes the rotated-plane path (0/0/0 keeps
-  // the axis-aligned path byte-for-byte).
+  // the axis-aligned path byte-for-byte). 5.2 batch B2: the per-half
+  // After-cut flags ride both dispatches (upstream perform_cut passes the
+  // attributes to every cut path, GLGizmoCut.cpp:3604-3611).
   const bool tilted = !qFuzzyIsNull(m_cutRotationX) || !qFuzzyIsNull(m_cutRotationY)
                       || !qFuzzyIsNull(m_cutRotationZ);
   const bool ok = runCutOperation(
       [&]() -> int {
         if (tilted)
         {
-          return projectService_->cutObjectWithRotation(
+          return projectService_->cutObjectWithRotationPerHalf(
               srcIdx, m_cutAxis, m_cutPosition,
               m_cutRotationX, m_cutRotationY, m_cutRotationZ,
-              m_cutKeepMode, m_cutPlaceOnCut, m_cutToParts);
+              m_cutKeepMode,
+              m_cutPlaceOnCutUpper, m_cutPlaceOnCutLower,
+              m_cutFlipUpper, m_cutFlipLower, m_cutToParts);
         }
-        return projectService_->cutObject(srcIdx, m_cutAxis, m_cutPosition, m_cutKeepMode,
-                                          m_cutPlaceOnCut, m_cutToParts);
+        return projectService_->cutObjectPerHalf(
+            srcIdx, m_cutAxis, m_cutPosition, m_cutKeepMode,
+            m_cutPlaceOnCutUpper, m_cutPlaceOnCutLower,
+            m_cutFlipUpper, m_cutFlipLower, m_cutToParts);
       },
       srcIdx, m_cutKeepMode);
   if (!ok)

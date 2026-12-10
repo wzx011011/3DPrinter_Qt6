@@ -714,12 +714,26 @@ public:
   /// call sites intact.
   Q_INVOKABLE int cutObject(int objectIndex, int axis, double position, int keepMode,
                             bool placeOnCut = false, bool cutAsParts = false);
+  /// 5.2 batch B2: per-half After-cut flags (upstream GLGizmoCut.cpp
+  /// :3604-3611 PlaceOnCutUpper/Lower + FlipUpper/Lower, each gated by its
+  /// kept half and cleared in parts mode). The legacy cutObject/cutObjectWithRotation
+  /// signatures delegate here with the single placeOnCut flag applied to both
+  /// kept halves, keeping every programmatic/AI/test caller source-compatible.
+  int cutObjectPerHalf(int objectIndex, int axis, double position, int keepMode,
+                       bool placeUpper, bool placeLower,
+                       bool flipUpper, bool flipLower, bool cutAsParts);
   /// 榫卯切割（对齐上游 GLGizmoCut::perform_cut → Cut::perform_with_groove）
   /// axis: 0=X, 1=Y, 2=Z; position: 切割平面位置(mm); keepMode: 0=all, 1=upper, 2=lower
-  /// grooveDepth/width/flapsAngle/angle: 榫卯参数（对齐上游 Cut::Groove）
+  /// grooveDepth/width/flapsAngle/angle: 榫卯参数（对齐上游 Cut::Groove，弧度）
+  /// 5.2 batch B3: grooveCount/grooveGap spread multiple slots symmetrically
+  /// around the plane (CutUtils.cpp offset_x math; gap ignored at count == 1);
+  /// the trailing per-half flags ride the shared attribute construction.
   /// Returns the index of the new object created (≥0 on success, -1 on failure)
   Q_INVOKABLE int cutObjectWithGroove(int objectIndex, int axis, double position, int keepMode,
-                                       float grooveDepth, float grooveWidth, float grooveFlapsAngle, float grooveAngle);
+                                       float grooveDepth, float grooveWidth, float grooveFlapsAngle, float grooveAngle,
+                                       int grooveCount = 1, float grooveGap = 0.0f,
+                                       bool placeUpper = false, bool placeLower = false,
+                                       bool flipUpper = false, bool flipLower = false);
   /// ── v5.13 gap-closure: discrete cut connector pins (upstream GLGizmoCut3D
   /// connector system) ──
   /// 连接器存在 ModelObject::cut_connectors（mesh-local pos + 轴向旋转）。
@@ -761,6 +775,13 @@ public:
                                         float rotX, float rotY, float rotZ,
                                         int keepMode,
                                         bool placeOnCut = false, bool cutAsParts = false);
+  /// 5.2 batch B2: per-half flags implementation behind cutObjectPerHalf /
+  /// the legacy cutObjectWithRotation (see the cutObjectPerHalf comment).
+  int cutObjectWithRotationPerHalf(int objectIndex, int axis, double position,
+                                   float rotX, float rotY, float rotZ,
+                                   int keepMode,
+                                   bool placeUpper, bool placeLower,
+                                   bool flipUpper, bool flipLower, bool cutAsParts);
   /// 镜像对象（对齐上游 ModelInstance::set_mirror）
   Q_INVOKABLE bool mirrorObject(int objectIndex, int axis);
   /// 布尔运算（对齐上游 GLGizmoMeshBoolean 的体积级操作）：operation

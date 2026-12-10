@@ -40,6 +40,7 @@
 #include <libslic3r/Model.hpp>
 #include <libslic3r/Format/STL.hpp>
 #include <libslic3r/Geometry/ConvexHull.hpp>
+#include <libslic3r/CutUtils.hpp>  // 5.2 B3: Cut::calculate_groove_width parity
 #include "core/services/project/BinaryStlFastReader.h"
 #include "core/services/project/PrimitiveGeometry.h"
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
@@ -552,6 +553,11 @@ private slots:
   // differences between Dowel and Plug pins.
   void grooveCutExecutesRealTongueInterlock();
   void cutConnectorPlacementOnPlaneAndTypeDifferences();
+  // 5.2 batch B2/B3: per-half After-cut flags (defaults, exclusivity, gates,
+  // real geometric effect) and the multi-slot groove parameters (clamps,
+  // engine-backed spacing, count=1 compat, undo).
+  void cutPerHalfPlaceAndFlipAttributes();
+  void grooveMultiSlotGeometry();
   void gizmoScaleDragCoalescesIntoSingleUndoCommand();
   // Phase 53-01: Prepare object/plate/gizmo gates live in C++, not QML.
   void prepareWorkflowGatesExposeSourceTruthState();
@@ -12536,6 +12542,313 @@ void ViewModelSmokeTests::cutConnectorPlacementOnPlaneAndTypeDifferences()
   QCOMPARE(pinReopened.modelCount(), 2); // plug leg persisted (two halves)
 }
 
+// 5.2 batch B2 (upstream GLGizmoCut.hpp:128-131 defaults + cpp:3011-3013
+// render_part_action_line): the After-cut flags are per-half now. Locks the
+// D2 defaults (upper place=true, everything else false), the per-half
+// Place/Flip mutual exclusivity, the panel enable gates (kept half, no
+// parts, no pins), and the real geometric effect of the flags on a TILTED
+// cut (post_process reset_instance_transformation): placing/flipping the
+// upper half re-orients the upper piece, placing the lower half re-orients
+// the lower piece, and each untouched half stays byte-identical.
+void ViewModelSmokeTests::cutPerHalfPlaceAndFlipAttributes()
+{
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+
+    // D2 defaults (GLGizmoCut.hpp:128-131).
+    QVERIFY(editor.cutPlaceOnCutUpper());
+    QVERIFY(!editor.cutPlaceOnCutLower());
+    QVERIFY(!editor.cutFlipUpper());
+    QVERIFY(!editor.cutFlipLower());
+    QVERIFY(editor.cutUpperActionEnabled());
+    QVERIFY(editor.cutLowerActionEnabled());
+
+    // Mutual exclusivity within one half, halves independent.
+    editor.setCutFlipUpper(true);
+    QVERIFY(editor.cutFlipUpper() && !editor.cutPlaceOnCutUpper());
+    editor.setCutPlaceOnCutUpper(true);
+    QVERIFY(editor.cutPlaceOnCutUpper() && !editor.cutFlipUpper());
+    editor.setCutPlaceOnCutLower(true);
+    QVERIFY(editor.cutPlaceOnCutLower());
+    QVERIFY(editor.cutPlaceOnCutUpper()); // upper untouched by lower edits
+    editor.setCutFlipLower(true);
+    QVERIFY(editor.cutFlipLower() && !editor.cutPlaceOnCutLower());
+    QVERIFY(editor.cutPlaceOnCutUpper());
+
+    // Keep gates: an unkept half's action row disables (GLGizmoCut.cpp
+    // :3011-3013 disabled_begin(!keep_part ...)).
+    editor.setCutKeepMode(1);
+    QVERIFY(editor.cutUpperActionEnabled());
+    QVERIFY(!editor.cutLowerActionEnabled());
+    editor.setCutKeepMode(2);
+    QVERIFY(!editor.cutUpperActionEnabled());
+    QVERIFY(editor.cutLowerActionEnabled());
+    editor.setCutKeepMode(0);
+
+    // Parts mode disables both rows and clears every flag
+    // (GLGizmoCut.cpp:2961-2965).
+    editor.setCutToParts(true);
+    QVERIFY(!editor.cutUpperActionEnabled() && !editor.cutLowerActionEnabled());
+    QVERIFY(!editor.cutPlaceOnCutUpper() && !editor.cutPlaceOnCutLower());
+    QVERIFY(!editor.cutFlipUpper() && !editor.cutFlipLower());
+    editor.setCutToParts(false);
+
+    // Placed connector pins disable both rows (:3604-3611 forces keep-both
+    // and drops the flags with connectors).
+    QVERIFY(editor.addPrimitiveToPlate(0));
+    editor.rebuildAndNotify();
+    editor.selectObject(0);
+    editor.setAdvCutConnectors(true);
+    const Slic3r::Transform3d chain = OWzx::EditorInternal::volumeChainFor(
+        OWzx::EditorInternal::loadVolumeChainSource(&project), 0, 0);
+    const Slic3r::Vec3d planeLocal =
+        project.rawModel()->objects[0]->instance_bounding_box(0).center()
+        - project.rawModel()->objects[0]->instances.front()->get_offset();
+    const Slic3r::Vec3d planeWorld = chain * planeLocal;
+    QVERIFY(editor.placeCutConnector(0, QVector3D(float(planeWorld.x()), float(planeWorld.y()),
+                                                  float(planeWorld.z()))));
+    QCOMPARE(editor.advancedCutConnectorCount(), 1);
+    QVERIFY(!editor.cutUpperActionEnabled() && !editor.cutLowerActionEnabled());
+    editor.clearAdvancedCutConnectors();
+    QVERIFY(editor.cutUpperActionEnabled() && editor.cutLowerActionEnabled());
+  }
+
+  // Geometric leg: a 30-degree tilted cut of an asymmetric box. Each run
+  // returns the world bboxes of the two pieces (piece 0 = upper).
+  const std::vector<double> slab{40.0, 20.0, 10.0};
+  struct PieceBoxes
+  {
+    QVariantMap upper;
+    QVariantMap lower;
+  };
+  const auto runCut = [&slab](bool placeUpper, bool flipUpper, bool placeLower,
+                              PieceBoxes *out, QString *err) -> bool {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    if (project.addPrimitiveToPlate(0, slab) < 0)
+    {
+      *err = QStringLiteral("addPrimitiveToPlate failed");
+      return false;
+    }
+    editor.rebuildAndNotify();
+    editor.selectObject(0);
+    editor.setCutAxis(2);
+    editor.setCutPosition(0.0);
+    editor.setCutRotationX(30.0f); // tilted plane -> place/flip rotation observable
+    editor.setCutPlaceOnCutUpper(placeUpper);
+    editor.setCutFlipUpper(flipUpper);
+    editor.setCutPlaceOnCutLower(placeLower);
+    if (!editor.performCut())
+    {
+      *err = QStringLiteral("performCut failed");
+      return false;
+    }
+    if (project.modelCount() != 2)
+    {
+      *err = QStringLiteral("expected 2 pieces, got %1").arg(project.modelCount());
+      return false;
+    }
+    out->upper = project.selectionWorldBoundingBox({0});
+    out->lower = project.selectionWorldBoundingBox({1});
+    return true;
+  };
+  const auto boxVal = [](const QVariantMap &b, const char *k) {
+    return b.value(QLatin1String(k)).toDouble();
+  };
+  const auto boxesDiffer = [&](const QVariantMap &a, const QVariantMap &b) {
+    double delta = 0.0;
+    for (const char *k : {"minX", "minY", "minZ", "maxX", "maxY", "maxZ"})
+      delta = std::max(delta, std::abs(boxVal(a, k) - boxVal(b, k)));
+    return delta;
+  };
+
+  PieceBoxes baseline;
+  QString err;
+  QVERIFY2(runCut(false, false, false, &baseline, &err),
+           qPrintable(QStringLiteral("baseline leg: %1").arg(err)));
+  PieceBoxes placeUpperRun;
+  QVERIFY2(runCut(true, false, false, &placeUpperRun, &err),
+           qPrintable(QStringLiteral("placeUpper leg: %1").arg(err)));
+  PieceBoxes flipUpperRun;
+  QVERIFY2(runCut(false, true, false, &flipUpperRun, &err),
+           qPrintable(QStringLiteral("flipUpper leg: %1").arg(err)));
+  PieceBoxes placeLowerRun;
+  QVERIFY2(runCut(false, false, true, &placeLowerRun, &err),
+           qPrintable(QStringLiteral("placeLower leg: %1").arg(err)));
+
+  // The upper piece re-orients under BOTH upper flags (the tilted cut's
+  // inverse rotation / the X-flip land in the instance transform).
+  QVERIFY2(boxesDiffer(baseline.upper, placeUpperRun.upper) > 0.05,
+           "PlaceOnCutUpper must re-orient the upper piece on a tilted cut");
+  QVERIFY2(boxesDiffer(baseline.upper, flipUpperRun.upper) > 0.05,
+           "FlipUpper must re-orient the upper piece on a tilted cut");
+  // The lower piece stays untouched while only upper flags are set.
+  QVERIFY2(boxesDiffer(baseline.lower, placeUpperRun.lower) < 1e-6,
+           "lower piece must be untouched when only the upper half is modified");
+  QVERIFY2(boxesDiffer(baseline.lower, flipUpperRun.lower) < 1e-6,
+           "lower piece must be untouched when only the upper half flips");
+  // ... and the upper piece stays untouched while only the lower flag is set.
+  QVERIFY2(boxesDiffer(baseline.upper, placeLowerRun.upper) < 1e-6,
+           "upper piece must be untouched when only the lower half is modified");
+  QVERIFY2(boxesDiffer(baseline.lower, placeLowerRun.lower) > 0.05,
+           "PlaceOnCutLower must re-orient the lower piece on a tilted cut");
+}
+
+// 5.2 batch B3 (upstream Multiple group, GLGizmoCut.cpp:2956-2984): multi-slot
+// groove parameters -- clamped Count/Gap/Groove Angle inputs, the engine-backed
+// Spacing readout (gap + Cut::calculate_groove_width), a real 3-slot cut whose
+// interlock geometry removes more material than the single-slot cut, count=1
+// compatibility with grooveCutExecutesRealTongueInterlock, and clean undo/redo.
+void ViewModelSmokeTests::grooveMultiSlotGeometry()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+
+  // Wide box: three slots spread along the cut-plane X need the room.
+  QVERIFY(project.addPrimitiveToPlate(0, {60.0, 20.0, 20.0}) >= 0);
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+
+  // Input clamps: flaps 30..120, groove angle 0..15, count 1..100, gap >= 0.
+  editor.setGrooveFlapsAngle(10.0f);
+  QCOMPARE(float(editor.grooveFlapsAngle()), 30.0f);
+  editor.setGrooveFlapsAngle(200.0f);
+  QCOMPARE(float(editor.grooveFlapsAngle()), 120.0f);
+  editor.setGrooveFlapsAngle(60.0f);
+  editor.setCutGrooveAngle(20.0);
+  QCOMPARE(editor.cutGrooveAngle(), 15.0);
+  editor.setCutGrooveAngle(-3.0);
+  QCOMPARE(editor.cutGrooveAngle(), 0.0);
+  editor.setCutGrooveAngle(5.0);
+  editor.setCutGrooveCount(0);
+  QCOMPARE(editor.cutGrooveCount(), 1);
+  editor.setCutGrooveCount(500);
+  QCOMPARE(editor.cutGrooveCount(), 100);
+  editor.setCutGrooveCount(3);
+  editor.setCutGrooveGap(-1.0);
+  QCOMPARE(editor.cutGrooveGap(), 0.0);
+  editor.setCutGrooveGap(6.0);
+
+  // Engine-backed spacing parity: gap + Cut::calculate_groove_width over the
+  // same groove inputs the cut dispatch feeds (depth/width set above, flaps
+  // 60 deg, angle 5 deg, radius = the object's bounding sphere).
+  editor.setCutMode(1);
+  editor.setGrooveDepth(2.0f);
+  editor.setGrooveWidth(2.0f);
+  const float degToRad = float(M_PI) / 180.0f;
+  Slic3r::Cut::Groove expectedGroove;
+  expectedGroove.depth = 2.0f;
+  expectedGroove.width = 2.0f;
+  expectedGroove.flaps_angle = 60.0f * degToRad;
+  expectedGroove.angle = 5.0f * degToRad;
+  const float objectRadius =
+      float(project.rawModel()->objects[0]->instance_bounding_box(0).radius());
+  const double expectedSpacing =
+      6.0 + double(Slic3r::Cut::calculate_groove_width(expectedGroove, objectRadius));
+  const double spacing = editor.cutGrooveSpacing();
+  QVERIFY2(std::abs(spacing - expectedSpacing) < 1e-6,
+           qPrintable(QStringLiteral("spacing %1 must equal gap + engine width %2")
+                          .arg(spacing)
+                          .arg(expectedSpacing)));
+  const double spacingAfterGapChange = [&editor]() {
+    editor.setCutGrooveGap(10.0);
+    const double s = editor.cutGrooveSpacing();
+    editor.setCutGrooveGap(6.0);
+    return s;
+  }();
+  QVERIFY2(std::abs(spacingAfterGapChange - spacing) > 1e-9,
+           "the spacing must track the gap live");
+
+  QVERIFY(editor.canPerformCut());
+  QVERIFY2(editor.performCut(), "3-slot groove cut should succeed");
+  QCOMPARE(project.modelCount(), 2); // still upper + lower (_A/_B)
+  // Per-piece volume of one named piece (the interlock REASSIGNS wedge
+  // material between the halves, so the per-piece volume -- not the total --
+  // carries the slot count).
+  const auto namedPieceVolume = [&project](const char *suffix) {
+    for (const Slic3r::ModelObject *obj : project.rawModel()->objects)
+    {
+      if (obj->name.size() >= 2
+          && obj->name.compare(obj->name.size() - 2, 2, suffix) != 0)
+        continue;
+      double sum = 0.0;
+      for (const Slic3r::ModelVolume *vol : obj->volumes)
+        if (vol->is_model_part())
+        {
+          Slic3r::TriangleMesh m(vol->mesh());
+          m.transform(vol->get_matrix(), true);
+          sum += std::abs(m.volume());
+        }
+      return sum;
+    }
+    return -1.0;
+  };
+  const Slic3r::ModelObject *upperA = nullptr;
+  const Slic3r::ModelObject *lowerB = nullptr;
+  for (const Slic3r::ModelObject *obj : project.rawModel()->objects)
+  {
+    if (obj->name.size() >= 2 && obj->name.compare(obj->name.size() - 2, 2, "_A") == 0)
+      upperA = obj;
+    else if (obj->name.size() >= 2 && obj->name.compare(obj->name.size() - 2, 2, "_B") == 0)
+      lowerB = obj;
+  }
+  QVERIFY2(upperA != nullptr && lowerB != nullptr,
+           qPrintable(QStringLiteral("multi-slot pieces must be named _A/_B, got: %1")
+                          .arg([&project]() {
+                            QStringList names;
+                            for (const Slic3r::ModelObject *obj : project.rawModel()->objects)
+                              names << QString::fromStdString(obj->name);
+                            return names.join(QStringLiteral(" | "));
+                          }())));
+  const Slic3r::BoundingBoxf3 upperBox = upperA->raw_mesh_bounding_box();
+  const Slic3r::BoundingBoxf3 lowerBox = lowerB->raw_mesh_bounding_box();
+  QVERIFY2(upperBox.max.z() - upperBox.min.z() > 10.3 && upperBox.max.z() - upperBox.min.z() < 19.0,
+           "multi-slot upper piece keeps the interlock extent budget");
+  QVERIFY2(lowerBox.max.z() - lowerBox.min.z() > 10.3 && lowerBox.max.z() - lowerBox.min.z() < 19.0,
+           "multi-slot lower piece keeps the interlock extent budget");
+  const double multiUpperVolume = namedPieceVolume("_A");
+  const double multiLowerVolume = namedPieceVolume("_B");
+
+  // count=1 compatibility: the same groove with a single centered slot keeps
+  // the grooveCutExecutesRealTongueInterlock behavior -- and transfers LESS
+  // wedge material across the interlock than the three-slot cut (three slots
+  // reassign three wedges from upper to lower).
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 1);
+  editor.setCutGrooveCount(1);
+  QVERIFY(editor.canPerformCut());
+  QVERIFY2(editor.performCut(), "count=1 groove cut should succeed");
+  QCOMPARE(project.modelCount(), 2);
+  const double singleUpperVolume = namedPieceVolume("_A");
+  const double singleLowerVolume = namedPieceVolume("_B");
+  QVERIFY2(singleUpperVolume > 0.0 && singleLowerVolume > 0.0,
+           "count=1 pieces must materialize under the _A/_B names");
+  QVERIFY2(multiUpperVolume < singleUpperVolume - 1.0,
+           qPrintable(QStringLiteral("3-slot upper volume %1 must fall below the count=1 upper volume %2 "
+                                     "(three wedges reassigned)")
+                          .arg(multiUpperVolume)
+                          .arg(singleUpperVolume)));
+  QVERIFY2(multiLowerVolume > singleLowerVolume + 1.0,
+           qPrintable(QStringLiteral("3-slot lower volume %1 must exceed the count=1 lower volume %2")
+                          .arg(multiLowerVolume)
+                          .arg(singleLowerVolume)));
+
+  // Undo/redo round-trip on the multi-slot state.
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 1);
+  undo.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.modelCount(), 2);
+}
+
 void ViewModelSmokeTests::layerRangesReachModelConfig()
 {
 #ifndef HAS_LIBSLIC3R
@@ -18513,9 +18826,14 @@ void ViewModelSmokeTests::cutToPartsKeepsOneObjectAndPlaceOnCutRestsOnBed()
   editor.selectObject(0);
   editor.setCutToParts(true);
   // Upstream GLGizmoCut.cpp:2943/2961-2965: parts mode disables and clears
-  // "Place on cut" and forces both halves kept.
-  editor.setCutPlaceOnCut(true);
-  QVERIFY(!editor.cutPlaceOnCut());
+  // the per-half Place on cut / Flip flags and forces both halves kept.
+  // 5.2 batch B2: the flags are per-half now; the default upper place flag
+  // must be cleared by parts mode too.
+  editor.setCutPlaceOnCutUpper(true);
+  QVERIFY(!editor.cutPlaceOnCutUpper());
+  QVERIFY(!editor.cutPlaceOnCutLower());
+  QVERIFY(!editor.cutFlipUpper());
+  QVERIFY(!editor.cutFlipLower());
   QCOMPARE(editor.cutKeepMode(), 0);
   const auto bedBox = [&project](int index) {
     const QVariantMap b = project.selectionWorldBoundingBox({index});

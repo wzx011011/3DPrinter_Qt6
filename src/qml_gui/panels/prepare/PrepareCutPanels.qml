@@ -297,22 +297,105 @@ Item {
                     CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.grooveDepth : 0; from: 0; to: 50; onValueModified: if (root.editorVm) root.editorVm.grooveDepth = value }
                     Text { text: qsTr("槽宽:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
                     CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.grooveWidth : 0; from: 0; to: 50; onValueModified: if (root.editorVm) root.editorVm.grooveWidth = value }
+                    // Upstream Flap Angle input spans 30..120 (GLGizmoCut.cpp:2955).
                     Text { text: qsTr("翼角:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
-                    CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.grooveFlapsAngle : 60; from: 0; to: 89; onValueModified: if (root.editorVm) root.editorVm.grooveFlapsAngle = value }
+                    CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.grooveFlapsAngle : 60; from: 30; to: 120; onValueModified: if (root.editorVm) root.editorVm.grooveFlapsAngle = value }
                 }
 
-                // RG-R4-02 (F8-e): the two upstream cut-panel switches
-                // (GLGizmoCut.cpp:2830 "Place on cut" / :2848 "Cut to parts";
-                // zh labels from the upstream po).
+                // 5.2 batch B3: multi-slot groove rows (upstream Multiple
+                // group, GLGizmoCut.cpp:2956-2984: Count 1..100, Gap disabled
+                // at count == 1, and a read-only Spacing = gap + engine
+                // groove width the VM computes).
+                RowLayout {
+                    spacing: 6
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: root.editorVm ? root.editorVm.cutMode === 1 : false
+                    Text { text: qsTr("槽角:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.cutGrooveAngle : 0; from: 0; to: 15; onValueModified: if (root.editorVm) root.editorVm.cutGrooveAngle = value }
+                    Text { text: qsTr("槽数:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSpinBox { Layout.preferredWidth: 60; value: root.editorVm ? root.editorVm.cutGrooveCount : 1; from: 1; to: 100; onValueModified: if (root.editorVm) root.editorVm.cutGrooveCount = value }
+                    Text { text: qsTr("间距:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    CxSpinBox {
+                        objectName: "cutGrooveGapSpin"
+                        Layout.preferredWidth: 60
+                        enabled: root.editorVm ? root.editorVm.cutGrooveCount > 1 : false
+                        value: root.editorVm ? root.editorVm.cutGrooveGap : 0
+                        from: 0; to: 200
+                        onValueModified: if (root.editorVm) root.editorVm.cutGrooveGap = value
+                    }
+                    Text { text: qsTr("中心距:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
+                    Text {
+                        objectName: "cutGrooveSpacingText"
+                        // Q_PROPERTY read (cutToolChanged keeps it live); the
+                        // engine math stays in the VM (cutGrooveSpacing).
+                        text: root.editorVm ? root.editorVm.cutGrooveSpacing.toFixed(2) + " mm" : "0.00 mm"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.family: Theme.fontMono
+                    }
+                }
+
+                // RG-R4-02 (F8-e) + 5.2 batch B2: the upstream After-cut group
+                // (GLGizmoCut.cpp:3000-3013 render_part_action_line): one row
+                // per half with a part-color marker (upstream UPPER_PART_COLOR
+                // cyan / LOWER_PART_COLOR magenta, :81-82), each row carrying
+                // the mutually exclusive Place on cut / Flip pair gated by the
+                // VM enable helpers (kept half, no parts, no pins).
+                ColumnLayout {
+                    spacing: 2
+                    Layout.alignment: Qt.AlignHCenter
+
+                    RowLayout {
+                        spacing: 8
+                        Layout.alignment: Qt.AlignHCenter
+                        Rectangle {
+                            width: 8; height: 8; radius: 4
+                            color: "#00B4D8"
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+                        Text { text: qsTr("上半部分"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; Layout.preferredWidth: 52 }
+                        CxCheckBox {
+                            text: qsTr("切割面放置")
+                            checked: root.editorVm && root.editorVm.cutPlaceOnCutUpper
+                            enabled: root.editorVm ? root.editorVm.cutUpperActionEnabled : false
+                            onToggled: if (root.editorVm) root.editorVm.cutPlaceOnCutUpper = checked
+                        }
+                        CxCheckBox {
+                            text: qsTr("翻转")
+                            checked: root.editorVm && root.editorVm.cutFlipUpper
+                            enabled: root.editorVm ? root.editorVm.cutUpperActionEnabled : false
+                            onToggled: if (root.editorVm) root.editorVm.cutFlipUpper = checked
+                        }
+                    }
+                    RowLayout {
+                        spacing: 8
+                        Layout.alignment: Qt.AlignHCenter
+                        Rectangle {
+                            width: 8; height: 8; radius: 4
+                            color: "#C724B4"
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+                        Text { text: qsTr("下半部分"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS; Layout.preferredWidth: 52 }
+                        CxCheckBox {
+                            text: qsTr("切割面放置")
+                            checked: root.editorVm && root.editorVm.cutPlaceOnCutLower
+                            enabled: root.editorVm ? root.editorVm.cutLowerActionEnabled : false
+                            onToggled: if (root.editorVm) root.editorVm.cutPlaceOnCutLower = checked
+                        }
+                        CxCheckBox {
+                            text: qsTr("翻转")
+                            checked: root.editorVm && root.editorVm.cutFlipLower
+                            enabled: root.editorVm ? root.editorVm.cutLowerActionEnabled : false
+                            onToggled: if (root.editorVm) root.editorVm.cutFlipLower = checked
+                        }
+                    }
+                }
+
+                // RG-R4-02 (F8-e): the upstream "Cut to parts" switch
+                // (GLGizmoCut.cpp:2848; zh label from the upstream po).
                 Row {
                     spacing: Theme.spacingLG
                     Layout.alignment: Qt.AlignHCenter
-                    CxCheckBox {
-                        text: qsTr("切割面放置到热床")
-                        checked: root.editorVm && root.editorVm.cutPlaceOnCut
-                        enabled: !(root.editorVm && root.editorVm.cutToParts)
-                        onToggled: if (root.editorVm) root.editorVm.cutPlaceOnCut = checked
-                    }
                     CxCheckBox {
                         text: qsTr("切割为零件")
                         checked: root.editorVm && root.editorVm.cutToParts

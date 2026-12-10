@@ -135,34 +135,40 @@ bool ProjectService::clearPaintOnModelVolume(int objectIndex, int volumeIndex,
 }
 namespace {
 // Upstream plane-cut attributes for the gizmo's keep mode (0=both, 1=upper,
-// 2=lower). KeepAsParts ("Cut to parts") merges the pieces into one object;
-// without KeepUpper it makes Cut::perform_with_plane dereference a null
-// "upper" object and spin forever (FB-R4-04), so parts mode forces keep-both.
-Slic3r::ModelObjectCutAttributes planeCutAttributes(int keepMode, bool placeOnCut,
+// 2=lower) plus the per-half After-cut flags. KeepAsParts ("Cut to parts")
+// merges the pieces into one object; without KeepUpper it makes
+// Cut::perform_with_plane dereference a null "upper" object and spin forever
+// (FB-R4-04), so parts mode forces keep-both.
+// 5.2 batch B2: per-half Place on cut / Flip flags (GLGizmoCut.cpp
+// :3604-3611 emits PlaceOnCutUpper/Lower and FlipUpper/Lower; the parts
+// branch drops them). Each flag rides only when its half is kept, matching
+// the panel gates, so an unkept half never carries a placement attribute.
+Slic3r::ModelObjectCutAttributes planeCutAttributes(int keepMode,
+                                                    bool placeUpper, bool placeLower,
+                                                    bool flipUpper, bool flipLower,
                                                     bool cutAsParts)
 {
-  // RG-R4-02 (F8-e): the two upstream cut-panel switches ride the same
-  // attribute set (GLGizmoCut.cpp:3471-3476): "Cut to parts" raises
-  // KeepAsParts; "Place on cut" marks each KEPT half with
-  // PlaceOnCutUpper/Lower (the engine's post_process then rests that part's
-  // cut face on the plane).
   using MCA = Slic3r::ModelObjectCutAttribute;
-  // Parts mode always keeps both halves and never places on cut
+  // Parts mode always keeps both halves and clears every placement flag
   // (GLGizmoCut.cpp:2961-2965); enforce it here too so no caller can build
   // KeepAsParts without KeepUpper (null upper object in perform_with_plane).
   if (cutAsParts)
   {
     keepMode = 0;
-    placeOnCut = false;
+    placeUpper = placeLower = flipUpper = flipLower = false;
   }
+  const bool keepUpper = (keepMode == 0 || keepMode == 1);
+  const bool keepLower = (keepMode == 0 || keepMode == 2);
   // Assembled as one only_if chain: enum_bitmask's operator|= has never
   // been instantiated anywhere in the engine and does not compile (the
   // private int ctor result has no conversion back to m_bits).
-  return Slic3r::only_if(keepMode == 0 || keepMode == 1, MCA::KeepUpper) |
-         Slic3r::only_if(keepMode == 0 || keepMode == 2, MCA::KeepLower) |
+  return Slic3r::only_if(keepUpper, MCA::KeepUpper) |
+         Slic3r::only_if(keepLower, MCA::KeepLower) |
          Slic3r::only_if(cutAsParts, MCA::KeepAsParts) |
-         Slic3r::only_if(placeOnCut && (keepMode == 0 || keepMode == 1), MCA::PlaceOnCutUpper) |
-         Slic3r::only_if(placeOnCut && (keepMode == 0 || keepMode == 2), MCA::PlaceOnCutLower);
+         Slic3r::only_if(placeUpper && keepUpper, MCA::PlaceOnCutUpper) |
+         Slic3r::only_if(placeLower && keepLower, MCA::PlaceOnCutLower) |
+         Slic3r::only_if(flipUpper && keepUpper, MCA::FlipUpper) |
+         Slic3r::only_if(flipLower && keepLower, MCA::FlipLower);
 }
 // Offset of the instance bounding-box centre from the instance origin, the
 // frame every cut plane position is expressed in (upstream get_cut_matrix
@@ -288,8 +294,25 @@ int ProjectService::cutObject(int objectIndex, int axis, double position, int ke
   return cutObjectWithRotation(objectIndex, axis, position, 0.f, 0.f, 0.f, keepMode,
                                placeOnCut, cutAsParts);
 }
+
+// 5.2 batch B2: per-half After-cut flags (upstream GLGizmoCut.cpp:3604-3611
+// emits PlaceOnCutUpper/Lower + FlipUpper/Lower per kept half).
+int ProjectService::cutObjectPerHalf(int objectIndex, int axis, double position,
+                                     int keepMode,
+                                     bool placeUpper, bool placeLower,
+                                     bool flipUpper, bool flipLower,
+                                     bool cutAsParts)
+{
+  return cutObjectWithRotationPerHalf(objectIndex, axis, position,
+                                      0.f, 0.f, 0.f, keepMode,
+                                      placeUpper, placeLower, flipUpper, flipLower,
+                                      cutAsParts);
+}
 int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double position, int keepMode,
-                                            float grooveDepth, float grooveWidth, float grooveFlapsAngle, float grooveAngle)
+                                            float grooveDepth, float grooveWidth, float grooveFlapsAngle, float grooveAngle,
+                                            int grooveCount, float grooveGap,
+                                            bool placeUpper, bool placeLower,
+                                            bool flipUpper, bool flipLower)
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return -1;
@@ -307,12 +330,15 @@ int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double positi
     Slic3r::Transform3d cut_matrix;
     buildCutPlaneFrame(axis, position, cutCenterRel(obj), rotation_m, cut_matrix);
 
-    // Same attribute construction as the plane paths. The former hardwired
-    // KeepAsParts here was dead weight: perform_with_groove only honours its
-    // own keep_as_parts parameter (CutUtils.cpp:568-573), never the
-    // attribute, and a groove is a tongue interlock, not a "cut to parts".
+    // Same per-half attribute construction as the plane paths (upstream
+    // perform_cut passes the same attributes to all three cut paths,
+    // GLGizmoCut.cpp:3604-3611). The former hardwired KeepAsParts here was
+    // dead weight: perform_with_groove only honours its own keep_as_parts
+    // parameter (CutUtils.cpp:568-573), never the attribute, and a groove is
+    // a tongue interlock, not a "cut to parts".
     const Slic3r::ModelObjectCutAttributes attributes =
-        planeCutAttributes(keepMode, /*placeOnCut=*/false, /*cutAsParts=*/false);
+        planeCutAttributes(keepMode, placeUpper, placeLower, flipUpper, flipLower,
+                           /*cutAsParts=*/false);
 
     // Build Groove struct (upstream Cut::Groove)
     Slic3r::Cut::Groove groove;
@@ -343,17 +369,18 @@ int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double positi
     // Use instance 0 (single instance model)
     const int instance_idx = 0;
 
-    // Perform the groove cut (upstream perform_cut -> cut.perform_with_groove).
-    // 8b93cc5df: perform_with_groove gained groove_count/groove_gap/m_radius
-    // (upstream GLGizmoCut.cpp:2562). A single centered groove reproduces the
-    // previous single-groove behaviour (gap is unused at count==1); the
-    // radius mirrors the gizmo's m_radius = box.radius() bounding sphere
-    // (GLGizmoCut.cpp:1916).
+    // Perform the groove cut (upstream perform_cut -> cut.perform_with_groove
+    // with the multi-slot count/gap, GLGizmoCut.cpp:3635-3637). The radius
+    // mirrors the gizmo's m_radius = box.radius() bounding sphere
+    // (GLGizmoCut.cpp:1916). groove_count/groove_gap spread the slots
+    // symmetrically around the plane (CutUtils.cpp offset_x factor math).
+    const int slotCount = std::clamp(grooveCount, 1, 100);
+    const float slotGap = slotCount > 1 ? std::max(0.0f, grooveGap) : 0.0f;
     Slic3r::Cut cut(obj, instance_idx, cut_matrix, attributes);
     const float objectRadius =
         float(obj->instance_bounding_box(instance_idx).radius());
     const Slic3r::ModelObjectPtrs &new_objects = cut.perform_with_groove(
-        groove, rotation_m, /*groove_count=*/1, /*groove_gap=*/0.f,
+        groove, rotation_m, slotCount, slotGap,
         objectRadius, /*keep_as_parts=*/false);
 
     if (new_objects.empty())
@@ -1222,7 +1249,9 @@ int ProjectService::cutObjectWithConnectors(int objectIndex, int axis, double po
     // A cut plane with pins cannot merge into one part: the connector holes
     // must pair across two separate halves.
     const Slic3r::ModelObjectCutAttributes attributes =
-        planeCutAttributes(hasConnectors ? 0 : keepMode, /*placeOnCut=*/false,
+        planeCutAttributes(hasConnectors ? 0 : keepMode,
+                           /*placeUpper=*/false, /*placeLower=*/false,
+                           /*flipUpper=*/false, /*flipLower=*/false,
                            /*cutAsParts=*/false)
         | Slic3r::only_if(dowelsCount > 0, Slic3r::ModelObjectCutAttribute::CreateDowels)
         | Slic3r::only_if(keepPaint, Slic3r::ModelObjectCutAttribute::KeepPaint);
@@ -1261,11 +1290,30 @@ int ProjectService::cutObjectWithConnectors(int objectIndex, int axis, double po
 // user-rotated plane rotation. This port keeps the existing base axis
 // alignment (axis -> +Z plane normal) and pre-multiplies the Euler XYZ tilt
 // around the WORLD axes, so 0/0/0 reproduces the plain axis-aligned cut.
+// 5.2 batch B2: the legacy single placeOnCut flag now delegates to the
+// per-half implementation, marking both KEPT halves (the historical meaning).
 int ProjectService::cutObjectWithRotation(int objectIndex, int axis,
                                               double position,
                                               float rotX, float rotY, float rotZ,
                                               int keepMode, bool placeOnCut,
                                               bool cutAsParts)
+{
+  return cutObjectWithRotationPerHalf(objectIndex, axis, position,
+                                      rotX, rotY, rotZ, keepMode,
+                                      /*placeUpper=*/placeOnCut,
+                                      /*placeLower=*/placeOnCut,
+                                      /*flipUpper=*/false, /*flipLower=*/false,
+                                      cutAsParts);
+}
+
+// 5.2 batch B2: per-half After-cut flags (upstream GLGizmoCut.cpp:3604-3611).
+int ProjectService::cutObjectWithRotationPerHalf(int objectIndex, int axis,
+                                                 double position,
+                                                 float rotX, float rotY, float rotZ,
+                                                 int keepMode,
+                                                 bool placeUpper, bool placeLower,
+                                                 bool flipUpper, bool flipLower,
+                                                 bool cutAsParts)
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
@@ -1294,7 +1342,8 @@ int ProjectService::cutObjectWithRotation(int objectIndex, int axis,
         cut_matrix.translation()) * plane_rotation;
 
     const Slic3r::ModelObjectCutAttributes attributes =
-        planeCutAttributes(keepMode, placeOnCut, cutAsParts);
+        planeCutAttributes(keepMode, placeUpper, placeLower, flipUpper, flipLower,
+                           cutAsParts);
     const int instance_idx = 0;
     Slic3r::Cut cut(obj, instance_idx, cut_matrix, attributes);
     const Slic3r::ModelObjectPtrs &new_objects = cut.perform_with_plane();

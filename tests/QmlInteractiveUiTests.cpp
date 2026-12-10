@@ -240,6 +240,11 @@ private slots:
   // performCut entry gated by canPerformCut, and placed connector pins lock
   // the mode selector until cleared.
   void cutPanelUnifiedExecuteAndGating();
+  // 5.2 batches B2/B3: the After-cut two-row group (upstream defaults,
+  // real-click Flip/Place exclusivity, keep/parts gates) and the groove
+  // multi-slot rows (flap 30..120, groove angle 0..15, count 1..100, gap
+  // gated at count == 1, live C++ spacing readout). Zero QML script errors.
+  void cutPanelAfterCutAndGrooveControls();
   // Unified filament slot row menu (upstream filament action menu, batch 2):
   // SEMM gate opens Edit / Merge with / Delete, non-SEMM goes straight to
   // settings, merges remap slot data through the undoable path.
@@ -4394,6 +4399,206 @@ void QmlInteractiveUiTests::previewConflictBannerLocatesLayerAndObjects()
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
   releaseMainWindow(window);
+}
+
+// 5.2 batches B2/B3: the unified cut panel carries the upstream After-cut
+// two-row group (render_part_action_line, GLGizmoCut.cpp:3000-3013) and the
+// multi-slot groove rows (:2946-2984). Real clicks drive the Place/Flip
+// exclusivity, the keep-mode and parts gates, and the live spacing readout;
+// the VM owns every bit of logic.
+void QmlInteractiveUiTests::cutPanelAfterCutAndGrooveControls()
+{
+  const char *harness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: root
+        required property QtObject editorVm
+        property QtObject viewportMock: QtObject { property int gizmoMode: 5 }
+        width: 900; height: 640
+        PrepareCutPanels {
+            anchors.fill: parent
+            editorVm: root.editorVm
+            viewport3d: root.viewportMock
+            gizmoPanelTopOffset: 0
+        }
+    }
+  )QML";
+
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+
+  QQmlComponent comp(engine_);
+  comp.setData(QByteArray(harness), QUrl(QStringLiteral("qrc:/qml/OWzx/panels/prepare/CutPanelHarness.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  QQuickWindow win;
+  win.resize(900, 640);
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"editorVm", QVariant::fromValue<QObject *>(&editor)}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  auto *page = qobject_cast<QQuickItem *>(obj.get());
+  QVERIFY(page != nullptr);
+  page->setParentItem(win.contentItem());
+  obj->setParent(&win);
+  obj.release();
+  win.show();
+  QTest::qWaitForWindowExposed(&win);
+  QCoreApplication::processEvents();
+  for (int pump = 0; pump < 8; ++pump) {
+    (void)win.grabWindow();
+    QCoreApplication::processEvents();
+    QTest::qWait(50);
+  }
+
+  QmlScriptErrorCapture scriptErrors;
+  const auto allItems = [&]() {
+    QList<QQuickItem *> out;
+    const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+      out.append(item);
+      for (QQuickItem *child : item->childItems())
+        walk(child);
+    };
+    walk(page);
+    return out;
+  };
+  const auto findButton = [&](const QString &text) -> QQuickItem * {
+    for (QQuickItem *it : allItems())
+      if (it->isVisible() && it->property("text").toString() == text
+          && std::strstr(it->metaObject()->className(), "Button") != nullptr)
+        return it;
+    return nullptr;
+  };
+  const auto findCheckBoxes = [&](const QString &text) {
+    QList<QQuickItem *> out;
+    for (QQuickItem *it : allItems())
+      if (it->isVisible() && it->property("text").toString() == text
+          && std::strstr(it->metaObject()->className(), "heckBox") != nullptr)
+        out.append(it);
+    return out;
+  };
+  const auto clickCenter = [&](QQuickItem *item) {
+    const QPointF c = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+    QTest::mouseClick(&win, Qt::LeftButton, Qt::NoModifier, c.toPoint());
+    QCoreApplication::processEvents();
+    QTest::qWait(60);
+  };
+
+  // ── After-cut group defaults (D2, GLGizmoCut.hpp:128-131): upper Place on
+  // cut checked, everything else unchecked. Declaration order puts the upper
+  // row first.
+  const QList<QQuickItem *> placeBoxes = findCheckBoxes(QStringLiteral("切割面放置"));
+  const QList<QQuickItem *> flipBoxes = findCheckBoxes(QStringLiteral("翻转"));
+  QCOMPARE(placeBoxes.size(), 2);
+  QCOMPARE(flipBoxes.size(), 2);
+  QVERIFY(placeBoxes.at(0)->property("checked").toBool());
+  QVERIFY(!placeBoxes.at(1)->property("checked").toBool());
+  QVERIFY(!flipBoxes.at(0)->property("checked").toBool());
+  QVERIFY(!flipBoxes.at(1)->property("checked").toBool());
+
+  // Real click on Flip Upper: the same-half Place on cut unchecks
+  // (upstream render_part_action_line exclusivity, GLGizmoCut.cpp:3011-3013).
+  clickCenter(flipBoxes.at(0));
+  QVERIFY(editor.cutFlipUpper());
+  QVERIFY(!editor.cutPlaceOnCutUpper());
+  QVERIFY(!flipBoxes.at(0)->property("checked").toBool() == false);
+  QVERIFY(flipBoxes.at(0)->property("checked").toBool());
+  QVERIFY(!placeBoxes.at(0)->property("checked").toBool());
+  QVERIFY(!editor.cutFlipLower() && !editor.cutPlaceOnCutLower());
+
+  // Keep-mode gate: keeping only the lower half disables the upper row
+  // (disabled_begin(!keep_part ...)) while the lower row stays live.
+  QQuickItem *keepLower = findButton(QStringLiteral("保留下半"));
+  QVERIFY2(keepLower != nullptr, "keep chips must be visible");
+  clickCenter(keepLower);
+  QCOMPARE(editor.cutKeepMode(), 2);
+  QVERIFY(!editor.cutUpperActionEnabled());
+  QVERIFY(editor.cutLowerActionEnabled());
+  QVERIFY(!flipBoxes.at(0)->isEnabled());
+  QVERIFY(flipBoxes.at(1)->isEnabled());
+  QQuickItem *keepAll = findButton(QStringLiteral("全部保留"));
+  clickCenter(keepAll);
+  QCOMPARE(editor.cutKeepMode(), 0);
+  QVERIFY(editor.cutUpperActionEnabled() && editor.cutLowerActionEnabled());
+
+  // Parts mode disables both rows (GLGizmoCut.cpp:2961-2965 drops the flags).
+  const QList<QQuickItem *> partsBoxes = findCheckBoxes(QStringLiteral("切割为零件"));
+  QVERIFY2(partsBoxes.size() == 1, "cut-to-parts checkbox must be visible");
+  QQuickItem *toParts = partsBoxes.front();
+  clickCenter(toParts);
+  QVERIFY(editor.cutToParts());
+  QVERIFY(!editor.cutUpperActionEnabled() && !editor.cutLowerActionEnabled());
+  QVERIFY(!editor.cutFlipUpper());
+  clickCenter(toParts); // off again: rows re-enable, flags stay cleared
+  QVERIFY(!editor.cutToParts());
+  QVERIFY(editor.cutUpperActionEnabled() && editor.cutLowerActionEnabled());
+
+  // ── Groove mode rows (GLGizmoCut.cpp:2946-2984). Flap angle 30..120,
+  // groove angle 0..15, count 1..100, gap gated at count == 1.
+  QQuickItem *grooveChip = findButton(QStringLiteral("舌槽模式"));
+  QVERIFY2(grooveChip != nullptr, "groove mode chip must be visible");
+  clickCenter(grooveChip);
+  QCOMPARE(editor.cutMode(), 1);
+  const auto visibleTexts = [&]() {
+    QStringList texts;
+    for (QQuickItem *it : allItems())
+      if (it->isVisible() && std::strstr(it->metaObject()->className(), "Text") != nullptr)
+        texts << it->property("text").toString();
+    return texts;
+  };
+  const QString grooveTexts = visibleTexts().join(QLatin1Char(' '));
+  QVERIFY2(grooveTexts.contains(QStringLiteral("翼角")), "flap angle row must show");
+  QVERIFY2(grooveTexts.contains(QStringLiteral("槽角")), "groove angle row must show");
+  QVERIFY2(grooveTexts.contains(QStringLiteral("槽数")), "count row must show");
+  QVERIFY2(grooveTexts.contains(QStringLiteral("间距")), "gap row must show");
+  QVERIFY2(grooveTexts.contains(QStringLiteral("中心距")), "spacing readout must show");
+
+  // The flap spinbox clamps to the upstream 30..120 window, the groove-angle
+  // spinbox to 0..15, and the count spinbox to 1..100.
+  int flapFrom = -1, flapTo = -1, angleFrom = -1, angleTo = -1, countFrom = -1, countTo = -1;
+  for (QQuickItem *it : allItems())
+  {
+    if (!it->isVisible() || std::strstr(it->metaObject()->className(), "SpinBox") == nullptr)
+      continue;
+    const int from = it->property("from").toInt();
+    const int to = it->property("to").toInt();
+    if (from == 30 && to == 120) { flapFrom = from; flapTo = to; }
+    else if (from == 0 && to == 15) { angleFrom = from; angleTo = to; }
+    else if (from == 1 && to == 100) { countFrom = from; countTo = to; }
+  }
+  QCOMPARE(flapFrom, 30);
+  QCOMPARE(flapTo, 120);
+  QCOMPARE(angleFrom, 0);
+  QCOMPARE(angleTo, 15);
+  QCOMPARE(countFrom, 1);
+  QCOMPARE(countTo, 100);
+
+  // Gap spinbox: disabled at count == 1, enabled at count == 3; the spacing
+  // readout tracks the C++ value live.
+  auto *gapSpin = qobject_cast<QQuickItem *>(
+      win.findChild<QObject *>(QStringLiteral("cutGrooveGapSpin")));
+  auto *spacingText = qobject_cast<QQuickItem *>(
+      win.findChild<QObject *>(QStringLiteral("cutGrooveSpacingText")));
+  QVERIFY2(gapSpin != nullptr && spacingText != nullptr,
+           "the gap spinbox and spacing readout must carry objectNames");
+  editor.setGrooveDepth(2.0f);
+  editor.setGrooveWidth(2.0f);
+  QVERIFY(!gapSpin->isEnabled());
+  editor.setCutGrooveCount(3);
+  QVERIFY(gapSpin->isEnabled());
+  editor.setCutGrooveGap(5.0);
+  const QString expectedSpacing =
+      QStringLiteral("%1 mm").arg(editor.cutGrooveSpacing(), 0, 'f', 2);
+  QCOMPARE(spacingText->property("text").toString(), expectedSpacing);
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
 }
 
 int main(int argc, char *argv[])
