@@ -381,6 +381,7 @@ public:
   /// Internal bridge keeping the PartPlate domain validity flag in sync with
   /// SliceService's per-plate result store (not exposed to QML).
   void setPlateSliceResultValid(int plateIndex, bool valid);
+  void setPlateToolpathOutside(int plateIndex, bool outside);
   void setAllSliceResultsValid(bool valid);
 
   // v3.2 Phase 31 (FMAP-03, Manual mode) + v4.5 Phase 107 (FMAP-02): per-plate

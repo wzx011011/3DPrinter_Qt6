@@ -80,6 +80,32 @@ void EditorViewModel::invalidateAllSliceResults()
     sliceService_->clearResults();
 }
 
+void EditorViewModel::invalidateSliceResultsForConfigChange(int targetPlateIndex)
+{
+  if (targetPlateIndex >= 0)
+  {
+    invalidateSliceResultsForPlate(targetPlateIndex);
+    return;
+  }
+
+  m_previewReusedPreviousGcode = false;
+  QSet<int> knownPlates = m_slicedPlateIndices;
+  if (sliceService_ && sliceService_->resultPlateIndex() >= 0)
+    knownPlates.insert(sliceService_->resultPlateIndex());
+  if (m_sliceResultPlateIndex >= 0)
+    knownPlates.insert(m_sliceResultPlateIndex);
+  for (int plateIndex : knownPlates)
+  {
+    if (plateIndex >= 0)
+      m_stalePlateIndices.insert(plateIndex);
+  }
+  m_slicedPlateIndices.clear();
+  m_failedPlateIndices.clear();
+  m_sliceResultPlateIndex = -1;
+  if (sliceService_)
+    sliceService_->invalidateResultsPreservePrints(-1);
+}
+
 QVariantMap EditorViewModel::arrangeWipeTowerContext() const
 {
   // Review P1-5: wipe-tower arrange obstacle parameters from the GLOBAL
@@ -1164,9 +1190,9 @@ void EditorViewModel::undo()
     else
       syncSceneRenderStoreTransforms();
     // v5.16 (CIRC-01): upstream invalidates slicing on any undo (TakeSnapshot
-    // restore marks plates dirty). The command writes service state directly,
-    // so the invalidation must happen here, not inside the command.
-    invalidateAllSliceResults();
+    // restore marks plates dirty) while keeping persistent Print slots so
+    // Print::apply can incrementally diff unchanged objects.
+    invalidateSliceResultsForConfigChange(-1);
   }
 }
 
@@ -1180,7 +1206,7 @@ void EditorViewModel::redo()
       rebuildAndNotify();
     else
       syncSceneRenderStoreTransforms();
-    invalidateAllSliceResults();
+    invalidateSliceResultsForConfigChange(-1);
   }
 }
 
@@ -1441,6 +1467,18 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
       m_pendingPreviewAfterSlice = false;
       emit previewRequested();
     } });
+  connect(sliceService_, &SliceService::plateSliceFailed, this,
+          [this](int failedPlateIndex, const QString &errorText)
+          {
+            if (failedPlateIndex >= 0 && !m_failedPlateIndices.contains(failedPlateIndex)) {
+              m_failedPlateIndices.insert(failedPlateIndex);
+              emit plateChanged();
+            }
+            if (!errorText.isEmpty()) {
+              statusText_ = errorText;
+              emit workspaceStatusChanged();
+            }
+          });
   connect(sliceService_, &SliceService::sliceAllCompleted, this,
           [this](int succeededCount, int failedCount)
           {

@@ -655,6 +655,9 @@ signals:
   void firmwareRetractionConflict();
   void stateChanged();
   void sliceAffectingConfigChanged();
+  /// Emitted for plate- or object/volume-scoped edits whose effect is confined
+  /// to a single plate so unaffected plates keep their slice/preview results.
+  void plateSliceAffectingConfigChanged(int plateIndex);
   void pendingUnsavedChangesRequested();
   void pendingActionApplied(const QString &action, const QString &target);
   void pendingActionCleared();

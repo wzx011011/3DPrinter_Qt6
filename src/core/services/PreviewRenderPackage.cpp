@@ -3022,6 +3022,29 @@ PlatePreviewCache::LookupResult PlatePreviewCache::find(const QString &pathKey)
   return res;
 }
 
+bool PlatePreviewCache::contains(const QString &pathKey) const
+{
+  const QString key = normalizePathKey(pathKey);
+  if (key.isEmpty())
+    return false;
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = byPath_.constFind(key);
+  if (it == byPath_.constEnd())
+    return false;
+  const Entry &existing = *it.value();
+  if (!existing.package)
+    return false;
+  if (existing.sourceFileSize >= 0)
+  {
+    const QFileInfo fi(pathKey);
+    if (!fi.exists()
+        || fi.size() != existing.sourceFileSize
+        || fi.lastModified().toMSecsSinceEpoch() != existing.sourceFileMtimeMs)
+      return false;
+  }
+  return true;
+}
+
 void PlatePreviewCache::attachSourceIndex(const QString &pathKey,
                                           std::shared_ptr<const PreviewSourceIndex> sourceIndex)
 {

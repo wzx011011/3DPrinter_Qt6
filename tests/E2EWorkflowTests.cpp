@@ -179,6 +179,10 @@ private slots:
   // persistent slice signature, persist 1-based extruders, and survive reslice.
   void multiPlateSliceUsesPlateOriginAndFiltersInstances();
   void previewCustomGcodeTickReslicePersistsAndUsesOneBasedExtruder();
+  // Core batch 1B: config edits preserve persistent Slic3r::Print slots for
+  // incremental Print::apply reuse, plate-scoped edits keep sibling plates valid,
+  // multi-object layer counts are not multiplied by N, and toolpathOutside gates readiness.
+  void incrementalSliceReuseAndScopedInvalidationAndMultiObjectLayerCount();
 
 private:
   bool hasLibslic3r() const;
@@ -276,18 +280,15 @@ void E2EWorkflowTests::applyMinimalPrinterConfig(SliceService &slice, ProjectSer
 
 bool E2EWorkflowTests::ensureModelOnBed(ProjectService &project) const
 {
-  // Position every object's instance directly inside the 220x220 test bed
-  // (Qt x/y/z maps to the slic3r instance offset (x, z, y), so (110, 0, 110)
-  // writes slic3r offset (110, 110, 0) — the import position, bed-centered).
-  // The previous implementation ran a whole-model arrangeObjects() here, but
-  // arrange now re-nests every instance onto bed 0 and recycles the emptied
-  // trailing plates (rebuildPlatesAfterArrangement), which destroyed the
-  // multi-plate fixtures these tests build via clonePlate(). Direct
-  // positioning leaves plate membership untouched while keeping the objects
-  // inside the printable area for the slice gate.
+  // Position every object's instance directly inside its own plate's 220x220
+  // test bed. ProjectService::setObjectPosition(x, y, z) maps GL (x, y, z)
+  // to slic3r (x, -z, y), so bed-local (110, 110) on plate P is GL
+  // (origin.x + 110, 0, -(origin.y + 110)).
   for (int i = 0; i < project.modelCount(); ++i)
   {
-    if (!project.setObjectPosition(i, 110.0f, 0.0f, 110.0f))
+    const int plateIdx = std::max(0, project.plateIndexForObject(i));
+    const Slic3r::Vec3d origin = project.plateOrigin(plateIdx);
+    if (!project.setObjectPosition(i, float(origin.x() + 110.0), 0.0f, -float(origin.y() + 110.0)))
       return false;
   }
   return true;
@@ -3316,6 +3317,115 @@ void E2EWorkflowTests::previewCustomGcodeTickReslicePersistsAndUsesOneBasedExtru
   const QString finalGcodePath = slice.plateOutputPath(0);
   if (!pauseGcodePath.isEmpty()) QFile::remove(pauseGcodePath);
   if (!finalGcodePath.isEmpty()) QFile::remove(finalGcodePath);
+}
+
+void E2EWorkflowTests::incrementalSliceReuseAndScopedInvalidationAndMultiObjectLayerCount()
+{
+  const QString envProblem = sliceEnvironmentProblem();
+  if (!envProblem.isEmpty()) {
+    noteEnvironmentSkip(QStringLiteral("incrementalSliceReuseAndScopedInvalidationAndMultiObjectLayerCount"), envProblem);
+    QSKIP(qPrintable(envProblem));
+  }
+
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+
+  QVERIFY(project.loadFile(kStlPath));
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(loadSpy.isValid());
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY(loadSpy.takeFirst().at(0).toBool());
+
+  applyMinimalPrinterConfig(slice, project);
+  QVERIFY(project.setObjectPosition(0, 80.0f, 0.0f, -110.0f));
+  QVERIFY(project.clonePlate(0));
+  QCOMPARE(project.plateCount(), 2);
+
+  // Slice Plate 0 and Plate 1.
+  for (int p = 0; p < 2; ++p) {
+    QVERIFY(project.setCurrentPlateIndex(p));
+    QSignalSpy fin(&slice, &SliceService::sliceFinished);
+    QSignalSpy fail(&slice, &SliceService::sliceFailed);
+    slice.startSlice(QStringLiteral("inc_reuse_p%1").arg(p));
+    QTRY_VERIFY_WITH_TIMEOUT(fin.count() > 0 || fail.count() > 0, 120000);
+    E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("seed plate %1").arg(p), fin, fail);
+  }
+  const int singleObjLayers = slice.plateLayerCount(0);
+  QVERIFY2(singleObjLayers >= 5, "single object plate must report valid layer count");
+  QCOMPARE(slice.persistentSliceCount(), 2);
+  QCOMPARE(slice.persistentSliceRebuildCount(), 2);
+  QCOMPARE(slice.persistentSliceReuseCount(), 0);
+  const QString p0Out1 = slice.plateOutputPath(0);
+  const QString p1Out1 = slice.plateOutputPath(1);
+  QVERIFY(slice.hasCachedPreviewPackage(p1Out1));
+
+  // Plate-scoped config change on Plate 0 must NOT invalidate Plate 1 and must
+  // preserve both persistent Slic3r::Print slots.
+  editor.invalidateSliceResultsForConfigChange(0);
+  QVERIFY(!slice.hasPlateResult(0));
+  QVERIFY2(slice.hasPlateResult(1),
+           "plate-0 scoped config change must keep plate 1 result valid");
+  QVERIFY2(slice.hasCachedPreviewPackage(p1Out1),
+           "plate-0 scoped config change must keep plate 1 preview cache hot");
+  QCOMPARE(slice.persistentSliceCount(), 2);
+
+  // Global config change invalidates all plate results while preserving both
+  // persistent Slic3r::Print slots so reslicing reuses Print::apply incrementally.
+  editor.invalidateSliceResultsForConfigChange(-1);
+  QVERIFY(!slice.hasPlateResult(0));
+  QVERIFY(!slice.hasPlateResult(1));
+  QCOMPARE(slice.persistentSliceCount(), 2);
+
+  // Re-slice Plate 0 with a slightly modified config -> persistent Print MUST be reused.
+  QVERIFY(project.setCurrentPlateIndex(0));
+  {
+    QHash<QString, QVariant> cfg;
+    cfg.insert(QStringLiteral("printable_height"), 250.0);
+    cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+    cfg.insert(QStringLiteral("wall_loops"), 3);
+    slice.setMergedPresetConfig(cfg);
+  }
+  {
+    QSignalSpy fin(&slice, &SliceService::sliceFinished);
+    QSignalSpy fail(&slice, &SliceService::sliceFailed);
+    slice.startSlice(QStringLiteral("inc_reuse_after_cfg"));
+    QTRY_VERIFY_WITH_TIMEOUT(fin.count() > 0 || fail.count() > 0, 120000);
+    E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("incremental reslice after config edit"), fin, fail);
+  }
+  QCOMPARE(slice.persistentSliceReuseCount(), 1);
+  QCOMPARE(slice.persistentSliceRebuildCount(), 2);
+  const QString p0Out2 = slice.plateOutputPath(0);
+
+  // Toolpath-outside domain readiness gate: setting toolpathOutside flips
+  // isAllSliceResultsReadyForPrint() false even while the slice is valid.
+  QVERIFY(project.setCurrentPlateIndex(1));
+  project.setPlateSliceResultValid(1, true);
+  QVERIFY(project.isAllSliceResultsReadyForPrint());
+  project.setPlateToolpathOutside(0, true);
+  QVERIFY(!project.isAllSliceResultsReadyForPrint());
+  project.setPlateToolpathOutside(0, false);
+  QVERIFY(project.isAllSliceResultsReadyForPrint());
+  QVERIFY(project.setCurrentPlateIndex(0));
+
+  // Multi-object layer count accuracy: add a second object on Plate 0 -> layer count
+  // must equal singleObjLayers (NOT 2 * singleObjLayers).
+  const int dupIdx = project.duplicateObject(0);
+  QVERIFY(dupIdx >= 0);
+  project.setObjectPlateForIndex(dupIdx, 0);
+  QVERIFY(project.setObjectPosition(dupIdx, 150.0f, 0.0f, -110.0f));
+  {
+    QSignalSpy fin(&slice, &SliceService::sliceFinished);
+    QSignalSpy fail(&slice, &SliceService::sliceFailed);
+    slice.startSlice(QStringLiteral("multi_obj_layer_count"));
+    QTRY_VERIFY_WITH_TIMEOUT(fin.count() > 0 || fail.count() > 0, 120000);
+    E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("two-object plate slice"), fin, fail);
+  }
+  QCOMPARE(slice.plateLayerCount(0), singleObjLayers);
+  const QString p0Out3 = slice.plateOutputPath(0);
+
+  for (const QString &p : {p0Out1, p1Out1, p0Out2, p0Out3})
+    if (!p.isEmpty()) QFile::remove(p);
 }
 
 QTEST_MAIN(E2EWorkflowTests)

@@ -356,6 +356,46 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
   if (inputs.plateDynamicConfig && !inputs.plateDynamicConfig->empty())
     config.apply(*inputs.plateDynamicConfig);
 
+  // Per-plate filament mapping (upstream Plater.cpp:11431-11440): concrete
+  // per-plate filament_map_mode and authored filament_map override global
+  // defaults while clamping each entry into [1, extruderCount].
+  {
+    int extruderCount = 1;
+    if (const auto *nozzleDiameter =
+            config.option<Slic3r::ConfigOptionFloats>("nozzle_diameter", false))
+      extruderCount = std::max(1, int(nozzleDiameter->size()));
+
+    if (inputs.plateFilamentMapMode >= int(Slic3r::fmmAutoForFlush)
+        && inputs.plateFilamentMapMode < int(Slic3r::fmmDefault))
+    {
+      config.set_key_value(
+          "filament_map_mode",
+          new Slic3r::ConfigOptionEnum<Slic3r::FilamentMapMode>(
+              static_cast<Slic3r::FilamentMapMode>(inputs.plateFilamentMapMode)));
+    }
+    if (!inputs.plateFilamentMaps.empty())
+    {
+      std::vector<int> plateMap = inputs.plateFilamentMaps;
+      const int slotCount = !inputs.filamentSlotValues.isEmpty()
+          ? int(inputs.filamentSlotValues.size())
+          : int(plateMap.size());
+      if (int(plateMap.size()) < slotCount)
+      {
+        const int prevSize = int(plateMap.size());
+        plateMap.resize(size_t(slotCount), 1);
+        for (int i = prevSize; i < slotCount; ++i)
+          plateMap[size_t(i)] = std::min(i + 1, extruderCount);
+      }
+      else if (int(plateMap.size()) > slotCount && slotCount > 0)
+      {
+        plateMap.resize(size_t(slotCount));
+      }
+      for (int &entry : plateMap)
+        entry = std::clamp(entry, 1, extruderCount);
+      config.set_key_value("filament_map", new Slic3r::ConfigOptionInts(plateMap));
+    }
+  }
+
   // BT-DEFAULT-01: upstream PartPlate::set_bed_type(btDefault) ERASES the
   // plate key (PartPlate.cpp:314-317) and PartPlate::get_bed_type treats
   // btDefault as "unset" (falls back to the project/preset default btPC,

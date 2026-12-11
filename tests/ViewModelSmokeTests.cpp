@@ -1281,18 +1281,39 @@ void ViewModelSmokeTests::editorPreviewSwitchReusesValidPreviousGcodeAndInvalida
   QVERIFY2(!previousGcode.isEmpty(), "the seeded plate result should expose its G-code path");
   QVERIFY2(QFileInfo::exists(previousGcode), "the seeded G-code file should exist");
 
-  // Valid preview switch -> previous-G-code reuse, not a reslice.
+  // Valid preview switch with hot LRU cache -> instant switch without
+  // evicting the cached PreviewRenderPackage or re-parsing G-code from disk.
   QSignalSpy previewSpy(&editor, &EditorViewModel::previewRequested);
   QVERIFY(previewSpy.isValid());
+  QVERIFY2(slice.hasCachedPreviewPackage(previousGcode),
+           "live slice must populate the hot preview LRU cache");
   editor.switchToPreview();
-  QVERIFY2(slice.slicing(), "a valid preview entry should parse the previous G-code off-thread");
+  QVERIFY2(!slice.slicing(),
+           "hot preview cache hit must switch immediately without re-parsing G-code");
+  QVERIFY2(editor.previewReusedPreviousGcode(),
+           "a valid preview entry must flag the previous-G-code reuse");
+  QVERIFY2(!editor.pendingPreviewAfterSlice(),
+           "hot preview cache hit completes synchronously");
+  QCOMPARE(previewSpy.count(), 1);
+  QVERIFY2(slice.hasCachedPreviewPackage(previousGcode),
+           "switchToPreview must NOT evict the hot preview LRU cache");
+
+  // Evict the LRU cache (cold cache, simulating multi-plate LRU pressure) ->
+  // falls back to off-thread loadGCodeFromPrevious without reslicing.
+  slice.setPreviewCacheMaxEntries(1);
+  slice.cachePreviewPackage(QStringLiteral("__evict_probe__"), 999,
+                            std::make_shared<OWzx::PreviewRenderPackage>());
+  slice.setPreviewCacheMaxEntries(OWzx::PlatePreviewCache::kDefaultMaxEntries);
+  QVERIFY(!slice.hasCachedPreviewPackage(previousGcode));
+  editor.switchToPreview();
+  QVERIFY2(slice.slicing(), "cold cache valid preview entry should parse the previous G-code off-thread");
   QVERIFY2(editor.previewReusedPreviousGcode(),
            "a valid preview entry must flag the previous-G-code reuse");
   QVERIFY2(editor.pendingPreviewAfterSlice(),
-           "a valid preview entry must arm the pending switch");
-  QVERIFY2(previewSpy.count() == 0, "the page switch must wait for the reuse parse");
+           "cold cache valid preview entry must arm the pending switch");
+  QCOMPARE(previewSpy.count(), 1);
 
-  QTRY_VERIFY_WITH_TIMEOUT(previewSpy.count() > 0, 60000);
+  QTRY_VERIFY_WITH_TIMEOUT(previewSpy.count() >= 2, 60000);
   QVERIFY2(!slice.slicing(), "the reuse parse should have completed");
   QVERIFY2(!editor.pendingPreviewAfterSlice(), "the pending flag must clear after the switch");
   QVERIFY2(editor.canPreview(), "the reused result should stay previewable");

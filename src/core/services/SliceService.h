@@ -150,12 +150,18 @@ struct PlateSliceArtifacts {
 
 struct PlateSliceResult {
   QString estimatedTimeLabel;
+  QString stealthTimeLabel;
   QString resultWeightLabel;
   QString resultFilamentLabel;
   QString resultCostLabel;
   QString outputPath;
   int resultLayerCount = 0;
   double totalFilamentMm = 0.0;
+  double wipeTowerWeightG = 0.0;
+  double flushWeightG = 0.0;
+  int totalToolchanges = 0;
+  QVector<double> perExtruderLengthMm;
+  QVector<double> perExtruderWeightG;
   int source = 0;
   std::shared_ptr<const PlateSliceArtifacts> artifacts;
 };
@@ -367,6 +373,8 @@ public:
   Q_INVOKABLE QString plateOutputPath(int plateIndex) const;
   Q_INVOKABLE int plateResultSource(int plateIndex) const;
   Q_INVOKABLE bool activatePlateResult(int plateIndex);
+  QString plateExtruderLengthLabel(int plateIndex, int extruderId) const;
+  QString plateExtruderWeightLabel(int plateIndex, int extruderId) const;
 
   Q_INVOKABLE void startSlice(const QString &projectName);
   Q_INVOKABLE void startSlicePlate(int plateIndex);
@@ -388,6 +396,10 @@ public:
   Q_INVOKABLE bool exportPlateGCodeToPath(int plateIndex, const QString &targetPath);
   Q_INVOKABLE bool exportAllPlateGCodeToDirectory(const QString &directoryPath, const QString &baseName = QString());
   Q_INVOKABLE void clearResults();
+  /// Invalidate slice results and preview cache for one plate (targetPlateIndex >= 0)
+  /// or all plates (targetPlateIndex < 0) while preserving persistent Slic3r::Print
+  /// instances so Print::apply can reuse unchanged engine steps on reslice.
+  Q_INVOKABLE void invalidateResultsPreservePrints(int targetPlateIndex = -1);
 
   /// P4 (step profile): per-step wall-clock timeline of the most recent
   /// slice activation, delivered out of the worker through the same
@@ -426,6 +438,7 @@ public:
   quint64 currentResultId() const { return processorResultId_; }
   OWzx::PlatePreviewCache::LookupResult cachedPreviewPackage(
       const QString &gcodePath, quint64 *resultId = nullptr);
+  bool hasCachedPreviewPackage(const QString &gcodePath) const;
   void cachePreviewPackage(const QString &gcodePath,
                            int plateResultKey,
                            std::shared_ptr<const OWzx::PreviewRenderPackage> package);
@@ -505,6 +518,7 @@ signals:
   void sliceResultCleared();
   void sliceFinished(const QString &estimatedTime);
   void plateSliceCompleted(int plateIndex, const QString &gcodePath);
+  void plateSliceFailed(int plateIndex, const QString &message);
   void sliceAllCompleted(int succeededCount, int failedCount);
   /// Phase 100 (WTREAD-01): delivers the captured-by-value wipe-tower geometry
   /// to the GUI thread. Emitted on the success branch of the sliceFinished

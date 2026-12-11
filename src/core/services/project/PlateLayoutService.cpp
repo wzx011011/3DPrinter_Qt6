@@ -420,6 +420,13 @@ void ProjectService::setPlateSliceResultValid(int plateIndex, bool valid)
   if (p) p->setSliceResultValid(valid);
 }
 
+void ProjectService::setPlateToolpathOutside(int plateIndex, bool outside)
+{
+  if (!m_plateList) return;
+  OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  if (p) p->setToolpathOutside(outside);
+}
+
 void ProjectService::setAllSliceResultsValid(bool valid)
 {
   if (!m_plateList) return;
@@ -443,6 +450,19 @@ bool ProjectService::setPlateFilamentMap(int plateIndex, int mode, const QList<i
   std::vector<int> vmaps(maps.begin(), maps.end());
   p->setFilamentMapMode(mode);
   p->setFilamentMaps(vmaps);
+  // Mirror upstream PartPlate::set_filament_map_mode/maps (PartPlate.cpp:5790-5816)
+  // into the plate's DynamicPrintConfig so slicing and persistence see the same truth.
+  if (p->filamentMapMode() == OWzx::FilamentMapMode::fmmDefault)
+    p->config().erase("filament_map_mode");
+  else
+    p->config().set_key_value(
+        "filament_map_mode",
+        new Slic3r::ConfigOptionEnum<Slic3r::FilamentMapMode>(
+            static_cast<Slic3r::FilamentMapMode>(int(p->filamentMapMode()))));
+  if (vmaps.empty())
+    p->config().erase("filament_map");
+  else
+    p->config().set_key_value("filament_map", new Slic3r::ConfigOptionInts(vmaps));
   emit projectChanged();
   return true;
 }

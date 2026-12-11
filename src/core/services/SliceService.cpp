@@ -78,11 +78,17 @@ struct SlicePlateJobOutput
   QString errorText;
   bool cancelled = false;
   QString estimatedTimeLabel;
+  QString stealthTimeLabel;
   QString resultWeightLabel;
   QString resultFilamentLabel;
   QString resultCostLabel;
   QString validationWarningText;
   int layerCount = 0;
+  double wipeTowerWeightG = 0.0;
+  double flushWeightG = 0.0;
+  int totalToolchanges = 0;
+  QVector<double> perExtruderLengthMm;
+  QVector<double> perExtruderWeightG;
   PlateSliceArtifacts artifacts;
   std::shared_ptr<std::vector<SliceStepTiming>> stepTimeline;
   std::shared_ptr<PersistentSlice> persistentSlot;
@@ -183,6 +189,7 @@ SlicePlateJobOutput executePlateSliceJob(
     if (job.targetPlateIndex >= 0)
       print.set_plate_index(job.targetPlateIndex);
     print.set_plate_origin(job.plateOrigin);
+    print.is_BBL_printer() = job.configInputs.isBblPrinter;
     if (modelForSlicePtr)
       modelForSlicePtr->curr_plate_index = job.targetPlateIndex >= 0 ? job.targetPlateIndex : 0;
 
@@ -339,10 +346,16 @@ SlicePlateJobOutput executePlateSliceJob(
     const OWzx::SliceResultSummary summary =
         OWzx::SliceArtifactExtractor::extractResultSummary(print, *processorResult);
     out.estimatedTimeLabel = summary.estimatedTimeLabel;
+    out.stealthTimeLabel = summary.stealthTimeLabel;
     out.resultWeightLabel = summary.resultWeightLabel;
     out.resultFilamentLabel = summary.resultFilamentLabel;
     out.resultCostLabel = summary.resultCostLabel;
     out.layerCount = summary.layerCount;
+    out.wipeTowerWeightG = summary.wipeTowerWeightG;
+    out.flushWeightG = summary.flushWeightG;
+    out.totalToolchanges = summary.totalToolchanges;
+    out.perExtruderLengthMm = summary.perExtruderLengthMm;
+    out.perExtruderWeightG = summary.perExtruderWeightG;
     const int targetPlateIndex = job.targetPlateIndex;
     out.artifacts.wipeTower =
         OWzx::SliceArtifactExtractor::extractWipeTowerGeometry(print, targetPlateIndex);
@@ -606,6 +619,43 @@ void SliceService::clearResults()
   emit sliceStateChanged();
 }
 
+void SliceService::invalidateResultsPreservePrints(int targetPlateIndex)
+{
+  if (targetPlateIndex >= 0)
+  {
+    if (slicing_ && activeTargetPlateIndex_ == targetPlateIndex && activeCancelFlag_)
+    {
+      activeCancelFlag_->store(true);
+      cancelAllActivePrints();
+      ++sliceGeneration_;
+    }
+    removePlateResult(targetPlateIndex);
+    return;
+  }
+
+  const bool wasSlicing = slicing_;
+  if (wasSlicing && activeCancelFlag_)
+  {
+    activeCancelFlag_->store(true);
+    cancelAllActivePrints();
+  }
+
+  clearStoredResult();
+  activeTargetPlateIndex_ = -1;
+  activeTargetResultKey_ = -1;
+  plateResults_.clear();
+  plateStepTimelines_.clear();
+  previewCache_.clear();
+  ++sliceGeneration_;
+  // Preserve persistentSlices_ so Print::apply diffs the new config against
+  // each plate's existing Slic3r::Print and reuses unchanged engine steps.
+  setAllDomainResultsValid(false);
+  emit resultChanged();
+  emit sliceResultCleared();
+  emit stateChanged();
+  emit sliceStateChanged();
+}
+
 void SliceService::setMergedPresetConfig(const QHash<QString, QVariant> &config)
 {
   mergedPresetConfig_ = config;
@@ -779,6 +829,13 @@ void SliceService::startSlice(const QString &projectName)
   configInputs.filamentSlotNames = filamentSlotNames_;
   configInputs.filamentSlotValues = filamentSlotValues_;
   configInputs.filamentSlotColours = filamentSlotColours_;
+  {
+    const QString vendor = mergedPresetConfig_.value(QStringLiteral("printer_settings_id")).toString()
+        + QLatin1Char(' ')
+        + mergedPresetConfig_.value(QStringLiteral("printer_model")).toString();
+    configInputs.isBblPrinter = vendor.contains(QLatin1String("Bambu Lab"), Qt::CaseInsensitive)
+        || vendor.contains(QLatin1String("BBL"), Qt::CaseInsensitive);
+  }
   if (projectService_)
   {
     const int plateIdx = targetPlateIndex >= 0 ? targetPlateIndex : projectService_->currentPlateIndex();
@@ -789,6 +846,9 @@ void SliceService::startSlice(const QString &projectName)
         if (!plateCfg->empty())
           configInputs.plateDynamicConfig = *plateCfg;
       }
+      configInputs.plateFilamentMapMode = projectService_->plateFilamentMapMode(plateIdx);
+      const QList<int> plateMaps = projectService_->plateFilamentMaps(plateIdx);
+      configInputs.plateFilamentMaps.assign(plateMaps.begin(), plateMaps.end());
     }
   }
 
@@ -988,18 +1048,29 @@ void SliceService::startSlice(const QString &projectName)
               {
                 PlateSliceResult pr;
                 pr.estimatedTimeLabel = out.estimatedTimeLabel;
+                pr.stealthTimeLabel = out.stealthTimeLabel;
                 pr.resultWeightLabel = out.resultWeightLabel;
                 pr.resultFilamentLabel = out.resultFilamentLabel;
                 pr.resultCostLabel = out.resultCostLabel;
                 pr.outputPath = out.outputPath;
                 pr.resultLayerCount = out.layerCount;
                 pr.totalFilamentMm = receiver->resultTotalFilamentMm();
+                pr.wipeTowerWeightG = out.wipeTowerWeightG;
+                pr.flushWeightG = out.flushWeightG;
+                pr.totalToolchanges = out.totalToolchanges;
+                pr.perExtruderLengthMm = out.perExtruderLengthMm;
+                pr.perExtruderWeightG = out.perExtruderWeightG;
                 pr.source = int(ResultSource::ModelSlice);
                 pr.artifacts = artifacts;
                 receiver->storePlateResultForKey(out.targetResultKey, pr);
                 const int currentPlateIndex = receiver->plateIndexForResultKey(out.targetResultKey);
                 if (currentPlateIndex >= 0)
+                {
                   receiver->setDomainResultValid(currentPlateIndex, true);
+                  if (receiver->projectService_ && out.previewPackage)
+                    receiver->projectService_->setPlateToolpathOutside(
+                        currentPlateIndex, !out.previewPackage->toolpathsContainedInBed);
+                }
               }
 
               if (out.persistentSlot && out.generation == receiver->sliceGeneration_)
@@ -1081,6 +1152,11 @@ OWzx::PlatePreviewCache::LookupResult SliceService::cachedPreviewPackage(
   if (resultId)
     *resultId = processorResultId_;
   return previewCache_.find(gcodePath);
+}
+
+bool SliceService::hasCachedPreviewPackage(const QString &gcodePath) const
+{
+  return previewCache_.contains(gcodePath);
 }
 
 void SliceService::cachePreviewPackage(const QString &gcodePath,
@@ -1463,7 +1539,20 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
   auto jobs = std::make_shared<std::vector<SlicePlateJobInput>>();
   jobs->reserve(size_t(uniquePlates.size()));
 
+  // Upstream Plater::start_next_slice: skip plates that already have a valid
+  // slice result so Slice All only works on unsliced/stale plates.
+  QList<int> pendingPlates;
+  pendingPlates.reserve(uniquePlates.size());
   for (int plateIndex : uniquePlates) {
+    if (!hasPlateResult(plateIndex))
+      pendingPlates.append(plateIndex);
+  }
+  if (pendingPlates.isEmpty()) {
+    emit sliceAllCompleted(uniquePlates.size(), 0);
+    return;
+  }
+
+  for (int plateIndex : pendingPlates) {
     const int targetResultKey = resultKeyForPlateIndex(plateIndex);
     plateResults_.remove(targetResultKey);
     previewCache_.removeByPlateKey(targetResultKey);
@@ -1535,11 +1624,21 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
     job.configInputs.filamentSlotNames = filamentSlotNames_;
     job.configInputs.filamentSlotValues = filamentSlotValues_;
     job.configInputs.filamentSlotColours = filamentSlotColours_;
+    {
+      const QString vendor = mergedPresetConfig_.value(QStringLiteral("printer_settings_id")).toString()
+          + QLatin1Char(' ')
+          + mergedPresetConfig_.value(QStringLiteral("printer_model")).toString();
+      job.configInputs.isBblPrinter = vendor.contains(QLatin1String("Bambu Lab"), Qt::CaseInsensitive)
+          || vendor.contains(QLatin1String("BBL"), Qt::CaseInsensitive);
+    }
     if (projectService_) {
       if (const Slic3r::DynamicPrintConfig *plateCfg = projectService_->plateDynamicConfig(plateIndex)) {
         if (!plateCfg->empty())
           job.configInputs.plateDynamicConfig = *plateCfg;
       }
+      job.configInputs.plateFilamentMapMode = projectService_->plateFilamentMapMode(plateIndex);
+      const QList<int> plateMaps = projectService_->plateFilamentMaps(plateIndex);
+      job.configInputs.plateFilamentMaps.assign(plateMaps.begin(), plateMaps.end());
     }
 
     if (job.modelForSlice && !job.modelForSlice->objects.empty())
@@ -1675,19 +1774,29 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
                     if (out.targetPlateIndex >= 0 && out.generation == receiver->sliceGeneration_) {
                       PlateSliceResult pr;
                       pr.estimatedTimeLabel = out.estimatedTimeLabel;
+                      pr.stealthTimeLabel = out.stealthTimeLabel;
                       pr.resultWeightLabel = out.resultWeightLabel;
                       pr.resultFilamentLabel = out.resultFilamentLabel;
                       pr.resultCostLabel = out.resultCostLabel;
                       pr.outputPath = out.outputPath;
                       pr.resultLayerCount = out.layerCount;
                       pr.totalFilamentMm = receiver->resultTotalFilamentMm();
+                      pr.wipeTowerWeightG = out.wipeTowerWeightG;
+                      pr.flushWeightG = out.flushWeightG;
+                      pr.totalToolchanges = out.totalToolchanges;
+                      pr.perExtruderLengthMm = out.perExtruderLengthMm;
+                      pr.perExtruderWeightG = out.perExtruderWeightG;
                       pr.source = int(ResultSource::ModelSlice);
                       pr.artifacts = std::make_shared<const PlateSliceArtifacts>(
                           std::move(out.artifacts));
                       receiver->storePlateResultForKey(out.targetResultKey, pr);
                       const int liveIdx = receiver->plateIndexForResultKey(out.targetResultKey);
-                      if (liveIdx >= 0)
+                      if (liveIdx >= 0) {
                         receiver->setDomainResultValid(liveIdx, true);
+                        if (receiver->projectService_ && out.previewPackage)
+                          receiver->projectService_->setPlateToolpathOutside(
+                              liveIdx, !out.previewPackage->toolpathsContainedInBed);
+                      }
                     }
                     if (out.persistentSlot && out.generation == receiver->sliceGeneration_) {
                       if (out.targetResultKey >= 0 && receiver->projectService_
@@ -1735,6 +1844,8 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
                     emit receiver->resultChanged();
                     emit receiver->plateSliceCompleted(out.targetPlateIndex, out.outputPath);
                     emit receiver->sliceFinished(out.estimatedTimeLabel);
+                  } else if (!plateCancelled) {
+                    emit receiver->plateSliceFailed(out.targetPlateIndex, out.errorText);
                   }
 
                   if (isLast) {
@@ -2235,6 +2346,36 @@ bool SliceService::activatePlateResult(int plateIndex)
   emit stateChanged();
   emit sliceStateChanged();
   return true;
+}
+
+QString SliceService::plateExtruderLengthLabel(int plateIndex, int extruderId) const
+{
+  const PlateSliceResult *res = resultForPlateIndex(plateIndex);
+  if (!res || extruderId < 0)
+    return QString();
+  if (extruderId < res->perExtruderLengthMm.size())
+  {
+    const double mm = res->perExtruderLengthMm.at(extruderId);
+    return mm > 0.0
+        ? QStringLiteral("%1 m").arg(QString::number(mm / 1000.0, 'f', 2))
+        : QString();
+  }
+  return extruderId == 0 ? res->resultFilamentLabel : QString();
+}
+
+QString SliceService::plateExtruderWeightLabel(int plateIndex, int extruderId) const
+{
+  const PlateSliceResult *res = resultForPlateIndex(plateIndex);
+  if (!res || extruderId < 0)
+    return QString();
+  if (extruderId < res->perExtruderWeightG.size())
+  {
+    const double grams = res->perExtruderWeightG.at(extruderId);
+    return grams > 0.0
+        ? QStringLiteral("%1 g").arg(QString::number(grams, 'f', 2))
+        : QString();
+  }
+  return extruderId == 0 ? res->resultWeightLabel : QString();
 }
 
 void SliceService::clearPlateResults()

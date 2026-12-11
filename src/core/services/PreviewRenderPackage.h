@@ -418,6 +418,7 @@ public:
               std::shared_ptr<const PreviewRenderPackage> package);
 
   LookupResult find(const QString &pathKey);
+  bool contains(const QString &pathKey) const;
 
   void attachSourceIndex(const QString &pathKey,
                          std::shared_ptr<const PreviewSourceIndex> sourceIndex);

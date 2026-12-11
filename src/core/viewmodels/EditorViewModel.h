@@ -2405,6 +2405,9 @@ public:
   /// ConfigViewModel::stateChanged. Callers must re-emit stateChanged() so the
   /// stalePlateIndices / hasStaleSliceResults Q_PROPERTYs refresh in QML.
   void invalidateAllSliceResults();
+  /// Config-change invalidation that preserves persistent Slic3r::Print slots
+  /// for engine incremental step reuse (targetPlateIndex >= 0 scopes to one plate).
+  void invalidateSliceResultsForConfigChange(int targetPlateIndex = -1);
 
   /// Undo/Redo integration (对齐上游 UndoRedo 框架)
   void setUndoRedoManager(UndoRedoManager *manager);

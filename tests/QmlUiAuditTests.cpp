@@ -6481,14 +6481,15 @@ void QmlUiAuditTests::filamentMapAutoRecommendationReadbackPresent()
   QVERIFY2(sliceHeader.contains(QStringLiteral("void filamentMapReady(const FilamentMapResult &result);")),
            "FMAP-01/FR-02: SliceService must declare the filamentMapReady signal (mirrors wipeTowerGeometryReady)");
 
-  // FMAP-01 / FR-03 (worker fallback): the locked upstream lacks the getter
-  // pair, so SliceArtifactExtractor::extractFilamentMap invalidates the result
-  // while keeping the capture-by-value worker boundary intact.
+  // FMAP-01 / FR-03: SliceArtifactExtractor::extractFilamentMap extracts the
+  // real auto-recommendation from Print::get_filament_maps/get_filament_map_mode
+  // and gates out Manual mode (mode < fmmManual).
   const QString artifactExtractor = readSource(QStringLiteral("src/core/services/SliceArtifactExtractor.cpp"));
   QVERIFY2(!artifactExtractor.isEmpty(), "Unable to read SliceArtifactExtractor.cpp");
   QVERIFY2(sliceSource.contains(QStringLiteral("extractFilamentMap(print)"))
-               && artifactExtractor.contains(QStringLiteral("out.valid = false;")),
-           "FMAP-01/FR-03: SliceService must extract filament-map readback by value and invalidate it when upstream getter is unavailable");
+               && artifactExtractor.contains(QStringLiteral("print.get_filament_maps()"))
+               && artifactExtractor.contains(QStringLiteral("print.get_filament_map_mode()")),
+           "FMAP-01/FR-03: SliceService must extract real filament-map readback by value from Print");
   // FMAP-01 / FR-04 (EditorViewModel slot + Q_PROPERTYs): the onFilamentMapReady
   // private slot + the 3 auto* Q_PROPERTYs + the filamentMapChanged NOTIFY +
   // the connect wiring must all stay present.

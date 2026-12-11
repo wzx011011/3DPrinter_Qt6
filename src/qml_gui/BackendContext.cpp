@@ -441,12 +441,17 @@ BackendContext::BackendContext(QObject *parent)
           &BackendContext::updateGuiBusyCursor);
   monitorViewModel_ = new MonitorViewModel(deviceService_, networkService_, cameraService_, this);
   configViewModel_ = new ConfigViewModel(presetService_, projectService_, this);
-  // Phase 52 PREPSB-05 (CRITICAL): a real slicing config change makes any
-  // previously-sliced/previewed/exported result stale. UI-only settings state
-  // changes (opening a dialog or switching tabs) must not clear results.
+  // Phase 52 PREPSB-05: a real slicing config change makes previously-sliced
+  // results stale, while preserving persistent Slic3r::Print slots so
+  // Print::apply can reuse unchanged engine steps on reslice.
   connect(configViewModel_, &ConfigViewModel::sliceAffectingConfigChanged, editorViewModel_,
           [this]() {
-            editorViewModel_->invalidateAllSliceResults();
+            editorViewModel_->invalidateSliceResultsForConfigChange(-1);
+            emit editorViewModel_->stateChanged();
+          });
+  connect(configViewModel_, &ConfigViewModel::plateSliceAffectingConfigChanged, editorViewModel_,
+          [this](int plateIndex) {
+            editorViewModel_->invalidateSliceResultsForConfigChange(plateIndex);
             emit editorViewModel_->stateChanged();
           });
 

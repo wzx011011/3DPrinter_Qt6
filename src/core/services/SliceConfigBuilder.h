@@ -26,6 +26,11 @@ struct SliceConfigInputs
   QList<QHash<QString, QVariant>> filamentSlotValues;
   QStringList filamentSlotColours;
   std::optional<Slic3r::DynamicPrintConfig> plateDynamicConfig;
+  // Per-plate filament mapping snapshot (upstream PartPlate::get_real_filament_maps
+  // / filament_map_mode, Plater.cpp:11431-11440). Default 3 = fmmDefault.
+  int plateFilamentMapMode = 3;
+  std::vector<int> plateFilamentMaps;
+  bool isBblPrinter = false;
 };
 
 class SliceConfigBuilder

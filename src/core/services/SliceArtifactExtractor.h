@@ -36,10 +36,16 @@ struct StepTimelineRecorder
 struct SliceResultSummary
 {
   QString estimatedTimeLabel;
+  QString stealthTimeLabel;
   QString resultWeightLabel;
   QString resultFilamentLabel;
   QString resultCostLabel;
   int layerCount = 0;
+  double wipeTowerWeightG = 0.0;
+  double flushWeightG = 0.0;
+  int totalToolchanges = 0;
+  QVector<double> perExtruderLengthMm;
+  QVector<double> perExtruderWeightG;
 };
 
 class SliceArtifactExtractor

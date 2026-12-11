@@ -155,7 +155,9 @@ WipeTowerGeometry SliceArtifactExtractor::extractWipeTowerGeometry(
   const int plateIndex = targetPlateIndex >= 0 ? targetPlateIndex : 0;
   const float towerX = float(printConfig.wipe_tower_x.get_at(plateIndex) + plateOrigin(0));
   const float towerY = float(printConfig.wipe_tower_y.get_at(plateIndex) + plateOrigin(1));
-  const float bodyWidth = float(printConfig.prime_tower_width.value);
+  const float bodyWidth = wtData.width > 0.f
+      ? wtData.width
+      : float(printConfig.prime_tower_width.value);
   const float bodyDepth = wtData.depth;
   const float brimWidth = wtData.brim_width;
 
@@ -164,17 +166,59 @@ WipeTowerGeometry SliceArtifactExtractor::extractWipeTowerGeometry(
   out.depth = bodyDepth + 2.0f * brimWidth;
   out.height = wtData.height;
   out.brimWidth = brimWidth;
+  out.ribOffsetX = wtData.rib_offset.x();
+  out.ribOffsetY = wtData.rib_offset.y();
   out.x = towerX + bodyWidth * 0.5f;
   out.z = towerY + bodyDepth * 0.5f;
   out.hasRealMesh = false;
+
+  if (wtData.wipe_tower_mesh_data.has_value())
+  {
+    const auto &meshData = *wtData.wipe_tower_mesh_data;
+    Slic3r::TriangleMesh merged = meshData.real_wipe_tower_mesh;
+    if (!meshData.real_brim_mesh.empty())
+      merged.merge(meshData.real_brim_mesh);
+    if (!merged.empty() && !merged.its.indices.empty())
+    {
+      const double rotDeg = printConfig.wipe_tower_rotation_angle.value;
+      if (std::abs(rotDeg) > 1e-6)
+        merged.rotate_z(float(Slic3r::Geometry::deg2rad(rotDeg)));
+      merged.translate(towerX, towerY, 0.f);
+      const auto &verts = merged.its.vertices;
+      const auto &indices = merged.its.indices;
+      out.meshVertices.reserve(indices.size() * 9);
+      for (const stl_triangle_vertex_indices &tri : indices)
+      {
+        for (int k = 0; k < 3; ++k)
+        {
+          const int vi = tri(k);
+          if (vi < 0 || size_t(vi) >= verts.size())
+            continue;
+          const stl_vertex &v = verts[size_t(vi)];
+          out.meshVertices.push_back(v.x());
+          out.meshVertices.push_back(v.y());
+          out.meshVertices.push_back(v.z());
+        }
+      }
+      out.hasRealMesh = (out.meshVertices.size() >= 9 && (out.meshVertices.size() % 9 == 0));
+    }
+  }
   return out;
 }
 
 FilamentMapResult SliceArtifactExtractor::extractFilamentMap(const Slic3r::Print &print)
 {
-  Q_UNUSED(print);
   FilamentMapResult out{};
-  out.valid = false;
+  const Slic3r::FilamentMapMode mode = print.get_filament_map_mode();
+  const std::vector<int> maps = print.get_filament_maps();
+  // Upstream Print.cpp:2484-2491: auto-recommendation only runs when the
+  // resolved mode is < fmmManual; Manual mode leaves valid=false.
+  if (mode < Slic3r::fmmManual && !maps.empty())
+  {
+    out.valid = true;
+    out.mode = static_cast<OWzx::FilamentMapMode>(int(mode));
+    out.maps = maps;
+  }
   return out;
 }
 
@@ -184,6 +228,9 @@ SliceResultSummary SliceArtifactExtractor::extractResultSummary(
 {
   SliceResultSummary out;
   out.estimatedTimeLabel = formatDurationLabel(processorResult.print_statistics.modes[0].time);
+  const double stealthSecs = processorResult.print_statistics.modes[1].time;
+  if (stealthSecs > 0.0)
+    out.stealthTimeLabel = formatDurationLabel(stealthSecs);
 
   const auto &printStats = print.print_statistics();
   if (printStats.total_weight > 0.0)
@@ -191,13 +238,91 @@ SliceResultSummary SliceArtifactExtractor::extractResultSummary(
   if (printStats.total_used_filament > 0.0)
     out.resultFilamentLabel = QStringLiteral("%1 m").arg(QString::number(printStats.total_used_filament / 1000.0, 'f', 2));
 
+  // Count distinct extruded Z layers across the plate instead of summing
+  // PrintObject::total_layer_count() (which multiplied by N objects on a plate).
   int layerCount = 0;
-  for (const Slic3r::PrintObject *obj : print.objects())
-    layerCount += static_cast<int>(obj->total_layer_count());
+  {
+    float lastLayerZ = -1e9f;
+    for (const Slic3r::GCodeProcessorResult::MoveVertex &mv : processorResult.moves)
+    {
+      if (mv.type != Slic3r::EMoveType::Extrude || mv.width <= 0.f || mv.height <= 0.f)
+        continue;
+      const float z = mv.position.z();
+      if (layerCount == 0 || std::abs(z - lastLayerZ) > 1e-3f)
+      {
+        ++layerCount;
+        lastLayerZ = z;
+      }
+    }
+    if (layerCount == 0)
+    {
+      for (const Slic3r::PrintObject *obj : print.objects())
+        layerCount = std::max(layerCount, static_cast<int>(obj->total_layer_count()));
+    }
+  }
   out.layerCount = layerCount;
 
   if (printStats.total_cost > 0.0)
     out.resultCostLabel = QStringLiteral("$%1").arg(QString::number(printStats.total_cost, 'f', 2));
+
+  out.totalToolchanges = printStats.total_toolchanges;
+  out.wipeTowerWeightG = printStats.total_wipe_tower_filament;
+
+  // Per-extruder length (mm) and weight (g) from print_statistics + filament
+  // diameters/densities (upstream PrintStatistics::filament_stats +
+  // GCodeProcessorResult::PrintEstimatedStatistics).
+  const auto &diameters = print.config().filament_diameter.values;
+  const auto &densities = print.config().filament_density.values;
+  size_t maxSlot = 0;
+  for (const auto &kv : printStats.filament_stats)
+    maxSlot = std::max(maxSlot, kv.first + 1);
+  for (const auto &kv : processorResult.print_statistics.total_volumes_per_extruder)
+    maxSlot = std::max(maxSlot, size_t(kv.first) + 1);
+  if (maxSlot > 0)
+  {
+    out.perExtruderLengthMm.fill(0.0, int(maxSlot));
+    out.perExtruderWeightG.fill(0.0, int(maxSlot));
+    for (const auto &kv : printStats.filament_stats)
+    {
+      const size_t id = kv.first;
+      const double lengthMm = kv.second;
+      out.perExtruderLengthMm[int(id)] = lengthMm;
+      const double diam = (id < diameters.size() && diameters[id] > 0.0)
+          ? diameters[id]
+          : (!diameters.empty() && diameters.front() > 0.0 ? diameters.front() : 1.75);
+      const double dens = (id < densities.size() && densities[id] > 0.0)
+          ? densities[id]
+          : (!densities.empty() && densities.front() > 0.0 ? densities.front() : 1.24);
+      const double areaMm2 = 0.25 * 3.14159265358979323846 * diam * diam;
+      out.perExtruderWeightG[int(id)] = (lengthMm * areaMm2 / 1000.0) * dens;
+    }
+    for (const auto &kv : processorResult.print_statistics.total_volumes_per_extruder)
+    {
+      const size_t id = kv.first;
+      if (out.perExtruderLengthMm[int(id)] <= 0.0 && kv.second > 0.0)
+      {
+        const double diam = (id < diameters.size() && diameters[id] > 0.0)
+            ? diameters[id]
+            : (!diameters.empty() && diameters.front() > 0.0 ? diameters.front() : 1.75);
+        const double dens = (id < densities.size() && densities[id] > 0.0)
+            ? densities[id]
+            : (!densities.empty() && densities.front() > 0.0 ? densities.front() : 1.24);
+        const double areaMm2 = 0.25 * 3.14159265358979323846 * diam * diam;
+        out.perExtruderLengthMm[int(id)] = kv.second / std::max(1e-6, areaMm2);
+        out.perExtruderWeightG[int(id)] = (kv.second / 1000.0) * dens;
+      }
+    }
+  }
+  double totalFlushMm3 = 0.0;
+  for (const auto &kv : processorResult.print_statistics.flush_per_filament)
+  {
+    const size_t id = kv.first;
+    const double dens = (id < densities.size() && densities[id] > 0.0)
+        ? densities[id]
+        : (!densities.empty() && densities.front() > 0.0 ? densities.front() : 1.24);
+    totalFlushMm3 += (kv.second / 1000.0) * dens;
+  }
+  out.flushWeightG = totalFlushMm3;
 
   return out;
 }

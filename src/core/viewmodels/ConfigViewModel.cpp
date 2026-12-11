@@ -3554,7 +3554,7 @@ void ConfigViewModel::handleOptionValueChanged(const QString &key, const QVarian
       return;
     applyScopeValues();
     emit stateChanged();
-    emit sliceAffectingConfigChanged();
+    emit plateSliceAffectingConfigChanged(settingsTargetPlateIndex_);
     return;
   }
 
@@ -3567,7 +3567,11 @@ void ConfigViewModel::handleOptionValueChanged(const QString &key, const QVarian
 
   applyScopeValues();
   emit stateChanged();
-  emit sliceAffectingConfigChanged();
+  const int targetPlate = projectService_->plateIndexForObject(settingsTargetObjectIndex_);
+  if (targetPlate >= 0)
+    emit plateSliceAffectingConfigChanged(targetPlate);
+  else
+    emit sliceAffectingConfigChanged();
 }
 
 QVariant ConfigViewModel::scopedValueForKey(const QString &key, const QVariant &fallback) const

@@ -256,7 +256,14 @@ class PartPlate {
   void setReadyForSlice(bool ready) { m_ready_for_slice = ready; }
 
   bool sliceResultValid() const { return m_slice_result_valid; }
-  void setSliceResultValid(bool valid) { m_slice_result_valid = valid; }
+  void setSliceResultValid(bool valid) {
+    m_slice_result_valid = valid;
+    if (!valid)
+      m_toolpath_outside = false;
+  }
+
+  bool toolpathOutside() const { return m_toolpath_outside; }
+  void setToolpathOutside(bool outside) { m_toolpath_outside = outside; }
 
   bool applyInvalid() const { return m_apply_invalid; }
   void setApplyInvalid(bool invalid) { m_apply_invalid = invalid; }
@@ -273,11 +280,11 @@ class PartPlate {
   // by the PartPlateList aggregates is_all_slice_results_ready_for_print /
   // is_all_slice_result_ready_for_export (PartPlate.cpp:5000-5044).
 
-  /// Upstream is_slice_result_ready_for_print (PartPlate.hpp:426) also
-  /// requires a G-code result whose toolpath stays on the bed; Qt6 models
-  /// only the validity half today, so readiness reduces to the validity flag
-  /// here. The flag is kept in sync with SliceService's result store.
-  bool isSliceResultReadyForPrint() const { return m_slice_result_valid; }
+  /// Upstream is_slice_result_ready_for_print (PartPlate.hpp:669-677) requires
+  /// both a valid slice result AND toolpaths contained inside the bed.
+  bool isSliceResultReadyForPrint() const {
+    return m_slice_result_valid && !m_toolpath_outside;
+  }
 
   /// Plate-granularity proxy for upstream is_all_instances_unprintable
   /// (PartPlate.cpp:2458): Qt6 carries printability at plate level instead of
@@ -457,6 +464,7 @@ class PartPlate {
   bool m_locked = false;
   bool m_ready_for_slice = true;
   bool m_slice_result_valid = false;
+  bool m_toolpath_outside = false;
   bool m_apply_invalid = false;
   float m_slice_percent = 0.0f;
   int m_print_index = -1;

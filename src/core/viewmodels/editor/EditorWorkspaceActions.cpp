@@ -1424,14 +1424,28 @@ void EditorViewModel::switchToPreview()
     if (sliceService_)
     {
       const QString previousPath = sliceService_->plateOutputPath(plateIdx);
-      if (!previousPath.isEmpty() && QFileInfo::exists(previousPath)
-          && sliceService_->loadGCodeFromPrevious(previousPath))
+      if (!previousPath.isEmpty() && QFileInfo::exists(previousPath))
       {
-        m_pendingPreviewAfterSlice = true;
-        m_previewReusedPreviousGcode = true;
-        statusText_ = tr("正在复用上一次切片结果进入预览...");
-        emit stateChanged();
-        return;
+        // Upstream BackgroundSlicingProcess.cpp:229-252: if the plate's
+        // pre-packed PreviewRenderPackage is already hot in the LRU cache,
+        // switch directly without evicting the cache or re-parsing G-code.
+        if (sliceService_->hasCachedPreviewPackage(previousPath))
+        {
+          sliceService_->activatePlateResult(plateIdx);
+          m_previewReusedPreviousGcode = true;
+          statusText_ = tr("已就绪，正在进入预览...");
+          emit stateChanged();
+          emit previewRequested();
+          return;
+        }
+        if (sliceService_->loadGCodeFromPrevious(previousPath))
+        {
+          m_pendingPreviewAfterSlice = true;
+          m_previewReusedPreviousGcode = true;
+          statusText_ = tr("正在复用上一次切片结果进入预览...");
+          emit stateChanged();
+          return;
+        }
       }
     }
     // Reuse could not start (e.g. already parsing): keep the manual flow.

@@ -1277,16 +1277,16 @@ bool EditorViewModel::hasStaleSliceResults() const
 
 QString EditorViewModel::extruderUsedLength(int extruderId) const
 {
-  if (!hasSliceResult() || extruderId != 0)
+  if (!hasSliceResult() || !sliceService_ || !projectService_)
     return QString();
-  return sliceService_ ? sliceService_->resultFilamentLabel() : QString();
+  return sliceService_->plateExtruderLengthLabel(projectService_->currentPlateIndex(), extruderId);
 }
 
 QString EditorViewModel::extruderUsedWeight(int extruderId) const
 {
-  if (!hasSliceResult() || extruderId != 0)
+  if (!hasSliceResult() || !sliceService_ || !projectService_)
     return QString();
-  return sliceService_ ? sliceService_->resultWeightLabel() : QString();
+  return sliceService_->plateExtruderWeightLabel(projectService_->currentPlateIndex(), extruderId);
 }
 
 bool EditorViewModel::hasSliceResult() const
