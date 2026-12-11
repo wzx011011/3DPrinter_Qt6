@@ -174,6 +174,12 @@ private slots:
   // survived, and prove the reslice is byte-stable per layer.
   void crossVolume3mfRoundTripPreservesVolumesAndResliceStable();
 
+  // Core batch 1A: multi-plate slicing injects plate_origin/plate_index and
+  // filters cross-plate instances; preview custom G-code ticks invalidate the
+  // persistent slice signature, persist 1-based extruders, and survive reslice.
+  void multiPlateSliceUsesPlateOriginAndFiltersInstances();
+  void previewCustomGcodeTickReslicePersistsAndUsesOneBasedExtruder();
+
 private:
   bool hasLibslic3r() const;
   /// Inject a minimal valid printer config aligned with the CLI slicing path.
@@ -3065,6 +3071,251 @@ void E2EWorkflowTests::crossVolume3mfRoundTripPreservesVolumesAndResliceStable()
     QFile::remove(before.outputPath);
   if (!after.outputPath.isEmpty())
     QFile::remove(after.outputPath);
+}
+
+void E2EWorkflowTests::multiPlateSliceUsesPlateOriginAndFiltersInstances()
+{
+  const QString envProblem = sliceEnvironmentProblem();
+  if (!envProblem.isEmpty()) {
+    noteEnvironmentSkip(QStringLiteral("multiPlateSliceUsesPlateOriginAndFiltersInstances"), envProblem);
+    QSKIP(qPrintable(envProblem));
+  }
+
+  ProjectService project;
+  SliceService slice(&project);
+
+  QVERIFY(project.loadFile(kStlPath));
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(loadSpy.isValid());
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY(loadSpy.takeFirst().at(0).toBool());
+
+  applyMinimalPrinterConfig(slice, project);
+  // Place object 0 at bed-local (110, 110) on plate 0 (GL z = -slic3r.y = -110).
+  QVERIFY(project.setObjectPosition(0, 110.0f, 0.0f, -110.0f));
+
+  // Clone plate 0 -> plate 1. Plate 1 must receive a non-zero world origin and
+  // its cloned object must sit at plate1.origin + (110, 110).
+  QVERIFY(project.clonePlate(0));
+  QCOMPARE(project.plateCount(), 2);
+  const Slic3r::Vec3d origin0 = project.plateOrigin(0);
+  const Slic3r::Vec3d origin1 = project.plateOrigin(1);
+  QVERIFY2(std::abs(origin0.x()) < 1e-3 && std::abs(origin0.y()) < 1e-3,
+           "Plate 0 origin must be at (0, 0)");
+  QVERIFY2(origin1.x() > 200.0,
+           qPrintable(QStringLiteral("Plate 1 origin X must be shifted by stride: %1").arg(origin1.x())));
+
+  // Verify cross-plate instance-level filtering and curr_plate_index on clonePlateModel(1).
+  {
+    Slic3r::Model *raw = project.rawModel();
+    QVERIFY(raw && raw->objects.size() >= 2);
+    Slic3r::ModelObject *obj1 = raw->objects[1];
+    QVERIFY(obj1 && obj1->instances.size() == 1);
+    // Add a second instance on obj1 that does NOT belong to plate 1.
+    Slic3r::ModelInstance *extraInst = obj1->add_instance(*obj1->instances[0]);
+    QVERIFY(extraInst != nullptr);
+    extraInst->printable = true;
+
+    std::unique_ptr<Slic3r::Model> clonedPlate1 = project.clonePlateModel(1);
+    QVERIFY(clonedPlate1 != nullptr);
+    QCOMPARE(clonedPlate1->curr_plate_index, 1);
+    QCOMPARE(int(clonedPlate1->objects.size()), 1);
+    QCOMPARE(int(clonedPlate1->objects[0]->instances.size()), 2);
+    QVERIFY2(clonedPlate1->objects[0]->instances[0]->printable,
+             "Instance belonging to plate 1 must remain printable");
+    QVERIFY2(!clonedPlate1->objects[0]->instances[1]->printable,
+             "Instance not belonging to plate 1 must be marked non-printable");
+
+    // Clean up extra test instance before slicing.
+    obj1->delete_instance(1);
+  }
+
+  // Slice Plate 1 and verify G-code file coordinates are bed-local [0..220]
+  // while preview world coordinates land on Plate 1 and stay contained in bed.
+  QVERIFY(project.setCurrentPlateIndex(1));
+  QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+  QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+  QVERIFY(finishedSpy.isValid() && failedSpy.isValid());
+  slice.startSlice(QStringLiteral("multiplate_origin_test"));
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+  E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("plate 1 slice"), finishedSpy, failedSpy);
+
+  const QString gcodePath = slice.plateOutputPath(1);
+  QVERIFY(QFileInfo::exists(gcodePath));
+  QFile gcodeFile(gcodePath);
+  QVERIFY(gcodeFile.open(QIODevice::ReadOnly | QIODevice::Text));
+  const QString gcodeText = QString::fromUtf8(gcodeFile.readAll());
+  gcodeFile.close();
+
+  double minGcodeX = 1e9, maxGcodeX = -1e9;
+  double minGcodeY = 1e9, maxGcodeY = -1e9;
+  int extrudeLines = 0;
+  const QStringList lines = gcodeText.split(QLatin1Char('\n'));
+  for (const QString &line : lines) {
+    if (!line.startsWith(QLatin1String("G1 ")) || !line.contains(QLatin1String(" E")))
+      continue;
+    bool hasX = false, hasY = false;
+    double x = 0.0, y = 0.0;
+    for (const QString &tok : line.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+      if (tok.startsWith(QLatin1Char(';')))
+        break;
+      if (tok.startsWith(QLatin1Char('X'))) {
+        x = tok.mid(1).toDouble(&hasX);
+      } else if (tok.startsWith(QLatin1Char('Y'))) {
+        y = tok.mid(1).toDouble(&hasY);
+      }
+    }
+    if (hasX && hasY) {
+      ++extrudeLines;
+      minGcodeX = std::min(minGcodeX, x);
+      maxGcodeX = std::max(maxGcodeX, x);
+      minGcodeY = std::min(minGcodeY, y);
+      maxGcodeY = std::max(maxGcodeY, y);
+    }
+  }
+  QVERIFY2(extrudeLines > 20, "Plate 1 G-code must contain real extrusion moves");
+  QVERIFY2(minGcodeX >= 0.0 && maxGcodeX <= 220.0 && minGcodeY >= 0.0 && maxGcodeY <= 220.0,
+           qPrintable(QStringLiteral("Plate 1 G-code must be bed-local [0..220], got X=[%1,%2] Y=[%3,%4]")
+                          .arg(minGcodeX).arg(maxGcodeX).arg(minGcodeY).arg(maxGcodeY)));
+
+  const auto pkg = slice.cachedPreviewPackage(gcodePath).package;
+  QVERIFY(pkg != nullptr);
+  QVERIFY2(pkg->toolpathsContainedInBed,
+           "Plate 1 preview package must report toolpathsContainedInBed=true after bed origin translation");
+  bool sawWorldShiftedExtrude = false;
+  for (const OWzx::PreviewSegment &seg : pkg->segments) {
+    if (!seg.isTravel && seg.x2 > float(origin1.x())) {
+      sawWorldShiftedExtrude = true;
+      break;
+    }
+  }
+  QVERIFY2(sawWorldShiftedExtrude,
+           "Plate 1 preview segments must sit in plate 1 world coordinates");
+  QFile::remove(gcodePath);
+}
+
+void E2EWorkflowTests::previewCustomGcodeTickReslicePersistsAndUsesOneBasedExtruder()
+{
+  const QString envProblem = sliceEnvironmentProblem();
+  if (!envProblem.isEmpty()) {
+    noteEnvironmentSkip(QStringLiteral("previewCustomGcodeTickReslicePersistsAndUsesOneBasedExtruder"), envProblem);
+    QSKIP(qPrintable(envProblem));
+  }
+
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+
+  QVERIFY(project.loadFile(kStlPath));
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(loadSpy.isValid());
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY(loadSpy.takeFirst().at(0).toBool());
+
+  applyMinimalPrinterConfig(slice, project);
+  QHash<QString, QVariant> cfg;
+  cfg.insert(QStringLiteral("printable_height"), 250.0);
+  cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4, 0.4});
+  cfg.insert(QStringLiteral("machine_pause_gcode"), QStringLiteral("M400 U1 ;OWZX_PAUSE_MARKER"));
+  cfg.insert(QStringLiteral("color_change_gcode"), QStringLiteral("M600 ;OWZX_COLOR_MARKER"));
+  slice.setMergedPresetConfig(cfg);
+  QVERIFY(project.setObjectPosition(0, 110.0f, 0.0f, -110.0f));
+
+  // Initial slice seeds PersistentSlice for plate 0.
+  {
+    QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+    QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+    slice.startSlice(QStringLiteral("tick_reslice_test"));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+    E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("initial tick seed slice"), finishedSpy, failedSpy);
+  }
+  const auto initialPkg = slice.cachedPreviewPackage(slice.plateOutputPath(0)).package;
+  QVERIFY(initialPkg != nullptr);
+  QVERIFY(initialPkg->layerCount >= 6);
+  QCOMPARE(preview.tickMarkCount(), 0);
+
+  const quint64 sigBefore = project.plateGeometrySignature(0);
+
+  // Add a Pause tick on layer 2 -> signature must change -> reslice must emit
+  // pause G-code instead of reusing stale PersistentSlice::model.
+  {
+    QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+    QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+    preview.addPauseAtLayer(2);
+    const quint64 sigAfterPause = project.plateGeometrySignature(0);
+    QVERIFY2(sigAfterPause != sigBefore,
+             "Adding a Pause custom G-code tick must change plateGeometrySignature");
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+    E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("pause tick reslice"), finishedSpy, failedSpy);
+  }
+  const QString pauseGcodePath = slice.plateOutputPath(0);
+  {
+    QFile f(pauseGcodePath);
+    QVERIFY(f.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString text = QString::fromUtf8(f.readAll());
+    QVERIFY2(text.contains(QStringLiteral("OWZX_PAUSE_MARKER")),
+             "Resliced G-code must contain the pause G-code marker");
+  }
+  QCOMPARE(preview.tickMarkCount(), 1);
+  QCOMPARE(preview.tickAtLayer(2).value(QStringLiteral("type")).toInt(),
+           int(OWzx::TickType::PausePrint));
+
+  // Add a ColorChange tick on layer 4 with 0-based extruder=1 (Filament 2).
+  // Model storage must use 1-based extruder=2; preview readback must yield 0-based 1.
+  {
+    QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+    QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+    preview.addColorChangeAtLayer(4, 1, QStringLiteral("#FF0000"));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+    E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("color change tick reslice"), finishedSpy, failedSpy);
+  }
+  {
+    const auto &info = project.rawModel()->plates_custom_gcodes.at(0);
+    bool foundColor = false;
+    for (const auto &item : info.gcodes) {
+      if (item.type == Slic3r::CustomGCode::ColorChange) {
+        foundColor = true;
+        QCOMPARE(item.extruder, 2); // 1-based in libslic3r
+        QCOMPARE(QString::fromStdString(item.color), QStringLiteral("#FF0000"));
+      }
+    }
+    QVERIFY2(foundColor, "ColorChange item must be written into plates_custom_gcodes");
+  }
+  QCOMPARE(preview.tickMarkCount(), 2);
+  QCOMPARE(preview.tickAtLayer(4).value(QStringLiteral("type")).toInt(),
+           int(OWzx::TickType::ColorChange));
+  QCOMPARE(preview.tickAtLayer(4).value(QStringLiteral("extruder")).toInt(), 1);
+  QCOMPARE(preview.tickAtLayer(4).value(QStringLiteral("color")).toString(),
+           QStringLiteral("#FF0000"));
+
+  // Edit the ColorChange tick in place -> verify updated extruder/color survive reslice.
+  {
+    QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+    QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+    preview.editColorChangeAtLayer(4, 0, QStringLiteral("#00FF00"));
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+    E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("edit color change reslice"), finishedSpy, failedSpy);
+  }
+  QCOMPARE(preview.tickAtLayer(4).value(QStringLiteral("extruder")).toInt(), 0);
+  QCOMPARE(preview.tickAtLayer(4).value(QStringLiteral("color")).toString(),
+           QStringLiteral("#00FF00"));
+
+  // Remove the ColorChange tick -> only the Pause tick survives reslice.
+  {
+    QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+    QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+    preview.removeTickAtLayer(4);
+    QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+    E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("remove color change reslice"), finishedSpy, failedSpy);
+  }
+  QCOMPARE(preview.tickMarkCount(), 1);
+  QVERIFY(preview.tickAtLayer(4).isEmpty());
+  QCOMPARE(preview.tickAtLayer(2).value(QStringLiteral("type")).toInt(),
+           int(OWzx::TickType::PausePrint));
+
+  const QString finalGcodePath = slice.plateOutputPath(0);
+  if (!pauseGcodePath.isEmpty()) QFile::remove(pauseGcodePath);
+  if (!finalGcodePath.isEmpty()) QFile::remove(finalGcodePath);
 }
 
 QTEST_MAIN(E2EWorkflowTests)

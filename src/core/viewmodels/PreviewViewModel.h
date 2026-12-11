@@ -588,6 +588,7 @@ public:
   // stores type=Template (an upstream "save current state" anchor). Both follow
   // the Phase 118 dedup + sort + emit + writeTicksToModel pattern.
   Q_INVOKABLE void addColorChangeAtLayer(int layer, int extruder, const QString& color);
+  Q_INVOKABLE void editColorChangeAtLayer(int layer, int extruder, const QString& color);
   Q_INVOKABLE void addTemplateAtLayer(int layer);
   // Phase 119 (TICK-05): drag-to-relocate. Moves the tick at fromLayer to
   // toLayer (re-sorts + re-emits + writeTicksToModel). Returns false when the

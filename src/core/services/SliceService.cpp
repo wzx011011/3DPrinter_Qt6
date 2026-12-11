@@ -42,6 +42,7 @@ struct SlicePlateJobInput
 {
   int targetPlateIndex = -1;
   int targetResultKey = -1;
+  Slic3r::Vec3d plateOrigin = Slic3r::Vec3d::Zero();
   QString targetPlateLabel;
   QString sourcePath;
   QString appDir;
@@ -71,6 +72,7 @@ struct SlicePlateJobOutput
 {
   int targetPlateIndex = -1;
   int targetResultKey = -1;
+  Slic3r::Vec3d plateOrigin = Slic3r::Vec3d::Zero();
   QString targetPlateLabel;
   QString outputPath;
   QString errorText;
@@ -178,6 +180,11 @@ SlicePlateJobOutput executePlateSliceJob(
     registeredPrintPtr = &print;
     if (registerPrint)
       registerPrint(registeredPrintPtr);
+    if (job.targetPlateIndex >= 0)
+      print.set_plate_index(job.targetPlateIndex);
+    print.set_plate_origin(job.plateOrigin);
+    if (modelForSlicePtr)
+      modelForSlicePtr->curr_plate_index = job.targetPlateIndex >= 0 ? job.targetPlateIndex : 0;
 
     notify("model_prep", 2, QObject::tr("Preparing current plate model"));
     if (!modelForSlicePtr || modelForSlicePtr->objects.empty())
@@ -305,6 +312,9 @@ SlicePlateJobOutput executePlateSliceJob(
         Slic3r::Print *printStorage = job.persistentSlot->print.get();
         printStorage->~Print();
         new (printStorage) Slic3r::Print();
+        if (job.targetPlateIndex >= 0)
+          print.set_plate_index(job.targetPlateIndex);
+        print.set_plate_origin(job.plateOrigin);
         print.set_status_callback(printStatusCb);
         print.apply(*modelForSlicePtr, config);
       }
@@ -350,7 +360,9 @@ SlicePlateJobOutput executePlateSliceJob(
       if (const Slic3r::ConfigOption *heightOption = config.option("printable_height"))
         printableHeightMm = double(heightOption->getFloat());
       OWzx::PreviewBedContext bed;
-      bed.polygonMm = job.configInputs.bedPoints;
+      bed.polygonMm.reserve(job.configInputs.bedPoints.size());
+      for (const QPointF &pt : job.configInputs.bedPoints)
+        bed.polygonMm.append(QPointF(pt.x() + job.plateOrigin.x(), pt.y() + job.plateOrigin.y()));
       bed.maxPrintHeightMm = printableHeightMm;
       out.previewPackage = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(
           *processorResult, out.outputPath, job.packOptions, bed);
@@ -809,6 +821,8 @@ void SliceService::startSlice(const QString &projectName)
   auto jobPtr = std::make_shared<SlicePlateJobInput>();
   jobPtr->targetPlateIndex = targetPlateIndex;
   jobPtr->targetResultKey = targetResultKey;
+  if (projectService_ && targetPlateIndex >= 0)
+    jobPtr->plateOrigin = projectService_->plateOrigin(targetPlateIndex);
   jobPtr->targetPlateLabel = targetPlateLabel;
   jobPtr->sourcePath = sourcePath;
   jobPtr->appDir = QCoreApplication::applicationDirPath();
@@ -896,6 +910,18 @@ void SliceService::startSlice(const QString &projectName)
                 return;
 
               SlicePlateJobOutput &out = *outPtr;
+              if (out.generation != receiver->sliceGeneration_)
+              {
+                if (receiver->activeCancelFlag_ == cancelFlag)
+                {
+                  receiver->slicing_ = false;
+                  receiver->activeCancelFlag_.reset();
+                  receiver->activeTargetPlateIndex_ = -1;
+                  receiver->activeTargetResultKey_ = -1;
+                  emit receiver->slicingChanged();
+                }
+                return;
+              }
               receiver->slicing_ = false;
               receiver->activeCancelFlag_.reset();
               if (out.stepTimeline) {
@@ -1147,11 +1173,13 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
   }
 
   slicing_ = true;
+  sliceState_ = State::Slicing;
   progress_ = 0;
   statusLabel_ = QObject::tr("Reusing existing G-code");
   outputPath_.clear();
   activeCancelFlag_ = std::make_shared<std::atomic_bool>(false);
   emit slicingChanged();
+  emit sliceStateChanged();
   emit progressChanged();
   emit progressUpdated(progress_, statusLabel_);
 
@@ -1160,6 +1188,10 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
   const OWzx::PreviewPackOptions packOptionsSnapshot = preferredPackOptions_;
   const bool buildPreviewPackage = buildPreviewPackageEnabled_;
   const quint64 generation = sliceGeneration_;
+  const Slic3r::Vec3d plateOrigin =
+      (projectService_ && targetPlateIndex >= 0)
+          ? projectService_->plateOrigin(targetPlateIndex)
+          : Slic3r::Vec3d::Zero();
 
   QString targetPlateLabel;
   if (projectService_)
@@ -1173,17 +1205,26 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
 
   previousGcodeFuture_ = QtConcurrent::run(
       [receiver, cancelFlag, localPath, targetPlateIndex, targetResultKey,
-       targetPlateLabel, previousMeta, packOptionsSnapshot, buildPreviewPackage,
-       generation]()
+       plateOrigin, targetPlateLabel, previousMeta, packOptionsSnapshot,
+       buildPreviewPackage, generation]()
       {
         QString errorText;
         QString estimatedTimeLabel;
         std::shared_ptr<Slic3r::GCodeProcessorResult> processorResult;
         std::shared_ptr<OWzx::PreviewRenderPackage> previewPackage;
+        Slic3r::Print *registeredPrint = nullptr;
 
         try
         {
           Slic3r::Print print;
+          if (targetPlateIndex >= 0)
+            print.set_plate_index(targetPlateIndex);
+          print.set_plate_origin(plateOrigin);
+          registeredPrint = &print;
+          if (receiver)
+            receiver->registerActivePrint(registeredPrint);
+          if (cancelFlag && cancelFlag->load())
+            throw std::runtime_error("Slicing cancelled");
           processorResult = std::make_shared<Slic3r::GCodeProcessorResult>();
           print.export_gcode_from_previous_file(localPath.toStdString(), processorResult.get());
           estimatedTimeLabel = OWzx::SliceArtifactExtractor::formatDurationLabel(
@@ -1194,13 +1235,20 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
                 *processorResult, localPath, packOptionsSnapshot);
             processorResult.reset();
           }
+          if (receiver && registeredPrint)
+            receiver->unregisterActivePrint(registeredPrint);
+          registeredPrint = nullptr;
         }
         catch (const std::exception &ex)
         {
+          if (receiver && registeredPrint)
+            receiver->unregisterActivePrint(registeredPrint);
           errorText = QString::fromUtf8(ex.what());
         }
         catch (...)
         {
+          if (receiver && registeredPrint)
+            receiver->unregisterActivePrint(registeredPrint);
           errorText = QObject::tr("Failed to reuse G-code");
         }
 
@@ -1215,6 +1263,18 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
               if (!receiver)
                 return;
 
+              if (generation != receiver->sliceGeneration_)
+              {
+                if (receiver->activeCancelFlag_ == cancelFlag)
+                {
+                  receiver->slicing_ = false;
+                  receiver->activeCancelFlag_.reset();
+                  receiver->activeTargetPlateIndex_ = -1;
+                  receiver->activeTargetResultKey_ = -1;
+                  emit receiver->slicingChanged();
+                }
+                return;
+              }
               receiver->slicing_ = false;
               receiver->activeCancelFlag_.reset();
               emit receiver->slicingChanged();
@@ -1412,6 +1472,8 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
     SlicePlateJobInput job;
     job.targetPlateIndex = plateIndex;
     job.targetResultKey = targetResultKey;
+    if (projectService_ && plateIndex >= 0)
+      job.plateOrigin = projectService_->plateOrigin(plateIndex);
     if (plateIndex >= 0 && plateIndex < plateNames.size() && !plateNames[plateIndex].isEmpty())
       job.targetPlateLabel = plateNames[plateIndex];
     else

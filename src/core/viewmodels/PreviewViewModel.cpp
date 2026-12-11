@@ -188,7 +188,13 @@ Slic3r::CustomGCode::Info convertTicksToCustomGcodeInfo(const QList<OWzx::TickCo
     Slic3r::CustomGCode::Item item;
     item.print_z = static_cast<double>(printZ);
     item.type = type;
-    item.extruder = tick.extruder;
+    // Upstream CustomGCode::Item::extruder is 1-based for ColorChange and
+    // ToolChange (CustomGCode.hpp:42-44, IMSlider.cpp:1567/1617); Qt6 tick
+    // storage is 0-based (matching PreviewRenderPackage.cpp readback).
+    if (type == Slic3r::CustomGCode::ToolChange || type == Slic3r::CustomGCode::ColorChange)
+      item.extruder = qMax(0, tick.extruder) + 1;
+    else
+      item.extruder = 0;
     item.color = tick.color.toStdString();
     item.extra = tick.extra.toStdString();
     info.gcodes.push_back(item);
@@ -196,6 +202,63 @@ Slic3r::CustomGCode::Info convertTicksToCustomGcodeInfo(const QList<OWzx::TickCo
   std::sort(info.gcodes.begin(), info.gcodes.end());
   Slic3r::CustomGCode::check_mode_for_custom_gcode_per_print_z(info);
   return info;
+}
+
+QVector<OWzx::TickCode> ticksFromCustomGcodeInfo(const Slic3r::CustomGCode::Info &info,
+                                                 const QVector<float> &layerZs)
+{
+  QVector<OWzx::TickCode> ticks;
+  if (layerZs.isEmpty() || info.gcodes.empty())
+    return ticks;
+  ticks.reserve(static_cast<int>(info.gcodes.size()));
+  for (const Slic3r::CustomGCode::Item &item : info.gcodes)
+  {
+    int layerIdx = -1;
+    for (int i = 0; i < layerZs.size(); ++i)
+    {
+      if (PreviewStyle::isSameZ(layerZs[i], float(item.print_z)))
+      {
+        layerIdx = i;
+        break;
+      }
+    }
+    if (layerIdx < 0)
+    {
+      for (int i = 0; i < layerZs.size(); ++i)
+      {
+        if (layerZs[i] >= float(item.print_z) - 0.0001f)
+        {
+          layerIdx = i;
+          break;
+        }
+      }
+    }
+    if (layerIdx < 0)
+      continue;
+
+    OWzx::TickType type = OWzx::TickType::CustomGcode;
+    switch (item.type)
+    {
+      case Slic3r::CustomGCode::ColorChange: type = OWzx::TickType::ColorChange; break;
+      case Slic3r::CustomGCode::PausePrint:  type = OWzx::TickType::PausePrint;  break;
+      case Slic3r::CustomGCode::Custom:      type = OWzx::TickType::CustomGcode; break;
+      case Slic3r::CustomGCode::ToolChange:  type = OWzx::TickType::ToolChange;  break;
+      case Slic3r::CustomGCode::Template:    type = OWzx::TickType::Template;    break;
+      default: continue;
+    }
+    OWzx::TickCode tick;
+    tick.tick = layerIdx;
+    tick.type = type;
+    tick.extruder = (type == OWzx::TickType::ToolChange || type == OWzx::TickType::ColorChange)
+                        ? qMax(0, int(item.extruder) - 1)
+                        : 0;
+    tick.color = QString::fromStdString(item.color);
+    tick.extra = QString::fromStdString(item.extra);
+    ticks.append(tick);
+  }
+  if (!ticks.isEmpty())
+    std::stable_sort(ticks.begin(), ticks.end());
+  return ticks;
 }
 
 } // namespace
@@ -750,7 +813,26 @@ bool PreviewViewModel::applyPreviewPackage(
   filamentUsed_ = pkg->filamentUsed;
   filamentWeight_ = pkg->filamentWeight;
   estimatedCost_ = pkg->estimatedCost;
-  tickMarks_ = pkg->tickMarks;
+  // Upstream GUI_Preview.cpp:567-572: in editor mode, hydrate layer-rail ticks
+  // from model->plates_custom_gcodes[plate] (which preserves ToolChange,
+  // ColorChange hex colors, Template vs Custom distinction, and extra text);
+  // fall back to GCodeProcessorResult ticks for external read-only G-code.
+  bool hydratedFromModel = false;
+  if (!externalGcodeReadOnly_ && projectService_)
+  {
+    if (const Slic3r::Model *model = projectService_->rawModel())
+    {
+      const int plate = projectService_->currentPlateIndex();
+      if (const auto it = model->plates_custom_gcodes.find(plate);
+          it != model->plates_custom_gcodes.end())
+      {
+        tickMarks_ = ticksFromCustomGcodeInfo(it->second, pkg->layerZs);
+        hydratedFromModel = true;
+      }
+    }
+  }
+  if (!hydratedFromModel)
+    tickMarks_ = pkg->tickMarks;
   hasConflict_ = pkg->conflictInfo.valid;
   conflictObjectName1_ = pkg->conflictInfo.objName1;
   conflictObjectName2_ = pkg->conflictInfo.objName2;
@@ -2558,6 +2640,25 @@ void PreviewViewModel::addColorChangeAtLayer(int layer, int extruder, const QStr
   std::sort(tickMarks_.begin(), tickMarks_.end());
   emit tickMarksChanged();
   writeTicksToModel();
+}
+
+void PreviewViewModel::editColorChangeAtLayer(int layer, int extruder, const QString &color)
+{
+  if (externalGcodeReadOnly_) return;
+  for (auto &tc : tickMarks_)
+  {
+    if (tc.tick == layer && tc.type == OWzx::TickType::ColorChange)
+    {
+      if (tc.extruder == extruder && tc.color == color)
+        return;
+      tc.extruder = extruder;
+      tc.color = color;
+      emit tickMarksChanged();
+      writeTicksToModel();
+      return;
+    }
+  }
+  qWarning("editColorChangeAtLayer: no ColorChange tick at layer %d", layer);
 }
 
 void PreviewViewModel::addTemplateAtLayer(int layer)

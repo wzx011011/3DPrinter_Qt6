@@ -631,8 +631,22 @@ bool ProjectService::clonePlate(int sourceIndex)
   if (!src) return false;
 
   // Create the destination plate.
+  const int oldCount = m_plateList->plateCount();
   OWzx::PartPlate *dst = m_plateList->createPlate();
   if (!dst) return false;  // kMaxPlateCount reached
+  {
+    QList<int> identity;
+    identity.reserve(oldCount);
+    for (int k = 0; k < oldCount; ++k)
+      identity.append(k);
+    shiftObjectsForPlateReflow(oldCount, identity);
+  }
+  // Re-fetch src after createPlate/reflow; compute the exact plate-to-plate
+  // world delta (upstream PartPlateList::duplicate_plate, PartPlate.cpp:6674).
+  src = m_plateList->plate(sourceIndex);
+  const Slic3r::Vec3d plateDelta =
+      (src && dst) ? Slic3r::Vec3d(dst->origin() - src->origin())
+                   : Slic3r::Vec3d(0.0, 0.0, 0.0);
 
   // Copy plate metadata from source.
   std::string newName = src->name();
@@ -669,13 +683,22 @@ bool ProjectService::clonePlate(int sourceIndex)
   for (int srcObjIdx : srcObjs) {
     const int modelCountBefore = int(model_ ? model_->objects.size() : 0);
     const int dupIdx = duplicateObject(srcObjIdx);  // returns new object index
-    if (dupIdx >= 0) {
-      dst->addInstance(dupIdx, 0);
-    } else {
+    int resolvedDupIdx = dupIdx;
+    if (resolvedDupIdx < 0) {
       // Fallback: derive new index from model object-count growth.
       const int modelCountAfter = int(model_ ? model_->objects.size() : 0);
       if (modelCountAfter > modelCountBefore)
-        dst->addInstance(modelCountAfter - 1, 0);
+        resolvedDupIdx = modelCountAfter - 1;
+    }
+    if (resolvedDupIdx >= 0) {
+      dst->addInstance(resolvedDupIdx, 0);
+      if (std::abs(plateDelta.x()) > 1e-6 || std::abs(plateDelta.y()) > 1e-6) {
+        const QVector3D pos = objectPosition(resolvedDupIdx);
+        setObjectPosition(resolvedDupIdx,
+                          pos.x() + float(plateDelta.x()),
+                          pos.y(),
+                          pos.z() - float(plateDelta.y()));
+      }
     }
   }
   m_plateList->setCurrentPlateIndex(savedCurrent);
@@ -690,6 +713,15 @@ QList<int> ProjectService::plateObjectIndices(int plateIndex) const
   if (!m_plateList)
     return {};
   return m_plateList->objectIndicesOnPlate(plateIndex);
+}
+
+Slic3r::Vec3d ProjectService::plateOrigin(int plateIndex) const
+{
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return Slic3r::Vec3d::Zero();
+  if (const OWzx::PartPlate *plate = m_plateList->plate(plateIndex))
+    return plate->origin();
+  return Slic3r::Vec3d::Zero();
 }
 
 QList<int> ProjectService::currentPlateObjectIndices() const

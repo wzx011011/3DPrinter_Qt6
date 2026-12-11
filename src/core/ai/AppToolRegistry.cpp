@@ -1946,7 +1946,7 @@ void AppToolRegistry::buildTools() {
         [this](const QJsonObject &args) -> AppToolResult {
           preview_->addColorChangeAtLayer(
               args.value(QStringLiteral("layer")).toInt(1),
-              args.value(QStringLiteral("extruder")).toInt(1),
+              qMax(0, args.value(QStringLiteral("extruder")).toInt(1) - 1),
               args.value(QStringLiteral("color")).toString());
           return AppToolResult::success({{QStringLiteral("added"), true}});
         }});

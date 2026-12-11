@@ -640,6 +640,7 @@ Item {
             ToolTip.delay: 400
             ToolTip.text: qsTr("Insert a color change at the beginning of this layer.")
             onTriggered: {
+                colorChangeDialog.isEditMode = false
                 colorChangeDialog.targetLayer = root.addMenuTargetLayer
                 colorChangeDialog.open()
             }
@@ -744,6 +745,27 @@ Item {
                      && root.previewVm.configuredExtruderCount() > 1
             onTriggered: root.removeEditMenuTick()
         }
+
+        // ColorChange tick (type 4): allow editing extruder/color in place or
+        // deleting a previously added color change tick.
+        CxMenuItem {
+            text: qsTr("Edit Color Change...")
+            visible: root.editMenuTickType === 4
+            onTriggered: {
+                if (!root.previewVm || root.editMenuTickLayer < 0) return
+                var existing = root.previewVm.tickAtLayer(root.editMenuTickLayer)
+                colorChangeDialog.isEditMode = true
+                colorChangeDialog.targetLayer = root.editMenuTickLayer
+                colorChangeDialog.selectedExtruder = existing.extruder !== undefined ? existing.extruder : 0
+                colorChangeDialog.selectedColor = existing.color || ""
+                colorChangeDialog.open()
+            }
+        }
+        CxMenuItem {
+            text: qsTr("Delete Color Change")
+            visible: root.editMenuTickType === 4
+            onTriggered: root.removeEditMenuTick()
+        }
     }
 
     // Custom G-code add dialog aligned with the upstream IMSlider custom G-code window.
@@ -772,14 +794,19 @@ Item {
         property int targetLayer: -1
         property int selectedExtruder: 0
         property string selectedColor: ""
+        property bool isEditMode: false
 
-        dialogTitle: qsTr("Add Color Change")
+        dialogTitle: isEditMode ? qsTr("Edit Color Change") : qsTr("Add Color Change")
         width: 320
         modal: true
 
         onOpened: {
-            selectedExtruder = 0
-            selectedColor = root.previewVm ? root.previewVm.defaultColorChangePalette()[0] : ""
+            if (!isEditMode) {
+                selectedExtruder = 0
+                selectedColor = root.previewVm ? root.previewVm.defaultColorChangePalette()[0] : ""
+            } else if (selectedColor === "" && root.previewVm) {
+                selectedColor = root.previewVm.defaultColorChangePalette()[0]
+            }
         }
 
         ColumnLayout {
@@ -884,11 +911,19 @@ Item {
                     highlighted: true
                     onClicked: {
                         if (root.previewVm && colorChangeDialog.targetLayer >= 0
-                                && colorChangeDialog.selectedColor !== "")
-                            root.previewVm.addColorChangeAtLayer(
-                                        colorChangeDialog.targetLayer,
-                                        colorChangeDialog.selectedExtruder,
-                                        colorChangeDialog.selectedColor)
+                                && colorChangeDialog.selectedColor !== "") {
+                            if (colorChangeDialog.isEditMode) {
+                                root.previewVm.editColorChangeAtLayer(
+                                            colorChangeDialog.targetLayer,
+                                            colorChangeDialog.selectedExtruder,
+                                            colorChangeDialog.selectedColor)
+                            } else {
+                                root.previewVm.addColorChangeAtLayer(
+                                            colorChangeDialog.targetLayer,
+                                            colorChangeDialog.selectedExtruder,
+                                            colorChangeDialog.selectedColor)
+                            }
+                        }
                         colorChangeDialog.close()
                     }
                 }

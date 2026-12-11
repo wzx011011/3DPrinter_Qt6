@@ -366,6 +366,8 @@ public:
   int platePrintIndex(int plateIndex) const;
   /// Resolves a stable print identity back to the current positional index.
   int plateIndexForPrintIndex(int printIndex) const;
+  /// World-space origin of a plate in libslic3r mm (upstream PartPlate::m_origin).
+  Slic3r::Vec3d plateOrigin(int plateIndex) const;
   /// Slice readiness bridge to the PartPlate domain state machine.
   Q_INVOKABLE bool isPlateReadyForSlice(int plateIndex) const;
   Q_INVOKABLE bool currentPlateCanSlice() const;
