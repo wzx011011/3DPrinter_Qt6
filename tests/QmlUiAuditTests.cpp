@@ -2991,9 +2991,9 @@ void QmlUiAuditTests::rhiSelectionCenterMatchesUpstreamMarkerContract()
   // multi-selection list included), not only the primary index.
   QVERIFY2((centerBlock.contains(QStringLiteral("effectiveSelectedSourceIndices().isEmpty()"))
                 || centerBlock.contains(QStringLiteral("!hasSelectedModelBatch()")))
-               && centerBlock.contains(QStringLiteral("m_gizmoTriPipeline.get()"))
-               && centerBlock.contains(QStringLiteral("m_selectionCenterVertexBase")),
-           "P15.11: marker must require a selection and use the depth-independent gizmo triangle pipeline");
+               && centerBlock.contains(QStringLiteral("m_sinkingAlwaysPipeline.get()"))
+               && centerBlock.contains(QStringLiteral("m_selectionCenterBuffer.get()")),
+           "P15.11: marker must require a selection and use the depth-independent world-space selection-center buffer");
   QVERIFY2(rendererSource.contains(QStringLiteral("renderSelectionCenter(cb);")),
            "P15.11: marker must render before the active transform gizmo");
 

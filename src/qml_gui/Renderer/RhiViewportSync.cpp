@@ -86,8 +86,12 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // hidden volumes stay pickable exactly like upstream, where the picking
   // pass ignores GLVolume::visible (GLCanvas3D.cpp:3107-3117 only flips
   // render colors).
-  m_assembleHiddenPairs =
+  const QSet<QPair<int, int>> nextAssembleHiddenPairs =
       RhiViewport::assembleHiddenPairsFromKeys(viewport->m_assembleHiddenVolumeKeys);
+  if (nextAssembleHiddenPairs != m_assembleHiddenPairs) {
+    m_assembleHiddenPairs = nextAssembleHiddenPairs;
+    m_instancedModelFrameDirty = true;
+  }
   // Phase 91 (ASMEXPLODE-02): mirror upstream m_explosion_ratio
   // (GLCanvas3D.hpp:596). On the GPU-matrix indexed path, explosion offsets are
   // folded into BatchBlock matrices (64B UBO update, no VB rebuild); the legacy
@@ -97,6 +101,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   {
     m_lastExplosionRatio = m_explosionRatio;
     m_batchMatrixUboDirty = true;
+    m_instancedModelFrameDirty = true;
     if (!indexedModelPathActive())
       m_modelVertexBufferUploaded = false;
     else
@@ -179,6 +184,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   if (assembleChanged)
   {
     m_batchMatrixUboDirty = true;
+    m_instancedModelFrameDirty = true;
     if (!indexedModelPathActive())
       m_modelVertexBufferUploaded = false;
     else
@@ -294,6 +300,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
       || (m_parsedPlateContext != viewport->m_currentPlateIndex)
       || activeFilterChanged;
   if (needSceneRebuild) {
+    m_instancedModelFrameDirty = true;
     m_lastFilterActiveSources = filterActiveSources;
     m_syncedSceneTopologyRevision = incomingTopoRev;
     m_syncedSceneTransformRevision = incomingXformRev;
@@ -664,15 +671,12 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   m_cutPosition = viewport->m_cutPosition;
   m_gizmoCenter = computeGizmoCenter();
   m_cameraEye = viewport->m_camera.eye();
-  // P15.11: the selection-center sphere has a fixed upstream radius of
-  // 0.75 mm, while the shared gizmo shader scales its local coordinates by
-  // camera distance. Rebuild only when that scale changes. S4: the scale
-  // resolves through the pick-side single source so the sphere the shader
-  // draws is the body the grabber pick tests.
-  const float selectionCenterGizmoScale =
-      GizmoMath::gizmoWorldScale(m_gizmoCenter, m_cameraEye);
-  if (!qFuzzyCompare(selectionCenterGizmoScale, m_selectionCenterLastGizmoScale)) {
-    m_gizmoVertexBufferUploaded = false;
+  // The 0.75 mm selection-center sphere now lives in its own world-space
+  // buffer (m_selectionCenterBuffer) rendered without camera-distance scaling,
+  // so only a selection-center position change updates that tiny buffer and
+  // zooming/orbiting never rebuilds the static gizmo vertex buffer.
+  if (m_gizmoCenter != prevGizmoCenter) {
+    m_selectionCenterBufferUploaded = false;
     m_prepareScene.markDirty(PrepareSceneData::DirtyGizmoBuffer);
   }
   if (m_gizmoMode != prevGizmoMode || m_cutAxis != prevCutAxis ||

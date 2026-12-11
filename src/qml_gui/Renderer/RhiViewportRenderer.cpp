@@ -381,14 +381,40 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
   }
 
   if (instancedChunkPathActive() && !m_pipelineFailed) {
-    if (updates == nullptr)
-      updates = rhi()->nextResourceUpdateBatch();
-    prepareInstancedModelFrame(updates);
+    const bool interactiveLod = (m_cameraInteracting || m_gizmoDragging);
+    const OWzx::SceneSnapshot *snapPtr = m_sceneSnapshot.get();
+    const quint64 topoRev = snapPtr ? snapPtr->topologyRevision : 0;
+    const quint64 xformRev = snapPtr ? snapPtr->transformRevision : 0;
+    const bool needInstancedPrep = m_instancedModelFrameDirty
+        || m_chunkCacheDirty
+        || (!m_modelInstanceBuffer && !m_frameModelInstances.isEmpty())
+        || snapPtr != m_instancedLastSnapshotPtr
+        || topoRev != m_instancedLastTopoRev
+        || xformRev != m_instancedLastXformRev
+        || m_canvasType != m_instancedLastCanvasType
+        || interactiveLod != m_instancedLastInteractiveLod
+        || m_cameraMvp != m_instancedLastCameraMvp
+        || m_cameraView != m_instancedLastCameraView;
+    if (needInstancedPrep) {
+      if (updates == nullptr)
+        updates = rhi()->nextResourceUpdateBatch();
+      if (prepareInstancedModelFrame(updates)) {
+        m_instancedModelFrameDirty = false;
+        m_instancedLastSnapshotPtr = snapPtr;
+        m_instancedLastTopoRev = topoRev;
+        m_instancedLastXformRev = xformRev;
+        m_instancedLastCanvasType = m_canvasType;
+        m_instancedLastInteractiveLod = interactiveLod;
+        m_instancedLastCameraMvp = m_cameraMvp;
+        m_instancedLastCameraView = m_cameraView;
+      }
+    }
   } else if (m_indexedPathArmed && (!m_sceneSnapshot || m_sceneSnapshot->isEmpty())
              && !m_chunkGpuCache.empty()) {
     m_chunkGpuCache.clear();
     m_frameModelInstances.clear();
     m_shadowInstances.clear();
+    m_instancedModelFrameDirty = true;
   }
 
   // Cached soft ground contact shadow map pass (skipped completely on orbit frames
@@ -508,6 +534,7 @@ void RhiViewportRenderer::releaseRenderPassDependentResources()
   m_fillPipeline.reset();
   m_translucentFillPipeline.reset();
   m_translucentLinePipeline.reset();
+  m_overlayTranslucentFillPipeline.reset();
   // P15.8 (BOLDGRID) v2: screen-space bold-line pipeline + param UBO.
   m_boldLinePipeline.reset();
   m_boldLineSrb.reset();
@@ -577,6 +604,7 @@ void RhiViewportRenderer::releaseResources()
   m_fillPipeline.reset();
   m_translucentFillPipeline.reset();
   m_translucentLinePipeline.reset();
+  m_overlayTranslucentFillPipeline.reset();
   // P15.8 (BOLDGRID) v2: screen-space bold-line pipeline + param UBO.
   m_boldLinePipeline.reset();
   m_boldLineSrb.reset();
@@ -650,6 +678,7 @@ void RhiViewportRenderer::releaseResources()
   m_gizmoLinePipeline.reset();
   m_gizmoTriPipeline.reset();
   m_gizmoVertexBuffer.reset();
+  m_selectionCenterBuffer.reset();
   m_cutPlaneFillBuffer.reset();
   m_cutPlaneOutlineBuffer.reset();
   m_wipeTowerBuffer.reset();
@@ -749,6 +778,7 @@ void RhiViewportRenderer::releaseResources()
   m_highlightVertexBufferUploaded = false;
   m_cameraUniformBufferUploaded = false;
   m_gizmoVertexBufferUploaded = false;       // Phase 68
+  m_selectionCenterBufferUploaded = false;
   m_cutPlaneFillBufferUploaded = false;
   m_cutPlaneOutlineBufferUploaded = false;
   m_wipeTowerBufferUploaded = false;
@@ -790,6 +820,8 @@ void RhiViewportRenderer::releaseResources()
   m_bedLitUniformBufferBytes = 0;
   m_axesLitUniformBufferBytes = 0;
   m_gizmoVertexBufferBytes = 0;              // Phase 68
+  m_selectionCenterBufferBytes = 0;
+  m_selectionCenterVertexCount = 0;
   m_cutPlaneFillBufferBytes = 0;
   m_cutPlaneOutlineBufferBytes = 0;
   m_wipeTowerBufferBytes = 0;
@@ -865,7 +897,8 @@ bool RhiViewportRenderer::ensurePipelines()
   // scene). The !m_cameraUniformBuffer fallthrough re-creates the UBO and
   // the null-tested m_srb below; existing pipelines are untouched.
   if (m_fillPipeline && m_linePipeline && m_translucentFillPipeline
-      && m_translucentLinePipeline && m_cameraUniformBuffer != nullptr)
+      && m_translucentLinePipeline && m_overlayTranslucentFillPipeline
+      && m_cameraUniformBuffer != nullptr)
     return true;
   if (m_pipelineFailed || rhi() == nullptr || renderTarget() == nullptr)
     return false;
@@ -915,7 +948,12 @@ bool RhiViewportRenderer::ensurePipelines()
                         /*enableBlending=*/true)
       && ensurePipeline(m_translucentLinePipeline, QRhiGraphicsPipeline::Lines,
                         /*enableDepthWrite=*/false,
-                        /*enableBlending=*/true);
+                        /*enableBlending=*/true)
+      && ensurePipeline(m_overlayTranslucentFillPipeline, QRhiGraphicsPipeline::Triangles,
+                        /*enableDepthWrite=*/false,
+                        /*enableBlending=*/true,
+                        /*srb=*/nullptr,
+                        /*enableDepthTest=*/false);
 }
 
 bool RhiViewportRenderer::ensurePipeline(std::unique_ptr<QRhiGraphicsPipeline> &pipeline,

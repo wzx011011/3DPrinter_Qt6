@@ -272,6 +272,7 @@ private:
   bool uploadCameraUniform(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
   bool ensureGizmoPipeline();                                  // Phase 68
   bool uploadGizmoBuffer(QRhiResourceUpdateBatch *updates);   // Phase 68/70
+  bool uploadSelectionCenterBuffer(QRhiResourceUpdateBatch *updates);
   // v5.15 (BEDTEX/MODELLIT): bed texture upload (image + quad) and the
   // per-face model normal upload for the lit pipeline.
   bool ensureBedTexturePipeline();
@@ -505,6 +506,9 @@ private:
   // and enable source-alpha blending so baked vertex alpha is visible.
   std::unique_ptr<QRhiGraphicsPipeline> m_translucentFillPipeline;
   std::unique_ptr<QRhiGraphicsPipeline> m_translucentLinePipeline;
+  // Depth-test-disabled translucent overlay pipeline (e.g. NavigatorCube so
+  // nearby 3D models never occlude the HUD ViewCube).
+  std::unique_ptr<QRhiGraphicsPipeline> m_overlayTranslucentFillPipeline;
   // P15.8 (BOLDGRID) v2: screen-space bolder grid lines. Own pipeline (own
   // shader pair, blended, depth write off) + SRB: binding 0 = shared camera
   // UBO, binding 1 = bold line params (viewport px size, core width, aa
@@ -644,6 +648,14 @@ private:
   std::shared_ptr<const OWzx::SceneSnapshot> m_sceneSnapshot;
   bool m_cameraInteracting = false;
   bool m_chunkCacheDirty = true;
+  bool m_instancedModelFrameDirty = true;
+  const OWzx::SceneSnapshot *m_instancedLastSnapshotPtr = nullptr;
+  quint64 m_instancedLastTopoRev = 0;
+  quint64 m_instancedLastXformRev = 0;
+  int m_instancedLastCanvasType = -1;
+  bool m_instancedLastInteractiveLod = false;
+  QMatrix4x4 m_instancedLastCameraMvp;
+  QMatrix4x4 m_instancedLastCameraView;
   std::unordered_map<quint64, ChunkGpuEntry> m_chunkGpuCache;
   std::unique_ptr<QRhiBuffer> m_modelInstanceBuffer;
   quint32 m_modelInstanceBufferBytes = 0;
@@ -730,6 +742,7 @@ private:
   std::unique_ptr<QRhiGraphicsPipeline> m_gizmoLinePipeline;
   std::unique_ptr<QRhiGraphicsPipeline> m_gizmoTriPipeline;
   std::unique_ptr<QRhiBuffer> m_gizmoVertexBuffer;
+  std::unique_ptr<QRhiBuffer> m_selectionCenterBuffer;
   std::unique_ptr<QRhiBuffer> m_cutPlaneFillBuffer;
   std::unique_ptr<QRhiBuffer> m_cutPlaneOutlineBuffer;
   std::unique_ptr<QRhiBuffer> m_wipeTowerBuffer;
@@ -759,6 +772,7 @@ private:
   std::unique_ptr<QRhiBuffer> m_assemblyMeasureTriBuffer;
   std::unique_ptr<QRhiBuffer> m_assemblyMeasureValueBuffer;
   bool m_gizmoVertexBufferUploaded = false;
+  bool m_selectionCenterBufferUploaded = false;
   bool m_cutPlaneFillBufferUploaded = false;
   bool m_cutPlaneOutlineBufferUploaded = false;
   bool m_wipeTowerBufferUploaded = false;
@@ -779,6 +793,7 @@ private:
   bool m_assemblyMeasureValueBufferUploaded = false;
   bool m_gizmoPipelineCreated = false;
   quint32 m_gizmoVertexBufferBytes = 0;
+  quint32 m_selectionCenterBufferBytes = 0;
   quint32 m_cutPlaneFillBufferBytes = 0;
   quint32 m_cutPlaneOutlineBufferBytes = 0;
   quint32 m_wipeTowerBufferBytes = 0;
@@ -798,14 +813,12 @@ private:
   GizmoGeometryOffsets m_moveGizmoOffsets;
   GizmoGeometryOffsets m_rotateGizmoOffsets;
   GizmoGeometryOffsets m_scaleGizmoOffsets;
-  // P15.11: white selection-center sphere range, appended to the shared gizmo
-  // buffer. Its vertices are inverse-scaled at upload so the gizmo shader
-  // leaves the upstream 0.75 mm radius unchanged.
-  quint32 m_selectionCenterVertexBase = 0;
+  // Dedicated world-space 0.75 mm selection-center sphere vertex count (drawn
+  // with m_sinkingAlwaysPipeline so camera zoom never rebuilds the static
+  // gizmo buffer).
   quint32 m_selectionCenterVertexCount = 0;
   quint32 m_sidebarHintVertexBase = 0;
   quint32 m_sidebarHintVertexCount = 0;
-  float m_selectionCenterLastGizmoScale = -1.0f;
   QString m_sidebarField;
   bool m_uniformScale = true;
   // P15.11 (SIDEBAR-LOCAL-AXES): selected object's local-axis rotation
@@ -1197,6 +1210,7 @@ private:
   // and vertex layout as m_fillPipeline/m_linePipeline but are separate
   // instances bound to the thumbnail RPD.
   std::unique_ptr<QRhiTexture> m_thumbnailTexture;
+  std::unique_ptr<QRhiRenderBuffer> m_thumbnailDepthBuffer;
   std::unique_ptr<QRhiTextureRenderTarget> m_thumbnailRenderTarget;
   QRhiRenderPassDescriptor *m_thumbnailRenderPassDescriptor = nullptr;
   std::unique_ptr<QRhiGraphicsPipeline> m_thumbnailFillPipeline;

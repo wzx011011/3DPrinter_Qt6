@@ -67,6 +67,7 @@ void RhiViewportRenderer::releaseThumbnailResources()
     m_thumbnailRenderPassDescriptor = nullptr;
   }
   m_thumbnailTexture.reset();
+  m_thumbnailDepthBuffer.reset();
   m_thumbnailReadbackInFlight = false;
   m_thumbnailReadbackResult = {};
   m_thumbnailCameraMvpValid = false;
@@ -96,10 +97,21 @@ bool RhiViewportRenderer::ensureThumbnailRenderTarget(int size)
     return false;
   }
 
+  // Dedicated depth-stencil attachment so offscreen thumbnails (both Main and
+  // Picking passes) resolve hidden surfaces and overlapping parts accurately.
+  m_thumbnailDepthBuffer.reset(rhi()->newRenderBuffer(QRhiRenderBuffer::DepthStencil,
+                                                      QSize(size, size),
+                                                      /*sampleCount=*/1));
+  if (!m_thumbnailDepthBuffer || !m_thumbnailDepthBuffer->create()) {
+    releaseThumbnailResources();
+    return false;
+  }
+
   // Offscreen RT needs its OWN QRhiRenderPassDescriptor (the on-screen
   // renderTarget()->renderPassDescriptor() is not compatible with the
   // thumbnail texture format).
   QRhiTextureRenderTargetDescription desc(QRhiColorAttachment(m_thumbnailTexture.get()));
+  desc.setDepthStencilBuffer(m_thumbnailDepthBuffer.get());
   m_thumbnailRenderTarget.reset(rhi()->newTextureRenderTarget(desc));
   m_thumbnailRenderPassDescriptor = m_thumbnailRenderTarget->newCompatibleRenderPassDescriptor();
   m_thumbnailRenderTarget->setRenderPassDescriptor(m_thumbnailRenderPassDescriptor);

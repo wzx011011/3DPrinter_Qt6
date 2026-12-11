@@ -410,6 +410,8 @@ void RhiViewportRenderer::releaseInstancedModelResources()
   m_thumbnailDrawGroups.clear();
   m_shadowDrawGroups.clear();
   m_chunkCacheDirty = true;
+  m_instancedModelFrameDirty = true;
+  m_instancedLastSnapshotPtr = nullptr;
 }
 
 bool RhiViewportRenderer::prepareInstancedModelFrame(QRhiResourceUpdateBatch *updates)

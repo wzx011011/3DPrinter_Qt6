@@ -106,6 +106,9 @@ public:
 
   QMatrix4x4 viewMatrix() const;
   QMatrix4x4 projMatrix(float aspect) const;
+  // Tight near/far clip plane bounds derived from the current camera distance
+  // and scene bounding box (upstream Camera::calc_tight_frustrum_zs_around).
+  void       computeNearFar(float &outNear, float &outFar) const;
   QVector3D  eye() const;         // world-space camera position
   QVector3D  target() const;      // orbit target (look-at point)
   float      distance() const;    // camera distance from target

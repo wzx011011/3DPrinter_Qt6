@@ -405,9 +405,56 @@ bool CameraController::viewPlanePoint(const QMatrix4x4 &viewProj,
       && std::isfinite(outWorld->z());
 }
 
+void CameraController::computeNearFar(float &outNear, float &outFar) const
+{
+  const QVector3D camEye = eye();
+  const QVector3D fwd = forwardVector();
+
+  // Start from a bounding sphere around the current target so panned targets
+  // and unit-test scenes outside the default bed box are never clipped.
+  const float targetRadius = std::max(50.0f, m_sceneRadius);
+  float minZ = m_distance - targetRadius;
+  float maxZ = m_distance + targetRadius;
+
+  // Expand to encompass all 8 corners of the active scene bounding box
+  // (upstream Camera::calc_tight_frustrum_zs_around).
+  const float xs[2] = {m_sceneMinX, m_sceneMaxX};
+  const float ys[2] = {m_sceneMinY, m_sceneMaxY};
+  const float zs[2] = {m_sceneMinZ, m_sceneMaxZ};
+  for (int ix = 0; ix < 2; ++ix) {
+    for (int iy = 0; iy < 2; ++iy) {
+      for (int iz = 0; iz < 2; ++iz) {
+        const QVector3D corner(xs[ix], ys[iy], zs[iz]);
+        const float projZ = QVector3D::dotProduct(corner - camEye, fwd);
+        minZ = std::min(minZ, projZ);
+        maxZ = std::max(maxZ, projZ);
+      }
+    }
+  }
+
+  const float span = std::max(20.0f, maxZ - minZ);
+  const float margin = std::max(10.0f, span * 0.1f);
+  outFar = std::max(50.0f, maxZ + margin);
+
+  if (m_useOrtho) {
+    outNear = std::min(outFar - 10.0f, minZ - margin);
+    return;
+  }
+
+  // Keep far/near ratio well within 24-bit depth buffer precision while
+  // letting close-up inspection tighten near down to 0.5 mm.
+  const float minSafeNear = std::max(0.5f, outFar * 1e-4f);
+  outNear = std::max(minSafeNear, minZ - margin);
+  if (outNear >= outFar * 0.9f)
+    outNear = std::max(0.5f, outFar * 0.01f);
+}
+
 QMatrix4x4 CameraController::projMatrix(float aspect) const
 {
   QMatrix4x4 mat;
+  float nearZ = 1.0f;
+  float farZ = 10000.0f;
+  computeNearFar(nearZ, farZ);
   // Phase 237 (VIEW-01): orthographic branch for the upstream View-menu
   // "Use Orthogonal View" toggle (upstream Camera EType::Ortho,
   // MainFrame.cpp:2611-2616). The ortho half-height matches the perspective
@@ -418,9 +465,9 @@ QMatrix4x4 CameraController::projMatrix(float aspect) const
     const float halfH = m_distance * 0.4142f; // tan(45 deg / 2)
     const float clampedAspect = std::max(0.01f, aspect);
     mat.ortho(-halfH * clampedAspect, halfH * clampedAspect,
-              -halfH, halfH, 1.0f, 10000.0f);
+              -halfH, halfH, nearZ, farZ);
     return mat;
   }
-  mat.perspective(45.0f, std::max(0.01f, aspect), 1.0f, 10000.0f);
+  mat.perspective(45.0f, std::max(0.01f, aspect), nearZ, farZ);
   return mat;
 }

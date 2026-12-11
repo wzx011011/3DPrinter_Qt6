@@ -221,6 +221,8 @@ private slots:
   // gates by canvas (assemble-only tint).
   void assembleContextMenuFamilyResolution();
   void assembleHiddenKeySyncParsesAndGatesByCanvas();
+  void multiPlateRowTwoOrbitPivotAndSceneExtentStayInPlateFrame();
+  void nonMeasurePressDoesNotEmitSpuriousMeasurePick();
 };
 
 void ViewportContextMenuTests::initTestCase()
@@ -821,6 +823,59 @@ void ViewportContextMenuTests::viewportRightClickTogglesCutContour()
   sendRightClick(rhi, click);
   QCOMPARE(menuSpy.count(), 2);
   QCOMPARE(editor.cutContourPartCount(), 0);
+}
+
+void ViewportContextMenuTests::multiPlateRowTwoOrbitPivotAndSceneExtentStayInPlateFrame()
+{
+  RhiViewport viewport;
+  viewport.setWidth(400);
+  viewport.setHeight(300);
+  viewport.setBedWidth(220.0f);
+  viewport.setBedDepth(220.0f);
+  viewport.setBedOriginX(0.0f);
+  viewport.setBedOriginY(0.0f);
+  viewport.setPlateCount(6);
+  // Plate 4 is on row 1 (plateOffZ < 0 in scene coordinates).
+  viewport.setCurrentPlateIndex(4);
+
+  float offX = 0.0f;
+  float offZ = 0.0f;
+  PrepareSceneData::plateGridOffset(4, 6, 220.0f, 220.0f, offX, offZ);
+  QVERIFY2(offZ < -100.0f, "plate 4 must sit on row 1 with negative scene Z offset");
+
+  viewport.requestZoomToPlate(4);
+  const QVector3D expectedPivot(offX + 110.0f, 0.0f, -110.0f + offZ);
+  // Drag-orbit on empty space around row-1 plate: project expectedPivot before
+  // and after orbiting; because the camera pivots about expectedPivot, its
+  // screen projection stays centered in the viewport instead of swinging to +Z.
+  const QPointF beforeProj = viewport.projectWorldToScreen(
+      expectedPivot.x(), expectedPivot.y(), expectedPivot.z());
+  QMouseEvent press(QEvent::MouseButtonPress, QPointF(60.0, 60.0), QPointF(60.0, 60.0),
+                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(&viewport, &press);
+  QMouseEvent move(QEvent::MouseMove, QPointF(160.0, 90.0), QPointF(160.0, 90.0),
+                   Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(&viewport, &move);
+  QMouseEvent release(QEvent::MouseButtonRelease, QPointF(160.0, 90.0), QPointF(160.0, 90.0),
+                      Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(&viewport, &release);
+  const QPointF afterProj = viewport.projectWorldToScreen(
+      expectedPivot.x(), expectedPivot.y(), expectedPivot.z());
+  QVERIFY2(std::hypot(afterProj.x() - beforeProj.x(), afterProj.y() - beforeProj.y()) < 2.0,
+           qPrintable(QStringLiteral("row-1 plate center drifted during orbit: (%1,%2) -> (%3,%4)")
+                          .arg(beforeProj.x()).arg(beforeProj.y())
+                          .arg(afterProj.x()).arg(afterProj.y())));
+}
+
+void ViewportContextMenuTests::nonMeasurePressDoesNotEmitSpuriousMeasurePick()
+{
+  RhiViewport viewport;
+  configureViewport(viewport, true);
+  viewport.setGizmoMode(RhiViewport::GizmoMove);
+  QSignalSpy measureSpy(&viewport, &RhiViewport::measurePickRequested);
+  QVERIFY(measureSpy.isValid());
+  sendLeftClick(viewport, QPointF(110.0, 110.0));
+  QCOMPARE(measureSpy.count(), 0);
 }
 
 #include "ViewportContextMenuTests.moc"

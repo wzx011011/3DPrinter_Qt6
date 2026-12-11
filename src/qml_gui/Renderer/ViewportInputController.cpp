@@ -147,11 +147,17 @@ void RhiViewport::advanceNavigatorSnap()
   }
   m_navigatorSnapFramesLeft--;
   // ImGuizmo.cpp:3042-3048: the direction lerps 0.2 toward the target each
-  // frame (their up-vector lerp result is immediately overwritten, so the
-  // up snaps -- mirrored by writing az/el directly).
-  m_navigatorSnapDir += (m_navigatorSnapTarget - m_navigatorSnapDir)
-                        * NavigatorCube::kSnapDirLerp;
-  m_navigatorSnapDir.normalize();
+  // frame; clamp directly onto the exact target on the final frame so the
+  // exponential lerp never stops short of the requested preset orientation.
+  if (m_navigatorSnapFramesLeft == 0) {
+    m_navigatorSnapDir = m_navigatorSnapTarget.normalized();
+    if (m_navigatorSnapTimer)
+      m_navigatorSnapTimer->stop();
+  } else {
+    m_navigatorSnapDir += (m_navigatorSnapTarget - m_navigatorSnapDir)
+                          * NavigatorCube::kSnapDirLerp;
+    m_navigatorSnapDir.normalize();
+  }
   float azimuth = 0.0f;
   float elevation = 0.0f;
   NavigatorCube::orientationForDirection(m_navigatorSnapDir, azimuth,
@@ -324,12 +330,7 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
   // pick + getFeature + the readout math. Mirrors upstream GLGizmoMeasure
   // gizmo_event handling LeftDown (the upstream two-click measure flow).
   if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoMeasure) {
-    // AU-3 review: brim-ear hover ghost follows the cursor over the mesh
-  // (upstream GLGizmoBrimEars Moving -> render_hover_point). Suppressed
-  // while a button is held (drag/rect own the stream) or a rect drag runs.
-  if (m_gizmoMode == GizmoBrimEars && m_dragButton == Qt::NoButton && !m_rectSelectActive)
-    emitBrimEarHoverIfActive(event->position());
-  emitMeasurePickIfActive(event->position(), event->modifiers());
+    emitMeasurePickIfActive(event->position(), event->modifiers());
     event->accept();
     return;
   }
@@ -337,13 +338,9 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
   // two-click measurement (its readouts re-route to MeasureEngine), but the
   // click must NOT be swallowed: the same click still toggles the assembly
   // two-volume selection the overlay anchors on. Emit without accept.
-  if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoAssemblyMeasure)
-    // AU-3 review: brim-ear hover ghost follows the cursor over the mesh
-  // (upstream GLGizmoBrimEars Moving -> render_hover_point). Suppressed
-  // while a button is held (drag/rect own the stream) or a rect drag runs.
-  if (m_gizmoMode == GizmoBrimEars && m_dragButton == Qt::NoButton && !m_rectSelectActive)
-    emitBrimEarHoverIfActive(event->position());
-  emitMeasurePickIfActive(event->position(), event->modifiers());
+  if (event->button() == Qt::LeftButton && m_gizmoMode == GizmoAssemblyMeasure) {
+    emitMeasurePickIfActive(event->position(), event->modifiers());
+  }
 
   // Phase HOLLOW: a left click in the hollow gizmo places a drain hole at
   // the mesh surface under the cursor (对齐上游 GLGizmoHollow::on_mouse
@@ -878,7 +875,7 @@ void RhiViewport::applyCameraOrbit(float dxPx, float dyPx)
                                         m_bedWidth, m_bedDepth,
                                         plateOffX, plateOffZ);
       pivot = QVector3D(m_bedOriginX + plateOffX + m_bedWidth * 0.5f, 0.0f,
-                        -(m_bedOriginY + plateOffZ + m_bedDepth * 0.5f));
+                        -(m_bedOriginY + m_bedDepth * 0.5f) + plateOffZ);
     }
     m_camera.orbitAround(dxPx * 0.8f, dyPx * 0.8f, pivot);
   }
@@ -945,11 +942,10 @@ void RhiViewport::updateSceneExtent()
       width + float(columns - 1) * float(OWzx::PartPlateGridLayout::strideX(width));
   const float gridDepth =
       depth + float(rows - 1) * float(OWzx::PartPlateGridLayout::strideY(depth));
-  // AXES-ROT: the bed rect occupies scene Z in [-(originY+depth), -originY]
-  // (raw slic3r originY negates into scene Z). The minZ argument stays the
-  // single-bed near edge; the enlarged depth argument extends the far side
-  // over the extra grid rows.
-  m_camera.setSceneExtent(gridWidth, gridDepth, height, -(m_bedOriginY + depth));
+  // AXES-ROT: plate 0 occupies scene Z in [-(originY+depth), -originY], and
+  // extra grid rows step toward -Z via negative strideY offsets, so the full
+  // multi-plate footprint spans [-(originY+gridDepth), -originY].
+  m_camera.setSceneExtent(gridWidth, gridDepth, height, -(m_bedOriginY + gridDepth));
   m_cameraDirty = true;
 }
 

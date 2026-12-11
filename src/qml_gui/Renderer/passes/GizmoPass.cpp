@@ -363,18 +363,6 @@ bool RhiViewportRenderer::uploadGizmoBuffer(QRhiResourceUpdateBatch *updates)
     rotateVertList(scaleVerts);
   }
 
-  // P15.11: Selection::render_center initializes a 0.75 mm sphere, draws it
-  // white at the selected bounding-box center, and disables depth testing.
-  // The gizmo shader normally camera-scales local coordinates, so compensate
-  // here to retain the upstream world-space radius while sharing its center
-  // uniform and depth-independent triangle pipeline.
-  constexpr float kSelectionCenterRadius = 0.75f;
-  constexpr float kSelectionCenterColor[4] = {1.f, 1.f, 1.f, 1.f};
-  // S4: the same single-sourced scale the uniform block + grabber pick use.
-  const float gizmoScale = GizmoMath::gizmoWorldScale(m_gizmoCenter, m_cameraEye);
-  QVector<GizmoVertex> selectionCenterVerts = GizmoGeometry::buildBrushSphereVertices(
-      QVector3D(), kSelectionCenterRadius / gizmoScale, kSelectionCenterColor);
-
   auto adjustOffsets = [](GizmoGeometryOffsets offsets, int base) {
     for (int ax = 0; ax < 3; ++ax)
     {
@@ -396,9 +384,6 @@ bool RhiViewportRenderer::uploadGizmoBuffer(QRhiResourceUpdateBatch *updates)
   m_moveGizmoOffsets = adjustOffsets(moveOffsets, moveBase);
   m_rotateGizmoOffsets = adjustOffsets(rotateOffsets, rotateBase);
   m_scaleGizmoOffsets = adjustOffsets(scaleOffsets, scaleBase);
-  m_selectionCenterVertexBase = quint32(scaleBase + scaleVerts.size());
-  m_selectionCenterVertexCount = quint32(selectionCenterVerts.size());
-  m_selectionCenterLastGizmoScale = gizmoScale;
   // P15.11 (SIDEBAR-LOCAL-AXES): orient the sidebar hint arrows on the
   // selected object's local axes. Upstream composes the hint model matrix as
   // bbox-center translation * orient_matrix taken from the selection's
@@ -419,17 +404,15 @@ bool RhiViewportRenderer::uploadGizmoBuffer(QRhiResourceUpdateBatch *updates)
   const QVector<GizmoVertex> sidebarHintVerts =
       GizmoGeometry::buildSidebarHintVertices(m_sidebarField, m_uniformScale,
                                               hintSceneRotation);
-  m_sidebarHintVertexBase = quint32(scaleBase + scaleVerts.size()
-                                     + selectionCenterVerts.size());
+  m_sidebarHintVertexBase = quint32(scaleBase + scaleVerts.size());
   m_sidebarHintVertexCount = quint32(sidebarHintVerts.size());
 
   QVector<GizmoVertex> verts;
   verts.reserve(moveVerts.size() + rotateVerts.size() + scaleVerts.size()
-                + selectionCenterVerts.size() + sidebarHintVerts.size());
+                + sidebarHintVerts.size());
   verts += moveVerts;
   verts += rotateVerts;
   verts += scaleVerts;
-  verts += selectionCenterVerts;
   verts += sidebarHintVerts;
 
   const quint32 byteSize = quint32(verts.size() * sizeof(GizmoVertex));
@@ -440,7 +423,33 @@ bool RhiViewportRenderer::uploadGizmoBuffer(QRhiResourceUpdateBatch *updates)
   updates->uploadStaticBuffer(m_gizmoVertexBuffer.get(), 0, byteSize, verts.constData());
   m_gizmoVertexBufferUploaded = true;
   qInfo("[RHI] gizmo vertex buffer uploaded: %u verts (move=%d rotate=%d scale=%d)",
-        quint32(verts.size()), moveVerts.size(), rotateVerts.size(), scaleVerts.size());
+        quint32(verts.size()), int(moveVerts.size()), int(rotateVerts.size()),
+        int(scaleVerts.size()));
+  return true;
+}
+
+bool RhiViewportRenderer::uploadSelectionCenterBuffer(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr)
+    return false;
+  if (m_selectionCenterBufferUploaded)
+    return true;
+
+  // Selection::render_center draws a fixed 0.75 mm white sphere in world space
+  // with depth testing disabled. Keeping it in a dedicated tiny buffer avoids
+  // rebuilding the entire static gizmo vertex buffer on every camera zoom.
+  constexpr float kSelectionCenterRadius = 0.75f;
+  constexpr float kSelectionCenterColor[4] = {1.f, 1.f, 1.f, 1.f};
+  const QVector<GizmoVertex> sphereVerts = GizmoGeometry::buildBrushSphereVertices(
+      m_gizmoCenter, kSelectionCenterRadius, kSelectionCenterColor);
+  const quint32 byteSize = quint32(sphereVerts.size() * sizeof(GizmoVertex));
+  if (!ensureBuffer(m_selectionCenterBuffer, byteSize, m_selectionCenterBufferBytes,
+                    QRhiBuffer::VertexBuffer))
+    return false;
+  if (m_selectionCenterBuffer && byteSize > 0)
+    updates->uploadStaticBuffer(m_selectionCenterBuffer.get(), 0, byteSize, sphereVerts.constData());
+  m_selectionCenterVertexCount = quint32(sphereVerts.size());
+  m_selectionCenterBufferUploaded = true;
   return true;
 }
 
@@ -517,22 +526,20 @@ bool RhiViewportRenderer::ensureGizmoPipeline()
 void RhiViewportRenderer::renderSelectionCenter(QRhiCommandBuffer *cb)
 {
   // P15.11 (MULTICENTER): draw whenever ANY live model batch is selected.
-  if (cb == nullptr || m_gizmoVertexBuffer == nullptr
+  if (cb == nullptr || m_selectionCenterBuffer == nullptr
       || m_selectionCenterVertexCount == 0
       || !hasSelectedModelBatch())
     return;
-  if (!ensureGizmoPipeline())
+  if (m_sinkingAlwaysPipeline == nullptr)
     return;
 
-  // Upstream Selection::render_center chooses dragging_center while a gizmo
-  // runs, otherwise the selected bounds center. The RHI gizmo center follows
-  // the selected bounds as the transformed scene is synchronized, and the
-  // shared gizmo pipeline is depth-independent like the upstream GL draw.
-  const QRhiCommandBuffer::VertexInput binding(m_gizmoVertexBuffer.get(), 0);
-  setSrb(cb);
-  setPipeline(cb, m_gizmoTriPipeline.get());
+  // Draw the world-space 0.75 mm sphere using the depth-test-disabled fill
+  // pipeline (rhi_viewport.vert, no camera-distance scaling).
+  const QRhiCommandBuffer::VertexInput binding(m_selectionCenterBuffer.get(), 0);
+  setSrb(cb, m_srb.get());
+  setPipeline(cb, m_sinkingAlwaysPipeline.get());
   cb->setVertexInput(0, 1, &binding);
-  cb->draw(m_selectionCenterVertexCount, 1, m_selectionCenterVertexBase);
+  cb->draw(m_selectionCenterVertexCount);
 }
 
 void RhiViewportRenderer::renderSidebarHints(QRhiCommandBuffer *cb)
@@ -761,10 +768,14 @@ public:
     if (frame.canvasType == RhiViewport::CanvasPreview)
       return handled;
 
-    if ((channels & PrepareSceneData::DirtyGizmoBuffer)
-        && !m_renderer.m_gizmoVertexBufferUploaded
-        && m_renderer.uploadGizmoBuffer(updates)) {
-      handled |= PrepareSceneData::DirtyGizmoBuffer;
+    if (channels & PrepareSceneData::DirtyGizmoBuffer) {
+      bool ok = true;
+      if (!m_renderer.m_gizmoVertexBufferUploaded)
+        ok = m_renderer.uploadGizmoBuffer(updates) && ok;
+      if (!m_renderer.m_selectionCenterBufferUploaded)
+        ok = m_renderer.uploadSelectionCenterBuffer(updates) && ok;
+      if (ok)
+        handled |= PrepareSceneData::DirtyGizmoBuffer;
     }
     if ((channels & PrepareSceneData::DirtyCutPlane)
         && m_renderer.uploadCutPlaneBuffers(updates, frame.dirtyFlags)) {

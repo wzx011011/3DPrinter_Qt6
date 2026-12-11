@@ -1380,10 +1380,13 @@ void RhiViewportRenderer::renderNavigator(QRhiCommandBuffer *cb)
     return;
   if (m_navigatorFillVertexCount == 0)
     return;
-  if (m_translucentFillPipeline == nullptr || m_navigatorFillBuffer == nullptr)
+  QRhiGraphicsPipeline *pipeline = m_overlayTranslucentFillPipeline
+      ? m_overlayTranslucentFillPipeline.get()
+      : m_translucentFillPipeline.get();
+  if (pipeline == nullptr || m_navigatorFillBuffer == nullptr)
     return;
   setSrb(cb, m_srb.get());
-  setPipeline(cb, m_translucentFillPipeline.get());
+  setPipeline(cb, pipeline);
   const QRhiCommandBuffer::VertexInput binding(m_navigatorFillBuffer.get(), 0);
   cb->setVertexInput(0, 1, &binding);
   cb->draw(m_navigatorFillVertexCount);

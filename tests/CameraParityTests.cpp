@@ -70,6 +70,7 @@ private slots:
   void orbitPivotFallsBackToPlateScopeCenter();
   void orbitAroundClampsElevationInDegreesAndNeverFlipsUpsideDown();
   void recoverFromFreeCameraRestoresUpsideDownCamera();
+  void tightFrustumNearFarAdaptsToZoomAndSceneExtent();
 };
 
 void CameraParityTests::defaultOrientationMatchesLegacyAnalytic()
@@ -690,6 +691,46 @@ void CameraParityTests::recoverFromFreeCameraRestoresUpsideDownCamera()
   cam.recoverFromFreeCamera();
   QVERIFY(cam.upVector().y() > 0.1f);
   QVERIFY(std::abs(cam.rightVector().y()) < 1e-4f);
+}
+
+void CameraParityTests::tightFrustumNearFarAdaptsToZoomAndSceneExtent()
+{
+  CameraController cam;
+  cam.setSceneExtent(220.0f, 220.0f, 120.0f, -220.0f);
+  float nearZ = 0.0f;
+  float farZ = 0.0f;
+  cam.computeNearFar(nearZ, farZ);
+  QVERIFY2(nearZ > 1.0f, "default bed framing should tighten near plane above 1 mm");
+  QVERIFY2(farZ < 2500.0f, "default bed framing should tighten far plane well below 10000 mm");
+  QVERIFY2(farZ / nearZ < 1000.0f, "depth precision ratio far/near should stay tight");
+
+  // Close-up inspection must pull near plane down so nearby faces are not clipped.
+  for (int i = 0; i < 80; ++i)
+    cam.zoom(1.0f);
+  float closeNear = 0.0f;
+  float closeFar = 0.0f;
+  cam.computeNearFar(closeNear, closeFar);
+  QVERIFY2(closeNear <= 1.0f, "close zoom should tighten near plane <= 1.0 mm");
+  QVERIFY(closeNear >= 0.5f);
+  QVERIFY(closeFar > closeNear);
+
+  // Large multi-plate grid must expand far plane so back-row plates stay visible.
+  CameraController multi;
+  multi.setSceneExtent(1200.0f, 1200.0f, 250.0f, -1200.0f);
+  multi.fitView(600.0f, 0.0f, -600.0f, 850.0f);
+  float multiNear = 0.0f;
+  float multiFar = 0.0f;
+  multi.computeNearFar(multiNear, multiFar);
+  QVERIFY(multiNear > 0.5f);
+  QVERIFY(multiFar > multi.distance() + 500.0f);
+
+  // Ortho mode keeps a valid frustum that covers the full scene box.
+  cam.setUseOrtho(true);
+  float orthoNear = 0.0f;
+  float orthoFar = 0.0f;
+  cam.computeNearFar(orthoNear, orthoFar);
+  QVERIFY(std::isfinite(orthoNear) && std::isfinite(orthoFar));
+  QVERIFY(orthoNear < orthoFar);
 }
 
 QTEST_MAIN(CameraParityTests)
