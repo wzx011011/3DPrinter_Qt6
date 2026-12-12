@@ -1,5 +1,4 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
-#include "core/rendering/GizmoCenter.h"
 
 using namespace OWzx::EditorInternal;
 
@@ -21,54 +20,19 @@ OWzx::PaintClippingState makePaintClipState(const QVector4D &sphere,
 }
 } // namespace
 
-QVector4D EditorViewModel::paintClipSelectionSphere(int fallbackObjectIndex) const
+QVector4D EditorViewModel::paintHoverPoint(int source, QVector3D rayOrigin,
+                                         QVector3D rayDir, QVector3D cameraForward)
 {
-  QList<int> sel = m_selectedSourceIndices.values();
-  if (sel.isEmpty() && fallbackObjectIndex >= 0)
-    sel.append(fallbackObjectIndex);
-
-  // Prefer the exact SceneSnapshot batches the renderer draws (instance
-  // transforms + plate shift already baked into worldBounds). This is the same
-  // data source the renderer's modelBatches carry, so the GPU uniform and the
-  // CPU paint paths resolve one identical bounding sphere.
-  if (m_sceneRenderStore) {
-    const auto snap = m_sceneRenderStore->sceneSnapshot();
-    if (snap && !snap->isEmpty()) {
-      const auto batches = snap->toMetadataBatches(sel, /*filterByActiveSources=*/true);
-      const GizmoCenter::Sphere sphere =
-          GizmoCenter::sphereFromSelectedIndices(sel, batches);
-      if (sphere.valid)
-        return QVector4D(sphere.center, sphere.radius);
-    }
-  }
-
-  // Fallback (store not published yet): the model-space selection box. Kept
-  // behind the render snapshot so plate-shifted scenes never diverge.
-  if (projectService_) {
-    const QVariantMap box = projectService_->selectionWorldBoundingBox(sel);
-    if (!box.isEmpty()) {
-      const double dx = box[QStringLiteral("maxX")].toDouble() -
-                        box[QStringLiteral("minX")].toDouble();
-      const double dy = box[QStringLiteral("maxY")].toDouble() -
-                        box[QStringLiteral("minY")].toDouble();
-      const double dz = box[QStringLiteral("maxZ")].toDouble() -
-                        box[QStringLiteral("minZ")].toDouble();
-      const double radius = 0.5 * std::sqrt(dx * dx + dy * dy + dz * dz);
-      if (radius > 0.0) {
-        const QVector3D center(
-            float(0.5 * (box[QStringLiteral("minX")].toDouble() +
-                         box[QStringLiteral("maxX")].toDouble())),
-            float(0.5 * (box[QStringLiteral("minY")].toDouble() +
-                         box[QStringLiteral("maxY")].toDouble())),
-            float(0.5 * (box[QStringLiteral("minZ")].toDouble() +
-                         box[QStringLiteral("maxZ")].toDouble())));
-        return QVector4D(center, float(radius));
-      }
-    }
-  }
-  return QVector4D(0.f, 0.f, 0.f, 0.f);
+  const auto clip = makePaintClipState(paintClipAnchor(), m_paintClippingPosition,
+                                      cameraForward);
+  const auto pick = raycastObjectVolumes(
+      projectService_, m_sceneRaycaster, source, rayOrigin, rayDir, -1, -1,
+      clip.active ? &clip : nullptr, paintInstanceIndex(source));
+  if (!pick.hasHit)
+    return {};
+  const auto &point = pick.hit.worldPosition;
+  return QVector4D(float(point.x()), float(point.y()), float(point.z()), 1.0f);
 }
-
 
 QString EditorViewModel::measureDirectDistanceText() const
 {
@@ -542,7 +506,7 @@ bool EditorViewModel::paintAtFacet(int obj, int vol, int facetIdx,
   // volume-local plane into the brush (get_clipping_plane_in_volume_
   // coordinates). No separate plane math.
   const OWzx::PaintClippingState clip = makePaintClipState(
-      paintClipSelectionSphere(pickedSourceIndex), m_paintClippingPosition,
+      paintClipAnchor(), m_paintClippingPosition,
       cameraForward);
 
   // S4: shared stage-2 pick + shared chain. When the caller passes a
@@ -554,7 +518,7 @@ bool EditorViewModel::paintAtFacet(int obj, int vol, int facetIdx,
       rayOrigin, rayDir,
       /*candidateObjectIndex=*/narrowVolume ? obj : -1,
       /*onlyVolumeIndex=*/narrowVolume ? vol : -1,
-      clip.active ? &clip : nullptr);
+      clip.active ? &clip : nullptr, paintInstanceIndex(pickedSourceIndex));
   if (!pick.hasHit)
     return false; // ray missed every candidate volume -- nothing to paint
   const OWzx::SceneRaycasterHit &hit = pick.hit;
@@ -677,7 +641,7 @@ bool EditorViewModel::smartFillAtFacet(int state,
   // PAINT-ALT-WHEEL-CLIP: same typed clipping state as the brush; it filters
   // the pick (clipped near hits fall through) and feeds the seed fill.
   const OWzx::PaintClippingState clip = makePaintClipState(
-      paintClipSelectionSphere(pickedSourceIndex), m_paintClippingPosition,
+      paintClipAnchor(), m_paintClippingPosition,
       cameraForward);
 
   // S4: shared stage-2 pick + shared chain (the raycaster lazy-constructs
@@ -685,7 +649,7 @@ bool EditorViewModel::smartFillAtFacet(int state,
   const VolumeRaycastResult pick = raycastObjectVolumes(
       projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir,
       /*candidateObjectIndex=*/ -1, /*onlyVolumeIndex=*/ -1,
-      clip.active ? &clip : nullptr);
+      clip.active ? &clip : nullptr, paintInstanceIndex(pickedSourceIndex));
   if (!pick.hasHit)
     return false;
   const OWzx::SceneRaycasterHit &hit = pick.hit;
@@ -739,14 +703,14 @@ bool EditorViewModel::bucketFillAtFacet(int state,
   // PAINT-ALT-WHEEL-CLIP: same typed clipping state as the brush; it filters
   // the pick (clipped near hits fall through) and feeds the bucket fill.
   const OWzx::PaintClippingState clip = makePaintClipState(
-      paintClipSelectionSphere(pickedSourceIndex), m_paintClippingPosition,
+      paintClipAnchor(), m_paintClippingPosition,
       cameraForward);
 
   // S4: shared stage-2 pick + shared chain.
   const VolumeRaycastResult pick = raycastObjectVolumes(
       projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir,
       /*candidateObjectIndex=*/ -1, /*onlyVolumeIndex=*/ -1,
-      clip.active ? &clip : nullptr);
+      clip.active ? &clip : nullptr, paintInstanceIndex(pickedSourceIndex));
   if (!pick.hasHit)
     return false;
   const OWzx::SceneRaycasterHit &hit = pick.hit;
@@ -798,7 +762,7 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
   // PAINT-ALT-WHEEL-CLIP: same typed clipping state as the brush; it filters
   // the pick (clipped near hits fall through) and feeds the band fill.
   const OWzx::PaintClippingState clip = makePaintClipState(
-      paintClipSelectionSphere(pickedSourceIndex), m_paintClippingPosition,
+      paintClipAnchor(), m_paintClippingPosition,
       cameraForward);
 
   // S4: shared stage-2 pick + shared chain (the raycaster lazy-constructs
@@ -806,7 +770,7 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
   const VolumeRaycastResult pick = raycastObjectVolumes(
       projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir,
       /*candidateObjectIndex=*/ -1, /*onlyVolumeIndex=*/ -1,
-      clip.active ? &clip : nullptr);
+      clip.active ? &clip : nullptr, paintInstanceIndex(pickedSourceIndex));
   if (!pick.hasHit)
     return false;
   const OWzx::SceneRaycasterHit &hit = pick.hit;
@@ -867,15 +831,16 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
   // through ITS OWN chain (per-volume render batches differ once volume
   // matrices are non-identity).
   const VolumeChainSource chainSource =
-      loadVolumeChainSource(projectService_);
+      loadVolumeChainSource(projectService_, true);
+  const int instance = paintInstanceIndex(pickedSourceIndex);
   const int volumeCount = projectService_->objectVolumeCount(pickedSourceIndex);
   for (int v = 0; v < std::max(1, volumeCount); ++v) {
     if (v == hit.volumeIndex)
       continue;
-    if (!volumeChainResolves(chainSource, pickedSourceIndex, v))
+    if (!volumeChainResolves(chainSource, pickedSourceIndex, v, instance))
       continue; // not in the rendered frame -- nothing to band-paint
     const Slic3r::Transform3d volChain =
-        volumeChainFor(chainSource, pickedSourceIndex, v);
+        rawVolumeChainFor(*projectService_, chainSource, pickedSourceIndex, v, instance);
     // Same height-frame conversion as the hit volume above: the band compares
     // Z-UP world Z, not GL depth.
     const Slic3r::Transform3d volTrafoWorldHeight =
@@ -975,7 +940,7 @@ QByteArray EditorViewModel::paintOverlayData() const
     return {};
 
   const VolumeChainSource chainSource =
-      loadVolumeChainSource(projectService_);
+      loadVolumeChainSource(projectService_, true);
 
   struct TriRecord
   {
@@ -1002,16 +967,17 @@ QByteArray EditorViewModel::paintOverlayData() const
       (m_activePaintKind == 2 && m_mmuPaintTool == 3);
 
   for (const int obj : targetObjects) {
+    const int instance = obj == selectedObj ? paintInstanceIndex(obj) : -1;
     const int volumeCount = std::max(1, projectService_->objectVolumeCount(obj));
     for (int v = 0; v < volumeCount; ++v) {
-      if (!volumeChainResolves(chainSource, obj, v))
+      if (!volumeChainResolves(chainSource, obj, v, instance))
         continue;
       hydratePaintSelectorIfNeeded(engine, obj, v, kindSlot);
       if (engine->cachedSelectorForVolume(obj, v) == nullptr)
         continue;
 
       const Slic3r::Transform3d worldTransform =
-          volumeChainFor(chainSource, obj, v);
+          rawVolumeChainFor(*projectService_, chainSource, obj, v, instance);
       for (int stateInt = 1; stateInt <= 16; ++stateInt) {
         const Slic3r::EnforcerBlockerType state =
             static_cast<Slic3r::EnforcerBlockerType>(stateInt);

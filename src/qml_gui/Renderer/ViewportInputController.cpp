@@ -6,7 +6,6 @@
 #include "core/rendering/GizmoMath.h"
 #include "core/rendering/NavigatorCube.h"
 #include "core/rendering/ObjectPicking.h"
-#include "core/rendering/PaintEngine.h"
 #include "core/rendering/PickingRaycaster.h"
 
 #include <QBuffer>
@@ -1309,7 +1308,7 @@ void RhiViewport::wheelEvent(QWheelEvent *event)
       m_paintClippingPosition = qBound(0.0, next, 1.0);
       emit paintClippingTuned(m_paintClippingPosition);
       event->accept();
-      update();
+      updateBrushCursorState(event->position(), m_brushButtonState);
       return;
     }
   }
@@ -1587,9 +1586,10 @@ void RhiViewport::emitPaintPickIfActive(const QPointF &position,
   if (!isPaintGizmo)
     return;
 
-  // Stage-1: cheap ray->AABB prefilter (same pickSourceObjectAt the measure
-  // path uses). Returns -1 when the ray misses every object's AABB.
-  const int pickedSourceIndex = pickSourceObjectAt(position);
+  // Paint targets the active selection, even if an object in front of it
+  // supplies the first unfiltered viewport hit.
+  const int pickedSourceIndex = m_selectedSourceObjectIndex >= 0
+      ? m_selectedSourceObjectIndex : pickSourceObjectAt(position);
   if (pickedSourceIndex < 0)
     return;
 
@@ -1942,46 +1942,18 @@ void RhiViewport::updateBrushCursorState(const QPointF &position, int buttonStat
     const auto [rayOrigin, rayDirection] = GizmoMath::computeRay(
         float(position.x()), float(position.y()), viewSize,
         m_camera.projMatrix(aspect), m_camera.viewMatrix());
-    const ObjectPicking::Hit hit = pickSnapshotRay(
-        rayOrigin, rayDirection, /*allowAabbFallback=*/false);
-    if (hit.isValid())
-    {
-      // PAINT-ALT-WHEEL-CLIP: the hover cursor shares the typed clipping state
-      // with the shader + paint paths. A hover hit on the clipped (removed)
-      // side is treated as "no hit" so the brush never floats on a cut-away
-      // surface. Same selection-bounding-sphere + makePaintClippingState rule.
-      bool clipped = false;
-      if (m_paintClippingPosition > 0.0001)
-      {
-        QList<int> indices;
-        indices.reserve(m_selectedSourceObjectIndices.size());
-        for (const QVariant &entry : m_selectedSourceObjectIndices)
-          indices.append(entry.toInt());
-        if (indices.isEmpty() && m_selectedSourceObjectIndex >= 0)
-          indices.append(m_selectedSourceObjectIndex);
-        const GizmoCenter::Sphere sphere =
-            GizmoCenter::sphereFromSelectedIndices(indices, m_pickBatches);
-        if (sphere.valid)
-        {
-          const QVector3D fwd = m_camera.forwardVector();
-          const OWzx::PaintClippingState clip = OWzx::makePaintClippingState(
-              m_paintClippingPosition,
-              Slic3r::Vec3d(double(fwd.x()), double(fwd.y()), double(fwd.z())),
-              Slic3r::Vec3d(double(sphere.center.x()), double(sphere.center.y()),
-                            double(sphere.center.z())),
-              double(sphere.radius));
-          clipped = clip.clipsWorldPoint(
-              Slic3r::Vec3d(double(hit.position.x()), double(hit.position.y()),
-                            double(hit.position.z())));
-        }
-      }
-      if (!clipped)
-      {
-        m_brushCursorWorldHit = hit.position;
-        m_brushCursorWorldNormal = -rayDirection.normalized();
-        m_brushCursorHasHit = true;
-      }
+    const int source = m_selectedSourceObjectIndex >= 0
+        ? m_selectedSourceObjectIndex : pickSourceObjectAt(position);
+    if (source >= 0) {
+      m_brushCursorWorldNormal = -rayDirection.normalized();
+      emit paintHoverRequested(source, rayOrigin, rayDirection, m_camera.forwardVector());
     }
   }
   update();
+}
+
+void RhiViewport::setPaintHoverPoint(const QVector4D &hit)
+{
+  m_brushCursorHasHit = hit.w() > 0.0f;
+  m_brushCursorWorldHit = hit.toVector3D();
 }

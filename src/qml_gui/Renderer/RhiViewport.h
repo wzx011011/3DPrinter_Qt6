@@ -309,6 +309,10 @@ class RhiViewport : public QQuickRhiItem
   // QML can write the value back into the ViewModel (same opaque-forward
   // bridge as gapArea).
   Q_PROPERTY(double paintClippingPosition READ paintClippingPosition WRITE setPaintClippingPosition)
+  // PAINT-ALT-WHEEL-CLIP: active instance anchor published by EditorViewModel
+  // (xyz = origin in GL world with plate shift, w = model-part radius). Bound
+  // once in QML; the renderer/hover/paint paths consume this single value.
+  Q_PROPERTY(QVector4D paintClipAnchor READ paintClipAnchor WRITE setPaintClipAnchor)
   Q_PROPERTY(bool paintOnOverhangsOnly READ paintOnOverhangsOnly WRITE setPaintOnOverhangsOnly)
   Q_PROPERTY(float paintOverhangAngle READ paintOverhangAngle WRITE setPaintOverhangAngle)
   // P11.B2.3 (upstream GLGizmoPainterBase m_vertical_only/m_horizontal_only,
@@ -820,6 +824,15 @@ public:
     m_paintClippingPosition = clamped;
     update();
   }
+  QVector4D paintClipAnchor() const { return m_paintClipAnchor; }
+  void setPaintClipAnchor(const QVector4D &anchor)
+  {
+    if (m_paintClipAnchor == anchor)
+      return;
+    m_paintClipAnchor = anchor;
+    update();
+  }
+  Q_INVOKABLE void setPaintHoverPoint(const QVector4D &hit);
   bool paintOnOverhangsOnly() const { return m_paintOnOverhangsOnly; }
   void setPaintOnOverhangsOnly(bool b)
   {
@@ -1144,6 +1157,8 @@ signals:
   // Naming follows measurePickRequested (world* not ray* -- the
   // rhiViewportSelectionPickingBridgeStaysCppOwned audit forbids the literal
   // "ray" substring in QML; QML forwards these opaquely, no ray math in QML).
+  void paintHoverRequested(int source, QVector3D worldOrigin,
+                           QVector3D worldDirection, QVector3D cameraForward);
   void paintPickRequested(QVector3D worldOrigin,
                           QVector3D worldDirection,
                           QVector3D cameraPosition,
@@ -1510,6 +1525,7 @@ private:
   float m_smartFillAngle = 30.f;
   float m_gapArea = 1.0f;    // PAINT-GAPFILL-PORT: gap-fill threshold mm2
   double m_paintClippingPosition = 0.0; // PAINT-ALT-WHEEL-CLIP: section ratio 0..1, 0 = off
+  QVector4D m_paintClipAnchor; // active instance origin+radius (GL world, plate shift included)
   bool m_paintOnOverhangsOnly = false;
   float m_paintOverhangAngle = 0.f;
   /// Phase 240 (GIZ-02): true while the current pick originates from a

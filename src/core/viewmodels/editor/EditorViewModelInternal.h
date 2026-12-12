@@ -320,17 +320,22 @@ struct VolumeChainSource
   QList<QMatrix4x4> channel;
   QList<int> objects;
   QList<int> volumes;
+  QList<int> instances;
   bool valid = false;
 };
 
-inline VolumeChainSource loadVolumeChainSource(ProjectService *service)
+inline VolumeChainSource loadVolumeChainSource(ProjectService *service,
+                                               bool matchInstance = false)
 {
   VolumeChainSource src;
   if (!service)
     return src;
-  src.channel = service->meshBatchInstanceTransforms();
-  src.objects = service->meshBatchSourceObjectIndices();
-  src.volumes = service->meshBatchVolumeIndices();
+  auto tables = service->meshBatchRenderTables();
+  src.channel = std::move(tables.instanceTransforms);
+  src.objects = std::move(tables.sourceObjectIndices);
+  src.volumes = std::move(tables.volumeIndices);
+  if (matchInstance)
+    src.instances = std::move(tables.instanceIndices);
   src.valid = (src.channel.size() == src.objects.size())
               && (src.channel.size() == src.volumes.size());
   return src;
@@ -341,28 +346,46 @@ inline VolumeChainSource loadVolumeChainSource(ProjectService *service)
 // objectPosition() has always used). Returns identity when the volume has no
 // render batch (not renderable / blob not produced) -- unrendered geometry is
 // not pickable and not liftable.
-inline Slic3r::Transform3d volumeChainFor(const VolumeChainSource &src,
-                                          int objectIndex, int volumeIndex)
+inline int volumeChainBatch(const VolumeChainSource &src, int objectIndex,
+                            int volumeIndex, int instanceIndex)
 {
   if (!src.valid)
-    return Slic3r::Transform3d::Identity();
+    return -1;
   for (int b = 0; b < src.objects.size(); ++b) {
-    if (src.objects.at(b) == objectIndex && src.volumes.at(b) == volumeIndex)
-      return OWzx::volumeWorldTransform(src.channel.at(b));
+    if (src.objects.at(b) == objectIndex && src.volumes.at(b) == volumeIndex &&
+        (instanceIndex < 0 || src.instances.value(b, -1) == instanceIndex))
+      return b;
   }
-  return Slic3r::Transform3d::Identity();
+  return -1;
+}
+
+inline Slic3r::Transform3d volumeChainFor(const VolumeChainSource &src,
+                                          int objectIndex, int volumeIndex,
+                                          int instanceIndex = -1)
+{
+  const int batch = volumeChainBatch(src, objectIndex, volumeIndex, instanceIndex);
+  return batch >= 0 ? OWzx::volumeWorldTransform(src.channel.at(batch))
+                    : Slic3r::Transform3d::Identity();
 }
 
 inline bool volumeChainResolves(const VolumeChainSource &src,
-                                int objectIndex, int volumeIndex)
+                                int objectIndex, int volumeIndex,
+                                int instanceIndex = -1)
 {
-  if (!src.valid)
-    return false;
-  for (int b = 0; b < src.objects.size(); ++b) {
-    if (src.objects.at(b) == objectIndex && src.volumes.at(b) == volumeIndex)
-      return true;
-  }
-  return false;
+  return volumeChainBatch(src, objectIndex, volumeIndex, instanceIndex) >= 0;
+}
+
+inline Slic3r::Transform3d rawVolumeChainFor(const ProjectService &service,
+                                            const VolumeChainSource &src,
+                                            int objectIndex, int volumeIndex,
+                                            int instanceIndex)
+{
+  // The scene chunk already contains the volume transform. Paint selectors
+  // and the raycaster consume the raw instance-independent triangle mesh.
+  const auto matrix = service.volumeLocalMatrix(objectIndex, volumeIndex);
+  const Eigen::Map<const Eigen::Matrix4d> volumeMatrix(matrix.data());
+  return volumeChainFor(src, objectIndex, volumeIndex, instanceIndex)
+         * Slic3r::Transform3d(volumeMatrix);
 }
 
 // The single stage-2 pick entry: lazily constructs the shared SceneRaycaster
@@ -377,7 +400,7 @@ inline VolumeRaycastResult raycastObjectVolumes(
     int pickedSourceIndex,
     const QVector3D &rayOrigin, const QVector3D &rayDir,
     int candidateObjectIndex = -1, int onlyVolumeIndex = -1,
-    const OWzx::PaintClippingState *clipping = nullptr)
+    const OWzx::PaintClippingState *clipping = nullptr, int instanceIndex = -1)
 {
   VolumeRaycastResult out;
   if (!service || pickedSourceIndex < 0)
@@ -391,21 +414,27 @@ inline VolumeRaycastResult raycastObjectVolumes(
         });
   }
 
-  const VolumeChainSource chain = loadVolumeChainSource(service);
+  const VolumeChainSource chain = loadVolumeChainSource(service, instanceIndex >= 0);
   const int reportObjectIndex =
       (candidateObjectIndex >= 0) ? candidateObjectIndex : pickedSourceIndex;
+
+  const auto pickTransform = [&](int volumeIndex) {
+    return instanceIndex >= 0
+        ? rawVolumeChainFor(*service, chain, pickedSourceIndex, volumeIndex, instanceIndex)
+        : volumeChainFor(chain, pickedSourceIndex, volumeIndex);
+  };
 
   std::vector<OWzx::SceneRaycasterCandidate> candidates;
   const int volumeCount = service->objectVolumeCount(pickedSourceIndex);
   if (onlyVolumeIndex >= 0) {
     // Same unrendered-volume skip as the enumerate path: an identity chain
     // would raycast raw mesh coordinates (the ghost class).
-    if (!volumeChainResolves(chain, pickedSourceIndex, onlyVolumeIndex))
+    if (!volumeChainResolves(chain, pickedSourceIndex, onlyVolumeIndex, instanceIndex))
       return out;
     OWzx::SceneRaycasterCandidate cand;
     cand.objectIndex = reportObjectIndex;
     cand.volumeIndex = onlyVolumeIndex;
-    cand.worldTransform = volumeChainFor(chain, pickedSourceIndex, onlyVolumeIndex);
+    cand.worldTransform = pickTransform(onlyVolumeIndex);
     candidates.push_back(cand);
   } else {
     candidates.reserve(std::max(1, volumeCount));
@@ -413,12 +442,12 @@ inline VolumeRaycastResult raycastObjectVolumes(
       // Volumes without a render batch are not in the rendered frame -- the
       // identity chain would raycast them at raw mesh coordinates, exactly
       // the ghost class this migration removes. Skip them.
-      if (!volumeChainResolves(chain, pickedSourceIndex, v))
+      if (!volumeChainResolves(chain, pickedSourceIndex, v, instanceIndex))
         continue;
       OWzx::SceneRaycasterCandidate cand;
       cand.objectIndex = reportObjectIndex;
       cand.volumeIndex = v;
-      cand.worldTransform = volumeChainFor(chain, pickedSourceIndex, v);
+      cand.worldTransform = pickTransform(v);
       candidates.push_back(cand);
     }
   }
@@ -443,9 +472,10 @@ inline VolumeRaycastResult raycastObjectVolumes(
   if (out.hasHit) {
     // The winning volume's chain, for the consumers that lift mesh-local
     // results (normals, markers, clipping planes) with the same math.
-    out.worldTransform = volumeChainFor(
-        chain, pickedSourceIndex,
-        out.hit.volumeIndex >= 0 ? out.hit.volumeIndex : 0);
+    const auto chosen = std::find_if(candidates.begin(), candidates.end(),
+        [&out](const auto &candidate) { return candidate.volumeIndex == out.hit.volumeIndex; });
+    if (chosen != candidates.end())
+      out.worldTransform = chosen->worldTransform;
   }
   return out;
 }

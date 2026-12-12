@@ -12,6 +12,7 @@
 #include <QVariantList>
 #include <QVector>
 #include <QVector3D>
+#include <QVector4D>
 
 #include <limits>
 #include <memory>
@@ -1017,6 +1018,8 @@ private:
   quint64 m_paintOverlayGeneration = 0;
   qint32 m_paintOverlayModeLabel = 0;
   double m_paintClippingPosition = 0.0;
+  QVector4D m_paintClipAnchor;
+  QVector3D m_paintClipForward;
   bool m_paintOnOverhangsOnly = false;
   float m_paintOverhangAngle = 0.f;
   int m_mmuPaintTool = 0;

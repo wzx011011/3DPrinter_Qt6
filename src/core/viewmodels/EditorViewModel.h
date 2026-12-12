@@ -699,6 +699,8 @@ public:
                                       QVector3D rayOrigin, QVector3D rayDir,
                                       QVector3D cameraPosition,
                                       QVector3D cameraForward);
+  Q_INVOKABLE QVector4D paintHoverPoint(int source, QVector3D rayOrigin,
+                                      QVector3D rayDir, QVector3D cameraForward);
   /// PAINT-ALT-WHEEL-CLIP: cross-section (clipping) plane position for the
   /// painter gizmos, 0..1 (upstream ObjectClipper m_clp_ratio; 0 = clipping
   /// off). While > 0 paint picks that hit the mesh on the clipped side of
@@ -706,6 +708,11 @@ public:
   /// GLGizmoPainterBase.cpp:383-393).
   double paintClippingPosition() const;
   void setPaintClippingPosition(double pos);
+  /// PAINT-ALT-WHEEL-CLIP: active-instance anchor in the render/GL world
+  /// frame (xyz = instance origin with plate shift baked in, w = model-part
+  /// bounding radius). Single geometry source for renderer, hover and paint
+  /// picks (upstream ObjectClipper::on_update / instance_bounding_box).
+  QVector4D paintClipAnchor() const { return m_paintClipAnchor; }
   /// PAINT-ALT-WHEEL-CLIP: reset the plane to 0 = off (upstream
   /// SLAGizmoEventType::ResetClippingPlane -> set_position_by_ratio(-1.),
   /// GLGizmoPainterBase.cpp:643-646; the Qt6 port models "off" as ratio 0).
@@ -1525,6 +1532,9 @@ public:
   // (0 = off) -- upstream ObjectClipper m_clp_ratio swept by Alt+wheel
   // (GLGizmoPainterBase.cpp:632-641) and reset via resetPaintClippingPlane.
   Q_PROPERTY(double paintClippingPosition READ paintClippingPosition WRITE setPaintClippingPosition NOTIFY paintDataChanged)
+  /// PAINT-ALT-WHEEL-CLIP: active instance origin+radius (xyz,w) in the
+  /// render/GL world frame; all clipping consumers share this published value.
+  Q_PROPERTY(QVector4D paintClipAnchor READ paintClipAnchor NOTIFY paintClipAnchorChanged)
   Q_PROPERTY(bool supportPaintOnOverhangsOnly READ supportPaintOnOverhangsOnly WRITE setSupportPaintOnOverhangsOnly NOTIFY paintDataChanged)
   /// Phase 240 (GIZ-02): overhang filter angle (see supportPaintOverhangAngle).
   Q_PROPERTY(float supportPaintOverhangAngle READ supportPaintOverhangAngle WRITE setSupportPaintOverhangAngle NOTIFY paintDataChanged)
@@ -2680,6 +2690,9 @@ signals:
   void gcode3mfExportingChanged();
   void project3mfExportingChanged();
   void paintDataChanged();
+  /// PAINT-ALT-WHEEL-CLIP: the published active-instance anchor changed
+  /// (selection, primary instance, or scene snapshot/transform refresh).
+  void paintClipAnchorChanged();
   // Phase B fine-grained domain signals replacing catch-all NOTIFY stateChanged.
   void workspaceStatusChanged();
   void historyAndClipboardChanged();
@@ -2763,6 +2776,10 @@ signals:
 private:
   void refreshMeshCacheAndFitHint();
   void syncSceneRenderStoreTransforms();
+  /// Re-resolve the published paint clipping anchor from the current active
+  /// source/instance + published SceneSnapshot (one O(batches) scan).
+  void refreshPaintClipAnchor();
+  int paintInstanceIndex(int source) const;
   // ── S1: cluster emission helpers (see the signals block for the matrix).
   /// Discrete transform edit: transform channel + umbrella.
   void emitTransformEdited();
@@ -3158,6 +3175,7 @@ private:
   bool m_mmuBucketEdgeDetection = false;  ///< PAINT-MMU-TOOLS: bucket-fill edge detection (upstream m_detect_geometry_edge)
   float m_paintHeightRange = 0.2f;        ///< PAINT-MMU-TOOLS: height-range band span mm (upstream m_cursor_height, 0.2 default, 0.1..8)
   double m_paintClippingPosition = 0.0;   ///< PAINT-ALT-WHEEL-CLIP: cross-section ratio, 0 = off (upstream ObjectClipper m_clp_ratio)
+  QVector4D m_paintClipAnchor;            ///< Active instance origin+radius (GL world, plate shift included)
   bool m_supportPaintOnOverhangsOnly = false; ///< Restrict painting to overhangs
   float m_supportPaintOverhangAngle = 0.0f;   ///< GIZ-02 overhang filter angle (deg)
   bool m_supportEnable = false;            ///< Support enabled flag
@@ -3423,7 +3441,6 @@ private:
   // the SAME SceneSnapshot batches the renderer's model batches carry. This is
   // the single geometry source for the typed PaintClippingState shared by the
   // CPU paint paths, the brush cursor and the fragment-shader uniform.
-  QVector4D paintClipSelectionSphere(int fallbackObjectIndex) const;
   // Phase 114 (MEASURE-03) + Phase 240 (GIZ-05): the "from" anchor flag +
   // world point live OUTSIDE the HAS_LIBSLIC3R guard so the overlay getters
   // (measureOverlayData/Labels) compile unconditionally with a defined

@@ -184,6 +184,7 @@ void EditorViewModel::setSceneRenderStore(OWzx::SceneRenderStore *store)
     auto copy = std::make_shared<OWzx::SceneSnapshot>(*existingSnap);
     m_sceneRenderStore->publishSceneSnapshot(std::move(copy));
   }
+  refreshPaintClipAnchor();
 }
 
 void EditorViewModel::syncSceneRenderStoreTransforms()
@@ -191,6 +192,47 @@ void EditorViewModel::syncSceneRenderStoreTransforms()
   if (!m_sceneRenderStore || !projectService_)
     return;
   m_sceneRenderStore->updateSceneTransforms(projectService_->meshBatchInstanceTransforms());
+  refreshPaintClipAnchor();
+}
+
+int EditorViewModel::paintInstanceIndex(int source) const
+{
+  if (source < 0)
+    return -1;
+  if (source == m_primarySelectedSourceIndex && m_primaryInstanceIndex >= 0 &&
+      m_selectedInstanceKeysSet.contains(
+          QStringLiteral("%1:%2").arg(source).arg(m_primaryInstanceIndex)))
+    return m_primaryInstanceIndex;
+  if (source == m_contextSourceObjectIndex && m_contextInstanceIndex >= 0)
+    return m_contextInstanceIndex;
+  return 0;
+}
+
+void EditorViewModel::refreshPaintClipAnchor()
+{
+  QVector4D anchor;
+  const int source = m_primarySelectedSourceIndex;
+  if (projectService_ && m_paintClippingPosition > 0.0 && source >= 0) {
+    const int instance = paintInstanceIndex(source);
+    const QVariantMap bounds = projectService_->instanceWorldBoundingBox(source, instance);
+    if (!bounds.isEmpty()) {
+      const double dx = bounds.value(QStringLiteral("maxX")).toDouble() -
+                        bounds.value(QStringLiteral("minX")).toDouble();
+      const double dy = bounds.value(QStringLiteral("maxY")).toDouble() -
+                        bounds.value(QStringLiteral("minY")).toDouble();
+      const double dz = bounds.value(QStringLiteral("maxZ")).toDouble() -
+                        bounds.value(QStringLiteral("minZ")).toDouble();
+      const auto snapshot = m_sceneRenderStore ? m_sceneRenderStore->sceneSnapshot() : nullptr;
+      const QVector3D shift = snapshot ? snapshot->plateShift : QVector3D();
+      const QVector3D origin = projectService_->instancePosition(source, instance) + shift;
+      anchor = QVector4D(origin, float(0.5 * std::sqrt(dx * dx + dy * dy + dz * dz)));
+    }
+  }
+
+  if (anchor != m_paintClipAnchor) {
+    m_paintClipAnchor = anchor;
+    emit paintClipAnchorChanged();
+  }
 }
 
 void EditorViewModel::refreshMeshCacheAndFitHint()
@@ -1713,6 +1755,8 @@ void EditorViewModel::emitSelectionClusterChanged()
   // selection's transform, so a selection edit also refreshes the transform
   // channel consumers.
   emit transformChanged();
+  if (m_activePaintKind >= 0)
+    emit paintDataChanged();
   emit stateChanged();
 }
 

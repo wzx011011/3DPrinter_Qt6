@@ -776,6 +776,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   const quint64 prevPaintOverlayGen = m_paintOverlayGeneration;
   const QVariantList prevExtrudersColors = m_extrudersColors;
   const double prevPaintClipPos = m_paintClippingPosition;
+  const QVector4D prevPaintClipAnchor = m_paintClipAnchor;
   const bool prevPaintOverhangsOnly = m_paintOnOverhangsOnly;
   const float prevPaintOverhangAngle = m_paintOverhangAngle;
   const float prevBrushRadius = m_brushRadius;
@@ -793,6 +794,8 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   }
   m_extrudersColors = viewport->m_extrudersColors;
   m_paintClippingPosition = viewport->m_paintClippingPosition;
+  m_paintClipAnchor = viewport->m_paintClipAnchor;
+  m_paintClipForward = viewport->m_camera.forwardVector();
   m_paintOnOverhangsOnly = viewport->m_paintOnOverhangsOnly;
   m_paintOverhangAngle = viewport->m_paintOverhangAngle;
   m_brushRadius = viewport->m_brushRadius;
@@ -813,6 +816,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_prepareScene.markDirty(PrepareSceneData::DirtyPaintOverlay);
   }
   if (!qFuzzyCompare(m_paintClippingPosition, prevPaintClipPos)
+      || m_paintClipAnchor != prevPaintClipAnchor
       || m_paintOnOverhangsOnly != prevPaintOverhangsOnly
       || !qFuzzyCompare(m_paintOverhangAngle, prevPaintOverhangAngle)
       || m_gizmoMode != prevGizmoMode) {

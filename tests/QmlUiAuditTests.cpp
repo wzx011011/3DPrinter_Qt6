@@ -7521,20 +7521,6 @@ void QmlUiAuditTests::triangleSelectorEnginePorted()
   QVERIFY2(paintSource.contains(QStringLiteral("set_position_by_ratio")) ||
            paintSource.contains(QStringLiteral("cameraForwardWorld.norm()")),
            "PAINT-ALT-WHEEL-CLIP: the plane builder must derive the normal from -camera forward");
-  QVERIFY2(editorSource.contains(QStringLiteral("makePaintClippingState")) &&
-           editorSource.contains(QStringLiteral("paintClipSelectionSphere")) &&
-           editorSource.contains(QStringLiteral("toVolumeLocal")),
-           "PAINT-ALT-WHEEL-CLIP: paint/fill paths must share the typed clipping state (no parallel plane math)");
-  QVERIFY2(editorSource.contains(QStringLiteral("clipsWorldPoint")),
-           "PAINT-ALT-WHEEL-CLIP: the pick must reject hits on the clipped side via the shared state");
-  const QString rendererSource =
-      readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
-  QVERIFY2(rendererSource.contains(QStringLiteral("makePaintClippingState")) &&
-           rendererSource.contains(QStringLiteral("worldUniform")),
-           "PAINT-ALT-WHEEL-CLIP: the shader uniform must come from the shared typed clipping state");
-  QVERIFY2(rhiSource.contains(QStringLiteral("makePaintClippingState")) &&
-           rhiSource.contains(QStringLiteral("clipsWorldPoint")),
-           "PAINT-ALT-WHEEL-CLIP: the hover brush cursor must share the typed clipping state");
   QVERIFY2(rhiSource.contains(QStringLiteral("Qt::AltModifier")) &&
            rhiSource.contains(QStringLiteral("qBound(0.0, next, 1.0)")) &&
            rhiSource.contains(QStringLiteral("emit paintClippingTuned")),

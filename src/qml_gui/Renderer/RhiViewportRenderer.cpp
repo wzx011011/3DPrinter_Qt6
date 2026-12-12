@@ -2,7 +2,6 @@
 #include "RhiViewport.h"
 #include "passes/RenderPasses.h"
 #include "core/rendering/AssemblyMeasureGeometry.h"
-#include "core/rendering/GizmoCenter.h"
 #include "core/rendering/GizmoGeometry.h"
 #include "core/rendering/GizmoMath.h" // S4: gizmoWorldScale single source
 #include "core/rendering/PaintEngine.h"
@@ -1168,26 +1167,20 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates, 
   // GPU real-time paint clipping plane + support overhang highlight (Prepare/Assemble only).
   const bool isPaintMode = (m_gizmoMode == 6 || m_gizmoMode == 7 || m_gizmoMode == 10);
   if (m_canvasType != RhiViewport::CanvasPreview && isPaintMode) {
-    if (m_paintClippingPosition > 0.0001) {
-      // Shared typed clipping state: the SAME selection bounding sphere and
-      // the SAME makePaintClippingState rule the CPU paint paths and the brush
-      // cursor use. No parallel plane math here.
-      const QList<int> sel = effectiveSelectedSourceIndices();
-      const GizmoCenter::Sphere sphere =
-          GizmoCenter::sphereFromSelectedIndices(sel, m_prepareScene.modelBatches());
-      if (sphere.valid) {
-        const QMatrix4x4 invView = m_cameraView.inverted();
-        const QVector3D worldFwd = invView.map(QVector4D(0.0f, 0.0f, -1.0f, 0.0f))
-                                       .toVector3D().normalized();
-        const OWzx::PaintClippingState clip = OWzx::makePaintClippingState(
-            m_paintClippingPosition,
-            Slic3r::Vec3d(double(worldFwd.x()), double(worldFwd.y()), double(worldFwd.z())),
-            Slic3r::Vec3d(double(sphere.center.x()), double(sphere.center.y()),
-                          double(sphere.center.z())),
-            double(sphere.radius));
-        const std::array<float, 4> plane = clip.worldUniform();
-        std::memcpy(packed.clippingPlane, plane.data(), sizeof(packed.clippingPlane));
-      }
+    if (m_paintClippingPosition > 0.0 && m_paintClipAnchor.w() > 0.0f) {
+      // Shared typed clipping state: the EditorViewModel-published active
+      // instance anchor and the SAME makePaintClippingState rule the CPU paint
+      // paths and the brush cursor use. No per-frame batch scan/plane math.
+      const OWzx::PaintClippingState clip = OWzx::makePaintClippingState(
+          m_paintClippingPosition,
+          Slic3r::Vec3d(double(m_paintClipForward.x()), double(m_paintClipForward.y()),
+                        double(m_paintClipForward.z())),
+          Slic3r::Vec3d(double(m_paintClipAnchor.x()),
+                        double(m_paintClipAnchor.y()),
+                        double(m_paintClipAnchor.z())),
+          double(m_paintClipAnchor.w()));
+      const std::array<float, 4> plane = clip.worldUniform();
+      std::memcpy(packed.clippingPlane, plane.data(), sizeof(packed.clippingPlane));
     }
     if (m_gizmoMode == 6 && m_paintOverhangAngle > 0.0f) {
       packed.overhangParams[0] = OWzx::computeOverhangNormalYThreshold(m_paintOverhangAngle);

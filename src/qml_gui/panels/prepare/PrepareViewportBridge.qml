@@ -121,6 +121,7 @@ Item {
                                 brushHeightRange: root.editorVm ? root.editorVm.paintHeightRange : 0.2
                                 gapArea: root.editorVm ? root.editorVm.supportPaintGapArea : 1
                                 paintClippingPosition: root.editorVm ? root.editorVm.paintClippingPosition : 0
+                                paintClipAnchor: root.editorVm ? root.editorVm.paintClipAnchor : Qt.vector4d(0, 0, 0, 0)
                                 paintOnOverhangsOnly: root.editorVm ? root.editorVm.supportPaintOnOverhangsOnly : false
                                 paintOverhangAngle: root.editorVm ? root.editorVm.supportPaintOverhangAngle : 0
                             }
@@ -304,6 +305,10 @@ Item {
                     function onMeasureHoverLeft() {
                         if (root.editorVm)
                             root.editorVm.clearMeasureReadout()
+                    }
+                    function onPaintHoverRequested(source, worldOrigin, worldDirection, cameraForward) {
+                        if (root.editorVm)
+                            root.viewport3d.setPaintHoverPoint(root.editorVm.paintHoverPoint(source, worldOrigin, worldDirection, cameraForward))
                     }
                     function onPaintPickRequested(worldOrigin, worldDirection, cameraPosition, cameraForward, pickedSourceIndex, brushRadius, cursorType, paintState, smartFill) {
                         if (root.editorVm && !smartFill)

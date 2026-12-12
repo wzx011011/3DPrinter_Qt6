@@ -708,6 +708,7 @@ private slots:
   // GLGizmoPainterBase.cpp:1101-1117), the inactive plane at ratio 0, and
   // which side is_mesh_point_clipped rejects (TriangleSelector.hpp:65).
   void paintClippingPlaneMathMatchesUpstream();
+  void paintClippingUsesActiveInstanceForHoverAndStroke();
   // Phase 205 (GATE-01): v5.6 cross-workstream ViewModel smoke gate. Verifies
   // the key viewmodel/service APIs landed by Phases 196-202 are callable at
   // the C++ boundary: EditorViewModel::embossRunning, SliceService::sliceState,
@@ -11268,6 +11269,76 @@ void ViewModelSmokeTests::paintClippingPlaneMathMatchesUpstream()
   QSKIP("PaintEngine clipping-plane test requires HAS_LIBSLIC3R -- skipping");
 }
 #endif
+
+void ViewModelSmokeTests::paintClippingUsesActiveInstanceForHoverAndStroke()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  OWzx::SceneRenderStore store;
+  EditorViewModel editor(&project, &slice);
+  editor.setSceneRenderStore(&store);
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  QVERIFY(project.addVolume(0, 0));
+  QCOMPARE(project.addObjectInstance(0), 1);
+  QVERIFY(project.setVolumePosition(0, 0, 0.0f, 0.0f, 0.0f));
+  QVERIFY(project.setVolumePosition(0, 1, 4.0f, 40.0f, -3.0f));
+  QVERIFY(project.setInstancePosition(0, 0, 40.0f, 30.0f, -45.0f));
+  QVERIFY(project.setInstancePosition(0, 1, 150.0f, -12.0f, -100.0f));
+  editor.rebuildAndNotify();
+  editor.selectInstanceBySource(0, 1);
+
+  const auto snapshot = store.sceneSnapshot();
+  QVERIFY(snapshot && !snapshot->isEmpty());
+  const float shiftY = snapshot->plateShift.y();
+  QVERIFY(shiftY > 0.0f);
+  const auto lower = project.instanceWorldBoundingBox(0, 1, 0);
+  const auto upper = project.instanceWorldBoundingBox(0, 1, 1);
+  const auto both = project.instanceWorldBoundingBox(0, 1);
+  QVERIFY(!lower.isEmpty() && !upper.isEmpty() && !both.isEmpty());
+  const float lowerTop = lower.value("maxY").toFloat() + shiftY;
+  const float upperBottom = upper.value("minY").toFloat() + shiftY;
+  const float upperTop = upper.value("maxY").toFloat() + shiftY;
+  QVERIFY(lowerTop < upperBottom);
+  const QVector3D instanceOrigin = project.instancePosition(0, 1) + snapshot->plateShift;
+  const QVector3D rayOrigin(instanceOrigin.x() + 1.3f, upperTop + 20.0f,
+                            instanceOrigin.z() - 1.9f);
+  const QVector3D down(0.0f, -1.0f, 0.0f);
+  const QVector4D unclipped = editor.paintHoverPoint(0, rayOrigin, down, down);
+  QCOMPARE(unclipped.w(), 1.0f);
+  QVERIFY(std::abs(unclipped.y() - upperTop) < 0.001f);
+
+  const QVector3D size(both.value("maxX").toFloat() - both.value("minX").toFloat(),
+                       both.value("maxY").toFloat() - both.value("minY").toFloat(),
+                       both.value("maxZ").toFloat() - both.value("minZ").toFloat());
+  const float radius = 0.5f * size.length();
+  const float cutY = 0.5f * (lowerTop + upperBottom);
+  const double ratio = (instanceOrigin.y() + radius - cutY) / (2.0 * radius);
+  QVERIFY(ratio > 0.0 && ratio < 1.0);
+  editor.setPaintClippingPosition(ratio);
+  const QVector4D anchor = editor.paintClipAnchor();
+  QCOMPARE(anchor.toVector3D(), instanceOrigin);
+  QVERIFY(std::abs(anchor.w() - radius) < 0.001f);
+  QVERIFY(std::abs(anchor.y() - (lower.value("minY").toFloat() + shiftY + upperTop)
+                               * 0.5f) > 1.0f);
+
+  const QVector4D clipped = editor.paintHoverPoint(0, rayOrigin, down, down);
+  QCOMPARE(clipped.w(), 1.0f);
+  QVERIFY(std::abs(clipped.y() - lowerTop) < 0.001f);
+  editor.setActivePaintKind(0);
+  QVERIFY(editor.paintAtFacet(-1, -1, -1, 0.0, 0.0, 0.0, 1, 3.0, 1, 0,
+                             rayOrigin, down, rayOrigin, down));
+  QVERIFY(project.hasPaintOnModelVolume(0, 0, PaintKind::Support));
+  QVERIFY(!project.hasPaintOnModelVolume(0, 1, PaintKind::Support));
+  const QByteArray overlay = editor.paintOverlayData();
+  constexpr qsizetype firstVertex = 3 * sizeof(qint32);
+  float point[3];
+  QVERIFY(overlay.size() >= firstVertex + qsizetype(sizeof(point)));
+  std::memcpy(point, overlay.constData() + firstVertex, sizeof(point));
+  QVERIFY(point[0] >= lower.value("minX").toFloat());
+  QVERIFY(point[0] <= lower.value("maxX").toFloat());
+  editor.resetPaintClippingPlane();
+  QCOMPARE(editor.paintClipAnchor(), QVector4D());
+}
 
 // Phase 205 (GATE-01): v5.6 cross-workstream ViewModel smoke gate.
 // Verifies the key viewmodel/service APIs landed by Phases 196-202 are callable

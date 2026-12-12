@@ -177,7 +177,10 @@ void EditorViewModel::setPaintClippingPosition(double pos)
   const double clamped = qBound(0.0, pos, 1.0);
   if (qFuzzyCompare(m_paintClippingPosition, clamped))
     return;
+  const bool activationChanged = (m_paintClippingPosition > 0.0) != (clamped > 0.0);
   m_paintClippingPosition = clamped;
+  if (activationChanged)
+    refreshPaintClipAnchor();
   // S1: paint/flatten plane rides the paintDataChanged carrier.
   emitPaintClusterChanged();
 }
