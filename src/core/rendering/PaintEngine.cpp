@@ -16,6 +16,7 @@
 // deserialize / cursor_factory) byte-for-byte. This file wraps the upstream
 // class; it does NOT redefine it.
 #include <libslic3r/TriangleSelector.hpp>
+#include <algorithm>
 #include <utility>
 
 namespace OWzx {
@@ -141,7 +142,8 @@ bool PaintEngine::paintAt(int objectIndex, int volumeIndex, int facetIdx,
                           Slic3r::EnforcerBlockerType state,
                           const Slic3r::Transform3d &trafo,
                           const Slic3r::Vec3f &cameraPosMeshLocal,
-                          float highlightByAngleDeg)
+                          float highlightByAngleDeg,
+                          const Slic3r::TriangleSelector::ClippingPlane &clippingPlane)
 {
   Slic3r::TriangleSelector *selector = ensureSelector(objectIndex, volumeIndex);
   if (!selector)
@@ -150,7 +152,8 @@ bool PaintEngine::paintAt(int objectIndex, int volumeIndex, int facetIdx,
   // Upstream GLGizmoPainterBase supplies the camera source separately from the
   // surface hit so Circle cursor clipping follows the actual view direction.
   applyPaintToSelector(*selector, facetIdx, meshLocalHit, brushRadius, cursor,
-                        state, trafo, cameraPosMeshLocal, highlightByAngleDeg);
+                        state, trafo, cameraPosMeshLocal, highlightByAngleDeg,
+                        clippingPlane);
   return true;
 }
 
@@ -158,14 +161,15 @@ bool PaintEngine::smartFillAt(int objectIndex, int volumeIndex, int facetIdx,
                               const Slic3r::Vec3f &meshLocalHit,
                               float seedFillAngle, float highlightByAngleDeg,
                               Slic3r::EnforcerBlockerType state,
-                              const Slic3r::Transform3d &trafo)
+                              const Slic3r::Transform3d &trafo,
+                              const Slic3r::TriangleSelector::ClippingPlane &clippingPlane)
 {
   Slic3r::TriangleSelector *selector = ensureSelector(objectIndex, volumeIndex);
   if (!selector)
     return false; // mesh source had no mesh for the pair
 
   applySmartFillToSelector(*selector, facetIdx, meshLocalHit, seedFillAngle,
-                           highlightByAngleDeg, state, trafo);
+                           highlightByAngleDeg, state, trafo, clippingPlane);
   return true;
 }
 
@@ -177,14 +181,15 @@ bool PaintEngine::bucketFillAt(int objectIndex, int volumeIndex, int facetIdx,
                                const Slic3r::Vec3f &meshLocalHit,
                                float seedFillAngle,
                                Slic3r::EnforcerBlockerType state,
-                               const Slic3r::Transform3d &trafo, bool propagate)
+                               const Slic3r::Transform3d &trafo, bool propagate,
+                               const Slic3r::TriangleSelector::ClippingPlane &clippingPlane)
 {
   Slic3r::TriangleSelector *selector = ensureSelector(objectIndex, volumeIndex);
   if (!selector)
     return false; // mesh source had no mesh for the pair
 
   applyBucketFillToSelector(*selector, facetIdx, meshLocalHit, seedFillAngle,
-                            state, trafo, propagate);
+                            state, trafo, propagate, clippingPlane);
   return true;
 }
 
@@ -196,14 +201,16 @@ bool PaintEngine::paintHeightRangeAt(int objectIndex, int volumeIndex,
                                      const Slic3r::Transform3d &trafoWorld,
                                      const Slic3r::Transform3d &trafoNoTranslate,
                                      const Slic3r::Vec3f &cameraPosMeshLocal,
-                                     int facetStart)
+                                     int facetStart,
+                                     const Slic3r::TriangleSelector::ClippingPlane &clippingPlane)
 {
   Slic3r::TriangleSelector *selector = ensureSelector(objectIndex, volumeIndex);
   if (!selector)
     return false; // mesh source had no mesh for the pair
 
   applyHeightRangeToSelector(*selector, hitWorldZ, height, state, trafoWorld,
-                             trafoNoTranslate, cameraPosMeshLocal, facetStart);
+                             trafoNoTranslate, cameraPosMeshLocal, facetStart,
+                             clippingPlane);
   return true;
 }
 
@@ -308,18 +315,14 @@ void applyPaintToSelector(Slic3r::TriangleSelector &selector,
                           Slic3r::EnforcerBlockerType state,
                           const Slic3r::Transform3d &trafo,
                           const Slic3r::Vec3f &cameraPosMeshLocal,
-                          float highlightByAngleDeg)
+                          float highlightByAngleDeg,
+                          const Slic3r::TriangleSelector::ClippingPlane &clippingPlane)
 {
   // Map the Qt enum back to the upstream CursorType (TriangleSelector.hpp:52).
   const Slic3r::TriangleSelector::CursorType cursorType =
       (cursor == PaintCursorType::Sphere)
           ? Slic3r::TriangleSelector::CursorType::SPHERE
           : Slic3r::TriangleSelector::CursorType::CIRCLE;
-
-  // Default ClippingPlane (inactive -- offset == FLT_MAX,
-  // TriangleSelector.hpp:65). Phase 121+ may thread a real clipping plane
-  // (cross-section-aware painting).
-  const Slic3r::TriangleSelector::ClippingPlane clippingPlane;
 
   // cursor_factory (TriangleSelector.hpp:114) builds the SinglePointCursor
   // (Sphere or Circle) from the mesh-local center + camera source + radius +
@@ -352,9 +355,9 @@ void applySmartFillToSelector(Slic3r::TriangleSelector &selector,
                               const Slic3r::Vec3f &meshLocalHit,
                               float seedFillAngle, float highlightByAngleDeg,
                               Slic3r::EnforcerBlockerType state,
-                              const Slic3r::Transform3d &trafo)
+                              const Slic3r::Transform3d &trafo,
+                              const Slic3r::TriangleSelector::ClippingPlane &clippingPlane)
 {
-  const Slic3r::TriangleSelector::ClippingPlane clippingPlane;
   // Upstream applies the region selected by the previous click before
   // selecting the region under the current click. The first click therefore
   // stages a region, while the second click paints the first and stages the
@@ -387,9 +390,9 @@ void applyBucketFillToSelector(Slic3r::TriangleSelector &selector,
                                float seedFillAngle,
                                Slic3r::EnforcerBlockerType state,
                                const Slic3r::Transform3d &trafo,
-                               bool propagate)
+                               bool propagate,
+                               const Slic3r::TriangleSelector::ClippingPlane &clippingPlane)
 {
-  const Slic3r::TriangleSelector::ClippingPlane clippingPlane;
   selector.seed_fill_apply_on_triangles(/*new_state=*/state);
   // The trafo argument is unused by bucket_fill_select_triangles (the flood
   // walks topology + facet normals only); it is kept in the signature so the
@@ -419,9 +422,9 @@ void applyHeightRangeToSelector(Slic3r::TriangleSelector &selector,
                                 const Slic3r::Transform3d &trafoWorld,
                                 const Slic3r::Transform3d &trafoNoTranslate,
                                 const Slic3r::Vec3f &cameraPosMeshLocal,
-                                int facetStart)
+                                int facetStart,
+                                const Slic3r::TriangleSelector::ClippingPlane &clippingPlane)
 {
-  const Slic3r::TriangleSelector::ClippingPlane clippingPlane;
   auto cursorPtr = Slic3r::TriangleSelector::SinglePointCursor::cursor_factory(
       /*z_world=*/hitWorldZ, cameraPosMeshLocal, height, trafoWorld,
       clippingPlane);
@@ -432,34 +435,75 @@ void applyHeightRangeToSelector(Slic3r::TriangleSelector &selector,
                         /*highlight_by_angle_deg=*/0.f);
 }
 
-// buildPaintClippingPlane -- pure helper (PAINT-ALT-WHEEL-CLIP). Mirrors the
-// upstream chain ObjectClipper::set_position_by_ratio
-// (GLGizmosCommon.cpp:346-367 -- normal = -camera forward, world offset =
-// normal.dot(center) + boundingRadius - ratio * 2 * boundingRadius) followed
-// by get_clipping_plane_in_volume_coordinates (GLGizmoPainterBase.cpp:
-// 1101-1117 -- the plane point transforms via the inverse, the normal via
-// the transpose linear part, the volume-local offset is their dot). Returns
-// the inactive plane (offset FLT_MAX) when the ratio is off so callers can
-// branch on is_active().
+// PaintClippingState -- the single typed cross-section state shared by the
+// fragment shaders, the brush cursor and the paint/fill calls. See the header
+// for the upstream anchors.
+Slic3r::TriangleSelector::ClippingPlane
+PaintClippingState::toVolumeLocal(const Slic3r::Transform3d &worldTransform) const
+{
+  if (!active)
+    return {};
+  // Upstream get_clipping_plane_in_volume_coordinates
+  // (GLGizmoPainterBase.cpp:1249-1265): carry the world plane into the
+  // volume frame via the inverse point transform + the transpose linear normal
+  // transform; the local offset is their dot.
+  const Slic3r::Vec3d pointOnPlane = normalWorld * offsetWorld;
+  const Slic3r::Vec3d pointTransformed = worldTransform.inverse() * pointOnPlane;
+  const Slic3r::Transform3d trafoNormal(worldTransform.linear().transpose());
+  const Slic3r::Vec3d normalTransformed = trafoNormal * normalWorld;
+  return Slic3r::TriangleSelector::ClippingPlane(
+      {float(normalTransformed.x()), float(normalTransformed.y()),
+       float(normalTransformed.z()),
+       float(pointTransformed.dot(normalTransformed))});
+}
+
+std::array<float, 4> PaintClippingState::worldUniform() const
+{
+  if (!active)
+    return {0.0f, 0.0f, 0.0f, 0.0f};
+  // Shader form: discard when dot(vec4(worldPos, 1), plane) > 0, i.e.
+  // normal.dot(p) - offset > 0 -- the same predicate as clipsWorldPoint().
+  return {float(normalWorld.x()), float(normalWorld.y()),
+          float(normalWorld.z()), float(-offsetWorld)};
+}
+
+PaintClippingState makePaintClippingState(
+    double ratio, const Slic3r::Vec3d &cameraForwardWorld,
+    const Slic3r::Vec3d &instanceCenterWorld, double instanceBoundingRadius)
+{
+  PaintClippingState state;
+  if (ratio <= 0.0 || instanceBoundingRadius <= 0.0 ||
+      cameraForwardWorld.norm() < 1e-12)
+    return state; // inactive -> callers keep the unclipped fast path
+
+  state.active = true;
+  state.ratio = std::clamp(ratio, 0.0, 1.0);
+  state.normalWorld = (-cameraForwardWorld).normalized();
+  state.centerWorld = instanceCenterWorld;
+  state.boundingRadius = instanceBoundingRadius;
+  // Upstream ObjectClipper::set_position_by_ratio offset:
+  // dist + radius - ratio * 2 * radius.
+  const double dist = state.normalWorld.dot(instanceCenterWorld);
+  state.offsetWorld = dist + instanceBoundingRadius
+      - state.ratio * 2.0 * instanceBoundingRadius;
+  return state;
+}
+
 Slic3r::TriangleSelector::ClippingPlane buildPaintClippingPlane(
     double ratio, const Slic3r::Vec3d &cameraForwardWorld,
     const Slic3r::Vec3d &objectCenterWorld, double boundingRadius,
     const Slic3r::Transform3d &worldTransform)
 {
-  if (ratio <= 0.0 || boundingRadius <= 0.0 ||
-      cameraForwardWorld.norm() < 1e-12)
-    return {};
-  const Slic3r::Vec3d normal = (-cameraForwardWorld).normalized();
-  const double dist = normal.dot(objectCenterWorld);
-  const double offset = dist + boundingRadius - ratio * 2.0 * boundingRadius;
-  const Slic3r::Vec3d pointOnPlane = normal * offset;
-  const Slic3r::Vec3d pointTransformed = worldTransform.inverse() * pointOnPlane;
-  const Slic3r::Transform3d trafoNormal(worldTransform.linear().transpose());
-  const Slic3r::Vec3d normalTransformed = trafoNormal * normal;
-  return Slic3r::TriangleSelector::ClippingPlane(
-      {float(normalTransformed.x()), float(normalTransformed.y()),
-       float(normalTransformed.z()),
-       float(pointTransformed.dot(normalTransformed))});
+  const PaintClippingState state = makePaintClippingState(
+      ratio, cameraForwardWorld, objectCenterWorld, boundingRadius);
+  return state.toVolumeLocal(worldTransform);
+}
+
+float computeOverhangNormalYThreshold(float overhangAngleDeg)
+{
+  const float clamped = std::clamp(overhangAngleDeg, 0.0f, 90.0f);
+  constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+  return -std::cos(clamped * kDegToRad);
 }
 
 } // namespace OWzx

@@ -544,54 +544,6 @@ struct PaintOverlayTri
   qint32 state;
   float verts[9]; // 3 verts x (x,y,z)
 };
-// State -> RGBA. Support/Seam use Enforcer=green/Blocker=red; MMU states
-// (3..16) are colored per-extruder by the caller (stateColor function falls
-// back to a neutral gray for MMU when no extruder color list is set).
-inline void stateColor(int state, const QVariantList &extruderColors,
-                       float out[4])
-{
-  // PAINT-GAPFILL-PORT: -3 = gap fragment marker (facets whose leaf area is
-  // below the gap-area threshold while the support gap-fill tool is active;
-  // upstream TrianglePatch::is_fragment, GLGizmoPainterBase.cpp:1234-1236).
-  // Upstream keeps per-type colors in the filtered fragment view; the Qt6
-  // port uses a dedicated amber so fragments read at a glance.
-  if (state == -3)
-  {
-    out[0] = 1.0f; out[1] = 0.9f; out[2] = 0.4f; out[3] = 1.0f;
-    return;
-  }
-  // EnforcerBlockerType: 1=Enforcer, 2=Blocker, 3..16=Extruder3..16
-  // (TriangleSelector.hpp:13-38). Extruder1 aliases ENFORCER, Extruder2 aliases
-  // BLOCKER, so MMU extruders 1/2 reuse the green/red; extruders 3..16 use the
-  // filament-color list.
-  if (state == 1) // Enforcer / Extruder1
-  {
-    out[0] = 0.5f; out[1] = 1.0f; out[2] = 0.5f; out[3] = 1.0f;
-    return;
-  }
-  if (state == 2) // Blocker / Extruder2
-  {
-    out[0] = 1.0f; out[1] = 0.5f; out[2] = 0.5f; out[3] = 1.0f;
-    return;
-  }
-  // MMU extruder 3..16: index into extruderColors (state-1, clamped). Missing
-  // list -> neutral gray so the facet is still visible.
-  if (state >= 3 && state <= 16 && !extruderColors.isEmpty())
-  {
-    const int idx = (state - 1) % extruderColors.size();
-    const QColor c = QColor(extruderColors.at(idx).toString());
-    if (c.isValid())
-    {
-      out[0] = float(c.redF());
-      out[1] = float(c.greenF());
-      out[2] = float(c.blueF());
-      out[3] = 1.0f;
-      return;
-    }
-  }
-  // Fallback neutral.
-  out[0] = 0.7f; out[1] = 0.7f; out[2] = 0.7f; out[3] = 1.0f;
-}
 } // namespace
 
 bool RhiViewportRenderer::uploadPaintOverlayBuffer(QRhiResourceUpdateBatch *updates)
@@ -602,10 +554,13 @@ bool RhiViewportRenderer::uploadPaintOverlayBuffer(QRhiResourceUpdateBatch *upda
     return true;
 
   QVector<Vertex> vertices;
+  m_paintOverlayModeLabel = 0;
   if (m_paintOverlayData.size() >= int(sizeof(PaintOverlayHeader)))
   {
     const auto *hdr = reinterpret_cast<const PaintOverlayHeader *>(
         m_paintOverlayData.constData());
+    m_paintOverlayModeLabel = hdr->modeLabel;
+    const bool mmuMode = (hdr->modeLabel == 3) || (m_gizmoMode == 10);
     const qint32 triCount = hdr->triangleCount;
     const qint64 expected = qint64(sizeof(PaintOverlayHeader))
                             + qint64(triCount) * qint64(sizeof(PaintOverlayTri));
@@ -617,18 +572,10 @@ bool RhiViewportRenderer::uploadPaintOverlayBuffer(QRhiResourceUpdateBatch *upda
       for (qint32 t = 0; t < triCount; ++t)
       {
         float color[4];
-        stateColor(int(tris[t].state), m_extrudersColors, color);
+        GizmoGeometry::resolvePaintStateColor(
+            int(tris[t].state), m_extrudersColors, mmuMode, color);
         for (int v = 0; v < 3; ++v)
         {
-          // S4 re-review fix: the ViewModel emits the overlay in the SAME
-          // world frame the mesh renders in (the shared pick/render chain
-          // output -- chain·raw == modelVertices, pinned by
-          // ObjectPickingTests::rotatedInstanceChainPlacesRawFacetWhereRenderDrawsIt),
-          // so the highlight uploads verbatim like buildModelVertices does
-          // for the mesh. The retired (X,Y,Z)->(X,Z,Y) swap here double-
-          // transformed already-scene coordinates and drew the highlight off
-          // the mesh (a defect since the S3 frame flip ffa6424, exposed by
-          // the S4 chain migration).
           Vertex gv;
           gv.x = tris[t].verts[v * 3 + 0];
           gv.y = tris[t].verts[v * 3 + 1];
@@ -644,15 +591,17 @@ bool RhiViewportRenderer::uploadPaintOverlayBuffer(QRhiResourceUpdateBatch *upda
   }
 
   const quint32 byteSize = quint32(vertices.size() * int(sizeof(Vertex)));
-  if (!ensureBuffer(m_paintOverlayBuffer, byteSize, m_paintOverlayBufferBytes,
-                    QRhiBuffer::VertexBuffer))
+  if (byteSize > 0
+      && !ensureDynamicBuffer(m_paintOverlayBuffer, byteSize,
+                              m_paintOverlayBufferBytes,
+                              QRhiBuffer::VertexBuffer))
     return false;
 
   m_paintOverlayVertexCount = quint32(vertices.size());
   if (m_paintOverlayBuffer && byteSize > 0)
   {
-    updates->uploadStaticBuffer(m_paintOverlayBuffer.get(), 0, byteSize,
-                                vertices.constData());
+    updates->updateDynamicBuffer(m_paintOverlayBuffer.get(), 0, byteSize,
+                                 vertices.constData());
   }
   m_paintOverlayBufferUploaded = true;
   return true;
@@ -662,16 +611,30 @@ void RhiViewportRenderer::renderPaintOverlay(QRhiCommandBuffer *cb)
 {
   if (cb == nullptr)
     return;
-  // OV-03: gate to the three paint gizmos (Support=6, Seam=7, MMU=10).
-  if (m_gizmoMode != 6 && m_gizmoMode != 7 && m_gizmoMode != 10)
+  // Support (6) / Seam (7) draw only in their gizmo modes; persistent MMU
+  // overlays (modeLabel == 3) remain visible across all objects in normal view.
+  const bool paintGizmoActive =
+      (m_gizmoMode == 6 || m_gizmoMode == 7 || m_gizmoMode == 10);
+  if (!paintGizmoActive && m_paintOverlayModeLabel != 3)
     return;
-  if (m_fillPipeline == nullptr || m_paintOverlayBuffer == nullptr ||
-      m_paintOverlayVertexCount == 0)
+  if (m_paintOverlayBuffer == nullptr || m_paintOverlayVertexCount == 0)
     return;
 
-  setSrb(cb, m_srb.get());
-  // Reuse m_fillPipeline (opaque vertex-color fill, same as the model mesh).
-  setPipeline(cb, m_fillPipeline.get());
+  if (ensurePaintOverlayPipeline() && m_paintOverlayPipeline != nullptr)
+  {
+    QRhiShaderResourceBindings *srb =
+        m_paintOverlaySrb ? m_paintOverlaySrb.get() : m_srb.get();
+    setPipeline(cb, m_paintOverlayPipeline.get(), srb);
+  }
+  else if (m_fillPipeline != nullptr)
+  {
+    setSrb(cb, m_srb.get());
+    setPipeline(cb, m_fillPipeline.get());
+  }
+  else
+  {
+    return;
+  }
   const QRhiCommandBuffer::VertexInput binding(m_paintOverlayBuffer.get(), 0);
   cb->setVertexInput(0, 1, &binding);
   cb->draw(m_paintOverlayVertexCount);
@@ -1085,6 +1048,10 @@ bool RhiViewportRenderer::uploadBrushCursorBuffer(QRhiResourceUpdateBatch *updat
   const bool inputsChanged =
       (m_brushButtonState != m_brushCursorLastButtonState) ||
       (m_brushCursorType != m_brushCursorLastCursorType) ||
+      (m_mmuPaintTool != m_brushCursorLastMmuPaintTool) ||
+      !qFuzzyCompare(m_brushHeightRange, m_brushCursorLastHeightRange) ||
+      (m_brushCursorHasHit != m_brushCursorLastHasHit) ||
+      (m_brushCursorWorldHit != m_brushCursorLastWorldHit) ||
       !qFuzzyCompare(m_brushMouseScreenX, m_brushCursorLastScreenX) ||
       !qFuzzyCompare(m_brushMouseScreenY, m_brushCursorLastScreenY) ||
       !qFuzzyCompare(m_brushRadius, m_brushCursorLastRadius);
@@ -1093,25 +1060,27 @@ bool RhiViewportRenderer::uploadBrushCursorBuffer(QRhiResourceUpdateBatch *updat
 
   m_brushCursorLastButtonState = m_brushButtonState;
   m_brushCursorLastCursorType = m_brushCursorType;
+  m_brushCursorLastMmuPaintTool = m_mmuPaintTool;
+  m_brushCursorLastHeightRange = m_brushHeightRange;
+  m_brushCursorLastHasHit = m_brushCursorHasHit;
+  m_brushCursorLastWorldHit = m_brushCursorWorldHit;
   m_brushCursorLastScreenX = m_brushMouseScreenX;
   m_brushCursorLastScreenY = m_brushMouseScreenY;
   m_brushCursorLastRadius = m_brushRadius;
 
-  // Hidden (buttonState < 0): emit zero verts so the draw is skipped.
-  // PAINT-MMU-TOOLS: the brush ball exists only for the Circle/Sphere brush
-  // cursors (m_brushCursorType 0/1). The MMU pointer brush and height-range
-  // band have no ball upstream (GLGizmoPainterBase renders a small pointer
-  // marker / the band highlight instead, GLGizmoMmuSegmentation.cpp:
-  // 594-595, 667-668) -- drawing the sphere there would be misleading.
   QVector<Vertex> vertices;
-  if (m_brushButtonState >= 0 && m_brushRadius > 0.f &&
-      m_brushCursorType >= 0 && m_brushCursorType <= 1)
+  const bool heightRangeMode = (m_gizmoMode == 10 && m_mmuPaintTool == 4);
+  if (m_brushButtonState >= 0
+      && (heightRangeMode || (m_brushRadius > 0.f && m_brushCursorType >= 0 && m_brushCursorType <= 1)))
   {
-    // Unproject the mouse to a world ray and intersect the bed plane (Y=0).
-    // m_cameraMvp is the view-projection; invert it to map NDC->world. The
-    // mouse is in pixel coords; convert to NDC via the render-target size.
-    QVector3D center = m_gizmoCenter; // fallback when no bed hit
-    if (renderTarget() != nullptr)
+    QVector3D center = m_gizmoCenter;
+    QVector3D normal = QVector3D(0.f, 1.f, 0.f);
+    if (m_brushCursorHasHit)
+    {
+      center = m_brushCursorWorldHit;
+      normal = m_brushCursorWorldNormal;
+    }
+    else if (renderTarget() != nullptr)
     {
       const QSize pix = renderTarget()->pixelSize();
       if (pix.width() > 0 && pix.height() > 0)
@@ -1122,31 +1091,67 @@ bool RhiViewportRenderer::uploadBrushCursorBuffer(QRhiResourceUpdateBatch *updat
         const QVector3D nearPt = invMvp.map(QVector3D(ndcX, ndcY, 0.f));
         const QVector3D farPt = invMvp.map(QVector3D(ndcX, ndcY, 1.f));
         const QVector3D dir = (farPt - nearPt).normalized();
-        // Intersect with the Y=0 plane (scene bed plane). Solving
-        // nearPt.y + t*dir.y = 0 -> t = -nearPt.y / dir.y.
         if (std::abs(dir.y()) > 1e-6f)
         {
           const float t = -nearPt.y() / dir.y();
-          if (t >= 0.f) // forward of the camera
+          if (t >= 0.f)
             center = nearPt + dir * t;
         }
       }
     }
     m_brushCursorWorldCenter = center;
-    vertices = GizmoGeometry::buildBrushSphereVertices(center, m_brushRadius,
-                                                       color);
+    if (heightRangeMode)
+    {
+      const QList<int> sel = effectiveSelectedSourceIndices();
+      bool hasBox = false;
+      QVector3D bMin, bMax;
+      for (const PrepareSceneData::ModelBatch &batch : m_prepareScene.modelBatches())
+      {
+        if (!sel.isEmpty() && !sel.contains(batch.sourceObjectIndex))
+          continue;
+        const QVector3D lo(batch.bounds.minX, batch.bounds.minY, batch.bounds.minZ);
+        const QVector3D hi(batch.bounds.maxX, batch.bounds.maxY, batch.bounds.maxZ);
+        if (!hasBox) {
+          bMin = lo; bMax = hi; hasBox = true;
+        } else {
+          bMin.setX(std::min(bMin.x(), lo.x()));
+          bMin.setY(std::min(bMin.y(), lo.y()));
+          bMin.setZ(std::min(bMin.z(), lo.z()));
+          bMax.setX(std::max(bMax.x(), hi.x()));
+          bMax.setY(std::max(bMax.y(), hi.y()));
+          bMax.setZ(std::max(bMax.z(), hi.z()));
+        }
+      }
+      if (hasBox)
+      {
+        vertices = GizmoGeometry::buildHeightRangeBandVertices(
+            bMin, bMax, center.y(), float(m_brushHeightRange), color);
+      }
+    }
+    else if (m_brushCursorType == 0)
+    {
+      vertices = GizmoGeometry::buildBrushCircleVertices(
+          center, normal, m_brushRadius, color);
+    }
+    else
+    {
+      vertices = GizmoGeometry::buildBrushSphereVertices(
+          center, m_brushRadius, color);
+    }
   }
 
   const quint32 byteSize = quint32(vertices.size() * int(sizeof(Vertex)));
-  if (!ensureBuffer(m_brushCursorBuffer, byteSize, m_brushCursorBufferBytes,
-                    QRhiBuffer::VertexBuffer))
+  if (byteSize > 0
+      && !ensureDynamicBuffer(m_brushCursorBuffer, byteSize,
+                              m_brushCursorBufferBytes,
+                              QRhiBuffer::VertexBuffer))
     return false;
 
   m_brushCursorVertexCount = quint32(vertices.size());
   if (m_brushCursorBuffer && byteSize > 0)
   {
-    updates->uploadStaticBuffer(m_brushCursorBuffer.get(), 0, byteSize,
-                                vertices.constData());
+    updates->updateDynamicBuffer(m_brushCursorBuffer.get(), 0, byteSize,
+                                 vertices.constData());
   }
   m_brushCursorBufferUploaded = true;
   return true;

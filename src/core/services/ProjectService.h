@@ -970,6 +970,8 @@ public:
   bool deserializePaintIntoSelector(int objectIndex, int volumeIndex,
                                     PaintKind kind,
                                     Slic3r::TriangleSelector &selector) const;
+  bool hasPaintOnModelVolume(int objectIndex, int volumeIndex,
+                             PaintKind kind) const;
 
   /// ── Layer range support (对齐上游 ModelObject::layer_config_ranges) ──
   /// Get layer ranges for an object

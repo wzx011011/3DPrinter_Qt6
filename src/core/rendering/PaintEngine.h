@@ -62,6 +62,7 @@
 // provided so EditorViewModel can compile unconditionally.
 // ===========================================================================
 
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <map>
@@ -164,7 +165,8 @@ public:
                Slic3r::EnforcerBlockerType state,
                const Slic3r::Transform3d &trafo,
                const Slic3r::Vec3f &cameraPosMeshLocal,
-               float highlightByAngleDeg = 0.f);
+               float highlightByAngleDeg = 0.f,
+               const Slic3r::TriangleSelector::ClippingPlane &clippingPlane = {});
 
   // Phase 240 (GIZ-02): smart (seed) fill. Mirrors the upstream SMART_FILL
   // tool click path (GLGizmoPainterBase.cpp:773-781): seed_fill_select_
@@ -182,7 +184,8 @@ public:
                    const Slic3r::Vec3f &meshLocalHit,
                    float seedFillAngle, float highlightByAngleDeg,
                    Slic3r::EnforcerBlockerType state,
-                   const Slic3r::Transform3d &trafo);
+                   const Slic3r::Transform3d &trafo,
+                   const Slic3r::TriangleSelector::ClippingPlane &clippingPlane = {});
 
   // PAINT-MMU-TOOLS: bucket (connected-region) fill. Mirrors the upstream
   // POINTER brush + BUCKET_FILL tool click path
@@ -201,7 +204,8 @@ public:
   bool bucketFillAt(int objectIndex, int volumeIndex, int facetIdx,
                     const Slic3r::Vec3f &meshLocalHit,
                     float seedFillAngle, Slic3r::EnforcerBlockerType state,
-                    const Slic3r::Transform3d &trafo, bool propagate);
+                    const Slic3r::Transform3d &trafo, bool propagate,
+                    const Slic3r::TriangleSelector::ClippingPlane &clippingPlane = {});
 
   // PAINT-MMU-TOOLS: height-range paint. Mirrors the upstream HEIGHT_RANGE
   // brush (GLGizmoPainterBase.cpp:703-733 + GLGizmoMmuSegmentation.cpp:
@@ -227,7 +231,8 @@ public:
                           const Slic3r::Transform3d &trafoWorld,
                           const Slic3r::Transform3d &trafoNoTranslate,
                           const Slic3r::Vec3f &cameraPosMeshLocal,
-                          int facetStart);
+                          int facetStart,
+                          const Slic3r::TriangleSelector::ClippingPlane &clippingPlane = {});
 
   // Read the facets currently marked with `state` as an indexed_triangle_set.
   // Wraps TriangleSelector::get_facets (TriangleSelector.hpp:333). Returns a
@@ -340,7 +345,8 @@ void applyPaintToSelector(Slic3r::TriangleSelector &selector,
                           Slic3r::EnforcerBlockerType state,
                           const Slic3r::Transform3d &trafo,
                           const Slic3r::Vec3f &cameraPosMeshLocal,
-                          float highlightByAngleDeg = 0.f);
+                          float highlightByAngleDeg = 0.f,
+                          const Slic3r::TriangleSelector::ClippingPlane &clippingPlane = {});
 
 // Phase 240 (GIZ-02): pure smart-fill helper extracted for unit testing
 // (same TS-08 pattern as applyPaintToSelector). Drives the upstream
@@ -351,7 +357,8 @@ void applySmartFillToSelector(Slic3r::TriangleSelector &selector,
                               const Slic3r::Vec3f &meshLocalHit,
                               float seedFillAngle, float highlightByAngleDeg,
                               Slic3r::EnforcerBlockerType state,
-                              const Slic3r::Transform3d &trafo);
+                              const Slic3r::Transform3d &trafo,
+                              const Slic3r::TriangleSelector::ClippingPlane &clippingPlane = {});
 
 // PAINT-MMU-TOOLS: pure bucket-fill helper extracted for unit testing
 // (same TS-08 pattern). Drives the upstream seed_fill_apply_on_triangles +
@@ -363,7 +370,8 @@ void applyBucketFillToSelector(Slic3r::TriangleSelector &selector,
                                float seedFillAngle,
                                Slic3r::EnforcerBlockerType state,
                                const Slic3r::Transform3d &trafo,
-                               bool propagate);
+                               bool propagate,
+                               const Slic3r::TriangleSelector::ClippingPlane &clippingPlane = {});
 
 // PAINT-MMU-TOOLS: pure height-range helper extracted for unit testing.
 // Builds the TriangleSelector::HeightRange cursor via the world-Z
@@ -377,27 +385,68 @@ void applyHeightRangeToSelector(Slic3r::TriangleSelector &selector,
                                 const Slic3r::Transform3d &trafoWorld,
                                 const Slic3r::Transform3d &trafoNoTranslate,
                                 const Slic3r::Vec3f &cameraPosMeshLocal,
-                                int facetStart);
+                                int facetStart,
+                                const Slic3r::TriangleSelector::ClippingPlane &clippingPlane = {});
 
-// PAINT-ALT-WHEEL-CLIP: build the mesh-local cross-section (clipping) plane
-// for the painter gizmos. Mirrors the upstream chain:
-//   1. ObjectClipper::set_position_by_ratio (GLGizmosCommon.cpp:346-367) --
-//      normal = -camera forward, world offset = normal.dot(center)
-//      + boundingRadius - ratio * 2 * boundingRadius (the sweep runs from
-//      "in front of the whole object" at ratio 0 to "past the far side" at
-//      ratio 1 across the bounding-sphere radius).
-//   2. get_clipping_plane_in_volume_coordinates
-//      (GLGizmoPainterBase.cpp:1101-1117) -- the plane is carried into
-//      volume coordinates with the FULL volume transform: the point on the
-//      plane via the inverse, the normal via the transpose linear part, the
-//      offset recomputed as their dot.
-// A mesh point is on the clipped side when normal.dot(point) - offset > 0
-// (TriangleSelector.hpp:65). ratio <= 0 returns the inactive plane
-// (offset FLT_MAX, TriangleSelector.hpp:63). Pure helper so the plane math
-// is unit-testable without a Model/renderer (TS-08 pattern).
+// PAINT-ALT-WHEEL-CLIP: typed native cross-section (clipping) state shared by
+// the fragment shaders, the hover/brush cursor and the actual paint/fill
+// calls. This is the single source of truth for the section plane -- there is
+// no second, parallel plane rule. It mirrors the upstream chain:
+//   1. ObjectClipper::set_position_by_ratio (GLGizmosCommon.cpp:381-414):
+//      center = active instance offset + plate shift, normal = -camera
+//      forward, world offset = normal.dot(center) + radius
+//      - ratio * 2 * radius (radius = active instance bounding-sphere radius).
+//   2. is_mesh_point_clipped (GLGizmoPainterBase.cpp:533-541): a world point
+//      is clipped when normal.dot(point) - offset > 0.
+//   3. get_clipping_plane_in_volume_coordinates (GLGizmoPainterBase.cpp:
+//      1249-1265): toVolumeLocal() carries the same world plane into a
+//      volume's mesh-local frame via inverse/transpose.
+// The world plane is expressed in the Qt GL scene frame (Y up), the same
+// frame the renderer's vWorldPos and the instance transform channel use.
+struct PaintClippingState
+{
+  bool active = false;
+  double ratio = 0.0;
+  Slic3r::Vec3d normalWorld{0.0, 0.0, 1.0};
+  double offsetWorld = 0.0;
+  Slic3r::Vec3d centerWorld{0.0, 0.0, 0.0};
+  double boundingRadius = 0.0;
+
+  // Upstream is_mesh_point_clipped in world/GL coordinates.
+  bool clipsWorldPoint(const Slic3r::Vec3d &worldPoint) const
+  {
+    return active && (normalWorld.dot(worldPoint) - offsetWorld > 0.0);
+  }
+
+  // Upstream get_clipping_plane_in_volume_coordinates: the same world plane
+  // expressed in one volume's mesh-local frame for TriangleSelector.
+  Slic3r::TriangleSelector::ClippingPlane
+  toVolumeLocal(const Slic3r::Transform3d &worldTransform) const;
+
+  // GPU uniform {nx, ny, nz, -offset}: the shader discards when
+  // dot(vec4(worldPos, 1), plane) > 0. {0,0,0,0} when inactive.
+  std::array<float, 4> worldUniform() const;
+};
+
+// Build the typed clipping state from the cross-section ratio, the camera
+// forward (world/GL frame) and the active instance bounding sphere
+// (center + radius, both world/GL frame, plate shift already applied).
+// ratio <= 0 (or a degenerate sphere) yields the inactive state, so callers
+// keep the unclipped fast path.
+PaintClippingState makePaintClippingState(
+    double ratio, const Slic3r::Vec3d &cameraForwardWorld,
+    const Slic3r::Vec3d &instanceCenterWorld, double instanceBoundingRadius);
+
+// Convenience wrapper: build the state then carry it into the volume frame.
+// Retained so the historical helper name/contract (and its unit tests) keep
+// working; production call sites share the typed state instead.
 Slic3r::TriangleSelector::ClippingPlane buildPaintClippingPlane(
     double ratio, const Slic3r::Vec3d &cameraForwardWorld,
     const Slic3r::Vec3d &objectCenterWorld, double boundingRadius,
     const Slic3r::Transform3d &worldTransform);
+
+// Compute upstream slope.normal_z threshold (-cos(rad(angleDeg))) for overhang
+// shading (GLGizmoFdmSupports.cpp:445 + GLCanvas3D.hpp:581).
+float computeOverhangNormalYThreshold(float overhangAngleDeg);
 
 } // namespace OWzx

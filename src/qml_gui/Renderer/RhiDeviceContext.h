@@ -41,6 +41,13 @@ public:
                     quint32 &storedSize,
                     QRhiBuffer::UsageFlags usage) const;
 
+  // Ensures a Dynamic GPU buffer exists with at least `sizeBytes` capacity,
+  // growing geometrically so frequent drag updates avoid buffer churn.
+  bool ensureDynamicBuffer(std::unique_ptr<QRhiBuffer> &buffer,
+                           quint32 sizeBytes,
+                           quint32 &storedCapacity,
+                           QRhiBuffer::UsageFlags usage) const;
+
   // Backend-safe pipeline + SRB binding state machine: OpenGL binds uniforms
   // onto the currently bound program, so setPipeline() re-applies m_activeSrb
   // after switching pipelines on OpenGL while keeping D3D11/Metal zero-overhead.

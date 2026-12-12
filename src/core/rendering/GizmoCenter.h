@@ -29,4 +29,19 @@ QVector3D fromSelectedIndices(const QList<int> &selectedSourceObjectIndices,
 // < 0 or not found in `batches`.
 QVector3D fromSelectedBatch(int selectedSourceObjectIndex,
                             const QList<PrepareSceneData::ModelBatch> &batches);
+
+// P0 (PAINT-CLIP-SHARED): bounding sphere of the union AABB of all batches
+// belonging to `selectedSourceObjectIndices`, in the render/GL world frame
+// (plate shift already baked into the batch bounds). center + radius are the
+// exact inputs the typed PaintClippingState needs, so the CPU paint paths, the
+// brush cursor and the fragment-shader uniform all derive their section plane
+// from one rule. valid == false when no selected batch is present.
+struct Sphere
+{
+  QVector3D center;
+  float radius = 0.0f;
+  bool valid = false;
+};
+Sphere sphereFromSelectedIndices(const QList<int> &selectedSourceObjectIndices,
+                                 const QList<PrepareSceneData::ModelBatch> &batches);
 }

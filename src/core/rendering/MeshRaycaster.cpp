@@ -58,6 +58,29 @@ MeshRaycasterHit MeshRaycaster::rayCast(const Slic3r::Vec3d &rayOrigin,
   return out;
 }
 
+std::vector<MeshRaycasterHit> MeshRaycaster::rayCastAll(
+    const Slic3r::Vec3d &rayOrigin, const Slic3r::Vec3d &rayDir) const
+{
+  // Mirror upstream unproject_on_mesh's query_ray_hits (MeshUtils.cpp:456):
+  // every intersection along the ray, sorted near -> far by AABBMesh.
+  std::vector<MeshRaycasterHit> out;
+  const Slic3r::Vec3d normalizedDir = rayDir.normalized();
+  const std::vector<Slic3r::AABBMesh::hit_result> results =
+      m_emesh.query_ray_hits(rayOrigin, normalizedDir);
+  out.reserve(results.size());
+  for (const Slic3r::AABBMesh::hit_result &result : results) {
+    if (!result.is_hit())
+      continue;
+    MeshRaycasterHit hit;
+    hit.hit = true;
+    hit.position = result.position().cast<float>();
+    hit.normal = result.normal().cast<float>();
+    hit.facetIdx = static_cast<std::size_t>(result.face());
+    out.push_back(hit);
+  }
+  return out;
+}
+
 Slic3r::Vec3f MeshRaycaster::triangleNormal(std::size_t facetIdx) const
 {
   // Mirror of upstream MeshRaycaster::get_triangle_normal (MeshUtils.cpp:412).

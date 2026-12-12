@@ -25,6 +25,7 @@
 #include <QImage>
 #include <QMatrix4x4> // Phase 240 (GIZ-03): flatten rotation math test
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -11227,6 +11228,39 @@ void ViewModelSmokeTests::paintClippingPlaneMathMatchesUpstream()
   QVERIFY2(liftedPlane.is_mesh_point_clipped(Slic3r::Vec3f(0.f, 0.f, 11.f)) &&
            !liftedPlane.is_mesh_point_clipped(Slic3r::Vec3f(0.f, 0.f, 9.f)),
            "PAINT-ALT-WHEEL-CLIP: the plane must sweep relative to the object center, not the world origin");
+
+  // (f) Typed state is the single source of truth: the world predicate, the
+  // volume-local TriangleSelector plane and the GPU uniform must all encode
+  // the SAME plane for a rotated + translated multi-instance volume. This is
+  // the regression lock for the shader/hover/pick divergence (the shader used
+  // to see a different plane than the CPU pick after plate shift + rotation).
+  const Slic3r::Transform3d liftedRot =
+      (Slic3r::Transform3d::Identity() * Eigen::Translation3d(lifted))
+          * Slic3r::Transform3d(rotZ);
+  const OWzx::PaintClippingState typed =
+      OWzx::makePaintClippingState(0.5, forward, lifted, radius);
+  QVERIFY2(typed.active, "PAINT-ALT-WHEEL-CLIP: ratio 0.5 must activate the typed state");
+  const std::array<float, 4> uniform = typed.worldUniform();
+  const Slic3r::TriangleSelector::ClippingPlane local =
+      typed.toVolumeLocal(liftedRot);
+  // Sample a spread of mesh-local points and lift them to world; the typed
+  // world predicate, the volume-local plane and the GPU uniform must agree.
+  const Slic3r::Vec3f samples[] = {
+      {0.f, 0.f, 1.f}, {0.f, 0.f, -1.f}, {2.f, -3.f, 4.f},
+      {-1.f, 2.f, -6.f}, {5.f, 5.f, 5.f}};
+  for (const Slic3r::Vec3f &pLocal : samples) {
+    const Slic3r::Vec3d pWorld = liftedRot * pLocal.cast<double>();
+    const bool clippedWorld = typed.clipsWorldPoint(pWorld);
+    const bool clippedLocal = local.is_mesh_point_clipped(pLocal);
+    const double gpu = double(uniform[0]) * pWorld.x() +
+                       double(uniform[1]) * pWorld.y() +
+                       double(uniform[2]) * pWorld.z() +
+                       double(uniform[3]);
+    QVERIFY2(clippedWorld == clippedLocal,
+             "PAINT-ALT-WHEEL-CLIP: world predicate and volume-local plane must agree");
+    QVERIFY2(clippedWorld == (gpu > 0.0),
+             "PAINT-ALT-WHEEL-CLIP: GPU uniform must match the CPU world predicate");
+  }
 }
 #else
 void ViewModelSmokeTests::paintClippingPlaneMathMatchesUpstream()

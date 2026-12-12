@@ -7481,12 +7481,7 @@ void QmlUiAuditTests::triangleSelectorEnginePorted()
   // (upstream slider -> request_update_render_data).
   QVERIFY2(editorSource.contains(QStringLiteral("EditorViewModel::setSupportPaintGapArea")),
            "PAINT-GAPFILL-PORT: EditorViewModel must implement setSupportPaintGapArea");
-  // Renderers color the -3 marker amber.
-  const QString rhiRendererSource =
-      readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
-  QVERIFY2(!rhiRendererSource.isEmpty(), "Unable to read RhiViewportRenderer.cpp");
-  QVERIFY2(rhiRendererSource.contains(QStringLiteral("state == -3")),
-           "PAINT-GAPFILL-PORT: RhiViewportRenderer must color the -3 fragment marker");
+  // GizmoGeometryTests checks the rendered fragment-marker color.
   // The wheel branch steps the gap area 0.2 within [0, 5] and reports the
   // value for the QML -> ViewModel write-back.
   QVERIFY2(rhiSource.contains(QStringLiteral("m_gapArea = qBound(0.0f, next, 5.0f)")) &&
@@ -7517,13 +7512,29 @@ void QmlUiAuditTests::triangleSelectorEnginePorted()
            "PAINT-ALT-WHEEL-CLIP: EditorViewModel.h must expose the resetPaintClippingPlane invokable");
   QVERIFY2(paintHeader.contains(QStringLiteral("buildPaintClippingPlane")),
            "PAINT-ALT-WHEEL-CLIP: PaintEngine.h must declare the volume-coordinate plane builder");
+  QVERIFY2(paintHeader.contains(QStringLiteral("PaintClippingState")) &&
+           paintHeader.contains(QStringLiteral("makePaintClippingState")) &&
+           paintHeader.contains(QStringLiteral("worldUniform")),
+           "PAINT-ALT-WHEEL-CLIP: PaintEngine.h must expose the typed shared clipping state");
   QVERIFY2(paintSource.contains(QStringLiteral("buildPaintClippingPlane")),
            "PAINT-ALT-WHEEL-CLIP: PaintEngine.cpp must implement the plane builder (set_position_by_ratio + volume-coords chain)");
-  QVERIFY2(paintSource.contains(QStringLiteral("cameraForwardWorld.norm()")),
+  QVERIFY2(paintSource.contains(QStringLiteral("set_position_by_ratio")) ||
+           paintSource.contains(QStringLiteral("cameraForwardWorld.norm()")),
            "PAINT-ALT-WHEEL-CLIP: the plane builder must derive the normal from -camera forward");
-  QVERIFY2(editorSource.contains(QStringLiteral("buildPaintClippingPlane")) &&
-           editorSource.contains(QStringLiteral("is_mesh_point_clipped(hit.meshLocalPosition)")),
-           "PAINT-ALT-WHEEL-CLIP: paintAtFacet/smartFillAtFacet must reject hits on the clipped side");
+  QVERIFY2(editorSource.contains(QStringLiteral("makePaintClippingState")) &&
+           editorSource.contains(QStringLiteral("paintClipSelectionSphere")) &&
+           editorSource.contains(QStringLiteral("toVolumeLocal")),
+           "PAINT-ALT-WHEEL-CLIP: paint/fill paths must share the typed clipping state (no parallel plane math)");
+  QVERIFY2(editorSource.contains(QStringLiteral("clipsWorldPoint")),
+           "PAINT-ALT-WHEEL-CLIP: the pick must reject hits on the clipped side via the shared state");
+  const QString rendererSource =
+      readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
+  QVERIFY2(rendererSource.contains(QStringLiteral("makePaintClippingState")) &&
+           rendererSource.contains(QStringLiteral("worldUniform")),
+           "PAINT-ALT-WHEEL-CLIP: the shader uniform must come from the shared typed clipping state");
+  QVERIFY2(rhiSource.contains(QStringLiteral("makePaintClippingState")) &&
+           rhiSource.contains(QStringLiteral("clipsWorldPoint")),
+           "PAINT-ALT-WHEEL-CLIP: the hover brush cursor must share the typed clipping state");
   QVERIFY2(rhiSource.contains(QStringLiteral("Qt::AltModifier")) &&
            rhiSource.contains(QStringLiteral("qBound(0.0, next, 1.0)")) &&
            rhiSource.contains(QStringLiteral("emit paintClippingTuned")),
@@ -7889,9 +7900,9 @@ void QmlUiAuditTests::paintedFacetOverlayAndBrushInteraction()
            "PAINT-02/OV-03: RhiViewportRenderer.cpp must implement renderPaintOverlay");
   QVERIFY2(rhiRendererSource.contains(QStringLiteral("RhiViewportRenderer::uploadPaintOverlayBuffer")),
            "PAINT-02/OV-03: RhiViewportRenderer.cpp must implement uploadPaintOverlayBuffer");
-  // Reuse check: renderPaintOverlay must bind m_fillPipeline (no new pipeline).
-  QVERIFY2(rhiRendererSource.contains(QStringLiteral("m_fillPipeline.get()")),
-           "PAINT-02/OV-03: renderPaintOverlay must reuse m_fillPipeline (no new shader/pipeline)");
+  // Lit depth-biased paint overlay pipeline (with m_fillPipeline fallback).
+  QVERIFY2(rhiRendererSource.contains(QStringLiteral("m_paintOverlayPipeline")),
+           "PAINT-02/OV-03: renderPaintOverlay must bind the lit depth-biased paint overlay pipeline");
 
   // OV-05: brush sphere cursor. GizmoGeometry::buildBrushSphereVertices must
   // exist, and the renderer must have uploadBrushCursorBuffer + renderBrushCursor

@@ -5,6 +5,7 @@
 #include "core/rendering/GizmoCenter.h"
 #include "core/rendering/GizmoGeometry.h"
 #include "core/rendering/GizmoMath.h" // S4: gizmoWorldScale single source
+#include "core/rendering/PaintEngine.h"
 
 #include <QDebug>
 #ifdef Q_OS_MACOS
@@ -116,14 +117,14 @@ struct CameraBlockPacked {
   float printVolumeZ[2];  // offset 176 (vec2 in GLSL reads xy)
   float emissionFactor;   // offset 184 (SHADER-PORT v6)
   float mixTarget;        // offset 188 (SHADER-PORT v6)
+  float clippingPlane[4]; // offset 192: xyz=world normal, w=-offset
+  float overhangParams[4];// offset 208: x=-cos(rad(angle)), y=active
 };
-// QMatrix4x4 (float[16]) and QVector3D (float[3]) may carry ABI alignment
-// padding on some compilers, so the C++ struct can be larger than the std140
-// layout. Only the first 192 bytes are uploaded; the asserts pin the fields
-// to their GLSL offsets.
-static_assert(sizeof(CameraBlockPacked) >= 192,
-              "CameraBlockPacked must be at least 192 bytes to hold the GLSL "
-              "std140 CameraBlock layout (mat4 + vec4 + mat4 + PrintVolume).");
+// Only the first 224 bytes are uploaded (fits inside the 256-byte D3D12
+// cbuffer allocation); the asserts pin every field to its GLSL std140 offset.
+static_assert(sizeof(CameraBlockPacked) >= 224,
+              "CameraBlockPacked must be at least 224 bytes to hold the GLSL "
+              "std140 CameraBlock layout including clippingPlane and overhangParams.");
 static_assert(offsetof(CameraBlockPacked, printVolumeType) == 144,
               "printVolumeType must land at the std140 offset 144");
 static_assert(offsetof(CameraBlockPacked, printVolumeXy) == 160,
@@ -134,6 +135,10 @@ static_assert(offsetof(CameraBlockPacked, emissionFactor) == 184,
               "emissionFactor must land at the std140 offset 184");
 static_assert(offsetof(CameraBlockPacked, mixTarget) == 188,
               "mixTarget must land at the std140 offset 188");
+static_assert(offsetof(CameraBlockPacked, clippingPlane) == 192,
+              "clippingPlane must land at the std140 offset 192");
+static_assert(offsetof(CameraBlockPacked, overhangParams) == 208,
+              "overhangParams must land at the std140 offset 208");
 
 RhiViewportRenderer::RhiViewportRenderer()
 {
@@ -535,6 +540,7 @@ void RhiViewportRenderer::releaseRenderPassDependentResources()
   m_translucentFillPipeline.reset();
   m_translucentLinePipeline.reset();
   m_overlayTranslucentFillPipeline.reset();
+  m_paintOverlayPipeline.reset();
   // P15.8 (BOLDGRID) v2: screen-space bold-line pipeline + param UBO.
   m_boldLinePipeline.reset();
   m_boldLineSrb.reset();
@@ -605,6 +611,7 @@ void RhiViewportRenderer::releaseResources()
   m_translucentFillPipeline.reset();
   m_translucentLinePipeline.reset();
   m_overlayTranslucentFillPipeline.reset();
+  m_paintOverlayPipeline.reset();
   // P15.8 (BOLDGRID) v2: screen-space bold-line pipeline + param UBO.
   m_boldLinePipeline.reset();
   m_boldLineSrb.reset();
@@ -728,8 +735,11 @@ void RhiViewportRenderer::releaseResources()
   // SHADER-PORT v6: per-draw uniform variants ride the same lifecycle.
   m_bedLitSrb.reset();
   m_axesLitSrb.reset();
+  m_paintOverlaySrb.reset();
+  m_paintOverlayPipeline.reset();
   m_bedLitUniformBuffer.reset();
   m_axesLitUniformBuffer.reset();
+  m_paintOverlayUniformBuffer.reset();
   m_highlightVertexBuffer.reset();
   m_modelVertexBuffer.reset();
   m_bedLineBuffer.reset();
@@ -819,6 +829,7 @@ void RhiViewportRenderer::releaseResources()
   m_cameraUniformBufferBytes = 0;
   m_bedLitUniformBufferBytes = 0;
   m_axesLitUniformBufferBytes = 0;
+  m_paintOverlayUniformBufferBytes = 0;
   m_gizmoVertexBufferBytes = 0;              // Phase 68
   m_selectionCenterBufferBytes = 0;
   m_selectionCenterVertexCount = 0;
@@ -1145,9 +1156,75 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates, 
   // ZERO outside the print volume.
   packed.emissionFactor = 0.0f;
   packed.mixTarget = 0.0f;
+  packed.clippingPlane[0] = 0.0f;
+  packed.clippingPlane[1] = 0.0f;
+  packed.clippingPlane[2] = 0.0f;
+  packed.clippingPlane[3] = 0.0f;
+  packed.overhangParams[0] = 0.0f;
+  packed.overhangParams[1] = 0.0f;
+  packed.overhangParams[2] = 0.0f;
+  packed.overhangParams[3] = 0.0f;
+
+  // GPU real-time paint clipping plane + support overhang highlight (Prepare/Assemble only).
+  const bool isPaintMode = (m_gizmoMode == 6 || m_gizmoMode == 7 || m_gizmoMode == 10);
+  if (m_canvasType != RhiViewport::CanvasPreview && isPaintMode) {
+    if (m_paintClippingPosition > 0.0001) {
+      // Shared typed clipping state: the SAME selection bounding sphere and
+      // the SAME makePaintClippingState rule the CPU paint paths and the brush
+      // cursor use. No parallel plane math here.
+      const QList<int> sel = effectiveSelectedSourceIndices();
+      const GizmoCenter::Sphere sphere =
+          GizmoCenter::sphereFromSelectedIndices(sel, m_prepareScene.modelBatches());
+      if (sphere.valid) {
+        const QMatrix4x4 invView = m_cameraView.inverted();
+        const QVector3D worldFwd = invView.map(QVector4D(0.0f, 0.0f, -1.0f, 0.0f))
+                                       .toVector3D().normalized();
+        const OWzx::PaintClippingState clip = OWzx::makePaintClippingState(
+            m_paintClippingPosition,
+            Slic3r::Vec3d(double(worldFwd.x()), double(worldFwd.y()), double(worldFwd.z())),
+            Slic3r::Vec3d(double(sphere.center.x()), double(sphere.center.y()),
+                          double(sphere.center.z())),
+            double(sphere.radius));
+        const std::array<float, 4> plane = clip.worldUniform();
+        std::memcpy(packed.clippingPlane, plane.data(), sizeof(packed.clippingPlane));
+      }
+    }
+    if (m_gizmoMode == 6 && m_paintOverhangAngle > 0.0f) {
+      packed.overhangParams[0] = OWzx::computeOverhangNormalYThreshold(m_paintOverhangAngle);
+      packed.overhangParams[1] = 1.0f;
+    }
+  }
   updates->updateDynamicBuffer(m_cameraUniformBuffer.get(), 0,
-                               192, &packed);
+                               224, &packed);
   rhiTrace("seamB-packed");
+
+  // Paint overlay UBO variant: keeps clippingPlane so painted facets clip in
+  // lockstep with the mesh, but disables overhangParams so painted enforcer/
+  // blocker colors stay pure without red overhang tinting.
+  if (ensureBuffer(m_paintOverlayUniformBuffer, 256, m_paintOverlayUniformBufferBytes,
+                   QRhiBuffer::UniformBuffer)
+      && m_paintOverlayUniformBuffer) {
+    CameraBlockPacked paintPacked = packed;
+    paintPacked.overhangParams[0] = 0.0f;
+    paintPacked.overhangParams[1] = 0.0f;
+    updates->updateDynamicBuffer(m_paintOverlayUniformBuffer.get(), 0,
+                                 224, &paintPacked);
+    if (!m_paintOverlaySrb) {
+      m_paintOverlaySrb.reset(rhi()->newShaderResourceBindings());
+      m_paintOverlaySrb->setBindings({
+          QRhiShaderResourceBinding::uniformBuffer(
+              0, QRhiShaderResourceBinding::VertexStage
+                     | QRhiShaderResourceBinding::FragmentStage,
+              m_paintOverlayUniformBuffer.get())});
+      if (!m_paintOverlaySrb->create())
+        m_paintOverlaySrb.reset();
+    }
+  }
+
+  // Zero paint clipping/overhang on bed and axes UBO variants.
+  CameraBlockPacked unclipped = packed;
+  std::memset(unclipped.clippingPlane, 0, sizeof(unclipped.clippingPlane));
+  std::memset(unclipped.overhangParams, 0, sizeof(unclipped.overhangParams));
 
   // P15.8 (BOLDGRID) v2: bold-line params ride the camera gate — a viewport
   // resize always changes the projection, so the pixel size stays fresh with
@@ -1180,18 +1257,18 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates, 
   if (ensureBuffer(m_bedLitUniformBuffer, 256, m_bedLitUniformBufferBytes,
                    QRhiBuffer::UniformBuffer)
       && m_bedLitUniformBuffer) {
-    packed.mixTarget = 1.0f; // hotbed.fs:43
+    unclipped.mixTarget = 1.0f; // hotbed.fs:43
     // Upstream pins the hotbed print-volume z lower bound to -1 regardless of
     // the real volume (3DBed.cpp:706-708: zs[0] = -1 before
     // set_uniform("print_volume.z_data", zs)), so frame parts below the bed
     // plane pass the z check -- only XY-outside parts lift toward WHITE. The
     // shared pack's zMin=0 would flag the whole sub-bed skirt.
-    packed.printVolumeZ[0] = -1.0f;
-    packed.extruderHeightData[2] = 0.0f; // hotbed.fs has no per-extruder tint
-    updates->updateDynamicBuffer(m_bedLitUniformBuffer.get(), 0, 192, &packed);
-    packed.mixTarget = 0.0f;
-    packed.printVolumeZ[0] = pv.zMin;
-    packed.extruderHeightData[2] = extruderTintActive ? 2.0f : 0.0f;
+    unclipped.printVolumeZ[0] = -1.0f;
+    unclipped.extruderHeightData[2] = 0.0f; // hotbed.fs has no per-extruder tint
+    updates->updateDynamicBuffer(m_bedLitUniformBuffer.get(), 0, 224, &unclipped);
+    unclipped.mixTarget = 0.0f;
+    unclipped.printVolumeZ[0] = pv.zMin;
+    unclipped.extruderHeightData[2] = extruderTintActive ? 2.0f : 0.0f;
     if (!m_bedLitSrb) {
       m_bedLitSrb.reset(rhi()->newShaderResourceBindings());
       m_bedLitSrb->setBindings({
@@ -1206,11 +1283,11 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates, 
   if (ensureBuffer(m_axesLitUniformBuffer, 256, m_axesLitUniformBufferBytes,
                    QRhiBuffer::UniformBuffer)
       && m_axesLitUniformBuffer) {
-    packed.printVolumeType = -1.0f; // gouraud_light has no print-volume test
-    packed.extruderHeightData[2] = 0.0f;
-    updates->updateDynamicBuffer(m_axesLitUniformBuffer.get(), 0, 192, &packed);
-    packed.extruderHeightData[2] = extruderTintActive ? 2.0f : 0.0f;
-    packed.printVolumeType = float(pv.type);
+    unclipped.printVolumeType = -1.0f; // gouraud_light has no print-volume test
+    unclipped.extruderHeightData[2] = 0.0f;
+    updates->updateDynamicBuffer(m_axesLitUniformBuffer.get(), 0, 224, &unclipped);
+    unclipped.extruderHeightData[2] = extruderTintActive ? 2.0f : 0.0f;
+    unclipped.printVolumeType = float(pv.type);
     if (!m_axesLitSrb) {
       m_axesLitSrb.reset(rhi()->newShaderResourceBindings());
       m_axesLitSrb->setBindings({
@@ -1237,6 +1314,65 @@ bool RhiViewportRenderer::ensureBuffer(std::unique_ptr<QRhiBuffer> &buffer,
   if (!ok && byteSize > 0)
     m_pipelineFailed = true;
   return ok;
+}
+
+bool RhiViewportRenderer::ensureDynamicBuffer(std::unique_ptr<QRhiBuffer> &buffer,
+                                              quint32 byteSize,
+                                              quint32 &storedCapacity,
+                                              QRhiBuffer::UsageFlags usage)
+{
+  m_deviceContext.attach(rhi(), renderTarget() ? renderTarget()->renderPassDescriptor() : nullptr);
+  const bool ok = m_deviceContext.ensureDynamicBuffer(buffer, byteSize, storedCapacity, usage);
+  if (!ok && byteSize > 0)
+    m_pipelineFailed = true;
+  return ok;
+}
+
+bool RhiViewportRenderer::ensurePaintOverlayPipeline()
+{
+  if (m_paintOverlayPipeline)
+    return true;
+  if (m_pipelineFailed || rhi() == nullptr || renderTarget() == nullptr || m_srb == nullptr)
+    return false;
+
+  const QShader vertexShader = loadShader(
+      QStringLiteral(":/rhi_viewport/shaders/model_p3.vert.qsb"));
+  const QShader fragmentShader = loadShader(
+      QStringLiteral(":/rhi_viewport/shaders/model_p3.frag.qsb"));
+  if (!vertexShader.isValid() || !fragmentShader.isValid())
+    return false;
+
+  QRhiVertexInputLayout inputLayout;
+  inputLayout.setBindings({QRhiVertexInputBinding(sizeof(Vertex))});
+  inputLayout.setAttributes({
+      QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, offsetof(Vertex, x)),
+      QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float4, offsetof(Vertex, r)),
+  });
+
+  m_renderPassDescriptor = renderTarget()->renderPassDescriptor();
+  m_paintOverlayPipeline.reset(rhi()->newGraphicsPipeline());
+  m_paintOverlayPipeline->setSampleCount(renderTarget()->sampleCount());
+  m_paintOverlayPipeline->setTopology(QRhiGraphicsPipeline::Triangles);
+  m_paintOverlayPipeline->setShaderStages({
+      QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
+      QRhiShaderStage(QRhiShaderStage::Fragment, fragmentShader),
+  });
+  m_paintOverlayPipeline->setShaderResourceBindings(
+      m_paintOverlaySrb ? m_paintOverlaySrb.get() : m_srb.get());
+  m_paintOverlayPipeline->setVertexInputLayout(inputLayout);
+  m_paintOverlayPipeline->setRenderPassDescriptor(m_renderPassDescriptor);
+  m_paintOverlayPipeline->setDepthTest(true);
+  m_paintOverlayPipeline->setDepthWrite(true);
+  // Negative depth bias pulls painted facets cleanly in front of coplanar base
+  // mesh triangles across Metal/D3D11/D3D12/OpenGL without Z-fighting.
+  m_paintOverlayPipeline->setDepthBias(-2);
+  m_paintOverlayPipeline->setSlopeScaledDepthBias(-1.5f);
+  m_paintOverlayPipeline->setTargetBlends({});
+  if (!m_paintOverlayPipeline->create()) {
+    m_paintOverlayPipeline.reset();
+    return false;
+  }
+  return true;
 }
 
 bool RhiViewportRenderer::ensureBgGradientResources(QRhiResourceUpdateBatch *updates)

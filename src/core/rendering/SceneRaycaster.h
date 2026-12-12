@@ -178,9 +178,19 @@ public:
   // The ray does NOT loop the whole scene -- only the candidate volumes that
   // stage 1 (ObjectPicking::pickSourceObject) pre-narrowed. This is the
   // pitfall-7 fix.
+  // Optional world-space hit rejection used by the paint pick: when supplied,
+  // every per-volume ray hit list is filtered (upstream unproject_on_mesh's
+  // "remove points cut by the clipping plane" semantics, MeshUtils.cpp:
+  // 456-483) -- clipped hits are dropped and a mesh whose remaining hits are
+  // odd is treated as no hit (nearest would be from inside). This makes a
+  // clipped near face fall through to the correct hit behind it instead of
+  // truncating the pick. Without a reject predicate the single-hit fast path
+  // is unchanged.
+  using HitRejectFn = std::function<bool(const Slic3r::Vec3d &worldPos)>;
   SceneRaycasterHit hitTest(const Slic3r::Vec3d &rayOriginWorld,
                             const Slic3r::Vec3d &rayDirWorld,
-                            const std::vector<SceneRaycasterCandidate> &candidates);
+                            const std::vector<SceneRaycasterCandidate> &candidates,
+                            const HitRejectFn &reject = {});
 
   // Drop every cached MeshRaycaster. Call on model change (load / cut /
   // boolean / simplify / drill / orient / arrange / delete-volume). The next

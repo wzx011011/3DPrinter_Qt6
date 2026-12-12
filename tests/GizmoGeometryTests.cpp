@@ -93,6 +93,10 @@ private slots:
 
   // Shared color constants
   void testAxisColorConstants();
+
+  // Paint overlay state colors + Circle/HeightRange cursors (Batch 2B)
+  void testPaintStateColorMmuUsesExtruderColorsFor1And2();
+  void testBrushCircleAndHeightRangeBandGeometry();
 };
 
 void GizmoGeometryTests::initTestCase()
@@ -740,6 +744,59 @@ void GizmoGeometryTests::testAxisColorConstants()
   QVERIFY2(approx(GizmoGeometry::kAxisColorRGB[2][0], 0.18f), "Z blue R should be 0.18");
   QVERIFY2(approx(GizmoGeometry::kAxisColorRGB[2][1], 0.40f), "Z blue G should be 0.40");
   QVERIFY2(approx(GizmoGeometry::kAxisColorRGB[2][2], 0.95f), "Z blue B should be 0.95");
+}
+
+void GizmoGeometryTests::testPaintStateColorMmuUsesExtruderColorsFor1And2()
+{
+  const QVariantList palette = {QStringLiteral("#112233"), QStringLiteral("#4488cc"), QStringLiteral("#ffaa00")};
+  float c[4] = {};
+
+  // MMU mode: states 1 and 2 must map to extruderColors[0] and [1], not Support green/red.
+  GizmoGeometry::resolvePaintStateColor(1, palette, /*mmuMode=*/true, c);
+  QVERIFY(approx(c[0], 0x11 / 255.f, 0.01f));
+  QVERIFY(approx(c[1], 0x22 / 255.f, 0.01f));
+  QVERIFY(approx(c[2], 0x33 / 255.f, 0.01f));
+  QVERIFY(approx(c[3], 1.0f));
+
+  GizmoGeometry::resolvePaintStateColor(2, palette, /*mmuMode=*/true, c);
+  QVERIFY(approx(c[0], 0x44 / 255.f, 0.01f));
+  QVERIFY(approx(c[1], 0x88 / 255.f, 0.01f));
+  QVERIFY(approx(c[2], 0xcc / 255.f, 0.01f));
+
+  // Support/Seam mode: state 1 = light green, state 2 = light red.
+  GizmoGeometry::resolvePaintStateColor(1, palette, /*mmuMode=*/false, c);
+  QVERIFY(approx(c[0], 0.5f) && approx(c[1], 1.0f) && approx(c[2], 0.5f));
+  GizmoGeometry::resolvePaintStateColor(2, palette, /*mmuMode=*/false, c);
+  QVERIFY(approx(c[0], 1.0f) && approx(c[1], 0.5f) && approx(c[2], 0.5f));
+
+  // Gap fragment marker (-3) stays amber in both modes.
+  GizmoGeometry::resolvePaintStateColor(-3, palette, /*mmuMode=*/true, c);
+  QVERIFY(approx(c[0], 1.0f) && approx(c[1], 0.9f) && approx(c[2], 0.4f));
+}
+
+void GizmoGeometryTests::testBrushCircleAndHeightRangeBandGeometry()
+{
+  const float color[4] = {0.f, 0.f, 1.f, 0.25f};
+  const QVector3D center(10.f, 20.f, -5.f);
+  const QVector3D normal(0.f, 1.f, 0.f);
+  const auto circle = GizmoGeometry::buildBrushCircleVertices(center, normal, 4.f, color);
+  QCOMPARE(circle.size(), 32 * 3);
+  for (const auto &v : circle) {
+    QVERIFY(approx(v.y, center.y() + 0.05f, 1e-3f));
+    const float r = std::hypot(v.x - center.x(), v.z - center.z());
+    QVERIFY(r <= 4.01f);
+  }
+
+  const auto band = GizmoGeometry::buildHeightRangeBandVertices(
+      QVector3D(0.f, 0.f, -10.f), QVector3D(20.f, 30.f, 0.f), 5.f, 3.f, color);
+  QCOMPARE(band.size(), 24);
+  float minY = FLT_MAX, maxY = -FLT_MAX;
+  for (const auto &v : band) {
+    minY = std::min(minY, v.y);
+    maxY = std::max(maxY, v.y);
+  }
+  QVERIFY(approx(minY, 5.f));
+  QVERIFY(approx(maxY, 8.f));
 }
 
 QTEST_MAIN(GizmoGeometryTests)

@@ -30,6 +30,7 @@
 #include <libslic3r/TriangleMesh.hpp>  // its_make_cube (Phase 113 raycaster test)
 #include <libslic3r/PrintConfig.hpp>   // TimelapseType (PLATE batch 5 arrange gates)
 #include "core/rendering/MeshRaycaster.h"
+#include "core/rendering/PaintEngine.h"
 #include "core/rendering/SceneRaycaster.h"
 #include "core/rendering/MeasureEngine.h"  // Phase 114 (MEASURE-03)
 #include <cmath>
@@ -2377,6 +2378,48 @@ void PartPlateTests::meshAndSceneRaycasterHitMissAndClosestPick()
   QVERIFY2(worldHit3.hit,
            "MEASURE-02/MR-02: hitTest after invalidate() must rebuild and hit");
   QCOMPARE(scene.cachedRaycasterCount(), static_cast<std::size_t>(1));
+
+  // === PAINT-ALT-WHEEL-CLIP: clipped near candidate must not truncate the
+  // correct farther hit (upstream unproject_on_mesh parity drop). Candidate A
+  // sits in front (z in [3,4]); a +Z clip plane at z=3.5 removes A's top face,
+  // leaving A with an ODD single unclipped hit (from inside the remaining half)
+  // so A drops out; candidate B (z in [0,1]) is fully unclipped and its even
+  // pair yields the real surface at z=1. Before this fix the stale near-side
+  // hit on A would have been picked instead of the visible B surface.
+  Slic3r::Transform3d liftA = Slic3r::Transform3d::Identity();
+  liftA.translation() = Slic3r::Vec3d(0.0, 0.0, 3.0);
+  OWzx::SceneRaycaster scene2(
+      [cubeIts](int objIdx, int volIdx) -> std::shared_ptr<const indexed_triangle_set> {
+        if ((objIdx == 7 || objIdx == 8) && volIdx == 3)
+          return cubeIts;
+        return nullptr;
+      });
+  OWzx::SceneRaycasterCandidate candA;
+  candA.objectIndex = 7;
+  candA.volumeIndex = 3;
+  candA.worldTransform = liftA;
+  OWzx::SceneRaycasterCandidate candB;
+  candB.objectIndex = 8;
+  candB.volumeIndex = 3;
+  candB.worldTransform = Slic3r::Transform3d::Identity();
+  const std::vector<OWzx::SceneRaycasterCandidate> nearFar{candA, candB};
+  const OWzx::SceneRaycasterHit unclippedHit =
+      scene2.hitTest(downOrigin, downDir, nearFar);
+  QVERIFY2(unclippedHit.hit && unclippedHit.objectIndex == 7,
+           "PAINT-ALT-WHEEL-CLIP: without clipping the nearest (lifted) candidate must win");
+  // radius 5, ratio 0.15 => offset = 5 - 0.15*10 = 3.5 along +Z.
+  const OWzx::PaintClippingState state = OWzx::makePaintClippingState(
+      0.15, Slic3r::Vec3d(0.0, 0.0, -1.0), Slic3r::Vec3d(0.0, 0.0, 0.0), 5.0);
+  QVERIFY2(state.active && std::abs(state.offsetWorld - 3.5) < 1e-9,
+           "PAINT-ALT-WHEEL-CLIP: typed state must put the section plane at z=3.5");
+  const OWzx::SceneRaycaster::HitRejectFn reject =
+      [&state](const Slic3r::Vec3d &p) { return state.clipsWorldPoint(p); };
+  const OWzx::SceneRaycasterHit clippedNearHit =
+      scene2.hitTest(downOrigin, downDir, nearFar, reject);
+  QVERIFY2(clippedNearHit.hit && clippedNearHit.objectIndex == 8,
+           "PAINT-ALT-WHEEL-CLIP: the odd-remaining clipped near candidate must drop so the farther visible surface is picked");
+  QVERIFY2(std::abs(clippedNearHit.worldPosition.z() - 1.0) < 1e-4,
+           "PAINT-ALT-WHEEL-CLIP: the picked surface must be the unclipped farther cube top at z=1");
 
   // MR-03 two-stage filter: a candidate whose (obj,vol) the ITS source does
   // not serve (here obj=999) is skipped -- no crash, no hit. This mirrors the

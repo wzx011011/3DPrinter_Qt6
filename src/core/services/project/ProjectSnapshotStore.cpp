@@ -1410,6 +1410,24 @@ bool ProjectService::deserializePaintIntoSelector(int objectIndex, int volumeInd
   return true;
 }
 
+bool ProjectService::hasPaintOnModelVolume(int objectIndex, int volumeIndex,
+                                           PaintKind kind) const
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return false;
+  const Slic3r::ModelObject *mo = model_->objects[size_t(objectIndex)];
+  if (!mo || volumeIndex < 0 || size_t(volumeIndex) >= mo->volumes.size())
+    return false;
+  const Slic3r::ModelVolume *mv = mo->volumes[size_t(volumeIndex)];
+  if (!mv)
+    return false;
+  const Slic3r::FacetsAnnotation &fa =
+      kind == PaintKind::Support ? mv->supported_facets
+                                 : (kind == PaintKind::Seam ? mv->seam_facets
+                                                            : mv->mmu_segmentation_facets);
+  return !fa.empty();
+}
+
 int ProjectService::objectTriangleCount(int objectIndex) const
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size() || !model_->objects[size_t(objectIndex)])

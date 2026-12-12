@@ -6,6 +6,7 @@
 #include "core/rendering/GizmoMath.h"
 #include "core/rendering/NavigatorCube.h"
 #include "core/rendering/ObjectPicking.h"
+#include "core/rendering/PaintEngine.h"
 #include "core/rendering/PickingRaycaster.h"
 
 #include <QBuffer>
@@ -1917,11 +1918,12 @@ void RhiViewport::updateBrushCursorState(const QPointF &position, int buttonStat
   {
     // Clear the cursor when not painting so it does not linger.
     if (m_brushButtonState != 0 || m_brushMouseScreenX != 0.f
-        || m_brushMouseScreenY != 0.f)
+        || m_brushMouseScreenY != 0.f || m_brushCursorHasHit)
     {
       m_brushButtonState = 0;
       m_brushMouseScreenX = 0.f;
       m_brushMouseScreenY = 0.f;
+      m_brushCursorHasHit = false;
       update();
     }
     return;
@@ -1929,5 +1931,57 @@ void RhiViewport::updateBrushCursorState(const QPointF &position, int buttonStat
   m_brushMouseScreenX = float(position.x());
   m_brushMouseScreenY = float(position.y());
   m_brushButtonState = buttonState;
+
+  // Anchor the paint cursor on the real 3D mesh surface via BVH raycast rather
+  // than projecting onto the Y=0 bed plane.
+  m_brushCursorHasHit = false;
+  if (buttonState >= 0 && width() > 1.0 && height() > 1.0)
+  {
+    const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
+    const float aspect = float(viewSize.width()) / float(viewSize.height());
+    const auto [rayOrigin, rayDirection] = GizmoMath::computeRay(
+        float(position.x()), float(position.y()), viewSize,
+        m_camera.projMatrix(aspect), m_camera.viewMatrix());
+    const ObjectPicking::Hit hit = pickSnapshotRay(
+        rayOrigin, rayDirection, /*allowAabbFallback=*/false);
+    if (hit.isValid())
+    {
+      // PAINT-ALT-WHEEL-CLIP: the hover cursor shares the typed clipping state
+      // with the shader + paint paths. A hover hit on the clipped (removed)
+      // side is treated as "no hit" so the brush never floats on a cut-away
+      // surface. Same selection-bounding-sphere + makePaintClippingState rule.
+      bool clipped = false;
+      if (m_paintClippingPosition > 0.0001)
+      {
+        QList<int> indices;
+        indices.reserve(m_selectedSourceObjectIndices.size());
+        for (const QVariant &entry : m_selectedSourceObjectIndices)
+          indices.append(entry.toInt());
+        if (indices.isEmpty() && m_selectedSourceObjectIndex >= 0)
+          indices.append(m_selectedSourceObjectIndex);
+        const GizmoCenter::Sphere sphere =
+            GizmoCenter::sphereFromSelectedIndices(indices, m_pickBatches);
+        if (sphere.valid)
+        {
+          const QVector3D fwd = m_camera.forwardVector();
+          const OWzx::PaintClippingState clip = OWzx::makePaintClippingState(
+              m_paintClippingPosition,
+              Slic3r::Vec3d(double(fwd.x()), double(fwd.y()), double(fwd.z())),
+              Slic3r::Vec3d(double(sphere.center.x()), double(sphere.center.y()),
+                            double(sphere.center.z())),
+              double(sphere.radius));
+          clipped = clip.clipsWorldPoint(
+              Slic3r::Vec3d(double(hit.position.x()), double(hit.position.y()),
+                            double(hit.position.z())));
+        }
+      }
+      if (!clipped)
+      {
+        m_brushCursorWorldHit = hit.position;
+        m_brushCursorWorldNormal = -rayDirection.normalized();
+        m_brushCursorHasHit = true;
+      }
+    }
+  }
   update();
 }

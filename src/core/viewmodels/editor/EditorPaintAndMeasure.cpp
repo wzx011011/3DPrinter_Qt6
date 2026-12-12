@@ -1,6 +1,73 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
+#include "core/rendering/GizmoCenter.h"
 
 using namespace OWzx::EditorInternal;
+
+namespace {
+// Build the shared typed clipping state from the selection bounding sphere and
+// the current camera forward. Both the CPU paint/fill paths and the renderer
+// call through this same rule (makePaintClippingState); no parallel plane math.
+OWzx::PaintClippingState makePaintClipState(const QVector4D &sphere,
+                                            double ratio,
+                                            const QVector3D &cameraForward)
+{
+  return OWzx::makePaintClippingState(
+      ratio,
+      Slic3r::Vec3d(double(cameraForward.x()), double(cameraForward.y()),
+                    double(cameraForward.z())),
+      Slic3r::Vec3d(double(sphere.x()), double(sphere.y()),
+                    double(sphere.z())),
+      double(sphere.w()));
+}
+} // namespace
+
+QVector4D EditorViewModel::paintClipSelectionSphere(int fallbackObjectIndex) const
+{
+  QList<int> sel = m_selectedSourceIndices.values();
+  if (sel.isEmpty() && fallbackObjectIndex >= 0)
+    sel.append(fallbackObjectIndex);
+
+  // Prefer the exact SceneSnapshot batches the renderer draws (instance
+  // transforms + plate shift already baked into worldBounds). This is the same
+  // data source the renderer's modelBatches carry, so the GPU uniform and the
+  // CPU paint paths resolve one identical bounding sphere.
+  if (m_sceneRenderStore) {
+    const auto snap = m_sceneRenderStore->sceneSnapshot();
+    if (snap && !snap->isEmpty()) {
+      const auto batches = snap->toMetadataBatches(sel, /*filterByActiveSources=*/true);
+      const GizmoCenter::Sphere sphere =
+          GizmoCenter::sphereFromSelectedIndices(sel, batches);
+      if (sphere.valid)
+        return QVector4D(sphere.center, sphere.radius);
+    }
+  }
+
+  // Fallback (store not published yet): the model-space selection box. Kept
+  // behind the render snapshot so plate-shifted scenes never diverge.
+  if (projectService_) {
+    const QVariantMap box = projectService_->selectionWorldBoundingBox(sel);
+    if (!box.isEmpty()) {
+      const double dx = box[QStringLiteral("maxX")].toDouble() -
+                        box[QStringLiteral("minX")].toDouble();
+      const double dy = box[QStringLiteral("maxY")].toDouble() -
+                        box[QStringLiteral("minY")].toDouble();
+      const double dz = box[QStringLiteral("maxZ")].toDouble() -
+                        box[QStringLiteral("minZ")].toDouble();
+      const double radius = 0.5 * std::sqrt(dx * dx + dy * dy + dz * dz);
+      if (radius > 0.0) {
+        const QVector3D center(
+            float(0.5 * (box[QStringLiteral("minX")].toDouble() +
+                         box[QStringLiteral("maxX")].toDouble())),
+            float(0.5 * (box[QStringLiteral("minY")].toDouble() +
+                         box[QStringLiteral("maxY")].toDouble())),
+            float(0.5 * (box[QStringLiteral("minZ")].toDouble() +
+                         box[QStringLiteral("maxZ")].toDouble())));
+        return QVector4D(center, float(radius));
+      }
+    }
+  }
+  return QVector4D(0.f, 0.f, 0.f, 0.f);
+}
 
 
 QString EditorViewModel::measureDirectDistanceText() const
@@ -151,11 +218,45 @@ void EditorViewModel::invalidateMeasureEngine()
   // signal as MeasureEngine (pitfall 6 rebuild contract).
   if (m_sceneRaycaster)
     m_sceneRaycaster->invalidate();
-  // Phase 120 (PAINT-01): drop the per-volume TriangleSelector cache too --
-  // a stale selector would paint against the OLD mesh's triangle indices. Same
-  // model-change signal (pitfall 6 rebuild contract).
-  if (m_paintEngine)
-    m_paintEngine->invalidate();
+  // Phase 120 (PAINT-01): drop per-kind TriangleSelector caches on mesh change.
+  for (auto &engine : m_paintEngines) {
+    if (engine)
+      engine->invalidate();
+  }
+}
+
+OWzx::PaintEngine *EditorViewModel::ensurePaintEngineForKind(int kind) const
+{
+  const int slot = (kind >= 0 && kind <= 2) ? kind : 0;
+  if (!m_paintEngines[size_t(slot)] && projectService_) {
+    m_paintEngines[size_t(slot)] = std::make_unique<OWzx::PaintEngine>(
+        [svc = projectService_](int objIdx, int volIdx)
+            -> std::shared_ptr<const Slic3r::TriangleMesh> {
+          return svc ? svc->volumeMeshTriangleMesh(objIdx, volIdx) : nullptr;
+        });
+  }
+  return m_paintEngines[size_t(slot)].get();
+}
+
+OWzx::PaintEngine *EditorViewModel::cachedPaintEngineForKind(int kind) const
+{
+  const int slot = (kind >= 0 && kind <= 2) ? kind : 0;
+  return m_paintEngines[size_t(slot)].get();
+}
+
+void EditorViewModel::hydratePaintSelectorIfNeeded(OWzx::PaintEngine *engine,
+                                                   int objIdx, int volIdx,
+                                                   int kind) const
+{
+  if (!engine || !projectService_ || objIdx < 0 || volIdx < 0 || kind < 0 || kind > 2)
+    return;
+  if (engine->cachedSelectorForVolume(objIdx, volIdx) != nullptr)
+    return;
+  const PaintKind pk = static_cast<PaintKind>(kind);
+  if (!projectService_->hasPaintOnModelVolume(objIdx, volIdx, pk))
+    return;
+  if (Slic3r::TriangleSelector *selector = engine->ensureSelector(objIdx, volIdx))
+    projectService_->deserializePaintIntoSelector(objIdx, volIdx, pk, *selector);
 }
 
 namespace {
@@ -430,18 +531,19 @@ bool EditorViewModel::paintAtFacet(int obj, int vol, int facetIdx,
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
 
-  // Lazy-construct the PaintEngine from the TriangleMesh source (TS-01). This
-  // is a DIFFERENT accessor from the raycaster's ITS source: volumeMeshTriangleMesh
-  // aliases onto &mesh (not &mesh.its) so TriangleSelector's `const TriangleMesh&`
-  // ctor binds a stable reference. The shared_ptr is held by the cache entry so
-  // the TriangleMesh outlives the selector.
-  if (!m_paintEngine) {
-    m_paintEngine = std::make_unique<OWzx::PaintEngine>(
-        [svc = projectService_](int objIdx, int volIdx)
-            -> std::shared_ptr<const Slic3r::TriangleMesh> {
-          return svc ? svc->volumeMeshTriangleMesh(objIdx, volIdx) : nullptr;
-        });
-  }
+  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 2) ? m_activePaintKind : 0;
+  OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kindSlot);
+  if (!paintEngine)
+    return false;
+
+  // PAINT-ALT-WHEEL-CLIP: the one typed clipping state (selection bounding
+  // sphere in the render frame + camera forward). The SAME state filters the
+  // pick (upstream unproject_on_mesh drops clipped near hits) and feeds the
+  // volume-local plane into the brush (get_clipping_plane_in_volume_
+  // coordinates). No separate plane math.
+  const OWzx::PaintClippingState clip = makePaintClipState(
+      paintClipSelectionSphere(pickedSourceIndex), m_paintClippingPosition,
+      cameraForward);
 
   // S4: shared stage-2 pick + shared chain. When the caller passes a
   // concrete (obj, vol) we narrow to exactly that volume; otherwise every
@@ -451,45 +553,14 @@ bool EditorViewModel::paintAtFacet(int obj, int vol, int facetIdx,
       projectService_, m_sceneRaycaster, pickedSourceIndex,
       rayOrigin, rayDir,
       /*candidateObjectIndex=*/narrowVolume ? obj : -1,
-      /*onlyVolumeIndex=*/narrowVolume ? vol : -1);
+      /*onlyVolumeIndex=*/narrowVolume ? vol : -1,
+      clip.active ? &clip : nullptr);
   if (!pick.hasHit)
     return false; // ray missed every candidate volume -- nothing to paint
   const OWzx::SceneRaycasterHit &hit = pick.hit;
   const Slic3r::Transform3d worldTransform = pick.worldTransform;
-
-  // S4: the raycast already ran through the shared chain above (pick.hit).
-
-  // PAINT-ALT-WHEEL-CLIP: cross-section plane (upstream threads
-  // get_clipping_plane_in_volume_coordinates into every paint call and
-  // rejects hits on the clipped side via is_mesh_point_clipped,
-  // GLGizmoPainterBase.cpp:383-393). The bounding radius mirrors upstream
-  // m_active_inst_bb_radius = instance_bounding_box().radius()
-  // (GLGizmosCommon.cpp:272-273); m_fitHint.w() is the whole-scene fallback
-  // when the selection box is not resolvable. This covers the GapFill tool
-  // too -- it paints through the same brush path (PAINT-GAPFILL-PORT).
-  double boundingRadius = double(m_fitHint.w());
-  const QVariantMap worldBox =
-      projectService_->selectionWorldBoundingBox({pickedSourceIndex});
-  if (!worldBox.isEmpty()) {
-    const double dx = worldBox[QStringLiteral("maxX")].toDouble() -
-                      worldBox[QStringLiteral("minX")].toDouble();
-    const double dy = worldBox[QStringLiteral("maxY")].toDouble() -
-                      worldBox[QStringLiteral("minY")].toDouble();
-    const double dz = worldBox[QStringLiteral("maxZ")].toDouble() -
-                      worldBox[QStringLiteral("minZ")].toDouble();
-    boundingRadius = 0.5 * std::sqrt(dx * dx + dy * dy + dz * dz);
-  }
-  const Slic3r::Vec3d centerWorld = worldTransform.translation();
-  const Slic3r::Vec3d forwardWorld(double(cameraForward.x()),
-                                   double(cameraForward.y()),
-                                   double(cameraForward.z()));
   const Slic3r::TriangleSelector::ClippingPlane clippingPlane =
-      OWzx::buildPaintClippingPlane(m_paintClippingPosition, forwardWorld,
-                                    centerWorld, boundingRadius,
-                                    worldTransform);
-  if (clippingPlane.is_active() &&
-      clippingPlane.is_mesh_point_clipped(hit.meshLocalPosition))
-    return false; // hit is on the clipped side -- nothing paintable there
+      clip.toVolumeLocal(worldTransform);
 
   // trafo_no_translate for select_patch (TriangleSelector.hpp:309): the mesh->
   // world transform with the translation column zeroed. select_patch uses it to
@@ -518,11 +589,13 @@ bool EditorViewModel::paintAtFacet(int obj, int vol, int facetIdx,
           : OWzx::PaintCursorType::Circle;
   const Slic3r::EnforcerBlockerType ebt =
       static_cast<Slic3r::EnforcerBlockerType>(state);
-  const bool painted = m_paintEngine->paintAt(
+  hydratePaintSelectorIfNeeded(paintEngine, hit.objectIndex, hit.volumeIndex, kindSlot);
+  const bool painted = paintEngine->paintAt(
       hit.objectIndex, hit.volumeIndex, int(hit.facetIdx),
       hit.meshLocalPosition, float(brushRadius), cursor, ebt, trafoNoTranslate,
       cameraLocal,
-      m_supportPaintOnOverhangsOnly ? m_supportPaintOverhangAngle : 0.f);
+      m_supportPaintOnOverhangsOnly ? m_supportPaintOverhangAngle : 0.f,
+      clippingPlane);
 
   if (painted)
     commitPaintedSelector(hit.objectIndex, hit.volumeIndex,
@@ -548,14 +621,14 @@ void EditorViewModel::commitPaintedSelector(int objectIndex, int volumeIndex,
   // The selector is the authoritative source; FacetsAnnotation::set serializes
   // it + touch() (re-slice). cloneCurrentPlateModel deep-copies FacetsAnnotation
   // so the next slice flows the paint to PrintObject automatically.
+  const int kindInt =
+      (m_activePaintKind < 0 || m_activePaintKind > 2) ? 0 : m_activePaintKind;
+  OWzx::PaintEngine *paintEngine = cachedPaintEngineForKind(kindInt);
   const Slic3r::TriangleSelector *selector =
-      m_paintEngine ? m_paintEngine->cachedSelectorForVolume(objectIndex,
-                                                             volumeIndex)
-                    : nullptr;
+      paintEngine ? paintEngine->cachedSelectorForVolume(objectIndex, volumeIndex)
+                  : nullptr;
   if (selector)
   {
-    const int kindInt =
-        (m_activePaintKind < 0 || m_activePaintKind > 2) ? 0 : m_activePaintKind;
     const PaintKind kind = static_cast<PaintKind>(kindInt);
     // v5.16 (UNDO-04): capture the annotation before/after the write so the
     // stroke enters the undo stack (upstream Plater::_take_snapshot(
@@ -596,51 +669,29 @@ bool EditorViewModel::smartFillAtFacet(int state,
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
 
-  if (!m_paintEngine) {
-    m_paintEngine = std::make_unique<OWzx::PaintEngine>(
-        [svc = projectService_](int objIdx, int volIdx)
-            -> std::shared_ptr<const Slic3r::TriangleMesh> {
-          return svc ? svc->volumeMeshTriangleMesh(objIdx, volIdx) : nullptr;
-        });
-  }
+  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 2) ? m_activePaintKind : 0;
+  OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kindSlot);
+  if (!paintEngine)
+    return false;
+
+  // PAINT-ALT-WHEEL-CLIP: same typed clipping state as the brush; it filters
+  // the pick (clipped near hits fall through) and feeds the seed fill.
+  const OWzx::PaintClippingState clip = makePaintClipState(
+      paintClipSelectionSphere(pickedSourceIndex), m_paintClippingPosition,
+      cameraForward);
 
   // S4: shared stage-2 pick + shared chain (the raycaster lazy-constructs
   // inside the shared entry).
   const VolumeRaycastResult pick = raycastObjectVolumes(
-      projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir);
+      projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir,
+      /*candidateObjectIndex=*/ -1, /*onlyVolumeIndex=*/ -1,
+      clip.active ? &clip : nullptr);
   if (!pick.hasHit)
     return false;
   const OWzx::SceneRaycasterHit &hit = pick.hit;
   const Slic3r::Transform3d worldTransform = pick.worldTransform;
-
-  // PAINT-ALT-WHEEL-CLIP: the seed fill honours the cross-section plane the
-  // same way the brush does -- a seed hit on the clipped side is rejected
-  // (upstream threads get_clipping_plane_in_volume_coordinates into
-  // seed_fill_select_triangles and gates the click via is_mesh_point_clipped,
-  // GLGizmoPainterBase.cpp:383-393, 616).
-  double boundingRadius = double(m_fitHint.w());
-  const QVariantMap worldBox =
-      projectService_->selectionWorldBoundingBox({pickedSourceIndex});
-  if (!worldBox.isEmpty()) {
-    const double dx = worldBox[QStringLiteral("maxX")].toDouble() -
-                      worldBox[QStringLiteral("minX")].toDouble();
-    const double dy = worldBox[QStringLiteral("maxY")].toDouble() -
-                      worldBox[QStringLiteral("minY")].toDouble();
-    const double dz = worldBox[QStringLiteral("maxZ")].toDouble() -
-                      worldBox[QStringLiteral("minZ")].toDouble();
-    boundingRadius = 0.5 * std::sqrt(dx * dx + dy * dy + dz * dz);
-  }
-  const Slic3r::Vec3d centerWorld = worldTransform.translation();
-  const Slic3r::Vec3d forwardWorld(double(cameraForward.x()),
-                                   double(cameraForward.y()),
-                                   double(cameraForward.z()));
   const Slic3r::TriangleSelector::ClippingPlane clippingPlane =
-      OWzx::buildPaintClippingPlane(m_paintClippingPosition, forwardWorld,
-                                    centerWorld, boundingRadius,
-                                    worldTransform);
-  if (clippingPlane.is_active() &&
-      clippingPlane.is_mesh_point_clipped(hit.meshLocalPosition))
-    return false; // seed hit is on the clipped side -- nothing fillable there
+      clip.toVolumeLocal(worldTransform);
 
   // S4: the chain's linear part (translation zeroed) feeds select_patch.
   Slic3r::Transform3d trafoNoTranslate = worldTransform;
@@ -648,10 +699,12 @@ bool EditorViewModel::smartFillAtFacet(int state,
 
   const Slic3r::EnforcerBlockerType ebt =
       static_cast<Slic3r::EnforcerBlockerType>(state);
-  const bool filled = m_paintEngine->smartFillAt(
+  hydratePaintSelectorIfNeeded(paintEngine, hit.objectIndex, hit.volumeIndex, kindSlot);
+  const bool filled = paintEngine->smartFillAt(
       hit.objectIndex, hit.volumeIndex, int(hit.facetIdx),
       hit.meshLocalPosition, float(seedFillAngle),
-      overhangsOnly ? float(overhangAngle) : 0.f, ebt, trafoNoTranslate);
+      overhangsOnly ? float(overhangAngle) : 0.f, ebt, trafoNoTranslate,
+      clippingPlane);
 
   if (filled)
     commitPaintedSelector(hit.objectIndex, hit.volumeIndex,
@@ -678,49 +731,28 @@ bool EditorViewModel::bucketFillAtFacet(int state,
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
 
-  if (!m_paintEngine) {
-    m_paintEngine = std::make_unique<OWzx::PaintEngine>(
-        [svc = projectService_](int objIdx, int volIdx)
-            -> std::shared_ptr<const Slic3r::TriangleMesh> {
-          return svc ? svc->volumeMeshTriangleMesh(objIdx, volIdx) : nullptr;
-        });
-  }
+  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 2) ? m_activePaintKind : 0;
+  OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kindSlot);
+  if (!paintEngine)
+    return false;
+
+  // PAINT-ALT-WHEEL-CLIP: same typed clipping state as the brush; it filters
+  // the pick (clipped near hits fall through) and feeds the bucket fill.
+  const OWzx::PaintClippingState clip = makePaintClipState(
+      paintClipSelectionSphere(pickedSourceIndex), m_paintClippingPosition,
+      cameraForward);
 
   // S4: shared stage-2 pick + shared chain.
   const VolumeRaycastResult pick = raycastObjectVolumes(
-      projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir);
+      projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir,
+      /*candidateObjectIndex=*/ -1, /*onlyVolumeIndex=*/ -1,
+      clip.active ? &clip : nullptr);
   if (!pick.hasHit)
     return false;
   const OWzx::SceneRaycasterHit &hit = pick.hit;
   const Slic3r::Transform3d worldTransform = pick.worldTransform;
-
-  // PAINT-ALT-WHEEL-CLIP: the bucket fill honours the cross-section plane the
-  // same way the brush does -- a seed hit on the clipped side is rejected
-  // (upstream threads the volume-coordinate clipping plane into
-  // bucket_fill_select_triangles, GLGizmoPainterBase.cpp:781-787).
-  double boundingRadius = double(m_fitHint.w());
-  const QVariantMap worldBox =
-      projectService_->selectionWorldBoundingBox({pickedSourceIndex});
-  if (!worldBox.isEmpty()) {
-    const double dx = worldBox[QStringLiteral("maxX")].toDouble() -
-                      worldBox[QStringLiteral("minX")].toDouble();
-    const double dy = worldBox[QStringLiteral("maxY")].toDouble() -
-                      worldBox[QStringLiteral("minY")].toDouble();
-    const double dz = worldBox[QStringLiteral("maxZ")].toDouble() -
-                      worldBox[QStringLiteral("minZ")].toDouble();
-    boundingRadius = 0.5 * std::sqrt(dx * dx + dy * dy + dz * dz);
-  }
-  const Slic3r::Vec3d centerWorld = worldTransform.translation();
-  const Slic3r::Vec3d forwardWorld(double(cameraForward.x()),
-                                   double(cameraForward.y()),
-                                   double(cameraForward.z()));
   const Slic3r::TriangleSelector::ClippingPlane clippingPlane =
-      OWzx::buildPaintClippingPlane(m_paintClippingPosition, forwardWorld,
-                                    centerWorld, boundingRadius,
-                                    worldTransform);
-  if (clippingPlane.is_active() &&
-      clippingPlane.is_mesh_point_clipped(hit.meshLocalPosition))
-    return false; // seed hit is on the clipped side -- nothing fillable there
+      clip.toVolumeLocal(worldTransform);
 
   // S4: the chain's linear part (translation zeroed) feeds select_patch.
   Slic3r::Transform3d trafoNoTranslate = worldTransform;
@@ -728,10 +760,11 @@ bool EditorViewModel::bucketFillAtFacet(int state,
 
   const Slic3r::EnforcerBlockerType ebt =
       static_cast<Slic3r::EnforcerBlockerType>(state);
-  const bool filled = m_paintEngine->bucketFillAt(
+  hydratePaintSelectorIfNeeded(paintEngine, hit.objectIndex, hit.volumeIndex, kindSlot);
+  const bool filled = paintEngine->bucketFillAt(
       hit.objectIndex, hit.volumeIndex, int(hit.facetIdx),
       hit.meshLocalPosition, float(seedFillAngle), ebt, trafoNoTranslate,
-      propagate);
+      propagate, clippingPlane);
 
   if (filled)
     commitPaintedSelector(hit.objectIndex, hit.volumeIndex,
@@ -757,52 +790,32 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
 
-  if (!m_paintEngine) {
-    m_paintEngine = std::make_unique<OWzx::PaintEngine>(
-        [svc = projectService_](int objIdx, int volIdx)
-            -> std::shared_ptr<const Slic3r::TriangleMesh> {
-          return svc ? svc->volumeMeshTriangleMesh(objIdx, volIdx) : nullptr;
-        });
-  }
+  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 2) ? m_activePaintKind : 2;
+  OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kindSlot);
+  if (!paintEngine)
+    return false;
+
+  // PAINT-ALT-WHEEL-CLIP: same typed clipping state as the brush; it filters
+  // the pick (clipped near hits fall through) and feeds the band fill.
+  const OWzx::PaintClippingState clip = makePaintClipState(
+      paintClipSelectionSphere(pickedSourceIndex), m_paintClippingPosition,
+      cameraForward);
 
   // S4: shared stage-2 pick + shared chain (the raycaster lazy-constructs
   // inside the shared entry).
   const VolumeRaycastResult pick = raycastObjectVolumes(
-      projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir);
+      projectService_, m_sceneRaycaster, pickedSourceIndex, rayOrigin, rayDir,
+      /*candidateObjectIndex=*/ -1, /*onlyVolumeIndex=*/ -1,
+      clip.active ? &clip : nullptr);
   if (!pick.hasHit)
     return false;
   const OWzx::SceneRaycasterHit &hit = pick.hit;
   const Slic3r::Transform3d worldTransform = pick.worldTransform;
+  const Slic3r::TriangleSelector::ClippingPlane clippingPlane =
+      clip.toVolumeLocal(worldTransform);
   // S4: the chain's linear part (translation zeroed) feeds select_patch.
   Slic3r::Transform3d trafoNoTranslate = worldTransform;
   trafoNoTranslate.matrix().block<3, 1>(0, 3).setZero();
-
-  // PAINT-ALT-WHEEL-CLIP: an anchor hit on the clipped side rejects the
-  // stroke (the upstream HeightRange cursor would carry the plane too,
-  // GLGizmoPainterBase.cpp:729).
-  double boundingRadius = double(m_fitHint.w());
-  const QVariantMap worldBox =
-      projectService_->selectionWorldBoundingBox({pickedSourceIndex});
-  if (!worldBox.isEmpty()) {
-    const double dx = worldBox[QStringLiteral("maxX")].toDouble() -
-                      worldBox[QStringLiteral("minX")].toDouble();
-    const double dy = worldBox[QStringLiteral("maxY")].toDouble() -
-                      worldBox[QStringLiteral("minY")].toDouble();
-    const double dz = worldBox[QStringLiteral("maxZ")].toDouble() -
-                      worldBox[QStringLiteral("minZ")].toDouble();
-    boundingRadius = 0.5 * std::sqrt(dx * dx + dy * dy + dz * dz);
-  }
-  const Slic3r::Vec3d centerWorld = worldTransform.translation();
-  const Slic3r::Vec3d forwardWorld(double(cameraForward.x()),
-                                   double(cameraForward.y()),
-                                   double(cameraForward.z()));
-  const Slic3r::TriangleSelector::ClippingPlane clippingPlane =
-      OWzx::buildPaintClippingPlane(m_paintClippingPosition, forwardWorld,
-                                    centerWorld, boundingRadius,
-                                    worldTransform);
-  if (clippingPlane.is_active() &&
-      clippingPlane.is_mesh_point_clipped(hit.meshLocalPosition))
-    return false; // anchor hit is on the clipped side -- nothing paintable
 
   // Upstream anchors the band at the WORLD Z of the ray hit (z_bot_world,
   // GLGizmoPainterBase.cpp:532) and clamps the span to
@@ -837,9 +850,11 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
   // The hit volume paints through the full height-frame transform (the
   // HeightRange cursor transforms mesh points into Z-up world Z; upstream
   // passes trafo_matrix WITH translation here, GLGizmoPainterBase.cpp:729).
-  bool anyPainted = m_paintEngine->paintHeightRangeAt(
+  hydratePaintSelectorIfNeeded(paintEngine, hit.objectIndex, hit.volumeIndex, kindSlot);
+  bool anyPainted = paintEngine->paintHeightRangeAt(
       hit.objectIndex, hit.volumeIndex, zBotWorld, bandHeight, ebt,
-      trafoWorldHeight, trafoNoTranslate, cameraLocal, int(hit.facetIdx));
+      trafoWorldHeight, trafoNoTranslate, cameraLocal, int(hit.facetIdx),
+      clippingPlane);
   if (anyPainted)
     commitPaintedSelector(hit.objectIndex, hit.volumeIndex,
                           int(hit.facetIdx), state);
@@ -898,10 +913,12 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
     }
     if (firstInBandFacet < 0)
       continue;
-    if (m_paintEngine->paintHeightRangeAt(pickedSourceIndex, v, zBotWorld,
-                                          bandHeight, ebt, volTrafoWorldHeight,
-                                          volTrafoNoTranslate, cameraLocal,
-                                          firstInBandFacet)) {
+    hydratePaintSelectorIfNeeded(paintEngine, pickedSourceIndex, v, kindSlot);
+    if (paintEngine->paintHeightRangeAt(pickedSourceIndex, v, zBotWorld,
+                                        bandHeight, ebt, volTrafoWorldHeight,
+                                        volTrafoNoTranslate, cameraLocal,
+                                        firstInBandFacet,
+                                        clip.toVolumeLocal(volChain))) {
       anyPainted = true;
       commitPaintedSelector(pickedSourceIndex, v, firstInBandFacet, state);
     }
@@ -911,8 +928,10 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
 
 void EditorViewModel::clearPaintOnObject(int objectIndex)
 {
-  if (m_paintEngine)
-    m_paintEngine->clearObject(objectIndex);
+  for (auto &engine : m_paintEngines) {
+    if (engine)
+      engine->clearObject(objectIndex);
+  }
   // Also clear the back-compat m_paintData entries for this object so the Qt
   // data layer stays consistent with the PaintEngine state.
   for (auto it = m_paintData.begin(); it != m_paintData.end();) {
@@ -924,28 +943,14 @@ void EditorViewModel::clearPaintOnObject(int objectIndex)
   emit paintDataChanged();
 }
 
-// v5.16 (UNDO-04): PaintCommand undo/redo restored the ModelVolume
-// FacetsAnnotation (supported/seam/mmu_segmentation facets). The PaintEngine's
-// cached TriangleSelector does NOT observe that write, so it is re-synced here
-// by deserializing the annotation into the cached selector (upstream
-// equivalent: GLGizmoPainterBase::data_changed -> update_model_object keeps
-// the gizmo selector and the model annotation in lockstep). Emits
-// paintDataChanged + invalidates slice results so the overlay and the stale
-// slice cache both drop the un-painted state.
 void EditorViewModel::resyncPaintSelector(int objectIndex, int volumeIndex, int kind)
 {
   if (!projectService_ || objectIndex < 0 || kind < 0 || kind > 2)
     return;
-  if (!m_paintEngine) {
-    m_paintEngine = std::make_unique<OWzx::PaintEngine>(
-        [svc = projectService_](int objIdx, int volIdx)
-            -> std::shared_ptr<const Slic3r::TriangleMesh> {
-          return svc ? svc->volumeMeshTriangleMesh(objIdx, volIdx) : nullptr;
-        });
-  }
+  OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kind);
   Slic3r::TriangleSelector *selector =
-      m_paintEngine ? m_paintEngine->ensureSelector(objectIndex, volumeIndex)
-                    : nullptr;
+      paintEngine ? paintEngine->ensureSelector(objectIndex, volumeIndex)
+                  : nullptr;
   if (!selector)
     return;
   if (projectService_->deserializePaintIntoSelector(
@@ -955,65 +960,23 @@ void EditorViewModel::resyncPaintSelector(int objectIndex, int volumeIndex, int 
   }
 }
 
-// Phase 121 (PAINT-02/OV-01): reverse data channel. Flattens the selected
-// object's painted facets into a world-transformed byte stream the RHI overlay
-// renderer + Software mirror consume. Wire format (little-endian, packed):
-//   header: [int32 modeLabel, int32 triangleCount]
-//   body:   triangleCount * [int32 state, float vx,vy,vz (3 verts)]   (40 B/ea)
-// modeLabel is 1=Support, 2=Seam, 3=MMU (chosen from the gizmo the ViewModel
-// last entered via setSupportPaintTool/seamPaintTool/mmuSelectedExtruder usage;
-// here it is purely informational -- the renderer gates color mapping on its own
-// m_gizmoMode). state is the TriangleSelector EnforcerBlockerType int value
-// (1=Enforcer, 2=Blocker, 3..16=Extruder3..16) so the renderer can apply the
-// correct per-state color (Support/Seam green/red, MMU per-extruder filament).
-// PAINT-GAPFILL-PORT: state -3 is the reserved gap-fragment marker (facets
-// below the gap-area threshold while the support gap-fill tool is active);
-// renderers map it to a dedicated amber.
-//
-// World transform: PaintEngine::getFacets returns MESH-LOCAL vertices
-// (TriangleSelector stores m_vertices in mesh space). The overlay must render in
-// WORLD space (same as the model mesh), so each vertex is transformed by the
-// S4 shared pick/render chain per volume -- the exact matrices the render
-// submission walked, so the highlight sits on the rendered mesh under any
-// instance rotation (the retired decomposed rebuild floated it off the mesh
-// once the object was rotated). Here we emit libslic3r world coords (X,Y,Z up).
 QByteArray EditorViewModel::paintOverlayData() const
 {
-  // const getter but getFacets may lazily build selectors. Reuse the same
-  // m_paintEngine instance paintAtFacet builds; const_cast keeps the lazy build
-  // confined to this getter (mirrors how the SceneRaycaster lazily builds from
-  // projectService_ in the non-const pickMeasureFeatureAt). No mutation of
-  // observable state beyond cache population.
-  const int obj = selectedSourceObjectIndex();
-  if (obj < 0 || !projectService_)
+  if (!projectService_)
     return {};
 
-  OWzx::PaintEngine *engine = m_paintEngine.get();
-  if (!engine)
-  {
-    // Lazy-build the PaintEngine from the TriangleMesh source (same factory
-    // lambda as paintAtFacet). const_cast because ensureSelector/getFacets are
-    // non-const (lazy cache population); the cache is the only mutation.
-    auto *self = const_cast<EditorViewModel *>(this);
-    self->m_paintEngine = std::make_unique<OWzx::PaintEngine>(
-        [svc = projectService_](int objIdx, int volIdx)
-            -> std::shared_ptr<const Slic3r::TriangleMesh> {
-          return svc ? svc->volumeMeshTriangleMesh(objIdx, volIdx) : nullptr;
-        });
-    engine = self->m_paintEngine.get();
-  }
+  // Persistent MMU mode when MMU paint gizmo is active (kind == 2) OR no paint
+  // gizmo is active (kind < 0); Support (0) and Seam (1) stay scoped to the
+  // selected object.
+  const bool mmuPersistentMode = (m_activePaintKind == 2 || m_activePaintKind < 0);
+  const int kindSlot = mmuPersistentMode ? 2 : m_activePaintKind;
+  OWzx::PaintEngine *engine = ensurePaintEngineForKind(kindSlot);
   if (!engine)
     return {};
 
-  // S4: per-volume chains from the shared render channel.
   const VolumeChainSource chainSource =
       loadVolumeChainSource(projectService_);
 
-  // Enumerate the relevant EnforcerBlockerType states. Support/Seam use only
-  // Enforcer(1) + Blocker(2); MMU uses Extruder1..16 (values 1..16, where
-  // Extruder1==ENFORCER and Extruder2==BLOCKER). To cover all three gizmos in
-  // one stream (the renderer gates which to render by m_gizmoMode), enumerate
-  // 1..16. hasFacets skips empty states so the stream stays minimal.
   struct TriRecord
   {
     qint32 state;
@@ -1021,100 +984,55 @@ QByteArray EditorViewModel::paintOverlayData() const
   };
   std::vector<TriRecord> records;
 
-  const int volumeCount = std::max(1, projectService_->objectVolumeCount(obj));
-  for (int v = 0; v < volumeCount; ++v)
-  {
-    // S4: this volume's own chain; unrendered volumes have no highlight.
-    if (!volumeChainResolves(chainSource, obj, v))
-      continue;
-    const Slic3r::Transform3d worldTransform =
-        volumeChainFor(chainSource, obj, v);
-    for (int stateInt = 1; stateInt <= 16; ++stateInt)
-    {
-      const Slic3r::EnforcerBlockerType state =
-          static_cast<Slic3r::EnforcerBlockerType>(stateInt);
-      if (!engine->hasFacets(obj, v, state))
+  const int selectedObj = selectedSourceObjectIndex();
+  QList<int> targetObjects;
+  if (mmuPersistentMode) {
+    const int objCount = projectService_->modelCount();
+    targetObjects.reserve(objCount);
+    for (int i = 0; i < objCount; ++i)
+      targetObjects.append(i);
+  } else if (selectedObj >= 0) {
+    targetObjects.append(selectedObj);
+  } else {
+    return {};
+  }
+
+  const bool gapFillToolActive =
+      (m_activePaintKind == 0 && m_supportPaintToolType == 3) ||
+      (m_activePaintKind == 2 && m_mmuPaintTool == 3);
+
+  for (const int obj : targetObjects) {
+    const int volumeCount = std::max(1, projectService_->objectVolumeCount(obj));
+    for (int v = 0; v < volumeCount; ++v) {
+      if (!volumeChainResolves(chainSource, obj, v))
         continue;
-      auto its = engine->getFacets(obj, v, state);
-      if (!its || its->indices.empty())
+      hydratePaintSelectorIfNeeded(engine, obj, v, kindSlot);
+      if (engine->cachedSelectorForVolume(obj, v) == nullptr)
         continue;
-      // Transform each vertex mesh-local -> world. The ITS is a compact
-      // indexed set; indices reference into its->vertices.
-      std::vector<Slic3r::Vec3f> worldVerts(its->vertices.size());
-      for (size_t vi = 0; vi < its->vertices.size(); ++vi)
-      {
-        const Slic3r::Vec3f &ml = its->vertices[vi];
-        const Slic3r::Vec3d w =
-            worldTransform * Slic3r::Vec3d(double(ml.x()), double(ml.y()),
-                                           double(ml.z()));
-        worldVerts[vi] = Slic3r::Vec3f(float(w.x()), float(w.y()),
-                                       float(w.z()));
-      }
-      for (const auto &idx : its->indices)
-      {
-        bool valid = true;
-        for (int t = 0; t < 3; ++t)
-        {
-          if (idx[t] < 0 || size_t(idx[t]) >= worldVerts.size())
-          {
-            valid = false;
-            break;
-          }
-        }
-        if (!valid)
+
+      const Slic3r::Transform3d worldTransform =
+          volumeChainFor(chainSource, obj, v);
+      for (int stateInt = 1; stateInt <= 16; ++stateInt) {
+        const Slic3r::EnforcerBlockerType state =
+            static_cast<Slic3r::EnforcerBlockerType>(stateInt);
+        if (!engine->hasFacets(obj, v, state))
           continue;
-
-        TriRecord rec;
-        rec.state = stateInt;
-        for (int t = 0; t < 3; ++t)
-        {
-          const Slic3r::Vec3f &wv = worldVerts[size_t(idx[t])];
-          rec.verts[t * 3 + 0] = wv.x();
-          rec.verts[t * 3 + 1] = wv.y();
-          rec.verts[t * 3 + 2] = wv.z();
-        }
-        records.push_back(rec);
-      }
-    }
-
-    // PAINT-GAPFILL-PORT: gap-fill tool view (upstream ToolType::GAP_FILL,
-    // GLGizmoFdmSupports.cpp:378-386, + TrianglePatch::is_fragment,
-    // GLGizmoPainterBase.cpp:1234-1236): with the gap-fill tool active on the
-    // SUPPORT gizmo and a threshold set, surface the facets whose leaf area
-    // is below it, marked with the dedicated -3 fragment marker (amber in the
-    // renderers). getFacets cannot express this view (it merges leaves per
-    // state and loses the sub-triangle identity), hence the dedicated reader.
-    // PAINT-MMU-TOOLS: the MMU gizmo exposes the same tool (upstream MMU
-    // GAP_FILL is isomorphic to the support one,
-    // GLGizmoMmuSegmentation.cpp:703-704, 738-748) -- the -3 marker stays a
-    // PREVIEW there (the fragment merge Perform belongs to a follow-up), so
-    // the kind gate widens to Support(0) + Mmu(2), each with its own tool
-    // chip channel.
-    const bool gapFillToolActive =
-        (m_activePaintKind == 0 && m_supportPaintToolType == 3) ||
-        (m_activePaintKind == 2 && m_mmuPaintTool == 3);
-    if (gapFillToolActive && m_supportPaintGapArea > 0.f)
-    {
-      auto fragments = engine->getGapFragments(obj, v, m_supportPaintGapArea);
-      if (fragments && !fragments->indices.empty())
-      {
-        std::vector<Slic3r::Vec3f> worldVerts(fragments->vertices.size());
-        for (size_t vi = 0; vi < fragments->vertices.size(); ++vi)
-        {
-          const Slic3r::Vec3f &ml = fragments->vertices[vi];
+        auto its = engine->getFacets(obj, v, state);
+        if (!its || its->indices.empty())
+          continue;
+        std::vector<Slic3r::Vec3f> worldVerts(its->vertices.size());
+        for (size_t vi = 0; vi < its->vertices.size(); ++vi) {
+          const Slic3r::Vec3f &ml = its->vertices[vi];
           const Slic3r::Vec3d w =
               worldTransform * Slic3r::Vec3d(double(ml.x()), double(ml.y()),
                                              double(ml.z()));
           worldVerts[vi] = Slic3r::Vec3f(float(w.x()), float(w.y()),
                                          float(w.z()));
         }
-        for (const auto &idx : fragments->indices)
-        {
+        for (const auto &idx : its->indices) {
           bool valid = true;
-          for (int t = 0; t < 3; ++t)
-          {
-            if (idx[t] < 0 || size_t(idx[t]) >= worldVerts.size())
-            {
+          for (int t = 0; t < 3; ++t) {
+            if (idx[t] < 0 || size_t(idx[t]) >= worldVerts.size()) {
               valid = false;
               break;
             }
@@ -1123,9 +1041,8 @@ QByteArray EditorViewModel::paintOverlayData() const
             continue;
 
           TriRecord rec;
-          rec.state = -3;
-          for (int t = 0; t < 3; ++t)
-          {
+          rec.state = stateInt;
+          for (int t = 0; t < 3; ++t) {
             const Slic3r::Vec3f &wv = worldVerts[size_t(idx[t])];
             rec.verts[t * 3 + 0] = wv.x();
             rec.verts[t * 3 + 1] = wv.y();
@@ -1134,12 +1051,48 @@ QByteArray EditorViewModel::paintOverlayData() const
           records.push_back(rec);
         }
       }
+
+      if (gapFillToolActive && obj == selectedObj && m_supportPaintGapArea > 0.f) {
+        auto fragments = engine->getGapFragments(obj, v, m_supportPaintGapArea);
+        if (fragments && !fragments->indices.empty()) {
+          std::vector<Slic3r::Vec3f> worldVerts(fragments->vertices.size());
+          for (size_t vi = 0; vi < fragments->vertices.size(); ++vi) {
+            const Slic3r::Vec3f &ml = fragments->vertices[vi];
+            const Slic3r::Vec3d w =
+                worldTransform * Slic3r::Vec3d(double(ml.x()), double(ml.y()),
+                                               double(ml.z()));
+            worldVerts[vi] = Slic3r::Vec3f(float(w.x()), float(w.y()),
+                                           float(w.z()));
+          }
+          for (const auto &idx : fragments->indices) {
+            bool valid = true;
+            for (int t = 0; t < 3; ++t) {
+              if (idx[t] < 0 || size_t(idx[t]) >= worldVerts.size()) {
+                valid = false;
+                break;
+              }
+            }
+            if (!valid)
+              continue;
+
+            TriRecord rec;
+            rec.state = -3;
+            for (int t = 0; t < 3; ++t) {
+              const Slic3r::Vec3f &wv = worldVerts[size_t(idx[t])];
+              rec.verts[t * 3 + 0] = wv.x();
+              rec.verts[t * 3 + 1] = wv.y();
+              rec.verts[t * 3 + 2] = wv.z();
+            }
+            records.push_back(rec);
+          }
+        }
+      }
     }
   }
 
   QByteArray bytes;
   bytes.reserve(int(sizeof(qint32) * 2 + records.size() * sizeof(TriRecord)));
-  const qint32 modeLabel = 1; // informational; renderer gates by m_gizmoMode
+  const qint32 modeLabel = mmuPersistentMode ? 3 : (m_activePaintKind == 1 ? 2 : 1);
   const qint32 triCount = qint32(records.size());
   bytes.append(reinterpret_cast<const char *>(&modeLabel), sizeof(qint32));
   bytes.append(reinterpret_cast<const char *>(&triCount), sizeof(qint32));

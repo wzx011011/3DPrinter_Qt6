@@ -49,6 +49,32 @@ bool RhiDeviceContext::ensureBuffer(std::unique_ptr<QRhiBuffer> &buffer,
   return true;
 }
 
+bool RhiDeviceContext::ensureDynamicBuffer(std::unique_ptr<QRhiBuffer> &buffer,
+                                           quint32 sizeBytes,
+                                           quint32 &storedCapacity,
+                                           QRhiBuffer::UsageFlags usage) const
+{
+  if (sizeBytes == 0) {
+    return true;
+  }
+  if (!m_rhi)
+    return false;
+  if (buffer && storedCapacity >= sizeBytes)
+    return true;
+
+  const quint32 newCapacity = storedCapacity > 0
+      ? std::max(sizeBytes, storedCapacity * 2u)
+      : std::max(sizeBytes, 4096u);
+  buffer.reset(m_rhi->newBuffer(QRhiBuffer::Dynamic, usage, newCapacity));
+  if (!buffer || !buffer->create()) {
+    buffer.reset();
+    storedCapacity = 0;
+    return false;
+  }
+  storedCapacity = newCapacity;
+  return true;
+}
+
 void RhiDeviceContext::resetPassBindings()
 {
   m_activeSrb = nullptr;

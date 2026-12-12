@@ -31,6 +31,7 @@
 #include <memory>
 #include <optional>
 #include <cstddef>
+#include <vector>
 
 #include <libslic3r/AABBMesh.hpp>
 #include <libslic3r/TriangleMesh.hpp>  // indexed_triangle_set, its_face_normals
@@ -97,6 +98,15 @@ public:
   // Callers can pass a non-unit direction safely (Phase 113 REVIEW M-01).
   MeshRaycasterHit rayCast(const Slic3r::Vec3d &rayOrigin,
                            const Slic3r::Vec3d &rayDir) const;
+
+  // Cast a ray and return EVERY intersection along it (sorted near -> far).
+  // Mirrors upstream AABBMesh::query_ray_hits (MeshUtils.cpp:456) which
+  // unproject_on_mesh uses to drop hit points cut by the clipping plane and
+  // require an even number of remaining hits (a nearest hit from inside the
+  // mesh is not a paintable surface). The paint pick path uses this to handle
+  // a clipped near face without truncating the correct hit behind it.
+  std::vector<MeshRaycasterHit> rayCastAll(const Slic3r::Vec3d &rayOrigin,
+                                           const Slic3r::Vec3d &rayDir) const;
 
   // Precomputed face normal at the given facet index. Mirrors upstream
   // MeshRaycaster::get_triangle_normal (MeshUtils.cpp:412-415) -- the normals

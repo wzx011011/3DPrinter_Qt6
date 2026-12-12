@@ -4,6 +4,7 @@
 #include <QQuaternion>
 #include <QVector3D>
 #include <QString>
+#include <QVariantList>
 #include <vector>
 
 // GizmoVertex is the shared POD vertex layout {x,y,z,r,g,b,a} (7 floats,
@@ -136,6 +137,29 @@ public:
       const QVector3D &center,
       float radius,
       const float color[4]);
+
+  // Surface-aligned circular brush cursor (Circle cursor type = 0).
+  static QVector<GizmoVertex> buildBrushCircleVertices(
+      const QVector3D &center,
+      const QVector3D &normal,
+      float radius,
+      const float color[4]);
+
+  // Translucent horizontal band around the selected object's XZ footprint for
+  // the MMU height-range paint tool (yBot .. yBot + height in scene Y).
+  static QVector<GizmoVertex> buildHeightRangeBandVertices(
+      const QVector3D &boundsMin,
+      const QVector3D &boundsMax,
+      float yBot,
+      float height,
+      const float color[4]);
+
+  // Resolve TriangleSelector state to RGBA. In MMU mode, states 1..16 map to
+  // extruderColors[state - 1]; in Support/Seam mode, 1=green and 2=red.
+  static void resolvePaintStateColor(int state,
+                                     const QVariantList &extruderColors,
+                                     bool mmuMode,
+                                     float out[4]);
 
   // Phase 238 (PREV-02): 3D tool-position marker for the G-code preview --
   // the stylized arrow nozzle upstream renders at the current sequential-view

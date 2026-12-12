@@ -351,6 +351,11 @@ private:
                     quint32 byteSize,
                     quint32 &storedSize,
                     QRhiBuffer::UsageFlags usage);
+  bool ensureDynamicBuffer(std::unique_ptr<QRhiBuffer> &buffer,
+                           quint32 byteSize,
+                           quint32 &storedCapacity,
+                           QRhiBuffer::UsageFlags usage);
+  bool ensurePaintOverlayPipeline();
   // v5.16 (NAVIGATOR): bottom-left 3D navigator cube (upstream
   // GLCanvas3D::_render_3d_navigator + ImGuizmo::ViewManipulate). Drawn in
   // overlay pixel space with a dedicated ortho UBO (no depth, blended).
@@ -500,6 +505,9 @@ private:
   std::unique_ptr<QRhiShaderResourceBindings> m_bedLitSrb;
   std::unique_ptr<QRhiBuffer> m_axesLitUniformBuffer;
   std::unique_ptr<QRhiShaderResourceBindings> m_axesLitSrb;
+  std::unique_ptr<QRhiBuffer> m_paintOverlayUniformBuffer;
+  std::unique_ptr<QRhiShaderResourceBindings> m_paintOverlaySrb;
+  std::unique_ptr<QRhiGraphicsPipeline> m_paintOverlayPipeline;
   std::unique_ptr<QRhiGraphicsPipeline> m_fillPipeline;
   std::unique_ptr<QRhiGraphicsPipeline> m_linePipeline;
   // Translucent cut/wipe/highlight pipelines test depth but do not write it,
@@ -857,6 +865,7 @@ private:
   quint32 m_cameraUniformBufferBytes = 0;
   quint32 m_bedLitUniformBufferBytes = 0;
   quint32 m_axesLitUniformBufferBytes = 0;
+  quint32 m_paintOverlayUniformBufferBytes = 0;
   quint32 m_bedFillVertexCount = 0;
   quint32 m_bedExcludeFillVertexCount = 0;
   quint32 m_bedLineVertexCount = 0;
@@ -1005,6 +1014,20 @@ private:
   // m_extrudersColors carries the MMU hex strings for ExtruderN coloring.
   // Brush fields drive the sphere cursor (position/color/radius).
   QByteArray m_paintOverlayData;
+  quint64 m_paintOverlayGeneration = 0;
+  qint32 m_paintOverlayModeLabel = 0;
+  double m_paintClippingPosition = 0.0;
+  bool m_paintOnOverhangsOnly = false;
+  float m_paintOverhangAngle = 0.f;
+  int m_mmuPaintTool = 0;
+  double m_brushHeightRange = 0.2;
+  QVector3D m_brushCursorWorldHit;
+  QVector3D m_brushCursorWorldNormal{0.f, 1.f, 0.f};
+  bool m_brushCursorHasHit = false;
+  QVector3D m_brushCursorLastWorldHit;
+  bool m_brushCursorLastHasHit = false;
+  int m_brushCursorLastMmuPaintTool = -1;
+  double m_brushCursorLastHeightRange = -1.0;
   // Phase HOLLOW: drain-hole marker byte stream from
   // EditorViewModel::hollowMarkerData (world-space disc-fan GizmoVertex).
   QByteArray m_hollowMarkerData;

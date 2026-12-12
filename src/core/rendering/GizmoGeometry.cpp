@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <QColor>
 #include <QMatrix4x4>
 
 #ifndef M_PI
@@ -774,6 +775,153 @@ GizmoGeometry::buildBrushSphereVertices(const QVector3D &center,
     }
   }
   return verts;
+}
+
+QVector<GizmoVertex>
+GizmoGeometry::buildBrushCircleVertices(const QVector3D &center,
+                                        const QVector3D &normal,
+                                        float radius,
+                                        const float color[4])
+{
+  QVector<GizmoVertex> verts;
+  if (radius <= 0.f)
+    return verts;
+
+  QVector3D n = normal;
+  if (n.lengthSquared() < 1e-8f)
+    n = QVector3D(0.f, 1.f, 0.f);
+  else
+    n.normalize();
+
+  const QVector3D ref = (std::abs(n.y()) < 0.9f)
+      ? QVector3D(0.f, 1.f, 0.f)
+      : QVector3D(1.f, 0.f, 0.f);
+  const QVector3D tangent = QVector3D::crossProduct(ref, n).normalized();
+  const QVector3D bitangent = QVector3D::crossProduct(n, tangent).normalized();
+  const QVector3D origin = center + n * 0.05f;
+
+  constexpr int kSegments = 32;
+  verts.reserve(kSegments * 3);
+  const GizmoVertex centerV{origin.x(), origin.y(), origin.z(),
+                            color[0], color[1], color[2], color[3]};
+  for (int i = 0; i < kSegments; ++i)
+  {
+    const float a0 = 2.f * float(M_PI) * float(i) / float(kSegments);
+    const float a1 = 2.f * float(M_PI) * float(i + 1) / float(kSegments);
+    const QVector3D p0 = origin + (tangent * std::cos(a0) + bitangent * std::sin(a0)) * radius;
+    const QVector3D p1 = origin + (tangent * std::cos(a1) + bitangent * std::sin(a1)) * radius;
+    verts.append(centerV);
+    verts.append(GizmoVertex{p0.x(), p0.y(), p0.z(), color[0], color[1], color[2], color[3]});
+    verts.append(GizmoVertex{p1.x(), p1.y(), p1.z(), color[0], color[1], color[2], color[3]});
+  }
+  return verts;
+}
+
+QVector<GizmoVertex>
+GizmoGeometry::buildHeightRangeBandVertices(const QVector3D &boundsMin,
+                                            const QVector3D &boundsMax,
+                                            float yBot,
+                                            float height,
+                                            const float color[4])
+{
+  QVector<GizmoVertex> verts;
+  if (height <= 0.f)
+    return verts;
+
+  constexpr float kPad = 0.6f;
+  const float x0 = boundsMin.x() - kPad;
+  const float x1 = boundsMax.x() + kPad;
+  const float z0 = boundsMin.z() - kPad;
+  const float z1 = boundsMax.z() + kPad;
+  if (x1 <= x0 || z1 <= z0)
+    return verts;
+
+  const float y0 = yBot;
+  const float y1 = yBot + height;
+  auto emitQuad = [&](const QVector3D &a, const QVector3D &b,
+                      const QVector3D &c, const QVector3D &d) {
+    verts.append(GizmoVertex{a.x(), a.y(), a.z(), color[0], color[1], color[2], color[3]});
+    verts.append(GizmoVertex{b.x(), b.y(), b.z(), color[0], color[1], color[2], color[3]});
+    verts.append(GizmoVertex{c.x(), c.y(), c.z(), color[0], color[1], color[2], color[3]});
+    verts.append(GizmoVertex{a.x(), a.y(), a.z(), color[0], color[1], color[2], color[3]});
+    verts.append(GizmoVertex{c.x(), c.y(), c.z(), color[0], color[1], color[2], color[3]});
+    verts.append(GizmoVertex{d.x(), d.y(), d.z(), color[0], color[1], color[2], color[3]});
+  };
+
+  verts.reserve(24);
+  emitQuad({x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0});
+  emitQuad({x1, y0, z0}, {x1, y0, z1}, {x1, y1, z1}, {x1, y1, z0});
+  emitQuad({x1, y0, z1}, {x0, y0, z1}, {x0, y1, z1}, {x1, y1, z1});
+  emitQuad({x0, y0, z1}, {x0, y0, z0}, {x0, y1, z0}, {x0, y1, z1});
+  return verts;
+}
+
+void GizmoGeometry::resolvePaintStateColor(int state,
+                                           const QVariantList &extruderColors,
+                                           bool mmuMode,
+                                           float out[4])
+{
+  // Gap-fragment preview marker (-3): amber in both Support and MMU modes.
+  if (state == -3)
+  {
+    out[0] = 1.0f; out[1] = 0.9f; out[2] = 0.4f; out[3] = 1.0f;
+    return;
+  }
+  // In MMU mode, states 1..16 map directly to configured extruder colors
+  // (including Extruder 1 and 2 instead of hardcoding Support green/red).
+  if (mmuMode && state >= 1 && state <= 16)
+  {
+    if (!extruderColors.isEmpty())
+    {
+      const int idx = (state - 1) % extruderColors.size();
+      const QColor c(extruderColors.at(idx).toString());
+      if (c.isValid())
+      {
+        out[0] = float(c.redF());
+        out[1] = float(c.greenF());
+        out[2] = float(c.blueF());
+        out[3] = 1.0f;
+        return;
+      }
+    }
+    static constexpr float kFallbackMmu[4][3] = {
+        {0.00f, 0.68f, 0.26f},
+        {0.92f, 0.34f, 0.14f},
+        {0.18f, 0.56f, 0.92f},
+        {0.95f, 0.78f, 0.12f},
+    };
+    const int fi = (state - 1) % 4;
+    out[0] = kFallbackMmu[fi][0];
+    out[1] = kFallbackMmu[fi][1];
+    out[2] = kFallbackMmu[fi][2];
+    out[3] = 1.0f;
+    return;
+  }
+  // Support / Seam mode: 1 = Enforcer (light green), 2 = Blocker (light red).
+  if (state == 1)
+  {
+    out[0] = 0.5f; out[1] = 1.0f; out[2] = 0.5f; out[3] = 1.0f;
+    return;
+  }
+  if (state == 2)
+  {
+    out[0] = 1.0f; out[1] = 0.5f; out[2] = 0.5f; out[3] = 1.0f;
+    return;
+  }
+  if (state >= 3 && state <= 16 && !extruderColors.isEmpty())
+  {
+    const int idx = (state - 1) % extruderColors.size();
+    const QColor c(extruderColors.at(idx).toString());
+    if (c.isValid())
+    {
+      out[0] = float(c.redF());
+      out[1] = float(c.greenF());
+      out[2] = float(c.blueF());
+      out[3] = 1.0f;
+      return;
+    }
+  }
+  out[0] = 0.7f; out[1] = 0.7f; out[2] = 0.7f; out[3] = 1.0f;
 }
 
 // ===========================================================================

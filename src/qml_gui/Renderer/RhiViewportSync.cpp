@@ -773,31 +773,63 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
       prevClearancePreviewMode != m_sequentialClearancePreviewMode)
     m_prepareScene.markDirty(PrepareSceneData::DirtySequentialClearance);
 
-  const QByteArray prevPaintOverlay = m_paintOverlayData;
+  const quint64 prevPaintOverlayGen = m_paintOverlayGeneration;
+  const QVariantList prevExtrudersColors = m_extrudersColors;
+  const double prevPaintClipPos = m_paintClippingPosition;
+  const bool prevPaintOverhangsOnly = m_paintOnOverhangsOnly;
+  const float prevPaintOverhangAngle = m_paintOverhangAngle;
   const float prevBrushRadius = m_brushRadius;
   const int prevBrushCursorType = m_brushCursorType;
+  const int prevMmuPaintTool = m_mmuPaintTool;
+  const double prevBrushHeightRange = m_brushHeightRange;
   const float prevBrushScreenX = m_brushMouseScreenX;
   const float prevBrushScreenY = m_brushMouseScreenY;
   const int prevBrushButtonState = m_brushButtonState;
-  m_paintOverlayData = viewport->m_paintOverlayData;
+  const QVector3D prevBrushWorldHit = m_brushCursorWorldHit;
+  const bool prevBrushHasHit = m_brushCursorHasHit;
+  if (viewport->m_paintOverlayGeneration != m_paintOverlayGeneration) {
+    m_paintOverlayData = viewport->m_paintOverlayData;
+    m_paintOverlayGeneration = viewport->m_paintOverlayGeneration;
+  }
   m_extrudersColors = viewport->m_extrudersColors;
+  m_paintClippingPosition = viewport->m_paintClippingPosition;
+  m_paintOnOverhangsOnly = viewport->m_paintOnOverhangsOnly;
+  m_paintOverhangAngle = viewport->m_paintOverhangAngle;
   m_brushRadius = viewport->m_brushRadius;
   m_brushCursorType = viewport->m_brushCursorType;
+  m_mmuPaintTool = viewport->m_mmuPaintTool;
+  m_brushHeightRange = viewport->m_brushHeightRange;
   m_paintState = viewport->m_paintState;
   m_brushMouseScreenX = viewport->m_brushMouseScreenX;
   m_brushMouseScreenY = viewport->m_brushMouseScreenY;
   m_brushButtonState = viewport->m_brushButtonState;
-  if (m_paintOverlayData != prevPaintOverlay) {
+  m_brushCursorWorldHit = viewport->m_brushCursorWorldHit;
+  m_brushCursorWorldNormal = viewport->m_brushCursorWorldNormal;
+  m_brushCursorHasHit = viewport->m_brushCursorHasHit;
+  if (m_paintOverlayGeneration != prevPaintOverlayGen
+      || m_extrudersColors != prevExtrudersColors
+      || m_gizmoMode != prevGizmoMode) {
     m_paintOverlayBufferUploaded = false;
     m_prepareScene.markDirty(PrepareSceneData::DirtyPaintOverlay);
   }
+  if (!qFuzzyCompare(m_paintClippingPosition, prevPaintClipPos)
+      || m_paintOnOverhangsOnly != prevPaintOverhangsOnly
+      || !qFuzzyCompare(m_paintOverhangAngle, prevPaintOverhangAngle)
+      || m_gizmoMode != prevGizmoMode) {
+    m_prepareScene.markDirty(PrepareSceneData::DirtyCameraUniform);
+  }
   // S2 (PAINT-03): the brush cursor's content key is its mirrored input set
-  // (screen position / radius / cursor type / button state — the same keys
-  // uploadBrushCursorBuffer compares). A parked cursor stays untouched.
+  // (surface hit / screen position / radius / cursor type / MMU tool / height
+  // range / button state). A parked cursor stays untouched.
   if (m_brushRadius != prevBrushRadius || m_brushCursorType != prevBrushCursorType
+      || m_mmuPaintTool != prevMmuPaintTool
+      || !qFuzzyCompare(m_brushHeightRange, prevBrushHeightRange)
       || !qFuzzyCompare(m_brushMouseScreenX, prevBrushScreenX)
       || !qFuzzyCompare(m_brushMouseScreenY, prevBrushScreenY)
-      || m_brushButtonState != prevBrushButtonState)
+      || m_brushButtonState != prevBrushButtonState
+      || m_brushCursorHasHit != prevBrushHasHit
+      || m_brushCursorWorldHit != prevBrushWorldHit
+      || m_gizmoMode != prevGizmoMode)
     m_prepareScene.markDirty(PrepareSceneData::DirtyBrushCursor);
 
   // Phase HOLLOW: drain-hole marker byte stream (same pipe as paint overlay).

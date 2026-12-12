@@ -1100,6 +1100,7 @@ void RhiViewport::setFlattenHoverData(const QByteArray &data)
 void RhiViewport::setPaintOverlayData(const QByteArray &data)
 {
   m_paintOverlayData = data;
+  ++m_paintOverlayGeneration;
   update();
 }
 

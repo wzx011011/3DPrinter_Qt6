@@ -194,6 +194,8 @@ Item {
                             root.editorVm.activePaintKind = 1
                         else if (mode === GLViewport.GizmoMmuSegmentation)
                             root.editorVm.activePaintKind = 2
+                        else
+                            root.editorVm.activePaintKind = -1
                         if (mode === GLViewport.GizmoHollow)
                             root.editorVm.refreshHollowMarkers()
                         else if (mode === GLViewport.GizmoBrimEars)

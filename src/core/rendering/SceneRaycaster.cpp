@@ -41,7 +41,8 @@ SceneRaycaster::raycasterFor(int objectIndex, int volumeIndex)
 SceneRaycasterHit SceneRaycaster::hitTest(
     const Slic3r::Vec3d &rayOriginWorld,
     const Slic3r::Vec3d &rayDirWorld,
-    const std::vector<SceneRaycasterCandidate> &candidates)
+    const std::vector<SceneRaycasterCandidate> &candidates,
+    const HitRejectFn &reject)
 {
   SceneRaycasterHit best; // hit==false by default
   double bestDistSq = kInfty;
@@ -62,7 +63,31 @@ SceneRaycasterHit SceneRaycaster::hitTest(
     // (is_approx(dir.norm(), 1.)) never trips on scaled instances.
     const Slic3r::Vec3d meshDir = (inv.linear() * rayDirWorld).normalized();
 
-    const MeshRaycasterHit localHit = rc->rayCast(meshOrigin, meshDir);
+    MeshRaycasterHit localHit;
+    if (reject) {
+      // Upstream unproject_on_mesh (MeshUtils.cpp:456-483): skip the leading
+      // hits cut by the clipping plane, then require an EVEN number of
+      // remaining hits -- an odd count means the nearest unclipped hit comes
+      // from inside the mesh, which is not a paintable surface. Trailing
+      // clipped hits still count toward that parity (upstream subtracts the
+      // leading index, it does not drop clipped hits anywhere else).
+      const std::vector<MeshRaycasterHit> allHits = rc->rayCastAll(meshOrigin, meshDir);
+      std::size_t firstUnclipped = 0;
+      for (; firstUnclipped < allHits.size(); ++firstUnclipped) {
+        const Slic3r::Vec3d worldPos =
+            cand.worldTransform * allHits[firstUnclipped].position.cast<double>();
+        if (!reject(worldPos))
+          break;
+      }
+      if (firstUnclipped == allHits.size() ||
+          (allHits.size() - firstUnclipped) % 2 != 0)
+        continue;
+      localHit = allHits[firstUnclipped];
+    } else {
+      localHit = rc->rayCast(meshOrigin, meshDir);
+      if (!localHit.hit)
+        continue;
+    }
     if (!localHit.hit)
       continue;
 

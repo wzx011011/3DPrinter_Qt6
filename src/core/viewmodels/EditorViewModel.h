@@ -3410,7 +3410,20 @@ private:
   // (invalidateMeasureEngine drops both). The m_paintData QList<ObjectPaintData>
   // above is kept only as a back-compat enum mirror; PaintEngine is the real
   // per-volume owner (replaces the flat placeholder, CONTEXT.md gap 3).
-  std::unique_ptr<OWzx::PaintEngine> m_paintEngine;
+  // Per-kind PaintEngine caches (0=Support, 1=Seam, 2=Mmu) so switching paint
+  // gizmos never mixes annotations and normal Prepare view can persist MMU
+  // painted facets across all objects on the active plate.
+  mutable std::array<std::unique_ptr<OWzx::PaintEngine>, 3> m_paintEngines;
+  OWzx::PaintEngine *ensurePaintEngineForKind(int kind) const;
+  OWzx::PaintEngine *cachedPaintEngineForKind(int kind) const;
+  void hydratePaintSelectorIfNeeded(OWzx::PaintEngine *engine, int objIdx,
+                                    int volIdx, int kind) const;
+  // PAINT-ALT-WHEEL-CLIP: bounding sphere (xyz = center, w = radius) of the
+  // active selection in the render/GL world frame (plate shift baked in), from
+  // the SAME SceneSnapshot batches the renderer's model batches carry. This is
+  // the single geometry source for the typed PaintClippingState shared by the
+  // CPU paint paths, the brush cursor and the fragment-shader uniform.
+  QVector4D paintClipSelectionSphere(int fallbackObjectIndex) const;
   // Phase 114 (MEASURE-03) + Phase 240 (GIZ-05): the "from" anchor flag +
   // world point live OUTSIDE the HAS_LIBSLIC3R guard so the overlay getters
   // (measureOverlayData/Labels) compile unconditionally with a defined

@@ -1399,15 +1399,15 @@ bool EditorViewModel::removeFilamentSlot(int from, int to)
     return false;
 
   const auto refresh = [this] {
-    if (m_paintEngine && m_activePaintKind == int(PaintKind::Mmu))
+    if (OWzx::PaintEngine *mmuEngine = cachedPaintEngineForKind(int(PaintKind::Mmu)))
     {
       for (int object = 0; object < projectService_->modelCount(); ++object)
       {
         for (int volume = 0; volume < projectService_->objectVolumeCount(object); ++volume)
         {
-          if (m_paintEngine->cachedSelectorForVolume(object, volume))
+          if (mmuEngine->cachedSelectorForVolume(object, volume))
           {
-            auto *selector = m_paintEngine->ensureSelector(object, volume);
+            auto *selector = mmuEngine->ensureSelector(object, volume);
             projectService_->deserializePaintIntoSelector(object, volume, PaintKind::Mmu, *selector);
           }
         }

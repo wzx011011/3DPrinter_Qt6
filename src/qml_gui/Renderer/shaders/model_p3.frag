@@ -19,6 +19,8 @@ layout(std140, binding = 0) uniform CameraBlock
   vec2 printVolumeZData;    // offset 176
   float emissionFactor;     // offset 184
   float mixTarget;          // offset 188
+  vec4 clippingPlane;       // offset 192: xyz=world normal, w=-offset (discard dot>0)
+  vec4 overhangParams;      // offset 208: x=-cos(rad(angle)), y=active(>=0.5)
 };
 
 layout(location = 0) out vec4 fragColor;
@@ -76,6 +78,11 @@ vec3 evalCookTorranceSpec(vec3 N, vec3 V, vec3 L, float roughness)
 
 void main()
 {
+  if (dot(clippingPlane.xyz, clippingPlane.xyz) > 0.25
+      && dot(vec4(vWorldPos, 1.0), clippingPlane) > 0.0) {
+    discard;
+  }
+
   vec4 color = vColor;
 
   // Print-volume boundary test (applied to raw base albedo before shading).
@@ -114,6 +121,15 @@ void main()
   if (dot(N, V) < 0.0) {
     N = -N;
     worldN = -worldN;
+  }
+
+  // Upstream gouraud.fs:254-265 slope/overhang highlight (Qt scene Y-up).
+  if (overhangParams.y > 0.5) {
+    if (vWorldPos.y < 0.1 && vWorldPos.y > -0.1) {
+      color.rgb = vec3(0.73, 1.0, 1.0);
+    } else if (worldN.y < overhangParams.x - 0.0001) {
+      color.rgb = color.rgb * 0.5 + vec3(0.78, 0.0, 0.0) * 0.5;
+    }
   }
 
   float hemi = clamp(worldN.y * 0.5 + 0.5, 0.0, 1.0);

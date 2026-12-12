@@ -782,13 +782,26 @@ public:
   // PAINT-MMU-TOOLS: MMU gizmo tool chip + bucket edge detection (see the
   // Q_PROPERTY block).
   int mmuPaintTool() const { return m_mmuPaintTool; }
-  void setMmuPaintTool(int t) { m_mmuPaintTool = t; }
+  void setMmuPaintTool(int t)
+  {
+    if (m_mmuPaintTool == t)
+      return;
+    m_mmuPaintTool = t;
+    update();
+  }
   bool mmuBucketEdgeDetection() const { return m_mmuBucketEdgeDetection; }
   void setMmuBucketEdgeDetection(bool b) { m_mmuBucketEdgeDetection = b; }
   // PAINT-MMU-TOOLS: height-range band span mm clamped to the upstream
   // CursorHeightMin/Max (0.1..8, GLGizmoPainterBase.hpp:242-245).
   double brushHeightRange() const { return m_brushHeightRange; }
-  void setBrushHeightRange(double h) { m_brushHeightRange = qBound(0.1, h, 8.0); }
+  void setBrushHeightRange(double h)
+  {
+    const double clamped = qBound(0.1, h, 8.0);
+    if (qFuzzyCompare(m_brushHeightRange, clamped))
+      return;
+    m_brushHeightRange = clamped;
+    update();
+  }
   int paintLockAxis() const { return m_paintLockAxis; }
   void setPaintLockAxis(int axis) { m_paintLockAxis = qBound(0, axis, 2); }
   float smartFillAngle() const { return m_smartFillAngle; }
@@ -799,11 +812,30 @@ public:
   // PAINT-ALT-WHEEL-CLIP: current cross-section ratio the Alt+wheel step
   // advances from (kept in lockstep with the ViewModel via the QML binding).
   double paintClippingPosition() const { return m_paintClippingPosition; }
-  void setPaintClippingPosition(double p) { m_paintClippingPosition = qBound(0.0, p, 1.0); }
+  void setPaintClippingPosition(double p)
+  {
+    const double clamped = qBound(0.0, p, 1.0);
+    if (qFuzzyCompare(m_paintClippingPosition, clamped))
+      return;
+    m_paintClippingPosition = clamped;
+    update();
+  }
   bool paintOnOverhangsOnly() const { return m_paintOnOverhangsOnly; }
-  void setPaintOnOverhangsOnly(bool b) { m_paintOnOverhangsOnly = b; }
+  void setPaintOnOverhangsOnly(bool b)
+  {
+    if (m_paintOnOverhangsOnly == b)
+      return;
+    m_paintOnOverhangsOnly = b;
+    update();
+  }
   float paintOverhangAngle() const { return m_paintOverhangAngle; }
-  void setPaintOverhangAngle(float a) { m_paintOverhangAngle = a; }
+  void setPaintOverhangAngle(float a)
+  {
+    if (qFuzzyCompare(m_paintOverhangAngle, a))
+      return;
+    m_paintOverhangAngle = a;
+    update();
+  }
   // v5.12 camera preferences
   bool reverseZoom() const { return m_reverseZoom; }
   void setReverseZoom(bool r) { m_reverseZoom = r; update(); }
@@ -1451,6 +1483,7 @@ private:
   // Phase 121 (PAINT-02/OV-02): painted-facet overlay reverse-channel payload.
   // Flattened by EditorViewModel::paintOverlayData (world-transformed bytes).
   QByteArray m_paintOverlayData;
+  quint64 m_paintOverlayGeneration = 0;
   // Flattened by EditorViewModel::hollowMarkerData (world-space disc fans).
   QByteArray m_hollowMarkerData;
   QByteArray m_brimEarsMarkerData;  // AU-3: packed brim-ear marker discs
@@ -1492,6 +1525,9 @@ private:
   float m_brushMouseScreenX = 0.f;
   float m_brushMouseScreenY = 0.f;
   int m_brushButtonState = 0; // 0=hover, 1=left, 2=right
+  QVector3D m_brushCursorWorldHit;
+  QVector3D m_brushCursorWorldNormal{0.f, 1.f, 0.f};
+  bool m_brushCursorHasHit = false;
   // v5.12 camera preferences (bound from SettingsViewModel via QML)
   bool m_reverseZoom = false;
   bool m_zoomToMouse = true;

@@ -26,7 +26,8 @@ void EditorViewModel::setActivePaintKind(int kind)
   if (m_activePaintKind != kind) {
     m_activePaintKind = kind;
     // S1: paint/flatten plane rides the paintDataChanged carrier.
-  emitPaintClusterChanged();
+    emitPaintClusterChanged();
+    emit paintDataChanged();
   }
 }
 int EditorViewModel::supportPaintTool() const { return m_supportPaintTool; }
@@ -249,8 +250,8 @@ void EditorViewModel::clearSupportPaintOnSelection()
   // ModelVolume supported_facets FacetsAnnotation + invalidate slice.
   const int obj = primarySelectedSourceIndex(this);
   if (obj >= 0) {
-    if (m_paintEngine)
-      m_paintEngine->clearObject(obj);
+    if (OWzx::PaintEngine *engine = cachedPaintEngineForKind(int(PaintKind::Support)))
+      engine->clearObject(obj);
     if (projectService_ && projectService_->rawModel() &&
         size_t(obj) < projectService_->rawModel()->objects.size()) {
       int vi = 0;
@@ -353,8 +354,8 @@ void EditorViewModel::clearSeamPaintOnSelection()
   // upstream GLGizmoSeam reset: PaintEngine.clearObject + reset seam_facets.
   const int obj = primarySelectedSourceIndex(this);
   if (obj >= 0) {
-    if (m_paintEngine)
-      m_paintEngine->clearObject(obj);
+    if (OWzx::PaintEngine *engine = cachedPaintEngineForKind(int(PaintKind::Seam)))
+      engine->clearObject(obj);
     if (projectService_ && projectService_->rawModel() &&
         size_t(obj) < projectService_->rawModel()->objects.size()) {
       int vi = 0;
@@ -713,8 +714,8 @@ bool EditorViewModel::clearMmuSegmentation()
   // reset mmu_segmentation_facets.
   const int obj = primarySelectedSourceIndex(this);
   if (obj >= 0) {
-    if (m_paintEngine)
-      m_paintEngine->clearObject(obj);
+    if (OWzx::PaintEngine *engine = cachedPaintEngineForKind(int(PaintKind::Mmu)))
+      engine->clearObject(obj);
     if (projectService_ && projectService_->rawModel() &&
         size_t(obj) < projectService_->rawModel()->objects.size()) {
       int vi = 0;

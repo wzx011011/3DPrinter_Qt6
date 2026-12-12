@@ -376,7 +376,8 @@ inline VolumeRaycastResult raycastObjectVolumes(
     std::unique_ptr<OWzx::SceneRaycaster> &raycaster,
     int pickedSourceIndex,
     const QVector3D &rayOrigin, const QVector3D &rayDir,
-    int candidateObjectIndex = -1, int onlyVolumeIndex = -1)
+    int candidateObjectIndex = -1, int onlyVolumeIndex = -1,
+    const OWzx::PaintClippingState *clipping = nullptr)
 {
   VolumeRaycastResult out;
   if (!service || pickedSourceIndex < 0)
@@ -428,7 +429,16 @@ inline VolumeRaycastResult raycastObjectVolumes(
                              double(rayOrigin.z()));
   const Slic3r::Vec3d dir(double(rayDir.x()), double(rayDir.y()),
                           double(rayDir.z()));
-  out.hit = raycaster->hitTest(origin, dir, candidates);
+  // PAINT-ALT-WHEEL-CLIP: when a clipping state is supplied, hand its world
+  // predicate to the shared pick so clipped near hits are dropped before the
+  // closest-hit reduction (upstream unproject_on_mesh + update_raycast_cache).
+  OWzx::SceneRaycaster::HitRejectFn reject;
+  if (clipping != nullptr && clipping->active) {
+    reject = [clipping](const Slic3r::Vec3d &worldPos) {
+      return clipping->clipsWorldPoint(worldPos);
+    };
+  }
+  out.hit = raycaster->hitTest(origin, dir, candidates, reject);
   out.hasHit = out.hit.hit;
   if (out.hasHit) {
     // The winning volume's chain, for the consumers that lift mesh-local
