@@ -267,6 +267,13 @@ class PreviewViewModel final : public QObject
   Q_PROPERTY(bool canChangeColor READ canChangeColor NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QVariantList tickMarks READ tickMarks NOTIFY tickMarksChanged)
   Q_PROPERTY(int tickMarkCount READ tickMarkCount NOTIFY tickMarksChanged)
+  /// Batch 4A (rail polish): vertical-rail color-band segments (upstream
+  /// IMSlider::draw_colored_band, IMSlider.cpp:619-697). One map per segment
+  /// {startLayer, endLayer, color} covering [0, layerCount-1]; the base band
+  /// is the active filament color, each ToolChange/ColorChange tick recolors
+  /// the span FROM its layer upward with the tick's target color. Recomputed
+  /// whenever ticks are added/edited/removed or the plate/result switches.
+  Q_PROPERTY(QVariantList layerRailBands READ layerRailBands NOTIFY tickMarksChanged)
   /// Per-role extrusion visibility (render-side filter, no repack).
   /// Rows are emitted in ascending canonical libvgcode EGCodeExtrusionRole
   /// index order (1..19 except 0 None and 14 Custom).
@@ -638,6 +645,17 @@ public:
   Q_INVOKABLE void clearAllTicks();
   QVariantList tickMarks() const;
   int tickMarkCount() const;
+  /// Batch 4A (rail polish): the vertical rail's color-band segment list
+  /// (see the Q_PROPERTY comment).
+  QVariantList layerRailBands() const;
+  /// Batch 4A (rail polish): the persistent handle badge text —
+  /// "L<layer> · <Z> mm" (or `<Z> in` when `units` == 1, the
+  /// SettingsViewModel imperial mode), matching upstream IMSlider::get_label
+  /// ltHeightWithLayer (IMSlider.cpp:1773-1781) as a one-line compact
+  /// callout. `units` comes from the page's SettingsViewModel (0=metric,
+  /// 1=imperial). Empty when no preview is active or the layer is out of
+  /// range.
+  Q_INVOKABLE QString layerRailBadgeText(int layer, int units = 0) const;
 
 signals:
   // Fine-grained orthogonal notification channels (Phase B): high-frequency

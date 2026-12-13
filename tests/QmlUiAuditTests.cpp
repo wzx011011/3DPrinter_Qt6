@@ -11561,8 +11561,22 @@ void QmlUiAuditTests::previewCompletionSourceAudit()
            "PREV-02: RhiViewportRenderer must consume showMarker/markerX in synchronize()");
   QVERIFY2(rendererCpp.contains(QStringLiteral("uploadToolMarkerBuffer")),
            "PREV-02: RhiViewportRenderer must upload a tool-marker buffer");
-  QVERIFY2(rendererCpp.contains(QStringLiteral("buildToolMarkerVertices")),
-           "PREV-02: the marker mesh must come from GizmoGeometry::buildToolMarkerVertices");
+  QVERIFY2(rendererCpp.contains(QStringLiteral("buildNozzleMarkerVertices")),
+           "PREV-02/B4A: the marker mesh must come from GizmoGeometry::buildNozzleMarkerVertices (static origin mesh + transform-only UBO)");
+  // Batch 4A: transform-only nozzle move. synchronize() must arm ONLY the
+  // NozzleBlock offset UBO write on a marker move -- the old pattern cleared
+  // m_toolMarkerBufferUploaded there, which rebuilt the vertex buffer and
+  // uploadStaticBuffer'ed every playback tick (24ms). The geometry-uploaded
+  // flag may only flip in device-rebuild paths, never in the sync delta.
+  {
+    const QString syncCpp = readExactFile(QStringLiteral("src/qml_gui/Renderer/RhiViewportSync.cpp"));
+    QVERIFY2(syncCpp.contains(QStringLiteral("m_nozzleOffsetDirty = true")),
+             "B4A: a marker move must arm the NozzleBlock offset UBO update");
+    QVERIFY2(!syncCpp.contains(QStringLiteral("m_toolMarkerBufferUploaded = false")),
+             "B4A: a marker move must NOT invalidate the static nozzle geometry");
+    QVERIFY2(rendererCpp.contains(QStringLiteral("updateDynamicBuffer(m_nozzleUniformBuffer.get()")),
+             "B4A: the toolhead move must land as a dynamic UBO update, not a vertex rebuild");
+  }
   QVERIFY2(previewPage.contains(QStringLiteral("markerX: root.previewVm.toolX")),
            "PREV-02: PreviewPage must drive the marker position from previewVm.toolX (playback)");
   QVERIFY2(previewPage.contains(QStringLiteral("previewVm.hasToolPosition")),

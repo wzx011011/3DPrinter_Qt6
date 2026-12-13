@@ -4,6 +4,7 @@
 
 #include <QElapsedTimer>
 #include <QString>
+#include <QVector>
 
 #include <memory>
 #include <mutex>
@@ -48,6 +49,77 @@ struct SliceResultSummary
   QVector<double> perExtruderWeightG;
 };
 
+/// Batch 4A (slice_info): one per-filament row of the .gcode.3mf
+/// `Metadata/slice_info.config` <filament/> list. Mirrors the
+/// Slic3r::FilamentInfo subset the upstream writer serializes
+/// (bbs_3mf.cpp _add_slice_info_config_file_to_archive):
+/// id (0-based extruder, writer emits id+1), tray_info_idx, type, color,
+/// used_m / used_g and the per-consumable usage flags.
+struct SliceFilamentUsage
+{
+  int id = 0;              // 0-based extruder slot
+  QString type;            // filament_type[id] (upstream get_filament_type)
+  QString color;           // filament_colour[id]
+  QString filamentId;      // filament_settings_id/filament_ids (tray_info_idx)
+  double usedM = 0.0;      // used filament length (mm)
+  double usedG = 0.0;      // used filament weight (g)
+  bool usedForObject = false;
+  bool usedForSupport = false;
+};
+
+/// Batch 4A (slice_info): a SliceWarning POD mirror. GCodeProcessor.hpp is a
+/// heavy include, so the capture keeps a plain value record and the export
+/// converts into the real Slic3r::GCodeProcessorResult::SliceWarning.
+struct SliceExportWarning
+{
+  QString msg;
+  int level = 0;
+  QString errorCode;   // upstream SliceWarning::error_code is a string
+};
+
+/// Batch 4A (slice_info): per-plate slice metadata captured BY VALUE in the
+/// slice worker (Print + GCodeProcessorResult are both alive there) and
+/// consumed at .gcode.3mf export time to populate PlateData the same way
+/// upstream PartPlateList::store_to_3mf_structure + Plater::export_3mf do
+/// (PartPlate.cpp:8466-8510, Plater.cpp:20640-20655). Plain value types only
+/// cross the worker boundary (Frozen Decision 1); no Slic3r reference type.
+struct PlateSliceExportInfo
+{
+  bool valid = false;
+  /// print_statistics.modes[Normal].time (seconds) -> `prediction`.
+  double predictionSeconds = 0.0;
+  /// Print::print_statistics().total_weight (g) -> `weight`.
+  double weightGrams = 0.0;
+  /// GCodeProcessorResult::initial_layer_time (seconds) -> `first_layer_time`.
+  double firstLayerTimeSeconds = 0.0;
+  /// Print::is_support_used() -> `support_used`.
+  bool supportUsed = false;
+  /// GCodeProcessorResult::label_object_enabled -> `label_object_enabled`.
+  bool labelObjectEnabled = false;
+  /// GCodeProcessorResult::toolpath_outside -> `outside`.
+  bool toolpathOutside = false;
+  /// printer_model config value (CP-DIALECT: CP presets carry the model id
+  /// directly; upstream reads the vendor catalog model_id, which is empty
+  /// for non-vendor printers, so the raw value is the honest superset).
+  QString printerModelId;
+  /// Actually-used extruder slots with per-slot stats (NOT just slot 0).
+  QVector<SliceFilamentUsage> filaments;
+  QVector<SliceExportWarning> warnings;
+  /// layer_filaments: filament sequence -> [startLayer, endLayer] ranges,
+  /// <layer_filament_lists> source. Captured in a deterministic (sorted)
+  /// order so exports are byte-stable.
+  QVector<QPair<QVector<int>, QVector<QPair<int, int>>>> layerFilaments;
+  /// Resolved-config `post_process` script lines (batch 4A): consumed by the
+  /// G-code export worker to run scripts on the exported file (upstream
+  /// BackgroundSlicingProcess::finalize_gcode). Captured here because the
+  /// export worker may not touch the GUI-owned persistent Print.
+  QStringList postProcessScripts;
+  /// SLIC3R_* env snapshot for post-processing scripts (key -> serialized
+  /// config value, mirrors DynamicPrintConfig::setenv_, Config.cpp:811).
+  /// Captured only when post_process is non-empty.
+  QHash<QString, QString> postProcessEnv;
+};
+
 class SliceArtifactExtractor
 {
 public:
@@ -67,6 +139,24 @@ public:
   static SliceResultSummary extractResultSummary(
       const Slic3r::Print &print,
       const Slic3r::GCodeProcessorResult &processorResult);
+
+  /// Batch 4A (slice_info): per-plate slice_info.config capture. Must run in
+  /// the slice worker where Print + GCodeProcessorResult are both alive.
+  static PlateSliceExportInfo extractSliceInfo(
+      const Slic3r::Print &print,
+      const Slic3r::GCodeProcessorResult &processorResult);
+
+  /// Batch 4A (gcode thumbnails): the single QImage -> ThumbnailData RGBA8
+  /// conversion (same byte layout the project 3MF writer uses). `source`
+  /// must be Format_RGBA8888-convertible; null/empty source yields an
+  /// invalid (empty) ThumbnailData the engine's writer skips.
+  static Slic3r::ThumbnailData thumbnailDataFromImage(const QImage &source);
+  /// Batch 4A (gcode thumbnails): satisfies the engine's
+  /// ThumbnailsGeneratorCallback from the plate's rendered thumbnail by
+  /// scaling it (smooth transform) to each requested WxH and converting.
+  /// Thread-safe: the caller owns `source` and the worker thread only reads.
+  static Slic3r::ThumbnailsList thumbnailsFromImage(
+      const QImage &source, const std::vector<Slic3r::Vec2d> &sizes);
 };
 
 } // namespace OWzx

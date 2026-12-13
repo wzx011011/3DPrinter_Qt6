@@ -174,6 +174,25 @@ public:
   static QVector<GizmoVertex> buildToolMarkerVertices(
       const QVector3D &position);
 
+  // Batch 4A: the realistic hotend silhouette replacing the crude arrow at
+  // the sequential-view position. ONE static mesh built at the scene ORIGIN:
+  // the nozzle tip touches (0,0,0) and the body extends straight UP along
+  // +Y (Qt scene space, Y = height), so moving the toolhead is a pure model
+  // offset on the GPU (the renderer translates via a per-frame UBO; this
+  // buffer never re-uploads on playback ticks). Mesh, bottom to top:
+  //   1. brass conical nozzle tip  (y 0 -> 2.2, radius 0 -> 1.4)
+  //   2. steel throat cylinder     (y 2.2 -> 4.2, radius 1.0)
+  //   3. hex clamping nut          (y 4.2 -> 6.4, 6-sided, radius 2.2)
+  //   4. heater block              (y 6.4 -> 8.4, box half-extent 2.5 x 2.0)
+  // `outVertices` carries the shared GizmoVertex layout (per-part color,
+  // alpha 0.55 keeps the toolpath visible under the marker -- the upstream
+  // marker blends at 0.5); `outNormals` is the parallel per-vertex normal
+  // stream the lit pipeline binds alongside the vertex buffer. All normals
+  // point OUTWARD (winding CCW seen from outside) so the model_lit gouraud
+  // + GGX shading stays clean from every side.
+  static void buildNozzleMarkerVertices(QVector<GizmoVertex> &outVertices,
+                                        QVector<float> &outNormals);
+
   // Axis color constants - single source of truth (X=0, Y=1, Z=2).
   // Alpha is always 1.0; callers that need transparency set it post-build.
   // Matches the GL kAxisColors[3] (GLViewportRenderer.cpp:128-132 at HEAD

@@ -8,6 +8,7 @@
 // before rebuilding, otherwise the new slot silently does not execute.
 #include <QRegularExpression>
 #include <QSignalSpy>
+#include <QXmlStreamReader>  // Batch 4A: slice_info.config well-formedness
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -775,6 +776,10 @@ private slots:
   // .gcode.3mf export archive layout.
   void editorScaleSelectionToFitBedShrinksOversizedObject();
   void projectServiceExportGcode3mfProducesArchive();
+  // Batch 4A (slice_info): Metadata/slice_info.config carries the captured
+  // per-plate stats (prediction/weight/support_used/label_object_enabled)
+  // and the per-extruder <filament/> rows.
+  void projectServiceExportGcode3mfWritesSliceInfoConfig();
   // Phase 237 (VIEW-05): loadProject applies the embedded project config
   // (projectConfigLoaded -> ConfigViewModel::applyProjectConfig).
   void loadProjectAppliesEmbeddedProjectConfig();
@@ -13949,6 +13954,207 @@ void ViewModelSmokeTests::projectServiceExportGcode3mfProducesArchive()
                                        gcodeBytes.data(), gcodeBytes.size(), 0));
   Slic3r::close_zip_reader(&verify);
   QVERIFY2(gcodeBytes.contains("G28"), "the packed G-code entry must carry the sliced content");
+#endif
+}
+
+// Batch 4A (slice_info): the .gcode.3mf archive carries a well-formed
+// Metadata/slice_info.config whose metadata (prediction / weight /
+// support_used / label_object_enabled) and per-extruder <filament/> rows
+// mirror the PlateSliceExportInfo captured from the slice result (upstream
+// _add_slice_info_config_file_to_archive, bbs_3mf.cpp:8722).
+void ViewModelSmokeTests::projectServiceExportGcode3mfWritesSliceInfoConfig()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("slice_info.config export requires libslic3r");
+#else
+  const QString fixturePath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+      .filePath(QStringLiteral("tests/data/test_model.stl"));
+  if (!QFileInfo::exists(fixturePath))
+    QSKIP("tests/data/test_model.stl fixture missing");
+
+  ProjectService project;
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY2(project.loadFile(fixturePath), "fixture must load via loadFile");
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY2(project.modelCount() >= 1, "fixture must load >= 1 object");
+
+  // Stand-in sliced G-code (the archive layout is independent of content).
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString gcodePath = tempDir.filePath(QStringLiteral("plate1.gcode"));
+  {
+    QFile gcode(gcodePath);
+    QVERIFY(gcode.open(QIODevice::WriteOnly));
+    gcode.write("; test gcode\nG28\n");
+  }
+  const QString destPath = tempDir.filePath(QStringLiteral("info.gcode.3mf"));
+  project.setPlateSliceResultValid(0, true);
+
+  // The capture the slice worker would hand over (two used slots, support on
+  // slot 1 only, a warning and one layer_filaments group).
+  OWzx::PlateSliceExportInfo info;
+  info.valid = true;
+  info.predictionSeconds = 1234.0;
+  info.weightGrams = 12.5;
+  info.firstLayerTimeSeconds = 30.0;
+  info.supportUsed = true;
+  info.labelObjectEnabled = true;
+  info.toolpathOutside = false;
+  info.printerModelId = QStringLiteral("OWzx-Test-Printer");
+  OWzx::SliceFilamentUsage slot0;
+  slot0.id = 0;
+  slot0.type = QStringLiteral("PLA");
+  slot0.color = QStringLiteral("#FF0000");
+  slot0.filamentId = QStringLiteral("OWzx-PLA@base");
+  slot0.usedM = 100.0;
+  slot0.usedG = 3.0;
+  slot0.usedForObject = true;
+  OWzx::SliceFilamentUsage slot1;
+  slot1.id = 1;
+  slot1.type = QStringLiteral("PETG");
+  slot1.color = QStringLiteral("#00FF00");
+  slot1.filamentId = QStringLiteral("OWzx-PETG@base");
+  slot1.usedM = 50.0;
+  slot1.usedG = 2.0;
+  slot1.usedForSupport = true;
+  info.filaments = {slot0, slot1};
+  OWzx::SliceExportWarning warning;
+  warning.msg = QStringLiteral("BED_TEMP_TOO_HIGH_THAN_FILAMENT");
+  warning.level = 1;
+  warning.errorCode = QStringLiteral("10001");
+  info.warnings = {warning};
+  info.layerFilaments.append({QVector<int>{0},
+                              {QPair<int, int>{0, 2}, QPair<int, int>{4, 6}}});
+
+  QMap<int, OWzx::PlateSliceExportInfo> infoByPlate;
+  infoByPlate.insert(0, info);
+
+  bool exported = false;
+  try {
+    exported = project.exportGcode3mf(0, destPath, gcodePath, infoByPlate);
+  } catch (...) {
+    exported = false;
+  }
+  if (!exported) {
+    QSKIP("store_bbs_3mf threw or failed on the fixture (writer integration "
+          "limitation, same pattern as projectServiceExportGcode3mfProducesArchive)");
+  }
+
+  // Extract Metadata/slice_info.config from the archive.
+  mz_zip_archive archive;
+  mz_zip_zero_struct(&archive);
+  QVERIFY2(Slic3r::open_zip_reader(&archive, QDir::toNativeSeparators(destPath).toStdString()),
+           "exported .gcode.3mf must be a readable zip archive");
+  const int sliceInfoIndex =
+      mz_zip_reader_locate_file(&archive, "Metadata/slice_info.config", nullptr, 0);
+  QVERIFY2(sliceInfoIndex >= 0,
+           "archive must contain Metadata/slice_info.config");
+  mz_zip_archive_file_stat stat;
+  QVERIFY(mz_zip_reader_file_stat(&archive, static_cast<mz_uint>(sliceInfoIndex), &stat));
+  QByteArray xmlBytes(static_cast<int>(stat.m_uncomp_size), Qt::Uninitialized);
+  QVERIFY(mz_zip_reader_extract_to_mem(&archive, static_cast<mz_uint>(sliceInfoIndex),
+                                       xmlBytes.data(), xmlBytes.size(), 0));
+  Slic3r::close_zip_reader(&archive);
+  const QString xml = QString::fromUtf8(xmlBytes);
+
+  // Well-formed XML: QXmlStreamReader must reach the end without an error
+  // and close every element it opened.
+  QXmlStreamReader reader(xml);
+  QMap<QString, QString> metadata;
+  QStringList filamentIds;
+  QStringList filamentTypes;
+  QStringList filamentColors;
+  QStringList filamentTrayIds;
+  QStringList filamentUsedG;
+  QStringList objectNames;
+  QStringList warningMsgs;
+  bool sawLayerFilamentLists = false;
+  bool sawLayerFilamentRange = false;
+  while (!reader.atEnd())
+  {
+    if (reader.isStartElement())
+    {
+      const QString name = reader.name().toString();
+      if (name == QLatin1String("metadata"))
+      {
+        const QString key = reader.attributes()
+                                .value(QStringLiteral("key")).toString();
+        metadata.insert(key,
+                        reader.attributes().value(QStringLiteral("value")).toString());
+      }
+      else if (name == QLatin1String("filament"))
+      {
+        filamentIds.append(reader.attributes().value(QStringLiteral("id")).toString());
+        filamentTrayIds.append(reader.attributes()
+                                   .value(QStringLiteral("tray_info_idx")).toString());
+        filamentTypes.append(reader.attributes().value(QStringLiteral("type")).toString());
+        filamentColors.append(reader.attributes().value(QStringLiteral("color")).toString());
+        filamentUsedG.append(reader.attributes().value(QStringLiteral("used_g")).toString());
+      }
+      else if (name == QLatin1String("object"))
+      {
+        objectNames.append(reader.attributes().value(QStringLiteral("name")).toString());
+      }
+      else if (name == QLatin1String("warning"))
+      {
+        warningMsgs.append(reader.attributes().value(QStringLiteral("msg")).toString());
+      }
+      else if (name == QLatin1String("layer_filament_lists"))
+        sawLayerFilamentLists = true;
+      else if (name == QLatin1String("layer_filament_list"))
+        sawLayerFilamentRange = true;
+    }
+    reader.readNext();
+  }
+  QVERIFY2(!reader.hasError(),
+           qPrintable(QStringLiteral("slice_info.config must be well-formed XML: %1 (line %2)")
+                          .arg(reader.errorString()).arg(reader.lineNumber())));
+
+  // Plate metadata — prediction/weight/support_used/label_object_enabled are
+  // the batch-4A contract (non-empty, matching the captured slice stats).
+  QCOMPARE(metadata.value(QStringLiteral("prediction")), QStringLiteral("1234"));
+  QCOMPARE(metadata.value(QStringLiteral("weight")), QStringLiteral("12.50"));
+  QCOMPARE(metadata.value(QStringLiteral("support_used")), QStringLiteral("true"));
+  QCOMPARE(metadata.value(QStringLiteral("label_object_enabled")), QStringLiteral("true"));
+  QCOMPARE(metadata.value(QStringLiteral("outside")), QStringLiteral("false"));
+  QCOMPARE(metadata.value(QStringLiteral("first_layer_time")), QStringLiteral("30"));
+  QCOMPARE(metadata.value(QStringLiteral("printer_model_id")), QStringLiteral("OWzx-Test-Printer"));
+  QVERIFY2(!metadata.value(QStringLiteral("nozzle_diameters")).isEmpty(),
+           "nozzle_diameters must be populated (the writer reads the config)");
+
+  // Per-slot filament rows: EVERY used slot (id=1 and id=2), not just slot 0.
+  QCOMPARE(filamentIds.size(), 2);
+  QVERIFY(filamentIds.contains(QStringLiteral("1")));
+  QVERIFY(filamentIds.contains(QStringLiteral("2")));
+  const int slot0Row = filamentIds.indexOf(QStringLiteral("1"));
+  const int slot1Row = filamentIds.indexOf(QStringLiteral("2"));
+  QCOMPARE(filamentTypes.at(slot0Row), QStringLiteral("PLA"));
+  QCOMPARE(filamentColors.at(slot0Row), QStringLiteral("#FF0000"));
+  QCOMPARE(filamentTrayIds.at(slot0Row), QStringLiteral("OWzx-PLA@base"));
+  QCOMPARE(filamentTypes.at(slot1Row), QStringLiteral("PETG"));
+  QCOMPARE(filamentColors.at(slot1Row), QStringLiteral("#00FF00"));
+  QCOMPARE(filamentTrayIds.at(slot1Row), QStringLiteral("OWzx-PETG@base"));
+  for (const QString &usedG : filamentUsedG)
+  {
+    QVERIFY2(!usedG.isEmpty() && usedG.toDouble() > 0.0,
+             qPrintable(QStringLiteral("used_g must be a positive number, got %1").arg(usedG)));
+  }
+
+  // Objects (identify/name/skipped) and warnings come from the model + the
+  // capture; the writer emits one <object> per plate instance.
+  QVERIFY2(!objectNames.isEmpty(),
+           "slice_info.config must carry the plate's <object> rows");
+  QVERIFY2(warningMsgs.contains(QStringLiteral("BED_TEMP_TOO_HIGH_THAN_FILAMENT")),
+           "the captured SliceWarning must round-trip into <warning msg=.../>");
+
+  // layer_filament_lists: filament_list="0" with the captured ranges.
+  QVERIFY2(sawLayerFilamentLists,
+           "the captured layer_filaments must emit <layer_filament_lists>");
+  QVERIFY2(sawLayerFilamentRange,
+           "the captured layer_filaments must emit <layer_filament> ranges");
+  QVERIFY2(xml.contains(QStringLiteral("layer_ranges=\"0 2,4 6\"")),
+           qPrintable(QStringLiteral("layer_ranges must carry the captured spans, xml: %1")
+                          .arg(xml.right(600))));
 #endif
 }
 

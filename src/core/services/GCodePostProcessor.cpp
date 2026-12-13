@@ -1,0 +1,143 @@
+#include "GCodePostProcessor.h"
+
+#include <QFileInfo>
+#include <QProcess>
+#include <QRegularExpression>
+
+namespace OWzx
+{
+
+namespace
+{
+
+QString quotedGcodePath(const QString &path)
+{
+  // Upstream POSIX quoting (PostProcessor.cpp:205-212): single-quote the
+  // argument and escape embedded single quotes the POSIX way.
+  QString out = QStringLiteral("'");
+  for (const QChar ch : path)
+  {
+    if (ch == QLatin1Char('\''))
+      out += QStringLiteral("'\\''");
+    else
+      out += ch;
+  }
+  out += QLatin1Char('\'');
+  return out;
+}
+
+QString userShell()
+{
+  // Upstream run_script: $SHELL with the /bin/sh fallback
+  // (PostProcessor.cpp:196-202).
+  const QString shell = qEnvironmentVariable("SHELL");
+  return shell.isEmpty() ? QStringLiteral("/bin/sh") : shell;
+}
+
+} // namespace
+
+int GCodePostProcessor::runScript(const QString &script, const QString &gcodePath,
+                                  QString &stdErr, const QHash<QString, QString> &env)
+{
+  QProcess process;
+  // The upstream implementation mutates the process environment once per
+  // export; scoping the same variables to the child keeps concurrent export
+  // workers isolated while matching the values the script observes.
+  QProcessEnvironment processEnv = QProcessEnvironment::systemEnvironment();
+  for (auto it = env.constBegin(); it != env.constEnd(); ++it)
+    processEnv.insert(it.key(), it.value());
+  process.setProcessEnvironment(processEnv);
+  process.setProgram(userShell());
+  process.setArguments({QStringLiteral("-c"),
+                        script + QLatin1Char(' ') + quotedGcodePath(gcodePath)});
+  process.setProcessChannelMode(QProcess::SeparateChannels);
+  process.start();
+  if (!process.waitForStarted(10000))
+  {
+    stdErr = QStringLiteral("Failed to start the shell for the post-processing script");
+    return -1;
+  }
+  if (!process.waitForFinished(-1))
+  {
+    stdErr = QStringLiteral("Post-processing script timed out or the shell crashed");
+    process.kill();
+    process.waitForFinished(5000);
+    return -1;
+  }
+  stdErr = QString::fromLocal8Bit(process.readAllStandardError());
+  return process.exitCode();
+}
+
+GCodePostProcessOutcome GCodePostProcessor::runScripts(const QStringList &scripts,
+                                                       const QString &gcodePath,
+                                                       const QHash<QString, QString> &env,
+                                                       const QString &host,
+                                                       const QString &outputName)
+{
+  GCodePostProcessOutcome outcome;
+  if (gcodePath.isEmpty() || !QFileInfo::exists(gcodePath))
+  {
+    // Upstream: "Post-processor can't find exported G-code file"
+    // (PostProcessor.cpp:398-401).
+    outcome.error = QStringLiteral("Post-processor can't find exported G-code file");
+    return outcome;
+  }
+
+  // Split each configured value on CRLF and trim (upstream :425-430); empty
+  // entries are skipped so a config with blank lines stays a no-op.
+  QStringList flattened;
+  for (const QString &value : scripts)
+  {
+    const QStringList lines = value.split(QRegularExpression(QStringLiteral("\r\n|\n|\r")));
+    for (QString line : lines)
+    {
+      line = line.trimmed();
+      if (!line.isEmpty())
+        flattened.append(line);
+    }
+  }
+  if (flattened.isEmpty())
+  {
+    outcome.ok = true;  // nothing to run — caller keeps the plain export
+    return outcome;
+  }
+
+  QHash<QString, QString> scriptEnv = env;
+  scriptEnv.insert(QStringLiteral("SLIC3R_PP_HOST"), host);
+  scriptEnv.insert(QStringLiteral("SLIC3R_PP_OUTPUT_NAME"),
+                   outputName.isEmpty() ? gcodePath : outputName);
+
+  outcome.ranScripts = true;
+  for (const QString &script : flattened)
+  {
+    QString stdErr;
+    const int result = runScript(script, gcodePath, stdErr, scriptEnv);
+    if (result != 0)
+    {
+      // Upstream failure message shape (PostProcessor.cpp:437-447).
+      outcome.error = stdErr.isEmpty()
+          ? QStringLiteral("Post-processing script %1 on file %2 failed.\nError code: %3")
+                .arg(script, gcodePath, QString::number(result))
+          : QStringLiteral("Post-processing script %1 on file %2 failed.\nError code: %3\nOutput:\n%4")
+                .arg(script, gcodePath, QString::number(result), stdErr);
+      return outcome;
+    }
+    if (!QFileInfo::exists(gcodePath))
+    {
+      // The script renamed/deleted the file instead of editing it in place
+      // (upstream :449-465).
+      outcome.error =
+          QStringLiteral("Post-processing script %1 failed.\n\n"
+                         "The post-processing script is expected to change the G-code file %2 in place, but "
+                         "the G-code file was deleted and likely saved under a new name.\n"
+                         "Please adjust the post-processing script to change the G-code in place and consult "
+                         "the manual on how to optionally rename the post-processed G-code file.")
+              .arg(script, gcodePath);
+      return outcome;
+    }
+  }
+  outcome.ok = true;
+  return outcome;
+}
+
+} // namespace OWzx

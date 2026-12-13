@@ -3,8 +3,11 @@
 #include <libslic3r/GCode/GCodeProcessor.hpp>
 #include <libslic3r/Print.hpp>
 #include <libslic3r/PrintConfig.hpp>
+#include <libslic3r/GCode/ThumbnailData.hpp>
 
 #include "SliceArtifactExtractor.h"
+
+#include <QImage>
 
 #include <algorithm>
 #include <cmath>
@@ -325,6 +328,204 @@ SliceResultSummary SliceArtifactExtractor::extractResultSummary(
   out.flushWeightG = totalFlushMm3;
 
   return out;
+}
+
+Slic3r::ThumbnailData SliceArtifactExtractor::thumbnailDataFromImage(const QImage &source)
+{
+  Slic3r::ThumbnailData td;  // width=0/height=0/pixels empty (is_valid()==false)
+  if (source.isNull())
+    return td;
+  // RGBA8888 packs a tightly-packed stride of w*4 (no padding), matching the
+  // upstream ThumbnailData pixel layout (RGBA8 row-major, ThumbnailData.cpp).
+  const QImage rgba = source.convertToFormat(QImage::Format_RGBA8888);
+  const int w = rgba.width();
+  const int h = rgba.height();
+  if (w <= 0 || h <= 0)
+    return td;
+  td.width = static_cast<unsigned int>(w);
+  td.height = static_cast<unsigned int>(h);
+  td.pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+  for (int y = 0; y < h; ++y)
+  {
+    const uchar *src = rgba.constScanLine(y);
+    uchar *dst = td.pixels.data() + static_cast<size_t>(y) * w * 4;
+    std::memcpy(dst, src, static_cast<size_t>(w) * 4);
+  }
+  return td;
+}
+
+Slic3r::ThumbnailsList SliceArtifactExtractor::thumbnailsFromImage(
+    const QImage &source, const std::vector<Slic3r::Vec2d> &sizes)
+{
+  Slic3r::ThumbnailsList out;
+  if (source.isNull() || sizes.empty())
+    return out;
+  out.reserve(sizes.size());
+  for (const Slic3r::Vec2d &size : sizes)
+  {
+    const int w = int(std::lround(size.x()));
+    const int h = int(std::lround(size.y()));
+    if (w <= 0 || h <= 0)
+      continue;
+    // Qt::SmoothTransformation is the quality match for the upstream 3D-scene
+    // offscreen renders (no nearest-neighbor aliasing in the packed PNGs).
+    const QImage scaled = source.scaled(w, h, Qt::IgnoreAspectRatio,
+                                        Qt::SmoothTransformation);
+    out.push_back(thumbnailDataFromImage(scaled));
+  }
+  return out;
+}
+
+PlateSliceExportInfo SliceArtifactExtractor::extractSliceInfo(
+    const Slic3r::Print &print,
+    const Slic3r::GCodeProcessorResult &processorResult)
+{
+  PlateSliceExportInfo info;
+  info.valid = true;
+
+  // prediction: upstream PartPlate.cpp:8468-8470 — (int) modes[Normal].time.
+  info.predictionSeconds = double(processorResult.print_statistics.modes[0].time);
+  // weight: upstream PartPlate.cpp:8485-8489 — print_statistics.total_weight
+  // formatted "%.2f" by the writer side; fall back to the per-filament sum
+  // (previous-gcode loads never have a live Print total, mirror of the
+  // PrintEstimatedStatistics weight path).
+  const Slic3r::PrintStatistics &printStats = print.print_statistics();
+  info.weightGrams = printStats.total_weight;
+  info.firstLayerTimeSeconds = double(processorResult.initial_layer_time);
+  // support_used / label_object_enabled / toolpath_outside: upstream
+  // PartPlate.cpp:8472,8475,8490.
+  info.supportUsed = print.is_support_used();
+  info.labelObjectEnabled = processorResult.label_object_enabled;
+  info.toolpathOutside = processorResult.toolpath_outside;
+  info.printerModelId = QString::fromStdString(print.config().printer_model.value);
+
+  // Per-filament rows. Usage volumes come from
+  // print_statistics.total_volumes_per_extruder exactly like upstream
+  // PlateData::parse_filament_info (bbs_3mf.cpp:729); type/color/tray id are
+  // resolved from the print config like upstream Plater::export_3mf
+  // (Plater.cpp:20640-20655). used_m/used_g use the upstream koef/section-area
+  // math so the numbers match what other slicers write.
+  const auto &diameters = processorResult.filament_diameters;
+  const auto &densities = processorResult.filament_densities;
+  const std::vector<std::string> &filaTypes = print.config().filament_type.values;
+  const std::vector<std::string> &filaColors = print.config().filament_colour.values;
+  const Slic3r::ConfigOptionStrings *filaIds =
+      print.full_print_config().opt<Slic3r::ConfigOptionStrings>("filament_settings_id");
+  const Slic3r::ConfigOptionStrings *trayIds =
+      print.full_print_config().opt<Slic3r::ConfigOptionStrings>("filament_ids");
+
+  auto usedFilamentFromVolume = [&diameters, &densities](double volume, int extruderId) {
+    constexpr double koef = 0.001;
+    const double diam = (extruderId >= 0 && extruderId < int(diameters.size()))
+                            ? diameters[size_t(extruderId)] : 1.75;
+    const double dens = (extruderId >= 0 && extruderId < int(densities.size()))
+                            ? densities[size_t(extruderId)] : 1.24;
+    const double sectionArea = PI * (0.5 * diam) * (0.5 * diam);
+    const double usedM = sectionArea < EPSILON ? 0.0 : koef * volume / sectionArea;
+    const double usedG = volume * dens * koef;
+    return std::pair<double, double>{usedM, usedG};
+  };
+
+  for (const auto &it : processorResult.print_statistics.total_volumes_per_extruder)
+  {
+    SliceFilamentUsage usage;
+    usage.id = it.first;
+    const auto [usedM, usedG] = usedFilamentFromVolume(it.second, usage.id);
+    usage.usedM = usedM;
+    usage.usedG = usedG;
+
+    auto modelVolumeIt =
+        processorResult.print_statistics.model_volumes_per_extruder.find(it.first);
+    auto supportVolumeIt =
+        processorResult.print_statistics.support_volumes_per_extruder.find(it.first);
+    usage.usedForObject =
+        modelVolumeIt != processorResult.print_statistics.model_volumes_per_extruder.end()
+        && modelVolumeIt->second > EPSILON;
+    usage.usedForSupport =
+        supportVolumeIt != processorResult.print_statistics.support_volumes_per_extruder.end()
+        && supportVolumeIt->second > EPSILON;
+
+    const size_t slot = size_t(usage.id);
+    if (slot < filaTypes.size())
+      usage.type = QString::fromStdString(filaTypes[slot]);
+    if (usage.type.isEmpty())
+      usage.type = QStringLiteral("Unknown");
+    if (slot < filaColors.size() && !filaColors[slot].empty())
+      usage.color = QString::fromStdString(filaColors[slot]);
+    if (usage.color.isEmpty())
+      usage.color = QStringLiteral("#FFFFFF");
+    if (trayIds && slot < trayIds->values.size())
+      usage.filamentId = QString::fromStdString(trayIds->values[slot]);
+    else if (filaIds && slot < filaIds->values.size())
+      usage.filamentId = QString::fromStdString(filaIds->values[slot]);
+
+    info.filaments.append(usage);
+  }
+
+  // Weight fallback: a G-code loaded from a previous file carries the per-slot
+  // volumes but no Print statistics, so derive the total from the rows.
+  if (info.weightGrams <= 0.0)
+  {
+    for (const SliceFilamentUsage &usage : info.filaments)
+      info.weightGrams += usage.usedG;
+  }
+
+  for (const Slic3r::GCodeProcessorResult::SliceWarning &warning :
+       processorResult.warnings)
+  {
+    info.warnings.append(SliceExportWarning{
+        QString::fromStdString(warning.msg), warning.level,
+        QString::fromStdString(warning.error_code)});
+  }
+
+  // layer_filaments: filament sequence -> layer ranges. Sorted by first range
+  // start for byte-stable exports (upstream iterates the unordered_map).
+  using LayerFilaments =
+      std::unordered_map<std::vector<unsigned int>,
+                         std::vector<std::pair<int, int>>,
+                         Slic3r::GCodeProcessorResult::FilamentSequenceHash>;
+  const LayerFilaments &layerFilaments = processorResult.layer_filaments;
+  for (const auto &entry : layerFilaments)
+  {
+    QVector<int> sequence;
+    sequence.reserve(int(entry.first.size()));
+    for (unsigned int id : entry.first)
+      sequence.append(int(id));
+    QVector<QPair<int, int>> ranges;
+    ranges.reserve(int(entry.second.size()));
+    for (const auto &range : entry.second)
+      ranges.append({range.first, range.second});
+    info.layerFilaments.append({sequence, ranges});
+  }
+  std::sort(info.layerFilaments.begin(), info.layerFilaments.end(),
+            [](const auto &a, const auto &b) {
+              return a.first < b.first;
+            });
+
+  // post_process snapshot (batch 4A): the export worker may not touch the
+  // GUI-owned persistent Print, so carry the script list + the SLIC3R_* env
+  // the scripts observe (mirrors DynamicPrintConfig::setenv_, Config.cpp:811)
+  // out of the worker. Only captured when scripts are configured, so the
+  // common no-scripts export skips the config walk entirely.
+  const Slic3r::ConfigOptionStrings *postProcess =
+      print.full_print_config().opt<Slic3r::ConfigOptionStrings>("post_process");
+  if (postProcess && !postProcess->values.empty())
+  {
+    for (const std::string &line : postProcess->values)
+      info.postProcessScripts.append(QString::fromStdString(line));
+    for (const std::string &key : print.full_print_config().keys())
+    {
+      QString envName = QStringLiteral("SLIC3R_") + QString::fromStdString(key);
+      envName = envName.toUpper();
+      info.postProcessEnv.insert(
+          envName,
+          QString::fromStdString(print.full_print_config().opt_serialize(key)));
+    }
+    info.postProcessEnv.insert(QStringLiteral("SLIC3R_PP_HOST"),
+                               QStringLiteral("File"));
+  }
+
+  return info;
 }
 
 } // namespace OWzx

@@ -1,6 +1,7 @@
 ﻿#include "CliRunner.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
+#include "core/services/SliceArtifactExtractor.h"  // Batch 4A slice_info hand-off
 #include "core/services/PresetService.h"
 #include "core/util/PrintableArea.h" // owzx::flatPointCoordsString (XxY preset points)
 #include <QCommandLineParser>
@@ -765,10 +766,18 @@ int CliRunner::runExports(const QHash<int, QString> &slicedGcodes)
         const QString baseName = loadFiles_.isEmpty()
                                      ? QStringLiteral("output")
                                      : QFileInfo(loadFiles_.first()).completeBaseName();
+        // Batch 4A (slice_info): carry the slice-time capture so the CLI's
+        // .gcode.3mf archives carry the same slice_info.config metadata the
+        // GUI export writes (upstream CLI export path reads the same
+        // background-process slice results).
+        const QMap<int, OWzx::PlateSliceExportInfo> sliceInfoByPlate =
+            sliceService_ ? sliceService_->plateSliceInfos()
+                          : QMap<int, OWzx::PlateSliceExportInfo>{};
         for (auto it = slicedGcodes.constBegin(); it != slicedGcodes.constEnd(); ++it) {
             const QString dest = exportGcode3mfDir_ + QStringLiteral("/")
                                  + baseName + QStringLiteral("_plate%1.gcode.3mf").arg(it.key() + 1);
-            if (!projectService_->exportGcode3mf(it.key(), dest, it.value())) {
+            if (!projectService_->exportGcode3mf(it.key(), dest, it.value(),
+                                                 sliceInfoByPlate)) {
                 QTextStream err(stderr);
                 err << "Error: --export-gcode3mf failed for plate "
                     << (it.key() + 1) << "\n";

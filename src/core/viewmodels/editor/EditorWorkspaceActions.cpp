@@ -247,7 +247,13 @@ bool EditorViewModel::dispatchGcode3mfExport(int plateIndex, const QString &targ
       return false;
     }
   }
-  if (!projectService_->exportGcode3mfAsync(plateIndex, localPath, gcodeByPlate))
+  // Batch 4A (slice_info): the per-plate capture made in the slice worker
+  // feeds Metadata/slice_info.config (upstream store_to_3mf_structure reads
+  // the same slice-result stats at export time).
+  const QMap<int, OWzx::PlateSliceExportInfo> sliceInfoByPlate =
+      sliceService_->plateSliceInfos();
+  if (!projectService_->exportGcode3mfAsync(plateIndex, localPath, gcodeByPlate,
+                                            sliceInfoByPlate))
   {
     statusText_ = projectService_->lastError();
     emit stateChanged();

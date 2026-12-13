@@ -817,6 +817,12 @@ bool PreviewViewModel::applyPreviewPackage(
     const QString &overrideEstimatedTime)
 {
   ++previewPackageApplyCount_;
+  // Batch 4A (rail polish): the tick set before resetPreviewState clears it —
+  // the end-of-apply notify fires whenever the applied tick set differs (a
+  // plate switch from a ticked plate to a plain plate must clear the rail's
+  // tickMarks/layerRailBands bindings, which the old non-empty-only guard
+  // silently skipped).
+  const QList<OWzx::TickCode> ticksBefore = tickMarks_;
   resetPreviewState();
   if (!pkg)
     return false;
@@ -935,7 +941,11 @@ bool PreviewViewModel::applyPreviewPackage(
   if (!activeSourceIndex_ && !pkg->sourceGcodePath.isEmpty())
     startAsyncSourceIndex(pkg->sourceGcodePath, pkg->directMoveLineIndex);
 
-  if (!tickMarks_.isEmpty())
+  // Batch 4A (rail polish): emit whenever the tick set CHANGED, not only
+  // when it is non-empty. The old non-empty-only guard left a plate switch
+  // from a ticked plate to a plain plate without a notify -- the rail's
+  // tickMarks AND the layerRailBands band strip then showed stale segments.
+  if (tickMarks_ != ticksBefore || !tickMarks_.isEmpty())
     emit tickMarksChanged();
 
   return hasRenderablePreview_;
@@ -2750,6 +2760,106 @@ QVariantList PreviewViewModel::tickMarks() const
 }
 
 int PreviewViewModel::tickMarkCount() const { return tickMarks_.size(); }
+
+QVariantList PreviewViewModel::layerRailBands() const
+{
+  // Batch 4A (rail polish): upstream IMSlider::draw_colored_band
+  // (IMSlider.cpp:619-697) paints one color band per span on the vertical
+  // slider: the main band carries the active filament color, and each color
+  // tick recolors the span FROM its layer upward. The port collapses to the
+  // same data model the ColorPrint legend already uses: segments are
+  // [startLayer, endLayer] spans with the resolved color; the base span uses
+  // the first filament color (mode default extruder 0,
+  // IMSlider.cpp:659-661), every ToolChange/ColorChange tick starts a new
+  // segment with its target color.
+  QVariantList out;
+  const int lastLayer = layerCount_ - 1;
+  if (lastLayer < 0)
+    return out;
+
+  const QStringList extruderColors = configuredExtruderColors();
+  // IMSlider.cpp:659-661: default_color_idx = mode == MultiAsSingle ?
+  // max(m_only_extruder - 1, 0) : 0 — single-extruder/multi-as-single both
+  // resolve to the first (or only) filament color here.
+  QString baseColor = extruderColors.value(0, QStringLiteral("#C16D3D"));
+  if (baseColor.isEmpty())
+    baseColor = QStringLiteral("#C16D3D");
+
+  // Collect the color-driving ticks (ToolChange=3 / ColorChange=4, the two
+  // codes draw_colored_band / the ColorPrint legend act on), sorted by
+  // layer (tickMarks_ is maintained sorted).
+  struct BandTick
+  {
+    int layer;
+    QString color;
+  };
+  QVector<BandTick> bandTicks;
+  for (const auto &tc : tickMarks_)
+  {
+    if (tc.type != OWzx::TickType::ToolChange && tc.type != OWzx::TickType::ColorChange)
+      continue;
+    QString color = tc.color;
+    if (tc.type == OWzx::TickType::ToolChange)
+    {
+      // IMSlider.cpp:676-684: SingleExtruder uses the tick color;
+      // MultiAsSingle resolves the target extruder's filament color
+      // (get_color_for_tool_change_tick).
+      if (color.isEmpty())
+        color = extruderColors.value(std::max(tc.extruder - 1, 0), baseColor);
+      if (color.isEmpty())
+        color = baseColor;
+    }
+    if (color.isEmpty())
+      continue;
+    bandTicks.append({tc.tick, color});
+  }
+
+  int startLayer = 0;
+  for (const BandTick &tick : bandTicks)
+  {
+    const int clamped = std::clamp(tick.layer, 0, lastLayer);
+    if (clamped < startLayer)
+      continue;  // ticks beyond the current layer range are ignored
+    QVariantMap segment;
+    segment[QStringLiteral("startLayer")] = startLayer;
+    segment[QStringLiteral("endLayer")] = clamped - 1 < startLayer ? startLayer : clamped - 1;
+    // A tick at startLayer (or duplicate at the same layer) replaces the
+    // running span's color rather than adding a zero-height segment.
+    if (clamped == startLayer)
+    {
+      baseColor = tick.color;
+      continue;
+    }
+    segment[QStringLiteral("color")] = baseColor;
+    out.append(segment);
+    baseColor = tick.color;
+    startLayer = clamped;
+  }
+  QVariantMap tail;
+  tail[QStringLiteral("startLayer")] = startLayer;
+  tail[QStringLiteral("endLayer")] = lastLayer;
+  tail[QStringLiteral("color")] = baseColor;
+  out.append(tail);
+  return out;
+}
+
+QString PreviewViewModel::layerRailBadgeText(int layer, int units) const
+{
+  // Batch 4A (rail polish): the persistent handle callout — upstream renders
+  // "layer / Z" beside each handle (get_label ltHeightWithLayer,
+  // IMSlider.cpp:1773-1781); this badge carries the same two values as one
+  // compact line that survives without hover.
+  if (layer < 0 || layer >= layerCount_ || !activePackage_)
+    return QString();
+  const double zMm = double(layerZAt(layer));
+  if (units == 1)
+  {
+    // Imperial: Z in inches, 2 decimals (m_label_koef inch conversion,
+    // IMSlider inch mode).
+    return QStringLiteral("L%1 · %2 in").arg(layer + 1).arg(zMm / 25.4, 0, 'f', 2);
+  }
+  return QStringLiteral("L%1 · %2 mm").arg(layer + 1).arg(zMm, 0, 'f', 2);
+}
 
 void PreviewViewModel::addPauseAtLayer(int layer)
 {

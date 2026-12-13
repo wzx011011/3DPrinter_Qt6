@@ -1179,13 +1179,29 @@ private:
   // ── Phase 238 (PREV-02): preview tool-marker GPU state ──
   // (The ghost shell no longer owns a vertex buffer: O1 (TINT) draws the
   // model VB per batch with the ghost tint UBO -- see m_batchGhostTintUbo.)
+  // Batch 4A: the marker buffer holds the STATIC nozzle mesh built once at
+  // the scene origin (tip at (0,0,0), body along +Y) -- playback/scrub
+  // position updates NEVER touch it. The transform lives in
+  // m_nozzleUniformBuffer (NozzleBlock, vec4 offset) and is refreshed with a
+  // 16-byte updateDynamicBuffer whenever synchronize() sees the marker move;
+  // m_nozzleSrb binds the shared camera UBO (binding 0) + the nozzle UBO
+  // (binding 1) for the nozzle_marker.vert / model_lit.frag lit pipeline.
   std::unique_ptr<QRhiBuffer> m_toolMarkerBuffer;
+  std::unique_ptr<QRhiBuffer> m_nozzleNormalBuffer;
+  quint32 m_nozzleNormalBufferBytes = 0;
   quint32 m_toolMarkerBufferBytes = 0;
   quint32 m_toolMarkerVertexCount = 0;
   bool m_toolMarkerBufferUploaded = false;
+  std::unique_ptr<QRhiGraphicsPipeline> m_nozzlePipeline;
+  std::unique_ptr<QRhiShaderResourceBindings> m_nozzleSrb;
+  std::unique_ptr<QRhiBuffer> m_nozzleUniformBuffer;
+  quint32 m_nozzleUniformBufferBytes = 0;
+  bool m_nozzleOffsetDirty = true;
+  bool ensureNozzlePipeline();
   // Marker state mirrored from RhiViewport in synchronize() (PREV-02). The
-  // last* fields detect position changes so the small marker buffer is only
-  // rebuilt when the tool actually moves (playback) or toggles.
+  // last* fields detect position changes so the transform-only nozzle UBO
+  // write fires when the tool actually moves (playback) or toggles -- the
+  // static nozzle geometry is never rebuilt on a move.
   float m_markerX = 0.f;
   float m_markerY = 0.f;
   float m_markerZ = 0.f;

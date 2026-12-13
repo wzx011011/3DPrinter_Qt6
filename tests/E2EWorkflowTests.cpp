@@ -8,7 +8,9 @@
 // before rebuilding, otherwise the new slot silently does not execute.
 #include <QSignalSpy>
 #include <QCryptographicHash>
+#include <QBuffer>
 #include <QDir>
+#include <QImage>
 #include <QStorageInfo>
 #include <QDirIterator>
 #include <QFileInfo>
@@ -120,6 +122,10 @@ private slots:
   void test_slice_results_propagate_to_editor_vm();
   void test_export_gcode_to_path();
   void test_export_gcode_rejects_unsafe_targets();
+  // Batch 4A (gcode export parity): embedded plate thumbnails, filename_format
+  // placeholder resolution and post_process script execution on the exported file.
+  void test_gcode_export_embeds_thumbnails_and_filename_format();
+  void test_gcode_export_runs_post_process_scripts();
   void test_local_import_slice_preview_export_workflow();
   void test_preview_receives_gcode_data();
   void test_backend_switches_to_preview_after_slice();
@@ -553,6 +559,215 @@ void E2EWorkflowTests::test_export_gcode_to_path()
   QFile::remove(exportPath);
   if (QFileInfo::exists(srcPath))
     QFile::remove(srcPath);
+}
+
+// Batch 4A (gcode export parity): the exported G-code embeds the plate
+// thumbnail as `; thumbnail begin/end` base64 blocks when `thumbnails` is
+// configured (upstream GCode::_do_export drives ThumbnailsGeneratorCallback,
+// GCode.cpp:4380-4392 — the Qt slice worker backs that callback with the
+// plate's rendered thumbnail), and defaultExportGCodeFileName resolves the
+// upstream filename_format template (Print::output_filename,
+// Print.cpp:5651) instead of the hardcoded <project>.gcode.
+void E2EWorkflowTests::test_gcode_export_embeds_thumbnails_and_filename_format()
+{
+  ProjectService project;
+  SliceService slice(&project);
+
+  QVERIFY(project.loadFile(kStlPath));
+  QSignalSpy _loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(_loadSpy.isValid());
+  QTRY_VERIFY_WITH_TIMEOUT(_loadSpy.count() > 0, 10000);
+
+  applyMinimalPrinterConfig(slice, project);
+  ensureModelOnBed(project);
+
+  // Give the plate a real rendered thumbnail (the GUI normally captures it
+  // in-session; the base64 write path feeds the same PartPlate cache the
+  // slice job reads from).
+  {
+    QImage plate(64, 64, QImage::Format_RGBA8888);
+    plate.fill(QColor(30, 144, 255));
+    QByteArray png;
+    QBuffer buf(&png);
+    buf.open(QIODevice::WriteOnly);
+    QVERIFY(plate.save(&buf, "PNG"));
+    QVERIFY2(project.setPlateThumbnailFromBase64(
+                 0, QStringLiteral("data:image/png;base64,")
+                        + QString::fromLatin1(png.toBase64())),
+             "the plate thumbnail write path must accept a real PNG");
+    QVERIFY2(!project.plateThumbnailImage(0).isNull(),
+             "plateThumbnailImage must surface the captured thumbnail");
+  }
+
+  // thumbnails (engine thumbnail list) + filename_format (upstream template)
+  // ride the merged preset injection, exactly like the GUI preset merge.
+  QHash<QString, QVariant> cfg;
+  cfg.insert(QStringLiteral("printable_height"), 250.0);
+  cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+  cfg.insert(QStringLiteral("thumbnails"), QStringLiteral("64x64"));
+  cfg.insert(QStringLiteral("filename_format"),
+             QStringLiteral("{input_filename_base}_{layer_height}mm.gcode"));
+  slice.setMergedPresetConfig(cfg);
+
+  QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+  QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+  slice.startSlice(QStringLiteral("b4a_thumbnails"));
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 180000);
+  E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("b4a thumbnail slice"), finishedSpy, failedSpy);
+
+  // filename_format: {input_filename_base} = <project stem>,
+  // {layer_height} = the print config's real layer height.
+  const QString defaultName = slice.defaultExportGCodeFileName(0);
+  QVERIFY2(defaultName.contains(QStringLiteral("_0.2mm.gcode")),
+           qPrintable(QStringLiteral("filename_format must resolve placeholders, got: %1")
+                          .arg(defaultName)));
+  QVERIFY2(!defaultName.contains(QLatin1Char('{')),
+           "filename_format placeholders must all be expanded");
+
+  const QString exportPath =
+      QDir::tempPath() + QStringLiteral("/owzx_b4a_thumb_export.gcode");
+  QFile::remove(exportPath);
+  QSignalSpy exportOk(&slice, &SliceService::exportFinished);
+  QSignalSpy exportFail(&slice, &SliceService::exportFailed);
+  QVERIFY(slice.exportGCodeToPath(exportPath));
+  QTRY_VERIFY_WITH_TIMEOUT(exportOk.count() > 0 || exportFail.count() > 0, 30000);
+  QVERIFY2(exportOk.count() > 0,
+           qPrintable(exportFail.isEmpty()
+                          ? QStringLiteral("export must finish")
+                          : exportFail.last().at(0).toString()));
+  QVERIFY(QFileInfo::exists(exportPath));
+
+  // The exported file embeds the configured thumbnail block.
+  QFile exported(exportPath);
+  QVERIFY(exported.open(QIODevice::ReadOnly));
+  const QByteArray gcodeBytes = exported.readAll();
+  exported.close();
+  QVERIFY2(gcodeBytes.contains("; thumbnail begin"),
+           "the exported gcode must carry a `; thumbnail begin` block");
+  QVERIFY2(gcodeBytes.contains("; thumbnail end"),
+           "the exported gcode must close the thumbnail block");
+  QVERIFY2(gcodeBytes.contains("; POST_PROCESSED_MARKER") == false,
+           "no post-processing was configured for this export");
+
+  QFile::remove(exportPath);
+  if (QFileInfo::exists(slice.outputPath()))
+    QFile::remove(slice.outputPath());
+}
+
+// Batch 4A (post_process): the configured script runs on the exported G-code
+// (upstream BackgroundSlicingProcess::finalize_gcode) — a marker-appending
+// /bin/sh script must leave its line in the exported file, and a failing
+// script must fail the export (exportFailed) with nothing usable at the
+// destination.
+void E2EWorkflowTests::test_gcode_export_runs_post_process_scripts()
+{
+  ProjectService project;
+  SliceService slice(&project);
+
+  QVERIFY(project.loadFile(kStlPath));
+  QSignalSpy _loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(_loadSpy.isValid());
+  QTRY_VERIFY_WITH_TIMEOUT(_loadSpy.count() > 0, 10000);
+
+  applyMinimalPrinterConfig(slice, project);
+  ensureModelOnBed(project);
+
+  QTemporaryDir scriptDir;
+  QVERIFY(scriptDir.isValid());
+
+  // ── Success path: a script that appends a marker to the G-code in place ──
+  const QString markerScript = scriptDir.filePath(QStringLiteral("append_marker.sh"));
+  {
+    QFile script(markerScript);
+    QVERIFY(script.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    script.write("#!/bin/sh\nprintf '; POST_PROCESSED_MARKER\\n' >> \"$1\"\n");
+    script.close();
+    QFile::setPermissions(markerScript,
+                          QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                              | QFileDevice::ExeOwner
+                              | QFileDevice::ReadGroup | QFileDevice::ExeGroup
+                              | QFileDevice::ReadOther | QFileDevice::ExeOther);
+  }
+  QHash<QString, QVariant> cfg;
+  cfg.insert(QStringLiteral("printable_height"), 250.0);
+  cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+  cfg.insert(QStringLiteral("post_process"), QStringList{markerScript});
+  slice.setMergedPresetConfig(cfg);
+
+  QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+  QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+  slice.startSlice(QStringLiteral("b4a_post_process"));
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 180000);
+  E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("b4a post-process slice"), finishedSpy, failedSpy);
+
+  const QString exportPath =
+      QDir::tempPath() + QStringLiteral("/owzx_b4a_pp_export.gcode");
+  QFile::remove(exportPath);
+  QSignalSpy exportOk(&slice, &SliceService::exportFinished);
+  QSignalSpy exportFail(&slice, &SliceService::exportFailed);
+  QVERIFY(slice.exportGCodeToPath(exportPath));
+  QTRY_VERIFY_WITH_TIMEOUT(exportOk.count() > 0 || exportFail.count() > 0, 30000);
+  QVERIFY2(exportOk.count() > 0,
+           qPrintable(exportFail.isEmpty()
+                          ? QStringLiteral("post-processed export must finish")
+                          : exportFail.last().at(0).toString()));
+  QVERIFY(QFileInfo::exists(exportPath));
+
+  QFile exported(exportPath);
+  QVERIFY(exported.open(QIODevice::ReadOnly));
+  const QByteArray gcodeBytes = exported.readAll();
+  exported.close();
+  QVERIFY2(gcodeBytes.contains("; POST_PROCESSED_MARKER"),
+           "the post_process script must have appended its marker to the export");
+
+  // ── Failure path: a script exiting non-zero fails the export cleanly ──
+  const QString failingScript = scriptDir.filePath(QStringLiteral("failing.sh"));
+  {
+    QFile script(failingScript);
+    QVERIFY(script.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    script.write("#!/bin/sh\necho post-process boom >&2\nexit 3\n");
+    script.close();
+    QFile::setPermissions(failingScript,
+                          QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                              | QFileDevice::ExeOwner
+                              | QFileDevice::ReadGroup | QFileDevice::ExeGroup
+                              | QFileDevice::ReadOther | QFileDevice::ExeOther);
+  }
+  QHash<QString, QVariant> failingCfg;
+  failingCfg.insert(QStringLiteral("printable_height"), 250.0);
+  failingCfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+  failingCfg.insert(QStringLiteral("post_process"), QStringList{failingScript});
+  slice.setMergedPresetConfig(failingCfg);
+
+  // Re-slice so the new post_process capture rides the fresh slice info.
+  QSignalSpy finishedSpy2(&slice, &SliceService::sliceFinished);
+  QSignalSpy failedSpy2(&slice, &SliceService::sliceFailed);
+  slice.startSlice(QStringLiteral("b4a_post_process_fail"));
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy2.count() > 0 || failedSpy2.count() > 0, 180000);
+  E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("b4a failing-script slice"), finishedSpy2, failedSpy2);
+
+  const QString failExportPath =
+      QDir::tempPath() + QStringLiteral("/owzx_b4a_pp_fail_export.gcode");
+  QFile::remove(failExportPath);
+  QSignalSpy exportOk2(&slice, &SliceService::exportFinished);
+  QSignalSpy exportFail2(&slice, &SliceService::exportFailed);
+  QVERIFY(slice.exportGCodeToPath(failExportPath));
+  QTRY_VERIFY_WITH_TIMEOUT(exportOk2.count() > 0 || exportFail2.count() > 0, 30000);
+  QCOMPARE(exportOk2.count(), 0);
+  QVERIFY2(exportFail2.count() == 1,
+           qPrintable(QStringLiteral("a failing post_process script must fail the export: %1")
+                          .arg(exportFail2.isEmpty()
+                                   ? QStringLiteral("no failure emitted")
+                                   : exportFail2.last().at(0).toString())));
+  QVERIFY2(exportFail2.last().at(0).toString().contains(QStringLiteral("post-process boom")),
+           "the script's stderr must reach the export failure reason");
+  QVERIFY2(!QFileInfo::exists(failExportPath),
+           "a failed post-processing export must leave no file at the destination");
+
+  QFile::remove(exportPath);
+  QFile::remove(failExportPath);
+  if (QFileInfo::exists(slice.outputPath()))
+    QFile::remove(slice.outputPath());
 }
 
 void E2EWorkflowTests::test_export_gcode_rejects_unsafe_targets()

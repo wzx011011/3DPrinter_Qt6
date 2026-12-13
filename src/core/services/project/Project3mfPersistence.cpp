@@ -10,6 +10,7 @@
 
 #include "core/services/ProjectService.h"
 #include "core/services/project/ProjectServiceInternal.h"
+#include "core/services/SliceArtifactExtractor.h"  // Batch 4A slice_info fill
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/StepMeshPrompt.h"
 
@@ -171,10 +172,16 @@ void ProjectService::cancelLoad()
 // present in gcodeByPlate; a single index exports exactly that plate.
 // Mirrors upstream readiness: a plate contributes gcode only when its
 // sliced file exists (the engine then also emits plate_N.gcode.md5).
+// Batch 4A (slice_info): sliceInfoByPlate carries the per-plate slice
+// metadata captured in the slice worker (SliceService::plateSliceInfos);
+// it populates PlateData exactly like upstream PartPlateList::
+// store_to_3mf_structure (PartPlate.cpp:8466-8510) + Plater::export_3mf's
+// type/color fill (Plater.cpp:20640-20655) before store_bbs_3mf runs.
 bool ProjectService::prepareGcode3mfPayload(int plateIndex,
                             const QMap<int, QString> &gcodeByPlate, const QString &destPath,
                             const std::shared_ptr<std::atomic_bool> &cancel,
-                            std::shared_ptr<OWzx::ProjectInternal::ProjectSavePayload> &out, QString &error)
+                            std::shared_ptr<OWzx::ProjectInternal::ProjectSavePayload> &out, QString &error,
+                            const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate)
 {
   if (!model_)
   {
@@ -242,12 +249,81 @@ bool ProjectService::prepareGcode3mfPayload(int plateIndex,
       | static_cast<unsigned int>(Slic3r::SaveStrategy::WithGcode)
       | static_cast<unsigned int>(Slic3r::SaveStrategy::SkipModel));
   out->params.export_plate_idx = plateIndex;
+  // printer_model_id: upstream Plater::export_3mf takes the preset bundle's
+  // printer type (Plater.cpp:20644); CP-DIALECT: our printer_model config
+  // value already carries the CP model id, and it wins over the slice-time
+  // capture when the overlay was edited after slicing.
+  QString overlayPrinterModel;
+  if (const Slic3r::ConfigOption *opt = out->overlayConfig.option("printer_model"))
+    overlayPrinterModel = QString::fromStdString(opt->serialize());
   for (Slic3r::PlateData *pd : out->plateData)
   {
     if (!pd || !exportedPlates.contains(pd->plate_index))
       continue;
     pd->gcode_file = gcodeByPlate.value(pd->plate_index).toStdString();
     pd->is_sliced_valid = true;
+    // ── slice_info.config metadata (upstream store_to_3mf_structure) ──
+    const auto infoIt = sliceInfoByPlate.constFind(pd->plate_index);
+    if (infoIt != sliceInfoByPlate.constEnd() && infoIt->valid)
+    {
+      const OWzx::PlateSliceExportInfo &info = infoIt.value();
+      // prediction / weight / first_layer_time (upstream writes the plain
+      // numbers; the writer formats weight "%.2f" at the XML level through
+      // get_gcode_weight_str which returns the stored string, so the "%.2f"
+      // format here mirrors upstream PartPlate.cpp:8488).
+      pd->gcode_prediction = std::to_string(int(info.predictionSeconds));
+      pd->gcode_weight = QString::number(info.weightGrams, 'f', 2).toStdString();
+      pd->first_layer_time = std::to_string(int(info.firstLayerTimeSeconds));
+      pd->is_support_used = info.supportUsed;
+      pd->is_label_object_enabled = info.labelObjectEnabled;
+      pd->toolpath_outside = info.toolpathOutside;
+      pd->printer_model_id = (overlayPrinterModel.isEmpty()
+                                  ? info.printerModelId
+                                  : overlayPrinterModel)
+                                 .toStdString();
+      // <filament/> rows: every actually-used extruder slot (upstream
+      // parse_filament_info + Plater::export_3mf type/color fill).
+      pd->slice_filaments_info.clear();
+      pd->slice_filaments_info.reserve(size_t(info.filaments.size()));
+      for (const OWzx::SliceFilamentUsage &usage : info.filaments)
+      {
+        Slic3r::FilamentInfo fi;
+        fi.id = usage.id;
+        fi.type = usage.type.toStdString();
+        fi.color = usage.color.toStdString();
+        fi.filament_id = usage.filamentId.toStdString();
+        fi.used_m = float(usage.usedM);
+        fi.used_g = float(usage.usedG);
+        fi.used_for_object = usage.usedForObject;
+        fi.used_for_support = usage.usedForSupport;
+        pd->slice_filaments_info.push_back(std::move(fi));
+      }
+      // warnings (upstream parse_filament_info copies result->warnings).
+      pd->warnings.clear();
+      for (const OWzx::SliceExportWarning &warning : info.warnings)
+      {
+        Slic3r::GCodeProcessorResult::SliceWarning sw;
+        sw.msg = warning.msg.toStdString();
+        sw.level = warning.level;
+        sw.error_code = warning.errorCode.toStdString();
+        pd->warnings.push_back(std::move(sw));
+      }
+      // layer_filaments -> <layer_filament_lists/> (writer sorts nothing,
+      // we captured a stable order in the extractor).
+      pd->layer_filaments.clear();
+      for (const auto &entry : info.layerFilaments)
+      {
+        std::vector<unsigned int> sequence;
+        sequence.reserve(size_t(entry.first.size()));
+        for (int id : entry.first)
+          sequence.push_back(unsigned(id));
+        std::vector<std::pair<int, int>> ranges;
+        ranges.reserve(size_t(entry.second.size()));
+        for (const auto &range : entry.second)
+          ranges.emplace_back(range.first, range.second);
+        pd->layer_filaments.emplace(std::move(sequence), std::move(ranges));
+      }
+    }
   }
   if (cancel)
   {
@@ -260,14 +336,15 @@ bool ProjectService::prepareGcode3mfPayload(int plateIndex,
 }
 
 bool ProjectService::exportGcode3mf(int plateIndex, const QString &destPath,
-                                    const QString &gcodeSourcePath)
+                                    const QString &gcodeSourcePath,
+                                    const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate)
 {
   QMap<int, QString> byPlate;
   byPlate.insert(plateIndex, gcodeSourcePath);
   auto payload = std::make_shared<ProjectSavePayload>();
   QString error;
   if (!prepareGcode3mfPayload(plateIndex, byPlate, destPath,
-                              nullptr, payload, error))
+                              nullptr, payload, error, sliceInfoByPlate))
   {
     lastError_ = error;
     return false;
@@ -297,7 +374,8 @@ bool ProjectService::exportGcode3mf(int plateIndex, const QString &destPath,
 }
 
 bool ProjectService::exportGcode3mfAsync(int plateIndex, const QString &destPath,
-                                         const QMap<int, QString> &gcodeByPlate)
+                                         const QMap<int, QString> &gcodeByPlate,
+                                         const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate)
 {
   if (m_exportingGcode3mf || m_exportingProject3mf)
   {
@@ -308,7 +386,7 @@ bool ProjectService::exportGcode3mfAsync(int plateIndex, const QString &destPath
   auto cancel = std::make_shared<std::atomic_bool>(false);
   QString error;
   if (!prepareGcode3mfPayload(plateIndex, gcodeByPlate, destPath,
-                              cancel, payload, error))
+                              cancel, payload, error, sliceInfoByPlate))
   {
     lastError_ = error;
     return false;

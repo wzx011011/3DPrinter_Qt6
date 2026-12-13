@@ -10,6 +10,7 @@
 
 #include "core/services/AppSettingsService.h"
 #include "core/services/GCodeExportService.h"
+#include "core/services/GCodePostProcessor.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceArtifactExtractor.h"
 #include "core/services/SliceConfigBuilder.h"
@@ -21,6 +22,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QMutexLocker>
@@ -65,6 +67,12 @@ struct SlicePlateJobInput
   QString loadCachedDataDir;  // AU-slicedata: per-job cache root (empty=off)
   OWzx::PreviewPackOptions packOptions;
   bool buildPreviewPackage = true;
+  // Batch 4A (gcode thumbnails): the plate's rendered thumbnail captured on
+  // the GUI thread at job-build time. The engine's ThumbnailsGeneratorCallback
+  // runs on this worker thread and must not touch GUI-owned PartPlate state,
+  // so the implicitly-shared copy rides into the job (upstream passes a
+  // render callback into export_gcode, BackgroundSlicingProcess.cpp:289-290).
+  QImage plateThumbnail;
   quint64 generation = 0;
 };
 
@@ -95,6 +103,7 @@ struct SlicePlateJobOutput
   bool reusedPersistentPrint = false;
   std::shared_ptr<Slic3r::GCodeProcessorResult> processorResult;
   std::shared_ptr<OWzx::PreviewRenderPackage> previewPackage;
+  std::shared_ptr<const OWzx::PlateSliceExportInfo> sliceInfo;
   quint64 generation = 0;
 };
 
@@ -340,7 +349,22 @@ SlicePlateJobOutput executePlateSliceJob(
                                  .arg(job.targetResultKey >= 0 ? job.targetResultKey : 0)
                                  .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss_zzz")));
     const QString targetPath = QDir(job.appDir).filePath(fileName);
-    const std::string generated = print.export_gcode(targetPath.toStdString(), processorResult.get());
+    // Batch 4A (gcode thumbnails): the callback backs the engine's thumbnail
+    // writer with the plate's rendered thumbnail. The engine drives the whole
+    // pipeline itself: it parses `thumbnails` from the resolved config
+    // (GCode.cpp _do_export -> make_and_check_thumbnail_list), requests each
+    // configured WxH through this callback, compresses (PNG/JPG/QOI/BTT/ColPic)
+    // and writes the `; thumbnail begin/end` blocks + base64 payload. A null
+    // thumbnail (never captured) yields invalid ThumbnailData entries the
+    // engine skips, so the export degrades to the pre-4A no-thumbnail shape.
+    const Slic3r::ThumbnailsGeneratorCallback thumbnailCb =
+        [plateThumb = job.plateThumbnail](const Slic3r::ThumbnailsParams &params) {
+          if (plateThumb.isNull())
+            return Slic3r::ThumbnailsList{};
+          return OWzx::SliceArtifactExtractor::thumbnailsFromImage(
+              plateThumb, params.sizes);
+        };
+    const std::string generated = print.export_gcode(targetPath.toStdString(), processorResult.get(), thumbnailCb);
     out.outputPath = QString::fromStdString(generated);
 
     const OWzx::SliceResultSummary summary =
@@ -356,6 +380,13 @@ SlicePlateJobOutput executePlateSliceJob(
     out.totalToolchanges = summary.totalToolchanges;
     out.perExtruderLengthMm = summary.perExtruderLengthMm;
     out.perExtruderWeightG = summary.perExtruderWeightG;
+    // Batch 4A (slice_info): capture the slice_info.config payload while both
+    // Print and GCodeProcessorResult are alive in the worker (upstream
+    // PartPlateList::store_to_3mf_structure reads the same pair at export
+    // time; here the export happens after the worker is gone, so the capture
+    // must ride out with the result).
+    out.sliceInfo = std::make_shared<const OWzx::PlateSliceExportInfo>(
+        OWzx::SliceArtifactExtractor::extractSliceInfo(print, *processorResult));
     const int targetPlateIndex = job.targetPlateIndex;
     out.artifacts.wipeTower =
         OWzx::SliceArtifactExtractor::extractWipeTowerGeometry(print, targetPlateIndex);
@@ -913,6 +944,11 @@ void SliceService::startSlice(const QString &projectName)
   jobPtr->loadCachedDataDir = loadCachedDataDirSnapshot;
   jobPtr->packOptions = packOptionsSnapshot;
   jobPtr->buildPreviewPackage = buildPreviewPackage;
+  // Batch 4A (gcode thumbnails): GUI-thread capture of the plate's rendered
+  // thumbnail for the engine's ThumbnailsGeneratorCallback (worker thread
+  // reads the implicitly-shared copy only).
+  if (projectService_ && targetPlateIndex >= 0)
+    jobPtr->plateThumbnail = projectService_->plateThumbnailImage(targetPlateIndex);
   jobPtr->generation = generation;
 
   QPromise<SliceOutcome> outcomePromise;
@@ -1070,6 +1106,7 @@ void SliceService::startSlice(const QString &projectName)
                 pr.perExtruderWeightG = out.perExtruderWeightG;
                 pr.source = int(ResultSource::ModelSlice);
                 pr.artifacts = artifacts;
+                pr.sliceInfo = out.sliceInfo;
                 receiver->storePlateResultForKey(out.targetResultKey, pr);
                 const int currentPlateIndex = receiver->plateIndexForResultKey(out.targetResultKey);
                 if (currentPlateIndex >= 0)
@@ -1296,6 +1333,7 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
         QString estimatedTimeLabel;
         std::shared_ptr<Slic3r::GCodeProcessorResult> processorResult;
         std::shared_ptr<OWzx::PreviewRenderPackage> previewPackage;
+        std::shared_ptr<const OWzx::PlateSliceExportInfo> previousSliceInfo;
         Slic3r::Print *registeredPrint = nullptr;
 
         try
@@ -1313,6 +1351,14 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
           print.export_gcode_from_previous_file(localPath.toStdString(), processorResult.get());
           estimatedTimeLabel = OWzx::SliceArtifactExtractor::formatDurationLabel(
               processorResult->print_statistics.modes[0].time);
+          // Batch 4A (slice_info): the loaded G-code carries its own per-slot
+          // statistics (filament_diameters/densities + total_volumes_per_extruder),
+          // so the slice_info capture works from the processor result alone (the
+          // throwaway Print has no Print::process statistics). Must run before
+          // processorResult is released into the preview package below.
+          if (!processorResult->moves.empty())
+            previousSliceInfo = std::make_shared<const OWzx::PlateSliceExportInfo>(
+                OWzx::SliceArtifactExtractor::extractSliceInfo(print, *processorResult));
           if (buildPreviewPackage && processorResult && !processorResult->moves.empty())
           {
             previewPackage = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(
@@ -1343,7 +1389,7 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
             receiver,
             [receiver, cancelFlag, localPath, errorText, estimatedTimeLabel,
              targetPlateIndex, targetResultKey, targetPlateLabel, previousMeta,
-             processorResult, previewPackage, generation]() {
+             processorResult, previewPackage, previousSliceInfo, generation]() {
               if (!receiver)
                 return;
 
@@ -1428,6 +1474,7 @@ bool SliceService::loadGCodeFromPrevious(const QString &gcodeFilePath)
                 pr.source = int(ResultSource::PreviousGCode);
                 if (previousMeta.outputPath == localPath)
                   pr.artifacts = previousMeta.artifacts;
+                pr.sliceInfo = previousSliceInfo;
                 receiver->storePlateResultForKey(targetResultKey, pr);
                 const int currentPlateIndex = receiver->plateIndexForResultKey(targetResultKey);
                 if (currentPlateIndex >= 0)
@@ -1592,6 +1639,10 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
     job.calibFreqEndY = calibSnapshot.freqEndY;
     job.calibShaperType = calibSnapshot.shaperType;
     job.loadCachedDataDir = loadCachedDataDirSnapshot;
+    // Batch 4A (gcode thumbnails): GUI-thread capture for the engine's
+    // ThumbnailsGeneratorCallback (see the single-slice job build).
+    if (projectService_)
+      job.plateThumbnail = projectService_->plateThumbnailImage(plateIndex);
 
     if (projectService_) {
       job.plateGeometrySignature = projectService_->plateGeometrySignature(plateIndex);
@@ -1797,6 +1848,7 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
                       pr.source = int(ResultSource::ModelSlice);
                       pr.artifacts = std::make_shared<const PlateSliceArtifacts>(
                           std::move(out.artifacts));
+                      pr.sliceInfo = out.sliceInfo;
                       receiver->storePlateResultForKey(out.targetResultKey, pr);
                       const int liveIdx = receiver->plateIndexForResultKey(out.targetResultKey);
                       if (liveIdx >= 0) {
@@ -1889,7 +1941,11 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
 
 bool SliceService::exportGCodeToPath(const QString &targetPath)
 {
-  return exportSourceToPath(outputPath_, targetPath, defaultExportGCodeFileName(resultPlateIndex_));
+  std::shared_ptr<const OWzx::PlateSliceExportInfo> sliceInfo;
+  if (const PlateSliceResult *result = resultForPlateIndex(resultPlateIndex_))
+    sliceInfo = result->sliceInfo;
+  return exportSourceToPath(outputPath_, targetPath, defaultExportGCodeFileName(resultPlateIndex_),
+                            std::move(sliceInfo));
 }
 
 QString SliceService::defaultExportGCodeFileName(int plateIndex) const
@@ -1923,6 +1979,58 @@ QString SliceService::defaultExportGCodeFileName(int plateIndex) const
     baseName += QStringLiteral("_%1").arg(plateLabel);
   }
 
+  // Batch 4A (filename_format): resolve the upstream filename_format template
+  // through the sliced plate's own Print (Print::output_filename,
+  // Print.cpp:5651 — the exact entry point upstream BackgroundSlicingProcess::
+  // output_filepath_for_project drives for the export dialog's default name,
+  // BackgroundSlicingProcess.cpp:213-219). The print statistics placeholders
+  // ({print_time}, {total_cost}, ...) come from the Print itself, so the
+  // template the user configured actually shapes the exported name. The
+  // multi-plate suffix rides inside input_filename_base (the format's
+  // {input_filename_base} keeps today's per-plate naming). Graceful fallback:
+  // no sliced Print (mock result / previous-G-code / nothing sliced yet) or a
+  // template parse failure (PlaceholderParserError) keeps the plain
+  // "<base>.gcode" name.
+  if (resolvedPlate >= 0)
+  {
+    const int resultKey = resultKeyForPlateIndex(resolvedPlate);
+    const auto slotIt = persistentSlices_.find(resultKey);
+    if (slotIt != persistentSlices_.end() && slotIt->second && slotIt->second->print)
+    {
+      try
+      {
+        const std::string resolved =
+            slotIt->second->print->output_filename(baseName.toStdString());
+        const QString resolvedName = QString::fromStdString(resolved);
+        if (!resolvedName.trimmed().isEmpty())
+        {
+          // Sanitize illegal path characters in the stem (the format is user
+          // input; upstream lets the OS reject, the task contract cleans it).
+          QFileInfo resolvedInfo(resolvedName);
+          QString dir = resolvedInfo.dir().path();
+          QString stem = resolvedInfo.completeBaseName();
+          const QString suffix = resolvedInfo.suffix();
+          stem = OWzx::GCodeExportService::sanitizeFileStem(stem);
+          QString out = stem;
+          if (!suffix.isEmpty())
+            out += QLatin1Char('.') + suffix;
+          else
+            out = OWzx::GCodeExportService::ensureGcodeSuffix(out);
+          if (!dir.isEmpty() && dir != QLatin1String("."))
+            out = dir + QLatin1Char('/') + out;
+          return out;
+        }
+      }
+      catch (const std::exception &)
+      {
+        // PlaceholderParserError / runtime_error — keep the plain default.
+      }
+      catch (...)
+      {
+      }
+    }
+  }
+
   return OWzx::GCodeExportService::ensureGcodeSuffix(baseName);
 }
 
@@ -1936,7 +2044,8 @@ bool SliceService::exportPlateGCodeToPath(int plateIndex, const QString &targetP
     emit exportFailed(statusLabel_);
     return false;
   }
-  return exportSourceToPath(result->outputPath, targetPath, defaultExportGCodeFileName(plateIndex));
+  return exportSourceToPath(result->outputPath, targetPath, defaultExportGCodeFileName(plateIndex),
+                            result->sliceInfo);
 }
 
 bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, const QString &baseName)
@@ -2019,6 +2128,14 @@ bool SliceService::exportAllPlateGCodeToDirectory(const QString &directoryPath, 
     job.sourceAbs = it->outputPath;
     job.targetAbs = dir.filePath(
         OWzx::GCodeExportService::ensureGcodeSuffix(QStringLiteral("%1_plate%2").arg(stem).arg(plateIndex + 1)));
+    // Batch 4A (post_process): per-plate scripts + SLIC3R_* env ride the job
+    // so the batch worker runs them on each exported copy (upstream
+    // finalize_gcode per exported file).
+    if (it->sliceInfo)
+    {
+      job.postProcessScripts = it->sliceInfo->postProcessScripts;
+      job.postProcessEnv = it->sliceInfo->postProcessEnv;
+    }
     indexedJobs.append({plateIndex, job});
   }
 
@@ -2153,7 +2270,8 @@ void SliceService::setExportStatus(State state, int progress, const QString &lab
   emit sliceStateChanged();
 }
 
-bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &targetPath, const QString &displayName)
+bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &targetPath, const QString &displayName,
+                                      std::shared_ptr<const OWzx::PlateSliceExportInfo> sliceInfo)
 {
   const auto failExport = [this, &sourcePath, &targetPath](const QString &reason) {
     if (!slicing_ && !exportActive_)
@@ -2187,7 +2305,8 @@ bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &
   setExportStatus(State::Exporting, 0, QObject::tr("Exporting G-code"));
   emit exportStarted(statusLabel_);
 
-  exportCopyFuture_ = QtConcurrent::run([receiver, cancelFlag, sourceAbs, targetAbs, displayName, totalBytes, generation]() {
+  exportCopyFuture_ = QtConcurrent::run([receiver, cancelFlag, sourceAbs, targetAbs, displayName, totalBytes, generation,
+                                         sliceInfo]() {
     const auto onProgress = [receiver](int percent) {
       if (!receiver)
         return;
@@ -2206,7 +2325,29 @@ bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &
     if (!receiver)
       return;
 
-    QMetaObject::invokeMethod(receiver, [receiver, outcome, sourceAbs, targetAbs, displayName, generation]() {
+    // Batch 4A (post_process): upstream finalize_gcode runs the configured
+    // scripts on the G-code copy BEFORE the export finishes
+    // (BackgroundSlicingProcess.cpp:871) and reports script failures as an
+    // export error with nothing usable at the destination. Our target file IS
+    // the copy (make_copy semantics), so the scripts edit it in place and a
+    // failure removes it before reporting. Runs on this QtConcurrent worker —
+    // never the GUI thread.
+    OWzx::GCodePostProcessOutcome postProcess;
+    if (outcome.ok && sliceInfo && !sliceInfo->postProcessScripts.isEmpty())
+    {
+      QMetaObject::invokeMethod(receiver, [receiver]() {
+        if (receiver)
+        {
+          receiver->statusLabel_ = QObject::tr("Running post-processing scripts");
+          emit receiver->progressUpdated(receiver->progress_, receiver->statusLabel_);
+        }
+      }, Qt::QueuedConnection);
+      postProcess = OWzx::GCodePostProcessor::runScripts(sliceInfo->postProcessScripts,
+                                                         outcome.finalPath,
+                                                         sliceInfo->postProcessEnv);
+    }
+
+    QMetaObject::invokeMethod(receiver, [receiver, outcome, postProcess, sourceAbs, targetAbs, displayName, generation]() {
       if (!receiver || receiver->exportGeneration_ != generation)
         return;
 
@@ -2226,6 +2367,21 @@ bool SliceService::exportSourceToPath(const QString &sourcePath, const QString &
         receiver->setExportStatus(State::Completed, receiver->progress_, outcome.error);
         OWzx::GCodeExportService::logExportFailure(QStringLiteral("single"), sourceAbs, targetAbs, outcome.error);
         emit receiver->exportFailed(receiver->statusLabel_);
+        return;
+      }
+
+      // Batch 4A (post_process): a failing script leaves nothing usable at
+      // the destination (upstream ExportError path). Remove the half-processed
+      // copy and surface the script's message.
+      if (!postProcess.ok && postProcess.ranScripts)
+      {
+        QFile::remove(outcome.finalPath);
+        const QString reason = postProcess.error.isEmpty()
+            ? QObject::tr("Post-processing script failed")
+            : postProcess.error;
+        receiver->setExportStatus(State::Completed, receiver->progress_, reason);
+        OWzx::GCodeExportService::logExportFailure(QStringLiteral("single"), sourceAbs, targetAbs, reason);
+        emit receiver->exportFailed(reason);
         return;
       }
 
@@ -2301,6 +2457,29 @@ int SliceService::plateResultSource(int plateIndex) const
 {
   const PlateSliceResult *result = resultForPlateIndex(plateIndex);
   return result ? result->source : int(ResultSource::None);
+}
+
+std::shared_ptr<const OWzx::PlateSliceExportInfo> SliceService::plateSliceInfo(
+    int plateIndex) const
+{
+  const PlateSliceResult *result = resultForPlateIndex(plateIndex);
+  return result ? result->sliceInfo : nullptr;
+}
+
+QMap<int, OWzx::PlateSliceExportInfo> SliceService::plateSliceInfos() const
+{
+  QMap<int, OWzx::PlateSliceExportInfo> out;
+  for (auto it = plateResults_.constBegin(); it != plateResults_.constEnd(); ++it)
+  {
+    if (!it->sliceInfo)
+      continue;
+    // plateResults_ is keyed by the stable result key; remap to the export
+    // path's plate index (gcodeByPlate / exportedPlates are plate-indexed).
+    const int plateIndex = plateIndexForResultKey(it.key());
+    if (plateIndex >= 0)
+      out.insert(plateIndex, *it->sliceInfo);
+  }
+  return out;
 }
 
 bool SliceService::activatePlateResult(int plateIndex)

@@ -5,6 +5,7 @@
 #include "core/services/ProjectService.h"
 #include "core/services/StepMeshPrompt.h"
 #include "core/services/SliceService.h"
+#include "core/services/SliceArtifactExtractor.h"  // Batch 4A slice_info hand-off
 #include "core/services/UndoRedoManager.h"
 #include "core/services/UndoCommands.h"
 #include "core/services/project/ArrangeJob.h"  // AU-1: arrange snapshot/compute types

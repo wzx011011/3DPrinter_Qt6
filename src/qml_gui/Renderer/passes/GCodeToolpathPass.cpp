@@ -833,45 +833,153 @@ bool RhiViewportRenderer::ensurePreviewLitPipeline()
   return true;
 }
 
-// Phase 238 (PREV-02): tool marker -- the stylized-arrow nozzle at the
-// current sequential-view position (upstream GCodeViewer::SequentialView::
-// Marker::render GCodeViewer.cpp:306-330; geometry from Marker::init
-// stilized_arrow(16, 1.5, 3.0, 0.8, 3.0) :285-292, white 0.5 alpha, flipped
-// so the tip touches the position :295-299). Position/visibility come from
-// the RhiViewport markerX/Y/Z/showMarker properties (driven by
-// PreviewViewModel::updateToolPositionData during playback); the G-code
-// (x,y,z) convention maps to scene (x,z,y) like the preview segments.
+// Phase 238 (PREV-02) + batch 4A: tool marker -- the realistic hotend
+// silhouette at the current sequential-view position (upstream
+// GCodeViewer::SequentialView::Marker::render GCodeViewer.cpp:306-330).
+// Position/visibility come from the RhiViewport markerX/Y/Z/showMarker
+// properties (driven by PreviewViewModel::updateToolPositionData during
+// playback); the G-code (x,y,z) convention maps to scene (x,z,y) like the
+// preview segments (AXES-ROT). TRANSFORM-ONLY update contract: the static
+// nozzle mesh (GizmoGeometry::buildNozzleMarkerVertices, built once at the
+// origin) uploads exactly once per device; every playback tick / scrub only
+// writes the 16-byte NozzleBlock offset UBO -- zero CPU vertex rebuilds and
+// zero static-buffer uploads on move.
 bool RhiViewportRenderer::uploadToolMarkerBuffer(QRhiResourceUpdateBatch *updates)
 {
   if (updates == nullptr || rhi() == nullptr)
     return false;
-  if (m_toolMarkerBufferUploaded)
-    return true;
   if (!m_showMarker)
   {
-    // Hidden: record as uploaded so the rebuild waits for the next real
-    // position/visibility change (synchronize clears the flag).
-    m_toolMarkerBufferUploaded = true;
+    // Hidden: nothing to draw this pass. The static mesh uploads once when
+    // the marker becomes visible again (synchronize re-arms the channel).
     m_toolMarkerVertexCount = 0;
     return true;
   }
 
-  const QVector<GizmoVertex> marker =
-      GizmoGeometry::buildToolMarkerVertices(
-          // marker props carry gcode (x, y=depth, z=up); scene = (x, z, -y)
-          // -- AXES-ROT rotation mapping.
-          QVector3D(m_markerX, m_markerZ, -m_markerY));
-  if (marker.isEmpty())
+  if (!m_toolMarkerBufferUploaded)
+  {
+    // ONE static upload of the origin-built nozzle mesh (vertex + parallel
+    // lit normals). Never re-runs on a position change -- only after a
+    // device/scene resource rebuild clears the flag.
+    QVector<GizmoVertex> verts;
+    QVector<float> normals;
+    GizmoGeometry::buildNozzleMarkerVertices(verts, normals);
+    if (verts.isEmpty())
+      return false;
+    const quint32 vertexBytes = quint32(verts.size()) * sizeof(GizmoVertex);
+    const quint32 normalBytes = quint32(normals.size()) * sizeof(float);
+    if (!ensureBuffer(m_toolMarkerBuffer, vertexBytes, m_toolMarkerBufferBytes,
+                      QRhiBuffer::VertexBuffer))
+      return false;
+    if (!ensureBuffer(m_nozzleNormalBuffer, normalBytes, m_nozzleNormalBufferBytes,
+                      QRhiBuffer::VertexBuffer))
+      return false;
+    updates->uploadStaticBuffer(m_toolMarkerBuffer.get(), 0, vertexBytes,
+                                verts.constData());
+    updates->uploadStaticBuffer(m_nozzleNormalBuffer.get(), 0, normalBytes,
+                                normals.constData());
+    m_toolMarkerVertexCount = quint32(verts.size());
+    m_toolMarkerBufferUploaded = true;
+  }
+
+  // Transform-only move: refresh the NozzleBlock offset when synchronize()
+  // saw a position change. marker props carry gcode (x, y=depth, z=up);
+  // scene = (x, z, -y) -- AXES-ROT rotation mapping.
+  if (m_nozzleOffsetDirty)
+  {
+    if (!ensureDynamicBuffer(m_nozzleUniformBuffer, 256, m_nozzleUniformBufferBytes,
+                             QRhiBuffer::UniformBuffer))
+      return false;
+    const float offset[4] = {m_markerX, m_markerZ, -m_markerY, 0.f};
+    updates->updateDynamicBuffer(m_nozzleUniformBuffer.get(), 0, sizeof(offset),
+                                 offset);
+    m_nozzleOffsetDirty = false;
+  }
+  return true;
+}
+
+// Batch 4A: lit pipeline for the nozzle mesh (nozzle_marker.vert +
+// model_lit.frag). Translucent blend / depth-test-on / depth-write-off so
+// the toolpath stays visible under the marker, matching the translucent
+// fill pipeline settings the old marker drew through.
+bool RhiViewportRenderer::ensureNozzlePipeline()
+{
+  if (m_nozzlePipeline && m_nozzleSrb)
+    return true;
+  if (m_pipelineFailed || rhi() == nullptr || renderTarget() == nullptr
+      || m_cameraUniformBuffer == nullptr)
     return false;
 
-  const quint32 byteSize = quint32(marker.size()) * sizeof(GizmoVertex);
-  if (!ensureBuffer(m_toolMarkerBuffer, byteSize, m_toolMarkerBufferBytes,
-                    QRhiBuffer::VertexBuffer))
+  const QShader vertexShader = loadShader(
+      QStringLiteral(":/rhi_viewport/shaders/nozzle_marker.vert.qsb"));
+  const QShader fragmentShader = loadShader(
+      QStringLiteral(":/rhi_viewport/shaders/model_lit.frag.qsb"));
+  if (!vertexShader.isValid() || !fragmentShader.isValid())
     return false;
-  updates->uploadStaticBuffer(m_toolMarkerBuffer.get(), 0, byteSize,
-                              marker.constData());
-  m_toolMarkerVertexCount = quint32(marker.size());
-  m_toolMarkerBufferUploaded = true;
+
+  if (!m_nozzleUniformBuffer
+      && !ensureDynamicBuffer(m_nozzleUniformBuffer, 256, m_nozzleUniformBufferBytes,
+                              QRhiBuffer::UniformBuffer))
+    return false;
+
+  if (!m_nozzleSrb)
+  {
+    // Binding 0 = shared camera UBO (both stages, like model_lit); binding 1
+    // = the per-frame NozzleBlock offset (vertex stage only).
+    m_nozzleSrb.reset(rhi()->newShaderResourceBindings());
+    m_nozzleSrb->setBindings({
+        QRhiShaderResourceBinding::uniformBuffer(
+            0,
+            QRhiShaderResourceBinding::VertexStage
+                | QRhiShaderResourceBinding::FragmentStage,
+            m_cameraUniformBuffer.get()),
+        QRhiShaderResourceBinding::uniformBuffer(
+            1, QRhiShaderResourceBinding::VertexStage, m_nozzleUniformBuffer.get()),
+    });
+    if (!m_nozzleSrb->create()) {
+      m_nozzleSrb.reset();
+      return false;
+    }
+  }
+
+  QRhiVertexInputLayout inputLayout;
+  inputLayout.setBindings({
+      QRhiVertexInputBinding(sizeof(Vertex)),          // pos3 + color4
+      QRhiVertexInputBinding(3 * sizeof(float)),       // normal3 (parallel)
+  });
+  inputLayout.setAttributes({
+      QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, offsetof(Vertex, x)),
+      QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float4, offsetof(Vertex, r)),
+      QRhiVertexInputAttribute(1, 2, QRhiVertexInputAttribute::Float3, 0),
+  });
+
+  m_renderPassDescriptor = renderTarget()->renderPassDescriptor();
+  m_nozzlePipeline.reset(rhi()->newGraphicsPipeline());
+  m_nozzlePipeline->setSampleCount(renderTarget()->sampleCount());
+  m_nozzlePipeline->setTopology(QRhiGraphicsPipeline::Triangles);
+  m_nozzlePipeline->setShaderStages({
+      QRhiShaderStage(QRhiShaderStage::Vertex, vertexShader),
+      QRhiShaderStage(QRhiShaderStage::Fragment, fragmentShader),
+  });
+  m_nozzlePipeline->setShaderResourceBindings(m_nozzleSrb.get());
+  m_nozzlePipeline->setVertexInputLayout(inputLayout);
+  m_nozzlePipeline->setRenderPassDescriptor(m_renderPassDescriptor);
+  // Translucent marker semantics (matches m_translucentFillPipeline):
+  // depth test keeps the marker behind nearer toolpath beads, depth writes
+  // stay off so it never occludes later draws, blending carries alpha 0.55.
+  m_nozzlePipeline->setDepthTest(true);
+  m_nozzlePipeline->setDepthWrite(false);
+  QRhiGraphicsPipeline::TargetBlend blend;
+  blend.enable = true;
+  blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
+  blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+  blend.srcAlpha = QRhiGraphicsPipeline::One;
+  blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+  m_nozzlePipeline->setTargetBlends({blend});
+  if (!m_nozzlePipeline->create()) {
+    m_nozzlePipeline.reset();
+    return false;
+  }
   return true;
 }
 
@@ -1260,11 +1368,19 @@ public:
         cb->draw(m_renderer.m_previewCapVertexCount);
       }
 
-      if (m_renderer.m_showMarker && m_renderer.m_toolMarkerBuffer
-          && m_renderer.m_toolMarkerVertexCount > 0) {
-        m_renderer.setPipeline(cb, m_renderer.m_translucentFillPipeline.get(), m_renderer.m_srb.get());
-        const QRhiCommandBuffer::VertexInput markerBinding(m_renderer.m_toolMarkerBuffer.get(), 0);
-        cb->setVertexInput(0, 1, &markerBinding);
+      if (m_renderer.m_showMarker && m_renderer.m_toolMarkerBufferUploaded
+          && m_renderer.m_toolMarkerVertexCount > 0
+          && m_renderer.ensureNozzlePipeline()) {
+        // Batch 4A: the lit nozzle draws through its own SRB (camera UBO +
+        // NozzleBlock offset) -- the position lives in the UBO, not in the
+        // vertex data, so this draw never rebuilds or re-uploads geometry.
+        m_renderer.setPipeline(cb, m_renderer.m_nozzlePipeline.get(),
+                               m_renderer.m_nozzleSrb.get());
+        const QRhiCommandBuffer::VertexInput nozzleBindings[2] = {
+            QRhiCommandBuffer::VertexInput(m_renderer.m_toolMarkerBuffer.get(), 0),
+            QRhiCommandBuffer::VertexInput(m_renderer.m_nozzleNormalBuffer.get(), 0),
+        };
+        cb->setVertexInput(0, 2, nozzleBindings);
         cb->draw(m_renderer.m_toolMarkerVertexCount);
       }
 
@@ -1343,11 +1459,18 @@ public:
       cb->draw(m_renderer.m_previewCapVertexCount);
     }
 
-    if (m_renderer.m_showMarker && m_renderer.m_toolMarkerBuffer
-        && m_renderer.m_toolMarkerVertexCount > 0) {
-      m_renderer.setPipeline(cb, m_renderer.m_translucentFillPipeline.get());
-      const QRhiCommandBuffer::VertexInput markerBinding(m_renderer.m_toolMarkerBuffer.get(), 0);
-      cb->setVertexInput(0, 1, &markerBinding);
+    if (m_renderer.m_showMarker && m_renderer.m_toolMarkerBufferUploaded
+        && m_renderer.m_toolMarkerVertexCount > 0
+        && m_renderer.ensureNozzlePipeline()) {
+      // Batch 4A: non-instanced fallback path — same transform-only nozzle
+      // draw as the instanced path above.
+      m_renderer.setPipeline(cb, m_renderer.m_nozzlePipeline.get(),
+                             m_renderer.m_nozzleSrb.get());
+      const QRhiCommandBuffer::VertexInput nozzleBindings[2] = {
+          QRhiCommandBuffer::VertexInput(m_renderer.m_toolMarkerBuffer.get(), 0),
+          QRhiCommandBuffer::VertexInput(m_renderer.m_nozzleNormalBuffer.get(), 0),
+      };
+      cb->setVertexInput(0, 2, nozzleBindings);
       cb->draw(m_renderer.m_toolMarkerVertexCount);
     }
 

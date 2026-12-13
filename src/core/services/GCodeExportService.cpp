@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QObject>
 #include <QSaveFile>
+#include "core/services/GCodePostProcessor.h"
 #include "core/util/LocalPath.h"
 
 namespace OWzx
@@ -232,6 +233,25 @@ GCodeBatchExportOutcome GCodeExportService::copyPlateBatchChunked(
       batch.failureSource = job.sourceAbs;
       batch.failureTarget = job.targetAbs;
       break;
+    }
+    // Batch 4A (post_process): the plate's scripts run on the exported copy
+    // (upstream finalize_gcode). A failure removes this plate's file and
+    // stops the batch — later plates are not exported (same deterministic
+    // partial-artifact contract as the copy failures above).
+    if (!job.postProcessScripts.isEmpty())
+    {
+      const GCodePostProcessOutcome postProcess = GCodePostProcessor::runScripts(
+          job.postProcessScripts, outcome.finalPath, job.postProcessEnv);
+      if (!postProcess.ok && postProcess.ranScripts)
+      {
+        QFile::remove(outcome.finalPath);
+        batch.failureReason = postProcess.error.isEmpty()
+            ? QObject::tr("Post-processing script failed")
+            : postProcess.error;
+        batch.failureSource = job.sourceAbs;
+        batch.failureTarget = job.targetAbs;
+        break;
+      }
     }
     batch.exportedPaths.append(outcome.finalPath);
     ++doneJobs;

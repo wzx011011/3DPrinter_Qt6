@@ -633,7 +633,12 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_lastMarkerX = m_markerX;
     m_lastMarkerY = m_markerY;
     m_lastMarkerZ = m_markerZ;
-    m_toolMarkerBufferUploaded = false;
+    // Batch 4A (transform-only nozzle): a move re-arms ONLY the 16-byte
+    // NozzleBlock offset UBO write. The static nozzle mesh uploads once per
+    // device and is never rebuilt on playback ticks -- the old code cleared
+    // m_toolMarkerBufferUploaded here, which rebuilt vertices +
+    // uploadStaticBuffer every 24ms of playback.
+    m_nozzleOffsetDirty = true;
     m_prepareScene.markDirty(PrepareSceneData::DirtyToolMarker);
   }
 

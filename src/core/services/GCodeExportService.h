@@ -25,6 +25,11 @@ struct GCodePlateExportJob
 {
   QString sourceAbs;
   QString targetAbs;
+  // Batch 4A (post_process): the plate's slice-captured script list + SLIC3R_*
+  // env (upstream finalize_gcode runs the configured scripts per exported
+  // file). Empty = no post-processing for this plate.
+  QStringList postProcessScripts;
+  QHash<QString, QString> postProcessEnv;
 };
 
 struct GCodeBatchExportOutcome

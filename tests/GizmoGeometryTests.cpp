@@ -97,6 +97,11 @@ private slots:
   // Paint overlay state colors + Circle/HeightRange cursors (Batch 2B)
   void testPaintStateColorMmuUsesExtruderColorsFor1And2();
   void testBrushCircleAndHeightRangeBandGeometry();
+
+  // Batch 4A: sequential-view nozzle toolhead (static origin mesh +
+  // transform-only move contract).
+  void testNozzleMarkerOriginAnchoredMesh();
+  void testNozzleMarkerOutwardNormals();
 };
 
 void GizmoGeometryTests::initTestCase()
@@ -797,6 +802,100 @@ void GizmoGeometryTests::testBrushCircleAndHeightRangeBandGeometry()
   }
   QVERIFY(approx(minY, 5.f));
   QVERIFY(approx(maxY, 8.f));
+}
+
+// ===========================================================================
+// Batch 4A: nozzle toolhead mesh (GizmoGeometry::buildNozzleMarkerVertices)
+// ===========================================================================
+
+void GizmoGeometryTests::testNozzleMarkerOriginAnchoredMesh()
+{
+  QVector<GizmoVertex> verts;
+  QVector<float> normals;
+  GizmoGeometry::buildNozzleMarkerVertices(verts, normals);
+
+  QVERIFY2(verts.size() > 0, "the nozzle mesh must not be empty");
+  QCOMPARE(normals.size(), verts.size() * 3);
+
+  // Tip touches the origin (0,0,0): the lowest vertex sits at y == 0 and at
+  // the axis (x=z=0 -- the cone apex), and the mesh extends UPWARD (+Y body).
+  float minY = FLT_MAX;
+  float maxY = -FLT_MAX;
+  double sumX = 0.0;
+  double sumZ = 0.0;
+  int tipCount = 0;
+  for (const GizmoVertex &v : verts)
+  {
+    minY = std::min(minY, v.y);
+    maxY = std::max(maxY, v.y);
+    sumX += double(v.x);
+    sumZ += double(v.z);
+    if (std::abs(v.y) < 1e-5f && std::abs(v.x) < 1e-5f && std::abs(v.z) < 1e-5f)
+      ++tipCount;
+  }
+  QVERIFY2(std::abs(minY) < 1e-5f,
+           qPrintable(QString::asprintf("the nozzle tip must touch y == 0, got %f",
+                                        double(minY))));
+  QVERIFY2(tipCount > 0,
+           "the cone apex must sit exactly at the origin (0,0,0)");
+  QVERIFY2(maxY > 4.f,
+           qPrintable(QString::asprintf("the nozzle body must extend upward (+Y), maxY=%f",
+                                        double(maxY))));
+  // Position-independent build: the mesh is centered on the Y axis, so a
+  // transform-only offset is the ONLY way it reaches the toolhead position
+  // (no baked-in position -- the builder takes no position argument).
+  const double meanX = sumX / double(verts.size());
+  const double meanZ = sumZ / double(verts.size());
+  QVERIFY2(std::abs(meanX) < 1e-3,
+           qPrintable(QString::asprintf("mesh must be X-centered at origin, meanX=%f", meanX)));
+  QVERIFY2(std::abs(meanZ) < 1e-3,
+           qPrintable(QString::asprintf("mesh must be Z-centered at origin, meanZ=%f", meanZ)));
+}
+
+void GizmoGeometryTests::testNozzleMarkerOutwardNormals()
+{
+  QVector<GizmoVertex> verts;
+  QVector<float> normals;
+  GizmoGeometry::buildNozzleMarkerVertices(verts, normals);
+  QVERIFY(verts.size() > 0);
+
+  // For every triangle: the supplied per-vertex normals must be unit length
+  // AND agree with the geometric normal from the CCW winding
+  // (dot > 0 = pointing outward). This locks the "shades cleanly with the
+  // lit pipeline" contract: no flipped-face shading artifacts.
+  for (int i = 0; i + 2 < verts.size(); i += 3)
+  {
+    const GizmoVertex &a = verts.at(i);
+    const GizmoVertex &b = verts.at(i + 1);
+    const GizmoVertex &c = verts.at(i + 2);
+    const float e1[3] = {b.x - a.x, b.y - a.y, b.z - a.z};
+    const float e2[3] = {c.x - a.x, c.y - a.y, c.z - a.z};
+    const float gn[3] = {
+        e1[1] * e2[2] - e1[2] * e2[1],
+        e1[2] * e2[0] - e1[0] * e2[2],
+        e1[0] * e2[1] - e1[1] * e2[0],
+    };
+    const float gnLen = std::sqrt(gn[0] * gn[0] + gn[1] * gn[1] + gn[2] * gn[2]);
+    QVERIFY2(gnLen > 1e-8f,
+             qPrintable(QString::asprintf("degenerate triangle at vertex %d", i)));
+    for (int k = 0; k < 3; ++k)
+    {
+      const int idx = (i + k) * 3;
+      const float nx = normals.at(idx);
+      const float ny = normals.at(idx + 1);
+      const float nz = normals.at(idx + 2);
+      const float nLen = std::sqrt(nx * nx + ny * ny + nz * nz);
+      QVERIFY2(std::abs(nLen - 1.f) < 1e-4f,
+               qPrintable(QString::asprintf(
+                   "normal at vertex %d must be unit length, len=%f",
+                   i + k, double(nLen))));
+      const float dot = (nx * gn[0] + ny * gn[1] + nz * gn[2]) / gnLen;
+      QVERIFY2(dot > 0.f,
+               qPrintable(QString::asprintf(
+                   "normal at vertex %d must point outward (dot=%f) -- flipped face",
+                   i + k, double(dot))));
+    }
+  }
 }
 
 QTEST_MAIN(GizmoGeometryTests)

@@ -45,6 +45,12 @@ namespace OWzx::ProjectInternal
 struct ProjectSavePayload;
 }  // namespace OWzx::ProjectInternal
 
+// Batch 4A (slice_info): the .gcode.3mf export signatures pass the per-plate
+// slice capture by value in a QMap — Q_INVOKABLE metatype registration needs
+// the complete type, so the extractor header comes in (no include cycle: it
+// pulls SliceService.h, which only forward-declares ProjectService).
+#include "core/services/SliceArtifactExtractor.h"
+
 // Phase 112 (MEASURE-01): indexed_triangle_set lives at GLOBAL scope in
 // libslic3r (forward-declared before `namespace Slic3r` at Measure.hpp:9 and
 // used as a public value member of TriangleMesh at TriangleMesh.hpp:158). It
@@ -1198,6 +1204,11 @@ public:
   // Replaces the removed mock QPainter fallback so non-current plates display
   // their saved/reloaded thumbnail instead of a fake.
   Q_INVOKABLE QString plateThumbnailBase64(int plateIndex) const;
+  /// Batch 4A (gcode thumbnails): the cached PartPlate::thumbnail() QImage
+  /// (implicit-share copy; null when never captured). Captured on the GUI
+  /// thread at slice-job build time so the slice worker can satisfy the
+  /// engine's ThumbnailsGeneratorCallback from the existing render.
+  QImage plateThumbnailImage(int plateIndex) const;
   /// Phase 156 (CLOS-03): runtime thumbnail WRITE path. Decodes the base64
   /// PNG (with or without the `data:image/png;base64,` prefix) into a QImage
   /// and routes it into PartPlate::setThumbnail for the given plate. This is
@@ -1316,8 +1327,12 @@ public:
   /// "Metadata/plate_%1%.gcode", bbs_3mf.hpp:22). gcodeSourcePath is the
   /// sliced .gcode file produced by SliceService. Returns false on any
   /// writer failure (lastError_ carries the reason).
+  /// Batch 4A (slice_info): sliceInfoByPlate (SliceService::plateSliceInfos)
+  /// feeds Metadata/slice_info.config; callers without a capture export the
+  /// pre-existing shape (empty stats, no <filament/> rows).
   Q_INVOKABLE bool exportGcode3mf(int plateIndex, const QString &destPath,
-                                  const QString &gcodeSourcePath);
+                                  const QString &gcodeSourcePath,
+                                  const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate = {});
   /// AU-gcode3mf: async sliced-file archive (upstream Plater::export_gcode_3mf
   /// with PLATE_ALL_IDX=-2 for all plates). plateIndex>=0 exports that plate;
   /// -2 exports every export-ready plate present in gcodeByPlate. The write
@@ -1326,7 +1341,8 @@ public:
   /// so failures/cancel never corrupt an existing dest file. Completion
   /// arrives via gcode3mfExportFinished.
   Q_INVOKABLE bool exportGcode3mfAsync(int plateIndex, const QString &destPath,
-                                       const QMap<int, QString> &gcodeByPlate);
+                                       const QMap<int, QString> &gcodeByPlate,
+                                       const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate = {});
 private:
   bool loadImportModels(const QStringList &filePaths, bool failFast,
                         QList<Slic3r::Model> &outModels, QStringList &outLoadedPaths,
@@ -1336,7 +1352,8 @@ private:
   bool prepareGcode3mfPayload(int plateIndex, const QMap<int, QString> &gcodeByPlate,
                               const QString &destPath,
                               const std::shared_ptr<std::atomic_bool> &cancel,
-                              std::shared_ptr<OWzx::ProjectInternal::ProjectSavePayload> &outPayload, QString &error);
+                              std::shared_ptr<OWzx::ProjectInternal::ProjectSavePayload> &outPayload, QString &error,
+                              const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate = {});
 public:
   Q_INVOKABLE void cancelGcode3mfExport();
   /// AU-gcode3mf follow-up: ordinary project 3MF pure export (upstream

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <QColor>
 #include <QMatrix4x4>
 
@@ -994,4 +995,170 @@ GizmoGeometry::buildToolMarkerVertices(const QVector3D &position)
     verts.append(t0);
   }
   return verts;
+}
+
+// ===========================================================================
+// buildNozzleMarkerVertices (batch 4A)
+//
+// The realistic hotend silhouette that replaces the crude arrow marker. ONE
+// static mesh at the scene origin (tip at (0,0,0), body along +Y) — the
+// renderer moves it per frame through a model-offset UBO, never by
+// rebuilding vertices. See the header comment for the part stack and the
+// transform-only contract. All triangles face outward (CCW seen from
+// outside) so the lit pipeline shades both sides correctly.
+// ===========================================================================
+void GizmoGeometry::buildNozzleMarkerVertices(QVector<GizmoVertex> &outVertices,
+                                              QVector<float> &outNormals)
+{
+  outVertices.clear();
+  outNormals.clear();
+
+  // ── Part table (bottom -> top). Radius pair + Y span + color. ──────────
+  // Brass: molten-brass nozzle tone; steel: brushed throat; nut: darker
+  // steel; block: matte heater block (with the classic dark-silicone look).
+  struct Part
+  {
+    float y0;
+    float y1;
+    float r0;
+    float r1;
+    int sides;         // 0 = box (heater block), else N-sided prism
+    float color[4];
+    int caps;          // bit 1 = bottom disc, bit 2 = top disc
+  };
+  constexpr float kAlpha = 0.55f;  // upstream marker blend (Marker::render)
+  const Part parts[] = {
+      // conical nozzle tip (brass); top disc closes the flange under the nut
+      {0.0f, 2.2f, 0.0f, 1.4f, 24, {0.855f, 0.647f, 0.125f, kAlpha}, 2},
+      // throat cylinder (steel)
+      {2.2f, 4.2f, 1.0f, 1.0f, 20, {0.545f, 0.565f, 0.605f, kAlpha}, 0},
+      // hex clamping nut (dark steel); bottom disc hides the throat junction
+      {4.2f, 6.4f, 2.2f, 2.2f, 6, {0.290f, 0.306f, 0.342f, kAlpha}, 3},
+      // heater block (box, matte dark)
+      {6.4f, 8.4f, 2.5f, 2.0f, 0, {0.165f, 0.176f, 0.196f, kAlpha}, 0},
+  };
+
+  auto pushTri = [&outVertices, &outNormals](const float p0[3], const float n0[3],
+                                             const float p1[3], const float n1[3],
+                                             const float p2[3], const float n2[3],
+                                             const float color[4]) {
+    const float *positions[3] = {p0, p1, p2};
+    const float *normals[3] = {n0, n1, n2};
+    for (int k = 0; k < 3; ++k)
+    {
+      outVertices.append(GizmoVertex{positions[k][0], positions[k][1], positions[k][2],
+                                     color[0], color[1], color[2], color[3]});
+      outNormals.append(normals[k][0]);
+      outNormals.append(normals[k][1]);
+      outNormals.append(normals[k][2]);
+    }
+  };
+
+  auto ringPoint = [](float radius, float angle, float y, float out[3]) {
+    out[0] = radius * std::cos(angle);
+    out[1] = y;
+    out[2] = radius * std::sin(angle);
+  };
+
+  for (const Part &part : parts)
+  {
+    if (part.sides > 0)
+    {
+      const float twoPi = 2.f * float(M_PI);
+      // Side surface: prism/cylinder frustum. For the cone (r0=0) the bottom
+      // "ring" degenerates to the tip point and the normal tilts with the
+      // slant. Winding verified against the outward normal via cross(b-a,
+      // c-a): bottom(a0) -> top(a0) -> top(a1) and bottom(a0) -> top(a1) ->
+      // bottom(a1) (the perimeter runs bottom(a0) -> top(a0) -> top(a1) ->
+      // bottom(a1), NOT the angle-first order).
+      for (int i = 0; i < part.sides; ++i)
+      {
+        const float a0 = twoPi * float(i) / float(part.sides);
+        const float a1 = twoPi * float(i + 1) / float(part.sides);
+        float p00[3], p01[3], p10[3], p11[3];
+        ringPoint(part.r0, a0, part.y0, p00);
+        ringPoint(part.r0, a1, part.y0, p01);
+        ringPoint(part.r1, a0, part.y1, p10);
+        ringPoint(part.r1, a1, part.y1, p11);
+
+        const bool cone = part.r0 <= 0.f;
+        // Outward normal of a cone frustum side: radial component scaled by
+        // the slant drop, plus the vertical slope component.
+        float n0[3], n1[3];
+        if (cone)
+        {
+          const float height = part.y1 - part.y0;
+          const float slope = part.r1 / height;
+          const float invLen = 1.f / std::sqrt(1.f + slope * slope);
+          const float mid = 0.5f * (a0 + a1);
+          n0[0] = std::cos(mid) * invLen;
+          n0[1] = -slope * invLen;
+          n0[2] = std::sin(mid) * invLen;
+          std::memcpy(n1, n0, sizeof(float) * 3);
+        }
+        else
+        {
+          // Flat-sided prism (hex nut): face normal bisects the two ring
+          // angles; cylinders approximate the same with per-vertex radial.
+          const float mid = 0.5f * (a0 + a1);
+          n0[0] = std::cos(mid);
+          n0[1] = 0.f;
+          n0[2] = std::sin(mid);
+          std::memcpy(n1, n0, sizeof(float) * 3);
+        }
+
+        pushTri(p00, n0, p10, n0, p11, n1, part.color);
+        // The cone's bottom ring degenerates to the apex — the second quad
+        // triangle would duplicate it (zero-area), so only the frustum emits
+        // the closing triangle.
+        if (!cone)
+          pushTri(p00, n0, p11, n1, p01, n1, part.color);
+
+        if (part.caps & 1)
+        {
+          // Bottom disc (normal -Y): (center, q_i, q_{i+1}) is CCW seen from
+          // below (verified: cross points -Y).
+          const float nDown[3] = {0.f, -1.f, 0.f};
+          const float center[3] = {0.f, part.y0, 0.f};
+          pushTri(center, nDown, p00, nDown, p01, nDown, part.color);
+        }
+        if (part.caps & 2)
+        {
+          // Top disc (normal +Y): (center, q_{i+1}, q_i) is CCW seen from
+          // above (verified: cross points +Y).
+          const float nUp[3] = {0.f, 1.f, 0.f};
+          const float center[3] = {0.f, part.y1, 0.f};
+          pushTri(center, nUp, p11, nUp, p10, nUp, part.color);
+        }
+      }
+    }
+    else
+    {
+      // Heater block: axis-aligned box (half extents from r0 = X/Z, r1 = Y).
+      const float hx = part.r0;   // X half extent
+      const float hz = part.r1;   // Z half extent
+      const float y0 = part.y0;
+      const float y1 = part.y1;
+      const float corners[8][3] = {
+          {-hx, y0, -hz}, {+hx, y0, -hz}, {+hx, y0, +hz}, {-hx, y0, +hz},
+          {-hx, y1, -hz}, {+hx, y1, -hz}, {+hx, y1, +hz}, {-hx, y1, +hz},
+      };
+      auto face = [&](int a, int b, int c, int d, const float n[3]) {
+        pushTri(corners[a], n, corners[b], n, corners[c], n, part.color);
+        pushTri(corners[a], n, corners[c], n, corners[d], n, part.color);
+      };
+      // Outward faces (bottom cap sits on the nut; the nut's top disc closes
+      // that junction, so only the +Y cap is emitted).
+      const float nZm[3] = {0.f, 0.f, -1.f};
+      const float nZp[3] = {0.f, 0.f, +1.f};
+      const float nXm[3] = {-1.f, 0.f, 0.f};
+      const float nXp[3] = {+1.f, 0.f, 0.f};
+      const float nUp[3] = {0.f, 1.f, 0.f};
+      face(1, 0, 4, 5, nZm);  // -Z
+      face(3, 2, 6, 7, nZp);  // +Z
+      face(0, 3, 7, 4, nXm);  // -X
+      face(2, 1, 5, 6, nXp);  // +X
+      face(4, 7, 6, 5, nUp);  // +Y
+    }
+  }
 }

@@ -124,6 +124,10 @@ private slots:
   void test_batch3b_per_extruder_density_and_explicit_zero_price();
   void test_batch3b_stealth_mode_switches_time_datasets();
   void test_batch3b_color_change_tick_round_trip();
+  // Batch 4A: vertical-rail color bands (layerRailBands) + the persistent
+  // handle badge text (layerRailBadgeText, mm/in).
+  void test_batch4a_layer_rail_color_bands_split_on_color_change();
+  void test_batch4a_layer_rail_badge_text_mm_and_inch();
 
 private:
   QString fixturePath() const;
@@ -2655,6 +2659,105 @@ void PreviewParserTests::test_batch3b_color_change_tick_round_trip()
 }
 
 QTEST_MAIN(PreviewParserTests)
+
+// ===========================================================================
+// Batch 4A: layer-rail color bands + persistent handle badge
+// ===========================================================================
+
+// Adding a ColorChange tick at layer K splits the vertical rail's band model
+// into two color segments with distinct colors and accurate [startLayer,
+// endLayer] spans (upstream IMSlider::draw_colored_band semantics: the tick's
+// color applies FROM its layer upward, the base span keeps the active
+// filament color). The ticks here arrive the way a real external G-code
+// delivers them: parsed `;COLOR_CHANGE` markers.
+void PreviewParserTests::test_batch4a_layer_rail_color_bands_split_on_color_change()
+{
+  // 4 layers; the ColorChange marker lands a tick at layer 2.
+  const auto tmp = writeTempGcode(QStringLiteral(
+      "T0\nG28\n;LAYER_COUNT:4\n"
+      ";LAYER:0\n;TYPE:Outer wall\nG1 X10 Y10 Z0.2 F3000\n"
+      "G1 X20 Y10 E1 F1800\n"
+      ";LAYER:1\nG1 X30 Y10 Z0.4 F3000\n"
+      "G1 X40 Y10 E1.5 F1800\n"
+      ";LAYER:2\n;COLOR_CHANGE,1,#FF00FF\nG1 X50 Y10 Z0.6 F3000\n"
+      "G1 X60 Y10 E2 F1800\n"
+      ";LAYER:3\nG1 X70 Y10 Z0.8 F3000\n"
+      "G1 X80 Y10 E2.5 F1800\n"));
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY2(preview.loadGCodeForPreview(tmp.path), "banded gcode should parse");
+  QCOMPARE(preview.layerCount(), 4);
+  QCOMPARE(preview.colorChangeCount(), 1);
+  const QVariantList ticks = preview.tickMarks();
+  QCOMPARE(ticks.size(), 1);
+  QCOMPARE(ticks.first().toMap().value(QStringLiteral("tick")).toInt(), 2);
+  QCOMPARE(ticks.first().toMap().value(QStringLiteral("color")).toString(),
+           QStringLiteral("#FF00FF"));
+
+  // The band model: [0..1] keeps the base filament color, [2..3] carries the
+  // tick's color (the change applies FROM its layer upward).
+  const QVariantList bands = preview.layerRailBands();
+  QCOMPARE(bands.size(), 2);
+  const QVariantMap base = bands.at(0).toMap();
+  const QVariantMap changed = bands.at(1).toMap();
+  QCOMPARE(base.value(QStringLiteral("startLayer")).toInt(), 0);
+  QCOMPARE(base.value(QStringLiteral("endLayer")).toInt(), 1);
+  const QString baseColor = base.value(QStringLiteral("color")).toString();
+  QVERIFY2(!baseColor.isEmpty() && baseColor != QStringLiteral("#FF00FF"),
+           qPrintable(QStringLiteral("the base band must keep the filament color, got %1")
+                          .arg(baseColor)));
+  QCOMPARE(changed.value(QStringLiteral("startLayer")).toInt(), 2);
+  QCOMPARE(changed.value(QStringLiteral("endLayer")).toInt(), 3);
+  QCOMPARE(changed.value(QStringLiteral("color")).toString(), QStringLiteral("#FF00FF"));
+
+  // A plate without color ticks stays one unbroken base band.
+  const auto plain = writeTempGcode(QStringLiteral(
+      "T0\nG28\n;LAYER_COUNT:3\n"
+      ";LAYER:0\n;TYPE:Outer wall\nG1 X10 Y10 Z0.2 F3000\n"
+      "G1 X20 Y10 E1 F1800\n"
+      ";LAYER:1\nG1 X30 Y10 Z0.4 F3000\n"
+      "G1 X40 Y10 E1.5 F1800\n"
+      ";LAYER:2\nG1 X50 Y10 Z0.6 F3000\n"
+      "G1 X60 Y10 E2 F1800\n"));
+  PreviewViewModel plainPreview(&project, &slice);
+  QVERIFY2(plainPreview.loadGCodeForPreview(plain.path), "plain gcode should parse");
+  QCOMPARE(plainPreview.layerCount(), 3);
+  const QVariantList plainBands = plainPreview.layerRailBands();
+  QCOMPARE(plainBands.size(), 1);
+  QCOMPARE(plainBands.first().toMap().value(QStringLiteral("startLayer")).toInt(), 0);
+  QCOMPARE(plainBands.first().toMap().value(QStringLiteral("endLayer")).toInt(), 2);
+}
+
+// The persistent floating badge formats "L<layer> · <Z> mm" (metric) and
+// "L<layer> · <Z> in" (imperial, SettingsViewModel units == 1), matching
+// upstream IMSlider::get_label ltHeightWithLayer — live for any handle layer
+// without requiring hover.
+void PreviewParserTests::test_batch4a_layer_rail_badge_text_mm_and_inch()
+{
+  const auto tmp = writeTempGcode(QStringLiteral(
+      "T0\nG28\n;LAYER_COUNT:3\n"
+      ";LAYER:0\n;TYPE:Outer wall\nG1 X10 Y10 Z0.2 F3000\n"
+      "G1 X20 Y10 E1 F1800\n"
+      ";LAYER:1\nG1 X30 Y10 Z0.4 F3000\n"
+      "G1 X40 Y10 E1.5 F1800\n"
+      ";LAYER:2\nG1 X50 Y10 Z0.6 F3000\n"
+      "G1 X60 Y10 E2 F1800\n"));
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY2(preview.loadGCodeForPreview(tmp.path), "badge gcode should parse");
+  QCOMPARE(preview.layerCount(), 3);
+
+  const double zMm = double(preview.layerZAt(1));
+  QCOMPARE(preview.layerRailBadgeText(1, 0),
+           QStringLiteral("L%1 · %2 mm").arg(2).arg(zMm, 0, 'f', 2));
+  QCOMPARE(preview.layerRailBadgeText(1, 1),
+           QStringLiteral("L%1 · %2 in").arg(2).arg(zMm / 25.4, 0, 'f', 2));
+  // Out-of-range layers render no badge text (the rail hides the callout).
+  QVERIFY(preview.layerRailBadgeText(-1, 0).isEmpty());
+  QVERIFY(preview.layerRailBadgeText(3, 0).isEmpty());
+}
 
 // AUTOMOC requirement: single-file cpp-internal Q_OBJECT must include the
 // generated moc output so the meta-object is linked into the test executable.

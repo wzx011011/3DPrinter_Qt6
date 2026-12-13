@@ -239,7 +239,9 @@ void RhiViewportRenderer::initialize(QRhiCommandBuffer *cb)
   m_previewTemplateUploaded = false;
   m_previewUniformDirty = true;
   // Phase 238 (PREV-02): tool marker re-upload on rebuild.
+  // Batch 4A: the transform-only offset also re-arms after a device rebuild.
   m_toolMarkerBufferUploaded = false;
+  m_nozzleOffsetDirty = true;
   // P15.5 (SINK)/P15.7 (AXES)/P15.8 (BOLDGRID): derived bed buffers follow
   // the same swapchain-rebuild re-upload rule as the scene buffers.
   m_bedBoldFillBufferUploaded = false;
@@ -549,6 +551,10 @@ void RhiViewportRenderer::releaseRenderPassDependentResources()
   m_groundShadowQuadPipeline.reset();
   m_plateIconPipeline.reset();
   m_previewLitPipeline.reset();
+  // Batch 4A: nozzle lit pipeline + its SRB/UBO follow the pass-dependent
+  // lifecycle (the SRB borrows m_cameraUniformBuffer, rebuilt here too).
+  m_nozzlePipeline.reset();
+  m_nozzleSrb.reset();
   m_previewInstancedPipeline.reset();
   m_previewLineInstancedPipeline.reset();
   m_previewMarkerInstancedPipeline.reset();
@@ -783,6 +789,14 @@ void RhiViewportRenderer::releaseResources()
   m_toolMarkerBufferBytes = 0;
   m_toolMarkerVertexCount = 0;
   m_toolMarkerBufferUploaded = false;
+  // Batch 4A: nozzle pipeline/UBO ride the same scene-resource lifecycle.
+  m_nozzleNormalBuffer.reset();
+  m_nozzleNormalBufferBytes = 0;
+  m_nozzlePipeline.reset();
+  m_nozzleSrb.reset();
+  m_nozzleUniformBuffer.reset();
+  m_nozzleUniformBufferBytes = 0;
+  m_nozzleOffsetDirty = true;
   m_conflictPlaneFillBuffer.reset();
   m_conflictPlaneFillBufferBytes = 0;
   m_conflictPlaneFillVertexCount = 0;

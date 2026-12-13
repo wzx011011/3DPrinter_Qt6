@@ -627,6 +627,10 @@ Item {
                     anchors.fill: parent
                     anchors.margins: 4
                     previewVm: root.previewVm
+                    // Batch 4A (rail polish): measurement units for the
+                    // persistent handle badges (0 = mm, 1 = in).
+                    measurementUnits: typeof Backend !== "undefined" && Backend.settingsViewModel
+                                      ? Backend.settingsViewModel.units : 0
                 }
             }
 

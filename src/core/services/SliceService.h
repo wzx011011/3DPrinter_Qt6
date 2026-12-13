@@ -25,6 +25,14 @@
 class ProjectService;
 class AppSettingsService;
 
+// Batch 4A (slice_info): full definition lives in SliceArtifactExtractor.h
+// (which includes this header first). shared_ptr of an incomplete pointee is
+// fine for the PlateSliceResult member below (type-erased deleter).
+namespace OWzx
+{
+struct PlateSliceExportInfo;
+}
+
 // P15.11: the static clearance packer exposes Slic3r::Polygons by reference;
 // Polygons is a typedef so the real header is included instead of a shim.
 #include <libslic3r/Polygon.hpp>
@@ -164,6 +172,11 @@ struct PlateSliceResult {
   QVector<double> perExtruderWeightG;
   int source = 0;
   std::shared_ptr<const PlateSliceArtifacts> artifacts;
+  /// Batch 4A (slice_info): the per-plate slice_info.config capture made in
+  /// the slice worker (SliceArtifactExtractor::extractSliceInfo). Immutable
+  /// shared_ptr so the QtConcurrent export worker can read it without locks.
+  /// Null for mock slices (no real GCodeProcessorResult).
+  std::shared_ptr<const OWzx::PlateSliceExportInfo> sliceInfo;
 };
 
 
@@ -373,6 +386,16 @@ public:
   Q_INVOKABLE QString plateOutputPath(int plateIndex) const;
   Q_INVOKABLE int plateResultSource(int plateIndex) const;
   Q_INVOKABLE bool activatePlateResult(int plateIndex);
+  /// Batch 4A (slice_info): the per-plate slice_info capture (null when the
+  /// plate has no real slice result — mock slices / previous-G-code loads
+  /// without processor statistics). Read by the .gcode.3mf export callers.
+  std::shared_ptr<const OWzx::PlateSliceExportInfo> plateSliceInfo(
+      int plateIndex) const;
+  /// Batch 4A (slice_info): all captured per-plate slice infos keyed by plate
+  /// index (only plates with a capture). Consumed by the .gcode.3mf export
+  /// callers (EditorViewModel / CliRunner) to hand the export payload its
+  /// slice_info.config data.
+  QMap<int, OWzx::PlateSliceExportInfo> plateSliceInfos() const;
   QString plateExtruderLengthLabel(int plateIndex, int extruderId) const;
   QString plateExtruderWeightLabel(int plateIndex, int extruderId) const;
 
@@ -676,5 +699,6 @@ private:
   /// BackgroundSlicingProcess running the export off the GUI thread).
   /// Returns true when the export STARTED; completion is reported through the
   /// exportFinished / exportFailed signals.
-  bool exportSourceToPath(const QString &sourcePath, const QString &targetPath, const QString &displayName);
+  bool exportSourceToPath(const QString &sourcePath, const QString &targetPath, const QString &displayName,
+                          std::shared_ptr<const OWzx::PlateSliceExportInfo> sliceInfo = nullptr);
 };

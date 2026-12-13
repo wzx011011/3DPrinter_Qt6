@@ -135,6 +135,10 @@ endif()
         src/core/services/SliceArtifactExtractor.h
         src/core/services/GCodeExportService.cpp
         src/core/services/GCodeExportService.h
+        # Batch 4A: post_process script execution on exported G-code
+        # (upstream run_post_process_scripts script arm).
+        src/core/services/GCodePostProcessor.cpp
+        src/core/services/GCodePostProcessor.h
         # P15.11: drag-time sequential clearance preview (value-only
         # SequentialPrintClearance streams, no Print::apply).
         src/core/services/SequentialClearanceCompute.cpp
@@ -665,6 +669,7 @@ endif()
             src/qml_gui/Renderer/shaders/bed_texture.vert
             src/qml_gui/Renderer/shaders/model_lit.vert
             src/qml_gui/Renderer/shaders/model_lit.frag
+            src/qml_gui/Renderer/shaders/nozzle_marker.vert
             src/qml_gui/Renderer/shaders/model_p3.vert
             src/qml_gui/Renderer/shaders/model_p3.frag
             src/qml_gui/Renderer/shaders/model_p3i.vert
@@ -1552,6 +1557,8 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/SliceArtifactExtractor.h
         src/core/services/GCodeExportService.cpp
         src/core/services/GCodeExportService.h
+        src/core/services/GCodePostProcessor.cpp
+        src/core/services/GCodePostProcessor.h
         src/core/services/PresetService.cpp
         src/core/services/PresetService.h
         src/cli/CliRunner.cpp

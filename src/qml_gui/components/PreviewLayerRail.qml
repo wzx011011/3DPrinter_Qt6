@@ -15,6 +15,12 @@ Item {
     id: root
     required property var previewVm
 
+    // Batch 4A (rail polish): measurement units from the page shell
+    // (SettingsViewModel.units: 0 = metric/mm, 1 = imperial/in). The badge
+    // text itself is computed in PreviewViewModel::layerRailBadgeText --
+    // the rail only forwards the presentation input.
+    property int measurementUnits: 0
+
     readonly property int totalLayers: root.previewVm ? root.previewVm.layerCount : 0
     readonly property int lastLayerIndex: Math.max(0, root.totalLayers - 1)
     readonly property bool hasTemplateGcode: root.previewVm
@@ -232,6 +238,33 @@ Item {
                 }
             }
 
+            // Batch 4A (rail polish): multi-color band strip behind the range
+            // fill (upstream IMSlider::draw_colored_band, IMSlider.cpp:619-697
+            // -- one color span per filament/ColorChange range on the vertical
+            // slider). Segments come from PreviewViewModel::layerRailBands
+            // ({startLayer, endLayer, color} covering [0, lastLayerIndex]);
+            // the model recomputes whenever ticks are added/edited/removed or
+            // the plate switches (tickMarksChanged). Mouse-transparent: the
+            // slider underneath keeps drag/wheel input.
+            Repeater {
+                model: root.previewVm ? root.previewVm.layerRailBands : []
+                delegate: Rectangle {
+                    id: bandDelegate
+                    required property var modelData
+                    readonly property real spanRange: Math.max(1, root.lastLayerIndex)
+                    readonly property int bandTopLayer: Math.min(modelData.endLayer, root.lastLayerIndex)
+                    readonly property int bandBottomLayer: Math.max(0, modelData.startLayer)
+                    x: railTrackHost.width / 2 - width / 2
+                    y: railTrackHost.trackMargin
+                       + railTrackHost.trackHeight * (1 - bandTopLayer / spanRange)
+                    width: 6
+                    height: Math.max(2,
+                                     railTrackHost.trackHeight * (bandTopLayer - bandBottomLayer + 1) / spanRange)
+                    radius: Theme.radiusSM
+                    color: String(modelData.color)
+                }
+            }
+
             // PREVIEW-ALIGN: brand-color range fill over the slider groove
             // (upstream IMSlider BRAND_COLOR IM_COL32(0,150,136,255),
             // IMSlider.cpp:32 -- the range_fill span on the vertical layers
@@ -317,6 +350,71 @@ Item {
                 ToolTip.visible: upperHandleHover.hovered
                 ToolTip.delay: 400
                 ToolTip.text: root.handleReadoutText(Math.round(layerRangeSlider.second.value))
+            }
+
+            // Batch 4A (rail polish): persistent "L<layer> · <Z> mm" callout
+            // beside each handle (upstream IMSlider renders higher_label /
+            // lower_label beside the handles whenever the slider shows --
+            // get_label ltHeightWithLayer, IMSlider.cpp:1296-1300 /
+            // :1773-1781 -- not only on hover). The rail sits on the page's
+            // right edge, so the badges float LEFT of the track (negative x,
+            // no parent clipping). Text lives in
+            // PreviewViewModel::layerRailBadgeText; the badge only positions
+            // and highlights the active handle. Lower badge hides in
+            // single-layer mode like upstream one_layer_flag (IMSlider.cpp:955).
+            component HandleBadge: Rectangle {
+                readonly property bool isActive: root.previewVm
+                    && !root.previewVm.singleLayer
+                    && layerRangeSlider.lowerHandleSelected === activeWhenLower
+                property var handleItem: null
+                property bool activeWhenLower: false
+                width: badgeText.implicitWidth + 10
+                height: badgeText.implicitHeight + 6
+                radius: Theme.radiusSM
+                color: isActive ? Theme.asmSelectTeal : Theme.bgFloating
+                border.width: 1
+                border.color: isActive ? Theme.asmSelectTeal : Theme.borderSubtle
+                opacity: root.previewVm && root.totalLayers > 0 && handleItem ? 1 : 0
+                x: -width - 4
+                y: {
+                    if (!handleItem)
+                        return 0
+                    // QML-level x/y reads (before the C++ mapFromItem) are
+                    // what make this binding re-run while the style drags
+                    // the handle -- same pattern as the hover proxies above.
+                    const handleX = handleItem.x
+                    const handleY = handleItem.y
+                    const mapped = layerRangeSlider.mapFromItem(handleItem,
+                                                                handleItem.width / 2,
+                                                                handleItem.height / 2)
+                    return Math.max(0, mapped.y - height / 2)
+                }
+                Text {
+                    id: badgeText
+                    anchors.centerIn: parent
+                    font.pixelSize: Theme.fontSizeXS
+                    font.bold: true
+                    color: isActive ? "#FFFFFF" : Theme.textPrimary
+                    text: root.previewVm && root.totalLayers > 0 && handleItem
+                          ? root.previewVm.layerRailBadgeText(
+                                Math.round(activeWhenLower
+                                           ? layerRangeSlider.first.value
+                                           : layerRangeSlider.second.value),
+                                root.measurementUnits)
+                          : ""
+                }
+            }
+
+            HandleBadge {
+                handleItem: layerRangeSlider.first.handle
+                activeWhenLower: true
+                visible: opacity > 0 && (!root.previewVm || !root.previewVm.singleLayer)
+            }
+
+            HandleBadge {
+                handleItem: layerRangeSlider.second.handle
+                activeWhenLower: false
+                visible: opacity > 0
             }
 
             // Tick marks rendered on the slider track, aligned with upstream IMSlider::draw_ticks.

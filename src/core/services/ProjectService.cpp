@@ -824,6 +824,15 @@ QString ProjectService::plateThumbnailBase64(int plateIndex) const
   return QString::fromLatin1(ba.toBase64());
 }
 
+QImage ProjectService::plateThumbnailImage(int plateIndex) const
+{
+  if (!m_plateList) return {};
+  const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  if (!p) return {};
+  const QImage img = p->thumbnail();
+  return img.isNull() ? QImage() : img;
+}
+
 // Phase 156 (CLOS-03): runtime thumbnail WRITE path — the inverse of
 // plateThumbnailBase64 above. Decodes a base64 PNG (with or without the
 // `data:image/png;base64,` prefix) into a QImage and routes it into
