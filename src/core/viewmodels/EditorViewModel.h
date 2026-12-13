@@ -1843,6 +1843,31 @@ public:
   /// Mixed-nozzle constraint validation for the plate's current assignment
   /// (upstream pre-slice validation dialect). Empty list = printable.
   Q_INVOKABLE QStringList validatePlateFilamentAssignment(int plateIndex) const;
+  // ── Multi-nozzle batch B: plate mapping UI boundary ──
+  /// Per-filament extruder assignment read (1-based, ProjectService::plateFilamentMaps).
+  /// Empty when no plate carries an explicit map.
+  Q_INVOKABLE QList<int> plateFilamentMaps(int plateIndex) const;
+  /// Single-slot extruder write (mapping-table row edit): rewrites the plate's
+  /// whole filament map with only `slotIndex` changed to `extruderId`, keeping
+  /// the plate's current mode (ProjectService::setPlateFilamentMap plumbing =
+  /// undoable + slice invalidation, upstream PartPlate::set_filament_map).
+  Q_INVOKABLE bool setPlateFilamentExtruderForSlot(int plateIndex, int slotIndex, int extruderId);
+  /// Single-slot nozzle-group / volume-type writes over the batch A maps.
+  Q_INVOKABLE bool setPlateFilamentNozzleForSlot(int plateIndex, int slotIndex, int nozzleGroup);
+  Q_INVOKABLE bool setPlateFilamentVolumeForSlot(int plateIndex, int slotIndex, int volumeType);
+  /// Compact per-filament nozzle badge text (LeftSidebar slot rows): one entry
+  /// per filament slot, e.g. "E1 · 0.4" / "E2 · 0.6 (HF)" from the plate's
+  /// resolved extruder assignment + the printer's per-extruder capability
+  /// snapshot. Empty strings when the slot count or capabilities are unknown.
+  /// All capability/format logic lives here so QML stays pure presentation.
+  Q_INVOKABLE QStringList plateFilamentNozzleBadges(int plateIndex) const;
+  /// Mapping-table nozzle/volume selector descriptor (pure presentation
+  /// input): {mode: "volume"|"group"|"none", options: [{value, label}]}.
+  /// "volume" (Hybrid or mixed concrete volume types) lists the concrete
+  /// NozzleVolumeType values; "group" (nozzle cluster, one volume type) lists
+  /// the 0-based nozzle-group indices; "none" (single-Standard fleet) hides
+  /// the selector. Labels are pre-translated here (the bedTypeLabels pattern).
+  Q_INVOKABLE QVariantMap plateNozzleSelectorModel() const;
   // ── U02 (FGATE): FilamentGroupPopup behavior cluster ──
   /// PartPlate::get_real_filament_map_mode (PartPlate.cpp:337-349): a concrete
   /// per-plate mode returns as-is; the per-plate inherit sentinel (value 3)
@@ -2026,6 +2051,42 @@ public:
   /// sanitized (missing/NaN/<=0 -> shared printable_height). Feeds the
   /// viewport height-tint uniform; empty/single for single-extruder.
   Q_PROPERTY(QVariantList extruderPrintableHeights READ extruderPrintableHeights NOTIFY bedShapeChanged)
+  // ── IDEX/IQEX parallel printing (multi-nozzle batch B) ─────────────────
+  /// True when the resolved printer preset enables IDEX/IQEX parallel
+  /// printing: is_imex with a configured mode roster (imex_mode_names) or the
+  /// parallel-printheads capability (support_parallel_printheads). Gates the
+  /// 并行打印模式 selector (upstream gates the parallel surface on is_imex,
+  /// Tab.cpp:6889-6898).
+  Q_PROPERTY(bool imexParallelAvailable READ imexParallelAvailable NOTIFY imexZonesChanged)
+  /// The selectable parallel modes: "primary" followed by the printer's
+  /// configured imex_mode_names roster (upstream IMEXHelpers.hpp:90 mode
+  /// order). Empty roster = primary only.
+  Q_PROPERTY(QStringList imexParallelModes READ imexParallelModes NOTIFY imexZonesChanged)
+  /// The active plate's effective parallel mode (upstream PartPlate::
+  /// get_effective_imex_mode, PartPlate.cpp:469-483: the plate's own mode wins
+  /// unless it is primary, else the process preset's imex_parallel_mode, else
+  /// primary).
+  Q_PROPERTY(QString imexParallelMode READ effectiveImexParallelMode NOTIFY imexZonesChanged)
+  /// Active IDEX/IQEX parallel zone layout for the current plate, computed by
+  /// Slic3r::compute_imex_zone_layout (IMEXZones.cpp) for the effective mode:
+  /// a list of {x0, y0, x1, y1, kind} rects in bed-local mm with kind =
+  /// "copy" | "mirror" | "collision" | "margin" (ImexZoneLayout::copy_zones /
+  /// mirror_zones / collision_zones / margin_bands). Empty when no parallel
+  /// mode is in effect (primary mode / non-IMEX printers) — zero rendering
+  /// impact for single-carriage beds.
+  Q_PROPERTY(QVariantList imexParallelZones READ imexParallelZones NOTIFY imexZonesChanged)
+  /// The printer's imex_viz_theme key (the zone-overlay palette the renderer
+  /// selects; upstream render_imex_zones reads the printer preset, PartPlate.cpp:1361-1372).
+  Q_PROPERTY(QString imexVizTheme READ imexVizTheme NOTIFY imexZonesChanged)
+  /// Per-filament-slot nozzle badge text (LeftSidebar rows, e.g. "E1 · 0.4"),
+  /// one entry per slot from plateFilamentNozzleBadges(currentPlateIndex),
+  /// refreshed with the multi-nozzle surface. Empty strings = no badge
+  /// (single-nozzle printers / unknown capabilities).
+  Q_PROPERTY(QVariantList filamentNozzleBadges READ filamentNozzleBadges NOTIFY imexZonesChanged)
+  Q_INVOKABLE bool setPlateImexMode(int plateIndex, const QString &mode);
+  Q_INVOKABLE QString plateImexMode(int plateIndex) const;
+  Q_INVOKABLE QString plateImexHeadFilamentMap(int plateIndex) const;
+  Q_INVOKABLE bool setPlateImexHeadFilamentMap(int plateIndex, const QString &map);
   /// v5.16 (HTLIMIT): extruder_clearance_height_to_rod/_to_lid from the
   /// printer preset (Plater.cpp:8151-8152). The ByObject gate is applied via
   /// resolvedPlatePrintSequence(currentPlateIndex) == 2.
@@ -2276,6 +2337,30 @@ public:
   QString extruderRangeWarning() const { return m_extruderRangeWarning; }
   QVariantList extruderPrintableAreas() const;
   QVariantList extruderPrintableHeights() const;
+  // ── IDEX/IQEX parallel printing (multi-nozzle batch B) getters ──
+  bool imexParallelAvailable() const;
+  QStringList imexParallelModes() const;
+  QString effectiveImexParallelMode() const;
+  QVariantList imexParallelZones() const { return m_imexParallelZones; }
+  QString imexVizTheme() const;
+  QVariantList filamentNozzleBadges() const
+  {
+    QVariantList out;
+    out.reserve(m_filamentNozzleBadges.size());
+    for (const QString &badge : m_filamentNozzleBadges)
+      out.append(badge);
+    return out;
+  }
+  /// Volume-type chip label (PrintConfig.hpp:620-630 value → SF/HF/EHF/混合).
+  QString nozzleVolumeTypeLabel(int volumeType) const;
+  /// Selector option label for a concrete volume type.
+  QString volumeSelectorOptionLabel(int volumeType) const;
+  /// Recomputes the active plate's IDEX/IQEX zone layout through
+  /// Slic3r::compute_imex_zone_layout and, on any change, refreshes
+  /// m_imexParallelZones + emits imexZonesChanged. Called from
+  /// syncBedFromPrinterPreset (preset/plate-config drives the layout) and the
+  /// plate-mode write path.
+  void refreshImexParallelZones();
   float bedHeightToRod() const { return m_bedHeightToRod; }
   float bedHeightToLid() const { return m_bedHeightToLid; }
   /// v5.16: current plate's bed type (Slic3r BedType index).
@@ -2756,6 +2841,12 @@ signals:
   // FilamentGroupPopup Convenience-mode bindings refresh.
   void machineSyncReadyChanged();
   void sequentialClearanceChanged();
+  // Multi-nozzle batch B: the IDEX/IQEX parallel surface changed — availability,
+  // mode roster, the active plate's effective mode, the computed zone layout or
+  // the per-slot nozzle badges. Replaces the five separate NOTIFYs these
+  // Q_PROPERTYs would otherwise need (they all recompute from the same
+  // resolved-config snapshot).
+  void imexZonesChanged();
   /// Phase 236 (DLG-03): an .obj with a multi-color .mtl finished loading —
   /// pendingObjColors holds the colors, the ObjColorDialog should open.
   void objColorMappingRequested(const QString &objectName);
@@ -3374,6 +3465,15 @@ private:
   bool m_bedCaliLinesActive = false;
   QString m_bedTypeImagesDir;
   QVariantList m_bedExcludeAreas;
+  // Multi-nozzle batch B: the active plate's computed IDEX/IQEX zone layout
+  // (refreshImexParallelZones output; see the Q_PROPERTY contract) plus the
+  // resolved parallel surface the same refresh publishes.
+  QVariantList m_imexParallelZones;
+  bool m_imexParallelAvailable = false;
+  QStringList m_imexParallelModes;
+  QString m_imexParallelMode = QStringLiteral("primary");
+  // LeftSidebar per-slot badge list (same refresh as the parallel surface).
+  QStringList m_filamentNozzleBadges;
   // Last extruder print-volume snapshot pushed to ProjectService
   // (syncBedFromPrinterPreset change detection, pin set_bed_shape inputs).
   std::vector<Slic3r::Pointfs> m_syncedExtruderAreas;

@@ -17123,4 +17123,99 @@ Please note that saving will overwrite the current preset.</source>
         <translation type="unfinished" />
     </message>
 </context>
+<context>
+    <name>PreparePlateDialogs</name>
+    <message>
+        <source>并行打印模式</source>
+        <translation>并行打印模式</translation>
+    </message>
+    <message>
+        <source>主模式（单喷头）</source>
+        <translation>主模式（单喷头）</translation>
+    </message>
+    <message>
+        <source>多喷头耗材映射</source>
+        <translation>多喷头耗材映射</translation>
+    </message>
+    <message>
+        <source>映射模式</source>
+        <translation>映射模式</translation>
+    </message>
+    <message>
+        <source>自动（最少冲洗）</source>
+        <translation>自动（最少冲洗）</translation>
+    </message>
+    <message>
+        <source>自动（匹配耗材）</source>
+        <translation>自动（匹配耗材）</translation>
+    </message>
+    <message>
+        <source>手动（挤出机）</source>
+        <translation>手动（挤出机）</translation>
+    </message>
+    <message>
+        <source>手动（喷头）</source>
+        <translation>手动（喷头）</translation>
+    </message>
+    <message>
+        <source>耗材槽 %1</source>
+        <translation>耗材槽 %1</translation>
+    </message>
+    <message>
+        <source>自动分配</source>
+        <translation>自动分配</translation>
+    </message>
+    <message>
+        <source>当前盘解析的喷头分配</source>
+        <translation>当前盘解析的喷头分配</translation>
+    </message>
+    <message>
+        <source>混合</source>
+        <translation>混合</translation>
+    </message>
+    <message>
+        <source>喷头组 %1</source>
+        <translation>喷头组 %1</translation>
+    </message>
+    <message>
+        <source>高流量 HF</source>
+        <translation>高流量 HF</translation>
+    </message>
+    <message>
+        <source>超高流量 EHF</source>
+        <translation>超高流量 EHF</translation>
+    </message>
+    <message>
+        <source>标准 SF</source>
+        <translation>标准 SF</translation>
+    </message>
+    <message>
+        <source>自动分配喷头</source>
+        <translation>自动分配喷头</translation>
+    </message>
+    <message>
+        <source>已按喷头能力自动分配耗材映射</source>
+        <translation>已按喷头能力自动分配耗材映射</translation>
+    </message>
+    <message>
+        <source>自动分配失败：部分耗材没有任何喷头可达</source>
+        <translation>自动分配失败：部分耗材没有任何喷头可达</translation>
+    </message>
+    <message>
+        <source>混合喷头约束警告：%1</source>
+        <translation>混合喷头约束警告：%1</translation>
+    </message>
+    <message>
+        <source>修改喷头映射</source>
+        <translation>修改喷头映射</translation>
+    </message>
+    <message>
+        <source>修改喷头流量类型映射</source>
+        <translation>修改喷头流量类型映射</translation>
+    </message>
+    <message>
+        <source>修改耗材喷头映射</source>
+        <translation>修改耗材喷头映射</translation>
+    </message>
+    </context>
 </TS>

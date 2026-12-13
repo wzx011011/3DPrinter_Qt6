@@ -565,6 +565,16 @@ public:
   // per extruder. Drawn as plate outlines in the bed edge strip set.
   void setExtruderPrintableAreas(const QVariantList &areas);
   const QVariantList &extruderPrintableAreas() const { return m_extruderPrintableAreas; }
+  // IDEX/IQEX parallel zone overlay (multi-nozzle batch B): list of
+  // {x0,y0,x1,y1,kind} bed-local mm rects from EditorViewModel's
+  // Slic3r::compute_imex_zone_layout call — kind "copy" | "mirror" |
+  // "collision" | "margin" (ImexZoneLayout::copy_zones / mirror_zones /
+  // collision_zones / margin_bands). Drawn per plate alongside the exclude
+  // fills with the imex_viz_theme palette (upstream render_imex_zones,
+  // PartPlate.cpp:1325-1417); an empty list (primary mode / non-IMEX
+  // printers) renders nothing.
+  void setImexParallelZones(const QVariantList &zones, const QString &vizTheme);
+  const QVariantList &imexParallelZones() const { return m_imexParallelZones; }
   // Per-extruder printable heights (pin extruder_printable_height),
   // sanitized like PartPlateList (missing/NaN/<=0 -> shared height): the
   // caller passes already-sanitized values; non-positive entries disable
@@ -608,6 +618,10 @@ public:
 
   const QList<Vertex> &bedFillVertices() const;
   const QList<Vertex> &bedExcludeFillVertices() const;
+  // IDEX/IQEX parallel zone fill triangles (copy/mirror/collision/margin
+  // rects; empty unless a parallel mode is active). Own translucent-fill
+  // buffer, drawn after the exclude fills in BedGridPass.
+  const QList<Vertex> &imexZoneFillVertices() const;
   const QList<Vertex> &bedLineVertices() const;
   // v5.16 (BEDBOTTOM): grid-only line set for below-horizon camera views
   // (upstream PartPlate::render_grid(true) draws the grid in
@@ -753,6 +767,7 @@ private:
   void appendRectBorder(float left, float top, float right, float bottom,
                         float r, float g, float b);
   void appendExcludeFills(float plateLeft, float plateTop, bool selected);
+  void appendImexZoneFills(float plateLeft, float plateTop);
   void appendExtruderAreaOutlines(float plateLeft, float plateTop);
   void rebuildHeightLimitGeometry();
   // P15.3 (OUTOFBED): print volume + per-instance outside state refresh
@@ -859,6 +874,12 @@ private:
   float m_printableHeight = 0.0f; // 0 = unbounded top clamp
   QVariantList m_extruderPrintableAreas;
   QVector<float> m_extruderPrintableHeights;
+  // IDEX/IQEX parallel zone rects ({x0,y0,x1,y1,kind}) + selected viz theme;
+  // the fill triangles live in m_imexZoneFillVertices, rebuilt with the bed
+  // geometry.
+  QVariantList m_imexParallelZones;
+  QString m_imexVizTheme;
+  QList<Vertex> m_imexZoneFillVertices;
   // PICK-BVH: lazily built ray over the model batches; dropped whenever the
   // mesh geometry is rebuilt (clearModelGeometry). shared_ptr (not
   // unique_ptr) so the implicitly-defined, inline destructor works in every

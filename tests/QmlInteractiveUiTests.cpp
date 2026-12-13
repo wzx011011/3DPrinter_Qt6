@@ -261,6 +261,12 @@ private slots:
   // SEMM gate opens Edit / Merge with / Delete, non-SEMM goes straight to
   // settings, merges remap slot data through the undoable path.
   void filamentSlotRowMenuGateAndUnifiedDelete();
+  // Multi-nozzle batch B: the Plate Settings dialog exposes the multi-nozzle
+  // mapping section on a 0.4+0.6mm printer, Auto Assign fills the plate maps,
+  // a Manual-mode slot edit persists to PartPlate and is undoable, the
+  // LeftSidebar slot badge mirrors the resolved extruder, and an IDEX preset
+  // reveals the parallel-mode selector whose pick writes the plate mode.
+  void multiNozzlePlateMappingDialogFlow();
   // W3/W4 (5.2 WP7/WP8): the 9 filament slot keys render as swatch
   // CxComboBox (not spin editors) and a real click lands the dirty edit;
   // the rename dialog chain leaves the candidates consistent.
@@ -2083,7 +2089,6 @@ void QmlInteractiveUiTests::filamentSlotRowMenuGateAndUnifiedDelete()
   QCoreApplication::setOrganizationName(prevOrg);
   QCoreApplication::setApplicationName(prevApp);
 }
-
 namespace
 {
 // Shared helpers for the W3/W4 fixtures (5.2 WP7/WP8 window tests).
@@ -2145,6 +2150,301 @@ void pumpWindow(QQuickWindow *win)
   }
 }
 } // namespace
+
+
+// Multi-nozzle batch B: the Plate Settings dialog on a 0.4+0.6mm two-extruder
+// printer exposes the multi-nozzle mapping section (capability chips, mode
+// selector, per-slot rows), Auto Assign fills the plate maps as one undoable
+// step, a Manual-mode slot extruder change persists to PartPlate and undoes
+// back, the LeftSidebar slot badge mirrors the resolved assignment live, and
+// an IDEX/IQEX preset reveals the parallel-mode selector whose Copy pick
+// writes the plate mode (zones resolve through the engine layout).
+void QmlInteractiveUiTests::multiNozzlePlateMappingDialogFlow()
+{
+  const char *const harness = R"QML(
+    import QtQuick
+    import OWzx
+    Item {
+        id: root
+        required property QtObject editorVm
+        required property QtObject configVm
+        width: 560; height: 900
+        LeftSidebar {
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 400
+            editorVm: root.editorVm
+            configVm: root.configVm
+        }
+        PreparePlateDialogs {
+            id: dialogs
+            anchors.fill: parent
+            editorVm: root.editorVm
+            configVm: root.configVm
+        }
+        function openPlateSettings() { dialogs.openSettings(root, 0) }
+    }
+  )QML";
+
+  // Scratch identity so the injected user presets never leak across runs.
+  const QString prevOrg = QCoreApplication::organizationName();
+  const QString prevApp = QCoreApplication::applicationName();
+  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
+  QCoreApplication::setApplicationName(QStringLiteral("MultiNozzleDialog"));
+  QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+      .removeRecursively();
+  QSettings settingsIsolation;
+  settingsIsolation.remove(QStringLiteral("presets/selectedPrinter"));
+  settingsIsolation.sync();
+
+  PresetService presets;
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  ConfigViewModel config(&presets, &project);
+  editor.setConfigViewModel(&config);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  editor.rebuildAndNotify();
+
+  // Two printer presets: a plain mixed-diameter machine (0.4 + 0.6 mm) and an
+  // IDEX/IQEX machine (2x1 tool grid with Copy/Mirror modes).
+  QHash<QString, QVariant> mixedPreset;
+  mixedPreset.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4, 0.6});
+  QVERIFY(presets.createCustomPreset(PresetService::PrinterCat,
+                                     QStringLiteral("Q10 Mixed Nozzle"), mixedPreset));
+  QHash<QString, QVariant> idexPreset;
+  idexPreset.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4, 0.4});
+  idexPreset.insert(QStringLiteral("is_imex"), true);
+  idexPreset.insert(QStringLiteral("imex_gantry_count"), 1);
+  idexPreset.insert(QStringLiteral("imex_tools_per_gantry"), 2);
+  idexPreset.insert(QStringLiteral("imex_tool_layout"), QStringLiteral("front-left"));
+  idexPreset.insert(QStringLiteral("imex_nozzle_clearance_x"), 30.0);
+  idexPreset.insert(QStringLiteral("imex_nozzle_clearance_y"), 30.0);
+  idexPreset.insert(QStringLiteral("imex_carriage_margin"), 5.0);
+  idexPreset.insert(QStringLiteral("imex_mode_names"), QStringList{QStringLiteral("Copy"),
+                                                                  QStringLiteral("Mirror")});
+  idexPreset.insert(QStringLiteral("imex_mode_active_tools"),
+                    QStringList{QStringLiteral("0:P,1:C"), QStringLiteral("0:P,1:M")});
+  idexPreset.insert(QStringLiteral("printable_area"),
+                    QStringLiteral("0x0,220x0,220x220,0x220"));
+  QVERIFY(presets.createCustomPreset(PresetService::PrinterCat,
+                                     QStringLiteral("Q10 IDEX Machine"), idexPreset));
+
+  const auto buildHarness = [&](QQuickWindow **windowOut, std::unique_ptr<QObject> *objOut,
+                                QQuickItem **pageOut) {
+    QQmlComponent comp(engine_);
+    comp.setData(QByteArray(harness),
+                 QUrl(QStringLiteral("qrc:/qml/OWzx/panels/prepare/MultiNozzleHarness.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QQuickWindow *win = new QQuickWindow;
+    win->resize(560, 900);
+    std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+        QVariantMap{{"editorVm", QVariant::fromValue<QObject *>(&editor)},
+                    {"configVm", QVariant::fromValue<QObject *>(&config)}}));
+    QVERIFY2(obj, qPrintable(comp.errorString()));
+    QQuickItem *page = qobject_cast<QQuickItem *>(obj.get());
+    QVERIFY(page != nullptr);
+    page->setParentItem(win->contentItem());
+    obj->setParent(win);
+    obj.release();
+    win->show();
+    QTest::qWaitForWindowExposed(win);
+    pumpWindow(win);
+    *windowOut = win;
+    *objOut = std::move(obj);
+    *pageOut = page;
+  };
+
+  const auto findByObjectName = [](QQuickItem *root, const QString &name) -> QQuickItem * {
+    QList<QQuickItem *> all;
+    collectItems(root, all);
+    for (QQuickItem *item : all)
+      if (item->objectName() == name)
+        return item;
+    return nullptr;
+  };
+
+  // Selects `index` in a CxComboBox through a real popup click. The ListView
+  // search stays INSIDE the popup's own item tree — the harness window hosts
+  // other visible ListViews (the LeftSidebar params list), so a window-wide
+  // walk would click the wrong one and dismiss the popup unselected.
+  const auto pickComboIndex = [&](QQuickWindow *win, QQuickItem *combo, int index) {
+    QVERIFY(clickItemCenter(win, combo));
+    QVariant popupVar = combo->property("popup");
+    QObject *popup = popupVar.value<QObject *>();
+    QVERIFY(popup != nullptr);
+    QTRY_VERIFY_WITH_TIMEOUT(popup->property("visible").toBool(), 2000);
+    QQuickItem *listView = nullptr;
+    if (QQuickItem *popupItem = popup->property("contentItem").value<QQuickItem *>()) {
+      QList<QQuickItem *> popupItems;
+      collectItems(popupItem, popupItems);
+      for (QQuickItem *item : popupItems) {
+        const QMetaObject *mo = item->metaObject();
+        if (mo && mo->className() && std::strstr(mo->className(), "ListView") != nullptr
+            && item->isVisible()) {
+          listView = item;
+          break;
+        }
+      }
+    }
+    QVERIFY2(listView != nullptr, "the combo popup must host a ListView");
+    QQuickItem *entry = nullptr;
+    QMetaObject::invokeMethod(listView, "itemAtIndex", Q_RETURN_ARG(QQuickItem *, entry),
+                              Q_ARG(int, index));
+    QVERIFY2(entry != nullptr && entry->isVisible(), "the popup entry must be instantiated");
+    QVERIFY(clickItemCenter(win, entry));
+    QTRY_VERIFY_WITH_TIMEOUT(!popup->property("visible").toBool(), 2000);
+  };
+
+  // The first non-empty Text inside `badge` (the badge label).
+  const auto badgeText = [](QQuickItem *badge) -> QString {
+    QString text;
+    const std::function<void(QQuickItem *)> findText = [&](QQuickItem *item) {
+      const QVariant t = item->property("text");
+      if (t.isValid() && !t.toString().isEmpty() && text.isEmpty())
+        text = t.toString();
+      for (QQuickItem *child : item->childItems())
+        findText(child);
+    };
+    findText(badge);
+    return text;
+  };
+
+  // ── Mixed-diameter machine: the mapping section is live. ──
+  config.setCurrentPrinterPreset(QStringLiteral("Q10 Mixed Nozzle"));
+  QTRY_VERIFY_WITH_TIMEOUT(editor.multiNozzleProfileActive(), 4000);
+  config.setExtruderCount(2);
+  QCOMPARE(config.filamentSlotCount(), 2);
+  QCoreApplication::processEvents();
+  QTest::qWait(60);
+
+  // The sidebar badges resolve per slot from the plate's default assignment
+  // (slot i -> extruder min(i+1, N) with no explicit map).
+  QQuickWindow *win = nullptr;
+  std::unique_ptr<QObject> obj;
+  QQuickItem *page = nullptr;
+  buildHarness(&win, &obj, &page);
+
+  QQuickItem *badge0 = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT((badge0 = findByObjectName(page, QStringLiteral("filamentNozzleBadge0")),
+                            badge0 && badge0->isVisible()), 4000);
+  QQuickItem *badge1 = findByObjectName(page, QStringLiteral("filamentNozzleBadge1"));
+  QVERIFY(badge1 != nullptr && badge1->isVisible());
+  QCOMPARE(badgeText(badge0), QStringLiteral("E1 · 0.4"));
+  QCOMPARE(badgeText(badge1), QStringLiteral("E2 · 0.6"));
+
+  // ── Open the plate settings dialog: the section + rows render. Dialogs
+  // open as popups whose content reparents to the window overlay (not the
+  // harness page), so the dialog-scoped finds walk the window content. ──
+  QVERIFY(QMetaObject::invokeMethod(page, "openPlateSettings"));
+  pumpWindow(win);
+  QQuickItem *dialogRoot = win->contentItem();
+  QQuickItem *section = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (section = findByObjectName(dialogRoot, QStringLiteral("multiNozzleSection"))), 4000);
+  QVERIFY(section != nullptr && section->isVisible());
+  QQuickItem *autoAssign = findByObjectName(dialogRoot, QStringLiteral("plateAutoAssignButton"));
+  QVERIFY(autoAssign != nullptr && autoAssign->isVisible());
+  // Both slot rows render their extruder selectors; the Auto-mode default
+  // keeps them read-only (the Manual switch below enables them).
+  QQuickItem *extruderSelector1 = findByObjectName(dialogRoot, QStringLiteral("plateExtruderSelector1"));
+  QVERIFY2(extruderSelector1 != nullptr && extruderSelector1->isVisible(),
+           "both slot rows must render their extruder selector");
+  QVERIFY2(!extruderSelector1->isEnabled(),
+           "the extruder selector stays read-only in the Auto mode default");
+
+  // Auto Assign: the plate maps fill as one undoable step; the badges update.
+  // Both extruders can reach the primitive, so the grouping heuristic lands
+  // both slots on E1 (most-used tie -> lowest id).
+  QVERIFY(clickItemCenter(win, autoAssign));
+  QTRY_VERIFY_WITH_TIMEOUT((editor.plateFilamentMaps(0) == QList<int>{1, 1}), 4000);
+  QVERIFY(undo.canUndo());
+
+  // ── Manual mode: the slot extruder change persists + undoes. ──
+  QQuickItem *mapModeCombo = findByObjectName(dialogRoot, QStringLiteral("plateMapModeCombo"));
+  QVERIFY(mapModeCombo != nullptr && mapModeCombo->isVisible());
+  pickComboIndex(win, mapModeCombo, 2);  // 手动（挤出机）
+  QTRY_VERIFY_WITH_TIMEOUT(editor.resolvedFilamentMapMode() == 2, 4000);
+  // The mode write refreshes the section (badges + rows re-read the viewmodel),
+  // so the slot rows may have been rebuilt — re-find through the dialog root.
+  QQuickItem *extruderSelector1Refreshed = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (extruderSelector1Refreshed = findByObjectName(dialogRoot, QStringLiteral("plateExtruderSelector1")))
+          && extruderSelector1Refreshed->isEnabled(), 4000);
+  // Slot 1 moves from E1 (auto-assigned) to E2 through the real popup click.
+  pickComboIndex(win, extruderSelector1Refreshed, 1);
+  QTRY_VERIFY_WITH_TIMEOUT((editor.plateFilamentMaps(0) == QList<int>{1, 2}), 4000);
+  QVERIFY(undo.canUndo());
+  undo.undo();
+  QCoreApplication::processEvents();
+  QVERIFY2((editor.plateFilamentMaps(0) == QList<int>{1, 1}),
+           "the manual slot edit must undo back to the auto-assigned map");
+  undo.redo();
+  QCoreApplication::processEvents();
+  QVERIFY((editor.plateFilamentMaps(0) == QList<int>{1, 2}));
+  undo.undo();
+  QCoreApplication::processEvents();
+  QVERIFY((editor.plateFilamentMaps(0) == QList<int>{1, 1}));
+
+  // The LeftSidebar badge mirrors a live map edit without any dialog round-trip.
+  editor.setPlateFilamentExtruderForSlot(0, 0, 2);  // slot 0 -> E2
+  QCoreApplication::processEvents();
+  QTRY_VERIFY_WITH_TIMEOUT(badgeText(badge0) == QStringLiteral("E2 · 0.6"), 4000);
+  undo.undo();
+  QCoreApplication::processEvents();
+  QTRY_VERIFY_WITH_TIMEOUT(badgeText(badge0) == QStringLiteral("E1 · 0.4"), 4000);
+
+  // ── IDEX/IQEX machine: the parallel-mode selector appears and writes. ──
+  config.setCurrentPrinterPreset(QStringLiteral("Q10 IDEX Machine"));
+  QTRY_VERIFY_WITH_TIMEOUT(editor.imexParallelAvailable(), 4000);
+  QCOMPARE(editor.imexParallelModes(),
+           (QStringList{QStringLiteral("primary"), QStringLiteral("Copy"),
+                        QStringLiteral("Mirror")}));
+  // Close the still-open plate settings dialog first — openPlateSettings
+  // stacks a fresh dialog, and the stale one's combo would shadow the new.
+  QTest::keyClick(win, Qt::Key_Escape);
+  QCoreApplication::processEvents();
+  QTest::qWait(80);
+  // The mode combo lives inside the dialog; reopen it under the new preset.
+  QVERIFY(QMetaObject::invokeMethod(page, "openPlateSettings"));
+  pumpWindow(win);
+  QQuickItem *imexCombo = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (imexCombo = findByObjectName(win->contentItem(), QStringLiteral("plateImexModeCombo"))),
+      4000);
+  QVERIFY(imexCombo != nullptr && imexCombo->isVisible());
+  QCOMPARE(imexCombo->property("currentIndex").toInt(), 0);  // primary
+  pickComboIndex(win, imexCombo, 1);  // Copy (the roster entry's exact name)
+  QTRY_VERIFY_WITH_TIMEOUT(editor.plateImexMode(0) == QStringLiteral("Copy"), 4000);
+  QCOMPARE(editor.effectiveImexParallelMode(), QStringLiteral("Copy"));
+  // The engine zone layout resolves for the configured 220x220 bed: the copy
+  // strip is the right half (x 110..220 full height).
+  QVERIFY(!editor.imexParallelZones().isEmpty());
+  bool sawCopyStrip = false;
+  for (const QVariant &entry : editor.imexParallelZones()) {
+    const QVariantMap rect = entry.toMap();
+    if (rect.value(QStringLiteral("kind")).toString() == QStringLiteral("copy")
+        && qFuzzyCompare(rect.value(QStringLiteral("x0")).toDouble(), 110.0)
+        && qFuzzyCompare(rect.value(QStringLiteral("x1")).toDouble(), 220.0))
+      sawCopyStrip = true;
+  }
+  QVERIFY2(sawCopyStrip, "the Copy mode must resolve the right-half zone strip");
+  // Switching back to primary clears the zones (single-carriage geometry).
+  editor.setPlateImexMode(0, QStringLiteral("primary"));
+  QCoreApplication::processEvents();
+  QTRY_VERIFY_WITH_TIMEOUT(editor.imexParallelZones().isEmpty(), 4000);
+
+  win->hide();
+  win->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  QCoreApplication::setOrganizationName(prevOrg);
+  QCoreApplication::setApplicationName(prevApp);
+}
+
 
 // W3: with three filament slots the process settings' support_filament row
 // renders the runtime candidates as a read-only CxComboBox carrying the slot

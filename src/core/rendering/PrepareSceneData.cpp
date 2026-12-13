@@ -254,6 +254,19 @@ void PrepareSceneData::setExtruderPrintableAreas(const QVariantList &areas)
   markDirty(DirtyBed | DirtyGpu);
 }
 
+// IDEX/IQEX parallel zone rects (multi-nozzle batch B): diff-guarded like the
+// exclude areas — a mode switch rebuilds the bed buffers, a repeat call costs
+// nothing (EditorViewModel refreshes on every config state change).
+void PrepareSceneData::setImexParallelZones(const QVariantList &zones, const QString &vizTheme)
+{
+  if (m_imexParallelZones == zones && m_imexVizTheme == vizTheme)
+    return;
+  m_imexParallelZones = zones;
+  m_imexVizTheme = vizTheme;
+  rebuildBedGeometry();
+  markDirty(DirtyBed | DirtyGpu);
+}
+
 void PrepareSceneData::setExtruderPrintableHeights(const QVector<float> &heights)
 {
   bool same = heights.size() == m_extruderPrintableHeights.size();
@@ -1658,6 +1671,11 @@ const QList<PrepareSceneData::Vertex> &PrepareSceneData::bedExcludeFillVertices(
   return m_bedExcludeFillVertices;
 }
 
+const QList<PrepareSceneData::Vertex> &PrepareSceneData::imexZoneFillVertices() const
+{
+  return m_imexZoneFillVertices;
+}
+
 const QList<PrepareSceneData::Vertex> &PrepareSceneData::bedLineVertices() const
 {
   return m_bedLineVertices;
@@ -1985,6 +2003,7 @@ void PrepareSceneData::rebuildBedGeometry()
 {
   m_bedFillVertices.clear();
   m_bedExcludeFillVertices.clear();
+  m_imexZoneFillVertices.clear();
   m_bedLineVertices.clear();
   m_bedBottomLineVertices.clear();
   m_bedBoldLines.clear();
@@ -2112,12 +2131,14 @@ void PrepareSceneData::rebuildPlateGeometry(int plateRow, int plateCol,
         appendBoldLine(cx - half, y, cx + half, y, lineR, lineG, lineB);
     }
     appendExcludeFills(left, top, selected);
+    appendImexZoneFills(left, top);
     appendExtruderAreaOutlines(left, top);
     return;
   }
 
   appendRectFill(left, top, right, bottom, fillR, fillG, fillB, fillA);
   appendExcludeFills(left, top, selected);
+  appendImexZoneFills(left, top);
   appendRectBorder(left, top, right, bottom, lineR, lineG, lineB);
   appendExtruderAreaOutlines(left, top);
 
@@ -2639,6 +2660,87 @@ void PrepareSceneData::appendExcludeFills(float plateLeft, float plateTop, bool 
     m_bedExcludeFillVertices.append(Vertex{px[0] + dx, -py[0] + dy, r, g, b, a});
     m_bedExcludeFillVertices.append(Vertex{px[2] + dx, -py[2] + dy, r, g, b, a});
     m_bedExcludeFillVertices.append(Vertex{px[3] + dx, -py[3] + dy, r, g, b, a});
+  }
+}
+
+// IDEX/IQEX parallel zone fills (multi-nozzle batch B; upstream
+// PartPlate::render_imex_zones, PartPlate.cpp:1325-1417 — every zone is a
+// bed-local rectangle clipped to the plate). Theme palettes ported verbatim
+// from upstream; the alpha values are the upstream ones (low on purpose: the
+// fills cover whole quadrants and sit under the model for the session).
+void PrepareSceneData::appendImexZoneFills(float plateLeft, float plateTop)
+{
+  if (m_imexParallelZones.isEmpty())
+    return;
+
+  struct ImexZoneTheme
+  {
+    float copy[4];
+    float mirror[4];
+    float danger[4];
+    float margin[4];
+  };
+  // Standard (Okabe-Ito orange + sky blue).
+  static constexpr ImexZoneTheme kStandard = {
+      {0.337f, 0.706f, 0.914f, 0.22f},  // copy   — sky blue #56B4E9
+      {0.902f, 0.624f, 0.000f, 0.22f},  // mirror — orange   #E69F00
+      {0.850f, 0.100f, 0.100f, 0.40f},  // danger — red (dimmed less than fills)
+      {0.300f, 0.900f, 0.200f, 0.20f},  // margin — lime green
+  };
+  static constexpr ImexZoneTheme kDeuteranopia = {
+      {0.000f, 0.447f, 0.698f, 0.50f},  // copy   — blue #0072B2
+      {0.941f, 0.894f, 0.259f, 0.50f},  // mirror — yellow #F0E442
+      {0.200f, 0.100f, 0.800f, 0.65f},  // danger — blue-violet (red not visible)
+      {0.800f, 0.475f, 0.655f, 0.45f},  // margin — reddish purple #CC79A7
+  };
+  static constexpr ImexZoneTheme kTritanopia = {
+      {0.835f, 0.369f, 0.000f, 0.50f},  // copy   — vermilion #D55E00
+      {0.800f, 0.475f, 0.655f, 0.50f},  // mirror — reddish purple #CC79A7
+      {0.850f, 0.100f, 0.100f, 0.55f},  // danger — red (visible to tritanopes)
+      {0.000f, 0.700f, 0.600f, 0.45f},  // margin — teal
+  };
+  static constexpr ImexZoneTheme kHighContrast = {
+      {0.000f, 0.600f, 1.000f, 0.65f},  // copy   — vivid blue
+      {1.000f, 0.600f, 0.000f, 0.65f},  // mirror — vivid orange
+      {1.000f, 0.000f, 0.000f, 0.75f},  // danger — full red
+      {0.000f, 1.000f, 0.200f, 0.60f},  // margin — bright green
+  };
+  const ImexZoneTheme *theme = &kStandard;
+  if (m_imexVizTheme == QLatin1String("deuteranopia"))
+    theme = &kDeuteranopia;
+  else if (m_imexVizTheme == QLatin1String("tritanopia"))
+    theme = &kTritanopia;
+  else if (m_imexVizTheme == QLatin1String("high_contrast"))
+    theme = &kHighContrast;
+
+  const float dx = plateLeft - m_bedOriginX;
+  const float dy = plateTop - m_bedOriginY;
+  for (const QVariant &entry : m_imexParallelZones)
+  {
+    const QVariantMap rect = entry.toMap();
+    const float x0 = rect.value(QStringLiteral("x0")).toFloat();
+    const float y0 = rect.value(QStringLiteral("y0")).toFloat();
+    const float x1 = rect.value(QStringLiteral("x1")).toFloat();
+    const float y1 = rect.value(QStringLiteral("y1")).toFloat();
+    const QString kind = rect.value(QStringLiteral("kind")).toString();
+    const float *color = kind == QLatin1String("mirror")   ? theme->mirror
+                         : kind == QLatin1String("collision") ? theme->danger
+                         : kind == QLatin1String("margin")    ? theme->margin
+                                                              : theme->copy;
+    if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(x1) || !std::isfinite(y1))
+      continue;
+    // Bed-local rect -> scene quad. AXES-ROT: scene Z negates slic3r bed Y
+    // (dy already folds in the normalized rect origin + plate offset).
+    const float sx0 = x0 + dx;
+    const float sx1 = x1 + dx;
+    const float sz0 = -y0 + dy;
+    const float sz1 = -y1 + dy;
+    m_imexZoneFillVertices.append(Vertex{sx0, sz0, color[0], color[1], color[2], color[3]});
+    m_imexZoneFillVertices.append(Vertex{sx1, sz0, color[0], color[1], color[2], color[3]});
+    m_imexZoneFillVertices.append(Vertex{sx1, sz1, color[0], color[1], color[2], color[3]});
+    m_imexZoneFillVertices.append(Vertex{sx0, sz0, color[0], color[1], color[2], color[3]});
+    m_imexZoneFillVertices.append(Vertex{sx1, sz1, color[0], color[1], color[2], color[3]});
+    m_imexZoneFillVertices.append(Vertex{sx0, sz1, color[0], color[1], color[2], color[3]});
   }
 }
 

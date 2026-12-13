@@ -792,6 +792,18 @@ private slots:
   // Metadata/slice_info.config carries distinct per-nozzle <filament
   // group_id/nozzle_diameter/volume_type> + <nozzle/> metadata.
   void gcode3mfMultiNozzleSliceInfoMetadata();
+  // Multi-nozzle batch B: the IDEX/IQEX Configuration group exposes the
+  // upstream printer keys with zh labels, the toggle rules gate them on
+  // is_imex (disabled, not hidden — Tab.cpp:6895-6898) and the
+  // parallel-printheads capability rewrites bed_exclude_area from the
+  // per-count list (Tab.cpp:2635-2652).
+  void imexConfigKeysExposeGateAndPropagateExcludeArea();
+  // Multi-nozzle batch B: the per-plate parallel mode switch propagates
+  // through SliceConfigBuilder into Slic3r::Print's config shape, the engine
+  // zone computation yields distinct non-empty copy/mirror/collision geometry
+  // for a Copy mode while primary keeps the layout empty, and the mode + head
+  // filament map persist across a project 3MF save/reload.
+  void imexParallelModeSwitchPersistsAndComputesZones();
   // Phase 237 (VIEW-05): loadProject applies the embedded project config
   // (projectConfigLoaded -> ConfigViewModel::applyProjectConfig).
   void loadProjectAppliesEmbeddedProjectConfig();
@@ -14185,6 +14197,14 @@ void ViewModelSmokeTests::gcode3mfMultiNozzleSliceInfoMetadata()
 {
   QSKIP("slice_info.config export requires libslic3r");
 }
+void ViewModelSmokeTests::imexConfigKeysExposeGateAndPropagateExcludeArea()
+{
+  QSKIP("IDEX/IQEX config tests require libslic3r config defs");
+}
+void ViewModelSmokeTests::imexParallelModeSwitchPersistsAndComputesZones()
+{
+  QSKIP("IDEX/IQEX parallel mode tests require libslic3r");
+}
 #else
 
 namespace
@@ -14563,6 +14583,281 @@ void ViewModelSmokeTests::gcode3mfMultiNozzleSliceInfoMetadata()
   QVERIFY2(xml.contains(QStringLiteral("key=\"filament_maps\" value=\"1 2\"")),
            qPrintable(QStringLiteral("the slice_info must carry the plate filament "
                                      "map, xml: %1").arg(xml.right(900))));
+}
+
+// ── Multi-nozzle batch B: IDEX/IQEX Configuration group ─────────────────────
+
+void ViewModelSmokeTests::imexConfigKeysExposeGateAndPropagateExcludeArea()
+{
+#ifdef HAS_LIBSLIC3R
+  // ── Schema: every upstream IDEX/IQEX Configuration key sits on the printer
+  // tier's Multimaterial page (upstream Tab.cpp:6185-6230) with a zh row
+  // label from OptionLabelTable.
+  ConfigOptionModel printer;
+  printer.loadTierSchema(2);
+  static const char *const kImexKeys[] = {
+      "is_imex", "imex_firmware_managed_zones", "imex_gantry_count",
+      "imex_tools_per_gantry", "imex_tool_layout", "imex_nozzle_clearance_x",
+      "imex_nozzle_clearance_y", "imex_carriage_margin", "imex_viz_theme",
+      "imex_mode_names", "imex_mode_active_tools", "imex_mode_gcodes",
+      "support_parallel_printheads", "parallel_printheads_bed_exclude_areas"};
+  for (const char *key : kImexKeys)
+  {
+    const int row = printer.indexOfKey(QString::fromLatin1(key));
+    QVERIFY2(row >= 0, qPrintable(QStringLiteral("printer tier must carry %1").arg(key)));
+    QCOMPARE(printer.data(printer.index(row), ConfigOptionModel::PageRole).toString(),
+             QStringLiteral("Multimaterial"));
+    QCOMPARE(printer.data(printer.index(row), ConfigOptionModel::GroupRole).toString(),
+             QStringLiteral("IDEX/IQEX Configuration"));
+    const QString display =
+        printer.data(printer.index(row), ConfigOptionModel::DisplayLabelRole).toString();
+    QVERIFY2(!display.isEmpty(),
+             qPrintable(QStringLiteral("%1 must carry a row label").arg(key)));
+  }
+  // parallel_printheads_count stays where upstream puts it: Basic information
+  // → Printable space (Tab.cpp:5539).
+  {
+    const int row = printer.indexOfKey(QStringLiteral("parallel_printheads_count"));
+    QVERIFY(row >= 0);
+    QCOMPARE(printer.data(printer.index(row), ConfigOptionModel::PageRole).toString(),
+             QStringLiteral("Basic information"));
+    QCOMPARE(printer.data(printer.index(row), ConfigOptionModel::GroupRole).toString(),
+             QStringLiteral("Printable space"));
+  }
+  // The tool-layout enum carries the 4 upstream corners, zh-translated at the
+  // model boundary.
+  {
+    const int row = printer.indexOfKey(QStringLiteral("imex_tool_layout"));
+    QVERIFY(row >= 0);
+    QCOMPARE(printer.optEnumCount(row), 4);
+    QCOMPARE(printer.optEnumValuesList(row),
+             (QStringList{QStringLiteral("front-left"), QStringLiteral("front-right"),
+                          QStringLiteral("rear-left"), QStringLiteral("rear-right")}));
+  }
+  // The mode-roster keys edit as serialized ";"-joined text rows (the
+  // per-element vector collapse must never truncate a mode roster).
+  {
+    const int row = printer.indexOfKey(QStringLiteral("imex_mode_names"));
+    QVERIFY(row >= 0);
+    QVERIFY2(printer.optIsVector(row), "imex_mode_names is a coStrings option");
+  }
+
+  // ── Toggle rules: the carriage config disables (NOT hides) until is_imex ──
+  // (Tab.cpp:6895-6898 toggle_option), and the parallel-printheads capability
+  // rewrites bed_exclude_area from the ordered per-count list
+  // (Tab.cpp:2635-2652).
+  OptionToggleRules::Context ctx;
+  QHash<QString, QVariant> printerValues;
+  printerValues.insert(QStringLiteral("is_imex"), false);
+  printerValues.insert(QStringLiteral("support_parallel_printheads"), true);
+  printerValues.insert(QStringLiteral("parallel_printheads_count"), 2);
+  printerValues.insert(
+      QStringLiteral("parallel_printheads_bed_exclude_areas"),
+      QStringList{QStringLiteral(""),
+                  QStringLiteral("20x20,30x20,30x200,20x200")});
+  printerValues.insert(QStringLiteral("bed_exclude_area"), QStringLiteral("0x0"));
+  ctx.printer = [&printerValues](const QString &key) { return printerValues.value(key); };
+  const OptionToggleRules::Result off = OptionToggleRules::printerToggles(ctx);
+  for (const char *key : {"imex_gantry_count", "imex_tools_per_gantry",
+                          "imex_nozzle_clearance_x", "imex_nozzle_clearance_y",
+                          "imex_carriage_margin", "imex_tool_layout",
+                          "imex_viz_theme", "imex_firmware_managed_zones",
+                          "imex_mode_names", "imex_mode_active_tools",
+                          "imex_mode_gcodes"})
+  {
+    QVERIFY2(off.disabled.contains(QString::fromLatin1(key)),
+             qPrintable(QStringLiteral("%1 must disable while is_imex is off").arg(key)));
+    QVERIFY2(!off.hidden.contains(QString::fromLatin1(key)),
+             qPrintable(QStringLiteral("%1 must stay visible (toggle_option, not "
+                                       "toggle_line)").arg(key)));
+  }
+  QVERIFY(!off.hidden.contains(QStringLiteral("parallel_printheads_bed_exclude_areas")));
+  // count=2 selects item 2 of the per-count list (item 1 is the empty
+  // single-head entry).
+  QVERIFY2(off.forced.contains(QStringLiteral("bed_exclude_area")),
+           "the per-count list must rewrite bed_exclude_area");
+  QCOMPARE(off.forced.value(QStringLiteral("bed_exclude_area")).toString(),
+           QStringLiteral("20x20,30x20,30x200,20x200"));
+
+  // is_imex on: the whole carriage group enables; the count-1 entry (empty
+  // string) clears the override the same way upstream's field set does.
+  printerValues[QStringLiteral("is_imex")] = true;
+  printerValues[QStringLiteral("parallel_printheads_count")] = 1;
+  const OptionToggleRules::Result on = OptionToggleRules::printerToggles(ctx);
+  for (const char *key : {"imex_gantry_count", "imex_tool_layout", "imex_viz_theme",
+                          "imex_firmware_managed_zones", "imex_mode_names"})
+    QVERIFY2(!on.disabled.contains(QString::fromLatin1(key)),
+             qPrintable(QStringLiteral("%1 must enable with is_imex").arg(key)));
+  QVERIFY2(on.forced.contains(QStringLiteral("bed_exclude_area")),
+           "the count-1 (empty) entry is the selected per-count item");
+  QCOMPARE(on.forced.value(QStringLiteral("bed_exclude_area")).toString(), QString());
+
+  // Capability off: no rewrite at all (the printer keeps its own exclude area),
+  // the per-count exclude-area row hides with the capability, and the imex
+  // gating follows is_imex (still on), not the capability.
+  printerValues[QStringLiteral("support_parallel_printheads")] = false;
+  const OptionToggleRules::Result capabilityOff = OptionToggleRules::printerToggles(ctx);
+  QVERIFY2(!capabilityOff.forced.contains(QStringLiteral("bed_exclude_area")),
+           "no per-count rewrite when the capability is off");
+  QVERIFY2(capabilityOff.hidden.contains(QStringLiteral("parallel_printheads_bed_exclude_areas")),
+           "the exclude-area list hides with its capability");
+  QVERIFY2(!capabilityOff.disabled.contains(QStringLiteral("imex_gantry_count")),
+           "imex gating follows is_imex, not the parallel-printheads capability");
+#else
+  QSKIP("IDEX/IQEX config tests require libslic3r config defs");
+#endif
+}
+
+void ViewModelSmokeTests::imexParallelModeSwitchPersistsAndComputesZones()
+{
+#ifdef HAS_LIBSLIC3R
+  using Slic3r::BoundingBoxf;
+  using Slic3r::DynamicPrintConfig;
+
+  // ── Plate-level mode storage (upstream PartPlate::set_imex_mode) ──
+  OWzx::PartPlate plate;
+  plate.setImexMode(QStringLiteral("copy").toStdString());
+  QCOMPARE(QString::fromStdString(plate.imexMode()), QStringLiteral("copy"));
+  QVERIFY(plate.config().has("imex_parallel_mode"));
+  // The reserved primary ERASES the key so the process preset's value
+  // survives the config merge (upstream PartPlate.cpp:487-492).
+  plate.setImexMode("primary");
+  QCOMPARE(QString::fromStdString(plate.imexMode()), QStringLiteral("primary"));
+  QVERIFY(!plate.config().has("imex_parallel_mode"));
+  plate.resetImexMode();
+  QCOMPARE(QString::fromStdString(plate.imexMode()), QStringLiteral("primary"));
+  plate.setImexHeadFilamentMap("0:1,1:2");
+  QCOMPARE(QString::fromStdString(plate.imexHeadFilamentMap()), QStringLiteral("0:1,1:2"));
+  plate.setImexHeadFilamentMap("");
+  QVERIFY(!plate.config().has("imex_head_filament_map"));
+
+  // ── Engine zone layout: Copy vs Mirror vs primary on a 2x1 IDEX grid ──
+  auto makeImexConfig = [](const char *activeTools) {
+    DynamicPrintConfig config;
+    config.set_key_value("is_imex", new Slic3r::ConfigOptionBool(true));
+    config.set_key_value("imex_gantry_count", new Slic3r::ConfigOptionInt(1));
+    config.set_key_value("imex_tools_per_gantry", new Slic3r::ConfigOptionInt(2));
+    config.set_key_value("imex_tool_layout",
+                         new Slic3r::ConfigOptionEnum<Slic3r::ImexToolLayout>(
+                             Slic3r::ImexToolLayout::FrontLeft));
+    config.set_key_value("imex_nozzle_clearance_x", new Slic3r::ConfigOptionFloat(30.0));
+    config.set_key_value("imex_nozzle_clearance_y", new Slic3r::ConfigOptionFloat(30.0));
+    config.set_key_value("imex_carriage_margin", new Slic3r::ConfigOptionFloat(5.0));
+    config.set_key_value("imex_mode_names",
+                         new Slic3r::ConfigOptionStrings({"Copy", "Mirror"}));
+    config.set_key_value("imex_mode_active_tools",
+                         new Slic3r::ConfigOptionStrings(
+                             {"0:P,1:C", activeTools}));
+    return config;
+  };
+  const BoundingBoxf bed(Slic3r::Vec2d(0.0, 0.0), Slic3r::Vec2d(200.0, 200.0));
+
+  // Copy: T1 copies (same travel direction) → the secondary zone is a
+  // full-height right strip and NO collision strip.
+  {
+    const Slic3r::ImexZoneLayout layout = Slic3r::compute_imex_zone_layout(
+        makeImexConfig("0:P,1:C"), "Copy", "", bed);
+    QCOMPARE(layout.primary_head, 0);
+    QVERIFY(layout.primary_zone_box.has_value());
+    QVERIFY(qFuzzyCompare(layout.primary_zone_box->min.x(), 0.0));
+    QVERIFY(qFuzzyCompare(layout.primary_zone_box->max.x(), 100.0));
+    QCOMPARE(layout.copy_zones.size(), size_t(1));
+    QVERIFY(qFuzzyCompare(layout.copy_zones.front().min.x(), 100.0));
+    QVERIFY(qFuzzyCompare(layout.copy_zones.front().max.y(), 200.0));
+    QVERIFY(layout.collision_zones.empty());
+  }
+  // Mirror: the adjacent mirror zone closes on the primary's right boundary →
+  // a 30 mm collision strip + a 5 mm advisory margin band just inside it.
+  {
+    const Slic3r::ImexZoneLayout layout = Slic3r::compute_imex_zone_layout(
+        makeImexConfig("0:P,1:M"), "Mirror", "", bed);
+    QCOMPARE(layout.copy_zones.size(), size_t(0));
+    QCOMPARE(layout.mirror_zones.size(), size_t(1));
+    QCOMPARE(layout.collision_zones.size(), size_t(1));
+    QVERIFY(qFuzzyCompare(layout.collision_zones.front().min.x(), 70.0));
+    QVERIFY(qFuzzyCompare(layout.collision_zones.front().max.x(), 100.0));
+    QCOMPARE(layout.margin_bands.size(), size_t(1));
+    QVERIFY(qFuzzyCompare(layout.margin_bands.front().min.x(), 65.0));
+    QVERIFY(qFuzzyCompare(layout.margin_bands.front().max.x(), 70.0));
+    // The blocking boxes (secondary_zone_boxes) keep placement checks honest.
+    QCOMPARE(layout.secondary_zone_boxes.size(), size_t(1));
+  }
+  // Primary (or an unknown mode) yields NO zones at all — the single-carriage
+  // bed geometry is untouched (ImexZoneLayout contract).
+  {
+    const Slic3r::ImexZoneLayout primary = Slic3r::compute_imex_zone_layout(
+        makeImexConfig("0:P,1:C"), "primary", "", bed);
+    QVERIFY(!primary.primary_zone_box.has_value());
+    QVERIFY(primary.copy_zones.empty() && primary.mirror_zones.empty()
+            && primary.collision_zones.empty() && primary.margin_bands.empty());
+  }
+
+  // ── SliceConfigBuilder propagation: the plate's imex_parallel_mode reaches
+  // the slice config, overriding the process preset's value. ──
+  {
+    QHash<QString, QVariant> merged;
+    merged.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4, 0.4});
+    merged.insert(QStringLiteral("imex_parallel_mode"), QStringLiteral("primary"));
+    DynamicPrintConfig plateCfg;
+    plateCfg.set_key_value("imex_parallel_mode",
+                           new Slic3r::ConfigOptionString("copy"));
+    const DynamicPrintConfig resolved =
+        OWzx::SliceConfigBuilder::makeResolvedPlateConfig(merged, &plateCfg);
+    const auto *mode = resolved.option<Slic3r::ConfigOptionString>("imex_parallel_mode");
+    QVERIFY(mode != nullptr);
+    QCOMPARE(QString::fromStdString(mode->value), QStringLiteral("copy"));
+
+    // A plate still on primary (key erased) resolves the preset's value.
+    const DynamicPrintConfig resolvedPrimary =
+        OWzx::SliceConfigBuilder::makeResolvedPlateConfig(merged, nullptr);
+    QCOMPARE(QString::fromStdString(
+                 resolvedPrimary.option<Slic3r::ConfigOptionString>("imex_parallel_mode")->value),
+             QStringLiteral("primary"));
+
+    // The full slice build keeps the key (Slic3r::Print::apply consumes it).
+    OWzx::SliceConfigInputs inputs;
+    inputs.mergedPresetConfig = merged;
+    inputs.plateDynamicConfig = plateCfg;
+    const DynamicPrintConfig slice = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+    QCOMPARE(QString::fromStdString(
+                 slice.option<Slic3r::ConfigOptionString>("imex_parallel_mode")->value),
+             QStringLiteral("copy"));
+  }
+
+  // ── Persistence: the plate mode + head filament map round-trip through a
+  // project 3MF save/reload (the engine's model_settings.config channel). ──
+  const QString fixturePath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+      .filePath(QStringLiteral("tests/data/test_model.stl"));
+  if (!QFileInfo::exists(fixturePath))
+    QSKIP("tests/data/test_model.stl fixture missing");
+  ProjectService project;
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY2(project.loadFile(fixturePath), "fixture must load via loadFile");
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY(project.setPlateImexMode(0, QStringLiteral("copy")));
+  QVERIFY(project.setPlateImexHeadFilamentMap(0, QStringLiteral("0:1,1:2")));
+  QCOMPARE(project.plateImexMode(0), QStringLiteral("copy"));
+  QCOMPARE(project.plateImexHeadFilamentMap(0), QStringLiteral("0:1,1:2"));
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString saved = dir.filePath(QStringLiteral("imex_project.3mf"));
+  QVERIFY(project.saveProject(saved));
+
+  ProjectService reload;
+  QSignalSpy reloadSpy(&reload, &ProjectService::loadFinished);
+  QVERIFY(reload.loadProject(saved));
+  QTRY_VERIFY_WITH_TIMEOUT(reloadSpy.count() > 0, 10000);
+  QVERIFY(reloadSpy.takeFirst().at(0).toBool());
+  QCOMPARE(reload.plateImexMode(0), QStringLiteral("copy"));
+  QCOMPARE(reload.plateImexHeadFilamentMap(0), QStringLiteral("0:1,1:2"));
+
+  // Switching back to primary erases the key; the reload lands on primary.
+  QVERIFY(reload.setPlateImexMode(0, QStringLiteral("primary")));
+  QCOMPARE(reload.plateImexMode(0), QStringLiteral("primary"));
+#else
+  QSKIP("IDEX/IQEX parallel mode tests require libslic3r");
+#endif
 }
 #endif  // HAS_LIBSLIC3R
 

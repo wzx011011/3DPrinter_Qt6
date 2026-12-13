@@ -510,6 +510,53 @@ QList<int> ProjectService::plateFilamentMaps(int plateIndex) const
 // PartPlate.cpp:5861-5896), so the setters delegate to PartPlate and only add
 // the service boundary: plate-index validation + projectChanged emission for
 // dirty tracking. An empty list clears the key (upstream clear_filament_*).
+// ── IDEX/IQEX parallel print mode (multi-nozzle batch B) ───────────────────
+// Upstream PartPlate::set_imex_mode (PartPlate.cpp:487-497): the per-plate
+// mode writes into the plate's DynamicPrintConfig ("primary"/empty erases the
+// key so the process preset's value survives the merge) and invalidates the
+// plate's slice result (update_slice_result_valid_state(false)) — the active
+// mode changes the zone layout, placement checks and the emitted G-code.
+bool ProjectService::setPlateImexMode(int plateIndex, const QString &mode)
+{
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return false;
+  OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  if (!p) return false;
+  const std::string trimmed = mode.trimmed().toStdString();
+  p->setImexMode(trimmed);
+  p->setSliceResultValid(false);
+  emit projectChanged();
+  return true;
+}
+
+QString ProjectService::plateImexMode(int plateIndex) const
+{
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return QStringLiteral("primary");
+  const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  return p ? QString::fromStdString(p->imexMode()) : QStringLiteral("primary");
+}
+
+bool ProjectService::setPlateImexHeadFilamentMap(int plateIndex, const QString &map)
+{
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return false;
+  OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  if (!p) return false;
+  p->setImexHeadFilamentMap(map.trimmed().toStdString());
+  p->setSliceResultValid(false);
+  emit projectChanged();
+  return true;
+}
+
+QString ProjectService::plateImexHeadFilamentMap(int plateIndex) const
+{
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return {};
+  const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  return p ? QString::fromStdString(p->imexHeadFilamentMap()) : QString();
+}
+
 bool ProjectService::setPlateFilamentNozzleMap(int plateIndex, const QList<int>& maps)
 {
   if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())

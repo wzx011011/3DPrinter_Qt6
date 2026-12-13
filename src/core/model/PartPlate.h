@@ -474,6 +474,23 @@ class PartPlate {
   // filaments still print with a concrete flow, defaulting to Standard).
   void appendFilamentSlot(int newVolumeType = static_cast<int>(Slic3r::NozzleVolumeType::nvtStandard));
 
+  // ── IDEX/IQEX parallel print mode (multi-nozzle batch B) ────────────────
+  // Source truth: upstream PartPlate.cpp:457-505 (get_imex_mode /
+  // get_effective_imex_mode / set_imex_mode / reset_imex_mode). The per-plate
+  // mode lives in m_config under "imex_parallel_mode"; "primary" is the
+  // reserved single-carriage mode and is stored by ERASING the key (upstream
+  // set_imex_mode erases on Primary so the process preset's value survives the
+  // config merge and reaches the slicer). imex_head_filament_map rides the
+  // same plate-config storage (the engine's bbs_3mf writer emits both keys
+  // from plate->config, bbs_3mf.cpp:8517-8530, and its reader restores them,
+  // bbs_3mf.cpp:4676-4683, so 3MF persistence needs no fork-side format work).
+  // "primary" / empty reads back as kImexPrimaryMode.
+  std::string imexMode() const;
+  void setImexMode(const std::string &mode);
+  void resetImexMode();
+  std::string imexHeadFilamentMap() const;
+  void setImexHeadFilamentMap(const std::string &map);
+
   int firstLayerSeqChoice() const { return m_first_layer_seq_choice; }
   void setFirstLayerSeqChoice(int choice) { m_first_layer_seq_choice = choice; }
 

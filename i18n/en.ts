@@ -8659,4 +8659,186 @@ Continue?</translation>
         <translation >Edit Custom G-code (%1)</translation>
     </message>
 </context>
+<context>
+    <name>PreparePlateDialogs</name>
+    <message>
+        <source>并行打印模式</source>
+        <translation>Parallel print mode</translation>
+    </message>
+    <message>
+        <source>主模式（单喷头）</source>
+        <translation>Primary (single head)</translation>
+    </message>
+    <message>
+        <source>多喷头耗材映射</source>
+        <translation>Multi-nozzle filament mapping</translation>
+    </message>
+    <message>
+        <source>映射模式</source>
+        <translation>Mapping mode</translation>
+    </message>
+    <message>
+        <source>自动（最少冲洗）</source>
+        <translation>Auto (minimum flush)</translation>
+    </message>
+    <message>
+        <source>自动（匹配耗材）</source>
+        <translation>Auto (match filaments)</translation>
+    </message>
+    <message>
+        <source>手动（挤出机）</source>
+        <translation>Manual (extruders)</translation>
+    </message>
+    <message>
+        <source>手动（喷头）</source>
+        <translation>Manual (nozzles)</translation>
+    </message>
+    <message>
+        <source>耗材槽 %1</source>
+        <translation>Filament slot %1</translation>
+    </message>
+    <message>
+        <source>自动分配</source>
+        <translation>Auto assign</translation>
+    </message>
+    <message>
+        <source>删除此范围</source>
+        <translation>Delete this range</translation>
+    </message>
+    <message>
+        <source>阵列复制</source>
+        <translation>Grid array copy</translation>
+    </message>
+    <message>
+        <source>行数</source>
+        <translation>Rows</translation>
+    </message>
+    <message>
+        <source>列数</source>
+        <translation>Columns</translation>
+    </message>
+    <message>
+        <source>X 间距 (mm)</source>
+        <translation>X spacing (mm)</translation>
+    </message>
+    <message>
+        <source>Y 间距 (mm)</source>
+        <translation>Y spacing (mm)</translation>
+    </message>
+    <message>
+        <source>预计耗时</source>
+        <translation>Estimated time</translation>
+    </message>
+    <message>
+        <source>总成本</source>
+        <translation>Total cost</translation>
+    </message>
+    <message>
+        <source>点击编辑预设</source>
+        <translation>Click to edit the preset</translation>
+    </message>
+    <message>
+        <source>添加一根耗材丝</source>
+        <translation>Add a filament</translation>
+    </message>
+    <message>
+        <source>冲刷体积</source>
+        <translation>Flush volume</translation>
+    </message>
+    <message>
+        <source>自动匹配兼容耗材</source>
+        <translation>Auto-match compatible filaments</translation>
+    </message>
+    <message>
+        <source>删除最后一根耗材丝</source>
+        <translation>Delete the last filament</translation>
+    </message>
+    <message>
+        <source>选择耗材颜色</source>
+        <translation>Choose filament colour</translation>
+    </message>
+    <message>
+        <source>删除该耗材槽位</source>
+        <translation>Delete this filament slot</translation>
+    </message>
+    <message>
+        <source>切换参数显示模式</source>
+        <translation>Toggle parameter display mode</translation>
+    </message>
+    <message>
+        <source>参数清单</source>
+        <translation>Parameter list</translation>
+    </message>
+    <message>
+        <source>比较预设</source>
+        <translation>Compare presets</translation>
+    </message>
+    <message>
+        <source>放弃未保存的修改</source>
+        <translation>Discard unsaved changes</translation>
+    </message>
+    <message>
+        <source>保存当前工艺预设</source>
+        <translation>Save the current process preset</translation>
+    </message>
+    <message>
+        <source>切片信息</source>
+        <translation>Slice information</translation>
+    </message>
+    <message>
+        <source>当前盘解析的喷头分配</source>
+        <translation>Nozzle assignment resolved for the active plate</translation>
+    </message>
+    <message>
+        <source>修改喷头映射</source>
+        <translation>Edit nozzle mapping</translation>
+    </message>
+    <message>
+        <source>修改喷头流量类型映射</source>
+        <translation>Edit nozzle volume-type mapping</translation>
+    </message>
+    <message>
+        <source>修改耗材喷头映射</source>
+        <translation>Edit filament nozzle mapping</translation>
+    </message>
+    </context>
+<context>
+    <name>EditorViewModel</name>
+    <message>
+        <source>混合</source>
+        <translation>Hybrid</translation>
+    </message>
+    <message>
+        <source>喷头组 %1</source>
+        <translation>Nozzle group %1</translation>
+    </message>
+    <message>
+        <source>高流量 HF</source>
+        <translation>High flow HF</translation>
+    </message>
+    <message>
+        <source>超高流量 EHF</source>
+        <translation>Extra high flow EHF</translation>
+    </message>
+    <message>
+        <source>标准 SF</source>
+        <translation>Standard SF</translation>
+    </message>
+    <message>
+        <source>自动分配喷头</source>
+        <translation>Auto-assign nozzles</translation>
+    </message>
+    <message>
+        <source>已按喷头能力自动分配耗材映射</source>
+        <translation>Filament mapping auto-assigned by nozzle capability</translation>
+    </message>
+    <message>
+        <source>自动分配失败：部分耗材没有任何喷头可达</source>
+        <translation>Auto-assign failed: some filaments cannot reach any nozzle</translation>
+    </message>
+    <message>
+        <source>混合喷头约束警告：%1</source>
+        <translation>Mixed-nozzle constraint warning: %1</translation>
+    </message>
+    </context>
 </TS>

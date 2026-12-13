@@ -281,6 +281,11 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // repeated call without a preset change costs nothing.
   m_prepareScene.setPrintableHeight(viewport->m_bedPrintableHeight);
   m_prepareScene.setExtruderPrintableAreas(viewport->m_bedExtruderAreas);
+  // IDEX/IQEX parallel zones (multi-nozzle batch B): forwarded with the
+  // imex_viz_theme palette key; the setter is diff-guarded so primary-mode /
+  // non-IMEX sessions (empty list) cost nothing.
+  m_prepareScene.setImexParallelZones(viewport->m_imexParallelZones,
+                                      viewport->m_imexVizTheme);
   {
     QVector<float> heights;
     heights.reserve(viewport->m_bedExtruderHeights.size());

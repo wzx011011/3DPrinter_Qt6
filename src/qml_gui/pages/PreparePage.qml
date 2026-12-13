@@ -356,7 +356,6 @@ Item {
     // FFF viewport object menu carries no Rename item
     // (GUI_Factories.cpp:1463-1524), so the dialog had no live trigger left.
 
-
     function openPlateSettings(plateIndex) {
         plateDialogs.openSettings(root, plateIndex)
     }
@@ -364,6 +363,7 @@ Item {
     PreparePlateDialogs {
         id: plateDialogs
         editorVm: root.editorVm
+        configVm: root.configVm
     }
 
     PrepareFileDialogs {

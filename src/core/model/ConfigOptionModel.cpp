@@ -2023,6 +2023,18 @@ namespace
             {QStringLiteral("Wipe tower"), processKeys({"wipe_tower_type", "purge_in_prime_tower", "enable_filament_ramming", "tool_change_on_wipe_tower", "wait_for_temp_on_wipe_tower"})},
             {QStringLiteral("Single extruder multi-material parameters"), processKeys({"cooling_tube_retraction", "cooling_tube_length", "parking_pos_retraction", "extra_loading_move", "high_current_on_filament_swap"})},
             {QStringLiteral("Advanced"), processKeys({"machine_load_filament_time", "machine_unload_filament_time", "machine_tool_change_time"})},
+            // IDEX/IQEX (IMEX) parallel printing configuration — upstream
+            // TabPrinter::build_fff Multimaterial page new_optgroup("IDEX/IQEX
+            // Configuration") (Tab.cpp:6185-6230). Key order mirrors the
+            // upstream optgroup: is_imex, firmware-managed zones, the carriage
+            // grid, the clearances, the viz theme, then the mode roster the
+            // IMEXModesCtrl edits (imex_mode_names / imex_mode_active_tools /
+            // imex_mode_gcodes — the Qt rows are plain text fields over the
+            // same upstream storage). parallel_printheads_count stays on the
+            // Basic information → Printable space group exactly where upstream
+            // puts it (Tab.cpp:5539); its capability toggle + per-count
+            // exclude-area list join this group so the feature is editable.
+            {QStringLiteral("IDEX/IQEX Configuration"), processKeys({"is_imex", "imex_firmware_managed_zones", "imex_gantry_count", "imex_tools_per_gantry", "imex_tool_layout", "imex_nozzle_clearance_x", "imex_nozzle_clearance_y", "imex_carriage_margin", "imex_viz_theme", "imex_mode_names", "imex_mode_active_tools", "imex_mode_gcodes", "support_parallel_printheads", "parallel_printheads_bed_exclude_areas"})},
         }},
         {QStringLiteral("Extruder"), {
             {QStringLiteral("Basic information"), processKeys({"nozzle_diameter", "nozzle_volume", "extruder_printable_height", "extruder_printable_area"})},
@@ -2275,6 +2287,13 @@ static QString zhEnumLabel(const QString &label)
       {QStringLiteral("Inward"), QStringLiteral("向内")},
       {QStringLiteral("Inward and Outward"), QStringLiteral("向内和向外")},
       {QStringLiteral("Klipper"), QStringLiteral("Klipper固件")},
+      {QStringLiteral("Front-left"), QStringLiteral("左前")},
+      {QStringLiteral("Front-right"), QStringLiteral("右前")},
+      {QStringLiteral("Rear-left"), QStringLiteral("左后")},
+      {QStringLiteral("Rear-right"), QStringLiteral("右后")},
+      {QStringLiteral("Deuteranopia / Protanopia (red-green)"), QStringLiteral("红绿色盲友好")},
+      {QStringLiteral("Tritanopia (blue-yellow)"), QStringLiteral("蓝黄色盲友好")},
+      {QStringLiteral("High Contrast"), QStringLiteral("高对比")},
       {QStringLiteral("Lateral Honeycomb"), QStringLiteral("侧向蜂窝")},
       {QStringLiteral("Lateral Lattice"), QStringLiteral("侧向向晶格")},
       {QStringLiteral("Left"), QStringLiteral("左")},
@@ -3109,6 +3128,19 @@ void ConfigOptionModel::loadSchemaFromKeys(const char *const keys[])
     if (opt->opt_key == "compatible_printers" || opt->opt_key == "compatible_prints")
       entry.type = QStringLiteral("compatible_list");
     entry.serialized = opt->gui_flags == "serialized" && opt->type == Slic3r::coStrings;
+    // IDEX/IQEX mode-roster + parallel-printheads exclude-area lists: upstream
+    // edits them through dedicated widgets (IMEXModesCtrl writes all three
+    // mode keys together, Tab.cpp:6247-6253; parallel_printheads_bed_exclude_
+    // areas propagates the per-count entry into bed_exclude_area, Tab.cpp:
+    // 2635-2652). The Qt text rows keep the same list storage through the
+    // serialized ";" join — the semantics the post_process row already uses —
+    // so a per-element vector collapse (extractDefault first-element surface)
+    // can never truncate a mode roster.
+    if (opt->type == Slic3r::coStrings
+        && (opt->opt_key == "imex_mode_names" || opt->opt_key == "imex_mode_active_tools"
+            || opt->opt_key == "imex_mode_gcodes"
+            || opt->opt_key == "parallel_printheads_bed_exclude_areas"))
+      entry.serialized = true;
     // Upstream open enums: an editable Choice whose list only suggests
     // values (Field.cpp Choice, wxCB_DROPDOWN). Options whose list is filled
     // at runtime (filament ids, print host ports) have no enum_values in the

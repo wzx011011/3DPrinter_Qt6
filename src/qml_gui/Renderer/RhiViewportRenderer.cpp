@@ -789,6 +789,7 @@ void RhiViewportRenderer::releaseResources()
   m_bedAxesNormalBuffer.reset();
   m_bedLimitBuffer.reset();
   m_bedExcludeFillBuffer.reset();
+  m_imexZoneFillBuffer.reset();
   m_bedFillBuffer.reset();
   // v5.16 (NAVIGATOR): overlay cube buffer.
   m_navigatorFillBuffer.reset();
@@ -856,6 +857,8 @@ void RhiViewportRenderer::releaseResources()
   m_gizmoPipelineCreated = false;            // Phase 68
   m_bedFillBufferBytes = 0;
   m_bedExcludeFillBufferBytes = 0;
+  m_imexZoneFillBufferBytes = 0;
+  m_imexZoneFillVertexCount = 0;
   m_bedLineBufferBytes = 0;
   m_bedBottomLineBufferBytes = 0;
   // P15.8 (BOLDGRID)/P15.5 (SINK)/P15.7 (AXES)

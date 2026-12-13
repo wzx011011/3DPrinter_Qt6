@@ -8929,4 +8929,182 @@ Fortfahren?</translation>
         <translation>Benutzerdefinierten G-code bearbeiten (%1)</translation>
     </message>
 </context>
+<context>
+    <name>PreparePlateDialogs</name>
+    <message>
+        <source>并行打印模式</source>
+        <translation>Paralleler Druckmodus</translation>
+    </message>
+    <message>
+        <source>主模式（单喷头）</source>
+        <translation>Primär (Einzelkopf)</translation>
+    </message>
+    <message>
+        <source>多喷头耗材映射</source>
+        <translation>Mehrdüsen-Filament-Zuordnung</translation>
+    </message>
+    <message>
+        <source>映射模式</source>
+        <translation>Zuordnungsmodus</translation>
+    </message>
+    <message>
+        <source>自动（最少冲洗）</source>
+        <translation>Automatisch (minimale Spülung)</translation>
+    </message>
+    <message>
+        <source>自动（匹配耗材）</source>
+        <translation>Automatisch (Filamente abgleichen)</translation>
+    </message>
+    <message>
+        <source>手动（挤出机）</source>
+        <translation>Manuell (Extruder)</translation>
+    </message>
+    <message>
+        <source>手动（喷头）</source>
+        <translation>Manuell (Düsen)</translation>
+    </message>
+    <message>
+        <source>耗材槽 %1</source>
+        <translation>Filament-Slot %1</translation>
+    </message>
+    <message>
+        <source>自动分配</source>
+        <translation>Automatisch zuweisen</translation>
+    </message>
+    <message>
+        <source>删除此范围</source>
+        <translation>Diesen Bereich löschen</translation>
+    </message>
+    <message>
+        <source>阵列复制</source>
+        <translation>Rasterkopie</translation>
+    </message>
+    <message>
+        <source>行数</source>
+        <translation>Zeilen</translation>
+    </message>
+    <message>
+        <source>列数</source>
+        <translation>Spalten</translation>
+    </message>
+    <message>
+        <source>X 间距 (mm)</source>
+        <translation>X-Abstand (mm)</translation>
+    </message>
+    <message>
+        <source>Y 间距 (mm)</source>
+        <translation>Y-Abstand (mm)</translation>
+    </message>
+    <message>
+        <source>预计耗时</source>
+        <translation>Geschätzte Zeit</translation>
+    </message>
+    <message>
+        <source>总成本</source>
+        <translation>Gesamtkosten</translation>
+    </message>
+    <message>
+        <source>点击编辑预设</source>
+        <translation>Klicken zum Bearbeiten des Presets</translation>
+    </message>
+    <message>
+        <source>添加一根耗材丝</source>
+        <translation>Filament hinzufügen</translation>
+    </message>
+    <message>
+        <source>冲刷体积</source>
+        <translation>Spülvolumen</translation>
+    </message>
+    <message>
+        <source>自动匹配兼容耗材</source>
+        <translation>Kompatible Filamente automatisch zuordnen</translation>
+    </message>
+    <message>
+        <source>删除最后一根耗材丝</source>
+        <translation>Letztes Filament löschen</translation>
+    </message>
+    <message>
+        <source>选择耗材颜色</source>
+        <translation>Filamentfarbe wählen</translation>
+    </message>
+    <message>
+        <source>删除该耗材槽位</source>
+        <translation>Diesen Filament-Slot löschen</translation>
+    </message>
+    <message>
+        <source>切换参数显示模式</source>
+        <translation>Parameter-Anzeigemodus umschalten</translation>
+    </message>
+    <message>
+        <source>参数清单</source>
+        <translation>Parameterliste</translation>
+    </message>
+    <message>
+        <source>放弃未保存的修改</source>
+        <translation>Ungespeicherte Änderungen verwerfen</translation>
+    </message>
+    <message>
+        <source>保存当前工艺预设</source>
+        <translation>Aktuellen Prozess-Preset speichern</translation>
+    </message>
+    <message>
+        <source>切片信息</source>
+        <translation>Slice-Informationen</translation>
+    </message>
+    <message>
+        <source>当前盘解析的喷头分配</source>
+        <translation>Für die aktive Platte aufgelöste Düsenzuordnung</translation>
+    </message>
+    <message>
+        <source>修改喷头映射</source>
+        <translation>Düsen-Zuordnung ändern</translation>
+    </message>
+    <message>
+        <source>修改喷头流量类型映射</source>
+        <translation>Düsen-Durchflussart-Zuordnung ändern</translation>
+    </message>
+    <message>
+        <source>修改耗材喷头映射</source>
+        <translation>Filament-Düsen-Zuordnung ändern</translation>
+    </message>
+    </context>
+<context>
+    <name>EditorViewModel</name>
+    <message>
+        <source>混合</source>
+        <translation>Hybrid</translation>
+    </message>
+    <message>
+        <source>喷头组 %1</source>
+        <translation>Düsengruppe %1</translation>
+    </message>
+    <message>
+        <source>高流量 HF</source>
+        <translation>Hoher Durchfluss HF</translation>
+    </message>
+    <message>
+        <source>超高流量 EHF</source>
+        <translation>Sehr hoher Durchfluss EHF</translation>
+    </message>
+    <message>
+        <source>标准 SF</source>
+        <translation>Standard SF</translation>
+    </message>
+    <message>
+        <source>自动分配喷头</source>
+        <translation>Düsen automatisch zuweisen</translation>
+    </message>
+    <message>
+        <source>已按喷头能力自动分配耗材映射</source>
+        <translation>Filament-Zuordnung nach Düsenfähigkeit automatisch zugewiesen</translation>
+    </message>
+    <message>
+        <source>自动分配失败：部分耗材没有任何喷头可达</source>
+        <translation>Automatische Zuweisung fehlgeschlagen: Einige Filamente erreichen keine Düse</translation>
+    </message>
+    <message>
+        <source>混合喷头约束警告：%1</source>
+        <translation>Warnung gemischte Düsenbeschränkung: %1</translation>
+    </message>
+    </context>
 </TS>

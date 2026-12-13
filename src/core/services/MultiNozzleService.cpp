@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <numeric>
 #include <set>
 
 namespace OWzx
@@ -231,15 +232,30 @@ std::vector<int> MultiNozzleService::autoAssignExtruderMap(
   const int extruderCount = int(profile.extruders.size());
 
   // Per-filament feasible-extruder sets (brace init: the paren form is the
-  // most-vexing function-declaration parse).
+  // most-vexing function-declaration parse). A filament slot with NO
+  // requirement entry carries no reachability constraint — the upstream
+  // reachability inputs only inspect filaments the plate's objects actually
+  // use, so an unused (empty) slot is unconstrained and every extruder
+  // satisfies it; it must not fail the whole assignment (batch B: the UI
+  // auto-assigns on printers with more loaded slots than used filaments).
+  std::vector<bool> hasRequirement(size_t(filamentCount), false);
   std::vector<std::vector<int>> feasible{size_t(filamentCount)};
   for (const FilamentRequirement &req : requirements)
   {
     if (req.filamentId < 0 || req.filamentId >= filamentCount)
       continue;
+    hasRequirement[size_t(req.filamentId)] = true;
     for (const NozzleCapability &cap : profile.extruders)
       if (extruderSatisfies(cap, req))
         feasible[size_t(req.filamentId)].push_back(cap.extruderId);
+  }
+  for (int f = 0; f < filamentCount; ++f)
+  {
+    if (!hasRequirement[size_t(f)])
+    {
+      feasible[size_t(f)].resize(size_t(extruderCount));
+      std::iota(feasible[size_t(f)].begin(), feasible[size_t(f)].end(), 1);
+    }
   }
 
   // Pass 1: pin filaments with exactly one feasible extruder.

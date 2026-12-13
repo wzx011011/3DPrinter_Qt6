@@ -681,6 +681,53 @@ Result printerToggles(const Context &ctx)
   t.line("support_air_filtration", !config.b("support_cooling_filter"));
   t.line("cooling_filter_enabled", config.b("support_cooling_filter"));
 
+  // IDEX/IQEX (IMEX) parallel printing — TabPrinter::toggle_options
+  // (Tab.cpp:6889-6898): every carriage-config option disables until
+  // is_imex is on (toggle_option = greyed-out, NOT hidden), and the mode
+  // roster the IMEXModesCtrl edits (imex_mode_names / _active_tools /
+  // _gcodes) follows the same is_imex applicability (m_imex_modes_ctrl->
+  // set_applicable, Tab.cpp:6899). The per-count exclude-area list of the
+  // parallel-printheads feature stays editable with its capability toggle
+  // (Tab.cpp:6825-6826 gates the sibling count field the same way).
+  const bool is_imex = config.b("is_imex");
+  for (auto el : {"imex_gantry_count", "imex_tools_per_gantry",
+                  "imex_nozzle_clearance_x", "imex_nozzle_clearance_y",
+                  "imex_carriage_margin", "imex_tool_layout", "imex_viz_theme",
+                  "imex_firmware_managed_zones", "imex_mode_names",
+                  "imex_mode_active_tools", "imex_mode_gcodes"})
+    t.field(el, is_imex);
+  t.line("parallel_printheads_bed_exclude_areas", config.b("support_parallel_printheads"));
+
+  // parallel_printheads bed-exclude-area propagation (TabPrinter::on_value_
+  // change, Tab.cpp:2635-2652): with the capability on, the printer's effective
+  // bed_exclude_area IS the ordered per-count entry (item N applies at count N;
+  // a missing entry leaves the current value alone — no rewrite).
+  if (config.b("support_parallel_printheads"))
+  {
+    const int count = config.i("parallel_printheads_count");
+    if (count >= 1)
+    {
+      const QVariant areas = ctx.printer
+                                 ? ctx.printer(QStringLiteral("parallel_printheads_bed_exclude_areas"))
+                                 : QVariant();
+      QStringList list;
+      if (areas.typeId() == QMetaType::QStringList)
+        list = areas.toStringList();
+      else if (areas.typeId() == QMetaType::QVariantList)
+        for (const QVariant &entry : areas.toList())
+          list.append(entry.toString());
+      else if (areas.isValid())
+        list.append(areas.toString());
+      const int index = count - 1;
+      if (index < list.size())
+      {
+        const QString exclude = list.at(index);
+        if (exclude != config.s("bed_exclude_area"))
+          result.forced.insert(QStringLiteral("bed_exclude_area"), exclude);
+      }
+    }
+  }
+
   // Machine G-code: see printToggles for wrapping detection
   // (Tab.cpp:6812 toggle_line with the same capability).
   t.line("wrapping_detection_gcode", ctx.supportWrappingDetection);

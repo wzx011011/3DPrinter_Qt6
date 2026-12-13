@@ -452,6 +452,8 @@ bool ProjectService::loadFile(const QString &filePath)
     QList<int> pendingFilamentMapMode;
     QList<QList<int>> pendingFilamentNozzleMaps;
     QList<QList<int>> pendingFilamentVolumeMaps;
+    QList<QString> pendingImexModes;
+    QList<QString> pendingImexHeadMaps;
     QVariantList embeddedPayload;  // G-13: filled in the plate-data block below
     QVariantMap selectionPayload;  // C6: project preset selection + slot colours
 
@@ -757,6 +759,22 @@ bool ProjectService::loadFile(const QString &filePath)
               pendingFilamentNozzleMaps.append(fNozzleMap);
               pendingFilamentVolumeMaps.append(fVolumeMap);
 
+              // Multi-nozzle batch B: per-plate IDEX/IQEX parallel mode + head
+              // filament map from plate->config (engine reader restores both,
+              // bbs_3mf.cpp:4676-4683). Absent key = primary. Mirrors the
+              // loadProject read block.
+              QString imexMode = QStringLiteral("primary");
+              QString imexHeadMap;
+              if (plate) {
+                if (const auto *opt = plate->config.option<Slic3r::ConfigOptionString>("imex_parallel_mode");
+                    opt && !opt->value.empty())
+                  imexMode = QString::fromStdString(opt->value);
+                if (const auto *opt = plate->config.option<Slic3r::ConfigOptionString>("imex_head_filament_map"))
+                  imexHeadMap = QString::fromStdString(opt->value);
+              }
+              pendingImexModes.append(imexMode);
+              pendingImexHeadMaps.append(imexHeadMap);
+
               // Phase 97 fix (THUMBRT-01): restore the persisted per-plate
               // thumbnail so it survives save->reload. The normal model-load
               // path (_BBS_3MF_Importer::_load_model_from_file) does NOT extract
@@ -890,7 +908,7 @@ bool ProjectService::loadFile(const QString &filePath)
       return;
     }
 
-    QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedPlateInstancePairs, loadedRealPlateData, loadedBedWidthMm, loadedBedDepthMm, embeddedPayload, selectionPayload, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps]() {
+    QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedPlateInstancePairs, loadedRealPlateData, loadedBedWidthMm, loadedBedDepthMm, embeddedPayload, selectionPayload, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps]() {
       if (!receiver)
       {
         delete loadedModel;
@@ -911,6 +929,8 @@ bool ProjectService::loadFile(const QString &filePath)
       receiver->pendingPlateFilamentMapMode_ = pendingFilamentMapMode;
       receiver->pendingPlateFilamentNozzleMaps_ = pendingFilamentNozzleMaps;
       receiver->pendingPlateFilamentVolumeMaps_ = pendingFilamentVolumeMaps;
+      receiver->pendingPlateImexModes_ = pendingImexModes;
+      receiver->pendingPlateImexHeadFilamentMaps_ = pendingImexHeadMaps;
       // G-13: hand the embedded presets to BackendContext via take() on
       // loadFinished (the same lambda emits loadFinished below).
       receiver->m_projectEmbeddedPresetsFromLoad = embeddedPayload;
@@ -1052,6 +1072,15 @@ bool ProjectService::loadFile(const QString &filePath)
               else
                 p->setFilamentVolumeMap(std::vector<int>(vm.begin(), vm.end()));
             }
+            // Multi-nozzle batch B: restore the per-plate IDEX/IQEX parallel
+            // mode + head filament map (engine channel). "primary" erases the
+            // stored key (upstream set_imex_mode semantics). Mirrors the
+            // loadProject restore block.
+            if (pi < receiver->pendingPlateImexModes_.size())
+              p->setImexMode(receiver->pendingPlateImexModes_[pi].toStdString());
+            if (pi < receiver->pendingPlateImexHeadFilamentMaps_.size())
+              p->setImexHeadFilamentMap(
+                  receiver->pendingPlateImexHeadFilamentMaps_[pi].toStdString());
             // NOTE: thumbnail restoration is applied AFTER arrangeObjects below.
             // The in-loop setThumbnail would be wiped by arrangeObjects ->
             // rebuildPlatesAfterArrangement (clearInstances + addInstance each

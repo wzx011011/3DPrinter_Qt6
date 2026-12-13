@@ -1564,7 +1564,27 @@ bool RhiViewportRenderer::uploadBedExcludeFillBuffer(QRhiResourceUpdateBatch *up
   m_bedExcludeFillVertexCount = quint32(excludeVertices.size());
   if (m_bedExcludeFillBuffer && excludeBytes > 0)
     updates->uploadStaticBuffer(m_bedExcludeFillBuffer.get(), 0, excludeBytes, excludeVertices.constData());
-  return true;
+  return uploadImexZoneFillBuffer(updates);
+}
+
+// IDEX/IQEX parallel zone fills (multi-nozzle batch B): same translucent-fill
+// transport as the exclude fills — lifted just above the bed, zero vertices
+// unless a parallel mode is active.
+bool RhiViewportRenderer::uploadImexZoneFillBuffer(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr)
+    return false;
+  QVector<Vertex> zoneVertices = buildSceneVertices(m_prepareScene.imexZoneFillVertices());
+  const float liftY = std::max(0.02f, m_bedModelTopY + 0.14f);
+  for (Vertex &v : zoneVertices)
+    v.y = liftY;
+  const quint32 zoneBytes = quint32(zoneVertices.size() * int(sizeof(Vertex)));
+  if (!ensureBuffer(m_imexZoneFillBuffer, zoneBytes, m_imexZoneFillBufferBytes,
+                    QRhiBuffer::VertexBuffer))
+    return false;
+  m_imexZoneFillVertexCount = quint32(zoneVertices.size());
+  if (m_imexZoneFillBuffer && zoneBytes > 0)
+    updates->uploadStaticBuffer(m_imexZoneFillBuffer.get(), 0, zoneBytes, zoneVertices.constData());
   return true;
 }
 
@@ -1701,6 +1721,18 @@ public:
       const QRhiCommandBuffer::VertexInput exclBinding(m_renderer.m_bedExcludeFillBuffer.get(), 0);
       cb->setVertexInput(0, 1, &exclBinding);
       cb->draw(m_renderer.m_bedExcludeFillVertexCount);
+    }
+    // IDEX/IQEX parallel zones (multi-nozzle batch B): drawn after the exclude
+    // fills at a slightly higher lift so copy/mirror/collision rects stay
+    // legible over both the bed and the exclude overlay (upstream
+    // render_imex_zones runs last in PartPlate::render, PartPlate.cpp:5380).
+    if (m_renderer.m_prepareScene.showBed() && !hidePlate && lookingDown
+        && m_renderer.m_imexZoneFillBuffer && m_renderer.m_imexZoneFillVertexCount > 0
+        && m_renderer.m_translucentFillPipeline) {
+      m_renderer.setPipeline(cb, m_renderer.m_translucentFillPipeline.get());
+      const QRhiCommandBuffer::VertexInput zoneBinding(m_renderer.m_imexZoneFillBuffer.get(), 0);
+      cb->setVertexInput(0, 1, &zoneBinding);
+      cb->draw(m_renderer.m_imexZoneFillVertexCount);
     }
     if (!isPreview && !hidePlate && lookingDown && m_renderer.m_groundShadowValid)
       m_renderer.renderGroundShadow(cb);

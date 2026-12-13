@@ -228,6 +228,7 @@ private:
   bool uploadSceneBuffers(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
   bool uploadBedBuffers(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
   bool uploadBedExcludeFillBuffer(QRhiResourceUpdateBatch *updates);
+  bool uploadImexZoneFillBuffer(QRhiResourceUpdateBatch *updates);
   bool uploadModelBuffer(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
   bool uploadHighlightBuffer(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
   bool uploadSequentialClearanceBuffers(QRhiResourceUpdateBatch *updates);
@@ -471,6 +472,10 @@ private:
   quint32 m_plateIconVertexCount = 0;
   std::unique_ptr<QRhiBuffer> m_bedFillBuffer;
   std::unique_ptr<QRhiBuffer> m_bedExcludeFillBuffer;
+  // IDEX/IQEX parallel zone fills (multi-nozzle batch B) — same translucent
+  // pipeline as the exclude fills, own buffer so a mode switch rebuilds only
+  // this stream.
+  std::unique_ptr<QRhiBuffer> m_imexZoneFillBuffer;
   std::unique_ptr<QRhiBuffer> m_bedLineBuffer;
   // v5.16 (BEDBOTTOM): grid-only lines for below-horizon camera views
   // (upstream PartPlate::render_grid(true) LINE_BOTTOM_COLOR).
@@ -943,6 +948,7 @@ private:
   bool m_pipelineFailed = false;
   quint32 m_bedFillBufferBytes = 0;
   quint32 m_bedExcludeFillBufferBytes = 0;
+  quint32 m_imexZoneFillBufferBytes = 0;
   quint32 m_bedLineBufferBytes = 0;
   quint32 m_bedBottomLineBufferBytes = 0;
   // P15.8 (BOLDGRID)/P15.5 (SINK)/P15.7 (AXES): derived bed geometry buffers.
@@ -965,6 +971,7 @@ private:
   quint32 m_paintOverlayUniformBufferBytes = 0;
   quint32 m_bedFillVertexCount = 0;
   quint32 m_bedExcludeFillVertexCount = 0;
+  quint32 m_imexZoneFillVertexCount = 0;
   quint32 m_bedLineVertexCount = 0;
   quint32 m_bedBottomLineVertexCount = 0;
   quint32 m_bedBoldFillVertexCount = 0;

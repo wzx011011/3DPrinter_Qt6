@@ -533,6 +533,26 @@ void RhiViewport::setBedExtruderHeights(const QVariantList &value)
   update();
 }
 
+// IDEX/IQEX parallel zones (multi-nozzle batch B): plain value + update();
+// the renderer forwards both into PrepareSceneData::setImexParallelZones each
+// synchronize (that setter is diff-guarded, so a repeat call causes no scene
+// churn) and an empty list keeps the bed geometry untouched.
+void RhiViewport::setImexParallelZones(const QVariantList &value)
+{
+  if (m_imexParallelZones == value)
+    return;
+  m_imexParallelZones = value;
+  update();
+}
+
+void RhiViewport::setImexVizTheme(const QString &value)
+{
+  if (m_imexVizTheme == value)
+    return;
+  m_imexVizTheme = value;
+  update();
+}
+
 void RhiViewport::setBedTypeTexturesActive(bool value)
 {
   if (m_bedTypeTexturesActive == value)

@@ -744,6 +744,9 @@ void EditorViewModel::syncBedFromPrinterPreset()
       emit bedShapeChanged();
       emit stateChanged();
     }
+    // Multi-nozzle batch B: preset edits (is_imex, imex_mode_names,
+    // imex_parallel_mode, clearances) reshape the parallel zone layout.
+    refreshImexParallelZones();
     return;
   }
   m_bedSyncedPreset = preset;
@@ -833,6 +836,9 @@ void EditorViewModel::syncBedFromPrinterPreset()
   m_bedTypeImagesDir = configViewModel_->bedTypeImagesDir();
 
   syncExtruderPrintSnapshot();
+  // Multi-nozzle batch B: a preset switch re-derives the parallel surface
+  // (roster, effective mode, zone layout) for the new printer.
+  refreshImexParallelZones();
   emit bedShapeChanged();
   emit stateChanged();
 }
@@ -935,17 +941,8 @@ void EditorViewModel::syncFilamentColours()
   projectService_->setActiveFilamentColours(configViewModel_->slotFilamentColours());
 }
 
-void EditorViewModel::setUndoRedoManager(UndoRedoManager *manager)
-{
-  if (m_undoManager == manager)
-    return;
-  // Disconnect from old manager
-  if (m_undoManager)
-    disconnect(m_undoManager, nullptr, this, nullptr);
-  m_undoManager = manager;
-  if (m_undoManager)
-    connect(m_undoManager, &UndoRedoManager::stateChanged, this, &EditorViewModel::historyAndClipboardChanged);
-}
+// setUndoRedoManager lives in EditorPlateCoordinator.cpp (PHASE-E-SIZE; the
+// undo-history wiring sits next to the plate-map commands it manages).
 
 void EditorViewModel::setActiveCanvasType(int type)
 {
@@ -1388,6 +1385,9 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
         // S1: plateSelectionChanged IS the switch -- the narrow signal rides
         // with the plate cluster so the QML per-switch hooks fire.
         emit currentPlateIndexChanged();
+        // Multi-nozzle batch B: the parallel surface (effective mode + zone
+        // layout) is per-plate; a switch re-derives it for the new plate.
+        refreshImexParallelZones();
         emitSelectionClusterChanged(); });
 
   connect(sliceService_, &SliceService::slicingChanged, this, [this]()

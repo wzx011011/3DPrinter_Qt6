@@ -152,6 +152,10 @@ private slots:
   void selectionAndHoverDoNotDirtyModelGeometry();
   // v5.16 (EXCLAREA): upstream render_exclude_area fill per plate.
   void bedExcludeAreasFillPerPlateWithUpstreamColors();
+  // Multi-nozzle batch B: IDEX/IQEX parallel zone fills — per-kind theme
+  // palettes + per-plate offsets (upstream render_imex_zones), theme switch,
+  // and an empty payload (primary mode) renders nothing.
+  void imexZoneFillsFollowKindThemeAndPlateOffsets();
   void extruderAreaOutlinesAndHeightTintFollowPinGates();
   // v5.16 (HTLIMIT): upstream calc_height_limit rings + verticals.
   void heightLimitVerticesFollowUpstreamPalette();
@@ -258,6 +262,66 @@ void PrepareSceneDataTests::bedExcludeAreasFillPerPlateWithUpstreamColors()
   // rectangle group (< 8 coords) never reach the fill buffer.
   scene.setBedExcludeAreas(QVariantList{1.0, 2.0, 3.0, 4.0, 5.0});
   QCOMPARE(scene.bedExcludeFillVertices().size(), 0);
+}
+
+// Multi-nozzle batch B: the IDEX/IQEX parallel zone rects draw per plate with
+// the upstream render_imex_zones standard palette (copy sky-blue / mirror
+// orange / collision red / margin lime), the imex_viz_theme key switches the
+// palette, and an empty payload (primary mode / non-IMEX printers) renders
+// nothing — the single-carriage bed stays untouched.
+void PrepareSceneDataTests::imexZoneFillsFollowKindThemeAndPlateOffsets()
+{
+  PrepareSceneData scene;
+  scene.setBed(220.0f, 220.0f, 0.0f, 0.0f, 0, 220.0f);
+  scene.setPlateContext(0, 2, {});
+  scene.takeDirtyFlags();
+  const qsizetype baseFillCount = scene.bedFillVertices().size();
+
+  // Primary mode: EditorViewModel passes an empty list — no zone vertices,
+  // no bed-buffer dirtying.
+  scene.setImexParallelZones(QVariantList{}, QStringLiteral("standard"));
+  QCOMPARE(scene.imexZoneFillVertices().size(), 0);
+  QCOMPARE(scene.bedFillVertices().size(), baseFillCount);
+
+  // One copy strip (x 100..200 full height) + one collision strip
+  // (x 70..100 full height): 2 rects x 6 vertices, on every plate.
+  auto rect = [](float x0, float y0, float x1, float y1, const char *kind) {
+    return QVariantMap{{QStringLiteral("x0"), x0}, {QStringLiteral("y0"), y0},
+                       {QStringLiteral("x1"), x1}, {QStringLiteral("y1"), y1},
+                       {QStringLiteral("kind"), QString::fromLatin1(kind)}};
+  };
+  const QVariantList zones = {
+      rect(100.0f, 0.0f, 200.0f, 200.0f, "copy"),
+      rect(70.0f, 0.0f, 100.0f, 200.0f, "collision"),
+  };
+  scene.setImexParallelZones(zones, QStringLiteral("standard"));
+  QVERIFY((scene.peekDirtyFlags() & PrepareSceneData::DirtyBed) != 0);
+  QCOMPARE(scene.imexZoneFillVertices().size(), 24);
+
+  const float strideX = 220.0f * 1.2f;
+  auto hasVertex = [&scene](float x, float y, float r, float g, float b, float a) {
+    for (const auto &v : scene.imexZoneFillVertices()) {
+      if (qFuzzyCompare(v.x, x) && qFuzzyCompare(v.y, y)
+          && qFuzzyCompare(v.r, r) && qFuzzyCompare(v.g, g)
+          && qFuzzyCompare(v.b, b) && qFuzzyCompare(v.a, a))
+        return true;
+    }
+    return false;
+  };
+  // Standard theme (PartPlate.cpp:1344-1351): copy sky blue #56B4E9 @0.22,
+  // collision red @0.40. AXES-ROT: scene Z negates the bed-local Y.
+  QVERIFY(hasVertex(100.0f, 0.0f, 0.337f, 0.706f, 0.914f, 0.22f));
+  QVERIFY(hasVertex(200.0f + strideX, -200.0f, 0.337f, 0.706f, 0.914f, 0.22f));
+  QVERIFY(hasVertex(70.0f + strideX, 0.0f, 0.850f, 0.100f, 0.100f, 0.40f));
+
+  // The deuteranopia theme swaps the palette (upstream k_deuteranopia).
+  scene.setImexParallelZones(zones, QStringLiteral("deuteranopia"));
+  QCOMPARE(scene.imexZoneFillVertices().size(), 24);
+  QVERIFY(hasVertex(100.0f, 0.0f, 0.000f, 0.447f, 0.698f, 0.50f));
+
+  // Clearing the zones (plate back on primary) empties the stream again.
+  scene.setImexParallelZones(QVariantList{}, QStringLiteral("standard"));
+  QCOMPARE(scene.imexZoneFillVertices().size(), 0);
 }
 
 // Per-extruder printable areas/heights (pin PartPlate extruder-only areas +

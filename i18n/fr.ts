@@ -8929,4 +8929,182 @@ Continuer ?</translation>
         <translation>Modifier le G-code personnalisé (%1)</translation>
     </message>
 </context>
+<context>
+    <name>PreparePlateDialogs</name>
+    <message>
+        <source>并行打印模式</source>
+        <translation>Mode d'impression parallèle</translation>
+    </message>
+    <message>
+        <source>主模式（单喷头）</source>
+        <translation>Principal (tête unique)</translation>
+    </message>
+    <message>
+        <source>多喷头耗材映射</source>
+        <translation>Mappage des filaments multi-buses</translation>
+    </message>
+    <message>
+        <source>映射模式</source>
+        <translation>Mode de mappage</translation>
+    </message>
+    <message>
+        <source>自动（最少冲洗）</source>
+        <translation>Auto (rinçage minimal)</translation>
+    </message>
+    <message>
+        <source>自动（匹配耗材）</source>
+        <translation>Auto (correspondance des filaments)</translation>
+    </message>
+    <message>
+        <source>手动（挤出机）</source>
+        <translation>Manuel (extrudeuses)</translation>
+    </message>
+    <message>
+        <source>手动（喷头）</source>
+        <translation>Manuel (buses)</translation>
+    </message>
+    <message>
+        <source>耗材槽 %1</source>
+        <translation>Emplacement de filament %1</translation>
+    </message>
+    <message>
+        <source>自动分配</source>
+        <translation>Affectation auto</translation>
+    </message>
+    <message>
+        <source>删除此范围</source>
+        <translation>Supprimer cette plage</translation>
+    </message>
+    <message>
+        <source>阵列复制</source>
+        <translation>Copie en grille</translation>
+    </message>
+    <message>
+        <source>行数</source>
+        <translation>Lignes</translation>
+    </message>
+    <message>
+        <source>列数</source>
+        <translation>Colonnes</translation>
+    </message>
+    <message>
+        <source>X 间距 (mm)</source>
+        <translation>Espacement X (mm)</translation>
+    </message>
+    <message>
+        <source>Y 间距 (mm)</source>
+        <translation>Espacement Y (mm)</translation>
+    </message>
+    <message>
+        <source>预计耗时</source>
+        <translation>Temps estimé</translation>
+    </message>
+    <message>
+        <source>总成本</source>
+        <translation>Coût total</translation>
+    </message>
+    <message>
+        <source>点击编辑预设</source>
+        <translation>Cliquer pour modifier le préréglage</translation>
+    </message>
+    <message>
+        <source>添加一根耗材丝</source>
+        <translation>Ajouter un filament</translation>
+    </message>
+    <message>
+        <source>冲刷体积</source>
+        <translation>Volume de rinçage</translation>
+    </message>
+    <message>
+        <source>自动匹配兼容耗材</source>
+        <translation>Correspondance auto des filaments compatibles</translation>
+    </message>
+    <message>
+        <source>删除最后一根耗材丝</source>
+        <translation>Supprimer le dernier filament</translation>
+    </message>
+    <message>
+        <source>选择耗材颜色</source>
+        <translation>Choisir la couleur du filament</translation>
+    </message>
+    <message>
+        <source>删除该耗材槽位</source>
+        <translation>Supprimer cet emplacement de filament</translation>
+    </message>
+    <message>
+        <source>切换参数显示模式</source>
+        <translation>Basculer le mode d'affichage des paramètres</translation>
+    </message>
+    <message>
+        <source>参数清单</source>
+        <translation>Liste des paramètres</translation>
+    </message>
+    <message>
+        <source>放弃未保存的修改</source>
+        <translation>Abandonner les modifications non enregistrées</translation>
+    </message>
+    <message>
+        <source>保存当前工艺预设</source>
+        <translation>Enregistrer le préréglage de processus actuel</translation>
+    </message>
+    <message>
+        <source>切片信息</source>
+        <translation>Informations de découpe</translation>
+    </message>
+    <message>
+        <source>当前盘解析的喷头分配</source>
+        <translation>Affectation de buses résolue pour la plaque active</translation>
+    </message>
+    <message>
+        <source>修改喷头映射</source>
+        <translation>Modifier le mappage des buses</translation>
+    </message>
+    <message>
+        <source>修改喷头流量类型映射</source>
+        <translation>Modifier le mappage du type de débit des buses</translation>
+    </message>
+    <message>
+        <source>修改耗材喷头映射</source>
+        <translation>Modifier le mappage des buses de filaments</translation>
+    </message>
+    </context>
+<context>
+    <name>EditorViewModel</name>
+    <message>
+        <source>混合</source>
+        <translation>Hybride</translation>
+    </message>
+    <message>
+        <source>喷头组 %1</source>
+        <translation>Groupe de buses %1</translation>
+    </message>
+    <message>
+        <source>高流量 HF</source>
+        <translation>HF haut débit</translation>
+    </message>
+    <message>
+        <source>超高流量 EHF</source>
+        <translation>EHF très haut débit</translation>
+    </message>
+    <message>
+        <source>标准 SF</source>
+        <translation>SF standard</translation>
+    </message>
+    <message>
+        <source>自动分配喷头</source>
+        <translation>Affectation automatique des buses</translation>
+    </message>
+    <message>
+        <source>已按喷头能力自动分配耗材映射</source>
+        <translation>Mappage des filaments affecté automatiquement selon les capacités des buses</translation>
+    </message>
+    <message>
+        <source>自动分配失败：部分耗材没有任何喷头可达</source>
+        <translation>Échec de l'affectation automatique : certains filaments n'atteignent aucune buse</translation>
+    </message>
+    <message>
+        <source>混合喷头约束警告：%1</source>
+        <translation>Avertissement de contrainte de buses mixtes : %1</translation>
+    </message>
+    </context>
 </TS>

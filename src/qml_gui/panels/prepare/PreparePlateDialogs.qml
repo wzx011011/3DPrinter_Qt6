@@ -7,6 +7,9 @@ import OWzx
 Item {
     id: root
     required property var editorVm
+    // 多喷头批次 B: the mapping section reads the slot preset names / colours
+    // through the config viewmodel (pure presentation pass-through).
+    property var configVm: null
 
     function openRename(parentItem, plateIndex, currentName) {
         var dialog = plateRenameDialog.createObject(parentItem, {
@@ -197,6 +200,18 @@ Item {
                             if (root.editorVm) root.editorVm.setPlateSpiralMode(settingsDlg.plateIndex, index)
                         }
                     }
+                }
+
+                // ── IDEX/IQEX 并行模式 + 多喷头耗材映射（多喷头批次 B）——
+                // 独立组件，见 PrepareMultiNozzleMappingSection.qml
+                // （PHASE-E-QML 拆分；模式选择器 + 映射区同源）。
+                PrepareMultiNozzleMappingSection {
+                    id: mappingSection
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: mappingSection.contentHeight
+                    editorVm: root.editorVm
+                    configVm: root.configVm
+                    plateIndex: settingsDlg.plateIndex
                 }
 
                 // ── 首层耗材顺序（对齐 upstream first_layer_print_sequence）──
@@ -691,6 +706,8 @@ Item {
                     spiralCombo.currentIndex = root.editorVm.plateSpiralMode(settingsDlg.plateIndex)
                     firstLayerSeqChoiceCombo.currentIndex = root.editorVm.plateFirstLayerSeqChoice(settingsDlg.plateIndex)
                     otherLayersSeqChoiceCombo.currentIndex = root.editorVm.plateOtherLayersSeqChoice(settingsDlg.plateIndex)
+                    // 多喷头批次 B: seed the mapping section from the viewmodel.
+                    mappingSection.refresh()
                 }
                 psNameField.forceActiveFocus()
             }

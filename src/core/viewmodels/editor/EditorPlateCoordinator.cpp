@@ -1,8 +1,6 @@
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 
 using namespace OWzx::EditorInternal;
-
-
 bool EditorViewModel::canDeletePlate(int plateIndex) const
 {
   return projectService_ && plateIndex >= 0 && plateIndex < plateCount() && plateCount() > 1;
@@ -209,35 +207,8 @@ int EditorViewModel::plateFilamentMapMode(int plateIndex) const
 }
 
 // ── Multi-nozzle batch A: per-plate nozzle/volume filament maps ────────────
-
-namespace
-{
-// Undo carrier for one plate's per-filament nozzle/volume map snapshot. The
-// apply lambda restores both lists verbatim through the ProjectService
-// setters (the storage is the plate's DynamicPrintConfig, so the restore is
-// exact); mirrors the FilamentSlotCommand first-redo pattern
-// (EditorObjectActions.cpp:1358).
-class PlateFilamentMapCommand final : public QUndoCommand
-{
- public:
-  PlateFilamentMapCommand(const QString &text, std::function<void(bool)> apply)
-      : QUndoCommand(text), m_apply(std::move(apply))
-  {
-  }
-  void undo() override { m_apply(false); }
-  void redo() override
-  {
-    if (m_firstRedo)
-      m_firstRedo = false;
-    else
-      m_apply(true);
-  }
-
- private:
-  std::function<void(bool)> m_apply;
-  bool m_firstRedo = true;
-};
-}  // namespace
+// (PlateFilamentMapCommand lives in EditorViewModelInternal.h — both this TU
+// and EditorMultiNozzleSurface.cpp push it.)
 
 bool EditorViewModel::setPlateFilamentNozzleMap(int plateIndex, const QList<int> &maps)
 {
@@ -297,27 +268,6 @@ QList<int> EditorViewModel::plateFilamentVolumeMap(int plateIndex) const
 {
   return projectService_ ? projectService_->plateFilamentVolumeMap(plateIndex)
                          : QList<int>();
-}
-
-QVariantList EditorViewModel::multiNozzleExtruderCapabilities() const
-{
-  QVariantList out;
-  if (!configViewModel_)
-    return out;
-  const OWzx::MultiNozzleProfile profile = multiNozzleProfileFromConfig();
-  out.reserve(int(profile.extruders.size()));
-  for (const OWzx::NozzleCapability &cap : profile.extruders)
-  {
-    QVariantMap entry;
-    entry.insert(QStringLiteral("extruderId"), cap.extruderId);
-    entry.insert(QStringLiteral("diameter"), cap.diameter);
-    entry.insert(QStringLiteral("volumeType"), cap.volumeType);
-    entry.insert(QStringLiteral("maxNozzleCount"), cap.maxNozzleCount);
-    entry.insert(QStringLiteral("printableHeight"), cap.printableHeight);
-    entry.insert(QStringLiteral("hasPrintableArea"), cap.hasPrintableArea);
-    out.append(entry);
-  }
-  return out;
 }
 
 bool EditorViewModel::multiNozzleProfileActive() const
@@ -410,6 +360,8 @@ bool EditorViewModel::autoAssignPlateFilaments(int plateIndex)
   }
   statusText_ = tr("已按喷头能力自动分配耗材映射");
   invalidateSliceResultsForPlate(plateIndex);
+  // The LeftSidebar badges mirror the new extruder assignment.
+  refreshImexParallelZones();
   emit stateChanged();
   return true;
 }

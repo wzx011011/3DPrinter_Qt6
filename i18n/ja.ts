@@ -8929,4 +8929,182 @@
         <translation>カスタムG-codeを編集 (%1)</translation>
     </message>
 </context>
+<context>
+    <name>PreparePlateDialogs</name>
+    <message>
+        <source>并行打印模式</source>
+        <translation>並列印刷モード</translation>
+    </message>
+    <message>
+        <source>主模式（单喷头）</source>
+        <translation>プライマリ（単一ヘッド）</translation>
+    </message>
+    <message>
+        <source>多喷头耗材映射</source>
+        <translation>マルチノズルフィラメントマッピング</translation>
+    </message>
+    <message>
+        <source>映射模式</source>
+        <translation>マッピングモード</translation>
+    </message>
+    <message>
+        <source>自动（最少冲洗）</source>
+        <translation>自動（最小フラッシュ）</translation>
+    </message>
+    <message>
+        <source>自动（匹配耗材）</source>
+        <translation>自動（フィラメント一致）</translation>
+    </message>
+    <message>
+        <source>手动（挤出机）</source>
+        <translation>手動（エクストルーダー）</translation>
+    </message>
+    <message>
+        <source>手动（喷头）</source>
+        <translation>手動（ノズル）</translation>
+    </message>
+    <message>
+        <source>耗材槽 %1</source>
+        <translation>フィラメントスロット %1</translation>
+    </message>
+    <message>
+        <source>自动分配</source>
+        <translation>自動割り当て</translation>
+    </message>
+    <message>
+        <source>删除此范围</source>
+        <translation>この範囲を削除</translation>
+    </message>
+    <message>
+        <source>阵列复制</source>
+        <translation>格子状コピー</translation>
+    </message>
+    <message>
+        <source>行数</source>
+        <translation>行数</translation>
+    </message>
+    <message>
+        <source>列数</source>
+        <translation>列数</translation>
+    </message>
+    <message>
+        <source>X 间距 (mm)</source>
+        <translation>X 間隔 (mm)</translation>
+    </message>
+    <message>
+        <source>Y 间距 (mm)</source>
+        <translation>Y 間隔 (mm)</translation>
+    </message>
+    <message>
+        <source>预计耗时</source>
+        <translation>予想印刷時間</translation>
+    </message>
+    <message>
+        <source>总成本</source>
+        <translation>総コスト</translation>
+    </message>
+    <message>
+        <source>点击编辑预设</source>
+        <translation>クリックでプリセットを編集</translation>
+    </message>
+    <message>
+        <source>添加一根耗材丝</source>
+        <translation>フィラメントを追加</translation>
+    </message>
+    <message>
+        <source>冲刷体积</source>
+        <translation>フラッシュ体積</translation>
+    </message>
+    <message>
+        <source>自动匹配兼容耗材</source>
+        <translation>互換フィラメントを自動マッチ</translation>
+    </message>
+    <message>
+        <source>删除最后一根耗材丝</source>
+        <translation>最後のフィラメントを削除</translation>
+    </message>
+    <message>
+        <source>选择耗材颜色</source>
+        <translation>フィラメントの色を選択</translation>
+    </message>
+    <message>
+        <source>删除该耗材槽位</source>
+        <translation>このフィラメントスロットを削除</translation>
+    </message>
+    <message>
+        <source>切换参数显示模式</source>
+        <translation>パラメータ表示モードを切り替え</translation>
+    </message>
+    <message>
+        <source>参数清单</source>
+        <translation>パラメータ一覧</translation>
+    </message>
+    <message>
+        <source>放弃未保存的修改</source>
+        <translation>未保存の変更を破棄</translation>
+    </message>
+    <message>
+        <source>保存当前工艺预设</source>
+        <translation>現在のプロセスプリセットを保存</translation>
+    </message>
+    <message>
+        <source>切片信息</source>
+        <translation>スライス情報</translation>
+    </message>
+    <message>
+        <source>当前盘解析的喷头分配</source>
+        <translation>現在のプレートで解決されたノズル割り当て</translation>
+    </message>
+    <message>
+        <source>修改喷头映射</source>
+        <translation>ノズルマッピングを変更</translation>
+    </message>
+    <message>
+        <source>修改喷头流量类型映射</source>
+        <translation>ノズル流量タイプマッピングを変更</translation>
+    </message>
+    <message>
+        <source>修改耗材喷头映射</source>
+        <translation>フィラメントノズルマッピングを変更</translation>
+    </message>
+    </context>
+<context>
+    <name>EditorViewModel</name>
+    <message>
+        <source>混合</source>
+        <translation>ハイブリッド</translation>
+    </message>
+    <message>
+        <source>喷头组 %1</source>
+        <translation>ノズルグループ %1</translation>
+    </message>
+    <message>
+        <source>高流量 HF</source>
+        <translation>高流量 HF</translation>
+    </message>
+    <message>
+        <source>超高流量 EHF</source>
+        <translation>超高流量 EHF</translation>
+    </message>
+    <message>
+        <source>标准 SF</source>
+        <translation>標準 SF</translation>
+    </message>
+    <message>
+        <source>自动分配喷头</source>
+        <translation>ノズルを自動割り当て</translation>
+    </message>
+    <message>
+        <source>已按喷头能力自动分配耗材映射</source>
+        <translation>ノズル能力に基づいてフィラメントマッピングを自動割り当てしました</translation>
+    </message>
+    <message>
+        <source>自动分配失败：部分耗材没有任何喷头可达</source>
+        <translation>自動割り当てに失敗しました：一部のフィラメントはどのノズルでも印刷できません</translation>
+    </message>
+    <message>
+        <source>混合喷头约束警告：%1</source>
+        <translation>混合ノズル制約警告：%1</translation>
+    </message>
+    </context>
 </TS>

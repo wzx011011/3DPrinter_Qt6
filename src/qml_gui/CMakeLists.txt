@@ -81,6 +81,7 @@ qt_add_qml_module(owzx_qml
         panels/ChatSidebar.qml
         panels/ObjectListPanel.qml
         panels/prepare/PreparePlateDialogs.qml
+        panels/prepare/PrepareMultiNozzleMappingSection.qml
         panels/prepare/PrepareFileDialogs.qml
         panels/prepare/PrepareKeyboardHandler.qml
         panels/prepare/PrepareViewportBridge.qml

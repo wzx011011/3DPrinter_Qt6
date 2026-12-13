@@ -8929,4 +8929,182 @@
         <translation>사용자 지정 G-code 편집 (%1)</translation>
     </message>
 </context>
+<context>
+    <name>PreparePlateDialogs</name>
+    <message>
+        <source>并行打印模式</source>
+        <translation>병렬 인쇄 모드</translation>
+    </message>
+    <message>
+        <source>主模式（单喷头）</source>
+        <translation>기본(단일 헤드)</translation>
+    </message>
+    <message>
+        <source>多喷头耗材映射</source>
+        <translation>멀티 노즐 필라멘트 매핑</translation>
+    </message>
+    <message>
+        <source>映射模式</source>
+        <translation>매핑 모드</translation>
+    </message>
+    <message>
+        <source>自动（最少冲洗）</source>
+        <translation>자동(최소 플러시)</translation>
+    </message>
+    <message>
+        <source>自动（匹配耗材）</source>
+        <translation>자동(필라멘트 일치)</translation>
+    </message>
+    <message>
+        <source>手动（挤出机）</source>
+        <translation>수동(익스트루더)</translation>
+    </message>
+    <message>
+        <source>手动（喷头）</source>
+        <translation>수동(노즐)</translation>
+    </message>
+    <message>
+        <source>耗材槽 %1</source>
+        <translation>필라멘트 슬롯 %1</translation>
+    </message>
+    <message>
+        <source>自动分配</source>
+        <translation>자동 할당</translation>
+    </message>
+    <message>
+        <source>删除此范围</source>
+        <translation>이 범위 삭제</translation>
+    </message>
+    <message>
+        <source>阵列复制</source>
+        <translation>격자 복제</translation>
+    </message>
+    <message>
+        <source>行数</source>
+        <translation>행 수</translation>
+    </message>
+    <message>
+        <source>列数</source>
+        <translation>열 수</translation>
+    </message>
+    <message>
+        <source>X 间距 (mm)</source>
+        <translation>X 간격(mm)</translation>
+    </message>
+    <message>
+        <source>Y 间距 (mm)</source>
+        <translation>Y 간격(mm)</translation>
+    </message>
+    <message>
+        <source>预计耗时</source>
+        <translation>예상 소요 시간</translation>
+    </message>
+    <message>
+        <source>总成本</source>
+        <translation>총 비용</translation>
+    </message>
+    <message>
+        <source>点击编辑预设</source>
+        <translation>클릭하여 프리셋 편집</translation>
+    </message>
+    <message>
+        <source>添加一根耗材丝</source>
+        <translation>필라멘트 추가</translation>
+    </message>
+    <message>
+        <source>冲刷体积</source>
+        <translation>플러시 체적</translation>
+    </message>
+    <message>
+        <source>自动匹配兼容耗材</source>
+        <translation>호환 필라멘트 자동 매칭</translation>
+    </message>
+    <message>
+        <source>删除最后一根耗材丝</source>
+        <translation>마지막 필라멘트 삭제</translation>
+    </message>
+    <message>
+        <source>选择耗材颜色</source>
+        <translation>필라멘트 색상 선택</translation>
+    </message>
+    <message>
+        <source>删除该耗材槽位</source>
+        <translation>이 필라멘트 슬롯 삭제</translation>
+    </message>
+    <message>
+        <source>切换参数显示模式</source>
+        <translation>매개변수 표시 모드 전환</translation>
+    </message>
+    <message>
+        <source>参数清单</source>
+        <translation>매개변수 목록</translation>
+    </message>
+    <message>
+        <source>放弃未保存的修改</source>
+        <translation>저장하지 않은 변경 내용 버리기</translation>
+    </message>
+    <message>
+        <source>保存当前工艺预设</source>
+        <translation>현재 프로세스 프리셋 저장</translation>
+    </message>
+    <message>
+        <source>切片信息</source>
+        <translation>슬라이스 정보</translation>
+    </message>
+    <message>
+        <source>当前盘解析的喷头分配</source>
+        <translation>현재 플레이트에서 확인된 노즐 할당</translation>
+    </message>
+    <message>
+        <source>修改喷头映射</source>
+        <translation>노즐 매핑 수정</translation>
+    </message>
+    <message>
+        <source>修改喷头流量类型映射</source>
+        <translation>노즐 유량 유형 매핑 수정</translation>
+    </message>
+    <message>
+        <source>修改耗材喷头映射</source>
+        <translation>필라멘트 노즐 매핑 수정</translation>
+    </message>
+    </context>
+<context>
+    <name>EditorViewModel</name>
+    <message>
+        <source>混合</source>
+        <translation>하이브리드</translation>
+    </message>
+    <message>
+        <source>喷头组 %1</source>
+        <translation>노즐 그룹 %1</translation>
+    </message>
+    <message>
+        <source>高流量 HF</source>
+        <translation>고유량 HF</translation>
+    </message>
+    <message>
+        <source>超高流量 EHF</source>
+        <translation>초고유량 EHF</translation>
+    </message>
+    <message>
+        <source>标准 SF</source>
+        <translation>표준 SF</translation>
+    </message>
+    <message>
+        <source>自动分配喷头</source>
+        <translation>노즐 자동 할당</translation>
+    </message>
+    <message>
+        <source>已按喷头能力自动分配耗材映射</source>
+        <translation>노즐 능력에 따라 필라멘트 매핑이 자동 할당되었습니다</translation>
+    </message>
+    <message>
+        <source>自动分配失败：部分耗材没有任何喷头可达</source>
+        <translation>자동 할당 실패: 일부 필라멘트는 어떤 노즐로도 출력할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>混合喷头约束警告：%1</source>
+        <translation>혼합 노즐 제약 경고: %1</translation>
+    </message>
+    </context>
 </TS>

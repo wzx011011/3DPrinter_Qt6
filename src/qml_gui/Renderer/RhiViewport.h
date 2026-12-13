@@ -90,6 +90,12 @@ class RhiViewport : public QQuickRhiItem
   // viewport. Forwarded to PrepareSceneData each synchronize (guarded).
   Q_PROPERTY(QVariantList bedExtruderAreas READ bedExtruderAreas WRITE setBedExtruderAreas)
   Q_PROPERTY(QVariantList bedExtruderHeights READ bedExtruderHeights WRITE setBedExtruderHeights)
+  // IDEX/IQEX parallel zones (multi-nozzle batch B): bed-local mm rects with
+  // kind tags from EditorViewModel::refreshImexParallelZones (Slic3r engine
+  // computation) + the imex_viz_theme palette key. Forwarded to
+  // PrepareSceneData::setImexParallelZones each synchronize (guarded).
+  Q_PROPERTY(QVariantList imexParallelZones READ imexParallelZones WRITE setImexParallelZones)
+  Q_PROPERTY(QString imexVizTheme READ imexVizTheme WRITE setImexVizTheme)
   // v5.16 (BEDTYPE-TEX): BBL-only bed-type texture gates + assets + the
   // current plate's bed type index (Slic3r BedType).
   Q_PROPERTY(bool bedTypeTexturesActive READ bedTypeTexturesActive WRITE setBedTypeTexturesActive)
@@ -565,6 +571,12 @@ public:
   void setBedExtruderAreas(const QVariantList &value);
   QVariantList bedExtruderHeights() const { return m_bedExtruderHeights; }
   void setBedExtruderHeights(const QVariantList &value);
+  // IDEX/IQEX parallel zones (multi-nozzle batch B) — plain value holders;
+  // the renderer diff-checks them through the sync each frame.
+  QVariantList imexParallelZones() const { return m_imexParallelZones; }
+  void setImexParallelZones(const QVariantList &value);
+  QString imexVizTheme() const { return m_imexVizTheme; }
+  void setImexVizTheme(const QString &value);
   bool bedTypeTexturesActive() const { return m_bedTypeTexturesActive; }
   void setBedTypeTexturesActive(bool value);
   bool bedCaliLinesActive() const { return m_bedCaliLinesActive; }
@@ -1421,6 +1433,8 @@ private:
   float m_bedPrintableHeight = 0.0f; // Q9 (OUTOFBED): 0 = unbounded clamp
   QVariantList m_bedExtruderAreas;
   QVariantList m_bedExtruderHeights;
+  QVariantList m_imexParallelZones;
+  QString m_imexVizTheme;
   bool m_bedTypeTexturesActive = false;
   bool m_bedCaliLinesActive = false;
   QString m_bedTypeImagesDir;

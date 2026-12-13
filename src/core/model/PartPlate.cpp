@@ -157,6 +157,64 @@ void PartPlate::clearFilamentVolumeMap() {
     m_config.erase("filament_volume_map");
 }
 
+// ── IDEX/IQEX parallel print mode (multi-nozzle batch B) ───────────────────
+// Upstream truth: PartPlate.cpp:457-505. get_imex_mode returns the plate's
+// stored mode or kImexPrimaryMode when the key is absent/empty; set_imex_mode
+// erases the key on Primary/empty (so the process preset's value survives the
+// config merge) and stores a ConfigOptionString otherwise. reset_imex_mode is
+// the unconditional erase. The engine's 3MF writer/reader handle both keys
+// from/to plate->config (bbs_3mf.cpp:8517-8530 write, :4676-4683 read), so
+// this storage round-trips without fork-side format work.
+namespace {
+constexpr const char *kImexParallelModeKey = "imex_parallel_mode";
+constexpr const char *kImexHeadFilamentMapKey = "imex_head_filament_map";
+// Upstream kImexPrimaryMode (IMEXHelpers.hpp:25).
+constexpr const char *kImexPrimaryModeLocal = "primary";
+}  // namespace
+
+std::string PartPlate::imexMode() const {
+  if (m_config.has(kImexParallelModeKey)) {
+    const auto *opt = m_config.option<Slic3r::ConfigOptionString>(kImexParallelModeKey);
+    if (opt && !opt->value.empty())
+      return opt->value;
+  }
+  return kImexPrimaryModeLocal;
+}
+
+void PartPlate::setImexMode(const std::string &mode) {
+  if (mode.empty() || mode == kImexPrimaryModeLocal) {
+    if (m_config.has(kImexParallelModeKey))
+      m_config.erase(kImexParallelModeKey);
+  } else {
+    m_config.set_key_value(kImexParallelModeKey,
+                           new Slic3r::ConfigOptionString(mode));
+  }
+}
+
+void PartPlate::resetImexMode() {
+  if (m_config.has(kImexParallelModeKey))
+    m_config.erase(kImexParallelModeKey);
+}
+
+std::string PartPlate::imexHeadFilamentMap() const {
+  if (m_config.has(kImexHeadFilamentMapKey)) {
+    const auto *opt = m_config.option<Slic3r::ConfigOptionString>(kImexHeadFilamentMapKey);
+    if (opt)
+      return opt->value;
+  }
+  return {};
+}
+
+void PartPlate::setImexHeadFilamentMap(const std::string &map) {
+  if (map.empty()) {
+    if (m_config.has(kImexHeadFilamentMapKey))
+      m_config.erase(kImexHeadFilamentMapKey);
+  } else {
+    m_config.set_key_value(kImexHeadFilamentMapKey,
+                           new Slic3r::ConfigOptionString(map));
+  }
+}
+
 std::vector<int> PartPlate::realFilamentVolumeMap(
     const Slic3r::DynamicConfig& globalConfig, bool* useGlobalParam) const {
   // Upstream PartPlate::get_real_filament_volume_maps (PartPlate.cpp:397-408):

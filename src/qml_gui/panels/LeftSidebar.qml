@@ -599,6 +599,40 @@ Rectangle {
                             ToolTip.visible: filamentCompatMA.containsMouse
                             MouseArea { id: filamentCompatMA; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                         }
+
+                        // 多喷头批次 B: per-slot nozzle badge (e.g. "E1 · 0.4").
+                        // The text comes from EditorViewModel's resolved
+                        // plate mapping (filamentNozzleBadges, refreshed on
+                        // plate-map writes and plate switches); empty on
+                        // single-nozzle printers so the row stays clean.
+                        Rectangle {
+                            readonly property string badgeText: {
+                                const vm = root.editorVm
+                                if (!vm) return ""
+                                const badges = vm.filamentNozzleBadges
+                                return filamentPixelRow.index < badges.length
+                                       ? String(badges[filamentPixelRow.index]) : ""
+                            }
+                            objectName: "filamentNozzleBadge" + filamentPixelRow.index
+                            visible: badgeText !== ""
+                            Layout.preferredHeight: 16
+                            Layout.rightMargin: 4
+                            radius: Theme.radiusSM
+                            color: Theme.bgSurface
+                            border.color: Theme.borderSubtle
+                            border.width: 1
+                            implicitWidth: badgeLabel.implicitWidth + 8
+                            Text {
+                                id: badgeLabel
+                                anchors.centerIn: parent
+                                text: parent.badgeText
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontSizeXS
+                            }
+                            ToolTip.visible: nozzleBadgeHover.containsMouse
+                            ToolTip.text: qsTr("当前盘解析的喷头分配")
+                            MouseArea { id: nozzleBadgeHover; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                        }
                     }
                 }
 

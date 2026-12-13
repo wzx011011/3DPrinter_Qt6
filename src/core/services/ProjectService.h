@@ -431,6 +431,19 @@ public:
   Q_INVOKABLE bool setPlateFilamentVolumeMap(int plateIndex, const QList<int>& maps);
   Q_INVOKABLE QList<int> plateFilamentNozzleMap(int plateIndex) const;
   Q_INVOKABLE QList<int> plateFilamentVolumeMap(int plateIndex) const;
+  // Multi-nozzle batch B: per-plate IDEX/IQEX parallel print mode + head
+  // filament map (upstream PartPlate::set_imex_mode / get_imex_mode,
+  // PartPlate.cpp:457-505, stored on the plate's DynamicPrintConfig; the
+  // engine's bbs_3mf writer/reader round-trip both keys, bbs_3mf.cpp:8517-8530
+  // / :4676-4683). "primary" is the reserved single-carriage mode; the setter
+  // erases the stored key on it (upstream semantics: the process preset's
+  // value then survives the config merge) and invalidates the plate's slice
+  // result (update_slice_result_valid_state(false), the active mode changes
+  // the zone layout + placement checks).
+  Q_INVOKABLE bool setPlateImexMode(int plateIndex, const QString &mode);
+  Q_INVOKABLE QString plateImexMode(int plateIndex) const;
+  Q_INVOKABLE bool setPlateImexHeadFilamentMap(int plateIndex, const QString &map);
+  Q_INVOKABLE QString plateImexHeadFilamentMap(int plateIndex) const;
   /// Filament colours for the current print config (对齐上游
   /// Plater::get_extruders_colors / filament_colour coStrings option).
   /// Returns the configured filament colour hex strings (e.g. "#F2754E");
@@ -1709,6 +1722,12 @@ private:
   QList<QList<int>> pendingPlateFilamentNozzleMaps_;
   QList<QList<int>> pendingPlateFilamentVolumeMaps_;
   QList<int> pendingPlateFilamentMapMode_;
+  // Multi-nozzle batch B: per-plate IDEX/IQEX parallel mode + head filament
+  // map extracted from 3MF PlateData::config during load (the engine reader
+  // restores both into plate->config, bbs_3mf.cpp:4676-4683); applied to
+  // PartPlate in the rebuild. Empty string = primary (key erased upstream).
+  QList<QString> pendingPlateImexModes_;
+  QList<QString> pendingPlateImexHeadFilamentMaps_;
   // v3.2 Phase 30 (THUMB-02): per-plate thumbnails extracted from 3MF
   // PlateData::plate_thumbnail during load; applied to PartPlate in the rebuild.
   QList<QImage> pendingPlateThumbnails_;

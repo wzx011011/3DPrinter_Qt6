@@ -22,6 +22,9 @@
 // Multi-nozzle batch A: printer capability snapshot + assignment/validation.
 #include "core/services/SliceConfigBuilder.h"
 #include "core/services/MultiNozzleService.h"
+// Multi-nozzle batch B: IDEX/IQEX parallel zone layout (Slic3r engine call,
+// IMEXZones.cpp — links from the from-source libslic3r build).
+#include <libslic3r/IMEXZones.hpp>
 // Phase 114 (MEASURE-03): MeasureEngine instantiates Measure::Measuring per
 // volume from ProjectService::volumeMeshIts (Phase 112 ITS accessor) and
 // scrubs the SurfaceFeature back-pointers at the boundary (pitfall 6). The
@@ -67,6 +70,7 @@
 #include <limits>
 #include <QSet>
 #include <QTimer>
+#include <set>
 #include <cstring> // memcpy
 #include <cmath>
 #include <QDebug>
@@ -487,6 +491,34 @@ inline VolumeRaycastResult raycastObjectVolumes(
   return out;
 }
 
+
+// ── Plate filament-map undo carrier (multi-nozzle batch A/B) ────────────────
+// One plate's per-filament map snapshot: the apply lambda restores the lists
+// verbatim through the ProjectService setters (the storage is the plate's
+// DynamicPrintConfig, so the restore is exact); mirrors the FilamentSlotCommand
+// first-redo pattern (EditorObjectActions.cpp:1358). Shared by
+// EditorPlateCoordinator.cpp (batch A setters + auto-assign) and
+// EditorMultiNozzleSurface.cpp (the batch B per-slot extruder write).
+class PlateFilamentMapCommand final : public QUndoCommand
+{
+ public:
+  PlateFilamentMapCommand(const QString &text, std::function<void(bool)> apply)
+      : QUndoCommand(text), m_apply(std::move(apply))
+  {
+  }
+  void undo() override { m_apply(false); }
+  void redo() override
+  {
+    if (m_firstRedo)
+      m_firstRedo = false;
+    else
+      m_apply(true);
+  }
+
+ private:
+  std::function<void(bool)> m_apply;
+  bool m_firstRedo = true;
+};
 
 // ── Size-dialog value conversion (primitive size flow, 5.2 batch 2) ────────
 // QVariantList <-> double-vector bridges shared by the EditorViewModel
