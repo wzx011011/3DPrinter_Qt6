@@ -8252,6 +8252,11 @@ Veuillez importer un modèle depuis le menu supérieur</translation>
     </message>
     <message>
         <location filename="../src/qml_gui/components/StatsPanel.qml" line="65"/>
+        <source>显示外壳</source>
+        <translation>Afficher les coques</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/StatsPanel.qml" line="65"/>
         <source>显示工具位置</source>
         <translation>Afficher la position de l&apos;outil</translation>
     </message>

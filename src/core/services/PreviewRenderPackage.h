@@ -148,6 +148,12 @@ struct PreviewBedContext
 {
   QVector<QPointF> polygonMm;      // bed shape polygon (slic3r XY, mm)
   double maxPrintHeightMm = 0.0;   // printable_height; 0 = unbounded (upstream m_max_print_height == 0)
+  // Raft top z in mm for the ghost-shell offset -- the upstream shells raise
+  // (SlicingParameters::object_print_z_min, GCodeViewer.cpp:3146-3155: "adjust
+  // shells' z if raft is present"; Slicing.hpp:102 "object_print_z_min is
+  // equal to the raft height"). SliceService fills it from the plate's Print
+  // objects; 0 (no raft / unknown source) keeps shells on the bed.
+  double shellZOffsetMm = 0.0;
 };
 
 struct PreviewConflictInfo
@@ -330,6 +336,12 @@ struct PreviewRenderPackage
   // PreviewViewModel banner gate (the outside error takes precedence over
   // the conflict warning, GLCanvas3D.cpp:12314-12342).
   bool toolpathsContainedInBed = true;
+
+  // Ghost-shell raft offset in mm (upstream SlicingParameters::
+  // object_print_z_min, see PreviewBedContext::shellZOffsetMm). Copied from
+  // the bed context into the package so render-side consumers never need the
+  // slice engine.
+  float shellZOffsetMm = 0.f;
 
   // Pre-packed GCV1 payload built off-thread for the preferred view options
   // (populated lazily on demand when GPU instancing consumes segments directly).

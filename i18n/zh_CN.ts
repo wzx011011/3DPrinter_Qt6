@@ -15723,6 +15723,11 @@ Please note that saving will overwrite the current preset.</source>
     </message>
     <message>
         <location line="+6" />
+        <source>显示外壳</source>
+        <translation>显示外壳</translation>
+    </message>
+    <message>
+        <location line="+6" />
         <source>显示工具位置</source>
         <translation>显示工具位置</translation>
     </message>

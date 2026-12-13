@@ -284,6 +284,7 @@ Item {
                             showTravelMoves: root.previewVm.showTravelMoves
                             roleVisibility: root.previewVm.roleVisibilityMask
                             showBed: root.previewVm.showBed
+                            showShells: root.previewVm.showShells
                             showMarker: root.previewVm
                                         ? (root.previewVm.showMarker && root.previewVm.hasToolPosition && root.hasPreviewData)
                                         : false

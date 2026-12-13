@@ -1,10 +1,17 @@
 #version 440
 
-// Hardware-instanced G-code extrusion prism vertex shader.
-// Binding 0 (PerVertex): 24-vertex unit triangular prism template.
-//   aLocalPos    = (t in {0,1}, side in {-1,0,+1}, up in {0,1})
-//   aLocalNormal = (capSign, sideSign, bottomSign)
-// Binding 1 (PerInstance): compact 96-byte segment record covering all 18 EViewTypes.
+// Hardware-instanced G-code extrusion bead vertex shader (batch 3A).
+// Binding 0 (PerVertex): 18-vertex / 96-index rounded-stadium tube template
+//   (core PreviewToolpathGeometry::stadiumTemplateVertices/Indices).
+//   aLocalPos    = (t in {0,1}, side in [-1,1], up in [0,1]; cap centers up=0.5)
+//   aLocalNormal = (nSide, nUp, capSign); body verts have capSign == 0.
+// Binding 1 (PerInstance): compact 96-byte segment record covering all 18
+//   EViewTypes, built by PreviewToolpathGeometry::buildGpuPreviewInstances.
+//
+// Z grounding (upstream libvgcode ViewerImpl.cpp extract_pos_and_or_hwa):
+// a move's z is the TOP of the extruded layer, so the bead spans
+// [z - height, z] -- up == 1 sits at the move z and up == 0 one height
+// below it. The first layer (z = height) rests on the build plate.
 
 layout(location = 0) in vec3 aLocalPos;
 layout(location = 1) in vec3 aLocalNormal;
@@ -27,7 +34,7 @@ layout(std140, binding = 1) uniform PreviewBlock
 {
   vec4 rangeParams;        // .x = layerLow, .y = layerHigh, .z = moveEnd, .w = viewMode
   vec4 valueParams;        // .x = minValue, .y = maxValue, .z = topLayerOnly, .w = dimPreviousLayers
-  vec4 miscParams;         // .x = currentTopLayer, .y = fullColor, .z = isScrubbed, .w = unused
+  vec4 miscParams;         // .x = currentTopLayer, .y = fullColor, .z = isScrubbed, .w = kindVisibilityMask
   vec4 roleColors[20];     // .rgb = role color, .a = visible (1.0 / 0.0)
   vec4 rangeColors[10];    // .rgb = 10-stop gradient LUT
   vec4 extruderColors[16]; // .rgb = configured extruder color, .a = visible (1.0 / 0.0)
@@ -98,21 +105,28 @@ void main()
   float xzLen = length(dir.xz);
   vec3 perp = (xzLen > 0.00001) ? vec3(dir.z / xzLen, 0.0, -dir.x / xzLen)
                                 : vec3(1.0, 0.0, 0.0);
+  float dirLen = length(dir);
+  vec3 fwd = (dirLen > 0.00001) ? dir / dirLen : vec3(1.0, 0.0, 0.0);
 
+  // Stadium cross-section: side in [-1,1] scaled by half width, up in [0,1]
+  // grounded to [z - height, z] (up == 1 at the move z = layer top).
   vec3 position = mix(p0, p1, aLocalPos.x)
       + perp * (aLocalPos.y * 0.5 * width)
-      + vec3(0.0, aLocalPos.z * height, 0.0);
+      + vec3(0.0, (aLocalPos.z - 1.0) * height, 0.0);
 
-  vec3 worldN = vec3(0.0, 1.0, 0.0);
+  vec3 worldN;
   if (abs(aLocalNormal.z) > 0.5) {
-    worldN = vec3(0.0, aLocalNormal.z, 0.0);
-  } else if (abs(aLocalNormal.x) > 0.5) {
-    worldN = vec3(-perp.z, 0.0, perp.x) * aLocalNormal.x;
+    // Start/end cap: normal points back along / along the segment.
+    worldN = fwd * aLocalNormal.z;
   } else {
-    vec3 edgeSlope = perp * (-aLocalNormal.y * 0.5 * width) + vec3(0.0, height, 0.0);
-    vec3 rawN = (aLocalNormal.y > 0.0) ? cross(edgeSlope, dir) : cross(dir, edgeSlope);
-    float nLen = length(rawN);
-    worldN = (nLen > 0.000001) ? (rawN / nLen) : vec3(0.0, 1.0, 0.0);
+    // Cross-section normal, inverse-transposed through the (halfWidth,
+    // height) bead scale so flat faces stay exact and the rounded flanks
+    // shade like a squashed cylinder (upstream shades radially from the
+    // segment axis, Shaders.hpp segment vertex stage).
+    vec2 sn = aLocalNormal.xy / vec2(max(width, 0.01), max(height, 0.005));
+    float snLen = length(sn);
+    sn = (snLen > 0.00001) ? sn / snLen : vec2(0.0, 1.0);
+    worldN = perp * sn.x + vec3(0.0, sn.y, 0.0);
   }
 
   // Evaluate color for all 18 EViewTypes matching PreviewGeometryBuilder::packSegments.

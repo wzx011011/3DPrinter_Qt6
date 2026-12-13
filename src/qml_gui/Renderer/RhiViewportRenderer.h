@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "core/rendering/PrepareSceneData.h"
+#include "core/rendering/PreviewToolpathGeometry.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/rendering/GizmoGeometry.h"
 #include "core/rendering/GizmoVertex.h"
@@ -366,8 +367,10 @@ private:
   // ── Phase 26: Preview segment pipeline (D-26-01..04) + P1 GPU Instancing ──
   void parsePreviewSegments();
   void parsePreviewPackage();
-  void rebuildVisiblePreviewLines();
+  void buildPreviewInstancesFromPackage();
   bool ensurePreviewInstancedPipeline();
+  bool ensurePreviewLinePipeline();
+  bool ensurePreviewMarkerPipeline();
   bool uploadPreviewInstancedBuffers(QRhiResourceUpdateBatch *updates);
   bool updatePreviewUniformBuffer(QRhiResourceUpdateBatch *updates);
   bool uploadPreviewSegmentBuffer(QRhiResourceUpdateBatch *updates);
@@ -680,6 +683,13 @@ private:
   QVector<InstancedDrawGroup> m_ghostDrawGroups;
   QVector<InstancedDrawGroup> m_thumbnailDrawGroups;
   QVector<InstancedDrawGroup> m_shadowDrawGroups;
+  // Batch 3A ghost-shell state: user toggle (upstream GCodeViewer::Shells
+  // visibility; the preview options panel toggle) and the raft top-z offset
+  // the shells render at (PreviewRenderPackage::shellZOffsetMm -- upstream
+  // SlicingParameters::object_print_z_min, GCodeViewer.cpp:3146-3155).
+  bool m_showShells = true;
+  float m_shellZOffsetMm = 0.f;
+  float m_uploadedShellZOffsetMm = -1.f;
   std::unique_ptr<QRhiGraphicsPipeline> m_modelInstancedCullPipeline;
   std::unique_ptr<QRhiGraphicsPipeline> m_modelInstancedNoCullPipeline;
   std::unique_ptr<QRhiGraphicsPipeline> m_modelInstancedBlendPipeline;
@@ -1068,49 +1078,54 @@ private:
   QVector<bool> m_roleVisibility;  ///< Per-role extrusion mask from RhiViewport (render-side skip).
 
   // P1 GPU Hardware-Instanced Preview state (96B per extrusion segment).
-  struct GpuToolpathInstance
-  {
-    float x1 = 0.f, y1 = 0.f, z1 = 0.f, width = 0.f;
-    float x2 = 0.f, y2 = 0.f, z2 = 0.f, height = 0.f;
-    float layer = 0.f, move = 0.f, role = 0.f, extruderId = 0.f;
-    float feedrate = 0.f, fanSpeed = 0.f, temperature = 0.f, layerTime = 0.f;
-    float acceleration = 0.f, volumetricRate = 0.f, jerk = 0.f, pressureAdvance = 0.f;
-    float actualSpeed = 0.f, actualFlow = 0.f, reserved0 = 0.f, reserved1 = 0.f;
-  };
-  static_assert(sizeof(GpuToolpathInstance) == 96,
-                "GpuToolpathInstance must be 96 bytes (6 x vec4)");
-
-  struct PreviewLineSpan
-  {
-    int layer = 0;
-    int move = 0;
-    int role = 0;
-    int kind = 0;
-    int extruderId = 0;
-    quint32 vertexOffset = 0;
-  };
+  // Batch 3A: the instance records, templates, layer-range table and UBO
+  // packer live in core/rendering/PreviewToolpathGeometry so the pass and
+  // the unit tests share one source of truth.
+  using GpuToolpathInstance = OWzx::GpuToolpathInstance;
+  using GpuPreviewLineInstance = OWzx::GpuPreviewLineInstance;
+  using GpuPreviewMarkerInstance = OWzx::GpuPreviewMarkerInstance;
+  using PreviewLayerRange = OWzx::PreviewLayerRange;
+  using PreviewInstanceDrawRange = OWzx::PreviewInstanceDrawRange;
 
   bool m_previewInstancedMode = false;
   int m_previewTotalMoveCount = 0;
   QVector<GpuToolpathInstance> m_previewInstances;
+  QVector<GpuPreviewLineInstance> m_previewLineInstances;
+  QVector<GpuPreviewMarkerInstance> m_previewMarkerInstances;
   quint32 m_previewExtrusionInstanceCount = 0;
-  QVector<Vertex> m_previewLineVertices;
-  QVector<PreviewLineSpan> m_previewLineSpans;
-  QVector<Vertex> m_previewVisibleLineVertices;
-  quint32 m_previewLineVertexCount = 0;
+  quint32 m_previewLineInstanceCount = 0;
+  quint32 m_previewMarkerInstanceCount = 0;
+  // Per-layer contiguous instance range tables (tiny; retained while the
+  // big instance staging vectors are released after the GPU upload).
+  std::vector<PreviewLayerRange> m_previewExtrusionLayerRanges;
+  std::vector<PreviewLayerRange> m_previewLineLayerRanges;
+  std::vector<PreviewLayerRange> m_previewMarkerLayerRanges;
+  bool m_previewInstancesReleased = false;
+  bool m_previewInstanceBuffersUploaded = false;
   bool m_previewUniformDirty = true;
-  bool m_previewLineDirty = true;
   bool m_previewTemplateUploaded = false;
   std::unique_ptr<QRhiBuffer> m_previewTemplateBuffer;
+  std::unique_ptr<QRhiBuffer> m_previewTemplateIndexBuffer;
   quint32 m_previewTemplateBufferBytes = 0;
+  quint32 m_previewTemplateIndexBytes = 0;
+  std::unique_ptr<QRhiBuffer> m_previewMarkerTemplateBuffer;
+  std::unique_ptr<QRhiBuffer> m_previewMarkerTemplateIndexBuffer;
+  quint32 m_previewMarkerTemplateBufferBytes = 0;
+  quint32 m_previewMarkerTemplateIndexBytes = 0;
+  std::unique_ptr<QRhiBuffer> m_previewLineTemplateBuffer;
+  quint32 m_previewLineTemplateBufferBytes = 0;
   std::unique_ptr<QRhiBuffer> m_previewInstanceBuffer;
   quint32 m_previewInstanceBufferBytes = 0;
   std::unique_ptr<QRhiBuffer> m_previewLineBuffer;
   quint32 m_previewLineBufferBytes = 0;
+  std::unique_ptr<QRhiBuffer> m_previewMarkerBuffer;
+  quint32 m_previewMarkerBufferBytes = 0;
   std::unique_ptr<QRhiBuffer> m_previewUniformBuffer;
   quint32 m_previewUniformBufferBytes = 0;
   std::unique_ptr<QRhiShaderResourceBindings> m_previewInstancedSrb;
   std::unique_ptr<QRhiGraphicsPipeline> m_previewInstancedPipeline;
+  std::unique_ptr<QRhiGraphicsPipeline> m_previewLineInstancedPipeline;
+  std::unique_ptr<QRhiGraphicsPipeline> m_previewMarkerInstancedPipeline;
 
   QVector<Vertex> m_previewVertices;     // expanded preview vertices (legacy fallback)
   struct PreviewDrawSpan {

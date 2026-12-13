@@ -178,6 +178,9 @@ class RhiViewport : public QQuickRhiItem
   Q_PROPERTY(float markerY READ markerY WRITE setMarkerY)
   Q_PROPERTY(float markerZ READ markerZ WRITE setMarkerZ)
   Q_PROPERTY(bool showMarker READ showMarker WRITE setShowMarker)
+  /// Batch 3A ghost-shell visibility (preview options toggle; upstream
+  /// GCodeViewer::Shells visible flag surfaced for the preview options panel).
+  Q_PROPERTY(bool showShells READ showShells WRITE setShowShells)
   Q_PROPERTY(bool conflictActive READ conflictActive WRITE setConflictActive)
   Q_PROPERTY(float conflictHeightMm READ conflictHeightMm WRITE setConflictHeightMm)
   Q_PROPERTY(int gizmoMode READ gizmoMode WRITE setGizmoMode NOTIFY gizmoModeChanged)
@@ -673,6 +676,8 @@ public:
   void setMarkerZ(float value);
   bool showMarker() const { return m_showMarker; }
   void setShowMarker(bool value);
+  bool showShells() const { return m_showShells; }
+  void setShowShells(bool value);
   bool conflictActive() const { return m_conflictActive; }
   void setConflictActive(bool value);
   float conflictHeightMm() const { return m_conflictHeightMm; }
@@ -1465,6 +1470,7 @@ private:
   float m_markerY = 0.f;
   float m_markerZ = 0.f;
   bool m_showMarker = true;
+  bool m_showShells = true;
   bool m_conflictActive = false;
   float m_conflictHeightMm = 0.f;
   bool m_showSelectedOutline = true;

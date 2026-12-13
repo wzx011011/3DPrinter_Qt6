@@ -962,6 +962,17 @@ void RhiViewport::setShowMarker(bool value)
   update();
 }
 
+// Batch 3A: ghost-shell visibility toggle. Interaction-only: schedules a
+// redraw and never touches the preview payload (same contract as the other
+// preview setters the audit pins).
+void RhiViewport::setShowShells(bool value)
+{
+  if (m_showShells == value)
+    return;
+  m_showShells = value;
+  update();
+}
+
 void RhiViewport::setConflictActive(bool value)
 {
   if (m_conflictActive == value)

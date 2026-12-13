@@ -171,7 +171,9 @@ void resolveGhostColor(const OWzx::SceneBatchSnapshot &snapBatch,
                        const QList<QVector4D> &extruderColors,
                        float &outR, float &outG, float &outB, float &outA)
 {
-  constexpr float kGhostAlpha = 0.5f;
+  // Batch 3A: upstream shells alpha (GCodeViewer::set_shell_transparency
+  // default 0.15, GCodeViewer.hpp:396) instead of the flat 0.5 tint.
+  constexpr float kGhostAlpha = 0.15f;
   float r = 0.8f;
   float g = 0.8f;
   float b = 0.8f;
@@ -487,7 +489,17 @@ bool RhiViewportRenderer::prepareInstancedModelFrame(QRhiResourceUpdateBatch *up
       cand.chunkId = b.chunk->chunkId;
       cand.useLod1 = interactiveLod && gpuEntry.lod1Ib && gpuEntry.lod1IndexCount >= 3;
       cand.backfaceCull = false;
-      std::memcpy(cand.instance.world, worldMat.constData(), 16 * sizeof(float));
+      // Batch 3A: ghost shells ride the raft offset (upstream load_shells
+      // "adjust shells' z if raft is present" -- SlicingParameters::
+      // object_print_z_min, GCodeViewer.cpp:3146-3155) so the un-sliced
+      // outline hugs the toolpath from below when raft layers are active.
+      QMatrix4x4 ghostMat = worldMat;
+      if (m_shellZOffsetMm != 0.f) {
+        QMatrix4x4 lift;
+        lift.translate(0.f, m_shellZOffsetMm, 0.f);
+        ghostMat = lift * ghostMat;
+      }
+      std::memcpy(cand.instance.world, ghostMat.constData(), 16 * sizeof(float));
       resolveGhostColor(b, m_extrudersColorsParsed,
                         cand.instance.color[0], cand.instance.color[1],
                         cand.instance.color[2], cand.instance.color[3]);
@@ -753,13 +765,22 @@ void RhiViewportRenderer::renderInstancedTranslucentModels(QRhiCommandBuffer *cb
 
 void RhiViewportRenderer::renderInstancedGhostModels(QRhiCommandBuffer *cb)
 {
+  // Batch 3A: the preview options "show shells" toggle gates the un-sliced
+  // model outline (upstream GCodeViewer::Shells visibility).
+  if (!m_showShells)
+    return;
   if (!cb || !rhi() || !renderTarget() || !m_srb || m_ghostDrawGroups.isEmpty()
       || !m_modelInstanceBuffer)
     return;
 
   if (!m_modelInstancedGhostPipeline) {
     const QShader vs = loadShader(QStringLiteral(":/rhi_viewport/shaders/model_instanced.vert.qsb"));
-    const QShader fs = loadShader(QStringLiteral(":/rhi_viewport/shaders/model_instanced_flat.frag.qsb"));
+    // Batch 3A: lit translucent shading (upstream render_shells draws the
+    // shells through gouraud_light with emission 0.1 and depth write off,
+    // GCodeViewer.cpp:3411-3435) instead of the flat unlit tint; the frag
+    // derives face normals from position derivatives and honors the
+    // per-instance alpha (0.15) the ghost color carries.
+    const QShader fs = loadShader(QStringLiteral(":/rhi_viewport/shaders/model_instanced.frag.qsb"));
     if (!vs.isValid() || !fs.isValid())
       return;
 

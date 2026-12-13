@@ -1568,6 +1568,16 @@ void PreviewViewModel::setShowBed(bool enabled)
   emit viewOptionsChanged();
 }
 
+// Batch 3A: ghost-shell visibility (upstream GCodeViewer::Shells). Render-side
+// only: the toggle flips the preview ghost draw gate, never the geometry.
+void PreviewViewModel::setShowShells(bool enabled)
+{
+  if (showShells_ == enabled)
+    return;
+  showShells_ = enabled;
+  emit viewOptionsChanged();
+}
+
 void PreviewViewModel::setShowMarker(bool enabled)
 {
   if (showMarker_ == enabled)
@@ -2214,6 +2224,7 @@ OWzx::PreviewViewState PreviewViewModel::buildPreviewViewState(
   vs.fullColor = fullColor;
   vs.currentMove = currentMove_;
   vs.currentTopLayer = hasToolPosition_ ? toolLayer_ : currentLayerMax_;
+  vs.moveCount = activePackage_ ? activePackage_->moveCount : 0;
   vs.extruderVisibilityMask = 0xFFFFFFFFu;
   for (auto it = m_extruderVisibility.cbegin(); it != m_extruderVisibility.cend(); ++it)
   {

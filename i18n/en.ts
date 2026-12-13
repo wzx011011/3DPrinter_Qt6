@@ -7981,6 +7981,11 @@ Please import a model from the top menu</translation>
         <translation >Show Bed</translation>
     </message>
     <message>
+        <location filename="../src/qml_gui/components/StatsPanel.qml" line="62"/>
+        <source>显示外壳</source>
+        <translation >Show Shells</translation>
+    </message>
+    <message>
         <location filename="../src/qml_gui/components/StatsPanel.qml" line="65"/>
         <source>显示工具位置</source>
         <translation >Show Tool Position</translation>

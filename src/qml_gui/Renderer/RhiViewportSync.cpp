@@ -550,19 +550,24 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
         || !(previewSnap && previewSnap->package);
     m_syncedPreviewRevision = incomingPreviewRev;
     m_previewSnapshot = previewSnap;
+    // Batch 3A: the ghost-shell raft offset rides the package (upstream
+    // SlicingParameters::object_print_z_min; shells raise by it when raft
+    // layers are active, GCodeViewer.cpp:3146-3155).
+    m_shellZOffsetMm = previewSnap && previewSnap->package
+        ? previewSnap->package->shellZOffsetMm : 0.f;
     if (previewSnap && previewSnap->package) {
       if (prevGeometryChanged) {
         m_syncedPreviewGeometryRevision = incomingPreviewGeomRev;
         m_previewData.clear();
         resetPreviewGpuState(false);
         parsePreviewPackage();
-        qInfo("[RHI] preview instanced geometry instances=%u lines=%d moves=%d",
+        qInfo("[RHI] preview instanced geometry extrusions=%u lines=%u markers=%u moves=%d",
               m_previewExtrusionInstanceCount,
-              int(m_previewLineSpans.size()),
+              m_previewLineInstanceCount,
+              m_previewMarkerInstanceCount,
               m_previewTotalMoveCount);
       } else {
         m_previewUniformDirty = true;
-        m_previewLineDirty = true;
         m_prepareScene.markDirty(PrepareSceneData::DirtyPreviewSegment);
       }
     } else {
@@ -596,14 +601,14 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   m_moveEnd = viewport->m_moveEnd;
   m_showTravelMoves = viewport->m_showTravelMoves;
   m_gcodeViewMode = viewport->m_gcodeViewMode;
+  // Batch 3A: a slider/view-options change now only refreshes the 1KB
+  // PreviewBlock UBO -- the per-instance filtering lives in the line/marker
+  // vertex shaders, so no CPU span walk and no buffer re-upload happen here.
   if (m_previewInstancedMode
       && (m_layerMin != prevLayerMin || m_layerMax != prevLayerMax
           || m_moveEnd != prevMoveEnd || m_showTravelMoves != prevShowTravel
           || m_gcodeViewMode != prevGcodeViewMode)) {
     m_previewUniformDirty = true;
-    if (m_layerMin != prevLayerMin || m_layerMax != prevLayerMax
-        || m_moveEnd != prevMoveEnd || m_showTravelMoves != prevShowTravel)
-      m_previewLineDirty = true;
     m_prepareScene.markDirty(PrepareSceneData::DirtyPreviewSegment);
   }
 
@@ -619,6 +624,9 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   m_markerY = viewport->m_markerY;
   m_markerZ = viewport->m_markerZ;
   m_showMarker = viewport->m_showMarker;
+  // Batch 3A: ghost-shell visibility toggle (PreviewPage options panel ->
+  // PreviewViewModel.showShells -> this renderer gate).
+  m_showShells = viewport->m_showShells;
   if (m_markerX != m_lastMarkerX || m_markerY != m_lastMarkerY
       || m_markerZ != m_lastMarkerZ || m_showMarker != prevShowMarker)
   {
@@ -915,7 +923,6 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   }
   if (m_previewInstancedMode && m_roleVisibility != prevRoleVisibility) {
     m_previewUniformDirty = true;
-    m_previewLineDirty = true;
     m_prepareScene.markDirty(PrepareSceneData::DirtyPreviewSegment);
   }
 

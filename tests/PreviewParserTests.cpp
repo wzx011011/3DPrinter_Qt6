@@ -35,6 +35,7 @@
 #include <QtTest>
 #include <cstring>
 
+#include "core/rendering/SceneRenderStore.h"
 #include "core/services/PreviewRenderPackage.h"
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
@@ -87,6 +88,8 @@ private slots:
   // Wave 5: upstream update_by_mode visibility gates.
   void test_wave5_preview_visibility_gates();
   void test_wave5_marker_and_tick_payloads_are_data_backed();
+  // Batch 3A: ghost-shell visibility toggle (upstream GCodeViewer::Shells).
+  void test_batch3a_show_shells_toggle_and_view_state();
   // P1 (preview direct hand-off): slice -> preview through the structured
   // GCodeProcessorResult, locked field-by-field against the text re-parse of
   // the same exported file (层表/move 表/角色/线宽), plus the consume-once /
@@ -929,6 +932,42 @@ void PreviewParserTests::test_wave5_marker_and_tick_payloads_are_data_backed()
   preview.setShowMarker(false);
   QVERIFY(!preview.showMarker());
   QVERIFY(preview.hasToolPosition());
+}
+
+// Batch 3A: ghost-shell visibility toggle. The toggle defaults to shown
+// (upstream preview always renders the shells, GCodeViewer.cpp:3414 gates on
+// m_shells.previewing), flips render-side only, and the published view state
+// carries the move count the renderer's UBO packer needs for the scrub gate.
+void PreviewParserTests::test_batch3a_show_shells_toggle_and_view_state()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  OWzx::SceneRenderStore store;
+  preview.setSceneRenderStore(&store);
+  QSignalSpy spy(&preview, &PreviewViewModel::viewOptionsChanged);
+  QVERIFY(preview.showShells());
+
+  preview.setShowShells(false);
+  QCOMPARE(spy.size(), 1);
+  QVERIFY(!preview.showShells());
+  preview.setShowShells(false);
+  QCOMPARE(spy.size(), 1);   // idempotent setter
+  preview.setShowShells(true);
+  QCOMPARE(spy.size(), 2);
+  QVERIFY(preview.showShells());
+
+  // A loaded preview publishes viewState.moveCount (the UBO packer's
+  // isScrubbed gate input) instead of the renderer re-deriving it.
+  const auto tmp = writeTempGcode(QStringLiteral(
+      "T0\nG28\n;LAYER:0\n;TYPE:Outer wall\n"
+      "G1 X10 Y10 Z0.2 E1 F1800\nG1 X20 Y10 Z0.2 E2 F1800\n"));
+  QVERIFY2(preview.loadGCodeForPreview(tmp.path), "shell fixture should parse");
+  QVERIFY(preview.sceneRenderStore());
+  const auto snap = preview.sceneRenderStore()->previewSnapshot();
+  QVERIFY(snap);
+  QCOMPARE(snap->viewState.moveCount, preview.moveCount());
+  QVERIFY(snap->viewState.moveCount > 0);
 }
 
 void PreviewParserTests::test_wave5_preview_visibility_gates()

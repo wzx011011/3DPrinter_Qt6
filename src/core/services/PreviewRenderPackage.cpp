@@ -1014,7 +1014,11 @@ const float kTravelColor[3]        = {0.219f, 0.282f, 0.609f};
 const float kRetractColor[3]       = {0.803f, 0.135f, 0.839f};
 const float kUnretractColor[3]     = {0.287f, 0.679f, 0.810f};
 const float kSeamColor[3]          = {0.900f, 0.900f, 0.900f};
-const float kToolChangeColor[3]    = {0.373f, 0.914f, 0.537f};
+// Batch 3A: aligned with upstream DEFAULT_OPTIONS_COLORS ToolChanges
+// {193, 190, 99} (libvgcode ViewerImpl.cpp:349) -- the previous green value
+// was a transcription drift against the upstream palette the other kinds
+// already follow.
+const float kToolChangeColor[3]    = {0.757f, 0.745f, 0.388f};
 const float kWipeColor[3]          = {1.000f, 1.000f, 0.000f};
 const float kTravelExtrudeColor[3] = {0.112f, 0.422f, 0.103f};
 const float kTravelRetractColor[3] = {0.505f, 0.064f, 0.028f};
@@ -1440,6 +1444,10 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
   // m_contained_in_bed): computed here off the raw moves while the package
   // is built off-thread; the VM exposes it for the conflict banner gate.
   pkg->toolpathsContainedInBed = toolpathsContainedInBed(result, bed);
+  // Ghost-shell raft offset (upstream load_shells "adjust shells' z if raft
+  // is present", GCodeViewer.cpp:3146-3155): carried on the package so the
+  // renderer never touches slice-engine types.
+  pkg->shellZOffsetMm = float(bed.shellZOffsetMm);
 
   pkg->segments.reserve(result.moves.size());
   pkg->moveAccumulatedTime.reserve(result.moves.size());

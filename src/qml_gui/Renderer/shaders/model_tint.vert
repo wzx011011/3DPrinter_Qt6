@@ -26,10 +26,15 @@ layout(std140, binding = 1) uniform BatchBlock
 };
 
 // Selected per draw via a dynamic offset (one slot per blob batch; filled
-// from PrepareSceneData::batchPickColors / batchGhostColors).
+// from PrepareSceneData::batchPickColors / batchGhostColors). params rides
+// the slot's unused stride: .x = ghost-shell raft Z offset (upstream
+// SlicingParameters::object_print_z_min, GCodeViewer.cpp:3146-3155) for the
+// preview ghost channel; the pick thumbnail channel uploads zeros, so the
+// shared vertex stage stays a no-op there.
 layout(std140, binding = 2) uniform TintBlock
 {
   vec4 tint;
+  vec4 params;
 };
 
 layout(location = 0) out vec4 vColor;    // unused by the tint frag
@@ -43,7 +48,10 @@ out gl_PerVertex
 
 void main()
 {
-  const vec3 worldPos = (batchMatrix * vec4(position, 1.0)).xyz;
+  vec3 worldPos = (batchMatrix * vec4(position, 1.0)).xyz;
+  // Ghost-shell raft offset: raise the un-sliced model to the raft top so
+  // it hugs the toolpath from below when raft layers are active.
+  worldPos.y += params.x;
   gl_Position = mvp * vec4(worldPos, 1.0);
   vColor = color;
   vWorldPos = worldPos;

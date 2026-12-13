@@ -377,6 +377,14 @@ SlicePlateJobOutput executePlateSliceJob(
       for (const QPointF &pt : job.configInputs.bedPoints)
         bed.polygonMm.append(QPointF(pt.x() + job.plateOrigin.x(), pt.y() + job.plateOrigin.y()));
       bed.maxPrintHeightMm = printableHeightMm;
+      // Ghost-shell raft offset: upstream load_shells raises each object's
+      // shell volume by its SlicingParameters::object_print_z_min when a raft
+      // is present (GCodeViewer.cpp:3146-3155). The plate-wide shell offset
+      // is the tallest object's raft height (per-object offsets need a
+      // source-object -> PrintObject mapping the preview scene does not carry).
+      for (const Slic3r::PrintObject *obj : print.objects())
+        bed.shellZOffsetMm = std::max(bed.shellZOffsetMm,
+                                      obj->slicing_parameters().object_print_z_min);
       out.previewPackage = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(
           *processorResult, out.outputPath, job.packOptions, bed);
       processorResult.reset();

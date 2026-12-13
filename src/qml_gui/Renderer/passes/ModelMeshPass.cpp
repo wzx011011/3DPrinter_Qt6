@@ -753,25 +753,32 @@ bool RhiViewportRenderer::uploadBatchTintUbos(QRhiResourceUpdateBatch *updates)
   const quint32 stride = qMax(quint32(rhi()->ubufAlignment()), quint32(64));
   const quint32 bytes = quint32(slotCount) * stride;
 
+  // Slot payload: vec4 tint + vec4 params (32 of the 64-byte stride).
+  // params.x = ghost-shell raft Z offset for the ghost channel (the pick
+  // thumbnail channel uploads zeros so the shared model_tint.vert stays a
+  // no-op there).
   auto uploadOne = [&](std::unique_ptr<QRhiBuffer> &ubo, quint32 &uboBytes,
-                       const QList<QVector4D> &colors) -> bool {
+                       const QList<QVector4D> &colors, float shellZOffset) -> bool {
     if (!ensureBuffer(ubo, bytes, uboBytes, QRhiBuffer::UniformBuffer))
       return false;
     QByteArray blob;
     blob.resize(int(bytes));
     for (int i = 0; i < slotCount; ++i) {
+      char *slot = blob.data() + i * int(stride);
       const QVector4D tint = (i < batchCount && i < colors.size())
           ? colors.at(i) : QVector4D(0.0f, 0.0f, 0.0f, -1.0f);
-      memcpy(blob.data() + i * int(stride), &tint, 16);
+      memcpy(slot, &tint, 16);
+      const float params[4] = {shellZOffset, 0.f, 0.f, 0.f};
+      memcpy(slot + 16, params, 16);
     }
     updates->updateDynamicBuffer(ubo.get(), 0, bytes, blob.constData());
     return true;
   };
   if (!uploadOne(m_batchPickTintUbo, m_batchPickTintUboBytes,
-                 m_prepareScene.batchPickColors()))
+                 m_prepareScene.batchPickColors(), 0.0f))
     return false;
   return uploadOne(m_batchGhostTintUbo, m_batchGhostTintUboBytes,
-                   m_prepareScene.batchGhostColors());
+                   m_prepareScene.batchGhostColors(), m_shellZOffsetMm);
 }
 
 // O1 (TINT): the tint SRBs. Each binds its pass camera (thumbnail UBO for
@@ -880,8 +887,11 @@ bool RhiViewportRenderer::ensureGhostTintPipeline()
 
   const QShader vertexShader = loadShader(
       QStringLiteral(":/rhi_viewport/shaders/model_tint.vert.qsb"));
+  // Batch 3A: lit translucent ghost shading (upstream render_shells,
+  // GCodeViewer.cpp:3411-3435). The flat model_tint.frag stays reserved for
+  // the pick thumbnail pass, which reads exact palette colors back.
   const QShader fragmentShader = loadShader(
-      QStringLiteral(":/rhi_viewport/shaders/model_tint.frag.qsb"));
+      QStringLiteral(":/rhi_viewport/shaders/model_tint_lit.frag.qsb"));
   if (!vertexShader.isValid() || !fragmentShader.isValid())
     return false;
 
@@ -1224,6 +1234,7 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
     m_uploadedPlateContext = m_parsedPlateContext;
     m_uploadedRecomposeGeneration = m_prepareScene.instanceTransformGeneration();
     m_uploadedBatchDataGeneration = qint64(m_prepareScene.meshBatchDataGeneration());
+    m_uploadedShellZOffsetMm = m_shellZOffsetMm;
     m_modelVertexBufferUploaded = true;
     m_batchMatrixUboDirty = false;
     return true;
@@ -1243,7 +1254,11 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
   const bool transformChanged =
       m_uploadedRecomposeGeneration != recomposeGeneration
       || m_batchMatrixUboDirty;
-  const bool uploadModel = !m_modelVertexBufferUploaded || topologyOrPlateChanged || transformChanged;
+  // Batch 3A: a ghost-shell raft-offset change (re-slice with raft toggled
+  // on the same scene) must reach the tint UBO without a full scene rebuild.
+  const bool shellOffsetChanged = m_uploadedShellZOffsetMm != m_shellZOffsetMm;
+  const bool uploadModel = !m_modelVertexBufferUploaded || topologyOrPlateChanged
+      || transformChanged || shellOffsetChanged;
   if (!uploadModel)
     return true;
 
@@ -1253,6 +1268,7 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
   // winding/index data (batchDataGeneration), and translucent buffers are unchanged.
   if (m_modelVertexBufferUploaded
       && !topologyOrPlateChanged
+      && !shellOffsetChanged
       && indexedModelPathActive()
       && m_uploadedBatchDataGeneration == batchDataGeneration
       && m_modelTranslucentVertexCount == 0) {
@@ -1574,6 +1590,7 @@ bool RhiViewportRenderer::uploadModelBuffer(QRhiResourceUpdateBatch *updates, qu
   if (!uploadBatchMatrixUbo(updates) || !uploadBatchTintUbos(updates)) {
     return false;
   }
+  m_uploadedShellZOffsetMm = m_shellZOffsetMm;
 
   m_uploadedSceneContentKey = m_parsedSceneContentKey;
   m_uploadedPlateContext = m_parsedPlateContext;
@@ -1844,7 +1861,8 @@ public:
       m_renderer.renderInstancedGhostModels(cb);
       return;
     }
-    if (m_renderer.m_modelVertexBuffer && m_renderer.m_modelVertexCount > 0
+    if (m_renderer.m_showShells
+        && m_renderer.m_modelVertexBuffer && m_renderer.m_modelVertexCount > 0
         && m_renderer.ensureGhostTintPipeline() && m_renderer.ensureBatchTintSrbs()) {
       m_renderer.setPipeline(cb, m_renderer.m_modelGhostTintPipeline.get());
       const QRhiCommandBuffer::VertexInput ghostBinding(m_renderer.m_modelVertexBuffer.get(), 0);

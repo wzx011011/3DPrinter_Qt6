@@ -2002,6 +2002,9 @@ void QmlUiAuditTests::previewRhiInteractionSettersPreservePreviewPayload()
     QStringLiteral("void RhiViewport::setShowTravelMoves"),
     QStringLiteral("void RhiViewport::setShowBed"),
     QStringLiteral("void RhiViewport::setShowMarker"),
+    // Batch 3A: the ghost-shell toggle follows the same interaction-only
+    // contract (redraw schedule, zero payload mutation).
+    QStringLiteral("void RhiViewport::setShowShells"),
     QStringLiteral("void RhiViewport::setGcodeViewMode"),
     QStringLiteral("void RhiViewport::setRoleVisibility")
   };

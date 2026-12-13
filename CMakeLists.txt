@@ -389,6 +389,8 @@ endif()
         src/core/rendering/MeshLodBuilder.h
         src/core/rendering/SceneRenderStore.cpp
         src/core/rendering/SceneRenderStore.h
+        src/core/rendering/PreviewToolpathGeometry.cpp
+        src/core/rendering/PreviewToolpathGeometry.h
         src/core/rendering/ViewportContextHit.h
         src/core/theme/ThemeTokens.h
     )
@@ -694,6 +696,11 @@ endif()
             src/qml_gui/Renderer/shaders/bed_texture.frag
             src/qml_gui/Renderer/shaders/gcode_instanced.vert
             src/qml_gui/Renderer/shaders/gcode_instanced.frag
+            src/qml_gui/Renderer/shaders/gcode_lines.vert
+            src/qml_gui/Renderer/shaders/gcode_lines.frag
+            src/qml_gui/Renderer/shaders/gcode_markers.vert
+            src/qml_gui/Renderer/shaders/gcode_markers.frag
+            src/qml_gui/Renderer/shaders/model_tint_lit.frag
             src/qml_gui/Renderer/shaders/model_instanced.vert
             src/qml_gui/Renderer/shaders/model_instanced.frag
             src/qml_gui/Renderer/shaders/model_instanced_flat.frag
@@ -1277,6 +1284,29 @@ if(BUILD_TESTING)
     target_link_libraries(GizmoGeometryTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui)
     add_test(NAME GizmoGeometryTests COMMAND GizmoGeometryTests)
     set_tests_properties(GizmoGeometryTests PROPERTIES
+        ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
+    )
+
+    # Batch 3A (Core 3D Preview): pure toolpath geometry lock. Stadium bead
+    # template topology/normals + z grounding, layer -> instanced draw-range
+    # table, GPU line/marker instance building, PreviewBlock UBO packing and
+    # the ghost-shell raft offset through the preview package. Links
+    # owzx_app_core (PreviewStyle constants live in PreviewRenderPackage.cpp;
+    # same pattern as ViewModelSmokeTests). AUTOMOC note: same weak-moc caveat
+    # as ViewModelSmokeTests -- the canonical verify re-runs cmake configure
+    # after slot edits; for incremental builds delete
+    # build/PreviewToolpathGeometryTests_autogen/timestamp.
+    qt_add_executable(PreviewToolpathGeometryTests tests/PreviewToolpathGeometryTests.cpp)
+    target_link_libraries(PreviewToolpathGeometryTests PRIVATE owzx_app_core
+        Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::Test
+    )
+    if(MSVC)
+        target_link_options(PreviewToolpathGeometryTests PRIVATE /FORCE:MULTIPLE)
+    else()
+        target_link_options(PreviewToolpathGeometryTests PRIVATE ${OWZX_ALLOW_MULTIDEF})
+    endif()
+    add_test(NAME PreviewToolpathGeometryTests COMMAND PreviewToolpathGeometryTests)
+    set_tests_properties(PreviewToolpathGeometryTests PROPERTIES
         ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"
     )
 

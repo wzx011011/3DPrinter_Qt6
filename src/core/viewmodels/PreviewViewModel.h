@@ -144,6 +144,11 @@ class PreviewViewModel final : public QObject
   Q_PROPERTY(bool showGcodeWindow READ showGcodeWindow WRITE setShowGcodeWindow NOTIFY viewOptionsChanged)
   /// Bed-grid visibility aligned with upstream GCodeViewer show_bed.
   Q_PROPERTY(bool showBed READ showBed WRITE setShowBed NOTIFY viewOptionsChanged)
+  /// Ghost-shell (un-sliced model outline) visibility for the preview
+  /// options panel. Upstream GCodeViewer renders the shells lit translucent
+  /// (Shells alpha 0.15, GCodeViewer.hpp set_shell_transparency) whenever the
+  /// preview is active; this exposes that state as a real user toggle.
+  Q_PROPERTY(bool showShells READ showShells WRITE setShowShells NOTIFY viewOptionsChanged)
   /// Tool marker visibility aligned with upstream GCodeViewer show_marker.
   Q_PROPERTY(bool showMarker READ showMarker WRITE setShowMarker NOTIFY viewOptionsChanged)
   /// Phase 238 (PREV-03): per-move-type visibility toggles aligned with the
@@ -460,6 +465,9 @@ public:
   Q_INVOKABLE void setShowGcodeWindow(bool enabled);
   bool showBed() const { return showBed_; }
   Q_INVOKABLE void setShowBed(bool enabled);
+  // Batch 3A: ghost-shell visibility (see the Q_PROPERTY block).
+  bool showShells() const { return showShells_; }
+  Q_INVOKABLE void setShowShells(bool enabled);
   bool showMarker() const { return showMarker_; }
   Q_INVOKABLE void setShowMarker(bool enabled);
   // Phase 238 (PREV-03): move-type visibility (see the Q_PROPERTY block).
@@ -716,6 +724,7 @@ private:
   bool showTravelMoves_ = false;
   bool showGcodeWindow_ = true;
   bool showBed_ = true;
+  bool showShells_ = true;
   bool showMarker_ = true;
   bool showRetractMoves_ = false;
   bool showUnretractMoves_ = false;

@@ -103,6 +103,14 @@ Item {
                     onChanged: if (root.previewVm) root.previewVm.setShowBed(checked)
                 }
 
+                // Batch 3A: ghost-shell (un-sliced model outline) visibility,
+                // upstream GCodeViewer::Shells lit translucent at alpha 0.15.
+                ToggleRow {
+                    label: qsTr("显示外壳")
+                    checked: root.previewVm ? root.previewVm.showShells : false
+                    onChanged: if (root.previewVm) root.previewVm.setShowShells(checked)
+                }
+
                 ToggleRow {
                     label: qsTr("显示工具位置")
                     checked: root.previewVm ? root.previewVm.showMarker : false

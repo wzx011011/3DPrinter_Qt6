@@ -104,6 +104,10 @@ struct PreviewViewState final
   bool fullColor = true;
   int currentMove = -1;
   int currentTopLayer = -1;
+  /// Total parsed move count (package moveCount) so the UBO packer can
+  /// reproduce the renderer's isScrubbed gate (moveEnd < moveCount) without
+  /// reaching into renderer-side staging.
+  int moveCount = 0;
   quint32 extruderVisibilityMask = 0xFFFFFFFFu;
   std::array<std::array<float, 4>, 16> extruderColors{};
 };
