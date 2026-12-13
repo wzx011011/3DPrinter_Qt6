@@ -144,6 +144,10 @@ private slots:
   void batchRevisionFollowsIdentityAcrossReorder();
   // P15.1/15.2 (COLOR): upstream volume coloring lock.
   void modelColorsFollowUpstreamVolumeSemantics();
+  // v2.5.3 precise seam: the six modifier subtypes render the upstream
+  // GLVolume translucent colors (3DScene.cpp:204-209), never model-part
+  // semantics.
+  void preciseSeamVolumeTintsMatchUpstreamColors();
   void modelBatchesRejectMalformedPayloads();
   void modelBatchesRejectMisalignedIdentityMetadata();
   void currentPlateFootprintClassifiesRectangleAndCircle();
@@ -832,6 +836,65 @@ void PrepareSceneDataTests::modelColorsFollowUpstreamVolumeSemantics()
   QCOMPARE(neutral.modelVertices().at(0).r, 0.8f);
   QCOMPARE(neutral.modelVertices().at(0).a, 1.0f);
   QCOMPARE(neutral.modelBatches().at(0).translucent, false);
+}
+
+// P15.8 (BOLDGRID): upstream calc_gridlines bolds every 5th grid line
+// (PartPlate.cpp:483/496) and render_grid draws the bolder set a second time
+// as a constant ~2px screen-space strip (PartPlate.cpp:909-911). The QRhi
+// transport stores one record per bolder line (the renderer's bold_line
+// pipeline does the screen-space expansion); X bold lines leave the fine set
+// v2.5.3 precise seam (upstream GLVolume colors, 3DScene.cpp:204-209):
+// strong Center/Left/Right warm oranges, weak Enforced green / Blocked red /
+// Neutral gray, all translucent @0.6 alpha and pairwise distinct -- never
+// the model-part filament path.
+void PrepareSceneDataTests::preciseSeamVolumeTintsMatchUpstreamColors()
+{
+  const float kTri[9] = {0.0f, 0.0f, 0.0f, 10.0f, 0.0f, 0.0f, 0.0f, 10.0f, 0.0f};
+  const QList<float> triangle{kTri, kTri + 9};
+  const QByteArray mesh = packedMeshWithBatches(
+      QList<int>{101, 102, 103, 104, 105, 106},
+      QList<QList<float>>{triangle, triangle, triangle, triangle,
+                          triangle, triangle});
+  // Raw engine enum ints 5..10 (Model.hpp:362-375).
+  const QList<int> types{5, 6, 7, 8, 9, 10};
+
+  PrepareSceneData scene;
+  scene.setModelMeshData(mesh, QList<int>{0, 1, 2, 3, 4, 5},
+                         QList<int>{0, 1, 2, 3, 4, 5},
+                         QList<int>{0, 1, 2, 3, 4, 5},
+                         QList<int>{0, 1, 2, 3, 4, 5},
+                         types, QList<int>(), QList<int>(), QList<QVector4D>());
+
+  const auto &batches = scene.modelBatches();
+  QCOMPARE(batches.size(), 6);
+  struct Expected { float r, g, b, a; };
+  const Expected expected[6] = {
+      {1.0f, 0.627f, 0.082f, 0.6f},   // PRECISE_SEAM_CENTER (FFA015 orange)
+      {1.0f, 0.753f, 0.0f, 0.6f},     // PRECISE_SEAM_LEFT (FFC000 golden)
+      {1.0f, 0.514f, 0.0f, 0.6f},     // PRECISE_SEAM_RIGHT (FF8300 dark orange)
+      {0.412f, 0.820f, 0.412f, 0.6f}, // PRECISE_SEAM_ENFORCED (69D169 green)
+      {0.820f, 0.412f, 0.412f, 0.6f}, // PRECISE_SEAM_BLOCKED (D16969 red)
+      {0.655f, 0.655f, 0.655f, 0.6f}, // PRECISE_SEAM_NEUTRAL (A7A7A7 gray)
+  };
+  for (int i = 0; i < 6; ++i) {
+    QCOMPARE(batches.at(i).volumeType, types.at(i));
+    QCOMPARE(batches.at(i).translucent, true);
+    const auto &v = scene.modelVertices().at(i * 3);
+    QVERIFY2(qFuzzyCompare(v.r, expected[i].r) && qFuzzyCompare(v.g, expected[i].g)
+                 && qFuzzyCompare(v.b, expected[i].b) && qFuzzyCompare(v.a, expected[i].a),
+             qPrintable(QStringLiteral("subtype %1 tint %2,%3,%4,%5 != upstream %6,%7,%8,%9")
+                            .arg(types.at(i)).arg(v.r).arg(v.g).arg(v.b).arg(v.a)
+                            .arg(expected[i].r).arg(expected[i].g).arg(expected[i].b)
+                            .arg(expected[i].a)));
+  }
+  // Pairwise distinct (a shape-only modifier must never read as another).
+  for (int i = 0; i < 6; ++i)
+    for (int j = i + 1; j < 6; ++j)
+      QVERIFY2(!(qFuzzyCompare(expected[i].r, expected[j].r)
+                 && qFuzzyCompare(expected[i].g, expected[j].g)
+                 && qFuzzyCompare(expected[i].b, expected[j].b)),
+               qPrintable(QStringLiteral("subtypes %1 and %2 share a tint")
+                              .arg(types.at(i)).arg(types.at(j))));
 }
 
 // P15.8 (BOLDGRID): upstream calc_gridlines bolds every 5th grid line

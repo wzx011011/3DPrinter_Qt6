@@ -1152,6 +1152,11 @@ public:
   Q_INVOKABLE void toggleVolumeSelection(int i, int volumeIndex);
   /// Change volume type (对齐上游 GUI_ObjectList::load_generic_subobject type conversion)
   Q_INVOKABLE bool changeVolumeType(int newVolumeType);
+  /// v2.5.3 Precise Seam Type picker (upstream set_volume_type with
+  /// preserve_ps_subtype=false, GUI_Factories.cpp:1543-1549): sets one of
+  /// the six subtypes (5..10) VERBATIM on the selected volume, so CENTER
+  /// stays reachable on mixed-subtype selections.
+  Q_INVOKABLE bool setVolumePreciseSeamSubtype(int subtype);
   /// Volume-level extruder assignment (对齐上游 ModelVolume::extruder_id)
   /// Returns -1 if inherit from object, 0+ for specific extruder
   Q_INVOKABLE int volumeExtruderId(int objectIndex, int volumeIndex) const;

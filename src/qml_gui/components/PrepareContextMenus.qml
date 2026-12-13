@@ -206,12 +206,13 @@ Item {
                 return !!root.editorVm && root.editorVm.getSelectedVolumeType() === 3
             }
             // Upstream disables Blocker/Enforcer while the selection carries
-            // a text or SVG volume (GUI_Factories.cpp:854-871); volume types
-            // 5/6 are TextEmboss/SvgEmboss on the Qt6 baseline.
+            // a text or SVG volume (GUI_Factories.cpp:854-871); emboss
+            // identity tags are >=100 (TextEmboss/SvgEmboss) on the Qt6
+            // baseline, engine values never reach them.
             enabled: {
                 void root.menuRefreshTick  // G-07: re-evaluate per popup
                 var t = root.editorVm ? root.editorVm.getSelectedVolumeType() : -1
-                return t !== 5 && t !== 6
+                return t >= 0 && t < 100
             }
             text: qsTr("Support Blocker")
             onTriggered: root.editorVm.changeVolumeType(3)
@@ -225,10 +226,104 @@ Item {
             enabled: {
                 void root.menuRefreshTick  // G-07: re-evaluate per popup
                 var t = root.editorVm ? root.editorVm.getSelectedVolumeType() : -1
-                return t !== 5 && t !== 6
+                return t >= 0 && t < 100
             }
             text: qsTr("Support Enforcer")
             onTriggered: root.editorVm.changeVolumeType(4)
+        }
+        // v2.5.3 Precise Seam (upstream Change Type tail entry,
+        // GUI_Factories.cpp:921-925): single "Precise Seam" item mapping to
+        // PRECISE_SEAM_CENTER with subtype preservation -- volumes that are
+        // already Precise Seam keep LEFT/RIGHT/etc.; the checkbox matches
+        // ANY of the six subtypes (:938-949).
+        CxMenuItem {
+            checkable: true
+            checked: {
+                void root.menuRefreshTick  // G-07: re-evaluate per popup
+                var t = root.editorVm ? root.editorVm.getSelectedVolumeType() : -1
+                return t >= 5 && t <= 10
+            }
+            enabled: {
+                void root.menuRefreshTick  // G-07: re-evaluate per popup
+                var t = root.editorVm ? root.editorVm.getSelectedVolumeType() : -1
+                return t >= 0 && t < 100
+            }
+            text: qsTr("Precise Seam")
+            onTriggered: root.editorVm.changeVolumeType(5)
+        }
+    }
+
+    // v2.5.3 Precise Seam Type subtype picker (upstream
+    // append_menu_item_precise_seam_submenu, GUI_Factories.cpp:1458-1582):
+    // check items (never radio), one per subtype, ticked for every subtype
+    // present in the selection; shown only while ALL selected volumes are
+    // Precise Seam (a mixed PS/non-PS selection must unify through Change
+    // Type first, :1477-1507). Handlers set the subtype VERBATIM
+    // (preserve_ps_subtype=false, :1543-1549) so CENTER stays reachable.
+    component PreciseSeamTypeSubmenu: CxMenu {
+        id: psMenu
+        title: qsTr("Precise Seam Type")
+        enabled: {
+            void root.menuRefreshTick
+            if (!root.editorVm || !root.editorVm.hasSelectedVolume)
+                return false
+            var t = root.editorVm.getSelectedVolumeType()
+            return t >= 5 && t <= 10
+        }
+        onAboutToShow: ++root.menuRefreshTick
+        CxMenuItem {
+            checkable: true
+            checked: {
+                void root.menuRefreshTick
+                return !!root.editorVm && root.editorVm.getSelectedVolumeType() === 5
+            }
+            text: qsTr("Seam Center")
+            onTriggered: root.editorVm.setVolumePreciseSeamSubtype(5)
+        }
+        CxMenuItem {
+            checkable: true
+            checked: {
+                void root.menuRefreshTick
+                return !!root.editorVm && root.editorVm.getSelectedVolumeType() === 6
+            }
+            text: qsTr("Seam Left")
+            onTriggered: root.editorVm.setVolumePreciseSeamSubtype(6)
+        }
+        CxMenuItem {
+            checkable: true
+            checked: {
+                void root.menuRefreshTick
+                return !!root.editorVm && root.editorVm.getSelectedVolumeType() === 7
+            }
+            text: qsTr("Seam Right")
+            onTriggered: root.editorVm.setVolumePreciseSeamSubtype(7)
+        }
+        CxMenuItem {
+            checkable: true
+            checked: {
+                void root.menuRefreshTick
+                return !!root.editorVm && root.editorVm.getSelectedVolumeType() === 8
+            }
+            text: qsTr("Seam Enforced")
+            onTriggered: root.editorVm.setVolumePreciseSeamSubtype(8)
+        }
+        CxMenuItem {
+            checkable: true
+            checked: {
+                void root.menuRefreshTick
+                return !!root.editorVm && root.editorVm.getSelectedVolumeType() === 9
+            }
+            text: qsTr("Seam Blocked")
+            onTriggered: root.editorVm.setVolumePreciseSeamSubtype(9)
+        }
+        CxMenuItem {
+            checkable: true
+            checked: {
+                void root.menuRefreshTick
+                return !!root.editorVm && root.editorVm.getSelectedVolumeType() === 10
+            }
+            text: qsTr("Seam Neutral")
+            onTriggered: root.editorVm.setVolumePreciseSeamSubtype(10)
         }
     }
 
@@ -266,6 +361,7 @@ Item {
              : volumeType === 1 ? qsTr("Add Negative Part")
              : volumeType === 2 ? qsTr("Add Modifier")
              : volumeType === 3 ? qsTr("Add Support Blocker")
+             : volumeType === 5 ? qsTr("Add Precise Seam")
              : qsTr("Add Support Enforcer")
         enabled: root.ctxAvail("addVolume")
         onAboutToShow: ++root.menuRefreshTick
@@ -627,11 +723,15 @@ Item {
         MenuSeparator { }
         // Five add-volume submenus plus the Height Range Modifier entry
         // (append_menu_items_add_volume :708-729 + layers_editing :731-739).
+        // v2.5.3: the Add Precise Seam entry (upstream shows only the CENTER
+        // row; subtypes 6..10 exist for tree icons/Change Type only,
+        // :403-406/:790-793).
         AddVolumeTypeSubmenu { volumeType: 0 }
         AddVolumeTypeSubmenu { volumeType: 1 }
         AddVolumeTypeSubmenu { volumeType: 2 }
         AddVolumeTypeSubmenu { volumeType: 3 }
         AddVolumeTypeSubmenu { volumeType: 4 }
+        AddVolumeTypeSubmenu { volumeType: 5 }
         CxMenuItem {
             text: qsTr("Height Range Modifier")
             enabled: root.ctxAvail("settings")
@@ -851,6 +951,10 @@ Item {
             onTriggered: root.editorVm.pasteContextProcessSettings()
         }
         ChangeTypeSubmenu { }
+        // v2.5.3: the subtype picker rides right after Change Type
+        // (append_menu_item_precise_seam_submenu, GUI_Factories.cpp:2173/
+        // :2286); it gates itself to all-Precise-Seam selections.
+        PreciseSeamTypeSubmenu { }
         CxMenuItem {
             text: qsTr("Reload from disk")
             enabled: root.ctxAvail("reload")
@@ -935,6 +1039,10 @@ Item {
             onTriggered: root.editorVm.pasteContextProcessSettings()
         }
         ChangeTypeSubmenu { }
+        // v2.5.3: the subtype picker rides right after Change Type
+        // (append_menu_item_precise_seam_submenu, GUI_Factories.cpp:2173/
+        // :2286); it gates itself to all-Precise-Seam selections.
+        PreciseSeamTypeSubmenu { }
         ChangeFilamentSubmenu { }
         CxMenuItem {
             text: qsTr("Edit in Parameter Table")
@@ -995,6 +1103,10 @@ Item {
             onTriggered: root.editorVm.pasteContextProcessSettings()
         }
         ChangeTypeSubmenu { }
+        // v2.5.3: the subtype picker rides right after Change Type
+        // (append_menu_item_precise_seam_submenu, GUI_Factories.cpp:2173/
+        // :2286); it gates itself to all-Precise-Seam selections.
+        PreciseSeamTypeSubmenu { }
         ChangeFilamentSubmenu { }
         CxMenuItem {
             text: qsTr("Edit in Parameter Table")

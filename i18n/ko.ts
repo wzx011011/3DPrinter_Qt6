@@ -9106,5 +9106,53 @@
         <source>混合喷头约束警告：%1</source>
         <translation>혼합 노즐 제약 경고: %1</translation>
     </message>
+</context>
+    <context>
+    <name>PrepareContextMenus</name>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Precise Seam</source>
+        <translation>정밀 심</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Precise Seam Type</source>
+        <translation>정밀 심 유형</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Add Precise Seam</source>
+        <translation>정밀 심 추가</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Center</source>
+        <translation>심 중앙</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Left</source>
+        <translation>심 왼쪽</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Right</source>
+        <translation>심 오른쪽</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Enforced</source>
+        <translation>심 강제</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Blocked</source>
+        <translation>심 차단</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Neutral</source>
+        <translation>심 중립</translation>
+    </message>
     </context>
 </TS>

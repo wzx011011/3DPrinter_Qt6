@@ -130,6 +130,20 @@ namespace OWzx::ProjectInternal
       return QObject::tr("支撑增强");
     if (volume->is_support_blocker())
       return QObject::tr("支撑屏蔽");
+    // v2.5.3 Precise Seam subtypes (labels mirror the upstream menu).
+    if (volume->is_precise_seam())
+    {
+      switch (volume->type())
+      {
+      case Slic3r::ModelVolumeType::PRECISE_SEAM_CENTER:  return QObject::tr("精确接缝-中心");
+      case Slic3r::ModelVolumeType::PRECISE_SEAM_LEFT:    return QObject::tr("精确接缝-左");
+      case Slic3r::ModelVolumeType::PRECISE_SEAM_RIGHT:   return QObject::tr("精确接缝-右");
+      case Slic3r::ModelVolumeType::PRECISE_SEAM_ENFORCED: return QObject::tr("精确接缝-强制");
+      case Slic3r::ModelVolumeType::PRECISE_SEAM_BLOCKED: return QObject::tr("精确接缝-屏蔽");
+      case Slic3r::ModelVolumeType::PRECISE_SEAM_NEUTRAL: return QObject::tr("精确接缝-中性");
+      default: break;
+      }
+    }
     return QObject::tr("体积");
   }
 

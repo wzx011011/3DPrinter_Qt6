@@ -1279,7 +1279,8 @@ void AppToolRegistry::buildTools() {
                      "blocker or enforcer. shape: 0=cube, 1=sphere, "
                      "2=cylinder, 3=cone, 4=torus, 5=disc. volumeType: "
                      "1=negative, 2=modifier, 3=support blocker, "
-                     "4=support enforcer."),
+                     "4=support enforcer, 5..10=precise seam "
+                     "(center/left/right/enforced/blocked/neutral)."),
       objSchema({{QStringLiteral("objectIndex"),
                   intProp(QStringLiteral("Object to add the volume into"))},
                  {QStringLiteral("shape"),
@@ -1288,7 +1289,8 @@ void AppToolRegistry::buildTools() {
                  {QStringLiteral("volumeType"),
                   intProp(QStringLiteral("1=negative, 2=modifier, "
                                           "3=support blocker, "
-                                          "4=support enforcer"))}},
+                                          "4=support enforcer, "
+                                          "5..10=precise seam"))}},
                 {QStringLiteral("objectIndex"), QStringLiteral("shape"),
                  QStringLiteral("volumeType")}),
       false,
@@ -1297,9 +1299,9 @@ void AppToolRegistry::buildTools() {
         const int shape = args.value(QStringLiteral("shape")).toInt(0);
         const int vtype =
             args.value(QStringLiteral("volumeType")).toInt(-1);
-        if (vtype < 1 || vtype > 4)
+        if (vtype < 1 || vtype > 10)
           return AppToolResult::failure(
-              QStringLiteral("volumeType must be 1..4"));
+              QStringLiteral("volumeType must be 1..10"));
         if (obj < 0 || obj >= project_->modelCount())
           return AppToolResult::failure(
               QStringLiteral("objectIndex out of range"));
@@ -1324,7 +1326,8 @@ void AppToolRegistry::buildTools() {
                  {QStringLiteral("volumeType"),
                   intProp(QStringLiteral("0=part, 1=negative, 2=modifier, "
                                           "3=support blocker, "
-                                          "4=support enforcer"))}},
+                                          "4=support enforcer, "
+                                          "5..10=precise seam"))}},
                 {QStringLiteral("objectIndex"), QStringLiteral("path"),
                  QStringLiteral("volumeType")}),
       false,
@@ -1348,7 +1351,9 @@ void AppToolRegistry::buildTools() {
       QStringLiteral("change_volume_type"),
       QStringLiteral("Change one volume's type inside an object "
                      "(newType: 0=part, 1=negative, 2=modifier, "
-                     "3=support blocker, 4=support enforcer)."),
+                     "3=support blocker, 4=support enforcer, "
+                     "5..10=precise seam center/left/right/enforced/"
+                     "blocked/neutral)."),
       objSchema({{QStringLiteral("objectIndex"),
                   intProp(QStringLiteral("Object index"))},
                  {QStringLiteral("volumeIndex"),
@@ -1356,7 +1361,8 @@ void AppToolRegistry::buildTools() {
                  {QStringLiteral("newType"),
                   intProp(QStringLiteral("0=part, 1=negative, 2=modifier, "
                                           "3=support blocker, "
-                                          "4=support enforcer"))}},
+                                          "4=support enforcer, "
+                                          "5..10=precise seam"))}},
                 {QStringLiteral("objectIndex"),
                  QStringLiteral("volumeIndex"), QStringLiteral("newType")}),
       false,

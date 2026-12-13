@@ -9106,5 +9106,53 @@
         <source>混合喷头约束警告：%1</source>
         <translation>混合ノズル制約警告：%1</translation>
     </message>
+</context>
+    <context>
+    <name>PrepareContextMenus</name>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Precise Seam</source>
+        <translation>精確シーム</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Precise Seam Type</source>
+        <translation>精確シームタイプ</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Add Precise Seam</source>
+        <translation>精確シームを追加</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Center</source>
+        <translation>シーム中央</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Left</source>
+        <translation>シーム左</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Right</source>
+        <translation>シーム右</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Enforced</source>
+        <translation>シーム強制</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Blocked</source>
+        <translation>シーム遮断</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Neutral</source>
+        <translation>シーム中立</translation>
+    </message>
     </context>
 </TS>

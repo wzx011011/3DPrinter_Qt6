@@ -8840,5 +8840,53 @@ Continue?</translation>
         <source>混合喷头约束警告：%1</source>
         <translation>Mixed-nozzle constraint warning: %1</translation>
     </message>
+</context>
+    <context>
+    <name>PrepareContextMenus</name>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Precise Seam</source>
+        <translation>Precise Seam</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Precise Seam Type</source>
+        <translation>Precise Seam Type</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Add Precise Seam</source>
+        <translation>Add Precise Seam</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Center</source>
+        <translation>Seam Center</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Left</source>
+        <translation>Seam Left</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Right</source>
+        <translation>Seam Right</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Enforced</source>
+        <translation>Seam Enforced</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Blocked</source>
+        <translation>Seam Blocked</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Neutral</source>
+        <translation>Seam Neutral</translation>
+    </message>
     </context>
 </TS>

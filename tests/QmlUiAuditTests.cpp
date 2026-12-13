@@ -22,6 +22,10 @@ class QmlUiAuditTests final : public QObject
 
 private slots:
   void topLevelUiHasNoVisiblePlaceholdersOrNoopActions();
+  // v2.5.3 precise seam (B3): the Add Precise Seam / Precise Seam Type menu
+  // wiring and the >=100 emboss-tag protocol guard stay in place (anti-
+  // revival: the retired 5/6 tag checks must not come back).
+  void v253PreciseSeamMenusWired();
   void monitorSdCardPanelIsExplicitlyUnavailable();
   void mainChromeUsesThemeTokens();
   // Phase 170 (DS-03/P0): design-token sweep gates -- no stray accent-green
@@ -983,6 +987,46 @@ QString QmlUiAuditTests::qmlQrcSources() const
     }
   }
   return parts.join(QLatin1Char('\n'));
+}
+
+void QmlUiAuditTests::v253PreciseSeamMenusWired()
+{
+  // v2.5.3 precise seam menu surface (upstream GUI_Factories.cpp:380-385
+  // Add Precise Seam row, :1458-1582 Precise Seam Type subtype picker,
+  // :921-949 Change Type tail entry).
+  const QString menus = readSource(QStringLiteral("src/qml_gui/components/PrepareContextMenus.qml"));
+  QVERIFY2(!menus.isEmpty(), "Unable to read PrepareContextMenus.qml");
+  QVERIFY2(menus.contains(QStringLiteral("Add Precise Seam")),
+           "the object Add menu must expose the Add Precise Seam submenu");
+  QVERIFY2(menus.contains(QStringLiteral("Precise Seam Type")),
+           "the subtype picker submenu must exist right after Change Type");
+  QVERIFY2(menus.contains(QStringLiteral("setVolumePreciseSeamSubtype")),
+           "subtype items must set the subtype verbatim via the VM picker");
+  QVERIFY2(menus.contains(QStringLiteral("qsTr(\"Precise Seam\")")),
+           "the Change Type tail entry (CENTER + subtype preservation) must exist");
+  int subtypeCount = 0;
+  for (const char *label : {"Seam Center", "Seam Left", "Seam Right",
+                            "Seam Enforced", "Seam Blocked", "Seam Neutral"})
+    if (menus.contains(QString::fromLatin1(label)))
+      ++subtypeCount;
+  QCOMPARE(subtypeCount, 6);
+
+  // Protocol guard: emboss identity tags are >=100; the retired 5/6 tag
+  // checks must never come back (they now collide with real engine values).
+  QVERIFY2(!menus.contains(QStringLiteral("t !== 5 && t !== 6")),
+           "the retired 5/6 emboss-tag guard must stay retired (v2.5.3 makes 5/6 real types)");
+  QVERIFY2(menus.contains(QStringLiteral("t >= 0 && t < 100")),
+           "text/svg-gated menu items must test the >=100 tag space");
+
+  // Service side: the verbatim gate lives on the VM + the raw-int protocol.
+  const QString editorH = readSource(QStringLiteral("src/core/viewmodels/EditorViewModel.h"));
+  QVERIFY2(editorH.contains(QStringLiteral("setVolumePreciseSeamSubtype")),
+           "the VM must expose the verbatim precise-seam subtype picker");
+  const QString projH = readSource(QStringLiteral("src/core/services/ProjectService.h"));
+  QVERIFY2(projH.contains(QStringLiteral("PreciseSeamCenter = 5")),
+           "ProjectVolumeType must align the six subtypes with the raw engine enum");
+  QVERIFY2(projH.contains(QStringLiteral("TextEmboss = 100")),
+           "the emboss identity tags must stay parked at >=100");
 }
 
 void QmlUiAuditTests::topLevelUiHasNoVisiblePlaceholdersOrNoopActions()

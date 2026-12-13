@@ -10,7 +10,10 @@
 #include <QCryptographicHash>
 #include <QBuffer>
 #include <QDir>
+#include <QDateTime>
+#include <QEventLoop>
 #include <QImage>
+#include <QRegularExpression>
 #include <QStorageInfo>
 #include <QDirIterator>
 #include <QFileInfo>
@@ -113,6 +116,13 @@ namespace
                                    ? QStringLiteral("no failure reason emitted") \
                                    : (failedSpy).last().at(0).toString())))
 
+struct PreciseSeamSliceOutcome
+{
+  bool ok = false;
+  QString failReason;
+  QString gcode;
+};
+
 class E2EWorkflowTests final : public QObject
 {
   Q_OBJECT
@@ -140,6 +150,11 @@ private slots:
   void test_slice_affecting_bed_change_marks_current_result_stale();
   void test_import_invalidates_slice_output_and_preview_payload();
   void test_previous_gcode_reuse_marks_reused_result_and_refreshes_preview();
+  // v2.5.3 precise seam (B3): a PRECISE_SEAM_CENTER modifier really shifts
+  // the engine seam into the modifier footprint (real SeamPlacer), and a
+  // center-hugging modifier that never reaches a perimeter surfaces the
+  // upstream non-critical warning.
+  void test_precise_seam_modifier_shifts_seam();
   void test_preview_rebuilds_on_active_result_switch_without_slice_finished();
   void test_cancelled_slice_clears_active_result_and_blocks_preview_export();
   // PLATE-PRINT-LIFECYCLE (batch 2): persistent per-plate Print lifecycle.
@@ -210,6 +225,10 @@ private:
   ///
   /// The test injects a 220x220 bed matching the CLI bed_shape before slicing.
   void applyMinimalPrinterConfig(SliceService &slice, ProjectService &project) const;
+  /// v2.5.3 precise seam helper: configure + slice + return the gcode text
+  /// (macros-safe member; plain QVERIFY lambdas cannot return QString).
+  PreciseSeamSliceOutcome sliceAndReadGcode(SliceService &slice, ProjectService &project,
+                                            const char *job, QList<QString> *warnings);
   /// Return whether the model was successfully arranged into the valid bed area.
   /// Upstream multi-plate arrange can still report bed_idx==-1, so callers may skip.
   bool ensureModelOnBed(ProjectService &project) const;
@@ -1503,6 +1522,239 @@ void E2EWorkflowTests::test_import_invalidates_slice_output_and_preview_payload(
 
   if (QFileInfo::exists(staleOutputPath))
     QFile::remove(staleOutputPath);
+}
+
+// Macro-free outcome carrier: QVERIFY/QTRY expand to bare `return;` and
+// cannot live inside a QString-returning helper.
+PreciseSeamSliceOutcome E2EWorkflowTests::sliceAndReadGcode(
+    SliceService &slice, ProjectService &project,
+    const char *job, QList<QString> *warnings)
+{
+  PreciseSeamSliceOutcome out;
+  QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+  QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+  QSignalSpy warningSpy(&slice, &SliceService::sliceStepWarning);
+  ensureModelOnBed(project);
+  slice.startSlice(QLatin1String(job));
+  const qint64 deadline = QDateTime::currentMSecsSinceEpoch() + 120000;
+  while (finishedSpy.count() == 0 && failedSpy.count() == 0
+         && QDateTime::currentMSecsSinceEpoch() < deadline)
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+  if (finishedSpy.count() == 0) {
+    out.failReason = failedSpy.isEmpty()
+        ? QStringLiteral("no sliceFinished within 120s")
+        : failedSpy.last().at(0).toString();
+    return out;
+  }
+  if (warnings)
+    for (const auto &w : warningSpy)
+      warnings->append(w.at(0).toString());
+  const QString path = slice.outputPath();
+  QFile f(path);
+  if (!QFileInfo::exists(path) || !f.open(QIODevice::ReadOnly)) {
+    out.failReason = QStringLiteral("gcode missing: %1").arg(path);
+    return out;
+  }
+  out.gcode = QString::fromUtf8(f.readAll());
+  out.ok = true;
+  f.close();
+  QFile::remove(path);
+  return out;
+}
+
+// Per-layer external-perimeter seam extraction: the seam is the first
+// extruding G1 after each ";TYPE:External perimeter" block (the loop starts
+// at the seam gap). Returns (layerZ, x, y) triples.
+static QList<QVector3D> extractExternalPerimeterSeams(const QString &gcodeText)
+{
+  QList<QVector3D> seams; // (z, x, y)
+  QString currentFeature;
+  double currentZ = -1.0;
+  bool inExternal = false;
+  bool seamTaken = false;
+  const QStringList lines = gcodeText.split(QLatin1Char('\n'));
+  for (const QString &rawLine : lines) {
+    const QString line = rawLine.trimmed();
+    if (line.startsWith(QLatin1String(";TYPE:"))) {
+      currentFeature = line.mid(6).trimmed();
+      // Orca feature naming (GCode.cpp feature anchors): the external
+      // perimeter loop is ";TYPE:Outer wall" (PreviewParserTests roles).
+      if (currentFeature == QLatin1String("Outer wall")) {
+        inExternal = true;
+        seamTaken = false;
+      } else {
+        inExternal = false;
+      }
+      continue;
+    }
+    if (line.startsWith(QLatin1String(";LAYER_CHANGE"))) {
+      inExternal = false;
+      continue;
+    }
+    if (line.startsWith(QLatin1Char(';')) || line.isEmpty())
+      continue;
+    if (!line.startsWith(QLatin1String("G1 ")) && !line.startsWith(QLatin1String("G0 "))
+        && !line.startsWith(QLatin1String("G92 ")) && !line.startsWith(QLatin1String("G2 "))
+        && !line.startsWith(QLatin1String("G3 ")))
+      continue;
+    // Track the current Z from any Z-word motion (layer-change travels).
+    const QRegularExpression zRe(QLatin1String("\\bZ(-?[0-9.]+)"));
+    const QRegularExpressionMatch zm = zRe.match(line);
+    if (zm.hasMatch())
+      currentZ = zm.captured(1).toDouble();
+    if (!inExternal || seamTaken)
+      continue;
+    // The seam: the first EXTRUDING move of the external perimeter loop.
+    const QRegularExpression eRe(QLatin1String("\\bE([0-9.]+)"));
+    const QRegularExpressionMatch em = eRe.match(line);
+    if (!em.hasMatch())
+      continue;
+    const QRegularExpression xyRe(QLatin1String("\\bX(-?[0-9.]+).*\\bY(-?[0-9.]+)"));
+    const QRegularExpressionMatch xym = xyRe.match(line);
+    if (!xym.hasMatch())
+      continue;
+    seams.append(QVector3D(float(currentZ), float(xym.captured(1).toDouble()),
+                           float(xym.captured(2).toDouble())));
+    seamTaken = true;
+  }
+  return seams;
+}
+
+void E2EWorkflowTests::test_precise_seam_modifier_shifts_seam()
+{
+  // Config: tiny bed-independent minimal preset + deterministic BACK seam so
+  // the baseline seam sits at the rear face every layer (a self-validating
+  // parser oracle), and the strong modifier must pull it into its footprint.
+  const auto configure = [](SliceService &slice) {
+    slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220),
+                       QPointF(0, 220)});
+    QHash<QString, QVariant> cfg;
+    cfg.insert(QStringLiteral("printable_height"), 250.0);
+    cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+    cfg.insert(QStringLiteral("seam_position"), QStringLiteral("back"));
+    slice.setMergedPresetConfig(cfg);
+  };
+  // ── Baseline: plain 20mm cube, seam at the rear face on every layer. ──
+  ProjectService baseline;
+  SliceService sliceBaseline(&baseline);
+  // startSlice gates on a stamped source file (memory note: real-slice tests
+  // load a file first); the loaded object is removed and the deterministic
+  // cube takes its place on the plate.
+  QVERIFY(baseline.loadFile(kStlPath));
+  QSignalSpy baselineLoadSpy(&baseline, &ProjectService::loadFinished);
+  QTRY_VERIFY_WITH_TIMEOUT(baselineLoadSpy.count() > 0, 10000);
+  QVERIFY(baseline.deleteObject(0));
+  QVERIFY(baseline.addPrimitiveToPlate(0, {20.0, 20.0, 20.0}) >= 0);
+  configure(sliceBaseline);
+  PreciseSeamSliceOutcome baselineOut =
+      sliceAndReadGcode(sliceBaseline, baseline, "ps_baseline", nullptr);
+  QVERIFY2(baselineOut.ok,
+           qPrintable(QStringLiteral("baseline slice failed: %1").arg(baselineOut.failReason)));
+  const QString baselineGcode = baselineOut.gcode;
+  const QList<QVector3D> baselineSeams = extractExternalPerimeterSeams(baselineGcode);
+  QVERIFY2(baselineSeams.size() >= 20,
+           qPrintable(QStringLiteral("baseline must expose per-layer seams, got %1 "
+                                     "(%2 TYPE lines)")
+                          .arg(baselineSeams.size())
+                          .arg(baselineGcode.count(QLatin1String(";TYPE:")))));
+  // Rear oracle (object-relative): with seam_position=back every seam must
+  // sit ON the actual rear face of the cube, wherever ensureModelOnBed
+  // parked it -- deterministic parsing proof.
+  const Slic3r::BoundingBoxf3 cubeBb =
+      baseline.rawModel()->objects.front()->instance_bounding_box(0);
+  QVERIFY(cubeBb.defined);
+  const double rearY = cubeBb.max.y();
+  for (const QVector3D &s : baselineSeams)
+    QVERIFY2(s.z() >= rearY - 0.6,
+             qPrintable(QStringLiteral("baseline seam y=%1 not at the rear face %2")
+                            .arg(double(s.z())).arg(rearY)));
+
+  // ── Modifier run: same cube + a PRECISE_SEAM_CENTER slab pinned to the
+  // (+X,-Y) corner region (slic3r center (118,101,5), 30x4x10). ──
+  ProjectService modified;
+  SliceService sliceModified(&modified);
+  QVERIFY(modified.loadFile(kStlPath));
+  QSignalSpy modifiedLoadSpy(&modified, &ProjectService::loadFinished);
+  QTRY_VERIFY_WITH_TIMEOUT(modifiedLoadSpy.count() > 0, 10000);
+  QVERIFY(modified.deleteObject(0));
+  QVERIFY(modified.addPrimitiveToPlate(0, {20.0, 20.0, 20.0}) >= 0);
+  QVERIFY2(modified.addPrimitive(0, 0, int(ProjectVolumeType::PreciseSeamCenter),
+                                 {30.0, 4.0, 10.0}),
+           qPrintable(modified.lastError()));
+  QCOMPARE(modified.objectVolumeType(0, 1), int(ProjectVolumeType::PreciseSeamCenter));
+  // The natural addPrimitive placement parks the volume past the +X face;
+  // shift it by the slic3r delta (-17,-1,0) through the GL channel
+  // (deltaGL = (dx, dz, -dy)).
+  const QVector3D glPos = modified.volumePosition(0, 1);
+  QVERIFY(modified.setVolumePosition(0, 1, glPos.x() - 17.0f, glPos.y(),
+                                     glPos.z() + 1.0f));
+  configure(sliceModified);
+  PreciseSeamSliceOutcome modifiedOut =
+      sliceAndReadGcode(sliceModified, modified, "ps_modified", nullptr);
+  QVERIFY2(modifiedOut.ok,
+           qPrintable(QStringLiteral("modifier slice failed: %1").arg(modifiedOut.failReason)));
+  const QString modifiedGcode = modifiedOut.gcode;
+  const QList<QVector3D> modifiedSeams = extractExternalPerimeterSeams(modifiedGcode);
+  QVERIFY(modifiedSeams.size() >= 20);
+  // In-span layers (z inside the modifier's 0..10mm span): the seam must sit
+  // inside the modifier footprint (within 5mm of its center). The modifier
+  // rides the (+X,-Y) corner: slic3r center = bbox center + (+8, -9).
+  const Slic3r::BoundingBoxf3 modifiedCubeBb =
+      modified.rawModel()->objects.front()->instance_bounding_box(0);
+  QVERIFY(modifiedCubeBb.defined);
+  const float pinX = float(modifiedCubeBb.center().x() + 8.0);
+  const float pinY = float(modifiedCubeBb.center().y() - 9.0);
+  int inSpan = 0;
+  for (const QVector3D &s : modifiedSeams) {
+    if (s.x() < 0.0f || s.x() >= 9.5f)
+      continue;
+    ++inSpan;
+    const float dx = s.y() - pinX; // slic3r x
+    const float dy = s.z() - pinY; // slic3r y
+    QVERIFY2(QVector2D(dx, dy).length() < 5.0f,
+             qPrintable(QStringLiteral("in-span layer z=%.2f seam (%.2f,%.2f) not in the "
+                                      "modifier footprint")
+                            .arg(double(s.x())).arg(double(s.y())).arg(double(s.z()))));
+  }
+  QVERIFY2(inSpan >= 20,
+           qPrintable(QStringLiteral("too few in-span layers sampled: %1 (of %2 layers)")
+                          .arg(inSpan).arg(modifiedSeams.size())));
+
+  // ── Warning run: a PRECISE_SEAM_ENFORCED box fully INSIDE the cube never
+  // reaches a perimeter centerline -> the upstream non-critical "Precise
+  // Seam ... had no effect" warning surfaces through the slice warning
+  // channel (GCode.cpp:4580 -> PrintBase active warning -> status callback).
+  ProjectService warned;
+  SliceService sliceWarned(&warned);
+  QVERIFY(warned.loadFile(kStlPath));
+  QSignalSpy warnedLoadSpy(&warned, &ProjectService::loadFinished);
+  QTRY_VERIFY_WITH_TIMEOUT(warnedLoadSpy.count() > 0, 10000);
+  QVERIFY(warned.deleteObject(0));
+  QVERIFY(warned.addPrimitiveToPlate(0, {20.0, 20.0, 20.0}) >= 0);
+  QVERIFY2(warned.addPrimitive(0, 0, int(ProjectVolumeType::PreciseSeamEnforced),
+                               {4.0, 4.0, 4.0}),
+           qPrintable(warned.lastError()));
+  // Natural placement parks the 4mm box at the +X/-Y wall corner
+  // (slic3r center (122,102,2)); bury it mid-cube instead -- slic3r center
+  // (110,110,10), 8mm from every wall, evaluated per perimeter but never
+  // reaching one.
+  const QVector3D glBury = warned.volumePosition(0, 1);
+  const QVector3D delta(-12.0f, 8.0f, 8.0f); // slic3r (122,102,2) -> (110,110,10)
+  QVERIFY(warned.setVolumePosition(0, 1, glBury.x() + delta.x(),
+                                   glBury.y() + delta.z(), glBury.z() - delta.y()));
+  configure(sliceWarned);
+  QList<QString> warnings;
+  PreciseSeamSliceOutcome warnedOut =
+      sliceAndReadGcode(sliceWarned, warned, "ps_warning", &warnings);
+  QVERIFY2(warnedOut.ok,
+           qPrintable(QStringLiteral("warning-run slice failed: %1").arg(warnedOut.failReason)));
+  bool preciseSeamWarning = false;
+  for (const QString &w : warnings)
+    if (w.contains(QLatin1String("Precise Seam")))
+      preciseSeamWarning = true;
+  QVERIFY2(preciseSeamWarning,
+           qPrintable(QStringLiteral("expected the upstream Precise Seam warning, got %1 "
+                                     "warnings").arg(warnings.size())));
 }
 
 void E2EWorkflowTests::test_previous_gcode_reuse_marks_reused_result_and_refreshes_preview()

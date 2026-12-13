@@ -950,13 +950,66 @@ bool EditorViewModel::changeVolumeType(int newVolumeType)
   if (sourceIndex < 0)
     return false;
 
+  // Upstream set_volume_type takes a "Change part type" snapshot BEFORE the
+  // type write (GUI_ObjectList.cpp:6121 take_snapshot); the full-object
+  // snapshot carries the volume order too, so the precise-seam group
+  // repositioning rides the same undo entry.
+  auto *cmd = m_undoManager
+      ? new ObjectSnapshotCommand(sourceIndex, tr("Change part type"), projectService_)
+      : nullptr;
+
   if (!projectService_->changeVolumeType(sourceIndex, m_selectedVolumeIndex, newVolumeType))
   {
+    delete cmd;
     statusText_ = projectService_->lastError();
     emit stateChanged();
     return false;
   }
 
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
+  rebuildObjectEntriesFromService();
+  statusText_ = QStringLiteral("已转换部件类型");
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::setVolumePreciseSeamSubtype(int subtype)
+{
+  // Same single-volume precondition as changeVolumeType; the subtype picker
+  // is only reachable on Precise Seam selections (upstream hides the submenu
+  // otherwise, GUI_Factories.cpp:1477-1507).
+  if (!projectService_ || !hasSelectedVolume() || subtype < 5 || subtype > 10)
+  {
+    statusText_ = QStringLiteral("请先选中一个精确接缝部件");
+    emit stateChanged();
+    return false;
+  }
+  const int sourceIndex = m_selectedVolumeObjectSourceIndex;
+  if (sourceIndex < 0)
+    return false;
+
+  auto *cmd = m_undoManager
+      ? new ObjectSnapshotCommand(sourceIndex, tr("Change part type"), projectService_)
+      : nullptr;
+
+  if (!projectService_->changeVolumeType(sourceIndex, m_selectedVolumeIndex,
+                                         subtype, /*preservePreciseSeamSubtype=*/false))
+  {
+    delete cmd;
+    statusText_ = projectService_->lastError();
+    emit stateChanged();
+    return false;
+  }
+
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
   rebuildObjectEntriesFromService();
   statusText_ = QStringLiteral("已转换部件类型");
   emit stateChanged();

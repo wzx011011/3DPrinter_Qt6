@@ -9469,6 +9469,51 @@ This permanently removes the plugin folder.</source>
 <context>
     <name>PrepareContextMenus</name>
     <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Precise Seam</source>
+        <translation>精确接缝</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Precise Seam Type</source>
+        <translation>精确接缝类型</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Add Precise Seam</source>
+        <translation>添加精确接缝</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Center</source>
+        <translation>接缝中心</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Left</source>
+        <translation>接缝左</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Right</source>
+        <translation>接缝右</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Enforced</source>
+        <translation>接缝强制</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Blocked</source>
+        <translation>接缝屏蔽</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Neutral</source>
+        <translation>接缝中性</translation>
+    </message>
+    <message>
         <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="+543" />
         <location line="+159" />
         <location line="+142" />

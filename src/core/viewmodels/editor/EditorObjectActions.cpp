@@ -230,13 +230,24 @@ bool EditorViewModel::changeVolumeTypeByIndex(int objIdx, int volIdx, int newTyp
   if (objIdx < 0 || volIdx < 0)
     return false;
 
+  // Upstream "Change part type" snapshot ordering (GUI_ObjectList.cpp:6121).
+  auto *cmd = m_undoManager
+      ? new ObjectSnapshotCommand(objIdx, tr("Change part type"), projectService_)
+      : nullptr;
+
   if (!projectService_->changeVolumeType(objIdx, volIdx, newType))
   {
+    delete cmd;
     statusText_ = projectService_->lastError();
     emit stateChanged();
     return false;
   }
 
+  if (cmd)
+  {
+    cmd->setAfterState();
+    m_undoManager->push(cmd);
+  }
   rebuildObjectEntriesFromService();
   statusText_ = tr("已转换部件类型");
   emit stateChanged();

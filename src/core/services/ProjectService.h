@@ -71,14 +71,25 @@ namespace Slic3r
 
 /// Volume type enum aligned with upstream Slic3r::ModelVolumeType plus
 /// TextEmboss/SvgEmboss tags derived from ModelVolume::is_text()/is_svg().
+/// v2.5.3 precise seam: the six PRECISE_SEAM_* engine values ride their RAW
+/// enum ints (5..10, Model.hpp:362-375) so every `int(vol->type())` producer
+/// (mesh batch tables, fingerprints) needs no remapping; the emboss identity
+/// tags are UI-only and therefore parked at >=100 where no engine value can
+/// ever collide (the old 5/6 tag space became engine values in v2.5.3).
 enum class ProjectVolumeType {
   ModelPart = 0,
   NegativeVolume = 1,
   ParameterModifier = 2,
   SupportBlocker = 3,
   SupportEnforcer = 4,
-  TextEmboss = 5,
-  SvgEmboss = 6
+  PreciseSeamCenter = 5,
+  PreciseSeamLeft = 6,
+  PreciseSeamRight = 7,
+  PreciseSeamEnforced = 8,
+  PreciseSeamBlocked = 9,
+  PreciseSeamNeutral = 10,
+  TextEmboss = 100,
+  SvgEmboss = 101
 };
 
 /// Paint kind for the TriangleSelector -> FacetsAnnotation bridge.
@@ -595,7 +606,8 @@ public:
   /// volumeType: 0=ModelPart, 1=NegativeVolume, 2=ParameterModifier, 3=SupportBlocker, 4=SupportEnforcer
   Q_INVOKABLE bool addVolume(int objectIndex, int volumeType);
   /// Change volume type (对齐上游 GUI_ObjectList::load_generic_subobject type conversion)
-  Q_INVOKABLE bool changeVolumeType(int objectIndex, int volumeIndex, int newVolumeType);
+  Q_INVOKABLE bool changeVolumeType(int objectIndex, int volumeIndex, int newVolumeType,
+                                    bool preservePreciseSeamSubtype = true);
   /// Volume-level extruder assignment (对齐上游 ModelVolume::extruder_id)
   /// Returns -1 if inherit from object/parent, 0+ for specific extruder
   Q_INVOKABLE int volumeExtruderId(int objectIndex, int volumeIndex) const;

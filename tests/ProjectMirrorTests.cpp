@@ -72,6 +72,14 @@ void ProjectMirrorTests::changeVolumeTypeWorksOnFileImportedObject()
   const int originalType = service.objectVolumeType(0, 0);
   QCOMPARE(originalType, 0);  // ModelPart
 
+  // Upstream last-solid-part guard (GUI_ObjectList.cpp:6096-6119): the ONLY
+  // solid part of an object cannot convert away -- the S5 flow needs a
+  // second part first, exactly like the upstream object tree.
+  QVERIFY2(!service.changeVolumeType(0, 0, 2),
+           qPrintable(service.lastError()));
+  QVERIFY(service.objectVolumeType(0, 0) == originalType);
+  QVERIFY(service.addVolume(0, 0)); // second MODEL_PART copy
+
   // THE S5 ACCEPTANCE: right-click "modify part type" on a file-imported
   // object. Before the fix this returned false with "部件索引无效" for EVERY
   // object in the real-engine build.
@@ -79,15 +87,21 @@ void ProjectMirrorTests::changeVolumeTypeWorksOnFileImportedObject()
            qPrintable(service.lastError()));
   QCOMPARE(service.objectVolumeType(0, 0), 2);
 
-  // 5/6 are Qt-only emboss labels: they must not corrupt the real
-  // ModelVolumeType (only 0-4 map onto Slic3r::ModelVolumeType) -- the real
-  // volume keeps the modifier type set one line above.
+  // v2.5.3 precise seam: 5..10 are REAL engine types (raw enum ints) now;
+  // the Qt-only emboss identity tags moved to >=100 and must not corrupt
+  // the real ModelVolumeType. Modifier -> Precise Seam crosses the PS group
+  // boundary, so the volume moves to the end of volumes[] (upstream
+  // move_volume_to_end, GUI_ObjectList.cpp:5937-5957/:6125-6130) and the
+  // index shifts accordingly.
   QVERIFY(service.changeVolumeType(0, 0, 5));
-  QCOMPARE(service.objectVolumeType(0, 0), 2);  // real type untouched
+  QCOMPARE(service.objectVolumeCount(0), 2);
+  QCOMPARE(service.objectVolumeType(0, 1), 5);  // PRECISE_SEAM_CENTER, now last
+  QVERIFY(service.changeVolumeType(0, 1, 100));
+  QCOMPARE(service.objectVolumeType(0, 1), 5);  // tag no-op, real type untouched
 
   // Round-trip back to a plain model part.
-  QVERIFY(service.changeVolumeType(0, 0, originalType));
-  QCOMPARE(service.objectVolumeType(0, 0), originalType);
+  QVERIFY(service.changeVolumeType(0, 1, originalType));
+  QCOMPARE(service.objectVolumeType(0, 1), originalType);
 }
 
 void ProjectMirrorTests::changeVolumeTypeStillRejectsInvalidIndices()

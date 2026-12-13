@@ -9106,5 +9106,53 @@ Fortfahren?</translation>
         <source>混合喷头约束警告：%1</source>
         <translation>Warnung gemischte Düsenbeschränkung: %1</translation>
     </message>
+</context>
+    <context>
+    <name>PrepareContextMenus</name>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Precise Seam</source>
+        <translation>Präzise Naht</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Precise Seam Type</source>
+        <translation>Präziser Nahttyp</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Add Precise Seam</source>
+        <translation>Präzise Naht hinzufügen</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Center</source>
+        <translation>Naht Mitte</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Left</source>
+        <translation>Naht Links</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Right</source>
+        <translation>Naht Rechts</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Enforced</source>
+        <translation>Naht Erzwungen</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Blocked</source>
+        <translation>Naht Blockiert</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="170"/>
+        <source>Seam Neutral</source>
+        <translation>Naht Neutral</translation>
+    </message>
     </context>
 </TS>

@@ -370,6 +370,13 @@ static QString projectVolumeTypeLabel(ProjectVolumeType type)
   case ProjectVolumeType::ParameterModifier: return QObject::tr("参数修改器");
   case ProjectVolumeType::SupportBlocker:    return QObject::tr("支撑屏蔽");
   case ProjectVolumeType::SupportEnforcer:   return QObject::tr("支撑增强");
+  // v2.5.3 Precise Seam (upstream menu labels, GUI_Factories.cpp:1528-1533).
+  case ProjectVolumeType::PreciseSeamCenter:  return QObject::tr("精确接缝-中心");
+  case ProjectVolumeType::PreciseSeamLeft:    return QObject::tr("精确接缝-左");
+  case ProjectVolumeType::PreciseSeamRight:   return QObject::tr("精确接缝-右");
+  case ProjectVolumeType::PreciseSeamEnforced: return QObject::tr("精确接缝-强制");
+  case ProjectVolumeType::PreciseSeamBlocked: return QObject::tr("精确接缝-屏蔽");
+  case ProjectVolumeType::PreciseSeamNeutral: return QObject::tr("精确接缝-中性");
   case ProjectVolumeType::TextEmboss:        return QObject::tr("文字浮雕");
   case ProjectVolumeType::SvgEmboss:         return QObject::tr("SVG浮雕");
   }
@@ -415,6 +422,8 @@ int ProjectService::objectVolumeType(int objectIndex, int volumeIndex) const
   if (vol->is_modifier())         return static_cast<int>(ProjectVolumeType::ParameterModifier);
   if (vol->is_support_blocker())  return static_cast<int>(ProjectVolumeType::SupportBlocker);
   if (vol->is_support_enforcer()) return static_cast<int>(ProjectVolumeType::SupportEnforcer);
+  // v2.5.3 Precise Seam subtypes ride their raw engine enum ints (5..10).
+  if (vol->is_precise_seam())     return int(vol->type());
   return static_cast<int>(ProjectVolumeType::ModelPart);
 }
 

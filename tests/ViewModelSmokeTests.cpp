@@ -566,6 +566,9 @@ private slots:
   // real has_valid_groove gate (numeric fit + profile-segments-reach-model).
   void flipCutPlaneKeepsPositionInvertsHalves();
   void hasValidGrooveGatesTongueAndGroove();
+  // v2.5.3 precise seam: the six subtypes through add/change/undo/labels and
+  // a real 3MF save/reload round-trip.
+  void preciseSeamSubtypesLifecycle();
   // 5.2 batch B6 (Cut by contour, upstream Cut::perform_by_contour +
   // PartSelection): selective multi-branch split, the isOneObject gates and
   // the plane-move reset, and the connector pins riding the contour source.
@@ -13446,6 +13449,103 @@ void ViewModelSmokeTests::hasValidGrooveGatesTongueAndGroove()
   QVERIFY2(!editor.performCut(),
            "performCut must refuse a T&G cut whose groove misses the model");
   QCOMPARE(project.modelCount(), 1);
+}
+
+// v2.5.3 precise seam modifiers (Model.hpp:362-375, the engine is compiled
+// in): the six subtypes add (undoable), change (preserve vs verbatim),
+// label and survive a real 3MF save/reload round-trip with exact
+// ModelVolumeType. Protocol: raw engine ints 5..10; the emboss identity
+// tags live at >=100 and never touch the engine type.
+void ViewModelSmokeTests::preciseSeamSubtypesLifecycle()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+
+  QVERIFY(project.addPrimitiveToPlate(0, {20.0, 20.0, 20.0}) >= 0);
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  QCOMPARE(project.objectVolumeType(0, 0), int(ProjectVolumeType::ModelPart));
+
+  // Add all six subtypes as small cube volumes through the undoable VM path
+  // (one "Add primitive" snapshot per add, upstream load_generic_subobject
+  // ordering).
+  const int baseCount = project.objectVolumeCount(0);
+  QCOMPARE(baseCount, 1);
+  for (int t = 5; t <= 10; ++t)
+  {
+    QVERIFY2(editor.addPrimitive(0, 0, t, QVariantList{4.0, 4.0, 4.0}, true),
+             qPrintable(QStringLiteral("add precise seam subtype %1 failed").arg(t)));
+    QCOMPARE(project.objectVolumeType(0, 1 + (t - 5)), t); // appended in order
+  }
+  QCOMPARE(project.objectVolumeCount(0), 7);
+
+  // Tree labels (zh, mirroring the upstream menu naming).
+  QCOMPARE(project.objectVolumeTypeLabel(0, 1), QStringLiteral("精确接缝-中心"));
+  QCOMPARE(project.objectVolumeTypeLabel(0, 6), QStringLiteral("精确接缝-中性"));
+
+  // Undo reverts the LAST add (whole-object snapshot); redo re-creates it.
+  QVERIFY(undo.canUndo());
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.objectVolumeCount(0), 6);
+  QCOMPARE(project.objectVolumeType(0, 5), int(ProjectVolumeType::PreciseSeamBlocked));
+  undo.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.objectVolumeCount(0), 7);
+  QCOMPARE(project.objectVolumeType(0, 6), int(ProjectVolumeType::PreciseSeamNeutral));
+
+  // Change Type semantics: a non-PS volume converts to CENTER; an already-PS
+  // volume PRESERVES its subtype through the generic entry (upstream
+  // set_volume_type preserve_ps_subtype=true, GUI_ObjectList.cpp:6060) and
+  // changes verbatim through the subtype picker (preserve=false). Both VM
+  // entry points carry the upstream "Change part type" snapshot.
+  QVERIFY(editor.changeVolumeTypeByIndex(0, 1, int(ProjectVolumeType::PreciseSeamLeft)));
+  QCOMPARE(project.objectVolumeType(0, 1), int(ProjectVolumeType::PreciseSeamLeft));
+  QVERIFY(editor.changeVolumeTypeByIndex(0, 1, int(ProjectVolumeType::PreciseSeamCenter)));
+  QCOMPARE(project.objectVolumeType(0, 1), int(ProjectVolumeType::PreciseSeamLeft));
+  editor.selectVolumeBySource(0, 1);
+  QVERIFY(editor.setVolumePreciseSeamSubtype(int(ProjectVolumeType::PreciseSeamCenter)));
+  QCOMPARE(project.objectVolumeType(0, 1), int(ProjectVolumeType::PreciseSeamCenter));
+
+  // Change-type undo: the verbatim LEFT -> CENTER conversion is one undoable
+  // entry; undo restores LEFT exactly.
+  QVERIFY(undo.canUndo());
+  undo.undo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.objectVolumeType(0, 1), int(ProjectVolumeType::PreciseSeamLeft));
+
+  // Last-solid-part guard (upstream :6096-6119): the object's only model
+  // part cannot convert to a precise seam type.
+  QVERIFY2(!project.changeVolumeType(0, 0, int(ProjectVolumeType::PreciseSeamCenter)),
+           qPrintable(project.lastError()));
+  QCOMPARE(project.objectVolumeType(0, 0), int(ProjectVolumeType::ModelPart));
+
+  // Emboss identity tags (>=100) stay protocol-only: a tag write touches no
+  // engine type.
+  QVERIFY(project.changeVolumeType(0, 0, int(ProjectVolumeType::TextEmboss)));
+  QCOMPARE(project.objectVolumeType(0, 0), int(ProjectVolumeType::ModelPart));
+
+  // Real 3MF persistence round-trip: exact ModelVolumeType for every volume.
+  const QString projectPath = QDir::tempPath()
+      + QStringLiteral("/owzx_precise_seam_%1.3mf").arg(QCoreApplication::applicationPid());
+  QVERIFY2(project.saveProject(projectPath),
+           qPrintable(QStringLiteral("saveProject failed: %1").arg(project.lastError())));
+  QVERIFY(QFileInfo::exists(projectPath));
+  ProjectService reloaded;
+  QSignalSpy loadSpy(&reloaded, &ProjectService::loadFinished);
+  QVERIFY(reloaded.loadProject(projectPath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 20000);
+  QCOMPARE(reloaded.modelCount(), project.modelCount());
+  QCOMPARE(reloaded.objectVolumeCount(0), project.objectVolumeCount(0));
+  for (int v = 0; v < project.objectVolumeCount(0); ++v)
+    QCOMPARE(reloaded.objectVolumeType(0, v), project.objectVolumeType(0, v));
+  QCOMPARE(reloaded.objectVolumeType(0, 0), int(ProjectVolumeType::ModelPart));
+  QCOMPARE(reloaded.objectVolumeType(0, 1), int(ProjectVolumeType::PreciseSeamLeft));
+  QCOMPARE(reloaded.objectVolumeType(0, 6), int(ProjectVolumeType::PreciseSeamNeutral));
+  QFile::remove(projectPath);
 }
 
 // 5.2 batch B4 (upstream GLGizmoCut.cpp m_selected machinery): per-pin

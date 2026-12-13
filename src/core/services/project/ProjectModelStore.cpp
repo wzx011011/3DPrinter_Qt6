@@ -244,7 +244,7 @@ bool ProjectService::addVolume(int objectIndex, int volumeType)
     return false;
   }
 
-  if (volumeType < 0 || volumeType > 4)
+  if (volumeType < 0 || volumeType > int(Slic3r::ModelVolumeType::PRECISE_SEAM_NEUTRAL))
   {
     lastError_ = tr("添加失败：部件类型无效");
     emit projectChanged();
@@ -274,7 +274,11 @@ bool ProjectService::addVolume(int objectIndex, int volumeType)
     }
 
     static const char *typeNames[] = {
-      "Part", "Negative Volume", "Modifier", "Support Blocker", "Support Enforcer"};
+      "Part", "Negative Volume", "Modifier", "Support Blocker", "Support Enforcer",
+      // v2.5.3 Precise Seam subtypes (upstream menu labels,
+      // GUI_Factories.cpp:1528-1533).
+      "Seam Center", "Seam Left", "Seam Right", "Seam Enforced", "Seam Blocked",
+      "Seam Neutral"};
     int count = 0;
     for (const auto *v : obj->volumes)
     {
@@ -297,15 +301,21 @@ bool ProjectService::addVolume(int objectIndex, int volumeType)
   }
 }
 
-bool ProjectService::changeVolumeType(int objectIndex, int volumeIndex, int newVolumeType)
+bool ProjectService::changeVolumeType(int objectIndex, int volumeIndex, int newVolumeType,
+                                      bool preservePreciseSeamSubtype)
 {
   if (objectIndex < 0 || objectIndex >= objectNames_.size())
   {
     lastError_ = tr("类型转换失败：对象索引无效");
     return false;
   }
-  if (newVolumeType < 0 || newVolumeType > 6)
+  if (newVolumeType < 0 || newVolumeType > int(Slic3r::ModelVolumeType::PRECISE_SEAM_NEUTRAL))
   {
+    // >=100 remain the emboss identity tags (TextEmboss/SvgEmboss derived
+    // from text_configuration/emboss_shape): they leave ModelVolumeType
+    // untouched, exactly like the pre-v2.5.3 5/6 tag space.
+    if (newVolumeType >= int(ProjectVolumeType::TextEmboss))
+      return true;
     lastError_ = tr("类型转换失败：目标类型无效");
     return false;
   }
@@ -321,13 +331,78 @@ bool ProjectService::changeVolumeType(int objectIndex, int volumeIndex, int newV
     return false;
   }
 
-  // Only 0-4 map onto Slic3r::ModelVolumeType; 5/6 are emboss identity tags
-  // derived from text_configuration/emboss_shape and leave ModelVolumeType untouched.
-  if (newVolumeType <= 4)
+  auto *vol = model_->objects[size_t(objectIndex)]->volumes[size_t(volumeIndex)];
+  if (!vol)
   {
-    auto *vol = model_->objects[size_t(objectIndex)]->volumes[size_t(volumeIndex)];
-    if (vol)
-      vol->set_type(static_cast<Slic3r::ModelVolumeType>(newVolumeType));
+    lastError_ = tr("类型转换失败：部件索引无效");
+    return false;
+  }
+
+  // Upstream Change Type entry semantics (GUI_ObjectList.cpp:6060): the
+  // generic "Precise Seam" item carries PRECISE_SEAM_CENTER with subtype
+  // preservation -- an already-Precise-Seam volume keeps LEFT/RIGHT/etc.;
+  // only non-PS volumes convert to the default CENTER. The subtype picker
+  // calls with preserve=false so CENTER is set verbatim.
+  Slic3r::ModelVolumeType target = static_cast<Slic3r::ModelVolumeType>(newVolumeType);
+  if (preservePreciseSeamSubtype && target == Slic3r::ModelVolumeType::PRECISE_SEAM_CENTER
+      && vol->is_precise_seam())
+    target = vol->type();
+
+  // Upstream UI guard (GUI_Factories.cpp:970 / GUI_ObjectList.cpp:6037-6044,
+  // issue #5070/#13120): SVG/text volumes carry emboss metadata that only
+  // makes sense for Part/Negative/Modifier; converting them to support or
+  // precise seam types is refused at the service so no entry point can
+  // bypass the menu disable.
+  if ((target == Slic3r::ModelVolumeType::SUPPORT_BLOCKER
+       || target == Slic3r::ModelVolumeType::SUPPORT_ENFORCER
+       || Slic3r::is_precise_seam(target))
+      && (vol->is_svg() || vol->is_text()))
+  {
+    lastError_ = tr("类型转换失败：文字/SVG 体积不能转换为支撑或精确接缝类型");
+    return false;
+  }
+
+  // Upstream last-solid-part guard (GUI_ObjectList.cpp:6096-6119): when
+  // converting away from MODEL_PART, at least one solid part must remain.
+  if (vol->type() == Slic3r::ModelVolumeType::MODEL_PART
+      && target != Slic3r::ModelVolumeType::MODEL_PART)
+  {
+    const auto *obj = model_->objects[size_t(objectIndex)];
+    int partCount = 0;
+    for (const auto *v : obj->volumes)
+      if (v && v->type() == Slic3r::ModelVolumeType::MODEL_PART)
+        ++partCount;
+    if (partCount <= 1)
+    {
+      lastError_ = tr("类型转换失败：最后一个实心部件的类型不能更改");
+      return false;
+    }
+  }
+
+  if (vol->type() != target)
+  {
+    // Upstream precise-seam group repositioning (GUI_ObjectList.cpp:5937-5957,
+    // :6125-6130): a volume crossing the strong/weak Precise Seam group
+    // boundary (or entering/leaving Precise Seam entirely) moves to the end
+    // of volumes[] so the engine's stable modifier ordering groups it
+    // correctly.
+    const Slic3r::ModelVolumeType oldType = vol->type();
+    vol->set_type(target);
+    const bool oldIsPs = Slic3r::is_precise_seam(oldType);
+    const bool newIsPs = Slic3r::is_precise_seam(target);
+    const bool groupChanged = (oldIsPs != newIsPs)
+        || (oldIsPs && Slic3r::is_precise_seam_strong(oldType)
+                != Slic3r::is_precise_seam_strong(target));
+    if (groupChanged)
+    {
+      auto *obj = model_->objects[size_t(objectIndex)];
+      auto it = std::find(obj->volumes.begin(), obj->volumes.end(), vol);
+      if (it != obj->volumes.end())
+      {
+        obj->volumes.erase(it);
+        obj->volumes.push_back(vol);
+      }
+    }
   }
 
   lastError_.clear();
@@ -403,7 +478,7 @@ bool ProjectService::addVolumeFromFile(int objectIndex, const QString &filePath,
     lastError_ = tr("导入失败：对象索引无效");
     return false;
   }
-  if (volumeType < 0 || volumeType > 6)
+  if (volumeType < 0 || volumeType > int(Slic3r::ModelVolumeType::PRECISE_SEAM_NEUTRAL))
   {
     lastError_ = tr("导入失败：部件类型无效");
     return false;
@@ -484,7 +559,7 @@ bool ProjectService::addPrimitive(int objectIndex, int primitiveType, int volume
     lastError_ = tr("创建原始体失败：原始体类型无效");
     return false;
   }
-  if (volumeType < 0 || volumeType > 4)
+  if (volumeType < 0 || volumeType > int(Slic3r::ModelVolumeType::PRECISE_SEAM_NEUTRAL))
   {
     lastError_ = tr("创建原始体失败：部件类型无效");
     return false;

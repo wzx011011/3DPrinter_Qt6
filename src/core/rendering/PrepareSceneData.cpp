@@ -20,6 +20,62 @@
 
 namespace
 {
+  // P15.1 volume tint (upstream color_from_model_volume, 3DScene.cpp:400-437,
+  // then adjust_color_for_rendering :93-103). Single truth shared by all
+  // three batch builders (v1 walk, v2 walk, snapshot rebuild). The v2.5.3
+  // Precise Seam subtypes ride the GLVolume *_COL translucent colors
+  // (3DScene.cpp:204-209: strong Center/Left/Right warm oranges, weak
+  // Enforced green / Neutral gray / Blocked red).
+  void applyUpstreamVolumeTint(int volumeType, int extruderId, bool printable,
+                               const QList<QVector4D> &extruderColors,
+                               float *rOut, float *gOut, float *bOut, float *aOut)
+  {
+    float r = 0.8f;
+    float g = 0.8f;
+    float b = 0.8f;
+    float a = 1.0f;
+    switch (volumeType) {
+    case 1: r = 0.3f; g = 0.3f; b = 0.3f; a = 0.4f; break; // MODEL_NEGTIVE_COL
+    case 2: r = 1.0f; g = 1.0f; b = 0.0f; a = 0.6f; break; // MODEL_MIDIFIER_COL
+    case 3: r = 1.0f; g = 0.3f; b = 0.3f; a = 0.4f; break; // SUPPORT_BLOCKER_COL
+    case 4: r = 0.3f; g = 0.3f; b = 1.0f; a = 0.4f; break; // SUPPORT_ENFORCER_COL
+    case 5: r = 1.0f;   g = 0.627f; b = 0.082f; a = 0.6f; break; // PRECISE_SEAM_CENTER_COL (FFA015 orange)
+    case 6: r = 1.0f;   g = 0.753f; b = 0.0f;   a = 0.6f; break; // PRECISE_SEAM_LEFT_COL (FFC000 golden)
+    case 7: r = 1.0f;   g = 0.514f; b = 0.0f;   a = 0.6f; break; // PRECISE_SEAM_RIGHT_COL (FF8300 dark orange)
+    case 8: r = 0.412f; g = 0.820f; b = 0.412f; a = 0.6f; break; // PRECISE_SEAM_ENFORCED_COL (69D169 green)
+    case 9: r = 0.820f; g = 0.412f; b = 0.412f; a = 0.6f; break; // PRECISE_SEAM_BLOCKED_COL (D16969 red)
+    case 10: r = 0.655f; g = 0.655f; b = 0.655f; a = 0.6f; break; // PRECISE_SEAM_NEUTRAL_COL (A7A7A7 gray)
+    default: {
+      if (!extruderColors.isEmpty()) {
+        int colorIndex = extruderId - 1;
+        if (colorIndex < 0 || colorIndex >= extruderColors.size())
+          colorIndex = 0;
+        const QVector4D color = extruderColors.at(colorIndex);
+        r = color.x();
+        g = color.y();
+        b = color.z();
+        a = color.w() > 0.0f ? color.w() : 1.0f;
+      }
+      if (!printable) { // UNPRINTABLE_COLOR (3DScene.cpp:170)
+        r = 0.0f; g = 0.0f; b = 0.0f; a = 0.5f;
+      }
+      break;
+    }
+    }
+    // adjust_color_for_rendering (3DScene.cpp:93-103): fully transparent
+    // materials render white @0.3 alpha, near-black lifts to 0.2 so black
+    // filament stays visible on the dark theme.
+    if (a < 0.1f) {
+      r = 1.0f; g = 1.0f; b = 1.0f; a = 0.3f;
+    } else if (r < 0.2f && g < 0.2f && b < 0.2f) {
+      r = 0.2f; g = 0.2f; b = 0.2f;
+    }
+    *rOut = r;
+    *gOut = g;
+    *bOut = b;
+    *aOut = a;
+  }
+
   constexpr float kDefaultBedSizeMm = 220.0f;
   constexpr float kMinBedSizeMm = 1.0f;
   constexpr float kMaxBedSizeMm = 2000.0f;
@@ -554,7 +610,8 @@ void PrepareSceneData::setModelMeshData(const QByteArray &meshData,
     // (3DScene.cpp:306-334) for the special volume types, then
     // update_colors_by_extruder (:1184-1235, filament_colour[extruder-1]
     // with the index clamped to 0) for model parts; NEUTRAL_COLOR fallback
-    // when no filament colors are available.
+    // when no filament colors are available. Shared helper above (single
+    // truth for the v2.5.3 Precise Seam subtypes too).
     float r = 0.8f;
     float g = 0.8f;
     float b = 0.8f;
@@ -567,36 +624,8 @@ void PrepareSceneData::setModelMeshData(const QByteArray &meshData,
                                  ? batchExtruderIds.at(objectIndex) : 0;
       const bool printable = batchPrintableFlags.size() == objectCount
                                  ? batchPrintableFlags.at(objectIndex) != 0 : true;
-      switch (volumeType) {
-      case 1: r = 0.3f; g = 0.3f; b = 0.3f; a = 0.4f; break; // MODEL_NEGTIVE_COL
-      case 2: r = 1.0f; g = 1.0f; b = 0.0f; a = 0.6f; break; // MODEL_MIDIFIER_COL
-      case 3: r = 1.0f; g = 0.3f; b = 0.3f; a = 0.4f; break; // SUPPORT_BLOCKER_COL
-      case 4: r = 0.3f; g = 0.3f; b = 1.0f; a = 0.4f; break; // SUPPORT_ENFORCER_COL
-      default: {
-        if (!extruderColors.isEmpty()) {
-          int colorIndex = extruderId - 1;
-          if (colorIndex < 0 || colorIndex >= extruderColors.size())
-            colorIndex = 0;
-          const QVector4D color = extruderColors.at(colorIndex);
-          r = color.x();
-          g = color.y();
-          b = color.z();
-          a = color.w() > 0.0f ? color.w() : 1.0f;
-        }
-        if (!printable) { // UNPRINTABLE_COLOR (3DScene.cpp:170)
-          r = 0.0f; g = 0.0f; b = 0.0f; a = 0.5f;
-        }
-        break;
-      }
-      }
-      // adjust_color_for_rendering (3DScene.cpp:93-103): fully transparent
-      // materials render white @0.3 alpha, near-black lifts to 0.2 so black
-      // filament stays visible on the dark theme.
-      if (a < 0.1f) {
-        r = 1.0f; g = 1.0f; b = 1.0f; a = 0.3f;
-      } else if (r < 0.2f && g < 0.2f && b < 0.2f) {
-        r = 0.2f; g = 0.2f; b = 0.2f;
-      }
+      applyUpstreamVolumeTint(volumeType, extruderId, printable, extruderColors,
+                              &r, &g, &b, &a);
     }
     batch.translucent = a < 0.999f;
     // P15.3 (OUTOFBED): ProjectVolumeType for the outside-state gate.
@@ -881,34 +910,9 @@ bool PrepareSceneData::parseIndexedMeshV3(const QByteArray &meshData,
                                  ? batchExtruderIds.at(objectIndex) : 0;
       const bool printable = batchPrintableFlags.size() == batchCount
                                  ? batchPrintableFlags.at(objectIndex) != 0 : true;
-      switch (volumeType) {
-      case 1: r = 0.3f; g = 0.3f; b = 0.3f; a = 0.4f; break; // MODEL_NEGTIVE_COL
-      case 2: r = 1.0f; g = 1.0f; b = 0.0f; a = 0.6f; break; // MODEL_MIDIFIER_COL
-      case 3: r = 1.0f; g = 0.3f; b = 0.3f; a = 0.4f; break; // SUPPORT_BLOCKER_COL
-      case 4: r = 0.3f; g = 0.3f; b = 1.0f; a = 0.4f; break; // SUPPORT_ENFORCER_COL
-      default: {
-        if (!extruderColors.isEmpty()) {
-          int colorIndex = extruderId - 1;
-          if (colorIndex < 0 || colorIndex >= extruderColors.size())
-            colorIndex = 0;
-          const QVector4D color = extruderColors.at(colorIndex);
-          r = color.x();
-          g = color.y();
-          b = color.z();
-          a = color.w() > 0.0f ? color.w() : 1.0f;
-        }
-        if (!printable) { // UNPRINTABLE_COLOR (3DScene.cpp:170)
-          r = 0.0f; g = 0.0f; b = 0.0f; a = 0.5f;
-        }
-        break;
-      }
-      }
-      // adjust_color_for_rendering (3DScene.cpp:93-103).
-      if (a < 0.1f) {
-        r = 1.0f; g = 1.0f; b = 1.0f; a = 0.3f;
-      } else if (r < 0.2f && g < 0.2f && b < 0.2f) {
-        r = 0.2f; g = 0.2f; b = 0.2f;
-      }
+      // Shared upstream tint (v2.5.3 Precise Seam colors included).
+      applyUpstreamVolumeTint(volumeType, extruderId, printable, extruderColors,
+                              &r, &g, &b, &a);
     }
 
     ModelBatch batch;
@@ -1215,33 +1219,9 @@ void PrepareSceneData::setSceneSnapshot(
     float g = 0.8f;
     float b = 0.8f;
     float a = 1.0f;
-    switch (snapBatch.volumeType) {
-    case 1: r = 0.3f; g = 0.3f; b = 0.3f; a = 0.4f; break;
-    case 2: r = 1.0f; g = 1.0f; b = 0.0f; a = 0.6f; break;
-    case 3: r = 1.0f; g = 0.3f; b = 0.3f; a = 0.4f; break;
-    case 4: r = 0.3f; g = 0.3f; b = 1.0f; a = 0.4f; break;
-    default: {
-      if (!extruderColors.isEmpty()) {
-        int colorIndex = snapBatch.extruderId - 1;
-        if (colorIndex < 0 || colorIndex >= extruderColors.size())
-          colorIndex = 0;
-        const QVector4D color = extruderColors.at(colorIndex);
-        r = color.x();
-        g = color.y();
-        b = color.z();
-        a = color.w() > 0.0f ? color.w() : 1.0f;
-      }
-      if (!snapBatch.printable) {
-        r = 0.0f; g = 0.0f; b = 0.0f; a = 0.5f;
-      }
-      break;
-    }
-    }
-    if (a < 0.1f) {
-      r = 1.0f; g = 1.0f; b = 1.0f; a = 0.3f;
-    } else if (r < 0.2f && g < 0.2f && b < 0.2f) {
-      r = 0.2f; g = 0.2f; b = 0.2f;
-    }
+    // Shared upstream tint (v2.5.3 Precise Seam colors included).
+    applyUpstreamVolumeTint(snapBatch.volumeType, snapBatch.extruderId,
+                            snapBatch.printable, extruderColors, &r, &g, &b, &a);
 
     const OWzx::MeshChunk &chunk = *snapBatch.chunk;
     const int vertexCount = chunk.vertexCount();
