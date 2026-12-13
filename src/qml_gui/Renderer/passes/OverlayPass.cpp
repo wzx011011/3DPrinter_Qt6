@@ -1010,14 +1010,8 @@ void RhiViewportRenderer::renderMeasureOverlay(QRhiCommandBuffer *cb)
 // ===========================================================================
 // Phase 121 (PAINT-03/OV-05): brush sphere cursor.
 //
-// The cursor is a translucent UV-sphere (buildBrushSphereVertices) centered at
-// the world point under the mouse. To avoid duplicating the picking pipeline in
-// the renderer (pickSourceObjectAt lives in RhiViewport), the world center is
-// approximated by unprojecting the mouse to a world ray and intersecting the
-// bed plane (Y=0) -- the same anchor the model sits on. This keeps the cursor
-// glued to the bed at the mouse location without a per-frame raycast. When no
-// bed intersection exists (ray parallel to bed), the cursor falls back to the
-// selected-object gizmo center so it stays visible.
+// Use the same mesh hit as the painter. Screen coordinates alone cannot
+// distinguish the visible surface from clipped geometry or empty space.
 //
 // Color (OV-05): left-button blue (0,0,1,0.25), right-button red (1,0,0,0.25),
 // hover black (0,0,0,0.25). brushButtonState < 0 hides the cursor entirely.
@@ -1038,68 +1032,15 @@ bool RhiViewportRenderer::uploadBrushCursorBuffer(QRhiResourceUpdateBatch *updat
     color[0] = 1.0f;
   }
 
-  // Recompute the world center only when inputs change (mouse position, radius,
-  // button state, or MVP). The MVP changes with camera moves, so compare the
-  // raw screen coords + radius + button; the world center is derived in
-  // renderBrushCursor (kept here as a cached value). To keep this simple, we
-  // rebuild the sphere whenever any cursor-driving input changed since the last
-  // upload -- tracked via m_brushCursorLastButtonState + a screen-position
-  // comparison.
-  const bool inputsChanged =
-      (m_brushButtonState != m_brushCursorLastButtonState) ||
-      (m_brushCursorType != m_brushCursorLastCursorType) ||
-      (m_mmuPaintTool != m_brushCursorLastMmuPaintTool) ||
-      !qFuzzyCompare(m_brushHeightRange, m_brushCursorLastHeightRange) ||
-      (m_brushCursorHasHit != m_brushCursorLastHasHit) ||
-      (m_brushCursorWorldHit != m_brushCursorLastWorldHit) ||
-      !qFuzzyCompare(m_brushMouseScreenX, m_brushCursorLastScreenX) ||
-      !qFuzzyCompare(m_brushMouseScreenY, m_brushCursorLastScreenY) ||
-      !qFuzzyCompare(m_brushRadius, m_brushCursorLastRadius);
-  if (!inputsChanged && m_brushCursorBufferUploaded)
-    return true;
-
-  m_brushCursorLastButtonState = m_brushButtonState;
-  m_brushCursorLastCursorType = m_brushCursorType;
-  m_brushCursorLastMmuPaintTool = m_mmuPaintTool;
-  m_brushCursorLastHeightRange = m_brushHeightRange;
-  m_brushCursorLastHasHit = m_brushCursorHasHit;
-  m_brushCursorLastWorldHit = m_brushCursorWorldHit;
-  m_brushCursorLastScreenX = m_brushMouseScreenX;
-  m_brushCursorLastScreenY = m_brushMouseScreenY;
-  m_brushCursorLastRadius = m_brushRadius;
-
+  // The sync pass already keyed this upload on the live mesh hit. As in
+  // GLGizmoPainterBase::render_cursor, a miss must leave no cursor.
   QVector<Vertex> vertices;
   const bool heightRangeMode = (m_gizmoMode == 10 && m_mmuPaintTool == 4);
-  if (m_brushButtonState >= 0
+  if (m_brushCursorHasHit && m_brushButtonState >= 0
       && (heightRangeMode || (m_brushRadius > 0.f && m_brushCursorType >= 0 && m_brushCursorType <= 1)))
   {
-    QVector3D center = m_gizmoCenter;
-    QVector3D normal = QVector3D(0.f, 1.f, 0.f);
-    if (m_brushCursorHasHit)
-    {
-      center = m_brushCursorWorldHit;
-      normal = m_brushCursorWorldNormal;
-    }
-    else if (renderTarget() != nullptr)
-    {
-      const QSize pix = renderTarget()->pixelSize();
-      if (pix.width() > 0 && pix.height() > 0)
-      {
-        const float ndcX = (m_brushMouseScreenX / float(pix.width())) * 2.f - 1.f;
-        const float ndcY = 1.f - (m_brushMouseScreenY / float(pix.height())) * 2.f;
-        const QMatrix4x4 invMvp = m_cameraMvp.inverted();
-        const QVector3D nearPt = invMvp.map(QVector3D(ndcX, ndcY, 0.f));
-        const QVector3D farPt = invMvp.map(QVector3D(ndcX, ndcY, 1.f));
-        const QVector3D dir = (farPt - nearPt).normalized();
-        if (std::abs(dir.y()) > 1e-6f)
-        {
-          const float t = -nearPt.y() / dir.y();
-          if (t >= 0.f)
-            center = nearPt + dir * t;
-        }
-      }
-    }
-    m_brushCursorWorldCenter = center;
+    const QVector3D &center = m_brushCursorWorldHit;
+    const QVector3D &normal = m_brushCursorWorldNormal;
     if (heightRangeMode)
     {
       const QList<int> sel = effectiveSelectedSourceIndices();
@@ -1153,7 +1094,6 @@ bool RhiViewportRenderer::uploadBrushCursorBuffer(QRhiResourceUpdateBatch *updat
     updates->updateDynamicBuffer(m_brushCursorBuffer.get(), 0, byteSize,
                                  vertices.constData());
   }
-  m_brushCursorBufferUploaded = true;
   return true;
 }
 
@@ -1438,6 +1378,20 @@ public:
           && m_renderer.uploadWipeTowerBuffer(updates)) {
         handled |= PrepareSceneData::DirtyWipeTower;
       }
+      if (channels & PrepareSceneData::DirtyPaintSection) {
+        const auto &fill = m_renderer.m_sectionFill;
+        if (!fill || fill->size() > std::numeric_limits<int>::max() / sizeof(GizmoVertex)) {
+          handled |= PrepareSceneData::DirtyPaintSection;
+        } else {
+          const quint32 bytes = quint32(fill->size() * sizeof(GizmoVertex));
+          if (m_renderer.ensureDynamicBuffer(m_renderer.m_sectionBuffer, bytes,
+                                             m_renderer.m_sectionBytes, QRhiBuffer::VertexBuffer)) {
+            updates->updateDynamicBuffer(m_renderer.m_sectionBuffer.get(), 0, bytes, fill->data());
+            m_renderer.m_sectionCount = quint32(fill->size());
+            handled |= PrepareSceneData::DirtyPaintSection;
+          }
+        }
+      }
       if ((channels & PrepareSceneData::DirtyPaintOverlay)
           && m_renderer.uploadPaintOverlayBuffer(updates)) {
         handled |= PrepareSceneData::DirtyPaintOverlay;
@@ -1484,6 +1438,12 @@ public:
       return;
 
     m_renderer.renderPaintOverlay(cb);
+    if (m_renderer.m_sectionCount && m_renderer.m_fillPipeline) {
+      m_renderer.setPipeline(cb, m_renderer.m_fillPipeline.get());
+      const QRhiCommandBuffer::VertexInput binding(m_renderer.m_sectionBuffer.get(), 0);
+      cb->setVertexInput(0, 1, &binding);
+      cb->draw(m_renderer.m_sectionCount);
+    }
     m_renderer.renderHollowMarkers(cb);
     m_renderer.renderBrimEarsMarkers(cb);
     m_renderer.renderAdvancedCutMarkers(cb);

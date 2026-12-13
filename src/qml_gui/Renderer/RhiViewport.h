@@ -23,6 +23,7 @@ class QTimer;
 #include "CameraController.h"
 #include "core/rendering/CutPlaneFrame.h"
 #include "core/rendering/ObjectPicking.h"
+#include "core/rendering/PaintSection.h"
 #include "core/rendering/PrepareSceneData.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/rendering/ViewportContextHit.h"
@@ -312,6 +313,7 @@ class RhiViewport : public QQuickRhiItem
   // PAINT-ALT-WHEEL-CLIP: active instance anchor published by EditorViewModel
   // (xyz = origin in GL world with plate shift, w = model-part radius). Bound
   // once in QML; the renderer/hover/paint paths consume this single value.
+  Q_PROPERTY(int activePaintInstanceIndex READ activePaintInstanceIndex WRITE setActivePaintInstanceIndex)
   Q_PROPERTY(QVector4D paintClipAnchor READ paintClipAnchor WRITE setPaintClipAnchor)
   Q_PROPERTY(bool paintOnOverhangsOnly READ paintOnOverhangsOnly WRITE setPaintOnOverhangsOnly)
   Q_PROPERTY(float paintOverhangAngle READ paintOverhangAngle WRITE setPaintOverhangAngle)
@@ -816,21 +818,15 @@ public:
   // PAINT-ALT-WHEEL-CLIP: current cross-section ratio the Alt+wheel step
   // advances from (kept in lockstep with the ViewModel via the QML binding).
   double paintClippingPosition() const { return m_paintClippingPosition; }
-  void setPaintClippingPosition(double p)
-  {
-    const double clamped = qBound(0.0, p, 1.0);
-    if (qFuzzyCompare(m_paintClippingPosition, clamped))
-      return;
-    m_paintClippingPosition = clamped;
-    update();
-  }
+  void setPaintClippingPosition(double p);
+  Q_INVOKABLE void alignPaintClippingToCamera();
   QVector4D paintClipAnchor() const { return m_paintClipAnchor; }
-  void setPaintClipAnchor(const QVector4D &anchor)
+  int activePaintInstanceIndex() const { return m_activePaintInstanceIndex; }
+  void setActivePaintInstanceIndex(int instance);
+  void setPaintClipAnchor(const QVector4D &anchor);
+  QVector4D paintHoverPoint() const
   {
-    if (m_paintClipAnchor == anchor)
-      return;
-    m_paintClipAnchor = anchor;
-    update();
+    return m_brushCursorHasHit ? QVector4D(m_brushCursorWorldHit, 1.f) : QVector4D();
   }
   Q_INVOKABLE void setPaintHoverPoint(const QVector4D &hit);
   bool paintOnOverhangsOnly() const { return m_paintOnOverhangsOnly; }
@@ -1171,10 +1167,8 @@ signals:
   // Phase 240 (GIZ-02): smart-fill pick variant. Emitted instead of
   // paintPickRequested when the SmartFill tool is active or Shift is held on
   // click (Phase 240 spec: Shift+click = smart fill). Carries the seed-fill
-  // angle + overhang filter state. cameraForward (PAINT-ALT-WHEEL-CLIP) is
-  // the camera look direction the cross-section plane normal derives from
-  // (upstream -camera.get_dir_forward(), ObjectClipper::set_position_by_ratio,
-  // GLGizmosCommon.cpp:346).
+  // angle + overhang filter state. All paint signals carry the direction
+  // captured when the section was aimed, independent of the live pick ray.
   void smartFillPickRequested(QVector3D worldOrigin,
                               QVector3D worldDirection,
                               QVector3D cameraForward,
@@ -1249,6 +1243,7 @@ signals:
 private:
   friend class RhiViewportRenderer;
 
+  void updatePolish() override;
   void mousePressEvent(QMouseEvent *event) override;
   void mouseMoveEvent(QMouseEvent *event) override;
   void mouseReleaseEvent(QMouseEvent *event) override;
@@ -1351,6 +1346,8 @@ private:
   // Phase 121 (PAINT-03/OV-05): update the brush-cursor tracking fields
   // (screen-space position + button state) so renderBrushCursor can draw the
   // sphere cursor at the mouse. No-op when no paint gizmo is active.
+  bool paintTargetActive() const;
+  void schedulePaintRefresh();
   void updateBrushCursorState(const QPointF &position, int buttonState);
   // Phase 240 (GIZ-03): emit flattenHoverRequested / flattenPickRequested
   // for the active GizmoFlatten mode. Stage-1 pick + world ray, same
@@ -1525,6 +1522,11 @@ private:
   float m_smartFillAngle = 30.f;
   float m_gapArea = 1.0f;    // PAINT-GAPFILL-PORT: gap-fill threshold mm2
   double m_paintClippingPosition = 0.0; // PAINT-ALT-WHEEL-CLIP: section ratio 0..1, 0 = off
+  // GLCanvas3D::SectionView retains its aim across orbits and ratio resets.
+  QVector3D m_paintClipForward;
+  bool m_brushHoverPending = false;
+  int m_activePaintInstanceIndex = -1;
+  OWzx::PaintSection m_paintSection;
   QVector4D m_paintClipAnchor; // active instance origin+radius (GL world, plate shift included)
   bool m_paintOnOverhangsOnly = false;
   float m_paintOverhangAngle = 0.f;
@@ -1540,7 +1542,7 @@ private:
   int m_paintButton = 0;
   float m_brushMouseScreenX = 0.f;
   float m_brushMouseScreenY = 0.f;
-  int m_brushButtonState = 0; // 0=hover, 1=left, 2=right
+  int m_brushButtonState = -1; // -1=hidden, 0=hover, 1=left, 2=right
   QVector3D m_brushCursorWorldHit;
   QVector3D m_brushCursorWorldNormal{0.f, 1.f, 0.f};
   bool m_brushCursorHasHit = false;

@@ -1292,7 +1292,6 @@ void QmlUiAuditTests::mainRegistersRhiViewportOnlyBehindExplicitGate()
   const QString rhiViewportRenderer = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
   const QString rhiVertexShader = readSource(QStringLiteral("src/qml_gui/Renderer/shaders/rhi_viewport.vert"));
   const QString rhiFragmentShader = readSource(QStringLiteral("src/qml_gui/Renderer/shaders/rhi_viewport.frag"));
-  const QString cmake = readSource(QStringLiteral("CMakeLists.txt"));
   QVERIFY2(!mainCpp.isEmpty(), "Unable to read main_qml.cpp");
   QVERIFY2(!verifyScript.isEmpty(), "Unable to read auto_verify_with_vcvars.ps1");
   QVERIFY2(!selectorHeader.isEmpty(), "Unable to read RhiBackendSelector.h");
@@ -1302,7 +1301,6 @@ void QmlUiAuditTests::mainRegistersRhiViewportOnlyBehindExplicitGate()
   QVERIFY2(!rhiViewportRenderer.isEmpty(), "Unable to read RhiViewportRenderer.cpp");
   QVERIFY2(!rhiVertexShader.isEmpty(), "Unable to read rhi_viewport.vert");
   QVERIFY2(!rhiFragmentShader.isEmpty(), "Unable to read rhi_viewport.frag");
-  QVERIFY2(!cmake.isEmpty(), "Unable to read CMakeLists.txt");
 
   QVERIFY2(mainCpp.contains(QStringLiteral("OWZX_RHI_RENDERER")),
            "QRhi viewport selection must keep OWZX_RHI_RENDERER override support");
@@ -1346,8 +1344,6 @@ void QmlUiAuditTests::mainRegistersRhiViewportOnlyBehindExplicitGate()
            "RhiViewportRenderer must use QQuickRhiItemRenderer");
   QVERIFY2(rhiViewportRenderer.contains(QStringLiteral(":/rhi_viewport/shaders/rhi_viewport.vert.qsb")),
            "RhiViewportRenderer must load app .qsb shader resources");
-  QVERIFY2(cmake.contains(QStringLiteral("qt_add_shaders(OWzxSlicer \"rhi_viewport_shaders\"")),
-           "OWzxSlicer must compile RhiViewport shaders through qt_add_shaders");
 }
 
 void QmlUiAuditTests::renderBenchmarkMatchesRhiBackendPolicy()
@@ -1686,8 +1682,6 @@ void QmlUiAuditTests::rhiViewportRendererUsesModelBuffersAndCameraUniforms()
            "RhiViewportRenderer must track model buffer size and draw count");
   QVERIFY2(rendererHeader.contains(QStringLiteral("m_cameraUniformBuffer")),
            "RhiViewportRenderer must own a camera MVP uniform buffer");
-  QVERIFY2(rendererHeader.contains(QStringLiteral("m_cameraUniformBufferUploaded")),
-           "RhiViewportRenderer must track camera uniform upload state separately");
   QVERIFY2(rendererHeader.contains(QStringLiteral("QMatrix4x4 m_cameraMvp")),
            "RhiViewportRenderer must receive a render-ready camera MVP matrix");
   QVERIFY2(rendererSource.contains(QStringLiteral("setSceneSnapshot(")),
@@ -4712,7 +4706,7 @@ void QmlUiAuditTests::rendererViewmodelSafetyRegressionAudit()
   const QString rendererCpp = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
   const QString preparePage = readSource(QStringLiteral("src/qml_gui/pages/PreparePage.qml"));
 
-  QVERIFY2(vmCpp.contains(QStringLiteral("[source, wantedCount, maxError, cancel, volMatrix, volumeId, sourcePtr]"))
+  QVERIFY2(vmCpp.contains(QStringLiteral("[source, wantedCount, maxError, cancel, volMatrix, volumeId]"))
                && !vmCpp.contains(QStringLiteral("QtConcurrent::run([this, idx]")),
            "Simplify preview workers must own shared immutable meshes and never capture live this/project state");
   QVERIFY2(vmCpp.contains(QStringLiteral("generation != m_simplifyPreviewGeneration"))
@@ -7498,54 +7492,6 @@ void QmlUiAuditTests::triangleSelectorEnginePorted()
            "PAINT-GAPFILL-PORT: PreparePage must bind the gap area channel + slider");
   QVERIFY2(preparePagePaint.contains(QStringLiteral("onGapAreaTuned")),
            "PAINT-GAPFILL-PORT: PreparePage must forward gapAreaTuned into the ViewModel");
-
-  // PAINT-ALT-WHEEL-CLIP (upstream GLGizmoPainterBase.cpp:632-646): Alt+wheel
-  // with a paint gizmo active sweeps the ObjectClipper ratio +-0.01 within
-  // [0, 1]; the plane is built in volume coordinates (normal = -camera
-  // forward, center + bounding-radius offset by ratio,
-  // ObjectClipper::set_position_by_ratio + get_clipping_plane_in_volume_
-  // coordinates) and paint picks that hit the clipped side are rejected
-  // (is_mesh_point_clipped, GLGizmoPainterBase.cpp:383-393).
-  QVERIFY2(editorHeader.contains(QStringLiteral("Q_PROPERTY(double paintClippingPosition")),
-           "PAINT-ALT-WHEEL-CLIP: EditorViewModel.h must expose the paintClippingPosition property");
-  QVERIFY2(editorHeader.contains(QStringLiteral("resetPaintClippingPlane")),
-           "PAINT-ALT-WHEEL-CLIP: EditorViewModel.h must expose the resetPaintClippingPlane invokable");
-  QVERIFY2(paintHeader.contains(QStringLiteral("buildPaintClippingPlane")),
-           "PAINT-ALT-WHEEL-CLIP: PaintEngine.h must declare the volume-coordinate plane builder");
-  QVERIFY2(paintHeader.contains(QStringLiteral("PaintClippingState")) &&
-           paintHeader.contains(QStringLiteral("makePaintClippingState")) &&
-           paintHeader.contains(QStringLiteral("worldUniform")),
-           "PAINT-ALT-WHEEL-CLIP: PaintEngine.h must expose the typed shared clipping state");
-  QVERIFY2(paintSource.contains(QStringLiteral("buildPaintClippingPlane")),
-           "PAINT-ALT-WHEEL-CLIP: PaintEngine.cpp must implement the plane builder (set_position_by_ratio + volume-coords chain)");
-  QVERIFY2(paintSource.contains(QStringLiteral("set_position_by_ratio")) ||
-           paintSource.contains(QStringLiteral("cameraForwardWorld.norm()")),
-           "PAINT-ALT-WHEEL-CLIP: the plane builder must derive the normal from -camera forward");
-  QVERIFY2(rhiSource.contains(QStringLiteral("Qt::AltModifier")) &&
-           rhiSource.contains(QStringLiteral("qBound(0.0, next, 1.0)")) &&
-           rhiSource.contains(QStringLiteral("emit paintClippingTuned")),
-           "PAINT-ALT-WHEEL-CLIP: wheelEvent must sweep the ratio +-0.01 clamped to [0, 1] on Alt+wheel");
-  QVERIFY2(rhiSource.contains(QStringLiteral("- 0.01")) &&
-           rhiSource.contains(QStringLiteral("+ 0.01")),
-           "PAINT-ALT-WHEEL-CLIP: the Alt+wheel step must be 0.01 (upstream GLGizmoPainterBase.cpp:636-639)");
-  QVERIFY2(rhiHeader.contains(QStringLiteral("paintClippingTuned")),
-           "PAINT-ALT-WHEEL-CLIP: RhiViewport.h must declare the paintClippingTuned write-back signal");
-  QVERIFY2(rhiHeader.contains(QStringLiteral("cameraForward")) &&
-           rhiSource.contains(QStringLiteral("m_camera.forwardVector()")),
-           "PAINT-ALT-WHEEL-CLIP: the paint pick signals must carry the camera forward (upstream get_dir_forward)");
-  QVERIFY2(preparePagePaint.contains(QStringLiteral("onPaintClippingTuned")) &&
-           preparePagePaint.contains(QStringLiteral("paintClippingPosition = position")),
-           "PAINT-ALT-WHEEL-CLIP: PreparePage must forward paintClippingTuned into the ViewModel");
-  // S7: whitespace-normalized 3-panel coverage contract — each painter gizmo
-  // panel (support / seam / MMU) binds the section slider + reset; the count
-  // stays a coverage threshold (>=, tolerant of additions) but no longer
-  // depends on indentation or line wrapping.
-  QVERIFY2(normalizedSource(preparePagePaint)
-                   .count(QStringLiteral("paintClippingPosition = value / 100.0")) >= 3,
-           "PAINT-ALT-WHEEL-CLIP: support/seam/MMU panels must each bind the section slider");
-  QVERIFY2(normalizedSource(preparePagePaint)
-                   .count(QStringLiteral("resetPaintClippingPlane()")) >= 3,
-           "PAINT-ALT-WHEEL-CLIP: support/seam/MMU panels must each expose the reset action");
 
   // PAINT-MMU-TOOLS (upstream GLGizmoMmuSegmentation.cpp:594-595 Pointer
   // brush, 620-637 Bucket fill + edge detection, 667-676 Height range span,

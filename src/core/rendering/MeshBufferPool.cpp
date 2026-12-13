@@ -86,7 +86,7 @@ void MeshChunk::prewarmLod1Async(const std::shared_ptr<const MeshChunk> &self)
 
 std::shared_ptr<const MeshChunk> MeshChunk::create(
     quint64 volumeId,
-    const void *meshSourcePtr,
+    std::shared_ptr<const indexed_triangle_set> sourceMesh,
     const std::array<double, 16> &volMatrix,
     bool localLeftHanded,
     std::vector<float> positions,
@@ -97,7 +97,7 @@ std::shared_ptr<const MeshChunk> MeshChunk::create(
   auto chunk = std::make_shared<MeshChunk>();
   chunk->chunkId = g_nextMeshChunkId.fetch_add(1, std::memory_order_relaxed);
   chunk->volumeId = volumeId;
-  chunk->meshSourcePtr = meshSourcePtr;
+  chunk->sourceMesh = std::move(sourceMesh);
   chunk->volMatrix = volMatrix;
   chunk->localLeftHanded = localLeftHanded;
   chunk->watertight = watertight;
@@ -138,7 +138,7 @@ std::shared_ptr<const MeshChunk> MeshChunk::create(
 
 std::shared_ptr<const MeshChunk> MeshBufferPool::findReusable(
     quint64 volumeId,
-    const void *meshSourcePtr,
+    const indexed_triangle_set *meshSourcePtr,
     const std::array<double, 16> &volMatrix) const
 {
   if (meshSourcePtr == nullptr) {
@@ -149,7 +149,7 @@ std::shared_ptr<const MeshChunk> MeshBufferPool::findReusable(
     const auto it = chunks_.constFind(volumeId);
     if (it != chunks_.constEnd()) {
       const std::shared_ptr<const MeshChunk> &entry = it.value();
-      if (entry && entry->meshSourcePtr == meshSourcePtr
+      if (entry && entry->sourceMesh.get() == meshSourcePtr
           && matricesExactlyEqual(entry->volMatrix, volMatrix)) {
         ++cacheHits_;
         return entry;
@@ -160,7 +160,7 @@ std::shared_ptr<const MeshChunk> MeshBufferPool::findReusable(
   // duplicateObject clones that receive a new volumeId while sharing mesh_ptr).
   for (auto it = chunks_.constBegin(); it != chunks_.constEnd(); ++it) {
     const std::shared_ptr<const MeshChunk> &entry = it.value();
-    if (entry && entry->meshSourcePtr == meshSourcePtr
+    if (entry && entry->sourceMesh.get() == meshSourcePtr
         && matricesExactlyEqual(entry->volMatrix, volMatrix)) {
       ++cacheHits_;
       return entry;

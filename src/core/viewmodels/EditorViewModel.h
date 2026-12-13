@@ -712,6 +712,7 @@ public:
   /// frame (xyz = instance origin with plate shift baked in, w = model-part
   /// bounding radius). Single geometry source for renderer, hover and paint
   /// picks (upstream ObjectClipper::on_update / instance_bounding_box).
+  int activePaintInstanceIndex() const { return paintInstanceIndex(selectedSourceObjectIndex()); }
   QVector4D paintClipAnchor() const { return m_paintClipAnchor; }
   /// PAINT-ALT-WHEEL-CLIP: reset the plane to 0 = off (upstream
   /// SLAGizmoEventType::ResetClippingPlane -> set_position_by_ratio(-1.),
@@ -1528,12 +1529,11 @@ public:
   Q_PROPERTY(int mmuPaintTool READ mmuPaintTool WRITE setMmuPaintTool NOTIFY paintDataChanged)
   Q_PROPERTY(bool mmuBucketEdgeDetection READ mmuBucketEdgeDetection WRITE setMmuBucketEdgeDetection NOTIFY paintDataChanged)
   Q_PROPERTY(float paintHeightRange READ paintHeightRange WRITE setPaintHeightRange NOTIFY paintDataChanged)
-  // PAINT-ALT-WHEEL-CLIP: cross-section (clipping) plane position 0..1
-  // (0 = off) -- upstream ObjectClipper m_clp_ratio swept by Alt+wheel
-  // (GLGizmoPainterBase.cpp:632-641) and reset via resetPaintClippingPlane.
-  Q_PROPERTY(double paintClippingPosition READ paintClippingPosition WRITE setPaintClippingPosition NOTIFY paintDataChanged)
+  // Moving the section changes the uniform, never the painted facet stream.
+  Q_PROPERTY(double paintClippingPosition READ paintClippingPosition WRITE setPaintClippingPosition NOTIFY paintClippingPositionChanged)
   /// PAINT-ALT-WHEEL-CLIP: active instance origin+radius (xyz,w) in the
   /// render/GL world frame; all clipping consumers share this published value.
+  Q_PROPERTY(int activePaintInstanceIndex READ activePaintInstanceIndex NOTIFY selectionChanged)
   Q_PROPERTY(QVector4D paintClipAnchor READ paintClipAnchor NOTIFY paintClipAnchorChanged)
   Q_PROPERTY(bool supportPaintOnOverhangsOnly READ supportPaintOnOverhangsOnly WRITE setSupportPaintOnOverhangsOnly NOTIFY paintDataChanged)
   /// Phase 240 (GIZ-02): overhang filter angle (see supportPaintOverhangAngle).
@@ -2693,6 +2693,7 @@ signals:
   /// PAINT-ALT-WHEEL-CLIP: the published active-instance anchor changed
   /// (selection, primary instance, or scene snapshot/transform refresh).
   void paintClipAnchorChanged();
+  void paintClippingPositionChanged();
   // Phase B fine-grained domain signals replacing catch-all NOTIFY stateChanged.
   void workspaceStatusChanged();
   void historyAndClipboardChanged();

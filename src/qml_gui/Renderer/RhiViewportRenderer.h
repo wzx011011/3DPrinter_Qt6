@@ -270,7 +270,7 @@ private:
   // volumes. Gated to m_gizmoMode == GizmoAssemblyMeasure on CanvasAssembleView.
   bool uploadAssemblyMeasureBuffers(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
   void renderAssemblyMeasureOverlay(QRhiCommandBuffer *cb);
-  bool uploadCameraUniform(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags);
+  bool uploadCameraUniform(QRhiResourceUpdateBatch *updates);
   bool ensureGizmoPipeline();                                  // Phase 68
   bool uploadGizmoBuffer(QRhiResourceUpdateBatch *updates);   // Phase 68/70
   bool uploadSelectionCenterBuffer(QRhiResourceUpdateBatch *updates);
@@ -787,7 +787,6 @@ private:
   bool m_wipeTowerBufferUploaded = false;
   // Phase 121 (PAINT-02/OV-03): overlay + brush-cursor upload flags.
   bool m_paintOverlayBufferUploaded = false;
-  bool m_brushCursorBufferUploaded = false;
   // Phase HOLLOW: drain-hole marker disc upload flag.
   bool m_hollowMarkerBufferUploaded = false;
   bool m_brimEarsMarkerBufferUploaded = false;
@@ -843,7 +842,6 @@ private:
   // residency/content guards read inside their upload functions.
   bool m_modelVertexBufferUploaded = false;
   bool m_highlightVertexBufferUploaded = false;
-  bool m_cameraUniformBufferUploaded = false;
   bool m_pipelineFailed = false;
   quint32 m_bedFillBufferBytes = 0;
   quint32 m_bedExcludeFillBufferBytes = 0;
@@ -1017,9 +1015,12 @@ private:
   QByteArray m_paintOverlayData;
   quint64 m_paintOverlayGeneration = 0;
   qint32 m_paintOverlayModeLabel = 0;
-  double m_paintClippingPosition = 0.0;
-  QVector4D m_paintClipAnchor;
-  QVector3D m_paintClipForward;
+  std::array<float, 4> m_paintPlane{};
+  std::shared_ptr<const OWzx::SceneSnapshot> m_paintScene;
+  std::shared_ptr<const std::vector<Vertex>> m_sectionFill;
+  std::unique_ptr<QRhiBuffer> m_sectionBuffer;
+  quint32 m_sectionBytes = 0;
+  quint32 m_sectionCount = 0;
   bool m_paintOnOverhangsOnly = false;
   float m_paintOverhangAngle = 0.f;
   int m_mmuPaintTool = 0;
@@ -1027,10 +1028,6 @@ private:
   QVector3D m_brushCursorWorldHit;
   QVector3D m_brushCursorWorldNormal{0.f, 1.f, 0.f};
   bool m_brushCursorHasHit = false;
-  QVector3D m_brushCursorLastWorldHit;
-  bool m_brushCursorLastHasHit = false;
-  int m_brushCursorLastMmuPaintTool = -1;
-  double m_brushCursorLastHeightRange = -1.0;
   // Phase HOLLOW: drain-hole marker byte stream from
   // EditorViewModel::hollowMarkerData (world-space disc-fan GizmoVertex).
   QByteArray m_hollowMarkerData;
@@ -1057,18 +1054,7 @@ private:
   float m_brushRadius = 2.0f;
   int m_brushCursorType = 1;     // 1=Sphere
   int m_paintState = 1;          // EnforcerBlockerType int
-  float m_brushMouseScreenX = 0.f;
-  float m_brushMouseScreenY = 0.f;
   int m_brushButtonState = 0;    // 0=hover, 1=left, 2=right, -1=hide
-  // Cached cursor center (world space) + last-used button state for the brush
-  // sphere. Re-computed in renderBrushCursor from the screen position via a
-  // ray-mesh pick; stored here so uploadBrushCursorBuffer can rebuild on change.
-  QVector3D m_brushCursorWorldCenter;
-  int m_brushCursorLastButtonState = -2; // sentinel != any valid state
-  float m_brushCursorLastScreenX = std::numeric_limits<float>::lowest();
-  float m_brushCursorLastScreenY = std::numeric_limits<float>::lowest();
-  float m_brushCursorLastRadius = -1.f;
-  int m_brushCursorLastCursorType = -1; // PAINT-MMU-TOOLS: hide/show on tool switch
 
   // Preview segment pipeline state mirrored from SceneRenderStore.
   std::shared_ptr<const OWzx::PreviewPayloadSnapshot> m_previewSnapshot;

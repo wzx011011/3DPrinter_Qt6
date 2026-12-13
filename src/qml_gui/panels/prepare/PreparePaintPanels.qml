@@ -10,6 +10,48 @@ Item {
     required property var viewport3d
     required property int gizmoPanelTopOffset
 
+    // GLCanvas3D::SectionView is shared across the painter gizmos.
+    component SectionControls: RowLayout {
+        spacing: 6
+        Layout.alignment: Qt.AlignHCenter
+        Text {
+            text: qsTr("截面:")
+            color: Theme.textMuted
+            font.pixelSize: Theme.fontSizeXS
+        }
+        CxSlider {
+            objectName: "paintSectionSlider"
+            from: 0
+            to: 100
+            stepSize: 1
+            value: root.editorVm ? Math.round(root.editorVm.paintClippingPosition * 100) : 0
+            implicitWidth: 90
+            onMoved: if (root.editorVm) root.editorVm.paintClippingPosition = value / 100.0
+        }
+        Text {
+            text: (root.editorVm ? root.editorVm.paintClippingPosition : 0).toFixed(2)
+            color: Theme.textPrimary
+            font.pixelSize: Theme.fontSizeXS
+            font.family: Theme.fontMono
+            Layout.preferredWidth: 32
+        }
+        CxButton {
+            objectName: "paintSectionAlign"
+            text: qsTr("设置视角")
+            compact: true
+            cxStyle: CxButton.Style.Secondary
+            onClicked: if (root.viewport3d) root.viewport3d.alignPaintClippingToCamera()
+        }
+        CxButton {
+            objectName: "paintSectionReset"
+            text: qsTr("重置")
+            compact: true
+            cxStyle: CxButton.Style.Secondary
+            enabled: root.editorVm && root.editorVm.paintClippingPosition > 0
+            onClicked: if (root.editorVm) root.editorVm.resetPaintClippingPlane()
+        }
+    }
+
         Rectangle {
             anchors.top: parent.top
             anchors.topMargin: root.gizmoPanelTopOffset
@@ -141,36 +183,7 @@ Item {
                     }
                 }
 
-                // PAINT-ALT-WHEEL-CLIP: cross-section (clipping) plane slider
-                // (upstream ObjectClipper m_clp_ratio surfaced through the
-                // gizmo's ClippingPlaneWidget, 0 = off). While > 0 paint picks
-                // on the clipped side of the plane are rejected; Alt+wheel
-                // sweeps the same ratio in the viewport.
-                RowLayout {
-                    spacing: 6
-                    Layout.alignment: Qt.AlignHCenter
-                    Text { text: qsTr("截面:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
-                    CxSlider {
-                        from: 0; to: 100; stepSize: 1
-                        value: root.editorVm ? Math.round(root.editorVm.paintClippingPosition * 100) : 0
-                        implicitWidth: 90
-                        onMoved: if (root.editorVm) root.editorVm.paintClippingPosition = value / 100.0
-                    }
-                    Text {
-                        text: (root.editorVm ? root.editorVm.paintClippingPosition : 0).toFixed(2)
-                        color: Theme.textPrimary
-                        font.pixelSize: Theme.fontSizeXS
-                        font.family: Theme.fontMono
-                        Layout.preferredWidth: 32
-                    }
-                    CxButton {
-                        text: qsTr("重置")
-                        compact: true
-                        cxStyle: CxButton.Style.Secondary
-                        enabled: root.editorVm && root.editorVm.paintClippingPosition > 0
-                        onClicked: if (root.editorVm) root.editorVm.resetPaintClippingPlane()
-                    }
-                }
+                SectionControls {}
 
                 // Overhang-only filter (upstream m_paint_on_overhangs_only +
                 // m_highlight_by_angle_threshold_deg, GLGizmoPainterBase.hpp:
@@ -330,36 +343,7 @@ Item {
                     }
                 }
 
-                // PAINT-ALT-WHEEL-CLIP: cross-section (clipping) plane slider
-                // (upstream GLGizmoSeam "clipping_of_view" + "reset_direction"
-                // imgui slider, GLGizmoSeam.cpp:305-319). Shares the ViewModel
-                // paintClippingPosition with the support panel -- the plane is
-                // one shared ObjectClipper ratio across the painter gizmos.
-                RowLayout {
-                    spacing: 6
-                    Layout.alignment: Qt.AlignHCenter
-                    Text { text: qsTr("截面:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
-                    CxSlider {
-                        from: 0; to: 100; stepSize: 1
-                        value: root.editorVm ? Math.round(root.editorVm.paintClippingPosition * 100) : 0
-                        implicitWidth: 90
-                        onMoved: if (root.editorVm) root.editorVm.paintClippingPosition = value / 100.0
-                    }
-                    Text {
-                        text: (root.editorVm ? root.editorVm.paintClippingPosition : 0).toFixed(2)
-                        color: Theme.textPrimary
-                        font.pixelSize: Theme.fontSizeXS
-                        font.family: Theme.fontMono
-                        Layout.preferredWidth: 32
-                    }
-                    CxButton {
-                        text: qsTr("重置")
-                        compact: true
-                        cxStyle: CxButton.Style.Secondary
-                        enabled: root.editorVm && root.editorVm.paintClippingPosition > 0
-                        onClicked: if (root.editorVm) root.editorVm.resetPaintClippingPlane()
-                    }
-                }
+                SectionControls {}
 
                 // P11.B2.3（对齐上游 GLGizmoSeam.cpp:322）：缝线面板只提供
                 // Vertical 锁——拖动笔画锁定在按下点所在列。
@@ -619,37 +603,7 @@ Item {
                     }
                 }
 
-                // PAINT-ALT-WHEEL-CLIP: cross-section (clipping) plane slider
-                // (upstream GLGizmoMmuSegmentation "clipping_of_view" +
-                // "reset_direction" imgui slider, GLGizmoMmuSegmentation.cpp:
-                // 604-617). Shares the ViewModel paintClippingPosition with
-                // the other paint gizmos -- the plane is one shared
-                // ObjectClipper ratio across the painter gizmos.
-                RowLayout {
-                    spacing: 6
-                    Layout.alignment: Qt.AlignHCenter
-                    Text { text: qsTr("截面:"); color: Theme.textMuted; font.pixelSize: Theme.fontSizeXS }
-                    CxSlider {
-                        from: 0; to: 100; stepSize: 1
-                        value: root.editorVm ? Math.round(root.editorVm.paintClippingPosition * 100) : 0
-                        implicitWidth: 90
-                        onMoved: if (root.editorVm) root.editorVm.paintClippingPosition = value / 100.0
-                    }
-                    Text {
-                        text: (root.editorVm ? root.editorVm.paintClippingPosition : 0).toFixed(2)
-                        color: Theme.textPrimary
-                        font.pixelSize: Theme.fontSizeXS
-                        font.family: Theme.fontMono
-                        Layout.preferredWidth: 32
-                    }
-                    CxButton {
-                        text: qsTr("重置")
-                        compact: true
-                        cxStyle: CxButton.Style.Secondary
-                        enabled: root.editorVm && root.editorVm.paintClippingPosition > 0
-                        onClicked: if (root.editorVm) root.editorVm.resetPaintClippingPlane()
-                    }
-                }
+                SectionControls {}
 
                 // 清除分段按钮（对齐上游 reset triangle painting）
                 // X2: hand-drawn → CxButton.

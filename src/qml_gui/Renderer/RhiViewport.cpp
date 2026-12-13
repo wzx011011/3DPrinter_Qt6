@@ -56,6 +56,7 @@ static const QVector3D kGizmoAxes[3] = {
 RhiViewport::RhiViewport(QQuickItem *parent)
     : QQuickRhiItem(parent)
 {
+  connect(&m_paintSection, &OWzx::PaintSection::fillChanged, this, [this] { update(); });
   setAcceptedMouseButtons(Qt::AllButtons);
   setAcceptHoverEvents(true);
   setMirrorVertically(true);
@@ -156,6 +157,7 @@ void RhiViewport::setCanvasType(int value)
   m_cameraRigInitialized[size_t(oldSlot)] = true;
 
   m_canvasType = clamped;
+  schedulePaintRefresh();
   const int newSlot = qBound(0, m_canvasType, 2);
   if (m_cameraRigInitialized[size_t(newSlot)]) {
     m_camera = m_cameraRig[size_t(newSlot)];
@@ -214,6 +216,7 @@ void RhiViewport::setRenderStore(QObject *store)
         [this](quint64, quint64, quint64) {
           ++m_sceneGeneration;
           ++m_modelGeneration;
+          schedulePaintRefresh();
           update();
         });
     m_previewStoreConn = connect(
@@ -227,6 +230,7 @@ void RhiViewport::setRenderStore(QObject *store)
   ++m_modelGeneration;
   if (m_canvasType == CanvasPreview)
     fitPreviewCameraToData();
+  schedulePaintRefresh();
   emit renderStoreChanged();
   update();
 }
@@ -792,6 +796,7 @@ void RhiViewport::setSelectedSourceObjectIndex(int value)
   if (m_selectedSourceObjectIndex == value)
     return;
   m_selectedSourceObjectIndex = value;
+  schedulePaintRefresh();
   update();
 }
 
@@ -978,6 +983,8 @@ void RhiViewport::setGizmoMode(int value)
   if (m_gizmoMode == value)
     return;
   m_gizmoMode = value;
+  m_brushCursorHasHit = false;
+  schedulePaintRefresh();
   emit gizmoModeChanged();
   update();
 }
@@ -1102,6 +1109,69 @@ void RhiViewport::setPaintOverlayData(const QByteArray &data)
   m_paintOverlayData = data;
   ++m_paintOverlayGeneration;
   update();
+}
+
+void RhiViewport::setPaintClippingPosition(double position)
+{
+  const double ratio = qBound(0.0, position, 1.0);
+  if (qFuzzyCompare(m_paintClippingPosition, ratio))
+    return;
+  m_paintClippingPosition = ratio;
+  if (ratio > 0.0 && m_paintClipForward.isNull())
+    m_paintClipForward = m_camera.forwardVector();
+  schedulePaintRefresh();
+  update();
+}
+
+void RhiViewport::setPaintClipAnchor(const QVector4D &anchor)
+{
+  if (m_paintClipAnchor == anchor)
+    return;
+  m_paintClipAnchor = anchor;
+  schedulePaintRefresh();
+  update();
+}
+
+void RhiViewport::alignPaintClippingToCamera()
+{
+  m_paintClipForward = m_camera.forwardVector();
+  schedulePaintRefresh();
+  update();
+}
+
+void RhiViewport::setActivePaintInstanceIndex(int instance)
+{
+  if (instance == m_activePaintInstanceIndex)
+    return;
+  m_activePaintInstanceIndex = instance;
+  schedulePaintRefresh();
+  update();
+}
+
+bool RhiViewport::paintTargetActive() const
+{
+  return m_canvasType == CanvasView3D && m_selectedSourceObjectIndex >= 0
+      && m_activePaintInstanceIndex >= 0 && (m_gizmoMode == GizmoSupportPaint
+          || m_gizmoMode == GizmoSeamPaint || m_gizmoMode == GizmoMmuSegmentation);
+}
+
+void RhiViewport::schedulePaintRefresh()
+{
+  m_brushHoverPending = m_brushButtonState >= 0;
+  if (m_brushHoverPending || paintTargetActive() || m_paintSection.scene())
+    polish();
+}
+
+void RhiViewport::updatePolish()
+{
+  QQuickRhiItem::updatePolish();
+  m_paintSection.refresh(paintTargetActive() ? currentSceneSnapshot() : nullptr,
+                         m_selectedSourceObjectIndex, m_activePaintInstanceIndex,
+                         m_paintClippingPosition, m_paintClipAnchor, m_paintClipForward);
+  // Wait for both QML properties (ratio and anchor) before raycasting.
+  // A pointer event in the meantime already refreshed the hit.
+  if (m_brushHoverPending)
+    updateBrushCursorState({m_brushMouseScreenX, m_brushMouseScreenY}, m_brushButtonState);
 }
 
 void RhiViewport::setHollowMarkerData(const QByteArray &data)

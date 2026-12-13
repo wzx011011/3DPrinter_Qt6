@@ -1152,6 +1152,17 @@ void PrepareSceneDataTests::uploadRegistryRoutingFollowsCanvasAndPayload()
   QCOMPARE(sceneCamera & (P::kPreviewCanvasChannelMask & ~P::kSceneCanvasChannelMask),
            quint32(P::DirtyNone));
 
+  // Moving a paint section with a stationary camera only changes uniforms.
+  // It must neither drop the upload nor recompose meshes or the navigator.
+  for (int canvas : {P::kCanvasView3D, P::kCanvasAssembleView, P::kCanvasPreview})
+    QCOMPARE(P::uploadChannelsForCanvas(canvas, P::DirtyCameraUniform),
+             quint32(P::DirtyCameraUniform));
+
+  QCOMPARE(P::uploadChannelsForCanvas(P::kCanvasView3D, P::DirtyPaintSection),
+           quint32(P::DirtyPaintSection));
+  QCOMPARE(P::uploadChannelsForCanvas(P::kCanvasPreview, P::DirtyPaintSection),
+           quint32(P::DirtyNone));
+
   // The cut-plane feed: mesh/selection/Gpu payload re-anchors the plane.
   // A selection change also arms the navigator (gizmoCenter rides the camera
   // feed: kCameraFeedMask includes DirtySelection).

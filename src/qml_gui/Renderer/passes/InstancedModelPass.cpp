@@ -419,8 +419,8 @@ bool RhiViewportRenderer::prepareInstancedModelFrame(QRhiResourceUpdateBatch *up
   if (!updates || !rhi() || !instancedChunkPathActive())
     return false;
 
-  const OWzx::SceneSnapshot &snapshot = *m_sceneSnapshot;
-  syncChunkGpuCache(rhi(), updates, snapshot, m_chunkGpuCache);
+  const OWzx::SceneSnapshot &snapshot = m_paintScene ? *m_paintScene : *m_sceneSnapshot;
+  syncChunkGpuCache(rhi(), updates, *m_sceneSnapshot, m_chunkGpuCache);
   m_chunkCacheDirty = false;
 
   QVector<QMatrix4x4> worldMatrices;
@@ -1004,9 +1004,9 @@ void RhiViewportRenderer::renderInstancedGroundShadowMapPass(QRhiCommandBuffer *
     }
   }
 
-  const OWzx::SceneSnapshot &snapshot = *m_sceneSnapshot;
+  const OWzx::SceneSnapshot &snapshot = m_paintScene ? *m_paintScene : *m_sceneSnapshot;
   if (updates)
-    syncChunkGpuCache(rhi(), updates, snapshot, m_chunkGpuCache);
+    syncChunkGpuCache(rhi(), updates, *m_sceneSnapshot, m_chunkGpuCache);
 
   QVector<QMatrix4x4> worldMatrices;
   computeAssembleTransforms(snapshot,

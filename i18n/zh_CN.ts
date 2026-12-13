@@ -11145,7 +11145,7 @@ This permanently removes the plugin folder.</source>
 <context>
     <name>PreparePaintPanels</name>
     <message>
-        <location filename="../src/qml_gui/panels/prepare/PreparePaintPanels.qml" line="+30" />
+        <location filename="../src/qml_gui/panels/prepare/PreparePaintPanels.qml" line="+72" />
         <source>支撑绘制</source>
         <translation>支撑绘制</translation>
     </message>
@@ -11171,48 +11171,49 @@ This permanently removes the plugin folder.</source>
     </message>
     <message>
         <location line="+24" />
-        <location line="+403" />
+        <location line="+345" />
         <source>笔刷</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="-403" />
+        <location line="-345" />
         <source>智能填充</source>
         <translation type="unfinished" />
     </message>
     <message>
         <location line="+0" />
-        <location line="+403" />
+        <location line="+345" />
         <source>缝隙填充</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="-384" />
+        <location line="-326" />
         <source>填充角度:</source>
         <translation type="unfinished" />
     </message>
     <message>
         <location line="+25" />
-        <location line="+461" />
+        <location line="+403" />
         <source>缝隙面积:</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="-437" />
-        <location line="+189" />
-        <location line="+290" />
+        <location line="-555" />
         <source>截面:</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="-464" />
-        <location line="+189" />
-        <location line="+290" />
+        <location line="+22" />
+        <source>设置视角</source>
+        <translation>设置视角</translation>
+    </message>
+    <message>
+        <location line="+7" />
         <source>重置</source>
         <translation>重置</translation>
     </message>
     <message>
-        <location line="-463" />
+        <location line="+149" />
         <source>仅悬垂面</source>
         <translation type="unfinished" />
     </message>
@@ -11239,12 +11240,12 @@ This permanently removes the plugin folder.</source>
     </message>
     <message>
         <location line="+16" />
-        <location line="+130" />
+        <location line="+101" />
         <source>清除全部</source>
         <translation>清除全部</translation>
     </message>
     <message>
-        <location line="-124" />
+        <location line="-95" />
         <source>清除全部绘制数据</source>
         <translation type="unfinished" />
     </message>
@@ -11274,7 +11275,7 @@ This permanently removes the plugin folder.</source>
         <translation>阻止缝线</translation>
     </message>
     <message>
-        <location line="+69" />
+        <location line="+40" />
         <location line="+243" />
         <source>垂直</source>
         <translation type="unfinished" />
@@ -11335,7 +11336,7 @@ This permanently removes the plugin folder.</source>
         <translation type="unfinished" />
     </message>
     <message>
-        <location line="+42" />
+        <location line="+12" />
         <source>清除分段</source>
         <translation>清除分段</translation>
     </message>

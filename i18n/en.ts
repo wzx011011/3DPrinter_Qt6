@@ -6959,6 +6959,14 @@ Please import a model from the top menu</translation>
     </message>
 </context>
 <context>
+    <name>PreparePaintPanels</name>
+    <message>
+        <location filename="../src/qml_gui/panels/prepare/PreparePaintPanels.qml" line="40"/>
+        <source>设置视角</source>
+        <translation>Set viewing angle</translation>
+    </message>
+</context>
+<context>
     <name>PresetListModel</name>
     <message>
         <location filename="../src/qml_gui/Models/PresetListModel.cpp" line="9"/>

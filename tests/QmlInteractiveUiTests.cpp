@@ -27,6 +27,7 @@
 // committed baseline files.
 
 #include <QtTest>
+#include <QtTest/qtestwheel.h>
 #include <QColor>
 #include <QCoreApplication>
 #include <QDir>
@@ -38,6 +39,8 @@
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
+#include <rhi/qshader.h>
 #include <QSettings>
 #include <QStyleHints>
 #include <QTemporaryDir>
@@ -57,6 +60,7 @@
 #include <memory>
 
 #include "core/debug/CrashHandlerWin.h"
+#include "core/rendering/SceneRenderStore.h"
 #include "core/model/ConfigOptionFilterProxy.h"
 #include "qml_gui/BackendContext.h"
 #include "core/viewmodels/ConfigViewModel.h"
@@ -341,6 +345,8 @@ private slots:
   // Connections lands in editorVm (hover kind/position update, two-click
   // readout), measureHoverLeft clears, zero QML errors.
   void measureViewportSignalChainRealWindow();
+  // OWZX_UI_NATIVE_METAL=1 adds Cocoa/Metal pixel assertions to this flow.
+  void paintClippingViewport();
 
 private:
   QQuickWindow *loadMainWindow();
@@ -5051,8 +5057,14 @@ void QmlInteractiveUiTests::cutByContourPanelGatingAndReset()
 
 int main(int argc, char *argv[])
 {
-  qputenv("QT_QPA_PLATFORM", "offscreen");
-  qputenv("QT_QUICK_BACKEND", "software");
+  if (qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1) {
+    qputenv("QT_QPA_PLATFORM", "cocoa");
+    qunsetenv("QT_QUICK_BACKEND");
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Metal);
+  } else {
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    qputenv("QT_QUICK_BACKEND", "software");
+  }
   qputenv("QT_SCALE_FACTOR", "1");
   if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM_PLUGIN_PATH"))
     qputenv("QT_QPA_PLATFORM_PLUGIN_PATH", OWZX_QT_PLATFORM_PLUGIN_DIR);
@@ -7359,6 +7371,257 @@ void QmlInteractiveUiTests::measureViewportSignalChainRealWindow()
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
   releaseMainWindow(window);
+}
+
+namespace {
+// Sample an interior patch in window coordinates, independent of Retina scale,
+// MSAA at the silhouette and the exact lighting model.
+QColor patchColor(const QImage &frame, QPoint point)
+{
+  const QPoint center = point * frame.devicePixelRatio();
+  const QRect patch(center - QPoint(2, 2), QSize(5, 5));
+  if (!frame.rect().contains(patch))
+    return {};
+  int red = 0, green = 0, blue = 0;
+  for (int y = patch.top(); y <= patch.bottom(); ++y) {
+    for (int x = patch.left(); x <= patch.right(); ++x) {
+      const QColor color = frame.pixelColor(x, y);
+      red += color.red();
+      green += color.green();
+      blue += color.blue();
+    }
+  }
+  return QColor(red / 25, green / 25, blue / 25);
+}
+
+bool samePatch(const QColor &a, const QColor &b)
+{
+  return a.isValid() && b.isValid() && qAbs(a.red() - b.red()) < 8
+      && qAbs(a.green() - b.green()) < 8 && qAbs(a.blue() - b.blue()) < 8;
+}
+} // namespace
+
+void QmlInteractiveUiTests::paintClippingViewport()
+{
+  // Exercise both shader bundles, including on the software scene graph.
+  for (const auto *name : {"rhi_viewport.vert", "model_p3.frag", "model_instanced.frag"}) {
+    QFile file(QStringLiteral(":/rhi_viewport/shaders/%1.qsb").arg(name));
+    QVERIFY2(file.open(QIODevice::ReadOnly), name);
+    QVERIFY2(QShader::fromSerialized(file.readAll()).isValid(), name);
+  }
+
+  QmlScriptErrorCapture scriptErrors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  const bool native = qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1;
+  if (native) {
+    QCOMPARE(QGuiApplication::platformName(), QStringLiteral("cocoa"));
+    QVERIFY(window->isExposed());
+    QCOMPARE(window->rendererInterface()->graphicsApi(), QSGRendererInterface::Metal);
+  }
+  auto *editor = qobject_cast<EditorViewModel *>(
+      backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor);
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+  QCoreApplication::processEvents();
+
+  // Offset the two cubes so one ray sees both and another only the near
+  // cube. The second instance also forces a non-zero plate shift.
+  QVERIFY(editor->projectService_ && editor->sceneRenderStore());
+  auto &project = *editor->projectService_;
+  QVERIFY(editor->addPrimitiveToPlate(0));
+  QVERIFY(project.addVolume(0, 0));
+  QCOMPARE(project.addObjectInstance(0), 1);
+  QVERIFY(project.setVolumePosition(0, 0, 0.f, 0.f, 0.f));
+  QVERIFY(project.setVolumePosition(0, 1, 8.f, 40.f, -4.f));
+  // An unpainted sibling occludes the target from above unless isolated.
+  QVERIFY(project.setInstancePosition(0, 0, 150.f, 30.f, -100.f));
+  QVERIFY(project.setInstancePosition(0, 1, 150.f, -12.f, -100.f));
+  editor->rebuildAndNotify();
+  editor->selectInstanceBySource(0, 1);
+  const auto snapshot = editor->sceneRenderStore()->sceneSnapshot();
+  QVERIFY(snapshot && snapshot->plateShift.y() > 0.f);
+  const auto origin = project.instancePosition(0, 1) + snapshot->plateShift;
+  // Force replacement before the first job can deliver its result. The
+  // winning plane cuts only the translated upper part, 40 mm above origin.
+  OWzx::PaintSection cutter;
+  QSignalSpy filled(&cutter, &OWzx::PaintSection::fillChanged);
+  const QVector4D anchor(origin, 50.f);
+  cutter.refresh(snapshot, 0, 1, .5, anchor, {0, -1, 0});
+  const auto isolated = cutter.scene();
+  QVERIFY(isolated);
+  QCOMPARE(isolated->batches.size(), 2);
+  for (const auto &batch : isolated->batches)
+    QCOMPARE(batch.instanceIndex, 1);
+  cutter.refresh(snapshot, 0, 1, .1, anchor, {0, -1, 0});
+  QCOMPARE(cutter.scene(), isolated);
+  QTRY_VERIFY(cutter.fill());
+  QCOMPARE(filled.size(), 1);
+  for (const auto &vertex : *cutter.fill()) {
+    QVERIFY(qAbs(vertex.y - origin.y() - 40.001f) < .0001f);
+    QVERIFY(qAbs(vertex.x - origin.x() - 8.f) <= 10.001f);
+    QVERIFY(qAbs(vertex.z - origin.z() + 4.f) <= 10.001f);
+  }
+  cutter.refresh(snapshot, 0, 0, 0., {}, {});
+  QVERIFY(!cutter.fill());
+  QCOMPARE(cutter.scene()->batches.first().instanceIndex, 0);
+  cutter.refresh({}, -1, -1, 0., {}, {});
+  QVERIFY(!cutter.scene());
+  const auto lower = project.instanceWorldBoundingBox(0, 1, 0);
+  const auto upper = project.instanceWorldBoundingBox(0, 1, 1);
+  const float lowerY = lower.value("maxY").toFloat() + snapshot->plateShift.y();
+  const float upperY = upper.value("maxY").toFloat() + snapshot->plateShift.y();
+
+  auto *view = window->findChild<RhiViewport *>();
+  QVERIFY(view);
+  QTRY_VERIFY(view->isVisible() && view->width() > 200);
+  QCOMPARE(view->canvasType(), int(RhiViewport::CanvasView3D));
+  view->setGizmoMode(RhiViewport::GizmoSupportPaint);
+  editor->setSupportPaintCursorType(1);
+  editor->setSupportPaintCursorRadius(3.f);
+  editor->setSupportPaintToolType(0);
+  editor->setSupportPaintTool(1);
+  editor->resetPaintClippingPlane();
+  QTRY_COMPARE(view->selectedSourceObjectIndex(), 0);
+  QTRY_COMPARE(view->activePaintInstanceIndex(), 1);
+  QTRY_COMPARE(view->brushCursorType(), 1);
+  QTRY_COMPARE(view->brushRadius(), 3.f);
+  QTRY_COMPARE(editor->activePaintKind(), 0);
+  QCoreApplication::processEvents();
+  view->setOrthographicCamera(true);
+  view->selectView(QStringLiteral("top"));
+  view->requestFitView(origin.x() - 20.f, origin.y() + 32.f, origin.z() - 12.f, 44.f);
+  const auto screen = [&](float x, float y, float z) {
+    const auto local = view->projectWorldToScreen(origin.x() + x, y, origin.z() + z);
+    return view->mapToScene(local).toPoint();
+  };
+  const QPoint target = screen(4.f, lowerY, -2.f);
+  const QPoint edge = screen(15.f, lowerY, -3.f);
+  const QPoint park = screen(-38.f, lowerY, 10.f);
+  const auto control = [&](const char *name) -> QQuickItem * {
+    for (auto *item : window->findChildren<QQuickItem *>(QString::fromLatin1(name)))
+      if (item->isVisible())
+        return item;
+    return nullptr;
+  };
+  QSignalSpy stroke(view, &RhiViewport::paintPickRequested);
+  QSignalSpy picks(view, &RhiViewport::objectPickedSource);
+  const auto frame = [&](const QString &name) {
+    QTest::mouseMove(window, park);
+    if (!native)
+      return QImage();
+    const auto shot = grabRenderedFrame(window, name + ".png");
+    qInfo() << name << shot.size() << "target" << patchColor(shot, target)
+            << "edge" << patchColor(shot, edge);
+    return shot;
+  };
+  const auto initial = frame("paint-initial");
+  QTest::mouseMove(window, target);
+  QTRY_COMPARE(view->paintHoverPoint().w(), 1.f);
+  QVERIFY(qAbs(view->paintHoverPoint().y() - upperY) < 0.01f);
+  QTest::mouseClick(window, Qt::RightButton, {}, target);
+  QCOMPARE(stroke.size(), 1);
+  QCOMPARE(view->brushButtonState(), 0);
+  QVERIFY(project.hasPaintOnModelVolume(0, 1, PaintKind::Support));
+  QVERIFY(!project.hasPaintOnModelVolume(0, 0, PaintKind::Support));
+  const auto upperPaint = project.capturePaintSnapshot(0, 1, int(PaintKind::Support));
+  const auto paintedUpper = frame("paint-upper");
+
+  // Alt+wheel and slider edits must refresh the parked brush and both
+  // uniform blocks without regenerating or changing painted geometry.
+  QSignalSpy geometry(editor, &EditorViewModel::paintDataChanged);
+  QTest::mouseMove(window, target);
+  QTest::wheelEvent(window, target, QPoint(0, 120), {}, Qt::AltModifier);
+  QCOMPARE(editor->paintClippingPosition(), 0.01);
+  QCOMPARE(view->paintClipAnchor().toVector3D(), origin);
+  editor->setPaintClippingPosition(0.23);
+  QTRY_VERIFY(qAbs(view->paintHoverPoint().y() - lowerY) < 0.01f);
+  QTest::wheelEvent(window, target, QPoint(0, -120), {}, Qt::AltModifier);
+  QCOMPARE(editor->paintClippingPosition(), 0.22);
+  QCOMPARE(view->paintClippingPosition(), 0.22);
+  QCOMPARE(geometry.size(), 0);
+  const auto clipped = frame("paint-clipped");
+  QTest::mouseMove(window, edge);
+  QCOMPARE(view->paintHoverPoint(), QVector4D());
+  QTest::mouseMove(window, target);
+  QTRY_COMPARE(view->paintHoverPoint().w(), 1.f);
+  QVERIFY(qAbs(view->paintHoverPoint().y() - lowerY) < 0.01f);
+  QTest::mouseClick(window, Qt::LeftButton, {}, target);
+  QCOMPARE(stroke.size(), 2);
+  QVERIFY(project.hasPaintOnModelVolume(0, 0, PaintKind::Support));
+  QCOMPARE(project.capturePaintSnapshot(0, 1, int(PaintKind::Support)), upperPaint);
+  const auto paintedLower = frame("paint-lower");
+  QCOMPARE(picks.size(), 0);
+  QCOMPARE(editor->selectedInstanceKeys(), QStringList{"0:1"});
+
+  const auto lowerPaint = project.capturePaintSnapshot(0, 0, int(PaintKind::Support));
+  editor->setPaintClippingPosition(0.5);
+  const auto section = frame("paint-section");
+  QTest::mouseMove(window, target);
+  QCOMPARE(view->paintHoverPoint(), QVector4D());
+  QTest::mouseClick(window, Qt::RightButton, {}, target);
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::Support)), lowerPaint);
+  editor->setPaintClippingPosition(1.);
+  QTest::wheelEvent(window, target, QPoint(0, 120), {}, Qt::AltModifier);
+  QCOMPARE(editor->paintClippingPosition(), 1.);
+  const auto empty = frame("paint-empty");
+  QVERIFY(clickItemCenter(window, control("paintSectionReset")));
+  QCOMPARE(editor->paintClippingPosition(), 0.);
+  QCOMPARE(view->paintClipAnchor(), QVector4D());
+  const auto reset = frame("paint-reset");
+  if (native) {
+    QVERIFY(samePatch(patchColor(section, target), QColor(64, 64, 64)));
+    QVERIFY(!samePatch(patchColor(section, target), patchColor(empty, target)));
+    QVERIFY(samePatch(patchColor(section, edge), patchColor(empty, edge)));
+    const QColor red = patchColor(paintedUpper, target);
+    const QColor green = patchColor(paintedLower, target);
+    QVERIFY(red.red() > red.green() + 40 && red.red() > red.blue() + 40);
+    QVERIFY(green.green() > green.red() + 40 && green.green() > green.blue() + 40);
+    QVERIFY(!samePatch(red, patchColor(initial, target)));
+    QVERIFY(samePatch(patchColor(initial, target), patchColor(clipped, target)));
+    QVERIFY(!samePatch(patchColor(initial, edge), patchColor(clipped, edge)));
+    QVERIFY(samePatch(patchColor(empty, edge), patchColor(clipped, edge)));
+    QVERIFY(!samePatch(patchColor(empty, target), patchColor(clipped, target)));
+    QVERIFY(samePatch(patchColor(reset, target), red));
+    QVERIFY(samePatch(patchColor(reset, edge), patchColor(initial, edge)));
+  }
+
+  // GLCanvas3D::set_section_view_ratio keeps the first aim across orbits.
+  editor->setPaintClippingPosition(0.22);
+  view->selectView(QStringLiteral("front"));
+  const QPoint high = screen(8.f, upperY - 11.f, 0.f);
+  const QPoint low = screen(3.f, lowerY - 8.f, 0.f);
+  QTest::mouseMove(window, low);
+  QTRY_COMPARE(view->paintHoverPoint().w(), 1.f);
+  QTest::mouseMove(window, high);
+  QCOMPARE(view->paintHoverPoint(), QVector4D());
+  const auto front = frame("paint-front");
+  QVERIFY(clickItemCenter(window, control("paintSectionAlign")));
+  QCOMPARE(editor->paintClippingPosition(), 0.22);
+  QTest::mouseMove(window, high);
+  QTRY_COMPARE(view->paintHoverPoint().w(), 1.f);
+  const auto aligned = frame("paint-aligned");
+  if (native) {
+    QVERIFY(!samePatch(patchColor(front, high), patchColor(aligned, high)));
+    QVERIFY(samePatch(patchColor(front, low), patchColor(aligned, low)));
+  }
+
+  for (auto mode : {RhiViewport::GizmoSupportPaint, RhiViewport::GizmoSeamPaint,
+                    RhiViewport::GizmoMmuSegmentation}) {
+    view->setGizmoMode(mode);
+    QCoreApplication::processEvents();
+    QVERIFY(clickItemCenter(window, control("paintSectionSlider")));
+    QVERIFY(qAbs(editor->paintClippingPosition() - 0.5) < 0.03);
+    QVERIFY(clickItemCenter(window, control("paintSectionReset")));
+    QCOMPARE(view->paintClippingPosition(), 0.);
+  }
+  QCOMPARE(picks.size(), 0);
+  QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join("\n")));
+  view->setGizmoMode(RhiViewport::GizmoMove);
+  backend_->topbarNewProject();
 }
 
 #include "QmlInteractiveUiTests.moc"

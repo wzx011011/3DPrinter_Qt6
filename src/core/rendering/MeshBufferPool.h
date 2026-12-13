@@ -13,6 +13,7 @@
 #include <vector>
 
 class PickingRaycaster;
+struct indexed_triangle_set;
 
 namespace OWzx
 {
@@ -29,7 +30,7 @@ struct MeshChunk final
 {
   quint64 chunkId = 0;
   quint64 volumeId = 0;
-  const void *meshSourcePtr = nullptr;
+  std::shared_ptr<const indexed_triangle_set> sourceMesh;
   std::array<double, 16> volMatrix{};
   bool localLeftHanded = false;
   bool watertight = false;
@@ -60,7 +61,7 @@ struct MeshChunk final
   // monotonic chunkId.
   static std::shared_ptr<const MeshChunk> create(
       quint64 volumeId,
-      const void *meshSourcePtr,
+      std::shared_ptr<const indexed_triangle_set> sourceMesh,
       const std::array<double, 16> &volMatrix,
       bool localLeftHanded,
       std::vector<float> positions,
@@ -89,7 +90,7 @@ public:
 
   std::shared_ptr<const MeshChunk> findReusable(
       quint64 volumeId,
-      const void *meshSourcePtr,
+      const indexed_triangle_set *meshSourcePtr,
       const std::array<double, 16> &volMatrix) const;
 
   void store(const std::shared_ptr<const MeshChunk> &chunk);

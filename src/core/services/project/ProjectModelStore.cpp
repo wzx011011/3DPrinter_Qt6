@@ -1570,14 +1570,13 @@ std::shared_ptr<OWzx::SceneSnapshot> ProjectService::buildSceneSnapshot() const
               continue;
             }
             const quint64 volId = quint64(vol->id().id);
-            const void *meshPtr = vol->mesh_ptr().get();
             const Slic3r::Transform3d &volMat = vol->get_transformation().get_matrix();
             std::array<double, 16> volMatArr{};
             const double *matData = volMat.matrix().data();
             for (size_t k = 0; k < 16; ++k)
               volMatArr[k] = matData[k];
 
-            chunk = m_meshBufferPool.findReusable(volId, meshPtr, volMatArr);
+            chunk = m_meshBufferPool.findReusable(volId, &its, volMatArr);
             if (!chunk)
             {
               const int vcount = int(its.vertices.size());
@@ -1642,7 +1641,7 @@ std::shared_ptr<OWzx::SceneSnapshot> ProjectService::buildSceneSnapshot() const
                     (vol->mesh().stats().open_edges == 0
                      && vol->mesh().stats().volume > 0.0f);
                 chunk = OWzx::MeshChunk::create(
-                    volId, meshPtr, volMatArr, localLeftHanded,
+                    volId, std::shared_ptr<const indexed_triangle_set>(vol->mesh_ptr(), &its), volMatArr, localLeftHanded,
                     std::move(positions), std::move(indices), localBounds,
                     watertight);
                 m_meshBufferPool.store(chunk);

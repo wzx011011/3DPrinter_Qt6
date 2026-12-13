@@ -171,9 +171,6 @@ double EditorViewModel::paintClippingPosition() const
 
 void EditorViewModel::setPaintClippingPosition(double pos)
 {
-  // PAINT-ALT-WHEEL-CLIP (upstream ObjectClipper::set_position_by_ratio,
-  // GLGizmosCommon.cpp:354 -- the callers clamp the ratio; the setter keeps
-  // the property in [0, 1] so QML cannot push it out of range). 0 = off.
   const double clamped = qBound(0.0, pos, 1.0);
   if (qFuzzyCompare(m_paintClippingPosition, clamped))
     return;
@@ -181,14 +178,11 @@ void EditorViewModel::setPaintClippingPosition(double pos)
   m_paintClippingPosition = clamped;
   if (activationChanged)
     refreshPaintClipAnchor();
-  // S1: paint/flatten plane rides the paintDataChanged carrier.
-  emitPaintClusterChanged();
+  emit paintClippingPositionChanged();
 }
 
 void EditorViewModel::resetPaintClippingPlane()
 {
-  // Upstream ResetClippingPlane turns the section plane off
-  // (GLGizmoPainterBase.cpp:643-646); the Qt6 port models "off" as ratio 0.
   setPaintClippingPosition(0.0);
 }
 
@@ -1079,7 +1073,7 @@ void EditorViewModel::simplifyPreviewStart()
   m_simplifyPreviewCancelFlag = cancel;
   const auto volMatrix = projectService_->volumeLocalMatrix(objectIndex, volumeIndex);
   (void)QtConcurrent::run(
-      [source, wantedCount, maxError, cancel, volMatrix, volumeId, sourcePtr]()
+      [source, wantedCount, maxError, cancel, volMatrix, volumeId]()
           -> std::tuple<int, std::shared_ptr<const indexed_triangle_set>, std::shared_ptr<const OWzx::MeshChunk>> {
         try
         {
@@ -1103,7 +1097,7 @@ void EditorViewModel::simplifyPreviewStart()
           }
           std::vector<quint32> indices; indices.reserve(mesh->indices.size() * 3);
           for (const auto &f : mesh->indices) { indices.push_back(quint32(f(0))); indices.push_back(quint32(f(1))); indices.push_back(quint32(f(2))); }
-          auto chunk = OWzx::MeshChunk::create(volumeId, sourcePtr, volMatrix, false, std::move(positions), std::move(indices), bounds, false);
+          auto chunk = OWzx::MeshChunk::create(volumeId, mesh, volMatrix, false, std::move(positions), std::move(indices), bounds, false);
           return {int(mesh->indices.size()), mesh, chunk};
         }
         catch (const std::exception &)

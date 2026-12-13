@@ -7080,6 +7080,14 @@ Veuillez importer un modèle depuis le menu supérieur</translation>
     </message>
 </context>
 <context>
+    <name>PreparePaintPanels</name>
+    <message>
+        <location filename="../src/qml_gui/panels/prepare/PreparePaintPanels.qml" line="40"/>
+        <source>设置视角</source>
+        <translation>Définir l’angle de vue</translation>
+    </message>
+</context>
+<context>
     <name>PresetDiffDialog</name>
     <message>
         <location filename="../src/qml_gui/dialogs/PresetDiffDialog.qml" line="33"/>

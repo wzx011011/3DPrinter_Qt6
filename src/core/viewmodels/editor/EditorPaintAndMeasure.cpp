@@ -951,7 +951,8 @@ QByteArray EditorViewModel::paintOverlayData() const
 
   const int selectedObj = selectedSourceObjectIndex();
   QList<int> targetObjects;
-  if (mmuPersistentMode) {
+  // InstancesHider isolates the active target in all three painters.
+  if (m_activePaintKind < 0) {
     const int objCount = projectService_->modelCount();
     targetObjects.reserve(objCount);
     for (int i = 0; i < objCount; ++i)

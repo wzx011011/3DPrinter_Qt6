@@ -795,7 +795,7 @@ const S1NotifyExpectation kS1NotifyExpectations[] = {
     {"mmuBucketEdgeDetection", "paintDataChanged"},
     {"mmuSelectedExtruder", "paintDataChanged"},
     {"paintHeightRange", "paintDataChanged"},
-    {"paintClippingPosition", "paintDataChanged"},
+    {"paintClippingPosition", "paintClippingPositionChanged"},
     {"paintLockAxis", "paintDataChanged"},
     {"flattenHoverData", "paintDataChanged"},
     {"flattenFaceCount", "paintDataChanged"},

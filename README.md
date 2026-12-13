@@ -116,6 +116,17 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure -E '^Visual
 
 像素截图基线在 Windows 采集。macOS 上的 QML 冒烟与交互用例仍通过 CTest 运行，原生性能测试命令见 [构建规范](.codex/rules/build-rules.md#macos-apple-silicon-development-verification)。
 
+在已登录的 macOS 图形桌面上，可单独运行涂装截面的 Cocoa + Metal 验收。用例会打开主窗口，检查实际图形后端、活动实例、截面像素、悬停命中和落笔结果。省略 `OWZX_UI_SHOTS_DIR` 可关闭帧存档。
+
+```sh
+OWZX_UI_NATIVE_METAL=1 OWZX_UI_SHOTS_DIR="$PWD/build/paint-frames" \
+  ./build/QmlInteractiveUiTests paintClippingViewport
+```
+
+验收区域为准备页视口中的活动实例和上方的涂装面板。`PreparePaintPanels.qml` 共用支撑、接缝和多耗材的截面控件。`RhiViewport` 按上游 `GLCanvas3D.cpp` 的规则保持首次裁剪方向，点击「设置视角」才重新对齐。`PaintSection` 和 `OverlayPass` 对照 `GLGizmosCommon.cpp` 与 `MeshUtils.cpp` 隔离实例并填充截面。`EditorPaintAndMeasure.cpp` 按 `GLGizmoPainterBase.cpp` 的规则处理拾取和落笔。
+
+同一屏幕位置在 `paint-upper.png` 显示红色阻止区，裁掉上层并落笔后在 `paint-lower.png` 显示绿色强制区，切入实体后在 `paint-section.png` 显示不可涂装的灰色截面。重置后应恢复上层颜色。该用例检查局部像素和模型写入，Windows 整帧基线由 `VisualRegressionTests` 单独验证。
+
 ---
 
 ## Source-Truth Migration · 源码真值迁移

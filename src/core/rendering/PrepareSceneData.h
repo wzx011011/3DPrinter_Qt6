@@ -186,8 +186,8 @@ public:
   //    GPU upload channel is pending. Set by the renderer's synchronize()
   //    mirror writes / initialize() seeding, consumed ONLY through
   //    uploadChannelsForCanvas() by the single render() rule.
-  // DirtyCameraUniform is a derived bit (never stored): routing projects the
-  // camera feed payload onto it so both canvases share one camera channel.
+  // Camera motion feeds both the uniform and the navigator. Changes confined
+  // to shader parameters (e.g. paint clipping) arm the uniform directly.
   enum DirtyFlag : quint32
   {
     DirtyNone = 0,
@@ -200,6 +200,7 @@ public:
     DirtySelection = 1u << 5,
     DirtyCamera = 1u << 6,
     // renderer channel bits (S2 registry)
+    DirtyPaintSection = 1u << 7,
     DirtySceneBuffers = 1u << 8,        // bed/model/highlight/assembly composite
     DirtyGizmoBuffer = 1u << 9,         // shared gizmo + selection-center + sidebar hints
     DirtyCutPlane = 1u << 10,
@@ -222,7 +223,7 @@ public:
                                         // VB + the batch tint UBOs)
     DirtyPreviewCap = 1u << 26,         // Q3 seam arms this (was a boolean latch)
     DirtyNavigator = 1u << 27,
-    DirtyCameraUniform = 1u << 28,      // derived from kCameraFeedMask by routing
+    DirtyCameraUniform = 1u << 28,      // direct shader edits or kCameraFeedMask
     DirtyBedBuffers = 1u << 29,         // PREVIEW-BED: bed vertex upload on the
                                         // preview canvas (derived from the
                                         // DirtyBed/DirtyPlate payload by routing)
@@ -249,16 +250,16 @@ public:
   static constexpr quint32 kCutPlaneFeedMask = DirtyMesh | DirtySelection | DirtyGpu;
   // Payload bits whose change re-anchors the bed-texture quad on the bed rect.
   static constexpr quint32 kBedTextureFeedMask = DirtyBed | DirtyGpu;
-  // Every stored channel bit (DirtyCameraUniform is derived, never stored).
+  // Every stored channel bit.
   static constexpr quint32 kRendererChannelMask =
       DirtySceneBuffers | DirtyGizmoBuffer | DirtyCutPlane | DirtyWipeTower
-      | DirtyPaintOverlay | DirtyBrushCursor | DirtyHollowMarker
+      | DirtyPaintSection | DirtyPaintOverlay | DirtyBrushCursor | DirtyHollowMarker
       | DirtyAdvancedCutMarker | DirtyMeasureOverlay | DirtyFlattenHover
       | DirtySequentialClearance | DirtyPlateIconAtlas | DirtyPlateIconQuads
       | DirtyBedTexture | DirtyBedModel | DirtyBedTypeParts
       | DirtyPreviewSegment | DirtyToolMarker
       | DirtyPreviewCap | DirtyNavigator | DirtyBedBuffers | DirtyBrimEarsMarker
-      | DirtyCutContourOverlay;
+      | DirtyCutContourOverlay | DirtyCameraUniform;
   // Channels routable per canvas family. Canvas values mirror
   // RhiViewport::CanvasType (equality is locked by static_assert in
   // RhiViewport.h — PrepareSceneData cannot include that header).
@@ -267,14 +268,14 @@ public:
   static constexpr int kCanvasAssembleView = 2;
   static constexpr quint32 kSceneCanvasChannelMask =
       DirtySceneBuffers | DirtyGizmoBuffer | DirtyCutPlane | DirtyWipeTower
-      | DirtyPaintOverlay | DirtyBrushCursor | DirtyHollowMarker
+      | DirtyPaintSection | DirtyPaintOverlay | DirtyBrushCursor | DirtyHollowMarker
       | DirtyAdvancedCutMarker | DirtyMeasureOverlay | DirtyFlattenHover
       | DirtySequentialClearance | DirtyPlateIconAtlas | DirtyPlateIconQuads
       | DirtyBedTexture | DirtyBedModel | DirtyBedTypeParts | DirtyNavigator
-      | DirtyBrimEarsMarker | DirtyCutContourOverlay;
+      | DirtyBrimEarsMarker | DirtyCutContourOverlay | DirtyCameraUniform;
   static constexpr quint32 kPreviewCanvasChannelMask =
       DirtyPreviewSegment | DirtyToolMarker
-      | DirtyPreviewCap | DirtyNavigator | DirtyBedBuffers
+      | DirtyPreviewCap | DirtyNavigator | DirtyBedBuffers | DirtyCameraUniform
       | DirtyBedTexture | DirtyBedModel | DirtyBedTypeParts;
 
   static_assert((kRendererChannelMask & kScenePayloadMask) == 0,

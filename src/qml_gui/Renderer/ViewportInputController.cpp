@@ -959,14 +959,18 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
     event->accept();
     return;
   }
+  // GLGizmoPainterBase::on_mouse consumes both ends of the stroke. Its
+  // press did not run object picking, so a generic release would deselect
+  // the active instance as though the press hit empty space.
+  if ((event->button() == Qt::LeftButton && m_paintButton == 1)
+      || (event->button() == Qt::RightButton && m_paintButton == 2)) {
+    m_paintButton = 0;
+    m_dragButton = Qt::NoButton;
+    updateBrushCursorState(event->position(), 0);
+    event->accept();
+    return;
+  }
   if (event->button() == Qt::RightButton) {
-    // P11: a right-button paint stroke ends here; it suppresses the context
-    // menu (m_contextPressActive was cleared at press) and clears the
-    // stroke button so hover painting does not inherit it.
-    if (m_paintButton == 2) {
-      m_paintButton = 0;
-      m_dragButton = Qt::NoButton;
-    }
     // CAM-PARITY: a right stroke that panned latches m_contextDragExceeded
     // (4px threshold) so the popup stays closed -- the upstream
     // ignore_right_up behavior after a camera move (GLCanvas3D.cpp:4641).
@@ -1125,11 +1129,6 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
   m_paintButton = 0;
   m_pressPickedSourceObjectIndex = -1;
   m_pressPickedVolumeIndex = -1;
-  // Phase 121 (PAINT-03): release returns the brush cursor to hover (black).
-  if (m_gizmoMode == GizmoSupportPaint ||
-      m_gizmoMode == GizmoSeamPaint ||
-      m_gizmoMode == GizmoMmuSegmentation)
-    updateBrushCursorState(event->position(), 0 /*hover*/);
   event->accept();
 }
 
@@ -1150,7 +1149,10 @@ void RhiViewport::mouseUngrabEvent()
     emit gizmoDragEnd();
   }
   m_dragButton = Qt::NoButton;
-  m_paintButton = 0;
+  if (m_paintButton != 0) {
+    m_paintButton = 0;
+    updateBrushCursorState({}, -1);
+  }
   m_navigatorPressActive = false;
   m_contextPressActive = false;
   m_contextToolCapturedAtPress = false;
@@ -1305,10 +1307,10 @@ void RhiViewport::wheelEvent(QWheelEvent *event)
       const double next = (delta < 0.f)
           ? m_paintClippingPosition - 0.01
           : m_paintClippingPosition + 0.01;
-      m_paintClippingPosition = qBound(0.0, next, 1.0);
+      setPaintClippingPosition(next);
       emit paintClippingTuned(m_paintClippingPosition);
       event->accept();
-      updateBrushCursorState(event->position(), m_brushButtonState);
+      updateBrushCursorState(event->position(), m_paintButton);
       return;
     }
   }
@@ -1640,7 +1642,7 @@ void RhiViewport::emitPaintPickIfActive(const QPointF &position,
     if (m_mmuPaintTool == 4) {
       if (m_paintClickPress && m_paintButton != 2) {
         emit heightRangePickRequested(rayOrigin, rayDirection, m_camera.eye(),
-                                      m_camera.forwardVector(),
+                                      m_paintClipForward,
                                       pickedSourceIndex, paintState,
                                       m_brushHeightRange);
       }
@@ -1662,7 +1664,7 @@ void RhiViewport::emitPaintPickIfActive(const QPointF &position,
           ? (m_mmuBucketEdgeDetection ? double(m_smartFillAngle) : -1.0)
           : -1.0;
       emit bucketFillPickRequested(rayOrigin, rayDirection,
-                                   m_camera.forwardVector(),
+                                   m_paintClipForward,
                                    pickedSourceIndex, paintState,
                                    seedFillAngle, /*propagate=*/bucketTool);
       return;
@@ -1681,7 +1683,7 @@ void RhiViewport::emitPaintPickIfActive(const QPointF &position,
 
   if (smartFill) {
     emit smartFillPickRequested(rayOrigin, rayDirection,
-                                m_camera.forwardVector(), pickedSourceIndex,
+                                m_paintClipForward, pickedSourceIndex,
                                 paintState, double(m_smartFillAngle),
                                 m_paintOnOverhangsOnly,
                                 double(m_paintOverhangAngle));
@@ -1694,7 +1696,7 @@ void RhiViewport::emitPaintPickIfActive(const QPointF &position,
   // cross-section plane normal derives from (upstream -camera.
   // get_dir_forward(), ObjectClipper::set_position_by_ratio).
   emit paintPickRequested(rayOrigin, rayDirection, m_camera.eye(),
-                          m_camera.forwardVector(),
+                          m_paintClipForward,
                           pickedSourceIndex, brushRadius, cursorType, paintState,
                           /*smartFill=*/0);
 }
@@ -1904,12 +1906,9 @@ QPointF RhiViewport::screenToBedPoint(qreal screenX, qreal screenY) const
   return QPointF(double(hit.x()), double(-hit.z()));
 }
 
-// Phase 121 (PAINT-03/OV-05): track the mouse screen position + button state so
-// renderBrushCursor can draw the sphere cursor at the brush location. buttonState
-// drives the cursor color (0=hover black, 1=left blue, 2=right red). No-op when
-// no paint gizmo is active (keeps the cursor hidden outside paint mode).
 void RhiViewport::updateBrushCursorState(const QPointF &position, int buttonState)
 {
+  m_brushHoverPending = false;
   const bool isPaintGizmo =
       (m_gizmoMode == GizmoSupportPaint ||
        m_gizmoMode == GizmoSeamPaint ||
@@ -1917,10 +1916,10 @@ void RhiViewport::updateBrushCursorState(const QPointF &position, int buttonStat
   if (!isPaintGizmo)
   {
     // Clear the cursor when not painting so it does not linger.
-    if (m_brushButtonState != 0 || m_brushMouseScreenX != 0.f
+    if (m_brushButtonState != -1 || m_brushMouseScreenX != 0.f
         || m_brushMouseScreenY != 0.f || m_brushCursorHasHit)
     {
-      m_brushButtonState = 0;
+      m_brushButtonState = -1;
       m_brushMouseScreenX = 0.f;
       m_brushMouseScreenY = 0.f;
       m_brushCursorHasHit = false;
@@ -1946,7 +1945,7 @@ void RhiViewport::updateBrushCursorState(const QPointF &position, int buttonStat
         ? m_selectedSourceObjectIndex : pickSourceObjectAt(position);
     if (source >= 0) {
       m_brushCursorWorldNormal = -rayDirection.normalized();
-      emit paintHoverRequested(source, rayOrigin, rayDirection, m_camera.forwardVector());
+      emit paintHoverRequested(source, rayOrigin, rayDirection, m_paintClipForward);
     }
   }
   update();

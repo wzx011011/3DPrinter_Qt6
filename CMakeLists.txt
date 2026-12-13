@@ -294,6 +294,8 @@ endif()
         # that keeps the TriangleMesh alive for the selector's reference).
         # #ifdef HAS_LIBSLIC3R -- TriangleSelector / TriangleMesh only exist
         # there. Pure C++ (no Qt widget dependency) so unit-testable.
+        src/core/rendering/PaintSection.cpp
+        src/core/rendering/PaintSection.h
         src/core/rendering/PaintEngine.cpp
         src/core/rendering/PaintEngine.h
         src/core/model/PartPlate.cpp
@@ -643,7 +645,12 @@ endif()
     # loader abort pre-main on machines where old dependency DLLs sit next to
     # the exe (entry-point error against Qt6WebEngineCore). Dynamic loading
     # keeps startup decoupled from the web stack.
-    qt_add_shaders(OWzxSlicer "rhi_viewport_shaders"
+    # Use the same compiled shaders in the app and the native window tests.
+    # An object library keeps the resource initializers in both executables.
+    add_library(owzx_viewport_shaders OBJECT)
+    target_link_libraries(owzx_viewport_shaders PRIVATE Qt6::Core)
+    target_link_libraries(OWzxSlicer PRIVATE owzx_viewport_shaders)
+    qt_add_shaders(owzx_viewport_shaders "rhi_viewport_shaders"
         PREFIX
             "/rhi_viewport/shaders"
         BASE
@@ -676,7 +683,7 @@ endif()
     # (textureLod/textureSize/dFdx), so it ships without the legacy 100es/120
     # GLSL variants. On GLES2-only contexts the channel degrades gracefully
     # (loadShader -> invalid -> the plate keeps fill+grid without the photo).
-    qt_add_shaders(OWzxSlicer "rhi_viewport_shaders_modern"
+    qt_add_shaders(owzx_viewport_shaders "rhi_viewport_shaders_modern"
         PREFIX
             "/rhi_viewport/shaders"
         BASE
@@ -1044,7 +1051,7 @@ if(BUILD_TESTING)
         src/qml_gui/qml_assets.qrc
         src/qml_gui/qml_web.qrc
     )
-    target_link_libraries(QmlInteractiveUiTests PRIVATE owzx_app_core owzx_qml
+    target_link_libraries(QmlInteractiveUiTests PRIVATE owzx_app_core owzx_qml owzx_viewport_shaders
         Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::OpenGL Qt6::Concurrent Qt6::Network Qt6::Test
     )
     if(MSVC)

@@ -525,8 +525,9 @@ bool RhiViewportRenderer::ensureGizmoPipeline()
 
 void RhiViewportRenderer::renderSelectionCenter(QRhiCommandBuffer *cb)
 {
-  // P15.11 (MULTICENTER): draw whenever ANY live model batch is selected.
-  if (cb == nullptr || m_selectionCenterBuffer == nullptr
+  // The depth-independent selection pivot would cover the paint surface
+  // even when the entire instance is clipped away.
+  if (m_paintScene || cb == nullptr || m_selectionCenterBuffer == nullptr
       || m_selectionCenterVertexCount == 0
       || !hasSelectedModelBatch())
     return;

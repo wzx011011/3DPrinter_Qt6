@@ -224,7 +224,6 @@ void RhiViewportRenderer::initialize(QRhiCommandBuffer *cb)
   m_uploadedBatchDataGeneration = -1;
   m_batchMatrixUboDirty = true;
   m_highlightVertexBufferUploaded = false;
-  m_cameraUniformBufferUploaded = false;
   m_gizmoVertexBufferUploaded = false;
   m_cutPlaneFillBufferUploaded = false;
   m_cutPlaneOutlineBufferUploaded = false;
@@ -232,7 +231,6 @@ void RhiViewportRenderer::initialize(QRhiCommandBuffer *cb)
   m_paintOverlayBufferUploaded = false;
   m_hollowMarkerBufferUploaded = false;
   m_advancedCutMarkerBufferUploaded = false;  // v5.13
-  m_brushCursorBufferUploaded = false;
   m_assemblyConnectorBufferUploaded = false;
   m_assemblyMeasureLineBufferUploaded = false;
   m_assemblyMeasureTriBufferUploaded = false;
@@ -287,7 +285,7 @@ quint32 RhiViewportRenderer::uploadPendingChannels(QRhiResourceUpdateBatch *upda
 
   // Camera uniform must be recorded before beginPass on the shared pre-pass batch.
   if ((channels & PrepareSceneData::DirtyCameraUniform)
-      && uploadCameraUniform(updates, dirtyFlags)) {
+      && uploadCameraUniform(updates)) {
     handled |= PrepareSceneData::DirtyCameraUniform;
   }
 
@@ -688,6 +686,8 @@ void RhiViewportRenderer::releaseResources()
   m_cutPlaneFillBuffer.reset();
   m_cutPlaneOutlineBuffer.reset();
   m_wipeTowerBuffer.reset();
+  m_sectionBuffer.reset();
+  m_sectionBytes = m_sectionCount = 0;
   m_paintOverlayBuffer.reset();   // Phase 121 (PAINT-02)
   m_hollowMarkerBuffer.reset();   // Phase HOLLOW
   m_advancedCutMarkerBuffer.reset();  // v5.13
@@ -785,7 +785,6 @@ void RhiViewportRenderer::releaseResources()
   m_uploadedBatchDataGeneration = -1;
   m_batchMatrixUboDirty = true;
   m_highlightVertexBufferUploaded = false;
-  m_cameraUniformBufferUploaded = false;
   m_gizmoVertexBufferUploaded = false;       // Phase 68
   m_selectionCenterBufferUploaded = false;
   m_cutPlaneFillBufferUploaded = false;
@@ -796,7 +795,6 @@ void RhiViewportRenderer::releaseResources()
   m_advancedCutMarkerBufferUploaded = false;   // v5.13
   m_measureOverlayBufferUploaded = false;
   m_flattenHoverBufferUploaded = false;
-  m_brushCursorBufferUploaded = false;    // Phase 121 (PAINT-03)
   m_assemblyConnectorBufferUploaded = false;  // Phase 91
   m_assemblyMeasureLineBufferUploaded = false;
   m_assemblyMeasureTriBufferUploaded = false;
@@ -1069,27 +1067,14 @@ bool RhiViewportRenderer::uploadSceneBuffers(QRhiResourceUpdateBatch *updates, q
 }
 
 
-bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates, quint32 dirtyFlags)
+bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates)
 {
   rhiTrace("uploadCameraUniform-enter");
   if (updates == nullptr || rhi() == nullptr)
     return false;
 
-  const bool uploadCamera = !m_cameraUniformBufferUploaded
-      || (dirtyFlags & (PrepareSceneData::DirtyCamera
-                        | PrepareSceneData::DirtyGpu
-                        | PrepareSceneData::DirtySelection
-                        | PrepareSceneData::DirtyBed)) != 0;
-  // Phase 68: DirtySelection is included because gizmoCenter (packed into
-  // this uniform buffer) tracks the selected object's AABB. Without this, a
-  // selection change would update m_gizmoCenter in synchronize() but the GPU
-  // uniform would keep the stale value.
-  // P15.3 (OUTOFBED): DirtyBed is included because the print volume fields
-  // (offsets 144..192) track the current plate bounds and must refresh with
-  // the bed shape.
-  if (!uploadCamera)
-    return true;
-
+  // uploadChannelsForCanvas is the sole upload gate. A stationary camera
+  // still needs a fresh block when the section plane or overhang changes.
   // D3D12 requires uniform buffers to be 256-byte aligned (HLSL cbuffer
   // minimum size). The MVP matrix is 64 bytes, but the backing buffer must be
   // padded to a 256-byte boundary or D3D12's setShaderResources reads past the
@@ -1167,21 +1152,7 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates, 
   // GPU real-time paint clipping plane + support overhang highlight (Prepare/Assemble only).
   const bool isPaintMode = (m_gizmoMode == 6 || m_gizmoMode == 7 || m_gizmoMode == 10);
   if (m_canvasType != RhiViewport::CanvasPreview && isPaintMode) {
-    if (m_paintClippingPosition > 0.0 && m_paintClipAnchor.w() > 0.0f) {
-      // Shared typed clipping state: the EditorViewModel-published active
-      // instance anchor and the SAME makePaintClippingState rule the CPU paint
-      // paths and the brush cursor use. No per-frame batch scan/plane math.
-      const OWzx::PaintClippingState clip = OWzx::makePaintClippingState(
-          m_paintClippingPosition,
-          Slic3r::Vec3d(double(m_paintClipForward.x()), double(m_paintClipForward.y()),
-                        double(m_paintClipForward.z())),
-          Slic3r::Vec3d(double(m_paintClipAnchor.x()),
-                        double(m_paintClipAnchor.y()),
-                        double(m_paintClipAnchor.z())),
-          double(m_paintClipAnchor.w()));
-      const std::array<float, 4> plane = clip.worldUniform();
-      std::memcpy(packed.clippingPlane, plane.data(), sizeof(packed.clippingPlane));
-    }
+    std::memcpy(packed.clippingPlane, m_paintPlane.data(), sizeof(packed.clippingPlane));
     if (m_gizmoMode == 6 && m_paintOverhangAngle > 0.0f) {
       packed.overhangParams[0] = OWzx::computeOverhangNormalYThreshold(m_paintOverhangAngle);
       packed.overhangParams[1] = 1.0f;
@@ -1293,7 +1264,6 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates, 
     }
   }
 
-  m_cameraUniformBufferUploaded = true;
   return true;
 }
 

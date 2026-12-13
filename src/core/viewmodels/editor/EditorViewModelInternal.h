@@ -321,6 +321,7 @@ struct VolumeChainSource
   QList<int> objects;
   QList<int> volumes;
   QList<int> instances;
+  QList<int> volumeTypes;
   bool valid = false;
 };
 
@@ -334,8 +335,10 @@ inline VolumeChainSource loadVolumeChainSource(ProjectService *service,
   src.channel = std::move(tables.instanceTransforms);
   src.objects = std::move(tables.sourceObjectIndices);
   src.volumes = std::move(tables.volumeIndices);
-  if (matchInstance)
+  if (matchInstance) {
     src.instances = std::move(tables.instanceIndices);
+    src.volumeTypes = std::move(tables.volumeTypes);
+  }
   src.valid = (src.channel.size() == src.objects.size())
               && (src.channel.size() == src.volumes.size());
   return src;
@@ -353,7 +356,7 @@ inline int volumeChainBatch(const VolumeChainSource &src, int objectIndex,
     return -1;
   for (int b = 0; b < src.objects.size(); ++b) {
     if (src.objects.at(b) == objectIndex && src.volumes.at(b) == volumeIndex &&
-        (instanceIndex < 0 || src.instances.value(b, -1) == instanceIndex))
+        (instanceIndex < 0 || (src.instances.value(b, -1) == instanceIndex && src.volumeTypes.value(b) == 0)))
       return b;
   }
   return -1;

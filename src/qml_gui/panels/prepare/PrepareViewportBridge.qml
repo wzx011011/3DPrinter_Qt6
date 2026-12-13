@@ -121,6 +121,7 @@ Item {
                                 brushHeightRange: root.editorVm ? root.editorVm.paintHeightRange : 0.2
                                 gapArea: root.editorVm ? root.editorVm.supportPaintGapArea : 1
                                 paintClippingPosition: root.editorVm ? root.editorVm.paintClippingPosition : 0
+                                activePaintInstanceIndex: root.editorVm ? root.editorVm.activePaintInstanceIndex : -1
                                 paintClipAnchor: root.editorVm ? root.editorVm.paintClipAnchor : Qt.vector4d(0, 0, 0, 0)
                                 paintOnOverhangsOnly: root.editorVm ? root.editorVm.supportPaintOnOverhangsOnly : false
                                 paintOverhangAngle: root.editorVm ? root.editorVm.supportPaintOverhangAngle : 0
