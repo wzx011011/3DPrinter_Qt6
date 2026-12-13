@@ -150,6 +150,7 @@ Item {
         paintState: root.editorVm ? preparePage._activePaintState() : 1
         cutAxis: root.editorVm ? root.editorVm.cutAxis : 2
         cutPosition: root.editorVm ? root.editorVm.cutPosition : 0.0
+        cutPlaneFlipped: root.editorVm ? root.editorVm.cutPlaneFlipped : false
         cutRotationX: root.editorVm ? root.editorVm.cutRotationX : 0
         cutRotationY: root.editorVm ? root.editorVm.cutRotationY : 0
         cutRotationZ: root.editorVm ? root.editorVm.cutRotationZ : 0

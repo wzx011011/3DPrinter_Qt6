@@ -1,96 +1,5 @@
-diff --git a/src/libslic3r/Model.hpp b/src/libslic3r/Model.hpp
---- a/src/libslic3r/Model.hpp
-+++ b/src/libslic3r/Model.hpp
-@@ -891,13 +891,13 @@
-     // The triangular model.
-     const TriangleMesh& mesh() const { return *m_mesh.get(); }
-     std::shared_ptr<const TriangleMesh> mesh_ptr() const { return m_mesh; }
--    void                set_mesh(const TriangleMesh &mesh) { m_mesh = std::make_shared<const TriangleMesh>(mesh); m_is_splittable = -1; }
--    void                set_mesh(TriangleMesh &&mesh) { m_mesh = std::make_shared<const TriangleMesh>(std::move(mesh)); m_is_splittable = -1; }
--    void                set_mesh(const indexed_triangle_set &mesh) { m_mesh = std::make_shared<const TriangleMesh>(mesh); m_is_splittable = -1; }
--    void                set_mesh(indexed_triangle_set &&mesh) { m_mesh = std::make_shared<const TriangleMesh>(std::move(mesh)); m_is_splittable = -1; }
--    void                set_mesh(std::shared_ptr<const TriangleMesh> &mesh) { m_mesh = mesh; m_is_splittable = -1; }
--    void                set_mesh(std::unique_ptr<const TriangleMesh> &&mesh) { m_mesh = std::move(mesh); m_is_splittable = -1; }
--	void				reset_mesh() { m_mesh = std::make_shared<const TriangleMesh>(); m_is_splittable = -1; }
-+    void                set_mesh(const TriangleMesh &mesh) { m_mesh = std::make_shared<const TriangleMesh>(mesh); mesh_replaced(); }
-+    void                set_mesh(TriangleMesh &&mesh) { m_mesh = std::make_shared<const TriangleMesh>(std::move(mesh)); mesh_replaced(); }
-+    void                set_mesh(const indexed_triangle_set &mesh) { m_mesh = std::make_shared<const TriangleMesh>(mesh); mesh_replaced(); }
-+    void                set_mesh(indexed_triangle_set &&mesh) { m_mesh = std::make_shared<const TriangleMesh>(std::move(mesh)); mesh_replaced(); }
-+    void                set_mesh(std::shared_ptr<const TriangleMesh> &mesh) { m_mesh = mesh; mesh_replaced(); }
-+    void                set_mesh(std::unique_ptr<const TriangleMesh> &&mesh) { m_mesh = std::move(mesh); mesh_replaced(); }
-+	void				reset_mesh() { m_mesh = std::make_shared<const TriangleMesh>(); mesh_replaced(); }
-     const std::shared_ptr<const TriangleMesh>& get_mesh_shared_ptr() const { return m_mesh; }
-     // Configuration parameters specific to an object model geometry or a modifier volume, 
-     // overriding the global Slic3r settings and the ModelObject settings.
-@@ -1089,11 +1089,12 @@
- 
-     void                calculate_convex_hull();
-     const TriangleMesh& get_convex_hull() const;
--    const std::shared_ptr<const TriangleMesh>& get_convex_hull_shared_ptr() const { return m_convex_hull; }
-+    const std::shared_ptr<const TriangleMesh>& get_convex_hull_shared_ptr() const;
-+    const TriangleMesh& mesh_for_extents() const { return m_deferred_convex_hull ? mesh() : get_convex_hull(); }
-     // owzx-fix (HULL-SHARE): volumes sharing one mesh share the identical
-     // convex hull — lets the 3MF importer skip redundant Qhull runs
-     // (multi-color AMS models otherwise recompute the hull per volume).
--    void                set_convex_hull(const std::shared_ptr<const TriangleMesh> &hull) { m_convex_hull = hull; }
-+    void                set_convex_hull(const std::shared_ptr<const TriangleMesh> &hull) { m_convex_hull = hull; m_deferred_convex_hull.reset(); invalidate_convex_hull_2d(); }
-     //BBS: add convex_hell_2d related logic
-     const Polygon& get_convex_hull_2d(const Transform3d &trafo_instance) const;
-     void invalidate_convex_hull_2d()
-@@ -1191,6 +1192,10 @@
-     t_model_material_id             	m_material_id;
-     // The convex hull of this model's mesh.
-     std::shared_ptr<const TriangleMesh> m_convex_hull;
-+    struct DeferredConvexHull;
-+    std::shared_ptr<DeferredConvexHull> m_deferred_convex_hull;
-+    void defer_convex_hull();
-+    void mesh_replaced();
-     //BBS: add convex hull 2d related logic
-     mutable Polygon                     m_convex_hull_2d; //BBS, used for convex_hell_2d acceleration
-     mutable Transform3d                 m_cached_trans_matrix; //BBS, used for convex_hell_2d acceleration
-@@ -1258,6 +1263,7 @@
-     ModelVolume(ModelObject *object, const ModelVolume &other) :
-         ObjectBase(other),
-         name(other.name), source(other.source), m_mesh(other.m_mesh), m_convex_hull(other.m_convex_hull),
-+        m_deferred_convex_hull(other.m_deferred_convex_hull),
-         config(other.config), m_type(other.m_type), object(object), m_transformation(other.m_transformation),
-         supported_facets(other.supported_facets), seam_facets(other.seam_facets), mmu_segmentation_facets(other.mmu_segmentation_facets),
-         fuzzy_skin_facets(other.fuzzy_skin_facets),
-@@ -1371,18 +1377,18 @@
-         cereal::load(ar, text_configuration);
-         cereal::load(ar, emboss_shape);
- 		assert(m_mesh);
-+        m_deferred_convex_hull.reset();
- 		if (has_convex_hull) {
- 			cereal::load_optional(ar, m_convex_hull);
--			if (! m_convex_hull && ! m_mesh->empty())
--				// The convex hull was released from the Undo / Redo stack to conserve memory. Recalculate it.
--				this->calculate_convex_hull();
-+            if (!m_convex_hull && !m_mesh->empty())
-+                this->defer_convex_hull();
- 		} else
- 			m_convex_hull.reset();
-         if (mesh_changed && object)
-             Slic3r::save_object_mesh(*object);
- 	}
- 	template<class Archive> void save(Archive &ar) const {
--		bool has_convex_hull = m_convex_hull.get() != nullptr;
-+		bool has_convex_hull = m_convex_hull || m_deferred_convex_hull;
-         ar(name, source, m_mesh, m_type, m_material_id, m_transformation, m_is_splittable, has_convex_hull, cut_info);
-         cereal::save_by_value(ar, supported_facets);
-         cereal::save_by_value(ar, seam_facets);
-@@ -1808,7 +1814,8 @@
-     // Add a new ModelObject to this Model, generate a new ID for this ModelObject.
-     ModelObject* add_object();
-     ModelObject* add_object(const char *name, const char *path, const TriangleMesh &mesh);
--    ModelObject* add_object(const char *name, const char *path, TriangleMesh &&mesh);
-+    ModelObject* add_object(const char *name, const char *path, TriangleMesh &&mesh,
-+                            bool defer_hull = false);
-     ModelObject* add_object(const ModelObject &other);
-     void         delete_object(size_t idx);
-     bool         delete_object(ObjectID id);
 diff --git a/src/libslic3r/Model.cpp b/src/libslic3r/Model.cpp
-index c4cff42a..9d88715a 100644
+index c67a5d2d01..6dbfd4e84c 100644
 --- a/src/libslic3r/Model.cpp
 +++ b/src/libslic3r/Model.cpp
 @@ -1,3 +1,5 @@
@@ -125,7 +34,33 @@ index c4cff42a..9d88715a 100644
      new_volume->name = name;
      new_volume->source.input_file = path;
      new_volume->source.object_idx = (int)this->objects.size() - 1;
-@@ -1807,7 +1819,7 @@ BoundingBoxf3 ModelObject::instance_convex_hull_bounding_box(const ModelInstance
+@@ -1454,6 +1466,25 @@ ModelVolume* ModelObject::add_volume_with_shared_mesh(const ModelVolume &other,
+     return v;
+ }
+ 
++// owzx-perf (HULL-DEFER): see Model.hpp. The shared-mesh ctor never runs
++// qhull; a ready hull is shared by pointer (HULL-SHARE invariant: volumes
++// over one mesh share the identical hull) and a missing one is deferred so
++// extents read the raw mesh (mesh_for_extents) instead of materializing.
++// No backup write: worker-side scratch models are never backup models.
++ModelVolume* ModelObject::add_volume(const std::shared_ptr<const TriangleMesh> &mesh,
++                                     const std::shared_ptr<const TriangleMesh> &convex_hull,
++                                     ModelVolumeType type)
++{
++    ModelVolume* v = new ModelVolume(this, mesh, type);
++    this->volumes.push_back(v);
++    if (convex_hull)
++        v->set_convex_hull(convex_hull);
++    else
++        v->defer_convex_hull();
++    this->invalidate_bounding_box();
++    return v;
++}
++
+ void ModelObject::delete_volume(size_t idx)
+ {
+     ModelVolumePtrs::iterator i = this->volumes.begin() + idx;
+@@ -1807,7 +1838,7 @@ BoundingBoxf3 ModelObject::instance_convex_hull_bounding_box(const ModelInstance
                                                       instance->get_transformation().get_matrix();
      for (ModelVolume* v : this->volumes) {
          if (v->is_model_part())
@@ -134,7 +69,7 @@ index c4cff42a..9d88715a 100644
      }
      return bb;
  }
-@@ -1987,7 +1999,7 @@ void ModelObject::mirror(Axis axis)
+@@ -1987,7 +2018,7 @@ void ModelObject::mirror(Axis axis)
      this->invalidate_bounding_box();
  }
  
@@ -143,7 +78,7 @@ index c4cff42a..9d88715a 100644
  void ModelObject::scale_mesh_after_creation(const float scale)
  {
      for (ModelVolume *v : this->volumes) {
-@@ -2488,61 +2500,42 @@ void ModelObject::bake_xy_rotation_into_meshes(size_t instance_idx)
+@@ -2488,61 +2519,42 @@ void ModelObject::bake_xy_rotation_into_meshes(size_t instance_idx)
      this->invalidate_bounding_box();
  }
  
@@ -232,7 +167,7 @@ index c4cff42a..9d88715a 100644
  }
  
  unsigned int ModelObject::update_instances_print_volume_state(const BuildVolume &build_volume)
-@@ -2796,10 +2789,19 @@ void ModelVolume::center_geometry_after_creation(bool update_source_offset)
+@@ -2796,10 +2808,19 @@ void ModelVolume::center_geometry_after_creation(bool update_source_offset)
      if (!shift.isApprox(Vec3d::Zero()))
      {
          if (m_mesh) {
@@ -253,7 +188,7 @@ index c4cff42a..9d88715a 100644
  			const_cast<TriangleMesh*>(m_convex_hull.get())->translate(-(float)shift(0), -(float)shift(1), -(float)shift(2));
          translate(shift);
      }
-@@ -2808,8 +2810,35 @@ void ModelVolume::center_geometry_after_creation(bool update_source_offset)
+@@ -2808,8 +2829,35 @@ void ModelVolume::center_geometry_after_creation(bool update_source_offset)
          source.mesh_offset = shift;
  }
  
@@ -289,7 +224,7 @@ index c4cff42a..9d88715a 100644
      m_convex_hull = std::make_shared<TriangleMesh>(this->mesh().convex_hull_3d());
      assert(m_convex_hull.get());
  }
-@@ -2817,21 +2846,47 @@ void ModelVolume::calculate_convex_hull()
+@@ -2817,21 +2865,47 @@ void ModelVolume::calculate_convex_hull()
  //BBS: convex_hull_2d using convex_hull_3d
  void  ModelVolume::calculate_convex_hull_2d(const Geometry::Transformation &transformation) const
  {
@@ -348,7 +283,7 @@ index c4cff42a..9d88715a 100644
  
      m_convex_hull_2d = m_cached_2d_polygon;
      m_convex_hull_2d.translate(scale_(transformation.get_offset(X)), scale_(transformation.get_offset(Y)));
-@@ -2901,9 +2956,20 @@ int ModelVolume::get_repaired_errors_count() const
+@@ -2901,9 +2975,20 @@ int ModelVolume::get_repaired_errors_count() const
              stats.facets_reversed + stats.backwards_edges;
  }
  
@@ -370,7 +305,7 @@ index c4cff42a..9d88715a 100644
  }
  
  //BBS: refine the model part names
-@@ -2997,7 +3063,7 @@ size_t ModelVolume::split(unsigned int max_extruders, bool remap_paint)
+@@ -2997,7 +3082,7 @@ size_t ModelVolume::split(unsigned int max_extruders, bool remap_paint)
      for (std::unique_ptr<ModelVolume> &part : parts) {
          if (idx == 0) {
              this->set_mesh(part->m_mesh);
@@ -379,7 +314,7 @@ index c4cff42a..9d88715a 100644
              this->invalidate_convex_hull_2d();
              // Assign a new unique ID, so that a new GLVolume will be generated.
              this->set_new_unique_id();
-@@ -3113,11 +3179,20 @@ void ModelVolume::mirror(Axis axis)
+@@ -3113,11 +3198,20 @@ void ModelVolume::mirror(Axis axis)
      set_mirror(mirror);
  }
  
@@ -402,7 +337,7 @@ index c4cff42a..9d88715a 100644
          //BBS: recompute the convex hull if it is null for previous too small
          this->calculate_convex_hull();
      else
-@@ -3128,10 +3203,18 @@ void ModelVolume::transform_this_mesh(const Transform3d &mesh_trafo, bool fix_le
+@@ -3128,10 +3222,18 @@ void ModelVolume::transform_this_mesh(const Transform3d &mesh_trafo, bool fix_le
  {
  	TriangleMesh mesh = this->mesh();
  	mesh.transform(mesh_trafo, fix_left_handed);
@@ -423,7 +358,7 @@ index c4cff42a..9d88715a 100644
      // Let the rest of the application know that the geometry changed, so the meshes have to be reloaded.
      this->set_new_unique_id();
  }
-@@ -3140,10 +3223,18 @@ void ModelVolume::transform_this_mesh(const Matrix3d &matrix, bool fix_left_hand
+@@ -3140,10 +3242,18 @@ void ModelVolume::transform_this_mesh(const Matrix3d &matrix, bool fix_left_hand
  {
  	TriangleMesh mesh = this->mesh();
  	mesh.transform(matrix, fix_left_handed);
@@ -444,7 +379,7 @@ index c4cff42a..9d88715a 100644
      // Let the rest of the application know that the geometry changed, so the meshes have to be reloaded.
      this->set_new_unique_id();
  }
-@@ -3981,7 +4072,8 @@ ModelInstanceEPrintVolumeState ModelInstance::calc_print_volume_state(const Buil
+@@ -3989,7 +4099,8 @@ ModelInstanceEPrintVolumeState ModelInstance::calc_print_volume_state(const Buil
      for (const ModelVolume* vol : this->object->volumes) {
          if (vol->is_model_part()) {
              //BBS: add bounding box empty check logic, for some volume is empty before split(it will be removed after split to object)
@@ -454,7 +389,7 @@ index c4cff42a..9d88715a 100644
              Vec3d size = bb.size();
              if ((size.x() == 0.f) || (size.y() == 0.f) || (size.z() == 0.f)) {
                  BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << boost::format(", object %1%'s vol %2% is empty, skip it, box: {%3%, %4%, %5%} to {%6%, %7%, %8%}")%this->object->name %vol->name                    %bb.min.x() %bb.min.y() %bb.min.z()%bb.max.x() %bb.max.y() %bb.max.z();
-@@ -3990,7 +4082,7 @@ ModelInstanceEPrintVolumeState ModelInstance::calc_print_volume_state(const Buil
+@@ -3998,7 +4109,7 @@ ModelInstanceEPrintVolumeState ModelInstance::calc_print_volume_state(const Buil
  
              const Transform3d matrix = this->get_matrix() * vol->get_matrix();
  
@@ -463,3 +398,117 @@ index c4cff42a..9d88715a 100644
              const BoundingBoxf bbox2d{to_2d(bboxt.min), to_2d(bboxt.max)};
              BuildVolume::ObjectState state;
              if (!build_volume.bounding_volume2d().inflated(BuildVolume::SceneEpsilon).overlap(bbox2d))
+diff --git a/src/libslic3r/Model.hpp b/src/libslic3r/Model.hpp
+index c6b7d11e21..c00022201e 100644
+--- a/src/libslic3r/Model.hpp
++++ b/src/libslic3r/Model.hpp
+@@ -446,6 +446,15 @@ public:
+     ModelVolume*            add_volume(const ModelVolume &volume, ModelVolumeType type = ModelVolumeType::INVALID);
+     ModelVolume*            add_volume(const ModelVolume &volume, TriangleMesh &&mesh);
+     ModelVolume*            add_volume_with_shared_mesh(const ModelVolume &other, ModelVolumeType type = ModelVolumeType::MODEL_PART);
++    // owzx-perf (HULL-DEFER): temp-model builder for the arrange worker --
++    // shares an immutable mesh and a ready convex hull without copying the
++    // mesh and without the sync/qhull work of the copying ctors. A null
++    // hull defers instead (HULL-DEFER), keeping extents on the raw-mesh
++    // projection path. No backup write and no centering: the caller owns
++    // the matrices (worker-side scratch model).
++    ModelVolume*            add_volume(const std::shared_ptr<const TriangleMesh> &mesh,
++                                       const std::shared_ptr<const TriangleMesh> &convex_hull,
++                                       ModelVolumeType type = ModelVolumeType::MODEL_PART);
+     void                    delete_volume(size_t idx);
+     void                    clear_volumes();
+     void                    sort_volumes(bool full_sort);
+@@ -891,13 +900,13 @@ public:
+     // The triangular model.
+     const TriangleMesh& mesh() const { return *m_mesh.get(); }
+     std::shared_ptr<const TriangleMesh> mesh_ptr() const { return m_mesh; }
+-    void                set_mesh(const TriangleMesh &mesh) { m_mesh = std::make_shared<const TriangleMesh>(mesh); m_is_splittable = -1; }
+-    void                set_mesh(TriangleMesh &&mesh) { m_mesh = std::make_shared<const TriangleMesh>(std::move(mesh)); m_is_splittable = -1; }
+-    void                set_mesh(const indexed_triangle_set &mesh) { m_mesh = std::make_shared<const TriangleMesh>(mesh); m_is_splittable = -1; }
+-    void                set_mesh(indexed_triangle_set &&mesh) { m_mesh = std::make_shared<const TriangleMesh>(std::move(mesh)); m_is_splittable = -1; }
+-    void                set_mesh(std::shared_ptr<const TriangleMesh> &mesh) { m_mesh = mesh; m_is_splittable = -1; }
+-    void                set_mesh(std::unique_ptr<const TriangleMesh> &&mesh) { m_mesh = std::move(mesh); m_is_splittable = -1; }
+-	void				reset_mesh() { m_mesh = std::make_shared<const TriangleMesh>(); m_is_splittable = -1; }
++    void                set_mesh(const TriangleMesh &mesh) { m_mesh = std::make_shared<const TriangleMesh>(mesh); mesh_replaced(); }
++    void                set_mesh(TriangleMesh &&mesh) { m_mesh = std::make_shared<const TriangleMesh>(std::move(mesh)); mesh_replaced(); }
++    void                set_mesh(const indexed_triangle_set &mesh) { m_mesh = std::make_shared<const TriangleMesh>(mesh); mesh_replaced(); }
++    void                set_mesh(indexed_triangle_set &&mesh) { m_mesh = std::make_shared<const TriangleMesh>(std::move(mesh)); mesh_replaced(); }
++    void                set_mesh(std::shared_ptr<const TriangleMesh> &mesh) { m_mesh = mesh; mesh_replaced(); }
++    void                set_mesh(std::unique_ptr<const TriangleMesh> &&mesh) { m_mesh = std::move(mesh); mesh_replaced(); }
++	void				reset_mesh() { m_mesh = std::make_shared<const TriangleMesh>(); mesh_replaced(); }
+     const std::shared_ptr<const TriangleMesh>& get_mesh_shared_ptr() const { return m_mesh; }
+     // Configuration parameters specific to an object model geometry or a modifier volume, 
+     // overriding the global Slic3r settings and the ModelObject settings.
+@@ -1089,11 +1098,18 @@ public:
+ 
+     void                calculate_convex_hull();
+     const TriangleMesh& get_convex_hull() const;
+-    const std::shared_ptr<const TriangleMesh>& get_convex_hull_shared_ptr() const { return m_convex_hull; }
++    const std::shared_ptr<const TriangleMesh>& get_convex_hull_shared_ptr() const;
++    const TriangleMesh& mesh_for_extents() const { return m_deferred_convex_hull ? mesh() : get_convex_hull(); }
++    // owzx-perf (HULL-DEFER): non-computing hull handle for temp-model
++    // builders (worker-side arrange). Null while this volume's hull is
++    // deferred or absent, so capturing it can never trigger the lazy qhull
++    // of get_convex_hull_shared_ptr(); callers that only need extents keep
++    // the deferred raw-mesh projection path.
++    const std::shared_ptr<const TriangleMesh>& get_convex_hull_shared_ptr_if_ready() const { return m_convex_hull; }
+     // owzx-fix (HULL-SHARE): volumes sharing one mesh share the identical
+     // convex hull — lets the 3MF importer skip redundant Qhull runs
+     // (multi-color AMS models otherwise recompute the hull per volume).
+-    void                set_convex_hull(const std::shared_ptr<const TriangleMesh> &hull) { m_convex_hull = hull; }
++    void                set_convex_hull(const std::shared_ptr<const TriangleMesh> &hull) { m_convex_hull = hull; m_deferred_convex_hull.reset(); invalidate_convex_hull_2d(); }
+     //BBS: add convex_hell_2d related logic
+     const Polygon& get_convex_hull_2d(const Transform3d &trafo_instance) const;
+     void invalidate_convex_hull_2d()
+@@ -1193,6 +1209,10 @@ private:
+     t_model_material_id             	m_material_id;
+     // The convex hull of this model's mesh.
+     std::shared_ptr<const TriangleMesh> m_convex_hull;
++    struct DeferredConvexHull;
++    std::shared_ptr<DeferredConvexHull> m_deferred_convex_hull;
++    void defer_convex_hull();
++    void mesh_replaced();
+     //BBS: add convex hull 2d related logic
+     mutable Polygon                     m_convex_hull_2d; //BBS, used for convex_hell_2d acceleration
+     mutable Transform3d                 m_cached_trans_matrix; //BBS, used for convex_hell_2d acceleration
+@@ -1260,6 +1280,7 @@ private:
+     ModelVolume(ModelObject *object, const ModelVolume &other) :
+         ObjectBase(other),
+         name(other.name), source(other.source), m_mesh(other.m_mesh), m_convex_hull(other.m_convex_hull),
++        m_deferred_convex_hull(other.m_deferred_convex_hull),
+         config(other.config), m_type(other.m_type), object(object), m_transformation(other.m_transformation),
+         supported_facets(other.supported_facets), seam_facets(other.seam_facets), mmu_segmentation_facets(other.mmu_segmentation_facets),
+         fuzzy_skin_facets(other.fuzzy_skin_facets),
+@@ -1373,18 +1394,18 @@ private:
+         cereal::load(ar, text_configuration);
+         cereal::load(ar, emboss_shape);
+ 		assert(m_mesh);
++        m_deferred_convex_hull.reset();
+ 		if (has_convex_hull) {
+ 			cereal::load_optional(ar, m_convex_hull);
+-			if (! m_convex_hull && ! m_mesh->empty())
+-				// The convex hull was released from the Undo / Redo stack to conserve memory. Recalculate it.
+-				this->calculate_convex_hull();
++            if (!m_convex_hull && !m_mesh->empty())
++                this->defer_convex_hull();
+ 		} else
+ 			m_convex_hull.reset();
+         if (mesh_changed && object)
+             Slic3r::save_object_mesh(*object);
+ 	}
+ 	template<class Archive> void save(Archive &ar) const {
+-		bool has_convex_hull = m_convex_hull.get() != nullptr;
++		bool has_convex_hull = m_convex_hull || m_deferred_convex_hull;
+         ar(name, source, m_mesh, m_type, m_material_id, m_transformation, m_is_splittable, has_convex_hull, cut_info);
+         cereal::save_by_value(ar, supported_facets);
+         cereal::save_by_value(ar, seam_facets);
+@@ -1810,7 +1831,8 @@ public:
+     // Add a new ModelObject to this Model, generate a new ID for this ModelObject.
+     ModelObject* add_object();
+     ModelObject* add_object(const char *name, const char *path, const TriangleMesh &mesh);
+-    ModelObject* add_object(const char *name, const char *path, TriangleMesh &&mesh);
++    ModelObject* add_object(const char *name, const char *path, TriangleMesh &&mesh,
++                            bool defer_hull = false);
+     ModelObject* add_object(const ModelObject &other);
+     void         delete_object(size_t idx);
+     bool         delete_object(ObjectID id);

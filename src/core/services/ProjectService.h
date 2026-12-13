@@ -12,6 +12,9 @@
 #include <optional>
 #include <vector>
 #include <memory>
+#include <map>
+
+namespace Slic3r { class AABBMesh; } // has_valid_groove raycast cache (shared_ptr member)
 
 #include "core/model/PartPlateList.h"
 #include "core/services/project/ArrangeJob.h"
@@ -780,19 +783,35 @@ public:
   /// kept halves, keeping every programmatic/AI/test caller source-compatible.
   int cutObjectPerHalf(int objectIndex, int axis, double position, int keepMode,
                        bool placeUpper, bool placeLower,
-                       bool flipUpper, bool flipLower, bool cutAsParts);
+                       bool flipUpper, bool flipLower, bool cutAsParts,
+                       bool flipPlane = false);
   /// 榫卯切割（对齐上游 GLGizmoCut::perform_cut → Cut::perform_with_groove）
   /// axis: 0=X, 1=Y, 2=Z; position: 切割平面位置(mm); keepMode: 0=all, 1=upper, 2=lower
   /// grooveDepth/width/flapsAngle/angle: 榫卯参数（对齐上游 Cut::Groove，弧度）
   /// 5.2 batch B3: grooveCount/grooveGap spread multiple slots symmetrically
   /// around the plane (CutUtils.cpp offset_x math; gap ignored at count == 1);
   /// the trailing per-half flags ride the shared attribute construction.
+  /// flipPlane rides the upstream plane flip (GLGizmoCut.cpp:2602-2605
+  /// m_rotation_m *= rotation_transform(PI·UnitX)): the plane position is
+  /// invariant, the plane frame turns over local X, upper/lower swap.
   /// Returns the index of the new object created (≥0 on success, -1 on failure)
   Q_INVOKABLE int cutObjectWithGroove(int objectIndex, int axis, double position, int keepMode,
                                        float grooveDepth, float grooveWidth, float grooveFlapsAngle, float grooveAngle,
                                        int grooveCount = 1, float grooveGap = 0.0f,
                                        bool placeUpper = false, bool placeLower = false,
-                                       bool flipUpper = false, bool flipLower = false);
+                                       bool flipUpper = false, bool flipLower = false,
+                                       bool flipPlane = false);
+  /// Upstream GLGizmoCut3D::has_valid_groove (GLGizmoCut.cpp:3448-3472) as
+  /// a service-level gate: the numeric flaps-width fit (CutGrooveProfile)
+  /// plus the real geometry probe -- every groove profile segment must
+  /// reach the cut model through an (upstream intersects_line equivalent)
+  /// line/mesh intersection against a non-modifier volume. Same input set
+  /// and clamps as cutObjectWithGroove so the gate and the execution can
+  /// never disagree on plane or profile.
+  Q_INVOKABLE bool hasValidGroove(int objectIndex, int axis, double position,
+                                  float grooveDepth, float grooveWidth,
+                                  float grooveFlapsAngle, float grooveAngle,
+                                  int grooveCount = 1, float grooveGap = 0.0f) const;
   /// ── v5.13 gap-closure: discrete cut connector pins (upstream GLGizmoCut3D
   /// connector system) ──
   /// 连接器存在 ModelObject::cut_connectors（mesh-local pos + 轴向旋转）。
@@ -835,7 +854,8 @@ public:
   /// (upstream reads the keep_painting preference, GLGizmoCut.cpp:3591).
   /// Returns the new object index (>=0 on success).
   Q_INVOKABLE int cutObjectWithConnectors(int objectIndex, int axis, double position,
-                                          int keepMode, bool keepPaint = false);
+                                          int keepMode, bool keepPaint = false,
+                                          bool flipPlane = false);
   /// Phase 240 (GIZ-04): plane cut with an interactively rotated cut plane
   /// (upstream GLGizmoCut3D get_cut_matrix, GLGizmoCut.cpp:3234-3253: the
   /// matrix is translation(cut_center_offset) * m_rotation_m). rotX/rotY/
@@ -852,15 +872,18 @@ public:
                                    float rotX, float rotY, float rotZ,
                                    int keepMode,
                                    bool placeUpper, bool placeLower,
-                                   bool flipUpper, bool flipLower, bool cutAsParts);
+                                   bool flipUpper, bool flipLower, bool cutAsParts,
+                                   bool flipPlane = false);
   /// 5.2 batch B6 (upstream GLGizmoCut.cpp:2601-2627 process_contours planar
   /// branch + PartSelection ctor): build the contour part classification for
-  /// the cut plane (axis/position/Euler tilt degrees) over the object. The
-  /// frame composition matches cutObjectWithRotationPerHalf byte for byte.
-  /// Returns false (and resets `out`) on an invalid target / engine failure.
+  /// the cut plane (axis/position/Euler tilt degrees + upstream plane flip)
+  /// over the object. The frame composition matches cutObjectWithRotationPerHalf
+  /// byte for byte. Returns false (and resets `out`) on an invalid target /
+  /// engine failure.
   bool buildCutContourSelection(int objectIndex, int axis, double position,
                                 float rotX, float rotY, float rotZ,
-                                OWzx::CutContourSelection &out) const;
+                                OWzx::CutContourSelection &out,
+                                bool flipPlane = false) const;
   /// 5.2 batch B6 (upstream GLGizmoCut.cpp:3579-3637 perform_cut contour
   /// branch): Cut::perform_by_contour over the built selection. Placed pins
   /// are copied onto the contour source (:3600-3601), materialized there and
@@ -873,7 +896,7 @@ public:
                          bool flipUpper, bool flipLower,
                          bool cutAsParts,
                          const OWzx::CutContourSelection &selection,
-                         bool keepPaint = false);
+                         bool keepPaint = false, bool flipPlane = false);
   /// 镜像对象（对齐上游 ModelInstance::set_mirror）
   Q_INVOKABLE bool mirrorObject(int objectIndex, int axis);
   /// 布尔运算（对齐上游 GLGizmoMeshBoolean 的体积级操作）：operation
@@ -1659,6 +1682,18 @@ private:
   int modelCount_ = 0;
   QString lastError_;
   QString sourceFilePath_;
+  /// has_valid_groove raycast cache (upstream GLGizmoCut.cpp:3487-3503
+  /// probes the selection volumes through per-volume MeshRaycasters that
+  /// the gizmo builds once per activation). Keyed by volume; an entry is
+  /// reused only while its cached mesh is STILL the volume's current mesh,
+  /// so any mesh replacement (edit / simplify / reload) rebuilds the BVH
+  /// instead of raycasting stale geometry.
+  struct GrooveRaycastEntry
+  {
+    std::shared_ptr<const Slic3r::TriangleMesh> mesh;
+    std::shared_ptr<Slic3r::AABBMesh> emesh;
+  };
+  mutable std::map<const Slic3r::ModelVolume *, GrooveRaycastEntry> m_grooveRaycastCache;
   QStringList objectNames_;
   QStringList objectModuleNames_;
   QList<bool> objectPrintableStates_;

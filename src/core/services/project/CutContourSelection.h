@@ -70,6 +70,12 @@ public:
   // state changed (false for an out-of-range index).
   bool togglePartSelection(int partIdx);
 
+  // Upstream PartSelection::turn_over_selection (GLGizmoCut.cpp:2352-2356),
+  // the flip_cut_plane tail: every selected flag turns over (the plane
+  // geometry is invariant under the local half-turn, so the parts survive)
+  // and the ignored contours recompute. No-op while invalid.
+  void turnOverSelection();
+
   // Ray-pick against the part meshes (upstream toggle_selection picks the
   // nearest hit across all part raycasters, :2293-2304). The ray is in
   // WORLD (bed, z-up) coordinates; returns the hit part index or -1.

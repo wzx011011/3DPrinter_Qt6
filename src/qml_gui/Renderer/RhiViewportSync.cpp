@@ -697,6 +697,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   const int prevGizmoMode = m_gizmoMode;
   const int prevCutAxis = m_cutAxis;
   const float prevCutPosition = m_cutPosition;
+  const bool prevCutPlaneFlipped = m_cutPlaneFlipped;
   const QVector3D prevGizmoCenter = m_gizmoCenter;
   m_gizmoMode = viewport->m_gizmoMode;
   const QString prevSidebarField = m_sidebarField;
@@ -726,6 +727,9 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   }
   m_cutAxis = viewport->m_cutAxis;
   m_cutPosition = viewport->m_cutPosition;
+  m_cutPlaneFlipped = viewport->m_cutPlaneFlipped;
+  if (m_cutPlaneFlipped != prevCutPlaneFlipped)
+    m_cutPlaneDirty = true; // flip changes the shared frame's normal/v
   m_gizmoCenter = computeGizmoCenter();
   m_cameraEye = viewport->m_camera.eye();
   // The 0.75 mm selection-center sphere now lives in its own world-space

@@ -735,6 +735,13 @@ public:
   float cutPosition() const { return m_cutPosition; }
   void setCutPosition(float value);
 
+  // Upstream plane flip (GLGizmoCut.cpp:2604): the shared cut-plane frame
+  // inverts normal + v (local X half-turn), so the connector placement
+  // normal follows the real cut exactly like the gizmo's m_clp_normal.
+  Q_PROPERTY(bool cutPlaneFlipped READ cutPlaneFlipped WRITE setCutPlaneFlipped)
+  bool cutPlaneFlipped() const { return m_cutPlaneFlipped; }
+  void setCutPlaneFlipped(bool value);
+
   // 5.2 batch B6: unified cut panel mode (0=planar, 1=T&G) for the contour
   // right-click gate.
   int cutMode() const { return m_cutMode; }
@@ -1510,6 +1517,7 @@ private:
   QVariantList m_roleVisibility;
   int m_cutAxis = 2;
   float m_cutPosition = 0.f;
+  bool m_cutPlaneFlipped = false; // upstream flip_cut_plane state
   int m_cutMode = 0;  // 5.2 B6: unified cut panel mode (0=planar, 1=T&G)
   // Phase 240 (GIZ-04): interactive cut-plane tilt + drag state.
   float m_cutRotationX = 0.f;

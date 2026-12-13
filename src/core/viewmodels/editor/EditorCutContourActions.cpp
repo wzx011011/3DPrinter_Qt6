@@ -80,6 +80,7 @@ void EditorViewModel::resetCutContourState()
   m_cutContourFrameAxis = -1;
   m_cutContourFramePosition = 0.0;
   m_cutContourFrameRotX = m_cutContourFrameRotY = m_cutContourFrameRotZ = 0.f;
+  m_cutContourFrameFlipped = false;
 }
 
 void EditorViewModel::resetCutContourSelection()
@@ -99,7 +100,7 @@ void EditorViewModel::resetCutContourSelection()
 // resets on every plane drag/rotate/mode change, GLGizmoCut.cpp:2546 and
 // :2588-2599; the signature check is the structural equivalent that cannot
 // miss a path).
-bool EditorViewModel::cutContourStateCurrent(int obj) const
+bool EditorViewModel::cutContourStateCurrent(int obj, bool ignorePlaneFlip) const
 {
   return m_cutContourSelection && m_cutContourSelection->valid()
       && m_cutContourObjectIndex == obj
@@ -107,7 +108,8 @@ bool EditorViewModel::cutContourStateCurrent(int obj) const
       && qFuzzyCompare(m_cutContourFramePosition, m_cutPosition)
       && qFuzzyCompare(m_cutContourFrameRotX, m_cutRotationX)
       && qFuzzyCompare(m_cutContourFrameRotY, m_cutRotationY)
-      && qFuzzyCompare(m_cutContourFrameRotZ, m_cutRotationZ);
+      && qFuzzyCompare(m_cutContourFrameRotZ, m_cutRotationZ)
+      && (ignorePlaneFlip || m_cutContourFrameFlipped == m_cutPlaneFlipped);
 }
 
 // Upstream process_contours planar branch (:2601-2627): build the
@@ -124,7 +126,7 @@ bool EditorViewModel::ensureCutContourSelection()
   const bool ok = projectService_->buildCutContourSelection(
       obj, m_cutAxis, m_cutPosition,
       m_cutRotationX, m_cutRotationY, m_cutRotationZ,
-      *m_cutContourSelection);
+      *m_cutContourSelection, m_cutPlaneFlipped);
   if (!ok) {
     resetCutContourState();
     return false;
@@ -135,6 +137,7 @@ bool EditorViewModel::ensureCutContourSelection()
   m_cutContourFrameRotX = m_cutRotationX;
   m_cutContourFrameRotY = m_cutRotationY;
   m_cutContourFrameRotZ = m_cutRotationZ;
+  m_cutContourFrameFlipped = m_cutPlaneFlipped;
   return true;
 }
 

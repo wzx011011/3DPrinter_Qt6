@@ -1474,14 +1474,20 @@ bool EditorViewModel::canPerformCut() const
       return false;
     return true;
   }
+  // Full upstream has_valid_groove (GLGizmoCut.cpp:3448-3472), service-side:
+  // the numeric flaps-width fit AND the profile-segments-reach-the-model
+  // probe -- the honest disabled state when the T&G groove misses the model
+  // or cannot form a valid interlock (the volume raycasters are cached in
+  // the service, so panel refreshes pay one BVH build per mesh edit at
+  // most).
+  const int srcIdx = *m_selectedSourceIndices.constBegin();
   float depth = 0.f, width = 0.f, flapsAngle = 0.f;
   effectiveGrooveParams(&depth, &width, &flapsAngle);
-  // has_valid_groove: the flap widening must fit inside the groove width
-  // (GLGizmoCut.cpp:3440-3444).
-  const float flapsWidth = (flapsAngle > 0.001f)
-      ? -2.0f * depth / std::tan(flapsAngle)
-      : 0.0f;
-  return flapsWidth <= width;
+  return projectService_->hasValidGroove(
+      srcIdx, m_cutAxis, m_cutPosition,
+      depth, width, flapsAngle,
+      float(m_cutGrooveAngle) * float(M_PI) / 180.0f,
+      m_cutGrooveCount, float(m_cutGrooveGap));
 }
 
 // Unified cut execution (upstream perform_cut, GLGizmoCut.cpp:3579-3675).
@@ -1523,7 +1529,8 @@ bool EditorViewModel::performCut()
               grooveDepth, grooveWidth, grooveFlapsAngle, grooveAngleRad,
               m_cutGrooveCount, float(m_cutGrooveGap),
               m_cutPlaceOnCutUpper, m_cutPlaceOnCutLower,
-              m_cutFlipUpper, m_cutFlipLower);
+              m_cutFlipUpper, m_cutFlipLower,
+              m_cutPlaneFlipped);
           return firstNewObjectIndex;
         },
         srcIdx, m_cutKeepMode);
@@ -1562,7 +1569,7 @@ bool EditorViewModel::performCut()
                 m_cutKeepMode,
                 m_cutPlaceOnCutUpper, m_cutPlaceOnCutLower,
                 m_cutFlipUpper, m_cutFlipLower, m_cutToParts,
-                *m_cutContourSelection, keepPaint);
+                *m_cutContourSelection, keepPaint, m_cutPlaneFlipped);
             return firstNewObjectIndex;
           },
           srcIdx, m_cutKeepMode);
@@ -1589,7 +1596,8 @@ bool EditorViewModel::performCut()
     const bool ok = runCutOperation(
         [&]() -> int {
           firstNewObjectIndex = projectService_->cutObjectWithConnectors(
-              srcIdx, m_cutAxis, m_cutPosition, m_cutKeepMode, keepPaint);
+              srcIdx, m_cutAxis, m_cutPosition, m_cutKeepMode, keepPaint,
+              m_cutPlaneFlipped);
           return firstNewObjectIndex;
         },
         srcIdx, m_cutKeepMode);
@@ -1616,14 +1624,16 @@ bool EditorViewModel::performCut()
               m_cutRotationX, m_cutRotationY, m_cutRotationZ,
               m_cutKeepMode,
               m_cutPlaceOnCutUpper, m_cutPlaceOnCutLower,
-              m_cutFlipUpper, m_cutFlipLower, m_cutToParts);
+              m_cutFlipUpper, m_cutFlipLower, m_cutToParts,
+              m_cutPlaneFlipped);
         }
         else
         {
           firstNewObjectIndex = projectService_->cutObjectPerHalf(
               srcIdx, m_cutAxis, m_cutPosition, m_cutKeepMode,
               m_cutPlaceOnCutUpper, m_cutPlaceOnCutLower,
-              m_cutFlipUpper, m_cutFlipLower, m_cutToParts);
+              m_cutFlipUpper, m_cutFlipLower, m_cutToParts,
+              m_cutPlaneFlipped);
         }
         return firstNewObjectIndex;
       },
@@ -1889,7 +1899,28 @@ int EditorViewModel::placeSvgAtBedPoint(const QString &svgPath, float bedX, floa
 
 void EditorViewModel::flipCutPlane()
 {
-  // 翻转切割位置到对称侧 (对齐上游 GLGizmoCut::flip_cut_plane)
-  m_cutPosition = -m_cutPosition;
+  // Upstream GLGizmoCut3D::flip_cut_plane (GLGizmoCut.cpp:2602-2617): the
+  // plane frame takes a LOCAL half-turn (m_rotation_m *= rotation_transform(
+  // PI * UnitX)) -- the plane POSITION is invariant, the normal (and the
+  // local Y tangent) invert, so keep_upper/keep_lower classify the opposite
+  // halves. The former "negate cutPosition" semantics MOVED the plane to
+  // the mirrored side, which upstream never does (and which double-locks
+  // the interlock after a groove cut, since the plane would no longer sit
+  // on the model's cross-section).
+  m_cutPlaneFlipped = !m_cutPlaneFlipped;
+  // Contour selection (upstream flip tail: m_part_selection.turn_over_
+  //_selection(); T&G mode resets the contours): the plane geometry is
+  // invariant, so the physical parts survive -- only the selected-side
+  // flags turn over. A stale/invalid selection rebuilds lazily against the
+  // flipped frame instead.
+  if (m_cutContourSelection && m_cutContourSelection->valid()
+      && cutContourStateCurrent(primarySelectedSourceIndex(this),
+                                /*ignorePlaneFlip=*/true))
+  {
+    m_cutContourSelection->turnOverSelection();
+    m_cutContourFrameFlipped = m_cutPlaneFlipped;
+    rebuildCutContourOverlay();
+  }
+  emit cutToolChanged();
   emit stateChanged();
 }

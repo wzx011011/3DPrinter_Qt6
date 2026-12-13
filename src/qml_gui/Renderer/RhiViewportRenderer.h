@@ -1080,6 +1080,7 @@ private:
   bool m_showSelectedOutline = true;
   int m_cutAxis = 2;            // 0=X, 1=Y, 2=Z (default Z)
   float m_cutPosition = 0.f;    // cut-plane offset along cutAxis (mm)
+  bool m_cutPlaneFlipped = false; // upstream flip_cut_plane (GLGizmoCut.cpp:2604)
   // Phase 240 (GIZ-04): interactive cut-plane tilt (Euler XYZ degrees,
   // upstream GLGizmoCut3D m_rotation). Applied to the plane quad around its
   // on-axis center in uploadCutPlaneBuffers.

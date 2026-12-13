@@ -11,8 +11,11 @@
 #include "core/services/ProjectService.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/services/project/CutContourSelection.h" // 5.2 B6: contour part selection
+#include "core/services/project/CutGrooveProfile.h"    // has_valid_groove geometry gate
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/StepMeshPrompt.h"
+
+#include <libslic3r/AABBMesh.hpp> // has_valid_groove line/mesh probe
 
 #include "core/util/PrintableArea.h"  // owzx::flatPointCoords (MP8 bed geometry parse)
 
@@ -211,6 +214,19 @@ void buildCutPlaneFrame(int axis, double position, const Slic3r::Vec3d &centerRe
   }
   cut_matrix = Eigen::Translation3d(cut_translation) * rotation_m;
 }
+
+// Upstream plane flip (GLGizmoCut.cpp:2602-2605 flip_cut_plane): a LOCAL
+// half-turn about the plane frame's X axis, `m_rotation_m = m_rotation_m *
+// rotation_transform(PI * UnitX)`. The plane position and the plane
+// geometry are invariant -- only the frame turns over: the normal (local Z)
+// and the Y tangent invert, which swaps the engine's upper/lower halves
+// (and the groove interlock direction) exactly like the gizmo.
+void applyCutPlaneFlip(bool flipped, Slic3r::Transform3d &plane_rotation)
+{
+  if (flipped)
+    plane_rotation = plane_rotation *
+        Slic3r::Transform3d(Eigen::AngleAxisd(M_PI, Slic3r::Vec3d::UnitX()));
+}
 // Plater::apply_cut_object_to_model for the in-place object list: the cut
 // results are appended as NEW objects (placed side by side so the pieces do
 // not overlap, each resting on the bed, on the plate that held the cut
@@ -308,18 +324,20 @@ int ProjectService::cutObjectPerHalf(int objectIndex, int axis, double position,
                                      int keepMode,
                                      bool placeUpper, bool placeLower,
                                      bool flipUpper, bool flipLower,
-                                     bool cutAsParts)
+                                     bool cutAsParts,
+                                     bool flipPlane)
 {
   return cutObjectWithRotationPerHalf(objectIndex, axis, position,
                                       0.f, 0.f, 0.f, keepMode,
                                       placeUpper, placeLower, flipUpper, flipLower,
-                                      cutAsParts);
+                                      cutAsParts, flipPlane);
 }
 int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double position, int keepMode,
                                             float grooveDepth, float grooveWidth, float grooveFlapsAngle, float grooveAngle,
                                             int grooveCount, float grooveGap,
                                             bool placeUpper, bool placeLower,
-                                            bool flipUpper, bool flipLower)
+                                            bool flipUpper, bool flipLower,
+                                            bool flipPlane)
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return -1;
@@ -329,6 +347,19 @@ int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double positi
 
   try
   {
+    // Full has_valid_groove gate (upstream can_perform_cut routes the T&G
+    // mode through has_valid_groove, GLGizmoCut.cpp:3426-3428): the numeric
+    // flaps-width fit AND the profile-segments-reach-the-model probe. The
+    // same gate drives the VM button state, so a refused cut here can only
+    // happen when the geometry moved under a stale panel state.
+    if (!hasValidGroove(objectIndex, axis, position, grooveDepth, grooveWidth,
+                        grooveFlapsAngle, grooveAngle, grooveCount, grooveGap))
+    {
+      qDebug() << "cutObjectWithGroove: invalid groove (has_valid_groove gate)";
+      lastError_ = tr("Invalid groove: the groove profile misses the model");
+      return -1;
+    }
+
     // Shared cut-plane frame: the groove plane rides the same centerRel +
     // position semantics as the plane/rotated/connector paths (upstream
     // get_cut_matrix, GLGizmoCut.cpp:3234-3253); rotation_m is also the
@@ -336,6 +367,10 @@ int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double positi
     Slic3r::Transform3d rotation_m;
     Slic3r::Transform3d cut_matrix;
     buildCutPlaneFrame(axis, position, cutCenterRel(obj), rotation_m, cut_matrix);
+    // Upstream plane flip: the gizmo's m_rotation_m (the perform_with_groove
+    // rotation argument) carries the flip, GLGizmoCut.cpp:2604.
+    applyCutPlaneFlip(flipPlane, rotation_m);
+    cut_matrix = Eigen::Translation3d(cut_matrix.translation()) * rotation_m;
 
     // Same per-half attribute construction as the plane paths (upstream
     // perform_cut passes the same attributes to all three cut paths,
@@ -359,19 +394,6 @@ int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double positi
     groove.angle_init = grooveAngle;
     groove.depth_tolerance = 0.1f;
     groove.width_tolerance = 0.1f;
-
-    // Validate groove: flaps_width must not exceed groove.width
-    // (upstream has_valid_groove check, GLGizmoCut.cpp:3440-3444)
-    const float flaps_width = (grooveFlapsAngle > 0.001f)
-        ? -2.0f * grooveDepth / std::tan(grooveFlapsAngle)
-        : 0.0f;
-    if (flaps_width > grooveWidth)
-    {
-      qDebug() << "cutObjectWithGroove: invalid groove - flaps_width" << flaps_width
-               << "> groove.width" << grooveWidth;
-      lastError_ = tr("Invalid groove: flaps width exceeds groove width");
-      return -1;
-    }
 
     // Use instance 0 (single instance model)
     const int instance_idx = 0;
@@ -417,6 +439,114 @@ int ProjectService::cutObjectWithGroove(int objectIndex, int axis, double positi
     lastError_ = QString::fromLatin1(e.what());
     return -1;
   }
+}
+
+// Upstream GLGizmoCut3D::has_valid_groove (GLGizmoCut.cpp:3448-3472) ported
+// to the service layer: numeric flaps-width fit, then the real geometry
+// probe -- EVERY groove profile segment must reach the cut model, surfaced
+// through a clean gate so a T&G cut that cannot interlock is refused (and
+// the panel button disabled) instead of silently producing a plain cut.
+// The upstream probe raycasts the SELECTION's per-volume MeshRaycasters;
+// the volume raycasters here are cached per volume and invalidated by mesh
+// identity, mirroring the gizmo's build-once-per-activation economics.
+bool ProjectService::hasValidGroove(int objectIndex, int axis, double position,
+                                    float grooveDepth, float grooveWidth,
+                                    float grooveFlapsAngle, float grooveAngle,
+                                    int grooveCount, float grooveGap) const
+{
+  if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
+    return false;
+  const Slic3r::ModelObject *obj = model_->objects[size_t(objectIndex)];
+  if (!obj || obj->volumes.empty() || obj->instances.empty())
+    return false;
+
+  OWzx::CutGroove::Params params;
+  params.depth = grooveDepth;
+  params.width = grooveWidth;
+  params.flapsAngleRad = grooveFlapsAngle;
+  params.angleRad = grooveAngle;
+  // Same clamps as the cutObjectWithGroove execution path.
+  params.count = std::clamp(grooveCount, 1, 100);
+  params.gap = params.count > 1 ? std::max(0.0f, grooveGap) : 0.0f;
+  // GLGizmoCut.cpp:1997 m_radius = box.radius() (selection bounding sphere;
+  // the single-instance cut domain uses the instance bbox, exactly like the
+  // execution path below).
+  params.radius = float(obj->instance_bounding_box(0).radius());
+
+  // Numeric half (GLGizmoCut.cpp:3442-3444).
+  if (!OWzx::CutGroove::flapsFitInsideWidth(params))
+    return false;
+
+  // Geometry half (GLGizmoCut.cpp:3487-3503): each segment, transformed by
+  // the cut-plane matrix, must intersect a non-modifier volume. Upstream
+  // intersects_line (MeshUtils.cpp:492-501) normalizes the direction and
+  // probes the infinite line BOTH ways; the same math runs here in each
+  // volume's local frame (the instance rotation + volume matrix inverse
+  // cancels the glvol world matrix of the upstream probe; the instance
+  // OFFSET never enters because the cut frame lives in the offset-removed
+  // instance frame, the Cut engine's own convention).
+  Slic3r::Transform3d rotation_m;
+  Slic3r::Transform3d cut_matrix;
+  const Slic3r::Vec3d centerRel = cutCenterRel(obj);
+  buildCutPlaneFrame(axis, position, centerRel, rotation_m, cut_matrix);
+  // The groove profile anchors at the FULL plane center -- upstream
+  // cp_matrix = translation(m_plane_center) * m_rotation_m (GLGizmoCut.cpp
+  // :3485), m_plane_center being the complete bbox-center offset. The
+  // engine's axis-projected cut origin drops the perpendicular x/y (an
+  // infinite plane does not need them), but the slot layout DOES.
+  Slic3r::Vec3d planeCenter = centerRel;
+  if (axis == 0)
+    planeCenter.x() += position;
+  else if (axis == 1)
+    planeCenter.y() += position;
+  else
+    planeCenter.z() += position;
+  const Slic3r::Transform3d cp_matrix =
+      Slic3r::Transform3d(Eigen::Translation3d(planeCenter)) * rotation_m;
+
+  const std::vector<Slic3r::Vec3d> segmentVerts =
+      OWzx::CutGroove::validitySegmentVertices(params);
+  const Slic3r::Transform3d instNoOffset =
+      obj->instances.front()->get_matrix_no_offset();
+  for (size_t id = 0; id + 1 < segmentVerts.size(); id += 2)
+  {
+    const Slic3r::Vec3d begFrame = cp_matrix * segmentVerts[id];
+    const Slic3r::Vec3d endFrame = cp_matrix * segmentVerts[id + 1];
+    bool intersection = false;
+    for (const Slic3r::ModelVolume *vol : obj->volumes)
+    {
+      if (!vol || vol->type() == Slic3r::ModelVolumeType::PARAMETER_MODIFIER)
+        continue; // upstream: !glvol->is_modifier
+      if (!vol->mesh_ptr() || vol->mesh().its.indices.empty())
+        continue;
+      auto entry = m_grooveRaycastCache.find(vol);
+      if (entry == m_grooveRaycastCache.end()
+          || entry->second.mesh != vol->mesh_ptr() || !entry->second.emesh)
+      {
+        // (Re)build the volume raycaster (MeshRaycaster ctor equivalent).
+        entry = m_grooveRaycastCache.insert_or_assign(
+            vol,
+            GrooveRaycastEntry{vol->mesh_ptr(),
+                               std::make_shared<Slic3r::AABBMesh>(
+                                   vol->mesh(), /*calculate_epsilon=*/true)}).first;
+      }
+      const Slic3r::Transform3d toVolume =
+          (instNoOffset * vol->get_matrix()).inverse();
+      const Slic3r::Vec3d beg = toVolume * begFrame;
+      const Slic3r::Vec3d end = toVolume * endFrame;
+      const Slic3r::Vec3d direction = (end - beg).normalized();
+      const auto hitsFwd = entry->second.emesh->query_ray_hits(beg, direction);
+      const auto hitsBwd = entry->second.emesh->query_ray_hits(beg, -direction);
+      if (!hitsFwd.empty() || !hitsBwd.empty())
+      {
+        intersection = true;
+        break;
+      }
+    }
+    if (!intersection)
+      return false;
+  }
+  return true;
 }
 
 bool ProjectService::mirrorObject(int objectIndex, int axis)
@@ -1421,7 +1551,8 @@ int ProjectService::applyCutConnectorsInModel(int objectIndex,
 }
 
 int ProjectService::cutObjectWithConnectors(int objectIndex, int axis, double position,
-                                            int keepMode, bool keepPaint)
+                                            int keepMode, bool keepPaint,
+                                            bool flipPlane)
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
@@ -1434,6 +1565,11 @@ int ProjectService::cutObjectWithConnectors(int objectIndex, int axis, double po
     Slic3r::Transform3d rotation_m;
     Slic3r::Transform3d cut_matrix;
     buildCutPlaneFrame(axis, position, cutCenterRel(obj), rotation_m, cut_matrix);
+    // The flip rides the plane rotation: upstream apply_connectors_in_model
+    // re-stamps every pin with the CURRENT m_rotation_m (flip included,
+    // GLGizmoCut.cpp:3539) and perform_with_plane consumes the same frame.
+    applyCutPlaneFlip(flipPlane, rotation_m);
+    cut_matrix = Eigen::Translation3d(cut_matrix.translation()) * rotation_m;
 
     // Materialize the placed pins first (if any). The resulting
     // NEGATIVE_VOLUMEs are consumed inside perform_with_plane
@@ -1516,7 +1652,8 @@ int ProjectService::cutObjectWithRotationPerHalf(int objectIndex, int axis,
                                                  int keepMode,
                                                  bool placeUpper, bool placeLower,
                                                  bool flipUpper, bool flipLower,
-                                                 bool cutAsParts)
+                                                 bool cutAsParts,
+                                                 bool flipPlane)
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
@@ -1539,8 +1676,11 @@ int ProjectService::cutObjectWithRotationPerHalf(int objectIndex, int axis,
     tilt *= Eigen::AngleAxisd(double(rotY * degToRad), Slic3r::Vec3d::UnitY());
     tilt *= Eigen::AngleAxisd(double(rotZ * degToRad), Slic3r::Vec3d::UnitZ());
     // rotation_m is Transform3d in this codebase's pattern (AngleAxis *
-    // Identity), so compose via matrix product.
-    const Slic3r::Transform3d plane_rotation = tilt * rotation_m;
+    // Identity), so compose via matrix product. The upstream plane flip is
+    // the innermost (most local) factor, exactly the gizmo's
+    // m_rotation_m * rotation_transform(PI·UnitX) (GLGizmoCut.cpp:2604).
+    Slic3r::Transform3d plane_rotation = tilt * rotation_m;
+    applyCutPlaneFlip(flipPlane, plane_rotation);
     cut_matrix = Eigen::Translation3d(
         cut_matrix.translation()) * plane_rotation;
 
@@ -1581,7 +1721,8 @@ int ProjectService::cutObjectWithRotationPerHalf(int objectIndex, int axis,
 bool ProjectService::buildCutContourSelection(
     int objectIndex, int axis, double position,
     float rotX, float rotY, float rotZ,
-    OWzx::CutContourSelection &out) const
+    OWzx::CutContourSelection &out,
+    bool flipPlane) const
 {
   out.reset();
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
@@ -1596,13 +1737,16 @@ bool ProjectService::buildCutContourSelection(
     Slic3r::Transform3d cut_matrix;
     buildCutPlaneFrame(axis, position, cutCenterRel(obj), rotation_m, cut_matrix);
     // User tilt (Euler XYZ degrees around the world axes), the exact
-    // composition of cutObjectWithRotationPerHalf.
+    // composition of cutObjectWithRotationPerHalf (plane flip included --
+    // the classification normal follows the current gizmo frame, like the
+    // upstream process_contours build over the flipped m_rotation_m).
     const float degToRad = float(M_PI) / 180.0f;
     Slic3r::Transform3d tilt = Slic3r::Transform3d::Identity();
     tilt *= Eigen::AngleAxisd(double(rotX * degToRad), Slic3r::Vec3d::UnitX());
     tilt *= Eigen::AngleAxisd(double(rotY * degToRad), Slic3r::Vec3d::UnitY());
     tilt *= Eigen::AngleAxisd(double(rotZ * degToRad), Slic3r::Vec3d::UnitZ());
-    const Slic3r::Transform3d plane_rotation = tilt * rotation_m;
+    Slic3r::Transform3d plane_rotation = tilt * rotation_m;
+    applyCutPlaneFlip(flipPlane, plane_rotation);
     cut_matrix = Eigen::Translation3d(cut_matrix.translation()) * plane_rotation;
     return out.build(obj, /*instanceIdx=*/0, cut_matrix);
   }
@@ -1629,7 +1773,7 @@ int ProjectService::cutObjectByContour(
     bool placeUpper, bool placeLower, bool flipUpper, bool flipLower,
     bool cutAsParts,
     const OWzx::CutContourSelection &selection,
-    bool keepPaint)
+    bool keepPaint, bool flipPlane)
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size()
       || !model_->objects[size_t(objectIndex)]) {
@@ -1652,7 +1796,9 @@ int ProjectService::cutObjectByContour(
   try
   {
     // Shared cut-plane frame: byte-identical composition to
-    // buildCutContourSelection.
+    // buildCutContourSelection (plane flip included -- upstream cuts the
+    // contour selection against get_cut_matrix over the flipped
+    // m_rotation_m, GLGizmoCut.cpp:3616-3637).
     Slic3r::Transform3d rotation_m;
     Slic3r::Transform3d cut_matrix;
     buildCutPlaneFrame(axis, position, cutCenterRel(obj), rotation_m, cut_matrix);
@@ -1661,7 +1807,8 @@ int ProjectService::cutObjectByContour(
     tilt *= Eigen::AngleAxisd(double(rotX * degToRad), Slic3r::Vec3d::UnitX());
     tilt *= Eigen::AngleAxisd(double(rotY * degToRad), Slic3r::Vec3d::UnitY());
     tilt *= Eigen::AngleAxisd(double(rotZ * degToRad), Slic3r::Vec3d::UnitZ());
-    const Slic3r::Transform3d plane_rotation = tilt * rotation_m;
+    Slic3r::Transform3d plane_rotation = tilt * rotation_m;
+    applyCutPlaneFlip(flipPlane, plane_rotation);
     cut_matrix = Eigen::Translation3d(cut_matrix.translation()) * plane_rotation;
 
     // Upstream :3606-3615: with placed pins, the CONTOUR SOURCE carries the

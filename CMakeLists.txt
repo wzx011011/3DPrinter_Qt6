@@ -206,6 +206,10 @@ endif()
         # libslic3r-backed unit (split classification + contour map + ray pick).
         src/core/services/project/CutContourSelection.h
         src/core/services/project/CutContourSelection.cpp
+        # has_valid_groove geometry gate (upstream GLGizmoCut.cpp:874-899/
+        # :3448-3472 as pure libslic3r math).
+        src/core/services/project/CutGrooveProfile.h
+        src/core/services/project/CutGrooveProfile.cpp
         src/core/services/project/PlateLayoutService.cpp
         src/core/services/project/PlateFillBedService.cpp
         src/core/services/project/BrimEarsService.cpp
@@ -1565,6 +1569,10 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         # libslic3r-backed unit (split classification + contour map + ray pick).
         src/core/services/project/CutContourSelection.h
         src/core/services/project/CutContourSelection.cpp
+        # has_valid_groove geometry gate (upstream GLGizmoCut.cpp:874-899/
+        # :3448-3472 as pure libslic3r math).
+        src/core/services/project/CutGrooveProfile.h
+        src/core/services/project/CutGrooveProfile.cpp
         src/core/services/project/PlateLayoutService.cpp
         src/core/services/project/PlateFillBedService.cpp
         src/core/services/project/BrimEarsService.cpp

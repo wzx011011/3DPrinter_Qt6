@@ -288,6 +288,25 @@ first/total 400k 1211/1214ms、2m 3595/3549ms——与第二步基线
 重解析；同变换替代实例不视为陈旧（布局结果不可区分）。复测
 400k first/total 1214/1166ms、2m 3538/3544ms，dispatch 仍 ~0ms。
 
+**2026-12-14 load_ms 排版回归根治（qhull 回锚）**：2026-12-08 排版重构
+（`b5dbf374..cbe04303`）引入的 worker 临时模型以原型体积深拷贝网格
+（`add_volume(TriangleMesh&&)`），该 `ModelVolume` 构造器按 upstream
+语义逐体积同步 `calculate_convex_hull()`（整网格 qhull），单模型导入的
+load 完成自动排版因此回退：400k load_ms 488ms、2m 2855ms（锚点
+21 / 108–111），arrange_async 同步受害（400k 689ms / 2m 2980ms）。
+根治（同日）：补丁 0025 扩展 `get_convex_hull_shared_ptr_if_ready`
+（不触发惰性 qhull 的句柄）与 `ModelObject::add_volume(共享mesh,
+共享hull, type)`（零拷贝零 qhull，缺 hull 转 defer）；
+`buildTempArrangeModel` 改共享捕获网格/现成 hull；单对象导入走
+sources 直算居中快路径（temp 模型不再物化）。复测：**400k load
+21ms / 2m load 106ms（回锚），arrange_async 400k 104ms / 2m 210ms
+（较 2026-12-08 注记的 1214/3538ms 再降一个量级——多对象嵌套路径
+也不再逐体积 qhull）**；slice_ms 481ms（不回退）。几何摆放语义未变
+（同引擎 nesting/居中判定），由新增行为用例
+`singleObjectLoadCentersOnBedAndPreservesDeferredHulls` /
+`arrangeTempModelSharesMeshesAndHulls` / `multiObjectArrangeKeepsLiveHullState`
+锁定（PartPlateTests，92/92）。
+
 ## 启动耗时与内存峰值参考点（G4，2026-10-14 建立）
 
 - **6.10 侧基线缺失声明**：§6e G4 原文要求"升级前先留一份 6.10 基线"，

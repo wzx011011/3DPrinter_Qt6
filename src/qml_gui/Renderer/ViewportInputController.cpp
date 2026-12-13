@@ -1746,7 +1746,8 @@ bool RhiViewport::cutPlaneFrameForSelection(OWzx::CutPlaneSceneFrame &frameOut) 
     return false;
   frameOut = OWzx::cutPlaneSceneFrame(m_cutAxis, float(m_cutPosition),
                                       QVector3D(minX, minY, minZ),
-                                      QVector3D(maxX, maxY, maxZ));
+                                      QVector3D(maxX, maxY, maxZ),
+                                      m_cutPlaneFlipped);
   return true;
 }
 

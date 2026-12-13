@@ -66,9 +66,16 @@ inline QVector3D cutPlaneModelAxisInScene(int modelAxis)
 // the normal (deterministic order so grabber 1/2 identities stay stable);
 // halfU/halfV reproduce the renderer's historical 5% bounds expansion along
 // the two spanned axes.
+// `flipped` mirrors the upstream plane flip (GLGizmoCut.cpp:2604 flip_cut_plane,
+// m_rotation_m *= rotation_transform(PI·UnitX)): a LOCAL half-turn about the
+// plane frame's X axis. The plane position and geometry are invariant; the
+// normal (local Z) and the v tangent (local Y) invert -- u (local X)
+// survives -- which is exactly how the service frame flips for the executed
+// cut (MeshEditService applyCutPlaneFlip).
 inline CutPlaneSceneFrame cutPlaneSceneFrame(int modelAxis, float positionMm,
                                              const QVector3D &sceneBoundsMin,
-                                             const QVector3D &sceneBoundsMax)
+                                             const QVector3D &sceneBoundsMax,
+                                             bool flipped = false)
 {
   const int axis = modelAxis < 0 ? 0 : modelAxis > 2 ? 2 : modelAxis;
   CutPlaneSceneFrame frame;
@@ -92,6 +99,13 @@ inline CutPlaneSceneFrame cutPlaneSceneFrame(int modelAxis, float positionMm,
   }
   frame.u = basis[spanned[0]];
   frame.v = basis[spanned[1]];
+
+  if (flipped)
+  {
+    // Local X half-turn: normal (local Z) and v (local Y) invert.
+    frame.normal = -frame.normal;
+    frame.v = -frame.v;
+  }
 
   const float extentU = qAbs(QVector3D::dotProduct(sceneBoundsMax - sceneBoundsMin, frame.u));
   const float extentV = qAbs(QVector3D::dotProduct(sceneBoundsMax - sceneBoundsMin, frame.v));

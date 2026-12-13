@@ -1538,6 +1538,10 @@ QVector<OWzx::ArrangeSourceObject> captureArrangeSources(const Slic3r::Model &mo
       if (vol)
       {
         sv.mesh = vol->mesh_ptr();
+        // Ready 3D hull handle only (patch 0025): null while deferred, so
+        // this capture never triggers the lazy qhull -- deferred volumes
+        // keep the worker on the raw-mesh 2D projection path.
+        sv.hull = vol->get_convex_hull_shared_ptr_if_ready();
         sv.type = vol->type();
         sv.volumeMatrix = vol->get_matrix();
         sv.config.assign_config(vol->config);

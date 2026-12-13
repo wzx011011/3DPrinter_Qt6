@@ -28,7 +28,10 @@
 #ifdef HAS_LIBSLIC3R
 #include <libslic3r/Point.hpp>
 #include <libslic3r/TriangleMesh.hpp>  // its_make_cube (Phase 113 raycaster test)
+#include <libslic3r/ModelArrange.hpp>  // get_arrange_polys (temp-model contract)
+#include <libslic3r/Format/stl.hpp>    // store_stl (sphere fixture writer)
 #include <libslic3r/PrintConfig.hpp>   // TimelapseType (PLATE batch 5 arrange gates)
+#include "core/services/project/ArrangeJob.h" // buildTempArrangeModel (HULL-DEFER lock)
 #include "core/rendering/MeshRaycaster.h"
 #include "core/rendering/PaintEngine.h"
 #include "core/rendering/SceneRaycaster.h"
@@ -72,6 +75,13 @@ class PartPlateTests final : public QObject {
   // PartPlate.cpp:5832-5878/6371-6417).
   void arrangeOverflowCreatesNewPlates();
   void arrangeScopedToOnePlateLeavesOtherPlatesAlone();
+  // load_ms regression lock (2026-12-14): the load-completion auto-arrange
+  // must keep the deferred-hull contract -- a single-model import centers
+  // through the source-based fast path (no temp model), and the worker temp
+  // model shares meshes/hulls instead of re-hulling per volume.
+  void singleObjectLoadCentersOnBedAndPreservesDeferredHulls();
+  void arrangeTempModelSharesMeshesAndHulls();
+  void multiObjectArrangeKeepsLiveHullState();
   // PLATE-PRINT-LIFECYCLE (batch 5): arrange must keep objects off the fixed
   // wipe-tower rectangle (ArrangeJob.cpp:337-359, PartPlate.cpp:1739-1777)
   // and off the bed_exclude_area rectangles (PartPlate.cpp:4586-4623).
@@ -615,6 +625,164 @@ void PartPlateTests::arrangeScopedToOnePlateLeavesOtherPlatesAlone() {
   // The all-plates arrange is unchanged: it re-packs everything and recycles.
   QVERIFY(service.arrangeObjects(6.0f, false, false, bed, {}));
   QVERIFY2(service.plateCount() < 4, "all-plates arrange still recycles trailing empty plates");
+}
+
+// ── load_ms regression lock (2026-12-14) ─────────────────────────────────
+// The load-completion auto-arrange used to re-hull every captured volume
+// through the temp model's copying ctor (synchronous full-mesh qhull on the
+// load path: 400k ~488ms / 2m ~2855ms load_ms vs ~21/~110ms anchors). The
+// fix centers a single import straight from the captured sources and makes
+// the temp model share meshes/hulls. These tests lock the contract.
+void PartPlateTests::singleObjectLoadCentersOnBedAndPreservesDeferredHulls() {
+  QTemporaryDir temp;
+  QVERIFY(temp.isValid());
+  // A >50k-vertex mesh so the single-object centering fast path applies
+  // (the >50000 totalVerts gate in computeArrangeJob).
+  auto geometry = Slic3r::its_make_sphere(40., 0.018);
+  QVERIFY(geometry.vertices.size() > 50000);
+  Slic3r::TriangleMesh mesh(std::move(geometry));
+  const QString path = temp.filePath(QStringLiteral("sphere40.stl"));
+  QVERIFY(Slic3r::store_stl(path.toUtf8().constData(), &mesh, true));
+
+  ProjectService service;
+  QSignalSpy loadSpy(&service, &ProjectService::loadFinished);
+  QVERIFY(service.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 20000);
+  QVERIFY(loadSpy.first().first().toBool());
+  QCOMPARE(service.modelCount(), 1);
+
+  Slic3r::Model *model = service.rawModel();
+  QVERIFY(model && !model->objects.empty());
+  const auto *obj = model->objects.front();
+  QVERIFY(obj && obj->instances.size() == 1);
+  // Deferred-hull contract: the plain-STL import defers every 3D hull
+  // (patch 0025) and neither the load path nor the auto-arrange apply may
+  // materialize them. A hull kept concrete here means some load-path stage
+  // re-introduced synchronous qhull.
+  for (const Slic3r::ModelVolume *vol : obj->volumes) {
+    QVERIFY(vol && vol->is_model_part());
+    QVERIFY(vol->mesh().its.vertices.size() > 50000);
+    QVERIFY2(vol->get_convex_hull_shared_ptr_if_ready() == nullptr,
+             "model-part volume must keep its deferred hull after load+arrange");
+  }
+
+  // Accurate bed placement through the source-based fast path: the instance
+  // bbox is centered on the plate footprint and fully inside the printable
+  // area (nozzle printable area respected).
+  const int bedW = service.plateListMut()->plateWidth();
+  const int bedD = service.plateListMut()->plateDepth();
+  QVERIFY2(bedW > 80 && bedD > 80, "default test bed must fit the 80mm sphere");
+  const Slic3r::BoundingBoxf3 bb = obj->instance_bounding_box(0);
+  QVERIFY(bb.defined);
+  QVERIFY2(std::abs(bb.center().x() - 0.5 * bedW) < 0.5,
+           qPrintable(QStringLiteral("center x %1 != %2")
+                          .arg(bb.center().x()).arg(0.5 * bedW)));
+  QVERIFY2(std::abs(bb.center().y() - 0.5 * bedD) < 0.5,
+           qPrintable(QStringLiteral("center y %1 != %2")
+                          .arg(bb.center().y()).arg(0.5 * bedD)));
+  QVERIFY(bb.min.x() >= -1e-3 && bb.min.y() >= -1e-3);
+  QVERIFY(bb.max.x() <= double(bedW) + 1e-3 && bb.max.y() <= double(bedD) + 1e-3);
+}
+
+void PartPlateTests::arrangeTempModelSharesMeshesAndHulls() {
+  // buildTempArrangeModel contract (the regression mechanism itself):
+  // volumes share the captured meshes and ready hulls by pointer -- no mesh
+  // copy, no per-volume qhull -- and hull-less volumes defer.
+  ProjectService service;
+  QVERIFY(service.addPrimitiveToPlate(0) >= 0); // cube: ctor computes a concrete hull
+  // A deferred-hull volume straight through the patch-0025 import API.
+  Slic3r::Model *model = service.rawModel();
+  QVERIFY(model);
+  Slic3r::TriangleMesh deferredMesh(Slic3r::its_make_cube(10., 12., 14.));
+  Slic3r::ModelObject *deferredObj =
+      model->add_object("deferred", "", std::move(deferredMesh), /*defer_hull=*/true);
+  QVERIFY(deferredObj && deferredObj->add_instance());
+
+  auto job = service.prepareArrangeJob(5.0f, false, false,
+                                       QStringLiteral("0,0,200,0,200,200,0,200"),
+                                       {}, /*onlyPlateIndex=*/-1);
+  QVERIFY2(job && job->valid, "arrange job must prepare");
+  QCOMPARE(job->sources.size(), 2);
+  const auto &primitiveSrc = job->sources[0];
+  const auto &deferredSrc = job->sources[1];
+  QVERIFY(primitiveSrc.volumes.size() == 1 && deferredSrc.volumes.size() == 1);
+
+  const Slic3r::ModelVolume *livePrimitive =
+      model->objects[0]->volumes.front();
+  const Slic3r::ModelVolume *liveDeferred =
+      model->objects[1]->volumes.front();
+  // Capture shares the ready hull (never computes) and stays null for the
+  // deferred volume.
+  const auto &livePrimitiveHull = livePrimitive->get_convex_hull_shared_ptr_if_ready();
+  QVERIFY(livePrimitiveHull != nullptr);
+  QCOMPARE(primitiveSrc.volumes.front().hull.get(), livePrimitiveHull.get());
+  QVERIFY(liveDeferred->get_convex_hull_shared_ptr_if_ready() == nullptr);
+  QVERIFY(deferredSrc.volumes.front().hull == nullptr);
+  QCOMPARE(deferredSrc.volumes.front().mesh.get(), liveDeferred->mesh_ptr().get());
+
+  // The temp model shares both meshes and the ready hull; the hull-less
+  // volume defers. Polygon extraction works over the shared state.
+  Slic3r::Model tempModel = OWzx::buildTempArrangeModel(job->sources);
+  QCOMPARE(tempModel.objects.size(), size_t(2));
+  const Slic3r::ModelVolume *tempPrimitive = tempModel.objects[0]->volumes.front();
+  const Slic3r::ModelVolume *tempDeferred = tempModel.objects[1]->volumes.front();
+  QCOMPARE(tempPrimitive->mesh_ptr().get(), primitiveSrc.volumes.front().mesh.get());
+  QCOMPARE(tempDeferred->mesh_ptr().get(), deferredSrc.volumes.front().mesh.get());
+  QCOMPARE(tempPrimitive->get_convex_hull_shared_ptr_if_ready().get(),
+           primitiveSrc.volumes.front().hull.get());
+  QVERIFY(tempDeferred->get_convex_hull_shared_ptr_if_ready() == nullptr);
+
+  Slic3r::ModelInstancePtrs tempInstances;
+  const Slic3r::arrangement::ArrangePolygons polys =
+      Slic3r::get_arrange_polys(tempModel, tempInstances);
+  QCOMPARE(polys.size(), size_t(2));
+  for (const auto &poly : polys)
+    QVERIFY(!poly.poly.contour.points.empty());
+  // The live model was never touched by the worker-side construction.
+  QVERIFY(livePrimitive->get_convex_hull_shared_ptr_if_ready() != nullptr);
+  QVERIFY(liveDeferred->get_convex_hull_shared_ptr_if_ready() == nullptr);
+}
+
+void PartPlateTests::multiObjectArrangeKeepsLiveHullState() {
+  // The multi-object nesting path (temp model) must leave the live model's
+  // hull state exactly as the import produced it.
+  ProjectService service;
+  QSignalSpy loadSpy(&service, &ProjectService::loadFinished);
+  QVERIFY(service.loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  while (service.modelCount() < 3)
+    QVERIFY(service.duplicateObject(service.modelCount() - 1) >= 0);
+  QCOMPARE(service.modelCount(), 3);
+  Slic3r::Model *model = service.rawModel();
+  QVERIFY(model);
+  // Hull state before the arrange (deferred vs concrete per volume).
+  std::vector<std::vector<const void *>> hullBefore(model->objects.size());
+  std::vector<std::vector<const void *>> meshBefore(model->objects.size());
+  for (size_t oi = 0; oi < model->objects.size(); ++oi)
+    for (const Slic3r::ModelVolume *vol : model->objects[oi]->volumes) {
+      hullBefore[oi].push_back(vol && vol->is_model_part()
+                                   ? vol->get_convex_hull_shared_ptr_if_ready().get()
+                                   : nullptr);
+      meshBefore[oi].push_back(vol ? vol->mesh_ptr().get() : nullptr);
+    }
+  const QString bed = QStringLiteral("0,0,100,0,100,100,0,100");
+  QVERIFY(service.arrangeObjects(6.0f, false, false, bed, {}));
+  // The nesting path left the live model's hull/mesh identity untouched.
+  for (size_t oi = 0; oi < model->objects.size(); ++oi)
+    for (size_t vi = 0; vi < model->objects[oi]->volumes.size(); ++vi) {
+      const Slic3r::ModelVolume *vol = model->objects[oi]->volumes[vi];
+      QVERIFY(vol && vol->is_model_part());
+      QCOMPARE(vol->get_convex_hull_shared_ptr_if_ready().get(),
+               hullBefore[oi][vi]);
+      QCOMPARE(vol->mesh_ptr().get(), meshBefore[oi][vi]);
+    }
+  // Every instance landed inside the printable area after the nesting.
+  for (const Slic3r::ModelObject *obj : model->objects) {
+    const Slic3r::BoundingBoxf3 bb = obj->instance_bounding_box(0);
+    QVERIFY(bb.defined);
+    QVERIFY(bb.min.x() >= -1e-3 && bb.min.y() >= -1e-3);
+    QVERIFY(bb.max.x() <= 100.0 + 1e-3 && bb.max.y() <= 100.0 + 1e-3);
+  }
 }
 void PartPlateTests::arrangeOverflowCreatesNewPlates() {
   // MP7 (dev plan 多盘 2026-10-20): arrange that cannot fit everything on

@@ -110,9 +110,11 @@ bool RhiViewportRenderer::uploadCutPlaneBuffers(QRhiResourceUpdateBatch *updates
 
       // Single-source cut-plane frame (CutPlaneFrame.h): center/tangents the
       // tilt + grabbers below must share with the quad just built and with
-      // the viewport's drag/pick/placement math.
+      // the viewport's drag/pick/placement math. The upstream plane flip
+      // inverts the frame normal/v (the symmetric quad itself is invariant).
       const OWzx::CutPlaneSceneFrame cutFrame =
-          OWzx::cutPlaneSceneFrame(m_cutAxis, m_cutPosition, boundsMin, boundsMax);
+          OWzx::cutPlaneSceneFrame(m_cutAxis, m_cutPosition, boundsMin, boundsMax,
+                                   m_cutPlaneFlipped);
 
       // Phase 240 (GIZ-04): interactive plane tilt (upstream GLGizmoCut3D
       // m_rotation). Rotate the plane quad around its on-axis center point.

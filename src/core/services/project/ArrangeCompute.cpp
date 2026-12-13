@@ -219,13 +219,22 @@ void fillArrangeSignatureMeta(ArrangeJob &job, const PartPlateList *plateList)
   }
 }
 
-namespace {
-
-// Temporary worker model from captured sources: volumes share the live
-// meshes (one prototype copy per source volume via add_volume(const
-// ModelVolume&) semantics -- actually created here once per volume from
-// the shared pointer through the copy constructor path below), instances
-// carry the captured matrices. The live model is never read or mutated.
+// Temporary worker model from captured sources: volumes share the captured
+// immutable meshes (and any ready 3D convex hulls) through the patch-0025
+// shared-mesh add_volume overload -- no mesh copies and no synchronous
+// qhull. A volume whose hull was deferred at capture defers here too, so
+// the polygon extraction keeps reading the raw mesh directly
+// (mesh_for_extents). Instances carry the captured matrices. The live
+// model is never read or mutated.
+//
+// Regression note (load_ms, 2026-12-14): the former prototype-volume
+// construction deep-copied every mesh through the ModelVolume(const
+// TriangleMesh&) ctor, which runs calculate_convex_hull() (synchronous
+// full-mesh qhull) per volume -- the load-completion auto-arrange on a
+// 400k/2m import re-hulled the whole mesh on the load path (~477ms /
+// ~2.8s load_ms vs ~21ms/~110ms anchors). Sharing the hull (or deferring)
+// keeps the worker extents on the hull/raw-mesh projection path with zero
+// qhull.
 Slic3r::Model buildTempArrangeModel(const QVector<ArrangeSourceObject> &sources)
 {
   Slic3r::Model model;
@@ -240,18 +249,7 @@ Slic3r::Model buildTempArrangeModel(const QVector<ArrangeSourceObject> &sources)
     {
       if (!sv.mesh)
         continue;
-      // Prototype volume sharing the captured immutable mesh, then the
-      // captured matrix/config applied on top.
-      Slic3r::Model scratch;
-      Slic3r::ModelObject *scratchObj = scratch.add_object();
-      if (!scratchObj)
-        continue;
-      Slic3r::ModelVolume *proto = scratchObj->add_volume(Slic3r::TriangleMesh(*sv.mesh), sv.type, false);
-      if (!proto)
-        continue;
-      proto->set_transformation(Slic3r::Geometry::Transformation(sv.volumeMatrix));
-      proto->config.assign_config(sv.config);
-      Slic3r::ModelVolume *vol = obj->add_volume(*proto);
+      Slic3r::ModelVolume *vol = obj->add_volume(sv.mesh, sv.hull, sv.type);
       if (!vol)
         continue;
       vol->set_transformation(Slic3r::Geometry::Transformation(sv.volumeMatrix));
@@ -268,8 +266,6 @@ Slic3r::Model buildTempArrangeModel(const QVector<ArrangeSourceObject> &sources)
   }
   return model;
 }
-
-} // namespace
 
 
 namespace {
@@ -306,28 +302,33 @@ ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
   }
   try
   {
-    // Temporary model from captured shared handles: polygon extraction,
-    // bounds scans and snapshot serialization all run here on the worker.
-    Slic3r::Model tempModel = buildTempArrangeModel(job->sources);
-    // Single-object centering fast path (worker-side extents scan).
-    if (job->centerPossible && job->kind == ArrangeJob::Kind::Arrange)
+    // Single-object centering fast path FIRST, straight from the captured
+    // sources: a plain single-model import (the load-completion auto
+    // arrange) never materializes the temporary model at all. The scan
+    // reads the shared immutable meshes only (same extents math as the
+    // temp-model form this replaces; the temp model is built below only
+    // when the fast path does not take the run).
+    if (job->centerPossible && job->kind == ArrangeJob::Kind::Arrange
+        && !job->sources.isEmpty())
     {
-      Slic3r::ModelObject *obj = tempModel.objects.empty() ? nullptr : tempModel.objects[0];
-      Slic3r::ModelInstance *inst = (obj && !obj->instances.empty()) ? obj->instances[0] : nullptr;
-      if (obj && inst)
+      const ArrangeSourceObject &src = job->sources.front();
+      if (!src.instanceMatrices.isEmpty() && !src.volumes.isEmpty())
       {
+        // Transformation::get_matrix_no_offset semantics for the captured
+        // instance matrix: the translation offset zeroed out.
+        Slic3r::Transform3d instMatNoOffset = src.instanceMatrices.front();
+        instMatNoOffset.translation().setZero();
         size_t totalVerts = 0;
         Slic3r::BoundingBoxf3 bounds;
-        const Slic3r::Transform3d instMatNoOffset = inst->get_matrix_no_offset();
-        for (const Slic3r::ModelVolume *vol : obj->volumes)
+        for (const ArrangeSourceVolume &sv : src.volumes)
         {
-          if (!vol || !vol->is_model_part())
+          if (!sv.mesh || sv.type != Slic3r::ModelVolumeType::MODEL_PART)
             continue;
-          const Slic3r::TriangleMesh &mesh = vol->mesh();
+          const Slic3r::TriangleMesh &mesh = *sv.mesh;
           if (mesh.empty())
             continue;
           totalVerts += mesh.its.vertices.size();
-          const Slic3r::Transform3d matrix = instMatNoOffset * vol->get_matrix();
+          const Slic3r::Transform3d matrix = instMatNoOffset * sv.volumeMatrix;
           if (matrix.linear().isDiagonal(0.0))
           {
             const auto &stats = mesh.stats();
@@ -358,6 +359,10 @@ ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
         }
       }
     }
+
+    // Temporary model from captured shared handles: polygon extraction,
+    // bounds scans and snapshot serialization all run here on the worker.
+    Slic3r::Model tempModel = buildTempArrangeModel(job->sources);
 
     // Polygon extraction + virtualize/split on the temporary model,
     // mirroring the former GUI-side prepare exactly (same traversal order

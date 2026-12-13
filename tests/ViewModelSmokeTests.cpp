@@ -561,6 +561,11 @@ private slots:
   // engine-backed spacing, count=1 compat, undo).
   void cutPerHalfPlaceAndFlipAttributes();
   void grooveMultiSlotGeometry();
+  // 2026-12-14 parity closure: flip_cut_plane semantics (position invariant,
+  // normal/upper-lower inverted, contour selection turned over) and the
+  // real has_valid_groove gate (numeric fit + profile-segments-reach-model).
+  void flipCutPlaneKeepsPositionInvertsHalves();
+  void hasValidGrooveGatesTongueAndGroove();
   // 5.2 batch B6 (Cut by contour, upstream Cut::perform_by_contour +
   // PartSelection): selective multi-branch split, the isOneObject gates and
   // the plane-move reset, and the connector pins riding the contour source.
@@ -13266,6 +13271,181 @@ void ViewModelSmokeTests::grooveMultiSlotGeometry()
   undo.redo();
   QCoreApplication::processEvents();
   QCOMPARE(project.modelCount(), 2);
+}
+
+// 2026-12-14 parity closure (upstream GLGizmoCut3D::flip_cut_plane,
+// GLGizmoCut.cpp:2602-2617): the flip is a LOCAL half-turn of the plane
+// frame -- the plane POSITION is invariant, the normal (and upper/lower
+// classification) invert, the contour selection turns over -- NOT the
+// legacy "negate cutPosition" that moved the plane to the mirrored side.
+void ViewModelSmokeTests::flipCutPlaneKeepsPositionInvertsHalves()
+{
+  // State leg: the position survives the flip verbatim.
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+    editor.rebuildAndNotify();
+    editor.selectObject(0);
+    editor.setCutAxis(2);
+    editor.setCutPosition(5.0);
+    QVERIFY(!editor.cutPlaneFlipped());
+    editor.flipCutPlane();
+    QVERIFY(editor.cutPlaneFlipped());
+    QCOMPARE(editor.cutPosition(), 5.0);
+    editor.flipCutPlane();
+    QVERIFY(!editor.cutPlaneFlipped());
+    QCOMPARE(editor.cutPosition(), 5.0);
+  }
+
+  // Contour leg: a valid selection turns over on the flip (upstream
+  // turn_over_selection) instead of being dropped or misclassified; the
+  // physical part count and the freshness signature survive.
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+    editor.rebuildAndNotify();
+    editor.selectObject(0);
+    editor.setCutAxis(2);
+    editor.setCutPosition(0.0);
+    QVERIFY(editor.ensureCutContourSelection());
+    const int partsBefore = editor.cutContourPartCount();
+    QVERIFY(partsBefore >= 2); // a cut cube classifies into upper + lower
+    std::vector<char> selectedBefore;
+    for (int p = 0; p < partsBefore; ++p)
+      selectedBefore.push_back(editor.cutContourPartSelected(p) ? 1 : 0);
+    QCOMPARE(editor.cutContourSelectedCount(), 1); // default: one side
+
+    editor.flipCutPlane();
+    QVERIFY(editor.cutPlaneFlipped());
+    QCOMPARE(editor.cutContourPartCount(), partsBefore);
+    QCOMPARE(editor.cutContourSelectedCount(), 1);
+    int turned = 0;
+    for (int p = 0; p < partsBefore; ++p)
+      turned += editor.cutContourPartSelected(p)
+                    != bool(selectedBefore[size_t(p)]) ? 1 : 0;
+    QCOMPARE(turned, partsBefore); // every flag turned over
+    // Freshness: the turned-over selection is still current for the flipped
+    // frame (the cut consumes it without a rebuild).
+    QVERIFY(editor.cutContourStateCurrent(0));
+  }
+
+  // Geometric leg: keepUpper=true, keepLower=false after the flip yields the
+  // COMPLEMENTARY half. A 20x20x20 cube cut +5mm above center: unflipped
+  // keepUpper keeps the 5mm cap; flipped keepUpper keeps the 15mm body.
+  const auto keepUpperPieceHeight = [&](bool flip, QString *err) -> double {
+    ProjectService project;
+    SliceService slice(&project);
+    EditorViewModel editor(&project, &slice);
+    if (project.addPrimitiveToPlate(0, {20.0, 20.0, 20.0}) < 0)
+    {
+      *err = QStringLiteral("addPrimitiveToPlate failed");
+      return -1.0;
+    }
+    editor.rebuildAndNotify();
+    editor.selectObject(0);
+    editor.setCutAxis(2);
+    editor.setCutPosition(5.0);
+    if (flip)
+      editor.flipCutPlane();
+    editor.setCutKeepMode(1); // keep upper only (keepUpper=true, keepLower=false)
+    if (!editor.performCut())
+    {
+      *err = QStringLiteral("performCut failed");
+      return -1.0;
+    }
+    if (project.modelCount() != 1)
+    {
+      *err = QStringLiteral("expected 1 kept piece, got %1").arg(project.modelCount());
+      return -1.0;
+    }
+    // selectionWorldBoundingBox carries GL axes (GL.y = slic3r Z, the bed
+    // height): the piece height is maxY - minY there.
+    const QVariantMap box = project.selectionWorldBoundingBox({0});
+    return box.value(QStringLiteral("maxY")).toDouble()
+           - box.value(QStringLiteral("minY")).toDouble();
+  };
+  QString err;
+  const double unflipped = keepUpperPieceHeight(false, &err);
+  QVERIFY2(unflipped > 0.0, qPrintable(QStringLiteral("unflipped leg: %1").arg(err)));
+  const double flipped = keepUpperPieceHeight(true, &err);
+  QVERIFY2(flipped > 0.0, qPrintable(QStringLiteral("flipped leg: %1").arg(err)));
+  QVERIFY2(std::abs(unflipped - 5.0) < 0.2,
+           qPrintable(QStringLiteral("unflipped keepUpper must keep the 5mm cap, got %1mm")
+                          .arg(unflipped)));
+  QVERIFY2(std::abs(flipped - 15.0) < 0.2,
+           qPrintable(QStringLiteral("flipped keepUpper must keep the complementary 15mm body, got %1mm")
+                          .arg(flipped)));
+}
+
+// 2026-12-14 parity closure (upstream GLGizmoCut3D::has_valid_groove,
+// GLGizmoCut.cpp:3448-3472 as the service-side CutGrooveProfile gate): the
+// numeric flaps-width fit AND the real geometry probe -- every groove
+// profile segment must reach the cut model.
+void ViewModelSmokeTests::hasValidGrooveGatesTongueAndGroove()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  QVERIFY(project.addPrimitiveToPlate(0, {60.0, 20.0, 20.0}) >= 0);
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  editor.setCutAxis(2);
+  editor.setCutPosition(0.0);
+  const double degToRad = M_PI / 180.0;
+
+  // (a) A valid centered groove: numeric fit + every segment reaches the
+  // model.
+  QVERIFY2(project.hasValidGroove(0, 2, 0.0, 2.0f, 4.0f, 60.0f * float(degToRad),
+                                  5.0f * float(degToRad), 1, 0.0f),
+           "a centered groove on a 60x20x20 box must be valid");
+  QVERIFY2(project.hasValidGroove(0, 2, 0.0, 2.0f, 4.0f, 60.0f * float(degToRad),
+                                  5.0f * float(degToRad), 3, 10.0f),
+           "a 3-slot spread that stays inside the cross-section must be valid");
+
+  // (b) The plane misses the mesh: numeric fit passes, the segments reach
+  // nothing -> invalid (the honest disabled state for the T&G button).
+  QVERIFY2(!project.hasValidGroove(0, 2, 40.0, 2.0f, 4.0f, 60.0f * float(degToRad),
+                                   5.0f * float(degToRad), 1, 0.0f),
+           "a groove plane 40mm above the box must be invalid");
+
+  // (c) Numeric violation only (obtuse flaps push the widening past the
+  // width): GLGizmoCut.cpp:3442-3444.
+  QVERIFY2(!project.hasValidGroove(0, 2, 0.0, 3.0f, 2.0f, 120.0f * float(degToRad),
+                                   5.0f * float(degToRad), 1, 0.0f),
+           "flaps widening 3.46 > width 2 must fail the numeric fit");
+
+  // (d) Groove dimensions exceeding the cross-section: a 3-slot spread with
+  // a huge gap pushes the outer slots outside the 60mm footprint; their
+  // segment lines never touch the model.
+  QVERIFY2(!project.hasValidGroove(0, 2, 0.0, 2.0f, 4.0f, 60.0f * float(degToRad),
+                                   5.0f * float(degToRad), 3, 200.0f),
+           "slots spread past the cross-section must be invalid");
+
+  // (e) The VM gate consumes the same truth: valid -> button enabled,
+  // invalid -> disabled, and the disabled state really refuses performCut.
+  editor.setCutMode(1);
+  editor.setGrooveDepth(2.0f);
+  editor.setGrooveWidth(4.0f);
+  editor.setGrooveFlapsAngle(60.0f);
+  editor.setCutGrooveAngle(5.0);
+  editor.setCutGrooveCount(1);
+  QVERIFY(editor.canPerformCut());
+  editor.setCutGrooveCount(3);
+  editor.setCutGrooveGap(200.0);
+  QVERIFY2(!editor.canPerformCut(),
+           "the panel gate must reflect the geometry-invalid groove");
+  editor.setCutPosition(40.0);
+  editor.setCutGrooveCount(1);
+  editor.setCutGrooveGap(0.0);
+  QVERIFY2(!editor.canPerformCut(),
+           "a missed plane must disable the T&G execute button");
+  QVERIFY2(!editor.performCut(),
+           "performCut must refuse a T&G cut whose groove misses the model");
+  QCOMPARE(project.modelCount(), 1);
 }
 
 // 5.2 batch B4 (upstream GLGizmoCut.cpp m_selected machinery): per-pin

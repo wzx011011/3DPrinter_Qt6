@@ -316,6 +316,19 @@ bool CutContourSelection::togglePartSelection(int partIdx)
   return true;
 }
 
+// Upstream PartSelection::turn_over_selection (GLGizmoCut.cpp:2352-2356):
+// the plane flip keeps the physical parts (the plane geometry is invariant
+// under the local half-turn) and turns every selected flag over, then
+// recomputes the ignored contours exactly like a toggle.
+void CutContourSelection::turnOverSelection()
+{
+  if (!m_valid)
+    return;
+  for (PartEntry &part : m_parts)
+    part.selected = !part.selected;
+  recomputeIgnoredContours();
+}
+
 void CutContourSelection::recomputeIgnoredContours()
 {
   // Upstream toggle_selection tail (:2307-2319): a contour is ignored when

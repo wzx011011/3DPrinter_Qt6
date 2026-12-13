@@ -84,6 +84,11 @@ struct ArrangeSignatureEntry
 struct ArrangeSourceVolume
 {
   std::shared_ptr<const Slic3r::TriangleMesh> mesh;
+  // Ready 3D convex hull shared from the source volume (patch 0025
+  // ModelVolume::get_convex_hull_shared_ptr_if_ready); null while the
+  // volume's hull is deferred or absent. The worker temp model shares it
+  // by pointer -- capturing never triggers qhull.
+  std::shared_ptr<const Slic3r::TriangleMesh> hull;
   Slic3r::ModelVolumeType type = Slic3r::ModelVolumeType::MODEL_PART;
   Slic3r::Transform3d volumeMatrix;
   Slic3r::ModelConfig config;
@@ -109,6 +114,12 @@ struct ArrangeInstancePlateInfo
   double gridOffX = 0.0;
   double gridOffY = 0.0;
 };
+
+// Worker-side temporary model from captured sources (ArrangeCompute.cpp).
+// Declared here so the tests can lock the HULL-DEFER contract directly:
+// temp volumes share the captured meshes and ready hulls (no copies, no
+// synchronous qhull), and hull-less volumes defer instead.
+Slic3r::Model buildTempArrangeModel(const QVector<ArrangeSourceObject> &sources);
 
 // Value snapshot of one plate for the arrange snapshot stream (mirrors the
 // capturePlateListSnapshot field layout exactly).

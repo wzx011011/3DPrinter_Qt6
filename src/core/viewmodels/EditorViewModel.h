@@ -1456,7 +1456,11 @@ public:
   bool ensureCutContourSelection();
   /// True when the live selection exists for exactly this object and the
   /// current cut-plane frame (the structural freshness contract).
-  bool cutContourStateCurrent(int objectIndex) const;
+  /// `ignorePlaneFlip` lets the flip transition itself check freshness
+  /// BEFORE the stored flip flag is updated (the flip turns the selection
+  /// over instead of dropping it -- upstream flip_cut_plane tail).
+  bool cutContourStateCurrent(int objectIndex,
+                              bool ignorePlaneFlip = false) const;
   bool cutContourActive() const;
   bool cutContourIsOneObject() const;
   int cutContourPartCount() const;
@@ -1701,6 +1705,10 @@ public:
   Q_PROPERTY(QVariantList measureOverlayLabels READ measureOverlayLabels NOTIFY measureReadoutChanged)
   /// 翻转切割平面（对齐上游 GLGizmoCut::flip_cut_plane）
   Q_INVOKABLE void flipCutPlane();
+  /// 上游平面翻转状态（GLGizmoCut.cpp:2604 m_rotation_m *= 旋转 PI·UnitX）：
+  /// 位置不变、平面局部 X 半翻、法线/上下半互换。只读，供渲染法线与面板使用。
+  Q_PROPERTY(bool cutPlaneFlipped READ cutPlaneFlipped NOTIFY cutToolChanged)
+  bool cutPlaneFlipped() const { return m_cutPlaneFlipped; }
   /// 居中切割位置到选中对象中心
   Q_INVOKABLE void centerCutPlane();
   Q_INVOKABLE void requestSelectionSettings();
@@ -3156,6 +3164,9 @@ private:
   int m_flattenFaceCount = 0;
   int m_cutAxis = 2;              ///< 0=X, 1=Y, 2=Z (默认沿 Z 轴切割)
   qreal m_cutPosition = 0.0;
+  /// Upstream plane flip state (GLGizmoCut.cpp:2604): the plane frame
+  /// carries a local X half-turn -- position invariant, normal inverted.
+  bool m_cutPlaneFlipped = false;
   int m_cutKeepMode = 0;          ///< 0=全部保留, 1=保留上半, 2=保留下半
   // RG-R4-02 (F8-e) + 5.2 batch B2: upstream per-half After-cut flags with
   // the D2 defaults (GLGizmoCut.hpp:128-131: upper place=true, everything
@@ -3413,6 +3424,7 @@ private:
   float m_cutContourFrameRotX = 0.f;
   float m_cutContourFrameRotY = 0.f;
   float m_cutContourFrameRotZ = 0.f;
+  bool m_cutContourFrameFlipped = false;
   /// 5.2 batch B4: world-space pin base positions (pin order) rebuilt with
   /// the marker blob; feeds the viewport pin hit test + rect selection.
   QVariantList m_advancedCutConnectorWorldPositions;

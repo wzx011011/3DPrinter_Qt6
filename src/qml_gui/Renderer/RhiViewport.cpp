@@ -1115,6 +1115,14 @@ void RhiViewport::setCutPosition(float value)
   update();
 }
 
+void RhiViewport::setCutPlaneFlipped(bool value)
+{
+  if (m_cutPlaneFlipped == value)
+    return;
+  m_cutPlaneFlipped = value;
+  update();
+}
+
 // Phase 240 (GIZ-05): measure overlay byte-pipe setter (same pattern as
 // setPaintOverlayData).
 void RhiViewport::setMeasureOverlayData(const QByteArray &data)
