@@ -359,7 +359,33 @@ const std::vector<OWzx::PreviewSegment> &PreviewViewModel::activeSegments() cons
 const std::vector<float> &PreviewViewModel::activeMoveAccumulatedTime() const
 {
   static const std::vector<float> kEmpty;
-  return activePackage_ ? activePackage_->moveAccumulatedTime : kEmpty;
+  if (!activePackage_)
+    return kEmpty;
+  // Quiet/silent mode with a parsed silent dataset switches the per-move
+  // time table (upstream m_viewer time mode, ViewerImpl set_time_mode).
+  if (stealthMode_ && activePackage_->moveAccumulatedTimeStealth.size()
+      == activePackage_->moveAccumulatedTime.size())
+    return activePackage_->moveAccumulatedTimeStealth;
+  return activePackage_->moveAccumulatedTime;
+}
+
+QVector<float> PreviewViewModel::activeLayerTimes() const
+{
+  if (!activePackage_)
+    return {};
+  if (stealthMode_ && !activePackage_->layerTimesStealth.isEmpty()
+      && activePackage_->layerTimesStealth.size() == activePackage_->layerTimes.size())
+    return activePackage_->layerTimesStealth;
+  return activePackage_->layerTimes;
+}
+
+QHash<int, double> PreviewViewModel::activeRoleTimeByIndex() const
+{
+  if (!activePackage_)
+    return {};
+  if (stealthMode_ && !activePackage_->roleTimeByIndexStealth.isEmpty())
+    return activePackage_->roleTimeByIndexStealth;
+  return activePackage_->roleTimeByIndex;
 }
 
 int PreviewViewModel::progress() const
@@ -574,6 +600,7 @@ OWzx::PreviewPackOptions PreviewViewModel::currentPackOptions(bool fullColor) co
   opt.showToolChanges = showToolChanges_;
   opt.topLayerOnly = m_topLayerOnly;
   opt.dimPreviousLayers = m_dimPreviousLayers;
+  opt.stealthTime = stealthMode_;
   opt.fullColor = fullColor;
   opt.currentMove = currentMove_;
   opt.currentTopLayer = hasToolPosition_ ? toolLayer_ : currentLayerMax_;
@@ -878,7 +905,7 @@ bool PreviewViewModel::applyPreviewPackage(
       minV = range.first;
       maxV = range.second;
     }
-    buildLegendItems(viewModeIndex_, minV, maxV);
+    refreshLegend(viewModeIndex_, minV, maxV);
     m_lastViewState = buildPreviewViewState(true, minV, maxV);
     if (m_sceneRenderStore)
       m_sceneRenderStore->publishPreviewSnapshot(activePackage_, m_lastViewState, gcodePreviewData_);
@@ -974,9 +1001,19 @@ void PreviewViewModel::setLayerRange(int minLayer, int maxLayer)
     return;
   const bool wasScrubbed = currentMove_ < moveCount_;
   const int prevTopLayer = hasToolPosition_ ? toolLayer_ : currentLayerMax_;
+  // Upstream keep_min (update_moves_slider): a cursor parked exactly at the
+  // range start stays at the start after the range change; every other
+  // cursor (including the parked-at-end state) lands on the new range end.
+  const bool wasAtRangeMin = wasScrubbed && currentMove_ <= playbackRangeStart();
   currentLayerMin_ = lo;
   currentLayerMax_ = hi;
-  clampMoveToPlaybackRange();
+  const int snapped = wasAtRangeMin ? playbackRangeStart() : playbackRangeLastPlayable();
+  if (snapped != currentMove_)
+  {
+    currentMove_ = snapped;
+    updateToolPositionData();
+    rebuildGcodeLineWindow();
+  }
   const bool isScrubbed = currentMove_ < moveCount_;
   const int newTopLayer = hasToolPosition_ ? toolLayer_ : currentLayerMax_;
   bool repacked = false;
@@ -1137,16 +1174,22 @@ void PreviewViewModel::updateToolPositionData()
   toolX_ = seg.x2;
   toolY_ = seg.y2;
   toolZ_ = seg.z2;
-  toolFeedrate_ = seg.feedrate;
+  toolFeedrate_ = seg.feedrate; // mm/s (upstream vertex.feedrate)
   toolFanSpeed_ = seg.fan_speed;
   toolTemperature_ = seg.temperature;
   toolWidth_ = seg.width;
-  toolLayerTime_ = seg.layer_time;
   toolAcceleration_ = seg.acceleration;
   toolExtruderId_ = seg.extruder_id;
   toolLayer_ = seg.layer;
   toolMoveIndex_ = seg.move;
   toolIsExtrusion_ = !seg.isTravel;
+  {
+    // Layer time follows the ACTIVE time mode (upstream
+    // v.layer_duration refresh on set_time_mode).
+    const QVector<float> times = activeLayerTimes();
+    const int tIdx = qBound(0, seg.layer, times.size() - 1);
+    toolLayerTime_ = times.isEmpty() ? seg.layer_time : (tIdx >= 0 ? times[tIdx] : 0.f);
+  }
 
   toolKind_ = seg.kind;
   toolTypeText_ = moveTypeToString(seg.kind);
@@ -1224,7 +1267,7 @@ void PreviewViewModel::updateToolPositionData()
       break;
     case VT_LayerTime:
     case VT_LayerTimeLog:
-      detail = tr("Layer Time: ") + QString::number(seg.layer_time, 'f', 1);
+      detail = tr("Layer Time: ") + QString::number(toolLayerTime_, 'f', 1);
       break;
     case VT_Tool:
       detail = tr("Tool: ") + QString::number(seg.extruder_id + 1);
@@ -1250,8 +1293,9 @@ void PreviewViewModel::updateToolPositionData()
   toolActualSpeedProfile_.clear();
   const float actualSpeedMin = activePackage_ ? activePackage_->actualSpeedMin : std::numeric_limits<float>::max();
   const float actualSpeedMax = activePackage_ ? activePackage_->actualSpeedMax : 0.f;
-  toolActualSpeedYMin_ = actualSpeedMin <= actualSpeedMax ? actualSpeedMin / 60.0 : 0.0;
-  toolActualSpeedYMax_ = actualSpeedMax / 60.0;
+  // Segment speeds are already mm/s (upstream actual_feedrate).
+  toolActualSpeedYMin_ = actualSpeedMin <= actualSpeedMax ? double(actualSpeedMin) : 0.0;
+  toolActualSpeedYMax_ = double(actualSpeedMax);
 
   if (toolActualSpeedExist_)
   {
@@ -1324,7 +1368,7 @@ void PreviewViewModel::updateToolPositionData()
     {
       QVariantMap row;
       row.insert(QStringLiteral("pos"), double(p.pos));
-      row.insert(QStringLiteral("speed"), double(p.speed / 60.f));
+      row.insert(QStringLiteral("speed"), double(p.speed)); // mm/s
       row.insert(QStringLiteral("internal"), p.internal);
       toolActualSpeedProfile_.append(row);
     }
@@ -1501,6 +1545,38 @@ void PreviewViewModel::clampMoveToPlaybackRange()
   rebuildGcodeLineWindow();
 }
 
+// Upstream SequentialSlider window (update_moves_slider values span
+// get_view_enabled_range; top_layer_only_view_range narrows it to
+// [top-layer first vertex .. layer-range last vertex],
+// ViewerImpl.cpp:2107-2120). With topLayerOnly on, the QML slider therefore
+// scrubs the CURRENT TOP layer's moves only; with it off it spans the whole
+// selected layer window. Both bounds are inclusive.
+int PreviewViewModel::moveWindowStart() const
+{
+  if (!activePackage_ || moveCount_ <= 0)
+    return 0;
+  const auto &firstMove = activePackage_->layerFirstMove;
+  if (m_topLayerOnly && !firstMove.isEmpty())
+  {
+    const int topLayer = qBound(0, currentLayerMax_, firstMove.size() - 1);
+    if (firstMove[topLayer] >= 0)
+      return firstMove[topLayer];
+  }
+  return playbackRangeStart();
+}
+
+int PreviewViewModel::moveWindowEnd() const
+{
+  if (!activePackage_ || moveCount_ <= 0)
+    return 0;
+  const auto &lastMove = activePackage_->layerLastMove;
+  const int topLayer = lastMove.isEmpty()
+      ? -1 : qBound(0, currentLayerMax_, lastMove.size() - 1);
+  if (topLayer >= 0 && lastMove[topLayer] >= 0)
+    return lastMove[topLayer];
+  return playbackRangeLastPlayable();
+}
+
 void PreviewViewModel::setViewModeIndex(int index)
 {
   const int clamped = qBound(0, index, VT_ModeCount - 1);
@@ -1533,6 +1609,18 @@ void PreviewViewModel::setStealthMode(bool enabled)
       totalTime_ = estimatedTime_;
     }
   }
+  // The active time mode drives the whole dataset upstream (set_time_mode
+  // recolors every vertex): re-derive tool data, per-role/layer tables, the
+  // legend range for the LayerTime views, and the packed payload.
+  if (activePackage_ && !activeSegments().empty())
+  {
+    updateToolPositionData();
+    rebuildGcodeLineWindow();
+    recolorAndPackSegments();
+    emit previewGeometryChanged();
+  }
+  emit cursorChanged();
+  emit gcodeWindowChanged();
   emit viewOptionsChanged();
   emit statisticsAndLegendChanged();
 }
@@ -1661,14 +1749,35 @@ int PreviewViewModel::moveCountOfKind(int kind) const
 QVariantList PreviewViewModel::filamentSplit() const
 {
   QVariantList rows;
-  const float diameter = activePackage_ ? activePackage_->filamentDiameter : PreviewStyle::kDefaultFilamentDiameter;
-  const float density = activePackage_ ? activePackage_->filamentDensity : PreviewStyle::kDefaultFilamentDensity;
-  const float area = PreviewStyle::filamentCrossAreaMm2(diameter);
   for (int i = 0; i < 4; ++i)
   {
+    double lengthMm = 0.0;
+    double grams = 0.0;
+    if (activePackage_)
+    {
+      // Per-extruder split lengths convert with each slot's own density /
+      // diameter (upstream model_volumes_per_extruder ->
+      // get_used_filament_from_volume); the aggregate table stays the
+      // single-extruder fallback.
+      if (!activePackage_->filamentSplitLengthByExtruder.isEmpty())
+      {
+        for (auto it = activePackage_->filamentSplitLengthByExtruder.constBegin();
+             it != activePackage_->filamentSplitLengthByExtruder.constEnd(); ++it)
+        {
+          const double len = it.value()[size_t(i)];
+          lengthMm += len;
+          grams += len * PreviewStyle::filamentCrossAreaMm2(activePackage_->slotDiameterMm(it.key()))
+              * activePackage_->slotDensityGcm3(it.key()) * 0.001;
+        }
+      }
+      else
+      {
+        lengthMm = activePackage_->filamentSplitLength[size_t(i)];
+        const float area = PreviewStyle::filamentCrossAreaMm2(activePackage_->slotDiameterMm(0));
+        grams = lengthMm * area * activePackage_->slotDensityGcm3(0) * 0.001;
+      }
+    }
     QVariantMap row;
-    const double lengthMm = activePackage_ ? activePackage_->filamentSplitLength[size_t(i)] : 0.0;
-    const double grams = lengthMm * area * density * 0.001;
     row.insert(QStringLiteral("key"), QString::fromLatin1(kFilamentSplitKeys[i]));
     row.insert(QStringLiteral("label"), QString::fromLatin1(kFilamentSplitLabels[i]));
     row.insert(QStringLiteral("lengthM"), lengthMm / 1000.0);
@@ -1712,7 +1821,7 @@ QVariantList PreviewViewModel::extruderVisibilities() const
   {
     QVariantMap row;
     row.insert(QStringLiteral("extruderId"), id);
-    row.insert(QStringLiteral("label"), QStringLiteral("Extruder %1").arg(id));
+    row.insert(QStringLiteral("label"), QStringLiteral("Extruder %1").arg(id + 1));
     row.insert(QStringLiteral("color"),
                PreviewStyle::colorHex(PreviewStyle::effectiveExtruderColor(id, configured)));
     row.insert(QStringLiteral("visible"), isExtruderVisible(id));
@@ -1729,6 +1838,10 @@ bool PreviewViewModel::isExtruderVisible(int extruderId) const
 void PreviewViewModel::toggleExtruderVisibility(int extruderId)
 {
   m_extruderVisibility[extruderId] = !isExtruderVisible(extruderId);
+  // The legend rows carry per-extruder visible flags but the cache key
+  // (mode + scalar range) cannot see a visibility flip -- invalidate so
+  // the Filament/Tool legend rebuilds with fresh flags.
+  m_lastLegendKey = 0;
   syncPreferredPackOptionsToService();
   recolorAndPackSegments();
   emit viewOptionsChanged();
@@ -1895,6 +2008,7 @@ void PreviewViewModel::resetPreviewState()
   activeSourceIndex_.reset();
   gcodePreviewData_.clear();
   gcv1Dirty_ = false;
+  m_lastLegendKey = 0;
   m_lastPackFullColor = true;
   hasRenderablePreview_ = false;
   m_lastViewState = {};
@@ -1977,6 +2091,7 @@ void PreviewViewModel::resetPreviewState()
 void PreviewViewModel::buildRoleTimeBreakdown(const QHash<QString, double> &roleTimeAccum)
 {
   m_roleTimes.clear();
+  m_roleTimesStealth.clear();
   static const QHash<QString, QString> roleLabels = {
       {QStringLiteral("WALL-INNER"),        tr("内壁")},
       {QStringLiteral("WALL-OUTER"),        tr("外壁")},
@@ -2007,20 +2122,48 @@ void PreviewViewModel::buildRoleTimeBreakdown(const QHash<QString, double> &role
   }
   std::sort(m_roleTimes.begin(), m_roleTimes.end(),
             [](const RoleTimeEntry &a, const RoleTimeEntry &b) { return a.timeSecs > b.timeSecs; });
+
+  // Silent-mode per-role breakdown (upstream roles times per ETimeMode);
+  // kept empty when the package carries no silent dataset.
+  if (activePackage_ && !activePackage_->roleTimeByIndexStealth.isEmpty())
+  {
+    for (auto it = activePackage_->roleTimeByIndexStealth.cbegin();
+         it != activePackage_->roleTimeByIndexStealth.cend(); ++it)
+    {
+      if (it.value() <= 0.0)
+        continue;
+      RoleTimeEntry entry;
+      entry.name = QString::fromUtf8(PreviewStyle::kRoleLabels
+          [qBound(0, it.key(), int(PreviewStyle::kRoleCount) - 1)]);
+      entry.timeSecs = it.value();
+      m_roleTimesStealth.append(entry);
+    }
+    std::sort(m_roleTimesStealth.begin(), m_roleTimesStealth.end(),
+              [](const RoleTimeEntry &a, const RoleTimeEntry &b) { return a.timeSecs > b.timeSecs; });
+  }
 }
 
-int PreviewViewModel::roleTimeCount() const { return m_roleTimes.size(); }
+const QList<PreviewViewModel::RoleTimeEntry> &PreviewViewModel::activeRoleTimes() const
+{
+  if (stealthMode_ && !m_roleTimesStealth.isEmpty())
+    return m_roleTimesStealth;
+  return m_roleTimes;
+}
+
+int PreviewViewModel::roleTimeCount() const { return activeRoleTimes().size(); }
 
 QString PreviewViewModel::roleTimeName(int i) const
 {
-  return (i >= 0 && i < m_roleTimes.size()) ? m_roleTimes[i].name : QString{};
+  const auto &times = activeRoleTimes();
+  return (i >= 0 && i < times.size()) ? times[i].name : QString{};
 }
 
 QString PreviewViewModel::roleTimeValue(int i) const
 {
-  if (i < 0 || i >= m_roleTimes.size())
+  const auto &times = activeRoleTimes();
+  if (i < 0 || i >= times.size())
     return {};
-  const double secs = m_roleTimes[i].timeSecs;
+  const double secs = times[i].timeSecs;
   if (secs < 60.0)
     return QStringLiteral("%1s").arg(secs, 0, 'f', 1);
   if (secs < 3600.0)
@@ -2032,37 +2175,44 @@ QString PreviewViewModel::roleTimeValue(int i) const
 
 double PreviewViewModel::roleTimePercent(int i) const
 {
-  if (i < 0 || i >= m_roleTimes.size())
+  const auto &times = activeRoleTimes();
+  if (i < 0 || i >= times.size())
     return 0.0;
   double totalSecs = 0.0;
-  for (const auto &rt : m_roleTimes)
+  for (const auto &rt : times)
     totalSecs += rt.timeSecs;
-  return totalSecs > 0.0 ? (m_roleTimes[i].timeSecs / totalSecs * 100.0) : 0.0;
+  return totalSecs > 0.0 ? (times[i].timeSecs / totalSecs * 100.0) : 0.0;
 }
 
 int PreviewViewModel::layerTimeCount() const
 {
-  return activePackage_ ? activePackage_->layerTimes.size() : 0;
+  return activeLayerTimes().size();
 }
 
 float PreviewViewModel::layerTimeAt(int layer) const
 {
-  if (!activePackage_ || layer < 0 || layer >= activePackage_->layerTimes.size())
+  const QVector<float> times = activeLayerTimes();
+  if (layer < 0 || layer >= times.size())
     return 0.f;
-  return activePackage_->layerTimes[layer];
+  return times[layer];
 }
 
 float PreviewViewModel::maxLayerTime() const
 {
-  return activePackage_ ? activePackage_->maxLayerTime : 0.f;
+  if (!activePackage_)
+    return 0.f;
+  if (stealthMode_ && !activePackage_->layerTimesStealth.isEmpty())
+    return activePackage_->maxLayerTimeStealth;
+  return activePackage_->maxLayerTime;
 }
 
 float PreviewViewModel::minLayerTime() const
 {
-  if (!activePackage_ || activePackage_->layerTimes.isEmpty())
+  const QVector<float> times = activeLayerTimes();
+  if (times.isEmpty())
     return 0.f;
-  float minT = activePackage_->layerTimes[0];
-  for (float t : activePackage_->layerTimes)
+  float minT = times[0];
+  for (float t : times)
   {
     if (t < minT)
       minT = t;
@@ -2072,12 +2222,13 @@ float PreviewViewModel::minLayerTime() const
 
 float PreviewViewModel::avgLayerTime() const
 {
-  if (!activePackage_ || activePackage_->layerTimes.isEmpty())
+  const QVector<float> times = activeLayerTimes();
+  if (times.isEmpty())
     return 0.f;
   double sum = 0.0;
-  for (float t : activePackage_->layerTimes)
+  for (float t : times)
     sum += t;
-  return float(sum / activePackage_->layerTimes.size());
+  return float(sum / times.size());
 }
 
 float PreviewViewModel::layerZAt(int layer) const
@@ -2165,12 +2316,13 @@ QStringList PreviewViewModel::defaultColorChangePalette() const
 
 float PreviewViewModel::layerTimeCumulative(int layer) const
 {
-  if (!activePackage_ || layer < 0)
+  const QVector<float> times = activeLayerTimes();
+  if (layer < 0)
     return 0.f;
   double total = 0.0;
-  const int last = qMin(layer, activePackage_->layerTimes.size() - 1);
+  const int last = qMin(layer, times.size() - 1);
   for (int i = 0; i <= last; ++i)
-    total += activePackage_->layerTimes[i];
+    total += times[i];
   return float(total);
 }
 
@@ -2199,8 +2351,7 @@ const QByteArray &PreviewViewModel::gcodePreviewData() const
   if (gcv1Dirty_ && activePackage_ && !activePackage_->segments.empty())
   {
     const OWzx::PreviewPackOptions opt = currentPackOptions(m_lastPackFullColor);
-    gcodePreviewData_ = OWzx::PreviewGeometryBuilder::packSegments(
-        activePackage_->segments, moveCount_, opt).gcv1Data;
+    gcodePreviewData_ = OWzx::PreviewGeometryBuilder::packSegments(*activePackage_, opt).gcv1Data;
     gcv1Dirty_ = false;
   }
   return gcodePreviewData_;
@@ -2222,6 +2373,7 @@ OWzx::PreviewViewState PreviewViewModel::buildPreviewViewState(
   vs.topLayerOnly = m_topLayerOnly;
   vs.dimPreviousLayers = m_dimPreviousLayers;
   vs.fullColor = fullColor;
+  vs.stealthTime = stealthMode_;
   vs.currentMove = currentMove_;
   vs.currentTopLayer = hasToolPosition_ ? toolLayer_ : currentLayerMax_;
   vs.moveCount = activePackage_ ? activePackage_->moveCount : 0;
@@ -2237,6 +2389,31 @@ OWzx::PreviewViewState PreviewViewModel::buildPreviewViewState(
     const PreviewColorRgb c = PreviewStyle::effectiveExtruderColor(e, configured);
     vs.extruderColors[size_t(e)] = {
         c.r, c.g, c.b, isExtruderVisible(e) ? 1.0f : 0.0f};
+  }
+  // ColorPrint band palette for the GPU path: bands after the extruder
+  // colors resolve their tick colors here so the shader only indexes.
+  vs.colorPrintBandBase = 0;
+  vs.colorPrintBandCount = 0;
+  if (activePackage_ && activePackage_->hasColorPrintBands())
+  {
+    vs.colorPrintBandBase = activePackage_->colorPrintExtruderCount;
+    vs.colorPrintBandCount = activePackage_->colorPrintBandCount();
+    // The gray DUMMY band (pause / custom / option layers) is ALWAYS the
+    // last shader slot so the bandId == bandCount-1 lookup stays reachable
+    // even when the tick bands overflow the table (the CPU pack path stays
+    // exact; the GPU path clamps overflow bands into the last tick slot).
+    constexpr int kShaderBandSlots = 24;
+    constexpr int kGraySlot = kShaderBandSlots - 1;
+    const int bands = qMin<int>(activePackage_->colorPrintBands.size(), kGraySlot);
+    for (int b = 0; b < bands; ++b)
+    {
+      const QColor c(activePackage_->colorPrintBands.at(b));
+      if (c.isValid())
+        vs.colorPrintBands[size_t(b)] = {float(c.redF()), float(c.greenF()), float(c.blueF()), 1.0f};
+      else
+        vs.colorPrintBands[size_t(b)] = {64.f / 255.f, 64.f / 255.f, 64.f / 255.f, 1.0f};
+    }
+    vs.colorPrintBands[size_t(kGraySlot)] = {64.f / 255.f, 64.f / 255.f, 64.f / 255.f, 1.0f};
   }
   return vs;
 }
@@ -2257,18 +2434,50 @@ void PreviewViewModel::publishCurrentPreviewToStore()
     m_sceneRenderStore->publishPreviewSnapshot(activePackage_, m_lastViewState, gcodePreviewData_);
 }
 
+// The color legend ranges are print-wide (upstream update_color_ranges
+// recalculates only when the visibility settings change and caches
+// otherwise, ViewerImpl.cpp:2122-2129), so scrubbing the layer slider must
+// not rebuild an unchanged legend on every tick. The cache key folds the
+// mode, the range values and a legend-content revision (role times change
+// only with the package); a collision risk of the float-hash is acceptable
+// for a pure presentation cache -- the worst case rebuilds once.
+quint64 PreviewViewModel::legendCacheKey(int mode, float minV, float maxV) const
+{
+  const auto bits = [](float f) {
+    quint32 u;
+    std::memcpy(&u, &f, sizeof(u));
+    return quint64(u);
+  };
+  quint64 key = 0x9E3779B97F4A7C15ULL;
+  key ^= bits(minV) + (key << 6) + (key >> 2);
+  key ^= bits(maxV) + (key << 6) + (key >> 2);
+  key ^= quint64(mode) + 0x9E3779B9ULL + (key << 6) + (key >> 2);
+  if (mode == VT_LineType || mode == VT_Filament || mode == VT_Tool)
+    key ^= quint64(activePackage_ ? quintptr(activePackage_.get()) : 0);
+  return key;
+}
+
+void PreviewViewModel::refreshLegend(int mode, float minV, float maxV)
+{
+  const quint64 key = legendCacheKey(mode, minV, maxV);
+  if (key == m_lastLegendKey && !legendItems_.isEmpty())
+    return;
+  m_lastLegendKey = key;
+  buildLegendItems(mode, minV, maxV);
+}
+
 void PreviewViewModel::recolorAndPackSegments(bool fullColor)
 {
   m_lastPackFullColor = fullColor;
   gcv1Dirty_ = true;
   gcodePreviewData_.clear();
-  legendItems_.clear();
 
   const auto &segments = activeSegments();
   if (segments.empty() || !activePackage_)
   {
     hasRenderablePreview_ = false;
     m_lastViewState = {};
+    legendItems_.clear();
     if (m_sceneRenderStore)
       m_sceneRenderStore->clearPreviewSnapshot();
     return;
@@ -2279,13 +2488,14 @@ void PreviewViewModel::recolorAndPackSegments(bool fullColor)
   if (!hasRenderablePreview_)
   {
     m_lastViewState = {};
+    legendItems_.clear();
     if (m_sceneRenderStore)
       m_sceneRenderStore->clearPreviewSnapshot();
     return;
   }
 
   const auto range = OWzx::PreviewGeometryBuilder::computeValueRange(*activePackage_, opt);
-  buildLegendItems(viewModeIndex_, range.first, range.second);
+  refreshLegend(viewModeIndex_, range.first, range.second);
   m_lastViewState = buildPreviewViewState(fullColor, range.first, range.second);
   if (m_sceneRenderStore)
   {
@@ -2301,6 +2511,7 @@ void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
 {
   legendItems_.clear();
   m_legendType = 0;
+  m_legendGradTitle.clear();
   m_legendGradMinLabel.clear();
   m_legendGradMaxLabel.clear();
   m_legendGradMinColor.clear();
@@ -2308,7 +2519,20 @@ void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
   m_legendGradientStops.clear();
 
   if (mode == VT_Summary)
+  {
+    // Upstream Summary legend (GCodeViewer.cpp:4930-4949): the print totals
+    // as plain text rows -- never an empty legend, never a gradient.
+    legendItems_.append(legendItem(
+        tr("总耗材: %1  %2").arg(filamentUsed_, filamentWeight_), QStringLiteral("#8A8A8A"), 0));
+    legendItems_.append(legendItem(
+        tr("成本: %1").arg(estimatedCost_), QStringLiteral("#8A8A8A"), 0));
+    legendItems_.append(legendItem(
+        tr("总时间: %1").arg(stealthMode_ && activePackage_ && activePackage_->stealthTimeSecs > 0.f
+                                 ? formatTime(activePackage_->stealthTimeSecs)
+                                 : totalTime_),
+        QStringLiteral("#8A8A8A"), 0));
     return;
+  }
 
   if (mode == VT_LineType)
   {
@@ -2407,9 +2631,13 @@ void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
     {
       const QString col = PreviewStyle::colorHex(
           PreviewStyle::effectiveExtruderColor(id, configuredColors));
-      QString label = QStringLiteral("Extruder %1").arg(id);
-      if (id >= 1 && id <= presetNames.size())
-        label += QStringLiteral(" (%1)").arg(presetNames.at(id - 1));
+      // 1-based display (upstream legend rows use extruder_id + 1,
+      // GCodeViewer.cpp:4923); filament_settings_id is a 0-based list, so
+      // extruder id pairs with presetNames[id] (the previous id-1 pairing
+      // shifted every preset name onto the wrong slot).
+      QString label = QStringLiteral("Extruder %1").arg(id + 1);
+      if (id >= 0 && id < presetNames.size())
+        label += QStringLiteral(" (%1)").arg(presetNames.at(id));
       int cnt = 0;
       if (activePackage_ && !activePackage_->extruderSegmentCounts.isEmpty())
       {
@@ -2432,25 +2660,26 @@ void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
   else
   {
     m_legendType = 1;
-    QString label;
+    // Gradient legend titles carry the upstream unit suffix
+    // (GCodeViewer.cpp:4615-4641). Speed values are mm/s (segment storage
+    // is upstream mm/s), so the legend can never show the 60x mm/min scale.
     switch (mode)
     {
-      case VT_Height:          label = QStringLiteral("Layer Height"); break;
-      case VT_Width:           label = QStringLiteral("Line Width"); break;
-      case VT_Speed:           label = QStringLiteral("Speed"); break;
-      case VT_Acceleration:    label = QStringLiteral("Acceleration"); break;
-      case VT_Flow:            label = QStringLiteral("Flow"); break;
-      case VT_LayerTime:       label = QStringLiteral("Layer Time"); break;
-      case VT_LayerTimeLog:    label = QStringLiteral("Layer Time (log)"); break;
-      case VT_FanSpeed:        label = QStringLiteral("Fan Speed"); break;
-      case VT_Temperature:     label = QStringLiteral("Temperature"); break;
-      case VT_ActualSpeed:     label = QStringLiteral("Actual Speed"); break;
-      case VT_Jerk:            label = QStringLiteral("Jerk"); break;
-      case VT_ActualFlow:      label = QStringLiteral("Actual Flow"); break;
-      case VT_PressureAdvance: label = QStringLiteral("Pressure Advance"); break;
-      default:                 label = viewModes().value(mode); break;
+      case VT_Height:          m_legendGradTitle = tr("层高 (mm)"); break;
+      case VT_Width:           m_legendGradTitle = tr("线宽 (mm)"); break;
+      case VT_Speed:           m_legendGradTitle = tr("速度 (mm/s)"); break;
+      case VT_Acceleration:    m_legendGradTitle = tr("加速度 (mm/s²)"); break;
+      case VT_Flow:            m_legendGradTitle = tr("流量 (mm³/s)"); break;
+      case VT_LayerTime:       m_legendGradTitle = tr("层耗时 (s)"); break;
+      case VT_LayerTimeLog:    m_legendGradTitle = tr("层耗时 (log) (s)"); break;
+      case VT_FanSpeed:        m_legendGradTitle = tr("风扇转速 (%)"); break;
+      case VT_Temperature:     m_legendGradTitle = tr("温度 (℃)"); break;
+      case VT_ActualSpeed:     m_legendGradTitle = tr("实际速度 (mm/s)"); break;
+      case VT_Jerk:            m_legendGradTitle = tr("抖动 (mm/s)"); break;
+      case VT_ActualFlow:      m_legendGradTitle = tr("实际流量 (mm³/s)"); break;
+      case VT_PressureAdvance: m_legendGradTitle = tr("压力前进"); break;
+      default:                 m_legendGradTitle = viewModes().value(mode); break;
     }
-    Q_UNUSED(label);
 
     int decimals = 0;
     switch (mode)
@@ -2458,6 +2687,8 @@ void PreviewViewModel::buildLegendItems(int mode, float minV, float maxV)
       case VT_Height:
       case VT_Width:
       case VT_Flow:
+      case VT_LayerTime:
+      case VT_LayerTimeLog:
         decimals = 2;
         break;
       default:
@@ -2771,6 +3002,13 @@ void PreviewViewModel::writeTicksToModel()
   model->curr_plate_index = plate;
   model->plates_custom_gcodes[plate] = info;
 
+  // Re-slice only when the plate can actually take it: a doomed startSlice
+  // (no source file / un-sliceable plate) fails SYNCHRONOUSLY and the
+  // sliceFailed path wipes the live preview and the tick the user just
+  // placed (upstream keeps the tick in the IMSlider and the old toolpaths,
+  // applying it on the next successful slice).
+  if (!projectService_->currentPlateCanSlice() || projectService_->sourceFilePath().isEmpty())
+    return;
   sliceService_->startSlice(projectService_->projectName());
 }
 

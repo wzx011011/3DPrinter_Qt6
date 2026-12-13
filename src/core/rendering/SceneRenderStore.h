@@ -108,8 +108,18 @@ struct PreviewViewState final
   /// reproduce the renderer's isScrubbed gate (moveEnd < moveCount) without
   /// reaching into renderer-side staging.
   int moveCount = 0;
+  /// Quiet/silent time mode (upstream ETimeMode::Silent): switches the
+  /// layer-time dataset the shader colors with (ViewerImpl set_time_mode).
+  bool stealthTime = false;
   quint32 extruderVisibilityMask = 0xFFFFFFFFu;
   std::array<std::array<float, 4>, 16> extruderColors{};
+  /// ColorPrint (upstream EViewType::ColorPrint) band palette AFTER the
+  /// extruder colors: one entry per ColorChange band resolved to rgb, so
+  /// the shader can recolor by band id without a texture. The gray DUMMY
+  /// band (pause/custom/option layers) is implicit (kColorPrintGrayId).
+  std::array<std::array<float, 4>, 24> colorPrintBands{};
+  int colorPrintBandBase = 0; // first band index that maps into colorPrintBands
+  int colorPrintBandCount = 0; // total bands incl. extruder colors + gray
 };
 
 // Immutable preview payload snapshot published by PreviewViewModel into

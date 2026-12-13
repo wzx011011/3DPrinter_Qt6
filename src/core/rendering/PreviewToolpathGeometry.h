@@ -146,8 +146,14 @@ bool previewSegmentIsMarker(const PreviewSegment &seg);
 // segments. Scene-space axis swap (g-code x, y, z) -> (x, z, -y) applied
 // exactly like the renderer. Markers center at the layer mid-height with
 // upstream marker scaling; floors keep them visible.
+// The package overload additionally resolves the per-segment ColorPrint
+// band id (upstream get_vertex_color, gray for pause/custom option layers)
+// into the instance's reserved0 slot and the silent-mode layer time into
+// reserved1; the plain overload leaves both at zero.
 BuiltPreviewInstances buildGpuPreviewInstances(
     const std::vector<PreviewSegment> &segments);
+BuiltPreviewInstances buildGpuPreviewInstances(
+    const PreviewRenderPackage &pkg);
 
 // ── Per-layer contiguous instance range table ──
 struct PreviewLayerRange
@@ -189,15 +195,16 @@ std::vector<PreviewInstanceDrawRange> queryPreviewInstanceDrawRanges(
     const std::vector<PreviewLayerRange> &table, int layerLow, int layerHigh);
 
 // ── PreviewBlock UBO packing ──
-inline constexpr std::uint32_t kPreviewUboBytes = 1024;
+inline constexpr std::uint32_t kPreviewUboBytes = 1280;
 
 // Kind-visibility bit mask packed into miscParams.w (bit == PreviewMoveKind):
 // bit0 Travel, bit1 Retract, bit2 Unretract, bit3 Wipe, bit4 Seam,
 // bit5 ToolChange. Consumed by the line and marker shaders.
 std::uint32_t previewKindVisibilityMask(const PreviewViewState &vs);
 
-// Pack the full PreviewBlock UBO (std140, 1024 bytes) consumed by the
-// extrusion, line and marker preview shaders. Pure function of the view
+// Pack the full PreviewBlock UBO (std140, 1184-byte payload in a 1280-byte
+// buffer) consumed by the extrusion, line and marker preview shaders. Pure
+// function of the view
 // state + slider range + role mask: dragging a layer/move slider re-runs
 // exactly this packer into the dynamic UBO -- no geometry, no CPU vertex
 // rebuild anywhere in the path.

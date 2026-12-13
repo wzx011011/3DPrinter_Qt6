@@ -201,6 +201,31 @@ bool previewSegmentIsMarker(const PreviewSegment &seg)
 }
 
 BuiltPreviewInstances buildGpuPreviewInstances(
+    const PreviewRenderPackage &pkg)
+{
+  BuiltPreviewInstances out = buildGpuPreviewInstances(pkg.segments);
+  const bool bands = pkg.hasColorPrintBands();
+  const bool stealth = !pkg.layerTimesStealth.isEmpty();
+  if (!bands && !stealth)
+    return out;
+  for (GpuToolpathInstance &inst : out.extrusions)
+  {
+    if (bands)
+    {
+      const int layer = int(inst.layer + 0.5f);
+      const int extruder = int(inst.extruderId + 0.5f);
+      inst.reserved0 = float(pkg.colorPrintBandIdFor(layer, extruder));
+    }
+    if (stealth)
+    {
+      const int layer = qBound(0, int(inst.layer + 0.5f), pkg.layerTimesStealth.size() - 1);
+      inst.reserved1 = pkg.layerTimesStealth[layer];
+    }
+  }
+  return out;
+}
+
+BuiltPreviewInstances buildGpuPreviewInstances(
     const std::vector<PreviewSegment> &segments)
 {
   BuiltPreviewInstances out;
@@ -413,7 +438,10 @@ void fillPreviewUbo(char *dstBytes, const PreviewViewState &vs,
   // Layout must stay in lock-step with the PreviewBlock declaration in
   // gcode_instanced.vert / gcode_lines.vert / gcode_markers.vert:
   //   rangeParams, valueParams, miscParams, roleColors[20], rangeColors[10],
-  //   extruderColors[16] -- all vec4, std140, 1024 bytes total.
+  //   extruderColors[16], extraParams, colorPrintBands[24] -- all vec4,
+  //   std140, 1184 bytes total. gcode_lines.vert / gcode_markers.vert only
+  //   declare the head (through extruderColors); the ColorPrint tail is
+  //   gcode_instanced-only and appended so the shared head bytes never move.
   struct PreviewUboCpu
   {
     float rangeParams[4];
@@ -422,8 +450,10 @@ void fillPreviewUbo(char *dstBytes, const PreviewViewState &vs,
     float roleColors[20][4];
     float rangeColors[10][4];
     float extruderColors[16][4];
+    float extraParams[4];
+    float colorPrintBands[24][4];
   };
-  static_assert(sizeof(PreviewUboCpu) == 784, "Preview UBO payload drifted");
+  static_assert(sizeof(PreviewUboCpu) == 1184, "Preview UBO payload drifted");
   static_assert(kPreviewUboBytes >= sizeof(PreviewUboCpu),
                 "UBO bytes must cover the payload");
 
@@ -472,6 +502,18 @@ void fillPreviewUbo(char *dstBytes, const PreviewViewState &vs,
     ubo->extruderColors[e][1] = vs.extruderColors[size_t(e)][1];
     ubo->extruderColors[e][2] = vs.extruderColors[size_t(e)][2];
     ubo->extruderColors[e][3] = vs.extruderColors[size_t(e)][3];
+  }
+
+  ubo->extraParams[0] = vs.stealthTime ? 1.0f : 0.0f;
+  ubo->extraParams[1] = float(vs.colorPrintBandBase);
+  ubo->extraParams[2] = float(vs.colorPrintBandCount);
+  ubo->extraParams[3] = vs.colorPrintBandCount > 0 ? 1.0f : 0.0f;
+  for (int b = 0; b < 24; ++b)
+  {
+    ubo->colorPrintBands[b][0] = vs.colorPrintBands[size_t(b)][0];
+    ubo->colorPrintBands[b][1] = vs.colorPrintBands[size_t(b)][1];
+    ubo->colorPrintBands[b][2] = vs.colorPrintBands[size_t(b)][2];
+    ubo->colorPrintBands[b][3] = vs.colorPrintBands[size_t(b)][3];
   }
 
   std::memcpy(dstBytes, raw.data(), kPreviewUboBytes);

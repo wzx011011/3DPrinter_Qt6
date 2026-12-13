@@ -112,12 +112,17 @@ struct PreviewSegment
 {
   float x1 = 0.f, y1 = 0.f, z1 = 0.f, x2 = 0.f, y2 = 0.f, z2 = 0.f;
   float baseR = 0.f, baseG = 0.f, baseB = 0.f;
+  // feedrate / actual_speed are mm/s (upstream PathVertex::feedrate is mm/s,
+  // GCodeProcessor.hpp:245-246) -- never the raw F word (mm/min).
   float feedrate = 0.f;
   float fan_speed = 0.f;
   float temperature = 0.f;
   float width = 0.f;
   float height = 0.f;
   float layer_time = 0.f;
+  // Silent-mode layer time (upstream m_layers times[Silent],
+  // ViewerImpl.cpp set_time_mode); 0 when the source has no silent data.
+  float layer_time_stealth = 0.f;
   float acceleration = 0.f;
   float volumetric_rate = 0.f;
   float jerk = 0.f;
@@ -226,6 +231,9 @@ struct PreviewPackOptions
   bool topLayerOnly = true;
   bool dimPreviousLayers = false;
   bool fullColor = true;
+  // Quiet/silent time mode (upstream ETimeMode::Silent): switches the layer
+  // time dataset used for the LayerTime gradients (ViewerImpl set_time_mode).
+  bool stealthTime = false;
   int currentMove = -1;      // < 0 or >= moveCount means parked at full range
   int currentTopLayer = -1;
   QStringList configuredExtruderColors;
@@ -287,6 +295,10 @@ struct PreviewRenderPackage
 
   std::vector<PreviewSegment> segments;
   std::vector<float> moveAccumulatedTime;
+  // Quiet/silent-mode per-move cumulative time (upstream
+  // MoveVertex::time[ETimeMode::Silent]); empty when the source carries no
+  // silent dataset (external text G-code falls back to the x1.4 heuristic).
+  std::vector<float> moveAccumulatedTimeStealth;
   QVector<int> layerFirstMove;
   QVector<int> layerLastMove;
   int lastPrintingMoveIndex = -1;
@@ -302,6 +314,10 @@ struct PreviewRenderPackage
   QVector<float> layerTimes;
   QVector<float> layerZs;
   float maxLayerTime = 0.f;
+  // Silent-mode per-layer times (upstream m_layers times[Silent]); empty
+  // when no silent dataset exists.
+  QVector<float> layerTimesStealth;
+  float maxLayerTimeStealth = 0.f;
   QVector<PreviewToolChangePos> toolChangePositions;
 
   float actualSpeedMin = std::numeric_limits<float>::max();
@@ -312,8 +328,17 @@ struct PreviewRenderPackage
   QMap<int, int> extruderSegmentCounts;
   QHash<int, double> roleFilamentLength;
   QHash<int, double> roleTimeByIndex;
+  // Silent-mode per-role seconds (upstream roles times per ETimeMode).
+  QHash<int, double> roleTimeByIndexStealth;
   QHash<QString, double> roleTimeAccum;
   std::array<double, 4> filamentSplitLength{};
+  // Per-extruder split lengths (Model/Support/Flushed/Tower) so weights use
+  // each slot's own density/diameter (upstream model_volumes_per_extruder).
+  QMap<int, std::array<double, 4>> filamentSplitLengthByExtruder;
+  // Per-extruder-slot configured values (upstream filament_diameters /
+  // filament_densities result vectors); slot 0 mirrors the scalar fields.
+  QVector<float> filamentDiameters;
+  QVector<float> filamentDensities;
   float filamentDiameter = PreviewStyle::kDefaultFilamentDiameter;
   float filamentDensity = PreviewStyle::kDefaultFilamentDensity;
   double totalFilamentGrams = 0.0;
@@ -322,7 +347,22 @@ struct PreviewRenderPackage
   float dwellSeconds = 0.f;
   float prepareTimeSeconds = 0.f;
   bool prepareTimeCaptured = false;
+  // Explicit prices per extruder slot (0.0 stays 0.0 -- an explicitly free
+  // filament must not be overridden with DEFAULT_FILAMENT_COST, upstream
+  // GCodeProcessor.cpp:3345 keeps config zeros). Missing slots default to
+  // DEFAULT_FILAMENT_COST at conversion time.
   QMap<int, double> filamentPrices;
+
+  // ColorPrint (upstream EViewType::ColorPrint) color bands: the ascending
+  // ColorChange colors carried by the package ticks, and the extruder count
+  // that prefixes the band palette (upstream LibVGCodeWrapper ObjectHelper).
+  // Band id space: [0, extruderCount) = extruder colors, then one band per
+  // ColorChange, and the last index = the gray DUMMY_COLOR (pause/custom).
+  QStringList colorPrintBands;
+  int colorPrintExtruderCount = 0;
+  // Upstream get_vertex_color: layers carrying pause/custom-gcode options
+  // render DUMMY gray in the ColorPrint/Summary views.
+  QVector<int> colorPrintOptionLayers;
 
   QString avgSpeed = QStringLiteral("--");
   QString filamentUsed = QStringLiteral("--");
@@ -369,6 +409,31 @@ struct PreviewRenderPackage
   std::vector<quint32> directMoveLineIndex;
 
   size_t estimatedMemoryBytes() const;
+
+  /// Per-extruder-slot configured values: the slot tables when populated
+  /// (multi-filament), otherwise the scalar fallback.
+  float slotDiameterMm(int extruderId) const;
+  float slotDensityGcm3(int extruderId) const;
+  /// Upstream cost per extruder slot: the configured price wins per slot
+  /// (0.0 stays 0.0); only slots with no configured entry fall back to
+  /// DEFAULT_FILAMENT_COST (GCodeProcessor.cpp:98).
+  double slotPricePerKg(int extruderId) const;
+
+  // True when ColorPrint band data exists (any ColorChange tick recorded).
+  bool hasColorPrintBands() const { return !colorPrintBands.isEmpty(); }
+  int colorPrintBandCount() const
+  {
+    return colorPrintExtruderCount + int(colorPrintBands.size()) + 1; // + gray
+  }
+  /// Upstream LibVGCodeWrapper ObjectHelper::color_print_color_id for one
+  /// segment: resolves the ColorPrint band id of (layer, extruderId).
+  /// Returns -1 when the package carries no color bands (callers fall back
+  /// to the extruder color).
+  int colorPrintBandIdFor(int layer, int extruderId) const;
+  /// The color (as float rgb 0..1) of a resolved band id, gray included.
+  /// `configured` carries the CONFIGURED extruder colors (QML-independent);
+  /// falls back to the legacy cycle like effectiveExtruderColor.
+  PreviewColorRgb colorPrintBandColor(int bandId, const QStringList &configured) const;
 };
 
 // Pure thread-safe builder with zero Qt GUI / QML dependencies.
@@ -400,10 +465,18 @@ public:
       const std::vector<quint32> &directMoveLineIndex,
       const std::shared_ptr<std::atomic_bool> &cancelFlag = {});
 
+  // Takes the whole package: the ColorPrint band recolor needs the package's
+  // band table + ticks (upstream recolors every vertex CPU-side,
+  // ViewerImpl update_colors -> get_vertex_color).
   static PreviewPackOutput packSegments(
-      const std::vector<PreviewSegment> &segments,
-      int moveCount,
+      const PreviewRenderPackage &pkg,
       const PreviewPackOptions &options);
+
+  /// Layer-time scalar for the active pack options (normal vs stealth
+  /// dataset, upstream m_layers.get_layer_time(time_mode, layer)).
+  static float segmentLayerTime(const PreviewSegment &s,
+                                const PreviewRenderPackage &pkg,
+                                const PreviewPackOptions &options);
 };
 
 // Thread-safe per-plate LRU cache of immutable PreviewRenderPackages with an

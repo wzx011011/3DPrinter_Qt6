@@ -12,13 +12,19 @@ Item {
     implicitHeight: legendLayout.implicitHeight
 
     // P17.10: imperial display — SettingsViewModel.units 1 = inch
-    // (upstream use_inches, Preferences.cpp:1110). mm -> in (/25.4).
+    // (upstream use_inches, Preferences.cpp:1110). ONLY length quantities
+    // convert (mm -> in /25.4): upstream converts filament lengths and
+    // distances (GCodeViewer.cpp:3469/:4074 use_inches consumers) and never
+    // speed/temperature/fan/flow/time. legendGradientIsLength gates that on
+    // the Layer-height / Line-width gradient views so e.g. the Speed legend
+    // never shows mm/min-scale numbers suffixed " in".
     readonly property bool imperialUnits: {
         const b = typeof Backend !== "undefined" ? Backend : null
         return b && b.settingsViewModel ? b.settingsViewModel.units === 1 : false
     }
+    readonly property bool lengthLegend: root.previewVm && root.previewVm.legendGradientIsLength
     function lengthValue(mmText) {
-        if (!root.imperialUnits)
+        if (!root.imperialUnits || !root.lengthLegend)
             return mmText
         // mmText is a plain decimal mm string from the ViewModel stops.
         const mm = parseFloat(mmText)
@@ -80,6 +86,16 @@ Item {
                     spacing: 6
                     visible: root.legendType === 1
 
+                    // Upstream gradient legend title with unit suffix
+                    // (imgui.title "Speed (mm/s)" etc., GCodeViewer.cpp:4615-4641).
+                    Label {
+                        visible: root.previewVm && root.previewVm.legendGradientTitle.length > 0
+                        text: root.previewVm ? root.previewVm.legendGradientTitle : ""
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSizeXS
+                        font.bold: true
+                    }
+
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 16
@@ -117,7 +133,7 @@ Item {
                                 Layout.fillWidth: true
                                 horizontalAlignment: index === 0 ? Text.AlignLeft
                                     : (index === 9 ? Text.AlignRight : Text.AlignHCenter)
-                                text: root.imperialUnits
+                                text: root.lengthLegend && root.imperialUnits
                                           ? root.lengthValue(root.stopValue(index))
                                           : root.stopValue(index)
                                 color: Theme.textPrimary
@@ -132,8 +148,10 @@ Item {
                     RowLayout {
                         Layout.fillWidth: true
                         Text {
-                            // P17.10: min endpoint converts under imperial.
-                            text: root.imperialUnits
+                            // P17.10: only length legends convert under
+                            // imperial (and gain the in suffix); every other
+                            // unit keeps its own scale.
+                            text: root.lengthLegend && root.imperialUnits
                                       ? root.lengthValue(root.previewVm ? root.previewVm.legendGradientMinLabel : "--") + " in"
                                       : (root.previewVm ? root.previewVm.legendGradientMinLabel : "--")
                             color: Theme.textPrimary
@@ -142,7 +160,7 @@ Item {
                         }
                         Item { Layout.fillWidth: true }
                         Text {
-                            text: root.imperialUnits
+                            text: root.lengthLegend && root.imperialUnits
                                       ? root.lengthValue(root.previewVm ? root.previewVm.legendGradientMaxLabel : "--") + " in"
                                       : (root.previewVm ? root.previewVm.legendGradientMaxLabel : "--")
                             color: Theme.textPrimary

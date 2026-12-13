@@ -95,8 +95,8 @@ Rectangle {
     // The fixed 14-row property table (upstream add_row calls,
     // GCodeViewer.cpp:430-475): every row is always present, non-applicable
     // cells show N/A. toolKind: 0=Extrude 1=Travel 4=Wipe (upstream
-    // is_extrusion/is_travel/is_wipe gates). toolFeedrate is the parsed F
-    // word in mm/min; upstream vertex.feedrate is mm/s, hence the /60.
+    // is_extrusion/is_travel/is_wipe gates). toolFeedrate is mm/s already
+    // (segment storage is upstream vertex.feedrate units).
     readonly property var tableRows: {
         if (!root.vm)
             return [];
@@ -110,7 +110,7 @@ Rectangle {
             { label: qsTr("Height"), value: isExtrusion ? qsTr("%1 mm").arg(root.vm.toolHeight.toFixed(3)) : root.naText },
             { label: qsTr("Length"), value: hasLength ? qsTr("%1 mm").arg(root.vm.toolLength.toFixed(3)) : root.naText },
             { label: qsTr("Layer"), value: String(root.vm.toolLayer + 1) },
-            { label: qsTr("Speed"), value: qsTr("%1 mm/s").arg((root.vm.toolFeedrate / 60).toFixed(1)) },
+            { label: qsTr("Speed"), value: qsTr("%1 mm/s").arg(root.vm.toolFeedrate.toFixed(1)) },
             { label: qsTr("Acceleration"), value: qsTr("%1 mm/s\u00B2").arg(root.vm.toolAcceleration.toFixed(0)) },
             { label: qsTr("Jerk"), value: qsTr("%1 mm/s").arg(root.vm.toolJerk.toFixed(1)) },
             { label: qsTr("Flow rate"), value: isExtrusion ? qsTr("%1 mm\u00B3/s").arg(root.vm.toolFlowRate.toFixed(3)) : root.naText },
@@ -359,7 +359,7 @@ Rectangle {
                     TextEdit {
                         id: speedLabel
                         x: 0
-                        text: root.vm ? qsTr("Speed: %1").arg(Math.round(root.vm.toolFeedrate / 60)) : ""
+                        text: root.vm ? qsTr("Speed: %1").arg(Math.round(root.vm.toolFeedrate)) : ""
                         readOnly: true
                         selectByMouse: true
                         color: Theme.tipGlassText

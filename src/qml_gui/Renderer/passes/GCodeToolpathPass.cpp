@@ -328,7 +328,7 @@ void RhiViewportRenderer::buildPreviewInstancesFromPackage()
   m_previewTotalMoveCount = pkg.moveCount;
 
   const OWzx::BuiltPreviewInstances built =
-      OWzx::buildGpuPreviewInstances(pkg.segments);
+      OWzx::buildGpuPreviewInstances(pkg);
   m_previewInstances.reserve(int(built.extrusions.size()));
   for (const OWzx::GpuToolpathInstance &inst : built.extrusions)
     m_previewInstances.append(inst);

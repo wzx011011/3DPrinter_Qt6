@@ -111,6 +111,19 @@ private slots:
   void test_layer_time_and_cumulative_semantics();
   void test_playback_animation_behavior();
   void test_move_slider_and_stats_chart_sync_contract();
+  // Batch 3B: top-layer sequential stepping (upstream SequentialSlider
+  // enabled range), speed legend in mm/s, imperial length-only gating,
+  // ColorPrint bands, external parser flow/height fixes, per-extruder
+  // stats with explicit prices, silent-mode dataset switching, and the
+  // ColorChange tick round trip.
+  void test_batch3b_top_layer_move_window();
+  void test_batch3b_speed_legend_mm_per_s();
+  void test_batch3b_imperial_length_only_legend_gating();
+  void test_batch3b_colorprint_bands_recolor_segments();
+  void test_batch3b_external_actual_flow_and_derived_layer_height();
+  void test_batch3b_per_extruder_density_and_explicit_zero_price();
+  void test_batch3b_stealth_mode_switches_time_datasets();
+  void test_batch3b_color_change_tick_round_trip();
 
 private:
   QString fixturePath() const;
@@ -311,10 +324,11 @@ void PreviewParserTests::test_view_mode_availability_all_upstream_rows_available
 }
 
 // GAP-3/view-mode-toolbar: Summary IS upstream's first dropdown row
-// (update_by_mode pushes it first, GCodeViewer.cpp:1119) but it is a
-// statistics-only view -- selecting it must still produce no gradient
-// legend. legendType() stays 0 (discrete) and legendItems() is empty when
-// viewModeIndex maps to Summary.
+// (update_by_mode pushes it first, GCodeViewer.cpp:1309) but it is a
+// statistics-only view -- it renders NO gradient legend (legendType stays
+// 0, no gradient stops) and, unlike the earlier mis-migration, its legend
+// is NOT empty: upstream shows the totals as text rows (Total / Cost /
+// Total time, GCodeViewer.cpp:4930-4949).
 void PreviewParserTests::test_summary_mode_has_no_gradient_legend()
 {
   ProjectService project;
@@ -326,10 +340,29 @@ void PreviewParserTests::test_summary_mode_has_no_gradient_legend()
 
   preview.setViewModeIndex(PreviewViewModel::VT_Summary);
 
-  QVERIFY2(preview.legendItems().isEmpty(),
-           "Summary mode must not produce discrete legend items");
   QVERIFY2(preview.legendType() == 0,
            "Summary mode must not render a gradient legend");
+  QVERIFY2(preview.legendGradientStops().isEmpty(),
+           "Summary mode must not produce gradient stops");
+  const QVariantList items = preview.legendItems();
+  QVERIFY2(!items.isEmpty(),
+           "Summary mode must produce the upstream text rows (Total/Cost/Total time)");
+  bool sawTotal = false;
+  bool sawCost = false;
+  bool sawTime = false;
+  for (const QVariant &row : items)
+  {
+    const QString label = row.toMap().value(QStringLiteral("label")).toString();
+    if (label.contains(QStringLiteral("总耗材")))
+      sawTotal = true;
+    if (label.contains(QStringLiteral("成本")))
+      sawCost = true;
+    if (label.contains(QStringLiteral("总时间")))
+      sawTime = true;
+  }
+  QVERIFY2(sawTotal, "Summary legend must carry the Total row");
+  QVERIFY2(sawCost, "Summary legend must carry the Cost row");
+  QVERIFY2(sawTime, "Summary legend must carry the Total time row");
 }
 
 // NEW regression guard (Plan 55-02): the libslic3r ExtrusionRole and libvgcode
@@ -2088,6 +2121,537 @@ void PreviewParserTests::test_move_slider_and_stats_chart_sync_contract()
   QVERIFY(plater.contains(QStringLiteral("conflictActive:")));
   QVERIFY(plater.contains(QStringLiteral("conflictHeightMm:")));
   QVERIFY(rail.contains(QStringLiteral("id: conflictLayerBadge")));
+}
+
+// Batch 3B (P0): the moves slider window mirrors the upstream
+// SequentialSlider enabled range (update_moves_slider values span
+// get_view_enabled_range; top_layer_only_view_range narrows it to the
+// current TOP layer's moves, ViewerImpl.cpp:2107-2120). With topLayerOnly
+// on, moveWindowStart/moveWindowEnd must equal the top layer's move bounds;
+// narrowing layerMax must refresh the window AND land the cursor at that
+// layer's end (upstream SetHigherValue(max)); the full-range API semantics
+// (parking at moveCount) stay intact.
+void PreviewParserTests::test_batch3b_top_layer_move_window()
+{
+  const auto tmp = writeTempGcode(QStringLiteral(
+      "T0\nG28\n;LAYER:0\n;TYPE:Outer wall\nG1 X10 Y10 Z0.2 F3000\n"
+      "G1 X20 Y10 E1 F1800\nG1 X20 Y20 E2 F1800\nG1 X10 Y20 E3 F1800\n"
+      ";LAYER:1\n;TYPE:Outer wall\nG1 X30 Y10 Z0.4 F3000\n"
+      "G1 X30 Y20 E4 F1800\nG1 X40 Y20 E5 F1800\n"
+      ";LAYER:2\n;TYPE:Outer wall\nG1 X50 Y10 Z0.6 F3000\n"
+      "G1 X50 Y20 E6 F1800\n"));
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY2(preview.loadGCodeForPreview(tmp.path), "three-layer gcode should parse");
+  QCOMPARE(preview.layerCount(), 3);
+  QVERIFY2(preview.moveCount() >= 8, "the fixture must carry moves in every layer");
+
+  // Full range, un-scrubbed: the window covers the whole top layer and the
+  // cursor sits past it (parked), exactly the upstream un-scrubbed state.
+  QCOMPARE(preview.currentLayerMax(), 2);
+  QVERIFY(preview.moveWindowEnd() >= preview.moveWindowStart());
+  QCOMPARE(preview.currentMove(), preview.moveCount());
+
+  // Narrow to layer 1 from the parked state: the window becomes layer 1's
+  // move bounds and the cursor resets to that layer's end (upstream
+  // update_moves_slider(true) SetHigherValue(max) for the un-scrubbed
+  // handle).
+  preview.setLayerRange(0, 1);
+  QCOMPARE(preview.currentLayerMax(), 1);
+  QVERIFY2(preview.currentMove() == preview.moveWindowEnd(),
+           "narrowing layerMax must land the cursor at the new top layer's end");
+  QVERIFY2(preview.currentMove() < preview.moveCount(),
+           "the parked cursor must de-park into the narrowed layer window");
+
+  // Window bounds equal layer 1's segment bounds (move indices are segment
+  // indices in the packed order).
+  QVERIFY(preview.moveWindowStart() > 0); // layer 0 moves precede
+  QVERIFY(preview.moveWindowEnd() > preview.moveWindowStart());
+  QVERIFY(preview.moveWindowEnd() < preview.moveCount());
+
+  // Single-layer scrub keeps the window pinned to the one layer.
+  preview.setSingleLayer(true);
+  QCOMPARE(preview.currentLayerMin(), 1);
+  QCOMPARE(preview.currentLayerMax(), 1);
+  QVERIFY(preview.currentMove() == preview.moveWindowEnd());
+
+  // Steps stay inside the window (clamped at its end).
+  preview.stepCurrentMove(-1);
+  QCOMPARE(preview.currentMove(), preview.moveWindowEnd() - 1);
+  preview.stepCurrentMove(5);
+  QCOMPARE(preview.currentMove(), preview.moveWindowEnd());
+
+  // Leave one-layer mode: the range widens back to (0, 2).
+  preview.setSingleLayer(false);
+
+  // The scrubbed-at-start cursor is the upstream keep_min case: a layer
+  // change keeps it at the range start instead of jumping to the end.
+  preview.setLayerRange(0, 0);
+  preview.setCurrentMove(preview.moveWindowStart());
+  const int keepMinMove = preview.currentMove();
+  preview.setLayerRange(0, 2);
+  QCOMPARE(preview.currentMove(), keepMinMove);
+  QVERIFY2(preview.currentMove() < preview.moveWindowStart(),
+           "the kept-min cursor stays below the new top-layer window");
+
+  // Full range restores parking at moveCount (regression guard for the
+  // existing stepCurrentMove clamp contract).
+  preview.setCurrentMove(preview.moveCount());
+  QCOMPARE(preview.currentMove(), preview.moveCount());
+}
+
+// Batch 3B (P1): segment speeds are upstream mm/s, so the Speed legend can
+// never show the 60x mm/min scale (F1800 = 30 mm/s, not 1800) and the
+// gradient title carries the upstream unit suffix (GCodeViewer.cpp:4615).
+void PreviewParserTests::test_batch3b_speed_legend_mm_per_s()
+{
+  const auto tmp = writeTempGcode(QStringLiteral(
+      "T0\nG28\n;LAYER:0\n;TYPE:Outer wall\nG1 X10 Y10 F3000\n"
+      "G1 X20 Y10 E1 F1800\n"
+      "G1 X30 Y10 E2 F6000\n"));
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY2(preview.loadGCodeForPreview(tmp.path), "speed gcode should parse");
+
+  preview.setViewModeIndex(PreviewViewModel::VT_Speed);
+  // The packed payload rides the same scalar: F1800 -> 30 mm/s.
+  const QVariantList stops = preview.legendGradientStops();
+  QVERIFY2(!stops.isEmpty(), "the 10-stop gradient must render");
+  const double minVal = stops.first().toMap().value(QStringLiteral("value")).toDouble();
+  const double maxVal = stops.last().toMap().value(QStringLiteral("value")).toDouble();
+  // F1800 = 30 mm/s and F6000 = 100 mm/s define the range; the travel
+  // F3000 = 50 mm/s sits inside. The 60x mm/min bug would read 6000 here.
+  QVERIFY2(maxVal <= 100.0 && maxVal > 10.0,
+           qPrintable(QStringLiteral("Speed legend max must be mm/s scale, got %1").arg(maxVal)));
+  QVERIFY2(qAbs(maxVal - 100.0) < 1e-3,
+           qPrintable(QStringLiteral("top speed must be 100 mm/s, got %1").arg(maxVal)));
+  QVERIFY2(minVal <= 30.0, qPrintable(QStringLiteral("min must be <= 30 mm/s, got %1").arg(minVal)));
+  QVERIFY2(preview.legendGradientTitle().contains(QStringLiteral("mm/s")),
+           "the Speed legend title must carry the mm/s unit");
+  QVERIFY2(!preview.legendGradientIsLength(),
+           "Speed is not a length quantity: imperial must never convert it");
+
+  preview.setViewModeIndex(PreviewViewModel::VT_ActualSpeed);
+  QVERIFY2(preview.legendGradientTitle().contains(QStringLiteral("mm/s")),
+           "Actual Speed title must carry mm/s too");
+  // Tool-position readouts stay mm/s as well.
+  preview.setViewModeIndex(PreviewViewModel::VT_Speed);
+  preview.setCurrentMove(2);
+  QVERIFY2(preview.toolActualSpeedYMax() <= 100.0,
+           qPrintable(QStringLiteral("actual-speed plot range must be mm/s, got %1")
+                          .arg(preview.toolActualSpeedYMax())));
+}
+
+// Batch 3B (P1): imperial converts ONLY length legends. The VM exposes the
+// gate (legendGradientIsLength: true for Layer height / Line width, false
+// for every other unit) and the Legend.qml conversion is gated on it -- a
+// Speed or Temperature legend must never be divided by 25.4 / suffixed in.
+void PreviewParserTests::test_batch3b_imperial_length_only_legend_gating()
+{
+  const QDir rootDir(QStringLiteral(QT_TESTCASE_SOURCEDIR));
+  QFile legendFile(rootDir.filePath(QStringLiteral("src/qml_gui/components/Legend.qml")));
+  QVERIFY2(legendFile.open(QIODevice::ReadOnly | QIODevice::Text), "Legend.qml must be readable");
+  const QString legend = QString::fromUtf8(legendFile.readAll());
+  QVERIFY2(legend.contains(QStringLiteral("legendGradientIsLength")),
+           "the imperial conversion must be gated on legendGradientIsLength");
+  // Every conversion site passes through the gate: each line invoking
+  // root.lengthValue(...) must carry the lengthLegend gate itself or sit in
+  // a ternary whose condition line carries it.
+  const QStringList legendLines = legend.split(QLatin1Char('\n'));
+  int gateSites = 0;
+  for (int i = 0; i < legendLines.size(); ++i)
+  {
+    if (!legendLines[i].contains(QStringLiteral("root.lengthValue(")))
+      continue;
+    const bool gatedHere = legendLines[i].contains(QStringLiteral("lengthLegend"));
+    const bool gatedAbove = i > 0 && legendLines[i - 1].contains(QStringLiteral("root.lengthLegend && root.imperialUnits"));
+    QVERIFY2(gatedHere || gatedAbove,
+             qPrintable(QStringLiteral("Legend.qml:%1 converts without the length gate").arg(i + 1)));
+    ++gateSites;
+  }
+  QVERIFY2(gateSites >= 3, "the three conversion sites must all be present");
+
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY2(preview.loadGCodeForPreview(fixturePath()), "fixture should parse");
+
+  preview.setViewModeIndex(PreviewViewModel::VT_Height);
+  QVERIFY(preview.legendGradientIsLength());
+  QVERIFY(preview.legendGradientTitle().contains(QStringLiteral("mm")));
+  preview.setViewModeIndex(PreviewViewModel::VT_Width);
+  QVERIFY(preview.legendGradientIsLength());
+  preview.setViewModeIndex(PreviewViewModel::VT_Temperature);
+  QVERIFY2(!preview.legendGradientIsLength(),
+           "temperature must never convert under imperial");
+  QVERIFY(preview.legendGradientTitle().contains(QStringLiteral("℃")));
+  preview.setViewModeIndex(PreviewViewModel::VT_Flow);
+  QVERIFY2(!preview.legendGradientIsLength(), "flow must never convert");
+  QVERIFY(preview.legendGradientTitle().contains(QStringLiteral("mm³/s")));
+  preview.setViewModeIndex(PreviewViewModel::VT_FanSpeed);
+  QVERIFY2(!preview.legendGradientIsLength(), "fan speed must never convert");
+  preview.setViewModeIndex(PreviewViewModel::VT_LayerTime);
+  QVERIFY2(!preview.legendGradientIsLength(), "layer time must never convert");
+  preview.setViewModeIndex(PreviewViewModel::VT_Acceleration);
+  QVERIFY2(!preview.legendGradientIsLength(), "acceleration must never convert");
+}
+
+// Batch 3B (P1): ColorPrint (upstream EViewType::ColorPrint, the Filament
+// dropdown row) colors segments by the ColorChange color bands across the
+// change Z (LibVGCodeWrapper ObjectHelper + ViewerImpl get_vertex_color),
+// falling back cleanly to the extruder colors when no change is defined.
+void PreviewParserTests::test_batch3b_colorprint_bands_recolor_segments()
+{
+  // External G-code with a mid-print color change marker carrying a color.
+  const auto tmp = writeTempGcode(QStringLiteral(
+      "T0\nG28\n;LAYER:0\n;TYPE:Outer wall\nG1 X10 Y10 Z0.2 F3000\n"
+      "G1 X20 Y10 E1 F1800\n"
+      ";LAYER:1\n;COLOR_CHANGE,1,#FF00FF\n;TYPE:Outer wall\nG1 X30 Y10 Z0.4 F3000\n"
+      "G1 X40 Y10 E2 F1800\n"));
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY2(preview.loadGCodeForPreview(tmp.path), "color-change gcode should parse");
+  QVERIFY2(preview.colorChangeCount() == 1, "the color change marker must land a tick");
+
+  // Pack the Filament (ColorPrint) view and inspect the packed colors.
+  preview.setViewModeIndex(PreviewViewModel::VT_Filament);
+  project.setActiveFilamentColours({QStringLiteral("#FF0000")});
+  const QByteArray packed = preview.gcodePreviewData();
+  QVERIFY2(packed.size() > 8, "packed payload must exist");
+  int count = 0;
+  std::memcpy(&count, packed.constData() + 4, 4);
+  QVERIFY2(count >= 2, "both extrusions must be visible in the packed payload");
+  struct Row { float r, g, b; int layer; };
+  QVector<Row> rows;
+  rows.reserve(count);
+  const int stride = 96;
+  for (int i = 0; i < count; ++i)
+  {
+    const char *base = packed.constData() + 8 + i * stride;
+    Row row;
+    std::memcpy(&row.r, base + 24, 4);
+    std::memcpy(&row.g, base + 28, 4);
+    std::memcpy(&row.b, base + 32, 4);
+    std::memcpy(&row.layer, base + 84, 4); // layer int sits after extruder_id
+    rows.append(row);
+  }
+  // Layer 0 (below the change) keeps the configured extruder color
+  // (#FF0000); layer 1 (the ColorChange layer) picks up the NEW band color
+  // #FF00FF (upstream m600_color_id -> color_print_colors).
+  bool sawExtruderColor = false;
+  bool sawBandColor = false;
+  for (const Row &row : rows)
+  {
+    if (row.layer == 0
+        && qAbs(row.r - 1.0f) < 0.02f && row.g < 0.02f && row.b < 0.02f)
+      sawExtruderColor = true;
+    if (row.layer == 1
+        && qAbs(row.r - 1.0f) < 0.02f && qAbs(row.g - 0.0f) < 0.02f
+        && qAbs(row.b - 1.0f) < 0.02f)
+      sawBandColor = true;
+  }
+  QVERIFY2(sawExtruderColor,
+           "segments below the ColorChange Z must render the extruder color");
+  QVERIFY2(sawBandColor,
+           "segments on the ColorChange layer must render the picked band color");
+
+  // A package without color changes falls back to the plain extruder
+  // palette (upstream ObjectHelper fallback min(extruders-1, extruder_id)).
+  const auto plain = writeTempGcode(QStringLiteral(
+      "T0\nG28\n;LAYER:0\n;TYPE:Outer wall\nG1 X10 Y10 Z0.2 F3000\n"
+      "G1 X20 Y10 E1 F1800\n"));
+  ProjectService project2;
+  SliceService slice2(&project2);
+  project2.setActiveFilamentColours({QStringLiteral("#FF0000")});
+  PreviewViewModel preview2(&project2, &slice2);
+  QVERIFY2(preview2.loadGCodeForPreview(plain.path), "plain gcode should parse");
+  preview2.setViewModeIndex(PreviewViewModel::VT_Filament);
+  const QByteArray packed2 = preview2.gcodePreviewData();
+  int count2 = 0;
+  std::memcpy(&count2, packed2.constData() + 4, 4);
+  QVERIFY2(count2 >= 1, "the extrusion must be visible");
+  bool sawConfiguredColor = false;
+  for (int i = 0; i < count2; ++i)
+  {
+    const char *base = packed2.constData() + 8 + i * stride;
+    float r = 0.f, g = 0.f, b = 0.f;
+    std::memcpy(&r, base + 24, 4);
+    std::memcpy(&g, base + 28, 4);
+    std::memcpy(&b, base + 32, 4);
+    if (qAbs(r - 1.0f) < 0.02f && g < 0.02f && b < 0.02f)
+      sawConfiguredColor = true; // #FF0000 configured extruder color
+  }
+  QVERIFY2(sawConfiguredColor,
+           "without color changes the band recolor must fall back to the "
+           "configured extruder color");
+  QCOMPARE(preview2.colorChangeCount(), 0);
+}
+
+// Batch 3B (P1): external G-code without a ;HEIGHT: comment derives real
+// positive layer heights from the Z step (never the absolute Z), and
+// actual_flow is a volumetric rate in mm³/s (cross-section x speed x the
+// M221 factor), not the bare flow factor.
+void PreviewParserTests::test_batch3b_external_actual_flow_and_derived_layer_height()
+{
+  // No ;HEIGHT:, no ;WIDTH: -- both must derive cleanly. M221 S50 halves
+  // the flow; F1800 = 30 mm/s.
+  const auto tmp = writeTempGcode(QStringLiteral(
+      "T0\nG28\n;LAYER:0\n;TYPE:Outer wall\nG1 X10 Y10 Z0.2 F3000\n"
+      "G1 X20 Y10 E0.1 F1800\n"
+      "M221 S50\n"
+      ";LAYER:1\n;TYPE:Outer wall\nG1 X30 Y10 Z0.6 F3000\n"
+      "G1 X40 Y10 E0.2 F1800\n"));
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY2(preview.loadGCodeForPreview(tmp.path), "no-height gcode should parse");
+
+  preview.setViewModeIndex(PreviewViewModel::VT_Height);
+  const QVariantList stops = preview.legendGradientStops();
+  QVERIFY2(!stops.isEmpty(), "the Height gradient must render");
+  const double minH = stops.first().toMap().value(QStringLiteral("value")).toDouble();
+  const double maxH = stops.last().toMap().value(QStringLiteral("value")).toDouble();
+  // Layer heights derive from the Z steps (0.2 first layer, 0.4 derived);
+  // they must be REAL heights -- an absolute-Z bug would surface ~0.6.
+  QVERIFY2(minH > 0.0 && minH < 1.0,
+           qPrintable(QStringLiteral("derived layer heights must be mm-scale, got min=%1").arg(minH)));
+  QVERIFY2(maxH < 1.0,
+           qPrintable(QStringLiteral("no segment height may equal the absolute Z, got max=%1").arg(maxH)));
+
+  preview.setViewModeIndex(PreviewViewModel::VT_ActualFlow);
+  const QVariantList flowStops = preview.legendGradientStops();
+  QVERIFY2(!flowStops.isEmpty(), "the Actual Flow gradient must render");
+  const double flowMin = flowStops.first().toMap().value(QStringLiteral("value")).toDouble();
+  const double flowMax = flowStops.last().toMap().value(QStringLiteral("value")).toDouble();
+  // Volumetric flow: E0.1mm over 10mm at 30mm/s -> area = E/dist = 0.01 mm²
+  // -> flow = 0.01 * 30 = 0.3 mm³/s; M221 S50 halves the second move.
+  QVERIFY2(flowMax > 0.05 && flowMax < 5.0,
+           qPrintable(QStringLiteral("actual flow must be mm³/s scale, got max=%1 (a bare "
+                                    "M221 factor would read 0.5/1.0-unit values)").arg(flowMax)));
+  QVERIFY2(flowMin < flowMax, "the M221 factor must differentiate the two flows");
+  QVERIFY2(preview.legendGradientTitle().contains(QStringLiteral("mm³/s")),
+           "the Actual Flow title must carry the volumetric unit");
+}
+
+// Batch 3B (P1): multi-filament statistics use each slot's own density and
+// diameter (upstream get_used_filament_from_volume per extruder), and an
+// explicit 0.0 filament_cost stays 0.0 -- never overridden with the
+// DEFAULT_FILAMENT_COST 29.99 fallback (GCodeProcessor.cpp:3345).
+void PreviewParserTests::test_batch3b_per_extruder_density_and_explicit_zero_price()
+{
+  const auto tmp = writeTempGcode(QStringLiteral(
+      "; filament_diameter = 1.75,1.75\n"
+      "; filament_density = 1.24,1.04\n"
+      "T0\nG28\n;LAYER:0\n;TYPE:Outer wall\nG1 X10 Y10 Z0.2 F3000\n"
+      "G1 X20 Y10 E1.0 F1800\n"
+      "T1\nG1 X30 Y10 E2.0 F1800\n"));
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY2(preview.loadGCodeForPreview(tmp.path), "two-filament gcode should parse");
+  QCOMPARE(preview.extruderCount(), 2);
+  // Identical 1.0mm filament lengths, distinct densities -> distinct grams.
+  const double w0 = preview.extruderUsedWeight(0);
+  const double w1 = preview.extruderUsedWeight(1);
+  QVERIFY2(w0 > 0.0 && w1 > 0.0, "both slots must carry weight");
+  QVERIFY2(qAbs(w0 - w1) > 1e-6,
+           qPrintable(QStringLiteral("slot weights must differ (1.24 vs 1.04 g/cm³), got %1 vs %2")
+                          .arg(w0).arg(w1)));
+  // grams = length_mm * area(diameter) * density_g_cm3 * 0.001; the E
+  // deltas are 1.0 mm of filament per slot.
+  const double area175 = 3.14159265358979 * (1.75 * 0.5) * (1.75 * 0.5);
+  QVERIFY2(qAbs(w0 - 1.0 * area175 * 1.24 * 0.001) < 1e-6,
+           qPrintable(QStringLiteral("slot 0 must use its own density, got %1").arg(w0)));
+  QVERIFY2(qAbs(w1 - 1.0 * area175 * 1.04 * 0.001) < 1e-6,
+           qPrintable(QStringLiteral("slot 1 must use its own density, got %1").arg(w1)));
+  // The total weight sums the per-slot conversions (not a slot-0 blanket).
+  QVERIFY2(qAbs(preview.filamentUsedGrams() - (w0 + w1)) < 1e-6,
+           "total grams must sum the per-slot conversions");
+
+  // Explicit 0.0 price: cost stays $0.00 and the price reads 0.0.
+  const auto freeFilament = writeTempGcode(QStringLiteral(
+      "; filament_cost = 0.0\n"
+      "T0\nG28\n;LAYER:0\n;TYPE:Outer wall\nG1 X10 Y10 Z0.2 F3000\n"
+      "G1 X20 Y10 E1.0 F1800\n"));
+  ProjectService project3;
+  SliceService slice3(&project3);
+  PreviewViewModel preview3(&project3, &slice3);
+  QVERIFY2(preview3.loadGCodeForPreview(freeFilament.path), "free-filament gcode should parse");
+  QCOMPARE(preview3.filamentPricePerKg(), 0.0);
+  QCOMPARE(preview3.estimatedCost(), QStringLiteral("$0.00"));
+
+  // Mixed list: slot 0 priced, slot 1 explicitly free -> only slot 0 costs.
+  const auto mixed = writeTempGcode(QStringLiteral(
+      "; filament_cost = 20.0,0.0\n"
+      "; filament_density = 1.24,1.04\n"
+      "T0\nG28\n;LAYER:0\n;TYPE:Outer wall\nG1 X10 Y10 Z0.2 F3000\n"
+      "G1 X20 Y10 E1.0 F1800\n"
+      "T1\nG1 X30 Y10 E2.0 F1800\n"));
+  ProjectService project4;
+  SliceService slice4(&project4);
+  PreviewViewModel preview4(&project4, &slice4);
+  QVERIFY2(preview4.loadGCodeForPreview(mixed.path), "mixed-price gcode should parse");
+  const double w0m = preview4.extruderUsedWeight(0);
+  const double w1m = preview4.extruderUsedWeight(1);
+  const QString expected = QStringLiteral("$%1").arg(w0m * 20.0 * 0.001, 0, 'f', 2);
+  QCOMPARE(preview4.estimatedCost(), expected);
+  QVERIFY2(w1m > 0.0, "the explicitly free slot still reports its weight");
+}
+
+// Batch 3B (P1): toggling silent mode switches the whole time dataset when
+// the package carries one (upstream set_time_mode): per-move cumulative
+// time, per-layer times, the per-role breakdown and the tool table all
+// flip together, and flipping back restores the normal values.
+void PreviewParserTests::test_batch3b_stealth_mode_switches_time_datasets()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Requires HAS_LIBSLIC3R");
+#else
+  using MoveVertex = Slic3r::GCodeProcessorResult::MoveVertex;
+  Slic3r::GCodeProcessorResult result;
+  result.moves.reserve(3);
+
+  MoveVertex m0;
+  m0.type = Slic3r::EMoveType::Travel;
+  m0.position = Slic3r::Vec3f(0.0f, 0.0f, 0.2f);
+  m0.print_z = 0.2f;
+  m0.layer_id = 0;
+  m0.feedrate = 50.0f; // mm/s
+  m0.time[0] = 0.4f;
+  m0.time[1] = 0.8f;
+  result.moves.push_back(m0);
+
+  MoveVertex m1;
+  m1.type = Slic3r::EMoveType::Extrude;
+  m1.extrusion_role = Slic3r::erExternalPerimeter;
+  m1.position = Slic3r::Vec3f(20.0f, 0.0f, 0.2f);
+  m1.print_z = 0.2f;
+  m1.delta_extruder = 1.0f;
+  m1.width = 0.45f;
+  m1.height = 0.2f;
+  m1.feedrate = 30.0f;
+  m1.time[0] = 0.5f;
+  m1.time[1] = 1.0f;
+  result.moves.push_back(m1);
+
+  MoveVertex m2 = m1;
+  m2.position = Slic3r::Vec3f(20.0f, 20.0f, 0.4f);
+  m2.print_z = 0.4f;
+  m2.layer_id = 1;
+  result.moves.push_back(m2);
+
+  result.print_statistics.modes[0].time = 1.9; // 0.4 + 0.5 + 1.0
+  result.print_statistics.modes[1].time = 3.8; // silent, x2
+  result.filament_diameters = {1.75f};
+  result.filament_densities = {1.24f};
+
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY(preview.loadFromProcessorResult(result, {}));
+
+  // Normal mode baseline: layer 0 accumulates 0.4 + 0.5 = 0.9s.
+  preview.setCurrentMove(1);
+  QVERIFY2(qAbs(preview.layerTimeAt(0) - 0.9f) < 1e-3,
+           qPrintable(QStringLiteral("normal layer 0 time must be 0.9s, got %1")
+                          .arg(preview.layerTimeAt(0))));
+  const QString normalRole = preview.roleTimeValue(0);
+  QVERIFY2(!normalRole.isEmpty(), "the normal role breakdown must be populated");
+
+  // Silent mode: the per-layer dataset switches (layer 0 = 0.8 + 1.0 = 1.8s,
+  // layer 1 = 1.0s), the tool/cursor time table follows, and the total flips
+  // to the parsed silent seconds.
+  preview.setStealthMode(true);
+  QVERIFY2(qAbs(preview.layerTimeAt(0) - 1.8f) < 1e-3,
+           qPrintable(QStringLiteral("silent layer 0 time must be 1.8s, got %1")
+                          .arg(preview.layerTimeAt(0))));
+  QVERIFY2(qAbs(preview.layerTimeAt(1) - 1.0f) < 1e-3,
+           qPrintable(QStringLiteral("silent layer 1 time must be 1.0s, got %1")
+                          .arg(preview.layerTimeAt(1))));
+  QVERIFY2(!preview.stealthTimeEstimated(),
+           "a real silent dataset never flags the x1.4 estimate");
+  QVERIFY2(qAbs(preview.maxLayerTime() - 1.8f) < 1e-3, "silent max layer time follows");
+  preview.setCurrentMove(2);
+  QVERIFY2(qAbs(preview.toolMoveTimeSecs() - 1.0) < 1e-3,
+           qPrintable(QStringLiteral("the silent per-move duration must feed the tool table, got %1")
+                          .arg(preview.toolMoveTimeSecs())));
+  QVERIFY(preview.roleTimeCount() > 0);
+
+  // Back to normal: everything restores.
+  preview.setStealthMode(false);
+  QVERIFY2(qAbs(preview.layerTimeAt(0) - 0.9f) < 1e-3,
+           "switching back must restore the normal dataset");
+#endif
+}
+
+// Batch 3B: a ColorChange tick added on the layer rail can be edited in
+// place (extruder + color) and deleted again -- no undeletable residue.
+// The editor-mode hand-off (loadFromProcessorResult) is used because tick
+// CRUD is editor-only (external read-only G-code disables the rail menu,
+// like upstream only_gcode).
+void PreviewParserTests::test_batch3b_color_change_tick_round_trip()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Requires HAS_LIBSLIC3R");
+#else
+  using MoveVertex = Slic3r::GCodeProcessorResult::MoveVertex;
+  Slic3r::GCodeProcessorResult result;
+
+  MoveVertex travel;
+  travel.type = Slic3r::EMoveType::Travel;
+  travel.position = Slic3r::Vec3f(0.0f, 0.0f, 0.2f);
+  travel.print_z = 0.2f;
+  travel.layer_id = 0;
+  result.moves.push_back(travel);
+
+  MoveVertex extrude = travel;
+  extrude.type = Slic3r::EMoveType::Extrude;
+  extrude.extrusion_role = Slic3r::erExternalPerimeter;
+  extrude.position = Slic3r::Vec3f(20.0f, 0.0f, 0.2f);
+  extrude.delta_extruder = 1.0f;
+  extrude.width = 0.45f;
+  extrude.height = 0.2f;
+  result.moves.push_back(extrude);
+
+  MoveVertex top = extrude;
+  top.position = Slic3r::Vec3f(20.0f, 20.0f, 0.4f);
+  top.print_z = 0.4f;
+  top.layer_id = 1;
+  result.moves.push_back(top);
+
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  QVERIFY(preview.loadFromProcessorResult(result, {}));
+  QVERIFY(!preview.externalGcodeReadOnly());
+  QCOMPARE(preview.tickMarkCount(), 0);
+
+  // Add -> edit -> delete round trip through the rail VM API.
+  preview.addColorChangeAtLayer(1, 0, QStringLiteral("#FF00FF"));
+  QCOMPARE(preview.tickMarkCount(), 1);
+  QVariantMap tick = preview.tickAtLayer(1);
+  QCOMPARE(tick.value(QStringLiteral("type")).toInt(), int(OWzx::TickType::ColorChange));
+  QCOMPARE(tick.value(QStringLiteral("color")).toString(), QStringLiteral("#FF00FF"));
+  QCOMPARE(tick.value(QStringLiteral("extruder")).toInt(), 0);
+  QCOMPARE(preview.colorChangeCount(), 1);
+
+  // Edit in place (upstream edit menu re-picks extruder/color).
+  preview.editColorChangeAtLayer(1, 1, QStringLiteral("#00FFAA"));
+  tick = preview.tickAtLayer(1);
+  QCOMPARE(tick.value(QStringLiteral("color")).toString(), QStringLiteral("#00FFAA"));
+  QCOMPARE(tick.value(QStringLiteral("extruder")).toInt(), 1);
+  QCOMPARE(preview.tickMarkCount(), 1);
+  QCOMPARE(preview.colorChangeCount(), 1);
+
+  // Delete: the layer slot is empty again and nothing resurrects.
+  preview.removeTickAtLayer(1);
+  QCOMPARE(preview.tickMarkCount(), 0);
+  QCOMPARE(preview.colorChangeCount(), 0);
+  QVERIFY(preview.tickAtLayer(1).isEmpty());
+#endif
 }
 
 QTEST_MAIN(PreviewParserTests)

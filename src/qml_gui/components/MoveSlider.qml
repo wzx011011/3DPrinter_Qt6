@@ -4,12 +4,26 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import OWzx
 
+// Upstream SequentialSlider (GCodeViewer update_moves_slider + IMSlider):
+// the slider spans the CURRENT SCRUB WINDOW only -- with topLayerOnly on
+// (default) the moves of the current top layer (moveWindowStart..
+// moveWindowEnd), otherwise the whole selected layer window -- so one pixel
+// drags one move instead of jumping across layers. currentMoveLabel keeps
+// the GLOBAL move index; tool-change stripes and the hover tooltip map
+// inside the window.
 Item {
     id: root
     required property var previewVm
 
-    property int totalMoves: root.previewVm ? root.previewVm.moveCount : 0
-    property int toolChangeCount: root.previewVm ? root.previewVm.toolChangePositionCount() : 0
+    readonly property int totalMoves: root.previewVm ? root.previewVm.moveCount : 0
+    readonly property int toolChangeCount: root.previewVm ? root.previewVm.toolChangePositionCount() : 0
+    // Scrub window (inclusive move indices). Guarded reads keep the shell
+    // test mocks (which carry only a subset of the VM API) loadable.
+    readonly property int windowStart: root.previewVm && root.previewVm.moveWindowStart !== undefined
+                                       ? root.previewVm.moveWindowStart : 0
+    readonly property int windowEnd: root.previewVm && root.previewVm.moveWindowEnd !== undefined
+                                     ? Math.max(root.windowStart, root.previewVm.moveWindowEnd) : 0
+    readonly property int windowSpan: Math.max(1, root.windowEnd - root.windowStart)
 
     RowLayout {
         anchors.fill: parent
@@ -85,22 +99,22 @@ Item {
                     color: Theme.borderSubtle
                 }
 
+                // Tool-change stripes mapped INSIDE the scrub window (upstream
+                // SetSelectionSpan marks the layer-window span of the moves
+                // slider). Stripes fully outside the window hide.
                 Repeater {
                     model: root.toolChangeCount
                     delegate: Rectangle {
                         required property int index
-                        visible: root.totalMoves > 0
-                        x: root.totalMoves > 0
-                           ? (root.previewVm.toolChangePositionAt(index) / root.totalMoves) * toolBand.width
-                           : 0
-                        width: {
-                            if (!root.previewVm || root.totalMoves <= 0)
-                                return 0
-                            const nextPos = index + 1 < root.toolChangeCount
-                                ? root.previewVm.toolChangePositionAt(index + 1)
-                                : root.totalMoves
-                            return ((nextPos - root.previewVm.toolChangePositionAt(index)) / root.totalMoves) * toolBand.width
-                        }
+                        readonly property int tickPos: root.previewVm ? root.previewVm.toolChangePositionAt(index) : 0
+                        readonly property int nextPos: root.previewVm && index + 1 < root.toolChangeCount
+                            ? root.previewVm.toolChangePositionAt(index + 1)
+                            : root.totalMoves
+                        readonly property int clampedStart: Math.max(root.windowStart, Math.min(tickPos, root.windowEnd))
+                        readonly property int clampedEnd: Math.max(root.windowStart, Math.min(nextPos, root.windowEnd))
+                        visible: root.totalMoves > 0 && clampedEnd > clampedStart
+                        x: (clampedStart - root.windowStart) / root.windowSpan * toolBand.width
+                        width: (clampedEnd - clampedStart) / root.windowSpan * toolBand.width
                         height: toolBand.height
                         radius: Theme.radiusSM
                         color: root.previewVm
@@ -116,14 +130,15 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                from: 0
-                to: Math.max(0, root.totalMoves)
+                from: root.windowStart
+                to: root.windowEnd
                 stepSize: 1
                 // Keep slider synced with ViewModel without severing the binding on drag.
                 function syncFromVm() {
                     if (!root.previewVm || pressed)
                         return
-                    value = root.previewVm.currentMove
+                    const vmMove = Math.round(root.previewVm.currentMove)
+                    value = Math.max(root.windowStart, Math.min(vmMove, root.windowEnd))
                 }
                 Component.onCompleted: syncFromVm()
                 onToChanged: syncFromVm()
@@ -131,6 +146,7 @@ Item {
                 Connections {
                     target: root.previewVm
                     function onCursorChanged() { moveSlider.syncFromVm() }
+                    function onLayerRangeChanged() { moveSlider.syncFromVm() }
                 }
                 enabled: root.previewVm && root.totalMoves > 0
                 onMoved: if (root.previewVm) root.previewVm.setCurrentMove(Math.round(value))
@@ -159,8 +175,11 @@ Item {
                     text: {
                         if (!sliderHoverArea.containsMouse || !root.previewVm || root.totalMoves <= 0)
                             return ""
-                        let hoverMove = (sliderHoverArea.mouseX / Math.max(1, moveSlider.width)) * root.totalMoves
-                        hoverMove = Math.max(0, Math.min(Math.round(hoverMove), root.totalMoves))
+                        // Hover maps within the scrub window (upstream slider
+                        // hover labels read the move under the cursor).
+                        let hoverMove = root.windowStart
+                            + (sliderHoverArea.mouseX / Math.max(1, moveSlider.width)) * root.windowSpan
+                        hoverMove = Math.max(root.windowStart, Math.min(Math.round(hoverMove), root.windowEnd))
                         return root.previewVm.timeAtMove(hoverMove)
                     }
                     color: Theme.textPrimary

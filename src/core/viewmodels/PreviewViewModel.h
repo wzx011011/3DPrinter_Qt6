@@ -58,6 +58,18 @@ class PreviewViewModel final : public QObject
   Q_PROPERTY(int layerCount READ layerCount NOTIFY layerRangeChanged)
   Q_PROPERTY(int currentLayerMin READ currentLayerMin NOTIFY layerRangeChanged)
   Q_PROPERTY(int currentLayerMax READ currentLayerMax NOTIFY layerRangeChanged)
+  /// Upstream SequentialSlider (moves slider) window: the move index range
+  /// the slider spans. With topLayerOnly on (default) it covers the moves of
+  /// the CURRENT TOP layer only (upstream update_view_full_range sets the
+  /// enabled range to [top-layer first vertex .. layer-range last vertex]);
+  /// with it off it covers the whole selected layer window. The slider maps
+  /// from..to onto this window so one pixel steps one move, and tool-change
+  /// stripes are positioned within it.
+  Q_PROPERTY(int moveWindowStart READ moveWindowStart NOTIFY layerRangeChanged)
+  /// Inclusive last move index of the slider window (moveWindowEnd == the
+  /// end-of-window cursor position, so parking at the window end matches
+  /// upstream SetHigherValue(max)).
+  Q_PROPERTY(int moveWindowEnd READ moveWindowEnd NOTIFY layerRangeChanged)
   /// Single-layer mode aligned with upstream IMSlider::switch_one_layer_mode.
   Q_PROPERTY(bool singleLayer READ singleLayer WRITE setSingleLayer NOTIFY layerRangeChanged)
   Q_PROPERTY(int moveCount READ moveCount NOTIFY cursorChanged)
@@ -78,6 +90,15 @@ class PreviewViewModel final : public QObject
   Q_PROPERTY(QVariantList legendItems READ legendItems NOTIFY statisticsAndLegendChanged)
   /// Legend rendering type aligned with upstream GCodeViewer legend: 0=discrete, 1=gradient, 2=extruder.
   Q_PROPERTY(int legendType READ legendType NOTIFY statisticsAndLegendChanged)
+  /// Gradient legend title with the upstream unit suffix
+  /// (GCodeViewer.cpp:4615-4641: "Speed (mm/s)", "Layer height (mm)",
+  /// "Temperature (℃)", ...). Empty for discrete legends.
+  Q_PROPERTY(QString legendGradientTitle READ legendGradientTitle NOTIFY statisticsAndLegendChanged)
+  /// True when the gradient values are LENGTH quantities (mm) -- the only
+  /// quantities the upstream imperial display converts to inches
+  /// (use_inches consumers; GCodeViewer.cpp:3469 / :4074 convert filament
+  /// lengths and distances, never speed/temperature/fan/flow/time).
+  Q_PROPERTY(bool legendGradientIsLength READ legendGradientIsLength NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QString legendGradientMinLabel READ legendGradientMinLabel NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QString legendGradientMaxLabel READ legendGradientMaxLabel NOTIFY statisticsAndLegendChanged)
   Q_PROPERTY(QString legendGradientMinColor READ legendGradientMinColor NOTIFY statisticsAndLegendChanged)
@@ -289,6 +310,10 @@ public:
   int layerCount() const { return layerCount_; }
   int currentLayerMin() const { return currentLayerMin_; }
   int currentLayerMax() const { return currentLayerMax_; }
+  /// Slider window (see the Q_PROPERTY block): [moveWindowStart,
+  /// moveWindowEnd] are inclusive move indices of the scrub window.
+  int moveWindowStart() const;
+  int moveWindowEnd() const;
   bool singleLayer() const { return singleLayer_; }
   int moveCount() const { return moveCount_; }
   int currentMove() const { return currentMove_; }
@@ -309,6 +334,11 @@ public:
   QVariantList gcodeLines() const { return gcodeLines_; }
   QVariantList legendItems() const { return legendItems_; }
   int legendType() const { return m_legendType; }
+  QString legendGradientTitle() const { return m_legendGradTitle; }
+  bool legendGradientIsLength() const
+  {
+    return viewModeIndex_ == VT_Height || viewModeIndex_ == VT_Width;
+  }
   QString legendGradientMinLabel() const { return m_legendGradMinLabel; }
   QString legendGradientMaxLabel() const { return m_legendGradMaxLabel; }
   QString legendGradientMinColor() const { return m_legendGradMinColor; }
@@ -635,6 +665,11 @@ private:
   int playbackRangeEndExclusive() const;
   int playbackRangeLastPlayable() const;
   void clampMoveToPlaybackRange();
+  // Legend rebuild cache: the gradient ranges are print-wide (upstream
+  // update_color_ranges caches on settings, ViewerImpl.cpp:2122), so layer
+  // scrubs reuse the previous legend instead of re-scanning every segment.
+  void refreshLegend(int mode, float minV, float maxV);
+  quint64 legendCacheKey(int mode, float minV, float maxV) const;
   bool applyPreviewPackage(
       const std::shared_ptr<const OWzx::PreviewRenderPackage> &pkg,
       const std::shared_ptr<const OWzx::PreviewSourceIndex> &cachedSourceIndex = {},
@@ -655,6 +690,10 @@ private:
 
   const std::vector<OWzx::PreviewSegment> &activeSegments() const;
   const std::vector<float> &activeMoveAccumulatedTime() const;
+  // Per-layer time table of the ACTIVE time mode (stealth when enabled and
+  // the package carries a silent dataset, upstream m_layers times[mode]).
+  QVector<float> activeLayerTimes() const;
+  QHash<int, double> activeRoleTimeByIndex() const;
 
   OWzx::PreviewViewState buildPreviewViewState(bool fullColor, float minV, float maxV) const;
   void publishCurrentPreviewToStore();
@@ -677,12 +716,14 @@ private:
   int currentMove_ = 0;
   mutable QByteArray gcodePreviewData_;
   mutable bool gcv1Dirty_ = false;
+  quint64 m_lastLegendKey = 0;
   bool m_lastPackFullColor = true;
   bool hasRenderablePreview_ = false;
   bool externalGcodeReadOnly_ = false;
   OWzx::PreviewViewState m_lastViewState;
   QVariantList legendItems_;
   int m_legendType = 0;
+  QString m_legendGradTitle;
   QString m_legendGradMinLabel;
   QString m_legendGradMaxLabel;
   QString m_legendGradMinColor;
@@ -716,7 +757,9 @@ private:
     QString name;
     double timeSecs = 0.0;
   };
+  const QList<RoleTimeEntry> &activeRoleTimes() const;
   QList<RoleTimeEntry> m_roleTimes;
+  QList<RoleTimeEntry> m_roleTimesStealth;
 
   int viewModeIndex_ = 0;
   QList<OWzx::TickCode> tickMarks_;

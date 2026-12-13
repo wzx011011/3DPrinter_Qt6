@@ -21,7 +21,7 @@ layout(location = 3) in vec4 iP1Height;  // p1.xyz in scene space, height
 layout(location = 4) in vec4 iMeta;      // layer, move, role, extruderId
 layout(location = 5) in vec4 iScalars0;  // feedrate, fan_speed, temperature, layer_time
 layout(location = 6) in vec4 iScalars1;  // acceleration, volumetric_rate, jerk, pressure_advance
-layout(location = 7) in vec4 iScalars2;  // actual_speed, actual_flow, unused, unused
+layout(location = 7) in vec4 iScalars2;  // actual_speed, actual_flow, colorPrintBandId, layerTimeStealth
 
 layout(std140, binding = 0) uniform CameraBlock
 {
@@ -38,6 +38,8 @@ layout(std140, binding = 1) uniform PreviewBlock
   vec4 roleColors[20];     // .rgb = role color, .a = visible (1.0 / 0.0)
   vec4 rangeColors[10];    // .rgb = 10-stop gradient LUT
   vec4 extruderColors[16]; // .rgb = configured extruder color, .a = visible (1.0 / 0.0)
+  vec4 extraParams;        // .x = stealthTime, .y = colorPrintBandBase, .z = colorPrintBandCount, .w = hasBands
+  vec4 colorPrintBands[24];// ColorPrint band colors after the extruder colors (gray last)
 };
 
 layout(location = 0) out vec4 vColor;
@@ -136,25 +138,53 @@ void main()
   vec3 grayNeutral = vec3(64.0 / 255.0);
 
   vec3 rgb = roleColors[roleIdx].rgb;
+  // ColorPrint (upstream EViewType::ColorPrint, get_vertex_color): a
+  // resolved band id >= 0 picks the band palette (extruder colors first,
+  // ColorChange colors after, gray DUMMY last). The instance band id is
+  // computed CPU-side in buildGpuPreviewInstances, including the
+  // pause/custom-option gray rule.
+  float bandIdRaw = iScalars2.z;
+  // Summary shares the ColorPrint coloring exactly (ViewerImpl.cpp:1811).
+  bool useColorPrintBands = (mode == 1 || mode == 10) && (extraParams.w > 0.5) && (bandIdRaw >= 0.0);
   if (mode == 0) {
     rgb = (topLayerGray && !dimmed) ? grayNeutral : roleColors[roleIdx].rgb;
-  } else if (mode == 1 || mode == 16) {
+  } else if (useColorPrintBands) {
+    int bandId = int(bandIdRaw + 0.5);
+    int bandBase = int(extraParams.y + 0.5);
+    int bandCount = int(extraParams.z + 0.5);
+    vec3 bandColor;
+    if (bandId < bandBase) {
+      int extBand = clamp(bandId, 0, 15);
+      bandColor = extruderColors[extBand].rgb;
+    } else {
+      // Tick bands index colorPrintBands; bandCount-1 is the gray DUMMY
+      // slot (reserved at the end of the 24-entry table).
+      int slot = bandId - bandBase;
+      slot = clamp(slot, 0, 23);
+      bandColor = colorPrintBands[slot].rgb;
+    }
+    rgb = (topLayerGray && !dimmed) ? grayNeutral : bandColor;
+  } else if (mode == 1 || mode == 10 || mode == 16) {
+    // No band data (or Tool): the clean fallback is the extruder palette
+    // (upstream color_id = min(tool_colors - 1, extruder_id)).
     rgb = (topLayerGray && !dimmed) ? grayNeutral : extruderColors[extIdx].rgb;
   } else if (mode == 17) {
     float rVal = clamp(float(extRaw) * 32.0, 0.0, 255.0) / 255.0;
     float gVal = clamp(float(roleIdx) * 12.0, 0.0, 255.0) / 255.0;
     rgb = vec3(rVal, gVal, rVal);
-  } else if (mode == 10) {
-    rgb = roleColors[roleIdx].rgb;
   } else {
     float sVal = 0.0;
     bool useScrubNeutral = false;
+    // Quiet/silent mode switches the layer-time dataset
+    // (ViewerImpl set_time_mode): iScalars2.w carries the silent per-layer
+    // seconds filled by buildGpuPreviewInstances.
+    float layerTime = (extraParams.x > 0.5 && iScalars2.w > 0.0) ? iScalars2.w : iScalars0.w;
     if (mode == 2)       sVal = iScalars0.x;
     else if (mode == 3)  sVal = height;
     else if (mode == 4)  sVal = width;
     else if (mode == 5)  sVal = iScalars1.y;
-    else if (mode == 6)  sVal = iScalars0.w;
-    else if (mode == 7)  sVal = (iScalars0.w > 0.0) ? log(iScalars0.w) : 0.0;
+    else if (mode == 6)  sVal = layerTime;
+    else if (mode == 7)  sVal = (layerTime > 0.0) ? log(layerTime) : 0.0;
     else if (mode == 8)  sVal = max(0.0, iScalars0.y);
     else if (mode == 9)  sVal = iScalars0.z;
     else if (mode == 11) { sVal = iScalars2.x; useScrubNeutral = true; }

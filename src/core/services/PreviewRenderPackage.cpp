@@ -765,11 +765,16 @@ void finalizeLayerMoveBounds(PreviewRenderPackage &pkg)
   }
 }
 
+// Per-extruder conversion (upstream get_used_filament_from_volume,
+// GCodeViewer.cpp:3556-3561: each extruder's own diameter/density -- slot 0
+// values must never blanket the other slots).
 void finalizeFilamentTotals(PreviewRenderPackage &pkg,
                             float totalFilamentUsedMm,
                             float diameterMm,
                             float densityGcm3)
 {
+  pkg.filamentDiameter = diameterMm;
+  pkg.filamentDensity = densityGcm3;
   if (pkg.segments.empty())
   {
     pkg.filamentUsed = QStringLiteral("--");
@@ -779,24 +784,64 @@ void finalizeFilamentTotals(PreviewRenderPackage &pkg,
     return;
   }
   pkg.filamentUsed = QStringLiteral("%1 m").arg(totalFilamentUsedMm / 1000.f, 0, 'f', 2);
-  const float area = PreviewStyle::filamentCrossAreaMm2(diameterMm);
-  const float weightG = totalFilamentUsedMm * area * densityGcm3 * 0.001f;
-  pkg.filamentWeight = QStringLiteral("%1 g").arg(weightG, 0, 'f', 1);
-  pkg.totalFilamentGrams = weightG;
-  pkg.filamentDiameter = diameterMm;
-  pkg.filamentDensity = densityGcm3;
 
+  // Per-extruder conversion (upstream get_used_filament_from_volume,
+  // GCodeViewer.cpp:3556-3561: each extruder's own diameter/density -- slot 0
+  // values must never blanket the other slots).
   pkg.extruderUsedWeight.clear();
+  double totalGrams = 0.0;
   for (auto it = pkg.extruderUsedLength.constBegin(); it != pkg.extruderUsedLength.constEnd(); ++it)
-    pkg.extruderUsedWeight[it.key()] = it.value() * area * densityGcm3 * 0.001;
+  {
+    const float area = PreviewStyle::filamentCrossAreaMm2(pkg.slotDiameterMm(it.key()));
+    const double grams = it.value() * area * pkg.slotDensityGcm3(it.key()) * 0.001;
+    pkg.extruderUsedWeight[it.key()] = grams;
+    totalGrams += grams;
+  }
+  pkg.totalFilamentGrams = totalGrams;
+  pkg.filamentWeight = QStringLiteral("%1 g").arg(totalGrams, 0, 'f', 1);
 
   double totalCost = 0.0;
   for (auto it = pkg.extruderUsedWeight.constBegin(); it != pkg.extruderUsedWeight.constEnd(); ++it)
-  {
-    const double pricePerKg = pkg.filamentPrices.value(it.key(), 29.99);
-    totalCost += it.value() * pricePerKg * 0.001;
-  }
+    totalCost += it.value() * pkg.slotPricePerKg(it.key()) * 0.001;
   pkg.estimatedCost = QStringLiteral("$%1").arg(totalCost, 0, 'f', 2);
+}
+
+// ColorPrint band tables from the package ticks (upstream ObjectHelper
+// palette + Layers::contains_colorprint_options). Runs after the tick list
+// and per-extruder usage are final: the palette is [extruder colors][one
+// entry per ColorChange, ascending][gray], and pause/custom/template layers
+// record the whole-layer gray gate.
+void finalizeColorPrintBands(PreviewRenderPackage &pkg)
+{
+  pkg.colorPrintBands.clear();
+  pkg.colorPrintOptionLayers.clear();
+  int maxExtruderId = -1;
+  for (auto it = pkg.extruderUsedLength.constBegin(); it != pkg.extruderUsedLength.constEnd(); ++it)
+    maxExtruderId = qMax(maxExtruderId, it.key());
+  pkg.colorPrintExtruderCount = maxExtruderId + 1;
+
+  for (const TickCode &tick : pkg.tickMarks)
+  {
+    switch (tick.type)
+    {
+      case TickType::ColorChange:
+      {
+        const QColor c(tick.color);
+        pkg.colorPrintBands.append(c.isValid()
+            ? tick.color
+            : QStringLiteral("#0B2C7A")); // upstream Default_Colors[0]
+        break;
+      }
+      case TickType::PausePrint:
+      case TickType::CustomGcode:
+      case TickType::Template:
+        if (!pkg.colorPrintOptionLayers.contains(tick.tick))
+          pkg.colorPrintOptionLayers.append(tick.tick);
+        break;
+      default:
+        break;
+    }
+  }
 }
 
 inline bool isDefaultVisibleKind(int kind)
@@ -867,6 +912,19 @@ inline float segmentScalarForMode(const PreviewSegment &s, int mode)
     case PreviewVT_PressureAdvance: return s.pressure_advance;
     default:                        return 0.f;
   }
+}
+
+// Layer-time scalar under the active time mode (upstream m_layers
+// get_layer_time(time_mode, layer), ViewerImpl set_time_mode). The stealth
+// dataset is used only when the package actually carries one.
+float segmentLayerTimeScalar(const PreviewSegment &s,
+                             const PreviewRenderPackage &pkg,
+                             const PreviewPackOptions &options)
+{
+  if (options.stealthTime && !pkg.layerTimesStealth.isEmpty()
+      && s.layer_time_stealth > 0.f)
+    return s.layer_time_stealth;
+  return s.layer_time;
 }
 
 void finalizePackageMetrics(PreviewRenderPackage &pkg)
@@ -947,6 +1005,34 @@ void finalizePackageMetrics(PreviewRenderPackage &pkg)
 }
 
 } // namespace
+
+// ── PreviewRenderPackage per-slot accessors ────────────────────────────────
+// (out of the anonymous namespace: these are struct member functions)
+
+float PreviewRenderPackage::slotDiameterMm(int extruderId) const
+{
+  if (extruderId >= 0 && extruderId < filamentDiameters.size())
+    return filamentDiameters[int(extruderId)];
+  return filamentDiameter;
+}
+
+float PreviewRenderPackage::slotDensityGcm3(int extruderId) const
+{
+  if (extruderId >= 0 && extruderId < filamentDensities.size())
+    return filamentDensities[int(extruderId)];
+  return filamentDensity;
+}
+
+// Upstream cost per extruder slot (GCodeProcessor.cpp:1282-1293): the
+// configured price wins per slot -- an explicit 0.0 stays 0.0 (config
+// overwrite, GCodeProcessor.cpp:3345) -- and only slots with NO configured
+// entry fall back to DEFAULT_FILAMENT_COST (GCodeProcessor.cpp:98).
+double PreviewRenderPackage::slotPricePerKg(int extruderId) const
+{
+  if (filamentPrices.contains(extruderId))
+    return filamentPrices.value(extruderId);
+  return 29.99; // upstream DEFAULT_FILAMENT_COST
+}
 
 namespace PreviewStyle
 {
@@ -1148,7 +1234,8 @@ bool PreviewPackOptions::matchesStaticRestOptions(const PreviewPackOptions &othe
       || showUnretractMoves != other.showUnretractMoves
       || showWipeMoves != other.showWipeMoves
       || showSeamMarks != other.showSeamMarks
-      || showToolChanges != other.showToolChanges)
+      || showToolChanges != other.showToolChanges
+      || stealthTime != other.stealthTime)
   {
     return false;
   }
@@ -1160,6 +1247,155 @@ bool PreviewPackOptions::matchesStaticRestOptions(const PreviewPackOptions &othe
       return false;
   }
   return true;
+}
+
+// ── ColorPrint (upstream EViewType::ColorPrint) band resolution ────────────
+//
+// Ported from LibVGCodeWrapper.cpp ObjectHelper (color_print_color_id /
+// color_change_color_id / tool_change_color_id / m600_color_id) and
+// ViewerImpl::get_vertex_color: band 0..extruderCount-1 selects the extruder
+// color, the following bands are the ascending ColorChange colors, and the
+// last band is the gray DUMMY_COLOR (pause / custom gcode / option layers).
+// All tick extruders here are 0-based (upstream Item::extruder is 1-based).
+
+namespace
+{
+
+// Band id of the ColorChange tick at tickMarks[idx]: extruderCount + the
+// number of ColorChange ticks before it (upstream m600_color_id).
+int colorPrintM600BandId(const PreviewRenderPackage &pkg, int idx)
+{
+  int shift = 0;
+  for (int i = idx - 1; i >= 0; --i)
+  {
+    if (pkg.tickMarks[i].type == TickType::ColorChange)
+      ++shift;
+  }
+  return pkg.colorPrintExtruderCount + shift;
+}
+
+// Upstream color_change_color_id: does the ColorChange at idx apply to the
+// segment's extruder? Single-extruder plates apply always; multi-extruder
+// applies when a preceding ToolChange switched to this ColorChange's
+// extruder (or the ColorChange sits on the segment's own extruder).
+int colorPrintChangeBandForExtruder(const PreviewRenderPackage &pkg, int idx, int extruderId)
+{
+  const QList<TickCode> &ticks = pkg.tickMarks;
+  if (pkg.colorPrintExtruderCount <= 1)
+    return colorPrintM600BandId(pkg, idx);
+  const int changeExtruder = qMax(0, ticks[idx].extruder);
+  bool sawToolChange = false;
+  for (int i = idx - 1; i >= 0; --i)
+  {
+    if (ticks[i].type != TickType::ToolChange)
+      continue;
+    sawToolChange = true;
+    if (qMax(0, ticks[i].extruder) == changeExtruder)
+      return colorPrintM600BandId(pkg, idx);
+    break; // upstream inspects only the nearest preceding ToolChange
+  }
+  if (!sawToolChange && changeExtruder == qMax(0, extruderId))
+    return colorPrintM600BandId(pkg, idx);
+  return -1;
+}
+
+// Upstream tool_change_color_id: the band after a ToolChange tick is the
+// nearest preceding ColorChange of the switched-to extruder, else the plain
+// extruder color of that extruder.
+int colorPrintToolChangeBand(const PreviewRenderPackage &pkg, int idx, int extruderId)
+{
+  const QList<TickCode> &ticks = pkg.tickMarks;
+  const int targetExtruder = qBound(0, ticks[idx].extruder, pkg.colorPrintExtruderCount - 1);
+  for (int i = idx - 1; i >= 0; --i)
+  {
+    if (ticks[i].type == TickType::ColorChange
+        && qMax(0, ticks[i].extruder) == targetExtruder)
+      return colorPrintM600BandId(pkg, i);
+  }
+  return qBound(0, targetExtruder, qMax(0, pkg.colorPrintExtruderCount - 1));
+}
+
+} // namespace
+
+int PreviewRenderPackage::colorPrintBandIdFor(int layer, int extruderId) const
+{
+  if (!hasColorPrintBands())
+    return -1;
+  const int grayId = colorPrintBandCount() - 1;
+  // Layers carrying pause / custom-gcode options render the gray DUMMY
+  // (upstream Layers::contains_colorprint_options -> get_vertex_color).
+  if (colorPrintOptionLayers.contains(layer))
+    return grayId;
+
+  const int n = tickMarks.size();
+  // First tick at (or after) this layer: ticks are sorted by layer index.
+  int lo = 0;
+  int hi = n;
+  while (lo < hi)
+  {
+    const int mid = lo + ((hi - lo) >> 1);
+    if (tickMarks[mid].tick < layer)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+
+  if (lo < n && tickMarks[lo].tick == layer)
+  {
+    switch (tickMarks[lo].type)
+    {
+      case TickType::PausePrint:
+      case TickType::CustomGcode:
+      case TickType::Template:
+        return grayId;
+      case TickType::ColorChange:
+      {
+        const int band = colorPrintChangeBandForExtruder(*this, lo, extruderId);
+        if (band >= 0)
+          return band;
+        break;
+      }
+      case TickType::ToolChange:
+        return colorPrintToolChangeBand(*this, lo, extruderId);
+      default:
+        break;
+    }
+  }
+
+  // Walk backward through the items strictly below this layer: the nearest
+  // applicable ColorChange or ToolChange defines the band (upstream
+  // lower_bound(print_z + EPSILON) decrement walk).
+  for (int i = qMin(lo, n) - 1; i >= 0; --i)
+  {
+    const TickType type = tickMarks[i].type;
+    if (type == TickType::ColorChange)
+    {
+      const int band = colorPrintChangeBandForExtruder(*this, i, extruderId);
+      if (band >= 0)
+        return band;
+    }
+    else if (type == TickType::ToolChange)
+    {
+      return colorPrintToolChangeBand(*this, i, extruderId);
+    }
+  }
+  return qBound(0, qMax(0, extruderId), qMax(0, colorPrintExtruderCount - 1));
+}
+
+PreviewColorRgb PreviewRenderPackage::colorPrintBandColor(int bandId,
+                                                          const QStringList &configured) const
+{
+  const int grayId = colorPrintBandCount() - 1;
+  if (bandId < 0)
+    return PreviewStyle::effectiveExtruderColor(0, configured);
+  if (bandId < colorPrintExtruderCount)
+    return PreviewStyle::effectiveExtruderColor(bandId, configured);
+  if (bandId >= grayId)
+    return {64.f / 255.f, 64.f / 255.f, 64.f / 255.f}; // upstream DUMMY_COLOR
+  const QColor c(colorPrintBands.value(bandId - colorPrintExtruderCount));
+  if (c.isValid())
+    return {float(c.redF()), float(c.greenF()), float(c.blueF())};
+  return {64.f / 255.f, 64.f / 255.f, 64.f / 255.f};
 }
 
 size_t PreviewRenderPackage::estimatedMemoryBytes() const
@@ -1208,7 +1444,12 @@ std::pair<float, float> PreviewGeometryBuilder::computeValueRange(
       && !options.showWipeMoves
       && options.showSeamMarks
       && options.showToolChanges;
-  if (pkg.hasPrecomputedModeRanges && defaultKindsOnly)
+  // The precomputed ranges hold the NORMAL time dataset; the stealth
+  // dataset re-scans (upstream re-colors on set_time_mode,
+  // ViewerImpl.cpp:1530-1536).
+  const bool stealthOverrides = options.stealthTime && !pkg.layerTimesStealth.isEmpty()
+      && (mode == PreviewVT_LayerTime || mode == PreviewVT_LayerTimeLog);
+  if (pkg.hasPrecomputedModeRanges && defaultKindsOnly && !stealthOverrides)
   {
     return {pkg.defaultModeMinValues[size_t(mode)],
             pkg.defaultModeMaxValues[size_t(mode)]};
@@ -1220,11 +1461,26 @@ std::pair<float, float> PreviewGeometryBuilder::computeValueRange(
   {
     if (!isSegmentVisibleForOptions(s, options))
       continue;
-    const float v = segmentScalarForMode(s, mode);
+    float v;
+    if (mode == PreviewVT_LayerTime)
+      v = segmentLayerTimeScalar(s, pkg, options);
+    else if (mode == PreviewVT_LayerTimeLog)
+    {
+      v = segmentLayerTimeScalar(s, pkg, options);
+      v = v > 0.f ? std::log(v) : 0.f;
+    }
+    else
+      v = segmentScalarForMode(s, mode);
     if (v < minV) minV = v;
     if (v > maxV) maxV = v;
   }
   return {minV, maxV};
+}
+
+float PreviewGeometryBuilder::segmentLayerTime(
+    const PreviewSegment &s, const PreviewRenderPackage &pkg, const PreviewPackOptions &options)
+{
+  return segmentLayerTimeScalar(s, pkg, options);
 }
 
 bool PreviewGeometryBuilder::hasAnyVisibleSegment(
@@ -1240,11 +1496,12 @@ bool PreviewGeometryBuilder::hasAnyVisibleSegment(
 }
 
 PreviewPackOutput PreviewGeometryBuilder::packSegments(
-    const std::vector<PreviewSegment> &segments,
-    int moveCount,
+    const PreviewRenderPackage &pkg,
     const PreviewPackOptions &options)
 {
   PreviewPackOutput out;
+  const std::vector<PreviewSegment> &segments = pkg.segments;
+  const int moveCount = pkg.moveCount;
   if (segments.empty())
     return out;
 
@@ -1289,8 +1546,13 @@ PreviewPackOutput PreviewGeometryBuilder::packSegments(
       case PreviewVT_Speed:           v = s.feedrate; break;
       case PreviewVT_Acceleration:    v = s.acceleration; break;
       case PreviewVT_Flow:            v = s.volumetric_rate; break;
-      case PreviewVT_LayerTime:       v = s.layer_time; break;
-      case PreviewVT_LayerTimeLog:    v = s.layer_time > 0.f ? std::log(s.layer_time) : 0.f; break;
+      case PreviewVT_LayerTime:       v = segmentLayerTimeScalar(s, pkg, options); break;
+      case PreviewVT_LayerTimeLog:
+      {
+        v = segmentLayerTimeScalar(s, pkg, options);
+        v = v > 0.f ? std::log(v) : 0.f;
+        break;
+      }
       case PreviewVT_FanSpeed:        v = qMax(0.f, s.fan_speed); break;
       case PreviewVT_Temperature:     v = s.temperature; break;
       case PreviewVT_ActualSpeed:     v = s.actual_speed; break;
@@ -1315,6 +1577,12 @@ PreviewPackOutput PreviewGeometryBuilder::packSegments(
       && options.currentMove >= 0
       && options.currentMove < moveCount;
   const int currentTopLayer = options.currentTopLayer;
+  const bool useStealthTime = options.stealthTime && !pkg.layerTimesStealth.isEmpty();
+  // ColorPrint (upstream EViewType::ColorPrint) band recolor per segment
+  // (ViewerImpl get_vertex_color). Summary shares the ColorPrint coloring
+  // exactly (ViewerImpl.cpp:1811-1818: both cases read color_id).
+  const bool colorPrintBands = (mode == PreviewVT_Filament || mode == PreviewVT_Summary)
+      && pkg.hasColorPrintBands();
 
   for (int i = 0; i < count; ++i)
   {
@@ -1328,7 +1596,8 @@ PreviewPackOutput PreviewGeometryBuilder::packSegments(
     p.temperature = s.temperature;
     p.width = s.width;
     p.height = s.height;
-    p.layer_time = s.layer_time;
+    p.layer_time = useStealthTime && s.layer_time_stealth > 0.f
+        ? s.layer_time_stealth : s.layer_time;
     p.acceleration = s.acceleration;
     p.jerk = s.jerk;
     p.pressure_advance = s.pressure_advance;
@@ -1357,9 +1626,18 @@ PreviewPackOutput PreviewGeometryBuilder::packSegments(
         p.b = s.baseB;
       }
     }
-    else if (mode == PreviewVT_Filament || mode == PreviewVT_Tool)
+    else if (mode == PreviewVT_Filament || mode == PreviewVT_Tool || mode == PreviewVT_Summary)
     {
-      PreviewColorRgb tc = PreviewStyle::effectiveExtruderColor(s.extruder_id, options.configuredExtruderColors);
+      // ColorPrint / Summary color by the ColorPrint bands with the clean
+      // extruder-color fallback (upstream ObjectHelper color_id without
+      // custom gcodes = min(extruders - 1, extruder_id)); Tool colors by
+      // the plain extruder palette only (ViewerImpl.cpp:1797-1803).
+      PreviewColorRgb tc;
+      if (colorPrintBands && s.kind != PreviewKindToolChange && mode != PreviewVT_Tool)
+        tc = pkg.colorPrintBandColor(pkg.colorPrintBandIdFor(s.layer, s.extruder_id),
+                                     options.configuredExtruderColors);
+      else
+        tc = PreviewStyle::effectiveExtruderColor(s.extruder_id, options.configuredExtruderColors);
       if (topLayerGray && !dimmed)
       {
         tc.r = 64.0f / 255.0f;
@@ -1409,8 +1687,13 @@ PreviewPackOutput PreviewGeometryBuilder::packSegments(
         case PreviewVT_Speed:        value = s.feedrate; break;
         case PreviewVT_Acceleration: value = s.acceleration; break;
         case PreviewVT_Flow:         value = s.volumetric_rate; break;
-        case PreviewVT_LayerTime:    value = s.layer_time; break;
-        case PreviewVT_LayerTimeLog: value = s.layer_time > 0.f ? std::log(s.layer_time) : 0.f; break;
+        case PreviewVT_LayerTime:    value = segmentLayerTimeScalar(s, pkg, options); break;
+        case PreviewVT_LayerTimeLog:
+        {
+          value = segmentLayerTimeScalar(s, pkg, options);
+          value = value > 0.f ? std::log(value) : 0.f;
+          break;
+        }
         case PreviewVT_FanSpeed:     value = qMax(0.f, s.fan_speed); break;
         case PreviewVT_Temperature:  value = s.temperature; break;
         default: break;
@@ -1466,26 +1749,41 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
   float totalFilamentUsed = 0.f;
   int lastExtruderId = 0;
   float layerSeconds = 0.f;
+  float layerSecondsStealth = 0.f;
 
-  const float filamentDiameter =
-      result.filament_diameters.empty() ? PreviewStyle::kDefaultFilamentDiameter
-                                        : result.filament_diameters.front();
-  const float filamentDensity =
-      result.filament_densities.empty() ? PreviewStyle::kDefaultFilamentDensity
-                                        : result.filament_densities.front();
+  // Per-extruder-slot configured values (upstream result vectors keep one
+  // entry per filament slot; MIN_EXTRUDERS_COUNT slots always exist,
+  // GCodeProcessor.cpp:2838-2841).
+  pkg->filamentDiameters.clear();
+  for (float d : result.filament_diameters)
+    pkg->filamentDiameters.append(d > 0.f ? d : PreviewStyle::kDefaultFilamentDiameter);
+  pkg->filamentDensities.clear();
+  for (float d : result.filament_densities)
+    pkg->filamentDensities.append(d > 0.f ? d : PreviewStyle::kDefaultFilamentDensity);
+  const float filamentDiameter = !pkg->filamentDiameters.isEmpty()
+      ? pkg->filamentDiameters.front() : PreviewStyle::kDefaultFilamentDiameter;
+  const float filamentDensity = !pkg->filamentDensities.isEmpty()
+      ? pkg->filamentDensities.front() : PreviewStyle::kDefaultFilamentDensity;
+  // Every configured slot lands in the map -- an explicit 0.0 price stays
+  // 0.0 (upstream config overwrite, GCodeProcessor.cpp:3345; the map keeps
+  // only slots the processor exported).
   for (size_t i = 0; i < result.filament_costs.size(); ++i)
-  {
-    if (result.filament_costs[i] > 0.0)
-      pkg->filamentPrices[int(i)] = result.filament_costs[i];
-  }
+    pkg->filamentPrices[int(i)] = result.filament_costs[i];
   pkg->normalTimeSecs = result.print_statistics.modes[0].time;
   pkg->stealthTimeSecs = result.print_statistics.modes[1].time;
   pkg->prepareTimeSeconds = result.print_statistics.modes[0].prepare_time;
   pkg->prepareTimeCaptured = pkg->prepareTimeSeconds > 0.f;
+  const bool hasStealthData = result.print_statistics.modes[1].time > 0.f;
 
-  const auto pushAccumulatedTime = [&](float dt) {
+  const auto pushAccumulatedTime = [&](float dtNormal, float dtStealth) {
     const float prev = pkg->moveAccumulatedTime.empty() ? 0.f : pkg->moveAccumulatedTime.back();
-    pkg->moveAccumulatedTime.push_back(prev + dt);
+    pkg->moveAccumulatedTime.push_back(prev + dtNormal);
+    if (hasStealthData)
+    {
+      const float prevStealth = pkg->moveAccumulatedTimeStealth.empty()
+          ? 0.f : pkg->moveAccumulatedTimeStealth.back();
+      pkg->moveAccumulatedTimeStealth.push_back(prevStealth + dtStealth);
+    }
   };
 
   for (const Slic3r::GCodeProcessorResult::MoveVertex &mv : result.moves)
@@ -1521,7 +1819,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
       pkg->segments.push_back(tickSeg);
       pkg->kindCounts[PreviewKindToolChange] += 1;
       pkg->featureCount[PreviewStyle::kindFeatureLabel(PreviewKindToolChange)] += 1;
-      pushAccumulatedTime(0.f);
+      pushAccumulatedTime(0.f, 0.f);
       ++moveIndex;
       pkg->toolChangePositions.push_back({moveIndex - 1, int(mv.extruder_id)});
       lastExtruderId = int(mv.extruder_id);
@@ -1533,10 +1831,12 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
       const float dE = mv.delta_extruder;
       const bool extruding = kind == PreviewKindExtrude && dE > 0.00001f;
       const int role = extruding ? canonicalRoleFromExtrusionRole(mv.extrusion_role) : 0;
+      // mm/s storage, upstream MoveVertex::feedrate / actual_feedrate
+      // (GCodeProcessor.hpp:245-246).
       const float dt = mv.time[0];
-      const float feedrateMmMin = mv.feedrate * 60.f;
-      const float actualSpeed = mv.actual_feedrate > 0.f ? mv.actual_feedrate * 60.f
-                                                         : feedrateMmMin;
+      const float dtStealth = hasStealthData ? mv.time[1] : 0.f;
+      const float feedrateMmSec = mv.feedrate;
+      const float actualSpeed = mv.actual_feedrate > 0.f ? mv.actual_feedrate : feedrateMmSec;
 
       if (extruding)
       {
@@ -1550,6 +1850,12 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
         {
           pkg->layerTimes.append(layerSeconds);
           pkg->maxLayerTime = qMax(pkg->maxLayerTime, layerSeconds);
+          if (hasStealthData)
+          {
+            pkg->layerTimesStealth.append(layerSecondsStealth);
+            pkg->maxLayerTimeStealth = qMax(pkg->maxLayerTimeStealth, layerSecondsStealth);
+            layerSecondsStealth = 0.f;
+          }
           ++layer;
           printLayerZ = z;
           pkg->layerZs.append(z);
@@ -1606,7 +1912,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
         }
       }
 
-      seg.feedrate = kind == PreviewKindSeam ? 0.f : feedrateMmMin;
+      seg.feedrate = kind == PreviewKindSeam ? 0.f : feedrateMmSec;
       seg.fan_speed = mv.fan_speed;
       seg.temperature = mv.temperature;
       seg.width = mv.width;
@@ -1633,8 +1939,11 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
       if (seg.actual_speed > pkg->actualSpeedMax)
         pkg->actualSpeedMax = seg.actual_speed;
 
-      pushAccumulatedTime(kind == PreviewKindSeam ? 0.f : dt);
-      layerSeconds += kind == PreviewKindSeam ? 0.f : dt;
+      const float moveDt = kind == PreviewKindSeam ? 0.f : dt;
+      pushAccumulatedTime(moveDt, kind == PreviewKindSeam ? 0.f : dtStealth);
+      layerSeconds += moveDt;
+      if (hasStealthData)
+        layerSecondsStealth += kind == PreviewKindSeam ? 0.f : dtStealth;
 
       if (extruding)
       {
@@ -1643,12 +1952,16 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
         pkg->extruderUsedLength[int(mv.extruder_id)] += dE;
         pkg->roleFilamentLength[role] += dE;
         pkg->filamentSplitLength[PreviewStyle::filamentSplitBucketForRole(role)] += dE;
-        if (feedrateMmMin > 0.f)
+        pkg->filamentSplitLengthByExtruder[int(mv.extruder_id)]
+            [PreviewStyle::filamentSplitBucketForRole(role)] += dE;
+        if (feedrateMmSec > 0.f)
         {
-          feedrateSum += feedrateMmMin;
+          feedrateSum += feedrateMmSec;
           ++feedrateCount;
         }
         pkg->roleTimeByIndex[role] += dt;
+        if (hasStealthData)
+          pkg->roleTimeByIndexStealth[role] += dtStealth;
         pkg->roleTimeAccum[PreviewStyle::roleLabel(role)] += dt;
         ++extrudeMoveCount;
       }
@@ -1674,9 +1987,30 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
   pkg->layerCount = qMax(1, hasPrintLayerZ ? layer + 1 : 1);
   pkg->layerTimes.append(layerSeconds);
   pkg->maxLayerTime = qMax(pkg->maxLayerTime, layerSeconds);
+  if (hasStealthData)
+  {
+    // The loop above appended one entry per completed layer; close the table
+    // with the final layer's seconds so it stays layerCount-aligned.
+    pkg->layerTimesStealth.append(layerSecondsStealth);
+    pkg->maxLayerTimeStealth = qMax(pkg->maxLayerTimeStealth, layerSecondsStealth);
+    if (pkg->layerTimesStealth.size() < pkg->layerCount)
+      pkg->layerTimesStealth.resize(pkg->layerCount);
+  }
   pkg->extrudeMoveCount = extrudeMoveCount;
   pkg->travelMoveCount = travelMoveCount;
   pkg->toolChangeCount = toolChangeCount;
+
+  // A modes[Silent] total without real per-move silent times (all-zero
+  // dataset) must not switch the time tables to zeros -- drop it so the
+  // x1.4 heuristic stands in (upstream get_time_modes skips zero modes).
+  if (hasStealthData && !pkg->moveAccumulatedTimeStealth.empty()
+      && pkg->moveAccumulatedTimeStealth.back() <= 0.f)
+  {
+    pkg->moveAccumulatedTimeStealth.clear();
+    pkg->layerTimesStealth.clear();
+    pkg->maxLayerTimeStealth = 0.f;
+    pkg->roleTimeByIndexStealth.clear();
+  }
 
   finalizeLayerMoveBounds(*pkg);
 
@@ -1686,29 +2020,36 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
     const int lastLayer = pkg->layerCount - 1;
     for (auto &seg : pkg->segments)
       seg.layer_time = layerTimesData[seg.layer < lastLayer ? seg.layer : lastLayer];
+    if (!pkg->layerTimesStealth.isEmpty())
+    {
+      const float *stealthData = pkg->layerTimesStealth.constData();
+      for (auto &seg : pkg->segments)
+        seg.layer_time_stealth = stealthData[seg.layer < lastLayer ? seg.layer : lastLayer];
+    }
   }
 
   if (feedrateCount > 0)
-    pkg->avgSpeed = QStringLiteral("%1 mm/s").arg(feedrateSum / feedrateCount / 60.0, 0, 'f', 1);
+    pkg->avgSpeed = QStringLiteral("%1 mm/s").arg(feedrateSum / feedrateCount, 0, 'f', 1);
   else
     pkg->avgSpeed = QStringLiteral("--");
 
   if (!result.print_statistics.flush_per_filament.empty())
   {
-    const float area = PreviewStyle::filamentCrossAreaMm2(filamentDiameter);
-    if (area > 0.f)
+    for (const auto &flush : result.print_statistics.flush_per_filament)
     {
-      for (const auto &flush : result.print_statistics.flush_per_filament)
-      {
-        const float flushMm = float(flush.second) / area;
-        pkg->filamentSplitLength[2] += flushMm;
-        totalFilamentUsed += flushMm;
-        pkg->extruderUsedLength[int(flush.first)] += flushMm;
-      }
+      const float area = PreviewStyle::filamentCrossAreaMm2(pkg->slotDiameterMm(int(flush.first)));
+      if (area <= 0.f)
+        continue;
+      const float flushMm = float(flush.second) / area;
+      pkg->filamentSplitLength[2] += flushMm;
+      pkg->filamentSplitLengthByExtruder[int(flush.first)][2] += flushMm;
+      totalFilamentUsed += flushMm;
+      pkg->extruderUsedLength[int(flush.first)] += flushMm;
     }
   }
 
   finalizeFilamentTotals(*pkg, totalFilamentUsed, filamentDiameter, filamentDensity);
+  finalizeColorPrintBands(*pkg);
 
   for (const Slic3r::CustomGCode::Item &item : result.custom_gcode_per_print_z)
   {
@@ -1838,6 +2179,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   int currentRole = 0;
   std::string currentUnknownRoleName = "TRAVEL";
 
+  // Current feedrate in mm/s (the F word is mm/min; converted once at parse
+  // so every consumer stays upstream mm/s, GCodeProcessor m_feedrate).
   float currentFeedrate = 0.f;
   float currentFanSpeed = 0.f;
   float currentTemp = 0.f;
@@ -1853,6 +2196,9 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   bool elapsedTagSeen = false;
   float currentWidth = 0.f;
   float currentHeight = 0.f;
+  // Layer height derived from the Z delta when the file tags no ;HEIGHT:
+  // (z of the new layer minus z of the layer below).
+  float derivedLayerHeight = 0.f;
   float elapsedTime = 0.f;
   float layerStartElapsed = 0.f;
   float currentLayerTime = 0.f;
@@ -1880,6 +2226,22 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   std::array<double, PreviewStyle::kRoleCount> extrudeRoleFilamentArr{};
   std::array<int, PreviewKindCount> kindFeatureCounts{};
   QHash<QString, double> zeroRoleTimeAccum;
+
+  // Comment markers (COLOR_CHANGE / PAUSE_PRINT / CUSTOM_GCODE /
+  // MANUAL_TOOL_CHANGE) sit at a layer boundary: the tick belongs to the
+  // NEXT layer that actually prints (upstream custom_gcode_per_print_z
+  // print_z = the z printing continues at with the new state). Queue them
+  // here and attach at the next layer advance (or EOF, keeping the last
+  // layer) so a marker placed before layer N's moves lands on layer N.
+  QList<TickCode> pendingTicks;
+  const auto flushPendingTicks = [&]() {
+    for (TickCode queued : pendingTicks)
+    {
+      queued.tick = qMax(0, layer);
+      pkg->tickMarks.append(queued);
+    }
+    pendingTicks.clear();
+  };
 
   const float filamentArea = PreviewStyle::filamentCrossAreaMm2(filamentDiameter);
   float cachedDiameterForArea = filamentDiameter;
@@ -2008,12 +2370,12 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
 
         auto appendTick = [&](TickType type, const QString &extra = QString{}) {
           TickCode tick;
-          tick.tick = qMax(0, layer);
+          tick.tick = -1; // resolved at the next layer advance (flushPendingTicks)
           tick.type = type;
           tick.extruder = parseToolTokenAscii(raw, currentExtruder);
           tick.color = parseColorTokenAscii(raw);
           tick.extra = extra;
-          pkg->tickMarks.append(tick);
+          pendingTicks.append(tick);
         };
         if (ifindAscii(raw, "COLOR_CHANGE") != std::string_view::npos)
         {
@@ -2063,46 +2425,83 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       }
       if (raw.find("filament_") != std::string_view::npos)
       {
-        float fval = 0.f;
-        if (raw.find("filament_diameter") != std::string_view::npos
-            && matchTaggedFloatAscii(raw, "filament_diameter", fval) && fval > 0.f)
-        {
-          filamentDiameter = fval;
-        }
-        if (raw.find("filament_density") != std::string_view::npos
-            && matchTaggedFloatAscii(raw, "filament_density", fval) && fval > 0.f)
-        {
-          filamentDensity = fval;
-        }
-        if (const size_t fcPos = raw.find("filament_cost"); fcPos != std::string_view::npos)
-        {
-          size_t p = fcPos + 13;
-          while (p < raw.size() && isAsciiSpace(raw[p]))
-            ++p;
-          if (p < raw.size() && (raw[p] == '=' || raw[p] == ':'))
+        // Comma-separated per-slot lists (upstream ConfigOptionFloats): each
+        // value lands on its own extruder slot so multi-filament files keep
+        // per-slot diameters/densities/prices.
+        auto parseSlotList = [&raw](std::string_view tag,
+                                    const auto &applySlot) {
+          size_t tagPos = ifindAscii(raw, tag);
+          while (tagPos != std::string_view::npos)
           {
-            ++p;
-            int idx = 0;
-            while (p < raw.size())
+            // The tag must start a word (comment keys like "; filament_diameter").
+            const size_t afterTag = tagPos + tag.size();
+            size_t p = afterTag;
+            while (p < raw.size() && isAsciiSpace(raw[p]))
+              ++p;
+            if (p < raw.size() && (raw[p] == '=' || raw[p] == ':'))
             {
-              while (p < raw.size() && (isAsciiSpace(raw[p]) || raw[p] == ','))
-                ++p;
-              size_t start = p;
-              while (p < raw.size() && (isAsciiDigit(raw[p]) || raw[p] == '.'))
-                ++p;
-              if (p > start)
+              ++p;
+              int idx = 0;
+              while (p < raw.size())
               {
-                double price = 0.0;
-                if (fastParseDouble(raw.substr(start, p - start), price) && price > 0.0)
-                  pkg->filamentPrices[idx] = price;
+                while (p < raw.size() && (isAsciiSpace(raw[p]) || raw[p] == ','))
+                  ++p;
+                size_t start = p;
+                bool sawNumeric = false;
+                while (p < raw.size()
+                       && (isAsciiDigit(raw[p]) || raw[p] == '.' || raw[p] == '-'))
+                {
+                  sawNumeric = true;
+                  ++p;
+                }
+                if (!sawNumeric)
+                  break;
+                double value = 0.0;
+                if (fastParseDouble(raw.substr(start, p - start), value))
+                  applySlot(idx, value);
                 ++idx;
               }
-              else
-              {
-                break;
-              }
+              return;
             }
+            const size_t next = ifindAscii(raw.substr(tagPos + 1), tag);
+            tagPos = (next == std::string_view::npos) ? std::string_view::npos : (tagPos + 1 + next);
           }
+        };
+
+        if (raw.find("filament_diameter") != std::string_view::npos)
+        {
+          parseSlotList("filament_diameter", [&](int idx, double value) {
+            if (value > 0.0)
+            {
+              if (idx == 0)
+                filamentDiameter = float(value);
+              if (idx >= pkg->filamentDiameters.size())
+                pkg->filamentDiameters.resize(idx + 1);
+              pkg->filamentDiameters[idx] = float(value);
+            }
+          });
+        }
+        if (raw.find("filament_density") != std::string_view::npos)
+        {
+          parseSlotList("filament_density", [&](int idx, double value) {
+            if (value > 0.0)
+            {
+              if (idx == 0)
+                filamentDensity = float(value);
+              if (idx >= pkg->filamentDensities.size())
+                pkg->filamentDensities.resize(idx + 1);
+              pkg->filamentDensities[idx] = float(value);
+            }
+          });
+        }
+        if (raw.find("filament_cost") != std::string_view::npos)
+        {
+          // Explicit prices land verbatim -- 0.0 stays 0.0 (an explicitly
+          // free filament must not fall back to DEFAULT_FILAMENT_COST,
+          // upstream config overwrite GCodeProcessor.cpp:3345).
+          parseSlotList("filament_cost", [&](int idx, double value) {
+            pkg->filamentPrices[idx] = value;
+          });
         }
       }
       if (ifindAscii(raw, "ESTIMATED PRINTING TIME") != std::string_view::npos)
@@ -2265,12 +2664,19 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
           printLayerZ = nz;
           hasPrintLayerZ = true;
           pkg->layerZs.append(printLayerZ);
+          // First layer: the Z of the first extrusion is a usable layer
+          // height stand-in when the file tags no ;HEIGHT:.
+          derivedLayerHeight = nz > 0.f ? nz : 0.f;
         }
         else if (!PreviewStyle::isSameZ(nz, printLayerZ))
         {
           pkg->layerTimes.append(currentLayerTime);
           pkg->maxLayerTime = qMax(pkg->maxLayerTime, currentLayerTime);
           ++layer;
+          flushPendingTicks();
+          // Derive the layer height from the Z step (z - previous layer top)
+          // when the file carries no ;HEIGHT: comment.
+          derivedLayerHeight = qMax(0.f, nz - printLayerZ);
           printLayerZ = nz;
           pkg->layerZs.append(printLayerZ);
           layerStartElapsed = elapsedTime;
@@ -2326,8 +2732,10 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       float volumetricRate = 0.f;
       if (extruding && dist > 0.f && currentFeedrate > 0.f && extrusionDelta > 0.f)
       {
+        // Volumetric flow in mm³/s: cross-section (mm²) × speed (mm/s), the
+        // upstream PathVertex::volumetric_rate formula.
         const float mm3PerMm = extrusionDelta * currentFilamentArea() / dist;
-        volumetricRate = currentFeedrate / 60.f * mm3PerMm;
+        volumetricRate = currentFeedrate * mm3PerMm;
       }
 
       const int role = extruding ? currentRole : 0;
@@ -2345,7 +2753,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
         extrudeRoleFilamentArr[size_t(role)] += extrusionDelta;
         if (currentFeedrate > 0.f)
         {
-          const double dtSec = double(dist) / double(currentFeedrate) * 60.0;
+          const double dtSec = double(dist) / double(currentFeedrate);
           extrudeRoleTimeArr[size_t(role)] += dtSec;
           if (role == 0)
             zeroRoleTimeAccum[QString::fromUtf8(currentUnknownRoleName.data(), int(currentUnknownRoleName.size()))] += dtSec;
@@ -2356,6 +2764,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
           pkg->prepareTimeCaptured = true;
         }
         pkg->filamentSplitLength[PreviewStyle::filamentSplitBucketForRole(role)] += extrusionDelta;
+        pkg->filamentSplitLengthByExtruder[currentExtruder]
+            [PreviewStyle::filamentSplitBucketForRole(role)] += extrusionDelta;
       }
       else
       {
@@ -2364,6 +2774,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
           totalFilamentUsed += extrusionDelta;
           pkg->extruderUsedLength[currentExtruder] += extrusionDelta;
           pkg->filamentSplitLength[2] += extrusionDelta;
+          pkg->filamentSplitLengthByExtruder[currentExtruder][2] += extrusionDelta;
         }
         if (kind >= 0 && kind < PreviewKindCount)
           kindFeatureCounts[size_t(kind)] += 1;
@@ -2411,14 +2822,21 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       seg.fan_speed = currentFanSpeed;
       seg.temperature = currentTemp;
       seg.width = currentWidth;
-      seg.height = currentHeight > 0.f ? currentHeight : nz;
+      // Layer height: the tagged ;HEIGHT: value wins; without one the Z step
+      // between layer tops is used (never the absolute Z, which would poison
+      // the Height gradient with print heights).
+      seg.height = currentHeight > 0.f
+          ? currentHeight
+          : (derivedLayerHeight > 0.f ? derivedLayerHeight : nz);
       seg.layer_time = currentLayerTime;
       seg.acceleration = currentAccel;
       seg.volumetric_rate = volumetricRate;
       seg.jerk = currentJerk;
       seg.pressure_advance = currentPA;
       seg.actual_speed = currentFeedrate * currentSpeedFactor;
-      seg.actual_flow = currentFlowFactor;
+      // Actual volumetric flow in mm³/s: commanded flow × the M221 factor
+      // (upstream PathVertex::actual_volumetric_rate), not the bare factor.
+      seg.actual_flow = volumetricRate * currentFlowFactor;
       seg.extruder_id = currentExtruder;
       seg.layer = layer;
       seg.move = moveIndex;
@@ -2433,7 +2851,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
         pkg->actualSpeedMax = seg.actual_speed;
 
       {
-        const float dt = currentFeedrate > 0.f ? dist / currentFeedrate * 60.f : 0.f;
+        const float dt = currentFeedrate > 0.f ? dist / currentFeedrate : 0.f;
         const float prev = pkg->moveAccumulatedTime.empty() ? 0.f : pkg->moveAccumulatedTime.back();
         pkg->moveAccumulatedTime.push_back(prev + dt);
       }
@@ -2510,7 +2928,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
                 && fastParseFloat(std::string_view(tokStart, size_t(p - tokStart)), val))
             {
               if (val > 0.f)
-                currentFeedrate = val;
+                currentFeedrate = val / 60.f; // F word is mm/min -> mm/s
               seenF = true;
             }
             while (p < pEnd && !isAsciiSpace(*p))
@@ -2635,7 +3053,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       parseAxisAscii(command, 'R', radius);
       const float lineF = parseFValueAscii(command);
       if (lineF > 0.f)
-        currentFeedrate = lineF;
+        currentFeedrate = lineF / 60.f; // F word is mm/min -> mm/s
       float parsedEArc = 0.f;
       const bool hasEArc = parseAxisAscii(command, 'E', parsedEArc);
       const float arcE = hasEArc ? (relativeExtrusion ? parsedEArc : parsedEArc - e) : 0.f;
@@ -2726,7 +3144,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       const auto &sg = pkg->segments[size_t(i)];
       const float dx = sg.x2 - sg.x1, dy = sg.y2 - sg.y1, dz = sg.z2 - sg.z1;
       dist[size_t(i)] = std::sqrt(dx * dx + dy * dy + dz * dz);
-      cruise[size_t(i)] = sg.feedrate > 0.f ? sg.feedrate / 60.f : 0.f;
+      cruise[size_t(i)] = sg.feedrate > 0.f ? sg.feedrate : 0.f; // already mm/s
       acc[size_t(i)] = sg.acceleration > 0.f ? sg.acceleration : 1250.f;
     }
     std::vector<float> ve(size_t(n), 0.f);
@@ -2812,14 +3230,18 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   pkg->extrudeMoveCount = extrudeMoveCount;
   pkg->travelMoveCount = travelMoveCount;
   pkg->toolChangeCount = toolChangeCount;
+  // Trailing markers (after the last layer advance) attach to the last
+  // printed layer.
+  flushPendingTicks();
   finalizeLayerMoveBounds(*pkg);
 
   if (feedrateCount > 0)
-    pkg->avgSpeed = QStringLiteral("%1 mm/s").arg(feedrateSum / feedrateCount / 60.0, 0, 'f', 1);
+    pkg->avgSpeed = QStringLiteral("%1 mm/s").arg(feedrateSum / feedrateCount, 0, 'f', 1);
   else
     pkg->avgSpeed = QStringLiteral("--");
 
   finalizeFilamentTotals(*pkg, totalFilamentUsed, filamentDiameter, filamentDensity);
+  finalizeColorPrintBands(*pkg);
 
   if (!pkg->tickMarks.isEmpty())
     std::stable_sort(pkg->tickMarks.begin(), pkg->tickMarks.end());
