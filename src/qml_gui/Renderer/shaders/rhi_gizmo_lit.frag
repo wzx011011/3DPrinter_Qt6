@@ -33,17 +33,20 @@ const vec3 FILL_DIR = normalize(vec3(0.72, 0.18, 0.58));
 
 void main()
 {
-  // Flat face normal from derivatives; two-sided so grabbers read from any
-  // angle (the soup winding alternates on generated primitives).
-  vec3 n = cross(dFdx(vWorldPos), dFdy(vWorldPos));
-  float len = length(n);
-  n = (len > 0.00001) ? (n / len) : vec3(0.0, 1.0, 0.0);
-  const vec3 viewDir = normalize((view * vec4(vWorldPos, 1.0)).xyz);
-  if (dot(n, viewDir) > 0.0)
-    n = -n; // viewDir points away from the eye in eye space
+  // Flat face normal from derivatives transformed into eye space so both the
+  // two-sided viewer flip and the camera-relative KEY_DIR/FILL_DIR studio
+  // lighting stay consistent with model_instanced.frag / model_tint_lit.frag.
+  vec3 worldN = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+  float len = length(worldN);
+  worldN = (len > 0.00001) ? (worldN / len) : vec3(0.0, 1.0, 0.0);
+  vec3 eyePos = (view * vec4(vWorldPos, 1.0)).xyz;
+  vec3 V = normalize(-eyePos);
+  vec3 N = normalize(mat3(view) * worldN);
+  if (dot(N, V) < 0.0)
+    N = -N;
 
-  float keyDiff = max(dot(n, KEY_DIR), 0.0);
-  float fillDiff = max(dot(n, FILL_DIR), 0.0);
+  float keyDiff = max(dot(N, KEY_DIR), 0.0);
+  float fillDiff = max(dot(N, FILL_DIR), 0.0);
   // Upstream gouraud_light body shading: strong ambient floor + directional
   // lift so 3D arrows/cubes keep their silhouette at every orbit angle.
   vec3 lit = vColor.rgb * (0.68 + 0.32 * keyDiff + 0.14 * fillDiff);
