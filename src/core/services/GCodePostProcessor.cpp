@@ -1,5 +1,6 @@
 #include "GCodePostProcessor.h"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
@@ -10,6 +11,7 @@ namespace OWzx
 namespace
 {
 
+#ifndef Q_OS_WIN
 QString quotedGcodePath(const QString &path)
 {
   // Upstream POSIX quoting (PostProcessor.cpp:205-212): single-quote the
@@ -33,6 +35,7 @@ QString userShell()
   const QString shell = qEnvironmentVariable("SHELL");
   return shell.isEmpty() ? QStringLiteral("/bin/sh") : shell;
 }
+#endif
 
 } // namespace
 
@@ -47,9 +50,20 @@ int GCodePostProcessor::runScript(const QString &script, const QString &gcodePat
   for (auto it = env.constBegin(); it != env.constEnd(); ++it)
     processEnv.insert(it.key(), it.value());
   process.setProcessEnvironment(processEnv);
+#ifdef Q_OS_WIN
+  // Windows cmd.exe /d /c strips one outer pair of quotes when the command
+  // string begins and ends with '"', allowing both quoted script paths and
+  // quoted G-code paths with spaces.
+  const QString nativeGcode = QDir::toNativeSeparators(gcodePath);
+  const QString cmdSpec = qEnvironmentVariable("COMSPEC");
+  process.setProgram(cmdSpec.isEmpty() ? QStringLiteral("cmd.exe") : cmdSpec);
+  process.setNativeArguments(
+      QStringLiteral("/d /c \"%1 \"%2\"\"").arg(script, nativeGcode));
+#else
   process.setProgram(userShell());
   process.setArguments({QStringLiteral("-c"),
                         script + QLatin1Char(' ') + quotedGcodePath(gcodePath)});
+#endif
   process.setProcessChannelMode(QProcess::SeparateChannels);
   process.start();
   if (!process.waitForStarted(10000))

@@ -676,6 +676,17 @@ void E2EWorkflowTests::test_gcode_export_runs_post_process_scripts()
   QVERIFY(scriptDir.isValid());
 
   // ── Success path: a script that appends a marker to the G-code in place ──
+#ifdef Q_OS_WIN
+  const QString markerScript = scriptDir.filePath(QStringLiteral("append_marker.cmd"));
+  {
+    QFile script(markerScript);
+    QVERIFY(script.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    script.write("@echo off\r\necho ; POST_PROCESSED_MARKER>> \"%~1\"\r\n");
+    script.close();
+  }
+  const QString markerScriptCmd =
+      QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(markerScript));
+#else
   const QString markerScript = scriptDir.filePath(QStringLiteral("append_marker.sh"));
   {
     QFile script(markerScript);
@@ -688,10 +699,12 @@ void E2EWorkflowTests::test_gcode_export_runs_post_process_scripts()
                               | QFileDevice::ReadGroup | QFileDevice::ExeGroup
                               | QFileDevice::ReadOther | QFileDevice::ExeOther);
   }
+  const QString markerScriptCmd = markerScript;
+#endif
   QHash<QString, QVariant> cfg;
   cfg.insert(QStringLiteral("printable_height"), 250.0);
   cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
-  cfg.insert(QStringLiteral("post_process"), QStringList{markerScript});
+  cfg.insert(QStringLiteral("post_process"), QStringList{markerScriptCmd});
   slice.setMergedPresetConfig(cfg);
 
   QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
@@ -721,6 +734,17 @@ void E2EWorkflowTests::test_gcode_export_runs_post_process_scripts()
            "the post_process script must have appended its marker to the export");
 
   // ── Failure path: a script exiting non-zero fails the export cleanly ──
+#ifdef Q_OS_WIN
+  const QString failingScript = scriptDir.filePath(QStringLiteral("failing.cmd"));
+  {
+    QFile script(failingScript);
+    QVERIFY(script.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    script.write("@echo off\r\necho post-process boom 1>&2\r\nexit /b 3\r\n");
+    script.close();
+  }
+  const QString failingScriptCmd =
+      QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(failingScript));
+#else
   const QString failingScript = scriptDir.filePath(QStringLiteral("failing.sh"));
   {
     QFile script(failingScript);
@@ -733,10 +757,12 @@ void E2EWorkflowTests::test_gcode_export_runs_post_process_scripts()
                               | QFileDevice::ReadGroup | QFileDevice::ExeGroup
                               | QFileDevice::ReadOther | QFileDevice::ExeOther);
   }
+  const QString failingScriptCmd = failingScript;
+#endif
   QHash<QString, QVariant> failingCfg;
   failingCfg.insert(QStringLiteral("printable_height"), 250.0);
   failingCfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
-  failingCfg.insert(QStringLiteral("post_process"), QStringList{failingScript});
+  failingCfg.insert(QStringLiteral("post_process"), QStringList{failingScriptCmd});
   slice.setMergedPresetConfig(failingCfg);
 
   // Re-slice so the new post_process capture rides the fresh slice info.
