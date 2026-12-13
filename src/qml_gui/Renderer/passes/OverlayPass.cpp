@@ -611,10 +611,12 @@ void RhiViewportRenderer::renderPaintOverlay(QRhiCommandBuffer *cb)
 {
   if (cb == nullptr)
     return;
-  // Support (6) / Seam (7) draw only in their gizmo modes; persistent MMU
-  // overlays (modeLabel == 3) remain visible across all objects in normal view.
+  // Support (6) / Seam (7) / FuzzySkin (20, Batch 4B) draw only in their
+  // gizmo modes; persistent MMU overlays (modeLabel == 3) remain visible
+  // across all objects in normal view.
   const bool paintGizmoActive =
-      (m_gizmoMode == 6 || m_gizmoMode == 7 || m_gizmoMode == 10);
+      (m_gizmoMode == 6 || m_gizmoMode == 7 || m_gizmoMode == 10
+       || m_gizmoMode == 20);
   if (!paintGizmoActive && m_paintOverlayModeLabel != 3)
     return;
   if (m_paintOverlayBuffer == nullptr || m_paintOverlayVertexCount == 0)

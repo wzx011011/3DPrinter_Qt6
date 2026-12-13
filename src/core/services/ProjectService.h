@@ -78,7 +78,11 @@ enum class ProjectVolumeType {
 };
 
 /// Paint kind for the TriangleSelector -> FacetsAnnotation bridge.
-enum class PaintKind { Support, Seam, Mmu };
+// Batch 4B: FuzzySkin joins the painters (upstream GLGizmoFuzzySkin paints
+// into ModelVolume::fuzzy_skin_facets like the other painter gizmos paint
+// into their FacetsAnnotation). Kind order matches the enum's serialization
+// int everywhere a PaintKind crosses a stream.
+enum class PaintKind { Support, Seam, Mmu, FuzzySkin };
 
 /// Layer range entry aligned with upstream t_layer_height_range -> ModelConfig.
 struct MockLayerRange {

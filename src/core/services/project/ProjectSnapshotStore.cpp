@@ -1301,11 +1301,13 @@ QByteArray ProjectService::capturePaintSnapshot(int objectIndex, int volumeIndex
   if (!mo || volumeIndex < 0 || size_t(volumeIndex) >= mo->volumes.size())
     return {};
   const Slic3r::ModelVolume *mv = mo->volumes[size_t(volumeIndex)];
-  if (!mv || kind < 0 || kind > 2)
+  if (!mv || kind < 0 || kind > 3)
     return {};
   const Slic3r::FacetsAnnotation &fa =
       kind == 0 ? mv->supported_facets
-                : (kind == 1 ? mv->seam_facets : mv->mmu_segmentation_facets);
+                : (kind == 1 ? mv->seam_facets
+                             : (kind == 2 ? mv->mmu_segmentation_facets
+                                          : mv->fuzzy_skin_facets));
   const auto &data = fa.get_data();
 
   QByteArray buffer;
@@ -1387,6 +1389,22 @@ bool ProjectService::restorePaintSnapshot(int objectIndex, int volumeIndex,
   return writePaintToModelVolume(objectIndex, volumeIndex, pk, selector);
 }
 
+namespace {
+// Batch 4B: single source for the PaintKind -> FacetsAnnotation mapping
+// (Support/Seam/Mmu/FuzzySkin), so every reader sees fuzzy_skin_facets.
+const Slic3r::FacetsAnnotation &facetAnnotationForKind(
+    const Slic3r::ModelVolume &mv, PaintKind kind)
+{
+  switch (kind) {
+    case PaintKind::Support: return mv.supported_facets;
+    case PaintKind::Seam:    return mv.seam_facets;
+    case PaintKind::Mmu:     return mv.mmu_segmentation_facets;
+    case PaintKind::FuzzySkin: return mv.fuzzy_skin_facets;
+  }
+  return mv.supported_facets;
+}
+} // namespace
+
 bool ProjectService::deserializePaintIntoSelector(int objectIndex, int volumeIndex,
                                                       PaintKind kind,
                                                       Slic3r::TriangleSelector &selector) const
@@ -1399,10 +1417,7 @@ bool ProjectService::deserializePaintIntoSelector(int objectIndex, int volumeInd
   const Slic3r::ModelVolume *mv = mo->volumes[size_t(volumeIndex)];
   if (!mv)
     return false;
-  const Slic3r::FacetsAnnotation &fa =
-      kind == PaintKind::Support ? mv->supported_facets
-                                 : (kind == PaintKind::Seam ? mv->seam_facets
-                                                            : mv->mmu_segmentation_facets);
+  const Slic3r::FacetsAnnotation &fa = facetAnnotationForKind(*mv, kind);
   if (fa.get_data().triangles_to_split.empty())
     selector.reset();
   else
@@ -1421,10 +1436,7 @@ bool ProjectService::hasPaintOnModelVolume(int objectIndex, int volumeIndex,
   const Slic3r::ModelVolume *mv = mo->volumes[size_t(volumeIndex)];
   if (!mv)
     return false;
-  const Slic3r::FacetsAnnotation &fa =
-      kind == PaintKind::Support ? mv->supported_facets
-                                 : (kind == PaintKind::Seam ? mv->seam_facets
-                                                            : mv->mmu_segmentation_facets);
+  const Slic3r::FacetsAnnotation &fa = facetAnnotationForKind(*mv, kind);
   return !fa.empty();
 }
 

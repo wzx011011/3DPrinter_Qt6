@@ -196,6 +196,8 @@ Item {
                             root.editorVm.activePaintKind = 1
                         else if (mode === GLViewport.GizmoMmuSegmentation)
                             root.editorVm.activePaintKind = 2
+                        else if (mode === GLViewport.GizmoFuzzySkin)
+                            root.editorVm.activePaintKind = 3
                         else
                             root.editorVm.activePaintKind = -1
                         if (mode === GLViewport.GizmoHollow)

@@ -17,15 +17,26 @@
 
 // Per-axis vertex offsets (in vertex count, NOT bytes) for per-axis draw
 // calls. Returned by the builders via out-parameter. Index 0=X, 1=Y, 2=Z.
+//
+// Batch 4B scale-handle id convention (shared by the renderer draw ranges,
+// GizmoMath::pickScaleAxis and the viewport drag routing):
+//   1..3  = +X/+Y/+Z box handles
+//   4..6  = -X/-Y/-Z box handles (upstream GLGizmoScale3D grabbers 0..5)
+//   7..10 = the 4 base corner uniform-scale handles (upstream grabbers 6..9,
+//           GRABBER_UNIFORM_COL)
 struct GizmoGeometryOffsets
 {
   int shaftBase[3] = {0, 0, 0}; // move + scale shaft line start
   int coneBase[3] = {0, 0, 0};  // move cone triangle fan start
-  int boxBase[3] = {0, 0, 0};   // scale box handle start
+  int boxBase[3] = {0, 0, 0};   // scale +axis box handle start
+  int negBoxBase[3] = {0, 0, 0}; // scale -axis box handle start (ids 4..6)
+  int cornerBase[4] = {0, 0, 0, 0}; // scale uniform corner handle start (ids 7..10)
   int ringBase[3] = {0, 0, 0};  // rotate ring start
   int shaftVertCount = 0;
   int coneVertCount = 0;
   int boxVertCount = 0;
+  int negBoxVertCount = 0;
+  int cornerVertCount = 0;
   int ringVertCount = 0;
 };
 
@@ -51,10 +62,52 @@ public:
   static QVector<GizmoVertex> buildRotateGizmoVertices(
       GizmoGeometryOffsets *out = nullptr);
 
-  // Scale shafts + box handles: 3 axes x (2 shaft verts + 36 box verts) = 114 vertices.
-  // Shaft uses GL_LINES; box uses GL_TRIANGLES.
+  // Scale shafts + box handles: 3 axes x (2 shaft verts + 36 box verts)
+  // + 3 negative-axis box handles (36 verts each) + 4 base corner uniform
+  // handles (36 verts each). Shaft uses GL_LINES; boxes use GL_TRIANGLES.
+  // Handle ids: 1..3 = +axis, 4..6 = -axis, 7..10 = corners (the header note
+  // on GizmoGeometryOffsets pins the convention shared with pick + drag).
   static QVector<GizmoVertex> buildScaleGizmoVertices(
       GizmoGeometryOffsets *out = nullptr);
+
+  // ── Batch 4B: graduated rotate dial + swept-angle sector ─────────────────
+  // Upstream GLGizmoRotate renders a 72-tick graduated scale around the
+  // ACTIVE ring while hovered/dragging (render_scale, GLGizmoRotate.cpp:307-
+  // 343: ScaleStepsCount = 72 = 5-degree ticks, long tooth every
+  // ScaleLongEvery ticks, tooth length 0.1 * radius) plus the angle arc
+  // (render_angle_arc). The Qt port draws the dial while a rotate drag runs
+  // on the picked ring: 72 fine 5-degree ticks with every 9th (45 degrees)
+  // major -- the same 45-degree coarse band the port's rotateSnapBand
+  // already quantizes to (RG-R4-01). Vertices are gizmo-LOCAL unit-space
+  // line pairs in the ring plane (X ring -> YZ, Y ring -> XZ, Z ring -> XY),
+  // displaced by the shared gizmoCenter/gizmoScale shader transform exactly
+  // like the static ring geometry.
+  static QVector<GizmoVertex> buildRotateDialVertices(int axis);
+
+  // Translucent swept-angle sector fan (upstream render_angle_arc at
+  // AngleResolution 64): center + arc strip from `startAngle` to `endAngle`
+  // (radians; the sweep runs CCW from start, normalizing the delta into
+  // (-2pi, 2pi)) at `radius` in the ring plane of `axis`. Triangle soup,
+  // gizmo-local unit space; alpha is baked per-vertex (SweepColor).
+  static QVector<GizmoVertex> buildRotateSweepSectorVertices(
+      int axis, float startAngle, float endAngle,
+      float radius, int segments);
+
+  // Radius spoke: line pair from the gizmo center to the ring at `angle`
+  // (upstream render_radius) + a short trailing arc back to `startAngle`
+  // when the two differ (the angle readout the user drags against).
+  static QVector<GizmoVertex> buildRotateSpokeVertices(
+      int axis, float angle, float startAngle, float radius);
+
+  // ── Batch 4B: Emboss placement frame ─────────────────────────────────────
+  // Upstream GLGizmoEmboss draws the active text volume's 3D bounding frame
+  // while the gizmo runs. The Qt port renders this 12-edge box outline
+  // around the selected volume's bounds (24 line vertices) whenever the
+  // Emboss gizmo is active, through the shared line pipeline. Pure builder;
+  // the renderer owns upload/draw gating.
+  static QVector<GizmoVertex> buildEmbossFrameVertices(
+      const QVector3D &boundsMin,
+      const QVector3D &boundsMax);
 
   // Sidebar transform hint arrows selected by a semantic field name.
   // Position/scale use straight arrows; rotation uses paired curved arrows.
@@ -202,6 +255,15 @@ public:
       {0.22f, 0.80f, 0.22f}, // Y green
       {0.18f, 0.40f, 0.95f}, // Z blue
   };
+
+  // Batch 4B gizmo handle colors (upstream GLGizmoBase.cpp:57-77).
+  // Uniform corner grabbers are cyan; hover recolors to the brightened axis
+  // tone (AXES_HOVER_COLOR ~ 1.2-1.4x) / dimmed cyan, applied by the lit
+  // gizmo fragment shader via the hover-id uniform -- the CPU colors here
+  // are the RESTING colors only.
+  static constexpr float kScaleCornerColorRGB[3] = {0.0f, 1.0f, 1.0f}; // GRABBER_UNIFORM_COL
+  static constexpr float kSweepSectorColorRGBA[4] = {1.0f, 0.85f, 0.25f, 0.32f};
+  static constexpr float kDialTickColorRGBA[4] = {1.0f, 0.95f, 0.55f, 0.9f};
 
 private:
   GizmoGeometry() = delete; // static-only utility

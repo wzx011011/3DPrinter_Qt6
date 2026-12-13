@@ -113,6 +113,9 @@ bool ProjectService::writePaintToModelVolume(int objectIndex, int volumeIndex,
     case PaintKind::Support: mv->supported_facets.set(selector); break;
     case PaintKind::Seam:    mv->seam_facets.set(selector);     break;
     case PaintKind::Mmu:     mv->mmu_segmentation_facets.set(selector); break;
+    // Batch 4B: FuzzySkin paints into fuzzy_skin_facets (upstream
+    // GLGizmoFuzzySkin.cpp commits through the same FacetsAnnotation path).
+    case PaintKind::FuzzySkin: mv->fuzzy_skin_facets.set(selector); break;
   }
   return true;
 }
@@ -133,6 +136,7 @@ bool ProjectService::clearPaintOnModelVolume(int objectIndex, int volumeIndex,
     case PaintKind::Support: mv->supported_facets.reset(); break;
     case PaintKind::Seam:    mv->seam_facets.reset();     break;
     case PaintKind::Mmu:     mv->mmu_segmentation_facets.reset(); break;
+    case PaintKind::FuzzySkin: mv->fuzzy_skin_facets.reset(); break;
   }
   return true;
 }

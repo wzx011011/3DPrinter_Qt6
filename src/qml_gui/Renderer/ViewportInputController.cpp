@@ -31,6 +31,26 @@
 namespace {
 static const QVector3D kGizmoAxes[3] = {
     QVector3D(1, 0, 0), QVector3D(0, 1, 0), QVector3D(0, 0, 1)};
+
+// Batch 4B: the scene-space drag axis for a scale handle id. Negative-axis
+// handles measure along the NEGATED axis so an outward drag yields a
+// positive rayToAxisT delta (factor grows), matching upstream
+// GLGizmoScale3D::on_dragging where each grabber scales along its own
+// direction; corner handles measure along their base-corner diagonal.
+QVector3D gizmoHandleDragDirectionFor(int handle, const QQuaternion &orient)
+{
+  if (handle >= 1 && handle <= 3)
+    return orient.rotatedVector(kGizmoAxes[handle - 1]);
+  if (handle >= 4 && handle <= 6)
+    return -orient.rotatedVector(kGizmoAxes[handle - 4]);
+  if (handle >= 7 && handle <= 10) {
+    static const QVector3D kCornerDiagonals[4] = {
+        QVector3D(-1, 0, -1).normalized(), QVector3D(1, 0, -1).normalized(),
+        QVector3D(1, 0, 1).normalized(), QVector3D(-1, 0, 1).normalized()};
+    return orient.rotatedVector(kCornerDiagonals[handle - 7]);
+  }
+  return QVector3D(1, 0, 0);
+}
 } // namespace
 
 bool RhiViewport::startNavigatorPress(const QPointF &position)
@@ -203,7 +223,8 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
     // GLGizmoMmuSegmentation.hpp:94 returns -1 and the event is dropped).
     if ((m_gizmoMode == GizmoSupportPaint ||
          m_gizmoMode == GizmoSeamPaint ||
-         m_gizmoMode == GizmoMmuSegmentation) &&
+         m_gizmoMode == GizmoMmuSegmentation ||
+         m_gizmoMode == GizmoFuzzySkin) &&
         m_gizmoMode != GizmoMmuSegmentation) {
       m_dragButton = Qt::RightButton;
       m_paintButton = 2;
@@ -435,7 +456,8 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
   if (event->button() == Qt::LeftButton &&
       (m_gizmoMode == GizmoSupportPaint ||
        m_gizmoMode == GizmoSeamPaint ||
-       m_gizmoMode == GizmoMmuSegmentation)) {
+       m_gizmoMode == GizmoMmuSegmentation ||
+       m_gizmoMode == GizmoFuzzySkin)) {
     updateBrushCursorState(event->position(), 1 /*left*/);
     // P11.B2.3 (upstream m_last_mouse_click, GLGizmoPainterBase.cpp:715):
     // remember the press point so an axis-locked drag can clamp to it.
@@ -453,6 +475,8 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
   // Phase 69/70: active gizmo hit tests take priority over object picking.
   // P15.11 (MULTICENTER): a non-empty multi-selection list also hosts the
   // gizmo (the drawn gizmo sits at the union center in that case).
+  // Batch 4B: pickScaleAxis returns the full handle set (1..3 +axis,
+  // 4..6 -axis, 7..10 uniform corners); Move/Rotate stay 1..3.
   if (event->button() == Qt::LeftButton &&
       (m_gizmoMode == GizmoMove || m_gizmoMode == GizmoRotate || m_gizmoMode == GizmoScale) &&
       (m_selectedSourceObjectIndex >= 0 || !m_selectedSourceObjectIndices.isEmpty()))
@@ -464,6 +488,7 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
       m_gizmoDragMode = m_gizmoMode;
       m_gizmoDragging = true;
       m_gizmoDragCenter = currentGizmoCenter();
+      m_hoveredGizmoHandle = 0; // the drag recolor owns the grabber now
       const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
       const float aspect = float(viewSize.width()) / float(viewSize.height());
       auto [orig, dir] = GizmoMath::computeRay(
@@ -478,10 +503,14 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
             m_gizmoDragCenter, m_gizmoRotateStartAngle,
             currentGizmoOrientation());
         m_gizmoRotateSnappedAngle = m_gizmoRotateStartAngle;
+        // Batch 4B: the swept-angle sector renders from the drag-begin
+        // angle (this anchor never advances with the drag).
+        m_gizmoRotateSectorStart = m_gizmoRotateStartAngle;
       }
       else
       {
-        const QVector3D axisDir = currentGizmoOrientation().rotatedVector(kGizmoAxes[axis - 1]);
+        const QVector3D axisDir = gizmoHandleDragDirectionFor(axis,
+                                                              currentGizmoOrientation());
         m_gizmoDragStartT = GizmoMath::rayToAxisT(orig, dir, axisDir,
                                                   m_gizmoDragCenter);
       }
@@ -591,7 +620,8 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
   if ((m_dragButton == Qt::LeftButton || m_dragButton == Qt::RightButton) &&
       (m_gizmoMode == GizmoSupportPaint ||
        m_gizmoMode == GizmoSeamPaint ||
-       m_gizmoMode == GizmoMmuSegmentation)) {
+       m_gizmoMode == GizmoMmuSegmentation ||
+       m_gizmoMode == GizmoFuzzySkin)) {
     // P11.B2.3 (upstream GLGizmoPainterBase.cpp:738-742): during a brush
     // drag, Vertical lock clamps the screen X to the press column and
     // Horizontal lock clamps the screen Y to the press row, so the stroke
@@ -653,9 +683,12 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
 
   // Phase 69: active gizmo drag translates the selected object along the
   // picked axis. Phase 70 extends the same consumed drag path to rotate/scale.
+  // Batch 4B: the scale drag consumes the full handle set (1..3 +axis,
+  // 4..6 -axis, 7..10 uniform corners).
   if (m_gizmoDragging && m_dragButton == Qt::LeftButton)
   {
-    if (m_gizmoAxis < 1 || m_gizmoAxis > 3)
+    const int maxHandle = (m_gizmoDragMode == GizmoScale) ? 10 : 3;
+    if (m_gizmoAxis < 1 || m_gizmoAxis > maxHandle)
     {
       resetGizmoDragState();
       emit gizmoDragEnd();
@@ -697,14 +730,22 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
     }
     else
     {
-      const QVector3D axisDir = currentGizmoOrientation().rotatedVector(kGizmoAxes[m_gizmoAxis - 1]);
+      // Batch 4B: the drag axis follows the HANDLE's own direction (+axis,
+      // negated axis for -handles, base-corner diagonal for uniform corners)
+      // so an outward drag always grows the scale factor.
+      const QVector3D axisDir = gizmoHandleDragDirectionFor(m_gizmoAxis,
+                                                            currentGizmoOrientation());
       const float curT = GizmoMath::rayToAxisT(orig, dir, axisDir, m_gizmoDragCenter);
       const float worldDeltaT = curT - m_gizmoDragStartT;
       m_gizmoDragStartT = curT;
       if (m_gizmoDragMode == GizmoScale)
       {
         const float factor = std::max(1.0f + worldDeltaT * 0.01f, 0.01f);
-        emit gizmoScaleRequested(m_gizmoAxis, factor);
+        // Uniform corners report axis 4 (applyGizmoScaleFactor scales all
+        // three slic3r axes); -axis handles map back onto their axis pair.
+        const int scaleAxis = (m_gizmoAxis >= 7) ? 4
+            : ((m_gizmoAxis >= 4) ? m_gizmoAxis - 3 : m_gizmoAxis);
+        emit gizmoScaleRequested(scaleAxis, factor);
       }
       else
       {
@@ -1177,6 +1218,9 @@ void RhiViewport::hoverMoveEvent(QHoverEvent *event)
   updateNavigatorHover(event->position(), false);
   // PLATEICONS-GL: bed icon hover swap + tooltip payload.
   updatePlateIconHover(event->position());
+  // Batch 4B: transform-gizmo grabber hover highlight (upstream Grabber
+  // hover_id + AXES_HOVER_COLOR recolor, GLGizmoBase.cpp).
+  updateGizmoHandleHover(event->position());
   setHoveredSourceObjectIndex(pickSourceObjectAt(event->position(), /*allowAabbFallback=*/true));
   // Phase 115 (MEASURE-04): drive the snap UX on mouse-move while the measure
   // gizmo is active. The ViewModel runs the two-stage pick + getFeature and
@@ -1203,6 +1247,9 @@ void RhiViewport::hoverLeaveEvent(QHoverEvent *event)
   updateNavigatorHover(event->position(), true);
   // PLATEICONS-GL: clear the bed-icon hover + tooltip payload.
   updatePlateIconHover(QPointF(-1e6, -1e6));
+  // Batch 4B: clear the gizmo grabber hover (upstream clears hover_id on
+  // mouse leave).
+  m_hoveredGizmoHandle = 0;
   setHoveredSourceObjectIndex(-1);
   // Phase 115 (MEASURE-04): clear the hovered feature when the cursor leaves
   // the viewport so no stale highlight lingers off-mesh. X3: the assembly
@@ -1366,73 +1413,6 @@ void RhiViewport::wheelEvent(QWheelEvent *event)
   emit navigatorLabelsChanged();
 }
 
-
-// ===========================================================================
-// Phase 69/70: gizmo-axis picking helpers
-// ===========================================================================
-QVector3D RhiViewport::currentGizmoCenter() const
-{
-  // P15.11 (MULTICENTER): pivot on the union AABB of ALL selected objects
-  // (upstream Selection::get_bounding_box().center()), matching the center the
-  // renderer draws the gizmo at. Falls back to the back-compat single index
-  // when only that legacy property was written.
-  QList<int> indices;
-  indices.reserve(m_selectedSourceObjectIndices.size());
-  for (const QVariant &entry : m_selectedSourceObjectIndices)
-    indices.append(entry.toInt());
-  if (indices.isEmpty() && m_selectedSourceObjectIndex >= 0)
-    indices.append(m_selectedSourceObjectIndex);
-  return GizmoCenter::fromSelectedIndices(indices, m_pickBatches);
-}
-
-int RhiViewport::pickGizmoAxisAt(const QPointF &position)
-{
-  if (m_selectedSourceObjectIndex < 0 && m_selectedSourceObjectIndices.isEmpty())
-    return 0;
-  updatePickingMetadata();
-  const QSize viewSize{std::max(1, int(width())), std::max(1, int(height()))};
-  if (viewSize.width() <= 0 || viewSize.height() <= 0)
-    return 0;
-  const float aspect = float(viewSize.width()) / float(viewSize.height());
-  const QQuaternion orient = currentGizmoOrientation();
-  if (m_gizmoMode == GizmoMove)
-  {
-    return GizmoMath::pickMoveAxis(
-        float(position.x()), float(position.y()), viewSize,
-        m_camera.projMatrix(aspect), m_camera.viewMatrix(),
-        currentGizmoCenter(), m_camera.eye(),
-        /*hasSelection=*/true, orient);
-  }
-  if (m_gizmoMode == GizmoRotate)
-  {
-    return GizmoMath::pickRotateAxis(
-        float(position.x()), float(position.y()), viewSize,
-        m_camera.projMatrix(aspect), m_camera.viewMatrix(),
-        currentGizmoCenter(), m_camera.eye(),
-        /*hasSelection=*/true, orient);
-  }
-  if (m_gizmoMode == GizmoScale)
-  {
-    return GizmoMath::pickScaleAxis(
-        float(position.x()), float(position.y()), viewSize,
-        m_camera.projMatrix(aspect), m_camera.viewMatrix(),
-        currentGizmoCenter(), m_camera.eye(),
-        /*hasSelection=*/true, orient);
-  }
-  return 0;
-}
-
-void RhiViewport::resetGizmoDragState()
-{
-  m_gizmoDragging = false;
-  m_gizmoAxis = 0;
-  m_gizmoDragMode = GizmoMove;
-  m_gizmoDragStartT = 0.f;
-  m_gizmoRotateStartAngle = 0.f;
-  m_gizmoDragCenter = {};
-}
-
-// ===========================================================================
 // Phase 115 (MEASURE-04): measure-gizmo snap UX wiring
 // ===========================================================================
 void RhiViewport::emitMeasurePickIfActive(const QPointF &position,
@@ -1584,7 +1564,8 @@ void RhiViewport::emitPaintPickIfActive(const QPointF &position,
   const bool isPaintGizmo =
       (m_gizmoMode == GizmoSupportPaint ||
        m_gizmoMode == GizmoSeamPaint ||
-       m_gizmoMode == GizmoMmuSegmentation);
+       m_gizmoMode == GizmoMmuSegmentation ||
+       m_gizmoMode == GizmoFuzzySkin);
   if (!isPaintGizmo)
     return;
 
@@ -1912,7 +1893,8 @@ void RhiViewport::updateBrushCursorState(const QPointF &position, int buttonStat
   const bool isPaintGizmo =
       (m_gizmoMode == GizmoSupportPaint ||
        m_gizmoMode == GizmoSeamPaint ||
-       m_gizmoMode == GizmoMmuSegmentation);
+       m_gizmoMode == GizmoMmuSegmentation ||
+       m_gizmoMode == GizmoFuzzySkin);
   if (!isPaintGizmo)
   {
     // Clear the cursor when not painting so it does not linger.

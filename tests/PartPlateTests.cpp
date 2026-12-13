@@ -102,6 +102,10 @@ class PartPlateTests final : public QObject {
   // PartPlateGridLayout (PartPlateList.h) — pin the constants and the
   // col/row decode here so neither side can drift again.
   void plateGridLayoutSharedHelperParity();
+  // Batch 4B: FuzzySkin (PaintKind::FuzzySkin = 3) paints round-trip through
+  // fuzzy_skin_facets like the other painters round-trip through their
+  // FacetsAnnotation (upstream GLGizmoFuzzySkin).
+  void fuzzySkinPaintKindRoundTripsThroughFacetsAnnotation();
 #else
   void arrangeDistributesAcrossPlates() { QSKIP("Requires HAS_LIBSLIC3R"); }
   void arrangeOverflowCreatesNewPlates() { QSKIP("Requires HAS_LIBSLIC3R"); }
@@ -110,6 +114,8 @@ class PartPlateTests final : public QObject {
   void arrangeWipeTowerBedTempGateTruthTable() { QSKIP("Requires HAS_LIBSLIC3R"); }
   void lockedPlateExclusion() { QSKIP("Requires HAS_LIBSLIC3R"); }
   void allLockedReturnsFalse() { QSKIP("Requires HAS_LIBSLIC3R"); }
+  void plateGridLayoutSharedHelperParity() { QSKIP("Requires HAS_LIBSLIC3R"); }
+  void fuzzySkinPaintKindRoundTripsThroughFacetsAnnotation() { QSKIP("Requires HAS_LIBSLIC3R"); }
 #endif
 
   // ── P0.5.5b plate readiness and instance containment ---------------------
@@ -2821,6 +2827,73 @@ void PartPlateTests::measureInvalidationOnModelChange()
                                      "(z=%1, expected 4) -- zero stale cache")
                           .arg(plane4.pt2.z())));
   QCOMPARE(engine.cachedMeasuringCount(), std::size_t(1));
+}
+#endif  // HAS_LIBSLIC3R
+
+// ── Batch 4B: FuzzySkin paint kind round-trip ──────────────────────────────
+// Locks the PaintKind::FuzzySkin (=3) -> ModelVolume::fuzzy_skin_facets
+// mapping end-to-end on a REAL loaded mesh: paint -> writePaintToModelVolume
+// -> hasPaintOnModelVolume -> deserializePaintIntoSelector -> undo snapshot
+// capture/restore. Mirrors the persistence contract the other painters have.
+#ifdef HAS_LIBSLIC3R
+void PartPlateTests::fuzzySkinPaintKindRoundTripsThroughFacetsAnnotation()
+{
+  ProjectService service;
+  QSignalSpy loadSpy(&service, &ProjectService::loadFinished);
+  QVERIFY(service.loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY2(service.modelCount() >= 1, "loadFile must add >= 1 object");
+
+  // Paint volume 0 of object 0 with a full-cover selector (every facet set
+  // to ENFORCER through the same TriangleSelector the PaintEngine drives).
+  auto mesh = service.volumeMeshTriangleMesh(0, 0);
+  QVERIFY2(mesh != nullptr, "volume mesh must be available");
+  Slic3r::TriangleSelector selector(*mesh);
+  selector.deserialize(Slic3r::TriangleSelector::TriangleSplittingData(),
+                       /*needs_reset=*/true);
+  for (int f = 0; f < int(mesh->its.indices.size()); ++f)
+    selector.set_facet(f, Slic3r::EnforcerBlockerType::ENFORCER);
+
+  const PaintKind fuzzy = PaintKind::FuzzySkin;
+  QVERIFY2(!service.hasPaintOnModelVolume(0, 0, fuzzy),
+           "fresh volume must carry no fuzzy paint");
+  QVERIFY2(service.writePaintToModelVolume(0, 0, fuzzy, selector),
+           "writePaintToModelVolume(FuzzySkin) must succeed");
+  QVERIFY2(service.hasPaintOnModelVolume(0, 0, fuzzy),
+           "fuzzy_skin_facets must hold the paint after the write");
+  // The other painters stay untouched.
+  QVERIFY2(!service.hasPaintOnModelVolume(0, 0, PaintKind::Support),
+           "fuzzy write must not leak into supported_facets");
+  QVERIFY2(!service.hasPaintOnModelVolume(0, 0, PaintKind::Seam),
+           "fuzzy write must not leak into seam_facets");
+  QVERIFY2(!service.hasPaintOnModelVolume(0, 0, PaintKind::Mmu),
+           "fuzzy write must not leak into mmu_segmentation_facets");
+
+  // Read back through deserializePaintIntoSelector: the selector must see
+  // the enforcer facets (the paintOverlayData flattening consumes exactly
+  // this state through PaintEngine::getFacets).
+  Slic3r::TriangleSelector reader(*mesh);
+  QVERIFY2(service.deserializePaintIntoSelector(0, 0, fuzzy, reader),
+           "deserializePaintIntoSelector(FuzzySkin) must succeed");
+  QVERIFY2(reader.has_facets(Slic3r::EnforcerBlockerType::ENFORCER),
+           "the round-tripped selector must carry enforcer facets");
+  const indexed_triangle_set facets = reader.get_facets(
+      Slic3r::EnforcerBlockerType::ENFORCER);
+  QVERIFY2(!facets.indices.empty(),
+           "get_facets must return a NON-EMPTY ITS (visible paint overlay)");
+
+  // Undo snapshot capture/restore (upstream Plater::_take_snapshot path).
+  const QByteArray snapshot = service.capturePaintSnapshot(0, 0, int(fuzzy));
+  QVERIFY2(!snapshot.isEmpty(),
+           "capturePaintSnapshot(FuzzySkin) must serialize the annotation");
+  QVERIFY2(service.clearPaintOnModelVolume(0, 0, fuzzy),
+           "clearPaintOnModelVolume(FuzzySkin) must succeed");
+  QVERIFY2(!service.hasPaintOnModelVolume(0, 0, fuzzy),
+           "fuzzy paint must be gone after the clear");
+  QVERIFY2(service.restorePaintSnapshot(0, 0, int(fuzzy), snapshot),
+           "restorePaintSnapshot(FuzzySkin) must succeed");
+  QVERIFY2(service.hasPaintOnModelVolume(0, 0, fuzzy),
+           "fuzzy paint must be restored from the snapshot");
 }
 #endif  // HAS_LIBSLIC3R
 

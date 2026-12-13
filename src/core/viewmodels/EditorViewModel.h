@@ -3164,7 +3164,7 @@ private:
   bool  m_arrangeMultiMaterial = true; ///< 允许多耗材同板
   bool  m_arrangeAvoidCalibration = true; ///< 避免校准区域
   // Support painting (对齐上游 GLGizmoFdmSupports)
-  int m_activePaintKind = 0;               ///< 0=Support, 1=Seam, 2=Mmu (Phase 122/123 write-back routing)
+  int m_activePaintKind = 0;               ///< 0=Support, 1=Seam, 2=Mmu, 3=FuzzySkin (Batch 4B) write-back routing
   int m_supportPaintTool = 1;              ///< 0=None, 1=Enforcer, 2=Blocker
   int m_supportPaintCursorType = 0;        ///< 0=Circle, 1=Sphere, 2=Pointer, 3=HeightRange, 4=GapFill
   int m_supportPaintToolType = 0;          ///< 0=Brush, 1=BucketFill, 2=SmartFill, 3=GapFill
@@ -3432,7 +3432,8 @@ private:
   // Per-kind PaintEngine caches (0=Support, 1=Seam, 2=Mmu) so switching paint
   // gizmos never mixes annotations and normal Prepare view can persist MMU
   // painted facets across all objects on the active plate.
-  mutable std::array<std::unique_ptr<OWzx::PaintEngine>, 3> m_paintEngines;
+  // Batch 4B: slot 3 = FuzzySkin (PaintKind::FuzzySkin).
+  mutable std::array<std::unique_ptr<OWzx::PaintEngine>, 4> m_paintEngines;
   OWzx::PaintEngine *ensurePaintEngineForKind(int kind) const;
   OWzx::PaintEngine *cachedPaintEngineForKind(int kind) const;
   void hydratePaintSelectorIfNeeded(OWzx::PaintEngine *engine, int objIdx,

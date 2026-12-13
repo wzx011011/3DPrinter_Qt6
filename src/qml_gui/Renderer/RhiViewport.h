@@ -700,6 +700,14 @@ public:
   void setCoordinatesType(int value);
   QQuaternion currentGizmoOrientation() const;
 
+  // ── Batch 4B: gizmo handle hover (upstream Grabber hover_id) ────────────
+  // Handle ids follow the GizmoGeometryOffsets convention: 0 = none,
+  // 1..3 = +X/+Y/+Z, 4..6 = -X/-Y/-Z, 7..10 = uniform corner handles.
+  // Updated by hoverMoveEvent's exact grabber-body hit test; the renderer
+  // mirrors it into the shared CameraBlock gizmoFx uniform so the lit
+  // grabber shader recolors the hovered handle without a buffer rebuild.
+  int hoveredGizmoHandle() const { return m_hoveredGizmoHandle; }
+
   bool wireframeMode() const { return m_wireframeMode; }
   void setWireframeMode(bool value);
 
@@ -1293,6 +1301,9 @@ private:
   static QString navigatorFaceName(const QVector3D &normal);
   // Phase 69/70: gizmo-axis hit test and center derivation.
   int pickGizmoAxisAt(const QPointF &position);
+  // Batch 4B: hover-side grabber hit test (same pickGizmoAxisAt math) that
+  // keeps m_hoveredGizmoHandle current on mouse move without a drag.
+  void updateGizmoHandleHover(const QPointF &position);
   QVector3D currentGizmoCenter() const;
   void resetGizmoDragState();
   // Phase 115 (MEASURE-04): emit measurePickRequested for the active GizmoMeasure
@@ -1673,7 +1684,9 @@ private:
   QVariantMap m_plateIconHover;
 
   // Phase 69/70: gizmo drag state.
-  // m_gizmoAxis: 0=none, 1=X, 2=Y, 3=Z.
+  // m_gizmoAxis: 0=none; Batch 4B scale handles extend the range to
+  // 1..3 (+axis), 4..6 (-axis), 7..10 (uniform corners). Move/Rotate stay
+  // 1..3. m_gizmoDragMode records WHICH gizmo owns the drag.
   int m_gizmoAxis = 0;
   int m_gizmoDragMode = GizmoMove;
   bool m_gizmoDragging = false;
@@ -1682,5 +1695,12 @@ private:
   // RG-R4-01: last emitted (possibly snap-quantized) rotate angle, so band
   // re-entry never re-emits a jump.
   float m_gizmoRotateSnappedAngle = 0.f;
+  // Batch 4B: the angle captured at rotate-drag begin -- the swept-angle
+  // sector fan renders from here to the current angle while the drag runs
+  // (m_gizmoRotateStartAngle advances with the drag, this one does not).
+  float m_gizmoRotateSectorStart = 0.f;
   QVector3D m_gizmoDragCenter;
+  // Batch 4B: hovered grabber handle (0 = none), updated by
+  // updateGizmoHandleHover on hover moves and cleared on leave/drag start.
+  int m_hoveredGizmoHandle = 0;
 };

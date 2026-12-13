@@ -1,6 +1,7 @@
 #include "../RhiViewportRenderer.h"
 #include "../RhiViewport.h"
 #include "core/rendering/AssemblyMeasureGeometry.h"
+#include "core/rendering/BedSurfaceLayout.h"
 #include "core/rendering/GizmoCenter.h"
 #include "core/rendering/GizmoGeometry.h"
 #include "core/rendering/GizmoMath.h"
@@ -364,24 +365,32 @@ bool RhiViewportRenderer::uploadGroundShadowSetup(QRhiResourceUpdateBatch *updat
   const float ox = m_prepareScene.bedOriginX();
   const float oy = m_prepareScene.bedOriginY();
 
-  float minX = std::numeric_limits<float>::max();
-  float maxX = std::numeric_limits<float>::lowest();
-  float minZ = std::numeric_limits<float>::max();
-  float maxZ = std::numeric_limits<float>::lowest();
-  for (int p = 0; p < plateCount; ++p) {
-    float offX = 0.0f;
-    float offZ = 0.0f;
-    PrepareSceneData::plateGridOffset(p, plateCount, bedW, bedD, offX, offZ);
-    minX = std::min(minX, ox + offX);
-    maxX = std::max(maxX, ox + offX + bedW);
-    minZ = std::min(minZ, oy + offZ);
-    maxZ = std::max(maxZ, oy + offZ + bedD);
-  }
+  // Batch 4B: the fixed 512x512 shadow map previously stretched across the
+  // WHOLE plate grid (the union frustum below), so on a 2x3 multi-plate
+  // layout each plate got ~170 shadow-map pixels per side and the contact
+  // shadows smeared. Upstream renders contact shadows per PartPlate
+  // (Bed3D::renderShadow picks the plate-local volume). Tighten the
+  // ortho frustum to the ACTIVE plate (+pad) so all 512 pixels serve one
+  // plate's footprint and the shadow stays crisp at any multi-plate count.
+  const int validPlate = (m_prepareScene.currentPlateIndex() >= 0
+                          && m_prepareScene.currentPlateIndex() < plateCount)
+      ? m_prepareScene.currentPlateIndex() : 0;
+  float offX = 0.0f;
+  float offZ = 0.0f;
+  PrepareSceneData::plateGridOffset(validPlate, plateCount, bedW, bedD, offX, offZ);
+  float minX = ox + offX;
+  float maxX = ox + offX + bedW;
+  float minZ = oy + offZ;
+  float maxZ = oy + offZ + bedD;
   const float pad = 24.0f;
   minX -= pad;
   maxX += pad;
   minZ -= pad;
   maxZ += pad;
+  m_shadowRectMinX = minX;
+  m_shadowRectMaxX = maxX;
+  m_shadowRectMinZ = minZ;
+  m_shadowRectMaxZ = maxZ;
 
   QMatrix4x4 ortho;
   ortho.ortho(minX, maxX, minZ, maxZ, -10.0f, 400.0f);
@@ -645,50 +654,45 @@ bool RhiViewportRenderer::uploadBedTexture(QRhiResourceUpdateBatch *updates)
     updates->generateMips(m_bedTexture.get());
   }
 
-  // 3. Re-anchor the bed quad on the current bed rect. The quad uses the
-  // same scene mapping as buildSceneVertices, lifted to GROUND_Z + 0.02
-  // (upstream texture height, PartPlate.cpp:6765/:3394; the plate fill is at
-  // GROUND_Z): with the v6 depth-test-on texture pipeline the quad must sit
-  // strictly above the coplanar y=0 fill/grid to pass the depth test.
-  // S2: rebuilt on every dispatched call (six vertices) — the channel bit is
-  // the only "needs work" state; the former m_bedTextureQuadDirty flag is
-  // retired.
+  // 3. Re-anchor the bed quads on the plate grid. Batch 4B: ONE batched
+  // vertex buffer covers EVERY plate (upstream PartPlate::render draws each
+  // plate's logo texture; the shared printer texture never varies per
+  // plate). The quad uses the same scene mapping as buildSceneVertices,
+  // lifted to the bed-model top surface + 0.1 (PREVIEW-BEDTEX hover fix).
+  // S2: rebuilt on every dispatched call (6 verts per plate) — the channel
+  // bit is the only "needs work" state.
   struct BedTextureVertex { float x, y, z, u, v; };
-  const float left = m_prepareScene.bedOriginX();
-  const float top = m_prepareScene.bedOriginY();
-  const float right = left + m_prepareScene.bedWidth();
-  const float bottom = top + m_prepareScene.bedDepth();
-  QVector<BedTextureVertex> quad;
-  quad.reserve(6);
-  // QRhi texture uploads keep the image's top row at v=0, so v grows with
-  // the bed's +depth axis (image top edge maps to the bed's top edge).
+  const int plateCount = m_prepareScene.plateCount() > 0 ? m_prepareScene.plateCount() : 1;
+  QVector<float> plateOffsetXs(plateCount);
+  QVector<float> plateOffsetZs(plateCount);
+  for (int p = 0; p < plateCount; ++p)
+    PrepareSceneData::plateGridOffset(p, plateCount,
+                                      m_prepareScene.bedWidth(),
+                                      m_prepareScene.bedDepth(),
+                                      plateOffsetXs[p], plateOffsetZs[p]);
   // PREVIEW-BEDTEX: the hover height rides the loaded bed-model top surface
   // (+0.1mm) instead of a fixed offset -- vendor bed STLs put their print
-  // face up to ~0.3 above the ground plane, which used to bury the quad. The
-  // lift was raised from 0.02 to 0.1mm: at glancing orbit angles the 24-bit
-  // depth precision at bed distance is in that range, and the texture quad
-  // used to z-fight the bed-model top face (the rotating shimmer report).
+  // face up to ~0.3 above the ground plane, which used to bury the quad.
   const float hoverY = m_bedModelTopY + 0.1f;
-  const auto append = [&](float x, float z, float u, float v) {
-    quad.append(BedTextureVertex{x, hoverY, z, u, v});
-  };
-  append(left,  top,    0.f, 0.f);
-  append(right, top,    1.f, 0.f);
-  append(right, bottom, 1.f, 1.f);
-  append(left,  top,    0.f, 0.f);
-  append(right, bottom, 1.f, 1.f);
-  append(left,  bottom, 0.f, 1.f);
-  const quint32 bytes = quint32(quad.size() * int(sizeof(BedTextureVertex)));
+  const QVector<OWzx::BedSurfaceLayout::TexturedVertex> quads =
+      OWzx::BedSurfaceLayout::plateQuadVertices(
+          plateOffsetXs, plateOffsetZs,
+          m_prepareScene.bedWidth(), m_prepareScene.bedDepth(),
+          m_prepareScene.bedOriginX(), m_prepareScene.bedOriginY(),
+          hoverY);
+  const quint32 bytes = quint32(quads.size() * int(sizeof(BedTextureVertex)));
+  static_assert(sizeof(BedTextureVertex) == sizeof(OWzx::BedSurfaceLayout::TexturedVertex),
+                "bed texture vertex layouts must stay binary compatible");
   if (!ensureBuffer(m_bedTextureVertexBuffer, bytes, m_bedTextureVertexBytes, QRhiBuffer::VertexBuffer)
       || !m_bedTextureVertexBuffer || bytes == 0) {
     m_bedTextureVertexCount = 0;
     return false;
   }
-  updates->uploadStaticBuffer(m_bedTextureVertexBuffer.get(), 0, bytes, quad.constData());
-  m_bedTextureVertexCount = quint32(quad.size());
+  updates->uploadStaticBuffer(m_bedTextureVertexBuffer.get(), 0, bytes, quads.constData());
+  m_bedTextureVertexCount = quint32(quads.size());
   if (rhiPreviewPerfEnabled())
-    fprintf(stderr, "[RHI-PERF] bed quad rebuilt verts=%u hoverY=%.3f rect=(%.1f,%.1f)-(%.1f,%.1f)\n",
-            m_bedTextureVertexCount, hoverY, left, top, right, bottom);
+    fprintf(stderr, "[RHI-PERF] bed quad rebuilt verts=%u hoverY=%.3f plates=%d\n",
+            m_bedTextureVertexCount, hoverY, plateCount);
   return true;
 }
 
@@ -912,6 +916,19 @@ void RhiViewportRenderer::renderPlateIcons(QRhiCommandBuffer *cb)
 // space. Shares m_srb (camera UBO); reads the per-face normal buffer at
 // vertex-input binding 1 alongside the shared position/color buffer.
 // ── v5.16 (BEDMODEL): printer frame STL (upstream Bed3D::render_model) ─────
+// ── v5.16 (MODELLIT): two-light gouraud pipeline for model meshes ──────────
+// Upstream contract: resources/shaders/140/gouraud.vs — ambient 0.3, top
+// light (dir -0.457,0.457,0.762 / diffuse 0.8 / specular 0.125 / shininess
+// 20) + front light (dir 0.699,0.140,0.699 / diffuse 0.3), evaluated in eye
+// space. Shares m_srb (camera UBO); reads the per-face normal buffer at
+// vertex-input binding 1 alongside the shared position/color buffer.
+// ── v5.16 (BEDMODEL) + Batch 4B: printer frame STL, cached multi-plate ─────
+// The STL byte stream is PARSED ONCE per generation into
+// m_bedModelBasePositions; the GPU buffers hold EVERY plate's re-centered
+// copy (BedSurfaceLayout::bakeBedModelForPlates). The bake is gated by the
+// layout content key (bedModelBakeKey): a plate SWITCH keeps the key
+// identical, so switching plates neither re-parses the stream nor re-uploads
+// the mesh (upstream keeps one Bed3D per PartPlate for the same effect).
 bool RhiViewportRenderer::uploadBedModelMesh(QRhiResourceUpdateBatch *updates)
 {
   if (updates == nullptr || rhi() == nullptr)
@@ -921,100 +938,81 @@ bool RhiViewportRenderer::uploadBedModelMesh(QRhiResourceUpdateBatch *updates)
   if (!m_bedModelUploaded && m_bedModelMeshBytes.isEmpty())
     return true;
 
-  // Parse the stream: [uint32 vertexCount][float x,y,z] * count.
-  QVector<Vertex> vertices;
-  if (m_bedModelMeshBytes.size() >= 4) {
-    quint32 count = 0;
-    std::memcpy(&count, m_bedModelMeshBytes.constData(), 4);
-    const qint64 needed = 4 + qint64(count) * 12;
-    if (count > 0 && m_bedModelMeshBytes.size() >= needed) {
-      vertices.reserve(int(count));
-      const float *src = reinterpret_cast<const float *>(m_bedModelMeshBytes.constData() + 4);
-      // Upstream Bed3D::update_model_offset: the model is CENTERED on the
-      // bed (assemble_transform at the extended bounding-box center) and
-      // sits 0.41 + GROUND_Z below the bed plane. The vendor STLs are
-      // authored around their own center (e.g. Ender-3 S1 spans
-      // [-121.5, 112.5]), so re-center onto the current plate's middle
-      // instead of using the raw coordinates (raw placement drew the plate
-      // slab across the viewport corner).
-      float rawMinX = std::numeric_limits<float>::max();
-      float rawMaxX = std::numeric_limits<float>::lowest();
-      float rawMinZ = std::numeric_limits<float>::max();
-      float rawMaxZ = std::numeric_limits<float>::lowest();
-      for (quint32 i = 0; i < count; ++i) {
-        rawMinX = std::min(rawMinX, src[0]);
-        rawMaxX = std::max(rawMaxX, src[0]);
-        rawMinZ = std::min(rawMinZ, src[2]);
-        rawMaxZ = std::max(rawMaxZ, src[2]);
-        src += 3;
+  // 1. Parse the stream into the base (unoffset) position array ONCE per
+  // generation: [uint32 vertexCount][float x,y,z] * count.
+  if (m_bedModelBaseGeneration != m_bedModelGeneration) {
+    m_bedModelBasePositions.clear();
+    if (m_bedModelMeshBytes.size() >= 4) {
+      quint32 count = 0;
+      std::memcpy(&count, m_bedModelMeshBytes.constData(), 4);
+      const qint64 needed = 4 + qint64(count) * 12;
+      if (count > 0 && m_bedModelMeshBytes.size() >= needed) {
+        m_bedModelBasePositions.resize(int(count) * 3);
+        const float *src = reinterpret_cast<const float *>(
+            m_bedModelMeshBytes.constData() + 4);
+        std::memcpy(m_bedModelBasePositions.data(), src,
+                    size_t(count) * 3 * sizeof(float));
       }
-      const float plateCenterX = m_prepareScene.bedOriginX()
-          + m_prepareScene.bedWidth() * 0.5f + m_bedTypePlateOffsetX;
-      const float plateCenterZ = m_prepareScene.bedOriginY()
-          + m_prepareScene.bedDepth() * 0.5f + m_bedTypePlateOffsetZ;
-      const float offsetX = plateCenterX - (rawMinX + rawMaxX) * 0.5f;
-      const float offsetZ = plateCenterZ - (rawMinZ + rawMaxZ) * 0.5f;
-      const float offsetY = -0.44f;
-      src = reinterpret_cast<const float *>(m_bedModelMeshBytes.constData() + 4);
-      for (quint32 i = 0; i < count; ++i) {
-        vertices.append(Vertex{src[0] + offsetX, src[1] + offsetY, src[2] + offsetZ,
-                                0.255f, 0.255f, 0.283f, 1.0f});
-        src += 3;
-      }
+    }
+    m_bedModelBaseGeneration = m_bedModelGeneration;
+    // PREVIEW-BEDTEX: the model's top surface (base frame, before the
+    // -0.44 sit offset) so the branded texture quad sits just ABOVE it.
+    m_bedModelTopY = 0.f;
+    for (int i = 1; i < m_bedModelBasePositions.size(); i += 3) {
+      if (m_bedModelBasePositions.at(i) > m_bedModelTopY)
+        m_bedModelTopY = m_bedModelBasePositions.at(i);
     }
   }
+  if (m_bedModelBasePositions.isEmpty()) {
+    m_bedModelVertexCount = 0;
+    m_bedModelUploaded = true;
+    return true;
+  }
 
-  const quint32 bytes = quint32(vertices.size() * int(sizeof(Vertex)));
-  if (!ensureBuffer(m_bedModelVertexBuffer, bytes, m_bedModelVertexBytes, QRhiBuffer::VertexBuffer))
-    return false;  // keeps the channel pending; the next frame retries
-  if (m_bedModelVertexBuffer && bytes > 0)
-    updates->uploadStaticBuffer(m_bedModelVertexBuffer.get(), 0, bytes, vertices.constData());
-
-  // Parallel per-face normals for the lit pipeline (same layout as the model
-  // mesh path).
-  {
-    QVector<float> normals;
-    normals.reserve(vertices.size() * 3);
-    const int triCount = vertices.size() / 3;
-    const Vertex *v = vertices.constData();
-    for (int t = 0; t < triCount; ++t) {
-      const Vertex &a = v[t * 3 + 0];
-      const Vertex &b = v[t * 3 + 1];
-      const Vertex &c = v[t * 3 + 2];
-      const float ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z;
-      const float wx = c.x - a.x, wy = c.y - a.y, wz = c.z - a.z;
-      float nx = uy * wz - uz * wy;
-      float ny = uz * wx - ux * wz;
-      float nz = ux * wy - uy * wx;
-      const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
-      if (len > 1e-9f) {
-        nx /= len; ny /= len; nz /= len;
-      } else {
-        nx = 0.f; ny = 1.f; nz = 0.f;
-      }
-      for (int k = 0; k < 3; ++k) {
-        normals.append(nx);
-        normals.append(ny);
-        normals.append(nz);
-      }
+  // 2. Bake (or reuse) the all-plates GPU batch, gated by the layout key.
+  const int plateCount = m_prepareScene.plateCount() > 0 ? m_prepareScene.plateCount() : 1;
+  QVector<float> plateOffsetXs(plateCount);
+  QVector<float> plateOffsetZs(plateCount);
+  for (int p = 0; p < plateCount; ++p)
+    PrepareSceneData::plateGridOffset(p, plateCount,
+                                      m_prepareScene.bedWidth(),
+                                      m_prepareScene.bedDepth(),
+                                      plateOffsetXs[p], plateOffsetZs[p]);
+  const quint64 incomingKey = OWzx::BedSurfaceLayout::bedModelBakeKey(
+      m_bedModelGeneration, plateCount,
+      m_prepareScene.bedWidth(), m_prepareScene.bedDepth(),
+      m_prepareScene.bedOriginX(), m_prepareScene.bedOriginY());
+  if (OWzx::BedSurfaceLayout::shouldRebakeBedModel(m_bedModelBakeKey, incomingKey)) {
+    const OWzx::BedSurfaceLayout::BakedBedModel baked =
+        OWzx::BedSurfaceLayout::bakeBedModelForPlates(
+            m_bedModelBasePositions, plateCount,
+            m_prepareScene.bedWidth(), m_prepareScene.bedDepth(),
+            m_prepareScene.bedOriginX(), m_prepareScene.bedOriginY(),
+            plateOffsetXs, plateOffsetZs);
+    if (baked.isEmpty()) {
+      m_bedModelVertexCount = 0;
+      m_bedModelUploaded = true;
+      return true;
     }
-    const quint32 normalBytes = quint32(normals.size() * int(sizeof(float)));
-    if (ensureBuffer(m_bedModelNormalBuffer, normalBytes, m_bedModelNormalBytes, QRhiBuffer::VertexBuffer)
+    const quint32 bytes = quint32(baked.vertices.size() * int(sizeof(float)));
+    if (!ensureBuffer(m_bedModelVertexBuffer, bytes, m_bedModelVertexBytes,
+                      QRhiBuffer::VertexBuffer))
+      return false;  // keeps the channel pending; the next frame retries
+    if (m_bedModelVertexBuffer && bytes > 0)
+      updates->uploadStaticBuffer(m_bedModelVertexBuffer.get(), 0, bytes,
+                                  baked.vertices.constData());
+    const quint32 normalBytes = quint32(baked.normals.size() * int(sizeof(float)));
+    if (ensureBuffer(m_bedModelNormalBuffer, normalBytes, m_bedModelNormalBytes,
+                     QRhiBuffer::VertexBuffer)
         && m_bedModelNormalBuffer && normalBytes > 0)
-      updates->uploadStaticBuffer(m_bedModelNormalBuffer.get(), 0, normalBytes, normals.constData());
+      updates->uploadStaticBuffer(m_bedModelNormalBuffer.get(), 0, normalBytes,
+                                  baked.normals.constData());
+    m_bedModelPlateFirstVertex = baked.plateFirstVertex;
+    m_bedModelPlateVertexCount = baked.plateVertexCount;
+    m_bedModelVertexCount = quint32(baked.totalVertexCount());
+    m_bedModelBakeKey = incomingKey;
   }
-  m_bedModelVertexCount = quint32(vertices.size());
   m_bedModelUploaded = true;
-  // PREVIEW-BEDTEX: remember the model's top surface so the branded
-  // texture quad (uploadBedTexture) can sit just ABOVE it -- vendor STLs
-  // carry their print face well above y=0 (K1 Max: +0.75 before the
-  // -0.44 sit offset), and a fixed-height quad ended up buried inside the
-  // bed solid, depth-rejected into invisibility.
-  m_bedModelTopY = 0.f;
-  for (const Vertex &v : vertices) {
-    if (v.y > m_bedModelTopY)
-      m_bedModelTopY = v.y;
-  }
   return true;
 }
 
@@ -1024,31 +1022,37 @@ void RhiViewportRenderer::renderBedModel(QRhiCommandBuffer *cb)
     return;
   if (!m_modelLitEnabled || !ensureModelLitPipeline() || !m_bedModelNormalBuffer)
     return;
-  // Upstream Bed3D::update_model_offset: the frame sits slightly below the
-  // bed plane (-0.41 + GROUND_Z). The stream positions are authored in bed
-  // coordinates, so the y offset is baked at upload via a stream rewrite in
-  // synchronize (see the bed-model sync block); here it is a plain lit draw.
-  // The hotbed UBO variant (when available) must be bound together with the
-  // pipeline: OpenGL needs the srb applied after the program is selected.
-  setPipeline(cb, m_modelLitPipeline.get(), m_bedLitSrb.get());
   const QRhiCommandBuffer::VertexInput bindings[2] = {
       QRhiCommandBuffer::VertexInput(m_bedModelVertexBuffer.get(), 0),
       QRhiCommandBuffer::VertexInput(m_bedModelNormalBuffer.get(), 0),
   };
-  cb->setVertexInput(0, 2, bindings);
-  // SHADER-PORT v6: hotbed.fs:43 -- the frame mixes toward WHITE outside the
-  // print volume (upstream draws it with the hotbed shader), so it binds the
-  // mixTarget=1 UBO variant. Falls back to the shared UBO (ZERO mix) if the
-  // variant could not be created.
-  cb->draw(m_bedModelVertexCount);
+
+  // Batch 4B: per-plate draw ranges. The ACTIVE plate keeps the hotbed
+  // mixTarget=1 UBO variant (upstream draws the frame with the hotbed
+  // shader, 3DBed.cpp:722); frames on OTHER plates bind the ungated
+  // print-volume variant (m_axesLitSrb, type = -1) -- the current plate's
+  // volume would white-wash frames sitting across the grid.
+  const int plateCount = m_bedModelPlateFirstVertex.size();
+  if (plateCount <= 0) {
+    setPipeline(cb, m_modelLitPipeline.get(), m_bedLitSrb.get());
+    cb->setVertexInput(0, 2, bindings);
+    cb->draw(m_bedModelVertexCount);
+    setSrb(cb, m_srb.get());
+    return;
+  }
+  for (int p = 0; p < plateCount; ++p) {
+    const int vertexCount = m_bedModelPlateVertexCount.at(p);
+    if (vertexCount <= 0)
+      continue;
+    QRhiShaderResourceBindings *srb = m_bedLitSrb.get();
+    if (p != m_prepareScene.currentPlateIndex() && m_axesLitSrb)
+      srb = m_axesLitSrb.get();
+    setPipeline(cb, m_modelLitPipeline.get(), srb);
+    cb->setVertexInput(0, 2, bindings);
+    cb->draw(quint32(vertexCount), 1, quint32(m_bedModelPlateFirstVertex.at(p)));
+  }
   setSrb(cb, m_srb.get());
 }
-
-// ── v5.16 (BEDTYPE-TEX): BBL bed-type overlay parts ────────────────────────
-// P15.7 (AXES): origin arrows through the lit pipeline (upstream
-// Bed3D::Axes::render uses gouraud_light with emission 0; the QRhi lit
-// pipeline implements the same two-light model). Depth test+write on like
-// upstream (3DBed.cpp:225/244), so the arrows occlude against the model.
 void RhiViewportRenderer::renderAxes(QRhiCommandBuffer *cb)
 {
   if (cb == nullptr || !m_prepareScene.showBed())

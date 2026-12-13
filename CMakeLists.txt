@@ -375,6 +375,7 @@ endif()
         # slice of ViewportInputController.cpp).
         src/qml_gui/Renderer/ViewportCutConnectorPick.cpp
         src/qml_gui/Renderer/ViewportInputController.cpp
+        src/qml_gui/Renderer/ViewportGizmoInput.cpp
         src/qml_gui/Renderer/RhiViewportRenderer.cpp
         src/qml_gui/Renderer/RhiViewportRenderer.h
         src/qml_gui/Renderer/RhiViewportSync.cpp
@@ -389,6 +390,12 @@ endif()
         src/core/rendering/PrepareSceneData.h
         src/core/rendering/MeshBufferPool.cpp
         src/core/rendering/MeshBufferPool.h
+        # Batch 4B: crease-aware smooth vertex normals (MeshChunk::create).
+        src/core/rendering/SmoothNormals.cpp
+        src/core/rendering/SmoothNormals.h
+        # Batch 4B: multi-plate bed texture/model layout helpers.
+        src/core/rendering/BedSurfaceLayout.cpp
+        src/core/rendering/BedSurfaceLayout.h
         src/core/rendering/MeshLodBuilder.cpp
         src/core/rendering/MeshLodBuilder.h
         src/core/rendering/SceneRenderStore.cpp
@@ -710,6 +717,8 @@ endif()
             src/qml_gui/Renderer/shaders/model_instanced.frag
             src/qml_gui/Renderer/shaders/model_instanced_flat.frag
             src/qml_gui/Renderer/shaders/shadow_caster_instanced.vert
+            src/qml_gui/Renderer/shaders/rhi_gizmo_lit.vert
+            src/qml_gui/Renderer/shaders/rhi_gizmo_lit.frag
     )
     if(MSVC)
         # G-12 followup (2026-09-05), premise corrected 2026-10-08: the deps
@@ -1130,6 +1139,11 @@ if(BUILD_TESTING)
         src/core/rendering/PrepareSceneData.h
         src/core/rendering/MeshBufferPool.cpp
         src/core/rendering/MeshBufferPool.h
+        # Batch 4B: the chunk factory runs the crease-aware normal generator.
+        src/core/rendering/SmoothNormals.cpp
+        src/core/rendering/SmoothNormals.h
+        src/core/rendering/BedSurfaceLayout.cpp
+        src/core/rendering/BedSurfaceLayout.h
         src/core/rendering/MeshLodBuilder.cpp
         src/core/rendering/MeshLodBuilder.h
         src/core/rendering/SceneRenderStore.cpp
@@ -1240,6 +1254,8 @@ if(BUILD_TESTING)
         src/core/rendering/PrepareSceneData.h
         src/core/rendering/MeshBufferPool.cpp
         src/core/rendering/MeshBufferPool.h
+        src/core/rendering/SmoothNormals.cpp
+        src/core/rendering/SmoothNormals.h
         src/core/rendering/MeshLodBuilder.cpp
         src/core/rendering/MeshLodBuilder.h
         src/core/rendering/SceneRenderStore.cpp
@@ -1379,6 +1395,8 @@ if(BUILD_TESTING)
         src/core/rendering/PrepareSceneData.h
         src/core/rendering/MeshBufferPool.cpp
         src/core/rendering/MeshBufferPool.h
+        src/core/rendering/SmoothNormals.cpp
+        src/core/rendering/SmoothNormals.h
         src/core/rendering/MeshLodBuilder.cpp
         src/core/rendering/MeshLodBuilder.h
         src/core/rendering/SceneRenderStore.cpp
@@ -1511,6 +1529,8 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/rendering/PickingPrimitives.h
         src/core/rendering/MeshBufferPool.cpp
         src/core/rendering/MeshBufferPool.h
+        src/core/rendering/SmoothNormals.cpp
+        src/core/rendering/SmoothNormals.h
         src/core/rendering/MeshLodBuilder.cpp
         src/core/rendering/MeshLodBuilder.h
         src/core/rendering/SceneRenderStore.cpp

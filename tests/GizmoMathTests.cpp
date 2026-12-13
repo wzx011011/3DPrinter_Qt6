@@ -118,6 +118,8 @@ private slots:
   // ---- pickScaleAxis ----
   void testPickScaleAxisNoSelection();
   void testPickScaleAxisHitsXBoxHandle();
+  // Batch 4B: negative-axis + uniform corner handle ids.
+  void testPickScaleAxisHitsNegativeAndCornerHandles();
 
   // ---- computeRotateAngle ----
   void testComputeRotateAngleReferenceIsZero();
@@ -385,6 +387,31 @@ void GizmoMathTests::testPickScaleAxisHitsXBoxHandle()
                                           cam.viewMatrix(), gizmoCenter,
                                           cam.eye(), /*hasSelection=*/true);
   QCOMPARE(ax, 1);
+}
+
+// Batch 4B: the full handle set is pickable -- -axis handles return 4..6,
+// the 4 uniform base corners return 7..10 (corner ids map to
+// (+-0.78, 0, +-0.78) in gizmo-local space).
+void GizmoMathTests::testPickScaleAxisHitsNegativeAndCornerHandles()
+{
+  LookDownZ cam;
+  cam.eyeZ = 40.f; // gizmoWorldScale = 6.0
+  QVector3D gizmoCenter{0, 0, 0};
+  auto pickAt = [&](const QVector3D &world) {
+    const QPointF cursor = worldToScreen(world, cam.projMatrix(),
+                                         cam.viewMatrix(), cam.viewSize);
+    return GizmoMath::pickScaleAxis(float(cursor.x()), float(cursor.y()),
+                                    cam.viewSize, cam.projMatrix(),
+                                    cam.viewMatrix(), gizmoCenter,
+                                    cam.eye(), /*hasSelection=*/true);
+  };
+  // -X box interior at scale 6: (-4.68, 0.1, 0.1) -> handle 4.
+  QCOMPARE(pickAt(QVector3D(-4.68f, 0.10f, 0.10f)), 4);
+  // Corner handle id 7 = gizmo-local (-0.78, 0, -0.78) -> world
+  // (-4.68, 0, -4.68); aim inside the box.
+  QCOMPARE(pickAt(QVector3D(-4.68f, 0.10f, -4.68f)), 7);
+  // Corner id 9 = (+0.78, 0, +0.78) -> world (4.68, 0, 4.68).
+  QCOMPARE(pickAt(QVector3D(4.68f, 0.10f, 4.68f)), 9);
 }
 
 // ===========================================================================

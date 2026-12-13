@@ -7,6 +7,11 @@
 
 layout(location = 0) in vec4 vColor;
 layout(location = 1) in vec3 vWorldPos;
+// Batch 4B: crease-aware smooth vertex normal (world frame) + per-instance
+// params (x = selected flag). A near-zero world normal falls back to the
+// derivative face normal so degenerate inputs never break shading.
+layout(location = 2) in vec3 vWorldNormal;
+layout(location = 3) in vec4 vParams;
 
 layout(std140, binding = 0) uniform CameraBlock
 {
@@ -112,9 +117,20 @@ void main()
     color.rgb = in_band ? mix(color.rgb, ZERO, 0.7) : color.rgb;
   }
 
-  vec3 flatWorldN = cross(dFdx(vWorldPos), dFdy(vWorldPos));
-  float nLen = length(flatWorldN);
-  vec3 worldN = (nLen > 0.00001) ? (flatWorldN / nLen) : vec3(0.0, 1.0, 0.0);
+  // Batch 4B: prefer the interpolated crease-aware vertex normal; only fall
+  // back to the derivative face normal when the vertex stream supplies a
+  // zero normal (legacy chunks / degenerate splits). This is what turns the
+  // faceted spheres/cylinders into smooth shading while the crease split
+  // keeps cube corners crisp.
+  vec3 worldN = vWorldNormal;
+  float wnLen = length(worldN);
+  if (wnLen > 0.00001) {
+    worldN /= wnLen;
+  } else {
+    vec3 flatWorldN = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+    float nLen = length(flatWorldN);
+    worldN = (nLen > 0.00001) ? (flatWorldN / nLen) : vec3(0.0, 1.0, 0.0);
+  }
   vec3 eyePos = (view * vec4(vWorldPos, 1.0)).xyz;
   vec3 V = normalize(-eyePos);
   vec3 N = normalize(mat3(view) * worldN);
@@ -132,10 +148,17 @@ void main()
     }
   }
 
+  float NdotV = max(dot(N, V), 0.0);
   float hemi = clamp(worldN.y * 0.5 + 0.5, 0.0, 1.0);
   vec3 ambientColor = mix(vec3(0.13, 0.13, 0.15), vec3(0.38, 0.40, 0.44), hemi);
   float contactAo = mix(0.84, 1.0, smoothstep(0.0, 4.5, max(vWorldPos.y, 0.0)));
-  vec3 shaded = color.rgb * ambientColor * contactAo;
+  // Batch 4B contact/cavity shading: surfaces that curve away from BOTH the
+  // sky dome (low up-fraction) and the viewer (low NdotV) darken slightly,
+  // which reads as a contact/crease occlusion cue in concave junctions and
+  // bed contact without an AO map (pure ALU -- no extra samples, zero perf
+  // regression on PerfBench).
+  float cavity = mix(1.0, 0.85, (1.0 - hemi) * (1.0 - NdotV));
+  vec3 shaded = color.rgb * ambientColor * contactAo * cavity;
 
   float rawKey = dot(N, KEY_DIR);
   float keyDiff = max(rawKey, 0.0) * 0.90 + max(rawKey * 0.5 + 0.5, 0.0) * 0.10;
@@ -146,9 +169,18 @@ void main()
   vec3 fillSpec = evalCookTorranceSpec(N, V, FILL_DIR, ROUGHNESS_FILL);
   shaded += (color.rgb * fillDiff + fillSpec * 0.55) * FILL_COLOR;
 
-  float NdotV = max(dot(N, V), 0.0);
   float rim = pow(1.0 - NdotV, 3.0) * smoothstep(-0.2, 0.7, worldN.y) * 0.18;
   shaded += vec3(0.92, 0.96, 1.00) * rim;
+
+  // Batch 4B: selected-instance crisp Fresnel rim contour. The ~1.25x
+  // albedo lift is baked CPU-side (upstream brighten_color port); this rim
+  // is the tight silhouette accent that keeps the selection readable over
+  // similarly colored plates. Ghost shells and pick thumbnails never carry
+  // params.x != 0 (their instance builds bypass the selection gate).
+  if (vParams.x > 0.5) {
+    float selRim = pow(1.0 - NdotV, 4.5) * 0.55;
+    shaded += vec3(1.0, 0.93, 0.55) * selRim;
+  }
 
   shaded += color.rgb * emissionFactor;
 

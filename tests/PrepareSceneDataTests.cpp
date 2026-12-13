@@ -1,8 +1,16 @@
 #include <QtTest>
 
+#include "core/rendering/MeshBufferPool.h"
 #include "core/rendering/ObjectPicking.h"
 #include "core/rendering/PickingRaycaster.h"
 #include "core/rendering/PrepareSceneData.h"
+#include "core/rendering/BedSurfaceLayout.h"
+#include "core/rendering/SmoothNormals.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <vector>
 
 namespace
 {
@@ -192,6 +200,15 @@ private slots:
   void setInstanceTransformsRecomposesChangedBatchesAndBumpsGeneration();
   void setInstanceTransformsComposesAgainstPreviousChannelOnly();
   void legacyBlobIgnoresInstanceTransformChannel();
+  // ── Batch 4B: crease-aware smooth vertex normals ──
+  void smoothNormalsCubeKeepsCrispCorners();
+  void smoothNormalsCylinderSmoothsSidesNotRim();
+  void smoothNormalsAllOutputsUnitLength();
+  void meshChunkCreateProducesNormalsAndConsistentIndices();
+  // ── Batch 4B: multi-plate bed texture + cached bed model ──
+  void bedTextureQuadsCoverEveryPlateOrigin();
+  void bedModelBakeKeySurvivesPlateSwitchAndRebakesOnLayoutChange();
+  void bedModelBakeCoversEveryPlateWithoutReparse();
 };
 
 // v5.16 (EXCLAREA): one rectangle polygon must fan-fill on every plate with
@@ -1990,6 +2007,386 @@ void PrepareSceneDataTests::batchRevisionFollowsIdentityAcrossReorder()
   // revision (rev0.at(1)); position 1 carries identity 0's (rev0.at(0)).
   QCOMPARE(rev1.at(0), rev0.at(1));
   QCOMPARE(rev1.at(1), rev0.at(0));
+}
+
+// ── Batch 4B: crease-aware smooth vertex normals ───────────────────────────
+// Behavioral lock for the generator the instanced model path shades with:
+// a cube keeps crisp per-face normals at its corners (no 90 deg smear), a
+// tessellated cylinder averages its side-strip normals (smooth barrel) while
+// the cap rim stays crisp, every output normal is unit length, and the
+// MeshChunk::create factory remaps the index buffer onto the split vertex
+// space (positions/indices/normals stay mutually consistent).
+
+namespace
+{
+  // Indexed unit cube at the origin: 8 shared corner vertices, 12 triangles.
+  // Corners deliberately SHARED across the three faces of each cube corner --
+  // that sharing is exactly what the crease splitter must break so the
+  // corner normals do not smear into a diagonal.
+  void buildIndexedCube(std::vector<float> &positions,
+                        std::vector<quint32> &indices)
+  {
+    const float v[8][3] = {
+        {0.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, {1.f, 1.f, 0.f}, {0.f, 1.f, 0.f},
+        {0.f, 0.f, 1.f}, {1.f, 0.f, 1.f}, {1.f, 1.f, 1.f}, {0.f, 1.f, 1.f},
+    };
+    for (const auto &p : v) {
+      positions.push_back(p[0]);
+      positions.push_back(p[1]);
+      positions.push_back(p[2]);
+    }
+    // 6 faces x 2 CCW triangles (outward winding).
+    const quint32 faces[6][4] = {
+        {0, 3, 2, 1}, // -Z
+        {4, 5, 6, 7}, // +Z
+        {0, 1, 5, 4}, // -Y
+        {2, 3, 7, 6}, // +Y
+        {0, 4, 7, 3}, // -X
+        {1, 2, 6, 5}, // +X
+    };
+    for (const auto &f : faces) {
+      for (const quint32 tri[3] = {f[0], f[1], f[2]}; true;) {
+        indices.push_back(tri[0]);
+        indices.push_back(tri[1]);
+        indices.push_back(tri[2]);
+        break;
+      }
+      indices.push_back(f[0]);
+      indices.push_back(f[2]);
+      indices.push_back(f[3]);
+    }
+  }
+
+  // N-sided tube along +Y (r=1, y in [0,1]) with two triangulated caps, all
+  // rim vertices SHARED between side strip and caps (the worst case for a
+  // naive averaging normal generator: the cap rim would smear half-way
+  // between +Y and the radial direction).
+  void buildSharedRimCylinder(int sides,
+                              std::vector<float> &positions,
+                              std::vector<quint32> &indices)
+  {
+    for (int i = 0; i < sides; ++i) {
+      const float a = 2.f * float(M_PI) * float(i) / float(sides);
+      positions.push_back(std::cos(a));
+      positions.push_back(0.f);
+      positions.push_back(std::sin(a));
+      positions.push_back(std::cos(a));
+      positions.push_back(1.f);
+      positions.push_back(std::sin(a));
+    }
+    const quint32 bottomCenter = quint32(positions.size() / 3);
+    positions.push_back(0.f);
+    positions.push_back(0.f);
+    positions.push_back(0.f);
+    const quint32 topCenter = quint32(positions.size() / 3);
+    positions.push_back(0.f);
+    positions.push_back(1.f);
+    positions.push_back(0.f);
+    for (int i = 0; i < sides; ++i) {
+      const quint32 b0 = quint32(i * 2);
+      const quint32 b1 = quint32(((i + 1) % sides) * 2);
+      const quint32 t0 = b0 + 1;
+      const quint32 t1 = b1 + 1;
+      // Side strip (outward: cross products verified +radial at angle 0).
+      indices.push_back(b0); indices.push_back(t1); indices.push_back(b1);
+      indices.push_back(b0); indices.push_back(t0); indices.push_back(t1);
+      // Bottom cap (down) + top cap (up), sharing the SAME rim vertices.
+      indices.push_back(bottomCenter); indices.push_back(b0); indices.push_back(b1);
+      indices.push_back(topCenter); indices.push_back(t1); indices.push_back(t0);
+    }
+  }
+}
+
+void PrepareSceneDataTests::smoothNormalsCubeKeepsCrispCorners()
+{
+  std::vector<float> positions;
+  std::vector<quint32> indices;
+  buildIndexedCube(positions, indices);
+  std::vector<float> normals;
+  const qsizetype appended = OWzx::SmoothNormals::computeCreaseAwareNormals(
+      positions, indices, normals);
+  QVERIFY(appended > 0);
+
+  // Every triangle corner was remapped onto the post-split vertex space.
+  const quint32 outVertCount = quint32(positions.size() / 3);
+  for (const quint32 idx : indices)
+    QVERIFY2(idx < outVertCount, "index out of range after crease split");
+
+  // A cube corner shared by three orthogonal faces must split into three
+  // vertices whose normals are the AXIS normals (|dot| against the two
+  // non-face axes stays ~0; the face axis ~1). Corner (1,1,1) region:
+  // find every split vertex at position (1,1,1) and require an exact
+  // axis-aligned normal set {+X, +Y, +Z}.
+  QList<int> axisHits;
+  for (quint32 v = 0; v < outVertCount; ++v) {
+    const float x = positions[size_t(v) * 3 + 0];
+    const float y = positions[size_t(v) * 3 + 1];
+    const float z = positions[size_t(v) * 3 + 2];
+    if (!qFuzzyCompare(x, 1.0f) || !qFuzzyCompare(y, 1.0f)
+        || !qFuzzyCompare(z, 1.0f))
+      continue;
+    const float nx = normals[size_t(v) * 3 + 0];
+    const float ny = normals[size_t(v) * 3 + 1];
+    const float nz = normals[size_t(v) * 3 + 2];
+    if (qFuzzyCompare(nx, 1.0f) && qFuzzyIsNull(ny) && qFuzzyIsNull(nz))
+      axisHits.append(0);
+    else if (qFuzzyIsNull(nx) && qFuzzyCompare(ny, 1.0f) && qFuzzyIsNull(nz))
+      axisHits.append(1);
+    else if (qFuzzyIsNull(nx) && qFuzzyIsNull(ny) && qFuzzyCompare(nz, 1.0f))
+      axisHits.append(2);
+  }
+  QCOMPARE(axisHits.size(), 3);
+  std::sort(axisHits.begin(), axisHits.end());
+  QCOMPARE(axisHits.at(0), 0);
+  QCOMPARE(axisHits.at(1), 1);
+  QCOMPARE(axisHits.at(2), 2);
+}
+
+void PrepareSceneDataTests::smoothNormalsCylinderSmoothsSidesNotRim()
+{
+  constexpr int kSides = 12; // 30 deg dihedral on the barrel -> smooth strip
+  std::vector<float> positions;
+  std::vector<quint32> indices;
+  buildSharedRimCylinder(kSides, positions, indices);
+  std::vector<float> normals;
+  OWzx::SmoothNormals::computeCreaseAwareNormals(positions, indices, normals);
+
+  const quint32 outVertCount = quint32(positions.size() / 3);
+  // Behavioral lock: the tube is a straight prism, so the BARREL split of a
+  // rim vertex is exactly radial-out (ny ~ 0, nx/nz match the vertex angle),
+  // while the CAP split of the SAME source vertex points straight down
+  // (ny ~ -1). A naive averaging generator produces ONE smeared normal
+  // half-way between radial and -Y and fails both conditions per rim vertex.
+  std::vector<bool> radialSeen(size_t(kSides), false);
+  std::vector<bool> capSeen(size_t(kSides), false);
+  for (quint32 v = 0; v < outVertCount; ++v) {
+    const float x = positions[size_t(v) * 3 + 0];
+    const float y = positions[size_t(v) * 3 + 1];
+    const float z = positions[size_t(v) * 3 + 2];
+    const float nx = normals[size_t(v) * 3 + 0];
+    const float ny = normals[size_t(v) * 3 + 1];
+    const float nz = normals[size_t(v) * 3 + 2];
+    // Rim splits sit at (cos a, 0, sin a) — only bottom rim (y==0, radius 1).
+    if (y > 0.5f)
+      continue;
+    const float r2 = x * x + z * z;
+    if (std::abs(r2 - 1.0f) > 1e-4f)
+      continue; // skip the bottom cap center
+    int angleIndex = -1;
+    for (int i = 0; i < kSides; ++i) {
+      const float a = 2.f * float(M_PI) * float(i) / float(kSides);
+      if (std::abs(x - std::cos(a)) < 1e-4f
+          && std::abs(z - std::sin(a)) < 1e-4f) {
+        angleIndex = i;
+        break;
+      }
+    }
+    if (angleIndex < 0)
+      continue;
+    if (std::abs(ny) < 1e-3f && nx * nx + nz * nz > 0.5f) {
+      // Barrel split: the two adjacent strip faces average into a smooth
+      // RADIAL normal aimed at the segment bisector (cos(15deg) ~ 0.966 dot
+      // with the vertex radial). A smeared cap+barrel average would tilt ny
+      // below -0.7 and fail this branch.
+      const float dotRadial = (nx * x + nz * z); // position is unit radial
+      if (dotRadial > 0.9f)
+        radialSeen[size_t(angleIndex)] = true;
+    } else if (ny < -0.999f) {
+      capSeen[size_t(angleIndex)] = true;      // cap: crisp downward
+    }
+  }
+  for (int i = 0; i < kSides; ++i) {
+    QVERIFY2(radialSeen[size_t(i)], "rim barrel split missing radial normal");
+    QVERIFY2(capSeen[size_t(i)], "rim cap split missing crisp -Y normal");
+  }
+}
+
+void PrepareSceneDataTests::smoothNormalsAllOutputsUnitLength()
+{
+  std::vector<float> positions;
+  std::vector<quint32> indices;
+  buildIndexedCube(positions, indices);
+  // Append a degenerate (zero-area) triangle: its corners must still resolve
+  // to unit-length normals, never NaN/Inf.
+  indices.push_back(0);
+  indices.push_back(0);
+  indices.push_back(0);
+  std::vector<float> normals;
+  OWzx::SmoothNormals::computeCreaseAwareNormals(positions, indices, normals);
+  QCOMPARE(normals.size(), positions.size());
+  for (size_t i = 0; i < normals.size(); i += 3) {
+    const float len = std::sqrt(normals[i] * normals[i]
+                                + normals[i + 1] * normals[i + 1]
+                                + normals[i + 2] * normals[i + 2]);
+    QVERIFY2(std::abs(len - 1.0f) < 1e-4f, "normal not unit length");
+  }
+}
+
+void PrepareSceneDataTests::meshChunkCreateProducesNormalsAndConsistentIndices()
+{
+  // End-to-end through the factory the render path actually calls: normals
+  // sized to the post-split positions and every index inside the vertex
+  // range (the GPU upload + pick BVH consume exactly these arrays).
+  std::vector<float> positions;
+  std::vector<quint32> indices;
+  buildIndexedCube(positions, indices);
+  PrepareSceneData::ModelBounds bounds{0.f, 0.f, 0.f, 1.f, 1.f, 1.f};
+  const std::array<double, 16> identity{};
+  const auto chunk = OWzx::MeshChunk::create(7, nullptr, identity, false,
+                                             std::move(positions),
+                                             std::move(indices), bounds, true);
+  QVERIFY(!chunk->isEmpty());
+  QCOMPARE(chunk->normals.size(), chunk->positions.size());
+  const quint32 vertCount = quint32(chunk->vertexCount());
+  QVERIFY(vertCount > 8); // crease split appended corner duplicates
+  for (const quint32 idx : chunk->indices)
+    QVERIFY(idx < vertCount);
+}
+
+// ── Batch 4B: multi-plate bed texture + cached 3D bed mesh ────────────────
+// Locks the pure layout layer the BedGridPass consumes: the branded bed
+// texture quad batch covers EVERY plate origin (distinct spans), the bake
+// key ignores the active-plate index (a switch never re-bakes) but reacts
+// to layout/STL changes, and the all-plates bake emits per-plate draw
+// ranges re-centered on each plate without touching the base arrays.
+
+namespace
+{
+  QVector<float> plateOffsetsFor(int plateCount, float bedWidth, float bedDepth)
+  {
+    QVector<float> xs(plateCount);
+    QVector<float> zs(plateCount);
+    for (int p = 0; p < plateCount; ++p)
+      PrepareSceneData::plateGridOffset(p, plateCount, bedWidth, bedDepth, xs[p], zs[p]);
+    return xs + zs;
+  }
+
+  bool approx(float a, float b, float eps)
+  {
+    return std::abs(a - b) <= eps;
+  }
+}
+
+void PrepareSceneDataTests::bedTextureQuadsCoverEveryPlateOrigin()
+{
+  // 2-plate layout: plate 0 at the base origin, plate 1 one stride right.
+  const float bedW = 220.0f;
+  const float bedD = 220.0f;
+  const int plateCount = 2;
+  QVector<float> xs(plateCount);
+  QVector<float> zs(plateCount);
+  for (int p = 0; p < plateCount; ++p)
+    PrepareSceneData::plateGridOffset(p, plateCount, bedW, bedD, xs[p], zs[p]);
+  const float originX = 10.0f;
+  const float originY = 5.0f;
+  const float hoverY = 0.3f;
+  const auto quads = OWzx::BedSurfaceLayout::plateQuadVertices(
+      xs, zs, bedW, bedD, originX, originY, hoverY);
+  QCOMPARE(quads.size(), plateCount * 6);
+
+  // Plate 0 spans [originX, originX + bedW]; plate 1 spans strictly to the
+  // right (distinct X spans), same Z band when the stride is row-less.
+  float minX0 = 1e30f, maxX0 = -1e30f, minZ0 = 1e30f, maxZ0 = -1e30f;
+  float minX1 = 1e30f, maxX1 = -1e30f, minZ1 = 1e30f, maxZ1 = -1e30f;
+  for (int i = 0; i < 6; ++i) {
+    minX0 = std::min(minX0, quads[i].x); maxX0 = std::max(maxX0, quads[i].x);
+    minZ0 = std::min(minZ0, quads[i].z); maxZ0 = std::max(maxZ0, quads[i].z);
+    minX1 = std::min(minX1, quads[6 + i].x); maxX1 = std::max(maxX1, quads[6 + i].x);
+    minZ1 = std::min(minZ1, quads[6 + i].z); maxZ1 = std::max(maxZ1, quads[6 + i].z);
+  }
+  QVERIFY2(approx(minX0, originX, 1e-3f) && approx(maxX0, originX + bedW, 1e-3f),
+           "plate 0 quad must cover the plate-0 X span");
+  QVERIFY2(approx(minZ0, originY, 1e-3f) && approx(maxZ0, originY + bedD, 1e-3f),
+           "plate 0 quad must cover the plate-0 Z span");
+  QVERIFY2(minX1 >= maxX0 - 1e-3f,
+           "plate 1 quad must start at or beyond plate 0's right edge");
+  QVERIFY2(approx(maxX1, originX + xs[1] + bedW, 1e-3f),
+           "plate 1 quad must cover the plate-1 X span");
+  QVERIFY2(approx(minZ1, originY + zs[1], 1e-3f),
+           "plate 1 quad must cover the plate-1 Z origin");
+  // All vertices ride the shared hover plane.
+  for (const auto &v : quads)
+    QCOMPARE(v.y, hoverY);
+}
+
+void PrepareSceneDataTests::bedModelBakeKeySurvivesPlateSwitchAndRebakesOnLayoutChange()
+{
+  const qint64 generation = 7;
+  const quint64 keyPlate0 = OWzx::BedSurfaceLayout::bedModelBakeKey(
+      generation, 2, 220.0f, 220.0f, 0.0f, 0.0f);
+  // The active-plate index is NOT an input: switching 0 -> 1 keeps the key.
+  const quint64 keyPlate0Again = OWzx::BedSurfaceLayout::bedModelBakeKey(
+      generation, 2, 220.0f, 220.0f, 0.0f, 0.0f);
+  QCOMPARE(keyPlate0, keyPlate0Again);
+  QVERIFY2(!OWzx::BedSurfaceLayout::shouldRebakeBedModel(keyPlate0, keyPlate0Again),
+           "a plate switch must NOT re-bake the cached bed mesh");
+
+  // A different generation (new STL) or layout (plate count / bed size /
+  // origin) forces a re-bake; nothing resident (0) always bakes.
+  QVERIFY2(OWzx::BedSurfaceLayout::shouldRebakeBedModel(0, keyPlate0),
+           "a non-resident bake must always run");
+  QVERIFY2(OWzx::BedSurfaceLayout::shouldRebakeBedModel(keyPlate0, keyPlate0 + 1),
+           "any key change must re-bake");
+  const quint64 keyThreePlates = OWzx::BedSurfaceLayout::bedModelBakeKey(
+      generation, 3, 220.0f, 220.0f, 0.0f, 0.0f);
+  QVERIFY2(keyThreePlates != keyPlate0,
+           "a plate-count change must change the bake key");
+  const quint64 keyOtherGen = OWzx::BedSurfaceLayout::bedModelBakeKey(
+      generation + 1, 2, 220.0f, 220.0f, 0.0f, 0.0f);
+  QVERIFY2(keyOtherGen != keyPlate0,
+           "an STL generation change must change the bake key");
+  const quint64 keyOtherOrigin = OWzx::BedSurfaceLayout::bedModelBakeKey(
+      generation, 2, 220.0f, 220.0f, 0.0f, 12.0f);
+  QVERIFY2(keyOtherOrigin != keyPlate0,
+           "a bed-origin change must change the bake key");
+}
+
+void PrepareSceneDataTests::bedModelBakeCoversEveryPlateWithoutReparse()
+{
+  // A tiny "STL": one triangle at a known raw position (raw X span [0,10],
+  // Z span [0,4]). The all-plates bake must emit one copy per plate,
+  // re-centered on each plate's grid origin, with per-plate draw ranges --
+  // derived purely from the CACHED base arrays (no stream re-parse).
+  QVector<float> base = {0.f, 1.f, 0.f,
+                         10.f, 1.f, 0.f,
+                         0.f, 1.f, 4.f};
+  const float bedW = 220.0f;
+  const float bedD = 220.0f;
+  QVector<float> xs(2);
+  QVector<float> zs(2);
+  for (int p = 0; p < 2; ++p)
+    PrepareSceneData::plateGridOffset(p, 2, bedW, bedD, xs[p], zs[p]);
+  const auto baked = OWzx::BedSurfaceLayout::bakeBedModelForPlates(
+      base, 2, bedW, bedD, 0.0f, 0.0f, xs, zs);
+  QCOMPARE(baked.plateFirstVertex.size(), 2);
+  QCOMPARE(baked.plateVertexCount.size(), 2);
+  QCOMPARE(baked.plateVertexCount.at(0), 3);
+  QCOMPARE(baked.plateVertexCount.at(1), 3);
+  QCOMPARE(baked.plateFirstVertex.at(1), baked.plateFirstVertex.at(0) + 3);
+  QCOMPARE(baked.totalVertexCount(), 6);
+  QCOMPARE(baked.normals.size(), 6 * 3);
+
+  // Each copy's X AABB center = plateCenterX = origin + stride + bedW/2
+  // (the raw stream spans X [0,10], so the copy spans [pc-5, pc+5]).
+  auto copyCenterX = [&](int plate) {
+    const int first = baked.plateFirstVertex.at(plate);
+    float lo = 1e30f, hi = -1e30f;
+    for (int vIdx = 0; vIdx < 3; ++vIdx) {
+      const float x = baked.vertices.at((first + vIdx) * 7 + 0);
+      lo = std::min(lo, x);
+      hi = std::max(hi, x);
+    }
+    return (lo + hi) * 0.5f;
+  };
+  QVERIFY2(approx(copyCenterX(0), xs[0] + bedW * 0.5f, 1e-3f),
+           "plate 0 copy must re-center onto the plate-0 origin");
+  QVERIFY2(approx(copyCenterX(1), xs[1] + bedW * 0.5f, 1e-3f),
+           "plate 1 copy must re-center onto the plate-1 origin");
+  // The sit offset pins the frame 0.44 below the bed plane.
+  QCOMPARE(baked.vertices.at(0 * 7 + 1), 1.0f - 0.44f);
+  // The base arrays are untouched (the caller's cache stays valid).
+  QCOMPARE(base.size(), 9);
+  QCOMPARE(base.at(0), 0.0f);
 }
 
 QTEST_MAIN(PrepareSceneDataTests)

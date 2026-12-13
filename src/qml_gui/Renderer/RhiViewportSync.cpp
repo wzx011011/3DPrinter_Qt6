@@ -1,5 +1,6 @@
 #include "RhiViewportRenderer.h"
 #include "RhiViewport.h"
+#include "core/rendering/BedSurfaceLayout.h"
 #include "core/rendering/GizmoMath.h"
 
 #include <QColor>
@@ -362,6 +363,33 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   m_gizmoDragging = viewport->m_gizmoDragging;
   if (m_gizmoDragging != prevGizmoDragging)
     m_highlightVertexBufferUploaded = false;
+  // Batch 4B: gizmo hover/drag handle ids + rotate-dial inputs. All of them
+  // feed the shared CameraBlock gizmoFx vec4 (hover/drag recolor in the lit
+  // grabber shader) or the dynamic dial batches; a change arms the camera
+  // channel (kCameraFeedMask includes DirtyCamera) so uploadCameraUniform
+  // refreshes gizmoFx the same frame -- never a static-buffer rebuild.
+  {
+    const int nextHoverHandle = viewport->m_hoveredGizmoHandle;
+    const int nextDragHandle = viewport->m_gizmoDragging ? viewport->m_gizmoAxis : 0;
+    const int nextDialAxis = (viewport->m_gizmoDragging
+                              && viewport->m_gizmoDragMode == RhiViewport::GizmoRotate)
+        ? viewport->m_gizmoAxis : 0;
+    const float nextSectorStart = viewport->m_gizmoRotateSectorStart;
+    const float nextDialAngle = viewport->m_gizmoRotateSnappedAngle;
+    if (nextHoverHandle != m_hoveredGizmoHandle
+        || nextDragHandle != m_draggedGizmoHandle
+        || nextDialAxis != m_gizmoRotateDialAxis
+        || nextSectorStart != m_gizmoRotateSectorStart
+        || nextDialAngle != m_gizmoRotateDialAngle) {
+      m_hoveredGizmoHandle = nextHoverHandle;
+      m_draggedGizmoHandle = nextDragHandle;
+      m_gizmoRotateDialAxis = nextDialAxis;
+      m_gizmoRotateSectorStart = nextSectorStart;
+      m_gizmoRotateDialAngle = nextDialAngle;
+      m_gizmoRotateDialActive = nextDialAxis != 0;
+      m_prepareScene.markCameraDirty();
+    }
+  }
   const QSize pixelSize = renderTarget() ? renderTarget()->pixelSize() : QSize(int(viewport->width()), int(viewport->height()));
   const float aspect = pixelSize.height() > 0
       ? float(std::max(1, pixelSize.width())) / float(std::max(1, pixelSize.height()))
@@ -447,13 +475,16 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_prepareScene.markDirty(PrepareSceneData::DirtyPlateIconQuads);
   }
 
-  // v5.16 (BEDMODEL/BEDTYPE-TEX): bed_model stream + bed-type gates. The
-  // current plate's grid offset (upstream compute_shape_position) is baked
-  // into both the bed model vertices and the bed-type part quads.
+  // v5.16 (BEDMODEL/BEDTYPE-TEX) + Batch 4B: bed_model stream + bed-type
+  // gates. The bed MODEL no longer bakes the current plate's grid offset --
+  // the cached bake covers EVERY plate and re-bakes only when the STL
+  // generation or the plate LAYOUT (count / bed size / origin) changes, so
+  // a plate switch neither re-parses the stream nor re-uploads the mesh.
+  // The current-plate grid offset still anchors the BBL bed-type strips.
   {
-    // P15.9 (PLATEANCHOR): the current-plate grid offset now comes from the
-    // shared PrepareSceneData::plateGridOffset helper (same layout as the bed
-    // geometry and the RhiViewport plateAnchors projection).
+    // P15.9 (PLATEANCHOR): the current-plate grid offset comes from the
+    // shared PrepareSceneData::plateGridOffset helper (same layout as the
+    // bed geometry and the RhiViewport plateAnchors projection).
     const int plateCount = viewport->m_plateCount;
     const int plateIndex = plateCount > 0 ? viewport->m_currentPlateIndex : 0;
     float offsetXF = 0.0f;
@@ -465,20 +496,19 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_bedTypePlateOffsetX = offsetXF;
     m_bedTypePlateOffsetZ = offsetZF;
 
-    // S2: per-instance change keys (the former function-level statics
-    // s_lastBedModelOffX/Z were shared across the three page renderers and
-    // corrupted each other's baselines) + the item-side bed-model generation
-    // (protocol 1) instead of a multi-KB byte compare per synchronize. Any
-    // key change re-bakes the mirror and arms DirtyBedModel, so an STL-only
-    // or plate-move-only change reaches the GPU without waiting for an
-    // unrelated scene dirty.
+    // S2 + Batch 4B: the arm key is the bake key (generation + layout), NOT
+    // the current-plate offset. m_lastBedModelGridOffset* now only tracks
+    // the BBL strip anchor for diagnostics.
+    const quint64 incomingBakeKey = OWzx::BedSurfaceLayout::bedModelBakeKey(
+        viewport->m_bedModelGeneration,
+        plateCount > 0 ? plateCount : 1,
+        viewport->m_bedWidth, viewport->m_bedDepth,
+        viewport->m_bedOriginX, viewport->m_bedOriginY);
     if (viewport->m_bedModelGeneration != m_bedModelGeneration
-        || m_bedTypePlateOffsetX != m_lastBedModelGridOffsetX
-        || m_bedTypePlateOffsetZ != m_lastBedModelGridOffsetZ) {
+        || incomingBakeKey != m_syncedBedModelBakeKey) {
       m_bedModelGeneration = viewport->m_bedModelGeneration;
       m_bedModelMeshBytes = viewport->m_bedModelMeshData;
-      m_lastBedModelGridOffsetX = m_bedTypePlateOffsetX;
-      m_lastBedModelGridOffsetZ = m_bedTypePlateOffsetZ;
+      m_syncedBedModelBakeKey = incomingBakeKey;
       m_bedModelUploaded = false;
       m_prepareScene.markDirty(PrepareSceneData::DirtyBedModel);
     }

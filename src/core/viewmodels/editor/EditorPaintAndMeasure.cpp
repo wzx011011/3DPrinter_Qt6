@@ -191,7 +191,7 @@ void EditorViewModel::invalidateMeasureEngine()
 
 OWzx::PaintEngine *EditorViewModel::ensurePaintEngineForKind(int kind) const
 {
-  const int slot = (kind >= 0 && kind <= 2) ? kind : 0;
+  const int slot = (kind >= 0 && kind <= 3) ? kind : 0;
   if (!m_paintEngines[size_t(slot)] && projectService_) {
     m_paintEngines[size_t(slot)] = std::make_unique<OWzx::PaintEngine>(
         [svc = projectService_](int objIdx, int volIdx)
@@ -204,7 +204,7 @@ OWzx::PaintEngine *EditorViewModel::ensurePaintEngineForKind(int kind) const
 
 OWzx::PaintEngine *EditorViewModel::cachedPaintEngineForKind(int kind) const
 {
-  const int slot = (kind >= 0 && kind <= 2) ? kind : 0;
+  const int slot = (kind >= 0 && kind <= 3) ? kind : 0;
   return m_paintEngines[size_t(slot)].get();
 }
 
@@ -212,7 +212,7 @@ void EditorViewModel::hydratePaintSelectorIfNeeded(OWzx::PaintEngine *engine,
                                                    int objIdx, int volIdx,
                                                    int kind) const
 {
-  if (!engine || !projectService_ || objIdx < 0 || volIdx < 0 || kind < 0 || kind > 2)
+  if (!engine || !projectService_ || objIdx < 0 || volIdx < 0 || kind < 0 || kind > 3)
     return;
   if (engine->cachedSelectorForVolume(objIdx, volIdx) != nullptr)
     return;
@@ -495,7 +495,7 @@ bool EditorViewModel::paintAtFacet(int obj, int vol, int facetIdx,
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
 
-  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 2) ? m_activePaintKind : 0;
+  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 3) ? m_activePaintKind : 0;
   OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kindSlot);
   if (!paintEngine)
     return false;
@@ -586,7 +586,7 @@ void EditorViewModel::commitPaintedSelector(int objectIndex, int volumeIndex,
   // it + touch() (re-slice). cloneCurrentPlateModel deep-copies FacetsAnnotation
   // so the next slice flows the paint to PrintObject automatically.
   const int kindInt =
-      (m_activePaintKind < 0 || m_activePaintKind > 2) ? 0 : m_activePaintKind;
+      (m_activePaintKind < 0 || m_activePaintKind > 3) ? 0 : m_activePaintKind;
   OWzx::PaintEngine *paintEngine = cachedPaintEngineForKind(kindInt);
   const Slic3r::TriangleSelector *selector =
       paintEngine ? paintEngine->cachedSelectorForVolume(objectIndex, volumeIndex)
@@ -633,7 +633,7 @@ bool EditorViewModel::smartFillAtFacet(int state,
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
 
-  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 2) ? m_activePaintKind : 0;
+  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 3) ? m_activePaintKind : 0;
   OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kindSlot);
   if (!paintEngine)
     return false;
@@ -695,7 +695,7 @@ bool EditorViewModel::bucketFillAtFacet(int state,
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
 
-  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 2) ? m_activePaintKind : 0;
+  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 3) ? m_activePaintKind : 0;
   OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kindSlot);
   if (!paintEngine)
     return false;
@@ -754,7 +754,7 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
 
-  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 2) ? m_activePaintKind : 2;
+  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 3) ? m_activePaintKind : 2;
   OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kindSlot);
   if (!paintEngine)
     return false;
@@ -931,8 +931,8 @@ QByteArray EditorViewModel::paintOverlayData() const
     return {};
 
   // Persistent MMU mode when MMU paint gizmo is active (kind == 2) OR no paint
-  // gizmo is active (kind < 0); Support (0) and Seam (1) stay scoped to the
-  // selected object.
+  // gizmo is active (kind < 0); Support (0), Seam (1) and FuzzySkin (3,
+  // Batch 4B) stay scoped to the selected object.
   const bool mmuPersistentMode = (m_activePaintKind == 2 || m_activePaintKind < 0);
   const int kindSlot = mmuPersistentMode ? 2 : m_activePaintKind;
   OWzx::PaintEngine *engine = ensurePaintEngineForKind(kindSlot);
@@ -1059,7 +1059,9 @@ QByteArray EditorViewModel::paintOverlayData() const
 
   QByteArray bytes;
   bytes.reserve(int(sizeof(qint32) * 2 + records.size() * sizeof(TriRecord)));
-  const qint32 modeLabel = mmuPersistentMode ? 3 : (m_activePaintKind == 1 ? 2 : 1);
+  // modeLabel: 1=support, 2=seam, 3=MMU(persistent), 4=FuzzySkin (Batch 4B).
+  const qint32 modeLabel = mmuPersistentMode ? 3
+      : (m_activePaintKind == 1 ? 2 : (m_activePaintKind == 3 ? 4 : 1));
   const qint32 triCount = qint32(records.size());
   bytes.append(reinterpret_cast<const char *>(&modeLabel), sizeof(qint32));
   bytes.append(reinterpret_cast<const char *>(&triCount), sizeof(qint32));

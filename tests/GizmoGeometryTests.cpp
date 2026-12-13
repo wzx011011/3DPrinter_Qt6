@@ -75,6 +75,10 @@ private slots:
   void testScaleGizmoAxisColors();
   void testScaleGizmoBoundingBox();
   void testScaleGizmoOffsets();
+  // Batch 4B: negative-axis + corner handles, rotate dial/sector, emboss frame
+  void testScaleGizmoNegativeAndCornerHandles();
+  void testRotateDialTicksAndSweepSector();
+  void testEmbossFrameVertices();
 
   // Sidebar transform hints
   void testSidebarPositionHintsUseWorldAxes();
@@ -273,20 +277,30 @@ void GizmoGeometryTests::testRotateGizmoOffsets()
 void GizmoGeometryTests::testScaleGizmoVertexCount()
 {
   auto verts = GizmoGeometry::buildScaleGizmoVertices();
-  // 3 axes x (2 shaft + 36 box) = 114.
-  QCOMPARE(verts.size(), 114);
+  // Batch 4B: 3 axes x (2 shaft + 36 box + 36 -axis box) = 222
+  // + 4 uniform corner handles x 36 = 144. Total 366.
+  QCOMPARE(verts.size(), 366);
 }
 
 void GizmoGeometryTests::testScaleGizmoAxisColors()
 {
   auto verts = GizmoGeometry::buildScaleGizmoVertices();
-  QCOMPARE(verts.size(), 114);
-  const int perAxis = 114 / 3; // 38
-  for (int i = 0; i < 114; ++i)
+  QCOMPARE(verts.size(), 366);
+  const int perAxis = 74; // 2 shaft + 36 box + 36 neg box
+  for (int i = 0; i < 3 * perAxis; ++i)
   {
     int axis = i / perAxis;
     QVERIFY2(colorMatchesAxis(verts[i], axis),
              msg("scale vert %d has wrong color for axis %d (i=%d)", i, axis, 0));
+  }
+  // The 4 uniform corner handles carry the GRABBER_UNIFORM cyan.
+  const int cornerBase = 3 * perAxis;
+  for (int i = cornerBase; i < cornerBase + 4 * 36; ++i)
+  {
+    QVERIFY2(verts[i].r == GizmoGeometry::kScaleCornerColorRGB[0]
+                 && verts[i].g == GizmoGeometry::kScaleCornerColorRGB[1]
+                 && verts[i].b == GizmoGeometry::kScaleCornerColorRGB[2],
+             msg("corner vert %d has wrong uniform color", i, 0, 0));
   }
 }
 
@@ -306,31 +320,159 @@ void GizmoGeometryTests::testScaleGizmoBoundingBox()
   }
   // Box handle center is at 0.78 along the axis, box size 0.08, so the box
   // extends to 0.78 + 0.04 = 0.82 on the active axis. Shaft goes 0 -> 0.7.
-  // Origin (0,0,0) is shared by all axes, so min is 0 on the active axis
-  // and -0.04 on perpendicular (box faces). Combined min ~ -0.04.
+  // Batch 4B: the mirrored -axis handles (at -0.78) and the bed-plane corner
+  // handles ((+-0.78, 0, +-0.78)) make every coordinate span symmetric:
+  // [-0.82, 0.82] on X and Z, [-0.04, 0.82] on Y (no -Y handle on the bed
+  // plane corners, only the -Y axis handle).
   for (int k = 0; k < 3; ++k)
   {
     QVERIFY2(approx(maxxyz[k], 0.82f, 1e-3f),
              msgF("scale axis %d max should be ~0.82 (boxCenter+boxSize/2), got %f", maxxyz[k], 0, 0));
   }
-  QVERIFY2(minxyz[0] >= -0.05f && minxyz[0] <= 0.01f,
-           msgF("scale min X should be ~-0.04 or 0, got %f", minxyz[0], 0, 0));
+  QVERIFY2(approx(minxyz[0], -0.82f, 1e-3f),
+           msgF("scale min X should be ~-0.82 (mirrored -X handle), got %f", minxyz[0], 0, 0));
+  QVERIFY2(approx(minxyz[2], -0.82f, 1e-3f),
+           msgF("scale min Z should be ~-0.82 (mirrored -Z handle), got %f", minxyz[2], 0, 0));
 }
 
 void GizmoGeometryTests::testScaleGizmoOffsets()
 {
   GizmoGeometryOffsets offsets;
   auto verts = GizmoGeometry::buildScaleGizmoVertices(&offsets);
-  QCOMPARE(verts.size(), 114);
-  // Per axis: 38 verts (2 shaft + 36 box). shaftBase[ax]=ax*38, boxBase[ax]=ax*38+2.
+  QCOMPARE(verts.size(), 366);
+  // Per axis: 74 verts (2 shaft + 36 box + 36 -axis box). shaftBase[ax]=ax*74,
+  // boxBase[ax]=ax*74+2, negBoxBase[ax]=ax*74+38; corners start after 222.
   QCOMPARE(offsets.shaftBase[0], 0);
   QCOMPARE(offsets.boxBase[0], 2);
-  QCOMPARE(offsets.shaftBase[1], 38);
-  QCOMPARE(offsets.boxBase[1], 40);
-  QCOMPARE(offsets.shaftBase[2], 76);
-  QCOMPARE(offsets.boxBase[2], 78);
+  QCOMPARE(offsets.negBoxBase[0], 38);
+  QCOMPARE(offsets.shaftBase[1], 74);
+  QCOMPARE(offsets.boxBase[1], 76);
+  QCOMPARE(offsets.negBoxBase[1], 112);
+  QCOMPARE(offsets.shaftBase[2], 148);
+  QCOMPARE(offsets.boxBase[2], 150);
+  QCOMPARE(offsets.negBoxBase[2], 186);
+  QCOMPARE(offsets.cornerBase[0], 222);
+  QCOMPARE(offsets.cornerBase[1], 258);
+  QCOMPARE(offsets.cornerBase[2], 294);
+  QCOMPARE(offsets.cornerBase[3], 330);
   QCOMPARE(offsets.shaftVertCount, 2);
   QCOMPARE(offsets.boxVertCount, 36);
+  QCOMPARE(offsets.negBoxVertCount, 36);
+  QCOMPARE(offsets.cornerVertCount, 36);
+}
+
+// ===========================================================================
+// Batch 4B: negative-axis + corner scale handles, rotate dial/sector/spoke,
+// Emboss frame
+// ===========================================================================
+
+void GizmoGeometryTests::testScaleGizmoNegativeAndCornerHandles()
+{
+  GizmoGeometryOffsets offsets;
+  auto verts = GizmoGeometry::buildScaleGizmoVertices(&offsets);
+  // Box handles are 0.08 cubes centered at +-0.78; verify each handle's
+  // coordinate EXTENTS (exact, unlike a triangle-soup vertex mean which
+  // carries the face-triangulation weighting bias).
+  auto boundsAt = [&](int base, float out[2][3]) {
+    float lo[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
+    float hi[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    for (int i = base; i < base + offsets.boxVertCount; ++i) {
+      const float p[3] = {verts[i].x, verts[i].y, verts[i].z};
+      for (int k = 0; k < 3; ++k) {
+        lo[k] = std::min(lo[k], p[k]);
+        hi[k] = std::max(hi[k], p[k]);
+      }
+    }
+    out[0][0] = lo[0]; out[0][1] = lo[1]; out[0][2] = lo[2];
+    out[1][0] = hi[0]; out[1][1] = hi[1]; out[1][2] = hi[2];
+  };
+  auto checkBox = [&](int base, const float center[3], const char *what) {
+    float b[2][3];
+    boundsAt(base, b);
+    Q_UNUSED(what);
+    for (int k = 0; k < 3; ++k) {
+      QVERIFY2(std::abs(b[0][k] - (center[k] - 0.04f)) < 1e-4f
+                   && std::abs(b[1][k] - (center[k] + 0.04f)) < 1e-4f,
+               msg("handle extent mismatch on axis %d", k, 0, 0));
+    }
+  };
+  const float negCenters[3][3] = {{-0.78f, 0.f, 0.f}, {0.f, -0.78f, 0.f}, {0.f, 0.f, -0.78f}};
+  for (int ax = 0; ax < 3; ++ax)
+    checkBox(offsets.negBoxBase[ax], negCenters[ax], "-axis handle");
+  // 4 uniform corners at (+-0.78, 0, +-0.78) on the bed plane.
+  const float cornerCenters[4][3] = {
+      {-0.78f, 0.f, -0.78f}, {0.78f, 0.f, -0.78f},
+      {0.78f, 0.f, 0.78f}, {-0.78f, 0.f, 0.78f}};
+  for (int i = 0; i < 4; ++i)
+    checkBox(offsets.cornerBase[i], cornerCenters[i], "uniform corner handle");
+}
+
+void GizmoGeometryTests::testRotateDialTicksAndSweepSector()
+{
+  // 72 fine 5-degree ticks; every 9th (45-degree) tick is the long major.
+  // Axis 3 = Z ring (gizmo axis ids 1=X/2=Y/3=Z), whose ring plane is XY.
+  const auto dial = GizmoGeometry::buildRotateDialVertices(3);
+  QCOMPARE(dial.size(), 72 * 2);
+  int longTicks = 0;
+  float maxExtent = 0.f;
+  for (int i = 0; i < 72; ++i) {
+    const float r0 = std::hypot(dial[i * 2].x, dial[i * 2].y);
+    const float r1 = std::hypot(dial[i * 2 + 1].x, dial[i * 2 + 1].y);
+    QVERIFY2(std::abs(r0 - 0.7f) < 1e-3f, "tick inner radius must be the ring radius");
+    maxExtent = std::max(maxExtent, r1);
+    if (i % 9 == 0)
+      ++longTicks;
+  }
+  QCOMPARE(longTicks, 8);
+  // 45-degree majors extend 0.1*R beyond the ring; short ticks 0.05*R.
+  QVERIFY2(std::abs(maxExtent - 0.7f * 1.1f) < 1e-3f,
+           "major tick must carry the full 0.1R tooth");
+  // All dial vertices stay in the ring plane (Z ring -> XY, z == 0).
+  for (const auto &v : dial)
+    QVERIFY2(std::abs(v.z) < 1e-6f, "Z-ring dial ticks must lie in the XY plane");
+
+  // Swept-angle sector: a non-zero drag delta fans center->arc triangles.
+  const auto sector = GizmoGeometry::buildRotateSweepSectorVertices(
+      3, 0.0f, float(M_PI) / 2.0f, 0.7f, 64);
+  QCOMPARE(sector.size(), 64 * 3);
+  // First vertex of every fan triangle is the gizmo center.
+  for (int t = 0; t < 64; ++t)
+    QVERIFY2(std::abs(sector[t * 3].x) < 1e-6f
+                 && std::abs(sector[t * 3].y) < 1e-6f,
+             "sector fan must be anchored at the gizmo center");
+  // The last arc vertex sits at the swept end angle (90 degrees: +Y).
+  const auto &last = sector[64 * 3 - 1];
+  QVERIFY2(std::abs(last.x) < 1e-3f && std::abs(last.y - 0.7f) < 1e-3f,
+           "sector must sweep to the requested end angle");
+  // A zero delta wraps to a full sweep (2pi) instead of collapsing.
+  const auto full = GizmoGeometry::buildRotateSweepSectorVertices(3, 1.0f, 1.0f, 0.7f, 8);
+  QCOMPARE(full.size(), 8 * 3);
+
+  // Radius spoke: center->ring pair + the 16-segment trailing arc.
+  const auto spoke = GizmoGeometry::buildRotateSpokeVertices(3, 0.5f, 0.0f, 0.7f);
+  QCOMPARE(spoke.size(), 2 * (1 + 16));
+}
+
+void GizmoGeometryTests::testEmbossFrameVertices()
+{
+  const auto frame = GizmoGeometry::buildEmbossFrameVertices(
+      QVector3D(-1.f, 0.f, -2.f), QVector3D(1.f, 3.f, 2.f));
+  QCOMPARE(frame.size(), 24); // 12 edges x 2
+  float minX = FLT_MAX, maxX = -FLT_MAX;
+  float minY = FLT_MAX, maxY = -FLT_MAX;
+  float minZ = FLT_MAX, maxZ = -FLT_MAX;
+  for (const auto &v : frame) {
+    minX = std::min(minX, v.x); maxX = std::max(maxX, v.x);
+    minY = std::min(minY, v.y); maxY = std::max(maxY, v.y);
+    minZ = std::min(minZ, v.z); maxZ = std::max(maxZ, v.z);
+  }
+  QVERIFY2(approx(minX, -1.f, 1e-5f) && approx(maxX, 1.f, 1e-5f)
+               && approx(minY, 0.f, 1e-5f) && approx(maxY, 3.f, 1e-5f)
+               && approx(minZ, -2.f, 1e-5f) && approx(maxZ, 2.f, 1e-5f),
+           "emboss frame must hug the requested bounds");
+  // Degenerate bounds produce no frame.
+  QVERIFY(GizmoGeometry::buildEmbossFrameVertices(
+      QVector3D(0, 0, 0), QVector3D(0, 0, 0)).isEmpty());
 }
 
 // ===========================================================================

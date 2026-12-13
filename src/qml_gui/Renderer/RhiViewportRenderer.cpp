@@ -118,12 +118,17 @@ struct CameraBlockPacked {
   float mixTarget;        // offset 188 (SHADER-PORT v6)
   float clippingPlane[4]; // offset 192: xyz=world normal, w=-offset
   float overhangParams[4];// offset 208: x=-cos(rad(angle)), y=active
+  // Batch 4B: gizmo hover/drag handle ids consumed by the lit grabber-body
+  // shader (rhi_gizmo_lit.frag): x = hovered handle id (0 = none), y =
+  // dragged handle id. A UBO refresh carries the hover swap -- the static
+  // gizmo buffers never rebuild on hover.
+  float gizmoFx[4];       // offset 224
 };
-// Only the first 224 bytes are uploaded (fits inside the 256-byte D3D12
+// Only the first 240 bytes are uploaded (fits inside the 256-byte D3D12
 // cbuffer allocation); the asserts pin every field to its GLSL std140 offset.
-static_assert(sizeof(CameraBlockPacked) >= 224,
-              "CameraBlockPacked must be at least 224 bytes to hold the GLSL "
-              "std140 CameraBlock layout including clippingPlane and overhangParams.");
+static_assert(sizeof(CameraBlockPacked) >= 240,
+              "CameraBlockPacked must be at least 240 bytes to hold the GLSL "
+              "std140 CameraBlock layout including clippingPlane, overhangParams and gizmoFx.");
 static_assert(offsetof(CameraBlockPacked, printVolumeType) == 144,
               "printVolumeType must land at the std140 offset 144");
 static_assert(offsetof(CameraBlockPacked, printVolumeXy) == 160,
@@ -454,7 +459,8 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
   frame.lookingDown = cameraLookingDown();
   frame.paintGizmoHidesPlate =
       m_gizmoMode == 6 /*GizmoSupportPaint*/ || m_gizmoMode == 7 /*GizmoSeamPaint*/
-      || m_gizmoMode == 10 /*GizmoMmuSegmentation*/;
+      || m_gizmoMode == 10 /*GizmoMmuSegmentation*/
+      || m_gizmoMode == 20 /*GizmoFuzzySkin (Batch 4B)*/;
   frame.pipelinesReady = ensurePipelines();
   frame.sceneGeneration = m_sceneGeneration;
 
@@ -579,6 +585,9 @@ void RhiViewportRenderer::releaseRenderPassDependentResources()
   releaseInstancedModelPipelines();
   m_gizmoLinePipeline.reset();
   m_gizmoTriPipeline.reset();
+  // Batch 4B: lit grabber + sweep pipelines follow the pass descriptor.
+  m_gizmoLitTriPipeline.reset();
+  m_gizmoSweepPipeline.reset();
   m_gizmoPipelineCreated = false;
   // Bed-type parts own per-part pipelines bound to the old descriptor. Rebuild
   // their complete GPU bundles lazily so SRB/texture ownership stays simple.
@@ -688,6 +697,26 @@ void RhiViewportRenderer::releaseResources()
   // Phase 68: gizmo pipelines + vertex buffer.
   m_gizmoLinePipeline.reset();
   m_gizmoTriPipeline.reset();
+  // Batch 4B: lit grabber pipeline + parallel handle-id stream + dynamic
+  // rotate dial batches + Emboss frame.
+  m_gizmoLitTriPipeline.reset();
+  m_gizmoSweepPipeline.reset();
+  m_gizmoHandleIdBuffer.reset();
+  m_gizmoHandleIdBytes = 0;
+  m_gizmoHandleIdVerts = 0;
+  m_gizmoDialLineBuffer.reset();
+  m_gizmoDialLineBytes = 0;
+  m_gizmoDialLineCount = 0;
+  m_gizmoDialSectorBuffer.reset();
+  m_gizmoDialSectorBytes = 0;
+  m_gizmoDialSectorCount = 0;
+  m_dialLastActive = false;
+  m_dialLastAxis = -2;
+  m_embossFrameBuffer.reset();
+  m_embossFrameBytes = 0;
+  m_embossFrameVertexCount = 0;
+  m_embossFrameBufferUploaded = false;
+  m_embossFrameDirty = true;
   m_gizmoVertexBuffer.reset();
   m_selectionCenterBuffer.reset();
   m_cutPlaneFillBuffer.reset();
@@ -1173,9 +1202,16 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates)
   packed.overhangParams[1] = 0.0f;
   packed.overhangParams[2] = 0.0f;
   packed.overhangParams[3] = 0.0f;
+  // Batch 4B: hovered/dragged gizmo handle ids for the lit grabber shader.
+  packed.gizmoFx[0] = float(m_hoveredGizmoHandle);
+  packed.gizmoFx[1] = float(m_draggedGizmoHandle);
+  packed.gizmoFx[2] = 0.0f;
+  packed.gizmoFx[3] = 0.0f;
 
   // GPU real-time paint clipping plane + support overhang highlight (Prepare/Assemble only).
-  const bool isPaintMode = (m_gizmoMode == 6 || m_gizmoMode == 7 || m_gizmoMode == 10);
+  // Batch 4B: GizmoFuzzySkin (20) paints through the shared overlay path.
+  const bool isPaintMode = (m_gizmoMode == 6 || m_gizmoMode == 7
+                            || m_gizmoMode == 10 || m_gizmoMode == 20);
   if (m_canvasType != RhiViewport::CanvasPreview && isPaintMode) {
     std::memcpy(packed.clippingPlane, m_paintPlane.data(), sizeof(packed.clippingPlane));
     if (m_gizmoMode == 6 && m_paintOverhangAngle > 0.0f) {
@@ -1184,7 +1220,7 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates)
     }
   }
   updates->updateDynamicBuffer(m_cameraUniformBuffer.get(), 0,
-                               224, &packed);
+                               240, &packed);
   rhiTrace("seamB-packed");
 
   // Paint overlay UBO variant: keeps clippingPlane so painted facets clip in
@@ -1197,7 +1233,7 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates)
     paintPacked.overhangParams[0] = 0.0f;
     paintPacked.overhangParams[1] = 0.0f;
     updates->updateDynamicBuffer(m_paintOverlayUniformBuffer.get(), 0,
-                                 224, &paintPacked);
+                                 240, &paintPacked);
     if (!m_paintOverlaySrb) {
       m_paintOverlaySrb.reset(rhi()->newShaderResourceBindings());
       m_paintOverlaySrb->setBindings({

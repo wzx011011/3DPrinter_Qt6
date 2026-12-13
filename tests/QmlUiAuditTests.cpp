@@ -843,6 +843,9 @@ QString QmlUiAuditTests::readSource(const QString &relativePath) const
         readExactFile(QStringLiteral("src/qml_gui/Renderer/RhiViewport.cpp")),
         readExactFile(QStringLiteral("src/qml_gui/Renderer/ViewportPlateIcons.cpp")),
         readExactFile(QStringLiteral("src/qml_gui/Renderer/ViewportInputController.cpp")),
+        // Batch 4B: the gizmo input helpers split out of
+        // ViewportInputController.cpp (PHASE-D-SIZE guard).
+        readExactFile(QStringLiteral("src/qml_gui/Renderer/ViewportGizmoInput.cpp")),
     };
     return parts.join(QLatin1Char('\n'));
   }

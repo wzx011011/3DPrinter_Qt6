@@ -720,7 +720,9 @@ void EditorViewModel::beginGizmoScaleDrag()
 void EditorViewModel::applyGizmoScaleFactor(int axis, float factor)
 {
   const int idx = primarySelectedSourceIndex(this);
-  if (idx < 0 || !projectService_ || axis < 1 || axis > 3)
+  // Batch 4B: axis 4 = uniform scale (the 4 base corner handles scale all
+  // three axes together, upstream GLGizmoScale3D corner grabbers).
+  if (idx < 0 || !projectService_ || axis < 1 || axis > 4)
     return;
 
   if (!std::isfinite(factor))
@@ -739,7 +741,12 @@ void EditorViewModel::applyGizmoScaleFactor(int axis, float factor)
     const QVector3D oldScale = projectService_->assembleScale(idx);
     QVector3D newScale = oldScale;
     // AXES-ROT: scene gizmo axes 1/2/3 = X/up/depth map to slic3r X/Z/Y.
-    if (axis == 1)
+    // Axis 4 (Batch 4B uniform corner handles) scales all three.
+    if (axis == 4) {
+      newScale.setX(newScale.x() * clampedFactor);
+      newScale.setY(newScale.y() * clampedFactor);
+      newScale.setZ(newScale.z() * clampedFactor);
+    } else if (axis == 1)
       newScale.setX(newScale.x() * clampedFactor);
     else if (axis == 2)
       newScale.setZ(newScale.z() * clampedFactor);
@@ -781,7 +788,12 @@ void EditorViewModel::applyGizmoScaleFactor(int axis, float factor)
   const QVector3D oldScale = readTargetScale(projectService_, idx, volIdx);
   QVector3D newScale = oldScale;
   // AXES-ROT: scene gizmo axes 1/2/3 = X/up/depth map to slic3r X/Z/Y.
-  if (axis == 1)
+  // Axis 4 (Batch 4B uniform corner handles) scales all three.
+  if (axis == 4) {
+    newScale.setX(newScale.x() * clampedFactor);
+    newScale.setY(newScale.y() * clampedFactor);
+    newScale.setZ(newScale.z() * clampedFactor);
+  } else if (axis == 1)
     newScale.setX(newScale.x() * clampedFactor);
   else if (axis == 2)
     newScale.setZ(newScale.z() * clampedFactor);

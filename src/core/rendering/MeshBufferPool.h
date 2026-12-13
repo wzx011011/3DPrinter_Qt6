@@ -37,6 +37,12 @@ struct MeshChunk final
 
   // Tightly packed volume-local GL positions [x0, y0, z0, x1, y1, z1, ...].
   std::vector<float> positions;
+  // Batch 4B: crease-aware smooth vertex normals, 3 floats per vertex of
+  // `positions` (the vector AFTER crease-splitting, so positions.size() is a
+  // multiple of 3 and normals.size() == positions.size()). Computed once in
+  // create() via SmoothNormals::computeCreaseAwareNormals; consumers fall
+  // back to derivative face normals when a vertex normal is zero-length.
+  std::vector<float> normals;
   // Tightly packed triangle corner indices (already vertex-cache optimized).
   std::vector<quint32> indices;
   PrepareSceneData::ModelBounds localBounds;

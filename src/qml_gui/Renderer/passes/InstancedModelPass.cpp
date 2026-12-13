@@ -105,18 +105,24 @@ bool ensureDynamicInstanceBuffer(QRhi *rhi,
 
 QRhiVertexInputLayout instancedModelVertexInputLayout(quint32 instanceStride)
 {
+  // Batch 4B: binding 0 carries the interleaved crease-aware vertex stream
+  // {pos.xyz, normal.xyz} (24-byte stride) built by syncChunkGpuCache; the
+  // flat thumbnail/shadow pipelines declare the same layout but leave the
+  // normal attribute unread in their shaders (legal in every QRhi backend).
   QRhiVertexInputLayout inputLayout;
   inputLayout.setBindings({
-      QRhiVertexInputBinding(3 * sizeof(float), QRhiVertexInputBinding::PerVertex),
+      QRhiVertexInputBinding(6 * sizeof(float), QRhiVertexInputBinding::PerVertex),
       QRhiVertexInputBinding(instanceStride, QRhiVertexInputBinding::PerInstance),
   });
   inputLayout.setAttributes({
       QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, 0),
+      QRhiVertexInputAttribute(0, 7, QRhiVertexInputAttribute::Float3, 3 * sizeof(float)),
       QRhiVertexInputAttribute(1, 1, QRhiVertexInputAttribute::Float4, 0),
       QRhiVertexInputAttribute(1, 2, QRhiVertexInputAttribute::Float4, 16),
       QRhiVertexInputAttribute(1, 3, QRhiVertexInputAttribute::Float4, 32),
       QRhiVertexInputAttribute(1, 4, QRhiVertexInputAttribute::Float4, 48),
       QRhiVertexInputAttribute(1, 5, QRhiVertexInputAttribute::Float4, 64),
+      QRhiVertexInputAttribute(1, 6, QRhiVertexInputAttribute::Float4, 80),
   });
   return inputLayout;
 }
@@ -190,6 +196,46 @@ void resolveGhostColor(const OWzx::SceneBatchSnapshot &snapBatch,
   outG = g;
   outB = b;
   outA = kGhostAlpha;
+}
+
+// Batch 4B: port of GLVolume::brighten_color (3DScene.cpp:242-290) — RGB ->
+// HSL, lightness += 0.25, HSL -> RGB. Upstream applies exactly this to the
+// base color of every selected volume (set_render_color, 3DScene.cpp:377-380),
+// so the Qt instanced path brightens the resolved batch color with the same
+// function rather than an ad-hoc multiply.
+void brightenColorHsl(float &r, float &g, float &b, float multiplier)
+{
+  Q_UNUSED(multiplier); // upstream ignores the factor too (fixed +0.25 lightness)
+  const float maxVal = std::max({r, g, b});
+  const float minVal = std::min({r, g, b});
+  float l = (maxVal + minVal) * 0.5f;
+  float h = 0.0f;
+  float s = 0.0f;
+  if (maxVal != minVal) {
+    const float delta = maxVal - minVal;
+    s = l > 0.5f ? delta / (2.0f - maxVal - minVal) : delta / (maxVal + minVal);
+    if (maxVal == r)
+      h = (g - b) / delta + (g < b ? 6.0f : 0.0f);
+    else if (maxVal == g)
+      h = (b - r) / delta + 2.0f;
+    else
+      h = (r - g) / delta + 4.0f;
+    h /= 6.0f;
+  }
+  l = std::min(l + 0.25f, 1.0f);
+  const float q = l * (1.0f + s) - l * s;
+  const float p = 2.0f * l - q;
+  const auto hueToRgb = [p, q](float t) {
+    if (t < 0.0f) t += 1.0f;
+    if (t > 1.0f) t -= 1.0f;
+    if (t < 1.0f / 6.0f) return p + (q - p) * 6.0f * t;
+    if (t < 1.0f / 2.0f) return q;
+    if (t < 2.0f / 3.0f) return p + (q - p) * (2.0f / 3.0f - t) * 6.0f;
+    return p;
+  };
+  r = hueToRgb(h + 1.0f / 3.0f);
+  g = hueToRgb(h);
+  b = hueToRgb(h - 1.0f / 3.0f);
 }
 
 void computeAssembleTransforms(
@@ -298,13 +344,30 @@ void syncChunkGpuCache(
       RhiViewportRenderer::ChunkGpuEntry entry;
       entry.watertight = chunk.watertight;
 
-      const quint32 posBytes = quint32(chunk.positions.size() * sizeof(float));
+      // Batch 4B: interleave {pos.xyz, normal.xyz} once per chunk (24 B/vertex).
+      // The chunk carries a parallel normal stream when the crease-aware
+      // generator produced one; a legacy/empty stream uploads zero normals so
+      // the fragment stage falls back to the derivative face normals.
+      const quint32 vertexCount = quint32(chunk.vertexCount());
+      const bool haveNormals = chunk.normals.size() >= size_t(vertexCount) * 3;
+      std::vector<float> interleaved(size_t(vertexCount) * 6);
+      for (quint32 v = 0; v < vertexCount; ++v) {
+        interleaved[size_t(v) * 6 + 0] = chunk.positions[size_t(v) * 3 + 0];
+        interleaved[size_t(v) * 6 + 1] = chunk.positions[size_t(v) * 3 + 1];
+        interleaved[size_t(v) * 6 + 2] = chunk.positions[size_t(v) * 3 + 2];
+        if (haveNormals) {
+          interleaved[size_t(v) * 6 + 3] = chunk.normals[size_t(v) * 3 + 0];
+          interleaved[size_t(v) * 6 + 4] = chunk.normals[size_t(v) * 3 + 1];
+          interleaved[size_t(v) * 6 + 5] = chunk.normals[size_t(v) * 3 + 2];
+        }
+      }
+      const quint32 posBytes = quint32(interleaved.size() * sizeof(float));
       const quint32 posAlloc = align4(posBytes);
       entry.posVb.reset(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, posAlloc));
       if (!entry.posVb || !entry.posVb->create())
         continue;
       entry.posVbBytes = posAlloc;
-      updates->uploadStaticBuffer(entry.posVb.get(), 0, posBytes, chunk.positions.data());
+      updates->uploadStaticBuffer(entry.posVb.get(), 0, posBytes, interleaved.data());
 
       const quint32 idxBytes = quint32(chunk.indices.size() * sizeof(quint32));
       const quint32 idxAlloc = align4(idxBytes);
@@ -522,6 +585,21 @@ bool RhiViewportRenderer::prepareInstancedModelFrame(QRhiResourceUpdateBatch *up
       bcol = kAssembleHiddenColor[2];
       a = kAssembleHiddenColor[3];
     }
+    // Batch 4B: upstream selection emphasis (GLVolume::set_render_color,
+    // 3DScene.cpp:377-380 -- selected && !disabled =>
+    // brighten_color(base, 1.25f)) PLUS the crisp Fresnel rim contour the
+    // fragment stage derives from instance params.x. Strictly gated to the
+    // Prepare/Assemble canvases: the pick thumbnail keeps its flat palette
+    // and the preview ghost shells keep resolveGhostColor. Hidden assemble
+    // volumes stay hidden (upstream !visible wins, 3DScene.cpp:404-406).
+    float selectionParam = 0.0f;
+    if (b.volumeType == 0
+        && effectiveSelectedSourceIndices().contains(b.sourceObjectIndex)
+        && !(a < 0.1f && r > 0.9f && g > 0.9f && bcol > 0.9f)) {
+      brightenColorHsl(r, g, bcol, 1.25f);
+      // Keep the alpha untouched (upstream brightens RGB only).
+      selectionParam = 1.0f;
+    }
     const bool translucent = (a < 0.999f);
     if (!translucent) {
       InstancedDrawGroup shadowStub;
@@ -543,6 +621,7 @@ bool RhiViewportRenderer::prepareInstancedModelFrame(QRhiResourceUpdateBatch *up
     cand.instance.color[1] = g;
     cand.instance.color[2] = bcol;
     cand.instance.color[3] = a;
+    cand.instance.params[0] = selectionParam;
 
     if (translucent) {
       const QVector3D center((bounds.minX + bounds.maxX) * 0.5f,
@@ -1047,6 +1126,14 @@ void RhiViewportRenderer::renderInstancedGroundShadowMapPass(QRhiCommandBuffer *
     const OWzx::SceneBatchSnapshot &b = snapshot.batches.at(i);
     if (!b.chunk || b.chunk->isEmpty() || b.sourceObjectIndex < 0
         || b.volumeIndex < 0 || b.instanceIndex < 0)
+      continue;
+    // Batch 4B: the cached shadow map covers the ACTIVE plate's rect only
+    // (uploadGroundShadowSetup); batches entirely outside it cannot land in
+    // the map, so skip their draw instead of rasterizing every plate's
+    // geometry through the 512px frustum on multi-plate layouts.
+    const PrepareSceneData::ModelBounds &wb = b.worldBounds;
+    if (wb.maxX < m_shadowRectMinX || wb.minX > m_shadowRectMaxX
+        || wb.maxZ < m_shadowRectMinZ || wb.minZ > m_shadowRectMaxZ)
       continue;
     const auto cacheIt = m_chunkGpuCache.find(b.chunk->chunkId);
     if (cacheIt == m_chunkGpuCache.end()

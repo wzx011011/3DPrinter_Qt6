@@ -323,14 +323,19 @@ GizmoGeometry::buildRotateGizmoVertices(GizmoGeometryOffsets *out)
 QVector<GizmoVertex>
 GizmoGeometry::buildScaleGizmoVertices(GizmoGeometryOffsets *out)
 {
+  // Batch 4B: +axis handles (ids 1..3) + negative-axis handles (ids 4..6)
+  // + 4 base corner uniform handles (ids 7..10), mirroring the upstream
+  // GLGizmoScale3D grabber set (GLGizmoScale.cpp:265-288: grabbers 0..5 on
+  // the +-axes, 6..9 the base corners with GRABBER_UNIFORM_COL).
   QVector<GizmoVertex> verts;
-  verts.reserve(3 * (kScaleShaftVertsPerAxis + kScaleBoxVerts));
+  verts.reserve(3 * (kScaleShaftVertsPerAxis + kScaleBoxVerts)
+                + 3 * kScaleBoxVerts + 4 * kScaleBoxVerts);
 
   static const float kAxes[3][3] = {
       {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
 
-  // Generate a unit cube centered at `center` with size `size` (all verts
-  // colored with the current axis color). 36 verts = 6 faces * 2 tris * 3.
+  // Generate a unit cube centered at `center` with size `size`. `color` is
+  // baked per vertex (axis color for +-axis handles, cyan for corners).
   auto addCube = [&](const float *center, const float *size, int axisIndex)
   {
     float hx = size[0] * 0.5f, hy = size[1] * 0.5f, hz = size[2] * 0.5f;
@@ -353,6 +358,7 @@ GizmoGeometry::buildScaleGizmoVertices(GizmoGeometryOffsets *out)
         {1, 5, 6, 2}, // +X
     };
 
+    const float *rgb = GizmoGeometry::kAxisColorRGB[axisIndex];
     for (auto &f : faces)
     {
       // Tri 1: a b c
@@ -363,6 +369,37 @@ GizmoGeometry::buildScaleGizmoVertices(GizmoGeometryOffsets *out)
       appendVert(verts, c[f[0]][0], c[f[0]][1], c[f[0]][2], axisIndex);
       appendVert(verts, c[f[2]][0], c[f[2]][1], c[f[2]][2], axisIndex);
       appendVert(verts, c[f[3]][0], c[f[3]][1], c[f[3]][2], axisIndex);
+    }
+  };
+
+  // Corner cube variant with the GRABBER_UNIFORM_COL cyan.
+  auto addCornerCube = [&](const float *center, const float *size)
+  {
+    float hx = size[0] * 0.5f, hy = size[1] * 0.5f, hz = size[2] * 0.5f;
+    float cx = center[0], cy = center[1], cz = center[2];
+    float c[8][3] = {
+        {cx - hx, cy - hy, cz - hz}, {cx + hx, cy - hy, cz - hz},
+        {cx + hx, cy + hy, cz - hz}, {cx - hx, cy + hy, cz - hz},
+        {cx - hx, cy - hy, cz + hz}, {cx + hx, cy - hy, cz + hz},
+        {cx + hx, cy + hy, cz + hz}, {cx - hx, cy + hy, cz + hz}};
+    int faces[6][4] = {
+        {0, 1, 2, 3}, {4, 6, 5, 7}, {0, 4, 5, 1},
+        {2, 6, 7, 3}, {0, 3, 7, 4}, {1, 5, 6, 2},
+    };
+    const float *rgb = GizmoGeometry::kScaleCornerColorRGB;
+    for (auto &f : faces)
+    {
+      const float p0[3] = {c[f[0]][0], c[f[0]][1], c[f[0]][2]};
+      const float p1[3] = {c[f[1]][0], c[f[1]][1], c[f[1]][2]};
+      const float p2[3] = {c[f[2]][0], c[f[2]][1], c[f[2]][2]};
+      const float p3[3] = {c[f[3]][0], c[f[3]][1], c[f[3]][2]};
+      const float color[4] = {rgb[0], rgb[1], rgb[2], 1.0f};
+      appendColoredVert(verts, p0, color);
+      appendColoredVert(verts, p1, color);
+      appendColoredVert(verts, p2, color);
+      appendColoredVert(verts, p0, color);
+      appendColoredVert(verts, p2, color);
+      appendColoredVert(verts, p3, color);
     }
   };
 
@@ -380,19 +417,52 @@ GizmoGeometry::buildScaleGizmoVertices(GizmoGeometryOffsets *out)
     if (out)
       out->boxBase[ax] = verts.size();
 
-    // Box handle at end of axis.
+    // +axis box handle at end of axis (id ax+1).
     float center[3] = {
         kAxes[ax][0] * kScaleBoxCenter,
         kAxes[ax][1] * kScaleBoxCenter,
         kAxes[ax][2] * kScaleBoxCenter};
     float size[3] = {kScaleBoxSize, kScaleBoxSize, kScaleBoxSize};
     addCube(center, size, ax);
+
+    if (out)
+      out->negBoxBase[ax] = verts.size();
+
+    // -axis box handle mirrored across the origin (id ax+4): upstream
+    // GLGizmoScale3D places the negative grabbers at -box_half_size
+    // (GLGizmoScale.cpp:265/270/275); the fixed unit gizmo mirrors the
+    // +axis handle so pick == render at the SAME displaced positions.
+    float negCenter[3] = {
+        -kAxes[ax][0] * kScaleBoxCenter,
+        -kAxes[ax][1] * kScaleBoxCenter,
+        -kAxes[ax][2] * kScaleBoxCenter};
+    addCube(negCenter, size, ax);
+  }
+
+  // 4 base corner uniform handles (ids 7..10): upstream grabbers 6..9 sit at
+  // (+-hx, +-hy, -hz) = the selection box base corners. The unit gizmo spans
+  // X (scene right) and Z (scene depth) on the bed plane, so the corners are
+  // (+-c, 0, +-c) with c = kScaleBoxCenter.
+  {
+    const float c = kScaleBoxCenter;
+    const float corners[4][3] = {
+        {-c, 0.f, -c}, {c, 0.f, -c}, {c, 0.f, c}, {-c, 0.f, c},
+    };
+    const float size[3] = {kScaleBoxSize, kScaleBoxSize, kScaleBoxSize};
+    for (int i = 0; i < 4; ++i)
+    {
+      if (out)
+        out->cornerBase[i] = verts.size();
+      addCornerCube(corners[i], size);
+    }
   }
 
   if (out)
   {
     out->shaftVertCount = kScaleShaftVertsPerAxis;
     out->boxVertCount = kScaleBoxVerts;
+    out->negBoxVertCount = kScaleBoxVerts;
+    out->cornerVertCount = kScaleBoxVerts;
   }
   return verts;
 }
@@ -1161,4 +1231,171 @@ void GizmoGeometry::buildNozzleMarkerVertices(QVector<GizmoVertex> &outVertices,
       face(4, 7, 6, 5, nUp);  // +Y
     }
   }
+}
+
+// ===========================================================================
+// Batch 4B: graduated rotate dial (upstream GLGizmoRotate::render_scale).
+// 72 fine 5-degree ticks around the ACTIVE ring plane; every 9th tick is
+// the 45-degree major with the full ScaleLongTooth (0.1 * radius) extension,
+// matching the coarse snap band the port's rotateSnapBand quantizes to.
+// Ring-plane convention identical to buildRotateGizmoVertices: the base
+// circle lies in XZ (x = r cos t, z = r sin t), then the per-axis remap
+// (X ring -> YZ, Y ring -> XZ, Z ring -> XY).
+// ===========================================================================
+QVector<GizmoVertex>
+GizmoGeometry::buildRotateDialVertices(int axis)
+{
+  QVector<GizmoVertex> verts;
+  if (axis < 1 || axis > 3)
+    return verts;
+
+  constexpr int kSteps = 72;               // upstream ScaleStepsCount (5 deg)
+  constexpr float kLongTooth = 0.1f;       // upstream ScaleLongTooth
+  constexpr int kLongEvery = 9;            // 45-degree majors (5 deg * 9)
+  const float twoPi = 2.f * float(M_PI);
+  const float inR = kRotateMajorR;
+  const float outShort = kRotateMajorR * (1.0f + 0.5f * kLongTooth);
+  const float outLong = kRotateMajorR * (1.0f + kLongTooth);
+
+  verts.reserve(kSteps * 2);
+  for (int i = 0; i < kSteps; ++i)
+  {
+    const float theta = twoPi * float(i) / float(kSteps);
+    const float cosT = std::cos(theta);
+    const float sinT = std::sin(theta);
+    const float outR = (i % kLongEvery == 0) ? outLong : outShort;
+    float p0[3] = {cosT * inR, 0.0f, sinT * inR};
+    float p1[3] = {cosT * outR, 0.0f, sinT * outR};
+    const int ax = axis - 1;
+    // Same plane remap as the rotate ring builder.
+    if (ax == 0) { std::swap(p0[0], p0[1]); std::swap(p1[0], p1[1]); }
+    else if (ax == 2) { std::swap(p0[1], p0[2]); std::swap(p1[1], p1[2]); }
+    const float color[4] = {
+        kDialTickColorRGBA[0], kDialTickColorRGBA[1],
+        kDialTickColorRGBA[2], kDialTickColorRGBA[3]};
+    appendColoredVert(verts, p0, color);
+    appendColoredVert(verts, p1, color);
+  }
+  return verts;
+}
+
+// ===========================================================================
+// Batch 4B: swept-angle sector fan (upstream render_angle_arc,
+// AngleResolution = 64). CCW sweep from startAngle to endAngle at `radius`
+// in the ACTIVE ring plane; translucent amber fan (kSweepSectorColorRGBA).
+// ===========================================================================
+QVector<GizmoVertex>
+GizmoGeometry::buildRotateSweepSectorVertices(int axis, float startAngle,
+                                              float endAngle, float radius,
+                                              int segments)
+{
+  QVector<GizmoVertex> verts;
+  if (axis < 1 || axis > 3 || radius <= 0.0f || segments < 1)
+    return verts;
+
+  float sweep = std::fmod(endAngle - startAngle, 2.f * float(M_PI));
+  if (sweep <= 1e-6f)
+    sweep += 2.f * float(M_PI);
+  const int ax = axis - 1;
+  const float color[4] = {
+      kSweepSectorColorRGBA[0], kSweepSectorColorRGBA[1],
+      kSweepSectorColorRGBA[2], kSweepSectorColorRGBA[3]};
+
+  verts.reserve(segments * 3);
+  const GizmoVertex center{0.f, 0.f, 0.f, color[0], color[1], color[2], color[3]};
+  auto pointAt = [&](float theta) {
+    float p[3] = {std::cos(theta) * radius, 0.0f, std::sin(theta) * radius};
+    if (ax == 0) std::swap(p[0], p[1]);
+    else if (ax == 2) std::swap(p[1], p[2]);
+    return GizmoVertex{p[0], p[1], p[2], color[0], color[1], color[2], color[3]};
+  };
+  for (int s = 0; s < segments; ++s)
+  {
+    const float t0 = startAngle + sweep * float(s) / float(segments);
+    const float t1 = startAngle + sweep * float(s + 1) / float(segments);
+    verts.append(center);
+    verts.append(pointAt(t0));
+    verts.append(pointAt(t1));
+  }
+  return verts;
+}
+
+// ===========================================================================
+// Batch 4B: radius spoke from the gizmo center to the ring at `angle`, plus
+// the trailing arc back to startAngle when the drag has swept (upstream
+// render_radius). Line pairs in the ACTIVE ring plane.
+// ===========================================================================
+QVector<GizmoVertex>
+GizmoGeometry::buildRotateSpokeVertices(int axis, float angle, float startAngle,
+                                        float radius)
+{
+  QVector<GizmoVertex> verts;
+  if (axis < 1 || axis > 3 || radius <= 0.0f)
+    return verts;
+
+  const int ax = axis - 1;
+  const float color[4] = {
+      kDialTickColorRGBA[0], kDialTickColorRGBA[1],
+      kDialTickColorRGBA[2], kDialTickColorRGBA[3]};
+  auto emitLine = [&verts, &color, ax](float t0, float r0, float t1, float r1) {
+    float p0[3] = {std::cos(t0) * r0, 0.0f, std::sin(t0) * r0};
+    float p1[3] = {std::cos(t1) * r1, 0.0f, std::sin(t1) * r1};
+    if (ax == 0) { std::swap(p0[0], p0[1]); std::swap(p1[0], p1[1]); }
+    else if (ax == 2) { std::swap(p0[1], p0[2]); std::swap(p1[1], p1[2]); }
+    appendColoredVert(verts, p0, color);
+    appendColoredVert(verts, p1, color);
+  };
+
+  // Center -> cursor spoke.
+  emitLine(0.0f, 0.0f, angle, radius);
+  // Trailing arc from the drag start to the current angle (both directions
+  // covered by sampling the CCW sweep; identical to the sector outline).
+  constexpr int kArcSegs = 16;
+  float sweep = std::fmod(angle - startAngle, 2.f * float(M_PI));
+  if (sweep <= 1e-6f)
+    sweep += 2.f * float(M_PI);
+  for (int s = 0; s < kArcSegs; ++s)
+  {
+    const float t0 = startAngle + sweep * float(s) / float(kArcSegs);
+    const float t1 = startAngle + sweep * float(s + 1) / float(kArcSegs);
+    emitLine(t0, radius, t1, radius);
+  }
+  return verts;
+}
+
+// ===========================================================================
+// Batch 4B: Emboss placement frame (upstream GLGizmoEmboss draws the active
+// text volume's 3D bounding frame). 12 box edges = 24 line vertices in the
+// scene frame bounds the caller passes (batch-union AABB already carries
+// the AXES-ROT mapping), white with a slight translucency so the frame
+// reads as an overlay without hiding the volume.
+// ===========================================================================
+QVector<GizmoVertex>
+GizmoGeometry::buildEmbossFrameVertices(const QVector3D &boundsMin,
+                                        const QVector3D &boundsMax)
+{
+  QVector<GizmoVertex> verts;
+  const float x0 = boundsMin.x(), y0 = boundsMin.y(), z0 = boundsMin.z();
+  const float x1 = boundsMax.x(), y1 = boundsMax.y(), z1 = boundsMax.z();
+  if (x1 <= x0 || y1 <= y0 || z1 <= z0)
+    return verts;
+
+  constexpr float kFrameColor[4] = {1.0f, 1.0f, 1.0f, 0.85f};
+  const float c[8][3] = {
+      {x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
+      {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1},
+  };
+  // 12 edges of the box.
+  const int edges[12][2] = {
+      {0, 1}, {1, 2}, {2, 3}, {3, 0}, // bottom ring
+      {4, 5}, {5, 6}, {6, 7}, {7, 4}, // top ring
+      {0, 4}, {1, 5}, {2, 6}, {3, 7}, // pillars
+  };
+  verts.reserve(24);
+  for (const auto &e : edges)
+  {
+    appendColoredVert(verts, c[e[0]], kFrameColor);
+    appendColoredVert(verts, c[e[1]], kFrameColor);
+  }
+  return verts;
 }

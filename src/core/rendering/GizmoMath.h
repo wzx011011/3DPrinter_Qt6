@@ -78,11 +78,11 @@ public:
       const QVector3D &gizmoCenter, const QVector3D &cameraEye,
       bool hasSelection, const QQuaternion &orientation = QQuaternion());
 
-  // Which scale box-handle axis (1=X, 2=Y, 3=Z, 0=none) the cursor hits.
-  // X3: exact ray vs the drawn box grabber at the end of each shaft (no
-  // threshold - see pickMoveAxis for the upstream mechanism reference).
-  // (The GL original returns 1/2/3 only; uniform (4) is reserved for a
-  // future center handle and not exercised by the current drag loop.)
+  // Which scale grabber body (Batch 4B ids, see GizmoGeometryOffsets)
+  // the cursor hits: 1..3 = +X/+Y/+Z boxes, 4..6 = -X/-Y/-Z boxes,
+  // 7..10 = the 4 base corner uniform-scale handles, 0 = none.
+  // X3: exact ray vs the drawn box grabber bodies (no threshold - see
+  // pickMoveAxis for the upstream mechanism reference).
   static int pickScaleAxis(
       float sx, float sy, const QSize &viewSize,
       const QMatrix4x4 &projMatrix, const QMatrix4x4 &viewMatrix,

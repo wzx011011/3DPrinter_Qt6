@@ -372,8 +372,15 @@ bool RhiViewportRenderer::uploadGizmoBuffer(QRhiResourceUpdateBatch *updates)
         offsets.coneBase[ax] += base;
       if (offsets.boxVertCount > 0)
         offsets.boxBase[ax] += base;
+      if (offsets.negBoxVertCount > 0)
+        offsets.negBoxBase[ax] += base;
       if (offsets.ringVertCount > 0)
         offsets.ringBase[ax] += base;
+    }
+    for (int cIdx = 0; cIdx < 4; ++cIdx)
+    {
+      if (offsets.cornerVertCount > 0)
+        offsets.cornerBase[cIdx] += base;
     }
     return offsets;
   };
@@ -421,6 +428,44 @@ bool RhiViewportRenderer::uploadGizmoBuffer(QRhiResourceUpdateBatch *updates)
     return false;
 
   updates->uploadStaticBuffer(m_gizmoVertexBuffer.get(), 0, byteSize, verts.constData());
+
+  // Batch 4B: parallel per-vertex handle-id Float4 stream for the lit
+  // grabber-body pipeline. Solid triangle sections carry their handle id
+  // (move cones 1..3, rotate rings 1..3, scale boxes 1..3/4..6/7..10); line
+  // sections and the sidebar hints carry 0 (never hovered). This stream is
+  // STATIC -- hover changes flow through the CameraBlock gizmoFx uniform,
+  // not through buffer rebuilds.
+  QVector<float> handleIds(int(verts.size()) * 4, 0.0f);
+  auto fillIds = [&handleIds](int base, int count, float id) {
+    for (int i = 0; i < count; ++i)
+      handleIds[(base + i) * 4] = id;
+  };
+  for (int ax = 0; ax < 3; ++ax) {
+    if (m_moveGizmoOffsets.coneVertCount > 0)
+      fillIds(m_moveGizmoOffsets.coneBase[ax], m_moveGizmoOffsets.coneVertCount,
+              float(ax + 1));
+    if (m_rotateGizmoOffsets.ringVertCount > 0)
+      fillIds(m_rotateGizmoOffsets.ringBase[ax], m_rotateGizmoOffsets.ringVertCount,
+              float(ax + 1));
+    if (m_scaleGizmoOffsets.boxVertCount > 0)
+      fillIds(m_scaleGizmoOffsets.boxBase[ax], m_scaleGizmoOffsets.boxVertCount,
+              float(ax + 1));
+    if (m_scaleGizmoOffsets.negBoxVertCount > 0)
+      fillIds(m_scaleGizmoOffsets.negBoxBase[ax], m_scaleGizmoOffsets.negBoxVertCount,
+              float(ax + 4));
+  }
+  for (int cIdx = 0; cIdx < 4; ++cIdx) {
+    if (m_scaleGizmoOffsets.cornerVertCount > 0)
+      fillIds(m_scaleGizmoOffsets.cornerBase[cIdx], m_scaleGizmoOffsets.cornerVertCount,
+              float(cIdx + 7));
+  }
+  const quint32 idBytes = quint32(handleIds.size() * sizeof(float));
+  if (!ensureBuffer(m_gizmoHandleIdBuffer, idBytes, m_gizmoHandleIdBytes,
+                    QRhiBuffer::VertexBuffer))
+    return false;
+  updates->uploadStaticBuffer(m_gizmoHandleIdBuffer.get(), 0, idBytes, handleIds.constData());
+  m_gizmoHandleIdVerts = quint32(verts.size());
+
   m_gizmoVertexBufferUploaded = true;
   qInfo("[RHI] gizmo vertex buffer uploaded: %u verts (move=%d rotate=%d scale=%d)",
         quint32(verts.size()), int(moveVerts.size()), int(rotateVerts.size()),
@@ -518,8 +563,66 @@ bool RhiViewportRenderer::ensureGizmoPipeline()
   if (!buildOne(m_gizmoTriPipeline, QRhiGraphicsPipeline::Triangles))
     return false;
 
+  // Batch 4B: lit grabber-body pipeline. Two vertex bindings -- 0: the
+  // shared GizmoVertex buffer, 1: the parallel handle-id Float4 stream.
+  const QShader litVert = loadShader(QStringLiteral(":/rhi_viewport/shaders/rhi_gizmo_lit.vert.qsb"));
+  const QShader litFrag = loadShader(QStringLiteral(":/rhi_viewport/shaders/rhi_gizmo_lit.frag.qsb"));
+  if (!litVert.isValid() || !litFrag.isValid())
+  {
+    m_pipelineFailed = true;
+    return false;
+  }
+  QRhiVertexInputLayout litLayout;
+  litLayout.setBindings({
+      QRhiVertexInputBinding(sizeof(GizmoVertex)),
+      QRhiVertexInputBinding(4 * sizeof(float)),
+  });
+  litLayout.setAttributes({
+      QRhiVertexInputAttribute(0, 0, QRhiVertexInputAttribute::Float3, offsetof(GizmoVertex, x)),
+      QRhiVertexInputAttribute(0, 1, QRhiVertexInputAttribute::Float4, offsetof(GizmoVertex, r)),
+      QRhiVertexInputAttribute(1, 2, QRhiVertexInputAttribute::Float4, 0),
+  });
+  auto buildLit = [&](std::unique_ptr<QRhiGraphicsPipeline> &pipe,
+                      bool blended) -> bool
+  {
+    pipe.reset(rhi()->newGraphicsPipeline());
+    pipe->setSampleCount(renderTarget()->sampleCount());
+    pipe->setTopology(QRhiGraphicsPipeline::Triangles);
+    pipe->setShaderStages({
+        QRhiShaderStage(QRhiShaderStage::Vertex, litVert),
+        QRhiShaderStage(QRhiShaderStage::Fragment, litFrag),
+    });
+    pipe->setShaderResourceBindings(m_srb.get());
+    pipe->setVertexInputLayout(litLayout);
+    pipe->setRenderPassDescriptor(m_renderPassDescriptor);
+    pipe->setDepthTest(false);
+    pipe->setDepthWrite(false);
+    if (blended) {
+      QRhiGraphicsPipeline::TargetBlend blend;
+      blend.enable = true;
+      blend.srcColor = QRhiGraphicsPipeline::SrcAlpha;
+      blend.dstColor = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+      blend.srcAlpha = QRhiGraphicsPipeline::One;
+      blend.dstAlpha = QRhiGraphicsPipeline::OneMinusSrcAlpha;
+      pipe->setTargetBlends({blend});
+    } else {
+      pipe->setTargetBlends({});
+    }
+    if (!pipe->create())
+    {
+      pipe.reset();
+      m_pipelineFailed = true;
+      return false;
+    }
+    return true;
+  };
+  if (!buildLit(m_gizmoLitTriPipeline, false))
+    return false;
+  if (!buildLit(m_gizmoSweepPipeline, true))
+    return false;
+
   m_gizmoPipelineCreated = true;
-  qInfo("[RHI] gizmo pipelines created (lines + triangles, depth-independent overlay)");
+  qInfo("[RHI] gizmo pipelines created (lines + triangles + lit handles, depth-independent overlay)");
   return true;
 }
 
@@ -580,11 +683,15 @@ void RhiViewportRenderer::renderMoveGizmo(QRhiCommandBuffer *cb)
     for (int ax = 0; ax < 3; ++ax)
       cb->draw(m_moveGizmoOffsets.shaftVertCount, 1, m_moveGizmoOffsets.shaftBase[ax]);
   }
-  // Cones (GL_TRIANGLES).
-  if (m_gizmoTriPipeline)
+  // Cones (GL_TRIANGLES) -- Batch 4B: lit bodies with per-handle hover.
+  if (m_gizmoLitTriPipeline && m_gizmoHandleIdBuffer)
   {
-    setPipeline(cb, m_gizmoTriPipeline.get());
-    cb->setVertexInput(0, 1, &gizmoBinding);
+    const QRhiCommandBuffer::VertexInput litBindings[2] = {
+        QRhiCommandBuffer::VertexInput(m_gizmoVertexBuffer.get(), 0),
+        QRhiCommandBuffer::VertexInput(m_gizmoHandleIdBuffer.get(), 0),
+    };
+    setPipeline(cb, m_gizmoLitTriPipeline.get());
+    cb->setVertexInput(0, 2, litBindings);
     for (int ax = 0; ax < 3; ++ax)
       cb->draw(m_moveGizmoOffsets.coneVertCount, 1, m_moveGizmoOffsets.coneBase[ax]);
   }
@@ -599,14 +706,103 @@ void RhiViewportRenderer::renderRotateGizmo(QRhiCommandBuffer *cb)
   if (!ensureGizmoPipeline())
     return;
 
-  if (m_gizmoTriPipeline)
+  // Rings (GL_TRIANGLES) -- Batch 4B: lit bodies with per-handle hover.
+  if (m_gizmoLitTriPipeline && m_gizmoHandleIdBuffer)
   {
-    const QRhiCommandBuffer::VertexInput gizmoBinding(m_gizmoVertexBuffer.get(), 0);
+    const QRhiCommandBuffer::VertexInput litBindings[2] = {
+        QRhiCommandBuffer::VertexInput(m_gizmoVertexBuffer.get(), 0),
+        QRhiCommandBuffer::VertexInput(m_gizmoHandleIdBuffer.get(), 0),
+    };
     setSrb(cb);
-    setPipeline(cb, m_gizmoTriPipeline.get());
-    cb->setVertexInput(0, 1, &gizmoBinding);
+    setPipeline(cb, m_gizmoLitTriPipeline.get());
+    cb->setVertexInput(0, 2, litBindings);
     for (int ax = 0; ax < 3; ++ax)
       cb->draw(m_rotateGizmoOffsets.ringVertCount, 1, m_rotateGizmoOffsets.ringBase[ax]);
+  }
+
+  // Batch 4B: graduated 5-degree/45-degree dial + swept-angle sector while a
+  // rotation drag runs (upstream render_scale / render_angle_arc).
+  renderRotateDial(cb);
+}
+
+// Rebuild the dynamic dial batches when a dial input changed (activity,
+// axis, sector start, or the current drag angle). Runs in the GizmoPass
+// prepare stage (owns the resource-update batch); render() only draws.
+void RhiViewportRenderer::updateRotateDialBuffers(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr)
+    return;
+  const bool active = m_gizmoRotateDialActive
+      && m_gizmoRotateDialAxis >= 1 && m_gizmoRotateDialAxis <= 3;
+  const bool inputsChanged = m_dialLastActive != active
+      || m_dialLastAxis != m_gizmoRotateDialAxis
+      || m_dialLastSectorStart != m_gizmoRotateSectorStart
+      || m_dialLastAngle != m_gizmoRotateDialAngle;
+  if (!inputsChanged)
+    return;
+  m_dialLastActive = active;
+  m_dialLastAxis = m_gizmoRotateDialAxis;
+  m_dialLastSectorStart = m_gizmoRotateSectorStart;
+  m_dialLastAngle = m_gizmoRotateDialAngle;
+
+  if (!active) {
+    m_gizmoDialLineCount = 0;
+    m_gizmoDialSectorCount = 0;
+    return;
+  }
+
+  // The batches are tiny (72 tick line pairs + the 17-segment trailing arc +
+  // the <=64-fan sector) and only exist while a rotate drag runs. Dynamic
+  // buffers + updateDynamicBuffer (the synchronous in-batch copy) -- the
+  // per-drag-move rebuild rate makes Static re-creation wasteful.
+  const QVector<GizmoVertex> dial =
+      GizmoGeometry::buildRotateDialVertices(m_gizmoRotateDialAxis);
+  const QVector<GizmoVertex> spoke = GizmoGeometry::buildRotateSpokeVertices(
+      m_gizmoRotateDialAxis, m_gizmoRotateDialAngle, m_gizmoRotateSectorStart,
+      /*radius=*/0.7f);
+  QVector<GizmoVertex> lines = dial;
+  lines += spoke;
+  const quint32 lineBytes = quint32(lines.size() * int(sizeof(GizmoVertex)));
+  if (ensureDynamicBuffer(m_gizmoDialLineBuffer, lineBytes, m_gizmoDialLineBytes,
+                          QRhiBuffer::VertexBuffer)
+      && m_gizmoDialLineBuffer && lineBytes > 0) {
+    updates->updateDynamicBuffer(m_gizmoDialLineBuffer.get(), 0, lineBytes,
+                                 lines.constData());
+    m_gizmoDialLineCount = quint32(lines.size());
+  }
+
+  const QVector<GizmoVertex> sector = GizmoGeometry::buildRotateSweepSectorVertices(
+      m_gizmoRotateDialAxis, m_gizmoRotateSectorStart, m_gizmoRotateDialAngle,
+      /*radius=*/0.7f, /*segments=*/64);
+  const quint32 sectorBytes = quint32(sector.size() * int(sizeof(GizmoVertex)));
+  if (ensureDynamicBuffer(m_gizmoDialSectorBuffer, sectorBytes, m_gizmoDialSectorBytes,
+                          QRhiBuffer::VertexBuffer)
+      && m_gizmoDialSectorBuffer && sectorBytes > 0) {
+    updates->updateDynamicBuffer(m_gizmoDialSectorBuffer.get(), 0, sectorBytes,
+                                 sector.constData());
+    m_gizmoDialSectorCount = quint32(sector.size());
+  }
+}
+
+void RhiViewportRenderer::renderRotateDial(QRhiCommandBuffer *cb)
+{
+  if (cb == nullptr || !m_gizmoRotateDialActive)
+    return;
+  if (m_gizmoRotateDialAxis < 1 || m_gizmoRotateDialAxis > 3)
+    return;
+
+  setSrb(cb);
+  if (m_gizmoLinePipeline && m_gizmoDialLineBuffer && m_gizmoDialLineCount > 0) {
+    setPipeline(cb, m_gizmoLinePipeline.get());
+    const QRhiCommandBuffer::VertexInput binding(m_gizmoDialLineBuffer.get(), 0);
+    cb->setVertexInput(0, 1, &binding);
+    cb->draw(m_gizmoDialLineCount);
+  }
+  if (m_gizmoSweepPipeline && m_gizmoDialSectorBuffer && m_gizmoDialSectorCount > 0) {
+    setPipeline(cb, m_gizmoSweepPipeline.get());
+    const QRhiCommandBuffer::VertexInput binding(m_gizmoDialSectorBuffer.get(), 0);
+    cb->setVertexInput(0, 1, &binding);
+    cb->draw(m_gizmoDialSectorCount);
   }
 }
 
@@ -630,13 +826,89 @@ void RhiViewportRenderer::renderScaleGizmo(QRhiCommandBuffer *cb)
       cb->draw(m_scaleGizmoOffsets.shaftVertCount, 1, m_scaleGizmoOffsets.shaftBase[ax]);
   }
 
-  if (m_gizmoTriPipeline)
+  // Box handles -- Batch 4B: lit bodies; +axis (1..3), -axis (4..6) and the
+  // 4 uniform corner handles (7..10, GRABBER_UNIFORM cyan).
+  if (m_gizmoLitTriPipeline && m_gizmoHandleIdBuffer)
   {
-    setPipeline(cb, m_gizmoTriPipeline.get());
-    cb->setVertexInput(0, 1, &gizmoBinding);
-    for (int ax = 0; ax < 3; ++ax)
+    const QRhiCommandBuffer::VertexInput litBindings[2] = {
+        QRhiCommandBuffer::VertexInput(m_gizmoVertexBuffer.get(), 0),
+        QRhiCommandBuffer::VertexInput(m_gizmoHandleIdBuffer.get(), 0),
+    };
+    setPipeline(cb, m_gizmoLitTriPipeline.get());
+    cb->setVertexInput(0, 2, litBindings);
+    for (int ax = 0; ax < 3; ++ax) {
       cb->draw(m_scaleGizmoOffsets.boxVertCount, 1, m_scaleGizmoOffsets.boxBase[ax]);
+      cb->draw(m_scaleGizmoOffsets.negBoxVertCount, 1, m_scaleGizmoOffsets.negBoxBase[ax]);
+    }
+    for (int cIdx = 0; cIdx < 4; ++cIdx)
+      cb->draw(m_scaleGizmoOffsets.cornerVertCount, 1, m_scaleGizmoOffsets.cornerBase[cIdx]);
   }
+}
+
+// ── Batch 4B: Emboss placement frame (upstream GLGizmoEmboss draws the
+// active text volume's 3D bounding frame). 12 white edges around the
+// selected volume's bounds, blended line pipeline, gated to GizmoEmboss (12).
+bool RhiViewportRenderer::uploadEmbossFrameBuffer(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr)
+    return false;
+  if (m_embossFrameBufferUploaded && !m_embossFrameDirty)
+    return true;
+
+  QVector<Vertex> frameVertices;
+  if (m_gizmoMode == 12 /*GizmoEmboss*/) {
+    const QList<int> selectedIndices = effectiveSelectedSourceIndices();
+    PrepareSceneData::ModelBounds box;
+    bool hasBox = false;
+    for (const PrepareSceneData::ModelBatch &batch : m_prepareScene.modelBatches()) {
+      if (!selectedIndices.contains(batch.sourceObjectIndex) || batch.vertexCount <= 0)
+        continue;
+      if (!hasBox) {
+        box = batch.bounds;
+        hasBox = true;
+        continue;
+      }
+      box.minX = std::min(box.minX, batch.bounds.minX);
+      box.minY = std::min(box.minY, batch.bounds.minY);
+      box.minZ = std::min(box.minZ, batch.bounds.minZ);
+      box.maxX = std::max(box.maxX, batch.bounds.maxX);
+      box.maxY = std::max(box.maxY, batch.bounds.maxY);
+      box.maxZ = std::max(box.maxZ, batch.bounds.maxZ);
+    }
+    if (hasBox) {
+      const QVector<GizmoVertex> frame = GizmoGeometry::buildEmbossFrameVertices(
+          QVector3D(box.minX, box.minY, box.minZ),
+          QVector3D(box.maxX, box.maxY, box.maxZ));
+      frameVertices.reserve(frame.size());
+      for (const GizmoVertex &gv : frame)
+        frameVertices.append(Vertex{gv.x, gv.y, gv.z, gv.r, gv.g, gv.b, gv.a});
+    }
+  }
+
+  const quint32 bytes = quint32(frameVertices.size() * int(sizeof(Vertex)));
+  if (!ensureBuffer(m_embossFrameBuffer, bytes, m_embossFrameBytes,
+                    QRhiBuffer::VertexBuffer))
+    return false;
+  m_embossFrameVertexCount = quint32(frameVertices.size());
+  if (m_embossFrameBuffer && bytes > 0)
+    updates->uploadStaticBuffer(m_embossFrameBuffer.get(), 0, bytes, frameVertices.constData());
+  m_embossFrameBufferUploaded = true;
+  m_embossFrameDirty = false;
+  return true;
+}
+
+void RhiViewportRenderer::renderEmbossFrame(QRhiCommandBuffer *cb)
+{
+  if (cb == nullptr || m_gizmoMode != 12 /*GizmoEmboss*/)
+    return;
+  if (!m_embossFrameBuffer || m_embossFrameVertexCount == 0
+      || !m_translucentLinePipeline)
+    return;
+  setSrb(cb, m_srb.get());
+  setPipeline(cb, m_translucentLinePipeline.get());
+  const QRhiCommandBuffer::VertexInput binding(m_embossFrameBuffer.get(), 0);
+  cb->setVertexInput(0, 1, &binding);
+  cb->draw(m_embossFrameVertexCount);
 }
 
 // ── Phase 26: Preview segment pipeline ──────────────────────────────────────
@@ -778,6 +1050,11 @@ public:
       if (ok)
         handled |= PrepareSceneData::DirtyGizmoBuffer;
     }
+    // Batch 4B: the rotate dial + emboss frame are content-gated by compare
+    // (not registry bits) because their inputs change at drag-move rate and
+    // rebuild only on a real change.
+    m_renderer.updateRotateDialBuffers(updates);
+    m_renderer.uploadEmbossFrameBuffer(updates);
     if ((channels & PrepareSceneData::DirtyCutPlane)
         && m_renderer.uploadCutPlaneBuffers(updates, frame.dirtyFlags)) {
       handled |= PrepareSceneData::DirtyCutPlane;
@@ -800,6 +1077,7 @@ public:
     m_renderer.renderMoveGizmo(cb);
     m_renderer.renderRotateGizmo(cb);
     m_renderer.renderScaleGizmo(cb);
+    m_renderer.renderEmbossFrame(cb);
     m_renderer.renderBrushCursor(cb);
   }
 

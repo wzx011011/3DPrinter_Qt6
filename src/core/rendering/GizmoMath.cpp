@@ -88,17 +88,26 @@ struct GizmoBodyGeometry
   }
 };
 
-// Exact closest-hit pick across the three per-axis body meshes. `basePerAxis`
-// gives the first vertex of each axis' body (vertCountPerAxis / 3 triangles
-// each); vertices are mapped to world as gizmoCenter + scale * local exactly
-// like the gizmo vertex shader. Returns 1/2/3 for X/Y/Z, 0 when no body is
-// hit - there is no proximity threshold: the ray either crosses a drawn body
-// or it does not (upstream SceneRaycaster closest-hit semantics).
-int pickAxisBody(const QVector3D &orig, const QVector3D &dir,
-                 const QVector3D &gizmoCenter, float scale,
-                 const QVector<GizmoVertex> &verts,
-                 const int (&basePerAxis)[3], int vertCountPerAxis,
-                 const QQuaternion &orientation)
+// Batch 4B: one pickable grabber body (vertex range + the handle id it
+// reports). The scale gizmo draws 10 grabbers (3 +axis, 3 -axis, 4 uniform
+// corners); move/rotate keep the classic per-axis 3.
+struct BodyRange
+{
+  int base = 0;
+  int vertexCount = 0;
+  int handleId = 0;
+};
+
+// Batch 4B: generalized closest-hit pick over explicit (base, count, id)
+// body ranges; vertices are mapped to world as gizmoCenter + scale * local
+// exactly like the gizmo vertex shader. Returns the hit handle id, 0 when no
+// body is hit - there is no proximity threshold: the ray either crosses a
+// drawn body or it does not (upstream SceneRaycaster closest-hit semantics).
+int pickBodyRanges(const QVector3D &orig, const QVector3D &dir,
+                   const QVector3D &gizmoCenter, float scale,
+                   const QVector<GizmoVertex> &verts,
+                   const BodyRange *ranges, int rangeCount,
+                   const QQuaternion &orientation)
 {
   QVector3D testOrig = orig;
   QVector3D testDir = dir;
@@ -109,15 +118,16 @@ int pickAxisBody(const QVector3D &orig, const QVector3D &dir,
     testDir = inv.rotatedVector(dir);
   }
   const GizmoVertex *data = verts.constData();
-  const int triCount = vertCountPerAxis / 3;
   float bestT = FLT_MAX;
   int best = 0;
-  for (int ax = 0; ax < 3; ++ax)
+  for (int r = 0; r < rangeCount; ++r)
   {
-    const int base = basePerAxis[ax];
+    if (ranges[r].vertexCount < 3)
+      continue;
+    const int triCount = ranges[r].vertexCount / 3;
     for (int tri = 0; tri < triCount; ++tri)
     {
-      const GizmoVertex *a = data + base + tri * 3;
+      const GizmoVertex *a = data + ranges[r].base + tri * 3;
       const GizmoVertex *b = a + 1;
       const GizmoVertex *c = a + 2;
       const float t = rayTriangleHit(
@@ -128,11 +138,30 @@ int pickAxisBody(const QVector3D &orig, const QVector3D &dir,
       if (t >= 0.0f && t < bestT)
       {
         bestT = t;
-        best = ax + 1;
+        best = ranges[r].handleId;
       }
     }
   }
   return best;
+}
+
+// Exact closest-hit pick across the three per-axis body meshes. `basePerAxis`
+// gives the first vertex of each axis' body (vertCountPerAxis / 3 triangles
+// each); returns 1/2/3 for X/Y/Z, 0 when no body is hit.
+int pickAxisBody(const QVector3D &orig, const QVector3D &dir,
+                 const QVector3D &gizmoCenter, float scale,
+                 const QVector<GizmoVertex> &verts,
+                 const int (&basePerAxis)[3], int vertCountPerAxis,
+                 const QQuaternion &orientation)
+{
+  BodyRange ranges[3];
+  for (int i = 0; i < 3; ++i) {
+    ranges[i].base = basePerAxis[i];
+    ranges[i].vertexCount = vertCountPerAxis;
+    ranges[i].handleId = i + 1;
+  }
+  return pickBodyRanges(orig, dir, gizmoCenter, scale, verts, ranges, 3,
+                        orientation);
 }
 }  // namespace
 
@@ -346,13 +375,14 @@ int GizmoMath::pickRotateAxis(float sx, float sy, const QSize &viewSize,
 }
 
 // ===========================================================================
-// pickScaleAxis  -- returns 1/2/3 for X/Y/Z, 0 if no hit
+// pickScaleAxis  -- returns the grabbed scale handle id, 0 if no hit
 //
-// X3: exact ray vs the drawn box grabber handle at the end of each scale
-// shaft (0.08 cubed centered at 0.78, gizmo-local). The scale grabber body
-// upstream is likewise a box registered for picking; the shaft line is not
-// pickable. (The GL original returned 1/2/3 only; uniform (4) is reserved for
-// a future center handle and not exercised by the current drag loop.)
+// Batch 4B handle ids (shared with the renderer draw ranges + drag routing,
+// see GizmoGeometryOffsets): 1..3 = +X/+Y/+Z boxes, 4..6 = -X/-Y/-Z boxes,
+// 7..10 = the 4 base corner uniform-scale handles. X3 mechanism unchanged:
+// exact ray vs the drawn box grabber bodies (0.08 cubed; +axis centered at
+// +0.78, -axis at -0.78, corners at (+-0.78, 0, +-0.78), gizmo-local). The
+// shaft line is not pickable -- only grabber bodies are, matching upstream.
 // ===========================================================================
 int GizmoMath::pickScaleAxis(float sx, float sy, const QSize &viewSize,
                             const QMatrix4x4 &projMatrix,
@@ -366,8 +396,27 @@ int GizmoMath::pickScaleAxis(float sx, float sy, const QSize &viewSize,
 
   auto [orig, dir] = computeRay(sx, sy, viewSize, projMatrix, viewMatrix);
   const GizmoBodyGeometry &geometry = GizmoBodyGeometry::instance();
-  return pickAxisBody(orig, dir, gizmoCenter,
-                      GizmoMath::gizmoWorldScale(gizmoCenter, cameraEye),
-                      geometry.scaleVerts, geometry.scaleOffsets.boxBase,
-                      geometry.scaleOffsets.boxVertCount, orientation);
+  BodyRange ranges[10];
+  int count = 0;
+  for (int ax = 0; ax < 3; ++ax) {
+    ranges[count].base = geometry.scaleOffsets.boxBase[ax];
+    ranges[count].vertexCount = geometry.scaleOffsets.boxVertCount;
+    ranges[count].handleId = ax + 1; // +axis
+    ++count;
+  }
+  for (int ax = 0; ax < 3; ++ax) {
+    ranges[count].base = geometry.scaleOffsets.negBoxBase[ax];
+    ranges[count].vertexCount = geometry.scaleOffsets.negBoxVertCount;
+    ranges[count].handleId = ax + 4; // -axis
+    ++count;
+  }
+  for (int cIdx = 0; cIdx < 4; ++cIdx) {
+    ranges[count].base = geometry.scaleOffsets.cornerBase[cIdx];
+    ranges[count].vertexCount = geometry.scaleOffsets.cornerVertCount;
+    ranges[count].handleId = cIdx + 7; // uniform corners
+    ++count;
+  }
+  return pickBodyRanges(orig, dir, gizmoCenter,
+                        GizmoMath::gizmoWorldScale(gizmoCenter, cameraEye),
+                        geometry.scaleVerts, ranges, count, orientation);
 }

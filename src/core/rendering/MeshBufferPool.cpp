@@ -2,6 +2,7 @@
 
 #include "MeshLodBuilder.h"
 #include "PickingRaycaster.h"
+#include "SmoothNormals.h"
 
 #include <QRunnable>
 #include <QThreadPool>
@@ -130,6 +131,13 @@ std::shared_ptr<const MeshChunk> MeshChunk::create(
         3 * sizeof(float));
     compactPositions.resize(uniqueVerts * 3);
     chunk->positions = std::move(compactPositions);
+    // Batch 4B: crease-aware smooth vertex normals, computed on the FINAL
+    // (vertex-fetch compacted) vertex order so the GPU upload consumes the
+    // exact arrays without a second remap. The generator may append split
+    // vertices for sharp-crease corners; the pick BVH and LOD1 builders run
+    // lazily afterwards on these same arrays, so pick == draw still holds.
+    OWzx::SmoothNormals::computeCreaseAwareNormals(
+        chunk->positions, chunk->indices, chunk->normals);
   } else {
     chunk->indices = std::move(indices);
   }

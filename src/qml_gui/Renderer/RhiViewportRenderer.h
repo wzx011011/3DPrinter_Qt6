@@ -140,9 +140,15 @@ public:
   {
     float world[16];
     float color[4];
+    // Batch 4B: x = selected flag (upstream GLVolume::is_selected -- drives
+    // the Fresnel rim contour in model_instanced.frag; the albedo lift is
+    // baked CPU-side via the upstream brighten_color(1.25) port). y..w
+    // reserved (hover/paint). Must stay zero for the pick thumbnail (flat
+    // palette) and the preview ghost shells (resolveGhostColor path).
+    float params[4];
   };
-  static_assert(sizeof(ModelGpuInstance) == 80,
-                "ModelGpuInstance must be 80 bytes (mat4 + vec4)");
+  static_assert(sizeof(ModelGpuInstance) == 96,
+                "ModelGpuInstance must be 96 bytes (mat4 + vec4 + params vec4)");
   struct ChunkGpuEntry
   {
     std::unique_ptr<QRhiBuffer> posVb;
@@ -347,6 +353,12 @@ private:
   void renderMoveGizmo(QRhiCommandBuffer *cb);                // Phase 68
   void renderRotateGizmo(QRhiCommandBuffer *cb);              // Phase 70
   void renderScaleGizmo(QRhiCommandBuffer *cb);               // Phase 70
+  // Batch 4B: graduated rotate dial + swept sector (rebuild in prepare,
+  // draw here) and the Emboss placement frame (GizmoEmboss = 12).
+  void updateRotateDialBuffers(QRhiResourceUpdateBatch *updates);
+  void renderRotateDial(QRhiCommandBuffer *cb);
+  bool uploadEmbossFrameBuffer(QRhiResourceUpdateBatch *updates);
+  void renderEmbossFrame(QRhiCommandBuffer *cb);
   void renderCutPlane(QRhiCommandBuffer *cb);                  // Phase 71
   void renderWipeTower(QRhiCommandBuffer *cb);                 // Phase 71
   bool ensureBuffer(std::unique_ptr<QRhiBuffer> &buffer,
@@ -569,6 +581,14 @@ private:
   std::unique_ptr<QRhiShaderResourceBindings> m_shadowCasterSrb;
   QRhiBuffer *m_shadowCasterSrbMatrixUbo = nullptr;
   quint32 m_shadowCasterSrbMatrixBytes = 0;
+  // Batch 4B: the world-space rect the cached shadow map covers (ACTIVE
+  // plate + pad, uploadGroundShadowSetup). The shadow-map passes cull model
+  // batches outside it so multi-plate scenes stop rasterizing off-plate
+  // geometry into the 512px map.
+  float m_shadowRectMinX = 0.0f;
+  float m_shadowRectMaxX = 0.0f;
+  float m_shadowRectMinZ = 0.0f;
+  float m_shadowRectMaxZ = 0.0f;
   std::unique_ptr<QRhiGraphicsPipeline> m_shadowCasterPipeline;
   std::unique_ptr<QRhiBuffer> m_groundShadowQuadVb;
   quint32 m_groundShadowQuadVbBytes = 0;
@@ -724,10 +744,32 @@ private:
   quint32 m_bedModelVertexCount = 0;
   QByteArray m_bedModelMeshBytes;
   bool m_bedModelUploaded = false;
-  // S2: the current-plate grid offsets the bed-model vertices were last
-  // baked with (per-instance change keys — the former function-level statics
-  // s_lastBedModelOffX/Z were shared by every renderer instance, violating
-  // the per-instance mirror contract).
+  // ── Batch 4B: cached multi-plate bed model ──────────────────────────────
+  // The STL byte stream is parsed ONCE per generation into
+  // m_bedModelBasePositions (scene coords, no plate offset); the GPU vertex
+  // buffer holds EVERY plate's re-centered copy with per-plate draw ranges.
+  // m_bedModelBakeKey is the layout content key (BedSurfaceLayout::
+  // bedModelBakeKey): a plate SWITCH keeps the key (and the buffers)
+  // untouched -- only an STL change or a real layout change re-bakes.
+  qint64 m_bedModelBaseGeneration = -1;
+  QVector<float> m_bedModelBasePositions;
+  quint64 m_bedModelBakeKey = 0;
+  // S2 arm-side mirror: the bake key synchronize() last saw (separate from
+  // the renderer-resident m_bedModelBakeKey the upload maintains, so an
+  // armed channel never suppresses the renderer's own re-bake compare).
+  quint64 m_syncedBedModelBakeKey = 0;
+  QVector<int> m_bedModelPlateFirstVertex;
+  QVector<int> m_bedModelPlateVertexCount;
+  // Non-active plates' bed frames bind m_axesLitSrb (the existing ungated
+  // print-volume variant UBO, type = -1) instead of the hotbed mix variant
+  // -- the current plate's volume would white-wash frames sitting across
+  // the grid; the ACTIVE plate keeps the hotbed mix through m_bedLitSrb.
+  // S2: the current-plate grid offsets the bed-TYPE part quads were last
+  // anchored with (per-instance change keys — the former function-level
+  // statics s_lastBedModelOffX/Z were shared by every renderer instance,
+  // violating the per-instance mirror contract). The bed MODEL no longer
+  // depends on these (Batch 4B bakes all plates), only the BBL overlay
+  // strips do.
   float m_lastBedModelGridOffsetX = 1e9f;
   float m_lastBedModelGridOffsetZ = 1e9f;
   // S2: generation mirrors of the heavy item payloads (protocol 1). The item
@@ -760,6 +802,19 @@ private:
   // each gizmo render).
   std::unique_ptr<QRhiGraphicsPipeline> m_gizmoLinePipeline;
   std::unique_ptr<QRhiGraphicsPipeline> m_gizmoTriPipeline;
+  // Batch 4B: lit grabber-body pipeline (rhi_gizmo_lit shaders). The solid
+  // triangle handles (move cones / rotate rings / scale +-axis + corner
+  // boxes) gain directional shading + per-handle hover/drag recolor; the
+  // line pipeline keeps the flat passthrough for shafts/connections.
+  std::unique_ptr<QRhiGraphicsPipeline> m_gizmoLitTriPipeline;
+  // Blended clone of the lit pipeline for the translucent swept-angle
+  // rotate sector (depth test off, SrcAlpha blending, no depth write).
+  std::unique_ptr<QRhiGraphicsPipeline> m_gizmoSweepPipeline;
+  // Parallel per-triangle-vertex handle-id Float4 stream (binding 1 of the
+  // lit pipeline), built once in uploadGizmoBuffer from the builder offsets.
+  std::unique_ptr<QRhiBuffer> m_gizmoHandleIdBuffer;
+  quint32 m_gizmoHandleIdBytes = 0;
+  quint32 m_gizmoHandleIdVerts = 0;
   std::unique_ptr<QRhiBuffer> m_gizmoVertexBuffer;
   std::unique_ptr<QRhiBuffer> m_selectionCenterBuffer;
   std::unique_ptr<QRhiBuffer> m_cutPlaneFillBuffer;
@@ -831,6 +886,39 @@ private:
   GizmoGeometryOffsets m_moveGizmoOffsets;
   GizmoGeometryOffsets m_rotateGizmoOffsets;
   GizmoGeometryOffsets m_scaleGizmoOffsets;
+  // ── Batch 4B: gizmo hover + rotate-dial state (mirrored from RhiViewport) ─
+  // hoveredGizmoHandle: 0 = none, else the handle id convention of
+  // GizmoGeometryOffsets (1..3 +axis, 4..6 -axis, 7..10 corners). Updated by
+  // the viewport's hoverMoveEvent hit test and consumed through the shared
+  // CameraBlock's gizmoFx vec4 (x = hovered, y = dragged) -- a UBO refresh,
+  // never a static-buffer rebuild.
+  int m_hoveredGizmoHandle = 0;
+  int m_draggedGizmoHandle = 0;
+  // Rotate-dial inputs mirrored from the viewport while a rotate drag runs:
+  // the active ring axis, the sector start angle captured at drag begin, and
+  // the current (possibly snap-quantized) drag angle. The dial/sector/spoke
+  // vertex batches rebuild only when one of these changes.
+  int m_gizmoRotateDialAxis = 0;
+  float m_gizmoRotateSectorStart = 0.0f;
+  float m_gizmoRotateDialAngle = 0.0f;
+  bool m_gizmoRotateDialActive = false;
+  // Dynamic dial batch (line ticks + spoke, then the blended sector fan).
+  std::unique_ptr<QRhiBuffer> m_gizmoDialLineBuffer;
+  quint32 m_gizmoDialLineBytes = 0;
+  quint32 m_gizmoDialLineCount = 0;
+  std::unique_ptr<QRhiBuffer> m_gizmoDialSectorBuffer;
+  quint32 m_gizmoDialSectorBytes = 0;
+  quint32 m_gizmoDialSectorCount = 0;
+  int m_dialLastAxis = -2;
+  float m_dialLastAngle = 0.0f;
+  float m_dialLastSectorStart = 0.0f;
+  bool m_dialLastActive = false;
+  // ── Batch 4B: Emboss placement frame (GizmoEmboss = 12) ──
+  std::unique_ptr<QRhiBuffer> m_embossFrameBuffer;
+  quint32 m_embossFrameBytes = 0;
+  quint32 m_embossFrameVertexCount = 0;
+  bool m_embossFrameBufferUploaded = false;
+  bool m_embossFrameDirty = true;
   // Dedicated world-space 0.75 mm selection-center sphere vertex count (drawn
   // with m_sinkingAlwaysPipeline so camera zoom never rebuilds the static
   // gizmo buffer).
