@@ -19,6 +19,9 @@
 #include "core/rendering/SceneRenderStore.h"
 #include "core/viewmodels/ConfigViewModel.h"
 #include "core/services/PresetService.h" // Phase 222: activeFilamentColours()
+// Multi-nozzle batch A: printer capability snapshot + assignment/validation.
+#include "core/services/SliceConfigBuilder.h"
+#include "core/services/MultiNozzleService.h"
 // Phase 114 (MEASURE-03): MeasureEngine instantiates Measure::Measuring per
 // volume from ProjectService::volumeMeshIts (Phase 112 ITS accessor) and
 // scrubs the SurfaceFeature back-pointers at the boundary (pitfall 6). The

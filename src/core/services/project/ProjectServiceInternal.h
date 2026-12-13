@@ -38,6 +38,17 @@ struct OwzxPlateFilamentState
 {
   int mode = int(OWzx::FilamentMapMode::fmmAutoForFlush);
   QList<int> maps;
+  // Multi-nozzle batch A: per-filament nozzle/volume maps round-tripped
+  // through the Qt6 sidecar (Metadata/owzx_plate_state.json). CP-DIALECT:
+  // the upstream bbs_3mf model.config writer persists only
+  // "filament_volume_maps" (engine channel, Hybrid-clamped on load); there
+  // is NO upstream attr for filament_nozzle_map (the engine recomputes it at
+  // slice time), so the Qt6 sidecar carries BOTH maps for a lossless reload
+  // (a plate in fmmNozzleManual mode must not lose its user-authored nozzle
+  // assignment across save->reload). Absent arrays = "not stored" and fall
+  // back to the engine channel.
+  QList<int> nozzleMap;
+  QList<int> volumeMap;
 };
 using OwzxPlateFilamentStates = QHash<int, OwzxPlateFilamentState>;
 

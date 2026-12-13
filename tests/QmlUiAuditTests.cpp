@@ -316,7 +316,7 @@ private slots:
   // 102/103/104/105/106 source-audit pattern (QFile + QT_TESTCASE_SOURCEDIR +
   // QString::contains + QVERIFY2 with an FMAP-02-named message). Source-level
   // only; runs in the regression ctest.
-  void filamentMapModeEnumWidenedToUpstream4Value();
+  void filamentMapModeEnumWidenedToUpstream5Value();
   // Phase 108-01 (FMAP-01): source-audit lock proving the filament-map auto-
   // recommendation readback is wired end-to-end (SliceService POD + signal +
   // worker capture site + EditorViewModel slot + Q_PROPERTYs). Locks the source
@@ -6373,7 +6373,7 @@ void QmlUiAuditTests::d3d12StaysOptInBehindEnvFlag()
            "D3D12-04: defaultWindowsCandidates() must not include Vulkan (SDK-blocked; PROJECT.md:143)");
 }
 
-void QmlUiAuditTests::filamentMapModeEnumWidenedToUpstream4Value()
+void QmlUiAuditTests::filamentMapModeEnumWidenedToUpstream5Value()
 {
   // FMAP-02 / FM-01 + FM-02 + FM-03: the Qt6 filament-map mode enum must stay
   // widened to the upstream 4-value FilamentMapMode, and the 3MF persistence
@@ -6386,27 +6386,30 @@ void QmlUiAuditTests::filamentMapModeEnumWidenedToUpstream4Value()
   const QString serviceSource = readSource(QStringLiteral("src/core/services/ProjectService.cpp"));
   QVERIFY2(!serviceSource.isEmpty(), "Unable to read ProjectService.cpp");
 
-  // FMAP-02 / FM-01 (4-value enum present): all 4 upstream enum names must
-  // appear in PartPlate.h. A re-collapse to the old 2-value model drops at
-  // least fmmAutoForMatch / fmmDefault and fails here.
+  // FMAP-02 / FM-01 (5-value enum present, multi-nozzle batch A widened with
+  // fmmNozzleManual): all 5 upstream enum names must appear in PartPlate.h.
+  // A re-collapse to the old 2-value model drops at least fmmAutoForMatch /
+  // fmmNozzleManual / fmmDefault and fails here.
   QVERIFY2(partPlateHeader.contains(QStringLiteral("fmmAutoForFlush")),
-           "FMAP-02/FM-01: PartPlate.h must declare fmmAutoForFlush (upstream PrintConfig.hpp:424)");
+           "FMAP-02/FM-01: PartPlate.h must declare fmmAutoForFlush (upstream PrintConfig.hpp:632)");
   QVERIFY2(partPlateHeader.contains(QStringLiteral("fmmAutoForMatch")),
-           "FMAP-02/FM-01: PartPlate.h must declare fmmAutoForMatch (upstream PrintConfig.hpp:425)");
+           "FMAP-02/FM-01: PartPlate.h must declare fmmAutoForMatch (upstream PrintConfig.hpp:633)");
   QVERIFY2(partPlateHeader.contains(QStringLiteral("fmmManual")),
-           "FMAP-02/FM-01: PartPlate.h must declare fmmManual (upstream PrintConfig.hpp:426)");
+           "FMAP-02/FM-01: PartPlate.h must declare fmmManual (upstream PrintConfig.hpp:634)");
+  QVERIFY2(partPlateHeader.contains(QStringLiteral("fmmNozzleManual")),
+           "FMAP-02/FM-01: PartPlate.h must declare fmmNozzleManual (upstream PrintConfig.hpp:635, multi-nozzle batch A)");
   QVERIFY2(partPlateHeader.contains(QStringLiteral("fmmDefault")),
-           "FMAP-02/FM-01: PartPlate.h must declare fmmDefault (upstream PrintConfig.hpp:428)");
+           "FMAP-02/FM-01: PartPlate.h must declare fmmDefault (upstream PrintConfig.hpp:636)");
 
   // FMAP-02 / FM-01 (upstream anchor citation): the comment must cite the
-  // upstream PrintConfig.hpp:424-429 source-of-truth so a future reader knows
-  // the 4 values are sourced from upstream, not invented.
-  QVERIFY2(partPlateHeader.contains(QStringLiteral("PrintConfig.hpp:424-429")),
-           "FMAP-02/FM-01: PartPlate.h must cite the upstream PrintConfig.hpp:424-429 anchor");
+  // upstream PrintConfig.hpp:631-637 source-of-truth so a future reader knows
+  // the 5 values are sourced from upstream, not invented.
+  QVERIFY2(partPlateHeader.contains(QStringLiteral("PrintConfig.hpp:631-637")),
+           "FMAP-02/FM-01: PartPlate.h must cite the upstream PrintConfig.hpp:631-637 anchor");
 
   // FMAP-02 / FM-07 (fmmDefault anti-feature doc): the per-plate "inherit from
   // global" sentinel semantics must be documented so fmmDefault is NOT added as
-  // a 4th UI radio button.
+  // a UI radio button.
   QVERIFY2(partPlateHeader.contains(QStringLiteral("inherit from global")),
            "FMAP-02/FM-07: PartPlate.h must document fmmDefault as a per-plate 'inherit from global' sentinel");
 
@@ -6566,7 +6569,9 @@ void QmlUiAuditTests::filamentGroupPopupSurfacesThreeModesNotFour()
 
   // R-02 / FP-04 (enum range validation at the Q_INVOKABLE boundary): the int
   // overload must clamp out-of-range to fmmDefault. grep-assertable guard.
-  QVERIFY2(partPlateHeader.contains(QStringLiteral("if (mode < 0 || mode > 3) mode = static_cast<int>(FilamentMapMode::fmmDefault)")),
+  // Multi-nozzle batch A widened the enum to 5 values (fmmNozzleManual=3,
+  // fmmDefault=4), so the clamp bound moved 3 -> 4 with it.
+  QVERIFY2(partPlateHeader.contains(QStringLiteral("if (mode < 0 || mode > 4) mode = static_cast<int>(FilamentMapMode::fmmDefault)")),
            "R-02/FP-04: PartPlate::setFilamentMapMode(int) must clamp out-of-range to fmmDefault (the Q_INVOKABLE boundary guard)");
 }
 

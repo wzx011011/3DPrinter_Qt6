@@ -208,6 +208,228 @@ int EditorViewModel::plateFilamentMapMode(int plateIndex) const
                          : int(OWzx::FilamentMapMode::fmmAutoForFlush);
 }
 
+// ── Multi-nozzle batch A: per-plate nozzle/volume filament maps ────────────
+
+namespace
+{
+// Undo carrier for one plate's per-filament nozzle/volume map snapshot. The
+// apply lambda restores both lists verbatim through the ProjectService
+// setters (the storage is the plate's DynamicPrintConfig, so the restore is
+// exact); mirrors the FilamentSlotCommand first-redo pattern
+// (EditorObjectActions.cpp:1358).
+class PlateFilamentMapCommand final : public QUndoCommand
+{
+ public:
+  PlateFilamentMapCommand(const QString &text, std::function<void(bool)> apply)
+      : QUndoCommand(text), m_apply(std::move(apply))
+  {
+  }
+  void undo() override { m_apply(false); }
+  void redo() override
+  {
+    if (m_firstRedo)
+      m_firstRedo = false;
+    else
+      m_apply(true);
+  }
+
+ private:
+  std::function<void(bool)> m_apply;
+  bool m_firstRedo = true;
+};
+}  // namespace
+
+bool EditorViewModel::setPlateFilamentNozzleMap(int plateIndex, const QList<int> &maps)
+{
+  if (!projectService_)
+    return false;
+  const QList<int> before = projectService_->plateFilamentNozzleMap(plateIndex);
+  const QList<int> after = maps;
+  if (!projectService_->setPlateFilamentNozzleMap(plateIndex, after))
+    return false;
+  if (m_undoManager)
+  {
+    const QPointer<ProjectService> project(projectService_);
+    m_undoManager->push(new PlateFilamentMapCommand(
+        QObject::tr("修改喷头映射"),
+        [project, plateIndex, before, after](bool forward) {
+          if (!project)
+            return;
+          project->setPlateFilamentNozzleMap(plateIndex, forward ? after : before);
+        }));
+  }
+  invalidateSliceResultsForPlate(plateIndex);
+  emit stateChanged();
+  return true;
+}
+
+bool EditorViewModel::setPlateFilamentVolumeMap(int plateIndex, const QList<int> &maps)
+{
+  if (!projectService_)
+    return false;
+  const QList<int> before = projectService_->plateFilamentVolumeMap(plateIndex);
+  const QList<int> after = maps;
+  if (!projectService_->setPlateFilamentVolumeMap(plateIndex, after))
+    return false;
+  if (m_undoManager)
+  {
+    const QPointer<ProjectService> project(projectService_);
+    m_undoManager->push(new PlateFilamentMapCommand(
+        QObject::tr("修改喷头流量类型映射"),
+        [project, plateIndex, before, after](bool forward) {
+          if (!project)
+            return;
+          project->setPlateFilamentVolumeMap(plateIndex, forward ? after : before);
+        }));
+  }
+  invalidateSliceResultsForPlate(plateIndex);
+  emit stateChanged();
+  return true;
+}
+
+QList<int> EditorViewModel::plateFilamentNozzleMap(int plateIndex) const
+{
+  return projectService_ ? projectService_->plateFilamentNozzleMap(plateIndex)
+                         : QList<int>();
+}
+
+QList<int> EditorViewModel::plateFilamentVolumeMap(int plateIndex) const
+{
+  return projectService_ ? projectService_->plateFilamentVolumeMap(plateIndex)
+                         : QList<int>();
+}
+
+QVariantList EditorViewModel::multiNozzleExtruderCapabilities() const
+{
+  QVariantList out;
+  if (!configViewModel_)
+    return out;
+  const OWzx::MultiNozzleProfile profile = multiNozzleProfileFromConfig();
+  out.reserve(int(profile.extruders.size()));
+  for (const OWzx::NozzleCapability &cap : profile.extruders)
+  {
+    QVariantMap entry;
+    entry.insert(QStringLiteral("extruderId"), cap.extruderId);
+    entry.insert(QStringLiteral("diameter"), cap.diameter);
+    entry.insert(QStringLiteral("volumeType"), cap.volumeType);
+    entry.insert(QStringLiteral("maxNozzleCount"), cap.maxNozzleCount);
+    entry.insert(QStringLiteral("printableHeight"), cap.printableHeight);
+    entry.insert(QStringLiteral("hasPrintableArea"), cap.hasPrintableArea);
+    out.append(entry);
+  }
+  return out;
+}
+
+bool EditorViewModel::multiNozzleProfileActive() const
+{
+  if (!configViewModel_)
+    return false;
+  return OWzx::MultiNozzleService::isMultiNozzle(multiNozzleProfileFromConfig());
+}
+
+OWzx::MultiNozzleProfile EditorViewModel::multiNozzleProfileFromConfig() const
+{
+  // Resolve the printer capabilities through the same full-config resolution
+  // SliceService uses (SliceConfigBuilder::makeResolvedPlateConfig with no
+  // plate override = the merged preset resolution), then read the nozzle
+  // inventory from it. An unresolvable config degrades to the single-Standard
+  // default profile (multiNozzle=false).
+  if (!configViewModel_)
+    return {};
+  try
+  {
+    const Slic3r::DynamicPrintConfig resolved =
+        OWzx::SliceConfigBuilder::makeResolvedPlateConfig(
+            configViewModel_->mergedConfigValues(), nullptr);
+    return OWzx::MultiNozzleService::profileFromConfig(resolved);
+  }
+  catch (...)
+  {
+    return {};
+  }
+}
+
+bool EditorViewModel::autoAssignPlateFilaments(int plateIndex)
+{
+  if (!projectService_ || !configViewModel_)
+    return false;
+  const OWzx::MultiNozzleProfile profile = multiNozzleProfileFromConfig();
+  const int filamentCount = configViewModel_->filamentSlotCount();
+  if (filamentCount <= 0)
+    return false;
+
+  const std::vector<OWzx::FilamentRequirement> requirements =
+      projectService_->filamentRequirementsForPlate(plateIndex);
+  const std::vector<int> extruderMap =
+      OWzx::MultiNozzleService::autoAssignExtruderMap(profile, requirements,
+                                                      filamentCount);
+  if (extruderMap.empty())
+  {
+    statusText_ = tr("自动分配失败：部分耗材没有任何喷头可达");
+    emit stateChanged();
+    return false;
+  }
+  const std::vector<int> volumeMap =
+      OWzx::MultiNozzleService::autoAssignVolumeMap(profile, extruderMap);
+  const std::vector<int> nozzleMap =
+      OWzx::MultiNozzleService::autoAssignNozzleMap(profile, extruderMap, volumeMap);
+
+  // One undoable step for the three maps (before-lists restore verbatim).
+  const QList<int> beforeMaps = projectService_->plateFilamentMaps(plateIndex);
+  const QList<int> beforeNozzle = projectService_->plateFilamentNozzleMap(plateIndex);
+  const QList<int> beforeVolume = projectService_->plateFilamentVolumeMap(plateIndex);
+  const QList<int> afterMaps(extruderMap.cbegin(), extruderMap.cend());
+  const QList<int> afterNozzle(nozzleMap.cbegin(), nozzleMap.cend());
+  const QList<int> afterVolume(volumeMap.cbegin(), volumeMap.cend());
+
+  // Keep the plate's current mode; only the three maps change (upstream
+  // write-back semantics: the grouping engine rewrites the maps, the mode
+  // stays the user's choice).
+  const int currentMode = projectService_->plateFilamentMapMode(plateIndex);
+  bool ok = projectService_->setPlateFilamentMap(plateIndex, currentMode, afterMaps);
+  ok = projectService_->setPlateFilamentNozzleMap(plateIndex, afterNozzle) && ok;
+  ok = projectService_->setPlateFilamentVolumeMap(plateIndex, afterVolume) && ok;
+  if (!ok)
+    return false;
+  if (m_undoManager)
+  {
+    const QPointer<ProjectService> project(projectService_);
+    m_undoManager->push(new PlateFilamentMapCommand(
+        tr("自动分配喷头"),
+        [project, plateIndex, currentMode, beforeMaps, beforeNozzle, beforeVolume,
+         afterMaps, afterNozzle, afterVolume](bool forward) {
+          if (!project)
+            return;
+          project->setPlateFilamentMap(plateIndex, currentMode,
+                                       forward ? afterMaps : beforeMaps);
+          project->setPlateFilamentNozzleMap(plateIndex,
+                                             forward ? afterNozzle : beforeNozzle);
+          project->setPlateFilamentVolumeMap(plateIndex,
+                                             forward ? afterVolume : beforeVolume);
+        }));
+  }
+  statusText_ = tr("已按喷头能力自动分配耗材映射");
+  invalidateSliceResultsForPlate(plateIndex);
+  emit stateChanged();
+  return true;
+}
+
+QStringList EditorViewModel::validatePlateFilamentAssignment(int plateIndex) const
+{
+  if (!projectService_ || !configViewModel_)
+    return {};
+  const OWzx::MultiNozzleProfile profile = multiNozzleProfileFromConfig();
+  const QList<int> extruderMap = projectService_->plateFilamentMaps(plateIndex);
+  const QList<int> nozzleMap = projectService_->plateFilamentNozzleMap(plateIndex);
+  const QList<int> volumeMap = projectService_->plateFilamentVolumeMap(plateIndex);
+  return OWzx::MultiNozzleService::validateAssignment(
+      profile,
+      std::vector<int>(extruderMap.cbegin(), extruderMap.cend()),
+      std::vector<int>(nozzleMap.cbegin(), nozzleMap.cend()),
+      std::vector<int>(volumeMap.cbegin(), volumeMap.cend()),
+      projectService_->filamentRequirementsForPlate(plateIndex));
+}
+
 // ── U02 (FGATE): FilamentGroupPopup behavior cluster ────────────────────────
 
 int EditorViewModel::resolvedFilamentMapMode() const
@@ -226,8 +448,11 @@ int EditorViewModel::resolvedFilamentMapMode() const
         .value(QStringLiteral("filament_map_mode"));
     bool ok = false;
     const int globalMode = global.toInt(&ok);
+    // Any CONCRETE global mode resolves (upstream returns the global value
+    // verbatim); fmmDefault(4) is the inherit sentinel and must not leak,
+    // so the bound is fmmNozzleManual(3).
     if (ok && globalMode >= int(OWzx::FilamentMapMode::fmmAutoForFlush)
-            && globalMode <= int(OWzx::FilamentMapMode::fmmManual))
+            && globalMode <= int(OWzx::FilamentMapMode::fmmNozzleManual))
       return globalMode;
   }
   return int(OWzx::FilamentMapMode::fmmAutoForFlush);
@@ -1628,6 +1853,22 @@ void EditorViewModel::requestSlice()
   // Inject merged preset config into SliceService before slicing
   // (对齐上游 PresetBundle::full_fff_config → BackgroundSlicingProcess)
   pushSliceConfigToService();
+
+  // Multi-nozzle batch A: pre-slice mixed-nozzle constraint validation (task
+  // 2). A violated reachability/nozzle-compatibility constraint is a WARNING,
+  // not a gate: the slice still runs (the engine's own unprintable-filament
+  // handling decides hard failures), but the user sees why the result may be
+  // limited, mirroring the upstream construct_extruder_unprintable_error
+  // warning surface.
+  if (configViewModel_ && multiNozzleProfileActive())
+  {
+    const QStringList warnings = validatePlateFilamentAssignment(projectService_->currentPlateIndex());
+    if (!warnings.isEmpty())
+    {
+      statusText_ = tr("混合喷头约束警告：%1").arg(warnings.join(QStringLiteral("; ")));
+      emit stateChanged();
+    }
+  }
 
   m_sliceResultPlateIndex = -1;
   // Phase 239 (ENGN-02): a fresh model slice is not a previous-G-code reuse.

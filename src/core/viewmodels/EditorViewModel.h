@@ -49,6 +49,7 @@ class QTimer;
 namespace OWzx {
 struct ArrangeJob;
 struct ArrangeOutcome;
+struct MultiNozzleProfile;
 class MeasureEngine;
 class SceneRaycaster;  // Phase 115 (MEASURE-04): two-stage pick stage-2.
 class PaintEngine;     // Phase 120 (PAINT-01): per-volume TriangleSelector owner.
@@ -1814,6 +1815,34 @@ public:
   // auto-recommended preview.
   Q_INVOKABLE bool setPlateFilamentMapMode(int plateIndex, int mode);
   Q_INVOKABLE int plateFilamentMapMode(int plateIndex) const;
+  // ── Multi-nozzle batch A: per-plate nozzle/volume filament maps ──
+  // Viewmodel boundary over ProjectService::setPlateFilament{Nozzle,Volume}Map
+  // (upstream PartPlate.hpp:364-370). Both setters push an undo snapshot
+  // (before-lists restore verbatim) and invalidate the plate's slice result,
+  // mirroring the setPlateFilamentMapMode plumbing.
+  Q_INVOKABLE bool setPlateFilamentNozzleMap(int plateIndex, const QList<int> &maps);
+  Q_INVOKABLE bool setPlateFilamentVolumeMap(int plateIndex, const QList<int> &maps);
+  Q_INVOKABLE QList<int> plateFilamentNozzleMap(int plateIndex) const;
+  Q_INVOKABLE QList<int> plateFilamentVolumeMap(int plateIndex) const;
+  /// Per-extruder nozzle capability metadata for QML (task 2): a list of maps
+  /// {extruderId, diameter, volumeType, maxNozzleCount, printableHeight,
+  /// hasPrintableArea} resolved from the merged printer preset. Empty when no
+  /// config viewmodel is attached.
+  Q_INVOKABLE QVariantList multiNozzleExtruderCapabilities() const;
+  /// True when the resolved printer profile is multi-nozzle / mixed-nozzle
+  /// (upstream should_pop_up semantics widened past nozzle-count: >1 extruder,
+  /// a nozzle cluster, distinct diameters, distinct volume types or Hybrid).
+  Q_INVOKABLE bool multiNozzleProfileActive() const;
+  /// Auto-assignment entry: computes the plate's per-filament extruder map
+  /// from per-object reachability (height/area/nozzle compatibility) and
+  /// writes filament_maps + filament_nozzle_map + filament_volume_map onto
+  /// the plate as one undoable step. Returns false when no attached config
+  /// makes the printer capabilities resolvable or the assignment is
+  /// infeasible (caller surfaces validatePlateFilamentAssignment warnings).
+  Q_INVOKABLE bool autoAssignPlateFilaments(int plateIndex);
+  /// Mixed-nozzle constraint validation for the plate's current assignment
+  /// (upstream pre-slice validation dialect). Empty list = printable.
+  Q_INVOKABLE QStringList validatePlateFilamentAssignment(int plateIndex) const;
   // ── U02 (FGATE): FilamentGroupPopup behavior cluster ──
   /// PartPlate::get_real_filament_map_mode (PartPlate.cpp:337-349): a concrete
   /// per-plate mode returns as-is; the per-plate inherit sentinel (value 3)
@@ -2948,6 +2977,11 @@ private:
   SliceService *sliceService_ = nullptr;
   ConfigViewModel *configViewModel_ = nullptr;
   UndoRedoManager *m_undoManager = nullptr;
+  // Multi-nozzle batch A: the resolved printer profile snapshot behind
+  // multiNozzleExtruderCapabilities / multiNozzleProfileActive /
+  // autoAssignPlateFilaments (full-config resolution of the merged preset
+  // through SliceConfigBuilder, then MultiNozzleService::profileFromConfig).
+  OWzx::MultiNozzleProfile multiNozzleProfileFromConfig() const;
   // Primitive-size dialog + clone preferences (upstream app_config);
   // optional so plain test/service builds use the built-in defaults.
   AppSettingsService *m_appSettings = nullptr;

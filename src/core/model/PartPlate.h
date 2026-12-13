@@ -75,29 +75,35 @@ enum class LayerSeqChoice : int {
   Custom = 1
 };
 
-/// Filament-map mode (v4.5 Phase 107 FMAP-02 -- widened 2-value -> 4-value).
-/// Source truth: third_party/OrcaSlicer/src/libslic3r/PrintConfig.hpp:424-429
-///   enum FilamentMapMode { fmmAutoForFlush, fmmAutoForMatch, fmmManual, fmmDefault };
-/// Names + numeric values MUST match upstream exactly (PrintConfig.cpp:579-584
-/// serializes the first three as the strings "Auto For Flush" / "Auto For Match"
-/// / "Manual"; there is NO "Default" string -- see fmmDefault below).
+/// Filament-map mode (v4.5 Phase 107 FMAP-02 -- widened 2-value -> 5-value).
+/// Source truth: third_party/OrcaSlicer/src/libslic3r/PrintConfig.hpp:631-637
+///   enum FilamentMapMode { fmmAutoForFlush, fmmAutoForMatch, fmmManual,
+///                          fmmNozzleManual, fmmDefault };
+/// Names + numeric values MUST match upstream exactly (PrintConfig.cpp
+/// serializes the four concrete modes as the strings "Auto For Flush" /
+/// "Auto For Match" / "Manual" / "Nozzle Manual"; there is NO "Default"
+/// string -- see fmmDefault below).
 ///
-/// FM-07 / fmmDefault semantics (FEATURES.md WS1): fmmDefault=3 is a per-plate
+/// FM-07 / fmmDefault semantics (FEATURES.md WS1): fmmDefault=4 is a per-plate
 /// "inherit from global" sentinel resolved at read/apply time by upstream
 /// PartPlate::get_real_filament_map_mode (PartPlate.cpp:317-328):
 ///   if (mode != fmmDefault) return mode;        // plate override wins
 ///   return global_config.filament_map_mode;     // else fall back to global
-/// The Qt6 layer stores fmmDefault as-is; the UI does NOT expose it as a 4th
+/// The Qt6 layer stores fmmDefault as-is; the UI does NOT expose it as a 5th
 /// radio button (anti-feature per FEATURES.md -- upstream FilamentGroupPopup
-/// mode_list is {fmmAutoForFlush, fmmAutoForMatch, fmmManual} only). The
-/// resolution to a concrete mode belongs to a future Phase 108+ readback layer;
-/// persistence resolves fmmDefault before writing (see ProjectService write
-/// site) so the on-disk value is always one of the three concrete modes.
+/// mode_list is {fmmAutoForFlush, fmmAutoForMatch, fmmManual} only).
+/// fmmNozzleManual (3, upstream PrintConfig.hpp:637) is the fully-manual
+/// filament->physical-nozzle mapping mode: the plate's filament_nozzle_map is
+/// then a user input (multi-nozzle batch A) instead of an engine write-back.
+/// The resolution of fmmDefault to a concrete mode belongs to the readback
+/// layer; persistence resolves fmmDefault before writing (see ProjectService
+/// write site) so the on-disk value is always one of the four concrete modes.
 enum class FilamentMapMode : int {
   fmmAutoForFlush = 0,  // "Filament-Saving Mode" -- minimize flush volume.
   fmmAutoForMatch = 1,  // "Convenience Mode" -- match AMS-loaded filaments.
   fmmManual       = 2,  // "Custom Mode" -- use the explicit filament_maps array.
-  fmmDefault      = 3   // per-plate "inherit from global" sentinel (not a UI radio).
+  fmmNozzleManual = 3,  // manual filament->physical-nozzle map (filament_nozzle_map).
+  fmmDefault      = 4   // per-plate "inherit from global" sentinel (not a UI radio).
 };
 
 /// Phase 111 (FMAP-04 / Phase 107 REVIEW R-01): the FM-03 read-side migration
@@ -411,13 +417,62 @@ class PartPlate {
   // QML/Q_INVOKABLE caller passing an out-of-range mode (e.g. mode=5) would
   // otherwise silently store an invalid enum, masked by the writer-side
   // default: case. Clamp out-of-range to fmmDefault (the safe per-plate
-  // "inherit from global" sentinel) so the on-disk value stays one of the 3
-  // concrete modes after the write-site resolution. The [0,3] bounds cover
-  // all 4 enum values (fmmAutoForFlush..fmmDefault). grep-assertable guard.
+  // "inherit from global" sentinel) so the on-disk value stays one of the 4
+  // concrete modes after the write-site resolution. The [0,4] bounds cover
+  // all 5 enum values (fmmAutoForFlush..fmmDefault). grep-assertable guard.
   void setFilamentMapMode(int mode) {
-    if (mode < 0 || mode > 3) mode = static_cast<int>(FilamentMapMode::fmmDefault);
+    if (mode < 0 || mode > 4) mode = static_cast<int>(FilamentMapMode::fmmDefault);
     m_filament_map_mode = FilamentMapMode(mode);
   }
+
+  // ── Per-filament nozzle/volume maps (multi-nozzle batch A) ─────────────
+  // Source truth: upstream PartPlate.hpp:364-370 + PartPlate.cpp:5861-5896.
+  // Unlike the legacy m_filament_maps member above, BOTH maps are stored in
+  // m_config under the upstream DynamicPrintConfig keys ("filament_nozzle_map"
+  // / "filament_volume_map") so slicing (Print::apply ->
+  // update_values_to_printer_extruders*) and persistence (PlateData::config)
+  // read the exact upstream storage. Empty vector = "not set" (upstream
+  // returns {} when the key is absent).
+  //
+  // Per-filament nozzle-group choice (0-based filament AND nozzle ids,
+  // upstream PartPlate.hpp:368 comment). In fmmNozzleManual mode this is a
+  // user input; in the auto modes it is the engine's grouping write-back.
+  std::vector<int> filamentNozzleMap() const;
+  void setFilamentNozzleMap(const std::vector<int>& maps);
+  void clearFilamentNozzleMap();
+
+  // Per-filament nozzle-volume choice (NozzleVolumeType values, 0-based
+  // filament ids, upstream PartPlate.hpp:364 comment).
+  std::vector<int> filamentVolumeMap() const;
+  void setFilamentVolumeMap(const std::vector<int>& maps);
+  void clearFilamentVolumeMap();
+
+  // Upstream PartPlate::get_real_filament_volume_maps (PartPlate.cpp:397-408):
+  // the plate's own volume map when set, else the global config's
+  // "filament_volume_map". `useGlobalParam` (optional) reports which side won,
+  // exactly like the upstream out-param.
+  std::vector<int> realFilamentVolumeMap(
+      const Slic3r::DynamicConfig& globalConfig, bool* useGlobalParam = nullptr) const;
+
+  // Upstream PartPlate::set_filament_count (PartPlate.cpp:5917-5931): pad or
+  // shrink every stored per-filament map to `filamentCount` entries. Fill
+  // values mirror upstream exactly: filament_map -> 1, filament_nozzle_map ->
+  // 0, filament_volume_map -> NozzleVolumeType::nvtStandard. Only keys that
+  // exist are resized (upstream guards every map with m_config.has(key)).
+  void resizeFilamentMaps(int filamentCount);
+
+  // Upstream PartPlate::on_filament_deleted (PartPlate.cpp:5970-5992): erase
+  // the entry at `filamentId` (0-based) from every stored per-filament map,
+  // guarding against out-of-range ids (the upstream macOS out-of-bounds
+  // memmove crash guard, PartPlate.cpp:5980-5982).
+  void eraseFilamentSlot(int filamentId);
+
+  // Upstream PartPlate::on_filament_added (PartPlate.cpp:5936-5961): append a
+  // new slot to every stored per-filament map. `newVolumeType` is the volume
+  // the new filament starts with (upstream seeds it from the first extruder's
+  // nozzle_volume_type and never stores the Hybrid marker — a Hybrid extruder's
+  // filaments still print with a concrete flow, defaulting to Standard).
+  void appendFilamentSlot(int newVolumeType = static_cast<int>(Slic3r::NozzleVolumeType::nvtStandard));
 
   int firstLayerSeqChoice() const { return m_first_layer_seq_choice; }
   void setFirstLayerSeqChoice(int choice) { m_first_layer_seq_choice = choice; }
@@ -500,9 +555,10 @@ class PartPlate {
   // (m_filament_maps, m_filament_map_mode).
   // filament_maps[i] = the extruder index that filament i maps to (1-based,
   // matching upstream PlateData::filament_maps at bbs_3mf.hpp:98).
-  // filament_map_mode: widened 2-value -> upstream 4-value FilamentMapMode
-  // (fmmAutoForFlush=0 / fmmAutoForMatch=1 / fmmManual=2 / fmmDefault=3). The
-  // default is fmmAutoForFlush (matches upstream PrintConfig.cpp:2509 default).
+  // filament_map_mode: widened 2-value -> upstream 5-value FilamentMapMode
+  // (fmmAutoForFlush=0 / fmmAutoForMatch=1 / fmmManual=2 / fmmNozzleManual=3 /
+  // fmmDefault=4). The default is fmmAutoForFlush (matches the upstream
+  // PrintConfig default).
   std::vector<int> m_filament_maps;
   FilamentMapMode m_filament_map_mode = FilamentMapMode::fmmAutoForFlush;
   int m_first_layer_seq_choice = 0;    // LayerSeqChoice

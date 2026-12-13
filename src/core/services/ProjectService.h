@@ -16,6 +16,7 @@
 #include "core/model/PartPlateList.h"
 #include "core/services/project/ArrangeJob.h"
 #include "core/services/UndoCommands.h"
+#include "core/services/MultiNozzleService.h"  // FilamentRequirement (multi-nozzle batch A)
 #include "core/rendering/MeshBufferPool.h"
 
 class MultipartPrompt;
@@ -192,6 +193,12 @@ public:
   /// scoped (3DScene.cpp:1472 curr_plate build volume, GLCanvas3D.cpp:3797),
   /// and slice-all validates plate by plate, so slice readiness is per-plate.
   QStringList extruderLimitedObjectNamesForPlate(int plateIndex) const;
+  /// Multi-nozzle batch A: per-filament reachability constraints gathered
+  /// from the instances on `plateIndex` (task-2 assignment input). Each entry
+  /// carries the tallest world height an object/volume assigned to that
+  /// filament reaches plus its bed-local footprint; filaments with no
+  /// contributing geometry get no entry (unconstrained).
+  std::vector<OWzx::FilamentRequirement> filamentRequirementsForPlate(int plateIndex) const;
   /// Synced global filament map + mode + BBL flag (SliceConfigBuilder's
   /// filament_map is the slicing truth; pin bed_exclusion_extruder_for_filament
   /// resolves a 1-based filament id to a physical extruder through it).
@@ -395,10 +402,11 @@ public:
   void setAllSliceResultsValid(bool valid);
 
   // v3.2 Phase 31 (FMAP-03, Manual mode) + v4.5 Phase 107 (FMAP-02): per-plate
-  // filament->extruder mapping. `mode` is the widened 4-value FilamentMapMode
+  // filament->extruder mapping. `mode` is the widened 5-value FilamentMapMode
   // (OWzx::FilamentMapMode): fmmAutoForFlush=0, fmmAutoForMatch=1, fmmManual=2,
-  // fmmDefault=3 (per-plate "inherit from global" sentinel; the UI does NOT
-  // expose fmmDefault as a 4th radio button -- anti-feature per FEATURES.md).
+  // fmmNozzleManual=3, fmmDefault=4 (per-plate "inherit from global" sentinel;
+  // the UI does NOT expose fmmDefault as a radio button -- anti-feature per
+  // FEATURES.md).
   // maps[i] = the extruder index that filament i maps to (1-based, matching
   // upstream PlateData::filament_maps at bbs_3mf.hpp:98).
   Q_INVOKABLE bool setPlateFilamentMap(int plateIndex, int mode, const QList<int>& maps);
@@ -408,10 +416,21 @@ public:
   // thin variant reuses the existing plate-write plumbing (reads the current
   // maps then delegates to setPlateFilamentMap). PartPlate::setFilamentMapMode
   // (Phase 110 R-02 / FP-04) clamps out-of-range ints at the Q_INVOKABLE
-  // boundary, so a QML caller passing mode=5 cannot store an invalid enum.
+  // boundary, so a QML caller passing mode=9 cannot store an invalid enum.
   Q_INVOKABLE bool setPlateFilamentMapMode(int plateIndex, int mode);
   Q_INVOKABLE int plateFilamentMapMode(int plateIndex) const;
   Q_INVOKABLE QList<int> plateFilamentMaps(int plateIndex) const;
+  // Multi-nozzle batch A: per-plate per-filament nozzle-group / nozzle-volume
+  // maps (upstream PartPlate.hpp:364-370; storage = the plate's
+  // DynamicPrintConfig keys "filament_nozzle_map" / "filament_volume_map").
+  // The setters mirror setPlateFilamentMap's plumbing: write the plate field,
+  // mirror into the plate config (the storage IS the config for these two
+  // maps), emit projectChanged for dirty tracking. Empty lists clear the key
+  // (upstream clear_filament_nozzle_map / clear_filament_volume_map).
+  Q_INVOKABLE bool setPlateFilamentNozzleMap(int plateIndex, const QList<int>& maps);
+  Q_INVOKABLE bool setPlateFilamentVolumeMap(int plateIndex, const QList<int>& maps);
+  Q_INVOKABLE QList<int> plateFilamentNozzleMap(int plateIndex) const;
+  Q_INVOKABLE QList<int> plateFilamentVolumeMap(int plateIndex) const;
   /// Filament colours for the current print config (对齐上游
   /// Plater::get_extruders_colors / filament_colour coStrings option).
   /// Returns the configured filament colour hex strings (e.g. "#F2754E");
@@ -1685,6 +1704,10 @@ private:
   // v3.2 Phase 31 (FMAP-02): per-plate filament maps + mode extracted from 3MF
   // PlateData during load; applied to PartPlate in the rebuild.
   QList<QList<int>> pendingPlateFilamentMaps_;
+  // Multi-nozzle batch A: per-plate nozzle/volume map restore (see
+  // ProjectServiceInternal.h OwzxPlateFilamentState for the channels).
+  QList<QList<int>> pendingPlateFilamentNozzleMaps_;
+  QList<QList<int>> pendingPlateFilamentVolumeMaps_;
   QList<int> pendingPlateFilamentMapMode_;
   // v3.2 Phase 30 (THUMB-02): per-plate thumbnails extracted from 3MF
   // PlateData::plate_thumbnail during load; applied to PartPlate in the rebuild.

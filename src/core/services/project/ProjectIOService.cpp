@@ -450,6 +450,8 @@ bool ProjectService::loadFile(const QString &filePath)
     QList<QImage> pendingThumbnails;
     QList<QList<int>> pendingFilamentMaps;
     QList<int> pendingFilamentMapMode;
+    QList<QList<int>> pendingFilamentNozzleMaps;
+    QList<QList<int>> pendingFilamentVolumeMaps;
     QVariantList embeddedPayload;  // G-13: filled in the plate-data block below
     QVariantMap selectionPayload;  // C6: project preset selection + slot colours
 
@@ -735,6 +737,26 @@ bool ProjectService::loadFile(const QString &filePath)
               pendingFilamentMaps.append(fmap);
               pendingFilamentMapMode.append(fmapMode);
 
+              // Multi-nozzle batch A: per-plate nozzle/volume map restore
+              // (engine channel = the upstream "filament_volume_maps" attr,
+              // Hybrid-clamped; nozzle map = Qt6 sidecar only). Sidecar wins
+              // when present. Mirrors the loadProject read block.
+              QList<int> fNozzleMap;
+              QList<int> fVolumeMap;
+              if (plate) {
+                if (auto *opt = plate->config.option<Slic3r::ConfigOptionInts>("filament_volume_map"))
+                  for (int m : opt->values) fVolumeMap.append(m);
+              }
+              if (persistedFilamentStates.contains(plateIdx)) {
+                const OwzxPlateFilamentState state = persistedFilamentStates.value(plateIdx);
+                if (!state.nozzleMap.isEmpty())
+                  fNozzleMap = state.nozzleMap;
+                if (!state.volumeMap.isEmpty())
+                  fVolumeMap = state.volumeMap;
+              }
+              pendingFilamentNozzleMaps.append(fNozzleMap);
+              pendingFilamentVolumeMaps.append(fVolumeMap);
+
               // Phase 97 fix (THUMBRT-01): restore the persisted per-plate
               // thumbnail so it survives save->reload. The normal model-load
               // path (_BBS_3MF_Importer::_load_model_from_file) does NOT extract
@@ -868,7 +890,7 @@ bool ProjectService::loadFile(const QString &filePath)
       return;
     }
 
-    QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedPlateInstancePairs, loadedRealPlateData, loadedBedWidthMm, loadedBedDepthMm, embeddedPayload, selectionPayload, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode]() {
+    QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedPlateInstancePairs, loadedRealPlateData, loadedBedWidthMm, loadedBedDepthMm, embeddedPayload, selectionPayload, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps]() {
       if (!receiver)
       {
         delete loadedModel;
@@ -887,6 +909,8 @@ bool ProjectService::loadFile(const QString &filePath)
       receiver->pendingPlateThumbnails_ = pendingThumbnails;
       receiver->pendingPlateFilamentMaps_ = pendingFilamentMaps;
       receiver->pendingPlateFilamentMapMode_ = pendingFilamentMapMode;
+      receiver->pendingPlateFilamentNozzleMaps_ = pendingFilamentNozzleMaps;
+      receiver->pendingPlateFilamentVolumeMaps_ = pendingFilamentVolumeMaps;
       // G-13: hand the embedded presets to BackendContext via take() on
       // loadFinished (the same lambda emits loadFinished below).
       receiver->m_projectEmbeddedPresetsFromLoad = embeddedPayload;
@@ -1011,6 +1035,23 @@ bool ProjectService::loadFile(const QString &filePath)
             }
             if (pi < receiver->pendingPlateFilamentMapMode_.size())
               p->setFilamentMapMode(receiver->pendingPlateFilamentMapMode_[pi]);
+            // Multi-nozzle batch A: restore the per-filament nozzle/volume
+            // maps into the plate's DynamicPrintConfig (the storage). Mirrors
+            // the loadProject restore block.
+            if (pi < receiver->pendingPlateFilamentNozzleMaps_.size()) {
+              const QList<int> &nm = receiver->pendingPlateFilamentNozzleMaps_[pi];
+              if (nm.isEmpty())
+                p->clearFilamentNozzleMap();
+              else
+                p->setFilamentNozzleMap(std::vector<int>(nm.begin(), nm.end()));
+            }
+            if (pi < receiver->pendingPlateFilamentVolumeMaps_.size()) {
+              const QList<int> &vm = receiver->pendingPlateFilamentVolumeMaps_[pi];
+              if (vm.isEmpty())
+                p->clearFilamentVolumeMap();
+              else
+                p->setFilamentVolumeMap(std::vector<int>(vm.begin(), vm.end()));
+            }
             // NOTE: thumbnail restoration is applied AFTER arrangeObjects below.
             // The in-loop setThumbnail would be wiped by arrangeObjects ->
             // rebuildPlatesAfterArrangement (clearInstances + addInstance each

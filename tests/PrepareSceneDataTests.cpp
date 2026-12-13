@@ -309,6 +309,20 @@ void PrepareSceneDataTests::extruderAreaOutlinesAndHeightTintFollowPinGates()
   scene.setExtruderPrintableHeights(QVector<float>{100.0f});
   QVERIFY(!scene.printVolume().extruderHeightTint);
 
+  // Multi-nozzle batch A task contract: EQUAL per-extruder heights keep the
+  // flag at the inert value (the [minH, maxH] band is empty anyway, but the
+  // CameraBlock contract wants flag 0.0), and a REVERSED config order still
+  // shades the same band — the packed heights are ordered min->max so the
+  // shader's `height0 < worldY < height1` test covers [40, 100] regardless of
+  // which extruder is taller.
+  scene.setExtruderPrintableHeights(QVector<float>{250.0f, 250.0f});
+  QVERIFY(!scene.printVolume().extruderHeightTint);
+  scene.setExtruderPrintableHeights(QVector<float>{100.0f, 40.0f});
+  QVERIFY(scene.printVolume().extruderHeightTint);
+  QVERIFY(qFuzzyCompare(scene.printVolume().extruderHeights[0], 40.0f));
+  QVERIFY(qFuzzyCompare(scene.printVolume().extruderHeights[1], 100.0f));
+  scene.setExtruderPrintableHeights(QVector<float>{});
+
   // Malformed groups (<3 points) are skipped, valid ones still drawn.
   scene.setExtruderPrintableAreas(QVariantList{QVariantList{1.0, 2.0},
                                                QVariantList{0.0, 0.0, 10.0, 0.0, 10.0, 10.0}});

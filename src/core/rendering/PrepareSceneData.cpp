@@ -2846,14 +2846,24 @@ void PrepareSceneData::updatePrintVolume()
         : std::numeric_limits<float>::max();
   }
   // Pin gate (3DScene.cpp:1319): tint only for >1 per-extruder heights;
-  // single-extruder stays flag-0 (pixel-identical upstream path).
-  m_printVolume.extruderHeightTint = m_extruderPrintableHeights.size() > 1
-      && m_extruderPrintableHeights.at(0) > 0.0f
-      && m_extruderPrintableHeights.at(1) > 0.0f;
-  m_printVolume.extruderHeights[0] = m_extruderPrintableHeights.size() > 0
+  // single-extruder stays flag-0 (pixel-identical upstream path). Multi-nozzle
+  // batch A tightens the contract: the shader band test is
+  // `extruderHeight0 < worldY < extruderHeight1`, so the flag only lights up
+  // when the two heights actually DIFFER (an equal-height dual extruder keeps
+  // an empty band anyway, but the task contract — and any future consumer of
+  // the flag — expects 0.0), and the packed heights are ordered min->max so
+  // the darkened band is always [minH, maxH] "reachable only by the taller
+  // extruder" regardless of the config's extruder order.
+  const float h0 = m_extruderPrintableHeights.size() > 0
       ? m_extruderPrintableHeights.at(0) : 0.0f;
-  m_printVolume.extruderHeights[1] = m_extruderPrintableHeights.size() > 1
+  const float h1 = m_extruderPrintableHeights.size() > 1
       ? m_extruderPrintableHeights.at(1) : 0.0f;
+  const bool heightsDiffer =
+      h0 > 0.0f && h1 > 0.0f && std::abs(h1 - h0) > 1e-4f;
+  m_printVolume.extruderHeightTint = m_extruderPrintableHeights.size() > 1
+      && heightsDiffer;
+  m_printVolume.extruderHeights[0] = heightsDiffer ? std::min(h0, h1) : h0;
+  m_printVolume.extruderHeights[1] = heightsDiffer ? std::max(h0, h1) : h1;
 }
 
 // P15.3 (OUTOFBED): upstream GLVolumeCollection::check_outside_state

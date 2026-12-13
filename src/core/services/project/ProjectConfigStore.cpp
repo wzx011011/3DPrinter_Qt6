@@ -509,12 +509,15 @@ struct ProjectService::FilamentSlotRemap
     Slic3r::TriangleSelector::TriangleSplittingData after;
   };
   // Per-plate data following the removed slot (upstream
-  // PartPlate::on_filament_deleted, PartPlate.cpp:5930-5954, shrinks the
-  // filament map and remaps the layer sequences; OWzx carries filament_maps
-  // + first-layer order + other-layer entries, no nozzle/volume maps).
+  // PartPlate::on_filament_deleted, PartPlate.cpp:5970-5992, shrinks the
+  // filament map, filament_nozzle_map and filament_volume_map together and
+  // remaps the layer sequences; OWzx carries filament_maps + the nozzle and
+  // volume maps + first-layer order + other-layer entries).
   struct PlateState {
     int plateIndex;
     std::vector<int> filamentMaps;
+    std::vector<int> filamentNozzleMap;
+    std::vector<int> filamentVolumeMap;
     std::vector<int> firstLayerSeqOrder;
     std::vector<OWzx::LayerSeqEntry> otherLayersSeqEntries;
   };
@@ -551,7 +554,8 @@ ProjectService::prepareFilamentSlotRemap(int removedSlot, int mergeTargetSlot) c
       const OWzx::PartPlate *p = m_plateList->plate(pi);
       if (!p)
         continue;
-      changes->plates.push_back({pi, p->filamentMaps(), p->firstLayerSeqOrder(),
+      changes->plates.push_back({pi, p->filamentMaps(), p->filamentNozzleMap(),
+                                 p->filamentVolumeMap(), p->firstLayerSeqOrder(),
                                  p->otherLayersSeqEntries()});
     }
   }
@@ -653,11 +657,24 @@ bool ProjectService::applyFilamentSlotRemap(const FilamentSlotRemap &remap, bool
       OWzx::PartPlate *p = m_plateList->plate(plateState.plateIndex);
       if (!p)
         continue;
-      // Upstream erases the map entry at the removed filament index.
+      // Upstream erases the map entry at the removed filament index
+      // (PartPlate::on_filament_deleted PartPlate.cpp:5970-5992) from ALL
+      // three per-filament maps together: filament_map, filament_nozzle_map
+      // and filament_volume_map. The nozzle/volume maps live inside the
+      // plate's DynamicPrintConfig (upstream storage), so erase via the
+      // captured copies + PartPlate setters keeps config and member in sync.
       auto maps = plateState.filamentMaps;
       if (remap.removedSlot >= 0 && remap.removedSlot < int(maps.size()))
         maps.erase(maps.begin() + remap.removedSlot);
       p->setFilamentMaps(std::move(maps));
+      auto nozzleMap = plateState.filamentNozzleMap;
+      if (remap.removedSlot >= 0 && remap.removedSlot < int(nozzleMap.size()))
+        nozzleMap.erase(nozzleMap.begin() + remap.removedSlot);
+      p->setFilamentNozzleMap(nozzleMap);
+      auto volumeMap = plateState.filamentVolumeMap;
+      if (remap.removedSlot >= 0 && remap.removedSlot < int(volumeMap.size()))
+        volumeMap.erase(volumeMap.begin() + remap.removedSlot);
+      p->setFilamentVolumeMap(std::move(volumeMap));
       auto firstOrder = plateState.firstLayerSeqOrder;
       remapOrder(firstOrder);
       p->setFirstLayerSeqOrder(std::move(firstOrder));
@@ -676,6 +693,8 @@ bool ProjectService::applyFilamentSlotRemap(const FilamentSlotRemap &remap, bool
       if (!p)
         continue;
       p->setFilamentMaps(plateState.filamentMaps);
+      p->setFilamentNozzleMap(plateState.filamentNozzleMap);
+      p->setFilamentVolumeMap(plateState.filamentVolumeMap);
       p->setFirstLayerSeqOrder(plateState.firstLayerSeqOrder);
       p->setOtherLayersSeqEntries(plateState.otherLayersSeqEntries);
       syncPlateConfig(p);
@@ -1296,3 +1315,97 @@ bool ProjectService::objectIsCut(int objectIndex) const
     return false;
   return model_->objects[size_t(objectIndex)]->is_cut();
 }
+
+namespace {
+
+// Cached stats-bbox corners (O(8)); avoids vertex iteration (same helper as
+// PlateLayoutService.cpp — the reachability scan walks cached mesh bounds
+// only, never raw vertices).
+Slic3r::BoundingBoxf3 transformedVolumeBoundingBox(const Slic3r::ModelVolume *vol,
+                                                   const Slic3r::Transform3d &trafo)
+{
+  const Slic3r::BoundingBoxf3 &bb = vol->mesh_for_extents().bounding_box();
+  Slic3r::BoundingBoxf3 out;
+  for (int i = 0; i < 8; ++i) {
+    const Slic3r::Vec3d c((i & 1) ? bb.max.x() : bb.min.x(), (i & 2) ? bb.max.y() : bb.min.y(), (i & 4) ? bb.max.z() : bb.min.z());
+    out.merge(trafo * c);
+  }
+  return out;
+}
+} // namespace
+
+std::vector<OWzx::FilamentRequirement> ProjectService::filamentRequirementsForPlate(
+    int plateIndex) const
+{
+  // Multi-nozzle batch A: per-filament reachability constraints (task 2).
+  // Walks the plate's member instances, reads each volume's extruder
+  // assignment (ModelVolume::get_extruders, 1-based) and merges the
+  // transformed volume bounds into the per-filament tallest-height +
+  // bed-local footprint requirements the assignment engine consumes. Objects
+  // without an explicit extruder assignment fold into slot 0 (the upstream
+  // "default filament" contribution — a single-filament object prints with
+  // filament 1 unless overridden).
+  std::vector<OWzx::FilamentRequirement> out;
+  if (!m_plateList || !model_ || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return out;
+  const OWzx::PartPlate *plate = m_plateList->plate(plateIndex);
+  if (!plate)
+    return out;
+  const Slic3r::Vec3d origin = m_plateList->computeOrigin(plateIndex, m_plateList->plateCols());
+  std::map<int, OWzx::FilamentRequirement> byFilament;
+  for (const auto &key : plate->objToInstanceSet())
+  {
+    const size_t oi = size_t(key.first);
+    if (oi >= model_->objects.size() || !model_->objects[oi])
+      continue;
+    const Slic3r::ModelObject *obj = model_->objects[oi];
+    if (key.second < 0 || size_t(key.second) >= obj->instances.size())
+      continue;
+    const Slic3r::ModelInstance *inst = obj->instances[size_t(key.second)];
+    if (!inst)
+      continue;
+    const Slic3r::Transform3d instMatrix = inst->get_transformation().get_matrix();
+    for (const Slic3r::ModelVolume *vol : obj->volumes)
+    {
+      if (!vol || !vol->is_model_part() || vol->is_modifier())
+        continue;
+      // 1-based filament ids carrying this volume (empty = default slot 0).
+      std::vector<int> filaments = vol->get_extruders();
+      if (filaments.empty())
+        filaments.push_back(1);
+      const Slic3r::BoundingBoxf3 world =
+          transformedVolumeBoundingBox(vol, instMatrix * vol->get_matrix());
+      for (int filament1 : filaments)
+      {
+        const int slot = std::max(1, filament1) - 1;
+        OWzx::FilamentRequirement &req = byFilament[slot];
+        req.filamentId = slot;
+        req.requiredHeight = std::max(req.requiredHeight, world.max.z());
+        const double minX = world.min.x() - origin.x();
+        const double minY = world.min.y() - origin.y();
+        const double maxX = world.max.x() - origin.x();
+        const double maxY = world.max.y() - origin.y();
+        if (!req.hasFootprint)
+        {
+          req.minX = minX;
+          req.minY = minY;
+          req.maxX = maxX;
+          req.maxY = maxY;
+          req.hasFootprint = true;
+        }
+        else
+        {
+          req.minX = std::min(req.minX, minX);
+          req.minY = std::min(req.minY, minY);
+          req.maxX = std::max(req.maxX, maxX);
+          req.maxY = std::max(req.maxY, maxY);
+        }
+      }
+    }
+  }
+  out.reserve(byFilament.size());
+  for (auto &kv : byFilament)
+    out.push_back(kv.second);
+  return out;
+}
+

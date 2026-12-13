@@ -888,6 +888,15 @@ void SliceService::startSlice(const QString &projectName)
       configInputs.plateFilamentMapMode = projectService_->plateFilamentMapMode(plateIdx);
       const QList<int> plateMaps = projectService_->plateFilamentMaps(plateIdx);
       configInputs.plateFilamentMaps.assign(plateMaps.begin(), plateMaps.end());
+      // Multi-nozzle batch A: carry the plate's per-filament nozzle/volume
+      // maps into the slice-config snapshot (SliceConfigBuilder sizes them to
+      // the slot count before Print::apply).
+      const QList<int> plateNozzleMap = projectService_->plateFilamentNozzleMap(plateIdx);
+      configInputs.plateFilamentNozzleMap.assign(plateNozzleMap.begin(),
+                                                 plateNozzleMap.end());
+      const QList<int> plateVolumeMap = projectService_->plateFilamentVolumeMap(plateIdx);
+      configInputs.plateFilamentVolumeMap.assign(plateVolumeMap.begin(),
+                                                 plateVolumeMap.end());
     }
   }
 
@@ -1698,6 +1707,14 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
       job.configInputs.plateFilamentMapMode = projectService_->plateFilamentMapMode(plateIndex);
       const QList<int> plateMaps = projectService_->plateFilamentMaps(plateIndex);
       job.configInputs.plateFilamentMaps.assign(plateMaps.begin(), plateMaps.end());
+      // Multi-nozzle batch A: per-filament nozzle/volume plate maps (see the
+      // single-plate capture site above for the sizing contract).
+      const QList<int> plateNozzleMap = projectService_->plateFilamentNozzleMap(plateIndex);
+      job.configInputs.plateFilamentNozzleMap.assign(plateNozzleMap.begin(),
+                                                     plateNozzleMap.end());
+      const QList<int> plateVolumeMap = projectService_->plateFilamentVolumeMap(plateIndex);
+      job.configInputs.plateFilamentVolumeMap.assign(plateVolumeMap.begin(),
+                                                     plateVolumeMap.end());
     }
 
     if (job.modelForSlice && !job.modelForSlice->objects.empty())

@@ -17,6 +17,10 @@
 #include <QTemporaryFile>
 #include <QTemporaryDir>
 #include <QtTest>
+
+#ifdef HAS_LIBSLIC3R
+#include <libslic3r/miniz_extension.hpp>  // multi-nozzle batch A: slice_info.config zip read
+#endif
 #include <cmath>
 #include <numeric>
 #include <cstring>
@@ -145,6 +149,11 @@ private slots:
   void test_slice_all_stores_outputs_for_printable_unlocked_plates_only();
   void test_export_all_plates_content_failure_and_cross_volume();
   void test_gcode_batch_export_service_failure_semantics();
+  // Multi-nozzle batch A: a real 2-extruder mixed-nozzle (0.4 + 0.6 mm)
+  // slice whose .gcode.3mf export carries the upstream per-nozzle
+  // Metadata/slice_info.config metadata (<filament group_id/nozzle_diameter/
+  // volume_type> + one <nozzle/> tag per active nozzle group).
+  void test_multiNozzleSliceExportsGcode3mfNozzleMetadata();
   // Phase 55-04 (GCODE-01/05): no-placeholder real-data path, reslice/export/
   // page-switch/slice-failed/slice-result-cleared/plate-switch-invalid
   // payload-survival and reset invariants.
@@ -3667,6 +3676,134 @@ void E2EWorkflowTests::incrementalSliceReuseAndScopedInvalidationAndMultiObjectL
 
   for (const QString &p : {p0Out1, p1Out1, p0Out2, p0Out3})
     if (!p.isEmpty()) QFile::remove(p);
+}
+
+void E2EWorkflowTests::test_multiNozzleSliceExportsGcode3mfNozzleMetadata()
+{
+  if (const QString envProblem = sliceEnvironmentProblem(); !envProblem.isEmpty()) {
+    noteEnvironmentSkip(QStringLiteral("test_multiNozzleSliceExportsGcode3mfNozzleMetadata"),
+                        envProblem);
+    QSKIP(qPrintable(QStringLiteral("E2E slicing prerequisites missing: %1").arg(envProblem)));
+  }
+
+  ProjectService project;
+  SliceService slice(&project);
+
+  // Two objects on the plate, one per extruder: the base fixture cube prints
+  // with filament 1, a second primitive cube (10 mm) is assigned filament 2,
+  // so BOTH nozzle groups are active in the grouping result.
+  QVERIFY(project.loadFile(kObjPath));
+  waitImportFinished(project);
+  QVERIFY(project.addPrimitiveToPlate(kPrimCube) >= 0);
+  QVERIFY(project.setVolumeExtruderId(1, 0, 2));
+  // Mixed-nozzle printer: distinct per-extruder nozzle diameters + per-slot
+  // filament values (upstream full_fff_config with two filament slots).
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220),
+                     QPointF(0, 220)});
+  QHash<QString, QVariant> cfg;
+  cfg.insert(QStringLiteral("printable_height"), 250.0);
+  cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4, 0.6});
+  cfg.insert(QStringLiteral("flush_volumes_matrix"),
+             QVariantList{0.0, 280.0, 280.0, 0.0});
+  slice.setMergedPresetConfig(cfg);
+  QHash<QString, QVariant> slot;
+  slot.insert(QStringLiteral("filament_diameter"), 1.75);
+  slot.insert(QStringLiteral("filament_type"), QStringLiteral("PLA"));
+  slot.insert(QStringLiteral("nozzle_temperature"), 220.0);
+  slice.setFilamentSlots(QStringList{QStringLiteral("Slot A"), QStringLiteral("Slot B")},
+                         QList<QHash<QString, QVariant>>{slot, slot},
+                         QStringList{QStringLiteral("#FF4000"), QStringLiteral("#40FF40")});
+  // The plate authors the filament -> extruder assignment the slice consumes
+  // (multi-nozzle batch A plumbing: SliceConfigBuilder propagates these into
+  // the exact upstream config keys).
+  QVERIFY(project.setPlateFilamentMap(0, int(OWzx::FilamentMapMode::fmmManual),
+                                      QList<int>{1, 2}));
+  QVERIFY(project.setPlateFilamentNozzleMap(0, QList<int>{0, 1}));
+  QVERIFY(project.setPlateFilamentVolumeMap(0, QList<int>{0, 0}));
+  QVERIFY(ensureModelOnBed(project));
+
+  // ── Real slice: the engine grouping result must be captured ──────────
+  QSignalSpy finished(&slice, &SliceService::sliceFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  slice.startSlice(QStringLiteral("multi_nozzle_export"));
+  QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0 || failed.count() > 0, 180000);
+  E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("multi-nozzle slice"), finished, failed);
+
+  const QString outputPath = slice.outputPath();
+  QVERIFY2(!outputPath.isEmpty() && QFileInfo::exists(outputPath),
+           qPrintable(QStringLiteral("slice output missing: %1").arg(outputPath)));
+
+  // Both filaments must be actually used (the export only lists used slots).
+  const QMap<int, OWzx::PlateSliceExportInfo> infoByPlate = slice.plateSliceInfos();
+  QVERIFY2(infoByPlate.contains(0) && infoByPlate[0].valid,
+           "the slice must capture the plate slice_info");
+  const OWzx::PlateSliceExportInfo &info = infoByPlate[0];
+  QCOMPARE(info.filaments.size(), 2);
+  QVERIFY2(info.nozzleGroupResult.has_value(),
+           "the engine must produce a layered nozzle grouping result for a "
+           "2-extruder slice");
+  QVERIFY2(!info.nozzles.isEmpty(),
+           "the capture must record the used nozzle list");
+  QStringList mapText;
+  for (int m : info.filamentMaps)
+    mapText << QString::number(m);
+  QVERIFY2(info.filamentMaps == (QVector<int>{1, 2}),
+           qPrintable(QStringLiteral("post-slice filament map must be [1,2], got [%1]")
+                          .arg(mapText.join(QStringLiteral(", ")))));
+
+  // ── Export the .gcode.3mf and inspect Metadata/slice_info.config ─────
+  const QString destPath = QDir::tempPath()
+      + QStringLiteral("/owzx_multi_nozzle_%1.gcode.3mf")
+            .arg(QCoreApplication::applicationPid());
+  project.setPlateSliceResultValid(0, true);
+  bool exported = false;
+  QString exportError;
+  try {
+    exported = project.exportGcode3mf(0, destPath, outputPath, infoByPlate);
+  } catch (const std::exception &e) {
+    exportError = QString::fromUtf8(e.what());
+  }
+  QVERIFY2(exported,
+           qPrintable(QStringLiteral("gcode.3mf export must succeed: %1")
+                          .arg(exportError)));
+
+  mz_zip_archive archive;
+  mz_zip_zero_struct(&archive);
+  QVERIFY2(Slic3r::open_zip_reader(&archive, QDir::toNativeSeparators(destPath).toStdString()),
+           "exported .gcode.3mf must be a readable zip archive");
+  const int sliceInfoIndex =
+      mz_zip_reader_locate_file(&archive, "Metadata/slice_info.config", nullptr, 0);
+  QVERIFY2(sliceInfoIndex >= 0, "archive must contain Metadata/slice_info.config");
+  mz_zip_archive_file_stat stat;
+  QVERIFY(mz_zip_reader_file_stat(&archive, static_cast<mz_uint>(sliceInfoIndex), &stat));
+  QByteArray xmlBytes(static_cast<int>(stat.m_uncomp_size), Qt::Uninitialized);
+  QVERIFY(mz_zip_reader_extract_to_mem(&archive, static_cast<mz_uint>(sliceInfoIndex),
+                                       xmlBytes.data(), xmlBytes.size(), 0));
+  Slic3r::close_zip_reader(&archive);
+  const QString xml = QString::fromUtf8(xmlBytes);
+
+  // Distinct per-nozzle metadata: both groups emit <nozzle/> tags with their
+  // own diameter (0.4 / 0.6 mm), and both <filament/> rows carry their group
+  // id + nozzle attributes.
+  QVERIFY2(xml.contains(QStringLiteral("nozzle_diameter=\"0.4\"")),
+           qPrintable(QStringLiteral("0.4 mm nozzle missing, xml tail: %1")
+                          .arg(xml.right(1200))));
+  QVERIFY2(xml.contains(QStringLiteral("nozzle_diameter=\"0.6\"")),
+           "0.6 mm nozzle missing");
+  QVERIFY2(xml.contains(QStringLiteral("group_id=\"0\"")), "filament 0 group missing");
+  QVERIFY2(xml.contains(QStringLiteral("group_id=\"1\"")), "filament 1 group missing");
+  QVERIFY2(xml.contains(
+               QStringLiteral("<nozzle id=\"0\" extruder_id=\"1\" nozzle_diameter=\"0.4\"")),
+           qPrintable(QStringLiteral("extruder 1 nozzle tag missing, xml tail: %1")
+                          .arg(xml.right(1200))));
+  QVERIFY2(xml.contains(
+               QStringLiteral("<nozzle id=\"1\" extruder_id=\"2\" nozzle_diameter=\"0.6\"")),
+           "extruder 2 nozzle tag missing");
+  QVERIFY2(xml.contains(QStringLiteral("volume_type=\"Standard\"")),
+           "nozzle volume types must be recorded");
+
+  QFile::remove(destPath);
+  QFile::remove(outputPath);
 }
 
 QTEST_MAIN(E2EWorkflowTests)

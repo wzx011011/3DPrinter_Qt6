@@ -117,4 +117,125 @@ FilamentMapMode migrateLegacyFilamentMapMode(int legacyRawInt) {
   return FilamentMapMode::fmmDefault;
 }
 
+// ── Per-filament nozzle/volume maps (multi-nozzle batch A) ─────────────────
+// Upstream truth: PartPlate.cpp:5861-5896 (get/set accessors, m_config
+// storage), :397-408 (get_real_filament_volume_maps), :5917-5931
+// (set_filament_count), :5936-5961 (on_filament_added), :5970-5992
+// (on_filament_deleted). Every helper below mirrors the upstream body it
+// cites; the upstream m_config.option<ConfigOptionInts>(key, true) pattern is
+// kept verbatim so the created option carries the def-registered coInts type.
+
+std::vector<int> PartPlate::filamentNozzleMap() const {
+  static const std::string kKey = "filament_nozzle_map";
+  if (m_config.has(kKey))
+    return m_config.option<Slic3r::ConfigOptionInts>(kKey)->values;
+  return {};
+}
+
+void PartPlate::setFilamentNozzleMap(const std::vector<int>& maps) {
+  m_config.option<Slic3r::ConfigOptionInts>("filament_nozzle_map", true)->values = maps;
+}
+
+void PartPlate::clearFilamentNozzleMap() {
+  if (m_config.has("filament_nozzle_map"))
+    m_config.erase("filament_nozzle_map");
+}
+
+std::vector<int> PartPlate::filamentVolumeMap() const {
+  static const std::string kKey = "filament_volume_map";
+  if (m_config.has(kKey))
+    return m_config.option<Slic3r::ConfigOptionInts>(kKey)->values;
+  return {};
+}
+
+void PartPlate::setFilamentVolumeMap(const std::vector<int>& maps) {
+  m_config.option<Slic3r::ConfigOptionInts>("filament_volume_map", true)->values = maps;
+}
+
+void PartPlate::clearFilamentVolumeMap() {
+  if (m_config.has("filament_volume_map"))
+    m_config.erase("filament_volume_map");
+}
+
+std::vector<int> PartPlate::realFilamentVolumeMap(
+    const Slic3r::DynamicConfig& globalConfig, bool* useGlobalParam) const {
+  // Upstream PartPlate::get_real_filament_volume_maps (PartPlate.cpp:397-408):
+  // plate map first; a set-but-EMPTY plate map still wins (the !maps.empty()
+  // gate is on the RETURNED value, not on "the key exists").
+  std::vector<int> maps = filamentVolumeMap();
+  if (!maps.empty()) {
+    if (useGlobalParam)
+      *useGlobalParam = false;
+    return maps;
+  }
+  const auto* globalMaps =
+      globalConfig.option<Slic3r::ConfigOptionInts>("filament_volume_map");
+  if (useGlobalParam)
+    *useGlobalParam = true;
+  return globalMaps ? globalMaps->values : std::vector<int>{};
+}
+
+void PartPlate::resizeFilamentMaps(int filamentCount) {
+  // Upstream PartPlate::set_filament_count (PartPlate.cpp:5917-5931). Only
+  // keys that exist are resized; fill values mirror upstream exactly.
+  if (filamentCount < 0)
+    return;
+  if (m_config.has("filament_map")) {
+    auto& maps = m_config.option<Slic3r::ConfigOptionInts>("filament_map")->values;
+    maps.resize(size_t(filamentCount), 1);
+  }
+  if (m_config.has("filament_nozzle_map")) {
+    auto& maps = m_config.option<Slic3r::ConfigOptionInts>("filament_nozzle_map")->values;
+    maps.resize(size_t(filamentCount), 0);
+  }
+  if (m_config.has("filament_volume_map")) {
+    auto& maps = m_config.option<Slic3r::ConfigOptionInts>("filament_volume_map")->values;
+    maps.resize(size_t(filamentCount),
+                static_cast<int>(Slic3r::NozzleVolumeType::nvtStandard));
+  }
+}
+
+void PartPlate::eraseFilamentSlot(int filamentId) {
+  // Upstream PartPlate::on_filament_deleted (PartPlate.cpp:5970-5992): erase
+  // at the 0-based filament id, guarded per map (the upstream guard exists
+  // because the per-plate maps can be out of sync with the global filament
+  // count; erasing at/past end() is an out-of-bounds memmove).
+  if (filamentId < 0)
+    return;
+  if (m_config.has("filament_map")) {
+    auto& maps = m_config.option<Slic3r::ConfigOptionInts>("filament_map")->values;
+    if (filamentId < int(maps.size()))
+      maps.erase(maps.begin() + filamentId);
+  }
+  if (m_config.has("filament_nozzle_map")) {
+    auto& maps = m_config.option<Slic3r::ConfigOptionInts>("filament_nozzle_map")->values;
+    if (filamentId < int(maps.size()))
+      maps.erase(maps.begin() + filamentId);
+  }
+  if (m_config.has("filament_volume_map")) {
+    auto& maps = m_config.option<Slic3r::ConfigOptionInts>("filament_volume_map")->values;
+    if (filamentId < int(maps.size()))
+      maps.erase(maps.begin() + filamentId);
+  }
+}
+
+void PartPlate::appendFilamentSlot(int newVolumeType) {
+  // Upstream PartPlate::on_filament_added (PartPlate.cpp:5936-5961). The
+  // upstream never stores the Hybrid marker as a per-filament volume value:
+  // on a Hybrid extruder each filament still prints with a concrete flow, so
+  // a Hybrid seed falls back to Standard (PartPlate.cpp:5952-5955).
+  if (newVolumeType == static_cast<int>(Slic3r::NozzleVolumeType::nvtHybrid))
+    newVolumeType = static_cast<int>(Slic3r::NozzleVolumeType::nvtStandard);
+  if (m_config.has("filament_map")) {
+    m_config.option<Slic3r::ConfigOptionInts>("filament_map")->values.push_back(1);
+  }
+  if (m_config.has("filament_nozzle_map")) {
+    m_config.option<Slic3r::ConfigOptionInts>("filament_nozzle_map")->values.push_back(0);
+  }
+  if (m_config.has("filament_volume_map")) {
+    m_config.option<Slic3r::ConfigOptionInts>("filament_volume_map")->values.push_back(
+        newVolumeType);
+  }
+}
+
 }  // namespace OWzx

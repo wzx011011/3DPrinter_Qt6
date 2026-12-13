@@ -394,6 +394,39 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
         entry = std::clamp(entry, 1, extruderCount);
       config.set_key_value("filament_map", new Slic3r::ConfigOptionInts(plateMap));
     }
+
+    // Multi-nozzle batch A: propagate the plate's per-filament nozzle-group /
+    // nozzle-volume maps into the upstream config keys, sized to the slot
+    // count. Fill values mirror upstream PartPlate::set_filament_count
+    // (PartPlate.cpp:5917-5931): nozzle map pads with 0 (nozzle group 0),
+    // volume map pads with NozzleVolumeType::nvtStandard. Oversized maps
+    // shrink (stale entries past the last slot must not index out of bounds
+    // in the engine's per-filament slot resolution). Without this sizing the
+    // engine IGNORES a mis-sized filament_volume_map entirely
+    // (PrintConfig.cpp:12020-12021 trusts only an exact-size match), so a
+    // plate-level volume override would silently fall back to the per-extruder
+    // nozzle_volume_type defaults.
+    if (!inputs.plateFilamentNozzleMap.empty())
+    {
+      std::vector<int> nozzleMap = inputs.plateFilamentNozzleMap;
+      const int slotCount = !inputs.filamentSlotValues.isEmpty()
+          ? int(inputs.filamentSlotValues.size())
+          : int(nozzleMap.size());
+      nozzleMap.resize(size_t(std::max(slotCount, 0)), 0);
+      config.set_key_value("filament_nozzle_map",
+                           new Slic3r::ConfigOptionInts(nozzleMap));
+    }
+    if (!inputs.plateFilamentVolumeMap.empty())
+    {
+      std::vector<int> volumeMap = inputs.plateFilamentVolumeMap;
+      const int slotCount = !inputs.filamentSlotValues.isEmpty()
+          ? int(inputs.filamentSlotValues.size())
+          : int(volumeMap.size());
+      volumeMap.resize(size_t(std::max(slotCount, 0)),
+                       int(Slic3r::NozzleVolumeType::nvtStandard));
+      config.set_key_value("filament_volume_map",
+                           new Slic3r::ConfigOptionInts(volumeMap));
+    }
   }
 
   // BT-DEFAULT-01: upstream PartPlate::set_bed_type(btDefault) ERASES the

@@ -6,8 +6,11 @@
 #include <QString>
 #include <QVector>
 
+#include <libslic3r/MultiNozzleUtils.hpp>
+
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -65,6 +68,15 @@ struct SliceFilamentUsage
   double usedG = 0.0;      // used filament weight (g)
   bool usedForObject = false;
   bool usedForSupport = false;
+  // Multi-nozzle batch A (upstream PlateData::parse_filament_info,
+  // bbs_3mf.cpp:746-776): the logical nozzle(s) the filament uses, deduped +
+  // sorted; the (matching-key rounded) nozzle diameter of the first nozzle
+  // and the resolved per-filament volume-type string ("Hybrid" when the
+  // filament spans mixed volume types). Empty type string = unset, the
+  // slice_info writer then falls back to the per-extruder config value.
+  QVector<int> groupIds;
+  double nozzleDiameter = 0.0;
+  QString nozzleVolumeType;
 };
 
 /// Batch 4A (slice_info): a SliceWarning POD mirror. GCodeProcessor.hpp is a
@@ -118,6 +130,38 @@ struct PlateSliceExportInfo
   /// config value, mirrors DynamicPrintConfig::setenv_, Config.cpp:811).
   /// Captured only when post_process is non-empty.
   QHash<QString, QString> postProcessEnv;
+
+  // ── Multi-nozzle batch A: nozzle grouping capture ──────────────────────
+  /// One used logical nozzle of the plate (upstream MultiNozzleUtils::NozzleInfo
+  /// subset, captured as plain values for QML/ViewModel consumption). groupId
+  /// is 0-based; extruderId is the 0-based logical extruder (upstream stores
+  /// 0-based in NozzleInfo and emits +1 at the XML boundary).
+  struct SliceNozzleInfo
+  {
+    int groupId = -1;
+    int extruderId = -1;
+    double diameter = 0.0;
+    int volumeType = 0;
+  };
+  /// Used nozzle list from the slice grouping result (upstream
+  /// nozzle_group_result->get_used_nozzles_in_extruder()). Empty for a
+  /// single-nozzle print without a grouping result.
+  QVector<SliceNozzleInfo> nozzles;
+  /// Upstream enable_filament_dynamic_map: whether the grouping used the
+  /// dynamic (per-layer regroup) selector.
+  bool enableFilamentDynamicMap = false;
+  /// The engine's layer-aware grouping result, captured by value exactly like
+  /// upstream PlateData::parse_filament_info (bbs_3mf.cpp:780-784). Populated
+  /// whenever the engine produced a LayeredNozzleGroupResult (including the
+  /// static single-nozzle result), so the .gcode.3mf writer emits the
+  /// upstream <nozzle> tags instead of the compatibility fallback.
+  std::optional<Slic3r::MultiNozzleUtils::LayeredNozzleGroupResult> nozzleGroupResult;
+  /// Authoritative post-slice filament maps (Print::get_filament_map_mode /
+  /// get_filament_maps, incl. the auto-mode write-back). Consumed by the
+  /// .gcode.3mf payload fill exactly like upstream store_to_3mf_structure
+  /// (PartPlate.cpp:8527 plate_data_item->filament_maps).
+  int filamentMapMode = int(OWzx::FilamentMapMode::fmmDefault);
+  QVector<int> filamentMaps;
 };
 
 class SliceArtifactExtractor

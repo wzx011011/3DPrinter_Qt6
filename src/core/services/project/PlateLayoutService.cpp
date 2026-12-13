@@ -505,6 +505,55 @@ QList<int> ProjectService::plateFilamentMaps(int plateIndex) const
   return result;
 }
 
+// Multi-nozzle batch A: per-filament nozzle/volume map plumbing. The storage
+// is the plate's DynamicPrintConfig (PartPlate stores both maps there, upstream
+// PartPlate.cpp:5861-5896), so the setters delegate to PartPlate and only add
+// the service boundary: plate-index validation + projectChanged emission for
+// dirty tracking. An empty list clears the key (upstream clear_filament_*).
+bool ProjectService::setPlateFilamentNozzleMap(int plateIndex, const QList<int>& maps)
+{
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return false;
+  OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  if (!p) return false;
+  p->setFilamentNozzleMap(std::vector<int>(maps.begin(), maps.end()));
+  emit projectChanged();
+  return true;
+}
+
+bool ProjectService::setPlateFilamentVolumeMap(int plateIndex, const QList<int>& maps)
+{
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return false;
+  OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  if (!p) return false;
+  p->setFilamentVolumeMap(std::vector<int>(maps.begin(), maps.end()));
+  emit projectChanged();
+  return true;
+}
+
+QList<int> ProjectService::plateFilamentNozzleMap(int plateIndex) const
+{
+  QList<int> result;
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return result;
+  const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  if (!p) return result;
+  for (int m : p->filamentNozzleMap()) result.append(m);
+  return result;
+}
+
+QList<int> ProjectService::plateFilamentVolumeMap(int plateIndex) const
+{
+  QList<int> result;
+  if (!m_plateList || plateIndex < 0 || plateIndex >= m_plateList->plateCount())
+    return result;
+  const OWzx::PartPlate *p = m_plateList->plate(plateIndex);
+  if (!p) return result;
+  for (int m : p->filamentVolumeMap()) result.append(m);
+  return result;
+}
+
 QStringList ProjectService::plateFilamentColours() const
 {
   // Phase 222 (FIL-COLOUR): prefer the active filament colours synced from
@@ -1407,6 +1456,8 @@ QStringList ProjectService::extruderLimitedObjectNamesForPlate(int plateFilter) 
   }
   return names;
 }
+
+
 
 namespace OWzx::ProjectInternal {
 

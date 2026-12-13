@@ -9,8 +9,11 @@
 
 #include <QImage>
 
+#include <libslic3r/LocalesUtils.hpp>  // string_to_double_decimal_point
+
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -460,6 +463,76 @@ PlateSliceExportInfo SliceArtifactExtractor::extractSliceInfo(
       usage.filamentId = QString::fromStdString(filaIds->values[slot]);
 
     info.filaments.append(usage);
+  }
+
+  // ── Multi-nozzle batch A: nozzle grouping capture (upstream
+  // PlateData::parse_filament_info, bbs_3mf.cpp:746-784). The engine stores
+  // its per-filament→nozzle grouping on the GCodeProcessorResult
+  // (GCode.cpp:3068), so the capture stamps each filament's logical nozzle
+  // assignment and carries the layer-aware result for the .gcode.3mf writer.
+  if (processorResult.nozzle_group_result)
+  {
+    const Slic3r::MultiNozzleUtils::NozzleGroupResultBase &groupResult =
+        *processorResult.nozzle_group_result;
+    for (SliceFilamentUsage &usage : info.filaments)
+    {
+      const std::vector<Slic3r::MultiNozzleUtils::NozzleInfo> nozzlesForFilament =
+          groupResult.get_nozzles_for_filament(usage.id);
+      if (nozzlesForFilament.empty())
+        continue;
+      std::set<int> groupIds;
+      std::set<double> diameters;
+      std::set<Slic3r::NozzleVolumeType> volumeTypes;
+      for (const Slic3r::MultiNozzleUtils::NozzleInfo &nozzle : nozzlesForFilament)
+      {
+        groupIds.insert(nozzle.group_id);
+        diameters.insert(Slic3r::string_to_double_decimal_point(nozzle.diameter));
+        volumeTypes.insert(nozzle.volume_type);
+      }
+      for (int group : groupIds)
+        usage.groupIds.append(group);
+      if (!diameters.empty())
+        usage.nozzleDiameter = *diameters.begin();
+      if (volumeTypes.size() > 1)
+        usage.nozzleVolumeType =
+            QString::fromStdString(Slic3r::get_nozzle_volume_type_string(Slic3r::nvtHybrid));
+      else if (!volumeTypes.empty())
+        usage.nozzleVolumeType = QString::fromStdString(
+            Slic3r::get_nozzle_volume_type_string(*volumeTypes.begin()));
+    }
+
+    // Used nozzle list (plain-value capture for QML/ViewModel consumption).
+    for (const Slic3r::MultiNozzleUtils::NozzleInfo &usedNozzle :
+         groupResult.get_used_nozzles_in_extruder())
+    {
+      PlateSliceExportInfo::SliceNozzleInfo captured;
+      captured.groupId = usedNozzle.group_id;
+      captured.extruderId = usedNozzle.extruder_id;
+      captured.diameter = Slic3r::string_to_double_decimal_point(usedNozzle.diameter);
+      captured.volumeType = int(usedNozzle.volume_type);
+      info.nozzles.append(captured);
+    }
+    info.enableFilamentDynamicMap = groupResult.is_support_dynamic_nozzle_map();
+
+    // Carry the layer-aware result by value (upstream bbs_3mf.cpp:780-784);
+    // a device-side StaticNozzleGroupResult loaded from a 3mf is not
+    // re-serialized, mirroring the upstream dynamic_pointer_cast gate.
+    if (auto layered = std::dynamic_pointer_cast<Slic3r::MultiNozzleUtils::LayeredNozzleGroupResult>(
+            processorResult.nozzle_group_result))
+    {
+      info.nozzleGroupResult = *layered;
+    }
+  }
+
+  // Authoritative post-slice filament maps (upstream store_to_3mf_structure
+  // PartPlate.cpp:8527 plate_data_item->filament_maps = get_filament_maps(),
+  // including the auto-mode engine write-back).
+  info.filamentMapMode = int(print.get_filament_map_mode());
+  {
+    const std::vector<int> maps = print.get_filament_maps();
+    info.filamentMaps.reserve(int(maps.size()));
+    for (int m : maps)
+      info.filamentMaps.append(m);
   }
 
   // Weight fallback: a G-code loaded from a previous file carries the per-slot

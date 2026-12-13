@@ -133,6 +133,10 @@ endif()
         src/core/services/SliceConfigBuilder.h
         src/core/services/SliceArtifactExtractor.cpp
         src/core/services/SliceArtifactExtractor.h
+        # Multi-nozzle batch A: printer capability snapshot + filament
+        # assignment/validation helper (upstream MultiNozzleUtils dialect layer).
+        src/core/services/MultiNozzleService.cpp
+        src/core/services/MultiNozzleService.h
         src/core/services/GCodeExportService.cpp
         src/core/services/GCodeExportService.h
         # Batch 4A: post_process script execution on exported G-code
@@ -195,6 +199,7 @@ endif()
         src/core/services/project/BinaryStlFastReader.cpp
         src/core/services/project/Project3mfSidecars.cpp
         src/core/services/project/Project3mfPersistence.cpp
+        src/core/services/project/ProjectGcode3mfExport.cpp
         src/core/services/project/ProjectEmbossService.cpp
         src/core/services/project/MeshEditService.cpp
         # 5.2 batch B6: Cut by contour -- PartSelection port as a pure
@@ -1552,6 +1557,7 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/project/BinaryStlFastReader.cpp
         src/core/services/project/Project3mfSidecars.cpp
         src/core/services/project/Project3mfPersistence.cpp
+        src/core/services/project/ProjectGcode3mfExport.cpp
         src/core/services/project/ProjectEmbossService.cpp
         src/core/services/project/MeshEditService.cpp
         # 5.2 batch B6: Cut by contour -- PartSelection port as a pure
@@ -1571,6 +1577,8 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/PreviewRenderPackage.h
         src/core/services/SliceConfigBuilder.cpp
         src/core/services/SliceConfigBuilder.h
+        src/core/services/MultiNozzleService.cpp
+        src/core/services/MultiNozzleService.h
         src/core/services/CalibrationSliceOverlay.cpp
         src/core/services/CalibrationSliceOverlay.h
         src/core/services/SliceArtifactExtractor.cpp

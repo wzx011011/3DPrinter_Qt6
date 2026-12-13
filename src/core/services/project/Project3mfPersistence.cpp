@@ -165,284 +165,6 @@ void ProjectService::cancelLoad()
   activeCancelFlag_->store(true);
 }
 
-// Builds the export payload on the GUI thread: shared writer snapshot plus
-// the upstream sliced-file strategy (Silence|SplitModel|WithGcode|
-// SkipModel, Plater::export_gcode_3mf) and per-plate gcode assignments.
-// plateIndex -2 (PLATE_ALL_IDX, PartPlate.hpp:57) exports every ready plate
-// present in gcodeByPlate; a single index exports exactly that plate.
-// Mirrors upstream readiness: a plate contributes gcode only when its
-// sliced file exists (the engine then also emits plate_N.gcode.md5).
-// Batch 4A (slice_info): sliceInfoByPlate carries the per-plate slice
-// metadata captured in the slice worker (SliceService::plateSliceInfos);
-// it populates PlateData exactly like upstream PartPlateList::
-// store_to_3mf_structure (PartPlate.cpp:8466-8510) + Plater::export_3mf's
-// type/color fill (Plater.cpp:20640-20655) before store_bbs_3mf runs.
-bool ProjectService::prepareGcode3mfPayload(int plateIndex,
-                            const QMap<int, QString> &gcodeByPlate, const QString &destPath,
-                            const std::shared_ptr<std::atomic_bool> &cancel,
-                            std::shared_ptr<OWzx::ProjectInternal::ProjectSavePayload> &out, QString &error,
-                            const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate)
-{
-  if (!model_)
-  {
-    error = tr("No model to export");
-    return false;
-  }
-  if (destPath.isEmpty())
-  {
-    error = tr("Export path is empty");
-    return false;
-  }
-  const auto plateReadyWithGcode = [&](int idx) {
-    const OWzx::PartPlate *plate = m_plateList ? m_plateList->plate(idx) : nullptr;
-    if (!plate || !plate->isSliceResultReadyForExport())
-      return false;
-    const QString src = gcodeByPlate.value(idx);
-    QFileInfo fi(src);
-    return !src.isEmpty() && fi.exists() && fi.size() > 0;
-  };
-  QSet<int> exportedPlates;
-  if (plateIndex >= 0)
-  {
-    if (!plateReadyWithGcode(plateIndex))
-    {
-      error = tr("Plate %1 has no export-ready sliced result").arg(plateIndex + 1);
-      return false;
-    }
-    exportedPlates.insert(plateIndex);
-  }
-  else
-  {
-    const int count = m_plateList ? m_plateList->plateCount() : 0;
-    for (int i = 0; i < count; ++i)
-      if (plateReadyWithGcode(i))
-        exportedPlates.insert(i);
-    if (exportedPlates.isEmpty())
-    {
-      error = tr("No export-ready sliced plate");
-      return false;
-    }
-  }
-
-  out = std::make_shared<ProjectSavePayload>();
-  if (!buildProjectSavePayload(model_, m_plateList.get(), m_projectConfigOverlay,
-                               m_projectEmbeddedPresets, destPath, *out))
-  {
-    error = tr("Unable to prepare the sliced-file archive");
-    return false;
-  }
-  // The slice-info writer dereferences these keys unconditionally
-  // (bbs_3mf.cpp _add_slice_info_config_file_to_archive); a bare overlay
-  // (no ConfigViewModel merged preset) would null-deref. Fill defaults.
-  for (const char *key : {"extruder_type", "nozzle_volume_type", "filament_map",
-                          "gcode_flavor", "timelapse_type", "nozzle_diameter"})
-  {
-    if (!out->overlayConfig.has(key))
-    {
-      if (const Slic3r::ConfigOptionDef *def = Slic3r::print_config_def.get(key))
-        out->overlayConfig.set_key_value(key, def->create_default_option());
-    }
-  }
-  out->params.strategy = static_cast<Slic3r::SaveStrategy>(
-      static_cast<unsigned int>(Slic3r::SaveStrategy::Silence)
-      | static_cast<unsigned int>(Slic3r::SaveStrategy::SplitModel)
-      | static_cast<unsigned int>(Slic3r::SaveStrategy::WithGcode)
-      | static_cast<unsigned int>(Slic3r::SaveStrategy::SkipModel));
-  out->params.export_plate_idx = plateIndex;
-  // printer_model_id: upstream Plater::export_3mf takes the preset bundle's
-  // printer type (Plater.cpp:20644); CP-DIALECT: our printer_model config
-  // value already carries the CP model id, and it wins over the slice-time
-  // capture when the overlay was edited after slicing.
-  QString overlayPrinterModel;
-  if (const Slic3r::ConfigOption *opt = out->overlayConfig.option("printer_model"))
-    overlayPrinterModel = QString::fromStdString(opt->serialize());
-  for (Slic3r::PlateData *pd : out->plateData)
-  {
-    if (!pd || !exportedPlates.contains(pd->plate_index))
-      continue;
-    pd->gcode_file = gcodeByPlate.value(pd->plate_index).toStdString();
-    pd->is_sliced_valid = true;
-    // ── slice_info.config metadata (upstream store_to_3mf_structure) ──
-    const auto infoIt = sliceInfoByPlate.constFind(pd->plate_index);
-    if (infoIt != sliceInfoByPlate.constEnd() && infoIt->valid)
-    {
-      const OWzx::PlateSliceExportInfo &info = infoIt.value();
-      // prediction / weight / first_layer_time (upstream writes the plain
-      // numbers; the writer formats weight "%.2f" at the XML level through
-      // get_gcode_weight_str which returns the stored string, so the "%.2f"
-      // format here mirrors upstream PartPlate.cpp:8488).
-      pd->gcode_prediction = std::to_string(int(info.predictionSeconds));
-      pd->gcode_weight = QString::number(info.weightGrams, 'f', 2).toStdString();
-      pd->first_layer_time = std::to_string(int(info.firstLayerTimeSeconds));
-      pd->is_support_used = info.supportUsed;
-      pd->is_label_object_enabled = info.labelObjectEnabled;
-      pd->toolpath_outside = info.toolpathOutside;
-      pd->printer_model_id = (overlayPrinterModel.isEmpty()
-                                  ? info.printerModelId
-                                  : overlayPrinterModel)
-                                 .toStdString();
-      // <filament/> rows: every actually-used extruder slot (upstream
-      // parse_filament_info + Plater::export_3mf type/color fill).
-      pd->slice_filaments_info.clear();
-      pd->slice_filaments_info.reserve(size_t(info.filaments.size()));
-      for (const OWzx::SliceFilamentUsage &usage : info.filaments)
-      {
-        Slic3r::FilamentInfo fi;
-        fi.id = usage.id;
-        fi.type = usage.type.toStdString();
-        fi.color = usage.color.toStdString();
-        fi.filament_id = usage.filamentId.toStdString();
-        fi.used_m = float(usage.usedM);
-        fi.used_g = float(usage.usedG);
-        fi.used_for_object = usage.usedForObject;
-        fi.used_for_support = usage.usedForSupport;
-        pd->slice_filaments_info.push_back(std::move(fi));
-      }
-      // warnings (upstream parse_filament_info copies result->warnings).
-      pd->warnings.clear();
-      for (const OWzx::SliceExportWarning &warning : info.warnings)
-      {
-        Slic3r::GCodeProcessorResult::SliceWarning sw;
-        sw.msg = warning.msg.toStdString();
-        sw.level = warning.level;
-        sw.error_code = warning.errorCode.toStdString();
-        pd->warnings.push_back(std::move(sw));
-      }
-      // layer_filaments -> <layer_filament_lists/> (writer sorts nothing,
-      // we captured a stable order in the extractor).
-      pd->layer_filaments.clear();
-      for (const auto &entry : info.layerFilaments)
-      {
-        std::vector<unsigned int> sequence;
-        sequence.reserve(size_t(entry.first.size()));
-        for (int id : entry.first)
-          sequence.push_back(unsigned(id));
-        std::vector<std::pair<int, int>> ranges;
-        ranges.reserve(size_t(entry.second.size()));
-        for (const auto &range : entry.second)
-          ranges.emplace_back(range.first, range.second);
-        pd->layer_filaments.emplace(std::move(sequence), std::move(ranges));
-      }
-    }
-  }
-  if (cancel)
-  {
-    out->params.proFn = [cancel](int /*stage*/, int /*current*/, int /*total*/, bool &cbCancel) {
-      if (cancel->load())
-        cbCancel = true;
-    };
-  }
-  return true;
-}
-
-bool ProjectService::exportGcode3mf(int plateIndex, const QString &destPath,
-                                    const QString &gcodeSourcePath,
-                                    const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate)
-{
-  QMap<int, QString> byPlate;
-  byPlate.insert(plateIndex, gcodeSourcePath);
-  auto payload = std::make_shared<ProjectSavePayload>();
-  QString error;
-  if (!prepareGcode3mfPayload(plateIndex, byPlate, destPath,
-                              nullptr, payload, error, sliceInfoByPlate))
-  {
-    lastError_ = error;
-    return false;
-  }
-  QString errText;
-  bool ok = false;
-  try
-  {
-    ok = runStoreBbs3mf(*payload, errText);
-  }
-  catch (const std::exception &ex)
-  {
-    errText = tr("3MF 保存异常: %1").arg(QString::fromLatin1(ex.what()));
-  }
-  catch (...)
-  {
-    errText = tr("3MF 保存异常");
-  }
-  if (!ok)
-  {
-    QFile::remove(destPath + QStringLiteral(".tmp"));
-    lastError_ = errText.isEmpty() ? tr("Unable to assemble the sliced-file archive") : errText;
-    return false;
-  }
-  lastError_.clear();
-  return true;
-}
-
-bool ProjectService::exportGcode3mfAsync(int plateIndex, const QString &destPath,
-                                         const QMap<int, QString> &gcodeByPlate,
-                                         const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate)
-{
-  if (m_exportingGcode3mf || m_exportingProject3mf)
-  {
-    lastError_ = tr("3MF export already in progress");
-    return false;
-  }
-  auto payload = std::make_shared<ProjectSavePayload>();
-  auto cancel = std::make_shared<std::atomic_bool>(false);
-  QString error;
-  if (!prepareGcode3mfPayload(plateIndex, gcodeByPlate, destPath,
-                              cancel, payload, error, sliceInfoByPlate))
-  {
-    lastError_ = error;
-    return false;
-  }
-  m_gcode3mfCancel = cancel;
-  m_exportingGcode3mf = true;
-  emit gcode3mfExportingChanged();
-
-  const QPointer<ProjectService> receiver(this);
-  (void)QtConcurrent::run([receiver, payload, destPath, cancel]() {
-    QString errText;
-    bool ok = false;
-    try
-    {
-      ok = runStoreBbs3mf(*payload, errText);
-    }
-    catch (const std::exception &ex)
-    {
-      ok = false;
-      errText = ProjectService::tr("3MF 保存异常: %1").arg(QString::fromLatin1(ex.what()));
-    }
-    catch (...)
-    {
-      ok = false;
-      errText = ProjectService::tr("3MF 保存异常");
-    }
-    if (cancel->load())
-    {
-      ok = false;
-      errText = ProjectService::tr("Sliced-file export cancelled");
-    }
-    if (!ok)
-      QFile::remove(destPath + QStringLiteral(".tmp"));  // engine tmp staging
-    if (!receiver)
-      return;
-    QMetaObject::invokeMethod(receiver, [receiver, ok, destPath, errText]() {
-      if (!receiver)
-        return;
-      receiver->m_exportingGcode3mf = false;
-      receiver->m_gcode3mfCancel.reset();
-      emit receiver->gcode3mfExportingChanged();
-      if (!ok)
-        receiver->lastError_ = errText;
-      else
-        receiver->lastError_.clear();
-      emit receiver->gcode3mfExportFinished(ok, destPath, errText);
-    }, Qt::QueuedConnection);
-  });
-  return true;
-}
-
-void ProjectService::cancelGcode3mfExport()
-{
-  if (m_gcode3mfCancel)
-    m_gcode3mfCancel->store(true);
-}
 
 
 // Phase 112 (MEASURE-01): per-volume ITS accessor. See the ownership contract
@@ -1243,6 +965,8 @@ bool ProjectService::loadProject(const QString &filePath)
       QList<int> pendingOtherLayersSeqNums;
       QList<QList<int>> pendingFilamentMaps;
       QList<int> pendingFilamentMapMode;
+      QList<QList<int>> pendingFilamentNozzleMaps;
+      QList<QList<int>> pendingFilamentVolumeMaps;
       QList<QImage> pendingThumbnails;
 
       // v3.0 Phase 18 (D-12): capture locked + bed-type/print-seq/spiral onto
@@ -1335,6 +1059,29 @@ bool ProjectService::loadProject(const QString &filePath)
           }
           pendingFilamentMaps.append(fmap);
           pendingFilamentMapMode.append(fmapMode);
+
+          // Multi-nozzle batch A: per-plate nozzle/volume map restore. The
+          // engine channel gives the volume map (the upstream model.config
+          // reader bbs_3mf.cpp:4700-4716 parses "filament_volume_maps" into
+          // plate->config with the Hybrid clamp >1 -> 0); there is no
+          // upstream attr for the nozzle map, so that one comes solely from
+          // the Qt6 sidecar. The sidecar (when present) wins for BOTH, since
+          // it is the lossless write-side snapshot.
+          QList<int> fNozzleMap;
+          QList<int> fVolumeMap;
+          if (plate) {
+            if (auto *opt = plate->config.option<Slic3r::ConfigOptionInts>("filament_volume_map"))
+              for (int m : opt->values) fVolumeMap.append(m);
+          }
+          if (persistedFilamentStates.contains(plateIdx)) {
+            const OwzxPlateFilamentState state = persistedFilamentStates.value(plateIdx);
+            if (!state.nozzleMap.isEmpty())
+              fNozzleMap = state.nozzleMap;
+            if (!state.volumeMap.isEmpty())
+              fVolumeMap = state.volumeMap;
+          }
+          pendingFilamentNozzleMaps.append(fNozzleMap);
+          pendingFilamentVolumeMaps.append(fVolumeMap);
 
           // v3.2 Phase 30 (THUMB-02) + Phase 97 fix (THUMBRT-01): restore the
           // persisted per-plate thumbnail so it survives save->reload. The
@@ -1445,7 +1192,7 @@ bool ProjectService::loadProject(const QString &filePath)
         }
       }
 
-      QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedProjectVersion, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedConfigMap, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, loadedBedWidthMm, loadedBedDepthMm, loadedBedHeightMm, loadedBedExcludeArea]() {
+      QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedProjectVersion, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedConfigMap, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, loadedBedWidthMm, loadedBedDepthMm, loadedBedHeightMm, loadedBedExcludeArea]() {
         if (!receiver) { delete loadedModel; return; }
 
         // Publish worker-local plate state only on the GUI thread. This also
@@ -1460,6 +1207,8 @@ bool ProjectService::loadProject(const QString &filePath)
         receiver->pendingPlateThumbnails_ = pendingThumbnails;
         receiver->pendingPlateFilamentMaps_ = pendingFilamentMaps;
         receiver->pendingPlateFilamentMapMode_ = pendingFilamentMapMode;
+        receiver->pendingPlateFilamentNozzleMaps_ = pendingFilamentNozzleMaps;
+        receiver->pendingPlateFilamentVolumeMaps_ = pendingFilamentVolumeMaps;
 
         receiver->loading_ = false;
         receiver->activeCancelFlag_.reset();
@@ -1595,6 +1344,23 @@ bool ProjectService::loadProject(const QString &filePath)
               }
               if (pi < receiver->pendingPlateFilamentMapMode_.size())
                 p->setFilamentMapMode(receiver->pendingPlateFilamentMapMode_[pi]);
+              // Multi-nozzle batch A: restore the per-filament nozzle/volume
+              // maps into the plate's DynamicPrintConfig (the storage). An
+              // empty restored list clears the key (fresh plate default).
+              if (pi < receiver->pendingPlateFilamentNozzleMaps_.size()) {
+                const QList<int> &nm = receiver->pendingPlateFilamentNozzleMaps_[pi];
+                if (nm.isEmpty())
+                  p->clearFilamentNozzleMap();
+                else
+                  p->setFilamentNozzleMap(std::vector<int>(nm.begin(), nm.end()));
+              }
+              if (pi < receiver->pendingPlateFilamentVolumeMaps_.size()) {
+                const QList<int> &vm = receiver->pendingPlateFilamentVolumeMaps_[pi];
+                if (vm.isEmpty())
+                  p->clearFilamentVolumeMap();
+                else
+                  p->setFilamentVolumeMap(std::vector<int>(vm.begin(), vm.end()));
+              }
               // NOTE: thumbnail restoration is applied AFTER arrangeObjects below.
               // The in-loop setThumbnail would be wiped by arrangeObjects ->
               // rebuildPlatesAfterArrangement (clearInstances + addInstance each

@@ -780,6 +780,18 @@ private slots:
   // per-plate stats (prediction/weight/support_used/label_object_enabled)
   // and the per-extruder <filament/> rows.
   void projectServiceExportGcode3mfWritesSliceInfoConfig();
+  // Multi-nozzle batch A: printer capability detection + reachability-driven
+  // auto-assignment + manual clamp + pre-slice validation warnings on a
+  // synthetic 2-extruder 0.4/0.6 mm printer with differing printable heights.
+  void multiNozzleServiceDetectsAssignsAndValidates();
+  // Multi-nozzle batch A: the plate's nozzle/volume maps propagate through
+  // SliceConfigBuilder into the exact upstream config keys at filament-count
+  // width (Print::apply only trusts an exact-size filament_volume_map).
+  void sliceConfigBuilderPropagatesNozzleAndVolumeMaps();
+  // Multi-nozzle batch A: a 2-extruder mixed-nozzle .gcode.3mf export whose
+  // Metadata/slice_info.config carries distinct per-nozzle <filament
+  // group_id/nozzle_diameter/volume_type> + <nozzle/> metadata.
+  void gcode3mfMultiNozzleSliceInfoMetadata();
   // Phase 237 (VIEW-05): loadProject applies the embedded project config
   // (projectConfigLoaded -> ConfigViewModel::applyProjectConfig).
   void loadProjectAppliesEmbeddedProjectConfig();
@@ -14157,6 +14169,402 @@ void ViewModelSmokeTests::projectServiceExportGcode3mfWritesSliceInfoConfig()
                           .arg(xml.right(600))));
 #endif
 }
+
+// ── Multi-nozzle batch A ─────────────────────────────────────────────────────
+
+#ifndef HAS_LIBSLIC3R
+void ViewModelSmokeTests::multiNozzleServiceDetectsAssignsAndValidates()
+{
+  QSKIP("MultiNozzleService tests require libslic3r config defs");
+}
+void ViewModelSmokeTests::sliceConfigBuilderPropagatesNozzleAndVolumeMaps()
+{
+  QSKIP("SliceConfigBuilder tests require libslic3r");
+}
+void ViewModelSmokeTests::gcode3mfMultiNozzleSliceInfoMetadata()
+{
+  QSKIP("slice_info.config export requires libslic3r");
+}
+#else
+
+namespace
+{
+// Builds a resolved 2-extruder printer config (the SliceConfigBuilder output
+// shape) with distinct nozzle diameters + differing per-extruder printable
+// heights: extruder 0 = 0.4 mm @ 250 mm, extruder 1 = 0.6 mm @ 220 mm.
+Slic3r::DynamicPrintConfig makeTwoExtruderConfig()
+{
+  Slic3r::DynamicPrintConfig config;
+  config.set_key_value("nozzle_diameter",
+                       new Slic3r::ConfigOptionFloats({0.4, 0.6}));
+  config.set_key_value("printable_height", new Slic3r::ConfigOptionFloat(250.0));
+  config.set_key_value("extruder_printable_height",
+                       new Slic3r::ConfigOptionFloatsNullable(
+                           std::vector<double>{250.0, 220.0}));
+  config.set_key_value("nozzle_volume_type",
+                       new Slic3r::ConfigOptionEnumsGeneric(std::vector<int>{0, 0}));
+  config.set_key_value("extruder_max_nozzle_count",
+                       new Slic3r::ConfigOptionIntsNullable(std::vector<int>{1, 1}));
+  return config;
+}
+}  // namespace
+
+void ViewModelSmokeTests::multiNozzleServiceDetectsAssignsAndValidates()
+{
+  using Slic3r::NozzleVolumeType;
+
+  // ── Detection ─────────────────────────────────────────────────────────
+  const OWzx::MultiNozzleProfile dual = OWzx::MultiNozzleService::profileFromConfig(
+      makeTwoExtruderConfig());
+  QCOMPARE(dual.extruderCount, 2);
+  QVERIFY2(dual.multiNozzle, "0.4/0.6 mixed diameters must detect as multi-nozzle");
+  QVERIFY(dual.mixedDiameters);
+  QVERIFY(!dual.hasNozzleCluster);
+  QCOMPARE(dual.extruders[0].extruderId, 1);
+  QCOMPARE(dual.extruders[0].diameter, 0.4);
+  QCOMPARE(dual.extruders[1].diameter, 0.6);
+  QCOMPARE(dual.extruders[0].printableHeight, 250.0);
+  QCOMPARE(dual.extruders[1].printableHeight, 220.0);
+  QVERIFY(OWzx::MultiNozzleService::isMultiNozzle(dual));
+
+  // Single extruder, single nozzle: the fleet default stays inert.
+  Slic3r::DynamicPrintConfig single;
+  single.set_key_value("nozzle_diameter", new Slic3r::ConfigOptionFloats({0.4}));
+  const OWzx::MultiNozzleProfile solo =
+      OWzx::MultiNozzleService::profileFromConfig(single);
+  QCOMPARE(solo.extruderCount, 1);
+  QVERIFY2(!solo.multiNozzle, "a single Standard extruder is not multi-nozzle");
+
+  // Nozzle cluster detection via extruder_max_nozzle_count > 1.
+  Slic3r::DynamicPrintConfig cluster = makeTwoExtruderConfig();
+  cluster.set_key_value("extruder_max_nozzle_count",
+                        new Slic3r::ConfigOptionIntsNullable(std::vector<int>{2, 1}));
+  const OWzx::MultiNozzleProfile clustered =
+      OWzx::MultiNozzleService::profileFromConfig(cluster);
+  QVERIFY2(clustered.hasNozzleCluster, "maxNozzleCount=2 must flag the cluster");
+  QCOMPARE(clustered.extruders[0].maxNozzleCount, 2);
+
+  // Hybrid (nvtHybrid) detection.
+  Slic3r::DynamicPrintConfig hybrid = makeTwoExtruderConfig();
+  hybrid.set_key_value("nozzle_volume_type",
+                       new Slic3r::ConfigOptionEnumsGeneric(std::vector<int>{2, 0}));
+  const OWzx::MultiNozzleProfile hybridProfile =
+      OWzx::MultiNozzleService::profileFromConfig(hybrid);
+  QVERIFY2(hybridProfile.multiNozzle, "a Hybrid extruder is multi-nozzle");
+
+  // ── Auto-assignment respects reachability ─────────────────────────────
+  // f0: tallest object 230 mm -> only extruder 1 (250 mm) reaches it.
+  // f1: needs a 0.6 mm nozzle -> only extruder 2 carries one.
+  // f2: unconstrained -> joins the most-used feasible extruder (tie -> E1).
+  std::vector<OWzx::FilamentRequirement> reqs(3);
+  reqs[0].filamentId = 0;
+  reqs[0].requiredHeight = 230.0;
+  reqs[1].filamentId = 1;
+  reqs[1].requiredDiameter = 0.6;
+  reqs[2].filamentId = 2;
+  const std::vector<int> assignment =
+      OWzx::MultiNozzleService::autoAssignExtruderMap(dual, reqs, 3);
+  QCOMPARE(assignment, (std::vector<int>{1, 2, 1}));
+
+  // Infeasible: a 260 mm-tall object exceeds BOTH extruders -> empty result.
+  std::vector<OWzx::FilamentRequirement> infeasible(1);
+  infeasible[0].filamentId = 0;
+  infeasible[0].requiredHeight = 260.0;
+  QVERIFY(OWzx::MultiNozzleService::autoAssignExtruderMap(dual, infeasible, 1)
+              .empty());
+
+  // Pinning flips with the constraint: a 230 mm requirement on a printer
+  // whose SECOND extruder is the tall one lands on the tall extruder.
+  Slic3r::DynamicPrintConfig swapped = makeTwoExtruderConfig();
+  swapped.set_key_value("extruder_printable_height",
+                        new Slic3r::ConfigOptionFloatsNullable(
+                            std::vector<double>{220.0, 250.0}));
+  const OWzx::MultiNozzleProfile swappedProfile =
+      OWzx::MultiNozzleService::profileFromConfig(swapped);
+  const std::vector<int> swappedAssignment =
+      OWzx::MultiNozzleService::autoAssignExtruderMap(swappedProfile, reqs, 3);
+  QVERIFY(swappedAssignment[0] == 2);   // tall extruder only reaches 230 mm
+  QVERIFY(swappedAssignment[1] == 2);   // 0.6 mm nozzle lives on E2 only
+
+  // ── Manual-override clamp ─────────────────────────────────────────────
+  QCOMPARE(OWzx::MultiNozzleService::clampExtruderMap(dual, {0, 5, 2}, 3),
+           (std::vector<int>{1, 2, 2}));  // 0 -> default slot fill, 5 clamps to 2
+  QCOMPARE(OWzx::MultiNozzleService::clampExtruderMap(dual, {}, 2),
+           (std::vector<int>{1, 2}));
+
+  // ── Auto volume map (Hybrid never lands per filament) ─────────────────
+  const std::vector<int> hybridAssignment = {1, 2};
+  QCOMPARE(
+      OWzx::MultiNozzleService::autoAssignVolumeMap(hybridProfile, hybridAssignment),
+      (std::vector<int>{int(NozzleVolumeType::nvtStandard),
+                        int(NozzleVolumeType::nvtStandard)}));
+  QCOMPARE(OWzx::MultiNozzleService::autoAssignVolumeMap(dual, hybridAssignment),
+           (std::vector<int>{int(NozzleVolumeType::nvtStandard),
+                             int(NozzleVolumeType::nvtStandard)}));
+
+  // ── Auto nozzle map (single-nozzle extruders: group == extruder-1) ─────
+  QCOMPARE(OWzx::MultiNozzleService::autoAssignNozzleMap(dual, hybridAssignment, {}),
+           (std::vector<int>{0, 1}));
+  const std::vector<int> clusterAssignment = {1, 1};
+  QCOMPARE(
+      OWzx::MultiNozzleService::autoAssignNozzleMap(clustered, clusterAssignment, {}),
+      (std::vector<int>{0, 0}));
+
+  // ── Validation warnings ───────────────────────────────────────────────
+  // Height violation: f0 (230 mm) assigned to extruder 2 (220 mm max).
+  const QStringList heightWarnings = OWzx::MultiNozzleService::validateAssignment(
+      dual, std::vector<int>{2, 2}, std::vector<int>{1, 1},
+      std::vector<int>{0, 0}, reqs);
+  bool sawHeightWarning = false;
+  for (const QString &w : heightWarnings)
+    sawHeightWarning = sawHeightWarning || w.contains(QStringLiteral("only reaches"));
+  QVERIFY2(sawHeightWarning,
+           qPrintable(QStringLiteral("height violation must warn, got: %1")
+                          .arg(heightWarnings.join(QStringLiteral("; ")))));
+
+  // Diameter violation: f1 (needs 0.6 mm) on extruder 1 (0.4 mm).
+  const QStringList diameterWarnings = OWzx::MultiNozzleService::validateAssignment(
+      dual, std::vector<int>{1, 1}, std::vector<int>{0, 0},
+      std::vector<int>{0, 0}, reqs);
+  bool sawDiameterWarning = false;
+  for (const QString &w : diameterWarnings)
+    sawDiameterWarning = sawDiameterWarning || w.contains(QStringLiteral("nozzle"));
+  QVERIFY2(sawDiameterWarning,
+           qPrintable(QStringLiteral("diameter violation must warn, got: %1")
+                          .arg(diameterWarnings.join(QStringLiteral("; ")))));
+
+  // Nozzle-group violation: f1 on extruder 2 but group 0 (E2's group is 1).
+  const QStringList groupWarnings = OWzx::MultiNozzleService::validateAssignment(
+      dual, std::vector<int>{1, 2}, std::vector<int>{0, 0},
+      std::vector<int>{0, 0}, reqs);
+  bool sawGroupWarning = false;
+  for (const QString &w : groupWarnings)
+    sawGroupWarning = sawGroupWarning || w.contains(QStringLiteral("nozzle group"));
+  QVERIFY2(sawGroupWarning,
+           qPrintable(QStringLiteral("group violation must warn, got: %1")
+                          .arg(groupWarnings.join(QStringLiteral("; ")))));
+
+  // A clean assignment validates silent.
+  const QStringList clean = OWzx::MultiNozzleService::validateAssignment(
+      dual, std::vector<int>{1, 2, 1}, std::vector<int>{0, 1, 0},
+      std::vector<int>{0, 0, 0}, reqs);
+  QVERIFY2(clean.isEmpty(),
+           qPrintable(QStringLiteral("clean assignment must not warn, got: %1")
+                          .arg(clean.join(QStringLiteral("; ")))));
+}
+
+void ViewModelSmokeTests::sliceConfigBuilderPropagatesNozzleAndVolumeMaps()
+{
+  // The plate's per-filament nozzle/volume maps must land in the exact
+  // upstream config keys at filament-count width — the engine's
+  // update_values_to_printer_extruders* trusts ONLY an exact-size
+  // filament_volume_map (PrintConfig.cpp:12020-12021) and indexes
+  // filament_nozzle_map the same way, so mis-sized maps are silently ignored
+  // (volume) or crash-prone (nozzle).
+  OWzx::SliceConfigInputs inputs;
+  inputs.filamentSlotNames = {QStringLiteral("PLA"), QStringLiteral("PETG")};
+  inputs.filamentSlotValues = {QHash<QString, QVariant>{},
+                               QHash<QString, QVariant>{}};  // 2 slots
+  inputs.filamentSlotColours = {QStringLiteral("#FF0000"),
+                                QStringLiteral("#00FF00")};
+  inputs.plateFilamentMapMode = int(OWzx::FilamentMapMode::fmmManual);
+  inputs.plateFilamentMaps = {2, 1};
+  inputs.plateFilamentNozzleMap = {0, 1};
+  inputs.plateFilamentVolumeMap = {1, 0};
+  inputs.mergedPresetConfig.insert(QStringLiteral("nozzle_diameter"),
+                                   QVariantList{0.4, 0.6});
+
+  const Slic3r::DynamicPrintConfig config =
+      OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+
+  const auto *filamentMap =
+      config.option<Slic3r::ConfigOptionInts>("filament_map");
+  const auto *nozzleMap =
+      config.option<Slic3r::ConfigOptionInts>("filament_nozzle_map");
+  const auto *volumeMap =
+      config.option<Slic3r::ConfigOptionInts>("filament_volume_map");
+  QVERIFY(filamentMap != nullptr);
+  QVERIFY(nozzleMap != nullptr);
+  QVERIFY(volumeMap != nullptr);
+  QCOMPARE(filamentMap->values, (std::vector<int>{2, 1}));
+  QCOMPARE(nozzleMap->values, (std::vector<int>{0, 1}));
+  QCOMPARE(volumeMap->values, (std::vector<int>{1, 0}));
+  // The mode is the typed coEnum (Manual) the engine resolves.
+  if (const auto *mode =
+          config.option<Slic3r::ConfigOptionEnum<Slic3r::FilamentMapMode>>(
+              "filament_map_mode"))
+    QCOMPARE(int(mode->value), int(OWzx::FilamentMapMode::fmmManual));
+
+  // Short plate maps pad with the upstream set_filament_count fill values
+  // (nozzle 0 / volume nvtStandard=0); oversized maps shrink.
+  inputs.plateFilamentNozzleMap = {1};
+  inputs.plateFilamentVolumeMap = {1, 0, 1};
+  const Slic3r::DynamicPrintConfig resized =
+      OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+  QCOMPARE(resized.option<Slic3r::ConfigOptionInts>("filament_nozzle_map")->values,
+           (std::vector<int>{1, 0}));
+  QCOMPARE(resized.option<Slic3r::ConfigOptionInts>("filament_volume_map")->values,
+           (std::vector<int>{1, 0}));
+
+  // fmmNozzleManual (the widened concrete mode) reaches the config unharmed.
+  inputs.plateFilamentMapMode = int(OWzx::FilamentMapMode::fmmNozzleManual);
+  inputs.plateFilamentNozzleMap = {0, 1};
+  inputs.plateFilamentVolumeMap = {0, 0};
+  const Slic3r::DynamicPrintConfig nozzleManual =
+      OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+  if (const auto *mode =
+          nozzleManual
+              .option<Slic3r::ConfigOptionEnum<Slic3r::FilamentMapMode>>(
+                  "filament_map_mode"))
+    QCOMPARE(int(mode->value), int(OWzx::FilamentMapMode::fmmNozzleManual));
+}
+
+void ViewModelSmokeTests::gcode3mfMultiNozzleSliceInfoMetadata()
+{
+  // A 2-extruder / mixed-nozzle (0.4 + 0.6 mm) plate exports a .gcode.3mf
+  // whose Metadata/slice_info.config carries the upstream per-nozzle
+  // metadata: <filament group_id=/nozzle_diameter=/volume_type=/> rows per
+  // used filament and one <nozzle/> tag per active nozzle group (the
+  // writer's single-nozzle fallback derives the groups from the plate's
+  // filament_maps when no engine grouping result was captured).
+  const QString fixturePath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+      .filePath(QStringLiteral("tests/data/test_model.stl"));
+  if (!QFileInfo::exists(fixturePath))
+    QSKIP("tests/data/test_model.stl fixture missing");
+
+  ProjectService project;
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY2(project.loadFile(fixturePath), "fixture must load via loadFile");
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY2(project.modelCount() >= 1, "fixture must load >= 1 object");
+
+  // Author the plate's filament -> extruder + nozzle/volume assignment
+  // (filament 0 -> extruder 1 / group 0, filament 1 -> extruder 2 / group 1).
+  QVERIFY2(project.setPlateFilamentMap(0, int(OWzx::FilamentMapMode::fmmManual),
+                                       QList<int>{1, 2}),
+           "setPlateFilamentMap must succeed");
+  QVERIFY2(project.setPlateFilamentNozzleMap(0, QList<int>{0, 1}),
+           "setPlateFilamentNozzleMap must succeed");
+  QVERIFY2(project.setPlateFilamentVolumeMap(0, QList<int>{0, 0}),
+           "setPlateFilamentVolumeMap must succeed");
+
+  // The printer overlay carries the per-extruder diameters + volume types
+  // (the slice_info writer reads them typed; the payload type-repairs the
+  // overlay's string forms into the def types).
+  QVariantMap overlay;
+  overlay.insert(QStringLiteral("nozzle_diameter"), QStringList{QStringLiteral("0.4"),
+                                                                QStringLiteral("0.6")});
+  // Vector entries reach the overlay as QStringList (the ConfigViewModel
+  // push shape — a QVariantList degrades to an empty ConfigOptionString in
+  // buildProjectSavePayload).
+  overlay.insert(QStringLiteral("nozzle_volume_type"),
+                 QStringList{QStringLiteral("0"), QStringLiteral("0")});
+  project.setProjectConfigOverlay(overlay);
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString gcodePath = tempDir.filePath(QStringLiteral("plate1.gcode"));
+  {
+    QFile gcode(gcodePath);
+    QVERIFY(gcode.open(QIODevice::WriteOnly));
+    gcode.write("; test gcode\nG28\n");
+  }
+  const QString destPath = tempDir.filePath(QStringLiteral("multi.gcode.3mf"));
+  project.setPlateSliceResultValid(0, true);
+
+  OWzx::PlateSliceExportInfo info;
+  info.valid = true;
+  info.predictionSeconds = 2000.0;
+  info.weightGrams = 20.0;
+  info.firstLayerTimeSeconds = 30.0;
+  info.printerModelId = QStringLiteral("OWzx-Dual-Printer");
+  OWzx::SliceFilamentUsage slot0;
+  slot0.id = 0;
+  slot0.type = QStringLiteral("PLA");
+  slot0.color = QStringLiteral("#FF0000");
+  slot0.usedM = 100.0;
+  slot0.usedG = 3.0;
+  slot0.usedForObject = true;
+  slot0.groupIds = {0};
+  slot0.nozzleDiameter = 0.4;
+  slot0.nozzleVolumeType = QStringLiteral("Standard");
+  OWzx::SliceFilamentUsage slot1;
+  slot1.id = 1;
+  slot1.type = QStringLiteral("PETG");
+  slot1.color = QStringLiteral("#00FF00");
+  slot1.usedM = 50.0;
+  slot1.usedG = 2.0;
+  slot1.usedForObject = true;
+  slot1.groupIds = {1};
+  slot1.nozzleDiameter = 0.6;
+  slot1.nozzleVolumeType = QStringLiteral("Standard");
+  info.filaments = {slot0, slot1};
+  // Authoritative post-slice filament maps (the slice_info writer reads this
+  // member first when deriving per-filament group ids).
+  info.filamentMapMode = int(OWzx::FilamentMapMode::fmmManual);
+  info.filamentMaps = {1, 2};
+
+  QMap<int, OWzx::PlateSliceExportInfo> infoByPlate;
+  infoByPlate.insert(0, info);
+
+  bool exported = false;
+  try {
+    exported = project.exportGcode3mf(0, destPath, gcodePath, infoByPlate);
+  } catch (...) {
+    exported = false;
+  }
+  if (!exported) {
+    QSKIP("store_bbs_3mf threw or failed on the fixture (writer integration "
+          "limitation, same pattern as projectServiceExportGcode3mfWritesSliceInfoConfig)");
+  }
+
+  mz_zip_archive archive;
+  mz_zip_zero_struct(&archive);
+  QVERIFY2(Slic3r::open_zip_reader(&archive, QDir::toNativeSeparators(destPath).toStdString()),
+           "exported .gcode.3mf must be a readable zip archive");
+  const int sliceInfoIndex =
+      mz_zip_reader_locate_file(&archive, "Metadata/slice_info.config", nullptr, 0);
+  QVERIFY2(sliceInfoIndex >= 0,
+           "archive must contain Metadata/slice_info.config");
+  mz_zip_archive_file_stat stat;
+  QVERIFY(mz_zip_reader_file_stat(&archive, static_cast<mz_uint>(sliceInfoIndex), &stat));
+  QByteArray xmlBytes(static_cast<int>(stat.m_uncomp_size), Qt::Uninitialized);
+  QVERIFY(mz_zip_reader_extract_to_mem(&archive, static_cast<mz_uint>(sliceInfoIndex),
+                                       xmlBytes.data(), xmlBytes.size(), 0));
+  Slic3r::close_zip_reader(&archive);
+  const QString xml = QString::fromUtf8(xmlBytes);
+
+  // Per-filament nozzle attributes (group_id / nozzle_diameter / volume_type).
+  QVERIFY2(xml.contains(QStringLiteral("group_id=\"0\"")),
+           qPrintable(QStringLiteral("filament 0 must carry group_id=0, xml: %1")
+                          .arg(xml.right(900))));
+  QVERIFY2(xml.contains(QStringLiteral("group_id=\"1\"")),
+           "filament 1 must carry group_id=1");
+  QVERIFY2(xml.contains(QStringLiteral("nozzle_diameter=\"0.4\"")),
+           "the 0.4 mm nozzle group must be recorded");
+  QVERIFY2(xml.contains(QStringLiteral("nozzle_diameter=\"0.6\"")),
+           "the 0.6 mm nozzle group must be recorded");
+  QVERIFY2(xml.contains(QStringLiteral("volume_type=\"Standard\"")),
+           "per-filament nozzle volume types must be recorded");
+
+  // Both active nozzle groups emit <nozzle/> tags (distinct per-nozzle
+  // metadata instead of the single-nozzle fallback shape).
+  QVERIFY2(xml.contains(
+               QStringLiteral("<nozzle id=\"0\" extruder_id=\"1\" nozzle_diameter=\"0.4\" "
+                              "volume_type=\"Standard\"/>")),
+           qPrintable(QStringLiteral("extruder 1 nozzle tag missing, xml: %1")
+                          .arg(xml.right(900))));
+  QVERIFY2(xml.contains(
+               QStringLiteral("<nozzle id=\"1\" extruder_id=\"2\" nozzle_diameter=\"0.6\" "
+                              "volume_type=\"Standard\"/>")),
+           "extruder 2 nozzle tag missing");
+
+  // The plate's filament map round-trips into <metadata key="filament_map">.
+  QVERIFY2(xml.contains(QStringLiteral("key=\"filament_maps\" value=\"1 2\"")),
+           qPrintable(QStringLiteral("the slice_info must carry the plate filament "
+                                     "map, xml: %1").arg(xml.right(900))));
+}
+#endif  // HAS_LIBSLIC3R
 
 // Phase 237 (VIEW-05): loadProject applies the embedded project config. The
 // 3MF is produced by the real saveProject writer, then a

@@ -27,9 +27,18 @@ struct SliceConfigInputs
   QStringList filamentSlotColours;
   std::optional<Slic3r::DynamicPrintConfig> plateDynamicConfig;
   // Per-plate filament mapping snapshot (upstream PartPlate::get_real_filament_maps
-  // / filament_map_mode, Plater.cpp:11431-11440). Default 3 = fmmDefault.
-  int plateFilamentMapMode = 3;
+  // / filament_map_mode, Plater.cpp:11431-11440). Default 4 = fmmDefault.
+  int plateFilamentMapMode = 4;
   std::vector<int> plateFilamentMaps;
+  // Multi-nozzle batch A: per-filament nozzle-group / nozzle-volume plate
+  // maps (upstream PartPlate::get_filament_nozzle_maps / get_filament_volume_maps,
+  // PartPlate.hpp:364-370). Sized/normalized in buildSlicePrintConfig so
+  // Print::apply's update_values_to_printer_extruders* sees the exact
+  // upstream keys ("filament_nozzle_map" / "filament_volume_map") at
+  // filament-count width — the engine only trusts a volume map sized to the
+  // filament count (PrintConfig.cpp:12020-12021).
+  std::vector<int> plateFilamentNozzleMap;
+  std::vector<int> plateFilamentVolumeMap;
   bool isBblPrinter = false;
 };
 

@@ -397,6 +397,21 @@ OwzxPlateFilamentStates readOwzxPlateFilamentStates(const QString &archivePath)
             if (mapValue.isDouble())
               state.maps.append(mapValue.toInt());
           }
+          // Multi-nozzle batch A: the nozzle/volume map arrays are optional
+          // (older sidecars predate them; absent = fall back to the engine
+          // channel).
+          for (const QJsonValue &mapValue :
+               plate.value(QStringLiteral("filamentNozzleMap")).toArray())
+          {
+            if (mapValue.isDouble())
+              state.nozzleMap.append(mapValue.toInt());
+          }
+          for (const QJsonValue &mapValue :
+               plate.value(QStringLiteral("filamentVolumeMap")).toArray())
+          {
+            if (mapValue.isDouble())
+              state.volumeMap.append(mapValue.toInt());
+          }
           states.insert(index, state);
         }
       }
@@ -649,9 +664,16 @@ Slic3r::PlateDataPtrs buildPlateDataList(const OWzx::PartPlateList *plateList)
           writeMode = int(OWzx::FilamentMapMode::fmmAutoForMatch); break;
         case OWzx::FilamentMapMode::fmmManual:
           writeMode = int(OWzx::FilamentMapMode::fmmManual); break;
+        // Multi-nozzle batch A: fmmNozzleManual (upstream PrintConfig.hpp:637)
+        // is a CONCRETE mode serialized as the "Nozzle Manual" enum name
+        // (names[3]); the writer's positional names vector has 5 entries, so
+        // the int must round-trip verbatim.
+        case OWzx::FilamentMapMode::fmmNozzleManual:
+          writeMode = int(OWzx::FilamentMapMode::fmmNozzleManual); break;
         // fmmDefault is the per-plate "inherit from global" sentinel; resolve
-        // to the upstream default here so the on-disk int stays in [0,2]
-        // (avoids the names[3] OOB in the writer). See FM-02 / FM-07.
+        // to the upstream default here so the on-disk int stays in [0,3]
+        // (avoids the names[4] OOB in the writer — there is NO "Default"
+        // enum name). See FM-02 / FM-07.
         case OWzx::FilamentMapMode::fmmDefault:
         default:
           writeMode = int(OWzx::FilamentMapMode::fmmAutoForFlush); break;
@@ -679,6 +701,28 @@ Slic3r::PlateDataPtrs buildPlateDataList(const OWzx::PartPlateList *plateList)
       if (!p->filamentMaps().empty()) {
         if (auto *opt = pd->config.option<Slic3r::ConfigOptionInts>("filament_map", true))
           opt->values = p->filamentMaps();
+      }
+      // pd->filament_maps member: the slice_info.config writer reads this
+      // member FIRST (bbs_3mf.cpp:8763 plate_data->filament_maps, falling
+      // back to config["filament_map"]) to derive per-filament nozzle group
+      // ids; mirror it here so .gcode.3mf exports of plates authored on this
+      // plate carry the same map the project save does.
+      pd->filament_maps = p->filamentMaps();
+
+      // Multi-nozzle batch A: per-filament nozzle/volume plate maps. The
+      // bbs_3mf model.config writer emits the upstream "filament_volume_maps"
+      // plate metadata from config["filament_volume_map"]
+      // (bbs_3mf.cpp:8546-8557, gated on filament_map_mode being present —
+      // always true here since we write it above) and the reader parses it
+      // back into plate->config["filament_volume_map"] with the upstream
+      // Hybrid clamp (>1 -> 0, bbs_3mf.cpp:4707-4716). filament_nozzle_map
+      // has NO upstream plate-metadata attr (the engine recomputes it at
+      // slice time), so it round-trips through the owzx_plate_state sidecar
+      // (writePlateFilamentStateSidecar) — writing it into pd->config would
+      // be dead weight the upstream writer drops.
+      if (!p->filamentVolumeMap().empty()) {
+        if (auto *opt = pd->config.option<Slic3r::ConfigOptionInts>("filament_volume_map", true))
+          opt->values = p->filamentVolumeMap();
       }
 
       // Phase 96 (THUMBWRITE-01): populate plate_thumbnail from the plate's
@@ -726,6 +770,16 @@ QByteArray buildOwzxPlateFilamentStateBytes(const OWzx::PartPlateList *plateList
       for (int map : plate->filamentMaps())
         maps.append(map);
       plateState.insert(QStringLiteral("filamentMaps"), maps);
+      // Multi-nozzle batch A: the per-filament nozzle/volume maps (see
+      // OwzxPlateFilamentState for the CP-DIALECT storage rationale).
+      QJsonArray nozzleMaps;
+      for (int map : plate->filamentNozzleMap())
+        nozzleMaps.append(map);
+      plateState.insert(QStringLiteral("filamentNozzleMap"), nozzleMaps);
+      QJsonArray volumeMaps;
+      for (int map : plate->filamentVolumeMap())
+        volumeMaps.append(map);
+      plateState.insert(QStringLiteral("filamentVolumeMap"), volumeMaps);
       plateStates.append(plateState);
     }
   }

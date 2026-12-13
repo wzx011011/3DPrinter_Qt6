@@ -218,6 +218,27 @@ class PartPlateTests final : public QObject {
   void filamentMapSaveReloadRoundTrip() { QSKIP("Requires HAS_LIBSLIC3R"); }
 #endif
 
+  // ── Multi-nozzle batch A ─────────────────────────────────────────────────
+  // (a) PartPlate per-filament nozzle/volume map accessors + m_config storage
+  //     + realFilamentVolumeMap fallback (upstream PartPlate.hpp:364-370,
+  //     PartPlate.cpp:397-408, :5861-5896). No libslic3r slicing needed.
+  void filamentNozzleAndVolumeMapAccessors();
+#ifdef HAS_LIBSLIC3R
+  // (b) save->reload round-trip: the volume map through the upstream engine
+  //     channel (model.config "filament_volume_maps") and the nozzle map
+  //     through the Qt6 owzx_plate_state sidecar (CP-DIALECT: no upstream
+  //     attr exists for filament_nozzle_map).
+  void filamentNozzleVolumeMapSaveReloadRoundTrip();
+  // (c) the unified slot delete/merge remap (ProjectService::
+  //     prepareFilamentSlotRemap/applyFilamentSlotRemap) keeps the nozzle and
+  //     volume maps in sync across ALL plates, and the backward apply (the
+  //     undo leg) restores the captured state exactly.
+  void filamentSlotRemapKeepsNozzleAndVolumeMapsInSync();
+#else
+  void filamentNozzleVolumeMapSaveReloadRoundTrip() { QSKIP("Requires HAS_LIBSLIC3R"); }
+  void filamentSlotRemapKeepsNozzleAndVolumeMapsInSync() { QSKIP("Requires HAS_LIBSLIC3R"); }
+#endif
+
   // ── Phase 113 (MEASURE-02): MeshRaycaster + SceneRaycaster port regression.
   //    MR-06: deterministic, no GPU/display. (a) a known ray hits a known
   //    triangle on a unit cube ITS; (b) a miss returns no-hit; (c) the
@@ -2018,13 +2039,16 @@ void PartPlateTests::filamentMapManualAssignment() {
 }
 
 void PartPlateTests::filamentMapModeEnumWidenedAnd3MFMigrates() {
-  // FMAP-02 (FM-05 part a): the 4-value FilamentMapMode exists and maps to the
-  // upstream ints exactly (PrintConfig.hpp:424-429: fmmAutoForFlush=0,
-  // fmmAutoForMatch=1, fmmManual=2, fmmDefault=3). No libslic3r needed.
+  // FMAP-02 (FM-05 part a): the 5-value FilamentMapMode exists and maps to the
+  // upstream ints exactly (PrintConfig.hpp:631-637: fmmAutoForFlush=0,
+  // fmmAutoForMatch=1, fmmManual=2, fmmNozzleManual=3, fmmDefault=4).
+  // Multi-nozzle batch A widened the enum with fmmNozzleManual. No libslic3r
+  // needed.
   QCOMPARE(int(OWzx::FilamentMapMode::fmmAutoForFlush), 0);
   QCOMPARE(int(OWzx::FilamentMapMode::fmmAutoForMatch), 1);
   QCOMPARE(int(OWzx::FilamentMapMode::fmmManual), 2);
-  QCOMPARE(int(OWzx::FilamentMapMode::fmmDefault), 3);
+  QCOMPARE(int(OWzx::FilamentMapMode::fmmNozzleManual), 3);
+  QCOMPARE(int(OWzx::FilamentMapMode::fmmDefault), 4);
 
   // The default plate mode is fmmAutoForFlush (upstream PrintConfig.cpp:2509
   // default), NOT the old ambiguous "0=Auto".
@@ -2268,6 +2292,230 @@ void PartPlateTests::filamentMapSaveReloadRoundTrip() {
 
     QFile::remove(tempPath);
   }
+}
+#endif  // HAS_LIBSLIC3R
+
+// ── Multi-nozzle batch A ─────────────────────────────────────────────────────
+
+void PartPlateTests::filamentNozzleAndVolumeMapAccessors() {
+  // (a) PartPlate per-filament nozzle/volume maps. Upstream truth:
+  // PartPlate.hpp:364-370 + PartPlate.cpp:5861-5896 — storage is the plate's
+  // DynamicPrintConfig under the keys "filament_nozzle_map" /
+  // "filament_volume_map" (NOT parallel members), the getter returns {}
+  // when the key is absent, the setter writes via the def-respecting
+  // option(key, true) access, and clear erases the key.
+  OWzx::PartPlate plate(0);
+  QVERIFY(plate.filamentNozzleMap().empty());
+  QVERIFY(plate.filamentVolumeMap().empty());
+
+  plate.setFilamentNozzleMap({0, 1, 0});          // 0-based nozzle groups
+  plate.setFilamentVolumeMap({0, 1, 0});          // NozzleVolumeType values
+  QCOMPARE(plate.filamentNozzleMap(), (std::vector<int>{0, 1, 0}));
+  QCOMPARE(plate.filamentVolumeMap(), (std::vector<int>{0, 1, 0}));
+
+  // The storage is m_config: the keys must be observable through the plate
+  // config with the def-registered coInts type (the engine and the 3MF
+  // writer read them from there).
+#ifdef HAS_LIBSLIC3R
+  QVERIFY(plate.config().has("filament_nozzle_map"));
+  QVERIFY(plate.config().has("filament_volume_map"));
+  const auto *nozzleOpt =
+      plate.config().option<Slic3r::ConfigOptionInts>("filament_nozzle_map");
+  const auto *volumeOpt =
+      plate.config().option<Slic3r::ConfigOptionInts>("filament_volume_map");
+  QVERIFY(nozzleOpt != nullptr);
+  QVERIFY(volumeOpt != nullptr);
+  QCOMPARE(nozzleOpt->values, (std::vector<int>{0, 1, 0}));
+  QCOMPARE(volumeOpt->values, (std::vector<int>{0, 1, 0}));
+#endif
+
+  plate.clearFilamentNozzleMap();
+  plate.clearFilamentVolumeMap();
+  QVERIFY(plate.filamentNozzleMap().empty());
+  QVERIFY(plate.filamentVolumeMap().empty());
+#ifdef HAS_LIBSLIC3R
+  QVERIFY(!plate.config().has("filament_nozzle_map"));
+  QVERIFY(!plate.config().has("filament_volume_map"));
+#endif
+
+  // resizeFilamentMaps: upstream PartPlate::set_filament_count
+  // (PartPlate.cpp:5917-5931) — pads filament_map with 1, nozzle map with 0,
+  // volume map with nvtStandard(0); only existing keys are touched.
+  plate.setFilamentNozzleMap({1, 0});
+  plate.setFilamentVolumeMap({1, 0});
+  plate.resizeFilamentMaps(4);
+  QCOMPARE(plate.filamentNozzleMap(), (std::vector<int>{1, 0, 0, 0}));
+  QCOMPARE(plate.filamentVolumeMap(), (std::vector<int>{1, 0, 0, 0}));
+  plate.resizeFilamentMaps(1);
+  QCOMPARE(plate.filamentNozzleMap(), (std::vector<int>{1}));
+  QCOMPARE(plate.filamentVolumeMap(), (std::vector<int>{1}));
+  // resize on a plate with NO keys must not create them (upstream has() guard).
+  OWzx::PartPlate bare(0);
+  bare.resizeFilamentMaps(3);
+  QVERIFY(bare.filamentNozzleMap().empty());
+  QVERIFY(bare.filamentVolumeMap().empty());
+
+  // eraseFilamentSlot: upstream on_filament_deleted (PartPlate.cpp:5970-5992)
+  // with the out-of-range guard (the macOS OOB-memmove crash fix).
+  plate.setFilamentNozzleMap({2, 1, 0});
+  plate.setFilamentVolumeMap({1, 0, 1});
+  plate.eraseFilamentSlot(1);
+  QCOMPARE(plate.filamentNozzleMap(), (std::vector<int>{2, 0}));
+  QCOMPARE(plate.filamentVolumeMap(), (std::vector<int>{1, 1}));
+  plate.eraseFilamentSlot(5);  // out of range: no-op, no OOB
+  QCOMPARE(plate.filamentNozzleMap(), (std::vector<int>{2, 0}));
+
+  // appendFilamentSlot: upstream on_filament_added (PartPlate.cpp:5936-5961)
+  // — nozzle appends 0, volume appends the given type, and the Hybrid marker
+  // (nvtHybrid=2) never lands per filament (falls back to Standard).
+  plate.appendFilamentSlot(int(Slic3r::NozzleVolumeType::nvtHighFlow));
+  QCOMPARE(plate.filamentNozzleMap(), (std::vector<int>{2, 0, 0}));
+  QCOMPARE(plate.filamentVolumeMap(), (std::vector<int>{1, 1, 1}));
+  plate.appendFilamentSlot(int(Slic3r::NozzleVolumeType::nvtHybrid));
+  QCOMPARE(plate.filamentVolumeMap(), (std::vector<int>{1, 1, 1, 0}));
+
+  // realFilamentVolumeMap: upstream get_real_filament_volume_maps
+  // (PartPlate.cpp:397-408) — the plate map wins when non-empty, else the
+  // global config's key, with the use_global_param out-param.
+#ifdef HAS_LIBSLIC3R
+  Slic3r::DynamicPrintConfig global;
+  global.set_key_value("filament_volume_map",
+                       new Slic3r::ConfigOptionInts(std::vector<int>{1, 1}));
+  plate.clearFilamentVolumeMap();
+  bool usedGlobal = false;
+  QCOMPARE(plate.realFilamentVolumeMap(global, &usedGlobal),
+           (std::vector<int>{1, 1}));
+  QVERIFY(usedGlobal);
+  plate.setFilamentVolumeMap({0, 1});
+  usedGlobal = true;
+  QCOMPARE(plate.realFilamentVolumeMap(global, &usedGlobal),
+           (std::vector<int>{0, 1}));
+  QVERIFY(!usedGlobal);
+#endif
+
+  // (b) service boundary: ProjectService Q_INVOKABLEs delegate to the plate
+  // and emit projectChanged (dirty tracking).
+  ProjectService service;
+  QVERIFY(service.plateCount() >= 1);
+  QSignalSpy changedSpy(&service, &ProjectService::projectChanged);
+  QVERIFY2(service.setPlateFilamentNozzleMap(0, QList<int>{0, 1}),
+           "setPlateFilamentNozzleMap must succeed on a valid plate");
+  QVERIFY2(service.setPlateFilamentVolumeMap(0, QList<int>{1, 0}),
+           "setPlateFilamentVolumeMap must succeed on a valid plate");
+  QCOMPARE(service.plateFilamentNozzleMap(0), QList<int>({0, 1}));
+  QCOMPARE(service.plateFilamentVolumeMap(0), QList<int>({1, 0}));
+  QVERIFY(changedSpy.count() >= 2);
+  QVERIFY2(!service.setPlateFilamentNozzleMap(999, QList<int>{0}),
+           "setPlateFilamentNozzleMap must fail on an invalid plate index");
+  QVERIFY2(!service.setPlateFilamentVolumeMap(999, QList<int>{0}),
+           "setPlateFilamentVolumeMap must fail on an invalid plate index");
+  QVERIFY(service.plateFilamentNozzleMap(999).isEmpty());
+  QVERIFY(service.plateFilamentVolumeMap(999).isEmpty());
+}
+
+#ifdef HAS_LIBSLIC3R
+void PartPlateTests::filamentNozzleVolumeMapSaveReloadRoundTrip() {
+  // (b) save->reload round-trip for BOTH per-filament maps. Mirrors the
+  // FMAP-04 round-trip pattern (load a real model -> set known state ->
+  // saveProject -> fresh loadFile -> assert survived). The volume map
+  // round-trips through the upstream engine channel (buildPlateDataList
+  // writes config["filament_volume_map"]; the bbs_3mf writer emits
+  // "filament_volume_maps"; the reader parses it back with the Hybrid
+  // clamp); the nozzle map has no upstream attr, so it round-trips through
+  // the owzx_plate_state sidecar.
+  ProjectService service;
+  QSignalSpy loadSpy(&service, &ProjectService::loadFinished);
+  QVERIFY(service.loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY2(service.plateCount() >= 1, "loaded project must have >= 1 plate");
+
+  QVERIFY2(service.setPlateFilamentNozzleMap(0, QList<int>{0, 1, 0}),
+           "setPlateFilamentNozzleMap must succeed");
+  QVERIFY2(service.setPlateFilamentVolumeMap(0, QList<int>{1, 0, 1}),
+           "setPlateFilamentVolumeMap must succeed");
+
+  const QString tempPath = QDir::tempPath() + QStringLiteral(
+      "/owzx_nozzle_volume_rt_%1.3mf").arg(QDateTime::currentMSecsSinceEpoch());
+  QVERIFY2(service.saveProject(tempPath),
+           qPrintable(QStringLiteral("saveProject must succeed: %1").arg(tempPath)));
+
+  ProjectService reloaded;
+  QSignalSpy reloadSpy(&reloaded, &ProjectService::loadFinished);
+  QVERIFY(reloaded.loadFile(tempPath));
+  QTRY_VERIFY_WITH_TIMEOUT(reloadSpy.count() > 0, 20000);
+  QVERIFY2(reloaded.plateCount() >= 1, "reloaded project must have >= 1 plate");
+
+  QCOMPARE(reloaded.plateFilamentNozzleMap(0), QList<int>({0, 1, 0}));
+  QCOMPARE(reloaded.plateFilamentVolumeMap(0), QList<int>({1, 0, 1}));
+
+  QFile::remove(tempPath);
+}
+
+void PartPlateTests::filamentSlotRemapKeepsNozzleAndVolumeMapsInSync() {
+  // (c) the unified slot delete/merge remap must keep filament_nozzle_map
+  // and filament_volume_map in lockstep with filament_maps on EVERY plate,
+  // and the backward apply (the undo leg EditorObjectActions wires into
+  // FilamentSlotCommand) must restore the captured state exactly.
+  ProjectService service;
+  QVERIFY(service.plateCount() >= 1);
+  QVERIFY2(service.addPlate(), "addPlate must create the second test plate");
+
+  // Plate 0: 3-slot maps with a distinct nozzle per slot. Plate 1: different
+  // content so a plate-scoped regression cannot pass by copying plate 0.
+  QVERIFY2(service.setPlateFilamentMap(0, int(OWzx::FilamentMapMode::fmmManual),
+                                       QList<int>{1, 2, 3}),
+           "setPlateFilamentMap must succeed");
+  QVERIFY2(service.setPlateFilamentNozzleMap(0, QList<int>{0, 1, 0}),
+           "setPlateFilamentNozzleMap must succeed");
+  QVERIFY2(service.setPlateFilamentVolumeMap(0, QList<int>{1, 0, 1}),
+           "setPlateFilamentVolumeMap must succeed");
+  QVERIFY2(service.setPlateFilamentMap(1, int(OWzx::FilamentMapMode::fmmManual),
+                                       QList<int>{3, 1, 2}),
+           "setPlateFilamentMap must succeed on plate 1");
+  QVERIFY2(service.setPlateFilamentNozzleMap(1, QList<int>{1, 1, 0}),
+           "setPlateFilamentNozzleMap must succeed on plate 1");
+  QVERIFY2(service.setPlateFilamentVolumeMap(1, QList<int>{0, 1, 1}),
+           "setPlateFilamentVolumeMap must succeed on plate 1");
+
+  // ── DELETE slot 0 (0-based) ──────────────────────────────────────────
+  const auto deleteRemap = service.prepareFilamentSlotRemap(0, -1);
+  QVERIFY2(deleteRemap, "prepareFilamentSlotRemap(delete 0) must succeed");
+  QVERIFY2(service.applyFilamentSlotRemap(*deleteRemap, true),
+           "forward apply must succeed");
+  QCOMPARE(service.plateFilamentMaps(0), QList<int>({2, 3}));
+  QCOMPARE(service.plateFilamentNozzleMap(0), QList<int>({1, 0}));
+  QCOMPARE(service.plateFilamentVolumeMap(0), QList<int>({0, 1}));
+  QCOMPARE(service.plateFilamentMaps(1), QList<int>({1, 2}));
+  QCOMPARE(service.plateFilamentNozzleMap(1), QList<int>({1, 0}));
+  QCOMPARE(service.plateFilamentVolumeMap(1), QList<int>({1, 1}));
+
+  // Undo leg: backward restore must bring back the captured maps verbatim
+  // (this is the exact closure EditorObjectActions::removeFilamentSlot
+  // pushes into FilamentSlotCommand).
+  QVERIFY2(service.applyFilamentSlotRemap(*deleteRemap, false),
+           "backward apply (undo) must succeed");
+  QCOMPARE(service.plateFilamentMaps(0), QList<int>({1, 2, 3}));
+  QCOMPARE(service.plateFilamentNozzleMap(0), QList<int>({0, 1, 0}));
+  QCOMPARE(service.plateFilamentVolumeMap(0), QList<int>({1, 0, 1}));
+  QCOMPARE(service.plateFilamentMaps(1), QList<int>({3, 1, 2}));
+  QCOMPARE(service.plateFilamentNozzleMap(1), QList<int>({1, 1, 0}));
+  QCOMPARE(service.plateFilamentVolumeMap(1), QList<int>({0, 1, 1}));
+
+  // ── MERGE slot 1 -> slot 0 ───────────────────────────────────────────
+  // Merging folds the removed slot's entries into the target (upstream
+  // on_filament_deleted semantics: the entry at the removed index is erased
+  // on every plate; the surviving slots keep their values).
+  const auto mergeRemap = service.prepareFilamentSlotRemap(1, 0);
+  QVERIFY2(mergeRemap, "prepareFilamentSlotRemap(merge 1->0) must succeed");
+  QVERIFY2(service.applyFilamentSlotRemap(*mergeRemap, true),
+           "forward merge apply must succeed");
+  QCOMPARE(service.plateFilamentMaps(0), QList<int>({1, 3}));
+  QCOMPARE(service.plateFilamentNozzleMap(0), QList<int>({0, 0}));
+  QCOMPARE(service.plateFilamentVolumeMap(0), QList<int>({1, 1}));
+  QVERIFY2(service.applyFilamentSlotRemap(*mergeRemap, false),
+           "backward merge apply (undo) must succeed");
+  QCOMPARE(service.plateFilamentNozzleMap(0), QList<int>({0, 1, 0}));
+  QCOMPARE(service.plateFilamentVolumeMap(0), QList<int>({1, 0, 1}));
 }
 #endif  // HAS_LIBSLIC3R
 
