@@ -1,0 +1,49 @@
+From: OWzx <owzx@local>
+Subject: [PATCH 0014] fix(engine): size m_filpar to cover the whole wipe-tower priming list
+
+The priming tool list comes from the tool ordering (raw filament ids)
+while m_filpar is populated by set_extruder() whose count follows the
+flush matrix — the two can disagree, and an out-of-bounds m_filpar[tool]
+then handed toolchange_Unload a garbage ramming_speed vector (float load
+from a wild data pointer, SIGSEGV). Size the table to cover the whole
+priming list with default-constructed parameters.
+
+v2.5.3 rebasing note: the original patch also fixed the single-tool
+priming underflow in WipeTower2::prime (tools[idx_tool-1] wrapping to
+SIZE_MAX when idx_tool == 0). Upstream fixed that exact bug in
+888e3151 "Fix Crash (access violation) instead of the 'empty first
+layer' (#17565)" (cherry-picked into v2.5.3), so that hunk is retired
+here and upstream's `idx_tool == 0 ? 0.f : wipe_volumes[...]` guard is
+used as-is.
+
+---
+ src/libslic3r/GCode/WipeTower2.cpp | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/src/libslic3r/GCode/WipeTower2.cpp b/src/libslic3r/GCode/WipeTower2.cpp
+index 4e752bd7..3f1ddeb0 100644
+--- a/src/libslic3r/GCode/WipeTower2.cpp
++++ b/src/libslic3r/GCode/WipeTower2.cpp
+@@ -1222,6 +1222,19 @@ std::vector<WipeTower::ToolChangeResult> WipeTower2::prime(
+
+     std::vector<WipeTower::ToolChangeResult> results;
+
++    // owzx-fix (WT-FILPAR): the priming tool list comes from the tool
++    // ordering (raw filament ids) while m_filpar is populated by
++    // set_extruder() whose count follows the flush matrix — the two can
++    // disagree, and an out-of-bounds m_filpar[tool] then handed
++    // toolchange_Unload a garbage ramming_speed vector (float load from a
++    // wild data pointer, SIGSEGV). Size the table to cover the whole
++    // priming list with default-constructed parameters.
++    if (!tools.empty()) {
++        const size_t needed = size_t(*std::max_element(tools.begin(), tools.end())) + 1;
++        if (m_filpar.size() < needed)
++            m_filpar.resize(needed);
++    }
++
+     // Iterate over all priming toolchanges and push respective ToolChangeResults into results vector.
+     for (size_t idx_tool = 0; idx_tool < tools.size(); ++ idx_tool) {
+         size_t old_tool = m_current_tool;
+--
+2.39.5 (Apple Git-143)
+

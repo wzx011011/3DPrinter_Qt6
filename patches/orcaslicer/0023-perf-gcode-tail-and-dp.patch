@@ -21,7 +21,18 @@ path simplification (zero G-code diff across all 5 benchmark models):
     and last-(object, extruder) caching.
   - Pre-reserve GCodeFileWriter buffer, add append_single_line(), replace
     BySize line-shift map with compact piecewise shifts, and add zero-copy
-    G0/G1 pass-through in run_post_process().
+
+v2.5.3 rebasing note: upstream v2.5.3 added smooth-arc time estimation
+(SmoothArc / m_smooth_arc) inside process_G1(); the hoisted direction
+computation below now sits before the smooth-arc tangent override, which
+keeps reading from the hoisted dir_xyz values exactly as upstream wrote
+them.
+---
+ src/libslic3r/GCode/ExclusionVolumePathCheck.hpp |   1 +
+ src/libslic3r/GCode/GCodeProcessor.cpp           | 363 +++++++++++++++++++----
+ src/libslic3r/GCode/GCodeProcessor.hpp           |   1 +
+ src/libslic3r/MultiPoint.cpp                     | 120 ++++++--
+ 4 files changed, 395 insertions(+), 90 deletions(-)
 diff --git a/src/libslic3r/GCode/ExclusionVolumePathCheck.hpp b/src/libslic3r/GCode/ExclusionVolumePathCheck.hpp
 index af94ef00..38e9a484 100644
 --- a/src/libslic3r/GCode/ExclusionVolumePathCheck.hpp
@@ -35,7 +46,7 @@ index af94ef00..38e9a484 100644
  
      void check_motion(
 diff --git a/src/libslic3r/GCode/GCodeProcessor.cpp b/src/libslic3r/GCode/GCodeProcessor.cpp
-index d97d6901..d40c1f87 100644
+index b342d84d..cf1f84fd 100644
 --- a/src/libslic3r/GCode/GCodeProcessor.cpp
 +++ b/src/libslic3r/GCode/GCodeProcessor.cpp
 @@ -26,6 +26,7 @@
@@ -337,7 +348,7 @@ index d97d6901..d40c1f87 100644
      m_feedrate = 0.0f;
      m_width = 0.0f;
      m_height = 0.0f;
-@@ -3965,11 +4077,131 @@ void GCodeProcessor::initialize(const std::string& filename)
+@@ -3966,11 +4078,131 @@ void GCodeProcessor::initialize(const std::string& filename)
      m_result.id = ++s_result_id;
  }
  
@@ -471,7 +482,7 @@ index d97d6901..d40c1f87 100644
  }
  
  void GCodeProcessor::process_buffer(const std::string &buffer)
-@@ -5332,10 +5564,11 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+@@ -5333,10 +5565,11 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
          return;
  
      EMoveType type = move_type(delta_pos);
@@ -485,7 +496,7 @@ index d97d6901..d40c1f87 100644
          std::optional<ExclusionVolumeMotionType> exclusion_motion_type;
          switch (type) {
          case EMoveType::Travel:
-@@ -5444,18 +5677,24 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+@@ -5445,18 +5678,24 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
      }
  
      // time estimate section
@@ -521,7 +532,7 @@ index d97d6901..d40c1f87 100644
  
      for (size_t i = 0; i < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++i) {
          TimeMachine& machine = m_time_processor.machines[i];
-@@ -5471,15 +5710,9 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+@@ -5472,11 +5711,8 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
              minimum_feedrate(static_cast<PrintEstimatedStatistics::ETimeMode>(i), m_feedrate);
  
          //BBS: calculeta enter and exit direction
@@ -530,18 +541,25 @@ index d97d6901..d40c1f87 100644
 -        if (!is_extrusion_only_move(delta_pos))
 -            curr.enter_direction = curr.enter_direction / norm;
 -        curr.exit_direction = curr.enter_direction;
++        curr.enter_direction = dir_xyz;
++        curr.exit_direction = dir_xyz;
+         // Orca: a smooth arc meets the moves around it along its tangents, not along its end chords.
+         if (m_smooth_arc) {
+             if (m_smooth_arc->first_chord)
+@@ -5484,10 +5720,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+             if (m_smooth_arc->last_chord)
+                 curr.exit_direction = m_smooth_arc->end_tangent;
+         }
 -        curr.jd_unit_vec = Vec4f(static_cast<float>(delta_pos[X]),
 -                                 static_cast<float>(delta_pos[Y]),
 -                                 static_cast<float>(delta_pos[Z]),
 -                                 static_cast<float>(delta_pos[E])).normalized();
-+        curr.enter_direction = dir_xyz;
-+        curr.exit_direction = dir_xyz;
 +        curr.jd_unit_vec = jd_unit_vec_val;
  
          TimeBlock block;
          block.move_type = type;
-@@ -5501,16 +5734,22 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
-         if (m_flavor != gcfKlipper && (prev.exit_direction(0) != 0.0f || prev.exit_direction(1) != 0.0f) &&
+@@ -5513,16 +5746,22 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+         else if (m_flavor != gcfKlipper && (prev.exit_direction(0) != 0.0f || prev.exit_direction(1) != 0.0f) &&
              (curr.enter_direction(0) != 0.0f || curr.enter_direction(1) != 0.0f)) {
              Vec3f v1 = prev.exit_direction;
 -            v1(2, 0) = 0.0f;
@@ -569,7 +587,7 @@ index d97d6901..d40c1f87 100644
                  //BBS: calculate angle
                  float dot = v1(0) * v2(0) + v1(1) * v2(1);
                  float cross = v1(0) * v2(1) - v1(1) * v2(0);
-@@ -5522,7 +5761,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+@@ -5534,7 +5773,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
              }
          }
  
@@ -578,7 +596,7 @@ index d97d6901..d40c1f87 100644
              const float max_velocity = get_axis_max_feedrate(static_cast<PrintEstimatedStatistics::ETimeMode>(i), X, m_machine_config_idx);
              if (max_velocity > 0.0f)
                  curr.feedrate = std::min(curr.feedrate, max_velocity);
-@@ -5558,7 +5797,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+@@ -5570,7 +5809,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
  
          // calculates block acceleration
          float acceleration;
@@ -587,7 +605,7 @@ index d97d6901..d40c1f87 100644
              // Klipper's max_extrude_only_accel. machine_max_acceleration_e is optional and some
              // shipped profiles leave it at 0, so keep the non-zero retract fallback.
              acceleration = get_axis_max_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i), E, m_machine_config_idx);
-@@ -5568,7 +5807,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
+@@ -5580,7 +5819,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
              acceleration =
                  (m_flavor == gcfKlipper) ? get_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i)) :
                  (type == EMoveType::Travel) ? get_travel_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i)) :
@@ -597,10 +615,10 @@ index d97d6901..d40c1f87 100644
                      get_acceleration(static_cast<PrintEstimatedStatistics::ETimeMode>(i)));
  
 diff --git a/src/libslic3r/GCode/GCodeProcessor.hpp b/src/libslic3r/GCode/GCodeProcessor.hpp
-index 6c2a0abe..ccb2d7d3 100644
+index b8e93c27..4f342432 100644
 --- a/src/libslic3r/GCode/GCodeProcessor.hpp
 +++ b/src/libslic3r/GCode/GCodeProcessor.hpp
-@@ -1361,6 +1361,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
+@@ -1373,6 +1373,7 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
          float m_zero_layer_height; // mm
          bool m_processing_start_custom_gcode;
          bool m_in_config_block;

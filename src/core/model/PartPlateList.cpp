@@ -83,11 +83,13 @@ Slic3r::Polygon PartPlateList::sharedPrintablePolygon() const
 {
   if (m_extruder_areas.empty())
     return {};
-  // Pin semantics exactly (libslic3r::get_shared_poly): sequential
-  // intersection of the extruder areas, first component. An empty
-  // intersection (disjoint areas) yields an empty polygon here instead
-  // of pin's unchecked [0] access -- callers fall back to the bed shape.
-  Slic3r::Polygon shared = Slic3r::get_shared_poly(m_extruder_areas);
+  // Pin semantics exactly (libslic3r::get_shared_poly, v2.5.3): sequential
+  // intersection of the extruder areas; degenerate (<3 point) areas mean
+  // "this extruder reaches the whole bed" and are skipped, and with no
+  // limiting area at all the pin returns the bed shape instead of an empty
+  // polygon. An empty intersection (disjoint areas) still yields an empty
+  // polygon -- callers fall back to the bed shape either way.
+  Slic3r::Polygon shared = Slic3r::get_shared_poly(m_extruder_areas, m_printable_area_points);
   if (shared.points.empty() || shared.area() <= 0)
     return {};
   return shared;
