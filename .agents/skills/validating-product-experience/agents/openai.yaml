@@ -1,0 +1,4 @@
+interface:
+  display_name: "OWzx 产品体验验收"
+  short_description: "在隔离环境验证真实操作与渲染，区分离屏行为和实机画面证据"
+  default_prompt: "使用 $validating-product-experience 验收多盘切页和拖动体验，说明可见画面和未验证项。"

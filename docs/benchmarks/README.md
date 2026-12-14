@@ -1,8 +1,8 @@
 # OWzx Slicer vs OrcaSlicer Performance Benchmark & Comparison Dashboard
 
-> **Interactive Dashboard**: Open [`docs/benchmarks/index.html`](index.html) locally or on GitHub Pages for the zero-CDN interactive comparator (OWzx vs OrcaSlicer `unified_cli`, OWzx 8 progress-bar stages, P1–P5 KPI gains, and Metal showcase gallery).
-> 
-> **Zero-Fabrication Unified Contract**: Every metric below was **measured directly on this machine** (strictly sequential 1-by-1 execution after closing all background slicer GUIs) comparing OWzx Slicer against **OrcaSlicer `2.5.3`** under **identical `0.4mm / classic / 15%` pinned parameters**, same on-bed STL geometry, and kernel peak RSS via `/usr/bin/time -l` (fastest of `2` runs).
+> **历史数据，提交 `9c0e923e`。** 该报告记录当时的实测与解读。两端仅固定了部分共同参数，实际配置等价性未证实。下文图表、倍率及旧运行方式仅供追溯。当前对标请遵循[性能对标说明](../performance-comparison.md)，勿覆盖归档或关闭用户正在使用的实例。
+>
+> Historical observations only. The shared profile did not establish full configuration parity. See the [original dashboard](index.html) and [raw report](latest.json).
 
 ## 1. Measurement Environment
 
@@ -123,31 +123,6 @@ Measured directly from `SliceService::sliceStepTimeline()` across the **8 user-v
 | **Orca Mascot (Real 3MF)** | 439.0 ms | 0.00 ms | 1.00 ms | 128,342 | 14.0 ms | 1.3 us | 1,157 ms (1.16s) | 56.0 ms | 7.7 us | 2362.5 MiB | 2114.6 MiB |
 | **4-Plate Batch (3MF)** | 527.0 ms | N/A | N/A | — | N/A | N/A | 4,338 ms (4.34s) | 247.0 ms | N/A | N/A | 2595.5 MiB |
 
-## 9. How to Reproduce (OWzx Slicer vs OrcaSlicer)
+## 9. Reproduction scope
 
-### macOS
-```bash
-cmake --build build --target PerfBench owzx-cli OWzxSlicer --parallel 8
-python3 scripts/perf/run_benchmark_dashboard.py \
-  --baseline docs/benchmarks/baseline_pre_opt.json \
-  --with-render --with-startup \
-  --owzx-cli build/owzx-cli \
-  --orca-bin /Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer
-```
-
-### Windows (PowerShell)
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1
-python scripts/perf/run_benchmark_dashboard.py `
-  --baseline docs/benchmarks/baseline_pre_opt.json `
-  --with-render --with-startup `
-  --owzx-cli "build\owzx-cli.exe" `
-  --orca-bin "C:\Program Files\OrcaSlicer\orca-slicer.exe"
-```
-
-### Methodology & Unified Parity Contract
-1. **Strict 1-by-1 Sequential Isolation**: All background slicer GUIs (`OrcaSlicer`, `OWzxSlicer`, etc.) are closed prior to running; each measurement executes sequentially with cool-down delays (`min` of repeats).
-2. **Unified Geometry & 0.4mm Profile**: Binary STLs with negative Z (`400k`, `grid`) are copied to temp and shifted so `min_z = 0` without altering repo artifacts; both `owzx-cli` and `OrcaSlicer` load the exact same files and pinned `0.4 mm / 0.2 mm / classic / 15% grid / G92 E0` settings (`enable_support=1` on `tower`, `independent_support_layer_height=0`), guaranteeing exact layer-count parity (`400k`: 500L, `tower`: 500L, `jumbo`: 480L, `grid`: 180L, `orca_real`: 276L).
-3. **Unbiased Wall-Clock & Kernel RSS**: Instead of Orca's 8 KB block-buffered `--logfile` timestamps (which distort sub-stage latencies), Head-to-Head tables time full CLI processes via monotonic clock + macOS `/usr/bin/time -l` kernel `maximum resident set size`, reporting both cold import (`--load` vs `--info`), end-to-end slice, and `est. slice = total - import`.
-4. **No Cross-Format Crash Triggers**: Multi-plate `bench_multiplate_4x.3mf` is measured natively in `PerfBench` (`startSliceAllPlates`) and is not sent to OrcaSlicer CLI (prevents upstream `SIGSEGV -11` macOS crash popups).
-
+The original runner was `scripts/perf/run_benchmark_dashboard.py`. To inspect the historical procedure use `git show 9ca540da:docs/benchmarks/README.md`. For new measurements use the [current methodology](../performance-comparison.md) and keep new artifacts separate from the archive.

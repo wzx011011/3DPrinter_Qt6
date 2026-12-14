@@ -1,11 +1,17 @@
-# 3DPrinter_Qt6 Codex Instructions
+# OWzx Slicer 项目研发约定
 
-This repository is a source-truth migration project from OrcaSlicer to Qt6/QML (brand: OWzx).
+目标是交付可长期使用、性能可复测的 Qt6/QML 桌面切片软件。优先保证切片和导出正确、工程可靠、3D 渲染和预览流畅。当前范围与用户已定的暂缓事项见[任务追踪](docs/源码对照迁移任务追踪.md)。用户当次指令决定本轮边界。
 
-See @.codex/rules/source-truth-migration.md for the canonical project migration rules.
-See @.codex/rules/build-rules.md for the canonical build rules.
+## 先确定依据
 
-Screenshot-driven UI milestones use screenshots as visual/layout truth and OrcaSlicer source as behavior truth. If an existing page is materially off-design, replace it and remove the old files, routes, registrations, tests, imports, and resources instead of keeping deprecated UI code.
+| 要判断的问题 | 使用的依据 |
+|---|---|
+| 用户可见行为与兼容性 | [迁移规则](.codex/rules/source-truth-migration.md)、[上游矩阵](docs/上游基线与功能矩阵.md)和本仓库固定版本的 OrcaSlicer 源码。截图项目用 `shotScreen/` 确定视觉布局 |
+| 业务、线程与渲染边界 | [架构说明](docs/架构说明.md)、[核心规则](.codex/rules/core-architecture.md)和 [QML 规则](.codex/rules/qml-boundaries.md) |
+| 任务状态、证据与交付 | [任务追踪](docs/源码对照迁移任务追踪.md)、[证据约定](.agents/skills/evidence.md)、[构建规则](.codex/rules/build-rules.md) |
+| 出错定位、测试与本地化 | [诊断](.codex/rules/debugging.md)、[测试说明](tests/README.md)、[翻译流程](i18n/workflow.md) |
+
+根目录 `AGENTS.md` 是项目唯一的研发规则入口。`.codex/rules/` 维护工程约束，`.agents/skills/` 维护操作方法。文档描述与当前代码不符时，以代码、构建注册和实际运行判断现状，仍按用户要求与上游契约判断是否正确。历史计划、旧会话、仪表盘和缓存不授予执行权限。
 
 ## Engineering Quality Bar（最优方案铁律）
 
@@ -17,25 +23,30 @@ Screenshot-driven UI milestones use screenshots as visual/layout truth and OrcaS
 
 ## Project Skills
 
-- Use `/migrating-source-truth` to continue the next recorded migration task under the project rules. Append `all` for continuous batch mode.
-- Use `/analyzing-source-truth-gap <task-or-feature>` to perform a read-only upstream-to-Qt gap analysis before implementation.
+项目技能位于 [.agents/skills](.agents/skills)，共享[证据与结论约定](.agents/skills/evidence.md)。按任务选用对应技能，保持用户指定的范围与权限。
 
-## Build
+| 技能 | 使用场景 |
+|---|---|
+| [`/analyzing-source-truth-gap <task-or-feature>`](.agents/skills/analyzing-source-truth-gap/SKILL.md) | 只读核对上游行为、Qt 实现与缺口 |
+| [`/migrating-source-truth`](.agents/skills/migrating-source-truth/SKILL.md) | 实施指定或下一项迁移，追加独立参数 `all` 连续推进 |
+| [`/auditing-architecture`](.agents/skills/auditing-architecture/SKILL.md) | 只读追踪状态、并发、依赖与资源生命周期 |
+| [`/benchmarking-performance`](.agents/skills/benchmarking-performance/SKILL.md) | 同机回归、双端对标与公开数据核查 |
+| [`/validating-product-experience`](.agents/skills/validating-product-experience/SKILL.md) | 隔离验收交互与真实 GPU 画面 |
+| [`/coordinating-workers`](.agents/skills/coordinating-workers/SKILL.md) | 规划分工、选择模型及协调已授权的并行工作 |
+| [`/reviewing-delivery`](.agents/skills/reviewing-delivery/SKILL.md) | 独立复审改动、集成门禁与发布证据 |
 
-**Windows 发布验证：** `powershell -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1`
+## 从问题到交付
 
-**macOS 本地验证：** 使用 `cmake --build build --parallel`、CTest 和原生 PerfBench。命令与平台基线见 [macOS 验证规范](.codex/rules/build-rules.md#macos-apple-silicon-development-verification)。
+1. **定界**。确认是讨论、只读调查、实现还是验收。读当前工作树与任务依据，区分已有改动和本轮所有权。只读任务不改追踪、不写文件、不操作桌面。
+2. **定义验收**。写出触发操作、期望、现状、证据与反例。按影响选择行为、性能、实机和发布检查。确认源码与输入实际走过的路径。任务难度与缺陷严重程度分开判断。
+3. **实施**。仅在授权实施时改动。新迁移先登记，优先建立能捕获原缺陷的行为用例，再从根因处理。允许改进实现和性能，保持已定的用户语义。替换偏离设计的页面时同步清理旧路由、注册、资源、导入及无效测试。
+4. **复核**。主模型负责方案、共享边界、最终 diff 和验证结论。只有获授权才派单。并行工作按文件分配，统一调度构建、基准与实机操作。发现缺口先核实，不能用放宽断言、重建金样或改变范围掩盖问题。
+5. **交接**。报告已验证范围、未测项、残余风险与实际提交状态。恢复时核对分支、HEAD、未提交文件、运行中的工作及日志对应版本。保留用户现场，不能用旧会话里的下一步取代用户当前要求。
 
-**唯一构建目录：** `build/`
+## 构建和自测
 
-不得创建其他构建目录，不得使用其他构建脚本。详见 `.codex/rules/build-rules.md`。
+唯一构建目录为 `build/`。不创建其他构建目录，不用替代构建脚本，不跨工作树共享缓存。遵守[平台命令与门禁](.codex/rules/build-rules.md)。
 
-## Self-Test Standing Rules（自测常备规则）
-
-下列 PowerShell 命令用于 Windows 门禁。macOS 使用上方原生入口并按同机性能基线核对。
-
-每次做了与下列测试相关的改动后，必须重新运行对应自测，且效果不得倒退：
-
-- **主流程自测**（canonical verify gate）：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1`。凡改动 C++/QML 源码、测试或构建脚本后都要跑。**真实通过口径（2026-10-12 Q14 QML 冒烟套件入门禁后）**：**全部 13 套件 0 failed 且脚本 exit 0**——2026-08-31 起 AppTool / ViewportContextMenu / E2E 三套件曾因 import 期 heap-corruption 家族而黄字非阻塞（9 阻塞+3 非阻塞口径，Q13a 成文），Q13 已归因为陈旧 moc/混代增量构建类问题并以 autogen timestamp 强制重扫根治（见 `.codex/rules/build-rules.md` 处置记录），三套件于 2026-10-12 恢复红字 exit，E2E 随 Q12 环境探测语义（缺前置才 SKIP 并计数、有前置失败必须 FAIL）一并转阻塞；Q14 同日把 QML 行为冒烟套件 QmlSmokeTests 加入门禁（minimal 平台插件离屏加载 main.qml+10 页面，断言无 QML 错误、context property/关键属性可读、页面可实例化；S1/X2 的行为安全网）。三套测试的 `initTestCase` 已安装 CrashHandlerWin，未来任何崩溃都会在 `build/crash_dumps/` 留下栈与 minidump，不再静默。切片回归门禁（触发条件下自动加跑，见下）必须绿。
-- **切片回归门禁**（slice regression gate，内嵌于 canonical verify，自动触发）：当未提交改动或自上次绿门禁以来的提交触碰到切片链路面（SliceService / PreviewViewModel / EditorViewModel / `src/cli/*` / ProjectService / PresetService / OrcaSlicer 子模块指针 / PerfBench.cpp / 门禁自身文件）时，verify 末尾自动运行 `scripts/perf/run_slice_gate.ps1`。正确性层 = `owzx-cli` 钉死配置切基准模型后经 `tools/gcode_compare.py` 归一化，与 `tests/data/slice_gate_baseline.json` 黄金基线逐字段硬比对（退化即 verify 失败）；效率层 = PerfBench 切片档 min-of-N 对比基线阈值（slice_ms +25% / preview_parse_ms +10%，超阈自动复测一轮）；步骤画像层（P4，2026-10-13 起）= 4 个代表模型（sphere_400k / overhang_tower / grid_20x100k / block_20xy）各跑一次逐步骤计时画像（`SliceService::sliceStepTimeline()` → `slice_steps_ms`），单步骤退化 >+30% 且基线步骤 ≥20ms 才记失败、超阈自动复测一轮画像、两轮都超才 exit 2，步骤键集变化（引擎 set_status 文本变更）即红。`OWZX_SLICE_GATE=0` 跳过，`=force` 强跑；有意变更切片输出或引擎步骤文本后用 `-UpdateBaseline` 重新建金并连同改动一起提交。详见 `.codex/rules/build-rules.md`。
-- **效率自测**（stage benchmark）：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/perf/run_stage_bench.ps1`。凡改动模型加载、meshData、场景展开、拾取、切片、预览解析或渲染提交路径后都要跑；各阶段耗时与基线（docs/perf-baseline.md）相比不得出现超出噪声（~10%）的回退，基线由 `build/perf_out/stage_report.json` 更新。
+- 修改 C++、QML、测试或构建脚本后，执行对应平台全量验证。Windows 发布使用 `scripts/auto_verify_with_vcvars.ps1`，macOS 本地使用原生构建和离屏 CTest。实际阻塞项全过且进程成功退出才可判绿，核查每个跳过项。
+- 切片链路核实 Windows 切片回归门禁。模型加载、meshData、场景展开、拾取、切片、预览解析或渲染提交变动后，另做同机阶段效率自测。仅文档或技能说明变更执行对应的轻量校验，明确未重编。
+- 当任务涉及真实性能、视觉、安装或硬件时，分别报告测量条件与缺失的验证。不能把开发验证等同于发布资格。

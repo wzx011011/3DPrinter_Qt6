@@ -60,8 +60,10 @@ __pycache__/
 # === Local tool caches ===
 .cdx2cache/
 
-# === Claude Code worktrees (ephemeral) ===
-.claude/worktrees/
+# Keep local client files out of the project rules.
+/.claude/
+/CLAUDE.md
+/CLAUDE.local.md
 
 # === Backup files ===
 *.bak

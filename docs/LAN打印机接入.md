@@ -68,7 +68,7 @@ Device/Backend 装配开关（QSettings，默认 mock）
   （`realLanDiscoverySmoke`，打印机上电后即验）
 - `MoonrakerDeviceServiceTests`（5）：持久化往返 + 重启存活、未连接诚实语义
   （控制无副作用/发送失败必报）、Moonraker 上传→启动全链（回环 stub）
-- canonical 13 + 新增 5 套件全绿
+- 旧批次测试只代表当时的覆盖范围。当前验收按[平台门禁](../.codex/rules/build-rules.md)执行，设备相关任务按[任务追踪](源码对照迁移任务追踪.md)暂缓。
 
 ## 6. 提交账
 

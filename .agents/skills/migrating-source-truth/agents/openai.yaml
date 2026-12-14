@@ -1,0 +1,4 @@
+interface:
+  display_name: "OWzx 源码迁移"
+  short_description: "按上游行为完成一项 Qt 迁移，验证后更新追踪，可按范围批量推进"
+  default_prompt: "使用 $migrating-source-truth 继续下一个可执行的迁移任务并验证。"

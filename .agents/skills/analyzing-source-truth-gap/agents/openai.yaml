@@ -1,0 +1,4 @@
+interface:
+  display_name: "OWzx 源码差距分析"
+  short_description: "对照 OrcaSlicer 与 OWzx 的完整行为链，区分推断和实测"
+  default_prompt: "使用 $analyzing-source-truth-gap 只读核对多盘重切的上游行为、Qt 实现和现有证据。"

@@ -42,110 +42,42 @@ QT_QPA_PLATFORM=offscreen PERF_BENCH_MODELS_DIR="$PWD/build/perf_models" \
 Generate missing benchmark fixtures with
 `python3 scripts/perf/gen_benchmark_models.py build/perf_models`.
 
-## Rules
+## Verification by change
 
-- Do not create alternate build directories.
-- Do not use alternate full-build scripts.
-- Do not bypass `scripts/auto_verify_with_vcvars.ps1` when claiming full build verification.
-- Do not clean or delete `build/` unless the user explicitly asks for that operation.
-- Documentation-only phases may use lightweight checks instead of a full rebuild, but must say that no full rebuild was run.
+Use only the repository's `build/` and canonical platform entry points. Never share the directory across worktrees, create alternate build scripts, disable `BUILD_LIBSLIC3R`, remove required OpenCASCADE `TK*.dll` files, or clean/delete build outputs without explicit authorization. Preserve user work and unrelated modifications.
 
-## Canonical Verify Pass Criteria (Gate Truth: 13 Blocking Suites)
+| Change | Required evidence |
+|---|---|
+| Documentation, skill instructions or agent routing only | Check relevant links, formats, scope and examples. State that no product rebuild ran. |
+| C++, QML, tests or build scripts | Run targeted regressions and the full host gate on the final integrated state. Report each omitted or skipped case and reason. |
+| Slice inputs, computation or outputs | Check the Windows slice regression gate below. Host-only checks cannot replace the release baseline. |
+| Model load, meshData, scene expansion, picking, slicing, preview parsing or render submission | Additionally run the stage benchmark on the same machine. Use the macOS command above or the Windows command below. |
+| UI, graphics, packaging or hardware claims | Verify the applicable real backend, installed artifact or device. State the untested boundaries separately. |
 
-The pass condition of `auto_verify_with_vcvars.ps1` is: **all 13 suites report
-0 failed AND the script exits 0** (each blocking suite fails the script with a
-red message and a nonzero exit). Configure, build, the app-launch liveness
-check, the conditional RenderBench stage, and the conditional slice regression
-gate are blocking too. On success the script's final action is `exit 0`.
+Windows stage benchmark after the canonical build:
 
-Historical note (Q13 audit trail): from 2026-08-31 to 2026-10-12 three suites
-(`AppToolTests`, `ViewportContextMenuTests`, `E2EWorkflowTests`) ran
-non-blocking (yellow-only) and the real gate condition was "9 blocking suites
-0 failed". Q13 attributed and closed that debt — see the resolution record
-below — and on 2026-10-12 all three converted back to red-exit blocking.
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/perf/run_stage_bench.ps1
+```
 
-### Blocking suites (red + `exit` on failure; missing exe = red `exit 1`)
+Compare the same platform, configuration, model tier, cache state and measurement boundaries using [performance baselines](../../docs/perf-baseline.md). Investigate persistent regressions beyond the documented noise band (roughly 10% for stable stage metrics). Keep raw samples and reruns. The slice gate has its own thresholds. Run benchmarks without competing builds, tests or GPU workloads.
 
-1. `PrepareSceneDataTests`
-2. `PartPlateTests`
-3. `ObjectPickingTests`
-4. `ViewModelSmokeTests`
-5. `QmlUiAuditTests`
-6. `GizmoGeometryTests`
-7. `NavigatorCubeTests`
-8. `CameraParityTests`
-9. `PreviewParserTests`
-10. `AppToolTests` (blocking again 2026-10-12)
-11. `ViewportContextMenuTests` (blocking again 2026-10-12)
-12. `E2EWorkflowTests` (blocking again 2026-10-12, with the Q12 probe)
-13. `QmlSmokeTests` (Q14, blocking from entry 2026-10-12 — QML behavior smoke
-    suite: engine-instantiated load of the shipped qrc tree, main.qml + 10
-    pages, under the minimal QPA platform; asserts zero QML errors, readable
-    context properties, per-page instantiation. The 12 → 13 growth this
-    section anticipated happened here; S1/X2 depend on it as their behavioral
-    safety net.)
+## Canonical Verify Pass Criteria
 
-### Resolution record: import-time heap-corruption attribution (Q13, closed 2026-10-12)
+For a Windows release, require the canonical script to exit 0, successful configuration or validated reuse, compilation, deployment, launch liveness, every blocking test with zero failures, and all applicable conditional stages including RenderBench and the slice gate. Reconcile current script invocations with actual reports in `build/*.verify.txt` and native logs. A missing suite, unexplained skip, crash or timeout cannot establish coverage. Check the E2E prerequisite probe and distinguish absent prerequisites from failures after a successful probe.
 
-The 2026-08-31 "deterministic import-time heap-corruption" in `AppToolTests` /
-`ViewportContextMenuTests` was attributed with the debug toolset and closed at
-its mechanism:
+The current Windows `Invoke-QtTestReport` groups are listed for review. Recheck them against `scripts/auto_verify_with_vcvars.ps1` whenever it changes. The Windows list and macOS CTest discovery are different.
 
-- **Tool path actually used** (PageHeap needs admin, which this environment
-  does not have): cdb from the Windows SDK (the audit's "独立诊断器" option)
-  for live crash stacks, the repaired `EarlyCrashDiag` (see below) for
-  pre-main coverage, and `CrashHandlerWin` (fail-fast VEH + symbolized stack +
-  minidump, `src/core/debug/CrashHandlerWin.cpp`) now installed in both
-  suites' `initTestCase` so any future crash lands in
-  `build/crash_dumps/crash_stack.log` + a `.dmp` instead of exiting silently.
-- **Attribution evidence**: the crash was a fail-fast (`0xC0000409`,
-  `int 29h` executed inside the test exe itself) raised while QTest invoked
-  the FIRST test slot of `ViewportContextMenuTests`
-  (`rhiAndSoftwareExposeTheSameContextSignal` — `RhiViewport`/`SoftwareViewport`
-  construction + `metaObject()->indexOfSignal`), i.e. exactly the import-path
-  family the verify comments described.
-- **Root cause**: a stale mixed-object build, not application code. The
-  crashing binary was an incremental mixture (objects from different
-  compilation epochs); rebuilding the SAME source states consistently —
-  HEAD and HEAD+fix alike — passes 3/3 runs every time. The mixture class is
-  the AUTOMOC "weak moc tracking" documented on the single-file QtTest
-  targets in CMakeLists.txt: moc outputs are regenerated by mtime-tracked
-  autogen steps, and since the 2026-09-05 configure fast path a source-only
-  change no longer forces a configure-time automoc rescan, so a binary could
-  pair stale `mocs_compilation.obj` metadata (offsetof-based Q_PROPERTY
-  offsets) against freshly compiled consumers — corrupting memory at the
-  first QObject construction of the run.
-- **Mechanism-level fix**: the canonical verify now deletes every
-  `build/*_autogen/timestamp` probe after the configure fast path, forcing
-  CMake's RERUN_AUTOGEN step on this run's first ninja invocation — moc
-  outputs are regenerated and mismatching objects rebuild, so a canonical run
-  can no longer emit a mixed-layout binary.
-- **Escalation recipe when the timestamp probe is NOT enough** (re-confirmed
-  2026-10-13, P4 session): a stale mixed state can survive the
-  autogen-probe deletion (the crashing binary flapped clean/crashing across
-  RElinks of the SAME source, ~30-50% per process, at drifting phases).
-  `git stash`-based A/B does NOT rule the mixture out — stashing sources
-  never removes the stale objects. The proven stronger recipe: delete
-  `build/CMakeFiles/` wholesale, `touch CMakeLists.txt`, re-run configure
-  (inside the vcvars env), rebuild — every object recompiles against the
-  current headers. Verified on the 2026-10-13 state: AppToolTests 6/6
-  clean after the recipe (previously crashing across relinks), then all 14
-  suites + the three-layer slice gate green. Do NOT attribute such crashes
-  to hardware/source before running this recipe once.
-- **Verification**: `ViewportContextMenuTests` 3/3, `AppToolTests` 3/3 on
-  consistent builds; `E2EWorkflowTests` 32 passed / 0 failed / 0 skipped
-  (Q12 probe: prerequisites present on this host, so every slice test really
-  ran). All three suites then converted to red-exit blocking in the verify
-  script in the same change.
+- Scene and interaction: `PrepareSceneDataTests`, `PartPlateTests`, `ObjectPickingTests`, `GizmoGeometryTests`, `NavigatorCubeTests`, `CameraParityTests`, `ViewportContextMenuTests`.
+- UI: `QmlUiAuditTests`, `QmlSmokeTests`, `QmlInteractiveUiTests`, `VisualRegressionTests`.
+- Application and pipeline: `AppToolTests`, `ViewModelSmokeTests`, `PreviewParserTests`, `E2EWorkflowTests`.
+
+If a report conflicts with a suite count in historical notes, check the current executable, registered tests, build identity and per-test log. See [diagnostics](debugging.md) for stale build triage.
 
 ## Slice Regression Gate (part of the canonical verify)
 
 `auto_verify_with_vcvars.ps1` ends with a conditional slice regression gate
-(`scripts/perf/run_slice_gate.ps1`). It fires when uncommitted changes or the
-commits since the last green gate run touch the slicing surface (SliceService,
-PreviewViewModel, EditorViewModel, `src/cli/*`, ProjectService,
-PresetService, the OrcaSlicer submodule pointer, PerfBench.cpp, and the
-gate's own files).
+(`scripts/perf/run_slice_gate.ps1`). Check `$sliceGateSurface` in the canonical script for the exact file patterns. It checks uncommitted changes, changes since the last recorded green commit and missing or invalid gate state. A refactor can put slicing work outside those patterns. When relevant work is missed, use `OWZX_SLICE_GATE=force` for the canonical run and restore the prior environment afterwards. Record the actual trigger and report. A skipped or missing script is not a passing slice check.
 
 - Correctness layer (hard fail, exit 1): headless `owzx-cli` slices of
   `bench_sphere_400k.stl` + `Block20XY.stl` with pinned config are normalized
@@ -177,49 +109,20 @@ gate's own files).
   `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/perf/run_slice_gate.ps1 -UpdateBaseline`
   on a green build and commit the rewritten `tests/data/slice_gate_baseline.json`
   together with the change. A missing baseline is auto-established (yellow)
-  from the current build on the next gate run.
+  from the current build on the next gate run. That establishes a candidate only. Review the changes before treating it as a trusted reference.
 - Gate state (last green commit) lives in `build/perf_out/slice_gate_state.json`;
   per-run details land in `build/perf_out/slice_gate_report.json`.
 
 ## Expected Environment
 
-- Windows 10/11.
-- Visual Studio 2022 MSVC toolchain.
-- CMake and Ninja.
-- Qt 6.12.0 (LTS, win64_msvc2022_64) installed at `.deps\Qt6.12\6.12.0\msvc2022_64`
-  (M2.5 G1 switch, 2026-10-13; anchors: `scripts/auto_verify_with_vcvars.ps1`
-  candidate list, `CMakeLists.txt` third_party fallback branch,
-  `.github/workflows/tag-build.yml`). Rollback = restore the previous base's
-  anchors — the 6.10 candidates were retired in M2.5 G5 (2026-10-14); their
-  history lives in `docs/qt612-upgrade-notes.md`, do not re-add them.
-  Facts that must survive the next base bump:
-  - aqtinstall from PyPI (3.3.0) cannot install Qt 6.11+: Qt changed the
-    online-repo folder layout and aqt fixed it only in git master (PR #1000;
-    verified locally with 3.3.1.dev166). Local installs: use
-    `pip install git+https://github.com/miurahr/aqtinstall.git`; CI pins
-    `aqtsource:` on install-qt-action until a fixed PyPI release ships.
-  - Qt 6.12's supported minimum CMake for USING Qt is **3.25**; the repo
-    builds with CMake 3.21 only through the deliberate
-    `QT_FORCE_MIN_CMAKE_VERSION_FOR_USING_QT=3.21` override (configure emits
-    Qt's official "not officially supported" WARNING — expected, non-fatal).
-    CMake >= 3.25 upgrades must revisit this override.
-  - C++17 remains the supported consumer standard for Qt 6.12 (no C++20 gate
-    found in the installed configs/headers; the full 6.12 build compiles with
-    `CMAKE_CXX_STANDARD 17`).
-  - `windeployqt` deployments in `build/` are Qt-version-locked: after an
-    anchor switch, stale DLLs from the previous base (seen as stale 6.10
-    DLLs at the 6.10→6.12 switch) make every exe fail with
-    0xc0000139 (entry-point not found) until the next canonical verify
-    redeploys with the new `$qtRoot`.
-- Prebuilt OrcaSlicer dependency prefix as configured by the project CMake files.
-- Git on PATH at configure time: the from-source build applies
-  `patches/orcaslicer/*.patch` onto the pristine `third_party/OrcaSlicer`
-  submodule checkout (see `cmake/ApplyOrcaSlicerPatches.cmake`).
+- Windows 10/11, Visual Studio 2022 MSVC, CMake, Ninja, C++17, Qt 6.12 and the OrcaSlicer dependency prefix. Check the actual kit selection in `scripts/auto_verify_with_vcvars.ps1`, `CMakeLists.txt` and `.github/workflows/tag-build.yml`.
+- macOS Apple Silicon uses the dependency and configure instructions in [README](../../README.md#macos-apple-silicon-development--benchmarks). Check the existing CMake cache before changing any paths.
+- Keep Qt tools, libraries and deployed plugins from the same kit. The [Qt upgrade notes](../../docs/qt612-upgrade-notes.md) record historical CMake overrides, installer constraints and stale runtime diagnostics. Revalidate them when changing kits.
+- Git must be available during configure to apply the reviewed series in `patches/orcaslicer/`.
 
 ## RHI Rendering Backend Commitment
 
-- The supported rendering configuration is **Windows + D3D11, a single
-  backend**. The backend selector probes D3D11-first
+- The Windows release commitment is **Windows + D3D11**. The backend selector probes D3D11-first
   (`src/qml_gui/Renderer/RhiBackendSelector.cpp`); that is the product
   commitment, not an accident of the code.
 - D3D12 is **not** part of the commitment: it crashes at QQuickWindow
@@ -227,10 +130,7 @@ gate's own files).
   graphics — confirmed on a real machine in v5.7 Phase 211. It remains
   reachable only as an explicit debug opt-in via `OWZX_RHI_RENDERER=d3d12`
   (with `OWZX_D3D12_DEBUG` for the debug layer), not as a default candidate.
-- Non-D3D11 backends (Vulkan/OpenGL/Metal) and non-Windows CI are
-  deliberately out of scope until a product decision re-opens them (dev
-  plan 2026-10-10 §5). Do not widen the backend matrix or "fix" gate
-  failures by adding backend candidates without that decision.
+- macOS Apple Silicon development uses Metal. The macOS workflow in `.github/workflows/mac-release.yml` builds, tests and packages the app. Its existence does not establish signed distribution, notarization or a Windows pass. Expanding the supported backend matrix requires a product decision.
 
 ## OrcaSlicer Submodule
 
@@ -241,9 +141,7 @@ gate's own files).
   Configure is idempotent (fingerprint stamp `.owzx-patches-applied` plus a
   dirty-tree check); an out-of-sync submodule fails configure loudly instead
   of building an unknown tree.
-- After changing the patch series, regenerate the baseline state with:
-  reset the submodule to the pinned commit, drop untracked files created by
-  the old series, and re-run configure.
+- Before changing or replaying a series, compare the gitlink, checkout, diff, untracked files and the configure stamp. Preserve unrelated work. Never assume a dirty tree is disposable. If reconciliation requires destructive cleanup, obtain explicit authorization first. Reconfigure via the platform workflow and verify the new state with `PatchStateCheck` where available.
 
 ## Verification Reporting
 

@@ -1,4 +1,4 @@
-# 服务层 Real / Hybrid / Mock / Placeholder 状态注册表
+# 服务层状态注册表
 
 > 建表：2026-10-14；最近核对：2026-11-30（按 `BackendContext.cpp` 装配代码复核，`Device/Backend` 与 `Cloud/Backend` 仍默认 `mock`）。
 > 维护规则：每落地一个替换真实后端的工作项，更新对应行的状态与移除条件；新增服务必须带状态与移除条件入表。
@@ -6,24 +6,18 @@
 
 ## 后端装配开关
 
-设备与云各有一个 QSettings 开关，由 `BackendContext` 在启动时读取（`BackendContext.cpp:176-227`）：
+设备与云各有一个 QSettings 开关，由 `BackendContext` 在启动时读取（`src/qml_gui/BackendContext.cpp`）：
 
 | 键 | 取值 | 默认 | 实现 |
 |---|---|---|---|
 | `Device/Backend` | `mock` / `moonraker` | `mock` | `DeviceServiceMock` / `MoonrakerDeviceService` |
 | `Cloud/Backend` | `mock` / `creality` | `mock` | `CloudServiceMock` / `CrealityCloudService` |
 
-两个开关目前都**默认 Mock**；何时切换默认值见追踪文档"待决策"第 1 项。
+两个开关目前都**默认 Mock**；何时切换默认值见[任务追踪](源码对照迁移任务追踪.md)第 6 节。
 
-## 状态术语（source-truth-migration.md:54-60 原文口径）
+## 状态术语
 
-| 术语 | 定义 |
-| --- | --- |
-| `Real` | source-truth 行为已实现且经验证。 |
-| `Hybrid` | 真实路径存在，但仍有 fallback/mock 行为或验证不完整。 |
-| `Mock` | 仅本地模拟。 |
-| `Blocked` | 依赖/凭据/协议/产品决策不可用（暂无服务落此档，外部阻塞项记入各 Mock 行的移除条件）。 |
-| `Placeholder` | 有可见 UI 或枚举但无有意义后端行为。 |
+统一采用[迁移规则](../.codex/rules/source-truth-migration.md#status-terms)中的 Real、Hybrid、Mock、Blocked、Placeholder。逐条注明适用版本与[证据](../.agents/skills/evidence.md)。历史装配记录需要在当前环境中重新核实。
 
 ## 顶层服务注册表
 
@@ -32,17 +26,17 @@
 | `ProjectService`（S5 正名，原 ProjectServiceMock） | **Real** | 持真 `Slic3r::Model`；导入、3MF 读写、undo/快照/排布/布尔/切镂/体 CRUD 全部直读直写真实 `Slic3r::Model`；Phase A（2026-11-30）已彻底删除 `m_mockVolumes` / `MockVolumeEntry` 平行镜像，并将 `MockVolumeType` 正名为 `ProjectVolumeType` | — | 已完成单一真值收敛（架构守卫测试锁死禁止回流） | 不适用（Real） |
 | `PresetService`（S5 正名，原 PresetServiceMock） | **Real** | 预置枚举/比较/导入导出走上游 profile 真数据（`comparePresets`、`importBundle`；ConfigWizard 厂商/机型/材料枚举）；Q10 系列已把 extruderCount/床面等接真 preset | 插件类预置安装动作等个别入口仍为状态翻转（见 PluginService 行） | 个别入口随真实后端到位逐项转 Real；类名已正名，无整类移除条件 | 不适用（Real） |
 | `SliceService` | **Real** | 直接编译运行上游 `libslic3r` 引擎打印管线 + `export_gcode`（含 P1 直传 `GCodeProcessorResult` + P4 逐步骤画像门禁）；Phase A（2026-11-30）已强制 `BUILD_LIBSLIC3R=ON` 并彻底删除无引擎 `(mock)` 切片分支 | — | 无移除条件 | 不适用（Real） |
-| `MoonrakerDeviceService`（+ `MdnsDiscovery`、`LanDeviceProbe`、`LanErrorCodes`） | **Real**（未真机验收） | 局域网创想打印机：mDNS 发现、`/info` 探测、4408 ws 推送 / Moonraker 轮询、暂停/恢复/停止、multipart 上传并启动、设备文件管理（见 [LAN打印机接入.md](LAN打印机接入.md)） | 无演示设备；不支持的面（HMS、AMS、云任务）返回空值 | 真机验收通过后把 `Device/Backend` 默认值改为 `moonraker` | 不适用（无演示数据；`deviceBackendKind=moonraker` 时监控页演示横幅隐藏） |
+| `MoonrakerDeviceService`（+ `MdnsDiscovery`、`LanDeviceProbe`、`LanErrorCodes`） | **Hybrid**（实现存在，未真机验收） | 局域网创想打印机：mDNS 发现、`/info` 探测、4408 ws 推送 / Moonraker 轮询、暂停/恢复/停止、multipart 上传并启动、设备文件管理（见 [LAN打印机接入.md](LAN打印机接入.md)） | 无演示设备；不支持的面（HMS、AMS、云任务）返回空值 | 真机验收通过后把 `Device/Backend` 默认值改为 `moonraker` | 不适用（无演示数据；`deviceBackendKind=moonraker` 时监控页演示横幅隐藏） |
 | `CrealityCloudService`（+ `CrealityAuthService`、`CloudHttpClient`、`OAuthCallbackServer`、`CrealityCloudConfig`） | **Hybrid** | 创想云 OAuth 登录、token 持久化、账号信息（见 [创想云模型库接入.md](创想云模型库接入.md)） | 设备、同步、云任务等面如实返回空 | 云设备通道与云打印仍属外部阻塞；OAuth 回调协议无 `state`，已缓解为单次监听（追踪文档 P8） | 云设备面为空时 UI 不显示假数据 |
 | `ModelLibraryBridge` + `ModelDownloadService` | **Real** | 模型库网页 WebChannel 桥、下载、导入 | — | 下载路径按白名单过滤并限制在下载根目录内，只接受 https | 不适用 |
 | `DeviceServiceMock` | **Mock**（当前默认） | 无——设备清单/在线态/打印进度全部模拟（假设备 192.168.1.100-104，DeviceServiceMock.cpp:102-169）；发送链路的 FTP 上传 + MQTT publish 为真实协议客户端（U11：失败如实上报、真实进度） | 设备发现后的列表、连接态、任务进度、AMS 槽位为本地模拟；publish 成功后的打印进度为定时器模拟（DeviceServiceMock.cpp:27,940） | X1(a)(b)：真设备推送（MQTT 订阅遥测）落地 + 真实设备清单替换假 IP；`MqttClient`（明文 1883 改 TLS 8883）与 `FtpUploader` 两个真实协议组件届时直接被真服务复用 | MonitorPage 设备面板横幅（MonitorPage.qml:427-442，R-P1.E）；SelectMachineDialog.qml:815；MultiMachinePage.qml:76；PrintDialog.qml:884 |
 | `CloudServiceMock` | **Mock**（当前默认） | 无——登录/绑定/云任务全模拟 | 登录态与云任务列表为本地模拟 | 已有真实替代 `CrealityCloudService`，把 `Cloud/Backend` 默认值改为 `creality` 即可退役 | HomePage.qml:378、HomePage.qml:615 |
 | `PluginService` | **Mock** | 持久化启用/安装状态（稳定 id 作键，Q10）为真实本地行为 | `installPlugin()` 是状态翻转，无真实下载源（PluginService.h:24-25,67-70） | 真实插件下载/安装通道（HTTP 源 + 依赖安装）落地 | PluginManagerDialog（S5 第 (4) 步补披露横幅） |
-| `CameraServiceMock` | **Mock**（附注：底层解码组件为真） | `CameraStream`（FFmpeg RTSP/RTMP 解码线程，CameraStream.h:1-40）在用户填入 rtsp:// URL 时真实拉流出帧（CameraServiceMock.cpp:223-260，v2.6 CAM-03） | 流状态机为 mock 时序（无条件翻 Streaming，X1(c) 待替换为真实拉流状态真相）；无 URL/无设备路径全模拟；截图无帧时回退 /tmp/ 假路径 | X1(c)：状态机改读真实拉流状态（连不上即错误态）+ 截图真实落盘；届时按 taxonomy 升 Hybrid→Real | MonitorPage 摄像头面板（S5 第 (4) 步加显式演示数据角标；面板横幅 MonitorPage.qml:436 已含"摄像头"） |
-| `MonitorViewModel`（Monitor 域） | **Hybrid** | 真实发送链路（FTP 上传进度 + MQTT publish，U11；`MqttClient`/`FtpUploader` 真协议）+ 真实网络探测（`NetworkServiceMock::probe` 真 ICMP） | 消费的设备清单/遥测/AMS 槽位来自 DeviceServiceMock 模拟数据 | 随 DeviceServiceMock→真服务切换整体转 Real | MonitorPage.qml:427-442 横幅随 Device 行维护 |
+| `CameraService` | **Hybrid** | `CameraStream` 的 frameReady、streamStarted、errorOccurred、streamStopped 驱动状态和出帧 | 未核实目标设备流地址来源和端到端表现 | 需验证真实来源、断流恢复和错误态 | 无来源时不得显示假画面 |
+| `MonitorViewModel`（Monitor 域） | **Hybrid** | 真实发送链路（FTP 上传进度 + MQTT publish，U11；`MqttClient`/`FtpUploader` 真协议）+ 真实网络探测（`NetworkService::probe` 真 ICMP） | 消费的设备清单/遥测/AMS 槽位来自 DeviceServiceMock 模拟数据 | 随 DeviceServiceMock→真服务切换整体转 Real | MonitorPage.qml:427-442 横幅随 Device 行维护 |
 | `AmsMaterialsViewModel`（Ams 域） | **Hybrid** | 槽位材质/映射规则为真实本地状态：QSettings 持久化（Phase 201，ams/materials/*）、映射规则增删/重置为真 API | 槽位数据源无真设备通道（AMSSettingsDialog.qml:41-45：capability bits 为 mock 默认；设置 toggle 会话级） | 真设备 AMS 遥测通道落地（依赖 X1 设备面）；届时本地持久化逻辑保留、数据源换真 | MonitorPage AMS 槽位条 + AMSSettingsDialog 底部披露（S5 第 (4) 步新增） |
-| `CalibrationServiceMock` | **Hybrid** | 流量动学/压力前进（PA）校准有真计算回读：`hasRealReadback` 仅当 libslic3r 吐出机器可读结果标记才置真（CalibrationServiceMock.h 注释区段，Phase 125 CALIB-03）；2026-12-08 起 Input Shaping 频率/阻尼与 Cornering 经上游塔模型+引擎扫频切片落地（行为测试锁定扫频值域），与既有六塔共 11 个切片类条目走真实切片管线 | 硬件类校准（热床调平等）无真设备通道，维持 Blocked；IS/Cornering 结果回写打印机预设未接 | 真设备校准指令通道落地（依赖 X1）；IS/Cornering 回写按上游 CalibrationWizardSavePage 接线 | CalibrationPage 校准条目 `unavailableReason` 如实标注不可用项（既有） |
-| `NetworkServiceMock` | **Real**（类名历史误名） | `probe()` 真 ICMP 连通性检测、`discoverDevices()` 真 SSDP 发现（NetworkServiceMock.h:7 "v2.6 真实化 NetworkService（替代 mock）"；`SsdpDiscovery` 真 UDP 多播，SsdpDiscovery.h:1-30） | `latencyMs` 语义为探测往返近似；类名 Mock 为历史误名（行为已真实化未正名） | 正名候选（后续低风险批次）：类名/文件名去 Mock；无行为移除条件 | 不适用（Real） |
+| `CalibrationService` | **Hybrid** | 流量动学/压力前进（PA）校准有真计算回读：`hasRealReadback` 仅当 libslic3r 吐出机器可读结果标记才置真（CalibrationService.h 注释区段，Phase 125 CALIB-03）；2026-12-08 起 Input Shaping 频率/阻尼与 Cornering 经上游塔模型+引擎扫频切片落地（行为测试锁定扫频值域），与既有六塔共 11 个切片类条目走真实切片管线 | 硬件类校准（热床调平等）无真设备通道，维持 Blocked；IS/Cornering 结果回写打印机预设未接 | 真设备校准指令通道落地（依赖 X1）；IS/Cornering 回写按上游 CalibrationWizardSavePage 接线 | CalibrationPage 校准条目 `unavailableReason` 如实标注不可用项（既有） |
+| `NetworkService` | **Real**（本地探测组件） | `probe()`、`discoverDevices()` 与 `SsdpDiscovery` | 探测延迟仅作近似值 | 设备协议验收单列 | 不替代设备数据来源披露 |
 | `AppSettingsService` | **Real** | QSettings 偏好持久化，无模拟面 | — | — | 不适用 |
 | `UndoRedoManager` / `UndoCommands` | **Real** | 命令栈基础设施 + 真模型快照命令（U9 扩容后覆盖排布/摆向/拆分/导入/拖放） | — | — | 不适用 |
 

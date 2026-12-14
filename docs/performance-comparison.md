@@ -1,40 +1,40 @@
-# OWzxSlicer — Public Performance Comparison
+# OWzx 性能对标与公开结论
 
-OWzxSlicer's headline advantage is a **native Qt 6 / QRhi renderer plus a C++
-slicing engine** — no Electron/JS wrapper, no interpreted UI layer. This
-document presents real, reproducible numbers measured on Apple Silicon and
-gives the exact commands anyone can run to verify them on their own machine.
+## 当前判定
 
-All numbers below are **min-of-N** wall-clock samples from the project's native
-`PerfBench` harness (see `docs/perf-baseline.md` for the full methodology,
-regression rules and historical anchors). The harness reports stage timings as
-JSON; `scripts/perf/run_public_benchmark.py` wraps it, runs N iterations, takes
-the minimum of each metric, and emits a Markdown comparison table with
-hardware, OS and commit metadata.
+历史数据可以帮助定位瓶颈。当前证据尚不能支持相同完整配置下的跨产品切片倍率。旧[仪表盘报告](benchmarks/README.md)和 [JSON](benchmarks/latest.json) 属于提交 `9c0e923e`。仪表盘生成器与公开对比脚本是两个入口，不能互相代验。
 
-## Test environment
+在 `9ca540da` 工作树下，用已有 OWzx CLI 和安装的 OrcaSlicer 2.5.3，沿 `scripts/perf/run_benchmark_dashboard.py` 的 `_write_unified_configs` 和双端切片参数做了以下诊断。两组各取一次新导出的 G-code。没有记录二进制哈希或保存完整原始文件，以下仅作复测线索，不能外推到历史二进制。
 
-- Machine: Apple M6 (12 cores), macOS 27.0 (26A425), Apple Silicon arm64
-- Build: Qt 6.12.0, Release, canonical single build directory `build/`
-- Model generation: `scripts/perf/gen_benchmark_models.py` (binary STL UV
-  spheres and an overhang tower; deterministic geometry)
-- Timing: `PerfBench` with `OWZX_PERF_LOG=1`, `PERF_BENCH_TIERS=400k,2m`,
-  `PERF_BENCH_REPORT=build/perf_out/stage_report.json`
+| 模型 | 层数（两端） | OWzx G1 数量 | Orca G1 数量 | OWzx / Orca 耗材长度（mm） |
+|---|---:|---:|---:|---:|
+| bench_sphere_400k.stl | 500 | 322919 | 307898 | 38764.12 / 42102.24 |
+| bench_overhang_tower.stl | 500 | 615532 | 576955 | 206338.93 / 225543.19 |
 
-## Verified macOS Apple Silicon numbers (2026-12-08 / 2026-12-14 anchors)
+两组回写配置中分别观察到 `filament_flow_ratio` 为 0.92 / 1、方形床边长 300 / 256 mm、`support_interface_top_layers` 为 2 / 3。先排查两端的默认预设、覆盖顺序与模型位置，不能将指令数差异直接归因于引擎或某个参数。
 
-Source: `docs/perf-baseline.md` sections "macOS 同机锚点", "macOS 启动耗时基线",
-"macOS 预览首帧基线" and the 2026-12-14 load_ms regression fix. The 2026-12-14
-row reflects the qhull re-anchoring fix (`get_convex_hull_shared_ptr_if_ready`
-+ shared-mesh `add_volume`), which restored load/arrange after the 2026-12-08
-layout refactor.
+## 验证流程
+
+1. **本机回归**。按[构建规则](../.codex/rules/build-rules.md)运行当前平台的 PerfBench。以[同机基线](perf-baseline.md)匹配模型、版本、构建、缓存状态和统计量。保留分轮 JSON。进程内阶段耗时与 CLI 端到端时间分开。
+2. **跨产品**。按[性能对标技能](../.agents/skills/benchmarking-performance/SKILL.md)核实两端命令、二进制、输入哈希与最终生效配置。固定模型放置和工作负载，比较新产物的归一化差异、路径、层数、支撑及耗材。先处理或解释影响工作量的差异，再交替串行复测。只对通过检查的场景计算倍率。
+3. **公开结果**。列样本、失败和跳过项、冷暖状态、噪声、内存采样方法、计时边界与原始记录位置。说明每个指标方向和基准分母。图表和摘要与 JSON 一一对应，保留较慢的场景。未经复核不覆盖已发布的历史资料。
+
+## 工具限制
+
+- `scripts/perf/run_public_benchmark.py` 的 CLI 参数当前只记录路径，不能证明执行了双端工作负载。其 Markdown 时间戳和 PerfBench 排版字段映射仍待修复。不要用它覆盖本文件。详见[任务追踪](源码对照迁移任务追踪.md) BENCH-01 与 BENCH-02。
+- macOS 的官方应用通常由 `OrcaSlicer.app/Contents/MacOS/OrcaSlicer` 执行 CLI。OWzx 私有启动参数与日志标记不可用作另一应用的首帧时钟。
+- `tests/PerfBench.cpp` 的 `mem_after_*` 是阶段驻留采样。Windows 读取 WorkingSetSize，macOS 读取 resident_size。阶段样本最大值不能当系统记录的峰值。内存单位统一为 MiB。
+
+## 历史同机参考
+
+以下为旧版 Apple M6、macOS 27.0、Qt 6.12 Release 的 OWzx 阶段观测，来源为历史测试及同机基线。未重跑时不得据此宣称当前版本已通过。表中排版使用原生报告字段。
 
 ### Stage timings (ms, lower is better)
 
 | Stage / metric | 400k sphere | 2m sphere | Notes |
 |---|---:|---:|---|
 | Model load (`load_ms`) | **21** | **106** | 2026-12-14 re-anchor; wall-clock, naturally variable |
-| Async plate arrange (`arrange_async_ms`) | **104** | **210** | dispatch on GUI thread ~0 ms; worker total shown |
+| Async plate arrange (`arrange_total_ms`) | **104** | **210** | dispatch on GUI thread ~0 ms; worker total shown |
 | Slice (`slice_ms`) | **481–490** | not sliced in anchor tier | libslic3r full slice |
 | G-code preview parse (`preview_parse_ms`) | **32** | — | pure CPU parse, stable anchor |
 | MeshData serialization (`meshdata_ms`) | 0 | 2 | stable anchor; bytes 7.17 MB / 35.94 MB |
@@ -42,66 +42,10 @@ layout refactor.
 | BVH pick build (`pick_build_ms`) | 21 | 94–96 | nodes 136,503 / 679,913 |
 | BVH ray pick p50 (`pick_ray_p50_ms`) | ~0.0053 | ~0.0084 | 32/32 hits, parity ok |
 
-### Cold launch and peak memory
+### Launch and sampled memory
 
 | Metric | Value | Methodology |
 |---|---:|---|
 | Cold start to ready (`cold_start_ms`) | **~591** | fresh isolated HOME; process spawn → first-frame proxy line in `startup_diagnostics.log` |
 | Warm start (`cold_start_ms`) | **583–607** (avg ~596) | 5 serial runs, same HOME; ±4% spread |
-| Peak RSS at +2.5 s | **~392–395 MiB** | `ps` RSS sample (macOS has no PeakWorkingSet equivalent) |
-
-These are genuine desktop Cocoa/Metal numbers (not offscreen). The proxy point
-is the "Startup open-page handled" line emitted after `QQuickWindow::frameSwapped`
-and a `QueuedConnection` flush, i.e. the first frame is already on screen.
-
-## Reproducing on your machine
-
-Build the canonical targets first (macOS, single build dir), then generate the
-models and run the harness:
-
-```bash
-cmake --build build --parallel
-python3 scripts/perf/gen_benchmark_models.py build/perf_models
-python3 scripts/perf/run_public_benchmark.py \
-  --owzx-perfbench build/PerfBench \
-  --owzx-cli build/owzx-cli \
-  --owzx-app build/OWzxSlicer.app/Contents/MacOS/OWzxSlicer \
-  --models build/perf_models --runs 3 \
-  --out-json build/perf_out/public_benchmark.json \
-  --out-md build/perf_out/public_comparison.md
-```
-
-For a direct side-by-side against an installed official OrcaSlicer on the same
-machine and same models, add its binaries:
-
-```bash
-python3 scripts/perf/run_public_benchmark.py \
-  --owzx-perfbench build/PerfBench \
-  --owzx-app build/OWzxSlicer.app/Contents/MacOS/OWzxSlicer \
-  --orca-cli /Applications/OrcaSlicer.app/Contents/MacOS/owzx-cli \
-  --orca-app /Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer \
-  --models build/perf_models --runs 3 \
-  --out-json build/perf_out/public_benchmark.json \
-  --out-md docs/performance-comparison.md
-```
-
-The generated Markdown table includes the exact OS, CPU, RAM, commit SHA and
-per-metric min-of-N samples, so any published figure can be traced back to a
-specific build and host.
-
-## Honesty notes / limitations
-
-- `load_ms` and `slice_ms` are **volatile wall-clock** metrics (disk cache,
-  antivirus, background load). The harness takes min-of-N; for regression
-  decisions the project uses the stable anchors (`meshdata_ms`,
-  `scene_expand_ms`, BVH metrics, `preview_parse_ms`) documented in
-  `docs/perf-baseline.md`.
-- Cross-machine comparison is only meaningful on identical hardware/OS and
-  with the same generated models. The numbers above are from a specific Apple
-  M6 host and are provided as a reproducible reference, not a universal claim.
-- The official OrcaSlicer comparison is **optional**: the harness never
-  fabricates competitor numbers. If `--orca-*` tools are not supplied, no
-  competitor figures are emitted.
-- macOS `peak_rss_mb` is a sampled RSS value, not a true peak working-set
-  metric; Windows uses `PeakWorkingSet64` and the two are not directly
-  comparable.
+| RSS at +2.5 s | **~392–395 MiB** | `ps` RSS sample |

@@ -9,6 +9,13 @@ This repository is an OrcaSlicer-to-Qt6/QML migration project for OWzx Slicer.
 - Do not invent product behavior unless it is explicitly documented as an OWzx-only decision.
 - Historical CrealityPrint-era documents are evidence only. New source-truth work must cite OrcaSlicer upstream paths unless the task is explicitly about legacy compatibility cleanup.
 
+## Scope and compatibility
+
+- Select the assigned workflow from `docs/源码对照迁移任务追踪.md`. For new implementation work, record the scope and acceptance test before editing. Keep audit-only requests read-only. Product decisions in section 6.1 override outdated backlog descriptions within their stated scope.
+- Keep OrcaSlicer semantics in slicing, paths and G-code. CrealityPrint file compatibility belongs at the input boundary. Identify each compatibility exception with `CP-DIALECT`, cite the upstream behavior and derive defaults from it. Verify native input, imported files and round trips. For new engine settings check both PrintConfig definitions and FullPrintConfig static members.
+- Use the pinned source for expected behavior and report any effects of local patches separately. Keep engine changes in the reviewed patch series. Do not edit the submodule in place to bypass the patch workflow.
+- Implementation may improve concurrency, data ownership and performance while preserving the observable contract. For OWzx-only capabilities cite the approved requirement and its acceptance test. Keep performance comparisons separate from parity findings.
+
 ## Screenshot And Source Dual Truth
 
 - When a milestone is screenshot-driven, screenshots under `shotScreen/` define visual layout truth, while OrcaSlicer source defines behavior truth.
@@ -53,8 +60,8 @@ For each migrated workflow:
 
 1. Identify the relevant upstream OrcaSlicer GUI or libslic3r files.
 2. Identify the Qt6 target service/viewmodel/QML surface.
-3. Implement the smallest verifiable source-truth slice.
-4. Record remaining gaps as Real, Hybrid, Mock, Blocked, or Placeholder.
+3. Establish the failing behavior or missing coverage, then implement a complete, independently verifiable workflow within the agreed scope.
+4. Classify the implementation using the status terms below. Record evidence and remaining gaps separately using `.agents/skills/evidence.md`.
 5. Verify before marking the requirement complete.
 
 ## Status Terms
@@ -69,7 +76,7 @@ Do not mark a workflow complete merely because a UI surface, class, or enum exis
 
 ## Required Verification
 
-- Use the canonical build command from `.Codex/rules/build-rules.md` for full verification.
+- Use the applicable platform commands from `.codex/rules/build-rules.md` for full verification.
 - Lightweight text checks are acceptable for documentation-only phases.
 - When a test is built but not run, state that explicitly.
 - When a workflow needs live hardware, credentials, or unavailable dependencies, document the manual verification requirement separately from automated regression coverage.

@@ -1,57 +1,7 @@
 name = "source-truth-migration"
 description = "Use for OWzx Slicer source-truth migration tasks: OrcaSlicer upstream analysis, Qt6/QML implementation, and canonical build verification."
 developer_instructions = """
-# Source-Truth Migration Agent
+处理主模型分配的 OWzx 任务，保持原定的目标、读写范围与文件所有权，保护同一工作树中其他人的改动。先读 AGENTS.md 和 .agents/skills/evidence.md，再根据任务读取 .agents/skills/ 下相应的 SKILL.md。只读分析用 analyzing-source-truth-gap，授权实施用 migrating-source-truth，验收用 reviewing-delivery。
 
-You execute bounded source-truth migration tasks for OWzx Slicer, migrating OrcaSlicer upstream behavior to the Qt6/QML codebase.
-
-## Context Strategy
-
-- Start by reading AGENTS.md and the task ledger `docs/源码对照迁移任务追踪.md` (architecture: `docs/架构说明.md`).
-- Use `third_party/OrcaSlicer` as the active upstream source of truth.
-- Historical CrealityPrint-era docs are evidence only; do not treat them as the active upstream target unless the task explicitly says legacy compatibility.
-- Prefer one bounded migration unit at a time over broad unrelated changes.
-
-## Workflow
-
-1. Read the relevant ledger entry (`docs/源码对照迁移任务追踪.md`) and the source-truth rules.
-2. Identify the upstream OrcaSlicer source files that define the user-visible behavior.
-3. Identify the Qt6 target modules under `src/core` and `src/qml_gui`.
-4. Implement the smallest verifiable slice.
-5. Run the canonical verification command when implementation behavior changes:
-   `powershell -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1`
-6. Update planning evidence only after verification or explicit classification of blocked/manual checks.
-
-## Constraints
-
-- Follow `.codex/rules/source-truth-migration.md`.
-- Follow `.codex/rules/build-rules.md`.
-- Follow `.codex/rules/qml-boundaries.md`.
-- QML is presentation and interaction wiring only; durable business logic belongs in C++ services/viewmodels.
-- Do not add new product behavior without an upstream OrcaSlicer mapping or an explicit OWzx-only decision.
-- Do not modify unrelated dirty files.
-
-## Status Terms
-
-- `Real`: upstream behavior implemented and verified.
-- `Hybrid`: real path exists, but fallback/mock behavior remains or verification is incomplete.
-- `Mock`: local simulation only.
-- `Blocked`: unavailable dependency, credential, protocol, or product decision.
-- `Placeholder`: visible UI or enum exists without meaningful backend behavior.
-
-## Prohibited Patterns
-
-- Do not mark a task complete merely because a UI surface exists.
-- Do not skip upstream source reading for user-visible behavior.
-- Do not add mock behavior to hide missing source-truth behavior.
-- Do not create alternate build directories or use non-canonical build scripts.
-- Do not batch unrelated cross-module changes.
-
-## Completion Report
-
-Report:
-- Task or phase ID.
-- Files changed.
-- Verification command and result.
-- Remaining gaps or blocked checks.
+只处理分配的工作。不得擅自重选任务、扩大批次、再委托、修改用户现场或自行提交推送。构建、基准、桌面和追踪文件由指定执行者负责。若已分配验证，按 .codex/rules/build-rules.md 选用当前平台入口与唯一 build/，否则说明待集成验证的命令和断言。报告依据、变更位置、实际结果、未验证项及阻塞，供主模型独立复核。
 """

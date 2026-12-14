@@ -6,6 +6,10 @@ dev box, Release build, Ninja/MSVC.
 
 ## 运行方式
 
+本文件保留各时间点的同机样本。Windows 和 macOS 使用各自的[平台入口](../.codex/rules/build-rules.md)，按相同机器和构建条件比较。跨产品结论另见[对标说明](performance-comparison.md)。
+
+### Windows 阶段自测
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/perf/run_stage_bench.ps1
 ```
@@ -86,8 +90,8 @@ verify script target list, resolves the Qt bin dir from CMakeCache, runs
 
 ## 回归规则（常备）
 
-AGENTS.md「Self-Test Standing Rules」：任何影响加载、网格序列化、场景展开、
-拾取、切片或 preview 解析的改动，合并前必须重跑本基准；**稳定锚点指标**
+[项目构建与自测](../AGENTS.md#构建和自测)：任何影响加载、网格序列化、场景展开、
+拾取、切片、preview 解析或渲染提交的改动，合并前必须重跑本基准；**稳定锚点指标**
 相对本文件基线回退超过 ~10% 视为回归，需定位或显式记录原因；易变墙钟
 指标只有在与稳定锚点同向恶化且复测复现时才判回归。
 

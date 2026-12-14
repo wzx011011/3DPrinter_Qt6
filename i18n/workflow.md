@@ -9,7 +9,7 @@ OWzx Slicer uses Qt Linguist for i18n. User-visible strings are wrapped in `qsTr
 ## The Workflow
 
 ### 1. Mark strings for translation
-- QML: `qsTr("Add Pause")` — already ~95% coverage.
+- QML: `qsTr("Add Pause")`.
 - C++: `tr("...")` for QObject-derived classes.
 
 ### 2. Extract strings (lupdate)
@@ -38,22 +38,18 @@ Open the `.ts` file in Qt Linguist GUI (or edit the XML directly) and fill in tr
 ### 4. Compile (lrelease)
 `lrelease` compiles `.ts` → `.qm` (binary). This is wired into the CMake build via `qt_add_translations` — the build produces `.qm` files automatically. No manual step needed.
 
-```bash
-E:/Qt6.10/bin/lrelease.exe i18n/zh_CN.ts -qm build/zh_CN.qm
+Use the Qt tools matching the active build. For a single-locale check, write the binary to a separate filename under the existing build directory:
+
+```sh
+lrelease i18n/en.ts -qm build/i18n-check-en.qm
+python3 scripts/i18n_audit.py --locale en --strict
 ```
 
-## Current State (v4.6 Phase 127)
+Choose the actual locale, interpreter and Qt tool path on the host. Use `--lupdate` if needed. Inspect all affected locales when source text changes. The audit scans the full source tree and compares context and source text. The optional `--sync` rewrites the catalog, so use it only for intended updates and inspect the diff.
 
-- **zh_CN** (verified 2026-12-08, commit 6f5f4ac8): full-`src` lupdate
-  finds 3233 source texts. 1960 messages are finished translations;
-  1273 remain `unfinished` only because their source text is already
-  Chinese (qsTr literals) — at runtime Qt falls back to the source, so
-  the UI correctly shows Chinese; these are not gaps. English-source
-  unfinished count is 0. Re-verify with:
-  `lrelease i18n/zh_CN.ts` (expect "1960 finished") and a source-text
-  scan counting unfinished entries whose source contains no CJK.
-- **ja/ko/de/fr**: refreshed via lupdate (new strings captured) but largely unfinished. Full translation of all 1600+ strings is future work — the baseline is documented, not falsely claimed as complete.
-- **en**: source strings (finished when source = English).
+## Acceptance
+
+Report missing and unfinished entries, duplicate warnings and untranslated text per locale on the current revision. Check placeholders, plural forms, accelerators, truncation and language switching in the affected UI. Source-language fallback in zh_CN needs a separate check for untranslated non-Chinese text. Automated counts alone cannot establish natural wording.
 
 ## Adding a New Language
 
