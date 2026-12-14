@@ -80,6 +80,11 @@ ApplicationWindow {
     property bool guardSaveAsPending: false
     property bool guardProjectSavedThisRound: false
     property int guardRememberedAtOpen: 0
+    // Tab-switch latency probe token. Set to the token returned by
+    // Backend.beginLatency(...) when BBLTopbar starts a tab switch, then
+    // consumed by the onCurrentPageChanged handler to close the measurement.
+    // Declared here on root so both sides resolve with no QML error.
+    property int activeTabSwitchToken: -1
 
     function guardIsDirty() {
         return Backend.projectViewModel && Backend.projectViewModel.isDirty
@@ -767,6 +772,15 @@ ApplicationWindow {
     }
     Connections {
         target: Backend
+        function onCrashRecoveryAvailable() {
+            // Prompt the user on startup when a prior unclean exit left
+            // a pending recovery (AutoSaveService session.json + snapshot).
+            if (root.crashRecoveryDialog)
+                root.crashRecoveryDialog.open()
+        }
+    }
+    Connections {
+        target: Backend
         function onCurrentPageChanged() {
             if (root.activeTabSwitchToken >= 0) {
                 Backend.endLatency(root.activeTabSwitchToken)
@@ -1016,6 +1030,12 @@ ApplicationWindow {
     // shared AboutDialog component so the Help menu surfaces the corrected
     // AGPL-3.0 license + open-source components list from one place; the
     // Preferences "About" category opens the same component).
+    CxDialogHost {
+        id: crashRecoveryDialog
+        deferredGate: root.dialogsReady
+        sourceComponent: CrashRecoveryDialog {
+        }
+    }
     CxDialogHost {
         id: aboutDialog
         deferredGate: root.dialogsReady
@@ -2389,7 +2409,13 @@ ApplicationWindow {
         // Backend.qmlTheme, so there is no QML-side restore step anymore.
         // Phase 173 (P3): persisted density mode.
         Theme.setDensity(AppSettings.value("ui/density", "comfortable").toString())
-        if (!Backend.startupSkipFirstRun && !Backend.configWizardCompleted) {
+        // Crash recovery: BackendContext detected a pending recovery during
+        // its constructor (before QML existed to hear crashRecoveryAvailable),
+        // so the shell polls the state once here. Recovery wins over the
+        // first-run wizard: never stack two modal prompts.
+        if (Backend.hasPendingRecovery())
+            crashRecoveryDialog.open()
+        else if (!Backend.startupSkipFirstRun && !Backend.configWizardCompleted) {
             configWizardDialog.open()
         }
     }

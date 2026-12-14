@@ -3,6 +3,7 @@
 #include <QObject>
 
 #include "core/services/PrintHostPrinterList.h"
+#include "core/services/AutoSaveService.h"
 #include "core/services/PrintHost/PrintHostUploadQueue.h" // 5.2 batch B
 #include <QTimer>
 #include <QtQml/QtQml>
@@ -12,6 +13,7 @@
 class QNetworkAccessManager;
 #include <QHash>
 #include <QVariant>
+#include <QVariantMap>
 #include <QVariantList>
 #include <QVector>
 #include <QQueue>
@@ -643,6 +645,9 @@ public:
   Q_INVOKABLE void forwardSettingsRequest(const QString &category);
   /// Upstream-aligned QML API.
   Q_INVOKABLE void showConfigWizard();
+  /// Pack sanitized startup diagnostics, crash logs/dumps and a generated
+  /// system_summary.txt into destZipPath (returns true on success).
+  Q_INVOKABLE bool exportDiagnosticLogs(const QString &destZipPath);
   /// Request a QML-owned dialog or workflow surface.
   Q_INVOKABLE void showBedShapeDialog();
   /// Request a QML-owned dialog or workflow surface.
@@ -822,7 +827,13 @@ public:
   bool notificationsEnabled() const { return m_notificationsEnabled; }
   void setNotificationsEnabled(bool v);
   bool hintsEnabled() const { return m_hintsEnabled; }
-  void setHintsEnabled(bool v);
+  Q_INVOKABLE void setHintsEnabled(bool v);
+  // Crash recovery (AutoSaveService): pending recovery from a prior
+  // unclean exit.
+  Q_INVOKABLE bool hasPendingRecovery() const;
+  Q_INVOKABLE QVariant recoveryProjectSummary() const;
+  Q_INVOKABLE void restorePendingRecovery();
+  Q_INVOKABLE void discardPendingRecovery();
   int autoDismissSec() const { return m_autoDismissSec; }
   void setAutoDismissSec(int sec);
   bool showProgressNotifications() const { return m_showProgressNotifications; }
@@ -832,6 +843,8 @@ public:
   int lastLatencyMs() const;
 
 signals:
+  /// Crash recovery available (pending recovery detected at startup).
+  void crashRecoveryAvailable();
   /// GAP-7: emitted when the remembered dirty-guard choice flips.
   void dirtyProjectDiscardRememberedChanged();
   /// AU-dirty: terminal outcome of the async project save (forwarded from
@@ -933,6 +946,10 @@ signals:
   void printSendFinished(bool success, const QString &error);
 
 private:
+  /// Crash-recovery (AutoSaveService) construction: periodic async snapshot,
+  /// pending-recovery detection, clean-exit cleanup. Implemented in
+  /// BackendRecoveryDiagnostics.cpp.
+  void initCrashRecovery();
   /// WP10: the printhost_port roster source (see refreshPrintHostPrinters).
   /// Empty = the default local-device-roster mock.
   PrintHostPrinterList::Provider m_printHostPrinterListProvider;
@@ -1029,6 +1046,11 @@ private:
   CalibrationViewModel *calibrationViewModel_ = nullptr;
   MultiMachineViewModel *multiMachineViewModel_ = nullptr;
   AmsMaterialsViewModel *amsMaterialsViewModel_ = nullptr;
+  // Crash recovery (AutoSaveService): pending recovery from a prior
+  // unclean exit.
+  AutoSaveService *autoSaveService_ = nullptr;
+  bool hasPendingRecovery_ = false;
+  QVariantMap recoveryProjectSummary_;
 
   bool visualCompareMode_ = false;
   // S8: former root context properties (fixed before QML engine load).

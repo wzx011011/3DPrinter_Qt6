@@ -17,15 +17,32 @@
 // 不连真机/真 broker/真 RTSP 源；不可达地址用 TEST-NET（192.0.2.0/24，
 // RFC 5737 保证不可路由），失败路径时间上界由 FFmpeg stimeout=5s 决定。
 #include <QtTest/QtTest>
+#include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QVariantMap>
 
+#include <cerrno>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#else
+#include <signal.h>
+#include <sys/types.h>
+#endif
+
+#include "core/services/AutoSaveService.h"
 #include "core/services/CameraService.h"
 #include "core/services/CameraStream.h"
 #include "core/services/CloudServiceMock.h"
 #include "core/services/DeviceServiceMock.h"
 #include "core/services/MqttClient.h"
+#include "core/util/SingleInstanceGuard.h"
 
 // ── 编译期钉死接口实现关系（与 BackendContext.cpp 装配点断言呼应） ──
 static_assert(std::is_base_of_v<IDeviceDataPlane, DeviceServiceMock>,
@@ -90,6 +107,79 @@ public:
     bool cancelledRequested = false;
 };
 
+// ── 单实例守卫 / 崩溃恢复测试小工具 ──
+
+bool writeRawFile(const QString &path, const QByteArray &content)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    const bool ok = file.write(content) == content.size();
+    file.close();
+    return ok;
+}
+
+QByteArray readRawFile(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    const QByteArray data = file.readAll();
+    file.close();
+    return data;
+}
+
+/// A pid that is guaranteed dead: far above the kernel's process-table
+/// range (macOS kern.maxproc is 4000; POSIX never allocates pids beyond
+/// PID_MAX), so kill(pid, 0) reports ESRCH forever. No child process is
+/// spawned on purpose -- this suite's CTest ENVIRONMENT rewrites PATH in a
+/// Windows-only `;`-separated form, so PATH-based lookups are not reliable
+/// here (and a dead owner is all the recovery detector needs).
+qint64 deadPidFixture()
+{
+#ifdef Q_OS_WIN
+    // Windows has no kill(pid, 0): take the pid of a process that has
+    // already exited (cmd.exe resolution uses the corrected PATH there).
+    QProcess process;
+    process.start(QStringLiteral("cmd.exe"),
+                  {QStringLiteral("/c"), QStringLiteral("exit"), QStringLiteral("0")});
+    if (!process.waitForStarted(5000))
+        return -1;
+    const qint64 pid = process.processId();
+    if (!process.waitForFinished(5000))
+        process.kill();
+    return pid;
+#else
+    for (qint64 pid = 4000000; pid < 4000100; ++pid)
+    {
+        errno = 0;
+        if (::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH)
+            return pid;
+    }
+    return -1;
+#endif
+}
+
+/// Simulate the on-disk state an unclean exit leaves behind: session marker
+/// + non-empty recovery snapshot under recoveryDir.
+bool writeUncleanSession(const QString &recoveryDir, qint64 pid, const QString &originalProject)
+{
+    QDir().mkpath(recoveryDir);
+    QJsonObject obj;
+    obj.insert(QStringLiteral("pid"), static_cast<double>(pid));
+    obj.insert(QStringLiteral("timestamp"),
+               QStringLiteral("2026-12-14T09:00:00"));
+    obj.insert(QStringLiteral("originalProjectPath"), originalProject);
+    obj.insert(QStringLiteral("recoveryPath"),
+               recoveryDir + QStringLiteral("/recovery_latest.3mf"));
+    const QByteArray marker =
+        QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    if (!writeRawFile(recoveryDir + QStringLiteral("/session.json"), marker))
+        return false;
+    return writeRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf"),
+                        QByteArrayLiteral("<3mf/>recovered</3mf>"));
+}
+
 } // namespace
 
 class ServiceSeamTests : public QObject
@@ -113,6 +203,16 @@ private slots:
     void cameraEventDrivenUnreachableRtspGoesError();
     void cameraNonRtspSourceIsExplicitErrorNotFakeStreaming();
     void cameraStreamStopIsCooperative();
+
+    // ── 单实例守卫（QLocalServer 本地套接字） ──
+    void singleInstanceBypassIsExplicitlyFlagged();
+    void singleInstanceGuardForwardsPathsToPrimary();
+
+    // ── 崩溃恢复 AutoSaveService（异步快照 + 会话标记 + 恢复检测） ──
+    void autoSaveDispatchesCaptureAndAtomicallyPromotesSnapshot();
+    void autoSaveSkipsInactiveProjectAndCleansRefusedDispatch();
+    void pendingRecoveryOnlyAfterUncleanExitWithSnapshot();
+    void pendingRecoveryRestoreAndDiscardLifecycle();
 };
 
 void ServiceSeamTests::deviceMockServesThroughDataPlaneInterface()
@@ -343,6 +443,283 @@ void ServiceSeamTests::cameraStreamStopIsCooperative()
                                        "cancel should abort blocking IO")
                             .arg(timer.elapsed())));
     QVERIFY(!stream.isRunning());
+}
+
+// ── 单实例守卫（QLocalServer 本地套接字） ──
+
+void ServiceSeamTests::singleInstanceBypassIsExplicitlyFlagged()
+{
+    // The explicit escape hatch (CLI/env) must disable the guard so parallel
+    // CTest runs and deliberately-launched second copies never fight over the
+    // socket.
+    qputenv("OWZX_ALLOW_MULTIPLE_INSTANCES", "1");
+    QVERIFY(SingleInstanceGuard::shouldBypass());
+    qunsetenv("OWZX_ALLOW_MULTIPLE_INSTANCES");
+    // After clearing the flag the guard falls back to the platform probe
+    // (offscreen/test platforms bypass too), so only the flag path is
+    // asserted here -- never its inverse.
+}
+
+void ServiceSeamTests::singleInstanceGuardForwardsPathsToPrimary()
+{
+    SingleInstanceGuard::stopPrimary();
+    SingleInstanceGuard::setPathHandler(nullptr);
+    SingleInstanceGuard::takeForwardedPaths(); // drain anything stale
+
+    QVERIFY2(SingleInstanceGuard::tryBecomePrimary(),
+             "the first instance must own the socket");
+    QVERIFY2(!SingleInstanceGuard::tryBecomePrimary(),
+             "a second primary in the same process must be refused");
+    QVERIFY2(SingleInstanceGuard::isAnotherInstanceAlive(),
+             "the live primary must answer probes");
+
+    // Queued delivery: paths forwarded before a handler is installed stay
+    // queued and flush through the handler the moment it is installed.
+    SingleInstanceGuard::forwardPaths({QStringLiteral("/tmp/a.3mf"),
+                                       QStringLiteral("/tmp/b.3mf")});
+    QStringList queued;
+    SingleInstanceGuard::setPathHandler(
+        [&queued](const QStringList &paths) { queued = paths; });
+    // Delivery runs on the primary's event loop; in-process tests must pump
+    // it (a real secondary is a separate process with its own loop).
+    QTRY_COMPARE(queued, (QStringList{QStringLiteral("/tmp/a.3mf"),
+                                      QStringLiteral("/tmp/b.3mf")}));
+
+    // Live delivery: a secondary showing up while the primary is running is
+    // handed straight to the installed handler.
+    QStringList live;
+    SingleInstanceGuard::setPathHandler(
+        [&live](const QStringList &paths) { live = paths; });
+    SingleInstanceGuard::forwardPaths({QStringLiteral("/tmp/c.3mf")});
+    QTRY_COMPARE(live, (QStringList{QStringLiteral("/tmp/c.3mf")}));
+
+    SingleInstanceGuard::stopPrimary();
+    QVERIFY(!SingleInstanceGuard::isAnotherInstanceAlive());
+    SingleInstanceGuard::setPathHandler(nullptr);
+    QVERIFY(SingleInstanceGuard::takeForwardedPaths().isEmpty());
+}
+
+// ── 崩溃恢复 AutoSaveService ──
+
+void ServiceSeamTests::autoSaveDispatchesCaptureAndAtomicallyPromotesSnapshot()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString recoveryDir = dir.path() + QStringLiteral("/recovery");
+
+    // An earlier round's snapshot already exists: promotion must OVERWRITE
+    // it (QFile::rename refuses to clobber; rename(2)/MoveFileEx do not).
+    QDir().mkpath(recoveryDir);
+    QVERIFY(writeRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf"),
+                         QByteArrayLiteral("STALE")));
+
+    int captures = 0;
+    QString dispatchedTo;
+    AutoSaveService svc(recoveryDir, 1,
+                        []() { return true; },
+                        [&](const QString &destPath) {
+                            ++captures;
+                            dispatchedTo = destPath;
+                            return writeRawFile(
+                                destPath,
+                                "ROUND-" + QByteArray::number(captures));
+                        },
+                        [](const QString &) { return true; },
+                        []() { return QStringLiteral("/projects/demo.3mf"); });
+
+    svc.requestCapture();
+    QCOMPARE(captures, 1);
+    QCOMPARE(dispatchedTo, recoveryDir + QStringLiteral("/recovery_latest.3mf.tmp"));
+    // The writer's temp file must not replace the live snapshot before the
+    // completion bridge runs (a torn write must never look recoverable).
+    QCOMPARE(readRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf")),
+             QByteArrayLiteral("STALE"));
+
+    // Foreign completions (manual save / auto-backup snapshots) are ignored.
+    svc.onCaptureFinished(true, recoveryDir + QStringLiteral("/foreign.3mf"));
+    QCOMPARE(readRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf")),
+             QByteArrayLiteral("STALE"));
+
+    svc.onCaptureFinished(true, dispatchedTo);
+    QCOMPARE(readRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf")),
+             QByteArrayLiteral("ROUND-1"));
+    QVERIFY2(!QFile::exists(dispatchedTo), "the .tmp must be promoted away");
+
+    const QString sessionPath = recoveryDir + QStringLiteral("/session.json");
+    QVERIFY2(QFile::exists(sessionPath),
+             "a finished capture must record the session marker");
+    const QJsonObject marker =
+        QJsonDocument::fromJson(readRawFile(sessionPath)).object();
+    QCOMPARE(static_cast<qint64>(marker.value(QStringLiteral("pid")).toDouble()),
+             QCoreApplication::applicationPid());
+    QCOMPARE(marker.value(QStringLiteral("originalProjectPath")).toString(),
+             QStringLiteral("/projects/demo.3mf"));
+    QCOMPARE(marker.value(QStringLiteral("recoveryPath")).toString(),
+             recoveryDir + QStringLiteral("/recovery_latest.3mf"));
+    QVERIFY(!marker.value(QStringLiteral("timestamp")).toString().isEmpty());
+
+    // A second round must succeed over an existing snapshot + marker.
+    svc.requestCapture();
+    QCOMPARE(captures, 2);
+    svc.onCaptureFinished(true, dispatchedTo);
+    QCOMPARE(readRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf")),
+             QByteArrayLiteral("ROUND-2"));
+    QVERIFY(!QFile::exists(dispatchedTo));
+}
+
+void ServiceSeamTests::autoSaveSkipsInactiveProjectAndCleansRefusedDispatch()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString recoveryDir = dir.path() + QStringLiteral("/recovery");
+
+    // Not dirty / no objects: nothing is dispatched, nothing is written.
+    int captures = 0;
+    AutoSaveService idle(recoveryDir, 1,
+                         []() { return false; },
+                         [&](const QString &) { ++captures; return true; },
+                         nullptr, nullptr);
+    idle.requestCapture();
+    QCOMPARE(captures, 0);
+    QVERIFY(!QFile::exists(recoveryDir + QStringLiteral("/session.json")));
+
+    // Dispatch refusal (busy save / no model): the temp is removed, nothing
+    // is promoted and no marker appears -- and the service is NOT stuck
+    // "in flight", so the next tick retries.
+    int dispatches = 0;
+    QString lastDest;
+    bool refuseNext = true;
+    AutoSaveService refused(recoveryDir, 1,
+                            []() { return true; },
+                            [&](const QString &destPath) {
+                                ++dispatches;
+                                lastDest = destPath;
+                                if (refuseNext)
+                                {
+                                    refuseNext = false;
+                                    return false;
+                                }
+                                return writeRawFile(destPath, QByteArrayLiteral("ROUND-1"));
+                            },
+                            nullptr, nullptr);
+    refused.requestCapture();
+    QCOMPARE(dispatches, 1);
+    QVERIFY(!QFile::exists(lastDest));
+    QVERIFY(!QFile::exists(recoveryDir + QStringLiteral("/session.json")));
+
+    refused.requestCapture();
+    QVERIFY2(dispatches == 2, "a refused dispatch must be retried, not latched");
+    refused.onCaptureFinished(true, lastDest);
+    QCOMPARE(readRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf")),
+             QByteArrayLiteral("ROUND-1"));
+    QVERIFY(QFile::exists(recoveryDir + QStringLiteral("/session.json")));
+}
+
+void ServiceSeamTests::pendingRecoveryOnlyAfterUncleanExitWithSnapshot()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString recoveryDir = dir.path() + QStringLiteral("/recovery");
+
+    AutoSaveService svc(recoveryDir);
+    QSignalSpy spy(&svc, &AutoSaveService::crashRecoveryAvailable);
+
+    // (a) Nothing on disk -> no recovery.
+    svc.checkPendingRecovery();
+    QVERIFY(!svc.hasPendingRecovery());
+    QCOMPARE(spy.count(), 0);
+
+    // (b) Marker written by a STILL-LIVE owner (our own pid) -> not a crash.
+    QDir().mkpath(recoveryDir);
+    QVERIFY(writeUncleanSession(recoveryDir, QCoreApplication::applicationPid(),
+                                QStringLiteral("/projects/demo.3mf")));
+    svc.checkPendingRecovery();
+    QVERIFY2(!svc.hasPendingRecovery(),
+             "a live owner must never be treated as a crash recovery");
+
+    // (c) Dead owner but no usable snapshot -> nothing to restore.
+    const qint64 deadPid = deadPidFixture();
+    QVERIFY2(deadPid > 0, "must obtain a dead pid fixture");
+    QVERIFY(writeUncleanSession(recoveryDir, deadPid,
+                                QStringLiteral("/projects/demo.3mf")));
+    QVERIFY(writeRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf"),
+                         QByteArray()));
+    svc.checkPendingRecovery();
+    QVERIFY2(!svc.hasPendingRecovery(),
+             "a marker without a snapshot must not offer recovery");
+
+    // (d) Dead owner + non-empty snapshot -> pending recovery, emitted once,
+    // with a summary the recovery dialog can render.
+    QVERIFY(writeRawFile(recoveryDir + QStringLiteral("/recovery_latest.3mf"),
+                         QByteArrayLiteral("<3mf/>recovered</3mf>")));
+    svc.checkPendingRecovery();
+    QVERIFY2(svc.hasPendingRecovery(),
+             "an unclean exit with a snapshot must offer recovery");
+    QCOMPARE(spy.count(), 1);
+    svc.checkPendingRecovery(); // detection is one-shot: no re-notify
+    QCOMPARE(spy.count(), 1);
+
+    const QVariantMap summary = svc.recoveryProjectSummary().toMap();
+    QCOMPARE(summary.value(QStringLiteral("originalName")).toString(),
+             QStringLiteral("demo.3mf"));
+    QCOMPARE(summary.value(QStringLiteral("recoveryPath")).toString(),
+             recoveryDir + QStringLiteral("/recovery_latest.3mf"));
+    QCOMPARE(summary.value(QStringLiteral("timestamp")).toString(),
+             QStringLiteral("2026-12-14T09:00:00"));
+}
+
+void ServiceSeamTests::pendingRecoveryRestoreAndDiscardLifecycle()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString recoveryDir = dir.path() + QStringLiteral("/recovery");
+    const qint64 deadPid = deadPidFixture();
+    QVERIFY2(deadPid > 0, "must obtain a dead pid fixture");
+    QVERIFY(writeUncleanSession(recoveryDir, deadPid,
+                                QStringLiteral("/projects/demo.3mf")));
+
+    int restoreCalls = 0;
+    QString restoredFrom;
+    bool restoreSucceeds = false;
+    AutoSaveService svc(recoveryDir, 1, nullptr, nullptr,
+                        [&](const QString &path) {
+                            ++restoreCalls;
+                            restoredFrom = path;
+                            return restoreSucceeds;
+                        },
+                        []() { return QString(); });
+    svc.checkPendingRecovery();
+    QVERIFY(svc.hasPendingRecovery());
+
+    // A failed restore keeps marker + snapshot so the user can retry.
+    svc.restorePendingRecovery();
+    QCOMPARE(restoreCalls, 1);
+    QCOMPARE(restoredFrom, recoveryDir + QStringLiteral("/recovery_latest.3mf"));
+    QVERIFY(svc.hasPendingRecovery());
+    QVERIFY(QFile::exists(svc.sessionFilePath()));
+    QVERIFY(QFile::exists(svc.recoveryFilePath()));
+
+    // A successful restore clears the pending state and drops the marker (the
+    // project stays untitled/dirty: the user chooses where to save).
+    restoreSucceeds = true;
+    svc.restorePendingRecovery();
+    QCOMPARE(restoreCalls, 2);
+    QVERIFY(!svc.hasPendingRecovery());
+    QVERIFY(!QFile::exists(svc.sessionFilePath()));
+    QVERIFY(svc.recoveryProjectSummary().toMap().isEmpty());
+
+    // Discard path: a fresh pending state is dropped together with every
+    // recovery artifact.
+    QVERIFY(writeUncleanSession(recoveryDir, deadPid,
+                                QStringLiteral("/projects/demo.3mf")));
+    AutoSaveService fresh(recoveryDir);
+    fresh.checkPendingRecovery();
+    QVERIFY(fresh.hasPendingRecovery());
+    fresh.discardPendingRecovery();
+    QVERIFY(!fresh.hasPendingRecovery());
+    QVERIFY(!QFile::exists(fresh.sessionFilePath()));
+    QVERIFY(!QFile::exists(fresh.recoveryFilePath()));
+    QVERIFY(!QFile::exists(fresh.recoveryFilePath() + QStringLiteral(".tmp")));
 }
 
 QTEST_MAIN(ServiceSeamTests)

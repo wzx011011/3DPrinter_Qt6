@@ -656,10 +656,13 @@ Item {
         }
         // Fix Model / Simplify Model / Subdivision mesh (Lost color)
         // (:1473-1475; labels :963/:2103/:2111).
+        // "修复模型": real CGAL repair backed by
+        // ProjectService::repairObjectVolumesWithCgal via the undoable
+        // EditorViewModel::repairSelectedObject (reports the edge count).
         CxMenuItem {
-            text: qsTr("Fix Model")
+            text: qsTr("修复模型")
             enabled: root.ctxAvail("repair")
-            onTriggered: root.editorVm.fixMeshSelected()
+            onTriggered: root.editorVm.repairSelectedObject()
         }
         CxMenuItem {
             text: qsTr("Simplify Model")
@@ -843,10 +846,11 @@ Item {
             enabled: root.ctxAvail("delete")
             onTriggered: root.requestConfirmDelete()
         }
+        // "修复模型": real CGAL repair (undoable, reports repaired edge count).
         CxMenuItem {
-            text: qsTr("Fix Model")
+            text: qsTr("修复模型")
             enabled: root.ctxAvail("repair")
-            onTriggered: root.editorVm.fixMeshSelected()
+            onTriggered: root.editorVm.repairSelectedObject()
         }
         CxMenuItem {
             text: qsTr("Simplify Model")

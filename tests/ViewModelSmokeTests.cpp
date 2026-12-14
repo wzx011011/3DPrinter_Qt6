@@ -55,6 +55,7 @@
 #include <libslic3r/TriangleMesh.hpp>
 #include <libslic3r/TriangleSelector.hpp>
 #include <libslic3r/miniz_extension.hpp>  // Phase 237: zip read/write wrappers for the export/config tests
+#include <miniz.h>  // P0 diagnostic-log export: read the support archive back
 #include "core/rendering/PaintEngine.h"
 #include "core/services/TextureDisplacementService.h"  // B5-A: layer stack + paint slots
 #include "core/services/UndoRedoManager.h"
@@ -765,6 +766,16 @@ private slots:
   // 5.2 batch B5: the once-per-cut non-manifold prompt, the decline branch,
   // and the REAL ModelVolume::repair CGAL repair with undo.
   void cutNonManifoldPromptAndCgalRepairFlow();
+  // P0 "修复模型" context-menu action: refuses without a selection, repairs
+  // the selected object's model volumes with the real engine pass, reports
+  // the open-edge delta through objectRepairFinished and pushes one undo.
+  void repairSelectedObjectClosesOpenEdgesWithUndo();
+  // P0 "hints enabled" setting: persists through SettingsViewModel and must
+  // still emit settingsChanged (the settings sync pre-moves the flag).
+  void hintsEnabledSettingPersistsAndNotifies();
+  // P0 "导出诊断日志...": sanitized support zip (system summary + redacted
+  // startup log) written through the atomic temp-then-rename path.
+  void exportDiagnosticLogsPacksSanitizedSupportArchive();
   void assembleShiftsScopedConfigStores();
   // v5.16 (UNDO-03): plate operations (delete/add/move/lock) round-trip
   // through the undo stack via PlateCommand's before/after plate-list
@@ -13813,6 +13824,275 @@ void ViewModelSmokeTests::cutNonManifoldPromptAndCgalRepairFlow()
   QCoreApplication::processEvents();
   QVERIFY2(project.findOpenEdgeVolumes({0, 1, 2}).size() == declinedOnlyOpen,
            "redo must re-run the repair");
+}
+
+// P0 "修复模型" context-menu action (PrepareContextMenus object/part menu →
+// EditorViewModel::repairSelectedObject): refuses without a selection,
+// repairs the selected object's model-part volumes with the REAL engine CGAL
+// pass, reports the open-edge delta through objectRepairFinished (the toast
+// carrier) and pushes exactly one undo step.
+void ViewModelSmokeTests::repairSelectedObjectClosesOpenEdgesWithUndo()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("repairSelectedObject requires libslic3r");
+#else
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+
+  // No selection: the action must refuse with an honest message instead of
+  // repairing an arbitrary object.
+  QSignalSpy guardSpy(&editor, &EditorViewModel::objectRepairFinished);
+  QVERIFY2(!editor.repairSelectedObject(),
+           "repair without a selection must refuse");
+  QCOMPARE(guardSpy.count(), 1);
+  const QList<QVariant> guardArgs = guardSpy.takeFirst();
+  QVERIFY(!guardArgs.at(0).toBool());
+  QVERIFY(!guardArgs.at(3).toString().isEmpty());
+
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  // Swap in an OPEN SHELL (20 mm cube missing its bottom face: 4 boundary
+  // edges) -- the same fixture as cutNonManifoldPromptAndCgalRepairFlow.
+  {
+    Slic3r::ModelObject *obj = project.rawModel()->objects[0];
+    QVERIFY(obj != nullptr && !obj->volumes.empty());
+    const float x0 = -10.f, x1 = 10.f, y0 = -10.f, y1 = 10.f, z0 = 0.f, z1 = 20.f;
+    indexed_triangle_set open;
+    open.vertices = {
+        {x0, y0, z0}, {x1, y0, z0}, {x1, y1, z0}, {x0, y1, z0},
+        {x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1},
+    };
+    const Slic3r::Vec3i32 walls[] = {
+        {0, 1, 2}, {0, 2, 3}, // south wall
+        {1, 5, 6}, {1, 6, 2}, // east wall
+        {3, 2, 6}, {3, 6, 7}, // north wall
+        {0, 3, 7}, {0, 7, 4}, // west wall
+        {4, 7, 6}, {4, 6, 5}, // top face
+    };
+    open.indices.insert(open.indices.end(), std::begin(walls), std::end(walls));
+    QVERIFY(Slic3r::its_num_open_edges(open) == 4);
+    obj->volumes[0]->set_mesh(Slic3r::TriangleMesh(open));
+    obj->invalidate_bounding_box();
+  }
+  editor.rebuildAndNotify();
+  editor.selectObject(0);
+  QVERIFY2(editor.selectedObjectOpenEdges() == 4,
+           "the fixture must start with 4 open edges");
+
+  QSignalSpy repairSpy(&editor, &EditorViewModel::objectRepairFinished);
+  QVERIFY2(editor.repairSelectedObject(),
+           qPrintable(QStringLiteral("repair failed: %1")
+                          .arg(project.lastError().isEmpty()
+                                   ? QStringLiteral("<no error text>")
+                                   : project.lastError())));
+  QCOMPARE(repairSpy.count(), 1);
+  const QList<QVariant> args = repairSpy.takeFirst();
+  QVERIFY(args.at(0).toBool());
+  QCOMPARE(args.at(1).toInt(), 4); // open edges before
+  QCOMPARE(args.at(2).toInt(), 0); // open edges after
+  QVERIFY2(!args.at(3).toString().isEmpty(), "the toast must carry a message");
+  QCOMPARE(editor.selectedObjectOpenEdges(), 0);
+
+  // Already manifold: upstream FixModelByCgal skips the mesh, so the no-op
+  // reports success with a 0/0 delta and must NOT push an undo step (if it
+  // did, the undo below would land on the repaired state instead of the
+  // open shell).
+  QSignalSpy noopSpy(&editor, &EditorViewModel::objectRepairFinished);
+  QVERIFY(editor.repairSelectedObject());
+  QCOMPARE(noopSpy.count(), 1);
+  const QList<QVariant> noopArgs = noopSpy.takeFirst();
+  QVERIFY(noopArgs.at(0).toBool());
+  QCOMPARE(noopArgs.at(1).toInt(), 0);
+  QCOMPARE(noopArgs.at(2).toInt(), 0);
+
+  // Exactly one undo step for the real repair: undo restores the open shell,
+  // redo repairs it again.
+  undo.undo();
+  QCoreApplication::processEvents();
+  QVERIFY2(project.findOpenEdgeVolumes({0}).size() > 0,
+           "undo must restore the un-repaired (open) mesh");
+  undo.redo();
+  QCoreApplication::processEvents();
+  QCOMPARE(project.findOpenEdgeVolumes({0}).size(), 0);
+#endif
+}
+
+// P0 hints toggle (ErrorToast "不再提示"): setHintsEnabled must keep the
+// QML-facing notify alive even though the settings sync pre-moves the flag,
+// and the draft value must survive through the apply/cancel transaction.
+void ViewModelSmokeTests::hintsEnabledSettingPersistsAndNotifies()
+{
+  BackendContext ctx;
+  const bool original = ctx.hintsEnabled();
+  auto *settings = qobject_cast<SettingsViewModel *>(ctx.settingsViewModel());
+  QVERIFY2(settings != nullptr, "BackendContext must own a SettingsViewModel");
+
+  QSignalSpy spy(&ctx, &BackendContext::settingsChanged);
+  ctx.setHintsEnabled(!original);
+  QCOMPARE(ctx.hintsEnabled(), !original);
+  QVERIFY2(spy.count() >= 1,
+           "settingsChanged must fire even though the settings sync already "
+           "moved the flag (otherwise the QML binding never re-evaluates)");
+  QCOMPARE(settings->hintsEnabled(), !original);
+
+  // Idempotent: writing the same value must not spam notifications.
+  const int notified = spy.count();
+  ctx.setHintsEnabled(!original);
+  QCOMPARE(spy.count(), notified);
+
+  // Draft-until-apply: the committed QSettings value only moves on
+  // applyPreferences() (SettingsViewModel.cpp contract), and it must carry
+  // the toggled value.
+  QSettings committed;
+  settings->applyPreferences();
+  committed.sync();
+  QCOMPARE(committed.value(QStringLiteral("hintsEnabled"), true).toBool(),
+           !original);
+
+  // Restore the committed state so the test leaves no settings behind.
+  ctx.setHintsEnabled(original);
+  settings->applyPreferences();
+  committed.sync();
+  QCOMPARE(committed.value(QStringLiteral("hintsEnabled"), true).toBool(),
+           original);
+  QCOMPARE(ctx.hintsEnabled(), original);
+}
+
+// P0 "导出诊断日志...": the support zip carries a generated system summary
+// plus the sanitized startup log, is written through the atomic
+// temp-then-rename path and never leaks a credential-shaped value.
+void ViewModelSmokeTests::exportDiagnosticLogsPacksSanitizedSupportArchive()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("diagnostic archive readback needs miniz from libslic3r");
+#else
+  BackendContext ctx;
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString zipPath = dir.path() + QStringLiteral("/diag.zip");
+
+  QVERIFY2(ctx.exportDiagnosticLogs(zipPath),
+           "packing the support archive must succeed");
+  QVERIFY(QFile::exists(zipPath));
+  QVERIFY2(!QFile::exists(zipPath + QStringLiteral(".tmp")),
+           "the temp pack must be promoted away, not left behind");
+  // Re-export over an existing archive exercises the replace path.
+  QVERIFY(ctx.exportDiagnosticLogs(zipPath));
+  QVERIFY(!QFile::exists(zipPath + QStringLiteral(".tmp")));
+
+  const auto readEntry = [](const QString &archive, const QString &entryName,
+                            QString *outText) -> bool {
+    mz_zip_archive zip;
+    mz_zip_zero_struct(&zip);
+    if (!mz_zip_reader_init_file(&zip, QFile::encodeName(archive).constData(), 0))
+      return false;
+    const int index =
+        static_cast<int>(mz_zip_reader_locate_file(
+            &zip, entryName.toUtf8().constData(), nullptr, 0));
+    if (index < 0)
+    {
+      mz_zip_reader_end(&zip);
+      return false;
+    }
+    size_t size = 0;
+    void *data = mz_zip_reader_extract_to_heap(&zip, static_cast<mz_uint>(index),
+                                               &size, 0);
+    if (!data)
+    {
+      mz_zip_reader_end(&zip);
+      return false;
+    }
+    if (outText)
+      *outText = QString::fromUtf8(static_cast<const char *>(data),
+                                   static_cast<int>(size));
+    mz_free(data);
+    mz_zip_reader_end(&zip);
+    return true;
+  };
+
+  // system_summary.txt is generated from known-safe fields and documents
+  // the environment a support engineer needs (version / RHI / GPU / preset).
+  QString summary;
+  QVERIFY2(readEntry(zipPath, QStringLiteral("system_summary.txt"), &summary),
+           "the archive must carry the generated system summary");
+  QVERIFY(summary.contains(QStringLiteral("app version:")));
+  QVERIFY(summary.contains(QStringLiteral("qt version:")));
+  QVERIFY(summary.contains(QStringLiteral("rhi backend:")));
+  QVERIFY(summary.contains(QStringLiteral("active printer preset:")));
+  QVERIFY(summary.contains(QStringLiteral("build commit:")));
+
+  // Plant credentials in the startup log (restored afterwards no matter how
+  // the assertions go) and prove the packer redacts them.
+  const QString startupLog =
+      QCoreApplication::applicationDirPath()
+      + QStringLiteral("/startup_diagnostics.log");
+  const bool startupLogExisted = QFile::exists(startupLog);
+  QByteArray startupBackup;
+  if (startupLogExisted)
+  {
+    QFile backupFile(startupLog);
+    if (backupFile.open(QIODevice::ReadOnly))
+    {
+      startupBackup = backupFile.readAll();
+      backupFile.close();
+    }
+  }
+  struct StartupLogRestore
+  {
+    QString path;
+    bool existed;
+    QByteArray backup;
+    ~StartupLogRestore()
+    {
+      if (existed)
+      {
+        QFile file(path);
+        if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        {
+          file.write(backup);
+          file.close();
+        }
+      }
+      else
+      {
+        QFile::remove(path);
+      }
+    }
+  } restoreGuard{startupLog, startupLogExisted, startupBackup};
+
+  {
+    QFile file(startupLog);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    file.write("level=info ready\n");
+    file.write("password=hunter2\n");
+    file.write("Authorization: Bearer abc.def.ghi\n");
+    file.write("api_key=sk-live-12345\n");
+    file.close();
+  }
+
+  const QString redactedZip = dir.path() + QStringLiteral("/redacted.zip");
+  QVERIFY(ctx.exportDiagnosticLogs(redactedZip));
+  QString logText;
+  QVERIFY2(readEntry(redactedZip, QStringLiteral("startup_diagnostics.log"),
+                     &logText),
+           "the startup log must be packed when it exists");
+
+  QVERIFY2(!logText.contains(QStringLiteral("hunter2")),
+           "password values must be redacted before packing");
+  QVERIFY2(!logText.contains(QStringLiteral("abc.def.ghi")),
+           "bearer tokens must be redacted (the scheme name alone is not "
+           "the secret)");
+  QVERIFY2(!logText.contains(QStringLiteral("sk-live-12345")),
+           "api keys must be redacted before packing");
+  QVERIFY(logText.contains(QStringLiteral("password=***")));
+  QVERIFY2(logText.contains(QStringLiteral("level=info ready")),
+           "ordinary log lines must survive sanitization untouched");
+
+  QVERIFY2(!ctx.exportDiagnosticLogs(QString()),
+           "an empty destination must be refused");
+#endif
 }
 
 void ViewModelSmokeTests::layerRangesReachModelConfig()

@@ -6339,9 +6339,13 @@ void QmlUiAuditTests::d3d12DebugLayerWiredBehindEnvFlag()
   QVERIFY2(mainCpp.contains(QStringLiteral("BEFORE QGuiApplication")),
            "D3D12-01/DL-03: main_qml.cpp must document the QSG_RHI_DEBUG timing constraint (set BEFORE QGuiApplication construction)");
   const int qsgRhiDebugPos = mainCpp.indexOf(QStringLiteral("qputenv(\"QSG_RHI_DEBUG\", \"1\")"));
-  const int guiAppPos = mainCpp.indexOf(QStringLiteral("QGuiApplication app(argc, argv)"));
+  // The startup object is the QGuiApplication subclass OwzxGuiApplication
+  // (QFileOpenEvent override), so match the construction site generically:
+  // any `app(argc, argv)` QGuiApplication-derived construction is the point
+  // Qt Quick reads QSG_RHI_DEBUG during.
+  const int guiAppPos = mainCpp.indexOf(QStringLiteral("app(argc, argv)"));
   QVERIFY2(guiAppPos > qsgRhiDebugPos,
-           "D3D12-01/DL-03: qputenv QSG_RHI_DEBUG must appear BEFORE QGuiApplication construction in main_qml.cpp (Qt Quick reads it during QGuiApplication startup)");
+           "D3D12-01/DL-03: qputenv QSG_RHI_DEBUG must appear BEFORE the QGuiApplication construction in main_qml.cpp (Qt Quick reads it during QGuiApplication startup)");
 }
 
 void QmlUiAuditTests::d3d12StaysOptInBehindEnvFlag()
@@ -11089,6 +11093,9 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
       {QStringLiteral("DependencyChecklistDialog.qml"), QStringLiteral("dependencyDialogLoader.item.openWith(")},
       {QStringLiteral("NetworkTestDialog.qml"), QStringLiteral("networkTestDialog.open()")},
       {QStringLiteral("TroubleshootDialog.qml"), QStringLiteral("troubleshootDialog.open()")},
+      // CrashRecoveryDialog: opened from the Backend crashRecoveryAvailable
+      // signal wiring in main.qml.
+      {QStringLiteral("CrashRecoveryDialog.qml"), QStringLiteral("onCrashRecoveryAvailable")},
       {QStringLiteral("SelectMachineDialog.qml"), QStringLiteral("selectMachineDialog.open()")},
       {QStringLiteral("RecenterDialog.qml"), QStringLiteral("recenterPromptRequested")},
       // Upstream StepMeshDialog: opened from StepMeshPrompt::dialogRequested

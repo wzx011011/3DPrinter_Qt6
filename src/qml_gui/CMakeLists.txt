@@ -57,6 +57,7 @@ qt_add_qml_module(owzx_qml
     SOURCES
         BackendContext.h
         BackendContext.cpp
+        BackendRecoveryDiagnostics.cpp
         BackendDialogRouter.cpp
         NotificationViewModel.h
         NotificationViewModel.cpp
@@ -93,6 +94,7 @@ qt_add_qml_module(owzx_qml
         # view-projected projector overlay).
         panels/prepare/PrepareTextureDisplacementPanel.qml
         dialogs/TextureUvEditorDialog.qml
+        dialogs/CrashRecoveryDialog.qml
         panels/prepare/TextureProjectorOverlay.qml
         panels/prepare/PrepareMeasureAndMeshPanels.qml
         panels/prepare/PrepareEmbossAndTextPanels.qml

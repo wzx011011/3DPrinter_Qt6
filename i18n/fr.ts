@@ -649,6 +649,16 @@
         <source>Shortcut Overview</source>
         <translation >Aperçu des raccourcis</translation>
     </message>
+    <message>
+        <location filename="../src/qml_gui/BBLTopbar.qml" line="222"/>
+        <source>导出诊断日志...</source>
+        <translation>Exporter les journaux de diagnostic...</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/BBLTopbar.qml" line="1599"/>
+        <source>Zip (*.zip)</source>
+        <translation>Zip (*.zip)</translation>
+    </message>
 </context>
 <context>
     <name>BackendContext</name>
@@ -801,6 +811,16 @@
         <location filename="../src/qml_gui/BackendContext.cpp" line="1426"/>
         <source>未命名</source>
         <translation>Sans titre</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/BackendContext.cpp" line="763"/>
+        <source>修复模型</source>
+        <translation>Réparer le modèle</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/BackendContext.cpp" line="763"/>
+        <source>修复模型失败</source>
+        <translation>Échec de la réparation du modèle</translation>
     </message>
 </context>
 <context>
@@ -2403,6 +2423,40 @@
         <location filename="../src/qml_gui/dialogs/ConfirmDialog.qml" line="39"/>
         <source>取消</source>
         <translation >Annuler</translation>
+    </message>
+</context>
+<context>
+<name>CrashRecoveryDialog</name>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="17"/>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="72"/>
+        <source>恢复项目</source>
+        <translation>Récupérer le projet</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="36"/>
+        <source>检测到上次未正常退出，发现可恢复的项目快照。</source>
+        <translation>L'application n'a pas été quittée proprement la dernière fois. Un instantané de projet récupérable a été trouvé.</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="47"/>
+        <source>未命名项目</source>
+        <translation>Projet sans titre</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="50"/>
+        <source>项目：%1（%2）</source>
+        <translation>Projet : %1 (%2)</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="51"/>
+        <source>项目：%1</source>
+        <translation>Projet : %1</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="64"/>
+        <source>放弃</source>
+        <translation>Abandonner</translation>
     </message>
 </context>
 <context>
@@ -9144,6 +9198,46 @@ Continuer ?</translation>
         <source>混合喷头约束警告：%1</source>
         <translation>Avertissement de contrainte de buses mixtes : %1</translation>
     </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="723"/>
+        <source>Fix model</source>
+        <translation>Réparer le modèle</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="691"/>
+        <source>请先选择一个对象</source>
+        <translation>Veuillez d'abord sélectionner un objet</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="701"/>
+        <source>模型已是完整流形，无需修复</source>
+        <translation>Le modèle est déjà une variété fermée ; rien à réparer</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="714"/>
+        <source>选中对象没有可修复的模型体积</source>
+        <translation>L'objet sélectionné ne contient aucun volume à réparer</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="732"/>
+        <source>模型修复失败</source>
+        <translation>Échec de la réparation du modèle</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="747"/>
+        <source>模型已修复</source>
+        <translation>Modèle réparé</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="751"/>
+        <source>模型已修复：已修复 %1 条开放边</source>
+        <translation>Modèle réparé : %1 arêtes ouvertes fermées</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="752"/>
+        <source>模型修复完成：仍有 %1 条开放边未修复</source>
+        <translation>Réparation terminée : %1 arêtes ouvertes restent non réparées</translation>
+    </message>
 </context>
     <context>
     <name>PrepareContextMenus</name>
@@ -9192,7 +9286,13 @@ Continuer ?</translation>
         <source>Seam Neutral</source>
         <translation>Jonction neutre</translation>
     </message>
-    </context>
+        <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="663"/>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="851"/>
+        <source>修复模型</source>
+        <translation>Réparer le modèle</translation>
+    </message>
+</context>
  <context>
     <name>PrepareTextureDisplacementPanel</name>
         <message>

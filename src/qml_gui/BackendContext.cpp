@@ -11,8 +11,16 @@
 #include "core/services/MoonrakerDeviceService.h"
 #include "core/services/NetworkService.h"
 #include "core/services/CameraService.h"
+#include <QGuiApplication>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QUuid>
+#include <QDir>
+#include <QSysInfo>
+#include <QRegularExpression>
+// Diagnostic-log packing (exportDiagnosticLogs): miniz is the archive
+// writer everywhere else in this tree (Project3mfSidecars etc.).
+#include <miniz.h>
 
 #include <QSettings>
 
@@ -176,6 +184,7 @@ QString BackendContext::modelDownloadDirectory() const
 {
   return appSettings_ ? appSettings_->modelDownloadPath() : QString();
 }
+
 
 bool BackendContext::importDownloadedFile(const QString &path)
 {
@@ -510,6 +519,7 @@ BackendContext::BackendContext(QObject *parent)
   // service fingerprint inside ProjectViewModel).
   connect(configViewModel_, &ConfigViewModel::stateChanged, this, [this]() {
     projectViewModel_->setPresetsFingerprint(presetsFingerprintOf());
+
   });
   // Undo/redo moves do not always re-emit projectChanged (command undo paths
   // mutate through the stack), so drive the fingerprint recompute from the
@@ -518,6 +528,9 @@ BackendContext::BackendContext(QObject *parent)
     projectViewModel_->markDirty();
   });
   projectViewModel_->setPresetsFingerprint(presetsFingerprintOf());
+  // Crash recovery / pending-recovery detection: the wiring lives in
+  // BackendRecoveryDiagnostics.cpp (initCrashRecovery).
+  initCrashRecovery();
   calibrationViewModel_ = new CalibrationViewModel(calibrationService_, this);
   calibrationViewModel_->setPresetService(presetService_);
   // WP2: the calibration write-back reads the printer dialect and writes
@@ -741,6 +754,15 @@ BackendContext::BackendContext(QObject *parent)
             });
     connect(editorViewModel_, &EditorViewModel::unitConversionPromptRequested, this,
             &BackendContext::unitConversionPromptRequested);
+    // "修复模型": the mesh repair view-model reports the open-edge outcome;
+    // surface it as the user-facing toast (success vs failure severity).
+    connect(editorViewModel_, &EditorViewModel::objectRepairFinished, this,
+            [this](bool success, int, int, const QString &message)
+            {
+              postNotification(message,
+                               success ? tr("修复模型") : tr("修复模型失败"),
+                               success ? NotiSuccess : NotiError);
+            });
   }
 
   // 切片进度通知（对齐上游 NotificationManager::SlicingProgressNotification）

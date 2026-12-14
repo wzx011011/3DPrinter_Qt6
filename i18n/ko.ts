@@ -649,6 +649,16 @@
         <source>Shortcut Overview</source>
         <translation >단축키 개요</translation>
     </message>
+    <message>
+        <location filename="../src/qml_gui/BBLTopbar.qml" line="222"/>
+        <source>导出诊断日志...</source>
+        <translation>진단 로그 내보내기...</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/BBLTopbar.qml" line="1599"/>
+        <source>Zip (*.zip)</source>
+        <translation>Zip (*.zip)</translation>
+    </message>
 </context>
 <context>
     <name>BackendContext</name>
@@ -801,6 +811,16 @@
         <location filename="../src/qml_gui/BackendContext.cpp" line="1426"/>
         <source>未命名</source>
         <translation>제목 없음</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/BackendContext.cpp" line="763"/>
+        <source>修复模型</source>
+        <translation>모델 복구</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/BackendContext.cpp" line="763"/>
+        <source>修复模型失败</source>
+        <translation>모델 복구 실패</translation>
     </message>
 </context>
 <context>
@@ -2403,6 +2423,40 @@
         <location filename="../src/qml_gui/dialogs/ConfirmDialog.qml" line="39"/>
         <source>取消</source>
         <translation >취소</translation>
+    </message>
+</context>
+<context>
+<name>CrashRecoveryDialog</name>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="17"/>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="72"/>
+        <source>恢复项目</source>
+        <translation>프로젝트 복원</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="36"/>
+        <source>检测到上次未正常退出，发现可恢复的项目快照。</source>
+        <translation>마지막에 정상적으로 종료되지 않았습니다. 복원 가능한 프로젝트 스냅샷이 발견되었습니다.</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="47"/>
+        <source>未命名项目</source>
+        <translation>제목 없는 프로젝트</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="50"/>
+        <source>项目：%1（%2）</source>
+        <translation>프로젝트: %1 (%2)</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="51"/>
+        <source>项目：%1</source>
+        <translation>프로젝트: %1</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="64"/>
+        <source>放弃</source>
+        <translation>버리기</translation>
     </message>
 </context>
 <context>
@@ -9144,6 +9198,46 @@
         <source>混合喷头约束警告：%1</source>
         <translation>혼합 노즐 제약 경고: %1</translation>
     </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="723"/>
+        <source>Fix model</source>
+        <translation>모델 복구</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="691"/>
+        <source>请先选择一个对象</source>
+        <translation>먼저 객체를 선택하세요</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="701"/>
+        <source>模型已是完整流形，无需修复</source>
+        <translation>모델이 이미 닫힌 다양체입니다. 복구가 필요 없습니다</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="714"/>
+        <source>选中对象没有可修复的模型体积</source>
+        <translation>선택한 객체에 복구할 수 있는 볼륨이 없습니다</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="732"/>
+        <source>模型修复失败</source>
+        <translation>모델 복구 실패</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="747"/>
+        <source>模型已修复</source>
+        <translation>모델 복구 완료</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="751"/>
+        <source>模型已修复：已修复 %1 条开放边</source>
+        <translation>모델 복구 완료: 개방 가장자리 %1개 복구</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="752"/>
+        <source>模型修复完成：仍有 %1 条开放边未修复</source>
+        <translation>모델 복구 완료: 복구되지 않은 개방 가장자리 %1개 남음</translation>
+    </message>
 </context>
     <context>
     <name>PrepareContextMenus</name>
@@ -9192,7 +9286,13 @@
         <source>Seam Neutral</source>
         <translation>심 중립</translation>
     </message>
-    </context>
+        <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="663"/>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="851"/>
+        <source>修复模型</source>
+        <translation>모델 복구</translation>
+    </message>
+</context>
  <context>
     <name>PrepareTextureDisplacementPanel</name>
         <message>

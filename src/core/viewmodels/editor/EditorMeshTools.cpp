@@ -682,6 +682,78 @@ bool EditorViewModel::selectedObjectIsManifold() const
   return selectedObjectOpenEdges() == 0;
 }
 
+bool EditorViewModel::repairSelectedObject()
+{
+  if (!projectService_)
+    return false;
+  const int obj = selectedSourceObjectIndex();
+  if (obj < 0) {
+    const QString message = tr("请先选择一个对象");
+    emit objectRepairFinished(false, 0, 0, message);
+    return false;
+  }
+  const int openEdgesBefore = projectService_->objectOpenEdges(obj);
+  if (openEdgesBefore == 0) {
+    // Upstream FixModelByCgal skips a mesh that is already manifold; report
+    // the no-op (the context-menu action stays visible so the readout is
+    // honest) without touching undo, slice results or the mesh cache.
+    emit objectRepairFinished(true, 0, 0,
+                              tr("模型已是完整流形，无需修复"));
+    return true;
+  }
+  // Repair every model-part volume of the object in one undo step. Non-model
+  // parts (negative/modifier/support volumes) are left untouched, exactly
+  // like the upstream fix_mesh loop (FixModelByCgal.cpp).
+  QList<QPair<int, int>> pairs;
+  const int volumeCount = projectService_->objectVolumeCount(obj);
+  for (int volumeIndex = 0; volumeIndex < volumeCount; ++volumeIndex) {
+    if (projectService_->objectVolumeType(obj, volumeIndex) == 0)
+      pairs.append({obj, volumeIndex});
+  }
+  if (pairs.isEmpty()) {
+    const QString message = tr("选中对象没有可修复的模型体积");
+    emit objectRepairFinished(false, openEdgesBefore, openEdgesBefore, message);
+    return false;
+  }
+  const bool keepPainting =
+      QSettings(QStringLiteral("OWzx"), QStringLiteral("UI"))
+          .value(QStringLiteral("keep_painting"), false).toBool();
+  ObjectSnapshotCommand *command =
+      m_undoManager
+          ? new ObjectSnapshotCommand(obj, tr("Fix model"), projectService_)
+          : nullptr;
+  QString error;
+  const bool ok =
+      projectService_->repairObjectVolumesWithCgal(pairs, keepPainting, &error);
+  if (!ok) {
+    // Volumes repaired before a failure keep their new mesh (upstream); do
+    // not push the half-applied state so undo cannot cross the failure.
+    delete command;
+    statusText_ = error.isEmpty() ? tr("模型修复失败") : error;
+    emit stateChanged();
+    emit objectRepairFinished(false, openEdgesBefore, openEdgesBefore,
+                              statusText_);
+    return false;
+  }
+  if (command) {
+    command->setAfterState();
+    m_undoManager->push(command);
+  }
+  rebuildObjectEntriesFromService();
+  refreshMeshCacheAndFitHint();
+  invalidateSliceResultsForCurrentPlate();
+  const int openEdgesAfter = projectService_->objectOpenEdges(obj);
+  const int repairedEdges = qMax(0, openEdgesBefore - openEdgesAfter);
+  statusText_ = tr("模型已修复");
+  emit stateChanged();
+  const QString message =
+      openEdgesAfter == 0
+          ? tr("模型已修复：已修复 %1 条开放边").arg(repairedEdges)
+          : tr("模型修复完成：仍有 %1 条开放边未修复").arg(openEdgesAfter);
+  emit objectRepairFinished(true, openEdgesBefore, openEdgesAfter, message);
+  return true;
+}
+
 // ── MMU segmentation gizmo (对齐上游 GLGizmoMmuSegmentation) ──
 
 int EditorViewModel::mmuSelectedExtruder() const { return m_mmuSelectedExtruder; }

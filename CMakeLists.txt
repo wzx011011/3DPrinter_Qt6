@@ -447,6 +447,22 @@ endif()
         )
     endif()
 
+    if(NOT WIN32 AND EXISTS "${CMAKE_SOURCE_DIR}/src/core/debug/CrashHandlerMac.cpp")
+        target_sources(owzx_app_core PRIVATE
+            src/core/debug/CrashHandlerMac.h
+            src/core/debug/CrashHandlerMac.cpp
+        )
+    endif()
+
+    target_sources(owzx_app_core PRIVATE
+        src/core/util/SingleInstanceGuard.h
+        src/core/util/SingleInstanceGuard.cpp
+    )
+    target_sources(owzx_app_core PRIVATE
+        src/core/services/AutoSaveService.h
+        src/core/services/AutoSaveService.cpp
+    )
+
     # v2.5 DEV-01: MQTT 客户端（paho-mqtt C 异步接口）
     target_sources(owzx_app_core PRIVATE
         src/core/services/MqttClient.h

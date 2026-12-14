@@ -242,6 +242,20 @@ void ProjectViewModel::openProject(const QString &path)
     emit recentChanged();
 }
 
+void ProjectViewModel::adoptRecoveredProject(const QString &recoveryPath)
+{
+  // The recovered snapshot is not a saved project: the user picks where to
+  // save it. Drop the identity, forget the temp recovery path if openProject
+  // recorded it as a recent, and latch dirty (the fingerprint baseline
+  // alone would report the freshly loaded state as clean).
+  m_currentProjectPath.clear();
+  if (!recoveryPath.isEmpty() && m_recentProjects.removeAll(recoveryPath) > 0)
+    persistRecentProjects();
+  m_latchDirty = true;
+  recomputeDirty();
+  refreshFileTree();
+}
+
 void ProjectViewModel::saveProject()
 {
   applySavedBaseline(m_projectService ? m_projectService->projectStateFingerprint() : 0,

@@ -1186,6 +1186,16 @@
         <source>About</source>
         <translation>关于</translation>
     </message>
+    <message>
+        <location filename="../src/qml_gui/BBLTopbar.qml" line="222"/>
+        <source>导出诊断日志...</source>
+        <translation>导出诊断日志...</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/BBLTopbar.qml" line="1599"/>
+        <source>Zip (*.zip)</source>
+        <translation>Zip (*.zip)</translation>
+    </message>
 </context>
 <context>
     <name>BackendContext</name>
@@ -1540,6 +1550,16 @@
         <location line="+48" />
         <source>保存任务进行中，已忽略本次保存</source>
         <translation type="unfinished" />
+    </message>
+    <message>
+        <location filename="../src/qml_gui/BackendContext.cpp" line="763"/>
+        <source>修复模型</source>
+        <translation>修复模型</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/BackendContext.cpp" line="763"/>
+        <source>修复模型失败</source>
+        <translation>修复模型失败</translation>
     </message>
 </context>
 <context>
@@ -3578,6 +3598,40 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
     </message>
 </context>
 <context>
+<name>CrashRecoveryDialog</name>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="17"/>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="72"/>
+        <source>恢复项目</source>
+        <translation>恢复项目</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="36"/>
+        <source>检测到上次未正常退出，发现可恢复的项目快照。</source>
+        <translation>检测到上次未正常退出，发现可恢复的项目快照。</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="47"/>
+        <source>未命名项目</source>
+        <translation>未命名项目</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="50"/>
+        <source>项目：%1（%2）</source>
+        <translation>项目：%1（%2）</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="51"/>
+        <source>项目：%1</source>
+        <translation>项目：%1</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="64"/>
+        <source>放弃</source>
+        <translation>放弃</translation>
+    </message>
+</context>
+<context>
     <name>CrealityAuthService</name>
     <message>
         <location filename="../src/core/services/CrealityAuthService.cpp" line="+108" />
@@ -4965,6 +5019,46 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
         <location filename="../src/core/viewmodels/EditorViewModel.h" line="+2646" />
         <source>就绪</source>
         <translation>就绪</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="723"/>
+        <source>Fix model</source>
+        <translation>修复模型</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="691"/>
+        <source>请先选择一个对象</source>
+        <translation>请先选择一个对象</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="701"/>
+        <source>模型已是完整流形，无需修复</source>
+        <translation>模型已是完整流形，无需修复</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="714"/>
+        <source>选中对象没有可修复的模型体积</source>
+        <translation>选中对象没有可修复的模型体积</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="732"/>
+        <source>模型修复失败</source>
+        <translation>模型修复失败</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="747"/>
+        <source>模型已修复</source>
+        <translation>模型已修复</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="751"/>
+        <source>模型已修复：已修复 %1 条开放边</source>
+        <translation>模型已修复：已修复 %1 条开放边</translation>
+    </message>
+    <message>
+        <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="752"/>
+        <source>模型修复完成：仍有 %1 条开放边未修复</source>
+        <translation>模型修复完成：仍有 %1 条开放边未修复</translation>
     </message>
 </context>
 <context>
@@ -10251,6 +10345,12 @@ This permanently removes the plugin folder.</source>
         <location line="+27" />
         <source>Select a model file to import as a part</source>
         <translation>选择要作为零件导入的模型文件</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="663"/>
+        <location filename="../src/qml_gui/components/PrepareContextMenus.qml" line="851"/>
+        <source>修复模型</source>
+        <translation>修复模型</translation>
     </message>
 </context>
 <context>

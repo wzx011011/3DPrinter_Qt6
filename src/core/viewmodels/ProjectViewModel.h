@@ -58,6 +58,11 @@ signals:
 public slots:
   void newProject();
   void openProject(const QString &path);
+  /// Crash-recovery restore: the recovered snapshot is NOT a saved project —
+  /// drop the project identity (back to Untitled), forget the recovery file
+  /// if it leaked into the recents list, and latch dirty so the user is
+  /// pushed to choose where to save.
+  void adoptRecoveredProject(const QString &recoveryPath);
   void saveProject();
   void saveProjectAs(const QString &path);
   void importModel(const QStringList &paths);

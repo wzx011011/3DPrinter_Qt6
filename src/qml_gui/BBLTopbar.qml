@@ -19,6 +19,7 @@
 import QtQuick
 pragma ComponentBehavior: Bound
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import QtQuick.Window
 import OWzx
@@ -214,6 +215,13 @@ Item {
             Menu {
                 title: qsTr("帮助")
                 MenuItem { text: qsTr("关于 OWzx"); onTriggered: root.aboutRequested() }
+                // "导出诊断日志..." (exportDiagnosticLogs): Save FileDialog,
+                // then Backend.exportDiagnosticLogs packs sanitized
+                // startup diagnostics + crash logs + system summary.
+                MenuItem {
+                    text: qsTr("导出诊断日志...")
+                    onTriggered: exportDiagnosticLogsDialog.open()
+                }
             }
         }
     }
@@ -513,7 +521,10 @@ Item {
             }
 
 
-            // Publish 占位按钮 (对齐上游 ID_PUBLISH)
+            // Publish placeholder (upstream ID_PUBLISH). Deliberately hidden:
+            // this port has NO live non-mock cloud-publishing backend, so a
+            // visible "发布"/Publish button would be a dead affordance. Keep
+            // it out of the layout until a real publish service exists.
             CxIconButton {
                 cxStyle: CxIconButton.Style.Chrome
                 buttonSize: 30
@@ -1578,4 +1589,14 @@ Item {
 
     // Drives the busy label on Help > 检查更新.
     property bool updateCheckRunning: Backend ? Backend.updateCheckRunning : false
+
+    // "导出诊断日志..." Save FileDialog (Help menu entry): packs sanitized
+    // startup diagnostics + crash logs/dumps + system_summary.txt.
+    FileDialog {
+        id: exportDiagnosticLogsDialog
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "zip"
+        nameFilters: [qsTr("Zip (*.zip)")]
+        onAccepted: Backend.exportDiagnosticLogs(Backend.urlToLocalPath(selectedFile))
+    }
 }

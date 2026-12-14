@@ -1215,6 +1215,12 @@ public:
   int pendingObjObjectIndex() const { return m_pendingObjObjectIndex; }
   int selectedObjectIndex() const;
   int selectedSourceObjectIndex() const;
+  /// "修复模型 (Fix Model)": CGAL-repairs the selected object's model-part
+  /// volumes as ONE undoable ObjectSnapshotCommand, invalidates slice
+  /// results, refreshes the mesh cache, and reports the repaired open-edge
+  /// count through objectRepairFinished (BackendContext posts the toast).
+  /// Returns true when the object is (or became) watertight.
+  Q_INVOKABLE bool repairSelectedObject();
   /// P15.11 (MULTICENTER): getter backing the selectedSourceObjectIndices
   /// Q_PROPERTY. Sorted ascending so the renderer's union AABB is order-stable
   /// across QML round-trips; empty when nothing is selected.
@@ -2907,6 +2913,12 @@ private slots:
 
 signals:
   void stateChanged();
+  /// "修复模型" terminal report: success flag, open-edge count before/after
+  /// the CGAL repair, and a ready-to-show human message (BackendContext turns
+  /// it into a toast). Emitted for both the no-op (already watertight) and
+  /// the failure paths so the user always gets feedback.
+  void objectRepairFinished(bool success, int openEdgesBefore,
+                            int openEdgesAfter, const QString &message);
   // ── S1 (2026-10-15): semantic-cluster NOTIFY signals ────────────────────
   // The audit ④ S1 god-signal split. stateChanged stays as the TRANSITION
   // umbrella: every discrete mutation still emits it (unmigrated consumers

@@ -1066,10 +1066,19 @@ void BackendContext::setNotificationsEnabled(bool v)
 
 void BackendContext::setHintsEnabled(bool v)
 {
-  if (m_hintsEnabled == v)
-    return;
-  m_hintsEnabled = v;
-  emit settingsChanged();
+  // Persist through SettingsViewModel (QSettings "hintsEnabled"), which then
+  // fans back out to this member via its settingsChanged sync. QML calls this
+  // directly (ErrorToast "don't show again"), so it must be a real
+  // Q_INVOKABLE and must survive a restart -- not just update the local flag.
+  const bool changed = m_hintsEnabled != v;
+  if (settingsViewModel_)
+    settingsViewModel_->setHintsEnabled(v);
+  if (m_hintsEnabled != v)
+    m_hintsEnabled = v;
+  // The settings sync above already moved m_hintsEnabled to v, so compare
+  // against the pre-call value or the notify would be swallowed.
+  if (changed)
+    emit settingsChanged();
 }
 
 void BackendContext::setAutoDismissSec(int sec)

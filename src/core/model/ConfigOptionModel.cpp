@@ -14,6 +14,7 @@
 #include <QPair>
 #include <QVector>
 #include <climits>
+#include <limits>
 #include <initializer_list>
 
 #include <libslic3r/PrintConfig.hpp>
@@ -1719,7 +1720,18 @@ namespace
     case Slic3r::coFloatsOrPercents:
     {
       const auto *v = def->get_default_value<Slic3r::ConfigOptionFloatsOrPercents>();
-      return v->values.empty() ? QVariant() : QVariant::fromValue(v->values[0]);
+      if (v->values.empty())
+        return QVariant();
+      // Never wrap the raw Slic3r::FloatOrPercent in a QVariant: QSettings /
+      // QDataStream cannot stream it ("QVariant::save: unable to save type").
+      // Mirror the "N%" string / absolute-double convention every other
+      // FloatOrPercent exchange site uses.
+      const Slic3r::FloatOrPercent &fp = v->values[0];
+      if (std::isnan(fp.value))
+        return QVariant(std::numeric_limits<double>::quiet_NaN());
+      return fp.percent
+          ? QVariant(QString::number(fp.value, 'g', 12) + QLatin1Char('%'))
+          : QVariant(fp.value);
     }
     case Slic3r::coPercents:
     {

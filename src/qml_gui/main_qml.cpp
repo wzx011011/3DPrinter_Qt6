@@ -1,3 +1,4 @@
+#include <QtGui/qevent.h>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlAbstractUrlInterceptor>
@@ -29,6 +30,8 @@
 #include "qml_gui/Renderer/RhiViewport.h"
 #include "core/model/ConfigOptionFilterProxy.h"
 #include "core/debug/CrashHandlerWin.h"
+#include "core/debug/CrashHandlerMac.h"
+#include "core/util/SingleInstanceGuard.h"
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -94,6 +97,74 @@ static void appendStartupLog(const QString &line)
   out << QDateTime::currentDateTime().toString(Qt::ISODateWithMs)
       << " " << line << "\n";
 }
+
+namespace
+{
+// Incoming file paths — from QFileOpenEvent (macOS Finder/Dock) and from a
+// secondary single-instance launch — funnel through handleIncomingPaths().
+// Paths that arrive before the BackendContext exists are queued here and
+// drained once it does; paths arriving while the app is running open
+// directly and raise the main window.
+QStringList g_fileOpenPendingPaths;
+BackendContext *g_fileOpenBackend = nullptr;
+QQuickWindow *g_rootWindow = nullptr;
+
+void openPathsOnBackend(BackendContext *backend, const QStringList &paths)
+{
+  for (const QString &path : paths)
+  {
+    if (path.endsWith(QStringLiteral(".gcode"), Qt::CaseInsensitive))
+      backend->openExternalGcode(path);
+    else
+      backend->topbarImportModel(path);
+  }
+}
+
+void raiseMainWindow()
+{
+  if (!g_rootWindow)
+    return;
+  g_rootWindow->raise();
+  g_rootWindow->requestActivate();
+}
+
+void handleIncomingPaths(const QStringList &paths)
+{
+  if (paths.isEmpty())
+    return;
+  if (g_fileOpenBackend)
+  {
+    openPathsOnBackend(g_fileOpenBackend, paths);
+    raiseMainWindow();
+    return;
+  }
+  g_fileOpenPendingPaths.append(paths);
+}
+} // namespace
+
+// Single-instance guard + macOS QFileOpenEvent forwarding: subclass
+// QGuiApplication to intercept QFileOpenEvent before the QML engine loads.
+class OwzxGuiApplication : public QGuiApplication
+{
+public:
+  using QGuiApplication::QGuiApplication;
+  bool event(QEvent *e) override
+  {
+    if (e && e->type() == QEvent::FileOpen)
+    {
+      const QFileOpenEvent *openEvent = static_cast<const QFileOpenEvent *>(e);
+      QString path = openEvent->file();
+      if (path.isEmpty() && openEvent->url().isLocalFile())
+        path = openEvent->url().toLocalFile();
+      else if (path.isEmpty())
+        path = openEvent->url().path();
+      if (!path.isEmpty())
+        handleIncomingPaths(QStringList{path});
+      return true;
+    }
+    return QGuiApplication::event(e);
+  }
+};
 
 struct StartupOpenRequest
 {
@@ -234,12 +305,16 @@ static StartupOpenRequest parseStartupOpenRequest(QCoreApplication &app)
       QStringLiteral("Load QML from the source tree instead of embedded resources "
                      "(UI iteration without rebuild; falls back to qrc when the "
                      "source layout is unavailable)."));
+  QCommandLineOption allowMultipleInstancesOption(
+      QStringLiteral("allow-multiple-instances"),
+      QStringLiteral("Allow multiple instances (disables the single-instance guard)."));
 
   parser.addOption(openPageOption);
   parser.addOption(openDialogOption);
   parser.addOption(loadModelOption);
   parser.addOption(skipFirstRunOption);
   parser.addOption(qmlDevOption);
+  parser.addOption(allowMultipleInstancesOption);
   parser.process(app);
 
   StartupOpenRequest request;
@@ -477,7 +552,7 @@ int main(int argc, char *argv[])
     });
   }
 
-  QGuiApplication app(argc, argv);
+  OwzxGuiApplication app(argc, argv);
   app.setOrganizationName(QStringLiteral("OWzx"));
   app.setApplicationName(QStringLiteral("OWzxSlicer"));
 
@@ -538,6 +613,21 @@ int main(int argc, char *argv[])
 #endif
 
   const StartupOpenRequest startupOpenRequest = parseStartupOpenRequest(app);
+
+  // Single-instance guard: a second user instance forwards its positional
+  // file paths to the primary instance over the local socket (JSON array)
+  // and exits 0 cleanly; the primary opens them through the regular
+  // file-open path and raises its window. Runs right after argv parsing so
+  // the forwarded paths are the parser's real positional arguments (option
+  // values never masquerade as documents). Bypassed by
+  // --allow-multiple-instances, OWZX_ALLOW_MULTIPLE_INSTANCES=1 and
+  // offscreen/test mode so parallel CTest runs never interfere.
+  if (!SingleInstanceGuard::shouldBypass() && !SingleInstanceGuard::tryBecomePrimary())
+  {
+    SingleInstanceGuard::forwardPaths(startupOpenRequest.positionalPaths);
+    return 0;
+  }
+
   const QString dumpDir = QCoreApplication::applicationDirPath() + QStringLiteral("/crash_dumps");
   QDir().mkpath(dumpDir);
   appendStartupLog(QStringLiteral("Crash dump dir prepared: %1").arg(dumpDir));
@@ -546,6 +636,12 @@ int main(int argc, char *argv[])
   // CMakeLists); other platforms get no in-process handler for now.
   CrashHandlerWin::install(dumpDir);
   appendStartupLog(QStringLiteral("Crash handler install requested"));
+#endif
+#if defined(Q_OS_MAC)
+  // macOS crash handler (CrashHandlerMac is built under NOT(WIN32) in
+  // CMakeLists): installs SIGSEGV/SIGABRT/SIGBUS/SIGILL/SIGFPE handlers.
+  CrashHandlerMac::install();
+  appendStartupLog(QStringLiteral("macOS crash handler installed"));
 #endif
   if (rhiSelection.enabled)
     appendStartupLog(QStringLiteral("QRhi backend selection: %1").arg(rhiSelection.diagnostics()));
@@ -668,6 +764,25 @@ int main(int argc, char *argv[])
 
   auto *backend = engine->singletonInstance<BackendContext *>("OWzx", "Backend");
   appendStartupLog(QStringLiteral("backend module singleton acquired"));
+  // FileOpen (macOS) paths that arrived before the QML window finished
+  // initializing, and file paths forwarded by a secondary single-instance
+  // launch, all funnel through handleIncomingPaths: install the handler
+  // (which flushes anything the guard queued) and then drain the pre-backend
+  // queue through the same path.
+  g_fileOpenBackend = backend;
+  SingleInstanceGuard::setPathHandler([](const QStringList &paths) {
+    handleIncomingPaths(paths);
+    for (const QString &path : paths)
+      appendStartupLog(QStringLiteral("Forwarded file open handled: %1").arg(path));
+  });
+  if (backend && !g_fileOpenPendingPaths.isEmpty())
+  {
+    const QStringList pending = g_fileOpenPendingPaths;
+    g_fileOpenPendingPaths.clear();
+    openPathsOnBackend(backend, pending);
+    for (const QString &path : pending)
+      appendStartupLog(QStringLiteral("FileOpen event handled: %1").arg(path));
+  }
   backend->applyStartupPagePreference();
   backend->setStartupSkipFirstRun(startupOpenRequest.skipFirstRun);
   // layout-1: the removed StatusBar used to surface backend.latencyBrief
@@ -738,6 +853,16 @@ int main(int argc, char *argv[])
   {
     appendStartupLog(QStringLiteral("rootObjects is empty, exiting with -1"));
     return -1;
+  }
+
+  // Bind the main window for the live path-forwarding funnel (a secondary
+  // single-instance launch or a Finder/Dock drop arriving while running
+  // raises/activates it), then raise it as the freshly launched primary.
+  if (auto *rootWindow = qobject_cast<QQuickWindow *>(engine->rootObjects().value(0)))
+  {
+    g_rootWindow = rootWindow;
+    rootWindow->raise();
+    rootWindow->requestActivate();
   }
 
   // FIXTURE-02: gate argv fixture application on BOTH (a) the QML object tree
