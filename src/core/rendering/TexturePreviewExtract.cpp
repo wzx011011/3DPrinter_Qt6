@@ -9,6 +9,7 @@
 #include "core/rendering/PrepareSceneData.h"
 #include "core/rendering/TexturePreviewRenderData.h"
 
+#include <algorithm>
 #include <cstring>
 
 // Heavy payload arrives C++-only (TexturePreviewBus -> RhiViewportSync -> the
@@ -132,6 +133,7 @@ void PrepareSceneData::extractTexturePreviewSurface()
     // Off / PaintMask / cleared / payload-void: the pass draws zero vertices
     // and a zeroed uniform block (the "no active preview" contract).
     m_texturePreviewUniformBlock = TexturePreviewUniformBlock{};
+    m_texturePaletteBlock = TexturePaletteBlock{};
     return;
   }
 
@@ -182,4 +184,20 @@ void PrepareSceneData::extractTexturePreviewSurface()
   block.misc[0] = float(payload.heightWidth);
   block.misc[1] = float(payload.heightHeight);
   m_texturePreviewUniformBlock = block;
+
+  // Palette block: mirror upstream palette_count > 0 so the shaded shader
+  // quantizes the source colour into the active filament albedo.
+  TexturePaletteBlock palette;
+  const int count = std::min(64, std::max(0, payload.paletteCount));
+  for (int i = 0; i < count; ++i) {
+    palette.colors[i][0] = payload.paletteRgba.size() > i * 4 + 0
+                               ? payload.paletteRgba.at(i * 4 + 0) : 0.0f;
+    palette.colors[i][1] = payload.paletteRgba.size() > i * 4 + 1
+                               ? payload.paletteRgba.at(i * 4 + 1) : 0.0f;
+    palette.colors[i][2] = payload.paletteRgba.size() > i * 4 + 2
+                               ? payload.paletteRgba.at(i * 4 + 2) : 0.0f;
+    palette.colors[i][3] = 0.0f;
+  }
+  palette.count = float(count);
+  m_texturePaletteBlock = palette;
 }

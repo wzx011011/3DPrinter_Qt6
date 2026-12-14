@@ -753,6 +753,7 @@ private:
   quint64 m_syncedSceneTransformRevision = 0;
   quint64 m_parsedSceneContentKey = 0;
   int m_parsedPlateContext = -1;
+  int m_parsedPlateCount = -1;
   QList<int> m_parsedActiveSources;
   quint64 m_uploadedSceneContentKey = 0;
   int m_uploadedPlateContext = -1;
@@ -836,6 +837,14 @@ private:
   std::unique_ptr<QRhiTexture> m_textureDispHeightTexture;
   std::unique_ptr<QRhiSampler> m_textureDispHeightSampler;
   bool m_textureDispHeightTextureReady = false;
+  // Colour mapping (upstream palette_count > 0): a 64-entry palette UBO and
+  // an RGB888 texture carrying the source colour for the shaded preview.
+  std::unique_ptr<QRhiBuffer> m_textureDispPaletteBuffer;
+  quint32 m_textureDispPaletteBufferBytes = 0;
+  std::unique_ptr<QRhiTexture> m_textureDispColorTexture;
+  std::unique_ptr<QRhiSampler> m_textureDispColorSampler;
+  QSize m_textureDispColorSize;
+  bool m_textureDispColorReady = false;
   bool m_bedTypeActive = false;
   bool m_bedCaliActive = false;
   QString m_bedTypeImagesDir;

@@ -86,6 +86,15 @@ struct TexturePreviewRenderData
   int heightWidth = 0;
   int heightHeight = 0;
 
+  // RGB888 colour source (same grid as heightPixels, empty for grayscale
+  // sources). The shaded pass quantizes it into the active filament palette
+  // so the preview shows the colours the bake will print.
+  QByteArray colorPixels;
+  // Palette colours (linear RGB + alpha), at most 64 entries; count>0 enables
+  // the shader's palette lookup (upstream palette_count > 0).
+  QVector<float> paletteRgba;
+  int paletteCount = 0;
+
   // The wrapping projections' patch frame (texture_displacement_patch_frame
   // over the painted patch), already carried into the GL world frame the
   // shader projects in (see the service's buildPreviewPayload).

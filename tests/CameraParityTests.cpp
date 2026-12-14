@@ -71,6 +71,7 @@ private slots:
   void orbitAroundClampsElevationInDegreesAndNeverFlipsUpsideDown();
   void recoverFromFreeCameraRestoresUpsideDownCamera();
   void tightFrustumNearFarAdaptsToZoomAndSceneExtent();
+  void multiPlateSceneExtentKeepsFarCornersInsideNearFar();
 };
 
 void CameraParityTests::defaultOrientationMatchesLegacyAnalytic()
@@ -731,6 +732,67 @@ void CameraParityTests::tightFrustumNearFarAdaptsToZoomAndSceneExtent()
   cam.computeNearFar(orthoNear, orthoFar);
   QVERIFY(std::isfinite(orthoNear) && std::isfinite(orthoFar));
   QVERIFY(orthoNear < orthoFar);
+}
+
+void CameraParityTests::multiPlateSceneExtentKeepsFarCornersInsideNearFar()
+{
+  // Mirror RhiViewport::updateSceneExtent for a 3-plate 220mm grid:
+  // cols=2, rows=2, stride = width * 1.2 => 484 x 484 footprint, and the
+  // scene Z runs [-(originY + gridDepth), -originY].
+  CameraController cam;
+  cam.setSceneExtent(484.0f, 484.0f, 120.0f, -484.0f);
+  cam.fitView(242.0f, 0.0f, -242.0f, 0.5f * std::sqrt(484.0f * 484.0f * 2.0f));
+
+  float nearZ = 0.0f;
+  float farZ = 0.0f;
+  cam.computeNearFar(nearZ, farZ);
+  QVERIFY2(nearZ > 0.5f, "multi-plate near plane must stay positive and tight");
+  QVERIFY2(farZ > cam.distance() + 200.0f,
+           "multi-plate far plane must reach the back-row plates");
+  QVERIFY2(farZ / nearZ < 1000.0f, "multi-plate depth ratio must stay bounded");
+
+  // Every corner of the 3-plate scene box must project strictly inside the
+  // computed frustum across orbit/pan angles (the clipped-plate live-test bug).
+  const float xs[2] = {0.0f, 484.0f};
+  const float ys[2] = {0.0f, 120.0f};
+  const float zs[2] = {-484.0f, 0.0f};
+  const float azimuths[] = {0.0f, 45.0f, 135.0f, 225.0f, 315.0f};
+  const float elevations[] = {5.0f, 35.0f, 70.0f};
+  for (float az : azimuths) {
+    for (float el : elevations) {
+      cam.setOrientation(az, el);
+      cam.computeNearFar(nearZ, farZ);
+      const QVector3D e = cam.eye();
+      const QVector3D f = cam.forwardVector();
+      for (float x : xs) {
+        for (float y : ys) {
+          for (float z : zs) {
+            const float proj = QVector3D::dotProduct(QVector3D(x, y, z) - e, f);
+            QVERIFY2(proj >= nearZ - 0.01f,
+                     qPrintable(QStringLiteral("scene corner projected %1 < near %2")
+                                    .arg(proj).arg(nearZ)));
+            QVERIFY2(proj <= farZ + 0.01f,
+                     qPrintable(QStringLiteral("scene corner projected %1 > far %2")
+                                    .arg(proj).arg(farZ)));
+          }
+        }
+      }
+    }
+  }
+
+  // Panning far beyond the grid must clamp back into the 3-plate box, not the
+  // old single-bed box (that snap-back was the other half of the clip bug).
+  const QVector3D clamped = cam.clampTarget(QVector3D(1.0e5f, 0.0f, -1.0e5f));
+  QVERIFY(clamped.x() <= 484.0f * 2.0f);
+  QVERIFY(clamped.z() <= 100.0f + 484.0f * 2.0f);
+  QVERIFY(clamped.z() >= -484.0f * 3.0f);
+
+  // A centred round bed reports its X footprint from -r, not from 0.
+  CameraController round;
+  round.setSceneExtent(220.0f, 220.0f, 100.0f, -220.0f, -110.0f);
+  const QVector3D roundClamped = round.clampTarget(QVector3D(-1.0e5f, 0.0f, 0.0f));
+  QVERIFY2(roundClamped.x() >= -110.0f - 330.0f - 0.01f,
+           "centred round bed scene box must start at -radius");
 }
 
 QTEST_MAIN(CameraParityTests)

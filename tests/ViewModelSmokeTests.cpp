@@ -326,6 +326,7 @@ private slots:
   // mm<->inch display conversion math is exact.
   void preferencesStartupPageAndInchesConversion();
   void preferencesApplyCancelTransactionsAndRuntimeRestore();
+  void aiEnabledActivatesControlWithoutApiKey();
   void settingsResetPreservesUnownedKeysAndResetsAllProperties();
   // Phase 241 (PAGE-04): the backup primitive writes a real .3mf snapshot
   // without hijacking the current project path.
@@ -804,6 +805,10 @@ private slots:
   // apply_projection_frame window-uv derivation) and the UV chart summary on
   // an LSCM-projected layer.
   void textureDisplacementPreviewModeMatrixAndUvChart();
+  // Colour channel (B5-B closeout): a colour image layer with color_enabled
+  // bakes per-triangle filament assignments into mmu_segmentation_facets; the
+  // single ObjectSnapshotCommand undo restores the original MMU + mesh.
+  void textureDisplacementColorChannelBakeMmuAndUndo();
 
   // Phase 237 (VIEW-04): unit-inference detection on synthetic meshes with
   // known dims + the zero-volume removal + conversion application.
@@ -943,6 +948,7 @@ private slots:
   void brimEarsHoverPreviewLifecycle();
   void presetRenamedFromAliasResolution();
   void gcode3mfAllPlatesArchiveAndFailureSemantics();
+  void gcode3mfExportRunsPostProcessBeforePacking();
   void sliceDataCacheExportLoadMultiPlate();
   void project3mfCopyExportPreservesIdentity();
   void multiFileImportGroupingModes();
@@ -6100,6 +6106,34 @@ void ViewModelSmokeTests::preferencesApplyCancelTransactionsAndRuntimeRestore()
   QCOMPARE(committed.deviceBackend(), QStringLiteral("moonraker"));
   QCOMPARE(committed.cloudBackend(), QStringLiteral("creality"));
   QVERIFY(!committed.backendRestartRequired());
+}
+
+void ViewModelSmokeTests::aiEnabledActivatesControlWithoutApiKey()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("AiVisibilityIsolation"));
+  ScopedSettingsSnapshot snapshot({QStringLiteral("aiEnabled"), QStringLiteral("aiApiKey"),
+                                    QStringLiteral("aiBaseUrl")});
+  snapshot.clear();
+
+  BackendContext backend;
+  auto *settings = qobject_cast<SettingsViewModel *>(backend.settingsViewModel());
+  QVERIFY(settings != nullptr);
+  QSignalSpy stateSpy(&backend, &BackendContext::stateChanged);
+  QVERIFY(stateSpy.isValid());
+
+  QVERIFY(!backend.aiControlActive());
+  settings->setAiEnabled(true);
+  QCOMPARE(settings->aiApiKey(), QString());
+  // The sidebar/topbar entry must appear immediately even without a key;
+  // only the remote runtime must remain stopped.
+  QVERIFY2(backend.aiControlActive(),
+           "aiEnabled must activate aiControlActive with an empty API key");
+  QVERIFY(stateSpy.count() >= 1);
+
+  // Disabling hides the entry again.
+  settings->setAiEnabled(false);
+  QVERIFY(!backend.aiControlActive());
 }
 
 void ViewModelSmokeTests::settingsResetPreservesUnownedKeysAndResetsAllProperties()
@@ -26180,6 +26214,175 @@ void ViewModelSmokeTests::textureDisplacementPreviewModeMatrixAndUvChart()
   QVERIFY2(outlineTotal >= 6, "each island decimates to a non-trivial outline");
   // Out-of-range layer fails gracefully.
   QVERIFY(editor.textureUvChart(7).isEmpty());
+#endif
+}
+
+void ViewModelSmokeTests::textureDisplacementColorChannelBakeMmuAndUndo()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("colour-channel bake requires libslic3r (TextureColorRequest)");
+#else
+  ProjectService project;
+  SliceService slice(&project);
+  UndoRedoManager undoManager;
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0); // 20 mm cube
+
+  OWzx::TextureDisplacementService svc(&project);
+  svc.setUndoRedoManager(&undoManager);
+
+  // A genuine colour PNG (red) as the height source; height = its luminance.
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString imagePath = dir.filePath(QStringLiteral("color_height.png"));
+  QImage img(32, 32, QImage::Format_RGB888);
+  img.fill(QColor(QStringLiteral("#d04040")));
+  QVERIFY(img.save(imagePath, "PNG"));
+  const int layer = svc.addColorTextureLayerFromFile(0, 0, imagePath);
+  QVERIFY2(layer >= 0, qPrintable(svc.lastError()));
+  QVERIFY(svc.updateTextureLayerParam(0, 0, layer,
+                                      QStringLiteral("color_enabled"), true));
+  QVERIFY(svc.updateTextureLayerParam(0, 0, layer,
+                                      QStringLiteral("depth_mm"), 0.8));
+
+  // Deterministic two-filament palette: red -> filament 0, blue -> filament 1.
+  // This is the GUI-owned quantizer upstream hands to TextureColorRequest.
+  svc.setColorSettingsProvider([](const Slic3r::ModelVolume &) {
+    Slic3r::TextureColorSettings cs;
+    Slic3r::PrintableColor red;
+    red.rgb = Slic3r::Vec3f(0.815f, 0.251f, 0.251f);
+    red.a = red.b = 0;
+    Slic3r::PrintableColor blue;
+    blue.rgb = Slic3r::Vec3f(0.15f, 0.25f, 0.85f);
+    blue.a = blue.b = 1;
+    cs.palette = {red, blue};
+    cs.palette_pure = cs.palette;
+    return cs;
+  });
+
+  // Paint the whole cube so every triangle participates in colour mapping.
+  {
+    auto mesh = project.volumeMeshTriangleMesh(0, 0);
+    QVERIFY(mesh != nullptr);
+    Slic3r::TriangleSelector selector(*mesh);
+    for (size_t f = 0; f < mesh->its.indices.size(); ++f)
+      selector.set_facet(int(f), Slic3r::EnforcerBlockerType::ENFORCER);
+    QVERIFY(project.writePaintToModelVolume(0, 0,
+                                            PaintKind::TextureDisplacement, selector, layer));
+  }
+
+  const QByteArray mmuBefore =
+      project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu), 0);
+  const auto meshBefore = project.volumeMeshIts(0, 0);
+  QVERIFY(meshBefore != nullptr);
+
+  QSignalSpy bakeSpy(&svc, &OWzx::TextureDisplacementService::bakeFinished);
+  QVERIFY(svc.requestBake(0, 0));
+  QTRY_VERIFY_WITH_TIMEOUT(bakeSpy.count() > 0, 180000);
+  const QList<QVariant> args = bakeSpy.takeFirst();
+  QVERIFY2(args.at(2).toBool(),
+           qPrintable(QStringLiteral("colour bake failed: %1").arg(args.at(3).toString())));
+
+  // The bake wrote per-triangle filament assignments into the SAME annotation
+  // the MMU paint gizmo uses (upstream mmu_segmentation_facets merge).
+  QVERIFY2(project.hasPaintOnModelVolume(0, 0, PaintKind::Mmu),
+           "colour bake must populate mmu_segmentation_facets");
+  const QByteArray mmuAfter =
+      project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu), 0);
+  QVERIFY2(mmuAfter != mmuBefore, "baked filament colours must change the MMU snapshot");
+
+  // A single undoable ObjectSnapshotCommand carries mesh + colour together.
+  undoManager.undo();
+  QVERIFY2(!project.hasPaintOnModelVolume(0, 0, PaintKind::Mmu),
+           "undo must restore the original (empty) MMU annotation");
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu), 0), mmuBefore);
+  const auto undone = project.volumeMeshIts(0, 0);
+  QVERIFY(undone != nullptr);
+  QCOMPARE(undone->vertices.size(), meshBefore->vertices.size());
+#endif
+}
+
+void ViewModelSmokeTests::gcode3mfExportRunsPostProcessBeforePacking()
+{
+#ifdef HAS_LIBSLIC3R
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("Gcode3mfPostProcess"));
+  ProjectService project;
+  SliceService slice(&project);
+  QVERIFY(project.loadFile(kStlPath));
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+#ifdef Q_OS_WIN
+  const QString script = dir.filePath(QStringLiteral("pp.cmd"));
+  {
+    QFile f(script);
+    QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    f.write("@echo off\r\necho ; PP3MF_MARKER>> \"%~1\"\r\n");
+  }
+  const QString scriptCmd = QStringLiteral("\"%1\"").arg(QDir::toNativeSeparators(script));
+#else
+  const QString script = dir.filePath(QStringLiteral("pp.sh"));
+  {
+    QFile f(script);
+    QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    f.write("#!/bin/sh\nprintf '; PP3MF_MARKER\\n' >> \"$1\"\n");
+    QFile::setPermissions(script, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                  | QFileDevice::ExeOwner | QFileDevice::ReadGroup
+                                  | QFileDevice::ExeGroup | QFileDevice::ReadOther
+                                  | QFileDevice::ExeOther);
+  }
+  const QString scriptCmd = script;
+#endif
+
+  QHash<QString, QVariant> cfg;
+  cfg.insert(QStringLiteral("printable_height"), 250.0);
+  cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+  cfg.insert(QStringLiteral("post_process"), QStringList{scriptCmd});
+  slice.setMergedPresetConfig(cfg);
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0),
+                     QPointF(220, 220), QPointF(0, 220)});
+  QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+  QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+  slice.startSlice(QStringLiteral("pp3mf"));
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 180000);
+  QVERIFY2(failedSpy.count() == 0, "slice with post_process must succeed");
+
+  const QString gcodePath = slice.plateOutputPath(0);
+  QVERIFY(QFileInfo::exists(gcodePath));
+  const auto infos = slice.plateSliceInfos();
+  QVERIFY(infos.contains(0));
+  QVERIFY2(!infos.value(0).postProcessScripts.isEmpty(),
+           "slice artifacts must carry the configured post_process script");
+
+  const QString dest = dir.filePath(QStringLiteral("post.gcode.3mf"));
+  QVERIFY(project.exportGcode3mf(0, dest, gcodePath, infos));
+  QVERIFY(QFileInfo::exists(dest));
+
+  mz_zip_archive archive;
+  mz_zip_zero_struct(&archive);
+  QVERIFY(Slic3r::open_zip_reader(&archive, QDir::toNativeSeparators(dest).toStdString()));
+  const int idx = mz_zip_reader_locate_file(&archive, "Metadata/plate_1.gcode", nullptr, 0);
+  QVERIFY(idx >= 0);
+  mz_zip_archive_file_stat stat;
+  QVERIFY(mz_zip_reader_file_stat(&archive, static_cast<mz_uint>(idx), &stat));
+  QByteArray packed(static_cast<int>(stat.m_uncomp_size), Qt::Uninitialized);
+  QVERIFY(mz_zip_reader_extract_to_mem(&archive, static_cast<mz_uint>(idx),
+                                       packed.data(), packed.size(), 0));
+  QVERIFY2(packed.contains("PP3MF_MARKER"),
+           "the post_process script must have modified the packed plate_1.gcode");
+  const int md5Idx = mz_zip_reader_locate_file(&archive, "Metadata/plate_1.gcode.md5", nullptr, 0);
+  QVERIFY(md5Idx >= 0);
+  mz_zip_archive_file_stat md5Stat;
+  QVERIFY(mz_zip_reader_file_stat(&archive, static_cast<mz_uint>(md5Idx), &md5Stat));
+  QByteArray md5(static_cast<int>(md5Stat.m_uncomp_size), Qt::Uninitialized);
+  QVERIFY(mz_zip_reader_extract_to_mem(&archive, static_cast<mz_uint>(md5Idx),
+                                       md5.data(), md5.size(), 0));
+  const QString expectedMd5 = QString::fromLatin1(
+      QCryptographicHash::hash(packed, QCryptographicHash::Md5).toHex().toUpper());
+  QCOMPARE(QString::fromUtf8(md5), expectedMd5);
+  Slic3r::close_zip_reader(&archive);
 #endif
 }
 

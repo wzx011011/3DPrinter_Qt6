@@ -471,6 +471,15 @@ Item {
                                 root.editorVm.updateTextureLayerParam(
                                     root.activeLayerIndex(), "invert", checked)
                         }
+
+                        ParamLabel { text: qsTr("颜色映射") }
+                        CxCheckBox {
+                            objectName: "texDispColorEnabled"
+                            checked: root.activeLayer ? Boolean(root.activeLayer.colorEnabled) : false
+                            onToggled: if (root.editorVm && root.activeLayer)
+                                root.editorVm.updateTextureLayerParam(
+                                    root.activeLayerIndex(), "color_enabled", checked)
+                        }
                     }
                 }
 

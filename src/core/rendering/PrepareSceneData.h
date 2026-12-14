@@ -624,6 +624,15 @@ public:
   {
     return m_texturePreviewUniformBlock;
   }
+  // 64 palette entries as vec4 (sRGB RGB + count-in-w style padding), std140.
+  // count <= 0 disables the shader lookup (the neutral-albedo path).
+  struct TexturePaletteBlock
+  {
+    float colors[64][4] = {};
+    float count = 0.0f;
+    float pad[3] = {0, 0, 0};
+  };
+  const TexturePaletteBlock &texturePaletteBlock() const { return m_texturePaletteBlock; }
   quint64 texturePreviewRevision() const { return m_texturePreviewRevision; }
   int texturePreviewMode() const { return m_texturePreviewMode; }
   // The resolved preview target (which bus sample to pull / payload bound).
@@ -965,6 +974,7 @@ private:
   int m_texturePreviewVolume = -1;
   QVector<float> m_texturePreviewVertices;
   TexturePreviewUniformBlock m_texturePreviewUniformBlock;
+  TexturePaletteBlock m_texturePaletteBlock;
   quint64 m_texturePreviewExtractedRevision = 0;
   QList<ModelVertex> m_collisionVolumeEdges;
   // PICK-BVH: lazily built ray over the model batches; dropped whenever the

@@ -407,6 +407,12 @@ void PrepareSceneData::setPlateContext(int currentPlateIndex,
   if (plateCountChanged)
     recomputeOutsideState();
   markDirty(DirtyPlate | DirtyBed | DirtyGpu);
+  if (plateCountChanged) {
+    // The bed texture quads (6 verts per plate) and the baked bed model are
+    // both plate-count dependent: without these channels new plates get no
+    // fill/grid texture, and uploadBedModelMesh bakes only the old count.
+    markDirty(DirtyBedTexture | DirtyBedModel);
+  }
 }
 
 void PrepareSceneData::setMeshGeneration(qint64 generation)

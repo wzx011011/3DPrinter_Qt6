@@ -35,10 +35,10 @@ CameraController::CameraController()
 }
 
 void CameraController::setSceneExtent(float width, float depth, float height,
-                                      float minZ)
+                                       float minZ, float minX)
 {
-  m_sceneMinX = 0.0f;
-  m_sceneMaxX = width;
+  m_sceneMinX = minX;
+  m_sceneMaxX = minX + width;
   m_sceneMinY = 0.0f;
   m_sceneMaxY = std::max(100.0f, height);
   // AXES-ROT: the bed occupies scene Z in [minZ, minZ + depth] — minZ is

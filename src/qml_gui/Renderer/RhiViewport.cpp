@@ -619,6 +619,10 @@ void RhiViewport::setPlateCount(int value)
   m_plateCount = value;
   ++m_sceneGeneration;
   ++m_modelGeneration;
+  // MP-CLIP: the camera scene box (near/far + target clamp + zoom bounds)
+  // must span the whole plate grid before any re-fit runs, otherwise newly
+  // added plates stay outside the frustum and panning toward them snaps back.
+  updateSceneExtent();
   update();
   // PLATEICONS-GL: the icon batch re-anchors with the bed layout/count.
   rebuildPlateIcons();

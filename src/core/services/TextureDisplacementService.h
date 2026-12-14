@@ -69,6 +69,18 @@ public:
   /// The undo/redo sink for layer-stack edits and bake commits. Injected by
   /// EditorViewModel (which owns the manager wiring) before the first edit.
   void setUndoRedoManager(UndoRedoManager *manager) { m_undoManager = manager; }
+  /// Optional palette provider (GUI-thread): maps the active filament colours
+  /// to a TextureColorSettings for a bake. When unset the service builds one
+  /// from ProjectService::plateFilamentColours() itself.
+  using ColorSettingsProvider =
+      std::function<Slic3r::TextureColorSettings(const Slic3r::ModelVolume &)>;
+  void setColorSettingsProvider(ColorSettingsProvider provider)
+  {
+    m_colorSettingsProvider = std::move(provider);
+  }
+  /// Build the default Lab palette quantizer from the project's filament
+  /// colours. Public so the editor/tests can inspect what a bake will use.
+  Slic3r::TextureColorSettings buildColorSettings(const Slic3r::ModelVolume &mv) const;
   /// PaintEngine cache re-sync hook, injected by EditorViewModel (bound to
   /// resyncPaintSelector). (obj, vol, kind, slot); slot -1 re-syncs every
   /// texture slot of that volume (used after a stack reorder/remove moves
@@ -91,6 +103,11 @@ public:
   /// texture() understands (upstream converts in the GUI layer for the same
   /// reason). Returns the new stack index, -1 on failure (lastError()).
   int addTextureLayerFromFile(int objectIndex, int volumeIndex, const QString &imagePath);
+  /// Import a colour image preserving its RGB bytes as a colour PNG so the
+  /// heightmap and the per-triangle filament colour come from the SAME source
+  /// (upstream DecodedHeightTexture::has_color()). The height is its luminance.
+  int addColorTextureLayerFromFile(int objectIndex, int volumeIndex,
+                                   const QString &imagePath);
   /// Programmatic grayscale layer (tests / built-in procedural textures):
   /// `gray` holds width*height 8-bit luminance bytes, encoded to the same
   /// grayscale PNG form as addTextureLayerFromFile. Returns the new stack index.
@@ -268,6 +285,11 @@ private:
     std::vector<Slic3r::Vec2f> model_uv;
     Slic3r::Vec3d texture_anchor = Slic3r::Vec3d::Zero();
     float resting_drop = 0.f;
+    // GUI-owned perceptual palette for per-triangle filament colour; empty
+    // when no layer opts into colour mapping.
+    Slic3r::TextureColorSettings colorSettings;
+    Slic3r::ColorQuantizeFn colorQuantize;
+    Slic3r::ColorQuantizeFn colorQuantizePure;
   };
 
   // ── internals ───────────────────────────────────────────────────────────
@@ -302,6 +324,8 @@ private:
   /// Encode 8-bit gray bytes -> grayscale PNG (the GUI-side conversion the
   /// upstream TextureLibrary does with wx; QImage is the Qt equivalent).
   static QByteArray grayToPng(int width, int height, const QByteArray &gray);
+  /// Encode a QImage as a colour PNG (RGB888) preserving colour for mapping.
+  static QByteArray imageToPng(const QImage &image);
   /// Common tail of the two add paths: slot search + layer push + undo +
   /// notify. Returns the stack index or -1.
   int pushNewLayer(int objectIndex, int volumeIndex, Slic3r::TextureDisplacementLayer &&layer,
@@ -309,12 +333,16 @@ private:
   /// Main-thread snapshot of the volume for a worker run (mirrors
   /// texture_displacement_bake_volume / the preview job's input gather).
   void snapshotFromVolume(Slic3r::ModelVolume &mv, VolumeBakeInput &input, bool isPreview) const;
+  void buildColorQuantizers(const Slic3r::TextureColorSettings &settings,
+                            VolumeBakeInput &input) const;
   void runJob(VolumeBakeInput input, bool isPreview, int previewSlot);
   void finishJob(int generation, const VolumeBakeInput &input,
                  std::shared_ptr<indexed_triangle_set> result,
                  bool canceled, bool isPreview, int previewSlot,
-                 const QString &workerError);
-  void commitBake(const VolumeBakeInput &input, indexed_triangle_set &&result);
+                 const QString &workerError,
+                 const std::vector<uint8_t> &triangleColor = {});
+  void commitBake(const VolumeBakeInput &input, indexed_triangle_set &&result,
+                  const std::vector<uint8_t> &triangleColor = {});
   /// Build the B5-B render payload (GUI thread, right after the preview
   /// result lands): paint flags transferred onto the displaced topology,
   /// per-corner UVs when the topology matches the base mesh, the decoded
@@ -326,6 +354,7 @@ private:
   void reportProgress(int percent, int generation = -1);
 
   ProjectService *m_project = nullptr;
+  ColorSettingsProvider m_colorSettingsProvider;
   /// PaintEngine cache re-sync hook (EditorViewModel::resyncPaintSelector),
   /// invoked by applyTextureStackState and the mask clear.
   std::function<void(int, int, int, int)> m_paintResync;

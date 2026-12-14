@@ -21,8 +21,9 @@
 //     half of what upstream sweeps, and the pattern still slides correctly
 //     under camera orbit).
 //   - the printable-palette colour machinery (64-entry Lab palette +
-//     colour texture) is B5-B-scoped out: the albedo is the neutral volume
-//     colour, exactly upstream's palette_count == 0 branch.
+//     colour texture) is ported: palette_count > 0 quantizes the source
+//     colour into the active filament palette; count == 0 keeps the neutral
+//     volume albedo exactly as upstream.
 
 #define INTENSITY_CORRECTION 0.6
 #define PARALLAX_STEPS 24
@@ -60,6 +61,46 @@ layout(std140, binding = 1) uniform PreviewBlock
 };
 
 layout(binding = 2) uniform sampler2D heightTex;
+
+// Colour mapping: upstream texture_displacement_shaded.fs's palette_count > 0
+// path. binding 3 = 64 vec4 palette entries + count; binding 4 = RGB source.
+layout(std140, binding = 3) uniform PaletteBlock
+{
+  vec4 palette[64];
+  float palette_count;
+  vec3 palette_pad;
+};
+
+layout(binding = 4) uniform sampler2D colorTex;
+
+vec3 srgbToLab(vec3 c)
+{
+  vec3 lo = c / 12.92;
+  vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
+  vec3 lin = mix(lo, hi, step(vec3(0.04045), c));
+  vec3 xyz = mat3(0.4124564, 0.3575761, 0.1804375,
+                  0.2126729, 0.7151522, 0.0721750,
+                  0.0193339, 0.1191920, 0.9503041) * lin;
+  xyz /= vec3(0.95047, 1.0, 1.08883);
+  vec3 f = mix(xyz * (24389.0 / 27.0) / 116.0 + 16.0 / 116.0,
+               pow(max(xyz, vec3(1e-8)), vec3(1.0 / 3.0)),
+               step(vec3(216.0 / 24389.0), xyz));
+  return vec3(116.0 * f.y - 16.0, 500.0 * (f.x - f.y), 200.0 * (f.y - f.z));
+}
+
+int nearestPaletteEntry(vec3 rgb)
+{
+  vec3 labSample = srgbToLab(rgb);
+  int best = 0;
+  float bestDist = 1e20;
+  int count = int(palette_count);
+  for (int i = 0; i < count; ++i) {
+    vec3 d = labSample - srgbToLab(palette[i].rgb);
+    float dist = dot(d, d);
+    if (dist < bestDist) { bestDist = dist; best = i; }
+  }
+  return best;
+}
 
 layout(location = 0) in vec3 vWorldPos;
 layout(location = 1) in vec3 vEyePos;
@@ -246,8 +287,13 @@ void main()
   NdotL = max(dot(eyeNormal, LIGHT_FRONT_DIR), 0.0);
   intensity.x += NdotL * LIGHT_FRONT_DIFFUSE;
 
-  // Albedo is the neutral volume colour (upstream's palette_count == 0
-  // branch; the printable-palette machinery is B5-B-scoped out).
+  // Upstream palette_count > 0: quantize the source image colour into the
+  // active filament palette so the preview shows what the bake will print.
   vec3 albedo = NEUTRAL_ALBEDO;
+  if (palette_count > 0.0 && vWeight > 0.0) {
+    vec3 src = texture(colorTex, uv).rgb;
+    if (dot(src, src) > 1e-6)
+      albedo = palette[nearestPaletteEntry(src)].rgb;
+  }
   fragColor = vec4(vec3(intensity.y) + albedo * intensity.x, 1.0);
 }

@@ -986,7 +986,13 @@ void RhiViewport::updateSceneExtent()
   // AXES-ROT: plate 0 occupies scene Z in [-(originY+depth), -originY], and
   // extra grid rows step toward -Z via negative strideY offsets, so the full
   // multi-plate footprint spans [-(originY+gridDepth), -originY].
-  m_camera.setSceneExtent(gridWidth, gridDepth, height, -(m_bedOriginY + gridDepth));
+  // Centred/circular beds are stored with origin X at their centre, so the
+  // footprint actually starts half a diameter to the left; rectangular beds
+  // start at their origin X. Pass the real world min X so clampTarget and
+  // computeNearFar cover the whole grid instead of assuming x = 0.
+  const float minX = roundBed ? -width * 0.5f : m_bedOriginX;
+  m_camera.setSceneExtent(gridWidth, gridDepth, height,
+                          -(m_bedOriginY + gridDepth), minX);
   m_cameraDirty = true;
 }
 

@@ -256,6 +256,16 @@
 <context>
     <name>BBLTopbar</name>
     <message>
+        <location filename="../src/qml_gui/BBLTopbar.qml"/>
+        <source>打开 / 关闭 AI 助手</source>
+        <translation>Show / hide AI Assistant</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/BBLTopbar.qml"/>
+        <source>AI</source>
+        <translation>AI</translation>
+    </message>
+    <message>
         <location filename="../src/qml_gui/BBLTopbar.qml" line="83"/>
         <location filename="../src/qml_gui/BBLTopbar.qml" line="165"/>
         <source>文件</source>
@@ -9029,6 +9039,11 @@ Continue?</translation>
 </context>
  <context>
     <name>PrepareTextureDisplacementPanel</name>
+    <message>
+        <location filename="../src/qml_gui/panels/prepare/PrepareTextureDisplacementPanel.qml"/>
+        <source>颜色映射</source>
+        <translation>Color Mapping</translation>
+    </message>
         <message>
             <source>纹理置换</source>
             <translation>Texture displacement</translation>
@@ -9306,6 +9321,16 @@ Continue?</translation>
  </context>
  <context>
     <name>TextureDisplacementService</name>
+    <message>
+        <location filename="../src/core/services/TextureDisplacementService.cpp"/>
+        <source>添加彩色纹理置换层</source>
+        <translation>Add color texture displacement layer</translation>
+    </message>
+    <message>
+        <location filename="../src/core/services/TextureDisplacementService.cpp"/>
+        <source>图像转换为彩色 PNG 失败</source>
+        <translation>Failed to convert the image to a color PNG</translation>
+    </message>
         <message>
             <source>就绪</source>
             <translation>Ready</translation>
@@ -9554,6 +9579,29 @@ Continue?</translation>
     <message>
         <source>Variable layer height</source>
         <translation>Variable layer height</translation>
+    </message>
+</context>
+<context>
+    <name>ChatSidebar</name>
+    <message>
+        <location filename="../src/qml_gui/panels/ChatSidebar.qml"/>
+        <source>打开 AI 助手设置</source>
+        <translation>Open AI Assistant Settings</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/panels/ChatSidebar.qml"/>
+        <source>填写 API Key 或使用本地服务地址后即可与 AI 助手对话。</source>
+        <translation>Enter an API Key or use a local endpoint to chat with the AI Assistant.</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/panels/ChatSidebar.qml"/>
+        <source>尚未配置 API Key，请前往偏好设置配置</source>
+        <translation>No API Key configured yet. Please set it in Preferences.</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/panels/ChatSidebar.qml"/>
+        <source>AI 助手已启用，正在准备本地服务。</source>
+        <translation>AI Assistant is enabled. Preparing the local service.</translation>
     </message>
 </context>
 </TS>

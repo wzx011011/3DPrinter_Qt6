@@ -1108,17 +1108,26 @@ bool BackendContext::webEngineEnabled() const
 
 void BackendContext::applyAiSettings()
 {
-  const bool enabled = settingsViewModel_->aiEnabled()
-      && !settingsViewModel_->aiApiKey().trimmed().isEmpty();
+  const bool aiEnabled = settingsViewModel_->aiEnabled();
+  const QString apiKey = settingsViewModel_->aiApiKey().trimmed();
+  const QString baseUrl = settingsViewModel_->aiBaseUrl().trimmed();
+  // A keyless local endpoint (e.g. a local Ollama / LM Studio server) needs
+  // no API key; remote endpoints do. Visibility is decoupled from this gate
+  // so turning on "启用 AI 助手" always shows the entry + sidebar immediately.
+  const bool localEndpoint = baseUrl.contains(QStringLiteral("://localhost"))
+      || baseUrl.contains(QStringLiteral("://127.0.0.1"))
+      || baseUrl.contains(QStringLiteral("://[::1]"));
+  const bool runtimeReady = aiEnabled && (!apiKey.isEmpty() || localEndpoint);
 
-  if (!enabled) {
+  if (aiControlActive_ != aiEnabled) {
+    aiControlActive_ = aiEnabled;
+    emit stateChanged();
+  }
+
+  if (!runtimeReady) {
     aiRuntime_->stop();
     aiMcp_->stop();
     aiViewModel_->setEnabled(false);
-    if (aiControlActive_) {
-      aiControlActive_ = false;
-      emit stateChanged();
-    }
     return;
   }
 
@@ -1141,10 +1150,6 @@ void BackendContext::applyAiSettings()
   }
 
   aiViewModel_->setEnabled(true);
-  if (!aiControlActive_) {
-    aiControlActive_ = true;
-    emit stateChanged();
-  }
 }
 
 bool BackendContext::switchPage(int position)

@@ -563,6 +563,7 @@ ApplicationWindow {
         sourceComponent: FileDialog {
         objectName: "openModelFileDialog"
         title: qsTr("打开模型文件")
+        fileMode: FileDialog.OpenFiles
         nameFilters: [
             qsTr("3MF 文件 (*.3mf)"),
             qsTr("STL 文件 (*.stl)"),
@@ -574,13 +575,20 @@ ApplicationWindow {
             qsTr("压缩包 (*.zip)"),
             qsTr("所有文件 (*)")
         ]
-        onAccepted: {
+        onAccepted: acceptPickedUrls((selectedFiles && selectedFiles.length > 0)
+                                     ? selectedFiles : [selectedFile])
+        function acceptPickedUrls(pickedUrls) {
             // AU-grouping: multi-selection routes through the ask_multi
-            // decision when applicable (upstream MultipleOther).
-            if (selectedFiles && selectedFiles.length > 1) {
+            // decision when applicable (upstream MultipleOther). Every picked
+            // url is decoded through Backend.urlToLocalPath (Qt 6 QML url
+            // values expose no toLocalFile()).
+            var picked = (pickedUrls && pickedUrls.length > 0) ? pickedUrls : []
+            if (picked.length === 0)
+                return
+            if (picked.length > 1) {
                 var allPaths = []
-                for (var i = 0; i < selectedFiles.length; ++i)
-                    allPaths.push(Backend.urlToLocalPath(selectedFiles[i]))
+                for (var i = 0; i < picked.length; ++i)
+                    allPaths.push(Backend.urlToLocalPath(picked[i]))
                 var hasSpecial = allPaths.some(function(p) {
                     var l = p.toLowerCase()
                     return l.endsWith(".zip") || l.endsWith(".gcode") || l.endsWith(".svg")
@@ -603,7 +611,7 @@ ApplicationWindow {
                     return
                 }
                 // fall through to single-file handling for the special pick
-                selectedFiles = [selectedFiles[0]]
+                picked = [picked[0]]
             }
             // Phase 236 (DLG-03): zip archives open the FileArchiveDialog tree
             // (upstream FileArchiveDialog) instead of a direct import.
@@ -613,7 +621,7 @@ ApplicationWindow {
             // other two branches did not and silently no-op'd). QML url
             // values expose no toLocalFile(): the one decoder is
             // BackendContext::urlToLocalPath.
-            var modelPath = Backend.urlToLocalPath(selectedFile)
+            var modelPath = Backend.urlToLocalPath(picked[0])
             if (modelPath.toLowerCase().substring(modelPath.length - 4) === ".zip") {
                 fileArchiveDialog.invoke("openFor", modelPath)
                 return
@@ -1542,6 +1550,7 @@ ApplicationWindow {
                 onEditDuplicatePlateRequested: if (Backend.editorViewModel) Backend.editorViewModel.clonePlate(Backend.editorViewModel.currentPlateIndex)
                 onCalibrationRequested: Backend.requestSelectTab(Backend.tpCalibration)
                 onPreferencesRequested: preferencesDialog.open()
+                onAiAssistantToggleRequested: root.aiChatOpen = !root.aiChatOpen
                 onAboutRequested: aboutDialog.open()
                 onShortcutOverviewRequested: shortcutDialog.open()
                 // Dead-control elimination: upstream Help menu entries
@@ -1889,7 +1898,14 @@ ApplicationWindow {
             z: 50
 
             source: Qt.resolvedUrl("panels/ChatSidebar.qml")
-            onLoaded: item.closed.connect(function () { root.aiChatOpen = false })
+            onLoaded: {
+                item.closed.connect(function () { root.aiChatOpen = false })
+                item.openAiPreferencesRequested.connect(function () {
+                    if (Backend && Backend.settingsViewModel)
+                        Backend.settingsViewModel.setPrefCategory(9)
+                    preferencesDialog.open()
+                })
+            }
         }
     }
 
@@ -1927,6 +1943,7 @@ ApplicationWindow {
     // P8.1 — First-run ConfigWizard
     CxDialogHost {
         id: configWizardDialog
+        objectName: "configWizardDialogHost"
         deferredGate: root.dialogsReady
         sourceComponent: ConfigWizardDialog {
         onWizardFinished: {

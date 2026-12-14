@@ -14,6 +14,7 @@
 #include "core/services/ProjectService.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/services/SliceArtifactExtractor.h"  // PlateSliceExportInfo fill
+#include "core/services/GCodePostProcessor.h"
 
 #include <QCoreApplication>
 #include <QFile>
@@ -42,6 +43,31 @@ using namespace OWzx::ProjectInternal;
 // it populates PlateData exactly like upstream PartPlateList::
 // store_to_3mf_structure (PartPlate.cpp:8466-8510) + Plater::export_3mf's
 // type/color fill (Plater.cpp:20640-20655) before store_bbs_3mf runs.
+static bool runPostProcessForGcode3mf(const QMap<int, QString> &gcodeByPlate,
+                                      const QSet<int> &exportedPlates,
+                                      const QMap<int, OWzx::PlateSliceExportInfo> &sliceInfoByPlate,
+                                      QString &error)
+{
+  for (int plateIdx : exportedPlates) {
+    const auto it = sliceInfoByPlate.constFind(plateIdx);
+    if (it == sliceInfoByPlate.constEnd() || !it->valid || it->postProcessScripts.isEmpty())
+      continue;
+    const QString src = gcodeByPlate.value(plateIdx);
+    const auto outcome = OWzx::GCodePostProcessor::runScripts(it->postProcessScripts,
+                                                              src,
+                                                              it->postProcessEnv,
+                                                              QStringLiteral("File"),
+                                                              QFileInfo(src).fileName());
+    if (!outcome.ok && outcome.ranScripts) {
+      error = outcome.error.isEmpty()
+                  ? QStringLiteral("Post-processing script failed for plate %1").arg(plateIdx + 1)
+                  : outcome.error;
+      return false;
+    }
+  }
+  return true;
+}
+
 bool ProjectService::prepareGcode3mfPayload(int plateIndex,
                             const QMap<int, QString> &gcodeByPlate, const QString &destPath,
                             const std::shared_ptr<std::atomic_bool> &cancel,
@@ -201,6 +227,12 @@ bool ProjectService::prepareGcode3mfPayload(int plateIndex,
   QString overlayPrinterModel;
   if (const Slic3r::ConfigOption *opt = out->overlayConfig.option("printer_model"))
     overlayPrinterModel = QString::fromStdString(opt->serialize());
+  // Run post_process scripts on each plate gcode BEFORE packing into the
+  // .gcode.3mf archive (upstream finalize_gcode runs before export/pack;
+  // store_bbs_3mf then reads the file and writes its md5).
+  if (!runPostProcessForGcode3mf(gcodeByPlate, exportedPlates, sliceInfoByPlate, error))
+    return false;
+
   for (Slic3r::PlateData *pd : out->plateData)
   {
     if (!pd || !exportedPlates.contains(pd->plate_index))

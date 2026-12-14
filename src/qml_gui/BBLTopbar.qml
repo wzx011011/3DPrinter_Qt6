@@ -669,6 +669,17 @@ Item {
                 }
             }
 
+            // AI 助手入口（启用后常驻；补右缘 22px 窄条难发现的问题）。
+            CxButton {
+                objectName: "topbarAiToggle"
+                visible: Backend && Backend.aiControlActive
+                cxStyle: CxButton.Style.Ghost
+                compact: true
+                text: qsTr("AI")
+                toolTipText: qsTr("打开 / 关闭 AI 助手")
+                onClicked: root.aiAssistantToggleRequested()
+            }
+
             // ── 窗口控制 (TOPBAR-06) ─────────────────────────────────────
             CxIconButton {
                 cxStyle: CxIconButton.Style.Chrome
@@ -1582,6 +1593,7 @@ Item {
 
     // 追加 BBLTopbar 缺失的信号（追加在末尾以保持代码可读）
     signal preferencesRequested()
+    signal aiAssistantToggleRequested()
     signal aboutRequested()
     signal shortcutOverviewRequested()
     signal dailyTipRequested()

@@ -37,6 +37,7 @@
 namespace OWzx {
 namespace {
 constexpr int kTextureDispPreviewBlockBytes = 96; // 6 x vec4, std140
+constexpr int kTextureDispPaletteBlockBytes = 64 * 16 + 16; // vec4[64] + count/pad
 constexpr int kTextureDispVertexStride = 6 * sizeof(float);
 } // namespace
 } // namespace OWzx
@@ -135,7 +136,58 @@ bool RhiViewportRenderer::prepareTextureDisplacementPass(QRhiResourceUpdateBatch
     updates->uploadTexture(m_textureDispHeightTexture.get(), image);
     m_textureDispHeightUpload = QByteArray(); // pixels live in the payload
     m_textureDispHeightTextureReady = true;
-  } else if (!shaded && m_textureDispHeightTextureReady) {
+  }
+
+  // ── Palette UBO + colour texture (shaded mode only, palette_count > 0). ──
+  const bool wantColor = shaded && payload && payload->paletteCount > 0
+      && !payload->colorPixels.isEmpty();
+  if (wantColor && !payload->paletteRgba.isEmpty()) {
+    if (!ensureBuffer(m_textureDispPaletteBuffer, OWzx::kTextureDispPaletteBlockBytes,
+                      m_textureDispPaletteBufferBytes, QRhiBuffer::UniformBuffer))
+      return false;
+    updates->uploadStaticBuffer(m_textureDispPaletteBuffer.get(), 0,
+                                OWzx::kTextureDispPaletteBlockBytes,
+                                &scene.texturePaletteBlock());
+    const QSize colorSize(payload->heightWidth, payload->heightHeight);
+    if (!m_textureDispColorTexture || m_textureDispColorSize != colorSize) {
+      m_textureDispColorTexture.reset(
+          rhi()->newTexture(QRhiTexture::RGBA8, colorSize, 1, QRhiTexture::Flags()));
+      if (!m_textureDispColorTexture->create())
+        return false;
+      m_textureDispColorSampler.reset(rhi()->newSampler(
+          QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
+          QRhiSampler::Repeat, QRhiSampler::Repeat));
+      if (!m_textureDispColorSampler->create())
+        return false;
+      m_textureDispColorSize = colorSize;
+      m_textureDispShadedSrb.reset();
+    }
+    QImage colorImage(colorSize, QImage::Format_RGBA8888);
+    const char *src = payload->colorPixels.constData();
+    for (int y = 0; y < colorSize.height(); ++y) {
+      unsigned char *dst = colorImage.scanLine(y);
+      for (int x = 0; x < colorSize.width(); ++x) {
+        const int si = (size_t(y) * size_t(colorSize.width()) + size_t(x)) * 3;
+        const int di = x * 4;
+        dst[di + 0] = quint8(src[si + 0]);
+        dst[di + 1] = quint8(src[si + 1]);
+        dst[di + 2] = quint8(src[si + 2]);
+        dst[di + 3] = 255;
+      }
+    }
+    updates->uploadTexture(m_textureDispColorTexture.get(), colorImage);
+    m_textureDispColorReady = true;
+  } else if (m_textureDispColorReady) {
+    m_textureDispColorTexture.reset();
+    m_textureDispColorSampler.reset();
+    m_textureDispPaletteBuffer.reset();
+    m_textureDispPaletteBufferBytes = 0;
+    m_textureDispColorSize = QSize();
+    m_textureDispColorReady = false;
+    m_textureDispShadedSrb.reset();
+  }
+
+  if (!shaded && m_textureDispHeightTextureReady) {
     // UVCheck needs no sampler; free it while that mode is active.
     m_textureDispHeightTexture.reset();
     m_textureDispHeightSampler.reset();
@@ -169,7 +221,18 @@ bool RhiViewportRenderer::prepareTextureDisplacementPass(QRhiResourceUpdateBatch
         const auto heightBinding = QRhiShaderResourceBinding::sampledTexture(
             2, QRhiShaderResourceBinding::FragmentStage,
             m_textureDispHeightTexture.get(), m_textureDispHeightSampler.get());
-        m_textureDispShadedSrb->setBindings({cameraBinding, previewBinding, heightBinding});
+        if (m_textureDispColorReady && m_textureDispColorTexture && m_textureDispPaletteBuffer) {
+          const auto paletteBinding = QRhiShaderResourceBinding::uniformBuffer(
+              3, QRhiShaderResourceBinding::FragmentStage,
+              m_textureDispPaletteBuffer.get());
+          const auto colorBinding = QRhiShaderResourceBinding::sampledTexture(
+              4, QRhiShaderResourceBinding::FragmentStage,
+              m_textureDispColorTexture.get(), m_textureDispColorSampler.get());
+          m_textureDispShadedSrb->setBindings(
+              {cameraBinding, previewBinding, heightBinding, paletteBinding, colorBinding});
+        } else {
+          m_textureDispShadedSrb->setBindings({cameraBinding, previewBinding, heightBinding});
+        }
       } else {
         m_textureDispShadedSrb->setBindings({cameraBinding, previewBinding});
       }
@@ -296,6 +359,12 @@ void RhiViewportRenderer::releaseTextureDisplacementResources()
   m_textureDispHeightTextureReady = false;
   m_textureDispHeightUpload.clear();
   m_textureDispHeightSize = QSize();
+  m_textureDispPaletteBuffer.reset();
+  m_textureDispPaletteBufferBytes = 0;
+  m_textureDispColorTexture.reset();
+  m_textureDispColorSampler.reset();
+  m_textureDispColorSize = QSize();
+  m_textureDispColorReady = false;
 }
 
 // ── The IRenderPass adapter (OWzx scope so the renderer's friend matches) ──

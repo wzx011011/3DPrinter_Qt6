@@ -337,6 +337,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
       paintSceneChanged || extruderColorsChanged
       || (incomingTopoRev != m_syncedSceneTopologyRevision)
       || (m_parsedPlateContext != viewport->m_currentPlateIndex)
+      || (m_parsedPlateCount != viewport->m_plateCount)
       || activeFilterChanged;
   if (needSceneRebuild) {
     m_instancedModelFrameDirty = true;
@@ -344,6 +345,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_syncedSceneTopologyRevision = incomingTopoRev;
     m_syncedSceneTransformRevision = incomingXformRev;
     m_parsedPlateContext = viewport->m_currentPlateIndex;
+    m_parsedPlateCount = viewport->m_plateCount;
     m_parsedActiveSources = activeObjectIndices;
     m_modelGeneration = viewport->m_modelGeneration;
     m_prepareScene.setPlateContext(viewport->m_currentPlateIndex,

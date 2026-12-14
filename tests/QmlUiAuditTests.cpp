@@ -1834,13 +1834,15 @@ void QmlUiAuditTests::importEntryPointsAdvertiseConsistentModelFormats()
   // QmlInteractiveUiTests (topbarImportDialogChain*, batchExportDialogs*).
   const QString mainQmlNormalized = normalizedSource(mainQml);
   QVERIFY2(mainQmlNormalized.contains(
-               QStringLiteral("var modelPath = Backend.urlToLocalPath(selectedFile)")),
+               QStringLiteral("var modelPath = Backend.urlToLocalPath(picked[0])")),
            "Topbar import dialog must decode the picked url through BackendContext::urlToLocalPath");
   QVERIFY2(mainQmlNormalized.contains(QStringLiteral("Backend.topbarImportModel(modelPath)")),
            "Topbar import dialog must route through BackendContext::topbarImportModel");
   QVERIFY2(mainQmlNormalized.contains(
-               QStringLiteral("allPaths.push(Backend.urlToLocalPath(selectedFiles[i]))")),
+               QStringLiteral("allPaths.push(Backend.urlToLocalPath(picked[i]))")),
            "Topbar multi-file import must decode every picked url");
+  QVERIFY2(mainQmlNormalized.contains(QStringLiteral("fileMode: FileDialog.OpenFiles")),
+           "Topbar import dialog must allow multi-file selection");
   QVERIFY2(mainQmlNormalized.contains(QStringLiteral(
                    "vm.exportAllObjects(Backend.urlToLocalPath(selectedFile), false, true)"))
                && mainQmlNormalized.contains(QStringLiteral(

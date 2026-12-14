@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace
@@ -115,6 +116,8 @@ private slots:
   void bedGeometryUsesDimensionsAndGridIntervals();
   // v5.16: upstream PartPlateList multi-plate grid + select/unselect colors.
   void bedGridRendersEveryPlateWithSelectionColors();
+  void plateCountChangeArmsBedTextureAndModelChannels();
+  void threePlateFillVerticesSpanAllPlateOffsets();
   void dirtyFlagsAreConsumedOnlyOnRequest();
   void activePlateContextDoesNotLeakInactiveObjects();
   void plateContextDirtyFlagsOnlyChangeOnPlateDifferences();
@@ -826,6 +829,84 @@ void PrepareSceneDataTests::bedGridRendersEveryPlateWithSelectionColors()
       foundAtStride = true;
   }
   QVERIFY2(foundAtStride, "plate 2 must be laid out one stride right of plate 1");
+}
+
+void PrepareSceneDataTests::plateCountChangeArmsBedTextureAndModelChannels()
+{
+  PrepareSceneData scene;
+  scene.setBed(220.0f, 220.0f, 0.0f, 0.0f, 0, 220.0f);
+  scene.setShowBed(true);
+  scene.setPlateContext(0, 1, QList<int>{});
+  scene.takeDirtyFlags();
+
+  // Adding plates must re-arm the per-plate texture quads and the baked bed
+  // model; otherwise uploadBedTextureQuad/uploadBedModelMesh keep the stale
+  // single-plate geometry and new plates render blank/clipped.
+  scene.setPlateContext(0, 3, QList<int>{});
+  const quint32 dirty = scene.takeDirtyFlags();
+  QVERIFY2((dirty & PrepareSceneData::DirtyBed) != 0, "plate count change must dirty bed");
+  QVERIFY2((dirty & PrepareSceneData::DirtyBedTexture) != 0,
+           "plate count change must rebuild per-plate texture quads");
+  QVERIFY2((dirty & PrepareSceneData::DirtyBedModel) != 0,
+           "plate count change must re-bake the bed model for all plates");
+  QCOMPARE(scene.plateCount(), 3);
+
+  // A mere plate switch (count unchanged) must NOT re-arm both heavy channels.
+  scene.takeDirtyFlags();
+  scene.setPlateContext(1, 3, QList<int>{});
+  const quint32 switchDirty = scene.takeDirtyFlags();
+  QVERIFY((switchDirty & PrepareSceneData::DirtyPlate) != 0);
+  QVERIFY((switchDirty & PrepareSceneData::DirtyBedTexture) == 0);
+  QVERIFY((switchDirty & PrepareSceneData::DirtyBedModel) == 0);
+}
+
+void PrepareSceneDataTests::threePlateFillVerticesSpanAllPlateOffsets()
+{
+  PrepareSceneData scene;
+  scene.setBed(220.0f, 220.0f, 0.0f, 0.0f, 0, 220.0f);
+  scene.setShowBed(true);
+  scene.setPlateContext(0, 1, QList<int>{});
+  QCOMPARE(scene.bedFillVertices().size(), 6);
+
+  scene.setPlateContext(0, 3, QList<int>{});
+  QCOMPARE(scene.plateCount(), 3);
+  const auto fill = scene.bedFillVertices();
+  QCOMPARE(fill.size(), 18); // 6 verts per plate * 3 plates
+
+  // setBed normalizes originY to -(originY + depth) under the AXES-ROT
+  // slic3r->scene mapping, so plate 0's fill starts at scene Y = -220.
+  const float normalizedOriginY = -220.0f;
+  for (int plate = 0; plate < 3; ++plate) {
+    float offsetX = 0.0f;
+    float offsetY = 0.0f;
+    PrepareSceneData::plateGridOffset(plate, 3, 220.0f, 220.0f, offsetX, offsetY);
+    const float expectedTop = normalizedOriginY + offsetY;
+    float minX = std::numeric_limits<float>::max();
+    float maxX = std::numeric_limits<float>::lowest();
+    float minY = std::numeric_limits<float>::max();
+    float maxY = std::numeric_limits<float>::lowest();
+    for (int i = plate * 6; i < (plate + 1) * 6; ++i) {
+      minX = std::min(minX, fill[i].x);
+      maxX = std::max(maxX, fill[i].x);
+      minY = std::min(minY, fill[i].y);
+      maxY = std::max(maxY, fill[i].y);
+    }
+    QVERIFY2(std::abs(minX - offsetX) < 0.01f,
+             qPrintable(QStringLiteral("plate %1 fill X start %2 != grid offset %3")
+                            .arg(plate).arg(minX).arg(offsetX)));
+    QVERIFY2(std::abs(maxX - (offsetX + 220.0f)) < 0.01f,
+             "each plate fill must span a full bed width");
+    QVERIFY2(std::abs(minY - expectedTop) < 0.01f,
+             qPrintable(QStringLiteral("plate %1 fill Y start %2 != %3")
+                            .arg(plate).arg(minY).arg(expectedTop)));
+    QVERIFY2(std::abs(maxY - (expectedTop + 220.0f)) < 0.01f,
+             "plate fill Y end must match the plate top + bed depth");
+  }
+
+  // All three plates occupy distinct grid cells (two in the first row, one
+  // in the second), so their fill quads cannot all share one origin.
+  QVERIFY(fill[0].x != fill[6].x || fill[0].y != fill[6].y);
+  QVERIFY(fill[0].x != fill[12].x || fill[0].y != fill[12].y);
 }
 
 // v5.16 (BEDBOTTOM): upstream PartPlate::render keeps ONLY render_grid alive

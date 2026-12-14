@@ -98,7 +98,8 @@ public:
 
   // Scene box for zoom bounds and target validation (upstream m_scene_box,
   // Camera::set_scene_box). Extents are GL-world bed footprint + height.
-  void setSceneExtent(float width, float depth, float height, float minZ = 0.0f);
+  void setSceneExtent(float width, float depth, float height, float minZ = 0.0f,
+                      float minX = 0.0f);
 
   // Upstream validate_target (Camera.cpp:662-674): target clamped into the
   // scene box enlarged 3x around its center.

@@ -313,6 +313,14 @@ private slots:
   void previewToolpathsObjFileDialogChain();
   void fileMenuExportsToolpathsObj();
   void topbarImportDialogChainDecodesUrls();
+  // Launch Wave 2: the first-run ConfigWizard is a real modal in the shell;
+  // selecting vendor/printer/filament and finishing it must apply presets,
+  // then a primitive import and a real slice run with zero QML errors.
+  void firstRunOnboardingConfigWizardToSliceFlow();
+  // Launch Wave 2: FileDialog.OpenFiles multi-selection decodes every picked
+  // url through Backend.urlToLocalPath and routes >=2 model files into the
+  // grouped import path.
+  void importModelDialogMultiFileSelectionRoutesThroughUrlDecoder();
   void batchExportDialogsDecodeUrls();
   void dialogPickDecodesThroughBackend();
   // AD-1 sweep (5.2 batch 1): the last three hand-written file:// decoders
@@ -8387,6 +8395,161 @@ void QmlInteractiveUiTests::textureDisplacementPanelFlow()
     win->hide();
     win->deleteLater();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void QmlInteractiveUiTests::firstRunOnboardingConfigWizardToSliceFlow()
+{
+  QmlScriptErrorCapture scriptErrors;
+  // Unlike loadMainWindow() (which suppresses first-run), this test drives
+  // the REAL first-run modal: keep the wizard pending until it is finished.
+  backend_->setProperty("configWizardCompleted", false);
+  pageBeforeMainWindow_ = backend_->property("currentPage").toInt();
+  const int rootsBefore = engine_->rootObjects().size();
+  engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
+  QVERIFY(engine_->rootObjects().size() == rootsBefore + 1);
+  auto *window = qobject_cast<QQuickWindow *>(engine_->rootObjects().constLast());
+  QVERIFY(window != nullptr);
+  window->show();
+  QTest::qWaitForWindowExposed(window);
+  window->setVisibility(QWindow::Windowed);
+  window->resize(kViewportWidth, kViewportHeight);
+
+  // The modal opens once dialogs are ready (deferredGate).
+  QObject *host = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (host = window->findChild<QObject *>(QStringLiteral("configWizardDialogHost"))) != nullptr,
+      15000);
+  QTRY_VERIFY_WITH_TIMEOUT(host->property("visible").toBool(), 15000);
+  QObject *wizard = host->property("item").value<QObject *>();
+  QVERIFY(wizard != nullptr);
+
+  // Pick the first available vendor/printer/filament through the same
+  // ConfigViewModel calls the wizard's own UI binds to.
+  auto *config = qobject_cast<ConfigViewModel *>(
+      backend_->property("configViewModel").value<QObject *>());
+  QVERIFY(config != nullptr);
+  const QStringList vendors = config->wizardAvailableVendorNames();
+  QVERIFY2(!vendors.isEmpty(), "the wizard must list at least one vendor");
+  wizard->setProperty("activeVendor", vendors.first());
+  config->wizardLoadVendor(vendors.first());
+  QCoreApplication::processEvents();
+
+  const QVariantList groups = wizard->property("pickerGroups").toList();
+  QVERIFY2(!groups.isEmpty(), "the chosen vendor must expose printer choices");
+  const QVariantMap group = groups.first().toMap();
+  const QStringList variants = group.value(QStringLiteral("variants")).toStringList();
+  QVERIFY2(!variants.isEmpty(), "the printer group must expose a preset");
+  QVariantMap states = wizard->property("variantStates").toMap();
+  states.insert(group.value(QStringLiteral("model")).toString() + QStringLiteral("\x1f")
+                    + variants.first(), true);
+  wizard->setProperty("variantStates", states);
+
+  const QStringList profiles = wizard->property("filteredProfiles").toStringList();
+  QVERIFY2(!profiles.isEmpty(), "the wizard must list filament profiles");
+  wizard->setProperty("checkedProfiles", QStringList{profiles.first()});
+
+  QVERIFY(QMetaObject::invokeMethod(wizard, "finishWizard"));
+  QTRY_VERIFY_WITH_TIMEOUT(backend_->property("configWizardCompleted").toBool(), 10000);
+  // finishWizard() closes the dialog component; the host's deferred loader may
+  // keep the host object alive, so assert the component is no longer open.
+  if (wizard->property("visible").isValid())
+    QTRY_VERIFY_WITH_TIMEOUT(!wizard->property("visible").toBool(), 10000);
+
+  // Import a real STL and run a REAL slice through SliceService (same recipe
+  // as previewConflictBannerLocatesLayerAndObjects: harness has minimal seeded
+  // presets while worker -> package -> preview routing stays 100% real).
+  auto *editor = qobject_cast<EditorViewModel *>(
+      backend_->property("editorViewModel").value<QObject *>());
+  auto *sliceVm = qobject_cast<SliceService *>(
+      backend_->property("sliceService").value<QObject *>());
+  auto *preview = qobject_cast<PreviewViewModel *>(
+      backend_->property("previewViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  const QString modelPath = QDir(tempDir_->path()).filePath(QStringLiteral("onboarding_cube.stl"));
+  QVERIFY(QFile::copy(fixturePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
+                      modelPath));
+  QVERIFY(editor->loadFile(modelPath));
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
+  QVERIFY(sliceVm != nullptr);
+  QVERIFY(preview != nullptr);
+  QHash<QString, QVariant> sliceCfg;
+  sliceCfg.insert(QStringLiteral("printable_height"), 250.0);
+  sliceCfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+  sliceVm->setMergedPresetConfig(sliceCfg);
+  sliceVm->setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  QSignalSpy sliceSpy(sliceVm, &SliceService::sliceFinished);
+  QSignalSpy failSpy(sliceVm, &SliceService::sliceFailed);
+  sliceVm->startSlice(QStringLiteral("onboarding flow"));
+  QTRY_VERIFY_WITH_TIMEOUT(sliceSpy.count() > 0 || failSpy.count() > 0, 60000);
+  QVERIFY2(failSpy.isEmpty(), "real slice after ConfigWizard must succeed");
+  QTRY_VERIFY_WITH_TIMEOUT(preview->property("previewReady").toBool(), 30000);
+
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
+}
+
+void QmlInteractiveUiTests::importModelDialogMultiFileSelectionRoutesThroughUrlDecoder()
+{
+  QmlScriptErrorCapture scriptErrors;
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window != nullptr);
+  auto *editor = qobject_cast<EditorViewModel *>(
+      backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor != nullptr);
+
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCoreApplication::processEvents();
+  QCOMPARE(editor->property("modelCount").toInt(), 0);
+
+  const QString pickDir = QDir(tempDir_->path()).filePath(QStringLiteral("多文件 导入"));
+  QVERIFY(QDir().mkpath(pickDir));
+  QStringList picks;
+  for (int i = 1; i <= 2; ++i) {
+    const QString path = QDir(pickDir).filePath(
+        QStringLiteral("模型 %1.stl").arg(i));
+    QVERIFY(QFile::copy(fixturePath(QStringLiteral(
+                            "third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
+                        path));
+    picks << QUrl::fromLocalFile(path).toString();
+  }
+
+  const QStringList importStl{QStringLiteral("导入"), QStringLiteral("Import STL")};
+  QVERIFY(clickFileMenuPath(window, importStl));
+  QObject *dialog = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (dialog = window->findChild<QObject *>(QStringLiteral("openModelFileDialog"))) != nullptr, 5000);
+  QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 5000);
+
+  // Verify the FileDialog is configured in FileDialog.OpenFiles mode (enum 1),
+  // then invoke its acceptPickedUrls handler with 2 encoded file:// URLs
+  // containing Chinese + space characters. Two STLs open MultipartPromptDialog;
+  // confirming "separate objects" (asSingleObject=false) imports both models.
+  QCOMPARE(dialog->property("fileMode").toInt(), 1);
+  QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+  QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 5000);
+  QVERIFY(QMetaObject::invokeMethod(dialog, "acceptPickedUrls",
+                                    Q_ARG(QVariant, QVariant::fromValue(picks))));
+  QCoreApplication::processEvents();
+  // Confirm the pending grouped import as separate objects through main.qml's
+  // real proceedGroupedImport(false) handler.
+  const QVariantList pending = window->property("pendingImportPaths").toList();
+  QVERIFY2(pending.size() == 2,
+           qPrintable(QStringLiteral("expected 2 decoded paths, got %1").arg(pending.size())));
+  QVERIFY(pending[0].toString().contains(QStringLiteral("多文件 导入")));
+  QVERIFY(pending[1].toString().contains(QStringLiteral("模型 2.stl")));
+  QVERIFY(QMetaObject::invokeMethod(window, "proceedGroupedImport", Q_ARG(QVariant, false)));
+  QTRY_VERIFY_WITH_TIMEOUT(
+      editor->property("modelCount").toInt() >= 2, 30000);
+  QVERIFY2(scriptErrors.messages().isEmpty(),
+           qPrintable(QStringLiteral("QML script errors: %1")
+                          .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  releaseMainWindow(window);
 }
 
 

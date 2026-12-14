@@ -15,8 +15,19 @@ Rectangle {
     readonly property bool isBusy: aiVm ? Boolean(aiVm.busy) : false
     readonly property bool isAvailable: aiVm ? Boolean(aiVm.available) : false
     readonly property bool isEnabled: aiVm ? Boolean(aiVm.enabled) : false
+    readonly property var aiSettings: Backend && Backend.settingsViewModel
+                                      ? Backend.settingsViewModel : null
+    readonly property bool aiEnabled: aiSettings ? Boolean(aiSettings.aiEnabled) : false
+    readonly property string aiApiKey: aiSettings ? String(aiSettings.aiApiKey || "") : ""
+    readonly property string aiBaseUrl: aiSettings ? String(aiSettings.aiBaseUrl || "") : ""
+    readonly property bool localEndpoint: root.aiBaseUrl.indexOf("://localhost") >= 0
+                                          || root.aiBaseUrl.indexOf("://127.0.0.1") >= 0
+                                          || root.aiBaseUrl.indexOf("://[::1]") >= 0
+    readonly property bool needsApiKey: root.aiEnabled && !root.localEndpoint
+                                        && root.aiApiKey.trim().length === 0
 
     signal closed()
+    signal openAiPreferencesRequested()
 
     color: Theme.bgPanel
     border.width: 1
@@ -138,12 +149,57 @@ Rectangle {
 
                     Text {
                         Layout.fillWidth: true
+                        visible: !root.needsApiKey
                         text: root.isAvailable
                               ? qsTr("可直接查看打印板模型、调整切片参数、自动排版、切片及管理项目。破坏性操作前会自动弹出确认卡片。")
-                              : qsTr("请先在「偏好设置 → AI 助手」中填写 API Key 并启用。")
+                              : qsTr("AI 助手已启用，正在准备本地服务。")
                         color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeMD
                         wrapMode: Text.Wrap
+                    }
+
+                    Rectangle {
+                        objectName: "aiMissingKeyCard"
+                        Layout.fillWidth: true
+                        visible: root.needsApiKey
+                        implicitHeight: missingKeyColumn.implicitHeight + Theme.spacingLG * 2
+                        radius: Theme.radiusMD
+                        color: Theme.bgCard
+                        border.width: 1
+                        border.color: Theme.borderActive
+
+                        ColumnLayout {
+                            id: missingKeyColumn
+                            anchors.fill: parent
+                            anchors.margins: Theme.spacingLG
+                            spacing: Theme.spacingMD
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: qsTr("尚未配置 API Key，请前往偏好设置配置")
+                                color: Theme.textPrimary
+                                font.pixelSize: Theme.fontSizeMD
+                                font.bold: true
+                                wrapMode: Text.Wrap
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: qsTr("填写 API Key 或使用本地服务地址后即可与 AI 助手对话。")
+                                color: Theme.textSecondary
+                                font.pixelSize: Theme.fontSizeSM
+                                wrapMode: Text.Wrap
+                            }
+
+                            CxButton {
+                                objectName: "aiOpenPreferencesButton"
+                                Layout.alignment: Qt.AlignLeft
+                                text: qsTr("打开 AI 助手设置")
+                                cxStyle: CxButton.Style.Secondary
+                                compact: true
+                                onClicked: root.openAiPreferencesRequested()
+                            }
+                        }
                     }
 
                     Repeater {

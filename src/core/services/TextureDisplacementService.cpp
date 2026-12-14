@@ -19,6 +19,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
+#include <cmath>
 #include <exception>
 
 #include "core/services/UndoCommands.h"
@@ -79,6 +80,37 @@ private:
   bool m_firstRedoDone = false;
 };
 
+// sRGB -> CIE L*a*b* (D65). Mirrors upstream ColorSpaceConvert::srgb_to_lab
+// used by GLGizmoTextureDisplacement::make_palette_quantizer; a compact
+// in-place port keeps the palette machinery inside the service with no new
+// dependency on the wx-only GUI colour helpers.
+Slic3r::Vec3f srgbToLab(const Slic3r::Vec3f &rgb)
+{
+  auto linearize = [](float c) {
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+  };
+  const float r = linearize(std::clamp(rgb.x(), 0.f, 1.f));
+  const float g = linearize(std::clamp(rgb.y(), 0.f, 1.f));
+  const float b = linearize(std::clamp(rgb.z(), 0.f, 1.f));
+  float x = (0.4124564f * r + 0.3575761f * g + 0.1804375f * b) / 0.95047f;
+  float y = (0.2126729f * r + 0.7151522f * g + 0.0721750f * b);
+  float z = (0.0193339f * r + 0.1191920f * g + 0.9503041f * b) / 1.08883f;
+  auto f = [](float t) {
+    const float eps = 216.0f / 24389.0f;
+    const float kappa = 24389.0f / 27.0f;
+    return t > eps ? std::cbrt(t) : (kappa * t + 16.0f) / 116.0f;
+  };
+  const float fx = f(x), fy = f(y), fz = f(z);
+  return Slic3r::Vec3f(116.0f * fy - 16.0f, 500.0f * (fx - fy),
+                       200.0f * (fy - fz));
+}
+
+float labDistanceSquared(const Slic3r::Vec3f &a, const Slic3r::Vec3f &b)
+{
+  const Slic3r::Vec3f d = a - b;
+  return d.x() * d.x() + d.y() * d.y() + d.z() * d.z();
+}
+
 } // namespace
 
 TextureDisplacementService::TextureDisplacementService(ProjectService *project,
@@ -91,6 +123,73 @@ TextureDisplacementService::TextureDisplacementService(ProjectService *project,
 TextureDisplacementService::~TextureDisplacementService()
 {
   cancelActiveJob();
+}
+
+Slic3r::TextureColorSettings
+TextureDisplacementService::buildColorSettings(const Slic3r::ModelVolume &mv) const
+{
+  Slic3r::TextureColorSettings out;
+  // Upstream any_layer_colors(): no enabled colour layer -> no palette at all,
+  // so the engine's color==nullptr path stays byte-identical to the old bake.
+  const bool anyLayerColors =
+      std::any_of(mv.texture_displacement_layers.begin(),
+                  mv.texture_displacement_layers.end(),
+                  [](const Slic3r::TextureDisplacementLayer &l) {
+                    return l.color_enabled && !l.empty()
+                           && Slic3r::height_texture_has_color(l);
+                  });
+  if (!anyLayerColors)
+    return out;
+
+  if (m_colorSettingsProvider) {
+    out = m_colorSettingsProvider(mv);
+    return out;
+  }
+
+  // Palette entries are the loaded filaments (upstream make_palette with no
+  // mixes): entry i == filament i, so out_triangle (index+1) maps straight to
+  // EnforcerBlockerType(filament + 1).
+  const QStringList colors = m_project ? m_project->plateFilamentColours() : QStringList{};
+  for (int slot = 0; slot < colors.size(); ++slot) {
+    const QColor qc(colors.at(slot));
+    if (!qc.isValid())
+      continue;
+    Slic3r::PrintableColor entry;
+    entry.rgb = Slic3r::Vec3f(float(qc.redF()), float(qc.greenF()), float(qc.blueF()));
+    entry.a = slot;
+    entry.b = slot;
+    out.palette.push_back(entry);
+    out.palette_pure.push_back(entry);
+  }
+  if (out.palette.empty())
+    return Slic3r::TextureColorSettings{};
+  return out;
+}
+
+void TextureDisplacementService::buildColorQuantizers(
+    const Slic3r::TextureColorSettings &settings, VolumeBakeInput &input) const
+{
+  // Lab quantizer with a pure-filament preference (upstream PREFER_PURE_DE):
+  // nearest palette entry by perceptual distance wins.
+  auto makeQuantizer = [](const std::vector<Slic3r::PrintableColor> &palette) {
+    std::vector<Slic3r::Vec3f> lab;
+    lab.reserve(palette.size());
+    for (const Slic3r::PrintableColor &entry : palette)
+      lab.push_back(srgbToLab(entry.rgb));
+    return Slic3r::ColorQuantizeFn(
+        [lab](const Slic3r::Vec3f &rgb) {
+          const Slic3r::Vec3f sample = srgbToLab(rgb);
+          int best = -1;
+          float bestDist = std::numeric_limits<float>::max();
+          for (size_t i = 0; i < lab.size(); ++i) {
+            const float dist = labDistanceSquared(sample, lab[i]);
+            if (dist < bestDist) { bestDist = dist; best = int(i); }
+          }
+          return best;
+        });
+  };
+  input.colorQuantize = makeQuantizer(settings.palette);
+  input.colorQuantizePure = makeQuantizer(settings.palette_pure);
 }
 
 // ── lookups ────────────────────────────────────────────────────────────────
@@ -277,6 +376,42 @@ QByteArray TextureDisplacementService::grayToPng(int width, int height,
   if (!img.save(&buffer, "PNG"))
     return {};
   return buffer.data();
+}
+
+QByteArray TextureDisplacementService::imageToPng(const QImage &image)
+{
+  if (image.isNull())
+    return {};
+  QBuffer buffer;
+  if (!buffer.open(QIODevice::WriteOnly))
+    return {};
+  const QImage rgb = image.convertToFormat(QImage::Format_RGB888);
+  if (!rgb.save(&buffer, "PNG"))
+    return {};
+  return buffer.data();
+}
+
+int TextureDisplacementService::addColorTextureLayerFromFile(int objectIndex,
+                                                             int volumeIndex,
+                                                             const QString &imagePath)
+{
+  QImage img(imagePath);
+  if (img.isNull()) {
+    m_lastError = tr("无法读取图像文件：%1").arg(imagePath);
+    return -1;
+  }
+  const QByteArray png = imageToPng(img);
+  if (png.isEmpty()) {
+    m_lastError = tr("图像转换为彩色 PNG 失败");
+    return -1;
+  }
+  Slic3r::TextureDisplacementLayer layer;
+  layer.name = QFileInfo(imagePath).completeBaseName().toStdString();
+  layer.path = imagePath.toStdString();
+  layer.image_data =
+      std::make_shared<std::vector<unsigned char>>(png.cbegin(), png.cend());
+  return pushNewLayer(objectIndex, volumeIndex, std::move(layer),
+                      tr("添加彩色纹理置换层"));
 }
 
 int TextureDisplacementService::addTextureLayerFromGray(int objectIndex,
@@ -800,6 +935,13 @@ void TextureDisplacementService::snapshotFromVolume(Slic3r::ModelVolume &mv,
     input.model_uv = mv.texture_uv;
   for (int slot = 0; slot < int(Slic3r::TEXTURE_DISPLACEMENT_MAX_LAYERS); ++slot)
     input.facets_data[size_t(slot)] = mv.texture_displacement_facet(slot).get_data();
+
+  // Colour mapping is opt-in per layer; the palette + Lab quantizers are
+  // captured on the GUI thread from the active filament colours so the worker
+  // never touches project config.
+  input.colorSettings = buildColorSettings(mv);
+  if (!input.colorSettings.empty())
+    buildColorQuantizers(input.colorSettings, input);
 }
 
 void TextureDisplacementService::reportProgress(int percent, int generation)
@@ -834,8 +976,17 @@ void TextureDisplacementService::runJob(VolumeBakeInput input, bool isPreview,
     int reported = -1;
     std::shared_ptr<indexed_triangle_set> result;
     QString workerError;
+    std::vector<uint8_t> triangleColor;
     try {
       Slic3r::TextureBakeStats stats;
+      Slic3r::TextureColorRequest colorRequest;
+      const bool wantColor = !input.colorSettings.empty() && input.colorQuantize;
+      if (wantColor) {
+        colorRequest.quantize = input.colorQuantize;
+        colorRequest.quantize_pure = input.colorQuantizePure;
+        colorRequest.despeckle_passes = input.colorSettings.despeckle_passes;
+        colorRequest.out_triangle = &triangleColor;
+      }
       indexed_triangle_set mesh = Slic3r::build_texture_displacement(
           input.base_mesh, input.layers, input.facets_data, input.options,
           // DisplacementProgressFn: false aborts, and the abort path returns
@@ -859,7 +1010,8 @@ void TextureDisplacementService::runJob(VolumeBakeInput input, bool isPreview,
             }
             return true;
           },
-          /*color=*/nullptr, input.volume_to_world, /*debug=*/nullptr, &stats,
+          wantColor ? &colorRequest : nullptr,
+          input.volume_to_world, /*debug=*/nullptr, &stats,
           input.model_uv.empty() ? nullptr : &input.model_uv, &input.texture_anchor,
           input.resting_drop);
       result = std::make_shared<indexed_triangle_set>(std::move(mesh));
@@ -871,11 +1023,11 @@ void TextureDisplacementService::runJob(VolumeBakeInput input, bool isPreview,
     if (receiver)
       QMetaObject::invokeMethod(
           receiver.data(),
-          [receiver, generation, input, result, canceled = cancel->load(),
-           isPreview, previewSlot, workerError]() {
-            receiver->finishJob(generation, input, result, canceled, isPreview,
-                                previewSlot, workerError);
-          },
+          [receiver, generation, input, result, triangleColor,
+           canceled = cancel->load(), isPreview, previewSlot, workerError]() {
+             receiver->finishJob(generation, input, result, canceled, isPreview,
+                                 previewSlot, workerError, triangleColor);
+           },
           Qt::QueuedConnection);
   });
 }
@@ -883,7 +1035,8 @@ void TextureDisplacementService::runJob(VolumeBakeInput input, bool isPreview,
 void TextureDisplacementService::finishJob(int generation, const VolumeBakeInput &input,
                                            std::shared_ptr<indexed_triangle_set> result,
                                            bool canceled, bool isPreview, int previewSlot,
-                                           const QString &workerError)
+                                           const QString &workerError,
+                                           const std::vector<uint8_t> &triangleColor)
 {
   // GUI-thread completion. Any newer request invalidates this generation --
   // a stale completion is dropped whole, never half-applied (and never
@@ -908,7 +1061,7 @@ void TextureDisplacementService::finishJob(int generation, const VolumeBakeInput
     return;
   }
   if (!isPreview) {
-    commitBake(input, std::move(*result));
+    commitBake(input, std::move(*result), triangleColor);
     return;
   }
   // Preview: cache in C++ only; QML learns through previewReady metadata.
@@ -1175,6 +1328,21 @@ TextureDisplacementService::buildPreviewPayload(const VolumeBakeInput &input,
         payload->heightHeight = decoded.height;
         payload->heightPixels = QByteArray(reinterpret_cast<const char *>(decoded.pixels.data()),
                                            int(decoded.pixels.size()));
+        if (decoded.has_color() && layerIt->color_enabled) {
+          payload->colorPixels =
+              QByteArray(reinterpret_cast<const char *>(decoded.rgb.data()),
+                         int(decoded.rgb.size()));
+          const Slic3r::TextureColorSettings settings = buildColorSettings(*mv);
+          for (const Slic3r::PrintableColor &entry : settings.palette) {
+            if (payload->paletteCount == 64)
+              break;
+            payload->paletteRgba.push_back(entry.rgb.x());
+            payload->paletteRgba.push_back(entry.rgb.y());
+            payload->paletteRgba.push_back(entry.rgb.z());
+            payload->paletteRgba.push_back(1.0f);
+            ++payload->paletteCount;
+          }
+        }
       }
     }
   }
@@ -1261,7 +1429,8 @@ TextureDisplacementService::buildPreviewPayload(const VolumeBakeInput &input,
 // ── bake commit (GUI thread; upstream BakeJob::finalize commit lambda) ─────
 
 void TextureDisplacementService::commitBake(const VolumeBakeInput &input,
-                                            indexed_triangle_set &&result)
+                                             indexed_triangle_set &&result,
+                                             const std::vector<uint8_t> &triangleColor)
 {
   Slic3r::ModelVolume *mv = volumeAt(input.objectIndex, input.volumeIndex);
   // Staleness check: anything that replaced the volume re-ids it; a bake
@@ -1344,6 +1513,33 @@ void TextureDisplacementService::commitBake(const VolumeBakeInput &input,
       else
         target[ch]->reset();
     }
+  }
+
+  // Colour mapping: the engine wrote one palette entry per triangle into the
+  // bake result. Merge those into mmu_segmentation_facets inside this SAME
+  // undoable commit (upstream TextureDisplacementBakeJob.cpp:240-257), so undo
+  // restores the original filament assignment together with the mesh.
+  if (!triangleColor.empty()
+      && triangleColor.size() == mv->mesh().its.indices.size()) {
+    Slic3r::TriangleSelector selector(mv->mesh());
+    const Slic3r::TriangleSelector::TriangleSplittingData existing =
+        mv->mmu_segmentation_facets.get_data();
+    if (!existing.bitstream.empty())
+      selector.deserialize(existing, false);
+    bool anyColor = false;
+    for (size_t t = 0; t < triangleColor.size(); ++t) {
+      const size_t entry = size_t(triangleColor[t]);
+      if (entry > 0 && entry <= input.colorSettings.palette.size()) {
+        const Slic3r::PrintableColor &color = input.colorSettings.palette[entry - 1];
+        const int filament = color.a;
+        if (filament >= 0) {
+          selector.set_facet(int(t), Slic3r::EnforcerBlockerType(filament + 1));
+          anyColor = true;
+        }
+      }
+    }
+    if (anyColor)
+      mv->mmu_segmentation_facets.set(selector);
   }
 
   // Clear the paint mask of every layer the bake consumed (a repeat bake /

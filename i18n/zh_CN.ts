@@ -525,6 +525,11 @@
 <context>
     <name>BBLTopbar</name>
     <message>
+        <location filename="../src/qml_gui/BBLTopbar.qml"/>
+        <source>打开 / 关闭 AI 助手</source>
+        <translation>打开 / 关闭 AI 助手</translation>
+    </message>
+    <message>
         <location filename="../src/qml_gui/BBLTopbar.qml" line="+1152" />
         <source>Export all objects as STLs...</source>
         <translation>导出所有对象为多个STL...</translation>
@@ -2979,6 +2984,26 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 </context>
 <context>
     <name>ChatSidebar</name>
+    <message>
+        <location filename="../src/qml_gui/panels/ChatSidebar.qml"/>
+        <source>打开 AI 助手设置</source>
+        <translation>打开 AI 助手设置</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/panels/ChatSidebar.qml"/>
+        <source>填写 API Key 或使用本地服务地址后即可与 AI 助手对话。</source>
+        <translation>填写 API Key 或使用本地服务地址后即可与 AI 助手对话。</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/panels/ChatSidebar.qml"/>
+        <source>尚未配置 API Key，请前往偏好设置配置</source>
+        <translation>尚未配置 API Key，请前往偏好设置配置</translation>
+    </message>
+    <message>
+        <location filename="../src/qml_gui/panels/ChatSidebar.qml"/>
+        <source>AI 助手已启用，正在准备本地服务。</source>
+        <translation>AI 助手已启用，正在准备本地服务。</translation>
+    </message>
     <message>
         <location filename="../src/qml_gui/panels/ChatSidebar.qml" line="+71" />
         <source>AI 助手</source>
@@ -17411,6 +17436,11 @@ Please note that saving will overwrite the current preset.</source>
     </context>
  <context>
     <name>PrepareTextureDisplacementPanel</name>
+    <message>
+        <location filename="../src/qml_gui/panels/prepare/PrepareTextureDisplacementPanel.qml"/>
+        <source>颜色映射</source>
+        <translation>颜色映射</translation>
+    </message>
         <message>
             <source>纹理置换</source>
             <translation>纹理置换</translation>
@@ -17688,6 +17718,16 @@ Please note that saving will overwrite the current preset.</source>
  </context>
  <context>
     <name>TextureDisplacementService</name>
+    <message>
+        <location filename="../src/core/services/TextureDisplacementService.cpp"/>
+        <source>添加彩色纹理置换层</source>
+        <translation>添加彩色纹理置换层</translation>
+    </message>
+    <message>
+        <location filename="../src/core/services/TextureDisplacementService.cpp"/>
+        <source>图像转换为彩色 PNG 失败</source>
+        <translation>图像转换为彩色 PNG 失败</translation>
+    </message>
         <message>
             <source>就绪</source>
             <translation>就绪</translation>
