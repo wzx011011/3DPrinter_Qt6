@@ -102,6 +102,57 @@ exit $fixtureExit
     $fixtureExit = 17
     Assert-True ((Invoke-QtTestReport $qt $reportName) -eq 17) 'A native failure retains its exit code'
 
+    # Exercise orchestration in a child scope. Keep real process/report
+    # validation above separate from the controlled Ninja and suite exits.
+    & {
+        . $functions['Invoke-VerificationBuild']
+        . $functions['Invoke-VerificationSuites']
+        function Write-Stage($Stage, $Message) {}
+        function Fail-Stage($Stage, $Message, $Code) { throw "$Code $Message" }
+        $calls = New-Object 'System.Collections.Generic.List[string]'
+        $testEnv = @{}
+        foreach ($key in 'OWZX_VISREG_UPDATE_BASELINE','OWZX_VISREG_PAGE','GITHUB_ACTIONS','CMAKE_BUILD_PARALLEL_LEVEL') {
+            $testEnv[$key] = [Environment]::GetEnvironmentVariable($key)
+        }
+        try {
+            $env:OWZX_VISREG_UPDATE_BASELINE = $null
+            $env:OWZX_VISREG_PAGE = $null
+            $env:GITHUB_ACTIONS = 'true'
+            $env:CMAKE_BUILD_PARALLEL_LEVEL = '3'
+            function ninja {
+                $global:LASTEXITCODE = 0
+                if ($args[0] -eq '-t') { return 'test-slice-direct: phony' }
+                $calls.Add(($args -join ' '))
+                $global:LASTEXITCODE = $ninjaExit
+            }
+            $ninjaExit = 0
+            Invoke-VerificationBuild @('FirstTests','LastTests') $false
+            Assert-True ($calls.Count -eq 1 -and $calls[0] -eq '-j3 -k 0 OWzxSlicer.exe PerfBench owzx-cli E2EWorkflowTests FirstTests LastTests test-slice-direct') 'Hosted build submits all targets together'
+            $ninjaExit = 1
+            Assert-Rejected { Invoke-VerificationBuild @('FirstTests') $true } 'Compiler failures block verification'
+            Assert-True ($calls[1].Contains('owzx-render-bench')) 'Renderer target remains opt-in'
+            $calls.Clear()
+            function Invoke-QtTestReport($Exe, $ReportName) {
+                $calls.Add($ReportName)
+                if ($Exe -eq './FirstTests.exe') { return 17 }
+                return 0
+            }
+            foreach ($suite in 'FirstTests','LastTests') {
+                $null = New-Item -ItemType File -Path "$suite.exe"
+            }
+            $problem = ''
+            try { Invoke-VerificationSuites @('FirstTests','MissingTests','LastTests') } catch { $problem = $_.Exception.Message }
+            Assert-True ($problem -eq '17 Failed suites: FirstTests (17), MissingTests (1)' -and $calls.Count -eq 2 -and $calls[1] -eq 'LastTests.verify.txt') 'Collect independent failures and preserve the first exit'
+            $env:OWZX_VISREG_PAGE = 'Home'
+            Assert-Rejected { Invoke-VerificationSuites @('LastTests') } 'Filtered visual runs cannot satisfy verification'
+            $env:OWZX_VISREG_PAGE = $null
+            Invoke-VerificationSuites @('LastTests')
+            Assert-True ($calls.Count -eq 3) 'All-green suites pass'
+        } finally {
+            foreach ($key in $testEnv.Keys) { [Environment]::SetEnvironmentVariable($key, $testEnv[$key]) }
+        }
+    }
+
     $bench = Join-Path $here 'PerfBench.ps1'
     $report = Join-Path $here 'stage_report.json'
     @'

@@ -93,6 +93,9 @@ endif()
 
 # ─── glu-libtess ──────────────────────────────────────────────────────────────
 file(GLOB GLU_LIBTESS_SOURCES "${UPSTREAM_DEPS}/glu-libtess/src/*.c")
+# priorityq.c includes the heap implementation directly. Compiling it twice
+# exports duplicate queue symbols (MSVC LNK4006).
+list(REMOVE_ITEM GLU_LIBTESS_SOURCES "${UPSTREAM_DEPS}/glu-libtess/src/priorityq-heap.c")
 add_library(glu_libtess_from_source STATIC ${GLU_LIBTESS_SOURCES})
 target_include_directories(glu_libtess_from_source SYSTEM
     PRIVATE "${UPSTREAM_DEPS}/glu-libtess"

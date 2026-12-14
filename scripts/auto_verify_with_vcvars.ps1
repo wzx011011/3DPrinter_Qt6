@@ -527,38 +527,31 @@ Get-ChildItem -Path . -Filter '*_autogen' -Directory -ErrorAction SilentlyContin
 # Reduce MSVC memory pressure in large TUs/autogen files
 $env:CL = "/Zm300 /bigobj $env:CL"
 
-function Invoke-NinjaTarget([string]$Target, [bool]$Required = $true) {
-  $knownTargets = ninja -t targets all 2>$null
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  $targetPrefix = $Target + ':'
-  $targetExists = $false
-  foreach ($knownTarget in $knownTargets) {
-    if ($knownTarget.StartsWith($targetPrefix)) {
-      $targetExists = $true
-      break
-    }
-  }
-  if (-not $targetExists) {
-    if ($Required) {
-      Fail-Stage 'Build' ("Required target not found: " + $Target)
-    }
-    Write-Stage 'Build' ("Optional target not found, skipping: " + $Target)
-    return
-  }
+# One list for compilation and execution. E2E runs after the app launch check.
+$acceptanceSuites = @(
+  'ServiceSeamTests', 'PreviewToolpathGeometryTests', 'CliTests',
+  'PrepareSceneDataTests', 'PartPlateTests', 'AppToolTests', 'ObjectPickingTests',
+  'ViewModelSmokeTests', 'QmlUiAuditTests', 'QmlSmokeTests', 'QmlInteractiveUiTests',
+  'VisualRegressionTests', 'GizmoGeometryTests', 'NavigatorCubeTests',
+  'CameraParityTests', 'ViewportContextMenuTests', 'PreviewParserTests'
+)
 
-  Write-Stage 'Build' ("Building target " + $Target)
+function Invoke-VerificationBuild([string[]]$Suites, [bool]$WithRenderer) {
+  $targets = @('OWzxSlicer.exe', 'PerfBench', 'owzx-cli', 'E2EWorkflowTests') + $Suites
+  if ($WithRenderer) { $targets += 'owzx-render-bench' }
+  $knownTargets = ninja -t targets all 2>$null
+  if ($LASTEXITCODE -ne 0) { Fail-Stage 'Build' 'Cannot list Ninja targets' $LASTEXITCODE }
+  if ($knownTargets -cmatch '^test-slice-direct:') { $targets += 'test-slice-direct' }
+
+  # Ninja rejects unknown mandatory targets. Hosted jobs discard object files,
+  # so collect all independent compiler errors in one invocation.
   $workers = if ($env:CMAKE_BUILD_PARALLEL_LEVEL) { [int]$env:CMAKE_BUILD_PARALLEL_LEVEL } else { 10 }
   if ($workers -lt 1) { Fail-Stage 'Build' 'CMAKE_BUILD_PARALLEL_LEVEL must be positive' }
-  # A hosted run loses its object files when the job ends. Collect independent
-  # compiler failures in the same target while retaining Ninja's nonzero exit.
   $maxFailures = if ($env:GITHUB_ACTIONS -eq 'true') { 0 } else { 1 }
-  ninja "-j$workers" -k $maxFailures $Target
-  if ($LASTEXITCODE -ne 0) {
-    Fail-Stage 'Build' ("Target build failed: " + $Target + " (exit code " + $LASTEXITCODE + ")") $LASTEXITCODE
-  }
+  Write-Stage 'Build' ("Building " + ($targets -join ', '))
+  ninja "-j$workers" -k $maxFailures @targets
+  if ($LASTEXITCODE -ne 0) { Fail-Stage 'Build' 'Verification build failed' $LASTEXITCODE }
 }
-
-Invoke-NinjaTarget 'OWzxSlicer.exe'
 
 # G-12 followup (2026-09-05): redirect test temp files to an ISOLATED E:
 # directory. QTemporaryDir (Qt tests, E2E fixtures) resolves from TMP/TEMP;
@@ -571,43 +564,7 @@ $env:TMP = $testTemp
 $env:TEMP = $testTemp
 Write-Host "[TestEnv] TMP/TEMP -> $testTemp"
 
-# Build test targets (if BUILD_TESTING is ON)
-$acceptanceSuites = @('ServiceSeamTests', 'PreviewToolpathGeometryTests')
-foreach ($testSuite in $acceptanceSuites) { Invoke-NinjaTarget $testSuite }
-Invoke-NinjaTarget 'E2EWorkflowTests'
-Invoke-NinjaTarget 'ViewModelSmokeTests'
-Invoke-NinjaTarget 'PrepareSceneDataTests'
-Invoke-NinjaTarget 'ObjectPickingTests'
-Invoke-NinjaTarget 'NavigatorCubeTests'
-Invoke-NinjaTarget 'CameraParityTests'
-Invoke-NinjaTarget 'ViewportContextMenuTests'
-Invoke-NinjaTarget 'QmlUiAuditTests'
-# Q14: QML behavior smoke suite (engine-instantiated main.qml + 10 pages;
-# suite count 12 -> 13 in the canonical gate).
-Invoke-NinjaTarget 'QmlSmokeTests'
-# Cross-platform offscreen interactive UI geometry & rendering contract suite
-# (BBLTopbar, narrow CxComboBox popups, modal CxDialogs, SettingsDialog).
-Invoke-NinjaTarget 'QmlInteractiveUiTests'
-# X4: visual regression suite (fixed-viewport software-rendered page grabs vs
-# committed baselines; suite count 13 -> 14 in the canonical gate). Target
-# exists only when ENABLE_VISUAL_REGRESSION=ON, which this script pins above.
-Invoke-NinjaTarget 'VisualRegressionTests'
-# Phase 66 GGEO: gizmo geometry snapshot tests + the P15.11 sidebar-hint
-# builders (buildSidebarHintVertices axis/regression coverage).
-Invoke-NinjaTarget 'GizmoGeometryTests'
-Invoke-NinjaTarget 'PartPlateTests'
-Invoke-NinjaTarget 'AppToolTests'
-# Phase 55-01: PreviewParserTests target (parser/role/mode coverage scaffold).
-Invoke-NinjaTarget 'PreviewParserTests'
-# PERF-STAGE-BENCH: efficiency self-test exe (not part of the pass/fail
-# suites; run via scripts/perf/run_stage_bench.ps1 after the gate).
-Invoke-NinjaTarget 'PerfBench'
-Invoke-NinjaTarget 'owzx-cli'
-Invoke-NinjaTarget 'CliTests'
-Invoke-NinjaTarget 'test-slice-direct' $false
-if ($renderBenchEnabled) {
-  Invoke-NinjaTarget 'owzx-render-bench'
-}
+Invoke-VerificationBuild $acceptanceSuites $renderBenchEnabled
 
 # S8 (2026-10-14): QML lint gate — qmllint over the OWzx qt_add_qml_module
 # module tree, 0-error 口径. Levels are pinned in src/qml_gui/.qmllint.ini
@@ -779,251 +736,32 @@ if (-not (Test-Path -LiteralPath $sphere5m -PathType Leaf) -or (Get-Item -Litera
   Fail-Stage 'Fixtures' ("Missing or empty test fixture: " + $sphere5m) 3
 }
 
-foreach ($testSuite in $acceptanceSuites) {
-  Write-Stage $testSuite 'Checking recovery and preview resource handling'
-  $suiteExe = "./$testSuite.exe"
-  if (-not (Test-Path -LiteralPath $suiteExe -PathType Leaf)) {
-    Fail-Stage $testSuite "Executable missing: $suiteExe"
+function Invoke-VerificationSuites([string[]]$Suites) {
+  if ($env:OWZX_VISREG_UPDATE_BASELINE -eq '1' -or $env:OWZX_VISREG_PAGE) {
+    Fail-Stage 'VisualRegression' 'Unset OWZX_VISREG_UPDATE_BASELINE and OWZX_VISREG_PAGE for full verification' 3
   }
-  $suiteExit = Invoke-QtTestReport $suiteExe "$testSuite.verify.txt"
-  if ($suiteExit -ne 0) { Fail-Stage $testSuite 'Tests failed' $suiteExit }
+  $failures = @()
+  $firstExit = 0
+  foreach ($suite in $Suites) {
+    $exe = "./$suite.exe"
+    Write-Stage $suite 'Running Qt tests'
+    if (Test-Path -LiteralPath $exe -PathType Leaf) {
+      $code = Invoke-QtTestReport $exe "$suite.verify.txt"
+    } else {
+      Write-Host "Missing executable: $exe" -ForegroundColor Red
+      $code = 1
+    }
+    if ($code -ne 0) {
+      if ($firstExit -eq 0) { $firstExit = $code }
+      $failures += "$suite ($code)"
+    }
+  }
+  if ($failures.Count) {
+    Fail-Stage 'QtTest' ("Failed suites: " + ($failures -join ', ')) $firstExit
+  }
 }
 
-Write-Stage 'CLI' 'Running command-line workflow tests'
-if (-not (Test-Path -LiteralPath './CliTests.exe' -PathType Leaf)) {
-  Fail-Stage 'CLI' 'CliTests.exe not found'
-}
-$cliExitCode = Invoke-QtTestReport './CliTests.exe' 'CliTests.verify.txt'
-if ($cliExitCode -ne 0) { Fail-Stage 'CLI' 'CLI tests failed' $cliExitCode }
-
-# Run static UI audit tests before launching the app.
-Write-Host "`n[PrepareScene] Running Prepare scene data tests..." -ForegroundColor Cyan
-$prepareSceneDataExe = './PrepareSceneDataTests.exe'
-if (Test-Path $prepareSceneDataExe) {
-  $prepareSceneExitCode = Invoke-QtTestReport $prepareSceneDataExe 'PrepareSceneDataTests.verify.txt'
-  if ($prepareSceneExitCode -ne 0) {
-    Write-Host "[PrepareScene] Prepare scene data tests failed" -ForegroundColor Red
-    exit $prepareSceneExitCode
-  }
-  Write-Host "[PrepareScene] Prepare scene data tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[PrepareScene] PrepareSceneDataTests.exe not found" -ForegroundColor Red
-  exit 1
-}
-
-Write-Host "`n[PartPlate] Running PartPlate geometry + arrangement tests..." -ForegroundColor Cyan
-$partPlateExe = './PartPlateTests.exe'
-if (Test-Path $partPlateExe) {
-  $partPlateExitCode = Invoke-QtTestReport $partPlateExe 'PartPlateTests.verify.txt'
-  if ($partPlateExitCode -ne 0) {
-    Write-Host "[PartPlate] PartPlate tests failed" -ForegroundColor Red
-    exit $partPlateExitCode
-  }
-  Write-Host "[PartPlate] PartPlate tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[PartPlate] PartPlateTests.exe not found" -ForegroundColor Red
-  exit 1
-}
-
-# AI control surface tests (OWzx-only, docs/ai-control.md). BLOCKING again as
-# of 2026-10-12 (Q13): the 2026-08-31 import-period heap-corruption was
-# attributed to the stale-moc/mixed-object build class (see the autogen
-# timestamp cleanup above) -- a consistent-epoch rebuild passes 3/3 and the
-# canonical run can no longer emit a mixed-layout binary. The suite also
-# installs CrashHandlerWin in initTestCase, so any future crash lands in
-# build/crash_dumps/crash_stack.log + a minidump instead of exiting silently.
-Write-Host "`n[AppTool] Running AI control surface tests..." -ForegroundColor Cyan
-$appToolExe = './AppToolTests.exe'
-if (Test-Path $appToolExe) {
-  $appToolExitCode = Invoke-QtTestReport $appToolExe 'AppToolTests.verify.txt'
-  if ($appToolExitCode -ne 0) {
-    Write-Host "[AppTool] AI control surface tests failed" -ForegroundColor Red
-    exit $appToolExitCode
-  }
-  Write-Host "[AppTool] AI control surface tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[AppTool] AppToolTests.exe not found" -ForegroundColor Red
-  exit 1
-}
-
-Write-Host "`n[ObjectPicking] Running precise object picking tests..." -ForegroundColor Cyan
-$objectPickingExe = './ObjectPickingTests.exe'
-if (Test-Path $objectPickingExe) {
-  $objectPickingExitCode = Invoke-QtTestReport $objectPickingExe 'ObjectPickingTests.verify.txt'
-  if ($objectPickingExitCode -ne 0) {
-    Write-Host "[ObjectPicking] Object picking tests failed" -ForegroundColor Red
-    exit $objectPickingExitCode
-  }
-  Write-Host "[ObjectPicking] Object picking tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[ObjectPicking] ObjectPickingTests.exe not found" -ForegroundColor Red
-  exit 1
-}
-
-Write-Host "`n[ViewModel] Running viewmodel smoke tests..." -ForegroundColor Cyan
-$viewModelSmokeExe = './ViewModelSmokeTests.exe'
-if (Test-Path $viewModelSmokeExe) {
-  $viewModelExitCode = Invoke-QtTestReport $viewModelSmokeExe 'ViewModelSmokeTests.verify.txt'
-  if ($viewModelExitCode -ne 0) {
-    Write-Host "[ViewModel] ViewModel smoke tests failed" -ForegroundColor Red
-    exit $viewModelExitCode
-  }
-  Write-Host "[ViewModel] ViewModel smoke tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[ViewModel] ViewModelSmokeTests.exe not found" -ForegroundColor Red
-  exit 1
-}
-
-Write-Host "`n[UI] Running QML UI audit tests..." -ForegroundColor Cyan
-$uiAuditExe = './QmlUiAuditTests.exe'
-if (Test-Path $uiAuditExe) {
-  $uiAuditExitCode = Invoke-QtTestReport $uiAuditExe 'QmlUiAuditTests.verify.txt'
-  if ($uiAuditExitCode -ne 0) {
-    Write-Host "[UI] QML UI audit tests failed" -ForegroundColor Red
-    exit $uiAuditExitCode
-  }
-  Write-Host "[UI] QML UI audit tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[UI] QmlUiAuditTests.exe not found" -ForegroundColor Red
-  exit 1
-}
-
-# Q14 (2026-10-12): QML behavior smoke suite, blocking from day one. First
-# engine-instantiated QML coverage (QmlUiAuditTests is source-string locks):
-# loads the shipped qrc tree (main.qml + 10 pages) under the minimal QPA
-# platform, asserting zero QML errors, readable context properties and
-# per-page instantiation. Behavioral safety net for S1 (NOTIFY re-pointing)
-# and X2 (mass QML rewrite). Runs headless — no GPU, no window exposure.
-Write-Host "`n[QmlSmoke] Running QML behavior smoke tests..." -ForegroundColor Cyan
-$qmlSmokeExe = './QmlSmokeTests.exe'
-if (Test-Path $qmlSmokeExe) {
-  $qmlSmokeExitCode = Invoke-QtTestReport $qmlSmokeExe 'QmlSmokeTests.verify.txt'
-  if ($qmlSmokeExitCode -ne 0) {
-    Write-Host "[QmlSmoke] QML behavior smoke tests failed" -ForegroundColor Red
-    exit $qmlSmokeExitCode
-  }
-  Write-Host "[QmlSmoke] QML behavior smoke tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[QmlSmoke] QmlSmokeTests.exe not found" -ForegroundColor Red
-  exit 1
-}
-
-Write-Host "`n[QmlInteractiveUi] Running offscreen interactive UI contract tests..." -ForegroundColor Cyan
-$qmlInteractiveExe = './QmlInteractiveUiTests.exe'
-if (Test-Path $qmlInteractiveExe) {
-  $qmlInteractiveExitCode = Invoke-QtTestReport $qmlInteractiveExe 'QmlInteractiveUiTests.verify.txt'
-  if ($qmlInteractiveExitCode -ne 0) {
-    Write-Host "[QmlInteractiveUi] Interactive UI contract tests failed" -ForegroundColor Red
-    exit $qmlInteractiveExitCode
-  }
-  Write-Host "[QmlInteractiveUi] Interactive UI contract tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[QmlInteractiveUi] QmlInteractiveUiTests.exe not found" -ForegroundColor Red
-  exit 1
-}
-
-# X4 (2026-10-15): visual regression suite, blocking from day one — the first
-# automated visual-truth gate for a screenshot-driven milestone project.
-# Fixed 1440x900 viewport, offscreen QPA + Qt Quick software backend (no GPU,
-# no driver in the comparison path); per-pixel channel tolerance 12 with a
-# 0.2% mismatch budget against the committed PNGs in tests/visual_baseline/.
-# The suite NEVER writes baselines (missing baseline = red; update mode is an
-# explicit developer run per tests/visual_baseline/README.md), so the gate
-# cannot self-heal. Suite count 13 -> 14 in the canonical gate.
-if ($env:OWZX_VISREG_UPDATE_BASELINE -eq '1' -or $env:OWZX_VISREG_PAGE) {
-  Fail-Stage 'VisualRegression' 'Unset OWZX_VISREG_UPDATE_BASELINE and OWZX_VISREG_PAGE for full verification' 3
-}
-Write-Host "`n[VisualRegression] Running visual regression tests..." -ForegroundColor Cyan
-$visualRegressionExe = './VisualRegressionTests.exe'
-if (Test-Path $visualRegressionExe) {
-  $visualRegressionExitCode = Invoke-QtTestReport $visualRegressionExe 'VisualRegressionTests.verify.txt'
-  if ($visualRegressionExitCode -ne 0) {
-    Write-Host "[VisualRegression] Visual regression tests failed (diff artifacts in build\visual_failures\)" -ForegroundColor Red
-    exit $visualRegressionExitCode
-  }
-  Write-Host "[VisualRegression] Visual regression tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[VisualRegression] VisualRegressionTests.exe not found (ENABLE_VISUAL_REGRESSION=ON is pinned by this script)" -ForegroundColor Red
-  exit 1
-}
-
-Write-Host "`n[GizmoGeometry] Running gizmo geometry + sidebar hint tests..." -ForegroundColor Cyan
-$gizmoGeometryExe = './GizmoGeometryTests.exe'
-if (Test-Path $gizmoGeometryExe) {
-  $gizmoGeometryExitCode = Invoke-QtTestReport $gizmoGeometryExe 'GizmoGeometryTests.verify.txt'
-  if ($gizmoGeometryExitCode -ne 0) {
-    Write-Host "[GizmoGeometry] Gizmo geometry tests failed" -ForegroundColor Red
-    exit $gizmoGeometryExitCode
-  }
-  Write-Host "[GizmoGeometry] Gizmo geometry tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[GizmoGeometry] GizmoGeometryTests.exe not found" -ForegroundColor Red
-  exit 1
-}
-
-Write-Host "`n[NavigatorCube] Running 3D navigator cube math tests..." -ForegroundColor Cyan
-$navigatorCubeExe = './NavigatorCubeTests.exe'
-if (Test-Path $navigatorCubeExe) {
-  $navigatorCubeExitCode = Invoke-QtTestReport $navigatorCubeExe 'NavigatorCubeTests.verify.txt'
-  if ($navigatorCubeExitCode -ne 0) {
-    Write-Host "[NavigatorCube] Navigator cube tests failed" -ForegroundColor Red
-    exit $navigatorCubeExitCode
-  }
-  Write-Host "[NavigatorCube] Navigator cube tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[NavigatorCube] NavigatorCubeTests.exe not found" -ForegroundColor Red
-  exit 1
-}
-
-Write-Host "`n[CameraParity] Running upstream camera parity tests..." -ForegroundColor Cyan
-$cameraParityExe = './CameraParityTests.exe'
-if (Test-Path $cameraParityExe) {
-  $cameraParityExitCode = Invoke-QtTestReport $cameraParityExe 'CameraParityTests.verify.txt'
-  if ($cameraParityExitCode -ne 0) {
-    Write-Host "[CameraParity] Camera parity tests failed" -ForegroundColor Red
-    exit $cameraParityExitCode
-  }
-  Write-Host "[CameraParity] Camera parity tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[CameraParity] CameraParityTests.exe not found" -ForegroundColor Red
-  exit 1
-}
-
-# Viewport context menu tests. BLOCKING again as of 2026-10-12 (Q13): the
-# "import-path heap-corruption family" that silenced this suite since
-# 2026-08-31 (silent 0xC0000409 fast-fail during the first initTestCase slot,
-# floating between build layouts) was the same stale-moc/mixed-object class as
-# AppToolTests -- see the autogen timestamp cleanup above. Consistent-epoch
-# rebuilds pass 3/3 and the canonical run can no longer emit a mixed-layout
-# binary; initTestCase installs CrashHandlerWin so a future crash leaves a
-# stack + minidump in build/crash_dumps/.
-Write-Host "`n[ViewportContext] Running viewport context menu tests..." -ForegroundColor Cyan
-$viewportContextMenuExe = './ViewportContextMenuTests.exe'
-if (Test-Path $viewportContextMenuExe) {
-  $viewportContextExitCode = Invoke-QtTestReport $viewportContextMenuExe 'ViewportContextMenuTests.verify.txt'
-  if ($viewportContextExitCode -ne 0) {
-    Write-Host "[ViewportContext] Viewport context menu tests failed" -ForegroundColor Red
-    exit $viewportContextExitCode
-  }
-  Write-Host "[ViewportContext] Viewport context menu tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[ViewportContext] ViewportContextMenuTests.exe not found" -ForegroundColor Red
-  exit 1
-}
-
-Write-Host "`n[PreviewParser] Running G-code parser/role/mode tests..." -ForegroundColor Cyan
-$previewParserExe = './PreviewParserTests.exe'
-if (Test-Path $previewParserExe) {
-  $previewParserExitCode = Invoke-QtTestReport $previewParserExe 'PreviewParserTests.verify.txt'
-  if ($previewParserExitCode -ne 0) {
-    Write-Host "[PreviewParser] PreviewParser tests failed" -ForegroundColor Red
-    exit $previewParserExitCode
-  }
-  Write-Host "[PreviewParser] PreviewParser tests passed" -ForegroundColor Green
-} else {
-  Write-Host "[PreviewParser] PreviewParserTests.exe not found" -ForegroundColor Red
-  exit 1
-}
+Invoke-VerificationSuites $acceptanceSuites
 
 Assert-ApplicationClosed
 Write-Stage 'Launch' "Starting OWzxSlicer.exe"

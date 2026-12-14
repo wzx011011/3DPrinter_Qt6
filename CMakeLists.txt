@@ -59,6 +59,9 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
 endif()
 
 if(MSVC)
+    # Standalone viewport tests compile the same rendering sources without
+    # inheriting libslic3r's definitions. Enable CRT math constants uniformly.
+    add_compile_definitions(_USE_MATH_DEFINES)
     cmake_host_system_information(RESULT OWZX_CPU_COUNT QUERY NUMBER_OF_LOGICAL_CORES)
     if(NOT OWZX_CPU_COUNT GREATER 1)
         set(OWZX_CPU_COUNT 8)
