@@ -534,7 +534,7 @@ public:
   /// first, 2 = always discard. The legacy bool key migrates to 2.
   Q_INVOKABLE int dirtyProjectChoice() const;
   Q_INVOKABLE void setDirtyProjectChoice(int choice);
-  /// Preset-guard remembered choice (independent key): 0=ask 1=keep 2=discard.
+  /// Preset-guard choice: 0 ask, 1 keep, 2 discard, 3 open the save dialog.
   Q_INVOKABLE int presetGuardChoice() const;
   Q_INVOKABLE void setPresetGuardChoice(int choice);
   Q_INVOKABLE bool dirtyProjectDiscardRemembered() const;
@@ -684,14 +684,12 @@ public:
   /// Preset guard for new-project (pin check_and_keep_current_preset_changes):
   /// returns "none" | "keep" applied | "discard" applied | "save" handled.
   /// keep=true keeps edits; discard reverts all tiers; save persists tiers.
-  Q_INVOKABLE QString applyNewProjectPresetChoice(const QString &choice);
-  /// Save selected modified tiers as NEW presets (pin save-to-new): names
-  /// per tier in "print=Name;filament=Name;printer=Name" form. No overwrite.
-  /// Structured save-as: namesByTier QVariantMap tier->newName. Prevalidates
-  /// all tiers before writing any preset; never overwrites existing presets.
-  /// Key-selected save-as: keysByTier tier->selected keys (all modified if absent).
+  Q_INVOKABLE QString applyNewProjectPresetChoice(const QString &choice,
+                                                 const QVariantMap &keysByTier = {});
+  /// A replacement must explicitly target the selected writable user preset.
   Q_INVOKABLE QString applyNewProjectPresetSaveAsSelected(const QVariantMap &namesByTier,
-                                                         const QVariantMap &keysByTier);
+                                                         const QVariantMap &keysByTier,
+                                                         const QStringList &overwriteTiers = {});
   Q_INVOKABLE QStringList modifiedPresetTiers() const;
   Q_INVOKABLE bool presetsModified() const;
   /// Local path of a dialog pick -- the one QML-facing URL decoder. QML
@@ -710,6 +708,7 @@ public:
   Q_INVOKABLE quint64 presetsFingerprintOf() const;
   Q_INVOKABLE bool topbarSaveProject();
   Q_INVOKABLE bool topbarSaveProjectAs(const QString &filePath);
+  Q_INVOKABLE bool topbarExportModel(const QString &filePath);
   /// G-13: the current tier selections as an embeddable payload
   /// (setProjectEmbeddedPresets) -- see topbarSaveProject.
   QVariantList collectProjectEmbeddedPresets() const;
@@ -950,6 +949,8 @@ private:
   /// pending-recovery detection, clean-exit cleanup. Implemented in
   /// BackendRecoveryDiagnostics.cpp.
   void initCrashRecovery();
+  bool openProjectDocument(const QString &filePath, const AutoSaveService::RestoreDone &recoveryDone);
+  void prepareProjectPresetSnapshot();
   /// WP10: the printhost_port roster source (see refreshPrintHostPrinters).
   /// Empty = the default local-device-roster mock.
   PrintHostPrinterList::Provider m_printHostPrinterListProvider;
@@ -1049,8 +1050,6 @@ private:
   // Crash recovery (AutoSaveService): pending recovery from a prior
   // unclean exit.
   AutoSaveService *autoSaveService_ = nullptr;
-  bool hasPendingRecovery_ = false;
-  QVariantMap recoveryProjectSummary_;
 
   bool visualCompareMode_ = false;
   // S8: former root context properties (fixed before QML engine load).

@@ -14,6 +14,7 @@ Item {
     id: root
 
     required property var optionModel
+    property var configVm: null
     required property int optIdx
     required property int rowIndex
 
@@ -157,6 +158,8 @@ Item {
         if (root.oType === "int" || root.oType === "percent")
             return Math.round(numberValue).toString()
         var rounded = Math.round(numberValue * 1000) / 1000
+        if (root.oKey === "layer_height" && rounded !== Math.round(rounded * 100) / 100)
+            return rounded.toFixed(3)
         return rounded.toFixed(rounded % 1 === 0 ? 0 : 2)
     }
 
@@ -172,7 +175,27 @@ Item {
     function setNumericValue(value) {
         if (!root.optionModel || root.oRO)
             return
+        if (root.oKey === "layer_height" && root.configVm) {
+            if (root.layerHeightWarning)
+                return
+            const decision = root.configVm.requestLayerHeightEdit(root.clampNumber(value))
+            if (decision.token) {
+                root.layerHeightWarning = layerHeightDialog.createObject(root, {
+                    configVm: root.configVm, decision: decision
+                })
+                if (root.layerHeightWarning)
+                    root.layerHeightWarning.open()
+            }
+            return
+        }
         root.optionModel.setValue(root.optIdx, root.clampNumber(value))
+    }
+
+    // Instantiate the modal only for the row that initiated this edit.
+    property QtObject layerHeightWarning: null
+    Component {
+        id: layerHeightDialog
+        LayerHeightLimitDialog {}
     }
 
     // Row data is role-fed by the owning delegate (ConfigOptionFilterProxy
@@ -511,6 +534,7 @@ Item {
                             }
 
                             CxNumericEdit {
+                                objectName: root.oKey === "layer_height" ? "layerHeightEditor" : ""
                                 visible: root.oType === "double"
                                 Layout.preferredWidth: root.compact ? root.compactFieldWidth : 120
                                 // G2: R11 compact field is 25px tall (was 24).
@@ -522,7 +546,13 @@ Item {
                                 // (upstream Field.cpp:923 combine_side_text).
                                 suffix: root.displayUnit
                                 enabled: !root.oRO && root.oEnabled
-                                onCommit: (valueText) => root.setNumericValue(valueText)
+                                onCommit: (valueText) => {
+                                    root.setNumericValue(valueText)
+                                    // An adjustment can resolve to the same value that
+                                    // preceded the edit, without a model change signal.
+                                    if (root.layerHeightWarning)
+                                        text = Qt.binding(() => root.formattedNumber(root.oVal))
+                                }
                             }
                         }
                     }

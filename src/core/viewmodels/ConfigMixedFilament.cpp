@@ -2,6 +2,7 @@
 // with libslic3r headers.
 #include <libslic3r/FilamentMixer.hpp>
 #include <libslic3r/PrintConfig.hpp>
+#include <libslic3r/TriangleSelector.hpp>
 
 #include "core/viewmodels/ConfigViewModel.h"
 
@@ -26,7 +27,7 @@
 namespace
 {
 
-constexpr int kFilamentSlotLimit = 64; // MAXIMUM_EXTRUDER_NUMBER (libslic3r.h)
+constexpr int kFilamentSlotLimit = int(Slic3r::EnforcerBlockerType::ExtruderMax);
 
 QString flagText(bool v)
 {
@@ -114,34 +115,13 @@ QBitArray ConfigViewModel::mixedSlotsBitArray() const
   return mixed;
 }
 
-int ConfigViewModel::mixedMetadataSize() const
-{
-  int size = std::max(int(filamentMixedFlags_.size()), int(filamentMixedComponents_.size()));
-  size = std::max(size, int(filamentMixedSublayerRatios_.size()));
-  size = std::max(size, int(filamentMixedGradientFlags_.size()));
-  size = std::max(size, int(filamentMixedGradientRange_.size()));
-  size = std::max(size, int(filamentMixedGradientCurve_.size()));
-  size = std::max(size, int(filamentMixedGradientPerPart_.size()));
-  return size;
-}
-
 void ConfigViewModel::resizeMixedMetadata(int newCount)
 {
-  const int oldCount = std::max(mixedMetadataSize(), filamentSlotCount());
-  const auto resize = [oldCount, newCount](QStringList &values) {
-    // Upstream resize_mixed_filament_metadata lambda (PrintConfig.cpp:11473):
-    // truncate to min(old_count, size), then grow; fresh columns default.
-    values = values.mid(0, std::min(oldCount, int(values.size())));
-    while (values.size() < newCount)
-      values.append(QString());
-  };
-  resize(filamentMixedFlags_);
-  resize(filamentMixedComponents_);
-  resize(filamentMixedSublayerRatios_);
-  resize(filamentMixedGradientFlags_);
-  resize(filamentMixedGradientRange_);
-  resize(filamentMixedGradientCurve_);
-  resize(filamentMixedGradientPerPart_);
+  for (QStringList *column : {&filamentMixedFlags_, &filamentMixedComponents_,
+                              &filamentMixedSublayerRatios_, &filamentMixedGradientFlags_,
+                              &filamentMixedGradientRange_, &filamentMixedGradientCurve_,
+                              &filamentMixedGradientPerPart_})
+    column->resize(newCount);
 }
 
 void ConfigViewModel::appendMixedSlotMetadata()
@@ -621,7 +601,7 @@ QVariantMap ConfigViewModel::commitMixedFilamentSlot(int slot, const QVariantMap
     // The preset of the first physical component (1-based -> slot index).
     const QString presetName = filamentPresetForSlot(firstComponent - 1);
     filamentSlotPresets_.append(presetName);
-    filamentSlotColours_.append(QString());
+    filamentSlotColours_.resize(total + 1);
     appendMixedSlotMetadata();
     Q_ASSERT(filamentMixedFlags_.size() == filamentSlotCount());
     filamentMixedFlags_[newSlot] = flagText(true);

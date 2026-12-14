@@ -116,8 +116,7 @@ bool ProjectService::prepareGcode3mfPayload(int plateIndex,
   }
 
   out = std::make_shared<ProjectSavePayload>();
-  if (!buildProjectSavePayload(model_, m_plateList.get(), m_projectConfigOverlay,
-                               m_projectEmbeddedPresets, destPath, *out))
+  if (!capture3mfPayload(destPath, *out, false))
   {
     error = tr("Unable to prepare the sliced-file archive");
     return false;

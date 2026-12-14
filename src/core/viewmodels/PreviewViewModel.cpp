@@ -21,6 +21,7 @@
 #include <QMetaObject>
 #include <QPointer>
 #include <QRegularExpression>
+#include <limits>
 #include <QSet>
 #include <QSettings>
 #include <QTimer>
@@ -53,6 +54,8 @@ const char *kFilamentSplitLabels[4] = {"Model", "Support", "Flushed", "Tower"};
 
 QString formatTime(float totalSecs)
 {
+  if (!std::isfinite(totalSecs) || totalSecs >= float(std::numeric_limits<int>::max()))
+    return QStringLiteral("--:--:--");
   if (totalSecs < 0.f)
     totalSecs = 0.f;
   if (totalSecs < 60.f)
@@ -76,6 +79,18 @@ float parseTimeSecs(const QString &time)
   if (time.endsWith(QLatin1Char('s')))
     return time.left(time.size() - 1).toFloat();
   return 0.f;
+}
+
+QString displayTotalTime(const QString &normal, const OWzx::PreviewRenderPackage *pkg, bool silent)
+{
+  if (!silent)
+    return normal;
+  if (pkg && pkg->stealthTimeSecs > 0.f)
+    return formatTime(pkg->stealthTimeSecs);
+  // A formatted label may omit seconds or use a different separator.
+  // Use the numeric source for the existing silent-mode estimate.
+  const float seconds = pkg && pkg->normalTimeSecs > 0.f ? pkg->normalTimeSecs : parseTimeSecs(normal);
+  return seconds > 0.f ? formatTime(seconds * 1.4f) : normal;
 }
 
 QString moveTypeToString(int kind)
@@ -125,6 +140,8 @@ QString moveRoleToString(int role)
 
 QString formatTimeDhms(float secs)
 {
+  if (!std::isfinite(secs) || secs >= float(std::numeric_limits<int>::max()))
+    return QStringLiteral("--:--:--");
   if (secs < 0.f)
     secs = 0.f;
   const int days = int(secs / 86400.f);
@@ -312,9 +329,7 @@ PreviewViewModel::PreviewViewModel(ProjectService *projectService, SliceService 
       if (!time.isEmpty())
       {
         estimatedTime_ = time;
-        totalTime_ = stealthMode_ && activePackage_ && activePackage_->stealthTimeSecs > 0.f
-            ? formatTime(activePackage_->stealthTimeSecs)
-            : (stealthMode_ ? formatTime(parseTimeSecs(estimatedTime_) * 1.4f) : time);
+        totalTime_ = displayTotalTime(time, activePackage_.get(), stealthMode_);
       }
       syncPreviewWithActiveResult();
       emitAllPreviewSignals();
@@ -504,11 +519,7 @@ void PreviewViewModel::locateConflict()
 
 QString PreviewViewModel::currentTime() const
 {
-  const auto &acc = activeMoveAccumulatedTime();
-  if (acc.empty() || currentMove_ <= 0)
-    return QStringLiteral("0s");
-  const int idx = qMin(currentMove_, int(acc.size()) - 1);
-  return formatTime(acc[idx]);
+  return timeAtMove(currentMove_);
 }
 
 QString PreviewViewModel::timeAtMove(int moveIndex) const
@@ -517,7 +528,8 @@ QString PreviewViewModel::timeAtMove(int moveIndex) const
   if (acc.empty() || moveIndex <= 0)
     return QStringLiteral("0s");
   const int idx = qMin(moveIndex, int(acc.size()) - 1);
-  return formatTime(acc[idx]);
+  const bool estimateSilent = externalGcodeReadOnly_ && stealthMode_ && activePackage_->stealthTimeSecs <= 0.f;
+  return formatTime(estimateSilent ? acc[idx] * 1.4f : acc[idx]);
 }
 
 QStringList PreviewViewModel::viewModes() const
@@ -646,8 +658,7 @@ bool PreviewViewModel::applyPreparedExternalGcode(
 {
   if (!pkg)
     return false;
-  const QString preservedTime = estimatedTime_;
-  const bool ready = applyPreviewPackage(pkg, pkg->sourceIndex, preservedTime);
+  const bool ready = applyPreviewPackage(pkg, pkg->sourceIndex, {});
   if (!ready)
     return false;
   externalGcodeReadOnly_ = true;
@@ -667,7 +678,6 @@ bool PreviewViewModel::loadGCodeForPreview(const QString &filePath)
     return false;
   }
 
-  const QString preservedTime = estimatedTime_;
   const QString absPath = info.absoluteFilePath();
   ++gcodeTextParseCount_;
   // Opt-in parse timing (same OWZX_RHI_PREVIEW_PERF gate as the renderer
@@ -687,7 +697,7 @@ bool PreviewViewModel::loadGCodeForPreview(const QString &filePath)
     return false;
   }
 
-  applyPreviewPackage(pkg, pkg->sourceIndex, preservedTime);
+  applyPreviewPackage(pkg, pkg->sourceIndex, {});
   externalGcodeReadOnly_ = true;
   lastLoadedPath_ = absPath;
   qInfo("[PreviewViewModel] payload file=%s bytes=%lld layers=%d moves=%d segments=%d travelVisible=%d",
@@ -713,6 +723,11 @@ bool PreviewViewModel::loadFromProcessorResult(const Slic3r::GCodeProcessorResul
     return false;
   }
 
+  if (sliceService_ && !gcodePath.isEmpty() && gcodePath == sliceService_->outputPath()) {
+    const int plate = sliceService_->resultPlateIndex();
+    pkg->plateResultKey = projectService_ ? projectService_->platePrintIndex(plate) : plate;
+    pkg->resultId = sliceService_->currentResultId();
+  }
   externalGcodeReadOnly_ = false;
   const bool ready = applyPreviewPackage(pkg, {}, preservedTime);
   qInfo("[PreviewViewModel] payload direct moves=%zu layers=%d segments=%zu travelVisible=%d",
@@ -733,12 +748,16 @@ void PreviewViewModel::syncPreviewWithActiveResult()
     return;
   }
 
-  if (sliceService_)
+  const int plateIdx = sliceService_->resultPlateIndex();
+  const int plateKey = projectService_ && plateIdx >= 0
+      ? projectService_->platePrintIndex(plateIdx) : plateIdx;
+  const bool samePlateFile = activePath == lastLoadedPath_ && activePackage_
+                             && activePackage_->plateResultKey == plateKey;
   {
     const quint64 currentId = sliceService_->currentResultId();
     // Idempotence guard BEFORE cache lookup so duplicate resultChanged +
     // sliceFinished notifications do not double-count cache hits or redo work.
-    if (activePath == lastLoadedPath_ && currentId == lastConsumedResultId_ && activePackage_)
+    if (samePlateFile && currentId == lastConsumedResultId_)
       return;
 
     // Fallback when PreviewRenderPackage off-thread build is explicitly disabled.
@@ -774,7 +793,7 @@ void PreviewViewModel::syncPreviewWithActiveResult()
       return;
     }
 
-    if (activePath == lastLoadedPath_ && activePackage_)
+    if (samePlateFile)
       return;
   }
 
@@ -787,24 +806,25 @@ void PreviewViewModel::syncPreviewWithActiveResult()
   }
 
   const QString absPath = info.absoluteFilePath();
-  const QString activeTime = sliceService_ ? sliceService_->estimatedTimeLabel() : QString{};
+  const QString activeTime = sliceService_->estimatedTimeLabel();
+  QPointF plateOrigin;
+  if (projectService_ && plateIdx >= 0) {
+    const auto origin = projectService_->plateOrigin(plateIdx);
+    plateOrigin = QPointF(origin.x(), origin.y());
+  }
   ++gcodeTextParseCount_;
-  auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(absPath, currentPackOptions(true));
+  auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(absPath, currentPackOptions(true),
+                                                             plateOrigin);
   if (!pkg)
   {
     lastLoadedPath_.clear();
     resetPreviewState();
     return;
   }
-  if (sliceService_)
-  {
-    const int plateIdx = sliceService_->resultPlateIndex();
-    const int plateKey = (projectService_ && plateIdx >= 0)
-        ? projectService_->platePrintIndex(plateIdx)
-        : plateIdx;
-    sliceService_->cachePreviewPackage(absPath, plateKey, pkg);
-    lastConsumedResultId_ = sliceService_->currentResultId();
-  }
+  pkg->plateResultKey = plateKey;
+  pkg->resultId = sliceService_->currentResultId();
+  sliceService_->cachePreviewPackage(absPath, plateKey, pkg);
+  lastConsumedResultId_ = pkg->resultId;
   applyPreviewPackage(pkg,
                       pkg->sourceIndex,
                       activeTime.isEmpty() ? QStringLiteral("--:--:--") : activeTime);
@@ -832,7 +852,9 @@ bool PreviewViewModel::applyPreviewPackage(
 
   if (!overrideEstimatedTime.isEmpty())
     estimatedTime_ = overrideEstimatedTime;
-  totalTime_ = estimatedTime_;
+  if (pkg->normalTimeSecs > 0.f && estimatedTime_.contains(QStringLiteral("--")))
+    estimatedTime_ = formatTime(pkg->normalTimeSecs);
+  totalTime_ = displayTotalTime(estimatedTime_, pkg.get(), stealthMode_);
 
   layerCount_ = pkg->layerCount;
   moveCount_ = pkg->moveCount;
@@ -917,24 +939,6 @@ bool PreviewViewModel::applyPreviewPackage(
       m_sceneRenderStore->publishPreviewSnapshot(activePackage_, m_lastViewState, gcodePreviewData_);
   }
 
-  if (pkg->normalTimeSecs > 0.f && estimatedTime_.contains(QStringLiteral("--")))
-  {
-    estimatedTime_ = formatTime(pkg->normalTimeSecs);
-    totalTime_ = estimatedTime_;
-  }
-  if (pkg->dwellSeconds > 0.f)
-  {
-    if (!estimatedTime_.contains(QStringLiteral("--")))
-      estimatedTime_ = formatTime(parseTimeSecs(estimatedTime_) + pkg->dwellSeconds);
-    totalTime_ = formatTime(parseTimeSecs(totalTime_) + pkg->dwellSeconds);
-  }
-  if (stealthMode_)
-  {
-    totalTime_ = pkg->stealthTimeSecs > 0.f
-        ? formatTime(pkg->stealthTimeSecs)
-        : formatTime(parseTimeSecs(estimatedTime_) * 1.4f);
-  }
-
   // Launch off-thread source-line indexing if the cached package does not yet
   // carry a scanned source index. Once finished, the index is attached back to
   // PlatePreviewCache so subsequent plate switches perform zero file I/O.
@@ -971,24 +975,30 @@ void PreviewViewModel::startAsyncSourceIndex(const QString &filePath,
 
   const QPointer<PreviewViewModel> self(this);
   const QPointer<SliceService> sliceSvc(sliceService_);
+  const std::weak_ptr<const OWzx::PreviewRenderPackage> package = activePackage_;
 
   sourceIndexFuture_ = QtConcurrent::run(
-      [self, sliceSvc, filePath, directMoveLineIndex = std::move(directMoveLineIndex),
+      [self, sliceSvc, package, filePath, directMoveLineIndex = std::move(directMoveLineIndex),
        cancelFlag, generation]() {
         auto sourceIndex = OWzx::PreviewGeometryBuilder::buildSourceIndex(
             filePath, directMoveLineIndex, cancelFlag);
         if (!sourceIndex || (cancelFlag && cancelFlag->load(std::memory_order_acquire)))
           return;
 
-        if (sliceSvc)
-          sliceSvc->cachePreviewSourceIndex(filePath, sourceIndex);
-
         if (!self)
           return;
         QMetaObject::invokeMethod(
             self,
-            [self, sourceIndex, generation]() {
-              if (!self || self->sourceIndexGeneration_ != generation)
+            [self, sliceSvc, package, sourceIndex, generation]() {
+              if (!self)
+                return;
+              // Touch service state on the owner thread. An evicted package
+              // must not stay alive solely because its scan is in flight.
+              const auto scannedPackage = package.lock();
+              if (scannedPackage && sliceSvc)
+                sliceSvc->cachePreviewSourceIndex(scannedPackage, sourceIndex);
+              if (self->sourceIndexGeneration_ != generation || !scannedPackage
+                  || scannedPackage != self->activePackage_)
                 return;
               self->activeSourceIndex_ = sourceIndex;
               self->rebuildGcodeLineWindow();
@@ -1605,20 +1615,7 @@ void PreviewViewModel::setStealthMode(bool enabled)
   if (stealthMode_ == enabled)
     return;
   stealthMode_ = enabled;
-  const float stealthSecs = activePackage_ ? activePackage_->stealthTimeSecs : 0.f;
-  if (!totalTime_.contains(QStringLiteral("--")))
-  {
-    if (stealthMode_)
-    {
-      totalTime_ = stealthSecs > 0.f
-          ? formatTime(stealthSecs)
-          : formatTime(parseTimeSecs(estimatedTime_) * 1.4f);
-    }
-    else
-    {
-      totalTime_ = estimatedTime_;
-    }
-  }
+  totalTime_ = displayTotalTime(estimatedTime_, activePackage_.get(), stealthMode_);
   // The active time mode drives the whole dataset upstream (set_time_mode
   // recolors every vertex): re-derive tool data, per-role/layer tables, the
   // legend range for the LayerTime views, and the packed payload.

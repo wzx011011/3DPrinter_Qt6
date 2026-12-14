@@ -440,7 +440,9 @@ bool EditorViewModel::multiNozzleConfigured() const
 
 bool EditorViewModel::isPlateSliced(int plateIndex) const
 {
-  return m_slicedPlateIndices.contains(plateIndex);
+  // Rail refreshes must not stat a file for every plate. The export and
+  // preview actions also check file availability via hasPlateResult().
+  return sliceService_ && sliceService_->plateResultSource(plateIndex) != int(SliceService::ResultSource::None);
 }
 
 bool EditorViewModel::moveSelectedObjectToPlate(int targetPlateIndex)
@@ -551,16 +553,6 @@ bool EditorViewModel::moveObjectsToPlate(const QList<int> &sourceIndices, int ta
   // refresh posture as moveSelectedObjectToPlate above.
   emit stateChanged();
   return true;
-}
-
-QString EditorViewModel::plateThumbnailColor(int plateIndex) const
-{
-  // Mock 模式：基于平板索引生成独特颜色（对齐上游 PartPlate thumbnail 视觉区分）
-  static const char *kColors[] = {
-      "#1a3a5c", "#2a3a2c", "#3a2a3c", "#1c3c3a", "#3c3a1a",
-      "#2a1c3c", "#1c2a3c", "#3c2a1a", "#1a3c2c", "#2c3a1c"};
-  const int count = static_cast<int>(std::size(kColors));
-  return QString::fromUtf8(kColors[plateIndex % count]);
 }
 
 bool EditorViewModel::renameObject(int sourceIndex, const QString &newName)
@@ -736,9 +728,11 @@ bool EditorViewModel::setPlatePrintSequence(int plateIndex, int seq)
 {
   if (!projectService_)
     return false;
-  bool ok = projectService_->setPlatePrintSequence(plateIndex, seq);
+  const int previous = resolvedPlatePrintSequence(plateIndex);
+  const bool ok = projectService_->setPlatePrintSequence(plateIndex, seq);
   if (ok) {
-    invalidateSliceResultsForPlate(plateIndex);
+    if (previous != resolvedPlatePrintSequence(plateIndex))
+      invalidateSliceResultsForPlate(plateIndex);
     emit stateChanged();
   }
   return ok;
@@ -1510,6 +1504,7 @@ bool EditorViewModel::canExportGCode() const
 {
   return hasSliceResult()
       && sliceService_
+      && sliceService_->resultPlateIndex() == projectService_->currentPlateIndex()
       && !sliceService_->outputPath().isEmpty()
       && sliceService_->sliceState() != SliceService::State::Exporting
       && !sliceService_->slicing();
@@ -1775,13 +1770,8 @@ void EditorViewModel::pushSliceConfigToService()
   // snapshot; buildSlicePrintConfig writes them as engine vectors sized to
   // the slot count (upstream full_fff_config applies project_config).
   sliceService_->setMixedFilamentConfig(configViewModel_->mixedFilamentConfigOverlay());
-  // v2.7 P0: ensure bed_shape is set (mirror CLI). R-P1.I: use the printer
-  // preset's bed (syncBedFromPrinterPreset keeps bedWidth/bedDepth/origins in
-  // sync from printable_area) instead of an unconditional 220x220 -- non-220
-  // printers sliced against the wrong bed. 220x220 stays the fallback when no
-  // preset bed is known. setBedShape uses set_key_value(ConfigOptionPoints)
-  // directly, bypassing the unreliable printable_area/set_deserialize_strict
-  // path.
+  // The printer's printable_area takes precedence. Supply the editor's
+  // rectangle in millimeters only as a fallback for a missing/invalid bed.
   const float w = bedWidth(), d = bedDepth();
   if (w > 0.f && d > 0.f)
   {
@@ -1826,7 +1816,6 @@ void EditorViewModel::requestSlice()
     }
   }
 
-  m_sliceResultPlateIndex = -1;
   // Phase 239 (ENGN-02): a fresh model slice is not a previous-G-code reuse.
   m_previewReusedPreviousGcode = false;
   // MP9-followup: a single slice always belongs to the current plate.

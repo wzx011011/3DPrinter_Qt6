@@ -102,8 +102,8 @@ Drop 等）不桥接。设备类工具在无设备环境返回结构化 error。
 - MCP 服务器仅绑定 127.0.0.1，Bearer Token 鉴权（QSettings
   `aiControl/token` 随机 UUID，独立分组，重置偏好不清除），Host/Origin
   校验防 DNS rebinding，4MiB 请求上限。
-- 默认**关闭**：偏好设置 → AI 助手 → 启用开关 + API Key 才会启用
-  `NativeAiAgentRuntime` 与可选 MCP 服务器。
+- 助手默认关闭。启用后顶栏和右侧立即显示入口。远程端点缺少密钥时，侧栏提供设置入口，运行时与 MCP 服务保持停止。
+- 本地 HTTP(S) 端点的主机为 `localhost` 或回环 IP 时，可以留空密钥。此时客户端省略认证头。
 - API Key 仅存本地 QSettings，直连用户配置的模型端点，软件不中转、日志不落 key。
 - 单轮工具循环上限 24 turns（`NativeAiAgentRuntime::kMaxAgentTurns` 保险丝），历史消息窗口上限 40 条（自动对齐 user 边界）。
 
@@ -116,8 +116,8 @@ Phase F（2026-12-01）起，AI 引擎完全内置于主程序 C++ 核心中：
 
 ## 启用与验收
 
-1. 偏好设置 → AI 助手：填 API Key、打开启用开关（模型/端点/端口有默认值，端点自动识别 Anthropic 或 OpenAI 协议）；
-2. 右缘出现 AI 窄条 → 打开纯原生聊天侧栏；
+1. 在偏好设置的 AI 助手页打开开关。远程服务需填写 API Key，本地服务请填写实际的端点和模型名。
+2. 点击顶栏 AI 或右侧标签。缺少密钥时可从引导卡进入设置，关闭设置返回助手，按 Esc 收起侧栏。
 3. 自动化回归（`AppToolTests` + `QmlSmokeTests`）：
    - Anthropic / OpenAI SSE 分片流式解析与 tool_use 拼接；
    - 进程内多轮工具循环 + `AiViewModel` 流式增量合并；

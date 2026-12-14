@@ -799,15 +799,16 @@ void ArrangeUndoCommand::apply(QList<Entry> &entries, QList<OWzx::ArrangePlateMe
 
   for (int plateIndex : affectedPlates)
     m_service->setPlateSliceResultValid(plateIndex, false);
-  if (m_viewModel && !affectedPlates.isEmpty())
+  if (m_viewModel)
   {
-    const QList<int> affected = affectedPlates.values();
-    QMetaObject::invokeMethod(m_viewModel,
-                              [this, affected]() { m_viewModel->invalidateSliceResultsForPlates(affected); },
+    // Revoke affected jobs in the same GUI turn as the transform restore.
+    // The deferred rebuild must not invalidate the selected, untouched plate
+    // or depend on the lifetime of this undo command.
+    if (!affectedPlates.isEmpty())
+      m_viewModel->invalidateSliceResultsForPlates(affectedPlates.values());
+    QMetaObject::invokeMethod(m_viewModel, &EditorViewModel::rebuildAfterArrangeUndo,
                               Qt::QueuedConnection);
   }
-  if (m_viewModel)
-    QMetaObject::invokeMethod(m_viewModel, "rebuildAndNotify", Qt::QueuedConnection);
 }
 
 void ArrangeUndoCommand::undo()

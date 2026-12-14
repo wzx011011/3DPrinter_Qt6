@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs as Platform
 import OWzx
 
 // U-WIZ -- ConfigWizardDialog: first-run configuration wizard, restructured
@@ -66,38 +67,55 @@ CxDialog {
     height: Math.min(pageAreaHeight + 120,
                      contentRoot.screenH * 0.9)
 
-    // Public properties for reading selected values after completion
-    // (main.qml applies them via requestCurrentPrinterPreset /
-    // requestCurrentFilamentPreset on wizardFinished).
+    // The ViewModel applies both selections in a single Finish operation.
     property string selectedPrinter: ""
     property string selectedFilament: ""
 
     signal wizardFinished()
+    signal createFilamentRequested()
+    property string entryTier: ""
+    property int filamentSlot: 0
+    function openForTier(tier, slot) {
+        entryTier = tier
+        filamentSlot = slot
+        swipeView.currentIndex = 0
+        open()
+    }
 
     // Lazily resolve the preset service proxy; null-safe (typeof guard
     // matches the PreparePage.qml convention) so the dialog still renders in
     // designer / contexts without a Backend context property.
-    readonly property var configVm: typeof Backend !== "undefined" && Backend ? Backend.configViewModel : null
+    property var configVm: typeof Backend !== "undefined" && Backend ? Backend.configViewModel : null
     // All available vendor names (filename scan, no preset load). The vendor
     // picker lists all availableVendorNames() and loads the chosen vendor's
     // presets on demand (wizardLoadVendor).
     readonly property var availableVendors: configVm ? configVm.wizardAvailableVendorNames() : []
-    // The selected vendor is user-selectable. Defaults to the persisted value
-    // (AppConfig-lite), else the first already-loaded vendor, else empty.
-    property string activeVendor: {
-        if (!configVm) return ""
-        const saved = configVm.wizardSelectedVendor()
-        if (saved.length > 0) return saved
-        const loaded = configVm.wizardVendors()
-        return loaded.length > 0 ? loaded[0] : ""
+    property string activeVendor: ""
+    property bool browsing: false
+    property int catalogueRevision: 0
+    onAboutToShow: {
+        if (!configVm) return
+        const seed = configVm.wizardBeginSelection(entryTier)
+        variantStates = seed.variants || {}
+        checkedProfiles = seed.filaments || []
+        selectedVendorFilters = []
+        selectedTypeFilter = ""
+        selectedPrinterFilters = []
+        creationError = ""
+        customWanted = false
+        activeVendor = seed.vendor || ""
+        browsing = true
+        ++catalogueRevision
     }
-    // Ensure the active vendor's presets are loaded when it changes.
-    onActiveVendorChanged: if (configVm && activeVendor.length > 0) configVm.wizardLoadVendor(activeVendor)
-
-    // U-WIZ: PrinterPicker cells for the active vendor
-    // (ConfigViewModel::wizardPrinterPickerGroups groups the flat preset
-    // names into {model, variants} entries).
-    readonly property var pickerGroups: configVm && activeVendor.length > 0
+    onClosed: {
+        browsing = false
+        if (configVm) configVm.wizardEndSelection()
+    }
+    onActiveVendorChanged: {
+        if (browsing && configVm && activeVendor.length > 0 && configVm.wizardLoadVendor(activeVendor))
+            ++catalogueRevision
+    }
+    readonly property var pickerGroups: browsing && catalogueRevision && activeVendor.length > 0
         ? configVm.wizardPrinterPickerGroups(activeVendor) : []
     // Any grid variant picker having more than one nozzle (upstream
     // is_variants, ConfigWizard.cpp:283-291) -- gates the "All standard".
@@ -116,8 +134,6 @@ CxDialog {
             if (variantStates[keys[i]]) return true
         return false
     }
-    onPickerGroupsChanged: refreshVariantStates()
-    Component.onCompleted: refreshVariantStates()
 
     // ── Custom-printer path state (PageCustom / PageFirmware / PageBedShape /
     // PageDiameters feed upstream custom_config) ──
@@ -130,6 +146,21 @@ CxDialog {
     property int bedShapeType: 0
     property string bedSizeX: "200"
     property string bedSizeY: "200"
+    property string bedOriginX: "0"
+    property string bedOriginY: "0"
+    property string bedHeight: "200"
+    property var bedOutline: []
+    property string creationError: ""
+
+    Platform.FileDialog {
+        id: outlinePicker
+        nameFilters: ["STL (*.stl)"]
+        onAccepted: {
+            root.bedOutline = Backend.editorViewModel.bedShapeProjectionFromStl(
+                Backend.urlToLocalPath(selectedFile))
+            root.creationError = root.bedOutline.length ? "" : qsTr("无法读取热床轮廓。")
+        }
+    }
     property string nozzleDiameter: "0.4"
     property string filamentDiameter: "3.0"
 
@@ -148,7 +179,7 @@ CxDialog {
     // Materials holds all bundles' filament presets).
     readonly property var profilesByVendor: {
         const map = {}
-        if (configVm) {
+        if (browsing && catalogueRevision) {
             const vendors = configVm.wizardVendors()
             for (let i = 0; i < vendors.length; i++) {
                 const names = configVm.wizardMaterialsForVendorAndPrinter(vendors[i], "")
@@ -160,15 +191,15 @@ CxDialog {
         }
         return map
     }
-    readonly property var filamentVendorList: Object.keys(profilesByVendor)
-    readonly property var filamentTypeList: configVm ? configVm.wizardFilamentTypes() : []
+    readonly property var filamentVendorList: availableVendors
+    readonly property var filamentTypeList: browsing && catalogueRevision ? configVm.wizardFilamentTypes() : []
 
     // Printer column: "(All)" first (upstream reload_presets appends
     // "(All)" before the printer presets, ConfigWizard.cpp:741), then the
     // active vendor's printer preset names.
     readonly property var filamentPrinterList: {
         const list = [allPrintersKey]
-        const names = configVm && activeVendor.length > 0
+        const names = browsing && catalogueRevision && activeVendor.length > 0
             ? configVm.wizardPrinterModelsForVendor(activeVendor) : []
         for (let i = 0; i < names.length; i++)
             list.push(names[i])
@@ -179,7 +210,7 @@ CxDialog {
     // type / vendor dimensions.
     readonly property var filteredProfiles: {
         let list = []
-        const vendors = filamentVendorList
+        const vendors = Object.keys(profilesByVendor)
         for (let vi = 0; vi < vendors.length; vi++) {
             const vendor = vendors[vi]
             if (selectedVendorFilters.length > 0 && selectedVendorFilters.indexOf(vendor) < 0)
@@ -230,6 +261,8 @@ CxDialog {
     // index only while custom_wanted; the Filaments page only while any FFF
     // printer variant is selected.
     readonly property var visibleKeys: {
+        if (entryTier === "filament") return ["filaments"]
+        if (entryTier === "printer") return ["printer"]
         const keys = ["printer", "custom"]
         if (customWanted) keys.push("firmware", "bed", "diams")
         if (anyVariantSelected) keys.push("filaments")
@@ -257,7 +290,7 @@ CxDialog {
     }
 
     function profileVendor(profile) {
-        const vendors = filamentVendorList
+        const vendors = Object.keys(profilesByVendor)
         for (let i = 0; i < vendors.length; i++)
             if ((profilesByVendor[vendors[i]] || []).indexOf(profile) >= 0)
                 return vendors[i]
@@ -282,26 +315,10 @@ CxDialog {
         return isNaN(n) ? "0.4" : String(n)
     }
 
-    function refreshVariantStates() {
-        const states = {}
-        if (configVm) {
-            for (let gi = 0; gi < pickerGroups.length; gi++) {
-                const group = pickerGroups[gi]
-                const variants = group.variants
-                for (let vi = 0; vi < variants.length; vi++)
-                    states[variantKey(group.model, variants[vi])] =
-                        configVm.wizardPrinterVariantEnabled(activeVendor, group.model, variants[vi])
-            }
-        }
-        variantStates = states
-    }
-
     function setVariantState(model, preset, enabled) {
         const states = Object.assign({}, variantStates)
         states[variantKey(model, preset)] = enabled
         variantStates = states
-        if (configVm)
-            configVm.wizardSetPrinterVariantEnabled(activeVendor, model, preset, enabled)
     }
 
     function isVariantChecked(model, preset) {
@@ -326,34 +343,21 @@ CxDialog {
     }
 
     function finishWizard() {
-        // on_bnt_finish -> EndModal(wxID_OK) -> run -> apply_config
-        // (ConfigWizard.cpp:2739-2785). The first selected variant wins as
-        // the applied printer preset; the first checked profile wins as the
-        // filament.
-        let firstPreset = ""
-        for (let gi = 0; gi < pickerGroups.length && firstPreset.length === 0; gi++) {
-            const group = pickerGroups[gi]
-            const variants = group.variants
-            for (let vi = 0; vi < variants.length; vi++) {
-                if (isVariantChecked(group.model, variants[vi])) {
-                    firstPreset = variants[vi]
-                    break
-                }
-            }
+        if (!configVm || !browsing) return
+        const printers = []
+        for (const key of Object.keys(variantStates)) {
+            if (variantStates[key])
+                printers.push(key.substring(key.indexOf("\u001f") + 1))
         }
-        let firstProfile = ""
-        for (let fi = 0; fi < filteredProfiles.length && firstProfile.length === 0; fi++)
-            if (checkedProfiles.indexOf(filteredProfiles[fi]) >= 0)
-                firstProfile = filteredProfiles[fi]
-
+        let customPrinter = {}
         // Custom-printer path: persist the collected custom config as a USER
         // printer preset (upstream apply_custom_config writers,
         // ConfigWizard.cpp:1243-1260/1275-1292/1365-1392).
-        if (customWanted && customProfileName.trim().length > 0 && configVm) {
+        if (!entryTier && customWanted) {
+            root.creationError = ""
             const nozzle = isNaN(parseFloat(nozzleDiameter)) ? 0.5 : parseFloat(nozzleDiameter)
             const values = {
                 "gcode_flavor": gcodeFlavorValues[gcodeFlavorIndex] || "marlin",
-                "printable_area": "0,0\n" + bedSizeX + "," + bedSizeY,
                 "nozzle_diameter": nozzle,
                 "filament_diameter": isNaN(parseFloat(filamentDiameter)) ? 3.0 : parseFloat(filamentDiameter)
             }
@@ -371,33 +375,23 @@ CxDialog {
             }
             for (const key in widths)
                 values[key] = (widths[key] * nozzle / 0.4).toFixed(2)
-            if (configVm.wizardCreateCustomPrinterPreset(customProfileName.trim(), values)
-                    && firstPreset.length === 0)
-                firstPreset = customProfileName.trim()
+            const bed = { shape: bedShapeType, width: bedSizeX, depth: bedSizeY,
+                          originX: bedOriginX, originY: bedOriginY,
+                          height: bedHeight, outline: bedOutline }
+            customPrinter = { name: customProfileName.trim(), values: values, bed: bed }
         }
 
-        root.selectedPrinter = firstPreset
-        root.selectedFilament = firstProfile
-        if (configVm) {
-            if (activeVendor.length > 0)
-                configVm.wizardSetSelectedVendor(activeVendor)
-            if (root.selectedPrinter.length > 0)
-                configVm.wizardSetSelectedPrinterModel(root.selectedPrinter)
+        if (!configVm.wizardApplySelection(entryTier, filamentSlot, activeVendor,
+                                           printers, checkedProfiles, customPrinter)) {
+            root.creationError = configVm.lastPresetError
+            return
         }
-        // Finishing the wizard APPLIES the selections (upstream
-        // ConfigWizard::apply_config): the current presets switch to what the
-        // user picked when a preset of that exact name exists.
-        const cfgVm = typeof Backend !== "undefined" && Backend ? Backend.configViewModel : null
-        if (cfgVm) {
-            if (root.selectedFilament.length > 0
-                    && cfgVm.filamentPresetNames.indexOf(root.selectedFilament) >= 0)
-                cfgVm.setCurrentFilamentPreset(root.selectedFilament)
-            if (root.selectedPrinter.length > 0
-                    && cfgVm.printerPresetNames.indexOf(root.selectedPrinter) >= 0)
-                cfgVm.setCurrentPrinterPreset(root.selectedPrinter)
+        root.selectedPrinter = configVm.currentPrinterPreset
+        root.selectedFilament = configVm.filamentPresetForSlot(filamentSlot)
+        if (!entryTier) {
+            Backend.configWizardCompleted = true
+            root.wizardFinished()
         }
-        Backend.configWizardCompleted = true
-        root.wizardFinished()
         root.close()
     }
 
@@ -508,6 +502,7 @@ CxDialog {
             // ── hscroll content area (wxScrolledWindow, scroll rate 30,30) ──
             SwipeView {
                 id: swipeView
+                objectName: "wizardPages"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
@@ -530,6 +525,13 @@ CxDialog {
             }
         }
 
+        Text {
+            Layout.fillWidth: true
+            visible: root.creationError.length > 0
+            text: root.creationError
+            color: Theme.statusError
+            wrapMode: Text.Wrap
+        }
         // StaticLine between content and the button row
         // (ConfigWizard.cpp:2648/2705-2707).
         Rectangle {
@@ -550,7 +552,17 @@ CxDialog {
             Item { Layout.fillWidth: true }
 
             CxButton {
+                objectName: "wizardCreateFilament"
+                visible: root.entryTier === "filament"
+                text: qsTr("创建耗材")
+                onClicked: {
+                    root.close()
+                    root.createFilamentRequested()
+                }
+            }
+            CxButton {
                 id: btnPrev
+                visible: !root.entryTier
                 cxStyle: CxButton.Style.Secondary
                 text: qsTr("上一步")
                 enabled: swipeView.currentIndex > 0
@@ -566,16 +578,19 @@ CxDialog {
             }
             CxButton {
                 id: btnFinish
+                objectName: "wizardFinish"
                 cxStyle: CxButton.Style.Primary
                 text: qsTr("完成")
                 // btn_finish->Enable(any_fff_selected || custom) — at least
                 // one printer variant or the custom path must be selected
                 // (ConfigWizard.cpp:1795-1797).
-                enabled: root.anyVariantSelected || root.customWanted
+                enabled: root.entryTier === "filament" ? root.checkedProfiles.length > 0
+                         : root.anyVariantSelected || root.customWanted
                 onClicked: root.finishWizard()
             }
             CxButton {
                 id: btnCancel
+                objectName: "wizardCancel"
                 cxStyle: CxButton.Style.Secondary
                 text: qsTr("取消")
                 // Cancel closes without applying (run() non-wxID_OK branch
@@ -617,6 +632,7 @@ CxDialog {
                     }
                     CxComboBox {
                         id: vendorCombo
+                        objectName: "wizardVendor"
                         width: 200
                         model: root.availableVendors
                         // Bind currentIndex to activeVendor (two-way via onActivated).
@@ -747,6 +763,7 @@ CxDialog {
                                     }
 
                                     CxCheckBox {
+                                        objectName: "wizardVariant" + pickerCell.index + "_" + variantBlock.index
                                         text: qsTr("%1 mm 喷嘴").arg(
                                             root.variantLabel(pickerCell.modelName, variantBlock.modelData))
                                         checked: root.isVariantChecked(pickerCell.modelName, variantBlock.modelData)
@@ -930,50 +947,40 @@ CxDialog {
                     }
                 }
 
-                // Settings: Size (X)/(Y) point fields (mm).
-                Row {
-                    spacing: root.emUnit / 2
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("尺寸 (X) (mm):")
-                        color: Theme.textTertiary
-                        font.pixelSize: Theme.fontSizeMD
-                    }
-                    CxTextField {
-                        id: bedSizeXField
-                        width: 8 * root.emUnit
-                        text: root.bedSizeX
-                        onActiveFocusChanged: {
-                            if (!activeFocus) {
-                                if (isNaN(parseFloat(text)) || parseFloat(text) <= 0)
-                                    text = root.bedSizeX
-                                else
-                                    root.bedSizeX = text
-                            }
+                Repeater {
+                    model: [
+                        { field: "bedSizeX", label: root.bedShapeType === 1
+                                 ? qsTr("直径 (mm):") : qsTr("尺寸 (X) (mm):"), show: root.bedShapeType !== 2 },
+                        { field: "bedSizeY", label: qsTr("尺寸 (Y) (mm):"), show: root.bedShapeType === 0 },
+                        { field: "bedOriginX", label: qsTr("原点 X (mm):"), show: root.bedShapeType === 0 },
+                        { field: "bedOriginY", label: qsTr("原点 Y (mm):"), show: root.bedShapeType === 0 },
+                        { field: "bedHeight", label: qsTr("打印高度 (mm):"), show: true }
+                    ]
+                    delegate: RowLayout {
+                        required property var modelData
+                        id: dimensionRow
+                        visible: modelData.show
+                        spacing: root.emUnit / 2
+                        Text {
+                            Layout.preferredWidth: 13 * root.emUnit
+                            text: dimensionRow.modelData.label
+                            color: Theme.textTertiary
+                            font.pixelSize: Theme.fontSizeMD
+                        }
+                        CxTextField {
+                            objectName: dimensionRow.modelData.field
+                            Layout.preferredWidth: 8 * root.emUnit
+                            text: root[dimensionRow.modelData.field]
+                            validator: RegularExpressionValidator { regularExpression: /^-?[0-9]*(?:[.][0-9]*)?$/ }
+                            onTextEdited: root[dimensionRow.modelData.field] = text
                         }
                     }
                 }
-                Row {
-                    spacing: root.emUnit / 2
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("尺寸 (Y) (mm):")
-                        color: Theme.textTertiary
-                        font.pixelSize: Theme.fontSizeMD
-                    }
-                    CxTextField {
-                        id: bedSizeYField
-                        width: 8 * root.emUnit
-                        text: root.bedSizeY
-                        onActiveFocusChanged: {
-                            if (!activeFocus) {
-                                if (isNaN(parseFloat(text)) || parseFloat(text) <= 0)
-                                    text = root.bedSizeY
-                                else
-                                    root.bedSizeY = text
-                            }
-                        }
-                    }
+                CxButton {
+                    visible: root.bedShapeType === 2
+                    text: root.bedOutline.length ? outlinePicker.selectedFile.toString().split("/").pop()
+                                                 : qsTr("加载热床轮廓…")
+                    onClicked: outlinePicker.open()
                 }
             }
         }
@@ -1291,8 +1298,10 @@ CxDialog {
                                     const idx = list.indexOf(vendorFilterRow.modelData)
                                     if (idx >= 0)
                                         list.splice(idx, 1)
-                                    else
+                                    else if (root.configVm.wizardLoadVendor(vendorFilterRow.modelData)) {
+                                        ++root.catalogueRevision
                                         list.push(vendorFilterRow.modelData)
+                                    }
                                     root.selectedVendorFilters = list
                                     vendorFilterList.currentIndex = vendorFilterRow.index
                                 }
@@ -1322,6 +1331,7 @@ CxDialog {
                                 anchors.left: parent.left
                                 anchors.leftMargin: 2
                                 width: parent.width - 4
+                                objectName: "wizardProfile" + profileRow.index
                                 text: profileRow.modelData
                                 font.pixelSize: Theme.fontSizeSM
                                 checked: root.checkedProfiles.indexOf(profileRow.modelData) >= 0
@@ -1359,13 +1369,15 @@ CxDialog {
                             compact: true
                             cxStyle: CxButton.Style.Secondary
                             text: qsTr("全部")
-                            onClicked: root.checkedProfiles = root.filteredProfiles.slice()
+                            onClicked: root.checkedProfiles = root.checkedProfiles.concat(
+                                root.filteredProfiles.filter(name => root.checkedProfiles.indexOf(name) < 0))
                         }
                         CxButton {
                             compact: true
                             cxStyle: CxButton.Style.Secondary
                             text: qsTr("无")
-                            onClicked: root.checkedProfiles = []
+                            onClicked: root.checkedProfiles = root.checkedProfiles.filter(
+                                name => root.filteredProfiles.indexOf(name) < 0)
                         }
                     }
                 }

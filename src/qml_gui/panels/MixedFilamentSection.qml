@@ -66,19 +66,8 @@ ColumnLayout {
             iconSize: 14
             cxStyle: CxIconButton.Style.Ghost
             bareBorder: true
-            visible: root.configVm ? (root.totalSlots >= 2
-                     && root.mixedCount === 0
+            visible: root.configVm ? (root.physicalCount >= 2
                      && root.totalSlots < root.configVm.filamentSlotLimit()) : false
-            iconSource: "qrc:/qml/assets/icons/orca_add_filament.svg"
-            toolTipText: qsTr("添加混色耗材丝")
-            onClicked: root.createRequested()
-        }
-        CxIconButton {
-            buttonSize: 24
-            iconSize: 14
-            cxStyle: CxIconButton.Style.Ghost
-            bareBorder: true
-            visible: root.mixedCount > 0
             iconSource: "qrc:/qml/assets/icons/orca_add_filament.svg"
             toolTipText: qsTr("添加混色耗材丝")
             onClicked: root.createRequested()

@@ -44,10 +44,13 @@ SceneTreeModel::SceneTreeModel(EditorViewModel *viewModel, ProjectService *servi
     // printable / move reaches refreshRows() with no extra plumbing.
     connect(m_viewModel, &EditorViewModel::sceneTopologyChanged,
             this, &SceneTreeModel::rebuild);
-    connect(m_viewModel, &EditorViewModel::plateChanged,
-            this, &SceneTreeModel::rebuild);
-    connect(m_viewModel, &EditorViewModel::currentPlateIndexChanged,
-            this, &SceneTreeModel::rebuild);
+    // Thumbnail deliveries and slicing badges emit plateChanged without
+    // changing membership. Resetting the model there loses keyboard focus
+    // and invalidates indexes mid-activation. Only topology rebuilds nodes.
+    connect(m_viewModel, &EditorViewModel::currentPlateIndexChanged, this, [this] {
+      if (rowCount() > 0)
+        emit dataChanged(index(0, 0), index(rowCount() - 1, 0), {IsCurrentPlateRole});
+    });
     connect(m_viewModel, &EditorViewModel::selectionChanged,
             this, &SceneTreeModel::refreshRows);
     connect(m_viewModel, &EditorViewModel::historyAndClipboardChanged,

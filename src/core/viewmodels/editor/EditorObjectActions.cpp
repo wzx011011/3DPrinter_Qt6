@@ -1387,6 +1387,16 @@ private:
 };
 }
 
+bool EditorViewModel::addFilamentSlot()
+{
+  if (!configViewModel_ || configViewModel_->filamentSlotCount() >= int(MAXIMUM_EXTRUDER_NUMBER))
+    return false;
+  return changeFilamentSlot({OWzx::FilamentSlotEdit::Insert, configViewModel_->physicalFilamentSlotCount()},
+                            tr("Add filament"), [this] {
+                              return configViewModel_->insertPhysicalFilamentSlots(1);
+                            });
+}
+
 bool EditorViewModel::deleteFilamentSlot(int index)
 {
   return removeFilamentSlot(index, -1);
@@ -1394,24 +1404,19 @@ bool EditorViewModel::deleteFilamentSlot(int index)
 
 QVariantMap EditorViewModel::commitMixedFilamentSlot(int slot, const QVariantMap &draft)
 {
-  // v2.5.3 B4 (混色): the ConfigViewModel owns the mixed metadata; the
-  // plater side only refreshes the colour mirror + paint swatches after a
-  // successful commit (same post-write sequence as setFilamentColourForSlot).
-  QVariantMap result;
-  if (!configViewModel_)
-  {
-    result.insert(QStringLiteral("ok"), false);
-    result.insert(QStringLiteral("errors"),
-                  QVariantMap{{QStringLiteral("filament_is_mixed"),
-                               QStringLiteral("ConfigViewModel unavailable")}});
+  QVariantMap result{{QStringLiteral("ok"), false}, {QStringLiteral("slot"), slot}};
+  if (!configViewModel_ || !projectService_)
     return result;
-  }
-  result = configViewModel_->commitMixedFilamentSlot(slot, draft);
-  if (result.value(QStringLiteral("ok")).toBool())
-  {
-    syncFilamentColours();
-    emit paintDataChanged();
-  }
+  const bool adding = slot < 0;
+  using Edit = OWzx::FilamentSlotEdit;
+  const Edit edit{adding ? Edit::Insert : Edit::Update,
+                  adding ? configViewModel_->filamentSlotCount() : slot};
+  const bool ok = changeFilamentSlot(edit, adding ? tr("Add mixed filament") : tr("Edit mixed filament"),
+                                     [this, slot, &draft, &result] {
+                                       result = configViewModel_->commitMixedFilamentSlot(slot, draft);
+                                       return result.value(QStringLiteral("ok")).toBool();
+                                     });
+  result.insert(QStringLiteral("ok"), ok);
   return result;
 }
 
@@ -1422,61 +1427,87 @@ bool EditorViewModel::mergeFilamentSlots(int from, int to)
 
 bool EditorViewModel::removeFilamentSlot(int from, int to)
 {
-  if (!projectService_ || !configViewModel_)
+  if (!configViewModel_)
     return false;
   const int count = configViewModel_->filamentSlotCount();
-  if (count <= 1 || from < 0 || from >= count || to == from || to >= count)
+  if (count <= 1 || from < 0 || from >= count || to == from || to >= count
+      || (!configViewModel_->isMixedFilamentSlot(from) && configViewModel_->physicalFilamentSlotCount() <= 1))
     return false;
 
-  const auto remap = projectService_->prepareFilamentSlotRemap(from, to);
+  return changeFilamentSlot({OWzx::FilamentSlotEdit::Remove, from, to},
+                            to < 0 ? tr("Delete filament") : tr("Merge filaments"),
+                            [this, from] { return configViewModel_->removeFilamentSlotAt(from); });
+}
+
+bool EditorViewModel::changeFilamentSlot(OWzx::FilamentSlotEdit edit, const QString &label,
+                                         const std::function<bool()> &applyConfig)
+{
+  using Edit = OWzx::FilamentSlotEdit;
+  if (!projectService_ || !configViewModel_)
+    return false;
+  edit.previousCount = configViewModel_->filamentSlotCount();
+  if (edit.kind == Edit::Insert)
+  {
+    const auto volumes = OWzx::MultiNozzleService::autoAssignVolumeMap(multiNozzleProfileFromConfig(), {1});
+    if (!volumes.empty())
+      edit.defaultVolume = volumes.front();
+  }
+  const auto remap = projectService_->prepareFilamentSlotRemap(edit);
   if (!remap)
-    return false;
-
-  const auto refresh = [this] {
-    if (OWzx::PaintEngine *mmuEngine = cachedPaintEngineForKind(int(PaintKind::Mmu)))
+  {
+    if (!projectService_->loading())
     {
-      for (int object = 0; object < projectService_->modelCount(); ++object)
-      {
-        for (int volume = 0; volume < projectService_->objectVolumeCount(object); ++volume)
-        {
-          if (mmuEngine->cachedSelectorForVolume(object, volume))
-          {
-            auto *selector = mmuEngine->ensureSelector(object, volume);
-            projectService_->deserializePaintIntoSelector(object, volume, PaintKind::Mmu, *selector);
-          }
-        }
-      }
+      statusText_ = tr("This change would move painted faces beyond filament %1.")
+                        .arg(int(Slic3r::EnforcerBlockerType::ExtruderMax));
+      emit stateChanged();
     }
+    return false;
+  }
+
+  const auto before = configViewModel_->filamentSlots();
+  const auto globalBefore = configViewModel_->filamentSlotKeyValues();
+  const int selectedBefore = m_mmuSelectedExtruder;
+  const int selectedAfter = edit.remapId(selectedBefore + 1, std::max(1, edit.replacement())) - 1;
+  const bool movesIds = edit.kind == Edit::Remove
+                     || (edit.kind == Edit::Insert && edit.slot < edit.previousCount);
+  const auto refresh = [this, movesIds](int selected) {
+    m_mmuSelectedExtruder = selected;
     syncFilamentColours();
-    rebuildObjectEntriesFromService();
-    refreshMeshCacheAndFitHint();
+    if (movesIds)
+    {
+      if (auto *engine = cachedPaintEngineForKind(int(PaintKind::Mmu)))
+      {
+        for (int object = 0; object < projectService_->modelCount(); ++object)
+          for (int volume = 0; volume < projectService_->objectVolumeCount(object); ++volume)
+          {
+            if (!engine->cachedSelectorForVolume(object, volume))
+              continue;
+            if (auto *selector = engine->ensureSelector(object, volume))
+              projectService_->deserializePaintIntoSelector(object, volume, PaintKind::Mmu, *selector);
+          }
+      }
+      rebuildObjectEntriesFromService();
+      refreshMeshCacheAndFitHint();
+    }
     emitPaintClusterChanged();
   };
 
-  const auto before = configViewModel_->filamentSlots();
-  // Global per-feature filament selectors follow the removed slot the same
-  // way the preset slots do (upstream Plater::on_filaments_delete support
-  // key handling, Plater.cpp:21488-21496); capture them so the undo restores
-  // both sides.
-  const auto globalBefore = configViewModel_->filamentSlotKeyValues();
-  if (!projectService_->applyFilamentSlotRemap(*remap, true))
+  // A rejected draft must leave the project and undo stack untouched.
+  if (!applyConfig())
     return false;
-  if (!configViewModel_->removeFilamentSlotAt(from))
+  if (!projectService_->applyFilamentSlotRemap(*remap, true))
   {
-    projectService_->applyFilamentSlotRemap(*remap, false);
+    configViewModel_->restoreFilamentSlots(before);
+    configViewModel_->applyFilamentSlotKeyValues(globalBefore);
     return false;
   }
-  // Upstream semantics for the selectors (1-based slot, 0 = default):
-  // pointing at the removed slot resets to the default, higher slots shift
-  // down; a merge does not retarget them.
   auto globalAfter = globalBefore;
   for (auto it = globalAfter.begin(); it != globalAfter.end(); ++it)
   {
-    const int value = it.value().toInt();
-    if (value == from + 1)
-      it.value() = 0;
-    else if (value > from + 1)
-      it.value() = value - 1;
+    const int id = it.value().toInt();
+    const int mapped = edit.remapId(id);
+    if (mapped != id)
+      it.value() = mapped;
   }
   configViewModel_->applyFilamentSlotKeyValues(globalAfter);
   if (m_undoManager)
@@ -1485,22 +1516,22 @@ bool EditorViewModel::removeFilamentSlot(int from, int to)
     const QPointer<EditorViewModel> editor(this);
     const QPointer<ConfigViewModel> config(configViewModel_);
     m_undoManager->push(new FilamentSlotCommand(
-        to < 0 ? tr("Delete filament") : tr("Merge filaments"),
-        [editor, config, remap, before, after, globalBefore, globalAfter,
-         refresh](bool forward) {
+        label, [editor, config, remap, before, after, globalBefore, globalAfter,
+                selectedBefore, selectedAfter, refresh](bool forward) {
           if (editor && config && editor->configViewModel_ == config.data()
               && editor->projectService_
               && editor->projectService_->applyFilamentSlotRemap(*remap, forward))
           {
             config->restoreFilamentSlots(forward ? after : before);
             config->applyFilamentSlotKeyValues(forward ? globalAfter : globalBefore);
-            refresh();
+            refresh(forward ? selectedAfter : selectedBefore);
           }
         }));
   }
-  statusText_ = to < 0 ? tr("已删除耗材槽位 %1").arg(from + 1)
-                       : tr("已合并耗材槽位 %1 -> %2").arg(from + 1).arg(to + 1);
-  refresh();
+  if (edit.kind == Edit::Remove)
+    statusText_ = edit.mergeTarget < 0 ? tr("已删除耗材槽位 %1").arg(edit.slot + 1)
+                                      : tr("已合并耗材槽位 %1 -> %2").arg(edit.slot + 1).arg(edit.mergeTarget + 1);
+  refresh(selectedAfter);
   invalidateAllSliceResults();
   emit stateChanged();
   return true;

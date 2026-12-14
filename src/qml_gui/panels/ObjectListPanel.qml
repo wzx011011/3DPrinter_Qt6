@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQml.Models
 import OWzx
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -109,47 +110,33 @@ Rectangle {
         const m = treeView.model
         if (!m || !root.editorVm)
             return
-        // Pass 1: plate rows are root children and sit at rows 0..plateCount-1
-        // while everything below them is still collapsed.
-        const plateCount = root.editorVm.plateCount
-        for (let row = 0; row < plateCount && row < treeView.rows; ++row) {
+        // Expanding a parent inserts its children immediately after it. Walk
+        // the flattened tree in order so earlier plates cannot shift later
+        // plate rows out of the scan, and leaves are never retried.
+        for (let row = 0; row < treeView.rows; ++row) {
             const idx = treeView.index(row, 0)
-            if (m.nodeTypeAt(idx) !== root.nodePlate)
+            const type = m.nodeTypeAt(idx)
+            const key = root._expansionKey(type, m.plateIndexAt(idx), m.sourceObjectIndexAt(idx))
+            if (!key)
                 continue
-            const key = root._expansionKey(root.nodePlate, m.plateIndexAt(idx), -1)
-            const want = key in root._userExpansion ? root._userExpansion[key] : true
+            const want = key in root._userExpansion ? root._userExpansion[key] : type === root.nodePlate
             if (want !== treeView.isExpanded(row)) {
                 if (want) treeView.expand(row)
                 else treeView.collapse(row)
             }
         }
-        // Pass 2: object / instance-root rows (only materialized where their
-        // parents are expanded; expanding a found row can reveal more rows,
-        // so loop until a full sweep adds nothing).
-        var expandedSomething = true
-        while (expandedSomething) {
-            expandedSomething = false
-            for (let row = 0; row < treeView.rows; ++row) {
-                const idx = treeView.index(row, 0)
-                const type = m.nodeTypeAt(idx)
-                if (type !== root.nodeObject && type !== root.nodeInstanceRoot)
-                    continue
-                const key = root._expansionKey(type, -1, m.sourceObjectIndexAt(idx))
-                const want = root._userExpansion[key] === true
-                if (want && !treeView.isExpanded(row)) {
-                    treeView.expand(row)
-                    expandedSomething = true
-                }
-            }
-        }
     }
 
+    // A queued Qt.callLater can outlive the panel when a window closes
+    // during reset. Own the deferred layout pass with the tree instead.
+    Timer {
+        id: expansionAfterReset
+        interval: 0
+        onTriggered: root._reapplyExpansion()
+    }
     Connections {
         target: treeView.model
-        function onModelReset() {
-            // Defer until the view has laid the reset rows out.
-            Qt.callLater(root._reapplyExpansion)
-        }
+        function onModelReset() { expansionAfterReset.restart() }
     }
 
     // ── drag-reorder state (upstream OnDrop, parity doc §2 + §7 补全) ────────
@@ -238,6 +225,7 @@ Rectangle {
         // 3195-3229): focusing it pops the SearchObjectDialog result list.
         CxTextField {
             id: objectSearchField
+            Accessible.name: placeholderText
             Layout.fillWidth: true
             Layout.margins: 2
             placeholderText: qsTr("搜索盘、模型和零件。")
@@ -296,6 +284,43 @@ Rectangle {
 
         TreeView {
             id: treeView
+            objectName: "prepareObjectTree"
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Tree
+            Accessible.name: qsTranslate("LeftSidebar", "对象列表")
+            selectionModel: ItemSelectionModel { model: treeView.model }
+
+            function focusRow(row) {
+                if (row < 0 || row >= rows)
+                    return
+                selectionModel.setCurrentIndex(index(row, 0), ItemSelectionModel.NoUpdate)
+            }
+            onActiveFocusChanged: {
+                if (activeFocus && currentRow < 0)
+                    focusRow(0)
+            }
+            // TreeView owns arrow navigation and disclosure. Activation goes
+            // through the same source-index selection and scope as a click.
+            Keys.onPressed: event => {
+                if (event.key !== Qt.Key_Space && event.key !== Qt.Key_Return
+                        && event.key !== Qt.Key_Enter)
+                    return
+                // A queued layout may have recycled the current delegate.
+                // Keyboard activation follows the model's current index.
+                const idx = treeView.selectionModel.currentIndex
+                const m = treeView.model
+                if (!idx.valid || !m || !root.editorVm)
+                    return
+                event.accepted = true
+                const type = m.nodeTypeAt(idx)
+                if (type === root.nodeInstanceRoot)
+                    treeView.toggleExpanded(currentRow)
+                else
+                    root._selectRow({ nodeType: type, plateIndex: m.plateIndexAt(idx),
+                                      sourceObjectIndex: m.sourceObjectIndexAt(idx),
+                                      volumeIndex: m.volumeIndexAt(idx),
+                                      instanceIndex: m.instanceIndexAt(idx) }, event.modifiers)
+            }
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -332,6 +357,21 @@ Rectangle {
 
             delegate: Item {
                 id: treeRow
+                required property int row
+                objectName: "objectTreeRow" + row
+                Accessible.role: Accessible.TreeItem
+                Accessible.name: treeRow.display
+                Accessible.focusable: true
+                Accessible.focused: treeView.activeFocus && treeView.currentRow === row
+                Accessible.selected: nodeType === root.nodePlate ? isCurrentPlate : objectSelected
+                Accessible.onPressAction: {
+                    treeView.forceActiveFocus(Qt.OtherFocusReason)
+                    treeView.focusRow(row)
+                    if (treeRow.nodeType === root.nodeInstanceRoot)
+                        treeView.toggleExpanded(row)
+                    else
+                        root._selectRow(treeRow, Qt.NoModifier)
+                }
 
                 required property bool expanded
                 required property bool hasChildren
@@ -375,6 +415,12 @@ Rectangle {
                     anchors.fill: parent
                     visible: treeRow.nodeType === root.nodePlate && treeRow.isCurrentPlate
                     color: Theme.bgHover
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    visible: treeView.activeFocus && treeView.currentRow === treeRow.row
+                    color: "transparent"
+                    border.color: Theme.borderFocus
                 }
                 // Drop indicator: 2px accent band on the target row's top
                 // edge (insertion before the hovered row).
@@ -433,9 +479,9 @@ Rectangle {
                         Layout.preferredHeight: 10
                         Layout.alignment: Qt.AlignVCenter
                         radius: 2
-                        color: root.editorVm
-                               ? root.editorVm.plateThumbnailColor(treeRow.plateIndex)
-                               : Theme.textTertiary
+                        // The outside group and non-plate nodes have no plate index.
+                        color: treeRow.plateIndex < 0 ? Theme.statusWarning
+                               : treeRow.isCurrentPlate ? Theme.accent : Theme.textTertiary
                     }
                     Image {
                         visible: treeRow.nodeType === root.nodeObject
@@ -581,6 +627,8 @@ Rectangle {
                         }
                         if (!root.editorVm)
                             return
+                        treeView.forceActiveFocus(Qt.MouseFocusReason)
+                        treeView.focusRow(treeRow.row)
                         rowMouse._pressX = mouse.x
                         rowMouse._pressY = mouse.y
                         // X6 补全: volume rows arm drags too (same-object

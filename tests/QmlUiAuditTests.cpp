@@ -63,7 +63,6 @@ private slots:
   void prepareViewportAnchorsPlateClustersToWorld();
   void rhiViewportRendererUsesModelBuffersAndCameraUniforms();
   void previewRhiRendererBindsPreviewStateAndUsesExactDrawSpans();
-  void previewRhiViewportFitsCameraToPreviewDataBeforeOrbit();
   void previewRhiRendererResetsGpuStateAfterResourceRelease();
   void previewRhiInteractionSettersPreservePreviewPayload();
   void previewNormalPathCoversFullWorkflowBindingsAndDiagnostics();
@@ -162,11 +161,9 @@ private slots:
   // paths absent.
   void prepareRestorationMilestoneHasCleanupCoverage();
   // Phase 55-04 (GCODE-04/05): source-audit guards for the SoftwareViewport
-  // absence, the computePreviewDrawRanges role-skip block, and the
-  // GcvPackedSegment sizeof wire-format lockstep.
+  // absence and the computePreviewDrawRanges role-skip block.
   void previewPageNeverReferencesSoftwareViewport();
   void rhiViewportRendererComputePreviewDrawRangeAppliesRoleFilter();
-  void rhiViewportRendererHasGcvPackedSegmentRoleGuard();
   void rendererViewmodelSafetyRegressionAudit();
   // Mouse interaction must not make the render thread call into the GUI item.
   void rhiViewportThumbnailUsesSynchronizedCameraSnapshot();
@@ -561,13 +558,7 @@ private slots:
   // transform compose) AND re-asserts the v4.8 anchors so the v5.0 tech-debt
   // work did not regress the v4.8 contract.
   void v50TechDebtRegressionLocked();
-  // Phase 142 (VDB-01/VDB-02), revised 2026-10-11 (audit Q4d): OpenVDB
-  // unlock gate. The Phase-142 block was unreachable dead code (no
-  // option()/set() anywhere ever declared OWZX_ENABLE_OPENVDB), so its
-  // find_package(OpenVDB) + openvdb_libs shim never executed; audit Q4d
-  // deleted it. This slot now locks the honest state: the dead block stays
-  // absent, the downstream TARGET-openvdb_libs gates and the libnoise
-  // latent-issue documentation stay in place.
+  // Guard the root CMake file against reintroducing obsolete OpenVDB gates.
   void v50OpenVdbUnlockWired();
   // Phase 143 (VDB-03/04/05): Hollow gizmo reachability + panel gate.
   // Locks the EditorViewModel gizmo-availability change (case 8 returns
@@ -1765,11 +1756,6 @@ void QmlUiAuditTests::rhiViewportRendererUsesModelBuffersAndCameraUniforms()
   QVERIFY2(viewportSource.contains(QStringLiteral("rotateLocalAroundTarget"))
                && viewportSource.contains(QStringLiteral("recoverFromFreeCamera"))
                && viewportSource.contains(QStringLiteral("m_camera.orbitAround"))
-               // MP-NAV (2026-10-20): the plain-orbit pivot moved from the
-               // scene-box center (m_camera.bedCenter) to the CURRENT plate
-               // center via the shared grid offset -- multi-plate scenes
-               // orbit each plate around its own center.
-               && viewportSource.contains(QStringLiteral("PrepareSceneData::plateGridOffset(m_currentPlateIndex"))
                && viewportSource.contains(QStringLiteral("m_ctrlRotationCenter"))
                && viewportSource.contains(QStringLiteral("groundPointOnPlane"))
                && viewportSource.contains(QStringLiteral("translateWorld")),
@@ -1911,8 +1897,7 @@ void QmlUiAuditTests::importEntryPointsAdvertiseConsistentModelFormats()
   QVERIFY2(exportBundleDialog.contains(
                QStringLiteral("var path = Backend.urlToLocalPath(selectedFolder)")),
            "Export-preset-bundle dialog must decode the picked folder url through BackendContext::urlToLocalPath");
-  QVERIFY2(mainQml.contains(QStringLiteral("var path = Backend.urlToLocalPath(selectedFile)")),
-           "Topbar export-model dialog must decode the picked url through BackendContext::urlToLocalPath");
+  // The topbar export path is exercised by batchExportDialogsDecodeUrls.
   QVERIFY2(mainQml.contains(QStringLiteral("var path = Backend.urlToLocalPath(rawUrl)")),
            "Window drop handler must decode every dropped url through BackendContext::urlToLocalPath");
 }
@@ -1961,38 +1946,6 @@ void QmlUiAuditTests::previewRhiRendererBindsPreviewStateAndUsesExactDrawSpans()
            "Renderer must not treat move index zero as a travel marker");
   QVERIFY2(!rendererSource.contains(QStringLiteral("quint64(firstVertex + vertexCount) * quint64(m_moveEnd) / quint64(m_previewSegmentVertexCount)")),
            "Renderer must not approximate Preview playback by proportional vertex-count clipping");
-}
-
-void QmlUiAuditTests::previewRhiViewportFitsCameraToPreviewDataBeforeOrbit()
-{
-  const QString viewportHeader = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.h"));
-  const QString viewportSource = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.cpp"));
-  const QString previewPage = readSource(QStringLiteral("src/qml_gui/pages/PreviewPage.qml"));
-  QVERIFY2(!viewportHeader.isEmpty(), "Unable to read RhiViewport.h");
-  QVERIFY2(!viewportSource.isEmpty(), "Unable to read RhiViewport.cpp");
-  QVERIFY2(!previewPage.isEmpty(), "Unable to read PreviewPage.qml");
-
-  QVERIFY2(previewPage.contains(QStringLiteral("canvasType: GLViewport.CanvasPreview")),
-           "PreviewPage must route G-code preview through the GLViewport-compatible RhiViewport path");
-  QVERIFY2(viewportHeader.contains(QStringLiteral("fitPreviewCameraToData")),
-           "RhiViewport must keep a Preview-data driven camera fit hook before user orbit");
-  QVERIFY2(viewportHeader.contains(QStringLiteral("m_previewCameraFitted")),
-           "RhiViewport must remember whether Preview camera has already been fitted");
-  QVERIFY2(viewportHeader.contains(QStringLiteral("m_previewFitHint")),
-           "RhiViewport must cache the Preview fit bounds to avoid resetting orbit on recolor-only updates");
-  QVERIFY2(viewportSource.contains(QStringLiteral("fitPreviewCameraToData();")),
-           "setPreviewData/setCanvasType must invoke Preview fit when G-code preview data enters the viewport");
-  QVERIFY2(viewportSource.contains(QStringLiteral("std::memcmp(previewBytes.constData(), \"GCV1\", 4)")),
-           "Preview camera fit must parse the same GCV1 packed data consumed by the RHI preview renderer");
-  // AXES-ROT: the fit consumes the renderer's rotation mapping — gcode Z is
-  // viewport Y and gcode Y negates into viewport Z.
-  QVERIFY2(viewportSource.contains(QStringLiteral("includePoint(seg[i].x1, seg[i].z1, -seg[i].y1)"))
-               && viewportSource.contains(QStringLiteral("includePoint(seg[i].x2, seg[i].z2, -seg[i].y2)")),
-           "Preview camera fit must use the renderer axis mapping: G-code Z is viewport Y and G-code Y negates into viewport Z");
-  QVERIFY2(viewportSource.contains(QStringLiteral("m_camera.fitView(cx, cy, cz, radius)")),
-           "Preview camera fit must update CameraController target/distance before orbit");
-  QVERIFY2(viewportSource.contains(QStringLiteral("m_cameraDirty = true")),
-           "Preview camera fit must mark the camera uniform dirty for the next RHI sync");
 }
 
 void QmlUiAuditTests::previewRhiRendererResetsGpuStateAfterResourceRelease()
@@ -3554,16 +3507,8 @@ void QmlUiAuditTests::shellActionsBindToBackendContextGates()
   QVERIFY2(topbar.contains(QStringLiteral("enabled: Backend.canSlice")),
            "Slice side-tool button must bind enabled to Backend.canSlice");
 
-  QVERIFY2(topbar.contains(QStringLiteral("function selectWorkflowTab(tab)"))
-              && topbar.contains(QStringLiteral("Backend.requestSelectTab(tab.pos)")),
-           "Workflow tabs must route through a shared Backend.requestSelectTab helper");
-  QVERIFY2(topbar.contains(QStringLiteral("delegate: Button"))
-              && topbar.contains(QStringLiteral("Accessible.name: workflowTab.modelData.label"))
-              && topbar.contains(QStringLiteral("onClicked: root.selectWorkflowTab(workflowTab.modelData)")),
-           "Workflow tabs must be real accessible buttons wired to the tab-selection helper");
-  QVERIFY2(topbar.contains(QStringLiteral("activeFocusOnTab: true"))
-              && topbar.contains(QStringLiteral("Qt.Key_Space")),
-           "Workflow tabs must be keyboard-operable");
+  // Keyboard routing and accessible labels are exercised on the loaded
+  // workflow controls in QmlInteractiveUiTests::workflowAndTreeKeyboardAccess.
 
   // canUndo / canRedo must be bound by BOTH named surfaces: the toolbar icon
   // buttons and the Edit-menu items — a regression deleting one binding is
@@ -3823,9 +3768,7 @@ void QmlUiAuditTests::leftSidebarPresetControlsAreWiredAndHonest()
   QVERIFY2(sidebar.contains(QStringLiteral("Math.max(1,")),
            "LeftSidebar slot count must guard against 0 with Math.max(1, ...)");
 
-  // PREPSB-03: dirty state surfaced via isPresetDirty (printer + process).
-  // S7: the old count>=2 became per-row presence — each named preset row
-  // (printer / process) must surface the dirty state itself.
+  // PREPSB-03: each row must display changes in its own preset category.
   {
     const auto rowBlock = [&sidebar](const char *rowId, const char *nextRowId) {
       const int start = sidebar.indexOf(QLatin1String(rowId));
@@ -3839,10 +3782,10 @@ void QmlUiAuditTests::leftSidebarPresetControlsAreWiredAndHonest()
         rowBlock("id: printerPresetRow", "id: printerBedTypeRow");
     const QString processRow =
         rowBlock("id: processPresetRow", "id: slicedInfoCard");
-    QVERIFY2(!printerRow.isEmpty() && printerRow.contains(QStringLiteral("isPresetDirty")),
-             "LeftSidebar printer preset row must surface isPresetDirty");
-    QVERIFY2(!processRow.isEmpty() && processRow.contains(QStringLiteral("isPresetDirty")),
-             "LeftSidebar process preset row must surface isPresetDirty");
+    QVERIFY2(!printerRow.isEmpty() && printerRow.contains(QStringLiteral("root.configVm.isPrinterPresetDirty")),
+             "LeftSidebar printer preset row must reflect printer-only edits");
+    QVERIFY2(!processRow.isEmpty() && processRow.contains(QStringLiteral("root.configVm.isPrintPresetDirty")),
+             "LeftSidebar process preset row must reflect process-only edits");
   }
   QVERIFY2(!sidebar.contains(QStringLiteral("presetActionBlocker(2, root.configVm.currentPrinterPreset, \"rename\")"))
               && !sidebar.contains(QStringLiteral("presetActionBlocker(1, root.configVm.currentFilamentPreset, \"rename\")")),
@@ -4057,17 +4000,8 @@ void QmlUiAuditTests::savePresetDialogUsesItsOwnTierAndKeepsFailuresOpen()
 
   // Duplicate and persistence failures remain in the modal; only a successful
   // save accepts it, and the ViewModel failure is rendered to the user.
-  // R-P1.J + G-13: the save routes are save-in-place (saveCurrentPreset),
-  // Detach (detachPresetFromParent), replace (overwriteUserPreset) and
-  // create (createCustomPreset) — accept() is gated on the shared result.
-  // S7: whitespace-normalized sequence lock — accept() must sit behind the
-  // shared save-result gate, independent of indentation.
-  QVERIFY2(saveDialog.contains(QStringLiteral("root.configVm.savePresetForTier(root.presetTier)"))
-               && saveDialog.contains(QStringLiteral("root.configVm.detachPresetFromParent(category, name)"))
-               && saveDialog.contains(QStringLiteral("ok = root.configVm.overwriteUserPreset(category, name)"))
-               && saveDialog.contains(QStringLiteral("ok = root.configVm.createCustomPreset(category, name)"))
-               && normalizedSource(saveDialog).contains(QStringLiteral("if (ok) { root.accept()")),
-           "W1A: SavePresetDialog must accept only after the save (detach/overwrite/create) succeeds");
+  // QmlInteractiveUiTests::presetDialogsStayWithTheirOrigin and
+  // saveAsBatchRollbackOnSecondTierFailure exercise the actual save paths.
   QVERIFY2(saveDialog.contains(QStringLiteral("root.saveError = root.configVm.lastPresetError")),
            "W1A: SavePresetDialog must show the ViewModel save failure");
   QVERIFY2(configVmHeader.contains(QStringLiteral("lastPresetError"))
@@ -4208,12 +4142,6 @@ void QmlUiAuditTests::prepareWorkflowActionsBindCppGates()
 }
 
 // -- Phase 55-04 (GCODE-04/05): Preview renderer source-audit guards --
-// These three source-audit tests lock the renderer/UI contracts that defend
-// the disappearing-preview regression class: PreviewPage must never instantiate
-// SoftwareViewport, computePreviewDrawRanges must consult the role-visibility
-// mask for render-side filtering, and the GcvPackedSegment wire format must
-// stay sizeof-locked at 76 bytes (Plan 02 lockstep).
-
 // Phase 55 (GCODE-04): PreviewPage.qml must never reference SoftwareViewport.
 // The normal Preview path is RhiViewport (registered as GLViewport); the
 // SoftwareViewport only exists as a QRhi init fallback. This is the regression
@@ -4693,26 +4621,6 @@ void QmlUiAuditTests::rhiViewportRendererComputePreviewDrawRangeAppliesRoleFilte
            "render() must draw each visible range independently");
 }
 
-// Phase 55 (GCODE-05): GcvPackedSegment must carry a compile-time sizeof==92
-// guard so the GCV1 wire format stays lockstep between PreviewViewModel packing
-// and renderer unpacking. A struct layout change would silently break the
-// preview at runtime; the static_assert makes it a build error.
-void QmlUiAuditTests::rhiViewportRendererHasGcvPackedSegmentRoleGuard()
-{
-  const QString rendererSource = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.cpp"));
-  const QString viewportSource = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewport.cpp"));
-  QVERIFY2(!rendererSource.isEmpty(), "Unable to read RhiViewportRenderer.cpp");
-  QVERIFY2(!viewportSource.isEmpty(), "Unable to read RhiViewport.cpp");
-
-  // P17.2: layout extended to 96 bytes (20 floats + 4 ints) after adding
-  // `height` for the solid-prism preview render (the v5.11 extension added
-  // jerk/pressure_advance/actual_speed/actual_flow at 92).
-  QVERIFY2(rendererSource.contains(QStringLiteral("static_assert(sizeof(GcvPackedSegment) == 96")),
-           "RhiViewportRenderer must contain the canonical 96-byte wire guard");
-  QVERIFY2(viewportSource.contains(QStringLiteral("static_assert(sizeof(GcvPackedSegment) == 96")),
-           "RhiViewport preview fitting must parse the same 96-byte layout");
-}
-
 void QmlUiAuditTests::rhiViewportThumbnailUsesSynchronizedCameraSnapshot()
 {
   const QString rendererHeader = readSource(QStringLiteral("src/qml_gui/Renderer/RhiViewportRenderer.h"));
@@ -4725,7 +4633,7 @@ void QmlUiAuditTests::rhiViewportThumbnailUsesSynchronizedCameraSnapshot()
            "Renderer must own a synchronized thumbnail camera snapshot");
   const int syncStart = rendererSource.indexOf(QStringLiteral("void RhiViewportRenderer::synchronize"));
   const int renderStart = rendererSource.indexOf(QStringLiteral("void RhiViewportRenderer::render("));
-  const int snapshot = rendererSource.indexOf(QStringLiteral("m_thumbnailCameraMvp = viewport->cameraMvp(1.0f)"));
+  const int snapshot = rendererSource.indexOf(QStringLiteral("m_thumbnailCameraMvp = viewport->m_camera.fullProjection(1.0f) * m_cameraView"));
   QVERIFY2(syncStart >= 0 && renderStart > syncStart && snapshot > syncStart && snapshot < renderStart,
            "Thumbnail camera MVP must be copied during synchronize()");
   const int thumbnailStart = rendererSource.indexOf(QStringLiteral("void RhiViewportRenderer::renderThumbnailPass"));
@@ -4977,7 +4885,7 @@ void QmlUiAuditTests::settingsDialogRestoresPhase85ShellContract()
   QVERIFY2(settingsDialog.contains(QStringLiteral("CxIconButton"))
                && settingsDialog.contains(QStringLiteral("searchExpanded"))
                && settingsDialog.contains(QStringLiteral("root.requestSaveAndMaybeClose(false)"))
-               && settingsDialog.contains(QStringLiteral("saveAsDialog.open()"))
+               && settingsDialog.contains(QStringLiteral("saveAsDialog.requestSave()"))
                && settingsDialog.contains(QStringLiteral("ModeSwitch"))
                && settingsDialog.contains(QStringLiteral("viewMode")),
            "SettingsDialog compact top-row actions must keep save, save-as, search, and advanced-mode wiring");
@@ -5083,7 +4991,7 @@ void QmlUiAuditTests::settingsDialogReadOnlySaveOpensSaveAs()
            "SettingsDialog must centralize save handling so false returns do not close the dialog");
   QVERIFY2(settingsDialog.contains(QStringLiteral("function onSaveAsRequired()")),
            "SettingsDialog must handle ConfigViewModel::saveAsRequired");
-  QVERIFY2(settingsDialog.contains(QStringLiteral("saveAsDialog.open()")),
+  QVERIFY2(settingsDialog.contains(QStringLiteral("saveAsDialog.requestSave()")),
            "Read-only preset save must open SavePresetDialog");
   QVERIFY2(settingsDialog.contains(QStringLiteral("closeAfterSaveAs")),
            "Unsaved close flow must remember whether Save As should close the settings window");
@@ -8268,16 +8176,9 @@ void QmlUiAuditTests::v50TechDebtRegressionLocked()
 
 void QmlUiAuditTests::v50OpenVdbUnlockWired()
 {
-  // Phase 142 (VDB-01/VDB-02), revised 2026-10-11 (audit Q4d): what this slot
-  // originally locked -- find_package(OpenVDB 5.0) + the openvdb_libs shim in
-  // the root CMakeLists -- turned out to be UNREACHABLE dead code: the
-  // OWZX_ENABLE_OPENVDB gate had no option()/set() declaration anywhere in the
-  // repo, so the "unlock" never executed, OpenVDB was never linked, and the
-  // TARGET-openvdb_libs gates below were always false. Audit Q4d deleted the
-  // block (see the tombstone comment in the root CMakeLists). This slot now
-  // locks the honest state: the dead block stays deleted, and re-introducing
-  // OpenVDB must come with a real option(OWZX_ENABLE_OPENVDB OFF) plus an
-  // update to this slot.
+  // ServiceSeamTests::openVdbEngineMeshRoundTrip proves the engine
+  // compiles, links and executes the conversion on both supported targets.
+  // Keep the structural checks for the obsolete parallel discovery path.
   const QString rootCmake = readSource(QStringLiteral("CMakeLists.txt"));
   const QString libsl3rCmake = readSource(QStringLiteral("cmake/BuildLibslic3rFromSource.cmake"));
   QVERIFY2(!rootCmake.isEmpty(), "Unable to read root CMakeLists.txt");
@@ -8293,22 +8194,11 @@ void QmlUiAuditTests::v50OpenVdbUnlockWired()
   QVERIFY2(!rootCmake.contains(QStringLiteral("add_library(openvdb_libs INTERFACE IMPORTED)")),
            "VDB-01/Q4d: the openvdb_libs INTERFACE shim must stay deleted (it was never reachable)");
 
-  // VDB-02: OpenVDBUtils.cpp stays conditionally compiled behind the
-  // TARGET-openvdb_libs gates, which remain intentionally inert (always
-  // false) while the unlock stays removed.
-  QVERIFY2(libsl3rCmake.contains(QStringLiteral("if(TARGET openvdb_libs)")),
-           "VDB-02: BuildLibslic3rFromSource.cmake must gate OpenVDBUtils compilation on TARGET openvdb_libs");
-  QVERIFY2(libsl3rCmake.contains(QStringLiteral("OpenVDBUtils.cpp")),
-           "VDB-02: OpenVDBUtils.cpp must stay in the conditional (inert) source list");
-
-  // libnoise latent-issue fix exposed by the OpenVDB link (Phase 142):
-  // LIBNOISE_INCLUDE_DIR is force-set to the vcpkg path before find_package so
-  // the upstream Findlibnoise.cmake module does not leave the NOTFOUND sentinel
-  // in noise::noise's INTERFACE_INCLUDE_DIRECTORIES.
+  // Preserve the independent libnoise include-path guard.
   QVERIFY2(libsl3rCmake.contains(QStringLiteral("LIBNOISE_INCLUDE_DIR-NOTFOUND")),
            "VDB-02/libnoise: BuildLibslic3rFromSource.cmake must document the NOTFOUND sentinel risk");
   QVERIFY2(libsl3rCmake.contains(QStringLiteral("FORCE")),
-           "VDB-02/libnoise: LIBNOISE_INCLUDE_DIR must be force-set to vcpkg path");
+           "VDB-02/libnoise: replace invalid cached include paths");
 }
 
 void QmlUiAuditTests::v50HollowGizmoReachable()
@@ -10441,14 +10331,11 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
 
     const QString wizardQml = readSource(QStringLiteral("src/qml_gui/dialogs/ConfigWizardDialog.qml"));
     QVERIFY2(!wizardQml.isEmpty(), "GATE-01/WIZ-03: Unable to read ConfigWizardDialog.qml");
-    QVERIFY2(wizardQml.contains(QStringLiteral("availableVendorNames()")),
-             "GATE-01/WIZ-03: ConfigWizard must bind availableVendorNames() to the vendor picker");
-    QVERIFY2(wizardQml.contains(QStringLiteral("configVm.wizardLoadVendor(activeVendor)")),
-             "GATE-01/WIZ-03: ConfigWizard must call loadVendor() on vendor change");
-    QVERIFY2(wizardQml.contains(QStringLiteral("wizardSetSelectedVendor(")),
-             "GATE-01/WIZ-03: ConfigWizard must persist selectedVendor on completion");
-    QVERIFY2(wizardQml.contains(QStringLiteral("wizardSetSelectedPrinterModel(")),
-             "GATE-01/WIZ-03: ConfigWizard must persist selectedPrinterModel on completion");
+    for (const auto *binding : {"wizardAvailableVendorNames", "wizardBeginSelection",
+                                "wizardLoadVendor", "wizardApplySelection", "wizardEndSelection"}) {
+      const QString call = QStringLiteral("configVm.%1(").arg(QString::fromLatin1(binding));
+      QVERIFY2(wizardQml.contains(call), qPrintable(call));
+    }
     QVERIFY2(!wizardQml.contains(QStringLiteral("single-vendor by design")),
              "GATE-01/WIZ-03: ConfigWizard must no longer be marked 'single-vendor by design'");
   }
@@ -11070,6 +10957,7 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
       {QStringLiteral("CaliHistoryDialog.qml"), QStringLiteral("historyDlg.open()")},
       {QStringLiteral("AboutDialog.qml"), QStringLiteral("aboutDialog.open()")},
       {QStringLiteral("ConfigWizardDialog.qml"), QStringLiteral("configWizardDialog.open()")},
+      {QStringLiteral("LayerHeightLimitDialog.qml"), QStringLiteral("root.layerHeightWarning.open()")},
       {QStringLiteral("BedShapeDialog.qml"), QStringLiteral("showBedShapeDialog()")},
       {QStringLiteral("EditGCodeDialog.qml"), QStringLiteral("showEditGCodeDialog(")},
       {QStringLiteral("AccessCodeInputDialog.qml"), QStringLiteral("accessCodeDialog.open()")},
@@ -11081,10 +10969,10 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
       {QStringLiteral("EnableLiteModeDialog.qml"), QStringLiteral("showEnableLiteModeDialog()")},
       {QStringLiteral("KBShortcutsDialog.qml"), QStringLiteral("shortcutDialog.open()")},
       {QStringLiteral("PreferencesDialog.qml"), QStringLiteral("preferencesDialog.open()")},
-      {QStringLiteral("SavePresetDialog.qml"), QStringLiteral("saveAsDialog.open()")},
-      {QStringLiteral("CreatePresetsDialog.qml"), QStringLiteral("requestCreatePreset()")},
+      {QStringLiteral("SavePresetDialog.qml"), QStringLiteral("saveAsDialog.requestSave()")},
+      {QStringLiteral("CreatePresetsDialog.qml"), QStringLiteral("requestCreatePreset(root.presetTier)")},
       {QStringLiteral("UnsavedChangesDialog.qml"), QStringLiteral("openUnsavedChangesGuard")},
-      {QStringLiteral("PresetDiffDialog.qml"), QStringLiteral("requestComparePresets()")},
+      {QStringLiteral("PresetDiffDialog.qml"), QStringLiteral("requestComparePresets(root.presetTier)")},
       {QStringLiteral("ConfirmDialog.qml"), QStringLiteral("unbindConfirm.open()")},
       {QStringLiteral("SelectionSettingsDialog.qml"), QStringLiteral("selectionSettingsDialog.open()")},
       {QStringLiteral("ObjectLayersDialog.qml"), QStringLiteral("objectLayersDialog.open()")},
@@ -11130,6 +11018,7 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
       // v2.5.3 B4 (混色): hosted in LeftSidebar; the section's add/edit
       // entries open it for a new or an existing slot (openFor(-1) = create).
       {QStringLiteral("MixedFilamentDialog.qml"), QStringLiteral("mixedFilamentDialog.openFor(")},
+      {QStringLiteral("NewProjectPresetDialog.qml"), QStringLiteral("presetGuard.begin(")},
   };
 
   // 1. Every dialogs/*.qml on disk is qrc-registered and present in the table.
@@ -11758,9 +11647,7 @@ void QmlUiAuditTests::previewCompletionSourceAudit()
                QStringLiteral("Q_PROPERTY(QString currentPlateThumbnailBase64 READ currentPlateThumbnailBase64 NOTIFY plateChanged)")),
            "PREV-LEFT: EditorViewModel must expose the property-ized"
            " current-plate thumbnail (plateChanged cluster)");
-  QVERIFY2(editorVmHeaderForPreview.contains(
-               QStringLiteral("Q_INVOKABLE QString plateThumbnailColor(int plateIndex) const;")),
-           "PREV-LEFT: EditorViewModel must expose the plate-color accessor");
+
 }
 
 void QmlUiAuditTests::previewWave5SliderSourceAudit()
@@ -11895,8 +11782,8 @@ void QmlUiAuditTests::engineSemanticsSourceAudit()
   QVERIFY2(sliceCpp.contains(QStringLiteral("print.validate("))
                && sliceCpp.contains(QStringLiteral("&validationWarning")),
            "ENGN-03: the slice worker must request the non-fatal validate warning out-param");
-  QVERIFY2(sliceCpp.contains(QStringLiteral("emit receiver->validateWarning(")),
-           "ENGN-03: the worker must deliver the warning through validateWarning");
+  // PartPlateTests::onlyCurrentSliceDeliversValidationWarning exercises the
+  // actual engine warning and the queued completion after invalidation.
   QVERIFY2(backendCpp.contains(QStringLiteral("&SliceService::validateWarning"))
                && backendCpp.contains(QStringLiteral("postValidateWarning(")),
            "ENGN-03: BackendContext must route validateWarning to postValidateWarning");

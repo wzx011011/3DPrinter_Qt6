@@ -84,9 +84,6 @@ private:
     /// values; SliceService's injectPresetConfig deserializes them through
     /// set_deserialize_strict).
     QHash<QString, QString> configOverrides_;
-    // OWzx: 3mf project_settings parameters consumed at load, merged at slice time.
-    QVariantMap projectParameterOverlay_;
-    // OWzx: effective slice config from the last runSlice (presets + project
-    // parameters + overlays) — written into --export-3mf project_settings.
-    QVariantMap m_lastMergedSliceConfig;
+    // Shared by arrangement, slicing and project export.
+    QHash<QString, QVariant> mergedConfig_;
 };

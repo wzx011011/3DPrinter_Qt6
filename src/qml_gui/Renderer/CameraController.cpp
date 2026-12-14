@@ -96,11 +96,11 @@ void CameraController::orbit(float dAzimuth, float dElevation)
 }
 
 void CameraController::orbitAround(float dAzimuth, float dElevation,
-                                   const QVector3D &pivot)
+                                   const QVector3D &pivot, bool limitElevation)
 {
   // Upstream rotate_on_sphere_with_target (Camera.cpp:351-370): the pivot
   // substitutes the orbit center; eye and target rotate rigidly about it.
-  if (!m_freeCamera) {
+  if (!m_freeCamera && limitElevation) {
     // Clamp in DEGREES against both the camera orientation elevation and the
     // pivot radial elevation so constrained orbit can never cross the +/-90
     // degree poles and flip upside down (upVector().y() < 0). Previously
@@ -190,6 +190,35 @@ void CameraController::zoom(float delta)
   delta = qBound(-4.0f, delta, 4.0f);
   m_distance *= (1.0f - delta * kZoomUnit);
   clampDistance();
+}
+
+void CameraController::zoomByFactor(float factor)
+{
+  if (std::isfinite(factor) && factor > 0.f) {
+    m_distance /= factor;
+    clampDistance();
+  }
+}
+
+bool CameraController::panByPixels(const QPointF &delta, const QSizeF &viewport,
+                                   const QVector3D &anchor)
+{
+  if (viewport.isEmpty() || delta.isNull())
+    return false;
+  const auto projection = projMatrix(float(viewport.width() / viewport.height()));
+  const double sx = projection(0, 0) * viewport.width();
+  const double sy = projection(1, 1) * viewport.height();
+  if (!(sx > 1.e-6 && sy > 1.e-6))
+    return false;
+  float depth = m_useOrtho ? 1.f : QVector3D::dotProduct(anchor - eye(), forwardVector());
+  if (!m_useOrtho && (!std::isfinite(depth) || depth <= 1.e-6f))
+    depth = m_distance;
+  const QVector3D move = 2.f * depth * (float(delta.y() / sy) * upVector()
+                                      - float(delta.x() / sx) * rightVector());
+  if (!std::isfinite(move.lengthSquared()))
+    return false;
+  translateWorld(move);
+  return true;
 }
 
 void CameraController::setOrientation(float azimuthDeg, float elevationDeg)
@@ -449,7 +478,30 @@ void CameraController::computeNearFar(float &outNear, float &outFar) const
     outNear = std::max(0.5f, outFar * 0.01f);
 }
 
+QPointF CameraController::projectionCenter(const QSizeF &viewport) const
+{
+  const auto center = m_projectionFrame.isValid() ? m_projectionFrame.center() : QPointF(.5, .5);
+  return {center.x() * viewport.width(), center.y() * viewport.height()};
+}
+
 QMatrix4x4 CameraController::projMatrix(float aspect) const
+{
+  const auto projection = fullProjection(aspect);
+  if (!m_projectionFrame.isValid() || !(aspect > 0.f))
+    return projection;
+
+  // Keep the entire render target. The fitted sphere spans the shorter
+  // available axis, with the same pixels/mm on both axes. Applying the
+  // offset in homogeneous clip space also keeps depth and ray picks aligned.
+  const auto center = m_projectionFrame.center();
+  const auto scale = float(std::min(m_projectionFrame.width() * aspect, m_projectionFrame.height()));
+  QMatrix4x4 frame;
+  frame.translate(float(2. * center.x() - 1.), float(1. - 2. * center.y()), 0.f);
+  frame.scale(scale, scale, 1.f);
+  return frame * projection;
+}
+
+QMatrix4x4 CameraController::fullProjection(float aspect) const
 {
   QMatrix4x4 mat;
   float nearZ = 1.0f;

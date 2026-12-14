@@ -57,51 +57,22 @@ Item {
 
     FileDialog {
         id: saveProjectDlg
+        objectName: "projectPageSaveDialog"
         title: qsTr("保存项目")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("3MF 项目 (*.3mf)")]
         defaultSuffix: "3mf"
-        onAccepted: {
-            // v2.4 IO-03: Save through EditorViewModel and ProjectService.
-            var path = Backend.urlToLocalPath(currentFile)
-            // FB-R7-07 follow-up: the QtQuick SaveFile dialog can hand out
-            // a SCHEME-LESS breadcrumb path ("home/.../x.3mf") that lost
-            // the root slash (same root-default-dir defect as the "/"
-            // default folder); saving needs an absolute path.
-            if (path.length > 0 && path.charAt(0) !== "/")
-                path = "/" + path
-            if (root.editorVm) {
-                var ok = root.editorVm.saveProjectAs(path)
-                if (Backend)
-                    Backend.postNotification(ok ? qsTr("项目已保存：") + path
-                                                : qsTr("项目保存失败"),
-                                             qsTr("项目"), ok ? 0 : 2)
-            }
-        }
+        onAccepted: Backend.topbarSaveProjectAs(selectedFile.toString())
     }
 
     // v2.4 IO-03: Model export dialog for STL/3MF/OBJ.
     FileDialog {
         id: exportModelDlg
+        objectName: "projectPageExportDialog"
         title: qsTr("导出模型")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("STL (*.stl)"), qsTr("3MF (*.3mf)"), qsTr("OBJ (*.obj)")]
-        onAccepted: {
-            var path = Backend.urlToLocalPath(currentFile)
-            // FB-R7-07 follow-up: re-anchor a scheme-less breadcrumb path
-            // that lost the root slash (see saveProjectDlg above).
-            if (path.length > 0 && path.charAt(0) !== "/")
-                path = "/" + path
-            // Infer the export format from the file extension.
-            var ext = path.split('.').pop().toLowerCase()
-            if (root.editorVm) {
-                var ok = root.editorVm.exportModel(path, ext)
-                if (Backend)
-                    Backend.postNotification(ok ? qsTr("模型已导出：") + path
-                                                : qsTr("模型导出失败"),
-                                             qsTr("导出"), ok ? 0 : 2)
-            }
-        }
+        onAccepted: Backend.topbarExportModel(selectedFile.toString())
     }
 
     ColumnLayout {

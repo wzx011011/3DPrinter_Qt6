@@ -32,8 +32,10 @@ public:
   /// when the job was dispatched (the completion MUST then be reported
   /// through onCaptureFinished with the same path).
   using CaptureFn = std::function<bool(const QString &destPath)>;
-  /// Load a recovery .3mf; returns true when the load succeeded.
-  using RestoreFn = std::function<bool(const QString &)>;
+  /// Report the actual load outcome, either immediately or after the worker
+  /// has installed the recovered project on the service's thread.
+  using RestoreDone = std::function<void(bool success)>;
+  using RestoreFn = std::function<void(const QString &, RestoreDone)>;
   using OriginalProjectFn = std::function<QString()>; ///< current project path
 
   explicit AutoSaveService(const QString &recoveryDir,
@@ -84,6 +86,8 @@ private:
   RestoreFn m_restore;
   OriginalProjectFn m_originalProject;
   bool m_hasPendingRecovery = false;
+  bool m_restoreInFlight = false;
+  quint64 m_restoreGeneration = 0;
   QVariantMap m_recoverySummary;
   bool m_captureInFlight = false;
   QString m_pendingCapturePath;

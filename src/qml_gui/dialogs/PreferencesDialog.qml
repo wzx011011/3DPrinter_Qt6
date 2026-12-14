@@ -16,6 +16,7 @@ CxDialog {
     width: 920
     height: 640
     required property var settingsVm
+    readonly property var cameraDragActions: [qsTr("无"), qsTr("平移"), qsTr("旋转")]
 
     AboutDialog {
         id: aboutDlg
@@ -103,6 +104,15 @@ CxDialog {
                     delegate: Rectangle {
                         required property var modelData
                         required property int index
+                        objectName: "preferenceCategory" + index
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.PageTab
+                        Accessible.name: modelData
+                        Accessible.selected: root.settingsVm.prefCategory === index
+                        Accessible.onPressAction: root.settingsVm.setPrefCategory(index)
+                        Keys.onReturnPressed: root.settingsVm.setPrefCategory(index)
+                        Keys.onSpacePressed: root.settingsVm.setPrefCategory(index)
+                        border.color: activeFocus ? Theme.borderFocus : "transparent"
                         width: parent.width - 12; x: 6; height: 36; radius: 4
                         // Phase 241 (PAGE-04): developerMode gates the
                         // Developer category — the toggle now has a real
@@ -741,9 +751,73 @@ CxDialog {
                         spacing: 16
                         Text { text: qsTr("相机风格"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 200 }
                         CxComboBox {
+                            objectName: "cameraNavStyleCombo"
+                            Accessible.name: qsTr("相机风格")
                             model: [qsTr("默认"), qsTr("触摸板")]
                             currentIndex: root.settingsVm.cameraNavStyle
-                            onActivated: root.settingsVm.setCameraNavStyle(index)
+                            onActivated: index => root.settingsVm.setCameraNavStyle(index)
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: root.settingsVm.cameraNavStyle === 1
+                        text: qsTr("无需按鼠标键。按住 Alt 移动以旋转，按住 Shift 移动以平移。")
+                        wrapMode: Text.Wrap
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSizeSM
+                    }
+                    RowLayout {
+                        spacing: 16
+                        Text { text: qsTr("环绕速度倍率"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 200 }
+                        CxTextField {
+                            objectName: "cameraOrbitMultiplierInput"
+                            Layout.preferredWidth: 120
+                            function formattedValue() {
+                                return Number(root.settingsVm.cameraOrbitMultiplier).toLocaleString(Qt.locale(), "f", 2)
+                            }
+                            text: formattedValue()
+                            onEditingFinished: {
+                                const value = Number(text.trim().replace(",", "."))
+                                if (text.trim().length && isFinite(value))
+                                    root.settingsVm.setCameraOrbitMultiplier(value)
+                                text = Qt.binding(formattedValue)
+                            }
+                        }
+                    }
+                    RowLayout {
+                        spacing: 16
+                        enabled: root.settingsVm.cameraNavStyle === 0
+                        Text { text: qsTr("左键拖动"); color: enabled ? Theme.textSecondary : Theme.textDisabled; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 200 }
+                        CxComboBox {
+                            objectName: "leftMouseDragActionCombo"
+                            Layout.preferredWidth: 160
+                            model: root.cameraDragActions
+                            currentIndex: root.settingsVm.leftMouseDragAction
+                            onActivated: root.settingsVm.setLeftMouseDragAction(index)
+                        }
+                    }
+                    RowLayout {
+                        spacing: 16
+                        enabled: root.settingsVm.cameraNavStyle === 0
+                        Text { text: qsTr("中键拖动"); color: enabled ? Theme.textSecondary : Theme.textDisabled; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 200 }
+                        CxComboBox {
+                            objectName: "middleMouseDragActionCombo"
+                            Layout.preferredWidth: 160
+                            model: root.cameraDragActions
+                            currentIndex: root.settingsVm.middleMouseDragAction
+                            onActivated: root.settingsVm.setMiddleMouseDragAction(index)
+                        }
+                    }
+                    RowLayout {
+                        spacing: 16
+                        enabled: root.settingsVm.cameraNavStyle === 0
+                        Text { text: qsTr("右键拖动"); color: enabled ? Theme.textSecondary : Theme.textDisabled; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 200 }
+                        CxComboBox {
+                            objectName: "rightMouseDragActionCombo"
+                            Layout.preferredWidth: 160
+                            model: root.cameraDragActions
+                            currentIndex: root.settingsVm.rightMouseDragAction
+                            onActivated: root.settingsVm.setRightMouseDragAction(index)
                         }
                     }
                     RowLayout {
@@ -1110,6 +1184,8 @@ CxDialog {
                         spacing: 16
                         Text { text: qsTr("启用 AI 助手"); color: Theme.textSecondary; font.pixelSize: Theme.fontSizeMD; Layout.preferredWidth: 180 }
                         CxSwitch {
+                            objectName: "aiEnabledSwitch"
+                            Accessible.name: qsTr("启用 AI 助手")
                             checked: root.settingsVm.aiEnabled
                             onToggled: root.settingsVm.setAiEnabled(checked)
                         }
@@ -1123,6 +1199,8 @@ CxDialog {
                             Layout.preferredWidth: 320
                             placeholderText: qsTr("智谱开放平台 API Key")
                             echoMode: TextInput.Password
+                            objectName: "aiApiKeyInput"
+                            Accessible.name: qsTr("API Key")
                             text: root.settingsVm.aiApiKey
                             onEditingFinished: root.settingsVm.setAiApiKey(text)
                         }

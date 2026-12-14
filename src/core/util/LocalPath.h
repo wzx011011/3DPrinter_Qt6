@@ -29,6 +29,18 @@ inline QString urlToLocalPath(const QUrl &url)
   return url.isLocalFile() ? url.toLocalFile() : url.toString();
 }
 
+// QtQuick's Unix breadcrumb editor may omit the leading slash for a pick
+// rooted at /. Do not prepend it to drive letters, UNC paths or file URLs.
+inline QString dialogOutputPath(const QString &pick)
+{
+  const QString path = urlToLocalPath(pick);
+#ifdef Q_OS_UNIX
+  if (!path.isEmpty() && !path.startsWith('/') && QUrl(pick).scheme().isEmpty())
+    return QStringLiteral("/") + path;
+#endif
+  return path;
+}
+
 // Every entry of a multi-file pick.
 inline QStringList urlsToLocalPaths(const QStringList &pathsOrUrls)
 {

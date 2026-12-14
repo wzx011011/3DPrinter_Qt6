@@ -249,9 +249,7 @@ public:
   /// :561-593 + GetWinVersion :615-642, GetPackageType :692-705,
   /// GetCPUinfo :745-773). Keys: osType, osInfo, packageType, cpuInfo.
   Q_INVOKABLE QVariantMap diagnosticSystemInfo() const;
-  /// App diagnostics log directory: the OWzx stand-in for upstream
-  /// data_dir/log is the executable directory (startup_diagnostics.log is
-  /// written there by main_qml.cpp appendStartupLog).
+  /// Writable per-user diagnostics directory, matching upstream data_dir/log.
   Q_INVOKABLE QString diagnosticLogDir() const;
   /// Log files [{name, path, bytes}] sorted newest first (upstream
   /// ClearLogs sort :1076-1090).

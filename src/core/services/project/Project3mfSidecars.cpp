@@ -19,6 +19,8 @@
 
 #include <QFileInfo>
 #include <QFile>
+#include <QSaveFile>
+#include <QScopeGuard>
 #include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -208,33 +210,24 @@ bool extractBedGeometryFrom3mf(const QString &archivePath,
   const QJsonDocument doc = QJsonDocument::fromJson(payload);
   if (!doc.isObject())
     return false;
-  const QJsonValue area = doc.object().value(QLatin1String("printable_area"));
-  QVariant areaVariant;
-  if (area.isString())
-    areaVariant = area.toString();
-  else if (area.isArray()) {
-    QVariantList points;
-    for (const QJsonValue &point : area.toArray())
-      points.append(point.isString() ? point.toString()
-                                     : QStringLiteral("%1x%2").arg(point.toArray().at(0).toDouble())
-                                                                .arg(point.toArray().at(1).toDouble()));
-    areaVariant = points;
-  }
-  const QList<float> coords = owzx::flatPointCoords(areaVariant);
-  if (coords.size() < 6)
+  const auto points = owzx::printableAreaPointsMm(
+      doc.object().value(QLatin1String("printable_area")).toVariant());
+  if (points.isEmpty())
     return false;
-  float minX = coords.first(), maxX = minX, minY = coords.at(1), maxY = minY;
-  for (int i = 0; i + 1 < coords.size(); i += 2) {
-    minX = std::min(minX, coords.at(i));
-    maxX = std::max(maxX, coords.at(i));
-    minY = std::min(minY, coords.at(i + 1));
-    maxY = std::max(maxY, coords.at(i + 1));
+  double minX = points.first().x(), maxX = minX;
+  double minY = points.first().y(), maxY = minY;
+  for (const auto &point : points) {
+    minX = std::min(minX, point.x());
+    maxX = std::max(maxX, point.x());
+    minY = std::min(minY, point.y());
+    maxY = std::max(maxY, point.y());
   }
-  if (maxX <= minX || maxY <= minY)
+  if (maxX - minX > std::numeric_limits<int>::max() ||
+      maxY - minY > std::numeric_limits<int>::max())
     return false;
-  widthMm = int(maxX - minX + 0.5);
-  depthMm = int(maxY - minY + 0.5);
-  return true;
+  widthMm = qRound(maxX - minX);
+  depthMm = qRound(maxY - minY);
+  return widthMm > 0 && depthMm > 0;
 }
 
 // C6: the preset selection + per-slot colours of a 3MF project, from the
@@ -306,6 +299,11 @@ QVariantMap readProjectPresetSelection(const QString &archivePath)
     if (selection.contains(key))
       continue;
     const QJsonValue v = it.value();
+    if (v.isArray() && (key == QLatin1String("printable_area") || key == QLatin1String("bed_shape")))
+    {
+      selection.insert(key, v.toVariant());
+      continue;
+    }
     if (v.isString())
     {
       const QString s = v.toString();
@@ -426,11 +424,10 @@ OwzxPlateFilamentStates readOwzxPlateFilamentStates(const QString &archivePath)
 // (Metadata/{process,filament,machine}_settings_N.config, JSON dumped from a
 // DynamicPrintConfig). Qt6 reads them with mz directly -- Model::read_from_file
 // discards load_bbs_3mf's project_presets output parameter.
-QHash<QString, QVariant> parseEmbeddedPresetJson(const QByteArray &payload,
-                                                        const QString &idKey,
-                                                        QString *nameOut)
+static QVariantMap parseEmbeddedPresetJson(const QByteArray &payload, const QString &idKey,
+                                          QString *nameOut)
 {
-  QHash<QString, QVariant> values;
+  QVariantMap values;
   const QJsonDocument document = QJsonDocument::fromJson(payload);
   if (!document.isObject())
     return values;
@@ -463,107 +460,92 @@ QHash<QString, QVariant> parseEmbeddedPresetJson(const QByteArray &payload,
   return values;
 }
 
-QList<ProjectEmbeddedPreset> readProjectEmbeddedPresets(const QString &archivePath)
+QVariantList readProjectEmbeddedPresets(const QString &archivePath)
 {
-  QList<ProjectEmbeddedPreset> presets;
+  QVariantList presets;
   if (archivePath.isEmpty())
     return presets;
-
-  struct EmbeddedEntry
-  {
-    const char *entry;
-    int category;
-    const char *idKey;
-  };
-  const EmbeddedEntry entries[] = {
-      {"Metadata/process_settings_1.config", PresetService::PrintCat, "print_settings_id"},
-      {"Metadata/filament_settings_1.config", PresetService::FilamentCat, "filament_settings_id"},
-      {"Metadata/machine_settings_1.config", PresetService::PrinterCat, "printer_settings_id"},
-  };
 
   mz_zip_archive archive;
   mz_zip_zero_struct(&archive);
   if (!Slic3r::open_zip_reader(&archive, QDir::toNativeSeparators(archivePath).toStdString()))
     return presets;
 
-  for (const EmbeddedEntry &entry : entries)
+  // The archive numbers presets separately within each category
+  // (bbs_3mf.cpp:8224). Inactive presets must survive a project round trip.
+  static const QRegularExpression pathPattern(
+      QStringLiteral(R"(^Metadata/(process|filament|machine)_settings_[1-9][0-9]*\.config$)"));
+  const mz_uint count = mz_zip_reader_get_num_files(&archive);
+  for (mz_uint index = 0; index < count; ++index)
   {
-    const int entryIndex =
-        mz_zip_reader_locate_file(&archive, entry.entry, nullptr, 0);
-    if (entryIndex < 0)
-      continue;
     mz_zip_archive_file_stat stat;
-    if (!mz_zip_reader_file_stat(&archive, static_cast<mz_uint>(entryIndex), &stat) ||
+    if (!mz_zip_reader_file_stat(&archive, index, &stat) ||
         stat.m_uncomp_size > 4 * 1024 * 1024)
       continue;
+    const auto match = pathPattern.match(QString::fromUtf8(stat.m_filename));
+    if (!match.hasMatch())
+      continue;
     QByteArray payload(static_cast<int>(stat.m_uncomp_size), Qt::Uninitialized);
-    if (!mz_zip_reader_extract_to_mem(&archive, static_cast<mz_uint>(entryIndex),
-                                      payload.data(), payload.size(), 0))
+    if (!mz_zip_reader_extract_to_mem(&archive, index, payload.data(), payload.size(), 0))
       continue;
 
-    ProjectEmbeddedPreset preset;
-    preset.category = entry.category;
+    const auto type = match.captured(1);
+    const int category = type == "process" ? PresetService::PrintCat
+                       : type == "filament" ? PresetService::FilamentCat : PresetService::PrinterCat;
+    const QString key = category == PresetService::PrintCat ? QStringLiteral("print_settings_id")
+                      : category == PresetService::FilamentCat ? QStringLiteral("filament_settings_id")
+                                                              : QStringLiteral("printer_settings_id");
     QString name;
-    preset.values = parseEmbeddedPresetJson(payload, QString::fromLatin1(entry.idKey), &name);
-    preset.name = name;
-    if (!preset.name.isEmpty() && !preset.values.isEmpty())
-      presets.append(preset);
+    auto values = parseEmbeddedPresetJson(payload, key, &name);
+    const auto inherits = values.take(QStringLiteral("inherits"));
+    if (!name.isEmpty() && !values.isEmpty())
+      presets.append(QVariantMap{{"category", category}, {"name", name},
+                                 {"values", values}, {"inherits", inherits}});
   }
 
   Slic3r::close_zip_reader(&archive);
   return presets;
 }
 
-bool writeOwzxPlateFilamentStates(const QString &archivePath,
-                                         const QByteArray &payload)
+// Copy compressed entries directly into the atomic destination, adding
+// our lossless per-plate mapping before publication. Never unlink the old
+// archive or expose a project without its nozzle assignments.
+static bool publishProjectArchive(const QString &staged, const QString &destination,
+                                  const QByteArray &payload, const std::atomic_bool *cancel)
 {
-  const QString temporaryPath = archivePath + QStringLiteral(".owzx.tmp");
-  QFile::remove(temporaryPath);
-
-  mz_zip_archive source;
-  mz_zip_zero_struct(&source);
-  if (!Slic3r::open_zip_reader(&source, QDir::toNativeSeparators(archivePath).toStdString()))
+  mz_zip_archive source{};
+  if (!Slic3r::open_zip_reader(&source, QDir::toNativeSeparators(staged).toStdString()))
+    return false;
+  const auto closeReader = qScopeGuard([&] { Slic3r::close_zip_reader(&source); });
+  QSaveFile output(destination);
+  output.setDirectWriteFallback(false);
+  if (!output.open(QIODevice::WriteOnly))
     return false;
 
-  mz_zip_archive target;
-  mz_zip_zero_struct(&target);
-  if (!Slic3r::open_zip_writer(&target, QDir::toNativeSeparators(temporaryPath).toStdString()))
-  {
-    Slic3r::close_zip_reader(&source);
+  mz_zip_archive target{};
+  target.m_pIO_opaque = &output;
+  target.m_pWrite = [](void *opaque, mz_uint64 offset, const void *data, size_t size) -> size_t {
+    auto &file = *static_cast<QSaveFile *>(opaque);
+    if (file.pos() != qint64(offset) && !file.seek(qint64(offset)))
+      return 0;
+    return file.write(static_cast<const char *>(data), qint64(size)) == qint64(size) ? size : 0;
+  };
+  if (!mz_zip_writer_init_v2(&target, 0, mz_zip_is_zip64(&source) ? MZ_ZIP_FLAG_WRITE_ZIP64 : 0))
     return false;
-  }
-
-  bool ok = true;
+  const auto closeWriter = qScopeGuard([&] { mz_zip_writer_end(&target); });
   const int previousState = mz_zip_reader_locate_file(&source, kOwzxPlateStateEntry, nullptr, 0);
-  const mz_uint fileCount = mz_zip_reader_get_num_files(&source);
-  for (mz_uint index = 0; ok && index < fileCount; ++index)
+  const mz_uint count = mz_zip_reader_get_num_files(&source);
+  for (mz_uint index = 0; index < count; ++index)
   {
-    if (int(index) == previousState)
-      continue;
-    ok = mz_zip_writer_add_from_zip_reader(&target, &source, index);
+    if (cancel && cancel->load())
+      return false;
+    if (int(index) != previousState && !mz_zip_writer_add_from_zip_reader(&target, &source, index))
+      return false;
   }
-  if (ok)
-  {
-    ok = mz_zip_writer_add_mem(&target, kOwzxPlateStateEntry, payload.constData(),
-                               static_cast<size_t>(payload.size()), MZ_DEFAULT_COMPRESSION);
-  }
-  if (ok)
-    ok = mz_zip_writer_finalize_archive(&target);
-
-  Slic3r::close_zip_writer(&target);
-  Slic3r::close_zip_reader(&source);
-  if (!ok)
-  {
-    QFile::remove(temporaryPath);
-    return false;
-  }
-
-  if (!QFile::remove(archivePath) || !QFile::rename(temporaryPath, archivePath))
-  {
-    QFile::remove(temporaryPath);
-    return false;
-  }
-  return true;
+  return mz_zip_writer_add_mem(&target, kOwzxPlateStateEntry, payload.constData(),
+                               size_t(payload.size()), MZ_DEFAULT_COMPRESSION)
+      && mz_zip_writer_finalize_archive(&target)
+      && !(cancel && cancel->load()) && output.commit();
 }
 
 // v3.0 Phase 18 (D-10): build a PlateData list from a PartPlateList so multi-plate
@@ -718,7 +700,7 @@ Slic3r::PlateDataPtrs buildPlateDataList(const OWzx::PartPlateList *plateList)
       // Hybrid clamp (>1 -> 0, bbs_3mf.cpp:4707-4716). filament_nozzle_map
       // has NO upstream plate-metadata attr (the engine recomputes it at
       // slice time), so it round-trips through the owzx_plate_state sidecar
-      // (writePlateFilamentStateSidecar) — writing it into pd->config would
+      // (publishProjectArchive) — writing it into pd->config would
       // be dead weight the upstream writer drops.
       if (!p->filamentVolumeMap().empty()) {
         if (auto *opt = pd->config.option<Slic3r::ConfigOptionInts>("filament_volume_map", true))
@@ -747,11 +729,7 @@ Slic3r::PlateDataPtrs buildPlateDataList(const OWzx::PartPlateList *plateList)
   return result;
 }
 
-/// U8: the OWzx plate-state JSON payload rendered from a plate list. Split
-/// from writePlateFilamentStateSidecar so the async save path can render the
-/// bytes on the GUI thread (a snapshot consistent with the 3MF payload at
-/// dispatch time) and hand the pure-disk archive rewrite to the worker.
-/// Byte-identical to the pre-U8 inline rendering.
+/// Capture plate assignments with the rest of the GUI-thread snapshot.
 QByteArray buildOwzxPlateFilamentStateBytes(const OWzx::PartPlateList *plateList)
 {
   QJsonArray plateStates;
@@ -790,20 +768,6 @@ QByteArray buildOwzxPlateFilamentStateBytes(const OWzx::PartPlateList *plateList
 }
 
 } // namespace OWzx::ProjectInternal
-
-/// R-P0.4: the OWzx plate filament-state sidecar (per-plate filamentMapMode +
-/// filamentMaps JSON appended next to the 3MF archive). Shared by saveProject
-/// and saveProjectAs so every save path produces the identical project payload.
-bool ProjectService::writePlateFilamentStateSidecar(const QString &filePath)
-{
-  if (!writeOwzxPlateFilamentStates(
-          filePath, buildOwzxPlateFilamentStateBytes(m_plateList.get())))
-  {
-    lastError_ = tr("Unable to write OWzx plate state");
-    return false;
-  }
-  return true;
-}
 
 namespace OWzx::ProjectInternal {
 
@@ -890,7 +854,9 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
   // variant is observably identical while keeping the live model untouched
   // while the worker runs.)
   QTemporaryDir &embedDir = out.embedDir;
-  if (!embeddedPresets.isEmpty() && embedDir.isValid())
+  if (!embeddedPresets.isEmpty() && !embedDir.isValid())
+    return false;
+  if (!embeddedPresets.isEmpty())
   {
     const std::map<int, Slic3r::Preset::Type> tierTypes = {
       {PresetService::PrinterCat,  Slic3r::Preset::TYPE_PRINTER},
@@ -903,6 +869,8 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
       {PresetService::PrinterCat,  "printer_settings_id"},
     };
     auto variantToString = [](const QVariant &value) -> QString {
+      if (value.typeId() == QMetaType::Bool)
+        return value.toBool() ? QStringLiteral("1") : QStringLiteral("0");
       if (value.type() == QVariant::Double)
         return QString::number(value.toDouble(), 'g', 17);
       return value.toString();
@@ -924,10 +892,18 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
         try {
           const QVariant v = it.value();
           if (v.canConvert<QVariantList>()) {
+            const std::string keyStr = it.key().toStdString();
+            const auto *def = Slic3r::print_config_def.get(keyStr);
+            if (def && def->type == Slic3r::coStrings) {
+              std::vector<std::string> strings;
+              for (const QVariant &element : v.toList())
+                strings.push_back(element.toString().toStdString());
+              preset->config.set_key_value(keyStr, new Slic3r::ConfigOptionStrings(std::move(strings)));
+              continue;
+            }
             QStringList parts;
             for (const QVariant &element : v.toList())
               parts << variantToString(element);
-            const std::string keyStr = it.key().toStdString();
             const std::string valueStr = parts.join(QStringLiteral(",")).toStdString();
             preset->config.set_deserialize_strict(keyStr, valueStr);
           } else {
@@ -940,12 +916,16 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
           // preset is a convenience snapshot, not a source of truth).
         }
       }
-      try {
-        // The reader names the preset from this key -- force it to match.
-        const std::string idKeyStr(idIt->second);
-        const std::string nameStr = name.toStdString();
-        preset->config.set_deserialize_strict(idKeyStr, nameStr);
-      } catch (...) {}
+      // Set typed IDs directly so a filament name is a single list element.
+      const std::string idKeyStr(idIt->second);
+      const std::string nameStr = name.toStdString();
+      if (category == PresetService::FilamentCat)
+        preset->config.set_key_value(idKeyStr, new Slic3r::ConfigOptionStrings({nameStr}));
+      else
+        preset->config.set_key_value(idKeyStr, new Slic3r::ConfigOptionString(nameStr));
+      const auto parent = entry.value(QStringLiteral("inherits")).toString();
+      if (!parent.isEmpty())
+        preset->config.set_key_value("inherits", new Slic3r::ConfigOptionString(parent.toStdString()));
       out.projectPresets.push_back(preset);
     }
     if (!out.projectPresets.empty()) {
@@ -973,6 +953,16 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
   for (auto it = configOverlay.constBegin();
        it != configOverlay.constEnd(); ++it)
   {
+    if (it.key() == QLatin1String("printable_area")) {
+      const auto points = owzx::printableAreaPointsMm(it.value());
+      if (!points.isEmpty()) {
+        auto *area = overlayConfig.option<Slic3r::ConfigOptionPoints>("printable_area", true);
+        area->values.clear();
+        for (const auto &point : points)
+          area->values.emplace_back(point.x(), point.y());
+      }
+      continue;
+    }
     // C6: list values (filament_settings_id, filament_colour) are string
     // VECTORS in the upstream project config.
     if (it.value().userType() == QMetaType::QStringList) {
@@ -1104,7 +1094,7 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
 // the failure diagnostics. Pure writer material — touches only the payload
 // and the target path, no live service state, so it runs identically inline
 // (sync path) or on the save worker (async path).
-bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText)
+static bool storeArchive(ProjectSavePayload &payload, QString &errText)
 {
   // G-11: bounded retry with exponential backoff (50/200/800ms) -- the bbs
   // writer's ".tmp" rename can be blocked briefly by antivirus/indexer file
@@ -1146,6 +1136,29 @@ bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText)
              int(payload.plateData.size()),
              payload.modelCopy ? int(payload.modelCopy->objects.size()) : -1);
     errText = ProjectService::tr("3MF 保存失败");
+    return false;
+  }
+  return true;
+}
+
+bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText, const std::atomic_bool *cancel)
+{
+  if (payload.sidecarBytes.isEmpty())
+    return storeArchive(payload, errText); // sliced-file archive uses the engine format
+
+  const QString destination = QString::fromStdString(payload.params.path);
+  const QFileInfo info(destination);
+  QTemporaryDir staging(info.dir().absoluteFilePath(QStringLiteral(".owzx-XXXXXX")));
+  if (!staging.isValid()) {
+    errText = staging.errorString();
+    return false;
+  }
+  const QString staged = staging.filePath(info.fileName());
+  payload.params.path = staged.toStdString();
+  if (!storeArchive(payload, errText))
+    return false;
+  if (!publishProjectArchive(staged, destination, payload.sidecarBytes, cancel)) {
+    errText = ProjectService::tr("Unable to write OWzx plate state");
     return false;
   }
   return true;

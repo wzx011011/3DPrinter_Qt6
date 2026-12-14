@@ -13,6 +13,7 @@
 #include <QDateTime>
 #include <QEventLoop>
 #include <QImage>
+#include <QRectF>
 #include <QRegularExpression>
 #include <QStorageInfo>
 #include <QDirIterator>
@@ -22,15 +23,18 @@
 #include <QtTest>
 
 #ifdef HAS_LIBSLIC3R
+#include <libslic3r/GCodeReader.hpp>
 #include <libslic3r/miniz_extension.hpp>  // multi-nozzle batch A: slice_info.config zip read
 #endif
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <cstring>
 
 #include "core/services/GCodeExportService.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
+#include "core/services/SliceConfigBuilder.h"
 #include "core/services/SliceService.h"
 #include "core/services/PreviewRenderPackage.h"
 #include "core/services/UndoRedoManager.h"
@@ -132,6 +136,10 @@ private slots:
   void initTestCase();
   void cleanupTestCase();
   void test_config_injection_applies_preset_values();
+  void test_absolute_and_percent_line_widths();
+  void test_printable_area_resolution_preserves_valid_overrides();
+  void test_printable_area_reaches_gcode_in_millimeters_data();
+  void test_printable_area_reaches_gcode_in_millimeters();
   void test_import_format_coverage_matrix_real_fixtures();
   void test_slice_produces_gcode_file();
   void test_slice_results_propagate_to_editor_vm();
@@ -241,14 +249,7 @@ private slots:
 
 private:
   bool hasLibslic3r() const;
-  /// Inject a minimal valid printer config aligned with the CLI slicing path.
-  ///
-  /// Historical E2E failure mode:
-  ///   1) SliceService::startSlice can start with an empty printable_area.
-  ///   2) ProjectService::loadFile() arranges after load without a printable area.
-  /// Both can leave the model outside a valid bed and make the slicing worker hang.
-  ///
-  /// The test injects a 220x220 bed matching the CLI bed_shape before slicing.
+  /// Inject a minimal valid printer config and a 220 x 220 mm test bed.
   void applyMinimalPrinterConfig(SliceService &slice, ProjectService &project) const;
   /// v2.5.3 precise seam helper: configure + slice + return the gcode text
   /// (macros-safe member; plain QVERIFY lambdas cannot return QString).
@@ -325,9 +326,6 @@ void E2EWorkflowTests::cleanupTestCase()
 void E2EWorkflowTests::applyMinimalPrinterConfig(SliceService &slice, ProjectService &project) const
 {
   Q_UNUSED(project)
-  // Inject bed_shape directly through setBedShape, mirroring the successful CLI path.
-  // printable_area through preset deserialization is unreliable because the alias is
-  // not guaranteed to resolve in full_print_config.
   slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
 
   // printable_height and nozzle_diameter are registered preset keys and can use config injection.
@@ -389,6 +387,181 @@ void E2EWorkflowTests::test_config_injection_applies_preset_values()
                "layer_height should reflect the selected preset, not factory default 0.2");
     }
   }
+}
+
+void E2EWorkflowTests::test_absolute_and_percent_line_widths()
+{
+  const QString key = QStringLiteral("bridge_line_width");
+  OWzx::SliceConfigInputs inputs;
+  const auto width = [&]() {
+    const auto config = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+    return config.get_abs_value("bridge_line_width", 0.6);
+  };
+  QCOMPARE(width(), 0.6);
+  inputs.mergedPresetConfig.insert(key, 0.4);
+  QCOMPARE(width(), 0.4);
+  inputs.mergedPresetConfig.insert(key, QStringLiteral("0.4"));
+  QCOMPARE(width(), 0.4);
+  inputs.mergedPresetConfig.insert(key, QStringLiteral("75%"));
+  QCOMPARE(width(), 0.45);
+}
+
+void E2EWorkflowTests::test_printable_area_resolution_preserves_valid_overrides()
+{
+  const auto area = [](const Slic3r::DynamicPrintConfig &config) {
+    QList<QPointF> points;
+    if (const auto *option = config.option<Slic3r::ConfigOptionPoints>("printable_area"))
+      for (const auto &p : option->values)
+        points.append(QPointF(p.x(), p.y()));
+    return points;
+  };
+  const QString key = QStringLiteral("printable_area");
+  const QString legacyKey = QStringLiteral("bed_shape");
+  const QList<QPointF> engineDefault{{0, 0}, {200, 0}, {200, 200}, {0, 200}};
+  const QList<QPointF> legacyBed{{0, 0}, {180, 0}, {180, 180}, {0, 180}};
+  const QList<QPointF> presetBed{{0, 0}, {220, 0}, {220, 220}, {0, 220}};
+  const QList<QPointF> plateBed{{-12.5, 18.25}, {207.5, 18.25}, {207.5, 238.25}, {-12.5, 238.25}};
+
+  OWzx::SliceConfigInputs inputs;
+  QCOMPARE(area(OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs)), engineDefault);
+  inputs.bedPoints = {{10, -30}, {250, -30}, {250, 210}, {10, 210}};
+  QCOMPARE(area(OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs)), inputs.bedPoints);
+
+  inputs.mergedPresetConfig.insert(legacyKey, QStringLiteral("0,0,180,0,180,180,0,180"));
+  inputs.mergedPresetConfig.insert(key, QStringLiteral("0x0,220x0,220x220,0x220"));
+  QCOMPARE(area(OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs)), presetBed);
+
+  inputs.plateDynamicConfig.emplace();
+  auto *plateArea = inputs.plateDynamicConfig->option<Slic3r::ConfigOptionPoints>(
+      "printable_area", true);
+  QVERIFY(plateArea);
+  plateArea->values.clear();
+  for (const QPointF &p : plateBed)
+    plateArea->values.emplace_back(p.x(), p.y());
+  const auto config = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+  QCOMPARE(area(config), plateBed);
+  QVERIFY(!config.has("bed_shape"));
+  QCOMPARE(area(OWzx::SliceConfigBuilder::makeResolvedPlateConfig(
+               inputs.mergedPresetConfig, &*inputs.plateDynamicConfig)), plateBed);
+  plateArea->values.clear();
+  QCOMPARE(area(OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs)), presetBed);
+  QCOMPARE(area(OWzx::SliceConfigBuilder::makeResolvedPlateConfig(
+               inputs.mergedPresetConfig, &*inputs.plateDynamicConfig)), presetBed);
+
+  inputs.mergedPresetConfig.insert(key, QStringLiteral("0x0,220x0,invalid,0x220"));
+  QCOMPARE(area(OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs)), legacyBed);
+  inputs.mergedPresetConfig.remove(legacyKey);
+  const QList<QVariant> invalidAreas{
+      QStringLiteral("0x0,22x0"),
+      QStringLiteral("0,0,220,0,220,220,0"),
+      QStringLiteral("0,0,220,,0,220,220,0,220"),
+      QStringLiteral("0x0,100x0,220x0"),
+      QVariantList{0, 0, 220, 0, std::numeric_limits<double>::infinity(), 220, 0, 220},
+      QVariantList{0, 0, 220, 0, 220, 220, false, 220},
+  };
+  for (const QVariant &invalid : invalidAreas)
+  {
+    inputs.mergedPresetConfig.insert(key, invalid);
+    QCOMPARE(area(OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs)), inputs.bedPoints);
+  }
+  inputs.bedPoints = {{0, 0}, {110, 0}, {220, 0}};
+  QCOMPARE(area(OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs)), engineDefault);
+}
+
+void E2EWorkflowTests::test_printable_area_reaches_gcode_in_millimeters_data()
+{
+  QTest::addColumn<QVariant>("preset");
+  QTest::addColumn<QPointF>("min");
+  QTest::addColumn<QPointF>("max");
+  const QPointF zero(0, 0);
+  const QPointF corner(220, 220);
+  QTest::newRow("point-array") << QVariant(QStringList{"0x0", "220x0", "220x220", "0x220"})
+                             << zero << corner;
+  QTest::newRow("point-string") << QVariant(QStringLiteral("0x0,220x0,220x220,0x220"))
+                              << zero << corner;
+  QTest::newRow("flat-numbers") << QVariant(QVariantList{0, 0, 220, 0, 220, 220, 0, 220})
+                              << zero << corner;
+  QTest::newRow("flat-string") << QVariant(QStringLiteral("0,0,220,0,220,220,0,220"))
+                             << zero << corner;
+  QTest::newRow("offset-point-array")
+      << QVariant(QVariantList{QVariantList{-10.5, 15.25}, QVariantList{209.5, 15.25},
+                              QVariantList{209.5, 235.25}, QVariantList{-10.5, 235.25}})
+      << QPointF(-10.5, 15.25) << QPointF(209.5, 235.25);
+  QTest::newRow("invalid-uses-bed-fallback") << QVariant(QStringLiteral("0,0,220,0,220,garbage"))
+                                          << QPointF(-20, -30) << QPointF(200, 190);
+}
+
+void E2EWorkflowTests::test_printable_area_reaches_gcode_in_millimeters()
+{
+  QFETCH(QVariant, preset);
+  QFETCH(QPointF, min);
+  QFETCH(QPointF, max);
+
+  ProjectService project;
+  SliceService slice(&project);
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kObjPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!loadSpy.isEmpty(), 10000);
+  QVERIFY(loadSpy.first().at(0).toBool());
+
+  const QString startGcode = QStringLiteral(
+      "; E2E bed bounds = {print_bed_min[0]},{print_bed_min[1]},"
+      "{print_bed_max[0]},{print_bed_max[1]},{print_bed_size[0]},{print_bed_size[1]}");
+  slice.setBedShape({{-20, -30}, {200, -30}, {200, 190}, {-20, 190}});
+  slice.setMergedPresetConfig({
+      {QStringLiteral("printable_area"), preset},
+      {QStringLiteral("printable_height"), 250.0},
+      {QStringLiteral("nozzle_diameter"), QVariantList{0.4}},
+      {QStringLiteral("use_relative_e_distances"), true},
+      {QStringLiteral("machine_start_gcode"), startGcode},
+  });
+  const auto result = sliceAndReadGcode(slice, project, "e2e_printable_area", nullptr);
+  QVERIFY2(result.ok, qPrintable(result.failReason));
+
+  const QRegularExpression boundsPattern(QStringLiteral("^; E2E bed bounds = ([^\\r\\n]+)"),
+                                        QRegularExpression::MultilineOption);
+  const auto boundsMatch = boundsPattern.match(result.gcode);
+  QVERIFY(boundsMatch.hasMatch());
+  const QStringList bounds = boundsMatch.captured(1).split(QLatin1Char(','));
+  const QList<double> expected{min.x(), min.y(), max.x(), max.y(), max.x() - min.x(), max.y() - min.y()};
+  QCOMPARE(bounds.size(), expected.size());
+  for (qsizetype i = 0; i < expected.size(); ++i)
+  {
+    bool ok = false;
+    const double value = bounds.at(i).toDouble(&ok);
+    QVERIFY2(ok, qPrintable(bounds.at(i)));
+    QCOMPARE(value, expected.at(i));
+  }
+
+  const QRegularExpression areaPattern(QStringLiteral("^; printable_area = ([^\\r\\n]+)"),
+                                      QRegularExpression::MultilineOption);
+  const auto areaMatch = areaPattern.match(result.gcode);
+  QVERIFY(areaMatch.hasMatch());
+  Slic3r::ConfigOptionPoints effectiveArea;
+  QVERIFY(effectiveArea.deserialize(areaMatch.captured(1).toStdString()));
+  const QList<QPointF> expectedArea{min, {max.x(), min.y()}, max, {min.x(), max.y()}};
+  QCOMPARE(effectiveArea.size(), size_t(expectedArea.size()));
+  for (qsizetype i = 0; i < expectedArea.size(); ++i)
+  {
+    const auto &point = effectiveArea.values[size_t(i)];
+    QCOMPARE(QPointF(point.x(), point.y()), expectedArea.at(i));
+  }
+
+  Slic3r::GCodeReader reader;
+  const QRectF bed(min, max);
+  int extrusions = 0;
+  int outside = 0;
+  reader.parse_buffer(result.gcode.toStdString(),
+                      [&](Slic3r::GCodeReader &state, const Slic3r::GCodeReader::GCodeLine &line) {
+    if (line.extruding(state) && line.dist_XY(state) > 0.0f)
+    {
+      ++extrusions;
+      if (!bed.contains(QPointF(line.new_X(state), line.new_Y(state))))
+        ++outside;
+    }
+  });
+  QVERIFY(extrusions > 0);
+  QCOMPARE(outside, 0);
 }
 
 void E2EWorkflowTests::test_import_format_coverage_matrix_real_fixtures()

@@ -162,7 +162,7 @@ public:
 
   bool running() const { return m_running; }
   bool busy() const { return m_busy; }
-  bool configured() const { return !m_config.apiKey.trimmed().isEmpty(); }
+  bool configured() const;
   int historySize() const { return m_history.size(); }
 
 public slots:

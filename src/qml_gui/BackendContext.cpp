@@ -1,3 +1,4 @@
+#include "core/util/UiSettings.h"
 #include "BackendContext.h"
 #include "NotificationViewModel.h"
 
@@ -249,6 +250,10 @@ BackendContext::BackendContext(QObject *parent)
   connect(deviceService_, &IDeviceDataPlane::deviceFilesReady, this,
           [this](const QVariantList &files) { emit lanDeviceFilesReady(files); });
   projectService_ = new ProjectService(this);
+  // Synchronous GUI-thread capture only. QObject disconnects the receiver
+  // when this context is destroyed; workers own just the resulting values.
+  connect(projectService_, &ProjectService::projectPresetSnapshotRequested, this,
+          &BackendContext::prepareProjectPresetSnapshot, Qt::DirectConnection);
   sliceService_ = new SliceService(projectService_, this);
   // v2.7 P1：注入 SliceService 到 CalibrationService（校准时触发 calib slice）
   calibrationService_->setSliceService(sliceService_);
@@ -618,10 +623,18 @@ BackendContext::BackendContext(QObject *parent)
             // import). A non-empty result raises the RecenterDialog.
             if (success && editorViewModel_ && editorViewModel_->checkObjectsOutsideBed() > 0)
               emit recenterPromptRequested();
-            // G-13: adopt the in-project embedded presets carried by the
-            // loaded 3MF (upstream Preset::is_project_embedded semantics).
-            if (success && presetService_) {
+          });
+  // The document is now installed. Retire the old scene and adopt its
+  // replacement's presets before loadFinished rebuilds the mesh cache.
+  connect(projectService_, &ProjectService::projectPresetsLoaded, this, [this]() {
+            if (editorViewModel_)
+              editorViewModel_->refreshAfterLoad();
+            if (presetService_) {
+              if (configViewModel_)
+                configViewModel_->clearProjectEmbeddedPresets();
               const QVariantList embedded = projectService_->takeProjectEmbeddedPresets();
+              projectService_->setProjectEmbeddedPresets(embedded);
+              projectService_->setProjectConfigOverlay({});
               for (const QVariant &entryVar : embedded) {
                 const QVariantMap entry = entryVar.toMap();
                 QHash<QString, QVariant> values;
@@ -640,7 +653,7 @@ BackendContext::BackendContext(QObject *parent)
             // C6: restore the project's preset selection, filament slots and
             // slot colours (upstream loads them from the 3MF project config).
             // Previously written on save but never read back.
-            if (success && configViewModel_) {
+            if (configViewModel_) {
               const QVariantMap selection = projectService_->takeProjectPresetSelection();
               if (!selection.isEmpty()) {
                 QHash<QString, QVariant> config;
@@ -920,8 +933,7 @@ BackendContext::BackendContext(QObject *parent)
   // 回写 index，启动时 main() 先读键生效、随后这里的无条件镜像会用陈旧
   // index 把面板直写的值覆写回去（双写者分叉，恰是 Q11 要消灭的双真值）。
   {
-    QSettings uiStore(QSettings::NativeFormat, QSettings::UserScope,
-                      QStringLiteral("OWzx"), QStringLiteral("UI"));
+    auto uiStore = OWzx::uiSettings();
     if (!uiStore.contains(QStringLiteral("ui/scaleFactor")))
       applyUiScale(settingsViewModel_->uiScaleIndex());
   }
@@ -988,6 +1000,10 @@ BackendContext::BackendContext(QObject *parent)
   sidebarDockArea_ = (savedArea == static_cast<int>(SidebarDockArea::Right))
                        ? SidebarDockArea::Right
                        : SidebarDockArea::Left;  // 防御：非 Right 一律按 Left
+
+  // Establish the same clean baseline as File > New before the first import.
+  // Without it the fingerprint comparison ignores edits until the first save.
+  projectViewModel_->newProject();
 }
 
 BackendContext::~BackendContext()
@@ -1070,15 +1086,16 @@ int BackendContext::presetGuardChoice() const
   QSettings settings;
   const QString choice = settings.value(QStringLiteral("owzx/project/presetGuardChoise"),
                                         QString()).toString();
-  return choice == QStringLiteral("keep") ? 1 : choice == QStringLiteral("discard") ? 2 : 0;
+  return choice == QStringLiteral("keep") ? 1 : choice == QStringLiteral("discard") ? 2
+       : choice == QStringLiteral("save") ? 3 : 0;
 }
 
 void BackendContext::setPresetGuardChoice(int choice)
 {
   QSettings settings;
   settings.setValue(QStringLiteral("owzx/project/presetGuardChoise"),
-                    choice == 1 ? QStringLiteral("keep")
-                                : choice == 2 ? QStringLiteral("discard") : QString());
+                    choice == 1 ? QStringLiteral("keep") : choice == 2 ? QStringLiteral("discard")
+                                : choice == 3 ? QStringLiteral("save") : QString());
 }
 
 bool BackendContext::dirtyProjectDiscardRemembered() const
@@ -1109,35 +1126,25 @@ bool BackendContext::webEngineEnabled() const
 void BackendContext::applyAiSettings()
 {
   const bool aiEnabled = settingsViewModel_->aiEnabled();
-  const QString apiKey = settingsViewModel_->aiApiKey().trimmed();
-  const QString baseUrl = settingsViewModel_->aiBaseUrl().trimmed();
-  // A keyless local endpoint (e.g. a local Ollama / LM Studio server) needs
-  // no API key; remote endpoints do. Visibility is decoupled from this gate
-  // so turning on "启用 AI 助手" always shows the entry + sidebar immediately.
-  const bool localEndpoint = baseUrl.contains(QStringLiteral("://localhost"))
-      || baseUrl.contains(QStringLiteral("://127.0.0.1"))
-      || baseUrl.contains(QStringLiteral("://[::1]"));
-  const bool runtimeReady = aiEnabled && (!apiKey.isEmpty() || localEndpoint);
+  if (aiEnabled) {
+    OWzx::NativeAiAgentRuntime::Config cfg;
+    cfg.baseUrl = settingsViewModel_->aiBaseUrl();
+    cfg.apiKey = settingsViewModel_->aiApiKey();
+    cfg.model = settingsViewModel_->aiModel();
+    aiRuntime_->configure(cfg);
+  }
 
   if (aiControlActive_ != aiEnabled) {
     aiControlActive_ = aiEnabled;
     emit stateChanged();
   }
 
-  if (!runtimeReady) {
+  if (!aiEnabled || !aiRuntime_->configured() || !aiRuntime_->start()) {
     aiRuntime_->stop();
     aiMcp_->stop();
     aiViewModel_->setEnabled(false);
     return;
   }
-
-  // Configure and start the pure C++ in-process AI agent runtime.
-  OWzx::NativeAiAgentRuntime::Config cfg;
-  cfg.baseUrl = settingsViewModel_->aiBaseUrl();
-  cfg.apiKey = settingsViewModel_->aiApiKey();
-  cfg.model = settingsViewModel_->aiModel();
-  aiRuntime_->configure(cfg);
-  aiRuntime_->start();
 
   // Loopback MCP server for optional external clients (Claude Code / Cursor).
   // Non-fatal if the port is already occupied: in-app chat runs in-process.

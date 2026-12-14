@@ -716,6 +716,28 @@ void PrepareSceneDataTests::currentPlateFootprintClassifiesRectangleAndCircle()
   scene.setBed(100.0f, 100.0f, 0.0f, 0.0f, 1, 100.0f);
   QVERIFY(scene.containsCurrentPlatePoint(50.0f, -50.0f));
   QVERIFY(!scene.containsCurrentPlatePoint(0.0f, 0.0f));
+  scene.setPlateContext(4, 6, {});
+  QVERIFY(scene.containsCurrentPlatePoint(170.f, 70.f));
+  QVERIFY(!scene.containsCurrentPlatePoint(50.f, -50.f));
+  QVERIFY(!scene.containsCurrentPlatePoint(120.f, 20.f));
+  QCOMPARE(scene.printVolume().xyData.x(), 170.f);
+  QCOMPARE(scene.printVolume().xyData.y(), 70.f);
+
+  scene.setBed(200.f, 100.f, 10.f, 20.f, 0, 100.f);
+  QVERIFY(scene.containsCurrentPlatePoint(250.f, 0.f));
+  QVERIFY(scene.containsCurrentPlatePoint(450.f, 100.f));
+  QVERIFY(!scene.containsCurrentPlatePoint(10.f, -20.f));
+  const auto &rect = scene.printVolume().xyData;
+  QVERIFY(std::abs(rect.x() - 250.f) < 0.001f && std::abs(rect.y()) < 0.001f);
+  QVERIFY(std::abs(rect.z() - 450.f) < 0.001f && std::abs(rect.w() - 100.f) < 0.001f);
+  scene.setBedExcludeAreas({10.f, 20.f, 20.f, 20.f, 20.f, 30.f, 10.f, 30.f});
+  const auto &exclusions = scene.bedExcludeFillVertices();
+  QCOMPARE(exclusions.size(), 36);
+  QCOMPARE(exclusions[4 * 6].x, 250.f);
+  QCOMPARE(exclusions[4 * 6].y, 100.f);
+  const auto badge = PrepareSceneData::plateIndexBadgeRect(4, 6, 200.f, 100.f, 10.f, -120.f);
+  QVERIFY(badge.x0 > 450.f && badge.z1 < 100.f && badge.z0 > 90.f);
+
   scene.setPlateContext(2, 1, QList<int>{});
   QVERIFY(!scene.containsCurrentPlatePoint(50.0f, -50.0f));
 }
@@ -877,10 +899,9 @@ void PrepareSceneDataTests::threePlateFillVerticesSpanAllPlateOffsets()
   // slic3r->scene mapping, so plate 0's fill starts at scene Y = -220.
   const float normalizedOriginY = -220.0f;
   for (int plate = 0; plate < 3; ++plate) {
-    float offsetX = 0.0f;
-    float offsetY = 0.0f;
-    PrepareSceneData::plateGridOffset(plate, 3, 220.0f, 220.0f, offsetX, offsetY);
-    const float expectedTop = normalizedOriginY + offsetY;
+    // Independent of the renderer: slic3r plate 2 has origin (0, -264).
+    const float offsetX = plate == 1 ? 264.f : 0.f;
+    const float expectedTop = normalizedOriginY + (plate == 2 ? 264.f : 0.f);
     float minX = std::numeric_limits<float>::max();
     float maxX = std::numeric_limits<float>::lowest();
     float minY = std::numeric_limits<float>::max();

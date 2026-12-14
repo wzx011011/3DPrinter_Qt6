@@ -155,7 +155,7 @@ void AiViewModel::setEnabled(bool enabled) {
 
 bool AiViewModel::sendMessage(const QString &text) {
   const QString trimmed = text.trimmed();
-  if (trimmed.isEmpty() || !service_)
+  if (trimmed.isEmpty() || !enabled_ || !available() || busy())
     return false;
   QVariantMap entry;
   entry.insert(QStringLiteral("kind"), QStringLiteral("user"));

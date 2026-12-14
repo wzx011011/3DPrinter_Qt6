@@ -11,7 +11,7 @@
 #   - Create STATIC library targets: libslic3r_from_source, libslic3r_cgal_from_source
 #   - Generate libslic3r_version.h from the template
 #   - Handle PCH via pchheader.hpp
-#   - Use the same OCCT delay-load configuration as the pre-built version
+#   - Resolve OCCT using the dependency installation for the selected platform
 #   - Export an INTERFACE target `libslic3r` for consumers to link against
 #
 # Note: This is a drop-in replacement for BuildLibslic3r.cmake
@@ -67,9 +67,6 @@ if(NOT DEFINED PROCESS_NAME)
 endif()
 if(NOT DEFINED SLIC3R_VERSION)
     set(SLIC3R_VERSION "02.06.00.51")
-endif()
-if(NOT DEFINED OWZX_VERSION)
-    set(OWZX_VERSION "2.4.0-dev")
 endif()
 if(NOT DEFINED OWZX_VERSION_MAJOR)
     set(OWZX_VERSION_MAJOR "2")
@@ -397,34 +394,11 @@ if(APPLE)
     )
 endif()
 
-# ─── OpenVDB conditional sources ─────────────────────────────────────────────
-# OpenVDBUtils is only included if openvdb_libs target exists
-# For now, we include it unconditionally but the upstream checks for the target
-# If OpenVDB is not available, these sources should be excluded
-# macOS (Homebrew): SLA hollowing (SLAPrintSteps -> sla::hollow_mesh ->
-# Hollowing.cpp -> mesh_to_grid/grid_to_mesh/redistance_grid) needs
-# OpenVDBUtils.cpp compiled and the OpenVDB dylib linked, so define the
-# openvdb_libs target both consumer gates below check for. Windows keeps its
-# deps-tree arrangement untouched.
-if(APPLE AND NOT TARGET openvdb_libs)
-    find_package(OpenVDB QUIET CONFIG)
-    if(OpenVDB_FOUND)
-        add_library(openvdb_libs INTERFACE)
-        target_link_libraries(openvdb_libs INTERFACE OpenVDB::openvdb)
-        message(STATUS "OpenVDB (Homebrew ${OpenVDB_VERSION}) found - openvdb_libs enabled")
-    else()
-        message(STATUS "OpenVDB (Homebrew) not found - SLA hollowing symbols will be unresolved")
-    endif()
-endif()
-set(OpenVDBUtils_SOURCES "")
-if(TARGET openvdb_libs)
-    message(STATUS "OpenVDB detected - including OpenVDBUtils sources")
-    set(OpenVDBUtils_SOURCES
-        "${LIBSLIC3R_SRC_DIR}/OpenVDBUtils.cpp"
-        "${LIBSLIC3R_SRC_DIR}/OpenVDBUtils.hpp"
-    )
-else()
-    # Remove OpenVDBUtils from the glob results if present
+# OpenVDBUtils.cpp is already in the core glob. Hollowing.cpp depends on
+# its symbols even when the SLA gizmos are not exposed in the UI.
+if(APPLE)
+    find_package(OpenVDB CONFIG REQUIRED)
+elseif(NOT WIN32)
     list(FILTER ALL_LIBSLIC3R_SOURCES EXCLUDE REGEX "OpenVDBUtils\\.(cpp|hpp)$")
 endif()
 
@@ -458,8 +432,16 @@ else()
     message(STATUS "draco not found; continuing without draco link target")
 endif()
 
-# libnoise: prefer OrcaSlicer's deps prefix; fall back to the local vcpkg layout.
 list(APPEND CMAKE_MODULE_PATH "${UPSTREAM_ROOT}/cmake/modules")
+if(WIN32)
+    # The pinned deps install static OpenVDB with Blosc and IlmBase.
+    # Use the matching upstream find module after Boost, TBB and zlib.
+    set(OPENVDB_USE_STATIC_LIBS ON)
+    set(USE_BLOSC ON)
+    find_package(OpenVDB 5.0 MODULE REQUIRED COMPONENTS openvdb)
+endif()
+
+# libnoise: prefer OrcaSlicer's deps prefix; fall back to the local vcpkg layout.
 # Phase 142 fix (revised v5.2): the upstream Findlibnoise.cmake module can leave
 # LIBNOISE_INCLUDE_DIR as the LIBNOISE_INCLUDE_DIR-NOTFOUND sentinel, which
 # then propagates through noise::noise's INTERFACE_INCLUDE_DIRECTORIES and
@@ -595,14 +577,27 @@ endif()
 # ─── 4. Build embedded deps from source ─────────────────────────────────────
 include("${CMAKE_SOURCE_DIR}/cmake/BuildDepsFromSource.cmake")
 
-# OCCT install layout (used by the libslic3r targets defined below).
-# UNIX: lib/ + include/opencascade; Windows: lib/occt + include/occt.
-if(UNIX)
+# Get Windows headers and import libraries from the same OCCT package.
+if(WIN32)
+    set(OpenCASCADE_DIR "")
+    foreach(_occt_config_dir IN ITEMS
+        "${DEPS_PREFIX}/lib/cmake/occt"
+        "${DEPS_PREFIX}/lib/cmake/opencascade"
+        "${DEPS_PREFIX}/cmake"
+    )
+        if(EXISTS "${_occt_config_dir}/OpenCASCADEConfig.cmake")
+            set(OpenCASCADE_DIR "${_occt_config_dir}")
+            break()
+        endif()
+    endforeach()
+    if(NOT OpenCASCADE_DIR)
+        message(FATAL_ERROR "OpenCASCADE package not installed in DEPS_PREFIX: ${DEPS_PREFIX}")
+    endif()
+    find_package(OpenCASCADE CONFIG REQUIRED PATHS "${OpenCASCADE_DIR}" NO_DEFAULT_PATH)
+    set(OCCT_INC_DIR "${OpenCASCADE_INCLUDE_DIR}")
+else()
     set(OCCT_LIB_DIR "${DEPS_PREFIX}/lib")
     set(OCCT_INC_DIR "${DEPS_PREFIX}/include/opencascade")
-else()
-    set(OCCT_LIB_DIR "${DEPS_PREFIX}/lib/occt")
-    set(OCCT_INC_DIR "${DEPS_PREFIX}/include/occt")
 endif()
 
 # Create aliases with _imported suffix for compatibility
@@ -771,7 +766,6 @@ endif()
 # ─── 6. Create the main libslic3r static library ──────────────────────────────
 add_library(libslic3r_from_source STATIC
     ${ALL_LIBSLIC3R_SOURCES}
-    ${OpenVDBUtils_SOURCES}
 )
 
 # MinGW big-obj workaround
@@ -850,39 +844,43 @@ target_link_libraries(libslic3r_from_source PUBLIC
     Eigen3::Eigen
 )
 
-# ─── 7. OCCT (OpenCASCADE) libraries with delay-load ──────────────────────────
-# NOTE: OCCT delay-load causes 0xC0000005 at startup when TK*.dll are not present.
-# The QML GUI doesn't use OCCT, so we disable delay-load. OCCT symbols are still
-# linked (needed by CGAL compilation) but won't cause runtime load failures.
+# OCCT toolkit order follows pinned OrcaSlicer. Older packages have separate
+# STEP toolkits, while modern packages export TKDESTEP and TKDE.
 set(OCCT_LIBS
-    TKXDESTEP    TKSTEP       TKSTEP209    TKSTEPAttr   TKSTEPBase
     TKXCAF       TKXSBase     TKVCAF       TKCAF        TKLCAF
     TKCDF        TKV3d        TKService    TKMesh       TKBO
     TKPrim       TKHLR        TKShHealing  TKTopAlgo    TKGeomAlgo
     TKBRep       TKGeomBase   TKG3d        TKG2d        TKMath
     TKernel
 )
-if(APPLE)
-    # OCCT 7.8+ (Homebrew ships 7.9.x) renamed/merged toolkits:
-    # TKXDESTEP -> TKDESTEP; TKSTEP/TKSTEP209/TKSTEPAttr/TKSTEPBase were
-    # folded into TKDESTEP. Remap so the dylib names resolve.
-    list(REMOVE_ITEM OCCT_LIBS TKXDESTEP TKSTEP TKSTEP209 TKSTEPAttr TKSTEPBase)
+if(WIN32 AND TARGET TKDESTEP)
+    list(INSERT OCCT_LIBS 0 TKDESTEP TKDE)
+elseif(APPLE)
     list(INSERT OCCT_LIBS 0 TKDESTEP)
-endif()
-if(UNIX)
-    # The deps superbuild installs OCCT into lib/ on UNIX (no occt/ subdir),
-    # and its headers into include/opencascade (Windows: lib/occt, inc/occt).
-    set(OCCT_LIB_DIR "${DEPS_PREFIX}/lib")
-    set(OCCT_INC_DIR "${DEPS_PREFIX}/include/opencascade")
 else()
-    set(OCCT_LIB_DIR "${DEPS_PREFIX}/lib/occt")
-    set(OCCT_INC_DIR "${DEPS_PREFIX}/include/occt")
+    list(INSERT OCCT_LIBS 0 TKXDESTEP TKSTEP TKSTEP209 TKSTEPAttr TKSTEPBase)
 endif()
 
-# OCCT DLLs: loaded normally like upstream (no delay-load).
-# Upstream links OCCT directly; DLLs are copied to the output directory.
-# Delay-load was causing TDataStd_GenericEmpty::Paste recursive crash
-# because __pfnDliNotifyHook2 was never linked into the final executable.
+if(WIN32)
+    foreach(_toolkit IN LISTS OCCT_LIBS)
+        if(NOT TARGET "${_toolkit}")
+            message(FATAL_ERROR "OpenCASCADE package ${OpenCASCADE_DIR} lacks required toolkit ${_toolkit}")
+        endif()
+    endforeach()
+
+    # Resolve runtime files from the same imported targets as the link.
+    # This preserves the installed toolkit set and its configuration paths.
+    set(OWZX_OCCT_RUNTIME_DLLS "")
+    foreach(_toolkit IN LISTS OpenCASCADE_LIBRARIES)
+        if(TARGET "${_toolkit}")
+            get_target_property(_toolkit_type "${_toolkit}" TYPE)
+            if(_toolkit_type STREQUAL "SHARED_LIBRARY")
+                list(APPEND OWZX_OCCT_RUNTIME_DLLS "$<TARGET_FILE:${_toolkit}>")
+            endif()
+        endif()
+    endforeach()
+endif()
+
 set(_delayload_libs "")
 
 # Only delay-load cr_tpms_library (closed-source TPMS infill DLL)
@@ -962,19 +960,17 @@ if(TARGET cr_tpms_imported)
     target_link_libraries(libslic3r_from_source PUBLIC cr_tpms_imported)
 endif()
 
-# ─── 7.5 OCCT (OpenCASCADE) libraries ────────────────────────────────────────
-# Link OCCT libraries with full paths for STEP/SVG import. Linux installs
-# lib<name>.a, Windows <name>.lib. macOS (Homebrew opencascade): shared
-# lib<name>.dylib — no static archives ship in the bottle.
-foreach(_occt_lib ${OCCT_LIBS})
-    if(APPLE)
-        target_link_libraries(libslic3r_from_source PUBLIC "${OCCT_LIB_DIR}/lib${_occt_lib}.dylib")
-    elseif(UNIX)
-        target_link_libraries(libslic3r_from_source PUBLIC "${OCCT_LIB_DIR}/lib${_occt_lib}.a")
-    else()
-        target_link_libraries(libslic3r_from_source PUBLIC "${OCCT_LIB_DIR}/${_occt_lib}.lib")
-    endif()
-endforeach()
+if(WIN32)
+    target_link_libraries(libslic3r_from_source PUBLIC ${OCCT_LIBS})
+else()
+    foreach(_occt_lib IN LISTS OCCT_LIBS)
+        if(APPLE)
+            target_link_libraries(libslic3r_from_source PUBLIC "${OCCT_LIB_DIR}/lib${_occt_lib}.dylib")
+        else()
+            target_link_libraries(libslic3r_from_source PUBLIC "${OCCT_LIB_DIR}/lib${_occt_lib}.a")
+        endif()
+    endforeach()
+endif()
 
 # Platform-specific libraries
 if(WIN32)
@@ -999,8 +995,9 @@ if(OpenCV_FOUND)
     target_link_libraries(libslic3r_from_source PUBLIC ${OpenCV_LIBS})
 endif()
 
-if(TARGET openvdb_libs)
-    target_link_libraries(libslic3r_from_source PUBLIC openvdb_libs)
+if(APPLE OR WIN32)
+    message(STATUS "Linking OpenVDB ${OpenVDB_VERSION} for OpenVDBUtils")
+    target_link_libraries(libslic3r_from_source PUBLIC OpenVDB::openvdb)
 endif()
 
 if(TARGET openssl::openssl)

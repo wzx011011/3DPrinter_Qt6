@@ -16,6 +16,9 @@
 //
 // 不连真机/真 broker/真 RTSP 源；不可达地址用 TEST-NET（192.0.2.0/24，
 // RFC 5737 保证不可路由），失败路径时间上界由 FFmpeg stimeout=5s 决定。
+#if defined(HAS_LIBSLIC3R) && (defined(__APPLE__) || defined(_WIN32))
+#include <libslic3r/OpenVDBUtils.hpp>
+#endif
 #include <QtTest/QtTest>
 #include <QCoreApplication>
 #include <QDir>
@@ -187,6 +190,23 @@ class ServiceSeamTests : public QObject
     Q_OBJECT
 
 private slots:
+#if defined(HAS_LIBSLIC3R) && (defined(__APPLE__) || defined(_WIN32))
+  // Exercise both directions through the pinned engine and the actual
+  // linked OpenVDB library, including its static dependencies on Windows.
+  void openVdbEngineMeshRoundTrip()
+  {
+    const auto grid = Slic3r::mesh_to_grid(Slic3r::its_make_cube(12., 12., 12.));
+    QVERIFY(grid);
+    QVERIFY(grid->activeVoxelCount() > 0);
+    const auto mesh = Slic3r::grid_to_mesh(*grid);
+    QVERIFY(!mesh.indices.empty());
+    QVERIFY(!mesh.vertices.empty());
+    const auto box = Slic3r::bounding_box(mesh);
+    for (int axis = 0; axis < 3; ++axis)
+      QVERIFY(std::abs(box.size()[axis] - 12.) < 1.);
+  }
+#endif
+
     // ── 注入缝：mock 实现接口 + 消费面向接口 ──
     void deviceMockServesThroughDataPlaneInterface();
     void cloudMockServesThroughDataPlaneInterface();
@@ -213,6 +233,7 @@ private slots:
     void autoSaveSkipsInactiveProjectAndCleansRefusedDispatch();
     void pendingRecoveryOnlyAfterUncleanExitWithSnapshot();
     void pendingRecoveryRestoreAndDiscardLifecycle();
+    void recoveryWaitsForTheMatchingLoadResult();
 };
 
 void ServiceSeamTests::deviceMockServesThroughDataPlaneInterface()
@@ -524,7 +545,7 @@ void ServiceSeamTests::autoSaveDispatchesCaptureAndAtomicallyPromotesSnapshot()
                                 destPath,
                                 "ROUND-" + QByteArray::number(captures));
                         },
-                        [](const QString &) { return true; },
+                        [](const QString &, AutoSaveService::RestoreDone done) { done(true); },
                         []() { return QStringLiteral("/projects/demo.3mf"); });
 
     svc.requestCapture();
@@ -668,6 +689,45 @@ void ServiceSeamTests::pendingRecoveryOnlyAfterUncleanExitWithSnapshot()
              QStringLiteral("2026-12-14T09:00:00"));
 }
 
+void ServiceSeamTests::recoveryWaitsForTheMatchingLoadResult()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString recoveryDir = dir.path() + QStringLiteral("/recovery");
+    const auto pid = deadPidFixture();
+    QVERIFY(pid > 0);
+    QVERIFY(writeUncleanSession(recoveryDir, pid, QStringLiteral("/projects/demo.3mf")));
+    QList<AutoSaveService::RestoreDone> attempts;
+    int captures = 0;
+    AutoSaveService svc(recoveryDir, 1, [] { return true; },
+                        [&](const QString &) { ++captures; return true; },
+                        [&](const QString &, AutoSaveService::RestoreDone done) { attempts.append(done); });
+    svc.checkPendingRecovery();
+    svc.restorePendingRecovery();
+    svc.restorePendingRecovery();
+    svc.discardPendingRecovery();
+    svc.requestCapture();
+    svc.removeSession();
+    QCOMPARE(attempts.size(), 1);
+    QCOMPARE(captures, 0);
+    QVERIFY(svc.hasPendingRecovery());
+    QVERIFY(QFile::exists(svc.sessionFilePath()));
+    QVERIFY(QFile::exists(svc.recoveryFilePath()));
+    QSignalSpy retry(&svc, &AutoSaveService::crashRecoveryAvailable);
+    attempts.at(0)(false);
+    QTRY_COMPARE(retry.count(), 1);
+    svc.removeSession();
+    QVERIFY(QFile::exists(svc.sessionFilePath()));
+    svc.restorePendingRecovery();
+    QCOMPARE(attempts.size(), 2);
+    attempts.at(0)(true); // stale completion from the failed attempt
+    QVERIFY(svc.hasPendingRecovery());
+    QVERIFY(QFile::exists(svc.sessionFilePath()));
+    attempts.at(1)(true);
+    QVERIFY(!svc.hasPendingRecovery());
+    QVERIFY(!QFile::exists(svc.sessionFilePath()));
+}
+
 void ServiceSeamTests::pendingRecoveryRestoreAndDiscardLifecycle()
 {
     QTemporaryDir dir;
@@ -682,10 +742,10 @@ void ServiceSeamTests::pendingRecoveryRestoreAndDiscardLifecycle()
     QString restoredFrom;
     bool restoreSucceeds = false;
     AutoSaveService svc(recoveryDir, 1, nullptr, nullptr,
-                        [&](const QString &path) {
+                        [&](const QString &path, AutoSaveService::RestoreDone done) {
                             ++restoreCalls;
                             restoredFrom = path;
-                            return restoreSucceeds;
+                            done(restoreSucceeds);
                         },
                         []() { return QString(); });
     svc.checkPendingRecovery();

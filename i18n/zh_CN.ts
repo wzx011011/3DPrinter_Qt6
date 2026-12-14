@@ -3341,6 +3341,48 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <source>The selected print preset is unavailable.</source>
             <translation>所选工艺预设不可用。</translation>
         </message>
+        <message>
+            <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="2009" />
+            <source>%1   首层 %2 °C，其他层 %3 °C，温差 %4 °C（上限 %5 °C）</source>
+            <translation>%1   首层 %2 °C，其他层 %3 °C，温差 %4 °C（上限 %5 °C）</translation>
+        </message>
+        <message>
+            <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="2012" />
+            <source>喷嘴</source>
+            <translation>喷嘴</translation>
+        </message>
+        <message>
+            <source>请检查打印区域、原点和打印高度。</source>
+            <translation>请检查打印区域、原点和打印高度。</translation>
+        </message>
+        <message>
+            <source>传输前请先保存或放弃未保存的预设修改。</source>
+            <translation>传输前请先保存或放弃未保存的预设修改。</translation>
+        </message>
+        <message>
+            <source>预设或选项已发生变化，请重新比较。</source>
+            <translation>预设或选项已发生变化，请重新比较。</translation>
+        </message>
+        <message>
+            <source>无法调整目标打印机的喷头数量。</source>
+            <translation>无法调整目标打印机的喷头数量。</translation>
+        </message>
+        <message>
+            <source>请检查配置向导中选择的预设。</source>
+            <translation>请检查配置向导中选择的预设。</translation>
+        </message>
+        <message>
+            <source>应用配置前请先保存或放弃未保存的预设修改。</source>
+            <translation>应用配置前请先保存或放弃未保存的预设修改。</translation>
+        </message>
+        <message>
+            <source>请选择与打印机兼容的耗材模板。</source>
+            <translation>请选择与打印机兼容的耗材模板。</translation>
+        </message>
+        <message>
+            <source>覆盖当前耗材预设前，请先保存或放弃未保存的修改。</source>
+            <translation>覆盖当前耗材预设前，请先保存或放弃未保存的修改。</translation>
+        </message>
     </context>
     <context>
         <name>ConfigWizardDialog</name>
@@ -3608,6 +3650,35 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <location line="-8" />
             <source>下一步</source>
             <translation>下一步</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/ConfigWizardDialog.qml" line="590" />
+            <source>创建耗材</source>
+            <translation>创建耗材</translation>
+        </message>
+        <message>
+            <source>无法读取热床轮廓。</source>
+            <translation>无法读取热床轮廓。</translation>
+        </message>
+        <message>
+            <source>直径 (mm):</source>
+            <translation>直径 (mm):</translation>
+        </message>
+        <message>
+            <source>原点 X (mm):</source>
+            <translation>原点 X (mm):</translation>
+        </message>
+        <message>
+            <source>原点 Y (mm):</source>
+            <translation>原点 Y (mm):</translation>
+        </message>
+        <message>
+            <source>打印高度 (mm):</source>
+            <translation>打印高度 (mm):</translation>
+        </message>
+        <message>
+            <source>加载热床轮廓…</source>
+            <translation>加载热床轮廓…</translation>
         </message>
     </context>
     <context>
@@ -4166,6 +4237,24 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <location line="+0" />
             <source>图片文件 (*.png *.svg)</source>
             <translation type="unfinished" />
+        </message>
+        <message>
+            <source>以下耗材预设已存在，是否覆盖？
+%1</source>
+            <translation>以下耗材预设已存在，是否覆盖？
+%1</translation>
+        </message>
+        <message>
+            <source>正在读取耗材目录…</source>
+            <translation>正在读取耗材目录…</translation>
+        </message>
+        <message>
+            <source>无法读取耗材目录，点击重试</source>
+            <translation>无法读取耗材目录，点击重试</translation>
+        </message>
+        <message>
+            <source>按打印机选择耗材预设</source>
+            <translation>按打印机选择耗材预设</translation>
         </message>
     </context>
     <context>
@@ -5011,6 +5100,38 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <location filename="../src/core/viewmodels/EditorViewModel.h" line="+2646" />
             <source>就绪</source>
             <translation>就绪</translation>
+        </message>
+        <message>
+            <source>Adaptive layer height</source>
+            <translation>自适应层高</translation>
+        </message>
+        <message>
+            <source>Add filament</source>
+            <translation>添加耗材</translation>
+        </message>
+        <message>
+            <source>Add mixed filament</source>
+            <translation>添加混合耗材</translation>
+        </message>
+        <message>
+            <source>Edit layer height</source>
+            <translation>编辑层高</translation>
+        </message>
+        <message>
+            <source>Edit mixed filament</source>
+            <translation>编辑混合耗材</translation>
+        </message>
+        <message>
+            <source>Reset layer height</source>
+            <translation>重置层高</translation>
+        </message>
+        <message>
+            <source>Smooth layer height</source>
+            <translation>平滑层高</translation>
+        </message>
+        <message>
+            <source>This change would move painted faces beyond filament %1.</source>
+            <translation>此更改会使已涂色面的耗材编号超过 %1。</translation>
         </message>
     </context>
     <context>
@@ -6583,6 +6704,26 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
             <location line="+982" />
             <source>自定义</source>
             <translation>自定义</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="308" />
+            <source>选择或移除打印机（系统预设）</source>
+            <translation>选择或移除打印机（系统预设）</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="308" />
+            <source>创建打印机</source>
+            <translation>创建打印机</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="564" />
+            <source>继续</source>
+            <translation>继续</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="648" />
+            <source>添加或移除耗材</source>
+            <translation>添加或移除耗材</translation>
         </message>
     </context>
     <context>
@@ -9552,6 +9693,46 @@ This permanently removes the plugin folder.</source>
             <source>应用</source>
             <translation>应用</translation>
         </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="+4" />
+            <source>无</source>
+            <translation>无</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="+0" />
+            <source>平移</source>
+            <translation>平移</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="+0" />
+            <source>旋转</source>
+            <translation>旋转</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="+8" />
+            <source>无需按鼠标键。按住 Alt 移动以旋转，按住 Shift 移动以平移。</source>
+            <translation>无需按鼠标键。按住 Alt 移动以旋转，按住 Shift 移动以平移。</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="+7" />
+            <source>环绕速度倍率</source>
+            <translation>环绕速度倍率</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="+19" />
+            <source>左键拖动</source>
+            <translation>左键拖动</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="+12" />
+            <source>中键拖动</source>
+            <translation>中键拖动</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="+12" />
+            <source>右键拖动</source>
+            <translation>右键拖动</translation>
+        </message>
     </context>
     <context>
         <name>PrepareContextMenus</name>
@@ -10979,7 +11160,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location line="+6" />
             <source>删除选中</source>
-            <translation type="unfinished">删除选中</translation>
+            <translation>删除选中</translation>
         </message>
         <message>
             <location line="+18" />
@@ -15008,6 +15189,31 @@ Please note that saving will overwrite the current preset.</source>
             <source>取消</source>
             <translation>取消</translation>
         </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="155" />
+            <source>温度安全检查</source>
+            <translation>温度安全检查</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="180" />
+            <source>部分首层与其他层的温差超过安全上限。请返回修改，或确认后继续。</source>
+            <translation>部分首层与其他层的温差超过安全上限。请返回修改，或确认后继续。</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="196" />
+            <source>本次会话不再提醒此预设</source>
+            <translation>本次会话不再提醒此预设</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="203" />
+            <source>返回</source>
+            <translation>返回</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="208" />
+            <source>继续</source>
+            <translation>继续</translation>
+        </message>
     </context>
     <context>
         <name>SelectMachineDialog</name>
@@ -17092,7 +17298,7 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <location line="+302" />
             <source>退出</source>
-            <translation type="unfinished">退出</translation>
+            <translation>退出</translation>
         </message>
         <message>
             <location line="+11" />
@@ -17108,7 +17314,7 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <location line="+12" />
             <source>保存</source>
-            <translation type="unfinished">保存</translation>
+            <translation>保存</translation>
         </message>
         <message>
             <location line="+436" />
@@ -17949,6 +18155,150 @@ Please note that saving will overwrite the current preset.</source>
             <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="64" />
             <source>放弃</source>
             <translation>放弃</translation>
+        </message>
+    </context>
+    <context>
+        <name>OWzx::TextureDisplacementService</name>
+        <message>
+            <source>图像转换为彩色 PNG 失败</source>
+            <translation>图像转换为彩色 PNG 失败</translation>
+        </message>
+        <message>
+            <source>添加彩色纹理置换层</source>
+            <translation>添加彩色纹理置换层</translation>
+        </message>
+    </context>
+    <context>
+        <name>PrepareVariableLayerHeightPanel</name>
+        <message>
+            <source>Min %1 / Max %2 / 默认 %3 mm · 预计层数 %4</source>
+            <translation>Min %1 / Max %2 / 默认 %3 mm · 预计层数 %4</translation>
+        </message>
+        <message>
+            <source>可变层高</source>
+            <translation>可变层高</translation>
+        </message>
+        <message>
+            <source>平滑 (Smooth)</source>
+            <translation>平滑</translation>
+        </message>
+        <message>
+            <source>平滑半径</source>
+            <translation>平滑半径</translation>
+        </message>
+        <message>
+            <source>自适应 (Adaptive)</source>
+            <translation>自适应</translation>
+        </message>
+        <message>
+            <source>质量 / 速度</source>
+            <translation>质量 / 速度</translation>
+        </message>
+        <message>
+            <source>重置 (Reset)</source>
+            <translation>重置</translation>
+        </message>
+    </context>
+    <context>
+        <name>NewProjectPresetDialog</name>
+        <message>
+            <source>打印机</source>
+            <translation>打印机</translation>
+        </message>
+        <message>
+            <source>耗材</source>
+            <translation>耗材</translation>
+        </message>
+        <message>
+            <source>工艺</source>
+            <translation>工艺</translation>
+        </message>
+        <message>
+            <source>新建项目</source>
+            <translation>新建项目</translation>
+        </message>
+        <message>
+            <source>选择要保留或保存的预设修改。未勾选的选项将恢复原值。</source>
+            <translation>选择要保留或保存的预设修改。未勾选的选项将恢复原值。</translation>
+        </message>
+        <message>
+            <source>工程已保存。选择要带入新项目的预设修改。</source>
+            <translation>工程已保存。选择要带入新项目的预设修改。</translation>
+        </message>
+        <message>
+            <source>设置</source>
+            <translation>设置</translation>
+        </message>
+        <message>
+            <source>原值</source>
+            <translation>原值</translation>
+        </message>
+        <message>
+            <source>新值</source>
+            <translation>新值</translation>
+        </message>
+        <message>
+            <source>记住我的选择（保存时仍需确认名称）</source>
+            <translation>记住我的选择（保存时仍需确认名称）</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>放弃</source>
+            <translation>放弃</translation>
+        </message>
+        <message>
+            <source>保存</source>
+            <translation>保存</translation>
+        </message>
+        <message>
+            <source>保留</source>
+            <translation>保留</translation>
+        </message>
+        <message>
+            <source>保存预设</source>
+            <translation>保存预设</translation>
+        </message>
+        <message>
+            <source>覆盖当前预设</source>
+            <translation>覆盖当前预设</translation>
+        </message>
+        <message>
+            <source>另存为新预设名称</source>
+            <translation>另存为新预设名称</translation>
+        </message>
+        <message>
+            <source>无法保存预设。请检查名称和文件夹的写入权限。工程和编辑内容已保留。</source>
+            <translation>无法保存预设。请检查名称和文件夹的写入权限。工程和编辑内容已保留。</translation>
+        </message>
+    </context>
+    <context>
+        <name>LayerHeightLimitDialog</name>
+        <message>
+            <source>层高</source>
+            <translation>层高</translation>
+        </message>
+        <message>
+            <source>层高过小，将设为 %1 mm。</source>
+            <translation>层高过小，将设为 %1 mm。</translation>
+        </message>
+        <message>
+            <source>层高超出打印机设置中挤出机的层高限制，可能影响打印质量。是否调整为 %1 mm？</source>
+            <translation>层高超出打印机设置中挤出机的层高限制，可能影响打印质量。是否调整为 %1 mm？</translation>
+        </message>
+        <message>
+            <source>忽略</source>
+            <translation>忽略</translation>
+        </message>
+        <message>
+            <source>确定</source>
+            <translation>确定</translation>
+        </message>
+        <message>
+            <source>调整</source>
+            <translation>调整</translation>
         </message>
     </context>
 </TS>

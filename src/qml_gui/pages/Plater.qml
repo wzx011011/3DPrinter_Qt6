@@ -61,6 +61,7 @@ Item {
         z: -1
 
         canvasType: root.viewMode
+        previewCameraFrame: previewPage.cameraFrame
         renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
 
         showBed: root.viewMode === root.vmAssembleView
@@ -104,6 +105,7 @@ Item {
 
         // Shared scene batch metadata & selection
         currentPlateIndex: root.editorVm ? root.editorVm.currentPlateIndex : 0
+        currentPlatePrintIndex: root.editorVm ? root.editorVm.currentPlatePrintIndex : -1
         plateCount: root.editorVm ? root.editorVm.plateCount : 1
         activePlateObjectIndices: root.editorVm ? root.editorVm.activePlateObjectIndices : []
         meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
@@ -123,6 +125,10 @@ Item {
         freeCamera: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.freeCamera : false
         navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
         navigatorBottomOffset: root.viewMode === root.vmView3D ? preparePage.targetViewportBottomInset : 0
+        cameraOrbitMultiplier: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.cameraOrbitMultiplier : 1.0
+        leftMouseDragAction: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.leftMouseDragAction : 2
+        middleMouseDragAction: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.middleMouseDragAction : 1
+        rightMouseDragAction: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.rightMouseDragAction : 1
         cameraNavStyle: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.cameraNavStyle : 0
 
         // Prepare-mode tool overlays & wipe tower

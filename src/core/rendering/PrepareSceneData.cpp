@@ -279,6 +279,7 @@ void PrepareSceneData::setBed(float widthMm,
   m_bedShapeType = shapeType;
   m_bedDiameter = diameter;
   rebuildBedGeometry();
+  recomputeOutsideState();
   markDirty(DirtyBed | DirtyGpu);
 }
 
@@ -1784,8 +1785,10 @@ bool PrepareSceneData::containsCurrentPlatePoint(float x, float z) const
     return false;
   }
 
-  const float left = m_bedOriginX;
-  const float top = m_bedOriginY;
+  float dx, dz;
+  plateGridOffset(m_currentPlateIndex, m_plateCount, m_bedWidth, m_bedDepth, dx, dz);
+  const float left = m_bedOriginX + dx;
+  const float top = m_bedOriginY + dz;
   if (m_bedShapeType == 1) {
     const float radius = m_bedDiameter * 0.5f;
     const float cx = left + m_bedWidth * 0.5f;
@@ -1837,21 +1840,18 @@ int PrepareSceneData::computePlateColumns(int plateCount)
 
 void PrepareSceneData::plateGridOffset(int plateIndex, int plateCount,
                                        float bedWidth, float bedDepth,
-                                       float &outOffsetX, float &outOffsetY)
+                                       float &outOffsetX, float &outOffsetZ)
 {
-  // P15.9 (PLATEANCHOR) + Q8(5): delegate to the shared PartPlateGridLayout
-  // helper (upstream compute_shape_position PartPlate.cpp:3206 + gap 1/5
-  // PartPlate.cpp:53 + compute_colum_count PartPlate.hpp:38) so the rendered
-  // grid IS the model grid. The helper already negates the row stride (the
-  // grid runs toward the far rows -- scene -Z under the AXES-ROT mapping)
-  // and clamps degenerate index/count inputs exactly like the old local copy.
+  // PartPlateList::computeOrigin and GCodeProcessor move vertices use
+  // slic3r XY. Rotate the grid translation exactly like model vertices and
+  // toolpaths: scene (x, z, -y). Row 1 has negative Y and positive scene Z.
   double offX = 0.0;
   double offY = 0.0;
   OWzx::PartPlateGridLayout::gridOffset(plateIndex, plateCount,
                                         double(bedWidth), double(bedDepth),
                                         &offX, &offY);
   outOffsetX = float(offX);
-  outOffsetY = float(offY);
+  outOffsetZ = -float(offY);
 }
 
 // ── PLATEICONS-GL: bed icon ground rects (upstream PartPlate.cpp:633-700) ──
@@ -3041,10 +3041,14 @@ void PrepareSceneData::appendArrow(const float origin[3], const float dir[3],
 // printable_height (+SceneEpsilon) (:7189).
 void PrepareSceneData::updatePrintVolume()
 {
+  float dx, dz;
+  plateGridOffset(m_currentPlateIndex, m_plateCount, m_bedWidth, m_bedDepth, dx, dz);
+  const float left = m_bedOriginX + dx;
+  const float top = m_bedOriginY + dz;
   if (m_bedShapeType == 1) {
     m_printVolume.type = 1;
-    const float cx = m_bedOriginX + m_bedWidth * 0.5f;
-    const float cz = m_bedOriginY + m_bedDepth * 0.5f;
+    const float cx = left + m_bedWidth * 0.5f;
+    const float cz = top + m_bedDepth * 0.5f;
     const float radius = m_bedDiameter * 0.5f + kSceneEpsilon;
     m_printVolume.xyData = QVector4D(cx, cz, radius, 0.0f);
     m_printVolume.zMin = 0.0f;
@@ -3053,10 +3057,9 @@ void PrepareSceneData::updatePrintVolume()
         : std::numeric_limits<float>::max();
   } else {
     m_printVolume.type = 0;
-    m_printVolume.xyData = QVector4D(m_bedOriginX - kSceneEpsilon,
-                                     m_bedOriginY - kSceneEpsilon,
-                                     m_bedOriginX + m_bedWidth + kSceneEpsilon,
-                                     m_bedOriginY + m_bedDepth + kSceneEpsilon);
+    m_printVolume.xyData = QVector4D(left - kSceneEpsilon, top - kSceneEpsilon,
+                                     left + m_bedWidth + kSceneEpsilon,
+                                     top + m_bedDepth + kSceneEpsilon);
     m_printVolume.zMin = 0.0f;
     m_printVolume.zMax = m_printableHeight > 0.0f
         ? m_printableHeight

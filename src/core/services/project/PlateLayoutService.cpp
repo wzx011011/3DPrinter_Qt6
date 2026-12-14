@@ -338,7 +338,7 @@ void ProjectService::attachPlateInstanceBounds()
   // notify_instance_update (PartPlate.cpp:4198-4250,
   // ModelObject::instance_bounding_box). Qt6 injects the same source so
   // PartPlateList stays free of the Model type; this service owns model_,
-  // so the provider is re-attached wherever m_plateList is (re)created.
+  // and resetForProject preserves the provider when the model changes.
   m_plateList->setInstanceBoundsFn(
       [this](int objectIndex, int instanceIndex) -> Slic3r::BoundingBoxf3 {
         if (!model_ || objectIndex < 0 ||
@@ -1344,6 +1344,13 @@ void ProjectService::setBedSize(int width, int depth)
 }
 QString ProjectService::bedPrintableAreaString() const
 {
+  if (m_plateList && owzx::isValidPrintableArea(m_plateList->printableAreaPoints())) {
+    const auto &points = m_plateList->printableAreaPoints();
+    // An explicit bed resize supersedes a differently sized preset.
+    const auto size = Slic3r::get_extents(points).size().eval();
+    if (std::lround(size.x()) == m_bedWidthMm && std::lround(size.y()) == m_bedDepthMm)
+      return owzx::formatPrintableArea(points);
+  }
   return QStringLiteral("0,0,%1,0,%1,%2,0,%2").arg(m_bedWidthMm).arg(m_bedDepthMm);
 }
 

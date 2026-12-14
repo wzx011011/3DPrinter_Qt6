@@ -11,6 +11,7 @@
 //   B5 (upstream :3639-3682 non-manifold prompt): pending open-edge state
 //   after a cut plus the real ModelVolume::repair CGAL repair / dismiss flow
 //   (D3 = engine parity, zero admesh fallback).
+#include "core/util/UiSettings.h"
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 #include "core/services/project/CutContourSelection.h" // 5.2 B6: contour gates
 
@@ -449,7 +450,7 @@ bool EditorViewModel::repairPendingNonManifoldCutResults()
     return false;
   // Same keep-painting preference the connector cut reads for KeepPaint.
   const bool keepPainting =
-      QSettings(QStringLiteral("OWzx"), QStringLiteral("UI"))
+      OWzx::uiSettings()
           .value(QStringLiteral("keep_painting"), false).toBool();
   // Upstream repairs the cut results IN PLACE after the user confirms; one
   // undo step wraps the whole repair. The undo carrier is the per-object

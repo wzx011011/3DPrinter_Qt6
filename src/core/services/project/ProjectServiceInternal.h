@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include "core/services/ProjectService.h"
 #include "core/services/StepMeshPrompt.h"
 
@@ -51,14 +53,6 @@ struct OwzxPlateFilamentState
   QList<int> volumeMap;
 };
 using OwzxPlateFilamentStates = QHash<int, OwzxPlateFilamentState>;
-
-struct ProjectEmbeddedPreset
-{
-  int category = -1;
-  QString name;
-  QString inherits;
-  QHash<QString, QVariant> values;
-};
 
 struct MeshBatchIdentity
 {
@@ -148,12 +142,7 @@ bool extractBedGeometryFrom3mf(const QString &archivePath,
                                int &widthMm, int &depthMm);
 QVariantMap readProjectPresetSelection(const QString &archivePath);
 OwzxPlateFilamentStates readOwzxPlateFilamentStates(const QString &archivePath);
-QHash<QString, QVariant> parseEmbeddedPresetJson(const QByteArray &payload,
-                                                 const QString &idKey,
-                                                 QString *nameOut);
-QList<ProjectEmbeddedPreset> readProjectEmbeddedPresets(const QString &archivePath);
-bool writeOwzxPlateFilamentStates(const QString &archivePath,
-                                  const QByteArray &payload);
+QVariantList readProjectEmbeddedPresets(const QString &archivePath);
 Slic3r::PlateDataPtrs buildPlateDataList(const OWzx::PartPlateList *plateList);
 QByteArray buildOwzxPlateFilamentStateBytes(const OWzx::PartPlateList *plateList);
 bool buildProjectSavePayload(const Slic3r::Model *liveModel,
@@ -162,7 +151,8 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
                              const QVariantList &embeddedPresets,
                              const QString &filePath,
                              ProjectSavePayload &out);
-bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText);
+bool runStoreBbs3mf(ProjectSavePayload &payload, QString &errText,
+                     const std::atomic_bool *cancel = nullptr);
 
 
 // ── Arrange worker capture helpers (PlateLayoutService.cpp, shared with the

@@ -13,6 +13,8 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QSaveFile>
+#include <QLockFile>
+#include <QUuid>
 #include <QCryptographicHash>
 #include <cmath>
 #include "core/FlushVolCalculator.h"  // v5.12: flush matrix calc
@@ -216,6 +218,7 @@ PresetService::PresetService(QObject *parent)
   // v5.16 (PSET2-01): load persisted user presets ahead of the selection
   // restore so a saved selection referencing a user preset resolves.
   loadUserPresets();
+  loadEnabledVendors();
   applyOwzxPrintDefaults();
   loadSelectedPresets();
 }
@@ -378,16 +381,10 @@ QString PresetService::presetJsonFilePath(const QString &baseDir, int category, 
              + safePresetFileName(name) + QStringLiteral(".json");
 }
 
-bool PresetService::writePresetJsonFile(const QString &baseDir, int category, const QString &name,
-                                            const QHash<QString, QVariant> &values, const QString &inherits)
+namespace {
+QByteArray presetFileBytes(int category, const QString &name, const QHash<QString, QVariant> &values,
+                           const QString &inherits)
 {
-  const QString dir = baseDir + QStringLiteral("/") + userPresetCategoryDir(category);
-  if (!QDir().mkpath(dir))
-  {
-    qWarning("[Preset] writePresetJsonFile: cannot create directory %s", dir.toUtf8().constData());
-    return false;
-  }
-
   QJsonObject root;
   root[QStringLiteral("version")] = QStringLiteral("1.0.0.0");
   root[QStringLiteral("name")] = name;
@@ -396,32 +393,260 @@ bool PresetService::writePresetJsonFile(const QString &baseDir, int category, co
   // Upstream type names: "machine" for printer presets, "filament", "process".
   switch (category)
   {
-  case PrinterCat: root[QStringLiteral("type")] = QStringLiteral("machine"); break;
-  case FilamentCat: root[QStringLiteral("type")] = QStringLiteral("filament"); break;
-  case PrintCat: root[QStringLiteral("type")] = QStringLiteral("process"); break;
-  default: return false;
+  case PresetService::PrinterCat: root[QStringLiteral("type")] = QStringLiteral("machine"); break;
+  case PresetService::FilamentCat: root[QStringLiteral("type")] = QStringLiteral("filament"); break;
+  case PresetService::PrintCat: root[QStringLiteral("type")] = QStringLiteral("process"); break;
+  default: return {};
   }
   if (!inherits.isEmpty())
     root[QStringLiteral("inherits")] = inherits;
   for (auto it = values.constBegin(); it != values.constEnd(); ++it)
   {
-    if (it.key() == QStringLiteral("renamed_from"))
-      continue;  // AU-4: user saves clear renamed_from (upstream Preset.cpp:3310)
+    if (isUserPresetHeaderKey(it.key()))
+      continue;
     root[it.key()] = QJsonValue::fromVariant(it.value());
   }
 
-  QSaveFile f(presetJsonFilePath(baseDir, category, name));
-  if (!f.open(QIODevice::WriteOnly))
+  return QJsonDocument(root).toJson(QJsonDocument::Indented);
+}
+
+QString presetJournal(const QString &root)
+{
+  return QDir(root).filePath(QStringLiteral(".preset-save.json"));
+}
+
+QString presetDigest(const QByteArray &bytes)
+{
+  return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+}
+
+// An empty byte array means absent. An existing unreadable or empty file
+// must never be mistaken for a new file that rollback is free to remove.
+bool readPresetBytes(const QString &path, QByteArray &bytes)
+{
+  const QFileInfo info(path);
+  if (info.isSymLink() || QFileInfo(info.absolutePath()).isSymLink())
+    return false;
+  bytes.clear();
+  if (!info.exists())
+    return true;
+  QFile file(path);
+  if (!info.isFile() || !file.open(QIODevice::ReadOnly))
+    return false;
+  bytes = file.readAll();
+  return !bytes.isEmpty() && file.error() == QFileDevice::NoError;
+}
+
+bool writePresetBytes(const QString &path, const QByteArray &bytes, const QByteArray *expected = nullptr)
+{
+  if (bytes.isEmpty() || !QDir().mkpath(QFileInfo(path).absolutePath()))
+    return false;
+  QSaveFile file(path);
+  if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
+    return false;
+  QByteArray current;
+  if (expected && (!readPresetBytes(path, current) || current != *expected))
+    return false;
+  return file.commit();
+}
+} // namespace
+
+bool PresetService::writePresetJsonFile(const QString &baseDir, int category, const QString &name,
+                                        const QHash<QString, QVariant> &values, const QString &inherits)
+{
+  return writePresetBytes(presetJsonFilePath(baseDir, category, name),
+                          presetFileBytes(category, name, values, inherits));
+}
+
+bool PresetService::recoverPresetBatch(const QString &root)
+{
+  // Never accept paths from a journal. Rebuild each path from the same
+  // category/name pair as the writer and only revert our exact bytes.
+  const QString journal = presetJournal(root);
+  QByteArray saved;
+  if (!readPresetBytes(journal, saved))
+    return false;
+  if (saved.isEmpty())
+    return true;
+  const auto snapshot = QJsonDocument::fromJson(saved).object();
+  const auto records = snapshot.value(QStringLiteral("presets")).toArray();
+  if (snapshot.value(QStringLiteral("version")).toInt() != 1 || records.isEmpty())
+    return false;
+  bool conflict = false;
+  for (const auto &record : records)
   {
-    qWarning("[Preset] writePresetJsonFile: cannot write %s", f.fileName().toUtf8().constData());
+    const auto entry = record.toObject();
+    const int category = entry.value(QStringLiteral("category")).toInt(-1);
+    const QString name = entry.value(QStringLiteral("name")).toString();
+    const auto original = entry.value(QStringLiteral("original"));
+    const auto digest = entry.value(QStringLiteral("publishedSha256")).toString();
+    if (!isValidCategory(category) || name.isEmpty() || !original.isString() || digest.size() != 64)
+      return false;
+    const QByteArray encoded = original.toString().toLatin1();
+    const QByteArray before = QByteArray::fromBase64(encoded);
+    if (encoded != before.toBase64() || (!before.isEmpty()
+        && QJsonDocument::fromJson(before).object().value(QStringLiteral("name")).toString() != name))
+      return false;
+    const QString path = presetJsonFilePath(root, category, name);
+    QByteArray current;
+    if (!readPresetBytes(path, current))
+    {
+      conflict = true;
+      continue;
+    }
+    if (current == before)
+      continue;
+    if (presetDigest(current) != digest
+        || QJsonDocument::fromJson(current).object().value(QStringLiteral("name")).toString() != name)
+    {
+      conflict = true;
+      continue;
+    }
+    if (!(before.isEmpty() ? QFile::remove(path) : writePresetBytes(path, before, &current)))
+      return false;
+  }
+  if (!conflict)
+    return QFile::remove(journal);
+  const QString preserved = journal + QStringLiteral(".conflict-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+  qWarning() << "[Preset] External change preserved. Recovery copy:" << preserved;
+  return QFile::rename(journal, preserved);
+}
+
+bool PresetService::savePresetBatch(const QList<PresetSaveRequest> &requests, bool projectOnly)
+{
+  if (requests.isEmpty())
+    return false;
+  // Preset::save (Preset.cpp:788) never touches the user tree for an
+  // embedded preset. Validation and clone identity are common to both.
+  const QString root = projectOnly ? QString{} : userPresetDirResolved();
+  QLockFile lock(presetJournal(root) + QStringLiteral(".lock"));
+  if (!projectOnly && (!QDir().mkpath(root) || !lock.tryLock() || !recoverPresetBatch(root)))
+    return false;
+  struct Entry {
+    int category;
+    QString name;
+    QString parent;
+    QHash<QString, QVariant> resolved;
+    QString path;
+    QByteArray before;
+    QByteArray after;
+  };
+  QList<Entry> entries;
+  QJsonArray records;
+  QSet<QString> names;
+  for (const auto &request : requests)
+  {
+    const QString name = request.name.trimmed();
+    if (!isValidCategory(request.category) || name.isEmpty() || names.contains(name))
+      return false;
+    names.insert(name);
+    const QString path = projectOnly ? QString{} : presetJsonFilePath(root, request.category, name);
+    if (request.replaceExisting)
+    {
+      if (!m_presetStore.contains(name) || presetCategory(name) != request.category
+          || !(projectOnly ? isProjectPreset(name) : isUserPreset(name)))
+        return false;
+    }
+    else if (hasPreset(name) || (!projectOnly && QFileInfo::exists(path)))
+      return false;
+
+    const QString parent = resolvePresetName(request.parentName.trimmed());
+    if (!parent.isEmpty() && (!m_presetStore.contains(parent) || presetCategory(parent) != request.category
+                             || (!projectOnly && isProjectPreset(parent))))
+      return false;
+    QSet<QString> visited{name};
+    for (QString ancestor = parent; !ancestor.isEmpty(); ancestor = m_presetInherits.value(ancestor))
+    {
+      if (visited.contains(ancestor))
+        return false;
+      visited.insert(ancestor);
+    }
+    auto resolved = m_presetStore.value(parent);
+    for (auto it = request.values.cbegin(); it != request.values.cend(); ++it)
+      if (!isUserPresetHeaderKey(it.key()))
+        resolved.insert(it.key(), it.value());
+    // A clone carries its own identity. Preserve other filament slots.
+    const QString id = request.category == PrinterCat ? QStringLiteral("printer_settings_id")
+                     : request.category == FilamentCat ? QStringLiteral("filament_settings_id")
+                                                        : QStringLiteral("print_settings_id");
+    if (resolved.contains(id))
+    {
+      if (request.category == FilamentCat)
+      {
+        QStringList ids = resolved.value(id).toStringList();
+        if (ids.isEmpty())
+          ids.append(name);
+        else
+          ids[0] = name;
+        resolved[id] = ids;
+      }
+      else
+        resolved[id] = name;
+    }
+    if (projectOnly)
+    {
+      entries.append({request.category, name, parent, std::move(resolved), {}, {}, {}});
+      continue;
+    }
+    QByteArray before;
+    if (!readPresetBytes(path, before) || (!before.isEmpty() && (!request.replaceExisting
+        || QJsonDocument::fromJson(before).object().value(QStringLiteral("name")).toString() != name)))
+      return false;
+    QByteArray after = presetFileBytes(request.category, name, resolved, parent);
+    const auto stored = QJsonDocument::fromJson(after).object();
+    if (stored.value(QStringLiteral("name")).toString() != name
+        || stored.value(QStringLiteral("inherits")).toString() != parent)
+      return false;
+    if (requests.size() > 1)
+      records.append(QJsonObject{{QStringLiteral("category"), request.category},
+                                 {QStringLiteral("name"), name},
+                                 {QStringLiteral("original"), QString::fromLatin1(before.toBase64())},
+                                 {QStringLiteral("publishedSha256"), presetDigest(after)}});
+    entries.append({request.category, name, parent, std::move(resolved), path,
+                    std::move(before), std::move(after)});
+  }
+
+  // Each QSaveFile is atomic on its own. Until the journal is removed,
+  // a multi-tier save can be rolled back either here or on the next load.
+  const QString journal = presetJournal(root);
+  if (!records.isEmpty())
+  {
+    const QJsonObject pending{{QStringLiteral("version"), 1}, {QStringLiteral("presets"), records}};
+    if (!writePresetBytes(journal, QJsonDocument(pending).toJson(QJsonDocument::Compact)))
+      return false;
+  }
+  if (!projectOnly)
+  {
+    for (const auto &entry : std::as_const(entries))
+    {
+      if (!writePresetBytes(entry.path, entry.after, &entry.before))
+      {
+        if (!records.isEmpty() && !recoverPresetBatch(root))
+          qCritical() << "[Preset] Incomplete rollback, recovery retained in" << journal;
+        return false;
+      }
+    }
+  }
+  if (!records.isEmpty() && !QFile::remove(journal))
+  {
+    if (!recoverPresetBatch(root))
+      qCritical() << "[Preset] Cannot finalize preset batch" << journal;
     return false;
   }
-  const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
-  if (f.write(payload) != payload.size() || !f.commit())
+  for (const auto &entry : std::as_const(entries))
   {
-    qWarning("[Preset] writePresetJsonFile: failed to commit %s", f.fileName().toUtf8().constData());
-    return false;
+    m_presetStore[entry.name] = entry.resolved;
+    registerPresetMetadata(entry.name, entry.category, false, false);
+    m_presetMetadata[entry.name].projectEmbedded = projectOnly;
+    if (entry.parent.isEmpty())
+      m_presetInherits.remove(entry.name);
+    else
+      m_presetInherits[entry.name] = entry.parent;
   }
+  if (lock.isLocked())
+    lock.unlock();
+  for (const auto &entry : std::as_const(entries))
+    emit presetsChanged(entry.category);
   return true;
 }
 
@@ -560,6 +785,15 @@ QString PresetService::resolvePresetName(const QString &presetName) const
 void PresetService::loadUserPresets()
 {
   const QString base = userPresetDirResolved();
+  if (QFileInfo::exists(presetJournal(base)))
+  {
+    QLockFile lock(presetJournal(base) + QStringLiteral(".lock"));
+    if (!lock.tryLock() || !recoverPresetBatch(base))
+    {
+      qWarning() << "[Preset] Pending preset transaction in" << base;
+      return;
+    }
+  }
   QSet<int> loadedCategories;
   for (int category : {PrintCat, FilamentCat, PrinterCat})
   {
@@ -822,9 +1056,6 @@ void PresetService::initBuiltinDefaults()
 
 bool PresetService::loadVendorPresets()
 {
-  // Phase 216 (WIZ-03): load the default vendor (Creality) on startup for
-  // single-vendor parity. Additional vendors are loaded on demand via
-  // loadVendor() from the ConfigWizard. The profiles dir is shared.
   const QString profilesDir = resolveProfilesDir();
   if (profilesDir.isEmpty())
     return false;
@@ -836,7 +1067,26 @@ bool PresetService::loadVendorPresets()
   return loadSingleVendor(profilesDir, QStringLiteral("Creality")) > 0;
 }
 
-QString PresetService::resolveProfilesDir() const
+void PresetService::loadEnabledVendors()
+{
+  // A user preset can predate a newly enabled vendor with the same name.
+  // Restore the extra vendors after the user library, before selections.
+  const auto saved = QSettings().value("wizard/selection").toMap();
+  QStringList vendors = saved.value("vendors").toStringList();
+  if (vendors.isEmpty() && !selectedVendor().isEmpty())
+    vendors.append(selectedVendor());
+  for (const auto &key : vendors)
+    loadVendor(key);
+  for (int category : {PrinterCat, FilamentCat}) {
+    const auto key = QString::number(category);
+    if (saved.contains(key)) {
+      const auto names = saved.value(key).toStringList();
+      m_visibleSystemPresets.insert(category, QSet<QString>(names.cbegin(), names.cend()));
+    }
+  }
+}
+
+QString PresetService::resolveProfilesDir()
 {
   // Locate vendor profile directory (对齐上游 PresetBundle data_dir / resource_dir).
   // Walk up from appDir and cwd as well so packaged macOS .app bundles
@@ -878,7 +1128,8 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
   // ConfigWizard BundleMap::load's per-vendor path. Returns the number of
   // presets registered (0 = failure/empty). Idempotent via m_loadedVendors.
   const QString vendorKey = vendorFileName.trimmed();
-  if (m_loadedVendors.contains(vendorKey))
+  if (vendorKey.isEmpty() || QFileInfo(vendorKey).fileName() != vendorKey ||
+      vendorKey == "." || vendorKey == ".." || m_loadedVendors.contains(vendorKey))
     return 0; // already loaded -- skip re-parse
 
   const QString indexFile = profilesDir + QStringLiteral("/") + vendorKey + QStringLiteral(".json");
@@ -956,6 +1207,9 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
       cleanValues.remove(QStringLiteral("__from__"));
       cleanValues.remove(QStringLiteral("__name__"));
 
+      // Never replace an active project/user preset or another bundle's profile.
+      if (m_presetMetadata.contains(entry.name))
+        continue;
       m_presetStore[entry.name] = cleanValues;
       registerPresetMetadata(entry.name, category, true, true, vendorName);
       {
@@ -989,6 +1243,7 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
   if (registered > 0)
   {
     m_loadedVendors.append(vendorKey);
+    m_vendorDisplayNames.insert(vendorKey, vendorName);
     // One notification per affected category so observers re-read the store
     // once the whole vendor bundle is in place.
     QSet<int> touched;
@@ -1020,7 +1275,8 @@ QStringList PresetService::availableVendorNames() const
   {
     if (fn.compare(QStringLiteral("Private.json"), Qt::CaseInsensitive) == 0)
       continue; // upstream internal metadata, not a vendor index
-    names.append(fn.chopped(5)); // strip ".json"
+    if (QFileInfo(dir.filePath(fn.chopped(5))).isDir())
+      names.append(fn.chopped(5));
   }
   std::sort(names.begin(), names.end());
   return names;
@@ -1037,6 +1293,78 @@ bool PresetService::loadVendor(const QString &vendorName)
   if (profilesDir.isEmpty())
     return false;
   return loadSingleVendor(profilesDir, key) > 0;
+}
+
+// Share the loaded Qt containers until a vendor is browsed. No user-library
+// reload, settings writes or notifications escape this short-lived catalogue.
+PresetService::PresetService(const PresetService &source, QObject *parent)
+    : QObject(parent), m_presetStore(source.m_presetStore), m_builtinPresetNames(source.m_builtinPresetNames),
+      m_categoryPresets(source.m_categoryPresets), m_presetInherits(source.m_presetInherits),
+      m_presetRenamedFrom(source.m_presetRenamedFrom), m_presetMetadata(source.m_presetMetadata),
+      m_loadedVendors(source.m_loadedVendors), m_vendorDisplayNames(source.m_vendorDisplayNames),
+      m_presetVendorDir(source.m_presetVendorDir)
+{
+}
+
+PresetService *PresetService::createWizardCatalogue(QObject *parent) const
+{
+  return new PresetService(*this, parent);
+}
+
+bool PresetService::systemPresetVisible(int category, const QString &name) const
+{
+  const auto it = m_visibleSystemPresets.constFind(category);
+  return it == m_visibleSystemPresets.cend() || it.value().contains(name) || !m_builtinPresetNames.contains(name);
+}
+
+void PresetService::publishWizardSelection(const PresetService &catalogue, const QHash<int, QSet<QString>> &selected)
+{
+  QSet<QString> vendors;
+  for (auto it = selected.cbegin(); it != selected.cend(); ++it) {
+    for (const auto &name : it.value())
+      vendors.insert(catalogue.presetVendor(name));
+    m_visibleSystemPresets.insert(it.key(), it.value());
+  }
+  // Promote only chosen bundles, without parsing them a second time or
+  // replacing any presets created while the dialog was open.
+  QSet<int> changed;
+  for (const auto &key : catalogue.m_loadedVendors) {
+    const auto display = catalogue.m_vendorDisplayNames.value(key);
+    if (m_loadedVendors.contains(key) || !vendors.contains(display))
+      continue;
+    m_loadedVendors.append(key);
+    m_vendorDisplayNames.insert(key, display);
+    for (int category : {PrinterCat, FilamentCat, PrintCat}) {
+      // A single-tier Add/Remove must not add every *other* profile
+      // from the new vendor to an existing unrestricted dropdown.
+      if (category != PrintCat && !m_visibleSystemPresets.contains(category)) {
+        auto &visible = m_visibleSystemPresets[category];
+        for (const auto &name : std::as_const(m_categoryPresets[category]))
+          if (m_builtinPresetNames.contains(name))
+            visible.insert(name);
+      }
+      for (const auto &name : catalogue.m_categoryPresets.value(category)) {
+        if (catalogue.presetVendor(name) != display || m_presetMetadata.contains(name))
+          continue;
+        m_presetStore.insert(name, catalogue.m_presetStore.value(name));
+        registerPresetMetadata(name, category, true, true, display, catalogue.presetSettingId(name));
+        if (catalogue.m_presetInherits.contains(name))
+          m_presetInherits.insert(name, catalogue.m_presetInherits.value(name));
+        if (catalogue.m_presetVendorDir.contains(name))
+          m_presetVendorDir.insert(name, catalogue.m_presetVendorDir.value(name));
+        changed.insert(category);
+      }
+    }
+  }
+  for (auto it = catalogue.m_presetRenamedFrom.cbegin(); it != catalogue.m_presetRenamedFrom.cend(); ++it)
+    if (m_builtinPresetNames.contains(it.value()) && !m_presetRenamedFrom.contains(it.key()))
+      m_presetRenamedFrom.insert(it.key(), it.value());
+  QVariantMap saved{{"vendors", m_loadedVendors}};
+  for (auto it = m_visibleSystemPresets.cbegin(); it != m_visibleSystemPresets.cend(); ++it)
+    saved.insert(QString::number(it.key()), QStringList(it.value().values()));
+  QSettings().setValue("wizard/selection", saved);
+  for (int category : changed)
+    emit presetsChanged(category);
 }
 
 QString PresetService::selectedVendor() const
@@ -1237,8 +1565,14 @@ void PresetService::loadUpstreamSchemaDefaults()
       continue;
     switch (optDef.type)
     {
-    case Slic3r::coFloat:
     case Slic3r::coFloatOrPercent:
+    {
+      const auto *option = optDef.get_default_value<Slic3r::ConfigOptionFloatOrPercent>();
+      upstreamDefaults[key] = option->percent ? QVariant(QString::fromStdString(option->serialize()))
+                                              : QVariant(option->value);
+      break;
+    }
+    case Slic3r::coFloat:
       upstreamDefaults[key] = static_cast<const Slic3r::ConfigOptionFloat *>(optDef.default_value.get())->value;
       break;
     case Slic3r::coInt:
@@ -1488,7 +1822,7 @@ QStringList PresetService::userPresetNamesForCategory(int category) const
   for (const QString &name : m_categoryPresets.value(category))
   {
     const auto metaIt = m_presetMetadata.constFind(name);
-    if (metaIt != m_presetMetadata.constEnd() && !metaIt->builtin)
+    if (metaIt != m_presetMetadata.constEnd() && !metaIt->builtin && !metaIt->projectEmbedded)
       names.append(name);
   }
   return names;
@@ -1546,7 +1880,7 @@ bool PresetService::isUserPreset(const QString &presetName) const
 {
   const QString resolvedPresetName = resolvePresetName(presetName);
   const auto it = m_presetMetadata.constFind(resolvedPresetName);
-  return it != m_presetMetadata.constEnd() && !it->builtin && !it->readOnly;
+  return it != m_presetMetadata.constEnd() && !it->builtin && !it->readOnly && !it->projectEmbedded;
 }
 
 int PresetService::presetValueCount(const QString &presetName) const
@@ -1576,6 +1910,8 @@ bool PresetService::setSelectedPresetForCategory(int category, const QString &pr
     return false;
 
   m_selectedPresets[category] = resolvedName;
+  if (isProjectPreset(resolvedName))
+    return true;
   QSettings settings;
   settings.setValue(selectionSettingsKey(category), resolvedName);
   settings.sync();
@@ -1615,7 +1951,7 @@ QStringList PresetService::vendors() const
 QStringList PresetService::printerModelsForVendor(const QString &vendor) const
 {
   QStringList result;
-  const QString normalized = vendor.trimmed();
+  const QString normalized = m_vendorDisplayNames.value(vendor.trimmed(), vendor.trimmed());
   const QStringList names = m_categoryPresets.value(PrinterCat);
   for (const QString &name : names)
   {
@@ -1631,7 +1967,7 @@ QStringList PresetService::printerModelsForVendor(const QString &vendor) const
 QStringList PresetService::materialsForVendor(const QString &vendor) const
 {
   QStringList result;
-  const QString normalized = vendor.trimmed();
+  const QString normalized = m_vendorDisplayNames.value(vendor.trimmed(), vendor.trimmed());
   const QStringList names = m_categoryPresets.value(FilamentCat);
   for (const QString &name : names)
   {
@@ -1826,7 +2162,7 @@ bool PresetService::saveFlushVolumes(const QList<QList<double>> &rows)
     updated.insert(QStringLiteral("flush_volumes_matrix"), flat);
     // Read-only (system) presets keep the in-memory value so the current
     // session round-trips; user presets become visible only after persistence.
-    if (!isReadOnlyPreset(name) && !writeUserPresetFile(FilamentCat, name, updated))
+    if (isUserPreset(name) && !writeUserPresetFile(FilamentCat, name, updated))
       return false;
     m_presetStore[name] = updated;
     wroteAny = true;
@@ -1846,7 +2182,7 @@ QStringList PresetService::materialsForVendorAndPrinter(const QString &vendor, c
   if (printerModel.isEmpty())
     return materialsForVendor(vendor);
   QStringList result;
-  const QString normalizedVendor = vendor.trimmed();
+  const QString normalizedVendor = m_vendorDisplayNames.value(vendor.trimmed(), vendor.trimmed());
   const QStringList names = m_categoryPresets.value(FilamentCat);
   for (const QString &name : names) {
     const auto it = m_presetMetadata.constFind(name);
@@ -1908,7 +2244,8 @@ bool PresetService::savePresetValues(const QString &presetName, const QHash<QStr
     return false;
 
   // Persist first so a failed durable write cannot make memory diverge from disk.
-  if (!writeUserPresetFile(presetCategory(resolvedPresetName), resolvedPresetName, values))
+  if (!isProjectPreset(resolvedPresetName)
+      && !writeUserPresetFile(presetCategory(resolvedPresetName), resolvedPresetName, values))
     return false;
   m_presetStore[resolvedPresetName] = values;
   emit presetsChanged(presetCategory(resolvedPresetName));
@@ -1961,7 +2298,7 @@ bool PresetService::exportBundle(const QString &filePath) const
   {
     const QString &name = it.key();
     const auto metaIt = m_presetMetadata.constFind(name);
-    if (metaIt == m_presetMetadata.constEnd() || metaIt->builtin)
+    if (metaIt == m_presetMetadata.constEnd() || metaIt->builtin || metaIt->projectEmbedded)
       continue;
 
     QJsonObject presetObj;
@@ -2292,7 +2629,7 @@ int PresetService::exportBundleIni(const QString &dirPath) const
   QStringList allUserPresetNames;
   for (auto it = m_presetMetadata.constBegin(); it != m_presetMetadata.constEnd(); ++it)
   {
-    if (!it->builtin)
+    if (!it->builtin && !it->projectEmbedded)
       allUserPresetNames.append(it.key());
   }
   return exportBundleIni(dirPath, allUserPresetNames);
@@ -2320,7 +2657,7 @@ int PresetService::exportBundleIni(const QString &dirPath, const QStringList &se
   {
     const QString &name = it.key();
     const auto metaIt = m_presetMetadata.constFind(name);
-    if (metaIt == m_presetMetadata.constEnd() || metaIt->builtin ||
+    if (metaIt == m_presetMetadata.constEnd() || metaIt->builtin || metaIt->projectEmbedded ||
         (filterSelection && !selection.contains(name)))
       continue;
 
@@ -2603,6 +2940,15 @@ QVariantList PresetService::comparePresets(const QString &presetA, const QString
   }
   std::sort(keys.begin(), keys.end());
 
+  // QVariant::toString() silently collapses arrays (including all nozzle
+  // diameters) to an empty string. Keep typed comparison separate from display.
+  const auto display = [](const QVariant &value) {
+    const auto type = value.typeId();
+    if (type == QMetaType::QVariantList || type == QMetaType::QStringList ||
+        type == QMetaType::QVariantMap || type == QMetaType::QVariantHash)
+      return QString::fromUtf8(QJsonDocument::fromVariant(value).toJson(QJsonDocument::Compact));
+    return value.toString();
+  };
   static const QString sMissing = QStringLiteral("<missing>");
   for (const QString &k : keys)
   {
@@ -2610,10 +2956,10 @@ QVariantList PresetService::comparePresets(const QString &presetA, const QString
     const auto vb = b.constFind(k);
     const bool hasA = (va != a.constEnd());
     const bool hasB = (vb != b.constEnd());
-    QString sa = hasA ? va->toString() : sMissing;
-    QString sb = hasB ? vb->toString() : sMissing;
-    if (sa != sb)
+    if (!hasA || !hasB || *va != *vb)
     {
+      const QString sa = hasA ? display(*va) : sMissing;
+      const QString sb = hasB ? display(*vb) : sMissing;
       QVariantMap entry;
       entry.insert(QStringLiteral("key"), k);
       entry.insert(QStringLiteral("valueA"), sa);
@@ -2634,106 +2980,34 @@ bool PresetService::createCustomPreset(int category, const QString &name, const 
 }
 
 bool PresetService::createCustomPreset(int category, const QString &name,
-                                           const QHash<QString, QVariant> &values, const QString &inherits)
+                                       const QHash<QString, QVariant> &values, const QString &inherits)
 {
-  const QString trimmedName = name.trimmed();
-  if (!isValidCategory(category) || trimmedName.isEmpty() || m_presetStore.contains(trimmedName))
+  if (!savePresetBatch({{category, name, values, inherits}}))
     return false;
-
-  // v5.16 (PSET2-02): resolve the inheritance chain — the parent's stored
-  // values already carry its full resolved chain (resolveInheritance output
-  // captured at vendor-load time), so overlaying `values` on top reproduces
-  // upstream Preset inheritance semantics at creation.
-  const QString parent = resolvePresetName(inherits.trimmed());
-  if (!parent.isEmpty())
-  {
-    if (!m_presetStore.contains(parent) || presetCategory(parent) != category)
-      return false;
-
-    // Keep the local preset tree acyclic before linking the new child.
-    QSet<QString> visited;
-    QString ancestor = parent;
-    while (!ancestor.isEmpty())
-    {
-      if (ancestor == trimmedName || visited.contains(ancestor))
-        return false;
-      visited.insert(ancestor);
-      ancestor = m_presetInherits.value(ancestor);
-    }
-  }
-
-  QHash<QString, QVariant> resolved;
-  if (!parent.isEmpty())
-    resolved = m_presetStore.value(parent);
-  for (auto it = values.constBegin(); it != values.constEnd(); ++it)
-    resolved.insert(it.key(), it.value());
-
-  if (!writePresetJsonFile(userPresetDirResolved(), category, trimmedName, resolved, parent))
-    return false;
-
-  m_presetStore[trimmedName] = resolved;
-  registerPresetMetadata(trimmedName, category, false, false);
-  if (!parent.isEmpty())
-    m_presetInherits[trimmedName] = parent;
-  setSelectedPresetForCategory(category, trimmedName);
-  emit presetsChanged(category);
-  return true;
+  return setSelectedPresetForCategory(category, name.trimmed());
 }
 
 bool PresetService::overwriteUserPreset(int category, const QString &name,
-                                            const QHash<QString, QVariant> &values)
+                                        const QHash<QString, QVariant> &values)
 {
-  // G-01: replace an existing USER preset in place. Unlike createCustomPreset
-  // there is no duplicate rejection -- but builtin/read-only (vendor/bundle)
-  // presets are never replaceable, and the preset's inheritance link (if any)
-  // is preserved: the stored chain stays the parent, overlaid with `values`.
-  const QString trimmedName = name.trimmed();
-  if (!isValidCategory(category) || trimmedName.isEmpty() || !isUserPreset(trimmedName))
-    return false;
-
-  QHash<QString, QVariant> resolved;
-  const QString parent = m_presetInherits.value(trimmedName);
-  if (!parent.isEmpty() && m_presetStore.contains(parent))
-    resolved = m_presetStore.value(parent);
-  for (auto it = values.constBegin(); it != values.constEnd(); ++it)
-    resolved.insert(it.key(), it.value());
-
-  if (!writePresetJsonFile(userPresetDirResolved(), category, trimmedName, resolved, parent))
-    return false;
-
-  m_presetStore[trimmedName] = resolved;
-  emit presetsChanged(category);
-  return true;
+  return savePresetBatch({{category, name, values, presetInherits(name.trimmed()), true}});
 }
 
 bool PresetService::createPresetFromBase(int category, const QString &name,
-                                             const QString &baseName,
-                                             const QVariantMap &overrides,
-                                             bool overwrite)
+                                          const QString &baseName,
+                                          const QVariantMap &overrides,
+                                          bool overwrite)
 {
-  const QString trimmedName = name.trimmed();
-  if (!isValidCategory(category) || trimmedName.isEmpty())
-    return false;
-
-  // Overwrite path (upstream "Do you want to overwrite it?" rewritten flow,
-  // CreatePresetsDialog.cpp:2778-2788): only USER presets are replaceable --
-  // builtin/read-only presets refuse so vendor content is never clobbered.
-  // A preset with local children keeps them (deletePreset refuses), matching
-  // the upstream "...presets without the same preset name will be reserved"
-  // clause.
-  if (m_presetStore.contains(trimmedName)) {
-    if (!overwrite || !isUserPreset(trimmedName) || !deletePreset(trimmedName))
-      return false;
-  }
-
   QHash<QString, QVariant> values;
   for (auto it = overrides.constBegin(); it != overrides.constEnd(); ++it)
     values.insert(it.key(), it.value());
-
-  // createCustomPreset validates the base preset (existence, category match,
-  // acyclic inherits chain), records it as the inherits parent, overlays
-  // `values`, and persists to the user preset tree.
-  return createCustomPreset(category, trimmedName, values, baseName.trimmed());
+  const QString target = name.trimmed();
+  const bool replace = overwrite && m_presetStore.contains(target);
+  // Validate the entire parent chain before replacing a single file. Deleting
+  // the previous preset first would also lose its data on a failed save.
+  if (!savePresetBatch({{category, target, values, baseName, replace}}))
+    return false;
+  return setSelectedPresetForCategory(category, target);
 }
 
 bool PresetService::detachPresetFromParent(int category, const QString &name,
@@ -2772,6 +3046,44 @@ bool PresetService::detachPresetFromParent(int category, const QString &name,
   return true;
 }
 
+bool PresetService::isProjectPreset(const QString &name) const
+{
+  const auto it = m_presetMetadata.constFind(resolvePresetName(name));
+  return it != m_presetMetadata.cend() && it->projectEmbedded;
+}
+
+QStringList PresetService::projectPresetNames() const
+{
+  QStringList names;
+  for (auto it = m_presetMetadata.cbegin(); it != m_presetMetadata.cend(); ++it)
+    if (it->projectEmbedded)
+      names.append(it.key());
+  return names;
+}
+
+void PresetService::clearProjectPresets()
+{
+  QSet<int> affected;
+  for (const QString &name : projectPresetNames())
+  {
+    const int category = m_presetMetadata.take(name).category;
+    m_presetStore.remove(name);
+    m_presetInherits.remove(name);
+    m_categoryPresets[category].removeAll(name);
+    affected.insert(category);
+  }
+  for (int category : std::as_const(affected))
+  {
+    // Selecting an embedded preset left the durable selection untouched.
+    if (!hasPreset(m_selectedPresets.value(category)))
+    {
+      m_selectedPresets[category] = QSettings().value(selectionSettingsKey(category)).toString();
+      updateSelectedPresetFallback(category);
+    }
+    emit presetsChanged(category);
+  }
+}
+
 bool PresetService::adoptProjectEmbeddedPreset(int category, const QString &name,
                                                    const QHash<QString, QVariant> &values,
                                                    const QString &inherits)
@@ -2783,12 +3095,13 @@ bool PresetService::adoptProjectEmbeddedPreset(int category, const QString &name
   const QString trimmedName = name.trimmed();
   if (!isValidCategory(category) || trimmedName.isEmpty() || values.isEmpty())
     return false;
-  if (m_presetStore.contains(trimmedName))
+  if (hasPreset(trimmedName))
     return false;
 
   m_presetStore[trimmedName] = values;
   registerPresetMetadata(trimmedName, category, false, false);
-  if (!inherits.isEmpty())
+  m_presetMetadata[trimmedName].projectEmbedded = true;
+  if (!inherits.isEmpty() && inherits != trimmedName)
     m_presetInherits[trimmedName] = inherits;
   // G-13: the former projectEmbeddedPresetsAdopted signal (which had no
   // listener) is now a plain presetsChanged case.
@@ -2807,7 +3120,7 @@ bool PresetService::mergePresetValues(const QString &presetName, const QHash<QSt
   QHash<QString, QVariant> target = m_presetStore.value(presetName);
   for (auto it = values.constBegin(); it != values.constEnd(); ++it)
     target.insert(it.key(), it.value());
-  if (!writeUserPresetFile(presetCategory(presetName), presetName, target))
+  if (!isProjectPreset(presetName) && !writeUserPresetFile(presetCategory(presetName), presetName, target))
     return false;
   m_presetStore[presetName] = target;
   emit presetsChanged(presetCategory(presetName));
@@ -2823,7 +3136,7 @@ bool PresetService::deletePreset(const QString &presetName)
   const int category = presetCategory(resolvedPresetName);
   if (hasPresetChildren(resolvedPresetName))
     return false;
-  if (!removeUserPresetFile(category, resolvedPresetName))
+  if (!isProjectPreset(resolvedPresetName) && !removeUserPresetFile(category, resolvedPresetName))
     return false;
   m_presetStore.remove(resolvedPresetName);
   m_presetMetadata.remove(resolvedPresetName);
@@ -2841,7 +3154,7 @@ bool PresetService::deletePreset(const QString &presetName)
       ++it;
   }
   updateSelectedPresetFallback(category);
-  if (isValidCategory(category))
+  if (isValidCategory(category) && !isProjectPreset(m_selectedPresets.value(category)))
   {
     QSettings settings;
     settings.setValue(selectionSettingsKey(category), m_selectedPresets.value(category));
@@ -2871,9 +3184,10 @@ bool PresetService::renamePreset(const QString &oldName, const QString &newName)
   const QString inherits = m_presetInherits.value(resolvedOldName);
   // Write the replacement first. If deleting the old file fails, remove the
   // replacement and leave the in-memory identity unchanged.
-  if (!writePresetJsonFile(userPresetDirResolved(), category, trimmedNewName, values, inherits))
+  const bool embedded = isProjectPreset(resolvedOldName);
+  if (!embedded && !writePresetJsonFile(userPresetDirResolved(), category, trimmedNewName, values, inherits))
     return false;
-  if (!removeUserPresetFile(category, resolvedOldName))
+  if (!embedded && !removeUserPresetFile(category, resolvedOldName))
   {
     removeUserPresetFile(category, trimmedNewName);
     return false;

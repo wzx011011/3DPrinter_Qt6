@@ -28,8 +28,14 @@
 
 #include <QtTest>
 #include <QtTest/qtestwheel.h>
+#include <QAccessible>
+#include <QBuffer>
 #include <QColor>
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QDir>
 #include <QFontDatabase>
 #include <QGuiApplication>
@@ -44,6 +50,7 @@
 #include <QSettings>
 #include <QStyleHints>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 // 5.2 Print Host batch B: the shared loopback stub for the real-client
 // window tests.
 #include "PrintHostStubServer.h"
@@ -61,6 +68,7 @@
 
 #include "core/debug/CrashHandlerWin.h"
 #include "core/rendering/SceneRenderStore.h"
+#include "core/services/PreviewRenderPackage.h"
 #include "core/model/ConfigOptionFilterProxy.h"
 #include "qml_gui/BackendContext.h"
 #include "core/viewmodels/ConfigViewModel.h"
@@ -220,6 +228,17 @@ bool isNonEmptyFile(const QString &path)
   return QFileInfo::exists(path) && QFileInfo(path).size() > 0;
 }
 
+QString reservedCharacterStl(const QString &dir)
+{
+  // Windows forbids '?' on disk. A literal %3F catches double decoding.
+#ifdef Q_OS_WIN
+  const auto name = QStringLiteral("文件 #1 %3F100%.stl");
+#else
+  const auto name = QStringLiteral("文件 #1 ?100%.stl");
+#endif
+  return QDir(dir).filePath(name);
+}
+
 bool isFolderDialog(QObject *dialog)
 {
   return dialog->metaObject()->indexOfProperty("selectedFolder") >= 0;
@@ -247,7 +266,14 @@ private slots:
   void narrowComboBoxAutoWidthPopup();
   void dialogHeaderNoOverlapAndButtonStyle();
   void createPresetsFormAlignmentAndButtons();
+  void printerWizardSavesOffsetGeometry();
+  void presetDialogsStayWithTheirOrigin();
+  void filamentCreationUsesEachPrinterChoice();
+  void wizardVendorSelectionCanBeCancelledAndReopened();
+  void transferPresetAndSaveInsideProjectFromDialogs();
+  void projectExportUsesLivePresetsAndWaitsForCompletion();
   void settingsDialogThemeEmptyStateAndModeSwitch();
+  void layerHeightWarningAdjustsOrKeepsInput();
   void prepareKeyboardRouting();
   void previewKeyboardRouting();
   void speedDialSpaceRouting();
@@ -313,9 +339,15 @@ private slots:
   void previewToolpathsObjFileDialogChain();
   void fileMenuExportsToolpathsObj();
   void topbarImportDialogChainDecodesUrls();
+  void workflowAndTreeKeyboardAccess();
+  void navigationPreferencesDriveSharedViewport();
+  void translatedWorkflowAndAiGuide();
+  void aiEntrySettingsAndKeyboardReturn();
+  void previewPlateSwitchRendersActiveResult();
   // Launch Wave 2: the first-run ConfigWizard is a real modal in the shell;
   // selecting vendor/printer/filament and finishing it must apply presets,
   // then a primitive import and a real slice run with zero QML errors.
+  void firstRunOnboardingConfigWizardToSliceFlow_data();
   void firstRunOnboardingConfigWizardToSliceFlow();
   // Launch Wave 2: FileDialog.OpenFiles multi-selection decodes every picked
   // url through Backend.urlToLocalPath and routes >=2 model files into the
@@ -415,6 +447,10 @@ void QmlInteractiveUiTests::initTestCase()
       QStringLiteral(":/qml/assets/fonts/HarmonyOS_Sans_SC_Bold.ttf"));
 
   tempDir_ = std::make_unique<QTemporaryDir>();
+  QVERIFY(tempDir_->isValid());
+  QStandardPaths::setTestModeEnabled(true);
+  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
+  QCoreApplication::setApplicationName(QDir(tempDir_->path()).dirName());
   QSettings::setDefaultFormat(QSettings::IniFormat);
   QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
                      tempDir_->filePath(QStringLiteral("settings")));
@@ -429,6 +465,8 @@ void QmlInteractiveUiTests::initTestCase()
   backend_->applyStartupPagePreference();
   engine_->addImageProvider(QStringLiteral("camera"),
                             new CameraImageProvider(backend_->cameraService()));
+  engine_->addImageProvider(QStringLiteral("texturethumb"),
+      new TextureThumbnailProvider(static_cast<EditorViewModel *>(backend_->editorViewModel())));
   freezeTimersAndAnimations(backend_);
 
   shotsDir_ = qEnvironmentVariable("OWZX_UI_SHOTS_DIR");
@@ -828,6 +866,97 @@ void QmlInteractiveUiTests::createPresetsFormAlignmentAndButtons()
   win->hide();
   win->deleteLater();
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void QmlInteractiveUiTests::presetDialogsStayWithTheirOrigin()
+{
+  QmlScriptErrorCapture errors;
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto previousApp = QCoreApplication::applicationName();
+  QCoreApplication::setApplicationName(QStringLiteral("PresetDialogs"));
+  const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
+  PresetService presets;
+  presets.setUserPresetDir(dir.path());
+  ProjectService project;
+  const auto category = PresetService::FilamentCat;
+  const auto nozzle = QStringLiteral("nozzle_temperature");
+  const auto source = QStringLiteral("Temperature source");
+  const auto target = QStringLiteral("Temperature replacement");
+  QVERIFY(presets.createCustomPreset(category, source, {{nozzle, 215},
+      {QStringLiteral("nozzle_temperature_initial_layer"), 230}}));
+  QVERIFY(presets.createCustomPreset(category, target, {{nozzle, 200}}));
+  ConfigViewModel config(&presets, &project);
+  config.setCurrentFilamentPreset(source);
+  QQmlComponent component(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/SettingsDialog.qml")));
+  QVERIFY2(!component.isError(), qPrintable(component.errorString()));
+  const auto settings = [&](const QString &tier, QObject *model) {
+    return std::unique_ptr<QObject>(component.createWithInitialProperties({
+        {"configVm", QVariant::fromValue(&config)}, {"presetTier", tier},
+        {"optionModel", QVariant::fromValue(model)}}));
+  };
+  const auto material = settings(QStringLiteral("filament"), config.filamentOptions());
+  const auto process = settings(QStringLiteral("print"), config.printOptions());
+  QVERIFY2(material && process, qPrintable(component.errorString()));
+  material->setProperty("visible", true);
+  process->setProperty("visible", true);
+  config.setActivePresetTier(QStringLiteral("print"));
+  QCoreApplication::processEvents();
+  const auto find = [&](const char *name) {
+    return material->findChild<QObject *>(QString::fromLatin1(name));
+  };
+  const auto trigger = [&](const char *name, const char *signal = "clicked") {
+    auto *item = find(name);
+    return item && item->property("enabled").toBool() && QMetaObject::invokeMethod(item, signal);
+  };
+  auto *create = find("settingsCreatePreset");
+  auto *compare = find("settingsComparePresets");
+  auto *otherCompare = process->findChild<QObject *>(QStringLiteral("settingsComparePresets"));
+  auto *warning = find("filamentTemperatureWarning");
+  auto *save = find("settingsSavePreset");
+  QVERIFY(create && compare && otherCompare && warning && save);
+  QVERIFY(trigger("settingsCreateAction"));
+  QTRY_VERIFY(create->property("visible").toBool());
+  QCOMPARE(create->property("selectedCategory").toInt(), int(category));
+  QVERIFY(QMetaObject::invokeMethod(create, "reject"));
+  QVERIFY(trigger("settingsCompareAction", "triggered"));
+  QTRY_VERIFY(compare->property("visible").toBool());
+  QCOMPARE(compare->property("viewType").toInt(), 2);
+  QVERIFY(!otherCompare->property("visible").toBool());
+  QVERIFY(QMetaObject::invokeMethod(compare, "reject"));
+
+  auto *options = qobject_cast<ConfigOptionModel *>(config.filamentOptions());
+  QVERIFY(options);
+  options->setValue(options->indexOfKey(nozzle), 190);
+  QVERIFY(config.isFilamentPresetDirty());
+  QVERIFY(trigger("settingsSaveAction"));
+  QTRY_VERIFY(warning->property("visible").toBool());
+  QVERIFY(!save->property("visible").toBool());
+  QVERIFY(trigger("temperatureBack"));
+  QTRY_VERIFY(!warning->property("visible").toBool());
+  QCOMPARE(presets.presetValue(source, nozzle).toInt(), 215);
+  QVERIFY(trigger("settingsSaveAsAction", "triggered"));
+  QTRY_VERIFY(warning->property("visible").toBool());
+  QVERIFY(trigger("temperatureContinue"));
+  QTRY_VERIFY(save->property("visible").toBool());
+  auto *name = find("savePresetName");
+  QVERIFY(name && name->setProperty("text", target));
+  QCOMPARE(save->property("validationWarning").toInt(), int(ConfigViewModel::SavePresetNameExists));
+  QTemporaryFile unwritable;
+  QVERIFY(unwritable.open());
+  presets.setUserPresetDir(unwritable.fileName());
+  QVERIFY(trigger("savePresetCommit"));
+  QVERIFY(save->property("visible").toBool());
+  QVERIFY(!save->property("saveError").toString().isEmpty());
+  QCOMPARE(config.currentFilamentPreset(), source);
+  QCOMPARE(presets.presetValue(target, nozzle).toInt(), 200);
+  presets.setUserPresetDir(dir.path());
+  QVERIFY(trigger("savePresetCommit"));
+  QTRY_VERIFY(!save->property("visible").toBool());
+  QCOMPARE(config.currentFilamentPreset(), target);
+  QCOMPARE(presets.presetValue(target, nozzle).toInt(), 190);
+  QVERIFY(!config.isFilamentPresetDirty());
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
 }
 
 void QmlInteractiveUiTests::settingsDialogThemeEmptyStateAndModeSwitch()
@@ -2154,6 +2283,16 @@ QQuickItem *findFirstByClassName(QQuickItem *root, const char *needle)
   return nullptr;
 }
 
+QQuickItem *namedVisualChild(QQuickItem *item, const QString &name)
+{
+  if (item->objectName() == name)
+    return item;
+  for (auto *child : item->childItems())
+    if (auto *found = namedVisualChild(child, name))
+      return found;
+  return nullptr;
+}
+
 bool clickItemCenter(QQuickWindow *win, QQuickItem *item)
 {
   if (!win || !item || !item->isVisible())
@@ -2177,6 +2316,71 @@ void pumpWindow(QQuickWindow *win)
 }
 } // namespace
 
+
+void QmlInteractiveUiTests::layerHeightWarningAdjustsOrKeepsInput()
+{
+  QmlScriptErrorCapture errors;
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto previousApp = QCoreApplication::applicationName();
+  QCoreApplication::setApplicationName(QStringLiteral("LayerHeightDialog"));
+  const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
+  PresetService presets;
+  presets.setUserPresetDir(dir.path());
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  config.applyProjectConfig({{"min_layer_height", QVariantList{.12}},
+                             {"max_layer_height", QVariantList{.42}},
+                             {"layer_height", .2}});
+  QQmlComponent settings(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/SettingsDialog.qml")));
+  std::unique_ptr<QObject> owner(settings.createWithInitialProperties({
+      {"configVm", QVariant::fromValue(&config)}, {"presetTier", QStringLiteral("print")},
+      {"optionModel", QVariant::fromValue(config.printOptions())}}));
+  auto *win = qobject_cast<QQuickWindow *>(owner.get());
+  QVERIFY2(win, qPrintable(settings.errorString()));
+  win->show();
+  win->requestActivate();
+  win->setProperty("activeTab", QStringLiteral("Quality"));
+  auto item = [win](const char *name) {
+    return namedVisualChild(win->contentItem(), QString::fromLatin1(name));
+  };
+  QVERIFY(QTest::qWaitForWindowExposed(win));
+  QTRY_VERIFY(item("layerHeightEditor") && item("layerHeightEditor")->isVisible());
+  pumpWindow(win);
+  auto enterHeight = [&](const QByteArray &text) {
+    auto *edit = item("layerHeightEditor");
+    QVERIFY(edit && edit->isEnabled());
+    QQuickItem *input = nullptr;
+    for (auto *child : edit->childItems())
+      if (child->metaObject()->indexOfMethod("selectAll()") >= 0)
+        input = child;
+    QVERIFY(input && input->isVisible());
+    QVERIFY(clickItemCenter(win, input));
+    QTRY_VERIFY(input->hasActiveFocus());
+    QVERIFY(QMetaObject::invokeMethod(input, "selectAll"));
+    for (char ch : text)
+      QTest::keyClick(win, static_cast<Qt::Key>(ch));
+    QTest::keyClick(win, Qt::Key_Return);
+    QTRY_VERIFY(item("layerHeightAdjustButton") && item("layerHeightAdjustButton")->isVisible());
+  };
+  enterHeight("0.45");
+  QCOMPARE(config.layerHeight(), .20);
+  QVERIFY(clickItemCenter(win, item("layerHeightIgnoreButton")));
+  QTRY_COMPARE(config.layerHeight(), .45);
+  QTRY_VERIFY(!item("layerHeightAdjustButton"));
+  enterHeight("0.10");
+  QCOMPARE(config.layerHeight(), .45);
+  QVERIFY(clickItemCenter(win, item("layerHeightAdjustButton")));
+  QTRY_COMPARE(config.layerHeight(), .12);
+  QTRY_VERIFY(!item("layerHeightAdjustButton"));
+  enterHeight("0");
+  QVERIFY(!item("layerHeightIgnoreButton") || !item("layerHeightIgnoreButton")->isVisible());
+  QVERIFY(clickItemCenter(win, item("layerHeightAdjustButton")));
+  QTRY_VERIFY(!item("layerHeightAdjustButton"));
+  QCOMPARE(config.layerHeight(), .12);
+  QCOMPARE(item("layerHeightEditor")->property("text").toString().toDouble(), .12);
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral("; "))));
+}
 
 // v2.5.3 B4 (混色): the MixedFilamentDialog interactive flow. Opens for a
 // fresh slot over a real ConfigViewModel (two same-type PLA slots), drives
@@ -3317,9 +3521,16 @@ bool QmlInteractiveUiTests::clickFileMenuPath(QQuickWindow *window, const QStrin
                  && fileMenu && fileMenu->property("visible").toBool();
   QObject *menu = fileMenu;
   for (int step = 0; walked && step < path.size(); ++step) {
-    QQuickItem *item = menuHas(menu, path.at(step));
+    const QString label = QCoreApplication::translate("BBLTopbar", path.at(step).toUtf8().constData());
+    QQuickItem *item = menuHas(menu, label);
+    if (!item) {
+      qWarning() << "File menu entry not found" << label;
+      walked = false;
+      break;
+    }
+    QObject *subMenu = item->property("subMenu").value<QObject *>();
     walked = clickItem(item);
-    if (QObject *subMenu = item->property("subMenu").value<QObject *>()) {
+    if (subMenu) {
       walked = walked && subMenu->property("visible").toBool();
       menu = subMenu;
     }
@@ -3601,6 +3812,28 @@ void QmlInteractiveUiTests::batchExportDialogsDecodeUrls()
         && acceptOpenDialog(dialog, pick);
   };
 
+  // Model and project archives must be exportable before slicing. Exercise
+  // the actual file menu, URL decoding and final on-disk result.
+  QVERIFY(!backend_->canExport());
+  const auto modelPath = QDir(outDir).filePath(QStringLiteral("模型 #1 %25.stl"));
+  QSignalSpy exported(editor, &EditorViewModel::modelExportFinished);
+  QVERIFY(exportThrough("exportModelFileDialog", QStringLiteral("Export Model"),
+                        QUrl::fromLocalFile(modelPath)));
+  QTRY_COMPARE_WITH_TIMEOUT(exported.size(), 1, 30000);
+  QVERIFY2(exported.first().first().toBool(), qPrintable(exported.first().last().toString()));
+  QCOMPARE(exported.first().at(1).toString(), modelPath);
+  QVERIFY(isNonEmptyFile(modelPath));
+  const auto copyPath = QDir(outDir).filePath(QStringLiteral("工程 #2 %23.3mf"));
+  auto *project = backend_->findChild<ProjectService *>();
+  QVERIFY(project);
+  QSignalSpy copied(project, &ProjectService::project3mfExportFinished);
+  QVERIFY(exportThrough("projectCopyFileDialog", QStringLiteral("导出项目 3MF..."),
+                        QUrl::fromLocalFile(copyPath)));
+  QTRY_COMPARE_WITH_TIMEOUT(copied.size(), 1, 30000);
+  QVERIFY2(copied.first().first().toBool(), qPrintable(copied.first().last().toString()));
+  QVERIFY(isNonEmptyFile(copyPath));
+  QVERIFY(project->currentProjectPath().isEmpty());
+
   // One STL per object, into the picked folder.
   QVERIFY2(exportThrough("exportStlsFolderDialog", QStringLiteral("Export all objects as STLs..."),
                          QUrl::fromLocalFile(stlDir)),
@@ -3640,7 +3873,7 @@ void QmlInteractiveUiTests::dialogPickDecodesThroughBackend()
   QmlScriptErrorCapture scriptErrors;
   const QString pickDir = QDir(tempDir_->path()).filePath(QStringLiteral("中文 选择 %23 目录"));
   QVERIFY(QDir().mkpath(pickDir));
-  const QString stlPath = QDir(pickDir).filePath(QStringLiteral("文件 #1 ?100%.stl"));
+  const QString stlPath = reservedCharacterStl(pickDir);
   const QString svgPath = QDir(pickDir).filePath(QStringLiteral("贴花 #2.svg"));
   const QString jsonPath = QDir(pickDir).filePath(QStringLiteral("概览 #3.json"));
   QVERIFY(QFile::copy(fixturePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
@@ -3670,6 +3903,9 @@ QtObject {
         QVariantMap{{"pick", QVariant::fromValue(stlPick)}}));
     QVERIFY2(probe != nullptr, qPrintable(comp.errorString()));
     QCOMPARE(probe->property("decoded").toString(), stlPath);
+    const auto withQueryChar = QDir(pickDir).filePath(QStringLiteral("文件 ?100%.stl"));
+    QVERIFY(probe->setProperty("pick", QUrl::fromLocalFile(withQueryChar)));
+    QCOMPARE(probe->property("decoded").toString(), withQueryChar);
     QCOMPARE(probe->property("notAFileUrl").toString(), QStringLiteral("/tmp/plain #1.obj"));
   }
 
@@ -3786,7 +4022,7 @@ void QmlInteractiveUiTests::ad1ConvertedDialogsDecodeThroughBackend()
   QmlScriptErrorCapture scriptErrors;
   const QString pickDir = QDir(tempDir_->path()).filePath(QStringLiteral("中文 目录 %23"));
   QVERIFY(QDir().mkpath(pickDir));
-  const QString stlPath = QDir(pickDir).filePath(QStringLiteral("零件 #1 ?100%.stl"));
+  const QString stlPath = reservedCharacterStl(pickDir);
   QVERIFY(QFile::copy(fixturePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
                       stlPath));
   const QUrl stlPick = QUrl::fromLocalFile(stlPath);
@@ -4731,10 +4967,11 @@ void QmlInteractiveUiTests::assembleContextMenusAndPureRenderHideShow()
   QVERIFY2(hideItem != nullptr, "the Hide item must be present and visible");
   QVERIFY2(findMenuItem(visibleMenu, QStringLiteral("删除")) != nullptr,
            "the Delete item must be present");
+  const auto changeFilament = QCoreApplication::translate("PrepareContextMenus", "Change Filament");
   bool hasFilament = false;
   for (QQuickItem *item : popupItems(visibleMenu)) {
     QObject *sub = item ? item->property("subMenu").value<QObject *>() : nullptr;
-    if (sub && itemText(item).contains(QStringLiteral("Filament")))
+    if (sub && itemText(item) == changeFilament)
       hasFilament = true;
   }
   QVERIFY2(hasFilament, "the Change Filament submenu must be present");
@@ -4818,7 +5055,7 @@ void QmlInteractiveUiTests::assembleContextMenusAndPureRenderHideShow()
   QVERIFY2(openAssembleFamily(7), "the filament-leg menu must open");
   QQuickItem *filamentTitle = nullptr;
   for (QQuickItem *item : popupItems(visibleMenu)) {
-    if (item && itemText(item).contains(QStringLiteral("Filament")))
+    if (item && itemText(item) == changeFilament)
       filamentTitle = item;
   }
   QVERIFY2(filamentTitle != nullptr, "the Change Filament submenu must exist");
@@ -5559,6 +5796,7 @@ void QmlInteractiveUiTests::cutByContourPanelGatingAndReset()
 int main(int argc, char *argv[])
 {
   if (qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1) {
+    qputenv("OWZX_RHI_PREVIEW_PERF", "1");
     qputenv("QT_QPA_PLATFORM", "cocoa");
     qunsetenv("QT_QUICK_BACKEND");
     QQuickWindow::setGraphicsApi(QSGRendererInterface::Metal);
@@ -5571,8 +5809,6 @@ int main(int argc, char *argv[])
     qputenv("QT_QPA_PLATFORM_PLUGIN_PATH", OWZX_QT_PLATFORM_PLUGIN_DIR);
 
   QGuiApplication app(argc, argv);
-  app.setOrganizationName(QStringLiteral("OWzx"));
-  app.setApplicationName(QStringLiteral("OWzxSlicer"));
 
   QmlInteractiveUiTests tc;
   return QTest::qExec(&tc, argc, argv);
@@ -5697,349 +5933,478 @@ void QmlInteractiveUiTests::previewToolpathsObjFileDialogChain()
   QCOMPARE(engine_->rootObjects().size(), rootsBefore);
 }
 
-void QmlInteractiveUiTests::newProjectPresetRememberReplay()
+namespace {
+struct NewProjectSession
 {
-  backend_->setPresetGuardChoice(0);
-  backend_->setDirtyProjectChoice(0);
-  backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
-  const int rootsBefore = engine_->rootObjects().size();
-  engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
-  QVERIFY2(engine_->rootObjects().size() > rootsBefore, "new main window must be created for this case");
-  auto *root = engine_->rootObjects().constLast();
-  auto *config = qobject_cast<ConfigViewModel *>(backend_->property("configViewModel").value<QObject *>());
-  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
-  auto *pvm = qobject_cast<ProjectViewModel *>(backend_->property("projectViewModel").value<QObject *>());
-  QVERIFY(config && editor && pvm);
-  auto *model = qobject_cast<ConfigOptionModel *>(config->property("printOptions").value<QObject *>());
-  QVERIFY(model != nullptr);
-  const int row = model->indexOfKey(QStringLiteral("layer_height"));
-  QVERIFY(row >= 0);
-  // Clean project baseline via the real topbar path, then preset-only dirty.
-  backend_->topbarNewProject();
-  QCoreApplication::processEvents();
-  QVERIFY2(!pvm->modelDirty(), "project must start clean");
-  const QVariant orig = model->data(model->index(row), Qt::DisplayRole);
-  model->setValue(row, QVariant(0.47));
-  QCoreApplication::processEvents();
-  QVERIFY2(config->tierModifiedCount(QStringLiteral("print")) > 0, "preset dirty key must register");
-  auto findDlg = [&]() {
-    for (QObject *c : root->findChildren<QObject *>(QStringLiteral("presetGuardDialog"))) return c;
-    return (QObject *)nullptr;
-  };
-  auto setRemember = [&](bool on) {
-    for (QObject *c : root->findChildren<QObject *>(QStringLiteral("rememberPresetCheck")))
-    { c->setProperty("checked", on); return true; }
-    return false;
-  };
-  QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
-  QObject *dlg = findDlg();
-  QTRY_VERIFY_WITH_TIMEOUT(dlg && dlg->property("visible").toBool(), 3000);
-  QVERIFY(setRemember(true));
-  QVERIFY(QMetaObject::invokeMethod(dlg, "keepPresets"));
-  QTest::qWait(200);
-  QCoreApplication::processEvents();
-  QCOMPARE(backend_->presetGuardChoice(), 1);
-  QVERIFY(config->tierModifiedCount(QStringLiteral("print")) > 0);
-  // Second: dirty model too -> project confirmation first, Discard button,
-  // then remembered Keep must skip the preset dialog and keep the edit.
-  QVERIFY(editor->addPrimitiveToPlate(0));
-  QCoreApplication::processEvents();
-  pvm->markDirty();
-  QCoreApplication::processEvents();
-  QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
-  QTest::qWait(300);
-  QCoreApplication::processEvents();
-  if (!dlg->property("visible").toBool())
+  BackendContext *backend;
+  QQuickWindow *window;
+  ConfigViewModel *config;
+  EditorViewModel *editor;
+  ProjectViewModel *project;
+  PresetService *presets;
+  ConfigOptionModel *print;
+  QTemporaryDir dir;
+  QString previousDir;
+  QString initialPrint;
+  QString initialFilament;
+  QString initialTier;
+
+  NewProjectSession(BackendContext *context, QQuickWindow *main)
+      : backend(context), window(main),
+        config(qobject_cast<ConfigViewModel *>(backend->configViewModel())),
+        editor(qobject_cast<EditorViewModel *>(backend->editorViewModel())),
+        project(qobject_cast<ProjectViewModel *>(backend->projectViewModel())),
+        presets(qobject_cast<PresetService *>(backend->presetService())),
+        print(config ? qobject_cast<ConfigOptionModel *>(config->printOptions()) : nullptr)
   {
-    bool clicked = false;
-    for (QObject *c : root->findChildren<QObject *>(QStringLiteral("guardProjectDiscardButton")))
-    {
-      if (!c->property("visible").toBool()) continue;
-      clicked = QMetaObject::invokeMethod(c, "clicked");
-      break;
-    }
-    QVERIFY2(clicked, "project Discard button must be clickable in double-dirty chain");
-    QTest::qWait(300);
+    if (!valid())
+      return;
+    previousDir = presets->userPresetDir();
+    initialPrint = config->currentPrintPreset();
+    initialFilament = config->currentFilamentPreset();
+    initialTier = config->activePresetTier();
+    presets->setUserPresetDir(dir.path());
+    backend->setDirtyProjectChoice(0);
+    backend->setPresetGuardChoice(0);
+    backend->applyNewProjectPresetChoice(QStringLiteral("discard"));
+    config->activateGlobalScope();
+    config->setActivePresetTier(QStringLiteral("print"));
+    backend->topbarNewProject();
     QCoreApplication::processEvents();
   }
-  QVERIFY2(!dlg->property("visible").toBool(), "remembered Keep must skip preset dialog after project stage");
-  QVERIFY2(config->tierModifiedCount(QStringLiteral("print")) > 0, "kept edits survive replay");
-  QCOMPARE(editor->property("modelCount").toInt(), 0);
-  // Clear memory via UI leg: next preset change must ask again.
+
+  ~NewProjectSession()
+  {
+    if (!valid())
+      return;
+    backend->setDirtyProjectChoice(0);
+    backend->setPresetGuardChoice(0);
+    backend->applyNewProjectPresetChoice(QStringLiteral("discard"));
+    config->setCurrentPrintPreset(initialPrint);
+    config->setCurrentFilamentPreset(initialFilament);
+    config->setActivePresetTier(initialTier);
+    presets->setUserPresetDir(previousDir);
+    backend->topbarNewProject();
+    QCoreApplication::processEvents();
+  }
+
+  bool valid() const { return window && dir.isValid() && config && editor && project && presets && print; }
+  bool request() const { return QMetaObject::invokeMethod(window, "requestNewProject"); }
+  bool visible(const char *dialogName) const
+  {
+    auto *popup = window->findChild<QObject *>(QString::fromLatin1(dialogName));
+    return popup && popup->property("visible").toBool();
+  }
+  QQuickItem *item(const char *name) const
+  {
+    return namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+  }
+  bool click(const char *name) const
+  {
+    if (!waitUntil([&] {
+          auto *control = item(name);
+          return control && control->isVisible() && control->isEnabled() && control->width() > 0;
+        }, 3000))
+      return false;
+    return clickItemCenter(window, item(name));
+  }
+  bool typeName(const char *name, const QString &text) const
+  {
+    auto *control = item(name);
+    return control && control->isVisible() && control->isEnabled() && control->setProperty("text", text);
+  }
+  void edit(const QString &key, const QVariant &value) const
+  {
+    print->setValue(print->indexOfKey(key), value);
+    QCoreApplication::processEvents();
+  }
+};
+}
+
+void QmlInteractiveUiTests::projectExportUsesLivePresetsAndWaitsForCompletion()
+{
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  NewProjectSession session(backend_, window);
+  QVERIFY(session.valid());
+  QVERIFY(session.editor->addPrimitiveToPlate(0));
+  const QString name = QStringLiteral("Exported process");
+  session.edit("layer_height", .17);
+  QVERIFY(session.config->saveEditedPresetAs(PresetService::PrintCat, name, false, true));
+  const auto path = session.dir.filePath(QStringLiteral("副本 #1 %25.3mf"));
+  QSignalSpy done(session.editor, &EditorViewModel::modelExportFinished);
+  QVERIFY(session.editor->exportModel(path, "3mf"));
+  QVERIFY(done.isEmpty());
+  QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 30000);
+  QVERIFY2(done.first().first().toBool(), qPrintable(done.first().last().toString()));
+  QVERIFY(session.project->currentProjectPath().isEmpty());
+  QVERIFY(session.project->isDirty());
+  ProjectService reopened;
+  QSignalSpy loaded(&reopened, &ProjectService::loadFinished);
+  QVERIFY(reopened.loadFile(path));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+  QVERIFY(loaded.first().first().toBool());
+  QCOMPARE(reopened.takeProjectPresetSelection().value("print_settings_id").toString(), name);
+  bool found = false;
+  const auto embedded = reopened.takeProjectEmbeddedPresets();
+  for (const auto &entry : embedded) {
+    const auto map = entry.toMap();
+    if (map.value("name").toString() == name) {
+      QCOMPARE(map.value("values").toMap().value("layer_height").toDouble(), .17);
+      found = true;
+    }
+  }
+  QVERIFY(found);
+  QQmlComponent component(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/pages/ProjectPage.qml")));
+  std::unique_ptr<QObject> page(component.createWithInitialProperties({
+      {"projectVm", QVariant::fromValue<QObject *>(session.project)},
+      {"editorVm", QVariant::fromValue<QObject *>(session.editor)}}));
+  QVERIFY2(page, qPrintable(component.errorString()));
+  auto *save = page->findChild<QObject *>("projectPageSaveDialog");
+  auto *exporter = page->findChild<QObject *>("projectPageExportDialog");
+  QVERIFY(save && exporter);
+  const auto savedPath = session.dir.filePath(QStringLiteral("项目 #2 %25.3mf"));
+  QSignalSpy saved(backend_, &BackendContext::projectSaveFinished);
+  QVERIFY(presetPick(save, QUrl::fromLocalFile(savedPath)));
+  QVERIFY(QMetaObject::invokeMethod(save, "accepted"));
+  QVERIFY(saved.isEmpty());
+  QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 30000);
+  QVERIFY(saved.first().first().toBool());
+  QCOMPARE(session.project->currentProjectPath(), savedPath);
+  QVERIFY(!session.project->isDirty());
+  done.clear();
+  const auto badPath = session.dir.filePath("missing/failed.3mf");
+  QVERIFY(presetPick(exporter, QUrl::fromLocalFile(badPath)));
+  const auto before = backend_->visibleNotificationCount();
+  QVERIFY(QMetaObject::invokeMethod(exporter, "accepted"));
+  QCOMPARE(backend_->visibleNotificationCount(), before);
+  QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 30000);
+  QVERIFY(!done.first().first().toBool());
+  QCOMPARE(done.first().at(1).toString(), badPath);
+  QCOMPARE(session.project->currentProjectPath(), savedPath);
+  QVERIFY(!QFileInfo::exists(badPath));
+}
+
+void QmlInteractiveUiTests::newProjectPresetRememberReplay()
+{
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  NewProjectSession session(backend_, window);
+  QVERIFY(session.valid());
+  const QString layer = QStringLiteral("layer_height");
+  const QString walls = QStringLiteral("wall_loops");
+  const QString print = QStringLiteral("print");
+  const QVariant originalWalls = session.config->effectiveTierValue(print, walls);
+  QVERIFY(originalWalls.isValid());
+  session.edit(layer, 0.47);
+  session.edit(walls, originalWalls.toInt() + 2);
+  QVERIFY(session.request());
+  QTRY_VERIFY_WITH_TIMEOUT(session.visible("presetGuardDialog"), 3000);
+  QVERIFY(session.click("presetChange-print-wall_loops"));
+  QVERIFY(session.click("rememberPresetCheck"));
+  QVERIFY(session.click("presetKeepButton"));
+  QCOMPARE(backend_->presetGuardChoice(), 1);
+  QCOMPARE(session.config->effectiveTierValue(print, layer).toDouble(), 0.47);
+  QCOMPARE(session.config->effectiveTierValue(print, walls), originalWalls);
+  QVERIFY(session.config->isPrintPresetDirty());
+  QVERIFY(!session.project->modelDirty());
+  QVERIFY(session.editor->addPrimitiveToPlate(0));
+  QVERIFY(session.request());
+  QVERIFY(session.click("guardProjectDiscardButton"));
+  QVERIFY(!session.visible("presetGuardDialog"));
+  QCOMPARE(session.editor->modelCount(), 0);
+  QCOMPARE(session.config->effectiveTierValue(print, layer).toDouble(), 0.47);
+
+  // Clear the remembered action. A dirty non-active tier still prompts.
   backend_->setPresetGuardChoice(0);
-  QCOMPARE(backend_->presetGuardChoice(), 0);
-  backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
-  QCOMPARE(model->data(model->index(row), Qt::DisplayRole), orig);
-  delete root;
-  QCoreApplication::processEvents();
+  session.config->setActivePresetTier(QStringLiteral("filament"));
+  QVERIFY(session.request());
+  QTRY_VERIFY_WITH_TIMEOUT(session.visible("presetGuardDialog"), 3000);
+  QVERIFY(session.item("rememberPresetCheck"));
+  QVERIFY(!session.item("rememberPresetCheck")->property("checked").toBool());
+  QVERIFY(session.click("rememberPresetCheck"));
+  QVERIFY(session.click("presetDiscardButton"));
+  QCOMPARE(backend_->presetGuardChoice(), 2);
+  QVERIFY(!session.config->isPrintPresetDirty());
+  session.edit(layer, 0.46);
+  QVERIFY(session.request());
+  QVERIFY(!session.visible("presetGuardDialog"));
+  QVERIFY(!session.config->isPrintPresetDirty());
+
+  // Replay Save still requires an explicit name, never an implicit overwrite.
+  backend_->setPresetGuardChoice(0);
+  session.edit(layer, 0.45);
+  QVERIFY(session.request());
+  QVERIFY(session.click("rememberPresetCheck"));
+  QVERIFY(session.click("presetSaveButton"));
+  QVERIFY(session.typeName("presetSaveAs-print", QStringLiteral("Guard remembered")));
+  QVERIFY(session.click("presetNamingSave"));
+  QCOMPARE(backend_->presetGuardChoice(), 3);
+  session.edit(layer, 0.43);
+  QVERIFY(session.request());
+  QTRY_VERIFY_WITH_TIMEOUT(session.visible("presetSaveAsDialog"), 3000);
+  QVERIFY(!session.visible("presetGuardDialog"));
+  QVERIFY(session.item("presetSaveAs-print"));
+  QVERIFY(session.item("presetSaveAs-print")->property("text").toString().isEmpty());
+  QVERIFY(session.click("presetNamingCancel"));
+  QTRY_VERIFY_WITH_TIMEOUT(session.visible("presetGuardDialog"), 3000);
+  QCOMPARE(session.config->effectiveTierValue(print, layer).toDouble(), 0.43);
+  QCOMPARE(session.presets->presetValue(QStringLiteral("Guard remembered"), layer).toDouble(), 0.45);
 }
 
 void QmlInteractiveUiTests::saveAsBatchRollbackOnSecondTierFailure()
 {
-  engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
-  QVERIFY2(!engine_->rootObjects().isEmpty(), "main window must load");
-  auto *config = qobject_cast<ConfigViewModel *>(backend_->property("configViewModel").value<QObject *>());
-  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
-  auto *presetSvc = qobject_cast<PresetService *>(backend_->presetService());
-  QVERIFY(config && editor && presetSvc);
-  QVERIFY(editor->addPrimitiveToPlate(0));
-  const QString root = tempDir_->path() + QStringLiteral("/batchfail");
-  QVERIFY(QDir().mkpath(root + QStringLiteral("/process")));
-  // Occupy the filament category dir with a regular file.
-  QFile blocker(root + QStringLiteral("/filament"));
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  NewProjectSession session(backend_, window);
+  QVERIFY(session.valid());
+  const auto process = QStringLiteral("Batch original");
+  const auto filament = QStringLiteral("Batch filament");
+  const auto layer = QStringLiteral("layer_height");
+  const auto temperature = QStringLiteral("nozzle_temperature");
+  QVERIFY(session.presets->createCustomPreset(PresetService::PrintCat, process, {{layer, 0.22}},
+                                               session.config->currentPrintPreset()));
+  session.config->setCurrentPrintPreset(process);
+  QCoreApplication::processEvents();
+  QDir processDir(session.dir.filePath(QStringLiteral("process")));
+  const auto files = processDir.entryList({QStringLiteral("*.json")}, QDir::Files);
+  QCOMPARE(files.size(), 1);
+  const auto readPrintFile = [&]() {
+    QFile file(processDir.filePath(files.constFirst()));
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+  };
+  const auto originalBytes = readPrintFile();
+  QVERIFY(!originalBytes.isEmpty());
+  const auto originalFilament = session.presets->selectedPresetForCategory(PresetService::FilamentCat);
+  const auto oldSettings = QSettings().value(QStringLiteral("presets/selectedPrint"));
+
+  // The first file is a real overwrite. The second tier cannot publish to
+  // this path, so the original bytes and selections must survive the failure.
+  QFile blocker(session.dir.filePath(QStringLiteral("filament")));
   QVERIFY(blocker.open(QIODevice::WriteOnly));
   blocker.write("block");
   blocker.close();
-  presetSvc->setUserPresetDir(root);
-  // Dirty print tier.
-  auto *printModel = qobject_cast<ConfigOptionModel *>(config->property("printOptions").value<QObject *>());
-  QVERIFY(printModel != nullptr);
-  const int lhRow = printModel->indexOfKey(QStringLiteral("layer_height"));
-  QVERIFY(lhRow >= 0);
-  printModel->setValue(lhRow, QVariant(0.41));
-  // Dirty filament tier (nozzle_temperature if present, else first editable key).
-  auto *filModel = qobject_cast<ConfigOptionModel *>(config->property("filamentOptions").value<QObject *>());
-  QVERIFY(filModel != nullptr);
-  int filRow = filModel->indexOfKey(QStringLiteral("nozzle_temperature"));
-  if (filRow < 0)
-    filRow = 0;
-  QVERIFY(filRow >= 0);
-  filModel->setValue(filRow, QVariant(215));
-  QCoreApplication::processEvents();
-  const QString filKey = config->tierModifiedKey(QStringLiteral("filament"), 0);
-  QVERIFY2(!filKey.isEmpty(), "filament dirty key must resolve after edit");
-  QCoreApplication::processEvents();
-  QVERIFY2(config->tierModifiedCount(QStringLiteral("print")) > 0, "print tier must be dirty");
-  QVERIFY2(config->tierModifiedCount(QStringLiteral("filament")) > 0, "filament tier must be dirty");
-  const int objectsBefore = editor->property("modelCount").toInt();
-  QVariantMap names; names[QStringLiteral("print")] = QStringLiteral("BatchPrint1"); names[QStringLiteral("filament")] = QStringLiteral("BatchFil1 szinte");
-  names[QStringLiteral("filament")] = QStringLiteral("BatchFil1");
-  QVariantMap keys;
-  keys[QStringLiteral("print")] = QStringList{QStringLiteral("layer_height")};
-  keys[QStringLiteral("filament")] = QStringList{filKey};
-  const QString r1 = backend_->applyNewProjectPresetSaveAsSelected(names, keys);
-  QCOMPARE(r1, QStringLiteral("failed"));
-  QVERIFY2(!presetSvc->hasPreset(QStringLiteral("BatchPrint1")), "first tier preset must be rolled back");
-  QVERIFY(!presetSvc->hasPreset(QStringLiteral("BatchFil1")));
-  QVERIFY(!config->property("printPresetNames").toStringList().contains(QStringLiteral("BatchPrint1")));
-  QVERIFY(QDir(root + QStringLiteral("/process")).entryList({QStringLiteral("*.json")}, QDir::Files).isEmpty());
-  QCOMPARE(editor->property("modelCount").toInt(), objectsBefore);
-  QVERIFY(config->tierModifiedCount(QStringLiteral("print")) > 0);
-  QVERIFY(config->tierModifiedCount(QStringLiteral("filament")) > 0);
-  // Remove blocker; retry same request succeeds for both files.
-  QVERIFY(QFile::remove(root + QStringLiteral("/filament")));
-  const QString r2 = backend_->applyNewProjectPresetSaveAsSelected(names, keys);
-  QCOMPARE(r2, QStringLiteral("save"));
-  QVERIFY(presetSvc->hasPreset(QStringLiteral("BatchPrint1")));
-  QVERIFY(presetSvc->hasPreset(QStringLiteral("BatchFil1")));
-  presetSvc->setUserPresetDir(QString());
+  session.edit(layer, 0.41);
+  auto *filamentOptions = qobject_cast<ConfigOptionModel *>(session.config->filamentOptions());
+  QVERIFY(filamentOptions);
+  const int row = filamentOptions->indexOfKey(temperature);
+  QVERIFY(row >= 0);
+  filamentOptions->setValue(row, 237);
+  QVERIFY(session.config->isFilamentPresetDirty());
+  QVERIFY(session.config->isPrintPresetDirty());
+  QVERIFY(session.editor->addPrimitiveToPlate(0));
+  const int objects = session.editor->modelCount();
+  QVERIFY(session.request());
+  QVERIFY(session.click("guardProjectDiscardButton"));
+  QVERIFY(session.click("rememberPresetCheck"));
+  QVERIFY(session.click("presetSaveButton"));
+  QVERIFY(session.click("presetOverwrite-print"));
+  QVERIFY(session.typeName("presetSaveAs-filament", filament));
+  QVERIFY(session.click("presetNamingSave"));
+  QTRY_VERIFY_WITH_TIMEOUT(session.visible("presetSaveAsDialog"), 3000);
+  QCOMPARE(backend_->presetGuardChoice(), 0);
+  QCOMPARE(readPrintFile(), originalBytes);
+  QCOMPARE(session.presets->selectedPresetForCategory(PresetService::PrintCat), process);
+  QCOMPARE(session.presets->selectedPresetForCategory(PresetService::FilamentCat), originalFilament);
+  QCOMPARE(session.config->currentPrintPreset(), process);
+  QCOMPARE(session.config->currentFilamentPreset(), originalFilament);
+  QCOMPARE(QSettings().value(QStringLiteral("presets/selectedPrint")), oldSettings);
+  QVERIFY(!session.presets->hasPreset(filament));
+  QVERIFY(!session.config->filamentPresetNames().contains(filament));
+  QCOMPARE(session.presets->presetValue(process, layer).toDouble(), 0.22);
+  QCOMPARE(session.editor->modelCount(), objects);
+  QVERIFY(session.config->isPrintPresetDirty());
+  QVERIFY(session.config->isFilamentPresetDirty());
+  QCOMPARE(session.config->effectiveTierValue(QStringLiteral("print"), layer).toDouble(), 0.41);
+
+  QVERIFY(blocker.remove());
+  QVERIFY(session.click("presetNamingSave"));
+  QTRY_VERIFY_WITH_TIMEOUT(!session.visible("presetSaveAsDialog"), 3000);
+  QCOMPARE(session.editor->modelCount(), 0);
+  QCOMPARE(backend_->presetGuardChoice(), 3);
+  QCOMPARE(session.config->currentPrintPreset(), process);
+  QCOMPARE(session.config->currentFilamentPreset(), filament);
+  QCOMPARE(QJsonDocument::fromJson(readPrintFile()).object().value(layer).toDouble(), 0.41);
+  const QDir filamentDir(session.dir.filePath(QStringLiteral("filament")));
+  const auto written = filamentDir.entryList({QStringLiteral("*.json")}, QDir::Files);
+  QCOMPARE(written.size(), 1);
+  QFile newFile(filamentDir.filePath(written.constFirst()));
+  QVERIFY(newFile.open(QIODevice::ReadOnly));
+  const auto filamentBytes = newFile.readAll();
+  newFile.close();
+  const auto stored = QJsonDocument::fromJson(filamentBytes).object();
+  QCOMPARE(stored.value(QStringLiteral("name")).toString(), filament);
+  QVERIFY(stored.contains(temperature));
+  QVERIFY(!session.config->isPrintPresetDirty());
+  QVERIFY(!session.config->isFilamentPresetDirty());
+  const auto journal = session.dir.filePath(QStringLiteral(".preset-save.json"));
+  QVERIFY(!QFileInfo::exists(journal));
+
+  // Reopen with the on-disk state of a process interrupted between the
+  // last file commit and the commit marker removal. The overwrite must
+  // restore exact bytes, and the newly created preset must disappear.
+  const auto record = [](int category, const QString &name, const QByteArray &before,
+                         const QByteArray &published) {
+    return QJsonObject{{QStringLiteral("category"), category},
+                       {QStringLiteral("name"), name},
+                       {QStringLiteral("original"), QString::fromLatin1(before.toBase64())},
+                       {QStringLiteral("publishedSha256"), QString::fromLatin1(
+                            QCryptographicHash::hash(published, QCryptographicHash::Sha256).toHex())}};
+  };
+  const QJsonArray entries{record(PresetService::PrintCat, process, originalBytes, readPrintFile()),
+                           record(PresetService::FilamentCat, filament, {}, filamentBytes)};
+  const auto interrupted = QJsonDocument(QJsonObject{
+      {QStringLiteral("version"), 1}, {QStringLiteral("presets"), entries}}).toJson();
+  QVERIFY(writeTextFile(journal, QString::fromUtf8(interrupted)));
+  PresetService reopened;
+  reopened.setUserPresetDir(session.dir.path());
+  QVERIFY(!QFileInfo::exists(journal));
+  QCOMPARE(readPrintFile(), originalBytes);
+  QCOMPARE(reopened.presetValue(process, layer).toDouble(), 0.22);
+  QVERIFY(!QFileInfo::exists(newFile.fileName()));
+  QVERIFY(!reopened.hasPreset(filament));
+
+  // A post-crash external edit is not the batch payload. Preserve it and
+  // quarantine the recovery data instead of deleting someone else's work.
+  auto external = stored;
+  external[temperature] = 224;
+  QVERIFY(writeTextFile(newFile.fileName(), QString::fromUtf8(QJsonDocument(external).toJson())));
+  QVERIFY(writeTextFile(journal, QString::fromUtf8(interrupted)));
+  PresetService modified;
+  modified.setUserPresetDir(session.dir.path());
+  QVERIFY(!QFileInfo::exists(journal));
+  QCOMPARE(modified.presetValue(filament, temperature).toInt(), 224);
+  QCOMPARE(QDir(session.dir.path()).entryList({QStringLiteral(".preset-save.json.conflict-*")},
+                                             QDir::Hidden | QDir::Files).size(), 1);
 }
 
 void QmlInteractiveUiTests::newProjectPresetGuardFlow()
 {
-  // Real window: modify a preset value only (no model change), then invoke
-  // the user New Project entry. The preset guard must appear and Cancel
-  // must preserve both the preset value and the current project.
-  engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
-  QVERIFY2(!engine_->rootObjects().isEmpty(), "main window must load");
-  auto *config = qobject_cast<ConfigViewModel *>(backend_->property("configViewModel").value<QObject *>());
-  QVERIFY(config != nullptr);
-  const QString tier = config->property("activePresetTier").toString();
-  QVERIFY(!tier.isEmpty());
-  const int before = config->tierModifiedCount(tier);
-  // Edit through the real option model path used by the settings UI.
-  auto *model = qobject_cast<ConfigOptionModel *>(config->property("printOptions").value<QObject *>());
-  if (!model)
-  {
-    QSKIP("print options model unavailable in this harness");
-  }
-  const int row = model->indexOfKey(QStringLiteral("layer_height"));
-  QVERIFY(row >= 0);
-  const QVariant orig = model->data(model->index(row), Qt::DisplayRole);
-  model->setValue(row, QVariant(0.31));
-  QCoreApplication::processEvents();
-  QVERIFY2(config->tierModifiedCount(tier) > before, "preset edit must register as modified");
-  // Invoke New Project through the top-level guard entry.
-  auto *root = engine_->rootObjects().constFirst();
-  QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
-  QTest::qWait(300);
-  QCoreApplication::processEvents();
-  QObject *dlg = nullptr;
-  for (QObject *child : root->findChildren<QObject*>(QStringLiteral("presetGuardDialog")))
-  { dlg = child; break; }
-  QVERIFY2(dlg != nullptr, "preset guard dialog must appear for preset-only changes");
-  QVERIFY2(dlg->property("visible").toBool(), "preset guard dialog must be visible");
-  // Cancel: preset value and project preserved.
-  QVERIFY(QMetaObject::invokeMethod(dlg, "reject"));
-  QCoreApplication::processEvents();
-  QVERIFY2(config->tierModifiedCount(tier) > before, "cancel must preserve the preset edit");
-  // Seed a real object so Discard completing the new project is observable:
-  auto *editor = qobject_cast<EditorViewModel *>(backend_->property("editorViewModel").value<QObject *>());
-  QVERIFY(editor != nullptr);
-  QVERIFY(editor->addPrimitiveToPlate(0));
-  QCoreApplication::processEvents();
-  const int objectsBefore = editor->property("modelCount").toInt();
-  QVERIFY(objectsBefore >= 1);
-  // Discard via the dialog helper: value reverts AND new project executes.
-  // The dirty star arms once a save/newProject baseline exists (earlier
-  // slots), so force the project stage to proceed and reset to "ask" right
-  // after -- the preset stage still opens the dialog in both modes.
-  backend_->setDirtyProjectChoice(2);
-  QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
-  QTest::qWait(200);
-  QCoreApplication::processEvents();
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  NewProjectSession session(backend_, window);
+  QVERIFY(session.valid());
+  const auto print = QStringLiteral("print");
+  const auto layer = QStringLiteral("layer_height");
+  const auto walls = QStringLiteral("wall_loops");
+  const auto originalWalls = session.config->effectiveTierValue(print, walls);
+  const auto originalLayer = session.config->effectiveTierValue(print, layer);
+  QVERIFY(originalWalls.isValid());
+  session.edit(layer, 0.31);
+  QVERIFY(session.config->isPrintPresetDirty());
+  QVERIFY(session.request());
+  QTRY_VERIFY_WITH_TIMEOUT(session.visible("presetGuardDialog"), 3000);
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY_WITH_TIMEOUT(!session.visible("presetGuardDialog"), 3000);
+  QCOMPARE(session.config->effectiveTierValue(print, layer).toDouble(), 0.31);
+  QVERIFY(session.editor->addPrimitiveToPlate(0));
+  QVERIFY(session.request());
+  QVERIFY(session.click("guardProjectDiscardButton"));
+  QVERIFY(session.click("presetDiscardButton"));
+  QCOMPARE(session.config->effectiveTierValue(print, layer), originalLayer);
+  QCOMPARE(session.editor->modelCount(), 0);
+
+  // Save a real 3MF. Remembered project Save must abort on I/O failure,
+  // preserving both the scene and the in-memory preset edits.
+  const QString folder = session.dir.filePath(QStringLiteral("project"));
+  const QString backup = folder + QStringLiteral("-saved");
+  QVERIFY(QDir().mkpath(folder));
+  const QString path = QDir(folder).filePath(QStringLiteral("guard.3mf"));
+  session.edit(layer, 0.35);
+  QVERIFY(session.editor->addPrimitiveToPlate(0));
+  QSignalSpy saved(backend_, &BackendContext::projectSaveFinished);
+  QVERIFY(backend_->topbarSaveProjectAs(path));
+  QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 30000);
+  QVERIFY(saved.takeFirst().first().toBool());
+  QVERIFY(isNonEmptyFile(path));
+  session.edit(layer, 0.36);
+  QVERIFY(session.editor->addPrimitiveToPlate(0));
+  const int objects = session.editor->modelCount();
+  QVERIFY(QDir().rename(folder, backup));
+  QFile blocker(folder);
+  QVERIFY(blocker.open(QIODevice::WriteOnly));
+  blocker.write("block");
+  blocker.close();
+  backend_->setDirtyProjectChoice(1);
+  backend_->setPresetGuardChoice(2);
+  QVERIFY(session.request());
+  QTRY_VERIFY_WITH_TIMEOUT(!window->property("guardSaveInFlight").toBool(), 30000);
+  QVERIFY(saved.isEmpty() || !saved.constFirst().first().toBool());
+  QCOMPARE(session.editor->modelCount(), objects);
+  QCOMPARE(session.config->effectiveTierValue(print, layer).toDouble(), 0.36);
+  QVERIFY(session.project->isDirty());
+  QVERIFY(!session.visible("presetGuardDialog"));
+  QVERIFY(!session.visible("presetSaveAsDialog"));
+  QVERIFY(blocker.remove());
+  QVERIFY(QDir().rename(backup, folder));
   backend_->setDirtyProjectChoice(0);
-  QVERIFY2(dlg->property("visible").toBool(), "preset guard must appear (project stage already passed)");
-  QVERIFY(QMetaObject::invokeMethod(dlg, "discardPresets"));
-  QCoreApplication::processEvents();
-  QCOMPARE(model->data(model->index(row), Qt::DisplayRole), orig);
-  QCOMPARE(editor->property("modelCount").toInt(), 0);
-  // Double-dirty real chain: save project async to a temp file first.
-  {
-    model->setValue(row, QVariant(0.35));
-    QVERIFY(editor->addPrimitiveToPlate(0));
-    QCoreApplication::processEvents();
-    const QString projPath = QDir(tempDir_->path()).filePath(QStringLiteral("guard_double_dirty.3mf"));
-    QSignalSpy saveSpy(backend_, &BackendContext::projectSaveFinished);
-    QVERIFY(saveSpy.isValid());
-    QVERIFY(backend_->topbarSaveProjectAs(projPath));
-    QTRY_VERIFY_WITH_TIMEOUT(saveSpy.count() >= 1, 30000);
-    QVERIFY2(QFileInfo::exists(projPath), "async save must write the project file");
-    // Now dirty both dimensions again and drive New -> project Save button.
-    model->setValue(row, QVariant(0.36));
-    QVERIFY(editor->addPrimitiveToPlate(0));
-    QCoreApplication::processEvents();
-    QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
-    QTest::qWait(200);
-    QCoreApplication::processEvents();
-    // Find and click the PROJECT dialog's Save entry. Several guard dialogs
-    // can carry a visible 保存 button at the double-dirty stage and
-    // findChildren order is not stable across Main re-instantiations, so
-    // confirm the project-stage dialog (the unsaved-changes prompt) is up
-    // and drive the same handler the button invokes (startGuardSave) --
-    // the same direct-handler pattern this slot already uses for
-    // reject()/discardPresets().
-    QObject *projectGuardDialog = nullptr;
-    for (QObject *c : root->findChildren<QObject *>())
-    {
-      if (!c->property("visible").toBool())
-        continue;
-      bool hasPrompt = false;
-      for (QObject *child : c->findChildren<QObject *>())
-      {
-        if (child->property("text").toString()
-                .contains(QStringLiteral("未保存的更改")))
-        {
-          hasPrompt = true;
-          break;
-        }
-      }
-      if (hasPrompt)
-      {
-        projectGuardDialog = c;
-        break;
-      }
-    }
-    QVERIFY2(projectGuardDialog != nullptr,
-             "the project-stage guard dialog must be visible");
-    QVERIFY(QMetaObject::invokeMethod(root, "startGuardSave"));
-    QTRY_VERIFY_WITH_TIMEOUT(saveSpy.count() >= 2, 30000);
-    QTest::qWait(200);
-    QCoreApplication::processEvents();
-    QVERIFY2(dlg->property("visible").toBool(), "preset guard must follow real project save");
-    bool saveEnabled = true;
-    for (QObject *c : dlg->findChildren<QObject *>())
-    {
-      if (c->property("text").toString() == QStringLiteral("保存"))
-      { saveEnabled = c->property("enabled").toBool(); break; }
-    }
-    QVERIFY2(!saveEnabled, "preset Save must be disabled after project saved this round");
-    QVERIFY(QMetaObject::invokeMethod(dlg, "reject"));
-    QCoreApplication::processEvents();
-    backend_->applyNewProjectPresetChoice(QStringLiteral("discard"));
-  }
-  // Save-as: isolated preset root for this leg (no fixed-hash reads).
-  auto *presetSvc = qobject_cast<PresetService *>(backend_->presetService());
-  QVERIFY(presetSvc != nullptr);
-  const QString savedPresetRoot = tempDir_->path() + QStringLiteral("/guard-presets");
-  presetSvc->setUserPresetDir(savedPresetRoot);
-  QVERIFY(!presetSvc->hasPreset(QStringLiteral("GuardIsoPrint1")));
-  // Save-as: re-edit two keys, uncheck wall_loops by its real checkbox.
-  model->setValue(row, QVariant(0.44));
-  // (row re-resolved below after possible model refresh)
-  const int wallRow = model->indexOfKey(QStringLiteral("wall_loops"));
-  QVERIFY(wallRow >= 0);
-  const QVariant wallOrig = config->editableValuesMapForTier(tier).value(QStringLiteral("wall_loops"));
-  QVERIFY2(wallOrig.isValid(), "wall_loops baseline must be readable");
-  model->setValue(row, QVariant(0.44));
-  model->setValue(wallRow, QVariant(5));
-  QVERIFY(editor->addPrimitiveToPlate(0));
-  QCoreApplication::processEvents();
-  QVERIFY(QMetaObject::invokeMethod(root, "requestNewProject"));
-  QTest::qWait(200);
-  QCoreApplication::processEvents();
-  // Drive preset stage directly (project stage covered by discard leg above):
-  // invoke the dialog's savePresets helper as its Save button does.
-  QVERIFY(QMetaObject::invokeMethod(dlg, "savePresets"));
-  QTest::qWait(200);
-  QCoreApplication::processEvents();
-  QObject *saveDlg = nullptr;
-  for (QObject *c : root->findChildren<QObject *>(QStringLiteral("presetSaveAsDialog"))) { saveDlg = c; break; }
-  QVERIFY2(saveDlg != nullptr, "save-as naming dialog must appear");
-  QVERIFY2(saveDlg->property("visible").toBool(), "save-as dialog must be visible");
-  QObject *field = nullptr;
-  for (QObject *c : saveDlg->findChildren<QObject *>(QStringLiteral("presetSaveAsPrintName"))) { field = c; break; }
-  QVERIFY(field != nullptr);
-  field->setProperty("text", QStringLiteral("GuardIsoPrint1"));
-  // Uncheck the wall_loops key checkbox (stable tier+key via text).
-  bool unchecked = false;
-  {
-    const QString want = QStringLiteral("presetSaveAsKeyCheck-print-wall_loops");
-    auto *content = saveDlg->property("contentItem").value<QQuickItem *>();
-    while (!unchecked && content)
-    {
-      const std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
-        if (unchecked || !item) return;
-        if (item->objectName() == want && item->isVisible())
-        {
-          item->setProperty("checked", false);
-          unchecked = true;
-          return;
-        }
-        for (QQuickItem *child : item->childItems())
-          walk(child);
-      };
-      walk(content);
-      if (!unchecked) QTest::qWait(50);
-    }
-    if (unchecked)
-    {
-      const QVariantMap all = saveDlg->property("checkedKeysByTier").toMap();
-      QVERIFY2(!all.value(tier).toStringList().contains(QStringLiteral("wall_loops")),
-               "checkedKeysByTier must drop wall_loops after uncheck");
-    }
-  }
-  QVERIFY2(unchecked, "wall_loops checkbox must be found and unchecked");
-  QVERIFY2(config->tierModifiedCount(tier) >= 2, "both edited keys must be dirty before uncheck");
-  QVERIFY(QMetaObject::invokeMethod(saveDlg, "submitSaveAs"));
-  QTest::qWait(300);
-  QCoreApplication::processEvents();
-  QVERIFY2(!saveDlg->property("visible").toBool(), "save-as dialog must close after submit");
-  {
-    QStringList found;
-    QDirIterator it(savedPresetRoot, QStringList{QStringLiteral("*.json")}, QDir::Files, QDirIterator::Subdirectories);
-    while (it.hasNext()) found.append(it.next());
-    QVERIFY2(found.size() == 1, qPrintable(QStringLiteral("exactly one new preset file expected, got %1").arg(found.join(QStringLiteral(",")))));
-    QFile f(found.constFirst());
-    QVERIFY2(f.open(QIODevice::ReadOnly), "new preset must be readable");
-    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-    QVERIFY2(doc.object().value(QStringLiteral("layer_height")).toDouble() == 0.44,
-             "new preset must carry the edited value; source preset untouched");
-    const double walls = presetSvc->presetValues(QStringLiteral("GuardIsoPrint1")).value(QStringLiteral("wall_loops")).toDouble();
-    presetSvc->setUserPresetDir(QString());
-    QVERIFY2(std::abs(walls - wallOrig.toDouble()) < 0.01,
-             qPrintable(QStringLiteral("unselected key must equal resolved baseline %1 (got %2)").arg(wallOrig.toDouble()).arg(walls)));
-  }
+  backend_->setPresetGuardChoice(0);
+  saved.clear();
+
+  // Successful project save disables another save of the same edits.
+  QVERIFY(session.request());
+  QVERIFY(session.click("guardProjectSaveButton"));
+  QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 30000);
+  QVERIFY(saved.takeFirst().first().toBool());
+  QTRY_VERIFY_WITH_TIMEOUT(session.visible("presetGuardDialog"), 3000);
+  QVERIFY(session.item("presetSaveButton"));
+  QVERIFY(!session.item("presetSaveButton")->isEnabled());
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY_WITH_TIMEOUT(!session.visible("presetGuardDialog"), 3000);
+  QCOMPARE(session.editor->modelCount(), objects);
+  QCOMPARE(session.config->effectiveTierValue(print, layer).toDouble(), 0.36);
+
+  // Walk both visible dialogs. Naming Cancel preserves the selection and
+  // both edits. Only the checked key may appear as a change on disk.
+  session.edit(layer, 0.44);
+  session.edit(walls, originalWalls.toInt() + 2);
+  QVERIFY(session.editor->addPrimitiveToPlate(0));
+  const int beforeNaming = session.editor->modelCount();
+  QVERIFY(session.request());
+  QVERIFY(session.click("guardProjectDiscardButton"));
+  QVERIFY(session.click("presetChange-print-wall_loops"));
+  QVERIFY(session.click("presetSaveButton"));
+  QVERIFY(session.typeName("presetSaveAs-print", QStringLiteral("Cancelled preset")));
+  QVERIFY(session.click("presetNamingCancel"));
+  QTRY_VERIFY_WITH_TIMEOUT(session.visible("presetGuardDialog"), 3000);
+  QCOMPARE(session.editor->modelCount(), beforeNaming);
+  QCOMPARE(session.config->effectiveTierValue(print, walls).toInt(), originalWalls.toInt() + 2);
+  QVERIFY(!session.presets->hasPreset(QStringLiteral("Cancelled preset")));
+  QVERIFY(session.item("presetChange-print-wall_loops"));
+  QVERIFY(!session.item("presetChange-print-wall_loops")->property("checked").toBool());
+  QVERIFY(session.click("presetChange-print-wall_loops"));
+  QVERIFY(session.item("presetChange-print-wall_loops")->property("checked").toBool());
+  QVERIFY(session.click("presetChange-print-wall_loops"));
+  QVERIFY(session.click("presetSaveButton"));
+  QVERIFY(session.typeName("presetSaveAs-print", QStringLiteral("Bad/Name")));
+  QVERIFY(session.click("presetNamingSave"));
+  QVERIFY(session.visible("presetSaveAsDialog"));
+  QCOMPARE(session.editor->modelCount(), beforeNaming);
+  const auto target = QStringLiteral("Guard selected");
+  QVERIFY(session.typeName("presetSaveAs-print", target));
+  QVERIFY(session.click("presetNamingSave"));
+  QTRY_VERIFY_WITH_TIMEOUT(!session.visible("presetSaveAsDialog"), 3000);
+  QCOMPARE(session.config->currentPrintPreset(), target);
+  QCOMPARE(session.presets->selectedPresetForCategory(PresetService::PrintCat), target);
+  QCOMPARE(session.config->effectiveTierValue(print, layer).toDouble(), 0.44);
+  QCOMPARE(session.config->effectiveTierValue(print, walls), originalWalls);
+  QVERIFY(!session.config->isPrintPresetDirty());
+  QCOMPARE(session.editor->modelCount(), 0);
+  const QDir process(session.dir.filePath(QStringLiteral("process")));
+  const auto files = process.entryList({QStringLiteral("*.json")}, QDir::Files);
+  QCOMPARE(files.size(), 1);
+  QFile file(process.filePath(files.constFirst()));
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const auto json = QJsonDocument::fromJson(file.readAll()).object();
+  QCOMPARE(json.value(QStringLiteral("name")).toString(), target);
+  QCOMPARE(json.value(layer).toDouble(), 0.44);
+  QCOMPARE(json.value(walls).toInt(originalWalls.toInt()), originalWalls.toInt());
+  QCOMPARE(session.presets->presetValue(target, walls),
+           session.presets->presetValue(session.initialPrint, walls));
 }
 // W1: the calibration save step writes the edited printer preset and, for a
 // read-only target, the Save-as entry opens the printer-tier
@@ -6242,14 +6607,14 @@ void QmlInteractiveUiTests::topbarCalibrationMenuReachesCorneringAndInputShaping
   QVERIFY(calibrationVm != nullptr);
   QTRY_VERIFY_WITH_TIMEOUT(
       calibrationVm->property("selectedTitle").toString()
-          == QStringLiteral("Input Shaping Frequency"),
+          == CalibrationService::tr("Input Shaping Frequency"),
       2000);
   // The cornering entry reaches its mode too.
   QVERIFY(QMetaObject::invokeMethod(calibrationVm, "selectItemById",
                                     Q_ARG(QString, QStringLiteral("cornering"))));
   QTRY_VERIFY_WITH_TIMEOUT(
       calibrationVm->property("selectedTitle").toString()
-          == QStringLiteral("Cornering"),
+          == CalibrationService::tr("Cornering"),
       2000);
 
   releaseMainWindow(win);
@@ -7904,6 +8269,15 @@ bool samePatch(const QColor &a, const QColor &b)
 
 void QmlInteractiveUiTests::paintClippingViewport()
 {
+  // The engine survives earlier windows. Their stacked notifications have
+  // hover-enabled MouseAreas that can cover the front-view pick until the
+  // queue drains. Start with a clean canvas before opening this window.
+  const int inherited = backend_->visibleNotificationCount() + backend_->pendingNotificationCount();
+  for (int i = 0; i < inherited; ++i)
+    backend_->dismissNotification();
+  QCOMPARE(backend_->visibleNotificationCount(), 0);
+  QCOMPARE(backend_->pendingNotificationCount(), 0);
+
   // Exercise both shader bundles, including on the software scene graph.
   for (const auto *name : {"rhi_viewport.vert", "model_p3.frag", "model_instanced.frag"}) {
     QFile file(QStringLiteral(":/rhi_viewport/shaders/%1.qsb").arg(name));
@@ -8212,11 +8586,6 @@ void QmlInteractiveUiTests::textureDisplacementPanelFlow()
     QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
     editor->selectObject(0);
 
-    // The thumbnail provider backs the UV editor dialog backdrop (main()
-    // registers it for the app; the harness registers its own instance).
-    engine_->addImageProvider(QStringLiteral("texturethumb"),
-                              new TextureThumbnailProvider(editor));
-
     // Fake viewport: a real QML Item with exactly the light properties the
     // panel binds (the heavy payload travels the C++ bus, never through
     // these).
@@ -8397,18 +8766,828 @@ void QmlInteractiveUiTests::textureDisplacementPanelFlow()
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
+void QmlInteractiveUiTests::workflowAndTreeKeyboardAccess()
+{
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  auto *config = qobject_cast<ConfigViewModel *>(backend_->configViewModel());
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  QVERIFY(config && editor);
+  const auto cleanup = qScopeGuard([&] {
+    config->requestGlobalScope();
+    releaseMainWindow(window);
+  });
+  const auto find = [&](const QString &name) {
+    return namedVisualChild(window->contentItem(), name);
+  };
+  const int prepare = backend_->property("tp3DEditor").toInt();
+  const int preview = backend_->property("tpPreview").toInt();
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(backend_->property("tpHome").toInt());
+  auto *prepareTab = find(QStringLiteral("workflowTab%1").arg(prepare));
+  auto *previewTab = find(QStringLiteral("workflowTab%1").arg(preview));
+  QVERIFY(prepareTab && previewTab);
+  for (auto *button : {prepareTab, previewTab}) {
+    auto *accessible = QAccessible::queryAccessibleInterface(button);
+    QVERIFY(accessible);
+    QCOMPARE(accessible->role(), QAccessible::Button);
+    QVERIFY(!accessible->text(QAccessible::Name).trimmed().isEmpty());
+    QVERIFY(button->activeFocusOnTab());
+  }
+  prepareTab->forceActiveFocus(Qt::TabFocusReason);
+  QTest::keyClick(window, Qt::Key_Return);
+  QTRY_COMPARE(backend_->property("currentPage").toInt(), prepare);
+  prepareTab->forceActiveFocus(Qt::TabFocusReason);
+  QTest::keyClick(window, Qt::Key_Tab);
+  QTRY_VERIFY(previewTab->hasActiveFocus());
+  QTest::keyClick(window, Qt::Key_Backtab, Qt::ShiftModifier);
+  QTRY_VERIFY(prepareTab->hasActiveFocus());
+  QTest::keyClick(window, Qt::Key_Tab);
+  QTRY_VERIFY(previewTab->hasActiveFocus());
+  QCOMPARE(backend_->property("currentPage").toInt(), prepare);
+  QTest::keyClick(window, Qt::Key_Space);
+  QTRY_COMPARE(backend_->property("currentPage").toInt(), preview);
+  QVERIFY(clickItemCenter(window, prepareTab));
+  QTRY_COMPARE(backend_->property("currentPage").toInt(), prepare);
+  config->requestGlobalScope();
+  QVERIFY(editor->loadFile(fixturePath(QStringLiteral("tests/test_models/Block20XY.stl"))));
+  QTRY_COMPARE_WITH_TIMEOUT(editor->modelCount(), 1, 30000);
+  editor->clearObjectSelection();
+  QVERIFY(clickItemCenter(window, find(QStringLiteral("objectScopeButton"))));
+  auto *tree = find(QStringLiteral("prepareObjectTree"));
+  QVERIFY(tree && tree->isVisible() && tree->activeFocusOnTab());
+  auto *accessible = QAccessible::queryAccessibleInterface(tree);
+  QVERIFY(accessible);
+  QCOMPARE(accessible->role(), QAccessible::Tree);
+  QVERIFY(!accessible->text(QAccessible::Name).isEmpty());
+  QQuickItem *row = nullptr;
+  QTRY_VERIFY((row = find(QStringLiteral("objectTreeRow1"))) && row->isVisible());
+  auto *item = QAccessible::queryAccessibleInterface(row);
+  QVERIFY(item);
+  QCOMPARE(item->role(), QAccessible::TreeItem);
+  QCOMPARE(item->text(QAccessible::Name), row->property("display").toString());
+  QVERIFY(!item->text(QAccessible::Name).isEmpty());
+  tree->forceActiveFocus(Qt::TabFocusReason);
+  QTRY_COMPARE(tree->property("currentRow").toInt(), 0);
+  QTest::keyClick(window, Qt::Key_Right);
+  if (tree->property("currentRow").toInt() == 0)
+    QTest::keyClick(window, Qt::Key_Down);
+  QTRY_COMPARE(tree->property("currentRow").toInt(), 1);
+  QTest::keyClick(window, Qt::Key_Return);
+  QTRY_COMPARE(editor->selectedSourceObjectIndex(), 0);
+  QTRY_COMPARE(config->settingsScope(), QStringLiteral("object"));
+  // Metal may deliver the asynchronous thumbnail between any two keys.
+  QBuffer thumbnail;
+  QVERIFY(thumbnail.open(QIODevice::WriteOnly));
+  QImage icon(16, 16, QImage::Format_RGBA8888);
+  icon.fill(Qt::green);
+  QVERIFY(icon.save(&thumbnail, "PNG"));
+  QVERIFY(editor->setPlateThumbnailFromBase64(0, QString::fromLatin1(thumbnail.data().toBase64())));
+  QCOMPARE(tree->property("currentRow").toInt(), 1);
+  QCOMPARE(window->activeFocusItem(), tree);
+  QTest::keyClick(window, Qt::Key_Space, Qt::ControlModifier);
+  QCOMPARE(tree->property("currentRow").toInt(), 1);
+  QCOMPARE(window->activeFocusItem(), tree);
+  QTRY_COMPARE(editor->selectedObjectCount(), 0);
+  QCOMPARE(tree->property("currentRow").toInt(), 1);
+  QCOMPARE(window->activeFocusItem(), tree);
+  QTest::keyClick(window, Qt::Key_Space);
+  QCOMPARE(window->activeFocusItem(), tree);
+  QTRY_COMPARE(editor->selectedSourceObjectIndex(), 0);
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void QmlInteractiveUiTests::navigationPreferencesDriveSharedViewport()
+{
+  QmlScriptErrorCapture errors;
+  auto *settings = backend_->settingsViewModel();
+  QVERIFY(settings);
+  const auto category = settings->property("prefCategory");
+  const auto style = settings->property("cameraNavStyle");
+  const auto speed = settings->property("cameraOrbitMultiplier");
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] {
+    settings->setProperty("cameraNavStyle", style);
+    settings->setProperty("cameraOrbitMultiplier", speed);
+    settings->setProperty("prefCategory", category);
+    releaseMainWindow(window);
+  });
+  backend_->requestSelectTab(backend_->property("tp3DEditor").toInt());
+  RhiViewport *view = nullptr;
+  QTRY_VERIFY((view = window->findChild<RhiViewport *>()) && view->isVisible());
+  const auto find = [&](const char *name) {
+    return namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+  };
+  QTest::keyClick(window, Qt::Key_P, Qt::ControlModifier);
+  QTRY_VERIFY(find("preferenceCategory4") && find("preferenceCategory4")->isVisible());
+  QVERIFY(clickItemCenter(window, find("preferenceCategory4")));
+  auto *combo = find("cameraNavStyleCombo");
+  auto *input = find("cameraOrbitMultiplierInput");
+  auto *leftDrag = find("leftMouseDragActionCombo");
+  QVERIFY(combo && input && leftDrag);
+  combo->forceActiveFocus();
+  QTest::keyClick(window, Qt::Key_Down);
+  QTRY_COMPARE(view->cameraNavStyle(), 1);
+  QVERIFY(!leftDrag->isEnabled());
+  input->forceActiveFocus();
+  QVERIFY(QMetaObject::invokeMethod(input, "selectAll"));
+  for (const auto key : {Qt::Key_1, Qt::Key_Period, Qt::Key_5, Qt::Key_Return})
+    QTest::keyClick(window, key);
+  QTRY_COMPARE(view->cameraOrbitMultiplier(), 1.5);
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!find("cameraNavStyleCombo") || !find("cameraNavStyleCombo")->isVisible());
+  const auto eye = view->cameraEye();
+  float dx, dz;
+  PrepareSceneData::plateGridOffset(view->currentPlateIndex(), view->plateCount(),
+                                    view->bedWidth(), view->bedDepth(), dx, dz);
+  const auto projectedPivot = [&] {
+    return view->projectWorldToScreen(view->bedOriginX() + view->bedWidth() / 2 + dx, 0,
+                                     -(view->bedOriginY() + view->bedDepth() / 2) + dz);
+  };
+  const auto pivot = projectedPivot();
+  const auto start = view->boundingRect().center();
+  const auto hover = [&](QPointF pos, Qt::KeyboardModifiers mods) {
+    const auto scene = view->mapToScene(pos);
+    QMouseEvent event(QEvent::MouseMove, scene, window->mapToGlobal(scene),
+                      Qt::NoButton, Qt::NoButton, mods);
+    QCoreApplication::sendEvent(window, &event);
+  };
+  hover(start, Qt::AltModifier | Qt::ShiftModifier);
+  hover(start + QPointF(12, 4), Qt::AltModifier | Qt::ShiftModifier);
+  QCOMPARE(view->cameraEye(), eye);
+  hover(start, Qt::AltModifier);
+  hover(start + QPointF(38, 8), Qt::AltModifier);
+  QVERIFY((view->cameraEye() - eye).length() > 1.f);
+  // Rotation fixes the active plate on screen even if the camera target
+  // was offset by the previous multi-plate view.
+  QVERIFY(QLineF(pivot, projectedPivot()).length() < .2);
+  const auto center = view->cameraTarget();
+  hover(start, Qt::ShiftModifier);
+  hover(start + QPointF(30, 9), Qt::ShiftModifier);
+  QVERIFY((view->cameraTarget() - center).length() > 1.f);
+  hover(start, Qt::NoModifier);
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void QmlInteractiveUiTests::translatedWorkflowAndAiGuide()
+{
+  QmlScriptErrorCapture errors;
+  auto *settings = backend_->settingsViewModel();
+  QVERIFY(settings);
+  const auto original = settings->property("languageIndex");
+  const auto ai = settings->property("aiEnabled");
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto connection = connect(backend_, &BackendContext::languageChanged,
+                                  engine_, &QQmlApplicationEngine::retranslate);
+  const auto cleanup = qScopeGuard([&] {
+    settings->setProperty("aiEnabled", ai);
+    settings->setProperty("languageIndex", original);
+    disconnect(connection);
+    releaseMainWindow(window);
+  });
+  settings->setProperty("aiEnabled", true);
+  const auto find = [&](const QString &name) {
+    return namedVisualChild(window->contentItem(), name);
+  };
+  const QStringList prepareLabels{QStringLiteral("准备"), QStringLiteral("Prepare"),
+      QStringLiteral("準備"), QStringLiteral("준비"), QStringLiteral("Vorbereiten"),
+      QStringLiteral("Préparer")};
+  const auto inBounds = [window](QQuickItem *item) {
+    if (!item || !item->isVisible() || item->width() <= 0 || item->height() <= 0)
+      return false;
+    return window->contentItem()->boundingRect().contains(
+        item->mapRectToScene(item->boundingRect()));
+  };
+  for (int index : {1, 2, 3, 4, 5, 0}) {
+    QVERIFY(settings->setProperty("languageIndex", index));
+    for (const QSize size : {QSize(1100, 700), QSize(1440, 900)}) {
+      window->resize(size);
+      QTRY_COMPARE(window->size(), size);
+      QCoreApplication::processEvents();
+      for (auto *page : {"tpHome", "tp3DEditor", "tpPreview", "tpDevice", "tpPreferences"}) {
+        auto *tab = find(QStringLiteral("workflowTab%1").arg(backend_->property(page).toInt()));
+        QTRY_VERIFY2(inBounds(tab), page);
+        const auto *accessible = QAccessible::queryAccessibleInterface(tab);
+        QVERIFY(accessible);
+        const auto label = accessible->text(QAccessible::Name);
+        QVERIFY(!label.trimmed().isEmpty());
+        if (qstrcmp(page, "tp3DEditor") == 0)
+          QCOMPARE(label, prepareLabels[index]);
+        auto *textItem = tab->findChild<QQuickItem *>(QStringLiteral("workflowLabel"));
+        QVERIFY(textItem);
+        QCOMPARE(textItem->property("text").toString(), label);
+        QTRY_VERIFY2(textItem->implicitWidth() <= tab->width(), qPrintable(label));
+      }
+      auto *toggle = find(QStringLiteral("topbarAiToggle"));
+      QVERIFY(inBounds(toggle));
+      QVERIFY(clickItemCenter(window, toggle));
+      QTRY_VERIFY(inBounds(find(QStringLiteral("aiOpenPreferencesButton"))));
+      auto *button = find(QStringLiteral("aiOpenPreferencesButton"));
+      const auto text = button->property("text").toString();
+      QVERIFY(!text.trimmed().isEmpty());
+      QCOMPARE(text == QStringLiteral("打开 AI 助手设置"), index == 0);
+      QVERIFY2(button->width() >= button->implicitWidth() - 1, qPrintable(text));
+      auto *closeButton = find(QStringLiteral("aiChatCloseButton"));
+      QVERIFY(closeButton);
+      const auto bounds = closeButton->mapRectToScene(closeButton->boundingRect());
+      QVERIFY2(inBounds(closeButton), qPrintable(QStringLiteral("%1, %2x%3: close button x %4..%5")
+          .arg(index).arg(size.width()).arg(size.height()).arg(bounds.left()).arg(bounds.right())));
+      QVERIFY2(closeButton->width() >= closeButton->implicitWidth() - 1, qPrintable(text));
+      QVERIFY(clickItemCenter(window, closeButton));
+      QTRY_VERIFY(!inBounds(find(QStringLiteral("aiOpenPreferencesButton"))));
+    }
+  }
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
+{
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  auto *editor = qobject_cast<EditorViewModel *>(backend_->editorViewModel());
+  auto *slice = qobject_cast<SliceService *>(backend_->sliceService());
+  auto *store = qobject_cast<OWzx::SceneRenderStore *>(backend_->sceneRenderStore());
+  QVERIFY(editor && editor->projectService_ && slice && store);
+  auto *project = editor->projectService_;
+  const int prepare = backend_->property("tp3DEditor").toInt();
+  const int preview = backend_->property("tpPreview").toInt();
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  backend_->requestSelectTab(prepare);
+  QTRY_COMPARE(editor->plateCount(), 1);
+  QVERIFY(editor->loadFile(fixturePath(QStringLiteral("tests/test_models/Block20XY.stl"))));
+  QTRY_COMPARE_WITH_TIMEOUT(editor->modelCount(), 1, 30000);
+  for (int i = 1; i < 6; ++i)
+    QVERIFY(editor->addPlate());
+  QVERIFY2(project->addFilesToPlate(5, {fixturePath(QStringLiteral(
+      "third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl"))}), qPrintable(project->lastError()));
+  QVERIFY(editor->setCurrentPlateIndex(0));
+  auto *view = window->findChild<RhiViewport *>();
+  QVERIFY(view);
+  QTRY_COMPARE(view->plateCount(), 6);
+  // Cocoa can deliver a window resize after the loader publishes its items.
+  // Check the first drawable viewport without requesting a camera fit.
+  QTRY_VERIFY(view->isVisible() && view->width() > 1 && view->height() > 1);
+  const bool native = qEnvironmentVariableIntValue("OWZX_UI_NATIVE_METAL") == 1;
+  if (native)
+    QCOMPARE(window->rendererInterface()->graphicsApi(), QSGRendererInterface::Metal);
+  const auto capture = [&](const QString &name) {
+    const auto frame = window->grabWindow();
+    QVERIFY(imageHasMultipleColors(frame));
+    if (!shotsDir_.isEmpty())
+      QVERIFY(frame.save(QDir(shotsDir_).filePath(name + QStringLiteral(".png"))));
+  };
+  // Adding plates must fit their first frame without a manual camera reset.
+  QCoreApplication::processEvents();
+  for (int plate = 0; plate < 6; ++plate) {
+    float dx, dz;
+    PrepareSceneData::plateGridOffset(plate, 6, view->bedWidth(), view->bedDepth(), dx, dz);
+    for (float x : {0.f, view->bedWidth()})
+      for (float y : {0.f, view->bedDepth()}) {
+        const auto point = view->projectWorldToScreen(view->bedOriginX() + dx + x, 0,
+                                                     dz - view->bedOriginY() - y);
+        QVERIFY2(view->boundingRect().contains(point), qPrintable(QStringLiteral("plate %1: %2, %3")
+            .arg(plate).arg(point.x()).arg(point.y())));
+      }
+  }
+  if (native)
+    capture(QStringLiteral("six-beds"));
+  slice->setMergedPresetConfig({{QStringLiteral("printable_height"), 250.0},
+                                {QStringLiteral("nozzle_diameter"), QVariantList{0.4}}});
+  slice->setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  QSignalSpy done(slice, &SliceService::sliceAllCompleted);
+  QSignalSpy fail(slice, &SliceService::sliceFailed);
+  slice->startSliceAllPlates({0, 5});
+  QTRY_VERIFY_WITH_TIMEOUT(!done.isEmpty() || !fail.isEmpty(), 60000);
+  QVERIFY2(fail.isEmpty(), qPrintable(slice->statusLabel()));
+  QCOMPARE(done.first().at(0).toInt(), 2);
+
+  std::shared_ptr<const OWzx::PreviewRenderPackage> first;
+  const auto show = [&](int plate, const QString &name) {
+    backend_->requestSelectTab(prepare);
+    QTRY_COMPARE(view->canvasType(), int(RhiViewport::CanvasView3D));
+    if (editor->currentPlateIndex() != plate)
+      QVERIFY(editor->setCurrentPlateIndex(plate));
+    QTRY_COMPARE(slice->resultPlateIndex(), plate);
+    const int key = project->platePrintIndex(plate);
+    QTRY_COMPARE(view->currentPlatePrintIndex(), key);
+    QTRY_VERIFY(store->previewSnapshot() && store->previewSnapshot()->package
+                && store->previewSnapshot()->package->plateResultKey == key);
+    const auto expected = store->previewSnapshot()->package;
+    QVERIFY(expected->hasSceneBounds && expected->extrudeMoveCount > 0);
+    const QVector3D center((expected->sceneMinX + expected->sceneMaxX) / 2,
+                           (expected->sceneMinY + expected->sceneMaxY) / 2,
+                           (expected->sceneMinZ + expected->sceneMaxZ) / 2);
+    QSignalSpy drawn(view, &RhiViewport::previewToolpathFramePresented);
+    QElapsedTimer clock;
+    clock.start();
+    backend_->requestSelectTab(preview);
+    QTRY_COMPARE(view->canvasType(), int(RhiViewport::CanvasPreview));
+    QVERIFY(view->currentPreviewSnapshot());
+    QCOMPARE(view->currentPreviewSnapshot()->package.get(), expected.get());
+    QVERIFY((view->cameraTarget() - center).length() < 0.1f);
+    QTRY_VERIFY(view->previewCameraFrame().isValid());
+    const auto normalized = view->previewCameraFrame();
+    const QRectF usable(normalized.x() * view->width(), normalized.y() * view->height(),
+                        normalized.width() * view->width(), normalized.height() * view->height());
+    for (const auto *overlay : {"previewPlateCards", "previewLegend", "previewMoveBar"}) {
+      auto *item = namedVisualChild(window->contentItem(), QString::fromLatin1(overlay));
+      QVERIFY2(item && item->isVisible(), overlay);
+      const auto panel = item->mapRectToItem(view, item->boundingRect());
+      QVERIFY2(!usable.adjusted(1, 1, -1, -1).intersects(panel), overlay);
+    }
+    const auto projected = view->projectWorldToScreen(center.x(), center.y(), center.z());
+    QVERIFY(QLineF(projected, usable.center()).length() < 2);
+    for (const auto x : {expected->sceneMinX, expected->sceneMaxX})
+      for (const auto y : {expected->sceneMinY, expected->sceneMaxY})
+        for (const auto z : {expected->sceneMinZ, expected->sceneMaxZ})
+          QVERIFY(usable.contains(view->projectWorldToScreen(x, y, z)));
+    if (native) {
+      QTRY_VERIFY_WITH_TIMEOUT(!drawn.isEmpty(), 10000);
+      QCOMPARE(drawn.first().first().toULongLong(), quint64(view->sceneGeneration()));
+      QCOMPARE(drawn.first().at(1).toInt(), key);
+      QCOMPARE(drawn.first().at(2).toULongLong(), expected->resultId);
+      QSignalSpy swapped(window, &QQuickWindow::frameSwapped);
+      window->update();
+      QTRY_VERIFY_WITH_TIMEOUT(!swapped.isEmpty(), 5000);
+      qInfo() << "Preview frame" << name << "plate" << key << "result" << expected->resultId
+              << "observed through next swap (ms)" << clock.elapsed();
+      capture(name);
+    }
+    if (!first)
+      first = expected;
+    else if (plate == 0)
+      QCOMPARE(expected.get(), first.get());
+    else
+      QVERIFY(expected->resultId != first->resultId);
+  };
+  show(0, QStringLiteral("plate-a"));
+  if (QTest::currentTestFailed()) return;
+  show(5, QStringLiteral("plate-b"));
+  if (QTest::currentTestFailed()) return;
+  show(0, QStringLiteral("plate-a-return"));
+  if (QTest::currentTestFailed()) return;
+
+  // Six cards need more than the minimum window height. Navigate through
+  // the preview rail itself, including wheel scrolling and real clicks.
+  window->resize(1100, 700);
+  QTRY_COMPARE(window->size(), QSize(1100, 700));
+  auto *rail = namedVisualChild(window->contentItem(), QStringLiteral("previewPlateCards"));
+  auto *bar = namedVisualChild(window->contentItem(), QStringLiteral("previewMoveBar"));
+  QVERIFY(rail && bar);
+  QTRY_VERIFY(rail->mapRectToScene(rail->boundingRect()).bottom()
+              <= bar->mapRectToScene(bar->boundingRect()).top());
+  for (int plate : {5, 0}) {
+    const auto pos = rail->mapToScene(rail->boundingRect().center()).toPoint();
+    const auto name = QStringLiteral("previewPlateCard%1").arg(plate);
+    const auto visibleCard = [&]() -> QQuickItem * {
+      auto *item = namedVisualChild(rail, name);
+      return item && rail->boundingRect().contains(item->mapRectToItem(rail, item->boundingRect()))
+          ? item : nullptr;
+    };
+    for (int tick = 0; tick < 12 && !visibleCard(); ++tick) {
+      QTest::wheelEvent(window, pos, QPoint(0, plate ? -120 : 120));
+      QTest::qWait(50);
+    }
+    QTRY_VERIFY(!rail->property("moving").toBool());
+    auto *card = visibleCard();
+    QVERIFY2(card, qPrintable(QStringLiteral("card %1: scroll %2, height %3/%4")
+        .arg(plate).arg(rail->property("contentY").toReal()).arg(rail->height())
+        .arg(rail->property("contentHeight").toReal())));
+    QSignalSpy switched(view, &RhiViewport::previewToolpathFramePresented);
+    QVERIFY(clickItemCenter(window, card));
+    QTRY_COMPARE(editor->currentPlateIndex(), plate);
+    QTRY_COMPARE(slice->resultPlateIndex(), plate);
+    QCOMPARE(view->canvasType(), int(RhiViewport::CanvasPreview));
+    const int key = project->platePrintIndex(plate);
+    QTRY_VERIFY(view->currentPreviewSnapshot() && view->currentPreviewSnapshot()->package
+                && view->currentPreviewSnapshot()->package->plateResultKey == key);
+    const auto active = view->currentPreviewSnapshot()->package;
+    QTRY_COMPARE(rail->property("currentIndex").toInt(), plate);
+    QTRY_VERIFY(visibleCard() && visibleCard()->property("isCurrent").toBool());
+    if (plate == 0)
+      QCOMPARE(active.get(), first.get());
+    if (native) {
+      QTRY_VERIFY_WITH_TIMEOUT(!switched.isEmpty(), 10000);
+      QCOMPARE(switched.first().at(1).toInt(), key);
+      QCOMPARE(switched.first().at(2).toULongLong(), active->resultId);
+      capture(plate ? QStringLiteral("rail-b") : QStringLiteral("rail-a"));
+    }
+  }
+
+  QSignalSpy resliced(slice, &SliceService::sliceFinished);
+  QSignalSpy redrawn(view, &RhiViewport::previewToolpathFramePresented);
+  slice->startSlice(QStringLiteral("fresh preview"));
+  QTRY_VERIFY_WITH_TIMEOUT(!resliced.isEmpty() || !fail.isEmpty(), 60000);
+  QVERIFY2(fail.isEmpty(), qPrintable(slice->statusLabel()));
+  QTRY_VERIFY(view->currentPreviewSnapshot() && view->currentPreviewSnapshot()->package
+              && view->currentPreviewSnapshot()->package->resultId != first->resultId);
+  QCOMPARE(view->currentPreviewSnapshot()->package->plateResultKey, first->plateResultKey);
+  if (native) {
+    QTRY_VERIFY_WITH_TIMEOUT(!redrawn.isEmpty(), 10000);
+    QCOMPARE(redrawn.first().at(1).toInt(), first->plateResultKey);
+    QCOMPARE(redrawn.first().at(2).toULongLong(), view->currentPreviewSnapshot()->package->resultId);
+    capture(QStringLiteral("plate-a-resliced"));
+  }
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void QmlInteractiveUiTests::aiEntrySettingsAndKeyboardReturn()
+{
+  QmlScriptErrorCapture errors;
+  auto *settings = backend_->settingsViewModel();
+  auto *ai = backend_->aiViewModel();
+  QVERIFY(settings && ai);
+  QVERIFY(!settings->property("aiEnabled").toBool());
+  QVERIFY(settings->property("aiApiKey").toString().isEmpty());
+  const auto previous = settings->property("prefCategory");
+  settings->setProperty("prefCategory", 0);
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] {
+    settings->setProperty("aiEnabled", false);
+    settings->setProperty("prefCategory", previous);
+    releaseMainWindow(window);
+  });
+  const auto find = [&](const char *name) {
+    return namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+  };
+  auto *toggle = find("topbarAiToggle");
+  QVERIFY(toggle && !toggle->isVisible());
+  QTest::keyClick(window, Qt::Key_P, Qt::ControlModifier);
+  QTRY_VERIFY(find("preferenceCategory9") && find("preferenceCategory9")->isVisible());
+  QVERIFY(clickItemCenter(window, find("preferenceCategory9")));
+  QCOMPARE(settings->property("prefCategory").toInt(), 9);
+  QVERIFY(clickItemCenter(window, find("aiEnabledSwitch")));
+  QTRY_VERIFY(toggle->isVisible());
+  QVERIFY(!ai->property("available").toBool());
+  QVERIFY(!ai->property("enabled").toBool());
+  auto *accessible = QAccessible::queryAccessibleInterface(toggle);
+  QVERIFY(accessible);
+  QCOMPARE(accessible->role(), QAccessible::Button);
+  QCOMPARE(accessible->text(QAccessible::Name), toggle->property("toolTipText").toString());
+  QVERIFY(!accessible->text(QAccessible::Name).isEmpty());
+  // Leave preferences on another category so the deep link must select AI.
+  QVERIFY(clickItemCenter(window, find("preferenceCategory0")));
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!find("preferenceCategory0") || !find("preferenceCategory0")->isVisible());
+  QVERIFY(clickItemCenter(window, toggle));
+  QTRY_VERIFY(find("aiMissingKeyCard") && find("aiMissingKeyCard")->isVisible());
+  auto *guide = find("aiOpenPreferencesButton");
+  QVERIFY(guide);
+  QTRY_VERIFY(guide->hasActiveFocus());
+  if (!shotsDir_.isEmpty())
+    QVERIFY(window->grabWindow().save(QDir(shotsDir_).filePath(QStringLiteral("ai-guide.png"))));
+  QTest::keyClick(window, Qt::Key_Space);
+  QTRY_VERIFY(find("aiApiKeyInput") && find("aiApiKeyInput")->isVisible());
+  QCOMPARE(settings->property("prefCategory").toInt(), 9);
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(guide->hasActiveFocus());
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!window->property("aiChatOpen").toBool());
+  QTRY_VERIFY(toggle->hasActiveFocus());
+  QTest::keyClick(window, Qt::Key_Space);
+  QTRY_VERIFY(window->property("aiChatOpen").toBool());
+  QVERIFY(clickItemCenter(window, find("aiChatCloseButton")));
+  QTRY_VERIFY(toggle->hasActiveFocus());
+  QVERIFY(clickItemCenter(window, find("aiChatEdgeTab")));
+  QTRY_VERIFY(window->property("aiChatOpen").toBool());
+  QVERIFY(clickItemCenter(window, find("aiOpenPreferencesButton")));
+  QTRY_VERIFY(find("aiEnabledSwitch") && find("aiEnabledSwitch")->isVisible());
+  QVERIFY(clickItemCenter(window, find("aiEnabledSwitch")));
+  QTRY_VERIFY(!window->property("aiChatOpen").toBool());
+  QVERIFY(!toggle->isVisible());
+  QVERIFY(!find("aiChatEdgeTab")->isVisible());
+  QVERIFY(ai->property("messages").toList().isEmpty());
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!find("aiEnabledSwitch") || !find("aiEnabledSwitch")->isVisible());
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void QmlInteractiveUiTests::filamentCreationUsesEachPrinterChoice()
+{
+  QmlScriptErrorCapture errors;
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto previousApp = QCoreApplication::applicationName();
+  const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
+  QCoreApplication::setApplicationName(QDir(dir.path()).dirName());
+  PresetService presets;
+  presets.setUserPresetDir(dir.path());
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  const auto original = config.currentFilamentPreset();
+  QQuickWindow window;
+  window.resize(1320, 820);
+  window.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&window));
+  QQmlComponent component(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/CreatePresetsDialog.qml")));
+  std::unique_ptr<QObject> dialog(component.createWithInitialProperties({
+      {"parent", QVariant::fromValue(window.contentItem())},
+      {"configVm", QVariant::fromValue(&config)}, {"initialCategory", 1}}));
+  QVERIFY2(dialog, qPrintable(component.errorString()));
+  const auto find = [&](const char *id) {
+    return namedVisualChild(window.contentItem(), QString::fromLatin1(id));
+  };
+  QVERIFY(QMetaObject::invokeMethod(dialog.get(), "open"));
+  QTRY_VERIFY(dialog->property("opened").toBool());
+  QTRY_VERIFY_WITH_TIMEOUT(config.filamentIndexReady(), 30000);
+  const int type = config.filamentCreationTypes().indexOf(QStringLiteral("PLA"));
+  QVERIFY(type >= 0);
+  const auto select = [&](const char *id, int index) {
+    auto *combo = find(id);
+    return combo && combo->isVisible() && combo->isEnabled()
+        && combo->property("count").toInt() > index
+        && QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, index));
+  };
+  QVERIFY(select("filVendorCombo", 0));
+  const auto vendor = find("filVendorCombo")->property("currentText").toString();
+  QVERIFY(!vendor.isEmpty());
+  QVERIFY(select("filTypeCombo", type));
+  auto *serial = find("filSerialInput");
+  QVERIFY(serial && serial->setProperty("text", QStringLiteral("WindowTest")));
+  QVERIFY(clickItemCenter(&window, find("filamentByPrinter")));
+  QTRY_VERIFY(!dialog->property("filamentFromCurrent").toBool());
+  const auto rows = config.filamentCreationTemplates("PLA", {});
+  QVERIFY(rows.size() >= 2);
+  for (int i = 0; i < 2; ++i) {
+    const auto id = QByteArray("filamentChoice") + QByteArray::number(i);
+    QVERIFY(select(id.constData(), 0));
+    auto *checked = find(i ? "filamentPrinter1" : "filamentPrinter0");
+    QVERIFY(checked && checked->property("checked").toBool());
+  }
+  QVERIFY(clickItemCenter(&window, find("createFilamentAccept")));
+  PresetService disk;
+  disk.setUserPresetDir(dir.path());
+  for (int i = 0; i < 2; ++i) {
+    const auto row = rows.at(i).toMap();
+    const auto printer = row.value("printer").toString();
+    const auto preset = vendor + " PLA WindowTest @" + printer;
+    QVERIFY2(disk.isUserPreset(preset), qPrintable(preset + " " + config.lastPresetError()));
+    QCOMPARE(disk.presetValue(preset, "compatible_printers").toStringList(), QStringList{printer});
+    const auto source = row.value("choices").toStringList().first();
+    QCOMPARE(disk.presetValue(preset, "nozzle_temperature").toStringList(),
+             presets.presetValue(source, "nozzle_temperature").toStringList());
+  }
+  QCOMPARE(config.currentFilamentPreset(), original);
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
+}
+
+void QmlInteractiveUiTests::wizardVendorSelectionCanBeCancelledAndReopened()
+{
+  QmlScriptErrorCapture errors;
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto previousApp = QCoreApplication::applicationName();
+  const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
+  QCoreApplication::setApplicationName(QDir(dir.path()).dirName());
+  PresetService presets;
+  presets.setUserPresetDir(dir.path());
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  const auto before = config.printerPresetNames();
+  const auto materials = config.filamentPresetNames();
+  const int vendor = config.wizardAvailableVendorNames().indexOf(QStringLiteral("BBL"));
+  QVERIFY(vendor >= 0);
+  QQuickWindow window;
+  window.resize(1320, 820);
+  window.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&window));
+  QQmlComponent component(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/ConfigWizardDialog.qml")));
+  std::unique_ptr<QObject> wizard(component.createWithInitialProperties({
+      {"parent", QVariant::fromValue(window.contentItem())},
+      {"configVm", QVariant::fromValue(&config)}, {"entryTier", QStringLiteral("printer")}}));
+  QVERIFY2(wizard, qPrintable(component.errorString()));
+  const auto find = [&](const char *id) {
+    return namedVisualChild(window.contentItem(), QString::fromLatin1(id));
+  };
+  QString chosen;
+  for (int pass = 0; pass < 3; ++pass) {
+    QVERIFY(QMetaObject::invokeMethod(wizard.get(), "open"));
+    QTRY_VERIFY(wizard->property("opened").toBool());
+    QTRY_VERIFY(find("wizardVendor"));
+    QVERIFY(QMetaObject::invokeMethod(find("wizardVendor"), "activated", Q_ARG(int, vendor)));
+    QTRY_COMPARE(wizard->property("activeVendor").toString(), QStringLiteral("BBL"));
+    QTRY_VERIFY(find("wizardVariant0_0"));
+    const auto groups = wizard->property("pickerGroups").toList();
+    QVERIFY(!groups.isEmpty());
+    const auto name = groups.first().toMap().value("variants").toStringList().value(0);
+    QVERIFY(!name.isEmpty() && !before.contains(name));
+    if (pass == 0)
+      chosen = name;
+    QCOMPARE(name, chosen);
+    // A vendor change replaces the grid delegates. Their ancestors need a
+    // layout pass before mouse coordinates can be mapped into the window.
+    pumpWindow(&window);
+    auto *check = find("wizardVariant0_0");
+    QVERIFY(check && check->isVisible() && check->isEnabled());
+    const auto point = check->mapToScene(check->boundingRect().center());
+    QVERIFY2(window.contentItem()->contains(point), qPrintable(QStringLiteral("Variant center %1, %2").arg(point.x()).arg(point.y())));
+    QCOMPARE(check->property("checked").toBool(), pass == 2);
+    if (pass < 2) {
+      QVERIFY(clickItemCenter(&window, check));
+      QTRY_VERIFY(check->property("checked").toBool());
+    }
+    QVERIFY(clickItemCenter(&window, find(pass == 1 ? "wizardFinish" : "wizardCancel")));
+    QTRY_VERIFY(!wizard->property("browsing").toBool());
+    QCOMPARE(config.filamentPresetNames(), materials);
+    if (pass == 0) {
+      QCOMPARE(config.printerPresetNames(), before);
+      QVERIFY(!presets.hasPreset(chosen));
+      QVERIFY(!QSettings().contains("wizard/selection"));
+    } else {
+      QVERIFY(config.printerPresetNames().contains(chosen));
+      QCOMPARE(config.printerPresetNames().size(), before.size() + 1);
+    }
+  }
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join('\n')));
+}
+
+void QmlInteractiveUiTests::transferPresetAndSaveInsideProjectFromDialogs()
+{
+  QmlScriptErrorCapture errors;
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto previousApp = QCoreApplication::applicationName();
+  const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
+  QCoreApplication::setApplicationName(QDir(dir.path()).dirName());
+  PresetService presets;
+  presets.setUserPresetDir(dir.path());
+  const QString source = QStringLiteral("Layer fine");
+  const QString target = QStringLiteral("Layer normal");
+  const QString embedded = QStringLiteral("Layer project");
+  const QString layer = QStringLiteral("layer_height");
+  QVERIFY(presets.createCustomPreset(PresetService::PrintCat, source, {{layer, .12}}));
+  QVERIFY(presets.createCustomPreset(PresetService::PrintCat, target, {{layer, .22}}));
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  config.setCurrentPrintPreset(source);
+  QQuickWindow win;
+  win.resize(1320, 820);
+  win.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&win));
+  const auto find = [&](const char *id) {
+    return namedVisualChild(win.contentItem(), QString::fromLatin1(id));
+  };
+  QQmlComponent compare(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/PresetDiffDialog.qml")));
+  std::unique_ptr<QObject> dialog(compare.createWithInitialProperties({
+      {"parent", QVariant::fromValue(win.contentItem())},
+      {"configVm", QVariant::fromValue(&config)}, {"viewType", 3}}));
+  QVERIFY2(dialog, qPrintable(compare.errorString()));
+  QVERIFY(QMetaObject::invokeMethod(dialog.get(), "open"));
+  QTRY_VERIFY(dialog->property("opened").toBool());
+  auto *right = find("presetCompareRight2");
+  QVERIFY(right);
+  const int selection = right->property("model").toStringList().indexOf(target);
+  QVERIFY(selection >= 0);
+  QVERIFY(right->setProperty("currentIndex", selection));
+  QVERIFY(QMetaObject::invokeMethod(right, "activated", Q_ARG(int, selection)));
+  QTRY_VERIFY(dialog->property("treeShown").toBool());
+  QVERIFY(clickItemCenter(&win, find("presetTransferCheckBox")));
+  QTRY_VERIFY(dialog->property("transferMode").toBool());
+  auto *transfer = find("presetTransferButton");
+  QVERIFY(transfer && transfer->isEnabled());
+  QVERIFY(clickItemCenter(&win, transfer));
+  QTRY_VERIFY(!dialog->property("visible").toBool());
+  QCOMPARE(config.currentPrintPreset(), target);
+  QVERIFY(config.isPrintPresetDirty());
+  QCOMPARE(config.effectiveTierValue(QStringLiteral("print"), layer).toDouble(), .12);
+  QCOMPARE(presets.presetValue(target, layer).toDouble(), .22);
+
+  QQmlComponent save(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/SavePresetDialog.qml")));
+  std::unique_ptr<QObject> saveDialog(save.createWithInitialProperties({
+      {"parent", QVariant::fromValue(win.contentItem())},
+      {"configVm", QVariant::fromValue(&config)}, {"presetTier", QStringLiteral("print")}}));
+  QVERIFY2(saveDialog, qPrintable(save.errorString()));
+  QVERIFY(QMetaObject::invokeMethod(saveDialog.get(), "open"));
+  QTRY_VERIFY(saveDialog->property("opened").toBool());
+  auto *name = find("savePresetName");
+  QVERIFY(name && name->setProperty("text", embedded));
+  QVERIFY(clickItemCenter(&win, find("saveProjectPresetRadio")));
+  QTRY_VERIFY(saveDialog->property("saveToProject").toBool());
+  QVERIFY(clickItemCenter(&win, find("savePresetCommit")));
+  QTRY_VERIFY(!saveDialog->property("visible").toBool());
+  QCOMPARE(config.currentPrintPreset(), embedded);
+  QVERIFY(config.editedPresetIsProjectEmbedded(PresetService::PrintCat));
+  QCOMPARE(presets.presetValue(embedded, layer).toDouble(), .12);
+  PresetService disk;
+  disk.setUserPresetDir(dir.path());
+  QVERIFY(!disk.hasPreset(embedded));
+  QCOMPARE(disk.presetValue(target, layer).toDouble(), .22);
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void QmlInteractiveUiTests::printerWizardSavesOffsetGeometry()
+{
+  QmlScriptErrorCapture errors;
+  const auto previousApp = QCoreApplication::applicationName();
+  QCoreApplication::setApplicationName(previousApp + QStringLiteral("-printer-wizard"));
+  const auto restore = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  PresetService presets;
+  presets.setUserPresetDir(dir.path());
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  const auto base = config.currentPrinterPreset();
+  QVERIFY(!base.isEmpty());
+  QQuickWindow win;
+  win.resize(1100, 800);
+  QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/CreatePresetsDialog.qml")));
+  std::unique_ptr<QObject> dlg(comp.createWithInitialProperties({
+      {"parent", QVariant::fromValue(win.contentItem())},
+      {"configVm", QVariant::fromValue(&config)}, {"initialCategory", 2}}));
+  QVERIFY2(dlg, qPrintable(comp.errorString()));
+  win.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&win));
+  QVERIFY(QMetaObject::invokeMethod(dlg.get(), "open"));
+  QVERIFY(dlg->setProperty("canNotFindPrinter", true));
+  const auto find = [&](const char *id) {
+    return namedVisualChild(win.contentItem(), QString::fromLatin1(id));
+  };
+  QTRY_VERIFY(find("p1CustomVendor") && find("p1CustomVendor")->isVisible());
+  const auto fill = [&](const char *id, const char *value) {
+    auto *field = find(id);
+    QVERIFY2(field && field->isVisible(), id);
+    QVERIFY(field->setProperty("text", QString::fromLatin1(value)));
+  };
+  fill("p1CustomVendor", "Studio");
+  fill("p1CustomModel", "Mini");
+  fill("printerSpaceX", "210.5");
+  fill("printerSpaceY", "190");
+  fill("printerOriginX", "15.5");
+  fill("printerOriginY", "8");
+  fill("printerHeight", "275");
+  QVERIFY(clickItemCenter(&win, find("createPrinterPage1Accept")));
+  QTRY_COMPARE(dlg->property("printerPage").toInt(), 2);
+  auto *model = find("p2ModelCombo");
+  QVERIFY(model);
+  QVERIFY(model->setProperty("model", QStringList{base}));
+  QVERIFY(QMetaObject::invokeMethod(model, "activated", Q_ARG(int, 0)));
+  for (const auto *id : {"filTplCell0", "procTplCell0"}) {
+    QTRY_VERIFY2(find(id), id);
+    auto *box = find(id);
+    QVERIFY(QMetaObject::invokeMethod(box, "click"));
+    QTRY_VERIFY(box->property("picked").toBool());
+  }
+  QVERIFY(clickItemCenter(&win, find("createPrinterPage2Accept")));
+  const auto name = QStringLiteral("Studio Mini 0.4 nozzle");
+  QVERIFY2(presets.isUserPreset(name), qPrintable(config.lastPresetError()));
+  QCOMPARE(config.currentPrinterPreset(), name);
+  PresetService reopened;
+  reopened.setUserPresetDir(dir.path());
+  QCOMPARE(reopened.presetValue(name, "printable_height").toDouble(), 275.);
+  const QStringList area{"-15.5x-8", "195x-8", "195x182", "-15.5x182"};
+  QCOMPARE(reopened.presetValue(name, "printable_area").toStringList(), area);
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void QmlInteractiveUiTests::firstRunOnboardingConfigWizardToSliceFlow_data()
+{
+  QTest::addColumn<bool>("custom");
+  QTest::newRow("vendor") << false;
+  QTest::newRow("custom-offset") << true;
+}
+
 void QmlInteractiveUiTests::firstRunOnboardingConfigWizardToSliceFlow()
 {
+  QFETCH(bool, custom);
   QmlScriptErrorCapture scriptErrors;
-  // Unlike loadMainWindow() (which suppresses first-run), this test drives
-  // the REAL first-run modal: keep the wizard pending until it is finished.
-  backend_->setProperty("configWizardCompleted", false);
-  pageBeforeMainWindow_ = backend_->property("currentPage").toInt();
-  const int rootsBefore = engine_->rootObjects().size();
-  engine_->loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
-  QVERIFY(engine_->rootObjects().size() == rootsBefore + 1);
-  auto *window = qobject_cast<QQuickWindow *>(engine_->rootObjects().constLast());
-  QVERIFY(window != nullptr);
+  // A first launch needs fresh settings AND a new backend. Switching just
+  // the preset directory keeps previous tests' in-memory process overrides.
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto previousApp = QCoreApplication::applicationName();
+  const auto restoreApp = qScopeGuard([&] { QCoreApplication::setApplicationName(previousApp); });
+  QCoreApplication::setApplicationName(QDir(dir.path()).dirName());
+  QQmlApplicationEngine engine;
+  auto *backend = engine.singletonInstance<BackendContext *>("OWzx", "Backend");
+  QVERIFY(backend);
+  backend->applyStartupPagePreference();
+  engine.addImageProvider(QStringLiteral("camera"), new CameraImageProvider(backend->cameraService()));
+  engine.addImageProvider(QStringLiteral("texturethumb"),
+      new TextureThumbnailProvider(static_cast<EditorViewModel *>(backend->editorViewModel())));
+  freezeTimersAndAnimations(backend);
+  QVERIFY(!backend->property("configWizardCompleted").toBool());
+  auto *presets = qobject_cast<PresetService *>(backend->presetService());
+  QVERIFY(presets);
+  presets->setUserPresetDir(dir.path());
+  engine.loadFromModule(QStringLiteral("OWzx"), QStringLiteral("Main"));
+  QCOMPARE(engine.rootObjects().size(), 1);
+  auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constLast());
+  QVERIFY(window);
+  const auto closeWindow = qScopeGuard([&] {
+    window->hide();
+    window->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCoreApplication::processEvents();
+  });
   window->show();
   QTest::qWaitForWindowExposed(window);
   window->setVisibility(QWindow::Windowed);
@@ -8426,10 +9605,9 @@ void QmlInteractiveUiTests::firstRunOnboardingConfigWizardToSliceFlow()
   // Pick the first available vendor/printer/filament through the same
   // ConfigViewModel calls the wizard's own UI binds to.
   auto *config = qobject_cast<ConfigViewModel *>(
-      backend_->property("configViewModel").value<QObject *>());
+      backend->property("configViewModel").value<QObject *>());
   QVERIFY(config != nullptr);
-  const QString prevPrinter = config->currentPrinterPreset();
-  const QString prevFilament = config->currentFilamentPreset();
+  const QString name = QStringLiteral("Wizard offset printer");
   const QStringList vendors = config->wizardAvailableVendorNames();
   QVERIFY2(!vendors.isEmpty(), "the wizard must list at least one vendor");
   wizard->setProperty("activeVendor", vendors.first());
@@ -8450,56 +9628,95 @@ void QmlInteractiveUiTests::firstRunOnboardingConfigWizardToSliceFlow()
   QVERIFY2(!profiles.isEmpty(), "the wizard must list filament profiles");
   wizard->setProperty("checkedProfiles", QStringList{profiles.first()});
 
-  QVERIFY(QMetaObject::invokeMethod(wizard, "finishWizard"));
-  QTRY_VERIFY_WITH_TIMEOUT(backend_->property("configWizardCompleted").toBool(), 10000);
+  auto *finish = wizard->findChild<QQuickItem *>(QStringLiteral("wizardFinish"));
+  QVERIFY(finish);
+  if (custom) {
+    wizard->setProperty("customWanted", true);
+    wizard->setProperty("customProfileName", name);
+    wizard->setProperty("filamentDiameter", "1.75");
+    auto *pages = wizard->findChild<QQuickItem *>(QStringLiteral("wizardPages"));
+    QVERIFY(pages);
+    QTRY_VERIFY(pages->property("count").toInt() >= 5);
+    QVERIFY(pages->setProperty("currentIndex", 3)); // Custom printer, bed page.
+    const auto enter = [&](const QString &field, const QString &value) {
+      if (QTest::currentTestFailed())
+        return;
+      QQuickItem *input = nullptr;
+      QTRY_VERIFY2((input = namedVisualChild(pages, field)) && input->isVisible(), qPrintable(field));
+      input->forceActiveFocus();
+      QVERIFY(QMetaObject::invokeMethod(input, "selectAll"));
+      for (auto c : value)
+        QTest::keyClick(window, c == QChar('.') ? Qt::Key_Period : Qt::Key(c.unicode()));
+      QCOMPARE(wizard->property(field.toLatin1().constData()).toString(), value);
+    };
+    enter("bedSizeX", "240");
+    enter("bedSizeY", "210");
+    enter("bedOriginX", "12.5");
+    enter("bedOriginY", "7");
+    enter("bedHeight", "0");
+    if (QTest::currentTestFailed()) return;
+    QVERIFY(clickItemCenter(window, finish));
+    QTRY_VERIFY(!wizard->property("creationError").toString().isEmpty());
+    QVERIFY(!backend->property("configWizardCompleted").toBool());
+    QVERIFY(!presets->hasPreset(name));
+    enter("bedHeight", "287");
+  }
+  QVERIFY(clickItemCenter(window, finish));
+  QTRY_VERIFY_WITH_TIMEOUT(backend->property("configWizardCompleted").toBool(), 10000);
   // finishWizard() closes the dialog component; the host's deferred loader may
   // keep the host object alive, so assert the component is no longer open.
   if (wizard->property("visible").isValid())
     QTRY_VERIFY_WITH_TIMEOUT(!wizard->property("visible").toBool(), 10000);
 
-  // Import a real STL and run a REAL slice through SliceService (same recipe
-  // as previewConflictBannerLocatesLayerAndObjects: harness has minimal seeded
-  // presets while worker -> package -> preview routing stays 100% real).
+  if (custom) {
+    QCOMPARE(config->currentPrinterPreset(), name);
+    PresetService reopened;
+    reopened.setUserPresetDir(dir.path());
+    QCOMPARE(reopened.presetValue(name, "printable_height").toDouble(), 287.);
+    const QStringList polygon{"-12.5x-7", "227.5x-7", "227.5x203", "-12.5x203"};
+    QCOMPARE(reopened.presetValue(name, "printable_area").toStringList(), polygon);
+  }
+  // Slice through the editor so the selected printer supplies the bed.
   auto *editor = qobject_cast<EditorViewModel *>(
-      backend_->property("editorViewModel").value<QObject *>());
+      backend->property("editorViewModel").value<QObject *>());
   auto *sliceVm = qobject_cast<SliceService *>(
-      backend_->property("sliceService").value<QObject *>());
+      backend->property("sliceService").value<QObject *>());
   auto *preview = qobject_cast<PreviewViewModel *>(
-      backend_->property("previewViewModel").value<QObject *>());
+      backend->property("previewViewModel").value<QObject *>());
   QVERIFY(editor != nullptr);
-  backend_->setDirtyProjectChoice(2);
-  backend_->topbarNewProject();
-  QCoreApplication::processEvents();
-  const QString modelPath = QDir(tempDir_->path()).filePath(QStringLiteral("onboarding_cube.stl"));
+  auto *document = qobject_cast<ProjectViewModel *>(backend->projectViewModel());
+  QVERIFY(document && !document->isDirty());
+  const QString modelPath = dir.filePath(QStringLiteral("onboarding_cube.stl"));
   QVERIFY(QFile::copy(fixturePath(QStringLiteral("third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl")),
                       modelPath));
   QVERIFY(editor->loadFile(modelPath));
   QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
+  QTRY_VERIFY(document->isDirty());
   QVERIFY(sliceVm != nullptr);
   QVERIFY(preview != nullptr);
-  QHash<QString, QVariant> sliceCfg;
-  sliceCfg.insert(QStringLiteral("printable_height"), 250.0);
-  sliceCfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
-  sliceVm->setMergedPresetConfig(sliceCfg);
-  sliceVm->setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  if (custom) {
+    QCOMPARE(editor->bedOriginX(), -12.5f);
+    QCOMPARE(editor->bedOriginY(), -7.f);
+    QCOMPARE(editor->printableHeightMm(), 287.f);
+  }
   QSignalSpy sliceSpy(sliceVm, &SliceService::sliceFinished);
   QSignalSpy failSpy(sliceVm, &SliceService::sliceFailed);
-  sliceVm->startSlice(QStringLiteral("onboarding flow"));
+  QVERIFY2(editor->canRequestSlice(), qPrintable(editor->sliceActionHint()));
+  editor->requestSlice();
   QTRY_VERIFY_WITH_TIMEOUT(sliceSpy.count() > 0 || failSpy.count() > 0, 60000);
-  QVERIFY2(failSpy.isEmpty(), "real slice after ConfigWizard must succeed");
+  QVERIFY2(failSpy.isEmpty(), qPrintable(sliceVm->statusLabel()));
+  if (custom) {
+    QFile output(sliceVm->outputPath());
+    QVERIFY(output.open(QIODevice::ReadOnly));
+    const QByteArray gcode = output.readAll();
+    QVERIFY(gcode.contains("; printable_area = -12.5x-7,227.5x-7,227.5x203,-12.5x203"));
+    QVERIFY(gcode.contains("; printable_height = 287"));
+  }
   QTRY_VERIFY_WITH_TIMEOUT(preview->property("previewReady").toBool(), 30000);
 
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
-  // Restore prior preset selection so subsequent tests keep the canonical
-  // 220x220 bed geometry.
-  if (!prevPrinter.isEmpty())
-    config->setCurrentPrinterPreset(prevPrinter);
-  if (!prevFilament.isEmpty())
-    config->setCurrentFilamentPreset(prevFilament);
-  QCoreApplication::processEvents();
-  releaseMainWindow(window);
 }
 
 void QmlInteractiveUiTests::importModelDialogMultiFileSelectionRoutesThroughUrlDecoder()

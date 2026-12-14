@@ -11,6 +11,7 @@
 #include "core/viewmodels/EditorViewModel.h"
 #include "core/viewmodels/ProjectViewModel.h"
 
+#include "core/util/DiagnosticPaths.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -105,16 +106,12 @@ QString buildSystemSummary(const QVariantMap &sysInfo, const QString &printerPre
 
 bool BackendContext::hasPendingRecovery() const
 {
-  if (autoSaveService_)
-    return autoSaveService_->hasPendingRecovery();
-  return hasPendingRecovery_;
+  return autoSaveService_ && autoSaveService_->hasPendingRecovery();
 }
 
 QVariant BackendContext::recoveryProjectSummary() const
 {
-  if (autoSaveService_)
-    return autoSaveService_->recoveryProjectSummary();
-  return recoveryProjectSummary_;
+  return autoSaveService_ ? autoSaveService_->recoveryProjectSummary() : QVariant{};
 }
 
 void BackendContext::restorePendingRecovery()
@@ -143,16 +140,16 @@ bool BackendContext::exportDiagnosticLogs(const QString &destZipPath)
     return false;
 
   bool ok = true;
-  const QString exeDir = QCoreApplication::applicationDirPath();
+  const QString logDir = OWzx::diagnosticDirectory();
   // startup diagnostics log (sanitized: it carries environment/paths).
-  const QString startupLog = exeDir + QStringLiteral("/startup_diagnostics.log");
+  const QString startupLog = logDir + QStringLiteral("/startup_diagnostics.log");
   if (QFileInfo::exists(startupLog))
     ok = addZipFileEntry(zip, QStringLiteral("startup_diagnostics.log"), startupLog,
                          /*sanitize=*/true) && ok;
-  // crash logs / dumps: Windows crash_dumps/ next to the exe, macOS
+  // crash logs / dumps: Windows crash_dumps/ in the log directory, macOS
   // crash_logs/ in the app data location (sanitized: backtraces may embed
   // argv/env fragments).
-  const QStringList crashDirs{exeDir + QStringLiteral("/crash_dumps"),
+  const QStringList crashDirs{logDir + QStringLiteral("/crash_dumps"),
                               QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
                                   + QStringLiteral("/crash_logs")};
   for (const QString &dirPath : crashDirs)
@@ -211,15 +208,9 @@ void BackendContext::initCrashRecovery()
     const auto originalProject = [this]() {
       return projectViewModel_ ? projectViewModel_->currentProjectPath() : QString();
     };
-    const auto restore = [this](const QString &path) -> bool {
-      // Load the recovery .3mf through the existing open path, then re-adopt
-      // the project as UNTITLED + DIRTY so the user chooses where to save
-      // (the recovery file itself must never become the project identity).
-      if (!topbarOpenProject(path))
-        return false;
-      if (projectViewModel_)
-        projectViewModel_->adoptRecoveredProject(path);
-      return true;
+    const auto restore = [this](const QString &path, AutoSaveService::RestoreDone done) {
+      if (!openProjectDocument(path, done))
+        done(false);
     };
     autoSaveService_ = new AutoSaveService(QString(), 120,
                                            projectActive, capture, restore,
@@ -229,11 +220,7 @@ void BackendContext::initCrashRecovery()
     connect(projectService_, &ProjectService::snapshotFinished, autoSaveService_,
             &AutoSaveService::onCaptureFinished);
     connect(autoSaveService_, &AutoSaveService::crashRecoveryAvailable, this,
-            [this]() {
-      hasPendingRecovery_ = true;
-      recoveryProjectSummary_ = autoSaveService_->recoveryProjectSummary().toMap();
-      emit crashRecoveryAvailable();
-    });
+            &BackendContext::crashRecoveryAvailable);
     autoSaveService_->checkPendingRecovery();
     autoSaveService_->start();
     // Clean exit: drop the session marker and stale recovery files.

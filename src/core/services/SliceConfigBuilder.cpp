@@ -4,6 +4,7 @@
 #include <libslic3r/PrintConfig.hpp>
 
 #include "SliceConfigBuilder.h"
+#include "core/util/PrintableArea.h"
 
 #include <algorithm>
 #include <memory>
@@ -15,6 +16,41 @@ namespace OWzx
 
 namespace
 {
+constexpr char kPrintableArea[] = "printable_area";
+constexpr char kPrinterId[] = "printer_settings_id";
+constexpr char kPrintId[] = "print_settings_id";
+
+void setPrintableArea(Slic3r::DynamicPrintConfig &config, const QList<QPointF> &pointsMm)
+{
+  auto *area = config.option<Slic3r::ConfigOptionPoints>(kPrintableArea, true);
+  area->values.clear();
+  area->values.reserve(size_t(pointsMm.size()));
+  for (const QPointF &p : pointsMm)
+    area->values.emplace_back(p.x(), p.y());
+}
+
+void applyPlateConfig(Slic3r::DynamicPrintConfig &config,
+                      const Slic3r::DynamicPrintConfig *plateConfig)
+{
+  if (!plateConfig || plateConfig->empty())
+    return;
+  const auto *area = plateConfig->option<Slic3r::ConfigOptionPoints>(kPrintableArea);
+  const bool invalidArea = plateConfig->has(kPrintableArea) && (!area || !owzx::isValidPrintableArea(area->values));
+  // Plate overrides do not select a machine or process. Older project
+  // snapshots may contain IDs from when the plate was first created.
+  if (!invalidArea && !plateConfig->has(kPrinterId) && !plateConfig->has(kPrintId))
+  {
+    config.apply(*plateConfig);
+    return;
+  }
+
+  auto keys = plateConfig->keys();
+  keys.erase(std::remove_if(keys.begin(), keys.end(), [invalidArea](const auto &key) {
+    return key == kPrinterId || key == kPrintId || (invalidArea && key == kPrintableArea);
+  }), keys.end());
+  config.apply_only(*plateConfig, keys);
+}
+
 // v2.5.3 B4 (混色): write one of the 7 mixed-filament keys as a typed engine
 // vector sized to the slot count. Bool keys ("filament_is_mixed",
 // "filament_mixed_gradient", "filament_mixed_gradient_per_part") accept
@@ -80,9 +116,24 @@ void writeMixedFilamentKeys(Slic3r::DynamicPrintConfig &config,
 void SliceConfigBuilder::injectPresetConfig(Slic3r::DynamicPrintConfig &config,
                                             const QHash<QString, QVariant> &presetValues)
 {
+  // Orca stores printable_area in millimeters and scales it during Print::apply.
+  // Parse it atomically: the engine's generic point deserializer accepts missing coordinates.
+  const QList<QPointF> areaMm = owzx::printableAreaPointsMm(presetValues);
+  if (!areaMm.isEmpty())
+    setPrintableArea(config, areaMm);
+
   for (auto it = presetValues.constBegin(); it != presetValues.constEnd(); ++it)
   {
     const std::string key = it.key().toStdString();
+    if (key == kPrintableArea || key == "bed_shape")
+      continue;
+    // These are already decoded names, not serialized config text.
+    // deserialize_strict would interpret literal backslashes as escapes.
+    if (key == kPrinterId || key == kPrintId)
+    {
+      config.option<Slic3r::ConfigOptionString>(key, true)->value = it.value().toString().toStdString();
+      continue;
+    }
     Slic3r::ConfigOption *opt = config.option(key, false);
     if (!opt)
       continue;
@@ -96,7 +147,11 @@ void SliceConfigBuilder::injectPresetConfig(Slic3r::DynamicPrintConfig &config,
       {
         if (auto *floatOpt = dynamic_cast<Slic3r::ConfigOptionFloat *>(opt))
         {
+          // A numeric literal is absolute. In particular bridge_line_width
+          // defaults to 100%, so changing only value would turn 0.4 into 0.4%.
           floatOpt->value = value.toDouble();
+          if (auto *mixed = dynamic_cast<Slic3r::ConfigOptionFloatOrPercent *>(floatOpt))
+            mixed->percent = false;
           setOk = true;
         }
         break;
@@ -131,33 +186,6 @@ void SliceConfigBuilder::injectPresetConfig(Slic3r::DynamicPrintConfig &config,
         const auto list = value.toList();
         if (list.isEmpty())
           break;
-        if (key == "printable_area")
-        {
-          if (auto *pointsOpt = dynamic_cast<Slic3r::ConfigOptionPoints *>(opt))
-          {
-            Q_UNUSED(pointsOpt);
-            Slic3r::ConfigOptionPoints parsed;
-            bool ok = true;
-            for (const auto &item : list)
-            {
-              const QString s = item.toString();
-              const qsizetype xIdx = s.indexOf(QLatin1Char('x'));
-              if (xIdx <= 0) { ok = false; break; }
-              bool okX = false, okY = false;
-              const double x = s.left(xIdx).toDouble(&okX);
-              const double y = s.mid(xIdx + 1).toDouble(&okY);
-              if (!okX || !okY) { ok = false; break; }
-              parsed.values.emplace_back(x * 1000.0, y * 1000.0);
-            }
-            if (ok && parsed.values.size() >= 3)
-            {
-              config.set_key_value("printable_area",
-                                   new Slic3r::ConfigOptionPoints(parsed.values));
-              setOk = true;
-              break;
-            }
-          }
-        }
         // Int vectors (including ConfigOptionEnumsGeneric, derived from
         // Ints): assign numeric elements directly. deserialize_strict
         // expects enum NAMES and clears the vector when fed numeric tokens,
@@ -272,8 +300,7 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::makeResolvedPlateConfig(
   restoreGenericEnumMaps(config);
   if (!mergedPreset.isEmpty())
     injectPresetConfig(config, mergedPreset);
-  if (plateCfg && !plateCfg->empty())
-    config.apply(*plateCfg);
+  applyPlateConfig(config, plateCfg);
   restoreGenericEnumMaps(config);
   config.normalize_fdm();
   return config;
@@ -285,17 +312,8 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
   Slic3r::DynamicPrintConfig config = Slic3r::DynamicPrintConfig::full_print_config();
   restoreGenericEnumMaps(config);
 
-  if (!inputs.bedPoints.isEmpty())
-  {
-    auto *bedPts = new Slic3r::ConfigOptionPoints();
-    for (const QPointF &p : inputs.bedPoints)
-    {
-      bedPts->values.emplace_back(
-          static_cast<coord_t>(p.x() * 1000.0),
-          static_cast<coord_t>(p.y() * 1000.0));
-    }
-    config.set_key_value("bed_shape", bedPts);
-  }
+  if (owzx::isValidPrintableArea(inputs.bedPoints))
+    setPrintableArea(config, inputs.bedPoints);
 
   if (!inputs.mergedPresetConfig.isEmpty())
     injectPresetConfig(config, inputs.mergedPresetConfig);
@@ -427,8 +445,7 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
                          inputs.filamentSlotValues.size());
 
   // Merge full per-plate overrides on top of preset config.
-  if (inputs.plateDynamicConfig && !inputs.plateDynamicConfig->empty())
-    config.apply(*inputs.plateDynamicConfig);
+  applyPlateConfig(config, inputs.plateDynamicConfig ? &*inputs.plateDynamicConfig : nullptr);
 
   // Per-plate filament mapping (upstream Plater.cpp:11431-11440): concrete
   // per-plate filament_map_mode and authored filament_map override global
@@ -565,14 +582,6 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
     }
   }
 
-  // Translate 3MF printable_area into engine bed_shape when present.
-  if (const auto *printableArea =
-          config.option<Slic3r::ConfigOptionPoints>("printable_area", false))
-  {
-    if (printableArea->size() >= 3)
-      config.set_key_value("bed_shape", new Slic3r::ConfigOptionPoints(printableArea->values));
-  }
-
   // Derive multicolor_method when neither preset nor plate set it explicitly.
   {
     bool explicitValue = inputs.mergedPresetConfig.contains(QStringLiteral("multicolor_method"));
@@ -595,7 +604,7 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
     if (const auto *towerY = config.option<Slic3r::ConfigOptionFloats>("wipe_tower_y", false);
         towerY && towerY->values.size() == towerX->values.size())
     {
-      if (const auto *bedPts = config.option<Slic3r::ConfigOptionPoints>("bed_shape", false);
+      if (const auto *bedPts = config.option<Slic3r::ConfigOptionPoints>(kPrintableArea, false);
           bedPts && bedPts->values.size() >= 3)
       {
         double bedMinX = bedPts->values.front().x(), bedMaxX = bedMinX;

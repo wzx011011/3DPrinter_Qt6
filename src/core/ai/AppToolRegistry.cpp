@@ -11,6 +11,7 @@
 
 #include "core/services/ProjectService.h"
 #include "core/services/SliceService.h"
+#include "core/util/LocalPath.h"
 #include "core/util/PrintableArea.h" // owzx::flatPointCoordsString (XxY preset 
 #include "core/viewmodels/CalibrationViewModel.h"
 #include "core/viewmodels/ConfigViewModel.h"
@@ -966,14 +967,16 @@ void AppToolRegistry::buildTools() {
       }),
       false,
       [this](const QJsonObject &args) -> AppToolResult {
-        QString path = args.value(QStringLiteral("path")).toString();
+        QString path = OWzx::urlToLocalPath(args.value(QStringLiteral("path")).toString());
         if (path.isEmpty())
-          path = project_->currentProjectPath();
+          path = projectVm_ ? projectVm_->currentProjectPath() : project_->currentProjectPath();
         if (path.isEmpty())
           return AppToolResult::failure(
               QStringLiteral("No path given and the project has never been saved"));
         if (!project_->saveProjectAs(path))
           return AppToolResult::failure(QStringLiteral("save failed"));
+        if (projectVm_)
+          projectVm_->saveProjectAs(path);
         QJsonObject d;
         d.insert(QStringLiteral("saved"), true);
         d.insert(QStringLiteral("path"), path);
@@ -1759,15 +1762,12 @@ void AppToolRegistry::buildTools() {
                      "volume assignments through the unified undoable "
                      "delete path (one step per removed slot)."),
       objSchema({{QStringLiteral("count"),
-                  intProp(QStringLiteral("Extruder count, 1..5"))}},
+                  intProp(QStringLiteral("Filament slot count, 1..64"))}},
                 {QStringLiteral("count")}),
       false,
       [this](const QJsonObject &args) -> AppToolResult {
         const int count = qBound(1, args.value(QStringLiteral("count")).toInt(1), 64);
-        // Shrinking must not leave objects assigned to dead extruder
-        // indices: go through the same remap/undo path as the sidebar
-        // delete (upstream delete_filament per slot). Growth keeps the
-        // preset-vector resize path.
+        // Each added or removed slot follows the sidebar's undoable edit.
         int current = config_->filamentSlotCount();
         while (current > count)
         {
@@ -1776,8 +1776,13 @@ void AppToolRegistry::buildTools() {
                 QStringLiteral("deleteFilamentSlot failed while shrinking"));
           current = config_->filamentSlotCount();
         }
-        if (count > current)
-          config_->setExtruderCount(count);
+        while (current < count)
+        {
+          if (!editor_->addFilamentSlot())
+            return AppToolResult::failure(
+                QStringLiteral("addFilamentSlot failed while growing"));
+          current = config_->filamentSlotCount();
+        }
         return AppToolResult::success({{QStringLiteral("set"), true},
                                        {QStringLiteral("slots"), current}});
       }});
@@ -2083,13 +2088,17 @@ void AppToolRegistry::buildTools() {
                 {QStringLiteral("path"), QStringLiteral("format")}),
       false,
       [this](const QJsonObject &args) -> AppToolResult {
-        const QString path = args.value(QStringLiteral("path")).toString();
+        const QString path = OWzx::urlToLocalPath(args.value(QStringLiteral("path")).toString());
         const QString format =
             args.value(QStringLiteral("format")).toString();
-        if (!editor_->exportModel(path, format))
+        if (path.isEmpty() || !editor_->exportModel(path, format))
           return AppToolResult::failure(
               QStringLiteral("exportModel failed"));
-        return AppToolResult::success({{QStringLiteral("exported"), true},
+        // modelExportFinished is the terminal outcome. Dispatch alone
+        // cannot certify that a file exists or that a replacement succeeded.
+        return AppToolResult::success({{QStringLiteral("exported"), false},
+                                       {QStringLiteral("accepted"), true},
+                                       {QStringLiteral("pending"), true},
                                        {QStringLiteral("path"), path}});
       }});
 

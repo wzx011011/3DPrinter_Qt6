@@ -1,3 +1,4 @@
+#include "core/util/UiSettings.h"
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 #include "core/services/project/CutContourSelection.h" // 5.2 B6: contour gates
 
@@ -716,7 +717,7 @@ bool EditorViewModel::repairSelectedObject()
     return false;
   }
   const bool keepPainting =
-      QSettings(QStringLiteral("OWzx"), QStringLiteral("UI"))
+      OWzx::uiSettings()
           .value(QStringLiteral("keep_painting"), false).toBool();
   ObjectSnapshotCommand *command =
       m_undoManager
@@ -1262,7 +1263,7 @@ void EditorViewModel::simplifyPreviewApply()
       || m_simplifyPreviewMeshes.empty())
     return;
   const bool keepPainting =
-      QSettings(QStringLiteral("OWzx"), QStringLiteral("UI")).value(QStringLiteral("keep_painting"), false).toBool();
+      OWzx::uiSettings().value(QStringLiteral("keep_painting"), false).toBool();
   const auto beforeMesh = projectService_->volumeMeshTriangleMesh(objectIndex, volumeIndex);
   const auto stateBefore = projectService_->captureSimplifyUndoState(objectIndex, volumeIndex);
   auto *cmd = new SimplifyCommand(objectIndex, wantedCount, maxError, projectService_, this);
@@ -1475,7 +1476,7 @@ bool EditorViewModel::booleanExecute()
   // Pin keep_painting preference (Preferences.cpp:2368, default false),
   // read live from the same OWzx/UI store the checkbox writes.
   const bool keepPainting =
-      QSettings(QStringLiteral("OWzx"), QStringLiteral("UI")).value(QStringLiteral("keep_painting"), false).toBool();
+      OWzx::uiSettings().value(QStringLiteral("keep_painting"), false).toBool();
 
   auto *cmd = new BooleanCommand(srcIndex, srcVolume, toolIndex, toolVolume,
                                    m_booleanOperation, deleteTool, keepPainting, projectService_, this);
@@ -1630,7 +1631,7 @@ bool EditorViewModel::performCut()
     else
     {
       const bool keepPaint =
-          QSettings(QStringLiteral("OWzx"), QStringLiteral("UI"))
+          OWzx::uiSettings()
               .value(QStringLiteral("keep_painting"), false).toBool();
       int firstNewObjectIndex = -1;
       const bool ok = runCutOperation(
@@ -1662,7 +1663,7 @@ bool EditorViewModel::performCut()
     // preference (upstream reads the same preference in perform_cut,
     // GLGizmoCut.cpp:3591).
     const bool keepPaint =
-        QSettings(QStringLiteral("OWzx"), QStringLiteral("UI"))
+        OWzx::uiSettings()
             .value(QStringLiteral("keep_painting"), false).toBool();
     int firstNewObjectIndex = -1;
     const bool ok = runCutOperation(

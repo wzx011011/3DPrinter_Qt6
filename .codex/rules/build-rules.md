@@ -70,7 +70,7 @@ The current Windows `Invoke-QtTestReport` groups are listed for review. Recheck 
 
 - Scene and interaction: `PrepareSceneDataTests`, `PartPlateTests`, `ObjectPickingTests`, `GizmoGeometryTests`, `NavigatorCubeTests`, `CameraParityTests`, `ViewportContextMenuTests`.
 - UI: `QmlUiAuditTests`, `QmlSmokeTests`, `QmlInteractiveUiTests`, `VisualRegressionTests`.
-- Application and pipeline: `AppToolTests`, `ViewModelSmokeTests`, `PreviewParserTests`, `E2EWorkflowTests`.
+- Application and pipeline: `AppToolTests`, `ViewModelSmokeTests`, `ServiceSeamTests`, `PreviewToolpathGeometryTests`, `PreviewParserTests`, `CliTests`, `E2EWorkflowTests`.
 
 If a report conflicts with a suite count in historical notes, check the current executable, registered tests, build identity and per-test log. See [diagnostics](debugging.md) for stale build triage.
 

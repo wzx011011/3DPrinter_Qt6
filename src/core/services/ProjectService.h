@@ -30,6 +30,29 @@ struct SceneSnapshot;
 struct ArrangeJob;
 struct ArrangeOutcome;
 struct ArrangeApplyResult;
+// Slot positions are zero-based. Model, tool-change and print-order IDs
+// are one-based, with 0 reserved for inherited/default assignments.
+struct FilamentSlotEdit
+{
+  enum Kind { Insert, Remove, Update };
+  Kind kind;
+  int slot;
+  int mergeTarget = -1;
+  int defaultVolume = 0;
+  int previousCount = -1;
+  int replacement() const
+  {
+    return mergeTarget + 1 - (mergeTarget > slot ? 1 : 0);
+  }
+  int remapId(int id, int removedValue = 0) const
+  {
+    if (kind == Insert)
+      return id + (id > slot ? 1 : 0);
+    if (kind == Remove)
+      return id == slot + 1 ? removedValue : id - (id > slot + 1 ? 1 : 0);
+    return id;
+  }
+};
 class CutContourSelection; // 5.2 B6: contour part selection (full type in project/CutContourSelection.h)
 // 5.2 batch B4: partial connector update (upstream apply_selected_connectors
 // writes only the field the user touched, GLGizmoCut.cpp:2413-2501). A nullopt
@@ -245,7 +268,7 @@ public:
   std::vector<int> physicalExtrudersForFilament(int plateIndex, int filamentId1Based) const;
   int bedWidthMm() const { return m_bedWidthMm; }
   int bedDepthMm() const { return m_bedDepthMm; }
-  /// "0,0,W,0,W,D,0,D" -- the corner-origin rect arrangeObjects() consumes.
+  /// Millimeter polygon for arrangeObjects(), with an integer rectangle fallback when no preset is bound.
   QString bedPrintableAreaString() const;
 
   /// Reconstruct per-plate instance membership from current model world offsets
@@ -639,10 +662,15 @@ public:
   Q_INVOKABLE int volumeExtruderId(int objectIndex, int volumeIndex) const;
   /// Set volume extruder assignment. -1 = inherit, 0+ = specific extruder (1-based in UI, 0-based internally)
   Q_INVOKABLE bool setVolumeExtruderId(int objectIndex, int volumeIndex, int extruderId);
-  /// Remap object and volume extruder IDs after removing or merging a filament slot (0-based slot index).
+  /// Build the reversible model, paint, plate and tool-change edit before publishing it.
   struct FilamentSlotRemap;
   std::shared_ptr<const FilamentSlotRemap> prepareFilamentSlotRemap(
-      int removedSlot, int mergeTargetSlot) const;
+      const OWzx::FilamentSlotEdit &edit) const;
+  std::shared_ptr<const FilamentSlotRemap> prepareFilamentSlotRemap(
+      int removedSlot, int mergeTargetSlot) const
+  {
+    return prepareFilamentSlotRemap({OWzx::FilamentSlotEdit::Remove, removedSlot, mergeTargetSlot});
+  }
   bool applyFilamentSlotRemap(const FilamentSlotRemap &remap, bool forward);
   /// 从外部文件导入 volume（对齐上游 GUI_ObjectList::load_generic_subobject 文件加载）
   /// Mock 模式：创建 volume 条目并命名
@@ -1590,6 +1618,13 @@ signals:
   void loadProgressChanged();
   void loadProgressUpdated(int progress, const QString &stageText);
   void loadFinished(bool success, const QString &message);
+  /// A successful document replacement (including an empty preset library).
+  /// Adopt presets before the selection/config and terminal loadFinished.
+  /// Plain model imports leave the active project's presets untouched.
+  void projectPresetsLoaded();
+  /// Owner-thread notification before a 3MF is snapshotted. A connected
+  /// composition root refreshes the active overlay and project library.
+  void projectPresetSnapshotRequested();
   /// Emitted when a 3MF project loads with embedded config (对齐上游 Plater::priv::load_config_file)
   void projectConfigLoaded(const QHash<QString, QVariant> &config);
   /// Phase 236 (DLG-03): fired with the loaded 3MF's generator version.
@@ -1707,10 +1742,8 @@ private:
   bool m_exportingProject3mf = false;
   std::shared_ptr<std::atomic_bool> m_project3mfCancel;
   bool m_lastImportMergedIntoScene = false;
-  /// R-P0.4: OWzx plate filament-state sidecar shared by saveProject and
-  /// saveProjectAs so every save path writes the identical project payload.
-  /// Returns false on failure (lastError_ set).
-  bool writePlateFilamentStateSidecar(const QString &filePath);
+  bool capture3mfPayload(const QString &path, OWzx::ProjectInternal::ProjectSavePayload &payload,
+                         bool includePlateState = true);
   /// Mock-mode per-object scoped overrides (objectIndex → key-value map)
   QHash<int, QHash<QString, QVariant>> m_mockObjectOverrides;
   /// Mock-mode per-volume scoped overrides ((objectIndex << 16 | volumeIndex) → key-value map)

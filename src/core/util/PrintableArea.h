@@ -1,75 +1,148 @@
 #pragma once
 
+#include <QHash>
 #include <QList>
+#include <QLocale>
+#include <QPointF>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
 
+#include <cmath>
+#include <limits>
+
 namespace owzx {
 
-// Normalize the preset ecosystem's printable_area / bed_exclude_area values
-// into flat coordinate pairs. Upstream ConfigOptionPoints serialize as "XxY"
-// points — either a QVariantList of per-point strings ("0x0","300x0",...) or
-// one flat string ("0x0,300x0,300x300,0x300"); plain "x1,y1,x2,y2" input
-// passes through. Returns an empty list when any token is malformed.
-//
-// This is the shared form of the normalization that used to live inline in
-// AppToolRegistry::normalizePrintableArea,
-// EditorViewModel::syncBedFromPrinterPreset and
-// CliRunner's arrangeBedPolygonFromConfig — each of which originally
-// parsed the tokens with plain toFloat()/toDouble() and silently rejected
-// every "0x0" point (K1 Max stayed at the 220x220 default bed while its
-// STL/texture/gcode are all 300x300).
-inline QList<float> flatPointCoords(const QVariant &value)
+// Upstream ConfigOptionPoints serializes unscaled millimeters as "XxY".
+// Preset values also arrive as numeric pairs or flat coordinate sequences.
+inline QList<double> flatPointCoordsMm(const QVariant &value)
 {
-  QStringList tokens;
-  if (value.typeId() == QMetaType::QVariantList) {
-    const QVariantList points = value.toList();
-    tokens.reserve(points.size());
-    for (const QVariant &point : points)
-      tokens.append(point.toString());
-  } else if (value.typeId() == QMetaType::QStringList) {
-    tokens = value.toStringList();
-  } else {
-    const QString raw = value.toString();
-    if (!raw.isEmpty())
-      tokens = raw.split(QLatin1Char(','), Qt::SkipEmptyParts);
-  }
-
-  QList<float> coords;
-  coords.reserve(tokens.size() * 2);
-  for (const QString &token : tokens) {
-    const QString trimmed = token.trimmed();
+  QList<double> coords;
+  const auto appendCoordinate = [&coords](const QVariant &token) {
     bool ok = false;
-    const float direct = trimmed.toFloat(&ok);
-    if (ok) {  // already a plain coordinate
-      coords.append(direct);
-      continue;
+    const double coord = token.toDouble(&ok);
+    if (token.typeId() == QMetaType::Bool || !ok || !std::isfinite(coord))
+      return false;
+    coords.append(coord);
+    return true;
+  };
+  const auto appendText = [&](const QString &token) {
+    const qsizetype split = token.indexOf(QLatin1Char('x'));
+    if (split < 0)
+      return appendCoordinate(token);
+    return coords.size() % 2 == 0 &&
+           appendCoordinate(token.left(split)) && appendCoordinate(token.mid(split + 1));
+  };
+
+  if (value.typeId() == qMetaTypeId<QList<QPointF>>()) {
+    const QList<QPointF> points = value.value<QList<QPointF>>();
+    coords.reserve(points.size() * 2);
+    for (const QPointF &point : points)
+      if (!appendCoordinate(point.x()) || !appendCoordinate(point.y()))
+        return {};
+  } else if (value.typeId() == QMetaType::QVariantList) {
+    const QVariantList tokens = value.toList();
+    coords.reserve(tokens.size());
+    for (const QVariant &token : tokens) {
+      if (token.typeId() == QMetaType::QVariantList || token.typeId() == QMetaType::QStringList) {
+        const QVariantList pair = token.toList();
+        if (coords.size() % 2 != 0 || pair.size() != 2 ||
+            !appendCoordinate(pair[0]) || !appendCoordinate(pair[1]))
+          return {};
+      } else if (token.typeId() == QMetaType::QString) {
+        if (!appendText(token.toString()))
+          return {};
+      } else if (!appendCoordinate(token)) {
+        return {};
+      }
     }
-    const QStringList xy = trimmed.split(QLatin1Char('x'));
-    if (xy.size() != 2)
-      return {};
-    const float x = xy.first().toFloat(&ok);
-    if (!ok) return {};
-    const float y = xy.last().toFloat(&ok);
-    if (!ok) return {};
-    coords.append(x);
-    coords.append(y);
+  } else {
+    const QStringList tokens = value.typeId() == QMetaType::QStringList
+        ? value.toStringList() : value.toString().split(QLatin1Char(','));
+    coords.reserve(tokens.size());
+    for (const QString &token : tokens)
+      if (!appendText(token))
+        return {};
   }
-  return coords;
+  return coords.size() % 2 == 0 ? coords : QList<double>{};
 }
 
-// Same normalization as a "x1,y1,x2,y2,..." string (the form
-// ProjectService::arrangeObjects and other polygon consumers parse).
-// Empty string when the value carries no usable polygon.
+template <typename Points>
+bool isValidPrintableArea(const Points &points)
+{
+  if (points.size() < 3)
+    return false;
+  const double originX = points.front().x();
+  const double originY = points.front().y();
+  double area = 0.0;
+  double previousX = 0.0, previousY = 0.0;
+  for (const auto &point : points) {
+    const double x = point.x() - originX;
+    const double y = point.y() - originY;
+    area += previousX * y - previousY * x;
+    previousX = x;
+    previousY = y;
+  }
+  return std::isfinite(area) && area != 0.0;
+}
+
+inline QList<QPointF> printableAreaPointsMm(const QVariant &value)
+{
+  const QList<double> coords = flatPointCoordsMm(value);
+  QList<QPointF> points;
+  points.reserve(coords.size() / 2);
+  for (qsizetype i = 0; i < coords.size(); i += 2)
+    points.append(QPointF(coords[i], coords[i + 1]));
+  return isValidPrintableArea(points) ? points : QList<QPointF>{};
+}
+
+inline QList<QPointF> printableAreaPointsMm(const QHash<QString, QVariant> &presetValues)
+{
+  auto points = printableAreaPointsMm(presetValues.value(QStringLiteral("printable_area")));
+  if (points.isEmpty())
+    points = printableAreaPointsMm(presetValues.value(QStringLiteral("bed_shape")));
+  return points;
+}
+
+inline QList<float> flatPointCoords(const QVariant &value)
+{
+  const QList<double> coords = flatPointCoordsMm(value);
+  QList<float> result;
+  result.reserve(coords.size());
+  for (double coord : coords) {
+    if (std::abs(coord) > std::numeric_limits<float>::max())
+      return {};
+    result.append(static_cast<float>(coord));
+  }
+  return result;
+}
+
+// ProjectService::arrangeObjects consumes flat "x1,y1,x2,y2,..." strings.
 inline QString flatPointCoordsString(const QVariant &value)
 {
-  const QList<float> coords = flatPointCoords(value);
+  const QList<double> coords = flatPointCoordsMm(value);
   QStringList parts;
   parts.reserve(coords.size());
-  for (float coord : coords)
-    parts.append(QString::number(double(coord)));
+  for (double coord : coords)
+    parts.append(QString::number(coord, 'g', QLocale::FloatingPointShortest));
   return parts.join(QLatin1Char(','));
+}
+
+template <typename Points>
+QString formatPrintableArea(const Points &points)
+{
+  QStringList parts;
+  parts.reserve(points.size() * 2);
+  for (const auto &point : points) {
+    parts.append(QString::number(point.x(), 'g', QLocale::FloatingPointShortest));
+    parts.append(QString::number(point.y(), 'g', QLocale::FloatingPointShortest));
+  }
+  return parts.join(QLatin1Char(','));
+}
+
+inline QString flatPointCoordsString(const QList<QPointF> &points)
+{
+  return formatPrintableArea(points);
 }
 
 }  // namespace owzx

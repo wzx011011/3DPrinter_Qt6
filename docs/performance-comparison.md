@@ -1,8 +1,30 @@
 # OWzx 性能对标与公开结论
 
-## 当前判定
+## 当前测量
 
-历史数据可以帮助定位瓶颈。当前证据尚不能支持相同完整配置下的跨产品切片倍率。旧[仪表盘报告](benchmarks/README.md)和 [JSON](benchmarks/latest.json) 属于提交 `9c0e923e`。仪表盘生成器与公开对比脚本是两个入口，不能互相代验。
+在 Apple M6、macOS 27.0、16 GiB、Release 构建上，使用 `69347a71` 的本地工作树与官方 OrcaSlicer 2.5.3，各执行三轮固定单盘 3MF 切片。OWzx CLI 的 SHA-256 以 `650767329feb` 开头，OrcaSlicer 二进制以 `3959b9c9b1c0` 开头。完整版本标识、分轮、配置与 G-code 位置见 `build/perf_out/bench-01-02-final/public.json`，摘要见同目录的 `public.md`。
+
+| 模型 | OWzx CLI 分轮范围（ms） | Orca CLI 分轮范围（ms） | 刀路校验 | Orca / OWzx |
+|---|---:|---:|---|---:|
+| 400k 球 | 1906.53–1930.11 | 1808.44–1823.73 | 生效配置、机器指令、进度值与耗材一致 | 0.9486× |
+| 悬挑塔 | 771.45–789.32 | 1434.82–1463.35 | 生效配置一致，墙缝起点与空移路径不同 | — |
+
+球体两端均为 500 层、42,082.58 mm 耗材，指令序列只在界面进度更新的位置出现差异。悬挑塔同为 500 层、224,196.87 mm 耗材。首处实际运动差异发生在打印层 Z=4.8 mm 的支撑界面之后。进入相同内墙方形轮廓时，OWzx 从 `X103.587 Y152.413` 起笔，Orca 从 `X103.587 Y103.587` 起笔。两端均使用 `seam_position=aligned`。对照固定上游的接缝放置与可见性射线查询后，差异消失，详见下方诊断。见 [Orca G-code 入口](../third_party/OrcaSlicer/src/libslic3r/GCode.cpp)和 [SeamPlacer](../third_party/OrcaSlicer/src/libslic3r/GCode/SeamPlacer.cpp)。
+
+### 悬挑塔诊断
+
+对照实验保存在 `build/perf_out/acceptance-1215/`。两组各两轮，每轮交换两端运行顺序，独立复核了 8 个 G-code、命令日志、原始模型及 707 项有效配置。两组 3MF 压缩包的哈希不同，解包后 10 项内容逐字节相同。
+
+| 诊断构建 | 观察 |
+|---|---|
+| `ref.json`，使用固定上游的 SeamPlacer.cpp | G1 为 621,272 条，官方 620,639 条。内墙起点与进度指令仍有差异。 |
+| `ref-tree.json`，同时隔离可见性射线查询树 | 两轮的可执行指令序列包含 M73，均与官方一致。包含注释的归一化全文仍有差异。 |
+
+`OWZX_SEAM_REFERENCE_CLI` 默认关闭。开启后单独构建 `owzx-cli-seam-reference`，从固定的上游 HEAD 读取接缝实现和射线树模板，隔离模板实例，避免链接时复用生产实现。该样本指向补丁 0022 涉及的接缝放置和可见性查询路径。第一组诊断二进制随后被替换，两组之间重编过 CLI 核心，无法单独归因于某个树查询函数。诊断结果不参与产品倍率计算。
+
+## 早期配置差异
+
+旧[仪表盘报告](benchmarks/README.md)和 [JSON](benchmarks/latest.json) 属于提交 `9c0e923e`。新报告保存到 `build/perf_out/`。
 
 在 `9ca540da` 工作树下，用已有 OWzx CLI 和安装的 OrcaSlicer 2.5.3，沿 `scripts/perf/run_benchmark_dashboard.py` 的 `_write_unified_configs` 和双端切片参数做了以下诊断。两组各取一次新导出的 G-code。没有记录二进制哈希或保存完整原始文件，以下仅作复测线索，不能外推到历史二进制。
 
@@ -19,11 +41,33 @@
 2. **跨产品**。按[性能对标技能](../.agents/skills/benchmarking-performance/SKILL.md)核实两端命令、二进制、输入哈希与最终生效配置。固定模型放置和工作负载，比较新产物的归一化差异、路径、层数、支撑及耗材。先处理或解释影响工作量的差异，再交替串行复测。只对通过检查的场景计算倍率。
 3. **公开结果**。列样本、失败和跳过项、冷暖状态、噪声、内存采样方法、计时边界与原始记录位置。说明每个指标方向和基准分母。图表和摘要与 JSON 一一对应，保留较慢的场景。未经复核不覆盖已发布的历史资料。
 
-## 工具限制
+## 复测命令
 
-- `scripts/perf/run_public_benchmark.py` 的 CLI 参数当前只记录路径，不能证明执行了双端工作负载。其 Markdown 时间戳和 PerfBench 排版字段映射仍待修复。不要用它覆盖本文件。详见[任务追踪](源码对照迁移任务追踪.md) BENCH-01 与 BENCH-02。
-- macOS 的官方应用通常由 `OrcaSlicer.app/Contents/MacOS/OrcaSlicer` 执行 CLI。OWzx 私有启动参数与日志标记不可用作另一应用的首帧时钟。
-- `tests/PerfBench.cpp` 的 `mem_after_*` 是阶段驻留采样。Windows 读取 WorkingSetSize，macOS 读取 resident_size。阶段样本最大值不能当系统记录的峰值。内存单位统一为 MiB。
+先按[构建规则](../.codex/rules/build-rules.md)完成平台构建并准备 `build/perf_models/`。结束后台构建、测试及 GPU 负载后，在同一台机器依次运行以下两个入口。示例为 macOS，OrcaSlicer 路径指向应用内实际处理 CLI 参数的可执行文件。
+
+```sh
+python3 scripts/perf/run_public_benchmark.py \
+  --owzx-perfbench build/PerfBench \
+  --owzx-cli build/owzx-cli \
+  --orca-cli /Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer \
+  --models build/perf_models --runs 3 \
+  --out-json build/perf_out/bench-01-02-rerun/public.json \
+  --out-md build/perf_out/bench-01-02-rerun/public.md
+
+python3 scripts/perf/run_benchmark_dashboard.py \
+  --perfbench build/PerfBench --owzx-cli build/owzx-cli \
+  --orca-bin /Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer \
+  --tiers 400k,tower --cli-repeats 3 \
+  --out-dir build/perf_out/bench-01-02-rerun/dashboard
+```
+
+两端读取同一份固定摆放和床板的单盘 3MF。计时前，工具将 STL 最低点置于 Z=0，保存原 STL、3MF 的哈希及实例变换，再分别生成 OWzx 配置与 Orca 机器、工艺、耗材配置。各轮先后顺序轮换。计时覆盖新进程启动、载入 3MF、切片及 G-code 导出至进程退出。操作系统文件缓存自然保留，准备和哈希读取可能预热文件。线程数使用二进制默认设置。悬挑塔明确启用支撑。
+
+每次运行保存二进制哈希、配置文件、输出及完整命令日志。JSON 的 `unified_cli.models.<模型>.rounds` 记录每轮状态、时间、输出路径、刀路摘要与配置差异。各端 `total_ms` 是成功轮的最小值，`range_ms` 是这些轮次的最小和最大值。Markdown 和 HTML 从同一 JSON 字段取值。只有每轮都有新鲜且可解析的 G-code、参数回写与 G-code 语义均等价时，才显示 Orca 最小耗时 ÷ OWzx 最小耗时。机器指令及 `M73` 进度值分别验证顺序，原始及归一化哈希保留完整序列差异。可用 [G-code 对比工具](../tools/gcode_compare.py) 对保存的成对文件进一步检查归一化差异。
+
+OWzx 原生阶段的排版时长来自 `arrange_total_ms`。原生报告的驻留内存取已记录的 `mem_after_*` 阶段样本最大值。CLI 在支持的 macOS 主机用 `/usr/bin/time -l` 记录内核峰值 RSS，两者都用 MiB。模型查看分别记录 OWzx `--load` 和 Orca `--info`，报告各自的过程观察值。OWzx GUI 启动探测将诊断日志写入每轮独立的目录。
+
+受控子进程回归测试可用 `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/perf -v` 重跑。BENCH-01 与 BENCH-02 的测量边界和结果见本文，未决项见[任务追踪](源码对照迁移任务追踪.md)。
 
 ## 历史同机参考
 

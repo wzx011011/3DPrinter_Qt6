@@ -2,6 +2,7 @@
 #include "core/viewmodels/editor/EditorDomainViewModels.h"
 #include "core/services/project/CutContourSelection.h" // 5.2 B6: dtor complete type
 #include "core/services/TextureDisplacementService.h"  // B5-A: dtor complete type
+#include "core/model/PartPlateList.h"
 using namespace OWzx::EditorInternal;
 
 
@@ -39,43 +40,25 @@ void EditorViewModel::invalidateSliceResultsForPlate(int plateIndex)
     m_previewReusedPreviousGcode = false;
   }
 
-  const bool hadKnownResult = m_slicedPlateIndices.remove(plateIndex)
-      || (sliceService_ && sliceService_->hasPlateResult(plateIndex))
-      || m_sliceResultPlateIndex == plateIndex;
-  if (hadKnownResult)
+  if (isPlateSliced(plateIndex))
     m_stalePlateIndices.insert(plateIndex);
-
   if (sliceService_)
     sliceService_->removePlateResult(plateIndex);
+}
 
-  if (m_sliceResultPlateIndex == plateIndex)
-  {
-    m_sliceResultPlateIndex = -1;
-  }
+void EditorViewModel::markPublishedSlicesStale()
+{
+  m_previewReusedPreviousGcode = false;
+  m_failedPlateIndices.clear();
+  const int count = projectService_ ? projectService_->plateCount() : 0;
+  for (int plate = 0; plate < count; ++plate)
+    if (isPlateSliced(plate))
+      m_stalePlateIndices.insert(plate);
 }
 
 void EditorViewModel::invalidateAllSliceResults()
 {
-  // Phase 239 (ENGN-02): the reuse flag belongs to the invalidation set --
-  // every path that marks results stale must also clear it.
-  m_previewReusedPreviousGcode = false;
-
-  QSet<int> knownPlates = m_slicedPlateIndices;
-  if (sliceService_ && sliceService_->resultPlateIndex() >= 0)
-    knownPlates.insert(sliceService_->resultPlateIndex());
-  if (m_sliceResultPlateIndex >= 0)
-    knownPlates.insert(m_sliceResultPlateIndex);
-
-  for (int plateIndex : knownPlates)
-  {
-    if (plateIndex >= 0)
-      m_stalePlateIndices.insert(plateIndex);
-  }
-
-  m_slicedPlateIndices.clear();
-  // MP9-followup: a full invalidation is a fresh slate for the rail badges.
-  m_failedPlateIndices.clear();
-  m_sliceResultPlateIndex = -1;
+  markPublishedSlicesStale();
   if (sliceService_)
     sliceService_->clearResults();
 }
@@ -87,23 +70,22 @@ void EditorViewModel::invalidateSliceResultsForConfigChange(int targetPlateIndex
     invalidateSliceResultsForPlate(targetPlateIndex);
     return;
   }
-
-  m_previewReusedPreviousGcode = false;
-  QSet<int> knownPlates = m_slicedPlateIndices;
-  if (sliceService_ && sliceService_->resultPlateIndex() >= 0)
-    knownPlates.insert(sliceService_->resultPlateIndex());
-  if (m_sliceResultPlateIndex >= 0)
-    knownPlates.insert(m_sliceResultPlateIndex);
-  for (int plateIndex : knownPlates)
-  {
-    if (plateIndex >= 0)
-      m_stalePlateIndices.insert(plateIndex);
-  }
-  m_slicedPlateIndices.clear();
-  m_failedPlateIndices.clear();
-  m_sliceResultPlateIndex = -1;
+  markPublishedSlicesStale();
   if (sliceService_)
     sliceService_->invalidateResultsPreservePrints(-1);
+}
+
+void EditorViewModel::handOffCurrentSlice()
+{
+  // The active plate may have been edited while a different plate finished.
+  if (canExportGCode())
+    emit printSliceReady(sliceService_->outputPath());
+  if (m_pendingPreviewAfterSlice)
+  {
+    m_pendingPreviewAfterSlice = false;
+    if (canPreview())
+      emit previewRequested();
+  }
 }
 
 QVariantMap EditorViewModel::arrangeWipeTowerContext() const
@@ -553,9 +535,7 @@ bool EditorViewModel::hasValidSliceResultForPlate(int plateIndex) const
 {
   if (!sliceService_ || !projectService_ || plateIndex < 0 || sliceService_->slicing())
     return false;
-  return m_slicedPlateIndices.contains(plateIndex)
-      && sliceService_->hasPlateResult(plateIndex)
-      && !m_stalePlateIndices.contains(plateIndex);
+  return sliceService_->hasPlateResult(plateIndex);
 }
 
 int EditorViewModel::mapFilteredToSourceIndex(int filteredIndex) const
@@ -605,9 +585,10 @@ ExtruderPrintSnapshot captureExtruderPrintSnapshot(const QHash<QString, QVariant
 {
   ExtruderPrintSnapshot snap;
   {
-    const QList<float> coords = owzx::flatPointCoords(merged.value(QStringLiteral("printable_area")));
-    for (int i = 0; i + 1 < coords.size(); i += 2)
-      snap.bedShape.emplace_back(double(coords[i]), double(coords[i + 1]));
+    const auto polygon = owzx::printableAreaPointsMm(merged);
+    snap.bedShape.reserve(polygon.size());
+    for (const auto &point : polygon)
+      snap.bedShape.emplace_back(point.x(), point.y());
   }
   snap.printableHeight = merged.value(QStringLiteral("printable_height")).toDouble();
   const QVariantList groups = merged.value(QStringLiteral("extruder_printable_area")).toList();
@@ -663,12 +644,31 @@ bool EditorViewModel::syncExtruderPrintSnapshot()
           || (std::isnan(snap.printableHeight) && std::isnan(m_syncedPrintableHeight)));
   if (same)
     return false;
+  // A wizard can replace a printer under the same name. Synchronize the
+  // viewport from the changed polygon, without persisting transient preset
+  // dimensions as user overrides or invalidating a slice for each axis.
+  projectService_->setExtruderPrintVolumes(snap.areas, snap.heights, snap.bedShape,
+                                            snap.printableHeight);
+  if (snap.bedShape != m_syncedPrintableArea && !snap.bedShape.empty()) {
+    Slic3r::Vec2d minimum = snap.bedShape.front(), maximum = minimum;
+    for (const auto &point : snap.bedShape) {
+      minimum = minimum.cwiseMin(point);
+      maximum = maximum.cwiseMax(point);
+    }
+    m_bedOriginX = float(minimum.x());
+    m_bedOriginY = float(minimum.y());
+    m_bedWidth = float(maximum.x() - minimum.x());
+    m_bedDepth = float(maximum.y() - minimum.y());
+    const auto shape = projectService_->plateListConst()->buildVolume().type();
+    m_bedShapeType = shape == Slic3r::BuildVolume_Type::Circle ? 1
+                   : shape == Slic3r::BuildVolume_Type::Rectangle ? 0 : 2;
+    if (m_bedShapeType == 1)
+      m_bedDiameter = m_bedWidth;
+  }
   m_syncedExtruderAreas = snap.areas;
   m_syncedExtruderHeights = snap.heights;
   m_syncedPrintableArea = snap.bedShape;
   m_syncedPrintableHeight = snap.printableHeight;
-  projectService_->setExtruderPrintVolumes(snap.areas, snap.heights, snap.bedShape,
-                                            snap.printableHeight);
   {
     const QVariantList fm = configViewModel_->mergedConfigValues()
                                 .value(QStringLiteral("filament_map")).toList();
@@ -751,30 +751,6 @@ void EditorViewModel::syncBedFromPrinterPreset()
     return;
   }
   m_bedSyncedPreset = preset;
-
-  // printable_area: polygon of "XxY" points. Use the bounding box as the
-  // viewport bed rect (upstream BedShape::Type::RECT / bounding_box()).
-  {
-    const QList<float> coords = owzx::flatPointCoords(configViewModel_->mergedConfigValues()
-        .value(QStringLiteral("printable_area")));
-    if (coords.size() >= 8 && (coords.size() % 2) == 0) {
-      float minX = std::numeric_limits<float>::max();
-      float minY = std::numeric_limits<float>::max();
-      float maxX = std::numeric_limits<float>::lowest();
-      float maxY = std::numeric_limits<float>::lowest();
-      for (int i = 0; i + 1 < coords.size(); i += 2) {
-        minX = std::min(minX, coords[i]); maxX = std::max(maxX, coords[i]);
-        minY = std::min(minY, coords[i + 1]); maxY = std::max(maxY, coords[i + 1]);
-      }
-      if (maxX > minX && maxY > minY) {
-        setBedOriginX(minX);
-        setBedOriginY(minY);
-        setBedWidth(maxX - minX);
-        setBedDepth(maxY - minY);
-        setBedShapeType(0);
-      }
-    }
-  }
 
   // v5.16 (EXCLAREA): bed_exclude_area polygons (upstream coPoints,
   // Plater.cpp:8169 -> PartPlate::set_shapes). Same "XxY" point
@@ -1399,7 +1375,6 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
           {
     if (sliceService_->slicing())
     {
-      m_sliceResultPlateIndex = -1;
       m_sequentialClearanceOutline.clear();
       m_sequentialClearanceFill.clear();
       m_sequentialHeightFill.clear();
@@ -1409,10 +1384,18 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
       m_validationClearanceOutline.clear();
       m_validationClearanceFill.clear();
       m_validationClearanceHeightFill.clear();
+      statusText_ = QStringLiteral("切片中...");
       emit sequentialClearanceChanged();
     }
-        statusText_ = sliceService_->slicing() ? QStringLiteral("切片中...") : QStringLiteral("切片完成");
-        emit stateChanged(); });
+    else if (sliceService_->sliceState() == SliceService::State::Idle)
+    {
+      // A project reset drains outstanding work without a success or failure.
+      m_slicingAll = false;
+      m_pendingPreviewAfterSlice = false;
+      m_previewReusedPreviousGcode = false;
+      statusText_.clear();
+    }
+    emit stateChanged(); });
 
   connect(sliceService_, &SliceService::progressChanged, this, [this]()
           {
@@ -1427,28 +1410,22 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
         emit sliceProgressChanged(); });
   connect(sliceService_, &SliceService::sliceFailed, this, [this](const QString &message)
           {
-      m_sliceResultPlateIndex = -1;
-      m_sliceAllQueue.clear();
+      // Parallel failures have their own plate-specific signal. Cancellation
+      // and edits that invalidate an in-flight job are not engine failures.
+      const bool markFailed = !m_slicingAll
+          && sliceService_->sliceState() == SliceService::State::Error
+          && m_activeSlicePlateIndex >= 0
+          && !m_failedPlateIndices.contains(m_activeSlicePlateIndex);
       m_slicingAll = false;
-      m_parallelSliceAllActive = false;
-      // FB-R7-09: deterministic failure signal for the print dialog's
-      // on-demand slice (replaces the stateChanged polling that raced).
-      emit sliceFailed(message);
-      // Phase 239 (ENGN-01): a failed auto-reslice/reuse must not strand the
-      // pending preview switch (upstream stays on the plater with the error
-      // notification visible).
       m_pendingPreviewAfterSlice = false;
       m_previewReusedPreviousGcode = false;
-      // MP9-followup: latch the persistent failure badge onto the plate the
-      // failed slice belonged to (upstream SLICE_FAILED clears only on a
-      // successful re-slice).
-      if (m_activeSlicePlateIndex >= 0
-          && !m_failedPlateIndices.contains(m_activeSlicePlateIndex)) {
+      statusText_ = message;
+      if (markFailed) {
         m_failedPlateIndices.insert(m_activeSlicePlateIndex);
         emit plateChanged();
       }
-        statusText_ = message;
-        emit stateChanged(); });
+      emit stateChanged();
+      emit sliceFailed(message); });
   // MP9 (dev plan 多盘 2026-10-20): the Select Plate rail's per-plate
   // badges (slicing spinner / sliced check) ride the plate cluster
   // carrier -- slice start/stop changes the current plate's badge state.
@@ -1459,61 +1436,21 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
             // rail's percentage does not linger at the old run's value.
             emit sliceProgressChanged();
           });
-  // U14: the duration label stays in SliceService's per-plate record (the
-  // worker fills estimatedTimeLabel_ before this signal); the VM no longer
-  // keeps its own copy. sliceEstimatedTime() reads the active record.
   connect(sliceService_, &SliceService::sliceFinished, this, [this](const QString &)
           {
-      m_sliceResultPlateIndex = sliceService_ ? sliceService_->resultPlateIndex() : -1;
-    // Track per-plate slice state
-    if (m_sliceResultPlateIndex >= 0) {
-      m_slicedPlateIndices.insert(m_sliceResultPlateIndex);
-      m_stalePlateIndices.remove(m_sliceResultPlateIndex);
-      // MP9-followup: success clears the plate's persistent failure badge.
-      if (m_failedPlateIndices.remove(m_sliceResultPlateIndex))
-        emit plateChanged();
-      // MP9: the rail's SLICED badge appears now.
+    const int plate = sliceService_->resultPlateIndex();
+    if (plate >= 0) {
+      m_stalePlateIndices.remove(plate);
+      m_failedPlateIndices.remove(plate);
       emit plateChanged();
     }
-    if (m_parallelSliceAllActive)
-    {
-      // Final completion/activation is driven by sliceAllCompleted once every
-      // concurrent plate has settled on the GUI thread.
-    }
-    else if (m_slicingAll && !m_sliceAllQueue.isEmpty())
-    {
-      statusText_ = QStringLiteral("切片完成，继续下一平板...");
-      emit stateChanged();
-      continueSliceAllQueue();
-    }
-    else if (m_slicingAll)
-    {
-      m_slicingAll = false;
-      statusText_ = QStringLiteral("全部平板切片完成");
-      emit stateChanged();
-    }
-    else
-    {
-      statusText_ = QStringLiteral("切片完成");
-      emit stateChanged();
-    }
-    // G-03: hand the fresh G-code to the print flow (PrintDialog continues
-    // into SelectMachineDialog without demanding a prior manual slice).
-    {
-      const QString gcodePath = sliceService_ ? sliceService_->outputPath() : QString{};
-      if (!gcodePath.isEmpty() && !m_parallelSliceAllActive)
-        emit printSliceReady(gcodePath);
-    }
-    // Phase 239 (ENGN-01/02): complete the pending page switch that
-    // switchToPreview() armed before kicking the reslice / previous-G-code
-    // reuse (upstream reload_print lands in preview once the background
-    // process completes). Emitted LAST so every result state above is
-    // already consistent when the page flips.
-    if (m_pendingPreviewAfterSlice && !m_parallelSliceAllActive)
-    {
-      m_pendingPreviewAfterSlice = false;
-      emit previewRequested();
-    } });
+    // Batch activation happens only once, after all jobs have settled.
+    if (m_slicingAll)
+      return;
+    statusText_ = QStringLiteral("切片完成");
+    emit stateChanged();
+    handOffCurrentSlice();
+  });
   connect(sliceService_, &SliceService::plateSliceFailed, this,
           [this](int failedPlateIndex, const QString &errorText)
           {
@@ -1529,7 +1466,6 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
   connect(sliceService_, &SliceService::sliceAllCompleted, this,
           [this](int succeededCount, int failedCount)
           {
-            m_parallelSliceAllActive = false;
             m_slicingAll = false;
             statusText_ = (failedCount == 0)
                 ? QStringLiteral("全部平板切片完成")
@@ -1537,15 +1473,7 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
                       .arg(succeededCount).arg(failedCount);
             emit stateChanged();
             emit plateChanged();
-            if (succeededCount > 0) {
-              const QString gcodePath = sliceService_ ? sliceService_->outputPath() : QString{};
-              if (!gcodePath.isEmpty())
-                emit printSliceReady(gcodePath);
-              if (m_pendingPreviewAfterSlice) {
-                m_pendingPreviewAfterSlice = false;
-                emit previewRequested();
-              }
-            }
+            handOffCurrentSlice();
           });
   // Phase 100 (WTREAD-01): deliver the captured-by-value wipe-tower geometry
   // (from Print::wipe_tower_data(), read in the SliceService worker) to the
@@ -1729,10 +1657,9 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
 }
 void EditorViewModel::syncProjectBedSize()
 {
-  // Circle / custom beds keep the previous plate footprint (the viewport is
-  // driven by bedDiameter / the imported outline; the fork has no polygon
-  // plate mesh -- registered delta, unchanged).
-  if (!projectService_ || m_bedShapeType != 0)
+  // Preset polygons supply the actual footprint, the integer bounds
+  // here only size the plate grid.
+  if (!projectService_ || (m_bedShapeType != 0 && m_syncedPrintableArea.empty()))
     return;
   projectService_->setBedSize(int(std::lround(m_bedWidth)),
                               int(std::lround(m_bedDepth)));
@@ -1798,6 +1725,10 @@ int EditorViewModel::modelCount() const { return projectService_ ? projectServic
 int EditorViewModel::plateCount() const { return projectService_ ? projectService_->plateCount() : 0; }
 int EditorViewModel::maxPlateCount() const { return OWzx::kMaxPlateCount; }
 int EditorViewModel::currentPlateIndex() const { return projectService_ ? projectService_->currentPlateIndex() : 0; }
+int EditorViewModel::currentPlatePrintIndex() const
+{
+  return projectService_ ? projectService_->platePrintIndex(currentPlateIndex()) : -1;
+}
 QVariantList EditorViewModel::activePlateObjectIndices() const
 {
   QVariantList indices;
@@ -1953,7 +1884,7 @@ QVariantList EditorViewModel::plateIconStates() const
 // The upstream ImGui rail drives itself from the per-plate slice state
 // machine (SliceState + thumbnail textures); the Qt side reads the same
 // facts from the plate cluster (PartPlate thumbnails via
-// plateThumbnailBase64, m_slicedPlateIndices via isPlateSliced, the busy
+// plateThumbnailBase64, published results via isPlateSliced, the busy
 // slice from SliceService::slicing on the current plate).
 QVariantList EditorViewModel::plateRailModel() const
 {

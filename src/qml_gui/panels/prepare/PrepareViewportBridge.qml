@@ -95,6 +95,10 @@ Item {
                                 coordinatesType: root.editorVm ? root.editorVm.coordinatesType : 0
                                 navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
                                 navigatorBottomOffset: root.viewportBottomInset
+                                cameraOrbitMultiplier: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.cameraOrbitMultiplier : 1.0
+                                leftMouseDragAction: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.leftMouseDragAction : 2
+                                middleMouseDragAction: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.middleMouseDragAction : 1
+                                rightMouseDragAction: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.rightMouseDragAction : 1
                                 cameraNavStyle: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.cameraNavStyle : 0
                                 brushRadius: root.editorVm ? root.brushRadiusFn() : 2
                                 brushCursorType: root.editorVm ? root.brushCursorTypeFn() : 1

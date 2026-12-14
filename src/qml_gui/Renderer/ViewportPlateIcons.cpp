@@ -28,20 +28,6 @@
 #include <cstring>
 #include <limits>
 
-namespace {
-struct GcvPackedSegment
-{
-  float x1, y1, z1, x2, y2, z2;
-  float r, g, b;
-  float feedrate, fan_speed, temperature, width, height, layer_time, acceleration;
-  float jerk, pressure_advance, actual_speed, actual_flow;
-  int extruder_id, layer, move;
-  int role;
-};
-static_assert(sizeof(GcvPackedSegment) == 96,
-              "GcvPackedSegment must be 96 bytes (20 floats + 4 ints)");
-} // namespace
-
 void RhiViewport::setNavigatorEnabled(bool enabled)
 {
   if (m_navigatorEnabled == enabled)
@@ -663,12 +649,8 @@ bool RhiViewport::plateIconAt(const QPointF &position, int &plateIndex,
   return false;
 }
 
-  // MP4 (dev plan 多盘 2026-10-20): ground hit against a plate's bed rect
-  // (upstream LeftUp on a plate body = select_plate action 0), mirroring
-  // rebuildBedGeometry's rect: scene far edge + the grid offset's direct
-  // additive. Circle beds use the bounding rect -- the icon column lives
-  // inside it either way.
-  bool RhiViewport::plateBodyAt(const QPointF &position, int &plateIndex) const
+// Plate icons take priority. Otherwise hit the actual printable footprint.
+bool RhiViewport::plateBodyAt(const QPointF &position, int &plateIndex) const
 {
   plateIndex = -1;
   if (m_canvasType != CanvasView3D || !m_showBed || m_plateCount <= 0)
@@ -679,16 +661,13 @@ bool RhiViewport::plateIconAt(const QPointF &position, int &plateIndex,
                                             QSizeF(width(), height()),
                                             position, &hit))
     return false;
-  const float zFar = -(m_bedOriginY + m_bedDepth);
   for (int p = 0; p < m_plateCount; ++p) {
-    float offX = 0.0f;
-    float offY = 0.0f;
-    PrepareSceneData::plateGridOffset(p, m_plateCount, m_bedWidth, m_bedDepth,
-                                      offX, offY);
-    const float x0 = m_bedOriginX + offX;
-    const float z0 = zFar + offY;
-    if (hit.x() >= x0 && hit.x() <= x0 + m_bedWidth
-        && hit.z() >= z0 && hit.z() <= z0 + m_bedDepth) {
+    const auto center = plateCenter(p);
+    const float dx = hit.x() - center.x();
+    const float dz = hit.z() - center.z();
+    if (m_bedShapeType == 1
+            ? dx * dx + dz * dz <= m_bedDiameter * m_bedDiameter * 0.25f
+            : std::abs(dx) <= m_bedWidth * 0.5f && std::abs(dz) <= m_bedDepth * 0.5f) {
       plateIndex = p;
       return true;
     }
@@ -733,66 +712,38 @@ QMatrix4x4 RhiViewport::cameraMvp(float aspect) const
   return m_camera.projMatrix(aspect) * m_camera.viewMatrix();
 }
 
-void RhiViewport::fitPreviewCameraToData()
+namespace {
+QVector4D previewFitHint(const OWzx::PreviewPayloadSnapshot &snapshot)
 {
-  if (m_canvasType != CanvasPreview)
-    return;
-
-  const auto previewSnap = currentPreviewSnapshot();
-  if (previewSnap && previewSnap->package && previewSnap->package->hasSceneBounds) {
-    const auto &pkg = *previewSnap->package;
-    const float cx = (pkg.sceneMinX + pkg.sceneMaxX) * 0.5f;
-    const float cy = (pkg.sceneMinY + pkg.sceneMaxY) * 0.5f;
-    const float cz = (pkg.sceneMinZ + pkg.sceneMaxZ) * 0.5f;
-    const float rx = (pkg.sceneMaxX - pkg.sceneMinX) * 0.5f;
-    const float ry = (pkg.sceneMaxY - pkg.sceneMinY) * 0.5f;
-    const float rz = (pkg.sceneMaxZ - pkg.sceneMinZ) * 0.5f;
-    const float radius = std::max(10.0f, std::sqrt(rx * rx + ry * ry + rz * rz));
-    const QVector4D fitHint(cx, cy, cz, radius);
-
-    const bool sameFit = m_previewCameraFitted
-        && std::fabs(m_previewFitHint.x() - fitHint.x()) <= 0.001f
-        && std::fabs(m_previewFitHint.y() - fitHint.y()) <= 0.001f
-        && std::fabs(m_previewFitHint.z() - fitHint.z()) <= 0.001f
-        && std::fabs(m_previewFitHint.w() - fitHint.w()) <= 0.001f;
-    if (sameFit)
-      return;
-
-    m_previewFitHint = fitHint;
-    m_previewCameraFitted = true;
-    m_camera.fitView(cx, cy, cz, radius);
-    m_cameraDirty = true;
-    return;
+  const auto makeHint = [](float minX, float minY, float minZ,
+                           float maxX, float maxY, float maxZ) {
+    const QVector3D lo(minX, minY, minZ);
+    const QVector3D hi(maxX, maxY, maxZ);
+    const auto center = (lo + hi) * 0.5f;
+    const float radius = (hi - lo).length() * 0.5f;
+    if (!(minX <= maxX && minY <= maxY && minZ <= maxZ) || !std::isfinite(radius)
+        || !std::isfinite(center.x()) || !std::isfinite(center.y()) || !std::isfinite(center.z()))
+      return QVector4D{};
+    return QVector4D(center, std::max(10.f, radius));
+  };
+  if (snapshot.package && snapshot.package->hasSceneBounds) {
+    const auto &pkg = *snapshot.package;
+    return makeHint(pkg.sceneMinX, pkg.sceneMinY, pkg.sceneMinZ,
+                    pkg.sceneMaxX, pkg.sceneMaxY, pkg.sceneMaxZ);
   }
 
-  const QByteArray previewBytes = previewSnap ? previewSnap->packedGcv1Data : QByteArray{};
-  if (previewBytes.size() < 8) {
-    m_previewCameraFitted = false;
-    m_previewFitHint = {};
-    return;
-  }
-  if (std::memcmp(previewBytes.constData(), "GCV1", 4) != 0)
-    return;
+  const QByteArray &bytes = snapshot.packedGcv1Data;
+  if (bytes.size() < 8 || std::memcmp(bytes.constData(), "GCV1", 4) != 0)
+    return {};
+  int count;
+  std::memcpy(&count, bytes.constData() + 4, 4);
+  if (count <= 0 || count > (bytes.size() - 8) / qsizetype(sizeof(OWzx::PreviewPackedSegment)))
+    return {};
 
-  int count = 0;
-  std::memcpy(&count, previewBytes.constData() + 4, 4);
-  if (count <= 0)
-    return;
-
-  const qsizetype payloadSize = qsizetype(count) * sizeof(GcvPackedSegment);
-  if (previewBytes.size() < 8 + payloadSize)
-    return;
-
-  const auto *seg = reinterpret_cast<const GcvPackedSegment *>(previewBytes.constData() + 8);
-  bool hasPoint = false;
   float minX = std::numeric_limits<float>::max();
-  float minY = std::numeric_limits<float>::max();
-  float minZ = std::numeric_limits<float>::max();
-  float maxX = std::numeric_limits<float>::lowest();
-  float maxY = std::numeric_limits<float>::lowest();
-  float maxZ = std::numeric_limits<float>::lowest();
-
-  const auto includePoint = [&](float x, float y, float z) {
+  float minY = minX, minZ = minX;
+  float maxX = -minX, maxY = -minX, maxZ = -minX;
+  const auto include = [&](float x, float y, float z) {
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
       return;
     minX = std::min(minX, x);
@@ -801,40 +752,45 @@ void RhiViewport::fitPreviewCameraToData()
     maxX = std::max(maxX, x);
     maxY = std::max(maxY, y);
     maxZ = std::max(maxZ, z);
-    hasPoint = true;
   };
-
   for (int i = 0; i < count; ++i) {
-    // Stored segments carry slic3r (x, y=depth, z=up); scene maps
-    // (x, z, -y) -- AXES-ROT rotation mapping.
-    includePoint(seg[i].x1, seg[i].z1, -seg[i].y1);
-    includePoint(seg[i].x2, seg[i].z2, -seg[i].y2);
+    OWzx::PreviewPackedSegment segment;
+    std::memcpy(&segment, bytes.constData() + 8 + i * sizeof(segment), sizeof(segment));
+    include(segment.x1, segment.z1, -segment.y1);
+    include(segment.x2, segment.z2, -segment.y2);
   }
+  return makeHint(minX, minY, minZ, maxX, maxY, maxZ);
+}
+} // namespace
 
-  if (!hasPoint)
+void RhiViewport::fitPreviewCameraToData()
+{
+  if (m_canvasType != CanvasPreview)
     return;
 
-  const float cx = (minX + maxX) * 0.5f;
-  const float cy = (minY + maxY) * 0.5f;
-  const float cz = (minZ + maxZ) * 0.5f;
-  const float rx = (maxX - minX) * 0.5f;
-  const float ry = (maxY - minY) * 0.5f;
-  const float rz = (maxZ - minZ) * 0.5f;
-  const float radius = std::max(10.0f, std::sqrt(rx * rx + ry * ry + rz * rz));
-  const QVector4D fitHint(cx, cy, cz, radius);
-
-  const bool sameFit = m_previewCameraFitted
-      && std::fabs(m_previewFitHint.x() - fitHint.x()) <= 0.001f
-      && std::fabs(m_previewFitHint.y() - fitHint.y()) <= 0.001f
-      && std::fabs(m_previewFitHint.z() - fitHint.z()) <= 0.001f
-      && std::fabs(m_previewFitHint.w() - fitHint.w()) <= 0.001f;
-  if (sameFit)
+  const auto snap = currentPreviewSnapshot();
+  const auto revision = snap ? snap->geometryRevision : 0;
+  const bool plateChanged = m_previewFitPlateIndex != m_currentPlateIndex
+                            || m_previewFitPrintIndex != m_currentPlatePrintIndex;
+  if (!plateChanged && m_previewFitGeometryRevision == revision)
     return;
 
-  m_previewFitHint = fitHint;
-  m_previewCameraFitted = true;
-  m_camera.fitView(cx, cy, cz, radius);
-  m_cameraDirty = true;
+  const QVector4D hint = snap ? previewFitHint(*snap) : QVector4D{};
+  m_previewFitGeometryRevision = revision;
+  m_previewFitPlateIndex = m_currentPlateIndex;
+  m_previewFitPrintIndex = m_currentPlatePrintIndex;
+  if (!plateChanged && (hint - m_previewFitHint).lengthSquared() <= 1.e-6f)
+    return;
+
+  m_previewFitHint = hint;
+  if (hint.w() > 0.f) {
+    m_camera.fitView(hint.x(), hint.y(), hint.z(), hint.w());
+    m_cameraDirty = true;
+  } else {
+    // An unsliced plate, a pending result or invalid geometry must never
+    // inherit the previous plate's cached bounds.
+    fitPlate(m_currentPlateIndex);
+  }
 }
 
 void RhiViewport::updatePickingMetadata()

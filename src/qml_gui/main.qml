@@ -29,6 +29,16 @@ ApplicationWindow {
     readonly property int resizeMargin: 6
     // AI 助手聊天侧栏开关（OWzx-only，docs/ai-control.md）
     property bool aiChatOpen: false
+    readonly property bool aiEntryEnabled: !!(Backend && Backend.aiControlActive)
+    onAiEntryEnabledChanged: {
+        if (!aiEntryEnabled)
+            aiChatOpen = false
+    }
+    function closeAiChat() {
+        aiChatOpen = false
+        if (aiEntryEnabled)
+            bblTopbar.focusAiToggle()
+    }
     // STARTUP-DEFER (2026-10-19): Plater (Prepare+Preview+Assemble, ~2.7s of
     // the measured engine->load) builds only after the first paint (timer
     // below) — or immediately when the user actually enters the prepare/
@@ -79,7 +89,7 @@ ApplicationWindow {
     property bool guardSaveInFlight: false
     property bool guardSaveAsPending: false
     property bool guardProjectSavedThisRound: false
-    property int guardRememberedAtOpen: 0
+    property int pendingProjectChoice: 0
     // Tab-switch latency probe token. Set to the token returned by
     // Backend.beginLatency(...) when BBLTopbar starts a tab switch, then
     // consumed by the onCurrentPageChanged handler to close the measurement.
@@ -106,6 +116,10 @@ ApplicationWindow {
         root.pendingOpenPath = ""
         root.guardSaveInFlight = false
         root.guardSaveAsPending = false
+        if (root.pendingProjectChoice && (action !== "new" || !Backend.presetsModified())) {
+            Backend.setDirtyProjectChoice(root.pendingProjectChoice)
+            root.pendingProjectChoice = 0
+        }
         if (action === "quit" || action === "open")
             root.guardProjectSavedThisRound = false
         // action "new" keeps the flag until the preset stage resolves
@@ -123,21 +137,8 @@ ApplicationWindow {
             Backend.openExternalGcode(path)
         } else if (action === "new") {
             if (Backend.presetsModified()) {
-                var pc = Backend.presetGuardChoice()
-                if (pc === 1) {
-                    Backend.applyNewProjectPresetChoice("keep")
-                    root.guardProjectSavedThisRound = false
-                    Backend.topbarNewProject()
-                } else if (pc === 2) {
-                    var rr = Backend.applyNewProjectPresetChoice("discard")
-                    if (rr !== "failed") {
-                        root.guardProjectSavedThisRound = false
-                        Backend.topbarNewProject()
-                    }
-                } else {
-                    root.pendingGuardAction = "newpreset"
-                    presetGuardDialog.open()
-                }
+                root.pendingGuardAction = "newpreset"
+                presetGuard.begin(!root.guardProjectSavedThisRound)
             } else {
                 root.guardProjectSavedThisRound = false
                 Backend.topbarNewProject()
@@ -153,15 +154,15 @@ ApplicationWindow {
         root.guardSaveInFlight = false
         root.guardSaveAsPending = false
         root.guardProjectSavedThisRound = false
+        root.pendingProjectChoice = 0
         newProjectDialog.close()
-        presetGuardDialog.close()
-        presetSaveAsDialog.close()
+        presetGuard.abort()
     }
     function startGuardSave() {
         if (root.guardSaveInFlight)
             return
-        if (rememberDiscardCheck.checked)
-            Backend.setDirtyProjectChoice(1)
+        if (newProjectDialog.visible && rememberDiscardCheck.checked)
+            root.pendingProjectChoice = 1
         root.guardSaveInFlight = true
         if (Backend.projectViewModel && Backend.projectViewModel.currentProjectPath !== "") {
             if (!Backend.topbarSaveProject())
@@ -177,13 +178,8 @@ ApplicationWindow {
             return
         root.guardSaveInFlight = false
         root.guardSaveAsPending = false
-        if (success) {
+        if (success && !root.guardIsDirty()) {
             root.guardProjectSavedThisRound = true
-            newProjectDialog.close()
-            root.proceedGuardAction()
-        } else if (root.guardRememberedAtOpen === 1) {
-            // Upstream: a remembered "yes" whose save is cancelled proceeds
-            // as discard (Plater::close_with_confirm); a fresh choice aborts.
             newProjectDialog.close()
             root.proceedGuardAction()
         } else {
@@ -221,7 +217,7 @@ ApplicationWindow {
     }
 
     function handleGuard(action, path) {
-        if (root.guardSaveInFlight || newProjectDialog.visible || presetGuardDialog.visible || presetSaveAsDialog.visible)
+        if (root.guardSaveInFlight || newProjectDialog.visible || presetGuard.active)
             return
         // Pin close_with_confirm: an empty project (no model dirt, no
         // objects) short-circuits the project stage straight to the preset
@@ -242,12 +238,11 @@ ApplicationWindow {
         } else if (decision === "save") {
             root.pendingGuardAction = action
             root.pendingOpenPath = path || ""
-            root.guardRememberedAtOpen = 1
             root.startGuardSave()
         } else {
             root.pendingGuardAction = action
             root.pendingOpenPath = path || ""
-            root.guardRememberedAtOpen = Backend.dirtyProjectChoice()
+            rememberDiscardCheck.checked = false
             newProjectDialog.open()
         }
     }
@@ -290,219 +285,11 @@ ApplicationWindow {
         root.handleGuard("open", path)
     }
 
-    CxDialog {
-        id: presetGuardDialog
-        objectName: "presetGuardDialog"
-        dialogTitle: qsTr("新建项目")
-        width: 420
-        height: 220
-        padding: Theme.spacingXL
-        function discardPresets() {
-            if (rememberPresetCheck.checked) Backend.setPresetGuardChoice(2)
-            var r = Backend.applyNewProjectPresetChoice("discard")
-            if (r !== "failed") { presetGuardDialog.close(); root.pendingGuardAction = "newpreset"; root.proceedGuardAction() }
-        }
-        function keepPresets() {
-            if (rememberPresetCheck.checked) Backend.setPresetGuardChoice(1)
-            Backend.applyNewProjectPresetChoice("keep")
-            presetGuardDialog.close()
-            root.pendingGuardAction = "newpreset"
-            root.proceedGuardAction()
-        }
-        function savePresets() {
-            presetGuardDialog.close()
-            presetSaveAsDialog.resetSelection()
-            presetSaveAsDialog.open()
-        }
-        function reject() {
-            presetGuardDialog.close()
-            root.abortGuard()
-        }
-        Column {
-            anchors.fill: parent
-            spacing: Theme.spacingLG
-            Text {
-                text: qsTr("部分预设已修改。\n可以保留修改用于新项目、放弃，或保存为新预设。")
-                color: Theme.textPrimary
-                font.pixelSize: Theme.fontSize13
-                wrapMode: Text.Wrap
-                width: parent.width
-            }
-            CxCheckBox {
-                id: rememberPresetCheck
-                objectName: "rememberPresetCheck"
-                text: qsTr("记住我的选择（不再提醒）")
-            }
-            Row {
-                anchors.right: parent.right
-                spacing: Theme.spacingMD
-                CxButton { width: 80; text: qsTr("取消"); onClicked: presetGuardDialog.reject() }
-                CxButton { width: 80; text: qsTr("放弃"); onClicked: presetGuardDialog.discardPresets() }
-                CxButton { width: 80; text: qsTr("保存"); enabled: !root.guardProjectSavedThisRound; opacity: root.guardProjectSavedThisRound ? 0.35 : 1.0; onClicked: presetGuardDialog.savePresets() }
-                CxButton { width: 80; text: qsTr("保留"); cxStyle: CxButton.Style.Primary; onClicked: presetGuardDialog.keepPresets() }
-            }
-        }
-    }
-
-    CxDialog {
-        id: presetSaveAsDialog
-        objectName: "presetSaveAsDialog"
-        dialogTitle: qsTr("另存为新预设")
-        width: 420
-        height: 260
-        padding: Theme.spacingXL
-        property string saveError: ""
-        property var checkedKeysByTier: ({})
-        property var dirtyKeysByTier: ({})
-        function resetSelection() {
-            var all = {}
-            var tiers = ["print", "filament", "printer"]
-            for (var ti = 0; ti < tiers.length; ++ti) {
-                var tier = tiers[ti]
-                var keys = []
-                if (Backend.configViewModel && Backend.modifiedPresetTiers().indexOf(tier) >= 0) {
-                    var n = Backend.configViewModel.tierModifiedCount(tier)
-                    for (var i = 0; i < n; ++i) keys.push(Backend.configViewModel.tierModifiedKey(tier, i))
-                }
-                all[tier] = keys
-            }
-            presetSaveAsDialog.checkedKeysByTier = all
-            presetSaveAsDialog.dirtyKeysByTier = all
-            presetSaveAsDialog.saveError = ""
-            printNameField.text = ""
-            filamentNameField.text = ""
-            printerNameField.text = ""
-        }
-        function submitSaveAs() {
-            var names = {}
-            if (printNameField.text.trim() !== "") names["print"] = printNameField.text.trim()
-            if (filamentNameField.text.trim() !== "") names["filament"] = filamentNameField.text.trim()
-            if (printerNameField.text.trim() !== "") names["printer"] = printerNameField.text.trim()
-            var r = Backend.applyNewProjectPresetSaveAsSelected(names, presetSaveAsDialog.checkedKeysByTier)
-            if (r === "save") {
-                presetSaveAsDialog.saveError = ""
-                presetSaveAsDialog.close()
-                presetGuardDialog.close()
-                root.pendingGuardAction = "newpreset"
-                root.proceedGuardAction()
-            } else {
-                presetSaveAsDialog.saveError = qsTr("保存失败：名称非法、已存在或缺少必填项，原工程未清除。")
-            }
-        }
-        Column {
-            anchors.fill: parent
-            spacing: Theme.spacingMD
-            Text { text: qsTr("为每个已修改的预设层输入新名称（不会覆盖已有预设）："); color: Theme.textPrimary; font.pixelSize: Theme.fontSize13; wrapMode: Text.Wrap; width: parent.width }
-            Row {
-                visible: (presetSaveAsDialog.dirtyKeysByTier["print"] || []).length > 0
-                spacing: Theme.spacingMD
-                Text { text: qsTr("打印配置文件"); width: 110; color: Theme.textPrimary }
-                TextField { id: printNameField; objectName: "presetSaveAsPrintName"; width: 220; placeholderText: qsTr("新名称") }
-            }
-            Column {
-                visible: (presetSaveAsDialog.dirtyKeysByTier["print"] || []).length > 0
-                Repeater {
-                    model: presetSaveAsDialog.dirtyKeysByTier["print"] || []
-                    Row {
-                        id: rowPrint
-                        required property var modelData
-                        spacing: Theme.spacingMD
-                        CxCheckBox {
-                            objectName: "presetSaveAsKeyCheck-print-" + rowPrint.modelData
-                            checked: true
-                            text: rowPrint.modelData
-                            onCheckedChanged: {
-                                var keys = (presetSaveAsDialog.checkedKeysByTier["print"] || []).slice()
-                                var k = rowPrint.modelData
-                                var at = keys.indexOf(k)
-                                if (checked && at < 0) keys.push(k)
-                                if (!checked && at >= 0) keys.splice(at, 1)
-                                var all = presetSaveAsDialog.checkedKeysByTier
-                                all["print"] = keys
-                                presetSaveAsDialog.checkedKeysByTier = all
-                            }
-                        }
-                    }
-                }
-            }
-            Row {
-                visible: (presetSaveAsDialog.dirtyKeysByTier["filament"] || []).length > 0
-                spacing: Theme.spacingMD
-                Text { text: qsTr("耗材配置文件"); width: 110; color: Theme.textPrimary }
-                TextField { id: filamentNameField; objectName: "presetSaveAsFilamentName"; width: 220; placeholderText: qsTr("新名称") }
-            }
-            Column {
-                visible: (presetSaveAsDialog.dirtyKeysByTier["filament"] || []).length > 0
-                Repeater {
-                    model: presetSaveAsDialog.dirtyKeysByTier["filament"] || []
-                    Row {
-                        id: rowFilament
-                        required property var modelData
-                        spacing: Theme.spacingMD
-                        CxCheckBox {
-                            objectName: "presetSaveAsKeyCheck-filament-" + rowFilament.modelData
-                            checked: true
-                            text: rowFilament.modelData
-                            onCheckedChanged: {
-                                var keys = (presetSaveAsDialog.checkedKeysByTier["filament"] || []).slice()
-                                var k = rowFilament.modelData
-                                var at = keys.indexOf(k)
-                                if (checked && at < 0) keys.push(k)
-                                if (!checked && at >= 0) keys.splice(at, 1)
-                                var all = presetSaveAsDialog.checkedKeysByTier
-                                all["filament"] = keys
-                                presetSaveAsDialog.checkedKeysByTier = all
-                            }
-                        }
-                    }
-                }
-            }
-            Row {
-                visible: (presetSaveAsDialog.dirtyKeysByTier["printer"] || []).length > 0
-                spacing: Theme.spacingMD
-                Text { text: qsTr("打印机配置文件"); width: 110; color: Theme.textPrimary }
-                TextField { id: printerNameField; objectName: "presetSaveAsPrinterName"; width: 220; placeholderText: qsTr("新名称") }
-            }
-            Column {
-                visible: (presetSaveAsDialog.dirtyKeysByTier["printer"] || []).length > 0
-                Repeater {
-                    model: presetSaveAsDialog.dirtyKeysByTier["printer"] || []
-                    Row {
-                        id: rowPrinter
-                        required property var modelData
-                        spacing: Theme.spacingMD
-                        CxCheckBox {
-                            objectName: "presetSaveAsKeyCheck-printer-" + rowPrinter.modelData
-                            checked: true
-                            text: rowPrinter.modelData
-                            onCheckedChanged: {
-                                var keys = (presetSaveAsDialog.checkedKeysByTier["printer"] || []).slice()
-                                var k = rowPrinter.modelData
-                                var at = keys.indexOf(k)
-                                if (checked && at < 0) keys.push(k)
-                                if (!checked && at >= 0) keys.splice(at, 1)
-                                var all = presetSaveAsDialog.checkedKeysByTier
-                                all["printer"] = keys
-                                presetSaveAsDialog.checkedKeysByTier = all
-                            }
-                        }
-                    }
-                }
-            }
-            Text {
-                visible: presetSaveAsDialog.saveError !== ""
-                text: presetSaveAsDialog.saveError
-                color: Theme.statusError
-                wrapMode: Text.Wrap
-                width: parent.width
-            }
-            Row {
-                anchors.right: parent.right
-                spacing: Theme.spacingMD
-                CxButton { width: 80; text: qsTr("取消"); onClicked: { presetSaveAsDialog.close(); presetGuardDialog.open() } }
-                CxButton { width: 80; text: qsTr("保存"); cxStyle: CxButton.Style.Primary; onClicked: presetSaveAsDialog.submitSaveAs() }
-            }
-        }
+    NewProjectPresetDialog {
+        id: presetGuard
+        configVm: Backend.configViewModel
+        onCancelled: root.abortGuard()
+        onResolved: root.proceedGuardAction()
     }
 
     // AU-grouping dialog (upstream RichMessageDialog ask_multi,
@@ -664,7 +451,8 @@ ApplicationWindow {
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("项目文件 (*.3mf *.cxprj)"), qsTr("项目元数据 (*.json)")]
         onAccepted: {
-            Backend.topbarSaveProjectAs(selectedFile.toString())
+            if (!Backend.topbarSaveProjectAs(selectedFile.toString()) && root.guardSaveAsPending)
+                root.abortGuard()
         }
         onRejected: {
             if (root.guardSaveAsPending)
@@ -677,27 +465,12 @@ ApplicationWindow {
         id: exportModelDialog
         deferredGate: root.dialogsReady
         sourceComponent: FileDialog {
+        objectName: "exportModelFileDialog"
         title: qsTr("导出模型")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("STL (*.stl)"), qsTr("3MF (*.3mf)"), qsTr("OBJ (*.obj)")]
         defaultSuffix: "stl"
-        onAccepted: {
-            // FB-R7-07 (P1): replace("file:///", "") stripped the LEADING
-            // SLASH, so the export ran against a relative path
-            // ("home/...") that its_write_stl_binary could not open --
-            // silently. The pick decodes through the single QML-side
-            // decoder Backend.urlToLocalPath (keeps the root slash,
-            // resolves CJK/spaces/% escapes).
-            var path = Backend.urlToLocalPath(selectedFile)
-            // FB-R7-07 follow-up: the QtQuick dialog can accept with a
-            // scheme-less breadcrumb path that lost the root slash
-            // ("home/..."); the exporter needs an absolute path.
-            if (path.length > 0 && path.charAt(0) !== "/")
-                path = "/" + path
-            var ext = path.split(".").pop().toLowerCase()
-            if (Backend.editorViewModel)
-                Backend.editorViewModel.exportModel(path, ext)
-        }
+        onAccepted: Backend.topbarExportModel(selectedFile.toString())
         }
     }
 
@@ -744,6 +517,7 @@ ApplicationWindow {
         id: exportProject3mfDialog
         deferredGate: root.dialogsReady
         sourceComponent: FileDialog {
+        objectName: "projectCopyFileDialog"
         title: qsTr("导出项目 3MF")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("项目文件 (*.3mf)")]
@@ -1017,8 +791,14 @@ ApplicationWindow {
         id: preferencesDialog
         objectName: "preferencesDialogHost"
         deferredGate: root.dialogsReady
+        property bool returnToAi: false
         sourceComponent: PreferencesDialog {
-        settingsVm: Backend.settingsViewModel
+            settingsVm: Backend.settingsViewModel
+            onClosed: {
+                if (preferencesDialog.returnToAi && aiChatPanelLoader.item)
+                    aiChatPanelLoader.item.focusAssistant()
+                preferencesDialog.returnToAi = false
+            }
         }
     }
 
@@ -1063,10 +843,11 @@ ApplicationWindow {
     // content-sized: no fixed height, the Column carries the implicit size.
     // AU-dirty: close_with_confirm dialog (upstream Plater.cpp:19211):
     // Save / Discard / Cancel + remember-my-choice (tri-state persisted).
-    // Save failure aborts the pending action (project kept); a pre-existing
-    // remembered "save" whose save is cancelled proceeds as discard.
+    // Cancelled or failed saves keep the open project even on replay.
     CxDialog {
         id: newProjectDialog
+        objectName: "projectGuardDialog"
+        onRejected: root.abortGuard()
         dialogTitle: root.pendingGuardAction === "quit" ? qsTr("退出")
                      : root.pendingGuardAction === "open" ? qsTr("打开项目")
                                                           : qsTr("新建项目")
@@ -1106,13 +887,14 @@ ApplicationWindow {
                     enabled: !root.guardSaveInFlight
                     onClicked: {
                         if (rememberDiscardCheck.checked)
-                            Backend.setDirtyProjectChoice(2)
+                            root.pendingProjectChoice = 2
                         newProjectDialog.close()
                         root.proceedGuardAction()
                     }
                 }
                 CxButton {
                     cxStyle: CxButton.Style.Primary
+                    objectName: "guardProjectSaveButton"
                     width: 80
                     text: qsTr("保存")
                     enabled: !root.guardSaveInFlight
@@ -1280,8 +1062,14 @@ ApplicationWindow {
         // Deselect all (upstream WXK_ESCAPE -> deselect_all,
         // GLCanvas3D.cpp:3234; KBShortcutsDialog.cpp:245)
         sequence: "Esc"
-        enabled: Backend.currentPage === Backend.tp3DEditor && Backend.editorViewModel
-        onActivated: Backend.editorViewModel.clearObjectSelection()
+        enabled: !root.popupHoldsFocus && (root.aiChatOpen
+                 || (Backend.currentPage === Backend.tp3DEditor && !!Backend.editorViewModel))
+        onActivated: {
+            if (root.aiChatOpen)
+                root.closeAiChat()
+            else
+                Backend.editorViewModel.clearObjectSelection()
+        }
     }
     Shortcut {
         // Delete all (upstream Ctrl+D "Delete all", GLCanvas3D.cpp:3210
@@ -1423,6 +1211,11 @@ ApplicationWindow {
     // every unconsumed key would also act while a sidebar control holds
     // focus, which upstream does not do.
     //
+    // Keep ordinary focus traversal on interactive controls. Canvas focus
+    // retains the Prepare/Preview and sidebar shortcuts.
+    readonly property bool navigationHoldsFocus: popupHoldsFocus || textEditHoldFocus
+        || activeFocusControl !== null || !!(activeFocusItem && activeFocusItem instanceof TreeView)
+
     // Tab / Shift+Tab stay window Shortcuts: focus navigation consumes Tab
     // before item Keys can see it, so a per-item binding is unreliable.
     Shortcut {
@@ -1431,7 +1224,7 @@ ApplicationWindow {
         sequence: "Tab"
         enabled: (Backend.currentPage === Backend.tp3DEditor
                   || Backend.currentPage === Backend.tpPreview)
-                 && !root.textEditHoldFocus
+                 && !root.navigationHoldsFocus
         onActivated: Backend.requestSelectTab(
             Backend.currentPage === Backend.tpPreview
                 ? Backend.tp3DEditor : Backend.tpPreview)
@@ -1441,7 +1234,7 @@ ApplicationWindow {
         sequence: "Shift+Tab"
         enabled: (Backend.currentPage === Backend.tp3DEditor
                   || Backend.currentPage === Backend.tpPreview)
-                 && !root.textEditHoldFocus
+                 && !root.navigationHoldsFocus
         onActivated: Backend.requestToggleSidebar()
     }
 
@@ -1858,6 +1651,7 @@ ApplicationWindow {
         // 走 Backend.aiViewModel（AiViewModel），此处纯呈现。
         Rectangle {
             id: aiChatEdgeTab
+            objectName: "aiChatEdgeTab"
             visible: Backend && Backend.aiControlActive && !root.aiChatOpen
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
@@ -1888,7 +1682,7 @@ ApplicationWindow {
         // WebEngine/Chromium or Python sidecar overhead).
         Loader {
             id: aiChatPanelLoader
-            active: root.aiChatOpen
+            active: root.aiEntryEnabled && root.aiChatOpen
             visible: root.aiChatOpen && status === Loader.Ready
             anchors.right: parent.right
             anchors.top: parent.top
@@ -1899,10 +1693,12 @@ ApplicationWindow {
 
             source: Qt.resolvedUrl("panels/ChatSidebar.qml")
             onLoaded: {
-                item.closed.connect(function () { root.aiChatOpen = false })
+                item.focusAssistant()
+                item.closed.connect(root.closeAiChat)
                 item.openAiPreferencesRequested.connect(function () {
                     if (Backend && Backend.settingsViewModel)
                         Backend.settingsViewModel.setPrefCategory(9)
+                    preferencesDialog.returnToAi = true
                     preferencesDialog.open()
                 })
             }
@@ -1945,27 +1741,8 @@ ApplicationWindow {
         id: configWizardDialog
         objectName: "configWizardDialogHost"
         deferredGate: root.dialogsReady
-        sourceComponent: ConfigWizardDialog {
-        onWizardFinished: {
-            // R-P1.J (upstream ConfigWizard::apply_config): completing the
-            // wizard must APPLY the chosen printer/filament presets, not just
-            // persist the vendor/model — otherwise the wizard's choices never
-            // took effect and the app kept the previous presets.
-            // G-02: upstream load_presets also chains the print (process)
-            // preset; Qt6 selects the first available print preset, mirroring
-            // the chain's default pick.
-            var dlg = configWizardDialog.item
-            if (Backend.configViewModel) {
-                if (dlg.selectedPrinter && dlg.selectedPrinter.length > 0)
-                    Backend.configViewModel.requestCurrentPrinterPreset(dlg.selectedPrinter)
-                if (dlg.selectedFilament && dlg.selectedFilament.length > 0)
-                    Backend.configViewModel.requestCurrentFilamentPreset(dlg.selectedFilament)
-                var printNames = Backend.configViewModel.printPresetNames
-                if (printNames && printNames.length > 0)
-                    Backend.configViewModel.requestCurrentPrintPreset(printNames[0])
-            }
-        }
-        }
+        // The wizard commits all selections before signalling completion.
+        sourceComponent: ConfigWizardDialog { }
     }
 
     // Dialog request signals
@@ -2402,8 +2179,7 @@ ApplicationWindow {
         sequence: "Space"
         autoRepeat: false
         enabled: !root.textEditHoldFocus
-                 && root.activeFocusControl === null
-                 && !root.popupHoldsFocus
+                 && !root.navigationHoldsFocus
         onActivated: {
             AppSettings.sync()
             const v = AppSettings.value("enable_speed_dial", true)

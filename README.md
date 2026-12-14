@@ -73,7 +73,7 @@ flowchart LR
 
 ### Windows (Canonical Verify & Build)
 
-Windows 发布验证入口，统一输出到 `build/`。
+先按[Windows 工作流](.github/workflows/tag-build.yml)构建固定版本的 OrcaSlicer 依赖。引擎使用同一前缀内的静态 OpenVDB、Blosc、IlmBase 和 TBB。Windows 发布验证统一输出到 `build/`。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1
@@ -84,6 +84,8 @@ powershell -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1
 - `BUILD_LIBSLIC3R` 必须保持 `ON`；启动异常可查看 `build/startup_diagnostics.log`。
 
 ### macOS Apple Silicon (Development & Benchmarks)
+
+引擎需要 Homebrew 的 OpenVDB 和对应 CMake 配置。完整依赖见 [macOS 工作流](.github/workflows/mac-release.yml)。
 
 ```bash
 git submodule update --init --depth 1 third_party/OrcaSlicer

@@ -12,6 +12,7 @@
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/services/StepMeshPrompt.h"
+#include "core/services/DynamicEnumCandidates.h"
 
 #include "core/util/PrintableArea.h"  // owzx::flatPointCoords (MP8 bed geometry parse)
 
@@ -508,6 +509,8 @@ struct ProjectService::FilamentSlotRemap
   struct Assignment {
     size_t object;
     int volume;
+    std::optional<Slic3r::t_layer_height_range> range;
+    const char *key;
     int before;
     int after;
   };
@@ -517,11 +520,6 @@ struct ProjectService::FilamentSlotRemap
     Slic3r::TriangleSelector::TriangleSplittingData before;
     Slic3r::TriangleSelector::TriangleSplittingData after;
   };
-  // Per-plate data following the removed slot (upstream
-  // PartPlate::on_filament_deleted, PartPlate.cpp:5970-5992, shrinks the
-  // filament map, filament_nozzle_map and filament_volume_map together and
-  // remaps the layer sequences; OWzx carries filament_maps + the nozzle and
-  // volume maps + first-layer order + other-layer entries).
   struct PlateState {
     int plateIndex;
     std::vector<int> filamentMaps;
@@ -529,33 +527,26 @@ struct ProjectService::FilamentSlotRemap
     std::vector<int> filamentVolumeMap;
     std::vector<int> firstLayerSeqOrder;
     std::vector<OWzx::LayerSeqEntry> otherLayersSeqEntries;
+    std::vector<std::pair<const char *, int>> selectors;
   };
+  OWzx::FilamentSlotEdit edit;
   std::vector<PlateState> plates;
-  // Per-plate custom G-code (upstream Plater::on_filaments_delete tail,
-  // Plater.cpp:21505-21519: tool-change items at the removed extruder are
-  // erased or retargeted, higher extruders shift down).
   std::map<int, Slic3r::CustomGCode::Info> customGcodes;
-  int removedSlot = -1;
-  int mergeTargetSlot = -1;
   std::vector<Assignment> assignments;
   std::vector<Paint> paintedVolumes;
 };
 
 std::shared_ptr<const ProjectService::FilamentSlotRemap>
-ProjectService::prepareFilamentSlotRemap(int removedSlot, int mergeTargetSlot) const
+ProjectService::prepareFilamentSlotRemap(const OWzx::FilamentSlotEdit &edit) const
 {
-  if (loading_ || removedSlot < 0 || removedSlot == mergeTargetSlot)
+  using Edit = OWzx::FilamentSlotEdit;
+  if (loading_ || edit.slot < 0 || edit.slot == edit.mergeTarget)
     return {};
 
-  const int removed = removedSlot + 1;
-  const int target = mergeTargetSlot + 1 - (mergeTargetSlot > removedSlot ? 1 : 0);
-  const auto remap = [removed](int id, int replacement) {
-    return id == removed ? replacement : id - (id > removed ? 1 : 0);
-  };
-
   auto changes = std::make_shared<FilamentSlotRemap>();
-  changes->removedSlot = removedSlot;
-  changes->mergeTargetSlot = mergeTargetSlot;
+  changes->edit = edit;
+  if (edit.kind == Edit::Update)
+    return changes;
   if (m_plateList)
   {
     for (int pi = 0; pi < m_plateList->plateCount(); ++pi)
@@ -565,47 +556,79 @@ ProjectService::prepareFilamentSlotRemap(int removedSlot, int mergeTargetSlot) c
         continue;
       changes->plates.push_back({pi, p->filamentMaps(), p->filamentNozzleMap(),
                                  p->filamentVolumeMap(), p->firstLayerSeqOrder(),
-                                 p->otherLayersSeqEntries()});
+                                 p->otherLayersSeqEntries(), {}});
+      for (const auto &binding : DynamicEnumCandidates::bindings())
+      {
+        if (binding.source != DynamicEnumCandidates::Source::FilamentSlots
+            && binding.source != DynamicEnumCandidates::Source::PhysicalFilamentSlots)
+          continue;
+        if (const auto *opt = p->config().option<Slic3r::ConfigOptionInt>(binding.key))
+          if (edit.remapId(opt->value, -1) != opt->value)
+            changes->plates.back().selectors.emplace_back(binding.key, opt->value);
+      }
     }
   }
-  if (model_)
-    changes->customGcodes = model_->plates_custom_gcodes;
-
-  if (!model_)
+  // Appending a slot grows active maps but moves no pre-existing IDs.
+  if (!model_ || (edit.kind == Edit::Insert && edit.slot == edit.previousCount))
     return changes;
+  changes->customGcodes = model_->plates_custom_gcodes;
 
   for (size_t oi = 0; oi < model_->objects.size(); ++oi)
   {
     const auto *object = model_->objects[oi];
-    const auto recordAssignment = [&](const auto &config, int volume) {
-      if (!config.has("extruder"))
+    const auto recordAssignments = [&](const Slic3r::ModelConfig &config, int volume,
+                                       std::optional<Slic3r::t_layer_height_range> range = {}) {
+      if (config.empty())
         return;
-      const int before = config.opt_int("extruder");
-      const int after = remap(before, std::max(1, target));
-      if (before != after)
-        changes->assignments.push_back({oi, volume, before, after});
+      const auto record = [&](const char *key, int removedValue) {
+        if (!config.has(key))
+          return;
+        const int before = config.opt_int(key);
+        const int after = edit.remapId(before, removedValue);
+        if (before != after)
+          changes->assignments.push_back({oi, volume, range, key, before, after});
+      };
+      // A deleted object/volume extruder falls back to 1, a layer to 0.
+      // Scoped feature overrides must inherit again when their slot disappears.
+      record("extruder", range ? edit.replacement() : std::max(1, edit.replacement()));
+      for (const auto &binding : DynamicEnumCandidates::bindings())
+        if (binding.source == DynamicEnumCandidates::Source::FilamentSlots
+            || binding.source == DynamicEnumCandidates::Source::PhysicalFilamentSlots)
+          record(binding.key, -1);
     };
-
-    recordAssignment(object->config, -1);
+    recordAssignments(object->config, -1);
+    for (const auto &[range, config] : object->layer_config_ranges)
+      recordAssignments(config, -1, range);
     for (size_t vi = 0; vi < object->volumes.size(); ++vi)
     {
       const auto &volume = *object->volumes[vi];
-      recordAssignment(volume.config, int(vi));
+      recordAssignments(volume.config, int(vi));
       const auto &paint = volume.mmu_segmentation_facets;
       if (paint.empty())
         continue;
+      using State = Slic3r::EnforcerBlockerType;
       const auto &before = paint.get_data();
       const auto states = Slic3r::TriangleSelector::extract_used_facet_states(before);
-      const bool affectsPaint = std::any_of(states.begin(), states.end(), [removed](auto state) {
-        return int(state) >= removed;
-      });
-      if (!affectsPaint)
+      bool affected = false;
+      for (auto state : states)
+      {
+        const int after = edit.remapId(int(state), edit.replacement());
+        if (after > int(State::ExtruderMax))
+          return {}; // The painted state cannot be represented by TriangleSelector.
+        affected |= after != int(state);
+      }
+      if (!affected)
         continue;
-
       Slic3r::TriangleSelector selector(volume.mesh());
-      using State = Slic3r::EnforcerBlockerType;
-      selector.deserialize(before, false, State::ExtruderMax,
-                           static_cast<State>(removed), static_cast<State>(target));
+      const auto threshold = static_cast<State>(edit.slot + 1);
+      if (edit.kind == Edit::Insert)
+      {
+        selector.deserialize(before, false);
+        selector.shift_states_above(threshold, 1);
+      }
+      else
+        selector.deserialize(before, false, State::ExtruderMax, threshold,
+                             static_cast<State>(edit.replacement()));
       changes->paintedVolumes.push_back({oi, vi, before, selector.serialize()});
     }
   }
@@ -614,155 +637,122 @@ ProjectService::prepareFilamentSlotRemap(int removedSlot, int mergeTargetSlot) c
 
 bool ProjectService::applyFilamentSlotRemap(const FilamentSlotRemap &remap, bool forward)
 {
+  using Edit = OWzx::FilamentSlotEdit;
   if (loading_)
     return false;
+  const auto &edit = remap.edit;
+  if (edit.kind == Edit::Update)
+    return true;
   const auto valid = [this](size_t object, int volume) {
     return model_ && object < model_->objects.size() && model_->objects[object]
         && (volume < 0 || (size_t(volume) < model_->objects[object]->volumes.size()
             && model_->objects[object]->volumes[size_t(volume)]));
   };
   for (const auto &entry : remap.assignments)
-    if (!valid(entry.object, entry.volume))
+    if (!valid(entry.object, entry.volume)
+        || (entry.range && !model_->objects[entry.object]->layer_config_ranges.count(*entry.range)))
       return false;
   for (const auto &entry : remap.paintedVolumes)
     if (!valid(entry.object, int(entry.volume)))
       return false;
+  for (const auto &entry : remap.plates)
+    if (!m_plateList || !m_plateList->plate(entry.plateIndex))
+      return false;
 
-  // Per-plate leg (upstream PartPlate::on_filament_deleted +
-  // update_first_layer_print_sequence_when_delete_filament). Forward
-  // shrinks/remaps in place; backward restores the captured state exactly.
-  const int removedSlotValue = remap.removedSlot;
-  const int mergeTargetSlotValue = remap.mergeTargetSlot;
-  const auto remapOrder = [removed1 = removedSlotValue + 1,
-                           target1 = std::max(1, mergeTargetSlotValue + 1
-                                                    - (mergeTargetSlotValue > removedSlotValue ? 1 : 0)),
-                           merging = mergeTargetSlotValue >= 0](
-                              std::vector<int> &orders) {
-    // 1-based extruder order: drop the removed slot, fold merge sources into
-    // the target, shift the higher slots down.
-    if (!merging)
-      orders.erase(std::remove_if(orders.begin(), orders.end(),
-                                  [removed1](int v) { return v == removed1; }),
-                   orders.end());
-    else
-      std::replace(orders.begin(), orders.end(), removed1, target1);
-    for (int &v : orders)
-      if (v > removed1)
-        --v;
+  const auto remapOrder = [&edit](std::vector<int> &order) {
+    // Print orders drop the source even when merging. Retargeting would
+    // duplicate the destination (PartPlate.cpp:5758).
+    if (edit.kind == Edit::Remove)
+      order.erase(std::remove(order.begin(), order.end(), edit.slot + 1), order.end());
+    for (int &id : order)
+      id = edit.remapId(id);
   };
-  const auto syncPlateConfig = [](OWzx::PartPlate *p) {
-    if (p->firstLayerSeqChoice() != 0) {
-      if (auto *opt = p->config().option<Slic3r::ConfigOptionInts>("first_layer_print_sequence", true)) {
-        const auto &order = p->firstLayerSeqOrder();
-        opt->values.assign(order.begin(), order.end());
-      }
+  const auto updateMap = [&edit](std::vector<int> &map, int initial) {
+    if (map.empty())
+      return; // Preserve automatic assignment.
+    if (edit.kind == Edit::Insert)
+    {
+      if (int(map.size()) < edit.slot)
+        map.resize(size_t(edit.slot), initial);
+      map.insert(map.begin() + edit.slot, initial);
     }
-    syncPlateOtherLayersSeqConfig(p);
+    else if (edit.slot < int(map.size()))
+      map.erase(map.begin() + edit.slot);
   };
-  if (m_plateList && forward)
+  for (auto state : remap.plates)
   {
-    for (const auto &plateState : remap.plates)
+    auto *plate = m_plateList->plate(state.plateIndex);
+    for (const auto &[key, before] : state.selectors)
     {
-      OWzx::PartPlate *p = m_plateList->plate(plateState.plateIndex);
-      if (!p)
-        continue;
-      // Upstream erases the map entry at the removed filament index
-      // (PartPlate::on_filament_deleted PartPlate.cpp:5970-5992) from ALL
-      // three per-filament maps together: filament_map, filament_nozzle_map
-      // and filament_volume_map. The nozzle/volume maps live inside the
-      // plate's DynamicPrintConfig (upstream storage), so erase via the
-      // captured copies + PartPlate setters keeps config and member in sync.
-      auto maps = plateState.filamentMaps;
-      if (remap.removedSlot >= 0 && remap.removedSlot < int(maps.size()))
-        maps.erase(maps.begin() + remap.removedSlot);
-      p->setFilamentMaps(std::move(maps));
-      auto nozzleMap = plateState.filamentNozzleMap;
-      if (remap.removedSlot >= 0 && remap.removedSlot < int(nozzleMap.size()))
-        nozzleMap.erase(nozzleMap.begin() + remap.removedSlot);
-      p->setFilamentNozzleMap(nozzleMap);
-      auto volumeMap = plateState.filamentVolumeMap;
-      if (remap.removedSlot >= 0 && remap.removedSlot < int(volumeMap.size()))
-        volumeMap.erase(volumeMap.begin() + remap.removedSlot);
-      p->setFilamentVolumeMap(std::move(volumeMap));
-      auto firstOrder = plateState.firstLayerSeqOrder;
-      remapOrder(firstOrder);
-      p->setFirstLayerSeqOrder(std::move(firstOrder));
-      auto entries = plateState.otherLayersSeqEntries;
-      for (auto &entry : entries)
-        remapOrder(entry.extruderOrder);
-      p->setOtherLayersSeqEntries(std::move(entries));
-      syncPlateConfig(p);
+      const int value = forward ? edit.remapId(before, -1) : before;
+      if (value < 0)
+        plate->config().erase(key);
+      else
+        plate->config().set_key_value(key, new Slic3r::ConfigOptionInt(value));
     }
-  }
-  else if (m_plateList)
-  {
-    for (const auto &plateState : remap.plates)
-    {
-      OWzx::PartPlate *p = m_plateList->plate(plateState.plateIndex);
-      if (!p)
-        continue;
-      p->setFilamentMaps(plateState.filamentMaps);
-      p->setFilamentNozzleMap(plateState.filamentNozzleMap);
-      p->setFilamentVolumeMap(plateState.filamentVolumeMap);
-      p->setFirstLayerSeqOrder(plateState.firstLayerSeqOrder);
-      p->setOtherLayersSeqEntries(plateState.otherLayersSeqEntries);
-      syncPlateConfig(p);
-    }
-  }
-
-  // Custom G-code leg (upstream Plater.cpp:21505-21519): tool changes at the
-  // removed extruder are erased, a merge retargets the first one to the
-  // target slot, higher extruders shift down. Backward restores verbatim.
-  if (model_)
-  {
     if (forward)
     {
-      const int removed1 = remap.removedSlot + 1;
-      const int replace1 = remap.mergeTargetSlot < 0
-          ? -1
-          : std::max(1, remap.mergeTargetSlot + 1
-                            - (remap.mergeTargetSlot > remap.removedSlot ? 1 : 0));
+      updateMap(state.filamentMaps, 1);
+      updateMap(state.filamentNozzleMap, 0);
+      updateMap(state.filamentVolumeMap, edit.defaultVolume);
+      remapOrder(state.firstLayerSeqOrder);
+      for (auto &entry : state.otherLayersSeqEntries)
+        remapOrder(entry.extruderOrder);
+    }
+    plate->setFilamentMaps(state.filamentMaps);
+    if (state.filamentMaps.empty())
+      plate->config().erase("filament_map");
+    else
+      plate->config().set_key_value("filament_map", new Slic3r::ConfigOptionInts(state.filamentMaps));
+    if (state.filamentNozzleMap.empty())
+      plate->clearFilamentNozzleMap();
+    else
+      plate->setFilamentNozzleMap(state.filamentNozzleMap);
+    if (state.filamentVolumeMap.empty())
+      plate->clearFilamentVolumeMap();
+    else
+      plate->setFilamentVolumeMap(state.filamentVolumeMap);
+    plate->setFirstLayerSeqOrder(std::move(state.firstLayerSeqOrder));
+    plate->setOtherLayersSeqEntries(std::move(state.otherLayersSeqEntries));
+    if (plate->firstLayerSeqChoice() != 0)
+      if (auto *order = plate->config().option<Slic3r::ConfigOptionInts>("first_layer_print_sequence", true))
+        order->values = plate->firstLayerSeqOrder();
+    syncPlateOtherLayersSeqConfig(plate);
+  }
+
+  if (model_ && !remap.customGcodes.empty())
+  {
+    model_->plates_custom_gcodes = remap.customGcodes;
+    if (forward)
+    {
       for (auto &plateEntry : model_->plates_custom_gcodes)
       {
         auto &items = plateEntry.second.gcodes;
-        bool sawRemoved = false;
-        for (size_t i = 0; i < items.size();)
-        {
-          Slic3r::CustomGCode::Item &item = items[i];
-          const bool matches = item.type == Slic3r::CustomGCode::Type::ToolChange
-                               && item.extruder == removed1;
-          if (!matches)
-          {
-            if (item.type == Slic3r::CustomGCode::Type::ToolChange && item.extruder > removed1)
-              --item.extruder;
-            ++i;
-            continue;
-          }
-          if (replace1 >= 0 && !sawRemoved)
-          {
-            // Merge: keep one tool change at this position, aimed at the
-            // target slot.
-            item.extruder = replace1;
-            sawRemoved = true;
-            ++i;
-            continue;
-          }
-          items.erase(items.begin() + std::ptrdiff_t(i));
-        }
+        if (edit.kind == Edit::Remove && edit.mergeTarget < 0)
+          items.erase(std::remove_if(items.begin(), items.end(), [&edit](const auto &item) {
+            return item.type == Slic3r::CustomGCode::Type::ToolChange && item.extruder == edit.slot + 1;
+          }), items.end());
+        for (auto &item : items)
+          if (item.type == Slic3r::CustomGCode::Type::ToolChange)
+            item.extruder = edit.remapId(item.extruder, edit.replacement());
       }
-    }
-    else
-    {
-      model_->plates_custom_gcodes = remap.customGcodes;
     }
   }
 
+  bool changedRanges = false;
   for (const auto &entry : remap.assignments)
   {
     auto &object = *model_->objects[entry.object];
-    auto &config = entry.volume < 0 ? object.config : object.volumes[size_t(entry.volume)]->config;
-    config.set_key_value("extruder", new Slic3r::ConfigOptionInt(forward ? entry.after : entry.before));
+    changedRanges |= entry.range.has_value();
+    Slic3r::ModelConfig &config = entry.range ? object.layer_config_ranges.at(*entry.range)
+        : entry.volume < 0 ? object.config : object.volumes[size_t(entry.volume)]->config;
+    if (forward && entry.after < 0)
+      config.erase(entry.key);
+    else
+      config.set_key_value(entry.key, new Slic3r::ConfigOptionInt(forward ? entry.after : entry.before));
   }
+  if (changedRanges)
+    rebuildMockLayerRangesFromModel();
   for (const auto &entry : remap.paintedVolumes)
   {
     auto data = forward ? entry.after : entry.before;
@@ -1009,12 +999,7 @@ void ProjectService::syncLayerRangesToModel(int objectIndex)
   {
     Slic3r::ModelConfig &cfg = obj->layer_config_ranges[{r.minZ, r.maxZ}];
     for (auto it = r.overrides.constBegin(); it != r.overrides.constEnd(); ++it)
-    {
-      const QString key = it.key();
-      if (key == QStringLiteral("layer_height"))
-        cfg.set_key_value("layer_height",
-                          new Slic3r::ConfigOptionFloat(it.value().toDouble()));
-    }
+      writeConfigValue(&cfg, it.key(), it.value());
   }
 }
 

@@ -34,13 +34,16 @@
 #endif
 
 #include <QVector>
+#include <QOffscreenSurface>
 #include <QtTest>
+#include <rhi/qrhi_platform.h>
 #include <cmath>
 #include <cstring>
 #include <limits>
 
 #include "core/rendering/PreviewToolpathGeometry.h"
 #include "core/services/PreviewRenderPackage.h"
+#include "qml_gui/Renderer/passes/PreviewGpuCache.h"
 
 using namespace OWzx;
 
@@ -63,6 +66,76 @@ PreviewSegment makeSeg(int kind, float x1, float y1, float z1,
   return s;
 }
 
+std::shared_ptr<const PreviewRenderPackage> platePackage(int plate, quint64 result, float x)
+{
+  auto package = std::make_shared<PreviewRenderPackage>();
+  package->plateResultKey = plate;
+  package->resultId = result;
+  package->moveCount = 4;
+  package->segments = {
+      makeSeg(PreviewKindExtrude, x, 0, .2f, x + 1, 0, .2f, .4f, .2f),
+      makeSeg(PreviewKindTravel, x + 1, 0, .2f, x, 0, .4f, 0, 0, 1, 1),
+      makeSeg(PreviewKindSeam, x, 0, .4f, x, 0, .4f, .4f, .2f, 1, 2),
+      makeSeg(PreviewKindExtrude, x, 0, .4f, x + 2, 0, .4f, .4f, .2f, 1, 3)};
+  return package;
+}
+
+// Submit real QRhi batches. Keep the device alive until the cache is released.
+struct PreviewDevice
+{
+  std::unique_ptr<QOffscreenSurface> surface;
+  std::unique_ptr<QRhi> rhi;
+  RhiDeviceContext context;
+
+  PreviewDevice()
+  {
+#if defined(Q_OS_MACOS)
+    QRhiMetalInitParams params;
+    rhi.reset(QRhi::create(QRhi::Metal, &params));
+#elif defined(Q_OS_WIN)
+    QRhiD3D11InitParams params;
+    rhi.reset(QRhi::create(QRhi::D3D11, &params));
+#else
+    QRhiGles2InitParams params;
+    surface.reset(QRhiGles2InitParams::newFallbackSurface());
+    params.fallbackSurface = surface.get();
+    rhi.reset(QRhi::create(QRhi::OpenGLES2, &params));
+#endif
+    context.attach(rhi.get(), nullptr);
+  }
+
+  bool submit(PreviewGpuCache &cache, const std::shared_ptr<const PreviewRenderPackage> &package,
+              std::array<QByteArray, 3> *bytes = nullptr)
+  {
+    QRhiCommandBuffer *cb = nullptr;
+    if (!rhi || rhi->beginOffscreenFrame(&cb) != QRhi::FrameOpSuccess)
+      return false;
+    auto *updates = rhi->nextResourceUpdateBatch();
+    const bool ready = cache.activate(context, updates, package);
+    cb->resourceUpdate(updates);
+    std::array<QRhiReadbackResult, 3> results;
+    if (ready && bytes) {
+      const auto &entry = *cache.active();
+      auto *reads = rhi->nextResourceUpdateBatch();
+      int i = 0;
+      for (auto *buffer : {entry.extrusions.buffer.get(), entry.lines.buffer.get(),
+                           entry.markers.buffer.get()}) {
+        if (buffer)
+          reads->readBackBuffer(buffer, 0, buffer->size(), &results[i]);
+        ++i;
+      }
+      cb->resourceUpdate(reads);
+    }
+    if (rhi->endOffscreenFrame() != QRhi::FrameOpSuccess || !ready)
+      return false;
+    if (bytes) {
+      for (size_t i = 0; i < results.size(); ++i)
+        (*bytes)[i] = results[i].data;
+    }
+    return true;
+  }
+};
+
 } // namespace
 
 class PreviewToolpathGeometryTests final : public QObject
@@ -82,6 +155,9 @@ private slots:
   void line_template_spans_unit_parameter();
   void ubo_updates_with_slider_drag_without_geometry();
   void ubo_kind_mask_follows_visibility_flags();
+  void gpuCache_reusesThreeStreamsAcrossPlateSwitches();
+  void gpuCache_invalidatesResliceAndReleasesDevice();
+  void gpuCache_enforcesLruAndByteBudgets();
   void package_carries_ghost_shell_raft_offset();
   void legacy_cpu_expansion_matches_gpu_template_grounded();
 
@@ -533,6 +609,142 @@ void PreviewToolpathGeometryTests::legacy_cpu_expansion_matches_gpu_template_gro
   QCOMPARE(tpl.size(), size_t(18));
   Q_UNUSED(ux);
   Q_UNUSED(uz);
+}
+
+void PreviewToolpathGeometryTests::gpuCache_reusesThreeStreamsAcrossPlateSwitches()
+{
+  PreviewDevice device;
+  QVERIFY(device.rhi);
+  QVERIFY(device.rhi->isFeatureSupported(QRhi::ReadBackNonUniformBuffer));
+  qInfo() << "Preview QRhi readback" << device.rhi->backendName()
+          << device.rhi->driverInfo().deviceName;
+  PlatePreviewCache cpu;
+  SceneRenderStore store;
+  PreviewGpuCache gpu;
+  const QString a = QStringLiteral("plate-a.gcode");
+  const QString b = QStringLiteral("plate-b.gcode");
+  cpu.insert(a, 17, platePackage(17, 1, 12.f));
+  cpu.insert(b, 22, platePackage(22, 2, 308.f));
+  store.publishPreviewSnapshot(cpu.find(a).package, QByteArray{});
+  const quint64 geometry = store.previewSnapshot()->geometryRevision;
+  std::array<QByteArray, 3> initial, other, restored;
+  QVERIFY(device.submit(gpu, store.previewSnapshot()->package, &initial));
+  QCOMPARE(gpu.activity().builds, 1u);
+  QCOMPARE(gpu.activity().uploads, 3u);
+  QCOMPARE(gpu.activity().uploadBytes, 2 * sizeof(GpuToolpathInstance)
+           + sizeof(GpuPreviewLineInstance) + sizeof(GpuPreviewMarkerInstance));
+  const auto *first = gpu.active();
+  const auto *extrusions = first->extrusions.buffer.get();
+  const auto *lines = first->lines.buffer.get();
+  const auto *markers = first->markers.buffer.get();
+  QCOMPARE(initial[0].size(), qsizetype(2 * sizeof(GpuToolpathInstance)));
+  QCOMPARE(initial[1].size(), qsizetype(sizeof(GpuPreviewLineInstance)));
+  QCOMPARE(initial[2].size(), qsizetype(sizeof(GpuPreviewMarkerInstance)));
+
+  store.publishPreviewSnapshot(cpu.find(b).package, QByteArray{});
+  QVERIFY(device.submit(gpu, store.previewSnapshot()->package, &other));
+  QVERIFY(!gpu.activity().hit);
+  QCOMPARE(gpu.entryCount(), 2u);
+  for (size_t i = 0; i < other.size(); ++i)
+    QVERIFY(other[i] != initial[i]);
+
+  // A transient empty publication must not draw B or discard live CPU entries.
+  store.clearPreviewSnapshot();
+  gpu.deactivate();
+  QVERIFY(!gpu.active());
+  PreviewViewState state;
+  state.showTravelMoves = true;
+  store.publishPreviewSnapshot(cpu.find(a).package, state, QByteArray{});
+  QVERIFY(store.previewSnapshot()->geometryRevision > geometry);
+  QVERIFY(device.submit(gpu, store.previewSnapshot()->package, &restored));
+  QVERIFY(gpu.activity().hit);
+  QCOMPARE(gpu.activity().builds, 0u);
+  QCOMPARE(gpu.activity().uploads, 0u);
+  QCOMPARE(gpu.activity().uploadBytes, 0ULL);
+  QCOMPARE(gpu.active()->extrusions.buffer.get(), extrusions);
+  QCOMPARE(gpu.active()->lines.buffer.get(), lines);
+  QCOMPARE(gpu.active()->markers.buffer.get(), markers);
+  for (size_t i = 0; i < restored.size(); ++i)
+    QCOMPARE(restored[i], initial[i]);
+  const auto ranges = queryPreviewInstanceDrawRanges(gpu.active()->extrusions.layers, 1, 1);
+  QCOMPARE(ranges.size(), size_t(1));
+  QCOMPARE(ranges.front().firstInstance, 1u);
+  QCOMPARE(ranges.front().instanceCount, 1u);
+}
+
+void PreviewToolpathGeometryTests::gpuCache_invalidatesResliceAndReleasesDevice()
+{
+  auto device = std::make_unique<PreviewDevice>();
+  PreviewGpuCache gpu;
+  auto original = platePackage(7, 11, 10.f);
+  const auto replacement = platePackage(7, 12, 30.f);
+  std::array<QByteArray, 3> before, after, restored;
+  QVERIFY(device->submit(gpu, original, &before));
+  QVERIFY(device->submit(gpu, replacement, &after));
+  QVERIFY(!gpu.activity().hit);
+  QCOMPARE(gpu.entryCount(), 1u);
+  QVERIFY(before[0] != after[0]);
+  // A different project can reuse both numeric ids. Only the same immutable
+  // package may reuse GPU data, even while a CPU reader keeps the old one alive.
+  auto other = platePackage(7, 12, 90.f);
+  QVERIFY(device->submit(gpu, other, &restored));
+  QVERIFY(!gpu.activity().hit);
+  QVERIFY(restored[0] != after[0]);
+  other.reset();
+  gpu.deactivate();
+  QCOMPARE(gpu.entryCount(), 0u);
+  QVERIFY(device->submit(gpu, original));
+  QVERIFY(device->submit(gpu, platePackage(8, 13, 40.f)));
+  gpu.releaseResources();
+  QVERIFY(!gpu.active());
+  QCOMPARE(gpu.residentBytes(), 0ULL);
+  QCOMPARE(gpu.entryCount(), 0u);
+  QCOMPARE(gpu.resets(), 1ULL);
+  device.reset();
+  device = std::make_unique<PreviewDevice>();
+  QVERIFY(device->submit(gpu, original, &restored));
+  QVERIFY(!gpu.activity().hit);
+  QCOMPARE(gpu.activity().builds, 1u);
+  QCOMPARE(gpu.activity().uploads, 3u);
+  for (size_t i = 0; i < restored.size(); ++i)
+    QCOMPARE(restored[i], before[i]);
+}
+
+void PreviewToolpathGeometryTests::gpuCache_enforcesLruAndByteBudgets()
+{
+  PreviewDevice device;
+  const auto a = platePackage(1, 1, 1.f);
+  const auto b = platePackage(2, 2, 2.f);
+  const auto c = platePackage(3, 3, 3.f);
+  PreviewGpuCache gpu(1024 * 1024, 2);
+  QVERIFY(device.submit(gpu, a));
+  const quint64 bytes = gpu.residentBytes();
+  QVERIFY(bytes > gpu.gpuBytes());
+  QVERIFY(device.submit(gpu, b));
+  QVERIFY(device.submit(gpu, a));
+  QVERIFY(gpu.activity().hit);
+  QVERIFY(device.submit(gpu, c));
+  QCOMPARE(gpu.entryCount(), 2u);
+  QCOMPARE(gpu.evictions(), 1ULL);
+  QVERIFY(device.submit(gpu, a));
+  QVERIFY(gpu.activity().hit);
+  QVERIFY(device.submit(gpu, b));
+  QVERIFY(!gpu.activity().hit);
+
+  PreviewGpuCache limited(2 * bytes - 1);
+  QVERIFY(device.submit(limited, a));
+  QVERIFY(device.submit(limited, b));
+  QCOMPARE(limited.entryCount(), 1u);
+  QCOMPARE(limited.residentBytes(), bytes);
+  QVERIFY(device.submit(limited, a));
+  QVERIFY(!limited.activity().hit);
+
+  PreviewGpuCache oversized(bytes - 1);
+  QVERIFY(device.submit(oversized, a));
+  QVERIFY(oversized.active());
+  QCOMPARE(oversized.residentBytes(), bytes);
+  oversized.deactivate();
+  QCOMPARE(oversized.residentBytes(), 0ULL);
 }
 
 QTEST_MAIN(PreviewToolpathGeometryTests)

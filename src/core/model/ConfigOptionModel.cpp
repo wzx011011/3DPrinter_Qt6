@@ -1693,7 +1693,11 @@ namespace
       return intVal;
     }
     case Slic3r::coFloatOrPercent:
-      return def->get_default_value<Slic3r::ConfigOptionFloatOrPercent>()->value;
+    {
+      const auto *option = def->get_default_value<Slic3r::ConfigOptionFloatOrPercent>();
+      return option->percent ? QVariant(QString::fromStdString(option->serialize()))
+                             : QVariant(option->value);
+    }
     case Slic3r::coPercent:
       return def->get_default_value<Slic3r::ConfigOptionPercent>()->value;
     // Vector types (per-extruder): bb3 upstream stores speed/accel/jerk/temp as

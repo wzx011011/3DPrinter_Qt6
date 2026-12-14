@@ -25,12 +25,7 @@ import OWzx
 //   - DialogButtons [OK][Cancel], OK is the primary button (cpp:326-330,
 //     DialogButtons.cpp:130-153)
 //
-// OWzx notes: colors come from Theme tokens (no upstream teal/#2D2D31); the
-// save path stays on the four ConfigViewModel routes (saveCurrentPreset /
-// detachPresetFromParent / overwriteUserPreset / createCustomPreset, locked by
-// tests/QmlUiAuditTests.cpp:3462-3465 -- this file keeps 4-space indentation
-// so the locked inline token "if (ok) {\n<28sp>root.accept()" stays intact).
-// ─────────────────────────────────────────────────────────────────────────────
+// SavePresetDialog delegates persistence and selection to ConfigViewModel.
 
 CxDialog {
     id: root
@@ -77,14 +72,6 @@ CxDialog {
         return configVm.currentPrinterPreset
     }
 
-    /// G-01: an existing USER preset is replaceable (upstream warns and
-    /// replaces, SavePresetDialog.cpp:216-222); builtin/vendor duplicates
-    /// are rejected by overwriteUserPreset.
-    function isOverwriteTarget(name) {
-        if (!configVm || name.length === 0) return false
-        return configVm.userPresetNamesForCategory(root.category).indexOf(name) >= 0
-    }
-
     /// Upstream cpp:56-58: the tab title inside "Save %s as"
     function tierTitle(tier) {
         if (tier === "print") return qsTr("打印设置")
@@ -99,7 +86,7 @@ CxDialog {
     /// suggestedSavePresetName): system preset -> "<name> - <suffix>",
     /// trailing ".ini" stripped. No more legacy " (modified)" suffix --
     /// upstream treats that as an illegal suffix (cpp:193-196).
-    readonly property string suggestedName: configVm
+    readonly property string suggestedName: configVm && currentPresetNameForTier().length > 0
         ? configVm.suggestedSavePresetName(category, saveSuffix) : ""
 
     /// The typed name hits an existing preset (incl. system, cpp:204)
@@ -130,7 +117,7 @@ CxDialog {
     /// Parent name of the Detach block (upstream cpp:116: a system preset is
     /// its own parent, a user preset uses its inherits link; empty =
     /// "Unique preset")
-    readonly property string detachParentName: configVm
+    readonly property string detachParentName: configVm && currentPresetNameForTier().length > 0
         ? configVm.savePresetParentName(category) : ""
     readonly property bool hasDetachParent: detachParentName.length > 0
 
@@ -145,6 +132,86 @@ CxDialog {
     property int physicalPrinterAction: 0
 
     property string saveError: ""
+    signal saveCancelled()
+    onRejected: root.saveCancelled()
+
+    // Tab::save_preset runs the safety check before opening the name editor.
+    function requestSave() {
+        const warnings = configVm && presetTier === "filament" ? configVm.filamentTemperatureWarnings() : []
+        if (warnings.length === 0) {
+            root.open()
+            return
+        }
+        temperatureWarning.sourceName = configVm.currentFilamentPreset
+        temperatureWarning.rows = warnings
+        suppressTemperature.checked = false
+        temperatureWarning.open()
+    }
+
+    CxDialog {
+        id: temperatureWarning
+        objectName: "filamentTemperatureWarning"
+        parent: root.parent
+        dialogTitle: qsTr("温度安全检查")
+        width: Math.min(620, Math.max(320, parent ? parent.width - 32 : 620))
+        property string sourceName
+        property var rows: []
+        function rememberChoice() {
+            if (suppressTemperature.checked && root.configVm)
+                root.configVm.suppressFilamentTemperatureWarnings(sourceName)
+        }
+        onAccepted: {
+            rememberChoice()
+            if (root.currentPresetNameForTier() === sourceName)
+                root.open()
+            else
+                root.saveCancelled()
+        }
+        onRejected: {
+            rememberChoice()
+            root.saveCancelled()
+        }
+        contentItem: ColumnLayout {
+            spacing: Theme.spacingMD
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: Theme.textPrimary
+                text: qsTr("部分首层与其他层的温差超过安全上限。请返回修改，或确认后继续。")
+            }
+            Repeater {
+                model: temperatureWarning.rows
+                delegate: Text {
+                    required property string modelData
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    color: Theme.textPrimary
+                    text: modelData
+                }
+            }
+            CxCheckBox {
+                id: suppressTemperature
+                objectName: "suppressTemperatureWarning"
+                text: qsTr("本次会话不再提醒此预设")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                CxButton {
+                    objectName: "temperatureBack"
+                    text: qsTr("返回")
+                    onClicked: temperatureWarning.reject()
+                }
+                CxButton {
+                    objectName: "temperatureContinue"
+                    text: qsTr("继续")
+                    cxStyle: CxButton.Style.Primary
+                    onClicked: temperatureWarning.accept()
+                }
+            }
+        }
+    }
 
     function resetDialogState() {
         saveError = ""
@@ -255,6 +322,7 @@ CxDialog {
             // cpp:89-90 SetMinSize=SetMaxSize); upstream has no "Name:" label.
             TextField {
                 id: nameInput
+                objectName: "savePresetName"
                 Layout.preferredWidth: 360
                 Layout.preferredHeight: 24
                 Layout.leftMargin: root.borderWidth
@@ -401,15 +469,17 @@ CxDialog {
 
                 SaveRadio {
                     id: userPresetRadio
+                    objectName: "saveUserPresetRadio"
                     text: qsTr("用户预设")  // upstream _L("User Preset")
                     enabled: !root.nameHitsExisting
                     onToggled: {
                         if (root.configVm && !root.nameHitsExisting)
-                            root.configVm.saveToProjectSelection = checked
+                            root.configVm.saveToProjectSelection = !checked
                     }
                 }
                 SaveRadio {
                     id: projectPresetRadio
+                    objectName: "saveProjectPresetRadio"
                     text: qsTr("项目内预设")  // upstream _L("Preset Inside Project")
                     enabled: !root.nameHitsExisting
                     onToggled: {
@@ -496,6 +566,7 @@ CxDialog {
                 spacing: root.borderWidth
                 Item { Layout.fillWidth: true }
                 CxButton {
+                    objectName: "savePresetCommit"
                     text: qsTr("确定")  // upstream "OK"
                     enabled: root.category >= 0 && root.validationError === 0
                     cxStyle: CxButton.Style.Primary
@@ -511,39 +582,10 @@ CxDialog {
                             root.saveError = qsTr("Unsupported preset category.")
                             return
                         }
-                        // R-P1.J + G-01: three save routes mirroring upstream
-                        // SavePresetDialog -- overwrite the CURRENT preset
-                        // (save-in-place), replace an existing USER preset
-                        // (warned replace), or create a NEW custom preset.
-                        var ok
-                        if (name === root.currentPresetNameForTier()) {
-                            // G-13: Detach flattens the inherited preset with
-                            // the current edits; otherwise the normal
-                            // save-in-place runs.
-                            ok = detachCheck.checked
-                                ? root.configVm.detachPresetFromParent(category, name)
-                                : root.configVm.savePresetForTier(root.presetTier)
-                        } else if (root.isOverwriteTarget(name)) {
-                            ok = root.configVm.overwriteUserPreset(category, name)
-                        } else {
-                            ok = root.configVm.createCustomPreset(category, name)
-                        }
-                        // Keep the dialog open when persistence rejects the save.
-                        if (ok) {
-                            root.accept()
-                            // Upstream accept() (cpp:495-503): the printer
-                            // tier applies the chosen physical-printer action
-                            // on accept (update_physical_printers,
-                            // cpp:472-493).
+                        if (root.configVm.saveEditedPresetAs(category, name, detachCheck.checked, root.saveToProject)) {
                             if (category === 2)
-                                root.configVm.applyPhysicalPrinterAction(
-                                    root.physicalPrinterAction, name)
-                            // Upstream save_current_preset(name, detach,
-                            // save_to_project): saving into the project marks
-                            // the preset project-embedded
-                            // (is_project_embedded).
-                            if (root.configVm.saveToProjectSelection)
-                                root.configVm.markPresetProjectEmbedded(name)
+                                root.configVm.applyPhysicalPrinterAction(root.physicalPrinterAction, name)
+                            root.accept()
                         } else {
                             root.saveError = root.configVm.lastPresetError
                             if (root.saveError.length === 0)

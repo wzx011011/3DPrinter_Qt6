@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTimer>
+#include "core/util/DiagnosticPaths.h"
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QDesktopServices>
@@ -787,9 +788,7 @@ QVariantMap MonitorViewModel::diagnosticSystemInfo() const
 
 QString MonitorViewModel::diagnosticLogDir() const
 {
-  // startup_diagnostics.log lives next to the executable (main_qml.cpp
-  // appendStartupLog) -- the OWzx stand-in for upstream data_dir/log.
-  return QCoreApplication::applicationDirPath();
+  return OWzx::diagnosticDirectory();
 }
 
 QVariantList MonitorViewModel::diagnosticLogFiles() const

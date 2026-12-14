@@ -70,6 +70,10 @@ void SettingsViewModel::loadFromSettings()
   m_defaultNozzleIndex = s.value("defaultNozzleIndex", 1).toInt();
   m_defaultBedShape  = s.value("defaultBedShape", 0).toInt();
   // v5.12 camera settings
+  m_cameraOrbitMultiplier = OWzx::CameraNavigation::orbitMultiplier(s.value("cameraOrbitMultiplier", 1.0).toDouble());
+  m_leftMouseDragAction = OWzx::CameraNavigation::dragAction(s.value("leftMouseDragAction", 2).toInt(), OWzx::CameraNavigation::Rotate);
+  m_middleMouseDragAction = OWzx::CameraNavigation::dragAction(s.value("middleMouseDragAction", 1).toInt(), OWzx::CameraNavigation::Pan);
+  m_rightMouseDragAction = OWzx::CameraNavigation::dragAction(s.value("rightMouseDragAction", 1).toInt(), OWzx::CameraNavigation::Pan);
   m_cameraNavStyle   = s.value("cameraNavStyle", 0).toInt();
   m_zoomToMouse      = s.value("zoomToMouse", true).toBool();
   m_freeCamera       = s.value("freeCamera", false).toBool();
@@ -229,6 +233,10 @@ void SettingsViewModel::resetPreferences()
   setUndoLimit(100);
   setDefaultNozzleIndex(1);
   setDefaultBedShape(0);
+  setCameraOrbitMultiplier(1.0);
+  setLeftMouseDragAction(2);
+  setMiddleMouseDragAction(1);
+  setRightMouseDragAction(1);
   setCameraNavStyle(0);
   setZoomToMouse(true);
   setFreeCamera(false);
@@ -290,6 +298,10 @@ void SettingsViewModel::saveToSettings() const
   s.setValue(QStringLiteral("undoLimit"), m_undoLimit);
   s.setValue(QStringLiteral("defaultNozzleIndex"), m_defaultNozzleIndex);
   s.setValue(QStringLiteral("defaultBedShape"), m_defaultBedShape);
+  s.setValue(QStringLiteral("cameraOrbitMultiplier"), m_cameraOrbitMultiplier);
+  s.setValue(QStringLiteral("leftMouseDragAction"), m_leftMouseDragAction);
+  s.setValue(QStringLiteral("middleMouseDragAction"), m_middleMouseDragAction);
+  s.setValue(QStringLiteral("rightMouseDragAction"), m_rightMouseDragAction);
   s.setValue(QStringLiteral("cameraNavStyle"), m_cameraNavStyle);
   s.setValue(QStringLiteral("zoomToMouse"), m_zoomToMouse);
   s.setValue(QStringLiteral("freeCamera"), m_freeCamera);
@@ -384,6 +396,38 @@ void SettingsViewModel::setDefaultBedShape(int shape)
   if (m_defaultBedShape != shape) { m_defaultBedShape = shape; SAVE_SETTING("defaultBedShape", shape); emit settingsChanged(); }
 }
 // v5.12 camera settings
+void SettingsViewModel::setCameraOrbitMultiplier(double value)
+{
+  value = OWzx::CameraNavigation::orbitMultiplier(value);
+  if (m_cameraOrbitMultiplier == value)
+    return;
+  m_cameraOrbitMultiplier = value;
+  emit settingsChanged();
+}
+void SettingsViewModel::setLeftMouseDragAction(int value)
+{
+  value = OWzx::CameraNavigation::dragAction(value, OWzx::CameraNavigation::Rotate);
+  if (m_leftMouseDragAction == value)
+    return;
+  m_leftMouseDragAction = value;
+  emit settingsChanged();
+}
+void SettingsViewModel::setMiddleMouseDragAction(int value)
+{
+  value = OWzx::CameraNavigation::dragAction(value, OWzx::CameraNavigation::Pan);
+  if (m_middleMouseDragAction == value)
+    return;
+  m_middleMouseDragAction = value;
+  emit settingsChanged();
+}
+void SettingsViewModel::setRightMouseDragAction(int value)
+{
+  value = OWzx::CameraNavigation::dragAction(value, OWzx::CameraNavigation::Pan);
+  if (m_rightMouseDragAction == value)
+    return;
+  m_rightMouseDragAction = value;
+  emit settingsChanged();
+}
 void SettingsViewModel::setCameraNavStyle(int style)
 {
   if (m_cameraNavStyle != style) { m_cameraNavStyle = style; SAVE_SETTING("cameraNavStyle", style); emit settingsChanged(); }

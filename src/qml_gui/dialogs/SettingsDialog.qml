@@ -165,18 +165,14 @@ ApplicationWindow {
     }
 
     // Per-tier dirty status (independent of the shared activePresetTier).
-    readonly property bool tierDirty: root.configVm ? root.configVm.isPresetDirtyForTier(root.presetTier) : false
+    readonly property bool tierDirty: !configVm ? false
+        : presetTier === "printer" ? configVm.isPrinterPresetDirty
+        : presetTier === "filament" ? configVm.isFilamentPresetDirty : configVm.isPrintPresetDirty
 
     function requestSaveAndMaybeClose(closeOnSuccess) {
-        if (!configVm) return false
+        if (!configVm) return
         closeAfterSaveAs = closeOnSuccess
-        var ok = configVm.requestSavePresetForTier(root.presetTier)
-        if (ok) {
-            closeAfterSaveAs = false
-            if (closeOnSuccess)
-                root.close()
-        }
-        return ok
+        saveAsDialog.requestSave()
     }
 
     function openUnsavedChangesGuard(closeOnResolve) {
@@ -281,6 +277,7 @@ ApplicationWindow {
     // SavePresetDialog instance (scoped to this dialog)
     SavePresetDialog {
         id: saveAsDialog
+        objectName: "settingsSavePreset"
         configVm: root.configVm
         presetTier: root.presetTier
         onAccepted: {
@@ -289,8 +286,8 @@ ApplicationWindow {
                 root.close()
             }
         }
-        onRejected: {
-            if (root.configVm && root.configVm.hasPendingUnsavedChanges)
+        onSaveCancelled: {
+            if (root.configVm && root.configVm.pendingUnsavedTier === root.presetTier)
                 root.configVm.requestCancelPendingChanges()
             root.closeAfterSaveAs = false
         }
@@ -301,6 +298,8 @@ ApplicationWindow {
     // inherits-from dropdown + name + create button. Opens via onCreatePresetRequired.
     CreatePresetsDialog {
         id: createPresetDialog
+        objectName: "settingsCreatePreset"
+        initialCategory: root.tierCategory
         configVm: root.configVm
         onAccepted: {
             // Refresh the preset list so the new entry appears; the viewmodel
@@ -317,24 +316,25 @@ ApplicationWindow {
     // comparePresetsDetailed(A,B) primitive (Phase 149).
     PresetDiffDialog {
         id: comparePresetsDialog
+        objectName: "settingsComparePresets"
         configVm: root.configVm
     }
 
     Connections {
         target: root.configVm
         function onSaveAsRequired() {
-            if (!root.configVm || root.configVm.activePresetTier === root.presetTier)
-                saveAsDialog.open()
+            if (root.visible && root.configVm && root.configVm.activePresetTier === root.presetTier)
+                saveAsDialog.requestSave()
         }
         // Phase 147 (PSET-02): create-preset flow. Opens CreatePresetsDialog.
-        function onCreatePresetRequired() {
-            if (root.visible && (!root.configVm || root.configVm.activePresetTier === root.presetTier))
+        function onCreatePresetRequired(tier) {
+            if (root.visible && tier === root.presetTier)
                 createPresetDialog.open()
         }
         // Phase 154 (CLOS-01): compare-presets flow. Opens PresetDiffDialog.
-        function onComparePresetsRequired() {
-            if (root.visible)
-                comparePresetsDialog.open()
+        function onComparePresetsRequired(tier) {
+            if (root.visible && tier === root.presetTier)
+                comparePresetsDialog.openForTier(tier)
         }
         function onPendingUnsavedChangesRequested() {
             if (root.visible && (!root.configVm || root.configVm.pendingUnsavedTier === root.presetTier))
@@ -350,18 +350,20 @@ ApplicationWindow {
         id: presetOverflowMenu
 
         CxMenuItem {
+            objectName: "settingsSaveAsAction"
             text: qsTr("另存为")
-            onTriggered: saveAsDialog.open()
+            onTriggered: root.requestSaveAndMaybeClose(false)
         }
         CxMenuItem {
             // Phase 154 (CLOS-01): compare presets entry. Opens
             // PresetDiffDialog via ConfigViewModel.requestComparePresets
             // (emits comparePresetsRequired → Connections handler).
             text: qsTr("比较预设")
+            objectName: "settingsCompareAction"
             enabled: root.configVm && root.presetNames && root.presetNames.length > 1
             onTriggered: {
                 if (root.configVm)
-                    root.configVm.requestComparePresets()
+                    root.configVm.requestComparePresets(root.presetTier)
             }
         }
     }
@@ -441,10 +443,11 @@ ApplicationWindow {
                         bareBorder: true
                         iconSource: "qrc:/qml/assets/icons/plus.svg"
                         toolTipText: qsTr("新建预设")
+                        objectName: "settingsCreateAction"
                         enabled: root.configVm !== null
                         onClicked: {
                             if (root.configVm)
-                                root.configVm.requestCreatePreset()
+                                root.configVm.requestCreatePreset(root.presetTier)
                         }
                     }
 
@@ -489,6 +492,7 @@ ApplicationWindow {
                         cxStyle: CxIconButton.Style.Ghost
                         bareBorder: true
                         iconSource: "qrc:/qml/assets/icons/orca_save.svg"
+                        objectName: "settingsSaveAction"
                         selected: root.tierDirty
                         enabled: root.tierDirty
                         toolTipText: qsTr("保存")
@@ -904,6 +908,7 @@ ApplicationWindow {
                                                 anchors.left: parent.left
                                                 anchors.right: parent.right
                                                 optionModel: root.optionModel
+                                                configVm: root.configVm
                                                 optIdx: processOptionDelegate.optIdx
                                                 rowIndex: processOptionDelegate.index
                                                 searchText: root.searchText

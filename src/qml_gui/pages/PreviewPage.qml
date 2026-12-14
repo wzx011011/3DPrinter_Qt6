@@ -43,6 +43,23 @@ Item {
     readonly property int leftPanelWidth: root.targetPreviewLeftWidth
     readonly property int rightPanelWidth: root.targetPreviewRightWidth
     readonly property bool hasPreviewData: root.previewVm && root.previewVm.previewReady
+    // Express the clear area in canvas coordinates so the shared and
+    // standalone viewports use the same projection at any device scale.
+    readonly property rect cameraFrame: {
+        const w = previewViewportHost.width
+        const h = previewViewportHost.height
+        if (w <= 0 || h <= 0)
+            return Qt.rect(0, 0, 0, 0)
+        const left = plateCardCluster.width > 0 ? plateCardCluster.x + plateCardCluster.width : 0
+        const right = !root.hasPreviewData ? w
+                    : root.analysisExpanded ? rightPanel.x : verticalLayerRail.x
+        const header = root.hasPreviewData && !root.analysisExpanded
+                     ? rightPanel.y + rightPanel.height : 0
+        const top = Math.max(header, conflictBanner.visible ? conflictBanner.y + conflictBanner.height : 0)
+        const bottom = root.hasPreviewData ? moveSliderBar.y : h
+        return Qt.rect(left / w, top / h, Math.max(0, right - left) / w,
+                       Math.max(0, bottom - top) / h)
+    }
 
     function cameraButtonLabel(index) {
         switch (index) {
@@ -253,7 +270,16 @@ Item {
                     active: !root.sharedViewport
                     sourceComponent: Component {
                         GLViewport {
+                            cameraOrbitMultiplier: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.cameraOrbitMultiplier : 1.0
+                            leftMouseDragAction: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.leftMouseDragAction : 2
+                            middleMouseDragAction: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.middleMouseDragAction : 1
+                            rightMouseDragAction: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.rightMouseDragAction : 1
+                            cameraNavStyle: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.cameraNavStyle : 0
+                            reverseZoom: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.reverseZoom : false
+                            zoomToMouse: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.zoomToMouse : true
+                            freeCamera: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.freeCamera : false
                             canvasType: GLViewport.CanvasPreview
+                            previewCameraFrame: root.cameraFrame
                             renderStore: typeof Backend !== "undefined" ? Backend.sceneRenderStore : null
                             navigatorEnabled: typeof Backend !== "undefined" && Backend.settingsViewModel ? Backend.settingsViewModel.show3DNavigator : true
                             meshBatchSourceObjectIndices: root.editorVm ? root.editorVm.meshBatchSourceObjectIndices : []
@@ -265,6 +291,7 @@ Item {
                             meshBatchInstanceTransforms: root.editorVm ? root.editorVm.meshBatchInstanceTransforms : []
                             activePlateObjectIndices: root.editorVm ? root.editorVm.activePlateObjectIndices : []
                             currentPlateIndex: root.editorVm ? root.editorVm.currentPlateIndex : 0
+                            currentPlatePrintIndex: root.editorVm ? root.editorVm.currentPlatePrintIndex : -1
                             plateCount: root.editorVm ? root.editorVm.plateCount : 1
                             bedWidth: root.editorVm ? root.editorVm.bedWidth : 220
                             bedDepth: root.editorVm ? root.editorVm.bedDepth : 220
@@ -337,122 +364,132 @@ Item {
 
             // preview-7 (ref shotScreen/预览页.png): clean floating plate
             // thumbnail card(s) at canvas top-left (no stray </> button above).
-            Column {
+            ListView {
                 id: plateCardCluster
+                objectName: "previewPlateCards"
                 anchors.left: parent.left
                 anchors.top: parent.top
                 anchors.margins: 10
                 spacing: 8
+                width: count > 0 ? 112 : 0
+                height: Math.min(count * 112 + Math.max(0, count - 1) * spacing,
+                                 Math.max(0, (root.hasPreviewData ? moveSliderBar.y : parent.height) - y - 10))
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: root.editorVm ? root.editorVm.plateCount : 0
+                currentIndex: root.editorVm ? root.editorVm.currentPlateIndex : -1
+                // The preview bar can reappear when the selected result arrives.
+                // Keep its card in view even if the rail just became shorter.
+                highlightMoveDuration: 0
+                onHeightChanged: {
+                    if (height > 0 && currentIndex >= 0 && currentIndex < count)
+                        positionViewAtIndex(currentIndex, ListView.Contain)
+                }
+                ScrollIndicator.vertical: ScrollIndicator { }
 
-                readonly property int plateCount:
-                    root.editorVm ? root.editorVm.plateCount : 0
+                delegate: Rectangle {
+                    objectName: "previewPlateCard" + index
+                    id: plateSummaryCard
 
-                Repeater {
-                    model: plateCardCluster.plateCount
+                    required property int index
+                    readonly property int plateIndex: index
+                    readonly property bool isCurrent:
+                        root.editorVm
+                        && root.editorVm.currentPlateIndex === plateIndex
+                    readonly property string plateThumbBase64:
+                        root.editorVm
+                        ? (isCurrent
+                           ? root.editorVm.currentPlateThumbnailBase64
+                           : root.editorVm.plateThumbnailBase64(plateIndex))
+                        : ""
 
-                    delegate: Rectangle {
-                        id: plateSummaryCard
+                    width: 112
+                    height: 112
+                    radius: Theme.radiusMD
+                    color: Theme.glassWindow
+                    border.width: 1.5
+                    border.color: isCurrent ? Theme.sidebarAccent : Theme.borderSubtle
+                    clip: true
 
-                        required property int index
-                        readonly property int plateIndex: index
-                        readonly property bool isCurrent:
-                            root.editorVm
-                            && root.editorVm.currentPlateIndex === plateIndex
-                        readonly property string plateThumbBase64:
-                            root.editorVm
-                            ? (isCurrent
-                               ? root.editorVm.currentPlateThumbnailBase64
-                               : root.editorVm.plateThumbnailBase64(plateIndex))
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: if (root.editorVm)
+                            root.editorVm.setCurrentPlateIndex(plateSummaryCard.plateIndex)
+                    }
+
+                    Image {
+                        anchors.fill: parent
+                        anchors.margins: 4
+                        fillMode: Image.PreserveAspectFit
+                        source: plateSummaryCard.plateThumbBase64.length > 0
+                            ? (plateSummaryCard.plateThumbBase64.indexOf("data:image/") === 0
+                               ? plateSummaryCard.plateThumbBase64
+                               : "data:image/png;base64," + plateSummaryCard.plateThumbBase64)
                             : ""
+                        visible: plateSummaryCard.plateThumbBase64.length > 0
+                        asynchronous: true
+                    }
 
-                        width: 112
-                        height: 112
-                        radius: Theme.radiusMD
-                        color: Theme.glassWindow
-                        border.width: 1.5
-                        border.color: isCurrent ? Theme.sidebarAccent : Theme.borderSubtle
-                        clip: true
+                    // Dark-tinted mini-bed fallback when no thumbnail is
+                    // cached (avoids a harsh white square on dark/light canvas).
+                    Item {
+                        anchors.fill: parent
+                        anchors.margins: 4
+                        visible: plateSummaryCard.plateThumbBase64.length === 0
 
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: if (root.editorVm)
-                                root.editorVm.setCurrentPlateIndex(plateIndex)
-                        }
-
-                        Image {
-                            anchors.fill: parent
-                            anchors.margins: 4
-                            fillMode: Image.PreserveAspectFit
-                            source: plateSummaryCard.plateThumbBase64.length > 0
-                                ? (plateSummaryCard.plateThumbBase64.indexOf("data:image/") === 0
-                                   ? plateSummaryCard.plateThumbBase64
-                                   : "data:image/png;base64," + plateSummaryCard.plateThumbBase64)
-                                : ""
-                            visible: plateSummaryCard.plateThumbBase64.length > 0
-                            asynchronous: true
-                        }
-
-                        // Dark-tinted mini-bed fallback when no thumbnail is
-                        // cached (avoids a harsh white square on dark/light canvas).
-                        Item {
-                            anchors.fill: parent
-                            anchors.margins: 4
-                            visible: plateSummaryCard.plateThumbBase64.length === 0
-
-                            Rectangle {
-                                id: miniBed
-                                anchors.fill: parent
-                                radius: Theme.radiusSM
-                                color: Theme.tipGlassBg
-                                border.width: 1
-                                border.color: Theme.tipGlassBorder
-                            }
-                            Canvas {
-                                id: miniBedGrid
-                                anchors.fill: parent
-                                antialiasing: false
-                                Connections {
-                                    target: Theme
-                                    function onThemeChanged() { miniBedGrid.requestPaint() }
-                                }
-                                onPaint: {
-                                    const ctx = getContext("2d")
-                                    ctx.clearRect(0, 0, width, height)
-                                    ctx.strokeStyle = Theme.tipGlassBorder
-                                    ctx.lineWidth = 1
-                                    const pitch = 12
-                                    ctx.beginPath()
-                                    for (let gx = 0.5; gx < width; gx += pitch) {
-                                        ctx.moveTo(gx, 0); ctx.lineTo(gx, height)
-                                    }
-                                    for (let gy = 0.5; gy < height; gy += pitch) {
-                                        ctx.moveTo(0, gy); ctx.lineTo(width, gy)
-                                    }
-                                    ctx.stroke()
-                                }
-                            }
-                        }
-
-                        // Embedded top-left plate badge (ref "1" badge).
                         Rectangle {
-                            id: plateBadge
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            anchors.margins: 4
-                            width: plateBadgeLabel.implicitWidth + 10
-                            height: plateBadgeLabel.implicitHeight + 4
+                            id: miniBed
+                            anchors.fill: parent
                             radius: Theme.radiusSM
-                            color: Theme.glassWindow
-                            Label {
-                                id: plateBadgeLabel
-                                anchors.centerIn: parent
-                                text: root.editorVm
-                                    ? qsTr("盘 %1").arg(plateIndex + 1)
-                                    : qsTr("盘")
-                                color: Theme.tipGlassText
-                                font.pixelSize: Theme.fontSizeXS
+                            color: Theme.tipGlassBg
+                            border.width: 1
+                            border.color: Theme.tipGlassBorder
+                        }
+                        Canvas {
+                            id: miniBedGrid
+                            anchors.fill: parent
+                            antialiasing: false
+                            Connections {
+                                target: Theme
+                                function onThemeChanged() { miniBedGrid.requestPaint() }
                             }
+                            onPaint: {
+                                const ctx = getContext("2d")
+                                ctx.clearRect(0, 0, width, height)
+                                ctx.strokeStyle = Theme.tipGlassBorder
+                                ctx.lineWidth = 1
+                                const pitch = 12
+                                ctx.beginPath()
+                                for (let gx = 0.5; gx < width; gx += pitch) {
+                                    ctx.moveTo(gx, 0); ctx.lineTo(gx, height)
+                                }
+                                for (let gy = 0.5; gy < height; gy += pitch) {
+                                    ctx.moveTo(0, gy); ctx.lineTo(width, gy)
+                                }
+                                ctx.stroke()
+                            }
+                        }
+                    }
+
+                    // Embedded top-left plate badge (ref "1" badge).
+                    Rectangle {
+                        id: plateBadge
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.margins: 4
+                        width: plateBadgeLabel.implicitWidth + 10
+                        height: plateBadgeLabel.implicitHeight + 4
+                        radius: Theme.radiusSM
+                        color: Theme.glassWindow
+                        Label {
+                            id: plateBadgeLabel
+                            anchors.centerIn: parent
+                            text: root.editorVm
+                                ? qsTr("盘 %1").arg(plateSummaryCard.plateIndex + 1)
+                                : qsTr("盘")
+                            color: Theme.tipGlassText
+                            font.pixelSize: Theme.fontSizeXS
                         }
                     }
                 }
@@ -639,6 +676,7 @@ Item {
             // so unsliced Preview never displays a dead white side column.
             Rectangle {
                 id: rightPanel
+                objectName: "previewLegend"
                 visible: root.hasPreviewData
                 anchors.right: verticalLayerRail.left
                 anchors.rightMargin: 8
@@ -1004,6 +1042,7 @@ Item {
             // (ref shotScreen/预览页.png bottom progress bar).
             Rectangle {
                 id: moveSliderBar
+                objectName: "previewMoveBar"
                 visible: root.hasPreviewData
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom

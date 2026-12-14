@@ -26,9 +26,8 @@ bool EditorViewModel::loadFile(const QString &filePath)
   {
     if (sliceService_)
       sliceService_->clearResults();
-    m_sliceResultPlateIndex = -1;
-    m_slicedPlateIndices.clear();
     m_stalePlateIndices.clear();
+    m_failedPlateIndices.clear();
     // Phase 239 (ENGN-01/02): new input invalidates the pending preview
     // switch and any previous-G-code reuse.
     m_pendingPreviewAfterSlice = false;
@@ -664,18 +663,15 @@ void EditorViewModel::clearWorkspace()
   m_selectedVolumeObjectSourceIndex = -1;
   m_selectedVolumeIndices.clear();
   m_selectedVolumeIndex = -1;
-  m_sliceResultPlateIndex = -1;
-  m_slicedPlateIndices.clear();
   m_stalePlateIndices.clear();
+  m_failedPlateIndices.clear();
   m_pendingPreviewAfterSlice = false;
   m_previewReusedPreviousGcode = false;
   m_slicingAll = false;
-  m_sliceAllQueue.clear();
   m_fitHint = QVector4D();
   if (m_sceneRenderStore)
     m_sceneRenderStore->clearSceneSnapshot();
   m_cachedMeshBatchSourceObjectIndices.clear();
-  m_sliceAllQueue.clear();
   statusText_ = QStringLiteral("已新建项目");
   // S1: ProjectService::clearProject emits NOTHING -- this local emission is
   // the only carrier. A cleared workspace replaces the whole scene (mesh
@@ -696,8 +692,8 @@ void EditorViewModel::refreshAfterLoad()
   if (m_sceneRenderStore)
     m_sceneRenderStore->clearSceneSnapshot();
   m_cachedMeshBatchSourceObjectIndices.clear();
-  m_slicedPlateIndices.clear();
   m_stalePlateIndices.clear();
+  m_failedPlateIndices.clear();
   m_pendingPreviewAfterSlice = false;
   m_previewReusedPreviousGcode = false;
   if (sliceService_)
@@ -720,65 +716,35 @@ void EditorViewModel::refreshAfterExternalSceneChange()
 
 void EditorViewModel::requestSliceAll()
 {
-  if (!projectService_ || projectService_->plateCount() <= 0)
+  if (!projectService_ || projectService_->plateCount() <= 0 || !sliceService_
+      || sliceService_->slicing() || sliceService_->exportBusy())
     return;
 
-  m_sliceAllQueue.clear();
+  QList<int> plates;
   for (int i = 0; i < projectService_->plateCount(); ++i) {
     // D-08 (Phase 17): exclude locked AND non-printable plates from slice-all.
     if (isPlateLocked(i) || !projectService_->isPlatePrintable(i)
         || !projectService_->isPlateReadyForSlice(i))
       continue;
     // v5.16 (ENGN-04): skip empty plates — an empty plate fails the slice and
-    // the failure handler clears the whole queue (upstream slice_all advances
-    // plate by plate instead).
+    // should not prevent processing the other plates.
     if (plateObjectCount(i) <= 0)
       continue;
-    m_sliceAllQueue.append(i);
+    plates.append(i);
   }
-  if (m_sliceAllQueue.isEmpty())
+  if (plates.isEmpty())
     return;
-  if (m_sliceAllQueue.size() > 1 && sliceService_) {
-    const QList<int> plates = m_sliceAllQueue;
-    m_sliceAllQueue.clear();
-    m_slicingAll = true;
-    m_parallelSliceAllActive = true;
-    m_activeSlicePlateIndex = plates.first();
-    statusText_ = tr("正在并行切片 %1 个平板...").arg(plates.size());
-    emit stateChanged();
-    pushSliceConfigToService();
-    sliceService_->startSliceAllPlates(plates);
-    return;
-  }
-  m_parallelSliceAllActive = false;
-  m_slicingAll = true;
-  continueSliceAllQueue();
-}
 
-void EditorViewModel::continueSliceAllQueue()
-{
-  if (m_sliceAllQueue.isEmpty())
-  {
-    m_slicingAll = false;
-    statusText_ = tr("全部平板切片完成");
-    emit stateChanged();
-    return;
+  // Slice All always applies the service's reuse policy. A locked or empty
+  // second plate must not turn it into an explicit single-plate reslice.
+  if (plates.size() == 1) {
+    if (!projectService_->setCurrentPlateIndex(plates.first()))
+      return;
+    emit sliceAllAdvanced(plates.first());
   }
-  const int plate = m_sliceAllQueue.takeFirst();
-  // MP9-followup: the queue advances the active-slice plate with the run.
-  m_activeSlicePlateIndex = plate;
-  statusText_ = tr("正在切片平板 %1/%2...").arg(plate + 1).arg(plate + m_sliceAllQueue.size() + 1);
-  emit stateChanged();
-  // MP5: every slice-all advance hands the view to the new plate (upstream
-  // select_plate_view after each plate completes).
-  emit sliceAllAdvanced(plate);
-  // FB-R7-05 (P1): inject the merged preset config + bed shape here too --
-  // startSlicePlate used to run on factory defaults whenever slice-all was
-  // the first slicing action of the session (layer_height 0.2 instead of
-  // the selected preset's value).
   pushSliceConfigToService();
-  if (sliceService_)
-    sliceService_->startSlicePlate(plate);
+  m_slicingAll = true;
+  sliceService_->startSliceAllPlates(plates);
 }
 
 bool EditorViewModel::requestExportGCode(const QString &targetPath)

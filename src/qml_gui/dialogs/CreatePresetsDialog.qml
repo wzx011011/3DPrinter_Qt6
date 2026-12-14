@@ -47,6 +47,7 @@ CxDialog {
     readonly property var scopeCategories: [2, 1, 0]
     // Selected category (PresetService::Category int). Default: process.
     property int selectedCategory: 0
+    property int initialCategory: 0
 
     // Per-scope window titles: upstream "Create Printer/Nozzle" (@1575) and
     // "Create Filament" (@660). The process scope has no upstream dialog, so
@@ -90,17 +91,6 @@ CxDialog {
         "YOOPAI", "Yousu", "Ziro", "Zyltech"
     ]
 
-    // Upstream static filament type fallback (CreatePresetsDialog.cpp:66-69),
-    // sorted like create_type_item (@873). Only used while no vendor bundle
-    // provides filament_type values.
-    readonly property var upstreamFilamentTypes: [
-        "ABS", "ABST", "ASA", "CPE", "Carbon Fiber", "FLEX", "GLAZE", "HIPS",
-        "METAL", "Misc", "NYLON", "Nylon", "PA", "PACF", "PC", "PCABS",
-        "PCCF", "PCTG", "PEEK", "PEI", "PET", "PETG", "PETGCF", "PHA", "PLA",
-        "PLA Tough", "PLA+", "PP", "PTBA", "PTBA90A", "PVA", "PVB", "SBS",
-        "TPE", "TPU", "TPU75D", "TPU92A", "TPU93A", "TPU98A", "rPLA"
-    ]
-
     // Upstream nozzle_diameter_vec (CreatePresetsDialog.cpp:166).
     readonly property var nozzleDiameters: [
         "0.4", "0.15", "0.2", "0.25", "0.3", "0.35", "0.5", "0.6", "0.75",
@@ -124,10 +114,9 @@ CxDialog {
     property string bedStlPath: ""
     property string bedSvgPath: ""
 
-    onOpened: {
-        // Default scope = process (the legacy entry semantics) → PrintCat.
-        scopeCombo.currentIndex = 2
-        root.selectedCategory = root.scopeCategories[2]
+    onAboutToShow: {
+        scopeCombo.currentIndex = root.scopeCategories.indexOf(root.initialCategory)
+        root.selectedCategory = root.initialCategory
         resetFilamentPane()
         resetPrinterPane()
         refreshInheritsList()
@@ -149,54 +138,13 @@ CxDialog {
         return out.replace(/[\t\n\r]/g, "")
     }
 
-    // upstream get_all_filament_presets → m_system_filament_types_set: the
-    // filament_type values of all loaded filament presets, sorted (@869-873);
-    // static list fallback while no vendor bundle is loaded.
-    function filamentTypeChoices() {
-        var types = []
-        if (root.configVm) {
-            var names = root.configVm.filamentPresetNames || []
-            for (var i = 0; i < names.length; ++i) {
-                var t = presetStringValue(
-                            root.configVm.wizardPresetValue(names[i], "filament_type"))
-                if (t.length > 0 && types.indexOf(t) < 0) types.push(t)
-            }
-        }
-        if (types.length === 0) types = root.upstreamFilamentTypes.slice()
-        types.sort()
-        return types
-    }
-
-    // upstream get_filament_preset_choices (@1211-1270): public names (the
-    // " @machine" suffix stripped) of filament presets matching the type.
-    function filamentPresetChoices(typeName) {
-        var out = []
-        if (!root.configVm || typeName.length === 0) return out
-        var names = root.configVm.filamentPresetNames || []
-        for (var i = 0; i < names.length; ++i) {
-            var t = presetStringValue(
-                        root.configVm.wizardPresetValue(names[i], "filament_type"))
-            if (t !== typeName) continue
-            var n = names[i]
-            var at = n.indexOf(" @")
-            if (at > 0) n = n.substring(0, at)
-            if (out.indexOf(n) < 0) out.push(n)
-        }
-        return out
-    }
-
-    // Resolve a public combo name back to a stored preset name.
-    function filamentBaseSelection() {
-        var pub = filPresetCombo.currentText
-        if (pub.length === 0 || !root.configVm) return ""
-        var names = root.configVm.filamentPresetNames || []
-        for (var i = 0; i < names.length; ++i) {
-            var n = names[i]
-            var at = n.indexOf(" @")
-            if (at > 0) n = n.substring(0, at)
-            if (n === pub) return names[i]
-        }
-        return pub
+    property var filamentRows: []
+    property var pickedTemplates: ({})
+    function pickTemplate(printer, name, enabled) {
+        const next = Object.assign({}, pickedTemplates)
+        if (enabled) next[printer] = name
+        else delete next[printer]
+        pickedTemplates = next
     }
 
     function pickedFromModel(model) {
@@ -230,7 +178,9 @@ CxDialog {
         filamentFromCurrent = true
         filVendorCombo.currentIndex = -1
         filCustomVendor.text = ""
-        filTypeCombo.model = filamentTypeChoices()
+        if (root.selectedCategory === 1 && root.configVm)
+            root.configVm.prepareFilamentCreation()
+        filTypeCombo.model = root.configVm ? root.configVm.filamentCreationTypes() : []
         filTypeCombo.currentIndex = -1
         filPresetCombo.model = []
         filPresetCombo.currentIndex = -1
@@ -238,14 +188,19 @@ CxDialog {
         rebuildPrinterGrid()
     }
 
-    // 3-column printer CheckBox grid content: every visible printer preset
-    // (upstream get_all_visible_printer_name; the compatible_printers filter
-    // degenerates to the full list while profiles carry no compat data).
     function rebuildPrinterGrid() {
-        printerGridModel.clear()
-        var names = root.configVm ? (root.configVm.printerPresetNames || []) : []
-        for (var i = 0; i < names.length; ++i)
-            printerGridModel.append({ name: names[i], picked: false })
+        pickedTemplates = {}
+        const type = filTypeCombo.currentText
+        const base = filamentFromCurrent ? filPresetCombo.currentText : ""
+        filamentRows = configVm && type && (!filamentFromCurrent || base)
+            ? configVm.filamentCreationTemplates(type, base) : []
+    }
+
+    function selectFilamentMode(grouped) {
+        filamentFromCurrent = grouped
+        filPresetCombo.model = grouped && configVm ? configVm.filamentCreationBases(filTypeCombo.currentText) : []
+        filPresetCombo.currentIndex = -1
+        rebuildPrinterGrid()
     }
 
     function createFilamentClicked() {
@@ -278,8 +233,6 @@ CxDialog {
             return
         }
         var typeRaw = filTypeCombo.currentText
-        // upstream name composition (@1130): "PLA-AERO" displays as "PLA Aero"
-        var typeName = typeRaw === "PLA-AERO" ? "PLA Aero" : typeRaw
         vendorName = removeSpecialKeys(vendorName)
         var serialName = removeSpecialKeys(filSerialInput.text)
         if (vendorName.length === 0 || serialName.length === 0) {
@@ -296,58 +249,39 @@ CxDialog {
             showInfo(qsTr("厂商不能为数字，请重新输入。"))
             return
         }
-        var targets = pickedFromModel(printerGridModel)
-        if (targets.length === 0) {
-            showInfo(qsTr("尚未选择任何打印机或预设，请至少选择一项。"))
-            return
-        }
-        var presetBaseName = vendorName + " " + typeName + " " + serialName
-        var basePreset = filamentFromCurrent
-                ? filamentBaseSelection()
-                : String(root.configVm.currentFilamentPreset || "")
-        if (basePreset.length === 0) {
+        const base = filamentFromCurrent ? filPresetCombo.currentText : ""
+        if (filamentFromCurrent && !base) {
             showInfo(qsTr("尚未选择基于哪个耗材预设创建，请先选择耗材预设。"))
             return
         }
-        // Duplicate names are not disabled upstream — the dialog asks and
-        // continues (@1132-1138). Existing targets stay reserved.
-        var pending = []
-        for (var t = 0; t < targets.length; ++t) {
-            var target = presetBaseName + " @ " + targets[t]
-            if (!root.configVm.presetExists(target))
-                pending.push({ printer: targets[t], name: target })
+        const targets = []
+        for (const printer of Object.keys(pickedTemplates)) {
+            if (!pickedTemplates[printer]) {
+                showInfo(qsTr("尚未选择基于哪个耗材预设创建，请先选择耗材预设。"))
+                return
+            }
+            targets.push({ printer: printer, source: pickedTemplates[printer] })
         }
-        if (pending.length === 0) {
-            showInfo(qsTr("同名耗材预设均已存在，已保留原有预设。"))
+        if (!targets.length) {
+            showInfo(qsTr("尚未选择任何打印机或预设，请至少选择一项。"))
             return
         }
-        if (pending.length < targets.length) {
-            showConfirm(qsTr("你创建的耗材名称 %1 已存在。\n如果继续，创建的预设将以全名显示。是否继续？").arg(presetBaseName),
-                        function() { createFilamentPresets(pending, basePreset, vendorName, typeRaw) })
-            return
+        function submit(aliasConfirmed, overwriteNames) {
+            const result = root.configVm.createFilamentPresets(vendorName, typeRaw, serialName,
+                                                               base, targets, aliasConfirmed, overwriteNames)
+            if (result.status === "alias") {
+                showConfirm(qsTr("你创建的耗材名称 %1 已存在。\n如果继续，创建的预设将以全名显示。是否继续？").arg(result.alias),
+                            function() { Qt.callLater(submit, true, []) })
+            } else if (result.status === "overwrite") {
+                showConfirm(qsTr("以下耗材预设已存在，是否覆盖？\n%1").arg(result.names.join("\n")),
+                            function() { Qt.callLater(submit, true, result.names) })
+            } else if (result.status === "created") {
+                openSuccess(false)
+            } else {
+                showInfo(qsTr("创建预设失败：") + root.configVm.lastPresetError)
+            }
         }
-        createFilamentPresets(pending, basePreset, vendorName, typeRaw)
-    }
-
-    function createFilamentPresets(pending, basePreset, vendorName, typeRaw) {
-        // upstream clone_presets_for_filament loop (@1144-1199): one preset
-        // per checked printer, seeded from the base preset.
-        var failures = 0
-        for (var i = 0; i < pending.length; ++i) {
-            var ok = root.configVm.createPresetFromBase(
-                        1 /* FilamentCat */, pending[i].name, basePreset, {
-                            filament_vendor: vendorName,
-                            compatible_printers: [pending[i].printer],
-                            filament_type: typeRaw
-                        }, false)
-            if (!ok) ++failures
-        }
-        if (failures > 0) {
-            showInfo(qsTr("部分预设创建失败：")
-                     + (root.configVm.lastPresetError || qsTr("创建预设失败")))
-            return
-        }
-        openSuccess(false)
+        submit(false, [])
     }
 
     // ── printer wizard state ──
@@ -487,48 +421,16 @@ CxDialog {
             showInfo(qsTr("你需要至少选择一个工艺预设。"))
             return
         }
-        var ov = { nozzle_diameter: parseFloat(nozzle) }
-        if (!createNozzle) {
-            // printable geometry from Page1 (upstream save_printable_area_config)
-            var vendor = canNotFindPrinter ? p1CustomVendor.text.trim()
-                                           : p1VendorCombo.currentText
-            ov.printable_area = (p1SpaceX.text.length > 0 ? p1SpaceX.text : "200")
-                    + "x" + (p1SpaceY.text.length > 0 ? p1SpaceY.text : "200")
-            ov.printable_origin = (p1OriginX.text.length > 0 ? p1OriginX.text : "0")
-                    + "," + (p1OriginY.text.length > 0 ? p1OriginY.text : "0")
-            ov.print_height = p1Height.text.length > 0 ? parseFloat(p1Height.text) : 200
-            ov.printer_vendor = vendor
-            ov.printer_model = model
-            if (bedStlPath.length > 0) ov.bed_model = bedStlPath
-            if (bedSvgPath.length > 0) ov.bed_texture = bedSvgPath
+        const form = {
+            nozzle: nozzle, nozzleOnly: createNozzle,
+            vendor: canNotFindPrinter ? p1CustomVendor.text.trim() : p1VendorCombo.currentText,
+            model: model, width: p1SpaceX.text, depth: p1SpaceY.text,
+            originX: p1OriginX.text, originY: p1OriginY.text, height: p1Height.text,
+            bedModel: bedStlPath, bedTexture: bedSvgPath
         }
-        if (!root.configVm.createPresetFromBase(
-                    2 /* PrinterCat */, printerPresetName, basePreset, ov, overwrite)) {
-            showInfo(qsTr("创建预设失败：")
-                     + (root.configVm.lastPresetError || qsTr("创建预设失败")))
-            return
-        }
-        // Clone the picked templates under the new printer. Upstream alias
-        // naming: filament "alias @machine" (@2795), process "alias @machine"
-        // with a missing space (@2810) — kept verbatim.
-        var failures = 0
-        for (var f = 0; f < filPicks.length; ++f) {
-            var filTarget = filPicks[f] + " @ " + printerPresetName
-            if (!overwrite && root.configVm.presetExists(filTarget)) continue  // reserved
-            if (!root.configVm.createPresetFromBase(
-                        1 /* FilamentCat */, filTarget, filPicks[f], {}, overwrite))
-                ++failures
-        }
-        for (var p = 0; p < procPicks.length; ++p) {
-            var procTarget = procPicks[p] + " @" + printerPresetName
-            if (!overwrite && root.configVm.presetExists(procTarget)) continue  // reserved
-            if (!root.configVm.createPresetFromBase(
-                        0 /* PrintCat */, procTarget, procPicks[p], {}, overwrite))
-                ++failures
-        }
-        if (failures > 0) {
-            showInfo(qsTr("部分预设创建失败：")
-                     + (root.configVm.lastPresetError || qsTr("创建预设失败")))
+        if (!root.configVm.createPrinterWithTemplates(printerPresetName, basePreset, form,
+                                                      filPicks, procPicks, overwrite)) {
+            showInfo(qsTr("创建预设失败：") + root.configVm.lastPresetError)
             return
         }
         openSuccess(true)
@@ -628,7 +530,7 @@ CxDialog {
         }
     }
 
-    // upstream TextInput with the "mm" side suffix + wxFILTER_DIGITS validator
+    // Dimensions and origin in unscaled millimeters
     // (@1974-1976, @2007-2018, @2088-2090).
     component DigitsField: Item {
         id: fieldRoot
@@ -641,7 +543,7 @@ CxDialog {
             implicitHeight: 24
             font.pixelSize: Theme.fontSizeMD
             rightPadding: unitText.width + Theme.spacingSM
-            validator: RegularExpressionValidator { regularExpression: /^[0-9]*$/ }
+            validator: RegularExpressionValidator { regularExpression: /^[0-9]*(?:[.][0-9]*)?$/ }
         }
         Text {
             id: unitText
@@ -690,6 +592,7 @@ CxDialog {
                 onClicked: barRoot.cancelClicked()
             }
             CxButton {
+                objectName: barRoot.objectName + "Accept"
                 text: barRoot.okText
                 enabled: barRoot.okEnabled
                 cxStyle: CxButton.Style.Primary
@@ -919,6 +822,7 @@ CxDialog {
                 OptionLabel { text: qsTr("厂商") }
                 PromptComboBox {
                     id: filVendorCombo
+                    objectName: "filVendorCombo"
                     Layout.preferredWidth: 200  // NAME_OPTION_COMBOBOX_SIZE
                     placeholderText: qsTr("选择厂商")
                     model: root.upstreamFilamentVendors
@@ -927,6 +831,7 @@ CxDialog {
                 }
                 PresetNameField {
                     id: filCustomVendor
+                    objectName: "filCustomVendor"
                     Layout.preferredWidth: 200
                     placeholderText: qsTr("输入自定义厂商")
                     visible: root.canNotFindVendorChk
@@ -953,14 +858,12 @@ CxDialog {
                 OptionLabel { text: qsTr("类型") }
                 PromptComboBox {
                     id: filTypeCombo
+                    objectName: "filTypeCombo"
                     Layout.preferredWidth: 200
                     placeholderText: qsTr("选择类型")
                     onActivated: function(i) {
                         currentIndex = i
-                        // upstream type-selection rebuild (@883-900)
-                        filPresetCombo.model = root.filamentPresetChoices(currentText)
-                        filPresetCombo.currentIndex = -1
-                        root.rebuildPrinterGrid()
+                        root.selectFilamentMode(root.filamentFromCurrent)
                     }
                 }
             }
@@ -976,6 +879,7 @@ CxDialog {
                     spacing: Theme.spacingXS
                     PresetNameField {
                         id: filSerialInput
+                        objectName: "filSerialInput"
                         Layout.preferredWidth: 200
                     }
                     // "e.g. Basic, Matte, Silk, Marble" hint, Body_12 grey (@928-930)
@@ -1019,10 +923,11 @@ CxDialog {
                     UpstreamRadio {
                         label: qsTr("基于当前耗材创建")
                         checked: root.filamentFromCurrent
-                        onPicked: root.filamentFromCurrent = true
+                        onPicked: root.selectFilamentMode(true)
                     }
                     PromptComboBox {
                         id: filPresetCombo
+                        objectName: "filPresetCombo"
                         Layout.preferredWidth: 300  // FILAMENT_PRESET_COMBOBOX_SIZE
                         placeholderText: qsTr("选择耗材预设")
                         visible: root.filamentFromCurrent
@@ -1032,9 +937,10 @@ CxDialog {
                         }
                     }
                     UpstreamRadio {
-                        label: qsTr("复制当前耗材预设")
+                        objectName: "filamentByPrinter"
+                        label: qsTr("按打印机选择耗材预设")
                         checked: !root.filamentFromCurrent
-                        onPicked: root.filamentFromCurrent = false
+                        onPicked: root.selectFilamentMode(false)
                     }
                 }
             }
@@ -1051,41 +957,59 @@ CxDialog {
                 wrapMode: Text.WordWrap
             }
 
-            // 3-column printer CheckBox grid in a max-350 scrolled panel
-            // (@699-707, wxGridSizer(3, 5, 5) @1034)
             CxScrollView {
+                id: filamentTemplatesScroll
                 Layout.fillWidth: true
+                Layout.fillHeight: true
                 Layout.leftMargin: Theme.insetMD
                 Layout.rightMargin: Theme.insetMD
                 Layout.maximumHeight: 350
-                Layout.fillHeight: true
-                Rectangle {
-                    // implicit sizes drive the ScrollView content size
-                    implicitWidth: filGridViewport.implicitWidth + 10
-                    implicitHeight: filGridViewport.implicitHeight + 10
-                    color: Theme.bgSurface  // upstream PRINTER_LIST_COLOUR
-                    ColumnLayout {
-                        id: filGridViewport
-                        anchors.centerIn: parent
-                        width: parent.width - 10
-                        Grid {
-                            id: filGrid
-                            columns: 3
-                            columnSpacing: 4
-                            rowSpacing: 4
-                            Repeater {
-                                model: ListModel {
-                                    id: printerGridModel
+                contentHeight: filGrid.implicitHeight
+                Grid {
+                    id: filGrid
+                    width: filamentTemplatesScroll.availableWidth
+                    columns: root.filamentFromCurrent ? 3 : 2
+                    spacing: Theme.spacingXS
+                    Repeater {
+                        model: root.filamentRows
+                        delegate: ColumnLayout {
+                            id: templateCell
+                            required property var modelData
+                            required property int index
+                            readonly property string printer: modelData.printer
+                            readonly property var choices: modelData.choices
+                            readonly property bool needsPicker: !root.filamentFromCurrent || choices.length > 1
+                            width: (filGrid.width - (filGrid.columns - 1) * filGrid.spacing) / filGrid.columns
+                            spacing: Theme.spacingXS
+                            CxCheckBox {
+                                id: printerCheck
+                                objectName: "filamentPrinter" + templateCell.index
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: templateCell.printer
+                                contentItem: Text {
+                                    leftPadding: printerCheck.indicator.width + printerCheck.spacing
+                                    text: printerCheck.text
+                                    font: printerCheck.font
+                                    color: Theme.textPrimary
+                                    wrapMode: Text.Wrap
+                                    verticalAlignment: Text.AlignVCenter
                                 }
-                                delegate: CxCheckBox {
-                                    id: printerGridCell
-                                    required property string name
-                                    required property bool picked
-                                    required property int index
-                                    text: name
-                                    font.pixelSize: Theme.fontSizeMD
-                                    checked: picked
-                                    onToggled: printerGridModel.setProperty(printerGridCell.index, "picked", checked)
+                                checked: Object.prototype.hasOwnProperty.call(root.pickedTemplates, templateCell.printer)
+                                onToggled: root.pickTemplate(templateCell.printer, templateCell.needsPicker
+                                                            ? templateChoice.currentText : templateCell.choices[0], checked)
+                            }
+                            PromptComboBox {
+                                id: templateChoice
+                                objectName: "filamentChoice" + templateCell.index
+                                Layout.fillWidth: true
+                                visible: templateCell.needsPicker
+                                placeholderText: qsTr("选择耗材预设")
+                                model: templateCell.choices
+                                currentIndex: -1
+                                onActivated: function(i) {
+                                    currentIndex = i
+                                    root.pickTemplate(templateCell.printer, templateCell.choices[i], true)
                                 }
                             }
                         }
@@ -1093,8 +1017,16 @@ CxDialog {
                 }
             }
 
-            // upstream DialogButtons {"OK"→"Create", "Cancel"} (@708, @1043-1046)
+            CxButton {
+                Layout.alignment: Qt.AlignHCenter
+                visible: root.configVm && !root.configVm.filamentIndexReady
+                enabled: root.configVm && !root.configVm.filamentIndexLoading
+                text: enabled ? qsTr("无法读取耗材目录，点击重试") : qsTr("正在读取耗材目录…")
+                onClicked: root.configVm.prepareFilamentCreation()
+            }
             DialogButtonsBar {
+                objectName: "createFilament"
+                okEnabled: !!(root.configVm && root.configVm.filamentIndexReady)
                 onOkClicked: root.createFilamentClicked()
                 onCancelClicked: root.reject()
             }
@@ -1247,12 +1179,14 @@ CxDialog {
                                         }
                                         PresetNameField {
                                             id: p1CustomVendor
+                                            objectName: "p1CustomVendor"
                                             Layout.preferredWidth: 200
                                             placeholderText: qsTr("输入自定义厂商")
                                             visible: root.canNotFindPrinter
                                         }
                                         PresetNameField {
                                             id: p1CustomModel
+                                            objectName: "p1CustomModel"
                                             Layout.preferredWidth: 200
                                             placeholderText: qsTr("输入自定义型号")
                                             visible: root.canNotFindPrinter
@@ -1337,8 +1271,8 @@ CxDialog {
                                     Layout.bottomMargin: Theme.insetSM
                                     spacing: Theme.spacingMD
                                     OptionLabel { text: qsTr("可打印空间") }
-                                    DigitsField { id: p1SpaceX; Layout.leftMargin: Theme.insetSM }
-                                    DigitsField { id: p1SpaceY }
+                                    DigitsField { id: p1SpaceX; objectName: "printerSpaceX"; Layout.leftMargin: Theme.insetSM }
+                                    DigitsField { id: p1SpaceY; objectName: "printerSpaceY" }
                                 }
 
                                 // Origin row (@1993-2023)
@@ -1349,8 +1283,8 @@ CxDialog {
                                     Layout.bottomMargin: Theme.insetSM
                                     spacing: Theme.spacingMD
                                     OptionLabel { text: qsTr("原点") }
-                                    DigitsField { id: p1OriginX; Layout.leftMargin: Theme.insetSM }
-                                    DigitsField { id: p1OriginY }
+                                    DigitsField { id: p1OriginX; objectName: "printerOriginX"; Layout.leftMargin: Theme.insetSM }
+                                    DigitsField { id: p1OriginY; objectName: "printerOriginY" }
                                 }
 
                                 // Hot Bed STL row (@2025-2049)
@@ -1409,7 +1343,7 @@ CxDialog {
                                     Layout.margins: Theme.spacingMD
                                     spacing: Theme.spacingMD
                                     OptionLabel { text: qsTr("最大打印高度") }
-                                    DigitsField { id: p1Height; Layout.leftMargin: Theme.insetSM }
+                                    DigitsField { id: p1Height; objectName: "printerHeight"; Layout.leftMargin: Theme.insetSM }
                                 }
                             }
                         }
@@ -1453,6 +1387,7 @@ CxDialog {
                                         }
                                         PromptComboBox {
                                             id: p2ModelCombo
+                                            objectName: "p2ModelCombo"
                                             Layout.preferredWidth: 280  // PRINTER_PRESET_MODEL_SIZE
                                             placeholderText: qsTr("选择型号")
                                             onActivated: function(i) {
@@ -1528,6 +1463,7 @@ CxDialog {
                                                 model: ListModel { id: filTplModel }
                                                 delegate: CxCheckBox {
                                                     id: filTplCell
+                                                    objectName: "filTplCell" + index
                                                     required property string name
                                                     required property bool picked
                                                     required property int index
@@ -1595,6 +1531,7 @@ CxDialog {
                                                 model: ListModel { id: procTplModel }
                                                 delegate: CxCheckBox {
                                                     id: procTplCell
+                                                    objectName: "procTplCell" + index
                                                     required property string name
                                                     required property bool picked
                                                     required property int index
@@ -1650,6 +1587,7 @@ CxDialog {
 
             // Page1 buttons {"OK"→next, "Cancel"} (@2097-2110)
             DialogButtonsBar {
+                objectName: "createPrinterPage1"
                 visible: root.printerPage === 1
                 okText: qsTr("下一步")
                 onOkClicked: {
@@ -1663,6 +1601,7 @@ CxDialog {
             // Page2 buttons {"Return", "OK"→"Create", "Cancel"}, Return
             // left-aligned (@2736-2744)
             DialogButtonsBar {
+                objectName: "createPrinterPage2"
                 visible: root.printerPage === 2
                 showReturn: true
                 onReturnClicked: root.printerPage = 1
@@ -1678,6 +1617,7 @@ CxDialog {
     // prompts throughout CreatePresetsDialog.cpp).
     ConfirmDialog {
         id: msgBox
+        objectName: "createPresetConfirmation"
         destructive: false
         dialogTitle: qsTr("提示")
         width: 480

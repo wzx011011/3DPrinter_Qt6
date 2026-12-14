@@ -458,7 +458,8 @@ public:
 
   static std::shared_ptr<PreviewRenderPackage> buildFromGCodeFile(
       const QString &filePath,
-      const PreviewPackOptions &packOptions = defaultPrepackOptions());
+      const PreviewPackOptions &packOptions = defaultPrepackOptions(),
+      QPointF plateOriginMm = {});
 
   static std::shared_ptr<const PreviewSourceIndex> buildSourceIndex(
       const QString &gcodePath,
@@ -502,10 +503,12 @@ public:
               int plateResultKey,
               std::shared_ptr<const PreviewRenderPackage> package);
 
-  LookupResult find(const QString &pathKey);
+  // A single local file may be reused on multiple plates. The geometry
+  // already includes that plate's world offset, so playback needs both keys.
+  LookupResult find(const QString &pathKey, int plateResultKey = -1);
   bool contains(const QString &pathKey) const;
 
-  void attachSourceIndex(const QString &pathKey,
+  void attachSourceIndex(const std::shared_ptr<const PreviewRenderPackage> &package,
                          std::shared_ptr<const PreviewSourceIndex> sourceIndex);
 
   void removeByPath(const QString &pathKey);
@@ -534,6 +537,7 @@ private:
     qint64 sourceFileMtimeMs = -1;
   };
 
+  std::list<Entry>::iterator findEntryLocked(const QString &key, int plateResultKey);
   void evictIfNeededLocked();
   void removeEntryLocked(std::list<Entry>::iterator it);
 
@@ -544,8 +548,8 @@ private:
   qint64 hitCount_ = 0;
   qint64 missCount_ = 0;
   std::list<Entry> lru_;
-  QHash<QString, std::list<Entry>::iterator> byPath_;
-  QHash<int, QString> pathByPlateKey_;
+  QMultiHash<QString, std::list<Entry>::iterator> byPath_;
+  QHash<int, std::list<Entry>::iterator> byPlateKey_;
 };
 
 } // namespace OWzx

@@ -25,12 +25,9 @@ class ProjectService;
 // EditorViewModel undo-wired methods (RenameCommand / PrintableCommand /
 // MoveObjectCommand -- the upstream take_snapshot equivalents).
 //
-// Refresh routing rides the S1 semantic clusters (EditorViewModel.h:2052):
-//   sceneTopologyChanged / plateChanged / currentPlateIndexChanged → rebuild
-//   (beginResetModel -- node set or plate membership changed);
-//   selectionChanged / stateChanged → dataChanged over the existing rows
-//   (selection, printable, names; stateChanged is the carrier for undo/redo
-//   because UndoRedoManager relays its stateChanged into the VM umbrella).
+// A topology change rebuilds nodes (including plate membership). Switching
+// plates updates IsCurrentPlateRole. Selection and undo changes refresh the
+// existing cells. Thumbnail and progress notifications leave the tree intact.
 // transformChanged is ignored: per-drag-frame transforms never alter tree
 // content, so the panel stays quiet during gizmo drags.
 class SceneTreeModel final : public QAbstractItemModel

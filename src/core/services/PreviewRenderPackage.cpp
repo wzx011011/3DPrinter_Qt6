@@ -59,6 +59,28 @@ inline std::string_view trimAscii(std::string_view sv)
   return sv.substr(b, e - b);
 }
 
+// GCodeProcessor::store_move_vertex assigns the startup sequence and the
+// first marked layer to layer 0. A prime line can be at a different Z from
+// that layer. Locate the standalone tag in the mapped bytes before inferring
+// layer heights, so no startup moves need to be discarded or renumbered.
+size_t firstPrintLayerOffset(std::string_view gcode)
+{
+  constexpr std::string_view tag = ";LAYER_CHANGE";
+  size_t pos = gcode.find(tag);
+  while (pos != std::string_view::npos)
+  {
+    const size_t prev = gcode.rfind('\n', pos);
+    const size_t start = prev == std::string_view::npos ? 0 : prev + 1;
+    const size_t end = gcode.find('\n', pos);
+    if (trimAscii(gcode.substr(start, end - start)) == tag)
+      return pos;
+    if (end == std::string_view::npos)
+      break;
+    pos = gcode.find(tag, end + 1);
+  }
+  return 0; // No markers: infer layers from the very first extrusion.
+}
+
 bool istartsWithAscii(std::string_view s, std::string_view prefix)
 {
   if (s.size() < prefix.size())
@@ -471,64 +493,182 @@ int classifyMoveKind(float dE, bool xyMoved, bool zMoved, bool wiping)
   return xyMoved || zMoved ? PreviewKindTravel : -1;
 }
 
+// Even the 1.4x silent fallback must fit the integer display clock.
+constexpr float kMaxPreviewSeconds = float(INT_MAX / 2);
+
 float parseEstimatedTimeValueAscii(std::string_view value)
 {
-  const std::string_view v = trimAscii(value);
+  auto v = trimAscii(value);
   if (v.empty())
     return 0.f;
-  const size_t c1 = v.find(':');
-  if (c1 != std::string_view::npos)
+  // Accept a complete clock, or Utils.hpp::get_time_dhms with or without
+  // the whitespace between fields. Do not accept a valid-looking prefix.
+  double total = 0.;
+  if (v.find(':') != std::string_view::npos)
   {
-    const size_t c2 = v.find(':', c1 + 1);
-    if (c2 != std::string_view::npos && v.find(':', c2 + 1) == std::string_view::npos)
+    int fields = 0;
+    while (true)
     {
-      float h = 0.f, m = 0.f, s = 0.f;
-      if (fastParseFloat(v.substr(0, c1), h)
-          && fastParseFloat(v.substr(c1 + 1, c2 - c1 - 1), m)
-          && fastParseFloat(v.substr(c2 + 1), s))
-      {
-        return h * 3600.f + m * 60.f + s;
-      }
-    }
-    else if (c2 == std::string_view::npos)
-    {
-      float m = 0.f, s = 0.f;
-      if (fastParseFloat(v.substr(0, c1), m) && fastParseFloat(v.substr(c1 + 1), s))
-        return m * 60.f + s;
+      const size_t end = v.find(':');
+      float n = 0.f;
+      if (++fields > 3 || !fastParseFloat(v.substr(0, end), n) || n < 0.f
+          || (fields > 1 && n >= 60.f))
+        return 0.f;
+      total = total * 60. + n;
+      if (end == std::string_view::npos)
+        break;
+      v.remove_prefix(end + 1);
     }
   }
+  else
+  {
+    int lastUnit = INT_MAX;
+    while (!v.empty())
+    {
+      size_t end = 0;
+      while (end < v.size() && (isAsciiDigit(v[end]) || v[end] == '.'))
+        ++end;
+      float n = 0.f;
+      if (!fastParseFloat(v.substr(0, end), n))
+        return 0.f;
+      v = trimAscii(v.substr(end));
+      if (v.empty() && lastUnit == INT_MAX)
+        return n <= kMaxPreviewSeconds ? n : 0.f;
+      if (v.empty())
+        return 0.f;
+      const char unit = asciiUpper(v.front());
+      const int scale = unit == 'D' ? 86400 : unit == 'H' ? 3600 : unit == 'M' ? 60 : unit == 'S' ? 1 : 0;
+      if (!scale || scale >= lastUnit)
+        return 0.f;
+      lastUnit = scale;
+      total += n * double(scale);
+      v = trimAscii(v.substr(1));
+    }
+  }
+  return total > 0. && total <= kMaxPreviewSeconds ? float(total) : 0.f;
+}
 
-  for (size_t i = 0; i < v.size(); ++i)
+void readPrintTimeComment(std::string_view line, PreviewRenderPackage &pkg)
+{
+  // GCodeProcessor.cpp:1406-1413. First-layer estimates and the model-only
+  // duration on a BBL line must never replace the entire job duration.
+  if (istartsWithAscii(line, "estimated printing time"))
   {
-    if (!isAsciiDigit(v[i]))
-      continue;
-    size_t j = i;
-    while (j < v.size() && isAsciiDigit(v[j]))
-      ++j;
-    if (j < v.size() && v[j] == 'h')
-    {
-      size_t k = j + 1;
-      while (k < v.size() && isAsciiDigit(v[k]))
-        ++k;
-      if (k > j + 1 && k < v.size() && v[k] == 'm')
-      {
-        float h = 0.f, m = 0.f;
-        fastParseFloat(v.substr(i, j - i), h);
-        fastParseFloat(v.substr(j + 1, k - j - 1), m);
-        return h * 3600.f + m * 60.f;
-      }
-    }
-    i = j;
+    const auto eq = line.find('=');
+    if (eq == std::string_view::npos)
+      return;
+    const auto tag = trimAscii(line.substr(0, eq));
+    const float seconds = parseEstimatedTimeValueAscii(line.substr(eq + 1));
+    if (seconds <= 0.f)
+      return;
+    if (iequalsAscii(tag, "estimated printing time (normal mode)"))
+      pkg.normalTimeSecs = seconds;
+    else if (iequalsAscii(tag, "estimated printing time (silent mode)"))
+      pkg.stealthTimeSecs = seconds;
   }
+  else if (istartsWithAscii(line, "model printing time:"))
+  {
+    constexpr std::string_view tag = "; total estimated time:";
+    const size_t pos = ifindAscii(line, tag);
+    if (pos == std::string_view::npos)
+      return;
+    const float seconds = parseEstimatedTimeValueAscii(line.substr(pos + tag.size()));
+    // BBL emits the same tag in normal, then silent order.
+    if (seconds > 0.f)
+      (pkg.normalTimeSecs > 0.f ? pkg.stealthTimeSecs : pkg.normalTimeSecs) = seconds;
+  }
+}
 
-  if (v.back() == 's')
+// Text G-code provides job totals, not GCodeProcessor's per-move clocks.
+// Allocate the remaining duration by the estimated motion times; retain
+// pauses at their actual positions. The native processor path never uses this.
+void finalizeExternalTime(PreviewRenderPackage &pkg, const std::vector<std::pair<size_t, float>> &dwells,
+                          size_t timedMoves, const std::vector<std::pair<size_t, QString>> &customRoles)
+{
+  auto &clock = pkg.moveAccumulatedTime;
+  if (clock.empty() || pkg.layerCount <= 0 || clock.size() != pkg.segments.size())
+    return;
+  const double motion = clock.back();
+  if (!std::isfinite(motion) || motion < 0. || motion + pkg.dwellSeconds > kMaxPreviewSeconds)
   {
-    float secs = 0.f;
-    if (fastParseFloat(v.substr(0, v.size() - 1), secs))
-      return secs;
+    clock.clear();
+    return;
   }
-  float secs = 0.f;
-  return fastParseFloat(v, secs) ? secs : 0.f;
+  if (pkg.normalTimeSecs <= 0.f)
+    pkg.normalTimeSecs = float(motion + pkg.dwellSeconds);
+
+  // A declared total already includes G4. A trailing G4 belongs to the
+  // final position, without adding geometry, layers or a fictitious move.
+  const auto fill = [&](float total, std::vector<float> &times, QVector<float> &layers, float &maxTime) {
+    const bool normal = &times == &clock;
+    const double moving = std::max(0., double(total) - pkg.dwellSeconds);
+    // A normal-mode footer can include an untagged ending sequence. Use
+    // only that tail to reconcile the total with known TIME_ELAPSED marks.
+    const double anchor = normal && timedMoves && timedMoves < clock.size()
+                          && clock[timedMoves - 1] <= moving ? clock[timedMoves - 1] : 0.;
+    const double scale = motion > anchor ? (moving - anchor) / (motion - anchor) : 0.;
+    times.resize(clock.size());
+    layers.fill(0.f, pkg.layerCount);
+    std::array<double, PreviewStyle::kRoleCount> roleSeconds{};
+    auto custom = customRoles.cbegin();
+    auto pause = dwells.cbegin();
+    double paused = 0.;
+    double previousMotion = 0.;
+    float previous = 0.f;
+    for (size_t i = 0; i < clock.size(); ++i)
+    {
+      while (pause != dwells.cend() && pause->first <= i)
+        paused += (pause++)->second;
+      const double position = clock[i] <= anchor ? clock[i] : anchor + (clock[i] - anchor) * scale;
+      const float now = i + 1 == clock.size() ? total : std::min(total, float(position + paused));
+      times[i] = now;
+      const auto &segment = pkg.segments[i];
+      layers[qBound(0, segment.layer, pkg.layerCount - 1)] += now - previous;
+      // Use the same calibrated interval as the slider, before adding G4.
+      if (segment.kind == PreviewKindExtrude)
+      {
+        const double dt = std::max(0., position - previousMotion);
+        roleSeconds[size_t(segment.role)] += dt;
+        if (normal && !pkg.prepareTimeCaptured)
+        {
+          pkg.prepareTimeSeconds = std::min(total, float(previousMotion + paused));
+          pkg.prepareTimeCaptured = true;
+        }
+        if (normal && segment.role == 0 && custom != customRoles.cend() && dt > 0.)
+        {
+          while (custom + 1 != customRoles.cend() && (custom + 1)->first <= i)
+            ++custom;
+          pkg.roleTimeAccum[custom->second] += dt;
+        }
+      }
+      previousMotion = position;
+      previous = now;
+    }
+    maxTime = *std::max_element(layers.cbegin(), layers.cend());
+    auto &byIndex = normal ? pkg.roleTimeByIndex : pkg.roleTimeByIndexStealth;
+    for (int role = 0; role < PreviewStyle::kRoleCount; ++role)
+    {
+      const double seconds = roleSeconds[size_t(role)];
+      if (seconds <= 0.)
+        continue;
+      byIndex.insert(role, seconds);
+      if (normal && role > 0)
+        pkg.roleTimeAccum[PreviewStyle::roleLabel(role)] += seconds;
+    }
+  };
+
+  // Both modes use the original motion weights. Compute silent first, then
+  // reuse the original buffer for normal mode (no duplicate normal table).
+  if (pkg.stealthTimeSecs > 0.f)
+    fill(pkg.stealthTimeSecs, pkg.moveAccumulatedTimeStealth, pkg.layerTimesStealth, pkg.maxLayerTimeStealth);
+  fill(pkg.normalTimeSecs, clock, pkg.layerTimes, pkg.maxLayerTime);
+  for (auto &segment : pkg.segments)
+  {
+    const int index = qBound(0, segment.layer, pkg.layerCount - 1);
+    segment.layer_time = pkg.layerTimes.at(index);
+    if (!pkg.layerTimesStealth.isEmpty())
+      segment.layer_time_stealth = pkg.layerTimesStealth.at(index);
+  }
 }
 
 bool parseAxisAscii(std::string_view line, char axis, float &value)
@@ -1402,7 +1542,8 @@ size_t PreviewRenderPackage::estimatedMemoryBytes() const
 {
   size_t bytes = sizeof(PreviewRenderPackage);
   bytes += segments.capacity() * sizeof(PreviewSegment);
-  bytes += moveAccumulatedTime.capacity() * sizeof(float);
+  bytes += (moveAccumulatedTime.capacity() + moveAccumulatedTimeStealth.capacity()) * sizeof(float);
+  bytes += size_t(layerTimesStealth.size()) * sizeof(float);
   bytes += size_t(layerFirstMove.size() + layerLastMove.size()) * sizeof(int);
   bytes += size_t(layerTimes.size() + layerZs.size()) * sizeof(float);
   bytes += size_t(prepackedOutput.gcv1Data.size());
@@ -2132,7 +2273,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromProcessor
 
 std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile(
     const QString &filePath,
-    const PreviewPackOptions &packOptions)
+    const PreviewPackOptions &packOptions,
+    QPointF plateOriginMm)
 {
   QFile file(filePath);
   if (!file.open(QIODevice::ReadOnly))
@@ -2162,6 +2304,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
 
   auto pkg = std::make_shared<PreviewRenderPackage>();
   pkg->sourceGcodePath = filePath;
+  const size_t firstPrintLayer = dataLen ? firstPrintLayerOffset({dataPtr, dataLen}) : 0;
   const size_t estMoves = std::max<size_t>(1024, dataLen / 34);
   pkg->segments.reserve(estMoves);
   pkg->moveAccumulatedTime.reserve(estMoves);
@@ -2177,7 +2320,9 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   int layer = 0;
   int moveIndex = 0;
   int currentRole = 0;
-  std::string currentUnknownRoleName = "TRAVEL";
+  QString currentUnknownRoleName = QStringLiteral("TRAVEL");
+  // Keep one name per custom feature run, without enlarging every segment.
+  std::vector<std::pair<size_t, QString>> customRoles;
 
   // Current feedrate in mm/s (the F word is mm/min; converted once at parse
   // so every consumer stays upstream mm/s, GCodeProcessor m_feedrate).
@@ -2192,16 +2337,13 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
   int currentExtruder = 0;
   bool relativeExtrusion = false;
   bool absolutePositioning = true;
-  float dwellSeconds = 0.f;
-  bool elapsedTagSeen = false;
+  std::vector<std::pair<size_t, float>> dwells;
+  size_t timedMoves = 0;
   float currentWidth = 0.f;
   float currentHeight = 0.f;
   // Layer height derived from the Z delta when the file tags no ;HEIGHT:
   // (z of the new layer minus z of the layer below).
   float derivedLayerHeight = 0.f;
-  float elapsedTime = 0.f;
-  float layerStartElapsed = 0.f;
-  float currentLayerTime = 0.f;
   float printLayerZ = 0.f;
   bool hasPrintLayerZ = false;
 
@@ -2222,10 +2364,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
 
   // Flat fixed-size counters flushed to QHash ONCE at end (zero inner-loop QHash/QString allocs).
   std::array<int, PreviewStyle::kRoleCount> extrudeRoleCounts{};
-  std::array<double, PreviewStyle::kRoleCount> extrudeRoleTimeArr{};
   std::array<double, PreviewStyle::kRoleCount> extrudeRoleFilamentArr{};
   std::array<int, PreviewKindCount> kindFeatureCounts{};
-  QHash<QString, double> zeroRoleTimeAccum;
 
   // Comment markers (COLOR_CHANGE / PAUSE_PRINT / CUSTOM_GCODE /
   // MANUAL_TOOL_CHANGE) sit at a layer boundary: the tick belongs to the
@@ -2255,13 +2395,17 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
     return cachedArea;
   };
 
+  // Files store plate-local moves. Like GCodeProcessor::store_move_vertex,
+  // translate only emitted vertices so parsing and timing stay machine-local.
+  const float offsetX = float(plateOriginMm.x());
+  const float offsetY = float(plateOriginMm.y());
   auto appendMarkerSegment = [&](int markerKind, float mx, float my, float mz, int lineNo) {
     PreviewSegment seg;
-    seg.x1 = mx;
-    seg.y1 = my;
+    seg.x1 = mx + offsetX;
+    seg.y1 = my + offsetY;
     seg.z1 = mz;
-    seg.x2 = mx;
-    seg.y2 = my;
+    seg.x2 = seg.x1;
+    seg.y2 = seg.y1;
     seg.z2 = mz + PreviewStyle::kMarkerTickHeight;
     const float *kc = PreviewStyle::kindBaseColor(markerKind);
     seg.baseR = kc[0];
@@ -2272,7 +2416,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
     seg.temperature = currentTemp;
     seg.width = currentWidth;
     seg.height = currentHeight;
-    seg.layer_time = currentLayerTime;
+    seg.layer_time = 0.f; // filled after parsing footer and elapsed-time anchors
     seg.acceleration = 0.f;
     seg.extruder_id = currentExtruder;
     seg.layer = layer;
@@ -2332,7 +2476,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
         const std::string_view t = trimAscii(raw.substr(6));
         currentRole = roleForTypeAscii(t);
         if (currentRole == 0)
-          currentUnknownRoleName.assign(t.data(), t.size());
+          currentUnknownRoleName = QString::fromUtf8(t.data(), int(t.size()));
       }
       else if (ifindAscii(raw, "FEATURE") != std::string_view::npos)
       {
@@ -2351,7 +2495,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
             {
               currentRole = roleForTypeAscii(t);
               if (currentRole == 0)
-                currentUnknownRoleName.assign(t.data(), t.size());
+                currentUnknownRoleName = QString::fromUtf8(t.data(), int(t.size()));
             }
           }
         }
@@ -2400,11 +2544,28 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
 
       float taggedValue = 0.f;
       if (ifindAscii(raw, "TIME_ELAPSED") != std::string_view::npos
-          && matchTaggedFloatAscii(raw, "TIME_ELAPSED", taggedValue))
+          && matchTaggedFloatAscii(raw, "TIME_ELAPSED", taggedValue)
+          && taggedValue > 0.f && taggedValue <= kMaxPreviewSeconds)
       {
-        elapsedTime = taggedValue;
-        currentLayerTime = qMax(0.f, elapsedTime - layerStartElapsed);
-        elapsedTagSeen = true;
+        // TIME_ELAPSED is cumulative. Preserve each known interval, including
+        // unequal layers, and estimate only positions between successive tags.
+        // Keep the clock motion-only until the final G4 pass below.
+        auto &clock = pkg->moveAccumulatedTime;
+        const float start = timedMoves ? clock[timedMoves - 1] : 0.f;
+        const float end = taggedValue - pkg->dwellSeconds;
+        if (clock.size() > timedMoves && end >= start)
+        {
+          const double duration = clock.back() - start;
+          const double scale = duration > 0. ? (end - start) / duration : 0.;
+          for (size_t i = timedMoves; i < clock.size(); ++i)
+            clock[i] = start + float((clock[i] - start) * scale);
+          clock.back() = end;
+          timedMoves = clock.size();
+          // A pause immediately before this tag belongs to the interval
+          // just closed, even if there are more moves after the comment.
+          for (auto it = dwells.rbegin(); it != dwells.rend() && it->first == timedMoves; ++it)
+            --it->first;
+        }
       }
       if (istartsWithAscii(raw, ";WIDTH") || istartsWithAscii(raw, "; LINE_WIDTH"))
       {
@@ -2504,21 +2665,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
           });
         }
       }
-      if (ifindAscii(raw, "ESTIMATED PRINTING TIME") != std::string_view::npos)
-      {
-        const size_t eq = raw.find('=');
-        if (eq != std::string_view::npos)
-        {
-          const float secs = parseEstimatedTimeValueAscii(raw.substr(eq + 1));
-          if (secs > 0.f)
-          {
-            if (ifindAscii(raw, "SILENT MODE") != std::string_view::npos)
-              pkg->stealthTimeSecs = secs;
-            else if (ifindAscii(raw, "NORMAL MODE") != std::string_view::npos)
-              pkg->normalTimeSecs = secs;
-          }
-        }
-      }
+      readPrintTimeComment(trimAscii(raw.substr(1)), *pkg);
       continue;
     }
 
@@ -2657,21 +2804,20 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       }
       const bool extruding = (kind == PreviewKindExtrude) && extrusionDelta > 0.00001f;
 
-      if (extruding)
+      if (extruding && lineEnd >= firstPrintLayer)
       {
         if (!hasPrintLayerZ)
         {
           printLayerZ = nz;
           hasPrintLayerZ = true;
           pkg->layerZs.append(printLayerZ);
+          flushPendingTicks();
           // First layer: the Z of the first extrusion is a usable layer
           // height stand-in when the file tags no ;HEIGHT:.
           derivedLayerHeight = nz > 0.f ? nz : 0.f;
         }
         else if (!PreviewStyle::isSameZ(nz, printLayerZ))
         {
-          pkg->layerTimes.append(currentLayerTime);
-          pkg->maxLayerTime = qMax(pkg->maxLayerTime, currentLayerTime);
           ++layer;
           flushPendingTicks();
           // Derive the layer height from the Z step (z - previous layer top)
@@ -2679,8 +2825,6 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
           derivedLayerHeight = qMax(0.f, nz - printLayerZ);
           printLayerZ = nz;
           pkg->layerZs.append(printLayerZ);
-          layerStartElapsed = elapsedTime;
-          currentLayerTime = 0.f;
         }
       }
 
@@ -2751,18 +2895,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
         pkg->extruderUsedLength[currentExtruder] += extrusionDelta;
         extrudeRoleCounts[size_t(role)] += 1;
         extrudeRoleFilamentArr[size_t(role)] += extrusionDelta;
-        if (currentFeedrate > 0.f)
-        {
-          const double dtSec = double(dist) / double(currentFeedrate);
-          extrudeRoleTimeArr[size_t(role)] += dtSec;
-          if (role == 0)
-            zeroRoleTimeAccum[QString::fromUtf8(currentUnknownRoleName.data(), int(currentUnknownRoleName.size()))] += dtSec;
-        }
-        if (!pkg->prepareTimeCaptured)
-        {
-          pkg->prepareTimeSeconds = pkg->moveAccumulatedTime.empty() ? 0.f : pkg->moveAccumulatedTime.back();
-          pkg->prepareTimeCaptured = true;
-        }
+        if (role == 0 && (customRoles.empty() || customRoles.back().second != currentUnknownRoleName))
+          customRoles.emplace_back(pkg->segments.size(), currentUnknownRoleName);
         pkg->filamentSplitLength[PreviewStyle::filamentSplitBucketForRole(role)] += extrusionDelta;
         pkg->filamentSplitLengthByExtruder[currentExtruder]
             [PreviewStyle::filamentSplitBucketForRole(role)] += extrusionDelta;
@@ -2784,11 +2918,11 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
         ++travelMoveCount;
 
       PreviewSegment seg;
-      seg.x1 = x;
-      seg.y1 = y;
+      seg.x1 = x + offsetX;
+      seg.y1 = y + offsetY;
       seg.z1 = z;
-      seg.x2 = nx;
-      seg.y2 = ny;
+      seg.x2 = nx + offsetX;
+      seg.y2 = ny + offsetY;
       seg.z2 = nz;
       if (extruding)
       {
@@ -2828,7 +2962,7 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       seg.height = currentHeight > 0.f
           ? currentHeight
           : (derivedLayerHeight > 0.f ? derivedLayerHeight : nz);
-      seg.layer_time = currentLayerTime;
+      seg.layer_time = 0.f; // filled after parsing footer and elapsed-time anchors
       seg.acceleration = currentAccel;
       seg.volumetric_rate = volumetricRate;
       seg.jerk = currentJerk;
@@ -3009,8 +3143,12 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
         if (parseAxisAscii(command, 'P', ms) && ms > 0.f)
           seconds = ms / 1000.f;
       }
-      if (seconds > 0.f)
-        dwellSeconds += seconds;
+      if (seconds > 0.f && seconds <= kMaxPreviewSeconds - pkg->dwellSeconds)
+      {
+        // Delay the following move, or the end of the file for a final G4.
+        dwells.emplace_back(pkg->segments.size(), seconds);
+        pkg->dwellSeconds += seconds;
+      }
       continue;
     }
     if (gcode == 28)
@@ -3111,17 +3249,6 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       pkg->featureCount.insert(PreviewStyle::roleLabel(r), extrudeRoleCounts[size_t(r)]);
     if (extrudeRoleFilamentArr[size_t(r)] > 0.0)
       pkg->roleFilamentLength.insert(r, extrudeRoleFilamentArr[size_t(r)]);
-    if (extrudeRoleTimeArr[size_t(r)] > 0.0)
-    {
-      pkg->roleTimeByIndex.insert(r, extrudeRoleTimeArr[size_t(r)]);
-      if (r > 0)
-        pkg->roleTimeAccum.insert(PreviewStyle::roleLabel(r), extrudeRoleTimeArr[size_t(r)]);
-    }
-  }
-  for (auto it = zeroRoleTimeAccum.cbegin(); it != zeroRoleTimeAccum.cend(); ++it)
-  {
-    if (it.value() > 0.0)
-      pkg->roleTimeAccum[it.key()] += it.value();
   }
   for (int k = 0; k < PreviewKindCount; ++k)
   {
@@ -3131,9 +3258,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
 
   pkg->moveCount = moveIndex;
   pkg->layerCount = qMax(1, hasPrintLayerZ ? layer + 1 : 1);
-  pkg->dwellSeconds = dwellSeconds;
 
-  if (!pkg->segments.empty() && !elapsedTagSeen)
+  if (!pkg->segments.empty() && timedMoves == 0)
   {
     const int n = int(pkg->segments.size());
     std::vector<float> dist(size_t(n), 0.f);
@@ -3190,42 +3316,8 @@ std::shared_ptr<PreviewRenderPackage> PreviewGeometryBuilder::buildFromGCodeFile
       accElapsed += dt[size_t(i)];
       pkg->moveAccumulatedTime.push_back(accElapsed);
     }
-
-    pkg->layerTimes.assign(size_t(qMax(1, pkg->layerCount)), 0.f);
-    std::vector<float> layerDt(size_t(qMax(1, pkg->layerCount)), 0.f);
-    for (int i = 0; i < n; ++i)
-    {
-      const int li = qBound(0, pkg->segments[size_t(i)].layer, pkg->layerCount - 1);
-      layerDt[size_t(li)] += dt[size_t(i)];
-    }
-    pkg->maxLayerTime = 0.f;
-    for (int li = 0; li < pkg->layerCount; ++li)
-    {
-      const float lt = layerDt[size_t(li)];
-      pkg->layerTimes[li] = lt;
-      pkg->maxLayerTime = std::max(pkg->maxLayerTime, lt);
-    }
-
-    std::array<double, PreviewStyle::kRoleCount> roleSeconds{};
-    for (int i = 0; i < n; ++i)
-    {
-      const auto &sg = pkg->segments[size_t(i)];
-      if (sg.kind != PreviewKindExtrude)
-        continue;
-      if (sg.role >= 0 && sg.role < PreviewStyle::kRoleCount)
-        roleSeconds[size_t(sg.role)] += dt[size_t(i)];
-    }
-    for (auto it = pkg->roleTimeAccum.begin(); it != pkg->roleTimeAccum.end(); ++it)
-    {
-      const int role = PreviewStyle::roleForType(it.key());
-      it.value() = (role >= 0 && role < PreviewStyle::kRoleCount) ? roleSeconds[size_t(role)] : 0.0;
-    }
   }
-  else
-  {
-    pkg->layerTimes.append(currentLayerTime);
-    pkg->maxLayerTime = qMax(pkg->maxLayerTime, currentLayerTime);
-  }
+  finalizeExternalTime(*pkg, dwells, timedMoves, customRoles);
 
   pkg->extrudeMoveCount = extrudeMoveCount;
   pkg->travelMoveCount = travelMoveCount;
@@ -3364,6 +3456,15 @@ QString PlatePreviewCache::normalizePathKey(const QString &path)
 #endif
 }
 
+std::list<PlatePreviewCache::Entry>::iterator PlatePreviewCache::findEntryLocked(
+    const QString &key, int plateResultKey)
+{
+  if (plateResultKey < 0)
+    return byPath_.value(key, lru_.end());
+  const auto it = byPlateKey_.value(plateResultKey, lru_.end());
+  return it != lru_.end() && it->key == key ? it : lru_.end();
+}
+
 void PlatePreviewCache::insert(const QString &pathKey,
                                int plateResultKey,
                                std::shared_ptr<const PreviewRenderPackage> package)
@@ -3374,19 +3475,17 @@ void PlatePreviewCache::insert(const QString &pathKey,
 
   std::lock_guard<std::mutex> lock(mutex_);
 
-  if (auto existing = byPath_.find(key); existing != byPath_.end())
-    removeEntryLocked(existing.value());
-
-  if (plateResultKey >= 0)
-  {
-    if (auto oldPlatePath = pathByPlateKey_.find(plateResultKey); oldPlatePath != pathByPlateKey_.end())
-    {
-      const QString stalePath = oldPlatePath.value();
-      pathByPlateKey_.erase(oldPlatePath);
-      if (stalePath != key)
-      {
-        if (auto staleIt = byPath_.find(stalePath); staleIt != byPath_.end())
-          removeEntryLocked(staleIt.value());
+  if (plateResultKey >= 0) {
+    const auto old = byPlateKey_.value(plateResultKey, lru_.end());
+    if (old != lru_.end())
+      removeEntryLocked(old);
+  } else {
+    // Standalone entries have no plate identity. Replace only the earlier
+    // standalone copy while keeping project-owned copies of the same file.
+    for (auto it = byPath_.constFind(key); it != byPath_.constEnd() && it.key() == key; ++it) {
+      if (it.value()->plateResultKey < 0) {
+        removeEntryLocked(it.value());
+        break;
       }
     }
   }
@@ -3408,21 +3507,21 @@ void PlatePreviewCache::insert(const QString &pathKey,
   auto it = lru_.begin();
   byPath_.insert(key, it);
   if (plateResultKey >= 0)
-    pathByPlateKey_.insert(plateResultKey, key);
+    byPlateKey_.insert(plateResultKey, it);
   totalMemoryBytes_ += it->memoryBytes;
 
   evictIfNeededLocked();
 }
 
-PlatePreviewCache::LookupResult PlatePreviewCache::find(const QString &pathKey)
+PlatePreviewCache::LookupResult PlatePreviewCache::find(const QString &pathKey, int plateResultKey)
 {
   const QString key = normalizePathKey(pathKey);
   if (key.isEmpty())
     return {};
 
   std::lock_guard<std::mutex> lock(mutex_);
-  auto it = byPath_.find(key);
-  if (it == byPath_.end())
+  const auto it = findEntryLocked(key, plateResultKey);
+  if (it == lru_.end())
   {
     ++missCount_;
     return {};
@@ -3430,7 +3529,7 @@ PlatePreviewCache::LookupResult PlatePreviewCache::find(const QString &pathKey)
 
   // Validate disk backing file size/mtime so an external rewrite or post-processor
   // mutation invalidates the cached package automatically.
-  const Entry &existing = *it.value();
+  const Entry &existing = *it;
   if (existing.sourceFileSize >= 0)
   {
     const QFileInfo fi(pathKey);
@@ -3438,17 +3537,17 @@ PlatePreviewCache::LookupResult PlatePreviewCache::find(const QString &pathKey)
         || fi.size() != existing.sourceFileSize
         || fi.lastModified().toMSecsSinceEpoch() != existing.sourceFileMtimeMs)
     {
-      removeEntryLocked(it.value());
+      removeEntryLocked(it);
       ++missCount_;
       return {};
     }
   }
 
   ++hitCount_;
-  lru_.splice(lru_.begin(), lru_, it.value());
+  lru_.splice(lru_.begin(), lru_, it);
   LookupResult res;
-  res.package = it.value()->package;
-  res.sourceIndex = it.value()->sourceIndex ? it.value()->sourceIndex : it.value()->package->sourceIndex;
+  res.package = it->package;
+  res.sourceIndex = it->sourceIndex ? it->sourceIndex : it->package->sourceIndex;
   return res;
 }
 
@@ -3475,19 +3574,21 @@ bool PlatePreviewCache::contains(const QString &pathKey) const
   return true;
 }
 
-void PlatePreviewCache::attachSourceIndex(const QString &pathKey,
-                                          std::shared_ptr<const PreviewSourceIndex> sourceIndex)
+void PlatePreviewCache::attachSourceIndex(
+    const std::shared_ptr<const PreviewRenderPackage> &package,
+    std::shared_ptr<const PreviewSourceIndex> sourceIndex)
 {
-  const QString key = normalizePathKey(pathKey);
-  if (key.isEmpty() || !sourceIndex)
+  if (!package || !sourceIndex)
     return;
 
+  const QString key = normalizePathKey(package->sourceGcodePath);
   std::lock_guard<std::mutex> lock(mutex_);
-  auto it = byPath_.find(key);
-  if (it == byPath_.end())
+  const auto it = findEntryLocked(key, package->plateResultKey);
+  // The async scan can finish after re-slicing to the same output path.
+  if (it == lru_.end() || it->package != package)
     return;
 
-  Entry &entry = *it.value();
+  Entry &entry = *it;
   const size_t oldSrcBytes = entry.sourceIndex ? entry.sourceIndex->estimatedMemoryBytes() : 0;
   const size_t newSrcBytes = sourceIndex->estimatedMemoryBytes();
   entry.sourceIndex = std::move(sourceIndex);
@@ -3505,8 +3606,8 @@ void PlatePreviewCache::removeByPath(const QString &pathKey)
   if (key.isEmpty())
     return;
   std::lock_guard<std::mutex> lock(mutex_);
-  if (auto it = byPath_.find(key); it != byPath_.end())
-    removeEntryLocked(it.value());
+  while (byPath_.contains(key))
+    removeEntryLocked(byPath_.value(key));
 }
 
 void PlatePreviewCache::removeByPlateKey(int plateResultKey)
@@ -3514,13 +3615,9 @@ void PlatePreviewCache::removeByPlateKey(int plateResultKey)
   if (plateResultKey < 0)
     return;
   std::lock_guard<std::mutex> lock(mutex_);
-  auto pkIt = pathByPlateKey_.find(plateResultKey);
-  if (pkIt == pathByPlateKey_.end())
-    return;
-  const QString key = pkIt.value();
-  pathByPlateKey_.erase(pkIt);
-  if (auto it = byPath_.find(key); it != byPath_.end())
-    removeEntryLocked(it.value());
+  const auto it = byPlateKey_.value(plateResultKey, lru_.end());
+  if (it != lru_.end())
+    removeEntryLocked(it);
 }
 
 void PlatePreviewCache::clear()
@@ -3528,7 +3625,7 @@ void PlatePreviewCache::clear()
   std::lock_guard<std::mutex> lock(mutex_);
   lru_.clear();
   byPath_.clear();
-  pathByPlateKey_.clear();
+  byPlateKey_.clear();
   totalMemoryBytes_ = 0;
 }
 
@@ -3583,12 +3680,8 @@ void PlatePreviewCache::removeEntryLocked(std::list<Entry>::iterator it)
 {
   totalMemoryBytes_ = totalMemoryBytes_ >= it->memoryBytes ? (totalMemoryBytes_ - it->memoryBytes) : 0;
   if (it->plateResultKey >= 0)
-  {
-    auto pkIt = pathByPlateKey_.find(it->plateResultKey);
-    if (pkIt != pathByPlateKey_.end() && pkIt.value() == it->key)
-      pathByPlateKey_.erase(pkIt);
-  }
-  byPath_.remove(it->key);
+    byPlateKey_.remove(it->plateResultKey);
+  byPath_.remove(it->key, it);
   lru_.erase(it);
 }
 

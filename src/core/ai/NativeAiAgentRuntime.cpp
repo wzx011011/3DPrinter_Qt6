@@ -2,6 +2,7 @@
 
 #include "core/ai/AppToolRegistry.h"
 
+#include <QHostAddress>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -340,12 +341,36 @@ NativeAiAgentRuntime::~NativeAiAgentRuntime()
 
 void NativeAiAgentRuntime::configure(const Config &config)
 {
-  m_config = config;
-  if (m_config.baseUrl.trimmed().isEmpty())
-    m_config.baseUrl = defaultBaseUrl();
-  if (m_config.model.trimmed().isEmpty())
-    m_config.model = QStringLiteral("glm-5.3-flash");
+  Config next = config;
+  next.apiKey = next.apiKey.trimmed();
+  next.baseUrl = next.baseUrl.trimmed();
+  if (next.baseUrl.isEmpty())
+    next.baseUrl = defaultBaseUrl();
+  if (next.model.trimmed().isEmpty())
+    next.model = QStringLiteral("glm-5.3-flash");
+
+  if (next.apiKey == m_config.apiKey && next.baseUrl == m_config.baseUrl &&
+      next.model == m_config.model && next.protocol == m_config.protocol &&
+      next.systemPrompt == m_config.systemPrompt)
+    return;
+  // A running tool loop must never continue on a different endpoint.
+  if (m_running || m_busy)
+    stop();
+  m_config = next;
   emit stateChanged();
+}
+
+bool NativeAiAgentRuntime::configured() const
+{
+  if (!m_config.apiKey.isEmpty())
+    return true;
+  const QUrl url(m_config.baseUrl, QUrl::StrictMode);
+  if (!url.isValid() || !url.userInfo().isEmpty() ||
+      (url.scheme() != QStringLiteral("http") && url.scheme() != QStringLiteral("https")))
+    return false;
+  const QString host = url.host();
+  return host.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0 ||
+         QHostAddress(host).isLoopback();
 }
 
 AiApiProtocol NativeAiAgentRuntime::resolvedProtocol() const
@@ -387,7 +412,7 @@ bool NativeAiAgentRuntime::start()
 {
   if (m_running)
     return true;
-  if (m_config.apiKey.trimmed().isEmpty()) {
+  if (!configured()) {
     emit chatError(QStringLiteral("请先在偏好设置中配置 AI API Key"));
     return false;
   }
@@ -711,9 +736,10 @@ void NativeAiAgentRuntime::dispatchNextModelCall()
   headers.emplace_back(QByteArrayLiteral("Content-Type"), QByteArrayLiteral("application/json"));
   headers.emplace_back(QByteArrayLiteral("Accept"), QByteArrayLiteral("text/event-stream"));
   if (m_activeProtocol == AiApiProtocol::Anthropic) {
-    headers.emplace_back(QByteArrayLiteral("x-api-key"), m_config.apiKey.toUtf8());
+    if (!m_config.apiKey.isEmpty())
+      headers.emplace_back(QByteArrayLiteral("x-api-key"), m_config.apiKey.toUtf8());
     headers.emplace_back(QByteArrayLiteral("anthropic-version"), QByteArrayLiteral("2023-06-01"));
-  } else {
+  } else if (!m_config.apiKey.isEmpty()) {
     headers.emplace_back(QByteArrayLiteral("Authorization"),
                          QByteArrayLiteral("Bearer ") + m_config.apiKey.toUtf8());
   }

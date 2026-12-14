@@ -7,32 +7,42 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
-    # windows-2022 keeps VS 2022 installed so the OrcaSlicer deps build's
-    # VS generator (17 2022) resolves. windows-latest now ships only VS 18,
-    # where that generator is absent and the deps configure fails (the root
-    # cause of the v5.7-v5.15 Tag Build failures).
+    # Keep the runner, dependency generator and Qt kit on the VS 2022 toolset.
     runs-on: windows-2022
+    outputs:
+      distribution: ${{ steps.distribution.outputs.name }}
     env:
       TAG_NAME: ${{ github.ref_name }}
       ORCA_DEPS_ROOT: ${{ github.workspace }}/third_party/OrcaSlicer/deps/build/OrcaSlicer_dep
       DEPS_PREFIX: ${{ github.workspace }}/third_party/OrcaSlicer/deps/build/OrcaSlicer_dep/usr/local
       VCPKG_INSTALLED_DIR: ${{ github.workspace }}/vcpkg_installed/x64-windows
       PAHO_MQTT_PREFIX: ${{ github.workspace }}/third_party/paho-mqtt-prefix
+      # Match the byte-oriented patch series while preserving explicit eol attributes.
+      GIT_CONFIG_COUNT: "3"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+      GIT_CONFIG_KEY_1: core.eol
+      GIT_CONFIG_VALUE_1: lf
+      GIT_CONFIG_KEY_2: core.longpaths
+      GIT_CONFIG_VALUE_2: "true"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Compute artifact name
+        id: distribution
         shell: pwsh
         run: |
-          $safeName = $env:TAG_NAME -replace '[\\/:*?"<>|]', '-'
+          $safeName = $env:TAG_NAME -replace '[^A-Za-z0-9._-]', '-'
           "ARTIFACT_NAME=$safeName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "name=OWzxSlicer-$safeName-windows-dist" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Setup CMake
         uses: lukka/get-cmake@latest
@@ -68,75 +78,115 @@ jobs:
           # until 3.3.1/3.4.0 ships -- pin the git source, then drop this line
           # once a release with the fix lands on PyPI.
           aqtsource: "git+https://github.com/miurahr/aqtinstall.git"
-          # qtshadertools: rhi_viewport .qsb pipeline. qtwebengine + qtwebchannel:
-          # the AI chat panel hard-requires Qt6::WebEngineQuick + Qt6::WebChannel
-          # (CMakeLists.txt find_package, p15-p17 line). qtwebengine's CMake
-          # config additionally requires Positioning (and its Location/WebSockets
-          # siblings) -- without them Qt6WebEngineCore_FOUND=FALSE.
+          # Include optional browser integrations in the release kit.
           modules: "qtshadertools qtwebengine qtwebchannel qtwebsockets qtpositioning qtlocation"
+
+      - name: Provision Python for dependency tools and benchmarks
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
 
       - name: Compute OrcaSlicer deps cache key
         shell: pwsh
         run: |
-          $hash = git -C third_party/OrcaSlicer ls-files deps | git -C third_party/OrcaSlicer hash-object --stdin
-          # -v2: the v5.15 run saved a broken (empty) deps cache under the
-          # unversioned key after a 35s no-op deps "build"; the suffix makes
-          # every old poisoned entry permanently unreachable.
-          "ORCA_DEPS_CACHE_KEY=windows-orcaslicer-deps-v2-$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $expected = git rev-parse HEAD:third_party/OrcaSlicer
+          if ($LASTEXITCODE -ne 0) { throw "Cannot read the pinned OrcaSlicer gitlink" }
+          $pin = git -C third_party/OrcaSlicer rev-parse HEAD
+          if ($pin -ne $expected) { throw "OrcaSlicer checkout $pin differs from gitlink $expected" }
+          if ($LASTEXITCODE -ne 0 -or $pin -notmatch '^[0-9a-f]{40}$') { throw "Cannot identify OrcaSlicer dependency source" }
+          "ORCA_DEPS_CACHE_KEY=windows-orcaslicer-deps-v3-vs2022-x64-release-$pin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PAHO_MQTT_CACHE_KEY=windows-paho-mqtt-c-1.3.16-vs2022-x64-static-md-$pin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Restore OrcaSlicer deps cache
         id: restore-orca-deps
         uses: actions/cache/restore@v4
         with:
-          path: third_party/OrcaSlicer/deps/build/OrcaSlicer_dep
+          path: ${{ env.ORCA_DEPS_ROOT }}
           key: ${{ env.ORCA_DEPS_CACHE_KEY }}
 
       - name: Build OrcaSlicer deps
         if: steps.restore-orca-deps.outputs.cache-hit != 'true'
         shell: pwsh
         working-directory: third_party/OrcaSlicer
+        env:
+          # Build one dependency/MSBuild project at a time. The batch file
+          # maps --jobs to MSVC's intra-project CL_MPCount.
+          CMAKE_BUILD_PARALLEL_LEVEL: "1"
         run: |
-          choco install strawberryperl -y --no-progress
-          .\build_release_vs.bat deps
+          $volumes = @((Get-Item -LiteralPath $env:GITHUB_WORKSPACE).PSDrive.Name,
+                       (Get-Item -LiteralPath $env:RUNNER_TEMP).PSDrive.Name) | Select-Object -Unique
+          Write-Host "Available space before dependencies:"
+          Get-PSDrive -Name $volumes | Format-Table Name, Used, Free
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          try {
+            choco install strawberryperl -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Strawberry Perl installation failed ($LASTEXITCODE)" }
+            $perlBin = 'C:\Strawberry\perl\bin'
+            if (Test-Path (Join-Path $perlBin 'perl.exe')) { $env:PATH = "$perlBin;$env:PATH" }
+            Get-Command perl.exe -ErrorAction Stop | Out-Null
+
+            $python = (Get-Command python.exe -CommandType Application -ErrorAction Stop).Source
+            $pythonVersion = & $python -E -c 'import platform; print(platform.python_version())'
+            if ($LASTEXITCODE -ne 0 -or $pythonVersion -notmatch '^3\.12\.\d+$') {
+              throw "Expected Python 3.12 for PCbuild, found $pythonVersion at $python"
+            }
+            Write-Host "PCbuild host Python $pythonVersion at $python"
+            $env:ORCA_DEPS_CMAKE_ARGS = '"-DDEP_PYTHON_HOST:FILEPATH=' + $python.Replace('\', '/') + '"'
+
+            $dependencyBuild = (Split-Path -Parent $env:ORCA_DEPS_ROOT).Replace('\', '/')
+            & .\build_win.bat --deps --config release --arch x64 --vs 2022 --deps-dir $dependencyBuild --jobs 2
+            if ($LASTEXITCODE -ne 0) { throw "OrcaSlicer dependency build failed ($LASTEXITCODE)" }
+          } finally {
+            Write-Host ("OrcaSlicer dependencies elapsed {0:n1} s" -f $clock.Elapsed.TotalSeconds)
+            Write-Host "Available space after dependencies:"
+            Get-PSDrive -Name $volumes | Format-Table Name, Used, Free
+          }
+
+      - name: Verify dependency prefix
+        shell: pwsh
+        run: |
+          $required = @(
+            'lib/cmake/Boost-1.84.0/BoostConfig.cmake',
+            'include/libnoise/noise.h',
+            'include/openvdb/version.h',
+            'lib/openvdb.lib',
+            'lib/libgmp-10.lib',
+            'lib/libmpfr-4.lib',
+            'bin/libgmp-10.dll',
+            'bin/libmpfr-4.dll',
+            'include/openssl/ssl.h',
+            'lib/libssl.lib',
+            'lib/libcrypto.lib',
+            'lib/cmake/occt/OpenCASCADEConfig.cmake',
+            'bin/occt/TKernel.dll'
+          )
+          foreach ($entry in $required) {
+            $path = Join-Path $env:DEPS_PREFIX $entry
+            if (-not (Test-Path $path -PathType Leaf)) { throw "Missing dependency file: $path" }
+          }
 
       - name: Save OrcaSlicer deps cache
         if: steps.restore-orca-deps.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
-          path: third_party/OrcaSlicer/deps/build/OrcaSlicer_dep
+          path: ${{ env.ORCA_DEPS_ROOT }}
           key: ${{ env.ORCA_DEPS_CACHE_KEY }}
-
-      - name: Verify dependency prefix
-        shell: pwsh
-        run: |
-          # libnoise is intentionally NOT verified: the upstream deps bundle
-          # never ships it (neither does the local DEPS_PREFIX) and the CMake
-          # resolution falls back to an INTERFACE stub — the app links fine
-          # without a real libnoise on both CI and local dev.
-          $required = @(
-            "$env:DEPS_PREFIX/lib/cmake/Boost-1.84.0",
-            "$env:DEPS_PREFIX/lib/libgmp-10.lib",
-            "$env:DEPS_PREFIX/lib/libmpfr-4.lib"
-          )
-          foreach ($path in $required) {
-            if (-not (Test-Path $path)) {
-              throw "Missing dependency path: $path"
-            }
-          }
 
       - name: Restore Paho MQTT cache
         id: restore-paho-mqtt
         uses: actions/cache/restore@v4
         with:
           path: third_party/paho-mqtt-prefix
-          key: windows-paho-mqtt-c-1.3.16-static-md
+          key: ${{ env.PAHO_MQTT_CACHE_KEY }}
 
       - name: Build Paho MQTT dependency
         if: steps.restore-paho-mqtt.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           git clone --depth 1 --branch v1.3.16 https://github.com/eclipse-paho/paho.mqtt.c.git build/paho.mqtt.c
+          if ($LASTEXITCODE -ne 0) { throw "Paho MQTT source checkout failed ($LASTEXITCODE)" }
           cmake -S build/paho.mqtt.c -B build/paho-mqtt -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_INSTALL_PREFIX="$env:PAHO_MQTT_PREFIX" `
@@ -150,15 +200,9 @@ jobs:
             -DOPENSSL_INCLUDE_DIR="$env:DEPS_PREFIX/include" `
             -DOPENSSL_SSL_LIBRARY="$env:DEPS_PREFIX/lib/libssl.lib" `
             -DOPENSSL_CRYPTO_LIBRARY="$env:DEPS_PREFIX/lib/libcrypto.lib"
+          if ($LASTEXITCODE -ne 0) { throw "Paho MQTT configure failed ($LASTEXITCODE)" }
           cmake --build build/paho-mqtt --config Release --target install --verbose
-
-      - name: Save Paho MQTT cache
-        if: steps.restore-paho-mqtt.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: third_party/paho-mqtt-prefix
-          key: windows-paho-mqtt-c-1.3.16-static-md
+          if ($LASTEXITCODE -ne 0) { throw "Paho MQTT build failed ($LASTEXITCODE)" }
 
       - name: Verify Paho MQTT dependency
         shell: pwsh
@@ -170,21 +214,82 @@ jobs:
             throw "Missing Paho MQTT static library after build"
           }
 
-      - name: Configure (CMake)
+      - name: Save Paho MQTT cache
+        if: steps.restore-paho-mqtt.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: third_party/paho-mqtt-prefix
+          key: ${{ env.PAHO_MQTT_CACHE_KEY }}
+
+      - name: Test verification scripts under Windows PowerShell 5.1
         shell: pwsh
         run: |
-          cmake -S . -B build -G Ninja `
-            -DCMAKE_BUILD_TYPE=Release `
-            -DBUILD_LIBSLIC3R=ON `
-            -DLIBSLIC3R_FROM_SOURCE=ON `
-            -DOWZX_QML_GUI=ON `
-            -DOWZX_QML_HOT_RELOAD=OFF `
-            -DDEPS_PREFIX="$env:DEPS_PREFIX" `
-            -DVCPKG_INSTALLED_DIR="$env:VCPKG_INSTALLED_DIR" `
-            -DPAHO_MQTT_PREFIX="$env:PAHO_MQTT_PREFIX"
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests/perf/test_windows_gate.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Windows gate tests failed ($LASTEXITCODE)" }
 
-      - name: Build
-        run: cmake --build build --config Release --target OWzxSlicer --verbose
+      - name: Verify Windows release and slice regression
+        id: verify
+        shell: pwsh
+        env:
+          OWZX_SLICE_GATE: force
+          CMAKE_BUILD_PARALLEL_LEVEL: "3"
+        run: |
+          $env:OWZX_QT_ROOT = (qtpaths --query QT_INSTALL_PREFIX).Trim()
+          if (-not (Test-Path "$env:OWZX_QT_ROOT/bin/Qt6Core.dll")) { throw "Qt kit unavailable" }
+          $workspaceDrive = (Get-Item -LiteralPath $env:GITHUB_WORKSPACE).PSDrive.Name
+          Write-Host "Available workspace space before Windows verification:"
+          Get-PSDrive -Name $workspaceDrive | Format-Table Name, Used, Free
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          try {
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts/auto_verify_with_vcvars.ps1
+            if ($LASTEXITCODE -ne 0) { throw "Windows verification failed ($LASTEXITCODE)" }
+          } finally {
+            Write-Host ("Windows verification elapsed {0:n1} s" -f $clock.Elapsed.TotalSeconds)
+            Write-Host "Available workspace space after Windows verification:"
+            Get-PSDrive -Name $workspaceDrive | Format-Table Name, Used, Free
+          }
+
+      # A failing UI suite exits canonical verification before slicing.
+      # Collect independent evidence without changing the failed job result.
+      - name: Collect slice evidence after an earlier verification failure
+        if: failure() && steps.verify.outcome == 'failure'
+        shell: pwsh
+        run: |
+          if ((Test-Path build/owzx-cli.exe) -and (Test-Path build/PerfBench.exe) -and
+              !(Test-Path build/perf_out/slice_gate_report.json)) {
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts/perf/run_slice_gate.ps1
+            if ($LASTEXITCODE -ne 0) { throw "Independent slice gate failed ($LASTEXITCODE)" }
+          }
+
+      - name: Run stage benchmark
+        if: always() && !cancelled()
+        shell: pwsh
+        env:
+          PERF_BENCH_SLICE: "1"
+        run: |
+          if (Test-Path build/PerfBench.exe) {
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts/perf/run_stage_bench.ps1
+            if ($LASTEXITCODE -ne 0) { throw "Stage benchmark failed ($LASTEXITCODE)" }
+          } elseif ('${{ job.status }}' -eq 'success') {
+            throw 'Canonical build did not produce PerfBench.exe'
+          }
+
+      - name: Preserve test reports and all benchmark rounds
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-verification-${{ env.ARTIFACT_NAME }}
+          path: |
+            build/perf_out/**/*.json
+            build/perf_out/**/*.log
+            build/perf_out/slice_gate/**/*.gcode
+            build/*.verify.txt
+            build/*.verify.txt.native.log
+            build/*report*.txt
+            build/*report*.xml
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
 
       - name: Collect failure diagnostics
         if: failure()
@@ -209,6 +314,10 @@ jobs:
             build/ninja_log.txt
             build/CMakeError.log
             build/CMakeOutput.log
+            build/visual_failures/*.png
+            build/CMakeFiles/CMakeConfigureLog.yaml
+            third_party/OrcaSlicer/deps/build/**/CMakeConfigureLog.yaml
+            third_party/OrcaSlicer/deps/build/**/*-stamp/*.log
           if-no-files-found: warn
 
       - name: Package release zip (self-contained)
@@ -223,7 +332,7 @@ jobs:
           # the build (libslic3r/OCCT/FFmpeg/Deps/Qt are all copied beside the
           # exe by CMake POST_BUILD or by windeployqt below).
           Copy-Item "build/OWzxSlicer.exe" $outDir -Force
-          if (Test-Path "build/owzx-cli.exe") { Copy-Item "build/owzx-cli.exe" $outDir -Force }
+          Copy-Item "build/owzx-cli.exe" $outDir -Force
           Get-ChildItem "build/*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
             Copy-Item $_.FullName $outDir -Force
           }
@@ -249,20 +358,10 @@ jobs:
               Copy-Item $src (Join-Path $outDir "resources/$rel") -Recurse -Force
             }
           }
-          # Old builds also emit resources directly beside the exe; merge any
-          # staged tree that the upstream checkout did not provide.
-          if (Test-Path "build/resources") {
-            Copy-Item "build/resources/*" (Join-Path $outDir "resources") -Recurse -Force -ErrorAction SilentlyContinue
-          }
-
-          # Deploy Qt runtime + QML plugins. The OWzx QML module itself is
-          # embedded (NO_PLUGIN); windeployqt only needs the module dir to map
-          # QML imports to plugins.
-          windeployqt --release --qmldir build/OWzx "$outDir/OWzxSlicer.exe"
-          # Delay-loaded OCCT libraries that are not needed at startup and drag
-          # in huge dependency chains are intentionally omitted from the zip.
-          Remove-Item "$outDir/TK*.dll" -Force -ErrorAction SilentlyContinue
-          Remove-Item "$outDir/cr_tpms_library.dll" -Force -ErrorAction SilentlyContinue
+          # Deploy GUI and CLI dependencies. Retain the entire delay-loaded
+          # OCCT set for STEP imports on machines without a developer kit.
+          windeployqt --release --qmldir build/OWzx "$outDir/OWzxSlicer.exe" "$outDir/owzx-cli.exe"
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed ($LASTEXITCODE)" }
 
       - name: Pre-pack verification (self-contained payload)
         shell: pwsh
@@ -281,7 +380,8 @@ jobs:
           foreach ($dir in @(
               "$outDir/resources/profiles",
               "$outDir/resources/textures",
-              "$outDir/resources/info")) {
+              "$outDir/resources/handy_models",
+              "$outDir/resources/info/nozzle_info.json")) {
             if (-not (Test-Path $dir)) {
               Write-Error "MISSING required runtime resource dir: $dir"
               $fatal = $true
@@ -292,7 +392,12 @@ jobs:
             $fatal = $true
           }
           if (-not (Test-Path "$outDir/owzx-cli.exe")) {
-            Write-Warning "owzx-cli.exe not present (BUILD_CLI may be OFF)"
+            throw "Missing CLI in Windows package"
+          }
+          $occt = @(Get-ChildItem "$env:DEPS_PREFIX/bin/occt/TK*.dll")
+          if (-not $occt.Count) { throw "Missing OCCT dependencies" }
+          foreach ($lib in $occt) {
+            if (-not (Test-Path (Join-Path $outDir $lib.Name))) { throw "Missing $($lib.Name)" }
           }
           if ($fatal) { throw "Self-contained payload verification FAILED" }
           Write-Host "Pre-pack verification OK: 6 catalogs, profiles, textures, exe present."
@@ -300,7 +405,7 @@ jobs:
       - name: Create portable zip
         shell: pwsh
         run: |
-          $zipPath = "build/OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows.zip"
+          $zipPath = Join-Path build "OWzxSlicer-$env:ARTIFACT_NAME-windows.zip"
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
           Compress-Archive -Path "build/release/*" -DestinationPath $zipPath
 
@@ -311,31 +416,70 @@ jobs:
           # iscc.exe is preinstalled on windows-2022 at this location.
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = "iscc" }
-          & $iscc `
-            /DAppVersion="${{ env.TAG_NAME }}" `
-            /DReleaseDir="build/release" `
-            /F"OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows-setup" `
-            "packaging/windows/OWzxSlicer.iss"
+          $payload = (Resolve-Path build/release).Path
+          $destination = (Resolve-Path build).Path
+          & $iscc "/DAppVersion=$env:ARTIFACT_NAME" "/DReleaseDir=$payload" "/O$destination" `
+            "/FOWzxSlicer-$env:ARTIFACT_NAME-windows-setup" "packaging/windows/OWzxSlicer.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed ($LASTEXITCODE)" }
 
+      - name: Verify isolated Windows installation
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "OWzx installation"
+          $installer = "build/OWzxSlicer-$env:ARTIFACT_NAME-windows-setup.exe"
+          $argsList = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',('/DIR="' + $dir + '"'))
+          $installed = Start-Process $installer -ArgumentList $argsList -Wait -PassThru
+          if ($installed.ExitCode -ne 0) { throw "Installation failed ($($installed.ExitCode))" }
+          $fixture = (Resolve-Path tests/test_models/Block20XY.stl).Path
+          $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
+          Set-Location $env:RUNNER_TEMP
+          $export = Join-Path $env:RUNNER_TEMP "OWzx export"
+          New-Item -ItemType Directory -Path $export | Out-Null
+          $cli = Join-Path $dir "owzx-cli.exe"
+          & $cli --load $fixture --arrange --export-3mf "$export/sample.3mf" --output-dir $export
+          if ($LASTEXITCODE -ne 0) { throw "Installed CLI export failed ($LASTEXITCODE)" }
+          & $cli --load "$export/sample.3mf" --slice --output-dir $export
+          if ($LASTEXITCODE -ne 0) { throw "Installed CLI reopen failed ($LASTEXITCODE)" }
+          $gcode = Get-ChildItem $export -Filter '*.gcode'
+          if (-not ($gcode | Select-String -Pattern '^G1 .*E[0-9]' -Quiet)) { throw "No extrusion moves" }
+          $app = Start-Process (Join-Path $dir "OWzxSlicer.exe") -WorkingDirectory $dir -PassThru
+          try {
+            if (!$app.WaitForInputIdle(60000)) { throw 'Installed GUI did not start' }
+            Start-Sleep -Seconds 5
+            $app.Refresh()
+            if ($app.HasExited -or !$app.MainWindowHandle) { throw 'Installed GUI has no window' }
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+          }
+
       - name: Upload release artifacts
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@v4
         with:
-          name: OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows-dist
+          name: ${{ steps.distribution.outputs.name }}
           path: |
             build/OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows.zip
             build/OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows-setup.exe
           if-no-files-found: error
 
+  publish-windows:
+    needs: build-windows
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-windows.outputs.distribution }}
+          path: dist
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ env.TAG_NAME }}
-          name: Release ${{ env.TAG_NAME }}
-          fail_on_unmatched_files: false
+          tag_name: ${{ github.ref_name }}
+          name: Release ${{ github.ref_name }}
+          fail_on_unmatched_files: true
           overwrite_files: true
           files: |
-            build/OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows.zip
-            build/OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows-setup.exe
+            dist/*-windows.zip
+            dist/*-windows-setup.exe

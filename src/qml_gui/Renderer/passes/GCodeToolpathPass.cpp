@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <tuple>
 
 namespace {
@@ -61,17 +62,15 @@ void RhiViewportRenderer::resetPreviewGpuState(bool keepCpuStaging)
   m_previewNormalBuffer.reset();
   m_previewNormalBufferBytes = 0;
   m_previewSegmentBufferUploaded = false;
-  m_previewInstanceBuffer.reset();
-  m_previewInstanceBufferBytes = 0;
-  m_previewLineBuffer.reset();
-  m_previewLineBufferBytes = 0;
-  m_previewMarkerBuffer.reset();
-  m_previewMarkerBufferBytes = 0;
-  m_previewInstanceBuffersUploaded = false;
+  if (keepCpuStaging)
+    m_previewGpuCache.releaseResources();
+  else
+    m_previewGpuCache.deactivate();
   m_previewUniformDirty = true;
   // P17.7: sequential-range cap buffer.
   m_previewCapBuffer.reset();
   m_previewCapBufferBytes = 0;
+  m_previewCapVertexCount = 0;
   m_previewCapVertices.clear();
   m_previewCapMoveEnd = -1;
   m_conflictPlaneFillBuffer.reset();
@@ -94,20 +93,6 @@ void RhiViewportRenderer::resetPreviewGpuState(bool keepCpuStaging)
 
   if (!keepCpuStaging) {
     m_previewInstancedMode = false;
-    m_previewTotalMoveCount = 0;
-    m_previewInstances.clear();
-    m_previewInstances.squeeze();
-    m_previewLineInstances.clear();
-    m_previewLineInstances.squeeze();
-    m_previewMarkerInstances.clear();
-    m_previewMarkerInstances.squeeze();
-    m_previewInstancesReleased = false;
-    m_previewExtrusionInstanceCount = 0;
-    m_previewLineInstanceCount = 0;
-    m_previewMarkerInstanceCount = 0;
-    m_previewExtrusionLayerRanges.clear();
-    m_previewLineLayerRanges.clear();
-    m_previewMarkerLayerRanges.clear();
     m_previewVertices.clear();
     m_previewNormals.clear();
     m_previewDrawSpans.clear();
@@ -297,69 +282,153 @@ void RhiViewportRenderer::parsePreviewSegments()
   m_cachedPreviewRanges.clear();
 }
 
-void RhiViewportRenderer::parsePreviewPackage()
+namespace OWzx
 {
-  resetPreviewGpuState(false);
-  m_previewInstancedMode = true;
-  buildPreviewInstancesFromPackage();
+
+quint64 PreviewGpuCache::gpuBytes() const
+{
+  quint64 bytes = 0;
+  for (const Entry &entry : entries_)
+    bytes += entry.gpuBytes();
+  return bytes;
 }
 
-// Batch 3A: build the three GPU instance streams + layer range tables from
-// the immutable snapshot package. Called by parsePreviewPackage (payload
-// swap) and lazily by uploadPreviewInstancedBuffers when the GPU buffers
-// were recreated (context loss / window resize) while the CPU staging had
-// already been released after the previous upload.
-void RhiViewportRenderer::buildPreviewInstancesFromPackage()
+quint64 PreviewGpuCache::residentBytes() const
 {
-  m_previewTotalMoveCount = 0;
-  m_previewExtrusionInstanceCount = 0;
-  m_previewLineInstanceCount = 0;
-  m_previewMarkerInstanceCount = 0;
-  m_previewInstancesReleased = false;
-  m_previewExtrusionLayerRanges.clear();
-  m_previewLineLayerRanges.clear();
-  m_previewMarkerLayerRanges.clear();
-  if (!m_previewSnapshot || !m_previewSnapshot->package)
-    return;
-  const OWzx::PreviewRenderPackage &pkg = *m_previewSnapshot->package;
-  if (pkg.segments.empty())
-    return;
-
-  m_previewTotalMoveCount = pkg.moveCount;
-
-  const OWzx::BuiltPreviewInstances built =
-      OWzx::buildGpuPreviewInstances(pkg);
-  m_previewInstances.reserve(int(built.extrusions.size()));
-  for (const OWzx::GpuToolpathInstance &inst : built.extrusions)
-    m_previewInstances.append(inst);
-  m_previewLineInstances.reserve(int(built.lines.size()));
-  for (const OWzx::GpuPreviewLineInstance &inst : built.lines)
-    m_previewLineInstances.append(inst);
-  m_previewMarkerInstances.reserve(int(built.markers.size()));
-  for (const OWzx::GpuPreviewMarkerInstance &inst : built.markers)
-    m_previewMarkerInstances.append(inst);
-
-  m_previewExtrusionInstanceCount = quint32(m_previewInstances.size());
-  m_previewLineInstanceCount = quint32(m_previewLineInstances.size());
-  m_previewMarkerInstanceCount = quint32(m_previewMarkerInstances.size());
-
-  // Layer -> contiguous instance runs: the layer slider resolves to exact
-  // instanced sub-ranges instead of shading every instance on the GPU.
-  m_previewExtrusionLayerRanges =
-      OWzx::buildPreviewLayerRanges(built.extrusions);
-  m_previewLineLayerRanges = OWzx::buildPreviewLayerRanges(built.lines);
-  m_previewMarkerLayerRanges = OWzx::buildPreviewLayerRanges(built.markers);
-
-  m_previewUniformDirty = true;
-  m_prepareScene.markDirty(PrepareSceneData::DirtyPreviewSegment);
+  quint64 bytes = 0;
+  for (const Entry &entry : entries_)
+    bytes += entry.residentBytes();
+  return bytes;
 }
 
-// Batch 3A: rebuildVisiblePreviewLines is gone. Non-extrusion visibility
-// (layer range, move cursor, kind toggles, extruder mask, top-layer gray /
-// dim) resolves per-instance in gcode_lines.vert / gcode_markers.vert
-// against the PreviewBlock UBO -- a slider drag now only refreshes the 1KB
-// dynamic UBO instead of walking every span and re-uploading a vertex
-// buffer on the CPU.
+void PreviewGpuCache::deactivate()
+{
+  active_ = false;
+  activity_ = {};
+  for (auto it = entries_.begin(); it != entries_.end();) {
+    if (it->source.expired() || it->residentBytes() > maxBytes_) {
+      it = entries_.erase(it);
+      ++evictions_;
+    } else {
+      ++it;
+    }
+  }
+}
+
+void PreviewGpuCache::releaseResources()
+{
+  entries_.clear();
+  active_ = false;
+  activity_ = {};
+  device_ = nullptr;
+  ++resets_;
+}
+
+bool PreviewGpuCache::activate(const RhiDeviceContext &device, QRhiResourceUpdateBatch *updates,
+                               const std::shared_ptr<const PreviewRenderPackage> &package)
+{
+  if (device_ && device_ != device.rhi())
+    releaseResources();
+  if (active_)
+    deactivate();
+  if (!package || !device.isValid() || !updates)
+    return false;
+  device_ = device.rhi();
+
+  for (auto it = entries_.begin(); it != entries_.end();) {
+    if (it->plate == package->plateResultKey && it->result == package->resultId
+        && it->source.lock() == package) {
+      entries_.splice(entries_.begin(), entries_, it);
+      active_ = true;
+      activity_.hit = true;
+      return true;
+    }
+    // A reader may still hold an earlier result for this plate. The CPU
+    // cache has already replaced it. External files have no plate key.
+    if (it->source.expired() || (it->plate >= 0 && it->plate == package->plateResultKey)) {
+      it = entries_.erase(it);
+      ++evictions_;
+    } else {
+      ++it;
+    }
+  }
+
+  QElapsedTimer timer;
+  const bool measure = rhiPreviewPerfEnabled();
+  if (measure)
+    timer.start();
+  ++activity_.builds;
+  const BuiltPreviewInstances built = buildGpuPreviewInstances(*package);
+  Entry entry;
+  entry.source = package;
+  entry.plate = package->plateResultKey;
+  entry.result = package->resultId;
+  const auto describe = [](Stream &stream, const auto &instances) {
+    if (instances.size() > std::numeric_limits<quint32>::max() / sizeof(instances.front()))
+      return false;
+    stream.count = quint32(instances.size());
+    stream.bytes = quint32(instances.size() * sizeof(instances.front()));
+    stream.layers = buildPreviewLayerRanges(instances);
+    return true;
+  };
+  if (!describe(entry.extrusions, built.extrusions) || !describe(entry.lines, built.lines)
+      || !describe(entry.markers, built.markers)) {
+    qWarning("[RHI] Preview instance stream exceeds the QRhi buffer size limit");
+    return false;
+  }
+  if (measure) {
+    activity_.buildUs += timer.nsecsElapsed() / 1000;
+    timer.restart();
+  }
+
+  // Evict before allocating. Keep the active job drawable even if it alone
+  // exceeds the budget. No pending upload may refer to a discarded buffer.
+  const quint64 required = entry.residentBytes();
+  quint64 retained = residentBytes();
+  while (!entries_.empty() && (entries_.size() >= maxEntries_ || required + retained > maxBytes_)) {
+    retained -= entries_.back().residentBytes();
+    entries_.pop_back();
+    ++evictions_;
+  }
+
+  // Create the complete set before recording any updates. On allocation
+  // pressure, discard inactive entries and retry once with the same staging.
+  const auto allocate = [&]() {
+    for (Stream *stream : {&entry.extrusions, &entry.lines, &entry.markers}) {
+      quint32 allocated = 0;
+      if (stream->bytes && !stream->buffer
+          && !device.ensureBuffer(stream->buffer, stream->bytes, allocated, QRhiBuffer::VertexBuffer))
+        return false;
+    }
+    return true;
+  };
+  if (!allocate()) {
+    if (entries_.empty())
+      return false;
+    evictions_ += entries_.size();
+    entries_.clear();
+    if (!allocate())
+      return false;
+  }
+
+  const auto upload = [&](const Stream &stream, const auto &instances) {
+    if (!stream.buffer)
+      return;
+    updates->uploadStaticBuffer(stream.buffer.get(), 0, stream.bytes, instances.data());
+    ++activity_.uploads;
+    activity_.uploadBytes += stream.bytes;
+  };
+  upload(entry.extrusions, built.extrusions);
+  upload(entry.lines, built.lines);
+  upload(entry.markers, built.markers);
+  if (measure)
+    activity_.enqueueUs += timer.nsecsElapsed() / 1000;
+  entries_.push_front(std::move(entry));
+  active_ = true;
+  return true;
+}
+
+} // namespace OWzx
 
 bool RhiViewportRenderer::uploadPreviewInstancedBuffers(QRhiResourceUpdateBatch *updates)
 {
@@ -412,61 +481,9 @@ bool RhiViewportRenderer::uploadPreviewInstancedBuffers(QRhiResourceUpdateBatch 
     m_previewTemplateUploaded = true;
   }
 
-  if (!m_previewInstanceBuffersUploaded)
-  {
-    // Context-loss recovery: the GPU buffers were recreated after the CPU
-    // staging was released post-upload (m_previewInstancesReleased) --
-    // rebuild the instances lazily from the still-held snapshot package.
-    if (m_previewInstancesReleased
-        && (m_previewSnapshot && m_previewSnapshot->package))
-    {
-      buildPreviewInstancesFromPackage();
-    }
-
-    if (!m_previewInstances.isEmpty())
-    {
-      const quint32 instBytes = quint32(m_previewInstances.size()) * sizeof(GpuToolpathInstance);
-      if (!ensureBuffer(m_previewInstanceBuffer, instBytes, m_previewInstanceBufferBytes,
-                        QRhiBuffer::VertexBuffer))
-        return false;
-      updates->uploadStaticBuffer(m_previewInstanceBuffer.get(), 0, instBytes,
-                                  m_previewInstances.constData());
-      // GPU-resident from here on: release the duplicate CPU staging (the
-      // ~100MB-class win on large prints) while keeping only the tiny
-      // per-layer range tables. A later reset/reload rebuilds the staging
-      // lazily from m_previewSnapshot->package.
-      m_previewInstances.clear();
-      m_previewInstances.squeeze();
-    }
-    if (!m_previewLineInstances.isEmpty())
-    {
-      const quint32 lineBytes =
-          quint32(m_previewLineInstances.size()) * sizeof(GpuPreviewLineInstance);
-      if (!ensureBuffer(m_previewLineBuffer, lineBytes, m_previewLineBufferBytes,
-                        QRhiBuffer::VertexBuffer))
-        return false;
-      updates->uploadStaticBuffer(m_previewLineBuffer.get(), 0, lineBytes,
-                                  m_previewLineInstances.constData());
-      m_previewLineInstances.clear();
-      m_previewLineInstances.squeeze();
-    }
-    if (!m_previewMarkerInstances.isEmpty())
-    {
-      const quint32 markerBytes =
-          quint32(m_previewMarkerInstances.size()) * sizeof(GpuPreviewMarkerInstance);
-      if (!ensureBuffer(m_previewMarkerBuffer, markerBytes, m_previewMarkerBufferBytes,
-                        QRhiBuffer::VertexBuffer))
-        return false;
-      updates->uploadStaticBuffer(m_previewMarkerBuffer.get(), 0, markerBytes,
-                                  m_previewMarkerInstances.constData());
-      m_previewMarkerInstances.clear();
-      m_previewMarkerInstances.squeeze();
-    }
-    m_previewInstanceBuffersUploaded = true;
-    m_previewInstancesReleased = true;
-  }
-
-  return true;
+  return m_previewGpuCache.active()
+      || (m_previewSnapshot && m_previewGpuCache.activate(m_deviceContext, updates,
+                                                         m_previewSnapshot->package));
 }
 
 bool RhiViewportRenderer::updatePreviewUniformBuffer(QRhiResourceUpdateBatch *updates)
@@ -523,7 +540,11 @@ bool RhiViewportRenderer::ensurePreviewInstancedPipeline()
 {
   if (m_previewInstancedPipeline)
     return true;
-  if (m_pipelineFailed || rhi() == nullptr || renderTarget() == nullptr || !m_cameraUniformBuffer)
+  if (m_pipelineFailed || rhi() == nullptr || renderTarget() == nullptr)
+    return false;
+  // On a fresh device the camera upload runs after pass preparation.
+  // Create its binding now so this first frame also gets a valid preview UBO.
+  if (!m_cameraUniformBuffer && !ensurePipelines())
     return false;
 
   if (!ensureBuffer(m_previewUniformBuffer, kPreviewUboBytes, m_previewUniformBufferBytes,
@@ -689,7 +710,7 @@ void RhiViewportRenderer::rebuildPreviewCap()
   if (m_previewInstancedMode && m_previewSnapshot && m_previewSnapshot->package)
   {
     const auto &segs = m_previewSnapshot->package->segments;
-    if (m_moveEnd >= m_previewTotalMoveCount || segs.empty())
+    if (m_moveEnd >= m_previewSnapshot->package->moveCount || segs.empty())
       return;
     const int targetMove = m_moveEnd - 1;
     auto it = std::lower_bound(
@@ -1203,7 +1224,7 @@ public:
     if (frame.canvasType == RhiViewport::CanvasPreview) {
       if (m_renderer.m_previewInstancedMode) {
         if ((channels & PrepareSceneData::DirtyPreviewSegment)
-            || !m_renderer.m_previewInstanceBuffersUploaded
+            || !m_renderer.m_previewGpuCache.active()
             || !m_renderer.m_previewTemplateUploaded
             || m_renderer.m_previewUniformDirty) {
           const bool bufsOk = m_renderer.uploadPreviewInstancedBuffers(updates);
@@ -1260,107 +1281,51 @@ public:
       return;
 
     if (m_renderer.m_previewInstancedMode) {
+      const auto &cache = m_renderer.m_previewGpuCache;
+      const auto *entry = cache.active();
+      if (!entry || !m_renderer.m_previewTemplateUploaded || m_renderer.m_previewUniformDirty)
+        return;
       const int layerLow = std::min(m_renderer.m_layerMin, m_renderer.m_layerMax);
       const int layerHigh = std::max(m_renderer.m_layerMin, m_renderer.m_layerMax);
-
-      // Extrusion beads: exact per-layer instanced sub-ranges (batch 3A).
-      // Viewing 1 layer out of 1000 shades only that layer's instances --
-      // the instance buffer binds at the range's firstInstance byte offset,
-      // so no GPU work happens outside [firstInstance, +instanceCount).
-      if (m_renderer.m_previewExtrusionInstanceCount > 0
-          && m_renderer.m_previewTemplateBuffer
-          && m_renderer.m_previewTemplateIndexBuffer
-          && m_renderer.m_previewInstanceBuffer
-          && m_renderer.ensurePreviewInstancedPipeline()) {
-        std::vector<OWzx::PreviewInstanceDrawRange> ranges =
-            OWzx::queryPreviewInstanceDrawRanges(m_renderer.m_previewExtrusionLayerRanges,
-                                                 layerLow, layerHigh);
-        if (ranges.empty()) {
-          // Defensive full-range fallback: a missing/stale table must never
-          // blank the whole toolpath (tables rebuild with the instances).
-          if (m_renderer.m_previewExtrusionLayerRanges.empty())
-            ranges = {{0, m_renderer.m_previewExtrusionInstanceCount}};
+      bool drewInstances = false;
+      // Layer ranges belong to the cached buffers. Resolve the current window
+      // for every draw. Move, role, kind and filament masks stay in the UBO.
+      const auto drawStream = [&](const PreviewGpuCache::Stream &stream,
+                                  QRhiGraphicsPipeline *pipeline, QRhiBuffer *vertices,
+                                  QRhiBuffer *indices, quint32 templateCount, quint32 stride) {
+        const auto ranges = queryPreviewInstanceDrawRanges(stream.layers, layerLow, layerHigh);
+        if (ranges.empty())
+          return;
+        m_renderer.setPipeline(cb, pipeline, m_renderer.m_previewInstancedSrb.get());
+        for (const auto &range : ranges) {
+          const QRhiCommandBuffer::VertexInput bindings[2] = {
+              {vertices, 0}, {stream.buffer.get(), range.firstInstance * stride}};
+          cb->setVertexInput(0, 2, bindings, indices, 0, QRhiCommandBuffer::IndexUInt16);
+          if (indices)
+            cb->drawIndexed(templateCount, range.instanceCount);
+          else
+            cb->draw(templateCount, range.instanceCount);
         }
-        if (!ranges.empty()) {
-          m_renderer.setPipeline(cb, m_renderer.m_previewInstancedPipeline.get(),
-                                 m_renderer.m_previewInstancedSrb.get());
-          const quint32 instStride = quint32(sizeof(RhiViewportRenderer::GpuToolpathInstance));
-          for (const OWzx::PreviewInstanceDrawRange &range : ranges) {
-            const QRhiCommandBuffer::VertexInput instBindings[2] = {
-                QRhiCommandBuffer::VertexInput(m_renderer.m_previewTemplateBuffer.get(), 0),
-                QRhiCommandBuffer::VertexInput(m_renderer.m_previewInstanceBuffer.get(),
-                                               range.firstInstance * instStride),
-            };
-            cb->setVertexInput(0, 2, instBindings,
-                               m_renderer.m_previewTemplateIndexBuffer.get(), 0,
-                               QRhiCommandBuffer::IndexUInt16);
-            cb->drawIndexed(kExtrusionTemplateIndexCount, range.instanceCount);
-          }
-          m_renderer.setSrb(cb, m_renderer.m_srb.get());
-        }
-      }
+        drewInstances = true;
+        m_renderer.setSrb(cb, m_renderer.m_srb.get());
+      };
+      if (entry->extrusions.buffer && m_renderer.ensurePreviewInstancedPipeline())
+        drawStream(entry->extrusions, m_renderer.m_previewInstancedPipeline.get(),
+                   m_renderer.m_previewTemplateBuffer.get(),
+                   m_renderer.m_previewTemplateIndexBuffer.get(),
+                   kExtrusionTemplateIndexCount, sizeof(GpuToolpathInstance));
+      if (entry->lines.buffer && m_renderer.ensurePreviewLinePipeline())
+        drawStream(entry->lines, m_renderer.m_previewLineInstancedPipeline.get(),
+                   m_renderer.m_previewLineTemplateBuffer.get(), nullptr,
+                   kLineTemplateVertexCount, sizeof(GpuPreviewLineInstance));
+      if (entry->markers.buffer && m_renderer.ensurePreviewMarkerPipeline())
+        drawStream(entry->markers, m_renderer.m_previewMarkerInstancedPipeline.get(),
+                   m_renderer.m_previewMarkerTemplateBuffer.get(),
+                   m_renderer.m_previewMarkerTemplateIndexBuffer.get(),
+                   kMarkerTemplateIndexCount, sizeof(GpuPreviewMarkerInstance));
 
-      // Travel / wipe lines: GPU-filtered per instance (layer range restricts
-      // the draw; kind/move/extruder filtering happens in the vertex stage).
-      if (m_renderer.m_previewLineInstanceCount > 0
-          && m_renderer.m_previewLineTemplateBuffer
-          && m_renderer.m_previewLineBuffer
-          && m_renderer.ensurePreviewLinePipeline()) {
-        std::vector<OWzx::PreviewInstanceDrawRange> lineRanges =
-            OWzx::queryPreviewInstanceDrawRanges(m_renderer.m_previewLineLayerRanges,
-                                                 layerLow, layerHigh);
-        if (lineRanges.empty() && m_renderer.m_previewLineLayerRanges.empty())
-          lineRanges = {{0, m_renderer.m_previewLineInstanceCount}};
-        if (!lineRanges.empty()) {
-          m_renderer.setPipeline(cb, m_renderer.m_previewLineInstancedPipeline.get(),
-                                 m_renderer.m_previewInstancedSrb.get());
-          const quint32 lineStride = quint32(sizeof(RhiViewportRenderer::GpuPreviewLineInstance));
-          for (const OWzx::PreviewInstanceDrawRange &range : lineRanges) {
-            const QRhiCommandBuffer::VertexInput lineBindings[2] = {
-                QRhiCommandBuffer::VertexInput(m_renderer.m_previewLineTemplateBuffer.get(), 0),
-                QRhiCommandBuffer::VertexInput(m_renderer.m_previewLineBuffer.get(),
-                                               range.firstInstance * lineStride),
-            };
-            cb->setVertexInput(0, 2, lineBindings);
-            cb->draw(kLineTemplateVertexCount, range.instanceCount);
-          }
-          m_renderer.setSrb(cb, m_renderer.m_srb.get());
-        }
-      }
-
-      // Retract / unretract / seam / tool-change option markers (batch 3A):
-      // GPU-instanced diamonds replacing the flat 0.6mm tick stand-ins.
-      if (m_renderer.m_previewMarkerInstanceCount > 0
-          && m_renderer.m_previewMarkerTemplateBuffer
-          && m_renderer.m_previewMarkerTemplateIndexBuffer
-          && m_renderer.m_previewMarkerBuffer
-          && m_renderer.ensurePreviewMarkerPipeline()) {
-        std::vector<OWzx::PreviewInstanceDrawRange> markerRanges =
-            OWzx::queryPreviewInstanceDrawRanges(m_renderer.m_previewMarkerLayerRanges,
-                                                 layerLow, layerHigh);
-        if (markerRanges.empty() && m_renderer.m_previewMarkerLayerRanges.empty())
-          markerRanges = {{0, m_renderer.m_previewMarkerInstanceCount}};
-        if (!markerRanges.empty()) {
-          m_renderer.setPipeline(cb, m_renderer.m_previewMarkerInstancedPipeline.get(),
-                                 m_renderer.m_previewInstancedSrb.get());
-          const quint32 markerStride =
-              quint32(sizeof(RhiViewportRenderer::GpuPreviewMarkerInstance));
-          for (const OWzx::PreviewInstanceDrawRange &range : markerRanges) {
-            const QRhiCommandBuffer::VertexInput markerBindings[2] = {
-                QRhiCommandBuffer::VertexInput(m_renderer.m_previewMarkerTemplateBuffer.get(), 0),
-                QRhiCommandBuffer::VertexInput(m_renderer.m_previewMarkerBuffer.get(),
-                                               range.firstInstance * markerStride),
-            };
-            cb->setVertexInput(0, 2, markerBindings,
-                               m_renderer.m_previewMarkerTemplateIndexBuffer.get(), 0,
-                               QRhiCommandBuffer::IndexUInt16);
-            cb->drawIndexed(kMarkerTemplateIndexCount, range.instanceCount);
-          }
-          m_renderer.setSrb(cb, m_renderer.m_srb.get());
-        }
-      }
-
-      if (m_renderer.m_moveEnd > 0 && m_renderer.m_moveEnd < m_renderer.m_previewTotalMoveCount
+      if (m_renderer.m_moveEnd > 0
+          && m_renderer.m_moveEnd < m_renderer.m_previewSnapshot->package->moveCount
           && m_renderer.m_previewCapBuffer && m_renderer.m_previewCapVertexCount > 0) {
         m_renderer.setPipeline(cb, m_renderer.m_translucentFillPipeline.get(), m_renderer.m_srb.get());
         const QRhiCommandBuffer::VertexInput capBinding(m_renderer.m_previewCapBuffer.get(), 0);
@@ -1400,22 +1365,33 @@ public:
       }
 
       m_renderer.m_previewLastFrameMs = m_renderer.m_previewFrameTimer.elapsed();
-      if (!m_renderer.m_previewFirstFrameDone) {
+      if (drewInstances && !m_renderer.m_previewFirstFrameDone) {
         m_renderer.m_previewFirstFrameMs = m_renderer.m_previewLastFrameMs;
         m_renderer.m_previewFirstFrameDone = true;
+        if (rhiPreviewPerfEnabled()) {
+          const auto &activity = cache.activity();
+          qInfo("[RHI-PERF] preview cache plate=%d result=%llu geometry=%llu scene=%lld "
+                "hit=%d builds=%u uploads=%u uploadBytes=%llu residentBytes=%llu entries=%u "
+                "evictions=%llu resets=%llu gpuBytes=%llu buildUs=%lld enqueueUs=%lld",
+                entry->plate, entry->result, m_renderer.m_previewSnapshot->geometryRevision,
+                frame.sceneGeneration, int(activity.hit), activity.builds, activity.uploads,
+                activity.uploadBytes, cache.residentBytes(), cache.entryCount(), cache.evictions(),
+                cache.resets(), cache.gpuBytes(), activity.buildUs, activity.enqueueUs);
+        }
         if (rhiPreviewPerfEnabled() && m_renderer.m_viewportItem)
           QMetaObject::invokeMethod(m_renderer.m_viewportItem.data(), "previewToolpathFramePresented",
-                                    Qt::QueuedConnection, Q_ARG(quint64, quint64(frame.sceneGeneration)));
+                                    Qt::QueuedConnection, Q_ARG(quint64, quint64(frame.sceneGeneration)),
+                                    Q_ARG(int, entry->plate), Q_ARG(quint64, entry->result));
       }
       if (rhiPreviewPerfEnabled()) {
         qInfo("[RHI-PERF] preview instanced frame=%lldms first=%lldms instances=%u lines=%u",
               m_renderer.m_previewLastFrameMs, m_renderer.m_previewFirstFrameMs,
-              m_renderer.m_previewExtrusionInstanceCount,
-              m_renderer.m_previewLineInstanceCount);
+              entry->extrusions.count, entry->lines.count);
       }
       return;
     }
 
+    bool drewSegments = false;
     if (m_renderer.m_previewSegmentBuffer && m_renderer.m_previewSegmentVertexCount > 0) {
       const QVector<RhiViewportRenderer::PreviewDrawRange> drawRanges =
           m_renderer.computePreviewDrawRanges();
@@ -1447,6 +1423,7 @@ public:
             currentPipeline = wanted;
           }
           cb->draw(range.vertexCount, 1, range.firstVertex);
+          drewSegments = true;
         }
       }
     }
@@ -1490,12 +1467,16 @@ public:
     }
 
     m_renderer.m_previewLastFrameMs = m_renderer.m_previewFrameTimer.elapsed();
-    if (!m_renderer.m_previewFirstFrameDone) {
+    if (drewSegments && !m_renderer.m_previewFirstFrameDone) {
       m_renderer.m_previewFirstFrameMs = m_renderer.m_previewLastFrameMs;
       m_renderer.m_previewFirstFrameDone = true;
-      if (rhiPreviewPerfEnabled() && m_renderer.m_viewportItem)
+      if (rhiPreviewPerfEnabled() && m_renderer.m_viewportItem) {
+        const auto *package = m_renderer.m_previewSnapshot ? m_renderer.m_previewSnapshot->package.get() : nullptr;
         QMetaObject::invokeMethod(m_renderer.m_viewportItem.data(), "previewToolpathFramePresented",
-                                  Qt::QueuedConnection, Q_ARG(quint64, quint64(frame.sceneGeneration)));
+                                  Qt::QueuedConnection, Q_ARG(quint64, quint64(frame.sceneGeneration)),
+                                  Q_ARG(int, package ? package->plateResultKey : -1),
+                                  Q_ARG(quint64, package ? package->resultId : 0));
+      }
     }
     if (rhiPreviewPerfEnabled()) {
       qInfo("[RHI-PERF] preview frame=%lldms first=%lldms upload=%lldms segments=%u",

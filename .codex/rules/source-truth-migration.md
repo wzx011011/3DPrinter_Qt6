@@ -69,7 +69,7 @@ For each migrated workflow:
 - `Real`: source-truth behavior is implemented and verified.
 - `Hybrid`: a real path exists, but fallback/mock behavior remains or verification is incomplete.
 - `Mock`: local simulation only.
-- `Blocked`: unavailable dependency, credential, protocol, or product decision.
+- `Blocked` requires a concrete unmet prerequisite. Follow the [project quality bar](../../AGENTS.md#engineering-quality-bar最优方案铁律) first. Resolve missing dependencies within scope, request any required human review or approval promptly, and continue independent work. Record the remaining prerequisite and the check that will verify it once available.
 - `Placeholder`: visible UI or enum exists without meaningful backend behavior.
 
 Do not mark a workflow complete merely because a UI surface, class, or enum exists.
@@ -79,7 +79,7 @@ Do not mark a workflow complete merely because a UI surface, class, or enum exis
 - Use the applicable platform commands from `.codex/rules/build-rules.md` for full verification.
 - Lightweight text checks are acceptable for documentation-only phases.
 - When a test is built but not run, state that explicitly.
-- When a workflow needs live hardware, credentials, or unavailable dependencies, document the manual verification requirement separately from automated regression coverage.
+- When a workflow requires live hardware, credentials or human review, request the necessary access or review through the authorized channel. Record actual verification separately from automated regression coverage. Never put secrets in requests or logs.
 
 ## Prohibited Patterns
 

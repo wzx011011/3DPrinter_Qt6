@@ -27,6 +27,9 @@ set(VCPKG_STATIC_MD_INSTALLED_DIR "E:/vcpkg/installed/x64-windows-static-md" CAC
 set(PAHO_MQTT_PREFIX "" CACHE PATH "Paho MQTT C dependency prefix")
 
 project(OWzxSlicer LANGUAGES C CXX)
+if(NOT DEFINED OWZX_VERSION)
+    set(OWZX_VERSION "2.4.0-dev")
+endif()
 
 # Q5 (audit 2026-10-10 ④): the OWZX_QML_GUI option is gone. The QML-first GUI
 # is the only build path; the pre-QML Qt Widgets layer it gated
@@ -160,6 +163,7 @@ endif()
         # stays Qt-only for the standalone test targets.
         src/core/rendering/TexturePreviewExtract.cpp
         src/core/services/PresetService.cpp
+        src/core/services/FilamentIdentityIndex.cpp
         src/core/services/PresetService.h
         src/core/services/DeviceServiceMock.cpp
         src/core/services/DeviceServiceMock.h
@@ -229,6 +233,8 @@ endif()
         src/core/services/StepMeshPrompt.cpp
         src/core/services/MultipartPrompt.cpp
         src/core/services/StepMeshPrompt.h
+        src/core/services/LayerHeightEditPolicy.cpp
+        src/core/services/LayerHeightEditPolicy.h
         src/core/services/OptionToggleRules.cpp
         src/core/services/OptionToggleRules.h
         src/core/services/PresetValueTransaction.cpp
@@ -265,6 +271,10 @@ endif()
         src/core/services/VariableLayerHeightService.cpp
         src/core/services/VariableLayerHeightService.h
         src/core/viewmodels/ConfigMixedFilament.cpp
+        src/core/viewmodels/ConfigPrinterCreation.cpp
+        src/core/viewmodels/ConfigPresetTransfer.cpp
+        src/core/viewmodels/ConfigFilamentCreation.cpp
+        src/core/viewmodels/ConfigWizardSelection.cpp
         src/core/services/PluginOverrides.cpp
         src/core/services/PluginOverrides.h
         src/core/services/UndoRedoManager.cpp
@@ -681,13 +691,17 @@ endif()
     # of a bare executable. Windows/Linux keep the bare target.
     if(APPLE)
         set(OWZX_APP_ICON "${CMAKE_SOURCE_DIR}/resources/branding/OWzxSlicer.icns")
+        if(NOT OWZX_VERSION MATCHES "^([0-9]+[.][0-9]+[.][0-9]+)")
+            message(FATAL_ERROR "OWZX_VERSION must start with a numeric macOS bundle version")
+        endif()
+        set(owzx_bundle_version "${CMAKE_MATCH_1}")
         set_target_properties(OWzxSlicer PROPERTIES
             MACOSX_BUNDLE TRUE
             MACOSX_BUNDLE_BUNDLE_NAME "OWzxSlicer"
             MACOSX_BUNDLE_GUI_IDENTIFIER "com.owzx.OWzxSlicer"
-            MACOSX_BUNDLE_BUNDLE_VERSION "1.0.0"
+            MACOSX_BUNDLE_BUNDLE_VERSION "${owzx_bundle_version}"
             MACOSX_BUNDLE_ICON_FILE "OWzxSlicer.icns"
-            MACOSX_BUNDLE_INFO_PLIST_IN "${CMAKE_SOURCE_DIR}/resources/branding/Info.plist.in"
+            MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/resources/branding/Info.plist.in"
         )
         target_sources(OWzxSlicer PRIVATE "${OWZX_APP_ICON}")
         set_source_files_properties("${OWZX_APP_ICON}" PROPERTIES
@@ -820,35 +834,73 @@ endif()
                     "$<TARGET_FILE_DIR:OWzxSlicer>/${_runtime_dll}")
         endif()
     endforeach()
-    if(BUILD_LIBSLIC3R AND TARGET libslic3r)
-        # Copy OCCT runtime DLLs (delay-loaded, needed when libslic3r actually calls them)
-        file(GLOB _occt_dlls "${DEPS_PREFIX}/bin/occt/TK*.dll")
-        foreach(_occt_dll ${_occt_dlls})
-            add_custom_command(TARGET OWzxSlicer POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${_occt_dll}"
-                    "$<TARGET_FILE_DIR:OWzxSlicer>/")
-        endforeach()
-    endif()
-    # v2.6 CAM: Copy FFmpeg runtime DLLs (avcodec/avformat/avutil/swscale + deps)
-    # FFmpeg is linked via import libs (.lib) but DLLs are version-suffixed in bin/ffmpeg/.
-    # Without these the EXE fails to launch with STATUS_DLL_NOT_FOUND (0xC0000135).
-    file(GLOB _ffmpeg_dlls "${DEPS_PREFIX}/bin/ffmpeg/*.dll")
-    foreach(_ffmpeg_dll ${_ffmpeg_dlls})
+    if(WIN32 AND LIBSLIC3R_FROM_SOURCE AND OWZX_OCCT_RUNTIME_DLLS)
         add_custom_command(TARGET OWzxSlicer POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${_ffmpeg_dll}"
-                "$<TARGET_FILE_DIR:OWzxSlicer>/")
-    endforeach()
+                ${OWZX_OCCT_RUNTIME_DLLS} "$<TARGET_FILE_DIR:OWzxSlicer>/"
+            COMMAND_EXPAND_LISTS VERBATIM)
+    elseif(WIN32 AND NOT LIBSLIC3R_FROM_SOURCE)
+        file(GLOB _occt_dlls "${DEPS_PREFIX}/bin/occt/TK*.dll")
+        foreach(_occt_dll IN LISTS _occt_dlls)
+            add_custom_command(TARGET OWzxSlicer POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${_occt_dll}" "$<TARGET_FILE_DIR:OWzxSlicer>/"
+                VERBATIM)
+        endforeach()
+    endif()
+    if(WIN32 AND FFMPEG_INCLUDE_DIR AND OWZX_FFMPEG_AVAILABLE)
+        # Use the same installation as the linked import libraries.
+        # The current OrcaSlicer dependency bundle uses bin; older bundles use bin/ffmpeg.
+        set(_ffmpeg_dlls "")
+        foreach(_component IN LISTS OWZX_FFMPEG_COMPONENTS)
+            get_filename_component(_ffmpeg_lib_dir "${FFMPEG_${_component}_LIB}" DIRECTORY)
+            get_filename_component(_ffmpeg_prefix "${_ffmpeg_lib_dir}" DIRECTORY)
+            foreach(_ffmpeg_bin IN ITEMS "${_ffmpeg_prefix}/bin" "${_ffmpeg_prefix}/bin/ffmpeg")
+                file(GLOB _ffmpeg_component_dlls
+                    "${_ffmpeg_bin}/${_component}-*.dll"
+                    "${_ffmpeg_bin}/${_component}.dll")
+                if(_ffmpeg_component_dlls)
+                    list(APPEND _ffmpeg_dlls ${_ffmpeg_component_dlls})
+                    if(_component STREQUAL "avcodec")
+                        file(GLOB _ffmpeg_resample_dlls
+                            "${_ffmpeg_bin}/swresample-*.dll"
+                            "${_ffmpeg_bin}/swresample.dll")
+                        list(APPEND _ffmpeg_dlls ${_ffmpeg_resample_dlls})
+                    endif()
+                    break()
+                endif()
+            endforeach()
+        endforeach()
+        if(_ffmpeg_dlls)
+            list(REMOVE_DUPLICATES _ffmpeg_dlls)
+            add_custom_command(TARGET OWzxSlicer POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    ${_ffmpeg_dlls} "$<TARGET_FILE_DIR:OWzxSlicer>/"
+                COMMAND_EXPAND_LISTS VERBATIM)
+        endif()
+    endif()
     # Note: paho-mqtt is linked statically (paho-mqtt3a-static.lib), no runtime DLL needed.
-    # v2.7 P0: Copy libslic3r runtime resources (nozzle_info.json etc.) — the slice
-    # engine reads resources/info/nozzle_info.json at runtime; missing it causes
-    # get_hrc_by_nozzle_type parse errors and slice failures.
-    add_custom_command(TARGET OWzxSlicer POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:OWzxSlicer>/resources/info"
+    # SliceService resolves engine metadata relative to the executable.
+    # Standalone CLI, PerfBench and tests share one output directory. Copy
+    # once per configuration, including CLI-only builds, without competing
+    # POST_BUILD writers on Windows.
+    set(_runtime_dir "${CMAKE_CURRENT_BINARY_DIR}")
+    if(CMAKE_CONFIGURATION_TYPES)
+        string(APPEND _runtime_dir "/$<CONFIG>")
+    endif()
+    add_custom_target(owzx_engine_metadata
         COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${OWZX_UPSTREAM_ROOT}/resources/info"
-            "$<TARGET_FILE_DIR:OWzxSlicer>/resources/info"
+            "${OWZX_UPSTREAM_ROOT}/resources/info" "${_runtime_dir}/resources/info"
+        VERBATIM)
+    add_dependencies(owzx_app_core owzx_engine_metadata)
+    if(APPLE)
+        add_custom_command(TARGET OWzxSlicer POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${OWZX_UPSTREAM_ROOT}/resources/info"
+                "$<TARGET_FILE_DIR:OWzxSlicer>/resources/info"
+            VERBATIM)
+    endif()
+    add_custom_command(TARGET OWzxSlicer POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:OWzxSlicer>/resources/handy_models"
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${OWZX_UPSTREAM_ROOT}/resources/handy_models"
@@ -1608,6 +1660,7 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/ProjectService.h
         src/core/services/project/ProjectServiceInternal.h
         src/core/services/project/ProjectServiceInternal.cpp
+        src/core/services/DynamicEnumCandidates.cpp
         src/core/services/project/ProjectConfigStore.cpp
         src/core/services/project/PrimitiveGeometry.h
         src/core/services/project/PrimitiveGeometry.cpp
@@ -1681,7 +1734,66 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
 
     add_executable(owzx-cli src/cli/main_cli.cpp)
     target_link_libraries(owzx-cli PRIVATE owzx_cli_core)
+    add_dependencies(owzx-cli owzx_engine_metadata)
     # Console app — NOT WIN32_EXECUTABLE
+
+    # Diagnostic binary for the paired CLI benchmark. The alternative
+    # translation unit precedes the static engine archive so only that
+    # archive member is omitted. No generated code enters either product.
+    option(OWZX_SEAM_REFERENCE_CLI "Build a diagnostic CLI with pinned seam placement and ray traversal" OFF)
+    if(OWZX_SEAM_REFERENCE_CLI)
+        if(NOT TARGET libslic3r_from_source)
+            message(FATAL_ERROR "Seam comparison requires the source engine")
+        endif()
+        set(seam_source "src/libslic3r/GCode/SeamPlacer.cpp")
+        execute_process(
+            COMMAND "${OWZX_GIT_EXECUTABLE}" -C "${OWZX_UPSTREAM_ROOT}" show "HEAD:${seam_source}"
+            OUTPUT_VARIABLE seam_reference RESULT_VARIABLE seam_status
+        )
+        if(NOT seam_status EQUAL 0 OR NOT seam_reference)
+            message(FATAL_ERROR "Could not read the unpatched ${seam_source}")
+        endif()
+        # Patch 0022 also changes template traversal in AABBTreeIndirect.
+        # Give the pinned templates a separate namespace and include guard so
+        # link-time instantiation folding cannot select the production code.
+        execute_process(
+            COMMAND "${OWZX_GIT_EXECUTABLE}" -C "${OWZX_UPSTREAM_ROOT}" show "HEAD:src/libslic3r/AABBTreeIndirect.hpp"
+            OUTPUT_VARIABLE tree_reference RESULT_VARIABLE tree_status
+        )
+        if(NOT tree_status EQUAL 0 OR NOT tree_reference)
+            message(FATAL_ERROR "Could not read the pinned AABBTreeIndirect.hpp")
+        endif()
+        string(REPLACE "AABBTreeIndirect" "SeamReferenceTree" tree_reference "${tree_reference}")
+        string(REPLACE "libslic3r/AABBTreeIndirect.hpp" "SeamReferenceTree.hpp" seam_reference "${seam_reference}")
+        # Only the visibility rays use this isolated tree. The contour
+        # trees are populated by AABBTreeLines and must keep its type.
+        foreach(ray_site IN ITEMS
+                "AABBTreeIndirect::Tree<3, float> &raycasting_tree"
+                "raycasting_tree = AABBTreeIndirect::build_aabb_tree_over_indexed_triangle_set"
+                "AABBTreeIndirect::intersect_ray_first_hit"
+                "AABBTreeIndirect::intersect_ray_all_hits")
+            string(FIND "${seam_reference}" "${ray_site}" ray_offset)
+            if(ray_offset EQUAL -1)
+                message(FATAL_ERROR "Pinned seam ray site changed: ${ray_site}")
+            endif()
+            string(REPLACE "AABBTreeIndirect::" "SeamReferenceTree::" reference_site "${ray_site}")
+            string(REPLACE "${ray_site}" "${reference_site}" seam_reference "${seam_reference}")
+        endforeach()
+        file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/SeamReferenceTree.hpp" CONTENT "${tree_reference}")
+        unset(tree_reference)
+        set(reference_file "${CMAKE_CURRENT_BINARY_DIR}/SeamPlacerReference.cpp")
+        file(GENERATE OUTPUT "${reference_file}" CONTENT "${seam_reference}")
+        unset(seam_reference)
+        add_library(owzx_seam_reference OBJECT "${reference_file}")
+        set_target_properties(owzx_seam_reference PROPERTIES
+            AUTOMOC OFF AUTOUIC OFF
+            INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:libslic3r_from_source,INCLUDE_DIRECTORIES>;${OWZX_UPSTREAM_ROOT}/src/libslic3r/GCode"
+            COMPILE_DEFINITIONS "$<TARGET_PROPERTY:libslic3r_from_source,COMPILE_DEFINITIONS>"
+            COMPILE_OPTIONS "$<TARGET_PROPERTY:libslic3r_from_source,COMPILE_OPTIONS>")
+        add_executable(owzx-cli-seam-reference src/cli/main_cli.cpp $<TARGET_OBJECTS:owzx_seam_reference>)
+        target_link_libraries(owzx-cli-seam-reference PRIVATE owzx_cli_core)
+        add_dependencies(owzx-cli-seam-reference owzx_engine_metadata)
+    endif()
 
     if(BUILD_TESTING)
         find_package(Qt6 REQUIRED COMPONENTS Test)
@@ -1700,7 +1812,11 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
 endif()
 
 # I2 -- i18n 翻译文件
-qt_add_translations(OWzxSlicer
+set(owzx_translation_targets OWzxSlicer)
+if(TARGET QmlInteractiveUiTests)
+    list(APPEND owzx_translation_targets QmlInteractiveUiTests)
+endif()
+qt_add_translations(TARGETS ${owzx_translation_targets}
     TS_FILES
         i18n/zh_CN.ts
         i18n/en.ts

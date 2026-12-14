@@ -324,6 +324,19 @@ QList<int> PartPlateList::objectIndicesOnPlate(int plateIndex) const {
   return result;
 }
 
+void PartPlateList::resetForProject() {
+  // A project owns plates, memberships and slice results. The printer
+  // snapshot is driven independently by ConfigViewModel, which will not
+  // resend unchanged values on every load.
+  m_plate_list.clear();
+  m_current_plate = 0;
+  m_next_print_index = 0;
+  m_model = nullptr;
+  m_plate_width = m_plate_depth = m_plate_height = 0;
+  m_exclude_areas.clear();
+  createPlate();
+}
+
 void PartPlateList::resetToSinglePlate() {
   // Keep the invariant: always >= 1 plate. Used by the 3MF load path.
   if (m_plate_list.empty()) {

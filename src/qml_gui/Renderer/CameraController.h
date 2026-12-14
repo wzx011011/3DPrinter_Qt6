@@ -1,6 +1,7 @@
 #pragma once
 #include <QMatrix4x4>
 #include <QQuaternion>
+#include <QRectF>
 #include <QVector3D>
 
 /**
@@ -35,7 +36,8 @@ public:
   // Upstream rotate_on_sphere_with_target (Camera.cpp:351-370): orbit around
   // an arbitrary pivot (selection/volume bbox center); eye and target rotate
   // about the pivot, pivot distance is preserved.
-  void orbitAround(float dAzimuth, float dElevation, const QVector3D &pivot);
+  void orbitAround(float dAzimuth, float dElevation, const QVector3D &pivot,
+                   bool limitElevation = true);
   // Upstream rotate_local_around_target (Camera.cpp:409-420): virtual
   // trackball around camera-local axes; angles in radians, no limits.
   void rotateLocalAroundTarget(float pitchAroundRightRad, float yawAroundUpRad);
@@ -53,6 +55,9 @@ public:
   // wheel delta is +-1 per notch) mapped onto distance (zoom ~ 1/distance),
   // bounded by the scene box (Camera.cpp:75-84 set_zoom).
   void zoom(float delta);
+  void zoomByFactor(float factor);
+  // GLCanvas3D::pan_camera uses the projection and the depth at drag start.
+  bool panByPixels(const QPointF &delta, const QSizeF &viewport, const QVector3D &anchor);
 
   // v5.16 (NAVIGATOR): absolute orientation write-back for the 3D navigator
   // cube (upstream camera.set_rotation preserves target/distance). Elevation
@@ -106,7 +111,12 @@ public:
   QVector3D clampTarget(const QVector3D &target) const;
 
   QMatrix4x4 viewMatrix() const;
+  // Normalized canvas rectangle left clear by floating controls (top-left
+  // origin). The camera pose stays in world space across overlay resizes.
+  void setProjectionFrame(const QRectF &frame) { m_projectionFrame = frame; }
+  QPointF projectionCenter(const QSizeF &viewport) const;
   QMatrix4x4 projMatrix(float aspect) const;
+  QMatrix4x4 fullProjection(float aspect) const;
   // Tight near/far clip plane bounds derived from the current camera distance
   // and scene bounding box (upstream Camera::calc_tight_frustrum_zs_around).
   void       computeNearFar(float &outNear, float &outFar) const;
@@ -173,6 +183,7 @@ private:
   QVector3D m_target{110.f, 0.f, -110.f};  // AXES-ROT: 220mm bed center
   bool m_freeCamera = false;  // upstream use_free_camera
   bool m_useOrtho = false;    // Phase 237 (VIEW-01): orthographic projection
+  QRectF m_projectionFrame;
   // Scene box (GL world). Defaults to the K1C 220x220 bed footprint with a
   // 120 height; RhiViewport refreshes it from the live bed properties.
   float m_sceneMinX = 0.0f, m_sceneMaxX = 220.0f;

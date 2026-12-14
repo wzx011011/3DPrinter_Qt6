@@ -318,14 +318,14 @@ public:
   static int computePlateColumns(int plateCount);
   // P15.9 (PLATEANCHOR): per-plate grid offsets (upstream
   // PartPlate::compute_shape_position, PartPlate.cpp:3206: stride = bed size
-  // * (1 + LOGICAL_PART_PLATE_GAP), PartPlate.cpp:53). Writes the slic3r-frame
-  // left/top offsets of `plateIndex` relative to the bed origin; callers add
+  // * (1 + LOGICAL_PART_PLATE_GAP), PartPlate.cpp:53). Writes the scene X/Z
+  // offsets of `plateIndex` relative to the bed origin. Callers add
   // their own bed origin. Shared by the bed geometry, the axes anchor, the
   // height-limit rings, the renderer's bed-type offset, and the RhiViewport
   // plateAnchors projection so every consumer uses one plate layout.
   static void plateGridOffset(int plateIndex, int plateCount,
                               float bedWidth, float bedDepth,
-                              float &outOffsetX, float &outOffsetY);
+                              float &outOffsetX, float &outOffsetZ);
   // ── PLATEICONS-GL (2026-10-10): bed-surface plate icons ─────────────────
   // Upstream PartPlate::calc_vertex_for_icons / calc_vertex_for_number /
   // calc_vertex_for_plate_name_edit_icon (PartPlate.cpp:633-700, 3409-3422)

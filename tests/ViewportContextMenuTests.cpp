@@ -1,5 +1,8 @@
 #include <QCoreApplication>
+#include <QLineF>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
+#include <QKeyEvent>
 #include <QSignalSpy>
 #include <QtTest>
 #include <cstring>
@@ -9,13 +12,16 @@
 #include <libslic3r/TriangleMesh.hpp>
 #include <libslic3r/MeshBoolean.hpp>
 #include <libslic3r/Geometry.hpp>
+#include <libslic3r/GCode/GCodeProcessor.hpp>
 
 #include "core/debug/CrashHandlerWin.h"
+#include "core/model/PartPlateList.h"
 #include "qml_gui/Renderer/RhiViewport.h"
 #include "core/rendering/CutPlaneFrame.h"
 #include "core/rendering/MeshBufferPool.h"
 #include "core/rendering/SceneRenderStore.h"
 #include "core/rendering/ViewportContextHit.h"
+#include "core/services/PreviewRenderPackage.h"
 // 5.2 batch 3: the assemble context-menu family resolution drives the real
 // EditorViewModel + ProjectService stack.
 #include "core/services/ProjectService.h"
@@ -60,6 +66,63 @@ namespace
     QMouseEvent release(QEvent::MouseButtonRelease, end, end,
                         Qt::RightButton, Qt::NoButton, Qt::NoModifier);
     QCoreApplication::sendEvent(&viewport, &release);
+  }
+
+  void sendHover(RhiViewport &viewport, const QPointF &position, Qt::KeyboardModifiers modifiers)
+  {
+    QHoverEvent move(QEvent::HoverMove, position, position, {}, modifiers);
+    QCoreApplication::sendEvent(&viewport, &move);
+  }
+
+  void dragViewport(RhiViewport &viewport, Qt::MouseButton button,
+                    Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+  {
+    const QPointF start(300., 300.);
+    const QPointF end(325., 300.);
+    QMouseEvent press(QEvent::MouseButtonPress, start, start, button, button, modifiers);
+    QCoreApplication::sendEvent(&viewport, &press);
+    QMouseEvent move(QEvent::MouseMove, end, end, Qt::NoButton, button, modifiers);
+    QCoreApplication::sendEvent(&viewport, &move);
+    QMouseEvent release(QEvent::MouseButtonRelease, end, end, button, Qt::NoButton, modifiers);
+    QCoreApplication::sendEvent(&viewport, &release);
+  }
+
+  void orbitViewport(RhiViewport &viewport)
+  {
+    const QPointF start(60.0, 60.0);
+    const QPointF end(112.0, 78.0);
+    QMouseEvent press(QEvent::MouseButtonPress, start, start,
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&viewport, &press);
+    QMouseEvent move(QEvent::MouseMove, end, end, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&viewport, &move);
+    QMouseEvent release(QEvent::MouseButtonRelease, end, end,
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&viewport, &release);
+  }
+
+  std::shared_ptr<OWzx::PreviewRenderPackage> buildPlatePreview(
+      int printIndex, const QVector3D &sceneCenter)
+  {
+    Slic3r::GCodeProcessorResult result;
+    Slic3r::GCodeProcessorResult::MoveVertex move{};
+    move.type = Slic3r::EMoveType::Travel;
+    move.position = Slic3r::Vec3f(sceneCenter.x() - 18.f, -sceneCenter.z(), sceneCenter.y());
+    move.print_z = sceneCenter.y();
+    move.layer_id = 0;
+    result.moves.push_back(move);
+    move.type = Slic3r::EMoveType::Extrude;
+    move.extrusion_role = Slic3r::erExternalPerimeter;
+    move.position.x() += 36.f;
+    move.delta_extruder = 1.f;
+    move.width = 0.45f;
+    move.height = 0.2f;
+    move.feedrate = 60.f;
+    result.moves.push_back(move);
+    auto pkg = OWzx::PreviewGeometryBuilder::buildFromProcessorResult(result, {});
+    if (pkg)
+      pkg->plateResultKey = printIndex;
+    return pkg;
   }
 
   std::shared_ptr<OWzx::SceneSnapshot> buildModelSnapshot()
@@ -215,6 +278,16 @@ private slots:
   void viewportRightClickTogglesCutContour();
   void dragToolLayerAndWipeSuppressContextRequests();
   void perModeCameraRigIsolatesPreparePreviewAndAssemble();
+  void touchpadMovesOnlyWithoutButtonsAndWithOneModifier();
+  void mouseMappingsAndOrbitMultiplierDriveActualDrags();
+  void nativeGesturesRotateAtPlateAndPanAtInitialDepth();
+  void controlPivotSurvivesTouchpadOrbit();
+  void previewReentryFitsPublishedPlateBeforeFirstFrame_data();
+  void previewReentryFitsPublishedPlateBeforeFirstFrame();
+  void previewFrameTracksOverlaysAndLeavesOtherCanvasesCentered();
+  void previewRejectsOtherPlateUntilMatchingSnapshotArrives();
+  void previewPackedGeometryUsesSceneAxesAndForgetsInvalidBounds();
+  void bedOriginAndCircularDiameterRefreshAllCameraSlots();
   // 5.2 batch 3: the assemble canvas resolves the three assemble menu
   // families (upstream Plater.cpp:14245-14256), skipping the prepare-canvas
   // current-plate membership gate; the hidden-key sync contract parses and
@@ -325,7 +398,10 @@ void ViewportContextMenuTests::dragToolLayerAndWipeSuppressContextRequests()
 
   QSignalSpy rhiSpy(&rhi, &RhiViewport::contextMenuRequested);
 
+  const QPointF beforeDrag = rhi.projectWorldToScreen(0.0f, 0.0f, 0.0f);
   sendRightDrag(rhi, center, QPointF(130.0, 130.0));
+  QCOMPARE(rhiSpy.count(), 0);
+  sendRightDrag(rhi, center, center + QPointF(1.0, 0.0));
   QCOMPARE(rhiSpy.count(), 0);
 
   rhi.setLayerEditingInputActive(true);
@@ -343,8 +419,15 @@ void ViewportContextMenuTests::dragToolLayerAndWipeSuppressContextRequests()
   rhi.setWipeTowerDepth(30.0f);
   rhi.setWipeTowerX(0.0f);
   rhi.setWipeTowerZ(0.0f);
-  sendRightClick(rhi, center);
+  // Panning moved the tower on screen. Exercise the same world point with
+  // and without the tower to distinguish suppression from a missed click.
+  const QPointF towerCenter = rhi.projectWorldToScreen(0.0f, 0.0f, 0.0f);
+  QVERIFY(QLineF(beforeDrag, towerCenter).length() > 4.0);
+  QVERIFY(rhi.boundingRect().contains(towerCenter));
+  sendRightClick(rhi, towerCenter);
   QCOMPARE(rhiSpy.count(), 0);
+  rhi.setShowWipeTower(false);
+  verifyMenuRequest(rhi, towerCenter, int(ViewportContextTarget::Plate));
 }
 
 void ViewportContextMenuTests::perModeCameraRigIsolatesPreparePreviewAndAssemble()
@@ -377,6 +460,409 @@ void ViewportContextMenuTests::perModeCameraRigIsolatesPreparePreviewAndAssemble
 
   viewport.setCanvasType(RhiViewport::CanvasAssembleView);
   QVERIFY((viewport.cameraEye() - assembleEye).length() < 1e-2f);
+}
+
+void ViewportContextMenuTests::touchpadMovesOnlyWithoutButtonsAndWithOneModifier()
+{
+  RhiViewport viewport;
+  viewport.setWidth(800);
+  viewport.setHeight(600);
+  const QPointF start(400., 300.);
+  const QPointF end(425., 310.);
+  const auto initial = viewport.cameraEye();
+  for (auto style : {0, 1}) {
+    viewport.setCameraNavStyle(style);
+    for (const auto modifiers : {Qt::KeyboardModifiers(), Qt::AltModifier | Qt::ShiftModifier,
+                                  Qt::KeyboardModifiers(Qt::ControlModifier)}) {
+      sendHover(viewport, start, modifiers);
+      sendHover(viewport, end, modifiers);
+      QCOMPARE(viewport.cameraEye(), initial);
+    }
+    if (style == 0) {
+      for (auto modifier : {Qt::ShiftModifier, Qt::AltModifier}) {
+        sendHover(viewport, start, modifier);
+        sendHover(viewport, end, modifier);
+        QCOMPARE(viewport.cameraEye(), initial);
+      }
+    }
+  }
+  for (auto button : {Qt::LeftButton, Qt::MiddleButton, Qt::RightButton}) {
+    for (auto modifier : {Qt::NoModifier, Qt::AltModifier, Qt::ShiftModifier}) {
+      dragViewport(viewport, button, modifier);
+      QCOMPARE(viewport.cameraEye(), initial);
+    }
+  }
+  const auto center = viewport.cameraTarget();
+  sendHover(viewport, start, Qt::AltModifier);
+  QCOMPARE(viewport.cameraEye(), initial);
+  sendHover(viewport, end, Qt::AltModifier);
+  const auto orbited = viewport.cameraEye();
+  QVERIFY((orbited - initial).length() > 1.f);
+  QCOMPARE(viewport.cameraTarget(), center);
+  sendHover(viewport, start, Qt::ShiftModifier);
+  QCOMPARE(viewport.cameraEye(), orbited);
+  sendHover(viewport, end, Qt::ShiftModifier);
+  const auto panned = viewport.cameraEye();
+  QVERIFY((panned - orbited).length() > 1.f);
+  QVERIFY((panned - orbited - (viewport.cameraTarget() - center)).length() < .001f);
+  const auto projected = viewport.projectWorldToScreen(center.x(), center.y(), center.z());
+  QVERIFY(QLineF(projected, end).length() < .1);
+  QKeyEvent up(QEvent::KeyRelease, Qt::Key_Shift, Qt::NoModifier);
+  QCoreApplication::sendEvent(&viewport, &up);
+  sendHover(viewport, start, Qt::ShiftModifier);
+  QCOMPARE(viewport.cameraEye(), panned);
+  sendHover(viewport, end, Qt::ShiftModifier | Qt::AltModifier);
+  QCOMPARE(viewport.cameraEye(), panned);
+  sendHover(viewport, start, Qt::AltModifier);
+  QCOMPARE(viewport.cameraEye(), panned);
+  viewport.setCameraNavStyle(0);
+  viewport.setCameraNavStyle(1);
+  sendHover(viewport, end, Qt::AltModifier);
+  QCOMPARE(viewport.cameraEye(), panned);
+}
+
+void ViewportContextMenuTests::mouseMappingsAndOrbitMultiplierDriveActualDrags()
+{
+  for (auto button : {Qt::LeftButton, Qt::MiddleButton, Qt::RightButton}) {
+    for (int action : {0, 1, 2}) {
+      RhiViewport viewport;
+      viewport.setWidth(800);
+      viewport.setHeight(600);
+      viewport.setLeftMouseDragAction(action);
+      viewport.setMiddleMouseDragAction(action);
+      viewport.setRightMouseDragAction(action);
+      viewport.setCameraOrbitMultiplier(.5);
+      const auto initial = viewport.cameraEye();
+      const auto center = viewport.cameraTarget();
+      QSignalSpy menu(&viewport, &RhiViewport::contextMenuRequested);
+      dragViewport(viewport, button);
+      QCOMPARE(menu.count(), 0);
+      if (action == 0) {
+        QCOMPARE(viewport.cameraEye(), initial);
+        QCOMPARE(viewport.cameraTarget(), center);
+      } else if (action == 1) {
+        const auto translation = viewport.cameraTarget() - center;
+        QVERIFY(translation.length() > 1.f);
+        QVERIFY((viewport.cameraEye() - initial - translation).length() < .001f);
+      } else {
+        const auto yaw = QQuaternion::fromAxisAndAngle(0, 1, 0, 10.f);
+        const auto expected = center + yaw.rotatedVector(initial - center);
+        QVERIFY((viewport.cameraEye() - expected).length() < .001f);
+        QCOMPARE(viewport.cameraTarget(), center);
+      }
+    }
+  }
+}
+
+void ViewportContextMenuTests::controlPivotSurvivesTouchpadOrbit()
+{
+  for (auto modifier : {Qt::ControlModifier, Qt::MetaModifier}) {
+    RhiViewport viewport;
+    viewport.setWidth(800);
+    viewport.setHeight(600);
+    viewport.setCameraNavStyle(1);
+    viewport.requestFitView(75.f, 0.f, -80.f, 100.f);
+    const auto initial = viewport.cameraEye();
+    const auto target = viewport.cameraTarget();
+    sendHover(viewport, {300., 300.}, Qt::AltModifier | modifier);
+    sendHover(viewport, {330., 300.}, Qt::AltModifier | modifier);
+    QVERIFY((viewport.cameraEye() - initial).length() > 1.f);
+#ifndef Q_OS_MACOS
+    if (modifier == Qt::MetaModifier) {
+      QVERIFY((viewport.cameraTarget() - target).length() > 1.f);
+      continue;
+    }
+#endif
+    QVERIFY((viewport.cameraTarget() - target).length() < .02f);
+  }
+}
+
+void ViewportContextMenuTests::nativeGesturesRotateAtPlateAndPanAtInitialDepth()
+{
+  for (auto style : {0, 1}) {
+    RhiViewport viewport;
+    viewport.setWidth(800);
+    viewport.setHeight(600);
+    viewport.setPlateCount(6);
+    viewport.setCurrentPlateIndex(5);
+    viewport.setFreeCamera(true);
+    viewport.setCameraNavStyle(style);
+    viewport.setCameraOrbitMultiplier(.5);
+    viewport.requestFitView(606.f, 0.f, 144.f, 75.f);
+    const auto gesture = [&](Qt::NativeGestureType type, double value = 0.,
+                             const QPointF &delta = {}) {
+      const QPointF pos = QPointF(400, 300) + delta;
+      QNativeGestureEvent evt(type, QPointingDevice::primaryPointingDevice(), 2,
+                              pos, pos, pos, value, delta);
+      evt.ignore();
+      QCoreApplication::sendEvent(&viewport, &evt);
+      return evt.isAccepted();
+    };
+    const QVector3D pivot(638.f, 0.f, 154.f);
+    const auto before = viewport.cameraEye();
+    const auto projected = viewport.projectWorldToScreen(pivot.x(), pivot.y(), pivot.z());
+    QVERIFY(gesture(Qt::BeginNativeGesture));
+    QVERIFY(gesture(Qt::RotateNativeGesture, 10.));
+    QVERIFY(gesture(Qt::RotateNativeGesture, 20.));
+    const auto expected = pivot + QQuaternion::fromAxisAndAngle(0, 1, 0, -30.f)
+                                   .rotatedVector(before - pivot);
+    QVERIFY((viewport.cameraEye() - expected).length() < .002f);
+    QVERIFY(QLineF(viewport.projectWorldToScreen(pivot.x(), pivot.y(), pivot.z()),
+                   projected).length() < .1);
+    const auto center = viewport.cameraTarget();
+    const auto distance = (center - viewport.cameraEye()).length();
+    QVERIFY(gesture(Qt::ZoomNativeGesture, .25));
+    QVERIFY(std::abs((center - viewport.cameraEye()).length() * 1.25f - distance) < .001f);
+    QVERIFY(gesture(Qt::PanNativeGesture, 0., {12., 6.}));
+    QVERIFY(gesture(Qt::PanNativeGesture, 0., {12., 6.}));
+    QVERIFY(gesture(Qt::EndNativeGesture));
+    const auto after = viewport.projectWorldToScreen(center.x(), center.y(), center.z());
+    QVERIFY(QLineF(after, QPointF(424., 312.)).length() < .1);
+  }
+}
+
+void ViewportContextMenuTests::previewReentryFitsPublishedPlateBeforeFirstFrame_data()
+{
+  QTest::addColumn<int>("count");
+  QTest::addColumn<int>("plate");
+  QTest::addColumn<QPointF>("origin");
+  QTest::addColumn<bool>("circular");
+  QTest::newRow("second-column") << 2 << 1 << QPointF() << false;
+  QTest::newRow("sixth-plate") << 6 << 5 << QPointF() << false;
+  QTest::newRow("offset-origin") << 6 << 4 << QPointF(830, -720) << false;
+  QTest::newRow("round-bed") << 6 << 5 << QPointF(-110, -110) << true;
+}
+
+void ViewportContextMenuTests::previewReentryFitsPublishedPlateBeforeFirstFrame()
+{
+  QFETCH(int, count);
+  QFETCH(int, plate);
+  QFETCH(QPointF, origin);
+  QFETCH(bool, circular);
+  OWzx::PartPlateList plates;
+  plates.setPlateSize(220, 220, 250);
+  OWzx::SceneRenderStore store;
+  RhiViewport viewport;
+  viewport.setWidth(800);
+  viewport.setHeight(600);
+  viewport.setRenderStore(&store);
+  viewport.setCurrentPlatePrintIndex(plates.plate(0)->printIndex());
+  const QVector3D targetA(120.f, 2.f, -105.f);
+  auto packageA = buildPlatePreview(plates.plate(0)->printIndex(), targetA);
+  QVERIFY(packageA && packageA->hasSceneBounds);
+  store.publishPreviewSnapshot(packageA, OWzx::PreviewViewState{});
+  viewport.setCanvasType(RhiViewport::CanvasPreview);
+  QVERIFY((viewport.cameraTarget() - targetA).length() < 0.01f);
+  viewport.selectView(QStringLiteral("top"));
+  viewport.requestZoom(2.f);
+
+  viewport.setCanvasType(RhiViewport::CanvasView3D);
+  for (int i = 1; i < count; ++i)
+    QVERIFY(plates.createPlate());
+  if (plate > 1)
+    QVERIFY(plates.movePlate(1, plate));
+  viewport.setPlateCount(count);
+  viewport.setBedOriginX(float(origin.x()));
+  viewport.setBedOriginY(float(origin.y()));
+  viewport.setBedShapeType(circular ? 1 : 0);
+  viewport.setCurrentPlateIndex(plate);
+  const int printIndex = plates.plate(plate)->printIndex();
+  viewport.setCurrentPlatePrintIndex(printIndex);
+  const auto &offset = plates.plate(plate)->origin();
+  const QVector3D center(float(origin.x() + 110. + offset.x()), 0.f,
+                         -float(origin.y() + 110. + offset.y()));
+  const QVector3D targetB = center + QVector3D(5.f, 2.f, -3.f);
+  auto packageB = buildPlatePreview(printIndex, targetB);
+  QVERIFY(packageB && packageB->hasSceneBounds);
+  const auto preparePose = viewport.cameraEye();
+  store.publishPreviewSnapshot(packageB, OWzx::PreviewViewState{});
+  QCOMPARE(viewport.cameraEye(), preparePose);
+
+  // The renderer can synchronize immediately upon the mode change. Check
+  // both the notification and the next event turn to catch delayed grid fits.
+  QVector3D firstTarget;
+  connect(&viewport, &RhiViewport::canvasTypeChanged, &viewport,
+          [&]() { firstTarget = viewport.cameraTarget(); });
+  viewport.setCanvasType(RhiViewport::CanvasPreview);
+  QCOMPARE(viewport.currentPreviewSnapshot().get(), store.previewSnapshot().get());
+  QVERIFY((firstTarget - targetB).length() < 0.01f);
+  QVERIFY((viewport.cameraEye() - targetB).normalized().y() > 0.999f);
+  const QVector3D firstEye = viewport.cameraEye();
+  QCoreApplication::processEvents();
+  QCOMPARE(viewport.cameraEye(), firstEye);
+  const auto project = [&](const QVector3D &p) {
+    return viewport.projectWorldToScreen(p.x(), p.y(), p.z());
+  };
+  QVERIFY(QLineF(project(targetB), QPointF(400, 300)).length() < 0.1);
+  const QPointF pivot = project(center);
+  QVERIFY(QRectF(0, 0, 800, 600).contains(pivot));
+  orbitViewport(viewport);
+  const auto orbitedEye = viewport.cameraEye();
+  QVERIFY((orbitedEye - firstEye).length() > 1.f);
+  QVERIFY(QLineF(project(center), pivot).length() < 0.5);
+  OWzx::PreviewViewState scrub;
+  scrub.currentMove = 1;
+  store.updatePreviewViewState(scrub);
+  QCOMPARE(viewport.cameraEye(), orbitedEye);
+  viewport.setCanvasType(RhiViewport::CanvasView3D);
+  QCOMPARE(viewport.cameraEye(), preparePose);
+  viewport.setCanvasType(RhiViewport::CanvasPreview);
+  QCOMPARE(viewport.cameraEye(), orbitedEye);
+  viewport.requestPreviewFit();
+  QVERIFY((viewport.cameraTarget() - targetB).length() < 0.01f);
+}
+
+void ViewportContextMenuTests::previewFrameTracksOverlaysAndLeavesOtherCanvasesCentered()
+{
+  RhiViewport view;
+  view.setWidth(1000);
+  view.setHeight(800);
+  view.setBedWidth(220.f);
+  view.setBedDepth(220.f);
+  view.selectView(QStringLiteral("top"));
+  const auto project = [&](const QVector3D &point) {
+    return view.projectWorldToScreen(point.x(), point.y(), point.z());
+  };
+  view.setPreviewCameraFrame(QRectF(.12, 0., .54, .9));
+  const QPointF canvasCenter(500., 400.);
+  QVERIFY(QLineF(project(view.cameraTarget()), canvasCenter).length() < .1);
+  view.setCanvasType(RhiViewport::CanvasPreview);
+  const QPointF frameCenter(390., 360.);
+  const auto pivot = view.cameraTarget();
+  QVERIFY(QLineF(project(pivot), frameCenter).length() < .1);
+  const auto bed = view.screenToBedPoint(frameCenter.x(), frameCenter.y());
+  QVERIFY(QLineF(bed, QPointF(pivot.x(), -pivot.z())).length() < .1);
+  orbitViewport(view);
+  QVERIFY(QLineF(project(pivot), frameCenter).length() < .1);
+  const auto eye = view.cameraEye();
+  view.setPreviewCameraFrame(QRectF(.12, .06, .82, .84));
+  const QPointF expanded(530., 384.);
+  QCOMPARE(view.cameraEye(), eye);
+  QVERIFY(QLineF(project(pivot), expanded).length() < .1);
+  for (int canvas : {RhiViewport::CanvasAssembleView, RhiViewport::CanvasView3D}) {
+    view.setCanvasType(canvas);
+    QVERIFY(QLineF(project(view.cameraTarget()), canvasCenter).length() < .1);
+  }
+  view.setCanvasType(RhiViewport::CanvasPreview);
+  QCOMPARE(view.cameraEye(), eye);
+  QVERIFY(QLineF(project(pivot), expanded).length() < .1);
+}
+
+void ViewportContextMenuTests::previewRejectsOtherPlateUntilMatchingSnapshotArrives()
+{
+  OWzx::SceneRenderStore store;
+  RhiViewport viewport;
+  viewport.setRenderStore(&store);
+  viewport.setPlateCount(2);
+  viewport.setCurrentPlatePrintIndex(11);
+  viewport.setCanvasType(RhiViewport::CanvasPreview);
+  auto a = buildPlatePreview(11, {82.f, 1.f, -55.f});
+  auto b = buildPlatePreview(27, {355.f, 2.f, -120.f});
+  QVERIFY(a && b);
+  store.publishPreviewSnapshot(a, OWzx::PreviewViewState{});
+  viewport.setCanvasType(RhiViewport::CanvasView3D);
+  viewport.setCurrentPlateIndex(1);
+  viewport.setCurrentPlatePrintIndex(27);
+  viewport.setCanvasType(RhiViewport::CanvasPreview);
+  QVERIFY(!viewport.currentPreviewSnapshot());
+  viewport.requestPreviewFit();
+  QCOMPARE(viewport.cameraTarget(), QVector3D(374.f, 0.f, -110.f));
+  store.publishPreviewSnapshot(b, OWzx::PreviewViewState{});
+  QVERIFY(viewport.currentPreviewSnapshot());
+  QCOMPARE(viewport.cameraTarget(), QVector3D(355.f, 2.f, -120.f));
+  // A replacement plate can inherit the same grid slot and toolpath bounds.
+  // A payload arriving first must stay invisible until its identity matches.
+  viewport.requestZoom(2.f);
+  const auto zoomedEye = viewport.cameraEye();
+  auto replacement = buildPlatePreview(44, {355.f, 2.f, -120.f});
+  store.publishPreviewSnapshot(replacement, OWzx::PreviewViewState{});
+  QVERIFY(!viewport.currentPreviewSnapshot());
+  viewport.setCurrentPlatePrintIndex(44);
+  QVERIFY(viewport.currentPreviewSnapshot());
+  QCOMPARE(viewport.cameraTarget(), QVector3D(355.f, 2.f, -120.f));
+  QVERIFY((viewport.cameraEye() - zoomedEye).length() > 1.f);
+  viewport.setCanvasType(RhiViewport::CanvasView3D);
+  store.clearPreviewSnapshot();
+  viewport.setCanvasType(RhiViewport::CanvasPreview);
+  viewport.requestPreviewFit();
+  QCOMPARE(viewport.cameraTarget(), QVector3D(374.f, 0.f, -110.f));
+  viewport.setPlateCount(6);
+  viewport.setCurrentPlateIndex(2);
+  QCOMPARE(viewport.cameraTarget(), QVector3D(638.f, 0.f, -110.f));
+  viewport.setPlateCount(4);
+  QCOMPARE(viewport.cameraTarget(), QVector3D(110.f, 0.f, 154.f));
+}
+
+void ViewportContextMenuTests::previewPackedGeometryUsesSceneAxesAndForgetsInvalidBounds()
+{
+  OWzx::SceneRenderStore store;
+  RhiViewport viewport;
+  viewport.setRenderStore(&store);
+  viewport.setCanvasType(RhiViewport::CanvasPreview);
+  OWzx::PreviewRenderPackage package;
+  OWzx::PreviewSegment first;
+  first.x1 = 24.f;
+  first.y1 = 12.f;
+  first.z1 = 1.f;
+  first.x2 = 30.f;
+  first.y2 = 20.f;
+  first.z2 = 3.f;
+  first.role = 2;
+  auto second = first;
+  second.x1 = first.x2;
+  second.y1 = first.y2;
+  second.z1 = first.z2;
+  second.x2 = 36.f;
+  second.y2 = 28.f;
+  second.z2 = 5.f;
+  second.role = 8;
+  second.move = 1;
+  package.segments = {first, second};
+  package.moveCount = 2;
+  const QByteArray bytes = OWzx::PreviewGeometryBuilder::packSegments(
+      package, OWzx::PreviewGeometryBuilder::defaultPrepackOptions()).gcv1Data;
+  // Independently check both wire strides and the trailing role field, then
+  // let the viewport consume the real payload without precomputed bounds.
+  QCOMPARE(bytes.left(4), QByteArray("GCV1"));
+  QCOMPARE(bytes.size(), 8 + 2 * 96);
+  const auto field = [&](qsizetype offset) {
+    qint32 value;
+    std::memcpy(&value, bytes.constData() + offset, sizeof(value));
+    return value;
+  };
+  QCOMPARE(field(4), 2);
+  QCOMPARE(field(8 + 92), 2);
+  QCOMPARE(field(8 + 96 + 92), 8);
+  store.publishPreviewSnapshot(nullptr, bytes);
+  QCOMPARE(viewport.cameraTarget(), QVector3D(30.f, 3.f, -20.f));
+  store.publishPreviewSnapshot(nullptr, bytes.chopped(1));
+  viewport.requestPreviewFit();
+  QCOMPARE(viewport.cameraTarget(), QVector3D(110.f, 0.f, -110.f));
+}
+
+void ViewportContextMenuTests::bedOriginAndCircularDiameterRefreshAllCameraSlots()
+{
+  RhiViewport viewport;
+  viewport.setCanvasType(RhiViewport::CanvasAssembleView);
+  viewport.selectView(QStringLiteral("left"));
+  viewport.setCanvasType(RhiViewport::CanvasPreview);
+  viewport.setBedOriginX(950.f);
+  viewport.setBedOriginY(-920.f);
+  viewport.setBedShapeType(1);
+  viewport.setBedDiameter(160.f);
+  const QVector3D expected(1060.f, 0.f, 810.f);
+  QCOMPARE(viewport.cameraTarget(), expected);
+  viewport.setCanvasType(RhiViewport::CanvasAssembleView);
+  QCOMPARE(viewport.cameraTarget(), expected);
+  QVERIFY((viewport.cameraEye() - expected).normalized().x() < -0.999f);
+  viewport.setCanvasType(RhiViewport::CanvasView3D);
+  QCOMPARE(viewport.cameraTarget(), expected);
+  const float distance = (viewport.cameraEye() - expected).length();
+  viewport.setBedDiameter(200.f);
+  QVERIFY((viewport.cameraEye() - expected).length() > distance * 1.2f);
+  viewport.setBedOriginY(-1230.f);
+  viewport.selectView(QStringLiteral("default"));
+  QCOMPARE(viewport.cameraTarget(), QVector3D(1060.f, 0.f, 1120.f));
 }
 
 // 5.2 batch B1: the single-source cut-plane frame (CutPlaneFrame.h) must
@@ -835,13 +1321,14 @@ void ViewportContextMenuTests::multiPlateRowTwoOrbitPivotAndSceneExtentStayInPla
   viewport.setBedOriginX(0.0f);
   viewport.setBedOriginY(0.0f);
   viewport.setPlateCount(6);
-  // Plate 4 is on row 1 (plateOffZ < 0 in scene coordinates).
+  // Plate 4 is on row 1. Its model offset is (264, -264).
   viewport.setCurrentPlateIndex(4);
 
   float offX = 0.0f;
   float offZ = 0.0f;
   PrepareSceneData::plateGridOffset(4, 6, 220.0f, 220.0f, offX, offZ);
-  QVERIFY2(offZ < -100.0f, "plate 4 must sit on row 1 with negative scene Z offset");
+  QCOMPARE(offX, 264.f);
+  QCOMPARE(offZ, 264.f);
 
   viewport.requestZoomToPlate(4);
   const QVector3D expectedPivot(offX + 110.0f, 0.0f, -110.0f + offZ);
@@ -850,15 +1337,10 @@ void ViewportContextMenuTests::multiPlateRowTwoOrbitPivotAndSceneExtentStayInPla
   // screen projection stays centered in the viewport instead of swinging to +Z.
   const QPointF beforeProj = viewport.projectWorldToScreen(
       expectedPivot.x(), expectedPivot.y(), expectedPivot.z());
-  QMouseEvent press(QEvent::MouseButtonPress, QPointF(60.0, 60.0), QPointF(60.0, 60.0),
-                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-  QCoreApplication::sendEvent(&viewport, &press);
-  QMouseEvent move(QEvent::MouseMove, QPointF(160.0, 90.0), QPointF(160.0, 90.0),
-                   Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-  QCoreApplication::sendEvent(&viewport, &move);
-  QMouseEvent release(QEvent::MouseButtonRelease, QPointF(160.0, 90.0), QPointF(160.0, 90.0),
-                      Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-  QCoreApplication::sendEvent(&viewport, &release);
+  QVERIFY(QLineF(beforeProj, QPointF(200., 150.)).length() < 0.1);
+  const auto eye = viewport.cameraEye();
+  orbitViewport(viewport);
+  QVERIFY((eye - viewport.cameraEye()).length() > 1.f);
   const QPointF afterProj = viewport.projectWorldToScreen(
       expectedPivot.x(), expectedPivot.y(), expectedPivot.z());
   QVERIFY2(std::hypot(afterProj.x() - beforeProj.x(), afterProj.y() - beforeProj.y()) < 2.0,

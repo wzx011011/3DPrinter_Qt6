@@ -6,9 +6,14 @@
 // canonical verify script does this) or delete
 //   build/ViewModelSmokeTests_autogen/timestamp
 // before rebuilding, otherwise the new slot silently does not execute.
+#ifdef _WIN32
+#include <cstdio>
+#include <share.h>
+#endif
 #include <QRegularExpression>
 #include <QSignalSpy>
 #include <QXmlStreamReader>  // Batch 4A: slice_info.config well-formedness
+#include "core/util/DiagnosticPaths.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -20,6 +25,7 @@
 #include <QStandardPaths>
 #include <QRandomGenerator>
 #include <QTemporaryDir>
+#include "core/util/UiSettings.h"
 #include <QHostAddress>
 #include <QUdpSocket>
 #include <QBuffer>
@@ -75,6 +81,7 @@
 #include "core/services/OptionToggleRules.h"
 #include "core/services/DynamicEnumCandidates.h"
 #include "core/services/PresetValueTransaction.h"
+#include "core/services/LayerHeightEditPolicy.h"
 #include "core/services/CalibrationSliceOverlay.h"
 #include "core/services/PrintHostPrinterList.h"
 #include "core/services/CalibrationResultBatch.h"
@@ -246,6 +253,11 @@ class ViewModelSmokeTests final : public QObject
 
 private slots:
   void initTestCase();
+  void sliceSettingsIdsFollowSelectionsAndProjectReload();
+  void filamentCreationUsesPerMachineTemplatesAndConfirmsOverwrites();
+  void wizardSelectionsPersistAcrossVendorsWithoutLeakingCancelledDrafts();
+  void presetTransferEditsTargetWithoutWritingAndRejectsPartialBatches();
+  void presetTransferAndNewProjectRespectDerivedExtruderCount();
   // Phase 02-01: pure-Qt enum/signal tests -- do NOT depend on HAS_LIBSLIC3R
   void testTabPositionEnumValues();
   void testRequestSelectTabSignal();
@@ -326,6 +338,7 @@ private slots:
   // mm<->inch display conversion math is exact.
   void preferencesStartupPageAndInchesConversion();
   void preferencesApplyCancelTransactionsAndRuntimeRestore();
+  void cameraNavigationPreferencesRoundTrip();
   void aiEnabledActivatesControlWithoutApiKey();
   void settingsResetPreservesUnownedKeysAndResetsAllProperties();
   // Phase 241 (PAGE-04): the backup primitive writes a real .3mf snapshot
@@ -342,6 +355,10 @@ private slots:
   void detachFlattensInheritedUserPreset();
   // G-13: save embeds the tier selections; loading reads them back.
   void projectEmbedsAndReloadsSelectedPresets();
+  void firstModelImportEnablesAutoSave_data();
+  void firstModelImportEnablesAutoSave();
+  void projectOnlyPresetsFollowProjectLifetime();
+  void projectArchiveFailurePreservesExistingDestination();
   // v2.7 P2-A: INT-04 MQTT connection params + telemetry field mapping
   void int04_MqttConnectionParamsAndTelemetryFields();
   // v2.7 P2-B: INT-05 MQTT command construction + control flow
@@ -415,6 +432,7 @@ private slots:
   void configEnumNullKeysMapGuards();
   void testUpstreamDefaultsContainVectorKeys();
   void testMachineOptionsLoaded();
+  void layerHeightEditsRespectPrinterLimits();
   void testFilamentOptionsLoaded();
   void printerAndFilamentTabsFollowUpstreamHierarchy();
   void optionToggleRulesFollowUpstream();
@@ -477,6 +495,9 @@ private slots:
   void userPresetPersistsAcrossRestart();
   void userPresetNamesDoNotCollideOnDisk();
   void userPresetWriteFailureLeavesMemoryUnchanged();
+  void presetSaveAsReplacesFromEditedSourceOnlyAfterCommit();
+  void createdPrinterReopensWithOffsetBedAndCompatibleTemplates();
+  void filamentTemperaturePairsRespectLimitsAndPresetSession();
   void createPresetHonorsScopeAndInherits();
   void presetTreeRejectsCrossCategoryParentAndChildCrud();
   void configRestoreAllSystemValuesUsesParentValues();
@@ -593,6 +614,7 @@ private slots:
   void addFilesToPlateLandsOnTheTargetPlate();
   void plainImportIntoMultiPlateProjectKeepsOtherPlates();
   void sliceAllInjectsPresetConfigBeforeFirstSlice();
+  void editedPlateCannotPublishInFlightSlice();
   void sliceOutcomeFutureCarriesActivationVerdict();
   void presetBedIsTheSingleSourceForPlateListAndImportArrange();
   void prepareContextMenuActionsAreRealAndPlateScoped();
@@ -991,6 +1013,9 @@ private slots:
   void arrayObjectSupportsUndoRedo();
   void deleteSelectionDeletesSelectedVolumeOnly();
   void deleteAndMergeFilamentSlotsRemapExtruders();
+  void mixedFilamentInsertionRemapsPaintAndPlateMapsThroughUndoAnd3mf();
+  void deletingPrimaryFilamentPromotesPresetAndRestoresEdits();
+  void mixedFilamentBoundariesPreservePaintAndLastPhysicalSlot();
   void binaryStlPreservesHullSupportAfterRotation();
   void sharedMeshVolumeEditDetachesOnlyEditedVolume();
   void archiveChineseEntryNamesListAndExtract();
@@ -1061,12 +1086,421 @@ bool ViewModelSmokeTests::hasLibslic3r() const
 
 void ViewModelSmokeTests::initTestCase()
 {
+  static QTemporaryDir settingsDir;
+  QVERIFY(settingsDir.isValid());
+  QSettings::setDefaultFormat(QSettings::IniFormat);
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+  QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settingsDir.filePath("system"));
   QCoreApplication::setOrganizationName(QStringLiteral("OWzx"));
   QCoreApplication::setApplicationName(QStringLiteral("OWzxSlicer"));
   if (!hasLibslic3r())
     QSKIP("ViewModel smoke tests require HAS_LIBSLIC3R -- skipping all tests");
   QVERIFY2(QFileInfo::exists(kStlPath), qPrintable(
       QStringLiteral("Test STL not found: %1").arg(kStlPath)));
+}
+
+void ViewModelSmokeTests::sliceSettingsIdsFollowSelectionsAndProjectReload()
+{
+  ScopedApplicationIdentity identity("OWzxTests", "SliceSettingsIds");
+  ScopedSettingsSnapshot snapshot({"presets/selectedPrint", "presets/selectedFilament",
+                                   "presets/selectedPrinter", "wizard/selection", "wizard/selectedVendor"});
+  snapshot.clear();
+  PresetService presets;
+  ScopedUserPresetDir dir(presets);
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  const auto printer = config.currentPrinterPreset(), process = config.currentPrintPreset();
+  QVERIFY(!printer.isEmpty() && !process.isEmpty());
+  const auto checkIds = [](const ConfigViewModel &vm, const QString &machine, const QString &profile) {
+    OWzx::SliceConfigInputs input;
+    input.mergedPresetConfig = vm.mergedConfigValues();
+    QCOMPARE(input.mergedPresetConfig.value("printer_settings_id").toString(), machine);
+    QCOMPARE(input.mergedPresetConfig.value("print_settings_id").toString(), profile);
+    input.plateDynamicConfig.emplace();
+    input.plateDynamicConfig->set_key_value("printer_settings_id", new Slic3r::ConfigOptionString("Previous machine"));
+    input.plateDynamicConfig->set_key_value("print_settings_id", new Slic3r::ConfigOptionString("Previous process"));
+    input.plateDynamicConfig->set_key_value("layer_height", new Slic3r::ConfigOptionFloat(.16));
+    const auto engine = OWzx::SliceConfigBuilder::buildSlicePrintConfig(input);
+    QCOMPARE(engine.opt_float("layer_height"), .16);
+    const auto *machineId = engine.option<Slic3r::ConfigOptionString>("printer_settings_id");
+    const auto *processId = engine.option<Slic3r::ConfigOptionString>("print_settings_id");
+    QVERIFY(machineId && processId);
+    QCOMPARE(QString::fromStdString(machineId->value), machine);
+    QCOMPARE(QString::fromStdString(processId->value), profile);
+  };
+  checkIds(config, printer, process);
+  if (QTest::currentTestFailed()) return;
+
+  const QString custom = QStringLiteral("工作室 #1 0.4 nozzle");
+  const QString first = QStringLiteral("Fine\\new"), renamed = QStringLiteral("Fine + detail");
+  QVERIFY(presets.savePresetBatch({
+      {PresetService::PrinterCat, custom, {}, printer},
+      {PresetService::PrintCat, "Unused", {{"layer_height", .16}}, process},
+      {PresetService::PrintCat, first, {{"layer_height", .20}}, process}}));
+  const QString oldName = "0.48mm Draft @Creality K1C (0.8 nozzle)";
+  const QString canonical = "0.48mm Draft @Creality K1C";
+  QCOMPARE(presets.resolvePresetName(oldName), canonical);
+  config.applyProjectConfig({{"printer_preset_id", process}, {"printer_settings_id", custom},
+                             {"print_preset_id", "Missing profile"}, {"print_settings_id", oldName}});
+  checkIds(config, custom, canonical);
+  config.applyProjectConfig({{"printer_preset_id", printer}, {"printer_settings_id", custom},
+                             {"print_preset_id", process}, {"print_settings_id", oldName}});
+  checkIds(config, printer, process);
+
+  config.setCurrentPrinterPreset(custom);
+  config.setCurrentPrintPreset(first);
+  checkIds(config, custom, first);
+  QSignalSpy invalidated(&config, &ConfigViewModel::sliceAffectingConfigChanged);
+  QVERIFY(config.renamePreset(PresetService::PrintCat, "Unused", "Library only"));
+  QCOMPARE(invalidated.count(), 0);
+  checkIds(config, custom, first);
+  QVERIFY(config.renamePreset(PresetService::PrintCat, first, renamed));
+  QCOMPARE(invalidated.count(), 1);
+  checkIds(config, custom, renamed);
+
+  SliceService originalSlice(&project);
+  EditorViewModel original(&project, &originalSlice);
+  original.setConfigViewModel(&config);
+  QVERIFY(original.addPrimitiveToPlate(0));
+  project.setProjectConfigOverlay(config.projectPresetConfigOverlay());
+  const auto path = dir.temp->filePath("active-settings.3mf");
+  QVERIFY2(project.saveProject(path), qPrintable(project.lastError()));
+  config.setCurrentPrinterPreset(printer);
+  config.setCurrentPrintPreset(process);
+  checkIds(config, printer, process);
+
+  ProjectService loaded;
+  ConfigViewModel reopened(&presets, &loaded);
+  SliceService slice(&loaded);
+  EditorViewModel editor(&loaded, &slice);
+  editor.setConfigViewModel(&reopened);
+  QSignalSpy opened(&loaded, &ProjectService::loadFinished);
+  QVERIFY(editor.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!opened.isEmpty(), 30000);
+  QVERIFY2(opened.first().first().toBool(), qPrintable(loaded.lastError()));
+  const auto selection = loaded.takeProjectPresetSelection();
+  reopened.applyProjectConfig(QHash<QString, QVariant>(selection.begin(), selection.end()));
+  checkIds(reopened, custom, renamed);
+  QSignalSpy completed(&slice, &SliceService::sliceFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  QVERIFY2(editor.canRequestSlice(), qPrintable(editor.sliceActionHint()));
+  editor.requestSlice();
+  QTRY_VERIFY_WITH_TIMEOUT(!completed.isEmpty() || !failed.isEmpty(), 60000);
+  QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+  QFile output(slice.outputPath());
+  QVERIFY(output.open(QIODevice::ReadOnly));
+  const auto gcode = output.readAll();
+  QVERIFY(gcode.contains("; printer_settings_id = " + custom.toUtf8()));
+  QVERIFY(gcode.contains("; print_settings_id = " + renamed.toUtf8()));
+}
+
+void ViewModelSmokeTests::filamentCreationUsesPerMachineTemplatesAndConfirmsOverwrites()
+{
+  ScopedApplicationIdentity identity("OWzxTests", "FilamentCreation");
+  ScopedSettingsSnapshot snapshot({"presets/selectedPrint", "presets/selectedFilament",
+                                   "presets/selectedPrinter", "wizard/selection", "wizard/selectedVendor"});
+  snapshot.clear();
+  PresetService presets;
+  ScopedUserPresetDir dir(presets);
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  const auto active = config.currentFilamentPreset();
+  const auto machines = config.printerPresetNames();
+  QVERIFY(machines.size() >= 2);
+  const QString a = machines.first(), b = machines.last();
+  const QString base = "Studio PLA Source", label = "Studio PLA Test";
+  const auto templateFor = [&](const QString &machine, int temperature) {
+    return PresetService::PresetSaveRequest{PresetService::FilamentCat, base + " @" + machine,
+        {{"filament_type", QStringList{"PLA"}}, {"filament_id", "PFIXTURE"},
+         {"compatible_printers", QStringList{machine}}, {"nozzle_temperature", QVariantList{QVariant(temperature)}}}, {}};
+  };
+  QVERIFY(presets.savePresetBatch({templateFor(a, 201), templateFor(b, 222)}));
+  QVERIFY(config.filamentCreationBases("PLA").contains(base));
+  const auto grouped = config.filamentCreationTemplates("PLA", base);
+  QCOMPARE(grouped.size(), 2);
+  for (const auto &item : grouped) {
+    const auto row = item.toMap();
+    QCOMPARE(row.value("choices").toStringList(), QStringList{base + " @" + row.value("printer").toString()});
+  }
+  config.prepareFilamentCreation();
+  QVERIFY(config.filamentIndexLoading());
+  QTRY_VERIFY_WITH_TIMEOUT(config.filamentIndexReady(), 30000);
+  const auto pick = [&](const QString &machine, const QString &sourceMachine) {
+    return QVariantMap{{"printer", machine}, {"source", base + " @" + sourceMachine}};
+  };
+  const auto create = [&](const QVariantList &targets, bool confirmed = false, const QStringList &replace = {}) {
+    return config.createFilamentPresets("Studio", "PLA", "Test", {}, targets, confirmed, replace);
+  };
+  const auto one = label + " @" + a, two = label + " @" + b;
+  QCOMPARE(create({pick(a, a), pick(b, a)}).value("status").toString(), "error");
+  QVERIFY(!presets.hasPreset(one));
+  const QVariantList targets{pick(a, a), pick(b, b)};
+  QCOMPARE(create(targets).value("status").toString(), "created");
+  QCOMPARE(config.currentFilamentPreset(), active);
+  const auto id = presets.presetValue(one, "filament_id").toString();
+  QVERIFY(id.startsWith("P") && id.size() == 8 && id != "PFIXTURE");
+  QCOMPARE(presets.presetValue(two, "filament_id").toString(), id);
+  QCOMPARE(presets.presetValue(two, "filament_settings_id").toStringList(), QStringList{two});
+  QCOMPARE(presets.presetValue(one, "compatible_printers").toStringList(), QStringList{a});
+  QVERIFY(presets.presetInherits(one).isEmpty());
+  const auto temp = [](const PresetService &service, const QString &name) {
+    return service.presetValue(name, "nozzle_temperature").toList().value(0).toInt();
+  };
+  QCOMPARE(temp(presets, one), 201);
+  QCOMPARE(temp(presets, two), 222);
+  auto changed = templateFor(a, 239);
+  changed.replaceExisting = true;
+  QVERIFY(presets.savePresetBatch({changed}));
+  QCOMPARE(create(targets).value("status").toString(), "alias");
+  const auto conflict = create(targets, true);
+  QCOMPARE(conflict.value("status").toString(), "overwrite");
+  QCOMPARE(temp(presets, one), 201);
+  QCOMPARE(create(targets, true, {one}).value("status").toString(), "overwrite");
+  QCOMPARE(temp(presets, one), 201);
+  QCOMPARE(create(targets, true, conflict.value("names").toStringList()).value("status").toString(), "created");
+  PresetService reloaded;
+  reloaded.setUserPresetDir(dir.temp->path());
+  QCOMPARE(temp(reloaded, one), 239);
+  QCOMPARE(temp(reloaded, two), 222);
+  QCOMPARE(reloaded.presetValue(one, "filament_id").toString(), id);
+
+  // An unloaded vendor still owns its public ID. See the pinned
+  // OrcaFilamentLibrary/filament/Elas/Elas PLA Basic @base.json.
+  QVERIFY(!presets.hasPreset("Elas PLA Basic @System"));
+  const auto elas = config.createFilamentPresets("Elas", "PLA", "Basic", base, {pick(a, a)}, true, {});
+  QCOMPARE(elas.value("status").toString(), "created");
+  QCOMPARE(presets.presetValue("Elas PLA Basic @" + a, "filament_id").toString(), "OFMuXBmO");
+
+  // A project-owned target is not writable as a library preset even
+  // with explicit overwrite confirmation. Reject the whole batch.
+  const auto reserved = "Studio PLA Reserved @" + b;
+  QVERIFY(presets.adoptProjectEmbeddedPreset(PresetService::FilamentCat, reserved,
+                                             {{"filament_type", "PLA"}}, {}));
+  const auto blocked = config.createFilamentPresets("Studio", "PLA", "Reserved", {}, targets,
+                                                   true, {reserved});
+  QCOMPARE(blocked.value("status").toString(), "error");
+  QVERIFY(!presets.hasPreset("Studio PLA Reserved @" + a));
+  QVERIFY(presets.isProjectPreset(reserved));
+}
+
+void ViewModelSmokeTests::wizardSelectionsPersistAcrossVendorsWithoutLeakingCancelledDrafts()
+{
+  ScopedApplicationIdentity identity("OWzxTests", "WizardVisibility");
+  ScopedSettingsSnapshot snapshot({"presets/selectedPrint", "presets/selectedFilament",
+                                   "presets/selectedPrinter", "wizard/selection",
+                                   "wizard/selectedVendor", "wizard/selectedPrinterModel"});
+  snapshot.clear();
+  PresetService presets;
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  const auto printers = config.printerPresetNames();
+  const auto filaments = config.filamentPresetNames();
+  QVERIFY(printers.size() >= 3 && filaments.size() >= 3);
+  const auto current = config.currentPrinterPreset();
+  const auto initial = config.wizardBeginSelection("printer");
+  QCOMPARE(initial.value("variants").toMap().size(), printers.size());
+  QVERIFY(config.wizardLoadVendor("BBL"));
+  const auto other = config.wizardPrinterModelsForVendor("BBL");
+  QVERIFY(other.size() > 1);
+  QVERIFY(!printers.contains(other.first()));
+  config.wizardEndSelection();
+  QCOMPARE(config.printerPresetNames(), printers);
+  QCOMPARE(config.filamentPresetNames(), filaments);
+  QVERIFY(!presets.hasPreset(other.first()));
+  QVERIFY(!QSettings().contains("wizard/selection"));
+
+  // A user preset created before a vendor was enabled has priority over
+  // the same-named bundled profile both now and during startup.
+  const QString user = other.last(), embedded = "Project material";
+  QVERIFY(presets.savePresetBatch({{PresetService::PrinterCat, user, {{"printable_height", 220}}, {}}}));
+  QVERIFY(presets.adoptProjectEmbeddedPreset(PresetService::FilamentCat, embedded,
+                                             {{"filament_type", "PLA"}}, {}));
+  config.wizardBeginSelection("printer");
+  QVERIFY(config.wizardLoadVendor("BBL"));
+  QVERIFY(config.wizardLoadVendor("Creality"));
+  QVERIFY(!config.wizardApplySelection("printer", 0, "Creality", {current, "unknown"}, {}, {}));
+  QVERIFY(!presets.hasPreset(other.first()));
+  QVERIFY2(config.wizardApplySelection("printer", 0, "Creality", {other.first(), current}, {}, {}),
+           qPrintable(config.lastPresetError()));
+  config.wizardEndSelection();
+  QCOMPARE(config.currentPrinterPreset(), current);
+  QVERIFY(config.printerPresetNames().contains(user));
+  QVERIFY(config.printerPresetNames().contains(other.first()));
+  QCOMPARE(config.printerPresetNames().size(), 3);
+  QVERIFY(config.filamentPresetNames().contains(embedded));
+  QCOMPARE(config.filamentPresetNames().size(), filaments.size() + 1);
+  for (const auto &name : filaments)
+    QVERIFY(config.filamentPresetNames().contains(name));
+
+  const auto material = config.currentFilamentPreset();
+  const auto extra = filaments.first() == material ? filaments.last() : filaments.first();
+  config.wizardBeginSelection("filament");
+  QVERIFY2(config.wizardApplySelection("filament", 0, "Creality", {}, {extra, material}, {}),
+           qPrintable(config.lastPresetError()));
+  config.wizardEndSelection();
+  QCOMPARE(config.currentFilamentPreset(), material);
+  QVERIFY(config.filamentPresetNames().contains(embedded));
+  QCOMPARE(config.filamentPresetNames().size(), 3);
+  PresetService reloaded;
+  QVERIFY(reloaded.isUserPreset(user));
+  QCOMPARE(reloaded.presetValue(user, "printable_height").toInt(), 220);
+  ConfigViewModel reopened(&reloaded, &project);
+  QCOMPARE(reopened.currentPrinterPreset(), current);
+  QCOMPARE(reopened.printerPresetNames().size(), 3);
+  QVERIFY(reopened.printerPresetNames().contains(user));
+  QVERIFY(reopened.printerPresetNames().contains(current));
+  QVERIFY(reopened.decoratedPrinterPresetNames().contains(other.first()));
+  QCOMPARE(reopened.filamentPresetNames().size(), 2);
+  QVERIFY(reopened.filamentPresetNames().contains(extra));
+  for (const auto &name : filaments) {
+    if (name == material || name == extra)
+      continue;
+    QVERIFY(!reopened.compatibleFilamentPresetNames().contains(name));
+    for (const auto &label : reopened.decoratedFilamentPresetNames())
+      QVERIFY(reopened.plainPresetName(label) != name);
+  }
+  QVERIFY(reloaded.deletePreset(user));
+}
+
+void ViewModelSmokeTests::presetTransferEditsTargetWithoutWritingAndRejectsPartialBatches()
+{
+  ScopedApplicationIdentity identity("OWzxTests", "PresetComparison");
+  ScopedSettingsSnapshot snapshot({"presets/selectedPrint", "presets/selectedFilament",
+                                   "presets/selectedPrinter"});
+  snapshot.clear();
+  PresetService presets;
+  ScopedUserPresetDir dir(presets);
+  const QString layer = QStringLiteral("layer_height"), walls = QStringLiteral("wall_loops");
+  const QString a = QStringLiteral("Transfer A"), b = QStringLiteral("Transfer B");
+  QVERIFY(presets.createCustomPreset(PresetService::PrintCat, a, {{layer, .12}, {walls, 4}}));
+  QVERIFY(presets.createCustomPreset(PresetService::PrintCat, b, {{layer, .22}, {walls, 3}}));
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  config.setCurrentPrintPreset(a);
+  QSignalSpy invalidated(&config, &ConfigViewModel::sliceAffectingConfigChanged);
+  const auto request = [](const QString &left, const QString &right, const QStringList &keys) {
+    return QVariantMap{{"left", left}, {"right", right}, {"keys", keys}};
+  };
+  QVERIFY2(config.transferPresetBatch({request(a, b, {layer})}), qPrintable(config.lastPresetError()));
+
+  // Transferring a comparison edits B in memory. It is not a save operation.
+  PresetService disk;
+  disk.setUserPresetDir(dir.temp->path());
+  QCOMPARE(disk.presetValue(b, layer).toDouble(), .22);
+  QCOMPARE(presets.presetValue(b, layer).toDouble(), .22);
+  QCOMPARE(config.currentPrintPreset(), b);
+  QCOMPARE(config.effectiveTierValue("print", layer).toDouble(), .12);
+  QCOMPARE(config.effectiveTierValue("print", walls).toInt(), 3);
+  QVERIFY(config.isPrintPresetDirty());
+  QCOMPARE(invalidated.count(), 1);
+  // Additional edits to B must survive transfer of another key to B.
+  QVERIFY(config.transferPresetBatch({request(a, b, {walls})}));
+  QCOMPARE(config.effectiveTierValue("print", layer).toDouble(), .12);
+  QCOMPARE(config.effectiveTierValue("print", walls).toInt(), 4);
+  QCOMPARE(presets.presetValue(b, walls).toInt(), 3);
+
+  const QString builtin = presets.defaultPresetForCategory(PresetService::PrintCat);
+  QVERIFY(presets.isReadOnlyPreset(builtin));
+  const auto toBuiltin = request(a, builtin, {layer});
+  QVERIFY(!config.presetTransferBlocker({toBuiltin}).isEmpty());
+  QVERIFY(!config.transferPresetBatch({toBuiltin}));
+  QCOMPARE(config.currentPrintPreset(), b);
+  QCOMPARE(invalidated.count(), 2);
+  QVERIFY(config.revertPresetForTier("print"));
+  invalidated.clear();
+  QVERIFY(!config.transferPresetBatch({toBuiltin, request(b, config.currentPrinterPreset(), {walls})}));
+  QVERIFY(!config.transferPresetBatch({request(a, b, {layer, "missing_key"})}));
+  QCOMPARE(config.currentPrintPreset(), b);
+  QCOMPARE(config.effectiveTierValue("print", layer).toDouble(), .22);
+  QCOMPARE(invalidated.count(), 0);
+  QVERIFY(config.transferPresetBatch({toBuiltin}));
+  QCOMPARE(config.currentPrintPreset(), builtin);
+  QCOMPARE(config.effectiveTierValue("print", layer).toDouble(), .12);
+  QVERIFY(config.isPrintPresetDirty());
+  QCOMPARE(invalidated.count(), 1);
+}
+
+void ViewModelSmokeTests::presetTransferAndNewProjectRespectDerivedExtruderCount()
+{
+  ScopedApplicationIdentity identity("OWzxTests", "PresetTransferExtruders");
+  ScopedSettingsSnapshot snapshot({"presets/selectedPrint", "presets/selectedFilament",
+                                   "presets/selectedPrinter"});
+  snapshot.clear();
+  PresetService presets;
+  ScopedUserPresetDir dir(presets);
+  const QString nozzle = QStringLiteral("nozzle_diameter"), count = QStringLiteral("extruders_count");
+  const QString left = QStringLiteral("Transfer Dual"), right = QStringLiteral("Transfer Single");
+  QVERIFY(presets.createCustomPreset(PresetService::PrinterCat, left,
+                                    {{nozzle, QVariantList{.6, .8}}, {"printable_height", 205.}}));
+  QVERIFY(presets.createCustomPreset(PresetService::PrinterCat, right,
+                                    {{nozzle, QVariantList{.4}}, {"printable_area", QStringList{"0x0","210x0","210x210","0x210"}}}));
+  const QString restricted = QStringLiteral("Transfer Single only");
+  const QString layer = QStringLiteral("layer_height");
+  QVERIFY(presets.createCustomPreset(PresetService::PrintCat, restricted,
+                                    {{"compatible_printers", QStringList{right}}, {layer, .19}}));
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  config.setCurrentPrinterPreset(right);
+  const QString tier = QStringLiteral("printer");
+  const auto request = [&](QStringList keys) {
+    return QVariantMap{{"left", left}, {"right", right}, {"keys", keys}};
+  };
+  QHash<QString, QVariantMap> differences;
+  for (const auto &item : config.comparePresetsDetailed(left, right)) {
+    const auto row = item.toMap();
+    differences.insert(row.value("key").toString(), row);
+  }
+  QCOMPARE(differences.value(count).value("fullValueA").toString(), QStringLiteral("2"));
+  QCOMPARE(differences.value(count).value("fullValueB").toString(), QStringLiteral("1"));
+  QVERIFY(differences.value(nozzle).value("transferable").toBool());
+  QVERIFY(!differences.value(nozzle).value("fullValueA").toString().isEmpty());
+  QVERIFY(differences.value("printable_height").value("transferable").toBool());
+  QVERIFY(differences.contains("printable_area"));
+  QVERIFY(!differences.value("printable_area").value("transferable").toBool());
+  QVERIFY(!config.transferPresetBatch({request({count, "printable_area"})}));
+  QCOMPARE(config.effectiveTierValue(tier, count).toInt(), 1);
+
+  // Selecting just the count resizes the existing nozzles without adopting
+  // the source diameters. Selecting just the diameters keeps the count.
+  QVERIFY2(config.transferPresetBatch({request({count, "printable_height"})}), qPrintable(config.lastPresetError()));
+  QCOMPARE(config.effectiveTierValue(tier, count).toInt(), 2);
+  QCOMPARE(config.effectiveTierValue(tier, nozzle).toList(), QVariantList({.4, .4}));
+  QCOMPARE(config.effectiveTierValue(tier, "printable_height").toDouble(), 205.);
+  QVERIFY(config.revertPresetForTier(tier));
+  QVERIFY(config.transferPresetBatch({request({nozzle})}));
+  QCOMPARE(config.effectiveTierValue(tier, count).toInt(), 1);
+  QCOMPARE(config.effectiveTierValue(tier, nozzle).toList(), QVariantList{.6});
+  QVERIFY(config.revertPresetForTier(tier));
+
+  using Action = ConfigViewModel::NewProjectPresetAction;
+  QVERIFY(config.transferPresetBatch({request({nozzle, count})}));
+  QVERIFY(config.applyNewProjectPresets(Action::Keep, {{tier, QStringList{count}}}));
+  QCOMPARE(config.effectiveTierValue(tier, nozzle).toList(), QVariantList({.4, .4}));
+  QVERIFY(config.transferPresetBatch({request({nozzle, count})}));
+  QVERIFY(config.applyNewProjectPresets(Action::Keep, {{tier, QStringList{nozzle}}}));
+  QCOMPARE(config.effectiveTierValue(tier, nozzle).toList(), QVariantList{.6});
+  QVERIFY(config.transferPresetBatch({request({nozzle, count})}));
+  const QString copy = QStringLiteral("Transfer count only");
+  QVERIFY2(config.applyNewProjectPresets(Action::Save, {{tier, QStringList{count}}}, {{tier, copy}}),
+           qPrintable(config.lastPresetError()));
+  PresetService disk;
+  disk.setUserPresetDir(dir.temp->path());
+  QCOMPARE(disk.presetValue(copy, nozzle).toList(), QVariantList({.4, .4}));
+  QCOMPARE(disk.presetValue(right, nozzle).toList(), QVariantList{.4});
+
+  config.setCurrentPrinterPreset(right);
+  config.setCurrentPrintPreset(restricted);
+  auto *options = qobject_cast<ConfigOptionModel *>(config.printOptions());
+  QVERIFY(options);
+  const int row = options->indexOfKey(layer);
+  QVERIFY(row >= 0);
+  options->setValue(row, .27);
+  QVERIFY(config.isPrintPresetDirty());
+  const QVariantMap swap{{"left", right}, {"right", left}, {"keys", QStringList{nozzle}}};
+  QVERIFY(!config.transferPresetBatch({swap}));
+  QCOMPARE(config.currentPrinterPreset(), right);
+  QCOMPARE(config.currentPrintPreset(), restricted);
+  QCOMPARE(config.effectiveTierValue("print", layer).toDouble(), .27);
 }
 
 void ViewModelSmokeTests::editor_import_model_updates_state()
@@ -1749,6 +2183,76 @@ void ViewModelSmokeTests::editorCheckObjectsOutsideBedDetectsOutsideObject()
   QVERIFY(insideIndex >= 0);
   QVERIFY(project.setObjectPosition(insideIndex, 110.0f, 110.0f, 0.0f));
   QCOMPARE(editor.checkObjectsOutsideBed(), 0);
+}
+
+void ViewModelSmokeTests::layerHeightEditsRespectPrinterLimits()
+{
+  ScopedApplicationIdentity identity("OWzxTests", "LayerHeightLimits");
+  ScopedSettingsSnapshot snapshot({"presets/selectedPrint", "presets/selectedFilament", "presets/selectedPrinter"});
+  snapshot.clear();
+  PresetService presets;
+  ScopedUserPresetDir dir(presets);
+  ProjectService project;
+  const QString machine = QStringLiteral("Layer height dual");
+  const QString lower = QStringLiteral("min_layer_height"), upper = QStringLiteral("max_layer_height");
+  const QString layer = QStringLiteral("layer_height");
+  QVERIFY(presets.createCustomPreset(PresetService::PrinterCat, machine, {
+      {"nozzle_diameter", QVariantList{.4, .6}}, {lower, QVariantList{.08, .12}},
+      {upper, QVariantList{.28, .42}}}));
+  ConfigViewModel config(&presets, &project);
+  config.setCurrentPrinterPreset(machine);
+  config.setLayerHeight(.20);
+  auto *printer = qobject_cast<ConfigOptionModel *>(config.machineOptions());
+  QVERIFY(printer);
+  QCOMPARE(printer->extruderCount(), 2);
+  printer->setActiveExtruder(1);
+  QSignalSpy invalidated(&config, &ConfigViewModel::sliceAffectingConfigChanged);
+  const auto pending = config.requestLayerHeightEdit(.45);
+  QVERIFY(!pending.value("mandatory").toBool());
+  QCOMPARE(pending.value("height").toDouble(), .42);
+  QCOMPARE(config.layerHeight(), .20);
+  QCOMPARE(config.mergedConfigValues().value(layer).toDouble(), .20);
+  QCOMPARE(invalidated.count(), 0);
+  const auto token = pending.value("token").toUInt();
+  QVERIFY(config.resolveLayerHeightEdit(token, false));
+  QVERIFY(!config.resolveLayerHeightEdit(token, true));
+  QCOMPARE(invalidated.count(), 1);
+  QCOMPARE(config.layerHeight(), .45);
+  const auto engineHeight = [&] {
+    OWzx::SliceConfigInputs inputs;
+    inputs.mergedPresetConfig = config.mergedConfigValues();
+    const auto result = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+    return result.opt_float("layer_height");
+  };
+  QCOMPARE(engineHeight(), .45);
+  for (double value : {.1, .35, .42005, .07995}) {
+    QVERIFY(config.requestLayerHeightEdit(value).isEmpty());
+    QCOMPARE(config.layerHeight(), value);
+  }
+  const auto below = config.requestLayerHeightEdit(.07);
+  QCOMPARE(below.value("height").toDouble(), .08);
+  QVERIFY(config.resolveLayerHeightEdit(below.value("token").toUInt(), true));
+  QCOMPARE(engineHeight(), .08);
+  const auto zero = config.requestLayerHeightEdit(0);
+  QVERIFY(zero.value("mandatory").toBool());
+  QVERIFY(config.resolveLayerHeightEdit(zero.value("token").toUInt(), false));
+  QCOMPARE(config.layerHeight(), .08);
+  QCOMPARE(LayerHeightEditPolicy::evaluate(0., QVariantList{0., .12}, .42).heightMm, .2);
+  QCOMPARE(LayerHeightEditPolicy::evaluate(.50, .12, 0.).heightMm, .50);
+
+  printer->setValueForKey(upper, .39);
+  const auto limits = config.mergedConfigValues().value(upper);
+  QCOMPARE(limits.toList(), QVariantList({.28, .39}));
+  QCOMPARE(LayerHeightEditPolicy::editedLimit(limits, 1, 2, true).toList(), QVariantList({.39, .39}));
+  const auto stale = config.requestLayerHeightEdit(.40);
+  QCOMPARE(stale.value("height").toDouble(), .39);
+  QCOMPARE(project.addPrimitiveToPlate(0), 0);
+  config.activateObjectScope("object", "Cube", 0, -1);
+  QVERIFY(!config.resolveLayerHeightEdit(stale.value("token").toUInt(), true));
+  const auto objectEdit = config.requestLayerHeightEdit(.45);
+  QVERIFY(config.resolveLayerHeightEdit(objectEdit.value("token").toUInt(), true));
+  QCOMPARE(project.scopedOptionValue(0, -1, layer).toDouble(), .39);
+  QCOMPARE(config.mergedConfigValues().value(layer).toDouble(), .08);
 }
 
 void ViewModelSmokeTests::testMachineOptionsLoaded()
@@ -3880,6 +4384,237 @@ void ViewModelSmokeTests::userPresetWriteFailureLeavesMemoryUnchanged()
                                      QStringLiteral("Cannot Persist"),
                                      {{QStringLiteral("wall_loops"), 7}}));
   QVERIFY(!preset.hasPreset(QStringLiteral("Cannot Persist")));
+}
+
+void ViewModelSmokeTests::presetSaveAsReplacesFromEditedSourceOnlyAfterCommit()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"), QStringLiteral("PresetReplace"));
+  ScopedSettingsSnapshot snapshot({QStringLiteral("presets/selectedPrint"),
+                                   QStringLiteral("presets/selectedFilament"),
+                                   QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+  PresetService preset;
+  ScopedUserPresetDir dir(preset);
+  ProjectService project;
+  ConfigViewModel config(&preset, &project);
+  constexpr int cat = PresetService::PrintCat;
+  const QString source = config.currentPrintPreset();
+  const QString target = QStringLiteral("Replacement");
+  const QString oldParent = QStringLiteral("Former parent");
+  const QString layer = QStringLiteral("layer_height");
+  QVERIFY(preset.isBuiltinPreset(source));
+  QVERIFY(preset.createCustomPreset(cat, oldParent, {{layer, .25}}));
+  QVERIFY(preset.createCustomPreset(cat, target, {{layer, .27}}, oldParent));
+  config.setCurrentPrintPreset(source);
+  auto *model = qobject_cast<ConfigOptionModel *>(config.printOptions());
+  QVERIFY(model);
+  const double edited = preset.presetValue(source, layer).toDouble() == .23 ? .19 : .23;
+  model->setValue(model->indexOfKey(layer), edited);
+  QVERIFY(config.isPrintPresetDirty());
+  const auto original = preset.presetValues(target);
+  QVERIFY(!preset.createPresetFromBase(cat, target, QStringLiteral("Missing"), {}, true));
+  QVERIFY(!preset.createPresetFromBase(cat, oldParent, target, {}, true));
+  QVERIFY(!preset.overwriteUserPreset(PresetService::PrinterCat, target, {}));
+  QVERIFY(!config.saveEditedPresetAs(cat, source, false));
+  QTemporaryFile invalidRoot;
+  QVERIFY(invalidRoot.open());
+  preset.setUserPresetDir(invalidRoot.fileName());
+  QVERIFY(!config.saveEditedPresetAs(cat, target, false));
+  QCOMPARE(config.currentPrintPreset(), source);
+  QVERIFY(config.isPrintPresetDirty());
+  QCOMPARE(preset.presetValues(target), original);
+  QCOMPARE(preset.presetInherits(target), oldParent);
+  preset.setUserPresetDir(dir.temp->path());
+  {
+    PresetService before;
+    before.setUserPresetDir(dir.temp->path());
+    QCOMPARE(before.presetValue(target, layer).toDouble(), .27);
+    QCOMPARE(before.presetInherits(target), oldParent);
+  }
+  QVERIFY2(config.saveEditedPresetAs(cat, target, false), qPrintable(config.lastPresetError()));
+  QCOMPARE(config.currentPrintPreset(), target);
+  QCOMPARE(preset.selectedPresetForCategory(cat), target);
+  QCOMPARE(preset.presetInherits(target), source);
+  QCOMPARE(preset.presetValue(target, layer).toDouble(), edited);
+  QVERIFY(!config.isPrintPresetDirty());
+  const QString detached = QStringLiteral("Detached copy");
+  QVERIFY(config.saveEditedPresetAs(cat, detached, true));
+  QCOMPARE(config.currentPrintPreset(), detached);
+  PresetService after;
+  after.setUserPresetDir(dir.temp->path());
+  QCOMPARE(after.presetInherits(target), source);
+  QCOMPARE(after.presetValue(target, layer).toDouble(), edited);
+  QVERIFY(after.presetInherits(detached).isEmpty());
+  QCOMPARE(after.presetValue(detached, layer).toDouble(), edited);
+}
+
+void ViewModelSmokeTests::createdPrinterReopensWithOffsetBedAndCompatibleTemplates()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"), QStringLiteral("PrinterCreation"));
+  ScopedSettingsSnapshot settings({QStringLiteral("presets/selectedPrint"),
+                                   QStringLiteral("presets/selectedFilament"),
+                                   QStringLiteral("presets/selectedPrinter")});
+  settings.clear();
+  PresetService presets;
+  ScopedUserPresetDir dir(presets);
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  const QString base = config.currentPrinterPreset();
+  const QString name = QStringLiteral("Studio Mini 0.6 nozzle");
+  const QString material = QStringLiteral("Studio/PLA @Original");
+  const QString process = QStringLiteral("Fine @Original");
+  const QString filamentCopy = QStringLiteral("Studio-PLA @") + name;
+  const QString processCopy = QStringLiteral("Fine @") + name;
+  const QString id = QStringLiteral("print_settings_id");
+  const QString compatibility = QStringLiteral("compatible_printers");
+  QVERIFY(presets.createCustomPreset(PresetService::FilamentCat, material,
+      {{compatibility, QStringList{base}}, {QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")}}}));
+  QVERIFY(presets.createCustomPreset(PresetService::PrintCat, process,
+      {{compatibility, QStringList{base}}, {id, process}, {QStringLiteral("layer_height"), .18}}));
+  QVariantMap form{{"model", "Studio Mini"}, {"vendor", "Studio"}, {"nozzle", "0.6"},
+                   {"width", 210.5}, {"depth", 190}, {"height", 260}, {"originX", 210.5}, {"originY", 8}};
+  const auto create = [&](const QStringList &processes, bool replace) {
+    return config.createPrinterWithTemplates(name, base, form, {material}, processes, replace);
+  };
+  QVERIFY(!create({process}, false));
+  QVERIFY(!presets.hasPreset(name));
+  form["originX"] = 15.5;
+  QVERIFY(!create({material}, false));
+  QVERIFY(!presets.hasPreset(name));
+  QVERIFY(!presets.hasPreset(filamentCopy));
+  QVERIFY2(create({process}, false), qPrintable(config.lastPresetError()));
+  QCOMPARE(config.currentPrinterPreset(), name);
+  QVERIFY(presets.presetInherits(name).isEmpty());
+  QVERIFY(!create({process}, false));
+  form["height"] = 275;
+  QVERIFY(create({process}, true));
+  form["height"] = 100;
+  QVERIFY(!create({QStringLiteral("Unavailable")}, true));
+
+  PresetService reopened;
+  reopened.setUserPresetDir(dir.temp->path());
+  QVERIFY(reopened.isUserPreset(name));
+  QVERIFY(reopened.isPresetCompatibleWithPrinter(PresetService::FilamentCat, filamentCopy, name));
+  QVERIFY(reopened.isPresetCompatibleWithPrinter(PresetService::PrintCat, processCopy, name));
+  QVERIFY(!reopened.isPresetCompatibleWithPrinter(PresetService::PrintCat, processCopy, base));
+  QCOMPARE(reopened.presetValue(processCopy, id).toString(), processCopy);
+  QCOMPARE(reopened.presetValue(process, id).toString(), process);
+  const auto resolved = OWzx::SliceConfigBuilder::makeResolvedPlateConfig(reopened.presetValues(name), nullptr);
+  const auto *area = resolved.option<Slic3r::ConfigOptionPoints>("printable_area");
+  QVERIFY(area);
+  QCOMPARE(area->values.size(), size_t(4));
+  QCOMPARE(area->values[0].x(), -15.5);
+  QCOMPARE(area->values[0].y(), -8.);
+  QCOMPARE(area->values[2].x(), 195.);
+  QCOMPARE(area->values[2].y(), 182.);
+  QCOMPARE(resolved.opt_float("printable_height"), 275.);
+  QCOMPARE(resolved.opt_float("nozzle_diameter", 0), .6);
+
+  // A new service reads the user files. Save a project using the same
+  // overlay as BackendDialogRouter, then reopen it through the normal loader.
+  ProjectService saved;
+  ConfigViewModel fromDisk(&reopened, &saved);
+  fromDisk.setCurrentPrinterPreset(name);
+  fromDisk.setCurrentFilamentPreset(filamentCopy);
+  fromDisk.setCurrentPrintPreset(processCopy);
+  QCOMPARE(fromDisk.currentPrinterPreset(), name);
+  SliceService originalSlice(&saved);
+  EditorViewModel originalEditor(&saved, &originalSlice);
+  originalEditor.setConfigViewModel(&fromDisk);
+  QVERIFY(originalEditor.addPrimitiveToPlate(0));
+  saved.setProjectConfigOverlay(fromDisk.projectPresetConfigOverlay());
+  const QString path = dir.temp->filePath(QStringLiteral("offset.3mf"));
+  QVERIFY2(saved.saveProject(path), qPrintable(saved.lastError()));
+  ProjectService loaded;
+  ConfigViewModel active(&reopened, &loaded);
+  SliceService slice(&loaded);
+  EditorViewModel editor(&loaded, &slice);
+  editor.setConfigViewModel(&active);
+  QSignalSpy opened(&loaded, &ProjectService::loadFinished);
+  QVERIFY(editor.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!opened.isEmpty(), 30000);
+  QVERIFY2(opened.first().first().toBool(), qPrintable(loaded.lastError()));
+  const auto selection = loaded.takeProjectPresetSelection();
+  QCOMPARE(selection.value("printer_preset_id").toString(), name);
+  QCOMPARE(selection.value("printable_height").toDouble(), 275.);
+  const auto polygon = owzx::printableAreaPointsMm(selection.value("printable_area"));
+  const QList<QPointF> corners{{-15.5, -8}, {195, -8}, {195, 182}, {-15.5, 182}};
+  QCOMPARE(polygon, corners);
+  active.applyProjectConfig(QHash<QString, QVariant>(selection.begin(), selection.end()));
+  QCOMPARE(loaded.bedPrintableAreaString(), QStringLiteral("-15.5,-8,195,-8,195,182,-15.5,182"));
+  QCOMPARE(editor.bedWidth(), 210.5f);
+  QCOMPARE(editor.bedDepth(), 190.f);
+  QCOMPARE(active.currentPrinterPreset(), name);
+  QCOMPARE(editor.printableHeightMm(), 275.f);
+  QSignalSpy completed(&slice, &SliceService::sliceFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  QVERIFY2(editor.canRequestSlice(), qPrintable(editor.sliceActionHint()));
+  editor.requestSlice();
+  QTRY_VERIFY_WITH_TIMEOUT(!completed.isEmpty() || !failed.isEmpty(), 60000);
+  QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+  QFile output(slice.outputPath());
+  QVERIFY(output.open(QIODevice::ReadOnly));
+  const auto gcode = output.readAll();
+  QVERIFY(gcode.contains("; printable_area = -15.5x-8,195x-8,195x182,-15.5x182"));
+  QVERIFY(gcode.contains("; printable_height = 275"));
+  QVERIFY(gcode.contains("; nozzle_diameter = 0.6"));
+  active.setCurrentPrinterPreset(base);
+  QCOMPARE(active.currentPrinterPreset(), base);
+  QCOMPARE(editor.printableHeightMm(), reopened.presetValue(base, "printable_height").toFloat());
+  QCOMPARE(owzx::printableAreaPointsMm(active.mergedConfigValues()),
+           owzx::printableAreaPointsMm(reopened.presetValues(base)));
+}
+
+void ViewModelSmokeTests::filamentTemperaturePairsRespectLimitsAndPresetSession()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"), QStringLiteral("TemperaturePairs"));
+  ScopedSettingsSnapshot snapshot({QStringLiteral("presets/selectedPrint"),
+                                   QStringLiteral("presets/selectedFilament"),
+                                   QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+  PresetService preset;
+  ScopedUserPresetDir dir(preset);
+  ProjectService project;
+  const QString a = QStringLiteral("Material A"), b = QStringLiteral("Material B");
+  const QString nozzle = QStringLiteral("nozzle_temperature");
+  const QHash<QString, QVariant> values{
+      {nozzle, QVariantList{180, 240}},
+      {QStringLiteral("nozzle_temperature_initial_layer"), QVariantList{230, 160}},
+      {QStringLiteral("hot_plate_temp"), QStringList{QStringLiteral("60"), QStringLiteral("10")}},
+      {QStringLiteral("hot_plate_temp_initial_layer"), QVariantList{75, 100}},
+      {QStringLiteral("cool_plate_temp"), QVariantList{0}},
+      {QStringLiteral("cool_plate_temp_initial_layer"), QVariantList{90}}};
+  QVERIFY(preset.createCustomPreset(PresetService::FilamentCat, a, values));
+  QVERIFY(preset.createCustomPreset(PresetService::FilamentCat, b, values));
+  ConfigViewModel config(&preset, &project);
+  auto *model = qobject_cast<ConfigOptionModel *>(config.filamentOptions());
+  QVERIFY(model);
+  const int nozzleRow = model->indexOfKey(nozzle);
+  const int bedRow = model->indexOfKey(QStringLiteral("hot_plate_temp"));
+  QVERIFY(nozzleRow >= 0 && bedRow >= 0);
+  config.setCurrentFilamentPreset(a);
+  QVERIFY(config.filamentTemperatureWarnings().isEmpty());
+  model->setValue(nozzleRow, 200);
+  QVERIFY(config.isFilamentPresetDirty());
+  QVERIFY(config.filamentTemperatureWarnings().isEmpty());
+  model->setValue(nozzleRow, 199);
+  QCOMPARE(config.filamentTemperatureWarnings().size(), 1);
+  model->setValue(bedRow, 91);
+  QCOMPARE(config.filamentTemperatureWarnings().size(), 2);
+  config.suppressFilamentTemperatureWarnings(a);
+  QVERIFY(config.filamentTemperatureWarnings().isEmpty());
+  config.setCurrentFilamentPreset(b);
+  model->setValue(nozzleRow, 199);
+  QCOMPARE(config.filamentTemperatureWarnings().size(), 1);
+  config.setCurrentFilamentPreset(a);
+  model->setValue(nozzleRow, 199);
+  QVERIFY(config.filamentTemperatureWarnings().isEmpty());
+  ConfigViewModel nextSession(&preset, &project);
+  nextSession.setCurrentFilamentPreset(a);
+  auto *next = qobject_cast<ConfigOptionModel *>(nextSession.filamentOptions());
+  QVERIFY(next);
+  next->setValue(next->indexOfKey(nozzle), 199);
+  QCOMPARE(nextSession.filamentTemperatureWarnings().size(), 1);
 }
 
 void ViewModelSmokeTests::createPresetHonorsScopeAndInherits()
@@ -6049,6 +6784,45 @@ void ViewModelSmokeTests::preferencesStartupPageAndInchesConversion()
   QCOMPARE(backend.currentPage(), backend.tpHome());
 }
 
+void ViewModelSmokeTests::cameraNavigationPreferencesRoundTrip()
+{
+  ScopedApplicationIdentity identity(QStringLiteral("OWzxTests"),
+                                     QStringLiteral("CameraSettingsTransaction"));
+  QSettings stored;
+  stored.clear();
+  SettingsViewModel settings;
+  QCOMPARE(settings.cameraOrbitMultiplier(), 1.);
+  QCOMPARE(settings.leftMouseDragAction(), 2);
+  QCOMPARE(settings.middleMouseDragAction(), 1);
+  QCOMPARE(settings.rightMouseDragAction(), 1);
+  settings.setCameraOrbitMultiplier(-2.);
+  QCOMPARE(settings.cameraOrbitMultiplier(), 0.05);
+  settings.setCameraOrbitMultiplier(10.);
+  QCOMPARE(settings.cameraOrbitMultiplier(), 2.);
+  settings.setCameraOrbitMultiplier(1.257);
+  settings.setLeftMouseDragAction(1);
+  settings.setMiddleMouseDragAction(0);
+  settings.setRightMouseDragAction(2);
+  QCOMPARE(SettingsViewModel().cameraOrbitMultiplier(), 1.);
+  settings.applyPreferences();
+  SettingsViewModel restored;
+  QCOMPARE(restored.cameraOrbitMultiplier(), 1.26);
+  QCOMPARE(restored.leftMouseDragAction(), 1);
+  QCOMPARE(restored.middleMouseDragAction(), 0);
+  QCOMPARE(restored.rightMouseDragAction(), 2);
+  restored.setCameraOrbitMultiplier(.5);
+  restored.setRightMouseDragAction(0);
+  restored.cancelPreferences();
+  QCOMPARE(restored.cameraOrbitMultiplier(), 1.26);
+  QCOMPARE(restored.rightMouseDragAction(), 2);
+  restored.resetPreferences();
+  QCOMPARE(restored.cameraOrbitMultiplier(), 1.);
+  QCOMPARE(restored.leftMouseDragAction(), 2);
+  QCOMPARE(restored.middleMouseDragAction(), 1);
+  QCOMPARE(restored.rightMouseDragAction(), 1);
+  stored.clear();
+}
+
 void ViewModelSmokeTests::preferencesApplyCancelTransactionsAndRuntimeRestore()
 {
   ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
@@ -6524,6 +7298,303 @@ void ViewModelSmokeTests::projectEmbedsAndReloadsSelectedPresets()
   QSKIP("G-13 embedded presets require HAS_LIBSLIC3R");
 }
 #endif
+
+void ViewModelSmokeTests::firstModelImportEnablesAutoSave_data()
+{
+  QTest::addColumn<bool>("firstRun");
+  QTest::newRow("existing-profile") << false;
+  QTest::newRow("after-wizard") << true;
+}
+
+void ViewModelSmokeTests::firstModelImportEnablesAutoSave()
+{
+  QFETCH(bool, firstRun);
+  ScopedApplicationIdentity identity("OWzxTests", "G13FirstModel");
+  ScopedSettingsSnapshot settings({"presets/selectedPrint", "presets/selectedFilament",
+                                   "presets/selectedPrinter", "wizard/selection", "wizard/completed",
+                                   "wizard/selectedVendor", "wizard/selectedPrinterModel"});
+  settings.clear();
+  QSettings().setValue("wizard/completed", !firstRun);
+  BackendContext ctx;
+  auto *document = qobject_cast<ProjectViewModel *>(ctx.projectViewModel());
+  auto *project = ctx.findChild<ProjectService *>();
+  auto *recovery = ctx.findChild<AutoSaveService *>();
+  QVERIFY(document && project && recovery);
+  recovery->stop();
+  QVERIFY(!document->isDirty());
+  if (firstRun) {
+    auto *config = qobject_cast<ConfigViewModel *>(ctx.configViewModel());
+    QVERIFY(config);
+    const auto vendor = config->wizardBeginSelection({}).value("vendor").toString();
+    auto printers = config->printerPresetNames();
+    printers.removeAll(config->currentPrinterPreset());
+    QVERIFY(!printers.isEmpty());
+    QVERIFY2(config->wizardApplySelection({}, 0, vendor, {printers.first()}, {}, {}),
+             qPrintable(config->lastPresetError()));
+    QCOMPARE(config->currentPrinterPreset(), printers.first());
+    ctx.setConfigWizardCompleted(true);
+    config->wizardEndSelection();
+    QCoreApplication::processEvents();
+    QVERIFY(!document->isDirty());
+  }
+  QSignalSpy captured(project, &ProjectService::snapshotFinished);
+  recovery->requestCapture();
+  QVERIFY(!project->isSaving());
+  QSignalSpy loaded(project, &ProjectService::loadFinished);
+  QVERIFY(ctx.topbarImportModel(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QVERIFY2(loaded.first().first().toBool(), qPrintable(project->lastError()));
+  QTRY_VERIFY_WITH_TIMEOUT(document->isDirty(), 3000);
+  recovery->requestCapture();
+  QTRY_VERIFY_WITH_TIMEOUT(!captured.isEmpty(), 30000);
+  QVERIFY(captured.first().first().toBool());
+  QVERIFY(QFile::exists(recovery->sessionFilePath()));
+  QVERIFY(QFileInfo(recovery->recoveryFilePath()).size() > 0);
+  QVERIFY(document->currentProjectPath().isEmpty());
+  QVERIFY(document->isDirty());
+  recovery->removeSession();
+  ctx.topbarNewProject();
+  QCoreApplication::processEvents();
+  QCOMPARE(project->modelCount(), 0);
+  QVERIFY(!document->isDirty());
+  recovery->requestCapture();
+  QVERIFY(!project->isSaving());
+}
+
+void ViewModelSmokeTests::projectArchiveFailurePreservesExistingDestination()
+{
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto path = dir.filePath(QStringLiteral("原件 #1 %25.3mf"));
+  ProjectService project;
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  QVERIFY2(project.saveProject(path), qPrintable(project.lastError()));
+  QFile original(path);
+  QVERIFY(original.open(QIODevice::ReadOnly));
+  const auto archive = original.readAll();
+  QVERIFY(!archive.isEmpty());
+  original.close();
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  QSignalSpy finished(&project, &ProjectService::project3mfExportFinished);
+  connect(&project, &ProjectService::project3mfExportingChanged, &project,
+          &ProjectService::cancelProject3mfExport, Qt::SingleShotConnection);
+  QVERIFY(project.exportProject3mfCopyAsync(path));
+  QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 30000);
+  QVERIFY(!finished.first().first().toBool());
+  QVERIFY(original.open(QIODevice::ReadOnly));
+  QCOMPARE(original.readAll(), archive);
+#ifdef Q_OS_WIN
+  // Request an explicit sharing denial instead of relying on QFile defaults.
+  original.close();
+  std::unique_ptr<std::FILE, decltype(&std::fclose)> locked(
+      _wfsopen(path.toStdWString().c_str(), L"rb", _SH_DENYWR), &std::fclose);
+  QVERIFY(locked);
+  QVERIFY(!project.saveProject(path));
+  locked.reset();
+  QVERIFY(original.open(QIODevice::ReadOnly));
+  QCOMPARE(original.readAll(), archive);
+#endif
+  original.close();
+  QTRY_COMPARE(QDir(dir.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot),
+               QStringList{QFileInfo(path).fileName()});
+}
+
+void ViewModelSmokeTests::projectOnlyPresetsFollowProjectLifetime()
+{
+  ScopedApplicationIdentity identity(QStringLiteral("OWzxTests"), QStringLiteral("G13ProjectOnly"));
+  ScopedSettingsSnapshot settings({"presets/selectedPrint", "presets/selectedPrinter",
+                                   "presets/selectedFilament", "recentProjects"});
+  settings.clear();
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  BackendContext ctx;
+  auto *config = qobject_cast<ConfigViewModel *>(ctx.configViewModel());
+  auto *presets = qobject_cast<PresetService *>(ctx.presetService());
+  auto *project = ctx.findChild<ProjectService *>();
+  QVERIFY(config && presets && project);
+  const auto root = dir.filePath("presets");
+  presets->setUserPresetDir(root);
+  constexpr int cat = PresetService::PrintCat;
+  const QString first = QStringLiteral("Project detail");
+  const QString second = QStringLiteral("Project draft");
+  const QString user = QStringLiteral("Reusable detail");
+  const QString layer = QStringLiteral("layer_height");
+  const QString original = config->currentPrintPreset();
+  auto *options = qobject_cast<ConfigOptionModel *>(config->printOptions());
+  QVERIFY(options);
+  const int row = options->indexOfKey(layer);
+  QVERIFY(row >= 0);
+  ctx.topbarNewProject();
+  auto *editor = qobject_cast<EditorViewModel *>(ctx.editorViewModel());
+  QVERIFY(editor && editor->addPrimitiveToPlate(0));
+  options->setValue(row, .17);
+  config->setSaveToProjectSelection(true);
+  QVERIFY2(config->saveEditedPresetAs(cat, first, false), qPrintable(config->lastPresetError()));
+  PresetService independent;
+  independent.setUserPresetDir(root);
+  QVERIFY(!independent.hasPreset(first));
+  QVERIFY(config->editedPresetIsProjectEmbedded(cat));
+  QVERIFY(!presets->isUserPreset(first));
+  const auto firstParent = presets->presetInherits(first);
+  QCOMPARE(config->currentPrintPreset(), first);
+  QVERIFY(QSettings().value("presets/selectedPrint").toString() != first);
+  options->setValue(row, .27);
+  QVERIFY(config->saveEditedPresetAs(cat, second, false));
+  QCOMPARE(presets->presetValue(first, layer).toDouble(), .17);
+  QCOMPARE(presets->presetValue(second, layer).toDouble(), .27);
+
+  // Capture before a manual save to catch stale project-preset snapshots.
+  const QList<int> nozzleMap{1, 0};
+  const QList<int> volumeMap{0, 1};
+  QVERIFY(project->setPlateFilamentNozzleMap(0, nozzleMap));
+  QVERIFY(project->setPlateFilamentVolumeMap(0, volumeMap));
+  auto *recovery = ctx.findChild<AutoSaveService *>();
+  QVERIFY(recovery);
+  recovery->stop();
+  QSignalSpy captured(project, &ProjectService::snapshotFinished);
+  recovery->requestCapture();
+  QTRY_VERIFY_WITH_TIMEOUT(!captured.isEmpty(), 30000);
+  QVERIFY(captured.first().first().toBool());
+  QVERIFY(QFile::exists(recovery->sessionFilePath()));
+  const auto snapshot = dir.filePath("captured.3mf");
+  QVERIFY(QFile::rename(recovery->recoveryFilePath(), snapshot));
+
+  // Save both, including the inactive first preset, through the real router.
+  const auto path = dir.filePath("project.3mf");
+  QSignalSpy saved(&ctx, &BackendContext::projectSaveFinished);
+  QVERIFY(ctx.topbarSaveProjectAs(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!saved.isEmpty(), 30000);
+  QVERIFY2(saved.first().first().toBool(), qPrintable(saved.first().last().toString()));
+  QCOMPARE(project->currentProjectPath(), path);
+  ctx.topbarNewProject();
+  QVERIFY(project->currentProjectPath().isEmpty());
+  QVERIFY(!presets->hasPreset(first));
+  QVERIFY(!presets->hasPreset(second));
+  QCOMPARE(config->currentPrintPreset(), original);
+  auto *document = qobject_cast<ProjectViewModel *>(ctx.projectViewModel());
+  QVERIFY(document);
+  QSignalSpy loaded(project, &ProjectService::loadFinished);
+  QVERIFY(ctx.topbarOpenProject(path));
+  QVERIFY(document->currentProjectPath().isEmpty());
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QVERIFY2(loaded.takeFirst().first().toBool(), qPrintable(project->lastError()));
+  QCOMPARE(document->currentProjectPath(), path);
+  QVERIFY(!document->isDirty());
+  QCOMPARE(config->currentPrintPreset(), second);
+  QVERIFY(config->editedPresetIsProjectEmbedded(cat));
+  QVERIFY(config->presetIsProjectEmbedded(first));
+  QCOMPARE(presets->presetInherits(first), firstParent);
+  QCOMPARE(presets->presetValue(first, layer).toDouble(), .17);
+  QCOMPARE(presets->presetValue(second, layer).toDouble(), .27);
+
+  QVERIFY(!project->loadFile(dir.filePath("missing.3mf")));
+  QVERIFY(config->presetIsProjectEmbedded(first));
+  QCOMPARE(config->currentPrintPreset(), second);
+  QVERIFY(project->loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QVERIFY(config->presetIsProjectEmbedded(first));
+  QTRY_VERIFY(document->isDirty());
+  // An accepted asynchronous request can still fail while reading the
+  // archive. It must never relabel the current unsaved project.
+  QFile broken(dir.filePath("broken.3mf"));
+  QVERIFY(broken.open(QIODevice::WriteOnly));
+  QVERIFY(broken.write("invalid archive") > 0);
+  broken.close();
+  const auto recent = document->recentProjects();
+  QVERIFY(ctx.topbarOpenProject(broken.fileName()));
+  QCOMPARE(document->currentProjectPath(), path);
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QVERIFY(!loaded.takeFirst().first().toBool());
+  QCOMPARE(document->currentProjectPath(), path);
+  QCOMPARE(document->recentProjects(), recent);
+  QVERIFY(document->isDirty());
+  QVERIFY(config->presetIsProjectEmbedded(first));
+  QCOMPARE(config->currentPrintPreset(), second);
+  config->setCurrentPrintPreset(first);
+  config->setSaveToProjectSelection(false);
+  QVERIFY(!config->saveEditedPresetAs(cat, first, false));
+  QVERIFY2(config->saveEditedPresetAs(cat, user, false), qPrintable(config->lastPresetError()));
+  QVERIFY(!config->editedPresetIsProjectEmbedded(cat));
+  config->setSaveToProjectSelection(true);
+  QVERIFY(!config->saveEditedPresetAs(cat, user, false));
+  QVERIFY(!presets->adoptProjectEmbeddedPreset(cat, user, {{layer, .4}}, {}));
+  QCOMPARE(presets->presetValue(user, layer).toDouble(), .17);
+
+  // Replacing a document with a preset-free project clears even inactive
+  // entries. Reopen the first through the separate file-import path.
+  ProjectService blank;
+  QVERIFY(blank.addPrimitiveToPlate(0) >= 0);
+  const auto other = dir.filePath("other.3mf");
+  QVERIFY2(blank.saveProject(other), qPrintable(blank.lastError()));
+  // Cancel synchronously at dispatch so even a tiny archive cannot win the race.
+  connect(project, &ProjectService::loadingChanged, project, &ProjectService::cancelLoad,
+          Qt::SingleShotConnection);
+  QVERIFY(ctx.topbarOpenProject(other));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QVERIFY(!loaded.takeFirst().first().toBool());
+  QCOMPARE(document->currentProjectPath(), path);
+  QVERIFY(document->isDirty());
+  QVERIFY(config->presetIsProjectEmbedded(first));
+  QVERIFY(config->presetIsProjectEmbedded(second));
+  QVERIFY(ctx.topbarOpenProject(other));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QVERIFY2(loaded.takeFirst().first().toBool(), qPrintable(project->lastError()));
+  QCOMPARE(document->currentProjectPath(), other);
+  QVERIFY(!document->isDirty());
+  QVERIFY(!presets->hasPreset(first));
+  QVERIFY(!presets->hasPreset(second));
+  QVERIFY(presets->isUserPreset(user));
+  QVERIFY(project->loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QVERIFY2(loaded.takeFirst().first().toBool(), qPrintable(project->lastError()));
+  QVERIFY(config->presetIsProjectEmbedded(first));
+  QVERIFY(config->presetIsProjectEmbedded(second));
+  QCOMPARE(config->currentPrintPreset(), second);
+  ctx.topbarNewProject();
+  QVERIFY(!presets->hasPreset(first));
+  QVERIFY(!presets->hasPreset(second));
+  // The recovery location is isolated by ScopedApplicationIdentity. Stage
+  // a failed read, then retry with the real automatic snapshot.
+  QFile marker(recovery->sessionFilePath());
+  QVERIFY(marker.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  QVERIFY(marker.write(R"({"pid":0})") > 0);
+  marker.close();
+  QVERIFY(QFile::copy(broken.fileName(), recovery->recoveryFilePath()));
+  recovery->checkPendingRecovery();
+  QVERIFY(ctx.hasPendingRecovery());
+  ctx.restorePendingRecovery();
+  QVERIFY(!ctx.topbarOpenProject(other));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QVERIFY(!loaded.takeFirst().first().toBool());
+  QVERIFY(ctx.hasPendingRecovery());
+  QVERIFY(QFile::exists(marker.fileName()));
+  QVERIFY(QFile::remove(recovery->recoveryFilePath()));
+  QVERIFY(QFile::rename(snapshot, recovery->recoveryFilePath()));
+  ctx.restorePendingRecovery();
+  QVERIFY(ctx.hasPendingRecovery());
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QVERIFY2(loaded.takeFirst().first().toBool(), qPrintable(project->lastError()));
+  QVERIFY(!ctx.hasPendingRecovery());
+  QVERIFY(!QFile::exists(marker.fileName()));
+  QVERIFY(project->currentProjectPath().isEmpty());
+  QVERIFY(document->currentProjectPath().isEmpty());
+  QVERIFY(document->isDirty());
+  QVERIFY(!document->recentProjects().contains(recovery->recoveryFilePath()));
+  QCOMPARE(project->plateFilamentNozzleMap(0), nozzleMap);
+  QCOMPARE(project->plateFilamentVolumeMap(0), volumeMap);
+  QVERIFY(config->presetIsProjectEmbedded(first));
+  QCOMPARE(config->currentPrintPreset(), second);
+  QCOMPARE(presets->presetValue(first, layer).toDouble(), .17);
+  QCOMPARE(presets->presetValue(second, layer).toDouble(), .27);
+  recovery->removeSession();
+  PresetService disk;
+  disk.setUserPresetDir(root);
+  QVERIFY(!disk.hasPreset(first));
+  QVERIFY(!disk.hasPreset(second));
+  QVERIFY(disk.isUserPreset(user));
+  QCOMPARE(disk.presetValue(user, layer).toDouble(), .17);
+}
 
 void ViewModelSmokeTests::calibrationUnsupportedModesAreExplicitlyUnavailable()
 {
@@ -7562,6 +8633,22 @@ void ViewModelSmokeTests::undoRedoOfCloneKeepsRenderBatchesCoherent()
 #endif
 }
 
+namespace {
+bool selectSliceTestProcess(PresetService &presets, ConfigViewModel &config)
+{
+  // The installed vendor catalog need not include the built-in Fine preset.
+  const QString name = QStringLiteral("Slice test 0.16 mm");
+  if (!presets.createCustomPreset(PresetService::PrintCat, name, {
+        {QStringLiteral("layer_height"), 0.16},
+        {QStringLiteral("initial_layer_print_height"), 0.16},
+        {QStringLiteral("bridge_line_width"), 0.4},
+      }))
+    return false;
+  config.setCurrentPrintPreset(name);
+  return config.currentPrintPreset() == name;
+}
+} // namespace
+
 void ViewModelSmokeTests::sliceOutcomeFutureCarriesActivationVerdict()
 {
 #ifdef HAS_LIBSLIC3R
@@ -7573,13 +8660,19 @@ void ViewModelSmokeTests::sliceOutcomeFutureCarriesActivationVerdict()
       .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
   QVERIFY2(QFileInfo::exists(fixturePath), "Block20XY fixture must exist");
 
+  ScopedApplicationIdentity identity(QStringLiteral("OWzxTests"), QStringLiteral("sliceOutcomeFutureCarriesActivationVerdict"));
+  ScopedSettingsSnapshot settings({QStringLiteral("presets/selectedPrint"),
+                                   QStringLiteral("presets/selectedPrinter"),
+                                   QStringLiteral("presets/selectedFilament")});
+  settings.clear();
   PresetService presets;
   ProjectService project;
   SliceService slice(&project);
   ConfigViewModel config(&presets, &project);
   EditorViewModel editor(&project, &slice);
   editor.setConfigViewModel(&config);
-  config.setCurrentPrintPreset(QStringLiteral("0.16mm Fine"));
+  QVERIFY(selectSliceTestProcess(presets, config));
+  QCOMPARE(config.mergedConfigValues().value(QStringLiteral("layer_height")).toDouble(), 0.16);
 
   QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
   QVERIFY(editor.loadFile(fixturePath));
@@ -7597,15 +8690,15 @@ void ViewModelSmokeTests::sliceOutcomeFutureCarriesActivationVerdict()
            "the outcome promise must be fulfilled on every worker exit");
 
   const SliceOutcome outcome = outcomeFuture.result();
-  if (!outcome.errorText.isEmpty())
-    QSKIP(qPrintable(QStringLiteral("slice failed (env-dependent): %1")
-                         .arg(outcome.errorText)));
-  QVERIFY2(outcome.ok(), "a successful activation must report ok()");
+  QVERIFY2(outcome.ok(), qPrintable(outcome.errorText));
   QVERIFY2(!outcome.cancelled, "an uncancelled activation must not report cancelled");
   QVERIFY2(!outcome.outputPath.isEmpty(),
            "the outcome must carry the produced g-code path");
   QCOMPARE(outcome.plateIndex, 0);
   QVERIFY2(!outcome.plateLabel.isEmpty(), "the outcome must carry the plate label");
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 10000);
+  QCOMPARE(outcome.outputPath, slice.outputPath());
+  QVERIFY(editor.canExportGCode());
 #else
   QSKIP("requires HAS_LIBSLIC3R");
 #endif
@@ -7839,30 +8932,24 @@ void ViewModelSmokeTests::sliceAllInjectsPresetConfigBeforeFirstSlice()
   // FB-R7-05 (P1): requestSliceAll dispatched startSlicePlate without pushing
   // the merged preset config, so a slice-all that was the FIRST slicing
   // action of a session sliced with factory defaults (layer_height 0.2).
-  // The expected layer count is derived from the EFFECTIVE selected preset's
-  // layer_height (the test catalog's default preset applies when the 0.16mm
-  // profile is unavailable); any non-factory value proves the injection.
+  // A fixed 0.16 mm process cuts this 20 mm fixture into 125 layers.
   const QString fixturePath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
       .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
   QVERIFY2(QFileInfo::exists(fixturePath), "Block20XY fixture must exist");
 
+  ScopedApplicationIdentity identity(QStringLiteral("OWzxTests"), QStringLiteral("sliceAllInjectsPresetConfigBeforeFirstSlice"));
+  ScopedSettingsSnapshot settings({QStringLiteral("presets/selectedPrint"),
+                                   QStringLiteral("presets/selectedPrinter"),
+                                   QStringLiteral("presets/selectedFilament")});
+  settings.clear();
   PresetService presets;
   ProjectService project;
   SliceService slice(&project);
   ConfigViewModel config(&presets, &project);
   EditorViewModel editor(&project, &slice);
   editor.setConfigViewModel(&config);
-  config.setCurrentPrintPreset(QStringLiteral("0.16mm Fine"));
-
-  bool lhOk = false;
-  const double presetLayerHeight =
-      config.mergedConfigValues().value(QStringLiteral("layer_height")).toDouble(&lhOk);
-  if (!lhOk || presetLayerHeight <= 0.0)
-    QSKIP("merged config carries no layer_height; cannot verify injection");
-  const int expectedLayers = qRound(20.0 / presetLayerHeight);
-  if (expectedLayers == 100)
-    QSKIP("effective preset layer height equals the factory default (0.2); "
-          "injection cannot be distinguished");
+  QVERIFY(selectSliceTestProcess(presets, config));
+  QCOMPARE(config.mergedConfigValues().value(QStringLiteral("layer_height")).toDouble(), 0.16);
 
   QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
   QVERIFY(editor.loadFile(fixturePath));
@@ -7873,24 +8960,120 @@ void ViewModelSmokeTests::sliceAllInjectsPresetConfigBeforeFirstSlice()
 
   // No requestSlice beforehand: slice-all must inject the preset config
   // itself, for every queue entry.
-  editor.requestSliceAll();
   QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
   QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
-  QVERIFY(finishedSpy.isValid());
-  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() >= 2 || failedSpy.count() > 0, 240000);
-  if (failedSpy.count() > 0)
-    QSKIP(qPrintable(QStringLiteral("slice-all failed (env-dependent): %1")
-                         .arg(failedSpy.first().at(0).toString())));
-  QVERIFY2(slice.resultLayerCount() == expectedLayers,
-           qPrintable(QStringLiteral("slice-all must use the preset layer height "
-                                     "(%1 layers at %2mm), got %3 (factory default would be 100)")
-                          .arg(expectedLayers)
-                          .arg(presetLayerHeight)
-                          .arg(slice.resultLayerCount())));
+  editor.requestSliceAll();
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 240000);
+  QVERIFY2(failedSpy.isEmpty(), qPrintable(slice.statusLabel()));
+  QCOMPARE(finishedSpy.count(), 2);
+  QCOMPARE(slice.plateLayerCount(0), 125);
+  QCOMPARE(slice.plateLayerCount(1), 125);
+
+  // A locked second plate used to route Slice All through the single-plate
+  // force-slice path. A valid active result must survive without any job.
+  QVERIFY(project.setPlateLocked(1, true));
+  QVERIFY(project.setCurrentPlateIndex(0));
+  const auto path = slice.plateOutputPath(0);
+  QVERIFY(QFileInfo::exists(path));
+  QSignalSpy allDone(&slice, &SliceService::sliceAllCompleted);
+  QSignalSpy busy(&slice, &SliceService::slicingChanged);
+  finishedSpy.clear();
+  editor.requestSliceAll();
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 60000);
+  QVERIFY2(failedSpy.isEmpty(), qPrintable(slice.statusLabel()));
+  QVERIFY(busy.isEmpty());
+  QVERIFY(finishedSpy.isEmpty());
+  QCOMPARE(allDone.count(), 1);
+  QCOMPARE(allDone.first().at(0).toInt(), 1);
+  QCOMPARE(allDone.first().at(1).toInt(), 0);
+  QCOMPARE(slice.outputPath(), path);
+  QVERIFY(editor.canExportGCode());
+
+  // With just that plate invalidated the same action must do real work.
+  slice.removePlateResult(0);
+  editor.requestSliceAll();
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 60000);
+  QVERIFY2(failedSpy.isEmpty(), qPrintable(slice.statusLabel()));
+  QCOMPARE(finishedSpy.count(), 1);
+  QCOMPARE(allDone.count(), 2);
+  QCOMPARE(slice.plateLayerCount(0), 125);
+  QVERIFY(editor.canExportGCode());
 #else
   QSKIP("requires HAS_LIBSLIC3R");
 #endif
 }
+void ViewModelSmokeTests::editedPlateCannotPublishInFlightSlice()
+{
+#ifdef HAS_LIBSLIC3R
+  const QString model = QDir(QString::fromUtf8(QT_TESTCASE_SOURCEDIR))
+      .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QVERIFY(editor.loadFile(model));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 20000);
+  QVERIFY2(loaded.first().first().toBool(), qPrintable(project.lastError()));
+  QVERIFY(project.addPlate());
+  QVERIFY2(project.addFilesToPlate(1, {model}), qPrintable(project.lastError()));
+  QVERIFY(editor.setCurrentPlateIndex(1));
+  QVERIFY(editor.setPlatePrintSequence(1, 1));
+  QSignalSpy ready(&editor, &EditorViewModel::printSliceReady);
+  QSignalSpy preview(&editor, &EditorViewModel::previewRequested);
+  QSignalSpy failed(&editor, &EditorViewModel::sliceFailed);
+  QSignalSpy complete(&slice, &SliceService::sliceAllCompleted);
+
+  // Change the selected plate before the event loop can deliver either result.
+  editor.requestSliceAll();
+  QVERIFY(slice.slicing());
+  QVERIFY(editor.setPlatePrintSequence(1, 2));
+  QTRY_COMPARE_WITH_TIMEOUT(complete.count(), 1, 60000);
+  QVERIFY(slice.hasPlateResult(0));
+  QVERIFY(!slice.hasPlateResult(1));
+  QVERIFY(!editor.canPreview());
+  QVERIFY(!editor.canExportGCode());
+  QVERIFY(!editor.requestExportGCode(tmp.filePath(QStringLiteral("invalid.gcode"))));
+  QVERIFY(ready.isEmpty());
+  QVERIFY(preview.isEmpty());
+  QVERIFY(failed.isEmpty());
+  QVERIFY(!editor.plateRailModel().at(1).toMap().value(QStringLiteral("failed")).toBool());
+
+  QVERIFY(editor.setCurrentPlateIndex(0));
+  QVERIFY(editor.canPreview());
+  QVERIFY(editor.canExportGCode());
+  const QString path = tmp.filePath(QStringLiteral("valid.gcode"));
+  QVERIFY(editor.requestExportGCode(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.exportBusy(), 20000);
+  QVERIFY(QFileInfo(path).size() > 0);
+
+  // A second edit during an automatic reslice must disarm the preview switch.
+  QVERIFY(editor.setPlatePrintSequence(0, 1));
+  editor.switchToPreview();
+  QVERIFY(editor.pendingPreviewAfterSlice());
+  QVERIFY(slice.slicing());
+  editor.requestSliceAll();
+  QVERIFY(editor.setPlatePrintSequence(0, 2));
+  QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 60000);
+  QCOMPARE(slice.sliceState(), SliceService::State::Cancelled);
+  QVERIFY(!editor.pendingPreviewAfterSlice());
+  QVERIFY(!editor.plateRailModel().at(0).toMap().value(QStringLiteral("failed")).toBool());
+  QVERIFY(preview.isEmpty());
+  QVERIFY(ready.isEmpty());
+
+  editor.switchToPreview();
+  QVERIFY(slice.slicing());
+  QVERIFY(editor.setPlatePrintSequence(0, 2));
+  QTRY_COMPARE_WITH_TIMEOUT(preview.count(), 1, 60000);
+  QCOMPARE(ready.count(), 1);
+  QCOMPARE(ready.first().first().toString(), slice.plateOutputPath(0));
+  QVERIFY(editor.canExportGCode());
+#else
+  QSKIP("requires HAS_LIBSLIC3R");
+#endif
+}
+
 void ViewModelSmokeTests::mirrorPivotsOnBoundingBoxCenterAndKeepsObjectOnBed()
 {
 #ifdef HAS_LIBSLIC3R
@@ -12054,14 +13237,14 @@ void ViewModelSmokeTests::meshBooleanAndCutConnectorsFullFlow()
   // keep_painting lives in the real OWzx/UI store: start from off and
   // always clean up (early QVERIFY exits skip in-function cleanup).
   {
-    QSettings uiSettings(QStringLiteral("OWzx"), QStringLiteral("UI"));
+    auto uiSettings = OWzx::uiSettings();
     uiSettings.setValue(QStringLiteral("keep_painting"), false);
     uiSettings.sync();
   }
   struct KeepPaintingReset {
     ~KeepPaintingReset()
     {
-      QSettings s(QStringLiteral("OWzx"), QStringLiteral("UI"));
+      auto s = OWzx::uiSettings();
       s.remove(QStringLiteral("keep_painting"));
       s.sync();
     }
@@ -12174,7 +13357,7 @@ void ViewModelSmokeTests::meshBooleanAndCutConnectorsFullFlow()
   undo.undo();
   QCoreApplication::processEvents();
   {
-    QSettings uiSettings(QStringLiteral("OWzx"), QStringLiteral("UI"));
+    auto uiSettings = OWzx::uiSettings();
     uiSettings.setValue(QStringLiteral("keep_painting"), true);
     uiSettings.sync();
   }
@@ -12230,7 +13413,7 @@ void ViewModelSmokeTests::meshBooleanAndCutConnectorsFullFlow()
   undo.undo();
   QCoreApplication::processEvents();
   {
-    QSettings uiSettings(QStringLiteral("OWzx"), QStringLiteral("UI"));
+    auto uiSettings = OWzx::uiSettings();
     uiSettings.remove(QStringLiteral("keep_painting"));
     uiSettings.sync();
   }
@@ -14125,8 +15308,8 @@ void ViewModelSmokeTests::exportDiagnosticLogsPacksSanitizedSupportArchive()
   // Plant credentials in the startup log (restored afterwards no matter how
   // the assertions go) and prove the packer redacts them.
   const QString startupLog =
-      QCoreApplication::applicationDirPath()
-      + QStringLiteral("/startup_diagnostics.log");
+      OWzx::diagnosticDirectory() + QStringLiteral("/startup_diagnostics.log");
+  QVERIFY(QDir().mkpath(OWzx::diagnosticDirectory()));
   const bool startupLogExisted = QFile::exists(startupLog);
   QByteArray startupBackup;
   if (startupLogExisted)
@@ -22653,20 +23836,14 @@ void ViewModelSmokeTests::deleteAndMergeFilamentSlotsRemapExtruders()
   QVERIFY(!volume->mmu_segmentation_facets.has_facets(
       *volume, Slic3r::EnforcerBlockerType::Extruder3));
 
-  // Plate leg after the merge: the filament map entry for the removed slot
-  // is erased (upstream PartPlate.cpp:5937-5941), the first-layer order
-  // folds the merge source into the target, the other-layer entry follows.
+  // Print orders remove the source even on merge. A duplicate target would
+  // schedule an extra pass (PartPlate.cpp:5758).
   {
     const OWzx::PartPlate *plate0 = project.plateListMut()->plate(0);
     const auto maps = plate0->filamentMaps();
     QCOMPARE(int(maps.size()), 2);
-    const auto &firstOrder = plate0->firstLayerSeqOrder();
-    QCOMPARE(int(firstOrder.size()), 3);
-    QVERIFY(std::find(firstOrder.begin(), firstOrder.end(), 3) == firstOrder.end());
-    QCOMPARE(int(plate0->otherLayersSeqEntries().front().extruderOrder.size()), 2);
-    QVERIFY(std::find(plate0->otherLayersSeqEntries().front().extruderOrder.begin(),
-                      plate0->otherLayersSeqEntries().front().extruderOrder.end(),
-                      3) == plate0->otherLayersSeqEntries().front().extruderOrder.end());
+    QCOMPARE(plate0->firstLayerSeqOrder(), std::vector<int>({1, 2}));
+    QCOMPARE(plate0->otherLayersSeqEntries().front().extruderOrder, std::vector<int>({1}));
   }
   // Global selector leg: pointing at the removed slot resets to the default,
   // lower slots stay (upstream Plater.cpp:21488-21496).
@@ -22691,10 +23868,8 @@ void ViewModelSmokeTests::deleteAndMergeFilamentSlotsRemapExtruders()
   {
     const OWzx::PartPlate *plate0 = project.plateListMut()->plate(0);
     QCOMPARE(int(plate0->filamentMaps().size()), 1);
-    const auto &firstOrder = plate0->firstLayerSeqOrder();
-    QCOMPARE(int(firstOrder.size()), 2);
-    QVERIFY(std::all_of(firstOrder.begin(), firstOrder.end(),
-                        [](int v) { return v == 1; }));
+    QCOMPARE(plate0->firstLayerSeqOrder(), std::vector<int>({1}));
+    QVERIFY(plate0->otherLayersSeqEntries().front().extruderOrder.empty());
   }
 
   editor.undo();
@@ -22703,16 +23878,12 @@ void ViewModelSmokeTests::deleteAndMergeFilamentSlotsRemapExtruders()
   QCOMPARE(config.filamentColourForSlot(1), QStringLiteral("#00FF00"));
   QCOMPARE(project.volumeExtruderId(0, 1), 2);
   QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu)), mergedPaint);
-  // Plate and global legs restore verbatim with the same undo step: each
-  // operation pushed its own command, so undoing the delete restores the
-  // pre-delete (= post-merge) values -- maps 2, first-layer order 3, the
-  // other-layer entry still folded to 2 extruders, and the merge-remapped
-  // global selectors (support/wipe pointing at the removed slot stayed 0).
+  // Undoing the delete restores the exact post-merge state.
   {
     const OWzx::PartPlate *plate0 = project.plateListMut()->plate(0);
     QCOMPARE(int(plate0->filamentMaps().size()), 2);
-    QCOMPARE(int(plate0->firstLayerSeqOrder().size()), 3);
-    QCOMPARE(int(plate0->otherLayersSeqEntries().front().extruderOrder.size()), 2);
+    QCOMPARE(plate0->firstLayerSeqOrder(), std::vector<int>({1, 2}));
+    QCOMPARE(plate0->otherLayersSeqEntries().front().extruderOrder, std::vector<int>({1}));
   }
   {
     const auto globals = config.filamentSlotKeyValues();
@@ -22973,6 +24144,42 @@ void ViewModelSmokeTests::loadFailureAndCancelAllowReimport()
   const QString validStl = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
                                .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
   QVERIFY2(QFileInfo::exists(validStl), "valid STL fixture must exist");
+
+  // A rejected import owns only its candidate model. The live plate list,
+  // document paths and mesh metadata must survive failure and cancellation.
+  {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    QFile corrupt(temp.filePath(QStringLiteral("broken.3mf")));
+    QVERIFY(corrupt.open(QIODevice::WriteOnly));
+    QVERIFY(corrupt.write("not an archive") > 0);
+    corrupt.close();
+    ProjectService project;
+    QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+    QVERIFY(project.addPlate());
+    const QString path = temp.filePath(QStringLiteral("existing.3mf"));
+    QVERIFY2(project.saveProjectAs(path), qPrintable(project.lastError()));
+    const auto fingerprint = project.projectStateFingerprint();
+    const int selected = project.currentPlateIndex();
+    QSignalSpy loaded(&project, &ProjectService::loadFinished);
+    QSignalSpy replaced(&project, &ProjectService::plateDataLoaded);
+    for (bool cancel : {false, true}) {
+      if (cancel)
+        connect(&project, &ProjectService::loadingChanged, &project,
+                &ProjectService::cancelLoad, Qt::SingleShotConnection);
+      QVERIFY(project.loadFile(cancel ? validStl : corrupt.fileName()));
+      QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 20000);
+      QVERIFY(!loaded.takeFirst().first().toBool());
+      QCOMPARE(project.lastLoadWasCanceled(), cancel);
+      QCOMPARE(project.modelCount(), 1);
+      QCOMPARE(project.plateCount(), 2);
+      QCOMPARE(project.currentPlateIndex(), selected);
+      QCOMPARE(project.currentProjectPath(), path);
+      QCOMPARE(project.sourceFilePath(), path);
+      QCOMPARE(project.projectStateFingerprint(), fingerprint);
+      QVERIFY(replaced.isEmpty());
+    }
+  }
 
   // Failure re-entry: a corrupt 3MF fails its load, resets the loading
   // state, and the next import succeeds.
@@ -25268,6 +26475,325 @@ void ViewModelSmokeTests::mixedFilamentSlotLifecycleGuardAndRemap()
 #endif
 }
 
+void ViewModelSmokeTests::mixedFilamentInsertionRemapsPaintAndPlateMapsThroughUndoAnd3mf()
+{
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("MixedSlotInsertion"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+  D1Fixture fixture;
+  D1Fixture::makePresets(fixture.presetService);
+  auto &config = fixture.config;
+  auto &project = fixture.project;
+  SliceService slice(&project);
+  UndoRedoManager undo;
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+  editor.setUndoRedoManager(&undo);
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QVERIFY(loaded.first().first().toBool());
+  QVERIFY(project.addPrimitive(0, 0));
+  QVERIFY(project.addPlate());
+  QVERIFY(config.requestCurrentFilamentPreset(QStringLiteral("D1 PLA")));
+  config.setExtruderCount(2);
+  config.setEditorViewModel(&editor);
+  QVERIFY(editor.setFilamentColourForSlot(0, QStringLiteral("#FF0000")));
+  QVERIFY(editor.setFilamentColourForSlot(1, QStringLiteral("#0000FF")));
+  const int manual = int(OWzx::FilamentMapMode::fmmManual);
+  QVERIFY(project.setPlateFilamentMap(0, manual, {1, 2}));
+  QVERIFY(project.setPlateFilamentNozzleMap(0, {0, 1}));
+  QVERIFY(project.setPlateFilamentVolumeMap(0, {1, 0}));
+  QVERIFY(project.setPlateFilamentMap(1, manual, {2, 1}));
+  const QVariantMap draft{{QStringLiteral("components"), QVariantList{1, 2}},
+                          {QStringLiteral("ratiosPercent"), QVariantList{60, 40}},
+                          {QStringLiteral("gradient"), true},
+                          {QStringLiteral("perPart"), true}};
+  QVERIFY(editor.commitMixedFilamentSlot(-1, draft).value(QStringLiteral("ok")).toBool());
+  QCOMPARE(project.plateFilamentMaps(0), QList<int>({1, 2, 1}));
+  QCOMPARE(project.plateFilamentNozzleMap(0), QList<int>({0, 1, 0}));
+  QCOMPARE(project.plateFilamentMaps(1), QList<int>({2, 1, 1}));
+  editor.undo();
+  QCOMPARE(config.filamentSlotCount(), 2);
+  QCOMPARE(project.plateFilamentMaps(0), QList<int>({1, 2}));
+  QCOMPARE(project.plateFilamentVolumeMap(0), QList<int>({1, 0}));
+  editor.redo();
+  QVERIFY(config.isMixedFilamentSlot(2));
+  const auto mixed = config.filamentSlots();
+  QVERIFY(project.setPlateFilamentMap(0, manual, {1, 2, 2}));
+  QVERIFY(project.setPlateFilamentNozzleMap(0, {0, 1, 1}));
+  QVERIFY(project.setPlateFilamentVolumeMap(0, {1, 0, 1}));
+  QVERIFY(project.setPlateFilamentMap(1, manual, {2, 1, 2}));
+  QVERIFY(project.setScopedOptionValue(0, -1, QStringLiteral("extruder"), 3));
+  QVERIFY(project.setVolumeExtruderId(0, 1, 3));
+  const auto feature = QStringLiteral("sparse_infill_filament_id");
+  config.applyFilamentSlotKeyValues({{feature, 3}});
+  QVERIFY(project.setScopedOptionValue(0, -1, feature, 1));
+  QVERIFY(project.setPlateScopedOptionValue(1, feature, 3));
+  QVERIFY(project.addObjectLayerRange(0, 0.0, 0.8));
+  QVERIFY(project.setLayerRangeValue(0, 0, QStringLiteral("layer_height"), 0.2));
+  QVERIFY(project.setLayerRangeValue(0, 0, QStringLiteral("extruder"), 3));
+  auto *object = project.rawModel()->objects.at(0);
+  auto *volume = object->volumes.at(0);
+  using State = Slic3r::EnforcerBlockerType;
+  Slic3r::TriangleSelector paint(volume->mesh());
+  paint.set_facet(0, State::Extruder3);
+  paint.set_facet(1, State::Extruder2);
+  QVERIFY(project.writePaintToModelVolume(0, 0, PaintKind::Mmu, paint));
+  const auto before = project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu));
+  editor.setMmuSelectedExtruder(2);
+  QVERIFY(editor.addFilamentSlot());
+  QCOMPARE(config.physicalFilamentSlotCount(), 3);
+  QCOMPARE(config.mixedFilamentSlotIndices(), QList<int>({3}));
+  QCOMPARE(config.filamentSlots().mixedComponents.at(3), mixed.mixedComponents.at(2));
+  QCOMPARE(config.filamentSlots().mixedGradientRange.at(3), mixed.mixedGradientRange.at(2));
+  QCOMPARE(config.filamentSlots().mixedGradientPerPart.at(3), QStringLiteral("1"));
+  QCOMPARE(config.filamentColourForSlot(3), mixed.colours.at(2));
+  QCOMPARE(editor.mmuSelectedExtruder(), 3);
+  QCOMPARE(project.scopedOptionValue(0, -1, QStringLiteral("extruder")).toInt(), 4);
+  QCOMPARE(project.volumeExtruderId(0, 1), 4);
+  QCOMPARE(config.filamentSlotKeyValues().value(feature).toInt(), 4);
+  QCOMPARE(project.scopedOptionValue(0, -1, feature).toInt(), 1);
+  QCOMPARE(project.plateScopedOptionValue(1, feature, {}).toInt(), 4);
+  QCOMPARE(project.layerRangeValue(0, 0, QStringLiteral("extruder")).toInt(), 4);
+  QCOMPARE(object->layer_config_ranges.begin()->second.opt_int("extruder"), 4);
+  QVERIFY(volume->mmu_segmentation_facets.has_facets(*volume, State::Extruder4));
+  QVERIFY(!volume->mmu_segmentation_facets.has_facets(*volume, State::Extruder3));
+  QVERIFY(volume->mmu_segmentation_facets.has_facets(*volume, State::Extruder2));
+  const auto after = project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu));
+  QCOMPARE(project.plateFilamentMaps(0), QList<int>({1, 2, 1, 2}));
+  QCOMPARE(project.plateFilamentNozzleMap(0), QList<int>({0, 1, 0, 1}));
+  QCOMPARE(project.plateFilamentVolumeMap(0), QList<int>({1, 0, 0, 1}));
+  QCOMPARE(project.plateFilamentMaps(1), QList<int>({2, 1, 1, 2}));
+  const auto *plate = project.plateListMut()->plate(0);
+  QVERIFY(plate);
+  const auto *map = plate->config().option<Slic3r::ConfigOptionInts>("filament_map");
+  QVERIFY(map);
+  QCOMPARE(map->values, plate->filamentMaps());
+  editor.undo();
+  QCOMPARE(config.mixedFilamentSlotIndices(), QList<int>({2}));
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu)), before);
+  QCOMPARE(project.volumeExtruderId(0, 1), 3);
+  QCOMPARE(config.filamentSlotKeyValues().value(feature).toInt(), 3);
+  QCOMPARE(project.plateScopedOptionValue(1, feature, {}).toInt(), 3);
+  QCOMPARE(project.layerRangeValue(0, 0, QStringLiteral("extruder")).toInt(), 3);
+  QCOMPARE(project.plateFilamentNozzleMap(0), QList<int>({0, 1, 1}));
+  QCOMPARE(project.plateFilamentMaps(1), QList<int>({2, 1, 2}));
+  QCOMPARE(editor.mmuSelectedExtruder(), 2);
+  editor.redo();
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu)), after);
+  QVERIFY(editor.deleteFilamentSlot(0));
+  QVERIFY(config.mixedFilamentSlotBroken(2));
+  QCOMPARE(config.filamentSlots().mixedComponents.at(2), QStringLiteral("0,1"));
+  QVERIFY(!object->config.has("sparse_infill_filament_id"));
+  QCOMPARE(project.volumeExtruderId(0, 1), 3);
+  QCOMPARE(project.plateFilamentNozzleMap(0), QList<int>({1, 0, 1}));
+  QCOMPARE(project.plateFilamentVolumeMap(0), QList<int>({0, 0, 1}));
+  editor.undo();
+  QVERIFY(!config.mixedFilamentSlotBroken(3));
+  QCOMPARE(project.scopedOptionValue(0, -1, feature).toInt(), 1);
+  QVERIFY(editor.mergeFilamentSlots(3, 0));
+  QVERIFY(config.mixedFilamentSlotIndices().isEmpty());
+  QCOMPARE(project.volumeExtruderId(0, 1), 1);
+  QVERIFY(volume->mmu_segmentation_facets.has_facets(*volume, State::Extruder1));
+  editor.undo();
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu)), after);
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("mixed.3mf"));
+  project.setProjectConfigOverlay(config.projectPresetConfigOverlay());
+  QVERIFY2(project.saveProject(path), qPrintable(project.lastError()));
+  ProjectService reopened;
+  QSignalSpy reread(&reopened, &ProjectService::loadFinished);
+  QVERIFY(reopened.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!reread.isEmpty(), 30000);
+  QVERIFY2(reread.first().first().toBool(), qPrintable(reopened.lastError()));
+  ConfigViewModel restored(&fixture.presetService, &reopened);
+  const auto selection = reopened.takeProjectPresetSelection();
+  QHash<QString, QVariant> values;
+  for (auto it = selection.constBegin(); it != selection.constEnd(); ++it)
+    values.insert(it.key(), it.value());
+  restored.applyProjectConfig(values);
+  QCOMPARE(restored.mixedFilamentSlotIndices(), QList<int>({3}));
+  QCOMPARE(restored.filamentSlots().mixedComponents, config.filamentSlots().mixedComponents);
+  QCOMPARE(restored.filamentSlots().mixedGradientRange, config.filamentSlots().mixedGradientRange);
+  QCOMPARE(restored.filamentColourForSlot(3), config.filamentColourForSlot(3));
+  QCOMPARE(reopened.scopedOptionValue(0, -1, QStringLiteral("extruder")).toInt(), 4);
+  QCOMPARE(reopened.volumeExtruderId(0, 1), 4);
+  QCOMPARE(reopened.plateFilamentMaps(0), project.plateFilamentMaps(0));
+  QCOMPARE(reopened.plateFilamentNozzleMap(0), project.plateFilamentNozzleMap(0));
+  QCOMPARE(reopened.plateFilamentVolumeMap(0), project.plateFilamentVolumeMap(0));
+  QCOMPARE(reopened.plateFilamentMaps(1), project.plateFilamentMaps(1));
+  const auto *reopenedVolume = reopened.rawModel()->objects.at(0)->volumes.at(0);
+  QVERIFY(reopenedVolume->mmu_segmentation_facets.has_facets(*reopenedVolume, State::Extruder4));
+  QVERIFY(reopenedVolume->mmu_segmentation_facets.has_facets(*reopenedVolume, State::Extruder2));
+}
+
+void ViewModelSmokeTests::deletingPrimaryFilamentPromotesPresetAndRestoresEdits()
+{
+  ScopedApplicationIdentity identity(QStringLiteral("OWzxTests"), QStringLiteral("PromotePrimary"));
+  ScopedSettingsSnapshot snapshot({"presets/selectedPrint", "presets/selectedFilament",
+                                   "presets/selectedPrinter"});
+  snapshot.clear();
+  PresetService presets;
+  ScopedUserPresetDir dir(presets);
+  const QString temp = QStringLiteral("nozzle_temperature");
+  const QString a = QStringLiteral("A PLA"), b = QStringLiteral("B PLA"), c = QStringLiteral("C PLA");
+  const auto addPreset = [&](const QString &name, int degrees, const QString &colour) {
+    return presets.createCustomPreset(PresetService::FilamentCat, name,
+        {{temp, QStringList{QString::number(degrees)}}, {"filament_type", QStringList{"PLA"}},
+         {"default_filament_colour", colour}});
+  };
+  QVERIFY(addPreset(a, 202, "#FF0000"));
+  QVERIFY(addPreset(b, 224, "#00FF00"));
+  QVERIFY(addPreset(c, 216, "#0000FF"));
+  ProjectService project;
+  ConfigViewModel config(&presets, &project);
+  SliceService slice(&project);
+  UndoRedoManager undo;
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+  editor.setUndoRedoManager(&undo);
+  QVERIFY(editor.addPrimitiveToPlate(0));
+  config.setCurrentFilamentPreset(a);
+  config.setExtruderCount(3);
+  QVERIFY(config.requestFilamentPresetForSlot(1, b));
+  QVERIFY(config.requestFilamentPresetForSlot(2, c));
+  // B and C remain valid blend components after removing A.
+  const QVariantMap draft{{"components", QVariantList{2, 3}}, {"ratiosPercent", QVariantList{60, 40}}};
+  QVERIFY(editor.commitMixedFilamentSlot(-1, draft).value("ok").toBool());
+  QVERIFY(project.setPlateFilamentMap(0, int(OWzx::FilamentMapMode::fmmManual), {1, 2, 1, 2}));
+  auto *options = qobject_cast<ConfigOptionModel *>(config.filamentOptions());
+  QVERIFY(options);
+  const int row = options->indexOfKey(temp);
+  QVERIFY(row >= 0);
+  options->setValue(row, 209);
+  QVERIFY(config.isFilamentPresetDirty());
+  const auto sliceTemperature = [](ConfigViewModel &vm) {
+    OWzx::SliceConfigInputs inputs;
+    inputs.mergedPresetConfig = vm.mergedConfigValues();
+    inputs.filamentSlotNames = vm.slotFilamentPresetNames();
+    inputs.filamentSlotValues = vm.slotFilamentPresetValues();
+    inputs.filamentSlotColours = vm.slotFilamentColours();
+    inputs.mixedFilamentConfig = vm.mixedFilamentConfigOverlay();
+    const auto cfg = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+    const auto *temps = cfg.option<Slic3r::ConfigOptionInts>("nozzle_temperature");
+    return temps && !temps->values.empty() ? temps->values.front() : -1;
+  };
+  QCOMPARE(sliceTemperature(config), 209);
+  QVERIFY(editor.deleteFilamentSlot(0));
+  QCOMPARE(config.currentFilamentPreset(), b);
+  QCOMPARE(sliceTemperature(config), 224);
+  QVERIFY(!config.isFilamentPresetDirty());
+  QCOMPARE(config.filamentSlots().mixedComponents.at(2), QStringLiteral("1,2"));
+  QCOMPARE(project.plateFilamentMaps(0), QList<int>({2, 1, 2}));
+
+  // Save the deletion itself, before undo can hide a stale primary preset.
+  const QString path = dir.temp->filePath(QStringLiteral("promoted.3mf"));
+  project.setProjectConfigOverlay(config.projectPresetConfigOverlay());
+  QVERIFY2(project.saveProject(path), qPrintable(project.lastError()));
+  editor.undo();
+  QCOMPARE(config.currentFilamentPreset(), a);
+  QCOMPARE(sliceTemperature(config), 209);
+  QVERIFY(config.isFilamentPresetDirty());
+  QCOMPARE(config.filamentSlots().mixedComponents.at(3), QStringLiteral("2,3"));
+  // A queued store refresh must still recognize the restored hand edits.
+  QVERIFY(addPreset(QStringLiteral("D PLA"), 213, "#FF00FF"));
+  QCoreApplication::processEvents();
+  QCOMPARE(sliceTemperature(config), 209);
+  editor.redo();
+  QCOMPARE(config.currentFilamentPreset(), b);
+  QCOMPARE(sliceTemperature(config), 224);
+  QVERIFY(!config.isFilamentPresetDirty());
+
+  ProjectService reopened;
+  ConfigViewModel restored(&presets, &reopened);
+  restored.setCurrentFilamentPreset(a);
+  QSignalSpy loaded(&reopened, &ProjectService::loadFinished);
+  QVERIFY(reopened.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QVERIFY2(loaded.first().first().toBool(), qPrintable(reopened.lastError()));
+  const auto selection = reopened.takeProjectPresetSelection();
+  restored.applyProjectConfig(QHash<QString, QVariant>(selection.begin(), selection.end()));
+  QCOMPARE(restored.currentFilamentPreset(), b);
+  QCOMPARE(restored.filamentPresetForSlot(1), c);
+  QCOMPARE(sliceTemperature(restored), 224);
+  QCOMPARE(restored.filamentSlots().mixedComponents.at(2), QStringLiteral("1,2"));
+  QCOMPARE(reopened.plateFilamentMaps(0), QList<int>({2, 1, 2}));
+}
+
+void ViewModelSmokeTests::mixedFilamentBoundariesPreservePaintAndLastPhysicalSlot()
+{
+  ScopedApplicationIdentity identity(QStringLiteral("OWzxTests"), QStringLiteral("MixedSlotLimits"));
+  ScopedSettingsSnapshot snapshot({QStringLiteral("presets/selectedPrint"),
+                                   QStringLiteral("presets/selectedFilament"),
+                                   QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+  D1Fixture fixture;
+  D1Fixture::makePresets(fixture.presetService);
+  auto &project = fixture.project;
+  auto &config = fixture.config;
+  SliceService slice(&project);
+  UndoRedoManager undo;
+  EditorViewModel editor(&project, &slice);
+  editor.setConfigViewModel(&config);
+  editor.setUndoRedoManager(&undo);
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kStlPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QVERIFY(loaded.first().first().toBool());
+  QVERIFY(config.requestCurrentFilamentPreset(QStringLiteral("D1 PLA")));
+  config.setExtruderCount(2);
+  const QVariantMap first{{QStringLiteral("components"), QVariantList{1, 2}},
+                          {QStringLiteral("ratiosPercent"), QVariantList{60, 40}}};
+  const QVariantMap second{{QStringLiteral("components"), QVariantList{2, 1}},
+                           {QStringLiteral("ratiosPercent"), QVariantList{55, 45}}};
+  QVERIFY(editor.commitMixedFilamentSlot(-1, first).value(QStringLiteral("ok")).toBool());
+  QVERIFY(editor.commitMixedFilamentSlot(-1, second).value(QStringLiteral("ok")).toBool());
+  const auto tail = config.filamentSlots();
+  QVERIFY(editor.addFilamentSlot());
+  QCOMPARE(config.mixedFilamentSlotIndices(), QList<int>({3, 4}));
+  QCOMPARE(config.filamentSlots().mixedComponents.mid(3), tail.mixedComponents.mid(2));
+  QCOMPARE(config.filamentSlots().mixedSublayerRatios.mid(3), tail.mixedSublayerRatios.mid(2));
+  editor.undo();
+  QCOMPARE(config.filamentSlots().mixedFlags, tail.mixedFlags);
+  QVERIFY(editor.deleteFilamentSlot(1));
+  QCOMPARE(config.physicalFilamentSlotCount(), 1);
+  QVERIFY(!editor.deleteFilamentSlot(0));
+  QVERIFY(!editor.mergeFilamentSlots(0, 1));
+  editor.undo();
+  QCOMPARE(config.filamentSlots().mixedComponents, tail.mixedComponents);
+
+  // The final paintable slot is also the creation limit for a mixed
+  // filament. A physical insertion cannot move a painted face past it.
+  using State = Slic3r::EnforcerBlockerType;
+  const int capacity = int(State::ExtruderMax);
+  QCOMPARE(config.filamentSlotLimit(), capacity);
+  config.setExtruderCount(capacity);
+  QCOMPARE(config.mixedFilamentSlotIndices(), QList<int>({capacity - 2, capacity - 1}));
+  undo.clear();
+  QVERIFY(!editor.commitMixedFilamentSlot(-1, first).value(QStringLiteral("ok")).toBool());
+  QVERIFY(!editor.commitMixedFilamentSlot(-1, {}).value(QStringLiteral("ok")).toBool());
+  auto *volume = project.rawModel()->objects.at(0)->volumes.at(0);
+  Slic3r::TriangleSelector paint(volume->mesh());
+  paint.set_facet(0, State::ExtruderMax);
+  QVERIFY(project.writePaintToModelVolume(0, 0, PaintKind::Mmu, paint));
+  const auto painted = project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu));
+  QVERIFY(!editor.addFilamentSlot());
+  QVERIFY(!undo.canUndo());
+  QCOMPARE(config.filamentSlotCount(), capacity);
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu)), painted);
+  QVERIFY(editor.deleteFilamentSlot(capacity - 1));
+  QVERIFY(!volume->mmu_segmentation_facets.has_facets(*volume, State::ExtruderMax));
+  editor.undo();
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::Mmu)), painted);
+}
+
 // v2.5.3 B4: gradient slot (direction / perPart / PCHIP curve), engine-driven
 // validation (gradient needs exactly 2 components), and the full 7-key
 // project-config round trip through a real .3mf save -> load.
@@ -25717,10 +27243,18 @@ void ViewModelSmokeTests::measureShiftForcesPointSelection()
   if (!hasLibslic3r())
     QSKIP("ViewModel smoke tests require HAS_LIBSLIC3R -- skipping all tests");
 
+  // These fixed world rays require a 220 mm, corner-origin fixture.
+  // Printer selection no longer overwrites persistent manual dimensions.
+  ScopedSettingsSnapshot bedSettings({"bed/width", "bed/depth", "bed/originX",
+                                      "bed/originY", "bed/shapeType"});
+  bedSettings.clear();
+  QSettings().setValue("bed/width", 220.);
+  QSettings().setValue("bed/depth", 220.);
   ProjectService project;
   SliceService slice(&project);
   EditorViewModel editor(&project, &slice);
 
+  QCOMPARE(project.bedPrintableAreaString(), QStringLiteral("0,0,220,0,220,220,0,220"));
   // A deterministic cube: the committed 20mm OBJ fixture (corner at the
   // origin, arranged onto the plate center by the import path).
   const QString cubePath = QDir::cleanPath(

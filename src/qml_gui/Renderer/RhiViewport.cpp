@@ -9,7 +9,7 @@ const struct OwzxFrameStats &RhiViewport::frameStats() const
 {
   return owzxFrameStats();
 }
-#include "core/model/PartPlateList.h"
+#include "core/services/PreviewRenderPackage.h"
 #include "core/rendering/GizmoCenter.h"
 #include "core/rendering/GizmoMath.h"
 #include "core/rendering/NavigatorCube.h"
@@ -23,6 +23,8 @@ const struct OwzxFrameStats &RhiViewport::frameStats() const
 #include <QHoverEvent>
 #include <QImage>
 #include <QMatrix4x4>
+#include <QNativeGestureEvent>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QSvgRenderer>
@@ -35,23 +37,6 @@ const struct OwzxFrameStats &RhiViewport::frameStats() const
 #include <cmath>
 #include <cstring>
 #include <limits>
-
-namespace {
-struct GcvPackedSegment
-{
-  float x1, y1, z1, x2, y2, z2;
-  float r, g, b;
-  float feedrate, fan_speed, temperature, width, height, layer_time, acceleration;
-  float jerk, pressure_advance, actual_speed, actual_flow;
-  int extruder_id, layer, move;
-  int role;  // must match PackedSegment layout exactly (canonical libvgcode index).
-};
-static_assert(sizeof(GcvPackedSegment) == 96,
-              "GcvPackedSegment must be 96 bytes (20 floats + 4 ints)");
-
-static const QVector3D kGizmoAxes[3] = {
-    QVector3D(1, 0, 0), QVector3D(0, 1, 0), QVector3D(0, 0, 1)};
-}
 
 RhiViewport::RhiViewport(QQuickItem *parent)
     : QQuickRhiItem(parent)
@@ -147,34 +132,161 @@ QQuickRhiItemRenderer *RhiViewport::createRenderer()
   return new RhiViewportRenderer();
 }
 
+void RhiViewport::resetCameraGesture()
+{
+  m_cameraHoverAction = OWzx::CameraNavigation::Disabled;
+  m_cameraPanAnchor.reset();
+  m_ctrlRotationCenter.reset();
+}
+
+bool RhiViewport::event(QEvent *event)
+{
+  if (event->type() == QEvent::KeyRelease) {
+    const int key = static_cast<QKeyEvent *>(event)->key();
+    if ((key == Qt::Key_Alt && m_cameraHoverAction == OWzx::CameraNavigation::Rotate)
+        || (key == Qt::Key_Shift && m_cameraHoverAction == OWzx::CameraNavigation::Pan))
+      resetCameraGesture();
+  } else if (event->type() == QEvent::FocusOut || event->type() == QEvent::WindowDeactivate) {
+    resetCameraGesture();
+  } else if (event->type() == QEvent::NativeGesture) {
+    auto *gesture = static_cast<QNativeGestureEvent *>(event);
+    // Qt delivers incremental degrees and magnification deltas. Its position
+    // and delta are in the same logical pixels as the item projection.
+    switch (gesture->gestureType()) {
+    case Qt::BeginNativeGesture:
+    case Qt::EndNativeGesture:
+      resetCameraGesture();
+      break;
+    case Qt::PanNativeGesture:
+      applyCameraPan(gesture->position() - gesture->delta(), gesture->delta(), true);
+      break;
+    case Qt::RotateNativeGesture:
+      resetCameraGesture();
+      if (std::isfinite(gesture->value())) {
+        m_camera.orbitAround(-float(gesture->value()), 0.f, cameraOrbitPivot(true));
+        markCameraInteracting();
+        m_cameraDirty = true;
+        update();
+        emit navigatorLabelsChanged();
+      }
+      break;
+    case Qt::ZoomNativeGesture:
+      m_camera.zoomByFactor(1.f + float(gesture->value()));
+      markCameraInteracting();
+      m_cameraDirty = true;
+      update();
+      break;
+    default:
+      return QQuickRhiItem::event(event);
+    }
+    event->accept();
+    return true;
+  }
+  return QQuickRhiItem::event(event);
+}
+
+bool RhiViewport::orbitsScene() const
+{
+  return m_canvasType == CanvasAssembleView ||
+         (m_canvasType == CanvasView3D && (m_gizmoMode == GizmoSupportPaint ||
+          m_gizmoMode == GizmoSeamPaint || m_gizmoMode == GizmoMmuSegmentation ||
+          m_gizmoMode == GizmoFuzzySkin));
+}
+
+QVector3D RhiViewport::cameraOrbitPivot(bool nativeGesture)
+{
+  // Native gestures always use the current plate, including free-camera mode.
+  if (nativeGesture)
+    return plateCenter(m_currentPlateIndex);
+  if (orbitsScene()) {
+    updatePickingMetadata();
+    if (m_selectedSourceObjectIndex >= 0 || !m_selectedSourceObjectIndices.isEmpty())
+      return currentGizmoCenter();
+    const auto scene = currentSceneSnapshot();
+    if (scene && scene->hasWorldBounds) {
+      const auto &b = scene->worldBounds;
+      return QVector3D(b.minX + b.maxX, b.minY + b.maxY, b.minZ + b.maxZ) * .5f;
+    }
+    return {};
+  }
+  if (m_freeCamera)
+    return m_camera.target();
+  // OWzx keeps ordinary constrained rotation centered on the active plate.
+  return m_ctrlRotationCenter.value_or(plateCenter(m_currentPlateIndex));
+}
+
+QVector3D RhiViewport::cameraPanAnchor(const QPointF &position, bool nativeGesture)
+{
+  if (m_camera.useOrtho() || width() <= 1. || height() <= 1.)
+    return m_camera.target();
+  const auto [origin, direction] = GizmoMath::computeRay(
+      float(position.x()), float(position.y()), QSize(int(width()), int(height())),
+      m_camera.projMatrix(float(width() / height())), m_camera.viewMatrix());
+  const auto eye = m_camera.eye();
+  const auto forward = m_camera.forwardVector();
+  const auto depth = [&](const QVector3D &p) { return QVector3D::dotProduct(p - eye, forward); };
+  const auto hit = m_canvasType != CanvasPreview || m_showShells
+      ? pickSnapshotRay(origin, direction) : ObjectPicking::Hit{};
+  const bool hasModel = hit.isValid() && depth(hit.position) > 1.e-6f;
+  const bool bedVisible = m_showBed && m_canvasType != CanvasAssembleView;
+  if (bedVisible && std::abs(direction.y()) > 1.e-6f) {
+    const float distance = -origin.y() / direction.y();
+    const auto bed = origin + distance * direction;
+    float nearZ, farZ;
+    m_camera.computeNearFar(nearZ, farZ);
+    if (distance >= 0.f && depth(bed) >= nearZ && depth(bed) <= farZ) {
+      updatePickingMetadata();
+      if (m_pickScene.containsCurrentPlatePoint(bed.x(), bed.z())
+          && (!hasModel || depth(bed) < depth(hit.position)))
+        return bed;
+      if (!hasModel && std::abs(forward.y()) >= .05f)
+        return bed;
+    }
+  }
+  return hasModel ? hit.position : cameraOrbitPivot(nativeGesture);
+}
+
+void RhiViewport::setPreviewCameraFrame(const QRectF &frame)
+{
+  const auto bounded = frame.isValid() ? frame.intersected(QRectF(0., 0., 1., 1.)) : QRectF{};
+  if (m_previewCameraFrame == bounded)
+    return;
+  m_previewCameraFrame = bounded;
+  if (m_canvasType == CanvasPreview) {
+    m_camera.setProjectionFrame(bounded);
+    m_cameraDirty = true;
+    update();
+  }
+  emit previewCameraFrameChanged();
+}
+
 void RhiViewport::setCanvasType(int value)
 {
   const int clamped = qBound(int(CanvasView3D), value, int(CanvasAssembleView));
   if (m_canvasType == clamped)
     return;
-  const int oldSlot = qBound(0, m_canvasType, 2);
-  m_cameraRig[size_t(oldSlot)] = m_camera;
-  m_cameraRigInitialized[size_t(oldSlot)] = true;
-
+  resetCameraGesture();
+  m_cameraRig[size_t(m_canvasType)] = m_camera;
   m_canvasType = clamped;
   schedulePaintRefresh();
-  const int newSlot = qBound(0, m_canvasType, 2);
-  if (m_cameraRigInitialized[size_t(newSlot)]) {
-    m_camera = m_cameraRig[size_t(newSlot)];
-  } else {
-    m_cameraRig[size_t(newSlot)] = m_camera;
-    m_cameraRigInitialized[size_t(newSlot)] = true;
-    if (m_canvasType == CanvasPreview)
-      fitPreviewCameraToData();
-    else if (m_canvasType == CanvasAssembleView)
-      // Assemble opens on the fitted oblique plate framing = the upstream
-      // ViewDefault preset (select_view("plate") + zoom_to_bed); the
-      // distance-keeping ViewPlate preset is the user-invoked Ctrl+7 only.
+
+  const size_t slot = size_t(m_canvasType);
+  if (m_cameraRigInitialized[slot])
+    m_camera = m_cameraRig[slot];
+  else {
+    m_cameraRigInitialized[slot] = true;
+    if (m_canvasType == CanvasAssembleView)
       selectView(QStringLiteral("default"));
   }
+  m_camera.setProjectionFrame(m_canvasType == CanvasPreview ? m_previewCameraFrame : QRectF{});
+  // A result may have changed while the shared viewport was on another
+  // canvas. Resolve it before the mode notification and the first sync.
+  if (m_canvasType == CanvasPreview)
+    fitPreviewCameraToData();
   m_camera.setFreeCamera(m_freeCamera);
   m_cameraDirty = true;
   emit canvasTypeChanged();
+  emit navigatorLabelsChanged();
   emit cameraProjectionChanged();
   update();
 }
@@ -221,15 +333,12 @@ void RhiViewport::setRenderStore(QObject *store)
         });
     m_previewStoreConn = connect(
         m_renderStore, &OWzx::SceneRenderStore::previewSnapshotChanged, this,
-        [this](quint64) {
-          fitPreviewCameraToData();
-          update();
-        });
+        &RhiViewport::refreshPreviewSnapshot);
   }
   ++m_sceneGeneration;
   ++m_modelGeneration;
-  if (m_canvasType == CanvasPreview)
-    fitPreviewCameraToData();
+  m_previewFitPlateIndex = -1;
+  refreshPreviewSnapshot();
   schedulePaintRefresh();
   emit renderStoreChanged();
   update();
@@ -242,7 +351,21 @@ std::shared_ptr<const OWzx::SceneSnapshot> RhiViewport::currentSceneSnapshot() c
 
 std::shared_ptr<const OWzx::PreviewPayloadSnapshot> RhiViewport::currentPreviewSnapshot() const
 {
-  return m_renderStore ? m_renderStore->previewSnapshot() : nullptr;
+  return m_renderStore ? m_previewSnapshot : nullptr;
+}
+
+void RhiViewport::refreshPreviewSnapshot()
+{
+  m_previewSnapshot = m_renderStore ? m_renderStore->previewSnapshot() : nullptr;
+  // Display slots are renumbered on reorder/delete. Only the print index
+  // identifies the plate across these operations. External files have no key.
+  if (m_previewSnapshot && m_previewSnapshot->package && m_currentPlatePrintIndex >= 0) {
+    const int key = m_previewSnapshot->package->plateResultKey;
+    if (key >= 0 && key != m_currentPlatePrintIndex)
+      m_previewSnapshot.reset();
+  }
+  fitPreviewCameraToData();
+  update();
 }
 
 void RhiViewport::setSequentialClearanceActive(bool active)
@@ -339,14 +462,10 @@ void RhiViewport::setBedWidth(float value)
     return;
   m_bedWidth = value;
   ++m_sceneGeneration;
+  updateSceneExtent(true);
   update();
-  updateSceneExtent();
   // PLATEICONS-GL: the icon batch re-anchors with the bed layout/count.
   rebuildPlateIcons();
-  // FB-R2-06: a new bed (printer preset switch / BedShapeDialog) re-frames the
-  // plate grid -- upstream set_bed_shape zooms to the bed, otherwise a 450 bed
-  // opens mostly outside the 220-era default camera.
-  scheduleZoomToAllPlates();
 }
 
 void RhiViewport::setBedDepth(float value)
@@ -355,11 +474,10 @@ void RhiViewport::setBedDepth(float value)
     return;
   m_bedDepth = value;
   ++m_sceneGeneration;
+  updateSceneExtent(true);
   update();
-  updateSceneExtent();
   // PLATEICONS-GL: the icon batch re-anchors with the bed layout/count.
   rebuildPlateIcons();
-  scheduleZoomToAllPlates();  // FB-R2-06 (see setBedWidth)
 }
 
 void RhiViewport::setBedOriginX(float value)
@@ -368,6 +486,7 @@ void RhiViewport::setBedOriginX(float value)
     return;
   m_bedOriginX = value;
   ++m_sceneGeneration;
+  updateSceneExtent(true);
   update();
   // PLATEICONS-GL: the icon batch re-anchors with the bed layout/count.
   rebuildPlateIcons();
@@ -379,6 +498,7 @@ void RhiViewport::setBedOriginY(float value)
     return;
   m_bedOriginY = value;
   ++m_sceneGeneration;
+  updateSceneExtent(true);
   update();
   // PLATEICONS-GL: the icon batch re-anchors with the bed layout/count.
   rebuildPlateIcons();
@@ -390,8 +510,8 @@ void RhiViewport::setBedShapeType(int value)
     return;
   m_bedShapeType = value;
   ++m_sceneGeneration;
+  updateSceneExtent(true);
   update();
-  updateSceneExtent();
 }
 
 void RhiViewport::setBedDiameter(float value)
@@ -400,8 +520,8 @@ void RhiViewport::setBedDiameter(float value)
     return;
   m_bedDiameter = value;
   ++m_sceneGeneration;
+  updateSceneExtent(true);
   update();
-  updateSceneExtent();
 }
 
 void RhiViewport::setBedTextureUrl(const QUrl &value)
@@ -514,6 +634,7 @@ void RhiViewport::setBedPrintableHeight(float value)
   if (qFuzzyCompare(m_bedPrintableHeight, value))
     return;
   m_bedPrintableHeight = value;
+  updateSceneExtent();
   update();
 }
 
@@ -601,45 +722,38 @@ void RhiViewport::setCurrentPlateIndex(int value)
   if (m_currentPlateIndex == value)
     return;
   m_currentPlateIndex = value;
+  fitPreviewCameraToData();
   ++m_sceneGeneration;
   ++m_modelGeneration;
   update();
+}
+
+void RhiViewport::setCurrentPlatePrintIndex(int value)
+{
+  if (m_currentPlatePrintIndex == value)
+    return;
+  m_currentPlatePrintIndex = value;
+  refreshPreviewSnapshot();
 }
 
 void RhiViewport::setPlateCount(int value)
 {
   if (m_plateCount == value)
     return;
-  // MP5 (dev plan 多盘 2026-10-20): a count INCREASE means a plate was
-  // added -- upstream latches REQUIRES_ZOOM_TO_ALL_PLATE (Plater.cpp:12812)
-  // and the render loop consumes it. Here a zero-shot timer plays the
-  // render-loop role so the fit runs after the whole property batch (bed
-  // size included) settles. Decreases (delete/load-shrink) never re-fit.
   const bool addedPlate = value > m_plateCount;
+  const auto previousCenter = plateCenter(m_currentPlateIndex);
   m_plateCount = value;
   ++m_sceneGeneration;
   ++m_modelGeneration;
-  // MP-CLIP: the camera scene box (near/far + target clamp + zoom bounds)
-  // must span the whole plate grid before any re-fit runs, otherwise newly
-  // added plates stay outside the frustum and panning toward them snaps back.
-  updateSceneExtent();
-  update();
-  // PLATEICONS-GL: the icon batch re-anchors with the bed layout/count.
+  updateSceneExtent(addedPlate);
+  // Removing a plate can change the number of columns without changing the
+  // selected slot. An empty preview follows that slot to its new position.
+  if (!addedPlate && m_previewFitHint.isNull() && plateCenter(m_currentPlateIndex) != previousCenter) {
+    m_previewFitPlateIndex = -1;
+    fitPreviewCameraToData();
+  }
   rebuildPlateIcons();
-  if (addedPlate)
-    scheduleZoomToAllPlates();
-}
-void RhiViewport::scheduleZoomToAllPlates()
-{
-  if (m_zoomToAllPlatesPending)
-    return;
-  m_zoomToAllPlatesPending = true;
-  QTimer::singleShot(0, this, [this]() {
-    if (!m_zoomToAllPlatesPending)
-      return;
-    m_zoomToAllPlatesPending = false;
-    fitCameraToPlateGrid();
-  });
+  update();
 }
 
 void RhiViewport::setActivePlateObjectIndices(const QVariantList &value)
@@ -1329,33 +1443,55 @@ void RhiViewport::requestFitView(float cx, float cy, float cz, float r)
   emit navigatorLabelsChanged();
 }
 
-// MP5 (dev plan 多盘 2026-10-20): shared grid fit -- the bed rect inflated
-// by the plate-grid strides (gap 1/5, stride = size * 1.2, PartPlate.hpp:38
-// compute_colum_count) plus the ~4.5% icon-column overhang. A single-plate
-// scene degenerates to the plain bed rect the preset always used.
+QVector3D RhiViewport::plateCenter(int plateIndex) const
+{
+  const int count = qMax(1, m_plateCount);
+  float dx, dz;
+  PrepareSceneData::plateGridOffset(qBound(0, plateIndex, count - 1), count,
+                                   m_bedWidth, m_bedDepth, dx, dz);
+  // Both shapes use the bounding rectangle origin. A circle's diameter
+  // determines its radius, while the rectangle determines its grid spacing.
+  return QVector3D(m_bedOriginX + m_bedWidth * 0.5f + dx, 0.f,
+                   -(m_bedOriginY + m_bedDepth * 0.5f) + dz);
+}
+
+QRectF RhiViewport::plateGridBounds() const
+{
+  const int count = qMax(1, m_plateCount);
+  const int columns = PrepareSceneData::computePlateColumns(count);
+  const float width = qMax(1.f, m_bedShapeType == 1 ? m_bedDiameter : m_bedWidth);
+  const float depth = qMax(1.f, m_bedShapeType == 1 ? m_bedDiameter : m_bedDepth);
+  const auto first = plateCenter(0);
+  return QRectF(QPointF(first.x() - width * 0.5f, first.z() - depth * 0.5f),
+                QPointF(plateCenter(columns - 1).x() + width * 0.5f,
+                        plateCenter(count - 1).z() + depth * 0.5f));
+}
+
+void RhiViewport::fitPlateGrid(CameraController &camera, const QRectF &grid) const
+{
+  const bool singleCircle = m_bedShapeType == 1 && m_plateCount <= 1;
+  // Keep room for the icon column on the right of the grid.
+  const float width = float(grid.width()) * (singleCircle ? 1.f : 1.045f);
+  const float radius = singleCircle ? width * 0.5f
+                                    : std::hypot(width, float(grid.height())) * 0.5f;
+  camera.fitView(float(grid.left()) + width * 0.5f, 0.f, float(grid.center().y()), radius);
+}
+
 void RhiViewport::fitCameraToPlateGrid()
 {
-  const int plateCount = qMax(1, m_plateCount);
-  const int columns = OWzx::compute_colum_count(plateCount);
-  const int rows = (plateCount + columns - 1) / columns;
-  const float bedW = qMax(1.0f, m_bedShapeType == 1 ? m_bedDiameter : m_bedWidth);
-  const float bedD = qMax(1.0f, m_bedShapeType == 1 ? m_bedDiameter : m_bedDepth);
-  const float w = (bedW + float(columns - 1) * bedW * 1.2f) * 1.045f;
-  const float d = bedD + float(rows - 1) * bedD * 1.2f;
-  if (m_bedShapeType == 1 && plateCount <= 1)
-  {
-    m_camera.fitView(m_bedOriginX, 0.f, -m_bedOriginY, bedW * 0.5f);
-    m_cameraDirty = true;
-    update();
-    emit navigatorLabelsChanged();
-    return;
-  }
-  m_camera.fitView(m_bedOriginX + w * 0.5f, 0.f,
-                   -(m_bedOriginY + d * 0.5f),
-                   0.5f * std::sqrt(w * w + d * d));
+  fitPlateGrid(m_camera, plateGridBounds());
   m_cameraDirty = true;
   update();
   emit navigatorLabelsChanged();
+}
+
+void RhiViewport::fitPlate(int plateIndex)
+{
+  const auto center = plateCenter(plateIndex);
+  const float radius = m_bedShapeType == 1 ? m_bedDiameter * 0.5f
+      : std::hypot(m_bedWidth, m_bedDepth) * 0.5f;
+  m_camera.fitView(center.x(), center.y(), center.z(), radius);
+  m_cameraDirty = true;
 }
 
 void RhiViewport::requestFitAllPlates()
@@ -1372,17 +1508,8 @@ void RhiViewport::requestZoomToPlate(int plateIndex)
   const int count = qMax(1, m_plateCount);
   if (plateIndex < 0 || plateIndex >= count)
     return;
-  float offX = 0.0f;
-  float offY = 0.0f;
-  PrepareSceneData::plateGridOffset(plateIndex, count, m_bedWidth, m_bedDepth,
-                                    offX, offY);
-  const float w = qMax(1.0f, m_bedWidth);
-  const float d = qMax(1.0f, m_bedDepth);
   m_camera.viewPlate();
-  m_camera.fitView(m_bedOriginX + w * 0.5f + offX, 0.f,
-                   -(m_bedOriginY + d * 0.5f) + offY,
-                   0.5f * std::sqrt(w * w + d * d));
-  m_cameraDirty = true;
+  fitPlate(plateIndex);
   ++m_fitRequestCount;
   update();
   emit navigatorLabelsChanged();
@@ -1395,16 +1522,15 @@ void RhiViewport::requestPreviewFit()
     return;
   }
 
-  if (!m_previewCameraFitted)
-    fitPreviewCameraToData();
-
-  if (m_previewCameraFitted) {
+  if (m_previewFitHint.w() > 0.f) {
     m_camera.fitView(m_previewFitHint.x(),
                      m_previewFitHint.y(),
                      m_previewFitHint.z(),
                      m_previewFitHint.w());
     m_cameraDirty = true;
     ++m_fitRequestCount;
+  } else {
+    fitPlate(m_currentPlateIndex);
   }
   update();
 }
@@ -1415,6 +1541,7 @@ void RhiViewport::requestZoom(float delta)
   // 'I'/'O' -> zoom delta +-1 through update_zoom, Camera.cpp:83), the same
   // math the plain wheel path uses (RhiViewport.cpp wheelEvent -> m_camera.zoom).
   m_camera.zoom(delta);
+  m_cameraDirty = true;
   update();
 }
 
@@ -1489,19 +1616,7 @@ void RhiViewport::selectView(const QString &direction)
   }
   else if (dir == QLatin1String("plate"))
   {
-    // ViewPlate keeps the camera distance and re-aims at the current plate
-    // (upstream select_plate_view keeps m_distance through look_at). The
-    // grid-offset math is the same one requestZoomToPlate / BedGridPass use.
-    const int count = qMax(1, m_plateCount);
-    const int index = qBound(0, m_currentPlateIndex, count - 1);
-    float offX = 0.0f;
-    float offY = 0.0f;
-    PrepareSceneData::plateGridOffset(index, count, m_bedWidth, m_bedDepth,
-                                      offX, offY);
-    const float w = qMax(1.0f, m_bedWidth);
-    const float d = qMax(1.0f, m_bedDepth);
-    m_camera.viewPlateOver(QVector3D(m_bedOriginX + w * 0.5f + offX, 0.0f,
-                                     -(m_bedOriginY + d * 0.5f) + offY));
+    m_camera.viewPlateOver(plateCenter(m_currentPlateIndex));
   }
   m_viewPreset = 3; // isometric family; legacy int preset stays for GLToolbars
   m_cameraDirty = true;

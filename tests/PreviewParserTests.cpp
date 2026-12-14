@@ -55,6 +55,10 @@ class PreviewParserTests final : public QObject
   Q_OBJECT
 
 private slots:
+  void externalPrimeLinesKeepGeometryWithoutAddingALayer();
+  void unmarkedExtrusionsStillInferLayersFromZ();
+  void plateFileRebuildOffsetsSegmentsAndMarkersOnlyOnce();
+  void sharedGcodePathKeepsPlatePackagesAndSourceIndicesSeparate();
   void test_fixture_has_expected_role_coverage();
   void test_role_string_mapping_covers_upstream_enum();
   void test_view_modes_match_upstream_sixteen();
@@ -69,6 +73,10 @@ private slots:
   // Phase 238 (PREV-05): filament split, stealth time, filament price.
   void test_prev05_filament_split_model_support_flushed_tower();
   void test_prev05_stealth_time_comment_and_estimate_flag();
+  void reopenedGcodeUsesFooterTotalsForBothTimeModes();
+  void externalTimeFallbackIncludesDwellAndDoesNotLeakBetweenFiles();
+  void externalElapsedAnchorsPreserveIntervalsAndTrailingMoves();
+  void invalidExternalTimesAndPartialLayersKeepMotionFallback();
   void test_prev05_filament_price_from_config_block();
   // Phase 238 (PREV-06): configured extruder colors + legend visibility.
   void test_prev06_configured_extruder_colors_override_fixed_cycle();
@@ -638,6 +646,131 @@ void PreviewParserTests::test_prev05_filament_split_model_support_flushed_tower(
     QVERIFY2(row.value(QStringLiteral("weightText")).toString().contains(QStringLiteral("g")),
              "each split row must format a weight");
   }
+}
+
+void PreviewParserTests::reopenedGcodeUsesFooterTotalsForBothTimeModes()
+{
+  // Same ordering as exported Orca G-code: header, moves, config, totals,
+  // then first-layer estimates. The explicit totals already include pauses.
+  const QString body = QStringLiteral(
+      "; HEADER_BLOCK_START\n; total layer number: 2\n; HEADER_BLOCK_END\n"
+      "M83\n;LAYER_CHANGE\n;TYPE:Outer wall\nG1 X10 Z0.2 F600\nG1 X30 E1\n"
+      "G4 S10\n;LAYER_CHANGE\nG1 X40 Z0.4 E1\nG1 X60 E1\n"
+      "; CONFIG_BLOCK_START\n; layer_height = 0.2\n; CONFIG_BLOCK_END\n"
+      "; total layers count = 2\n");
+  const auto exported = writeTempGcode(body + QStringLiteral(
+      "; estimated printing time (normal mode) = 51m 42s\n"
+      "; estimated printing time (silent mode) = 1h 7m 19s\n"
+      "; estimated first layer printing time (normal mode) = 1m 3s\n"));
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel vm(&project, &slice);
+  const auto pkg = vm.prepareExternalGcode(exported.path);
+  QVERIFY(pkg);
+  QCOMPARE(pkg->normalTimeSecs, 3102.f);
+  QCOMPARE(pkg->stealthTimeSecs, 4039.f);
+  QCOMPARE(pkg->dwellSeconds, 10.f);
+  // The first move is travel, all subsequent motion is outer-wall extrusion.
+  QVERIFY(!pkg->moveAccumulatedTime.empty());
+  QVERIFY(!pkg->moveAccumulatedTimeStealth.empty());
+  QVERIFY(qAbs(pkg->roleTimeByIndex.value(2) + pkg->moveAccumulatedTime.front() + 10. - 3102.) < .001);
+  QVERIFY(qAbs(pkg->roleTimeByIndexStealth.value(2) + pkg->moveAccumulatedTimeStealth.front() + 10. - 4039.) < .001);
+  QVERIFY(vm.applyPreparedExternalGcode(pkg, exported.path));
+  QCOMPARE(vm.layerCount(), 2);
+  QCOMPARE(vm.totalTime(), QStringLiteral("51m42s"));
+  QCOMPARE(vm.currentTime(), vm.totalTime());
+  QCOMPARE(vm.timeAtMove(vm.moveCount()), vm.totalTime());
+  QCOMPARE(vm.layerTimeCumulative(vm.layerCount() - 1), 3102.f);
+  vm.setStealthMode(true);
+  QCOMPARE(vm.totalTime(), QStringLiteral("1h07m"));
+  QCOMPARE(vm.currentTime(), vm.totalTime());
+  QCOMPARE(vm.layerTimeCumulative(vm.layerCount() - 1), 4039.f);
+  QVERIFY(!vm.stealthTimeEstimated());
+
+  // GCodeProcessor.cpp:1410 uses a different line for BBL machines.
+  const auto bbl = writeTempGcode(body + QStringLiteral(
+      "; model printing time: 42m 5s; total estimated time: 51m 42s\n"));
+  QVERIFY(vm.loadGCodeForPreview(bbl.path));
+  QCOMPARE(vm.estimatedTime(), QStringLiteral("51m42s"));
+  QVERIFY(vm.stealthTimeEstimated());
+  QCOMPARE(vm.totalTime(), QStringLiteral("1h12m"));
+  QCOMPARE(vm.currentTime(), vm.totalTime());
+  vm.setStealthMode(false);
+  QCOMPARE(vm.totalTime(), QStringLiteral("51m42s"));
+
+  const auto longJob = writeTempGcode(QStringLiteral(
+      "; estimated printing time (normal mode) = 1d 2h 3m 4s\n") + body);
+  const auto longPackage = vm.prepareExternalGcode(longJob.path);
+  QVERIFY(longPackage);
+  QCOMPARE(longPackage->normalTimeSecs, 93784.f);
+}
+
+void PreviewParserTests::externalTimeFallbackIncludesDwellAndDoesNotLeakBetweenFiles()
+{
+  const QString path = QStringLiteral(
+      "M83\n;LAYER_CHANGE\n;TYPE:Outer wall\nG1 X10 Z0.2 F600\nG1 X20 E1\n");
+  const auto previous = writeTempGcode(path + QStringLiteral(
+      "; estimated printing time (normal mode) = 00:05:01\n"));
+  const auto plain = writeTempGcode(path);
+  const auto paused = writeTempGcode(QStringLiteral("G4 P1500\n") + path +
+      QStringLiteral("G4 S30\n; estimated printing time (normal mode) = 55m 7s invalid\n"));
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel vm(&project, &slice);
+  QVERIFY(vm.loadGCodeForPreview(previous.path));
+  QCOMPARE(vm.totalTime(), QStringLiteral("5m01s"));
+  const auto moving = vm.prepareExternalGcode(plain.path);
+  QVERIFY(moving && !moving->moveAccumulatedTime.empty());
+  const float motion = moving->moveAccumulatedTime.back();
+  QVERIFY(motion > 1.f && motion < 3.f);
+  QVERIFY(vm.applyPreparedExternalGcode(moving, plain.path));
+  QCOMPARE(vm.totalTime(), vm.currentTime());
+  QCOMPARE(vm.totalTime(), QStringLiteral("%1s").arg(motion, 0, 'f', 1));
+  const auto waiting = vm.prepareExternalGcode(paused.path);
+  QVERIFY(waiting);
+  QCOMPARE(waiting->moveAccumulatedTime.back(), motion + 31.5f);
+  QCOMPARE(waiting->moveCount, moving->moveCount);
+  QVERIFY(vm.loadGCodeForPreview(paused.path));
+  QCOMPARE(vm.totalTime(), QStringLiteral("%1s").arg(motion + 31.5f, 0, 'f', 1));
+  QCOMPARE(vm.currentTime(), vm.totalTime());
+}
+
+void PreviewParserTests::externalElapsedAnchorsPreserveIntervalsAndTrailingMoves()
+{
+  const auto file = writeTempGcode(QStringLiteral(
+      "M83\n;LAYER_CHANGE\n;TYPE:Outer wall\nG1 X10 Z0.2 E1 F600\nG1 X20 E1\n"
+      ";TIME_ELAPSED:10\n;LAYER_CHANGE\n;TYPE:Support\nG1 X30 Z0.4 E1\nG1 X40 E1\n"
+      "G4 S3\n;TIME_ELAPSED:40\n;LAYER_CHANGE\n;TYPE:Custom support tail\nG1 X50 Z0.6 E1\n"));
+  const auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(file.path);
+  QVERIFY(pkg);
+  QCOMPARE(pkg->layerCount, 3);
+  QCOMPARE(pkg->moveAccumulatedTime.size(), size_t(5));
+  QCOMPARE(pkg->moveAccumulatedTime.at(1), 10.f);
+  QCOMPARE(pkg->moveAccumulatedTime.at(3), 40.f);
+  QCOMPARE(pkg->layerTimes.at(0), 10.f);
+  QCOMPARE(pkg->layerTimes.at(1), 30.f);
+  QCOMPARE(pkg->roleTimeByIndex.value(2), 10.);
+  QCOMPARE(pkg->roleTimeByIndex.value(11), 27.); // G4 belongs to the layer only.
+  QVERIFY(qAbs(pkg->roleTimeAccum.value(QStringLiteral("Custom support tail")) - 1.) < .01);
+  QVERIFY(qAbs(pkg->normalTimeSecs - 41.f) < .01f);
+  QCOMPARE(pkg->moveAccumulatedTime.back(), pkg->normalTimeSecs);
+}
+
+void PreviewParserTests::invalidExternalTimesAndPartialLayersKeepMotionFallback()
+{
+  const auto file = writeTempGcode(QStringLiteral(
+      "; estimated printing time (normal mode) = 9999999999999999d 2h 3m 4s\n"
+      "M83\n;LAYER_CHANGE\n;TYPE:Outer wall\nG1 X10 Z0.2 E1 F600\nG1 X20 E1\n"
+      ";LAYER_CHANGE\nG1 Z0.4\nG4 S9999999999999999\n;TIME_ELAPSED:9999999999999999\n"
+      "; estimated printing time (silent mode) = 9999999999999999s\n;LAYER_CHANGE"));
+  const auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(file.path);
+  QVERIFY(pkg);
+  QCOMPARE(pkg->layerCount, 1);
+  QCOMPARE(pkg->layerTimes.size(), 1);
+  QCOMPARE(pkg->dwellSeconds, 0.f);
+  QCOMPARE(pkg->stealthTimeSecs, 0.f);
+  QVERIFY(pkg->normalTimeSecs > 1.f && pkg->normalTimeSecs < 3.f);
+  QCOMPARE(pkg->normalTimeSecs, pkg->layerTimes.first());
 }
 
 // PREV-05: the stealth total switches to the parsed
@@ -1430,6 +1563,135 @@ void PreviewParserTests::test_p1_direct_handoff_releases_and_defers_source_windo
 #endif
 }
 
+void PreviewParserTests::externalPrimeLinesKeepGeometryWithoutAddingALayer()
+{
+  // The installed slicer's startup lines at 0.28 precede a 0.20 first
+  // layer. The second model layer deliberately returns to the prime Z.
+  const QByteArray gcode =
+      "M82\n;TYPE:Custom\nG1 X10 Y20 Z0.28 F5000\n"
+      "G1 X10 Y145 E15 F1500\nG1 X10.4 Y145 F5000\nG1 X10.4 Y20 E30 F1500\n"
+      "G92 E0\n;LAYER_CHANGE\r\n;Z:0.2\n;HEIGHT:0.2\n;BEFORE_LAYER_CHANGE\n"
+      "G1 Z0.6\nG1 Z0.2\n;TYPE:Skirt\nG1 X100 Y30 E1\n"
+      ";LAYER_CHANGE\n;Z:0.28\n;HEIGHT:0.08\nG1 Z0.28\n;TYPE:Inner wall\nG1 X110 Y30 E2\n";
+  QTemporaryFile file;
+  QVERIFY(file.open());
+  QCOMPARE(file.write(gcode), gcode.size());
+  file.close();
+  const auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(file.fileName());
+  QVERIFY(pkg);
+  QCOMPARE(pkg->layerCount, 2);
+  QCOMPARE(pkg->layerZs, QVector<float>({.2f, .28f}));
+  QCOMPARE(pkg->layerTimes.size(), 2);
+  QVERIFY(pkg->layerTimes.first() > 0.f);
+  QCOMPARE(pkg->moveCount, 9);
+  QCOMPARE(pkg->extrudeMoveCount, 4);
+  QCOMPARE(pkg->extruderUsedLength.value(0), 32.);
+  QCOMPARE(pkg->layerFirstMove.first(), 0);
+  QCOMPARE(pkg->layerLastMove.last(), pkg->moveCount - 1);
+  const auto &prime = pkg->segments.at(1);
+  QCOMPARE(prime.kind, OWzx::PreviewKindExtrude);
+  QCOMPARE(prime.layer, 0);
+  QCOMPARE(prime.z2, .28f);
+  QCOMPARE(prime.y2, 145.f);
+  QCOMPARE(prime.gcodeLine, 4);
+  QCOMPARE(pkg->segments.at(3).layer, 0);
+  QCOMPARE(pkg->segments.at(6).layer, 0);
+  QCOMPARE(pkg->segments.back().layer, 1);
+}
+
+void PreviewParserTests::unmarkedExtrusionsStillInferLayersFromZ()
+{
+  // A reference in a comment or a longer tag is not a layer boundary.
+  const QByteArray gcode =
+      "M83\n;TYPE:Custom\nG1 X1 Z0.3 E1 F1800\n"
+      "; example: ;LAYER_CHANGE\n;LAYER_CHANGE_EXTRA\nG1 X2 Z0.5 E1\nG1 X3 Z0.7 E1\n";
+  QTemporaryFile file;
+  QVERIFY(file.open());
+  QCOMPARE(file.write(gcode), gcode.size());
+  file.close();
+  const auto pkg = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(file.fileName());
+  QVERIFY(pkg);
+  QCOMPARE(pkg->layerCount, 3);
+  QCOMPARE(pkg->layerZs, QVector<float>({.3f, .5f, .7f}));
+  QCOMPARE(pkg->extrudeMoveCount, 3);
+  QCOMPARE(pkg->segments.front().layer, 0);
+  QCOMPARE(pkg->segments.back().layer, 2);
+}
+
+void PreviewParserTests::plateFileRebuildOffsetsSegmentsAndMarkersOnlyOnce()
+{
+  QTemporaryFile file;
+  QVERIFY(file.open());
+  const QByteArray sample = "M82\n;TYPE:Outer wall\nG1 X10 Y20 Z0.2 F1200\n"
+                            "G1 X30 Y40 E1.0\nT1\nG10\nG11\nG1 X50 Y60 E1.5\n";
+  QCOMPARE(file.write(sample), sample.size());
+  file.close();
+  const auto local = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(file.fileName());
+  const auto world = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(
+      file.fileName(), OWzx::PreviewGeometryBuilder::defaultPrepackOptions(),
+      QPointF(528., -264.));
+  QVERIFY(local && world && local->hasSceneBounds && world->hasSceneBounds);
+  QCOMPARE(local->plateResultKey, -1);
+  QCOMPARE(local->sceneMinX, 10.f);
+  QCOMPARE(local->sceneMaxZ, -20.f);
+  QCOMPARE(world->sceneMinX, 538.f);
+  QCOMPARE(world->sceneMaxX, 578.f);
+  QCOMPARE(world->sceneMinZ, 204.f);
+  QCOMPARE(world->sceneMaxZ, 244.f);
+  QVERIFY(world->kindCounts[OWzx::PreviewKindToolChange] > 0);
+  QVERIFY(world->kindCounts[OWzx::PreviewKindRetract] > 0);
+  QCOMPARE(world->segments.size(), local->segments.size());
+  for (size_t i = 0; i < local->segments.size(); ++i) {
+    const auto &from = local->segments[i];
+    const auto &to = world->segments[i];
+    QCOMPARE(to.x1, from.x1 + 528.f);
+    QCOMPARE(to.y1, from.y1 - 264.f);
+    QCOMPARE(to.x2, from.x2 + 528.f);
+    QCOMPARE(to.y2, from.y2 - 264.f);
+    QCOMPARE(to.z1, from.z1);
+    QCOMPARE(to.z2, from.z2);
+    QCOMPARE(to.gcodeLine, from.gcodeLine);
+    QCOMPARE(world->moveAccumulatedTime[i], local->moveAccumulatedTime[i]);
+  }
+}
+
+void PreviewParserTests::sharedGcodePathKeepsPlatePackagesAndSourceIndicesSeparate()
+{
+  QTemporaryFile file;
+  QVERIFY(file.open());
+  file.close();
+  const auto path = file.fileName();
+  OWzx::PlatePreviewCache cache;
+  const auto insertPackage = [&](int key) {
+    auto pkg = std::make_shared<OWzx::PreviewRenderPackage>();
+    pkg->sourceGcodePath = path;
+    pkg->plateResultKey = key;
+    cache.insert(path, key, pkg);
+    return pkg;
+  };
+  const auto first = insertPackage(12);
+  const auto second = insertPackage(37);
+  QCOMPARE(cache.entryCount(), 2);
+  QCOMPARE(cache.find(path, 12).package.get(), first.get());
+  QCOMPARE(cache.find(path, 37).package.get(), second.get());
+  QVERIFY(!cache.find(path, 99).package);
+  const auto firstIndex = std::make_shared<OWzx::PreviewSourceIndex>();
+  cache.attachSourceIndex(first, firstIndex);
+  QCOMPARE(cache.find(path, 12).sourceIndex.get(), firstIndex.get());
+  QVERIFY(!cache.find(path, 37).sourceIndex);
+  const auto replaced = insertPackage(12);
+  cache.attachSourceIndex(first, firstIndex);
+  QCOMPARE(cache.find(path, 12).package.get(), replaced.get());
+  QVERIFY(!cache.find(path, 12).sourceIndex);
+  cache.removeByPlateKey(12);
+  QCOMPARE(cache.entryCount(), 1);
+  QCOMPARE(cache.find(path, 37).package.get(), second.get());
+  insertPackage(12);
+  cache.removeByPath(path);
+  QCOMPARE(cache.entryCount(), 0);
+  QVERIFY(!cache.find(path, 37).package);
+}
+
 void PreviewParserTests::test_plate_preview_cache_lru_eviction_and_file_invalidation()
 {
   QTemporaryDir tempDir;
@@ -1491,7 +1753,9 @@ void PreviewParserTests::test_multi_plate_switch_hits_preview_cache_without_text
 
   ProjectService project;
   SliceService slice(&project);
+  OWzx::SceneRenderStore store;
   PreviewViewModel preview(&project, &slice);
+  preview.setSceneRenderStore(&store);
 
   const QString plate0Path = slicePrusaFixture(project, slice);
   if (plate0Path.isEmpty())
@@ -1540,9 +1804,47 @@ void PreviewParserTests::test_multi_plate_switch_hits_preview_cache_without_text
   QVERIFY2(slice.previewCacheHitCount() > hitsAfterPlate0,
            "switching back to plate 1 must hit PlatePreviewCache");
 
+  // Evict the inactive package while preserving the actual slice file.
+  // Re-entering the plate must rebuild geometry at that plate's origin.
+  QVERIFY(project.setCurrentPlateIndex(0));
+  QVERIFY(slice.activatePlateResult(0));
+  slice.setPreviewCacheMaxEntries(1);
+  QVERIFY(!slice.hasCachedPreviewPackage(plate1Path));
+  slice.setPreviewCacheMaxEntries(OWzx::PlatePreviewCache::kDefaultMaxEntries);
+  QVERIFY(project.setCurrentPlateIndex(1));
+  QVERIFY(slice.activatePlateResult(1));
+  QCOMPARE(preview.gcodeTextParseCount(), 1);
+  const auto restored = store.previewSnapshot();
+  QVERIFY(restored && restored->package);
+  QCOMPARE(restored->package->plateResultKey, project.platePrintIndex(1));
+  QVERIFY(restored->package->sceneMaxX > float(project.plateOrigin(1).x()));
+
   // Removing plate 0's result must drop its cache entry cleanly.
   slice.removePlateResult(0);
   QCOMPARE(slice.previewCacheEntryCount(), 1);
+
+  // Reuse the identical local file on a different plate. The two
+  // world-space payloads must stay distinct and individually reusable.
+  QVERIFY(project.setCurrentPlateIndex(0));
+  QVERIFY(slice.loadGCodeFromPrevious(plate1Path));
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 60000);
+  QVERIFY(failedSpy.isEmpty());
+  QTRY_VERIFY_WITH_TIMEOUT(preview.gcodeLineCount() > 0, 30000);
+  const auto reused = store.previewSnapshot();
+  QVERIFY(reused && reused->package);
+  QCOMPARE(reused->package->plateResultKey, project.platePrintIndex(0));
+  QCOMPARE(slice.previewCacheEntryCount(), 2);
+  QVERIFY(project.setCurrentPlateIndex(1));
+  QVERIFY(slice.activatePlateResult(1));
+  const auto back = store.previewSnapshot();
+  QVERIFY(back && back->package);
+  QCOMPARE(back->package.get(), restored->package.get());
+  QVERIFY(project.setCurrentPlateIndex(0));
+  QVERIFY(slice.activatePlateResult(0));
+  const auto backAgain = store.previewSnapshot();
+  QVERIFY(backAgain && backAgain->package);
+  QCOMPARE(backAgain->package.get(), reused->package.get());
+  QCOMPARE(preview.gcodeTextParseCount(), 1);
 
   if (QFileInfo::exists(plate0Path))
     QFile::remove(plate0Path);

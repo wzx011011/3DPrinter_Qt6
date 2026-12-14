@@ -51,6 +51,7 @@ namespace OWzx {
 struct ArrangeJob;
 struct ArrangeOutcome;
 struct MultiNozzleProfile;
+struct FilamentSlotEdit;
 class MeasureEngine;
 class SceneRaycaster;  // Phase 115 (MEASURE-04): two-stage pick stage-2.
 class PaintEngine;     // Phase 120 (PAINT-01): per-volume TriangleSelector owner.
@@ -102,6 +103,7 @@ class EditorViewModel final : public QObject
   // for exactly this -- before S1 the handler connected to a signal that did
   // not exist and never fired.
   Q_PROPERTY(int currentPlateIndex READ currentPlateIndex NOTIFY currentPlateIndexChanged)
+  Q_PROPERTY(int currentPlatePrintIndex READ currentPlatePrintIndex NOTIFY plateChanged)
   Q_PROPERTY(QVariantList activePlateObjectIndices READ activePlateObjectIndices NOTIFY plateChanged)
   /// PLATEICONS-GL probe states, property-ized (S1): one {locked, custom,
   /// name} map per plate, composed live from the service on read. Replaces
@@ -388,6 +390,7 @@ public:
   int plateCount() const;
   int maxPlateCount() const;
   int currentPlateIndex() const;
+  int currentPlatePrintIndex() const;
   QVariantList activePlateObjectIndices() const;
   // S1 plate cluster property getters (see the Q_PROPERTY block).
   QVariantList plateIconStates() const;
@@ -1529,6 +1532,7 @@ public:
   /// AppSettingsService for the preferences above; optional so plain
   /// test/service builds fall back to the built-in defaults.
   void setAppSettingsService(AppSettingsService *settings);
+  Q_INVOKABLE bool addFilamentSlot();
   /// 删除指定耗材槽位（对齐上游 filament slot management）
   Q_INVOKABLE bool deleteFilamentSlot(int index);
   /// v2.5.3 B4 (混色): create (slot == -1) / edit (slot >= 0) a virtual
@@ -2071,8 +2075,6 @@ public:
   /// 内（仅改归属会把对象留在源盘区域，落入 outside 检查导致盘不可切片）。
   /// 不入 undo 栈（与选择版一致）；AI move_objects_to_plate 工具走此入口。
   Q_INVOKABLE bool moveObjectsToPlate(const QList<int> &sourceIndices, int targetPlateIndex);
-  /// 平板缩略图颜色（Mock 模式：基于平板对象数生成独特颜色，对齐上游 PartPlate thumbnail）
-  Q_INVOKABLE QString plateThumbnailColor(int plateIndex) const;
   // Phase 98 (THUMBVERIFY-01): persisted-thumbnail accessor for QML. Empty
   // when no thumbnail is cached (plate-card renders nothing, not a mock).
   Q_INVOKABLE QString plateThumbnailBase64(int plateIndex) const;
@@ -3142,11 +3144,14 @@ private:
   /// re-evaluate off the pre-existing paintDataChanged carrier.
   void emitPaintClusterChanged();
   bool removeFilamentSlot(int from, int to);
+  bool changeFilamentSlot(OWzx::FilamentSlotEdit edit, const QString &label,
+                          const std::function<bool()> &applyConfig);
   void invalidateSliceResultsForCurrentPlate();
   void invalidateSliceResultsForPlate(int plateIndex);
+  void markPublishedSlicesStale();
+  void handOffCurrentSlice();
 public:
-  /// Batch slice invalidation for arrange undo/redo (ArrangeUndoCommand
-  /// queued-invokes this for the affected plates only).
+  /// Revoke the affected plates before queued slice completions can run.
   Q_INVOKABLE void invalidateSliceResultsForPlates(const QList<int> &plateIndices);
   /// rebuildAndNotify without its blanket current-plate slice invalidation:
   /// arrange undo/redo invalidates exactly the affected plates itself.
@@ -3239,7 +3244,6 @@ private:
   /// (printable_height). Returns 0 when unknown — the height warning is
   /// suppressed instead of inventing a bed height.
   float printableHeightMm() const;
-  void continueSliceAllQueue();
   // ── U13: GUI-freeze removal ──────────────────────────────────────────────
   /// Dispatches the next pending zip-archive entry (or finishes the
   /// sequence). Re-entered from the loadFinished continuation connection
@@ -3360,13 +3364,6 @@ private:
   bool m_showAllObjects = false;
   bool m_showLabels = false;
   int m_objectOrganizeMode = 0;
-  // U14: the slice-duration label is NOT cached here anymore --
-  // sliceEstimatedTime() reads SliceService's active per-plate record
-  // (estimatedTimeLabel_, re-activated on every plate switch), so the label
-  // always belongs to the plate hasSliceResult() gates on. The former
-  // m_sliceEstimatedTime kept the last-sliced plate's value and went
-  // cross-plate stale.
-  int m_sliceResultPlateIndex = -1;
   QVector4D m_fitHint; ///< (cx, cy, cz, radius) in GL coords; zero = invalid
   // Q8(1): memoized selected-set bbox behind measureDimensions(). Mutable
   // because the getter lazily rebuilds it; m_measureDimensionsDirty is set by
@@ -3452,16 +3449,12 @@ private:
   int m_contextPlateIndex = -1;
   QHash<QString, QVariant> m_contextProcessSettingsClipboard;
   bool m_contextProcessSettingsAreVolumeScoped = false;
-  QList<int> m_sliceAllQueue; ///< plate indices queued for Slice All
   bool m_slicingAll = false;
-  bool m_parallelSliceAllActive = false;
-  QSet<int> m_slicedPlateIndices; ///< tracks which plates have valid slice results
   /// MP9-followup: plates whose last slice FAILED — the rail's persistent
   /// SLICE_FAILED badge (upstream keeps the failure flag until the plate is
   /// re-sliced successfully). Cleared on success and on full invalidation.
   QSet<int> m_failedPlateIndices;
-  /// MP9-followup: the plate the running slice belongs to (the slice-all
-  /// queue advances it per plate; single slices pin the current plate).
+  /// Single-plate failures use this index. Batch failures report their own plate.
   int m_activeSlicePlateIndex = -1;
   QSet<int> m_stalePlateIndices; ///< tracks plates whose previous slice result no longer matches current inputs
   /// Phase 239 (ENGN-01): set by switchToPreview() when the current plate's

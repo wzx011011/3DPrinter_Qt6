@@ -15,16 +15,16 @@ Rectangle {
     readonly property bool isBusy: aiVm ? Boolean(aiVm.busy) : false
     readonly property bool isAvailable: aiVm ? Boolean(aiVm.available) : false
     readonly property bool isEnabled: aiVm ? Boolean(aiVm.enabled) : false
-    readonly property var aiSettings: Backend && Backend.settingsViewModel
-                                      ? Backend.settingsViewModel : null
-    readonly property bool aiEnabled: aiSettings ? Boolean(aiSettings.aiEnabled) : false
-    readonly property string aiApiKey: aiSettings ? String(aiSettings.aiApiKey || "") : ""
-    readonly property string aiBaseUrl: aiSettings ? String(aiSettings.aiBaseUrl || "") : ""
-    readonly property bool localEndpoint: root.aiBaseUrl.indexOf("://localhost") >= 0
-                                          || root.aiBaseUrl.indexOf("://127.0.0.1") >= 0
-                                          || root.aiBaseUrl.indexOf("://[::1]") >= 0
-    readonly property bool needsApiKey: root.aiEnabled && !root.localEndpoint
-                                        && root.aiApiKey.trim().length === 0
+    readonly property bool needsApiKey: !!(Backend && Backend.aiControlActive) && !root.isEnabled
+
+    function focusAssistant() {
+        if (root.needsApiKey)
+            preferencesButton.forceActiveFocus(Qt.OtherFocusReason)
+        else if (composerInput.enabled)
+            composerInput.forceActiveFocus(Qt.OtherFocusReason)
+        else
+            closeButton.forceActiveFocus(Qt.OtherFocusReason)
+    }
 
     signal closed()
     signal openAiPreferencesRequested()
@@ -60,10 +60,11 @@ Rectangle {
         // ── Header bar ───────────────────────────────────────────────────────
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: Theme.controlHeightLG + Theme.spacingSM
+            implicitHeight: Math.max(Theme.controlHeightLG, headerRow.implicitHeight) + Theme.spacingSM
             color: Theme.bgSurface
 
             RowLayout {
+                id: headerRow
                 anchors.fill: parent
                 anchors.leftMargin: Theme.spacingLG
                 anchors.rightMargin: Theme.spacingMD
@@ -78,22 +79,30 @@ Rectangle {
                            : (root.isAvailable ? Theme.statusSuccess : Theme.textDisabled)
                 }
 
-                Text {
-                    text: qsTr("AI 助手")
-                    color: Theme.textPrimary
-                    font.pixelSize: Theme.fontSizeLG
-                    font.bold: true
-                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: 0
 
-                Text {
-                    text: root.isBusy
-                          ? qsTr("处理中...")
-                          : (root.isAvailable ? qsTr("就绪") : qsTr("未配置"))
-                    color: Theme.textTertiary
-                    font.pixelSize: Theme.fontSizeSM
-                }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("AI 助手")
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeLG
+                        font.bold: true
+                        wrapMode: Text.Wrap
+                    }
 
-                Item { Layout.fillWidth: true }
+                    Text {
+                        Layout.fillWidth: true
+                        text: root.isBusy
+                              ? qsTr("处理中...")
+                              : (root.isAvailable ? qsTr("就绪") : qsTr("未配置"))
+                        color: Theme.textTertiary
+                        font.pixelSize: Theme.fontSizeSM
+                        wrapMode: Text.Wrap
+                    }
+                }
 
                 CxButton {
                     text: qsTr("清空")
@@ -104,6 +113,8 @@ Rectangle {
                 }
 
                 CxButton {
+                    id: closeButton
+                    objectName: "aiChatCloseButton"
                     text: qsTr("关闭")
                     cxStyle: CxButton.Style.Chip
                     compact: true
@@ -129,7 +140,7 @@ Rectangle {
             Flickable {
                 anchors.fill: parent
                 anchors.margins: Theme.spacingLG
-                visible: root.messageList.length === 0
+                visible: root.needsApiKey || root.messageList.length === 0
                 contentHeight: emptyColumn.implicitHeight
                 clip: true
 
@@ -192,6 +203,7 @@ Rectangle {
                             }
 
                             CxButton {
+                                id: preferencesButton
                                 objectName: "aiOpenPreferencesButton"
                                 Layout.alignment: Qt.AlignLeft
                                 text: qsTr("打开 AI 助手设置")
@@ -245,7 +257,7 @@ Rectangle {
                 anchors.rightMargin: Theme.spacingMD
                 anchors.topMargin: Theme.spacingMD
                 anchors.bottomMargin: Theme.spacingMD
-                visible: root.messageList.length > 0
+                visible: !root.needsApiKey && root.messageList.length > 0
                 clip: true
                 spacing: Theme.spacingMD
                 model: root.messageList

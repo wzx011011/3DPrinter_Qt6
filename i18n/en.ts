@@ -3866,6 +3866,48 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</transla
             <source>Variable layer height</source>
             <translation>Variable layer height</translation>
         </message>
+        <message>
+            <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="2009" />
+            <source>%1   首层 %2 °C，其他层 %3 °C，温差 %4 °C（上限 %5 °C）</source>
+            <translation>%1   First layer %2 °C, other layers %3 °C, difference %4 °C (limit %5 °C)</translation>
+        </message>
+        <message>
+            <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="2012" />
+            <source>喷嘴</source>
+            <translation>Nozzle</translation>
+        </message>
+        <message>
+            <source>请检查打印区域、原点和打印高度。</source>
+            <translation>Check the print area, origin and print height.</translation>
+        </message>
+        <message>
+            <source>传输前请先保存或放弃未保存的预设修改。</source>
+            <translation>Save or discard your preset changes before transferring.</translation>
+        </message>
+        <message>
+            <source>预设或选项已发生变化，请重新比较。</source>
+            <translation>The preset or its options have changed. Compare again.</translation>
+        </message>
+        <message>
+            <source>无法调整目标打印机的喷头数量。</source>
+            <translation>Could not change the number of extruders on the target printer.</translation>
+        </message>
+        <message>
+            <source>请检查配置向导中选择的预设。</source>
+            <translation>Check the presets selected in the configuration wizard.</translation>
+        </message>
+        <message>
+            <source>应用配置前请先保存或放弃未保存的预设修改。</source>
+            <translation>Save or discard pending preset changes before applying the configuration.</translation>
+        </message>
+        <message>
+            <source>请选择与打印机兼容的耗材模板。</source>
+            <translation>Select a filament template compatible with the printer.</translation>
+        </message>
+        <message>
+            <source>覆盖当前耗材预设前，请先保存或放弃未保存的修改。</source>
+            <translation>Save or discard your changes before overwriting the current filament preset.</translation>
+        </message>
     </context>
     <context>
         <name>ConfigWizardDialog</name>
@@ -4245,6 +4287,35 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</transla
         <message>
             <source>开始设置</source>
             <translation>Start Setup</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/ConfigWizardDialog.qml" line="590" />
+            <source>创建耗材</source>
+            <translation>Create filament</translation>
+        </message>
+        <message>
+            <source>无法读取热床轮廓。</source>
+            <translation>Could not read the bed outline.</translation>
+        </message>
+        <message>
+            <source>直径 (mm):</source>
+            <translation>Diameter (mm):</translation>
+        </message>
+        <message>
+            <source>原点 X (mm):</source>
+            <translation>X origin (mm):</translation>
+        </message>
+        <message>
+            <source>原点 Y (mm):</source>
+            <translation>Y origin (mm):</translation>
+        </message>
+        <message>
+            <source>打印高度 (mm):</source>
+            <translation>Print height (mm):</translation>
+        </message>
+        <message>
+            <source>加载热床轮廓…</source>
+            <translation>Load bed outline…</translation>
         </message>
     </context>
     <context>
@@ -4808,6 +4879,24 @@ To add presets for more printers, go to Printer Selection</translation>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/CreatePresetsDialog.qml" line="1701" />
             <source>图片文件 (*.png *.svg)</source>
             <translation>Image Files (*.png *.svg)</translation>
+        </message>
+        <message>
+            <source>以下耗材预设已存在，是否覆盖？
+%1</source>
+            <translation>Overwrite these existing filament presets?
+%1</translation>
+        </message>
+        <message>
+            <source>正在读取耗材目录…</source>
+            <translation>Loading filament catalog…</translation>
+        </message>
+        <message>
+            <source>无法读取耗材目录，点击重试</source>
+            <translation>Couldn’t load the filament catalog. Click to retry.</translation>
+        </message>
+        <message>
+            <source>按打印机选择耗材预设</source>
+            <translation>Select filament presets by printer</translation>
         </message>
     </context>
     <context>
@@ -6012,6 +6101,38 @@ To add presets for more printers, go to Printer Selection</translation>
             <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="752" />
             <source>模型修复完成：仍有 %1 条开放边未修复</source>
             <translation>Model repair finished: %1 open edges remain unrepaired</translation>
+        </message>
+        <message>
+            <source>Adaptive layer height</source>
+            <translation>Adaptive layer height</translation>
+        </message>
+        <message>
+            <source>Add filament</source>
+            <translation>Add filament</translation>
+        </message>
+        <message>
+            <source>Add mixed filament</source>
+            <translation>Add mixed filament</translation>
+        </message>
+        <message>
+            <source>Edit layer height</source>
+            <translation>Edit layer height</translation>
+        </message>
+        <message>
+            <source>Edit mixed filament</source>
+            <translation>Edit mixed filament</translation>
+        </message>
+        <message>
+            <source>Reset layer height</source>
+            <translation>Reset layer height</translation>
+        </message>
+        <message>
+            <source>Smooth layer height</source>
+            <translation>Smooth layer height</translation>
+        </message>
+        <message>
+            <source>This change would move painted faces beyond filament %1.</source>
+            <translation>This change would assign painted faces to filament numbers above %1.</translation>
         </message>
     </context>
     <context>
@@ -7922,6 +8043,21 @@ Deleting it will break those components and mark the mixed rows as invalid. Cont
             <source>纹理 PEI</source>
             <translation>Textured PEI</translation>
         </message>
+        <message>
+            <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="308" />
+            <source>选择或移除打印机（系统预设）</source>
+            <translation>Select or remove printers (system presets)</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="308" />
+            <source>创建打印机</source>
+            <translation>Create printer</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="648" />
+            <source>添加或移除耗材</source>
+            <translation>Add or remove filaments</translation>
+        </message>
     </context>
     <context>
         <name>Legend</name>
@@ -9683,6 +9819,14 @@ Instead of considering them as multiple objects, should the file be loaded as a 
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/TextureDisplacementService.cpp" line="1488" />
             <source>纹理库写入失败：%1</source>
             <translation>Texture library write failed: %1</translation>
+        </message>
+        <message>
+            <source>图像转换为彩色 PNG 失败</source>
+            <translation>Failed to convert the image to a color PNG</translation>
+        </message>
+        <message>
+            <source>添加彩色纹理置换层</source>
+            <translation>Add a color texture displacement layer</translation>
         </message>
     </context>
     <context>
@@ -11457,6 +11601,46 @@ This discards this preset's overrides and uses the global configuration.</transl
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1207" />
             <source>应用</source>
             <translation>Apply</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="19" />
+            <source>无</source>
+            <translation>None</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="19" />
+            <source>平移</source>
+            <translation>Pan</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="19" />
+            <source>旋转</source>
+            <translation>Rotate</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="762" />
+            <source>无需按鼠标键。按住 Alt 移动以旋转，按住 Shift 移动以平移。</source>
+            <translation>Move the pointer without pressing a mouse button. Hold Alt to rotate or Shift to pan.</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="769" />
+            <source>环绕速度倍率</source>
+            <translation>Orbit speed multiplier</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="788" />
+            <source>左键拖动</source>
+            <translation>Left mouse drag</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="800" />
+            <source>中键拖动</source>
+            <translation>Middle mouse drag</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="812" />
+            <source>右键拖动</source>
+            <translation>Right mouse drag</translation>
         </message>
     </context>
     <context>
@@ -19252,6 +19436,31 @@ Please note that saving will overwrite the current preset.</translation>
             <source>Save</source>
             <translation>Save</translation>
         </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="155" />
+            <source>温度安全检查</source>
+            <translation>Temperature safety check</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="180" />
+            <source>部分首层与其他层的温差超过安全上限。请返回修改，或确认后继续。</source>
+            <translation>Some temperature differences between the first layer and other layers exceed the safety limit. Go back to edit the values or continue if this is intentional.</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="196" />
+            <source>本次会话不再提醒此预设</source>
+            <translation>Skip this warning for this preset until the app closes</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="203" />
+            <source>返回</source>
+            <translation>Back</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="208" />
+            <source>继续</source>
+            <translation>Continue</translation>
+        </message>
     </context>
     <context>
         <name>SelectMachineDialog</name>
@@ -24011,6 +24220,139 @@ Please import a model from the top menu</translation>
             <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="64" />
             <source>放弃</source>
             <translation>Discard</translation>
+        </message>
+    </context>
+    <context>
+        <name>PrepareVariableLayerHeightPanel</name>
+        <message>
+            <source>Min %1 / Max %2 / 默认 %3 mm · 预计层数 %4</source>
+            <translation>Min %1 / Max %2 / Default %3 mm · Est. layers: %4</translation>
+        </message>
+        <message>
+            <source>可变层高</source>
+            <translation>Variable layer height</translation>
+        </message>
+        <message>
+            <source>平滑 (Smooth)</source>
+            <translation>Smooth</translation>
+        </message>
+        <message>
+            <source>平滑半径</source>
+            <translation>Smoothing radius</translation>
+        </message>
+        <message>
+            <source>自适应 (Adaptive)</source>
+            <translation>Adaptive</translation>
+        </message>
+        <message>
+            <source>质量 / 速度</source>
+            <translation>Quality / speed</translation>
+        </message>
+        <message>
+            <source>重置 (Reset)</source>
+            <translation>Reset</translation>
+        </message>
+    </context>
+    <context>
+        <name>NewProjectPresetDialog</name>
+        <message>
+            <source>打印机</source>
+            <translation>Printer</translation>
+        </message>
+        <message>
+            <source>耗材</source>
+            <translation>Filament</translation>
+        </message>
+        <message>
+            <source>工艺</source>
+            <translation>Process</translation>
+        </message>
+        <message>
+            <source>新建项目</source>
+            <translation>New Project</translation>
+        </message>
+        <message>
+            <source>选择要保留或保存的预设修改。未勾选的选项将恢复原值。</source>
+            <translation>Choose the preset changes to keep or save. Unchecked settings will revert to their original values.</translation>
+        </message>
+        <message>
+            <source>工程已保存。选择要带入新项目的预设修改。</source>
+            <translation>Project saved. Choose which preset changes to keep in the new project.</translation>
+        </message>
+        <message>
+            <source>设置</source>
+            <translation>Setting</translation>
+        </message>
+        <message>
+            <source>原值</source>
+            <translation>Original value</translation>
+        </message>
+        <message>
+            <source>新值</source>
+            <translation>New value</translation>
+        </message>
+        <message>
+            <source>记住我的选择（保存时仍需确认名称）</source>
+            <translation>Remember my choice (confirm names when saving)</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>放弃</source>
+            <translation>Discard</translation>
+        </message>
+        <message>
+            <source>保存</source>
+            <translation>Save</translation>
+        </message>
+        <message>
+            <source>保留</source>
+            <translation>Keep</translation>
+        </message>
+        <message>
+            <source>保存预设</source>
+            <translation>Save Presets</translation>
+        </message>
+        <message>
+            <source>覆盖当前预设</source>
+            <translation>Overwrite current preset</translation>
+        </message>
+        <message>
+            <source>另存为新预设名称</source>
+            <translation>New preset name</translation>
+        </message>
+        <message>
+            <source>无法保存预设。请检查名称和文件夹的写入权限。工程和编辑内容已保留。</source>
+            <translation>Could not save presets. Check the names and folder permissions. Your project and edits are intact.</translation>
+        </message>
+    </context>
+    <context>
+        <name>LayerHeightLimitDialog</name>
+        <message>
+            <source>层高</source>
+            <translation>Layer height</translation>
+        </message>
+        <message>
+            <source>层高过小，将设为 %1 mm。</source>
+            <translation>The layer height is too low and will be set to %1 mm.</translation>
+        </message>
+        <message>
+            <source>层高超出打印机设置中挤出机的层高限制，可能影响打印质量。是否调整为 %1 mm？</source>
+            <translation>The layer height is outside the extruder limits in the printer settings. This may affect print quality. Adjust it to %1 mm?</translation>
+        </message>
+        <message>
+            <source>忽略</source>
+            <translation>Ignore</translation>
+        </message>
+        <message>
+            <source>确定</source>
+            <translation>OK</translation>
+        </message>
+        <message>
+            <source>调整</source>
+            <translation>Adjust</translation>
         </message>
     </context>
 </TS>

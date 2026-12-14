@@ -151,10 +151,8 @@ QVariantMap ProjectService::takeProjectPresetSelection()
 
 QVariantList ProjectService::takeProjectEmbeddedPresets()
 {
-  // G-13: handed to BackendContext on loadFinished so the embedded presets
-  // are adopted into the PresetService (see readProjectEmbeddedPresets).
-  QVariantList out = m_projectEmbeddedPresetsFromLoad;
-  m_projectEmbeddedPresetsFromLoad.clear();
+  QVariantList out;
+  out.swap(m_projectEmbeddedPresetsFromLoad);
   return out;
 }
 
@@ -349,10 +347,21 @@ bool ProjectService::exportObjects(const QList<int> &objectIndices,
   return true;
 }
 
-// Phase 237 (VIEW-06): shared store_bbs_3mf writer extracted from saveProject
-// (same body; saveProject keeps the plate-state JSON + bookkeeping on top).
-// Mirrors upstream Plater::export_3mf -> store_bbs_3mf with plate_data_list
-// populated (Plater.cpp:11462 for the sliced-file variant).
+bool ProjectService::capture3mfPayload(const QString &path, ProjectSavePayload &payload,
+                                       bool includePlateState)
+{
+  Q_ASSERT(QThread::currentThread() == thread());
+  emit projectPresetSnapshotRequested();
+  if (!buildProjectSavePayload(model_, m_plateList.get(), m_projectConfigOverlay,
+                               m_projectEmbeddedPresets, path, payload)) {
+    lastError_ = tr("3MF 保存失败");
+    return false;
+  }
+  if (includePlateState)
+    payload.sidecarBytes = buildOwzxPlateFilamentStateBytes(m_plateList.get());
+  return true;
+}
+
 bool ProjectService::storeProject3mf(const QString &filePath)
 {
   if (!model_)
@@ -365,8 +374,7 @@ bool ProjectService::storeProject3mf(const QString &filePath)
   // worker, so the sync and async writers cannot drift. Retry/diagnostics/
   // error mapping live in runStoreBbs3mf.
   ProjectSavePayload payload;
-  if (!buildProjectSavePayload(model_, m_plateList.get(), m_projectConfigOverlay,
-                               m_projectEmbeddedPresets, filePath, payload))
+  if (!capture3mfPayload(filePath, payload))
     return false;
   QString storeErr;
   if (!runStoreBbs3mf(payload, storeErr))
@@ -483,13 +491,8 @@ bool ProjectService::startAsyncSave(const QString &filePath, AsyncSaveKind kind)
   // orders of magnitude below the XML serialization + zip deflate that used
   // to run here.
   auto payload = std::make_shared<ProjectSavePayload>();
-  if (!buildProjectSavePayload(model_, m_plateList.get(), m_projectConfigOverlay,
-                               m_projectEmbeddedPresets, filePath, *payload))
+  if (!capture3mfPayload(filePath, *payload))
     return false;  // no Model — silent, matching storeProject3mf
-  // Project saves carry the OWzx plate-state sidecar; auto-backup snapshots
-  // keep their historical archive shape (no sidecar rewrite).
-  if (kind != AsyncSaveKind::Snapshot)
-    payload->sidecarBytes = buildOwzxPlateFilamentStateBytes(m_plateList.get());
 
   saving_ = true;
   emit savingChanged();
@@ -517,16 +520,6 @@ bool ProjectService::startAsyncSave(const QString &filePath, AsyncSaveKind kind)
     {
       ok = false;
       errText = ProjectService::tr("3MF 保存异常");
-    }
-    if (ok && kind != AsyncSaveKind::Snapshot && !payload->sidecarBytes.isEmpty())
-    {
-      // R-P0.4 sidecar: pure disk rewrite of the fresh archive (reads/writes
-      // only the payload bytes rendered on the GUI thread at dispatch).
-      if (!writeOwzxPlateFilamentStates(filePath, payload->sidecarBytes))
-      {
-        ok = false;
-        errText = ProjectService::tr("Unable to write OWzx plate state");
-      }
     }
     // The payload (Model copy, PlateData, presets, staging dir) dies with the
     // lambda — after the writer released every borrowed pointer, off the GUI
@@ -613,12 +606,6 @@ bool ProjectService::saveProject(const QString &filePath)
     // Phase 237 (VIEW-06): the writer block lives in storeProject3mf now.
     if (!storeProject3mf(filePath))
       return false;
-
-    if (!writePlateFilamentStateSidecar(filePath))
-    {
-      emit projectChanged();
-      return false;
-    }
 
     applyProjectSaveBookkeeping(AsyncSaveKind::Project, filePath);
     return true;
@@ -1179,6 +1166,7 @@ bool ProjectService::loadProject(const QString &filePath)
       }
 
       // Convert loadedConfig to QHash for main-thread emission
+      const QVariantList embeddedPayload = ok && !canceled ? readProjectEmbeddedPresets(localPath) : QVariantList{};
       QHash<QString, QVariant> loadedConfigMap;
       if (ok && !canceled)
       {
@@ -1197,7 +1185,14 @@ bool ProjectService::loadProject(const QString &filePath)
           const auto *opt = loadedConfig.option(key_str);
           if (!opt) continue;
 
-          if (dynamic_cast<const Slic3r::ConfigOptionFloat*>(opt))
+          if (const auto *strings = dynamic_cast<const Slic3r::ConfigOptionStrings *>(opt))
+          {
+            QStringList values;
+            for (const auto &value : strings->values)
+              values.append(QString::fromStdString(value));
+            loadedConfigMap[key] = values;
+          }
+          else if (dynamic_cast<const Slic3r::ConfigOptionFloat*>(opt))
             loadedConfigMap[key] = dynamic_cast<const Slic3r::ConfigOptionFloat*>(opt)->value;
           else if (dynamic_cast<const Slic3r::ConfigOptionInt*>(opt))
             loadedConfigMap[key] = dynamic_cast<const Slic3r::ConfigOptionInt*>(opt)->value;
@@ -1211,7 +1206,7 @@ bool ProjectService::loadProject(const QString &filePath)
         }
       }
 
-      QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedProjectVersion, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedConfigMap, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps, loadedBedWidthMm, loadedBedDepthMm, loadedBedHeightMm, loadedBedExcludeArea]() {
+      QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedProjectVersion, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedConfigMap, embeddedPayload, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps, loadedBedWidthMm, loadedBedDepthMm, loadedBedHeightMm, loadedBedExcludeArea]() {
         if (!receiver) { delete loadedModel; return; }
 
         // Publish worker-local plate state only on the GUI thread. This also
@@ -1243,6 +1238,9 @@ bool ProjectService::loadProject(const QString &filePath)
           receiver->model_ = loadedModel;
           receiver->projectName_ = loadedProjectName;
           receiver->sourceFilePath_ = localPath;
+          // The previous document's Save As destination must not survive a
+          // replacement. A recovery snapshot is never a save destination.
+          receiver->currentProjectPath_.clear();
           // S5: the converged single mirror rebuild replaces both the
           // worker-built name/module/printable/visible lists and the inline
           // transform loop (whose copy wrote +off.y for GL.z -- the AXES-ROT
@@ -1262,9 +1260,7 @@ bool ProjectService::loadProject(const QString &filePath)
               for (int i = 0; i < receiver->modelCount_; ++i) all.append(i);
               plateObjs.append(all);
             }
-            receiver->m_plateList = std::make_unique<OWzx::PartPlateList>();
-            receiver->attachPlateInstanceBounds();
-            receiver->m_plateList->resetToSinglePlate();
+            receiver->m_plateList->resetForProject();
             // PLATE-PRINT-LIFECYCLE (batch 4): restore the bed geometry from
             // the project's embedded machine config BEFORE creating plates, so
             // createPlate/updatePlateOrigins build the grid with the saved
@@ -1449,9 +1445,12 @@ bool ProjectService::loadProject(const QString &filePath)
           emit receiver->projectChanged();
           emit receiver->plateDataLoaded(receiver->m_plateList ? receiver->m_plateList->plateCount() : 0);
           emit receiver->plateSelectionChanged();
-          emit receiver->loadFinished(true, QObject::tr("项目加载完成"));
+          receiver->m_projectEmbeddedPresetsFromLoad = embeddedPayload;
+          receiver->m_projectPresetSelectionFromLoad.clear();
+          emit receiver->projectPresetsLoaded();
           if (!loadedConfigMap.isEmpty())
             emit receiver->projectConfigLoaded(loadedConfigMap);
+          emit receiver->loadFinished(true, QObject::tr("项目加载完成"));
         }
         else
         {
@@ -1511,11 +1510,10 @@ bool ProjectService::loadProject(const QString &filePath)
   // Restore project name
   projectName_ = root.value(QStringLiteral("name")).toString(fi.completeBaseName());
   sourceFilePath_ = root.value(QStringLiteral("source")).toString(filePath);
+  currentProjectPath_.clear();
 
   // v3.0 Phase 16 (D-05): rebuild m_plateList from the JSON plates array.
-  m_plateList = std::make_unique<OWzx::PartPlateList>();
-  attachPlateInstanceBounds();
-  m_plateList->resetToSinglePlate();
+  m_plateList->resetForProject();
   // Older JSON files omit geometry and continue using constructor defaults.
   // Review P3: handle partial geometry objects per-field so a file carrying
   // only plateDepth does not zero the width (and vice versa).
@@ -1676,6 +1674,9 @@ bool ProjectService::loadProject(const QString &filePath)
   emit plateSelectionChanged();
   emit loadProgressChanged();
   emit loadingChanged();
+  m_projectEmbeddedPresetsFromLoad.clear();
+  m_projectPresetSelectionFromLoad.clear();
+  emit projectPresetsLoaded();
   emit loadFinished(true, filePath);
   return true;
 }
@@ -1703,8 +1704,7 @@ bool ProjectService::exportProject3mfCopyAsync(const QString &destPath)
     return false;
   }
   auto payload = std::make_shared<OWzx::ProjectInternal::ProjectSavePayload>();
-  if (!buildProjectSavePayload(model_, m_plateList.get(), m_projectConfigOverlay,
-                               m_projectEmbeddedPresets, destPath, *payload))
+  if (!capture3mfPayload(destPath, *payload))
     return false;
   payload->params.strategy = static_cast<Slic3r::SaveStrategy>(
       static_cast<unsigned int>(Slic3r::SaveStrategy::Silence)
@@ -1727,7 +1727,7 @@ bool ProjectService::exportProject3mfCopyAsync(const QString &destPath)
     bool ok = false;
     try
     {
-      ok = runStoreBbs3mf(*payload, errText);
+      ok = runStoreBbs3mf(*payload, errText, cancel.get());
     }
     catch (const std::exception &ex)
     {
@@ -1739,13 +1739,11 @@ bool ProjectService::exportProject3mfCopyAsync(const QString &destPath)
       ok = false;
       errText = ProjectService::tr("3MF 保存异常");
     }
-    if (cancel->load())
+    // Once QSaveFile has published the archive, a later cancel is too late.
+    if (!ok && cancel->load())
     {
-      ok = false;
       errText = ProjectService::tr("Project 3MF export cancelled");
     }
-    if (!ok)
-      QFile::remove(destPath + QStringLiteral(".tmp"));
     if (!receiver)
       return;
     QMetaObject::invokeMethod(receiver, [receiver, ok, destPath, errText]() {

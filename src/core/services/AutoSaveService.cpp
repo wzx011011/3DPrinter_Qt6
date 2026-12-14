@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QPointer>
 #include <QStandardPaths>
 #include <QTimer>
 
@@ -110,8 +111,8 @@ void AutoSaveService::stop()
 
 void AutoSaveService::requestCapture()
 {
-  if (m_captureInFlight)
-    return; // one snapshot at a time; the next tick retries
+  if (m_captureInFlight || m_hasPendingRecovery)
+    return; // never overwrite an unresolved recovery snapshot
   // Only capture when the project is dirty and has objects; the dirty flag
   // and current project path are never modified by this service.
   if (!m_projectActive || !m_projectActive())
@@ -197,28 +198,41 @@ QVariant AutoSaveService::recoveryProjectSummary() const
 
 void AutoSaveService::restorePendingRecovery()
 {
-  if (!m_hasPendingRecovery)
+  if (!m_hasPendingRecovery || m_restoreInFlight || !m_restore)
     return;
-  const bool loaded = m_restore && m_restore(recoveryFilePath());
-  if (!loaded)
-    return; // keep the marker + snapshot so the user can retry
-  // The project stays untitled/dirty: the user chooses where to save.
-  QFile::remove(sessionFilePath());
-  m_hasPendingRecovery = false;
-  m_recoverySummary = QVariantMap();
+  m_restoreInFlight = true;
+  const auto generation = ++m_restoreGeneration;
+  m_restore(recoveryFilePath(), [self = QPointer<AutoSaveService>(this), generation](bool success) {
+    if (!self || !self->m_restoreInFlight || self->m_restoreGeneration != generation)
+      return;
+    self->m_restoreInFlight = false;
+    if (!success) {
+      // Re-offer only after the dialog that dispatched the attempt closes.
+      QTimer::singleShot(0, self, [self, generation] {
+        if (self->m_hasPendingRecovery && self->m_restoreGeneration == generation)
+          emit self->crashRecoveryAvailable();
+      });
+      return;
+    }
+    QFile::remove(self->sessionFilePath());
+    self->m_hasPendingRecovery = false;
+    self->m_recoverySummary.clear();
+  });
 }
 
 void AutoSaveService::discardPendingRecovery()
 {
-  if (!m_hasPendingRecovery)
+  if (!m_hasPendingRecovery || m_restoreInFlight)
     return;
-  removeSession();
   m_hasPendingRecovery = false;
+  removeSession();
   m_recoverySummary = QVariantMap();
 }
 
 void AutoSaveService::removeSession()
 {
+  if (m_hasPendingRecovery)
+    return; // closing during or after a failed restore must preserve the draft
   QFile::remove(sessionFilePath());
   // Clean exit also drops the stale recovery files.
   QFile::remove(recoveryFilePath());

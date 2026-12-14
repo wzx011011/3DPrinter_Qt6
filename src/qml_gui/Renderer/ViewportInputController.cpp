@@ -1,6 +1,5 @@
 #include "RhiViewport.h"
 
-#include "core/model/PartPlateList.h"
 #include "core/rendering/CutPlaneFrame.h"
 #include "core/rendering/GizmoCenter.h"
 #include "core/rendering/GizmoMath.h"
@@ -28,7 +27,19 @@
 #include <cstring>
 #include <limits>
 
+namespace Navigation = OWzx::CameraNavigation;
+
 namespace {
+bool centerOrbitRequested(Qt::KeyboardModifiers modifiers)
+{
+#ifdef Q_OS_MACOS
+  // Qt maps Command to ControlModifier and the physical Ctrl to MetaModifier.
+  return modifiers & (Qt::ControlModifier | Qt::MetaModifier);
+#else
+  return modifiers.testFlag(Qt::ControlModifier);
+#endif
+}
+
 static const QVector3D kGizmoAxes[3] = {
     QVector3D(1, 0, 0), QVector3D(0, 1, 0), QVector3D(0, 0, 1)};
 
@@ -197,6 +208,7 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
   // after a sidebar control took focus. QQuickItem does not do this by
   // default, unlike the wx canvas.
   forceActiveFocus();
+  resetCameraGesture();
   // v5.16 (NAVIGATOR): the bottom-left cube consumes left presses before any
   // scene interaction (upstream ImGui processes the ImGuizmo hit first).
   if (event->button() == Qt::LeftButton
@@ -297,13 +309,6 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
     m_contextDragExceeded = false;
     m_contextToolCapturedAtPress = activeToolCapturesContextGesture();
     m_contextLayerEditingAtPress = m_layerEditingInputActive;
-    // CAM-PARITY: right drag pans the camera (upstream default
-    // right_mouse_drag_action = Pan, AppConfig.cpp:248-249); the camera move
-    // latches m_contextDragExceeded so the menu stays closed, mirroring the
-    // upstream ignore_right_up latch. Sub-threshold releases keep the menu.
-    // Tools that capture the right button (layer editing / gizmo context
-    // capture) keep their gesture instead.
-    m_rightDragPan = !m_contextToolCapturedAtPress && !m_contextLayerEditingAtPress;
     m_pressPosition = event->position();
     m_lastMousePosition = event->position();
     event->accept();
@@ -319,28 +324,6 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
   m_pressModifiers = event->modifiers();
   m_pressPickedVolumeIndex = -1;
   m_rectSelectActive = false;
-  // Upstream GLCanvas3D.cpp:4310-4317: Ctrl+drag orbits around the canvas
-  // center unprojected onto the bed plane (m_rotation_center), cached once
-  // per press. Shift is excluded: Shift+left belongs to the rectangle
-  // selection drag (GLCanvas3D.cpp:4136-4145), not the orbit pivot.
-  m_ctrlRotationCenterActive = false;
-  if (event->button() == Qt::LeftButton
-      && (event->modifiers() & Qt::ControlModifier)
-      && !(event->modifiers() & Qt::ShiftModifier)) {
-    QVector3D hit;
-    const float aspect = height() > 0 ? float(width()) / float(height()) : 1.0f;
-    if (CameraController::groundPointOnPlane(
-            cameraMvp(aspect), QSizeF(width(), height()),
-            QPointF(width() * 0.5, height() * 0.5), &hit)) {
-      // Upstream pivots on _mouse_to_3d(screen_center)
-      // (GLCanvas3D.cpp:4583, raycast/bed fallback). The Qt6 bed-plane pick
-      // lands far outside the scene at low elevation and an unbounded pivot
-      // sweeps the orbit target away, so the pivot is bounded to the same 3x
-      // scene box the camera target uses (Camera.cpp validate_target).
-      m_ctrlRotationCenterActive = true;
-      m_ctrlRotationCenter = m_camera.clampTarget(hit);
-    }
-  }
   if (m_gizmoDragging)
     emit gizmoDragEnd();
   resetGizmoDragState();
@@ -561,7 +544,7 @@ void RhiViewport::mousePressEvent(QMouseEvent *event)
     // Layer editing owns the left drag while active, mirroring the upstream
     // layers-editing branch ordering.
     m_bedDragCandidate = m_pressPickedSourceObjectIndex >= 0
-        && !m_ctrlRotationCenterActive
+        && !centerOrbitRequested(event->modifiers())
         && !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier))
         && !m_layerEditingInputActive;
     m_bedDragActive = false;
@@ -584,12 +567,14 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
   if (m_contextPressActive) {
     const QPointF delta = event->position() - m_contextPressPosition;
     m_contextDragExceeded = m_contextDragExceeded || std::hypot(delta.x(), delta.y()) > 4.0;
-    // CAM-PARITY: right-drag pans (upstream is_camera_pan branch,
-    // GLCanvas3D.cpp:4692-4721; right_mouse_drag_action defaults to Pan).
-    // The pick-based pan unprojects the previous and current cursor at one
-    // shared view-plane depth, so it works for any armed press position.
-    if (m_rightDragPan)
-      applyCameraPan(event->position());
+    if (m_cameraNavStyle == Navigation::Mouse && !m_contextToolCapturedAtPress
+        && !m_contextLayerEditingAtPress && m_rightMouseDragAction != Navigation::Disabled
+        && event->position() != m_lastMousePosition) {
+      // GLCanvas3D::on_mouse latches ignore_right_up for each camera move,
+      // including drags shorter than the general gesture threshold.
+      m_contextDragExceeded = true;
+      applyCameraAction(m_rightMouseDragAction, event->position(), event->modifiers());
+    }
     m_lastMousePosition = event->position();
     event->accept();
     return;
@@ -781,17 +766,6 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
     return;
   }
 
-  const QPointF delta = event->position() - m_lastMousePosition;
-  // v5.12 gap-closure: cameraNavStyle Touchpad (1) routes navigation through
-  // the keyboard modifiers exactly like upstream (is_camera_rotate /
-  // is_camera_pan, GLCanvas3D.cpp:4940-4957): Alt+move rotates, Shift+move
-  // pans, unmapped buttons do nothing. Shift+left keeps the rectangle
-  // selection, whose own branch above already consumed the stroke. Default
-  // (0): Left=orbit, Middle=pan; right pans inside the context-gesture branch
-  // above (upstream AppConfig.cpp:242-249 mapping).
-  const bool touchpad = (m_cameraNavStyle == 1);
-  const bool touchpadRotate = touchpad && (event->modifiers() & Qt::AltModifier);
-  const bool touchpadPan = touchpad && (event->modifiers() & Qt::ShiftModifier);
   if (m_dragButton == Qt::LeftButton && m_bedDragCandidate) {
     // CAM-PARITY: the press landed on an object without Ctrl/Alt/Shift -- a
     // drag moves the object across the bed instead of orbiting the camera
@@ -826,15 +800,8 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
     } else {
       setHoveredSourceObjectIndex(m_pressPickedSourceObjectIndex);
     }
-  } else if (m_dragButton == Qt::LeftButton) {
-    if (touchpad) {
-      if (touchpadRotate)
-        applyCameraOrbit(float(delta.x()), float(delta.y()));
-      else if (touchpadPan)
-        applyCameraPan(event->position());
-    } else if (m_pressPickedSourceObjectIndex >= 0) {
-      // Modifier presses (Ctrl pivot / Alt part-pick) keep the camera drag:
-      // hover tracks until the drag threshold, then the orbit takes over.
+  } else if (m_cameraNavStyle == Navigation::Mouse && m_dragButton == Qt::LeftButton) {
+    if (m_pressPickedSourceObjectIndex >= 0) {
       const QPointF pressDelta = event->position() - m_pressPosition;
       const bool becameDrag = std::hypot(pressDelta.x(), pressDelta.y()) > 4.0;
       if (!becameDrag) {
@@ -842,33 +809,18 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
       } else {
         m_pressPickedSourceObjectIndex = -1;
         setHoveredSourceObjectIndex(pickSourceObjectAt(event->position(), /*allowAabbFallback=*/true));
-        // Raw screen deltas, matching upstream (GLCanvas3D.cpp:4622: rot =
-        // pos - drag.start, y-DOWN positive; Camera's positive delta_zenit /
-        // dElevation raises the eye). Negating y inverted the vertical orbit
-        // so dragging "up" dived the camera under the bed, where the +-90
-        // zenit clamp parked it -- the bed top face was unreachable.
-        applyCameraOrbit(float(delta.x()), float(delta.y()));
+        applyCameraAction(m_leftMouseDragAction, event->position(), event->modifiers());
       }
     } else {
-      // Raw screen deltas, matching upstream (GLCanvas3D.cpp:4622): see the
-      // note above on the y-DOWN convention.
-      applyCameraOrbit(float(delta.x()), float(delta.y()));
+      applyCameraAction(m_leftMouseDragAction, event->position(), event->modifiers());
     }
-  } else if (m_dragButton == Qt::MiddleButton) {
-    if (touchpad) {
-      if (touchpadRotate)
-        applyCameraOrbit(float(delta.x()), float(delta.y()));
-      else if (touchpadPan)
-        applyCameraPan(event->position());
-    } else {
-      applyCameraPan(event->position());
-    }
+  } else if (m_cameraNavStyle == Navigation::Mouse && m_dragButton == Qt::MiddleButton) {
+    applyCameraAction(m_middleMouseDragAction, event->position(), event->modifiers());
   }
   m_lastMousePosition = event->position();
   event->accept();
 }
 
-// P14 (CAM-PARITY): shared constrained/free orbit routing mirroring the
 void RhiViewport::markCameraInteracting()
 {
   m_cameraInteracting = true;
@@ -876,49 +828,43 @@ void RhiViewport::markCameraInteracting()
     m_cameraSettleTimer->start(120);
 }
 
-// upstream left-drag block (GLCanvas3D.cpp:4275-4332).
+void RhiViewport::applyCameraAction(int action, const QPointF &position,
+                                    Qt::KeyboardModifiers modifiers)
+{
+  const QPointF delta = position - m_lastMousePosition;
+  if (action == Navigation::Rotate) {
+    m_cameraPanAnchor.reset();
+    if (!centerOrbitRequested(modifiers)) {
+      m_ctrlRotationCenter.reset();
+    } else if (!m_ctrlRotationCenter && !m_freeCamera && !orbitsScene()) {
+      QVector3D hit;
+      const float aspect = height() > 0 ? float(width() / height()) : 1.f;
+      if (CameraController::groundPointOnPlane(cameraMvp(aspect), QSizeF(width(), height()),
+                                               m_camera.projectionCenter(size()), &hit))
+        m_ctrlRotationCenter = m_camera.clampTarget(hit);
+    }
+    applyCameraOrbit(float(delta.x()), float(delta.y()));
+  } else if (action == Navigation::Pan) {
+    m_ctrlRotationCenter.reset();
+    applyCameraPan(m_lastMousePosition, delta);
+  } else {
+    resetCameraGesture();
+  }
+}
+
+// GLCanvas3D::on_mouse scales both trackball and constrained rotation by
+// TRACKBALLSIZE (0.8 degrees per pixel) and camera_orbit_mult.
 void RhiViewport::applyCameraOrbit(float dxPx, float dyPx)
 {
-  // Upstream sensitivity (GLCanvas3D.cpp:4276, TRACKBALLSIZE=0.8 at :80):
-  // both the constrained sphere orbit and the free trackball use 0.8
-  // degrees per pixel.
-  if (m_freeCamera) {
-    // Upstream GLCanvas3D.cpp:4288-4290: free camera = virtual trackball
-    // (rotate_local_around_target), no angle limits.
-    const float radiansPerPixel = float(M_PI) * 0.8f / 180.0f;
-    m_camera.rotateLocalAroundTarget(dyPx * radiansPerPixel,
-                                     dxPx * radiansPerPixel);
+  const bool sceneOrbit = orbitsScene();
+  const float degrees = 0.8f * float(m_cameraOrbitMultiplier);
+  if (m_freeCamera && !sceneOrbit) {
+    const float radians = float(M_PI) / 180.f * degrees;
+    m_camera.rotateLocalAroundTarget(dyPx * radians, dxPx * radians);
   } else {
-    // Upstream GLCanvas3D.cpp:4308: recover_from_free_camera before every
-    // constrained rotation so the horizon stays level.
-    m_camera.recoverFromFreeCamera();
-    QVector3D pivot;
-    if (m_ctrlRotationCenterActive) {
-      // Upstream GLCanvas3D.cpp:4310-4317: Ctrl pivots on the cached
-      // canvas-center ground pick.
-      pivot = m_ctrlRotationCenter;
-    } else {
-      // USER-RULING (2026-10-10): the plain orbit always pivots on the
-      // CURRENT PLATE CENTER, replacing the upstream selection-pivot
-      // (GLCanvas3D.cpp:4661-4662 rotates on the selection bbox center).
-      // Selection-following made the bed sweep around a model dragged
-      // off-center, which read as a broken rotation axis.
-      // MP-NAV follow-up (2026-10-20): bedCenter() is the SCENE-BOX
-      // center -- with multiple plates that is the gap BETWEEN plates, and
-      // orbiting on plate 2 swept the whole grid around a dead point (the
-      // intermittent multi-plate rotation complaint). Compute the true
-      // current-plate center from the same grid offset the bed quads use;
-      // camera space negates scene Z (AXES-ROT), single plate degenerates
-      // to bedCenter() exactly.
-      float plateOffX = 0.0f;
-      float plateOffZ = 0.0f;
-      PrepareSceneData::plateGridOffset(m_currentPlateIndex, qMax(1, m_plateCount),
-                                        m_bedWidth, m_bedDepth,
-                                        plateOffX, plateOffZ);
-      pivot = QVector3D(m_bedOriginX + plateOffX + m_bedWidth * 0.5f, 0.0f,
-                        -(m_bedOriginY + m_bedDepth * 0.5f) + plateOffZ);
-    }
-    m_camera.orbitAround(dxPx * 0.8f, dyPx * 0.8f, pivot);
+    if (!sceneOrbit)
+      m_camera.recoverFromFreeCamera();
+    m_camera.orbitAround(dxPx * degrees, dyPx * degrees, cameraOrbitPivot(false), !sceneOrbit);
   }
   markCameraInteracting();
   m_cameraDirty = true;
@@ -926,35 +872,13 @@ void RhiViewport::applyCameraOrbit(float dxPx, float dyPx)
   emit navigatorLabelsChanged();
 }
 
-// P14 (CAM-PARITY): pick-based pan (upstream is_camera_pan block,
-// GLCanvas3D.cpp:4692-4721): unproject the PREVIOUS and CURRENT cursor
-// positions at ONE shared depth plane and translate the target by the world
-// delta so the scene follows the cursor. Upstream unprojects both points at
-// window z=0 -- the tight-frustum near plane (Camera.cpp
-// calc_tight_frustrum_zs_around), i.e. a plane PERPENDICULAR to the view
-// direction at the scene front -- and, crucially, REPLACES
-// drag.start_position_2D with the cursor after every pan event
-// (GLCanvas3D.cpp:4721): the translation is a per-frame delta. The previous
-// Qt6 code anchored the "orig" pick at the press position and never advanced
-// it, re-applying the cumulative press->cursor displacement on EVERY move --
-// the total translation grew quadratically with the frame count, which read
-// as "one small drag sweeps the whole scene". The plane choice sets the pan
-// gain: the scene-front plane keeps the delta damped and scene-bounded
-// exactly like upstream (the earlier bed-plane y=0 pick exploded at low
-// elevation and flew the camera).
-void RhiViewport::applyCameraPan(const QPointF &currentPosition)
+void RhiViewport::applyCameraPan(const QPointF &start, const QPointF &delta, bool nativeGesture)
 {
-  const float aspect = height() > 0 ? float(width()) / float(height()) : 1.0f;
-  const QMatrix4x4 mvp = cameraMvp(aspect);
-  const QSizeF vp(width(), height());
-  const QVector3D referencePoint = m_camera.viewFrontPoint();
-  QVector3D previousPoint;
-  QVector3D currentPoint;
-  if (CameraController::viewPlanePoint(mvp, vp, m_lastMousePosition,
-                                       referencePoint, &previousPoint)
-      && CameraController::viewPlanePoint(mvp, vp, currentPosition,
-                                          referencePoint, &currentPoint)) {
-    m_camera.translateWorld(previousPoint - currentPoint);
+  if (!nativeGesture && !m_freeCamera && m_canvasType != CanvasAssembleView)
+    m_camera.recoverFromFreeCamera();
+  if (!m_cameraPanAnchor)
+    m_cameraPanAnchor = cameraPanAnchor(start, nativeGesture);
+  if (m_camera.panByPixels(delta, QSizeF(width(), height()), *m_cameraPanAnchor)) {
     markCameraInteracting();
     m_cameraDirty = true;
     update();
@@ -964,41 +888,32 @@ void RhiViewport::applyCameraPan(const QPointF &currentPosition)
 // P14 (CAM-PARITY): the camera scene box follows the live bed footprint and
 // height (upstream Camera::set_scene_box; drives the zoom bounds and the
 // target validation in CameraController).
-void RhiViewport::updateSceneExtent()
+void RhiViewport::updateSceneExtent(bool fitGrid)
 {
-  const bool roundBed = m_bedShapeType == 1;
-  const float width = roundBed ? m_bedDiameter : m_bedWidth;
-  const float depth = roundBed ? m_bedDiameter : m_bedDepth;
-  const float height = m_bedHeightToLid > 0.0f ? m_bedHeightToLid : 100.0f;
-  // MP-NAV (dev plan 多盘 follow-up 2026-10-20): the scene box must span the
-  // whole plate GRID, not one bed -- a single-bed box fed clampTarget a 3x
-  // footprint around plate 0, so orbiting/panning near plate 2 snapped the
-  // camera target back (the intermittent "rotation sometimes misbehaves"
-  // report on multi-plate projects). Single plate degenerates to the old
-  // extent exactly (cols = rows = 1).
-  const int plateCount = qMax(1, m_plateCount);
-  const int columns = OWzx::compute_colum_count(plateCount);
-  const int rows = (plateCount + columns - 1) / columns;
-  const float gridWidth =
-      width + float(columns - 1) * float(OWzx::PartPlateGridLayout::strideX(width));
-  const float gridDepth =
-      depth + float(rows - 1) * float(OWzx::PartPlateGridLayout::strideY(depth));
-  // AXES-ROT: plate 0 occupies scene Z in [-(originY+depth), -originY], and
-  // extra grid rows step toward -Z via negative strideY offsets, so the full
-  // multi-plate footprint spans [-(originY+gridDepth), -originY].
-  // Centred/circular beds are stored with origin X at their centre, so the
-  // footprint actually starts half a diameter to the left; rectangular beds
-  // start at their origin X. Pass the real world min X so clampTarget and
-  // computeNearFar cover the whole grid instead of assuming x = 0.
-  const float minX = roundBed ? -width * 0.5f : m_bedOriginX;
-  m_camera.setSceneExtent(gridWidth, gridDepth, height,
-                          -(m_bedOriginY + gridDepth), minX);
+  const auto grid = plateGridBounds();
+  const float height = std::max(m_bedPrintableHeight, m_bedHeightToLid);
+  // Scene bounds are shared by all canvases. Only the pose belongs to the
+  // individual slot. Fit the layout here, so a deferred Prepare fit cannot
+  // overwrite Preview after the shared item changes parents.
+  for (size_t slot = 0; slot < m_cameraRig.size(); ++slot) {
+    if (!m_cameraRigInitialized[slot])
+      continue;
+    CameraController &camera = slot == size_t(m_canvasType) ? m_camera : m_cameraRig[slot];
+    camera.setSceneExtent(float(grid.width()), float(grid.height()), height,
+                          float(grid.top()), float(grid.left()));
+    if (fitGrid && slot != CanvasPreview)
+      fitPlateGrid(camera, grid);
+  }
+  if (fitGrid) {
+    m_previewFitPlateIndex = -1;
+    fitPreviewCameraToData();
+  }
   m_cameraDirty = true;
 }
 
 void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
 {
-  m_ctrlRotationCenterActive = false;
+  resetCameraGesture();
   // v5.16 (NAVIGATOR): cube release either starts the snap interpolation
   // (click) or ends the drag; the scene handlers never see it.
   if (event->button() == Qt::LeftButton && m_navigatorPressActive) {
@@ -1018,10 +933,6 @@ void RhiViewport::mouseReleaseEvent(QMouseEvent *event)
     return;
   }
   if (event->button() == Qt::RightButton) {
-    // CAM-PARITY: a right stroke that panned latches m_contextDragExceeded
-    // (4px threshold) so the popup stays closed -- the upstream
-    // ignore_right_up behavior after a camera move (GLCanvas3D.cpp:4641).
-    m_rightDragPan = false;
     const bool suppress = !m_contextPressActive || m_contextDragExceeded
         || m_contextLayerEditingAtPress || m_contextToolCapturedAtPress;
     m_contextPressActive = false;
@@ -1204,7 +1115,7 @@ void RhiViewport::mouseUngrabEvent()
   m_contextPressActive = false;
   m_contextToolCapturedAtPress = false;
   m_contextLayerEditingAtPress = false;
-  m_ctrlRotationCenterActive = false;
+  resetCameraGesture();
   m_cutPlaneGrab = 0;
   m_pressPickedSourceObjectIndex = -1;
   m_pressPickedVolumeIndex = -1;
@@ -1219,6 +1130,26 @@ void RhiViewport::mouseUngrabEvent()
 
 void RhiViewport::hoverMoveEvent(QHoverEvent *event)
 {
+  // wxMouseEvent::Moving means *no* buttons. Qt Quick delivers this as
+  // HoverMove. Start each operation with a fresh sample, including a direct
+  // Alt-to-Shift transition, so cursor travel outside the gesture is ignored.
+  if (m_cameraNavStyle == Navigation::Touchpad && m_dragButton == Qt::NoButton
+      && !m_contextPressActive && !m_navigatorPressActive) {
+    const auto keys = event->modifiers() & (Qt::AltModifier | Qt::ShiftModifier);
+    const int action = keys == Qt::AltModifier ? Navigation::Rotate
+                     : keys == Qt::ShiftModifier ? Navigation::Pan : Navigation::Disabled;
+    if (action != m_cameraHoverAction) {
+      resetCameraGesture();
+      m_cameraHoverAction = action;
+    } else if (action != Navigation::Disabled) {
+      applyCameraAction(action, event->position(), event->modifiers());
+    }
+    if (action != Navigation::Disabled) {
+      m_lastMousePosition = event->position();
+      event->accept();
+      return;
+    }
+  }
   // v5.16 (NAVIGATOR): cube hover highlight + face label (ImGuizmo hovered
   // face recolor, ImGuizmo.cpp:2923-2925).
   updateNavigatorHover(event->position(), false);
@@ -1249,6 +1180,7 @@ void RhiViewport::hoverMoveEvent(QHoverEvent *event)
 
 void RhiViewport::hoverLeaveEvent(QHoverEvent *event)
 {
+  resetCameraGesture();
   // v5.16 (NAVIGATOR): clear the cube hover when the cursor leaves.
   updateNavigatorHover(event->position(), true);
   // PLATEICONS-GL: clear the bed-icon hover + tooltip payload.
@@ -1392,7 +1324,7 @@ void RhiViewport::wheelEvent(QWheelEvent *event)
     QVector3D centerPoint;
     QVector3D mousePoint;
     if (CameraController::viewPlanePoint(
-            mvp, vp, QPointF(width() * 0.5, height() * 0.5),
+            mvp, vp, m_camera.projectionCenter(vp),
             referencePoint, &centerPoint)
         && CameraController::viewPlanePoint(mvp, vp, event->position(),
                                             referencePoint, &mousePoint)) {

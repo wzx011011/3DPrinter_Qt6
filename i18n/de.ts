@@ -633,7 +633,7 @@ zu assemble sie together.</translation>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="141" />
             <source>多设备</source>
-            <translation>Multi-Device</translation>
+            <translation>Mehrere Geräte</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="142" />
@@ -643,7 +643,7 @@ zu assemble sie together.</translation>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="146" />
             <source>模型库</source>
-            <translation>Modell Bibliothek</translation>
+            <translation>Modellbibliothek</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="188" />
@@ -3425,12 +3425,12 @@ Aktivieren their prerequisites under Drucker Einstellungen -&gt; Motion ability.
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="71" />
             <source>AI 助手</source>
-            <translation>KI Assistant</translation>
+            <translation>KI-Assistent</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="79" />
             <source>处理中...</source>
-            <translation>Processing…</translation>
+            <translation>In Bearbeitung…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="80" />
@@ -3440,7 +3440,7 @@ Aktivieren their prerequisites under Drucker Einstellungen -&gt; Motion ability.
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="80" />
             <source>未配置</source>
-            <translation>Nicht Configured</translation>
+            <translation>Nicht eingerichtet</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="88" />
@@ -3455,22 +3455,22 @@ Aktivieren their prerequisites under Drucker Einstellungen -&gt; Motion ability.
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="132" />
             <source>原生 C++ AI 切片助手</source>
-            <translation>Native C++ KI Schneiden Assistant</translation>
+            <translation>Nativer C++-KI-Assistent fürs Slicing</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="142" />
             <source>可直接查看打印板模型、调整切片参数、自动排版、切片及管理项目。破坏性操作前会自动弹出确认卡片。</source>
-            <translation>Sie können Ansicht Platte Modelle, adjust Schneiden Parameter, auto-arrange, schneiden und manage projects. Ein confirmation card pops up automatisch vor destructive operations.</translation>
+            <translation>Sie können Modelle auf der Platte prüfen, Einstellungen ändern, Modelle automatisch anordnen, slicen und Projekte verwalten. Vor Aktionen mit möglichem Datenverlust werden Sie um Bestätigung gebeten.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="143" />
             <source>请先在「偏好设置 → AI 助手」中填写 API Key 并启用。</source>
-            <translation>Erste eingeben ein API Key und aktivieren es in Preferences → KI Assistant.</translation>
+            <translation>Geben Sie unter „Einstellungen → KI-Assistent“ einen API-Schlüssel ein und aktivieren Sie den Assistenten.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="268" />
             <source>正在生成回复...</source>
-            <translation>Generating reply…</translation>
+            <translation>Antwort wird erstellt…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="325" />
@@ -3485,12 +3485,12 @@ Aktivieren their prerequisites under Drucker Einstellungen -&gt; Motion ability.
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="326" />
             <source>执行中</source>
-            <translation>Running</translation>
+            <translation>Wird ausgeführt</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="335" />
             <source>收起</source>
-            <translation>Collapse</translation>
+            <translation>Einklappen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="335" />
@@ -3500,52 +3500,52 @@ Aktivieren their prerequisites under Drucker Einstellungen -&gt; Motion ability.
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="371" />
             <source>此操作会修改或清除当前状态，请确认是否继续。</source>
-            <translation>Dies Vorgang modifies oder clears der aktuell state; confirm zu continue.</translation>
+            <translation>Der aktuelle Zustand wird geändert oder gelöscht. Fortfahren?</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="389" />
             <source>需要确认：</source>
-            <translation>Confirmation Required:</translation>
+            <translation>Bestätigung erforderlich:</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="419" />
             <source>允许执行</source>
-            <translation>Allow</translation>
+            <translation>Zulassen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="426" />
             <source>拒绝</source>
-            <translation>Reject</translation>
+            <translation>Ablehnen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="437" />
             <source>已允许执行</source>
-            <translation>Execution allowed</translation>
+            <translation>Ausführung erlaubt</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="437" />
             <source>已拒绝该操作</source>
-            <translation>Vorgang rejected</translation>
+            <translation>Aktion abgelehnt</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="511" />
             <source>输入指令（Enter 发送，Shift+Enter 换行）...</source>
-            <translation>Eingeben command (Eingeben zu senden, Shift+Eingeben für newline)…</translation>
+            <translation>Anweisung eingeben (Enter zum Senden, Umschalt+Enter für eine neue Zeile)…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="512" />
             <source>请先在偏好设置中配置并启用 AI 助手</source>
-            <translation>Erste configure und aktivieren der KI Assistant in Preferences</translation>
+            <translation>Richten Sie den KI-Assistenten in den Einstellungen ein und aktivieren Sie ihn.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="536" />
             <source>点击停止可中止当前对话</source>
-            <translation>Klicken Stoppen zu abort der aktuell conversation</translation>
+            <translation>Mit „Stoppen“ brechen Sie den Dialog ab</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="536" />
             <source>直连模型端点 · 本地原生工具执行</source>
-            <translation>Direct Modell endpoint · lokal native Werkzeug execution</translation>
+            <translation>Direkte Modellverbindung · Lokale Werkzeuge</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="544" />
@@ -3869,6 +3869,48 @@ Aktivieren their prerequisites under Drucker Einstellungen -&gt; Motion ability.
         <message>
             <source>Variable layer height</source>
             <translation>Variable layer height</translation>
+        </message>
+        <message>
+            <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="2009" />
+            <source>%1   首层 %2 °C，其他层 %3 °C，温差 %4 °C（上限 %5 °C）</source>
+            <translation>%1   Erste Schicht %2 °C, übrige Schichten %3 °C, Differenz %4 °C (Grenzwert %5 °C)</translation>
+        </message>
+        <message>
+            <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="2012" />
+            <source>喷嘴</source>
+            <translation>Düse</translation>
+        </message>
+        <message>
+            <source>请检查打印区域、原点和打印高度。</source>
+            <translation>Prüfen Sie den Druckbereich, den Ursprung und die Druckhöhe.</translation>
+        </message>
+        <message>
+            <source>传输前请先保存或放弃未保存的预设修改。</source>
+            <translation>Speichern oder verwerfen Sie die Änderungen am Profil vor der Übertragung.</translation>
+        </message>
+        <message>
+            <source>预设或选项已发生变化，请重新比较。</source>
+            <translation>Das Profil oder die Einstellungen wurden geändert. Bitte erneut vergleichen.</translation>
+        </message>
+        <message>
+            <source>无法调整目标打印机的喷头数量。</source>
+            <translation>Die Anzahl der Extruder am Zieldrucker konnte nicht geändert werden.</translation>
+        </message>
+        <message>
+            <source>请检查配置向导中选择的预设。</source>
+            <translation>Prüfen Sie die im Konfigurationsassistenten ausgewählten Profile.</translation>
+        </message>
+        <message>
+            <source>应用配置前请先保存或放弃未保存的预设修改。</source>
+            <translation>Speichern oder verwerfen Sie die Profiländerungen, bevor Sie die Konfiguration übernehmen.</translation>
+        </message>
+        <message>
+            <source>请选择与打印机兼容的耗材模板。</source>
+            <translation>Wählen Sie eine mit dem Drucker kompatible Filamentvorlage aus.</translation>
+        </message>
+        <message>
+            <source>覆盖当前耗材预设前，请先保存或放弃未保存的修改。</source>
+            <translation>Speichern oder verwerfen Sie Ihre Änderungen, bevor Sie das aktuelle Filamentprofil überschreiben.</translation>
         </message>
     </context>
     <context>
@@ -4250,6 +4292,35 @@ Aktivieren their prerequisites under Drucker Einstellungen -&gt; Motion ability.
             <source>开始设置</source>
             <translation>Einrichtung starten</translation>
         </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/ConfigWizardDialog.qml" line="590" />
+            <source>创建耗材</source>
+            <translation>Filament erstellen</translation>
+        </message>
+        <message>
+            <source>无法读取热床轮廓。</source>
+            <translation>Die Druckbettkontur konnte nicht gelesen werden.</translation>
+        </message>
+        <message>
+            <source>直径 (mm):</source>
+            <translation>Durchmesser (mm):</translation>
+        </message>
+        <message>
+            <source>原点 X (mm):</source>
+            <translation>X-Ursprung (mm):</translation>
+        </message>
+        <message>
+            <source>原点 Y (mm):</source>
+            <translation>Y-Ursprung (mm):</translation>
+        </message>
+        <message>
+            <source>打印高度 (mm):</source>
+            <translation>Druckhöhe (mm):</translation>
+        </message>
+        <message>
+            <source>加载热床轮廓…</source>
+            <translation>Druckbettkontur laden…</translation>
+        </message>
     </context>
     <context>
         <name>ConfirmDialog</name>
@@ -4297,7 +4368,7 @@ Aktivieren their prerequisites under Drucker Einstellungen -&gt; Motion ability.
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/CrealityLoginDialog.qml" line="130" />
             <source>网页无法显示时，可在系统浏览器打开模型库</source>
-            <translation>If der web Ansicht fails, öffnen der Modell Bibliothek in your System browser</translation>
+            <translation>Wenn die Seite nicht geladen wird, können Sie die Modellbibliothek im Browser öffnen.</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/CrealityLoginDialog.qml" line="136" />
@@ -4828,6 +4899,24 @@ Zu hinzufügen Profile für mehr Drucker, gehen zu Drucker Auswahl</translation>
         <message>
             <source>创建失败（名称重复或范围无效）</source>
             <translation>Erstellen fehlgeschlagen (Name doppelt oder Bereich ungültig)</translation>
+        </message>
+        <message>
+            <source>以下耗材预设已存在，是否覆盖？
+%1</source>
+            <translation>Diese vorhandenen Filamentprofile überschreiben?
+%1</translation>
+        </message>
+        <message>
+            <source>正在读取耗材目录…</source>
+            <translation>Filamentkatalog wird geladen…</translation>
+        </message>
+        <message>
+            <source>无法读取耗材目录，点击重试</source>
+            <translation>Filamentkatalog konnte nicht geladen werden. Zum Wiederholen klicken.</translation>
+        </message>
+        <message>
+            <source>按打印机选择耗材预设</source>
+            <translation>Filamentprofile je Drucker auswählen</translation>
         </message>
     </context>
     <context>
@@ -6032,6 +6121,38 @@ Zu hinzufügen Profile für mehr Drucker, gehen zu Drucker Auswahl</translation>
             <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="752" />
             <source>模型修复完成：仍有 %1 条开放边未修复</source>
             <translation>Modellreparatur abgeschlossen: %1 offene Kanten bleiben unrepariert</translation>
+        </message>
+        <message>
+            <source>Adaptive layer height</source>
+            <translation>Adaptive Schichthöhe</translation>
+        </message>
+        <message>
+            <source>Add filament</source>
+            <translation>Filament hinzufügen</translation>
+        </message>
+        <message>
+            <source>Add mixed filament</source>
+            <translation>Mischfilament hinzufügen</translation>
+        </message>
+        <message>
+            <source>Edit layer height</source>
+            <translation>Schichthöhe bearbeiten</translation>
+        </message>
+        <message>
+            <source>Edit mixed filament</source>
+            <translation>Mischfilament bearbeiten</translation>
+        </message>
+        <message>
+            <source>Reset layer height</source>
+            <translation>Schichthöhe zurücksetzen</translation>
+        </message>
+        <message>
+            <source>Smooth layer height</source>
+            <translation>Schichthöhe glätten</translation>
+        </message>
+        <message>
+            <source>This change would move painted faces beyond filament %1.</source>
+            <translation>Diese Änderung würde bemalten Flächen Filamentnummern über %1 zuweisen.</translation>
         </message>
     </context>
     <context>
@@ -7902,6 +8023,21 @@ Deleting es wird break those components und mark der gemischt rows als invalid. 
             <source>纹理 PEI</source>
             <translation>Strukturierte PEI</translation>
         </message>
+        <message>
+            <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="308" />
+            <source>选择或移除打印机（系统预设）</source>
+            <translation>Drucker auswählen oder entfernen (Systemprofile)</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="308" />
+            <source>创建打印机</source>
+            <translation>Drucker erstellen</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="648" />
+            <source>添加或移除耗材</source>
+            <translation>Filamente hinzufügen oder entfernen</translation>
+        </message>
     </context>
     <context>
         <name>Legend</name>
@@ -9628,6 +9764,14 @@ Instead von considering sie als multiple Objekte, should der Datei sein geladen 
             <source>纹理库写入失败：%1</source>
             <translation>Texturbibliothek-Schreibvorgang fehlgeschlagen: %1</translation>
         </message>
+        <message>
+            <source>图像转换为彩色 PNG 失败</source>
+            <translation>Das Bild konnte nicht in ein Farb-PNG konvertiert werden.</translation>
+        </message>
+        <message>
+            <source>添加彩色纹理置换层</source>
+            <translation>Farbige Displacement-Ebene hinzufügen</translation>
+        </message>
     </context>
     <context>
         <name>ObjColorDialog</name>
@@ -10882,7 +11026,7 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="100" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1096" />
             <source>AI 助手</source>
-            <translation>KI Assistant</translation>
+            <translation>KI-Assistent</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="101" />
@@ -10897,7 +11041,7 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="182" />
             <source>启用多设备页签</source>
-            <translation>Aktivieren Multi-Device Tab</translation>
+            <translation>Tab „Mehrere Geräte“ anzeigen</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="200" />
@@ -11357,7 +11501,7 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1111" />
             <source>启用 AI 助手</source>
-            <translation>Aktivieren KI Assistant</translation>
+            <translation>KI-Assistenten aktivieren</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1121" />
@@ -11413,6 +11557,46 @@ Dies discards dies Profil's overrides und verwendet der global configuration.</t
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1207" />
             <source>应用</source>
             <translation>Anwenden</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="19" />
+            <source>无</source>
+            <translation>Keine</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="19" />
+            <source>平移</source>
+            <translation>Verschieben</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="19" />
+            <source>旋转</source>
+            <translation>Drehen</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="762" />
+            <source>无需按鼠标键。按住 Alt 移动以旋转，按住 Shift 移动以平移。</source>
+            <translation>Bewegen Sie den Zeiger ohne gedrückte Maustaste. Halten Sie zum Drehen die Alt-Taste und zum Verschieben die Umschalttaste gedrückt.</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="769" />
+            <source>环绕速度倍率</source>
+            <translation>Faktor für die Drehgeschwindigkeit</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="788" />
+            <source>左键拖动</source>
+            <translation>Ziehen mit linker Maustaste</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="800" />
+            <source>中键拖动</source>
+            <translation>Ziehen mit mittlerer Maustaste</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="812" />
+            <source>右键拖动</source>
+            <translation>Ziehen mit rechter Maustaste</translation>
         </message>
     </context>
     <context>
@@ -19328,6 +19512,31 @@ Bitte note that saving wird overwrite der aktuell preset.</translation>
             <source>保存</source>
             <translation>Speichern</translation>
         </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="155" />
+            <source>温度安全检查</source>
+            <translation>Temperaturprüfung</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="180" />
+            <source>部分首层与其他层的温差超过安全上限。请返回修改，或确认后继续。</source>
+            <translation>Einige Temperaturunterschiede zwischen der ersten und den übrigen Schichten überschreiten den Sicherheitsgrenzwert. Gehen Sie zurück und ändern Sie die Werte oder fahren Sie fort, wenn dies beabsichtigt ist.</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="196" />
+            <source>本次会话不再提醒此预设</source>
+            <translation>Diese Warnung für dieses Profil bis zum Beenden der App ausblenden</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="203" />
+            <source>返回</source>
+            <translation>Zurück</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="208" />
+            <source>继续</source>
+            <translation>Fortfahren</translation>
+        </message>
     </context>
     <context>
         <name>SelectMachineDialog</name>
@@ -20292,7 +20501,7 @@ Setzen es zu 100% zu aktivieren Firmware retraction?</translation>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/SettingsViewModel.cpp" line="24" />
             <source>AI 助手</source>
-            <translation>KI Assistant</translation>
+            <translation>KI-Assistent</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/SettingsViewModel.cpp" line="25" />
@@ -24092,6 +24301,139 @@ Bitte Modell über das obere Menü importieren</translation>
             <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="64" />
             <source>放弃</source>
             <translation>Verwerfen</translation>
+        </message>
+    </context>
+    <context>
+        <name>PrepareVariableLayerHeightPanel</name>
+        <message>
+            <source>Min %1 / Max %2 / 默认 %3 mm · 预计层数 %4</source>
+            <translation>Min. %1 / Max. %2 / Standard %3 mm · Ca. %4 Schichten</translation>
+        </message>
+        <message>
+            <source>可变层高</source>
+            <translation>Variable Schichthöhe</translation>
+        </message>
+        <message>
+            <source>平滑 (Smooth)</source>
+            <translation>Glätten</translation>
+        </message>
+        <message>
+            <source>平滑半径</source>
+            <translation>Glättungsradius</translation>
+        </message>
+        <message>
+            <source>自适应 (Adaptive)</source>
+            <translation>Adaptiv</translation>
+        </message>
+        <message>
+            <source>质量 / 速度</source>
+            <translation>Qualität / Geschwindigkeit</translation>
+        </message>
+        <message>
+            <source>重置 (Reset)</source>
+            <translation>Zurücksetzen</translation>
+        </message>
+    </context>
+    <context>
+        <name>NewProjectPresetDialog</name>
+        <message>
+            <source>打印机</source>
+            <translation>Drucker</translation>
+        </message>
+        <message>
+            <source>耗材</source>
+            <translation>Filament</translation>
+        </message>
+        <message>
+            <source>工艺</source>
+            <translation>Prozess</translation>
+        </message>
+        <message>
+            <source>新建项目</source>
+            <translation>Neues Projekt</translation>
+        </message>
+        <message>
+            <source>选择要保留或保存的预设修改。未勾选的选项将恢复原值。</source>
+            <translation>Wählen Sie die Änderungen aus, die Sie behalten oder speichern möchten. Nicht ausgewählte Einstellungen werden zurückgesetzt.</translation>
+        </message>
+        <message>
+            <source>工程已保存。选择要带入新项目的预设修改。</source>
+            <translation>Projekt gespeichert. Welche Änderungen an den Profilen möchten Sie ins neue Projekt übernehmen?</translation>
+        </message>
+        <message>
+            <source>设置</source>
+            <translation>Einstellung</translation>
+        </message>
+        <message>
+            <source>原值</source>
+            <translation>Bisheriger Wert</translation>
+        </message>
+        <message>
+            <source>新值</source>
+            <translation>Neuer Wert</translation>
+        </message>
+        <message>
+            <source>记住我的选择（保存时仍需确认名称）</source>
+            <translation>Auswahl merken (Namen beim Speichern bestätigen)</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Abbrechen</translation>
+        </message>
+        <message>
+            <source>放弃</source>
+            <translation>Verwerfen</translation>
+        </message>
+        <message>
+            <source>保存</source>
+            <translation>Speichern</translation>
+        </message>
+        <message>
+            <source>保留</source>
+            <translation>Behalten</translation>
+        </message>
+        <message>
+            <source>保存预设</source>
+            <translation>Profile speichern</translation>
+        </message>
+        <message>
+            <source>覆盖当前预设</source>
+            <translation>Aktuelles Profil überschreiben</translation>
+        </message>
+        <message>
+            <source>另存为新预设名称</source>
+            <translation>Neuer Profilname</translation>
+        </message>
+        <message>
+            <source>无法保存预设。请检查名称和文件夹的写入权限。工程和编辑内容已保留。</source>
+            <translation>Profile konnten nicht gespeichert werden. Prüfen Sie die Namen und die Schreibrechte für den Ordner. Ihr Projekt und Ihre Änderungen bleiben erhalten.</translation>
+        </message>
+    </context>
+    <context>
+        <name>LayerHeightLimitDialog</name>
+        <message>
+            <source>层高</source>
+            <translation>Schichthöhe</translation>
+        </message>
+        <message>
+            <source>层高过小，将设为 %1 mm。</source>
+            <translation>Die Schichthöhe ist zu gering und wird auf %1 mm gesetzt.</translation>
+        </message>
+        <message>
+            <source>层高超出打印机设置中挤出机的层高限制，可能影响打印质量。是否调整为 %1 mm？</source>
+            <translation>Die Schichthöhe liegt außerhalb der in den Druckereinstellungen festgelegten Extrudergrenzen. Dies kann die Druckqualität beeinträchtigen. Auf %1 mm anpassen?</translation>
+        </message>
+        <message>
+            <source>忽略</source>
+            <translation>Ignorieren</translation>
+        </message>
+        <message>
+            <source>确定</source>
+            <translation>OK</translation>
+        </message>
+        <message>
+            <source>调整</source>
+            <translation>Anpassen</translation>
         </message>
     </context>
 </TS>

@@ -299,20 +299,30 @@ Rectangle {
 
                     CxComboBox {
                         id: printerPresetCombo
+                        objectName: "sidebarPrinterPresets"
                         Layout.fillWidth: true
                         Layout.preferredHeight: 30
                         frameless: true
                         font.pixelSize: Theme.fontSizeMD
-                        model: root.configVm ? root.configVm.decoratedPrinterPresetNames : []
-                        currentIndex: {
+                        readonly property var names: root.configVm ? root.configVm.decoratedPrinterPresetNames : []
+                        model: names.slice().concat([qsTr("选择或移除打印机（系统预设）"), qsTr("创建打印机")])
+                        readonly property int presetIndex: {
                             if (!root.configVm) return -1
-                            return root.configVm.decoratedPrinterPresetNames.indexOf(root.configVm.currentPrinterPreset)
+                            const current = root.configVm.currentPrinterPreset
+                            for (let i = 0; i < names.length; ++i)
+                                if (root.configVm.plainPresetName(names[i]) === current) return i
+                            return -1
                         }
+                        currentIndex: presetIndex
                         onActivated: (i) => {
                             if (!root.configVm) return
-                            if (i >= 0 && i < model.length)
-                                root.configVm.requestCurrentPrinterPreset(
-                                    root.configVm.plainPresetName(model[i]))
+                            if (i >= 0 && i < names.length)
+                                root.configVm.requestCurrentPrinterPreset(root.configVm.plainPresetName(names[i]))
+                            else if (i === names.length)
+                                sidebarWizard.invoke("openForTier", "printer", 0)
+                            else if (i === names.length + 1)
+                                root.createPreset(2)
+                            currentIndex = Qt.binding(function() { return printerPresetCombo.presetIndex })
                         }
                     }
 
@@ -320,7 +330,7 @@ Rectangle {
                     // isPresetDirty — 8px accent dot with the compatibility
                     // tooltip, matching the process row's marker.
                     Rectangle {
-                        visible: !!root.configVm && root.configVm.isPresetDirtyForTier("printer")
+                        visible: !!root.configVm && root.configVm.isPrinterPresetDirty
                         Layout.preferredWidth: 8
                         Layout.preferredHeight: 8
                         Layout.rightMargin: 2
@@ -507,16 +517,8 @@ Rectangle {
             ]
             onExtraActionTriggered: (index) => {
                 if (index === 0) {
-                    // v2.5.3 B4: the +/- buttons manage PHYSICAL slots; with a
-                    // mixed tail present the total count differs from the row
-                    // count, so both sides compute from the slot count
-                    // (upstream add_filament inserts after the last physical
-                    // filament, Plater.cpp:5940-5963).
-                    const total = root.configVm ? root.configVm.filamentSlotCount() : 1
-                    if (total < 64) { // MAXIMUM_EXTRUDER_NUMBER (libslic3r.h:65)
-                        if (root.configVm)
-                            root.configVm.setExtruderCount(total + 1)
-                    }
+                    if (root.editorVm)
+                        root.editorVm.addFilamentSlot()
                 } else if (index === 1) {
                     Backend.showWipeTowerDialog()
                 } else if (index === 2) {
@@ -637,27 +639,31 @@ Rectangle {
 
                         CxComboBox {
                             id: filamentCombo
+                            objectName: "sidebarFilamentPresets" + filamentPixelRow.index
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             frameless: true
                             font.pixelSize: Theme.fontSizeMD
-                            model: root.configVm ? root.configVm.decoratedFilamentPresetNames : []
-                            currentIndex: {
+                            readonly property var names: root.configVm ? root.configVm.decoratedFilamentPresetNames : []
+                            model: names.slice().concat([qsTr("添加或移除耗材")])
+                            readonly property int presetIndex: {
                                 if (!root.configVm) return -1
                                 var slotPreset = root.configVm.filamentPresetForSlot(filamentPixelRow.index)
-                                var names = root.configVm.decoratedFilamentPresetNames
                                 for (var i = 0; i < names.length; i++) {
                                     if (root.configVm.plainPresetName(names[i]) === slotPreset) return i
                                 }
                                 return -1
                             }
+                            currentIndex: presetIndex
                             onActivated: (i) => {
                                 if (!root.configVm) return
-                                var names = root.configVm.decoratedFilamentPresetNames
                                 if (i >= 0 && i < names.length)
                                     root.configVm.requestFilamentPresetForSlot(
                                         filamentPixelRow.index,
                                         root.configVm.plainPresetName(names[i]))
+                                else if (i === names.length)
+                                    sidebarWizard.invoke("openForTier", "filament", filamentPixelRow.index)
+                                currentIndex = Qt.binding(function() { return filamentCombo.presetIndex })
                             }
                         }
 
@@ -789,7 +795,7 @@ Rectangle {
                 } else if (index === 1) {
                     paramsListDialog.open()
                 } else if (index === 2) {
-                    presetCompareDialog.open()
+                    presetCompareDialog.openForTier("")
                 }
             }
             actionIcon: "qrc:/qml/assets/icons/orca_settings.svg"
@@ -813,7 +819,7 @@ Rectangle {
                 iconSize: 14
                 cxStyle: CxIconButton.Style.Ghost
                 bareBorder: true
-                visible: !!root.configVm && root.configVm.isPresetDirtyForTier("print")
+                visible: !!root.configVm && root.configVm.isPrintPresetDirty
                 iconSource: "qrc:/qml/assets/icons/orca_undo.svg"
                 toolTipText: qsTr("放弃未保存的修改")
                 onClicked: {
@@ -856,7 +862,7 @@ Rectangle {
                     }
 
                     Rectangle {
-                        visible: !!root.configVm && root.configVm.isPresetDirtyForTier("print")
+                        visible: !!root.configVm && root.configVm.isPrintPresetDirty
                         Layout.preferredWidth: 8
                         Layout.preferredHeight: 8
                         Layout.rightMargin: 4
@@ -876,9 +882,10 @@ Rectangle {
                 bareBorder: true
                 iconSource: "qrc:/qml/assets/icons/orca_save.svg"
                 toolTipText: qsTr("保存当前工艺预设")
+                objectName: "sidebarSaveProcess"
                 onClicked: {
                     if (root.configVm)
-                        root.configVm.requestSavePresetForTier("print")
+                        root.savePreset("print")
                 }
             }
 
@@ -1354,6 +1361,7 @@ Rectangle {
                                                 anchors.left: parent.left
                                                 anchors.right: parent.right
                                                 optionModel: root.paramsOptionModel
+                                                configVm: root.configVm
                                                 optIdx: paramsDelegate.optIdx
                                                 rowIndex: paramsDelegate.index
                                                 searchText: root.paramsSearchText
@@ -1468,6 +1476,49 @@ Rectangle {
         }
     }
 
+    function createPreset(category) {
+        sidebarCreate.setProp("initialCategory", category)
+        sidebarCreate.open()
+    }
+
+    function savePreset(tier) {
+        sidebarSaveAs.setProp("presetTier", tier)
+        sidebarSaveAs.invoke("requestSave")
+    }
+
+    // Actions at the end of the preset lists are commands, never selections.
+    // Host them on the originating canvas, including when Settings is closed.
+    CxDialogHost {
+        id: sidebarCreate
+        deferredGate: false
+        sourceComponent: CreatePresetsDialog {
+            objectName: "sidebarCreatePreset"
+            configVm: root.configVm
+        }
+    }
+    CxDialogHost {
+        id: sidebarWizard
+        deferredGate: false
+        sourceComponent: ConfigWizardDialog {
+            objectName: "sidebarPresetWizard"
+            configVm: root.configVm
+            onCreateFilamentRequested: root.createPreset(1)
+        }
+    }
+    CxDialogHost {
+        id: sidebarSaveAs
+        deferredGate: false
+        sourceComponent: SavePresetDialog {
+            objectName: "sidebarSavePreset"
+            configVm: root.configVm
+            presetTier: "print"
+            onSaveCancelled: {
+                if (root.configVm && root.configVm.pendingUnsavedTier === presetTier)
+                    root.configVm.requestCancelPendingChanges()
+            }
+        }
+    }
+
     // Preset compare (Orca ParamsPanel m_compare_btn, ParamsPanel.cpp:291):
     // self-contained diff dialog over comparePresetsDetailed; scoped here so
     // the sidebar compare icon reaches it without opening SettingsDialog
@@ -1489,8 +1540,8 @@ Rectangle {
         // an undefined one warns.
         target: root.configVm ? root.configVm : null
         function onPendingUnsavedChangesRequested() {
-            if (root.configVm && root.configVm.beginUnsavedDialog()
-                && sidebarUnsavedLoader.item)
+            if (root.visible && root.configVm && sidebarUnsavedLoader.item
+                && root.configVm.beginUnsavedDialog())
                 sidebarUnsavedLoader.item.openDialog()
         }
     }
@@ -1507,7 +1558,7 @@ Rectangle {
                 if (!root.configVm)
                     return
                 if (sidebarUnsavedDialog.action === "save") {
-                    root.configVm.requestSavePendingChanges()
+                    root.savePreset(sidebarUnsavedDialog.presetTier)
                 } else if (sidebarUnsavedDialog.action === "discard") {
                     root.configVm.requestDiscardPendingChanges()
                 } else if (sidebarUnsavedDialog.action === "transfer") {
@@ -1565,7 +1616,7 @@ Rectangle {
             // (Menu.count/itemAt drive CxMenu's width sizing and the test
             // clicks; a Repeater's items stay invisible to both).
             Instantiator {
-                model: root.configVm ? root.configVm.filamentSlotCount() : 0
+                model: root.configVm ? root.configVm.filamentSlotTotal : 0
                 delegate: CxMenuItem {
                     required property int index
                     // Merge targets list every other slot, labelled by its
@@ -1817,6 +1868,7 @@ Rectangle {
                     }
 
                     ScopeSegment {
+                        objectName: "objectScopeButton"
                         text: qsTr("对象")
                         joined: true
                         // 盘并入对象模式后，非全局即对象选中（盘参数

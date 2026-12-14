@@ -17,3 +17,76 @@
 - 先给出能使旧实现失败的输入与可观察结果，再验证修复和反例。明确缺少前置条件、执行失败与超时的区别。用限定时间的状态或信号等待，隔离持久化配置并在失败路径也恢复现场。
 - 行为通过运行时断言保护。不可用实现、禁止依赖、资源注册等静态约束可保留结构检查，说明理由。重构触发旧源码字符串断言时先核实真实行为，以等效或更强覆盖替换，禁止简单放宽或删除断言。
 - 参考 `QmlSmokeTests::s7MockSurfacesCarryDisclosureToken` 的运行时披露检查。视觉基线维护见[像素测试规范](visual_baseline/README.md)。预期输出变化须说明产品依据并复核差异，不能用自动更新基线代替验收。
+
+## Apple Silicon 隔离复验
+
+在已解锁、可用的测试桌面运行。只操作本次启动的进程，保持原有应用和工程不变。使用 Release 构建，关闭 QML 热重载。每次新建目录，避免把上次的截图或工程当成本轮证据。
+
+```sh
+run="$(mktemp -d "$PWD/build/metal-XXXXXX")"
+mkdir "$run/home"
+env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
+  OWZX_UI_NATIVE_METAL=1 OWZX_RHI_PREVIEW_PERF=1 OWZX_UI_SHOTS_DIR="$run" \
+  ./build/QmlInteractiveUiTests layerHeightWarningAdjustsOrKeepsInput printerWizardSavesOffsetGeometry \
+  newProjectPresetGuardFlow saveAsBatchRollbackOnSecondTierFailure newProjectPresetRememberReplay \
+  previewPlateSwitchRendersActiveResult navigationPreferencesDriveSharedViewport \
+  transferPresetAndSaveInsideProjectFromDialogs workflowAndTreeKeyboardAccess \
+  wizardVendorSelectionCanBeCancelledAndReopened filamentCreationUsesEachPrinterChoice \
+  translatedWorkflowAndAiGuide aiEntrySettingsAndKeyboardReturn
+```
+
+检查首个可绘制视口的六盘构图、不同盘轨迹和选中框。把日志里的 plate、result、builds、uploads、residentBytes、evictions 与截图对应，重切后要换结果。设备释放、复建及读回见 `PreviewToolpathGeometryTests`。相机的偏移原点和圆床见 `ViewportContextMenuTests::previewReentryFitsPublishedPlateBeforeFirstFrame`。键鼠和原生手势测试使用合成事件。
+
+## 已复核的行为边界
+
+2026-12-15 在 Apple M6、macOS 27.0、Qt 6.12 Release 下执行上述 13 个窗口场景，外加初始化和清理，15 项通过，无跳过。以下测试名可用于定位对应输入、失败分支和断言。
+
+| 范围 | 证据与边界 |
+|---|---|
+| VIEW-01 | Metal 的 `previewPlateSwitchRendersActiveResult` 从单盘增至六盘，经准备页与预览盘列表切换第 1、6 盘。核对首个可绘制帧、选中盘和轨迹。偏移矩形与圆床用视口投影、平移与旋转断言覆盖。 |
+| VIEW-02 | 同轮 A、B 首次各构建 1 次、上传 3 次，返回 A→B→A 每次均为 0 构建、0 上传。A 重切换结果后构建 1 次、上传 3 次、逐出 1 项。两盘条目驻留峰值 2,250,144 字节，仅统计轨迹缓存。设备重建另见 `gpuCache_invalidatesResliceAndReleasesDevice`。 |
+| INPUT-01 | 对照上游 `GLCanvas3D.cpp`，`touchpadMovesOnlyWithoutButtonsAndWithOneModifier`、`nativeGesturesRotateAtPlateAndPanAtInitialDepth` 和 `controlPivotSurvivesTouchpadOrbit` 核对 Alt、Shift、组合键、按键状态、旋转中心及平移深度。Metal 窗口验证偏好生效，物理触控板手感未测。 |
+| UX-01、UX-02 | `aiEntrySettingsAndKeyboardReturn` 验证无密钥时从设置到 AI 引导、返回和关闭，无外发请求。`workflowAndTreeKeyboardAccess` 核对可访问名称、Tab、方向键、对象树选择和焦点。六语种在 1100×700、1440×900 检查工作流标题和 AI 引导布局，未对所有译文逐句审校。 |
+| PRESET-01 | `newProjectPresetGuardFlow`、`saveAsBatchRollbackOnSecondTierFailure`、`newProjectPresetRememberReplay` 从窗口验证工程和预设均有改动时的逐键选择、取消、写盘、失败回滚与记忆重放。 |
+| PRESET-02 | `mixedFilamentInsertionRemapsPaintAndPlateMapsThroughUndoAnd3mf` 和 `deletingPrimaryFilamentPromotesPresetAndRestoresEdits` 核对涂装、对象、盘、喷头、撤销和重开。删除首槽后，新首槽保留 224 °C，避免继承已删槽的 209 °C。 |
+| PRESET-03 | `printerWizardSavesOffsetGeometry`、`createdPrinterReopensWithOffsetBedAndCompatibleTemplates` 验证偏移床面与打印高度落盘、重开和 G-code。另验向导取消与跨厂商持久化、各机型耗材模板、多喷头层高警告、工程预设隔离与比较传递。按 `Tab.cpp`、`UnsavedChangesDialog.cpp` 在编辑层传递选中参数，显式保存前目标文件不变。 |
+| SLICE-01 至 03 | `sliceInvalidationRejectsInFlightResult` 覆盖串、并行失效。`test_printable_area_reaches_gcode_in_millimeters` 和 `test_absolute_and_percent_line_widths` 核对坐标与线宽。`sliceAllPreservesActiveCachedResult` 验证再次全部切片保留有效结果。`sliceAllInjectsPresetConfigBeforeFirstSlice` 经编辑器入口锁定第二盘，验证首盘缓存命中时没有忙状态或新任务，失效后会按 0.16 mm 重新切成 125 层。Windows 金样、计时和步骤画像独立判断。 |
+
+### 工程导出与自动恢复
+
+- 对照固定上游 `MainFrame.cpp::can_export_model`。`QmlInteractiveUiTests::batchExportDialogsDecodeUrls` 在尚未切片时点选文件菜单中的模型和 3MF 副本导出，检查含中文、空格、井号和字面百分号的目标路径与最终文件。Windows 文件名以字面 `%3F` 检查重复解码，问号只出现在 URL 解码输入中。
+- `projectExportUsesLivePresetsAndWaitsForCompletion` 在手动保存前导出 3MF，重开核对项目内工艺与 0.17 mm 层高，再检查工程页另存和失败回报。`AppToolTests::modelExportReportsDispatchAndActualResult` 区分工具请求已受理与实际写入完成。
+- `ViewModelSmokeTests::loadFailureAndCancelAllowReimport` 在两盘工程中导入损坏文件和主动取消，核对原工程的模型、盘、选中项、文档路径与状态指纹。另存后新建工程应清空保存目标，随后导出副本不改变当前工程。
+- `ViewModelSmokeTests::projectOnlyPresetsFollowProjectLifetime` 覆盖定时恢复快照中的预设、喷头和体积映射。`projectArchiveFailurePreservesExistingDestination` 在派发时取消，逐字节比较原件并核对临时文件清理。Windows 另测目标文件被锁定时的行为。
+
+### 引擎依赖
+
+`ServiceSeamTests::openVdbEngineMeshRoundTrip` 从固定引擎生成 12 mm 立方体，经 `mesh_to_grid` 和 `grid_to_mesh` 往返。检查活跃体素、三角网格及各轴尺寸误差小于 1 mm。该项只验证 OpenVDB 的实际构建、加载和转换能力，完整 SLA 工作流仍待产品定界。
+
+## macOS 安装包
+
+```sh
+APPLE_SIGNING_IDENTITY=- bash scripts/package_mac_bundle.sh build
+root="$(mktemp -d "$PWD/build/dmg-XXXXXX")/suite"
+python3 -B scripts/verify_mac_bundle.py build/OWzxSlicer-macos-arm64.dmg --install-to "$root"
+profile="$root/gui"
+mkdir -p "$profile/tmp" "$profile/logs"
+cd "$root/jobs"
+env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile" \
+  OWZX_DIAGNOSTIC_DIR="$profile/logs" TMPDIR="$profile/tmp/" PATH=/usr/bin:/bin LANG=zh_CN.UTF-8 \
+  "$root/Applications/OWzxSlicer.app/Contents/MacOS/OWzxSlicer" --allow-multiple-instances
+```
+
+安装脚本从只读挂载的镜像复制应用，校验签名并用随包 CLI 生成和重开 `sample.3mf`。图形验收需另走首启，选择 Creality CR-10 0.4 nozzle 与 CR-PLA @CR-10-all，关闭后用相同环境重开并传入 `"$root/jobs/input.stl"`。核对型号和耗材，从窗口切片并用系统保存框导出到本次 jobs 下的新文件。检查 `printer_settings_id`、`print_settings_id`、`filament_settings_id`、`printable_area`、`printable_height`、实际挤出和换层标记。重开导出的 G-code，比较层数、运动条数和预计总时长。总时长见文件尾的 `estimated printing time (normal mode)`。缺少逐段时钟时按运动耗时和停留时长估算中间进度。启动引线与第一层高度不同也不能多计层。记录 DMG 和二进制 SHA-256，签名、正式公证和各平台兼容性分别判断。
+
+### 2026-12-15 临时签名安装实测
+
+在上述 Apple Silicon 环境中从只读挂载的镜像安装到隔离目录。验证 283 个 arm64 Mach-O 文件、临时签名、随包 CLI 的 3MF 往返与切片。用独立配置从首启选择 CR-10 和 CR-PLA，重启后导入 20 mm 方块。系统保存框沿用了上一候选包的隔离 `jobs` 目录，使用新文件名 `owzx-release.gcode`。三个预设 ID 分别为 `Creality CR-10 0.4 nozzle`、`0.08mm Extra Fine @Creality CR-10 0.4 nozzle`、`CR-PLA @CR-10-all`。床形与可打印区域为从 (0,0) 到 (300,300) mm 的方形，打印高度 400 mm。核对 249 个换层标记、1,300.43 mm 耗材与 3.88 g 重量。再次启动安装版重开文件，Metal 预览显示 249 层、18,126 条运动和 51 分 42 秒，与切片总时长一致。无估时和双时间模式的独立回归见 `PreviewParserTests`。
+
+| 产物 | SHA-256 |
+|---|---|
+| DMG | `2ffc3d4eba7249851b9aa75ea4024a36ae3b29b6968a4f3ade8a3f5ddebfa80b` |
+| 安装后 GUI | `b7eb4989881129286d158a5ccdec530cbb32c3de533943c0ec3eeb3e0c1ab4d7` |
+| 系统保存框导出的 G-code，638,301 字节 | `c8296dc5c9cf92223a7e1084951842c0da1d9f688aa8466309cffa97c8cf5e7a` |
+
+当前 OpenCV 动态库的最低版本标记为 macOS 27.2，链接目标为 27.0。本机 27.0 已完成上述流程，仍需在正式分发前核实最低系统兼容性。正式签名和公证待办。

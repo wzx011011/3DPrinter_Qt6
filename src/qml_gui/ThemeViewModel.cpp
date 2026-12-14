@@ -1,3 +1,4 @@
+#include "core/util/UiSettings.h"
 #include "ThemeViewModel.h"
 #include "BackendContext.h"
 
@@ -277,8 +278,7 @@ void BackendContext::applyUiScale(int idx)
   // effect in the live process. Write that real key instead of the former
   // in-memory m_uiScale — which had zero consumers and never reached the
   // key, making the preference a silent no-op.
-  QSettings uiStore(QSettings::NativeFormat, QSettings::UserScope,
-                    QStringLiteral("OWzx"), QStringLiteral("UI"));
+  auto uiStore = OWzx::uiSettings();
   uiStore.setValue(QStringLiteral("ui/scaleFactor"), kScales[idx]);
 }
 

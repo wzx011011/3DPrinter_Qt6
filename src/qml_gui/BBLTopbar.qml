@@ -671,7 +671,9 @@ Item {
 
             // AI 助手入口（启用后常驻；补右缘 22px 窄条难发现的问题）。
             CxButton {
+                id: aiToggle
                 objectName: "topbarAiToggle"
+                Accessible.name: toolTipText
                 visible: Backend && Backend.aiControlActive
                 cxStyle: CxButton.Style.Ghost
                 compact: true
@@ -736,9 +738,13 @@ Item {
                 spacing: 0
 
                 Repeater {
+                    id: workflowButtons
                     model: root.workflowTabs
                     delegate: Button {
                         id: workflowTab
+                        required property int index
+                        objectName: "workflowTab" + modelData.pos
+                        Accessible.selected: Backend.currentPage === modelData.pos
                         required property var modelData
                         Layout.preferredWidth: Math.max(112, workflowLabel.implicitWidth + 48)
                         Layout.fillHeight: true
@@ -749,6 +755,17 @@ Item {
                         onClicked: root.selectWorkflowTab(workflowTab.modelData)
 
                         Keys.onPressed: (event) => {
+                            // On macOS the default Tab chain can skip buttons.
+                            // Leave both ends to the surrounding focus chain.
+                            if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+                                const back = event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier)
+                                const neighbor = workflowButtons.itemAt(index + (back ? -1 : 1))
+                                if (neighbor) {
+                                    neighbor.forceActiveFocus(back ? Qt.BacktabFocusReason : Qt.TabFocusReason)
+                                    event.accepted = true
+                                }
+                                return
+                            }
                             if (event.key === Qt.Key_Return
                                     || event.key === Qt.Key_Enter
                                     || event.key === Qt.Key_Space) {
@@ -764,6 +781,7 @@ Item {
                         contentItem: Item {
                             Text {
                                 id: workflowLabel
+                                objectName: "workflowLabel"
                                 anchors.centerIn: parent
                                 text: workflowTab.modelData.label
                                 color: Backend.currentPage === workflowTab.modelData.pos ? Theme.textOnAccent : Theme.chromeText
@@ -1175,12 +1193,12 @@ Item {
                 onTriggered: root.exportAllGcode3mfRequested()
             }
             CxMenuItem {
-                enabled: Backend.canExport
+                enabled: Backend.canSave && !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0
                 text: qsTr("导出项目 3MF...")
                 onTriggered: root.exportProject3mfRequested()
             }
             CxMenuItem {
-                enabled: Backend.canExport
+                enabled: Backend.canSave && !!Backend.editorViewModel && Backend.editorViewModel.modelCount > 0
                 text: qsTr("Export Model")
                 onTriggered: root.exportModelRequested()
             }
@@ -1593,6 +1611,7 @@ Item {
 
     // 追加 BBLTopbar 缺失的信号（追加在末尾以保持代码可读）
     signal preferencesRequested()
+    function focusAiToggle() { aiToggle.forceActiveFocus(Qt.OtherFocusReason) }
     signal aiAssistantToggleRequested()
     signal aboutRequested()
     signal shortcutOverviewRequested()

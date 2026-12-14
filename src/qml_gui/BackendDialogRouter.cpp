@@ -116,6 +116,16 @@ void BackendContext::setConfigWizardCompleted(bool completed)
   QSettings settings;
   settings.setValue(QStringLiteral("wizard/completed"), completed);
 
+  // The first wizard establishes initial presets for an empty document
+  // (ProjectDirtyStateManager::update_from_presets). A document already
+  // opened, recovered or edited during startup owns its own baseline.
+  if (completed && projectViewModel_ && projectViewModel_->currentProjectPath().isEmpty()
+      && !projectViewModel_->modelDirty() && projectService_ && !projectService_->loading()
+      && !projectService_->isSaving() && projectService_->modelCount() == 0
+      && projectService_->plateCount() == 1 && !presetsModified()
+      && presetService_ && presetService_->projectPresetNames().isEmpty())
+    projectViewModel_->newProject();
+
   emit configWizardCompletedChanged();
 }
 
@@ -304,26 +314,19 @@ QVariantMap BackendContext::systemInfo() const
 
 bool BackendContext::presetsModified() const
 {
-  return configViewModel_ && configViewModel_->globalModifiedCount() > 0;
+  return configViewModel_ && (configViewModel_->isPrintPresetDirty()
+      || configViewModel_->isFilamentPresetDirty() || configViewModel_->isPrinterPresetDirty());
 }
 
-QString BackendContext::applyNewProjectPresetChoice(const QString &choice)
+QString BackendContext::applyNewProjectPresetChoice(const QString &choice, const QVariantMap &keysByTier)
 {
-  if (!configViewModel_)
-    return QStringLiteral("none");
   if (!presetsModified())
     return QStringLiteral("none");
-  if (choice == QStringLiteral("keep"))
-    return QStringLiteral("keep");
-  if (choice == QStringLiteral("discard"))
-  {
-    for (const QString &tier : {QStringLiteral("printer"), QStringLiteral("filament"), QStringLiteral("print")})
-      configViewModel_->revertPresetForTier(tier);
-    return QStringLiteral("discard");
-  }
-  if (choice == QStringLiteral("save"))
-    return QStringLiteral("failed");
-  return QStringLiteral("cancel");
+  if (choice != QStringLiteral("keep") && choice != QStringLiteral("discard"))
+    return choice == QStringLiteral("save") ? QStringLiteral("failed") : QStringLiteral("cancel");
+  using Action = ConfigViewModel::NewProjectPresetAction;
+  const auto action = choice == QStringLiteral("keep") ? Action::Keep : Action::Discard;
+  return configViewModel_->applyNewProjectPresets(action, keysByTier) ? choice : QStringLiteral("failed");
 }
 
 QStringList BackendContext::modifiedPresetTiers() const
@@ -338,70 +341,14 @@ QStringList BackendContext::modifiedPresetTiers() const
 }
 
 QString BackendContext::applyNewProjectPresetSaveAsSelected(const QVariantMap &namesByTier,
-                                                              const QVariantMap &keysByTier)
+                                                             const QVariantMap &keysByTier,
+                                                             const QStringList &overwriteTiers)
 {
-  if (!configViewModel_ || !presetsModified())
+  if (!presetsModified())
     return QStringLiteral("none");
-  struct Plan { QString tier; int category; QString newName; QString base; QVariantMap overrides; };
-  std::vector<Plan> plan;
-  static const struct { const char *tier; int category; } kTiers[] = {
-      {"print", 0}, {"filament", 1}, {"printer", 2}};
-  for (const auto &kt : kTiers)
-  {
-    const QString tier = QString::fromLatin1(kt.tier);
-    if (configViewModel_->tierModifiedCount(tier) <= 0)
-      continue;
-    if (keysByTier.contains(tier) && keysByTier.value(tier).toStringList().isEmpty())
-      continue;
-    const QStringList selected = keysByTier.value(tier).toStringList();
-    const QVariantMap edited = configViewModel_->editableValuesMapForTier(tier);
-    QVariantMap overrides;
-    for (int i = 0; i < configViewModel_->tierModifiedCount(tier); ++i)
-    {
-      const QString key = configViewModel_->tierModifiedKey(tier, i);
-      if (key.isEmpty() || !edited.contains(key))
-        continue;
-      if (keysByTier.contains(tier) && !selected.contains(key))
-        continue;
-      overrides.insert(key, edited.value(key));
-    }
-    if (overrides.isEmpty())
-      continue;
-    const QString newName = namesByTier.value(tier).toString().trimmed();
-    plan.push_back({tier, kt.category, newName,
-                    tier == QStringLiteral("printer") ? configViewModel_->currentPrinterPreset()
-                    : tier == QStringLiteral("filament") ? configViewModel_->currentFilamentPreset()
-                                                         : configViewModel_->currentPrintPreset(),
-                    overrides});
-  }
-  if (plan.empty())
-    return QStringLiteral("failed");
-  {
-    QSet<QString> seenNames;
-    for (const auto &p : plan)
-    {
-      if (p.newName.isEmpty() || configViewModel_->savePresetNameErrorCode(p.category, p.newName) != 0)
-        return QStringLiteral("failed");
-      if (seenNames.contains(p.newName))
-        return QStringLiteral("failed");
-      seenNames.insert(p.newName);
-    }
-  }
-  QStringList created;
-  for (const auto &p : plan)
-  {
-    if (!configViewModel_->createPresetFromBase(p.category, p.newName, p.base, p.overrides, false))
-    {
-      for (const QString &n : created)
-        if (presetService_)
-          presetService_->deletePreset(n);
-      if (configViewModel_)
-        configViewModel_->refreshPresetListModel();
-      return QStringLiteral("failed");
-    }
-    created.append(p.newName);
-  }
-  return QStringLiteral("save");
+  return configViewModel_->applyNewProjectPresets(ConfigViewModel::NewProjectPresetAction::Save,
+                                                  keysByTier, namesByTier, overwriteTiers)
+      ? QStringLiteral("save") : QStringLiteral("failed");
 }
 
 void BackendContext::topbarNewProject()
@@ -413,8 +360,19 @@ void BackendContext::topbarNewProject()
   // guard. newProject() runs last so isDirty=false is the final state.
   if (editorViewModel_)
     editorViewModel_->clearWorkspace();
+  if (configViewModel_)
+    configViewModel_->clearProjectEmbeddedPresets();
+  if (projectService_) {
+    projectService_->setProjectEmbeddedPresets({});
+    projectService_->setProjectConfigOverlay({});
+  }
   if (projectViewModel_)
-    projectViewModel_->newProject();
+  {
+    if (presetsModified())
+      projectViewModel_->newProjectKeepingPresets();
+    else
+      projectViewModel_->newProject();
+  }
   setCurrentPage(1);
   pushLatencySample(QStringLiteral("topbar-new-project"), int(m_latencyClock.elapsed() - start), QString());
 }
@@ -492,16 +450,19 @@ QString BackendContext::urlToLocalPath(const QUrl &url) const
 
 bool BackendContext::topbarOpenProject(const QString &filePath)
 {
+  return openProjectDocument(filePath, {});
+}
+
+bool BackendContext::openProjectDocument(const QString &filePath,
+                                         const AutoSaveService::RestoreDone &recoveryDone)
+{
   const qint64 start = m_latencyClock.elapsed();
   const QString localPath = OWzx::urlToLocalPath(filePath);
-  if (localPath.isEmpty())
+  if (localPath.isEmpty() || !projectService_ || projectService_->loading())
     return false;
 
-  // U8 复核（阻塞 1）: 在飞保存持有工程身份——其交付会把派发时工程的记账
-  // 盖到这里的加载结果上。service 层 loadProject/loadFile 已加 saving_ 忙拒；
-  // 这里提前拒绝的原因是双重的：省得用户等加载失败，以及防止下方的
-  // loadProject→editor 导入回退链把忙拒绝误当坏文件、把工程当模型导入。
-  if (projectService_ && projectService_->isSaving())
+  // An in-flight save still owns the document identity.
+  if (projectService_->isSaving())
   {
     postError(tr("保存任务进行中，暂无法打开项目"), NotiWarning);
     pushLatencySample(QStringLiteral("topbar-open-project"), int(m_latencyClock.elapsed() - start), localPath);
@@ -516,36 +477,32 @@ bool BackendContext::topbarOpenProject(const QString &filePath)
   // ConfigViewModel::applyProjectConfig). Plain model imports keep the
   // loadFile path (LoadModel only).
   const QString suffix = QFileInfo(localPath).suffix().toLower();
-  bool loaded = false;
-  if ((suffix == QStringLiteral("3mf") || suffix == QStringLiteral("cxprj"))
-      && projectService_)
-  {
-    loaded = projectService_->loadProject(localPath);
-    if (loaded && editorViewModel_)
-      editorViewModel_->refreshAfterLoad();
-  }
-  if (!loaded)
-    loaded = editorViewModel_ ? editorViewModel_->loadFile(localPath) : false;
-
-  // In Mock mode (no libslic3r), loadFile() fails for 3MF — try JSON project load
-  if (!loaded && projectService_)
-  {
-    loaded = projectService_->loadProject(localPath);
-    if (loaded && editorViewModel_)
-    {
-      editorViewModel_->refreshAfterLoad();
-      setCurrentPage(1);
-    }
-  }
-
+  const bool projectArchive = suffix == QStringLiteral("3mf") || suffix == QStringLiteral("cxprj");
+  bool loaded = projectArchive ? projectService_->loadProject(localPath)
+                               : editorViewModel_ && editorViewModel_->loadFile(localPath);
+  if (!loaded && !projectArchive)
+    loaded = projectService_->loadProject(localPath); // legacy JSON projects
   if (loaded)
   {
-    if (projectViewModel_)
-      projectViewModel_->openProject(localPath);
-    setCurrentPage(1);
-    // Phase 236 (DLG-03): the 3MF version notice is emitted by the
-    // projectVersionInfoChanged connection above (the parse runs on the
-    // load worker thread; this call site would race it).
+    // A dispatch is not a document change. Commit the identity and dirty
+    // baseline only after model, embedded presets and edits have all landed.
+    const auto finish = [this, localPath, recoveryDone](bool success) {
+      if (success) {
+        if (projectViewModel_) {
+          if (recoveryDone)
+            projectViewModel_->adoptRecoveredProject(localPath);
+          else
+            projectViewModel_->openProject(localPath);
+        }
+        setCurrentPage(1);
+      }
+      if (recoveryDone)
+        recoveryDone(success);
+    };
+    if (projectService_->loading())
+      connect(projectService_, &ProjectService::loadFinished, this, finish, Qt::SingleShotConnection);
+    else
+      finish(true);
   }
   pushLatencySample(QStringLiteral("topbar-open-project"), int(m_latencyClock.elapsed() - start), localPath);
   return loaded;
@@ -599,30 +556,30 @@ bool BackendContext::topbarImportModel(const QString &filePath)
   return loaded;
 }
 
+void BackendContext::prepareProjectPresetSnapshot()
+{
+  if (!projectService_ || !configViewModel_)
+    return;
+  projectService_->setProjectConfigOverlay(configViewModel_->projectPresetConfigOverlay());
+  projectService_->setProjectEmbeddedPresets(collectProjectEmbeddedPresets());
+}
+
 QVariantList BackendContext::collectProjectEmbeddedPresets() const
 {
-  // G-13: the current tier selections ride the saved 3MF as project presets
-  // (upstream save_project -> project_presets). Values come from the preset
-  // service store; names from the tier selections.
+  // Preserve the entire project library, including inactive presets and
+  // filament slots. Keep shipping the selected profiles with the archive.
   QVariantList embed;
   if (!presetService_ || !configViewModel_)
     return embed;
-  struct Tier
-  {
-    int category;
-    QString (ConfigViewModel::*nameFn)() const;
-  };
-  const Tier tiers[] = {
-      {PresetService::PrinterCat, &ConfigViewModel::currentPrinterPreset},
-      {PresetService::FilamentCat, &ConfigViewModel::currentFilamentPreset},
-      {PresetService::PrintCat, &ConfigViewModel::currentPrintPreset},
-  };
-  for (const Tier &tier : tiers) {
-    const QString name = (configViewModel_->*tier.nameFn)();
+  QStringList names{configViewModel_->currentPrinterPreset(), configViewModel_->currentPrintPreset()};
+  names.append(configViewModel_->slotFilamentPresetNames());
+  names.append(presetService_->projectPresetNames());
+  names.removeDuplicates();
+  for (const QString &name : std::as_const(names)) {
     if (name.isEmpty() || !presetService_->hasPreset(name))
       continue;
     QVariantMap entry;
-    entry.insert(QStringLiteral("category"), tier.category);
+    entry.insert(QStringLiteral("category"), presetService_->presetCategory(name));
     entry.insert(QStringLiteral("name"), name);
     QVariantMap values;
     const QHash<QString, QVariant> presetValues = presetService_->presetValues(name);
@@ -657,16 +614,6 @@ bool BackendContext::topbarSaveProject()
   if (projectViewModel_->currentProjectPath().isEmpty())
     return false;
 
-  // 实际保存项目数据到磁盘（对齐上游 Plater::save_project）
-  // v5.16 (PSET2-06): overlay the preset selection state (tier preset ids +
-  // per-extruder filament_presets vector) into the stored project config so
-  // a reload restores it (upstream embeds the PresetBundle selections).
-  if (projectService_ && configViewModel_) {
-    projectService_->setProjectConfigOverlay(configViewModel_->projectPresetConfigOverlay());
-    // G-13: embed the current tier selections (upstream save_project carries
-    // them as project presets in the archive).
-    projectService_->setProjectEmbeddedPresets(collectProjectEmbeddedPresets());
-  }
   // U8: dispatch the write to the save worker instead of serializing the 3MF
   // on this (GUI) thread — Ctrl+S no longer freezes for the duration of the
   // archive write. The terminal outcome (success toast + ProjectViewModel
@@ -692,6 +639,15 @@ bool BackendContext::topbarSaveProject()
   return true;
 }
 
+bool BackendContext::topbarExportModel(const QString &filePath)
+{
+  const auto path = OWzx::dialogOutputPath(filePath);
+  if (!path.isEmpty() && editorViewModel_ && editorViewModel_->exportModel(path, QFileInfo(path).suffix()))
+    return true; // modelExportFinished delivers the actual outcome.
+  postError(tr("模型导出失败"), NotiError);
+  return false;
+}
+
 bool BackendContext::topbarSaveProjectAs(const QString &filePath)
 {
   const qint64 start = m_latencyClock.elapsed();
@@ -708,17 +664,10 @@ bool BackendContext::topbarSaveProjectAs(const QString &filePath)
     return false;
   }
 
-  const QString localPath = OWzx::urlToLocalPath(filePath);
+  const QString localPath = OWzx::dialogOutputPath(filePath);
   if (localPath.isEmpty())
     return false;
 
-  // 实际保存项目数据到磁盘
-  // v5.16 (PSET2-06): same preset-selection overlay as topbarSaveProject.
-  if (projectService_ && configViewModel_)
-    projectService_->setProjectConfigOverlay(configViewModel_->projectPresetConfigOverlay());
-  // G-13: embed the current tier selections as above.
-  if (projectService_)
-    projectService_->setProjectEmbeddedPresets(collectProjectEmbeddedPresets());
   // U8: same save-worker dispatch as topbarSaveProject; the SaveAs
   // bookkeeping (current project identity + dirty clear + recent projects)
   // and the success toast land via saveFinished.

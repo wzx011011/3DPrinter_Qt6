@@ -8,6 +8,7 @@
 #include <QList>
 #include <QPointer>
 #include <QVariant>
+#include <optional>
 
 class PresetService;
 class ProjectService;
@@ -239,9 +240,7 @@ public:
   Q_INVOKABLE bool editedPresetIsProjectEmbedded(int category) const;
   /// cpp:240-252: an existing preset drives the forced/disabled radio state.
   Q_INVOKABLE bool presetIsProjectEmbedded(const QString &name) const;
-  /// A successful "Preset Inside Project" save marks the preset embedded
-  /// (upstream save_current_preset carries save_to_project onto the preset).
-  Q_INVOKABLE void markPresetProjectEmbedded(const QString &name);
+  void clearProjectEmbeddedPresets();
   /// cpp:39-45: upstream suggested-name derivation. is_system ->
   /// "<name> - <suffix>", a trailing ".ini" is stripped; the is_default and
   /// bundle-alias branches have no counterpart in this backend and never
@@ -257,6 +256,8 @@ public:
   /// cpp:116: parent preset for the Detach row -- a system preset is its own
   /// parent, a user preset uses its inherits() link (empty = "Unique preset").
   Q_INVOKABLE QString savePresetParentName(int category) const;
+  Q_INVOKABLE QStringList filamentTemperatureWarnings() const;
+  Q_INVOKABLE void suppressFilamentTemperatureWarnings(const QString &name);
 
   /// cpp:394-424: physical-printer info row + 3-action radio group on the
   /// printer tier. The Qt6 backend has no physical-printer store yet, so the
@@ -301,9 +302,13 @@ public:
     QStringList mixedGradientRange;
     QStringList mixedGradientCurve;
     QStringList mixedGradientPerPart;
+    // Only unsaved primary edits belong to the undo snapshot. Clean slots
+    // resolve their preset from the store when they become primary.
+    std::optional<QHash<QString, QVariant>> primaryEdits;
   };
   FilamentSlots filamentSlots() const;
   void restoreFilamentSlots(const FilamentSlots &state);
+  bool insertPhysicalFilamentSlots(int count);
   Q_INVOKABLE bool removeFilamentSlotAt(int slot);
   /// B4: slots whose filament_is_mixed flag is set (physical filaments are
   /// the complement). Upstream Plater::mixed_filament_config_indices.
@@ -347,8 +352,7 @@ public:
   /// delete). {fromIsMixed, toIsMixed, mergeTargetUsesSource,
   /// referencingSlots: [{slot, number, components}]}.
   Q_INVOKABLE QVariantMap mixedSlotConflictForRemoval(int from, int to) const;
-  /// Raw slot count cap (upstream EnforcerBlockerType::ExtruderMax,
-  /// libslic3r MAXIMUM_EXTRUDER_NUMBER).
+  /// Mixed-filament creation cap (Plater.cpp:5055).
   Q_INVOKABLE int filamentSlotLimit() const;
   /// Blended colour of slot `slot` (0-based): fixed slots blend via the
   /// engine over the current physical colours, gradient slots take the ramp
@@ -398,7 +402,8 @@ public:
   Q_INVOKABLE void setPrinterExtruderCount(int count);
   /// Phase 147 (PSET-02): request opening the CreatePresetsDialog. Emits
   /// createPresetRequired which SettingsDialog binds to dialog.open().
-  Q_INVOKABLE void requestCreatePreset() { emit createPresetRequired(); }
+  Q_INVOKABLE void requestCreatePreset(const QString &tier = QString())
+  { emit createPresetRequired(tier.isEmpty() ? activePresetTier_ : normalizedTier(tier)); }
   Q_INVOKABLE bool exportBundle(const QString &filePath) const;
   Q_INVOKABLE bool importBundle(const QString &filePath);
   /// v5.16 (PSET2-04): per-preset upstream-shape JSON bundle export/import
@@ -414,6 +419,10 @@ public:
   QString pendingUnsavedTier() const { return pendingUnsavedTier_; }
   int globalModifiedCount() const;
   Q_INVOKABLE int tierModifiedCount(const QString &tier) const;
+  Q_INVOKABLE QStringList tierModifiedKeys(const QString &tier) const;
+  enum class NewProjectPresetAction { Keep, Discard, Save };
+  bool applyNewProjectPresets(NewProjectPresetAction action, const QVariantMap &keysByTier,
+                              const QVariantMap &namesByTier = {}, const QStringList &overwriteTiers = {});
   Q_INVOKABLE QVariantMap editableValuesMapForTier(const QString &tier) const;
 
   // ── R-P1.J layering governance: wizard / wipe-tower preset proxies ──
@@ -423,12 +432,27 @@ public:
   Q_INVOKABLE QStringList wizardVendors() const;
   Q_INVOKABLE QStringList wizardAvailableVendorNames() const;
   Q_INVOKABLE QString wizardSelectedVendor() const;
-  Q_INVOKABLE void wizardLoadVendor(const QString &vendor);
+  // Browsing may load a vendor into the dialog catalogue. Only Finish
+  // publishes its selected system profiles to the active preset store.
+  Q_INVOKABLE QVariantMap wizardBeginSelection(const QString &entryTier);
+  Q_INVOKABLE bool wizardLoadVendor(const QString &vendor);
+  Q_INVOKABLE bool wizardApplySelection(const QString &entryTier, int slot, const QString &vendor,
+                                        const QStringList &printers, const QStringList &filaments,
+                                        const QVariantMap &customPrinter);
+  Q_INVOKABLE void wizardEndSelection();
+
+private:
+  QHash<QString, QString> systemFilamentAliases_;
+  QSet<QString> systemFilamentIds_;
+  bool filamentIndexLoading_ = false;
+  PresetService *wizardCatalogue_ = nullptr;
+  PresetService *wizardCatalogue() const { return wizardCatalogue_ ? wizardCatalogue_ : presetService_; }
+  QStringList visibleWizardPresets(int category, QStringList names) const;
+
+public:
   Q_INVOKABLE QStringList wizardPrinterModelsForVendor(const QString &vendor) const;
   Q_INVOKABLE QStringList wizardMaterialsForVendorAndPrinter(const QString &vendor, const QString &printerModel) const;
   Q_INVOKABLE QStringList wizardDefaultBedTypes() const;
-  Q_INVOKABLE void wizardSetSelectedVendor(const QString &vendor);
-  Q_INVOKABLE void wizardSetSelectedPrinterModel(const QString &model);
   /// U-WIZ (upstream ConfigWizard PrinterPicker grid): flat printer preset
   /// names of `vendor` grouped into PrinterPicker cells. Each entry is a
   /// QVariantMap {model: QString, variants: QStringList} where `model` is the
@@ -444,11 +468,6 @@ public:
   /// order marlin/klipper/reprapfirmware/repetier/marlin2; default index 0 =
   /// Marlin(legacy), gcfMarlinLegacy at PrintConfig.cpp:4321).
   Q_INVOKABLE QStringList wizardGcodeFlavorLabels() const;
-  /// U-WIZ (upstream AppConfig::set_variant): per-variant checkbox
-  /// persistence for the PrinterPicker grid, stored AppConfig-lite under
-  /// "wizard/variant/<vendor>/<model>/<variant>".
-  Q_INVOKABLE bool wizardPrinterVariantEnabled(const QString &vendor, const QString &model, const QString &variant) const;
-  Q_INVOKABLE void wizardSetPrinterVariantEnabled(const QString &vendor, const QString &model, const QString &variant, bool enabled);
   /// U-WIZ (upstream PageMaterials Type column): distinct filament type
   /// tokens (PLA/ABS/PETG/...) parsed from the filament preset names of all
   /// loaded vendors. Unknown tokens are skipped.
@@ -461,7 +480,22 @@ public:
   /// printer preset from the wizard's custom-printer path (gcode_flavor /
   /// printable_area / nozzle_diameter / filament_diameter values) and refresh
   /// the preset lists. Fails when the name is empty or already taken.
-  Q_INVOKABLE bool wizardCreateCustomPrinterPreset(const QString &name, const QVariantMap &values);
+  Q_INVOKABLE bool wizardCreateCustomPrinterPreset(const QString &name, const QVariantMap &values,
+                                                     const QVariantMap &bed);
+  Q_PROPERTY(bool filamentIndexReady READ filamentIndexReady NOTIFY filamentIndexChanged)
+  Q_PROPERTY(bool filamentIndexLoading READ filamentIndexLoading NOTIFY filamentIndexChanged)
+  bool filamentIndexReady() const { return !systemFilamentIds_.isEmpty(); }
+  bool filamentIndexLoading() const { return filamentIndexLoading_; }
+  Q_INVOKABLE void prepareFilamentCreation();
+  Q_INVOKABLE QStringList filamentCreationTypes() const;
+  Q_INVOKABLE QStringList filamentCreationBases(const QString &type) const;
+  Q_INVOKABLE QVariantList filamentCreationTemplates(const QString &type, const QString &base) const;
+  Q_INVOKABLE QVariantMap createFilamentPresets(const QString &vendor, const QString &type, const QString &serial,
+                                              const QString &base, const QVariantList &targets,
+                                              bool aliasConfirmed, const QStringList &overwriteNames);
+  Q_INVOKABLE bool createPrinterWithTemplates(const QString &name, const QString &base,
+                                              const QVariantMap &form, const QStringList &filaments,
+                                              const QStringList &processes, bool overwrite);
   Q_INVOKABLE QVariant wizardPresetValue(const QString &presetName, const QString &key) const;
   QStringList printerVariantPresets() const;
   QStringList printerVariantLabels() const;
@@ -523,9 +557,10 @@ public:
   /// not only the current one). Proxies
   /// PresetService::compatiblePresetNamesForCategory.
   Q_INVOKABLE QStringList compatiblePresetsForPrinter(int category, const QString &printerName) const;
-  /// G-01: replace an existing USER preset with the current tier edits
-  /// (upstream SavePresetDialog replace path). Keeps the current selection;
-  /// fails for builtin/read-only targets.
+  /// Tab::save_preset commits the edited tier before selecting the new name.
+  bool saveEditedPresetAs(int category, const QString &name, bool detach)
+  { return saveEditedPresetAs(category, name, detach, saveToProjectSelection()); }
+  Q_INVOKABLE bool saveEditedPresetAs(int category, const QString &name, bool detach, bool projectOnly);
   Q_INVOKABLE bool overwriteUserPreset(int category, const QString &name);
   /// G-13: rebuild the preset lists from the service (fired after in-project
   /// embedded presets from a loaded 3MF were adopted).
@@ -556,25 +591,35 @@ public:
   /// untruncated fullValueA/fullValueB for FullCompareDialog, and isLong.
   /// The legacy QStringList overload above stays for any older callers.
   Q_INVOKABLE QVariantList comparePresetsDetailed(const QString &presetA, const QString &presetB) const;
-  /// PresetDiffDialog (upstream DiffPresetDialog) transfer primitive: copies
-  /// the selected option values from the left preset onto the right preset
-  /// (upstream Tab::transfer_options via UnsavedChangesDialog
-  /// Action::Transfer). The source preset is never written; read-only
-  /// targets are refused by PresetService::mergePresetValues. Returns
-  /// the number of keys written.
-  Q_INVOKABLE int transferPresetValues(const QString &leftPreset, const QString &rightPreset, const QStringList &keys);
-  /// True when the preset is read-only (system/builtin). PresetDiffDialog
-  /// disables Transfer into read-only targets with this.
+  /// Tab::transfer_options selects and edits the target. Only an explicit
+  /// save can write a profile. One request per tier: {left, right, keys}.
+  Q_INVOKABLE QString presetTransferBlocker(const QVariantList &requests) const;
+  Q_INVOKABLE bool transferPresetBatch(const QVariantList &requests);
+
+private:
+  struct TransferEdit;
+  QString planPresetTransfer(const QVariantList &requests, QList<TransferEdit> *edits) const;
+  static int extruderCountFromValues(const QHash<QString, QVariant> &values);
+  static bool resizePrinterExtruders(QHash<QString, QVariant> &values, int target);
+  static bool overlayPrinterOptions(QHash<QString, QVariant> &target, QHash<QString, QVariant> source,
+                                    const QStringList &keys);
+  static bool transferableOption(int category, const QString &key);
+
+public:
+  /// System presets are read-only on disk, but can be edited and saved as a copy.
   Q_INVOKABLE bool presetIsReadOnly(const QString &presetName) const;
   /// Phase 154 (CLOS-01): request opening the PresetDiffDialog. Emits
   /// comparePresetsRequired which SettingsDialog binds to dialog.open().
-  Q_INVOKABLE void requestComparePresets() { emit comparePresetsRequired(); }
+  Q_INVOKABLE void requestComparePresets(const QString &tier = QString())
+  { emit comparePresetsRequired(tier.isEmpty() ? activePresetTier_ : normalizedTier(tier)); }
   Q_INVOKABLE void autoMatchFilament();
   Q_INVOKABLE bool isCurrentFilamentCompatible() const;
   Q_INVOKABLE bool isFilamentCompatible(const QString &filamentName) const;
   Q_INVOKABLE bool canUseCurrentPresetCombination() const;
   Q_INVOKABLE QString presetActionBlocker(int category, const QString &presetName, const QString &action) const;
   Q_INVOKABLE void setLayerHeight(double v);
+  Q_INVOKABLE QVariantMap requestLayerHeightEdit(double requestedMm);
+  Q_INVOKABLE bool resolveLayerHeightEdit(quint32 token, bool adjust);
   Q_INVOKABLE void setPrintSpeed(int v);
   Q_INVOKABLE void setSupportEnabled(bool v);
   Q_INVOKABLE void setInfillDensity(int v);
@@ -739,6 +784,7 @@ public:
   Q_INVOKABLE void resolveFirmwareRetractionConflict(bool setRetractBeforeWipeTo100);
 
 signals:
+  void filamentIndexChanged();
   void viewModeChanged();
   /// Raised after a printer edit leaves use_firmware_retraction + wipe +
   /// retract_before_wipe < 100% (Tab.cpp:6200-6222 MessageDialog).
@@ -754,10 +800,10 @@ signals:
   void saveAsRequired();
   /// Phase 147 (PSET-02): emitted by requestCreatePreset; SettingsDialog binds
   /// it to open CreatePresetsDialog.
-  void createPresetRequired();
+  void createPresetRequired(const QString &tier);
   /// Phase 154 (CLOS-01): emitted by requestComparePresets; SettingsDialog
   /// binds it to open PresetDiffDialog.
-  void comparePresetsRequired();
+  void comparePresetsRequired(const QString &tier);
   /// filamentSlotCompatibility content changed (only when the diff guard sees
   /// a real change).
   void filamentSlotCompatibilityChanged();
@@ -861,9 +907,6 @@ private:
   /// editor dialog + guards.
   QStringList physicalSlotColours() const;
   QStringList physicalSlotTypes() const;
-  /// Count per-slot columns of the 7 mixed arrays (they can only be short
-  /// mid-migration; commitMixedFilamentSlot repairs on write).
-  int mixedMetadataSize() const;
   bool queuePendingAction(const QString &action, const QString &target);
   void clearPendingAction();
   bool applyPendingAction();
@@ -891,7 +934,14 @@ private:
   QString presetAliasFor(const QString &name) const;
 
   QString currentPreset_;
-  double layerHeight_ = 0.2;
+  struct PendingLayerHeight {
+    quint32 token;
+    double requested;
+    double adjusted;
+    bool mandatory;
+  };
+  std::optional<PendingLayerHeight> pendingLayerHeight_;
+  quint32 nextLayerHeightToken_ = 0;
   int printSpeed_ = 300;
   bool supportEnabled_ = false;
   int infillDensity_ = 15;
@@ -971,11 +1021,7 @@ private:
   /// SavePresetDialog radio state (upstream Item::m_save_to_project,
   /// SavePresetDialog.hpp:75).
   bool m_saveToProject = false;
-  /// Presets saved with "Preset Inside Project" (upstream
-  /// Preset::is_project_embedded). Presets adopted from a loaded 3MF are
-  /// registered by BackendContext straight on the service, so they are not
-  /// tracked in this set.
-  QSet<QString> m_projectEmbeddedPresetNames;
+  QSet<QString> m_suppressedFilamentWarnings;
   /// Physical-printer selection mirror (upstream
   /// PhysicalPrinterCollection::get_selected_*). Empty = no selection.
   QString m_physicalPrinterName;

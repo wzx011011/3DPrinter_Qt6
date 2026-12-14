@@ -28,86 +28,39 @@
 #define CLI_SLICING_ERROR           -100
 
 namespace {
-// Q8(6): the 3-tier merged preset config (printer -> filament -> print,
-// --load-settings overlay, --key overrides) built by ONE helper so every
-// consumer shares a single source of truth: runSlice feeds it to SliceService
-// and the --arrange transform reads the bed polygon from the very same map,
-// so the arrange bed can no longer disagree with the bed the slice uses.
-// Silent on purpose -- callers own their user-facing output.
+// Resolve a bed within each layer so a legacy bed_shape override can replace
+// a lower-priority printable_area without ever reaching the engine as a key.
 QHash<QString, QVariant> buildMergedPresetConfig(
-    PresetService *presetService,
-    const QHash<QString, QVariant> &settingsOverlay,
-    const QHash<QString, QString> &configOverrides)
+    PresetService *presets, const QVariantMap &project,
+    const QHash<QString, QVariant> &settings, const QHash<QString, QString> &overrides)
 {
-    QHash<QString, QVariant> mergedConfig;
-
-    // Tier 1: Printer preset
-    const QString printerPreset = presetService->defaultPresetForCategory(
-        static_cast<int>(PresetService::PrinterCat));
-    if (!printerPreset.isEmpty()) {
-        const auto vals = presetService->presetValues(printerPreset);
-        for (auto it = vals.constBegin(); it != vals.constEnd(); ++it)
-            mergedConfig[it.key()] = it.value();
+    QHash<QString, QVariant> merged;
+    const auto area = QStringLiteral("printable_area");
+    const auto legacy = QStringLiteral("bed_shape");
+    const auto apply = [&](const auto &layer) {
+        for (auto it = layer.cbegin(); it != layer.cend(); ++it)
+            if (it.key() != area && it.key() != legacy)
+                merged.insert(it.key(), it.value());
+        for (const auto &key : {area, legacy}) {
+            const auto it = layer.constFind(key);
+            if (it != layer.cend() && !owzx::printableAreaPointsMm(QVariant(it.value())).isEmpty()) {
+                merged.insert(area, it.value());
+                break;
+            }
+        }
+    };
+    for (const auto category : {PresetService::PrinterCat, PresetService::FilamentCat,
+                                PresetService::PrintCat}) {
+        const auto name = presets->defaultPresetForCategory(static_cast<int>(category));
+        if (!name.isEmpty())
+            apply(presets->presetValues(name));
     }
-
-    // Tier 2: Filament preset
-    const QString filamentPreset = presetService->defaultPresetForCategory(
-        static_cast<int>(PresetService::FilamentCat));
-    if (!filamentPreset.isEmpty()) {
-        const auto vals = presetService->presetValues(filamentPreset);
-        for (auto it = vals.constBegin(); it != vals.constEnd(); ++it)
-            mergedConfig[it.key()] = it.value();
-    }
-
-    // Tier 3: Print preset
-    const QString printPreset = presetService->defaultPresetForCategory(
-        static_cast<int>(PresetService::PrintCat));
-    if (!printPreset.isEmpty()) {
-        const auto vals = presetService->presetValues(printPreset);
-        for (auto it = vals.constBegin(); it != vals.constEnd(); ++it)
-            mergedConfig[it.key()] = it.value();
-    }
-
-    // Overlay user-provided settings JSON on top (parsed by the caller via
-    // the CliRunner::loadSettingsJson member).
-    if (!settingsOverlay.isEmpty()) {
-        for (auto it = settingsOverlay.constBegin(); it != settingsOverlay.constEnd(); ++it)
-            mergedConfig[it.key()] = it.value();
-    }
-
-    // Phase 241 (CLI-02): arbitrary --key value overrides layer on top of
-    // everything (values validated at parse time; stored as strings so
-    // SliceService's injectPresetConfig deserializes them with the option's
-    // own type rules).
-    if (!configOverrides.isEmpty()) {
-        for (auto it = configOverrides.constBegin();
-             it != configOverrides.constEnd(); ++it)
-            mergedConfig[it.key()] = it.value();
-    }
-
-    return mergedConfig;
-}
-
-// Q8(6): the arrange bed polygon from the merged preset config. The preset
-// ecosystem keys the bed as printable_area (Printer preset, "XxY" point
-// pairs — the same key EditorViewModel::syncBedFromPrinterPreset consumes;
-// normalized through owzx::flatPointCoordsString); upstream CLI configs may
-// also carry the legacy bed_shape key (already flat "x1,y1,x2,y2,...").
-// Returns an empty string when neither key carries a usable >=4-point
-// polygon.
-QString arrangeBedPolygonFromConfig(const QHash<QString, QVariant> &mergedConfig)
-{
-    for (const QString &key : {QStringLiteral("printable_area"),
-                               QStringLiteral("bed_shape")}) {
-        const QString polygon =
-            owzx::flatPointCoordsString(mergedConfig.value(key));
-        if (polygon.isEmpty())
-            continue;
-        const QStringList coords = polygon.split(QLatin1Char(','));
-        if (coords.size() >= 8 && (coords.size() % 2) == 0)
-            return polygon;
-    }
-    return QString();
+    apply(project);
+    apply(settings);
+    apply(overrides);
+    if (!merged.contains(area))
+        merged.insert(area, QStringLiteral("0x0,220x0,220x220,0x220"));
+    return merged;
 }
 }
 
@@ -422,11 +375,20 @@ int CliRunner::run()
     if (loadResult != CLI_SUCCESS)
         return loadResult;
 
-    // OWzx (2026-11-10): consume the 3mf project_settings parameters right
-    // after load (GUI parity — applyProjectConfig consumes the same map via
-    // BackendContext). Merged into the slice config in runSlice below;
-    // explicit --load-settings / --key still win on top.
-    projectParameterOverlay_ = projectService_->takeProjectPresetSelection();
+    // Freeze one snapshot before transforms. Arrangement and slicing must
+    // see the same bed even if the settings file changes during the run.
+    if (doSlice_ || arrange_ || !export3mfPath_.isEmpty()) {
+        QHash<QString, QVariant> settings;
+        if (!loadSettingsPath_.isEmpty()) {
+            settings = loadSettingsJson(loadSettingsPath_);
+            if (settings.isEmpty()) {
+                QTextStream(stderr) << "Error: failed to load settings: " << loadSettingsPath_ << "\n";
+                return CLI_CONFIG_FILE_ERROR;
+            }
+        }
+        mergedConfig_ = buildMergedPresetConfig(presetService_,
+            projectService_->takeProjectPresetSelection(), settings, configOverrides_);
+    }
 
     // Phase 241 (CLI-01): pre-slice transforms run after loading, before
     // slicing/exporting (upstream order: load -> transforms -> slice/export).
@@ -662,19 +624,9 @@ int CliRunner::applyTransforms()
     // coordinates in that case (tolerant vfn, mirrors upstream ArrangeJob
     // which retains positions when bed_idx < 0) — report and continue.
     if (arrange_) {
-        // Q8(6): the bed comes from the SAME merged preset config the slice
-        // consumes (printer preset printable_area, legacy bed_shape key,
-        // --load-settings / --key overlays) instead of a hardcoded 220x220
-        // rect. The 220x220 rect below is only the documented GUI-default
-        // fallback for a run with no preset/settings bed at all.
-        QHash<QString, QVariant> settingsOverlay;
-        if (!loadSettingsPath_.isEmpty())
-            settingsOverlay = loadSettingsJson(loadSettingsPath_);
-        QString printableArea = arrangeBedPolygonFromConfig(
-            buildMergedPresetConfig(presetService_, settingsOverlay, configOverrides_));
-        if (printableArea.isEmpty())
-            printableArea = QStringLiteral("0,0,220,0,220,220,0,220");
-        else if (!quiet_)
+        const QString printableArea =
+            owzx::flatPointCoordsString(owzx::printableAreaPointsMm(mergedConfig_));
+        if (!quiet_)
             out << "Arrange bed: " << printableArea << "\n";
         const bool placed = projectService_->arrangeObjects(
             5.0f, /*allowRotation=*/false, /*alignY=*/false,
@@ -722,16 +674,15 @@ int CliRunner::runExports(const QHash<int, QString> &slicedGcodes)
         // exported 3mf carried only printable_area and a reload came back
         // at preset defaults. Bools as "1"/"0" (ConfigOptionBool
         // deserialize), lists as QStringList (ConfigOptionStrings), scalars
-        // as strings (Orca's own project_settings JSON format). The plate
-        // bed fallback in the writer keeps printable_area ownership.
+        // as strings. Keep the exact bed polygon for the typed 3MF writer.
         QVariantMap overlay;
-        for (auto it = m_lastMergedSliceConfig.constBegin();
-             it != m_lastMergedSliceConfig.constEnd(); ++it)
+        for (auto it = mergedConfig_.constBegin();
+             it != mergedConfig_.constEnd(); ++it)
         {
             const QVariant v = it.value();
             if (it.key() == QLatin1String("printable_area"))
-                continue;
-            if (v.userType() == QMetaType::Bool)
+                overlay.insert(it.key(), v);
+            else if (v.userType() == QMetaType::Bool)
                 overlay.insert(it.key(), v.toBool() ? QStringLiteral("1")
                                                     : QStringLiteral("0"));
             else if (v.userType() == QMetaType::QStringList)
@@ -843,56 +794,13 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
 {
     QTextStream out(stdout);
 
-    // Q8(6): merged preset config assembled by the shared
-    // buildMergedPresetConfig helper — the SAME map the --arrange transform
-    // reads its bed polygon from (printer -> filament -> print presets,
-    // --load-settings overlay, --key overrides). Single source of truth.
-    QHash<QString, QVariant> settingsOverlay;
-    if (!loadSettingsPath_.isEmpty()) {
-        settingsOverlay = loadSettingsJson(loadSettingsPath_);
-        if (settingsOverlay.isEmpty()) {
-            QTextStream err(stderr);
-            err << "Error: failed to load settings: " << loadSettingsPath_ << "\n";
-            return CLI_CONFIG_FILE_ERROR;
-        }
-    }
-    QHash<QString, QVariant> mergedConfig =
-        buildMergedPresetConfig(presetService_, settingsOverlay, configOverrides_);
-    // OWzx: a loaded 3mf's own saved parameters override the preset tiers
-    // (upstream semantics — project settings are the loaded state), while
-    // explicit --load-settings/--key layers remain on top of them.
-    if (!loadSettingsPath_.isEmpty() || configOverrides_.isEmpty()) {
-        // No explicit CLI layers: project parameters apply unconditionally.
-        for (auto it = projectParameterOverlay_.constBegin();
-             it != projectParameterOverlay_.constEnd(); ++it)
-            mergedConfig[it.key()] = it.value();
-    } else {
-        // Explicit CLI layers present: they win; project fills the rest.
-        for (auto it = projectParameterOverlay_.constBegin();
-             it != projectParameterOverlay_.constEnd(); ++it)
-            if (!mergedConfig.contains(it.key()))
-                mergedConfig[it.key()] = it.value();
-    }
-    // OWzx: keep the EFFECTIVE set (after project-parameter merge) for
-    // --export-3mf project_settings — snapshotting before the merge would
-    // write vendor-tier leftovers (arc=0, layer_height=0.08) into the file.
-    for (auto it = mergedConfig.constBegin(); it != mergedConfig.constEnd(); ++it)
-        m_lastMergedSliceConfig.insert(it.key(), it.value());
     if (!quiet_) {
         if (!loadSettingsPath_.isEmpty())
             out << "Settings overlay: " << loadSettingsPath_ << "\n";
         for (auto it = configOverrides_.constBegin();
              it != configOverrides_.constEnd(); ++it)
             out << "Config override: " << it.key() << "=" << it.value() << "\n";
-    }
-
-    if (!mergedConfig.isEmpty()) {
-        if (!quiet_) {
-            out << "Preset config: " << mergedConfig.size() << " keys\n";
-            out.flush();
-        }
-    } else if (!quiet_) {
-        out << "Warning: no preset config loaded, using defaults\n";
+        out << "Preset config: " << mergedConfig_.size() << " keys\n";
         out.flush();
     }
 
@@ -946,9 +854,9 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
         });
     }
 
+    sliceService_->setMergedPresetConfig(mergedConfig_);
     for (int plate : plateQueue) {
         projectService_->setCurrentPlateIndex(plate);
-        sliceService_->setMergedPresetConfig(mergedConfig);
 
         if (!quiet_) {
             out << "Slicing plate " << (plate + 1) << " of " << plateCount << "\n";
@@ -1083,4 +991,3 @@ QHash<QString, QVariant> CliRunner::loadSettingsJson(const QString &path)
 
     return result;
 }
-

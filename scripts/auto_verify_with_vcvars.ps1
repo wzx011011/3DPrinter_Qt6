@@ -177,42 +177,17 @@ function Fail-Stage([string]$Stage, [string]$Message, [int]$ExitCode = 1) {
   exit $ExitCode
 }
 
-# Stale processes from an interrupted verify keep their exe files locked
-# (LNK1104 "cannot open file"), so kill them before linking — but scoped to
-# THIS repo (Q4). The old bare-name kill of 'cmake'/'ninja'/'link' was
-# machine-wide and took down other sessions'/projects' builds.
-function Stop-RepoProcesses {
-  # (1) Anything whose executable lives under build\ — the app, test/bench/
-  #     cli exes all output there, so this covers every current and future
-  #     test target without a name list.
-  $buildPrefix = $buildDir.TrimEnd('\') + '\'
-  Get-Process -ErrorAction SilentlyContinue | Where-Object {
-    try { $_.Path -and $_.Path.StartsWith($buildPrefix, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
-  } | Stop-Process -Force -ErrorAction SilentlyContinue
-
-  # (2) Tool processes (cmake/ninja/link) only when their command line
-  #     references this repo's root — our configure passes absolute repo
-  #     paths (-DOWZX_UPSTREAM_ROOT/-DQt6_DIR/...). Those tools' executables
-  #     are never installed under build\, so exe-path scoping cannot reach
-  #     them; a repo path in the command line is the honest ownership signal.
-  #     (A stale `ninja -j6 <target>` spawned from build\ uses relative
-  #     arguments and stays unidentifiable after the fact — accepted: the
-  #     LNK1104 lock holders are the exes under (1), and the configure retry
-  #     covers the "failed recompaction" race.)
-  Get-CimInstance Win32_Process -Filter "Name='cmake.exe' OR Name='ninja.exe' OR Name='link.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -and ($_.CommandLine.IndexOf($repoRoot, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+# A developer can have unsaved changes in an existing instance. Never
+# terminate processes by name or infer ownership from a path. A running
+# primary also intercepts a second launch and invalidates the startup test.
+function Assert-ApplicationClosed {
+  $running = @(Get-Process -Name 'OWzxSlicer' -ErrorAction SilentlyContinue |
+      Where-Object { $_.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId })
+  if ($running.Count -gt 0) {
+    Fail-Stage 'Preflight' ("Save your work and close OWzxSlicer before verification (PID " + ($running.Id -join ', ') + ").")
+  }
 }
-Stop-Process -Name 'OWzxSlicer' -Force -ErrorAction SilentlyContinue
-Stop-RepoProcesses
-# Belt and braces: this repo's test exe names are unique machine-wide, so the
-# name list is zero-collateral and also catches exes launched from copies.
-Stop-Process -Name 'E2EWorkflowTests', 'ViewModelSmokeTests', 'PrepareSceneDataTests',
-    'ObjectPickingTests', 'NavigatorCubeTests', 'CameraParityTests',
-    'ViewportContextMenuTests', 'QmlUiAuditTests', 'PartPlateTests', 'AppToolTests',
-    'PreviewParserTests', 'GizmoGeometryTests', 'CliTests', 'owzx-cli',
-    'owzx-render-bench', 'PerfBench', 'QmlSmokeTests', 'QmlInteractiveUiTests', 'VisualRegressionTests' -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 500
+Assert-ApplicationClosed
 
 $defaultUpstreamRoot = Join-Path $repoRoot 'third_party\OrcaSlicer'
 $localUpstreamRoot = 'D:\work\OrcaSlicer'
@@ -222,11 +197,18 @@ if ((-not (Test-Path (Join-Path $upstreamRoot 'src\libslic3r\libslic3r_version.h
   $upstreamRoot = $localUpstreamRoot
 }
 
-$defaultDepsPrefix = 'E:\ai\3D-Printer\deps\build\OrcaSlicer_dep\usr\local'
-$depsPrefix = $defaultDepsPrefix
-$upstreamDepsPrefix = Join-Path $upstreamRoot 'deps\build\OrcaSlicer_dep\usr\local'
-if ((-not (Test-Path $depsPrefix)) -and (Test-Path $upstreamDepsPrefix)) {
-  $depsPrefix = $upstreamDepsPrefix
+if ($env:DEPS_PREFIX) {
+  if (-not (Test-Path -LiteralPath $env:DEPS_PREFIX -PathType Container)) {
+    Fail-Stage 'Build' "DEPS_PREFIX does not name an installed dependency directory: $env:DEPS_PREFIX"
+  }
+  $depsPrefix = (Resolve-Path -LiteralPath $env:DEPS_PREFIX).Path
+} else {
+  $depsPrefix = 'E:\ai\3D-Printer\deps\build\OrcaSlicer_dep\usr\local'
+  $upstreamDepsPrefix = Join-Path $upstreamRoot 'deps\build\OrcaSlicer_dep\usr\local'
+  if ((-not (Test-Path -LiteralPath $depsPrefix -PathType Container)) -and
+      (Test-Path -LiteralPath $upstreamDepsPrefix -PathType Container)) {
+    $depsPrefix = $upstreamDepsPrefix
+  }
 }
 
 $upstreamRootCmake = $upstreamRoot -replace '\\', '/'
@@ -299,6 +281,15 @@ $cmakeArgs = @(
   '-DQT_FORCE_MIN_CMAKE_VERSION_FOR_USING_QT=3.21',
   "-DQt6_DIR=$qt6ConfigDirCmake"
 )
+
+# Use the dependency prefixes provisioned by the release workflow.
+foreach ($prefix in @('PAHO_MQTT_PREFIX', 'VCPKG_INSTALLED_DIR')) {
+  $path = [Environment]::GetEnvironmentVariable($prefix)
+  if ($path) { $cmakeArgs += "-D$prefix=$($path.Replace('\', '/'))" }
+}
+if ($env:GITHUB_ACTIONS -eq 'true') {
+  $cmakeArgs += '-DOWZX_QML_HOT_RELOAD=OFF'
+}
 
 $configureSucceeded = $false
 
@@ -423,8 +414,32 @@ if (Repair-ShowIncludesPrefix) {
   Remove-Item $buildNinja -Force -ErrorAction SilentlyContinue
   Remove-Item $depsPrefixStamp -Force -ErrorAction SilentlyContinue
 }
+# Reuse is valid only for the dependency paths selected by this invocation.
+function Test-CachedDependencyPaths([string]$CachePath, [string[]]$CMakeArguments) {
+  if (-not (Test-Path -LiteralPath $CachePath -PathType Leaf)) { return $false }
+  $cached = @{}
+  foreach ($line in Get-Content -LiteralPath $CachePath -Encoding UTF8) {
+    if ($line -match '^(DEPS_PREFIX|OWZX_UPSTREAM_ROOT|Qt6_DIR|PAHO_MQTT_PREFIX|VCPKG_INSTALLED_DIR):[^=]+=(.*)$') {
+      $cached[$Matches[1]] = $Matches[2].Replace('\', '/').TrimEnd('/')
+    }
+  }
+  foreach ($argument in $CMakeArguments) {
+    if ($argument -match '^-D(DEPS_PREFIX|OWZX_UPSTREAM_ROOT|Qt6_DIR|PAHO_MQTT_PREFIX|VCPKG_INSTALLED_DIR)=(.*)$') {
+      $key = $Matches[1]
+      $requested = $Matches[2].Replace('\', '/').TrimEnd('/')
+      if (-not $cached.ContainsKey($key) -or $cached[$key] -ne $requested) {
+        Write-Stage 'Configure' ("Cached dependency path changed: " + $key)
+        return $false
+      }
+    }
+  }
+  return $true
+}
+
+$dependencyPathsMatch = Test-CachedDependencyPaths 'CMakeCache.txt' $cmakeArgs
 $skipConfigure = $false
-if ((Test-Path $buildNinja) -and ($cmakeInputs.Count -gt 0) -and $submodulePinMatches -and $patchSeriesMatches -and $submoduleDiffMatches) {
+if ((Test-Path $buildNinja) -and ($cmakeInputs.Count -gt 0) -and $dependencyPathsMatch -and
+    $submodulePinMatches -and $patchSeriesMatches -and $submoduleDiffMatches) {
   $ninjaTime = (Get-Item $buildNinja).LastWriteTimeUtc
   $newestInput = ($cmakeInputs | Get-Item | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
   if ($null -ne $newestInput -and $newestInput.LastWriteTimeUtc -le $ninjaTime) {
@@ -452,8 +467,7 @@ for ($attempt = 1; $attempt -le 3; ++$attempt) {
   }
 
   Write-Stage 'Configure' ("Retrying after permission-denied configure failure on attempt " + $attempt)
-  Stop-Process -Name 'OWzxSlicer' -Force -ErrorAction SilentlyContinue
-  Stop-RepoProcesses
+  Assert-ApplicationClosed
   Start-Sleep -Seconds 2
 }
 
@@ -533,7 +547,9 @@ function Invoke-NinjaTarget([string]$Target, [bool]$Required = $true) {
   }
 
   Write-Stage 'Build' ("Building target " + $Target)
-  ninja -j10 $Target
+  $workers = if ($env:CMAKE_BUILD_PARALLEL_LEVEL) { [int]$env:CMAKE_BUILD_PARALLEL_LEVEL } else { 10 }
+  if ($workers -lt 1) { Fail-Stage 'Build' 'CMAKE_BUILD_PARALLEL_LEVEL must be positive' }
+  ninja "-j$workers" $Target
   if ($LASTEXITCODE -ne 0) {
     Fail-Stage 'Build' ("Target build failed: " + $Target + " (exit code " + $LASTEXITCODE + ")") $LASTEXITCODE
   }
@@ -553,6 +569,8 @@ $env:TEMP = $testTemp
 Write-Host "[TestEnv] TMP/TEMP -> $testTemp"
 
 # Build test targets (if BUILD_TESTING is ON)
+$acceptanceSuites = @('ServiceSeamTests', 'PreviewToolpathGeometryTests')
+foreach ($testSuite in $acceptanceSuites) { Invoke-NinjaTarget $testSuite }
 Invoke-NinjaTarget 'E2EWorkflowTests'
 Invoke-NinjaTarget 'ViewModelSmokeTests'
 Invoke-NinjaTarget 'PrepareSceneDataTests'
@@ -675,6 +693,28 @@ if (Test-Path $occtBinDir) {
 # cr_tpms_library.dll is delay-loaded and unused; remove to avoid missing DLL warnings.
 Remove-Item 'cr_tpms_library.dll' -ErrorAction SilentlyContinue
 
+# Deploy vcpkg runtime DLLs for libs linked via vcpkg (windeployqt doesn't see these).
+# noise.dll (libnoise) and draco.dll are imported by libslic3r_from_source.
+$vcpkgRuntimeBin = if ($env:VCPKG_INSTALLED_DIR) {
+  Join-Path $env:VCPKG_INSTALLED_DIR 'bin'
+} else {
+  'E:\vcpkg\installed\x64-windows\bin'
+}
+$runtimeBinDirs = @(
+  (Join-Path $depsPrefix 'bin'),
+  $vcpkgRuntimeBin
+) | Select-Object -Unique
+foreach ($dll in @('noise.dll', 'draco.dll')) {
+  foreach ($runtimeBinDir in $runtimeBinDirs) {
+    $src = Join-Path $runtimeBinDir $dll
+    if (Test-Path -LiteralPath $src -PathType Leaf) {
+      Write-Stage 'Deploy' ("Copying runtime DLL from " + $src)
+      Copy-Item -LiteralPath $src -Destination '.' -Force -ErrorAction Stop
+      break
+    }
+  }
+}
+
 if ($renderBenchEnabled) {
   Write-Host "`n[RenderBench] Running Qt RHI render benchmark..." -ForegroundColor Cyan
   $benchExe = './owzx-render-bench.exe'
@@ -694,17 +734,64 @@ if ($renderBenchEnabled) {
 function Invoke-QtTestReport([string]$Exe, [string]$ReportName) {
   $reportPath = Join-Path (Get-Location) $ReportName
   $nativeLogPath = $reportPath + '.native.log'
-  Remove-Item $reportPath, $nativeLogPath -Force -ErrorAction SilentlyContinue
+  foreach ($old in @($reportPath, $nativeLogPath)) {
+    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force -ErrorAction Stop }
+  }
   & $Exe -o ($reportPath + ',txt') *> $nativeLogPath
   $exitCode = $LASTEXITCODE
-  if (Test-Path $nativeLogPath) {
-    Get-Content $nativeLogPath | ForEach-Object { Write-Host "  $_" }
+  if (Test-Path -LiteralPath $nativeLogPath) {
+    Get-Content -LiteralPath $nativeLogPath | ForEach-Object { Write-Host "  $_" }
   }
-  if (Test-Path $reportPath) {
-    Get-Content $reportPath | ForEach-Object { Write-Host "  $_" }
+  $lines = @()
+  if (Test-Path -LiteralPath $reportPath -PathType Leaf) {
+    $lines = @(Get-Content -LiteralPath $reportPath -Encoding UTF8 -ErrorAction Stop)
+    $lines | ForEach-Object { Write-Host "  $_" }
   }
-  return $exitCode
+  if ($exitCode -ne 0) { return $exitCode }
+
+  # QtTest can return zero with skipped or blacklisted cases. Require the
+  # actual suite, at least one test beyond init/cleanup, and a complete log.
+  $suite = [regex]::Escape([IO.Path]::GetFileNameWithoutExtension($Exe))
+  $totals = @($lines -match '^Totals:')
+  $passes = @($lines -match "^PASS\s+: ${suite}::")
+  if ($totals.Count -ne 1 -or
+      $totals[0] -notmatch '^Totals:\s+(\d+) passed, 0 failed, 0 skipped, 0 blacklisted,' -or
+      [int]$Matches[1] -ne $passes.Count -or $passes.Count -lt 3 -or
+      $lines[-1] -notmatch "^\*+ Finished testing of $suite \*+\s*$") {
+    Write-Host "[QtTest] Missing, incomplete or non-green suite report: $reportPath" -ForegroundColor Red
+    return 1
+  }
+  return 0
 }
+
+# The 5M sphere is a real ViewModelSmokeTests input, before the slice gate.
+$modelsDir = Join-Path $buildDir 'perf_models'
+$sphere5m = Join-Path $modelsDir 'bench_sphere_5m.stl'
+if (-not (Test-Path -LiteralPath $sphere5m -PathType Leaf)) {
+  Write-Stage 'Fixtures' 'Generating missing benchmark models'
+  & python (Join-Path $repoRoot 'scripts\perf\gen_benchmark_models.py') $modelsDir --only-missing
+  if ($LASTEXITCODE -ne 0) { Fail-Stage 'Fixtures' 'Benchmark model generation failed' 3 }
+}
+if (-not (Test-Path -LiteralPath $sphere5m -PathType Leaf) -or (Get-Item -LiteralPath $sphere5m).Length -le 0) {
+  Fail-Stage 'Fixtures' ("Missing or empty test fixture: " + $sphere5m) 3
+}
+
+foreach ($testSuite in $acceptanceSuites) {
+  Write-Stage $testSuite 'Checking recovery and preview resource handling'
+  $suiteExe = "./$testSuite.exe"
+  if (-not (Test-Path -LiteralPath $suiteExe -PathType Leaf)) {
+    Fail-Stage $testSuite "Executable missing: $suiteExe"
+  }
+  $suiteExit = Invoke-QtTestReport $suiteExe "$testSuite.verify.txt"
+  if ($suiteExit -ne 0) { Fail-Stage $testSuite 'Tests failed' $suiteExit }
+}
+
+Write-Stage 'CLI' 'Running command-line workflow tests'
+if (-not (Test-Path -LiteralPath './CliTests.exe' -PathType Leaf)) {
+  Fail-Stage 'CLI' 'CliTests.exe not found'
+}
+$cliExitCode = Invoke-QtTestReport './CliTests.exe' 'CliTests.verify.txt'
+if ($cliExitCode -ne 0) { Fail-Stage 'CLI' 'CLI tests failed' $cliExitCode }
 
 # Run static UI audit tests before launching the app.
 Write-Host "`n[PrepareScene] Running Prepare scene data tests..." -ForegroundColor Cyan
@@ -840,6 +927,9 @@ if (Test-Path $qmlInteractiveExe) {
 # The suite NEVER writes baselines (missing baseline = red; update mode is an
 # explicit developer run per tests/visual_baseline/README.md), so the gate
 # cannot self-heal. Suite count 13 -> 14 in the canonical gate.
+if ($env:OWZX_VISREG_UPDATE_BASELINE -eq '1' -or $env:OWZX_VISREG_PAGE) {
+  Fail-Stage 'VisualRegression' 'Unset OWZX_VISREG_UPDATE_BASELINE and OWZX_VISREG_PAGE for full verification' 3
+}
 Write-Host "`n[VisualRegression] Running visual regression tests..." -ForegroundColor Cyan
 $visualRegressionExe = './VisualRegressionTests.exe'
 if (Test-Path $visualRegressionExe) {
@@ -932,24 +1022,7 @@ if (Test-Path $previewParserExe) {
   exit 1
 }
 
-# Deploy vcpkg runtime DLLs for libs linked via vcpkg (windeployqt doesn't see these).
-# noise.dll (libnoise) and draco.dll are imported by libslic3r_from_source.
-$runtimeBinDirs = @(
-  (Join-Path $depsPrefix 'bin'),
-  'E:\vcpkg\installed\x64-windows\bin'
-) | Select-Object -Unique
-foreach ($runtimeBinDir in $runtimeBinDirs) {
-  if (Test-Path $runtimeBinDir) {
-    Write-Stage 'Deploy' ("Copying vcpkg runtime DLLs from " + $runtimeBinDir)
-    foreach ($dll in @('noise.dll', 'draco.dll')) {
-      $src = Join-Path $runtimeBinDir $dll
-      if ((Test-Path $src) -and -not (Test-Path (Join-Path '.' $dll))) {
-        Copy-Item $src -Destination '.' -Force
-      }
-    }
-  }
-}
-
+Assert-ApplicationClosed
 Write-Stage 'Launch' "Starting OWzxSlicer.exe"
 # v5.7 Phase 211: D3D11 is the safe default (D3D12 crashes at QQuickWindow
 # swapchain init on AMD Radeon APU). OWZX_VERIFY_RHI_BACKEND lets a host force
@@ -959,13 +1032,18 @@ if ($env:OWZX_VERIFY_RHI_BACKEND) {
   Write-Host ("[Launch] OWZX_VERIFY_RHI_BACKEND=" + $env:OWZX_VERIFY_RHI_BACKEND + " (forcing backend for this host)") -ForegroundColor Yellow
   $env:OWZX_RHI_RENDERER = $env:OWZX_VERIFY_RHI_BACKEND
 }
-$p = Start-Process -FilePath './OWzxSlicer.exe' -WorkingDirectory (Get-Location) -PassThru
+$p = Start-Process -FilePath './OWzxSlicer.exe' -WorkingDirectory (Get-Location) -PassThru -ErrorAction Stop
 Start-Sleep -Seconds 5
 if ($p.HasExited) {
   Fail-Stage 'Launch' ("OWzxSlicer exited early with code " + $p.ExitCode)
 }
 Write-Host ("[Launch] APP_RUNNING_PID=" + $p.Id)
-Stop-Process -Id $p.Id -Force
+# A modal dialog can prevent a normal close. Do not force-terminate the
+# application or risk discarding a document opened while the probe ran.
+if (-not $p.CloseMainWindow() -or -not $p.WaitForExit(15000)) {
+  Fail-Stage 'Launch' ("Could not close the launch probe gracefully (PID " + $p.Id + ").")
+}
+if ($p.ExitCode -ne 0) { Fail-Stage 'Launch' 'Application failed during shutdown' $p.ExitCode }
 
 # ── Run E2E Pipeline Tests ──
 # BLOCKING again as of 2026-10-12 (Q13 + Q12): the Q12 environment probe
@@ -1012,10 +1090,101 @@ $sliceGateSurface = @(
 $sliceGateStatePath = Join-Path $buildDir 'perf_out\slice_gate_state.json'
 $sliceGateScript = Join-Path $repoRoot 'scripts\perf\run_slice_gate.ps1'
 
+function Assert-SliceReport($Report, $Baseline) {
+  if ($Report.mode -isnot [string] -or $Report.mode -cne 'enforce' -or
+      $Report.phase -isnot [string] -or $Report.phase -cne 'complete' -or
+      $Report.exit_code -isnot [ValueType] -or $Report.exit_code -is [bool] -or $Report.exit_code -ne 0 -or
+      $Report.failed_phases -isnot [array] -or $Report.failed_phases.Count -ne 0) {
+    throw 'Expected a completed enforcement run without failed phases'
+  }
+  foreach ($phase in 'timing', 'step_profiles') {
+    $section = $Report.$phase
+    if ($section.failed -isnot [bool] -or $section.failed -or $section.rows -isnot [array]) {
+      throw "Incomplete or failed $phase section"
+    }
+    $fields = if ($phase -eq 'timing') { 'base', 'cur', 'limit' } else { 'base_ms', 'cur_ms', 'delta_pct' }
+    foreach ($row in $section.rows) {
+      foreach ($field in $fields) {
+        $value = $row.$field
+        if ($value -isnot [ValueType] -or $value -is [bool] -or
+            [double]::IsNaN($value) -or [double]::IsInfinity($value) -or
+            ($field -ne 'delta_pct' -and $value -lt 0) -or
+            ($field -in 'base', 'cur' -and $value -eq 0)) {
+          throw "Invalid $phase value for $field"
+        }
+      }
+    }
+  }
+
+  # Consume each expected key exactly once. Step names are engine-dependent,
+  # so compare model/step pairs to the reviewed baseline, not a total count.
+  $models = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+  foreach ($name in $Baseline.models.PSObject.Properties.Name) { [void]$models.Add($name) }
+  if ($models.Count -ne 2 -or $Report.correctness -isnot [array]) { throw 'Missing correctness inventory' }
+  foreach ($row in $Report.correctness) {
+    if ($row.key -isnot [string] -or !$models.Remove($row.key) -or
+        $row.verdict -isnot [string] -or $row.verdict -cne 'PASS' -or
+        $row.diffs -isnot [array] -or $row.diffs.Count) {
+      throw "Invalid correctness result for $($row.key)"
+    }
+  }
+  if ($models.Count) { throw "Missing correctness results: $($models -join ', ')" }
+
+  $metrics = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+  foreach ($metric in 'slice_ms', 'preview_parse_ms') { [void]$metrics.Add($metric) }
+  foreach ($row in $Report.timing.rows) {
+    if ($row.metric -isnot [string] -or !$metrics.Remove($row.metric) -or
+        $row.verdict -isnot [string] -or $row.verdict -cnotmatch '^(ok|IMPROVED -[0-9]+([.,][0-9]+)?%)$') {
+      throw "Invalid timing result for $($row.metric)"
+    }
+  }
+  if ($metrics.Count) { throw "Missing timings: $($metrics -join ', ')" }
+
+  $steps = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+  $profiles = @($Baseline.step_profiles.PSObject.Properties)
+  if ($profiles.Count -ne 4) { throw 'Missing step profile inventory' }
+  foreach ($model in $profiles) {
+    if (!$model.Value.steps_ms.PSObject.Properties.Name) { throw "Empty profile for $($model.Name)" }
+    foreach ($name in $model.Value.steps_ms.PSObject.Properties.Name) {
+      [void]$steps.Add("$($model.Name)/$name")
+    }
+  }
+  foreach ($row in $Report.step_profiles.rows) {
+    $key = "$($row.model)/$($row.step)"
+    if ($row.model -isnot [string] -or $row.step -isnot [string] -or !$steps.Remove($key) -or
+        $row.verdict -isnot [string] -or $row.verdict -cnotmatch '^(ok|improved|ok \(below 20ms floor\))$') {
+      throw "Invalid step result for $key"
+    }
+  }
+  if ($steps.Count) { throw "Missing profile steps: $($steps -join ', ')" }
+}
+
+function Invoke-SliceVerification([string]$Shell, [string]$ScriptPath, [string]$ReportPath, [string]$BaselinePath) {
+  try {
+    if (-not (Test-Path -LiteralPath $ScriptPath -PathType Leaf)) { return 3 }
+    # Each gate run retains its own report under slice_gate/<run-id>/.
+    if (Test-Path -LiteralPath $ReportPath) {
+      Remove-Item -LiteralPath $ReportPath -Force -ErrorAction Stop
+    }
+    & $Shell -NoProfile -ExecutionPolicy Bypass -File $ScriptPath | Out-Host
+    if ($LASTEXITCODE -in 1, 2, 3) { return $LASTEXITCODE }
+    if ($LASTEXITCODE -ne 0) { throw "Unexpected gate exit $LASTEXITCODE" }
+    $report = Get-Content -LiteralPath $ReportPath -Raw -Encoding UTF8 -ErrorAction Stop |
+        ConvertFrom-Json -ErrorAction Stop
+    $baseline = Get-Content -LiteralPath $BaselinePath -Raw -Encoding UTF8 -ErrorAction Stop |
+        ConvertFrom-Json -ErrorAction Stop
+    Assert-SliceReport $report $baseline
+  } catch {
+    Write-Host "[SliceGate] Verification error: $_" -ForegroundColor Red
+    return 3
+  }
+  return 0
+}
+
 if ($env:OWZX_SLICE_GATE -eq '0') {
   Write-Stage 'SliceGate' 'OWZX_SLICE_GATE=0 -- slice regression gate skipped by explicit override'
-} elseif (-not (Test-Path $sliceGateScript)) {
-  Write-Host '[SliceGate] run_slice_gate.ps1 not found, skipping' -ForegroundColor DarkGray
+} elseif (-not (Test-Path -LiteralPath $sliceGateScript -PathType Leaf)) {
+  Fail-Stage 'SliceGate' 'Required run_slice_gate.ps1 script not found' 3
 } else {
   $sliceGateReason = $null
   if ($env:OWZX_SLICE_GATE -eq 'force') {
@@ -1047,10 +1216,9 @@ if ($env:OWZX_SLICE_GATE -eq '0') {
 
   if ($sliceGateReason) {
     Write-Stage 'SliceGate' ("triggered -- " + $sliceGateReason)
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $sliceGateScript
-    $sliceGateExit = $LASTEXITCODE
+    $sliceGateExit = Invoke-SliceVerification 'powershell.exe' $sliceGateScript (Join-Path $buildDir 'perf_out\slice_gate_report.json') (Join-Path $repoRoot 'tests\data\slice_gate_baseline.json')
     if ($sliceGateExit -ne 0) {
-      Fail-Stage 'SliceGate' ("slice regression gate failed (exit " + $sliceGateExit + ": 1=correctness, 2=efficiency, 3=infra) -- see build\perf_out\slice_gate_report.json and tests\data\slice_gate_baseline.json")
+      Fail-Stage 'SliceGate' ("slice regression gate failed (exit " + $sliceGateExit + ": 1=correctness, 2=efficiency, 3=infra) -- see build\perf_out\slice_gate_report.json and tests\data\slice_gate_baseline.json") $sliceGateExit
     }
     $headCommitNow = (git -C $repoRoot rev-parse --short HEAD 2>$null)
     if ($headCommitNow) {

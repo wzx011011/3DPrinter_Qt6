@@ -1,3 +1,4 @@
+#include "core/util/UiSettings.h"
 #include "ConfigViewModel.h"
 
 #include "core/model/SceneTreeModel.h"
@@ -16,6 +17,7 @@
 #include "core/services/OptionToggleRules.h"
 #include "core/services/PresetService.h"
 #include "core/services/PresetValueTransaction.h"
+#include "core/services/LayerHeightEditPolicy.h"
 #include "core/services/SliceConfigBuilder.h"
 #include "core/services/DynamicEnumCandidates.h"
 #include "core/services/MixedFilamentService.h" // v2.5.3 B4 mixed-filament helpers
@@ -123,7 +125,7 @@ ConfigViewModel::ConfigViewModel(PresetService *presetService, ProjectService *p
     // per-view 简/全 switch persisted paramsAdvancedMode ("1" showed every
     // row), which maps onto Expert.
     QSettings settings;
-    const QSettings uiSettings(QStringLiteral("OWzx"), QStringLiteral("UI")); // QML AppSettings store
+    const auto uiSettings = OWzx::uiSettings(); // QML AppSettings store
     if (settings.contains(QStringLiteral("Config/userMode")))
       userMode_ = qBound(0, settings.value(QStringLiteral("Config/userMode")).toInt(), 2);
     else if (uiSettings.contains(QStringLiteral("paramsAdvancedMode")))
@@ -132,6 +134,13 @@ ConfigViewModel::ConfigViewModel(PresetService *presetService, ProjectService *p
   }
 
   connect(printOptions_, &ConfigOptionModel::optionValueChanged, this, &ConfigViewModel::handleOptionValueChanged);
+  if (projectService_) {
+    // A deletion or reload can reuse the selected object's row.
+    connect(projectService_, &ProjectService::projectChanged, this, [this] {
+      if (settingsScope_ != QLatin1String("global"))
+        pendingLayerHeight_.reset();
+    });
+  }
   connect(machineOptions_, &ConfigOptionModel::optionValueChanged, this, &ConfigViewModel::handleOptionValueChanged);
   connect(filamentOptions_, &ConfigOptionModel::optionValueChanged, this, &ConfigViewModel::handleOptionValueChanged);
   // The printer Extruder N page re-runs the rules on that extruder's values.
@@ -193,7 +202,7 @@ QHash<QString, QVariant> ConfigViewModel::editableValuesForTier(const QString &t
   return printPresetValues_;
 }
 
-static int extruderCountFromValues(const QHash<QString, QVariant> &values)
+int ConfigViewModel::extruderCountFromValues(const QHash<QString, QVariant> &values)
 {
   const QVariant &v = values.value(QStringLiteral("nozzle_diameter"));
   if (v.userType() == QMetaType::QVariantList)
@@ -466,6 +475,14 @@ void ConfigViewModel::updateMergedPresetValues()
       valueSources_.insert(it.key(), QStringLiteral("default"));
   }
 
+  // PresetBundle::full_fff_config writes active names after merging all
+  // tiers. A loaded project's old IDs or the schema's empty defaults must
+  // never shadow the live selection passed to the slice worker.
+  globalOptionValues_.insert(QStringLiteral("printer_settings_id"), currentPrinterPreset_);
+  globalOptionValues_.insert(QStringLiteral("print_settings_id"), currentPrintPreset_);
+  valueSources_.insert(QStringLiteral("printer_settings_id"), QStringLiteral("printer"));
+  valueSources_.insert(QStringLiteral("print_settings_id"), QStringLiteral("print"));
+
   if (globalOptionValues_.contains(QStringLiteral("wall_loops")))
     wallCount_ = globalOptionValues_.value(QStringLiteral("wall_loops")).toInt();
 
@@ -635,7 +652,7 @@ QString ConfigViewModel::currentPreset() const
 
 double ConfigViewModel::layerHeight() const
 {
-  return layerHeight_;
+  return printOptions_->optionValueForKey(QStringLiteral("layer_height")).toDouble();
 }
 
 void ConfigViewModel::loadDefault()
@@ -645,7 +662,6 @@ void ConfigViewModel::loadDefault()
     currentFilamentPreset_ = presetService_->selectedPresetForCategory(PresetService::FilamentCat);
     currentPrintPreset_ = presetService_->selectedPresetForCategory(PresetService::PrintCat);
     currentPreset_ = currentPrintPreset_;
-    layerHeight_ = presetService_->defaultLayerHeight();
     printerPresetValues_ = presetService_->presetValues(currentPrinterPreset_);
     filamentPresetValues_ = presetService_->presetValues(currentFilamentPreset_);
     printPresetValues_ = presetService_->presetValues(currentPrintPreset_);
@@ -995,12 +1011,14 @@ bool ConfigViewModel::isPresetDirtyForTier(const QString &tierName) const
 
 QStringList ConfigViewModel::printerPresetNames() const
 {
-  return presetService_ ? presetService_->presetNamesForCategory(PresetService::PrinterCat) : QStringList{};
+  return presetService_ ? visibleWizardPresets(PresetService::PrinterCat,
+                                               presetService_->presetNamesForCategory(PresetService::PrinterCat)) : QStringList{};
 }
 
 QStringList ConfigViewModel::filamentPresetNames() const
 {
-  return presetService_ ? presetService_->presetNamesForCategory(PresetService::FilamentCat) : QStringList{};
+  return presetService_ ? visibleWizardPresets(PresetService::FilamentCat,
+                                               presetService_->presetNamesForCategory(PresetService::FilamentCat)) : QStringList{};
 }
 
 QStringList ConfigViewModel::printPresetNames() const
@@ -1021,7 +1039,7 @@ QStringList ConfigViewModel::compatibleFilamentPresetNames() const
       presetService_->compatiblePresetNamesForCategory(PresetService::FilamentCat, currentPrinterPreset_);
   if (!currentFilamentPreset_.isEmpty() && !names.contains(currentFilamentPreset_))
     names.prepend(currentFilamentPreset_);
-  return names;
+  return visibleWizardPresets(PresetService::FilamentCat, std::move(names));
 }
 
 QStringList ConfigViewModel::compatiblePrintPresetNames() const
@@ -1081,7 +1099,7 @@ QStringList ConfigViewModel::decoratedPresetNamesForCategory(int category) const
       category > PresetService::PrinterCat)
     return {};
 
-  const QStringList names = presetService_->presetNamesForCategory(category);
+  const QStringList names = visibleWizardPresets(category, presetService_->presetNamesForCategory(category));
   QString current;
   if (category == PresetService::PrinterCat)
     current = currentPrinterPreset_;
@@ -1222,24 +1240,43 @@ bool ConfigViewModel::canAddRemoveFilamentSlots() const
 
 QHash<QString, QVariant> ConfigViewModel::filamentSlotKeyValues() const
 {
+  // The visible option model may be showing an object or a plate. Its
+  // values are not the global selectors saved by the command.
   QHash<QString, QVariant> values;
-  if (printOptions_ == nullptr)
-    return values;
-  for (const char *rawKey : kFilamentSlotValueKeys) {
-    const QVariant value = printOptions_->optionValueForKey(QString::fromLatin1(rawKey));
-    if (!value.isValid())
-      continue;
-    values.insert(QString::fromLatin1(rawKey), value);
+  for (const char *rawKey : kFilamentSlotValueKeys)
+  {
+    const QString key = QString::fromLatin1(rawKey);
+    const QVariant stored = globalOptionValues_.value(key);
+    const QVariant scalar = stored.typeId() == QMetaType::QVariantList
+                             || stored.typeId() == QMetaType::QStringList
+                             ? stored.toList().value(0) : stored;
+    if (scalar.isValid())
+      values.insert(key, scalar);
   }
   return values;
 }
 
 void ConfigViewModel::applyFilamentSlotKeyValues(const QHash<QString, QVariant> &values)
 {
-  if (printOptions_ == nullptr)
-    return;
-  for (auto it = values.constBegin(); it != values.constEnd(); ++it)
-    printOptions_->setValueForKey(it.key(), it.value());
+  const auto current = filamentSlotKeyValues();
+  bool changed = false;
+  for (const char *rawKey : kFilamentSlotValueKeys)
+  {
+    const QString key = QString::fromLatin1(rawKey);
+    if (!values.contains(key) || current.value(key) == values.value(key))
+      continue;
+    printPresetValues_.insert(key, values.value(key));
+    changed = true;
+  }
+  if (changed)
+    updateMergedPresetValues();
+  if (changed || settingsScope_ != QStringLiteral("global"))
+    applyScopeValues();
+  if (changed)
+  {
+    emit stateChanged();
+    emit sliceAffectingConfigChanged();
+  }
 }
 
 
@@ -1282,52 +1319,35 @@ bool ConfigViewModel::createCustomPreset(int category, const QString &name)
 // ── R-P1.J layering governance: wizard / wipe-tower proxies (pass-throughs)
 QStringList ConfigViewModel::wizardVendors() const
 {
-  return presetService_ ? presetService_->vendors() : QStringList();
+  return wizardCatalogue_ ? wizardCatalogue_->loadedVendorKeys()
+                          : presetService_ ? presetService_->vendors() : QStringList();
 }
 
 QStringList ConfigViewModel::wizardAvailableVendorNames() const
 {
-  return presetService_ ? presetService_->availableVendorNames() : QStringList();
+  return wizardCatalogue() ? wizardCatalogue()->availableVendorNames() : QStringList();
 }
 
 QString ConfigViewModel::wizardSelectedVendor() const
 {
-  return presetService_ ? presetService_->selectedVendor() : QString();
-}
-
-void ConfigViewModel::wizardLoadVendor(const QString &vendor)
-{
-  if (presetService_)
-    presetService_->loadVendor(vendor);
+  return wizardCatalogue() ? wizardCatalogue()->selectedVendor() : QString();
 }
 
 QStringList ConfigViewModel::wizardPrinterModelsForVendor(const QString &vendor) const
 {
-  return presetService_ ? presetService_->printerModelsForVendor(vendor) : QStringList();
+  return wizardCatalogue() ? wizardCatalogue()->printerModelsForVendor(vendor) : QStringList();
 }
 
 QStringList ConfigViewModel::wizardMaterialsForVendorAndPrinter(const QString &vendor, const QString &printerModel) const
 {
-  return presetService_
-      ? presetService_->materialsForVendorAndPrinter(vendor, printerModel)
+  return wizardCatalogue()
+      ? wizardCatalogue()->materialsForVendorAndPrinter(vendor, printerModel)
       : QStringList();
 }
 
 QStringList ConfigViewModel::wizardDefaultBedTypes() const
 {
-  return presetService_ ? presetService_->defaultBedTypes() : QStringList();
-}
-
-void ConfigViewModel::wizardSetSelectedVendor(const QString &vendor)
-{
-  if (presetService_)
-    presetService_->setSelectedVendor(vendor);
-}
-
-void ConfigViewModel::wizardSetSelectedPrinterModel(const QString &model)
-{
-  if (presetService_)
-    presetService_->setSelectedPrinterModel(model);
+  return wizardCatalogue() ? wizardCatalogue()->defaultBedTypes() : QStringList();
 }
 
 QVariantList ConfigViewModel::wizardPrinterPickerGroups(const QString &vendor) const
@@ -1382,21 +1402,6 @@ QStringList ConfigViewModel::wizardGcodeFlavorLabels() const
   };
 }
 
-bool ConfigViewModel::wizardPrinterVariantEnabled(const QString &vendor, const QString &model, const QString &variant) const
-{
-  // U-WIZ: AppConfig-lite mirror of upstream AppConfig::get_variant
-  // (ConfigWizard.cpp:567-569 reads it to seed the checkbox states).
-  QSettings settings;
-  return settings.value(QStringLiteral("wizard/variant/%1/%2/%3").arg(vendor, model, variant), false).toBool();
-}
-
-void ConfigViewModel::wizardSetPrinterVariantEnabled(const QString &vendor, const QString &model, const QString &variant, bool enabled)
-{
-  // U-WIZ: AppConfig-lite mirror of upstream AppConfig::set_variant.
-  QSettings settings;
-  settings.setValue(QStringLiteral("wizard/variant/%1/%2/%3").arg(vendor, model, variant), enabled);
-}
-
 QStringList ConfigViewModel::wizardFilamentTypes() const
 {
   // U-WIZ: PageMaterials Type column. The Qt6 preset store carries no
@@ -1407,12 +1412,12 @@ QStringList ConfigViewModel::wizardFilamentTypes() const
       "PA", "PC", "PP", "PET", "PEEK", "PEI", "POM", "PVB",
   };
   QStringList result;
-  if (!presetService_)
+  if (!wizardCatalogue())
     return result;
-  const QStringList loadedVendors = presetService_->vendors();
+  const QStringList loadedVendors = wizardCatalogue()->vendors();
   for (const QString &vendor : loadedVendors)
   {
-    const QStringList materials = presetService_->materialsForVendor(vendor);
+    const QStringList materials = wizardCatalogue()->materialsForVendor(vendor);
     for (const QString &name : materials)
     {
       for (const char *token : tokens)
@@ -1436,50 +1441,20 @@ QStringList ConfigViewModel::wizardCompatiblePrinters(const QString &vendor, con
   // ConfigWizard.cpp:758/884). A printer is listed when the filament preset
   // has no compatible_printers restriction (universal) or names it.
   QStringList result;
-  if (!presetService_)
+  if (!wizardCatalogue())
     return result;
-  const QStringList printers = presetService_->printerModelsForVendor(vendor);
+  const QStringList printers = wizardCatalogue()->printerModelsForVendor(vendor);
   for (const QString &printer : printers)
   {
-    if (presetService_->isPresetCompatibleWithPrinter(PresetService::FilamentCat, filamentName, printer))
+    if (wizardCatalogue()->isPresetCompatibleWithPrinter(PresetService::FilamentCat, filamentName, printer))
       result.append(printer);
   }
   return result;
 }
 
-bool ConfigViewModel::wizardCreateCustomPrinterPreset(const QString &name, const QVariantMap &values)
-{
-  // U-WIZ: the custom-printer path of the wizard (upstream PageCustom +
-  // PageFirmware/PageBedShape/PageDiameters write into custom_config and
-  // apply_config persists it, ConfigWizard.cpp:1365-1392/2773-2785). The
-  // Qt6 sink is a USER printer preset created from the collected values.
-  lastPresetError_.clear();
-  if (!presetService_)
-  {
-    lastPresetError_ = tr("Preset service is unavailable.");
-    emit stateChanged();
-    return false;
-  }
-  QHash<QString, QVariant> hash;
-  for (auto it = values.constBegin(); it != values.constEnd(); ++it)
-    hash.insert(it.key(), it.value());
-  const bool ok = presetService_->createCustomPreset(PresetService::PrinterCat, name, hash);
-  if (!ok)
-  {
-    lastPresetError_ = tr("Failed to create custom printer preset \"%1\".").arg(name);
-  }
-  else
-  {
-    // G-13: rebuild the preset list models so the new preset is selectable.
-    refreshPresetLists();
-  }
-  emit stateChanged();
-  return ok;
-}
-
 QVariant ConfigViewModel::wizardPresetValue(const QString &presetName, const QString &key) const
 {
-  return presetService_ ? presetService_->presetValue(presetName, key) : QVariant();
+  return wizardCatalogue() ? wizardCatalogue()->presetValue(presetName, key) : QVariant();
 }
 
 QVariantList ConfigViewModel::wizardFlushMatrix() const
@@ -1826,16 +1801,39 @@ bool ConfigViewModel::editedPresetIsProjectEmbedded(int category) const
 
 bool ConfigViewModel::presetIsProjectEmbedded(const QString &name) const
 {
-  return m_projectEmbeddedPresetNames.contains(name.trimmed());
+  return presetService_ && presetService_->isProjectPreset(name.trimmed());
 }
 
-void ConfigViewModel::markPresetProjectEmbedded(const QString &name)
+void ConfigViewModel::clearProjectEmbeddedPresets()
 {
-  const QString trimmed = name.trimmed();
-  if (trimmed.isEmpty())
+  if (!presetService_)
     return;
-  m_projectEmbeddedPresetNames.insert(trimmed);
+  const auto names = presetService_->projectPresetNames();
+  if (names.isEmpty())
+    return;
+  presetService_->clearProjectPresets();
+  // Leave unrelated preset edits alone, including choices explicitly kept
+  // by the new-project dialog. Only the departing presets need replacement.
+  for (int category : {PresetService::PrinterCat, PresetService::FilamentCat, PresetService::PrintCat})
+  {
+    if (!names.contains(currentPresetNameForCategory(category)))
+      continue;
+    const QString tier = category == PresetService::PrinterCat ? QStringLiteral("printer")
+                       : category == PresetService::FilamentCat ? QStringLiteral("filament")
+                                                                : QStringLiteral("print");
+    setCurrentPresetTierValue(tier, presetService_->selectedPresetForCategory(category));
+  }
+  for (QString &slot : filamentSlotPresets_)
+    if (names.contains(slot))
+      slot = currentFilamentPreset_;
+  for (const auto &name : names)
+    m_suppressedFilamentWarnings.remove(name);
+  m_saveToProject = false;
+  refreshFilamentSlotCompatibility();
+  refreshPresetDerivedState();
+  mergePresetHierarchy();
   emit stateChanged();
+  emit sliceAffectingConfigChanged();
 }
 
 QString ConfigViewModel::suggestedSavePresetName(int category, const QString &suffix) const
@@ -1888,7 +1886,7 @@ int ConfigViewModel::savePresetNameErrorCode(int category, const QString &name) 
     // must not be overwritten.
     const QString trimmed = name.trimmed();
     if (presetService_->presetNamesForCategory(category).contains(trimmed)
-        && !presetService_->isUserPreset(trimmed))
+        && !presetService_->isUserPreset(trimmed) && !presetService_->isProjectPreset(trimmed))
       return SavePresetNameSystemOverwrite;
   }
   if (name.isEmpty())
@@ -1972,64 +1970,121 @@ void ConfigViewModel::applyPhysicalPrinterAction(int action, const QString &pres
   emit stateChanged();
 }
 
+QStringList ConfigViewModel::filamentTemperatureWarnings() const
+{
+  if (m_suppressedFilamentWarnings.contains(currentFilamentPreset_) || !isFilamentPresetDirty())
+    return {};
+
+  // Tab::validate_filament_temperature_pairs compares element zero only.
+  // Missing or non-positive temperatures mean unsupported/off.
+  QStringList warnings;
+  const auto check = [&](const QString &label, const QString &firstKey, const QString &otherKey, int limit) {
+    const int first = firstValueText(filamentPresetValues_.value(firstKey)).toInt();
+    const int other = firstValueText(filamentPresetValues_.value(otherKey)).toInt();
+    if (first <= 0 || other <= 0)
+      return;
+    const int delta = std::abs(first - other);
+    if (delta > limit)
+      warnings << tr("%1   首层 %2 °C，其他层 %3 °C，温差 %4 °C（上限 %5 °C）")
+                      .arg(label).arg(first).arg(other).arg(delta).arg(limit);
+  };
+  check(tr("喷嘴"), QStringLiteral("nozzle_temperature_initial_layer"), QStringLiteral("nozzle_temperature"), 30);
+  const auto *definition = Slic3r::print_config_def.get("curr_bed_type");
+  const auto labels = m_editorVm ? m_editorVm->bedTypeLabels() : QStringList{};
+  for (int i = Slic3r::btPC; definition && i < Slic3r::btCount; ++i) {
+    const auto bed = static_cast<Slic3r::BedType>(i);
+    const size_t index = size_t(i - Slic3r::btPC);
+    if (index >= definition->enum_labels.size())
+      continue;
+    const auto label = i < labels.size() ? labels.at(i) : QString::fromStdString(definition->enum_labels[index]);
+    check(label, QString::fromStdString(Slic3r::get_bed_temp_1st_layer_key(bed)),
+          QString::fromStdString(Slic3r::get_bed_temp_key(bed)), 15);
+  }
+  return warnings;
+}
+
+void ConfigViewModel::suppressFilamentTemperatureWarnings(const QString &name)
+{
+  if (!name.isEmpty())
+    m_suppressedFilamentWarnings.insert(name);
+}
+
 bool ConfigViewModel::overwriteUserPreset(int category, const QString &name)
 {
-  // G-01: replace an existing USER preset with the current tier edits
-  // (upstream SavePresetDialog replace path). Mirrors createCustomPreset's
-  // validation/bookkeeping minus the duplicate rejection; the current
-  // selection is intentionally NOT switched -- replacing preset Y while
-  // editing preset X keeps X selected (upstream behaviour).
-  lastPresetError_.clear();
-  if (!presetService_) {
-    lastPresetError_ = tr("Preset service is unavailable.");
-    emit stateChanged();
-    return false;
-  }
-
-  QString tier;
-  if (category == PresetService::PrinterCat)
-    tier = QStringLiteral("printer");
-  else if (category == PresetService::FilamentCat)
-    tier = QStringLiteral("filament");
-  else if (category == PresetService::PrintCat)
-    tier = QStringLiteral("print");
-  else {
-    lastPresetError_ = tr("Unsupported preset category.");
-    emit stateChanged();
-    return false;
-  }
-
-  const QString trimmedName = name.trimmed();
-  if (trimmedName.isEmpty()) {
-    lastPresetError_ = tr("Preset name cannot be empty.");
-    emit stateChanged();
-    return false;
-  }
-  if (!presetService_->isUserPreset(trimmedName)) {
+  if (!presetService_ || !presetService_->isUserPreset(name.trimmed())) {
     lastPresetError_ = tr("This preset is built-in or read-only.");
     emit stateChanged();
     return false;
   }
-  if (!presetService_->overwriteUserPreset(category, trimmedName, editableValuesForTier(tier))) {
-    lastPresetError_ = tr("Failed to save preset '%1' to disk.").arg(trimmedName);
+  return saveEditedPresetAs(category, name, false, false);
+}
+
+bool ConfigViewModel::saveEditedPresetAs(int category, const QString &name, bool detach, bool projectOnly)
+{
+  lastPresetError_.clear();
+  const auto fail = [&](const QString &reason) {
+    lastPresetError_ = reason;
     emit stateChanged();
     return false;
+  };
+  if (!presetService_)
+    return fail(tr("Preset service is unavailable."));
+  const auto source = currentPresetNameForCategory(category);
+  if (source.isEmpty())
+    return fail(tr("Unsupported preset category."));
+  const QString target = name.trimmed();
+  if (target.isEmpty())
+    return fail(tr("Preset name cannot be empty."));
+  const bool replace = presetService_->hasPreset(target);
+  if (replace && !(projectOnly ? presetService_->isProjectPreset(target) : presetService_->isUserPreset(target)))
+    return fail(tr("This preset is built-in or read-only."));
+  if (replace && presetService_->presetCategory(target) != category)
+    return fail(tr("Unsupported preset category."));
+  if (savePresetNameErrorCode(category, name) != SavePresetNameValid)
+    return fail(tr("Failed to save preset '%1' to disk.").arg(target));
+
+  const QString tier = category == PresetService::PrinterCat ? QStringLiteral("printer")
+                     : category == PresetService::FilamentCat ? QStringLiteral("filament")
+                     : QStringLiteral("print");
+  auto values = editableValuesForTier(tier);
+  // Tab::save_preset limits fresh copies of universal system filaments to
+  // the selected printer's base model, including a replacement by name.
+  if (category == PresetService::FilamentCat && source != target && presetService_->isBuiltinPreset(source)
+      && !currentPrinterPreset_.isEmpty() && firstValueText(values.value(QStringLiteral("compatible_printers"))).isEmpty()) {
+    QString printer = currentPrinterPreset_;
+    QSet<QString> visited;
+    while (!printer.isEmpty() && !visited.contains(printer) && !presetService_->isBuiltinPreset(printer)) {
+      visited.insert(printer);
+      const auto parent = presetService_->presetInherits(printer);
+      if (parent.isEmpty() || presetService_->presetCategory(parent) != PresetService::PrinterCat)
+        break;
+      printer = parent;
+    }
+    values.insert(QStringLiteral("compatible_printers"), QStringList{printer});
   }
 
+  // PresetCollection::save_current_preset rebuilds replacements from the
+  // edited source, including its parent. Publish the selection after commit.
+  QString parent = detach ? QString{} : savePresetParentName(category);
+  // A user copy must remain loadable after the source project closes.
+  if (!projectOnly && presetService_->isProjectPreset(parent))
+    parent.clear();
+  if (!presetService_->savePresetBatch({{category, target, values, parent, replace}}, projectOnly))
+    return fail(tr("Failed to save preset '%1' to disk.").arg(target));
+  setCurrentPresetTierValue(tier, target);
   refreshPresetDerivedState();
   mergePresetHierarchy();
   emit stateChanged();
-  if (hasPendingUnsavedChanges())
-    return applyPendingAction();
-  return true;
+  if (source != target)
+    emit sliceAffectingConfigChanged();
+  return pendingUnsavedTier_ == tier ? applyPendingAction() : true;
 }
 
 bool ConfigViewModel::detachPresetFromParent(int category, const QString &name)
 {
   // G-13: Detach (upstream "detach from system preset") -- flatten an
   // inherited USER preset with the current tier edits and cut the inherits
-  // link. Mirrors overwriteUserPreset's bookkeeping; the selection is
-  // intentionally unchanged.
+  // link. In-place detach leaves the current selection unchanged.
   lastPresetError_.clear();
   if (!presetService_) {
     lastPresetError_ = tr("Preset service is unavailable.");
@@ -2183,7 +2238,10 @@ bool ConfigViewModel::renamePreset(int category, const QString &oldName, const Q
   }
   if (ok)
   {
-    // Keep the current tier preset names in sync with the rename.
+    // A renamed active profile changes exported IDs even when all numeric
+    // settings stay the same. A library-only rename leaves the slice valid.
+    const bool active = oldName == currentPrintPreset_ || oldName == currentPrinterPreset_
+                     || oldName == currentFilamentPreset_ || filamentSlotPresets_.contains(oldName);
     if (oldName == currentPrintPreset_)
       currentPrintPreset_ = newName.trimmed();
     if (oldName == currentPreset_)
@@ -2199,8 +2257,12 @@ bool ConfigViewModel::renamePreset(int category, const QString &oldName, const Q
       if (slot == oldName)
         slot = newName.trimmed();
     }
+    if (active)
+      updateMergedPresetValues();
     refreshPresetDerivedState();
     emit stateChanged();
+    if (active)
+      emit sliceAffectingConfigChanged();
   }
   return ok;
 }
@@ -2328,12 +2390,23 @@ QVariantList ConfigViewModel::comparePresetsDetailed(const QString &presetA, con
   }
 
   QVariantList enriched;
-  const QVariantList rows = presetService_->comparePresets(presetA, presetB);
+  const int category = presetService_->presetCategory(presetA);
+  QVariantList rows = presetService_->comparePresets(presetA, presetB);
+  // The extruder count is derived, not a serialized printer option.
+  if (category == PresetService::PrinterCat && presetService_->presetCategory(presetB) == category) {
+    const int left = extruderCountFromValues(presetService_->presetValues(presetA));
+    const int right = extruderCountFromValues(presetService_->presetValues(presetB));
+    rows.removeIf([](const QVariant &row) { return row.toMap().value("key") == "extruders_count"; });
+    if (left != right)
+      rows.prepend(QVariantMap{{"key", "extruders_count"}, {"valueA", left}, {"valueB", right},
+                               {"status", "changed"}});
+  }
   enriched.reserve(rows.size());
   for (const QVariant &entry : rows)
   {
     QVariantMap row = entry.toMap();
     const QString key = row.value(QStringLiteral("key")).toString();
+    row.insert("transferable", row.value("status") != "added" && transferableOption(category, key));
     const QString fullA = row.value(QStringLiteral("valueA")).toString();
     const QString fullB = row.value(QStringLiteral("valueB")).toString();
     const QString shortA = diffShortString(fullA);
@@ -2354,45 +2427,6 @@ QVariantList ConfigViewModel::comparePresetsDetailed(const QString &presetA, con
   return enriched;
 }
 
-// PresetDiffDialog transfer (upstream Tab::transfer_options via
-// UnsavedChangesDialog Action::Transfer): copy the selected option values
-// from the left preset onto the right preset. The source preset is never
-// written; read-only targets are refused by mergePresetValues.
-int ConfigViewModel::transferPresetValues(const QString &leftPreset, const QString &rightPreset,
-                                          const QStringList &keys)
-{
-  if (!presetService_ || leftPreset.isEmpty() || rightPreset.isEmpty() || keys.isEmpty())
-    return 0;
-
-  QHash<QString, QVariant> values;
-  for (const QString &key : keys)
-  {
-    const QVariant value = presetService_->presetValue(leftPreset, key);
-    if (!value.isValid())
-      continue;
-    values.insert(key, value);
-  }
-  if (values.isEmpty())
-    return 0;
-  if (!presetService_->mergePresetValues(rightPreset, values))
-    return 0;
-
-  // Upstream transfer_options applies into the live tab when the target is
-  // the currently edited preset (Tab.cpp:7331-7337 select_preset +
-  // load_current_preset); refresh the merged option values so the settings
-  // pages reflect the transfer immediately.
-  if (rightPreset == currentPrinterPreset_ || rightPreset == currentFilamentPreset_ ||
-      rightPreset == currentPrintPreset_)
-  {
-    updateMergedPresetValues();
-    applyScopeValues();
-    emit stateChanged();
-  }
-  return values.size();
-}
-
-// True when the preset is read-only (system/builtin); PresetDiffDialog
-// disables Transfer into such targets.
 bool ConfigViewModel::presetIsReadOnly(const QString &presetName) const
 {
   return presetService_ && presetService_->isReadOnlyPreset(presetName);
@@ -2445,11 +2479,48 @@ QString ConfigViewModel::presetActionBlocker(int category, const QString &preset
 
 void ConfigViewModel::setLayerHeight(double v)
 {
-  if (qFuzzyCompare(layerHeight_, v))
-    return;
-  layerHeight_ = v;
-  emit stateChanged();
-  emit sliceAffectingConfigChanged();
+  // A programmatic override supplies an explicit value. It can keep an
+  // advisory outlier but must obey the same mandatory minimum as a field.
+  const auto decision = requestLayerHeightEdit(v);
+  if (!decision.isEmpty())
+    resolveLayerHeightEdit(decision.value(QStringLiteral("token")).toUInt(), false);
+}
+
+QVariantMap ConfigViewModel::requestLayerHeightEdit(double requestedMm)
+{
+  pendingLayerHeight_.reset();
+  if (!qIsFinite(requestedMm))
+    return {};
+  // optValue reads the entire unprojected vector including unsaved edits.
+  const auto decision = LayerHeightEditPolicy::evaluate(requestedMm,
+      machineOptions_->optionValueForKey(QStringLiteral("min_layer_height")),
+      machineOptions_->optionValueForKey(QStringLiteral("max_layer_height")));
+  if (decision.action != LayerHeightEditPolicy::Action::RequireAdjustment && qFuzzyCompare(layerHeight(), requestedMm))
+    return {};
+  if (decision.action == LayerHeightEditPolicy::Action::Commit) {
+    printOptions_->setValueForKey(QStringLiteral("layer_height"), requestedMm);
+    return {};
+  }
+
+  // Do not invalidate a slice or publish an intermediate value while the
+  // user is choosing. A newer edit supersedes any open warning.
+  const bool mandatory = decision.action == LayerHeightEditPolicy::Action::RequireAdjustment;
+  const quint32 token = ++nextLayerHeightToken_;
+  pendingLayerHeight_ = PendingLayerHeight{token, requestedMm, decision.heightMm, mandatory};
+  return {{QStringLiteral("token"), token}, {QStringLiteral("height"), decision.heightMm},
+          {QStringLiteral("mandatory"), mandatory}};
+}
+
+bool ConfigViewModel::resolveLayerHeightEdit(quint32 token, bool adjust)
+{
+  if (!pendingLayerHeight_ || pendingLayerHeight_->token != token)
+    return false;
+  const PendingLayerHeight edit = *pendingLayerHeight_;
+  pendingLayerHeight_.reset();
+  const double height = (edit.mandatory || adjust) ? edit.adjusted : edit.requested;
+  if (!qFuzzyCompare(layerHeight(), height))
+    printOptions_->setValueForKey(QStringLiteral("layer_height"), height);
+  return true;
 }
 void ConfigViewModel::setPrintSpeed(int v)
 {
@@ -2592,6 +2663,8 @@ QString ConfigViewModel::filamentPresetForSlot(int slot) const
 
 bool ConfigViewModel::requestFilamentPresetForSlot(int slot, const QString &name)
 {
+  if (slot >= int(MAXIMUM_EXTRUDER_NUMBER) || isMixedFilamentSlot(slot))
+    return false;
   const QString plain = plainPresetName(name);
   if (slot <= 0)
   {
@@ -2604,12 +2677,10 @@ bool ConfigViewModel::requestFilamentPresetForSlot(int slot, const QString &name
   }
   if (queuePendingAction(QStringLiteral("switch-filament-preset-%1").arg(slot), plain))
   {
-    while (filamentSlotPresets_.size() < slot)
-      filamentSlotPresets_.append(currentFilamentPreset_);
-    // v2.5.3 B4: keep the mixed metadata columns aligned with the grown
-    // slot vector (fresh default columns; upstream resize_mixed_filament_
-    // metadata runs on every slot-count change).
-    resizeMixedMetadata(filamentSlotCount());
+    if (slot >= physicalFilamentSlotCount())
+      setExtruderCount(filamentSlotCount() + slot + 1 - physicalFilamentSlotCount());
+    if (slot >= physicalFilamentSlotCount())
+      return false;
     if (filamentSlotPresets_.at(slot - 1) == plain)
       return true;
     filamentSlotPresets_[slot - 1] = plain;
@@ -2630,7 +2701,9 @@ ConfigViewModel::FilamentSlots ConfigViewModel::filamentSlots() const
                       filamentMixedFlags_, filamentMixedComponents_,
                       filamentMixedSublayerRatios_, filamentMixedGradientFlags_,
                       filamentMixedGradientRange_, filamentMixedGradientCurve_,
-                      filamentMixedGradientPerPart_};
+                      filamentMixedGradientPerPart_, std::nullopt};
+  if (tierHasHandEdits(QStringLiteral("filament")))
+    state.primaryEdits = filamentPresetValues_;
   return state;
 }
 
@@ -2652,8 +2725,21 @@ void ConfigViewModel::restoreFilamentSlots(const FilamentSlots &state)
   resizeMixedMetadata(filamentSlotCount());
   if (primaryChanged)
   {
+    // Sidebar::delete_filament (Plater.cpp:5860) selects the new primary
+    // preset after deletion. Undo must also restore its unsaved edit layer.
     if (presetService_)
       presetService_->setSelectedPresetForCategory(PresetService::FilamentCat, currentFilamentPreset_);
+    const QString tier = QStringLiteral("filament");
+    if (state.primaryEdits)
+    {
+      filamentPresetValues_ = *state.primaryEdits;
+      markTierHandEdited(tier);
+    }
+    else
+    {
+      filamentPresetValues_ = selectedPresetValuesForTier(tier);
+      clearTierHandEdited(tier);
+    }
     mergePresetHierarchy();
   }
   // A shrinking restore can strand selectors past the last slot; bring the
@@ -2667,7 +2753,8 @@ void ConfigViewModel::restoreFilamentSlots(const FilamentSlots &state)
 
 bool ConfigViewModel::removeFilamentSlotAt(int slot)
 {
-  if (filamentSlotCount() <= 1 || slot < 0 || slot >= filamentSlotCount())
+  if (filamentSlotCount() <= 1 || slot < 0 || slot >= filamentSlotCount()
+      || (!isMixedFilamentSlot(slot) && physicalFilamentSlotCount() <= 1))
     return false;
 
   // v2.5.3 B4: the mixed metadata follows the same removal (upstream
@@ -2680,7 +2767,11 @@ bool ConfigViewModel::removeFilamentSlotAt(int slot)
 
   auto state = filamentSlots();
   if (slot == 0)
+  {
     state.primaryPreset = state.additionalPresets.takeFirst();
+    if (state.primaryPreset != currentFilamentPreset_)
+      state.primaryEdits.reset();
+  }
   else
     state.additionalPresets.removeAt(slot - 1);
   if (slot < state.colours.size())
@@ -2694,96 +2785,54 @@ bool ConfigViewModel::isFilamentCompatibleForSlot(int slot) const
   return isFilamentCompatible(filamentPresetForSlot(slot));
 }
 
-void ConfigViewModel::setExtruderCount(int count)
+bool ConfigViewModel::insertPhysicalFilamentSlots(int count)
 {
-  // v5.16 (PSET2-06): keep the per-slot vector sized to the extruder count
-  // (upstream PresetBundle::update_multi_material_filament_presets resizes
-  // filament_presets). Slots beyond the count drop; new slots inherit the
-  // global selection.
-  // v2.5.3 B4: mixed slots sit at the tail of the slot vectors (upstream
-  // add_custom_filament, Plater.cpp:5940-5963), so a physical +/- pass must
-  // insert a new slot after the LAST PHYSICAL slot and erase the last
-  // physical slot on shrink — the mixed tail only unwinds once no physical
-  // preset is left. With no mixed slot this is the plain append/pop it
-  // always was. Index spaces: filamentSlotPresets_ is slot-1 indexed (slot
-  // 0 = the global selection), the colours and mixed arrays are slot indexed.
-  // NOTE: the local must NOT be named "slots" — it is a Qt keyword macro
-  // and would expand to nothing, breaking the declaration (C2513).
-  const int slotCount = qMax(0, count - 1);
-  if (filamentSlotPresets_.size() == slotCount)
-    return;
-  const auto mixedInPresets = [this]() {
-    int n = 0;
-    for (int i = 0; i < filamentSlotPresets_.size() && i < filamentMixedFlags_.size(); ++i)
-      n += filamentMixedFlags_.at(i) == QLatin1String("1") ? 1 : 0;
-    return n;
-  };
-  while (filamentSlotPresets_.size() > slotCount)
+  const int total = filamentSlotCount();
+  const int insertAt = physicalFilamentSlotCount();
+  if (count <= 0 || insertAt < 1 || count > int(MAXIMUM_EXTRUDER_NUMBER) - total)
+    return false;
+  // Presets omit the primary slot. All other columns include it. The
+  // insert position is the same physical/mixed boundary as Plater.cpp:5949.
+  filamentSlotPresets_.insert(insertAt - 1, count, currentFilamentPreset_);
+  for (QStringList *column : {&filamentSlotColours_, &filamentMixedFlags_,
+                              &filamentMixedComponents_, &filamentMixedSublayerRatios_,
+                              &filamentMixedGradientFlags_, &filamentMixedGradientRange_,
+                              &filamentMixedGradientCurve_, &filamentMixedGradientPerPart_})
   {
-    // Shrink: the last PHYSICAL preset goes first (upstream titlebar
-    // delete_filament deletes the last combo); once only mixed presets
-    // remain, the mixed tail itself unwinds (a mixed delete needs no
-    // component remap). eraseMixedSlot runs while the slot count still
-    // includes the removed slot so its bounds and remap see the pre-delete
-    // shape.
-    const int presetsSize = filamentSlotPresets_.size();
-    const int physicalPresets = presetsSize - mixedInPresets();
-    const int removePresetsAt = physicalPresets > 0 ? physicalPresets - 1 : presetsSize - 1;
-    const int removeSlotAt = removePresetsAt + 1;
-    eraseMixedSlot(removeSlotAt);
-    filamentSlotPresets_.removeAt(removePresetsAt);
-    if (removeSlotAt < filamentSlotColours_.size())
-      filamentSlotColours_.removeAt(removeSlotAt);
+    column->resize(total);
+    column->insert(insertAt, count, QString());
   }
-  while (filamentSlotPresets_.size() < slotCount)
-  {
-    // Grow: the new physical slot lands after the last physical slot
-    // (upstream insert_pos = num_physical_filaments + rotate), so the mixed
-    // tail stays at the tail. With no mixed slots this is a plain append.
-    const int insertPresetsAt = filamentSlotPresets_.size() - mixedInPresets();
-    filamentSlotPresets_.insert(insertPresetsAt, currentFilamentPreset_);
-    // The colours and mixed arrays are slot indexed: a fresh default column
-    // opens at the new slot and the mixed tail shifts right by one.
-    const int newSlotIndex = insertPresetsAt + 1;
-    filamentSlotColours_.insert(std::min(newSlotIndex, int(filamentSlotColours_.size())), QString());
-    resizeMixedMetadata(filamentSlotCount());
-    for (QStringList *list : {&filamentMixedFlags_, &filamentMixedComponents_,
-                              &filamentMixedSublayerRatios_, &filamentMixedGradientFlags_,
-                              &filamentMixedGradientRange_, &filamentMixedGradientCurve_,
-                              &filamentMixedGradientPerPart_})
-    {
-      if (list->size() > newSlotIndex)
-      {
-        const QString fresh = list->takeLast();
-        list->insert(newSlotIndex, fresh);
-      }
-      else
-      {
-        while (list->size() < filamentSlotCount())
-          list->append(QString());
-      }
-    }
-  }
-  // Colours follow the slot vector (slot 0 + the per-slot entries).
-  while (filamentSlotColours_.size() > slotCount + 1)
-    filamentSlotColours_.removeLast();
-  while (filamentSlotColours_.size() < slotCount + 1)
-    filamentSlotColours_.append(QString());
-  // The resized printer vectors are unsaved user work: a background reload
-  // after an external preset write must not drop them.
   markTierHandEdited(QStringLiteral("printer"));
-  // Shrink: selectors past the new last slot fall back to 0 (upstream
-  // reset_invalid_filament made active on the global tier) so the stored
-  // value and the dropdown display agree.
-  repairOutOfRangeFilamentSlotKeys(filamentSlotCount());
+  refreshFilamentSlotCompatibility();
   refreshDynamicEnumOptions();
   emit stateChanged();
+  emit sliceAffectingConfigChanged();
+  return true;
 }
 
-void ConfigViewModel::setPrinterExtruderCount(int count)
+void ConfigViewModel::setExtruderCount(int count)
 {
-  const int target = qBound(1, count, 16);
+  const int target = qBound(1, count, int(MAXIMUM_EXTRUDER_NUMBER));
+  // Standalone preset editing has no project coordinator. A bound editor
+  // must also shift assignments, paint, plate maps and the undo stack.
+  while (filamentSlotCount() > target)
+  {
+    const int physical = physicalFilamentSlotCount();
+    const int removeAt = physical > 1 ? physical - 1 : filamentSlotCount() - 1;
+    if (!(m_editorVm ? m_editorVm->deleteFilamentSlot(removeAt) : removeFilamentSlotAt(removeAt)))
+      return;
+  }
+  if (!m_editorVm && filamentSlotCount() < target)
+    insertPhysicalFilamentSlots(target - filamentSlotCount());
+  while (m_editorVm && filamentSlotCount() < target)
+    if (!m_editorVm->addFilamentSlot())
+      return;
+}
 
+bool ConfigViewModel::resizePrinterExtruders(QHash<QString, QVariant> &values, int target)
+{
+  if (target < 1 || target > 16)
+    return false;
   // Upstream Tab printer flow calls DynamicPrintConfig::set_num_extruders,
   // which (a) resizes extruder_variant_list to the new count padded with the
   // first entry, (b) rebuilds the flattened printer_extruder_id /
@@ -2854,7 +2903,6 @@ void ConfigViewModel::setPrinterExtruderCount(int count)
     return {};
   };
 
-  bool anyChanged = false;
   try
   {
     Slic3r::DynamicPrintConfig config = Slic3r::DynamicPrintConfig::full_print_config();
@@ -2864,7 +2912,7 @@ void ConfigViewModel::setPrinterExtruderCount(int count)
     // instead of the hard-coded single-variant default.
     if (!config.has("extruder_variant_list"))
       config.set_key_value("extruder_variant_list", new Slic3r::ConfigOptionStrings());
-    OWzx::SliceConfigBuilder::injectPresetConfig(config, printerPresetValues_);
+    OWzx::SliceConfigBuilder::injectPresetConfig(config, values);
     // extend_extruder_variant resizes extruder_variant_list using itself as
     // the padding source; a preset carrying an empty list would dereference
     // an empty vector. Upstream presets always carry at least the default
@@ -2896,23 +2944,36 @@ void ConfigViewModel::setPrinterExtruderCount(int count)
       if (!resized.isValid())
         continue;
       const QString qkey = QString::fromStdString(key);
-      const bool hadKey = printerPresetValues_.contains(qkey);
-      if (hadKey && toVariantList(printerPresetValues_.value(qkey)) == toVariantList(resized))
+      const bool hadKey = values.contains(qkey);
+      if (hadKey && toVariantList(values.value(qkey)) == toVariantList(resized))
         continue;
-      printerPresetValues_.insert(qkey, resized);
-      anyChanged = true;
+      values.insert(qkey, resized);
     }
   }
   catch (const std::exception &exception)
   {
     qWarning() << "[ConfigViewModel] set_num_extruders failed:" << exception.what();
-    return;
+    return false;
   }
+  return true;
+}
+
+void ConfigViewModel::setPrinterExtruderCount(int count)
+{
+  const int target = qBound(1, count, 16);
+
+  auto resized = printerPresetValues_;
+  if (!resizePrinterExtruders(resized, target))
+    return;
+  bool anyChanged = resized != printerPresetValues_;
+  printerPresetValues_ = std::move(resized);
+  if (anyChanged && !applyingDerivedValues_)
+    markTierHandEdited(QStringLiteral("printer"));
 
   // Expand per-slot filaments to cover all configured extruders.
-  while (filamentSlotPresets_.size() + 1 < target)
+  if (physicalFilamentSlotCount() < target)
   {
-    filamentSlotPresets_.append(currentFilamentPreset_);
+    setExtruderCount(filamentSlotCount() + target - physicalFilamentSlotCount());
     anyChanged = true;
   }
 
@@ -3031,32 +3092,19 @@ QString ConfigViewModel::filamentTypeForPreset(const QString &presetName) const
 
 void ConfigViewModel::repairOutOfRangeFilamentSlotKeys(int newSlotCount)
 {
-  if (!printOptions_ || newSlotCount <= 0)
+  if (newSlotCount <= 0)
     return;
-  for (const DynamicEnumCandidates::Binding &binding : DynamicEnumCandidates::bindings())
+  auto values = filamentSlotKeyValues();
+  bool changed = false;
+  for (auto it = values.begin(); it != values.end(); ++it)
   {
-    if (binding.source != DynamicEnumCandidates::Source::FilamentSlots
-        && binding.source != DynamicEnumCandidates::Source::PhysicalFilamentSlots)
+    if (it.value().toInt() <= newSlotCount)
       continue;
-    const QString key = QString::fromLatin1(binding.key);
-    const QVariant stored = printPresetValues_.value(key);
-    const QVariant first = stored.typeId() == QMetaType::QVariantList
-                               || stored.typeId() == QMetaType::QStringList
-                               ? stored.toList().value(0)
-                               : stored;
-    bool ok = false;
-    const int value = first.toInt(&ok);
-    if (!ok || value <= newSlotCount)
-      continue;
-    // Write through the owning model so dirty marking, dataChanged and the
-    // tier-mapping / merged-value propagation follow the same path as a
-    // hand edit (the row write itself reports the change to the tier map).
-    // The write itself is derived, not a hand edit -- replayed under the
-    // derived-write guard so the hand-edit flag stays honest.
-    applyingDerivedValues_ = true;
-    printOptions_->setValueForKey(key, 0);
-    applyingDerivedValues_ = false;
+    it.value() = 0;
+    changed = true;
   }
+  if (changed)
+    applyFilamentSlotKeyValues(values);
 }
 
 void ConfigViewModel::refreshDynamicEnumOptions()
@@ -3225,18 +3273,22 @@ QVariantMap ConfigViewModel::projectPresetConfigOverlay() const
   // loader accepts plain string values, so scalars are written as strings;
   // bools must be "1"/"0" (ConfigOptionBool::deserialize rejects
   // "true"/"false"); lists keep QStringList (written as ConfigOptionStrings
-  // vectors, matching Orca's per-extruder arrays). Selection ids above are
-  // not present in globalOptionValues_ and stay authoritative.
+  // vectors, matching Orca's per-extruder arrays). Previously imported
+  // selection ids must never overwrite the active selections above.
   for (auto it = globalOptionValues_.constBegin();
        it != globalOptionValues_.constEnd(); ++it)
   {
+    if (overlay.contains(it.key()))
+      continue;
     const QVariant v = it.value();
-    if (v.userType() == QMetaType::Bool)
+    if (it.key() == QStringLiteral("printable_area"))
+      overlay.insert(it.key(), v);
+    else if (v.userType() == QMetaType::Bool)
       overlay.insert(it.key(), v.toBool() ? QStringLiteral("1")
                                           : QStringLiteral("0"));
     else if (v.userType() == QMetaType::QStringList)
       overlay.insert(it.key(), v.toStringList());
-    else if (!v.toString().isEmpty() && it.key() != QStringLiteral("printable_area"))
+    else if (!v.toString().isEmpty())
       overlay.insert(it.key(), v.toString());
   }
   return overlay;
@@ -3456,6 +3508,8 @@ bool ConfigViewModel::transferPendingChanges(const QStringList &keys)
 
 void ConfigViewModel::applyScopeValues()
 {
+  // A preset or scope switch must never receive a previous dialog's edit.
+  pendingLayerHeight_.reset();
   if (!printOptions_)
     return;
 
@@ -3613,7 +3667,12 @@ void ConfigViewModel::applyToggleRules(const QHash<QString, QVariant> &scopeValu
 void ConfigViewModel::commitTierEdit(const QString &tier, const QString &key, const QVariant &value)
 {
   const QString normalized = normalizedTier(tier);
-  if (normalized == QStringLiteral("printer"))
+  if (normalized == QStringLiteral("printer") &&
+      (key == QLatin1String("min_layer_height") || key == QLatin1String("max_layer_height"))) {
+    printerPresetValues_.insert(key, LayerHeightEditPolicy::editedLimit(value,
+        machineOptions_->activeExtruder(), machineOptions_->extruderCount(),
+        presetService_ && presetService_->isBblVendorPreset(currentPrinterPreset_)));
+  } else if (normalized == QStringLiteral("printer"))
     printerPresetValues_.insert(key, value);
   else if (normalized == QStringLiteral("filament"))
     filamentPresetValues_.insert(key, value);
@@ -4447,10 +4506,112 @@ int ConfigViewModel::globalModifiedCount() const
 
 QVariantMap ConfigViewModel::editableValuesMapForTier(const QString &tier) const
 {
-  QVariantMap out;
-  for (auto it = editableValuesForTier(tier).cbegin(); it != editableValuesForTier(tier).cend(); ++it)
-    out.insert(it.key(), it.value());
-  return out;
+  const auto edited = editableValuesForTier(tier);
+  QVariantMap values;
+  for (auto it = edited.cbegin(); it != edited.cend(); ++it)
+    values.insert(it.key(), it.value());
+  return values;
+}
+
+QStringList ConfigViewModel::tierModifiedKeys(const QString &tier) const
+{
+  // One diff per tier. A new-project dialog may show all three at once.
+  const auto effective = effectivePresetValuesForTier(tier);
+  const auto reference = referenceValuesForTier(tier);
+  QStringList keys;
+  for (auto it = effective.cbegin(); it != effective.cend(); ++it)
+    if (reference.value(it.key()) != it.value())
+      keys.append(it.key());
+  keys.sort();
+  return keys;
+}
+
+bool ConfigViewModel::applyNewProjectPresets(NewProjectPresetAction action,
+                                             const QVariantMap &keysByTier,
+                                             const QVariantMap &namesByTier,
+                                             const QStringList &overwriteTiers)
+{
+  if (!presetService_)
+    return false;
+  // PresetBundle::save_changes_for_preset starts with the stored preset
+  // for unchecked keys. Build every tier first so one dirty tier cannot
+  // affect another tier's comparison while the transaction is in flight.
+  struct Tier {
+    QString id;
+    int category;
+    QString &current;
+    QHash<QString, QVariant> &edited;
+    QHash<QString, QVariant> result;
+    QString target;
+    bool keepEdits = false;
+  };
+  Tier tiers[] = {
+      {QStringLiteral("print"), PresetService::PrintCat, currentPrintPreset_, printPresetValues_, {}, {}},
+      {QStringLiteral("filament"), PresetService::FilamentCat, currentFilamentPreset_, filamentPresetValues_, {}, {}},
+      {QStringLiteral("printer"), PresetService::PrinterCat, currentPrinterPreset_, printerPresetValues_, {}, {}}};
+  QList<PresetService::PresetSaveRequest> writes;
+  for (auto &tier : tiers)
+  {
+    tier.result = selectedPresetValuesForTier(tier.id);
+    if (action == NewProjectPresetAction::Discard)
+      continue;
+    const QStringList dirty = tierModifiedKeys(tier.id);
+    const QStringList checked = keysByTier.contains(tier.id)
+        ? keysByTier.value(tier.id).toStringList() : dirty;
+    QStringList selected;
+    for (const auto &key : dirty)
+      if (checked.contains(key) && (tier.edited.contains(key) ||
+          (tier.category == PresetService::PrinterCat && key == QLatin1String("extruders_count"))))
+        selected.append(key);
+    if (tier.category == PresetService::PrinterCat) {
+      if (!overlayPrinterOptions(tier.result, tier.edited, selected))
+        return false;
+    } else {
+      for (const auto &key : selected)
+        tier.result.insert(key, tier.edited.value(key));
+    }
+    tier.keepEdits = !selected.isEmpty();
+    if (action != NewProjectPresetAction::Save || !tier.keepEdits)
+      continue;
+
+    const bool replace = overwriteTiers.contains(tier.id);
+    tier.target = namesByTier.value(tier.id).toString();
+    if (replace)
+    {
+      if (tier.target != tier.current || !presetService_->isUserPreset(tier.target)
+          || presetIsProjectEmbedded(tier.target))
+        return false;
+    }
+    else if (savePresetNameErrorCode(tier.category, tier.target) != SavePresetNameValid
+             || presetService_->hasPreset(tier.target))
+      return false;
+    const QString parent = replace ? presetService_->presetInherits(tier.current) : tier.current;
+    writes.append({tier.category, tier.target, tier.result, parent, replace});
+  }
+  if (action == NewProjectPresetAction::Save && !presetService_->savePresetBatch(writes))
+    return false;
+
+  for (auto &tier : tiers)
+  {
+    if (!tier.target.isEmpty())
+    {
+      tier.current = tier.target;
+      presetService_->setSelectedPresetForCategory(tier.category, tier.target);
+      tier.result = presetService_->presetValues(tier.target);
+    }
+    tier.edited = std::move(tier.result);
+    if (action == NewProjectPresetAction::Keep && tier.keepEdits)
+      markTierHandEdited(tier.id);
+    else
+      clearTierHandEdited(tier.id);
+  }
+  currentPreset_ = currentPrintPreset_;
+  if (!writes.isEmpty())
+    refreshPresetDerivedState();
+  mergePresetHierarchy();
+  emit stateChanged();
+  emit sliceAffectingConfigChanged();
+  return true;
 }
 
 int ConfigViewModel::tierModifiedCount(const QString &tierName) const
@@ -4632,15 +4793,23 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
 {
   if (config.isEmpty()) return;
 
-  // Try to match printer/filament/print presets from loaded config
-  // Upstream maps: printer_preset_id → PresetBundle printer, etc.
-  const auto printerIt = config.find(QStringLiteral("printer_preset_id"));
-  if (printerIt != config.end() && !printerIt.value().toString().isEmpty())
-  {
-    const QString name = printerIt.value().toString();
-    if (presetService_ && presetService_->hasPreset(name))
-      setCurrentPrinterPreset(name);
-  }
+  // Prefer a valid OWzx selection. A stale or wrong-tier local ID must
+  // not hide the upstream ID. Persist the canonical name after a vendor
+  // rename so subsequent saves and slice headers identify the live preset.
+  const auto selectedName = [&](int category, const QString &local, const QString &upstream) {
+    if (presetService_) {
+      for (const auto &key : {local, upstream}) {
+        const auto name = presetService_->resolvePresetName(config.value(key).toString());
+        if (!name.isEmpty() && presetService_->presetCategory(name) == category)
+          return name;
+      }
+    }
+    return QString();
+  };
+  const auto printer = selectedName(PresetService::PrinterCat, QStringLiteral("printer_preset_id"),
+                                    QStringLiteral("printer_settings_id"));
+  if (!printer.isEmpty())
+    setCurrentPrinterPreset(printer);
 
   const auto filamentIt = config.find(QStringLiteral("filament_preset_id"));
   if (filamentIt != config.end() && !filamentIt.value().toString().isEmpty())
@@ -4650,28 +4819,10 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
       setCurrentFilamentPreset(name);
   }
 
-  const auto printIt = config.find(QStringLiteral("print_preset_id"));
-  if (printIt != config.end() && !printIt.value().toString().isEmpty())
-  {
-    const QString name = printIt.value().toString();
-    if (presetService_ && presetService_->hasPreset(name))
-      setCurrentPrintPreset(name);
-  }
-
-  // Upstream project config (Orca/CP 3MFs): printer_settings_id /
-  // print_settings_id name the selected presets when the OWzx ids are absent.
-  if (!config.contains(QStringLiteral("printer_preset_id")))
-  {
-    const QString name = config.value(QStringLiteral("printer_settings_id")).toString();
-    if (!name.isEmpty() && presetService_ && presetService_->hasPreset(name))
-      setCurrentPrinterPreset(name);
-  }
-  if (!config.contains(QStringLiteral("print_preset_id")))
-  {
-    const QString name = config.value(QStringLiteral("print_settings_id")).toString();
-    if (!name.isEmpty() && presetService_ && presetService_->hasPreset(name))
-      setCurrentPrintPreset(name);
-  }
+  const auto process = selectedName(PresetService::PrintCat, QStringLiteral("print_preset_id"),
+                                    QStringLiteral("print_settings_id"));
+  if (!process.isEmpty())
+    setCurrentPrintPreset(process);
 
   // v5.16 (PSET2-06): restore the per-slot filament preset vector. The key
   // carries every slot including 0 (the global selection — upstream
@@ -4731,6 +4882,8 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
   };
   {
     const QStringList flags = mixedListValue(config.value(QStringLiteral("filament_is_mixed")));
+    if (flags.isEmpty() && !slotNames.isEmpty())
+      resizeMixedMetadata(0);
     if (!flags.isEmpty())
     {
       filamentMixedFlags_ = flags;
@@ -4789,6 +4942,14 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
         key == QStringLiteral("filament_mixed_gradient_curve") ||
         key == QStringLiteral("filament_mixed_gradient_per_part"))
       continue;
+    // Keep the imported build volume with its printer. A print-tier
+    // override would shadow every later printer selection.
+    if (key == QStringLiteral("printable_area") || key == QStringLiteral("printable_height") ||
+        key == QStringLiteral("min_layer_height") || key == QStringLiteral("max_layer_height")) {
+      printerPresetValues_[key] = it.value();
+      markTierHandEdited(QStringLiteral("printer"));
+      continue;
+    }
     printPresetValues_[key] = it.value();
   }
   if (!config.isEmpty())
@@ -4802,8 +4963,6 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
   applyScopeValues();
 
   // Sync individual Q_PROPERTY values from merged config
-  if (globalOptionValues_.contains(QStringLiteral("layer_height")))
-    layerHeight_ = globalOptionValues_.value(QStringLiteral("layer_height")).toDouble();
   if (globalOptionValues_.contains(QStringLiteral("speed_print")))
     printSpeed_ = globalOptionValues_.value(QStringLiteral("speed_print")).toInt();
   if (globalOptionValues_.contains(QStringLiteral("support_material")))

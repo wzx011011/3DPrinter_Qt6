@@ -229,6 +229,9 @@ class PartPlateList {
   // ── Reset (used by 3MF load path before rebuilding from PlateData) ─────
   /// Removes all plates except the first (keeps >= 1 invariant). Resets current to 0.
   void resetToSinglePlate();
+  /// Discard all project-owned data, keeping the bound printer volume
+  /// and the instance-bounds provider across imports and project changes.
+  void resetForProject();
 
  private:
   /// Owns the plates (mirrors upstream m_plate_list ownership).

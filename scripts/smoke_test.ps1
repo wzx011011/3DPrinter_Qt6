@@ -50,10 +50,15 @@ Write-Host ""
 
 # --- Test 3: App startup (no crash within timeout) ---
 Write-Host "[Phase 3] Application startup"
-$diagLog = Join-Path $BuildDir "startup_diagnostics.log"
-Remove-Item $diagLog -ErrorAction SilentlyContinue
+$previousDiagnosticDir = $env:OWZX_DIAGNOSTIC_DIR
+$env:OWZX_DIAGNOSTIC_DIR = Join-Path $BuildDir ("smoke-" + [guid]::NewGuid())
+$diagLog = Join-Path $env:OWZX_DIAGNOSTIC_DIR "startup_diagnostics.log"
 
-$proc = Start-Process -FilePath $exe -WorkingDirectory $BuildDir -PassThru
+try {
+    $proc = Start-Process -FilePath $exe -WorkingDirectory $BuildDir -PassThru
+} finally {
+    $env:OWZX_DIAGNOSTIC_DIR = $previousDiagnosticDir
+}
 Start-Sleep -Seconds $AppTimeout
 
 if ($proc.HasExited) {

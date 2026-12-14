@@ -31,6 +31,7 @@ class TextureDisplacementPass; // B5-B preview-surface pass (friend below)
 #include "core/rendering/NavigatorCube.h"
 #include "IRenderPass.h"
 #include "RhiDeviceContext.h"
+#include "passes/PreviewGpuCache.h"
 
 #include <rhi/qrhi.h>
 #include <rhi/qshader.h>
@@ -400,8 +401,6 @@ private:
 
   // ── Phase 26: Preview segment pipeline (D-26-01..04) + P1 GPU Instancing ──
   void parsePreviewSegments();
-  void parsePreviewPackage();
-  void buildPreviewInstancesFromPackage();
   bool ensurePreviewInstancedPipeline();
   bool ensurePreviewLinePipeline();
   bool ensurePreviewMarkerPipeline();
@@ -1241,24 +1240,8 @@ private:
   using GpuToolpathInstance = OWzx::GpuToolpathInstance;
   using GpuPreviewLineInstance = OWzx::GpuPreviewLineInstance;
   using GpuPreviewMarkerInstance = OWzx::GpuPreviewMarkerInstance;
-  using PreviewLayerRange = OWzx::PreviewLayerRange;
-  using PreviewInstanceDrawRange = OWzx::PreviewInstanceDrawRange;
-
   bool m_previewInstancedMode = false;
-  int m_previewTotalMoveCount = 0;
-  QVector<GpuToolpathInstance> m_previewInstances;
-  QVector<GpuPreviewLineInstance> m_previewLineInstances;
-  QVector<GpuPreviewMarkerInstance> m_previewMarkerInstances;
-  quint32 m_previewExtrusionInstanceCount = 0;
-  quint32 m_previewLineInstanceCount = 0;
-  quint32 m_previewMarkerInstanceCount = 0;
-  // Per-layer contiguous instance range tables (tiny; retained while the
-  // big instance staging vectors are released after the GPU upload).
-  std::vector<PreviewLayerRange> m_previewExtrusionLayerRanges;
-  std::vector<PreviewLayerRange> m_previewLineLayerRanges;
-  std::vector<PreviewLayerRange> m_previewMarkerLayerRanges;
-  bool m_previewInstancesReleased = false;
-  bool m_previewInstanceBuffersUploaded = false;
+  OWzx::PreviewGpuCache m_previewGpuCache;
   bool m_previewUniformDirty = true;
   bool m_previewTemplateUploaded = false;
   std::unique_ptr<QRhiBuffer> m_previewTemplateBuffer;
@@ -1271,12 +1254,6 @@ private:
   quint32 m_previewMarkerTemplateIndexBytes = 0;
   std::unique_ptr<QRhiBuffer> m_previewLineTemplateBuffer;
   quint32 m_previewLineTemplateBufferBytes = 0;
-  std::unique_ptr<QRhiBuffer> m_previewInstanceBuffer;
-  quint32 m_previewInstanceBufferBytes = 0;
-  std::unique_ptr<QRhiBuffer> m_previewLineBuffer;
-  quint32 m_previewLineBufferBytes = 0;
-  std::unique_ptr<QRhiBuffer> m_previewMarkerBuffer;
-  quint32 m_previewMarkerBufferBytes = 0;
   std::unique_ptr<QRhiBuffer> m_previewUniformBuffer;
   quint32 m_previewUniformBufferBytes = 0;
   std::unique_ptr<QRhiShaderResourceBindings> m_previewInstancedSrb;

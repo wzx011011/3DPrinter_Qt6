@@ -8,8 +8,7 @@
 #include <QVector>
 #include <QPointF>
 #include <QFuture>
-#include <QMutex>
-#include <QPromise>
+#include <QTemporaryDir>
 #include <map>
 #include <memory>
 #include <atomic>
@@ -31,6 +30,7 @@ class AppSettingsService;
 namespace OWzx
 {
 struct PlateSliceExportInfo;
+struct SlicePlateJobOutput;
 }
 
 // P15.11: the static clearance packer exposes Slic3r::Polygons by reference;
@@ -156,7 +156,10 @@ struct PlateSliceArtifacts {
   SequentialPrintClearance clearance;
 };
 
+struct SliceStepTiming;
+
 struct PlateSliceResult {
+  std::shared_ptr<const std::vector<SliceStepTiming>> stepTimeline;
   QString estimatedTimeLabel;
   QString stealthTimeLabel;
   QString resultWeightLabel;
@@ -223,7 +226,7 @@ struct SliceOutcome
 {
   /// Non-empty on failure (exception text or "Slicing failed").
   QString errorText;
-  /// True when the activation ended via cancelSlice().
+  /// True when cancelled or invalidated before the worker returned.
   bool cancelled = false;
   /// G-code path on success ("(mock) ..." in mock builds).
   QString outputPath;
@@ -249,7 +252,7 @@ struct SliceOutcome
 ///    lock-free handshake is needed. The GUI thread owns idle slots through
 ///    SliceService::persistentSlices_. startSlice() takes the slot OUT of the
 ///    map and hands it to the slice worker; the worker mutates it unlocked and
-///    is its exclusive owner while slicing_ gates the GUI thread away. On
+///    is its exclusive owner while slicing() gates the GUI thread away. On
 ///    success the worker carries the slot (by shared_ptr value) into the
 ///    queued GUI-thread completion lambda, which re-inserts it; on cancel or
 ///    failure the worker destroys it on the worker thread. (P0-1 was a
@@ -258,7 +261,7 @@ struct SliceOutcome
 ///  - Print lifetime is fully decoupled from SliceService lifetime: a slot
 ///    owned by an in-flight worker is never referenced by any SliceService
 ///    member, so the destructor cannot destroy a Print a worker still uses.
-///    The destructor cancels (activeCancelFlag_ + cancelAllActivePrints();
+///    The destructor cancels each registered plate job (Print::cancel;
 ///    Print::process observes cancellation through PrintBase::
 ///    throw_if_canceled at every step boundary, PrintBase.hpp:150-186/542)
 ///    and then JOINS the worker through its QFuture before members die -- a
@@ -401,8 +404,7 @@ public:
 
   Q_INVOKABLE void startSlice(const QString &projectName);
   Q_INVOKABLE void startSlicePlate(int plateIndex);
-  /// P5: Slice multiple plates in parallel using bounded worker concurrency.
-  /// Delegates to startSlicePlate when plateIndices.size() <= 1.
+  /// Reuse valid results and slice pending plates with bounded concurrency.
   Q_INVOKABLE void startSliceAllPlates(const QList<int> &plateIndices);
   Q_INVOKABLE void cancelSlice();
   /// Phase 239 (ENGN-03): cancels an in-flight G-code export (the copy runs on
@@ -424,16 +426,10 @@ public:
   /// instances so Print::apply can reuse unchanged engine steps on reslice.
   Q_INVOKABLE void invalidateResultsPreservePrints(int targetPlateIndex = -1);
 
-  /// P4 (step profile): per-step wall-clock timeline of the most recent
-  /// slice activation, delivered out of the worker through the same
-  /// queued-invokeMethod completion chain as the other captured-by-value
-  /// results (FilamentMapResult pattern). Empty when the last activation
-  /// was a mock slice or before the first slice. GUI-thread read (set
-  /// exclusively inside the completion lambda, like outputPath_). Consumers
-  /// derive step durations from adjacent firstAtMs deltas; the trailing
-  /// "done" entry anchors the last real step.
-  std::vector<SliceStepTiming> sliceStepTimeline() const { return lastStepTimeline_; }
-  std::vector<SliceStepTiming> plateStepTimeline(int plateIndex) const { return plateStepTimelines_.value(plateIndex); }
+  /// Timelines belong to successfully published results. Reordering a plate
+  /// keeps its profile, and invalidating a result also removes its profile.
+  std::vector<SliceStepTiming> sliceStepTimeline() const;
+  std::vector<SliceStepTiming> plateStepTimeline(int plateIndex) const;
 
   /// P1 (preview direct hand-off): the structured result of the most recent
   /// SUCCESSFUL slice (startSlice) or previous-G-code reuse
@@ -465,7 +461,7 @@ public:
   void cachePreviewPackage(const QString &gcodePath,
                            int plateResultKey,
                            std::shared_ptr<const OWzx::PreviewRenderPackage> package);
-  void cachePreviewSourceIndex(const QString &gcodePath,
+  void cachePreviewSourceIndex(const std::shared_ptr<const OWzx::PreviewRenderPackage> &package,
                                std::shared_ptr<const OWzx::PreviewSourceIndex> sourceIndex);
   void setPreferredPreviewPackOptions(const OWzx::PreviewPackOptions &options);
   void setBuildPreviewPackageEnabled(bool enabled);
@@ -495,10 +491,7 @@ public:
   /// to the slot count (upstream full_fff_config applies project_config).
   void setMixedFilamentConfig(const QHash<QString, QVariant> &mixedConfig);
 
-  /// v2.7 P0: set bed shape in millimeters, aligned with CLI path CliRunner.cpp:397-399.
-  /// Uses ConfigOptionPoints directly because bed_shape is not suitable for the generic preset path.
-  /// Coordinates are millimeters and converted to internal coord_t units during injection.
-
+  /// Bed boundary in millimeters for the engine's printable_area.
   void setBedShape(const QVector<QPointF> &pointsMm);
 
   /// v2.7 P1: set calibration params, aligned with upstream Print::set_calib_params.
@@ -582,6 +575,9 @@ signals:
 
 private:
   ProjectService *projectService_ = nullptr;
+  // Jobs share this private directory through preview/export. The destructor
+  // waits for all writers and readers before the directory is reclaimed.
+  std::unique_ptr<QTemporaryDir> sliceWorkspace_;
   /// PLATE-PRINT-LIFECYCLE (batch 2): GUI-thread-exclusive container of IDLE
   /// persistent slots keyed by the plate's stable printIndex. A slot being
   /// processed by a slice worker is NOT in this map (single-ownership
@@ -593,49 +589,25 @@ private:
   qint64 persistentSliceReuseCount_ = 0;
   qint64 persistentSliceRebuildCount_ = 0;
   int progress_ = 0;
-  bool slicing_ = false;
   State sliceState_ = State::Idle;
   QString statusLabel_ = QStringLiteral("Waiting to slice");
-  QString outputPath_;
-  QString estimatedTimeLabel_;
-  QString resultWeightLabel_;
-  QString resultPlateLabel_;
-  int resultPlateIndex_ = -1;
-  QString resultFilamentLabel_;
-  int resultLayerCount_ = 0;
-  QString resultCostLabel_;
-  /// P4 (step profile): timeline of the last slice activation (see the
-  /// sliceStepTimeline() getter). Written only inside the GUI-thread
-  /// completion lambda, so no lock.
-  std::vector<SliceStepTiming> lastStepTimeline_;
-  QHash<int, std::vector<SliceStepTiming>> plateStepTimelines_;
-  int activeTargetPlateIndex_ = -1;
-  int activeTargetResultKey_ = -1;
-  std::shared_ptr<std::atomic_bool> activeCancelFlag_;
+  // Active output, statistics and per-plate exports all read plateResults_.
+  int activeResultKey_ = -1;
+  int lastProfileKey_ = -1;
+  struct SliceRequest;
+  std::shared_ptr<SliceRequest> activeRequest_;
+  // Advance on dispatch and project-wide resets. A direct signal handler
+  // may reset the project or start another job before publication returns.
+  quint64 sliceGeneration_ = 0;
+  QVector<QFuture<void>> sliceFutures_;
+  QFuture<SliceOutcome> lastSliceOutcome_;
   /// Phase 239 (ENGN-03): cancel flag for the QtConcurrent export worker
   /// (exportSourceToPath / exportAllPlateGCodeToDirectory). Null when idle.
   std::shared_ptr<std::atomic_bool> activeExportCancelFlag_;
   bool exportActive_ = false;
   quint64 exportGeneration_ = 0;
-  /// Review P1-3: project-scoped reset counter. Bumped by clearResults /
-  /// clearPlateResults; a slice worker captures it at start and its
-  /// completion lambda applies results / re-inserts the persistent Print
-  /// only when the generation still matches -- a queued completion from a
-  /// discarded project must never attach onto the newly loaded one (the
-  /// plate-list rebuild resets printIndex identities, so identity checks
-  /// alone cannot tell stale from fresh).
-  quint64 sliceGeneration_ = 0;
-  /// PLATE-PRINT-LIFECYCLE (batch 2): future of the in-flight slice worker
-  /// (valid while slicing_). The destructor joins it after cancelling so a
-  /// worker can never race this object's destruction.
-  QFuture<void> activeSliceFuture_;
-  QVector<QFuture<void>> parallelSliceFutures_;
-  QFuture<SliceOutcome> lastSliceOutcome_;
-  QFuture<void> previousGcodeFuture_;
   QFuture<void> exportAllFuture_;
   QFuture<void> exportCopyFuture_;
-  QMutex activePrintsMutex_;
-  QVector<Slic3r::Print *> activePrints_;
   /// P1 (preview direct hand-off): the last successful slice's structured
   /// result + its delivery id. GUI-thread-only (set/cleared inside the queued
   /// completion lambda / releaseProcessorResult), so no lock is needed.
@@ -656,7 +628,7 @@ private:
   /// v2.5.3 B4: project-level mixed-filament keys (see setMixedFilamentConfig).
   QHash<QString, QVariant> mixedFilamentConfig_;
   /// Bed shape in millimeters. Empty means using full_print_config defaults.
-  /// startSlice injects it via set_key_value("bed_shape", ConfigOptionPoints).
+  /// SliceConfigBuilder resolves printable_area for both slicing and preview.
   QVector<QPointF> bedShape_;
 
   /// Calibration params set by setCalibParams. mode=0 means normal slicing.
@@ -682,14 +654,18 @@ private:
   /// App settings service for persisted bed size.
   AppSettingsService *appSettings_ = nullptr;
 
-  void clearStoredResult();
-  void clearActiveTargetResult();
+  void startSliceJobs(const QList<int> &plateIndices, bool batch);
+  void beginSlice(const std::shared_ptr<SliceRequest> &request, const QString &label);
+  void completePlate(const std::shared_ptr<SliceRequest> &request, OWzx::SlicePlateJobOutput &out);
+  void storePlateResult(int plateIndex, OWzx::SlicePlateJobOutput &out);
+  void failSliceStart(const QString &message);
+  void resetResults(bool preservePrints);
+  void invalidatePlateKey(int resultKey);
+  void setActiveResultKey(int resultKey);
   int resultKeyForPlateIndex(int plateIndex) const;
   int plateIndexForResultKey(int resultKey) const;
   const PlateSliceResult *resultForPlateIndex(int plateIndex) const;
-  bool removeResultForPlateIndex(int plateIndex);
-  void storePlateResultForKey(int resultKey, const PlateSliceResult &result);
-  void storePlateResult(int plateIndex, const PlateSliceResult &result);
+  const PlateSliceResult *activeResult() const;
   /// PLATE-PRINT-LIFECYCLE (batch 2): drops persistent slots whose stable
   /// printIndex no longer resolves to a live plate (safety net for plate
   /// pruning that bypasses the plateRemoved signal, e.g. deleteObject).
@@ -697,10 +673,7 @@ private:
   /// Releases the persistent slot of a deleted plate immediately (printIndex
   /// identities are never reused, so the entry could never re-validate).
   void releasePersistentSlice(int printIndex);
-  void registerActivePrint(Slic3r::Print *print);
-  void unregisterActivePrint(Slic3r::Print *print);
-  void cancelAllActivePrints();
-  void publishPlateArtifacts(const std::shared_ptr<const PlateSliceArtifacts> &artifacts);
+  void publishPlateArtifacts();
   void setExportStatus(State state, int progress, const QString &label);
   /// Phase 239 (ENGN-03): validates the source/target synchronously (so
   /// unsafe-target rejections stay immediate) then moves the chunked copy to a

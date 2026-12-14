@@ -167,8 +167,10 @@ qt_add_qml_module(owzx_qml
         dialogs/SavePresetDialog.qml
         dialogs/CreatePresetsDialog.qml
         dialogs/UnsavedChangesDialog.qml
+        dialogs/NewProjectPresetDialog.qml
         dialogs/PresetDiffDialog.qml
         dialogs/ConfirmDialog.qml
+        dialogs/LayerHeightLimitDialog.qml
         dialogs/SelectionSettingsDialog.qml
         dialogs/ObjectLayersDialog.qml
         dialogs/ExportPresetBundleDialog.qml

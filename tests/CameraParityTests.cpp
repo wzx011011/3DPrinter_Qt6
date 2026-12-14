@@ -3,6 +3,7 @@
 // pins, and the default-orientation test pins the legacy analytic frame so
 // the quaternion rewrite introduces no visual shift.
 #include <QtTest/QtTest>
+#include <QLineF>
 #include <QMatrix4x4>
 #include <QQuaternion>
 #include <QVector3D>
@@ -58,6 +59,7 @@ private slots:
   // and re-aims at the given plate center with the topfront orientation.
   void viewPlateOverKeepsDistanceAndReAims();
   void fitViewPreservesOrientation();
+  void asymmetricProjectionFitsPicksAndPansWithoutShiftingThumbnails();
   void groundPointOnPlaneRoundTrip();
   void viewPlanePointRoundTrip();
   void viewPlanePointIsViewParallel();
@@ -468,6 +470,50 @@ void CameraParityTests::orbitAroundFarPivotKeepsTargetInScene()
   QVERIFY(t.z() <= 110.0f + 330.0f + 1e-3f);
 }
 
+void CameraParityTests::asymmetricProjectionFitsPicksAndPansWithoutShiftingThumbnails()
+{
+  const QSizeF canvas(1048., 830.);
+  const float aspect = float(canvas.width() / canvas.height());
+  for (bool ortho : {false, true}) {
+    for (const QRectF available : {QRectF(122., 0., 572., 770.), QRectF(122., 54., 880., 716.)}) {
+      CameraController cam;
+      cam.setSceneExtent(220.f, 220.f, 250.f, -220.f);
+      cam.setUseOrtho(ortho);
+      cam.viewTop();
+      const QVector3D target(110.f, 0.f, -110.f);
+      cam.fitView(target.x(), target.y(), target.z(), 50.f);
+      const auto thumbnail = cam.projMatrix(1.f);
+      const auto eye = cam.eye();
+      cam.setProjectionFrame(QRectF(available.x() / canvas.width(), available.y() / canvas.height(),
+                                    available.width() / canvas.width(), available.height() / canvas.height()));
+      const auto project = [&](const QVector3D &point) {
+        const auto ndc = (cam.projMatrix(aspect) * cam.viewMatrix()).map(point);
+        return QPointF((1. + ndc.x()) * canvas.width() / 2., (1. - ndc.y()) * canvas.height() / 2.);
+      };
+      QCOMPARE(cam.eye(), eye);
+      QVERIFY(matNear(cam.fullProjection(1.f), thumbnail, 1.e-6f));
+      QVERIFY(QLineF(project(target), available.center()).length() < .01);
+      QVERIFY(QLineF(cam.projectionCenter(canvas), available.center()).length() < .01);
+      const double diameter = std::min(available.width(), available.height()) / 1.2;
+      for (const auto &axis : {cam.upVector(), cam.rightVector()}) {
+        const auto a = project(target - axis * 50.f);
+        const auto b = project(target + axis * 50.f);
+        QVERIFY(available.contains(a) && available.contains(b));
+        QVERIFY(std::abs(QLineF(a, b).length() - diameter) < .1);
+      }
+      const QVector3D anchor(126.f, 0.f, -91.f);
+      const auto pixel = project(anchor);
+      QVector3D hit;
+      QVERIFY(CameraController::groundPointOnPlane(cam.projMatrix(aspect) * cam.viewMatrix(),
+                                                  canvas, pixel, &hit));
+      QVERIFY((anchor - hit).length() < .02f);
+      const QPointF drag(24., -16.);
+      QVERIFY(cam.panByPixels(drag, canvas, anchor));
+      QVERIFY(QLineF(pixel + drag, project(anchor)).length() < .01);
+    }
+  }
+}
+
 void CameraParityTests::zoomToMouseCompositionStaysBounded()
 {
   // The zoom-to-mouse translate/zoom/translate-back round trip (upstream
@@ -498,71 +544,40 @@ void CameraParityTests::zoomToMouseCompositionStaysBounded()
   QVERIFY((cam.target() - target0).length() < 600.0f);
 }
 
-// P2 (CAM-PARITY): right-drag pan. Upstream GLCanvas3D.cpp:4701-4723
-// (is_camera_pan branch, right_mouse_drag_action defaults to Pan,
-// AppConfig.cpp:248-249) re-picks BOTH cursor positions at one shared depth
-// plane every event and then REPLACES drag.start_position_2D with the cursor
-// (:4721) -- the camera translation is a per-frame delta. The press-anchored
-// variant (80f6e55 regression note: the "orig" pick never advanced) re-applied
-// the cumulative displacement every frame and read as a runaway sweep. This
-// drives the exact protocol RhiViewport::applyCameraPan runs (viewFrontPoint
-// reference, per-frame viewPlanePoint pair, translateWorld(prev - current))
-// and locks its linearity: equal screen steps must yield equal world steps.
+// GLCanvas3D::pan_camera keeps the initially picked depth. Project a
+// stationary world point after each real camera update to detect drift.
 void CameraParityTests::rightDragPanAdvancesPerFrameNotPressAnchored()
 {
-  CameraController cam;
-  cam.setSceneExtent(220.0f, 220.0f, 120.0f, 0.0f);
-  const QSizeF viewport(800.0, 600.0);
-  const float aspect = float(viewport.width() / viewport.height());
-  QPointF last(300.0, 300.0);
-  // Mirrors RhiViewport::applyCameraPan: reference + matrices are taken at
-  // the CURRENT camera state, the previous position advances each frame.
-  const auto panFrame = [&](const QPointF &currentPos, QVector3D *deltaOut) {
-    const QMatrix4x4 viewProj = cam.projMatrix(aspect) * cam.viewMatrix();
-    QVector3D previous;
-    QVector3D current;
-    if (!CameraController::viewPlanePoint(viewProj, viewport, last,
-                                          cam.viewFrontPoint(), &previous))
-      return false;
-    if (!CameraController::viewPlanePoint(viewProj, viewport, currentPos,
-                                          cam.viewFrontPoint(), &current))
-      return false;
-    *deltaOut = previous - current;
-    cam.translateWorld(*deltaOut);
-    last = currentPos;
-    return true;
-  };
-  const QVector3D target0 = cam.target();
-  QVector3D first;
-  QVERIFY(panFrame(QPointF(340.0, 300.0), &first));
-  QVERIFY(first.length() > 1e-3f);
-  // The target moves opposite to the cursor (translateWorld(prev - current)):
-  // the scene follows the pointer, like upstream set_target(target + orig -
-  // cur_pos).
-  qWarning() << "[PAN-DIAG] first" << first << "first.len" << first.length()
-             << "forward" << cam.forwardVector()
-             << "dot" << QVector3D::dotProduct(first, cam.forwardVector())
-             << "target" << cam.target();
-  // OWzx: relative sine threshold — the float inverse-projection at ~110mm
-  // scene coords leaves ~1e-4 relative out-of-plane residue; the absolute
-  // 1e-3 threshold mistook that rounding residue for a real forward drift.
-  QVERIFY(qAbs(QVector3D::dotProduct(first, cam.forwardVector())) <
-          5e-4f * first.length());
-  QVector3D accumulated = first;
-  for (int i = 0; i < 9; ++i) {
-    QVector3D frame;
-    QVERIFY(panFrame(QPointF(340.0 + 40.0 * (i + 1), 300.0), &frame));
-    // Constant gain: identical screen steps translate the camera identically.
-    QVERIFY((frame - first).length() < 1e-2f);
-    accumulated += frame;
+  for (bool ortho : {false, true}) {
+    CameraController cam;
+    cam.setSceneExtent(220.f, 220.f, 120.f, -220.f);
+    cam.setUseOrtho(ortho);
+    const QSizeF viewport(800., 600.);
+    const QVector3D anchor = cam.target() + cam.upVector() * 20.f - cam.forwardVector() * 80.f;
+    const auto project = [&] {
+      const auto p = (cam.projMatrix(4.f / 3.f) * cam.viewMatrix()).map(anchor);
+      return QPointF(400. * (1. + p.x()), 300. * (1. - p.y()));
+    };
+    const QPointF start = project();
+    const QPointF delta(22., -9.);
+    const auto target = cam.target();
+    for (int i = 1; i <= 10; ++i) {
+      QVERIFY(cam.panByPixels(delta, viewport, anchor));
+      const QPointF difference = project() - start - delta * i;
+      QVERIFY(std::hypot(difference.x(), difference.y()) < 0.01);
+    }
+    const auto move = cam.target() - target;
+    QVERIFY(move.length() > 1.f);
+    QVERIFY(qAbs(QVector3D::dotProduct(move, cam.forwardVector())) < .001f);
+    QVERIFY(!cam.panByPixels(delta, {}, anchor));
+    const float initialDistance = cam.distance();
+    cam.zoomByFactor(1.25f);
+    QVERIFY(qAbs(cam.distance() * 1.25f - initialDistance) < .001f);
+    const float distance = cam.distance();
+    cam.zoomByFactor(0.f);
+    cam.zoomByFactor(-1.f);
+    QCOMPARE(cam.distance(), distance);
   }
-  // Linear composition: 10 equal frames displace the target by exactly 10x
-  // the first frame -- not the growing re-application of a press anchor.
-  QVERIFY((cam.target() - target0 - accumulated).length() < 1e-2f);
-  QVERIFY((cam.target() - target0).length() >
-          9.5f * first.length() - 1e-2f);
-  QVERIFY((cam.target() - target0).length() <
-          10.5f * first.length() + 1e-2f);
 }
 
 // P2 (CAM-PARITY): left-drag on a model moves it across the bed (upstream
@@ -736,12 +751,11 @@ void CameraParityTests::tightFrustumNearFarAdaptsToZoomAndSceneExtent()
 
 void CameraParityTests::multiPlateSceneExtentKeepsFarCornersInsideNearFar()
 {
-  // Mirror RhiViewport::updateSceneExtent for a 3-plate 220mm grid:
-  // cols=2, rows=2, stride = width * 1.2 => 484 x 484 footprint, and the
-  // scene Z runs [-(originY + gridDepth), -originY].
+  // The second row starts at slic3r Y = -264, so after mapping
+  // scene Z = -Y the two rows span [-220, 264].
   CameraController cam;
-  cam.setSceneExtent(484.0f, 484.0f, 120.0f, -484.0f);
-  cam.fitView(242.0f, 0.0f, -242.0f, 0.5f * std::sqrt(484.0f * 484.0f * 2.0f));
+  cam.setSceneExtent(484.0f, 484.0f, 120.0f, -220.0f);
+  cam.fitView(242.0f, 0.0f, 22.0f, 0.5f * std::sqrt(484.0f * 484.0f * 2.0f));
 
   float nearZ = 0.0f;
   float farZ = 0.0f;
@@ -755,7 +769,7 @@ void CameraParityTests::multiPlateSceneExtentKeepsFarCornersInsideNearFar()
   // computed frustum across orbit/pan angles (the clipped-plate live-test bug).
   const float xs[2] = {0.0f, 484.0f};
   const float ys[2] = {0.0f, 120.0f};
-  const float zs[2] = {-484.0f, 0.0f};
+  const float zs[2] = {-220.0f, 264.0f};
   const float azimuths[] = {0.0f, 45.0f, 135.0f, 225.0f, 315.0f};
   const float elevations[] = {5.0f, 35.0f, 70.0f};
   for (float az : azimuths) {
@@ -783,9 +797,8 @@ void CameraParityTests::multiPlateSceneExtentKeepsFarCornersInsideNearFar()
   // Panning far beyond the grid must clamp back into the 3-plate box, not the
   // old single-bed box (that snap-back was the other half of the clip bug).
   const QVector3D clamped = cam.clampTarget(QVector3D(1.0e5f, 0.0f, -1.0e5f));
-  QVERIFY(clamped.x() <= 484.0f * 2.0f);
-  QVERIFY(clamped.z() <= 100.0f + 484.0f * 2.0f);
-  QVERIFY(clamped.z() >= -484.0f * 3.0f);
+  QCOMPARE(clamped, QVector3D(968.f, 0.f, -704.f));
+  QCOMPARE(cam.clampTarget(QVector3D(0.f, 0.f, 1.e5f)).z(), 748.f);
 
   // A centred round bed reports its X footprint from -r, not from 0.
   CameraController round;

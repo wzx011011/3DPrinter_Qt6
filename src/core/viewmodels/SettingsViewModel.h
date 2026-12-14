@@ -1,4 +1,5 @@
 #pragma once
+#include "core/rendering/CameraNavigation.h"
 #include <QObject>
 #include <QStringList>
 #include <QSettings>
@@ -35,6 +36,10 @@ class SettingsViewModel : public QObject
   Q_PROPERTY(int defaultBedShape READ defaultBedShape WRITE setDefaultBedShape NOTIFY settingsChanged)
   /// v5.12 gap-closure: camera settings (对齐上游 Preferences General tab,
   /// Preferences.cpp:1123-1128). Persisted to QSettings.
+  Q_PROPERTY(double cameraOrbitMultiplier READ cameraOrbitMultiplier WRITE setCameraOrbitMultiplier NOTIFY settingsChanged)
+  Q_PROPERTY(int leftMouseDragAction READ leftMouseDragAction WRITE setLeftMouseDragAction NOTIFY settingsChanged)
+  Q_PROPERTY(int middleMouseDragAction READ middleMouseDragAction WRITE setMiddleMouseDragAction NOTIFY settingsChanged)
+  Q_PROPERTY(int rightMouseDragAction READ rightMouseDragAction WRITE setRightMouseDragAction NOTIFY settingsChanged)
   Q_PROPERTY(int cameraNavStyle READ cameraNavStyle WRITE setCameraNavStyle NOTIFY settingsChanged)
   Q_PROPERTY(bool zoomToMouse READ zoomToMouse WRITE setZoomToMouse NOTIFY settingsChanged)
   Q_PROPERTY(bool freeCamera READ freeCamera WRITE setFreeCamera NOTIFY settingsChanged)
@@ -123,6 +128,10 @@ public:
   int defaultNozzleIndex() const { return m_defaultNozzleIndex; }
   int defaultBedShape() const { return m_defaultBedShape; }
   // v5.12 camera settings
+  double cameraOrbitMultiplier() const { return m_cameraOrbitMultiplier; }
+  int leftMouseDragAction() const { return m_leftMouseDragAction; }
+  int middleMouseDragAction() const { return m_middleMouseDragAction; }
+  int rightMouseDragAction() const { return m_rightMouseDragAction; }
   int cameraNavStyle() const { return m_cameraNavStyle; }
   bool zoomToMouse() const { return m_zoomToMouse; }
   bool freeCamera() const { return m_freeCamera; }
@@ -189,6 +198,10 @@ public slots:
   void setDefaultNozzleIndex(int idx);
   void setDefaultBedShape(int shape);
   // v5.12 camera settings
+  void setCameraOrbitMultiplier(double value);
+  void setLeftMouseDragAction(int value);
+  void setMiddleMouseDragAction(int value);
+  void setRightMouseDragAction(int value);
   void setCameraNavStyle(int style);
   void setZoomToMouse(bool on);
   void setFreeCamera(bool on);
@@ -257,6 +270,10 @@ private:
   int m_defaultNozzleIndex = 1; // 0=0.2mm, 1=0.4mm, 2=0.6mm, 3=0.8mm
   int m_defaultBedShape = 0;    // 0=Rectangular, 1=Round
   // v5.12 camera settings (persisted)
+  double m_cameraOrbitMultiplier = 1.0;
+  int m_leftMouseDragAction = OWzx::CameraNavigation::Rotate;
+  int m_middleMouseDragAction = OWzx::CameraNavigation::Pan;
+  int m_rightMouseDragAction = OWzx::CameraNavigation::Pan;
   int m_cameraNavStyle = 0;     // 0=Default, 1=Touchpad
   bool m_zoomToMouse = true;
   bool m_freeCamera = false;

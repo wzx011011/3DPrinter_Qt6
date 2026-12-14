@@ -20,6 +20,7 @@ namespace OWzx
 // any GUI-owned service members across threads.
 struct SliceConfigInputs
 {
+  // Plate-local fallback outline in millimeters, below preset and plate config.
   QVector<QPointF> bedPoints;
   QHash<QString, QVariant> mergedPresetConfig;
   QStringList filamentSlotNames;
@@ -51,7 +52,8 @@ struct SliceConfigInputs
 class SliceConfigBuilder
 {
 public:
-  // Type-aware config value injection into DynamicPrintConfig (skips unknown keys).
+  // Type-aware injection into DynamicPrintConfig (skips unknown keys).
+  // A valid preset bed overrides printable_area in unscaled millimeters.
   static void injectPresetConfig(Slic3r::DynamicPrintConfig &config,
                                  const QHash<QString, QVariant> &presetValues);
 

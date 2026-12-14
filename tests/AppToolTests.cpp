@@ -15,6 +15,7 @@
 #include <QFileInfo>
 #include <QSet>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QTcpSocket>
 #include <QTimer>
 #include <functional>
@@ -122,10 +123,12 @@ class AppToolTests final : public QObject {
   void editingToolsRoundTrip();
   void scopedAndPresetToolsRoundTrip();
   void wysiwygGracefulDegradation();
+  void modelExportReportsDispatchAndActualResult();
   // Phase F: Native C++ AI runtime (SSE streaming, in-process tool loop,
   // destructive permission gating, cancellation, AiViewModel delta merging).
   void anthropicSseParserReassemblesChunkedTextAndToolCalls();
   void openAiSseParserReassemblesChunkedTextAndToolCalls();
+  void nativeAiRuntimeAllowsKeylessLoopbackOnly();
   void nativeAiRuntimeExecutesMultiTurnToolLoopInProcess();
   void nativeAiRuntimeGatesDestructiveToolsOnPermission();
   void nativeAiRuntimeCancelTurnAbortsCleanly();
@@ -753,6 +756,26 @@ void AppToolTests::scopedAndPresetToolsRoundTrip() {
               .ok);
 }
 
+void AppToolTests::modelExportReportsDispatchAndActualResult() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto path = dir.filePath(QStringLiteral("模型 #1 %25.stl"));
+  const auto pick = QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded);
+  QSignalSpy completed(editor_.get(), &EditorViewModel::modelExportFinished);
+  const auto result = registry_->execute("export_model", {{"path", pick}, {"format", "stl"}});
+  QVERIFY2(result.ok, qPrintable(result.error));
+  QCOMPARE(result.data.value("path").toString(), path);
+  QVERIFY(result.data.value("accepted").toBool());
+  QVERIFY(result.data.value("pending").toBool());
+  QCOMPARE(result.data.value("exported"), QJsonValue(false));
+  QVERIFY(completed.isEmpty());
+  QVERIFY(!registry_->execute("export_model", {{"path", pick}, {"format", "stl"}}).ok);
+  QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 30000);
+  QVERIFY2(completed.first().first().toBool(), qPrintable(completed.first().last().toString()));
+  QCOMPARE(completed.first().at(1).toString(), path);
+  QVERIFY(QFileInfo(path).size() > 0);
+}
+
 void AppToolTests::wysiwygGracefulDegradation() {
   // Headless fixture injects no Monitor/Preview/Settings/ProjectViewModels:
   // P3/P4/P5 tools backed by them must be absent (not half-registered), and
@@ -845,6 +868,58 @@ void AppToolTests::openAiSseParserReassemblesChunkedTextAndToolCalls() {
   QCOMPARE(result.toolCalls.first().id, QStringLiteral("call_42"));
   QCOMPARE(result.toolCalls.first().name, QStringLiteral("get_app_state"));
   QCOMPARE(result.toolCalls.first().input.value(QStringLiteral("verbose")).toInt(), 1);
+}
+
+void AppToolTests::nativeAiRuntimeAllowsKeylessLoopbackOnly() {
+  using Runtime = OWzx::NativeAiAgentRuntime;
+  Runtime runtime(registry_.get());
+  AiViewModel vm(&runtime);
+  Runtime::Config cfg;
+  cfg.apiKey = QStringLiteral("  ");
+  QList<QPair<QByteArray, QByteArray>> captured;
+  int requests = 0;
+  runtime.setRequestSenderForTest(
+      [&](const QUrl &, const QList<QPair<QByteArray, QByteArray>> &headers,
+          const QByteArray &, Runtime::ChunkCallback, Runtime::FinishedCallback) {
+        ++requests;
+        captured = headers;
+        return Runtime::AbortCallback{};
+      });
+
+  for (const auto *url : {"http://localhost:11434/v1", "https://127.0.0.1:8080",
+                          "http://[::1]:8080/v1/messages"}) {
+    cfg.baseUrl = QString::fromLatin1(url);
+    runtime.configure(cfg);
+    QVERIFY(runtime.configured());
+    QVERIFY(runtime.start());
+    QVERIFY(!vm.sendMessage(QStringLiteral("disabled")));
+    vm.setEnabled(true);
+    const int before = requests;
+    QVERIFY(vm.sendMessage(QStringLiteral("hello")));
+    QCOMPARE(requests, before + 1);
+    bool version = false;
+    for (const auto &header : captured) {
+      QVERIFY(header.first.toLower() != "authorization");
+      QVERIFY(header.first.toLower() != "x-api-key");
+      version |= header.first == "anthropic-version";
+    }
+    QCOMPARE(version, runtime.resolvedProtocol() == OWzx::AiApiProtocol::Anthropic);
+    cfg.baseUrl = QStringLiteral("https://localhost.example.org");
+    runtime.configure(cfg);
+    QVERIFY(!runtime.running());
+    QVERIFY(!runtime.busy());
+    QVERIFY(!runtime.configured());
+    vm.setEnabled(false);
+  }
+  for (const auto *url : {"https://localhost@remote.invalid", "https://127.0.0.1.example.org",
+                          "https://remote.invalid/://localhost", "file://localhost/test", ""}) {
+    cfg.baseUrl = QString::fromLatin1(url);
+    runtime.configure(cfg);
+    QVERIFY(!runtime.configured());
+    QVERIFY(!runtime.start());
+    QVERIFY(!runtime.sendMessage(QStringLiteral("no request")));
+  }
+  QCOMPARE(requests, 3);
 }
 
 void AppToolTests::nativeAiRuntimeExecutesMultiTurnToolLoopInProcess() {

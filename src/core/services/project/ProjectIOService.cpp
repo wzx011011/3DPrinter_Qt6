@@ -630,22 +630,8 @@ bool ProjectService::loadFile(const QString &filePath)
               readOwzxPlateFilamentStates(localPath);
           // G-13: read the in-project embedded presets (writer side:
           // storeProject3mf -> params.project_presets).
-          const QList<ProjectEmbeddedPreset> embeddedPresets =
-              readProjectEmbeddedPresets(localPath);
+          embeddedPayload = readProjectEmbeddedPresets(localPath);
           selectionPayload = readProjectPresetSelection(localPath);
-          embeddedPayload.reserve(embeddedPresets.size());
-          for (const ProjectEmbeddedPreset &preset : embeddedPresets)
-          {
-            QVariantMap entry;
-            entry.insert(QStringLiteral("category"), preset.category);
-            entry.insert(QStringLiteral("name"), preset.name);
-            QVariantMap values;
-            for (auto it = preset.values.constBegin();
-                 it != preset.values.constEnd(); ++it)
-              values.insert(it.key(), it.value());
-            entry.insert(QStringLiteral("values"), values);
-            embeddedPayload.append(entry);
-          }
           if (!plateDataList.empty())
           {
             loadedPlateNames.reserve(loadedPlateCount);
@@ -914,28 +900,6 @@ bool ProjectService::loadFile(const QString &filePath)
         delete loadedModel;
         return;
       }
-      // G-11: publish the worker-collected per-plate state to the receiver
-      // HERE, on the GUI thread -- the worker no longer writes these
-      // non-atomic members directly (data-race fix).
-      receiver->pendingPlateLocked_ = pendingLocked;
-      receiver->pendingPlateBedType_ = pendingBedType;
-      receiver->pendingPlatePrintSeq_ = pendingPrintSeq;
-      receiver->pendingPlateSpiral_ = pendingSpiral;
-      receiver->pendingPlateFirstLayerSeq_ = pendingFirstLayerSeq;
-      receiver->pendingPlateOtherLayersSeq_ = pendingOtherLayersSeq;
-      receiver->pendingPlateOtherLayersSeqNums_ = pendingOtherLayersSeqNums;
-      receiver->pendingPlateThumbnails_ = pendingThumbnails;
-      receiver->pendingPlateFilamentMaps_ = pendingFilamentMaps;
-      receiver->pendingPlateFilamentMapMode_ = pendingFilamentMapMode;
-      receiver->pendingPlateFilamentNozzleMaps_ = pendingFilamentNozzleMaps;
-      receiver->pendingPlateFilamentVolumeMaps_ = pendingFilamentVolumeMaps;
-      receiver->pendingPlateImexModes_ = pendingImexModes;
-      receiver->pendingPlateImexHeadFilamentMaps_ = pendingImexHeadMaps;
-      // G-13: hand the embedded presets to BackendContext via take() on
-      // loadFinished (the same lambda emits loadFinished below).
-      receiver->m_projectEmbeddedPresetsFromLoad = embeddedPayload;
-      receiver->m_projectPresetSelectionFromLoad = selectionPayload;
-
       receiver->loading_ = false;
       receiver->lastLoadCanceled_ = canceled;
       receiver->activeCancelFlag_.reset();
@@ -950,6 +914,26 @@ bool ProjectService::loadFile(const QString &filePath)
 
       if (ok && !canceled)
       {
+        // G-11: publish the worker-collected per-plate state to the receiver
+        // HERE, on the GUI thread -- the worker no longer writes these
+        // non-atomic members directly (data-race fix).
+        receiver->pendingPlateLocked_ = pendingLocked;
+        receiver->pendingPlateBedType_ = pendingBedType;
+        receiver->pendingPlatePrintSeq_ = pendingPrintSeq;
+        receiver->pendingPlateSpiral_ = pendingSpiral;
+        receiver->pendingPlateFirstLayerSeq_ = pendingFirstLayerSeq;
+        receiver->pendingPlateOtherLayersSeq_ = pendingOtherLayersSeq;
+        receiver->pendingPlateOtherLayersSeqNums_ = pendingOtherLayersSeqNums;
+        receiver->pendingPlateThumbnails_ = pendingThumbnails;
+        receiver->pendingPlateFilamentMaps_ = pendingFilamentMaps;
+        receiver->pendingPlateFilamentMapMode_ = pendingFilamentMapMode;
+        receiver->pendingPlateFilamentNozzleMaps_ = pendingFilamentNozzleMaps;
+        receiver->pendingPlateFilamentVolumeMaps_ = pendingFilamentVolumeMaps;
+        receiver->pendingPlateImexModes_ = pendingImexModes;
+        receiver->pendingPlateImexHeadFilamentMaps_ = pendingImexHeadMaps;
+        receiver->m_projectEmbeddedPresetsFromLoad.clear();
+        receiver->m_projectPresetSelectionFromLoad.clear();
+
         // FB-R7-01 (P0): a plain-model import (no plate data) into a project
         // that already holds objects must ADD to the current scene (upstream
         // Plater::load_files); the unconditional full-replace below used to
@@ -984,6 +968,7 @@ bool ProjectService::loadFile(const QString &filePath)
         receiver->model_ = loadedModel;
         receiver->projectName_ = loadedProjectName;
         receiver->sourceFilePath_ = localPath;
+        receiver->currentProjectPath_.clear();
         // S5: the converged single mirror rebuild replaces both the
         // worker-built name/module/printable/visible lists and the inline
         // AXES-ROT transform loop that used to follow the assignment.
@@ -1015,13 +1000,11 @@ bool ProjectService::loadFile(const QString &filePath)
           // reload_all_objects, PartPlate.cpp:6532-6689); the legacy
           // object-index list stays as the fallback for paths that never
           // carried pairs (each object joins as instance 0).
-          receiver->m_plateList = std::make_unique<OWzx::PartPlateList>();
-          receiver->attachPlateInstanceBounds();
+          receiver->m_plateList->resetForProject();
           // MP8: apply the embedded bed geometry BEFORE any decode -- the
           // position-based membership rebuild below depends on the stride.
           if (loadedBedWidthMm > 0 && loadedBedDepthMm > 0)
             receiver->m_plateList->setPlateSize(loadedBedWidthMm, loadedBedDepthMm, 0);
-          receiver->m_plateList->resetToSinglePlate();
           const bool havePairs = loadedPlateInstancePairs.size() == plateObjs.size();
           for (int pi = 0; pi < plateObjs.size(); ++pi) {
             OWzx::PartPlate *p = (pi == 0) ? receiver->m_plateList->plate(0)
@@ -1151,28 +1134,25 @@ bool ProjectService::loadFile(const QString &filePath)
         emit receiver->projectChanged();
         emit receiver->plateDataLoaded(receiver->m_plateList ? receiver->m_plateList->plateCount() : 0);
         emit receiver->plateSelectionChanged();
+        if (!mergeIntoProject && (loadedRealPlateData || !embeddedPayload.isEmpty() || !selectionPayload.isEmpty()))
+        {
+          receiver->m_projectEmbeddedPresetsFromLoad = embeddedPayload;
+          receiver->m_projectPresetSelectionFromLoad = selectionPayload;
+          emit receiver->projectPresetsLoaded();
+        }
         emit receiver->loadFinished(true, QObject::tr("加载完成"));
       }
       else
       {
         delete loadedModel;
-        receiver->modelCount_ = 0;
+        // Only the candidate was discarded. Keep the live model, plates,
+        // source and metadata together, including when the user cancelled.
         receiver->m_lastImportMergedIntoScene = false;
-        // Reset plate storage to a fresh single-plate list (D-05).
-        receiver->m_plateList = std::make_unique<OWzx::PartPlateList>();
-        receiver->attachPlateInstanceBounds();
-        receiver->m_plateList->setCurrentPlateIndex(-1);
-        receiver->sourceFilePath_.clear();
-        // S5: clear ALL seven metadata mirrors (the old copy only cleared
-        // four and left stale positions/rotations/scales behind).
-        receiver->clearObjectMetadataMirrors();
         receiver->lastError_ = errorText;
         qWarning("[ProjectService] import failed path=%s reason=%s",
                  localPath.toUtf8().constData(),
                  errorText.toUtf8().constData());
         emit receiver->projectChanged();
-        emit receiver->plateDataLoaded(0);
-        emit receiver->plateSelectionChanged();
         emit receiver->loadFinished(false, errorText);
       }
     }, Qt::QueuedConnection); });
@@ -1217,10 +1197,6 @@ bool ProjectService::saveProjectAs(const QString &filePath)
     }
     if (!storeProject3mf(filePath))
         return false;
-    if (!writePlateFilamentStateSidecar(filePath)) {
-        emit projectChanged();
-        return false;
-    }
     applyProjectSaveBookkeeping(AsyncSaveKind::ProjectAs, filePath);
     return true;
 }
@@ -1309,7 +1285,8 @@ bool ProjectService::reloadFromDisk(int objectIndex)
     }
     return std::string(); // unreachable → caller falls back to existing mesh
   };
-  const std::string sourcePath = resolveSourcePath(obj->input_file, currentProjectPath_);
+  const QString &projectPath = currentProjectPath_.isEmpty() ? sourceFilePath_ : currentProjectPath_;
+  const std::string sourcePath = resolveSourcePath(obj->input_file, projectPath);
   // Reload from disk: re-read the source file, then repair the mesh. If re-read
   // fails (file moved/deleted), fall back to repairing the existing mesh.
   // Phase 129 (POLISH-03): real mesh repair via its_merge_vertices +

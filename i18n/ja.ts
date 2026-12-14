@@ -633,7 +633,7 @@
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="141" />
             <source>多设备</source>
-            <translation>Multi-Device</translation>
+            <translation>複数デバイス</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="142" />
@@ -643,7 +643,7 @@
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="146" />
             <source>模型库</source>
-            <translation>モデル ライブラリ</translation>
+            <translation>モデルライブラリ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BBLTopbar.qml" line="188" />
@@ -3425,12 +3425,12 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="71" />
             <source>AI 助手</source>
-            <translation>AI Assistant</translation>
+            <translation>AI アシスタント</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="79" />
             <source>处理中...</source>
-            <translation>Processing…</translation>
+            <translation>処理中…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="80" />
@@ -3440,7 +3440,7 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="80" />
             <source>未配置</source>
-            <translation>ではありません Configured</translation>
+            <translation>未設定</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="88" />
@@ -3455,22 +3455,22 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="132" />
             <source>原生 C++ AI 切片助手</source>
-            <translation>Native C++ AI スライス中 Assistant</translation>
+            <translation>C++ ネイティブ AI スライスアシスタント</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="142" />
             <source>可直接查看打印板模型、调整切片参数、自动排版、切片及管理项目。破坏性操作前会自动弹出确认卡片。</source>
-            <translation>あなた できます 表示 プレート モデル, adjust スライス中 パラメーター, auto-arrange, スライス と manage projects.  confirmation card pops up 自動的に 前に destructive operations.</translation>
+            <translation>プレート上のモデルの確認、スライス設定の調整、自動配置、スライス、プロジェクトの管理ができます。データが失われる可能性のある操作の前には、確認画面が表示されます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="143" />
             <source>请先在「偏好设置 → AI 助手」中填写 API Key 并启用。</source>
-            <translation>最初 入力  API Key と 有効化 それ で Preferences → AI Assistant.</translation>
+            <translation>「環境設定 → AI アシスタント」で API キーを入力し、アシスタントを有効にしてください。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="268" />
             <source>正在生成回复...</source>
-            <translation>Generating reply…</translation>
+            <translation>回答を生成中…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="325" />
@@ -3485,67 +3485,67 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="326" />
             <source>执行中</source>
-            <translation>Running</translation>
+            <translation>実行中</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="335" />
             <source>收起</source>
-            <translation>Collapse</translation>
+            <translation>折りたたむ</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="335" />
             <source>详情</source>
-            <translation>Details</translation>
+            <translation>詳細</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="371" />
             <source>此操作会修改或清除当前状态，请确认是否继续。</source>
-            <translation>この 操作 modifies または clears  現在 state; confirm へ continue.</translation>
+            <translation>現在の状態を変更または消去します。続行しますか？</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="389" />
             <source>需要确认：</source>
-            <translation>Confirmation Required:</translation>
+            <translation>確認が必要です：</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="419" />
             <source>允许执行</source>
-            <translation>Allow</translation>
+            <translation>許可</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="426" />
             <source>拒绝</source>
-            <translation>Reject</translation>
+            <translation>拒否</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="437" />
             <source>已允许执行</source>
-            <translation>Execution allowed</translation>
+            <translation>実行を許可しました</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="437" />
             <source>已拒绝该操作</source>
-            <translation>操作 rejected</translation>
+            <translation>操作を拒否しました</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="511" />
             <source>输入指令（Enter 发送，Shift+Enter 换行）...</source>
-            <translation>入力 command (入力 へ 送信, Shift+入力 用 newline)…</translation>
+            <translation>指示を入力（Enter で送信、Shift+Enter で改行）…</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="512" />
             <source>请先在偏好设置中配置并启用 AI 助手</source>
-            <translation>最初 configure と 有効化  AI Assistant で Preferences</translation>
+            <translation>環境設定で AI アシスタントを設定し、有効にしてください。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="536" />
             <source>点击停止可中止当前对话</source>
-            <translation>クリック 停止 へ abort  現在 conversation</translation>
+            <translation>「停止」で現在の対話を中断できます</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="536" />
             <source>直连模型端点 · 本地原生工具执行</source>
-            <translation>Direct モデル endpoint · ローカル native ツール execution</translation>
+            <translation>モデルに直接接続 · ツールはローカルで実行</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/panels/ChatSidebar.qml" line="544" />
@@ -3869,6 +3869,48 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <message>
             <source>Variable layer height</source>
             <translation>Variable layer height</translation>
+        </message>
+        <message>
+            <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="2009" />
+            <source>%1   首层 %2 °C，其他层 %3 °C，温差 %4 °C（上限 %5 °C）</source>
+            <translation>%1   初層 %2 °C、他の層 %3 °C、温度差 %4 °C（上限 %5 °C）</translation>
+        </message>
+        <message>
+            <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="2012" />
+            <source>喷嘴</source>
+            <translation>ノズル</translation>
+        </message>
+        <message>
+            <source>请检查打印区域、原点和打印高度。</source>
+            <translation>印刷範囲、原点、印刷高さを確認してください。</translation>
+        </message>
+        <message>
+            <source>传输前请先保存或放弃未保存的预设修改。</source>
+            <translation>転送する前に、プリセットの変更を保存するか破棄してください。</translation>
+        </message>
+        <message>
+            <source>预设或选项已发生变化，请重新比较。</source>
+            <translation>プリセットまたは設定が変更されました。もう一度比較してください。</translation>
+        </message>
+        <message>
+            <source>无法调整目标打印机的喷头数量。</source>
+            <translation>転送先のプリンターのエクストルーダー数を変更できません。</translation>
+        </message>
+        <message>
+            <source>请检查配置向导中选择的预设。</source>
+            <translation>設定ウィザードで選択したプリセットを確認してください。</translation>
+        </message>
+        <message>
+            <source>应用配置前请先保存或放弃未保存的预设修改。</source>
+            <translation>設定を適用する前に、プリセットの変更を保存または破棄してください。</translation>
+        </message>
+        <message>
+            <source>请选择与打印机兼容的耗材模板。</source>
+            <translation>プリンターに対応するフィラメントのテンプレートを選択してください。</translation>
+        </message>
+        <message>
+            <source>覆盖当前耗材预设前，请先保存或放弃未保存的修改。</source>
+            <translation>現在のフィラメントプリセットを上書きする前に、変更を保存または破棄してください。</translation>
         </message>
     </context>
     <context>
@@ -4250,6 +4292,35 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
             <source>开始设置</source>
             <translation>セットアップを開始</translation>
         </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/ConfigWizardDialog.qml" line="590" />
+            <source>创建耗材</source>
+            <translation>フィラメントを作成</translation>
+        </message>
+        <message>
+            <source>无法读取热床轮廓。</source>
+            <translation>ベッドの輪郭を読み込めませんでした。</translation>
+        </message>
+        <message>
+            <source>直径 (mm):</source>
+            <translation>直径 (mm):</translation>
+        </message>
+        <message>
+            <source>原点 X (mm):</source>
+            <translation>原点 X (mm):</translation>
+        </message>
+        <message>
+            <source>原点 Y (mm):</source>
+            <translation>原点 Y (mm):</translation>
+        </message>
+        <message>
+            <source>打印高度 (mm):</source>
+            <translation>印刷高さ (mm):</translation>
+        </message>
+        <message>
+            <source>加载热床轮廓…</source>
+            <translation>ベッドの輪郭を読み込む…</translation>
+        </message>
     </context>
     <context>
         <name>ConfirmDialog</name>
@@ -4297,7 +4368,7 @@ Enable their prerequisites under Printer settings -&gt; Motion ability.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/CrealityLoginDialog.qml" line="130" />
             <source>网页无法显示时，可在系统浏览器打开模型库</source>
-            <translation>If  web 表示 fails, 開く  モデル ライブラリ で your システム browser</translation>
+            <translation>ページが表示されない場合は、ブラウザーでモデルライブラリを開けます。</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/CrealityLoginDialog.qml" line="136" />
@@ -4828,6 +4899,24 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
         <message>
             <source>创建失败（名称重复或范围无效）</source>
             <translation>创建失敗（名前重复或范围なし效）</translation>
+        </message>
+        <message>
+            <source>以下耗材预设已存在，是否覆盖？
+%1</source>
+            <translation>次のフィラメントプリセットを上書きしますか？
+%1</translation>
+        </message>
+        <message>
+            <source>正在读取耗材目录…</source>
+            <translation>フィラメント一覧を読み込んでいます…</translation>
+        </message>
+        <message>
+            <source>无法读取耗材目录，点击重试</source>
+            <translation>フィラメント一覧を読み込めません。クリックして再試行してください。</translation>
+        </message>
+        <message>
+            <source>按打印机选择耗材预设</source>
+            <translation>プリンターごとにフィラメントプリセットを選択</translation>
         </message>
     </context>
     <context>
@@ -6032,6 +6121,38 @@ Note: ノズル 温度, ベッド 温度 と 最大 volumetric 速度 significan
             <location filename="../src/core/viewmodels/editor/EditorMeshTools.cpp" line="752" />
             <source>模型修复完成：仍有 %1 条开放边未修复</source>
             <translation>モデルの修復が完了：未修復の開放エッジが %1 本残っています</translation>
+        </message>
+        <message>
+            <source>Adaptive layer height</source>
+            <translation>自動可変レイヤー高さ</translation>
+        </message>
+        <message>
+            <source>Add filament</source>
+            <translation>フィラメントを追加</translation>
+        </message>
+        <message>
+            <source>Add mixed filament</source>
+            <translation>混合フィラメントを追加</translation>
+        </message>
+        <message>
+            <source>Edit layer height</source>
+            <translation>レイヤー高さを編集</translation>
+        </message>
+        <message>
+            <source>Edit mixed filament</source>
+            <translation>混合フィラメントを編集</translation>
+        </message>
+        <message>
+            <source>Reset layer height</source>
+            <translation>レイヤー高さをリセット</translation>
+        </message>
+        <message>
+            <source>Smooth layer height</source>
+            <translation>レイヤー高さを滑らかにする</translation>
+        </message>
+        <message>
+            <source>This change would move painted faces beyond filament %1.</source>
+            <translation>この変更により、塗装した面に %1 を超えるフィラメント番号が割り当てられます。</translation>
         </message>
     </context>
     <context>
@@ -7902,6 +8023,21 @@ Deleting それ します break those components と mark  混合 rows として
             <source>纹理 PEI</source>
             <translation>テクスチャPEI</translation>
         </message>
+        <message>
+            <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="308" />
+            <source>选择或移除打印机（系统预设）</source>
+            <translation>プリンターの選択と削除（システムプリセット）</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="308" />
+            <source>创建打印机</source>
+            <translation>プリンターを作成</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="648" />
+            <source>添加或移除耗材</source>
+            <translation>フィラメントの追加と削除</translation>
+        </message>
     </context>
     <context>
         <name>Legend</name>
@@ -9628,6 +9764,14 @@ Instead の considering それら として multiple オブジェクト, should 
             <source>纹理库写入失败：%1</source>
             <translation>テクスチャライブラリの書き込みに失敗しました：%1</translation>
         </message>
+        <message>
+            <source>图像转换为彩色 PNG 失败</source>
+            <translation>画像をカラー PNG に変換できませんでした</translation>
+        </message>
+        <message>
+            <source>添加彩色纹理置换层</source>
+            <translation>カラー変位テクスチャのレイヤーを追加</translation>
+        </message>
     </context>
     <context>
         <name>ObjColorDialog</name>
@@ -10882,7 +11026,7 @@ This permanently removes the plugin folder.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="100" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1096" />
             <source>AI 助手</source>
-            <translation>AI Assistant</translation>
+            <translation>AI アシスタント</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="101" />
@@ -10897,7 +11041,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="182" />
             <source>启用多设备页签</source>
-            <translation>有効化 Multi-Device Tab</translation>
+            <translation>複数デバイスのタブを表示する</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="200" />
@@ -11357,7 +11501,7 @@ This permanently removes the plugin folder.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1111" />
             <source>启用 AI 助手</source>
-            <translation>有効化 AI Assistant</translation>
+            <translation>AI アシスタントを有効にする</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1121" />
@@ -11413,6 +11557,46 @@ This permanently removes the plugin folder.</source>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/dialogs/PreferencesDialog.qml" line="1207" />
             <source>应用</source>
             <translation>適用</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="19" />
+            <source>无</source>
+            <translation>なし</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="19" />
+            <source>平移</source>
+            <translation>パン</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="19" />
+            <source>旋转</source>
+            <translation>回転</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="762" />
+            <source>无需按鼠标键。按住 Alt 移动以旋转，按住 Shift 移动以平移。</source>
+            <translation>マウスボタンを押さずにポインターを動かします。Alt キーを押しながら動かすと回転し、Shift キーを押しながら動かすとパンします。</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="769" />
+            <source>环绕速度倍率</source>
+            <translation>回転速度の倍率</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="788" />
+            <source>左键拖动</source>
+            <translation>左ボタンでドラッグ</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="800" />
+            <source>中键拖动</source>
+            <translation>中央ボタンでドラッグ</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/PreferencesDialog.qml" line="812" />
+            <source>右键拖动</source>
+            <translation>右ボタンでドラッグ</translation>
         </message>
     </context>
     <context>
@@ -19328,6 +19512,31 @@ Please note that saving will overwrite the current preset.</source>
             <source>保存</source>
             <translation>保存</translation>
         </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="155" />
+            <source>温度安全检查</source>
+            <translation>温度の安全確認</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="180" />
+            <source>部分首层与其他层的温差超过安全上限。请返回修改，或确认后继续。</source>
+            <translation>初層と他の層の温度差が安全上限を超えています。戻って値を修正するか、意図した設定であれば続行してください。</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="196" />
+            <source>本次会话不再提醒此预设</source>
+            <translation>このプリセットではアプリを終了するまで警告を表示しない</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="203" />
+            <source>返回</source>
+            <translation>戻る</translation>
+        </message>
+        <message>
+            <location filename="../src/qml_gui/dialogs/SavePresetDialog.qml" line="208" />
+            <source>继续</source>
+            <translation>続行</translation>
+        </message>
     </context>
     <context>
         <name>SelectMachineDialog</name>
@@ -20292,7 +20501,7 @@ Please note that saving will overwrite the current preset.</source>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/SettingsViewModel.cpp" line="24" />
             <source>AI 助手</source>
-            <translation>AI Assistant</translation>
+            <translation>AI アシスタント</translation>
         </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/SettingsViewModel.cpp" line="25" />
@@ -24092,6 +24301,139 @@ Please note that saving will overwrite the current preset.</source>
             <location filename="../src/qml_gui/dialogs/CrashRecoveryDialog.qml" line="64" />
             <source>放弃</source>
             <translation>破棄</translation>
+        </message>
+    </context>
+    <context>
+        <name>PrepareVariableLayerHeightPanel</name>
+        <message>
+            <source>Min %1 / Max %2 / 默认 %3 mm · 预计层数 %4</source>
+            <translation>最小 %1 / 最大 %2 / 既定 %3 mm · 推定 %4 層</translation>
+        </message>
+        <message>
+            <source>可变层高</source>
+            <translation>可変レイヤー高さ</translation>
+        </message>
+        <message>
+            <source>平滑 (Smooth)</source>
+            <translation>平滑化</translation>
+        </message>
+        <message>
+            <source>平滑半径</source>
+            <translation>平滑化半径</translation>
+        </message>
+        <message>
+            <source>自适应 (Adaptive)</source>
+            <translation>自動調整</translation>
+        </message>
+        <message>
+            <source>质量 / 速度</source>
+            <translation>品質 / 速度</translation>
+        </message>
+        <message>
+            <source>重置 (Reset)</source>
+            <translation>リセット</translation>
+        </message>
+    </context>
+    <context>
+        <name>NewProjectPresetDialog</name>
+        <message>
+            <source>打印机</source>
+            <translation>プリンター</translation>
+        </message>
+        <message>
+            <source>耗材</source>
+            <translation>フィラメント</translation>
+        </message>
+        <message>
+            <source>工艺</source>
+            <translation>プロセス</translation>
+        </message>
+        <message>
+            <source>新建项目</source>
+            <translation>新規プロジェクト</translation>
+        </message>
+        <message>
+            <source>选择要保留或保存的预设修改。未勾选的选项将恢复原值。</source>
+            <translation>保持または保存するプリセットの変更を選択してください。チェックを外した設定は元の値に戻ります。</translation>
+        </message>
+        <message>
+            <source>工程已保存。选择要带入新项目的预设修改。</source>
+            <translation>プロジェクトを保存しました。新規プロジェクトに引き継ぐプリセットの変更を選択してください。</translation>
+        </message>
+        <message>
+            <source>设置</source>
+            <translation>設定</translation>
+        </message>
+        <message>
+            <source>原值</source>
+            <translation>元の値</translation>
+        </message>
+        <message>
+            <source>新值</source>
+            <translation>新しい値</translation>
+        </message>
+        <message>
+            <source>记住我的选择（保存时仍需确认名称）</source>
+            <translation>選択を記憶する（保存時に名前を確認）</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>キャンセル</translation>
+        </message>
+        <message>
+            <source>放弃</source>
+            <translation>破棄</translation>
+        </message>
+        <message>
+            <source>保存</source>
+            <translation>保存</translation>
+        </message>
+        <message>
+            <source>保留</source>
+            <translation>保持</translation>
+        </message>
+        <message>
+            <source>保存预设</source>
+            <translation>プリセットの保存</translation>
+        </message>
+        <message>
+            <source>覆盖当前预设</source>
+            <translation>現在のプリセットを上書き</translation>
+        </message>
+        <message>
+            <source>另存为新预设名称</source>
+            <translation>新しいプリセット名</translation>
+        </message>
+        <message>
+            <source>无法保存预设。请检查名称和文件夹的写入权限。工程和编辑内容已保留。</source>
+            <translation>プリセットを保存できませんでした。名前とフォルダーの書き込み権限を確認してください。プロジェクトと編集内容は保持されています。</translation>
+        </message>
+    </context>
+    <context>
+        <name>LayerHeightLimitDialog</name>
+        <message>
+            <source>层高</source>
+            <translation>積層ピッチ</translation>
+        </message>
+        <message>
+            <source>层高过小，将设为 %1 mm。</source>
+            <translation>積層ピッチが小さすぎるため、%1 mm に設定します。</translation>
+        </message>
+        <message>
+            <source>层高超出打印机设置中挤出机的层高限制，可能影响打印质量。是否调整为 %1 mm？</source>
+            <translation>積層ピッチがプリンター設定のエクストルーダーの範囲外です。印刷品質に影響する可能性があります。%1 mm に調整しますか？</translation>
+        </message>
+        <message>
+            <source>忽略</source>
+            <translation>無視</translation>
+        </message>
+        <message>
+            <source>确定</source>
+            <translation>OK</translation>
+        </message>
+        <message>
+            <source>调整</source>
+            <translation>調整</translation>
         </message>
     </context>
 </TS>

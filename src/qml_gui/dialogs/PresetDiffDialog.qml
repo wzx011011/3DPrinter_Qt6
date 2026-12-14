@@ -34,10 +34,7 @@ import OWzx
 // Qt6 adaptations (data-model / test-locked, see summary):
 //   - The scope combo is the Qt6 counterpart of upstream show(Preset::Type)
 //     row filtering (TYPE_INVALID shows every row).
-//   - The Qt6 preset store has no printer-technology field and no
-//     per-extruder extruder_colour vectors, so the upstream "different
-//     printer technology" state and the "Extruder count" capability row
-//     have no data to trigger on and are not reproduced.
+//   - Printer count follows the printer nozzle vector in the view model.
 //   - Leaves keep the Qt6 added/removed/changed status badges that upstream
 //     does not have (test-locked, QmlUiAuditTests.cpp:8269-8276).
 //   - No differences: an empty diff keeps the tree hidden and shows the bold
@@ -59,6 +56,10 @@ CxDialog {
     // Upstream DiffPresetDialog::show(Preset::Type) filter: 0 = TYPE_INVALID
     // (every row), 1 = printer, 2 = filament, 3 = print.
     property int viewType: 0
+    function openForTier(tier) {
+        viewType = tier === "printer" ? 1 : tier === "filament" ? 2 : tier === "print" ? 3 : 0
+        open()
+    }
 
     // Diff tree state ---------------------------------------------------------
     property var treeRoots: []
@@ -85,8 +86,19 @@ CxDialog {
     readonly property int badgeColWidth: 60
 
     readonly property bool transferMode: transferCheckBox.checked
-    readonly property bool treeHasSelection: anyLeafChecked()
-    readonly property bool transferEnabled: treeHasSelection && transferTargetsWritable()
+    readonly property var transfers: selectedTransfers()
+    readonly property string transferBlocker: {
+        if (!configVm || !transferMode || transfers.length === 0)
+            return ""
+        // Track the edit session as well as changes to the checkboxes.
+        void configVm.isPrinterPresetDirty
+        void configVm.isFilamentPresetDirty
+        void configVm.isPrintPresetDirty
+        return configVm.presetTransferBlocker(transfers)
+    }
+    property string transferError: ""
+    readonly property bool transferEnabled: transferMode && transfers.length > 0 && !transferBlocker
+    onTransfersChanged: transferError = ""
 
     // The three FFF preset rows upstream builds (TYPE_PRINTER / TYPE_FILAMENT
     // / TYPE_PRINT, UnsavedChangesDialog.cpp:1735); the SLA rows are omitted
@@ -101,6 +113,7 @@ CxDialog {
     ]
 
     onOpened: {
+        transferCheckBox.checked = false
         hoverBottomInfo = ""
         scopeCombo.currentIndex = root.viewType
         root.seedRows()
@@ -200,15 +213,18 @@ CxDialog {
                 fullValueB: r.fullValueB || "",
                 isLong: r.isLong === true,
                 status: r.status || "",
-                checked: true
+                transferable: r.transferable === true,
+                checked: r.transferable === true
             })
         }
         for (var c = 0; c < categories.length; c++)
             delete categories[c].groupByName
         // Root label mirrors upstream: "\"A\" vs \"B\"" (2103).
-        return { kind: "preset", name: "\"" + left + "\" vs \"" + right + "\"",
+        var branch = { kind: "preset", name: "\"" + left + "\" vs \"" + right + "\"",
                  icon: "qrc:/qml/assets/icons/" + typeDef.icon + ".svg",
                  left: left, right: right, checked: true, children: categories }
+        setChildrenChecked(branch, true)
+        return branch
     }
 
     function updateTree() {
@@ -306,11 +322,16 @@ CxDialog {
     }
 
     function setChildrenChecked(node, value) {
-        node.checked = value
-        if (!node.children)
+        if (node.kind === "leaf") {
+            node.checked = node.transferable && value
             return
-        for (var i = 0; i < node.children.length; i++)
+        }
+        node.transferable = false
+        for (var i = 0; i < node.children.length; i++) {
             setChildrenChecked(node.children[i], value)
+            node.transferable = node.transferable || node.children[i].transferable
+        }
+        node.checked = node.transferable && value
     }
 
     function setCheckedPath(path, value) {
@@ -338,23 +359,6 @@ CxDialog {
         rebuildVisibleRows()
     }
 
-    function anyLeafChecked() {
-        function walk(node) {
-            if (node.kind === "leaf")
-                return node.checked === true
-            if (!node.children)
-                return false
-            for (var i = 0; i < node.children.length; i++)
-                if (walk(node.children[i]))
-                    return true
-            return false
-        }
-        for (var i = 0; i < treeRoots.length; i++)
-            if (walk(treeRoots[i]))
-                return true
-        return false
-    }
-
     function collectCheckedKeys(node, out) {
         if (node.kind === "leaf") {
             if (node.checked === true)
@@ -367,28 +371,24 @@ CxDialog {
             collectCheckedKeys(node.children[i], out)
     }
 
-    function transferTargetsWritable() {
-        if (!configVm)
-            return false
+    function selectedTransfers() {
+        var requests = []
         for (var i = 0; i < treeRoots.length; i++) {
-            if (treeRoots[i].right.length > 0 && configVm.presetIsReadOnly(treeRoots[i].right))
-                return false
+            var node = treeRoots[i]
+            var keys = []
+            collectCheckedKeys(node, keys)
+            if (keys.length > 0)
+                requests.push({left: node.left, right: node.right, keys: keys})
         }
-        return true
+        return requests
     }
 
-    // Transfer the selected option values of every compared pair from left to
-    // right (upstream Action::Transfer + Tab::transfer_options), then close.
     function doTransfer() {
         if (!configVm || !transferEnabled)
             return
-        for (var i = 0; i < treeRoots.length; i++) {
-            var presetNode = treeRoots[i]
-            var keys = []
-            collectCheckedKeys(presetNode, keys)
-            if (keys.length === 0 || presetNode.left.length === 0 || presetNode.right.length === 0)
-                continue
-            configVm.transferPresetValues(presetNode.left, presetNode.right, keys)
+        if (!configVm.transferPresetBatch(transfers)) {
+            transferError = configVm.lastPresetError
+            return
         }
         root.close()
     }
@@ -654,8 +654,10 @@ CxDialog {
                 model: root.presetTypeRows.length
 
                 delegate: RowLayout {
+                    id: comparisonRow
                     required property int index
                     readonly property var typeDef: root.presetTypeRows[index]
+                    visible: root.rowIsVisible(typeDef)
                     property alias leftCombo: leftCombo
                     property alias rightCombo: rightCombo
 
@@ -664,13 +666,14 @@ CxDialog {
 
                     CxComboBox {
                         id: leftCombo
+                        objectName: "presetCompareLeft" + comparisonRow.index
                         Layout.fillWidth: true
                         Layout.preferredWidth: 350
                         enabled: model.length > 0
                         model: root.presetListFor(typeDef)
                         onActivated: {
                             if (currentIndex >= 0 && currentIndex < model.length) {
-                                root.rowState[index].left = model[currentIndex]
+                                root.rowState[comparisonRow.index].left = model[currentIndex]
                                 root.rowState = root.rowState.slice()
                                 root.updateTree()
                             }
@@ -687,7 +690,7 @@ CxDialog {
                         Image {
                             anchors.fill: parent
                             source: "qrc:/qml/assets/icons/preset_"
-                                    + root.rowState[index].equalState + ".svg"
+                                    + root.rowState[comparisonRow.index].equalState + ".svg"
                         }
                         MouseArea {
                             id: equalMouse
@@ -695,26 +698,27 @@ CxDialog {
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                root.rowState[index].right = root.rowState[index].left
+                                root.rowState[comparisonRow.index].right = root.rowState[comparisonRow.index].left
                                 root.rowState = root.rowState.slice()
                                 root.syncRowCombos()
                                 root.updateTree()
                             }
                         }
                         ToolTip.visible: equalMouse.containsMouse
-                                         && root.rowState[index].equalState === "question"
+                                         && root.rowState[comparisonRow.index].equalState === "question"
                         ToolTip.text: root.baseBottomInfo
                     }
 
                     CxComboBox {
                         id: rightCombo
+                        objectName: "presetCompareRight" + comparisonRow.index
                         Layout.fillWidth: true
                         Layout.preferredWidth: 350
                         enabled: model.length > 0
                         model: root.presetListFor(typeDef)
                         onActivated: {
                             if (currentIndex >= 0 && currentIndex < model.length) {
-                                root.rowState[index].right = model[currentIndex]
+                                root.rowState[comparisonRow.index].right = model[currentIndex]
                                 root.rowState = root.rowState.slice()
                                 root.updateTree()
                             }
@@ -843,6 +847,7 @@ CxDialog {
                             Layout.fillHeight: true
                             CxCheckBox {
                                 anchors.centerIn: parent
+                                enabled: treeRow.modelData.node.transferable === true
                                 checked: treeRow.modelData.node.checked === true
                                 onToggled: root.setCheckedPath(treeRow.modelData.path, checked)
                             }
@@ -951,17 +956,15 @@ CxDialog {
             }
         }
 
-        // Bold bottom info line: failure reason, transfer hover hints; shown
-        // only while the tree is hidden (update_bottom_info, 2036-2042,
-        // plus the button hover hooks at 1865-1867).
+        // Errors remain visible while the user corrects the selection.
         Text {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.insetXL
             Layout.rightMargin: Theme.insetXL
             Layout.topMargin: Theme.insetMD
             Layout.bottomMargin: Theme.insetMD
-            visible: !root.treeShown
-            text: root.hoverBottomInfo.length > 0 ? root.hoverBottomInfo : root.baseBottomInfo
+            visible: !root.treeShown || (root.transferMode && text.length > 0)
+            text: root.transferError || root.transferBlocker || root.hoverBottomInfo || root.baseBottomInfo
             color: Theme.textPrimary
             font.pixelSize: Theme.fontSizeSM
             font.bold: true
@@ -978,6 +981,7 @@ CxDialog {
 
             CxCheckBox {
                 id: transferCheckBox
+                objectName: "presetTransferCheckBox"
                 Layout.leftMargin: Theme.insetMD
                 Layout.topMargin: Theme.insetMD
                 Layout.bottomMargin: Theme.insetMD
@@ -990,6 +994,8 @@ CxDialog {
 
             CxButton {
                 id: transferButton
+                objectName: "presetTransferButton"
+                visible: root.transferMode
                 Layout.rightMargin: 6
                 text: qsTr("传输")
                 enabled: root.transferEnabled
@@ -1006,7 +1012,7 @@ CxDialog {
                         root.hoverBottomInfo = containsMouse
                             ? (root.transferEnabled
                                ? qsTr("将所选选项从左侧预设传输到右侧。\n注意：关闭此对话框后，新修改的预设将在设置页签中选中。")
-                               : qsTr("只能传输到可写的用户预设，右侧存在系统只读预设。"))
+                               : root.transferBlocker)
                             : ""
                     }
                 }

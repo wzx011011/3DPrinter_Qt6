@@ -1,3 +1,4 @@
+#include "core/util/UiSettings.h"
 #include <QtGui/qevent.h>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -15,6 +16,7 @@
 #include <QSettings>
 #include <QTextStream>
 #include <QDateTime>
+#include "core/util/DiagnosticPaths.h"
 #include <QDir>
 #include <QStringList>
 #include <QVector>
@@ -87,7 +89,11 @@ static void enableWindowShadowAndRoundedCorner(QWindow *window)
 
 static void appendStartupLog(const QString &line)
 {
-  const QString path = QCoreApplication::applicationDirPath() + QStringLiteral("/startup_diagnostics.log");
+  static const QString path = [] {
+    const QString dir = OWzx::diagnosticDirectory();
+    QDir().mkpath(dir);
+    return QDir(dir).filePath(QStringLiteral("startup_diagnostics.log"));
+  }();
   QFile file(path);
   if (!file.open(QIODevice::Append | QIODevice::Text))
   {
@@ -407,6 +413,26 @@ static void applyStartupOpenRequests(const StartupOpenRequest &request,
 
 int main(int argc, char *argv[])
 {
+#ifdef Q_OS_MACOS
+  // An installed-bundle acceptance run must never fall back to the user's
+  // CFPreferences domain, even when HOME alone is ignored by macOS.
+  const bool isolated = qEnvironmentVariableIsSet("OWZX_ISOLATED_HOME");
+  const QString profile = qEnvironmentVariable("OWZX_ISOLATED_HOME");
+  if (isolated) {
+    if (!QDir::isAbsolutePath(profile) || !QFileInfo(profile).isDir()
+        || profile != QFileInfo(profile).canonicalFilePath()
+        || profile != QDir::homePath() || profile != qEnvironmentVariable("HOME")
+        || profile != qEnvironmentVariable("CFFIXED_USER_HOME")) {
+      qCritical("Invalid isolated home");
+      return 2;
+    }
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, profile + "/config");
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, profile + "/system");
+    QStandardPaths::setTestModeEnabled(true);
+    qputenv("OWZX_ALLOW_MULTIPLE_INSTANCES", "1");
+  }
+#endif
 #if defined(OWZX_WEBENGINE_ENABLED) && OWZX_WEBENGINE_ENABLED
   // WebEngine quick module init MUST run before QGuiApplication (it sets
   // Qt::AA_ShareOpenGLContexts so Chromium's GPU context can share with the
@@ -415,8 +441,10 @@ int main(int argc, char *argv[])
   if (!qEnvironmentVariableIsSet("OWZX_DISABLE_WEBENGINE")) {
     QLibrary webEngineQuick(QStringLiteral("Qt6WebEngineQuick"));
 #ifdef Q_OS_MACOS
-    // Homebrew's qtwebengine ships unversioned framework names
-    // (QtWebEngineQuick.framework), so the "6"-prefixed dylib name misses.
+    // Use dyld's executable-relative framework path before QGuiApplication
+    // exists. A bare library name cannot resolve an installed .framework.
+    webEngineQuick.setFileName(QStringLiteral(
+        "@executable_path/../Frameworks/QtWebEngineQuick.framework/Versions/A/QtWebEngineQuick"));
     if (!webEngineQuick.load())
       webEngineQuick.setFileName(QStringLiteral("QtWebEngineQuick"));
 #endif
@@ -530,8 +558,7 @@ int main(int argc, char *argv[])
   // "OWzx/UI" settings store the command palette writes to. Values outside
   // [0.5, 3.0] are ignored (falls back to the system default 1.0).
   {
-    QSettings uiScale(QSettings::NativeFormat, QSettings::UserScope,
-                      QStringLiteral("OWzx"), QStringLiteral("UI"));
+    auto uiScale = OWzx::uiSettings();
     bool scaleOk = false;
     const double scaleValue =
         uiScale.value(QStringLiteral("ui/scaleFactor")).toDouble(&scaleOk);
@@ -555,6 +582,21 @@ int main(int argc, char *argv[])
   OwzxGuiApplication app(argc, argv);
   app.setOrganizationName(QStringLiteral("OWzx"));
   app.setApplicationName(QStringLiteral("OWzxSlicer"));
+#ifdef Q_OS_MACOS
+  if (isolated) {
+    const auto prefix = profile + '/';
+    for (const auto &location : {QSettings().fileName(), OWzx::uiSettings().fileName(),
+                                 QStandardPaths::writableLocation(QStandardPaths::AppDataLocation),
+                                 QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation),
+                                 QStandardPaths::writableLocation(QStandardPaths::CacheLocation),
+                                 OWzx::diagnosticDirectory()}) {
+      if (!QDir::cleanPath(location).startsWith(prefix)) {
+        qCritical() << "Refusing to use a non-isolated path" << location;
+        return 2;
+      }
+    }
+  }
+#endif
 
   // ctl-4 (upstream Label.cpp:22,99-100): upstream privately installs
   // "HarmonyOS Sans SC" via AddPrivateFont and builds every Head_/Body_
@@ -628,10 +670,10 @@ int main(int argc, char *argv[])
     return 0;
   }
 
-  const QString dumpDir = QCoreApplication::applicationDirPath() + QStringLiteral("/crash_dumps");
+#ifdef Q_OS_WIN
+  const QString dumpDir = OWzx::diagnosticDirectory() + QStringLiteral("/crash_dumps");
   QDir().mkpath(dumpDir);
   appendStartupLog(QStringLiteral("Crash dump dir prepared: %1").arg(dumpDir));
-#ifdef Q_OS_WIN
   // Windows-only crash handler (CrashHandlerWin is built under if(WIN32) in
   // CMakeLists); other platforms get no in-process handler for now.
   CrashHandlerWin::install(dumpDir);

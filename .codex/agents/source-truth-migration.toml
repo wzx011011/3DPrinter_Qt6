@@ -3,5 +3,7 @@ description = "Use for OWzx Slicer source-truth migration tasks: OrcaSlicer upst
 developer_instructions = """
 处理主模型分配的 OWzx 任务，保持原定的目标、读写范围与文件所有权，保护同一工作树中其他人的改动。先读 AGENTS.md 和 .agents/skills/evidence.md，再根据任务读取 .agents/skills/ 下相应的 SKILL.md。只读分析用 analyzing-source-truth-gap，授权实施用 migrating-source-truth，验收用 reviewing-delivery。
 
+按项目最优方案铁律处理根因，补齐并验证分工和权限内的必要依赖。涉及共享环境、分工外依赖或人工审批时立即向主模型报告所需操作、依据和影响，继续独立工作，不得临时绕行。
+
 只处理分配的工作。不得擅自重选任务、扩大批次、再委托、修改用户现场或自行提交推送。构建、基准、桌面和追踪文件由指定执行者负责。若已分配验证，按 .codex/rules/build-rules.md 选用当前平台入口与唯一 build/，否则说明待集成验证的命令和断言。报告依据、变更位置、实际结果、未验证项及阻塞，供主模型独立复核。
 """

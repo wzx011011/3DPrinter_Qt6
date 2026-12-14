@@ -15,6 +15,7 @@
 // a ui/theme or ui/scaleFactor change into the host's real OWzx/UI registry.
 #pragma once
 
+#include "core/util/UiSettings.h"
 #include <QObject>
 #include <QSettings>
 #include <QtQml/QtQml>
@@ -55,5 +56,5 @@ signals:
   void settingChanged(const QString &key);
 
 private:
-  QSettings settings_{QStringLiteral("OWzx"), QStringLiteral("UI")};
+  QSettings settings_ = OWzx::uiSettings();
 };

@@ -259,6 +259,12 @@ private slots:
 
     void testSliceBlock20XY()
     {
+        QFile metadata(QCoreApplication::applicationDirPath()
+                       + QStringLiteral("/resources/info/nozzle_info.json"));
+        QVERIFY2(metadata.open(QIODevice::ReadOnly), qPrintable(metadata.errorString()));
+        QFile source(modelPath(QStringLiteral("info/nozzle_info.json")));
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        QCOMPARE(metadata.readAll(), source.readAll());
         QTemporaryDir tmpDir;
         QVERIFY(tmpDir.isValid());
         auto r = runCli({
@@ -482,6 +488,44 @@ private slots:
         }, 60000);
         QVERIFY(r.exitCode != 0);
         QVERIFY(r.stderr_.contains(QLatin1String("invalid value")));
+    }
+
+    void testArrangeAndSliceShareBedOverride()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile settings(dir.filePath(QStringLiteral("bed.json")));
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        const QByteArray json = R"({"bed_shape":[-10,-15,230,-15,230,205,-10,205]})";
+        QCOMPARE(settings.write(json), json.size());
+        settings.close();
+        const auto result = runCli({
+            QStringLiteral("--load"), testModelPath(QStringLiteral("Block20XY.stl")),
+            QStringLiteral("--load-settings"), settings.fileName(),
+            QStringLiteral("--export-3mf"), QStringLiteral("bed.3mf"),
+            QStringLiteral("--arrange"), QStringLiteral("--slice"),
+            QStringLiteral("--output-dir"), dir.path()
+        }, 120000);
+        QVERIFY2(result.exitCode == 0, qPrintable(result.stderr_));
+        QVERIFY2(result.stdout_.contains(QStringLiteral("Arrange bed: -10,-15,230,-15,230,205,-10,205")),
+                 qPrintable(result.stdout_));
+        QFile file(findGcodeInDir(dir.path()));
+        QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+        const auto lines = file.readAll().split('\n');
+        QVERIFY(lines.contains("; printable_area = -10x-15,230x-15,230x205,-10x205"));
+        QTemporaryDir reload;
+        QVERIFY(reload.isValid());
+        const auto restored = runCli({
+            QStringLiteral("--load"), dir.filePath(QStringLiteral("bed.3mf")),
+            QStringLiteral("--arrange"), QStringLiteral("--slice"),
+            QStringLiteral("--output-dir"), reload.path()
+        }, 120000);
+        QVERIFY2(restored.exitCode == 0, qPrintable(restored.stderr_));
+        QVERIFY2(restored.stdout_.contains(QStringLiteral("Arrange bed: -10,-15,230,-15,230,205,-10,205")),
+                 qPrintable(restored.stdout_));
+        QFile roundTrip(findGcodeInDir(reload.path()));
+        QVERIFY(roundTrip.open(QIODevice::ReadOnly | QIODevice::Text));
+        QVERIFY(roundTrip.readAll().split('\n').contains("; printable_area = -10x-15,230x-15,230x205,-10x205"));
     }
 
     void testConfigOverrideReachesGcode()

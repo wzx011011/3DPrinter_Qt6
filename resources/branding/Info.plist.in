@@ -18,8 +18,73 @@
     <string>${MACOSX_BUNDLE_BUNDLE_VERSION}</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>12.0</string>
+    <key>CFBundleAllowMixedLocalizations</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>3MF file</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>3mf</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>STL file</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>stl</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>OBJ file</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>obj</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>STEP file</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>step</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>STP file</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>stp</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>GCODE file</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>gcode</string></array>
+        </dict>
+    </array>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>

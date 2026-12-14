@@ -15,8 +15,10 @@
 #include <QDir>
 #include <QDateTime>
 #include <QTemporaryDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QColor>
+#include <QSet>
 #include <QSignalSpy>
 #include <cstring>
 
@@ -26,6 +28,7 @@
 #include "core/services/SliceService.h"
 
 #ifdef HAS_LIBSLIC3R
+#include "core/viewmodels/PreviewViewModel.h"
 #include <libslic3r/Point.hpp>
 #include <libslic3r/TriangleMesh.hpp>  // its_make_cube (Phase 113 raycaster test)
 #include <libslic3r/ModelArrange.hpp>  // get_arrange_polys (temp-model contract)
@@ -152,6 +155,7 @@ class PartPlateTests final : public QObject {
   // intersects, PartPlate.cpp:2694-2725): inside / outside / boundary /
   // below-bed protrusion / BedEpsilon tolerance / custom shape.
 #ifdef HAS_LIBSLIC3R
+  void projectResetKeepsPrinterVolumeOnly();
   void platePrintVolumeContainsTests();
   void plateFindInstancePointLookup();
   void plateListBoxAndPointLookups();
@@ -170,9 +174,17 @@ class PartPlateTests final : public QObject {
 #ifdef HAS_LIBSLIC3R
   void sliceServiceRejectsNotReadyPlate();
   void parallelMultiPlateSlicing();
+  void sliceInvalidationRejectsInFlightResult_data();
+  void sliceInvalidationRejectsInFlightResult();
+  void sliceAllPreservesActiveCachedResult();
+  void resetDrainsInFlightSliceAndReuse();
+  void onlyCurrentSliceDeliversValidationWarning();
 #else
   void sliceServiceRejectsNotReadyPlate() { QSKIP("Requires HAS_LIBSLIC3R"); }
   void parallelMultiPlateSlicing() { QSKIP("Requires HAS_LIBSLIC3R"); }
+  void sliceInvalidationRejectsInFlightResult() { QSKIP("Requires HAS_LIBSLIC3R"); }
+  void resetDrainsInFlightSliceAndReuse() { QSKIP("Requires HAS_LIBSLIC3R"); }
+  void sliceAllPreservesActiveCachedResult() { QSKIP("Requires HAS_LIBSLIC3R"); }
 #endif
 
   // ── THUMB-01/02 tests (v3.2 Phase 30) ───────────────────────────────────
@@ -1485,6 +1497,28 @@ void PartPlateTests::allPlatesAggregateReadinessTruthTables() {
 // ── PLATE-PRINT-LIFECYCLE batch 1: print-volume geometry + findInstance ─────
 
 #ifdef HAS_LIBSLIC3R
+void PartPlateTests::projectResetKeepsPrinterVolumeOnly()
+{
+  OWzx::PartPlateList plates;
+  const std::vector<Slic3r::Vec2d> polygon{{-15.5, -8}, {195, -8}, {195, 182}, {-15.5, 182}};
+  plates.setPrintVolumeSnapshot(polygon, 275, {polygon}, {235});
+  plates.setPlateSize(211, 190, 275);
+  plates.createPlate();
+  plates.plate(0)->setName("Old project");
+  plates.plate(0)->setLocked(true);
+  plates.plate(0)->setSliceResultValid(true);
+  plates.resetForProject();
+  QCOMPARE(plates.plateCount(), 1);
+  QVERIFY(!plates.plate(0)->isLocked());
+  QVERIFY(plates.plate(0)->name().empty());
+  QVERIFY(!plates.plate(0)->sliceResultValid());
+  QVERIFY(plates.printableAreaPoints() == polygon);
+  QCOMPARE(plates.printableHeight(), 275.);
+  QCOMPARE(plates.extruderAreas().size(), size_t(1));
+  QVERIFY(plates.extruderAreas().front() == polygon);
+  QCOMPARE(plates.extruderHeights().front(), 235.);
+}
+
 void PartPlateTests::platePrintVolumeContainsTests() {
   // Default shape: the width x depth rectangle centered on the plate origin
   // (upstream set_shape translates the centered bed shape by the plate grid
@@ -1811,6 +1845,358 @@ void PartPlateTests::parallelMultiPlateSlicing() {
     QVERIFY2(cached.package && !cached.package->segments.empty(),
              qPrintable(QStringLiteral("Missing PreviewRenderPackage for plate %1").arg(p)));
   }
+}
+
+namespace {
+class SliceRegressionFiles {
+ public:
+  SliceRegressionFiles() {
+    QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
+    QCoreApplication::setApplicationName(QStringLiteral("PartPlateSliceRegression"));
+  }
+
+  ~SliceRegressionFiles() {
+    for (const QString &path : sliceOutputs_)
+      QFile::remove(path);
+    QCoreApplication::setApplicationName(previousApp_);
+    QCoreApplication::setOrganizationName(previousOrg_);
+  }
+
+  QString filePath(const QString &name) const { return directory_.filePath(name); }
+
+  void prepare(ProjectService &project, SliceService &slice) {
+    QObject::connect(&slice, &SliceService::plateSliceCompleted, &slice,
+                     [this](int, const QString &path) { sliceOutputs_.insert(path); });
+    QVERIFY(directory_.isValid());
+    const QString source = filePath(QFileInfo(directory_.path()).fileName() + QStringLiteral(".stl"));
+    Slic3r::TriangleMesh block(Slic3r::its_make_cube(12., 12., 4.));
+    QVERIFY(Slic3r::store_stl(source.toUtf8().constData(), &block, true));
+
+    QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+    QVERIFY2(project.loadFile(source), qPrintable(project.lastError()));
+    QTRY_COMPARE_WITH_TIMEOUT(loadSpy.count(), 1, 20000);
+    QVERIFY2(loadSpy.first().at(0).toBool(), qPrintable(project.lastError()));
+    QVERIFY(project.clonePlate(0));
+    QVERIFY(project.setCurrentPlateIndex(0));
+    QVERIFY(project.isPlateReadyForSlice(0));
+    QVERIFY(project.isPlateReadyForSlice(1));
+    slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+    slice.setMergedPresetConfig({{QStringLiteral("filament_density"), QVariantList{1.24}}});
+  }
+
+ private:
+  const QString previousApp_ = QCoreApplication::applicationName();
+  const QString previousOrg_ = QCoreApplication::organizationName();
+  QTemporaryDir directory_;
+  QSet<QString> sliceOutputs_;
+};
+
+void verifyActiveGCodeExport(SliceService &slice, const QString &target) {
+  QFile source(slice.outputPath());
+  QVERIFY2(source.open(QIODevice::ReadOnly), qPrintable(source.errorString()));
+  const QByteArray expectedGCode = source.readAll();
+  QVERIFY(!expectedGCode.isEmpty());
+  source.close();
+
+  QSignalSpy finished(&slice, &SliceService::exportFinished);
+  QSignalSpy failed(&slice, &SliceService::exportFailed);
+  QVERIFY2(slice.exportGCodeToPath(target), qPrintable(slice.statusLabel()));
+  QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty() || !failed.isEmpty(), 20000);
+  QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+  QCOMPARE(finished.count(), 1);
+  QFile exported(target);
+  QVERIFY2(exported.open(QIODevice::ReadOnly), qPrintable(exported.errorString()));
+  QCOMPARE(exported.readAll(), expectedGCode);
+}
+}  // namespace
+
+void PartPlateTests::sliceInvalidationRejectsInFlightResult_data() {
+  QTest::addColumn<bool>("parallel");
+  QTest::addColumn<bool>("preservePrints");
+  QTest::newRow("single-remove") << false << false;
+  QTest::newRow("single-preserve-prints") << false << true;
+  QTest::newRow("parallel-remove") << true << false;
+  QTest::newRow("parallel-preserve-prints") << true << true;
+}
+
+void PartPlateTests::sliceInvalidationRejectsInFlightResult() {
+  QFETCH(bool, parallel);
+  QFETCH(bool, preservePrints);
+  SliceRegressionFiles files;
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  files.prepare(project, slice);
+  if (QTest::currentTestFailed())
+    return;
+
+  // Swap the positions before slicing so the changed plate's print identity
+  // differs from the position used by the editor's invalidation call.
+  const int changedPrintIndex = project.platePrintIndex(0);
+  const int otherPrintIndex = project.platePrintIndex(1);
+  QVERIFY(changedPrintIndex >= 0 && otherPrintIndex >= 0 && changedPrintIndex != otherPrintIndex);
+  QVERIFY(project.movePlate(0, 1));
+  QCOMPARE(project.plateIndexForPrintIndex(changedPrintIndex), 1);
+  QCOMPARE(project.plateIndexForPrintIndex(otherPrintIndex), 0);
+  QVERIFY(project.setCurrentPlateIndex(0));
+  QVERIFY2(project.setPlatePrintSequence(1, 1), "Set the secondary plate to ByLayer");
+
+  QSignalSpy batchDone(&slice, &SliceService::sliceAllCompleted);
+  QSignalSpy plateDone(&slice, &SliceService::plateSliceCompleted);
+  QSignalSpy plateFailed(&slice, &SliceService::plateSliceFailed);
+  QSignalSpy finished(&slice, &SliceService::sliceFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+
+  QString previousOtherPath;
+  if (parallel) {
+    slice.startSliceAllPlates({0, 1});
+  } else {
+    slice.startSlicePlate(0);
+    QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty() || !failed.isEmpty(), 60000);
+    QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+    QVERIFY(slice.hasPlateResult(0));
+    previousOtherPath = slice.plateOutputPath(0);
+    QVERIFY(preview.previewReady());
+    plateDone.clear();
+    finished.clear();
+    slice.startSlicePlate(1);
+  }
+
+  // The request has started. Stay in this GUI-thread call stack to mutate
+  // the captured input before either worker can publish a completion.
+  QVERIFY2(slice.slicing(), qPrintable(slice.statusLabel()));
+  QVERIFY(plateDone.isEmpty());
+  QVERIFY(project.setPlatePrintSequence(1, 2));
+  if (preservePrints)
+    slice.invalidateResultsPreservePrints(1);
+  else
+    slice.removePlateResult(1);
+
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 60000);
+  QVERIFY(!slice.hasPlateResult(1));
+  QVERIFY(!project.plateListConst()->plate(1)->sliceResultValid());
+  QVERIFY(slice.plateOutputPath(1).isEmpty());
+  QVERIFY(!project.isAllSliceResultReadyForExport());
+  QVERIFY(plateFailed.isEmpty());
+  if (parallel) {
+    QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+    QCOMPARE(batchDone.count(), 1);
+    QCOMPARE(batchDone.first().at(0).toInt(), 1);
+    QCOMPARE(batchDone.first().at(1).toInt(), 1);
+    QCOMPARE(plateDone.count(), 1);
+    QCOMPARE(plateDone.first().at(0).toInt(), 0);
+    QCOMPARE(plateDone.first().at(1).toString(), slice.plateOutputPath(0));
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(slice.resultPlateIndex(), 0);
+    QVERIFY(preview.previewReady());
+  } else {
+    QCOMPARE(failed.count(), 1);
+    QCOMPARE(slice.sliceState(), SliceService::State::Cancelled);
+    QVERIFY(plateDone.isEmpty());
+    QVERIFY(finished.isEmpty());
+    QVERIFY(slice.outputPath().isEmpty());
+    QVERIFY(!preview.previewReady());
+    QCOMPARE(slice.plateOutputPath(0), previousOtherPath);
+  }
+  QVERIFY(slice.hasPlateResult(0));
+  QVERIFY(project.plateListConst()->plate(0)->sliceResultValid());
+  const QString otherPath = slice.plateOutputPath(0);
+  QVERIFY(slice.hasCachedPreviewPackage(otherPath));
+
+  QVERIFY(project.setCurrentPlateIndex(1));
+  QVERIFY(!slice.activatePlateResult(1));
+  QVERIFY(!preview.previewReady());
+  const QString staleExport = files.filePath(QStringLiteral("stale.gcode"));
+  QVERIFY(!slice.exportPlateGCodeToPath(1, staleExport));
+  QVERIFY(!QFileInfo::exists(staleExport));
+
+  plateDone.clear();
+  finished.clear();
+  failed.clear();
+  slice.startSlicePlate(1);
+  QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty() || !failed.isEmpty(), 60000);
+  QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+  QCOMPARE(plateDone.count(), 1);
+  QCOMPARE(plateDone.first().at(0).toInt(), 1);
+  QCOMPARE(finished.count(), 1);
+  QCOMPARE(project.plateIndexForPrintIndex(changedPrintIndex), 1);
+  QCOMPARE(slice.resultPlateIndex(), 1);
+  QCOMPARE(slice.outputPath(), slice.plateOutputPath(1));
+  QCOMPARE(slice.plateOutputPath(0), otherPath);
+  QVERIFY(project.plateListConst()->plate(1)->sliceResultValid());
+  QVERIFY(project.isAllSliceResultReadyForExport());
+  QVERIFY(preview.previewReady());
+  QTRY_COMPARE_WITH_TIMEOUT(preview.fullConfigValue(QStringLiteral("print_sequence")),
+                            QStringLiteral("by object"), 20000);
+  verifyActiveGCodeExport(slice, files.filePath(QStringLiteral("recovered.gcode")));
+}
+
+void PartPlateTests::onlyCurrentSliceDeliversValidationWarning() {
+  SliceRegressionFiles files;
+  ProjectService project;
+  SliceService slice(&project);
+  files.prepare(project, slice);
+  if (QTest::currentTestFailed())
+    return;
+
+  // Print::validate emits a non-fatal motion warning at jerk == 1.
+  slice.setMergedPresetConfig({
+      {QStringLiteral("default_jerk"), QVariantList{1.0}},
+      {QStringLiteral("machine_max_junction_deviation"), QVariantList{0.0}},
+  });
+  QSignalSpy warnings(&slice, &SliceService::validateWarning);
+  QSignalSpy finished(&slice, &SliceService::sliceFinished);
+  slice.startSlicePlate(0);
+  auto first = slice.lastSliceOutcome();
+  QTRY_VERIFY_WITH_TIMEOUT(first.isStarted(), 10000);
+  first.waitForFinished();
+  QVERIFY2(first.result().ok(), qPrintable(first.result().errorText));
+  // Even a worker that already produced G-code may not publish stale warnings.
+  slice.removePlateResult(0);
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 60000);
+  QVERIFY(warnings.isEmpty());
+  QVERIFY(finished.isEmpty());
+  QVERIFY(!slice.hasPlateResult(0));
+  QFile::remove(first.result().outputPath);
+
+  slice.startSlicePlate(0);
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 60000);
+  QCOMPARE(finished.count(), 1);
+  QCOMPARE(warnings.count(), 1);
+  QVERIFY(warnings.first().first().toString().contains(QStringLiteral("jerk"), Qt::CaseInsensitive));
+  QVERIFY(slice.hasPlateResult(0));
+}
+
+void PartPlateTests::resetDrainsInFlightSliceAndReuse() {
+  SliceRegressionFiles files;
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  files.prepare(project, slice);
+  if (QTest::currentTestFailed())
+    return;
+
+  QSignalSpy finished(&slice, &SliceService::sliceFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  QSignalSpy batchDone(&slice, &SliceService::sliceAllCompleted);
+  QSignalSpy plateDone(&slice, &SliceService::plateSliceCompleted);
+  slice.startSlicePlate(0);
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 60000);
+  QCOMPARE(finished.count(), 1);
+  const QString path = slice.outputPath();
+  QVERIFY(QFileInfo::exists(path));
+  const auto info = slice.plateSliceInfo(0);
+  QVERIFY(info);
+  const auto weight = slice.plateExtruderWeightLabel(0, 0);
+  QVERIFY(!weight.isEmpty());
+  QVERIFY(slice.loadGCodeFromPrevious(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 60000);
+  QCOMPARE(finished.count(), 2);
+  QCOMPARE(slice.plateExtruderWeightLabel(0, 0), weight);
+  QCOMPARE(slice.plateResultSource(0), int(SliceService::ResultSource::PreviousGCode));
+  QVERIFY(preview.previewReady());
+  finished.clear();
+  plateDone.clear();
+
+  for (int run = 0; run < 3; ++run) {
+    if (run == 0)
+      QVERIFY(slice.loadGCodeFromPrevious(path));
+    else if (run == 1)
+      slice.startSlicePlate(0);
+    else
+      slice.startSliceAllPlates({0, 1});
+    QVERIFY(slice.slicing());
+    slice.clearResults();
+    QCOMPARE(slice.sliceState(), SliceService::State::Idle);
+    QVERIFY(slice.slicing());
+    slice.startSlicePlate(1);
+    QTRY_VERIFY_WITH_TIMEOUT(!slice.slicing(), 60000);
+    QCOMPARE(slice.sliceState(), SliceService::State::Idle);
+    QVERIFY(finished.isEmpty() && failed.isEmpty() && batchDone.isEmpty() && plateDone.isEmpty());
+    QVERIFY(!slice.hasPlateResult(0) && !slice.hasPlateResult(1));
+    QVERIFY(slice.outputPath().isEmpty());
+    QVERIFY(!slice.hasCachedPreviewPackage(path));
+    QVERIFY(!preview.previewReady());
+  }
+  QVERIFY(QFileInfo::exists(path));
+}
+
+void PartPlateTests::sliceAllPreservesActiveCachedResult() {
+  SliceRegressionFiles files;
+  ProjectService project;
+  SliceService slice(&project);
+  PreviewViewModel preview(&project, &slice);
+  files.prepare(project, slice);
+  if (QTest::currentTestFailed())
+    return;
+
+  QSignalSpy batchDone(&slice, &SliceService::sliceAllCompleted);
+  QSignalSpy plateDone(&slice, &SliceService::plateSliceCompleted);
+  QSignalSpy finished(&slice, &SliceService::sliceFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  slice.startSliceAllPlates({0, 1});
+  QTRY_VERIFY_WITH_TIMEOUT(!batchDone.isEmpty() || !failed.isEmpty(), 60000);
+  QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+  QCOMPARE(batchDone.first().at(0).toInt(), 2);
+  QCOMPARE(batchDone.first().at(1).toInt(), 0);
+  QVERIFY(project.isAllSliceResultReadyForExport());
+  QCOMPARE(slice.resultPlateIndex(), 0);
+  const QString currentPath = slice.outputPath();
+  const QString otherPath = slice.plateOutputPath(1);
+  const QString estimatedTime = slice.estimatedTimeLabel();
+  const QString weight = slice.resultWeightLabel();
+  const int layers = slice.resultLayerCount();
+  const int moves = preview.moveCount();
+  QVERIFY(!currentPath.isEmpty() && !otherPath.isEmpty());
+  QVERIFY(QFileInfo(currentPath).isFile() && QFileInfo(otherPath).isFile());
+  QVERIFY(QFileInfo(currentPath).absoluteDir() != QDir(QCoreApplication::applicationDirPath()));
+  QCOMPARE(QFileInfo(currentPath).absolutePath(), QFileInfo(otherPath).absolutePath());
+  QVERIFY(!estimatedTime.isEmpty());
+  QVERIFY(!weight.isEmpty());
+  QVERIFY(layers > 0);
+  QVERIFY(preview.previewReady() && moves > 0);
+
+  batchDone.clear();
+  plateDone.clear();
+  finished.clear();
+  slice.startSliceAllPlates({0, 1});
+  QTRY_VERIFY_WITH_TIMEOUT(!batchDone.isEmpty() || !failed.isEmpty(), 60000);
+  QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+  QCOMPARE(batchDone.count(), 1);
+  QCOMPARE(batchDone.first().at(0).toInt(), 2);
+  QCOMPARE(batchDone.first().at(1).toInt(), 0);
+  QVERIFY(plateDone.isEmpty());
+  QVERIFY(finished.isEmpty());
+  QVERIFY(!slice.slicing());
+  QCOMPARE(slice.resultPlateIndex(), 0);
+  QCOMPARE(slice.outputPath(), currentPath);
+  QCOMPARE(slice.estimatedTimeLabel(), estimatedTime);
+  QCOMPARE(slice.resultWeightLabel(), weight);
+  QCOMPARE(slice.resultLayerCount(), layers);
+  QCOMPARE(slice.plateOutputPath(1), otherPath);
+  QVERIFY(preview.previewReady());
+  QCOMPARE(preview.moveCount(), moves);
+  verifyActiveGCodeExport(slice, files.filePath(QStringLiteral("cached.gcode")));
+  if (QTest::currentTestFailed())
+    return;
+
+  QVERIFY(project.setPlatePrintSequence(1, 2));
+  slice.removePlateResult(1);
+  batchDone.clear();
+  slice.startSliceAllPlates({0, 1});
+  QTRY_VERIFY_WITH_TIMEOUT(!batchDone.isEmpty() || !failed.isEmpty(), 60000);
+  QVERIFY2(failed.isEmpty(), qPrintable(slice.statusLabel()));
+  QCOMPARE(batchDone.count(), 1);
+  QCOMPARE(batchDone.first().at(0).toInt(), 1);
+  QCOMPARE(batchDone.first().at(1).toInt(), 0);
+  QCOMPARE(plateDone.count(), 1);
+  QCOMPARE(plateDone.first().at(0).toInt(), 1);
+  QVERIFY(project.isAllSliceResultReadyForExport());
+  QCOMPARE(slice.resultPlateIndex(), 0);
+  QCOMPARE(slice.outputPath(), currentPath);
+  QCOMPARE(slice.estimatedTimeLabel(), estimatedTime);
+  QVERIFY(preview.previewReady());
+  QCOMPARE(preview.moveCount(), moves);
 }
 #endif
 

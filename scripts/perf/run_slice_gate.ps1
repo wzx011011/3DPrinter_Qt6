@@ -32,19 +32,28 @@ param([switch]$UpdateBaseline)
 
 $ErrorActionPreference = 'Stop'
 
+# PowerShell otherwise uses exit 1 for unhandled exceptions, which callers
+# must be able to distinguish from an actual G-code mismatch.
+trap {
+    $failure = "Infrastructure error at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
+    if ($script:gateReport) {
+        try { Fail-Infra $failure }
+        catch { [Console]::Error.WriteLine("Could not write slice report: $_") }
+    }
+    [Console]::Error.WriteLine($failure)
+    exit 3
+}
+
 $repoRoot  = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $buildDir  = Join-Path $repoRoot 'build'
 $cliExe    = Join-Path $buildDir 'owzx-cli.exe'
 $perfExe   = Join-Path $buildDir 'PerfBench.exe'
 $modelsDir = Join-Path $buildDir 'perf_models'
-$outDir    = Join-Path $buildDir 'perf_out\slice_gate'
+$runId     = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ') + '-' + [guid]::NewGuid().ToString('N')
+$outDir    = Join-Path $buildDir ('perf_out\slice_gate\' + $runId)
 $baselinePath = Join-Path $repoRoot 'tests\data\slice_gate_baseline.json'
 $reportPath   = Join-Path $buildDir 'perf_out\slice_gate_report.json'
 $comparePy    = Join-Path $repoRoot 'tools\gcode_compare.py'
-
-$repeats = 3
-if ($env:OWZX_SLICE_GATE_REPEATS) { $repeats = [int]$env:OWZX_SLICE_GATE_REPEATS }
-if ($repeats -lt 1) { $repeats = 1 }
 
 # Pin layer_height to a value compatible with the preset-merge defaults
 # (line_width 0.2 must stay STRICTLY greater than layer_height -- Print.cpp
@@ -56,24 +65,20 @@ if ($repeats -lt 1) { $repeats = 1 }
 $script:pinArgs = @('--layer_height', '0.15')
 $script:pins = [ordered]@{ layer_height = 0.15 }
 
-# Bootstrap model manifest (used when establishing the baseline; afterwards the
-# baseline itself is the manifest).
-$script:defaultModels = @(
-    @{ key = 'sphere_400k'; stl = 'build/perf_models/bench_sphere_400k.stl' },
-    @{ key = 'block_20xy';  stl = 'tests/test_models/Block20XY.stl' }
-)
-
+# The gate specifies the workload. The baseline supplies expected results
+# only, so a partial baseline cannot silently reduce the workload.
 # P4 step-profile manifest (§6d): 4 representative models, each sliced once
 # per profile round through PerfBench's in-process SliceService path. `tier`
 # is the PERF_BENCH_TIERS selector; the timing layer above stays pinned to
 # the 400k tier only. The tower tier enables enable_support inside PerfBench
 # (support generation IS its workload).
 $script:profileModels = @(
-    @{ key = 'sphere_400k';    tier = '400k';  stl = 'build/perf_models/bench_sphere_400k.stl' },
+    @{ key = 'sphere_400k';    tier = '400k';  stl = 'build/perf_models/bench_sphere_400k.stl'; correctness = $true },
     @{ key = 'overhang_tower'; tier = 'tower'; stl = 'build/perf_models/bench_overhang_tower.stl' },
     @{ key = 'grid_20x100k';   tier = 'grid';  stl = 'build/perf_models/bench_grid_20x100k.stl' },
-    @{ key = 'block_20xy';     tier = 'block'; stl = 'tests/test_models/Block20XY.stl' }
+    @{ key = 'block_20xy';     tier = 'block'; stl = 'tests/test_models/Block20XY.stl'; correctness = $true }
 )
+$modelList = @($script:profileModels | Where-Object { $_.correctness })
 
 # P4 step-profile thresholds: a step is a regression only when it regresses
 # by more than max_regression_pct AND the baseline step is at least
@@ -84,9 +89,40 @@ function Write-Gate([string]$Message, [string]$Color = 'Gray') {
     Write-Host ("[slice-gate] " + $Message) -ForegroundColor $Color
 }
 
+function Complete-Gate([int]$ExitCode, [string]$Phase, [string]$Message) {
+    if ($ExitCode -eq 3) { $script:gateReport.failed_phases += $Phase }
+    $script:gateReport['exit_code'] = $ExitCode
+    $script:gateReport['phase'] = $Phase
+    $script:gateReport['message'] = $Message
+    $json = $script:gateReport | ConvertTo-Json -Depth 12
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $outDir 'report.json'), $json, $utf8)
+    [System.IO.File]::WriteAllText($reportPath, $json, $utf8)
+    Write-Gate ("report: " + $reportPath)
+    if ($ExitCode -eq 0) { Write-Gate $Message 'Green' }
+    else { Write-Gate $Message 'Red' }
+    exit $ExitCode
+}
+
 function Fail-Infra([string]$Message) {
-    Write-Gate $Message 'Red'
-    exit 3
+    Complete-Gate 3 'infrastructure' $Message
+}
+
+function Read-BenchReport([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Fail-Infra "PerfBench did not create a report: $Path" }
+    try { return Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop }
+    catch { Fail-Infra "Invalid PerfBench report ${Path}: $_" }
+}
+
+function Read-TimingValue($Value, [string]$Label, [switch]$AllowZero) {
+    if ($null -eq $Value -or $Value -isnot [ValueType] -or $Value -is [bool]) {
+        Fail-Infra "Missing or invalid timing value: $Label"
+    }
+    $ms = [double]$Value
+    if ([double]::IsNaN($ms) -or [double]::IsInfinity($ms) -or $ms -lt 0 -or (-not $AllowZero -and $ms -eq 0)) {
+        Fail-Infra "Invalid timing value for ${Label}: $ms"
+    }
+    return $ms
 }
 
 function Get-HeadCommit {
@@ -94,8 +130,63 @@ function Get-HeadCommit {
     catch { return 'unknown' }
 }
 
+function Assert-GcodeSummary($Summary, [string]$Label) {
+    if ($Summary.normalized_sha256 -notmatch '^[0-9a-f]{64}$' -or !$Summary.commands.PSObject.Properties.Name -or
+        !$Summary.normalized_line_count -or $null -eq $Summary.total_e -or $null -eq $Summary.layer_changes) {
+        throw "Missing or invalid G-code summary for $Label"
+    }
+}
+
+function Assert-SliceBaseline($Baseline, $Profiles, $Models) {
+    if (@($Baseline.models.PSObject.Properties).Count -ne $Models.Count -or
+        @($Baseline.step_profiles.PSObject.Properties).Count -ne $Profiles.Count) {
+        throw 'Baseline must cover every correctness model and step profile exactly once'
+    }
+    foreach ($model in $Models) {
+        $key = $model.key
+        $gold = $Baseline.models.$key
+        if ($Baseline.models.PSObject.Properties.Name -cnotcontains $key -or $gold.stl -cne $model.stl) {
+            throw "Missing or invalid correctness baseline for $key"
+        }
+        Assert-GcodeSummary $gold "baseline $key"
+    }
+    foreach ($model in $Profiles) {
+        $key = $model.key
+        $profile = $Baseline.step_profiles.$key
+        if ($Baseline.step_profiles.PSObject.Properties.Name -cnotcontains $key -or
+            $profile.stl -cne $model.stl -or !$profile.steps_ms.PSObject.Properties.Name) {
+            throw "Missing or invalid step baseline for $key"
+        }
+        foreach ($step in $profile.steps_ms.PSObject.Properties) {
+            $null = Read-TimingValue $step.Value "baseline $key.$($step.Name)" -AllowZero
+        }
+    }
+}
+
 # ── Preflight ─────────────────────────────────────────────────────────────
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+$script:gateReport = [ordered]@{
+    timestamp_utc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    commit = Get-HeadCommit
+    artifact_directory = $outDir
+    mode = 'preflight'
+    failed_phases = @()
+}
+$repeats = 3
+if ($env:OWZX_SLICE_GATE_REPEATS) { $repeats = [int]$env:OWZX_SLICE_GATE_REPEATS }
+if ($repeats -lt 1) { Fail-Infra 'OWZX_SLICE_GATE_REPEATS must be positive' }
+$script:gateReport['repeats'] = $repeats
+
+$baseline = $null
+$baselineExists = Test-Path -LiteralPath $baselinePath -PathType Leaf
+$establishing = $UpdateBaseline -or (-not $baselineExists)
+if ($establishing -and $env:GITHUB_ACTIONS -eq 'true') {
+    Fail-Infra 'CI requires the committed slice gate baseline and cannot establish or update it'
+}
+if (-not $establishing) {
+    $baseline = Get-Content -LiteralPath $baselinePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-SliceBaseline $baseline $script:profileModels $modelList
+}
 
 if (-not (Test-Path $cliExe))  { Fail-Infra "owzx-cli.exe not found at $cliExe -- run scripts/auto_verify_with_vcvars.ps1 first" }
 if (-not (Test-Path $perfExe)) { Fail-Infra "PerfBench.exe not found at $perfExe -- run scripts/auto_verify_with_vcvars.ps1 first" }
@@ -105,7 +196,7 @@ $benchTower  = Join-Path $modelsDir 'bench_overhang_tower.stl'
 $benchGrid   = Join-Path $modelsDir 'bench_grid_20x100k.stl'
 if ((-not (Test-Path $benchSphere)) -or (-not (Test-Path $benchTower)) -or (-not (Test-Path $benchGrid))) {
     Write-Gate 'generating benchmark models...'
-    python (Join-Path $repoRoot 'scripts\perf\gen_benchmark_models.py') $modelsDir
+    python (Join-Path $repoRoot 'scripts\perf\gen_benchmark_models.py') $modelsDir --only-missing
     if ($LASTEXITCODE -ne 0) { Fail-Infra 'gen_benchmark_models.py failed' }
 }
 
@@ -116,12 +207,7 @@ $qtBin = (Get-Content (Join-Path $buildDir 'CMakeCache.txt') |
     Split-Path -Parent | Split-Path -Parent | Split-Path -Parent
 $env:PATH = "$(Join-Path $qtBin 'bin');$env:PATH"
 
-$baseline = $null
-$baselineExists = Test-Path $baselinePath
-if ($baselineExists) {
-    $baseline = Get-Content $baselinePath -Raw | ConvertFrom-Json
-}
-$establishing = $UpdateBaseline -or (-not $baselineExists)
+$script:gateReport['mode'] = if ($establishing) { 'establish-baseline' } else { 'enforce' }
 if ($establishing) {
     Write-Gate ("baseline " + $(if ($baselineExists) {'refresh requested (-UpdateBaseline)'} else {'missing -- establishing from this run'}) + " (yellow: re-gold blesses the CURRENT build)") 'Yellow'
 }
@@ -131,7 +217,7 @@ function Invoke-CliSlice([string]$StlRel, [string]$SubDir) {
     $stlAbs = Join-Path $repoRoot ($StlRel -replace '/', '\')
     if (-not (Test-Path $stlAbs)) { Fail-Infra "model not found: $stlAbs" }
     $dest = Join-Path $outDir $SubDir
-    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    New-Item -ItemType Directory -Path $dest | Out-Null
     $args_ = @('--load', $stlAbs) + $script:pinArgs + @('--slice', '--output-dir', $dest)
     Write-Gate ("slicing " + $StlRel)
     $log = Join-Path $dest 'cli_slice.log'
@@ -141,34 +227,30 @@ function Invoke-CliSlice([string]$StlRel, [string]$SubDir) {
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     & $cliExe @args_ *> $log
+    $cliExit = $LASTEXITCODE
     $ErrorActionPreference = $prevEap
-    if ($LASTEXITCODE -ne 0) {
+    if ($cliExit -ne 0) {
         Get-Content $log -Tail 20 | ForEach-Object { Write-Gate ("  cli: " + $_) 'Red' }
-        Fail-Infra "owzx-cli slice failed for $StlRel (exit $LASTEXITCODE, log: $log)"
+        Fail-Infra "owzx-cli slice failed for $StlRel (exit $cliExit, log: $log)"
     }
-    # single-plate export name = <model base name>.gcode (SliceService::defaultExportGCodeFileName)
-    $expected = Join-Path $dest ([System.IO.Path]::GetFileNameWithoutExtension($stlAbs) + '.gcode')
-    if (-not (Test-Path $expected)) { Fail-Infra "expected gcode not produced: $expected" }
-    return $expected
+    # The active profile determines the name through filename_format.
+    $outputs = @(Get-ChildItem -LiteralPath $dest -Filter '*.gcode' -Recurse -File)
+    if ($outputs.Count -ne 1 -or $outputs[0].Length -le 0) {
+        Fail-Infra "Expected one new non-empty G-code file for $StlRel (found $($outputs.Count), output: $dest, log: $log)"
+    }
+    return $outputs[0].FullName
 }
 
 function Get-GcodeSummary([string]$GcodePath, [string]$SummaryPath) {
-    python $comparePy --summarize $GcodePath --report $SummaryPath
+    python $comparePy --summarize $GcodePath --report $SummaryPath | Out-Host
     if ($LASTEXITCODE -ne 0) { Fail-Infra "gcode_compare.py --summarize failed for $GcodePath" }
-    return Get-Content $SummaryPath -Raw | ConvertFrom-Json
+    $summary = Get-Content -LiteralPath $SummaryPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-GcodeSummary $summary $SummaryPath
+    return $summary
 }
 
 $correctnessResults = @()
 $correctnessFailed = $false
-
-$modelList = @()
-if ($establishing) {
-    $modelList = $script:defaultModels
-} else {
-    foreach ($p in $baseline.models.PSObject.Properties) {
-        $modelList += @{ key = $p.Name; stl = $p.Value.stl }
-    }
-}
 
 $newModelsJson = [ordered]@{}
 foreach ($m in $modelList) {
@@ -185,7 +267,10 @@ foreach ($m in $modelList) {
         size_bytes            = $summary.size_bytes
     }
 
-    if ($establishing) { continue }
+    if ($establishing) {
+        $correctnessResults += @{ key = $m.key; verdict = 'BASELINE-CANDIDATE'; gcode = $gcode; size_bytes = $summary.size_bytes }
+        continue
+    }
 
     $gold = $baseline.models.($m.key)
     $verdict = 'PASS'
@@ -215,13 +300,13 @@ foreach ($m in $modelList) {
         if ($gold.size_bytes -gt 0) { $sizeDelta = [math]::Round(($summary.size_bytes - $gold.size_bytes) / $gold.size_bytes * 100, 2) }
         Write-Gate ("correctness PASS [{0}] (gcode {1} bytes, size delta {2}% vs golden)" -f $m.key, $summary.size_bytes, $sizeDelta)
     }
-    $correctnessResults += @{ key = $m.key; verdict = $verdict; diffs = $diffs; size_bytes = $summary.size_bytes }
+    $correctnessResults += @{ key = $m.key; verdict = $verdict; diffs = $diffs; gcode = $gcode; size_bytes = $summary.size_bytes }
 }
+$script:gateReport['correctness'] = $correctnessResults
 
-if ($correctnessFailed) {
-    Write-Gate 'GATE FAILED: slice output regressed vs golden baseline (exit 1)' 'Red'
-    exit 1
-}
+# A regression does not invalidate the other measurements. Record each
+# failure immediately so a later infrastructure error also preserves it.
+if ($correctnessFailed) { $script:gateReport.failed_phases += 'correctness' }
 
 # ── Stage 2: efficiency (PerfBench slice tier, min-of-N, two-round rule) ───
 function Invoke-TimingRound([int]$Round) {
@@ -236,12 +321,14 @@ function Invoke-TimingRound([int]$Round) {
         $env:PERF_BENCH_REPORT = $roundReport
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        & $perfExe *> $null
+        $log = [System.IO.Path]::ChangeExtension($roundReport, '.log')
+        & $perfExe *> $log
+        $perfExit = $LASTEXITCODE
         $ErrorActionPreference = $prevEap
-        if ($LASTEXITCODE -ne 0) { Fail-Infra "PerfBench exited with code $LASTEXITCODE (round $Round run $i)" }
-        $r = Get-Content $roundReport -Raw | ConvertFrom-Json
-        $sm = [double]$r.models.'400k'.slice_ms
-        $pp = [double]$r.models.'400k'.preview_parse_ms
+        if ($perfExit -ne 0) { Fail-Infra "PerfBench exited with code $perfExit (round $Round run $i, log: $log)" }
+        $r = Read-BenchReport $roundReport
+        $sm = Read-TimingValue $r.models.'400k'.slice_ms "$roundReport (400k.slice_ms)"
+        $pp = Read-TimingValue $r.models.'400k'.preview_parse_ms "$roundReport (400k.preview_parse_ms)"
         $gb = 0
         if ($r.models.'400k'.PSObject.Properties.Name -contains 'slice_gcode_bytes') { $gb = [long]$r.models.'400k'.slice_gcode_bytes }
         $runs += @{ n = $i; slice_ms = $sm; preview_parse_ms = $pp; slice_gcode_bytes = $gb }
@@ -253,6 +340,7 @@ function Invoke-TimingRound([int]$Round) {
 }
 
 $round1 = Invoke-TimingRound 1
+$script:gateReport['timing'] = [ordered]@{ runs_round1 = $round1.runs }
 $curSlice = $round1.mins.slice_ms
 $curPreview = $round1.mins.preview_parse_ms
 
@@ -260,18 +348,19 @@ $timingFailed = $false
 $timingRows = @()
 
 if (-not $establishing) {
-    $baseSlice = [double]$baseline.timing.slice_ms_min
-    $basePreview = [double]$baseline.timing.preview_parse_ms_min
+    $baseSlice = Read-TimingValue $baseline.timing.slice_ms_min 'baseline timing.slice_ms_min'
+    $basePreview = Read-TimingValue $baseline.timing.preview_parse_ms_min 'baseline timing.preview_parse_ms_min'
     $slicePct = [math]::Round(($curSlice - $baseSlice) / $baseSlice * 100, 1)
     $previewPct = [math]::Round(($curPreview - $basePreview) / $basePreview * 100, 1)
-    $sliceLimit = [double]$baseline.timing.max_regression_pct.slice_ms
-    $previewLimit = [double]$baseline.timing.max_regression_pct.preview_parse_ms
+    $sliceLimit = Read-TimingValue $baseline.timing.max_regression_pct.slice_ms 'baseline max_regression_pct.slice_ms' -AllowZero
+    $previewLimit = Read-TimingValue $baseline.timing.max_regression_pct.preview_parse_ms 'baseline max_regression_pct.preview_parse_ms' -AllowZero
 
     # Volatile-metric rule (docs/perf-baseline.md): one breaching round gets an
     # automatic re-measure; only a breach in BOTH rounds is a regression.
     if ($slicePct -gt $sliceLimit -or $previewPct -gt $previewLimit) {
         Write-Gate ("round-1 min breached threshold (slice {0}% / preview {1}% vs limits {2}%/{3}%) -- re-measuring once" -f $slicePct, $previewPct, $sliceLimit, $previewLimit) 'Yellow'
         $round2 = Invoke-TimingRound 2
+        $script:gateReport.timing['runs_round2'] = $round2.runs
         if ($round2.mins.slice_ms -lt $curSlice) { $curSlice = $round2.mins.slice_ms }
         if ($round2.mins.preview_parse_ms -lt $curPreview) { $curPreview = $round2.mins.preview_parse_ms }
         $slicePct = [math]::Round(($curSlice - $baseSlice) / $baseSlice * 100, 1)
@@ -305,13 +394,14 @@ if (-not $establishing) {
         }
     }
 
-    if ($timingFailed) {
-        Write-Gate 'GATE FAILED: slice efficiency regressed beyond threshold in both rounds (exit 2)' 'Red'
-        exit 2
-    }
 } else {
     Write-Gate ("timing round: slice_ms min {0}ms, preview_parse_ms min {1}ms (recorded as new baseline)" -f $curSlice, $curPreview)
 }
+
+$script:gateReport.timing['mins'] = @{ slice_ms = [math]::Round($curSlice, 1); preview_parse_ms = [math]::Round($curPreview, 1) }
+$script:gateReport.timing['rows'] = $timingRows
+$script:gateReport.timing['failed'] = $timingFailed
+if ($timingFailed) { $script:gateReport.failed_phases += 'efficiency' }
 
 # ── Stage 3: step profiles (P4, §6d; 4 models x one PerfBench round each) ──
 # Each profile model runs PerfBench once with its tier; the report's
@@ -330,18 +420,24 @@ function Invoke-ProfileRound([int]$Round) {
         Write-Gate ("profiling {0} (tier {1}, round {2})" -f $m.key, $m.tier, $Round)
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        & $perfExe *> $null
+        $log = [System.IO.Path]::ChangeExtension($profReport, '.log')
+        & $perfExe *> $log
+        $perfExit = $LASTEXITCODE
         $ErrorActionPreference = $prevEap
-        if ($LASTEXITCODE -ne 0) { Fail-Infra "PerfBench exited with code $LASTEXITCODE (profile $($m.key) round $Round)" }
-        $r = Get-Content $profReport -Raw | ConvertFrom-Json
+        if ($perfExit -ne 0) { Fail-Infra "PerfBench exited with code $perfExit (profile $($m.key) round $Round, log: $log)" }
+        $r = Read-BenchReport $profReport
         $node = $r.models.($m.tier)
         $propNames = @($node.PSObject.Properties.Name)
-        if (-not $node -or ($propNames -notcontains 'slice_steps_ms')) {
-            Fail-Infra "step profile missing for $($m.key): PerfBench wrote no slice_steps_ms (mock build without libslic3r?)"
+        if (-not $node -or ($propNames -notcontains 'slice_steps_ms') -or
+            -not $node.slice_steps_ms.PSObject.Properties.Name) {
+            Fail-Infra "Missing step profile for $($m.key): $profReport"
+        }
+        foreach ($step in $node.slice_steps_ms.PSObject.Properties) {
+            $null = Read-TimingValue $step.Value "$profReport ($($step.Name))" -AllowZero
         }
         $profiles[$m.key] = [ordered]@{
             stl           = $m.stl
-            slice_ms      = [double]$node.slice_ms
+            slice_ms      = Read-TimingValue $node.slice_ms "$profReport ($($m.key).slice_ms)"
             steps_ms      = $node.slice_steps_ms
             steps_counts  = $node.slice_step_counts
         }
@@ -412,9 +508,6 @@ if ($establishing) {
         Write-Gate ("  {0}: slice {1:F0}ms, {2} step keys (recorded as new baseline)" -f $m.key, $p.slice_ms, @($p.steps_ms.PSObject.Properties.Name).Count)
     }
 } else {
-    if (-not $baseline.step_profiles) {
-        Fail-Infra 'baseline lacks step_profiles (pre-P4 schema) -- run with -UpdateBaseline to re-gold'
-    }
     $profiles1 = Invoke-ProfileRound 1
     $stepProfileRoundsRun = 1
     $allRows1 = @()
@@ -427,10 +520,15 @@ if ($establishing) {
     }
     $stepProfileRows = $allRows1
 
-    # Volatile-metric rule (same as the timing layer): one breaching round
-    # gets an automatic re-measure; only a breach in BOTH rounds fails.
-    if ($fail1.Count -gt 0) {
+    # Missing or new stage names are correctness findings. Only timing
+    # deviations are eligible for a re-measure.
+    $changedKeys = @($allRows1 | Where-Object { $_.verdict -in @('MISSING-KEY', 'NEW-KEY') })
+    if ($changedKeys.Count -gt 0) {
+        $stepProfileFailed = $true
+        foreach ($f in $fail1) { Write-Gate ("STEP PROFILE FAIL: {0}" -f $f) 'Red' }
+    } elseif ($fail1.Count -gt 0) {
         Write-Gate ("round-1 step profile breached ({0} finding(s)) -- re-measuring profiles once" -f $fail1.Count) 'Yellow'
+        $script:gateReport['step_profiles_round1'] = $allRows1
         $profiles2 = Invoke-ProfileRound 2
         $stepProfileRoundsRun = 2
         $allRows2 = @()
@@ -451,14 +549,25 @@ if ($establishing) {
     }
 }
 
-if ($stepProfileFailed) {
-    Write-Gate 'GATE FAILED: slice step profile regressed beyond threshold in both rounds (exit 2)' 'Red'
-    exit 2
+$script:gateReport['step_profiles'] = [ordered]@{
+    thresholds = $script:stepThresholds
+    rounds_run = $stepProfileRoundsRun
+    failed = $stepProfileFailed
+    rows = $stepProfileRows
 }
+if ($stepProfileFailed) { $script:gateReport.failed_phases += 'step_profiles' }
+
+function Complete-RegressionChecks([string[]]$FailedPhases) {
+    if ($FailedPhases.Count -eq 0) { return }
+    # Preserve the exit-code contract and first failing phase for callers.
+    $code = if ($FailedPhases -contains 'correctness') { 1 } else { 2 }
+    Complete-Gate $code $FailedPhases[0] ('GATE FAILED: ' + ($FailedPhases -join ', '))
+}
+Complete-RegressionChecks $script:gateReport.failed_phases
 
 # ── Persist baseline / report ──────────────────────────────────────────────
-$commit = Get-HeadCommit
-$timestamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+$commit = $script:gateReport.commit
+$timestamp = $script:gateReport.timestamp_utc
 
 if ($establishing) {
     $newBaseline = [ordered]@{
@@ -489,28 +598,6 @@ if ($establishing) {
     Write-Gate ("baseline written: {0} (commit {1}) -- commit it to make the golden durable" -f $baselinePath, $commit) 'Yellow'
 }
 
-$report = [ordered]@{
-    timestamp_utc = $timestamp
-    commit = $commit
-    mode = $(if ($establishing) { 'establish-baseline' } else { 'enforce' })
-    repeats = $repeats
-    correctness = $correctnessResults
-    timing = [ordered]@{
-        mins = @{ slice_ms = [math]::Round($curSlice, 1); preview_parse_ms = [math]::Round($curPreview, 1) }
-        runs_round1 = $round1.runs
-        rows = $timingRows
-    }
-    # P4 (§6d): step-profile verdicts, per step: baseline -> current -> delta%.
-    step_profiles = [ordered]@{
-        thresholds = $script:stepThresholds
-        rounds_run = $stepProfileRoundsRun
-        failed = $stepProfileFailed
-        rows = $stepProfileRows
-    }
-}
-($report | ConvertTo-Json -Depth 8) | Set-Content -Path $reportPath -Encoding UTF8
-Write-Gate ("report: " + $reportPath)
-
 # Hygiene: PerfBench slices drop timestamped gcode files into build/ -- clean
 # stale bench leftovers (this gate's own outputs live under perf_out/).
 # P4: the profile tiers add the tower/grid/block base names.
@@ -518,5 +605,4 @@ Get-ChildItem -Path $buildDir -Filter '*.gcode' -File -ErrorAction SilentlyConti
     Where-Object { ($_.Name -like 'bench_*' -or $_.Name -like 'Block20XY_*') -and $_.LastWriteTime -lt (Get-Date).AddMinutes(-15) } |
     Remove-Item -Force -ErrorAction SilentlyContinue
 
-Write-Gate 'PASS: slice correctness + efficiency + step-profile gate green' 'Green'
-exit 0
+Complete-Gate 0 'complete' 'PASS: slice correctness + efficiency + step-profile gate green'

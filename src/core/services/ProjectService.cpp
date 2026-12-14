@@ -285,8 +285,7 @@ bool ProjectService::deleteObject(int index)
     if (modelCount_ <= 0)
     {
       // No objects left: reset to a single empty plate, current unset.
-      m_plateList = std::make_unique<OWzx::PartPlateList>();
-      attachPlateInstanceBounds();
+      m_plateList->resetForProject();
       if (m_bedSizeKnown)
         m_plateList->setPlateSize(m_bedWidthMm, m_bedDepthMm, 0);
       applyCachedBedExcludeAreas();
@@ -1922,13 +1921,13 @@ void ProjectService::clearProject()
   modelCount_ = 0;
   // Reset plate storage to a fresh single-plate list (current unset), matching the
   // previous "no project loaded" state (plateCount=0, currentPlateIndex=-1).
-  m_plateList = std::make_unique<OWzx::PartPlateList>();
-  attachPlateInstanceBounds();
+  m_plateList->resetForProject();
   if (m_bedSizeKnown)
     m_plateList->setPlateSize(m_bedWidthMm, m_bedDepthMm, 0);
   applyCachedBedExcludeAreas();
   m_plateList->setCurrentPlateIndex(-1);
   sourceFilePath_.clear();
+  currentProjectPath_.clear();
   // S5: one clear helper for the seven per-object metadata mirrors.
   clearObjectMetadataMirrors();
   // Phase 236 (DLG-03): a cleared workspace carries no project version.

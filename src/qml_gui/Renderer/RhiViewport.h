@@ -1,4 +1,5 @@
 #pragma once
+#include "core/rendering/CameraNavigation.h"
 
 #include <QByteArray>
 #include <QUrl>
@@ -18,6 +19,7 @@ class QTimer;
 #include <QVector3D>
 #include <QVector4D>
 #include <array>
+#include <optional>
 #include <vector>
 
 #include "CameraController.h"
@@ -120,6 +122,7 @@ class RhiViewport : public QQuickRhiItem
   Q_PROPERTY(QString bedTypeImagesDir READ bedTypeImagesDir WRITE setBedTypeImagesDir)
   Q_PROPERTY(int currentPlateBedType READ currentPlateBedType WRITE setCurrentPlateBedType)
   Q_PROPERTY(int currentPlateIndex READ currentPlateIndex WRITE setCurrentPlateIndex)
+  Q_PROPERTY(int currentPlatePrintIndex READ currentPlatePrintIndex WRITE setCurrentPlatePrintIndex)
   Q_PROPERTY(int plateCount READ plateCount WRITE setPlateCount)
   Q_PROPERTY(QVariantList activePlateObjectIndices READ activePlateObjectIndices WRITE setActivePlateObjectIndices)
   Q_PROPERTY(QVariantList meshBatchSourceObjectIndices READ meshBatchSourceObjectIndices WRITE setMeshBatchSourceObjectIndices)
@@ -359,10 +362,14 @@ class RhiViewport : public QQuickRhiItem
   Q_PROPERTY(QVariantList extrudersColors READ extrudersColors WRITE setExtrudersColors)
   // v5.12 gap-closure: camera preferences (bound from settingsVm in QML).
   // Consumed by wheelEvent (reverseZoom/zoomToMouse) and mousePressEvent
-  // (cameraNavStyle: touchpad swaps left/right drag; freeCamera allows roll).
+  // Touchpad mode uses modifier-only movement. Free camera allows roll.
   Q_PROPERTY(bool reverseZoom READ reverseZoom WRITE setReverseZoom)
   Q_PROPERTY(bool zoomToMouse READ zoomToMouse WRITE setZoomToMouse)
   Q_PROPERTY(bool freeCamera READ freeCamera WRITE setFreeCamera)
+  Q_PROPERTY(double cameraOrbitMultiplier READ cameraOrbitMultiplier WRITE setCameraOrbitMultiplier)
+  Q_PROPERTY(int leftMouseDragAction READ leftMouseDragAction WRITE setLeftMouseDragAction)
+  Q_PROPERTY(int middleMouseDragAction READ middleMouseDragAction WRITE setMiddleMouseDragAction)
+  Q_PROPERTY(int rightMouseDragAction READ rightMouseDragAction WRITE setRightMouseDragAction)
   Q_PROPERTY(int cameraNavStyle READ cameraNavStyle WRITE setCameraNavStyle)
   // v5.16 (NAVIGATOR): upstream show_3d_navigator (app_config, default true,
   // AppConfig.cpp:200). Enables the bottom-left 3D navigator cube
@@ -410,6 +417,7 @@ class RhiViewport : public QQuickRhiItem
   // (MainFrame.cpp:2604-2620, app_config use_perspective_camera). The setter
   // calls update() so the next render rebuilds the projection.
   Q_PROPERTY(bool orthographicCamera READ orthographicCamera WRITE setOrthographicCamera NOTIFY cameraProjectionChanged)
+  Q_PROPERTY(QRectF previewCameraFrame READ previewCameraFrame WRITE setPreviewCameraFrame NOTIFY previewCameraFrameChanged)
   // View-menu selection outline gate. The renderer owns the actual outline
   // pass; this property carries the preference across the QML/RHI boundary.
   Q_PROPERTY(bool showSelectedOutline READ showSelectedOutline WRITE setShowSelectedOutline NOTIFY showSelectedOutlineChanged)
@@ -636,6 +644,8 @@ public:
   void setCurrentPlateBedType(int value);
   int currentPlateIndex() const { return m_currentPlateIndex; }
   void setCurrentPlateIndex(int value);
+  int currentPlatePrintIndex() const { return m_currentPlatePrintIndex; }
+  void setCurrentPlatePrintIndex(int value);
   int plateCount() const { return m_plateCount; }
   void setPlateCount(int value);
   QVariantList activePlateObjectIndices() const { return m_activePlateObjectIndices; }
@@ -942,10 +952,26 @@ public:
       cam.setFreeCamera(f);
     update();
   }
+  double cameraOrbitMultiplier() const { return m_cameraOrbitMultiplier; }
+  int leftMouseDragAction() const { return m_leftMouseDragAction; }
+  int middleMouseDragAction() const { return m_middleMouseDragAction; }
+  int rightMouseDragAction() const { return m_rightMouseDragAction; }
   int cameraNavStyle() const { return m_cameraNavStyle; }
-  void setCameraNavStyle(int s) { m_cameraNavStyle = s; update(); }
+  void setCameraOrbitMultiplier(double v) { m_cameraOrbitMultiplier = OWzx::CameraNavigation::orbitMultiplier(v); }
+  void setLeftMouseDragAction(int v) { m_leftMouseDragAction = OWzx::CameraNavigation::dragAction(v, OWzx::CameraNavigation::Rotate); }
+  void setMiddleMouseDragAction(int v) { m_middleMouseDragAction = OWzx::CameraNavigation::dragAction(v, OWzx::CameraNavigation::Pan); }
+  void setRightMouseDragAction(int v) { m_rightMouseDragAction = OWzx::CameraNavigation::dragAction(v, OWzx::CameraNavigation::Pan); }
+  void setCameraNavStyle(int style)
+  {
+    if (m_cameraNavStyle == style)
+      return;
+    resetCameraGesture();
+    m_cameraNavStyle = style;
+  }
   Q_INVOKABLE QVector3D cameraEye() const { return m_camera.eye(); }
   Q_INVOKABLE QVector3D cameraTarget() const { return m_camera.target(); }
+  QRectF previewCameraFrame() const { return m_previewCameraFrame; }
+  void setPreviewCameraFrame(const QRectF &frame);
   // v5.16 (NAVIGATOR): bottom-left 3D navigator cube state.
   bool navigatorEnabled() const { return m_navigatorEnabled; }
   void setNavigatorEnabled(bool enabled);
@@ -994,8 +1020,6 @@ public:
   // MP5: fit the camera to the whole plate grid (bed rect inflated by the
   // grid strides + the icon-column overhang).
   void fitCameraToPlateGrid();
-  // Latches one deferred fitCameraToPlateGrid() (coalesces a property batch).
-  void scheduleZoomToAllPlates();
   // Phase 237 (VIEW-01): orthographic projection toggle (see the
   // orthographicCamera Q_PROPERTY above).
   bool orthographicCamera() const { return m_camera.useOrtho(); }
@@ -1013,9 +1037,7 @@ public:
   // requestFitAllPlates = REQUIRES_ZOOM_TO_ALL_PLATE (Plater.cpp:12812,
   // fired after add_plate); requestZoomToPlate = select_plate_view
   // (PartPlate.cpp:6057-6065, topfront look at one plate -- slice-all
-  // advances). The add-plate case is also self-wired: setPlateCount sees
-  // the count increase and defers a grid fit (below), so every plate-adding
-  // path (toolbar, menu, arrange overflow) gets the zoom.
+  // advances). The plate count setter fits the layout on a count increase.
   Q_INVOKABLE void requestFitAllPlates();
   Q_INVOKABLE void requestZoomToPlate(int plateIndex);
   // GAP-4 (upstream KBShortcutsDialog.cpp:262-263 "I"/"O" = Zoom in/out):
@@ -1062,6 +1084,7 @@ signals:
   void explosionRatioChanged();
   // Phase 237 (VIEW-01): projection toggle notify (orthographicCamera).
   void cameraProjectionChanged();
+  void previewCameraFrameChanged();
   void showSelectedOutlineChanged();
   // v5.16 (NAVIGATOR): navigator cube enable + label overlay updates.
   void navigatorEnabledChanged();
@@ -1082,8 +1105,8 @@ signals:
   void gizmoModeChanged();
   /// Opt-in diagnostic (OWZX_RHI_PREVIEW_PERF): emitted (queued to the GUI
   /// thread) from the first frame whose GCodeToolpathPass actually recorded
-  /// toolpath draws, carrying the scene generation that frame drew.
-  void previewToolpathFramePresented(quint64 sceneGeneration);
+  /// toolpath draws. Reslicing and plate switches can share a generation.
+  void previewToolpathFramePresented(quint64 sceneGeneration, int plateKey, quint64 resultId);
   void sidebarFieldChanged();
   void uniformScaleChanged();
   void hintLocalRotationChanged();
@@ -1328,6 +1351,7 @@ private:
   friend class RhiViewportRenderer;
 
   void updatePolish() override;
+  bool event(QEvent *event) override;
   void mousePressEvent(QMouseEvent *event) override;
   void mouseMoveEvent(QMouseEvent *event) override;
   void mouseReleaseEvent(QMouseEvent *event) override;
@@ -1339,7 +1363,12 @@ private:
   void hoverLeaveEvent(QHoverEvent *event) override;
   void wheelEvent(QWheelEvent *event) override;
   QMatrix4x4 cameraMvp(float aspect) const;
+  void refreshPreviewSnapshot();
   void fitPreviewCameraToData();
+  QVector3D plateCenter(int plateIndex) const;
+  QRectF plateGridBounds() const;
+  void fitPlateGrid(CameraController &camera, const QRectF &grid) const;
+  void fitPlate(int plateIndex);
   void updatePickingMetadata();
   ObjectPicking::Hit pickSnapshotRay(const QVector3D &rayOrigin,
                                      const QVector3D &rayDirection,
@@ -1506,11 +1535,8 @@ private:
   QString m_bedTypeImagesDir;
   int m_currentPlateBedType = 0;
   int m_currentPlateIndex = 0;
+  int m_currentPlatePrintIndex = -1;
   int m_plateCount = 1;
-  // MP5: deferred REQUIRES_ZOOM_TO_ALL_PLATE latch -- consumed on the GUI
-  // thread after the QML property batch settles (singleShot), so the fit
-  // sees the final bed/plate geometry regardless of binding order.
-  bool m_zoomToAllPlatesPending = false;
   QVariantList m_activePlateObjectIndices;
   QVariantList m_meshBatchSourceObjectIndices;
   QVariantList m_meshBatchVolumeIndices;
@@ -1649,12 +1675,14 @@ private:
   bool m_reverseZoom = false;
   bool m_zoomToMouse = true;
   bool m_freeCamera = false;
+  double m_cameraOrbitMultiplier = 1.0;
+  int m_leftMouseDragAction = OWzx::CameraNavigation::Rotate;
+  int m_middleMouseDragAction = OWzx::CameraNavigation::Pan;
+  int m_rightMouseDragAction = OWzx::CameraNavigation::Pan;
   int m_cameraNavStyle = 0;  // 0=Default, 1=Touchpad
-  // Ctrl+drag rotation center: viewport center unprojected onto the bed
-  // plane, cached at press (upstream m_rotation_center,
-  // GLCanvas3D.cpp:4310-4317).
-  bool m_ctrlRotationCenterActive = false;
-  QVector3D m_ctrlRotationCenter;
+  int m_cameraHoverAction = OWzx::CameraNavigation::Disabled;
+  std::optional<QVector3D> m_ctrlRotationCenter;
+  std::optional<QVector3D> m_cameraPanAnchor;
   // CAM-PARITY: bed drag-move state (upstream m_mouse.drag.move_volume_idx).
   // Candidate arms at LeftDown over a picked object without Ctrl/Alt/Shift;
   // active flips past the 4px threshold, and the whole stroke rides the
@@ -1664,20 +1692,18 @@ private:
   int m_bedDragSourceIndex = -1;
   bool m_bedDragLastWorldValid = false;
   QVector3D m_bedDragLastWorld;
-  // CAM-PARITY: right-drag pans (upstream right_mouse_drag_action defaults
-  // to Pan, AppConfig.cpp:248-249); a sub-threshold release still opens the
-  // context menu (upstream ignore_right_up only latches after a camera move).
-  bool m_rightDragPan = false;
-  // Camera-routing helpers shared by the left/middle drag branches.
+  void resetCameraGesture();
+  void applyCameraAction(int action, const QPointF &position, Qt::KeyboardModifiers modifiers);
   void applyCameraOrbit(float dxPx, float dyPx);
-  // Per-frame pan from m_lastMousePosition to currentPosition (the callers
-  // advance m_lastMousePosition after the call).
-  void applyCameraPan(const QPointF &currentPosition);
+  bool orbitsScene() const;
+  QVector3D cameraOrbitPivot(bool nativeGesture);
+  QVector3D cameraPanAnchor(const QPointF &position, bool nativeGesture);
+  void applyCameraPan(const QPointF &start, const QPointF &delta, bool nativeGesture = false);
   void markCameraInteracting();
   // P14 (CAM-PARITY): refresh the camera scene box from the live bed
   // properties (upstream Camera::set_scene_box; drives the zoom bounds and
   // the target validation).
-  void updateSceneExtent();
+  void updateSceneExtent(bool fitGrid = false);
   // Phase 121 (PAINT-02/OV-04): MMU per-extruder filament colors (hex strings).
   QVariantList m_extrudersColors;
   int m_fitRequestCount = 0;
@@ -1690,8 +1716,13 @@ private:
   int m_thumbnailPlateIndex = 0;
   int m_thumbnailSize = 128;
   int m_thumbnailVariant = 0;  // G-04: 0=main, 1=picking
-  bool m_previewCameraFitted = false;
+  // The GUI fits the same immutable snapshot that synchronize() will read.
+  std::shared_ptr<const OWzx::PreviewPayloadSnapshot> m_previewSnapshot;
+  quint64 m_previewFitGeometryRevision = 0;
+  int m_previewFitPlateIndex = -1;
+  int m_previewFitPrintIndex = -1;
   QVector4D m_previewFitHint;
+  QRectF m_previewCameraFrame;
   qint64 m_sceneGeneration = 1;
   qint64 m_modelGeneration = 1;
   quint64 m_pickSnapshotRevision = 0;

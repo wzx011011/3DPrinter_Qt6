@@ -144,6 +144,16 @@ public:
   /// 3-way variant is a UI-layer concern on top of this primitive).
   Q_INVOKABLE QVariantList comparePresets(const QString &presetA, const QString &presetB) const;
 
+  struct PresetSaveRequest {
+    int category;
+    QString name;
+    QHash<QString, QVariant> values;
+    QString parentName;
+    bool replaceExisting = false;
+  };
+  /// Publish all files before changing the library. The caller owns selection.
+  bool savePresetBatch(const QList<PresetSaveRequest> &requests, bool projectOnly = false);
+
   /// 创建自定义预设（对齐上游 PresetBundle::save_current_preset）
   bool createCustomPreset(int category, const QString &name, const QHash<QString, QVariant> &values);
   /// v5.16 (PSET2-02): create with an explicit parent preset. The stored
@@ -164,8 +174,8 @@ public:
   /// CreatePresetsDialog.cpp:1144-1199 + the Page2 create flow). The new
   /// preset starts from `baseName`'s resolved chain -- recorded as its
   /// inherits parent -- with `overrides` overlaid on top. With `overwrite`
-  /// an existing USER preset of the same name is deleted and recreated
-  /// (upstream rewritten=true path, CreatePresetsDialog.cpp:2778-2788);
+  /// an existing USER preset of the same name is replaced atomically
+  /// (upstream rewritten=true path, CreatePresetsDialog.cpp:2778-2788).
   /// builtin/read-only targets always refuse, and a preset that still has
   /// local children keeps them ("...presets without the same preset name
   /// will be reserved").
@@ -173,6 +183,9 @@ public:
                                         const QString &baseName,
                                         const QVariantMap &overrides,
                                         bool overwrite);
+  bool isProjectPreset(const QString &name) const;
+  QStringList projectPresetNames() const;
+  void clearProjectPresets();
   /// G-13: register an in-project embedded preset loaded from a saved 3MF
   /// (Metadata/*_settings_1.config). Memory-only: never written to the user
   /// library; skipped when a stored preset with the same name already exists
@@ -261,6 +274,7 @@ private:
     int category = -1;
     bool builtin = false;
     bool readOnly = false;
+    bool projectEmbedded = false;
     QString vendor;
     QString settingId;
   };
@@ -280,6 +294,9 @@ private:
   QMap<int, QString> m_selectedPresets;
   /// 已加载的厂商文件名集合（loadSingleVendor 去重，避免重复解析）
   QStringList m_loadedVendors;
+  QHash<QString, QString> m_vendorDisplayNames;
+  QHash<int, QSet<QString>> m_visibleSystemPresets;
+  PresetService(const PresetService &source, QObject *parent);
   /// v5.15 (BEDTEX): printer preset name -> vendor profile dir (absolute),
   /// recorded by loadSingleVendor for bed-texture asset resolution.
   QMap<QString, QString> m_presetVendorDir;
@@ -309,6 +326,7 @@ private:
   static QString safePresetFileName(const QString &name);
   /// <baseDir>/<category>/<name>.json
   static QString presetJsonFilePath(const QString &baseDir, int category, const QString &name);
+  bool recoverPresetBatch(const QString &root);
   /// Write one preset as upstream-shaped user JSON (Config.cpp:1390-1433
   /// save_to_json header + Preset::save type/inherits, Preset.cpp:498-536).
   static bool writePresetJsonFile(const QString &baseDir, int category, const QString &name,
@@ -325,10 +343,11 @@ private:
   /// Resolve the vendor profiles directory (source tree or installed).
   /// Returns empty when not found. Shared by loadVendorPresets /
   /// loadSingleVendor / availableVendorNames.
-  QString resolveProfilesDir() const;
+  static QString resolveProfilesDir();
 
   /// 从上游 vendor JSON 预设文件加载真实预设（对齐上游 PresetBundle::load_vendor_configs_from_json）
   bool loadVendorPresets();
+  void loadEnabledVendors();
   /// 加载单个厂商的全部预设（machine/filament/process）。厂商无关：读
   /// `<profilesDir>/<vendorFileName>.json` + 解析 `<profilesDir>/<vendorName>/`
   /// 子目录。对齐上游 ConfigWizard BundleMap::load 的单厂商路径。返回加载的
@@ -342,6 +361,12 @@ public:
   /// bundle）。幂等：已加载的厂商返回 true 不重复加载。返回 false 表示
   /// profiles 目录未找到或解析失败。
   Q_INVOKABLE bool loadVendor(const QString &vendorName);
+  static QHash<QString, QString> loadFilamentIdentities();
+  QStringList loadedVendorKeys() const { return m_loadedVendors; }
+  PresetService *createWizardCatalogue(QObject *parent) const;
+  void publishWizardSelection(const PresetService &catalogue, const QHash<int, QSet<QString>> &selected);
+  bool systemPresetVisible(int category, const QString &name) const;
+  bool hasWizardSelection(int category) const { return m_visibleSystemPresets.contains(category); }
   /// AppConfig-lite: 用户在 ConfigWizard 选的厂商（QSettings wizard/selectedVendor）
   Q_INVOKABLE QString selectedVendor() const;
   Q_INVOKABLE void setSelectedVendor(const QString &vendor);
@@ -357,7 +382,7 @@ private:
   /// 加载单个预设 JSON 文件并解析继承链
   QHash<QString, QVariant> loadPresetJson(const QString &filePath, int category);
   /// 递归解析继承链，返回合并后的完整配置
-  QHash<QString, QVariant> resolveInheritance(const QString &presetName, const QString &filePath,
+  static QHash<QString, QVariant> resolveInheritance(const QString &presetName, const QString &filePath,
                                                QMap<QString, QHash<QString, QVariant>> &resolvedConfigs,
                                                QMap<QString, QString> &inheritMap);
 };

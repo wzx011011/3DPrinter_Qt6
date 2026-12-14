@@ -599,16 +599,15 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_prepareScene.markDirty(PrepareSceneData::DirtyNavigator);
 
   // ── Phase 26: Preview segment pipeline — store preview data + control props ──
-  // S2 (protocol 1): the payload is detected through the item-side
-  // generation (m_previewDataGeneration, bumped by setPreviewData on real
-  // content change) instead of a multi-megabyte QByteArray compare on the
-  // render thread every synchronize.
+  // Revision numbers are local to a store. A different store can publish a
+  // different immutable package with the same revision.
   const quint64 incomingPreviewRev = previewSnap ? previewSnap->revision : 0;
   const quint64 incomingPreviewGeomRev = previewSnap ? previewSnap->geometryRevision : 0;
-  if (m_syncedPreviewRevision != incomingPreviewRev) {
+  if (m_syncedPreviewRevision != incomingPreviewRev || m_previewSnapshot != previewSnap) {
     const bool prevGeometryChanged =
         (m_syncedPreviewGeometryRevision != incomingPreviewGeomRev)
-        || !(previewSnap && previewSnap->package);
+        || !m_previewSnapshot || !previewSnap
+        || m_previewSnapshot->package != previewSnap->package;
     m_syncedPreviewRevision = incomingPreviewRev;
     m_previewSnapshot = previewSnap;
     // Batch 3A: the ghost-shell raft offset rides the package (upstream
@@ -621,12 +620,9 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
         m_syncedPreviewGeometryRevision = incomingPreviewGeomRev;
         m_previewData.clear();
         resetPreviewGpuState(false);
-        parsePreviewPackage();
-        qInfo("[RHI] preview instanced geometry extrusions=%u lines=%u markers=%u moves=%d",
-              m_previewExtrusionInstanceCount,
-              m_previewLineInstanceCount,
-              m_previewMarkerInstanceCount,
-              m_previewTotalMoveCount);
+        // Build only on the first visible preview draw, outside the Qt Quick
+        // sync barrier. Other canvases can observe intermediate publications.
+        m_previewInstancedMode = true;
       } else {
         m_previewUniformDirty = true;
         m_prepareScene.markDirty(PrepareSceneData::DirtyPreviewSegment);
@@ -634,13 +630,18 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     } else {
       m_syncedPreviewGeometryRevision = incomingPreviewGeomRev;
       m_previewData = previewSnap ? previewSnap->packedGcv1Data : QByteArray{};
-      resetPreviewGpuState(false);
       parsePreviewSegments();
       qInfo("[RHI] preview payload bytes=%d vertices=%u spans=%d",
             int(m_previewData.size()),
             m_previewSegmentVertexCount,
             int(m_previewDrawSpans.size()));
     }
+  }
+  if (canvasTypeChanged && m_canvasType != RhiViewport::CanvasPreview
+      && m_previewGpuCache.active()) {
+    // A hidden preview is subject to the same budget as other inactive plates.
+    m_previewGpuCache.deactivate();
+    m_previewFirstFrameDone = false;
   }
   const int prevLayerMin = m_layerMin;
   const int prevLayerMax = m_layerMax;
@@ -1017,7 +1018,8 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   }
   // Copy the camera state while synchronize() owns the GUI-to-render handoff.
   // render() must never call cameraMvp() on the GUI-owned item.
-  m_thumbnailCameraMvp = viewport->cameraMvp(1.0f);
+  // A plate thumbnail has a square canvas with no preview overlays.
+  m_thumbnailCameraMvp = viewport->m_camera.fullProjection(1.0f) * m_cameraView;
   m_thumbnailCameraMvpValid = true;
 
   // Cache the item pointer only for queued GUI-thread delivery. It is never
