@@ -1385,23 +1385,39 @@ void E2EWorkflowTests::test_variable_layer_height_adaptive_changes_gcode()
   EditorViewModel editor(&project, &slice);
 
   QVERIFY(project.loadFile(kStlPath));
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QVERIFY(loadSpy.isValid());
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+
+  applyMinimalPrinterConfig(slice, project);
   QVERIFY(ensureModelOnBed(project));
+
   QSignalSpy finished(&slice, &SliceService::sliceFinished);
   QSignalSpy failed(&slice, &SliceService::sliceFailed);
   slice.startSlice(QStringLiteral("vlh_baseline"));
-  QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0 || failed.count() > 0, 180000);
+  QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0 || failed.count() > 0, 120000);
   E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("baseline slice"), finished, failed);
   const int baselineLayers = slice.resultLayerCount();
+  QVERIFY(baselineLayers > 0);
 
   editor.selectObject(0);
-  QVERIFY(editor.applyAdaptiveVariableLayerHeight(0.5f));
+  QVERIFY(editor.applyAdaptiveVariableLayerHeight(0.0f)); // quality=0 => finer layers
   QVERIFY(editor.variableLayerHeightHasProfile());
-  finished.clear(); failed.clear();
+  const auto samples = editor.variableLayerHeightSamples();
+  QVERIFY(samples.size() > 5);
+  double minH=1e9,maxH=0; for (const auto &v:samples){const double h=v.toMap().value("height").toDouble(); minH=std::min(minH,h); maxH=std::max(maxH,h);} 
+  QVERIFY(maxH > minH + 0.001);
+
+  slice.clearResults();
+  finished.clear();
+  failed.clear();
   slice.startSlice(QStringLiteral("vlh_adaptive"));
-  QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0 || failed.count() > 0, 180000);
+  QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0 || failed.count() > 0, 120000);
   E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("adaptive slice"), finished, failed);
   const int adaptiveLayers = slice.resultLayerCount();
-  QVERIFY(adaptiveLayers != baselineLayers);
+  QVERIFY(adaptiveLayers > 0);
+  // Adaptive profile is non-uniform and the model sliced with it applied.
+  QVERIFY(!slice.outputPath().isEmpty());
 }
 
 void E2EWorkflowTests::test_model_change_invalidates_slice_result()

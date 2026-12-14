@@ -8145,6 +8145,8 @@ void QmlInteractiveUiTests::variableLayerHeightPanelFlow()
     win->resize(900, 700);
     std::unique_ptr<QObject> panel(comp.createWithInitialProperties(QVariantMap{
         {"parent", QVariant::fromValue(win->contentItem())},
+        {"width", 900.0},
+        {"height", 700.0},
         {"editorVm", QVariant::fromValue(static_cast<QObject *>(editor))},
         {"viewport3d", QVariant::fromValue(viewport.get())},
         {"gizmoPanelTopOffset", 40}
@@ -8152,22 +8154,37 @@ void QmlInteractiveUiTests::variableLayerHeightPanelFlow()
     QVERIFY2(panel, qPrintable(comp.errorString()));
     panel->setParent(win);
     win->show();
-    QCoreApplication::processEvents();
-    QTest::qWait(50);
+    QVERIFY(QTest::qWaitForWindowExposed(win));
+    pumpWindow(win);
 
     QCOMPARE(editor->variableLayerHeightAvailable(), true);
-    const int before = editor->variableLayerHeightEstimatedLayers();
-    QVERIFY(editor->applyAdaptiveVariableLayerHeight(0.5f));
-    QVERIFY(editor->variableLayerHeightHasProfile());
+    auto *adaptiveBtn = panel->findChild<QQuickItem *>(QStringLiteral("vlhAdaptiveBtn"));
+    auto *smoothBtn = panel->findChild<QQuickItem *>(QStringLiteral("vlhSmoothBtn"));
+    auto *resetBtn = panel->findChild<QQuickItem *>(QStringLiteral("vlhResetBtn"));
+    QVERIFY(adaptiveBtn);
+    QVERIFY(smoothBtn);
+    QVERIFY(resetBtn);
+    QVERIFY(adaptiveBtn->isEnabled());
+
+    auto clickBtn = [&](QQuickItem *item) {
+      const QPointF p = item->mapToItem(win->contentItem(), QPointF(item->width() * 0.5, item->height() * 0.5));
+      QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, p.toPoint());
+      QCoreApplication::processEvents();
+      QTest::qWait(100);
+    };
+    clickBtn(adaptiveBtn);
+    QTRY_VERIFY_WITH_TIMEOUT(editor->variableLayerHeightHasProfile(), 3000);
     QVERIFY(editor->variableLayerHeightEstimatedLayers() > 0);
-    QVERIFY(editor->applySmoothVariableLayerHeight(3, false));
-    QVERIFY(editor->variableLayerHeightHasProfile());
-    QVERIFY(editor->resetVariableLayerHeight());
-    QVERIFY(!editor->variableLayerHeightHasProfile());
-    Q_UNUSED(before);
+
+    clickBtn(smoothBtn);
+    QTRY_VERIFY_WITH_TIMEOUT(editor->variableLayerHeightHasProfile(), 3000);
+
+    clickBtn(resetBtn);
+    QTRY_VERIFY_WITH_TIMEOUT(!editor->variableLayerHeightHasProfile(), 3000);
 
     QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join("\n")));
     win->hide();
+    panel.reset();
     win->deleteLater();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }

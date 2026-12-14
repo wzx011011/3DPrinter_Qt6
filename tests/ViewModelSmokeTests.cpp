@@ -10795,10 +10795,14 @@ void ViewModelSmokeTests::variableLayerHeightAdaptiveSmoothUndoRoundTrip()
   QTemporaryDir tmp;
   QVERIFY(tmp.isValid());
   const QString path = tmp.filePath(QStringLiteral("vlh.3mf"));
-  QVERIFY(project.saveProjectAs(path));
-  ProjectService reloaded;
-  QVERIFY(reloaded.loadFile(path));
-  Slic3r::Model *rm = reloaded.rawModel();
+  QVERIFY(project.saveProject(path));
+
+  ProjectService loader;
+  QSignalSpy loaderSpy(&loader, &ProjectService::loadFinished);
+  QVERIFY(loader.loadProject(path));
+  QTRY_VERIFY_WITH_TIMEOUT(loaderSpy.count() > 0, 10000);
+  QVERIFY(loader.modelCount() >= 1);
+  Slic3r::Model *rm = loader.rawModel();
   QVERIFY(rm != nullptr);
   QCOMPARE(int(rm->objects.size()), 1);
   QVERIFY(!rm->objects[0]->layer_height_profile.empty());
