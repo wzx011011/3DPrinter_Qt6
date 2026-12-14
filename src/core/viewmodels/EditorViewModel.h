@@ -14,6 +14,7 @@
 #include <QVector3D>
 #include <QVector4D>
 #include <QHash>
+#include <QImage>
 #include <memory>
 
 #include "core/services/UndoCommands.h"
@@ -802,6 +803,45 @@ public:
   /// QML: shared_ptr<const indexed_triangle_set>, null when no preview ran.
   std::shared_ptr<const indexed_triangle_set>
   texturePreviewMesh(int objectIndex, int volumeIndex) const;
+  // ── B5-B: preview surface light channel + UV editor/projector surface ──
+  // The MESH travels the C++ bus (TexturePreviewRenderData.h); these small
+  // values ride QML bindings onto the RhiViewport like every other overlay
+  // channel. 0=Off, 1=Shaded, 2=UVCheck, 3=PaintMask (PaintMask shows the
+  // existing kind-4 paint overlay, no displaced-surface pass).
+  int texturePreviewMode() const;
+  void setTexturePreviewMode(int mode);
+  /// Flat float vector for the shader PreviewBlock (contract order, see
+  /// PrepareSceneData::setTexturePreviewSurface): [depthMm, tilingScale,
+  /// rotationRad, offsetX, offsetY, invert, midlevel, projectionMode,
+  /// uvCheckMode, checkerFreq, texAspect]. Read from the active layer.
+  QVariantList texturePreviewUniforms() const;
+  /// The resolved preview target (textureDisplacementTarget) as two ints so
+  /// the render-thread bus pull keys the right volume.
+  int texturePreviewObject() const;
+  int texturePreviewVolume() const;
+  /// Upstream apply_projection_frame (GLGizmoTextureDisplacement.cpp:3238):
+  /// the exact 3x4 projective map from volume-LOCAL space to the projector
+  /// frame's uv. viewProjection is the renderer's clip matrix for the active
+  /// volume chain (proj*view*instance*volume, GL frame), viewportW/H the
+  /// pixel viewport, frameX/Y/W/H the overlay frame rect in the same pixel
+  /// space. Returns 12 row-major floats (row_u | row_v | row_w); empty on a
+  /// degenerate frame.
+  /// `explicitChain` (16 row-major floats, empty = resolve the active
+  /// volume's render chain internally) lets tests pin the composition to
+  /// identity; the projector overlay passes nothing and gets the live chain.
+  Q_INVOKABLE QVariantList computeViewProjectMatrix(
+      const QVariantList &viewProjection, double viewportW, double viewportH,
+      double frameX, double frameY, double frameW, double frameH,
+      const QVariantList &explicitChain = QVariantList()) const;
+  /// UV chart summary for one layer (upstream PatchUnwrap via
+  /// compute_patch_unwrap over the painted patch): per island {chart,
+  /// centroidX/Y, rotation, scale, minX/Y/maxX/Y, outline: [x,y,...] in the
+  /// unwrap's mm space}. Metadata-only across QML (a few hundred floats).
+  Q_INVOKABLE QVariantList textureUvChart(int layerIndex) const;
+  /// The active layer's texture as a QImage for the dialog thumbnail
+  /// provider (image://texturethumb/<obj>/<vol>/<layer>) — decoded here,
+  /// served through the registered provider; bytes never cross as QByteArray.
+  QImage textureLayerThumbnail(int objectIndex, int volumeIndex, int layerIndex) const;
   /// The lazy service instance (created on first texture-surface use; wired
   /// to the undo manager + the paint re-sync hook).
   OWzx::TextureDisplacementService *textureDisplacementService() const;
@@ -1599,6 +1639,12 @@ public:
   Q_PROPERTY(double textureDisplacementProgress READ textureDisplacementProgress NOTIFY textureDisplacementJobChanged)
   Q_PROPERTY(QString textureDisplacementStatus READ textureDisplacementStatus NOTIFY textureDisplacementJobChanged)
   Q_PROPERTY(QString textureDisplacementError READ textureDisplacementError NOTIFY textureDisplacementJobChanged)
+  // B5-B preview surface selector + light shader knobs (the mesh itself
+  // travels the C++ TexturePreviewBus, never these bindings).
+  Q_PROPERTY(int texturePreviewMode READ texturePreviewMode WRITE setTexturePreviewMode NOTIFY texturePreviewChanged)
+  Q_PROPERTY(QVariantList texturePreviewUniforms READ texturePreviewUniforms NOTIFY texturePreviewChanged)
+  Q_PROPERTY(int texturePreviewObject READ texturePreviewObject NOTIFY texturePreviewChanged)
+  Q_PROPERTY(int texturePreviewVolume READ texturePreviewVolume NOTIFY texturePreviewChanged)
   Q_PROPERTY(int supportPaintTool READ supportPaintTool WRITE setSupportPaintTool NOTIFY paintDataChanged)
   Q_PROPERTY(int supportPaintCursorType READ supportPaintCursorType WRITE setSupportPaintCursorType NOTIFY paintDataChanged)
   Q_PROPERTY(int supportPaintToolType READ supportPaintToolType WRITE setSupportPaintToolType NOTIFY paintDataChanged)
@@ -2923,6 +2969,9 @@ signals:
   void activeTextureLayerChanged();
   /// B5-A: async preview/bake job cluster carrier (busy/progress/status).
   void textureDisplacementJobChanged();
+  /// B5-B: preview surface / UV editor state changed (mode flip, preview
+  /// landed, layer edit that moves the uniforms).
+  void texturePreviewChanged();
   /// PAINT-ALT-WHEEL-CLIP: the published active-instance anchor changed
   /// (selection, primary instance, or scene snapshot/transform refresh).
   void paintClipAnchorChanged();
@@ -3422,6 +3471,8 @@ private:
   // failure). The service keeps its own lastError; this member is the single
   // surface the property exposes.
   QString m_textureDisplacementError;
+  // B5-B: preview surface mode (0 Off / 1 Shaded / 2 UVCheck / 3 PaintMask).
+  int m_texturePreviewMode = 0;
   // B5-A: the lazy texture-displacement service (layer stack + async
   // preview/bake + library). Created on first surface use; owned here so its
   // signals fan into this VM's refresh cluster.

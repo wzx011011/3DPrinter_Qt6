@@ -149,6 +149,9 @@ RhiViewportRenderer::RhiViewportRenderer()
   m_passes.reserve(5);
   m_passes.push_back(OWzx::createBedGridPass(*this));
   m_passes.push_back(OWzx::createModelMeshPass(*this));
+  // B5-B: the texture-displacement preview surface draws right after the
+  // model (depth-biased overlay), before the toolpath/gizmo overlays.
+  m_passes.push_back(OWzx::createTextureDisplacementPass(*this));
   m_passes.push_back(OWzx::createGCodeToolpathPass(*this));
   m_passes.push_back(OWzx::createOverlayPass(*this));
   m_passes.push_back(OWzx::createGizmoPass(*this));
@@ -1154,6 +1157,19 @@ bool RhiViewportRenderer::uploadCameraUniform(QRhiResourceUpdateBatch *updates)
     QMatrix4x4 flipY;
     flipY.scale(1.0f, -1.0f, 1.0f);
     corrected = flipY * corrected;
+  }
+  // B5-B: mirror the same flip-compensated clip matrix the overlay capture
+  // math consumes (the projector frame's view_project_matrix derivation).
+  {
+    QVariantList matrix;
+    matrix.reserve(16);
+    const float *v = corrected.constData();
+    // Column-major (QMatrix4x4 storage) -> row-major for the QML contract.
+    for (int r = 0; r < 4; ++r)
+      for (int c = 0; c < 4; ++c)
+        matrix.append(double(v[c * 4 + r]));
+    if (m_viewport)
+      m_viewport->setViewProjectionMatrix(matrix);
   }
 
   // Phase 209 (MIT-02 / Seam B): pack MVP + gizmoCenter + gizmoScale into a

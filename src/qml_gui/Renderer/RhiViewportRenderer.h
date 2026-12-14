@@ -22,6 +22,10 @@
 #include "core/rendering/PrepareSceneData.h"
 #include "core/rendering/PreviewToolpathGeometry.h"
 #include "core/rendering/SceneRenderStore.h"
+
+namespace OWzx {
+class TextureDisplacementPass; // B5-B preview-surface pass (friend below)
+}
 #include "core/rendering/GizmoGeometry.h"
 #include "core/rendering/GizmoVertex.h"
 #include "core/rendering/NavigatorCube.h"
@@ -105,6 +109,7 @@ class RhiViewportRenderer : public QQuickRhiItemRenderer
   friend class OWzx::GCodeToolpathPass;
   friend class OWzx::GizmoPass;
   friend class OWzx::OverlayPass;
+  friend class OWzx::TextureDisplacementPass; // B5-B preview surface pass
 public:
   // Vertex layout is defined in core/rendering/GizmoVertex.h (shared with
   // the gizmo geometry builders so they can produce vertices without pulling
@@ -203,6 +208,7 @@ private:
   OWzx::RhiDeviceContext m_deviceContext;
   std::vector<std::unique_ptr<OWzx::IRenderPass>> m_passes;
   int m_lastCanvasType = -1;
+  QPointer<RhiViewport> m_viewport; // B5-B: clip-matrix mirror target
   bool m_lastFilterActiveSources = false;
   bool ensurePipelines();
   bool ensurePipeline(std::unique_ptr<QRhiGraphicsPipeline> &pipeline,
@@ -352,6 +358,16 @@ private:
   void releaseBedTypeParts();
   bool prepareBedTypeParts(QRhiResourceUpdateBatch *updates);
   void renderBedTypeParts(QRhiCommandBuffer *cb);
+  // ── B5-B (v2.5.3 texture displacement): preview surface pass ────────────
+  // Shaded (lit displaced preview, relief shading + parallax march) and
+  // UVCheck (procedural checker / distortion heatmap) over the TRUE
+  // displaced preview mesh from TextureDisplacementService. The heavy
+  // payload arrives through the C++ TexturePreviewBus into PrepareSceneData;
+  // this pass uploads only the extracted flat vertex stream + the height
+  // texture (R8) + the small PreviewBlock UBO. Zero vertices -> no draw.
+  bool prepareTextureDisplacementPass(QRhiResourceUpdateBatch *updates);
+  void renderTextureDisplacementPass(QRhiCommandBuffer *cb);
+  void releaseTextureDisplacementResources();
   void renderSelectionCenter(QRhiCommandBuffer *cb);         // P15.11
   void renderSidebarHints(QRhiCommandBuffer *cb);
   void renderMoveGizmo(QRhiCommandBuffer *cb);                // Phase 68
@@ -802,6 +818,22 @@ private:
     quint32 vertexCount = 0;
   };
   QHash<QString, BedTypePartGpu *> m_bedTypePartGpu;
+  // ── B5-B texture displacement preview GPU state (see the methods above).
+  std::unique_ptr<QRhiGraphicsPipeline> m_textureDispShadedPipeline;
+  std::unique_ptr<QRhiGraphicsPipeline> m_textureDispUvCheckPipeline;
+  std::unique_ptr<QRhiShaderResourceBindings> m_textureDispShadedSrb;
+  std::unique_ptr<QRhiShaderResourceBindings> m_textureDispUvCheckSrb;
+  std::unique_ptr<QRhiBuffer> m_textureDispUniformBuffer;
+  std::unique_ptr<QRhiBuffer> m_textureDispVertexBuffer;
+  quint32 m_textureDispVertexBufferBytes = 0;
+  quint32 m_textureDispUniformBufferBytes = 0;
+  quint32 m_textureDispVertexCount = 0;
+  quint64 m_textureDispPayloadRevision = 0;
+  QByteArray m_textureDispHeightUpload; // grayscale pixels, revision-tagged
+  QSize m_textureDispHeightSize;
+  std::unique_ptr<QRhiTexture> m_textureDispHeightTexture;
+  std::unique_ptr<QRhiSampler> m_textureDispHeightSampler;
+  bool m_textureDispHeightTextureReady = false;
   bool m_bedTypeActive = false;
   bool m_bedCaliActive = false;
   QString m_bedTypeImagesDir;

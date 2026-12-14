@@ -787,6 +787,10 @@ private slots:
   // B5-A: real .3mf save/reload round-trip -- layers, image bytes, layer
   // parameters and per-slot paint masks survive store_bbs_3mf/load_bbs_3mf.
   void textureDisplacement3mfRoundTripPreservesLayersAndMasks();
+  // B5-B: preview mode surface, projector matrix math (the upstream
+  // apply_projection_frame window-uv derivation) and the UV chart summary on
+  // an LSCM-projected layer.
+  void textureDisplacementPreviewModeMatrixAndUvChart();
 
   // Phase 237 (VIEW-04): unit-inference detection on synthetic meshes with
   // known dims + the zero-volume removal + conversion application.
@@ -25417,6 +25421,105 @@ void ViewModelSmokeTests::textureDisplacement3mfRoundTripPreservesLayersAndMasks
            mask0Before);
   QCOMPARE(loader.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 1),
            mask1Before);
+#endif
+}
+
+
+void ViewModelSmokeTests::textureDisplacementPreviewModeMatrixAndUvChart()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("B5-B preview surface tests require libslic3r");
+#else
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  editor.selectObject(0);
+
+  // The VM's own lazy service instance (the preview surface reads it).
+  OWzx::TextureDisplacementService *svc = editor.textureDisplacementService();
+  QVERIFY(svc != nullptr);
+  QVERIFY(svc->addTextureLayerFromGray(0, 0, QStringLiteral("b5b_layer"),
+                                       32, 32, makeCheckerGray(32, 32, 4)) >= 0);
+  // Paint the whole cube (slot 0) so the UV chart has a patch to unwrap.
+  {
+    auto mesh = project.volumeMeshTriangleMesh(0, 0);
+    QVERIFY(mesh != nullptr);
+    Slic3r::TriangleSelector selector(*mesh);
+    const int facets = int(mesh->its.indices.size());
+    for (int f = 0; f < facets; ++f)
+      selector.set_facet(f, Slic3r::EnforcerBlockerType::ENFORCER);
+    QVERIFY(project.writePaintToModelVolume(0, 0, PaintKind::TextureDisplacement,
+                                            selector, 0));
+  }
+
+  // ── Preview mode surface (light channel: mode + uniforms + target). ──
+  QCOMPARE(editor.texturePreviewMode(), 0);          // Off by default
+  editor.setTexturePreviewMode(2);                    // UVCheck
+  QCOMPARE(editor.texturePreviewMode(), 2);
+  editor.setTexturePreviewMode(1);                    // Shaded
+  QCOMPARE(editor.texturePreviewMode(), 1);
+  editor.setTexturePreviewMode(9);                    // clamped
+  QCOMPARE(editor.texturePreviewMode(), 3);           // -> PaintMask
+  QCOMPARE(editor.texturePreviewObject(), 0);
+  QCOMPARE(editor.texturePreviewVolume(), 0);
+  // The uniform vector follows the active layer's parameters (contract
+  // order; see PrepareSceneData::setTexturePreviewSurface).
+  QVERIFY(svc->updateTextureLayerParam(0, 0, 0, QStringLiteral("depth_mm"), 0.9));
+  editor.setTexturePreviewMode(1);
+  const QVariantList uniforms = editor.texturePreviewUniforms();
+  QCOMPARE(uniforms.size(), 11);
+  QCOMPARE(uniforms.at(0).toFloat(), 0.9f);              // depth_mm (float storage)
+
+  // ── Projector matrix math (upstream apply_projection_frame). ──
+  // Identity camera clip matrix, chain identity (the helper composes the
+  // volume chain; with the test's identity render channel the product stays
+  // identity, so the window-uv mapping is directly observable).
+  QVariantList identity;
+  for (int i = 0; i < 16; ++i)
+    identity.append(i % 5 == 0 ? 1.0 : 0.0);
+  // A centered frame over an 800x600 viewport with the composition pinned
+  // to an identity chain (the live volume chain carries the plate-centering
+  // translation, so the raw rows are only observable with a fixed product):
+  // the frame center maps to uv (0.5, 0.5); the far edge to (1, 1).
+  const QVariantList m = editor.computeViewProjectMatrix(identity, 800, 600,
+                                                         200, 150, 400, 300,
+                                                         identity);
+  QCOMPARE(m.size(), 12);
+  for (const QVariant &v : m)
+    QVERIFY(qIsFinite(v.toDouble()));
+  // uv(ndc) = (A*ndc.x + B, C*ndc.y + D) with row_w = ndc.w (identity rows),
+  // A = 800/(2*400) = 1, B = (400-200)/400 = 0.5, C = -600/(2*300) = -1,
+  // D = (300-150)/300 = 0.5. The matrix rows carry exactly these.
+  QCOMPARE(m.at(0).toDouble(), 1.0);  // row_u.x = A*K(0,0)
+  QCOMPARE(m.at(3).toDouble(), 0.5);  // row_u.w = A*K(0,3)+B*K(3,3) = B
+  QCOMPARE(m.at(4).toDouble(), 0.0);  // row_v.x = C*K(1,0) (identity: 0)
+  QCOMPARE(m.at(5).toDouble(), -1.0); // row_v.y = C*K(1,1) = C
+  QCOMPARE(m.at(7).toDouble(), 0.5);  // row_v.w = D
+  QCOMPARE(m.at(11).toDouble(), 1.0); // row_w.w = K(3,3) (perspective divide)
+  // Degenerate frames fail loudly (no matrix, no silent garbage).
+  QVERIFY(editor.computeViewProjectMatrix(identity, 800, 600,
+                                          0, 0, 0, 0).isEmpty());
+  QVERIFY(editor.computeViewProjectMatrix(QVariantList(), 800, 600,
+                                          0, 0, 10, 10).isEmpty());
+
+  // ── UV chart summary on the LSCM-projected layer. ──
+  QVERIFY(svc->updateTextureLayerParam(0, 0, 0, QStringLiteral("projection_mode"), 3));
+  const QVariantList islands = editor.textureUvChart(0);
+  QVERIFY2(!islands.isEmpty(),
+           "a fully painted patch must unwrap into at least one chart");
+  int outlineTotal = 0;
+  for (const QVariant &entry : islands) {
+    const QVariantMap island = entry.toMap();
+    QVERIFY(island.contains(QStringLiteral("chart")));
+    QVERIFY(island.contains(QStringLiteral("centroidX")));
+    QVERIFY(island.contains(QStringLiteral("centroidY")));
+    QVERIFY(island.contains(QStringLiteral("outline")));
+    outlineTotal += island.value(QStringLiteral("outline")).toList().size();
+  }
+  QVERIFY2(outlineTotal >= 6, "each island decimates to a non-trivial outline");
+  // Out-of-range layer fails gracefully.
+  QVERIFY(editor.textureUvChart(7).isEmpty());
 #endif
 }
 

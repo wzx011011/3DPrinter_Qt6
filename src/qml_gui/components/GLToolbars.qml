@@ -103,6 +103,11 @@ Item {
             return base + "toolbar_mmu_segmentation.svg"
         case GLViewport.GizmoFuzzySkin:
             return base + "toolbar_fuzzy_skin_paint.svg"
+        case GLViewport.GizmoTextureDisplacement:
+            // B5-B: the displacement gizmo; upstream has no dedicated icon
+            // in our asset mirror, reuse the texture/heightmap-style box
+            // fallback with the accent variant path.
+            return base + "toolbar_texture_displacement.svg"
         case GLViewport.GizmoBrimEars:
             return base + "toolbar_brimears.svg"
         default:
@@ -320,6 +325,9 @@ Item {
             // Upstream name GLGizmoFuzzySkin::on_get_name
             // (GLGizmoFuzzySkin.cpp:28) "Paint-on fuzzy skin".
             GizmoToolButton { toolId: GLViewport.GizmoFuzzySkin; textTip: qsTr("Paint-on fuzzy skin") }
+            // B5-B: the painter family's texture-displacement entry (Paint
+            // Kind 4; upstream GLGizmoTextureDisplacement).
+            GizmoToolButton { toolId: GLViewport.GizmoTextureDisplacement; textTip: qsTr("Texture displacement") }
             GizmoToolButton { toolId: GLViewport.GizmoMmuSegmentation; textTip: qsTr("Multicolor painting") }
             GizmoToolButton { toolId: GLViewport.GizmoEmboss; textTip: qsTr("Emboss") }
             // AU-3: upstream BrimEars gizmo (GLGizmosManager EType::BrimEars)

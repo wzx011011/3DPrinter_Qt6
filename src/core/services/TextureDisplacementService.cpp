@@ -252,6 +252,11 @@ void TextureDisplacementService::pushStackCommand(int objectIndex,
 
 void TextureDisplacementService::touchLayerStack(int objectIndex, int volumeIndex)
 {
+  // Any stack mutation (params, masks, add/remove/reorder) invalidates the
+  // rendered preview: the payload's corner UVs / patch frame / paint flags
+  // describe the stack it was built from. Drop it; the next explicit preview
+  // request republishes (zero GPU vertices in between).
+  clearPreviewRenderData(objectIndex, volumeIndex);
   emit layerStackChanged(objectIndex, volumeIndex);
 }
 
@@ -808,7 +813,8 @@ void TextureDisplacementService::reportProgress(int percent, int generation)
   emit jobStateChanged();
 }
 
-void TextureDisplacementService::runJob(VolumeBakeInput input, bool isPreview)
+void TextureDisplacementService::runJob(VolumeBakeInput input, bool isPreview,
+                                         int previewSlot)
 {
   // One active job: a new request cancels the previous token and bumps the
   // generation, so the previous completion (queued or racing) is dropped.
@@ -824,7 +830,7 @@ void TextureDisplacementService::runJob(VolumeBakeInput input, bool isPreview)
   emit jobStateChanged();
 
   QPointer<TextureDisplacementService> receiver(this);
-  (void)QtConcurrent::run([receiver, input, isPreview, generation, cancel]() mutable {
+  (void)QtConcurrent::run([receiver, input, isPreview, generation, cancel, previewSlot]() mutable {
     int reported = -1;
     std::shared_ptr<indexed_triangle_set> result;
     QString workerError;
@@ -866,9 +872,9 @@ void TextureDisplacementService::runJob(VolumeBakeInput input, bool isPreview)
       QMetaObject::invokeMethod(
           receiver.data(),
           [receiver, generation, input, result, canceled = cancel->load(),
-           isPreview, workerError]() {
+           isPreview, previewSlot, workerError]() {
             receiver->finishJob(generation, input, result, canceled, isPreview,
-                                workerError);
+                                previewSlot, workerError);
           },
           Qt::QueuedConnection);
   });
@@ -876,7 +882,7 @@ void TextureDisplacementService::runJob(VolumeBakeInput input, bool isPreview)
 
 void TextureDisplacementService::finishJob(int generation, const VolumeBakeInput &input,
                                            std::shared_ptr<indexed_triangle_set> result,
-                                           bool canceled, bool isPreview,
+                                           bool canceled, bool isPreview, int previewSlot,
                                            const QString &workerError)
 {
   // GUI-thread completion. Any newer request invalidates this generation --
@@ -906,14 +912,27 @@ void TextureDisplacementService::finishJob(int generation, const VolumeBakeInput
     return;
   }
   // Preview: cache in C++ only; QML learns through previewReady metadata.
-  m_previewCache[{input.objectIndex, input.volumeIndex}] =
-      PreviewCacheEntry{generation, input.volumeId, std::move(result)};
+  // The B5-B render payload rides along and lands on the C++ bus for the
+  // renderer (megabyte-scale vertices/UVs/height pixels never cross QML).
+  PreviewCacheEntry entry{generation, input.volumeId, std::move(result), nullptr};
+  entry.renderData = buildPreviewPayload(input, *entry.mesh, previewSlot);
+  const auto key = std::make_pair(input.objectIndex, input.volumeIndex);
+  m_previewCache[key] = entry;
+  if (entry.renderData)
+    TexturePreviewBus::instance().publish(input.objectIndex, input.volumeIndex,
+                                          entry.renderData, quint64(generation));
   m_lastStatus = tr("预览已更新");
   emit jobStateChanged();
   emit previewReady(input.objectIndex, input.volumeIndex, generation);
 }
 
 bool TextureDisplacementService::requestPreview(int objectIndex, int volumeIndex)
+{
+  return requestPreview(objectIndex, volumeIndex, /*textureSlot=*/0);
+}
+
+bool TextureDisplacementService::requestPreview(int objectIndex, int volumeIndex,
+                                                int textureSlot)
 {
   Slic3r::ModelVolume *mv = volumeAt(objectIndex, volumeIndex);
   if (!mv || mv->texture_displacement_layers.empty() ||
@@ -926,7 +945,8 @@ bool TextureDisplacementService::requestPreview(int objectIndex, int volumeIndex
   input.objectIndex = objectIndex;
   input.volumeIndex = volumeIndex;
   snapshotFromVolume(*mv, input, /*isPreview=*/true);
-  runJob(std::move(input), /*isPreview=*/true);
+  runJob(std::move(input), /*isPreview=*/true,
+         clampedTextureSlot(textureSlot));
   return true;
 }
 
@@ -943,7 +963,7 @@ bool TextureDisplacementService::requestBake(int objectIndex, int volumeIndex)
   input.objectIndex = objectIndex;
   input.volumeIndex = volumeIndex;
   snapshotFromVolume(*mv, input, /*isPreview=*/false);
-  runJob(std::move(input), /*isPreview=*/false);
+  runJob(std::move(input), /*isPreview=*/false, /*previewSlot=*/0);
   return true;
 }
 
@@ -963,6 +983,279 @@ TextureDisplacementService::previewMesh(int objectIndex, int volumeIndex) const
   if (it == m_previewCache.end())
     return nullptr;
   return it->second.mesh;
+}
+
+std::shared_ptr<const TexturePreviewRenderData>
+TextureDisplacementService::previewRenderData(int objectIndex, int volumeIndex) const
+{
+  const auto it = m_previewCache.find({objectIndex, volumeIndex});
+  if (it == m_previewCache.end())
+    return nullptr;
+  return it->second.renderData;
+}
+
+void TextureDisplacementService::setPreviewWorldTransform(int objectIndex, int volumeIndex,
+                                                          const QMatrix4x4 &worldGl)
+{
+  const float *v = worldGl.constData();  // column-major, row-major transposed below
+  // QMatrix4x4::constData() is column-major; the payload keeps the row-major
+  // form the shader/extraction convention uses (transposed read).
+  auto &slot = m_previewWorldGl[{objectIndex, volumeIndex}];
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c)
+      slot[r * 4 + c] = v[c * 4 + r];
+}
+
+void TextureDisplacementService::clearPreviewRenderData(int objectIndex, int volumeIndex)
+{
+  const auto key = std::make_pair(objectIndex, volumeIndex);
+  const auto it = m_previewCache.find(key);
+  if (it != m_previewCache.end())
+    it->second.renderData.reset();
+  TexturePreviewBus::instance().clear(objectIndex, volumeIndex);
+}
+
+// ── B5-B: render payload build (GUI thread) ────────────────────────────────
+// Upstream reference: GLGizmoTextureDisplacement::rebuild_shaded_preview_mesh
+// (per-corner UVs for the vertex-uv projections, patch frame for the wrapping
+// projections) + layer_projection_frame (texture_displacement_patch_frame in
+// the bake frame).
+std::shared_ptr<const TexturePreviewRenderData>
+TextureDisplacementService::buildPreviewPayload(const VolumeBakeInput &input,
+                                                const indexed_triangle_set &displaced,
+                                                int previewSlot) const
+{
+  Slic3r::ModelVolume *mv = volumeAt(input.objectIndex, input.volumeIndex);
+  // The volume was replaced since the worker snapshot: no payload.
+  if (!mv || quint64(mv->id().id) != input.volumeId)
+    return nullptr;
+
+  auto payload = std::make_shared<TexturePreviewRenderData>();
+  payload->objectIndex = input.objectIndex;
+  payload->volumeIndex = input.volumeIndex;
+  payload->volumeId = input.volumeId;
+  // Engine ITS -> Qt-POD soup (one conversion per preview; the ITS itself
+  // stays in the service's previewMesh cache for direct consumers).
+  {
+    const size_t triCount = displaced.indices.size();
+    payload->triangles.resize(int(triCount * 9));
+    float *soup = payload->triangles.data();
+    for (size_t f = 0; f < triCount; ++f)
+      for (int k = 0; k < 3; ++k) {
+        const int idx = displaced.indices[f][k];
+        const Slic3r::Vec3f &v = displaced.vertices[size_t(idx)];
+        float *dst = soup + f * 9 + size_t(k) * 3;
+        dst[0] = v.x();
+        dst[1] = v.y();
+        dst[2] = v.z();
+      }
+  }
+  // The GL-world chain the VM stamped for this volume (identity until set).
+  {
+    const auto worldIt = m_previewWorldGl.find({input.objectIndex, input.volumeIndex});
+    if (worldIt != m_previewWorldGl.end()) {
+      std::copy(worldIt->second.begin(), worldIt->second.end(), payload->worldGl);
+      payload->hasWorldGl = true;
+    }
+  }
+
+  // ── Paint flags onto the displaced topology (the bake's own foot-point
+  // transfer, limited to the ACTIVE layer's slot mask). ──
+  if (previewSlot >= 0 && previewSlot < int(Slic3r::TEXTURE_DISPLACEMENT_MAX_LAYERS)) {
+    const Slic3r::TriangleSelector::TriangleSplittingData mask =
+        mv->texture_displacement_facet(previewSlot).get_data();
+    payload->maskTimestamp = quint64(mv->texture_displacement_facet(previewSlot).timestamp());
+    if (!mask.bitstream.empty() || !mask.triangles_to_split.empty()) {
+      const std::vector<uint8_t> painted =
+          Slic3r::transfer_facet_paint(input.base_mesh, mask, displaced);
+      payload->paintedPerTriangle =
+          QVector<uint8_t>(painted.cbegin(), painted.cend());
+    } else {
+      payload->paintedPerTriangle.fill(0, int(displaced.indices.size()));
+    }
+
+    // ── Per-corner UVs for the vertex-uv projections, exact only while the
+    // preview kept the base topology (the classic path; pipeline_v2 refines
+    // and loses the per-triangle source map, so those fall back to the
+    // in-shader triplanar reconstruction exactly like upstream's
+    // use_vertex_uv=0). ──
+    const bool topologyPreserved =
+        displaced.indices.size() == input.base_mesh.indices.size();
+    const auto layerIt = std::find_if(input.layers.begin(), input.layers.end(),
+                                      [previewSlot](const Slic3r::TextureDisplacementLayer &l) {
+                                        return l.slot == previewSlot;
+                                      });
+    if (topologyPreserved && layerIt != input.layers.end()) {
+      const Slic3r::TextureDisplacementLayer &layer = *layerIt;
+      const bool vertexUvProjection =
+          layer.projection_method == Slic3r::TextureProjectionMethod::LSCM ||
+          layer.projection_method == Slic3r::TextureProjectionMethod::ModelUV ||
+          layer.projection_method == Slic3r::TextureProjectionMethod::ViewProjected;
+      if (vertexUvProjection) {
+        // Painted patch + its source map (per base-mesh triangle), exactly
+        // what extract_painted_patch hands back for the bake.
+        Slic3r::TriangleSelector selector(*m_project->volumeMeshTriangleMesh(
+            input.objectIndex, input.volumeIndex));
+        if (m_project->deserializePaintIntoSelector(
+                input.objectIndex, input.volumeIndex,
+                PaintKind::TextureDisplacement, selector, previewSlot)) {
+          std::vector<int> patchSource;
+          const indexed_triangle_set patch =
+              selector.get_facets_strict(Slic3r::EnforcerBlockerType::ENFORCER,
+                                         &patchSource);
+          std::vector<Slic3r::Vec2f> cornerUv;
+          if (!patch.indices.empty() &&
+              patchSource.size() == patch.indices.size()) {
+            if (layer.projection_method == Slic3r::TextureProjectionMethod::LSCM) {
+              std::vector<Slic3r::Vec2f> uv =
+                  Slic3r::compute_lscm_corner_uvs(patch, layer);
+              // apply_uv_transform folds tiling/rotation/aspect/offset in —
+              // compute_lscm_corner_uvs returns the raw unwrap coordinates.
+              const float aspect = layer.image_data && !layer.image_data->empty()
+                                       ? [&] {
+                                           const auto decoded = Slic3r::decode_height_texture(layer, /*keep_decoded=*/false);
+                                           return decoded.empty() ? 1.f
+                                              : float(decoded.width) / float(std::max(1, decoded.height));
+                                       }()
+                                       : 1.f;
+              for (Slic3r::Vec2f &p : uv)
+                p = Slic3r::apply_uv_transform(p, layer, aspect);
+              cornerUv = std::move(uv);
+            } else if (layer.projection_method ==
+                           Slic3r::TextureProjectionMethod::ModelUV &&
+                       !input.model_uv.empty()) {
+              cornerUv = Slic3r::compute_model_corner_uvs(input.base_mesh,
+                                                          input.model_uv, patch,
+                                                          patchSource);
+            } else {
+              // ViewProjected: exact projective map per corner (the same
+              // project_uv_projective the bake samples through; a corner
+              // behind the projector leaves the uv at 0, where the sampler
+              // reads a non-tiled placement's outside as height 0).
+              cornerUv.assign(patch.indices.size() * 3, Slic3r::Vec2f::Zero());
+              for (size_t f = 0; f < patch.indices.size(); ++f)
+                for (int k = 0; k < 3; ++k) {
+                  const Slic3r::Vec3f &pos =
+                      patch.vertices[size_t(patch.indices[f][size_t(k)])];
+                  Slic3r::Vec2f uv;
+                  if (Slic3r::project_uv_projective(layer.view_project_matrix, pos, uv))
+                    cornerUv[f * 3 + size_t(k)] = uv;
+                }
+            }
+          }
+          // Fan the patch corner UVs out over the full displaced mesh's
+          // triangle list (unpainted triangles keep uv 0; weight 0 gates
+          // them out of the shading anyway). Qt layout: uv2 per corner,
+          // triangle-major like the soup.
+          if (cornerUv.size() == patch.indices.size() * 3) {
+            QVector<float> full(int(displaced.indices.size()) * 6, 0.0f);
+            for (size_t f = 0; f < patch.indices.size(); ++f) {
+              const int base_tri = patchSource[f];
+              if (base_tri < 0 || size_t(base_tri) >= displaced.indices.size())
+                continue;
+              for (int k = 0; k < 3; ++k) {
+                full[size_t(base_tri) * 6 + size_t(k) * 2] = cornerUv[f * 3 + size_t(k)].x();
+                full[size_t(base_tri) * 6 + size_t(k) * 2 + 1] = cornerUv[f * 3 + size_t(k)].y();
+              }
+            }
+            payload->cornerUv = std::move(full);
+          }
+        }
+      }
+    }
+
+    // Decoded height field for the sampler: the decode-cache result packed
+    // into the Qt payload (row-major grayscale bytes; the pass uploads them
+    // to an R8 texture C++-side).
+    if (layerIt != input.layers.end() && !layerIt->empty()) {
+      const Slic3r::DecodedHeightTexture decoded =
+          Slic3r::decode_height_texture(*layerIt);
+      if (!decoded.empty()) {
+        payload->heightWidth = decoded.width;
+        payload->heightHeight = decoded.height;
+        payload->heightPixels = QByteArray(reinterpret_cast<const char *>(decoded.pixels.data()),
+                                           int(decoded.pixels.size()));
+      }
+    }
+  }
+
+  // ── Patch frame for the wrapping projections (Cylindrical/Spherical), in
+  // the bake frame — the frame the shader's tex_pos lives in. ──
+  const auto layerIt = std::find_if(input.layers.begin(), input.layers.end(),
+                                    [previewSlot](const Slic3r::TextureDisplacementLayer &l) {
+                                      return l.slot == previewSlot;
+                                    });
+  if (layerIt != input.layers.end() &&
+      (layerIt->projection_method == Slic3r::TextureProjectionMethod::Cylindrical ||
+       layerIt->projection_method == Slic3r::TextureProjectionMethod::Spherical)) {
+    // The bake frame: world orientation + scale anchored at the texture
+    // anchor (texture_displacement_bake_frame), then back into the
+    // anchor-relative space the shader projects in (world - tex_anchor).
+    const Slic3r::Transform3d bakeFrame =
+        Slic3r::texture_displacement_bake_frame(input.volume_to_world,
+                                                input.texture_anchor);
+    const bool framed = !bakeFrame.matrix().isApprox(Slic3r::Transform3d::Identity().matrix());
+    const Slic3r::Transform3d anchorInv =
+        Slic3r::Transform3d(Eigen::Translation3d(-input.texture_anchor));
+    const auto to_anchor_frame = [&](const indexed_triangle_set &src) {
+      indexed_triangle_set out = src;
+      if (framed)
+        for (Slic3r::Vec3f &v : out.vertices)
+          v = (bakeFrame * v.cast<double>()).cast<float>();
+      for (Slic3r::Vec3f &v : out.vertices)
+        v = (anchorInv * v.cast<double>()).cast<float>();
+      return out;
+    };
+    Slic3r::TriangleSelector selector(*m_project->volumeMeshTriangleMesh(
+        input.objectIndex, input.volumeIndex));
+    if (m_project->deserializePaintIntoSelector(
+            input.objectIndex, input.volumeIndex,
+            PaintKind::TextureDisplacement, selector, previewSlot)) {
+      const indexed_triangle_set patch = selector.get_facets_strict(
+          Slic3r::EnforcerBlockerType::ENFORCER);
+      if (!patch.indices.empty()) {
+        const indexed_triangle_set framePatch = to_anchor_frame(patch);
+        const indexed_triangle_set frameMesh = to_anchor_frame(input.base_mesh);
+        Slic3r::Vec3f averageNormal;
+        Slic3r::Vec3f centerBake, axisBake;
+        Slic3r::texture_displacement_patch_frame(
+            framePatch, Slic3r::texture_displacement_vertex_normals(frameMesh),
+            centerBake, axisBake, averageNormal);
+        // The extraction/shader frame is GL world minus the volume's world
+        // origin: carry the patch frame out of the bake frame with the same
+        // linear maps (pc_gl = W * B^-1 * pc_bake, axis likewise), where W is
+        // the stamped GL chain's linear part and B the bake frame's.
+        const auto worldIt = m_previewWorldGl.find({input.objectIndex, input.volumeIndex});
+        Eigen::Matrix4f wLin = Eigen::Matrix4f::Identity();
+        if (worldIt != m_previewWorldGl.end()) {
+          for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c)
+              wLin(r, c) = worldIt->second[size_t(r * 4 + c)];
+          wLin.block<3, 1>(0, 3).setZero();  // linear part only
+        }
+        const Eigen::Matrix4f bLin =
+            (input.volume_to_world *
+             Slic3r::Transform3d(Eigen::Translation3d(input.texture_anchor)).inverse())
+                .matrix()
+                .cast<float>();
+        const Eigen::Matrix4f bakeToGl = wLin * bLin.inverse();
+        const Slic3r::Vec3f pcGl =
+            (bakeToGl * centerBake.homogeneous().cast<float>()).head<3>();
+        const Slic3r::Vec3f axisGl =
+            (bakeToGl.block<3, 3>(0, 0) * axisBake.cast<float>()).normalized();
+        if (pcGl.allFinite() && axisGl.allFinite()) {
+          payload->patchCenter[0] = pcGl.x();
+          payload->patchCenter[1] = pcGl.y();
+          payload->patchCenter[2] = pcGl.z();
+          payload->patchAxis[0] = axisGl.x();
+          payload->patchAxis[1] = axisGl.y();
+          payload->patchAxis[2] = axisGl.z();
+          payload->hasPatchFrame = true;
+        }
+      }
+    }
+  }
+  return payload;
 }
 
 // ── bake commit (GUI thread; upstream BakeJob::finalize commit lambda) ─────
@@ -1083,6 +1376,10 @@ void TextureDisplacementService::commitBake(const VolumeBakeInput &input,
   m_lastError.clear();
   m_lastStatus = tr("烘焙完成");
   m_paintCountCache.clear();
+  // The displaced preview described the pre-bake surface: drop the payload
+  // so the viewport overlay returns to zero vertices (upstream closes the
+  // preview when the bake commits).
+  clearPreviewRenderData(input.objectIndex, input.volumeIndex);
   emit jobStateChanged();
   emit bakeFinished(input.objectIndex, input.volumeIndex, true, QString());
 }

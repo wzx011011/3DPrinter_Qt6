@@ -1,4 +1,5 @@
 #include "RhiViewportRenderer.h"
+#include "core/rendering/TexturePreviewRenderData.h" // B5-B preview bus
 #include "RhiViewport.h"
 #include "core/rendering/BedSurfaceLayout.h"
 #include "core/rendering/GizmoMath.h"
@@ -50,6 +51,7 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   auto *viewport = qobject_cast<RhiViewport *>(item);
   if (viewport == nullptr)
     return;
+  m_viewport = viewport; // B5-B: uploadCameraUniform mirrors the clip matrix here
   // FIX5M: skip everything for hidden canvases. Prepare/Preview/Assemble
   // are persistent siblings toggled by `visible` (Plater.qml ARCH-07);
   // without this gate each of the three RhiViewports parsed the same
@@ -289,6 +291,25 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // v2.5.3 collision volumes (B2): forwarded like the parallel zones; the
   // setter is diff-guarded so sessions without volumes cost nothing.
   m_prepareScene.setCollisionVolumes(viewport->m_collisionVolumes);
+  // ── B5-B texture-displacement preview surface ──
+  // Light knobs (mode / uniform floats / resolved target) from the viewport
+  // properties, then the heavy payload straight off the C++ bus (revision-
+  // stamped; the attach is diff-guarded so a steady frame costs nothing).
+  m_prepareScene.setTexturePreviewSurface(
+      viewport->m_texturePreviewMode,
+      [&viewport] {
+        QVector<float> uniforms;
+        uniforms.reserve(viewport->m_texturePreviewUniforms.size());
+        for (const QVariant &u : viewport->m_texturePreviewUniforms)
+          uniforms.append(float(u.toDouble()));
+        return uniforms;
+      }(),
+      viewport->m_texturePreviewObject, viewport->m_texturePreviewVolume);
+  {
+    const auto sample = OWzx::TexturePreviewBus::instance().latest(
+        viewport->m_texturePreviewObject, viewport->m_texturePreviewVolume);
+    m_prepareScene.attachTexturePreviewPayload(sample.data, sample.revision);
+  }
   {
     QVector<float> heights;
     heights.reserve(viewport->m_bedExtruderHeights.size());

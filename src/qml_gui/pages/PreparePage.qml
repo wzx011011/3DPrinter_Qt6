@@ -19,26 +19,20 @@ Item {
     property int activeGizmoDragMode: GLViewport.GizmoMove
     readonly property int gizmoPanelTopOffset: 74
     readonly property bool visualCompareActive: typeof Backend !== "undefined" && Backend.visualCompareMode
-    // Phase 241 (PAGE-04): units preference (upstream use_inches,
-    // Preferences.cpp:1109) for length readouts — display-only mm <-> inch
-    // conversion; every stored transform stays in mm.
+    // Phase 241 (PAGE-04): units preference (upstream use_inches, Preferences.cpp:1109)
+    // for readouts — display-only mm <-> inch; stored transforms stay mm.
     readonly property var settingsVm: (typeof Backend !== "undefined" && Backend) ? Backend.settingsViewModel : null
     readonly property int targetViewportTopInset: 58
     readonly property int targetViewportBottomInset: 50
-    // Q11-⑦: the bottom plate bar (Phase 76 compact strip, restored verbatim
-    // 2026-09-24 only to satisfy QmlUiAuditTests string locks after the
-    // layout-5 removal judged it off-design) is gone per AGENTS.md — off-
-    // design UI is removed together with its locks, not resurrected for a
-    // test. Plate add/switch entry points live on GLToolbars and the plate
-    // context menus; per-plate state stays on the PlateSettingsDialog. The
-    // bottom inset now reserves room for the navigator cube only.
-    // v5.16 (NAVIGATOR): the cube replaces the old flat view-button row at
-    // the viewport's bottom-left corner.
+    // Q11-⑦: the bottom plate bar is gone per AGENTS.md (off-design UI is removed
+    // together with its locks, not resurrected; plate add/switch live on GLToolbars
+    // + plate context menus, per-plate state on PlateSettingsDialog). v5.16
+    // (NAVIGATOR): the cube replaces the old flat view-button row; the bottom inset
+    // reserves room for the navigator cube only.
     // Phase 4: sidebar dockable 三态透传 (Backend → Plater → PreparePage → DockableSidebar)
     property bool sidebarCollapsed: false
-    // Phase 164 (SW-01): sidebar is now resizable within [300, 520] — was
-    // min==max==392 making the drag handle a no-op. Bound to Backend.* which
-    // sources from BackendContext's kSidebar{Min,Max,Default}Width constants.
+    // Phase 164 (SW-01): sidebar resizable within [300, 520] — was min==max==392
+    // (no-op drag handle); bound to Backend.* (kSidebar{Min,Max,Default}Width).
     property int sidebarWidth: Backend ? Backend.sidebarWidth : 392
     property int sidebarMinWidth: Backend ? Backend.sidebarMinWidth : 300
     property int sidebarMaxWidth: Backend ? Backend.sidebarMaxWidth : 520
@@ -377,7 +371,6 @@ Item {
         // injected, so the print flow always opened with an empty device list.
         monitorVm: typeof Backend !== "undefined" ? Backend.monitorViewModel : null
     }
-
 
     Rectangle {
         anchors.fill: parent
@@ -718,6 +711,14 @@ Item {
                     gizmoPanelTopOffset: root.gizmoPanelTopOffset
                 }
 
+                PrepareTextureDisplacementPanel {
+                    anchors.fill: parent
+                    z: 10
+                    editorVm: root.editorVm
+                    viewport3d: root.viewport3d
+                    gizmoPanelTopOffset: root.gizmoPanelTopOffset
+                }
+
                 PrepareMeasureAndMeshPanels {
                     anchors.fill: parent
                     z: 10
@@ -793,7 +794,6 @@ Item {
             repeat: false
             onTriggered: root.captureMissingPlateThumbnails()
         }
-
 
     }
 }

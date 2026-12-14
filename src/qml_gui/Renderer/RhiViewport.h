@@ -101,6 +101,18 @@ class RhiViewport : public QQuickRhiItem
   // PrepareSceneData::setCollisionVolumes each synchronize (diff-guarded);
   // an empty list (no collision volumes configured) renders nothing.
   Q_PROPERTY(QVariantList collisionVolumes READ collisionVolumes WRITE setCollisionVolumes)
+  // ── B5-B (v2.5.3 texture displacement): preview-surface light channel ──
+  // The displaced preview MESH travels the C++ TexturePreviewBus
+  // (TexturePreviewRenderData.h); only these small knobs cross QML. The
+  // sync forwards them into PrepareSceneData + pulls the bus each frame.
+  Q_PROPERTY(int texturePreviewMode READ texturePreviewMode WRITE setTexturePreviewMode)
+  Q_PROPERTY(QVariantList texturePreviewUniforms READ texturePreviewUniforms WRITE setTexturePreviewUniforms)
+  Q_PROPERTY(int texturePreviewObject READ texturePreviewObject WRITE setTexturePreviewObject)
+  Q_PROPERTY(int texturePreviewVolume READ texturePreviewVolume WRITE setTexturePreviewVolume)
+  // B5-B: the live camera world->clip matrix (the flip-compensated product
+  // uploadCameraUniform writes into the UBO), mirrored for the projector
+  // overlay's capture math. 16 floats (row-major) — light values.
+  Q_PROPERTY(QVariantList viewProjectionMatrix READ viewProjectionMatrix WRITE setViewProjectionMatrix NOTIFY viewProjectionMatrixChanged)
   // v5.16 (BEDTYPE-TEX): BBL-only bed-type texture gates + assets + the
   // current plate's bed type index (Slic3r BedType).
   Q_PROPERTY(bool bedTypeTexturesActive READ bedTypeTexturesActive WRITE setBedTypeTexturesActive)
@@ -462,7 +474,13 @@ public:
     // AU-3: Brim ears gizmo (upstream GLGizmoBrimEars, EType::BrimEars).
     // Click places/selects ear points; markers render via the translucent
     // fill pipeline gated on this mode (mirrors GizmoHollow plumbing).
-    GizmoBrimEars = 21
+    GizmoBrimEars = 21,
+    // B5-B (v2.5.3 texture displacement): the texture-displacement workspace
+    // (upstream GLGizmoTextureDisplacement, EType::TextureDisplacement).
+    // Activation routes activePaintKind to 4 (PaintKind::TextureDisplacement)
+    // so strokes paint the active layer slot, and opens the
+    // PrepareTextureDisplacementPanel (layer stack + preview/bake controls).
+    GizmoTextureDisplacement = 22
   };
   Q_ENUM(GizmoMode)
 
@@ -586,6 +604,23 @@ public:
   // diff-checks it through the sync each frame.
   QVariantList collisionVolumes() const { return m_collisionVolumes; }
   void setCollisionVolumes(const QVariantList &value);
+  // B5-B preview-surface light channel (see the properties above).
+  int texturePreviewMode() const { return m_texturePreviewMode; }
+  void setTexturePreviewMode(int mode) { m_texturePreviewMode = mode; }
+  const QVariantList &texturePreviewUniforms() const { return m_texturePreviewUniforms; }
+  void setTexturePreviewUniforms(const QVariantList &value) { m_texturePreviewUniforms = value; }
+  int texturePreviewObject() const { return m_texturePreviewObject; }
+  void setTexturePreviewObject(int value) { m_texturePreviewObject = value; }
+  int texturePreviewVolume() const { return m_texturePreviewVolume; }
+  void setTexturePreviewVolume(int value) { m_texturePreviewVolume = value; }
+  const QVariantList &viewProjectionMatrix() const { return m_viewProjectionMatrix; }
+  void setViewProjectionMatrix(const QVariantList &value)
+  {
+    if (m_viewProjectionMatrix == value)
+      return;
+    m_viewProjectionMatrix = value;
+    emit viewProjectionMatrixChanged();
+  }
   bool bedTypeTexturesActive() const { return m_bedTypeTexturesActive; }
   void setBedTypeTexturesActive(bool value);
   bool bedCaliLinesActive() const { return m_bedCaliLinesActive; }
@@ -1013,6 +1048,7 @@ public:
   void deliverThumbnail(const QImage &image, int plateIndex, int variant = 0);
 
 signals:
+  void viewProjectionMatrixChanged(); // B5-B: live camera clip matrix mirror
   void renderStoreChanged();
   void bedTextureUrlChanged();
   void canvasTypeChanged();
@@ -1452,6 +1488,12 @@ private:
   QVariantList m_imexParallelZones;
   QString m_imexVizTheme;
   QVariantList m_collisionVolumes;
+  // B5-B preview-surface light channel (the mesh payload never lands here).
+  int m_texturePreviewMode = 0;
+  QVariantList m_texturePreviewUniforms;
+  int m_texturePreviewObject = -1;
+  int m_texturePreviewVolume = -1;
+  QVariantList m_viewProjectionMatrix;
   bool m_bedTypeTexturesActive = false;
   bool m_bedCaliLinesActive = false;
   QString m_bedTypeImagesDir;

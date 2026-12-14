@@ -40,6 +40,8 @@
 #include <libslic3r/Point.hpp>
 #include <libslic3r/TextureDisplacement.hpp>
 
+#include "core/rendering/TexturePreviewRenderData.h"
+
 #include <QObject>
 #include <QString>
 #include <QVariantList>
@@ -193,6 +195,26 @@ public:
   /// it). Never crosses QML.
   std::shared_ptr<const indexed_triangle_set>
   previewMesh(int objectIndex, int volumeIndex) const;
+  // ── B5-B: render payload (C++-only; travels the TexturePreviewBus) ──────
+  /// requestPreview targets the ACTIVE texture layer slot so the payload's
+  /// per-triangle paint flags + corner UVs come from the layer the panel is
+  /// editing (upstream previews the active layer's patch).
+  bool requestPreview(int objectIndex, int volumeIndex, int textureSlot);
+  /// The latest render payload for this volume (null before the first
+  /// preview or after a bake/clear). Published to TexturePreviewBus at the
+  /// same time; RhiViewportSync pulls the bus C++-side, so this accessor is
+  /// for tests / direct consumers.
+  std::shared_ptr<const TexturePreviewRenderData>
+  previewRenderData(int objectIndex, int volumeIndex) const;
+  /// Drop the cached preview payload for one volume (mesh replaced, layer
+  /// stack mutated): clears the bus sample so the pass renders zero vertices.
+  void clearPreviewRenderData(int objectIndex, int volumeIndex);
+  /// Stamp the volume-local -> rendered-GL-world chain the NEXT payload build
+  /// for this volume carries (the EditorViewModel resolves it from the same
+  /// render channel the paint overlay picks through). Identity when never
+  /// set (headless use renders the volume-local mesh).
+  void setPreviewWorldTransform(int objectIndex, int volumeIndex,
+                                const QMatrix4x4 &worldGl);
   /// True while a preview/bake worker is running.
   bool isBusy() const { return m_busy.load(); }
   double lastProgress() const { return m_lastProgress; }
@@ -287,11 +309,20 @@ private:
   /// Main-thread snapshot of the volume for a worker run (mirrors
   /// texture_displacement_bake_volume / the preview job's input gather).
   void snapshotFromVolume(Slic3r::ModelVolume &mv, VolumeBakeInput &input, bool isPreview) const;
-  void runJob(VolumeBakeInput input, bool isPreview);
+  void runJob(VolumeBakeInput input, bool isPreview, int previewSlot);
   void finishJob(int generation, const VolumeBakeInput &input,
                  std::shared_ptr<indexed_triangle_set> result,
-                 bool canceled, bool isPreview, const QString &workerError);
+                 bool canceled, bool isPreview, int previewSlot,
+                 const QString &workerError);
   void commitBake(const VolumeBakeInput &input, indexed_triangle_set &&result);
+  /// Build the B5-B render payload (GUI thread, right after the preview
+  /// result lands): paint flags transferred onto the displaced topology,
+  /// per-corner UVs when the topology matches the base mesh, the decoded
+  /// height field and the wrapping projections' patch frame. Returns a null
+  /// pointer when the volume was replaced meanwhile.
+  std::shared_ptr<const TexturePreviewRenderData>
+  buildPreviewPayload(const VolumeBakeInput &input, const indexed_triangle_set &displaced,
+                      int previewSlot) const;
   void reportProgress(int percent, int generation = -1);
 
   ProjectService *m_project = nullptr;
@@ -315,8 +346,13 @@ private:
     int generation = 0;
     quint64 volumeId = 0;
     std::shared_ptr<const indexed_triangle_set> mesh;
+    // B5-B: the render payload published to TexturePreviewBus with the mesh.
+    std::shared_ptr<const TexturePreviewRenderData> renderData;
   };
   std::map<std::pair<int, int>, PreviewCacheEntry> m_previewCache;
+  /// Volume-local -> GL world chain stamped by the VM before a preview
+  /// request (row-major 16); carried into the payload build.
+  std::map<std::pair<int, int>, std::array<float, 16>> m_previewWorldGl;
   /// Session-only layer enablement keyed (objectIndex, volumeId) -> slot.
   std::map<std::pair<int, quint64>,
            std::array<bool, size_t(Slic3r::TEXTURE_DISPLACEMENT_MAX_LAYERS)>>

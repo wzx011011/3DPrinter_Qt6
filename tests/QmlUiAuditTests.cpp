@@ -8493,7 +8493,11 @@ void QmlUiAuditTests::v50EmbossWiringAndSvgWired()
   // GLGizmoEmboss.
   QVERIFY2(glToolbars.contains(QStringLiteral("GLViewport.GizmoEmboss")),
            "EMB-05: GLToolbars must keep the GizmoEmboss entry (primary gizmo row)");
-  QVERIFY2(!glToolbars.contains(QStringLiteral("GLViewport.GizmoText")),
+  // Word-boundary match: the lock forbids the REMOVED duplicate GizmoText
+  // button, not the B5-B GizmoTextureDisplacement tool that legitimately
+  // extends the prefix.
+  QVERIFY2(!QRegularExpression(QStringLiteral("GLViewport\\.GizmoText\\b"))
+                .match(glToolbars).hasMatch(),
            "EMB-05: the duplicate GizmoText toolbar button must stay removed (single upstream Emboss gizmo)");
   // EMB-07 (updated 2026-10-09, unlocks the toolbar-button lock): upstream
   // never shows SVG on the toolbar (GLGizmoSVG.hpp:89 on_is_selectable =
@@ -11023,6 +11027,7 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
   // src/qml_gui (the four known QML trees).
   QMap<QString, QString> corpus;
   const QStringList directories = {QStringLiteral("."), QStringLiteral("pages"), QStringLiteral("panels"),
+                                   QStringLiteral("panels/prepare"),
                                    QStringLiteral("components"), QStringLiteral("controls"),
                                    QStringLiteral("dialogs"), QStringLiteral("Models")};
   for (const QString &dir : directories) {
@@ -11109,6 +11114,10 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
       // every Clone route calls) and requestAddPrimitiveFlow open them.
       {QStringLiteral("CloneDialog.qml"), QStringLiteral("cloneDialog.open()")},
       {QStringLiteral("PrimitiveSizeDialog.qml"), QStringLiteral("primitiveSizeDialog.open()")},
+      // B5-B: hosted in PrepareTextureDisplacementPanel; the UV editor button
+      // opens it (uvEditorDialog id in the panel file).
+      {QStringLiteral("TextureUvEditorDialog.qml"),
+       QStringLiteral("uvEditorDialog.open()")},
   };
 
   // 1. Every dialogs/*.qml on disk is qrc-registered and present in the table.

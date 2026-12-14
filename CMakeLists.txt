@@ -152,6 +152,13 @@ endif()
         # build_texture_displacement engine (REUSED, not reimplemented).
         src/core/services/TextureDisplacementService.cpp
         src/core/services/TextureDisplacementService.h
+        # B5-B: C++-only preview payload + revision-stamped bus (the heavy
+        # preview data route; never crosses QML).
+        src/core/rendering/TexturePreviewRenderData.cpp
+        src/core/rendering/TexturePreviewRenderData.h
+        # B5-B: the preview-surface extraction, split so PrepareSceneData.cpp
+        # stays Qt-only for the standalone test targets.
+        src/core/rendering/TexturePreviewExtract.cpp
         src/core/services/PresetService.cpp
         src/core/services/PresetService.h
         src/core/services/DeviceServiceMock.cpp
@@ -401,6 +408,9 @@ endif()
         src/qml_gui/Renderer/passes/RenderPasses.h
         src/qml_gui/Renderer/passes/BedGridPass.cpp
         src/qml_gui/Renderer/passes/ModelMeshPass.cpp
+        # B5-B: the texture-displacement preview-surface pass (shaded +
+        # uvcheck pipelines over the C++-bus preview payload).
+        src/qml_gui/Renderer/passes/TextureDisplacementPass.cpp
         src/qml_gui/Renderer/passes/InstancedModelPass.cpp
         src/qml_gui/Renderer/passes/GCodeToolpathPass.cpp
         src/qml_gui/Renderer/passes/GizmoPass.cpp
@@ -451,6 +461,9 @@ endif()
     target_sources(owzx_app_core PRIVATE
         src/qml_gui/CameraImageProvider.h
         src/qml_gui/CameraImageProvider.cpp
+        # B5-B: texture-displacement layer thumbnails (image://texturethumb).
+        src/qml_gui/TextureThumbnailProvider.h
+        src/qml_gui/TextureThumbnailProvider.cpp
     )
     # v2.8 P2-C: FTP 上传服务（libcurl FTPS，发送打印任务到 Bambu 打印机）
     target_sources(owzx_app_core PRIVATE
@@ -725,6 +738,13 @@ endif()
             150
         FILES
             src/qml_gui/Renderer/shaders/bed_texture.frag
+            # B5-B: texture-displacement preview needs derivatives
+            # (dFdx/dFdy) + explicit-LOD sampling, so it ships with the
+            # modern GLSL 150+ floor like bed_texture/gcode_instanced.
+            src/qml_gui/Renderer/shaders/texture_displacement_shaded.vert
+            src/qml_gui/Renderer/shaders/texture_displacement_shaded.frag
+            src/qml_gui/Renderer/shaders/texture_displacement_uvcheck.vert
+            src/qml_gui/Renderer/shaders/texture_displacement_uvcheck.frag
             src/qml_gui/Renderer/shaders/gcode_instanced.vert
             src/qml_gui/Renderer/shaders/gcode_instanced.frag
             src/qml_gui/Renderer/shaders/gcode_lines.vert
@@ -1172,6 +1192,11 @@ if(BUILD_TESTING)
         src/core/rendering/PickingRaycaster.h
         src/core/rendering/PickingPrimitives.h
         src/core/rendering/ViewportContextHit.h
+        # B5-B: the preview-surface extraction + payload (Qt-POD only -- no
+        # engine headers, keeping this target link-engine-free).
+        src/core/rendering/TexturePreviewExtract.cpp
+        src/core/rendering/TexturePreviewRenderData.cpp
+        src/core/rendering/TexturePreviewRenderData.h
     )
     target_include_directories(PrepareSceneDataTests PRIVATE src)
     # O3: PrepareSceneData.cpp calls meshopt_optimizeVertexCache.
@@ -1284,6 +1309,7 @@ if(BUILD_TESTING)
     target_include_directories(ObjectPickingTests PRIVATE src
         "${CMAKE_SOURCE_DIR}/vendor/meshoptimizer")
     target_link_libraries(ObjectPickingTests PRIVATE Qt6::Test Qt6::Core Qt6::Gui owzx_meshopt)
+
     add_test(NAME ObjectPickingTests COMMAND ObjectPickingTests)
     set_tests_properties(ObjectPickingTests PROPERTIES
         ENVIRONMENT "PATH=${_qt6_bin_dir};$ENV{PATH}"

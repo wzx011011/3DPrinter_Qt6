@@ -79,6 +79,8 @@ static void enableWindowShadowAndRoundedCorner(QWindow *window)
 
 #include "BackendContext.h"
 #include "qml_gui/CameraImageProvider.h"
+#include "core/viewmodels/EditorViewModel.h" // B5-B thumbnail provider typing
+#include "qml_gui/TextureThumbnailProvider.h" // B5-B texture layer thumbnails
 
 static void appendStartupLog(const QString &line)
 {
@@ -683,6 +685,12 @@ int main(int argc, char *argv[])
   // provider 归 engine 所有，engine 在进程退出时被故意 leak（见上方注释），故不手动释放。
   engine->addImageProvider(QStringLiteral("camera"),
                            new CameraImageProvider(backend->cameraService()));
+
+  // B5-B：纹理置换层缩略图提供者（image://texturethumb/<obj>_<vol>_<layer>），
+  // UV 编辑器与层列表从 C++ 侧按需解码 PNG，字节不穿 QML 绑定。
+  engine->addImageProvider(QStringLiteral("texturethumb"),
+                           new TextureThumbnailProvider(
+                               static_cast<EditorViewModel *>(backend->editorViewModel())));
 
   appendStartupLog(QStringLiteral("calling engine->load(main.qml)"));
   // --qml-dev: load from the source checkout (dev UI iteration, no rebuild).

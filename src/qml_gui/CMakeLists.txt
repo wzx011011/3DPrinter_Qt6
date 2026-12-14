@@ -88,6 +88,11 @@ qt_add_qml_module(owzx_qml
         panels/prepare/PrepareTransformPanels.qml
         panels/prepare/PrepareCutPanels.qml
         panels/prepare/PreparePaintPanels.qml
+        # B5-B: texture-displacement workspace (layer panel + UV editor +
+        # view-projected projector overlay).
+        panels/prepare/PrepareTextureDisplacementPanel.qml
+        dialogs/TextureUvEditorDialog.qml
+        panels/prepare/TextureProjectorOverlay.qml
         panels/prepare/PrepareMeasureAndMeshPanels.qml
         panels/prepare/PrepareEmbossAndTextPanels.qml
         components/NavigatorLabels.qml

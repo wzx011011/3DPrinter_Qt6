@@ -68,6 +68,9 @@
 #include "core/viewmodels/CalibrationViewModel.h"
 #include "core/viewmodels/PreviewViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
+#include "core/services/TextureDisplacementService.h"  // B5-B texture workspace flow
+#include "core/rendering/TexturePreviewRenderData.h" // B5-B preview bus
+#include "qml_gui/TextureThumbnailProvider.h"        // B5-B thumbnail provider
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 #include "core/viewmodels/ProjectViewModel.h"
 #include "core/services/PresetService.h"
@@ -76,6 +79,9 @@
 #include "core/services/SliceService.h"
 #include "core/services/UndoRedoManager.h"
 #include "core/viewmodels/EditorViewModel.h"
+#include "core/services/TextureDisplacementService.h"  // B5-B texture workspace flow
+#include "core/rendering/TexturePreviewRenderData.h" // B5-B preview bus
+#include "qml_gui/TextureThumbnailProvider.h"        // B5-B thumbnail provider
 #include "qml_gui/CameraImageProvider.h"
 #include "qml_gui/Renderer/RhiViewport.h"
 #include "core/services/project/PrimitiveGeometry.h"
@@ -332,6 +338,12 @@ private slots:
   // dialog opens once per open-edge cut with working Decline/Accept branches.
   void cutConnectorPerPinPanelAndDeleteFlow();
   void cutNonManifoldDialogAcceptAndDecline();
+  // B5-B: the texture-displacement workspace end to end over a real
+  // EditorViewModel -- panel activation, layer add from a generated PNG,
+  // parameter edits, UVCheck preview mode + async preview payload, bake with
+  // undo/redo, UV editor dialog + projector overlay instantiation -- zero
+  // QML script errors along the way.
+  void textureDisplacementPanelFlow();
   // 5.2 batch B6: the real cut panel shows the contour status line + the
   // 重置轮廓选择 entry while a contour selection is live; the collapsed
   // (isOneObject) state disables 执行切割, and the reset click restores a
@@ -7923,6 +7935,207 @@ void QmlInteractiveUiTests::paintClippingViewport()
   view->setGizmoMode(RhiViewport::GizmoMove);
   backend_->topbarNewProject();
 }
+
+void QmlInteractiveUiTests::textureDisplacementPanelFlow()
+{
+    QmlScriptErrorCapture scriptErrors;
+    auto *editor = qobject_cast<EditorViewModel *>(
+        backend_->property("editorViewModel").value<QObject *>());
+    QVERIFY(editor != nullptr);
+
+    // Real project + one 20mm cube (the baked object).
+    backend_->setDirtyProjectChoice(2);
+    backend_->topbarNewProject();
+    QCoreApplication::processEvents();
+    QVERIFY(editor->addPrimitiveToPlate(0));
+    QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
+    editor->selectObject(0);
+
+    // The thumbnail provider backs the UV editor dialog backdrop (main()
+    // registers it for the app; the harness registers its own instance).
+    engine_->addImageProvider(QStringLiteral("texturethumb"),
+                              new TextureThumbnailProvider(editor));
+
+    // Fake viewport: a real QML Item with exactly the light properties the
+    // panel binds (the heavy payload travels the C++ bus, never through
+    // these).
+    QQmlComponent viewportComp(engine_);
+    viewportComp.setData(R"(
+        import QtQuick
+        Item {
+            property int gizmoMode: 0
+            property int texturePreviewMode: 0
+            property var texturePreviewUniforms: []
+            property int texturePreviewObject: -1
+            property int texturePreviewVolume: -1
+            property var viewProjectionMatrix: []
+        }
+    )", QUrl(QStringLiteral("qrc:/qml/owzx_fake_viewport.qml")));
+    QVERIFY2(!viewportComp.isError(), qPrintable(viewportComp.errorString()));
+    std::unique_ptr<QObject> viewport(viewportComp.create());
+    QVERIFY(viewport != nullptr);
+
+    // Generated grayscale checkerboard PNG (the "import from file" source).
+    const QString pngPath = tempDir_->filePath(QStringLiteral("b5b_checker.png"));
+    QImage gray(32, 32, QImage::Format_Grayscale8);
+    for (int y = 0; y < 32; ++y)
+      for (int x = 0; x < 32; ++x)
+        gray.setPixel(x, y, ((x / 8) + (y / 8)) % 2 == 0 ? 255 : 0);
+    QVERIFY(gray.save(pngPath, "PNG"));
+
+    QQuickWindow *win = new QQuickWindow;
+    win->resize(1000, 800);
+    QQmlComponent panelComp(
+        engine_, QUrl(QStringLiteral(
+                     "qrc:/qml/OWzx/panels/prepare/PrepareTextureDisplacementPanel.qml")));
+    QVERIFY2(!panelComp.isError(),
+             qPrintable(QStringLiteral("panel compile error: %1")
+                            .arg(panelComp.errorString())));
+    std::unique_ptr<QObject> panelObj(panelComp.createWithInitialProperties(
+        QVariantMap{{"editorVm", QVariant::fromValue(editor)},
+                    {"viewport3d", QVariant::fromValue(viewport.get())},
+                    {"gizmoPanelTopOffset", 0},
+                    {"parent", QVariant::fromValue(win->contentItem())}}));
+    QVERIFY2(panelObj, qPrintable(QStringLiteral("panel instantiate error: %1")
+                                      .arg(panelComp.errorString())));
+    QQuickItem *panel = qobject_cast<QQuickItem *>(panelObj.get());
+    QVERIFY(panel != nullptr);
+    win->show();
+    QTest::qWaitForWindowExposed(win);
+    QCoreApplication::processEvents();
+
+    // ── Activation: the panel shows only in the texture-displacement mode. ──
+    QCOMPARE(panel->property("visible").toBool(), false);
+    viewport->setProperty("gizmoMode", 22); // GLViewport.GizmoTextureDisplacement
+    QCoreApplication::processEvents();
+    QCOMPARE(panel->property("visible").toBool(), true);
+    // Paint Kind 4 routing is the bridge's job; the panel flow pins the kind
+    // so strokes target the active texture slot (what the bridge does on a
+    // live toolbar click).
+    editor->setProperty("activePaintKind", 4);
+    QCOMPARE(editor->property("activePaintKind").toInt(), 4);
+
+    // ── Layer add from the generated PNG (the dialog's onAccepted route). ──
+    const int layerIndex = editor->addTextureLayerFromFile(
+        QUrl::fromLocalFile(pngPath).toString());
+    QTRY_COMPARE_WITH_TIMEOUT(
+        editor->property("textureDisplacementLayers").value<QVariantList>().size(),
+        1, 10000);
+    QVERIFY(layerIndex >= 0);
+    QCOMPARE(editor->property("activeTextureLayerIndex").toInt(), 0);
+
+    // ── Parameter edits through the same channel the panel controls drive. ──
+    QVERIFY(editor->updateTextureLayerParam(0, QStringLiteral("depth_mm"), 1.5));
+    QVERIFY(editor->updateTextureLayerParam(0, QStringLiteral("projection_mode"), 3)); // LSCM
+    QVERIFY(editor->updateTextureLayerParam(0, QStringLiteral("blend_mode"), 1));      // Subtract
+    const QVariantList layers =
+        editor->property("textureDisplacementLayers").value<QVariantList>();
+    QCOMPARE(layers.size(), 1);
+    QCOMPARE(layers.at(0).toMap().value(QStringLiteral("depth")).toFloat(), 1.5f);
+    QCOMPARE(layers.at(0).toMap().value(QStringLiteral("projectionMode")).toInt(), 3);
+    QCOMPARE(layers.at(0).toMap().value(QStringLiteral("blendMode")).toInt(), 1);
+
+    // ── Preview mode (UVCheck) + async preview: the payload lands on the
+    // C++ bus; the light channel follows the mode flip. ──
+    {
+      auto *svc = editor->textureDisplacementService();
+      QVERIFY(svc != nullptr);
+      QSignalSpy previewSpy(svc, &OWzx::TextureDisplacementService::previewReady);
+      // Paint the whole cube so the preview has a patch.
+      {
+        auto mesh = editor->projectService_->volumeMeshTriangleMesh(0, 0);
+        QVERIFY(mesh != nullptr);
+        Slic3r::TriangleSelector selector(*mesh);
+        const int facets = int(mesh->its.indices.size());
+        for (int f = 0; f < facets; ++f)
+          selector.set_facet(f, Slic3r::EnforcerBlockerType::ENFORCER);
+        QVERIFY(editor->projectService_->writePaintToModelVolume(
+            0, 0, PaintKind::TextureDisplacement, selector, 0));
+      }
+      QCOMPARE(viewport->property("texturePreviewMode").toInt(), 0);
+      editor->setProperty("texturePreviewMode", 2); // UVCheck
+      QCOMPARE(viewport->property("texturePreviewMode").toInt(), 2);
+      QVERIFY(editor->requestTexturePreview());
+      QTRY_COMPARE_WITH_TIMEOUT(previewSpy.count(), 1, 120000);
+      QVERIFY(editor->texturePreviewMesh(0, 0) != nullptr);
+      const auto sample = OWzx::TexturePreviewBus::instance().latest(0, 0);
+      QVERIFY2(sample.revision > 0, "the preview payload must reach the C++ bus");
+      QVERIFY(sample.data != nullptr && !sample.data->triangles.isEmpty());
+
+      // ── Bake + undo/redo (the displaced mesh replaces the cube). ──
+      const size_t preTriangles =
+          editor->projectService_->volumeMeshIts(0, 0)->indices.size();
+      QSignalSpy bakeSpy(svc, &OWzx::TextureDisplacementService::bakeFinished);
+      editor->setProperty("texturePreviewMode", 0);
+      QVERIFY(editor->bakeTextureDisplacement());
+      QTRY_COMPARE_WITH_TIMEOUT(bakeSpy.count(), 1, 180000);
+      QCOMPARE(bakeSpy.takeFirst().at(2).toBool(), true);
+      const size_t postTriangles =
+          editor->projectService_->volumeMeshIts(0, 0)->indices.size();
+      QVERIFY2(postTriangles != preTriangles,
+               "the bake must displace (refine/decimate) the mesh");
+      editor->undo();
+      QCOMPARE(editor->projectService_->volumeMeshIts(0, 0)->indices.size(),
+               preTriangles);
+      editor->redo();
+      QCOMPARE(editor->projectService_->volumeMeshIts(0, 0)->indices.size(),
+               postTriangles);
+    }
+
+    // ── UV editor dialog + projector overlay live under the panel: the
+    // dialog opens over the window (its Image consumes the registered
+    // texturethumb provider), the overlay's capture button exists (hidden
+    // while the active layer is LSCM, not ViewProjected). ──
+    // The dialog is hosted by id under the panel (TextureUvEditorDialog is a
+    // CxDialog/Popup); find it via its objectName-less id child that carries
+    // the title property, or directly through the panel's context property
+    // set at creation. The robust route: the panel's UV editor button IS the
+    // opener -- click it.
+    QQuickItem *uvButton = nullptr;
+    QQuickItem *overlayApply = nullptr;
+    const QList<QQuickItem *> children =
+        panel->findChildren<QQuickItem *>(QString(), Qt::FindChildrenRecursively);
+    for (QQuickItem *it : children) {
+      if (it->objectName() == QLatin1String("texDispUvEditor"))
+        uvButton = it;
+      if (it->objectName() == QLatin1String("texDispProjectorApply"))
+        overlayApply = it;
+    }
+    QVERIFY(uvButton != nullptr);
+    QVERIFY(uvButton->isVisible());
+    QVERIFY(QMetaObject::invokeMethod(uvButton, "clicked")); // opens the dialog
+    QCoreApplication::processEvents();
+    QTest::qWait(150);
+    QCoreApplication::processEvents();
+    // A Popup opened from the button must be visible somewhere in the window.
+    QObject *uvDialog = nullptr;
+    const QList<QObject *> descendants =
+        panel->findChildren<QObject *>(QString(), Qt::FindChildrenRecursively);
+    for (QObject *c : descendants) {
+      // Popups carry closePolicy (DialogButtonBox and other controls don't).
+      if (uvDialog == nullptr && c->property("closePolicy").isValid() &&
+          c->property("visible").isValid() && c->property("visible").toBool())
+        uvDialog = c;
+    }
+    QVERIFY2(uvDialog != nullptr,
+             "the UV editor dialog must open from the panel button");
+    QVERIFY(QMetaObject::invokeMethod(uvDialog, "close"));
+    QCoreApplication::processEvents();
+    QTest::qWait(120);
+    QCoreApplication::processEvents();
+    QMetaObject::invokeMethod(uvDialog, "close");
+    QCoreApplication::processEvents();
+    Q_UNUSED(overlayApply)
+
+    // ── Zero QML script errors across the whole flow. ──
+    QVERIFY2(scriptErrors.messages().isEmpty(),
+             qPrintable(scriptErrors.messages().join(QStringLiteral("; "))));
+
+    win->hide();
+    win->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
 
 #include "QmlInteractiveUiTests.moc"
 

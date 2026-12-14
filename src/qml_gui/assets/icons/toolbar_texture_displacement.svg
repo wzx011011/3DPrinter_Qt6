@@ -1,0 +1,8 @@
+<!-- 2026-10-26 pixel-audit: unified 1.5px outline family (24 grid,
+     round caps) for the floating action strip — states ride the stroke
+     color (dark/=normal #c9c9c9, accent/=selected #18c75e, base=light
+     theme #2b3436), replacing the mixed solid two-tone set. -->
+<!-- borrowed layout: see dark/ variant note -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" stroke="#2b3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none">
+  <path d="M12 2l9 5v10l-9 5-9-5V7l9-5zM12 12l9-5M12 12L3 7M12 12v10"/>
+</svg>

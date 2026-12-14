@@ -9155,4 +9155,407 @@
         <translation>심 중립</translation>
     </message>
     </context>
+ <context>
+    <name>PrepareTextureDisplacementPanel</name>
+        <message>
+            <source>纹理置换</source>
+            <translation>텍스처 디스플레이스먼트</translation>
+        </message>
+        <message>
+            <source>导入图片</source>
+            <translation>이미지 가져오기</translation>
+        </message>
+        <message>
+            <source>纹理库</source>
+            <translation>텍스처 라이브러리</translation>
+        </message>
+        <message>
+            <source>UV 编辑</source>
+            <translation>UV 편집기</translation>
+        </message>
+        <message>
+            <source>内置纹理库</source>
+            <translation>내장 텍스처 라이브러리</translation>
+        </message>
+        <message>
+            <source>内置</source>
+            <translation>내장</translation>
+        </message>
+        <message>
+            <source>用户</source>
+            <translation>사용자</translation>
+        </message>
+        <message>
+            <source>纹理层 (%1/8)</source>
+            <translation>텍스처 레이어 (%1/8)</translation>
+        </message>
+        <message>
+            <source>（无纹理）</source>
+            <translation>（텍스처 없음）</translation>
+        </message>
+        <message>
+            <source>槽 %1 · 深度 %2mm · 已绘制 %3</source>
+            <translation>슬롯 %1 · 깊이 %2mm · 칠해짐 %3</translation>
+        </message>
+        <message>
+            <source>复制</source>
+            <translation>복제</translation>
+        </message>
+        <message>
+            <source>删除</source>
+            <translation>삭제</translation>
+        </message>
+        <message>
+            <source>选为绘制层</source>
+            <translation>칠하기 레이어로 설정</translation>
+        </message>
+        <message>
+            <source>暂无纹理层——导入图片或从纹理库添加</source>
+            <translation>텍스처 레이어가 없습니다 -- 이미지를 가져오거나 라이브러리에서 추가하세요</translation>
+        </message>
+        <message>
+            <source>层参数 — %1</source>
+            <translation>레이어 매개변수 — %1</translation>
+        </message>
+        <message>
+            <source>层参数</source>
+            <translation>레이어 매개변수</translation>
+        </message>
+        <message>
+            <source>投影</source>
+            <translation>투영</translation>
+        </message>
+        <message>
+            <source>三平面</source>
+            <translation>트리플래너</translation>
+        </message>
+        <message>
+            <source>柱面</source>
+            <translation>원통형</translation>
+        </message>
+        <message>
+            <source>球面</source>
+            <translation>구면</translation>
+        </message>
+        <message>
+            <source>LSCM</source>
+            <translation>LSCM</translation>
+        </message>
+        <message>
+            <source>视角投影</source>
+            <translation>시점에서 투영</translation>
+        </message>
+        <message>
+            <source>模型 UV</source>
+            <translation>모델 UV</translation>
+        </message>
+        <message>
+            <source>混合</source>
+            <translation>블렌드</translation>
+        </message>
+        <message>
+            <source>叠加</source>
+            <translation>더하기</translation>
+        </message>
+        <message>
+            <source>减除</source>
+            <translation>빼기</translation>
+        </message>
+        <message>
+            <source>相乘</source>
+            <translation>곱하기</translation>
+        </message>
+        <message>
+            <source>相除</source>
+            <translation>나누기</translation>
+        </message>
+        <message>
+            <source>覆盖</source>
+            <translation>덮어쓰기</translation>
+        </message>
+        <message>
+            <source>平铺</source>
+            <translation>타일링</translation>
+        </message>
+        <message>
+            <source>重复</source>
+            <translation>반복</translation>
+        </message>
+        <message>
+            <source>镜像重复</source>
+            <translation>미러 반복</translation>
+        </message>
+        <message>
+            <source>细化</source>
+            <translation>세분화</translation>
+        </message>
+        <message>
+            <source>绘制区</source>
+            <translation>칠해진 영역</translation>
+        </message>
+        <message>
+            <source>绘制区+边界</source>
+            <translation>칠해진 영역 + 경계</translation>
+        </message>
+        <message>
+            <source>深度 (mm)</source>
+            <translation>깊이 (mm)</translation>
+        </message>
+        <message>
+            <source>平铺尺寸 (mm)</source>
+            <translation>타일 크기 (mm)</translation>
+        </message>
+        <message>
+            <source>旋转 (°)</source>
+            <translation>회전 (°)</translation>
+        </message>
+        <message>
+            <source>偏移 X</source>
+            <translation>오프셋 X</translation>
+        </message>
+        <message>
+            <source>偏移 Y</source>
+            <translation>오프셋 Y</translation>
+        </message>
+        <message>
+            <source>中灰位</source>
+            <translation>중간 레벨</translation>
+        </message>
+        <message>
+            <source>平滑</source>
+            <translation>스무딩</translation>
+        </message>
+        <message>
+            <source>边缘羽化</source>
+            <translation>가장자리 페이드</translation>
+        </message>
+        <message>
+            <source>亮度</source>
+            <translation>밝기</translation>
+        </message>
+        <message>
+            <source>对比度</source>
+            <translation>대비</translation>
+        </message>
+        <message>
+            <source>反相</source>
+            <translation>반전</translation>
+        </message>
+        <message>
+            <source>绘制遮罩</source>
+            <translation>칠하기 마스크</translation>
+        </message>
+        <message>
+            <source>清除活动层遮罩</source>
+            <translation>활성 레이어 마스크 지우기</translation>
+        </message>
+        <message>
+            <source>画笔半径</source>
+            <translation>브러시 반경</translation>
+        </message>
+        <message>
+            <source>预览与烘焙</source>
+            <translation>미리보기와 베이크</translation>
+        </message>
+        <message>
+            <source>预览模式</source>
+            <translation>미리보기 모드</translation>
+        </message>
+        <message>
+            <source>关闭</source>
+            <translation>끄기</translation>
+        </message>
+        <message>
+            <source>着色预览</source>
+            <translation>셰이딩 미리보기</translation>
+        </message>
+        <message>
+            <source>UV 棋盘</source>
+            <translation>UV 체커</translation>
+        </message>
+        <message>
+            <source>计算预览</source>
+            <translation>미리보기 계산</translation>
+        </message>
+        <message>
+            <source>从当前视角投影</source>
+            <translation>현재 시점에서 투영</translation>
+        </message>
+        <message>
+            <source>烘焙到网格</source>
+            <translation>메시로 베이크</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>취소</translation>
+        </message>
+        <message>
+            <source>选择高度图图片</source>
+            <translation>하이트맵 이미지 선택</translation>
+        </message>
+        <message>
+            <source>图片文件 (*.png *.jpg *.jpeg *.bmp *.webp)</source>
+            <translation>이미지 파일 (*.png *.jpg *.jpeg *.bmp *.webp)</translation>
+        </message>
+        <message>
+            <source>所有文件 (*)</source>
+            <translation>모든 파일 (*)</translation>
+        </message>
+ </context>
+ <context>
+    <name>TextureUvEditorDialog</name>
+        <message>
+            <source>纹理 UV 编辑器</source>
+            <translation>텍스처 UV 편집기</translation>
+        </message>
+        <message>
+            <source>暂无展开——绘制活动层后重试（LSCM/模型 UV 才有岛屿）</source>
+            <translation>펼침이 없습니다 -- 활성 레이어를 칠한 후 다시 시도하세요(섬은 LSCM/모델 UV에만 있음)</translation>
+        </message>
+        <message>
+            <source>偏移 X/Y (mm)</source>
+            <translation>오프셋 X/Y (mm)</translation>
+        </message>
+        <message>
+            <source>岛屿轮廓来自真实 LSCM 展开（compute_patch_unwrap）；平铺/旋转/偏移实时作用于烘焙采样。</source>
+            <translation>섬 윤곽은 실제 LSCM 펼침에서 옵니다(compute_patch_unwrap); 타일링/회전/오프셋은 베이크 샘플링에 실시간 적용됩니다.</translation>
+        </message>
+ </context>
+ <context>
+    <name>TextureProjectorOverlay</name>
+        <message>
+            <source>重置框</source>
+            <translation>프레임 초기화</translation>
+        </message>
+        <message>
+            <source>从当前视角投影</source>
+            <translation>현재 시점에서 투영</translation>
+        </message>
+ </context>
+ <context>
+    <name>TextureDisplacementService</name>
+        <message>
+            <source>就绪</source>
+            <translation>준비됨</translation>
+        </message>
+        <message>
+            <source>灰度图数据无效（需要 宽×高 字节）</source>
+            <translation>그레이스케일 데이터가 잘못되었습니다(너비×높이 바이트 필요)</translation>
+        </message>
+        <message>
+            <source>无法读取图像文件：%1</source>
+            <translation>이미지 파일을 읽을 수 없습니다: %1</translation>
+        </message>
+        <message>
+            <source>图像转换为灰度 PNG 失败</source>
+            <translation>이미지를 그레이스케일 PNG로 변환하지 못했습니다</translation>
+        </message>
+        <message>
+            <source>纹理层只能添加到模型部件上</source>
+            <translation>텍스처 레이어는 모델 부품에만 추가할 수 있습니다</translation>
+        </message>
+        <message>
+            <source>纹理置换层数已达上限（8 层）</source>
+            <translation>텍스처 디스플레이스먼트 레이어 최대치에 도달했습니다(8개)</translation>
+        </message>
+        <message>
+            <source>添加纹理置换层</source>
+            <translation>텍스처 디스플레이스먼트 레이어 추가</translation>
+        </message>
+        <message>
+            <source>复制纹理置换层</source>
+            <translation>텍스처 디스플레이스먼트 레이어 복제</translation>
+        </message>
+        <message>
+            <source>该层没有纹理可复制</source>
+            <translation>해당 레이어에는 복제할 텍스처가 없습니다</translation>
+        </message>
+        <message>
+            <source>移除纹理置换层</source>
+            <translation>텍스처 디스플레이스먼트 레이어 제거</translation>
+        </message>
+        <message>
+            <source>调整纹理层顺序</source>
+            <translation>텍스처 레이어 순서 변경</translation>
+        </message>
+        <message>
+            <source>未知纹理层参数：%1</source>
+            <translation>알 수 없는 텍스처 레이어 매개변수: %1</translation>
+        </message>
+        <message>
+            <source>未知纹理堆栈选项：%1</source>
+            <translation>알 수 없는 텍스처 스택 옵션: %1</translation>
+        </message>
+        <message>
+            <source>该部件没有可预览的纹理置换层</source>
+            <translation>이 부품에는 미리볼 텍스처 디스플레이스먼트 레이어가 없습니다</translation>
+        </message>
+        <message>
+            <source>该部件没有可烘焙的纹理置换层</source>
+            <translation>이 부품에는 베이크할 텍스처 디스플레이스먼트 레이어가 없습니다</translation>
+        </message>
+        <message>
+            <source>计算纹理置换预览</source>
+            <translation>텍스처 디스플레이스먼트 미리보기 계산 중</translation>
+        </message>
+        <message>
+            <source>烘焙纹理置换</source>
+            <translation>텍스처 디스플레이스먼트 베이크 중</translation>
+        </message>
+        <message>
+            <source>未知引擎异常</source>
+            <translation>알 수 없는 엔진 예외</translation>
+        </message>
+        <message>
+            <source>已取消</source>
+            <translation>취소됨</translation>
+        </message>
+        <message>
+            <source>引擎返回空结果</source>
+            <translation>엔진이 빈 결과를 반환했습니다</translation>
+        </message>
+        <message>
+            <source>模型已变化，过期烘焙结果已丢弃</source>
+            <translation>모델이 변경되어 오래된 베이크 결과를 버렸습니다</translation>
+        </message>
+        <message>
+            <source>烘焙未产生位移：请确认层有纹理且深度非零</source>
+            <translation>베이크에서 변위가 없었습니다: 레이어에 텍스처가 있고 깊이가 0이 아닌지 확인하세요</translation>
+        </message>
+        <message>
+            <source>无变化</source>
+            <translation>변화 없음</translation>
+        </message>
+        <message>
+            <source>失败</source>
+            <translation>실패</translation>
+        </message>
+        <message>
+            <source>烘焙完成</source>
+            <translation>베이크 완료</translation>
+        </message>
+        <message>
+            <source>预览已更新</source>
+            <translation>미리보기가 업데이트되었습니다</translation>
+        </message>
+        <message>
+            <source>无法创建用户纹理目录</source>
+            <translation>사용자 텍스처 디렉터리를 만들 수 없습니다</translation>
+        </message>
+        <message>
+            <source>无法写入纹理库文件：%1</source>
+            <translation>텍스처 라이브러리 파일을 쓸 수 없습니다: %1</translation>
+        </message>
+        <message>
+            <source>纹理库写入失败：%1</source>
+            <translation>텍스처 라이브러리 쓰기 실패: %1</translation>
+        </message>
+ </context>
+ <context>
+    <name>EditorViewModel</name>
+        <message>
+            <source>未选中可编辑的模型部件</source>
+            <translation>편집 가능한 모델 부품이 선택되지 않았습니다</translation>
+        </message>
+ </context>
 </TS>

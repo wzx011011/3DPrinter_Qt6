@@ -17263,4 +17263,407 @@ Please note that saving will overwrite the current preset.</source>
         <translation>修改耗材喷头映射</translation>
     </message>
     </context>
+ <context>
+    <name>PrepareTextureDisplacementPanel</name>
+        <message>
+            <source>纹理置换</source>
+            <translation>纹理置换</translation>
+        </message>
+        <message>
+            <source>导入图片</source>
+            <translation>导入图片</translation>
+        </message>
+        <message>
+            <source>纹理库</source>
+            <translation>纹理库</translation>
+        </message>
+        <message>
+            <source>UV 编辑</source>
+            <translation>UV 编辑</translation>
+        </message>
+        <message>
+            <source>内置纹理库</source>
+            <translation>内置纹理库</translation>
+        </message>
+        <message>
+            <source>内置</source>
+            <translation>内置</translation>
+        </message>
+        <message>
+            <source>用户</source>
+            <translation>用户</translation>
+        </message>
+        <message>
+            <source>纹理层 (%1/8)</source>
+            <translation>纹理层 (%1/8)</translation>
+        </message>
+        <message>
+            <source>（无纹理）</source>
+            <translation>（无纹理）</translation>
+        </message>
+        <message>
+            <source>槽 %1 · 深度 %2mm · 已绘制 %3</source>
+            <translation>槽 %1 · 深度 %2mm · 已绘制 %3</translation>
+        </message>
+        <message>
+            <source>复制</source>
+            <translation>复制</translation>
+        </message>
+        <message>
+            <source>删除</source>
+            <translation>删除</translation>
+        </message>
+        <message>
+            <source>选为绘制层</source>
+            <translation>选为绘制层</translation>
+        </message>
+        <message>
+            <source>暂无纹理层——导入图片或从纹理库添加</source>
+            <translation>暂无纹理层——导入图片或从纹理库添加</translation>
+        </message>
+        <message>
+            <source>层参数 — %1</source>
+            <translation>层参数 — %1</translation>
+        </message>
+        <message>
+            <source>层参数</source>
+            <translation>层参数</translation>
+        </message>
+        <message>
+            <source>投影</source>
+            <translation>投影</translation>
+        </message>
+        <message>
+            <source>三平面</source>
+            <translation>三平面</translation>
+        </message>
+        <message>
+            <source>柱面</source>
+            <translation>柱面</translation>
+        </message>
+        <message>
+            <source>球面</source>
+            <translation>球面</translation>
+        </message>
+        <message>
+            <source>LSCM</source>
+            <translation>LSCM</translation>
+        </message>
+        <message>
+            <source>视角投影</source>
+            <translation>视角投影</translation>
+        </message>
+        <message>
+            <source>模型 UV</source>
+            <translation>模型 UV</translation>
+        </message>
+        <message>
+            <source>混合</source>
+            <translation>混合</translation>
+        </message>
+        <message>
+            <source>叠加</source>
+            <translation>叠加</translation>
+        </message>
+        <message>
+            <source>减除</source>
+            <translation>减除</translation>
+        </message>
+        <message>
+            <source>相乘</source>
+            <translation>相乘</translation>
+        </message>
+        <message>
+            <source>相除</source>
+            <translation>相除</translation>
+        </message>
+        <message>
+            <source>覆盖</source>
+            <translation>覆盖</translation>
+        </message>
+        <message>
+            <source>平铺</source>
+            <translation>平铺</translation>
+        </message>
+        <message>
+            <source>重复</source>
+            <translation>重复</translation>
+        </message>
+        <message>
+            <source>镜像重复</source>
+            <translation>镜像重复</translation>
+        </message>
+        <message>
+            <source>细化</source>
+            <translation>细化</translation>
+        </message>
+        <message>
+            <source>绘制区</source>
+            <translation>绘制区</translation>
+        </message>
+        <message>
+            <source>绘制区+边界</source>
+            <translation>绘制区+边界</translation>
+        </message>
+        <message>
+            <source>深度 (mm)</source>
+            <translation>深度 (mm)</translation>
+        </message>
+        <message>
+            <source>平铺尺寸 (mm)</source>
+            <translation>平铺尺寸 (mm)</translation>
+        </message>
+        <message>
+            <source>旋转 (°)</source>
+            <translation>旋转 (°)</translation>
+        </message>
+        <message>
+            <source>偏移 X</source>
+            <translation>偏移 X</translation>
+        </message>
+        <message>
+            <source>偏移 Y</source>
+            <translation>偏移 Y</translation>
+        </message>
+        <message>
+            <source>中灰位</source>
+            <translation>中灰位</translation>
+        </message>
+        <message>
+            <source>平滑</source>
+            <translation>平滑</translation>
+        </message>
+        <message>
+            <source>边缘羽化</source>
+            <translation>边缘羽化</translation>
+        </message>
+        <message>
+            <source>亮度</source>
+            <translation>亮度</translation>
+        </message>
+        <message>
+            <source>对比度</source>
+            <translation>对比度</translation>
+        </message>
+        <message>
+            <source>反相</source>
+            <translation>反相</translation>
+        </message>
+        <message>
+            <source>绘制遮罩</source>
+            <translation>绘制遮罩</translation>
+        </message>
+        <message>
+            <source>清除活动层遮罩</source>
+            <translation>清除活动层遮罩</translation>
+        </message>
+        <message>
+            <source>画笔半径</source>
+            <translation>画笔半径</translation>
+        </message>
+        <message>
+            <source>预览与烘焙</source>
+            <translation>预览与烘焙</translation>
+        </message>
+        <message>
+            <source>预览模式</source>
+            <translation>预览模式</translation>
+        </message>
+        <message>
+            <source>关闭</source>
+            <translation>关闭</translation>
+        </message>
+        <message>
+            <source>着色预览</source>
+            <translation>着色预览</translation>
+        </message>
+        <message>
+            <source>UV 棋盘</source>
+            <translation>UV 棋盘</translation>
+        </message>
+        <message>
+            <source>计算预览</source>
+            <translation>计算预览</translation>
+        </message>
+        <message>
+            <source>从当前视角投影</source>
+            <translation>从当前视角投影</translation>
+        </message>
+        <message>
+            <source>烘焙到网格</source>
+            <translation>烘焙到网格</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>取消</translation>
+        </message>
+        <message>
+            <source>选择高度图图片</source>
+            <translation>选择高度图图片</translation>
+        </message>
+        <message>
+            <source>图片文件 (*.png *.jpg *.jpeg *.bmp *.webp)</source>
+            <translation>图片文件 (*.png *.jpg *.jpeg *.bmp *.webp)</translation>
+        </message>
+        <message>
+            <source>所有文件 (*)</source>
+            <translation>所有文件 (*)</translation>
+        </message>
+ </context>
+ <context>
+    <name>TextureUvEditorDialog</name>
+        <message>
+            <source>纹理 UV 编辑器</source>
+            <translation>纹理 UV 编辑器</translation>
+        </message>
+        <message>
+            <source>暂无展开——绘制活动层后重试（LSCM/模型 UV 才有岛屿）</source>
+            <translation>暂无展开——绘制活动层后重试（LSCM/模型 UV 才有岛屿）</translation>
+        </message>
+        <message>
+            <source>偏移 X/Y (mm)</source>
+            <translation>偏移 X/Y (mm)</translation>
+        </message>
+        <message>
+            <source>岛屿轮廓来自真实 LSCM 展开（compute_patch_unwrap）；平铺/旋转/偏移实时作用于烘焙采样。</source>
+            <translation>岛屿轮廓来自真实 LSCM 展开（compute_patch_unwrap）；平铺/旋转/偏移实时作用于烘焙采样。</translation>
+        </message>
+ </context>
+ <context>
+    <name>TextureProjectorOverlay</name>
+        <message>
+            <source>重置框</source>
+            <translation>重置框</translation>
+        </message>
+        <message>
+            <source>从当前视角投影</source>
+            <translation>从当前视角投影</translation>
+        </message>
+ </context>
+ <context>
+    <name>TextureDisplacementService</name>
+        <message>
+            <source>就绪</source>
+            <translation>就绪</translation>
+        </message>
+        <message>
+            <source>灰度图数据无效（需要 宽×高 字节）</source>
+            <translation>灰度图数据无效（需要 宽×高 字节）</translation>
+        </message>
+        <message>
+            <source>无法读取图像文件：%1</source>
+            <translation>无法读取图像文件：%1</translation>
+        </message>
+        <message>
+            <source>图像转换为灰度 PNG 失败</source>
+            <translation>图像转换为灰度 PNG 失败</translation>
+        </message>
+        <message>
+            <source>纹理层只能添加到模型部件上</source>
+            <translation>纹理层只能添加到模型部件上</translation>
+        </message>
+        <message>
+            <source>纹理置换层数已达上限（8 层）</source>
+            <translation>纹理置换层数已达上限（8 层）</translation>
+        </message>
+        <message>
+            <source>添加纹理置换层</source>
+            <translation>添加纹理置换层</translation>
+        </message>
+        <message>
+            <source>复制纹理置换层</source>
+            <translation>复制纹理置换层</translation>
+        </message>
+        <message>
+            <source>该层没有纹理可复制</source>
+            <translation>该层没有纹理可复制</translation>
+        </message>
+        <message>
+            <source>移除纹理置换层</source>
+            <translation>移除纹理置换层</translation>
+        </message>
+        <message>
+            <source>调整纹理层顺序</source>
+            <translation>调整纹理层顺序</translation>
+        </message>
+        <message>
+            <source>未知纹理层参数：%1</source>
+            <translation>未知纹理层参数：%1</translation>
+        </message>
+        <message>
+            <source>未知纹理堆栈选项：%1</source>
+            <translation>未知纹理堆栈选项：%1</translation>
+        </message>
+        <message>
+            <source>该部件没有可预览的纹理置换层</source>
+            <translation>该部件没有可预览的纹理置换层</translation>
+        </message>
+        <message>
+            <source>该部件没有可烘焙的纹理置换层</source>
+            <translation>该部件没有可烘焙的纹理置换层</translation>
+        </message>
+        <message>
+            <source>计算纹理置换预览</source>
+            <translation>计算纹理置换预览</translation>
+        </message>
+        <message>
+            <source>烘焙纹理置换</source>
+            <translation>烘焙纹理置换</translation>
+        </message>
+        <message>
+            <source>未知引擎异常</source>
+            <translation>未知引擎异常</translation>
+        </message>
+        <message>
+            <source>已取消</source>
+            <translation>已取消</translation>
+        </message>
+        <message>
+            <source>引擎返回空结果</source>
+            <translation>引擎返回空结果</translation>
+        </message>
+        <message>
+            <source>模型已变化，过期烘焙结果已丢弃</source>
+            <translation>模型已变化，过期烘焙结果已丢弃</translation>
+        </message>
+        <message>
+            <source>烘焙未产生位移：请确认层有纹理且深度非零</source>
+            <translation>烘焙未产生位移：请确认层有纹理且深度非零</translation>
+        </message>
+        <message>
+            <source>无变化</source>
+            <translation>无变化</translation>
+        </message>
+        <message>
+            <source>失败</source>
+            <translation>失败</translation>
+        </message>
+        <message>
+            <source>烘焙完成</source>
+            <translation>烘焙完成</translation>
+        </message>
+        <message>
+            <source>预览已更新</source>
+            <translation>预览已更新</translation>
+        </message>
+        <message>
+            <source>无法创建用户纹理目录</source>
+            <translation>无法创建用户纹理目录</translation>
+        </message>
+        <message>
+            <source>无法写入纹理库文件：%1</source>
+            <translation>无法写入纹理库文件：%1</translation>
+        </message>
+        <message>
+            <source>纹理库写入失败：%1</source>
+            <translation>纹理库写入失败：%1</translation>
+        </message>
+ </context>
+ <context>
+    <name>EditorViewModel</name>
+        <message>
+            <source>未选中可编辑的模型部件</source>
+            <translation>未选中可编辑的模型部件</translation>
+        </message>
+ </context>
 </TS>

@@ -9155,4 +9155,407 @@ Continuer ?</translation>
         <translation>Jonction neutre</translation>
     </message>
     </context>
+ <context>
+    <name>PrepareTextureDisplacementPanel</name>
+        <message>
+            <source>纹理置换</source>
+            <translation>Déplacement de texture</translation>
+        </message>
+        <message>
+            <source>导入图片</source>
+            <translation>Importer une image</translation>
+        </message>
+        <message>
+            <source>纹理库</source>
+            <translation>Bibliothèque de textures</translation>
+        </message>
+        <message>
+            <source>UV 编辑</source>
+            <translation>Éditeur UV</translation>
+        </message>
+        <message>
+            <source>内置纹理库</source>
+            <translation>Bibliothèque de textures intégrée</translation>
+        </message>
+        <message>
+            <source>内置</source>
+            <translation>Intégrée</translation>
+        </message>
+        <message>
+            <source>用户</source>
+            <translation>Utilisateur</translation>
+        </message>
+        <message>
+            <source>纹理层 (%1/8)</source>
+            <translation>Couches de texture (%1/8)</translation>
+        </message>
+        <message>
+            <source>（无纹理）</source>
+            <translation>(aucune texture)</translation>
+        </message>
+        <message>
+            <source>槽 %1 · 深度 %2mm · 已绘制 %3</source>
+            <translation>Emplacement %1 · profondeur %2mm · peint %3</translation>
+        </message>
+        <message>
+            <source>复制</source>
+            <translation>Dupliquer</translation>
+        </message>
+        <message>
+            <source>删除</source>
+            <translation>Supprimer</translation>
+        </message>
+        <message>
+            <source>选为绘制层</source>
+            <translation>Définir comme couche de peinture</translation>
+        </message>
+        <message>
+            <source>暂无纹理层——导入图片或从纹理库添加</source>
+            <translation>Aucune couche de texture -- importez une image ou ajoutez depuis la bibliothèque</translation>
+        </message>
+        <message>
+            <source>层参数 — %1</source>
+            <translation>Paramètres de la couche — %1</translation>
+        </message>
+        <message>
+            <source>层参数</source>
+            <translation>Paramètres de la couche</translation>
+        </message>
+        <message>
+            <source>投影</source>
+            <translation>Projection</translation>
+        </message>
+        <message>
+            <source>三平面</source>
+            <translation>Triplanaire</translation>
+        </message>
+        <message>
+            <source>柱面</source>
+            <translation>Cylindrique</translation>
+        </message>
+        <message>
+            <source>球面</source>
+            <translation>Sphérique</translation>
+        </message>
+        <message>
+            <source>LSCM</source>
+            <translation>LSCM</translation>
+        </message>
+        <message>
+            <source>视角投影</source>
+            <translation>Projeter depuis la vue</translation>
+        </message>
+        <message>
+            <source>模型 UV</source>
+            <translation>UV du modèle</translation>
+        </message>
+        <message>
+            <source>混合</source>
+            <translation>Fusion</translation>
+        </message>
+        <message>
+            <source>叠加</source>
+            <translation>Ajouter</translation>
+        </message>
+        <message>
+            <source>减除</source>
+            <translation>Soustraire</translation>
+        </message>
+        <message>
+            <source>相乘</source>
+            <translation>Multiplier</translation>
+        </message>
+        <message>
+            <source>相除</source>
+            <translation>Diviser</translation>
+        </message>
+        <message>
+            <source>覆盖</source>
+            <translation>Remplacer</translation>
+        </message>
+        <message>
+            <source>平铺</source>
+            <translation>Tuilage</translation>
+        </message>
+        <message>
+            <source>重复</source>
+            <translation>Répéter</translation>
+        </message>
+        <message>
+            <source>镜像重复</source>
+            <translation>Répéter en miroir</translation>
+        </message>
+        <message>
+            <source>细化</source>
+            <translation>Raffinement</translation>
+        </message>
+        <message>
+            <source>绘制区</source>
+            <translation>Zone peinte</translation>
+        </message>
+        <message>
+            <source>绘制区+边界</source>
+            <translation>Zone peinte + bordure</translation>
+        </message>
+        <message>
+            <source>深度 (mm)</source>
+            <translation>Profondeur (mm)</translation>
+        </message>
+        <message>
+            <source>平铺尺寸 (mm)</source>
+            <translation>Taille de tuile (mm)</translation>
+        </message>
+        <message>
+            <source>旋转 (°)</source>
+            <translation>Rotation (°)</translation>
+        </message>
+        <message>
+            <source>偏移 X</source>
+            <translation>Décalage X</translation>
+        </message>
+        <message>
+            <source>偏移 Y</source>
+            <translation>Décalage Y</translation>
+        </message>
+        <message>
+            <source>中灰位</source>
+            <translation>Niveau médian</translation>
+        </message>
+        <message>
+            <source>平滑</source>
+            <translation>Lissage</translation>
+        </message>
+        <message>
+            <source>边缘羽化</source>
+            <translation>Fondu des bords</translation>
+        </message>
+        <message>
+            <source>亮度</source>
+            <translation>Luminosité</translation>
+        </message>
+        <message>
+            <source>对比度</source>
+            <translation>Contraste</translation>
+        </message>
+        <message>
+            <source>反相</source>
+            <translation>Inverser</translation>
+        </message>
+        <message>
+            <source>绘制遮罩</source>
+            <translation>Masque de peinture</translation>
+        </message>
+        <message>
+            <source>清除活动层遮罩</source>
+            <translation>Effacer le masque de la couche active</translation>
+        </message>
+        <message>
+            <source>画笔半径</source>
+            <translation>Rayon du pinceau</translation>
+        </message>
+        <message>
+            <source>预览与烘焙</source>
+            <translation>Aperçu et cuisson</translation>
+        </message>
+        <message>
+            <source>预览模式</source>
+            <translation>Mode d'aperçu</translation>
+        </message>
+        <message>
+            <source>关闭</source>
+            <translation>Désactivé</translation>
+        </message>
+        <message>
+            <source>着色预览</source>
+            <translation>Aperçu ombré</translation>
+        </message>
+        <message>
+            <source>UV 棋盘</source>
+            <translation>Échiquier UV</translation>
+        </message>
+        <message>
+            <source>计算预览</source>
+            <translation>Calculer l'aperçu</translation>
+        </message>
+        <message>
+            <source>从当前视角投影</source>
+            <translation>Projeter depuis la vue actuelle</translation>
+        </message>
+        <message>
+            <source>烘焙到网格</source>
+            <translation>Cuire dans le maillage</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Annuler</translation>
+        </message>
+        <message>
+            <source>选择高度图图片</source>
+            <translation>Choisir une image de carte de hauteur</translation>
+        </message>
+        <message>
+            <source>图片文件 (*.png *.jpg *.jpeg *.bmp *.webp)</source>
+            <translation>Fichiers image (*.png *.jpg *.jpeg *.bmp *.webp)</translation>
+        </message>
+        <message>
+            <source>所有文件 (*)</source>
+            <translation>Tous les fichiers (*)</translation>
+        </message>
+ </context>
+ <context>
+    <name>TextureUvEditorDialog</name>
+        <message>
+            <source>纹理 UV 编辑器</source>
+            <translation>Éditeur UV de texture</translation>
+        </message>
+        <message>
+            <source>暂无展开——绘制活动层后重试（LSCM/模型 UV 才有岛屿）</source>
+            <translation>Pas encore de dépliage -- peignez la couche active et réessayez (îles uniquement pour LSCM/UV du modèle)</translation>
+        </message>
+        <message>
+            <source>偏移 X/Y (mm)</source>
+            <translation>Décalage X/Y (mm)</translation>
+        </message>
+        <message>
+            <source>岛屿轮廓来自真实 LSCM 展开（compute_patch_unwrap）；平铺/旋转/偏移实时作用于烘焙采样。</source>
+            <translation>Les contours d'îles proviennent du vrai dépliage LSCM (compute_patch_unwrap) ; tuilage/rotation/décalage s'appliquent en direct à l'échantillonnage de cuisson.</translation>
+        </message>
+ </context>
+ <context>
+    <name>TextureProjectorOverlay</name>
+        <message>
+            <source>重置框</source>
+            <translation>Réinitialiser le cadre</translation>
+        </message>
+        <message>
+            <source>从当前视角投影</source>
+            <translation>Projeter depuis la vue actuelle</translation>
+        </message>
+ </context>
+ <context>
+    <name>TextureDisplacementService</name>
+        <message>
+            <source>就绪</source>
+            <translation>Prêt</translation>
+        </message>
+        <message>
+            <source>灰度图数据无效（需要 宽×高 字节）</source>
+            <translation>Données en niveaux de gris invalides (largeur×hauteur octets requis)</translation>
+        </message>
+        <message>
+            <source>无法读取图像文件：%1</source>
+            <translation>Impossible de lire le fichier image : %1</translation>
+        </message>
+        <message>
+            <source>图像转换为灰度 PNG 失败</source>
+            <translation>Échec de la conversion de l'image en PNG niveaux de gris</translation>
+        </message>
+        <message>
+            <source>纹理层只能添加到模型部件上</source>
+            <translation>Les couches de texture ne peuvent être ajoutées qu'aux pièces du modèle</translation>
+        </message>
+        <message>
+            <source>纹理置换层数已达上限（8 层）</source>
+            <translation>Nombre maximal de couches de déplacement de texture atteint (8)</translation>
+        </message>
+        <message>
+            <source>添加纹理置换层</source>
+            <translation>Ajouter une couche de déplacement de texture</translation>
+        </message>
+        <message>
+            <source>复制纹理置换层</source>
+            <translation>Dupliquer la couche de déplacement de texture</translation>
+        </message>
+        <message>
+            <source>该层没有纹理可复制</source>
+            <translation>La couche n'a pas de texture à dupliquer</translation>
+        </message>
+        <message>
+            <source>移除纹理置换层</source>
+            <translation>Supprimer la couche de déplacement de texture</translation>
+        </message>
+        <message>
+            <source>调整纹理层顺序</source>
+            <translation>Réordonner les couches de texture</translation>
+        </message>
+        <message>
+            <source>未知纹理层参数：%1</source>
+            <translation>Paramètre de couche de texture inconnu : %1</translation>
+        </message>
+        <message>
+            <source>未知纹理堆栈选项：%1</source>
+            <translation>Option de pile de texture inconnue : %1</translation>
+        </message>
+        <message>
+            <source>该部件没有可预览的纹理置换层</source>
+            <translation>Cette pièce n'a pas de couches de déplacement de texture à prévisualiser</translation>
+        </message>
+        <message>
+            <source>该部件没有可烘焙的纹理置换层</source>
+            <translation>Cette pièce n'a pas de couches de déplacement de texture à cuire</translation>
+        </message>
+        <message>
+            <source>计算纹理置换预览</source>
+            <translation>Calcul de l'aperçu du déplacement de texture</translation>
+        </message>
+        <message>
+            <source>烘焙纹理置换</source>
+            <translation>Cuisson du déplacement de texture</translation>
+        </message>
+        <message>
+            <source>未知引擎异常</source>
+            <translation>Exception moteur inconnue</translation>
+        </message>
+        <message>
+            <source>已取消</source>
+            <translation>Annulé</translation>
+        </message>
+        <message>
+            <source>引擎返回空结果</source>
+            <translation>Le moteur a renvoyé un résultat vide</translation>
+        </message>
+        <message>
+            <source>模型已变化，过期烘焙结果已丢弃</source>
+            <translation>Le modèle a changé ; le résultat de cuisson obsolète a été abandonné</translation>
+        </message>
+        <message>
+            <source>烘焙未产生位移：请确认层有纹理且深度非零</source>
+            <translation>La cuisson n'a produit aucun déplacement : vérifiez que la couche a une texture et une profondeur non nulle</translation>
+        </message>
+        <message>
+            <source>无变化</source>
+            <translation>Aucun changement</translation>
+        </message>
+        <message>
+            <source>失败</source>
+            <translation>Échec</translation>
+        </message>
+        <message>
+            <source>烘焙完成</source>
+            <translation>Cuisson terminée</translation>
+        </message>
+        <message>
+            <source>预览已更新</source>
+            <translation>Aperçu mis à jour</translation>
+        </message>
+        <message>
+            <source>无法创建用户纹理目录</source>
+            <translation>Impossible de créer le répertoire de textures utilisateur</translation>
+        </message>
+        <message>
+            <source>无法写入纹理库文件：%1</source>
+            <translation>Impossible d'écrire le fichier de bibliothèque de textures : %1</translation>
+        </message>
+        <message>
+            <source>纹理库写入失败：%1</source>
+            <translation>Échec d'écriture de la bibliothèque de textures : %1</translation>
+        </message>
+ </context>
+ <context>
+    <name>EditorViewModel</name>
+        <message>
+            <source>未选中可编辑的模型部件</source>
+            <translation>Aucune pièce de modèle éditable sélectionnée</translation>
+        </message>
+ </context>
 </TS>

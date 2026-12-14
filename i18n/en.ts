@@ -8889,4 +8889,407 @@ Continue?</translation>
         <translation>Seam Neutral</translation>
     </message>
     </context>
+ <context>
+    <name>PrepareTextureDisplacementPanel</name>
+        <message>
+            <source>纹理置换</source>
+            <translation>Texture displacement</translation>
+        </message>
+        <message>
+            <source>导入图片</source>
+            <translation>Import image</translation>
+        </message>
+        <message>
+            <source>纹理库</source>
+            <translation>Texture library</translation>
+        </message>
+        <message>
+            <source>UV 编辑</source>
+            <translation>UV editor</translation>
+        </message>
+        <message>
+            <source>内置纹理库</source>
+            <translation>Built-in texture library</translation>
+        </message>
+        <message>
+            <source>内置</source>
+            <translation>Built-in</translation>
+        </message>
+        <message>
+            <source>用户</source>
+            <translation>User</translation>
+        </message>
+        <message>
+            <source>纹理层 (%1/8)</source>
+            <translation>Texture layers (%1/8)</translation>
+        </message>
+        <message>
+            <source>（无纹理）</source>
+            <translation>(no texture)</translation>
+        </message>
+        <message>
+            <source>槽 %1 · 深度 %2mm · 已绘制 %3</source>
+            <translation>Slot %1 · depth %2mm · painted %3</translation>
+        </message>
+        <message>
+            <source>复制</source>
+            <translation>Duplicate</translation>
+        </message>
+        <message>
+            <source>删除</source>
+            <translation>Delete</translation>
+        </message>
+        <message>
+            <source>选为绘制层</source>
+            <translation>Set as paint layer</translation>
+        </message>
+        <message>
+            <source>暂无纹理层——导入图片或从纹理库添加</source>
+            <translation>No texture layers yet -- import an image or add from the library</translation>
+        </message>
+        <message>
+            <source>层参数 — %1</source>
+            <translation>Layer parameters — %1</translation>
+        </message>
+        <message>
+            <source>层参数</source>
+            <translation>Layer parameters</translation>
+        </message>
+        <message>
+            <source>投影</source>
+            <translation>Projection</translation>
+        </message>
+        <message>
+            <source>三平面</source>
+            <translation>Triplanar</translation>
+        </message>
+        <message>
+            <source>柱面</source>
+            <translation>Cylindrical</translation>
+        </message>
+        <message>
+            <source>球面</source>
+            <translation>Spherical</translation>
+        </message>
+        <message>
+            <source>LSCM</source>
+            <translation>LSCM</translation>
+        </message>
+        <message>
+            <source>视角投影</source>
+            <translation>Project from view</translation>
+        </message>
+        <message>
+            <source>模型 UV</source>
+            <translation>Model UV</translation>
+        </message>
+        <message>
+            <source>混合</source>
+            <translation>Blend</translation>
+        </message>
+        <message>
+            <source>叠加</source>
+            <translation>Add</translation>
+        </message>
+        <message>
+            <source>减除</source>
+            <translation>Subtract</translation>
+        </message>
+        <message>
+            <source>相乘</source>
+            <translation>Multiply</translation>
+        </message>
+        <message>
+            <source>相除</source>
+            <translation>Divide</translation>
+        </message>
+        <message>
+            <source>覆盖</source>
+            <translation>Override</translation>
+        </message>
+        <message>
+            <source>平铺</source>
+            <translation>Tiling</translation>
+        </message>
+        <message>
+            <source>重复</source>
+            <translation>Repeat</translation>
+        </message>
+        <message>
+            <source>镜像重复</source>
+            <translation>Mirrored repeat</translation>
+        </message>
+        <message>
+            <source>细化</source>
+            <translation>Refinement</translation>
+        </message>
+        <message>
+            <source>绘制区</source>
+            <translation>Painted area</translation>
+        </message>
+        <message>
+            <source>绘制区+边界</source>
+            <translation>Painted area + border</translation>
+        </message>
+        <message>
+            <source>深度 (mm)</source>
+            <translation>Depth (mm)</translation>
+        </message>
+        <message>
+            <source>平铺尺寸 (mm)</source>
+            <translation>Tile size (mm)</translation>
+        </message>
+        <message>
+            <source>旋转 (°)</source>
+            <translation>Rotation (°)</translation>
+        </message>
+        <message>
+            <source>偏移 X</source>
+            <translation>Offset X</translation>
+        </message>
+        <message>
+            <source>偏移 Y</source>
+            <translation>Offset Y</translation>
+        </message>
+        <message>
+            <source>中灰位</source>
+            <translation>Midlevel</translation>
+        </message>
+        <message>
+            <source>平滑</source>
+            <translation>Smoothing</translation>
+        </message>
+        <message>
+            <source>边缘羽化</source>
+            <translation>Edge fade</translation>
+        </message>
+        <message>
+            <source>亮度</source>
+            <translation>Brightness</translation>
+        </message>
+        <message>
+            <source>对比度</source>
+            <translation>Contrast</translation>
+        </message>
+        <message>
+            <source>反相</source>
+            <translation>Invert</translation>
+        </message>
+        <message>
+            <source>绘制遮罩</source>
+            <translation>Paint mask</translation>
+        </message>
+        <message>
+            <source>清除活动层遮罩</source>
+            <translation>Clear active layer mask</translation>
+        </message>
+        <message>
+            <source>画笔半径</source>
+            <translation>Brush radius</translation>
+        </message>
+        <message>
+            <source>预览与烘焙</source>
+            <translation>Preview and bake</translation>
+        </message>
+        <message>
+            <source>预览模式</source>
+            <translation>Preview mode</translation>
+        </message>
+        <message>
+            <source>关闭</source>
+            <translation>Off</translation>
+        </message>
+        <message>
+            <source>着色预览</source>
+            <translation>Shaded preview</translation>
+        </message>
+        <message>
+            <source>UV 棋盘</source>
+            <translation>UV checker</translation>
+        </message>
+        <message>
+            <source>计算预览</source>
+            <translation>Compute preview</translation>
+        </message>
+        <message>
+            <source>从当前视角投影</source>
+            <translation>Project from current view</translation>
+        </message>
+        <message>
+            <source>烘焙到网格</source>
+            <translation>Bake to mesh</translation>
+        </message>
+        <message>
+            <source>取消</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>选择高度图图片</source>
+            <translation>Choose height-map image</translation>
+        </message>
+        <message>
+            <source>图片文件 (*.png *.jpg *.jpeg *.bmp *.webp)</source>
+            <translation>Image files (*.png *.jpg *.jpeg *.bmp *.webp)</translation>
+        </message>
+        <message>
+            <source>所有文件 (*)</source>
+            <translation>All files (*)</translation>
+        </message>
+ </context>
+ <context>
+    <name>TextureUvEditorDialog</name>
+        <message>
+            <source>纹理 UV 编辑器</source>
+            <translation>Texture UV editor</translation>
+        </message>
+        <message>
+            <source>暂无展开——绘制活动层后重试（LSCM/模型 UV 才有岛屿）</source>
+            <translation>No unwrap yet -- paint the active layer and retry (islands exist for LSCM/Model UV)</translation>
+        </message>
+        <message>
+            <source>偏移 X/Y (mm)</source>
+            <translation>Offset X/Y (mm)</translation>
+        </message>
+        <message>
+            <source>岛屿轮廓来自真实 LSCM 展开（compute_patch_unwrap）；平铺/旋转/偏移实时作用于烘焙采样。</source>
+            <translation>Island outlines come from the real LSCM unwrap (compute_patch_unwrap); tiling/rotation/offset apply live to the bake sampling.</translation>
+        </message>
+ </context>
+ <context>
+    <name>TextureProjectorOverlay</name>
+        <message>
+            <source>重置框</source>
+            <translation>Reset frame</translation>
+        </message>
+        <message>
+            <source>从当前视角投影</source>
+            <translation>Project from current view</translation>
+        </message>
+ </context>
+ <context>
+    <name>TextureDisplacementService</name>
+        <message>
+            <source>就绪</source>
+            <translation>Ready</translation>
+        </message>
+        <message>
+            <source>灰度图数据无效（需要 宽×高 字节）</source>
+            <translation>Invalid grayscale data (needs width×height bytes)</translation>
+        </message>
+        <message>
+            <source>无法读取图像文件：%1</source>
+            <translation>Cannot read image file: %1</translation>
+        </message>
+        <message>
+            <source>图像转换为灰度 PNG 失败</source>
+            <translation>Failed to convert the image to grayscale PNG</translation>
+        </message>
+        <message>
+            <source>纹理层只能添加到模型部件上</source>
+            <translation>Texture layers can only be added to model parts</translation>
+        </message>
+        <message>
+            <source>纹理置换层数已达上限（8 层）</source>
+            <translation>Maximum number of texture displacement layers reached (8)</translation>
+        </message>
+        <message>
+            <source>添加纹理置换层</source>
+            <translation>Add texture displacement layer</translation>
+        </message>
+        <message>
+            <source>复制纹理置换层</source>
+            <translation>Duplicate texture displacement layer</translation>
+        </message>
+        <message>
+            <source>该层没有纹理可复制</source>
+            <translation>The layer has no texture to duplicate</translation>
+        </message>
+        <message>
+            <source>移除纹理置换层</source>
+            <translation>Remove texture displacement layer</translation>
+        </message>
+        <message>
+            <source>调整纹理层顺序</source>
+            <translation>Reorder texture layers</translation>
+        </message>
+        <message>
+            <source>未知纹理层参数：%1</source>
+            <translation>Unknown texture layer parameter: %1</translation>
+        </message>
+        <message>
+            <source>未知纹理堆栈选项：%1</source>
+            <translation>Unknown texture stack option: %1</translation>
+        </message>
+        <message>
+            <source>该部件没有可预览的纹理置换层</source>
+            <translation>This part has no texture displacement layers to preview</translation>
+        </message>
+        <message>
+            <source>该部件没有可烘焙的纹理置换层</source>
+            <translation>This part has no texture displacement layers to bake</translation>
+        </message>
+        <message>
+            <source>计算纹理置换预览</source>
+            <translation>Computing texture displacement preview</translation>
+        </message>
+        <message>
+            <source>烘焙纹理置换</source>
+            <translation>Baking texture displacement</translation>
+        </message>
+        <message>
+            <source>未知引擎异常</source>
+            <translation>Unknown engine exception</translation>
+        </message>
+        <message>
+            <source>已取消</source>
+            <translation>Cancelled</translation>
+        </message>
+        <message>
+            <source>引擎返回空结果</source>
+            <translation>The engine returned an empty result</translation>
+        </message>
+        <message>
+            <source>模型已变化，过期烘焙结果已丢弃</source>
+            <translation>The model changed; the stale bake result was dropped</translation>
+        </message>
+        <message>
+            <source>烘焙未产生位移：请确认层有纹理且深度非零</source>
+            <translation>The bake produced no displacement: check that the layer has a texture and a non-zero depth</translation>
+        </message>
+        <message>
+            <source>无变化</source>
+            <translation>No change</translation>
+        </message>
+        <message>
+            <source>失败</source>
+            <translation>Failed</translation>
+        </message>
+        <message>
+            <source>烘焙完成</source>
+            <translation>Bake complete</translation>
+        </message>
+        <message>
+            <source>预览已更新</source>
+            <translation>Preview updated</translation>
+        </message>
+        <message>
+            <source>无法创建用户纹理目录</source>
+            <translation>Cannot create the user texture directory</translation>
+        </message>
+        <message>
+            <source>无法写入纹理库文件：%1</source>
+            <translation>Cannot write the texture library file: %1</translation>
+        </message>
+        <message>
+            <source>纹理库写入失败：%1</source>
+            <translation>Texture library write failed: %1</translation>
+        </message>
+ </context>
+ <context>
+    <name>EditorViewModel</name>
+        <message>
+            <source>未选中可编辑的模型部件</source>
+            <translation>No editable model part selected</translation>
+        </message>
+ </context>
 </TS>

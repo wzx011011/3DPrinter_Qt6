@@ -202,6 +202,8 @@ Item {
                             root.editorVm.activePaintKind = 2
                         else if (mode === GLViewport.GizmoFuzzySkin)
                             root.editorVm.activePaintKind = 3
+                        else if (mode === GLViewport.GizmoTextureDisplacement)
+                            root.editorVm.activePaintKind = 4 // B5-B: Paint Kind 4
                         else
                             root.editorVm.activePaintKind = -1
                         if (mode === GLViewport.GizmoHollow)

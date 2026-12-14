@@ -7,11 +7,12 @@
 #include <QVariant>
 #include <QVector4D>
 #include <QtGlobal>
+#include <QVector>
 
 #include <memory>
 
 class PickingRaycaster;
-namespace OWzx { struct SceneSnapshot; }
+namespace OWzx { struct SceneSnapshot; struct TexturePreviewRenderData; }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // S2 (2026-10-14): the item↔renderer mirror contract — single point of truth
@@ -588,6 +589,46 @@ public:
   // nothing.
   void setCollisionVolumes(const QVariantList &volumes);
   const QVariantList &collisionVolumes() const { return m_collisionVolumes; }
+
+  // ── B5-B (v2.5.3 texture displacement): preview surface extraction ──────
+  // The heavy payload (displaced preview mesh, per-triangle paint flags,
+  // corner UVs, decoded height field) arrives C++-side via the
+  // TexturePreviewBus (RhiViewportSync pulls it in synchronize -- never
+  // through QML). The LIGHT knobs (mode, ~12 uniform floats, resolved
+  // target) ride the RhiViewport texturePreview* Q_PROPERTYs like the
+  // collision-volume channel. Extraction produces the flat GL-world vertex
+  // stream (pos3 + uv2 + weight1, 6 floats per vertex) the
+  // TextureDisplacementPass uploads, and the std140 uniform block the
+  // shaded/uvcheck shaders bind. Zero vertices when the mode is Off or no
+  // payload is attached (bake committed / volume replaced / payload stale).
+  void attachTexturePreviewPayload(
+      const std::shared_ptr<const OWzx::TexturePreviewRenderData> &payload,
+      quint64 revision);
+  void setTexturePreviewSurface(int mode, const QVector<float> &uniforms,
+                                int objectIndex, int volumeIndex);
+  // 6 floats per vertex: GL-world position (3), texture uv (2), paint
+  // weight (1). Empty when the preview surface is off.
+  const QVector<float> &texturePreviewVertices() const { return m_texturePreviewVertices; }
+  // std140 fragment/vertex uniform block matching TextureDisplacement*.vert/
+  // .frag's PreviewBlock (see the .cpp extraction for the field order).
+  struct TexturePreviewUniformBlock
+  {
+    float texAnchor[4] = {0, 0, 0, 0};       // xyz + hasPatchFrame (w)
+    float patchCenter[4] = {0, 0, 0, 0};     // xyz + projectionMode (w)
+    float patchAxis[4] = {0, 0, 1, 0};       // xyz + useVertexUv (w)
+    float heightParams[4] = {0, 0, 0, 1};    // depth, tiling, rotationRad, texAspect
+    float shadingParams[4] = {0, 0, 0, 8};   // invert, midlevel, uvCheckMode, checkerFreq
+    float misc[4] = {0, 0, 0, 0};            // heightTexW, heightTexH, pad, pad
+  };
+  const TexturePreviewUniformBlock &texturePreviewUniformBlock() const
+  {
+    return m_texturePreviewUniformBlock;
+  }
+  quint64 texturePreviewRevision() const { return m_texturePreviewRevision; }
+  int texturePreviewMode() const { return m_texturePreviewMode; }
+  // The resolved preview target (which bus sample to pull / payload bound).
+  int texturePreviewTargetObject() const { return m_texturePreviewObject; }
+  int texturePreviewTargetVolume() const { return m_texturePreviewVolume; }
   // Per-extruder printable heights (pin extruder_printable_height),
   // sanitized like PartPlateList (missing/NaN/<=0 -> shared height): the
   // caller passes already-sanitized values; non-positive entries disable
@@ -913,6 +954,18 @@ private:
   // translucent faces / wireframe edges (rebuilt with the bed geometry).
   QVariantList m_collisionVolumes;
   QList<ModelVertex> m_collisionVolumeFaces;
+  // B5-B: texture-displacement preview surface (C++-only payload; see the
+  // setters above for the channel contract).
+  void extractTexturePreviewSurface();
+  std::shared_ptr<const OWzx::TexturePreviewRenderData> m_texturePreviewPayload;
+  quint64 m_texturePreviewRevision = 0;
+  int m_texturePreviewMode = 0;          // TexturePreviewMode
+  QVector<float> m_texturePreviewUniforms; // light knob vector from the VM
+  int m_texturePreviewObject = -1;
+  int m_texturePreviewVolume = -1;
+  QVector<float> m_texturePreviewVertices;
+  TexturePreviewUniformBlock m_texturePreviewUniformBlock;
+  quint64 m_texturePreviewExtractedRevision = 0;
   QList<ModelVertex> m_collisionVolumeEdges;
   // PICK-BVH: lazily built ray over the model batches; dropped whenever the
   // mesh geometry is rebuilt (clearModelGeometry). shared_ptr (not

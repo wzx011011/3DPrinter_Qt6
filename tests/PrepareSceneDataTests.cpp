@@ -4,6 +4,7 @@
 #include "core/rendering/ObjectPicking.h"
 #include "core/rendering/PickingRaycaster.h"
 #include "core/rendering/PrepareSceneData.h"
+#include "core/rendering/TexturePreviewRenderData.h"  // B5-B preview payload/bus
 #include "core/rendering/BedSurfaceLayout.h"
 #include "core/rendering/SmoothNormals.h"
 
@@ -165,6 +166,11 @@ private slots:
   // owners, exact z_min..z_max heights, per-plate grid offsets, zero
   // vertices for an empty payload or a degenerate (zMax <= zMin) volume.
   void collisionVolumePrismsFollowModesHeightsAndPlateOffsets();
+  // B5-B: texture-displacement preview surface extraction -- Shaded draws
+  // the whole displaced soup (GL chain applied, weight per painted corner),
+  // UVCheck draws painted triangles only, Off/PaintMask draw nothing, and
+  // the std140 PreviewBlock matches the uniform contract.
+  void texturePreviewExtractionFollowsModesAndTransforms();
   void extruderAreaOutlinesAndHeightTintFollowPinGates();
   // v5.16 (HTLIMIT): upstream calc_height_limit rings + verticals.
   void heightLimitVerticesFollowUpstreamPalette();
@@ -2626,6 +2632,136 @@ void PrepareSceneDataTests::bedModelBakeCoversEveryPlateWithoutReparse()
   // The base arrays are untouched (the caller's cache stays valid).
   QCOMPARE(base.size(), 9);
   QCOMPARE(base.at(0), 0.0f);
+}
+
+
+void PrepareSceneDataTests::texturePreviewExtractionFollowsModesAndTransforms()
+{
+  // ── Payload: a 2-triangle quad in volume-local slic3r mm; triangle 0 is
+  // painted, triangle 1 not; per-corner UVs ride along (vertex-uv mapping);
+  // a 4x4 grayscale height field; the GL chain translates +1 on GL y
+  // (the AXES-ROT height axis) so the transform application is observable.
+  auto payload = std::make_shared<OWzx::TexturePreviewRenderData>();
+  payload->objectIndex = 0;
+  payload->volumeIndex = 0;
+  payload->volumeId = 42;
+  payload->triangles = {
+      // triangle 0 (painted)
+      0.f, 0.f, 0.f,  10.f, 0.f, 0.f,  10.f, 10.f, 0.f,
+      // triangle 1 (unpainted)
+      0.f, 0.f, 0.f,  10.f, 10.f, 0.f,  0.f, 10.f, 0.f,
+  };
+  payload->paintedPerTriangle = {1, 0};
+  payload->cornerUv = {
+      0.f, 0.f,  0.5f, 0.f,  0.5f, 0.5f,
+      0.f, 0.f,  0.5f, 0.5f, 0.f, 0.5f,
+  };
+  payload->heightPixels = QByteArray(4 * 4, char(200));
+  payload->heightWidth = 4;
+  payload->heightHeight = 4;
+  payload->patchCenter[0] = 5.f;
+  payload->patchCenter[1] = 6.f;
+  payload->patchCenter[2] = 7.f;
+  payload->patchAxis[0] = 0.f;
+  payload->patchAxis[1] = 1.f;
+  payload->patchAxis[2] = 0.f;
+  payload->hasPatchFrame = true;
+  {
+    QMatrix4x4 chain;
+    chain.translate(1.0f, 2.0f, 3.0f); // GL world offset
+    for (int r = 0; r < 4; ++r)
+      for (int c = 0; c < 4; ++c)
+        payload->worldGl[r * 4 + c] = float(chain(r, c));
+    payload->hasWorldGl = true;
+  }
+
+  const QVector<float> uniforms = {
+      0.8f,        // [0] depthMm
+      12.5f,       // [1] tilingScale
+      0.5236f,     // [2] rotationRad (30 deg)
+      1.0f, 2.0f,  // [3/4] offset x/y
+      1.0f,        // [5] invert
+      0.5f,        // [6] midlevel
+      2.0f,        // [7] projectionMode (Spherical)
+      1.0f,        // [8] uvCheckMode (distortion)
+      6.0f,        // [9] checkerFreq
+      2.0f,        // [10] texAspect
+  };
+
+  PrepareSceneData scene;
+
+  // ── Off: zero vertices, zeroed block. ──
+  scene.setTexturePreviewSurface(0, uniforms, 0, 0);
+  scene.attachTexturePreviewPayload(payload, 7);
+  QVERIFY(scene.texturePreviewVertices().isEmpty());
+  QCOMPARE(scene.texturePreviewUniformBlock().heightParams[0], 0.0f);
+
+  // ── Shaded: all 6 triangles-corners drawn with the chain applied. ──
+  scene.setTexturePreviewSurface(1, uniforms, 0, 0);
+  QCOMPARE(scene.texturePreviewMode(), 1);
+  QCOMPARE(scene.texturePreviewRevision(), quint64(7));
+  const QVector<float> shaded = scene.texturePreviewVertices();
+  QVERIFY2(!shaded.isEmpty(), "Shaded must emit the whole soup");
+  QCOMPARE(shaded.size(), 2 * 18); // 2 triangles x 3 corners x 6 floats
+  // Triangle 1's first corner: volume-local (0,0,0) -> GL world (1,2,3).
+  const int tri1First = 1 * 18;
+  QCOMPARE(shaded.at(tri1First + 0), 1.0f);
+  QCOMPARE(shaded.at(tri1First + 1), 2.0f);
+  QCOMPARE(shaded.at(tri1First + 2), 3.0f);
+  // Painted triangle corners carry weight 1 + their corner uv; unpainted 0.
+  QCOMPARE(shaded.at(5), 1.0f); // triangle 0, corner 0 weight
+  QCOMPARE(shaded.at(3), 0.0f); // triangle 0, corner 0 uv.x
+  QCOMPARE(shaded.at(4), 0.0f);
+  // Triangle-major, 6 floats per vertex: triangle 1 corner 1 starts at
+  // (1*3 + 1) * 6 = 24; uv.x at +3, weight at +5.
+  QCOMPARE(shaded.at(24 + 3), 0.5f); // triangle 1 corner 1 uv.x (from the payload)
+  QCOMPARE(shaded.at(24 + 5), 0.0f); // triangle 1 corner 1 weight (unpainted)
+
+  // ── Uniform block contract. ──
+  const auto &block = scene.texturePreviewUniformBlock();
+  QCOMPARE(block.heightParams[0], 0.8f);   // depth
+  QCOMPARE(block.heightParams[1], 12.5f);  // tiling
+  QCOMPARE(block.heightParams[2], 0.5236f);
+  QCOMPARE(block.heightParams[3], 2.0f);   // texAspect
+  QCOMPARE(block.shadingParams[0], 1.0f);  // invert
+  QCOMPARE(block.shadingParams[1], 0.5f);  // midlevel
+  QCOMPARE(block.shadingParams[2], 1.0f);  // uvCheckMode distortion
+  QCOMPARE(block.shadingParams[3], 6.0f);  // checkerFreq
+  QCOMPARE(block.texAnchor[0], 1.0f);      // world anchor = chain translation
+  QCOMPARE(block.texAnchor[1], 2.0f);
+  QCOMPARE(block.texAnchor[2], 3.0f);
+  QCOMPARE(block.texAnchor[3], 1.0f);      // hasPatchFrame
+  QCOMPARE(block.patchCenter[0], 5.0f);
+  QCOMPARE(block.patchAxis[1], 1.0f);
+  QCOMPARE(block.misc[0], 4.0f);           // height width/height to the shader
+  QCOMPARE(block.misc[1], 4.0f);
+
+  // ── UVCheck: painted triangles only. ──
+  scene.setTexturePreviewSurface(2, uniforms, 0, 0);
+  const QVector<float> check = scene.texturePreviewVertices();
+  QCOMPARE(check.size(), 18); // painted triangle only
+  QCOMPARE(check.at(5), 1.0f);
+
+  // ── PaintMask: the displaced-surface pass draws nothing (the kind-4
+  // paint overlay channel owns that view). ──
+  scene.setTexturePreviewSurface(3, uniforms, 0, 0);
+  QVERIFY(scene.texturePreviewVertices().isEmpty());
+
+  // ── Detached payload (revision 0) clears the surface. ──
+  scene.setTexturePreviewSurface(1, uniforms, 0, 0);
+  scene.attachTexturePreviewPayload(nullptr, 0);
+  QVERIFY(scene.texturePreviewVertices().isEmpty());
+  QCOMPARE(scene.texturePreviewRevision(), quint64(0));
+
+  // ── Target-keyed bus: a payload published for another volume is ignored
+  // by the sync's pull contract (the extraction only sees what it is given,
+  // so this locks the bus keying itself). ──
+  OWzx::TexturePreviewBus::instance().publish(3, 4, payload, 9);
+  const auto sample = OWzx::TexturePreviewBus::instance().latest(3, 4);
+  QCOMPARE(sample.revision, quint64(9));
+  QCOMPARE(sample.data->volumeId, quint64(42));
+  QVERIFY(OWzx::TexturePreviewBus::instance().latest(0, 0).revision == 0);
+  OWzx::TexturePreviewBus::instance().clearAll();
 }
 
 QTEST_MAIN(PrepareSceneDataTests)
