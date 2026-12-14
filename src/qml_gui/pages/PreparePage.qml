@@ -185,6 +185,10 @@ Item {
     // RG-R15-01: the "L" plater accelerator opens the same variable-layer
     // editor as the toolbar button (GLToolbars layersEditingRequested).
     function openLayersEditing() {
+        if (root.editorVm && root.editorVm.variableLayerHeightAvailable) {
+            viewport3d.gizmoMode = GLViewport.GizmoVariableLayerHeight
+            return
+        }
         objectLayersDialog.open()
     }
 
@@ -586,12 +590,8 @@ Item {
                     viewport3d: viewport3d
                     onAddModelRequested: fileDialogs.openFile()
                     onSliceRequested: if (root.editorVm) root.editorVm.requestSlice()
-                    // vp-3: variable layer height toolbar entry. Qt6 realizes
-                    // layer-height editing through the per-object layers
-                    // editor until a dedicated variable-layer-height gizmo
-                    // lands (upstream opens its height-range gizmo here,
-                    // EVT_GLTOOLBAR_LAYERSEDITING).
-                    onLayersEditingRequested: objectLayersDialog.open()
+                    // vp-3: variable layer height toolbar entry.
+                    onLayersEditingRequested: root.openLayersEditing()
                 }
                 PrepareViewportBridge {
                     id: viewportBridge
@@ -712,6 +712,14 @@ Item {
                 }
 
                 PrepareTextureDisplacementPanel {
+                    anchors.fill: parent
+                    z: 10
+                    editorVm: root.editorVm
+                    viewport3d: root.viewport3d
+                    gizmoPanelTopOffset: root.gizmoPanelTopOffset
+                }
+
+                PrepareVariableLayerHeightPanel {
                     anchors.fill: parent
                     z: 10
                     editorVm: root.editorVm

@@ -260,6 +260,7 @@ class RhiViewport : public QQuickRhiItem
   Q_PROPERTY(QByteArray hollowMarkerData READ hollowMarkerData WRITE setHollowMarkerData)
   // AU-3: brim-ear point marker stream (same packed format as hollow).
   Q_PROPERTY(QByteArray brimEarsMarkerData READ brimEarsMarkerData WRITE setBrimEarsMarkerData)
+  Q_PROPERTY(QVariantList variableLayerHeightOverlayData READ variableLayerHeightOverlayData WRITE setVariableLayerHeightOverlayData)
   Q_PROPERTY(bool brimRightClickHandled READ brimRightClickHandled WRITE setBrimRightClickHandled)
   // v5.13: connector-pin marker byte stream (same format as hollowMarkerData;
   // EditorViewModel::advancedCutMarkerData producer).
@@ -480,7 +481,11 @@ public:
     // Activation routes activePaintKind to 4 (PaintKind::TextureDisplacement)
     // so strokes paint the active layer slot, and opens the
     // PrepareTextureDisplacementPanel (layer stack + preview/bake controls).
-    GizmoTextureDisplacement = 22
+    GizmoTextureDisplacement = 22,
+    // Variable layer height tool (upstream GLGizmoSlaSupports-like layer
+    // height editor / Plater layersediting). Interactive 2D curve + 3D band
+    // overlay; no facet paint state.
+    GizmoVariableLayerHeight = 23
   };
   Q_ENUM(GizmoMode)
 
@@ -816,6 +821,8 @@ public:
   void setHollowMarkerData(const QByteArray &data);
   QByteArray brimEarsMarkerData() const { return m_brimEarsMarkerData; }
   void setBrimEarsMarkerData(const QByteArray &data);
+  QVariantList variableLayerHeightOverlayData() const { return m_variableLayerHeightOverlayData; }
+  void setVariableLayerHeightOverlayData(const QVariantList &data);
   bool brimRightClickHandled() const { return m_brimRightClickHandled; }
   void setBrimRightClickHandled(bool v) { m_brimRightClickHandled = v; }
   bool cutConnectorEditing() const { return m_cutConnectorEditing; }
@@ -1590,6 +1597,7 @@ private:
   // Flattened by EditorViewModel::hollowMarkerData (world-space disc fans).
   QByteArray m_hollowMarkerData;
   QByteArray m_brimEarsMarkerData;  // AU-3: packed brim-ear marker discs
+  QVariantList m_variableLayerHeightOverlayData; // packed layer-height bands
   bool m_brimRightClickHandled = false;  // AU-3 review: bridge-set during right-click emit
   // v5.13: connector-pin markers (EditorViewModel::advancedCutMarkerData).
   QByteArray m_advancedCutMarkerData;

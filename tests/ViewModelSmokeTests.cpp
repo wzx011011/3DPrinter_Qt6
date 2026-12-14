@@ -675,6 +675,7 @@ private slots:
   // with a std::vector<float> meshVertices field (pure float, NO TriangleMesh*
   // or its*), so the test confirms the field type via the readback round-trip.
   void wipeTowerRealMeshReadbackGatesOptionBAndOptionAFallback();
+  void variableLayerHeightAdaptiveSmoothUndoRoundTrip();
   // Phase 112-01 (MEASURE-01): per-volume ITS accessor regression lock.
   // Loads a real model (kStlPath) and asserts ProjectService::volumeMeshIts
   // returns (a) a non-null ITS for a valid (objectIndex=0, volumeIndex=0) with
@@ -10742,6 +10743,55 @@ void ViewModelSmokeTests::wipeTowerRealDimsReachRendererPipeline()
   // path. This locks the null-editorVm contract too.
   QVERIFY2(qml.contains(QStringLiteral("showWipeTower: root.editorVm ? root.editorVm.showWipeTower : false")),
            "PreparePage.qml GLViewport showWipeTower must default to false when editorVm is null (WTREAD-02)");
+}
+
+void ViewModelSmokeTests::variableLayerHeightAdaptiveSmoothUndoRoundTrip()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("Variable layer height requires libslic3r");
+#else
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  editor.selectObject(0);
+
+  QVERIFY(editor.variableLayerHeightAvailable());
+  QCOMPARE(editor.variableLayerHeightHasProfile(), false);
+
+  QVERIFY(editor.applyAdaptiveVariableLayerHeight(0.5f));
+  QVERIFY(editor.variableLayerHeightHasProfile());
+  const QVariantList samples = editor.variableLayerHeightSamples();
+  QVERIFY(samples.size() > 5);
+  double minH = 1e9, maxH = 0.0;
+  for (const QVariant &v : samples) {
+    const double h = v.toMap().value("height").toDouble();
+    minH = std::min(minH, h);
+    maxH = std::max(maxH, h);
+  }
+  QVERIFY(minH > 0.0);
+  QVERIFY(maxH > minH + 0.001); // non-uniform
+
+  const int beforeSmooth = editor.variableLayerHeightEstimatedLayers();
+  QVERIFY(editor.applySmoothVariableLayerHeight(5, false));
+  const int afterSmooth = editor.variableLayerHeightEstimatedLayers();
+  QVERIFY(afterSmooth > 0);
+  Q_UNUSED(beforeSmooth);
+
+  const QByteArray beforeSculpt = project.meshData();
+  QVERIFY(editor.sculptVariableLayerHeight(editor.variableLayerHeightObjectHeightMm() * 0.5, 2.0, -0.05, true));
+  QVERIFY(editor.variableLayerHeightHasProfile());
+  editor.undo(); // undo sculpt
+  editor.redo();
+
+  QVERIFY(editor.resetVariableLayerHeight());
+  QCOMPARE(editor.variableLayerHeightHasProfile(), false);
+  QVERIFY(editor.canUndo());
+  editor.undo(); // undo reset -> profile back
+  QVERIFY(editor.variableLayerHeightHasProfile());
+#endif
 }
 
 void ViewModelSmokeTests::wipeTowerRealMeshReadbackGatesOptionBAndOptionAFallback()

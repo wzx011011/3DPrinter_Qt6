@@ -160,6 +160,19 @@ class EditorViewModel final : public QObject
   // command (coordinator decision D2).
   Q_PROPERTY(QVariantList assembleHiddenVolumeKeys READ assembleHiddenVolumeKeys
              NOTIFY assembleVisibilityChanged)
+
+  // Variable layer height (upstream layer height editor / adaptive profile)
+  Q_PROPERTY(bool variableLayerHeightAvailable READ variableLayerHeightAvailable NOTIFY variableLayerHeightChanged)
+  Q_PROPERTY(bool variableLayerHeightHasProfile READ variableLayerHeightHasProfile NOTIFY variableLayerHeightChanged)
+  Q_PROPERTY(double variableLayerHeightMinMm READ variableLayerHeightMinMm NOTIFY variableLayerHeightChanged)
+  Q_PROPERTY(double variableLayerHeightMaxMm READ variableLayerHeightMaxMm NOTIFY variableLayerHeightChanged)
+  Q_PROPERTY(double variableLayerHeightDefaultMm READ variableLayerHeightDefaultMm NOTIFY variableLayerHeightChanged)
+  Q_PROPERTY(double variableLayerHeightObjectHeightMm READ variableLayerHeightObjectHeightMm NOTIFY variableLayerHeightChanged)
+  Q_PROPERTY(int variableLayerHeightEstimatedLayers READ variableLayerHeightEstimatedLayers NOTIFY variableLayerHeightChanged)
+  Q_PROPERTY(QVariantList variableLayerHeightSamples READ variableLayerHeightSamples NOTIFY variableLayerHeightChanged)
+  Q_PROPERTY(float variableLayerHeightQuality READ variableLayerHeightQuality WRITE setVariableLayerHeightQuality NOTIFY variableLayerHeightChanged)
+  Q_PROPERTY(int variableLayerHeightSmoothRadius READ variableLayerHeightSmoothRadius WRITE setVariableLayerHeightSmoothRadius NOTIFY variableLayerHeightChanged)
+  Q_PROPERTY(double variableLayerHeightHoverZ READ variableLayerHeightHoverZ NOTIFY variableLayerHeightHoverChanged)
   Q_PROPERTY(QString statusText READ statusText NOTIFY workspaceStatusChanged)
   Q_PROPERTY(int loadProgress READ loadProgress NOTIFY busyStateChanged)
   Q_PROPERTY(bool loading READ loading NOTIFY busyStateChanged)
@@ -927,6 +940,26 @@ public:
   Q_INVOKABLE void deleteSelectedBrimEarPoints();
   Q_INVOKABLE void clearBrimEarPoints();
   Q_INVOKABLE void autoGenerateBrimEars();
+  Q_INVOKABLE void setVariableLayerHeightQuality(float quality);
+  Q_INVOKABLE void setVariableLayerHeightSmoothRadius(int radius);
+  Q_INVOKABLE bool applyAdaptiveVariableLayerHeight(float quality = -1.0f);
+  Q_INVOKABLE bool applySmoothVariableLayerHeight(int radius = -1, bool keepMin = false);
+  Q_INVOKABLE bool resetVariableLayerHeight();
+  Q_INVOKABLE bool sculptVariableLayerHeight(double zMm, double radiusMm, double deltaMm, bool commitUndo);
+  Q_INVOKABLE void setVariableLayerHeightHoverZ(double zMm);
+  Q_INVOKABLE QVariantList variableLayerHeightBands() const;
+  Q_INVOKABLE QByteArray variableLayerHeightOverlayData() const;
+  bool variableLayerHeightAvailable() const;
+  bool variableLayerHeightHasProfile() const;
+  double variableLayerHeightMinMm() const;
+  double variableLayerHeightMaxMm() const;
+  double variableLayerHeightDefaultMm() const;
+  double variableLayerHeightObjectHeightMm() const;
+  int variableLayerHeightEstimatedLayers() const;
+  QVariantList variableLayerHeightSamples() const;
+  float variableLayerHeightQuality() const { return m_variableLayerHeightQuality; }
+  int variableLayerHeightSmoothRadius() const { return m_variableLayerHeightSmoothRadius; }
+  double variableLayerHeightHoverZ() const { return m_variableLayerHeightHoverZ; }
   /// Upstream warning-link action: set this object's brim_type to "painted".
   Q_INVOKABLE void setBrimTypePainted();
   /// Rebuild markers/counts for the current selection (QML gizmo-enter call,
@@ -2999,6 +3032,8 @@ signals:
   void cutToolChanged();
   void hollowToolChanged();
   void brimEarsToolChanged();
+  void variableLayerHeightChanged();
+  void variableLayerHeightHoverChanged();
   void meshToolChanged();
   void arrangeOptionsChanged();
   void sliceReadinessChanged();
@@ -3531,6 +3566,13 @@ private:
   float m_brimEarsMaxAngle = 125.0f;     ///< brim_ears_max_angle default
   float m_brimEarsDetectionLength = 1.0f;///< brim_ears_detection_length default
   bool m_brimEarsOuterOnly = false;      ///< brim_ears_outer_only default
+
+  // Variable layer height
+  float m_variableLayerHeightQuality = 0.5f;
+  int m_variableLayerHeightSmoothRadius = 5;
+  double m_variableLayerHeightHoverZ = -1.0;
+  QByteArray m_variableLayerHeightBefore;
+  bool m_variableLayerHeightDragActive = false;
   int m_brimEarPointCount = 0;
   int m_brimEarsInvalidCount = 0;
   QSet<int> m_brimSelectedPoints;

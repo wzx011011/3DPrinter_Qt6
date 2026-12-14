@@ -255,6 +255,8 @@ private:
   // AU-3: brim-ear point marker discs (same packed format as hollow).
   bool uploadBrimEarsMarkerBuffer(QRhiResourceUpdateBatch *updates);
   void renderBrimEarsMarkers(QRhiCommandBuffer *cb);
+  bool uploadVariableLayerHeightOverlay(QRhiResourceUpdateBatch *updates);
+  void renderVariableLayerHeightOverlay(QRhiCommandBuffer *cb);
   // v5.13: connector-pin marker upload + render (AdvancedCut gizmo).
   bool uploadAdvancedCutMarkerBuffer(QRhiResourceUpdateBatch *updates);
   void renderAdvancedCutMarkers(QRhiCommandBuffer *cb);
@@ -871,6 +873,7 @@ private:
   // Phase HOLLOW: drain-hole marker disc buffer (translucent fill pipeline).
   std::unique_ptr<QRhiBuffer> m_hollowMarkerBuffer;
   std::unique_ptr<QRhiBuffer> m_brimEarsMarkerBuffer;
+  std::unique_ptr<QRhiBuffer> m_variableLayerHeightOverlayBuffer;
   std::unique_ptr<QRhiBuffer> m_advancedCutMarkerBuffer;  // v5.13
   std::unique_ptr<QRhiBuffer> m_cutContourOverlayBuffer;  // 5.2 B6
   // Phase 240 (GIZ-05): measure overlay line buffer (line pipeline).
@@ -900,6 +903,7 @@ private:
   // Phase HOLLOW: drain-hole marker disc upload flag.
   bool m_hollowMarkerBufferUploaded = false;
   bool m_brimEarsMarkerBufferUploaded = false;
+  bool m_variableLayerHeightOverlayUploaded = false;
   bool m_advancedCutMarkerBufferUploaded = false;  // v5.13
   bool m_cutContourOverlayBufferUploaded = false;  // 5.2 B6
   // Phase 240 (GIZ-05/GIZ-03): overlay upload flags.
@@ -919,6 +923,8 @@ private:
   quint32 m_paintOverlayBufferBytes = 0;
   quint32 m_hollowMarkerBufferBytes = 0;
   quint32 m_brimEarsMarkerBufferBytes = 0;
+  quint32 m_variableLayerHeightOverlayBufferBytes = 0;
+  quint32 m_variableLayerHeightOverlayVertexCount = 0;
   quint32 m_advancedCutMarkerBufferBytes = 0;  // v5.13
   quint32 m_cutContourOverlayBufferBytes = 0;  // 5.2 B6
   quint32 m_measureOverlayBufferBytes = 0;   // Phase 240 (GIZ-05)
@@ -1182,6 +1188,8 @@ private:
   // EditorViewModel::hollowMarkerData (world-space disc-fan GizmoVertex).
   QByteArray m_hollowMarkerData;
   QByteArray m_brimEarsMarkerData;  // AU-3: packed brim-ear disc vertices
+  QVariantList m_variableLayerHeightOverlayData;
+  QByteArray m_variableLayerHeightOverlayBytes;
   // v5.13: connector-pin marker byte stream from
   // EditorViewModel::advancedCutMarkerData.
   QByteArray m_advancedCutMarkerData;

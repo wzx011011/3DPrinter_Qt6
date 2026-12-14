@@ -135,7 +135,7 @@ int EditorViewModel::availableGizmoMask() const
   // advertises. Mode 19 (GizmoAssemblyMeasure) is AssembleView-routed (see
   // the branch above); P3 added mode 20 (GizmoFuzzySkin), AU-3 added mode
   // 21 (GizmoBrimEars) to this path.
-  for (int mode = 0; mode <= 21; ++mode)
+  for (int mode = 0; mode <= 23; ++mode)
   {
     if (canActivateGizmo(mode))
       mask |= (1 << mode);

@@ -1236,6 +1236,14 @@ void RhiViewport::setBrimEarsMarkerData(const QByteArray &data)
   update();
 }
 
+void RhiViewport::setVariableLayerHeightOverlayData(const QVariantList &data)
+{
+  if (m_variableLayerHeightOverlayData == data)
+    return;
+  m_variableLayerHeightOverlayData = data;
+  update();
+}
+
 void RhiViewport::setAdvancedCutMarkerData(const QByteArray &data)
 {
   m_advancedCutMarkerData = data;

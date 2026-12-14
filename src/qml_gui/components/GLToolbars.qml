@@ -108,6 +108,8 @@ Item {
             // in our asset mirror, reuse the texture/heightmap-style box
             // fallback with the accent variant path.
             return base + "toolbar_texture_displacement.svg"
+        case GLViewport.GizmoVariableLayerHeight:
+            return base + "toolbar_variable_layer_height.svg"
         case GLViewport.GizmoBrimEars:
             return base + "toolbar_brimears.svg"
         default:
@@ -328,6 +330,7 @@ Item {
             // B5-B: the painter family's texture-displacement entry (Paint
             // Kind 4; upstream GLGizmoTextureDisplacement).
             GizmoToolButton { toolId: GLViewport.GizmoTextureDisplacement; textTip: qsTr("Texture displacement") }
+            GizmoToolButton { toolId: GLViewport.GizmoVariableLayerHeight; textTip: qsTr("Variable layer height") }
             GizmoToolButton { toolId: GLViewport.GizmoMmuSegmentation; textTip: qsTr("Multicolor painting") }
             GizmoToolButton { toolId: GLViewport.GizmoEmboss; textTip: qsTr("Emboss") }
             // AU-3: upstream BrimEars gizmo (GLGizmosManager EType::BrimEars)

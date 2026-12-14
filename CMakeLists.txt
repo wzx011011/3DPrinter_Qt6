@@ -262,6 +262,8 @@ endif()
         # wrapper for the Qt UI) + the ConfigViewModel workflow slice.
         src/core/services/MixedFilamentService.cpp
         src/core/services/MixedFilamentService.h
+        src/core/services/VariableLayerHeightService.cpp
+        src/core/services/VariableLayerHeightService.h
         src/core/viewmodels/ConfigMixedFilament.cpp
         src/core/services/PluginOverrides.cpp
         src/core/services/PluginOverrides.h
@@ -353,6 +355,7 @@ endif()
         # (PHASE-E-SIZE slice, mirrors the B4/B5 connector TU split).
         src/core/viewmodels/editor/EditorCutContourActions.cpp
         src/core/viewmodels/editor/EditorBrimEars.cpp
+        src/core/viewmodels/editor/EditorVariableLayerHeight.cpp
         src/core/viewmodels/editor/EditorPaintAndMeasure.cpp
         src/core/viewmodels/editor/EditorSceneSelection.cpp
         src/core/viewmodels/editor/EditorObjectActions.cpp

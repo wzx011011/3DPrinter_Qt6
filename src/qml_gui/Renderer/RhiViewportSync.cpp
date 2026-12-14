@@ -928,6 +928,12 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
     m_brimEarsMarkerBufferUploaded = false;
     m_prepareScene.markDirty(PrepareSceneData::DirtyBrimEarsMarker);
   }
+  const QVariantList prevVlhOverlay = m_variableLayerHeightOverlayData;
+  m_variableLayerHeightOverlayData = viewport->m_variableLayerHeightOverlayData;
+  if (m_variableLayerHeightOverlayData != prevVlhOverlay) {
+    m_variableLayerHeightOverlayUploaded = false;
+    m_prepareScene.markDirty(PrepareSceneData::DirtyPaintOverlay); // reuse overlay upload path trigger
+  }
 
   // v5.13: connector-pin marker byte stream (same pipe pattern).
   const QByteArray prevAdvCutMarker = m_advancedCutMarkerData;

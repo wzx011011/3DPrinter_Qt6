@@ -791,6 +791,66 @@ void RhiViewportRenderer::renderBrimEarsMarkers(QRhiCommandBuffer *cb)
   cb->draw(m_brimEarsMarkerVertexCount);
 }
 
+bool RhiViewportRenderer::uploadVariableLayerHeightOverlay(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr)
+    return false;
+  if (m_variableLayerHeightOverlayUploaded)
+    return true;
+  QVector<Vertex> vertices;
+  if (m_gizmoMode == 23 && !m_variableLayerHeightOverlayData.isEmpty()) {
+    const int selectedSourceObjectIndex = m_prepareScene.selectedSourceObjectIndex();
+    PrepareSceneData::ModelBounds b;
+    bool found = false;
+    for (const PrepareSceneData::ModelBatch &batch : m_prepareScene.modelBatches()) {
+      if (batch.sourceObjectIndex != selectedSourceObjectIndex) continue;
+      if (!found) { b = batch.bounds; found = true; }
+      else {
+        b.minX = std::min(b.minX, batch.bounds.minX); b.minY = std::min(b.minY, batch.bounds.minY); b.minZ = std::min(b.minZ, batch.bounds.minZ);
+        b.maxX = std::max(b.maxX, batch.bounds.maxX); b.maxY = std::max(b.maxY, batch.bounds.maxY); b.maxZ = std::max(b.maxZ, batch.bounds.maxZ);
+      }
+    }
+    if (found) {
+      const float pad = 1.2f;
+      const float x0=b.minX-pad, x1=b.maxX+pad, z0=b.minY-pad, z1=b.maxY+pad;
+      auto quad=[&](float ax,float ay,float az,float bx,float by,float bz,float cx,float cy,float cz,float dx,float dy,float dz,float r,float g,float bl,float a){
+        Vertex v1{ax,ay,az,r,g,bl,a}; Vertex v2{bx,by,bz,r,g,bl,a}; Vertex v3{cx,cy,cz,r,g,bl,a}; Vertex v4{dx,dy,dz,r,g,bl,a};
+        vertices.append(v1); vertices.append(v2); vertices.append(v3); vertices.append(v1); vertices.append(v3); vertices.append(v4);
+      };
+      for (const QVariant &v : m_variableLayerHeightOverlayData) {
+        const QVariantMap m = v.toMap();
+        const float y = float(m.value("z").toDouble()); // object Z -> GL Y
+        QColor c(m.value("color").toString());
+        float r=c.redF(), g=c.greenF(), bl=c.blueF(), a=0.22f;
+        const float y0b = y - 0.03f, y1b = y + 0.03f;
+        quad(x0,y0b,z0, x1,y0b,z0, x1,y0b,z1, x0,y0b,z1, r,g,bl,a);
+        quad(x0,y1b,z0, x1,y1b,z0, x1,y1b,z1, x0,y1b,z1, r,g,bl,a);
+      }
+    }
+  }
+  const quint32 byteSize = quint32(vertices.size() * int(sizeof(Vertex)));
+  if (!ensureBuffer(m_variableLayerHeightOverlayBuffer, byteSize, m_variableLayerHeightOverlayBufferBytes, QRhiBuffer::VertexBuffer))
+    return false;
+  m_variableLayerHeightOverlayVertexCount = quint32(vertices.size());
+  if (m_variableLayerHeightOverlayBuffer && byteSize > 0)
+    updates->uploadStaticBuffer(m_variableLayerHeightOverlayBuffer.get(), 0, byteSize, vertices.constData());
+  m_variableLayerHeightOverlayUploaded = true;
+  return true;
+}
+
+void RhiViewportRenderer::renderVariableLayerHeightOverlay(QRhiCommandBuffer *cb)
+{
+  if (cb == nullptr || m_gizmoMode != 23) return;
+  if (m_translucentFillPipeline == nullptr || m_variableLayerHeightOverlayBuffer == nullptr || m_variableLayerHeightOverlayVertexCount == 0)
+    return;
+  setSrb(cb, m_srb.get());
+  setPipeline(cb, m_translucentFillPipeline.get());
+  const QRhiCommandBuffer::VertexInput binding(m_variableLayerHeightOverlayBuffer.get(), 0);
+  cb->setVertexInput(0, 1, &binding);
+  cb->draw(m_variableLayerHeightOverlayVertexCount);
+}
+
+
 // ===========================================================================
 // v5.13: cut connector-pin marker upload + render.
 // Same packed format as the hollow markers ([uint32 count][GizmoVertex...]);
@@ -1426,6 +1486,9 @@ public:
           && m_renderer.uploadSequentialClearanceBuffers(updates)) {
         handled |= PrepareSceneData::DirtySequentialClearance;
       }
+      if (m_renderer.m_gizmoMode == 23 && m_renderer.uploadVariableLayerHeightOverlay(updates)) {
+        // no dedicated dirty bit; upload is idempotent via uploaded flag
+      }
     }
     if ((channels & PrepareSceneData::DirtyNavigator)
         && m_renderer.uploadNavigatorBuffer(updates)) {
@@ -1448,6 +1511,7 @@ public:
     }
     m_renderer.renderHollowMarkers(cb);
     m_renderer.renderBrimEarsMarkers(cb);
+    m_renderer.renderVariableLayerHeightOverlay(cb);
     m_renderer.renderAdvancedCutMarkers(cb);
     m_renderer.renderCutContourOverlay(cb);
     m_renderer.renderMeasureOverlay(cb);

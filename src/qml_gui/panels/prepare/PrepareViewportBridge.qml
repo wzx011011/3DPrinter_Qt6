@@ -77,6 +77,7 @@ Item {
                                 paintOverlayData: root.editorVm ? root.editorVm.paintOverlayData : null
                                 hollowMarkerData: root.editorVm ? root.editorVm.hollowMarkerData : null
                                 brimEarsMarkerData: root.editorVm ? root.editorVm.brimEarsMarkerData : null
+                                variableLayerHeightOverlayData: root.editorVm ? root.editorVm.variableLayerHeightBands() : []
                                 advancedCutMarkerData: root.editorVm ? root.editorVm.advancedCutMarkerData : null
                                 // 5.2 batch B4: pin world positions drive the
                                 // viewport's pin-proximity hit test + rect selection.
