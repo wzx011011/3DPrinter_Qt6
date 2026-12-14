@@ -32,14 +32,14 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
   previewPlateSwitchRendersActiveResult navigationPreferencesDriveSharedViewport \
   transferPresetAndSaveInsideProjectFromDialogs workflowAndTreeKeyboardAccess \
   wizardVendorSelectionCanBeCancelledAndReopened filamentCreationUsesEachPrinterChoice \
-  translatedWorkflowAndAiGuide aiEntrySettingsAndKeyboardReturn
+  translatedWorkflowAndAiGuide aiEntrySettingsAndKeyboardReturn paintClippingViewport
 ```
 
 检查首个可绘制视口的六盘构图、不同盘轨迹和选中框。把日志里的 plate、result、builds、uploads、residentBytes、evictions 与截图对应，重切后要换结果。设备释放、复建及读回见 `PreviewToolpathGeometryTests`。相机的偏移原点和圆床见 `ViewportContextMenuTests::previewReentryFitsPublishedPlateBeforeFirstFrame`。键鼠和原生手势测试使用合成事件。
 
 ## 已复核的行为边界
 
-2026-12-15 在 Apple M6、macOS 27.0、Qt 6.12 Release 下执行上述 13 个窗口场景，外加初始化和清理，15 项通过，无跳过。以下测试名可用于定位对应输入、失败分支和断言。
+2026-12-15 在 Apple M6、macOS 27.0、Qt 6.12 Release 下执行上述 14 个窗口场景（含涂绘裁切像素核对），外加初始化和清理，16 项通过，无跳过。以下测试名可用于定位对应输入、失败分支和断言。
 
 | 范围 | 证据与边界 |
 |---|---|
@@ -81,12 +81,12 @@ env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile
 
 ### 2026-12-15 临时签名安装实测
 
-在上述 Apple Silicon 环境中从只读挂载的镜像安装到隔离目录。验证 283 个 arm64 Mach-O 文件、临时签名、随包 CLI 的 3MF 往返与切片。用独立配置从首启选择 CR-10 和 CR-PLA，重启后导入 20 mm 方块。系统保存框沿用了上一候选包的隔离 `jobs` 目录，使用新文件名 `owzx-release.gcode`。三个预设 ID 分别为 `Creality CR-10 0.4 nozzle`、`0.08mm Extra Fine @Creality CR-10 0.4 nozzle`、`CR-PLA @CR-10-all`。床形与可打印区域为从 (0,0) 到 (300,300) mm 的方形，打印高度 400 mm。核对 249 个换层标记、1,300.43 mm 耗材与 3.88 g 重量。再次启动安装版重开文件，Metal 预览显示 249 层、18,126 条运动和 51 分 42 秒，与切片总时长一致。无估时和双时间模式的独立回归见 `PreviewParserTests`。
+在上述 Apple Silicon 环境中从只读挂载的镜像安装到隔离目录。验证 283 个 arm64 Mach-O 文件、临时签名、随包 CLI 的 3MF 往返与切片。用独立配置从首启选择 CR-10 和 CR-PLA，重启后导入 20 mm 方块。系统保存框沿用了上一候选包的隔离 `jobs` 目录，使用新文件名 `owzx-engine.gcode`。三个预设 ID 分别为 `Creality CR-10 0.4 nozzle`、`0.08mm Extra Fine @Creality CR-10 0.4 nozzle`、`CR-PLA @CR-10-all`。床形与可打印区域为从 (0,0) 到 (300,300) mm 的方形，打印高度 400 mm。核对 249 个换层标记、1,300.43 mm 耗材与 3.88 g 重量。再次启动安装版重开文件，Metal 预览显示 249 层、18,126 条运动和 51 分 42 秒，与切片总时长一致。无估时和双时间模式的独立回归见 `PreviewParserTests`。
 
 | 产物 | SHA-256 |
 |---|---|
-| DMG | `2ffc3d4eba7249851b9aa75ea4024a36ae3b29b6968a4f3ade8a3f5ddebfa80b` |
-| 安装后 GUI | `b7eb4989881129286d158a5ccdec530cbb32c3de533943c0ec3eeb3e0c1ab4d7` |
-| 系统保存框导出的 G-code，638,301 字节 | `c8296dc5c9cf92223a7e1084951842c0da1d9f688aa8466309cffa97c8cf5e7a` |
+| DMG | `e339eb82d72460d95623ff16609dd3c6c6260abc891425fc6a814281f818be83` |
+| 安装后 GUI | `e97570e81d51e0151bbc519a4daa86f0dfd1954a07bffd47e059b1284a2d80c4` |
+| 系统保存框导出的 G-code，638,301 字节 | `72f2867536fdd23bcdc75d95f6d0c1aef593171d42ccc66489e44b126d9f8823` |
 
 当前 OpenCV 动态库的最低版本标记为 macOS 27.2，链接目标为 27.0。本机 27.0 已完成上述流程，仍需在正式分发前核实最低系统兼容性。正式签名和公证待办。
