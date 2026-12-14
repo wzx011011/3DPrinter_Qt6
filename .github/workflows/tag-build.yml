@@ -153,7 +153,10 @@ jobs:
             'lib/cmake/Boost-1.84.0/BoostConfig.cmake',
             'include/libnoise/noise.h',
             'include/openvdb/version.h',
-            'lib/openvdb.lib',
+            'lib/libopenvdb.lib',
+            'lib/libblosc.lib',
+            'lib/cmake/IlmBase/IlmBaseConfig.cmake',
+            'lib/Half-2_5.lib',
             'lib/libgmp-10.lib',
             'lib/libmpfr-4.lib',
             'bin/libgmp-10.dll',
@@ -164,9 +167,11 @@ jobs:
             'lib/cmake/occt/OpenCASCADEConfig.cmake',
             'bin/occt/TKernel.dll'
           )
-          foreach ($entry in $required) {
-            $path = Join-Path $env:DEPS_PREFIX $entry
-            if (-not (Test-Path $path -PathType Leaf)) { throw "Missing dependency file: $path" }
+          $missing = @($required | Where-Object {
+            !(Test-Path -LiteralPath (Join-Path $env:DEPS_PREFIX $_) -PathType Leaf)
+          })
+          if ($missing.Count) {
+            throw "Missing dependencies in $env:DEPS_PREFIX : $($missing -join ', ')"
           }
 
       - name: Save OrcaSlicer deps cache
