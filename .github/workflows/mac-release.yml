@@ -1,0 +1,94 @@
+name: Release (macOS Apple Silicon)
+
+on:
+  push:
+    tags:
+      - "*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    env:
+      TAG_NAME: ${{ github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Compute artifact name
+        shell: bash
+        run: |
+          safe=$(printf '%s' "$TAG_NAME" | tr '/\\:*?"<>|' '-')
+          echo "ARTIFACT_NAME=$safe" >> "$GITHUB_ENV"
+
+      - name: Setup CMake / Ninja
+        run: brew install cmake ninja
+
+      - name: Install Qt 6 (Apple Silicon)
+        run: brew install qt@6
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          # Some formulae may already be present on the runner; keep this
+          # resilient rather than failing the whole release on a re-install.
+          for pkg in boost gmp mpfr eigen nlohmann-json libomp opencv openvdb; do
+            brew install "$pkg" || true
+          done
+          # Export the Homebrew Qt tools path for cmake and lrelease.
+          echo "QT_BIN=$(brew --prefix qt@6)/bin" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix qt@6)" >> "$GITHUB_ENV"
+
+      - name: Configure (CMake)
+        shell: bash
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_LIBSLIC3R=ON \
+            -DLIBSLIC3R_FROM_SOURCE=ON \
+            -DOWZX_QML_HOT_RELOAD=OFF \
+            -DBUILD_CLI=ON \
+            -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
+
+      - name: Build all targets
+        run: cmake --build build --parallel
+
+      - name: Offscreen CTest
+        shell: bash
+        run: |
+          QT_QPA_PLATFORM=offscreen \
+            ctest --test-dir build --output-on-failure -E '^VisualRegressionTests$'
+
+      - name: Package self-contained .app + .dmg
+        shell: bash
+        run: bash scripts/package_mac_bundle.sh build
+
+      - name: Verify .dmg exists
+        shell: bash
+        run: |
+          test -f build/OWzxSlicer-macos-arm64.dmg
+          ls -lh build/OWzxSlicer-macos-arm64.dmg
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OWzxSlicer-${{ env.ARTIFACT_NAME }}-macos-arm64
+          path: build/OWzxSlicer-macos-arm64.dmg
+          if-no-files-found: error
+
+      - name: Attach .dmg to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG_NAME }}
+          name: Release ${{ env.TAG_NAME }}
+          fail_on_unmatched_files: false
+          overwrite_files: true
+          files: |
+            build/OWzxSlicer-macos-arm64.dmg

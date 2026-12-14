@@ -211,42 +211,120 @@ jobs:
             build/CMakeOutput.log
           if-no-files-found: warn
 
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows
-          path: |
-            build/OWzxSlicer.exe
-            build/*.dll
-            build/en.qm
-            build/zh_CN.qm
-          if-no-files-found: warn
-
-      - name: Package release zip
+      - name: Package release zip (self-contained)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $outDir = "build/release"
+          if (Test-Path $outDir) { Remove-Item $outDir -Recurse -Force }
           New-Item -Path $outDir -ItemType Directory -Force | Out-Null
-          Copy-Item "build/OWzxSlicer.exe" $outDir -Force -ErrorAction SilentlyContinue
-          Copy-Item "build/*.dll" $outDir -Force -ErrorAction SilentlyContinue
-          Copy-Item "build/en.qm" $outDir -Force -ErrorAction SilentlyContinue
-          Copy-Item "build/zh_CN.qm" $outDir -Force -ErrorAction SilentlyContinue
-          # S8 (2026-10-14): the QML module tree is generated at build/OWzx
-          # (qt_add_qml_module, qmldir + copied QML sources) — windeployqt scans
-          # it to map QML imports to plugins. The OWzx module itself is embedded
-          # in the exe (NO_PLUGIN) and needs no separate deployment.
+
+          # Core binaries: GUI + CLI companion + every runtime DLL produced by
+          # the build (libslic3r/OCCT/FFmpeg/Deps/Qt are all copied beside the
+          # exe by CMake POST_BUILD or by windeployqt below).
+          Copy-Item "build/OWzxSlicer.exe" $outDir -Force
+          if (Test-Path "build/owzx-cli.exe") { Copy-Item "build/owzx-cli.exe" $outDir -Force }
+          Get-ChildItem "build/*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName $outDir -Force
+          }
+
+          # All six compiled translation catalogs (compiled by qt_add_translations).
+          foreach ($qm in @("en", "zh_CN", "ja", "ko", "de", "fr")) {
+            $src = "build/$qm.qm"
+            if (Test-Path $src) { Copy-Item $src $outDir -Force }
+          }
+
+          # Built-in runtime resource trees consumed at runtime relative to the
+          # executable (PresetService::resolveProfilesDir and
+          # TextureDisplacementService::resolveShippedTexturesDir walk appDir/
+          # resources/...). Copy the complete trees so a fresh machine has every
+          # vendor preset, displacement texture, nozzle info and handy model.
+          $upstreamResources = "third_party/OrcaSlicer/resources"
+          foreach ($rel in @("profiles", "textures", "info", "handy_models")) {
+            $src = Join-Path $upstreamResources $rel
+            # CMake already stages info/ and handy_models/ beside the exe.
+            if (-not (Test-Path $src)) { $src = Join-Path "build/resources" $rel }
+            if (Test-Path $src) {
+              New-Item -Path (Join-Path $outDir "resources") -ItemType Directory -Force | Out-Null
+              Copy-Item $src (Join-Path $outDir "resources/$rel") -Recurse -Force
+            }
+          }
+          # Old builds also emit resources directly beside the exe; merge any
+          # staged tree that the upstream checkout did not provide.
+          if (Test-Path "build/resources") {
+            Copy-Item "build/resources/*" (Join-Path $outDir "resources") -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+          # Deploy Qt runtime + QML plugins. The OWzx QML module itself is
+          # embedded (NO_PLUGIN); windeployqt only needs the module dir to map
+          # QML imports to plugins.
           windeployqt --release --qmldir build/OWzx "$outDir/OWzxSlicer.exe"
+          # Delay-loaded OCCT libraries that are not needed at startup and drag
+          # in huge dependency chains are intentionally omitted from the zip.
           Remove-Item "$outDir/TK*.dll" -Force -ErrorAction SilentlyContinue
           Remove-Item "$outDir/cr_tpms_library.dll" -Force -ErrorAction SilentlyContinue
+
+      - name: Pre-pack verification (self-contained payload)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = "build/release"
+          $fatal = $false
+          # All 6 translation catalogs must be present beside the exe.
+          foreach ($qm in @("en.qm", "zh_CN.qm", "ja.qm", "ko.qm", "de.qm", "fr.qm")) {
+            if (-not (Test-Path "$outDir/$qm")) {
+              Write-Error "MISSING required translation catalog: $outDir/$qm"
+              $fatal = $true
+            }
+          }
+          # Built-in vendor presets and displacement textures / info.
+          foreach ($dir in @(
+              "$outDir/resources/profiles",
+              "$outDir/resources/textures",
+              "$outDir/resources/info")) {
+            if (-not (Test-Path $dir)) {
+              Write-Error "MISSING required runtime resource dir: $dir"
+              $fatal = $true
+            }
+          }
+          if (-not (Test-Path "$outDir/OWzxSlicer.exe")) {
+            Write-Error "MISSING OWzxSlicer.exe in $outDir"
+            $fatal = $true
+          }
+          if (-not (Test-Path "$outDir/owzx-cli.exe")) {
+            Write-Warning "owzx-cli.exe not present (BUILD_CLI may be OFF)"
+          }
+          if ($fatal) { throw "Self-contained payload verification FAILED" }
+          Write-Host "Pre-pack verification OK: 6 catalogs, profiles, textures, exe present."
+
+      - name: Create portable zip
+        shell: pwsh
+        run: |
           $zipPath = "build/OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows.zip"
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-          Compress-Archive -Path "$outDir/*" -DestinationPath $zipPath
+          Compress-Archive -Path "build/release/*" -DestinationPath $zipPath
 
-      - name: Upload release package
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # iscc.exe is preinstalled on windows-2022 at this location.
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "iscc" }
+          & $iscc `
+            /DAppVersion="${{ env.TAG_NAME }}" `
+            /DReleaseDir="build/release" `
+            /F"OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows-setup" `
+            "packaging/windows/OWzxSlicer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed ($LASTEXITCODE)" }
+
+      - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows-zip
-          path: build/OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows.zip
+          name: OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows-dist
+          path: |
+            build/OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows.zip
+            build/OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows-setup.exe
           if-no-files-found: error
 
       - name: Create GitHub Release
@@ -260,3 +338,4 @@ jobs:
           overwrite_files: true
           files: |
             build/OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows.zip
+            build/OWzxSlicer-${{ env.ARTIFACT_NAME }}-windows-setup.exe

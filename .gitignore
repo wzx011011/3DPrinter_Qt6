@@ -129,3 +129,4 @@ build-asan/
 
 # macOS 本地构建目录（Apple Silicon 移植，Ninja/Release）
 build-mac/
+!docs/performance-comparison.md
