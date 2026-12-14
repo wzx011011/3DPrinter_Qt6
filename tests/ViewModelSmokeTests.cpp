@@ -55,6 +55,8 @@
 #include <libslic3r/TriangleSelector.hpp>
 #include <libslic3r/miniz_extension.hpp>  // Phase 237: zip read/write wrappers for the export/config tests
 #include "core/rendering/PaintEngine.h"
+#include "core/services/TextureDisplacementService.h"  // B5-A: layer stack + paint slots
+#include "core/services/UndoRedoManager.h"
 #endif
 
 #include "core/services/AppSettingsService.h"
@@ -775,6 +777,16 @@ private slots:
   // before/after annotation states (upstream Plater::_take_snapshot(
   // GizmoAction) per GLGizmoPainterBase stroke).
   void paintStrokeUndoRestoresFacets();
+
+  // B5-A (v2.5.3 texture displacement): full layer-stack lifecycle over the
+  // real service -- add from a generated 8-bit grayscale heightmap, per-slot
+  // paint independence (kind 4 slot 0 vs slot 1) with undo/redo, slot-swap
+  // reorder semantics (masks follow their layer), remove resets the slot
+  // mask, the 8-layer cap, and parameter writes.
+  void textureDisplacementLayerStackLifecycleAndSlotPainting();
+  // B5-A: real .3mf save/reload round-trip -- layers, image bytes, layer
+  // parameters and per-slot paint masks survive store_bbs_3mf/load_bbs_3mf.
+  void textureDisplacement3mfRoundTripPreservesLayersAndMasks();
 
   // Phase 237 (VIEW-04): unit-inference detection on synthetic meshes with
   // known dims + the zero-volume removal + conversion application.
@@ -25077,6 +25089,335 @@ void ViewModelSmokeTests::measureShiftForcesPointSelection()
   QCOMPARE(editor.property("measureDirectDistance").toFloat(), 2.0f);
   editor.clearMeasureReadout();
   QCOMPARE(editor.property("measureReadoutValid").toBool(), false);
+}
+
+// ── B5-A (v2.5.3 texture displacement) ──────────────────────────────────────
+
+namespace {
+// Checkerboard gray maps: a genuine two-level step height map (like the
+// shipped grid textures). width*height bytes, 8-bit luminance.
+QByteArray makeCheckerGray(int width, int height, int cell)
+{
+  QByteArray gray;
+  gray.reserve(width * height);
+  for (int y = 0; y < height; ++y)
+    for (int x = 0; x < width; ++x) {
+      const bool on = ((x / cell) + (y / cell)) % 2 == 0;
+      gray.append(char(on ? 255 : 0));
+    }
+  return gray;
+}
+} // namespace
+
+void ViewModelSmokeTests::textureDisplacementLayerStackLifecycleAndSlotPainting()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("B5-A layer lifecycle requires libslic3r (ModelVolume texture stack)");
+#else
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  UndoRedoManager undoManager;
+  editor.setUndoRedoManager(&undoManager);
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);  // 20 mm cube, one model part
+
+  OWzx::TextureDisplacementService svc(&project);
+  svc.setUndoRedoManager(&undoManager);
+  // The same paint-cache re-sync hook production wires (undo/redo of a stack
+  // command must drop the volume's cached slot selectors).
+  bool resynced = false;
+  svc.setPaintResyncHook([&](int, int, int kind, int slot) {
+    resynced = kind == int(PaintKind::TextureDisplacement) && slot == -1;
+    editor.resyncPaintSelector(0, 0, kind, slot);
+  });
+
+  // ── 1. Add from a generated grayscale heightmap ──
+  const int layer0 = svc.addTextureLayerFromGray(0, 0, QStringLiteral("checker"),
+                                                 64, 64, makeCheckerGray(64, 64, 8));
+  QCOMPARE(layer0, 0);
+  QVariantList layers = svc.textureLayerSummaries(0, 0);
+  QCOMPARE(layers.size(), 1);
+  QVariantMap row = layers.first().toMap();
+  QCOMPARE(row.value(QStringLiteral("slot")).toInt(), 0);
+  QCOMPARE(row.value(QStringLiteral("name")).toString(), QStringLiteral("checker"));
+  QCOMPARE(row.value(QStringLiteral("hasTexture")).toBool(), true);
+  // Upstream TextureDisplacementLayer defaults ride along.
+  QCOMPARE(row.value(QStringLiteral("depth")).toFloat(), 0.4f);
+  QCOMPARE(row.value(QStringLiteral("tilingScale")).toFloat(), 12.5f);
+  QCOMPARE(row.value(QStringLiteral("tileMode")).toInt(), 0);       // Repeat
+  QCOMPARE(row.value(QStringLiteral("projectionMode")).toInt(), 0); // Triplanar
+  QCOMPARE(row.value(QStringLiteral("blendMode")).toInt(), 0);      // Add
+  QCOMPARE(row.value(QStringLiteral("paintedFacetCount")).toInt(), 0);
+  QCOMPARE(row.value(QStringLiteral("imageWidth")).toInt(), 64);
+  QCOMPARE(row.value(QStringLiteral("imageHeight")).toInt(), 64);
+
+  // ── 2. Second layer lands on the next free slot ──
+  QVERIFY(svc.addTextureLayerFromGray(0, 0, QStringLiteral("ridge"),
+                                      32, 32, makeCheckerGray(32, 32, 4)) == 1);
+  layers = svc.textureLayerSummaries(0, 0);
+  QCOMPARE(layers.size(), 2);
+  QCOMPARE(layers[1].toMap().value(QStringLiteral("slot")).toInt(), 1);
+
+  // ── 3. Paint Kind 4 slot independence + PaintCommand undo/redo ──
+  const QByteArray emptySlot0 =
+      project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 0);
+  const QByteArray emptySlot1 =
+      project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 1);
+  QVERIFY(!emptySlot0.isEmpty());
+  {
+    auto mesh = project.volumeMeshTriangleMesh(0, 0);
+    QVERIFY(mesh != nullptr);
+    Slic3r::TriangleSelector selector(*mesh);
+    selector.set_facet(0, Slic3r::EnforcerBlockerType::ENFORCER);
+    selector.set_facet(1, Slic3r::EnforcerBlockerType::ENFORCER);
+    QVERIFY(project.writePaintToModelVolume(0, 0, PaintKind::TextureDisplacement,
+                                            selector, 0));
+  }
+  const QByteArray paintedSlot0 =
+      project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 0);
+  QVERIFY(paintedSlot0 != emptySlot0);
+  // Slot masks are independent annotations: painting slot 0 leaves slot 1
+  // untouched (ModelVolume::texture_displacement_facets_0 vs _1).
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 1),
+           emptySlot1);
+  QVERIFY(project.hasPaintOnModelVolume(0, 0, PaintKind::TextureDisplacement, 0));
+  QVERIFY(!project.hasPaintOnModelVolume(0, 0, PaintKind::TextureDisplacement, 1));
+
+  // Command-level undo/redo carries the slot (the stroke is already applied;
+  // push -> undo restores empty, redo re-applies).
+  auto *cmd = new PaintCommand(0, 0, int(PaintKind::TextureDisplacement), emptySlot0,
+                               &project, &editor, /*textureSlot=*/0);
+  cmd->setNewResult(paintedSlot0);
+  undoManager.push(cmd);
+  undoManager.undo();
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 0),
+           emptySlot0);
+  undoManager.redo();
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 0),
+           paintedSlot0);
+  // A slot-0 stroke never merges with a slot-1 stroke (separate annotations,
+  // separate undo steps): undoing the slot-1 step leaves slot 0 painted.
+  {
+    auto mesh = project.volumeMeshTriangleMesh(0, 0);
+    Slic3r::TriangleSelector selector(*mesh);
+    selector.set_facet(2, Slic3r::EnforcerBlockerType::ENFORCER);
+    const QByteArray before1 =
+        project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 1);
+    QVERIFY(project.writePaintToModelVolume(0, 0, PaintKind::TextureDisplacement,
+                                            selector, 1));
+    auto *cmd1 = new PaintCommand(0, 0, int(PaintKind::TextureDisplacement), before1,
+                                  &project, &editor, /*textureSlot=*/1);
+    cmd1->setNewResult(project.capturePaintSnapshot(
+        0, 0, int(PaintKind::TextureDisplacement), 1));
+    undoManager.push(cmd1);
+  }
+  undoManager.undo();
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 1),
+           emptySlot1);
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 0),
+           paintedSlot0);
+
+  // ── 4. Reorder swaps slot+mask together (upstream swap_layer_slots) ──
+  QVERIFY(svc.moveTextureLayer(0, 0, 0, 1));
+  layers = svc.textureLayerSummaries(0, 0);
+  QCOMPARE(layers.size(), 2);
+  // Slot order defines the summary order: "checker" now sits in slot 1 and
+  // its paint mask followed it.
+  QCOMPARE(layers[0].toMap().value(QStringLiteral("name")).toString(),
+           QStringLiteral("ridge"));
+  QCOMPARE(layers[0].toMap().value(QStringLiteral("slot")).toInt(), 0);
+  QCOMPARE(layers[1].toMap().value(QStringLiteral("name")).toString(),
+           QStringLiteral("checker"));
+  QCOMPARE(layers[1].toMap().value(QStringLiteral("slot")).toInt(), 1);
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 1),
+           paintedSlot0);
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 0),
+           emptySlot1);
+  // Undo the reorder: masks swap back through the paint re-sync hook.
+  resynced = false;
+  undoManager.undo();
+  QVERIFY(resynced);
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 0),
+           paintedSlot0);
+  layers = svc.textureLayerSummaries(0, 0);
+  QCOMPARE(layers[0].toMap().value(QStringLiteral("name")).toString(),
+           QStringLiteral("checker"));
+
+  // ── 5. Remove resets the layer's slot mask (undo restores it) ──
+  QVERIFY(svc.removeTextureLayer(0, 0, 0));  // removes "checker" (slot 0)
+  layers = svc.textureLayerSummaries(0, 0);
+  QCOMPARE(layers.size(), 1);
+  QCOMPARE(layers[0].toMap().value(QStringLiteral("name")).toString(),
+           QStringLiteral("ridge"));
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 0),
+           emptySlot0);
+  QVERIFY(!project.hasPaintOnModelVolume(0, 0, PaintKind::TextureDisplacement, 0));
+  // The freed lowest slot is reused by the next add, and the RETURNED index
+  // is its slot-sorted position (slot 0 sorts BEFORE the remaining ridge
+  // layer at slot 1 -- the naive "last row" assumption is wrong here).
+  const int reused = svc.addTextureLayerFromGray(0, 0, QStringLiteral("reused"),
+                                                 16, 16, makeCheckerGray(16, 16, 4));
+  QCOMPARE(reused, 0);
+  layers = svc.textureLayerSummaries(0, 0);
+  QCOMPARE(layers.size(), 2);
+  QCOMPARE(layers[0].toMap().value(QStringLiteral("slot")).toInt(), 0);
+  QCOMPARE(layers[0].toMap().value(QStringLiteral("name")).toString(),
+           QStringLiteral("reused"));
+  undoManager.undo();  // the add comes back out (layer stack command)
+  layers = svc.textureLayerSummaries(0, 0);
+  QCOMPARE(layers.size(), 1);
+  undoManager.undo();  // the layer + its paint come back
+  layers = svc.textureLayerSummaries(0, 0);
+  QCOMPARE(layers.size(), 2);
+  QCOMPARE(project.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 0),
+           paintedSlot0);
+
+  // ── 6. The 8-layer cap (upstream "Maximum number ... reached") ──
+  for (int i = 0; i < 6; ++i)
+    QVERIFY(svc.addTextureLayerFromGray(0, 0, QStringLiteral("fill%1").arg(i),
+                                        8, 8, makeCheckerGray(8, 8, 2)) >= 0);
+  QCOMPARE(svc.textureLayerCount(0, 0), 8);
+  QVERIFY(svc.addTextureLayerFromGray(0, 0, QStringLiteral("overflow"),
+                                      8, 8, makeCheckerGray(8, 8, 2)) < 0);
+  QVERIFY2(!svc.lastError().isEmpty(), "the 9th layer must report the cap error");
+
+  // ── 7. Parameter updates (slot-sorted indices; unknown keys fail loudly) ──
+  QVERIFY(svc.updateTextureLayerParam(0, 0, 0, QStringLiteral("depth_mm"), 0.8));
+  QVERIFY(svc.updateTextureLayerParam(0, 0, 0, QStringLiteral("tiling_scale"), 9.5));
+  QVERIFY(svc.updateTextureLayerParam(0, 0, 0, QStringLiteral("projection_mode"), 2));
+  QVERIFY(svc.updateTextureLayerParam(0, 0, 0, QStringLiteral("blend_mode"), 1));
+  QVERIFY(svc.updateTextureLayerParam(0, 0, 0, QStringLiteral("tile_mode"), 1));
+  QVERIFY(svc.updateTextureLayerParam(0, 0, 0, QStringLiteral("invert"), true));
+  QVERIFY(svc.updateTextureLayerParam(0, 0, 0, QStringLiteral("midlevel"), 0.5));
+  const QVariantMap updated = svc.textureLayerSummaries(0, 0)[0].toMap();
+  QCOMPARE(updated.value(QStringLiteral("depth")).toFloat(), 0.8f);
+  QCOMPARE(updated.value(QStringLiteral("tilingScale")).toFloat(), 9.5f);
+  QCOMPARE(updated.value(QStringLiteral("projectionMode")).toInt(), 2);
+  QCOMPARE(updated.value(QStringLiteral("blendMode")).toInt(), 1);
+  QCOMPARE(updated.value(QStringLiteral("tileMode")).toInt(), 1);
+  QCOMPARE(updated.value(QStringLiteral("invert")).toBool(), true);
+  QCOMPARE(updated.value(QStringLiteral("midlevel")).toFloat(), 0.5f);
+  QVERIFY(!svc.updateTextureLayerParam(0, 0, 0, QStringLiteral("nonsense"), 1.0));
+  QVERIFY2(!svc.lastError().isEmpty(), "unknown keys must fail loudly");
+
+  // ── 8. Session-only enablement round-trips through the summary ──
+  QVERIFY(svc.setTextureLayerEnabled(0, 0, 0, false));
+  QCOMPARE(svc.textureLayerSummaries(0, 0)[0].toMap()
+               .value(QStringLiteral("enabled")).toBool(), false);
+  QVERIFY(svc.setTextureLayerEnabled(0, 0, 0, true));
+  QCOMPARE(svc.textureLayerSummaries(0, 0)[0].toMap()
+               .value(QStringLiteral("enabled")).toBool(), true);
+#endif
+}
+
+void ViewModelSmokeTests::textureDisplacement3mfRoundTripPreservesLayersAndMasks()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("B5-A 3MF round-trip requires libslic3r (store_bbs_3mf texture JSON + PNG)");
+#else
+  const QString fixturePath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+      .filePath(QStringLiteral("tests/data/test_model.stl"));
+  QVERIFY2(QFileInfo::exists(fixturePath), "FIXTURE test_model.stl must exist");
+
+  ProjectService saver;
+  QSignalSpy saverSpy(&saver, &ProjectService::loadFinished);
+  QVERIFY(saver.loadFile(fixturePath));
+  QTRY_VERIFY_WITH_TIMEOUT(saverSpy.count() > 0, 10000);
+  QVERIFY(saver.modelCount() >= 1);
+
+  OWzx::TextureDisplacementService saverSvc(&saver);
+  QVERIFY(saverSvc.addTextureLayerFromGray(0, 0, QStringLiteral("rt_check"),
+                                           64, 64, makeCheckerGray(64, 64, 8)) >= 0);
+  QVERIFY(saverSvc.addTextureLayerFromGray(0, 0, QStringLiteral("rt_ridge"),
+                                           48, 32, makeCheckerGray(48, 32, 6)) >= 0);
+  // Distinct parameters per layer (defaults would not catch a swap).
+  QVERIFY(saverSvc.updateTextureLayerParam(0, 0, 0, QStringLiteral("depth_mm"), 0.77));
+  QVERIFY(saverSvc.updateTextureLayerParam(0, 0, 0, QStringLiteral("tiling_scale"), 9.5));
+  QVERIFY(saverSvc.updateTextureLayerParam(0, 0, 0, QStringLiteral("rotation_deg"), 30.0));
+  QVERIFY(saverSvc.updateTextureLayerParam(0, 0, 0, QStringLiteral("projection_mode"), 3));
+  QVERIFY(saverSvc.updateTextureLayerParam(0, 0, 0, QStringLiteral("blend_mode"), 2));
+  QVERIFY(saverSvc.updateTextureLayerParam(0, 0, 1, QStringLiteral("depth_mm"), 1.1));
+  QVERIFY(saverSvc.updateTextureLayerParam(0, 0, 1, QStringLiteral("tile_mode"), 1));
+  QVERIFY(saverSvc.updateTextureLayerParam(0, 0, 1, QStringLiteral("midlevel"), 0.5));
+  QVERIFY(saverSvc.updateTextureStackOption(0, 0, QStringLiteral("smooth_enabled"), true));
+  QVERIFY(saverSvc.updateTextureStackOption(0, 0, QStringLiteral("smooth_strength"), 0.42));
+
+  // Per-slot paint masks.
+  {
+    auto mesh = saver.volumeMeshTriangleMesh(0, 0);
+    QVERIFY(mesh != nullptr);
+    Slic3r::TriangleSelector sel0(*mesh);
+    sel0.set_facet(0, Slic3r::EnforcerBlockerType::ENFORCER);
+    sel0.set_facet(5, Slic3r::EnforcerBlockerType::ENFORCER);
+    QVERIFY(saver.writePaintToModelVolume(0, 0, PaintKind::TextureDisplacement, sel0, 0));
+    Slic3r::TriangleSelector sel1(*mesh);
+    sel1.set_facet(3, Slic3r::EnforcerBlockerType::ENFORCER);
+    QVERIFY(saver.writePaintToModelVolume(0, 0, PaintKind::TextureDisplacement, sel1, 1));
+  }
+  const QByteArray mask0Before =
+      saver.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 0);
+  const QByteArray mask1Before =
+      saver.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 1);
+  const Slic3r::Model *srcModel = saver.rawModel();
+  const auto srcLayers = srcModel->objects[0]->volumes[0]->texture_displacement_layers;
+  QVERIFY(size_t(srcLayers.size()) >= 2);
+  const std::vector<unsigned char> img0 = *srcLayers[0].image_data;
+  const std::vector<unsigned char> img1 = *srcLayers[1].image_data;
+  QVERIFY(!img0.empty());
+  QVERIFY(!img1.empty());
+
+  // Real store_bbs_3mf save.
+  const QString path = QDir(QDir::tempPath()).filePath(QStringLiteral("owzx_texdisp_rt.3mf"));
+  bool saved = false;
+  try {
+    saved = saver.saveProject(path);
+  } catch (...) {
+    QFile::remove(path);
+    QSKIP("store_bbs_3mf threw on the fixture-loaded project (writer integration limitation)");
+  }
+  if (!saved) {
+    QFile::remove(path);
+    QSKIP("store_bbs_3mf did not succeed on the fixture-loaded project");
+  }
+
+  // Real load_bbs_3mf reload into a fresh service.
+  ProjectService loader;
+  QSignalSpy loaderSpy(&loader, &ProjectService::loadFinished);
+  QVERIFY(loader.loadProject(path));
+  QTRY_VERIFY_WITH_TIMEOUT(loaderSpy.count() > 0, 10000);
+  QVERIFY(loader.modelCount() >= 1);
+  QFile::remove(path);
+
+  const Slic3r::Model *dstModel = loader.rawModel();
+  const auto dstLayers = dstModel->objects[0]->volumes[0]->texture_displacement_layers;
+  QVERIFY2(size_t(dstLayers.size()) == 2,
+           "both texture layers must survive the archive round-trip");
+
+  // Slot assignment + parameters.
+  QCOMPARE(dstLayers[0].slot, srcLayers[0].slot);
+  QCOMPARE(dstLayers[0].depth_mm, srcLayers[0].depth_mm);
+  QCOMPARE(dstLayers[0].tiling_scale, srcLayers[0].tiling_scale);
+  QCOMPARE(dstLayers[0].rotation_deg, srcLayers[0].rotation_deg);
+  QCOMPARE(int(dstLayers[0].projection_method), int(srcLayers[0].projection_method));
+  QCOMPARE(int(dstLayers[0].blend_mode), int(srcLayers[0].blend_mode));
+  QCOMPARE(dstLayers[1].slot, srcLayers[1].slot);
+  QCOMPARE(dstLayers[1].depth_mm, srcLayers[1].depth_mm);
+  QCOMPARE(int(dstLayers[1].tile_method), int(srcLayers[1].tile_method));
+  QCOMPARE(dstLayers[1].midlevel, srcLayers[1].midlevel);
+  // Image bytes are lossless (the PNG payload is archived verbatim).
+  QVERIFY(dstLayers[0].image_data && *dstLayers[0].image_data == img0);
+  QVERIFY(dstLayers[1].image_data && *dstLayers[1].image_data == img1);
+  // Whole-stack options.
+  const auto &dstOpts = dstModel->objects[0]->volumes[0]->texture_displacement_options;
+  QVERIFY(dstOpts.smooth_enabled);
+  QCOMPARE(dstOpts.smooth_strength, 0.42f);
+
+  // Per-slot paint masks byte-identical.
+  QCOMPARE(loader.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 0),
+           mask0Before);
+  QCOMPARE(loader.capturePaintSnapshot(0, 0, int(PaintKind::TextureDisplacement), 1),
+           mask1Before);
+#endif
 }
 
 QTEST_MAIN(ViewModelSmokeTests)

@@ -1100,10 +1100,11 @@ void PlateCommand::redo()
 
 PaintCommand::PaintCommand(int objectIndex, int volumeIndex, int kind,
                            const QByteArray &before, ProjectService *service,
-                           EditorViewModel *viewModel, QUndoCommand *parent)
+                           EditorViewModel *viewModel, int textureSlot,
+                           QUndoCommand *parent)
     : QUndoCommand(QObject::tr("Paint")), m_objectIndex(objectIndex),
-      m_volumeIndex(volumeIndex), m_kind(kind), m_before(before),
-      m_service(service), m_viewModel(viewModel)
+      m_volumeIndex(volumeIndex), m_kind(kind), m_textureSlot(textureSlot),
+      m_before(before), m_service(service), m_viewModel(viewModel)
 {
   Q_UNUSED(parent)
 }
@@ -1117,11 +1118,13 @@ void PaintCommand::undo()
 {
   if (!m_service)
     return;
-  m_service->restorePaintSnapshot(m_objectIndex, m_volumeIndex, m_kind, m_before);
+  m_service->restorePaintSnapshot(m_objectIndex, m_volumeIndex, m_kind, m_before,
+                                  m_textureSlot);
   // Direct call (SelectionCommand's restoreSelection pattern): the selector
   // must mirror the restored annotation before the next paintAt reads it.
   if (m_viewModel)
-    m_viewModel->resyncPaintSelector(m_objectIndex, m_volumeIndex, m_kind);
+    m_viewModel->resyncPaintSelector(m_objectIndex, m_volumeIndex, m_kind,
+                                     m_textureSlot);
 }
 
 void PaintCommand::redo()
@@ -1135,9 +1138,11 @@ void PaintCommand::redo()
     m_firstRedoDone = true;
     return;
   }
-  m_service->restorePaintSnapshot(m_objectIndex, m_volumeIndex, m_kind, m_after);
+  m_service->restorePaintSnapshot(m_objectIndex, m_volumeIndex, m_kind, m_after,
+                                  m_textureSlot);
   if (m_viewModel)
-    m_viewModel->resyncPaintSelector(m_objectIndex, m_volumeIndex, m_kind);
+    m_viewModel->resyncPaintSelector(m_objectIndex, m_volumeIndex, m_kind,
+                                     m_textureSlot);
 }
 
 bool PaintCommand::mergeWith(const QUndoCommand *other)
@@ -1146,7 +1151,10 @@ bool PaintCommand::mergeWith(const QUndoCommand *other)
     return false;
   const auto *otherCmd = static_cast<const PaintCommand *>(other);
   if (otherCmd->m_objectIndex != m_objectIndex || otherCmd->m_volumeIndex != m_volumeIndex
-      || otherCmd->m_kind != m_kind)
+      || otherCmd->m_kind != m_kind
+      // B5-A: two texture-displacement strokes on different layer slots write
+      // two different annotations — they must never collapse into one step.
+      || otherCmd->m_textureSlot != m_textureSlot)
     return false;
   // Same stroke target: keep this command's BEFORE, take the newest AFTER
   // (TransformCommand merge semantics — the pair spans the whole drag).

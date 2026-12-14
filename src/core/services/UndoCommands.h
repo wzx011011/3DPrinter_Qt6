@@ -617,9 +617,13 @@ class PaintCommand : public QUndoCommand
 public:
   /// `before` is captured before the stroke modifies the FacetsAnnotation;
   /// call setNewResult() with the post-stroke capture before push().
+  /// textureSlot: the PaintKind::TextureDisplacement layer slot (0..7) the
+  /// stroke targets; ignored (pass the default) by the other kinds. Commands
+  /// on different slots never merge (each slot is its own annotation).
   PaintCommand(int objectIndex, int volumeIndex, int kind,
                const QByteArray &before, ProjectService *service,
-               EditorViewModel *viewModel, QUndoCommand *parent = nullptr);
+               EditorViewModel *viewModel, int textureSlot = -1,
+               QUndoCommand *parent = nullptr);
 
   void setNewResult(const QByteArray &after);
 
@@ -631,7 +635,8 @@ public:
 private:
   int m_objectIndex;
   int m_volumeIndex;
-  int m_kind;  ///< 0=Support, 1=Seam, 2=Mmu (PaintKind)
+  int m_kind;  ///< 0=Support, 1=Seam, 2=Mmu, 3=FuzzySkin, 4=TextureDisplacement
+  int m_textureSlot = -1;  ///< B5-A: layer slot for kind 4 (-1 = not a slot stroke)
   QByteArray m_before;
   QByteArray m_after;
   /// QUndoStack::push() invokes redo() once while the paint is already

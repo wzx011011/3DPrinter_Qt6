@@ -1293,7 +1293,7 @@ constexpr quint32 kPaintSnapshotVersion = 1;
 }  // namespace
 
 QByteArray ProjectService::capturePaintSnapshot(int objectIndex, int volumeIndex,
-                                                    int kind) const
+                                                    int kind, int textureSlot) const
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return {};
@@ -1301,14 +1301,26 @@ QByteArray ProjectService::capturePaintSnapshot(int objectIndex, int volumeIndex
   if (!mo || volumeIndex < 0 || size_t(volumeIndex) >= mo->volumes.size())
     return {};
   const Slic3r::ModelVolume *mv = mo->volumes[size_t(volumeIndex)];
-  if (!mv || kind < 0 || kind > 3)
+  if (!mv || kind < 0 || kind > 4)
     return {};
+  // B5-A: kind 4 (TextureDisplacement) reads one of the 8 per-layer masks.
   const Slic3r::FacetsAnnotation &fa =
       kind == 0 ? mv->supported_facets
                 : (kind == 1 ? mv->seam_facets
                              : (kind == 2 ? mv->mmu_segmentation_facets
-                                          : mv->fuzzy_skin_facets));
+                                          : (kind == 3 ? mv->fuzzy_skin_facets
+                                                       : mv->texture_displacement_facet(
+                                                             clampedTextureSlot(textureSlot)))));
   const auto &data = fa.get_data();
+
+  // used_states is written verbatim for a painted annotation, but a
+  // FacetsAnnotation that was clear()ed/reset()ed keeps a STALE used_states
+  // array behind an empty triangles_to_split (upstream FacetsAnnotation::reset
+  // clears only triangles_to_split/bitstream, Model.cpp:4221 — the 3MF writer
+  // recomputes used_states on its own path, so a reload of the same state
+  // serializes none). Capture what a 3mf round-trip would produce: an empty
+  // annotation captures header-only, byte-stable.
+  const bool annotationEmpty = data.triangles_to_split.empty();
 
   QByteArray buffer;
   QDataStream ds(&buffer, QIODevice::WriteOnly);
@@ -1318,13 +1330,15 @@ QByteArray ProjectService::capturePaintSnapshot(int objectIndex, int volumeIndex
     ds << qint32(m.triangle_idx) << qint32(m.bitstream_start_idx);
   ds << qint32(data.bitstream.size());
   for (bool b : data.bitstream) ds << quint8(b ? 1 : 0);
-  ds << qint32(data.used_states.size());
-  for (bool b : data.used_states) ds << quint8(b ? 1 : 0);
+  ds << qint32(annotationEmpty ? 0 : qint32(data.used_states.size()));
+  if (!annotationEmpty)
+    for (bool b : data.used_states) ds << quint8(b ? 1 : 0);
   return buffer;
 }
 
 bool ProjectService::restorePaintSnapshot(int objectIndex, int volumeIndex,
-                                              int kind, const QByteArray &snapshot)
+                                              int kind, const QByteArray &snapshot,
+                                              int textureSlot)
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return false;
@@ -1386,20 +1400,28 @@ bool ProjectService::restorePaintSnapshot(int objectIndex, int volumeIndex,
     return false;
   Slic3r::TriangleSelector selector(*mesh);
   selector.deserialize(data, /*needs_reset=*/true);
-  return writePaintToModelVolume(objectIndex, volumeIndex, pk, selector);
+  // B5-A: the texture-displacement write routes to the captured slot (the
+  // other kinds ignore the slot argument).
+  return writePaintToModelVolume(objectIndex, volumeIndex, pk, selector,
+                                 pk == PaintKind::TextureDisplacement
+                                     ? clampedTextureSlot(textureSlot)
+                                     : 0);
 }
 
 namespace {
 // Batch 4B: single source for the PaintKind -> FacetsAnnotation mapping
 // (Support/Seam/Mmu/FuzzySkin), so every reader sees fuzzy_skin_facets.
+// B5-A: TextureDisplacement routes to one of the 8 per-layer masks via slot.
 const Slic3r::FacetsAnnotation &facetAnnotationForKind(
-    const Slic3r::ModelVolume &mv, PaintKind kind)
+    const Slic3r::ModelVolume &mv, PaintKind kind, int textureSlot = 0)
 {
   switch (kind) {
     case PaintKind::Support: return mv.supported_facets;
     case PaintKind::Seam:    return mv.seam_facets;
     case PaintKind::Mmu:     return mv.mmu_segmentation_facets;
     case PaintKind::FuzzySkin: return mv.fuzzy_skin_facets;
+    case PaintKind::TextureDisplacement:
+      return mv.texture_displacement_facet(clampedTextureSlot(textureSlot));
   }
   return mv.supported_facets;
 }
@@ -1407,7 +1429,8 @@ const Slic3r::FacetsAnnotation &facetAnnotationForKind(
 
 bool ProjectService::deserializePaintIntoSelector(int objectIndex, int volumeIndex,
                                                       PaintKind kind,
-                                                      Slic3r::TriangleSelector &selector) const
+                                                      Slic3r::TriangleSelector &selector,
+                                                      int textureSlot) const
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return false;
@@ -1417,7 +1440,7 @@ bool ProjectService::deserializePaintIntoSelector(int objectIndex, int volumeInd
   const Slic3r::ModelVolume *mv = mo->volumes[size_t(volumeIndex)];
   if (!mv)
     return false;
-  const Slic3r::FacetsAnnotation &fa = facetAnnotationForKind(*mv, kind);
+  const Slic3r::FacetsAnnotation &fa = facetAnnotationForKind(*mv, kind, textureSlot);
   if (fa.get_data().triangles_to_split.empty())
     selector.reset();
   else
@@ -1426,7 +1449,7 @@ bool ProjectService::deserializePaintIntoSelector(int objectIndex, int volumeInd
 }
 
 bool ProjectService::hasPaintOnModelVolume(int objectIndex, int volumeIndex,
-                                           PaintKind kind) const
+                                           PaintKind kind, int textureSlot) const
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return false;
@@ -1436,7 +1459,7 @@ bool ProjectService::hasPaintOnModelVolume(int objectIndex, int volumeIndex,
   const Slic3r::ModelVolume *mv = mo->volumes[size_t(volumeIndex)];
   if (!mv)
     return false;
-  const Slic3r::FacetsAnnotation &fa = facetAnnotationForKind(*mv, kind);
+  const Slic3r::FacetsAnnotation &fa = facetAnnotationForKind(*mv, kind, textureSlot);
   return !fa.empty();
 }
 

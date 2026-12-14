@@ -53,6 +53,7 @@ struct MultiNozzleProfile;
 class MeasureEngine;
 class SceneRaycaster;  // Phase 115 (MEASURE-04): two-stage pick stage-2.
 class PaintEngine;     // Phase 120 (PAINT-01): per-volume TriangleSelector owner.
+class TextureDisplacementService;  // B5-A: layer stack + async preview/bake.
 } // namespace OWzx
 
 namespace OWzx
@@ -724,12 +725,15 @@ public:
   Q_INVOKABLE void clearPaintOnObject(int objectIndex);
   /// v5.16 (UNDO-04): re-sync the PaintEngine's cached TriangleSelector for
   /// (objectIndex, volumeIndex) from the ModelVolume FacetsAnnotation of the
-  /// given paint kind (0=Support, 1=Seam, 2=Mmu). Called by PaintCommand after
-  /// undo/redo restored the annotation — the PaintEngine cache does NOT
-  /// auto-reload from the ModelVolume, so without this the overlay would keep
-  /// rendering the pre-undo paint (mirrors upstream GLGizmoPainterBase
-  /// data_changed -> update_model_object round-trip).
-  Q_INVOKABLE void resyncPaintSelector(int objectIndex, int volumeIndex, int kind);
+  /// given paint kind (0=Support, 1=Seam, 2=Mmu, 4=TextureDisplacement).
+  /// textureSlot: the layer slot for kind 4 (-1 = every texture slot of the
+  /// volume, used after a stack reorder moves masks between slots). Called by
+  /// PaintCommand after undo/redo restored the annotation — the PaintEngine
+  /// cache does NOT auto-reload from the ModelVolume, so without this the
+  /// overlay would keep rendering the pre-undo paint (mirrors upstream
+  /// GLGizmoPainterBase data_changed -> update_model_object round-trip).
+  Q_INVOKABLE void resyncPaintSelector(int objectIndex, int volumeIndex, int kind,
+                                       int textureSlot = -1);
   int enforcedSupportCount() const;
   int blockedSupportCount() const;
   int totalPaintedTriangleCount() const;
@@ -742,6 +746,65 @@ public:
   // (matches PreviewViewModel::extruderColor). Used by the overlay renderer to
   // color ExtruderN facets.
   QVariantList extrudersColors() const;
+  // ── B5-A: texture displacement (v2.5.3) QML surface ─────────────────────
+  // The service (TextureDisplacementService) owns the layer stack, the async
+  // preview/bake pipeline and the texture library; this surface forwards it
+  // to QML as metadata-only bindings + explicit commands. All mesh/texture
+  // bytes stay in C++ (the layer summary carries counts and parameters, never
+  // image bytes). Layer ops target the ACTIVE texture target: the selected
+  // object + selectedVolumeIndex (falling back to its first model part).
+  //
+  // Painting routes through the shared painter gizmo path: activePaintKind=4
+  // (PaintKind::TextureDisplacement) sends strokes into the slot selected by
+  // activeTextureLayerIndex (0..7), exactly like the other four kinds route
+  // into their FacetsAnnotation members.
+  QVariantList textureDisplacementLayers() const;
+  /// The texture layer slot Paint Kind 4 strokes write into (0..7, clamped).
+  /// Switching re-syncs the PaintEngine overlay to that slot's mask (mirrors
+  /// upstream set_active_layer rebuilding the selectors from the new slot).
+  int activeTextureLayerIndex() const;
+  void setActiveTextureLayerIndex(int index);
+  bool textureDisplacementBusy() const;
+  double textureDisplacementProgress() const;
+  QString textureDisplacementStatus() const;
+  QString textureDisplacementError() const;
+  /// Resolved active texture target: (object, volume); volume falls back to
+  /// the object's first model part when selectedVolumeIndex is not a part.
+  Q_INVOKABLE QVariantList textureDisplacementTarget() const;
+  Q_INVOKABLE int addTextureLayerFromFile(const QString &imagePath);
+  /// Programmatic grayscale layer (tests / procedural textures): width*height
+  /// 8-bit luminance bytes. Returns the new stack index, -1 on failure.
+  Q_INVOKABLE int addTextureLayerFromGray(const QString &name, int width,
+                                          int height, const QByteArray &gray);
+  Q_INVOKABLE bool removeTextureLayer(int layerIndex);
+  Q_INVOKABLE int duplicateTextureLayer(int layerIndex);
+  Q_INVOKABLE bool moveTextureLayer(int fromLayerIndex, int toLayerIndex);
+  Q_INVOKABLE bool updateTextureLayerParam(int layerIndex, const QString &key,
+                                           const QVariant &value);
+  Q_INVOKABLE bool updateTextureStackOption(const QString &key, const QVariant &value);
+  Q_INVOKABLE bool setTextureLayerEnabled(int layerIndex, bool enabled);
+  Q_INVOKABLE bool clearTextureLayerMask(int layerIndex);
+  /// Upstream build_texture_displacement preview (async, no simplification).
+  /// Cached preview mesh stays in C++ (previewMesh accessor below for the
+  /// Batch B renderer); QML gets previewReady + progress only.
+  Q_INVOKABLE bool requestTexturePreview();
+  /// Upstream bake pipeline (async) committing the displaced mesh through an
+  /// undoable ObjectSnapshotCommand; invalidates slice results + refreshes
+  /// the 3D scene on completion.
+  Q_INVOKABLE bool bakeTextureDisplacement();
+  Q_INVOKABLE void cancelTextureJob();
+  /// Texture library entries [{name, path, source}]; source "shipped"/"user".
+  Q_INVOKABLE QVariantList availableLibraryTextures() const;
+  /// Import one image into the user library as 8-bit grayscale PNG. Returns
+  /// the stored path (empty + textureDisplacementError on failure).
+  Q_INVOKABLE QString importTextureToLibrary(const QString &sourcePath);
+  /// C++-only preview accessor (Batch B's QRhi preview pass). Not exposed to
+  /// QML: shared_ptr<const indexed_triangle_set>, null when no preview ran.
+  std::shared_ptr<const indexed_triangle_set>
+  texturePreviewMesh(int objectIndex, int volumeIndex) const;
+  /// The lazy service instance (created on first texture-surface use; wired
+  /// to the undo manager + the paint re-sync hook).
+  OWzx::TextureDisplacementService *textureDisplacementService() const;
   // Seam painting (对齐上游 GLGizmoSeam)
   int seamPaintTool() const;
   void setSeamPaintTool(int tool);
@@ -1523,6 +1586,19 @@ public:
   // (0=Support->supported_facets, 1=Seam->seam_facets, 2=Mmu->mmu_segmentation_facets).
   // QML sets this when switching gizmo (GizmoSupportPaint=6->0, GizmoSeamPaint=7->1, GizmoMmuSegmentation=10->2).
   Q_PROPERTY(int activePaintKind READ activePaintKind WRITE setActivePaintKind NOTIFY paintDataChanged)
+  // ── B5-A: texture displacement surface ─────────────────────────────────
+  // Layer summaries for the active texture target, in slot (blend) order.
+  // Metadata only -- image bytes never cross this boundary.
+  Q_PROPERTY(QVariantList textureDisplacementLayers READ textureDisplacementLayers NOTIFY textureDisplacementChanged)
+  // The layer slot Paint Kind 4 strokes target (0..7). Switching also emits
+  // paintDataChanged so the overlay re-syncs to the new slot's mask.
+  Q_PROPERTY(int activeTextureLayerIndex READ activeTextureLayerIndex WRITE setActiveTextureLayerIndex NOTIFY activeTextureLayerChanged)
+  // Job cluster: busy/progress/status share one fine-grained carrier
+  // (jobStateChanged from the service), NOT the coarse stateChanged.
+  Q_PROPERTY(bool textureDisplacementBusy READ textureDisplacementBusy NOTIFY textureDisplacementJobChanged)
+  Q_PROPERTY(double textureDisplacementProgress READ textureDisplacementProgress NOTIFY textureDisplacementJobChanged)
+  Q_PROPERTY(QString textureDisplacementStatus READ textureDisplacementStatus NOTIFY textureDisplacementJobChanged)
+  Q_PROPERTY(QString textureDisplacementError READ textureDisplacementError NOTIFY textureDisplacementJobChanged)
   Q_PROPERTY(int supportPaintTool READ supportPaintTool WRITE setSupportPaintTool NOTIFY paintDataChanged)
   Q_PROPERTY(int supportPaintCursorType READ supportPaintCursorType WRITE setSupportPaintCursorType NOTIFY paintDataChanged)
   Q_PROPERTY(int supportPaintToolType READ supportPaintToolType WRITE setSupportPaintToolType NOTIFY paintDataChanged)
@@ -2839,6 +2915,14 @@ signals:
   void gcode3mfExportingChanged();
   void project3mfExportingChanged();
   void paintDataChanged();
+  /// B5-A: texture layer stack mutated (service op, undo/redo of a stack
+  /// command, or layer enablement flip). Carries textureDisplacementLayers.
+  void textureDisplacementChanged();
+  /// B5-A: the active texture slot switched (also drives paintDataChanged
+  /// for the PaintEngine overlay re-sync).
+  void activeTextureLayerChanged();
+  /// B5-A: async preview/bake job cluster carrier (busy/progress/status).
+  void textureDisplacementJobChanged();
   /// PAINT-ALT-WHEEL-CLIP: the published active-instance anchor changed
   /// (selection, primary instance, or scene snapshot/transform refresh).
   void paintClipAnchorChanged();
@@ -3330,7 +3414,18 @@ private:
   bool  m_arrangeMultiMaterial = true; ///< 允许多耗材同板
   bool  m_arrangeAvoidCalibration = true; ///< 避免校准区域
   // Support painting (对齐上游 GLGizmoFdmSupports)
-  int m_activePaintKind = 0;               ///< 0=Support, 1=Seam, 2=Mmu, 3=FuzzySkin (Batch 4B) write-back routing
+  int m_activePaintKind = 0;               ///< 0=Support, 1=Seam, 2=Mmu, 3=FuzzySkin, 4=TextureDisplacement (B5-A) write-back routing
+  // B5-A: the texture layer slot (0..7) Paint Kind 4 strokes write into
+  // (upstream GLGizmoTextureDisplacement m_active_layer_slot).
+  int m_activeTextureLayerIndex = 0;
+  // B5-A: QML-facing error line (last service error or a target-resolution
+  // failure). The service keeps its own lastError; this member is the single
+  // surface the property exposes.
+  QString m_textureDisplacementError;
+  // B5-A: the lazy texture-displacement service (layer stack + async
+  // preview/bake + library). Created on first surface use; owned here so its
+  // signals fan into this VM's refresh cluster.
+  mutable std::unique_ptr<OWzx::TextureDisplacementService> m_textureDisplacementService;
   int m_supportPaintTool = 1;              ///< 0=None, 1=Enforcer, 2=Blocker
   int m_supportPaintCursorType = 0;        ///< 0=Circle, 1=Sphere, 2=Pointer, 3=HeightRange, 4=GapFill
   int m_supportPaintToolType = 0;          ///< 0=Brush, 1=BucketFill, 2=SmartFill, 3=GapFill
@@ -3612,11 +3707,17 @@ private:
   // gizmos never mixes annotations and normal Prepare view can persist MMU
   // painted facets across all objects on the active plate.
   // Batch 4B: slot 3 = FuzzySkin (PaintKind::FuzzySkin).
-  mutable std::array<std::unique_ptr<OWzx::PaintEngine>, 4> m_paintEngines;
+  // B5-A: slots 4..11 = the eight texture-displacement layer slots
+  // (PaintKind::TextureDisplacement + activeTextureLayerIndex); each slot is
+  // its own per-volume selector cache because each is its own annotation.
+  mutable std::array<std::unique_ptr<OWzx::PaintEngine>, 12> m_paintEngines;
   OWzx::PaintEngine *ensurePaintEngineForKind(int kind) const;
   OWzx::PaintEngine *cachedPaintEngineForKind(int kind) const;
+  /// B5-A: the PaintEngine for texture layer slot (index 4 + slot).
+  OWzx::PaintEngine *ensurePaintEngineForTextureSlot(int slot) const;
+  OWzx::PaintEngine *cachedPaintEngineForTextureSlot(int slot) const;
   void hydratePaintSelectorIfNeeded(OWzx::PaintEngine *engine, int objIdx,
-                                    int volIdx, int kind) const;
+                                    int volIdx, int kind, int textureSlot = -1) const;
   // PAINT-ALT-WHEEL-CLIP: bounding sphere (xyz = center, w = radius) of the
   // active selection in the render/GL world frame (plate shift baked in), from
   // the SAME SceneSnapshot batches the renderer's model batches carry. This is

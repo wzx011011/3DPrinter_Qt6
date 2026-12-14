@@ -34,6 +34,7 @@
 #include "core/services/SliceService.h"
 #include "core/services/PreviewRenderPackage.h"
 #include "core/services/UndoRedoManager.h"
+#include "core/services/TextureDisplacementService.h"  // B5-A: texture layer stack + async bake
 #include "core/viewmodels/ConfigViewModel.h"
 #include "core/viewmodels/EditorViewModel.h"
 #include "core/viewmodels/PreviewViewModel.h"
@@ -165,6 +166,12 @@ private slots:
   // warning through SliceService::sliceStepWarning, while the same slice
   // without volumes stays warning-free.
   void test_collision_volume_slice_surfaces_engine_warning();
+  // v2.5.3 texture displacement (B5-A): async bake of a checkerboard
+  // heightmap on a 20mm cube genuinely displaces the surface (triangle count
+  // + vertex extents change), undo restores the exact pre-bake mesh and redo
+  // re-applies the relief, and the baked displaced mesh slices cleanly into
+  // valid G-code.
+  void test_texture_displacement_bake_displaces_undoes_and_slices();
   void test_preview_rebuilds_on_active_result_switch_without_slice_finished();
   void test_cancelled_slice_clears_active_result_and_blocks_preview_export();
   // PLATE-PRINT-LIFECYCLE (batch 2): persistent per-plate Print lifecycle.
@@ -4276,6 +4283,178 @@ void E2EWorkflowTests::test_multiNozzleSliceExportsGcode3mfNozzleMetadata()
 
   QFile::remove(destPath);
   QFile::remove(outputPath);
+}
+
+namespace {
+// B5-A checkerboard gray map (64x64 default): a genuine two-level step height
+// map, mid-level 0 so every texel displaces OUTWARD (upstream height-map
+// convention, TextureDisplacementLayer::midlevel).
+QByteArray makeTextureCheckerGray(int width, int height, int cell)
+{
+  QByteArray gray;
+  gray.reserve(width * height);
+  for (int y = 0; y < height; ++y)
+    for (int x = 0; x < width; ++x) {
+      const bool on = ((x / cell) + (y / cell)) % 2 == 0;
+      gray.append(char(on ? 255 : 0));
+    }
+  return gray;
+}
+} // namespace
+
+void E2EWorkflowTests::test_texture_displacement_bake_displaces_undoes_and_slices()
+{
+  // B5-A (v2.5.3 texture displacement): the full bake chain over the REAL
+  // upstream engine -- build_texture_displacement (the TextureBake pipeline)
+  // runs off the GUI thread through TextureDisplacementService, commits under
+  // an undoable ObjectSnapshotCommand, and the displaced mesh slices cleanly.
+  ProjectService project;
+  SliceService slice(&project);
+  UndoRedoManager undoManager;
+
+  // Load the fixture first: the slice gate stamps sourceFilePath from the
+  // last real file load (the collision E2E uses the same protocol), then the
+  // 20mm cube replaces it as the baked object.
+  QVERIFY(project.loadFile(kStlPath));
+  QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+  QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+  QVERIFY(project.deleteObject(0));
+  QVERIFY(project.addPrimitiveToPlate(0, {20.0, 20.0, 20.0}) >= 0);
+  const int objectIndex = project.modelCount() - 1;
+  QVERIFY(objectIndex >= 0);
+
+  OWzx::TextureDisplacementService svc(&project);
+  svc.setUndoRedoManager(&undoManager);
+
+  const QByteArray gray = makeTextureCheckerGray(64, 64, 8);
+  QCOMPARE(gray.size(), 64 * 64);
+  QVERIFY(svc.addTextureLayerFromGray(objectIndex, 0, QStringLiteral("b5a_checker"),
+                                      64, 64, gray) >= 0);
+  // Depth 0.8mm on a 20mm cube: far above tolerance, far below folding risk.
+  QVERIFY(svc.updateTextureLayerParam(objectIndex, 0, 0, QStringLiteral("depth_mm"), 0.8));
+
+  // Paint the WHOLE cube as the layer-0 patch (every facet ENFORCER in slot 0
+  // -- the same write route the paint gizmo's stroke commit takes).
+  {
+    auto mesh = project.volumeMeshTriangleMesh(objectIndex, 0);
+    QVERIFY(mesh != nullptr);
+    const int facetCount = int(mesh->its.indices.size());
+    QVERIFY(facetCount >= 12);
+    Slic3r::TriangleSelector selector(*mesh);
+    for (int f = 0; f < facetCount; ++f)
+      selector.set_facet(f, Slic3r::EnforcerBlockerType::ENFORCER);
+    QVERIFY(project.writePaintToModelVolume(objectIndex, 0,
+                                            PaintKind::TextureDisplacement, selector, 0));
+  }
+  QVERIFY(project.hasPaintOnModelVolume(objectIndex, 0,
+                                        PaintKind::TextureDisplacement, 0));
+
+  // Pre-bake reference geometry.
+  auto preIts = project.volumeMeshIts(objectIndex, 0);
+  QVERIFY(preIts != nullptr);
+  const size_t preTriangles = preIts->indices.size();
+  const size_t preVertices = preIts->vertices.size();
+  Slic3r::BoundingBoxf3 preBox;
+  for (const auto &v : preIts->vertices)
+    preBox.merge(Slic3r::Vec3d(v.cast<double>()));
+
+  // ── Preview pipeline (async, no simplification): the mesh lands in C++. ──
+  QSignalSpy previewSpy(&svc, &OWzx::TextureDisplacementService::previewReady);
+  QSignalSpy progressSpy(&svc, &OWzx::TextureDisplacementService::progressChanged);
+  QVERIFY(svc.requestPreview(objectIndex, 0));
+  QTRY_VERIFY_WITH_TIMEOUT(previewSpy.count() > 0, 120000);
+  auto preview = svc.previewMesh(objectIndex, 0);
+  QVERIFY2(preview != nullptr,
+           "the preview mesh must be cached in C++ after previewReady");
+  QVERIFY2(preview->vertices.size() > preVertices,
+           "the preview must refine the flat cube (adaptive subdivision ran)");
+
+  // ── Real async bake ──
+  QSignalSpy bakeSpy(&svc, &OWzx::TextureDisplacementService::bakeFinished);
+  QVERIFY(svc.requestBake(objectIndex, 0));
+  QTRY_VERIFY_WITH_TIMEOUT(bakeSpy.count() > 0, 180000);
+  const QList<QVariant> bakeArgs = bakeSpy.takeFirst();
+  QCOMPARE(bakeArgs.at(0).toInt(), objectIndex);
+  QCOMPARE(bakeArgs.at(1).toInt(), 0);
+  QVERIFY2(bakeArgs.at(2).toBool(),
+           qPrintable(QStringLiteral("bake must succeed, error: %1")
+                          .arg(bakeArgs.at(3).toString())));
+  QVERIFY2(progressSpy.count() > 0, "the bake must report throttled progress");
+
+  // Displaced geometry genuinely differs from the flat cube: the refined
+  // topology grew AND the surface moved outward by the relief.
+  auto postIts = project.volumeMeshIts(objectIndex, 0);
+  QVERIFY(postIts != nullptr);
+  QVERIFY2(postIts->vertices.size() != preVertices,
+           "pipeline_v2 refines+decimates: the baked vertex set must differ");
+  Slic3r::BoundingBoxf3 postBox;
+  for (const auto &v : postIts->vertices)
+    postBox.merge(Slic3r::Vec3d(v.cast<double>()));
+  float maxVertexDelta = 0.f;
+  for (size_t v = 0; v < std::min(preIts->vertices.size(), postIts->vertices.size()); ++v)
+    maxVertexDelta = std::max(maxVertexDelta,
+                              (preIts->vertices[v] - postIts->vertices[v]).cwiseAbs().maxCoeff());
+  QVERIFY2(maxVertexDelta > 0.05f,
+           qPrintable(QStringLiteral("the surface must genuinely move (max delta %1mm)")
+                          .arg(maxVertexDelta)));
+  QVERIFY2(postBox.max.z() > preBox.max.z() + 0.05,
+           qPrintable(QStringLiteral("the relief must raise the top face (z %1 -> %2)")
+                          .arg(preBox.max.z()).arg(postBox.max.z())));
+
+  // ── Undo restores the EXACT pre-bake mesh; redo re-applies the relief. ──
+  undoManager.undo();
+  auto undoneIts = project.volumeMeshIts(objectIndex, 0);
+  QVERIFY(undoneIts != nullptr);
+  QCOMPARE(undoneIts->indices.size(), preTriangles);
+  QCOMPARE(undoneIts->vertices.size(), preVertices);
+  bool exactRestore = true;
+  for (size_t v = 0; exactRestore && v < preVertices; ++v)
+    exactRestore =
+        (undoneIts->vertices[v] - preIts->vertices[v]).cwiseAbs().maxCoeff() < 1e-6f;
+  QVERIFY2(exactRestore, "undo must restore the exact pre-bake vertex positions");
+  // The undo snapshot carries the layer stack back too (bake commit cleared
+  // the consumed masks -> undo restores them with the original mesh).
+  QVERIFY(project.hasPaintOnModelVolume(objectIndex, 0,
+                                        PaintKind::TextureDisplacement, 0));
+
+  undoManager.redo();
+  auto redoneIts = project.volumeMeshIts(objectIndex, 0);
+  QVERIFY(redoneIts != nullptr);
+  QCOMPARE(redoneIts->indices.size(), postIts->indices.size());
+  QCOMPARE(redoneIts->vertices.size(), postIts->vertices.size());
+  QVERIFY2(redoneIts->indices.size() == postIts->indices.size(),
+           "redo must restore the displaced topology");
+  // The undo/redo payload is a single-object 3MF snapshot (ObjectSnapshotCommand):
+  // bbs_3mf re-derives the volume frame on load, so the displaced mesh comes
+  // back in a volume-local frame shifted rigidly (the stored instance/volume
+  // transforms carry the world placement). Identity of the mesh = topology +
+  // geometry up to that rigid offset, at float32 storage precision.
+  Slic3r::BoundingBoxf3 redoBox;
+  for (const auto &v : redoneIts->vertices)
+    redoBox.merge(Slic3r::Vec3d(v.cast<double>()));
+  const Slic3r::Vec3d frameOffset =
+      (postBox.min + postBox.max) * 0.5 - (redoBox.min + redoBox.max) * 0.5;
+  float redoDrift = 0.f;
+  for (size_t v = 0; v < std::min(postIts->vertices.size(), redoneIts->vertices.size()); ++v) {
+    const Slic3r::Vec3f realigned =
+        redoneIts->vertices[v] + Slic3r::Vec3f(frameOffset.cast<float>());
+    redoDrift = std::max(redoDrift,
+                         (realigned - postIts->vertices[v]).cwiseAbs().maxCoeff());
+  }
+  QVERIFY2(redoDrift < 1e-3f,
+           qPrintable(QStringLiteral("redo must re-apply the displaced mesh (drift %1mm)")
+                          .arg(redoDrift)));
+
+  // ── The baked displaced mesh slices cleanly into valid G-code. ──
+  applyMinimalPrinterConfig(slice, project);
+  QList<QString> warnings;
+  const PreciseSeamSliceOutcome out = sliceAndReadGcode(slice, project, "b5a_baked", &warnings);
+  QVERIFY2(out.ok,
+           qPrintable(QStringLiteral("baked displaced mesh slice failed: %1")
+                          .arg(out.failReason)));
+  QVERIFY2(out.gcode.contains(QStringLiteral(";TYPE:"), Qt::CaseInsensitive) &&
+               out.gcode.contains(QStringLiteral("G1"), Qt::CaseInsensitive),
+           "the G-code must carry extrusion moves and type comments");
 }
 
 QTEST_MAIN(E2EWorkflowTests)

@@ -147,6 +147,11 @@ endif()
         # SequentialPrintClearance streams, no Print::apply).
         src/core/services/SequentialClearanceCompute.cpp
         src/core/services/SequentialClearanceCompute.h
+        # B5-A (v2.5.3 texture displacement): per-volume layer stack + async
+        # preview/bake pipeline + texture library over the upstream
+        # build_texture_displacement engine (REUSED, not reimplemented).
+        src/core/services/TextureDisplacementService.cpp
+        src/core/services/TextureDisplacementService.h
         src/core/services/PresetService.cpp
         src/core/services/PresetService.h
         src/core/services/DeviceServiceMock.cpp
@@ -344,6 +349,9 @@ endif()
         src/core/viewmodels/editor/EditorPlateCoordinator.cpp
         src/core/viewmodels/editor/EditorMultiNozzleSurface.cpp
         src/core/viewmodels/editor/EditorBedCollisionVolumes.cpp
+        # B5-A: the EditorViewModel texture-displacement surface (PHASE-E-SIZE
+        # split; service wiring + metadata-only QML boundary).
+        src/core/viewmodels/editor/EditorTextureDisplacement.cpp
         src/core/viewmodels/editor/EditorAlignCommands.cpp
         src/core/viewmodels/editor/EditorWorkspaceActions.cpp
         src/core/viewmodels/PreviewViewModel.cpp

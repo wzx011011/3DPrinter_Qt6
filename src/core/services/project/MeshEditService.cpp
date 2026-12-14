@@ -98,9 +98,16 @@ using namespace OWzx::ProjectInternal;
 // GLGizmoMmuSegmentation.cpp:700 writes mmu_segmentation_facets. The FacetsAnnotation
 // is a member of ModelVolume (Model.hpp:870/873/876); cloneCurrentPlateModel
 // deep-copies it (Model.hpp:1111) so print.apply flows the paint to the slice.
+// B5-A: the header-side slot bound must track the engine constant exactly
+// (the 8 named texture_displacement_facets_N fields, Model.hpp:928-936).
+static_assert(kTextureDisplacementMaxLayers ==
+                  int(Slic3r::TEXTURE_DISPLACEMENT_MAX_LAYERS),
+              "kTextureDisplacementMaxLayers must mirror the upstream slot count");
+
 bool ProjectService::writePaintToModelVolume(int objectIndex, int volumeIndex,
                                                  PaintKind kind,
-                                                 const Slic3r::TriangleSelector &selector)
+                                                 const Slic3r::TriangleSelector &selector,
+                                                 int textureSlot)
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return false;
@@ -119,12 +126,19 @@ bool ProjectService::writePaintToModelVolume(int objectIndex, int volumeIndex,
     // Batch 4B: FuzzySkin paints into fuzzy_skin_facets (upstream
     // GLGizmoFuzzySkin.cpp commits through the same FacetsAnnotation path).
     case PaintKind::FuzzySkin: mv->fuzzy_skin_facets.set(selector); break;
+    // B5-A: TextureDisplacement paints into the per-layer-slot mask
+    // (upstream Model.hpp:928-949, GLGizmoTextureDisplacement paints the
+    // active layer's slot selector into texture_displacement_facet(slot)).
+    case PaintKind::TextureDisplacement:
+      mv->texture_displacement_facet(clampedTextureSlot(textureSlot)).set(selector);
+      break;
   }
   return true;
 }
 
 bool ProjectService::clearPaintOnModelVolume(int objectIndex, int volumeIndex,
-                                                 PaintKind kind)
+                                                 PaintKind kind,
+                                                 int textureSlot)
 {
   if (!model_ || objectIndex < 0 || size_t(objectIndex) >= model_->objects.size())
     return false;
@@ -140,6 +154,12 @@ bool ProjectService::clearPaintOnModelVolume(int objectIndex, int volumeIndex,
     case PaintKind::Seam:    mv->seam_facets.reset();     break;
     case PaintKind::Mmu:     mv->mmu_segmentation_facets.reset(); break;
     case PaintKind::FuzzySkin: mv->fuzzy_skin_facets.reset(); break;
+    // B5-A: reset only the targeted layer slot's mask (upstream
+    // remove_texture_layer resets texture_displacement_facet(slot), never
+    // the whole stack).
+    case PaintKind::TextureDisplacement:
+      mv->texture_displacement_facet(clampedTextureSlot(textureSlot)).reset();
+      break;
   }
   return true;
 }

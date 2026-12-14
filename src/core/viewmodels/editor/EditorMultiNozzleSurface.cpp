@@ -16,6 +16,7 @@
 // MultiNozzleService contracts — see docs/源码对照迁移任务追踪.md 批次 B.
 
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
+#include "core/services/TextureDisplacementService.h" // B5-A: setUndoRedoManager forward to the lazy service
 
 using namespace OWzx::EditorInternal;
 
@@ -39,6 +40,10 @@ void EditorViewModel::setUndoRedoManager(UndoRedoManager *manager)
     connect(m_undoManager, &UndoRedoManager::stateChanged, this,
             [this]() { refreshImexParallelZones(); });
   }
+  // B5-A: the texture-displacement service (when already created) pushes its
+  // layer-stack and bake commands through the same history cursor.
+  if (m_textureDisplacementService)
+    m_textureDisplacementService->setUndoRedoManager(manager);
 }
 
 

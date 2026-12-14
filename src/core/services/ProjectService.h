@@ -97,7 +97,29 @@ enum class ProjectVolumeType {
 // into ModelVolume::fuzzy_skin_facets like the other painter gizmos paint
 // into their FacetsAnnotation). Kind order matches the enum's serialization
 // int everywhere a PaintKind crosses a stream.
-enum class PaintKind { Support, Seam, Mmu, FuzzySkin };
+// B5-A: TextureDisplacement (4) joins the painters. Unlike the four kinds
+// above it does not map to ONE annotation: the paint target is
+// ModelVolume::texture_displacement_facet(slot) -- one independent mask per
+// texture layer slot, 0..TEXTURE_DISPLACEMENT_MAX_LAYERS-1 (upstream
+// Model.hpp:928-949). Every paint API below therefore carries a slot argument
+// that only TextureDisplacement consumes (ignored by the other kinds).
+enum class PaintKind { Support, Seam, Mmu, FuzzySkin, TextureDisplacement };
+
+/// B5-A: the texture layer slot count. Mirrors the upstream
+/// Slic3r::TEXTURE_DISPLACEMENT_MAX_LAYERS (TextureDisplacement.hpp:44);
+/// equality with the engine constant is static_asserted in the .cpp files
+/// (this header stays free of libslic3r includes).
+inline constexpr int kTextureDisplacementMaxLayers = 8;
+
+/// B5-A: clamp helper for the texture layer slot (0..7). Everything that
+/// routes PaintKind::TextureDisplacement funnels the QML-supplied slot
+/// through this so no call site can index past the 8 FacetsAnnotation fields.
+inline int clampedTextureSlot(int slot)
+{
+  return slot < 0 ? 0
+       : (slot >= kTextureDisplacementMaxLayers ? kTextureDisplacementMaxLayers - 1
+                                                : slot);
+}
 
 /// Layer range entry aligned with upstream t_layer_height_range -> ModelConfig.
 struct MockLayerRange {
@@ -263,9 +285,13 @@ public:
   // bbs_3mf paint_supports/paint_seam/paint_color attributes.
   bool writePaintToModelVolume(int objectIndex, int volumeIndex,
                                PaintKind kind,
-                               const Slic3r::TriangleSelector &selector);
+                               const Slic3r::TriangleSelector &selector,
+                               int textureSlot = 0);
   // Reset the FacetsAnnotation member for the given paint kind (clear paint).
-  bool clearPaintOnModelVolume(int objectIndex, int volumeIndex, PaintKind kind);
+  // textureSlot targets one of the 8 per-layer masks for
+  // PaintKind::TextureDisplacement (ignored by the other kinds).
+  bool clearPaintOnModelVolume(int objectIndex, int volumeIndex, PaintKind kind,
+                               int textureSlot = 0);
 
   /// Load 3MF/STL/OBJ and other model files (real libslic3r path)
   Q_INVOKABLE bool loadFile(const QString &filePath);
@@ -1027,12 +1053,15 @@ public:
 
   // ── v5.16 UNDO-04: FacetsAnnotation snapshot (paint-stroke undo) ──
   // Serializes the ModelVolume FacetsAnnotation of the given paint kind
-  // (0=Support, 1=Seam, 2=Mmu) — the TriangleSplittingData
-  // (triangles_to_split + bitstream + used_states, TriangleSelector.hpp:253).
+  // (0=Support, 1=Seam, 2=Mmu, 4=TextureDisplacement) — the
+  // TriangleSplittingData (triangles_to_split + bitstream + used_states,
+  // TriangleSelector.hpp:253). textureSlot picks one of the 8 per-layer masks
+  // for kind 4 (ignored by the other kinds).
   // Returns a header-only (still non-empty) buffer when the annotation holds
   // no paint; returns an empty QByteArray on invalid object/volume/kind
   // (capture failure — callers treat empty as "nothing to restore").
-  QByteArray capturePaintSnapshot(int objectIndex, int volumeIndex, int kind) const;
+  QByteArray capturePaintSnapshot(int objectIndex, int volumeIndex, int kind,
+                                  int textureSlot = 0) const;
   // Restores the annotation from a capturePaintSnapshot buffer: a
   // TriangleSelector is rebuilt over the volume mesh, the data is
   // deserialized into it (TriangleSelector::deserialize, upstream 3MF paint
@@ -1040,15 +1069,16 @@ public:
   // re-slice). Empty paint data round-trips to a pristine annotation the
   // same way. Mirrors upstream GLGizmoPainterBase undo semantics.
   bool restorePaintSnapshot(int objectIndex, int volumeIndex, int kind,
-                            const QByteArray &snapshot);
+                            const QByteArray &snapshot, int textureSlot = 0);
   // Mirror the (just restored) FacetsAnnotation into an existing
   // TriangleSelector so the PaintEngine cache stays in sync after undo/redo
   // (the cache does NOT auto-reload from the ModelVolume).
   bool deserializePaintIntoSelector(int objectIndex, int volumeIndex,
                                     PaintKind kind,
-                                    Slic3r::TriangleSelector &selector) const;
+                                    Slic3r::TriangleSelector &selector,
+                                    int textureSlot = 0) const;
   bool hasPaintOnModelVolume(int objectIndex, int volumeIndex,
-                             PaintKind kind) const;
+                             PaintKind kind, int textureSlot = 0) const;
 
   /// ── Layer range support (对齐上游 ModelObject::layer_config_ranges) ──
   /// Get layer ranges for an object

@@ -208,19 +208,43 @@ OWzx::PaintEngine *EditorViewModel::cachedPaintEngineForKind(int kind) const
   return m_paintEngines[size_t(slot)].get();
 }
 
+// B5-A: texture-displacement paint engines live at indices 4..11, one per
+// layer slot, because each slot is its own annotation (the other kinds have
+// exactly one annotation each, so their index == kind).
+OWzx::PaintEngine *EditorViewModel::ensurePaintEngineForTextureSlot(int slot) const
+{
+  const int idx = 4 + clampedTextureSlot(slot);
+  if (!m_paintEngines[size_t(idx)] && projectService_) {
+    m_paintEngines[size_t(idx)] = std::make_unique<OWzx::PaintEngine>(
+        [svc = projectService_](int objIdx, int volIdx)
+            -> std::shared_ptr<const Slic3r::TriangleMesh> {
+          return svc ? svc->volumeMeshTriangleMesh(objIdx, volIdx) : nullptr;
+        });
+  }
+  return m_paintEngines[size_t(idx)].get();
+}
+
+OWzx::PaintEngine *EditorViewModel::cachedPaintEngineForTextureSlot(int slot) const
+{
+  return m_paintEngines[size_t(4 + clampedTextureSlot(slot))].get();
+}
+
 void EditorViewModel::hydratePaintSelectorIfNeeded(OWzx::PaintEngine *engine,
                                                    int objIdx, int volIdx,
-                                                   int kind) const
+                                                   int kind, int textureSlot) const
 {
-  if (!engine || !projectService_ || objIdx < 0 || volIdx < 0 || kind < 0 || kind > 3)
+  if (!engine || !projectService_ || objIdx < 0 || volIdx < 0 || kind < 0 || kind > 4)
     return;
   if (engine->cachedSelectorForVolume(objIdx, volIdx) != nullptr)
     return;
   const PaintKind pk = static_cast<PaintKind>(kind);
-  if (!projectService_->hasPaintOnModelVolume(objIdx, volIdx, pk))
+  const int slot = pk == PaintKind::TextureDisplacement
+                       ? clampedTextureSlot(textureSlot)
+                       : 0;
+  if (!projectService_->hasPaintOnModelVolume(objIdx, volIdx, pk, slot))
     return;
   if (Slic3r::TriangleSelector *selector = engine->ensureSelector(objIdx, volIdx))
-    projectService_->deserializePaintIntoSelector(objIdx, volIdx, pk, *selector);
+    projectService_->deserializePaintIntoSelector(objIdx, volIdx, pk, *selector, slot);
 }
 
 namespace {
@@ -495,8 +519,14 @@ bool EditorViewModel::paintAtFacet(int obj, int vol, int facetIdx,
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
 
-  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 3) ? m_activePaintKind : 0;
-  OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kindSlot);
+  // B5-A: kind 4 (TextureDisplacement) routes into the ACTIVE layer slot's
+  // own engine (one selector cache per slot, one annotation per slot).
+  const bool textureKind = (m_activePaintKind == 4);
+  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 4) ? m_activePaintKind : 0;
+  const int textureSlot = textureKind ? clampedTextureSlot(m_activeTextureLayerIndex) : 0;
+  OWzx::PaintEngine *paintEngine =
+      textureKind ? ensurePaintEngineForTextureSlot(textureSlot)
+                  : ensurePaintEngineForKind(kindSlot);
   if (!paintEngine)
     return false;
 
@@ -553,7 +583,8 @@ bool EditorViewModel::paintAtFacet(int obj, int vol, int facetIdx,
           : OWzx::PaintCursorType::Circle;
   const Slic3r::EnforcerBlockerType ebt =
       static_cast<Slic3r::EnforcerBlockerType>(state);
-  hydratePaintSelectorIfNeeded(paintEngine, hit.objectIndex, hit.volumeIndex, kindSlot);
+  hydratePaintSelectorIfNeeded(paintEngine, hit.objectIndex, hit.volumeIndex, kindSlot,
+                               textureSlot);
   const bool painted = paintEngine->paintAt(
       hit.objectIndex, hit.volumeIndex, int(hit.facetIdx),
       hit.meshLocalPosition, float(brushRadius), cursor, ebt, trafoNoTranslate,
@@ -585,9 +616,16 @@ void EditorViewModel::commitPaintedSelector(int objectIndex, int volumeIndex,
   // The selector is the authoritative source; FacetsAnnotation::set serializes
   // it + touch() (re-slice). cloneCurrentPlateModel deep-copies FacetsAnnotation
   // so the next slice flows the paint to PrintObject automatically.
+  // B5-A: kind 4 writes the ACTIVE texture layer slot's mask and the
+  // PaintCommand carries the slot (undo/redo target the same annotation).
+  const bool textureKind = (m_activePaintKind == 4);
   const int kindInt =
-      (m_activePaintKind < 0 || m_activePaintKind > 3) ? 0 : m_activePaintKind;
-  OWzx::PaintEngine *paintEngine = cachedPaintEngineForKind(kindInt);
+      (m_activePaintKind < 0 || m_activePaintKind > 4) ? 0 : m_activePaintKind;
+  const int textureSlot =
+      textureKind ? clampedTextureSlot(m_activeTextureLayerIndex) : 0;
+  OWzx::PaintEngine *paintEngine =
+      textureKind ? cachedPaintEngineForTextureSlot(textureSlot)
+                  : cachedPaintEngineForKind(kindInt);
   const Slic3r::TriangleSelector *selector =
       paintEngine ? paintEngine->cachedSelectorForVolume(objectIndex, volumeIndex)
                   : nullptr;
@@ -597,17 +635,18 @@ void EditorViewModel::commitPaintedSelector(int objectIndex, int volumeIndex,
     // v5.16 (UNDO-04): capture the annotation before/after the write so the
     // stroke enters the undo stack (upstream Plater::_take_snapshot(
     // GizmoAction) per GLGizmoPainterBase stroke; consecutive strokes on
-    // the same volume merge via PaintCommand::mergeWith).
+    // the same (volume, kind, slot) merge via PaintCommand::mergeWith).
     const QByteArray paintBefore = projectService_->capturePaintSnapshot(
-        objectIndex, volumeIndex, kindInt);
+        objectIndex, volumeIndex, kindInt, textureSlot);
     projectService_->writePaintToModelVolume(objectIndex, volumeIndex, kind,
-                                             *selector);
+                                             *selector, textureSlot);
     if (!paintBefore.isEmpty() && m_undoManager)
     {
       auto *cmd = new PaintCommand(objectIndex, volumeIndex, kindInt,
-                                   paintBefore, projectService_, this);
+                                   paintBefore, projectService_, this,
+                                   textureKind ? textureSlot : -1);
       cmd->setNewResult(projectService_->capturePaintSnapshot(
-          objectIndex, volumeIndex, kindInt));
+          objectIndex, volumeIndex, kindInt, textureSlot));
       m_undoManager->push(cmd);
     }
   }
@@ -633,8 +672,12 @@ bool EditorViewModel::smartFillAtFacet(int state,
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
 
-  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 3) ? m_activePaintKind : 0;
-  OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kindSlot);
+  const bool textureKind = (m_activePaintKind == 4);
+  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 4) ? m_activePaintKind : 0;
+  const int textureSlot = textureKind ? clampedTextureSlot(m_activeTextureLayerIndex) : 0;
+  OWzx::PaintEngine *paintEngine =
+      textureKind ? ensurePaintEngineForTextureSlot(textureSlot)
+                  : ensurePaintEngineForKind(kindSlot);
   if (!paintEngine)
     return false;
 
@@ -663,7 +706,8 @@ bool EditorViewModel::smartFillAtFacet(int state,
 
   const Slic3r::EnforcerBlockerType ebt =
       static_cast<Slic3r::EnforcerBlockerType>(state);
-  hydratePaintSelectorIfNeeded(paintEngine, hit.objectIndex, hit.volumeIndex, kindSlot);
+  hydratePaintSelectorIfNeeded(paintEngine, hit.objectIndex, hit.volumeIndex, kindSlot,
+                               textureSlot);
   const bool filled = paintEngine->smartFillAt(
       hit.objectIndex, hit.volumeIndex, int(hit.facetIdx),
       hit.meshLocalPosition, float(seedFillAngle),
@@ -695,8 +739,12 @@ bool EditorViewModel::bucketFillAtFacet(int state,
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
 
-  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 3) ? m_activePaintKind : 0;
-  OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kindSlot);
+  const bool textureKind = (m_activePaintKind == 4);
+  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 4) ? m_activePaintKind : 0;
+  const int textureSlot = textureKind ? clampedTextureSlot(m_activeTextureLayerIndex) : 0;
+  OWzx::PaintEngine *paintEngine =
+      textureKind ? ensurePaintEngineForTextureSlot(textureSlot)
+                  : ensurePaintEngineForKind(kindSlot);
   if (!paintEngine)
     return false;
 
@@ -724,7 +772,8 @@ bool EditorViewModel::bucketFillAtFacet(int state,
 
   const Slic3r::EnforcerBlockerType ebt =
       static_cast<Slic3r::EnforcerBlockerType>(state);
-  hydratePaintSelectorIfNeeded(paintEngine, hit.objectIndex, hit.volumeIndex, kindSlot);
+  hydratePaintSelectorIfNeeded(paintEngine, hit.objectIndex, hit.volumeIndex, kindSlot,
+                               textureSlot);
   const bool filled = paintEngine->bucketFillAt(
       hit.objectIndex, hit.volumeIndex, int(hit.facetIdx),
       hit.meshLocalPosition, float(seedFillAngle), ebt, trafoNoTranslate,
@@ -754,8 +803,12 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
   if (!projectService_ || pickedSourceIndex < 0)
     return false;
 
-  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 3) ? m_activePaintKind : 2;
-  OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kindSlot);
+  const bool textureKind = (m_activePaintKind == 4);
+  const int kindSlot = (m_activePaintKind >= 0 && m_activePaintKind <= 4) ? m_activePaintKind : 2;
+  const int textureSlot = textureKind ? clampedTextureSlot(m_activeTextureLayerIndex) : 0;
+  OWzx::PaintEngine *paintEngine =
+      textureKind ? ensurePaintEngineForTextureSlot(textureSlot)
+                  : ensurePaintEngineForKind(kindSlot);
   if (!paintEngine)
     return false;
 
@@ -814,7 +867,8 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
   // The hit volume paints through the full height-frame transform (the
   // HeightRange cursor transforms mesh points into Z-up world Z; upstream
   // passes trafo_matrix WITH translation here, GLGizmoPainterBase.cpp:729).
-  hydratePaintSelectorIfNeeded(paintEngine, hit.objectIndex, hit.volumeIndex, kindSlot);
+  hydratePaintSelectorIfNeeded(paintEngine, hit.objectIndex, hit.volumeIndex, kindSlot,
+                               textureSlot);
   bool anyPainted = paintEngine->paintHeightRangeAt(
       hit.objectIndex, hit.volumeIndex, zBotWorld, bandHeight, ebt,
       trafoWorldHeight, trafoNoTranslate, cameraLocal, int(hit.facetIdx),
@@ -878,7 +932,7 @@ bool EditorViewModel::paintHeightRangeAt(int state, double height,
     }
     if (firstInBandFacet < 0)
       continue;
-    hydratePaintSelectorIfNeeded(paintEngine, pickedSourceIndex, v, kindSlot);
+    hydratePaintSelectorIfNeeded(paintEngine, pickedSourceIndex, v, kindSlot, textureSlot);
     if (paintEngine->paintHeightRangeAt(pickedSourceIndex, v, zBotWorld,
                                         bandHeight, ebt, volTrafoWorldHeight,
                                         volTrafoNoTranslate, cameraLocal,
@@ -908,18 +962,33 @@ void EditorViewModel::clearPaintOnObject(int objectIndex)
   emit paintDataChanged();
 }
 
-void EditorViewModel::resyncPaintSelector(int objectIndex, int volumeIndex, int kind)
+void EditorViewModel::resyncPaintSelector(int objectIndex, int volumeIndex, int kind,
+                                          int textureSlot)
 {
-  if (!projectService_ || objectIndex < 0 || kind < 0 || kind > 2)
+  if (!projectService_ || objectIndex < 0 || kind < 0 || kind > 4)
     return;
-  OWzx::PaintEngine *paintEngine = ensurePaintEngineForKind(kind);
+  // B5-A: kind 4 with slot -1 re-syncs EVERY texture slot of the volume --
+  // a stack reorder/remove moved masks between slots, so drop the cached
+  // selectors (the next paint rebuilds from the model). A concrete slot
+  // re-syncs just that slot's selector (PaintCommand undo/redo tail).
+  if (kind == 4 && textureSlot < 0) {
+    for (int slot = 0; slot < kTextureDisplacementMaxLayers; ++slot)
+      if (OWzx::PaintEngine *slotEngine = cachedPaintEngineForTextureSlot(slot))
+        slotEngine->invalidateVolume(objectIndex, volumeIndex);
+    emit paintDataChanged();
+    invalidateSliceResultsForCurrentPlate();
+    return;
+  }
+  const int slot = kind == 4 ? clampedTextureSlot(textureSlot) : 0;
+  OWzx::PaintEngine *paintEngine =
+      kind == 4 ? ensurePaintEngineForTextureSlot(slot) : ensurePaintEngineForKind(kind);
   Slic3r::TriangleSelector *selector =
       paintEngine ? paintEngine->ensureSelector(objectIndex, volumeIndex)
                   : nullptr;
   if (!selector)
     return;
   if (projectService_->deserializePaintIntoSelector(
-          objectIndex, volumeIndex, static_cast<PaintKind>(kind), *selector)) {
+          objectIndex, volumeIndex, static_cast<PaintKind>(kind), *selector, slot)) {
     emit paintDataChanged();
     invalidateSliceResultsForCurrentPlate();
   }
@@ -934,8 +1003,15 @@ QByteArray EditorViewModel::paintOverlayData() const
   // gizmo is active (kind < 0); Support (0), Seam (1) and FuzzySkin (3,
   // Batch 4B) stay scoped to the selected object.
   const bool mmuPersistentMode = (m_activePaintKind == 2 || m_activePaintKind < 0);
+  // B5-A: kind 4 overlays the ACTIVE texture slot's mask (the slot the
+  // strokes go into -- switching activeTextureLayerIndex emits
+  // paintDataChanged so this re-evaluates).
+  const bool textureMode = (m_activePaintKind == 4);
+  const int textureSlot = textureMode ? clampedTextureSlot(m_activeTextureLayerIndex) : 0;
   const int kindSlot = mmuPersistentMode ? 2 : m_activePaintKind;
-  OWzx::PaintEngine *engine = ensurePaintEngineForKind(kindSlot);
+  OWzx::PaintEngine *engine =
+      textureMode ? ensurePaintEngineForTextureSlot(textureSlot)
+                  : ensurePaintEngineForKind(kindSlot);
   if (!engine)
     return {};
 
@@ -973,7 +1049,7 @@ QByteArray EditorViewModel::paintOverlayData() const
     for (int v = 0; v < volumeCount; ++v) {
       if (!volumeChainResolves(chainSource, obj, v, instance))
         continue;
-      hydratePaintSelectorIfNeeded(engine, obj, v, kindSlot);
+      hydratePaintSelectorIfNeeded(engine, obj, v, kindSlot, textureSlot);
       if (engine->cachedSelectorForVolume(obj, v) == nullptr)
         continue;
 
@@ -1059,9 +1135,12 @@ QByteArray EditorViewModel::paintOverlayData() const
 
   QByteArray bytes;
   bytes.reserve(int(sizeof(qint32) * 2 + records.size() * sizeof(TriRecord)));
-  // modeLabel: 1=support, 2=seam, 3=MMU(persistent), 4=FuzzySkin (Batch 4B).
+  // modeLabel: 1=support, 2=seam, 3=MMU(persistent), 4=FuzzySkin (Batch 4B),
+  // 5=texture displacement, active slot (B5-A; Batch B's renderer keys the
+  // layer-slot styling off this).
   const qint32 modeLabel = mmuPersistentMode ? 3
-      : (m_activePaintKind == 1 ? 2 : (m_activePaintKind == 3 ? 4 : 1));
+      : (m_activePaintKind == 1 ? 2 : (m_activePaintKind == 3 ? 4
+                              : (m_activePaintKind == 4 ? 5 : 1)));
   const qint32 triCount = qint32(records.size());
   bytes.append(reinterpret_cast<const char *>(&modeLabel), sizeof(qint32));
   bytes.append(reinterpret_cast<const char *>(&triCount), sizeof(qint32));
