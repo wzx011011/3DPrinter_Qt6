@@ -49,6 +49,15 @@ option(OWZX_RENDER_BENCH "Build experimental Qt RHI render benchmark" OFF)
 # no link runs LTCG today, so FASTLINK would be honored if a PDB were wanted.
 # /CGTHREADS stays: harmless without LTCG, and guards against a future /GL
 # regression silently serializing links again.
+# Match the pinned OrcaSlicer C++17 lambda semantics in all cl.exe targets.
+# The legacy MSVC parser rejects uncaptured local constexpr uses (C3493).
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    if(MSVC_VERSION LESS 1928)
+        message(FATAL_ERROR "MSVC 19.28 (VS 2019 16.8) or newer is required for /Zc:lambda")
+    endif()
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/Zc:lambda>")
+endif()
+
 if(MSVC)
     cmake_host_system_information(RESULT OWZX_CPU_COUNT QUERY NUMBER_OF_LOGICAL_CORES)
     if(NOT OWZX_CPU_COUNT GREATER 1)

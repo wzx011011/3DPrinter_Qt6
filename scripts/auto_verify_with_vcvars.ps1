@@ -549,7 +549,10 @@ function Invoke-NinjaTarget([string]$Target, [bool]$Required = $true) {
   Write-Stage 'Build' ("Building target " + $Target)
   $workers = if ($env:CMAKE_BUILD_PARALLEL_LEVEL) { [int]$env:CMAKE_BUILD_PARALLEL_LEVEL } else { 10 }
   if ($workers -lt 1) { Fail-Stage 'Build' 'CMAKE_BUILD_PARALLEL_LEVEL must be positive' }
-  ninja "-j$workers" $Target
+  # A hosted run loses its object files when the job ends. Collect independent
+  # compiler failures in the same target while retaining Ninja's nonzero exit.
+  $maxFailures = if ($env:GITHUB_ACTIONS -eq 'true') { 0 } else { 1 }
+  ninja "-j$workers" -k $maxFailures $Target
   if ($LASTEXITCODE -ne 0) {
     Fail-Stage 'Build' ("Target build failed: " + $Target + " (exit code " + $LASTEXITCODE + ")") $LASTEXITCODE
   }
