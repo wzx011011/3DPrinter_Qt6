@@ -8428,6 +8428,8 @@ void QmlInteractiveUiTests::firstRunOnboardingConfigWizardToSliceFlow()
   auto *config = qobject_cast<ConfigViewModel *>(
       backend_->property("configViewModel").value<QObject *>());
   QVERIFY(config != nullptr);
+  const QString prevPrinter = config->currentPrinterPreset();
+  const QString prevFilament = config->currentFilamentPreset();
   const QStringList vendors = config->wizardAvailableVendorNames();
   QVERIFY2(!vendors.isEmpty(), "the wizard must list at least one vendor");
   wizard->setProperty("activeVendor", vendors.first());
@@ -8490,6 +8492,13 @@ void QmlInteractiveUiTests::firstRunOnboardingConfigWizardToSliceFlow()
   QVERIFY2(scriptErrors.messages().isEmpty(),
            qPrintable(QStringLiteral("QML script errors: %1")
                           .arg(scriptErrors.messages().join(QStringLiteral("; ")))));
+  // Restore prior preset selection so subsequent tests keep the canonical
+  // 220x220 bed geometry.
+  if (!prevPrinter.isEmpty())
+    config->setCurrentPrinterPreset(prevPrinter);
+  if (!prevFilament.isEmpty())
+    config->setCurrentFilamentPreset(prevFilament);
+  QCoreApplication::processEvents();
   releaseMainWindow(window);
 }
 

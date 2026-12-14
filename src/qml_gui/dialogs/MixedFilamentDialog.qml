@@ -258,13 +258,13 @@ CxDialog {
             spacing: Theme.spacingXS
 
             Text {
-                text: qsTr("组分耗材 (%1)").arg(root.draftComponents.length)
+                text: qsTr("组分耗材 (%1)").arg(root.draftComponents ? root.draftComponents.length : 0)
                 color: Theme.textSecondary
                 font.pixelSize: Theme.fontSizeSM
             }
 
             Repeater {
-                model: root.draftComponents.length
+                model: root.draftComponents ? root.draftComponents.length : 0
 
                 delegate: RowLayout {
                     id: materialRow
@@ -440,7 +440,7 @@ CxDialog {
 
             Text {
                 Layout.fillWidth: true
-                text: root.draftComponents.length >= 2
+                text: (root.draftComponents && root.draftComponents.length >= 2 && root.draftRatios)
                       ? root.draftRatios.map((r, i) => qsTr("%1: %2%").arg(root.draftComponents[i]).arg(r)).join(" · ")
                       : qsTr("至少选择 2 个组分耗材")
                 color: Theme.textMuted
@@ -451,7 +451,7 @@ CxDialog {
 
         // ── Gradient section (2-component slots only, upstream gate) ─────
         ColumnLayout {
-            visible: root.draftComponents.length === 2
+            visible: !!(root.draftComponents && root.draftComponents.length === 2)
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spacingXL
             Layout.rightMargin: Theme.spacingXL
