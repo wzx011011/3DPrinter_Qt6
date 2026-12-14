@@ -126,7 +126,10 @@ jobs:
             if (Test-Path (Join-Path $perlBin 'perl.exe')) { $env:PATH = "$perlBin;$env:PATH" }
             Get-Command perl.exe -ErrorAction Stop | Out-Null
 
-            $python = (Get-Command python.exe -CommandType Application -ErrorAction Stop).Source
+            # setup-python selects the host interpreter even when the runner
+            # also exposes other python.exe installations on PATH.
+            $python = Join-Path $env:pythonLocation 'python.exe'
+            if (!(Test-Path -LiteralPath $python -PathType Leaf)) { throw "Missing PCbuild interpreter: $python" }
             $pythonVersion = & $python -E -c 'import platform; print(platform.python_version())'
             if ($LASTEXITCODE -ne 0 -or $pythonVersion -notmatch '^3\.12\.\d+$') {
               throw "Expected Python 3.12 for PCbuild, found $pythonVersion at $python"
