@@ -57,6 +57,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: 8
                 CxButton {
+                    objectName: "vlhAdaptiveBtn"
                     text: qsTr("自适应 (Adaptive)")
                     compact: true
                     cxStyle: CxButton.Style.Primary
@@ -64,6 +65,7 @@ Item {
                     onClicked: root.editorVm.applyAdaptiveVariableLayerHeight(qualitySlider.value)
                 }
                 CxButton {
+                    objectName: "vlhSmoothBtn"
                     text: qsTr("平滑 (Smooth)")
                     compact: true
                     cxStyle: CxButton.Style.Secondary
@@ -71,6 +73,7 @@ Item {
                     onClicked: root.editorVm.applySmoothVariableLayerHeight(smoothSlider.value, false)
                 }
                 CxButton {
+                    objectName: "vlhResetBtn"
                     text: qsTr("重置 (Reset)")
                     compact: true
                     cxStyle: CxButton.Style.Danger

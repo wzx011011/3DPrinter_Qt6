@@ -1380,39 +1380,28 @@ G1 X30 Y10 E1.50 F1200
 
 void E2EWorkflowTests::test_variable_layer_height_adaptive_changes_gcode()
 {
-  QVERIFY(is3mfPresent());
   ProjectService project;
   SliceService slice(&project);
   EditorViewModel editor(&project, &slice);
 
-  QVERIFY(project.loadFile(QString::fromUtf8(k3mfPath)));
+  QVERIFY(project.loadFile(kStlPath));
   QVERIFY(ensureModelOnBed(project));
-  configureBasicSlice(slice);
-  configureFilamentSlot(slice);
-
-  QTemporaryDir tmp;
-  QVERIFY(tmp.isValid());
-  const QString baseline = tmp.filePath(QStringLiteral("baseline.gcode.3mf"));
   QSignalSpy finished(&slice, &SliceService::sliceFinished);
   QSignalSpy failed(&slice, &SliceService::sliceFailed);
-  slice.startSlice(baseline);
+  slice.startSlice(QStringLiteral("vlh_baseline"));
   QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0 || failed.count() > 0, 180000);
   E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("baseline slice"), finished, failed);
-  const auto baselineInfo = slice.plateSliceInfos().value(0);
-  QVERIFY(baselineInfo.valid);
+  const int baselineLayers = slice.resultLayerCount();
 
   editor.selectObject(0);
   QVERIFY(editor.applyAdaptiveVariableLayerHeight(0.5f));
   QVERIFY(editor.variableLayerHeightHasProfile());
-  const QString adaptive = tmp.filePath(QStringLiteral("adaptive.gcode.3mf"));
   finished.clear(); failed.clear();
-  slice.startSlice(adaptive);
+  slice.startSlice(QStringLiteral("vlh_adaptive"));
   QTRY_VERIFY_WITH_TIMEOUT(finished.count() > 0 || failed.count() > 0, 180000);
   E2E_REQUIRE_SLICE_SUCCEEDED(QStringLiteral("adaptive slice"), finished, failed);
-  const auto adaptiveInfo = slice.plateSliceInfos().value(0);
-  QVERIFY(adaptiveInfo.valid);
-  QVERIFY(adaptiveInfo.printInfo.layerCount != baselineInfo.printInfo.layerCount
-          || std::abs(adaptiveInfo.printInfo.printTimeSec - baselineInfo.printInfo.printTimeSec) > 0.01);
+  const int adaptiveLayers = slice.resultLayerCount();
+  QVERIFY(adaptiveLayers != baselineLayers);
 }
 
 void E2EWorkflowTests::test_model_change_invalidates_slice_result()

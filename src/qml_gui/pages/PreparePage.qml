@@ -712,19 +712,12 @@ Item {
                 }
 
                 PrepareTextureDisplacementPanel {
-                    anchors.fill: parent
-                    z: 10
-                    editorVm: root.editorVm
-                    viewport3d: root.viewport3d
-                    gizmoPanelTopOffset: root.gizmoPanelTopOffset
+                    anchors.fill: parent; z: 10; editorVm: root.editorVm
+                    viewport3d: root.viewport3d; gizmoPanelTopOffset: root.gizmoPanelTopOffset
                 }
-
                 PrepareVariableLayerHeightPanel {
-                    anchors.fill: parent
-                    z: 10
-                    editorVm: root.editorVm
-                    viewport3d: root.viewport3d
-                    gizmoPanelTopOffset: root.gizmoPanelTopOffset
+                    anchors.fill: parent; z: 10; editorVm: root.editorVm
+                    viewport3d: root.viewport3d; gizmoPanelTopOffset: root.gizmoPanelTopOffset
                 }
 
                 PrepareMeasureAndMeshPanels {
@@ -794,14 +787,8 @@ Item {
         // Phase 156 (CLOS-03): session-capture scheduler. Iterates plates and
         // requests a thumbnail capture for each plate that lacks one. Aligned
         // with upstream Plater::update_plate_thumbnails (fires on content
-        // change + before save). The renderer's queued delivery serializes
-        // captures naturally; we just enqueue one per plate.
-        Timer {
-            id: sessionThumbScheduler
-            interval: 250
-            repeat: false
-            onTriggered: root.captureMissingPlateThumbnails()
-        }
+        // change + before save). The renderer's queued delivery serializes captures naturally.
+        Timer { id: sessionThumbScheduler; interval: 250; repeat: false; onTriggered: root.captureMissingPlateThumbnails() }
 
     }
 }

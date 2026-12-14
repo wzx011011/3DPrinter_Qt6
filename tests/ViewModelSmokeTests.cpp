@@ -10791,6 +10791,17 @@ void ViewModelSmokeTests::variableLayerHeightAdaptiveSmoothUndoRoundTrip()
   QVERIFY(editor.canUndo());
   editor.undo(); // undo reset -> profile back
   QVERIFY(editor.variableLayerHeightHasProfile());
+
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString path = tmp.filePath(QStringLiteral("vlh.3mf"));
+  QVERIFY(project.saveProjectAs(path));
+  ProjectService reloaded;
+  QVERIFY(reloaded.loadFile(path));
+  Slic3r::Model *rm = reloaded.rawModel();
+  QVERIFY(rm != nullptr);
+  QCOMPARE(int(rm->objects.size()), 1);
+  QVERIFY(!rm->objects[0]->layer_height_profile.empty());
 #endif
 }
 

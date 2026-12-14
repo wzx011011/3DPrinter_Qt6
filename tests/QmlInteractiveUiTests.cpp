@@ -349,6 +349,7 @@ private slots:
   // undo/redo, UV editor dialog + projector overlay instantiation -- zero
   // QML script errors along the way.
   void textureDisplacementPanelFlow();
+  void variableLayerHeightPanelFlow();
   // 5.2 batch B6: the real cut panel shows the contour status line + the
   // 重置轮廓选择 entry while a contour selection is live; the collapsed
   // (isOneObject) state disables 执行切割, and the reset click restores a
@@ -8114,6 +8115,61 @@ void QmlInteractiveUiTests::paintClippingViewport()
   QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join("\n")));
   view->setGizmoMode(RhiViewport::GizmoMove);
   backend_->topbarNewProject();
+}
+
+void QmlInteractiveUiTests::variableLayerHeightPanelFlow()
+{
+    QmlScriptErrorCapture scriptErrors;
+    auto *editor = qobject_cast<EditorViewModel *>(
+        backend_->property("editorViewModel").value<QObject *>());
+    QVERIFY(editor != nullptr);
+    backend_->setDirtyProjectChoice(2);
+    backend_->topbarNewProject();
+    QCoreApplication::processEvents();
+    QVERIFY(editor->addPrimitiveToPlate(0));
+    QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
+    editor->selectObject(0);
+
+    QQmlComponent viewportComp(engine_);
+    viewportComp.setData(R"(
+        import QtQuick
+        Item { property int gizmoMode: 23 }
+    )", QUrl(QStringLiteral("qrc:/qml/owzx_fake_vlh_viewport.qml")));
+    QVERIFY2(!viewportComp.isError(), qPrintable(viewportComp.errorString()));
+    std::unique_ptr<QObject> viewport(viewportComp.create());
+    QVERIFY(viewport != nullptr);
+
+    QQmlComponent comp(engine_, QUrl(QStringLiteral("qrc:/qml/OWzx/panels/prepare/PrepareVariableLayerHeightPanel.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QQuickWindow *win = new QQuickWindow;
+    win->resize(900, 700);
+    std::unique_ptr<QObject> panel(comp.createWithInitialProperties(QVariantMap{
+        {"parent", QVariant::fromValue(win->contentItem())},
+        {"editorVm", QVariant::fromValue(static_cast<QObject *>(editor))},
+        {"viewport3d", QVariant::fromValue(viewport.get())},
+        {"gizmoPanelTopOffset", 40}
+    }));
+    QVERIFY2(panel, qPrintable(comp.errorString()));
+    panel->setParent(win);
+    win->show();
+    QCoreApplication::processEvents();
+    QTest::qWait(50);
+
+    QCOMPARE(editor->variableLayerHeightAvailable(), true);
+    const int before = editor->variableLayerHeightEstimatedLayers();
+    QVERIFY(editor->applyAdaptiveVariableLayerHeight(0.5f));
+    QVERIFY(editor->variableLayerHeightHasProfile());
+    QVERIFY(editor->variableLayerHeightEstimatedLayers() > 0);
+    QVERIFY(editor->applySmoothVariableLayerHeight(3, false));
+    QVERIFY(editor->variableLayerHeightHasProfile());
+    QVERIFY(editor->resetVariableLayerHeight());
+    QVERIFY(!editor->variableLayerHeightHasProfile());
+    Q_UNUSED(before);
+
+    QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join("\n")));
+    win->hide();
+    win->deleteLater();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
 void QmlInteractiveUiTests::textureDisplacementPanelFlow()

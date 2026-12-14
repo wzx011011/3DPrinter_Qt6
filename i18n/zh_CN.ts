@@ -17886,5 +17886,40 @@ Please note that saving will overwrite the current preset.</source>
         <source>参数校验失败</source>
         <translation>参数校验失败</translation>
     </message>
+
+    <message>
+        <source>可变层高</source>
+        <translation>可变层高</translation>
+    </message>
+
+    <message>
+        <source>质量 / 速度</source>
+        <translation>质量 / 速度</translation>
+    </message>
+
+    <message>
+        <source>自适应 (Adaptive)</source>
+        <translation>自适应 (Adaptive)</translation>
+    </message>
+
+    <message>
+        <source>平滑 (Smooth)</source>
+        <translation>平滑 (Smooth)</translation>
+    </message>
+
+    <message>
+        <source>重置 (Reset)</source>
+        <translation>重置 (Reset)</translation>
+    </message>
+
+    <message>
+        <source>平滑半径</source>
+        <translation>平滑半径</translation>
+    </message>
+
+    <message>
+        <source>Min %1 / Max %2 / 默认 %3 mm · 预计层数 %4</source>
+        <translation>Min %1 / Max %2 / 默认 %3 mm · 预计层数 %4</translation>
+    </message>
 </context>
 </TS>
