@@ -812,6 +812,17 @@ private slots:
   // for a Copy mode while primary keeps the layout empty, and the mode + head
   // filament map persist across a project 3MF save/reload.
   void imexParallelModeSwitchPersistsAndComputesZones();
+  // v2.5.3 adaptive density infill (B1): the adaptive trio rides the
+  // upstream toggle rules (ConfigManipulation.cpp:846-853 — pattern and
+  // density gates, mode!=Disabled for the interior density + gradient), and
+  // the Infill group rows sit in the upstream Tab.cpp order.
+  void adaptiveInfillConfigExposesAndGatesFollowUpstream();
+  // v2.5.3 collision volumes (B2): the three printer keys expose on the
+  // upstream groups with zh labels, the toggle rules gate shared vs
+  // toolhead_offset vs per_extruder exactly like Tab.cpp:6831-6840/6968-6970,
+  // and the real upstream resolver yields the expected region count/bounds
+  // for the three modes.
+  void collisionVolumeConfigExposeGateAndResolve();
   // Phase 237 (VIEW-05): loadProject applies the embedded project config
   // (projectConfigLoaded -> ConfigViewModel::applyProjectConfig).
   void loadProjectAppliesEmbeddedProjectConfig();
@@ -11506,7 +11517,11 @@ void ViewModelSmokeTests::sourceMappedProcessHierarchyMatchesTabPrint()
       {QStringLiteral("Quality"), QStringLiteral("Overhangs"), keys({"detect_overhang_wall", "make_overhang_printable", "make_overhang_printable_angle", "make_overhang_printable_hole_size", "extra_perimeters_on_overhangs", "overhang_reverse", "overhang_reverse_internal_only", "overhang_reverse_threshold"})},
       {QStringLiteral("Strength"), QStringLiteral("Walls"), keys({"wall_loops", "alternate_extra_wall", "unsupported_wall_last", "detect_thin_wall"})},
       {QStringLiteral("Strength"), QStringLiteral("Top/bottom shells"), keys({"top_shell_layers", "top_shell_thickness", "top_surface_density", "top_surface_pattern", "top_surface_fill_order", "top_layer_direction", "top_surface_expansion", "top_surface_expansion_margin", "top_surface_expansion_direction", "bottom_shell_layers", "bottom_shell_thickness", "bottom_surface_density", "bottom_surface_pattern", "bottom_surface_fill_order", "bottom_layer_direction", "center_of_surface_pattern", "top_bottom_infill_wall_overlap"})},
-      {QStringLiteral("Strength"), QStringLiteral("Infill"), keys({"adaptive_infill_gradient", "adaptive_infill_interior_density", "adaptive_infill_mode", "infill_complete_top", "sparse_infill_density", "fill_multiline", "sparse_infill_pattern", "gyroid_optimized", "sparse_infill_smooth_factor", "infill_direction", "sparse_infill_rotate_template", "skin_infill_density", "skeleton_infill_density", "infill_lock_depth", "skin_infill_depth", "skin_infill_line_width", "skeleton_infill_line_width", "symmetric_infill_y_axis", "infill_shift_step", "lateral_lattice_angle_1", "lateral_lattice_angle_2", "infill_overhang_angle", "lightning_overhang_angle", "lightning_prune_angle", "lightning_straightening_angle", "infill_anchor_max", "infill_anchor", "internal_solid_infill_pattern", "solid_infill_direction", "solid_infill_rotate_template", "gap_fill_target", "filter_out_gap_fill", "separated_infills", "infill_wall_overlap"})},
+      // v2.5.3 B1: the Infill rows follow the upstream Tab.cpp:3198-3237
+      // order (density, multiline, pattern, adaptive trio, gyroid
+      // optimization, ..., infill_complete_top on the fill-pattern-tops
+      // anchor after symmetric_infill_y_axis).
+      {QStringLiteral("Strength"), QStringLiteral("Infill"), keys({"sparse_infill_density", "fill_multiline", "sparse_infill_pattern", "adaptive_infill_mode", "adaptive_infill_interior_density", "adaptive_infill_gradient", "gyroid_optimized", "sparse_infill_smooth_factor", "infill_direction", "sparse_infill_rotate_template", "skin_infill_density", "skeleton_infill_density", "infill_lock_depth", "skin_infill_depth", "skin_infill_line_width", "skeleton_infill_line_width", "symmetric_infill_y_axis", "infill_complete_top", "infill_shift_step", "lateral_lattice_angle_1", "lateral_lattice_angle_2", "infill_overhang_angle", "lightning_overhang_angle", "lightning_prune_angle", "lightning_straightening_angle", "infill_anchor_max", "infill_anchor", "internal_solid_infill_pattern", "solid_infill_direction", "solid_infill_rotate_template", "gap_fill_target", "filter_out_gap_fill", "separated_infills", "infill_wall_overlap"})},
       {QStringLiteral("Strength"), QStringLiteral("Advanced"), keys({"align_infill_direction_to_model", "extra_solid_infills", "bridge_angle", "internal_bridge_angle", "relative_bridge_angle", "minimum_sparse_infill_area", "infill_combination", "infill_combination_max_layer_height", "detect_narrow_internal_solid_infill", "ensure_vertical_shell_thickness"})},
       {QStringLiteral("Speed"), QStringLiteral("First layer speed"), keys({"initial_layer_speed", "initial_layer_infill_speed", "initial_layer_travel_speed", "slow_down_layers"})},
       {QStringLiteral("Speed"), QStringLiteral("Other layers speed"), keys({"outer_wall_speed", "inner_wall_speed", "small_perimeter_speed", "small_perimeter_threshold", "sparse_infill_speed", "internal_solid_infill_speed", "top_surface_speed", "gap_infill_speed", "ironing_speed", "support_speed", "support_interface_speed", "small_support_perimeter_speed", "small_support_perimeter_threshold"})},
@@ -15140,6 +15155,326 @@ void ViewModelSmokeTests::imexParallelModeSwitchPersistsAndComputesZones()
 #endif
 }
 #endif  // HAS_LIBSLIC3R
+
+// ── v2.5.3 adaptive density infill (B1) ─────────────────────────────────────
+
+void ViewModelSmokeTests::adaptiveInfillConfigExposesAndGatesFollowUpstream()
+{
+#ifdef HAS_LIBSLIC3R
+  // ── Schema: the three keys ride the Print tier Strength → Infill group in
+  // the upstream Tab.cpp:3198-3203 row order (density, multiline, pattern,
+  // mode → interior density → gradient, gyroid optimization) with zh row
+  // labels and the upstream 8/3-value enums (PrintConfig.cpp:3741-3806).
+  ConfigOptionModel print;
+  print.loadTierSchema(0);
+  const int densityRow = print.indexOfKey(QStringLiteral("sparse_infill_density"));
+  const int multilineRow = print.indexOfKey(QStringLiteral("fill_multiline"));
+  const int patternRow = print.indexOfKey(QStringLiteral("sparse_infill_pattern"));
+  const int modeRow = print.indexOfKey(QStringLiteral("adaptive_infill_mode"));
+  const int interiorRow = print.indexOfKey(QStringLiteral("adaptive_infill_interior_density"));
+  const int gradientRow = print.indexOfKey(QStringLiteral("adaptive_infill_gradient"));
+  const int gyroidOptRow = print.indexOfKey(QStringLiteral("gyroid_optimized"));
+  QVERIFY(densityRow >= 0 && multilineRow >= 0 && patternRow >= 0 && modeRow >= 0
+          && interiorRow >= 0 && gradientRow >= 0 && gyroidOptRow >= 0);
+  QVERIFY2(densityRow < multilineRow && multilineRow < patternRow
+               && patternRow < modeRow && modeRow < interiorRow
+               && interiorRow < gradientRow && gradientRow < gyroidOptRow,
+           "Infill rows must follow the upstream Tab.cpp order");
+  for (const int row : {modeRow, interiorRow, gradientRow})
+  {
+    QCOMPARE(print.data(print.index(row), ConfigOptionModel::PageRole).toString(),
+             QStringLiteral("Strength"));
+    QCOMPARE(print.data(print.index(row), ConfigOptionModel::GroupRole).toString(),
+             QStringLiteral("Infill"));
+  }
+  QCOMPARE(print.data(print.index(modeRow), ConfigOptionModel::DisplayLabelRole).toString(),
+           QStringLiteral("自适应密度（实验性）"));
+  QCOMPARE(print.data(print.index(interiorRow), ConfigOptionModel::DisplayLabelRole).toString(),
+           QStringLiteral("内部密度"));
+  QCOMPARE(print.data(print.index(gradientRow), ConfigOptionModel::DisplayLabelRole).toString(),
+           QStringLiteral("自适应渐变"));
+  QCOMPARE(print.optEnumValuesList(modeRow),
+           (QStringList{QStringLiteral("disabled"), QStringLiteral("distance_warp"),
+                        QStringLiteral("smooth_blend"), QStringLiteral("stepped_shells"),
+                        QStringLiteral("lobes"), QStringLiteral("normal_z"),
+                        QStringLiteral("normal_y"), QStringLiteral("normal_x")}));
+  // Enum labels translate at the model boundary (zhEnumLabel): Disabled is
+  // mapped, the seven new adaptive labels joined the map.
+  QCOMPARE(print.optEnumCount(modeRow), 8);
+  QCOMPARE(print.data(print.index(modeRow), ConfigOptionModel::EnumLabelsRole).toStringList().at(1),
+           QStringLiteral("距离扭曲"));
+  QCOMPARE(print.data(print.index(modeRow), ConfigOptionModel::EnumLabelsRole).toStringList().at(5),
+           QStringLiteral("垂直于 Z"));
+  QCOMPARE(print.optEnumValuesList(gradientRow),
+           (QStringList{QStringLiteral("linear"), QStringLiteral("quadratic"),
+                        QStringLiteral("exponential")}));
+  QCOMPARE(print.data(print.index(gradientRow), ConfigOptionModel::EnumLabelsRole).toStringList(),
+           (QStringList{QStringLiteral("线性"), QStringLiteral("二次"), QStringLiteral("指数")}));
+  // Defaults mirror upstream (the model stores enum defaults as the upstream
+  // label, extractDefault's "find the enum label" convention): Disabled /
+  // 5% / Linear.
+  QCOMPARE(print.optValue(modeRow).toString(), QStringLiteral("Disabled"));
+  QCOMPARE(print.optValue(gradientRow).toString(), QStringLiteral("Linear"));
+  QCOMPARE(print.optValue(interiorRow).toDouble(), 5.0);
+  QCOMPARE(print.optMin(interiorRow), 1.0);
+  QCOMPARE(print.optMax(interiorRow), 100.0);
+
+  // ── Toggle rules — the exact upstream chain (ConfigManipulation.cpp:846-
+  // 853): an adaptive-capable pattern (Gyroid/TPMS-D/TPMS-FK) with sparse
+  // density in (0, 100) reveals adaptive_infill_mode; a non-Disabled mode
+  // reveals the interior density + the gradient; gyroid_optimized hides
+  // while the adaptive mode owns the pattern.
+  OptionToggleRules::Context ctx;
+  QHash<QString, QVariant> printValues;
+  ctx.print = [&printValues](const QString &k) { return printValues.value(k); };
+  printValues.insert(QStringLiteral("sparse_infill_density"), QStringLiteral("30%"));
+  printValues.insert(QStringLiteral("sparse_infill_pattern"), QStringLiteral("grid"));
+  OptionToggleRules::Result r = OptionToggleRules::printToggles(ctx);
+  QVERIFY(r.hidden.contains(QStringLiteral("adaptive_infill_mode")));
+  QVERIFY(r.hidden.contains(QStringLiteral("adaptive_infill_interior_density")));
+  QVERIFY(r.hidden.contains(QStringLiteral("adaptive_infill_gradient")));
+  // gyroid_optimized is Gyroid-only upstream (pattern == ipGyroid gate) —
+  // the Grid pattern hides it along with the adaptive trio.
+  QVERIFY(r.hidden.contains(QStringLiteral("gyroid_optimized")));
+
+  // Gyroid + density > 0 < 100: the mode row shows; the interior density and
+  // the gradient stay hidden until the mode leaves Disabled.
+  printValues[QStringLiteral("sparse_infill_pattern")] = QStringLiteral("gyroid");
+  r = OptionToggleRules::printToggles(ctx);
+  QVERIFY(!r.hidden.contains(QStringLiteral("adaptive_infill_mode")));
+  QVERIFY(r.hidden.contains(QStringLiteral("adaptive_infill_interior_density")));
+  QVERIFY(r.hidden.contains(QStringLiteral("adaptive_infill_gradient")));
+  QVERIFY(!r.hidden.contains(QStringLiteral("gyroid_optimized")));
+
+  printValues[QStringLiteral("adaptive_infill_mode")] = QStringLiteral("distance_warp");
+  r = OptionToggleRules::printToggles(ctx);
+  QVERIFY(!r.hidden.contains(QStringLiteral("adaptive_infill_interior_density")));
+  QVERIFY(!r.hidden.contains(QStringLiteral("adaptive_infill_gradient")));
+  QVERIFY(r.hidden.contains(QStringLiteral("gyroid_optimized")));
+
+  // Back to Disabled: only the mode row stays visible.
+  printValues[QStringLiteral("adaptive_infill_mode")] = QStringLiteral("disabled");
+  r = OptionToggleRules::printToggles(ctx);
+  QVERIFY(!r.hidden.contains(QStringLiteral("adaptive_infill_mode")));
+  QVERIFY(r.hidden.contains(QStringLiteral("adaptive_infill_interior_density")));
+  QVERIFY(r.hidden.contains(QStringLiteral("adaptive_infill_gradient")));
+  QVERIFY(!r.hidden.contains(QStringLiteral("gyroid_optimized")));
+
+  // TPMS-D is adaptive-capable too; density 0 or 100% hides the whole trio;
+  // the grid pattern never reveals it even at an adaptive density.
+  printValues[QStringLiteral("sparse_infill_pattern")] = QStringLiteral("tpmsd");
+  r = OptionToggleRules::printToggles(ctx);
+  QVERIFY(!r.hidden.contains(QStringLiteral("adaptive_infill_mode")));
+  printValues[QStringLiteral("sparse_infill_density")] = QStringLiteral("0%");
+  r = OptionToggleRules::printToggles(ctx);
+  QVERIFY(r.hidden.contains(QStringLiteral("adaptive_infill_mode")));
+  printValues[QStringLiteral("sparse_infill_density")] = QStringLiteral("100%");
+  r = OptionToggleRules::printToggles(ctx);
+  QVERIFY(r.hidden.contains(QStringLiteral("adaptive_infill_mode")));
+  printValues[QStringLiteral("sparse_infill_pattern")] = QStringLiteral("grid");
+  r = OptionToggleRules::printToggles(ctx);
+  QVERIFY(r.hidden.contains(QStringLiteral("adaptive_infill_mode")));
+#else
+  QSKIP("adaptive infill config tests require libslic3r config defs");
+#endif
+}
+
+// ── v2.5.3 collision volumes / toolhead exclusion (B2) ──────────────────────
+
+void ViewModelSmokeTests::collisionVolumeConfigExposeGateAndResolve()
+{
+#ifdef HAS_LIBSLIC3R
+  using Slic3r::BedExcludeRegion;
+  using Slic3r::DynamicPrintConfig;
+
+  // ── Schema: the shared pair exposes on the printer tier Basic information
+  // → Printable space right after bed_exclude_area (Tab.cpp:5544-5547), the
+  // per-extruder list closes the Extruder → Basic information group
+  // (Tab.cpp:6336-6339), all with zh row labels.
+  ConfigOptionModel printer;
+  printer.loadTierSchema(2);
+  const int volumesRow = printer.indexOfKey(QStringLiteral("bed_exclude_volumes"));
+  const int modeRow = printer.indexOfKey(QStringLiteral("bed_exclude_volume_mode"));
+  const int legacyRow = printer.indexOfKey(QStringLiteral("bed_exclude_area"));
+  const int perExtruderRow = printer.indexOfKey(QStringLiteral("extruder_bed_exclude_volumes"));
+  QVERIFY(volumesRow >= 0 && modeRow >= 0 && legacyRow >= 0 && perExtruderRow >= 0);
+  QVERIFY(legacyRow < volumesRow && volumesRow < modeRow);
+  QCOMPARE(printer.data(printer.index(volumesRow), ConfigOptionModel::PageRole).toString(),
+           QStringLiteral("Basic information"));
+  QCOMPARE(printer.data(printer.index(volumesRow), ConfigOptionModel::GroupRole).toString(),
+           QStringLiteral("Printable space"));
+  QCOMPARE(printer.data(printer.index(perExtruderRow), ConfigOptionModel::PageRole).toString(),
+           QStringLiteral("Extruder"));
+  QCOMPARE(printer.data(printer.index(perExtruderRow), ConfigOptionModel::GroupRole).toString(),
+           QStringLiteral("Basic information"));
+  QCOMPARE(printer.data(printer.index(volumesRow), ConfigOptionModel::DisplayLabelRole).toString(),
+           QStringLiteral("工具头碰撞体积"));
+  QCOMPARE(printer.data(printer.index(modeRow), ConfigOptionModel::DisplayLabelRole).toString(),
+           QStringLiteral("碰撞体积行为"));
+  QCOMPARE(printer.data(printer.index(perExtruderRow), ConfigOptionModel::DisplayLabelRole).toString(),
+           QStringLiteral("挤出机碰撞体积"));
+  QCOMPARE(printer.optEnumValuesList(modeRow),
+           (QStringList{QStringLiteral("shared"), QStringLiteral("toolhead_offset"),
+                        QStringLiteral("per_extruder")}));
+  QCOMPARE(printer.data(printer.index(modeRow), ConfigOptionModel::EnumLabelsRole).toStringList(),
+           (QStringList{QStringLiteral("所有喷嘴共享"), QStringLiteral("相对工具头（喷嘴偏移）"),
+                        QStringLiteral("每个挤出机单独设置")}));
+  // Enum defaults surface as the upstream label (extractDefault convention).
+  QCOMPARE(printer.optValue(modeRow).toString(), QStringLiteral("Shared by all nozzles"));
+
+  // ── Toggle rules — Tab.cpp:6831-6840 (printer page) + 6968-6970 (extruder
+  // page): the mode selector needs multiple extruders; the shared field
+  // hides only in per-extruder mode on a multi-extruder printer; the
+  // per-extruder field needs multi-extruder AND per-extruder mode.
+  OptionToggleRules::Context ctx;
+  QHash<QString, QVariant> printerValues;
+  ctx.printer = [&printerValues](const QString &k) { return printerValues.value(k); };
+  printerValues.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+  printerValues.insert(QStringLiteral("bed_exclude_volume_mode"), QStringLiteral("shared"));
+  OptionToggleRules::Result r = OptionToggleRules::printerToggles(ctx);
+  QVERIFY(r.hidden.contains(QStringLiteral("bed_exclude_volume_mode")));
+  QVERIFY(!r.hidden.contains(QStringLiteral("bed_exclude_volumes")));
+  QVERIFY(r.hidden.contains(QStringLiteral("extruder_bed_exclude_volumes")));
+
+  printerValues[QStringLiteral("nozzle_diameter")] = QVariantList{0.4, 0.4};
+  r = OptionToggleRules::printerToggles(ctx);
+  QVERIFY(!r.hidden.contains(QStringLiteral("bed_exclude_volume_mode")));
+  QVERIFY(!r.hidden.contains(QStringLiteral("bed_exclude_volumes")));
+  QVERIFY(r.hidden.contains(QStringLiteral("extruder_bed_exclude_volumes")));
+
+  printerValues[QStringLiteral("bed_exclude_volume_mode")] = QStringLiteral("toolhead_offset");
+  r = OptionToggleRules::printerToggles(ctx);
+  QVERIFY(!r.hidden.contains(QStringLiteral("bed_exclude_volumes")));
+  QVERIFY(r.hidden.contains(QStringLiteral("extruder_bed_exclude_volumes")));
+
+  printerValues[QStringLiteral("bed_exclude_volume_mode")] = QStringLiteral("per_extruder");
+  r = OptionToggleRules::printerToggles(ctx);
+  QVERIFY(r.hidden.contains(QStringLiteral("bed_exclude_volumes")));
+  QVERIFY(!r.hidden.contains(QStringLiteral("extruder_bed_exclude_volumes")));
+
+  // ── Real upstream resolver: shared / toolhead_offset / per_extruder yield
+  // the exact region count and bounds (PrintConfig.cpp:14207-14242). ──
+  auto makeConfig = [](const char *mode, const char *shared, QVariantList perExtruder,
+                       QVariantList offsets) {
+    DynamicPrintConfig config;
+    config.set_key_value("printable_height", new Slic3r::ConfigOptionFloat(120.0));
+    config.set_key_value("nozzle_diameter", new Slic3r::ConfigOptionFloats({0.4, 0.4}));
+    config.set_key_value("bed_exclude_volume_mode",
+                         new Slic3r::ConfigOptionEnum<Slic3r::BedExcludeVolumeMode>(
+                             Slic3r::BedExcludeVolumeMode::Shared));
+    if (mode)
+      config.set_deserialize_strict("bed_exclude_volume_mode", mode, false);
+    config.set_key_value("bed_exclude_volumes", new Slic3r::ConfigOptionString(
+        shared ? shared : ""));
+    if (!perExtruder.isEmpty())
+    {
+      std::vector<std::string> specs;
+      for (const QVariant &entry : perExtruder)
+        specs.push_back(entry.toString().toStdString());
+      config.set_key_value("extruder_bed_exclude_volumes",
+                           new Slic3r::ConfigOptionStrings(std::move(specs)));
+    }
+    if (!offsets.isEmpty())
+    {
+      Slic3r::ConfigOptionPoints parsed;
+      for (const QVariant &entry : offsets)
+        parsed.values.emplace_back(entry.toList().at(0).toDouble(),
+                                   entry.toList().at(1).toDouble());
+      config.set_key_value("extruder_offset", new Slic3r::ConfigOptionPoints(parsed.values));
+    }
+    return config;
+  };
+  const char *kVol = "10..30;100x100,150x100,150x150,100x150";
+
+  // Shared: every extruder resolves the identical single collision volume
+  // with its exact Z span; no configured volumes resolve to none.
+  {
+    const auto regions = Slic3r::get_bed_excluded_regions_by_extruder(
+        makeConfig("shared", kVol, {}, {}));
+    QCOMPARE(int(regions.size()), 2);
+    int collisionCount = 0;
+    for (const BedExcludeRegion &region : regions.front())
+      if (region.is_collision_volume())
+      {
+        ++collisionCount;
+        QVERIFY(qFuzzyCompare(region.z_min, 10.0));
+        QVERIFY(qFuzzyCompare(region.z_max, 30.0));
+        QVERIFY(region.has_z_range);
+        QCOMPARE(int(region.polygon.points.size()), 4);
+      }
+    QCOMPARE(collisionCount, 1);
+    QVERIFY(Slic3r::has_bed_exclude_volumes(makeConfig("shared", kVol, {}, {})));
+    QCOMPARE(int(Slic3r::active_bed_exclude_volume_mode(makeConfig("shared", kVol, {}, {}))),
+             int(Slic3r::BedExcludeVolumeMode::Shared));
+    QVERIFY(!Slic3r::has_bed_exclude_volumes(makeConfig("shared", "", {}, {})));
+  }
+
+  // Toolhead offset: each nozzle's collision volume translates by
+  // (offset − reference offset) in model space; the 20mm E1 offset shifts
+  // only the collision region, the legacy keep-out stays bed-fixed.
+  {
+    auto config = makeConfig("toolhead_offset", kVol, {},
+                             QVariantList{QVariantList{0.0, 0.0}, QVariantList{20.0, 0.0}});
+    const auto regions = Slic3r::get_bed_excluded_regions_by_extruder(config);
+    QCOMPARE(int(regions.size()), 2);
+    const auto e0 = std::find_if(regions[0].begin(), regions[0].end(),
+                                 [](const BedExcludeRegion &rgn) { return rgn.is_collision_volume(); });
+    const auto e1 = std::find_if(regions[1].begin(), regions[1].end(),
+                                 [](const BedExcludeRegion &rgn) { return rgn.is_collision_volume(); });
+    QVERIFY(e0 != regions[0].end() && e1 != regions[1].end());
+    QVERIFY(qFuzzyCompare(Slic3r::unscale<double>(e0->polygon.points.front().x()), 100.0));
+    QVERIFY(qFuzzyCompare(Slic3r::unscale<double>(e1->polygon.points.front().x()), 120.0));
+  }
+
+  // Per extruder: only the configured nozzles carry volumes; the empty E0
+  // spec resolves none while E1 carries its own different volume.
+  {
+    const auto regions = Slic3r::get_bed_excluded_regions_by_extruder(
+        makeConfig("per_extruder", "", QVariantList{
+            QString(),
+            QStringLiteral("20..40;200x100,250x100,250x150,200x150")}, {}));
+    QCOMPARE(int(regions.size()), 2);
+    QCOMPARE(int(std::count_if(regions[0].begin(), regions[0].end(),
+                               [](const BedExcludeRegion &rgn) { return rgn.is_collision_volume(); })), 0);
+    QCOMPARE(int(std::count_if(regions[1].begin(), regions[1].end(),
+                               [](const BedExcludeRegion &rgn) { return rgn.is_collision_volume(); })), 1);
+    const auto e1 = std::find_if(regions[1].begin(), regions[1].end(),
+                                 [](const BedExcludeRegion &rgn) { return rgn.is_collision_volume(); });
+    QVERIFY(e1 != regions[1].end());
+    QVERIFY(qFuzzyCompare(e1->z_min, 20.0));
+    QVERIFY(qFuzzyCompare(e1->z_max, 40.0));
+  }
+
+  // ── SliceConfigBuilder propagation: all three keys survive the full slice
+  // config build (Slic3r::Print::apply consumes them). ──
+  {
+    QHash<QString, QVariant> merged;
+    merged.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4, 0.4});
+    merged.insert(QStringLiteral("bed_exclude_volumes"), QStringLiteral("10..30;100x100,150x100,150x150,100x150"));
+    merged.insert(QStringLiteral("bed_exclude_volume_mode"), QStringLiteral("toolhead_offset"));
+    merged.insert(QStringLiteral("extruder_bed_exclude_volumes"),
+                  QStringList{QString(), QStringLiteral("20..40;200x100,250x100,250x150,200x150")});
+    OWzx::SliceConfigInputs inputs;
+    inputs.mergedPresetConfig = merged;
+    const DynamicPrintConfig slice = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+    QCOMPARE(QString::fromStdString(
+                 slice.option<Slic3r::ConfigOptionString>("bed_exclude_volumes")->value),
+             QStringLiteral("10..30;100x100,150x100,150x150,100x150"));
+    QCOMPARE(int(slice.opt_enum<Slic3r::BedExcludeVolumeMode>("bed_exclude_volume_mode")),
+             int(Slic3r::BedExcludeVolumeMode::ToolheadOffset));
+    const auto *perExtruder =
+        slice.option<Slic3r::ConfigOptionStrings>("extruder_bed_exclude_volumes");
+    QVERIFY(perExtruder && perExtruder->values.size() == 2);
+    QCOMPARE(QString::fromStdString(perExtruder->values[1]),
+             QStringLiteral("20..40;200x100,250x100,250x150,200x150"));
+    const auto regions = Slic3r::get_bed_excluded_regions_by_extruder(slice);
+    QCOMPARE(int(regions.size()), 2);
+    QVERIFY(Slic3r::has_bed_exclude_volumes(slice));
+  }
+#else
+  QSKIP("collision volume config tests require libslic3r config defs");
+#endif
+}
 
 // Phase 237 (VIEW-05): loadProject applies the embedded project config. The
 // 3MF is produced by the real saveProject writer, then a

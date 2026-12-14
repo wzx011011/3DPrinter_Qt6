@@ -1897,7 +1897,14 @@ namespace
         {QStringLiteral("Strength"), {
             {QStringLiteral("Walls"), processKeys({"wall_loops", "alternate_extra_wall", "unsupported_wall_last", "detect_thin_wall"})},
             {QStringLiteral("Top/bottom shells"), processKeys({"top_shell_layers", "top_shell_thickness", "top_surface_density", "top_surface_pattern", "top_surface_fill_order", "top_layer_direction", "top_surface_expansion", "top_surface_expansion_margin", "top_surface_expansion_direction", "bottom_shell_layers", "bottom_shell_thickness", "bottom_surface_density", "bottom_surface_pattern", "bottom_surface_fill_order", "bottom_layer_direction", "center_of_surface_pattern", "top_bottom_infill_wall_overlap"})},
-            {QStringLiteral("Infill"), processKeys({"adaptive_infill_gradient", "adaptive_infill_interior_density", "adaptive_infill_mode", "infill_complete_top", "sparse_infill_density", "fill_multiline", "sparse_infill_pattern", "gyroid_optimized", "sparse_infill_smooth_factor", "infill_direction", "sparse_infill_rotate_template", "skin_infill_density", "skeleton_infill_density", "infill_lock_depth", "skin_infill_depth", "skin_infill_line_width", "skeleton_infill_line_width", "symmetric_infill_y_axis", "infill_shift_step", "lateral_lattice_angle_1", "lateral_lattice_angle_2", "infill_overhang_angle", "lightning_overhang_angle", "lightning_prune_angle", "lightning_straightening_angle", "infill_anchor_max", "infill_anchor", "internal_solid_infill_pattern", "solid_infill_direction", "solid_infill_rotate_template", "gap_fill_target", "filter_out_gap_fill", "separated_infills", "infill_wall_overlap"})},
+            // Row order mirrors upstream TabPrint::build Strength → Infill
+            // (Tab.cpp:3198-3237, v2.5.3 pin 40c05129): density, multiline,
+            // pattern, then the adaptive-density trio (mode → interior
+            // density → gradient) right behind the pattern, gyroid
+            // optimization, ... infill_complete_top rides the
+            // strength_settings_patterns#fill-pattern-tops anchor after
+            // symmetric_infill_y_axis, exactly where upstream hangs it.
+            {QStringLiteral("Infill"), processKeys({"sparse_infill_density", "fill_multiline", "sparse_infill_pattern", "adaptive_infill_mode", "adaptive_infill_interior_density", "adaptive_infill_gradient", "gyroid_optimized", "sparse_infill_smooth_factor", "infill_direction", "sparse_infill_rotate_template", "skin_infill_density", "skeleton_infill_density", "infill_lock_depth", "skin_infill_depth", "skin_infill_line_width", "skeleton_infill_line_width", "symmetric_infill_y_axis", "infill_complete_top", "infill_shift_step", "lateral_lattice_angle_1", "lateral_lattice_angle_2", "infill_overhang_angle", "lightning_overhang_angle", "lightning_prune_angle", "lightning_straightening_angle", "infill_anchor_max", "infill_anchor", "internal_solid_infill_pattern", "solid_infill_direction", "solid_infill_rotate_template", "gap_fill_target", "filter_out_gap_fill", "separated_infills", "infill_wall_overlap"})},
             {QStringLiteral("Advanced"), processKeys({"align_infill_direction_to_model", "extra_solid_infills", "bridge_angle", "internal_bridge_angle", "relative_bridge_angle", "minimum_sparse_infill_area", "infill_combination", "infill_combination_max_layer_height", "detect_narrow_internal_solid_infill", "ensure_vertical_shell_thickness"})},
         }},
         {QStringLiteral("Speed"), {
@@ -1996,7 +2003,11 @@ namespace
   {
     static const QList<ProcessPageDefinition> definitions = {
         {QStringLiteral("Basic information"), {
-            {QStringLiteral("Printable space"), processKeys({"printable_area", "extruders_count", "parallel_printheads_count", "bed_exclude_area", "printable_height", "support_multi_bed_types", "best_object_pos", "z_offset", "preferred_orientation"})},
+            // v2.5.3 collision volumes (B2): bed_exclude_volumes +
+            // bed_exclude_volume_mode sit on Basic information → Printable
+            // space right after the legacy bed_exclude_area (Tab.cpp:5544-
+            // 5547 — full-width volumes field, then the mode selector).
+            {QStringLiteral("Printable space"), processKeys({"printable_area", "extruders_count", "parallel_printheads_count", "bed_exclude_area", "bed_exclude_volumes", "bed_exclude_volume_mode", "printable_height", "support_multi_bed_types", "best_object_pos", "z_offset", "preferred_orientation"})},
             {QStringLiteral("Advanced"), processKeys({"printer_structure", "gcode_flavor", "gcode_skip_config_block", "pellet_modded_printer", "bbl_use_printhost", "use_3mf", "scan_first_layer", "enable_power_loss_recovery", "disable_m73", "thumbnails", "use_relative_e_distances", "use_firmware_retraction", "time_cost"})},
             {QStringLiteral("Plugin Configuration"), processKeys({"printer_plugin_config_overrides"})},
             {QStringLiteral("Cooling Fan"), processKeys({"fan_speedup_time", "fan_speedup_overhangs", "fan_kickstart", "part_cooling_fan_min_pwm"})},
@@ -2037,7 +2048,11 @@ namespace
             {QStringLiteral("IDEX/IQEX Configuration"), processKeys({"is_imex", "imex_firmware_managed_zones", "imex_gantry_count", "imex_tools_per_gantry", "imex_tool_layout", "imex_nozzle_clearance_x", "imex_nozzle_clearance_y", "imex_carriage_margin", "imex_viz_theme", "imex_mode_names", "imex_mode_active_tools", "imex_mode_gcodes", "support_parallel_printheads", "parallel_printheads_bed_exclude_areas"})},
         }},
         {QStringLiteral("Extruder"), {
-            {QStringLiteral("Basic information"), processKeys({"nozzle_diameter", "nozzle_volume", "extruder_printable_height", "extruder_printable_area"})},
+            // extruder_bed_exclude_volumes closes the upstream Extruder →
+            // Basic information group (Tab.cpp:6336-6339, full-width line
+            // after extruder_printable_area; printer_extruder_options keeps
+            // the per-extruder vector indexing on the active-extruder page).
+            {QStringLiteral("Basic information"), processKeys({"nozzle_diameter", "nozzle_volume", "extruder_printable_height", "extruder_printable_area", "extruder_bed_exclude_volumes"})},
             {QStringLiteral("Layer height limits"), processKeys({"min_layer_height", "max_layer_height"})},
             {QStringLiteral("Position"), processKeys({"extruder_offset"})},
             {QStringLiteral("Retraction"), processKeys({"retraction_length", "retract_restart_extra", "retraction_speed", "deretraction_speed", "retraction_minimum_travel", "retract_when_changing_layer", "wipe", "wipe_distance", "retract_before_wipe", "retract_after_wipe"})},
@@ -2314,6 +2329,24 @@ static QString zhEnumLabel(const QString &label)
       {QStringLiteral("Normal"), QStringLiteral("普通")},
       {QStringLiteral("Normal (auto)"), QStringLiteral("普通(自动)")},
       {QStringLiteral("Normal (manual)"), QStringLiteral("普通(手动)")},
+      // v2.5.3 adaptive density infill (B1) enum labels — upstream
+      // PrintConfig enum_labels L(...) through OrcaSlicer_zh_CN.po
+      // (PrintConfig.cpp:3754-3761); "Disabled" already maps above.
+      {QStringLiteral("Normal X"), QStringLiteral("垂直于 X")},
+      {QStringLiteral("Normal Y"), QStringLiteral("垂直于 Y")},
+      {QStringLiteral("Normal Z"), QStringLiteral("垂直于 Z")},
+      {QStringLiteral("Distance warp"), QStringLiteral("距离扭曲")},
+      {QStringLiteral("Smooth blend"), QStringLiteral("平滑混合")},
+      {QStringLiteral("Stepped shells"), QStringLiteral("阶梯壳层")},
+      {QStringLiteral("Lobes"), QStringLiteral("分瓣")},
+      {QStringLiteral("Linear"), QStringLiteral("线性")},
+      {QStringLiteral("Quadratic"), QStringLiteral("二次")},
+      {QStringLiteral("Exponential"), QStringLiteral("指数")},
+      // v2.5.3 collision volume behavior (B2) enum labels
+      // (PrintConfig.cpp:1090-1094 through OrcaSlicer_zh_CN.po).
+      {QStringLiteral("Shared by all nozzles"), QStringLiteral("所有喷嘴共享")},
+      {QStringLiteral("Toolhead-relative (nozzle offsets)"), QStringLiteral("相对工具头（喷嘴偏移）")},
+      {QStringLiteral("Individual per extruder"), QStringLiteral("每个挤出机单独设置")},
       {QStringLiteral("Nowhere"), QStringLiteral("不填充")},
       {QStringLiteral("Nozzle Manual"), QStringLiteral("喷嘴手册")},
       {QStringLiteral("Octagram Spiral"), QStringLiteral("八角螺旋")},

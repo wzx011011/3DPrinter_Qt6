@@ -323,6 +323,19 @@ void PrepareSceneData::setImexParallelZones(const QVariantList &zones, const QSt
   markDirty(DirtyBed | DirtyGpu);
 }
 
+// v2.5.3 collision volumes (B2): diff-guarded like the parallel zones — a
+// volumes/mode/extruder-offset edit rebuilds the bed buffers, a repeat call
+// costs nothing (EditorViewModel::refreshCollisionVolumes re-resolves on
+// every preset state change).
+void PrepareSceneData::setCollisionVolumes(const QVariantList &volumes)
+{
+  if (m_collisionVolumes == volumes)
+    return;
+  m_collisionVolumes = volumes;
+  rebuildBedGeometry();
+  markDirty(DirtyBed | DirtyGpu);
+}
+
 void PrepareSceneData::setExtruderPrintableHeights(const QVector<float> &heights)
 {
   bool same = heights.size() == m_extruderPrintableHeights.size();
@@ -1984,6 +1997,8 @@ void PrepareSceneData::rebuildBedGeometry()
   m_bedFillVertices.clear();
   m_bedExcludeFillVertices.clear();
   m_imexZoneFillVertices.clear();
+  m_collisionVolumeFaces.clear();
+  m_collisionVolumeEdges.clear();
   m_bedLineVertices.clear();
   m_bedBottomLineVertices.clear();
   m_bedBoldLines.clear();
@@ -2112,6 +2127,7 @@ void PrepareSceneData::rebuildPlateGeometry(int plateRow, int plateCol,
     }
     appendExcludeFills(left, top, selected);
     appendImexZoneFills(left, top);
+    appendCollisionVolumePrisms(left, top);
     appendExtruderAreaOutlines(left, top);
     return;
   }
@@ -2120,6 +2136,7 @@ void PrepareSceneData::rebuildPlateGeometry(int plateRow, int plateCol,
   appendExcludeFills(left, top, selected);
   appendImexZoneFills(left, top);
   appendRectBorder(left, top, right, bottom, lineR, lineG, lineB);
+  appendCollisionVolumePrisms(left, top);
   appendExtruderAreaOutlines(left, top);
 
   // The grid lines are ALSO emitted into the bottom-view buffer in
@@ -2721,6 +2738,118 @@ void PrepareSceneData::appendImexZoneFills(float plateLeft, float plateTop)
     m_imexZoneFillVertices.append(Vertex{sx0, sz0, color[0], color[1], color[2], color[3]});
     m_imexZoneFillVertices.append(Vertex{sx1, sz1, color[0], color[1], color[2], color[3]});
     m_imexZoneFillVertices.append(Vertex{sx0, sz1, color[0], color[1], color[2], color[3]});
+  }
+}
+
+// v2.5.3 collision volumes (B2): translucent prism faces + wireframe edges
+// (upstream init_exclusion_volume_prism_model PartPlate.cpp:1559-1613 builds
+// side walls + a NORMALS_UP top cap, rendered in prism_color
+// {0.52, 0.52, 0.52, 0.38}, PartPlate.cpp:2381; per-nozzle ownership colors
+// ride the fallback nozzle palette PartPlate.cpp:2217-2224 — OWzx carries
+// them on the wireframe edges, the ground border ribbons' role). Faces stay
+// grey like upstream; the payload arrives from the REAL upstream resolver
+// (EditorViewModel::refreshCollisionVolumes), so the drawn volumes are the
+// exact ones the engine's travel avoidance checks against. Collision volumes
+// only — the legacy flat bed_exclude_area keep-out keeps its EXCLAREA fill.
+// AXES-ROT: scene Z negates the payload's slic3r bed Y; heights ride the
+// ModelVertex Y axis (same layout as the height-limit lines).
+void PrepareSceneData::appendCollisionVolumePrisms(float plateLeft, float plateTop)
+{
+  if (m_collisionVolumes.isEmpty())
+    return;
+
+  // Upstream grey prism color (PartPlate.cpp:2381); edges share the hue at a
+  // legible alpha.
+  static constexpr float kPrismR = 0.52f, kPrismG = 0.52f, kPrismB = 0.52f;
+  static constexpr float kFaceA = 0.38f, kEdgeA = 0.85f;
+  // Nozzle-ownership palette verbatim from upstream (PartPlate.cpp:2217-
+  // 2220): blue, red, green, purple, yellow, teal.
+  static constexpr float kNozzlePalette[][3] = {
+      {0.18f, 0.52f, 0.95f}, {0.95f, 0.35f, 0.22f}, {0.25f, 0.72f, 0.38f},
+      {0.72f, 0.34f, 0.88f}, {0.95f, 0.68f, 0.16f}, {0.18f, 0.76f, 0.78f},
+  };
+  bool multiNozzle = false;
+  {
+    QSet<int> owners;
+    for (const QVariant &entry : m_collisionVolumes)
+      owners.insert(entry.toMap().value(QStringLiteral("extruder")).toInt());
+    multiNozzle = owners.size() > 1;
+  }
+
+  const float dx = plateLeft - m_bedOriginX;
+  const float dy = plateTop - m_bedOriginY;
+  for (const QVariant &entry : m_collisionVolumes)
+  {
+    const QVariantMap prism = entry.toMap();
+    const QVariantList points = prism.value(QStringLiteral("points")).toList();
+    const double zMin = prism.value(QStringLiteral("zMin")).toDouble();
+    const double zMax = prism.value(QStringLiteral("zMax")).toDouble();
+    const int extruder = prism.value(QStringLiteral("extruder")).toInt();
+    const int pointCount = points.size() / 2;
+    if (pointCount < 3 || !(zMax > zMin))
+      continue;
+
+    auto sceneX = [dx](double px) { return float(px) + dx; };
+    auto sceneZ = [dy](double py) { return float(-py) + dy; };
+    auto pointX = [&points](int i) {
+      return points.at(i * 2).toDouble();
+    };
+    auto pointY = [&points](int i) {
+      return points.at(i * 2 + 1).toDouble();
+    };
+
+    // Side walls: one quad (2 triangles) per footprint edge, spanning
+    // z_min..z_max (upstream side-wall loop, PartPlate.cpp:1576-1593).
+    for (int i = 0; i < pointCount; ++i)
+    {
+      const int j = (i + 1) % pointCount;
+      const float x0 = sceneX(pointX(i));
+      const float z0 = sceneZ(pointY(i));
+      const float x1 = sceneX(pointX(j));
+      const float z1 = sceneZ(pointY(j));
+      m_collisionVolumeFaces.append(ModelVertex{x0, float(zMin), z0, kPrismR, kPrismG, kPrismB, kFaceA});
+      m_collisionVolumeFaces.append(ModelVertex{x1, float(zMin), z1, kPrismR, kPrismG, kPrismB, kFaceA});
+      m_collisionVolumeFaces.append(ModelVertex{x1, float(zMax), z1, kPrismR, kPrismG, kPrismB, kFaceA});
+      m_collisionVolumeFaces.append(ModelVertex{x0, float(zMin), z0, kPrismR, kPrismG, kPrismB, kFaceA});
+      m_collisionVolumeFaces.append(ModelVertex{x1, float(zMax), z1, kPrismR, kPrismG, kPrismB, kFaceA});
+      m_collisionVolumeFaces.append(ModelVertex{x0, float(zMax), z0, kPrismR, kPrismG, kPrismB, kFaceA});
+    }
+
+    // Top cap: convex fan from vertex 0, NORMALS_UP (upstream triangulate_
+    // expolygon_2f cap, PartPlate.cpp:1596-1611; the resolver polygons are
+    // CCW so the fan matches it).
+    const float capX0 = sceneX(pointX(0));
+    const float capZ0 = sceneZ(pointY(0));
+    for (int i = 1; i + 1 < pointCount; ++i)
+    {
+      const int j = i + 1;
+      m_collisionVolumeFaces.append(ModelVertex{capX0, float(zMax), capZ0, kPrismR, kPrismG, kPrismB, kFaceA});
+      m_collisionVolumeFaces.append(ModelVertex{sceneX(pointX(i)), float(zMax), sceneZ(pointY(i)), kPrismR, kPrismG, kPrismB, kFaceA});
+      m_collisionVolumeFaces.append(ModelVertex{sceneX(pointX(j)), float(zMax), sceneZ(pointY(j)), kPrismR, kPrismG, kPrismB, kFaceA});
+    }
+
+    // Wireframe: bottom loop + top loop + one vertical per vertex. A single
+    // owning group keeps the upstream grey; multiple owners switch to the
+    // nozzle palette so the footprint ownership reads at a glance (upstream
+    // carries ownership on the ground border ribbons — PartPlate.cpp:2236-
+    // 2256 — the edges are OWzx's carrier for the same information).
+    const float eR = multiNozzle ? kNozzlePalette[size_t(extruder) % 6][0] : kPrismR;
+    const float eG = multiNozzle ? kNozzlePalette[size_t(extruder) % 6][1] : kPrismG;
+    const float eB = multiNozzle ? kNozzlePalette[size_t(extruder) % 6][2] : kPrismB;
+    for (int i = 0; i < pointCount; ++i)
+    {
+      const int j = (i + 1) % pointCount;
+      const float xi = sceneX(pointX(i));
+      const float zi = sceneZ(pointY(i));
+      const float xj = sceneX(pointX(j));
+      const float zj = sceneZ(pointY(j));
+      m_collisionVolumeEdges.append(ModelVertex{xi, float(zMin), zi, eR, eG, eB, kEdgeA});
+      m_collisionVolumeEdges.append(ModelVertex{xj, float(zMin), zj, eR, eG, eB, kEdgeA});
+      m_collisionVolumeEdges.append(ModelVertex{xi, float(zMax), zi, eR, eG, eB, kEdgeA});
+      m_collisionVolumeEdges.append(ModelVertex{xj, float(zMax), zj, eR, eG, eB, kEdgeA});
+      m_collisionVolumeEdges.append(ModelVertex{xi, float(zMin), zi, eR, eG, eB, kEdgeA});
+      m_collisionVolumeEdges.append(ModelVertex{xi, float(zMax), zi, eR, eG, eB, kEdgeA});
+    }
   }
 }
 

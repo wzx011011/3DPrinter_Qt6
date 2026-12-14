@@ -343,6 +343,7 @@ endif()
         src/core/viewmodels/editor/EditorCloneActions.cpp
         src/core/viewmodels/editor/EditorPlateCoordinator.cpp
         src/core/viewmodels/editor/EditorMultiNozzleSurface.cpp
+        src/core/viewmodels/editor/EditorBedCollisionVolumes.cpp
         src/core/viewmodels/editor/EditorAlignCommands.cpp
         src/core/viewmodels/editor/EditorWorkspaceActions.cpp
         src/core/viewmodels/PreviewViewModel.cpp

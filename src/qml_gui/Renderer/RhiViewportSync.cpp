@@ -286,6 +286,9 @@ void RhiViewportRenderer::synchronize(QQuickRhiItem *item)
   // non-IMEX sessions (empty list) cost nothing.
   m_prepareScene.setImexParallelZones(viewport->m_imexParallelZones,
                                       viewport->m_imexVizTheme);
+  // v2.5.3 collision volumes (B2): forwarded like the parallel zones; the
+  // setter is diff-guarded so sessions without volumes cost nothing.
+  m_prepareScene.setCollisionVolumes(viewport->m_collisionVolumes);
   {
     QVector<float> heights;
     heights.reserve(viewport->m_bedExtruderHeights.size());

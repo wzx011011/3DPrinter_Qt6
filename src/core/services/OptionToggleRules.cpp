@@ -247,7 +247,20 @@ Result printToggles(const Context &ctx)
       pattern == ipTriangles || pattern == ipQuarterCubic || pattern == ipArchimedeanChords ||
       pattern == ipHilbertCurve || pattern == ipOctagramSpiral;
 
-  t.line("gyroid_optimized", have_infill && pattern == ipGyroid);
+  // v2.5.3 adaptive density infill (ConfigManipulation.cpp:846-853): the
+  // adaptive trio needs an adaptive-capable pattern (Gyroid / TPMS-D /
+  // TPMS-FK, PrintConfig.hpp:177 is_adaptive_infill_pattern) with sparse
+  // density inside (0, 100); the interior density and the gradient need the
+  // mode switched on. gyroid_optimized re-hides while the adaptive mode owns
+  // the pattern, exactly like upstream's !have_adaptive_infill.
+  const bool have_adaptive_infill_pattern =
+      have_infill && config.f("sparse_infill_density") < 100 && is_adaptive_infill_pattern(pattern);
+  t.line("adaptive_infill_mode", have_adaptive_infill_pattern);
+  const bool have_adaptive_infill =
+      have_adaptive_infill_pattern && config.en<AdaptiveInfillMode>("adaptive_infill_mode") != AdaptiveInfillMode::Disabled;
+  t.line("adaptive_infill_interior_density", have_adaptive_infill);
+  t.line("adaptive_infill_gradient", have_adaptive_infill);
+  t.line("gyroid_optimized", have_infill && pattern == ipGyroid && !have_adaptive_infill);
 
   if (have_infill)
   {
@@ -681,6 +694,19 @@ Result printerToggles(const Context &ctx)
   t.line("support_air_filtration", !config.b("support_cooling_filter"));
   t.line("cooling_filter_enabled", config.b("support_cooling_filter"));
 
+  // v2.5.3 collision volumes (B2) — TabPrinter::toggle_options
+  // (Tab.cpp:6831-6840): the mode selector only exists for multi-extruder
+  // printers; the shared volumes field hides while Individual-per-extruder
+  // mode owns the configuration (the extruder page carries the per-extruder
+  // fields then, Tab.cpp:6968-6970). The legacy bed_exclude_area stays
+  // editable alongside the opt-in volumes (upstream toggle_option(true)).
+  const QVariant exclusionNozzles = ctx.printer ? ctx.printer(QStringLiteral("nozzle_diameter")) : QVariant();
+  const int exclusion_extruder_count =
+      exclusionNozzles.typeId() == QMetaType::QVariantList ? qMax(1, int(exclusionNozzles.toList().size())) : 1;
+  const BedExcludeVolumeMode exclusion_mode = config.en<BedExcludeVolumeMode>("bed_exclude_volume_mode");
+  t.line("bed_exclude_volume_mode", exclusion_extruder_count > 1);
+  t.line("bed_exclude_volumes", exclusion_extruder_count <= 1 || exclusion_mode != BedExcludeVolumeMode::PerExtruder);
+
   // IDEX/IQEX (IMEX) parallel printing — TabPrinter::toggle_options
   // (Tab.cpp:6889-6898): every carriage-config option disables until
   // is_imex is on (toggle_option = greyed-out, NOT hidden), and the mode
@@ -764,6 +790,13 @@ Result printerToggles(const Context &ctx)
     t.line("extruder_printable_area", two_extruders);
     t.field("extruder_printable_height", false);
     t.line("extruder_printable_height", two_extruders);
+    // v2.5.3 per-extruder collision volumes (Tab.cpp:6968-6970): the
+    // per-extruder page fields need a multi-extruder printer AND the
+    // Individual-per-extruder mode.
+    const bool per_extruder_exclusions =
+        config.en<BedExcludeVolumeMode>("bed_exclude_volume_mode") == BedExcludeVolumeMode::PerExtruder;
+    const bool multi_extruder = nozzles.typeId() == QMetaType::QVariantList && nozzles.toList().size() > 1;
+    t.line("extruder_bed_exclude_volumes", multi_extruder && per_extruder_exclusions);
 
     const bool use_firmware_retraction = config.b("use_firmware_retraction");
     t.field("retract_length", !use_firmware_retraction);

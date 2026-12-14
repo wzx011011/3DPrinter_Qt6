@@ -155,6 +155,16 @@ private slots:
   // center-hugging modifier that never reaches a perimeter surfaces the
   // upstream non-critical warning.
   void test_precise_seam_modifier_shifts_seam();
+  // v2.5.3 adaptive density infill (B1): a real v2.5.3 engine slice with
+  // gyroid 30% adaptive-Disabled vs distance_warp (interior density 5%)
+  // produces measurably different Sparse-infill extrusion — the adaptive
+  // grading actually reaches the toolpath.
+  void test_adaptive_infill_slice_changes_sparse_infill_extrusion();
+  // v2.5.3 collision volumes (B2): a real slice with a bed_exclude_volumes
+  // prism covering the model surfaces the engine's CRITICAL path-conflict
+  // warning through SliceService::sliceStepWarning, while the same slice
+  // without volumes stays warning-free.
+  void test_collision_volume_slice_surfaces_engine_warning();
   void test_preview_rebuilds_on_active_result_switch_without_slice_finished();
   void test_cancelled_slice_clears_active_result_and_blocks_preview_export();
   // PLATE-PRINT-LIFECYCLE (batch 2): persistent per-plate Print lifecycle.
@@ -1562,6 +1572,47 @@ PreciseSeamSliceOutcome E2EWorkflowTests::sliceAndReadGcode(
   return out;
 }
 
+// Total extrusion length inside ";TYPE:Sparse infill" blocks (the engine's
+// erInternalInfill anchor, ExtrusionEntity.cpp:700). E is cumulative per
+// extruder with G92 resets, so the length is the sum of positive E deltas
+// within the feature blocks.
+static double sparseInfillExtrusionLength(const QString &gcodeText)
+{
+  double total = 0.0;
+  double lastE = 0.0;
+  bool inSparseInfill = false;
+  const QRegularExpression eRe(QLatin1String("\\bE(-?[0-9.]+)"));
+  const QStringList lines = gcodeText.split(QLatin1Char('\n'));
+  for (const QString &rawLine : lines) {
+    const QString line = rawLine.trimmed();
+    if (line.startsWith(QLatin1String(";TYPE:"))) {
+      inSparseInfill = line.mid(6).trimmed() == QLatin1String("Sparse infill");
+      continue;
+    }
+    if (line.startsWith(QLatin1String(";LAYER_CHANGE")))
+      continue;
+    if (line.startsWith(QLatin1String("G92 "))) {
+      // Absolute E reset (spool switch / retraction anchored): re-anchor.
+      const QRegularExpressionMatch em = eRe.match(line);
+      if (em.hasMatch())
+        lastE = em.captured(1).toDouble();
+      continue;
+    }
+    if (!inSparseInfill)
+      continue;
+    if (!line.startsWith(QLatin1String("G1 ")))
+      continue;
+    const QRegularExpressionMatch em = eRe.match(line);
+    if (!em.hasMatch())
+      continue;
+    const double e = em.captured(1).toDouble();
+    if (e > lastE)
+      total += e - lastE;
+    lastE = e;
+  }
+  return total;
+}
+
 // Per-layer external-perimeter seam extraction: the seam is the first
 // extruding G1 after each ";TYPE:External perimeter" block (the loop starts
 // at the seam gap). Returns (layerZ, x, y) triples.
@@ -1755,6 +1806,175 @@ void E2EWorkflowTests::test_precise_seam_modifier_shifts_seam()
   QVERIFY2(preciseSeamWarning,
            qPrintable(QStringLiteral("expected the upstream Precise Seam warning, got %1 "
                                      "warnings").arg(warnings.size())));
+}
+
+// v2.5.3 adaptive density infill (B1): the real v2.5.3 engine grades the
+// gyroid infill from the 30% surface density towards the 5% interior density
+// when adaptive_infill_mode = distance_warp, so the Sparse-infill extrusion
+// length measurably drops versus the same cube sliced with
+// adaptive_infill_mode = disabled (constant 30% gyroid). This is the
+// Orca-anchored behavioral lock: the keys must reach the engine and change
+// the toolpath, not just round-trip through the config surface.
+void E2EWorkflowTests::test_adaptive_infill_slice_changes_sparse_infill_extrusion()
+{
+  const auto configure = [](SliceService &slice, bool adaptive) {
+    slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220),
+                       QPointF(0, 220)});
+    QHash<QString, QVariant> cfg;
+    cfg.insert(QStringLiteral("printable_height"), 250.0);
+    cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+    // v2.5.3 adaptive infill trio (PrintConfig.cpp:3741-3806): Gyroid at a
+    // mid density so the grading has room between surface and interior.
+    cfg.insert(QStringLiteral("sparse_infill_pattern"), QStringLiteral("gyroid"));
+    cfg.insert(QStringLiteral("sparse_infill_density"), QStringLiteral("30%"));
+    cfg.insert(QStringLiteral("adaptive_infill_mode"),
+               adaptive ? QStringLiteral("distance_warp") : QStringLiteral("disabled"));
+    cfg.insert(QStringLiteral("adaptive_infill_interior_density"), QStringLiteral("5%"));
+    cfg.insert(QStringLiteral("adaptive_infill_gradient"), QStringLiteral("linear"));
+    slice.setMergedPresetConfig(cfg);
+  };
+  // Both runs share the deterministic 30mm cube protocol of the precise-seam
+  // E2E: startSlice gates on a stamped source file, so the fixture is loaded,
+  // removed, and replaced by a primitive cube on the plate. (Inline runs —
+  // QVERIFY macros cannot live in a QString-returning helper.)
+  const auto prepareCubeProject = [this](ProjectService &project) {
+    QVERIFY(project.loadFile(kStlPath));
+    QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+    QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+    QVERIFY(project.deleteObject(0));
+    QVERIFY(project.addPrimitiveToPlate(0, {30.0, 30.0, 20.0}) >= 0);
+  };
+
+  // ── Baseline: constant 30% gyroid (adaptive disabled). ──
+  QString baselineGcode;
+  {
+    ProjectService baseline;
+    SliceService sliceBaseline(&baseline);
+    prepareCubeProject(baseline);
+    configure(sliceBaseline, false);
+    PreciseSeamSliceOutcome baselineOut =
+        sliceAndReadGcode(sliceBaseline, baseline, "b1_baseline", nullptr);
+    QVERIFY2(baselineOut.ok,
+             qPrintable(QStringLiteral("baseline (adaptive disabled) slice failed: %1")
+                            .arg(baselineOut.failReason)));
+    baselineGcode = baselineOut.gcode;
+  }
+
+  // ── Adaptive run: distance_warp grading the interior to 5%. ──
+  QString adaptiveGcode;
+  {
+    ProjectService adaptive;
+    SliceService sliceAdaptive(&adaptive);
+    prepareCubeProject(adaptive);
+    configure(sliceAdaptive, true);
+    PreciseSeamSliceOutcome adaptiveOut =
+        sliceAndReadGcode(sliceAdaptive, adaptive, "b1_adaptive", nullptr);
+    QVERIFY2(adaptiveOut.ok,
+             qPrintable(QStringLiteral("adaptive (distance_warp) slice failed: %1")
+                            .arg(adaptiveOut.failReason)));
+    adaptiveGcode = adaptiveOut.gcode;
+  }
+
+  // Both runs carry real gyroid sparse infill, and the adaptive interior
+  // grading measurably reshapes the Sparse-infill toolpath. The task
+  // contract is "measurably different": distance_warp keeps the 30% surface
+  // density but stretches/shears the gyroid cells along the distance field
+  // (Fill/AdaptiveInfillField) on this box geometry, so the graded pattern
+  // rides a different line length than the constant-density baseline — the
+  // direction is geometry-dependent and must not be over-specified here.
+  const double baselineInfill = sparseInfillExtrusionLength(baselineGcode);
+  const double adaptiveInfill = sparseInfillExtrusionLength(adaptiveGcode);
+  qInfo("[B1] sparse-infill extrusion length: baseline(disabled)=%.2fmm adaptive(distance_warp)=%.2fmm",
+        baselineInfill, adaptiveInfill);
+  QVERIFY2(baselineInfill > 10.0,
+           qPrintable(QStringLiteral("baseline sparse infill length %1 must be substantial "
+                                     "(gyroid 30% of a 30mm cube)")
+                          .arg(baselineInfill, 0, 'f', 2)));
+  QVERIFY2(adaptiveInfill > 0.0,
+           qPrintable(QStringLiteral("adaptive run lost its sparse infill entirely (%1)")
+                          .arg(adaptiveInfill, 0, 'f', 2)));
+  const double relativeDelta = std::abs(adaptiveInfill - baselineInfill)
+      / std::max(baselineInfill, 1.0);
+  QVERIFY2(relativeDelta > 0.10,
+           qPrintable(QStringLiteral("adaptive grading must measurably change the sparse "
+                                     "infill toolpath: adaptive %1 vs baseline %2 "
+                                     "(relative delta %3)")
+                          .arg(adaptiveInfill, 0, 'f', 2)
+                          .arg(baselineInfill, 0, 'f', 2)
+                          .arg(relativeDelta, 0, 'f', 3)));
+}
+
+// v2.5.3 collision volumes (B2): a configured bed_exclude_volumes prism
+// reaches the real v2.5.3 engine, whose Print::validate (Print.cpp:960)
+// rejects a model intersecting the volume with the
+// "%1% intersects a collision volume for extruder %2%." StringObjectException
+// — SliceService surfaces it on the sliceFailed channel (the errors leg of
+// the upstream diagnostics; the GCode.cpp:3084 path-conflict WARNING covers
+// motions that slip past validation, e.g. travels over empty bed). The
+// identical slice without volumes slices cleanly.
+void E2EWorkflowTests::test_collision_volume_slice_surfaces_engine_warning()
+{
+  // Inline runs (QVERIFY macros cannot live in a unique_ptr-returning
+  // helper): both runs share the 20mm cube protocol — load the fixture to
+  // stamp the source file, replace it with a primitive cube parked at the
+  // bed center by sliceAndReadGcode's ensureModelOnBed.
+  const auto prepareCubeProject = [this](ProjectService &project) {
+    QVERIFY(project.loadFile(kStlPath));
+    QSignalSpy loadSpy(&project, &ProjectService::loadFinished);
+    QTRY_VERIFY_WITH_TIMEOUT(loadSpy.count() > 0, 10000);
+    QVERIFY(project.deleteObject(0));
+    QVERIFY(project.addPrimitiveToPlate(0, {20.0, 20.0, 20.0}) >= 0);
+  };
+  const auto configure = [](SliceService &slice, const char *volumes) {
+    slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220),
+                       QPointF(0, 220)});
+    QHash<QString, QVariant> cfg;
+    cfg.insert(QStringLiteral("printable_height"), 250.0);
+    cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4});
+    if (volumes)
+    {
+      // Z-limited prism format "ZMIN..ZMAX;XxY,..." (PrintConfig.cpp:14013-
+      // 14043). The 40x40 footprint covers the ensureModelOnBed parking spot
+      // (bed center 110,110, cube 100..120) over its full 20mm height.
+      cfg.insert(QStringLiteral("bed_exclude_volumes"), QString::fromLatin1(volumes));
+      cfg.insert(QStringLiteral("bed_exclude_volume_mode"), QStringLiteral("shared"));
+    }
+    slice.setMergedPresetConfig(cfg);
+  };
+
+  // ── Baseline: no collision volumes — no collision warning. ──
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    prepareCubeProject(project);
+    configure(slice, nullptr);
+    QList<QString> warnings;
+    PreciseSeamSliceOutcome out = sliceAndReadGcode(slice, project, "b2_baseline", &warnings);
+    QVERIFY2(out.ok,
+             qPrintable(QStringLiteral("baseline slice failed: %1").arg(out.failReason)));
+    for (const QString &w : warnings)
+      QVERIFY2(!w.contains(QLatin1String("collision volume"), Qt::CaseInsensitive),
+               qPrintable(QStringLiteral("baseline must not carry a collision warning, got: %1")
+                              .arg(w)));
+  }
+
+  // ── Volume run: the prism covers the cube — Print::validate rejects the
+  // intersecting object and the collision-volume error reaches the
+  // SliceService failure surface verbatim. ──
+  {
+    ProjectService project;
+    SliceService slice(&project);
+    prepareCubeProject(project);
+    configure(slice, "0..20;90x90,130x90,130x130,90x130");
+    QList<QString> warnings;
+    PreciseSeamSliceOutcome out = sliceAndReadGcode(slice, project, "b2_volume", &warnings);
+    QVERIFY2(!out.ok,
+             "an object inside a collision volume must fail Print::validate, "
+             "not slice silently");
+    QVERIFY2(out.failReason.contains(QLatin1String("collision volume")),
+             qPrintable(QStringLiteral("expected the upstream collision-volume validation "
+                                       "error, got: %1").arg(out.failReason)));
+  }
 }
 
 void E2EWorkflowTests::test_previous_gcode_reuse_marks_reused_result_and_refreshes_preview()

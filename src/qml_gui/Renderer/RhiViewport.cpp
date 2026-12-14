@@ -553,6 +553,17 @@ void RhiViewport::setImexVizTheme(const QString &value)
   update();
 }
 
+// v2.5.3 collision volumes (B2): plain value + update(); the renderer
+// forwards it into PrepareSceneData::setCollisionVolumes each synchronize
+// (that setter is diff-guarded, so a no-volumes session costs nothing).
+void RhiViewport::setCollisionVolumes(const QVariantList &value)
+{
+  if (m_collisionVolumes == value)
+    return;
+  m_collisionVolumes = value;
+  update();
+}
+
 void RhiViewport::setBedTypeTexturesActive(bool value)
 {
   if (m_bedTypeTexturesActive == value)

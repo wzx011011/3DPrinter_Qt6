@@ -14,6 +14,12 @@ const QHash<QString, QString> &OptionLabelTable::rowLabels()
   static const QHash<QString, QString> labels = {
       {QStringLiteral("accel_to_decel_enable"), QStringLiteral("启用制动速度")},
       {QStringLiteral("accel_to_decel_factor"), QStringLiteral("制动速度")},
+      // v2.5.3 adaptive density infill (B1) — upstream labels through
+      // OrcaSlicer_zh_CN.po ("Adaptive density (experimental)" /
+      // "Interior density" / "Adaptive gradient").
+      {QStringLiteral("adaptive_infill_gradient"), QStringLiteral("自适应渐变")},
+      {QStringLiteral("adaptive_infill_interior_density"), QStringLiteral("内部密度")},
+      {QStringLiteral("adaptive_infill_mode"), QStringLiteral("自适应密度（实验性）")},
       {QStringLiteral("align_infill_direction_to_model"), QStringLiteral("将方向对齐到模型")},
       {QStringLiteral("alternate_extra_wall"), QStringLiteral("交替添加额外内墙")},
       {QStringLiteral("bottom_layer_direction"), QStringLiteral("底层方向")},
@@ -390,6 +396,11 @@ const QHash<QString, QString> &OptionLabelTable::rowLabels()
       // PrintConfig labels through OrcaSlicer_zh_CN.po)
       {QStringLiteral("auxiliary_fan"), QStringLiteral("辅助部件冷却风扇")},
       {QStringLiteral("bed_exclude_area"), QStringLiteral("不可打印区域")},
+      // v2.5.3 collision volumes (B2) — upstream labels through
+      // OrcaSlicer_zh_CN.po ("Toolhead collision volumes" /
+      // "Collision volume behavior").
+      {QStringLiteral("bed_exclude_volume_mode"), QStringLiteral("碰撞体积行为")},
+      {QStringLiteral("bed_exclude_volumes"), QStringLiteral("工具头碰撞体积")},
       {QStringLiteral("before_layer_change_gcode"), QStringLiteral("换层前G-code")},
       {QStringLiteral("best_object_pos"), QStringLiteral("最佳对象位置")},
       {QStringLiteral("chamber_temperature"), QStringLiteral("机箱温度")},
@@ -567,6 +578,7 @@ const QHash<QString, QString> &OptionLabelTable::rowLabels()
       {QStringLiteral("extruder_clearance_height_to_rod"), QStringLiteral("到横杆高度")},
       {QStringLiteral("extruder_clearance_radius"), QStringLiteral("半径")},
       {QStringLiteral("extruder_colour"), QStringLiteral("挤出机颜色")},
+      {QStringLiteral("extruder_bed_exclude_volumes"), QStringLiteral("挤出机碰撞体积")},
       {QStringLiteral("extruder_printable_area"), QStringLiteral("挤出机可打印区域")},
       {QStringLiteral("extruder_printable_height"), QStringLiteral("挤出机可打印高度")},
       {QStringLiteral("extruders_count"), QStringLiteral("挤出机数量")},

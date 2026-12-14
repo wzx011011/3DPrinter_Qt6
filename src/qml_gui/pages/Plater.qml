@@ -90,6 +90,7 @@ Item {
         bedExtruderHeights: root.editorVm ? root.editorVm.extruderPrintableHeights : []
         imexParallelZones: root.editorVm ? root.editorVm.imexParallelZones : []
         imexVizTheme: root.editorVm ? root.editorVm.imexVizTheme : "standard"
+        collisionVolumes: root.editorVm ? root.editorVm.collisionVolumes : []
         bedHeightToRod: root.editorVm ? root.editorVm.bedHeightToRod : 0
         bedHeightToLid: root.editorVm ? root.editorVm.bedHeightToLid : 0
         bedHeightLimitActive: root.editorVm

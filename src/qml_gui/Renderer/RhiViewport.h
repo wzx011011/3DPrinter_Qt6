@@ -96,6 +96,11 @@ class RhiViewport : public QQuickRhiItem
   // PrepareSceneData::setImexParallelZones each synchronize (guarded).
   Q_PROPERTY(QVariantList imexParallelZones READ imexParallelZones WRITE setImexParallelZones)
   Q_PROPERTY(QString imexVizTheme READ imexVizTheme WRITE setImexVizTheme)
+  // v2.5.3 collision volumes (B2): resolved prism payload from
+  // EditorViewModel::collisionVolumes — forwarded to
+  // PrepareSceneData::setCollisionVolumes each synchronize (diff-guarded);
+  // an empty list (no collision volumes configured) renders nothing.
+  Q_PROPERTY(QVariantList collisionVolumes READ collisionVolumes WRITE setCollisionVolumes)
   // v5.16 (BEDTYPE-TEX): BBL-only bed-type texture gates + assets + the
   // current plate's bed type index (Slic3r BedType).
   Q_PROPERTY(bool bedTypeTexturesActive READ bedTypeTexturesActive WRITE setBedTypeTexturesActive)
@@ -577,6 +582,10 @@ public:
   void setImexParallelZones(const QVariantList &value);
   QString imexVizTheme() const { return m_imexVizTheme; }
   void setImexVizTheme(const QString &value);
+  // v2.5.3 collision volumes (B2) — plain value holder; the renderer
+  // diff-checks it through the sync each frame.
+  QVariantList collisionVolumes() const { return m_collisionVolumes; }
+  void setCollisionVolumes(const QVariantList &value);
   bool bedTypeTexturesActive() const { return m_bedTypeTexturesActive; }
   void setBedTypeTexturesActive(bool value);
   bool bedCaliLinesActive() const { return m_bedCaliLinesActive; }
@@ -1442,6 +1451,7 @@ private:
   QVariantList m_bedExtruderHeights;
   QVariantList m_imexParallelZones;
   QString m_imexVizTheme;
+  QVariantList m_collisionVolumes;
   bool m_bedTypeTexturesActive = false;
   bool m_bedCaliLinesActive = false;
   QString m_bedTypeImagesDir;

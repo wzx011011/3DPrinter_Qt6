@@ -160,6 +160,11 @@ private slots:
   // palettes + per-plate offsets (upstream render_imex_zones), theme switch,
   // and an empty payload (primary mode) renders nothing.
   void imexZoneFillsFollowKindThemeAndPlateOffsets();
+  // v2.5.3 collision volumes (B2): translucent prism faces + wireframe
+  // edges — upstream prism grey, per-nozzle ownership palette with multiple
+  // owners, exact z_min..z_max heights, per-plate grid offsets, zero
+  // vertices for an empty payload or a degenerate (zMax <= zMin) volume.
+  void collisionVolumePrismsFollowModesHeightsAndPlateOffsets();
   void extruderAreaOutlinesAndHeightTintFollowPinGates();
   // v5.16 (HTLIMIT): upstream calc_height_limit rings + verticals.
   void heightLimitVerticesFollowUpstreamPalette();
@@ -326,6 +331,99 @@ void PrepareSceneDataTests::imexZoneFillsFollowKindThemeAndPlateOffsets()
   // Clearing the zones (plate back on primary) empties the stream again.
   scene.setImexParallelZones(QVariantList{}, QStringLiteral("standard"));
   QCOMPARE(scene.imexZoneFillVertices().size(), 0);
+}
+
+// v2.5.3 collision volumes (B2): the resolved prism payload renders as
+// translucent grey faces (upstream prism_color PartPlate.cpp:2381) plus
+// wireframe edges that switch to the upstream per-nozzle palette once the
+// payload carries more than one owning nozzle (PartPlate.cpp:2217-2224).
+// Heights ride the ModelVertex Y axis verbatim (z_min..z_max mm); every
+// plate repeats the prisms at its grid stride; an empty payload — or a
+// degenerate zMax <= zMin entry — renders nothing.
+void PrepareSceneDataTests::collisionVolumePrismsFollowModesHeightsAndPlateOffsets()
+{
+  PrepareSceneData scene;
+  scene.setBed(220.0f, 220.0f, 0.0f, 0.0f, 0, 220.0f);
+  scene.setPlateContext(0, 2, {});
+  scene.takeDirtyFlags();
+
+  // Empty payload (no collision volumes configured): zero vertices, and the
+  // setter stays a no-op on repeat calls (diff guard).
+  scene.setCollisionVolumes(QVariantList{});
+  QCOMPARE(scene.collisionVolumeFaces().size(), 0);
+  QCOMPARE(scene.collisionVolumeEdges().size(), 0);
+  scene.setCollisionVolumes(QVariantList{});
+  QCOMPARE((scene.peekDirtyFlags() & PrepareSceneData::DirtyBed), 0u);
+
+  // Shared mode (single owning extruder): one 100x100 rectangle prism,
+  // z 10..30. Faces = 4 side quads (24 verts) + top fan (6) = 30 per volume
+  // per plate; edges = 4 x (bottom+top+vertical) = 24 per volume per plate;
+  // 2 plates double both.
+  auto volume = [](QVariantList points, double zMin, double zMax, int extruder) {
+    return QVariantMap{{QStringLiteral("points"), points},
+                       {QStringLiteral("zMin"), zMin},
+                       {QStringLiteral("zMax"), zMax},
+                       {QStringLiteral("extruder"), extruder}};
+  };
+  const QVariantList sharedPayload = {volume(
+      QVariantList{100.0, 100.0, 150.0, 100.0, 150.0, 150.0, 100.0, 150.0}, 10.0, 30.0, 0)};
+  scene.setCollisionVolumes(sharedPayload);
+  QVERIFY((scene.peekDirtyFlags() & PrepareSceneData::DirtyBed) != 0);
+  QCOMPARE(scene.collisionVolumeFaces().size(), 60);
+  QCOMPARE(scene.collisionVolumeEdges().size(), 48);
+
+  const float strideX = 220.0f * 1.2f;
+  auto hasFace = [&scene](float x, float y, float z, float r, float g, float b, float a) {
+    for (const auto &v : scene.collisionVolumeFaces()) {
+      if (qFuzzyCompare(v.x, x) && qFuzzyCompare(v.y, y) && qFuzzyCompare(v.z, z)
+          && qFuzzyCompare(v.r, r) && qFuzzyCompare(v.g, g)
+          && qFuzzyCompare(v.b, b) && qFuzzyCompare(v.a, a))
+        return true;
+    }
+    return false;
+  };
+  auto hasEdge = [&scene](float x, float y, float z, float r, float g, float b) {
+    for (const auto &v : scene.collisionVolumeEdges()) {
+      if (qFuzzyCompare(v.x, x) && qFuzzyCompare(v.y, y) && qFuzzyCompare(v.z, z)
+          && qFuzzyCompare(v.r, r) && qFuzzyCompare(v.g, g) && qFuzzyCompare(v.b, b))
+        return true;
+    }
+    return false;
+  };
+  // Upstream grey prism faces at alpha 0.38; AXES-ROT: scene Z negates the
+  // payload's bed Y (100 -> -100). zMin wall vertex + top cap vertices.
+  QVERIFY(hasFace(100.0f, 10.0f, -100.0f, 0.52f, 0.52f, 0.52f, 0.38f));
+  QVERIFY(hasFace(150.0f, 30.0f, -100.0f, 0.52f, 0.52f, 0.52f, 0.38f));
+  QVERIFY(hasFace(100.0f + strideX, 30.0f, -150.0f, 0.52f, 0.52f, 0.52f, 0.38f));
+  // Edges: grey in the single-owner case, at both heights and both plates.
+  QVERIFY(hasEdge(100.0f, 10.0f, -100.0f, 0.52f, 0.52f, 0.52f));
+  QVERIFY(hasEdge(100.0f, 30.0f, -100.0f, 0.52f, 0.52f, 0.52f));
+  QVERIFY(hasEdge(150.0f + strideX, 10.0f, -150.0f, 0.52f, 0.52f, 0.52f));
+
+  // Per-extruder mode with two owners: edges switch to the upstream nozzle
+  // palette (E0 blue 0.18/0.52/0.95, E1 red 0.95/0.35/0.22) while the faces
+  // stay grey; the second volume's own z span carries through verbatim.
+  const QVariantList perExtruderPayload = {
+      volume(QVariantList{100.0, 100.0, 150.0, 100.0, 150.0, 150.0, 100.0, 150.0}, 10.0, 30.0, 0),
+      volume(QVariantList{160.0, 100.0, 190.0, 100.0, 190.0, 140.0, 160.0, 140.0}, 40.0, 80.0, 1)};
+  scene.setCollisionVolumes(perExtruderPayload);
+  QCOMPARE(scene.collisionVolumeFaces().size(), 120);
+  QCOMPARE(scene.collisionVolumeEdges().size(), 96);
+  QVERIFY(hasEdge(100.0f, 10.0f, -100.0f, 0.18f, 0.52f, 0.95f));
+  QVERIFY(hasEdge(160.0f, 40.0f, -100.0f, 0.95f, 0.35f, 0.22f));
+  QVERIFY(hasEdge(190.0f + strideX, 80.0f, -140.0f, 0.95f, 0.35f, 0.22f));
+  QVERIFY(hasFace(160.0f, 80.0f, -140.0f, 0.52f, 0.52f, 0.52f, 0.38f));
+
+  // Degenerate entries (fewer than 3 points / zMax <= zMin) render nothing.
+  scene.setCollisionVolumes(QVariantList{
+      volume(QVariantList{100.0, 100.0, 150.0, 100.0}, 10.0, 30.0, 0),
+      volume(QVariantList{100.0, 100.0, 150.0, 100.0, 150.0, 150.0, 100.0, 150.0}, 30.0, 30.0, 0)});
+  QCOMPARE(scene.collisionVolumeFaces().size(), 0);
+  QCOMPARE(scene.collisionVolumeEdges().size(), 0);
+  // Clearing empties the streams again.
+  scene.setCollisionVolumes(QVariantList{});
+  QCOMPARE(scene.collisionVolumeFaces().size(), 0);
+  QCOMPARE(scene.collisionVolumeEdges().size(), 0);
 }
 
 // Per-extruder printable areas/heights (pin PartPlate extruder-only areas +

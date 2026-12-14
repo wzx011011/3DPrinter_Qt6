@@ -1585,6 +1585,48 @@ bool RhiViewportRenderer::uploadImexZoneFillBuffer(QRhiResourceUpdateBatch *upda
   m_imexZoneFillVertexCount = quint32(zoneVertices.size());
   if (m_imexZoneFillBuffer && zoneBytes > 0)
     updates->uploadStaticBuffer(m_imexZoneFillBuffer.get(), 0, zoneBytes, zoneVertices.constData());
+  return uploadCollisionVolumeBuffers(updates);
+}
+
+// v2.5.3 collision volumes (B2): prism faces ride the translucent fill
+// pipeline, the wireframe edges the translucent line pipeline — same Vertex
+// transport as the exclude/IMEX fills, but the ModelVertex heights (real
+// z_min..z_max mm) are carried verbatim: NO bed lift, the prisms stand on
+// the plate like the upstream GLModel (PartPlate.cpp:2396 renders with the
+// scene camera transform).
+bool RhiViewportRenderer::uploadCollisionVolumeBuffers(QRhiResourceUpdateBatch *updates)
+{
+  if (updates == nullptr || rhi() == nullptr)
+    return false;
+  const auto toScene = [](const PrepareSceneData::ModelVertex &v) {
+    return Vertex{v.x, v.y, v.z, v.r, v.g, v.b, v.a};
+  };
+  const QList<PrepareSceneData::ModelVertex> &faceSource =
+      m_prepareScene.collisionVolumeFaces();
+  QVector<Vertex> faceVertices;
+  faceVertices.reserve(faceSource.size());
+  for (const PrepareSceneData::ModelVertex &v : faceSource)
+    faceVertices.append(toScene(v));
+  const QList<PrepareSceneData::ModelVertex> &edgeSource =
+      m_prepareScene.collisionVolumeEdges();
+  QVector<Vertex> edgeVertices;
+  edgeVertices.reserve(edgeSource.size());
+  for (const PrepareSceneData::ModelVertex &v : edgeSource)
+    edgeVertices.append(toScene(v));
+
+  const quint32 faceBytes = quint32(faceVertices.size() * int(sizeof(Vertex)));
+  const quint32 edgeBytes = quint32(edgeVertices.size() * int(sizeof(Vertex)));
+  if (!ensureBuffer(m_collisionVolumeFaceBuffer, faceBytes, m_collisionVolumeFaceBufferBytes,
+                    QRhiBuffer::VertexBuffer)
+      || !ensureBuffer(m_collisionVolumeEdgeBuffer, edgeBytes, m_collisionVolumeEdgeBufferBytes,
+                       QRhiBuffer::VertexBuffer))
+    return false;
+  m_collisionVolumeFaceVertexCount = quint32(faceVertices.size());
+  m_collisionVolumeEdgeVertexCount = quint32(edgeVertices.size());
+  if (m_collisionVolumeFaceBuffer && faceBytes > 0)
+    updates->uploadStaticBuffer(m_collisionVolumeFaceBuffer.get(), 0, faceBytes, faceVertices.constData());
+  if (m_collisionVolumeEdgeBuffer && edgeBytes > 0)
+    updates->uploadStaticBuffer(m_collisionVolumeEdgeBuffer.get(), 0, edgeBytes, edgeVertices.constData());
   return true;
 }
 
@@ -1733,6 +1775,27 @@ public:
       const QRhiCommandBuffer::VertexInput zoneBinding(m_renderer.m_imexZoneFillBuffer.get(), 0);
       cb->setVertexInput(0, 1, &zoneBinding);
       cb->draw(m_renderer.m_imexZoneFillVertexCount);
+    }
+    // v2.5.3 collision volumes (B2): translucent prism faces, then the
+    // wireframe edges on the translucent line pipeline. Drawn for both
+    // camera postures (the prisms are real-height geometry — hiding them in
+    // bottom views would hide exactly the toolhead hazards they mark;
+    // upstream renders the preview with the scene camera, PartPlate.cpp:2396).
+    if (m_renderer.m_prepareScene.showBed() && !hidePlate
+        && m_renderer.m_collisionVolumeFaceBuffer && m_renderer.m_collisionVolumeFaceVertexCount > 0
+        && m_renderer.m_translucentFillPipeline) {
+      m_renderer.setPipeline(cb, m_renderer.m_translucentFillPipeline.get());
+      const QRhiCommandBuffer::VertexInput collisionFaceBinding(m_renderer.m_collisionVolumeFaceBuffer.get(), 0);
+      cb->setVertexInput(0, 1, &collisionFaceBinding);
+      cb->draw(m_renderer.m_collisionVolumeFaceVertexCount);
+    }
+    if (m_renderer.m_prepareScene.showBed() && !hidePlate
+        && m_renderer.m_collisionVolumeEdgeBuffer && m_renderer.m_collisionVolumeEdgeVertexCount > 0
+        && m_renderer.m_translucentLinePipeline) {
+      m_renderer.setPipeline(cb, m_renderer.m_translucentLinePipeline.get());
+      const QRhiCommandBuffer::VertexInput collisionEdgeBinding(m_renderer.m_collisionVolumeEdgeBuffer.get(), 0);
+      cb->setVertexInput(0, 1, &collisionEdgeBinding);
+      cb->draw(m_renderer.m_collisionVolumeEdgeVertexCount);
     }
     if (!isPreview && !hidePlate && lookingDown && m_renderer.m_groundShadowValid)
       m_renderer.renderGroundShadow(cb);

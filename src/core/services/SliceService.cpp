@@ -230,8 +230,14 @@ SlicePlateJobOutput executePlateSliceJob(
         if (st.text.empty())
           return;
         const QString message = QString::fromStdString(st.text);
+        // v2.5.3 collision volumes (B2): the engine's CRITICAL step warnings
+        // (e.g. GCode.cpp:3084 "A G-code move intersects a collision
+        // volume...") are serious by definition — the upstream UI shows them
+        // as errors, not advisory text. The two legacy notification types
+        // keep their historical serious mapping.
         const bool serious =
-            st.message_type == Slic3r::PrintStateBase::SlicingNotificationType::SlicingReplaceInitEmptyLayers
+            st.warning_level == Slic3r::PrintStateBase::WarningLevel::CRITICAL
+            || st.message_type == Slic3r::PrintStateBase::SlicingNotificationType::SlicingReplaceInitEmptyLayers
             || st.message_type == Slic3r::PrintStateBase::SlicingNotificationType::SlicingEmptyGcodeLayers;
         if (stepWarningCb)
           stepWarningCb(message, serious);

@@ -2096,6 +2096,19 @@ public:
   /// refreshed with the multi-nozzle surface. Empty strings = no badge
   /// (single-nozzle printers / unknown capabilities).
   Q_PROPERTY(QVariantList filamentNozzleBadges READ filamentNozzleBadges NOTIFY imexZonesChanged)
+  /// v2.5.3 collision volumes (B2): resolved bed_exclude_volumes /
+  /// extruder_bed_exclude_volumes prisms for the current plate, one entry per
+  /// collision volume in the Slic3r::get_bed_excluded_regions_by_extruder
+  /// (PrintConfig.cpp:14207) upstream shape:
+  ///   { points: [x1,y1,...] mm bed-local polygon (CCW),
+  ///     zMin / zMax: mm heights (full height when the spec has no Z range),
+  ///     extruder: 0-based owning physical nozzle }
+  /// Shared mode resolves one group (every entry extruder 0);
+  /// toolhead_offset / per_extruder resolve one group per nozzle with the
+  /// upstream per-nozzle ownership (renderer picks the fallback nozzle
+  /// palette when more than one extruder appears). Empty list = no collision
+  /// volumes configured — zero rendering impact.
+  Q_PROPERTY(QVariantList collisionVolumes READ collisionVolumes NOTIFY collisionVolumesChanged)
   Q_INVOKABLE bool setPlateImexMode(int plateIndex, const QString &mode);
   Q_INVOKABLE QString plateImexMode(int plateIndex) const;
   Q_INVOKABLE QString plateImexHeadFilamentMap(int plateIndex) const;
@@ -2374,6 +2387,15 @@ public:
   /// syncBedFromPrinterPreset (preset/plate-config drives the layout) and the
   /// plate-mode write path.
   void refreshImexParallelZones();
+  /// v2.5.3 collision volumes (B2): re-resolves bed_exclude_volumes /
+  /// bed_exclude_volume_mode / extruder_bed_exclude_volumes / extruder_offset
+  /// through the real Slic3r::get_bed_excluded_regions_by_extruder resolver
+  /// and, on any change, refreshes m_collisionVolumes + emits
+  /// collisionVolumesChanged. Called from syncBedFromPrinterPreset next to
+  /// refreshImexParallelZones so the prism overlay follows every preset /
+  /// same-preset value edit live.
+  void refreshCollisionVolumes();
+  QVariantList collisionVolumes() const { return m_collisionVolumes; }
   float bedHeightToRod() const { return m_bedHeightToRod; }
   float bedHeightToLid() const { return m_bedHeightToLid; }
   /// v5.16: current plate's bed type (Slic3r BedType index).
@@ -2860,6 +2882,9 @@ signals:
   // Q_PROPERTYs would otherwise need (they all recompute from the same
   // resolved-config snapshot).
   void imexZonesChanged();
+  // v2.5.3 collision volumes (B2): the resolved prism list changed (see the
+  // collisionVolumes Q_PROPERTY contract).
+  void collisionVolumesChanged();
   /// Phase 236 (DLG-03): an .obj with a multi-color .mtl finished loading —
   /// pendingObjColors holds the colors, the ObjColorDialog should open.
   void objColorMappingRequested(const QString &objectName);
@@ -3486,6 +3511,9 @@ private:
   // (refreshImexParallelZones output; see the Q_PROPERTY contract) plus the
   // resolved parallel surface the same refresh publishes.
   QVariantList m_imexParallelZones;
+  // v2.5.3 collision volumes (B2): the active plate's resolved prism list
+  // (refreshCollisionVolumes output; see the Q_PROPERTY contract).
+  QVariantList m_collisionVolumes;
   bool m_imexParallelAvailable = false;
   QStringList m_imexParallelModes;
   QString m_imexParallelMode = QStringLiteral("primary");

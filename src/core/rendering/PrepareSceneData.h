@@ -575,6 +575,19 @@ public:
   // printers) renders nothing.
   void setImexParallelZones(const QVariantList &zones, const QString &vizTheme);
   const QVariantList &imexParallelZones() const { return m_imexParallelZones; }
+  // v2.5.3 collision volumes (B2): resolved bed_exclude_volumes prisms from
+  // EditorViewModel::refreshCollisionVolumes (the real upstream resolver
+  // Slic3r::get_bed_excluded_regions_by_extruder). Each entry:
+  // {points: [x1,y1,...] bed-local mm CCW polygon, zMin/zMax: mm heights,
+  // extruder: 0-based owning nozzle}. Drawn as translucent grey prisms
+  // (side walls + top cap, upstream PartPlate.cpp:2381 prism_color
+  // .52/.52/.52/.38) with per-nozzle palette wireframe edges when the
+  // payload carries more than one owning nozzle (upstream ownership colors,
+  // PartPlate.cpp:2217-2224); collision volumes only — the legacy flat
+  // bed_exclude_area keep-out keeps its EXCLAREA overlay. Empty list renders
+  // nothing.
+  void setCollisionVolumes(const QVariantList &volumes);
+  const QVariantList &collisionVolumes() const { return m_collisionVolumes; }
   // Per-extruder printable heights (pin extruder_printable_height),
   // sanitized like PartPlateList (missing/NaN/<=0 -> shared height): the
   // caller passes already-sanitized values; non-positive entries disable
@@ -618,6 +631,19 @@ public:
 
   const QList<Vertex> &bedFillVertices() const;
   const QList<Vertex> &bedExcludeFillVertices() const;
+  // v2.5.3 collision volumes (B2): translucent prism triangle faces
+  // (side walls + top cap, upstream init_exclusion_volume_prism_model
+  // PartPlate.cpp:1559-1613) and the wireframe edge line list (bottom loop +
+  // top loop + verticals). Both empty when no collision volumes are
+  // configured.
+  const QList<ModelVertex> &collisionVolumeFaces() const
+  {
+    return m_collisionVolumeFaces;
+  }
+  const QList<ModelVertex> &collisionVolumeEdges() const
+  {
+    return m_collisionVolumeEdges;
+  }
   // IDEX/IQEX parallel zone fill triangles (copy/mirror/collision/margin
   // rects; empty unless a parallel mode is active). Own translucent-fill
   // buffer, drawn after the exclude fills in BedGridPass.
@@ -769,6 +795,9 @@ private:
   void appendExcludeFills(float plateLeft, float plateTop, bool selected);
   void appendImexZoneFills(float plateLeft, float plateTop);
   void appendExtruderAreaOutlines(float plateLeft, float plateTop);
+  // v2.5.3 collision volumes (B2): translucent prism faces + wireframe edges
+  // for the resolved payload, per plate grid slot.
+  void appendCollisionVolumePrisms(float plateLeft, float plateTop);
   void rebuildHeightLimitGeometry();
   // P15.3 (OUTOFBED): print volume + per-instance outside state refresh
   // (bed shape and/or model batches changed).
@@ -880,6 +909,11 @@ private:
   QVariantList m_imexParallelZones;
   QString m_imexVizTheme;
   QList<Vertex> m_imexZoneFillVertices;
+  // v2.5.3 collision volumes (B2): resolved prism payload + the derived
+  // translucent faces / wireframe edges (rebuilt with the bed geometry).
+  QVariantList m_collisionVolumes;
+  QList<ModelVertex> m_collisionVolumeFaces;
+  QList<ModelVertex> m_collisionVolumeEdges;
   // PICK-BVH: lazily built ray over the model batches; dropped whenever the
   // mesh geometry is rebuilt (clearModelGeometry). shared_ptr (not
   // unique_ptr) so the implicitly-defined, inline destructor works in every

@@ -744,9 +744,10 @@ void EditorViewModel::syncBedFromPrinterPreset()
       emit bedShapeChanged();
       emit stateChanged();
     }
-    // Multi-nozzle batch B: preset edits (is_imex, imex_mode_names,
-    // imex_parallel_mode, clearances) reshape the parallel zone layout.
+    // Multi-nozzle batch B: preset edits reshape the parallel zone layout;
+    // B2 (v2.5.3): the collision-volume prism overlay follows too.
     refreshImexParallelZones();
+    refreshCollisionVolumes();
     return;
   }
   m_bedSyncedPreset = preset;
@@ -837,8 +838,10 @@ void EditorViewModel::syncBedFromPrinterPreset()
 
   syncExtruderPrintSnapshot();
   // Multi-nozzle batch B: a preset switch re-derives the parallel surface
-  // (roster, effective mode, zone layout) for the new printer.
+  // (roster, effective mode, zone layout); B2 (v2.5.3): the collision-volume
+  // prism overlay re-resolves for the new printer profile.
   refreshImexParallelZones();
+  refreshCollisionVolumes();
   emit bedShapeChanged();
   emit stateChanged();
 }
@@ -1386,8 +1389,10 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
         // with the plate cluster so the QML per-switch hooks fire.
         emit currentPlateIndexChanged();
         // Multi-nozzle batch B: the parallel surface (effective mode + zone
-        // layout) is per-plate; a switch re-derives it for the new plate.
+        // layout) is per-plate; a switch re-derives it. B2 (v2.5.3): the
+        // collision-volume prism overlay is per-plate too.
         refreshImexParallelZones();
+        refreshCollisionVolumes();
         emitSelectionClusterChanged(); });
 
   connect(sliceService_, &SliceService::slicingChanged, this, [this]()
@@ -1983,9 +1988,9 @@ QVariantList EditorViewModel::plateRailModel() const
 // setPlate*ThumbnailFromBase64 write paths), as does a plate switch.
 QString EditorViewModel::currentPlateThumbnailBase64() const
 {
-  if (!projectService_)
-    return QString();
-  return projectService_->plateThumbnailBase64(projectService_->currentPlateIndex());
+  return projectService_
+      ? projectService_->plateThumbnailBase64(projectService_->currentPlateIndex())
+      : QString();
 }
 
 QObject *EditorViewModel::sceneSelectionViewModel() const { return m_sceneSelectionVm; }
