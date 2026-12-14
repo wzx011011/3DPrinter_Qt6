@@ -134,13 +134,9 @@ add_library(clipper2_from_source STATIC ${CLIPPER2_SOURCES})
 target_include_directories(clipper2_from_source SYSTEM
     PUBLIC "${UPSTREAM_DEPS}/clipper2/Clipper2Lib/include"
 )
-# OWzx (Orca 2.5): the vendored Clipper2 grew oneAPI scalable_allocator
-# usage (#include <oneapi/tbb/scalable_allocator.h>) — pull the TBB
-# include dirs + tbbmalloc so the vendored build sees them on Homebrew
-# layouts where the deps roots don't carry TBB.
-if(NOT WIN32)
-    target_link_libraries(clipper2_from_source PRIVATE tbb_libs)
-endif()
+# The pinned Clipper2 engine uses oneAPI scalable_allocator on every platform.
+# Match deps_src/clipper2/CMakeLists.txt so this target gets the allocator headers.
+target_link_libraries(clipper2_from_source PRIVATE TBB::tbbmalloc)
 target_compile_definitions(clipper2_from_source PRIVATE CLIPPER2UtilsNamespace=clipper2utils)
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -166,19 +162,14 @@ target_include_directories(admesh_from_source SYSTEM
 )
 target_link_libraries(admesh_from_source
     PUBLIC Eigen3::Eigen
-    PRIVATE Boost::locale
-)
-# Boost.Log's ABI namespace differs between its static (v2s_mt_posix) and
-# shared (v2_mt_posix) builds; without this the archive objects reference
-# the static ABI while consumers link the Homebrew shared lib.
-target_compile_definitions(admesh_from_source PRIVATE
-    BOOST_LOG_DYN_LINK
-    BOOST_LOG_SETUP_DYN_LINK
+    PRIVATE Boost::locale Boost::log
 )
 if(MSVC)
     target_compile_definitions(admesh_from_source PRIVATE
         _CRT_SECURE_NO_WARNINGS
         BOOST_ALL_NO_LIB
+        BOOST_USE_WINAPI_VERSION=0x602
+        BOOST_SYSTEM_USE_UTF8
         _USE_MATH_DEFINES
     )
 endif()

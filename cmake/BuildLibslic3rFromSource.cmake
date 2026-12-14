@@ -403,6 +403,11 @@ elseif(NOT WIN32)
 endif()
 
 # ─── 3. Find external packages (from pre-built deps) ─────────────────────────
+if(WIN32)
+    # OrcaSlicer's Windows dependency build uses static Boost with the shared CRT.
+    set(Boost_USE_STATIC_LIBS ON)
+    set(Boost_USE_STATIC_RUNTIME OFF)
+endif()
 find_package(Boost 1.84 REQUIRED COMPONENTS
     system filesystem thread log log_setup locale regex
     chrono atomic date_time iostreams program_options)
@@ -665,14 +670,6 @@ list(APPEND LIBSLIC3R_CGAL_SOURCES
 
 add_library(libslic3r_cgal_from_source STATIC ${LIBSLIC3R_CGAL_SOURCES})
 
-# Boost.Log's ABI namespace differs between its static (v2s_mt_posix) and
-# shared (v2_mt_posix) builds; without this the archive objects reference
-# the static ABI while consumers link the Homebrew shared lib.
-target_compile_definitions(libslic3r_cgal_from_source PRIVATE
-    BOOST_LOG_DYN_LINK
-    BOOST_LOG_SETUP_DYN_LINK
-)
-
 # Debug info for crash address resolution
 if(MSVC)
     target_compile_options(libslic3r_cgal_from_source PRIVATE /Zi)
@@ -682,6 +679,7 @@ endif()
 
 # Compile definitions needed by CGAL-dependent sources
 target_compile_definitions(libslic3r_cgal_from_source PRIVATE
+    CGAL_LINKED_WITH_TBB
     _USE_MATH_DEFINES
     NOMINMAX
     BOOST_ALL_NO_LIB
@@ -719,13 +717,14 @@ if(_cgal_opts)
     target_compile_options(libslic3r_cgal_from_source PRIVATE "${_cgal_opts_bad}")
 endif()
 
-# Remove CGAL's BOOST_ALL_DYN_LINK definition — our Boost is static, not dynamic.
-# CGALConfig.cmake from the pre-built deps adds this, but it conflicts with the
-# static Boost linking used by the rest of the project.
-get_target_property(_cgal_defs ${_cgal_tgt} INTERFACE_COMPILE_DEFINITIONS)
-if(_cgal_defs)
-    list(FILTER _cgal_defs_good EXCLUDE REGEX "BOOST_ALL_DYN_LINK")
-    set_target_properties(${_cgal_tgt} PROPERTIES INTERFACE_COMPILE_DEFINITIONS "${_cgal_defs_good}")
+# Let Boost's imported targets select their ABI. The Windows deps contain
+# static Boost, while the macOS kit supplies shared libraries.
+if(WIN32)
+    get_target_property(_cgal_defs ${_cgal_tgt} INTERFACE_COMPILE_DEFINITIONS)
+    if(_cgal_defs)
+        list(FILTER _cgal_defs EXCLUDE REGEX "BOOST_ALL_DYN_LINK")
+        set_target_properties(${_cgal_tgt} PROPERTIES INTERFACE_COMPILE_DEFINITIONS "${_cgal_defs}")
+    endif()
 endif()
 
 # Get CGAL include directories for later use
@@ -747,6 +746,7 @@ if(OpenCV_FOUND)
 endif()
 
 target_link_libraries(libslic3r_cgal_from_source PRIVATE
+    Boost::log
     ${_cgal_tgt}
     Eigen3::Eigen
     admesh_imported          # Provides ${UPSTREAM_DEPS} include (admesh/stl.h, semver/semver.h, etc.)
@@ -774,7 +774,9 @@ if(MINGW)
 endif()
 
 # Compile definitions
+# CGAL's Kd_tree layout must match the CGAL object library in every consumer.
 target_compile_definitions(libslic3r_from_source PUBLIC
+    CGAL_LINKED_WITH_TBB
     USE_TBB
     TBB_USE_CAPTURED_EXCEPTION=0
     _USE_MATH_DEFINES
@@ -782,6 +784,10 @@ target_compile_definitions(libslic3r_from_source PUBLIC
     BOOST_SYSTEM_USE_UTF8
     NOMINMAX
 )
+# The pinned Windows deps install static Expat. Its headers otherwise use dllimport.
+if(WIN32)
+    target_compile_definitions(libslic3r_from_source PUBLIC XML_STATIC)
+endif()
 # Windows-only definitions. _WIN32 on g++/oneTBB pulls intrin.h/ntverp.h
 # (MSVC-only headers) and breaks the build; UNICODE/_CRT_* are MSVC CRT
 # silencers with no meaning on gcc.
@@ -886,18 +892,6 @@ set(_delayload_libs "")
 # Only delay-load cr_tpms_library (closed-source TPMS infill DLL)
 if(TARGET cr_tpms_imported)
     list(APPEND _delayload_libs "/DELAYLOAD:cr_tpms_library.dll")
-endif()
-
-# The pre-built deps package ships only the assimp import lib (no DLL);
-# AssimpImport.cpp (upstream 0a3724ed2f) references assimp symbols for
-# .glb/.gltf/.fbx import, so delay-load keeps startup safe; those formats
-# stay unavailable until the DLL is provisioned (cr_tpms pattern). The DLL
-# name derives from whichever import lib BuildDepsFromSource found
-# (vc142 pre-built vs vc143 fresh superbuild).
-if(TARGET assimp_imported)
-    get_target_property(_owzx_assimp_lib assimp_imported IMPORTED_LOCATION)
-    get_filename_component(_owzx_assimp_dll "${_owzx_assimp_lib}" NAME_WE)
-    list(APPEND _delayload_libs "/DELAYLOAD:${_owzx_assimp_dll}.dll")
 endif()
 
 # ─── 8. Link all dependencies to libslic3r_from_source ───────────────────────
