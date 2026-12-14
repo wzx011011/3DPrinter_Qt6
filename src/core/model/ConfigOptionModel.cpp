@@ -2031,7 +2031,11 @@ namespace
         }},
         {QStringLiteral("Multimaterial"), {
             {QStringLiteral("Single extruder multi-material setup"), processKeys({"single_extruder_multi_material", "manual_filament_change", "bed_temperature_formula"})},
-            {QStringLiteral("Wipe tower"), processKeys({"wipe_tower_type", "purge_in_prime_tower", "enable_filament_ramming", "tool_change_on_wipe_tower", "wait_for_temp_on_wipe_tower"})},
+            // v2.5.3 B4 (混色): allow_mix_temp (PrintConfig.cpp:13279, machine
+            // envelope coBool) gates high/low-temperature filament mixing;
+            // upstream leaves it off the Tab pages ("internal use only") and
+            // the engine/GUI read it straight from the merged config.
+            {QStringLiteral("Wipe tower"), processKeys({"wipe_tower_type", "purge_in_prime_tower", "enable_filament_ramming", "tool_change_on_wipe_tower", "wait_for_temp_on_wipe_tower", "allow_mix_temp"})},
             {QStringLiteral("Single extruder multi-material parameters"), processKeys({"cooling_tube_retraction", "cooling_tube_length", "parking_pos_retraction", "extra_loading_move", "high_current_on_filament_swap"})},
             {QStringLiteral("Advanced"), processKeys({"machine_load_filament_time", "machine_unload_filament_time", "machine_tool_change_time"})},
             // IDEX/IQEX (IMEX) parallel printing configuration — upstream

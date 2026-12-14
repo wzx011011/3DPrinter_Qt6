@@ -267,6 +267,11 @@ private slots:
   // SEMM gate opens Edit / Merge with / Delete, non-SEMM goes straight to
   // settings, merges remap slot data through the undoable path.
   void filamentSlotRowMenuGateAndUnifiedDelete();
+  // v2.5.3 B4 (混色): MixedFilamentDialog interactive flow -- opens from the
+  // sidebar entry point, component selection + ratio edit + gradient toggle
+  // drive the engine-backed preview, and OK commits a real mixed slot
+  // (commitMixedFilamentSlot) whose metadata lands on the ConfigViewModel.
+  void mixedFilamentDialogInteractiveFlow();
   // Multi-nozzle batch B: the Plate Settings dialog exposes the multi-nozzle
   // mapping section on a 0.4+0.6mm printer, Auto Assign fills the plate maps,
   // a Manual-mode slot edit persists to PartPlate and is undoable, the
@@ -2163,6 +2168,181 @@ void pumpWindow(QQuickWindow *win)
 }
 } // namespace
 
+
+// v2.5.3 B4 (混色): the MixedFilamentDialog interactive flow. Opens for a
+// fresh slot over a real ConfigViewModel (two same-type PLA slots), drives
+// the ratio spinbox and the gradient toggle with real clicks, and commits
+// through the OK button -- the mixed metadata lands on the ConfigViewModel
+// with engine-serialized texts and the blended colour from FilamentMixer.
+void QmlInteractiveUiTests::mixedFilamentDialogInteractiveFlow()
+{
+  // Same isolation the filament menu test uses: scratch org/app identity,
+  // wiped preset tree, local service stack injected into the harness.
+  const QString prevOrg = QCoreApplication::organizationName();
+  const QString prevApp = QCoreApplication::applicationName();
+  QCoreApplication::setOrganizationName(QStringLiteral("OWzxTests"));
+  QCoreApplication::setApplicationName(QStringLiteral("B4MixedDialog"));
+  QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+      .removeRecursively();
+  QSettings settingsIsolation;
+  settingsIsolation.remove(QStringLiteral("presets/selectedPrinter"));
+  settingsIsolation.sync();
+
+  PresetService presets;
+  ProjectService project;
+  SliceService slice(&project);
+  EditorViewModel editor(&project, &slice);
+  ConfigViewModel config(&presets, &project);
+  editor.setConfigViewModel(&config);
+  UndoRedoManager undo;
+  editor.setUndoRedoManager(&undo);
+
+  QVERIFY(project.addPrimitiveToPlate(0) >= 0);
+  editor.rebuildAndNotify();
+
+  // Two same-type (PLA) physical slots -- a PLA+PETG mix is upstream-broken
+  // (check_mixed_filament_type_consistency).
+  QHash<QString, QVariant> plaA;
+  plaA.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")});
+  plaA.insert(QStringLiteral("default_filament_colour"), QStringLiteral("#FF4000"));
+  QVERIFY(presets.createCustomPreset(PresetService::FilamentCat,
+                                     QStringLiteral("B4 PLA A"), plaA));
+  QHash<QString, QVariant> plaB;
+  plaB.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")});
+  plaB.insert(QStringLiteral("default_filament_colour"), QStringLiteral("#40FF40"));
+  QVERIFY(presets.createCustomPreset(PresetService::FilamentCat,
+                                     QStringLiteral("B4 PLA B"), plaB));
+  QVERIFY(config.requestCurrentFilamentPreset(QStringLiteral("B4 PLA A")));
+  config.setExtruderCount(2);
+  QVERIFY(config.requestFilamentPresetForSlot(1, QStringLiteral("B4 PLA B")));
+  QCOMPARE(config.physicalFilamentSlotCount(), 2);
+
+  QQuickWindow *win = new QQuickWindow;
+  win->resize(620, 700);
+  QQmlComponent comp(engine_,
+                     QUrl(QStringLiteral("qrc:/qml/OWzx/dialogs/MixedFilamentDialog.qml")));
+  QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+  std::unique_ptr<QObject> obj(comp.createWithInitialProperties(
+      QVariantMap{{"parent", QVariant::fromValue(win->contentItem())},
+                  {"configVm", QVariant::fromValue<QObject *>(&config)},
+                  {"editorVm", QVariant::fromValue<QObject *>(&editor)}}));
+  QVERIFY2(obj, qPrintable(comp.errorString()));
+  QObject *dlg = obj.release();
+  dlg->setParent(win);
+  win->show();
+  QCoreApplication::processEvents();
+
+  {
+    QmlScriptErrorCapture capture;
+    QVERIFY(QMetaObject::invokeMethod(dlg, "openFor", Q_ARG(QVariant, -1)));
+    QCoreApplication::processEvents();
+    QTRY_VERIFY_WITH_TIMEOUT(dlg->property("opened").toBool(), 4000);
+    QCoreApplication::processEvents();
+    for (const QString &m : capture.messages())
+      qWarning("[B4 capture] %s", m.toUtf8().constData());
+  }
+  const QImage img = grabRenderedFrame(win, QStringLiteral("b4_mixed_dialog.png"));
+  QVERIFY2(imageHasMultipleColors(img), "MixedFilamentDialog rendered blank");
+  verifyDialogHeaderClearance(dlg, QStringLiteral("MixedFilamentDialog"));
+
+  // Popup content is NOT reachable through win->findChildren (the opened
+  // dialog reparents its item into the overlay with its own QObject chain),
+  // so search from the dialog object itself -- the same scope every other
+  // dialog test in this suite uses.
+  const auto namedItem = [&](const char *name) -> QQuickItem * {
+    QQuickItem *hit = dlg->findChild<QQuickItem *>(QString::fromLatin1(name));
+    if (!hit) {
+      // Popup visual children can sit outside the QObject tree too; walk
+      // the scene graph from the dialog's content item.
+      std::function<QQuickItem *(QQuickItem *)> walk =
+          [&](QQuickItem *node) -> QQuickItem * {
+        if (!node)
+          return nullptr;
+        for (QQuickItem *child : node->childItems()) {
+          if (child->objectName() == QLatin1String(name))
+            return child;
+          if (QQuickItem *deep = walk(child))
+            return deep;
+        }
+        return nullptr;
+      };
+      auto *contentItem = qobject_cast<QQuickItem *>(
+          dlg->property("contentItem").value<QObject *>());
+      hit = walk(contentItem);
+    }
+    return hit;
+  };
+
+  // Default draft: the first two physical slots at 50/50 (upstream dialog
+  // defaults), with the engine-backed blended preview.
+  QQuickItem *ratioSpin0 = namedItem("mixedFilamentRatioSpin0");
+  QVERIFY2(ratioSpin0, "ratio spinbox row 0 must exist");
+  QQuickItem *ratioSpin1 = namedItem("mixedFilamentRatioSpin1");
+  QVERIFY2(!ratioSpin1 || !ratioSpin1->isVisible(),
+           "the last row shows the remainder, not an editable spin");
+  QQuickItem *preview = namedItem("mixedFilamentPreviewSwatch");
+  QVERIFY2(preview, "preview swatch must exist");
+  const QColor blended(preview->property("color").toString());
+  QVERIFY2(blended.isValid(), "preview swatch must carry the blended colour");
+
+  // Interactive ratio edit: 30% -> the remainder row shows 70% and the
+  // preview re-blends (engine blend, not hand math). The value write rides
+  // the SpinBox user path: set the value, then emit valueModified the way a
+  // real step-button press does, so the dialog's onValueModified handler
+  // writes the draft.
+  ratioSpin0->setProperty("value", 30);
+  QVERIFY(QMetaObject::invokeMethod(ratioSpin0, "valueModified"));
+  QCoreApplication::processEvents();
+  const QVariantList ratiosBefore =
+      dlg->property("draftRatios").value<QVariantList>();
+  QCOMPARE(ratiosBefore.size(), 2);
+  QCOMPARE(ratiosBefore.at(0).toInt(), 30);
+  QCOMPARE(ratiosBefore.at(1).toInt(), 70);
+
+  // Gradient toggle: the curve editor appears with the linear default curve.
+  QQuickItem *gradientToggle = namedItem("mixedFilamentGradientToggle");
+  QVERIFY2(gradientToggle, "gradient toggle must exist");
+  QVERIFY(clickItemCenter(win, gradientToggle));
+  QCoreApplication::processEvents();
+  QTRY_VERIFY_WITH_TIMEOUT(dlg->property("draftGradient").toBool(), 2000);
+  QQuickItem *curveEditor = namedItem("mixedFilamentCurveEditor");
+  QVERIFY2(curveEditor && curveEditor->isVisible(),
+           "the curve editor appears with the gradient mode");
+  QQuickItem *perPartToggle = namedItem("mixedFilamentPerPartToggle");
+  QVERIFY2(perPartToggle && perPartToggle->isVisible(),
+           "the per-part toggle appears with the gradient mode");
+  // A 2-anchor linear default curve derives from the direction endpoints.
+  const QVariantList anchors = dlg->property("draftCurveAnchors").value<QVariantList>();
+  QCOMPARE(anchors.size(), 2);
+
+  // Commit through OK -- the real commitMixedFilamentSlot path.
+  QQuickItem *okButton = namedItem("mixedFilamentOkButton");
+  QVERIFY2(okButton && okButton->isVisible(), "OK button must exist and be enabled");
+  QVERIFY(clickItemCenter(win, okButton));
+  QCoreApplication::processEvents();
+
+  const QVariantList slotEntries = config.mixedFilamentSlots();  // B4 Q_PROPERTY read (metaobject)
+  QTRY_VERIFY_WITH_TIMEOUT(slotEntries.size() == 1, 4000);
+  const QVariantMap entry = slotEntries.first().toMap();
+  QCOMPARE(entry.value(QStringLiteral("slot")).toInt(), 2);
+  QCOMPARE(entry.value(QStringLiteral("components")).toList(),
+           (QVariantList{QVariant(1), QVariant(2)}));
+  QCOMPARE(entry.value(QStringLiteral("ratiosPercent")).toList(),
+           (QVariantList{QVariant(30), QVariant(70)}));
+  QVERIFY(entry.value(QStringLiteral("gradient")).toBool());
+  QVERIFY(!entry.value(QStringLiteral("broken")).toBool());
+  QCOMPARE(config.filamentSlotCount(), 3);
+  QCOMPARE(config.physicalFilamentSlotCount(), 2);
+
+  // The stored gradient row matches the upstream serialization.
+  const ConfigViewModel::FilamentSlots state = config.filamentSlots();
+  QCOMPARE(state.mixedGradientFlags.value(2), QStringLiteral("1"));
+  QCOMPARE(state.mixedGradientRange.value(2), QStringLiteral("0.9000,0.1000"));
+
+  delete win;
+  QCoreApplication::setOrganizationName(prevOrg);
+  QCoreApplication::setApplicationName(prevApp);
+}
 
 // Multi-nozzle batch B: the Plate Settings dialog on a 0.4+0.6mm two-extruder
 // printer exposes the multi-nozzle mapping section (capability chips, mode

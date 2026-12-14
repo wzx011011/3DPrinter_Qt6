@@ -13,6 +13,70 @@
 namespace OWzx
 {
 
+namespace
+{
+// v2.5.3 B4 (混色): write one of the 7 mixed-filament keys as a typed engine
+// vector sized to the slot count. Bool keys ("filament_is_mixed",
+// "filament_mixed_gradient", "filament_mixed_gradient_per_part") accept
+// QStringList "0"/"1" columns or bool lists; text keys are verbatim columns.
+// Oversized columns shrink, undersized grow with the upstream defaults —
+// matching resize_mixed_filament_metadata — so a stale snapshot can never
+// crash Print::apply with a mis-sized array.
+void writeMixedFilamentKeys(Slic3r::DynamicPrintConfig &config,
+                            const QHash<QString, QVariant> &mixedConfig, int slotCount)
+{
+  if (mixedConfig.isEmpty())
+    return;
+  const auto column = [](const QVariant &raw, int size) {
+    QStringList out;
+    if (raw.typeId() == QMetaType::QStringList || raw.typeId() == QMetaType::QVariantList)
+    {
+      for (const QVariant &item : raw.toList())
+        out.append(item.toString());
+    }
+    else if (!raw.toString().isEmpty())
+      out = raw.toString().split(QLatin1Char(','));
+    if (out.size() > size && size >= 0)
+      out = out.mid(0, size);
+    while (out.size() < size)
+      out.append(QString());
+    return out;
+  };
+  const auto writeStrings = [&](const char *key, const QVariant &raw) {
+    const QStringList values = column(raw, slotCount);
+    std::vector<std::string> vals;
+    vals.reserve(size_t(values.size()));
+    for (const QString &v : values)
+      vals.push_back(v.toStdString());
+    config.set_key_value(key, new Slic3r::ConfigOptionStrings(std::move(vals)));
+  };
+  const auto writeBools = [&](const char *key, const QVariant &raw) {
+    const QStringList values = column(raw, slotCount);
+    std::vector<unsigned char> vals;
+    vals.reserve(size_t(values.size()));
+    for (const QString &v : values)
+      vals.push_back(v == QLatin1String("1") || v.compare(QLatin1String("true"),
+                                                          Qt::CaseInsensitive) == 0
+                         ? 1
+                         : 0);
+    config.set_key_value(key, new Slic3r::ConfigOptionBools(std::move(vals)));
+  };
+  writeBools("filament_is_mixed", mixedConfig.value(QStringLiteral("filament_is_mixed")));
+  writeStrings("filament_mixed_components",
+               mixedConfig.value(QStringLiteral("filament_mixed_components")));
+  writeStrings("filament_mixed_sublayer_ratios",
+               mixedConfig.value(QStringLiteral("filament_mixed_sublayer_ratios")));
+  writeBools("filament_mixed_gradient",
+             mixedConfig.value(QStringLiteral("filament_mixed_gradient")));
+  writeStrings("filament_mixed_gradient_range",
+               mixedConfig.value(QStringLiteral("filament_mixed_gradient_range")));
+  writeStrings("filament_mixed_gradient_curve",
+               mixedConfig.value(QStringLiteral("filament_mixed_gradient_curve")));
+  writeBools("filament_mixed_gradient_per_part",
+             mixedConfig.value(QStringLiteral("filament_mixed_gradient_per_part")));
+}
+} // namespace
+
 void SliceConfigBuilder::injectPresetConfig(Slic3r::DynamicPrintConfig &config,
                                             const QHash<QString, QVariant> &presetValues)
 {
@@ -351,6 +415,16 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
       colours.push_back(colour.toStdString());
     config.set_key_value("filament_colour", new Slic3r::ConfigOptionStrings(colours));
   }
+
+  // v2.5.3 B4 (混色): the 7 project-level mixed-filament keys ride into the
+  // engine config as typed per-slot vectors, sized to the slot count with
+  // the upstream resize_mixed_filament_metadata defaults (PrintConfig.cpp
+  // :11473: truncate to min(old, size), then grow). The engine validates the
+  // shape in DynamicPrintConfig::validate (PrintConfig.cpp:12698-12714) and
+  // resolves the virtual slots to physical extruders at slicing time
+  // (PrintApply.cpp:1335 expand_mixed_filaments / ToolOrdering::resolve_mixed).
+  writeMixedFilamentKeys(config, inputs.mixedFilamentConfig,
+                         inputs.filamentSlotValues.size());
 
   // Merge full per-plate overrides on top of preset config.
   if (inputs.plateDynamicConfig && !inputs.plateDynamicConfig->empty())

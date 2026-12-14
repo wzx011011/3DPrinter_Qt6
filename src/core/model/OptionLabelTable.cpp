@@ -787,6 +787,7 @@ const QHash<QString, QString> &OptionLabelTable::rowLabels()
       {QStringLiteral("second"), QStringLiteral("秒")},
       {QStringLiteral("silent_mode"), QStringLiteral("静音模式")},
       {QStringLiteral("silent_print_time"), QStringLiteral("打印耗时（静音模式）")},
+      {QStringLiteral("allow_mix_temp"), QStringLiteral("允许高/低温耗材混打")},
       {QStringLiteral("single_extruder_multi_material"), QStringLiteral("单挤出机多材料")},
       {QStringLiteral("skip_modified_gcodes"), QStringLiteral("跳过 3MF 中修改过的 G-code")},
       {QStringLiteral("skip_objects"), QStringLiteral("跳过对象")},

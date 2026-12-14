@@ -3574,6 +3574,44 @@
 <context>
     <name>LeftSidebar</name>
     <message>
+        <source>混色耗材丝</source>
+        <translation>混色フィラメント</translation>
+    </message>
+    <message>
+        <source>添加混色耗材丝</source>
+        <translation>混色フィラメントを追加</translation>
+    </message>
+    <message>
+        <source>移除最后一个混色耗材丝</source>
+        <translation>最後の混色フィラメントを削除</translation>
+    </message>
+    <message>
+        <source>编辑混色耗材丝</source>
+        <translation>混色フィラメントを編集</translation>
+    </message>
+    <message>
+        <source>移除混色耗材丝</source>
+        <translation>混色フィラメントを削除</translation>
+    </message>
+    <message>
+        <source>混色耗材丝的组分无效或不匹配，请重新编辑</source>
+        <translation>混色フィラメントに無効または一致しないコンポーネントがあります。該当する項目を編集し直してください。</translation>
+    </message>
+    <message>
+        <source>目标混色耗材丝使用了该物理耗材丝作为组分。合并将移除该物理耗材丝并可能使混色失效。继续？</source>
+        <translation>統合先の混色フィラメントはこの物理フィラメントをコンポーネントとして使用しています。統合するとこの物理フィラメントが削除され、混色が無効になる可能性があります。続行しますか？</translation>
+    </message>
+    <message>
+        <source>耗材丝 %1 正被以下混色耗材丝引用为组分: %2。
+删除后将使其组件失效，混色行将标记为异常。继续？</source>
+        <translation>フィラメント %1 は混色フィラメントのコンポーネントとして参照されています: %2。
+削除するとこれらのコンポーネントが壊れ、混色行が無効としてマークされます。続行しますか？</translation>
+    </message>
+    <message>
+        <source>警告</source>
+        <translation>警告</translation>
+    </message>
+    <message>
         <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="66"/>
         <source>打印机</source>
         <translation>プリンター</translation>
@@ -9558,4 +9596,90 @@
             <translation>編集可能なモデルパーツが選択されていません</translation>
         </message>
  </context>
+<context>
+    <name>MixedFilamentDialog</name>
+    <message>
+        <source>混色耗材丝</source>
+        <translation>混色フィラメント</translation>
+    </message>
+    <message>
+        <source>编辑混色耗材丝</source>
+        <translation>混色フィラメントを編集</translation>
+    </message>
+    <message>
+        <source>添加混色耗材丝</source>
+        <translation>混色フィラメントを追加</translation>
+    </message>
+    <message>
+        <source>取消</source>
+        <translation>キャンセル</translation>
+    </message>
+    <message>
+        <source>确定</source>
+        <translation>OK</translation>
+    </message>
+    <message>
+        <source>组分耗材 (%1)</source>
+        <translation>コンポーネントフィラメント (%1)</translation>
+    </message>
+    <message>
+        <source>耗材 %1</source>
+        <translation>フィラメント %1</translation>
+    </message>
+    <message>
+        <source>添加组分耗材</source>
+        <translation>コンポーネントフィラメントを追加</translation>
+    </message>
+    <message>
+        <source>移除组分</source>
+        <translation>コンポーネントを削除</translation>
+    </message>
+    <message>
+        <source>实时预览</source>
+        <translation>リアルタイムプレビュー</translation>
+    </message>
+    <message>
+        <source>%1: %2%</source>
+        <translation>%1: %2%</translation>
+    </message>
+    <message>
+        <source>至少选择 2 个组分耗材</source>
+        <translation>2つ以上のコンポーネントフィラメントを選択してください</translation>
+    </message>
+    <message>
+        <source>渐变色模式（Z 轴渐变）</source>
+        <translation>グラデーションモード（Z軸グラデーション）</translation>
+    </message>
+    <message>
+        <source>A → B（顶部为 A）</source>
+        <translation>A → B（上側が A）</translation>
+    </message>
+    <message>
+        <source>B → A（顶部为 B）</source>
+        <translation>B → A（上側が B）</translation>
+    </message>
+    <message>
+        <source>启用逐零件渐变效果</source>
+        <translation>部品ごとのグラデーションを有効化</translation>
+    </message>
+    <message>
+        <source>点击添加锚点 · 拖动编辑 · 双击删除</source>
+        <translation>クリックでアンカー追加 · ドラッグで編集 · ダブルクリックで削除</translation>
+    </message>
+    <message>
+        <source>参数校验失败</source>
+        <translation>パラメータの検証に失敗しました</translation>
+    </message>
+</context>
+<context>
+    <name>ConfigViewModel</name>
+    <message>
+        <source>Select at least 2 component filaments with ratios.</source>
+        <translation>比率付きのコンポーネントフィラメントを2つ以上選択してください。</translation>
+    </message>
+    <message>
+        <source>Mixing needs at least 2 physical filaments.</source>
+        <translation>混色には2つ以上の物理フィラメントが必要です。</translation>
+    </message>
+</context>
 </TS>

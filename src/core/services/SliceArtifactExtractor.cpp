@@ -402,6 +402,12 @@ PlateSliceExportInfo SliceArtifactExtractor::extractSliceInfo(
   info.toolpathOutside = processorResult.toolpath_outside;
   info.printerModelId = QString::fromStdString(print.config().printer_model.value);
 
+  // v2.5.3 B4 (混色): the mixed (virtual) slots that appeared on a layer
+  // (upstream PartPlate.cpp:8592-8607 reads slice_result->used_mixed_filaments
+  // into plate metadata; the engine fills it at GCode.cpp:5117).
+  for (unsigned int fid : processorResult.used_mixed_filaments)
+    info.usedMixedFilaments.append(int(fid));
+
   // Per-filament rows. Usage volumes come from
   // print_statistics.total_volumes_per_extruder exactly like upstream
   // PlateData::parse_filament_info (bbs_3mf.cpp:729); type/color/tray id are

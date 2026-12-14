@@ -1392,6 +1392,29 @@ bool EditorViewModel::deleteFilamentSlot(int index)
   return removeFilamentSlot(index, -1);
 }
 
+QVariantMap EditorViewModel::commitMixedFilamentSlot(int slot, const QVariantMap &draft)
+{
+  // v2.5.3 B4 (混色): the ConfigViewModel owns the mixed metadata; the
+  // plater side only refreshes the colour mirror + paint swatches after a
+  // successful commit (same post-write sequence as setFilamentColourForSlot).
+  QVariantMap result;
+  if (!configViewModel_)
+  {
+    result.insert(QStringLiteral("ok"), false);
+    result.insert(QStringLiteral("errors"),
+                  QVariantMap{{QStringLiteral("filament_is_mixed"),
+                               QStringLiteral("ConfigViewModel unavailable")}});
+    return result;
+  }
+  result = configViewModel_->commitMixedFilamentSlot(slot, draft);
+  if (result.value(QStringLiteral("ok")).toBool())
+  {
+    syncFilamentColours();
+    emit paintDataChanged();
+  }
+  return result;
+}
+
 bool EditorViewModel::mergeFilamentSlots(int from, int to)
 {
   return to >= 0 && removeFilamentSlot(from, to);

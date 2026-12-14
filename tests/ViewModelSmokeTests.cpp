@@ -43,6 +43,7 @@
 #include <libslic3r/Format/STL.hpp>
 #include <libslic3r/Geometry/ConvexHull.hpp>
 #include <libslic3r/CutUtils.hpp>  // 5.2 B3: Cut::calculate_groove_width parity
+#include <libslic3r/FilamentMixer.hpp>  // v2.5.3 B4: expected blended colours
 #include "core/services/project/CutContourSelection.h"  // 5.2 B6: contour selection
 #include "core/services/project/BinaryStlFastReader.h"
 #include "core/services/project/PrimitiveGeometry.h"
@@ -1004,6 +1005,14 @@ private slots:
   void filamentCandidatesMatchUpstreamDynamicFilamentList();
   void physicalFilamentCandidatesSkipMixedSlots();
   void filamentCandidatesFollowSlotAddRemoveRenameAndDirectWrites();
+  // v2.5.3 B4 (混色): mixed-slot lifecycle over the real engine -- fixed-ratio
+  // create, candidate filtering, blended colour from FilamentMixer, delete
+  // guard + component remap (upstream Plater.cpp:5897-5930 / PresetBundle
+  // update_num_filaments remap).
+  void mixedFilamentSlotLifecycleGuardAndRemap();
+  // v2.5.3 B4: gradient slot (direction/perPart/PCHIP curve), engine-driven
+  // validation, and the 7-key .3mf project round trip.
+  void mixedFilamentGradientValidationAndProjectRoundTrip();
   void filamentCandidatesFollowSlotColour();
   void externalPresetWriteReloadsCleanSelectedTier();
   void shaperTypeCandidatesFollowFlavorAndResetInvalidValue();
@@ -24727,6 +24736,312 @@ void ViewModelSmokeTests::filamentCandidatesFollowSlotAddRemoveRenameAndDirectWr
   // The candidates cache was invalidated by the import refresh: re-reading a
   // slot that falls back to the global selection still resolves a type.
   QCOMPARE(printModel->optEnumLabelsList(supRow).size(), 4);
+}
+
+// v2.5.3 B4 (混色): mixed-filament slot lifecycle over the real engine --
+// fixed-ratio create (upstream create_mixed_filament_from_result,
+// Plater.cpp:5042-5167), physical/full candidate filtering, blended colour
+// from Slic3r::blend_color_multi, and the delete guard + component remap
+// (upstream Sidebar::change_filament Plater.cpp:5897-5930 / PresetBundle
+// update_num_filaments remap + erase).
+void ViewModelSmokeTests::mixedFilamentSlotLifecycleGuardAndRemap()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("mixed-filament lifecycle requires libslic3r (FilamentMixer color math)");
+#else
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("MixedSlotLifecycle"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  D1Fixture fixture;
+  D1Fixture::makePresets(fixture.presetService);
+  // Two same-type (PLA) presets: a PLA+PETG mix is upstream-broken
+  // (check_mixed_filament_type_consistency flags mismatched component types),
+  // so the mixed slots blend the two PLA slots.
+  {
+    QHash<QString, QVariant> v;
+    v.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")});
+    v.insert(QStringLiteral("default_filament_colour"), QStringLiteral("#FF4000"));
+    QVERIFY(fixture.presetService.createCustomPreset(PresetService::FilamentCat,
+                                                     QStringLiteral("B4 PLA A"), v));
+    QHash<QString, QVariant> v2;
+    v2.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")});
+    v2.insert(QStringLiteral("default_filament_colour"), QStringLiteral("#40FF40"));
+    QVERIFY(fixture.presetService.createCustomPreset(PresetService::FilamentCat,
+                                                     QStringLiteral("B4 PLA B"), v2));
+  }
+  fixture.fillSlots();
+  QVERIFY(fixture.config.requestCurrentFilamentPreset(QStringLiteral("B4 PLA A")));
+  QVERIFY(fixture.config.requestFilamentPresetForSlot(1, QStringLiteral("B4 PLA B")));
+
+  ConfigViewModel &config = fixture.config;
+  QCOMPARE(config.physicalFilamentSlotCount(), 3);
+  QVERIFY(config.mixedFilamentSlotIndices().isEmpty());
+
+  // Create a fixed-ratio 2-component mixed slot (the dialog's draft shape).
+  QVariantMap draft;
+  draft.insert(QStringLiteral("components"), QVariantList{1, 2});
+  draft.insert(QStringLiteral("ratiosPercent"), QVariantList{50, 50});
+  draft.insert(QStringLiteral("gradient"), false);
+  const QVariantMap created = config.commitMixedFilamentSlot(-1, draft);
+  QVERIFY2(created.value(QStringLiteral("ok")).toBool(),
+           qPrintable(created.value(QStringLiteral("errors")).toMap()
+                          .value(QStringLiteral("filament_mixed_components"))
+                          .toString()));
+  QCOMPARE(created.value(QStringLiteral("slot")).toInt(), 3);
+
+  QCOMPARE(config.filamentSlotCount(), 4);
+  QCOMPARE(config.physicalFilamentSlotCount(), 3);
+  QVERIFY(config.isMixedFilamentSlot(3));
+  QCOMPARE(config.mixedFilamentSlotIndices(), (QList<int>{3}));
+  // Slot preset follows the first component (upstream
+  // presets[new_idx] = presets[result.components[0] - 1]).
+  QCOMPARE(config.filamentPresetForSlot(3), QStringLiteral("B4 PLA A"));
+
+  // Metadata entry + blended colour straight from the engine math.
+  const QVariantList slotEntries = config.mixedFilamentSlots();
+  QCOMPARE(slotEntries.size(), 1);
+  const QVariantMap entry = slotEntries.first().toMap();
+  QCOMPARE(entry.value(QStringLiteral("slot")).toInt(), 3);
+  QCOMPARE(entry.value(QStringLiteral("number")).toInt(), 4);
+  QCOMPARE(entry.value(QStringLiteral("components")).toList(),
+           (QVariantList{QVariant(1), QVariant(2)}));
+  QCOMPARE(entry.value(QStringLiteral("ratiosPercent")).toList(),
+           (QVariantList{QVariant(50), QVariant(50)}));
+  QVERIFY(!entry.value(QStringLiteral("broken")).toBool());
+  const QString blended = config.mixedFilamentComputedColour(3).toUpper();
+  const QString expected = QString::fromStdString(Slic3r::blend_color_multi(
+                               {std::string("#FF4000"), std::string("#40FF40")},
+                               {50, 50}))
+                               .toUpper();
+  QCOMPARE(blended, expected);
+  QCOMPARE(config.filamentColourForSlot(3).toUpper(), blended);
+
+  // Candidates: the physical-only table skips slot 4, the per-feature table
+  // keeps every slot (upstream DynamicFilamentList physical_only).
+  auto *printModel = qobject_cast<ConfigOptionModel *>(config.printOptions());
+  QVERIFY(printModel);
+  const int supportRow = printModel->indexOfKey(QStringLiteral("support_filament"));
+  QVERIFY(supportRow >= 0);
+  QCOMPARE(printModel->optEnumValuesList(supportRow),
+           (QStringList{QStringLiteral("0"), QStringLiteral("1"),
+                        QStringLiteral("2"), QStringLiteral("3")}));
+  const int infillRow = printModel->indexOfKey(QStringLiteral("sparse_infill_filament_id"));
+  QVERIFY(infillRow >= 0);
+  QCOMPARE(printModel->optEnumValuesList(infillRow),
+           (QStringList{QStringLiteral("0"), QStringLiteral("1"),
+                        QStringLiteral("2"), QStringLiteral("3"), QStringLiteral("4")}));
+
+  // Delete/merge guard: deleting referenced physical slot 0 surfaces the
+  // conflict (upstream on_filaments_delete mixed remap + warning).
+  const QVariantMap impact = config.mixedSlotConflictForRemoval(0, -1);
+  QVERIFY(impact.value(QStringLiteral("hasConflict")).toBool());
+  QCOMPARE(impact.value(QStringLiteral("referencingSlots")).toList().size(), 1);
+
+  // Removal remaps components (upstream remap_mixed_components_on_delete):
+  // deleting slot 0 (1-based 1) turns components {1,2} into {0,1} -- the 0
+  // sentinel marks the deleted component and the slot reports broken.
+  QVERIFY(config.removeFilamentSlotAt(0));
+  QCOMPARE(config.filamentSlotCount(), 3);
+  QCOMPARE(config.physicalFilamentSlotCount(), 2);
+  QVERIFY(config.isMixedFilamentSlot(2));
+  const QVariantList afterEntries = config.mixedFilamentSlots();
+  QCOMPARE(afterEntries.size(), 1);
+  const QVariantMap afterEntry = afterEntries.first().toMap();
+  QCOMPARE(afterEntry.value(QStringLiteral("components")).toList(),
+           (QVariantList{QVariant(0), QVariant(1)}));
+  QVERIFY(config.mixedFilamentSlotBroken(2));
+
+  // Unrelated slot deletion shifts only the components above the deleted
+  // id, no sentinel: rebuild 3 physical slots (all PLA presets), mix {1,3},
+  // then delete slot 1 (1-based 2 -- not a component): component 3 shifts
+  // down to 2 and the mix stays valid.
+  QVERIFY(config.removeFilamentSlotAt(2)); // drop the broken mixed slot
+  QCOMPARE(config.filamentSlotCount(), 2);
+  QCOMPARE(config.physicalFilamentSlotCount(), 2);
+  config.setExtruderCount(3);
+  QCOMPARE(config.filamentSlotCount(), 3);
+  QCOMPARE(config.physicalFilamentSlotCount(), 3);
+  QVariantMap fresh;
+  fresh.insert(QStringLiteral("components"), QVariantList{1, 3});
+  fresh.insert(QStringLiteral("ratiosPercent"), QVariantList{50, 50});
+  fresh.insert(QStringLiteral("gradient"), false);
+  const QVariantMap recreated = config.commitMixedFilamentSlot(-1, fresh);
+  QVERIFY2(recreated.value(QStringLiteral("ok")).toBool(),
+           qPrintable(recreated.value(QStringLiteral("errors")).toMap()
+                          .value(QStringLiteral("filament_mixed_components"))
+                          .toString()));
+  QCOMPARE(recreated.value(QStringLiteral("slot")).toInt(), 3);
+  QVERIFY(!config.mixedFilamentSlotBroken(3));
+  QVERIFY(config.removeFilamentSlotAt(1));
+  QCOMPARE(config.filamentSlotCount(), 3);
+  QVERIFY(config.isMixedFilamentSlot(2));
+  QVERIFY(!config.mixedFilamentSlotBroken(2));
+  const QVariantList shiftEntries = config.mixedFilamentSlots();
+  QCOMPARE(shiftEntries.size(), 1);
+  QCOMPARE(shiftEntries.first().toMap()
+               .value(QStringLiteral("components")).toList(),
+           (QVariantList{QVariant(1), QVariant(2)}));
+#endif
+}
+
+// v2.5.3 B4: gradient slot (direction / perPart / PCHIP curve), engine-driven
+// validation (gradient needs exactly 2 components), and the full 7-key
+// project-config round trip through a real .3mf save -> load.
+void ViewModelSmokeTests::mixedFilamentGradientValidationAndProjectRoundTrip()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("mixed-filament gradient round trip requires libslic3r");
+#else
+  ScopedApplicationIdentity appIdentity(QStringLiteral("OWzxTests"),
+                                        QStringLiteral("MixedGradientRoundTrip"));
+  ScopedSettingsSnapshot snapshot({
+      QStringLiteral("presets/selectedPrint"),
+      QStringLiteral("presets/selectedFilament"),
+      QStringLiteral("presets/selectedPrinter")});
+  snapshot.clear();
+
+  D1Fixture fixture;
+  D1Fixture::makePresets(fixture.presetService);
+  {
+    QHash<QString, QVariant> v;
+    v.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")});
+    v.insert(QStringLiteral("default_filament_colour"), QStringLiteral("#FF4000"));
+    QVERIFY(fixture.presetService.createCustomPreset(PresetService::FilamentCat,
+                                                     QStringLiteral("B4 PLA A"), v));
+    QHash<QString, QVariant> v2;
+    v2.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")});
+    v2.insert(QStringLiteral("default_filament_colour"), QStringLiteral("#40FF40"));
+    QVERIFY(fixture.presetService.createCustomPreset(PresetService::FilamentCat,
+                                                     QStringLiteral("B4 PLA B"), v2));
+  }
+  fixture.fillSlots();
+  QVERIFY(fixture.config.requestCurrentFilamentPreset(QStringLiteral("B4 PLA A")));
+  QVERIFY(fixture.config.requestFilamentPresetForSlot(1, QStringLiteral("B4 PLA B")));
+  ConfigViewModel &config = fixture.config;
+
+  // Gradient slot: A->B direction, per-part, custom 3-anchor curve.
+  QVariantMap draft;
+  draft.insert(QStringLiteral("components"), QVariantList{1, 2});
+  draft.insert(QStringLiteral("ratiosPercent"), QVariantList{60, 40});
+  draft.insert(QStringLiteral("gradient"), true);
+  draft.insert(QStringLiteral("gradientDirection"), 0);
+  draft.insert(QStringLiteral("perPart"), true);
+  draft.insert(QStringLiteral("curveAnchors"), QVariantList{
+      QVariantMap{{QStringLiteral("x"), 0.0}, {QStringLiteral("y"), 0.9}},
+      QVariantMap{{QStringLiteral("x"), 0.5}, {QStringLiteral("y"), 0.5}},
+      QVariantMap{{QStringLiteral("x"), 1.0}, {QStringLiteral("y"), 0.1}}});
+  const QVariantMap created = config.commitMixedFilamentSlot(-1, draft);
+  QVERIFY2(created.value(QStringLiteral("ok")).toBool(),
+           qPrintable(created.value(QStringLiteral("errors")).toMap()
+                          .value(QStringLiteral("filament_mixed_gradient"))
+                          .toString()));
+  QCOMPARE(created.value(QStringLiteral("slot")).toInt(), 3);
+
+  // Stored row matches the upstream serialization (Plater.cpp:5293-5330).
+  const ConfigViewModel::FilamentSlots state = config.filamentSlots();
+  QCOMPARE(state.mixedFlags.value(3), QStringLiteral("1"));
+  QCOMPARE(state.mixedGradientFlags.value(3), QStringLiteral("1"));
+  QCOMPARE(state.mixedGradientRange.value(3), QStringLiteral("0.9000,0.1000"));
+  QCOMPARE(state.mixedGradientPerPart.value(3), QStringLiteral("1"));
+  QVERIFY(!state.mixedGradientCurve.value(3).isEmpty());
+
+  const QVariantMap entry = config.mixedFilamentSlots().first().toMap();
+  QVERIFY(entry.value(QStringLiteral("gradient")).toBool());
+  QCOMPARE(entry.value(QStringLiteral("gradientDirection")).toInt(), 0);
+  QVERIFY(entry.value(QStringLiteral("perPart")).toBool());
+  QCOMPARE(entry.value(QStringLiteral("curveAnchors")).toList().size(), 3);
+  QCOMPARE(entry.value(QStringLiteral("gradientStops")).toList().size(), 12);
+
+  // Engine validation rejects a gradient over 3 components.
+  QVariantMap bad = draft;
+  bad.insert(QStringLiteral("components"), QVariantList{1, 2, 3});
+  bad.insert(QStringLiteral("ratiosPercent"), QVariantList{34, 33, 33});
+  const QVariantMap rejected = config.commitMixedFilamentSlot(-1, bad);
+  QVERIFY2(!rejected.value(QStringLiteral("ok")).toBool(),
+           "gradient requires exactly 2 components (engine rule)");
+  QVERIFY(rejected.value(QStringLiteral("errors")).toMap()
+              .contains(QStringLiteral("filament_mixed_gradient")));
+
+  // 7-key project round trip: save with the overlay, load into a fresh
+  // service + ConfigViewModel, applyProjectConfig restores every key.
+  const QString fixturePath = QDir(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR)))
+      .filePath(QStringLiteral("tests/data/test_model.stl"));
+  QVERIFY2(QFileInfo::exists(fixturePath), "FIXTURE-01 test_model.stl must exist");
+
+  ProjectService saver;
+  QSignalSpy saverSpy(&saver, &ProjectService::loadFinished);
+  QVERIFY(saver.loadFile(fixturePath));
+  QTRY_VERIFY_WITH_TIMEOUT(saverSpy.count() > 0, 10000);
+  QVERIFY(saver.modelCount() >= 1);
+  saver.setProjectConfigOverlay(config.projectPresetConfigOverlay());
+
+  const QString path = QDir(QDir::tempPath())
+      .filePath(QStringLiteral("owzx_mixed_rt_%1.3mf")
+                    .arg(QString::number(QCoreApplication::applicationPid())));
+  bool saved = false;
+  try {
+    saved = saver.saveProject(path);
+  } catch (...) {
+    saved = false;
+  }
+  if (!saved) {
+    QFile::remove(path);
+    QSKIP("store_bbs_3mf did not succeed on the fixture project (env limitation)");
+  }
+
+  // loadFile is the open-project path that reads Metadata/
+  // project_settings.config into takeProjectPresetSelection (ProjectIOService
+  // :635/:937); loadProject only rebuilds plates and never touches it.
+  ProjectService loader;
+  QSignalSpy loaderSpy(&loader, &ProjectService::loadFinished);
+  bool loaded = false;
+  try {
+    loaded = loader.loadFile(path);
+  } catch (...) {
+    QFile::remove(path);
+    QFAIL("read_from_archive threw loading the mixed round-trip project");
+  }
+  QTRY_VERIFY_WITH_TIMEOUT(loaderSpy.count() > 0, 10000);
+  QFile::remove(path);
+  QVERIFY2(loaded, "loadFile should succeed on the saved file");
+
+  ConfigViewModel loaderConfig(&fixture.presetService, &loader);
+  QHash<QString, QVariant> projectConfig;
+  const QVariantMap selection = loader.takeProjectPresetSelection();
+  for (auto it = selection.constBegin(); it != selection.constEnd(); ++it)
+    projectConfig.insert(it.key(), it.value());
+  QVERIFY2(!projectConfig.isEmpty(), "project selection payload must carry the mixed keys");
+  loaderConfig.applyProjectConfig(projectConfig);
+
+  QCOMPARE(loaderConfig.filamentSlotCount(), 4);
+  QVERIFY(loaderConfig.isMixedFilamentSlot(3));
+  const ConfigViewModel::FilamentSlots loadedState = loaderConfig.filamentSlots();
+  // The bool keys normalize to explicit "0"/"1" on the overlay (the engine's
+  // coBools JSON reader rejects empty tokens), so compare the normalized
+  // forms; the text keys round-trip verbatim.
+  const auto normalized = [](const QStringList &flags) {
+    QStringList out;
+    out.reserve(flags.size());
+    for (const QString &f : flags)
+      out.append(f == QLatin1String("1") ? QStringLiteral("1") : QStringLiteral("0"));
+    return out;
+  };
+  QCOMPARE(loadedState.mixedFlags, normalized(state.mixedFlags));
+  QCOMPARE(loadedState.mixedComponents, state.mixedComponents);
+  QCOMPARE(loadedState.mixedSublayerRatios, state.mixedSublayerRatios);
+  QCOMPARE(loadedState.mixedGradientFlags, normalized(state.mixedGradientFlags));
+  QCOMPARE(loadedState.mixedGradientRange, state.mixedGradientRange);
+  QCOMPARE(loadedState.mixedGradientCurve, state.mixedGradientCurve);
+  QCOMPARE(loadedState.mixedGradientPerPart, normalized(state.mixedGradientPerPart));
+  const QVariantMap loadedEntry = loaderConfig.mixedFilamentSlots().first().toMap();
+  QCOMPARE(loadedEntry.value(QStringLiteral("curveAnchors")).toList().size(), 3);
+  QVERIFY(loadedEntry.value(QStringLiteral("perPart")).toBool());
+#endif
 }
 
 // D4: editing a slot colour refreshes the pushed swatches

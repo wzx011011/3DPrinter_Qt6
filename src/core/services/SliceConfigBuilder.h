@@ -39,6 +39,12 @@ struct SliceConfigInputs
   // filament count (PrintConfig.cpp:12020-12021).
   std::vector<int> plateFilamentNozzleMap;
   std::vector<int> plateFilamentVolumeMap;
+  // v2.5.3 B4 (混色): the 7 project-level mixed-filament keys
+  // (filament_is_mixed / filament_mixed_components / ... as QStringList
+  // columns, bools as "0"/"1"). buildSlicePrintConfig writes them sized to
+  // the slot count as typed engine vectors (upstream full_fff_config's
+  // out.apply(project_config), PresetBundle.cpp:210).
+  QHash<QString, QVariant> mixedFilamentConfig;
   bool isBblPrinter = false;
 };
 

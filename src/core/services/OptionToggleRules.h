@@ -45,6 +45,13 @@ struct Context
   /// preset_bundle->filament_presets.size(), ConfigManipulation.cpp:536);
   /// 0 disables the reset_invalid_filament repair pass.
   int filamentCount = 0;
+  /// v2.5.3 B4: whether 0-based slot `slot` is a virtual mixed slot
+  /// (upstream PresetBundle::is_mixed_filament). The physical-only keys
+  /// (support_filament / support_interface_filament / wipe_tower_filament)
+  /// additionally reset when they point at a mixed slot
+  /// (ConfigManipulation.cpp:636-667 is_mixed branch); unset = no mixed
+  /// slots (the pre-B4 behaviour).
+  std::function<bool(int slot0Based)> isMixedSlot;
   /// Plater global config lookup (upstream wxGetApp().plater()->config(),
   /// ConfigManipulation.cpp:655-658): the fallback source for
   /// Result::filamentRepairs. Empty lookup = every fallback is 0.

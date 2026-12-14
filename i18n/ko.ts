@@ -3574,6 +3574,44 @@
 <context>
     <name>LeftSidebar</name>
     <message>
+        <source>混色耗材丝</source>
+        <translation>혼합 필라멘트</translation>
+    </message>
+    <message>
+        <source>添加混色耗材丝</source>
+        <translation>혼합 필라멘트 추가</translation>
+    </message>
+    <message>
+        <source>移除最后一个混色耗材丝</source>
+        <translation>마지막 혼합 필라멘트 제거</translation>
+    </message>
+    <message>
+        <source>编辑混色耗材丝</source>
+        <translation>혼합 필라멘트 편집</translation>
+    </message>
+    <message>
+        <source>移除混色耗材丝</source>
+        <translation>혼합 필라멘트 제거</translation>
+    </message>
+    <message>
+        <source>混色耗材丝的组分无效或不匹配，请重新编辑</source>
+        <translation>혼합 필라멘트에 유효하지 않거나 일치하지 않는 구성 요소가 있습니다. 해당 항목을 다시 편집하십시오.</translation>
+    </message>
+    <message>
+        <source>目标混色耗材丝使用了该物理耗材丝作为组分。合并将移除该物理耗材丝并可能使混色失效。继续？</source>
+        <translation>대상 혼합 필라멘트가 이 물리 필라멘트를 구성 요소로 사용합니다. 병합하면 이 물리 필라멘트가 제거되어 혼합이 무효화될 수 있습니다. 계속하시겠습니까?</translation>
+    </message>
+    <message>
+        <source>耗材丝 %1 正被以下混色耗材丝引用为组分: %2。
+删除后将使其组件失效，混色行将标记为异常。继续？</source>
+        <translation>필라멘트 %1은(는) 다음 혼합 필라멘트의 구성 요소로 참조됩니다: %2.
+삭제하면 해당 구성 요소가 깨지고 혼합 행이 무효로 표시됩니다. 계속하시겠습니까?</translation>
+    </message>
+    <message>
+        <source>警告</source>
+        <translation>경고</translation>
+    </message>
+    <message>
         <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="66"/>
         <source>打印机</source>
         <translation>프린터</translation>
@@ -9558,4 +9596,90 @@
             <translation>편집 가능한 모델 부품이 선택되지 않았습니다</translation>
         </message>
  </context>
+<context>
+    <name>MixedFilamentDialog</name>
+    <message>
+        <source>混色耗材丝</source>
+        <translation>혼합 필라멘트</translation>
+    </message>
+    <message>
+        <source>编辑混色耗材丝</source>
+        <translation>혼합 필라멘트 편집</translation>
+    </message>
+    <message>
+        <source>添加混色耗材丝</source>
+        <translation>혼합 필라멘트 추가</translation>
+    </message>
+    <message>
+        <source>取消</source>
+        <translation>취소</translation>
+    </message>
+    <message>
+        <source>确定</source>
+        <translation>확인</translation>
+    </message>
+    <message>
+        <source>组分耗材 (%1)</source>
+        <translation>구성 필라멘트 (%1)</translation>
+    </message>
+    <message>
+        <source>耗材 %1</source>
+        <translation>필라멘트 %1</translation>
+    </message>
+    <message>
+        <source>添加组分耗材</source>
+        <translation>구성 필라멘트 추가</translation>
+    </message>
+    <message>
+        <source>移除组分</source>
+        <translation>구성 요소 제거</translation>
+    </message>
+    <message>
+        <source>实时预览</source>
+        <translation>실시간 미리보기</translation>
+    </message>
+    <message>
+        <source>%1: %2%</source>
+        <translation>%1: %2%</translation>
+    </message>
+    <message>
+        <source>至少选择 2 个组分耗材</source>
+        <translation>구성 필라멘트를 2개 이상 선택하십시오</translation>
+    </message>
+    <message>
+        <source>渐变色模式（Z 轴渐变）</source>
+        <translation>그라데이션 모드 (Z축 그라데이션)</translation>
+    </message>
+    <message>
+        <source>A → B（顶部为 A）</source>
+        <translation>A → B (상단이 A)</translation>
+    </message>
+    <message>
+        <source>B → A（顶部为 B）</source>
+        <translation>B → A (상단이 B)</translation>
+    </message>
+    <message>
+        <source>启用逐零件渐变效果</source>
+        <translation>부품별 그라데이션 활성화</translation>
+    </message>
+    <message>
+        <source>点击添加锚点 · 拖动编辑 · 双击删除</source>
+        <translation>클릭하여 앵커 추가 · 드래그하여 편집 · 더블클릭하여 제거</translation>
+    </message>
+    <message>
+        <source>参数校验失败</source>
+        <translation>매개변수 검증 실패</translation>
+    </message>
+</context>
+<context>
+    <name>ConfigViewModel</name>
+    <message>
+        <source>Select at least 2 component filaments with ratios.</source>
+        <translation>비율이 있는 구성 필라멘트를 2개 이상 선택하십시오.</translation>
+    </message>
+    <message>
+        <source>Mixing needs at least 2 physical filaments.</source>
+        <translation>혼합에는 2개 이상의 물리 필라멘트가 필요합니다.</translation>
+    </message>
+</context>
 </TS>

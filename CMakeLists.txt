@@ -258,6 +258,11 @@ endif()
         src/core/services/CalibrationResultBatch.h
         src/core/services/DynamicEnumCandidates.cpp
         src/core/services/DynamicEnumCandidates.h
+        # v2.5.3 B4 (混色): mixed-filament engine adapter (Slic3r::FilamentMixer
+        # wrapper for the Qt UI) + the ConfigViewModel workflow slice.
+        src/core/services/MixedFilamentService.cpp
+        src/core/services/MixedFilamentService.h
+        src/core/viewmodels/ConfigMixedFilament.cpp
         src/core/services/PluginOverrides.cpp
         src/core/services/PluginOverrides.h
         src/core/services/UndoRedoManager.cpp

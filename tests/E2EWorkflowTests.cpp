@@ -212,6 +212,13 @@ private slots:
   // a tool change appears and the second extruder carries real extrusion
   // length (the modifier's per-volume config override).
   void crossVolumeModifierChangesExtruderAndParams();
+  // v2.5.3 B4 (混色): an object assigned to a 2-component virtual mixed slot
+  // (50/50, sublayer splitting on AND off) really slices through the v2.5.3
+  // ToolOrdering::resolve_mixed: the generated G-code carries only physical
+  // tools T0/T1 (both extrude; the virtual id never appears) and the real
+  // preview package parses it with zero errors. The extractor surfaces the
+  // used mixed slots (used_mixed_filaments).
+  void mixedFilamentSliceResolvesPhysicalTools();
   // Per-volume translate/rotate/scale through the real EditorViewModel
   // setters plus structural volume delete/add: every step restores the
   // exact per-volume state under undo and redo.
@@ -3563,6 +3570,119 @@ void E2EWorkflowTests::crossVolumeModifierChangesExtruderAndParams()
     QFile::remove(base.outputPath);
   if (!modified.outputPath.isEmpty())
     QFile::remove(modified.outputPath);
+}
+
+void E2EWorkflowTests::mixedFilamentSliceResolvesPhysicalTools()
+{
+  if (const QString envProblem = sliceEnvironmentProblem(); !envProblem.isEmpty()) {
+    noteEnvironmentSkip(QStringLiteral("mixedFilamentSliceResolvesPhysicalTools"), envProblem);
+    QSKIP(qPrintable(QStringLiteral("E2E slicing prerequisites missing: %1").arg(envProblem)));
+  }
+
+  // Both engine paths of ToolOrdering::resolve_mixed_filaments: sublayer
+  // splitting (per-layer ratio accumulation) and the disabled branch
+  // (simple-fraction snapping / layer alternation).
+  for (const bool sublayerEnabled : {true, false}) {
+    ProjectService project;
+    SliceService slice(&project);
+    QVERIFY(project.addPrimitiveToPlate(kPrimCube) >= 0);
+    QVERIFY(persistThroughProjectFile(project, QStringLiteral("mixed_b4")));
+
+    // The whole object prints with the virtual mixed slot 3 (1-based),
+    // blending physical slots 1+2. The upstream object-extruder selector
+    // lists every slot; the engine expands the virtual id at slicing time
+    // (PrintApply.cpp:1335 expand_mixed_filaments).
+    QVERIFY(project.setVolumeExtruderId(0, 0, 3));
+    QCOMPARE(project.volumeExtruderId(0, 0), 3);
+
+    slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220),
+                       QPointF(0, 220)});
+    QHash<QString, QVariant> cfg;
+    cfg.insert(QStringLiteral("printable_height"), 250.0);
+    cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4, 0.4});
+    // flush_volumes_matrix must be filament_count^2 (GCode.cpp
+    // append_full_config check): 3 slots (2 physical + 1 mixed) -> 3x3.
+    cfg.insert(QStringLiteral("flush_volumes_matrix"),
+               QVariantList{0.0, 280.0, 280.0,
+                            280.0, 0.0, 280.0,
+                            280.0, 280.0, 0.0});
+    cfg.insert(QStringLiteral("enable_mixed_color_sublayer"),
+               sublayerEnabled ? 1 : 0);
+    slice.setMergedPresetConfig(cfg);
+
+    QHash<QString, QVariant> slot;
+    slot.insert(QStringLiteral("filament_diameter"), 1.75);
+    slot.insert(QStringLiteral("filament_type"), QStringLiteral("PLA"));
+    slot.insert(QStringLiteral("nozzle_temperature"), 220.0);
+    // Three slots: two physical + the virtual mix at the tail (upstream
+    // mixed slots ride the filament arrays; the mixed slot's preset mirrors
+    // component 0's).
+    slice.setFilamentSlots(QStringList{QStringLiteral("Slot A"), QStringLiteral("Slot B"),
+                                       QStringLiteral("Mixed 1+2")},
+                           QList<QHash<QString, QVariant>>{slot, slot, slot},
+                           QStringList{QStringLiteral("#FF4000"), QStringLiteral("#40FF40"),
+                                       QStringLiteral("#80FF20")});
+
+    // v2.5.3 B4: the 7 project-level mixed keys sized to the 3 slots.
+    QHash<QString, QVariant> mixed;
+    mixed.insert(QStringLiteral("filament_is_mixed"),
+                 QStringList{QStringLiteral("0"), QStringLiteral("0"), QStringLiteral("1")});
+    mixed.insert(QStringLiteral("filament_mixed_components"),
+                 QStringList{QString(), QString(), QStringLiteral("1,2")});
+    mixed.insert(QStringLiteral("filament_mixed_sublayer_ratios"),
+                 QStringList{QString(), QString(), QStringLiteral("0.5,0.5")});
+    mixed.insert(QStringLiteral("filament_mixed_gradient"),
+                 QStringList{QStringLiteral("0"), QStringLiteral("0"), QStringLiteral("0")});
+    mixed.insert(QStringLiteral("filament_mixed_gradient_range"),
+                 QStringList{QString(), QString(), QString()});
+    mixed.insert(QStringLiteral("filament_mixed_gradient_curve"),
+                 QStringList{QString(), QString(), QString()});
+    mixed.insert(QStringLiteral("filament_mixed_gradient_per_part"),
+                 QStringList{QStringLiteral("0"), QStringLiteral("0"), QStringLiteral("0")});
+    slice.setMixedFilamentConfig(mixed);
+
+    const CrossVolumeSliceRun run = crossVolumeRunSlice(slice);
+    QVERIFY2(run.ok,
+             qPrintable(QStringLiteral("sublayer=%1 slice failed: %2")
+                            .arg(sublayerEnabled).arg(run.failReason)));
+
+    // The virtual slot resolved to physical tools: tool changes exist and
+    // BOTH physical extruders carry real extrusion length (sublayer mode
+    // alternates within layers; the disabled branch alternates across
+    // layers -- either way both extruders print).
+    QVERIFY2(run.package->toolChangeCount > 0,
+             qPrintable(QStringLiteral("sublayer=%1 must produce tool changes, got %2")
+                            .arg(sublayerEnabled).arg(run.package->toolChangeCount)));
+    QVERIFY2(run.package->extruderUsedLength.value(0, 0.0) > 0.0,
+             "physical extruder 1 (T0) must extrude");
+    QVERIFY2(run.package->extruderUsedLength.value(1, 0.0) > 0.0,
+             "physical extruder 2 (T1) must extrude");
+
+    // The virtual slot id (0-based 2) never appears as a tool in the parsed
+    // paths: PreviewRenderPackage resolves colours by physical extruder id,
+    // so a leaked virtual id would index a nonexistent colour.
+    for (const OWzx::PreviewSegment &seg : run.package->segments) {
+      QVERIFY2(seg.extruder_id < 2,
+               qPrintable(QStringLiteral("virtual mixed slot leaked as tool %1")
+                              .arg(seg.extruder_id)));
+    }
+
+    // The extractor surfaces the engine's used_mixed_filaments (upstream
+    // PartPlate.cpp:8592-8607 plate metadata source): the mixed slot the
+    // object printed with (0-based 2) is recorded on the plate.
+    QTRY_VERIFY_WITH_TIMEOUT(!slice.plateSliceInfos().isEmpty(), 10000);
+    const QMap<int, OWzx::PlateSliceExportInfo> infoByPlate = slice.plateSliceInfos();
+    bool sawUsedMixed = false;
+    for (auto it = infoByPlate.cbegin(); it != infoByPlate.cend(); ++it) {
+      if (it->usedMixedFilaments.contains(2))
+        sawUsedMixed = true;
+    }
+    QVERIFY2(sawUsedMixed,
+             "used_mixed_filaments must record the virtual slot the object printed with");
+
+    if (!run.outputPath.isEmpty())
+      QFile::remove(run.outputPath);
+  }
 }
 
 // Per-volume transforms and structural volume edits through the real

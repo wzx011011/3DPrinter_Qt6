@@ -635,7 +635,9 @@ Result printToggles(const Context &ctx)
   // reset_invalid_filament (ConfigManipulation.cpp:636-667, filament_cnt =
   // filament_presets.size() :536): selectors pointing past the last slot fall
   // back to the plater global value. The mixed-slot branch (physical keys,
-  // PresetBundle::is_mixed_filament) stays dormant until Qt has mixed slots.
+  // PresetBundle::is_mixed_filament) resets a physical-only selector that
+  // points at a virtual mixed slot to 0 -- the engine consumes those keys
+  // directly, so a virtual slot would reach the G-code unresolved.
   if (ctx.filamentCount > 0)
   {
     static const char *const physicalOnlyKeys[] = {
@@ -643,17 +645,29 @@ Result printToggles(const Context &ctx)
     static const char *const featureKeys[] = {
         "outer_wall_filament_id", "inner_wall_filament_id", "sparse_infill_filament_id",
         "internal_solid_filament_id", "top_surface_filament_id", "bottom_surface_filament_id"};
-    auto repair = [&](const char *key) {
+    auto repair = [&](const char *key, bool allowMixed) {
       const QVariant stored = ctx.print(QString::fromLatin1(key));
       const QVariant first = stored.typeId() == QMetaType::QVariantList || stored.typeId() == QMetaType::QStringList
                                  ? stored.toList().value(0)
                                  : stored;
       bool ok = false;
       const int val = first.toInt(&ok);
-      if (!ok || val <= ctx.filamentCount)
+      if (!ok)
         return;
-      // Upstream reads the plater's global config for the same key; a missing
-      // global entry means 0.
+      const bool outOfRange = val > ctx.filamentCount;
+      // Upstream is_mixed branch (:651-653): !allow_mixed && val in
+      // [1, filament_cnt] && the slot is mixed -> reset to 0.
+      const bool pointsAtMixed = !allowMixed && val > 0 && val <= ctx.filamentCount
+          && ctx.isMixedSlot && ctx.isMixedSlot(val - 1);
+      if (!outOfRange && !pointsAtMixed)
+        return;
+      // Out-of-range reads the plater's global config for the same key (a
+      // missing global entry means 0); a mixed-slot pointer resets to 0.
+      if (pointsAtMixed && !outOfRange)
+      {
+        result.filamentRepairs.insert(QString::fromLatin1(key), 0);
+        return;
+      }
       const QVariant fallback = ctx.globalConfig ? ctx.globalConfig(QString::fromLatin1(key)) : QVariant();
       const QVariant fallbackFirst =
           fallback.typeId() == QMetaType::QVariantList || fallback.typeId() == QMetaType::QStringList
@@ -665,9 +679,9 @@ Result printToggles(const Context &ctx)
                                      fallbackOk ? fallbackVal : 0);
     };
     for (const char *key : physicalOnlyKeys)
-      repair(key);
+      repair(key, false);
     for (const char *key : featureKeys)
-      repair(key);
+      repair(key, true);
   }
 
   return result;

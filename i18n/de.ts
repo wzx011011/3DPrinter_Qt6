@@ -3574,6 +3574,44 @@
 <context>
     <name>LeftSidebar</name>
     <message>
+        <source>混色耗材丝</source>
+        <translation>Gemischtes Filament</translation>
+    </message>
+    <message>
+        <source>添加混色耗材丝</source>
+        <translation>Gemischtes Filament hinzufügen</translation>
+    </message>
+    <message>
+        <source>移除最后一个混色耗材丝</source>
+        <translation>Letztes gemischtes Filament entfernen</translation>
+    </message>
+    <message>
+        <source>编辑混色耗材丝</source>
+        <translation>Gemischtes Filament bearbeiten</translation>
+    </message>
+    <message>
+        <source>移除混色耗材丝</source>
+        <translation>Gemischtes Filament entfernen</translation>
+    </message>
+    <message>
+        <source>混色耗材丝的组分无效或不匹配，请重新编辑</source>
+        <translation>Gemischtes Filament hat ungültige oder unpassende Komponenten. Bitte bearbeiten Sie die betroffenen Einträge erneut.</translation>
+    </message>
+    <message>
+        <source>目标混色耗材丝使用了该物理耗材丝作为组分。合并将移除该物理耗材丝并可能使混色失效。继续？</source>
+        <translation>Das gemischte Zielfilament verwendet dieses physische Filament als Komponente. Das Zusammenführen entfernt dieses physische Filament und macht das gemischte Filament möglicherweise ungültig. Fortfahren?</translation>
+    </message>
+    <message>
+        <source>耗材丝 %1 正被以下混色耗材丝引用为组分: %2。
+删除后将使其组件失效，混色行将标记为异常。继续？</source>
+        <translation>Filament %1 wird als Komponente von gemischtem Filament referenziert: %2.
+Das Löschen bricht diese Komponenten und markiert die gemischten Zeilen als ungültig. Fortfahren?</translation>
+    </message>
+    <message>
+        <source>警告</source>
+        <translation>Warnung</translation>
+    </message>
+    <message>
         <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="66"/>
         <source>打印机</source>
         <translation>Drucker</translation>
@@ -9558,4 +9596,90 @@ Fortfahren?</translation>
             <translation>Kein editierbarer Modellteil ausgewählt</translation>
         </message>
  </context>
+<context>
+    <name>MixedFilamentDialog</name>
+    <message>
+        <source>混色耗材丝</source>
+        <translation>Gemischtes Filament</translation>
+    </message>
+    <message>
+        <source>编辑混色耗材丝</source>
+        <translation>Gemischtes Filament bearbeiten</translation>
+    </message>
+    <message>
+        <source>添加混色耗材丝</source>
+        <translation>Gemischtes Filament hinzufügen</translation>
+    </message>
+    <message>
+        <source>取消</source>
+        <translation>Abbrechen</translation>
+    </message>
+    <message>
+        <source>确定</source>
+        <translation>OK</translation>
+    </message>
+    <message>
+        <source>组分耗材 (%1)</source>
+        <translation>Komponenten-Filamente (%1)</translation>
+    </message>
+    <message>
+        <source>耗材 %1</source>
+        <translation>Filament %1</translation>
+    </message>
+    <message>
+        <source>添加组分耗材</source>
+        <translation>Komponenten-Filament hinzufügen</translation>
+    </message>
+    <message>
+        <source>移除组分</source>
+        <translation>Komponente entfernen</translation>
+    </message>
+    <message>
+        <source>实时预览</source>
+        <translation>Live-Vorschau</translation>
+    </message>
+    <message>
+        <source>%1: %2%</source>
+        <translation>%1: %2%</translation>
+    </message>
+    <message>
+        <source>至少选择 2 个组分耗材</source>
+        <translation>Mindestens 2 Komponenten-Filamente auswählen</translation>
+    </message>
+    <message>
+        <source>渐变色模式（Z 轴渐变）</source>
+        <translation>Farbverlaufsmodus (Z-Verlauf)</translation>
+    </message>
+    <message>
+        <source>A → B（顶部为 A）</source>
+        <translation>A → B (oben ist A)</translation>
+    </message>
+    <message>
+        <source>B → A（顶部为 B）</source>
+        <translation>B → A (oben ist B)</translation>
+    </message>
+    <message>
+        <source>启用逐零件渐变效果</source>
+        <translation>Farbverlauf pro Teil aktivieren</translation>
+    </message>
+    <message>
+        <source>点击添加锚点 · 拖动编辑 · 双击删除</source>
+        <translation>Klicken zum Hinzufügen eines Ankers · Ziehen zum Bearbeiten · Doppelklicken zum Entfernen</translation>
+    </message>
+    <message>
+        <source>参数校验失败</source>
+        <translation>Parameterprüfung fehlgeschlagen</translation>
+    </message>
+</context>
+<context>
+    <name>ConfigViewModel</name>
+    <message>
+        <source>Select at least 2 component filaments with ratios.</source>
+        <translation>Mindestens 2 Komponenten-Filamente mit Verhältnissen auswählen.</translation>
+    </message>
+    <message>
+        <source>Mixing needs at least 2 physical filaments.</source>
+        <translation>Zum Mischen werden mindestens 2 physische Filamente benötigt.</translation>
+    </message>
+</context>
 </TS>

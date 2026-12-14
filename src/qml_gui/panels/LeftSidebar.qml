@@ -50,13 +50,59 @@ Rectangle {
     // one-shot seed from the printer preset's nozzle count showed a single
     // row for multi-filament projects and never followed loads. The +/- buttons
     // still mirror into configVm.setExtruderCount, so the re-seed converges.
+    // v2.5.3 B4 (混色): virtual mixed slots render in their own section below
+    // (upstream update_mixed_filament_list builds them outside
+    // combos_filament), so the combo rows follow the PHYSICAL count only.
     Component.onCompleted: root.reseedFilamentRows()
     function reseedFilamentRows() {
         if (!root.configVm)
             return
-        const n = Math.max(1, root.configVm.filamentSlotCount())
+        // v2.5.3 B4: physicalFilamentSlotCount is a NOTIFY-ful Q_PROPERTY
+        // (mixed slots render in their own section, so the combo rows follow
+        // the physical count); the call inside the stateChanged handler
+        // re-seeds without a stale binding.
+        const n = Math.max(1, root.configVm.physicalFilamentSlotCount)
         if (n !== filamentRowCount)
             filamentRowCount = n
+    }
+
+    // v2.5.3 B4: delete/merge guard for mixed-filament dependencies (upstream
+    // Sidebar::change_filament wxMessageBox, Plater.cpp:5897-5930, plus the
+    // on_filaments_delete mixed remap warning). Every removal path (row
+    // delete button, title bar delete, the action menu's merge/delete) routes
+    // through here: a conflict surfaces the upstream warning first and runs
+    // the removal only on confirmation.
+    function confirmFilamentSlotRemoval(from, to) {
+        if (!root.editorVm || from < 0)
+            return
+        let conflict = null
+        if (root.configVm && root.configVm.mixedSlotConflictForRemoval) {
+            const impact = root.configVm.mixedSlotConflictForRemoval(from, to)
+            if (impact && impact.hasConflict)
+                conflict = impact
+        }
+        const runRemoval = function() {
+            if (to >= 0 && to !== from)
+                root.editorVm.mergeFilamentSlots(from, to)
+            else
+                root.editorVm.deleteFilamentSlot(from)
+        }
+        if (!conflict) {
+            runRemoval()
+            return
+        }
+        mixedRemovalConfirm.message = root.buildRemovalWarningText(from, to, conflict)
+        mixedRemovalConfirm.openWithAction(runRemoval)
+    }
+
+    function buildRemovalWarningText(from, to, conflict) {
+        if (to >= 0 && to !== from && conflict.mergeTargetUsesSource)
+            // Upstream change_filament text (Plater.cpp:5909-5912).
+            return qsTr("目标混色耗材丝使用了该物理耗材丝作为组分。合并将移除该物理耗材丝并可能使混色失效。继续？")
+        const refs = conflict.referencingSlots || []
+        const numbers = refs.map(r => String(r.number)).join(", ")
+        return qsTr("耗材丝 %1 正被以下混色耗材丝引用为组分: %2。\n删除后将使其组件失效，混色行将标记为异常。继续？")
+            .arg(from + 1).arg(numbers)
     }
     Connections {
         // Guarded: the sidebar instantiates on pages without a ConfigViewModel.
@@ -461,10 +507,15 @@ Rectangle {
             ]
             onExtraActionTriggered: (index) => {
                 if (index === 0) {
-                    if (root.filamentRowCount < 64) { // MAXIMUM_EXTRUDER_NUMBER (libslic3r.h:65)
-                        root.filamentRowCount += 1
+                    // v2.5.3 B4: the +/- buttons manage PHYSICAL slots; with a
+                    // mixed tail present the total count differs from the row
+                    // count, so both sides compute from the slot count
+                    // (upstream add_filament inserts after the last physical
+                    // filament, Plater.cpp:5940-5963).
+                    const total = root.configVm ? root.configVm.filamentSlotCount() : 1
+                    if (total < 64) { // MAXIMUM_EXTRUDER_NUMBER (libslic3r.h:65)
                         if (root.configVm)
-                            root.configVm.setExtruderCount(root.filamentRowCount)
+                            root.configVm.setExtruderCount(total + 1)
                     }
                 } else if (index === 1) {
                     Backend.showWipeTowerDialog()
@@ -478,7 +529,7 @@ Rectangle {
                     // the former setExtruderCount shortcut skipped the
                     // remap entirely).
                     if (root.editorVm && root.filamentRowCount > 1)
-                        root.editorVm.deleteFilamentSlot(root.filamentRowCount - 1)
+                        root.confirmFilamentSlotRemoval(root.filamentRowCount - 1, -1)
                 }
             }
             actionIcon: "qrc:/qml/assets/icons/orca_settings.svg"
@@ -499,6 +550,29 @@ Rectangle {
                 if (root.editorVm)
                     root.editorVm.setFilamentColourForSlot(
                         targetSlot, selectedColor.toString())
+            }
+        }
+
+        // v2.5.3 B4: the delete/merge guard confirmation (upstream
+        // Sidebar::change_filament wxMessageBox + Plater::on_filaments_delete
+        // mixed-remap warning, Plater.cpp:5897-5930).
+        ConfirmDialog {
+            id: mixedRemovalConfirm
+            dialogTitle: qsTr("警告")
+            confirmText: qsTr("继续")
+        }
+
+        // v2.5.3 B4: the virtual mixed-filament editor (upstream
+        // MixedFilamentDialog.{hpp,cpp}, Plater.cpp:5169-5184
+        // add_mixed_filament / edit_mixed_filament).
+        MixedFilamentDialog {
+            id: mixedFilamentDialog
+            configVm: root.configVm
+            editorVm: root.editorVm
+            onSlotCommitted: (slot) => {
+                // The slot vector grew (create) or a colour changed (edit);
+                // the row count re-seed and candidates follow stateChanged.
+                root.reseedFilamentRows()
             }
         }
 
@@ -670,9 +744,22 @@ Rectangle {
                     visible: root.filamentRowCount > 1
                     iconSource: "qrc:/qml/assets/icons/orca_delete_filament.svg"
                     toolTipText: qsTr("删除该耗材槽位")
-                    onClicked: if (root.editorVm) root.editorVm.deleteFilamentSlot(filamentPixelRow.index)
+                    onClicked: root.confirmFilamentSlotRemoval(filamentPixelRow.index, -1)
                 }
             }
+        }
+
+        // ── v2.5.3 B4 (混色): mixed-filament section (upstream
+        //    update_mixed_filament_list, Plater.cpp:4335-4560). The rows,
+        //    swatches and broken indicators live in the dedicated
+        //    MixedFilamentSection component; this file only wires the
+        //    entries into the shared dialog + removal guard.
+        MixedFilamentSection {
+            configVm: root.configVm
+            editorVm: root.editorVm
+            onEditRequested: (slot) => mixedFilamentDialog.openFor(slot)
+            onCreateRequested: () => mixedFilamentDialog.openFor(-1)
+            onRemovalRequested: (slot) => root.confirmFilamentSlotRemoval(slot, -1)
         }
 
         // ── 工艺 title band: process icon + Global/Objects pills +
@@ -1495,7 +1582,7 @@ Rectangle {
                     }
                     visible: !isSourceRow
                     enabled: !isSourceRow
-                    onTriggered: if (root.editorVm) root.editorVm.mergeFilamentSlots(
+                    onTriggered: root.confirmFilamentSlotRemoval(
                                      filamentActionMenu.menuRow, index)
                 }
                 onObjectAdded: (index, object) => mergeWithMenu.insertItem(index, object)
@@ -1509,8 +1596,8 @@ Rectangle {
             // (GUI_Factories.cpp:1948-1955); the gate is already checked at
             // popup time.
             visible: root.filamentRowCount > 1
-            onTriggered: if (root.editorVm && filamentActionMenu.menuRow >= 0)
-                             root.editorVm.deleteFilamentSlot(filamentActionMenu.menuRow)
+            onTriggered: if (filamentActionMenu.menuRow >= 0)
+                             root.confirmFilamentSlotRemoval(filamentActionMenu.menuRow, -1)
         }
     }
 

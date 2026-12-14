@@ -715,6 +715,14 @@ void SliceService::setFilamentSlots(const QStringList &presetNames,
   filamentSlotColours_ = colours;
 }
 
+void SliceService::setMixedFilamentConfig(const QHash<QString, QVariant> &mixedConfig)
+{
+  // v2.5.3 B4 (混色): keep the project mixed keys with the slot snapshot so
+  // both slice dispatch paths (startSlice and the batch/plate paths below)
+  // hand buildSlicePrintConfig a consistent per-slot shape.
+  mixedFilamentConfig_ = mixedConfig;
+}
+
 SequentialPrintClearance SliceService::packSequentialClearance(
     const Slic3r::Polygons &collision,
     const std::vector<std::pair<Slic3r::Polygon, float>> &height)
@@ -874,6 +882,7 @@ void SliceService::startSlice(const QString &projectName)
   configInputs.filamentSlotNames = filamentSlotNames_;
   configInputs.filamentSlotValues = filamentSlotValues_;
   configInputs.filamentSlotColours = filamentSlotColours_;
+  configInputs.mixedFilamentConfig = mixedFilamentConfig_;
   {
     const QString vendor = mergedPresetConfig_.value(QStringLiteral("printer_settings_id")).toString()
         + QLatin1Char(' ')
@@ -1698,6 +1707,7 @@ void SliceService::startSliceAllPlates(const QList<int> &plateIndices)
     job.configInputs.filamentSlotNames = filamentSlotNames_;
     job.configInputs.filamentSlotValues = filamentSlotValues_;
     job.configInputs.filamentSlotColours = filamentSlotColours_;
+    job.configInputs.mixedFilamentConfig = mixedFilamentConfig_;
     {
       const QString vendor = mergedPresetConfig_.value(QStringLiteral("printer_settings_id")).toString()
           + QLatin1Char(' ')

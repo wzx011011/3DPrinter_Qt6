@@ -162,6 +162,13 @@ struct PlateSliceExportInfo
   /// (PartPlate.cpp:8527 plate_data_item->filament_maps).
   int filamentMapMode = int(OWzx::FilamentMapMode::fmmDefault);
   QVector<int> filamentMaps;
+  /// v2.5.3 B4 (混色): 0-based config indices of the virtual mixed slots
+  /// actually used on this plate (upstream
+  /// GCodeProcessorResult::used_mixed_filaments, filled from
+  /// ToolOrdering::m_used_mixed_filaments at GCode.cpp:5117 and consumed by
+  /// PartPlate.cpp:8592-8607 plate metadata). Empty when no mixed slot is
+  /// assigned or none appears on a layer.
+  QVector<int> usedMixedFilaments;
 };
 
 class SliceArtifactExtractor

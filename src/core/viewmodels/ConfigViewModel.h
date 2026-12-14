@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QBitArray>
 #include <QHash>
 #include <QSet>
 #include <QStringList>
@@ -93,6 +94,14 @@ class ConfigViewModel final : public QObject
   // consumers read list[i] with a binding-tracked dependency instead of
   // re-evaluating Q_INVOKABLEs on every tick.
   Q_PROPERTY(QList<int> filamentSlotCompatibility READ filamentSlotCompatibility NOTIFY filamentSlotCompatibilityChanged)
+  // v2.5.3 B4: NOTIFY-ful mixed-slot info list for the sidebar rows
+  // (mixedFilamentSlots() as a binding-tracked property; see the
+  // filamentSlotCompatibility pattern above). The total / physical slot
+  // counts ride the same pattern so QML bindings re-evaluate on
+  // stateChanged instead of pinning the Q_INVOKABLE call result.
+  Q_PROPERTY(QVariantList mixedFilamentSlotList READ mixedFilamentSlots NOTIFY stateChanged)
+  Q_PROPERTY(int filamentSlotTotal READ filamentSlotCount NOTIFY stateChanged)
+  Q_PROPERTY(int physicalFilamentSlotCount READ physicalFilamentSlotCount NOTIFY stateChanged)
   // Settings visibility mode, app-wide like upstream app_config "user_mode"
   // (GUI_App::get_saved_mode / save_mode, GUI_App.cpp:8110-8164): 0 Simple,
   // 1 Advanced, 2 Expert. viewMode is the effective level a row's
@@ -280,10 +289,85 @@ public:
     QString primaryPreset;
     QStringList additionalPresets;
     QStringList colours;
+    // v2.5.3 B4 (混色): project-level mixed-filament metadata riding the
+    // same snapshot (upstream PresetBundle::project_config per-slot arrays,
+    // kept physical-first with mixed slots at the tail). Serialized engine
+    // texts: bools "0"/"1", components "1,3", ratios "0.3333,0.6667",
+    // gradient range "0.9,0.1", curve "x0,y0[,...]|x1,y1...".
+    QStringList mixedFlags;
+    QStringList mixedComponents;
+    QStringList mixedSublayerRatios;
+    QStringList mixedGradientFlags;
+    QStringList mixedGradientRange;
+    QStringList mixedGradientCurve;
+    QStringList mixedGradientPerPart;
   };
   FilamentSlots filamentSlots() const;
   void restoreFilamentSlots(const FilamentSlots &state);
   Q_INVOKABLE bool removeFilamentSlotAt(int slot);
+  /// B4: slots whose filament_is_mixed flag is set (physical filaments are
+  /// the complement). Upstream Plater::mixed_filament_config_indices.
+  Q_INVOKABLE QList<int> mixedFilamentSlotIndices() const;
+  /// Number of non-mixed slots (upstream PresetBundle::num_physical_filaments).
+  /// The sidebar rows and the physical +/- buttons follow this, not the
+  /// total count: mixed slots render in their own section. Exposed as a
+  /// NOTIFY-ful Q_PROPERTY (see below) — a Q_INVOKABLE of the same name
+  /// would collide with the property in QML member lookup.
+  int physicalFilamentSlotCount() const;
+  /// Whether slot `slot` (0-based) is a virtual mixed slot.
+  Q_INVOKABLE bool isMixedFilamentSlot(int slot) const;
+
+  // ── v2.5.3 B4: mixed-filament (混色) slot management ────────────────────
+  // Upstream Sidebar::update_mixed_filament_list / add_mixed_filament /
+  // edit_mixed_filament / delete_mixed_filament_at (Plater.cpp:4335-5400)
+  // and the MixedFilamentDialog workflow. All parse/format/color/validation
+  // work delegates to MixedFilamentService (the engine's FilamentMixer).
+  /// Per-mixed-slot display info (one entry per mixed slot):
+  /// {slot, number, components:[1-based], ratiosPercent, gradient,
+  ///  gradientDirection, perPart, curveAnchors, color, broken, typeMismatch,
+  ///  gradientStops}.
+  Q_INVOKABLE QVariantList mixedFilamentSlots() const;
+  /// Editor dialog input: physical component pool + the row being edited.
+  /// {physicalColors, physicalNames, physicalTypes, physicalCount,
+  ///  maxSlots, existing: {...}|null, broken: bool}.
+  Q_INVOKABLE QVariantMap mixedFilamentEditorContext(int slot) const;
+  /// Validate a dialog draft against the (simulated) slot metadata without
+  /// committing: engine validate_mixed_filament_params over the draft shape.
+  /// draft: {components:[1-based], ratiosPercent, gradient, gradientDirection,
+  /// perPart, curveAnchors}.
+  Q_INVOKABLE QVariantMap validateMixedFilamentDraft(const QVariantMap &draft,
+                                                     int editSlot) const;
+  /// Create (slot == -1, appended after the last slot) or edit (slot >= 0) a
+  /// virtual mixed slot. Runs the same validation first and returns
+  /// {ok, errors, slot} without touching state on failure.
+  Q_INVOKABLE QVariantMap commitMixedFilamentSlot(int slot, const QVariantMap &draft);
+  /// Delete/merge guard (upstream Plater.cpp:5897-5930
+  /// Sidebar::change_filament + Plater::on_filaments_delete mixed remap):
+  /// removal impact of slot `from` when merged into `to` (to < 0 = plain
+  /// delete). {fromIsMixed, toIsMixed, mergeTargetUsesSource,
+  /// referencingSlots: [{slot, number, components}]}.
+  Q_INVOKABLE QVariantMap mixedSlotConflictForRemoval(int from, int to) const;
+  /// Raw slot count cap (upstream EnforcerBlockerType::ExtruderMax,
+  /// libslic3r MAXIMUM_EXTRUDER_NUMBER).
+  Q_INVOKABLE int filamentSlotLimit() const;
+  /// Blended colour of slot `slot` (0-based): fixed slots blend via the
+  /// engine over the current physical colours, gradient slots take the ramp
+  /// midpoint, physical slots return the stored colour ("" when unset).
+  Q_INVOKABLE QString mixedFilamentComputedColour(int slot) const;
+  /// True when slot `slot` references a deleted/invalid component set
+  /// (upstream check_mixed_filament_integrity) or mixes mismatched types
+  /// (check_mixed_filament_type_consistency).
+  Q_INVOKABLE bool mixedFilamentSlotBroken(int slot) const;
+  /// Editor-dialog preview helpers over MixedFilamentService (the engine's
+  /// FilamentMixer -- no QML-side color math).
+  Q_INVOKABLE QString mixedBlendPreview(const QVariantList &hexColors,
+                                        const QVariantList &weightsPercent) const;
+  Q_INVOKABLE QVariantList mixedGradientRamp(const QString &firstHex, const QString &secondHex,
+                                             const QString &curveText, const QString &rangeText,
+                                             int steps) const;
+  Q_INVOKABLE QVariantList mixedCurveSamples(const QString &curveText, const QString &rangeText,
+                                             int steps) const;
+  Q_INVOKABLE QString mixedSerializeGradientCurve(const QVariantList &anchors) const;
   /// C6: the plater colour chip edits the PROJECT's per-slot colour, as
   /// upstream does (PresetComboBoxes.cpp:267-290 writes
   /// project_config.filament_colour[idx]); presets are never touched. The
@@ -298,6 +382,12 @@ public:
   QStringList slotFilamentPresetNames() const;
   QList<QHash<QString, QVariant>> slotFilamentPresetValues() const;
   QStringList slotFilamentColours() const;
+  /// v2.5.3 B4: the 7 project-level mixed-filament keys for the slice
+  /// config (upstream full_fff_config applies project_config; the Qt slice
+  /// builder writes them sized to the slot count). Values are QStringList
+  /// columns (bools as "0"/"1" engine texts). Non-const: repairs the
+  /// metadata sizing invariant as a side effect.
+  QHash<QString, QVariant> mixedFilamentConfigOverlay();
   Q_INVOKABLE bool isFilamentCompatibleForSlot(int slot) const;
   Q_INVOKABLE bool requestCurrentPrintPreset(const QString &name);
   Q_INVOKABLE bool saveCurrentPreset();
@@ -702,7 +792,9 @@ private:
   /// (DynamicPrintConfig::get_filament_type, Plater.cpp:1392-1396), cached by
   /// preset name so value edits do not rebuild an engine config per edit.
   /// Invalidated by refreshPresetDerivedState on every preset-store change.
-  QString filamentTypeForPreset(const QString &presetName);
+  /// Const so the NOTIFY-ful mixed-slot list can read slot types; the cache
+  /// is a lazily filled memo (mutable).
+  QString filamentTypeForPreset(const QString &presetName) const;
   ConfigOptionModel *optionModelForTier(const QString &tier) const;
   /// Runs the upstream toggle_field / toggle_line rules (OptionToggleRules)
   /// over the current values and pushes the result into the three models.
@@ -746,6 +838,32 @@ private:
   /// for the global tier: the dropdown display and the stored value must
   /// agree once a slot vanishes).
   void repairOutOfRangeFilamentSlotKeys(int newSlotCount);
+  // ── v2.5.3 B4 mixed-filament internals (implemented in
+  // ConfigMixedFilament.cpp) ────────────────────────────────────────────────
+  /// The mixed-slot bit array over all slots for the DynamicEnumCandidates
+  /// physical/full split.
+  QBitArray mixedSlotsBitArray() const;
+  /// Grow/shrink the 7 mixed arrays to `newCount` with upstream defaults
+  /// (resize_mixed_filament_metadata: truncate to min(old, size), then
+  /// resize, fresh entries empty/false). Physical-first is maintained by the
+  /// insert/erase helpers, not by resize alone.
+  void resizeMixedMetadata(int newCount);
+  /// Erase slot `slot` from the 7 mixed arrays after remapping component
+  /// references (upstream PresetBundle::update_num_filaments tail: a
+  /// physical delete remaps first, then erases the element everywhere).
+  void eraseMixedSlot(int slot);
+  /// Insert a fresh (default) metadata column for the appended tail slot.
+  void appendMixedSlotMetadata();
+  /// Recompute a mixed slot's blended colour into the slot-colour vector
+  /// (fixed: blend_color_multi; gradient: ramp midpoint; broken: leave).
+  void refreshMixedSlotColour(int slot);
+  /// Physical slot indices, colours, preset display types/names for the
+  /// editor dialog + guards.
+  QStringList physicalSlotColours() const;
+  QStringList physicalSlotTypes() const;
+  /// Count per-slot columns of the 7 mixed arrays (they can only be short
+  /// mid-migration; commitMixedFilamentSlot repairs on write).
+  int mixedMetadataSize() const;
   bool queuePendingAction(const QString &action, const QString &target);
   void clearPendingAction();
   bool applyPendingAction();
@@ -819,6 +937,18 @@ private:
   /// C6: project-level per-slot colour overrides (index = slot, slot 0 =
   /// filament 1). Empty entry = use the slot preset's colour.
   QStringList filamentSlotColours_;
+  /// v2.5.3 B4 (混色): project-level mixed-filament metadata, one column per
+  /// slot, engine-serialized texts (see FilamentSlots above). Kept sized to
+  /// filamentSlotCount() with mixed slots at the tail (upstream
+  /// PresetBundle::project_config arrays, resize_mixed_filament_metadata
+  /// semantics).
+  QStringList filamentMixedFlags_;
+  QStringList filamentMixedComponents_;
+  QStringList filamentMixedSublayerRatios_;
+  QStringList filamentMixedGradientFlags_;
+  QStringList filamentMixedGradientRange_;
+  QStringList filamentMixedGradientCurve_;
+  QStringList filamentMixedGradientPerPart_;
   /// Compatibility bitmap mirror of filamentSlotPresets_ (+ slot 0), see
   /// refreshFilamentSlotCompatibility().
   QList<int> filamentSlotCompatibility_;
@@ -826,7 +956,7 @@ private:
   QHash<QString, QVariant> filamentPresetValues_;
   QHash<QString, QVariant> printPresetValues_;
   /// Preset name -> filament display type (see filamentTypeForPreset).
-  QHash<QString, QString> filamentTypeByPreset_;
+  mutable QHash<QString, QString> filamentTypeByPreset_;
   /// PresetService::presetsChanged coalescing state (see onPresetsChanged).
   QSet<int> pendingPresetCategories_;
   bool presetRefreshScheduled_ = false;

@@ -3139,6 +3139,14 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 <context>
     <name>ConfigViewModel</name>
     <message>
+        <source>Select at least 2 component filaments with ratios.</source>
+        <translation>Select at least 2 component filaments with ratios.</translation>
+    </message>
+    <message>
+        <source>Mixing needs at least 2 physical filaments.</source>
+        <translation>Mixing needs at least 2 physical filaments.</translation>
+    </message>
+    <message>
         <location filename="../src/core/viewmodels/ConfigViewModel.cpp" line="+832" />
         <source>黄铜</source>
         <translation type="unfinished" />
@@ -6174,6 +6182,44 @@ Inspect the printed tower: each band shows the corner quality at its limit; pick
 </context>
 <context>
     <name>LeftSidebar</name>
+    <message>
+        <source>混色耗材丝</source>
+        <translation>混色耗材丝</translation>
+    </message>
+    <message>
+        <source>添加混色耗材丝</source>
+        <translation>添加混色耗材丝</translation>
+    </message>
+    <message>
+        <source>移除最后一个混色耗材丝</source>
+        <translation>移除最后一个混色耗材丝</translation>
+    </message>
+    <message>
+        <source>编辑混色耗材丝</source>
+        <translation>编辑混色耗材丝</translation>
+    </message>
+    <message>
+        <source>移除混色耗材丝</source>
+        <translation>移除混色耗材丝</translation>
+    </message>
+    <message>
+        <source>混色耗材丝的组分无效或不匹配，请重新编辑</source>
+        <translation>混色耗材丝的组分无效或不匹配，请重新编辑</translation>
+    </message>
+    <message>
+        <source>目标混色耗材丝使用了该物理耗材丝作为组分。合并将移除该物理耗材丝并可能使混色失效。继续？</source>
+        <translation>目标混色耗材丝使用了该物理耗材丝作为组分。合并将移除该物理耗材丝并可能使混色失效。继续？</translation>
+    </message>
+    <message>
+        <source>耗材丝 %1 正被以下混色耗材丝引用为组分: %2。
+删除后将使其组件失效，混色行将标记为异常。继续？</source>
+        <translation>耗材丝 %1 正被以下混色耗材丝引用为组分: %2。
+删除后将使其组件失效，混色行将标记为异常。继续？</translation>
+    </message>
+    <message>
+        <source>警告</source>
+        <translation>警告</translation>
+    </message>
     <message>
         <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="+193" />
         <source>打印机</source>
@@ -17666,4 +17712,79 @@ Please note that saving will overwrite the current preset.</source>
             <translation>未选中可编辑的模型部件</translation>
         </message>
  </context>
+<context>
+    <name>MixedFilamentDialog</name>
+    <message>
+        <source>混色耗材丝</source>
+        <translation>混色耗材丝</translation>
+    </message>
+    <message>
+        <source>编辑混色耗材丝</source>
+        <translation>编辑混色耗材丝</translation>
+    </message>
+    <message>
+        <source>添加混色耗材丝</source>
+        <translation>添加混色耗材丝</translation>
+    </message>
+    <message>
+        <source>取消</source>
+        <translation>取消</translation>
+    </message>
+    <message>
+        <source>确定</source>
+        <translation>确定</translation>
+    </message>
+    <message>
+        <source>组分耗材 (%1)</source>
+        <translation>组分耗材 (%1)</translation>
+    </message>
+    <message>
+        <source>耗材 %1</source>
+        <translation>耗材 %1</translation>
+    </message>
+    <message>
+        <source>添加组分耗材</source>
+        <translation>添加组分耗材</translation>
+    </message>
+    <message>
+        <source>移除组分</source>
+        <translation>移除组分</translation>
+    </message>
+    <message>
+        <source>实时预览</source>
+        <translation>实时预览</translation>
+    </message>
+    <message>
+        <source>%1: %2%</source>
+        <translation>%1: %2%</translation>
+    </message>
+    <message>
+        <source>至少选择 2 个组分耗材</source>
+        <translation>至少选择 2 个组分耗材</translation>
+    </message>
+    <message>
+        <source>渐变色模式（Z 轴渐变）</source>
+        <translation>渐变色模式（Z 轴渐变）</translation>
+    </message>
+    <message>
+        <source>A → B（顶部为 A）</source>
+        <translation>A → B（顶部为 A）</translation>
+    </message>
+    <message>
+        <source>B → A（顶部为 B）</source>
+        <translation>B → A（顶部为 B）</translation>
+    </message>
+    <message>
+        <source>启用逐零件渐变效果</source>
+        <translation>启用逐零件渐变效果</translation>
+    </message>
+    <message>
+        <source>点击添加锚点 · 拖动编辑 · 双击删除</source>
+        <translation>点击添加锚点 · 拖动编辑 · 双击删除</translation>
+    </message>
+    <message>
+        <source>参数校验失败</source>
+        <translation>参数校验失败</translation>
+    </message>
+</context>
 </TS>

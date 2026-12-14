@@ -488,6 +488,13 @@ public:
                         const QList<QHash<QString, QVariant>> &presetValues,
                         const QStringList &colours);
 
+  /// v2.5.3 B4 (混色): the 7 project-level mixed-filament keys
+  /// (filament_is_mixed / filament_mixed_components / ... as QStringList
+  /// columns, bools as "0"/"1"). Rides the slice-config snapshot into
+  /// buildSlicePrintConfig, which writes them as typed engine vectors sized
+  /// to the slot count (upstream full_fff_config applies project_config).
+  void setMixedFilamentConfig(const QHash<QString, QVariant> &mixedConfig);
+
   /// v2.7 P0: set bed shape in millimeters, aligned with CLI path CliRunner.cpp:397-399.
   /// Uses ConfigOptionPoints directly because bed_shape is not suitable for the generic preset path.
   /// Coordinates are millimeters and converted to internal coord_t units during injection.
@@ -646,6 +653,8 @@ private:
   QStringList filamentSlotNames_;
   QList<QHash<QString, QVariant>> filamentSlotValues_;
   QStringList filamentSlotColours_;
+  /// v2.5.3 B4: project-level mixed-filament keys (see setMixedFilamentConfig).
+  QHash<QString, QVariant> mixedFilamentConfig_;
   /// Bed shape in millimeters. Empty means using full_print_config defaults.
   /// startSlice injects it via set_key_value("bed_shape", ConfigOptionPoints).
   QVector<QPointF> bedShape_;

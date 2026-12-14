@@ -1771,6 +1771,10 @@ void EditorViewModel::pushSliceConfigToService()
   sliceService_->setFilamentSlots(configViewModel_->slotFilamentPresetNames(),
                                   configViewModel_->slotFilamentPresetValues(),
                                   configViewModel_->slotFilamentColours());
+  // v2.5.3 B4 (混色): the 7 project-level mixed-filament keys ride the same
+  // snapshot; buildSlicePrintConfig writes them as engine vectors sized to
+  // the slot count (upstream full_fff_config applies project_config).
+  sliceService_->setMixedFilamentConfig(configViewModel_->mixedFilamentConfigOverlay());
   // v2.7 P0: ensure bed_shape is set (mirror CLI). R-P1.I: use the printer
   // preset's bed (syncBedFromPrinterPreset keeps bedWidth/bedDepth/origins in
   // sync from printable_area) instead of an unconditional 220x220 -- non-220

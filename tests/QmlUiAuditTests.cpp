@@ -11118,6 +11118,9 @@ void QmlUiAuditTests::dialogReachabilitySourceAudit()
       // opens it (uvEditorDialog id in the panel file).
       {QStringLiteral("TextureUvEditorDialog.qml"),
        QStringLiteral("uvEditorDialog.open()")},
+      // v2.5.3 B4 (混色): hosted in LeftSidebar; the section's add/edit
+      // entries open it for a new or an existing slot (openFor(-1) = create).
+      {QStringLiteral("MixedFilamentDialog.qml"), QStringLiteral("mixedFilamentDialog.openFor(")},
   };
 
   // 1. Every dialogs/*.qml on disk is qrc-registered and present in the table.

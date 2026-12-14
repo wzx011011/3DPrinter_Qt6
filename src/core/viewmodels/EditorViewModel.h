@@ -1492,6 +1492,11 @@ public:
   void setAppSettingsService(AppSettingsService *settings);
   /// 删除指定耗材槽位（对齐上游 filament slot management）
   Q_INVOKABLE bool deleteFilamentSlot(int index);
+  /// v2.5.3 B4 (混色): create (slot == -1) / edit (slot >= 0) a virtual
+  /// mixed filament through ConfigViewModel::commitMixedFilamentSlot, then
+  /// refresh the plater colour mirror + paint swatches the same way the
+  /// per-slot colour edit does (validation errors return {ok:false,...}).
+  Q_INVOKABLE QVariantMap commitMixedFilamentSlot(int slot, const QVariantMap &draft);
   /// 合并两个耗材槽位的预设（对齐上游 filament slot merge）
   Q_INVOKABLE bool mergeFilamentSlots(int from, int to);
   Q_INVOKABLE void fixMeshForObject(int i);

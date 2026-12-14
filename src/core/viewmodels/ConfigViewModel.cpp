@@ -18,6 +18,7 @@
 #include "core/services/PresetValueTransaction.h"
 #include "core/services/SliceConfigBuilder.h"
 #include "core/services/DynamicEnumCandidates.h"
+#include "core/services/MixedFilamentService.h" // v2.5.3 B4 mixed-filament helpers
 #include "core/services/PrintHost/PrintHostCapabilities.h" // 5.2 Print Host batch A
 #include "core/services/ProjectService.h"
 #include "core/model/ConfigOptionModel.h"
@@ -2605,6 +2606,10 @@ bool ConfigViewModel::requestFilamentPresetForSlot(int slot, const QString &name
   {
     while (filamentSlotPresets_.size() < slot)
       filamentSlotPresets_.append(currentFilamentPreset_);
+    // v2.5.3 B4: keep the mixed metadata columns aligned with the grown
+    // slot vector (fresh default columns; upstream resize_mixed_filament_
+    // metadata runs on every slot-count change).
+    resizeMixedMetadata(filamentSlotCount());
     if (filamentSlotPresets_.at(slot - 1) == plain)
       return true;
     filamentSlotPresets_[slot - 1] = plain;
@@ -2621,7 +2626,12 @@ bool ConfigViewModel::requestFilamentPresetForSlot(int slot, const QString &name
 
 ConfigViewModel::FilamentSlots ConfigViewModel::filamentSlots() const
 {
-  return {currentFilamentPreset_, filamentSlotPresets_, filamentSlotColours_};
+  FilamentSlots state{currentFilamentPreset_, filamentSlotPresets_, filamentSlotColours_,
+                      filamentMixedFlags_, filamentMixedComponents_,
+                      filamentMixedSublayerRatios_, filamentMixedGradientFlags_,
+                      filamentMixedGradientRange_, filamentMixedGradientCurve_,
+                      filamentMixedGradientPerPart_};
+  return state;
 }
 
 void ConfigViewModel::restoreFilamentSlots(const FilamentSlots &state)
@@ -2630,6 +2640,16 @@ void ConfigViewModel::restoreFilamentSlots(const FilamentSlots &state)
   currentFilamentPreset_ = state.primaryPreset;
   filamentSlotPresets_ = state.additionalPresets;
   filamentSlotColours_ = state.colours;
+  filamentMixedFlags_ = state.mixedFlags;
+  filamentMixedComponents_ = state.mixedComponents;
+  filamentMixedSublayerRatios_ = state.mixedSublayerRatios;
+  filamentMixedGradientFlags_ = state.mixedGradientFlags;
+  filamentMixedGradientRange_ = state.mixedGradientRange;
+  filamentMixedGradientCurve_ = state.mixedGradientCurve;
+  filamentMixedGradientPerPart_ = state.mixedGradientPerPart;
+  // Mid-migration snapshots can carry short metadata; resize keeps the
+  // per-slot arrays aligned with the restored slot vector.
+  resizeMixedMetadata(filamentSlotCount());
   if (primaryChanged)
   {
     if (presetService_)
@@ -2649,6 +2669,14 @@ bool ConfigViewModel::removeFilamentSlotAt(int slot)
 {
   if (filamentSlotCount() <= 1 || slot < 0 || slot >= filamentSlotCount())
     return false;
+
+  // v2.5.3 B4: the mixed metadata follows the same removal (upstream
+  // PresetBundle::update_num_filaments: a physical delete remaps component
+  // references first — component == del -> 0 sentinel, > del -> -1 — then
+  // every mixed array erases the column). The erase runs against the live
+  // member arrays while the slot count still includes the removed slot, so
+  // the remap and bounds see the pre-delete shape.
+  eraseMixedSlot(slot);
 
   auto state = filamentSlots();
   if (slot == 0)
@@ -2672,18 +2700,75 @@ void ConfigViewModel::setExtruderCount(int count)
   // (upstream PresetBundle::update_multi_material_filament_presets resizes
   // filament_presets). Slots beyond the count drop; new slots inherit the
   // global selection.
+  // v2.5.3 B4: mixed slots sit at the tail of the slot vectors (upstream
+  // add_custom_filament, Plater.cpp:5940-5963), so a physical +/- pass must
+  // insert a new slot after the LAST PHYSICAL slot and erase the last
+  // physical slot on shrink — the mixed tail only unwinds once no physical
+  // preset is left. With no mixed slot this is the plain append/pop it
+  // always was. Index spaces: filamentSlotPresets_ is slot-1 indexed (slot
+  // 0 = the global selection), the colours and mixed arrays are slot indexed.
   // NOTE: the local must NOT be named "slots" — it is a Qt keyword macro
   // and would expand to nothing, breaking the declaration (C2513).
   const int slotCount = qMax(0, count - 1);
   if (filamentSlotPresets_.size() == slotCount)
     return;
+  const auto mixedInPresets = [this]() {
+    int n = 0;
+    for (int i = 0; i < filamentSlotPresets_.size() && i < filamentMixedFlags_.size(); ++i)
+      n += filamentMixedFlags_.at(i) == QLatin1String("1") ? 1 : 0;
+    return n;
+  };
   while (filamentSlotPresets_.size() > slotCount)
-    filamentSlotPresets_.removeLast();
+  {
+    // Shrink: the last PHYSICAL preset goes first (upstream titlebar
+    // delete_filament deletes the last combo); once only mixed presets
+    // remain, the mixed tail itself unwinds (a mixed delete needs no
+    // component remap). eraseMixedSlot runs while the slot count still
+    // includes the removed slot so its bounds and remap see the pre-delete
+    // shape.
+    const int presetsSize = filamentSlotPresets_.size();
+    const int physicalPresets = presetsSize - mixedInPresets();
+    const int removePresetsAt = physicalPresets > 0 ? physicalPresets - 1 : presetsSize - 1;
+    const int removeSlotAt = removePresetsAt + 1;
+    eraseMixedSlot(removeSlotAt);
+    filamentSlotPresets_.removeAt(removePresetsAt);
+    if (removeSlotAt < filamentSlotColours_.size())
+      filamentSlotColours_.removeAt(removeSlotAt);
+  }
   while (filamentSlotPresets_.size() < slotCount)
-    filamentSlotPresets_.append(currentFilamentPreset_);
+  {
+    // Grow: the new physical slot lands after the last physical slot
+    // (upstream insert_pos = num_physical_filaments + rotate), so the mixed
+    // tail stays at the tail. With no mixed slots this is a plain append.
+    const int insertPresetsAt = filamentSlotPresets_.size() - mixedInPresets();
+    filamentSlotPresets_.insert(insertPresetsAt, currentFilamentPreset_);
+    // The colours and mixed arrays are slot indexed: a fresh default column
+    // opens at the new slot and the mixed tail shifts right by one.
+    const int newSlotIndex = insertPresetsAt + 1;
+    filamentSlotColours_.insert(std::min(newSlotIndex, int(filamentSlotColours_.size())), QString());
+    resizeMixedMetadata(filamentSlotCount());
+    for (QStringList *list : {&filamentMixedFlags_, &filamentMixedComponents_,
+                              &filamentMixedSublayerRatios_, &filamentMixedGradientFlags_,
+                              &filamentMixedGradientRange_, &filamentMixedGradientCurve_,
+                              &filamentMixedGradientPerPart_})
+    {
+      if (list->size() > newSlotIndex)
+      {
+        const QString fresh = list->takeLast();
+        list->insert(newSlotIndex, fresh);
+      }
+      else
+      {
+        while (list->size() < filamentSlotCount())
+          list->append(QString());
+      }
+    }
+  }
   // Colours follow the slot vector (slot 0 + the per-slot entries).
   while (filamentSlotColours_.size() > slotCount + 1)
     filamentSlotColours_.removeLast();
+  while (filamentSlotColours_.size() < slotCount + 1)
+    filamentSlotColours_.append(QString());
   // The resized printer vectors are unsaved user work: a background reload
   // after an external preset write must not drop them.
   markTierHandEdited(QStringLiteral("printer"));
@@ -2919,7 +3004,7 @@ void injectFilamentTypeKeys(Slic3r::DynamicPrintConfig &config, const QHash<QStr
 }
 } // namespace
 
-QString ConfigViewModel::filamentTypeForPreset(const QString &presetName)
+QString ConfigViewModel::filamentTypeForPreset(const QString &presetName) const
 {
   const auto cached = filamentTypeByPreset_.constFind(presetName);
   if (cached != filamentTypeByPreset_.constEnd())
@@ -2989,9 +3074,11 @@ void ConfigViewModel::refreshDynamicEnumOptions()
     slotTypes.append(filamentTypeForPreset(filamentPresetForSlot(slot)));
     slotColours.append(filamentColourForSlot(slot));
   }
-  // Qt has no mixed (MMU blend) slots yet, so the physical filter passes an
-  // all-clear bit array and stays dormant -- the D2 unit test pins it.
-  const QBitArray mixedSlots(qMax(count, 0), false);
+  // v2.5.3 B4: real mixed-slot flags from the project metadata. The physical
+  // filter (support/wipe selectors) skips the virtual blended slots, the
+  // per-feature *_filament_id tables list every slot (upstream
+  // DynamicFilamentList physical_only, Plater.cpp:1390-1391).
+  const QBitArray mixedSlots = mixedSlotsBitArray();
   const DynamicEnumCandidates::Candidates fullList =
       DynamicEnumCandidates::filamentSlots(slotTypes, slotColours, mixedSlots, /*physicalOnly=*/false);
   const DynamicEnumCandidates::Candidates physicalList =
@@ -3107,6 +3194,28 @@ QVariantMap ConfigViewModel::projectPresetConfigOverlay() const
   overlay.insert(QStringLiteral("print_settings_id"), currentPrintPreset_);
   overlay.insert(QStringLiteral("filament_settings_id"), slotList);
   overlay.insert(QStringLiteral("filament_colour"), slotFilamentColours());
+  // v2.5.3 B4 (混色): the 7 project-level mixed-filament keys round-trip with
+  // the project exactly like filament_colour (upstream s_project_options,
+  // PresetBundle.cpp:160-168). The 3 bool keys normalize to explicit
+  // "0"/"1" texts -- the engine's coBools JSON reader rejects empty tokens
+  // (ConfigOptionBools deserialize throws on ""), so a sparse QStringList
+  // would break the store's own config re-read. Text keys keep "" columns
+  // (coStrings deserialize them natively). applyProjectConfig consumes
+  // everything back into the metadata arrays.
+  const auto normalizedFlags = [](const QStringList &flags) {
+    QStringList out;
+    out.reserve(flags.size());
+    for (const QString &f : flags)
+      out.append(f == QLatin1String("1") ? QStringLiteral("1") : QStringLiteral("0"));
+    return out;
+  };
+  overlay.insert(QStringLiteral("filament_is_mixed"), normalizedFlags(filamentMixedFlags_));
+  overlay.insert(QStringLiteral("filament_mixed_components"), filamentMixedComponents_);
+  overlay.insert(QStringLiteral("filament_mixed_sublayer_ratios"), filamentMixedSublayerRatios_);
+  overlay.insert(QStringLiteral("filament_mixed_gradient"), normalizedFlags(filamentMixedGradientFlags_));
+  overlay.insert(QStringLiteral("filament_mixed_gradient_range"), filamentMixedGradientRange_);
+  overlay.insert(QStringLiteral("filament_mixed_gradient_curve"), filamentMixedGradientCurve_);
+  overlay.insert(QStringLiteral("filament_mixed_gradient_per_part"), normalizedFlags(filamentMixedGradientPerPart_));
   // OWzx (2026-11-10, project round-trip): carry the FULL effective
   // parameter set (printer+filament+print tiers, project-imported
   // parameters, ecosystem layer) so a saved project reloads with its
@@ -3417,6 +3526,8 @@ void ConfigViewModel::applyToggleRules(const QHash<QString, QVariant> &scopeValu
   ctx.extruderIndex = machineOptions_ ? machineOptions_->activeExtruder() : 0;
   // reset_invalid_filament: slot count + the plater global config fallback.
   ctx.filamentCount = filamentSlotCount();
+  // v2.5.3 B4: the physical-only selector reset also rejects mixed slots.
+  ctx.isMixedSlot = [this](int slot0Based) { return isMixedFilamentSlot(slot0Based); };
   ctx.globalConfig = [this](const QString &key) { return globalOptionValues_.value(key); };
 
   // The rules read libslic3r option defs; a def-level exception must never
@@ -4599,6 +4710,58 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
                                     : QString());
   }
 
+  // v2.5.3 B4 (混色): restore the 7 project-level mixed-filament keys into
+  // the metadata arrays (upstream PresetBundle load_mixed_filament_settings,
+  // PresetBundle.cpp:3888-3902). Bools accept "1"/"0" string lists (the
+  // engine's coBools serialize) or bool lists; the per-slot text keys pass
+  // through verbatim; a comma-joined single string (the engine-load path
+  // serializes vectors that way) is split first.
+  const auto mixedListValue = [](const QVariant &raw) -> QStringList {
+    if (raw.typeId() == QMetaType::QStringList || raw.typeId() == QMetaType::QVariantList)
+    {
+      QStringList out;
+      for (const QVariant &item : raw.toList())
+        out.append(item.toString());
+      return out;
+    }
+    const QString text = raw.toString();
+    if (text.isEmpty())
+      return {};
+    return text.split(QLatin1Char(','));
+  };
+  {
+    const QStringList flags = mixedListValue(config.value(QStringLiteral("filament_is_mixed")));
+    if (!flags.isEmpty())
+    {
+      filamentMixedFlags_ = flags;
+      filamentMixedComponents_ =
+          mixedListValue(config.value(QStringLiteral("filament_mixed_components")));
+      filamentMixedSublayerRatios_ =
+          mixedListValue(config.value(QStringLiteral("filament_mixed_sublayer_ratios")));
+      filamentMixedGradientFlags_ =
+          mixedListValue(config.value(QStringLiteral("filament_mixed_gradient")));
+      filamentMixedGradientRange_ =
+          mixedListValue(config.value(QStringLiteral("filament_mixed_gradient_range")));
+      filamentMixedGradientCurve_ =
+          mixedListValue(config.value(QStringLiteral("filament_mixed_gradient_curve")));
+      filamentMixedGradientPerPart_ =
+          mixedListValue(config.value(QStringLiteral("filament_mixed_gradient_per_part")));
+      // Sizing invariant: the arrays ride the (possibly grown) slot vector
+      // with the same resize_mixed_filament_metadata defaults upstream uses.
+      resizeMixedMetadata(filamentSlotCount());
+      // Gradient-curve healing (upstream sanitize_mixed_gradient_curve_array,
+      // FilamentMixer.cpp:636-650): a corrupted single-point curve clears to
+      // the linear range fallback.
+      for (int i = 0; i < filamentMixedGradientCurve_.size(); ++i)
+      {
+        const QString &curveText = filamentMixedGradientCurve_.at(i);
+        if (!curveText.isEmpty()
+            && OWzx::MixedFilamentService::parseGradientCurveAnchors(curveText).isEmpty())
+          filamentMixedGradientCurve_[i] = QString();
+      }
+    }
+  }
+
   // Apply remaining config keys into the editable print-tier state.
   for (auto it = config.constBegin(); it != config.constEnd(); ++it)
   {
@@ -4614,6 +4777,17 @@ void ConfigViewModel::applyProjectConfig(const QHash<QString, QVariant> &config)
         key == QStringLiteral("filament_colour") ||
         key == QStringLiteral("print_sequence") ||
         key == QStringLiteral("total_filament_names"))
+      continue;
+    // v2.5.3 B4: the 7 mixed-filament arrays were consumed into the project
+    // metadata above; dumping them into the print tier would shadow the
+    // live slot-state truth with a stale copy.
+    if (key == QStringLiteral("filament_is_mixed") ||
+        key == QStringLiteral("filament_mixed_components") ||
+        key == QStringLiteral("filament_mixed_sublayer_ratios") ||
+        key == QStringLiteral("filament_mixed_gradient") ||
+        key == QStringLiteral("filament_mixed_gradient_range") ||
+        key == QStringLiteral("filament_mixed_gradient_curve") ||
+        key == QStringLiteral("filament_mixed_gradient_per_part"))
       continue;
     printPresetValues_[key] = it.value();
   }

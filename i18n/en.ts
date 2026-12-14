@@ -3440,6 +3440,44 @@
 <context>
     <name>LeftSidebar</name>
     <message>
+        <source>混色耗材丝</source>
+        <translation>Mixed Filament</translation>
+    </message>
+    <message>
+        <source>添加混色耗材丝</source>
+        <translation>Add Mixed Filament</translation>
+    </message>
+    <message>
+        <source>移除最后一个混色耗材丝</source>
+        <translation>Remove last mixed filament</translation>
+    </message>
+    <message>
+        <source>编辑混色耗材丝</source>
+        <translation>Edit Mixed Filament</translation>
+    </message>
+    <message>
+        <source>移除混色耗材丝</source>
+        <translation>Remove mixed filament</translation>
+    </message>
+    <message>
+        <source>混色耗材丝的组分无效或不匹配，请重新编辑</source>
+        <translation>Mixed filament has invalid or mismatched components. Please re-edit affected entries.</translation>
+    </message>
+    <message>
+        <source>目标混色耗材丝使用了该物理耗材丝作为组分。合并将移除该物理耗材丝并可能使混色失效。继续？</source>
+        <translation>The target mixed filament uses this physical filament as a component. Merging will remove this physical filament and may invalidate the mixed filament. Continue?</translation>
+    </message>
+    <message>
+        <source>耗材丝 %1 正被以下混色耗材丝引用为组分: %2。
+删除后将使其组件失效，混色行将标记为异常。继续？</source>
+        <translation>Filament %1 is referenced as a component by mixed filament(s): %2.
+Deleting it will break those components and mark the mixed rows as invalid. Continue?</translation>
+    </message>
+    <message>
+        <source>警告</source>
+        <translation>Warning</translation>
+    </message>
+    <message>
         <location filename="../src/qml_gui/panels/LeftSidebar.qml" line="66"/>
         <source>打印机</source>
         <translation >Printer</translation>
@@ -9292,4 +9330,90 @@ Continue?</translation>
             <translation>No editable model part selected</translation>
         </message>
  </context>
+<context>
+    <name>MixedFilamentDialog</name>
+    <message>
+        <source>混色耗材丝</source>
+        <translation>Mixed Filament</translation>
+    </message>
+    <message>
+        <source>编辑混色耗材丝</source>
+        <translation>Edit Mixed Filament</translation>
+    </message>
+    <message>
+        <source>添加混色耗材丝</source>
+        <translation>Add Mixed Filament</translation>
+    </message>
+    <message>
+        <source>取消</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>确定</source>
+        <translation>OK</translation>
+    </message>
+    <message>
+        <source>组分耗材 (%1)</source>
+        <translation>Component Filaments (%1)</translation>
+    </message>
+    <message>
+        <source>耗材 %1</source>
+        <translation>Filament %1</translation>
+    </message>
+    <message>
+        <source>添加组分耗材</source>
+        <translation>Add Component Filament</translation>
+    </message>
+    <message>
+        <source>移除组分</source>
+        <translation>Remove Component</translation>
+    </message>
+    <message>
+        <source>实时预览</source>
+        <translation>Live Preview</translation>
+    </message>
+    <message>
+        <source>%1: %2%</source>
+        <translation>%1: %2%</translation>
+    </message>
+    <message>
+        <source>至少选择 2 个组分耗材</source>
+        <translation>Select at least 2 component filaments</translation>
+    </message>
+    <message>
+        <source>渐变色模式（Z 轴渐变）</source>
+        <translation>Gradient Mode (Z gradient)</translation>
+    </message>
+    <message>
+        <source>A → B（顶部为 A）</source>
+        <translation>A → B (top is A)</translation>
+    </message>
+    <message>
+        <source>B → A（顶部为 B）</source>
+        <translation>B → A (top is B)</translation>
+    </message>
+    <message>
+        <source>启用逐零件渐变效果</source>
+        <translation>Enable per-part gradient effect</translation>
+    </message>
+    <message>
+        <source>点击添加锚点 · 拖动编辑 · 双击删除</source>
+        <translation>Click to add an anchor · drag to edit · double-click to remove</translation>
+    </message>
+    <message>
+        <source>参数校验失败</source>
+        <translation>Parameter validation failed</translation>
+    </message>
+</context>
+<context>
+    <name>ConfigViewModel</name>
+    <message>
+        <source>Select at least 2 component filaments with ratios.</source>
+        <translation>Select at least 2 component filaments with ratios.</translation>
+    </message>
+    <message>
+        <source>Mixing needs at least 2 physical filaments.</source>
+        <translation>Mixing needs at least 2 physical filaments.</translation>
+    </message>
+</context>
 </TS>

@@ -77,6 +77,7 @@ qt_add_qml_module(owzx_qml
         pages/CalibrationPage.qml
         pages/MultiMachinePage.qml
         panels/LeftSidebar.qml
+        panels/MixedFilamentSection.qml
         panels/DockableSidebar.qml
         panels/ChatSidebar.qml
         panels/ObjectListPanel.qml
@@ -182,6 +183,9 @@ qt_add_qml_module(owzx_qml
         dialogs/FileArchiveDialog.qml
         dialogs/ObjColorDialog.qml
         dialogs/SysInfoDialog.qml
+        # v2.5.3 B4 (混色): virtual mixed-filament editor (upstream
+        # MixedFilamentDialog.{hpp,cpp} workflow).
+        dialogs/MixedFilamentDialog.qml
 )
 # NOTE: qml_assets.qrc / qml_web.qrc (the non-QML :/qml/assets, :/qml/data,
 # :/web/chat and :/qtquickcontrols2.conf trees) deliberately stay plain
