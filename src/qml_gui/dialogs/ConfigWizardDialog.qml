@@ -260,13 +260,28 @@ CxDialog {
     // load_pages (ConfigWizard.cpp:1769-1801): the custom sub-pages join the
     // index only while custom_wanted; the Filaments page only while any FFF
     // printer variant is selected.
-    readonly property var visibleKeys: {
-        if (entryTier === "filament") return ["filaments"]
-        if (entryTier === "printer") return ["printer"]
-        const keys = ["printer", "custom"]
+    // Changing nozzle selection must not recreate the printer grid or
+    // reset its scroll position. Only the optional suffix changes in place.
+    readonly property var initialKeys: entryTier === "filament" ? ["filaments"]
+        : entryTier === "printer" ? ["printer"] : ["printer", "custom"]
+    readonly property var optionalKeys: {
+        if (entryTier) return []
+        const keys = []
         if (customWanted) keys.push("firmware", "bed", "diams")
         if (anyVariantSelected) keys.push("filaments")
         return keys
+    }
+    readonly property var visibleKeys: initialKeys.concat(optionalKeys)
+    Component {
+        id: wizardPageDelegate
+        Item {
+            id: pageHolder
+            required property string modelData
+            Loader {
+                anchors.fill: parent
+                sourceComponent: root.pageComponents[pageHolder.modelData]
+            }
+        }
     }
     // Delegate-to-page component map (keys match visibleKeys entries).
     readonly property var pageComponents: ({
@@ -509,19 +524,8 @@ CxDialog {
                 currentIndex: 0
                 interactive: false
 
-                Repeater {
-                    model: root.visibleKeys
-
-                    delegate: Item {
-                        id: pageHolder
-                        required property string modelData
-
-                        Loader {
-                            anchors.fill: parent
-                            sourceComponent: root.pageComponents[pageHolder.modelData]
-                        }
-                    }
-                }
+                Repeater { model: root.initialKeys; delegate: wizardPageDelegate }
+                Repeater { model: root.optionalKeys; delegate: wizardPageDelegate }
             }
         }
 
@@ -608,6 +612,7 @@ CxDialog {
         // SetScrollRate(30,30), ConfigWizard.cpp:2653/2713).
         CxScrollView {
             id: printerPageScroll
+            objectName: "wizardPrinterScroll"
             contentHeight: printerPageBody.implicitHeight
 
             ColumnLayout {

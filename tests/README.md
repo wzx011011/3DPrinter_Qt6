@@ -83,6 +83,24 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 
 [Windows Server 2022 复验 5a1393f5](https://github.com/wzx011011/3DPrinter_Qt6/actions/runs/49477945919) 有 1,179 项通过、4 项截图失败、0 项跳过。60 项 E2E 包括用户工艺重启测试。开发版和隔离安装版分别在 5,128 ms、1,005 ms 出现首帧，均正常关闭。四张实际截图逐字节与上表候选图相同。两个模型的归一化哈希与 `b2b7f2f4` 一致，仍与旧金样不同。两轮三次最小切片耗时分别为 2,803 和 2,682 ms，正确性、效率与分步性能门禁均失败。此次未包含下文的 PRESET-06 至 PRESET-09。
 
+#### K1C 默认配置下的 Windows 验收
+
+以下各轮从独立验收分支手动触发 `tag-build.yml`，使用 `scripts/auto_verify_with_vcvars.ps1` 构建并运行 18 套测试。17 套非截图测试通过，含 ViewModelSmokeTests、E2EWorkflowTests、ServiceSeamTests 和 CliTests。4 项失败均来自 VisualRegressionTests。工作流在此之后单独执行切片回归，保留失败状态。便携包、Inno Setup 安装、安装版 CLI 的 3MF 往返以及开发版和安装版窗口正常退出均已核对。随包默认方块导出为 K1C、标准工艺和 Generic PLA，100 层至 Z=20 mm。
+
+| 提交与运行 | 通过 / 失败 / 跳过 | 开发版 / 安装版首帧 ms | 切片门禁两轮最小值 ms |
+|---|---:|---:|---:|
+| [dd937aa2](https://github.com/wzx011011/3DPrinter_Qt6/actions/runs/49493439983) | 1,209 / 4 / 0 | 6,172 / 1,073 | 3,773 / 3,760 |
+| [898cd125](https://github.com/wzx011011/3DPrinter_Qt6/actions/runs/49499938494) | 1,209 / 4 / 0 | 6,186 / 1,067 | 2,958 / 2,952 |
+
+四页候选 PNG 在上述运行间逐字节一致。下表为各轮 `VisualRegressionTests.verify.txt` 对原金样的测量，配置与前表相同。变更涉及准备页工具条和默认耗材、预览无切片时的提示、装配盘号下的材料标签和新增校准入口。截图使用离屏软件后端，不能评价 D3D11 的 3D 绘制。
+
+| 页面 | 超差像素 | 占比 | 最大通道差 | 平均绝对差 | aHash 距离 |
+|---|---:|---:|---:|---:|---:|
+| PreparePage | 92,657 | 7.149% | 255 | 3.527 | 15 |
+| PreviewPage | 390,590 | 30.138% | 255 | 21.475 | 64 |
+| AssemblePage | 14,314 | 1.104% | 255 | 0.715 | 0 |
+| CalibrationPage | 3,179 | 0.245% | 228 | 0.233 | 0 |
+
 ### 跨平台切片对照
 
 同一提交 `b2b7f2f4`，使用 `scripts/perf/run_slice_gate.ps1` 中两份 STL 和 `--layer_height 0.15`。Windows 从验收产物 `perf_out/slice_gate` 读取，macOS 从同版 CLI 输出读取。用 `python3 tools/gcode_compare.py --summarize file.gcode --report summary.json` 复核。两模型与上轮 Windows `29ec235e` 的归一化结果逐行一致。两平台各模型的层高序列相同，轨迹顺序或起点有差异，归一化哈希不同。
@@ -132,6 +150,20 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 | block_20xy | 0.20 → 20 | 133 | 7,619 | 0 | 1204.49446 | 1205.49 |
 
 两轮均使用隔离配置，未生成用户配置文件。球体的归一化 SHA-256 为 `13b9f42e3405beab7dd110f08d4e820abe75d36dff189277e3a4378ddaf10b64`，方块为 `2d22e52d162a36eb8257535a901b85711e3b31faf7df6363e53bc4ed301faee3`。两者首条回抽均为 `G1 E-1 F2700`。保留原 Windows 金样及阈值。
+
+#### K1C 跨平台刀路复核
+
+上述 K1C Windows 运行的两份归一化输出在不同运行间保持一致。方块 SHA-256 为 `5d3c19cf69e1955a7e8fc742ccc5dcaca4f873e1343c1b7fc7915b3fd6bc02ca`，球体为 `17af7610b663f78f96f9034b517fc1d1a2e28b10ebe0d4f22014b725cd200154`。切片门禁的正确性、效率和分步性能均失败。原 Windows 11 性能基准为 1,622 ms，托管机计时不可据此认定同机回退。
+
+| Windows 输入 | 换层数 | G1 | G2 + G3 | 运动指令 E 字和 | 文件标注用料 mm |
+|---|---:|---:|---:|---:|---:|
+| sphere_400k | 333 | 236,599 | 0 | 23264.16409 | 23265.17 |
+| block_20xy | 133 | 7,619 | 0 | 1204.49446 | 1205.49 |
+
+与上文 macOS 文件相比，导出的配置、首条回抽、逐层 Z 序列、打印特征集合及去除 Brim 后各层正挤出线段的 XY 包围盒一致。用 `;Z:` 和 `;TYPE:` 分组，在 M83 模式下累加带 XY 位移的正 E，包含 Brim，排除纯 E 指令。此值与包含回抽的运动指令 E 字和分开统计。将每段起终点排序并按特征保留重复次数，单独核对无向线段差异。
+
+- 方块逐层正挤出量相同，合计 1,205.49446 mm。7 层的移动指令有差异，5 层的无向挤出线段有差异，首处在首层底面填充前的空移。
+- 球体首处移动差异在首层内墙前的空移。333 层均有外墙分段差异，200 层正挤出量不同。Windows 和 macOS 合计分别为 23,265.16409 和 23,265.16189 mm，最大单层差为 Z=49.4 mm 时 Windows 多 0.00121 mm。上述证据不能证明两端刀路或实打效果等价。
 
 ### PRESET-07 项目参数往返
 
@@ -267,4 +299,48 @@ env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile
 | 安装后 GUI | `82f833f444c4ac21bfe73be0e000d909e203ae11feef56d0f1528e275f42fb25` |
 | 安装后 CLI | `8fb0a03f317c903144a2e08b2cc6d2a34fbebb031748958769b0535aa5b24656` |
 
-当前 OpenCV 动态库的最低版本标记为 macOS 27.2，链接目标为 27.0。本机 27.0 已完成上述流程，仍需在正式分发前核实最低系统兼容性。正式签名和公证待办。
+### macOS 27.0 运行库与流畅度复验
+
+2026-12-15 在 Apple M6、macOS 27.0、Qt 6.12 Release 上复验。原安装包 `2ff88cb6eda0` 在新审计中被拒绝。OpenCV、OpenEXR、libomp、HarfBuzz、FreeType、SVT-AV1 共 14 个 arm64 库要求 27.2。开发环境仍使用原 Homebrew 库，链接时有版本警告。仅在打包阶段按[本机打包说明](../README.md#macos-apple-silicon-development--benchmarks)部署经过校验的同版本构建。
+
+- 执行 `cmake --build build --parallel 4` 和 `QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure -E '^VisualRegressionTests$'`，另挂 HFS+ 供跨卷测试使用。29 套用时 280.36 秒，1,321 项通过，零失败、零跳过。含 ViewModelSmokeTests、E2EWorkflowTests 和视口计时测试。Windows 视觉套件按平台规则排除。
+- `bash scripts/package_mac_bundle.sh build` 生成临时签名 DMG，SHA-256 为 `075684e030f67cb0a264c493b8e31f54a519969e01bf7d6f7f316c47fb071075`。两次从镜像隔离安装，签名校验、3MF 保存重开和切片通过。283 个 Mach-O 的最低系统均不超过 27.0，14 个替换库为 26.0。随包 CLI 在独立 HOME 下的 `DYLD_PRINT_LIBRARIES=1` 日志无外部 Homebrew 加载。默认方块 100 层，6,683 条可执行指令与先前实机 GUI 导出一致。
+- `PerfBench` 连跑三次，40 万面球体切片 483、480、487 ms，预览解析 34、35、34 ms，均为 250 层。200 万面加载 113、51、53 ms，场景展开均 9 ms，拾取一致。
+- 旧、新安装版 CLI 交替先后顺序，每轮使用新目录，固定 `--layer_height 0.15`。四轮进程总耗时中位数分别为方块 211.82、212.47 ms，球体 673.83、671.74 ms。16 份输出均与各自上文 macOS 参考文件归一化后逐行相同。这个样本量无法确定速度变化。
+- [旋转统计](../docs/performance-comparison.md#macos-窗口交换与渲染耗时)现分开计算渲染耗时和窗口交换间隔。本次 Cocoa + Metal 的 15 个交互场景及初始化、清理共 17 项通过，零跳过（37.285 秒）。六盘同屏，按 1→6→1 切换，从请求预览到下一次交换的观测时间为 118、60、60 ms，包含测试轮询。返回第一盘为零构建和零上传。
+- 用上述 DMG 隔离安装版运行三轮 500 万面球体自动旋转（4,995,224 面）。使用 build 下独立配置，等模型就绪，跳过首个统计周期。窗口交换速率为 82.9、83.0、82.8 次/秒，分周期 p95 间隔均值为 19.03、18.95、19.04 ms。最长单次间隔 67.11 ms，不能据平均值排除偶发卡顿。系统保存框复验见下节。正式签名和公证待办。
+
+### 安装版 G-code 导出与重开（2026-12-15）
+
+- 上述 `075684e0` 镜像的隔离安装版导入 `Block20XY.stl` 的副本 `input.stl`，选择切片单盘，原生保存框由用户确认。GUI 导出 289,852 字节，SHA-256 为 `8766e532d8eb94c3dfda7df4e2aaa96b848c80bf61db2fb67c913baeb69cc776`。GUI 和 CLI 均通过 `scripts/verify_installed_gcode.py`，逐行去除注释、首尾空白和空行后，6,683 条可执行指令完全相同。
+- 将原件复制到隔离目录，用新配置启动安装版并传入位置参数 `owzx-mac27.gcode`。Metal 预览和日志确认 100 层、5,412 次移动，预览估时 20 分 09 秒。参数 `--load-model` 专用于网格导入，不能用于验证外部 G-code 预览。两次启动均带 `--skip-first-run`。
+- 原生保存框初版文件名为空。修正后在 `1a0db5ca` 镜像的隔离安装版上，确认保存框自动填入模板文件名，目录为模型所在的 `jobs`。测试 `exportGCodeDialogsReopenInModelDirectory` 覆盖特殊字符路径、指定盘及当前盘的取消重开。临时上传曾污染保存目录，改为仅由已确认的保存框记录目录。`sendToHostDialogDispatchesAndUploadsSlicedPlate` 已验证内部临时导出不改变保存偏好。
+- 运行库缓存测试用独立目录模拟下载中断、摘要错误和有效缓存离线复用。另将损坏的 libomp 缓存放入独立目录，实测重取 597,203 字节并通过锁定摘要校验。该测试未更改系统库。
+
+### 编辑器导入与取消（macOS 27.0）
+
+- `editorImportReusesPreparedChunksAndMatchesCli` 校验首次和追加导入的前台几何缓存零未命中、快照复用，逐项对照按需构建的顶点、索引和法线。`cancelledEditorImportPreservesSceneAndPool` 在导入发起时取消、在工作线程已结束且界面尚未接收时取消，并导入损坏 STL，检查原模型、选中项及已发布几何仍可用。
+- 临时签名 DMG SHA-256 为 `e8be0ecfaeb5414a5f8fb29ab34b76aa2c75ef712de4a036a2ead687978ef126`。隔离安装后 283 个 Mach-O 通过检查。分别复制 `1a0db5ca` 版隔离 GUI 的自动恢复文件和定时备份，使用本版安装 CLI 重新切片，均通过 100 层 K1C 契约，6,683 条指令与原 GUI 导出一致。这里验证文件可恢复性，未模拟崩溃弹窗。
+- 三轮同机 PerfBench 的 40 万面切片分别为 492、492、495 ms，解析 36、35、34 ms，均 250 层。200 万面加载 108、54、55 ms，拾取一致。该加载指标使用服务层，编辑器首帧另测。
+- Cocoa + Metal 实机 17 项通过，零跳过（37.042 秒）。六盘完整可见，1→6→1 预览至下一次交换为 65、112、114 ms，含轮询，返回时未重建或上传。重切第一盘换用新结果，重建一次并上传三次。
+- 该版离屏门禁 29/29，1,324 项，零失败、零跳过，265.22 秒。安装版用新 HOME、不跳过向导，以位置参数传入方块，实机选择 K1C 0.4 与 Generic PLA @K1C-all，确认 0.20mm Standard，再点单盘切片。原始切片输出通过 K1C 校验，6,683 条指令与同版 CLI 相同。另一个全新配置重开此前导出的 G-code，预览 100 层、5,412 次移动、20 分 09 秒。原始切片输出与系统保存框落盘分别验收。
+
+### 500 万面导入与旋转对照
+
+同一台 macOS 27.0、Cocoa + Metal，独立安装的临时签名版本。用 `run_render_probe` 加载 4,995,224 面球体，每次独立 HOME，10 秒进程，设置 `QT_MESSAGE_PATTERN='[%{time process}] %{message}'` 和 `QSG_RENDER_TIMING=1`，保留进程输出。三组交替顺序为 A/B/C、C/B/A、B/A/C。版本以 DMG SHA-256 前缀区分，B 还含导出窗口改动。
+
+| 版本 | 开始导入至几何就绪（秒） | 读完网格至就绪阶段 GUI 最长间隔（毫秒） | 预热后最长交换间隔（毫秒） |
+|---|---|---|---|
+| A `075684e0` 原版 | 2.713 / 2.566 / 2.386 | 2496 / 2335 / 2201 | 58.58 / 39.59 / 56.19 |
+| B `f954c8e6` 交互期间暂停侧栏预加载 | 2.500 / 2.419 / 2.282 | 2186 / 2209 / 2105 | 29.86 / 38.69 / 41.61 |
+| C `e8be0ecf` 加入后台几何构建和取消修正 | 2.777 / 2.749 / 2.891 | 138 / 142 / 139 | 27.87 / 24.94 / 24.22 |
+
+采用 `[import-prof] start`、`read_from_file done` 和 `[FRAME-MODEL-READY]` 定位阶段，GUI 取读完后到就绪后 80 ms 内 Qt 打印的最大 `polishAndSync: start, elapsed since last call`。交换指标剔除就绪后第一段统计。初始动画在不同版本与模型加载重叠时间不同，直接比较全窗口平均帧率会引入偏差。就绪 3 秒后按 Qt 完帧日志计算，三组均约 62–64 帧/秒。此项没有测量 GPU 时间戳。C 版最长 GUI 间隔大幅缩短，导入至几何就绪中位数较 A 增加 0.211 秒，样本量不足以量化一般机型或所有模型的影响。
+
+### 首启向导滚动位置复验
+
+原版在打印机列表勾选第一种喷嘴后，向导会把耗材页加入页面列表，同时重新创建打印机页并丢失滚动位置。现在打印机页与自定义入口保留，按选择更新后续页。离屏与 Cocoa 的 `wizardVendorSelectionCanBeCancelledAndReopened` 核验原滚动区域、勾选状态、页数与滚动偏移，以及取消重开、应用预设。Metal 测试共 17 项，零失败、零跳过（54.524 秒）。
+
+临时签名镜像 SHA-256 为 `7bbb814957d74b8104fc9876c78dfde98cbd416f715912c05cb941fd7813432d`。从镜像隔离安装，签名、283 个 arm64 Mach-O、项目往返和 248,476 字节 CLI 输出通过。隔离 GUI 首次启动时传入方块，向导滚到 Creality K1C，勾选 0.4 后原位置和勾选均保留，新增耗材步骤。直接完成，默认耗材为 Generic PLA @K1C-all，工艺为 0.20mm Standard。单盘切片输出与随包 CLI 的 6,683 条可执行指令一致。复制该切片文件，使用另一隔离配置按位置参数重开，退出首启向导后预览显示 100 层、5,412 次移动、20 分 09 秒。此步骤未经过系统保存框。
+
+该版本 Release 全量编译和离屏 CTest 通过 29/29，1,324 项，零失败、零跳过，273.39 秒。包含跨卷测试，排除使用 Windows 金样的 VisualRegressionTests。

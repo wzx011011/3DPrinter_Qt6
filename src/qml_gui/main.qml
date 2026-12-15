@@ -501,6 +501,7 @@ ApplicationWindow {
         nameFilters: [qsTr("切片文件 (*.gcode.3mf)")]
         onAccepted: {
             if (Backend.editorViewModel) {
+                Backend.editorViewModel.rememberGCodeDialogSelection(selectedFile)
                 if (root.gcode3mfExportAll)
                     Backend.editorViewModel.requestExportGcode3mfAll(selectedFile.toString())
                 else
@@ -1104,7 +1105,7 @@ ApplicationWindow {
         enabled: Backend.editorViewModel && Backend.editorViewModel.canExportGCode
         onActivated: {
             root.gcode3mfExportAll = false
-            exportGcode3mfDialog.setProp("currentFile", defaultSlicedFileUrl())
+            exportGcode3mfDialog.setProp("selectedFile", Backend.editorViewModel.defaultExportGCodeUrl(-1, true))
             exportGcode3mfDialog.open()
         }
     }
@@ -1238,18 +1239,6 @@ ApplicationWindow {
         onActivated: Backend.requestToggleSidebar()
     }
 
-    // Phase 237 (VIEW-06): default .gcode.3mf suggestion derived from the
-    // gcode export name (upstream derives it from the output template,
-    // Plater.cpp:11508-11529).
-    function defaultSlicedFileUrl() {
-        if (!Backend.editorViewModel)
-            return ""
-        var name = Backend.editorViewModel.defaultExportGCodeFileName()
-        if (name.endsWith(".gcode"))
-            name = name.substring(0, name.length - 6)
-        return "file:///" + name + ".gcode.3mf"
-    }
-
     // Visual compare reference PNG 映射 — 使用 TabPosition 枚举替代整数（Pitfall 1）
     readonly property string compareReferenceSource: Backend.currentPage === Backend.tp3DEditor
         ? "qrc:/qml/assets/prepare_ref.png"
@@ -1367,7 +1356,7 @@ ApplicationWindow {
                 // Phase 237 (VIEW-06): export plate sliced file (.gcode.3mf).
                 onExportSlicedFileRequested: {
                     root.gcode3mfExportAll = false
-                    exportGcode3mfDialog.setProp("currentFile", defaultSlicedFileUrl())
+                    exportGcode3mfDialog.setProp("selectedFile", Backend.editorViewModel.defaultExportGCodeUrl(-1, true))
                     exportGcode3mfDialog.open()
                 }
                 onExportProject3mfRequested: {
@@ -1375,7 +1364,7 @@ ApplicationWindow {
                 }
                 onExportAllGcode3mfRequested: {
                     root.gcode3mfExportAll = true
-                    exportGcode3mfDialog.setProp("currentFile", defaultSlicedFileUrl())
+                    exportGcode3mfDialog.setProp("selectedFile", Backend.editorViewModel.defaultExportGCodeUrl(-1, true))
                     exportGcode3mfDialog.open()
                 }
                 onBellClicked: notificationCenterPopup.open()

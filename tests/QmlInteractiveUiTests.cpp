@@ -38,6 +38,7 @@
 #include <QJsonObject>
 #include <QDir>
 #include <QFontDatabase>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QQmlApplicationEngine>
@@ -338,6 +339,7 @@ private slots:
   void saveAsBatchRollbackOnSecondTierFailure();
   void newProjectPresetRememberReplay();
   void previewToolpathsObjFileDialogChain();
+  void exportGCodeDialogsReopenInModelDirectory();
   void fileMenuExportsToolpathsObj();
   void topbarImportDialogChainDecodesUrls();
   void workflowAndTreeKeyboardAccess();
@@ -5757,6 +5759,91 @@ int main(int argc, char *argv[])
   return QTest::qExec(&tc, argc, argv);
 }
 
+void QmlInteractiveUiTests::exportGCodeDialogsReopenInModelDirectory()
+{
+  if (QGuiApplication::platformName() != QStringLiteral("offscreen"))
+    QSKIP("File dialog interaction requires the offscreen platform");
+
+  QSettings settings;
+  const QString key = QStringLiteral("export/lastGCodeDirectory");
+  const QVariant previousDirectory = settings.value(key);
+  const auto restore = qScopeGuard([&] {
+    if (previousDirectory.isValid())
+      settings.setValue(key, previousDirectory);
+    else
+      settings.remove(key);
+  });
+  settings.remove(key);
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QDir source(dir.filePath(QStringLiteral("中文 # % 目录")));
+  QVERIFY(QDir().mkpath(source.absolutePath()));
+  const QString model = source.absoluteFilePath(QStringLiteral("模型 # % 测试.stl"));
+  QVERIFY(QFile::copy(fixturePath(QStringLiteral("tests/test_models/Block20XY.stl")), model));
+
+  QmlScriptErrorCapture scriptErrors;
+  const int previousChoice = backend_->dirtyProjectChoice();
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] {
+    backend_->setDirtyProjectChoice(2);
+    backend_->topbarNewProject();
+    backend_->setDirtyProjectChoice(previousChoice);
+    releaseMainWindow(window);
+  });
+  auto *editor = qobject_cast<EditorViewModel *>(
+      backend_->property("editorViewModel").value<QObject *>());
+  QVERIFY(editor);
+  backend_->setDirtyProjectChoice(2);
+  backend_->topbarNewProject();
+  QCOMPARE(editor->property("modelCount").toInt(), 0);
+  QVERIFY(backend_->topbarImportModel(model));
+  QTRY_COMPARE_WITH_TIMEOUT(editor->property("modelCount").toInt(), 1, 30000);
+
+  const QString name = editor->defaultExportGCodeFileName(0);
+  QVERIFY(!name.isEmpty());
+  QCOMPARE(QFileInfo(name).fileName(), name);
+  const QUrl expected = QUrl::fromLocalFile(source.absoluteFilePath(name));
+  QObject *dialogs = nullptr;
+  QTRY_VERIFY_WITH_TIMEOUT(
+      (dialogs = window->findChild<QObject *>(QStringLiteral("prepareFileDialogs"))), 5000);
+  for (bool plate : {false, true}) {
+    QObject *dialog = dialogs->findChild<QObject *>(
+        plate ? QStringLiteral("exportPlateGCodeDlg") : QStringLiteral("exportGCodeDlg"));
+    QVERIFY(dialog);
+    const auto closeDialog = qScopeGuard([&] {
+      if (dialog->property("visible").toBool())
+        QMetaObject::invokeMethod(dialog, "reject");
+    });
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      QVERIFY(plate ? QMetaObject::invokeMethod(dialogs, "openExportPlateGCode", Q_ARG(QVariant, QVariant(0)))
+                    : QMetaObject::invokeMethod(dialogs, "openExportGCode"));
+      QTRY_VERIFY_WITH_TIMEOUT(dialog->property("visible").toBool(), 5000);
+      QTRY_COMPARE_WITH_TIMEOUT(dialog->property("selectedFile").toUrl(), expected, 5000);
+      // A cancelled edit must not become the default on the next open.
+      if (attempt == 0) {
+        const QUrl edited = QUrl::fromLocalFile(source.absoluteFilePath(QStringLiteral("取消.gcode")));
+        QVERIFY(dialog->setProperty("selectedFile", edited));
+        QCOMPARE(dialog->property("selectedFile").toUrl(), edited);
+      }
+      QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+      QTRY_VERIFY_WITH_TIMEOUT(!dialog->property("visible").toBool(), 5000);
+    }
+  }
+  QVERIFY(!settings.contains(key));
+  const QString sliced = QFileInfo(name).completeBaseName() + QStringLiteral(".gcode.3mf");
+  QCOMPARE(editor->defaultExportGCodeUrl(0, true), QUrl::fromLocalFile(source.filePath(sliced)));
+  QTemporaryDir destination;
+  QVERIFY(destination.isValid());
+  editor->rememberGCodeDialogSelection(QUrl::fromLocalFile(destination.filePath("renamed.gcode")));
+  QCOMPARE(editor->defaultExportGCodeUrl(0), QUrl::fromLocalFile(destination.filePath(name)));
+  QCOMPARE(editor->defaultExportGCodeUrl(0, true), QUrl::fromLocalFile(destination.filePath(sliced)));
+  QVERIFY(destination.remove());
+  QCOMPARE(editor->defaultExportGCodeUrl(0), expected);
+  QCOMPARE(source.entryList(QDir::Files), QStringList{QFileInfo(model).fileName()});
+  QVERIFY2(scriptErrors.messages().isEmpty(), qPrintable(scriptErrors.messages().join(QStringLiteral("; "))));
+}
+
 void QmlInteractiveUiTests::previewToolpathsObjFileDialogChain()
 {
   // Real window chain: PreviewPage's FileDialog accepted handler (which
@@ -7269,6 +7356,8 @@ void QmlInteractiveUiTests::queueDialogJobStates()
 // without print_host routes openPrintDialog back to the device channel.
 void QmlInteractiveUiTests::sendToHostDialogDispatchesAndUploadsSlicedPlate()
 {
+  const QString directoryKey = QStringLiteral("export/lastGCodeDirectory");
+  const QVariant previousDirectory = QSettings().value(directoryKey);
   StubHttpServer stub;
   QVERIFY(stub.start());
   stub.routes.insert(QStringLiteral("GET /api/version"),
@@ -7409,6 +7498,8 @@ void QmlInteractiveUiTests::sendToHostDialogDispatchesAndUploadsSlicedPlate()
   QVERIFY2(!jobRow.isEmpty(), "the uploaded job row must exist");
   QCOMPARE(jobRow.value(QStringLiteral("status")).toInt(), 5); // Completed
   QVERIFY(jobRow.value(QStringLiteral("error")).toString().isEmpty());
+
+  QCOMPARE(QSettings().value(directoryKey), previousDirectory);
 
   // The stub saw the upstream exchange: pre-test GET then the multipart
   // POST with the dialog's fields and REAL sliced G-code content.
@@ -8870,6 +8961,7 @@ void QmlInteractiveUiTests::navigationPreferencesDriveSharedViewport()
   hover(start, Qt::AltModifier);
   hover(start + QPointF(38, 8), Qt::AltModifier);
   QVERIFY((view->cameraEye() - eye).length() > 1.f);
+  QVERIFY(view->cameraInteracting());
   // Rotation fixes the active plate on screen even if the camera target
   // was offset by the previous multi-plate view.
   QVERIFY(QLineF(pivot, projectedPivot()).length() < .2);
@@ -8878,6 +8970,7 @@ void QmlInteractiveUiTests::navigationPreferencesDriveSharedViewport()
   hover(start + QPointF(30, 9), Qt::ShiftModifier);
   QVERIFY((view->cameraTarget() - center).length() > 1.f);
   hover(start, Qt::NoModifier);
+  QTRY_VERIFY_WITH_TIMEOUT(!view->cameraInteracting(), 2000);
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
 }
 
@@ -9316,6 +9409,9 @@ void QmlInteractiveUiTests::wizardVendorSelectionCanBeCancelledAndReopened()
   };
   QString chosen;
   for (int pass = 0; pass < 3; ++pass) {
+    // First-run mode adds the filament step on the first selection.
+    // Subsequent passes exercise the printer-only entry as before.
+    QVERIFY(wizard->setProperty("entryTier", pass == 0 ? QString() : QStringLiteral("printer")));
     QVERIFY(QMetaObject::invokeMethod(wizard.get(), "open"));
     QTRY_VERIFY(wizard->property("opened").toBool());
     QTRY_VERIFY(find("wizardVendor"));
@@ -9338,8 +9434,26 @@ void QmlInteractiveUiTests::wizardVendorSelectionCanBeCancelledAndReopened()
     QVERIFY2(window.contentItem()->contains(point), qPrintable(QStringLiteral("Variant center %1, %2").arg(point.x()).arg(point.y())));
     QCOMPARE(check->property("checked").toBool(), pass == 2);
     if (pass < 2) {
+      auto *scroll = find("wizardPrinterScroll");
+      QVERIFY(scroll);
+      QPointer<QObject> flick = scroll->property("contentItem").value<QObject *>();
+      QVERIFY(flick);
+      if (pass == 0) {
+        QVERIFY(flick->setProperty("contentY", 50.0));
+        pumpWindow(&window);
+        QCOMPARE(flick->property("contentY").toReal(), 50.0);
+      }
       QVERIFY(clickItemCenter(&window, check));
-      QTRY_VERIFY(check->property("checked").toBool());
+      pumpWindow(&window);
+      QVERIFY(flick);
+      QCOMPARE(find("wizardVariant0_0"), check);
+      QVERIFY(check->property("checked").toBool());
+      if (pass == 0) {
+        auto *pages = find("wizardPages");
+        QVERIFY(pages);
+        QTRY_COMPARE(pages->property("count").toInt(), 3);
+        QCOMPARE(flick->property("contentY").toReal(), 50.0);
+      }
     }
     QVERIFY(clickItemCenter(&window, find(pass == 1 ? "wizardFinish" : "wizardCancel")));
     QTRY_VERIFY(!wizard->property("browsing").toBool());

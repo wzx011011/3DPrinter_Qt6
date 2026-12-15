@@ -1,4 +1,6 @@
 #include "core/services/MultipartPrompt.h"
+#include <QDir>
+#include <QStandardPaths>
 #include "core/util/LocalPath.h"
 #include "core/viewmodels/editor/EditorViewModelInternal.h"
 
@@ -722,6 +724,45 @@ void EditorViewModel::requestSliceAll()
   pushSliceConfigToService();
   m_slicingAll = true;
   sliceService_->startSliceAllPlates(plates);
+}
+
+namespace {
+const QString lastGCodeDirectoryKey = QStringLiteral("export/lastGCodeDirectory");
+}
+
+// Only an accepted Save dialog expresses a directory preference. Send-to-host
+// also exports a plate, but its temporary file must never seed user dialogs.
+void EditorViewModel::rememberGCodeDialogSelection(const QUrl &file)
+{
+  const QFileInfo selected(file.toLocalFile());
+  if (selected.isAbsolute() && !selected.fileName().isEmpty())
+    QSettings().setValue(lastGCodeDirectoryKey, selected.absolutePath());
+}
+
+QUrl EditorViewModel::defaultExportGCodeUrl(int plateIndex, bool slicedProject) const
+{
+  // Plater::export_gcode supplies a directory and a template basename separately.
+  const QFileInfo output(defaultExportGCodeFileName(plateIndex));
+  QString name = output.fileName();
+  if (slicedProject)
+    name = output.completeBaseName() + QStringLiteral(".gcode.3mf");
+
+  auto writableDirectory = [](const QString &path) {
+    const QFileInfo dir(path);
+    return dir.isAbsolute() && dir.isDir() && dir.isWritable();
+  };
+  QString directory = QSettings().value(lastGCodeDirectoryKey).toString();
+  if (!writableDirectory(directory) && projectService_) {
+    const QString project = projectService_->currentProjectPath();
+    const QString source = project.isEmpty() ? projectService_->sourceFilePath() : project;
+    if (!source.isEmpty())
+      directory = QFileInfo(source).absolutePath();
+  }
+  if (!writableDirectory(directory))
+    directory = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+  if (!writableDirectory(directory))
+    directory = QDir::homePath();
+  return QUrl::fromLocalFile(QDir(directory).filePath(name));
 }
 
 bool EditorViewModel::requestExportGCode(const QString &targetPath)

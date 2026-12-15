@@ -2640,6 +2640,8 @@ public:
   Q_INVOKABLE bool exportModel(const QString &filePath, const QString &format);
   Q_INVOKABLE void cancelSlice();
   Q_INVOKABLE QString defaultExportGCodeFileName(int plateIndex = -1) const;
+  Q_INVOKABLE QUrl defaultExportGCodeUrl(int plateIndex = -1, bool slicedProject = false) const;
+  Q_INVOKABLE void rememberGCodeDialogSelection(const QUrl &file);
   Q_INVOKABLE bool requestExportGCode(const QString &targetPath);
   Q_INVOKABLE void requestExportPlateGCode(int plateIndex);
   Q_INVOKABLE bool exportPlateGCodeToPath(int plateIndex, const QString &targetPath);

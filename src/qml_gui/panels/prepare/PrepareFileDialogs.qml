@@ -7,19 +7,20 @@ import OWzx
 
 Item {
     id: root
+    objectName: "prepareFileDialogs"
     required property var editorVm
 
     function openFile() { openFileDlg.open() }
     function openExportGCode() {
         if (root.editorVm)
-            exportGCodeDlg.currentFile = root.editorVm.defaultExportGCodeFileName()
+            exportGCodeDlg.selectedFile = root.editorVm.defaultExportGCodeUrl()
         exportGCodeDlg.open()
     }
     function openExportPlateGCode(plateIndex) {
         if (!root.editorVm || plateIndex < 0)
             return
         exportPlateGCodeDlg.targetPlateIndex = plateIndex
-        exportPlateGCodeDlg.currentFile = root.editorVm.defaultExportGCodeFileName(plateIndex)
+        exportPlateGCodeDlg.selectedFile = root.editorVm.defaultExportGCodeUrl(plateIndex)
         exportPlateGCodeDlg.open()
     }
     function openReplaceWithStl() { replaceWithStlDlg.open() }
@@ -205,27 +206,32 @@ Item {
 
     FileDialog {
         id: exportGCodeDlg
+        objectName: "exportGCodeDlg"
         title: qsTr("导出 G-code")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("G-code 文件 (*.gcode)")]
         defaultSuffix: "gcode"
-        currentFile: root.editorVm ? root.editorVm.defaultExportGCodeFileName() : "output.gcode"
         onAccepted: {
-            if (root.editorVm)
+            if (root.editorVm) {
+                root.editorVm.rememberGCodeDialogSelection(selectedFile)
                 root.editorVm.requestExportGCode(selectedFile.toString())
+            }
         }
     }
 
     FileDialog {
         id: exportPlateGCodeDlg
+        objectName: "exportPlateGCodeDlg"
         property int targetPlateIndex: -1
         title: qsTr("导出当前盘 G-code")
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("G-code 文件 (*.gcode)")]
         defaultSuffix: "gcode"
         onAccepted: {
-            if (root.editorVm && targetPlateIndex >= 0)
+            if (root.editorVm && targetPlateIndex >= 0) {
+                root.editorVm.rememberGCodeDialogSelection(selectedFile)
                 root.editorVm.exportPlateGCodeToPath(targetPlateIndex, selectedFile.toString())
+            }
         }
     }
 

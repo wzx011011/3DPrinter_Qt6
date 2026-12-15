@@ -1594,10 +1594,10 @@ void QmlUiAuditTests::exportUiUsesSaveDialogAndAvoidsSourcePathTarget()
                                                nextDialog > dialogStart ? nextDialog - dialogStart : preparePage.size() - dialogStart);
   QVERIFY2(exportDialog.contains(QStringLiteral("fileMode: FileDialog.SaveFile")),
            "G-code export must use a SaveFile dialog, not an open-file dialog");
-  QVERIFY2(exportDialog.contains(QStringLiteral("defaultExportGCodeFileName")),
+  QVERIFY2(preparePage.contains(QStringLiteral("exportGCodeDlg.selectedFile = root.editorVm.defaultExportGCodeUrl()")),
            "G-code export dialog must use a Backend-provided default filename");
 
-  QVERIFY2(editorHeader.contains(QStringLiteral("defaultExportGCodeFileName")),
+  QVERIFY2(editorHeader.contains(QStringLiteral("defaultExportGCodeUrl")),
            "EditorViewModel must expose a default G-code export filename to QML");
   QVERIFY2(!errorToast.contains(QStringLiteral("requestExportGCode(\"output.gcode\")")),
            "Notification export button must open the export dialog instead of writing output.gcode");
