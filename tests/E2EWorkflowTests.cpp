@@ -35,6 +35,7 @@
 #include "core/services/GCodeExportService.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
+#include "core/services/SliceArtifactExtractor.h"
 #include "core/services/SliceConfigBuilder.h"
 #include "core/services/SliceService.h"
 #include "core/services/PreviewRenderPackage.h"
@@ -142,6 +143,7 @@ private slots:
   void test_printable_area_reaches_gcode_in_millimeters_data();
   void test_printable_area_reaches_gcode_in_millimeters();
   void test_import_format_coverage_matrix_real_fixtures();
+  void durationMatchesExportedWholeSeconds();
   void test_slice_produces_gcode_file();
   void test_slice_results_propagate_to_editor_vm();
   void test_export_gcode_to_path();
@@ -655,6 +657,18 @@ void E2EWorkflowTests::test_import_format_coverage_matrix_real_fixtures()
   }
 }
 
+void E2EWorkflowTests::durationMatchesExportedWholeSeconds()
+{
+  using OWzx::SliceArtifactExtractor;
+  QCOMPARE(SliceArtifactExtractor::formatDurationLabel(1223.75), QStringLiteral("00:20:23"));
+  QCOMPARE(SliceArtifactExtractor::formatDurationLabel(3599.99), QStringLiteral("00:59:59"));
+  QCOMPARE(SliceArtifactExtractor::formatDurationLabel(86400.0), QStringLiteral("24:00:00"));
+  QCOMPARE(SliceArtifactExtractor::formatDurationLabel(-1.0), QStringLiteral("00:00:00"));
+  QVERIFY(SliceArtifactExtractor::formatDurationLabel(std::numeric_limits<double>::max()).isEmpty());
+  QVERIFY(SliceArtifactExtractor::formatDurationLabel(std::numeric_limits<double>::infinity()).isEmpty());
+  QVERIFY(SliceArtifactExtractor::formatDurationLabel(std::numeric_limits<double>::quiet_NaN()).isEmpty());
+}
+
 void E2EWorkflowTests::test_slice_produces_gcode_file()
 {
   ProjectService project;
@@ -699,6 +713,13 @@ void E2EWorkflowTests::test_slice_produces_gcode_file()
   QVERIFY2(!timeLabel.isEmpty(), "estimated time label should be non-empty");
   QVERIFY2(timeLabel.contains(QLatin1Char(':')),
            qPrintable(QStringLiteral("time label should be HH:MM:SS format: %1").arg(timeLabel)));
+
+  const auto reopened = OWzx::PreviewGeometryBuilder::buildFromGCodeFile(outputPath);
+  QVERIFY(reopened && reopened->normalTimeSecs > 0.f);
+  const auto parts = timeLabel.split(QLatin1Char(':'));
+  QCOMPARE(parts.size(), 3);
+  QCOMPARE(parts[0].toInt() * 3600 + parts[1].toInt() * 60 + parts[2].toInt(),
+           int(reopened->normalTimeSecs));
 
   // Verify at least one result field is populated
   const bool hasResult = !slice.resultWeightLabel().isEmpty() ||

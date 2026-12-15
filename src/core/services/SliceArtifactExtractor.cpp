@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <set>
 #include <utility>
 #include <vector>
@@ -121,7 +122,10 @@ QString SliceArtifactExtractor::stepKeyForEngineText(const std::string &rawText)
 
 QString SliceArtifactExtractor::formatDurationLabel(double seconds)
 {
-  const qint64 totalSeconds = std::max<qint64>(0, qRound64(seconds));
+  // Match libslic3r get_time_dhms() in the exported G-code, including at minute boundaries.
+  if (!std::isfinite(seconds) || seconds >= static_cast<double>(std::numeric_limits<qint64>::max()))
+    return {};
+  const auto totalSeconds = static_cast<qint64>(std::max(0.0, seconds));
   const qint64 hours = totalSeconds / 3600;
   const qint64 minutes = (totalSeconds % 3600) / 60;
   const qint64 secs = totalSeconds % 60;
