@@ -1,6 +1,9 @@
 #include "core/services/CalibrationSliceOverlay.h"
+#include "core/services/CalibrationRange.h"
 
+#include <libslic3r/CutUtils.hpp>
 #include <libslic3r/Model.hpp>
+#include <stdexcept>
 #include <libslic3r/PrintConfig.hpp>
 
 #include <algorithm>
@@ -188,6 +191,57 @@ void applyCommon(Slic3r::DynamicPrintConfig &config,
     object->config.set_key_value("brim_object_gap", new ConfigOptionFloat{0.0});
   }
 }
+// Plater::calib_retraction and Plater::cut_horizontal. All changes are
+// private to the model and config handed to this worker's Print::apply.
+void applyRetraction(DynamicPrintConfig &config, Model &model, const Calib_Params &params)
+{
+  if (!validRetractionRange(params.start, params.end, params.step))
+    throw std::invalid_argument("Invalid retraction tower range");
+  if (model.objects.size() != 1 || !model.objects.front())
+    throw std::invalid_argument("Retraction calibration requires one tower");
+
+  const double nozzle = firstOrNaN(config, "nozzle_diameter");
+  if (!std::isfinite(nozzle) || nozzle <= 0)
+    throw std::invalid_argument("Missing retraction tower nozzle diameter");
+  const double layer = nozzle <= 0.1 ? 0.05 : (nozzle <= 0.2 ? 0.1 : 0.2);
+  if (auto *limits = config.option<ConfigOptionFloats>("max_layer_height"))
+    for (double &limit : limits->values)
+      limit = std::max(limit, layer);
+  config.set_key_value("enable_wrapping_detection", new ConfigOptionBool(false));
+  config.set_key_value("wipe_inward", new ConfigOptionBool(false));
+  config.set_key_value("resonance_avoidance", new ConfigOptionBool(false));
+  config.set_key_value("use_firmware_retraction", new ConfigOptionBool(false));
+  config.set_key_value("initial_layer_print_height", new ConfigOptionFloat(layer));
+
+  auto *object = model.objects.front();
+  auto &settings = object->config;
+  settings.set_key_value("wall_loops", new ConfigOptionInt(2));
+  settings.set_key_value("top_shell_layers", new ConfigOptionInt(0));
+  settings.set_key_value("bottom_shell_layers", new ConfigOptionInt(3));
+  settings.set_key_value("sparse_infill_density", new ConfigOptionPercent(0));
+  settings.set_key_value("layer_height", new ConfigOptionFloat(layer));
+  settings.set_key_value("alternate_extra_wall", new ConfigOptionBool(false));
+  settings.set_key_value("seam_position", new ConfigOptionEnum<SeamPosition>(spAligned));
+  settings.set_key_value("wall_sequence", new ConfigOptionEnum<WallSequence>(WallSequence::InnerOuter));
+  settings.set_key_value("overhang_reverse", new ConfigOptionBool(false));
+  settings.set_key_value("precise_z_height", new ConfigOptionBool(false));
+  settings.set_key_value("seam_slope_type", new ConfigOptionEnum<SeamScarfType>(SeamScarfType::None));
+
+  if (object->instances.empty() || object->volumes.empty())
+    throw std::invalid_argument("Missing retraction tower geometry");
+  const double height = 1.4 + (params.end - params.start) / params.step - EPSILON;
+  if (height >= object->bounding_box_exact().size().z())
+    return;
+  const Vec3d offset = object->instances.front()->get_offset();
+  Cut cut(object, 0, Geometry::translation_transform(height * Vec3d::UnitZ() - offset),
+          ModelObjectCutAttribute::KeepLower);
+  const auto &lower = cut.perform_with_plane();
+  if (lower.empty())
+    throw std::runtime_error("Retraction tower cut produced no geometry");
+  model.delete_object(size_t(0));
+  for (const auto *part : lower)
+    model.add_object(*part)->ensure_on_bed();
+}
 } // namespace
 
 bool apply(Slic3r::DynamicPrintConfig &config,
@@ -196,6 +250,9 @@ bool apply(Slic3r::DynamicPrintConfig &config,
 {
   switch (params.mode)
   {
+  case CalibMode::Calib_Retraction_tower:
+    applyRetraction(config, model, params);
+    return true;
   case CalibMode::Calib_Input_shaping_freq:
     applyCommon(config, model, params, /*isCornering=*/false, /*zeroLayerHeightTo02=*/true);
     return true;

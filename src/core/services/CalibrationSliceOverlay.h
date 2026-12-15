@@ -9,8 +9,8 @@ class Model;
 }
 
 // CalibrationSliceOverlay - the generation-time job config overlay for the
-// three printer-preset calibration modes (plan 5.2 WP4, upstream
-// Plater.cpp:17916-18118). Upstream mutates the active calibration project's
+// retraction and printer-preset calibration modes (upstream
+// Plater.cpp:17778-17838, 17916-18118). Upstream mutates the active calibration project's
 // printer / print / filament / object[0] configs before slicing so user
 // settings (resonance avoidance, low jerk/JD limits, active input shaper,
 // pressure advance, cooling slowdown, infill/walls, non-spiral mode, ...)
@@ -20,12 +20,10 @@ class Model;
 // and user presets are never touched.
 namespace OWzx::CalibrationSliceOverlay
 {
-/// Apply upstream Plater::calib_input_shaping_freq / calib_input_shaping_damp
-/// / Calib_Cornering generation-time overrides onto a job-local config and
-/// cloned model. Returns true when an overlay was applied (the mode is one
-/// of the three printer-preset calibration modes); returns false and leaves
-/// config / model completely untouched for every other mode (mode 0, PA,
-/// Flow, Temp tower, VFA, Retraction, ...).
+/// Apply calibration overrides to the slice job only. Retraction uses
+/// Plater::calib_retraction (17778-17838), including the horizontal cut.
+/// Input shaping and cornering use the rules below. Other modes return
+/// false and leave both the config and the model untouched.
 ///
 /// Verbatim upstream rules (Plater.cpp:17916-18118, the branch per mode):
 /// - printer: machine_max_junction_deviation / machine_max_jerk_x+y raised

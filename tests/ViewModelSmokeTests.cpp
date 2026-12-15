@@ -25916,6 +25916,21 @@ void ViewModelSmokeTests::calibrationDialogParamsMatchUpstreamDialogs()
   ConfigViewModel config(&preset, &project);
   vm.setConfigViewModel(&config);
 
+  QVERIFY(vm.selectItemById(QStringLiteral("retraction_tune")));
+  QSignalSpy rejected(&vm, &CalibrationViewModel::calibrationStartRejected);
+  vm.setCalibStart(0);
+  vm.setCalibStep(0);
+  vm.startCalibration();
+  QCOMPARE(rejected.count(), 1);
+  QVERIFY(!calib.isRunning());
+  vm.setCalibStep(0.2);
+  vm.setCalibEnd(0.1);
+  QVERIFY(!vm.validateStartParams().isEmpty());
+  vm.setCalibEnd(0.2);
+  QVERIFY(vm.validateStartParams().isEmpty());
+  vm.setCalibStart(-0.1);
+  QVERIFY(!vm.validateStartParams().isEmpty());
+
   const QString marlinName = QStringLiteral("WP3 Marlin JD Printer");
   QVERIFY(preset.createCustomPreset(
       PresetService::PrinterCat, marlinName,
@@ -26303,6 +26318,45 @@ void ViewModelSmokeTests::calibrationSliceOverlayMatchesUpstreamPlaterRules()
     }
   }
 
+  // Plater::calib_retraction applies object-level settings, not global
+  // walls or infill. Check both sides of the nozzle thresholds after cutting.
+  for (const double nozzle : {0.1, 0.2, 0.4}) {
+    using namespace Slic3r;
+    auto config = conflictingSliceConfig(false);
+    config.set_key_value("nozzle_diameter", new ConfigOptionFloats{nozzle});
+    config.set_key_value("max_layer_height", new ConfigOptionFloats{0.04, 0.32});
+    config.set_key_value("use_firmware_retraction", new ConfigOptionBool(true));
+    auto model = oneObjectModel();
+    auto *tower = model.objects.front();
+    tower->add_volume(TriangleMesh(its_make_cube(10., 10., 20.)));
+    tower->add_instance();
+    Calib_Params params;
+    params.mode = CalibMode::Calib_Retraction_tower;
+    params.start = 0;
+    params.end = 1;
+    params.step = 0.2;
+    QVERIFY(OWzx::CalibrationSliceOverlay::apply(config, model, params));
+    const double layer = nozzle <= 0.1 ? 0.05 : (nozzle <= 0.2 ? 0.1 : 0.2);
+    QCOMPARE(config.option<ConfigOptionFloat>("initial_layer_print_height")->value, layer);
+    QCOMPARE(floatsOf(config, "max_layer_height")->values.at(0), layer);
+    QCOMPARE(floatsOf(config, "max_layer_height")->values.at(1), 0.32);
+    QVERIFY(!config.option<ConfigOptionBool>("use_firmware_retraction")->value);
+    QVERIFY(!config.option<ConfigOptionBool>("resonance_avoidance")->value);
+    QCOMPARE(config.option<ConfigOptionInt>("wall_loops")->value, 3);
+    QCOMPARE(config.option<ConfigOptionPercent>("sparse_infill_density")->value, 20);
+    QCOMPARE(model.objects.size(), size_t(1));
+    QVERIFY(std::abs(model.objects.front()->bounding_box_exact().size().z() - 6.4) < 0.001);
+    const auto &object = model.objects.front()->config.get();
+    QCOMPARE(object.option<ConfigOptionInt>("wall_loops")->value, 2);
+    QCOMPARE(object.option<ConfigOptionInt>("top_shell_layers")->value, 0);
+    QCOMPARE(object.option<ConfigOptionInt>("bottom_shell_layers")->value, 3);
+    QCOMPARE(object.option<ConfigOptionPercent>("sparse_infill_density")->value, 0);
+    QCOMPARE(object.option<ConfigOptionFloat>("layer_height")->value, layer);
+    params.step = 0.0;
+    QVERIFY_THROWS_EXCEPTION(std::invalid_argument,
+                             OWzx::CalibrationSliceOverlay::apply(config, model, params));
+  }
+
   // Non-target modes: no overlay, zero changes.
   const QList<Slic3r::CalibMode> untouchedModes = {
       Slic3r::CalibMode::Calib_None,
@@ -26313,7 +26367,6 @@ void ViewModelSmokeTests::calibrationSliceOverlayMatchesUpstreamPlaterRules()
       Slic3r::CalibMode::Calib_Temp_Tower,
       Slic3r::CalibMode::Calib_Vol_speed_Tower,
       Slic3r::CalibMode::Calib_VFA_Tower,
-      Slic3r::CalibMode::Calib_Retraction_tower,
   };
   for (const Slic3r::CalibMode mode : untouchedModes)
   {

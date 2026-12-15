@@ -1,4 +1,5 @@
 #include "CalibrationService.h"
+#include "core/services/CalibrationRange.h"
 #include "SliceService.h"
 #include "ProjectService.h"
 #include <QTimer>
@@ -358,7 +359,7 @@ void CalibrationService::initCalibrationCatalog()
         {"save",   tr("Save Result"), tr("Review artifact-free speed and save result.")}
     };
 
-    // Calib_Retraction_tower = 9 (calib.hpp:26). libslic3r GCode.cpp:4622 sweeps
+    // Plater::calib_retraction prepares the tower. GCode.cpp:6904 sweeps
     // retraction_length per layer using start/end/step. Transparently dispatched
     // via the generic calibMode != 0 path.
     CalibrationType retractionTune;
@@ -376,7 +377,7 @@ void CalibrationService::initCalibrationCatalog()
     retractionTune.implemented = true;
     retractionTune.startable = true;
     retractionTune.calibMode = kCalibModeRetract;
-    // Sweep retraction_length across the tower (mm). GCode.cpp:4623 applies the
+    // Sweep retraction_length across the tower (mm). GCode.cpp:6904 applies the
     // length per layer above 0.4mm (std::floor(max(0.0,print_z-0.4)) * step).
     retractionTune.calibStart = 0.0;
     retractionTune.calibEnd = 2.0;
@@ -908,6 +909,12 @@ void CalibrationService::startCalibration(int itemIndex)
     }
 
     const int mode = m_calibTypes[itemIndex].calibMode;
+    const auto &range = m_calibTypes[itemIndex];
+    if (mode == kCalibModeRetract
+        && !OWzx::validRetractionRange(range.calibStart, range.calibEnd, range.calibStep)) {
+        emit calibrationFinished(false);
+        return;
+    }
     const bool needsIsolatedGeometry = mode == kCalibModePA_Pattern
         || !towerModelQrcPathForMode(mode, m_flowRatePass).isEmpty();
     if (needsIsolatedGeometry && m_projectService && m_projectService->modelCount() > 0) {
@@ -979,65 +986,49 @@ void CalibrationService::startCalibration(int itemIndex)
                 }
             }
 
-            // Phase 197: for the tower modes, load the dedicated upstream
-            // tower model onto the current plate BEFORE slicing -- mirrors
-            // upstream Plater::calib_temp/vol_speed/VFA/retraction which call
-            // new_project()+add_model(<calib>/<tower>.stl). This replaces the
-            // user's current-plate geometry with the precision tower; the
-            // G-code parameter sweep (temp/speed/retraction injection in
-            // GCode.cpp) is mode-driven and tower-shape-agnostic, so it is
-            // unchanged. PA_Line (engine-drawn lines, GCode.cpp:2451) keeps
-            // the current-plate model. loadFile is async
-            // (QtConcurrent::run + loadFinished), so we defer
-            // setCalibParams/startSlice to onCalibTowerLoadFinished. When
-            // ProjectService is unavailable or extraction fails, fall
-            // back to the legacy cloneCurrentPlateModel() geometry path.
+            // Never run a tower sweep on ordinary plate geometry if loading
+            // the required calibration asset failed or the project is busy.
             const QString towerQrc = towerModelQrcPathForMode(calibType.calibMode, m_flowRatePass, testModel);
-            if (m_projectService && !towerQrc.isEmpty()) {
-                const QString towerTempPath = extractQrcToTempFile(towerQrc);
-                if (!towerTempPath.isEmpty()) {
-                    m_pendingCalibTowerLoad = true;
-                    // Wire one-shot loadFinished -> setCalibParams + startSlice.
-                    // The connection removes itself after firing so a later user
-                    // loadFile is not intercepted.
-                    connect(m_projectService, &ProjectService::loadFinished, this,
-                            [this, mode = calibType.calibMode, start = calibType.calibStart,
-                             end = calibType.calibEnd, step = calibType.calibStep,
-                             printNumbers = calibType.printNumbers, projectName,
-                             testModel = calibType.testModel,
-                             freqStartX = calibType.freqStartX, freqEndX = calibType.freqEndX,
-                             freqStartY = calibType.freqStartY, freqEndY = calibType.freqEndY,
-                             shaperType = calibType.shaperType]
-                            (bool ok, const QString & /*msg*/) {
+            if (!towerQrc.isEmpty()) {
+                if (!m_projectService || m_projectService->loading() || m_projectService->isSaving()
+                    || m_sliceService->slicing()) {
+                    onSliceFailed(QStringLiteral("Calibration project unavailable"));
+                    return;
+                }
+                const QString path = extractQrcToTempFile(towerQrc);
+                if (path.isEmpty()) {
+                    onSliceFailed(QStringLiteral("Missing calibration tower"));
+                    return;
+                }
+                m_pendingCalibTowerLoad = true;
+                const auto loaded = connect(m_projectService, &ProjectService::loadFinished, this,
+                    [this, run = calibType, projectName](bool ok, const QString &message) {
                         if (!m_pendingCalibTowerLoad) return;
                         m_pendingCalibTowerLoad = false;
-                        disconnect(m_projectService, &ProjectService::loadFinished, this, nullptr);
                         if (!ok || !m_sliceService) {
-                            qWarning("[Calib] tower load failed or no SliceService - aborting slice");
-                            if (m_currentItem >= 0)
-                                setStatus(m_currentItem, CalibrationStatus::Failed);
-                            m_isRunning = false;
-                            emit isRunningChanged();
-                            emit calibrationFinished(false);
+                            onSliceFailed(message);
                             return;
                         }
-                        m_sliceService->setCalibParams(mode, start, end, step, printNumbers, testModel,
-                                                       freqStartX, freqEndX, freqStartY, freqEndY,
-                                                       shaperType);
+                        m_sliceService->setCalibParams(run.calibMode, run.calibStart, run.calibEnd,
+                            run.calibStep, run.printNumbers, run.testModel, run.freqStartX,
+                            run.freqEndX, run.freqStartY, run.freqEndY, run.shaperType);
                         m_sliceService->startSlice(projectName);
-                    });
-                    m_projectService->loadFile(towerTempPath);
-                    dispatchedRealSlice = true; // slice will start after loadFinished
-                    qDebug("[Calib] tower model load requested: mode=%d qrc=%s",
-                           calibType.calibMode, towerQrc.toUtf8().constData());
-                } else {
-                    qWarning("[Calib] tower extract failed - falling back to current plate; mode=%d",
-                             calibType.calibMode);
+                    }, Qt::SingleShotConnection);
+                if (!m_projectService->loadFile(path)) {
+                    disconnect(loaded);
+                    m_pendingCalibTowerLoad = false;
+                    QFile::remove(path);
+                    onSliceFailed(m_projectService->lastError());
+                    return;
                 }
+                // The reader owns the input until loadFinished, even if
+                // the calibration controller is cancelled in the meantime.
+                connect(m_projectService, &ProjectService::loadFinished, m_projectService,
+                        [path] { QFile::remove(path); }, Qt::SingleShotConnection);
+                return;
             }
 
             if (!dispatchedRealSlice) {
-                // Legacy / fallback path: slice the current-plate geometry as-is.
                 m_sliceService->setCalibParams(calibType.calibMode, calibType.calibStart, calibType.calibEnd,
                                                calibType.calibStep, calibType.printNumbers, testModel,
                                                calibType.freqStartX, calibType.freqEndX,
@@ -1073,6 +1064,7 @@ void CalibrationService::cancelCalibration()
     // one-shot loadFinished connection so the deferred slice never starts.
     if (m_pendingCalibTowerLoad && m_projectService) {
         disconnect(m_projectService, &ProjectService::loadFinished, this, nullptr);
+        m_projectService->cancelLoad();
     }
     m_pendingCalibTowerLoad = false;
 
@@ -1539,7 +1531,7 @@ void CalibrationService::setProjectService(ProjectService *project)
 //   calib_temp            -> resources/calib/temperature_tower/temperature_tower.stl  (Plater.cpp:9804)
 //   calib_max_vol_speed   -> resources/calib/volumetric_speed/SpeedTestStructure.step (Plater.cpp:9853)
 //   calib_VFA             -> resources/calib/vfa/VFA.stl                              (Plater.cpp:9971)
-//   calib_retraction      -> resources/calib/retraction/retraction_tower.stl         (Plater.cpp:9930)
+//   calib_retraction      -> resources/calib/retraction/retraction_tower.drc         (Plater.cpp:17778)
 //   _calib_pa_tower       -> resources/calib/pressure_advance/tower_with_seam.stl    (Plater.cpp:9585)
 //   calib_flow_rate       -> resources/calib/filament_flow/flowrate-test-passN.3mf   (Plater.cpp:9784-9791)
 // The bundled copies live under qrc:/qml/assets/calib/ (registered in
@@ -1555,7 +1547,7 @@ QString CalibrationService::towerModelQrcPathForMode(int calibMode, int flowRate
         case kCalibModeTempTower: return QStringLiteral(":/qml/assets/calib/temperature_tower.stl");
         case kCalibModeVolSpeed: return QStringLiteral(":/qml/assets/calib/SpeedTestStructure.step");
         case kCalibModeVFA: return QStringLiteral(":/qml/assets/calib/VFA.stl");
-        case kCalibModeRetract: return QStringLiteral(":/qml/assets/calib/retraction_tower.stl");
+        case kCalibModeRetract: return QStringLiteral(":/qml/assets/calib/retraction_tower.drc");
         // Phase 241 (PAGE-03): PA Tower uses the upstream tower-with-seam
         // model; the engine sweeps PA per layer (GCode.cpp:3721).
         case kCalibModePA_Tower: return QStringLiteral(":/qml/assets/calib/tower_with_seam.stl");
@@ -1719,16 +1711,16 @@ QString CalibrationService::extractQrcToTempFile(const QString &qrcPath)
         templateName += QStringLiteral(".") + suffix;
 
     QTemporaryFile tmp(QDir::tempPath() + QDir::separator() + templateName);
-    tmp.setAutoRemove(false);
     if (!tmp.open()) {
         qWarning("[Calib] tower extract: cannot create temp file");
         return QString{};
     }
-    if (tmp.write(bytes) != bytes.size()) {
+    if (tmp.write(bytes) != bytes.size() || !tmp.flush()) {
         qWarning("[Calib] tower extract: short write to %s",
                  tmp.fileName().toUtf8().constData());
         return QString{};
     }
+    tmp.setAutoRemove(false);
     tmp.close();
     qDebug("[Calib] tower extract: %s -> %s (%lld bytes)",
            qrcPath.toUtf8().constData(),

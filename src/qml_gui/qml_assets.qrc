@@ -312,7 +312,7 @@
         <file>assets/calib/temperature_tower.stl</file>
         <file>assets/calib/tolerance_test.stl</file>
         <file>assets/calib/VFA.stl</file>
-        <file>assets/calib/retraction_tower.stl</file>
+        <file alias="assets/calib/retraction_tower.drc">../../third_party/OrcaSlicer/resources/calib/retraction/retraction_tower.drc</file>
         <file>assets/calib/SpeedTestStructure.step</file>
         <file>assets/calib/flowrate-test-pass1.3mf</file>
         <file>assets/calib/flowrate-test-pass2.3mf</file>

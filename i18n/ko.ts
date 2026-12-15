@@ -3387,6 +3387,10 @@ Inspect  printed tower: each band shows  corner quality 에서 그의 limit; pic
     <context>
         <name>CalibrationViewModel</name>
         <message>
+            <source>回抽起点不能为负，步长必须大于零，范围至少要包含一个步长。</source>
+            <translation>리트랙션 시작값은 0 이상이어야 합니다. 간격은 양수로 설정하고 범위는 한 간격 이상으로 지정하세요.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/CalibrationViewModel.cpp" line="416" />
             <source>Frequency sweep: X %1 - %2 Hz, Y %3 - %4 Hz. Read the least-ringing band from the print and enter it below.</source>
             <translation>Frequency sweep: X %1 - %2 Hz, Y %3 - %4 Hz. 읽기  least-ringing band 에서  인쇄 및 입력 그것 below.</translation>

@@ -10238,14 +10238,14 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
   }
 
   // -- v5.6 FEAT-02 (Phase 197): calibration dedicated tower geometry.
-  // (a) The 4 bundled tower models must ship under assets/calib/.
+  // (a) Check the source files used by the calibration resource manifest.
   {
     const QDir sourceDir(QStringLiteral(QT_TESTCASE_SOURCEDIR));
     const QStringList towerModels = {
       QStringLiteral("src/qml_gui/assets/calib/temperature_tower.stl"),
       QStringLiteral("src/qml_gui/assets/calib/SpeedTestStructure.step"),
       QStringLiteral("src/qml_gui/assets/calib/VFA.stl"),
-      QStringLiteral("src/qml_gui/assets/calib/retraction_tower.stl"),
+      QStringLiteral("third_party/OrcaSlicer/resources/calib/retraction/retraction_tower.drc"),
       QStringLiteral("src/qml_gui/assets/calib/ringing_tower.drc"),
       QStringLiteral("src/qml_gui/assets/calib/fast_tower_test.drc"),
       QStringLiteral("src/qml_gui/assets/calib/SCV-V2.drc"),
@@ -10255,12 +10255,7 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
                qPrintable(QStringLiteral("GATE-01/FEAT-02: bundled calibration tower model must exist: %1").arg(path)));
     }
   }
-  // (b) CalibrationService must materialize the qrc tower into a temp file
-  // for libslic3r's read_from_file, and must NOT carry the legacy ".drc" term
-  // beyond the bundled upstream calibration assets: the Input Shaping /
-  // Cornering towers ship upstream as .drc (resources/calib/input_shaping,
-  // resources/calib/cornering at the pin) and libslic3r loads them natively,
-  // so those two asset names are the only sanctioned ".drc" occurrences.
+  // (b) Only the pinned upstream calibration assets may reference Draco.
   {
     const QString calibSvc = readSource(QStringLiteral("src/core/services/CalibrationService.cpp"));
     QVERIFY2(!calibSvc.isEmpty(), "GATE-01/FEAT-02: Unable to read CalibrationService.cpp");
@@ -10270,14 +10265,17 @@ void QmlUiAuditTests::v56CrossWorkstreamRegressionLocked()
              "GATE-01/FEAT-02: CalibrationService must keep extractQrcToTempFile (qrc -> temp file bridge for libslic3r)");
     QVERIFY2(calibSvc.contains(QStringLiteral("QTemporaryFile")),
              "GATE-01/FEAT-02: CalibrationService must use QTemporaryFile for the tower materialization");
+    const auto assets = readSource(QStringLiteral("src/qml_gui/qml_assets.qrc"));
+    QVERIFY(assets.contains(QStringLiteral("assets/calib/retraction_tower.drc")));
     QString calibSvcNoBundled = calibSvc;
+    calibSvcNoBundled.remove(QStringLiteral("retraction_tower.drc"));
     // The bundled upstream IS/cornering towers (Plater.cpp:17929-17932 /
     // 18060-18063 load exactly these three by Calib_Params::test_model).
     calibSvcNoBundled.remove(QStringLiteral("ringing_tower.drc"));
     calibSvcNoBundled.remove(QStringLiteral("SCV-V2.drc"));
     calibSvcNoBundled.remove(QStringLiteral("fast_tower_test.drc"));
     QVERIFY2(!calibSvcNoBundled.contains(QStringLiteral(".drc")),
-             "GATE-01/FEAT-02: CalibrationService must not carry the legacy '.drc' term beyond the bundled upstream IS/cornering towers");
+             "GATE-01/FEAT-02: CalibrationService must not carry the legacy '.drc' term beyond the bundled upstream towers");
   }
 
   // -- v5.6 FEAT-03 (Phase 198): object tree deepening.

@@ -15,6 +15,7 @@
 #include <QImage>
 #include <QRectF>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStorageInfo>
 #include <QDirIterator>
 #include <QFileInfo>
@@ -37,6 +38,7 @@
 #include "core/services/ProjectService.h"
 #include "core/services/SliceArtifactExtractor.h"
 #include "core/services/SliceConfigBuilder.h"
+#include "core/services/CalibrationService.h"
 #include "core/services/SliceService.h"
 #include "core/services/PreviewRenderPackage.h"
 #include "core/services/UndoRedoManager.h"
@@ -184,6 +186,8 @@ class E2EWorkflowTests final : public QObject
 private slots:
   void initTestCase();
   void cleanupTestCase();
+  void calibrationTowerRefusesBusyProjectAndCancelsPendingLoad();
+  void retractionTowerSlicesWithIsolatedOverrides();
   void test_config_injection_applies_preset_values();
   void userPrintOverridesSurviveStartupAndSlice();
   void factorySparseCr10ProjectRecomputesDefaultsAndSlices300x300x400();
@@ -882,6 +886,139 @@ void E2EWorkflowTests::filamentColourDecodesAliasAndCoStringsWithoutSlotShift()
            QStringLiteral("Generic TPU @Prusa MK4S"));
   QCOMPARE(presets.filamentColourForPreset(QStringLiteral("Prusa Generic TPU @MK4S")),
            QStringLiteral("#008000"));
+}
+
+void E2EWorkflowTests::calibrationTowerRefusesBusyProjectAndCancelsPendingLoad()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  CalibrationService calibration;
+  calibration.setProjectService(&project);
+  calibration.setSliceService(&slice);
+  const int type = calibration.calibTypeIndexById(QStringLiteral("retraction_tune"));
+  QVERIFY(type >= 0);
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QSignalSpy done(&calibration, &CalibrationService::calibrationFinished);
+  QSignalSpy sliced(&slice, &SliceService::sliceFinished);
+  QVERIFY(project.loadFile(kObjPath));
+  calibration.startCalibration(type);
+  QVERIFY(!calibration.isRunning());
+  QCOMPARE(done.count(), 1);
+  QVERIFY(!done.takeFirst().first().toBool());
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QVERIFY(project.modelCount() > 0);
+  QVERIFY(!slice.slicing());
+  QVERIFY(sliced.isEmpty());
+
+  project.clearProject();
+  calibration.startCalibration(type);
+  QVERIFY(project.loading());
+  calibration.cancelCalibration();
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY(!loaded.takeFirst().first().toBool());
+  QCOMPARE(project.modelCount(), 0);
+  QVERIFY(!calibration.isRunning());
+  QVERIFY(!slice.slicing());
+  QVERIFY(sliced.isEmpty());
+  QVERIFY(done.isEmpty());
+}
+
+void E2EWorkflowTests::retractionTowerSlicesWithIsolatedOverrides()
+{
+  ProjectService project;
+  SliceService slice(&project);
+  CalibrationService calibration;
+  calibration.setProjectService(&project);
+  calibration.setSliceService(&slice);
+  slice.setBedShape({QPointF(0, 0), QPointF(220, 0), QPointF(220, 220), QPointF(0, 220)});
+  slice.setMergedPresetConfig({
+      {"printable_height", 250.0}, {"nozzle_diameter", QVariantList{0.4}},
+      {"layer_height", 0.16}, {"initial_layer_print_height", 0.24},
+      {"use_relative_e_distances", true}, {"wipe", QVariantList{false}},
+      {"retraction_length", QVariantList{0.75}}, {"use_firmware_retraction", true}});
+
+  const int type = calibration.calibTypeIndexById(QStringLiteral("retraction_tune"));
+  QVERIFY(type >= 0);
+  calibration.setCalibRange(type, 0.0, 1.0, 0.2);
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QSignalSpy finished(&slice, &SliceService::sliceFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  QSignalSpy done(&calibration, &CalibrationService::calibrationFinished);
+  QCOMPARE(project.modelCount(), 0);
+  calibration.startCalibration(type);
+  QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty() || !failed.isEmpty() || !done.isEmpty(), 120000);
+  QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+  QCOMPARE(loaded.size(), 1);
+  QVERIFY(loaded.first().first().toBool());
+  QCOMPARE(project.modelCount(), 1);
+  QCOMPARE(finished.size(), 1);
+  QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 5000);
+  QVERIFY(done.first().first().toBool());
+
+  QFile file(slice.outputPath());
+  QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(file.errorString()));
+  const QString code = QString::fromUtf8(file.readAll());
+  file.close();
+  // Plater::calib_retraction cuts at 1.4 + (1 - 0) / 0.2 - EPSILON.
+  const QRegularExpression layer(
+      QStringLiteral(R"(^;LAYER_CHANGE\r?\n;Z:([\d.]+)\r?\n;HEIGHT:([\d.]+)\r?$)"),
+      QRegularExpression::MultilineOption);
+  auto layers = layer.globalMatch(code);
+  QCOMPARE(code.count(";LAYER_CHANGE"), 32);
+  QCOMPARE(code.count("; Calib_Retraction_tower:"), 32);
+  const QRegularExpression band(
+      QStringLiteral(R"(; Calib_Retraction_tower: Z_HEIGHT: ([\d.]+), length:([\d.]+))"));
+  const QRegularExpression retract(
+      QStringLiteral(R"(^G1\s+E-([\d.]+)(?:\s|;|$))"), QRegularExpression::MultilineOption);
+  QSet<int> actions;
+  int previous = 0;
+  for (int n = 1; n <= 32; ++n) {
+    QVERIFY(layers.hasNext());
+    const auto header = layers.next();
+    const int z = n * 200;
+    QCOMPARE(qRound(header.captured(1).toDouble() * 1000), z);
+    QCOMPARE(qRound(header.captured(2).toDouble() * 1000), 200);
+    const auto end = layers.hasNext() ? layers.peekNext().capturedStart() : code.size();
+    const auto body = QStringView(code).mid(header.capturedEnd(), end - header.capturedEnd());
+    const auto marker = band.matchView(body);
+    QVERIFY(marker.hasMatch());
+    QCOMPARE(qRound(marker.captured(1).toDouble() * 1000), z);
+    const int length = qRound(marker.captured(2).toDouble() * 1000);
+    // GCode.cpp floors the unrounded Z minus 0.4. At an exact boundary
+    // the exported decimal Z can represent either side of that boundary.
+    const int expected = qMax(0, z - 400) / 1000 * 200;
+    QVERIFY(length == expected || ((z - 400) % 1000 == 0 && length == expected - 200));
+    QVERIFY(length >= previous);
+    previous = length;
+    auto moves = retract.globalMatchView(body.mid(marker.capturedEnd()));
+    while (moves.hasNext()) {
+      const int distance = qRound(moves.next().captured(1).toDouble() * 1000);
+      QVERIFY(distance > 0);
+      QCOMPARE(distance, length);
+      actions.insert(distance);
+    }
+  }
+  for (int distance = 200; distance <= 1000; distance += 200)
+    QVERIFY2(actions.contains(distance), qPrintable(QString::number(distance)));
+
+  // Keep the same service and preset. A regular job must recover the user's
+  // heights and firmware retraction without reinjecting the configuration.
+  project.clearProject();
+  loaded.clear();
+  QVERIFY(project.loadFile(kObjPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+  QVERIFY(loaded.first().first().toBool());
+  const auto normal = sliceAndReadGcode(slice, project, "after_retraction_tower", nullptr);
+  QVERIFY2(normal.ok, qPrintable(normal.failReason));
+  QVERIFY(!normal.gcode.contains("Calib_Retraction_tower"));
+  auto ordinary = layer.globalMatch(normal.gcode);
+  for (int height : {240, 160}) {
+    QVERIFY(ordinary.hasNext());
+    QCOMPARE(qRound(ordinary.next().captured(2).toDouble() * 1000), height);
+  }
+  QVERIFY(normal.gcode.contains("G10 ; retract"));
+  QVERIFY(normal.gcode.contains("; retraction_length = 0.75"));
 }
 
 void E2EWorkflowTests::test_config_injection_applies_preset_values()

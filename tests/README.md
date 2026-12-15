@@ -399,3 +399,18 @@ MAC-09 以 GUI_App::MacOpenFiles、Plater::load_files 和 load_gcode 为对照�
 MAC-09/10 最终复验使用临时签名 DMG `6b4328142c300e7a7a2758eb77975ff4c24d74d36d5236544ee163e6b525e69e`。本机 27.0 的离屏 CTest 排除 VisualRegressionTests，29/29 通过（288.01 秒），Qt Test 汇总 1,333 通过、0 失败、0 跳过。两次安装均通过 283 个 arm64 文件审计及 CLI 工程往返。开发机 Homebrew OpenCV 有 27.2 链接警告，安装包内使用按摘要校验的兼容运行库。
 
 将 MAC-08 的 sample.3mf 原样复制为 edit.v2.3mf，安装版通过位置参数打开，日志为 topbar-open-project，系统标题 edit.v2。用 ⌘K 克隆一次、⌘Z、⌘Y、⌘S，未保存星号按顺序出现、消失、出现、消失。原文件 SHA-256 仍为 `d308dfa056b778040fe44680a01c9d2671ff4f636407b324401f6d8118c8c2e8`。副本 ZIP 校验通过，构建实例从 1 变 2，保留 K1C 0.4、标准工艺、Generic PLA 和 Klipper。新建隔离 HOME 后重开副本，Metal 画面显示两个方块。点击切片后 GUI 临时 G-code 与随包 CLI 在另一独立 HOME 对同一副本的输出均为 100 层（0.2 至 20 mm）、2,428.27 mm 耗材。逐行去除分号注释、首尾空白和空行后，13,131 条可执行指令完全相同。此轮未通过 Finder 或真实第二实例转发，不覆盖外部多文件批量打开。
+
+### MAC-11 回抽塔参数和任务隔离
+
+在 macOS 27.0 arm64、Qt 6.12 上，使用仓库固定版本的 OrcaSlicer 回抽塔资源。以下用例使用真实切片服务，测试目标须链接桌面端的 `qml_assets.qrc`。
+
+```sh
+QT_QPA_PLATFORM=offscreen build/E2EWorkflowTests retractionTowerSlicesWithIsolatedOverrides calibrationTowerRefusesBusyProjectAndCancelsPendingLoad
+QT_QPA_PLATFORM=offscreen build/ViewModelSmokeTests calibrationSliceOverlayMatchesUpstreamPlaterRules calibrationDialogParamsMatchUpstreamDialogs calibrationImplementedModesEmitSliceRequests calibrationTowerPreservesLiveProject
+```
+
+- 0.4 mm 喷嘴、回抽 0–1 mm、步长 0.2 mm，原工艺首层 0.24 mm、普通层 0.16 mm、启用固件回抽。修复前实际 502 层。修复后 32 层，每层 0.2 mm，末层 Z=6.4 mm。逐层读取回抽标记，核对各段负 E 移动，确认 0.2、0.4、0.6、0.8、1.0 mm 均有实际动作。分界使用上游 GCode.cpp 的未舍入层高计算。
+- 同一切片服务随后切普通立方体，恢复首层和普通层高度、G10 及原回抽长度。另查三种喷嘴的层高、裁切后对象的两壁零填充、无效参数拒绝、忙碌时不接管导入、取消加载和已有模型保护。以上检查不评估实体打印效果。
+- 同机三轮 PerfBench 中位数为 40 万面加载 10 ms、切片 503 ms、预览解析 35 ms，200 万面加载 51 ms。隔离 Cocoa/Metal 测试 24 项通过、零跳过，含校准菜单和打印机预设另存窗口。后者使用测试计时器，实际回抽动作由上述 E2E 验证。第 1、6、1 盘请求预览到下一次窗口交换分别为 64、63、66 ms，含测试轮询时间。
+- 本轮临时签名 DMG 的 SHA-256 为 `4f87fa128f881ece365e349aed9dbe8c8d2e19e92a2c348f8072c083bc2cebab`。隔离安装检查 283 个 arm64 Mach-O 文件，CLI 保存、重开并切片生成 248476 字节 G-code，K1C 0.4、0.20mm Standard、Generic PLA、220°C、100 层。此项只验证安装版 CLI。
+- 本机离屏 CTest 排除 VisualRegressionTests 后 29/29 通过，Qt Test 共 1335 项通过、0 失败、0 跳过，耗时 293.89 秒。

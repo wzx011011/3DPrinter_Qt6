@@ -3387,6 +3387,10 @@ Inspect le printed tower: each band shows le corner quality à son limit; pick l
     <context>
         <name>CalibrationViewModel</name>
         <message>
+            <source>回抽起点不能为负，步长必须大于零，范围至少要包含一个步长。</source>
+            <translation>La rétraction doit commencer à zéro ou plus. Utilisez un pas positif et une plage couvrant au moins un pas.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/viewmodels/CalibrationViewModel.cpp" line="416" />
             <source>Frequency sweep: X %1 - %2 Hz, Y %3 - %4 Hz. Read the least-ringing band from the print and enter it below.</source>
             <translation>Frequency sweep: X %1 - %2 Hz, Y %3 - %4 Hz. Lire le least-ringing band de le imprimer et saisir il below.</translation>

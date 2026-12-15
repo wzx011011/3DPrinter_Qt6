@@ -1,4 +1,5 @@
 #include "CalibrationViewModel.h"
+#include "core/services/CalibrationRange.h"
 #include "../services/CalibrationService.h"
 #include "../services/PresetService.h"
 #include "ConfigViewModel.h"
@@ -802,6 +803,9 @@ QString CalibrationViewModel::validateStartParamsImpl(QString *warning) const
 {
     if (!m_service || m_selectedIndex < 0)
         return {};
+    if (m_service->calibTypeId(m_selectedIndex) == QLatin1String("retraction_tune")
+        && !OWzx::validRetractionRange(calibStart(), calibEnd(), calibStep()))
+        return tr("回抽起点不能为负，步长必须大于零，范围至少要包含一个步长。");
     return CalibrationResultBatch::validateStartParams(makeRunContext(/*snapshot=*/false), warning);
 }
 

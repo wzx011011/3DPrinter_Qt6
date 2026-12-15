@@ -945,7 +945,9 @@ if(BUILD_TESTING)
     get_target_property(_qt6_core_location Qt6::Core LOCATION)
     get_filename_component(_qt6_bin_dir "${_qt6_core_location}" DIRECTORY)
 
-    qt_add_executable(E2EWorkflowTests tests/E2EWorkflowTests.cpp)
+    qt_add_executable(E2EWorkflowTests tests/E2EWorkflowTests.cpp
+        src/qml_gui/qml_assets.qrc
+    )
     # owzx_qml: hosts the BackendContext symbols since S8 (moved out of
     # owzx_app_core into the QML module target).
     target_link_libraries(E2EWorkflowTests PRIVATE owzx_app_core owzx_qml
