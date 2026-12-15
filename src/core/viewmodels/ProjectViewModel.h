@@ -10,10 +10,11 @@ class UndoRedoManager;
 class ProjectViewModel : public QObject
 {
   Q_OBJECT
+  Q_PROPERTY(bool hasWritableProjectPath READ hasWritableProjectPath NOTIFY projectChanged)
   Q_PROPERTY(QString currentProjectPath READ currentProjectPath NOTIFY projectChanged)
   Q_PROPERTY(bool isDirty READ isDirty NOTIFY dirtyChanged)
   Q_PROPERTY(bool modelDirty READ modelDirty NOTIFY dirtyChanged)
-  Q_PROPERTY(QString windowTitle READ windowTitle NOTIFY dirtyChanged)
+  Q_PROPERTY(QString windowTitle READ windowTitle NOTIFY windowTitleChanged)
   Q_PROPERTY(QVariantList fileTree READ fileTree NOTIFY projectChanged)
   Q_PROPERTY(QString selectedFile READ selectedFile NOTIFY selectionChanged)
   Q_PROPERTY(QStringList recentProjects READ recentProjects NOTIFY recentChanged)
@@ -27,6 +28,7 @@ public:
   /// honest empty state when no project path is set.
   void setProjectService(ProjectService *projectService);
 
+  bool hasWritableProjectPath() const;
   QString currentProjectPath() const { return m_currentProjectPath; }
   bool isDirty() const { return m_isDirty; }
   bool modelDirty() const { return m_modelDirty; }
@@ -52,6 +54,7 @@ public:
 signals:
   void projectChanged();
   void dirtyChanged();
+  void windowTitleChanged();
   void selectionChanged();
   void recentChanged();
 
@@ -98,6 +101,7 @@ public slots:
   Q_INVOKABLE void refreshFileTree();
 
 private:
+  void setDocumentPath(const QString &path);
   void persistRecentProjects();
 
   struct FileEntry

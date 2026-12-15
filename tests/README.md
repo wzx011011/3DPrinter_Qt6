@@ -377,3 +377,25 @@ MAC-07 在临时签名镜像 `82cf0247` 的隔离 GUI 首次实测发现。用�
 复验镜像 SHA-256 为 `1e6cae569fb69a2bad2f30d44717e82a254ada5f7165886d309d9ca360653bfd`。macOS 27.0 隔离安装通过，283 个 arm64 文件通过检查。按上述方式准备快照，点击恢复，核实未保存状态和 20 mm 方块。在首次定时捕获前向该测试进程发送 SIGTERM，再用原隔离目录启动。再次出现恢复弹窗，点击恢复，快照与原件逐字节相同，两次标记仅 PID 变化。GUI 切片预览 100 层、5,412 次移动、20 分 09 秒，Klipper、经典墙、接缝间隙 10%，用料 1,214.13 mm。去掉注释和空行后 6,683 条指令与同一工程随包 CLI 重切完全相同。正常关闭并放弃隔离工程后恢复目录为空。本次核验 GUI 切片原始输出，未重复系统保存框操作。
 
 Release 离屏 CTest 29/29，1,329 项零失败零跳过，295.50 秒，含跨卷检查，排除 Windows 视觉基线。三轮 PerfBench 的 400k 切片 500 / 486 / 494 ms，预览解析 34 / 35 / 35 ms。2M 加载 115 / 49 / 51 ms，场景展开均 10 ms，拾取一致。
+
+### 工程保存与桌面文件打开
+
+MAC-08 对照上游 MainFrame::save_project_as 和 Plater::export_3mf。仅在临时目录内复制 Block20XY.stl 后用「打开项目」打开，修复前保存会改写 STL 字节。另一路在另存工程 A 的同一事件轮调用新建，修复前模型数立即由 1 变为 0。此项复现了提前清空，未证明已有磁盘文件被覆盖。
+
+- `ViewModelSmokeTests::modelOpenedFromAllFilesNeverBecomesSaveTarget` 验证导入文件不成为保存目标、元数据独立导出、另存时继续编辑仍提示未保存、标题和资源树、追加与重开。用 `projectSwitchIsolatesWritesAndUndoHistory` 验证在途保存及打开保护、B 的撤销重做不跨文档、无目标的保存不会改写 A。
+- `QmlInteractiveUiTests::metadataProjectGuardOffersSaveAs` 在旧 JSON 上编辑，点击未保存提醒中的保存，检查另存界面与取消后的场景和原件。`newProjectPresetGuardFlow` 覆盖真实写入失败和预设选择。`batchExportDialogsDecodeUrls` 覆盖导出元数据。
+- 2026-12-15，本机 27.0 的 MAC-08 工作树在挂载临时跨卷测试盘后，离屏 CTest 排除 VisualRegressionTests，29/29 通过，Qt Test 汇总 1,332 通过、0 失败、0 跳过，300.79 秒。五个非中文语言包严格审计各覆盖 3,711 条。临时签名 DMG SHA-256 为 `f5b326fc5cd70dac35c4641df80f0dc4767ff474e5d9a5ccd8ef509c0e2287ab`。两次独立安装均核验 283 个 arm64 文件、CLI 工程往返和 248,476 字节的 G-code。
+- 同一隔离安装 GUI 直接以位置参数打开随包 CLI 生成的 sample.3mf，系统窗口标题为 `*Untitled`，日志记录 topbar-import-model。它把工程当成几何导入。此结果作为 MAC-09 的修复前对照，以上 MAC-08 门禁未覆盖后续代码。
+
+### 系统打开、预览与装配按键
+
+MAC-09 以 GUI_App::MacOpenFiles、Plater::load_files 和 load_gcode 为对照。启动位置参数、QFileOpenEvent 和单实例转发共用 `BackendContext::requestDesktopFile`。识别工程时仅读 ZIP 目录中的 Metadata/project_settings.config，带配置的工程与外部 G-code 交给窗口的未保存提醒，普通网格仍走模型导入。先校验外部 G-code，成功后再清空原工程路径与撤销历史。
+
+- `QmlInteractiveUiTests::desktopDocumentsRespectUnsavedChanges` 使用真实临时 3MF、纯几何 3MF 和 orca_sample.gcode，覆盖保存期间拒绝切换、取消保留编辑、放弃后只读预览、特殊字符工程重开与追加纯几何。该测试从桌面请求入口开始，不模拟 Finder 和第二进程的系统事件。
+- `previewPlateSwitchRendersActiveResult` 检查第 1、6、1 盘、重切、新增空盘、返回缓存与新建后无旧结果。两个用例都在修正前测到准备页仍挂着预览画布（模式值 1，期望 0）。新建、打开及导入统一用 requestSelectTab 同步页面与画布。
+- MAC-10 的 `shellShortcutContextRouting` 通过 QTest::keyClick 发送 Qt Ctrl+Y（Mac 上为 ⌘Y）。此前直接调用 activated 会跳过快捷键冲突，改为实际按键后复现装配测量未激活。在装配模式下仅把 Ctrl+Shift+Z 留给重做，验证准备重做和装配测量开关，检查输入框让行。
+- 本机 27.0、Cocoa/Metal、独立 HOME，以上三条与首启、预设、导航、编辑等合跑。Qt Test 汇总 22 通过、0 失败、0 跳过，50.111 秒。第 1、6、1 盘从请求预览到额外一次交换的观测值分别为 64、66、65 ms，包含轮询，不能推断 GPU 耗时或连续刷新率。三轮离屏 PerfBench 的 200 万面模型加载、meshData 和排版总耗时中位数分别为 56、2、212 ms，上一个 MAC-08 工作树分别为 51、2、211 ms，三轮样本不足以判定趋势。
+
+MAC-09/10 最终复验使用临时签名 DMG `6b4328142c300e7a7a2758eb77975ff4c24d74d36d5236544ee163e6b525e69e`。本机 27.0 的离屏 CTest 排除 VisualRegressionTests，29/29 通过（288.01 秒），Qt Test 汇总 1,333 通过、0 失败、0 跳过。两次安装均通过 283 个 arm64 文件审计及 CLI 工程往返。开发机 Homebrew OpenCV 有 27.2 链接警告，安装包内使用按摘要校验的兼容运行库。
+
+将 MAC-08 的 sample.3mf 原样复制为 edit.v2.3mf，安装版通过位置参数打开，日志为 topbar-open-project，系统标题 edit.v2。用 ⌘K 克隆一次、⌘Z、⌘Y、⌘S，未保存星号按顺序出现、消失、出现、消失。原文件 SHA-256 仍为 `d308dfa056b778040fe44680a01c9d2671ff4f636407b324401f6d8118c8c2e8`。副本 ZIP 校验通过，构建实例从 1 变 2，保留 K1C 0.4、标准工艺、Generic PLA 和 Klipper。新建隔离 HOME 后重开副本，Metal 画面显示两个方块。点击切片后 GUI 临时 G-code 与随包 CLI 在另一独立 HOME 对同一副本的输出均为 100 层（0.2 至 20 mm）、2,428.27 mm 耗材。逐行去除分号注释、首尾空白和空行后，13,131 条可执行指令完全相同。此轮未通过 Finder 或真实第二实例转发，不覆盖外部多文件批量打开。

@@ -241,6 +241,22 @@ namespace OWzx::ProjectInternal
   }
 } // namespace OWzx::ProjectInternal
 
+// A desktop .3mf can also be a plain mesh. Inspect the directory only,
+// without unpacking a preset or changing the user's current workspace.
+bool ProjectService::hasProjectSettings(const QString &archivePath)
+{
+  if (!OWzx::isProjectArchivePath(archivePath))
+    return false;
+  mz_zip_archive archive;
+  mz_zip_zero_struct(&archive);
+  if (!Slic3r::open_zip_reader(&archive, QDir::toNativeSeparators(archivePath).toStdString()))
+    return false;
+  const bool project = mz_zip_reader_locate_file(&archive, "Metadata/project_settings.config",
+                                                nullptr, 0) >= 0;
+  Slic3r::close_zip_reader(&archive);
+  return project;
+}
+
 QStringList ProjectService::listArchiveEntries(const QString &archivePath)
 {
   // Phase 236 (DLG-03): upstream FileArchiveDialog enumerates the archive's
@@ -1211,6 +1227,10 @@ void ProjectService::setProjectConfigOverlay(const QVariantMap &overlay)
 
 bool ProjectService::saveProjectAs(const QString &filePath)
 {
+    if (!OWzx::isProjectArchivePath(filePath)) {
+        lastError_ = tr("请将项目保存为 .3mf 或 .cxprj 文件");
+        return false;
+    }
     // R-P0.4: "Save As" must produce the SAME archive as "Save" -- the full
     // storeProject3mf writer (plate_data_list + per-plate thumbnails, upstream
     // Plater::save_project -> export_3mf, Plater.cpp:12165) plus the OWzx

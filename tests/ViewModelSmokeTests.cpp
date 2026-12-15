@@ -347,6 +347,8 @@ private slots:
   void firstModelImportEnablesAutoSave();
   void projectOnlyPresetsFollowProjectLifetime();
   void projectArchiveFailurePreservesExistingDestination();
+  void modelOpenedFromAllFilesNeverBecomesSaveTarget();
+  void projectSwitchIsolatesWritesAndUndoHistory();
   // v2.7 P2-A: INT-04 MQTT connection params + telemetry field mapping
   void int04_MqttConnectionParamsAndTelemetryFields();
   // v2.7 P2-B: INT-05 MQTT command construction + control flow
@@ -7472,6 +7474,147 @@ void ViewModelSmokeTests::firstModelImportEnablesAutoSave()
   QVERIFY(!document->isDirty());
   recovery->requestCapture();
   QVERIFY(!project->isSaving());
+}
+
+void ViewModelSmokeTests::projectSwitchIsolatesWritesAndUndoHistory()
+{
+  ScopedApplicationIdentity identity("OWzxTests", "SwitchDuringSave");
+  ScopedSettingsSnapshot settings({"recentProjects"});
+  settings.clear();
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  BackendContext ctx;
+  auto *document = qobject_cast<ProjectViewModel *>(ctx.projectViewModel());
+  auto *editor = qobject_cast<EditorViewModel *>(ctx.editorViewModel());
+  auto *project = ctx.findChild<ProjectService *>();
+  QVERIFY(document && editor && project);
+  QSignalSpy loaded(project, &ProjectService::loadFinished);
+  QSignalSpy saved(&ctx, &BackendContext::projectSaveFinished);
+  const QString archive = dir.filePath("first.3mf");
+  QVERIFY(editor->addPrimitiveToPlate(0, {}, true));
+  QVERIFY(ctx.topbarSaveProjectAs(archive));
+  ctx.topbarNewProject();
+  QCOMPARE(project->modelCount(), 1);
+  QTRY_COMPARE_WITH_TIMEOUT(saved.count(), 1, 30000);
+  QVERIFY(saved.takeFirst().first().toBool());
+  QCOMPARE(document->currentProjectPath(), archive);
+  QFile file(archive);
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const QByteArray first = file.readAll();
+  file.close();
+  ctx.topbarNewProject();
+  QVERIFY(document->currentProjectPath().isEmpty());
+  QVERIFY(!editor->canUndo());
+  QVERIFY(editor->addPrimitiveToPlate(0, {}, true));
+  QVERIFY(editor->addPrimitiveToPlate(0, {}, true));
+  QVERIFY(editor->canUndo());
+  editor->undo();
+  QCOMPARE(project->modelCount(), 1);
+  editor->redo();
+  QCOMPARE(project->modelCount(), 2);
+  QVERIFY(!ctx.topbarSaveProject());
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  QCOMPARE(file.readAll(), first);
+  file.close();
+  QVERIFY(ctx.topbarOpenProject(archive));
+  ctx.topbarNewProject();
+  QCOMPARE(project->modelCount(), 2);
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QCOMPARE(project->modelCount(), 1);
+  QVERIFY(!editor->canUndo());
+  QVERIFY(!editor->canRedo());
+  QVERIFY(!document->isDirty());
+}
+
+void ViewModelSmokeTests::modelOpenedFromAllFilesNeverBecomesSaveTarget()
+{
+  ScopedApplicationIdentity identity("OWzxTests", "ModelSaveTarget");
+  ScopedSettingsSnapshot settings({"recentProjects", "presets/selectedPrint",
+                                   "presets/selectedPrinter", "presets/selectedFilament"});
+  settings.clear();
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto source = dir.filePath("model.v2.STL");
+  QVERIFY(QFile::copy(QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR))
+                          .filePath("tests/test_models/Block20XY.stl"), source));
+  auto bytes = [](const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+  };
+  const auto original = bytes(source);
+  QVERIFY(!original.isEmpty());
+  BackendContext ctx;
+  auto *document = qobject_cast<ProjectViewModel *>(ctx.projectViewModel());
+  auto *project = ctx.findChild<ProjectService *>();
+  QVERIFY(document && project);
+  QSignalSpy loaded(project, &ProjectService::loadFinished);
+  QSignalSpy saved(&ctx, &BackendContext::projectSaveFinished);
+  QVERIFY(ctx.topbarOpenProject(QUrl::fromLocalFile(source).toString()));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QCOMPARE(project->modelCount(), 1);
+  const bool accepted = ctx.topbarSaveProject();
+  QVERIFY2(bytes(source) == original, "Save overwrote the imported STL");
+  QVERIFY(!accepted);
+  QVERIFY(document->currentProjectPath().isEmpty());
+  QVERIFY(!document->recentProjects().contains(source));
+  QTRY_VERIFY(document->isDirty());
+  QVERIFY(!ctx.topbarSaveProjectAs(source));
+  QVERIFY(!project->saveProject(source));
+  QVERIFY(!project->saveProjectAs(source));
+  QCOMPARE(bytes(source), original);
+  QVERIFY(document->isDirty());
+
+  const auto metadata = dir.filePath("metadata.json");
+  QVERIFY(!ctx.topbarSaveProjectAs(metadata));
+  QVERIFY(!QFileInfo::exists(metadata));
+  QVERIFY(ctx.topbarExportModel(metadata));
+  QVERIFY(QJsonDocument::fromJson(bytes(metadata)).object().value("plates").isArray());
+  QVERIFY(document->currentProjectPath().isEmpty());
+  QVERIFY(document->isDirty());
+  QVERIFY(!project->saveProjectAsync(dir.filePath("jobs.gcode.3mf")));
+  QFile unrelated(dir.filePath("unrelated.json"));
+  QVERIFY(unrelated.open(QIODevice::WriteOnly));
+  QVERIFY(unrelated.write(R"({"layer_height":0.15})") > 0);
+  unrelated.close();
+  QVERIFY(!ctx.topbarOpenProject(unrelated.fileName()));
+  QCOMPARE(project->modelCount(), 1);
+  QVERIFY(document->isDirty());
+  QCOMPARE(saved.count(), 0);
+  QSignalSpy titles(document, &ProjectViewModel::windowTitleChanged);
+  const auto archive = dir.filePath("project.v2.3mf");
+  saved.clear();
+  QVERIFY(ctx.topbarSaveProjectAs(archive));
+  QVERIFY(project->renameObject(0, "edited during save"));
+  QTRY_COMPARE_WITH_TIMEOUT(saved.count(), 1, 30000);
+  QVERIFY(saved.takeFirst().first().toBool());
+  QCOMPARE(document->currentProjectPath(), archive);
+  QVERIFY(!titles.isEmpty());
+  QCOMPARE(document->windowTitle(), QStringLiteral("*project.v2"));
+  QCOMPARE(document->fileTreeName(0), QFileInfo(archive).fileName());
+  QVERIFY(document->isDirty());
+  const auto firstSave = bytes(archive);
+  QVERIFY(firstSave.startsWith("PK"));
+
+  QVERIFY(ctx.topbarOpenProject(source));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QCOMPARE(project->modelCount(), 2);
+  QCOMPARE(document->currentProjectPath(), archive);
+  QVERIFY(document->isDirty());
+  QVERIFY(ctx.topbarSaveProject());
+  QTRY_COMPARE_WITH_TIMEOUT(saved.count(), 1, 30000);
+  QVERIFY(saved.takeFirst().first().toBool());
+  QVERIFY(!document->isDirty());
+  QCOMPARE(bytes(source), original);
+  QVERIFY(bytes(archive) != firstSave);
+  QVERIFY(ctx.topbarOpenProject(archive));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QCOMPARE(project->modelCount(), 2);
+  QVERIFY(project->objectNames().contains("edited during save"));
+  QVERIFY(!document->isDirty());
 }
 
 void ViewModelSmokeTests::projectArchiveFailurePreservesExistingDestination()

@@ -26,6 +26,7 @@ Item {
 
     // BackendContext::ViewMode: View3D=0 / Preview=1 / AssembleView=2
     required property int viewMode
+    property bool shortcutsBlocked: false
 
     property alias preparePageRef: preparePage
     property alias previewPageRef: previewPage
@@ -247,6 +248,7 @@ Item {
     // ═══ AssembleView slot ═══════════════════════════════════════════════════
     AssemblePage {
         id: assemblePage
+        shortcutsBlocked: root.shortcutsBlocked
         anchors.fill: parent
         visible: root.viewMode === root.vmAssembleView
         sharedViewport: sharedViewport

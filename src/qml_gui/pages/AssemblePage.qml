@@ -29,6 +29,7 @@ import OWzx
 Item {
     id: root
     required property var editorVm
+    property bool shortcutsBlocked: false
     property var configVm
     property var sharedViewport: null
     property string processCategory: ""
@@ -175,6 +176,7 @@ Item {
         // instance used to keep Ctrl+Y armed, which made the chord ambiguous
         // with the Prepare-page redo and silenced both.
         enabled: root.visible && root.editorVm !== null && root.editorVm !== undefined
+                 && !root.shortcutsBlocked
         onActivated: {
             if (!root.editorVm)
                 return

@@ -698,6 +698,7 @@ public:
   /// with QUrl::toLocalFile() (CJK, spaces and '%' intact on every
   /// platform); a url that is not a file is handed back as its string.
   Q_INVOKABLE QString urlToLocalPath(const QUrl &url) const;
+  bool requestDesktopFile(const QString &filePath);
   Q_INVOKABLE bool topbarOpenProject(const QString &filePath);
   Q_INVOKABLE bool topbarImportModel(const QString &filePath);
   /// Phase 237 (VIEW-02): Import Configs entry (upstream MainFrame::
@@ -842,6 +843,7 @@ public:
   int lastLatencyMs() const;
 
 signals:
+  void desktopDocumentRequested(const QString &path, bool gcode);
   /// Crash recovery available (pending recovery detected at startup).
   void crashRecoveryAvailable();
   /// GAP-7: emitted when the remembered dirty-guard choice flips.
@@ -1230,11 +1232,8 @@ private:
   /// U8 复核（中 3 / 低 5）: the ONE rejection tail behind topbarSaveProject /
   /// topbarSaveProjectAs — busy-in-flight reports accepted-for-now (true, so
   /// the main.qml Ctrl+S fallback does not open Save-As), other rejections
-  /// post the service reason once. `jsonTarget` marks the cheap synchronous
-  /// JSON branch whose outcome ALREADY went through saveFinished (the handler
-  /// posted the toast) — the caller only keeps the pre-U8 bool contract.
-  /// Returns the value the caller returns.
-  bool handleSaveDispatchRejected(bool jsonTarget, const char *latencyName,
+  /// post the service reason once.
+  bool handleSaveDispatchRejected(const char *latencyName,
                                   qint64 start, const QString &detail);
 
   /// S6: the single theme dispatch point. Connected to

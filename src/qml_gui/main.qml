@@ -164,7 +164,7 @@ ApplicationWindow {
         if (newProjectDialog.visible && rememberDiscardCheck.checked)
             root.pendingProjectChoice = 1
         root.guardSaveInFlight = true
-        if (Backend.projectViewModel && Backend.projectViewModel.currentProjectPath !== "") {
+        if (Backend.projectViewModel && Backend.projectViewModel.hasWritableProjectPath) {
             if (!Backend.topbarSaveProject())
                 root.onGuardSaveFinished(false)
         } else {
@@ -447,9 +447,11 @@ ApplicationWindow {
         id: saveProjectAsDialog
         deferredGate: root.dialogsReady
         sourceComponent: FileDialog {
+        objectName: "saveProjectAsFileDialog"
         title: qsTr("项目另存为")
         fileMode: FileDialog.SaveFile
-        nameFilters: [qsTr("项目文件 (*.3mf *.cxprj)"), qsTr("项目元数据 (*.json)")]
+        nameFilters: [qsTr("项目文件 (*.3mf *.cxprj)")]
+        defaultSuffix: "3mf"
         onAccepted: {
             if (!Backend.topbarSaveProjectAs(selectedFile.toString()) && root.guardSaveAsPending)
                 root.abortGuard()
@@ -468,8 +470,8 @@ ApplicationWindow {
         objectName: "exportModelFileDialog"
         title: qsTr("导出模型")
         fileMode: FileDialog.SaveFile
-        nameFilters: [qsTr("STL (*.stl)"), qsTr("3MF (*.3mf)"), qsTr("OBJ (*.obj)")]
-        defaultSuffix: "stl"
+        nameFilters: [qsTr("STL (*.stl)"), qsTr("3MF (*.3mf)"), qsTr("OBJ (*.obj)"), qsTr("项目元数据 (*.json)")]
+        defaultSuffix: ["stl", "3mf", "obj", "json"][selectedNameFilter.index] || "stl"
         onAccepted: Backend.topbarExportModel(selectedFile.toString())
         }
     }
@@ -546,6 +548,9 @@ ApplicationWindow {
 
     Connections {
         target: Backend
+        function onDesktopDocumentRequested(path, gcode) {
+            root.handleGuard(gcode ? "gcode" : "open", path)
+        }
         function onImportGroupingRequested(filePaths) {
             root.maybeGroupImport(filePaths.slice())
         }
@@ -850,7 +855,7 @@ ApplicationWindow {
         objectName: "projectGuardDialog"
         onRejected: root.abortGuard()
         dialogTitle: root.pendingGuardAction === "quit" ? qsTr("退出")
-                     : root.pendingGuardAction === "open" ? qsTr("打开项目")
+                     : (root.pendingGuardAction === "open" || root.pendingGuardAction === "gcode") ? qsTr("打开项目")
                                                           : qsTr("新建项目")
         width: 380
         height: 210
@@ -933,9 +938,12 @@ ApplicationWindow {
     // former StandardKey.Redo + separate "Ctrl+Shift+Z" pair registered the
     // same chord twice and Qt dropped it as ambiguous.
     Shortcut {
-        sequences: ["Ctrl+Y", "Ctrl+Shift+Z"]
+        // Assemble is a canvas within the editor tab. Its measure tool
+        // owns Ctrl+Y, while Ctrl+Shift+Z continues to redo on either canvas.
+        sequences: Backend.currentViewMode === Backend.vmAssembleView
+                   ? ["Ctrl+Shift+Z"] : ["Ctrl+Y", "Ctrl+Shift+Z"]
         enabled: Backend.currentPage === Backend.tp3DEditor
-                 && !root.textEditHoldFocus
+                 && !root.navigationHoldsFocus
         onActivated: { const p = root.preparePage(); if (p) p.redoFromTopbar() }
     }
     // Ctrl+Tab / Ctrl+Shift+Tab (upstream Shortcuts.cpp:177-178 TabNext /
@@ -1300,7 +1308,7 @@ ApplicationWindow {
                 }
                 onExportGcodeRequested: { const p = root.preparePage(); if (p) p.openExportDialog() }
                 onExportAllGcodeRequested: exportAllGcodeDialog.open()
-                onExportProjectRequested: saveProjectAsDialog.open()
+                onExportProjectRequested: exportProject3mfDialog.open()
                 onExportModelRequested: exportModelDialog.open()
                 onExportStlsRequested: exportStlsFolderDialog.open()
                 onExportOneDrcRequested: exportOneDrcDialog.open()
@@ -1474,6 +1482,7 @@ ApplicationWindow {
                         previewVm: Backend.previewViewModel
                         configVm: Backend.configViewModel
                         viewMode: Backend.currentViewMode
+                        shortcutsBlocked: root.navigationHoldsFocus
                         // Phase 4: sidebar dockable 三态绑定 Backend (统一管理 + 持久化)
                         sidebarCollapsed: Backend.sidebarCollapsed
                         sidebarWidth: Backend.sidebarWidth

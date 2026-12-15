@@ -7,6 +7,14 @@
 namespace OWzx
 {
 
+// A sliced toolpath archive is not an editable project.
+inline bool isProjectArchivePath(const QString &path)
+{
+  return path.endsWith(QStringLiteral(".cxprj"), Qt::CaseInsensitive)
+      || (path.endsWith(QStringLiteral(".3mf"), Qt::CaseInsensitive)
+          && !path.endsWith(QStringLiteral(".gcode.3mf"), Qt::CaseInsensitive));
+}
+
 // Local path of what a file / folder dialog hands over.
 //
 // QML `url` values expose no toLocalFile() (Qt 6), so QML never decodes a

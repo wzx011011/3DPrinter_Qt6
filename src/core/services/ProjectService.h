@@ -331,6 +331,7 @@ public:
   /// Model::removed_objects_with_zero_volume, Plater.cpp:4231). Returns the
   /// number of objects removed.
   Q_INVOKABLE int removeObjectsWithZeroVolume();
+  static bool hasProjectSettings(const QString &archivePath);
   /// Phase 236 (DLG-03): enumerate the importable model entries inside a
   /// zip archive (upstream FileArchiveDialog). Only *.stl/*.obj/*.3mf/*.amf
   /// entries are listed, in central-directory order. Uses miniz read-only
@@ -372,7 +373,7 @@ public:
   // GUI 线程快照执行（深拷贝 Model + PlateData + 缩略图字节 + 预置对象，
   // 见 ProjectService.cpp 的 ProjectSavePayload），调用线程只承担
   // memcpy 级快照成本，不再冻结在 XML 序列化 + zip 压缩上。
-  // 返回 true = 任务已派发（JSON 分支为廉价写，同步完成后立即回报）；
+  // 返回 true = 任务已派发；
   // 返回 false = 拒绝派发（已有保存任务在飞 / 加载中 / 无模型），
   // lastError_ 携带原因。写盘结果在 GUI 线程经 saveFinished /
   // snapshotFinished 交付，失败原因原文随信号送达（写失败如实报错）。
@@ -1500,6 +1501,7 @@ public:
   /// 保存项目元数据（对齐上游 MainFrame::do_save / Plater::save_project）
   /// Mock 模式保存为 JSON；真实模式调用 3MF writer
   Q_INVOKABLE bool saveProject(const QString &filePath);
+  bool exportProjectMetadata(const QString &filePath);
 
   /// 获取对象三角面数（HAS_LIBSLIC3R 真实统计）
   Q_INVOKABLE int objectTriangleCount(int objectIndex) const;
@@ -1725,8 +1727,8 @@ private:
   /// QtConcurrent worker (same structure as the loadFile worker: QPointer
   /// receiver + shared payload + QueuedConnection delivery).
   bool startAsyncSave(const QString &filePath, AsyncSaveKind kind);
-  /// U8 复核: the ONE success-bookkeeping body behind saveProject (3MF +
-  /// JSON branches), saveProjectAs and the async delivery — a future field
+  /// U8 复核: the ONE success-bookkeeping body behind saveProject (archive
+  /// branch), saveProjectAs and the async delivery — a future field
   /// lands on all of them or none. Project = sourceFilePath_ + projectName_;
   /// ProjectAs = those + currentProjectPath_. Clears lastError_ and emits
   /// projectChanged.

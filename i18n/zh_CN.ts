@@ -1527,6 +1527,10 @@
             <translation type="unfinished" />
         </message>
         <message>
+            <source>请等待当前任务完成后再新建项目</source>
+            <translation>请等待当前任务完成后再新建项目</translation>
+        </message>
+        <message>
             <location filename="../src/qml_gui/BackendDialogRouter.cpp" line="+20" />
             <source>保存任务进行中，暂无法打开项目</source>
             <translation type="unfinished" />
@@ -13339,6 +13343,14 @@ This permanently removes the plugin folder.</source>
     </context>
     <context>
         <name>ProjectService</name>
+        <message>
+            <source>加载失败</source>
+            <translation>加载失败</translation>
+        </message>
+        <message>
+            <source>请将项目保存为 .3mf 或 .cxprj 文件</source>
+            <translation>请将项目保存为 .3mf 或 .cxprj 文件</translation>
+        </message>
         <message>
             <location filename="../src/core/services/project/MeshEditService.cpp" line="+576" />
             <source>加载中，无法执行网格布尔</source>

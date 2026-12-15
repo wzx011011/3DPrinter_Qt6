@@ -353,6 +353,11 @@ QString BackendContext::applyNewProjectPresetSaveAsSelected(const QVariantMap &n
 
 void BackendContext::topbarNewProject()
 {
+  // Pending completions still belong to the current document.
+  if (!canSave() || (projectService_ && projectService_->loading())) {
+    postError(tr("请等待当前任务完成后再新建项目"), NotiWarning);
+    return;
+  }
   const qint64 start = m_latencyClock.elapsed();
   // clearWorkspace BEFORE newProject: clearProject() emits projectChanged and
   // the blanket markDirty() handler below would re-dirty the fresh empty
@@ -373,7 +378,7 @@ void BackendContext::topbarNewProject()
     else
       projectViewModel_->newProject();
   }
-  setCurrentPage(1);
+  requestSelectTab(tp3DEditor());
   pushLatencySample(QStringLiteral("topbar-new-project"), int(m_latencyClock.elapsed() - start), QString());
 }
 
@@ -448,6 +453,19 @@ QString BackendContext::urlToLocalPath(const QUrl &url) const
   return OWzx::urlToLocalPath(url);
 }
 
+bool BackendContext::requestDesktopFile(const QString &filePath)
+{
+  const QString path = OWzx::urlToLocalPath(filePath);
+  if (!QFileInfo(path).isFile())
+    return false;
+  const bool gcode = path.endsWith(QStringLiteral(".gcode"), Qt::CaseInsensitive);
+  if (!gcode && !ProjectService::hasProjectSettings(path))
+    return topbarImportModel(path);
+  // The shell owns the unsaved-changes decision, including cancellation.
+  emit desktopDocumentRequested(path, gcode);
+  return true;
+}
+
 bool BackendContext::topbarOpenProject(const QString &filePath)
 {
   return openProjectDocument(filePath, {});
@@ -469,32 +487,27 @@ bool BackendContext::openProjectDocument(const QString &filePath,
     return false;
   }
 
-  // Phase 237 (VIEW-05): .3mf/.cxprj project opens route through
-  // ProjectService::loadProject, which loads with LoadModel|LoadConfig
-  // and emits projectConfigLoaded so the embedded config/presets apply
-  // (upstream Plater::load_project / load_files is_project_file path;
-  // the wiring above forwards projectConfigLoaded to
-  // ConfigViewModel::applyProjectConfig). Plain model imports keep the
-  // loadFile path (LoadModel only).
-  const QString suffix = QFileInfo(localPath).suffix().toLower();
-  const bool projectArchive = suffix == QStringLiteral("3mf") || suffix == QStringLiteral("cxprj");
-  bool loaded = projectArchive ? projectService_->loadProject(localPath)
-                               : editorViewModel_ && editorViewModel_->loadFile(localPath);
-  if (!loaded && !projectArchive)
-    loaded = projectService_->loadProject(localPath); // legacy JSON projects
+  // Importing a mesh through All Files must not adopt its source as
+  // the next Save destination or reset the open document's dirty state.
+  if (!OWzx::isProjectArchivePath(localPath)
+      && !localPath.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
+    return !recoveryDone && topbarImportModel(localPath);
+  const bool loaded = projectService_->loadProject(localPath);
   if (loaded)
   {
     // A dispatch is not a document change. Commit the identity and dirty
     // baseline only after model, embedded presets and edits have all landed.
     const auto finish = [this, localPath, recoveryDone](bool success) {
       if (success) {
+        if (editorViewModel_)
+          editorViewModel_->clearUndoStack();
         if (projectViewModel_) {
           if (recoveryDone)
             projectViewModel_->adoptRecoveredProject(localPath);
           else
             projectViewModel_->openProject(localPath);
         }
-        setCurrentPage(1);
+        requestSelectTab(tp3DEditor());
       }
       if (recoveryDone)
         recoveryDone(success);
@@ -550,7 +563,7 @@ bool BackendContext::topbarImportModel(const QString &filePath)
       // live service state).
       projectViewModel_->refreshFileTree();
     }
-    setCurrentPage(1);
+    requestSelectTab(tp3DEditor());
   }
   pushLatencySample(QStringLiteral("topbar-import-model"), int(m_latencyClock.elapsed() - start), localPath);
   return loaded;
@@ -611,7 +624,7 @@ bool BackendContext::topbarSaveProject()
     return false;
   }
 
-  if (projectViewModel_->currentProjectPath().isEmpty())
+  if (!projectViewModel_->hasWritableProjectPath())
     return false;
 
   // U8: dispatch the write to the save worker instead of serializing the 3MF
@@ -619,9 +632,6 @@ bool BackendContext::topbarSaveProject()
   // archive write. The terminal outcome (success toast + ProjectViewModel
   // bookkeeping + failure reason) lands via saveFinished.
   const QString savePath = projectViewModel_->currentProjectPath();
-  const QString saveSuffix = QFileInfo(savePath).suffix().toLower();
-  const bool jsonTarget = saveSuffix != QLatin1String("3mf")
-                       && saveSuffix != QLatin1String("cxprj");
   // AU-dirty review: capture the baseline fingerprints in the same GUI turn
   // as the snapshot dispatch; edits during the async write stay dirty.
   m_pendingSaveModelFingerprint = projectService_ ? projectService_->projectStateFingerprint() : 0;
@@ -631,7 +641,7 @@ bool BackendContext::topbarSaveProject()
   if (!dispatched)
   {
     m_hasPendingSaveBaseline = false;
-    return handleSaveDispatchRejected(jsonTarget, "topbar-save-project", start, QString());
+    return handleSaveDispatchRejected("topbar-save-project", start, QString());
   }
   // U8: the sample now measures GUI dispatch latency; the write completes on
   // the worker and reports through saveFinished.
@@ -642,6 +652,14 @@ bool BackendContext::topbarSaveProject()
 bool BackendContext::topbarExportModel(const QString &filePath)
 {
   const auto path = OWzx::dialogOutputPath(filePath);
+  if (path.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)) {
+    if (canSave() && projectService_ && projectService_->exportProjectMetadata(path)) {
+      postNotification(QFileInfo(path).fileName(), tr("导出完成"), NotiSuccess);
+      return true;
+    }
+    postError(tr("模型导出失败"), NotiError);
+    return false;
+  }
   if (!path.isEmpty() && editorViewModel_ && editorViewModel_->exportModel(path, QFileInfo(path).suffix()))
     return true; // modelExportFinished delivers the actual outcome.
   postError(tr("模型导出失败"), NotiError);
@@ -671,9 +689,6 @@ bool BackendContext::topbarSaveProjectAs(const QString &filePath)
   // U8: same save-worker dispatch as topbarSaveProject; the SaveAs
   // bookkeeping (current project identity + dirty clear + recent projects)
   // and the success toast land via saveFinished.
-  const QString asSuffix = QFileInfo(localPath).suffix().toLower();
-  const bool jsonTarget = asSuffix != QLatin1String("3mf")
-                       && asSuffix != QLatin1String("cxprj");
   m_pendingSaveModelFingerprint = projectService_ ? projectService_->projectStateFingerprint() : 0;
   m_pendingSavePresetsFingerprint = presetsFingerprintOf();
   m_hasPendingSaveBaseline = true;
@@ -682,14 +697,13 @@ bool BackendContext::topbarSaveProjectAs(const QString &filePath)
   if (!dispatched)
   {
     m_hasPendingSaveBaseline = false;
-    return handleSaveDispatchRejected(jsonTarget, "topbar-save-project-as", start, localPath);
+    return handleSaveDispatchRejected("topbar-save-project-as", start, localPath);
   }
   pushLatencySample(QStringLiteral("topbar-save-project-as"), int(m_latencyClock.elapsed() - start), localPath);
   return true;
 }
 
-bool BackendContext::handleSaveDispatchRejected(bool jsonTarget,
-                                                const char *latencyName,
+bool BackendContext::handleSaveDispatchRejected(const char *latencyName,
                                                 qint64 start,
                                                 const QString &detail)
 {
@@ -704,12 +718,7 @@ bool BackendContext::handleSaveDispatchRejected(bool jsonTarget,
     pushLatencySample(QLatin1String(latencyName), int(m_latencyClock.elapsed() - start), detail);
     return true;
   }
-  if (!jsonTarget)
-    postError(projectService_ ? projectService_->lastError() : tr("项目保存失败"), NotiError);
-  // U8 复核（低 5）: the JSON branch completed synchronously and already
-  // reported through saveFinished (the handler posted the toast/error) —
-  // posting here again produced a double toast. Keep the pre-U8 bool
-  // contract only (false → the Ctrl+S fallback opens Save-As, as before U8).
+  postError(projectService_ ? projectService_->lastError() : tr("项目保存失败"), NotiError);
   pushLatencySample(QLatin1String(latencyName), int(m_latencyClock.elapsed() - start), detail);
   return false;
 }

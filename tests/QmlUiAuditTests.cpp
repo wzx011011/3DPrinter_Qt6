@@ -4132,7 +4132,8 @@ void QmlUiAuditTests::prepareWorkflowActionsBindCppGates()
     QVERIFY2(!preparePage.contains(QStringLiteral("sequences: [\"Ctrl+Z\"]"))
                  && !preparePage.contains(QStringLiteral("\"Ctrl+Shift+Z\", \"Ctrl+Y\"")),
              "PreparePage must not re-register the undo/redo chords owned by main.qml");
-    QVERIFY2(mainQml.contains(QStringLiteral("sequences: [\"Ctrl+Y\", \"Ctrl+Shift+Z\"]"))
+    QVERIFY2(mainQml.contains(QStringLiteral("sequences: Backend.currentViewMode === Backend.vmAssembleView"))
+                 && mainQml.contains(QStringLiteral("? [\"Ctrl+Shift+Z\"] : [\"Ctrl+Y\", \"Ctrl+Shift+Z\"]"))
                  && !mainQml.contains(QStringLiteral("sequences: [StandardKey.Redo]"))
                  && !mainQml.contains(QStringLiteral("sequence: \"Ctrl+Shift+Z\"")),
              "main.qml must register the redo chords once, explicitly");

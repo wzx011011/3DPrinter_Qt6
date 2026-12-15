@@ -1038,7 +1038,7 @@ bool BackendContext::openExternalGcode(const QString &filePath)
   const QString localPath = OWzx::urlToLocalPath(filePath);
   if (localPath.isEmpty() || !QFileInfo::exists(localPath))
     return false;
-  if (!previewViewModel_)
+  if (!previewViewModel_ || !canSave() || (projectService_ && projectService_->loading()))
     return false;
   std::shared_ptr<const OWzx::PreviewRenderPackage> prepared;
   {
@@ -1047,8 +1047,9 @@ bool BackendContext::openExternalGcode(const QString &filePath)
     if (!prepared || !previewViewModel_->packageIsPreviewable(prepared))
       return false;
   }
-  if (editorViewModel_)
-    editorViewModel_->clearWorkspace();
+  // Retire the previous document identity and undo history together only
+  // after validating the input. A later import must never save over it.
+  topbarNewProject();
   if (!previewViewModel_->applyPreparedExternalGcode(prepared, localPath))
     return false;
   requestSelectTab(tpPreview());

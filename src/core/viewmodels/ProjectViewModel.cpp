@@ -1,4 +1,5 @@
 #include "ProjectViewModel.h"
+#include "core/util/LocalPath.h"
 #include "core/services/ProjectService.h"
 #include "core/services/UndoRedoManager.h"
 #include <QTimer>
@@ -133,9 +134,14 @@ void ProjectViewModel::refreshFileTree()
   emit projectChanged();
 }
 
+bool ProjectViewModel::hasWritableProjectPath() const
+{
+  return OWzx::isProjectArchivePath(m_currentProjectPath);
+}
+
 QString ProjectViewModel::windowTitle() const
 {
-  const QString name = m_currentProjectPath.isEmpty() ? QStringLiteral("Untitled") : QFileInfo(m_currentProjectPath).baseName();
+  const QString name = m_currentProjectPath.isEmpty() ? QStringLiteral("Untitled") : QFileInfo(m_currentProjectPath).completeBaseName();
   return m_isDirty ? (QLatin1Char('*') + name) : name;
 }
 
@@ -151,6 +157,7 @@ void ProjectViewModel::recomputeDirty()
     m_isDirty = effective;
     m_modelDirty = modelEff;
     emit dirtyChanged();
+    emit windowTitleChanged();
   }
 }
 
@@ -174,9 +181,18 @@ void ProjectViewModel::applySavedBaseline(quint64 modelFingerprint, quint64 pres
   recomputeDirty();
 }
 
+void ProjectViewModel::setDocumentPath(const QString &path)
+{
+  if (path == m_currentProjectPath)
+    return;
+  m_currentProjectPath = path;
+  emit windowTitleChanged();
+}
+
 void ProjectViewModel::noteSavedToPath(const QString &path)
 {
-  m_currentProjectPath = path;
+  setDocumentPath(path);
+  refreshFileTree();
   const QStringList before = m_recentProjects;
   prependRecent(m_recentProjects, path);
   if (before != m_recentProjects)
@@ -214,7 +230,7 @@ void ProjectViewModel::setPresetsFingerprint(quint64 fingerprint)
 
 void ProjectViewModel::newProjectKeepingPresets()
 {
-  m_currentProjectPath.clear();
+  setDocumentPath({});
   m_latchDirty = false;
   m_savedFingerprint = m_projectService ? m_projectService->projectStateFingerprint() : 0;
   m_hasSavedFingerprint = m_projectService != nullptr;
@@ -224,14 +240,14 @@ void ProjectViewModel::newProjectKeepingPresets()
 
 void ProjectViewModel::newProject()
 {
-  m_currentProjectPath = "";
+  setDocumentPath({});
   resetDirtyBaseline();
   refreshFileTree();
 }
 
 void ProjectViewModel::openProject(const QString &path)
 {
-  m_currentProjectPath = path;
+  setDocumentPath(path);
   resetDirtyBaseline();
   refreshFileTree();
   const QStringList before = m_recentProjects;
@@ -248,7 +264,7 @@ void ProjectViewModel::adoptRecoveredProject(const QString &recoveryPath)
   // save it. Drop the identity, forget the temp recovery path if openProject
   // recorded it as a recent, and latch dirty (the fingerprint baseline
   // alone would report the freshly loaded state as clean).
-  m_currentProjectPath.clear();
+  setDocumentPath({});
   if (!recoveryPath.isEmpty() && m_recentProjects.removeAll(recoveryPath) > 0)
     persistRecentProjects();
   m_latchDirty = true;
@@ -274,7 +290,6 @@ void ProjectViewModel::saveProjectAs(const QString &path)
   noteSavedToPath(path);
   applySavedBaseline(m_projectService ? m_projectService->projectStateFingerprint() : 0,
                       m_presetsFingerprint);
-  refreshFileTree();
 }
 
 void ProjectViewModel::importModel(const QStringList &paths)

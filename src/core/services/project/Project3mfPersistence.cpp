@@ -21,6 +21,7 @@
 
 #include <QFileInfo>
 #include <QFile>
+#include <QSaveFile>
 #include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -411,7 +412,7 @@ bool ProjectService::export3mfAsync(const QString &filePath)
 }
 
 // U8 复核（中 3）: the ONE success-bookkeeping body behind saveProject
-// (3MF + JSON branches), saveProjectAs and the async delivery lambda — a
+// (archive branch), saveProjectAs and the async delivery lambda — a
 // future field lands on all of them or none (the byte-level sync/async
 // unification extends to the bookkeeping layer).
 void ProjectService::applyProjectSaveBookkeeping(AsyncSaveKind kind,
@@ -427,23 +428,11 @@ void ProjectService::applyProjectSaveBookkeeping(AsyncSaveKind kind,
 
 bool ProjectService::startAsyncSave(const QString &filePath, AsyncSaveKind kind)
 {
-  const QString saveSuffix = QFileInfo(filePath).suffix().toLower();
-  const bool as3mfProject = saveSuffix == QStringLiteral("3mf")
-                         || saveSuffix == QStringLiteral("cxprj");
-
-  // Cheap JSON project save: no 3MF serialization / zip / sidecar rewrite, so
-  // it completes synchronously on the calling thread and reports through the
-  // same async signal contract (the GUI never froze on this branch). U8 复核:
-  // ProjectAs delegates to saveProjectAs so the JSON branch keeps the exact
-  // pre-U8 semantics (currentProjectPath_ bookkeeping + the no-model gate),
-  // not a plain saveProject.
-  if (!as3mfProject && kind != AsyncSaveKind::Snapshot)
+  // Snapshots have a private staging suffix (.3mf.tmp).
+  if (kind != AsyncSaveKind::Snapshot && !OWzx::isProjectArchivePath(filePath))
   {
-    const bool ok = (kind == AsyncSaveKind::ProjectAs)
-                        ? saveProjectAs(filePath)
-                        : saveProject(filePath);
-    emit saveFinished(ok, filePath, ok ? QString() : lastError_);
-    return ok;
+    lastError_ = tr("请将项目保存为 .3mf 或 .cxprj 文件");
+    return false;
   }
 
   if (loading_)
@@ -584,10 +573,7 @@ bool ProjectService::saveProject(const QString &filePath)
   // user-picked .3mf destination must always receive a genuine 3MF container
   // -- the previous "empty model -> JSON fallback" path wrote JSON text into
   // a .3mf file, a fake 3MF only this app could reopen (parse-fail fallback).
-  const QString saveSuffix = QFileInfo(filePath).suffix().toLower();
-  const bool saveAs3mfProject = saveSuffix == QStringLiteral("3mf")
-                             || saveSuffix == QStringLiteral("cxprj");
-  if (saveAs3mfProject)
+  if (OWzx::isProjectArchivePath(filePath))
   {
     // A JSON-format project load resets model_ to null (see the JSON loader's
     // state reset); a plate-only 3MF still needs a Model carrier, and a fresh
@@ -603,14 +589,19 @@ bool ProjectService::saveProject(const QString &filePath)
     applyProjectSaveBookkeeping(AsyncSaveKind::Project, filePath);
     return true;
   }
-  // JSON mock save (explicit .json project format; HAS_LIBSLIC3R builds never
-  // reach here with a .3mf/.cxprj destination because the branch above takes it).
-  if (filePath.isEmpty())
+  // Only explicit legacy JSON requests may write metadata.
+  if (!filePath.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
   {
-    lastError_ = tr("保存路径为空");
-    emit projectChanged();
+    lastError_ = tr("请将项目保存为 .3mf 或 .cxprj 文件");
     return false;
   }
+  return exportProjectMetadata(filePath);
+}
+
+bool ProjectService::exportProjectMetadata(const QString &filePath)
+{
+  if (loading_ || saving_ || !filePath.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
+    return false;
 
   QJsonDocument doc;
   QJsonObject root;
@@ -725,25 +716,19 @@ bool ProjectService::saveProject(const QString &filePath)
 
   doc.setObject(root);
 
-  QFile file(filePath);
-  if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+  QSaveFile file(filePath);
+  if (!file.open(QIODevice::WriteOnly))
   {
     lastError_ = tr("无法打开文件: %1").arg(filePath);
-    emit projectChanged();
     return false;
   }
-
   const QByteArray data = doc.toJson(QJsonDocument::Indented);
-  if (file.write(data) != data.size())
+  if (file.write(data) != data.size() || !file.commit())
   {
     lastError_ = tr("写入文件失败");
-    file.close();
-    emit projectChanged();
     return false;
   }
-
-  file.close();
-  applyProjectSaveBookkeeping(AsyncSaveKind::Project, filePath);
+  lastError_.clear();
   return true;
 }
 
@@ -773,8 +758,7 @@ bool ProjectService::loadProject(const QString &filePath)
   }
 
   // 3MF project load (对齐上游 Plater::load_project → Model::read_from_archive)
-  const QString suffix = fi.suffix().toLower();
-  if (suffix == QStringLiteral("3mf") || suffix == QStringLiteral("cxprj"))
+  if (OWzx::isProjectArchivePath(filePath))
   {
     if (loading_)
     {
@@ -1468,7 +1452,10 @@ bool ProjectService::loadProject(const QString &filePath)
     return true;
   }
 
-  // JSON mock project load (fallback for non-3MF files)
+  if (fi.suffix().compare(QStringLiteral("json"), Qt::CaseInsensitive) != 0) {
+    lastError_ = tr("加载失败");
+    return false;
+  }
   QFile file(filePath);
   if (!file.open(QIODevice::ReadOnly))
   {
@@ -1488,6 +1475,11 @@ bool ProjectService::loadProject(const QString &filePath)
   }
 
   const QJsonObject root = doc.object();
+
+  if (!root.value(QStringLiteral("plates")).isArray()) {
+    lastError_ = tr("加载失败");
+    return false;
+  }
 
   // Clear existing state -- S5: one clear helper for the seven per-object
   // metadata mirrors.

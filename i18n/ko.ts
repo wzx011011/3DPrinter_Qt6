@@ -1470,6 +1470,10 @@
             <translation>busy</translation>
         </message>
         <message>
+            <source>请等待当前任务完成后再新建项目</source>
+            <translation>현재 작업이 끝난 후 새 프로젝트를 만드세요.</translation>
+        </message>
+        <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/qml_gui/BackendDialogRouter.cpp" line="506" />
             <source>保存任务进行中，暂无法打开项目</source>
             <translation> 저장 작업 입니다 에서 진행; 할 수 없습니다 열기  프로젝트</translation>
@@ -17230,6 +17234,14 @@ Note that saving 합니다 overwrite  현재 preset.</translation>
     </context>
     <context>
         <name>ProjectService</name>
+        <message>
+            <source>加载失败</source>
+            <translation>프로젝트를 불러올 수 없습니다.</translation>
+        </message>
+        <message>
+            <source>请将项目保存为 .3mf 或 .cxprj 文件</source>
+            <translation>프로젝트를 .3mf 또는 .cxprj 파일로 저장하세요.</translation>
+        </message>
         <message>
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/BrimEarsService.cpp" line="81" />
             <location filename="../Users/maccree/orca/workspaces/3DPrinter_Qt6/launch-pkg-i18n/src/core/services/project/BrimEarsService.cpp" line="105" />

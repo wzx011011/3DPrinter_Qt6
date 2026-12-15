@@ -120,12 +120,7 @@ QQuickWindow *g_rootWindow = nullptr;
 void openPathsOnBackend(BackendContext *backend, const QStringList &paths)
 {
   for (const QString &path : paths)
-  {
-    if (path.endsWith(QStringLiteral(".gcode"), Qt::CaseInsensitive))
-      backend->openExternalGcode(path);
-    else
-      backend->topbarImportModel(path);
-  }
+    backend->requestDesktopFile(path);
 }
 
 void raiseMainWindow()
@@ -373,19 +368,10 @@ static void applyStartupOpenRequests(const StartupOpenRequest &request,
                               modelPath));
   }
 
-  // U5: positional document paths. Dispatch mirrors the open-model dialog
-  // (main.qml onAccepted) and upstream: .gcode opens as a preview-only
-  // project (is_gcode_file = ".gcode" suffix, utils.cpp:1080; the
-  // Plater::load_gcode behavior via openExternalGcode, GAP-6), everything
-  // else imports as a model file through the same topbarImportModel path as
-  // --load-model (.3mf/.stl/...). Unrecognized paths fail gracefully and land
-  // in the startup log -- they can never abort startup.
+  // Desktop documents use the same guard for launch and live forwarding.
   for (const QString &modelPath : request.positionalPaths)
   {
-    const bool loaded =
-        modelPath.endsWith(QStringLiteral(".gcode"), Qt::CaseInsensitive)
-            ? backend.openExternalGcode(modelPath)
-            : backend.topbarImportModel(modelPath);
+    const bool loaded = backend.requestDesktopFile(modelPath);
     appendStartupLog(QStringLiteral("Startup positional file %1: %2")
                          .arg(loaded ? QStringLiteral("handled") : QStringLiteral("failed"),
                               modelPath));
@@ -777,25 +763,6 @@ int main(int argc, char *argv[])
 
   auto *backend = engine->singletonInstance<BackendContext *>("OWzx", "Backend");
   appendStartupLog(QStringLiteral("backend module singleton acquired"));
-  // FileOpen (macOS) paths that arrived before the QML window finished
-  // initializing, and file paths forwarded by a secondary single-instance
-  // launch, all funnel through handleIncomingPaths: install the handler
-  // (which flushes anything the guard queued) and then drain the pre-backend
-  // queue through the same path.
-  g_fileOpenBackend = backend;
-  SingleInstanceGuard::setPathHandler([](const QStringList &paths) {
-    handleIncomingPaths(paths);
-    for (const QString &path : paths)
-      appendStartupLog(QStringLiteral("Forwarded file open handled: %1").arg(path));
-  });
-  if (backend && !g_fileOpenPendingPaths.isEmpty())
-  {
-    const QStringList pending = g_fileOpenPendingPaths;
-    g_fileOpenPendingPaths.clear();
-    openPathsOnBackend(backend, pending);
-    for (const QString &path : pending)
-      appendStartupLog(QStringLiteral("FileOpen event handled: %1").arg(path));
-  }
   backend->applyStartupPagePreference();
   backend->setStartupSkipFirstRun(startupOpenRequest.skipFirstRun);
   // layout-1: the removed StatusBar used to surface backend.latencyBrief
@@ -866,6 +833,22 @@ int main(int argc, char *argv[])
   {
     appendStartupLog(QStringLiteral("rootObjects is empty, exiting with -1"));
     return -1;
+  }
+
+  // Drain only once main.qml has connected its unsaved-document guard.
+  g_fileOpenBackend = backend;
+  SingleInstanceGuard::setPathHandler([](const QStringList &paths) {
+    handleIncomingPaths(paths);
+    for (const QString &path : paths)
+      appendStartupLog(QStringLiteral("Forwarded file open handled: %1").arg(path));
+  });
+  if (backend && !g_fileOpenPendingPaths.isEmpty())
+  {
+    const QStringList pending = g_fileOpenPendingPaths;
+    g_fileOpenPendingPaths.clear();
+    openPathsOnBackend(backend, pending);
+    for (const QString &path : pending)
+      appendStartupLog(QStringLiteral("FileOpen event handled: %1").arg(path));
   }
 
   // Bind the main window for the live path-forwarding funnel (a secondary

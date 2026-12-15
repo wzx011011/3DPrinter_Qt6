@@ -86,6 +86,8 @@
 #include "core/services/PresetService.h"
 #include "core/model/ConfigOptionModel.h"
 #include "core/services/ProjectService.h"
+#include <QJsonDocument>
+#include <QJsonObject>
 #include "core/services/SliceService.h"
 #include "core/services/UndoRedoManager.h"
 #include "core/viewmodels/EditorViewModel.h"
@@ -335,6 +337,8 @@ private slots:
   // upload against the stub; the unsliced refusal keeps the dialog open;
   // a host-less preset routes openPrintDialog back to the device channel.
   void sendToHostDialogDispatchesAndUploadsSlicedPlate();
+  void desktopDocumentsRespectUnsavedChanges();
+  void metadataProjectGuardOffersSaveAs();
   void newProjectPresetGuardFlow();
   void saveAsBatchRollbackOnSecondTierFailure();
   void newProjectPresetRememberReplay();
@@ -3776,6 +3780,19 @@ void QmlInteractiveUiTests::batchExportDialogsDecodeUrls()
   QVERIFY2(exported.first().first().toBool(), qPrintable(exported.first().last().toString()));
   QCOMPARE(exported.first().at(1).toString(), modelPath);
   QVERIFY(isNonEmptyFile(modelPath));
+  auto *document = backend_->projectViewModel();
+  QVERIFY(document);
+  QTRY_VERIFY(document->property("isDirty").toBool());
+  const auto metadataPath = QDir(outDir).filePath(QStringLiteral("metadata #1 %25.json"));
+  QVERIFY(exportThrough("exportModelFileDialog", QStringLiteral("Export Model"),
+                        QUrl::fromLocalFile(metadataPath)));
+  QFile metadata(metadataPath);
+  QVERIFY(metadata.open(QIODevice::ReadOnly));
+  QVERIFY(QJsonDocument::fromJson(metadata.readAll()).object().value("plates").isArray());
+  QVERIFY(document->property("isDirty").toBool());
+  QVERIFY(document->property("currentProjectPath").toString().isEmpty());
+  QCOMPARE(exported.size(), 1);
+
   const auto copyPath = QDir(outDir).filePath(QStringLiteral("工程 #2 %23.3mf"));
   auto *project = backend_->findChild<ProjectService *>();
   QVERIFY(project);
@@ -6311,6 +6328,102 @@ void QmlInteractiveUiTests::saveAsBatchRollbackOnSecondTierFailure()
                                              QDir::Hidden | QDir::Files).size(), 1);
 }
 
+void QmlInteractiveUiTests::desktopDocumentsRespectUnsavedChanges()
+{
+  QmlScriptErrorCapture errors;
+  auto *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  NewProjectSession session(backend_, window);
+  QVERIFY(session.valid());
+  auto *preview = qobject_cast<PreviewViewModel *>(backend_->previewViewModel());
+  auto *project = backend_->findChild<ProjectService *>();
+  QVERIFY(preview && project);
+  const auto path = session.dir.filePath("文件 A #1.3mf");
+  const auto gcode = fixturePath(QStringLiteral("tests/fixtures/orca_sample.gcode"));
+  QSignalSpy saved(backend_, &BackendContext::projectSaveFinished);
+  QSignalSpy loaded(project, &ProjectService::loadFinished);
+  QVERIFY(session.editor->addPrimitiveToPlate(0, {}, true));
+  QVERIFY(backend_->topbarSaveProjectAs(path));
+  QVERIFY(!backend_->openExternalGcode(gcode));
+  QTRY_COMPARE_WITH_TIMEOUT(saved.size(), 1, 30000);
+  QVERIFY(saved.takeFirst().first().toBool());
+  QVERIFY(ProjectService::hasProjectSettings(path));
+  QVERIFY(session.editor->addPrimitiveToPlate(0, {}, true));
+  QTRY_VERIFY(session.project->isDirty());
+  QVERIFY(backend_->requestDesktopFile(gcode));
+  QTRY_VERIFY(session.visible("projectGuardDialog"));
+  QTest::keyClick(window, Qt::Key_Escape);
+  QTRY_VERIFY(!session.visible("projectGuardDialog"));
+  QCOMPARE(session.editor->modelCount(), 2);
+  QCOMPARE(session.project->currentProjectPath(), path);
+  QVERIFY(session.project->isDirty());
+  QVERIFY(!preview->externalGcodeReadOnly());
+
+  QVERIFY(backend_->requestDesktopFile(gcode));
+  QVERIFY(session.click("guardProjectDiscardButton"));
+  QTRY_VERIFY_WITH_TIMEOUT(preview->externalGcodeReadOnly(), 10000);
+  QTRY_VERIFY(preview->gcodeLineCount() > 0);
+  QCOMPARE(session.editor->modelCount(), 0);
+  QVERIFY(!session.editor->canUndo());
+  QVERIFY(session.project->currentProjectPath().isEmpty());
+  QVERIFY(!backend_->topbarSaveProject());
+  QVERIFY(backend_->requestDesktopFile(QUrl::fromLocalFile(path).toString()));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QCOMPARE(session.project->currentProjectPath(), path);
+  QCOMPARE(session.editor->modelCount(), 1);
+  QCOMPARE(backend_->currentPage(), backend_->tp3DEditor());
+  QCOMPARE(backend_->currentViewMode(), backend_->vmView3D());
+  QTRY_VERIFY(!preview->externalGcodeReadOnly());
+  QVERIFY(!session.project->isDirty());
+
+  // A 3MF carrying only a mesh appends to the current project.
+  const auto mesh = fixturePath(QStringLiteral("tests/data/multi_material_fixture.3mf"));
+  QVERIFY(!ProjectService::hasProjectSettings(mesh));
+  QVERIFY(backend_->requestDesktopFile(mesh));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), 1, 30000);
+  QVERIFY(loaded.takeFirst().first().toBool());
+  QCOMPARE(session.project->currentProjectPath(), path);
+  QVERIFY(session.editor->modelCount() > 1);
+  QTRY_VERIFY(session.project->isDirty());
+  QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
+}
+
+void QmlInteractiveUiTests::metadataProjectGuardOffersSaveAs()
+{
+  QQuickWindow *window = loadMainWindow();
+  QVERIFY(window);
+  const auto cleanup = qScopeGuard([&] { releaseMainWindow(window); });
+  NewProjectSession session(backend_, window);
+  QVERIFY(session.valid());
+  QVERIFY(session.editor->addPrimitiveToPlate(0));
+  const QString path = session.dir.filePath("legacy.json");
+  QVERIFY(backend_->topbarExportModel(path));
+  QFile file(path);
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const QByteArray original = file.readAll();
+  file.close();
+  backend_->topbarNewProject();
+  QVERIFY(backend_->topbarOpenProject(path));
+  QCOMPARE(session.project->currentProjectPath(), path);
+  QVERIFY(!session.project->hasWritableProjectPath());
+  QVERIFY(session.editor->addPrimitiveToPlate(0));
+  const int count = session.editor->modelCount();
+  QTRY_VERIFY(session.project->isDirty());
+  QVERIFY(session.request());
+  QVERIFY(session.click("guardProjectSaveButton"));
+  QTRY_VERIFY_WITH_TIMEOUT(session.visible("saveProjectAsFileDialog"), 5000);
+  auto *dialog = window->findChild<QObject *>("saveProjectAsFileDialog");
+  QVERIFY(dialog);
+  QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+  QTRY_VERIFY(!window->property("guardSaveInFlight").toBool());
+  QVERIFY(session.project->isDirty());
+  QCOMPARE(session.editor->modelCount(), count);
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  QCOMPARE(file.readAll(), original);
+}
+
 void QmlInteractiveUiTests::newProjectPresetGuardFlow()
 {
   QQuickWindow *window = loadMainWindow();
@@ -7991,7 +8104,7 @@ void QmlInteractiveUiTests::shellShortcutContextRouting()
     QVERIFY2(enabled(sc),
              "PLATER chords must be enabled on Prepare with a selection");
   QCOMPARE(editor->property("canRedo").toBool(), true);
-  fire(shortcutFor(QStringLiteral("Ctrl+Y")));
+  QTest::keyClick(window, Qt::Key_Y, Qt::ControlModifier);
   QCOMPARE(editor->property("canRedo").toBool(), false);
   QObject *pasteShortcut = shortcutFor(QStringLiteral("Ctrl+V"));
   QVERIFY(pasteShortcut != nullptr);
@@ -8037,10 +8150,6 @@ void QmlInteractiveUiTests::shellShortcutContextRouting()
   }
   QVERIFY2(assemblePageItem != nullptr, "the AssemblePage must exist in Plater");
   QVERIFY2(assemblePageItem->isVisible(), "the assemble view must be visible");
-  qWarning("[SS-DBG] assemble item=%s visible=%d children=%d",
-           assemblePageItem->metaObject()->className(),
-           int(assemblePageItem->isVisible()),
-           int(assemblePageItem->findChildren<QObject *>().size()));
   QObject *assembleCtrlY = nullptr;
   // The QML Shortcut objects parent OUTSIDE the declaring item, so identify
   // the AssemblePage's own chord by its single-entry sequence list (the
@@ -8059,10 +8168,12 @@ void QmlInteractiveUiTests::shellShortcutContextRouting()
   QVERIFY2(assembleCtrlY != nullptr, "AssemblePage must own a Ctrl+Y shortcut");
   QVERIFY2(enabled(assembleCtrlY),
            "the AssemblePage Ctrl+Y must be armed while the page is visible");
-  fire(assembleCtrlY);
-  QCOMPARE(editor->property("assemblyMeasureGizmoActive").toBool(), true);
-  fire(assembleCtrlY);
-  QCOMPARE(editor->property("assemblyMeasureGizmoActive").toBool(), false);
+  // Exercise Qt's shortcut resolver: invoking activated() directly would
+  // also succeed when both the hidden redo and visible gizmo own the chord.
+  QTest::keyClick(window, Qt::Key_Y, Qt::ControlModifier);
+  QTRY_VERIFY(editor->assemblyMeasureGizmoActive());
+  QTest::keyClick(window, Qt::Key_Y, Qt::ControlModifier);
+  QTRY_VERIFY(!editor->assemblyMeasureGizmoActive());
 
   // Back on Prepare: the hidden AssemblePage chord is disarmed...
   selectTab(tp3DEditor);
@@ -9059,6 +9170,8 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
   auto *project = editor->projectService_;
   const int prepare = backend_->property("tp3DEditor").toInt();
   const int preview = backend_->property("tpPreview").toInt();
+  const int previousChoice = backend_->dirtyProjectChoice();
+  const auto restoreChoice = qScopeGuard([&] { backend_->setDirtyProjectChoice(previousChoice); });
   backend_->setDirtyProjectChoice(2);
   backend_->topbarNewProject();
   backend_->requestSelectTab(prepare);
@@ -9237,6 +9350,70 @@ void QmlInteractiveUiTests::previewPlateSwitchRendersActiveResult()
     QCOMPARE(redrawn.first().at(2).toULongLong(), view->currentPreviewSnapshot()->package->resultId);
     capture(QStringLiteral("plate-a-resliced"));
   }
+
+  auto *vm = qobject_cast<PreviewViewModel *>(
+      backend_->property("previewViewModel").value<QObject *>());
+  QVERIFY(vm);
+  const auto fresh = view->currentPreviewSnapshot()->package;
+  QTRY_VERIFY(vm->previewReady() && vm->layerCount() > 0 && vm->moveCount() > 0);
+  const int layers = vm->layerCount();
+  const int moves = vm->moveCount();
+  const auto checkPreviewUi = [&](int plate, bool ready) {
+    QTRY_COMPARE(view->canvasType(), int(RhiViewport::CanvasPreview));
+    QTRY_COMPARE(view->currentPlatePrintIndex(), project->platePrintIndex(plate));
+    auto *cards = namedVisualChild(window->contentItem(), QStringLiteral("previewPlateCards"));
+    QVERIFY(cards && cards->isVisible());
+    QTRY_COMPARE(cards->property("count").toInt(), editor->plateCount());
+    QTRY_COMPARE(cards->property("currentIndex").toInt(), plate);
+    for (const auto *name : {"previewLegend", "previewMoveBar"}) {
+      auto *item = namedVisualChild(window->contentItem(), QString::fromLatin1(name));
+      QVERIFY2(item, name);
+      QTRY_COMPARE(item->isVisible(), ready);
+    }
+  };
+  const auto checkEmptyPreview = [&](int plate) {
+    QTRY_COMPARE(editor->currentPlateIndex(), plate);
+    QTRY_COMPARE(slice->resultPlateIndex(), -1);
+    QVERIFY(!slice->hasPlateResult(plate));
+    QVERIFY(slice->outputPath().isEmpty());
+    QTRY_VERIFY(!vm->previewReady());
+    QTRY_COMPARE(vm->layerCount(), 0);
+    QTRY_COMPARE(vm->moveCount(), 0);
+    QTRY_COMPARE(vm->gcodeLineCount(), 0);
+    QVERIFY(!vm->canExportToolpathsObj());
+    QTRY_VERIFY(!store->previewSnapshot() || !store->previewSnapshot()->package);
+    QTRY_VERIFY(!view->currentPreviewSnapshot() || !view->currentPreviewSnapshot()->package);
+    checkPreviewUi(plate, false);
+  };
+
+  const int emptyPlate = editor->plateCount();
+  QVERIFY(editor->addPlate());
+  QTRY_COMPARE(editor->plateCount(), emptyPlate + 1);
+  if (editor->currentPlateIndex() != emptyPlate)
+    QVERIFY(editor->setCurrentPlateIndex(emptyPlate));
+  checkEmptyPreview(emptyPlate);
+  if (QTest::currentTestFailed()) return;
+  QVERIFY(slice->hasPlateResult(0));
+  QVERIFY(editor->setCurrentPlateIndex(0));
+  QTRY_COMPARE(slice->resultPlateIndex(), 0);
+  QTRY_VERIFY(vm->previewReady());
+  QTRY_COMPARE(vm->layerCount(), layers);
+  QTRY_COMPARE(vm->moveCount(), moves);
+  QTRY_VERIFY(view->currentPreviewSnapshot() && view->currentPreviewSnapshot()->package
+              && view->currentPreviewSnapshot()->package->resultId == fresh->resultId
+              && view->currentPreviewSnapshot()->package->plateResultKey == fresh->plateResultKey);
+  checkPreviewUi(0, true);
+  if (QTest::currentTestFailed()) return;
+
+  // A new project can reuse plate zero's print index.
+  backend_->topbarNewProject();
+  QTRY_COMPARE(editor->plateCount(), 1);
+  QTRY_COMPARE(editor->modelCount(), 0);
+  QCOMPARE(backend_->currentPage(), prepare);
+  QCOMPARE(backend_->currentViewMode(), backend_->vmView3D());
+  QTRY_COMPARE(view->canvasType(), backend_->vmView3D());
+  backend_->requestSelectTab(preview);
+  checkEmptyPreview(0);
   QVERIFY2(errors.messages().isEmpty(), qPrintable(errors.messages().join(QStringLiteral(" | "))));
 }
 
