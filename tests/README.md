@@ -50,6 +50,7 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 | PRESET-01 | `newProjectPresetGuardFlow`、`saveAsBatchRollbackOnSecondTierFailure`、`newProjectPresetRememberReplay` 从窗口验证工程和预设均有改动时的逐键选择、取消、写盘、失败回滚与记忆重放。 |
 | PRESET-02 | `mixedFilamentInsertionRemapsPaintAndPlateMapsThroughUndoAnd3mf` 和 `deletingPrimaryFilamentPromotesPresetAndRestoresEdits` 核对涂装、对象、盘、喷头、撤销和重开。删除首槽后，新首槽保留 224 °C，避免继承已删槽的 209 °C。 |
 | PRESET-03 | `printerWizardSavesOffsetGeometry`、`createdPrinterReopensWithOffsetBedAndCompatibleTemplates` 验证偏移床面与打印高度落盘、重开和 G-code。另验向导取消与跨厂商持久化、各机型耗材模板、多喷头层高警告、工程预设隔离与比较传递。按 `Tab.cpp`、`UnsavedChangesDialog.cpp` 在编辑层传递选中参数，显式保存前目标文件不变。 |
+| PRESET-05 | `userPrintOverridesSurviveStartupAndSlice` 在隔离配置中保存并选中 K1C 自定义工艺。重建服务时使用真实启动顺序，核对预设名、4 层墙、6 项线宽与圆弧设置在合并配置及 20 mm 方块的 G-code 中均保留，出厂标准仍为 2 层墙。对照上游 `Preset.cpp` 对默认值和用户配置的合并顺序。 |
 | SLICE-01 至 03 | `sliceInvalidationRejectsInFlightResult` 覆盖串、并行失效。`test_printable_area_reaches_gcode_in_millimeters` 和 `test_absolute_and_percent_line_widths` 核对坐标与线宽。`sliceAllPreservesActiveCachedResult` 验证再次全部切片保留有效结果。`sliceAllInjectsPresetConfigBeforeFirstSlice` 经编辑器入口锁定第二盘，验证首盘缓存命中时没有忙状态或新任务，失效后会按 0.16 mm 重新切成 125 层。Windows 金样、计时和步骤画像独立判断。 |
 
 ### 工程导出与自动恢复
@@ -94,6 +95,28 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 `motion_e_word_sum` 是复核时新增的诊断值，累加 G0 至 G3 的带符号 E 参数，含回抽和启动引线。本次均为 M83。绝对挤出模式下累加 E 坐标没有耗材长度含义。v2 门禁的 `total_e` 沿用原有文本指纹，会漏掉 `E.5`，也会纳入速度或加速度设置等非运动指令。对四份文件逐项验证新增诊断前后的门禁数据一致。
 
 旧金样的球和方块分别有 1,381,757 和 41,160 条 G1，均无圆弧。本轮与旧金样的精确比较失败。托管机切片两轮各三次，最小值 3,817 和 3,787 ms，原 Windows 11 基准为 1,622 ms。步骤耗时也超限。保留失败报告，不据跨机数据判定代码性能变化。
+
+### 命令行默认预设与旧金样
+
+`24677359` 和 `f9be3245` 的 `CliRunner.cpp` 都先按类别独立取预设。两版均按 `Creality.json` 列表加载，忽略不可实例化的模板。核对两次引擎固定版本中各类别首个可实例化条目的兼容列表，得到下列组合。旧金样没有保存实际预设 ID，第一行是按源码和清单推导的结果。
+
+| 引擎 | 打印机 | 工艺适用机型 | 耗材适用机型 |
+|---|---|---|---|
+| `0a3724ed` | CR-10 Max 0.4 mm | CR-6 SE / Max 0.2 mm | Ender-5 Max 0.4 mm，Generic ABS |
+| `40c05129` | CR-10 0.4 mm | K2 Plus 0.2 mm | Ender-5 Max 0.4 mm，Hyper ABS |
+
+2026-12-15 用 `f9be3245` 的 macOS Release CLI 分别对两份门禁输入执行 `--load <STL> --layer_height 0.15 --slice --output-dir <独立目录>`，各实验增加 `--load-settings <JSON>`。用 `tools/gcode_compare.py --summarize` 统计。所有实验球体 334 层、方块 134 层。第一行球体有 17,724 条圆弧，方块有 133 条，其余各行均无圆弧。
+
+| 设置 | 球体 G1 | 方块 G1 |
+|---|---:|---:|
+| 当前默认值 | 44,536 | 8,927 |
+| 只关闭圆弧拟合 | 319,973 | 12,119 |
+| 再将旧工艺中 8 个以 `line_width` 结尾的参数设为 0.2 mm | 418,861 | 17,201 |
+| 再将墙数改为 3 | 455,133 | 16,750 |
+| 单独叠加旧版三份配置及各自父级 | 1,380,917 | 40,556 |
+| 原 Windows 金样 | 1,381,757 | 41,160 |
+
+最后一次实测按打印机、耗材、工艺顺序合并旧 JSON，每类先父后子，排除描述、兼容性和身份字段，将旧版圆弧开关 `0` 转为 `disabled`。回读确认 CR-10 Max、450 mm 方床、470 mm 高、ABS、首层 0.12 mm、常规层 0.15 mm、线宽 0.2 mm 和 3 层墙。未覆盖的值仍来自当前版本。该实验表明预设变化会显著改变指令数，无法据此将剩余差异归因于单一因素或认定输出等价。原金样与阈值保持不变。
 
 ### 引擎依赖
 
@@ -142,5 +165,11 @@ env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile
 | `owzx-time01.gcode`，354,174 字节 | `6c9a7ee108c8c0179ae1006fe343d84adca121f47f1705029be35dbb7ec46c47` |
 
 修正后 macOS 离屏 29 套通过（234.35 秒）。常规环境缺第二可写卷的跨卷导出分支，在单独挂载的 HFS+ 卷实测通过。同机三轮 `PerfBench` 中，40 万面切片中位数从 476 到 482 ms，预览解析从 33 到 34 ms，层数均为 250。200 万面后两轮加载均为 52 ms，场景展开均为 9 ms。三轮样本不足以归因这些耗时变化。Windows 尚未复跑此次显示修正。
+
+### PRESET-05 用户工艺重启
+
+修复前，正常构造服务时，保存的 0.48 mm 内墙线宽在配置合并后变回 0.45 mm。旧测试通过构造后的 `setUserPresetDir` 载入预设，漏掉了启动时序。现在系统预设在注册时应用出厂设置，不再遍历并改写已经载入的用户工艺。按需加载的厂商工艺和重启恢复的厂商工艺使用同一出厂规则。
+
+2026-12-15 在上述 Mac 上通过定向用例和 29 套离屏测试（241.09 秒），跨卷导出另挂 HFS+ 卷实测通过。与 `f9be3245` 的默认命令行输出逐一对照，两份 0.15 mm 输入归一化后逐行相同。三轮 `PerfBench` 的 40 万面切片中位数从 482 到 484 ms，预览解析均为 34 ms。临时签名包核验 283 个 arm64 Mach-O，隔离安装后随包 CLI 保存并重开 3MF，导出 666,855 字节 G-code。DMG SHA-256 为 `8cb34cf2061cc6b4dd6d3ac08d0456b674c7531899284c96399a38b0627df4e4`。本次未复跑 Metal 窗口及 Windows 验收。
 
 当前 OpenCV 动态库的最低版本标记为 macOS 27.2，链接目标为 27.0。本机 27.0 已完成上述流程，仍需在正式分发前核实最低系统兼容性。正式签名和公证待办。

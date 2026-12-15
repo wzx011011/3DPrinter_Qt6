@@ -156,59 +156,22 @@ QHash<QString, QVariant> valuesForExportBundle(int category, const QHash<QString
 }
 }
 
-// OWzx (2026-11-10, slice-density parity): the vendor profile trees
-// (resources/profiles/Creality et al) and the raw engine schema carry wall
-// line widths that resolve to 0.2 mm on a 0.4 nozzle and leave arc fitting
-// off — the sliced 5M-sphere emitted 8x-denser extrusion segmentation than
-// the upstream ecosystem norm (Orca profiles run 0.42-0.45 walls with arc
-// fitting), which made gcode files 6x larger and preview parsing several
-// times slower. Lay these ecosystem-standard values over every print preset
-// that does not set them explicitly; explicit profile values always win.
+// Apply the OWzx shipping policy when building a system process, before
+// user presets are restored. Never rewrite the combined preset library.
 namespace {
-constexpr const char *kOwzxPrintWidthDefaults[][2] = {
-    {"line_width", "0.42"},
-    {"outer_wall_line_width", "0.42"},
-    {"inner_wall_line_width", "0.45"},
-    {"initial_layer_line_width", "0.5"},
-    {"top_surface_line_width", "0.42"},
-    {"sparse_infill_line_width", "0.45"},
-    // OWzx product decision (user, 2026-11-10): 2 walls is the shipping
-    // standard (upstream BBL default) — vendor quality profiles carry 3,
-    // which densified extrusion paths 40%+.
-    {"wall_loops", "2"},
-};
-
-} // namespace
-
-void PresetService::applyOwzxPrintDefaults()
+void applyFactoryPrintDefaults(QHash<QString, QVariant> &values)
 {
-  for (auto it = m_presetStore.begin(); it != m_presetStore.end(); ++it)
-  {
-    const auto metaIt = m_presetMetadata.constFind(it.key());
-    if (metaIt == m_presetMetadata.constEnd() ||
-        metaIt->category != PrintCat)
-      continue;
-    auto &vals = it.value();
-    // Widths + wall count: UNCONDITIONAL override. The vendor trees ship
-    // quality profiles with explicit 0.2 mm walls on 0.4 nozzles and
-    // 3-wall walls — half the ecosystem width norm and 40%+ denser
-    // extrusion paths — which is exactly the slice-density gap this layer
-    // exists to close; insert-if-absent respected them and changed
-    // nothing. Users can still adjust per-preset in the UI after load.
-    for (const auto *defPair : kOwzxPrintWidthDefaults)
-    {
-      vals.insert(QLatin1String(defPair[0]), QLatin1String(defPair[1]));
-    }
-    // Arc fitting: insert-if-absent — profiles that deliberately disable it
-    // (Klipper-class machines re-split arcs in firmware) keep their choice.
-    // Orca 2.5 made this an enum (ArcFittingMode): "disabled"/"enabled"/
-    // "sparse_infill" — the ecosystem layer writes the enum string, not the
-    // legacy bool.
-    if (!vals.contains(QStringLiteral("enable_arc_fitting")))
-      vals.insert(QStringLiteral("enable_arc_fitting"),
-                  QStringLiteral("enabled"));
-  }
+  values.insert(QStringLiteral("wall_loops"), QStringLiteral("2"));
+  values.insert(QStringLiteral("line_width"), QStringLiteral("0.42"));
+  values.insert(QStringLiteral("outer_wall_line_width"), QStringLiteral("0.42"));
+  values.insert(QStringLiteral("inner_wall_line_width"), QStringLiteral("0.45"));
+  values.insert(QStringLiteral("initial_layer_line_width"), QStringLiteral("0.5"));
+  values.insert(QStringLiteral("top_surface_line_width"), QStringLiteral("0.42"));
+  values.insert(QStringLiteral("sparse_infill_line_width"), QStringLiteral("0.45"));
+  if (!values.contains(QStringLiteral("enable_arc_fitting")))
+    values.insert(QStringLiteral("enable_arc_fitting"), QStringLiteral("enabled"));
 }
+} // namespace
 
 PresetService::PresetService(QObject *parent)
     : QObject(parent)
@@ -220,7 +183,6 @@ PresetService::PresetService(QObject *parent)
   // restore so a saved selection referencing a user preset resolves.
   loadUserPresets();
   loadEnabledVendors();
-  applyOwzxPrintDefaults();
   loadSelectedPresets();
 }
 
@@ -963,24 +925,9 @@ void PresetService::initBuiltinDefaults()
     QHash<QString, QVariant> vals;
     vals[QStringLiteral("layer_height")] = 0.20;
     vals[QStringLiteral("initial_layer_print_height")] = 0.20;
-    vals[QStringLiteral("wall_loops")] = 2;
+    applyFactoryPrintDefaults(vals);
     vals[QStringLiteral("top_shell_layers")] = 4;
     vals[QStringLiteral("bottom_shell_layers")] = 4;
-    // OWzx (2026-11-10, quality parity with upstream profiles): the bare
-    // defaults resolved wall line widths to 0.2 mm on a 0.4 nozzle (half the
-    // ecosystem's 0.42-0.45), doubling+ the extrusion-segment count -- the
-    // sliced sphere emitted 2.27M G1 moves vs upstream Orca's 277k on the
-    // same model, and the missing arc fitting left the file without a single
-    // G2/G3 (60 MB vs 9 MB). Explicit ecosystem-standard widths + arc fitting
-    // collapse curved perimeters back into arcs: preview parse and file size
-    // track the move count 1:1.
-    vals[QStringLiteral("line_width")] = 0.42;
-    vals[QStringLiteral("outer_wall_line_width")] = 0.42;
-    vals[QStringLiteral("inner_wall_line_width")] = 0.45;
-    vals[QStringLiteral("initial_layer_line_width")] = 0.5;
-    vals[QStringLiteral("top_surface_line_width")] = 0.42;
-    vals[QStringLiteral("sparse_infill_line_width")] = 0.45;
-    vals[QStringLiteral("enable_arc_fitting")] = true;
     vals[QStringLiteral("sparse_infill_density")] = 15;
     vals[QStringLiteral("sparse_infill_pattern")] = 0;
     vals[QStringLiteral("enable_support")] = false;
@@ -1001,24 +948,9 @@ void PresetService::initBuiltinDefaults()
     QHash<QString, QVariant> vals;
     vals[QStringLiteral("layer_height")] = 0.16;
     vals[QStringLiteral("initial_layer_print_height")] = 0.16;
-    vals[QStringLiteral("wall_loops")] = 2;
+    applyFactoryPrintDefaults(vals);
     vals[QStringLiteral("top_shell_layers")] = 5;
     vals[QStringLiteral("bottom_shell_layers")] = 5;
-    // OWzx (2026-11-10, quality parity with upstream profiles): the bare
-    // defaults resolved wall line widths to 0.2 mm on a 0.4 nozzle (half the
-    // ecosystem's 0.42-0.45), doubling+ the extrusion-segment count -- the
-    // sliced sphere emitted 2.27M G1 moves vs upstream Orca's 277k on the
-    // same model, and the missing arc fitting left the file without a single
-    // G2/G3 (60 MB vs 9 MB). Explicit ecosystem-standard widths + arc fitting
-    // collapse curved perimeters back into arcs: preview parse and file size
-    // track the move count 1:1.
-    vals[QStringLiteral("line_width")] = 0.42;
-    vals[QStringLiteral("outer_wall_line_width")] = 0.42;
-    vals[QStringLiteral("inner_wall_line_width")] = 0.45;
-    vals[QStringLiteral("initial_layer_line_width")] = 0.5;
-    vals[QStringLiteral("top_surface_line_width")] = 0.42;
-    vals[QStringLiteral("sparse_infill_line_width")] = 0.45;
-    vals[QStringLiteral("enable_arc_fitting")] = true;
     vals[QStringLiteral("sparse_infill_density")] = 15;
     vals[QStringLiteral("sparse_infill_pattern")] = 0;
     vals[QStringLiteral("enable_support")] = false;
@@ -1039,24 +971,9 @@ void PresetService::initBuiltinDefaults()
     QHash<QString, QVariant> vals;
     vals[QStringLiteral("layer_height")] = 0.28;
     vals[QStringLiteral("initial_layer_print_height")] = 0.28;
-    vals[QStringLiteral("wall_loops")] = 2;
+    applyFactoryPrintDefaults(vals);
     vals[QStringLiteral("top_shell_layers")] = 3;
     vals[QStringLiteral("bottom_shell_layers")] = 3;
-    // OWzx (2026-11-10, quality parity with upstream profiles): the bare
-    // defaults resolved wall line widths to 0.2 mm on a 0.4 nozzle (half the
-    // ecosystem's 0.42-0.45), doubling+ the extrusion-segment count -- the
-    // sliced sphere emitted 2.27M G1 moves vs upstream Orca's 277k on the
-    // same model, and the missing arc fitting left the file without a single
-    // G2/G3 (60 MB vs 9 MB). Explicit ecosystem-standard widths + arc fitting
-    // collapse curved perimeters back into arcs: preview parse and file size
-    // track the move count 1:1.
-    vals[QStringLiteral("line_width")] = 0.42;
-    vals[QStringLiteral("outer_wall_line_width")] = 0.42;
-    vals[QStringLiteral("inner_wall_line_width")] = 0.45;
-    vals[QStringLiteral("initial_layer_line_width")] = 0.5;
-    vals[QStringLiteral("top_surface_line_width")] = 0.42;
-    vals[QStringLiteral("sparse_infill_line_width")] = 0.45;
-    vals[QStringLiteral("enable_arc_fitting")] = true;
     vals[QStringLiteral("sparse_infill_density")] = 10;
     vals[QStringLiteral("sparse_infill_pattern")] = 0;
     vals[QStringLiteral("enable_support")] = false;
@@ -1232,7 +1149,9 @@ int PresetService::loadSingleVendor(const QString &profilesDir, const QString &v
       // Never replace an active project/user preset or another bundle's profile.
       if (m_presetMetadata.contains(entry.name))
         continue;
-      m_presetStore[entry.name] = cleanValues;
+      if (category == PrintCat)
+        applyFactoryPrintDefaults(cleanValues);
+      m_presetStore[entry.name] = std::move(cleanValues);
       registerPresetMetadata(entry.name, category, true, true, vendorName);
       {
         QFile renamedFile(filePath);

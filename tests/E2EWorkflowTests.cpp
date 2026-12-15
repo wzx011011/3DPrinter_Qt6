@@ -138,6 +138,7 @@ private slots:
   void initTestCase();
   void cleanupTestCase();
   void test_config_injection_applies_preset_values();
+  void userPrintOverridesSurviveStartupAndSlice();
   void test_absolute_and_percent_line_widths();
   void test_printable_area_resolution_preserves_valid_overrides();
   void test_printable_area_reaches_gcode_in_millimeters_data();
@@ -354,6 +355,52 @@ bool E2EWorkflowTests::ensureModelOnBed(ProjectService &project) const
       return false;
   }
   return true;
+}
+
+void E2EWorkflowTests::userPrintOverridesSurviveStartupAndSlice()
+{
+  ScopedTestProfile scope;
+  QVERIFY(scope.isValid());
+  const QString standard = QStringLiteral("0.20mm Standard @Creality K1C");
+  const QString custom = QStringLiteral("K1C custom walls");
+  const QHash<QString, QVariant> edits{
+      {"wall_loops", 4}, {"line_width", "0.46"}, {"outer_wall_line_width", "0.44"},
+      {"inner_wall_line_width", "0.48"}, {"initial_layer_line_width", "0.52"},
+      {"top_surface_line_width", "0.43"}, {"sparse_infill_line_width", "0.47"},
+      {"enable_arc_fitting", "disabled"}};
+  {
+    PresetService first;
+    QCOMPARE(first.presetValue(standard, "wall_loops").toInt(), 2);
+    QVERIFY(first.deriveUserPresetFrom(standard, custom, edits));
+    QVERIFY(first.setSelectedPresetForCategory(PresetService::PrintCat, custom));
+  }
+
+  // Use the normal constructor. Redirecting the preset directory after
+  // construction would skip the startup ordering of system and user presets.
+  PresetService restored;
+  QCOMPARE(restored.selectedPresetForCategory(PresetService::PrintCat), custom);
+  QCOMPARE(restored.presetValue(standard, "wall_loops").toInt(), 2);
+  ProjectService project;
+  SliceService slice(&project);
+  ConfigViewModel config(&restored, &project);
+  QCOMPARE(config.currentPrintPreset(), custom);
+  const auto merged = config.mergedConfigValues();
+  for (auto it = edits.cbegin(); it != edits.cend(); ++it)
+    QCOMPARE(merged.value(it.key()).toString(), it.value().toString());
+
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kObjPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+  QVERIFY(loaded.first().at(0).toBool());
+  slice.setMergedPresetConfig(merged);
+  const auto result = sliceAndReadGcode(slice, project, "custom_walls", nullptr);
+  QVERIFY2(result.ok, qPrintable(result.failReason));
+  const auto lines = result.gcode.split(QRegularExpression(QStringLiteral("\\r?\\n")));
+  QVERIFY(lines.contains("; print_settings_id = " + custom));
+  for (auto it = edits.cbegin(); it != edits.cend(); ++it) {
+    const auto expected = "; " + it.key() + " = " + it.value().toString();
+    QVERIFY2(lines.contains(expected), qPrintable(expected));
+  }
 }
 
 void E2EWorkflowTests::test_config_injection_applies_preset_values()
