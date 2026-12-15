@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.gcode_compare import normalize_gcode_text, semantic_summary
+from tools.gcode_compare import normalize_gcode_text, semantic_summary, summarize_file
 
 
 class GcodeCompareTests(unittest.TestCase):
@@ -52,6 +52,25 @@ class GcodeCompareTests(unittest.TestCase):
         self.assertEqual(summary["commands"]["M140"], 1)
         self.assertAlmostEqual(summary["total_e"], 1.75)
         self.assertEqual(summary["temperature_commands"], ["M104 S220", "M140 S65"])
+
+    def test_motion_e_words_are_separate_from_the_v2_gate_fingerprint(self):
+        lines = [
+            "M83",
+            "M201 E5000",
+            "G92 E10",
+            "G0 E-.8",
+            "G1 X12 E.01986 ; E200",
+            "G2 E+0.5 I3",
+            "g3 x25 e1.25",
+            "; G1 E99",
+        ]
+        summary = semantic_summary(lines)
+        self.assertEqual(summary["motion_e_word_sum"], 0.96986)
+        self.assertEqual(summary["total_e"], 5310.25)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "moves.gcode"
+            path.write_text("\n".join(lines), encoding="utf-8")
+            self.assertEqual(summarize_file(path)["motion_e_word_sum"], 0.96986)
 
     def test_cli_writes_report_with_normalized_equality(self):
         with tempfile.TemporaryDirectory() as tmp:

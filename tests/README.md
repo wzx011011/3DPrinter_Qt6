@@ -69,6 +69,32 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 - `QmlSmokeTests::mainQmlLoads` 排除磁盘上的 OWzx 模块目录后，使用与主程序相同的 `qrc:/qml` 搜索路径加载内嵌 Main。安装检查清除开发环境插件路径，核对系统窗口句柄、首帧、持续显示和正常退出。首帧等待上限 60 秒，随后观察 5 秒。
 - `E2EWorkflowTests::test_config_injection_applies_preset_values` 在隔离配置下从 K1C 标准工艺切换到 0.16 mm Optimal，检查真实 G-code 工艺 ID 和 20 mm 方块全部 125 层的 Z 坐标与层高。读取上游 `GCode.cpp` 的换层序列，区分换层标记和内部桥接挤出线的高度。
 
+[Windows Server 2022 验收 b2b7f2f4](https://github.com/wzx011011/3DPrinter_Qt6/actions/runs/49460598794) 的 18 套 Qt 测试有 1,177 项通过、4 项截图失败、0 项跳过。17 套非截图测试全过，包括 58 项 E2E。PRESET-04 的 K1C 0.4 首启组合已核对为 `0.20mm Standard @Creality K1C` 和 `Generic PLA @K1C-all`。开发版首帧 5,412 ms，窗口正常退出。便携 ZIP、Inno Setup 编译、隔离安装、随包 CLI 导出 3MF 并重开切片、安装版窗口验证均通过。无标签和发行上传。整个作业仍失败。
+
+截图取自该次运行的 `build-diagnostics-*`，原始数据见 `windows-verification-*/VisualRegressionTests.verify.txt`。Qt 6.12 软件离屏 1440 × 900，单通道容差 12，预算 0.2%。重点核对工具条状态、预览无数据时隐藏的面板、装配耗材标识和新增校准入口。原金样未替换。
+
+| 页面 | 超差像素 | 占比 | 最大通道差 | 平均绝对差 | aHash 距离 |
+|---|---:|---:|---:|---:|---:|
+| PreparePage | 92,824 | 7.162% | 255 | 3.569 | 15 |
+| PreviewPage | 390,598 | 30.139% | 255 | 21.514 | 64 |
+| AssemblePage | 14,481 | 1.117% | 255 | 0.756 | 0 |
+| CalibrationPage | 3,179 | 0.245% | 228 | 0.233 | 0 |
+
+### 跨平台切片对照
+
+同一提交 `b2b7f2f4`，使用 `scripts/perf/run_slice_gate.ps1` 中两份 STL 和 `--layer_height 0.15`。Windows 从验收产物 `perf_out/slice_gate` 读取，macOS 从同版 CLI 输出读取。用 `python3 tools/gcode_compare.py --summarize file.gcode --report summary.json` 复核。两模型与上轮 Windows `29ec235e` 的归一化结果逐行一致。两平台各模型的层高序列相同，轨迹顺序或起点有差异，归一化哈希不同。
+
+| 输入 | 平台 | 层数 | G1 | G2 + G3 | 运动指令 E 字和 | 文件标注用料 mm |
+|---|---|---:|---:|---:|---:|---:|
+| sphere_400k | Windows | 334 | 44,583 | 17,724 | 22869.32001 | 22860.12 |
+| sphere_400k | macOS | 334 | 44,536 | 17,724 | 22869.31945 | 22860.12 |
+| block_20xy | Windows | 134 | 8,927 | 133 | 1207.04085 | 1197.84 |
+| block_20xy | macOS | 134 | 8,927 | 133 | 1207.04085 | 1197.84 |
+
+`motion_e_word_sum` 是复核时新增的诊断值，累加 G0 至 G3 的带符号 E 参数，含回抽和启动引线。本次均为 M83。绝对挤出模式下累加 E 坐标没有耗材长度含义。v2 门禁的 `total_e` 沿用原有文本指纹，会漏掉 `E.5`，也会纳入速度或加速度设置等非运动指令。对四份文件逐项验证新增诊断前后的门禁数据一致。
+
+旧金样的球和方块分别有 1,381,757 和 41,160 条 G1，均无圆弧。本轮与旧金样的精确比较失败。托管机切片两轮各三次，最小值 3,817 和 3,787 ms，原 Windows 11 基准为 1,622 ms。步骤耗时也超限。保留失败报告，不据跨机数据判定代码性能变化。
+
 ### 引擎依赖
 
 `ServiceSeamTests::openVdbEngineMeshRoundTrip` 从固定引擎生成 12 mm 立方体，经 `mesh_to_grid` 和 `grid_to_mesh` 往返。检查活跃体素、三角网格及各轴尺寸误差小于 1 mm。该项只验证 OpenVDB 的实际构建、加载和转换能力，完整 SLA 工作流仍待产品定界。
@@ -98,5 +124,7 @@ env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile
 | DMG | `4f49d0f0f9ba4b18b13c0943ed0c16be669e802b06a6a70f1622e6e1eebedab7` |
 | 安装后 GUI | `723d48fb93c10e9906f12ee3ffc73b511a8563c4974627ff6d354ae30678fada` |
 | 系统保存框导出的 G-code，638,111 字节 | `462c99db611ae295396c54704de51ca17786485b5d1f6fc0ddd7c42da96a67e1` |
+
+耗材修正版 `b2b7f2f4` 另行验证 283 个 arm64 Mach-O、临时签名、挂载、隔离安装与随包 CLI 往返，生成 666,855 字节的 G-code。离屏 29 套通过（219.21 秒），跨卷导出在另挂的 HFS+ 卷补测通过。该版 DMG SHA-256 为 `a9578f592a72a4b4b8f8f0370679179a859988a5865a808757879e3274234d9c`，安装后 GUI 为 `c959c68e2c6fb845826ef2a73673281505800d7c100f5638c25a5e2660d45140`。该轮锁屏，窗口证据截至 `29ec235e`。
 
 当前 OpenCV 动态库的最低版本标记为 macOS 27.2，链接目标为 27.0。本机 27.0 已完成上述流程，仍需在正式分发前核实最低系统兼容性。正式签名和公证待办。

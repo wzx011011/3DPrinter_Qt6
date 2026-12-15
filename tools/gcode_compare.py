@@ -15,6 +15,7 @@ import json
 import re
 import sys
 from collections import Counter
+from decimal import Decimal
 from pathlib import Path
 from typing import Iterable
 
@@ -43,7 +44,10 @@ NON_DETERMINISTIC_COMMENT_PATTERNS = [
 
 ABSOLUTE_PATH_PATTERN = re.compile(r"([A-Za-z]:[\\/]|/home/|/Users/|/tmp/|\\\\)")
 COMMAND_PATTERN = re.compile(r"^([GMT]\d+)\b", re.IGNORECASE)
-EXTRUSION_PATTERN = re.compile(r"(?:^|\s)E(-?\d+(?:\.\d+)?)\b", re.IGNORECASE)
+# The v2 gate compares this historical token fingerprint exactly. It also
+# matches comments and limits like M201 E5000 and misses E.5 in moves.
+V2_E_TOKEN_PATTERN = re.compile(r"(?:^|\s)E(-?\d+(?:\.\d+)?)\b", re.IGNORECASE)
+MOTION_E_WORD = re.compile(r"\sE([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?=\s|$)", re.IGNORECASE)
 TEMP_COMMANDS = {"M104", "M109", "M140", "M190", "M141", "M191"}
 
 
@@ -101,6 +105,7 @@ def semantic_summary(lines: Iterable[str]) -> dict[str, object]:
     command_counts: Counter[str] = Counter()
     layer_changes = 0
     total_e = 0.0
+    motion_e_word_sum = Decimal(0)
     temperature_commands: list[str] = []
 
     for line in lines:
@@ -114,13 +119,21 @@ def semantic_summary(lines: Iterable[str]) -> dict[str, object]:
             if command in TEMP_COMMANDS:
                 temperature_commands.append(stripped)
 
-        for match in EXTRUSION_PATTERN.finditer(stripped):
+            # Signed E words in slicer-generated moves, including retracts.
+            # This is not filament consumption (particularly in M82 mode).
+            if command in {"G0", "G1", "G2", "G3"}:
+                word = MOTION_E_WORD.search(stripped.partition(";")[0])
+                if word:
+                    motion_e_word_sum += Decimal(word.group(1))
+
+        for match in V2_E_TOKEN_PATTERN.finditer(stripped):
             total_e += float(match.group(1))
 
     return {
         "layer_changes": layer_changes,
         "commands": dict(sorted(command_counts.items())),
         "total_e": round(total_e, 6),
+        "motion_e_word_sum": float(motion_e_word_sum),
         "temperature_commands": temperature_commands,
     }
 
@@ -152,6 +165,7 @@ def summarize_file(path: Path) -> dict[str, object]:
         "layer_changes": summary["layer_changes"],
         "commands": summary["commands"],
         "total_e": summary["total_e"],
+        "motion_e_word_sum": summary["motion_e_word_sum"],
     }
 
 
