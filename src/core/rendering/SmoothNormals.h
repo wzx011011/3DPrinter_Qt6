@@ -27,7 +27,8 @@ namespace OWzx
 //     are remapped. A cube therefore keeps three crisp 90 deg corner normals
 //     instead of one smeared diagonal.
 //
-// Cost is O(V + F + E) with flat arrays + two hash maps, once per chunk
+// Only edges with exactly two valid faces join patches. Edge sorting is
+// local to each lower endpoint. O(V + F) storage is used once per chunk
 // creation (MeshChunk::create) -- never per frame, and the pick BVH / LOD1
 // builders consume the remapped positions/indices afterwards so pick == draw.
 namespace SmoothNormals

@@ -226,6 +226,9 @@ private slots:
   void smoothNormalsCubeKeepsCrispCorners();
   void smoothNormalsCylinderSmoothsSidesNotRim();
   void smoothNormalsAllOutputsUnitLength();
+  void smoothNormalsNonManifoldEdgeSplitsEveryFace();
+  void smoothNormalsDegenerateFacePreservesManifoldPair();
+  void smoothNormalsHighValencePointContactKeepsPatches();
   void meshChunkCreateProducesNormalsAndConsistentIndices();
   // ── Batch 4B: multi-plate bed texture + cached bed model ──
   void bedTextureQuadsCoverEveryPlateOrigin();
@@ -2566,6 +2569,90 @@ void PrepareSceneDataTests::smoothNormalsAllOutputsUnitLength()
                                 + normals[i + 1] * normals[i + 1]
                                 + normals[i + 2] * normals[i + 2]);
     QVERIFY2(std::abs(len - 1.0f) < 1e-4f, "normal not unit length");
+  }
+}
+
+void PrepareSceneDataTests::smoothNormalsNonManifoldEdgeSplitsEveryFace()
+{
+  // All three normals are within 29 degrees of one another. Only edge
+  // multiplicity prevents smoothing, including for the first two faces.
+  std::vector<float> positions{0,0,0, 1,0,0, 0,4,0, 0,-4,-1, 0,4,-1};
+  std::vector<quint32> indices{0,1,2, 1,0,3, 0,1,4};
+  std::vector<float> normals;
+  QCOMPARE(OWzx::SmoothNormals::computeCreaseAwareNormals(positions, indices, normals),
+           qsizetype(9));
+  QCOMPARE(indices, (std::vector<quint32>{0,1,2, 3,4,5, 6,7,8}));
+  QCOMPARE(positions, (std::vector<float>{0,0,0, 1,0,0, 0,4,0,
+                                          1,0,0, 0,0,0, 0,-4,-1,
+                                          0,0,0, 1,0,0, 0,4,-1}));
+  QCOMPARE(normals.size(), positions.size());
+  const float y[] = {0, -1, 1};
+  for (size_t v = 0; v < 9; ++v) {
+    const float dy = y[v / 3];
+    const float length = std::sqrt(16.f + dy * dy);
+    QVERIFY(std::abs(normals[3*v]) < 1e-5f);
+    QVERIFY(std::abs(normals[3*v+1] - dy / length) < 1e-5f);
+    QVERIFY(std::abs(normals[3*v+2] - 4.f / length) < 1e-5f);
+  }
+}
+
+void PrepareSceneDataTests::smoothNormalsDegenerateFacePreservesManifoldPair()
+{
+  // Source 0 is unused. The collinear middle face also touches edge 2-1.
+  std::vector<float> positions{9,9,9, 1,0,0, 0,0,0, 0,-4,-1, 0,2,0, 2,0,0};
+  std::vector<quint32> indices{2,1,4, 1,2,5, 1,2,3};
+  std::vector<float> normals;
+  QCOMPARE(OWzx::SmoothNormals::computeCreaseAwareNormals(positions, indices, normals),
+           qsizetype(7));
+  QCOMPARE(indices, (std::vector<quint32>{0,1,2, 3,4,5, 1,0,6}));
+  QCOMPARE(positions, (std::vector<float>{0,0,0, 1,0,0, 0,2,0,
+                                          1,0,0, 0,0,0, 2,0,0, 0,-4,-1}));
+  QCOMPARE(normals.size(), positions.size());
+  // Shared endpoints accumulate the unnormalized cross products (0,-1,6).
+  const float a = 1.f / std::sqrt(37.f);
+  const float b = 1.f / std::sqrt(17.f);
+  const float expected[] = {0,-a,6*a, 0,-a,6*a, 0,0,1,
+                            0,1,0, 0,1,0, 0,1,0, 0,-b,4*b};
+  for (size_t i = 0; i < normals.size(); ++i)
+    QVERIFY(std::abs(normals[i] - expected[i]) < 1e-5f);
+}
+
+void PrepareSceneDataTests::smoothNormalsHighValencePointContactKeepsPatches()
+{
+  // Each planar wedge consists of two smooth triangles. Gaps separate
+  // wedges, so even identical normals must stay split at the origin.
+  constexpr quint32 patches = 512;
+  std::vector<float> positions{0,0,0};
+  std::vector<quint32> indices;
+  std::vector<quint32> expected;
+  for (quint32 i = 0; i < patches; ++i) {
+    for (quint32 j = 0; j < 3; ++j) {
+      const float angle = float(4*i + j) * 6.283185307f / (4 * patches);
+      positions.insert(positions.end(), {std::cos(angle), std::sin(angle), 0.f});
+    }
+    const quint32 v = 3*i + 1;
+    indices.insert(indices.end(), {0, v, v+1});
+    expected.insert(expected.end(), {3*i, 3*i+1, 3*i+2});
+  }
+  // Revisit every patch after all center splits have been allocated.
+  for (quint32 i = 0; i < patches; ++i) {
+    indices.insert(indices.end(), {0, 3*i+2, 3*i+3});
+    expected.insert(expected.end(), {3*i, 3*i+2, 3*patches+i});
+  }
+  const auto sourcePositions = positions;
+  const auto sourceIndices = indices;
+  std::vector<float> normals;
+  QCOMPARE(OWzx::SmoothNormals::computeCreaseAwareNormals(positions, indices, normals),
+           qsizetype(4 * patches));
+  QCOMPARE(indices, expected);
+  QCOMPARE(positions.size(), size_t(12 * patches));
+  QCOMPARE(normals.size(), positions.size());
+  for (size_t c = 0; c < indices.size(); ++c) {
+    for (size_t axis = 0; axis < 3; ++axis) {
+      const size_t offset = 3 * indices[c] + axis;
+      QCOMPARE(positions[offset], sourcePositions[3 * sourceIndices[c] + axis]);
+      QVERIFY(std::abs(normals[offset] - (axis == 2 ? 1.f : 0.f)) < 1e-5f);
+    }
   }
 }
 

@@ -1,3 +1,4 @@
+#include "core/services/project/MeshBounds.h"
 #include "core/services/project/ArrangeJob.h"
 
 #include "core/model/PartPlateList.h"
@@ -329,17 +330,7 @@ ArrangeOutcome computeArrangeJob(const std::shared_ptr<ArrangeJob> &job,
             continue;
           totalVerts += mesh.its.vertices.size();
           const Slic3r::Transform3d matrix = instMatNoOffset * sv.volumeMatrix;
-          if (matrix.linear().isDiagonal(0.0))
-          {
-            const auto &stats = mesh.stats();
-            const Slic3r::Vec3d a = matrix * stats.min.cast<double>();
-            const Slic3r::Vec3d b = matrix * stats.max.cast<double>();
-            bounds.merge(Slic3r::BoundingBoxf3(a.cwiseMin(b), a.cwiseMax(b)));
-          }
-          else
-          {
-            bounds.merge(mesh.transformed_bounding_box(matrix));
-          }
+          bounds.merge(OWzx::transformedMeshBounds(mesh, matrix));
         }
         const double bedW = unscale_(job->bedBb.size().x());
         const double bedD = unscale_(job->bedBb.size().y());

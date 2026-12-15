@@ -8,6 +8,7 @@
 #include <libslic3r/CSGMesh/ModelToCSGMesh.hpp>        // X3: model_to_csgmesh
 #include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
 
+#include "core/services/project/MeshBounds.h"
 #include "core/services/ProjectService.h"
 #include "core/services/project/ArrangeJob.h"
 #include <libslic3r/ClipperUtils.hpp>        // AU-3: union_ex/diff_ex for first-layer slice
@@ -348,7 +349,7 @@ void ProjectService::attachPlateInstanceBounds()
         if (!obj || instanceIndex < 0 ||
             instanceIndex >= int(obj->instances.size()))
           return Slic3r::BoundingBoxf3();
-        return obj->instance_bounding_box(size_t(instanceIndex));
+        return OWzx::instanceWorldBounds(*obj, size_t(instanceIndex));
       });
 }
 
@@ -1949,7 +1950,7 @@ QVariantMap ProjectService::selectionWorldBoundingBox(const QList<int> &objectIn
       continue;
     for (size_t instanceIdx = 0; instanceIdx < obj->instances.size(); ++instanceIdx)
     {
-      const Slic3r::BoundingBoxf3 instanceBox = obj->instance_bounding_box(instanceIdx);
+      const Slic3r::BoundingBoxf3 instanceBox = OWzx::instanceWorldBounds(*obj, instanceIdx);
       if (!instanceBox.defined)
         continue;
       // slic3r Z-up -> GL Y-up swap: GL.x = sx, GL.y = sz, GL.z = -sy

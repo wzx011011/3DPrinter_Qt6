@@ -18,6 +18,7 @@
 // RFC 5737 保证不可路由），失败路径时间上界由 FFmpeg stimeout=5s 决定。
 #if defined(HAS_LIBSLIC3R)
 #include <libslic3r/PrintConfig.hpp>
+#include "core/services/project/MeshBounds.h"
 #if defined(__APPLE__) || defined(_WIN32)
 #include <libslic3r/OpenVDBUtils.hpp>
 #endif
@@ -247,6 +248,7 @@ private slots:
 
 #if defined(HAS_LIBSLIC3R)
     // ── PRESET-09：耗材回抽覆盖（nullable 动态类型 / nil / 0 / 错误输入 / 多槽位顺序） ──
+    void meshBoundsMatchUpstreamVertexScan();
     void filamentRetractOverridesPreserveNullableTypesNilZeroAndRejectInvalid();
     void multiSlotFilamentRetractOverridesPreserveNilSlotsAndOrder();
 #endif
@@ -838,6 +840,33 @@ void ServiceSeamTests::pendingRecoveryRestoreAndDiscardLifecycle()
 }
 
 #if defined(HAS_LIBSLIC3R)
+void ServiceSeamTests::meshBoundsMatchUpstreamVertexScan()
+{
+    using namespace Slic3r;
+    const TriangleMesh planar(std::vector<Vec3f>{{-3, 1, 2}, {4, 0, 2}, {1, 7, 2}},
+                              std::vector<Vec3i32>{{0, 1, 2}});
+    const auto solid = make_pyramid(3, 7);
+    const TriangleMesh empty;
+    for (const auto *mesh : {&planar, &solid, &empty}) {
+        Transform3d matrix = Transform3d::Identity();
+        matrix.translate(Vec3d(21, -73, 1));
+        matrix.scale(Vec3d(-1.5, 2, 0.75));
+        for (int pass = 0; pass < 3; ++pass) {
+            if (pass == 1)
+                matrix.linear()(0, 1) = 0.2;
+            if (pass == 2)
+                matrix.rotate(Eigen::AngleAxisd(0.7, Vec3d::UnitY()));
+            const auto expected = mesh->transformed_bounding_box(matrix);
+            const auto actual = OWzx::transformedMeshBounds(*mesh, matrix);
+            QCOMPARE(actual.defined, expected.defined);
+            if (expected.defined) {
+                QVERIFY(actual.min.isApprox(expected.min, 1e-12));
+                QVERIFY(actual.max.isApprox(expected.max, 1e-12));
+            }
+        }
+    }
+}
+
 namespace {
 
 QHash<QString, QVariant> makeMachineRetractBasePreset()

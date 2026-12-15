@@ -8,6 +8,7 @@
 #include <libslic3r/CSGMesh/ModelToCSGMesh.hpp>        // X3: model_to_csgmesh
 #include <libslic3r/CSGMesh/PerformCSGMeshBooleans.hpp> // X3: mcut CSG union
 
+#include "core/services/project/MeshBounds.h"
 #include "core/services/ProjectService.h"
 #include "core/services/project/ProjectServiceInternal.h"
 #include "core/rendering/SceneRenderStore.h"
@@ -1553,9 +1554,7 @@ QVector3D ProjectService::boundingBoxSizeInCS(int objectIndex, int volumeIndex,
       };
 
       const Slic3r::Transform3d instMat = instTrafo.get_matrix_no_offset();
-      bool hasVertex = false;
-      Slic3r::Vec3d minV(0.0, 0.0, 0.0);
-      Slic3r::Vec3d maxV(0.0, 0.0, 0.0);
+      Slic3r::BoundingBoxf3 bounds;
       auto accumulateVolume = [&](const Slic3r::ModelVolume *vol) {
         if (!vol)
           return;
@@ -1563,20 +1562,13 @@ QVector3D ProjectService::boundingBoxSizeInCS(int objectIndex, int volumeIndex,
         if (unscaled && volumeIndex >= 0)
           volTrafo.reset_scaling_factor();
         const Slic3r::Transform3d worldMat = instMat * volTrafo.get_matrix();
-        for (const auto &v : vol->mesh().its.vertices)
-        {
+        if (coordSystem == 0) {
+          bounds.merge(OWzx::transformedMeshBounds(vol->mesh(), worldMat));
+          return;
+        }
+        for (const auto &v : vol->mesh().its.vertices) {
           const Slic3r::Vec3d wp = worldMat * v.cast<double>();
-          const Slic3r::Vec3d proj(wp.dot(axes[0]), wp.dot(axes[1]), wp.dot(axes[2]));
-          if (!hasVertex)
-          {
-            minV = maxV = proj;
-            hasVertex = true;
-          }
-          else
-          {
-            minV = minV.cwiseMin(proj);
-            maxV = maxV.cwiseMax(proj);
-          }
+          bounds.merge(Slic3r::Vec3d(wp.dot(axes[0]), wp.dot(axes[1]), wp.dot(axes[2])));
         }
       };
 
@@ -1590,9 +1582,9 @@ QVector3D ProjectService::boundingBoxSizeInCS(int objectIndex, int volumeIndex,
           accumulateVolume(vol);
       }
 
-      if (hasVertex)
+      if (bounds.defined)
       {
-        const Slic3r::Vec3d sz = maxV - minV;
+        const Slic3r::Vec3d sz = bounds.size();
         return QVector3D(static_cast<float>(sz.x()),
                          static_cast<float>(sz.y()),
                          static_cast<float>(sz.z()));
