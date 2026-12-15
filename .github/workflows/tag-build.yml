@@ -5,6 +5,11 @@ on:
     tags:
       - "*"
   workflow_dispatch:
+    inputs:
+      capture_visual_candidates:
+        description: "Capture all Windows visual candidates for independent review after verification"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -329,6 +334,41 @@ jobs:
             third_party/OrcaSlicer/deps/build/**/CMakeConfigureLog.yaml
             third_party/OrcaSlicer/deps/build/**/*-stamp/*.log
           if-no-files-found: warn
+
+      # Explicit developer capture, separate from the read-only gate. Keep
+      # its original outcome and restore the checkout before packaging.
+      - name: Capture Windows visual candidates
+        id: capture
+        if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.capture_visual_candidates && hashFiles('build/VisualRegressionTests.verify.txt') != ''
+        shell: pwsh
+        working-directory: build
+        run: |
+          $source = Join-Path $env:GITHUB_WORKSPACE 'tests/visual_baseline'
+          $output = New-Item -ItemType Directory -Path visual-candidates
+          $backup = Join-Path $PWD 'visual-originals'
+          Move-Item $source $backup
+          try {
+            Copy-Item $backup $source -Recurse
+            $env:OWZX_VISREG_UPDATE_BASELINE = '1'
+            .\VisualRegressionTests.exe -o "$($output.FullName)/capture.txt,txt" -o -,txt
+            if ($LASTEXITCODE -ne 0) { throw "Visual capture failed ($LASTEXITCODE)" }
+          } finally {
+            Remove-Item Env:OWZX_VISREG_UPDATE_BASELINE -ErrorAction SilentlyContinue
+            if (Test-Path $source) { Move-Item $source "$($output.FullName)/pages" }
+            Move-Item $backup $source
+          }
+          git diff --exit-code -- "$source"
+          if ($LASTEXITCODE -ne 0) { throw 'Visual baselines were not restored' }
+
+      - name: Preserve visual candidates and update metrics
+        if: always() && steps.capture.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-candidates-${{ github.sha }}
+          path: |
+            build/visual-candidates/capture.txt
+            build/visual-candidates/pages/*.png
+          if-no-files-found: error
 
       # Manual acceptance can exercise the installed binaries once the
       # build has reached QtTest, even if an independent check failed. Keep
