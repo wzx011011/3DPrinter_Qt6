@@ -31,6 +31,7 @@
 #include <numeric>
 #include <cstring>
 
+#include "IsolatedTestProfile.h"
 #include "core/services/GCodeExportService.h"
 #include "core/services/PresetService.h"
 #include "core/services/ProjectService.h"
@@ -248,6 +249,7 @@ private slots:
   void incrementalSliceReuseAndScopedInvalidationAndMultiObjectLayerCount();
 
 private:
+  QTemporaryDir profile_;
   bool hasLibslic3r() const;
   /// Inject a minimal valid printer config and a 220 x 220 mm test bed.
   void applyMinimalPrinterConfig(SliceService &slice, ProjectService &project) const;
@@ -302,6 +304,7 @@ void E2EWorkflowTests::noteEnvironmentSkip(const QString &where, const QString &
 
 void E2EWorkflowTests::initTestCase()
 {
+  QVERIFY(installIsolatedTestProfile(profile_));
   // Q12 environment probe: skip ONLY when a static slicing prerequisite is
   // missing, and count/report the skip. Every test function below inherits
   // this gate; once it passes, a slice failure anywhere in the suite FAILS
@@ -353,40 +356,51 @@ bool E2EWorkflowTests::ensureModelOnBed(ProjectService &project) const
 
 void E2EWorkflowTests::test_config_injection_applies_preset_values()
 {
-  // Verify that merged config values from ConfigViewModel are applied to SliceService
-  PresetService presetService;
-  ProjectService projectService;
-  SliceService slice(&projectService);
-  ConfigViewModel config(&presetService, &projectService);
+  PresetService presets;
+  ProjectService project;
+  SliceService slice(&project);
+  ConfigViewModel config(&presets, &project);
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kObjPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+  QVERIFY(loaded.first().at(0).toBool());
 
-  // Load a print preset with a known layer_height
-  config.setCurrentPrintPreset(QStringLiteral("0.16mm Fine"));
-
-  // Get merged config values
-  const QHash<QString, QVariant> merged = config.mergedConfigValues();
-  QVERIFY2(!merged.isEmpty(), "mergedConfigValues() should return non-empty hash");
-
-  // Inject config into SliceService
+  // Vendor profiles and emergency built-ins are mutually exclusive. Verify
+  // an actual transition before checking the worker's output.
+  const QString machine = QStringLiteral("Creality K1C 0.4 nozzle");
+  const QString standard = QStringLiteral("0.20mm Standard @Creality K1C");
+  const QString optimal = QStringLiteral("0.16mm Optimal @Creality K1C");
+  config.setCurrentPrinterPreset(machine);
+  config.setCurrentPrintPreset(standard);
+  QCOMPARE(config.currentPrinterPreset(), machine);
+  QCOMPARE(config.currentPrintPreset(), standard);
+  QCOMPARE(config.mergedConfigValues().value("layer_height").toDouble(), 0.20);
+  config.setCurrentPrintPreset(optimal);
+  QCOMPARE(config.currentPrintPreset(), optimal);
+  const auto merged = config.mergedConfigValues();
+  QCOMPARE(merged.value("layer_height").toDouble(), 0.16);
   slice.setMergedPresetConfig(merged);
 
-  // Verify the config was stored for injection
-  // (The actual injection happens inside startSlice on the worker thread,
-  //  so we verify the setup is correct by checking the merged hash has expected keys)
-  QVERIFY2(merged.contains(QStringLiteral("layer_height")),
-           "merged config should contain layer_height");
-
-  // If we have a specific layer_height value, verify it differs from factory default
-  const QVariant lh = merged.value(QStringLiteral("layer_height"));
-  if (lh.isValid())
-  {
-    bool ok = false;
-    const double lhVal = lh.toDouble(&ok);
-    if (ok)
-    {
-      QVERIFY2(qFuzzyCompare(lhVal, 0.16) || lhVal != 0.2,
-               "layer_height should reflect the selected preset, not factory default 0.2");
-    }
+  const auto result = sliceAndReadGcode(slice, project, "preset_injection", nullptr);
+  QVERIFY2(result.ok, qPrintable(result.failReason));
+  QVERIFY(result.gcode.contains("; print_settings_id = " + optimal));
+  // GCode.cpp writes the layer's Z and height after LAYER_CHANGE.
+  // A separate HEIGHT under TYPE:Internal Bridge describes the bead.
+  const QRegularExpression layer(
+      QStringLiteral(R"(^;LAYER_CHANGE\r?\n;Z:([0-9.]+)\r?\n;HEIGHT:([0-9.]+)\r?$)"),
+      QRegularExpression::MultilineOption);
+  auto heights = layer.globalMatch(result.gcode);
+  int count = 0;
+  while (heights.hasNext()) {
+    const auto match = heights.next();
+    // HEIGHT is the difference of two floats. Compare both it and the
+    // absolute Z at the G-code's micron resolution.
+    QCOMPARE(qRound(match.captured(1).toDouble() * 1000), 200 + count * 160);
+    QCOMPARE(qRound(match.captured(2).toDouble() * 1000), count == 0 ? 200 : 160);
+    ++count;
   }
+  QCOMPARE(result.gcode.count(";LAYER_CHANGE"), count);
+  QCOMPARE(count, 125);
 }
 
 void E2EWorkflowTests::test_absolute_and_percent_line_widths()

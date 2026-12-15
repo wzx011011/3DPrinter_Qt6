@@ -3938,6 +3938,8 @@ void ViewModelSmokeTests::presetDefaultsFollowSelectedPrinter()
     const auto filament = presets.selectedPresetForCategory(PresetService::FilamentCat);
     QCOMPARE(printer, machine);
     QCOMPARE(print, process);
+    if (printer == QStringLiteral("Creality K1C 0.4 nozzle"))
+      QCOMPARE(filament, QStringLiteral("Generic PLA @K1C-all"));
     QVERIFY2(presets.isCurrentSelectionCompatible(printer, filament, print),
              qPrintable(presets.currentSelectionCompatibilityMessage(printer, filament, print)));
   };

@@ -17,6 +17,7 @@
 #include <QUuid>
 #include <QCryptographicHash>
 #include <cmath>
+#include <tuple>
 #include "core/FlushVolCalculator.h"  // v5.12: flush matrix calc
 
 #include <libslic3r/Config.hpp>  // AU-4: unescape_strings_cstyle (renamed_from parsing)
@@ -2620,7 +2621,30 @@ QString PresetService::findCompatiblePresetForCategory(int category, const QStri
     return {};
 
   const QString parentPrinter = m_presetInherits.value(printerName);
-  QString firstGeneric;
+  // PresetBundle::PreferedFilamentsProfileMatch prioritizes a material
+  // alias, then the filament type (PLA on first use). A machine can name
+  // a profile whose nozzle list no longer contains this printer.
+  const auto alias = [this](const QString &name) {
+    const QString explicitAlias = m_presetStore.value(name).value("alias").toString();
+    return explicitAlias.isEmpty() ? name.section('@', 0, 0).trimmed() : explicitAlias;
+  };
+  const auto type = [this](const QString &name) {
+    return variantStringList(m_presetStore.value(name).value("filament_type")).value(0);
+  };
+  QString preferredAlias, preferredType;
+  if (category == FilamentCat)
+  {
+    QString preferred = m_selectedPresets.value(FilamentCat);
+    if (!hasPreset(preferred))
+      preferred = resolvePresetName(variantStringList(
+          m_presetStore.value(printerName).value("default_filament_profile")).value(0));
+    preferredAlias = alias(preferred);
+    preferredType = type(preferred);
+    if (preferredType.isEmpty())
+      preferredType = QStringLiteral("PLA");
+  }
+  QString best;
+  std::tuple<bool, bool, bool> bestRank{};
   const QStringList names = m_categoryPresets.value(category);
   for (const QString &name : names)
   {
@@ -2628,14 +2652,20 @@ QString PresetService::findCompatiblePresetForCategory(int category, const QStri
       continue;
 
     const QHash<QString, QVariant> values = m_presetStore.value(name);
-    if (hasCompatiblePrinterConstraint(values) &&
-        explicitlyMatchesPrinter(values, printerName, parentPrinter))
-      return name;
-
-    if (firstGeneric.isEmpty())
-      firstGeneric = name;
+    const bool specific = hasCompatiblePrinterConstraint(values) &&
+                          explicitlyMatchesPrinter(values, printerName, parentPrinter);
+    const bool sameAlias = !preferredAlias.isEmpty() && alias(name) == preferredAlias;
+    const bool sameType = !preferredType.isEmpty() && type(name) == preferredType;
+    const auto rank = std::make_tuple(sameAlias, sameType, specific);
+    if (best.isEmpty() || rank > bestRank)
+    {
+      best = name;
+      bestRank = rank;
+      if (specific && (category != FilamentCat || (sameAlias && sameType)))
+        break;
+    }
   }
-  return firstGeneric;
+  return best;
 }
 
 // v5.16 (PSET2-04): upstream-compatible bundle export. Each user preset is
