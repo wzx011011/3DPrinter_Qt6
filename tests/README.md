@@ -414,3 +414,16 @@ QT_QPA_PLATFORM=offscreen build/ViewModelSmokeTests calibrationSliceOverlayMatch
 - 同机三轮 PerfBench 中位数为 40 万面加载 10 ms、切片 503 ms、预览解析 35 ms，200 万面加载 51 ms。隔离 Cocoa/Metal 测试 24 项通过、零跳过，含校准菜单和打印机预设另存窗口。后者使用测试计时器，实际回抽动作由上述 E2E 验证。第 1、6、1 盘请求预览到下一次窗口交换分别为 64、63、66 ms，含测试轮询时间。
 - 本轮临时签名 DMG 的 SHA-256 为 `4f87fa128f881ece365e349aed9dbe8c8d2e19e92a2c348f8072c083bc2cebab`。隔离安装检查 283 个 arm64 Mach-O 文件，CLI 保存、重开并切片生成 248476 字节 G-code，K1C 0.4、0.20mm Standard、Generic PLA、220°C、100 层。此项只验证安装版 CLI。
 - 本机离屏 CTest 排除 VisualRegressionTests 后 29/29 通过，Qt Test 共 1335 项通过、0 失败、0 跳过，耗时 293.89 秒。
+
+### MAC-12 校准选材和结果回写
+
+```sh
+QT_QPA_PLATFORM=offscreen build/ViewModelSmokeTests calibrationPaLineUsesSelectedFilamentForSliceAndSave calibrationSaveToPresetWritesPresetValues
+QT_QPA_PLATFORM=offscreen build/E2EWorkflowTests calibrationTowerRefusesBusyProjectAndCancelsPendingLoad
+```
+
+- 普通配置和活动槽使用自定义耗材 A，校准单独选 B。通过真实 PA 线切片时，检查加热指令中有 B 的 229°C、没有 A 的 207°C，并确认有多个不同的压力提前值。改选 A 后保存 0.032，检查 A 全部值保持原样、B 的压力提前和历史条目正确。同一服务随后普通切片恢复 207°C，没有 229°C 和多值扫描。两次切片均使用真实合并的机型与工艺配置。
+- 通过服务计时器检查流量粗调完成后可启动精调、精调结束后不能重复进入，以及未测量的历史条目无法把零流量写回预设。加载塔模型时发出无关切片成功或失败通知，校准应继续等待该次加载。流量试片几何和实际挤出另见任务 MAC-13。
+- 本机三轮 PerfBench 中位数为 40 万面加载 11 ms、切片 495 ms、预览解析 34 ms，200 万面加载 51 ms。Cocoa/Metal 隔离窗口 24 项通过、零跳过。第 1、6、1 盘请求预览到下一次窗口交换为 67、63、59 ms，含轮询。
+- 临时签名 DMG 的 SHA-256 为 `4c1bbabc0bac4e22c0fad415e57644d3fcefb77f10c28334f90a57d007b03245`。隔离安装验证 283 个 arm64 Mach-O 文件。CLI 工程往返后仍为 K1C 0.4、标准工艺、Generic PLA、220°C、100 层。与 MAC-11 同一样本比较，按行首大写字母筛选的 6683 行完全相同。
+- 本机离屏 CTest 排除 VisualRegressionTests 后 29/29 通过，Qt Test 共 1336 项通过、0 失败、0 跳过，用时 279.00 秒。

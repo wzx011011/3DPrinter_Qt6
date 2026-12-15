@@ -3387,6 +3387,10 @@ Inspect der printed tower: each band shows der corner quality bei sein limit; pi
     <context>
         <name>CalibrationViewModel</name>
         <message>
+            <source>请选择有效的耗材预设。</source>
+            <translation>Wählen Sie ein gültiges Filamentprofil aus.</translation>
+        </message>
+        <message>
             <source>回抽起点不能为负，步长必须大于零，范围至少要包含一个步长。</source>
             <translation>Der Rückzug muss bei null oder höher beginnen. Verwenden Sie eine positive Schrittweite und einen Bereich von mindestens einem Schritt.</translation>
         </message>

@@ -899,6 +899,11 @@ void CalibrationService::setStatus(int typeIndex, CalibrationStatus status)
 
 void CalibrationService::startCalibration(int itemIndex)
 {
+    startWithMaterial(itemIndex, {});
+}
+
+void CalibrationService::startWithMaterial(int itemIndex, const OWzx::CalibrationMaterial &material)
+{
     if (m_isRunning) return;
     if (itemIndex < 0 || itemIndex >= m_calibTypes.size()) return;
     if (!m_calibTypes[itemIndex].startable) {
@@ -908,6 +913,10 @@ void CalibrationService::startCalibration(int itemIndex)
         return;
     }
 
+    if (m_sliceService && (m_sliceService->slicing() || m_sliceService->exportBusy())) {
+        emit calibrationFinished(false);
+        return;
+    }
     const int mode = m_calibTypes[itemIndex].calibMode;
     const auto &range = m_calibTypes[itemIndex];
     if (mode == kCalibModeRetract
@@ -941,6 +950,7 @@ void CalibrationService::startCalibration(int itemIndex)
         return;
     }
 
+    m_material = material;
     m_currentItem = itemIndex;
     m_progress = 0;
     m_currentStepIndex = 0;
@@ -1002,17 +1012,17 @@ void CalibrationService::startCalibration(int itemIndex)
                 }
                 m_pendingCalibTowerLoad = true;
                 const auto loaded = connect(m_projectService, &ProjectService::loadFinished, this,
-                    [this, run = calibType, projectName](bool ok, const QString &message) {
+                    [this, run = calibType](bool ok, const QString &message) {
                         if (!m_pendingCalibTowerLoad) return;
                         m_pendingCalibTowerLoad = false;
-                        if (!ok || !m_sliceService) {
+                        if (!ok || !m_sliceService || m_sliceService->slicing() || m_sliceService->exportBusy()) {
                             onSliceFailed(message);
                             return;
                         }
                         m_sliceService->setCalibParams(run.calibMode, run.calibStart, run.calibEnd,
                             run.calibStep, run.printNumbers, run.testModel, run.freqStartX,
                             run.freqEndX, run.freqStartY, run.freqEndY, run.shaperType);
-                        m_sliceService->startSlice(projectName);
+                        m_sliceService->startCurrentPlate(m_material);
                     }, Qt::SingleShotConnection);
                 if (!m_projectService->loadFile(path)) {
                     disconnect(loaded);
@@ -1034,7 +1044,7 @@ void CalibrationService::startCalibration(int itemIndex)
                                                calibType.freqStartX, calibType.freqEndX,
                                                calibType.freqStartY, calibType.freqEndY,
                                                calibType.shaperType);
-                m_sliceService->startSlice(projectName);
+                m_sliceService->startCurrentPlate(m_material);
                 dispatchedRealSlice = true;
                 qDebug("[Calib] calib slice dispatched: mode=%d start=%.3f end=%.3f step=%.4f",
                        calibType.calibMode, calibType.calibStart, calibType.calibEnd, calibType.calibStep);
@@ -1380,7 +1390,7 @@ void CalibrationService::onTick()
             if (mode != kCalibModePA_Pattern && mode != kCalibModePA_Tower) {
                 addHistoryEntry(
                     m_calibTypes[m_currentItem].name,
-                    QString("filament_%1").arg(m_currentItem),
+                    m_material.name,
                     0.0f,
                     0.4f,
                     QDateTime::currentDateTime().toString(Qt::ISODate),
@@ -1399,7 +1409,7 @@ void CalibrationService::onTick()
 void CalibrationService::onSliceProgressUpdated(int percent, const QString &label)
 {
     Q_UNUSED(label);
-    if (!m_isRunning) return;
+    if (!m_isRunning || m_pendingCalibTowerLoad) return;
     m_progress = qBound(0, percent, 100);
     emit progressChanged();
 
@@ -1418,7 +1428,7 @@ void CalibrationService::onSliceProgressUpdated(int percent, const QString &labe
 void CalibrationService::onSliceFinished(const QString &estimatedTime)
 {
     Q_UNUSED(estimatedTime);
-    if (!m_isRunning) return;
+    if (!m_isRunning || m_pendingCalibTowerLoad) return;
     m_progress = 100;
     m_isRunning = false;
     m_timer->stop();
@@ -1457,7 +1467,7 @@ void CalibrationService::onSliceFinished(const QString &estimatedTime)
         } else if (parsed) {
             addHistoryEntry(
                 modeName,
-                QString("filament_%1").arg(m_currentItem),
+                m_material.name,
                 realK,
                 0.4f,
                 QDateTime::currentDateTime().toString(Qt::ISODate),
@@ -1470,7 +1480,7 @@ void CalibrationService::onSliceFinished(const QString &estimatedTime)
             // print manually; never store a fabricated K.
             addHistoryEntry(
                 modeName,
-                QString("filament_%1").arg(m_currentItem),
+                m_material.name,
                 0.0f,
                 0.4f,
                 QDateTime::currentDateTime().toString(Qt::ISODate),
@@ -1488,7 +1498,7 @@ void CalibrationService::onSliceFinished(const QString &estimatedTime)
 void CalibrationService::onSliceFailed(const QString &message)
 {
     Q_UNUSED(message);
-    if (!m_isRunning) return;
+    if (!m_isRunning || m_pendingCalibTowerLoad) return;
     m_isRunning = false;
     m_timer->stop();
 
@@ -1669,7 +1679,7 @@ bool CalibrationService::generateAndDispatchPaPattern(const QString &projectName
         m_sliceService->setCalibParams(kCalibModePA_Pattern, calibType.calibStart,
                                        calibType.calibEnd, calibType.calibStep,
                                        calibType.printNumbers);
-        m_sliceService->startSlice(projectName);
+        m_sliceService->startCurrentPlate(m_material);
         qDebug("[Calib] PA pattern generated in-code and dispatched");
         return true;
     } catch (const std::exception &ex) {

@@ -968,6 +968,25 @@ QStringList ConfigViewModel::slotFilamentPresetNames() const
   return names;
 }
 
+OWzx::CalibrationMaterial ConfigViewModel::calibrationMaterial(const QString &name) const
+{
+  if (!presetService_ || name.isEmpty() || presetService_->presetCategory(name) != PresetService::FilamentCat)
+    return {};
+
+  OWzx::CalibrationMaterial result;
+  result.name = name;
+  result.colour = presetService_->filamentColourForPreset(name);
+  result.filament = name == currentFilamentPreset_ ? filamentPresetValues_ : presetService_->presetValues(name);
+  // Rebuild from the printer tier so omitted keys cannot inherit from another filament.
+  result.merged = effectivePresetValuesForTier(QStringLiteral("printer"));
+  result.merged.insert(result.filament);
+  result.merged.insert(printPresetValues_);
+  result.merged.insert(QStringLiteral("printer_settings_id"), currentPrinterPreset_);
+  result.merged.insert(QStringLiteral("print_settings_id"), currentPrintPreset_);
+  result.merged.insert(QStringLiteral("filament_settings_id"), QStringList{name});
+  return result;
+}
+
 QList<QHash<QString, QVariant>> ConfigViewModel::slotFilamentPresetValues() const
 {
   QList<QHash<QString, QVariant>> values;

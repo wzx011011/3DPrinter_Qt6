@@ -3387,6 +3387,10 @@ Inspect  printed tower: each band shows  corner quality 에서 그의 limit; pic
     <context>
         <name>CalibrationViewModel</name>
         <message>
+            <source>请选择有效的耗材预设。</source>
+            <translation>유효한 필라멘트 프리셋을 선택하세요.</translation>
+        </message>
+        <message>
             <source>回抽起点不能为负，步长必须大于零，范围至少要包含一个步长。</source>
             <translation>리트랙션 시작값은 0 이상이어야 합니다. 간격은 양수로 설정하고 범위는 한 간격 이상으로 지정하세요.</translation>
         </message>

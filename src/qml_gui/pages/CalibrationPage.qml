@@ -866,6 +866,8 @@ Item {
 
                                                 Text {
                                                     visible: root.calibrationVm.hasCalibrationResult
+                                                    Layout.fillWidth: true
+                                                    elide: Text.ElideMiddle
                                                     text: root.calibrationVm.calibrationResultSummary
                                                     color: Theme.textSecondary
                                                     font.pixelSize: Theme.fontSizeSM
@@ -1258,7 +1260,7 @@ Item {
                                 // the fine pass (upstream CalibState::FineCalibration
                                 // loads flowrate-test-pass2.3mf).
                                 if (root.calibrationVm.selectedStatus === 2)
-                                    return root.calibrationVm.calibItemId(root.calibrationVm.selectedIndex) === "flow_rate"
+                                    return root.calibrationVm.fineCalibrationAvailable
                                            ? qsTr("Fine Calibration (Pass 2)")
                                            : qsTr("Recalibrate")
                                 return qsTr("Start Calibration")
@@ -1271,8 +1273,7 @@ Item {
                                 if (root.calibrationVm.isRunning)
                                     root.calibrationVm.cancelCalibration()
                                 else if (root.calibrationVm.calibItemStartable(root.calibrationVm.selectedIndex)) {
-                                    if (root.calibrationVm.selectedStatus === 2
-                                            && root.calibrationVm.calibItemId(root.calibrationVm.selectedIndex) === "flow_rate")
+                                    if (root.calibrationVm.fineCalibrationAvailable)
                                         root.calibrationVm.startFineCalibration()
                                     else
                                         calibDlg.open()

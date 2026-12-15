@@ -738,6 +738,7 @@ Slic3r::DynamicPrintConfig SliceService::makeResolvedPlateConfig(
 
 void SliceService::failSliceStart(const QString &message)
 {
+  calibConfig_ = {};
   sliceState_ = State::Error;
   statusLabel_ = message;
   qWarning("[SliceService] slice failed reason=%s", qPrintable(message));
@@ -750,6 +751,11 @@ void SliceService::failSliceStart(const QString &message)
 void SliceService::startSlice(const QString &projectName)
 {
   Q_UNUSED(projectName);
+  startCurrentPlate({});
+}
+
+void SliceService::startCurrentPlate(const OWzx::CalibrationMaterial &material)
+{
   if (slicing() || exportActive_)
     return;
   if (!projectService_ || !projectService_->currentPlateCanSlice())
@@ -757,7 +763,7 @@ void SliceService::startSlice(const QString &projectName)
     failSliceStart(QStringLiteral("Current plate is outside the printable area"));
     return;
   }
-  startSliceJobs({projectService_->currentPlateIndex()}, false);
+  startSliceJobs({projectService_->currentPlateIndex()}, false, material);
 }
 
 void SliceService::startSlicePlate(int plateIndex)
@@ -841,7 +847,8 @@ void SliceService::beginSlice(const std::shared_ptr<SliceRequest> &request, cons
   emit progressUpdated(progress_, statusLabel_);
 }
 
-void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch)
+void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch,
+                                  const OWzx::CalibrationMaterial &material)
 {
   const QString sourcePath = projectService_->sourceFilePath();
   if (sourcePath.isEmpty()) {
@@ -934,19 +941,27 @@ void SliceService::startSliceJobs(const QList<int> &pendingPlates, bool batch)
           QPointF(0, bedSize.height()),
       };
     }
-    job.configInputs.mergedPresetConfig = mergedPresetConfig_;
-    job.configInputs.filamentSlotNames = filamentSlotNames_;
-    job.configInputs.filamentSlotValues = filamentSlotValues_;
-    job.configInputs.filamentSlotColours = filamentSlotColours_;
-    job.configInputs.mixedFilamentConfig = mixedFilamentConfig_;
+    const bool singleMaterial = calibSnapshot.mode != 0 && !material.name.isEmpty();
+    if (singleMaterial) {
+      job.configInputs.mergedPresetConfig = material.merged;
+      job.configInputs.filamentSlotNames = QStringList{material.name};
+      job.configInputs.filamentSlotValues = {material.filament};
+      job.configInputs.filamentSlotColours = QStringList{material.colour};
+    } else {
+      job.configInputs.mergedPresetConfig = mergedPresetConfig_;
+      job.configInputs.filamentSlotNames = filamentSlotNames_;
+      job.configInputs.filamentSlotValues = filamentSlotValues_;
+      job.configInputs.filamentSlotColours = filamentSlotColours_;
+      job.configInputs.mixedFilamentConfig = mixedFilamentConfig_;
+    }
     {
-      const QString vendor = mergedPresetConfig_.value(QStringLiteral("printer_settings_id")).toString()
+      const QString vendor = job.configInputs.mergedPresetConfig.value(QStringLiteral("printer_settings_id")).toString()
           + QLatin1Char(' ')
-          + mergedPresetConfig_.value(QStringLiteral("printer_model")).toString();
+          + job.configInputs.mergedPresetConfig.value(QStringLiteral("printer_model")).toString();
       job.configInputs.isBblPrinter = vendor.contains(QLatin1String("Bambu Lab"), Qt::CaseInsensitive)
           || vendor.contains(QLatin1String("BBL"), Qt::CaseInsensitive);
     }
-    {
+    if (!singleMaterial) {
       if (const Slic3r::DynamicPrintConfig *plateCfg = projectService_->plateDynamicConfig(plateIndex)) {
         if (!plateCfg->empty())
           job.configInputs.plateDynamicConfig = *plateCfg;

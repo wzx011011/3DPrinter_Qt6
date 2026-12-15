@@ -7,6 +7,7 @@
 #include "../services/DynamicEnumCandidates.h"
 #include "../services/OptionToggleRules.h"
 #include <QDateTime>
+#include <cmath>
 
 CalibrationViewModel::CalibrationViewModel(CalibrationService *service, QObject *parent)
     : QObject(parent), m_service(service)
@@ -15,16 +16,16 @@ CalibrationViewModel::CalibrationViewModel(CalibrationService *service, QObject 
     {
         connect(m_service, &CalibrationService::progressChanged, this, &CalibrationViewModel::progressChanged);
         connect(m_service, &CalibrationService::isRunningChanged, this, &CalibrationViewModel::runningChanged);
+        connect(m_service, &CalibrationService::isRunningChanged, this, &CalibrationViewModel::calibrationParamsChanged);
         connect(m_service, &CalibrationService::stepChanged, this, &CalibrationViewModel::stepChanged);
         connect(m_service, &CalibrationService::stepChanged, this, &CalibrationViewModel::calibrationParamsChanged);
         connect(m_service, &CalibrationService::statusChanged, this, &CalibrationViewModel::statusChanged);
         connect(m_service, &CalibrationService::historyChanged, this, &CalibrationViewModel::historyChanged);
         connect(m_service, &CalibrationService::calibrationFinished, this, [this](bool success)
             {
-                if (success && m_selectedIndex >= 0) {
-                    m_hasResult = true;
-                    m_resultMode = m_service->calibTypeMode(m_selectedIndex);
-                }
+                m_hasResult = success && m_service->runItem() >= 0;
+                m_resultMode = m_hasResult ? m_service->calibTypeMode(m_service->runItem()) : -1;
+                m_resultFilament = m_hasResult ? m_service->runMaterial().name : QString{};
                 emit runningChanged();
                 emit progressChanged();
                 emit stepChanged();
@@ -37,13 +38,18 @@ CalibrationViewModel::CalibrationViewModel(CalibrationService *service, QObject 
 void CalibrationViewModel::setPresetService(PresetService *service)
 {
     m_presetService = service;
-    m_selectedFilamentPreset = service ? service->defaultPresetForCategory(PresetService::FilamentCat) : QString{};
+    m_selectedFilamentPreset.clear();
     emit stateChanged();
 }
 
 void CalibrationViewModel::setConfigViewModel(ConfigViewModel *vm)
 {
+    if (m_configVm)
+        disconnect(m_configVm, &ConfigViewModel::stateChanged, this, &CalibrationViewModel::stateChanged);
     m_configVm = vm;
+    if (vm)
+        connect(vm, &ConfigViewModel::stateChanged, this, &CalibrationViewModel::stateChanged);
+    emit stateChanged();
     emit calibrationParamsChanged();
 }
 
@@ -210,7 +216,7 @@ QString CalibrationViewModel::currentStepId() const
 
 bool CalibrationViewModel::showPresetSelector() const
 {
-    return currentStepId() == QStringLiteral("preset");
+    return filamentPresetSaveSupported() && !isRunning() && !fineCalibrationAvailable();
 }
 
 int CalibrationViewModel::totalStepCount() const
@@ -226,6 +232,15 @@ int CalibrationViewModel::selectedStatus() const
 QStringList CalibrationViewModel::filamentPresetNames() const
 {
     return m_presetService ? m_presetService->presetNamesForCategory(PresetService::FilamentCat) : QStringList{};
+}
+
+QString CalibrationViewModel::selectedFilamentPreset() const
+{
+    if (!m_selectedFilamentPreset.isEmpty())
+        return m_selectedFilamentPreset;
+    if (m_configVm && !m_configVm->currentFilamentPreset().isEmpty())
+        return m_configVm->currentFilamentPreset();
+    return m_presetService ? m_presetService->defaultPresetForCategory(PresetService::FilamentCat) : QString{};
 }
 
 void CalibrationViewModel::setSelectedFilamentPreset(const QString &name)
@@ -259,7 +274,23 @@ void CalibrationViewModel::setHardwareOptions(bool lidar, bool bedLevel, bool vi
 
 void CalibrationViewModel::startCalibration()
 {
-    if (m_selectedIndex < 0) return;
+    if (m_selectedIndex < 0 || isRunning()) return;
+    OWzx::CalibrationMaterial material;
+    if (filamentPresetSaveSupported() && m_presetService) {
+        const QString name = selectedFilamentPreset();
+        if (!m_presetService->hasPreset(name) || m_presetService->presetCategory(name) != PresetService::FilamentCat) {
+            emit calibrationStartRejected(tr("请选择有效的耗材预设。"));
+            return;
+        }
+        if (m_configVm)
+            material = m_configVm->calibrationMaterial(name);
+        else {
+            material.name = name;
+            material.colour = m_presetService->filamentColourForPreset(name);
+            material.filament = m_presetService->presetValues(name);
+            material.merged = material.filament;
+        }
+    }
     // WP3: upstream on_start validates the edited fields before dispatch
     // (calib_dlg.cpp on_start MessageDialogs); a refusal keeps the wizard
     // state untouched. The non-blocking cornering note flows to the dialog
@@ -275,6 +306,7 @@ void CalibrationViewModel::startCalibration()
     // WP2: snapshot the swept parameters for the save step -- readings
     // validate against the range this run actually used (plan 5.2 section
     // 2.4E), never against the possibly re-edited current values.
+    m_hasResult = false;
     m_lastRunParams.valid = true;
     m_lastRunParams.modeId = m_service ? m_service->calibTypeId(m_selectedIndex) : QString();
     m_lastRunParams.freqStartX = m_service ? m_service->calibParam(m_selectedIndex, QStringLiteral("freq_start_x")).toDouble() : 0.0;
@@ -299,7 +331,7 @@ void CalibrationViewModel::startCalibration()
     if (m_service)
         m_service->setFlowRatePass(1);
     if (m_service && m_service->calibTypeStartable(m_selectedIndex))
-        m_service->startCalibration(m_selectedIndex);
+        m_service->startWithMaterial(m_selectedIndex, material);
     else
     {
         emit runningChanged();
@@ -307,21 +339,21 @@ void CalibrationViewModel::startCalibration()
     }
 }
 
+bool CalibrationViewModel::fineCalibrationAvailable() const
+{
+    return !isRunning() && hasCalibrationResult()
+        && m_resultMode == CalibrationService::calibModeFlowRate()
+        && m_service->runItem() == m_selectedIndex && m_service->flowRatePass() == 1
+        && m_service->runMaterial().name == m_resultFilament;
+}
+
 void CalibrationViewModel::startFineCalibration()
 {
-    if (m_selectedIndex < 0) return;
-    // Phase 241 (PAGE-03): Flow Rate two-stage flow — the fine pass loads
-    // flowrate-test-pass2.3mf (upstream Plater.cpp:9789). Non-FlowRate modes
-    // ignore the pass selector, so this routes to the same start path.
-    if (m_service)
-        m_service->setFlowRatePass(2);
-    if (m_service && m_service->calibTypeStartable(m_selectedIndex))
-        m_service->startCalibration(m_selectedIndex);
-    else
-    {
-        emit runningChanged();
-        emit progressChanged();
-    }
+    if (!fineCalibrationAvailable()) return;
+    const auto material = m_service->runMaterial();
+    m_hasResult = false;
+    m_service->setFlowRatePass(2);
+    m_service->startWithMaterial(m_selectedIndex, material);
 }
 
 void CalibrationViewModel::cancelCalibration()
@@ -407,8 +439,9 @@ QString CalibrationViewModel::calibrationResultSummary() const
     // line; the printer-preset modes report their actual sweep and point at
     // the reading inputs instead of showing a fabricated K.
     const QString modeId = m_service->calibTypeId(m_selectedIndex);
+    const QString target = m_resultFilament.isEmpty() ? QString{} : m_resultFilament + QStringLiteral(" · ");
     if (m_service->calibTypeMode(m_selectedIndex) == CalibrationService::calibModeFlowRate()) {
-        return QStringLiteral("Flow ratio = %1, nozzle = %2 mm")
+        return target + QStringLiteral("Flow ratio = %1, nozzle = %2 mm")
             .arg(m_currentFlowRate, 0, 'f', 3)
             .arg(m_currentNValue, 0, 'f', 2);
     }
@@ -437,7 +470,7 @@ QString CalibrationViewModel::calibrationResultSummary() const
                  QString::number(qMax(ctx.start, ctx.end), 'f', 3),
                  CalibrationResultBatch::corneringResultUnit(ctx));
     }
-    return QStringLiteral("K = %1, nozzle = %2 mm")
+    return target + QStringLiteral("K = %1, nozzle = %2 mm")
         .arg(m_currentKValue, 0, 'f', 4)
         .arg(m_currentNValue, 0, 'f', 2);
 }
@@ -497,7 +530,7 @@ void CalibrationViewModel::saveCalibrationResult()
     const bool isFlowRate = resultMode == CalibrationService::calibModeFlowRate();
     m_service->addHistoryEntry(
         m_service->calibTypeName(m_selectedIndex),
-        m_selectedFilamentPreset.isEmpty() ? QStringLiteral("default") : m_selectedFilamentPreset,
+        m_resultFilament,
         isFlowRate ? 0.0f : m_currentKValue,
         m_currentNValue,
         QDateTime::currentDateTime().toString(Qt::ISODate),
@@ -528,15 +561,16 @@ bool CalibrationViewModel::saveCalibrationResultToPreset()
     else
         return false; // tower modes are manual-interpretation, nothing to write
 
-    const QString presetName = m_selectedFilamentPreset.isEmpty()
-                                   ? m_presetService->defaultPresetForCategory(
-                                         PresetService::FilamentCat)
-                                   : m_selectedFilamentPreset;
-    if (presetName.isEmpty() || !m_presetService->hasPreset(presetName))
+    const QString presetName = m_resultFilament;
+    if (presetName.isEmpty() || !m_presetService->hasPreset(presetName)
+        || m_presetService->presetCategory(presetName) != PresetService::FilamentCat
+        || m_presetService->isReadOnlyPreset(presetName))
         return false;
 
     const bool isFlowRate = mode == CalibrationService::calibModeFlowRate();
     const float resultValue = isFlowRate ? m_currentFlowRate : m_currentKValue;
+    if (!std::isfinite(resultValue) || resultValue < 0 || (isFlowRate && resultValue == 0))
+        return false;
     QHash<QString, QVariant> values = m_presetService->presetValues(presetName);
     values.insert(key, resultValue);
     if (!m_presetService->savePresetValues(presetName, values))
@@ -562,13 +596,23 @@ bool CalibrationViewModel::saveCalibrationResultToPreset()
 void CalibrationViewModel::loadHistoryEntry(int index)
 {
     if (!m_service || index < 0 || index >= m_service->historyCount()) return;
+    if (isRunning()) return;
     const QString historyName = m_service->historyName(index);
+    bool found = false;
     for (int i = 0; i < m_service->calibTypeCount(); ++i) {
         if (m_service->calibTypeName(i) == historyName) {
             selectItem(i);
+            found = true;
             break;
         }
     }
+    m_hasResult = false;
+    if (!found || (m_service->calibTypeMode(m_selectedIndex) == CalibrationService::calibModeFlowRate()
+                   && !(m_service->historyFlowRate(index) > 0 && std::isfinite(m_service->historyFlowRate(index))))) {
+        emit calibrationParamsChanged();
+        return;
+    }
+    m_resultFilament = m_service->historyFilamentId(index);
     m_currentKValue = m_service->historyKValue(index);
     m_currentFlowRate = m_service->historyFlowRate(index);
     m_currentNValue = m_service->historyNozzleDiameter(index);

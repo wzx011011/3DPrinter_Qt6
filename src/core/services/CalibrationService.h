@@ -1,4 +1,5 @@
 #pragma once
+#include "core/services/CalibrationMaterial.h"
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -211,6 +212,9 @@ public:
 
     // Actions
     Q_INVOKABLE void startCalibration(int itemIndex);
+    void startWithMaterial(int itemIndex, const OWzx::CalibrationMaterial &material);
+    int runItem() const { return m_currentItem; }
+    const OWzx::CalibrationMaterial &runMaterial() const { return m_material; }
     Q_INVOKABLE void cancelCalibration();
     Q_INVOKABLE void goToStep(int stepIndex);
     Q_INVOKABLE void resetCalibration(int itemIndex);
@@ -321,6 +325,7 @@ private:
     int m_progress = 0;
     bool m_isRunning = false;
     int m_currentItem = -1;
+    OWzx::CalibrationMaterial m_material;
     int m_currentStepIndex = -1;
     QTimer *m_timer = nullptr;
     /// SliceService reference injected by setSliceService for calibration slices.

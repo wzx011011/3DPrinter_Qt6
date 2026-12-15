@@ -28,7 +28,7 @@ class CalibrationViewModel : public QObject
     Q_PROPERTY(int selectedStatus READ selectedStatus NOTIFY statusChanged)
     /// Filament preset selector for preset step (对齐上游 CalibrationPresetPage)
     Q_PROPERTY(QString currentStepId READ currentStepId NOTIFY stepChanged)
-    Q_PROPERTY(bool showPresetSelector READ showPresetSelector NOTIFY stepChanged)
+    Q_PROPERTY(bool showPresetSelector READ showPresetSelector NOTIFY calibrationParamsChanged)
     Q_PROPERTY(QStringList filamentPresetNames READ filamentPresetNames CONSTANT)
     Q_PROPERTY(QString selectedFilamentPreset READ selectedFilamentPreset WRITE setSelectedFilamentPreset NOTIFY stateChanged)
     /// Calibration history (对齐上游 FlowCalibHeaderView 历史记录)
@@ -48,6 +48,7 @@ class CalibrationViewModel : public QObject
     /// 当前步骤是否为校准/精调步骤（显示参数输入）
     Q_PROPERTY(bool showParamInputs READ showParamInputs NOTIFY calibrationParamsChanged)
     /// 校准结果摘要（对齐上游 CalibrationWizardSavePage）
+    Q_PROPERTY(bool fineCalibrationAvailable READ fineCalibrationAvailable NOTIFY calibrationParamsChanged)
     Q_PROPERTY(bool hasCalibrationResult READ hasCalibrationResult NOTIFY calibrationParamsChanged)
     Q_PROPERTY(QString calibrationResultSummary READ calibrationResultSummary NOTIFY calibrationParamsChanged)
     /// Phase 125 (CALIB-02): user-editable calibration sweep range. READ returns
@@ -149,7 +150,7 @@ public:
     int selectedStatus() const;
 
     QStringList filamentPresetNames() const;
-    QString selectedFilamentPreset() const { return m_selectedFilamentPreset; }
+    QString selectedFilamentPreset() const;
     void setSelectedFilamentPreset(const QString &name);
 
     // K/N 参数访问器（对齐上游 CalibrationWizardCaliPage）
@@ -164,6 +165,7 @@ public:
     float nozzleValueMin() const { return 0.10f; }
     float nozzleValueMax() const { return 2.00f; }
     bool showParamInputs() const;
+    bool fineCalibrationAvailable() const;
     bool hasCalibrationResult() const;
     QString calibrationResultSummary() const;
 
@@ -221,8 +223,7 @@ public:
                                            float nozzleDiameter, float kValue);
     /// U03: filament preset display name for a history entry (upstream
     /// get_preset_name_by_filament_id, CaliHistoryDialog.cpp:72-107). The
-    /// OWzx history stores filament preset names (the writer passes
-    /// m_selectedFilamentPreset); the literal "default" resolves to the
+    /// OWzx history stores the preset used by the run. The literal "default" resolves to the
     /// service's default filament preset name. Read-only reuse of
     /// PresetService queries.
     Q_INVOKABLE QString historyFilamentName(int index) const;
@@ -358,6 +359,7 @@ private:
     PresetService *m_presetService = nullptr;
     ConfigViewModel *m_configVm = nullptr;
     QString m_selectedFilamentPreset;
+    QString m_resultFilament;
     float m_currentKValue = 0.0f;
     float m_currentFlowRate = 1.0f;
     float m_currentNValue = 0.4f;

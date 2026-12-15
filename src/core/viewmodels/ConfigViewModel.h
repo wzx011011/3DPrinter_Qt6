@@ -1,4 +1,5 @@
 #pragma once
+#include "core/services/CalibrationMaterial.h"
 
 #include <QObject>
 #include <QBitArray>
@@ -711,6 +712,7 @@ public:
   Q_INVOKABLE void resetAllScopeOverrides();
 
   Q_INVOKABLE QHash<QString, QVariant> mergedConfigValues() const;
+  OWzx::CalibrationMaterial calibrationMaterial(const QString &name) const;
   Q_INVOKABLE void applyProjectConfig(const QHash<QString, QVariant> &config);
 
   // -- WP1: upstream Tab::apply_preset_config_values port ------------------

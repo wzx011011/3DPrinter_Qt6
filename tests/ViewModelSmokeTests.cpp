@@ -11,6 +11,7 @@
 #include <share.h>
 #endif
 #include <QThreadPool>
+#include <QSet>
 #include <QRegularExpression>
 #include <QSignalSpy>
 #include <QXmlStreamReader>  // Batch 4A: slice_info.config well-formedness
@@ -273,6 +274,7 @@ private slots:
   void int01_SsdpDiscoveryParsesMockResponse();
   void int03_CameraStateMachineAndFrameToken();
   // v2.7 P1: INT-02 校准自回归（PA/FlowRate/TempTower calib slice 生成 G-code）
+  void calibrationPaLineUsesSelectedFilamentForSliceAndSave();
   void int02_CalibrationGeneratesCalibGcode();
   // v2.9 Phase 12: deterministic calibration closure tests
   void calibrationImplementedModesExposeStableRouting();
@@ -6755,6 +6757,99 @@ void ViewModelSmokeTests::homeRecentProjectsPersistAndCardsRouteThroughSignal()
   QCOMPARE(home.recentProjectCount(), 0);
 }
 
+void ViewModelSmokeTests::calibrationPaLineUsesSelectedFilamentForSliceAndSave()
+{
+  ScopedApplicationIdentity identity("OWzxTests", "CalibrationPaLineFilament");
+  ScopedSettingsSnapshot settings({"presets/selectedPrint", "presets/selectedFilament",
+                                   "presets/selectedPrinter", "wizard/selection", "wizard/selectedVendor"});
+  settings.clear();
+  PresetService presets;
+  ScopedUserPresetDir dir(presets);
+  QVERIFY(dir.temp->isValid());
+  ProjectService project;
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  const auto path = QDir::cleanPath(QStringLiteral(QT_TESTCASE_SOURCEDIR)
+      + QStringLiteral("/third_party/OrcaSlicer/tests/data/test_3mf/Prusa.stl"));
+  QVERIFY(project.loadFile(path));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 10000);
+  QVERIFY2(loaded.first().at(0).toBool(), qPrintable(loaded.first().at(1).toString()));
+
+  const QString a = QStringLiteral("PA active A"), b = QStringLiteral("PA selected B");
+  const auto material = [](int temperature) {
+    return QHash<QString, QVariant>{{"nozzle_temperature", temperature},
+                                    {"nozzle_temperature_initial_layer", temperature},
+                                    {"pressure_advance", 0.015}};
+  };
+  QVERIFY(presets.createCustomPreset(PresetService::FilamentCat, a, material(207)));
+  QVERIFY(presets.createCustomPreset(PresetService::FilamentCat, b, material(229)));
+  const auto originalA = presets.presetValues(a);
+  ConfigViewModel config(&presets, &project);
+  config.setCurrentFilamentPreset(a);
+  QCOMPARE(config.currentFilamentPreset(), a);
+  SliceService slice(&project);
+  slice.setBedShape({{0, 0}, {220, 0}, {220, 220}, {0, 220}});
+  auto merged = config.mergedConfigValues();
+  merged.insert("gcode_flavor", QStringLiteral("klipper"));
+  slice.setMergedPresetConfig(merged);
+  slice.setFilamentSlots({a}, {originalA}, {"#336699"});
+  CalibrationService calib;
+  calib.setProjectService(&project);
+  calib.setSliceService(&slice);
+  CalibrationViewModel vm(&calib);
+  vm.setPresetService(&presets);
+  vm.setConfigViewModel(&config);
+  QVERIFY(vm.selectItemById("flow_dynamics"));
+  vm.setSelectedFilamentPreset(b);
+  QCOMPARE(vm.selectedFilamentPreset(), b);
+  QSignalSpy finished(&slice, &SliceService::sliceFinished);
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  const auto checkSlice = [&](int expected, int excluded, bool calibration) {
+    QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty() || !failed.isEmpty(), 120000);
+    QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+    QCOMPARE(finished.count(), 1);
+    QFile file(slice.outputPath());
+    QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(file.errorString()));
+    const auto code = QString::fromLatin1(file.readAll());
+    const auto hasTemperature = [&](int temperature) {
+      return code.contains(QRegularExpression(
+          QStringLiteral(R"((?m)^\s*M10[49]\b[^;\r\n]*\bS%1(?:\.0+)?(?=\s|;|$))").arg(temperature)));
+    };
+    const auto diagnostics = code.split(QLatin1Char('\n')).filter(
+        QRegularExpression(QStringLiteral("^(M10[49]|; (nozzle_temperature|filament_settings_id))"))).join(QLatin1Char('\n'));
+    QVERIFY2(hasTemperature(expected), qPrintable(diagnostics));
+    QVERIFY(!hasTemperature(excluded));
+    const QRegularExpression pa(QStringLiteral(R"((?m)^[ \t]*SET_PRESSURE_ADVANCE\s+ADVANCE=([0-9.]+))"));
+    auto commands = pa.globalMatch(code);
+    QSet<double> values;
+    while (commands.hasNext())
+      values.insert(commands.next().captured(1).toDouble());
+    QCOMPARE(values.size() > 1, calibration);
+  };
+
+  vm.startCalibration();
+  checkSlice(229, 207, true);
+  if (QTest::currentTestFailed())
+    return;
+  QVERIFY(!vm.isRunning());
+  config.setCurrentFilamentPreset(a);
+  vm.setSelectedFilamentPreset(a);
+  QCOMPARE(config.currentFilamentPreset(), a);
+  QCOMPARE(vm.selectedFilamentPreset(), a);
+  const int beforeSave = vm.historyCount();
+  vm.setCurrentKValue(0.032f);
+  QVERIFY(vm.saveCalibrationResultToPreset());
+  QCOMPARE(presets.presetValues(a), originalA);
+  QCOMPARE(presets.presetValue(b, "pressure_advance").toFloat(), 0.032f);
+  QCOMPARE(vm.historyCount(), beforeSave + 1);
+  QCOMPARE(vm.historyFilamentId(0), b);
+  QCOMPARE(vm.historyKValue(0), 0.032f);
+
+  // Reuse the same service without reinjecting A or clearing calibration state.
+  finished.clear();
+  slice.startSlice(QStringLiteral("ordinary-after-pa"));
+  checkSlice(207, 229, false);
+}
+
 void ViewModelSmokeTests::calibrationSaveToPresetWritesPresetValues()
 {
   // Phase 241 (PAGE-03): "save to preset" writes the measured value into the
@@ -6782,10 +6877,10 @@ void ViewModelSmokeTests::calibrationSaveToPresetWritesPresetValues()
   // PA mode writes pressure_advance. Complete the local fallback sweep first
   // so the ViewModel has a measured result to save.
   QVERIFY(vm.selectItemById(QStringLiteral("flow_dynamics")));
-  calib.startCalibration(calib.calibTypeIndexById(QStringLiteral("flow_dynamics")));
+  vm.setSelectedFilamentPreset(presetName);
+  vm.startCalibration();
   for (int i = 0; i < 50 && calib.isRunning(); ++i)
     QVERIFY(QMetaObject::invokeMethod(&calib, "onTick", Qt::DirectConnection));
-  vm.setSelectedFilamentPreset(presetName);
   vm.setCurrentKValue(0.032f);
   QVERIFY2(vm.saveCalibrationResultToPreset(),
            "PA save-to-preset must succeed on a writable user preset");
@@ -6796,12 +6891,25 @@ void ViewModelSmokeTests::calibrationSaveToPresetWritesPresetValues()
 
   // FlowRate mode writes filament_flow_ratio after its own completed sweep.
   QVERIFY(vm.selectItemById(QStringLiteral("flow_rate")));
-  calib.startCalibration(calib.calibTypeIndexById(QStringLiteral("flow_rate")));
+  vm.setSelectedFilamentPreset(presetName);
+  vm.startCalibration();
   for (int i = 0; i < 50 && calib.isRunning(); ++i)
     QVERIFY(QMetaObject::invokeMethod(&calib, "onTick", Qt::DirectConnection));
-  vm.setSelectedFilamentPreset(presetName);
+  QVERIFY(vm.fineCalibrationAvailable());
+  vm.setCurrentFlowRate(0);
+  QVERIFY(!vm.saveCalibrationResultToPreset());
   vm.setCurrentFlowRate(0.95f);
   QVERIFY(vm.saveCalibrationResultToPreset());
+  QCOMPARE(preset.presetValue(presetName, QStringLiteral("filament_flow_ratio")).toFloat(), 0.95f);
+
+  vm.startFineCalibration();
+  for (int i = 0; i < 50 && calib.isRunning(); ++i)
+    QVERIFY(QMetaObject::invokeMethod(&calib, "onTick", Qt::DirectConnection));
+  QCOMPARE(calib.flowRatePass(), 2);
+  QVERIFY(!vm.fineCalibrationAvailable());
+  vm.loadHistoryEntry(0);
+  QVERIFY(!vm.hasCalibrationResult());
+  QVERIFY(!vm.saveCalibrationResultToPreset());
   QCOMPARE(preset.presetValue(presetName, QStringLiteral("filament_flow_ratio")).toFloat(), 0.95f);
 
   // Manual-interpretation modes (temp tower) have nothing machine-writable —

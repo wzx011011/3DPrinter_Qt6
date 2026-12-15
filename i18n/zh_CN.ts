@@ -18316,6 +18316,10 @@ Please note that saving will overwrite the current preset.</source>
     <context>
         <name>CalibrationViewModel</name>
         <message>
+            <source>请选择有效的耗材预设。</source>
+            <translation>请选择有效的耗材预设。</translation>
+        </message>
+        <message>
             <source>回抽起点不能为负，步长必须大于零，范围至少要包含一个步长。</source>
             <translation>回抽起点不能为负，步长必须大于零，范围至少要包含一个步长。</translation>
         </message>

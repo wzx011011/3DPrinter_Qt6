@@ -914,6 +914,12 @@ void E2EWorkflowTests::calibrationTowerRefusesBusyProjectAndCancelsPendingLoad()
   project.clearProject();
   calibration.startCalibration(type);
   QVERIFY(project.loading());
+  // No calibration slice has been dispatched yet.
+  slice.sliceFailed(QStringLiteral("unrelated slice"));
+  slice.sliceFinished(QStringLiteral("unrelated completion"));
+  QVERIFY(calibration.isRunning());
+  QVERIFY(done.isEmpty());
+  sliced.clear();
   calibration.cancelCalibration();
   QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
   QVERIFY(!loaded.takeFirst().first().toBool());

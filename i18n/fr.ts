@@ -3387,6 +3387,10 @@ Inspect le printed tower: each band shows le corner quality à son limit; pick l
     <context>
         <name>CalibrationViewModel</name>
         <message>
+            <source>请选择有效的耗材预设。</source>
+            <translation>Sélectionnez un préréglage de filament valide.</translation>
+        </message>
+        <message>
             <source>回抽起点不能为负，步长必须大于零，范围至少要包含一个步长。</source>
             <translation>La rétraction doit commencer à zéro ou plus. Utilisez un pas positif et une plage couvrant au moins un pas.</translation>
         </message>

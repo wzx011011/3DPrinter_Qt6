@@ -1,4 +1,5 @@
 #pragma once
+#include "core/services/CalibrationMaterial.h"
 
 #include <QObject>
 #include <QString>
@@ -403,6 +404,7 @@ public:
   QString plateExtruderWeightLabel(int plateIndex, int extruderId) const;
 
   Q_INVOKABLE void startSlice(const QString &projectName);
+  void startCurrentPlate(const OWzx::CalibrationMaterial &material);
   Q_INVOKABLE void startSlicePlate(int plateIndex);
   /// Reuse valid results and slice pending plates with bounded concurrency.
   Q_INVOKABLE void startSliceAllPlates(const QList<int> &plateIndices);
@@ -654,7 +656,8 @@ private:
   /// App settings service for persisted bed size.
   AppSettingsService *appSettings_ = nullptr;
 
-  void startSliceJobs(const QList<int> &plateIndices, bool batch);
+  void startSliceJobs(const QList<int> &plateIndices, bool batch,
+                      const OWzx::CalibrationMaterial &material = {});
   void beginSlice(const std::shared_ptr<SliceRequest> &request, const QString &label);
   void completePlate(const std::shared_ptr<SliceRequest> &request, OWzx::SlicePlateJobOutput &out);
   void storePlateResult(int plateIndex, OWzx::SlicePlateJobOutput &out);
