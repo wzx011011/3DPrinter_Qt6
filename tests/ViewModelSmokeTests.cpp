@@ -471,6 +471,7 @@ private slots:
   void configPresetCategoryMappingUsesServiceEnums();
   void configPresetMutationsRejectWrongCategory();
   void presetServiceMetadataClassifiesBuiltinAndCustomPresets();
+  void presetDefaultsFollowSelectedPrinter();
   void presetServiceSelectionPersistsAcrossInstances();
   void presetServiceImportRejectsMalformedBundleWithoutMutation();
   void presetServiceExportsAndImportsUserBundleWithMetadata();
@@ -3922,6 +3923,30 @@ void ViewModelSmokeTests::presetServiceMetadataClassifiesBuiltinAndCustomPresets
   QVERIFY(!preset.isReadOnlyPreset(QStringLiteral("Unit Test Print Preset")));
   QVERIFY(preset.isUserPreset(QStringLiteral("Unit Test Print Preset")));
   QCOMPARE(preset.presetValueCount(QStringLiteral("Unit Test Print Preset")), 1);
+}
+
+void ViewModelSmokeTests::presetDefaultsFollowSelectedPrinter()
+{
+  ScopedApplicationIdentity appIdentity("OWzxTests", "FirstPrinterDefaults");
+  ScopedSettingsSnapshot snapshot({"presets/selectedPrinter", "presets/selectedPrint",
+                                   "presets/selectedFilament"});
+  snapshot.clear();
+  const auto check = [](const QString &machine, const QString &process) {
+    PresetService presets;
+    const auto printer = presets.selectedPresetForCategory(PresetService::PrinterCat);
+    const auto print = presets.selectedPresetForCategory(PresetService::PrintCat);
+    const auto filament = presets.selectedPresetForCategory(PresetService::FilamentCat);
+    QCOMPARE(printer, machine);
+    QCOMPARE(print, process);
+    QVERIFY2(presets.isCurrentSelectionCompatible(printer, filament, print),
+             qPrintable(presets.currentSelectionCompatibilityMessage(printer, filament, print)));
+  };
+  check("Creality K1C 0.4 nozzle", "0.20mm Standard @Creality K1C");
+  QSettings settings;
+  settings.setValue("presets/selectedPrinter", "Creality K1C_CFS-C 0.4 nozzle");
+  settings.setValue("presets/selectedPrint", "Removed process");
+  settings.sync();
+  check("Creality K1C_CFS-C 0.4 nozzle", "0.20mm Standard @Creality K1C_CFS-C 0.4 nozzle");
 }
 
 void ViewModelSmokeTests::presetServiceSelectionPersistsAcrossInstances()

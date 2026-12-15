@@ -84,6 +84,7 @@ static void enableWindowShadowAndRoundedCorner(QWindow *window)
 
 #include "BackendContext.h"
 #include "qml_gui/CameraImageProvider.h"
+#include "qml_gui/QmlModule.h"
 #include "core/viewmodels/EditorViewModel.h" // B5-B thumbnail provider typing
 #include "qml_gui/TextureThumbnailProvider.h" // B5-B texture layer thumbnails
 
@@ -706,45 +707,12 @@ int main(int argc, char *argv[])
   // VisualRegressionTests. The OS reclaims all memory on process exit.
   auto *engine = new QQmlApplicationEngine;
 
-  // S8: the owzx_qml module is NO_PLUGIN — its generated C++ type
-  // registration (backend / appSettings singletons, enums) lives in a static
-  // initializer that the linker drops from the static archive because nothing
-  // references it. Referencing the entry point forces the TU in and runs the
-  // registration before any engine loads QML. (Pure-QML module members need
-  // no registration — they resolve from the embedded qmldir.)
-  extern void qml_register_types_OWzx();
-  qml_register_types_OWzx();
-
-  // OWzx (2026-11-11, macOS bundle): the owzx_qml module is NO_PLUGIN with
-  // OUTPUT_DIRECTORY <build>/OWzx — the engine resolves the module's qmldir
-  // from that DISK directory (import paths include the build dir in the dev
-  // layout). Inside a .app bundle the exe sits at Contents/MacOS/, so add
-  // the sibling qml/ deployment dir (package_mac_bundle.sh copies the module
-  // tree there); on a bare dev layout the path simply doesn't exist and the
-  // default resolution continues.
-  {
-    // OWzx (macOS bundle): the OWzx module tree AND the Qt QML plugin tree
-    // deploy beside the executable (Contents/MacOS/qml + qtqml, written by
-    // scripts/package_mac_bundle.sh). qt.conf's Qml2Imports relative paths
-    // proved unreliable here; engine->addImportPath before any load works.
-    const QString appDir = QCoreApplication::applicationDirPath();
-    const QString owzxQmlDir = appDir + QStringLiteral("/qml");
-    const QString qtQmlDir = appDir + QStringLiteral("/qtqml");
-    if (QFileInfo::exists(owzxQmlDir))
-      engine->addImportPath(owzxQmlDir);
-    if (QFileInfo::exists(qtQmlDir))
-      engine->addImportPath(qtQmlDir);
-    if (QFileInfo::exists(owzxQmlDir))
-      qInfo("[BUNDLE-QML] import paths added (OWzx module + Qt QML plugins)");
-#ifdef Q_OS_MACOS
-    // Dev build layout: MACOSX_BUNDLE places the binary at
-    // <build>/OWzxSlicer.app/Contents/MacOS/OWzxSlicer while qt_add_qml_module
-    // writes the OWzx module to <build>/OWzx/qmldir.
-    const QString buildRootDir = QDir::cleanPath(appDir + QStringLiteral("/../../.."));
-    if (QFileInfo::exists(buildRootDir + QStringLiteral("/OWzx/qmldir")))
-      engine->addImportPath(buildRootDir);
-#endif
-  }
+  // Find the Qt plugins deployed by windeployqt. The application module
+  // comes from the binary in both installed and development builds.
+  const QString qtImports = QCoreApplication::applicationDirPath() + QStringLiteral("/qml");
+  if (QFileInfo::exists(qtImports))
+    engine->addImportPath(qtImports);
+  OWzx::registerQmlModule(*engine);
 
   // S8 (2026-10-14): the four ROOT CONTEXT PROPERTIES are gone. `Backend` is
   // the OWzx module's QML_SINGLETON (QML_ELEMENT-marked BackendContext in
@@ -905,6 +873,9 @@ int main(int argc, char *argv[])
   if (auto *rootWindow = qobject_cast<QQuickWindow *>(engine->rootObjects().value(0)))
   {
     g_rootWindow = rootWindow;
+    QObject::connect(rootWindow, &QQuickWindow::frameSwapped, rootWindow, [] {
+      appendStartupLog(QStringLiteral("Main window presented first frame"));
+    }, Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
     rootWindow->raise();
     rootWindow->requestActivate();
   }

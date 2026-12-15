@@ -736,7 +736,7 @@ if (-not (Test-Path -LiteralPath $sphere5m -PathType Leaf) -or (Get-Item -Litera
   Fail-Stage 'Fixtures' ("Missing or empty test fixture: " + $sphere5m) 3
 }
 
-function Invoke-VerificationSuites([string[]]$Suites) {
+function Invoke-VerificationSuites([string[]]$Suites, [scriptblock]$LaunchProbe) {
   if ($env:OWZX_VISREG_UPDATE_BASELINE -eq '1' -or $env:OWZX_VISREG_PAGE) {
     Fail-Stage 'VisualRegression' 'Unset OWZX_VISREG_UPDATE_BASELINE and OWZX_VISREG_PAGE for full verification' 3
   }
@@ -756,35 +756,29 @@ function Invoke-VerificationSuites([string[]]$Suites) {
       $failures += "$suite ($code)"
     }
   }
+  if ($LaunchProbe) {
+    try {
+      & $LaunchProbe
+    } catch {
+      if ($firstExit -eq 0) { $firstExit = 1 }
+      $failures += "Launch ($($_.Exception.Message))"
+    }
+  }
   if ($failures.Count) {
-    Fail-Stage 'QtTest' ("Failed suites: " + ($failures -join ', ')) $firstExit
+    Fail-Stage 'Verification' ("Failed suites: " + ($failures -join ', ')) $firstExit
   }
 }
 
-Invoke-VerificationSuites $acceptanceSuites
-
-Assert-ApplicationClosed
-Write-Stage 'Launch' "Starting OWzxSlicer.exe"
-# v5.7 Phase 211: D3D11 is the safe default (D3D12 crashes at QQuickWindow
-# swapchain init on AMD Radeon APU). OWZX_VERIFY_RHI_BACKEND lets a host force
-# a specific backend for the launch liveness gate (e.g. d3d12 on a verified
-# discrete-GPU host); unset uses the app's D3D11-first default.
-if ($env:OWZX_VERIFY_RHI_BACKEND) {
-  Write-Host ("[Launch] OWZX_VERIFY_RHI_BACKEND=" + $env:OWZX_VERIFY_RHI_BACKEND + " (forcing backend for this host)") -ForegroundColor Yellow
-  $env:OWZX_RHI_RENDERER = $env:OWZX_VERIFY_RHI_BACKEND
+# A failed screenshot must not hide a separate startup failure. Both block.
+Invoke-VerificationSuites $acceptanceSuites {
+  Assert-ApplicationClosed
+  Write-Stage 'Launch' 'Starting OWzxSlicer.exe'
+  if ($env:OWZX_VERIFY_RHI_BACKEND) {
+    Write-Host ("[Launch] Forcing backend " + $env:OWZX_VERIFY_RHI_BACKEND) -ForegroundColor Yellow
+    $env:OWZX_RHI_RENDERER = $env:OWZX_VERIFY_RHI_BACKEND
+  }
+  & (Join-Path $repoRoot 'scripts/verify_windows_gui.ps1') -AppDir $buildDir
 }
-$p = Start-Process -FilePath './OWzxSlicer.exe' -WorkingDirectory (Get-Location) -PassThru -ErrorAction Stop
-Start-Sleep -Seconds 5
-if ($p.HasExited) {
-  Fail-Stage 'Launch' ("OWzxSlicer exited early with code " + $p.ExitCode)
-}
-Write-Host ("[Launch] APP_RUNNING_PID=" + $p.Id)
-# A modal dialog can prevent a normal close. Do not force-terminate the
-# application or risk discarding a document opened while the probe ran.
-if (-not $p.CloseMainWindow() -or -not $p.WaitForExit(15000)) {
-  Fail-Stage 'Launch' ("Could not close the launch probe gracefully (PID " + $p.Id + ").")
-}
-if ($p.ExitCode -ne 0) { Fail-Stage 'Launch' 'Application failed during shutdown' $p.ExitCode }
 
 # ── Slice regression gate (conditional: fires only when slicing code changed) ──
 # Runs scripts/perf/run_slice_gate.ps1 when uncommitted changes or the commits

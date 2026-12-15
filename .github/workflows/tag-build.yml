@@ -467,15 +467,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Installed CLI reopen failed ($LASTEXITCODE)" }
           $gcode = Get-ChildItem $export -Filter '*.gcode'
           if (-not ($gcode | Select-String -Pattern '^G1 .*E[0-9]' -Quiet)) { throw "No extrusion moves" }
-          $app = Start-Process (Join-Path $dir "OWzxSlicer.exe") -WorkingDirectory $dir -PassThru
-          try {
-            if (!$app.WaitForInputIdle(60000)) { throw 'Installed GUI did not start' }
-            Start-Sleep -Seconds 5
-            $app.Refresh()
-            if ($app.HasExited -or !$app.MainWindowHandle) { throw 'Installed GUI has no window' }
-          } finally {
-            if (!$app.HasExited) { $app.Kill() }
+          # Do not resolve QML plugins from the runner's development kit.
+          foreach ($key in 'QT_PLUGIN_PATH','QML_IMPORT_PATH','QML2_IMPORT_PATH','QT_QPA_PLATFORM_PLUGIN_PATH') {
+            Remove-Item "Env:$key" -ErrorAction SilentlyContinue
           }
+          & "$env:GITHUB_WORKSPACE/scripts/verify_windows_gui.ps1" -AppDir $dir -DisposableInstallation
 
       - name: Upload release artifacts
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')

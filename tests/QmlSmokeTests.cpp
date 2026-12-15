@@ -35,6 +35,7 @@
 
 #include <QtTest>
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QFontDatabase>
 #include <QQmlApplicationEngine>
@@ -54,6 +55,7 @@
 #include "core/viewmodels/EditorViewModel.h"
 #include "qml_gui/BackendContext.h"
 #include "qml_gui/CameraImageProvider.h"
+#include "qml_gui/QmlModule.h"
 #include "qml_gui/Renderer/RhiViewport.h"
 #include "core/model/ConfigOptionFilterProxy.h"
 #include "core/model/ConfigOptionModel.h"
@@ -230,12 +232,16 @@ void QmlSmokeTests::initTestCase()
   QVERIFY(installIsolatedTestProfile(*tempDir_));
 
   engine_ = new QQmlApplicationEngine;
+  // A Windows install has no build/OWzx module directory. Keep the Qt
+  // imports but require OWzx itself to load from the linked resources.
+  auto roots = engine_->importPathList();
+  roots.removeIf([](const QString &root) {
+    return !root.startsWith("qrc:") && QFileInfo::exists(root + "/OWzx/qmldir");
+  });
+  engine_->setImportPathList(roots);
+  QVERIFY(QFileInfo::exists(":/qml/OWzx/qmldir"));
 
-  // S8: NO_PLUGIN module — force the generated type registration TU in (the
-  // static initializer would otherwise be dropped from the static archive),
-  // exactly like main_qml.cpp does before loading QML.
-  extern void qml_register_types_OWzx();
-  qml_register_types_OWzx();
+  OWzx::registerQmlModule(*engine_);
 
   m_allowlistMatchCounts.fill(0, int(std::size(kAllowedQmlMessages)));
   connect(engine_, &QQmlEngine::warnings, this,

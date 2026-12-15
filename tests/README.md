@@ -32,14 +32,14 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
   previewPlateSwitchRendersActiveResult navigationPreferencesDriveSharedViewport \
   transferPresetAndSaveInsideProjectFromDialogs workflowAndTreeKeyboardAccess \
   wizardVendorSelectionCanBeCancelledAndReopened filamentCreationUsesEachPrinterChoice \
-  translatedWorkflowAndAiGuide aiEntrySettingsAndKeyboardReturn paintClippingViewport
+  translatedWorkflowAndAiGuide aiEntrySettingsAndKeyboardReturn paintClippingViewport measureViewportSignalChainRealWindow
 ```
 
 检查首个可绘制视口的六盘构图、不同盘轨迹和选中框。把日志里的 plate、result、builds、uploads、residentBytes、evictions 与截图对应，重切后要换结果。设备释放、复建及读回见 `PreviewToolpathGeometryTests`。相机的偏移原点和圆床见 `ViewportContextMenuTests::previewReentryFitsPublishedPlateBeforeFirstFrame`。键鼠和原生手势测试使用合成事件。
 
 ## 已复核的行为边界
 
-2026-12-15 在 Apple M6、macOS 27.0、Qt 6.12 Release 下执行上述 14 个窗口场景（含涂绘裁切像素核对），外加初始化和清理，16 项通过，无跳过。以下测试名可用于定位对应输入、失败分支和断言。
+2026-12-15 在 Apple M6、macOS 27.0、Qt 6.12 Release 下以 `da0c5cb0` 执行上述 15 个窗口场景（含涂绘裁切像素核对和窄窗口测量工具点击），外加初始化和清理，17 项通过，无跳过。同版离屏运行 29 套全部通过（219.17 秒），Windows 截图对照单独验收。以下测试名可用于定位对应输入、失败分支和断言。
 
 | 范围 | 证据与边界 |
 |---|---|
@@ -61,10 +61,12 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 
 ### Windows 验收和跨进程隔离
 
-- `scripts/auto_verify_with_vcvars.ps1` 一次构建全部测试目标，依次运行 18 套 Qt 测试，含 E2E。每套核对进程退出、实际通过数、跳过数与结束标识。通过后检查开发版启动、退出和切片门禁。手动工作流在测试失败时仍收集可独立运行的切片、打包和隔离安装证据，作业保持失败，只有通过发布门禁的标签构建才能上传发行包。
+- `scripts/auto_verify_with_vcvars.ps1` 一次构建全部测试目标，依次运行 18 套 Qt 测试，含 E2E。每套核对进程退出、实际通过数、跳过数与结束标识。开发版启动与退出独立检查，任一失败均阻止通过，成功后执行适用的切片门禁。手动工作流在测试失败时仍收集可独立运行的切片、打包和隔离安装证据，作业保持失败，只有通过发布门禁的标签构建才能上传发行包。
 - `IsolatedTestProfile.h` 同时隔离 QSettings 和 AppDataLocation 中的 JSON 预设。对照截图前核对未继承其他进程生成的预设名。`singleInstanceGuardForwardsPathsToPrimary` 启动独立子进程，验证启动排队、实时接收、断开和无效帧。
 - `editorSinksAcceptDialogUrls` 验证 Unicode 路径、同步与后台导出字节、拒绝写入目录，以及选中对象后导入 SVG 和源文件移除后的撤销重做。`CliTests::testSliceBlock20XY` 对生成的 M486 标签逐条检查，防止输出本地目录。
 - `shellShortcutContextRouting` 从真实相机读取 Ctrl+7 目标、朝向和距离，Ctrl+0 恢复适配。`measureViewportSignalChainRealWindow` 检查宽屏与最小窗口的工具条边界，在窄窗口实际点击末端测量工具并验证读数。
+- `presetDefaultsFollowSelectedPrinter` 从空设置启动，再以已保存机型和失效工艺重启，核对默认工艺、耗材与机型的兼容性。`presetServiceSelectionPersistsAcrossInstances` 另验显式选择。
+- `QmlSmokeTests::mainQmlLoads` 排除磁盘上的 OWzx 模块目录后，使用与主程序相同的 `qrc:/qml` 搜索路径加载内嵌 Main。安装检查清除开发环境插件路径，核对系统窗口句柄、首帧、持续显示和正常退出。首帧等待上限 60 秒，随后观察 5 秒。
 
 ### 引擎依赖
 
@@ -88,12 +90,12 @@ env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile
 
 ### 2026-12-15 临时签名安装实测
 
-在上述 Apple Silicon 环境中从只读挂载的镜像安装到隔离目录。验证 283 个 arm64 Mach-O 文件、临时签名、随包 CLI 的 3MF 往返与切片。用独立配置从首启选择 CR-10 和 CR-PLA，重启后导入 20 mm 方块。系统保存框沿用了上一候选包的隔离 `jobs` 目录，使用新文件名 `owzx-engine.gcode`。三个预设 ID 分别为 `Creality CR-10 0.4 nozzle`、`0.08mm Extra Fine @Creality CR-10 0.4 nozzle`、`CR-PLA @CR-10-all`。床形与可打印区域为从 (0,0) 到 (300,300) mm 的方形，打印高度 400 mm。核对 249 个换层标记、1,300.43 mm 耗材与 3.88 g 重量。再次启动安装版重开文件，Metal 预览显示 249 层、18,126 条运动和 51 分 42 秒，与切片总时长一致。无估时和双时间模式的独立回归见 `PreviewParserTests`。
+在上述 Apple Silicon 环境中将 `da0c5cb0` 的安装包从只读挂载的镜像安装到隔离目录。验证 283 个 arm64 Mach-O 文件、临时签名、随包 CLI 的 3MF 往返与切片。用独立配置从首启选择 CR-10 和 CR-PLA，重启后导入 20 mm 方块。系统保存框沿用了上一候选包的隔离 `jobs` 目录，使用新文件名 `owzx-da0c5cb0.gcode`。经 `tools/gcode_compare.py` 归一化后，与上次同流程的 `owzx-engine.gcode` 逐行一致（24,684 行）。三个预设 ID 分别为 `Creality CR-10 0.4 nozzle`、`0.08mm Extra Fine @Creality CR-10 0.4 nozzle`、`CR-PLA @CR-10-all`。床形与可打印区域为从 (0,0) 到 (300,300) mm 的方形，打印高度 400 mm。核对 249 个换层标记、1,300.43 mm 耗材与 3.88 g 重量。再次启动安装版重开文件，Metal 预览显示 249 层、18,126 条运动和 51 分 42 秒，与切片总时长一致。无估时和双时间模式的独立回归见 `PreviewParserTests`。
 
 | 产物 | SHA-256 |
 |---|---|
-| DMG | `e339eb82d72460d95623ff16609dd3c6c6260abc891425fc6a814281f818be83` |
-| 安装后 GUI | `e97570e81d51e0151bbc519a4daa86f0dfd1954a07bffd47e059b1284a2d80c4` |
-| 系统保存框导出的 G-code，638,301 字节 | `72f2867536fdd23bcdc75d95f6d0c1aef593171d42ccc66489e44b126d9f8823` |
+| DMG | `84478a551914bc668c629b30a6cd244e1a15f12d0da8024e37771302036a8088` |
+| 安装后 GUI | `e82a9a20f6919dd9c479fd96b394a9d4e5cae0ae8706c6a4eb19df901273de30` |
+| 系统保存框导出的 G-code，638,301 字节 | `5b8387ad9448148a7ee38dace5eadd58a3e879eef50cf6742be54a4ed3ce9846` |
 
 当前 OpenCV 动态库的最低版本标记为 macOS 27.2，链接目标为 27.0。本机 27.0 已完成上述流程，仍需在正式分发前核实最低系统兼容性。正式签名和公证待办。

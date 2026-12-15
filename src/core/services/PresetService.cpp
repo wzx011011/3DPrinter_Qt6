@@ -278,9 +278,11 @@ QString PresetService::bundleCategoryName(int category)
 void PresetService::loadSelectedPresets()
 {
   QSettings settings;
-  for (int category : {PrintCat, FilamentCat, PrinterCat})
+  // The two dependent defaults must use the restored printer, even if only
+  // the printer selection survived an upgrade.
+  for (int category : {PrinterCat, PrintCat, FilamentCat})
   {
-    const QString savedName = settings.value(selectionSettingsKey(category)).toString();
+    const QString savedName = resolvePresetName(settings.value(selectionSettingsKey(category)).toString());
     if (!savedName.isEmpty() && presetCategory(savedName) == category)
       m_selectedPresets[category] = savedName;
     else
@@ -300,18 +302,37 @@ void PresetService::updateSelectedPresetFallback(int category)
     return;
   }
 
-  const QString current = m_selectedPresets.value(category);
-  if (!names.contains(current)) {
-    QString preferred;
-    if (category == PrinterCat)
-      preferred = QStringLiteral("Creality K1C 0.4 nozzle");
-    else if (category == FilamentCat)
-      preferred = QStringLiteral("Generic PLA @Creality K1-all");
-    else if (category == PrintCat)
-      preferred = QStringLiteral("0.20mm Standard @Creality K1C (0.4 nozzle)");
-    m_selectedPresets[category] =
-        (!preferred.isEmpty() && names.contains(preferred)) ? preferred : names.first();
+  if (names.contains(m_selectedPresets.value(category)))
+    return;
+  if (category == PrinterCat)
+  {
+    const QString preferred = QStringLiteral("Creality K1C 0.4 nozzle");
+    m_selectedPresets[category] = names.contains(preferred) ? preferred : names.first();
+    return;
   }
+
+  const QString printer = selectedPresetForCategory(PrinterCat);
+  const QString key = category == PrintCat ? QStringLiteral("default_print_profile")
+                                           : QStringLiteral("default_filament_profile");
+  const auto defaults = variantStringList(m_presetStore.value(printer).value(key));
+  for (const QString &profile : defaults)
+  {
+    QString candidate = resolvePresetName(profile);
+    // Some machine manifests still qualify a process name with the nozzle
+    // in parentheses after the process index dropped that suffix.
+    if (category == PrintCat && !names.contains(candidate) && profile.endsWith(" nozzle)"))
+    {
+      const auto suffix = profile.lastIndexOf(" (");
+      if (suffix > 0 && printer.endsWith(profile.mid(suffix + 2).chopped(1)))
+        candidate = resolvePresetName(profile.left(suffix));
+    }
+    if (isPresetCompatibleWithPrinter(category, candidate, printer))
+    {
+      m_selectedPresets[category] = candidate;
+      return;
+    }
+  }
+  m_selectedPresets[category] = findCompatiblePresetForCategory(category, printer);
 }
 
 // ── v5.16 (PSET2-01): user preset disk persistence ───────────────────────
@@ -3072,8 +3093,10 @@ void PresetService::clearProjectPresets()
     m_categoryPresets[category].removeAll(name);
     affected.insert(category);
   }
-  for (int category : std::as_const(affected))
+  for (int category : {PrinterCat, PrintCat, FilamentCat})
   {
+    if (!affected.contains(category))
+      continue;
     // Selecting an embedded preset left the durable selection untouched.
     if (!hasPreset(m_selectedPresets.value(category)))
     {

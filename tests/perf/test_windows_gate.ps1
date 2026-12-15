@@ -5,8 +5,9 @@ $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $verifyScript = Join-Path $root 'scripts/auto_verify_with_vcvars.ps1'
 $stageScript = Join-Path $root 'scripts/perf/run_stage_bench.ps1'
 $sliceScript = Join-Path $root 'scripts/perf/run_slice_gate.ps1'
+$guiScript = Join-Path $root 'scripts/verify_windows_gui.ps1'
 $functions = @{}
-foreach ($scriptFile in @($verifyScript, $stageScript, $sliceScript)) {
+foreach ($scriptFile in @($verifyScript, $stageScript, $sliceScript, $guiScript)) {
     $errors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile($scriptFile, [ref]$null, [ref]$errors)
     if ($errors.Count) { throw ($errors | Out-String) }
@@ -148,6 +149,12 @@ exit $fixtureExit
             $env:OWZX_VISREG_PAGE = $null
             Invoke-VerificationSuites @('LastTests')
             Assert-True ($calls.Count -eq 3) 'All-green suites pass'
+            $problem = ''
+            try {
+                Invoke-VerificationSuites @('FirstTests') { throw 'no frame' }
+            } catch { $problem = $_.Exception.Message }
+            Assert-True ($problem -eq '17 Failed suites: FirstTests (17), Launch (no frame)') 'Launch failure remains visible after a failed test'
+            Assert-Rejected { Invoke-VerificationSuites @('LastTests') { throw 'early exit' } } 'Startup alone can block verification'
         } finally {
             foreach ($key in $testEnv.Keys) { [Environment]::SetEnvironmentVariable($key, $testEnv[$key]) }
         }
