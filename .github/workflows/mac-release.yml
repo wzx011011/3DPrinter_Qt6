@@ -64,6 +64,9 @@ jobs:
           QT_QPA_PLATFORM=offscreen \
             ctest --test-dir build --output-on-failure -E '^VisualRegressionTests$'
 
+      - name: Test arm64 deployment checks
+        run: python3 -B tests/perf/test_mac_bundle.py
+
       - name: Package self-contained .app + .dmg
         shell: bash
         run: bash scripts/package_mac_bundle.sh build

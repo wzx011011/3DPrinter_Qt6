@@ -106,6 +106,15 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure -E '^Visual
 
 像素截图基线在 Windows 采集。macOS 上的 QML 冒烟与交互用例仍通过 CTest 运行，原生性能测试命令见 [构建规范](.codex/rules/build-rules.md#macos-apple-silicon-development-verification)。
 
+要在本机生成隔离安装包，使用关闭 QML 热重载的 Release 构建，并运行下列命令。未指定 Apple 签名身份时，脚本使用本地临时签名，不适用于正式分发。
+
+```bash
+python3 -B tests/perf/test_mac_bundle.py
+bash scripts/package_mac_bundle.sh build
+```
+
+打包阶段核对主程序和每个随包 Mach-O 的 arm64 最低系统版本。部分 Homebrew 预编译库要求的系统比主程序新。对[已锁定的版本](scripts/mac_runtime.py)，仅在本机安装的库与待打包库 UUID 一致时，从 Homebrew 官方 GHCR 获取相同版本和修订号的 arm64 Tahoe 构建。需要 Homebrew、curl、nm 和 Apple 命令行工具。按 SHA-256 校验并缓存到 `build/mac-runtime-cache/`，再次打包可离线使用。打包前核对导出符号，并检查签名后的完整依赖和隔离安装结果。找不到兼容构建时停止，需为对应版本补齐依赖。开发程序和 Homebrew 安装保持原样。
+
 确认测试实例、配置和用户工程隔离后，在已登录的 macOS 图形桌面上，可单独运行涂装截面的 Cocoa + Metal 验收。用例会打开主窗口，检查实际图形后端、活动实例、截面像素、悬停命中和落笔结果。省略 `OWZX_UI_SHOTS_DIR` 可关闭帧存档。
 
 ```sh

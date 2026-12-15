@@ -63,7 +63,7 @@ done
 mkdir -p "$RES/data"
 cp "$ROOT/src/qml_gui/data/hints.json" "$RES/data/"
 
-python3 "$ROOT/scripts/verify_mac_bundle.py" --repair --qt-libs "$QT_LIBS" "$APP"
+python3 "$ROOT/scripts/verify_mac_bundle.py" --repair --runtime-cache "$BUILD/mac-runtime-cache" --qt-libs "$QT_LIBS" "$APP"
 
 SIGN_ID="${APPLE_SIGNING_IDENTITY:--}"
 log "codesigning with identity: $SIGN_ID"
