@@ -5,10 +5,6 @@
 #endif
 #include "RhiViewportRenderer.h"
 
-const struct OwzxFrameStats &RhiViewport::frameStats() const
-{
-  return owzxFrameStats();
-}
 #include "core/services/PreviewRenderPackage.h"
 #include "core/rendering/GizmoCenter.h"
 #include "core/rendering/GizmoMath.h"
@@ -75,6 +71,7 @@ RhiViewport::RhiViewport(QQuickItem *parent)
   connect(m_cameraSettleTimer, &QTimer::timeout, this, [this]() {
     if (m_cameraInteracting) {
       m_cameraInteracting = false;
+      emit cameraInteractingChanged();
       update();
     }
   });
@@ -83,7 +80,7 @@ RhiViewport::RhiViewport(QQuickItem *parent)
   // variables are set. OWZX_AUTO_ORBIT=1 drives the orbit path at ~60 Hz so
   // frame pacing can be measured without synthetic OS input (TCC blocks
   // CGEvent posting from this environment). OWZX_FRAME_STATS=1 logs per-frame
-  // render timings and a p50/p95 summary on shutdown.
+  // render timings and a p50/p95 summary per interval.
   if (qEnvironmentVariableIsSet("OWZX_AUTO_ORBIT")) {
     auto *orbitTimer = new QTimer(this);
     connect(orbitTimer, &QTimer::timeout, this, [this]() {
@@ -103,17 +100,6 @@ RhiViewport::RhiViewport(QQuickItem *parent)
       });
       capTimer->start(6000);
     }
-    auto *statsTimer = new QTimer(this);
-    statsTimer->setInterval(1000);
-    connect(statsTimer, &QTimer::timeout, this, [this]() {
-      const auto &s = frameStats();
-      if (s.frames > 0)
-        qDebug() << "[FRAME-STATS]" << "frames" << s.frames
-                 << "p50_ms" << s.p50() << "p95_ms" << s.p95()
-                 << "max_ms" << s.maxMs << "render_ms_sum" << s.renderSumMs;
-      s.reset();
-    });
-    statsTimer->start(1000);
   }
   // S6: follow the process-wide theme flag (seeded by the merged chain's
   // single dispatch point, BackendContext::applyTheme, before QML loads).

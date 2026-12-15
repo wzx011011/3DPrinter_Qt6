@@ -201,6 +201,7 @@ Item {
         clip: true
         editorVm: root.editorVm
         configVm: root.configVm
+        viewportRef: root.assembleViewport
         processCategory: root.processCategory
     }
 

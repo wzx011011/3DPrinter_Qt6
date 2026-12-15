@@ -17,6 +17,7 @@
 #include "core/debug/CrashHandlerWin.h"
 #include "core/model/PartPlateList.h"
 #include "qml_gui/Renderer/RhiViewport.h"
+#include "qml_gui/Renderer/FrameTiming.h"
 #include "core/rendering/CutPlaneFrame.h"
 #include "core/rendering/MeshBufferPool.h"
 #include "core/rendering/SceneRenderStore.h"
@@ -262,6 +263,31 @@ class ViewportContextMenuTests final : public QObject
   Q_OBJECT
 
 private slots:
+  void frameTimingCountsRealIntervalsAndSeparatesViewports()
+  {
+    OWzx::FrameTiming swaps, render;
+    QVERIFY(!swaps.record(0));
+    for (int n = 1; n < 20; ++n)
+      QVERIFY(!swaps.record(n * 16000000LL));
+    QVERIFY(!render.record(900000000, 500000));
+    const auto interval = swaps.record(1100000000);
+    QVERIFY(interval);
+    QCOMPARE(interval->frames, 20);
+    QCOMPARE(interval->elapsedMs, 1100.);
+    QCOMPARE(interval->p95, 16.);
+    QCOMPARE(interval->maximum, 796.);
+    const auto next = swaps.record(2100000000);
+    QVERIFY(next);
+    QCOMPARE(next->frames, 1);
+    QCOMPARE(next->p50, 1000.);
+    const auto cpu = render.record(2000000000, 90000000);
+    QVERIFY(cpu);
+    QCOMPARE(cpu->frames, 2);
+    QCOMPARE(cpu->p50, .5);
+    QCOMPARE(cpu->p95, 90.);
+    QCOMPARE(cpu->sum, 90.5);
+  }
+
   void initTestCase();
   void rhiExposesContextSignal();
   void selectedOutlinePropertyNotifiesAndRetainsState();

@@ -1092,36 +1092,23 @@ Rectangle {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
 
-                        // Prewarm: once the panel has painted, build the six
-                        // pages one per tick so the first click on any tab is
-                        // a flip instead of a ~350ms delegate build. A click
-                        // racing the prewarm still builds its own page on
-                        // visit.
+                        // Keep the current page immediate. Incubate other tabs only
+                        // while the sidebar is visible and the camera has settled.
+                        // Stopping the timer preserves the cursor across gestures.
                         property int prewarmIdx: 0
                         Timer {
-                            id: prewarmDelay
-                            interval: 1200
-                            onTriggered: prewarmStep.restart()
-                        }
-                        Timer {
-                            id: prewarmStep
-                            // Step wider than one page build (~550ms with the
-                            // cacheBuffer rows) so a click landing mid-prewarm
-                            // queues behind at most one build.
                             interval: 900
                             repeat: true
-                            triggeredOnStart: true
+                            running: paramsPagesHost.visible && paramsPagesHost.width > 0
+                                     && paramsPagesHost.prewarmIdx < paramsPagesRepeater.count
+                                     && !(root.viewportRef && root.viewportRef.cameraInteracting)
                             onTriggered: {
-                                if (paramsPagesHost.prewarmIdx >= paramsPagesRepeater.count) {
-                                    stop()
-                                    return
-                                }
-                                var page = paramsPagesRepeater.itemAt(paramsPagesHost.prewarmIdx)
-                                if (page) page.visited = true
-                                paramsPagesHost.prewarmIdx = paramsPagesHost.prewarmIdx + 1
+                                const page = paramsPagesRepeater.itemAt(paramsPagesHost.prewarmIdx)
+                                if (page && !page.visited)
+                                    page.visited = true
+                                ++paramsPagesHost.prewarmIdx
                             }
                         }
-                        Component.onCompleted: prewarmDelay.restart()
 
                         Repeater {
                             id: paramsPagesRepeater
@@ -1148,6 +1135,7 @@ Rectangle {
 
                                 Loader {
                                     anchors.fill: parent
+                                    asynchronous: !paramsPageHost.isCurrent
                                     active: paramsPageHost.visited
                                     sourceComponent: ListView {
                                         id: paramsPage

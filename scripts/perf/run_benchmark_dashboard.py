@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reproducible OWzx Slicer Performance Benchmark & Comparison Dashboard generator.
 
-Runs OWzx PerfBench (and optionally startup logging, live GPU orbit frame-pacing,
+Runs OWzx PerfBench (and optionally startup logging, live window swap pacing,
 and local OrcaSlicer head-to-head CLI slicing), aggregates environment metadata,
 writes JSON, SVG charts, Markdown, and HTML under build/perf_out/dashboard/.
 
@@ -24,7 +24,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import select
 import shutil
 import subprocess
 import sys
@@ -452,81 +451,79 @@ def run_render_probe(gui_bin: Path, models_dir: Path) -> dict[str, Any] | None:
     stl_5m = models_dir / "bench_sphere_5m.stl"
     if not stl_5m.exists():
         return None
-    env = dict(os.environ)
-    env["OWZX_AUTO_ORBIT"] = "1"
-    env["OWZX_FRAME_STATS"] = "1"
-    proc = subprocess.Popen(
-        [
-            str(gui_bin),
-            "--open-page",
-            "prepare",
-            "--skip-first-run",
-            "--load-model",
-            str(stl_5m),
-        ],
-        cwd=str(REPO_ROOT),
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    samples: list[dict[str, float]] = []
-    rss_mib: float | None = None
-    try:
-        t_end = time.monotonic() + 10.0
-        assert proc.stdout is not None
-        is_posix = platform.system() != "Windows"
-        while time.monotonic() < t_end:
-            if is_posix:
-                remaining = max(0.05, min(0.25, t_end - time.monotonic()))
-                ready, _, _ = select.select([proc.stdout], [], [], remaining)
-                if not ready:
-                    if proc.poll() is not None:
-                        break
-                    continue
-            line = proc.stdout.readline()
-            if not line and proc.poll() is not None:
-                break
-            if "[FRAME-STATS]" in line:
-                m_f = re.search(r"frames\s+(\d+)", line)
-                m_p50 = re.search(r"p50_ms\s+([0-9.]+)", line)
-                m_p95 = re.search(r"p95_ms\s+([0-9.]+)", line)
-                m_max = re.search(r"max_ms\s+([0-9.]+)", line)
-                if m_f and m_p50 and m_p95:
-                    sample: dict[str, float] = {
-                        "frames": float(m_f.group(1)),
-                        "p50_ms": float(m_p50.group(1)),
-                        "p95_ms": float(m_p95.group(1)),
-                    }
-                    if m_max:
-                        sample["max_ms"] = float(m_max.group(1))
-                    samples.append(sample)
-        if proc.poll() is None:
-            rss_mib = _sample_rss_mib(proc.pid)
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
+    cmd = [str(gui_bin.resolve()), "--open-page", "prepare", "--skip-first-run",
+           "--load-model", str(stl_5m.resolve())]
+    rss_mib = None
+    # Keep the isolated macOS profile outside the system /var -> /private/var
+    # alias, so Qt and Foundation agree on the same canonical home.
+    parent = BUILD_DIR.resolve() if sys.platform == "darwin" else None
+    with tempfile.TemporaryDirectory(prefix="owzx-orbit-", dir=parent) as profile:
+        if sys.platform == "darwin":
+            profile = str(Path(profile).resolve())
+        logs = Path(profile) / "logs"
+        logs.mkdir()
+        env = {**os.environ, "OWZX_AUTO_ORBIT": "1", "OWZX_FRAME_STATS": "1",
+               "OWZX_ALLOW_MULTIPLE_INSTANCES": "1", "OWZX_DIAGNOSTIC_DIR": str(logs)}
+        if sys.platform == "darwin":
+            env.update(HOME=profile, CFFIXED_USER_HOME=profile, OWZX_ISOLATED_HOME=profile)
+        with subprocess.Popen(cmd, cwd=str(REPO_ROOT), env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, errors="replace") as proc:
             try:
-                proc.wait(timeout=5)
+                output, _ = proc.communicate(timeout=10)
+                if proc.returncode != 0:
+                    raise RuntimeError(f"Orbit probe exited unexpectedly ({proc.returncode})")
             except subprocess.TimeoutExpired:
-                proc.kill()
-    if not samples:
+                try:
+                    rss_mib = _sample_rss_mib(proc.pid)
+                finally:
+                    proc.terminate()
+                    try:
+                        output, _ = proc.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        output, _ = proc.communicate()
+
+    # Window animation can swap frames before the STL reaches the renderer.
+    # Start warmup only after the prepare pass has actual model geometry.
+    _, ready, output = output.partition("[FRAME-MODEL-READY]")
+    if not ready:
         return None
-    # Drop the first warmup second if multiple samples were captured
-    tail = samples[1:] if len(samples) > 1 else samples
-    avg_frames = sum(s["frames"] for s in tail) / len(tail)
-    avg_p50 = sum(s["p50_ms"] for s in tail) / len(tail)
-    avg_p95 = sum(s["p95_ms"] for s in tail) / len(tail)
-    result: dict[str, Any] = {
-        "intervals": samples,
-        "warmup_intervals": len(samples) - len(tail),
-        "sphere_5m_orbit_fps": round(avg_frames, 1),
-        "sphere_5m_frame_p50_ms": round(avg_p50, 2),
-        "sphere_5m_frame_p95_ms": round(avg_p95, 2),
+    samples, swaps = [], []
+    for line in output.splitlines():
+        marker = re.search(r"\[(FRAME|SWAP)-STATS\]", line)
+        if not marker:
+            continue
+        swap = marker[1] == "SWAP"
+        sample = {key: float(value) for key, value in re.findall(
+            r"\b(frames|elapsed_ms|p50_ms|p95_ms|max_ms|render_ms_sum)\s+(\d+(?:\.\d+)?)(?=\s|$)",
+            line[marker.end():])}
+        if not {"frames", "p50_ms", "p95_ms"} <= sample.keys():
+            continue
+        if not all(math.isfinite(v) for v in sample.values()) or not sample["frames"]:
+            continue
+        if swap and ("max_ms" not in sample or not sample.get("elapsed_ms")):
+            continue
+        (swaps if swap else samples).append(sample)
+    if not samples and not swaps:
+        return None
+    result = {
+        "intervals": samples, "warmup_intervals": int(len(samples) > 1),
+        "swap_intervals": swaps, "swap_warmup_intervals": int(bool(swaps)),
+        "sphere_5m_orbit_fps": None,
     }
-    max_vals = [s["max_ms"] for s in tail if "max_ms" in s]
-    if max_vals:
-        result["sphere_5m_frame_max_ms"] = round(max(max_vals), 2)
+    # Preserve single-window render timings. Swap rates require a post-warmup window.
+    steady = swaps[1:]
+    if steady:
+        result["sphere_5m_orbit_fps"] = round(
+            1000 * sum(s["frames"] for s in steady) / sum(s["elapsed_ms"] for s in steady), 1)
+    for kind, tail in (("frame", samples[1:] or samples), ("swap", steady)):
+        if not tail:
+            continue
+        for key in ("p50_ms", "p95_ms"):
+            result[f"sphere_5m_{kind}_{key}"] = round(sum(s[key] for s in tail) / len(tail), 2)
+        maxima = [s["max_ms"] for s in tail if "max_ms" in s]
+        if maxima:
+            result[f"sphere_5m_{kind}_max_ms"] = round(max(maxima), 2)
     if rss_mib is not None:
         result["sphere_5m_rss_mib"] = rss_mib
     return result
@@ -806,7 +803,7 @@ def dashboard_metrics(report: dict, baseline: dict | None) -> list[dict]:
             "load_expand_bvh_5m_ms": sum(stages) if all(v is not None and v >= 0 for v in stages) else None,
             "slice_400k_ms": m4.get("slice_ms"),
             "startup_marker_ms": startup.get("startup_ms") if startup.get("status") == "ok" else None,
-            "orbit_5m_fps": render.get("sphere_5m_orbit_fps"),
+            "orbit_5m_fps": render.get("sphere_5m_orbit_fps") if len(render.get("swap_intervals", [])) >= 2 else None,
         }
 
     current = values(report)
@@ -818,7 +815,7 @@ def dashboard_metrics(report: dict, baseline: dict | None) -> list[dict]:
         ("preview_mem_delta_400k_mib", "400k Preview RSS Delta", "MiB"),
         ("slice_400k_ms", "400k Total Slice", "ms"),
         ("load_expand_bvh_5m_ms", "5M Load + Expand + BVH", "ms"),
-        ("orbit_5m_fps", "5M Orbit", "FPS"),
+        ("orbit_5m_fps", "5M Orbit swaps", "FPS"),
         ("startup_marker_ms", "Startup to Home Log", "ms"),
     ):
         value, base = current[key], previous[key]
@@ -953,14 +950,17 @@ def render_markdown(report: dict[str, Any], baseline: dict[str, Any] | None, out
         md.append(f"- Startup to home log marker — {startup.get('status', 'Not measured')} "
                   "(`--with-startup`).")
     render = report.get("render_probe") or {}
-    if render.get("sphere_5m_orbit_fps") is not None:
-        md.append(f"- 5M orbit averaged {render['sphere_5m_orbit_fps']:.1f} FPS. "
-                  f"Mean per-interval p50 and p95 were {fmt_ms(render.get('sphere_5m_frame_p50_ms'))} "
-                  f"and {fmt_ms(render.get('sphere_5m_frame_p95_ms'))}. "
-                  f"Sampled RSS was {fmt_mem(render.get('sphere_5m_rss_mib'))}.")
-    else:
-        status = "No samples" if "render_probe" in report else "Not measured"
-        md.append(f"- 5M orbit — {status} (`--with-render`).")
+    fps = render.get("sphere_5m_orbit_fps") if len(render.get("swap_intervals", [])) >= 2 else None
+    status = "Insufficient swap samples" if "render_probe" in report else "Not measured"
+    rate = f"{fps:.1f} FPS" if fps is not None else status
+    md.append(f"- 5M orbit frameSwapped — {rate} (`--with-render`). "
+              "Window swaps exclude the first interval and do not measure display refresh. "
+              "Render durations do not measure GPU execution time.")
+    if render:
+        for kind, label in (("frame", "Render duration"), ("swap", "Swap spacing")):
+            values = [fmt_ms(render.get(f"sphere_5m_{kind}_{key}_ms")) for key in ("p50", "p95", "max")]
+            md.append(f"- {label} (mean interval p50, mean interval p95, maximum) — {', '.join(values)}.")
+        md.append(f"- Sampled RSS — {fmt_mem(render.get('sphere_5m_rss_mib'))}.")
     md.append("")
 
     md.append("## 4. CLI Measurements")
@@ -1751,8 +1751,8 @@ def generate_html_dashboard(
         ["OrcaSlicer gitlink at HEAD", e.upstream_gitlink || "?"],
         ["Startup log", REPORT_DATA.startup?.status ||
           (Number.isFinite(REPORT_DATA.startup?.cold_first_frame_ms) ? "Historical" : "Not measured")],
-        ["Orbit", Number.isFinite(REPORT_DATA.render_probe?.sphere_5m_orbit_fps) ? "Measured" :
-          ("render_probe" in REPORT_DATA ? "No samples" : "Not measured")],
+        ["Window swaps (not display refresh or GPU time)", REPORT_DATA.render_probe?.swap_intervals?.length >= 2 && Number.isFinite(REPORT_DATA.render_probe?.sphere_5m_orbit_fps) ? "Measured" :
+          ("render_probe" in REPORT_DATA ? "Insufficient swap samples" : "Not measured")],
         ["UTC", e.timestamp_utc || "?"]
       ];
       const el = document.getElementById("env-bar");
@@ -2252,7 +2252,7 @@ def main() -> int:
     parser.add_argument("--cli-repeats", type=int, default=2, help="Alternating CLI repeats per model")
     parser.add_argument("--cli-tiers", nargs="+", choices=tuple(CLI_MODELS), default=DEFAULT_TIERS)
     parser.add_argument("--cli-timeout", type=float, default=240, help="Per CLI process timeout in seconds")
-    parser.add_argument("--with-render", action="store_true", help="Run live OWzxSlicer 5M orbit FPS probe")
+    parser.add_argument("--with-render", action="store_true", help="Run live OWzxSlicer 5M orbit window swap FPS probe")
     parser.add_argument("--with-startup", action="store_true", help="Run live OWzxSlicer home log marker probe")
     parser.add_argument("--render-only", default=None, help="Re-render SVGs + README from an existing JSON report")
     args = parser.parse_args()
@@ -2339,7 +2339,7 @@ def main() -> int:
     if args.with_render:
         report["render_probe"] = None
         if gui_bin is not None:
-            print(f"[bench] running 5M sphere orbit FPS probe ({gui_bin.name})...")
+            print(f"[bench] running 5M sphere orbit window swap FPS probe ({gui_bin.name})...")
             report["render_probe"] = run_render_probe(gui_bin, models_dir)
 
     latest_path = out_dir / "latest.json"
@@ -2351,7 +2351,7 @@ def main() -> int:
     failed = (cli.get("status") == "failed"
               or cli.get("import_probes", {}).get("status") == "failed"
               or (startup is not None and startup["status"] != "ok")
-              or (args.with_render and not report.get("render_probe")))
+              or (args.with_render and (report.get("render_probe") or {}).get("sphere_5m_orbit_fps") is None))
     if args.save_baseline and not failed:
         base_path = out_dir / "baseline_pre_opt.json"
         try:

@@ -1,5 +1,11 @@
 # OWzx 性能对标与公开结论
 
+## macOS 窗口交换与渲染耗时
+
+在可用的图形桌面上执行 `scripts/perf/run_benchmark_dashboard.py --with-render`，需要已构建的 GUI 与 `build/perf_models/bench_sphere_5m.stl`。探针使用独立配置，启动准备页并连续旋转约 10 秒。先等渲染器报告模型几何就绪，再丢弃第一个交换统计周期。每个根窗口用 `QQuickWindow::frameSwapped` 记录相邻交换间隔，以保留的间隔总数除以实际秒数。缺少就绪信号或交换周期不足时不给出 FPS。此前按定时器累计渲染次数得到的数值不可与此项比较。
+
+`[FRAME-STATS]` 由各视口在渲染线程分别记录 CPU 侧渲染耗时。`[SWAP-STATS]` 记录窗口交换间隔。报告展示各周期 p50、p95 的均值及最大单次耗时。窗口交换不代表屏幕实际刷新，CPU 计时也无法给出 GPU 执行时间。
+
 ## 当前测量
 
 2026-12-15 在 Apple M6、macOS 27.0、16 GiB 上使用 Release 构建复验耗材回抽。OWzx CLI 的 SHA-256 以 `232f06989114` 开头，基点为 `898cd125`，包含 PRESET-06 至 PRESET-09 和 CLI-03、CLI-04 的改动。对端为官方 OrcaSlicer 2.5.3。原始记录保存在 `build/perf_out/postpreset12-DG8Sa4/`。按下文两个入口各执行三轮，无人工预热，交替先后顺序，文件缓存自然保留。

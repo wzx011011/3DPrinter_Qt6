@@ -32,7 +32,6 @@ class QTimer;
 #include "core/theme/ThemeTokens.h"
 
 class RhiViewportRenderer;
-struct OwzxFrameStats;
 
 class RhiViewport : public QQuickRhiItem
 {
@@ -416,6 +415,7 @@ class RhiViewport : public QQuickRhiItem
   // pair "Use Perspective View" / "Use Orthogonal View"
   // (MainFrame.cpp:2604-2620, app_config use_perspective_camera). The setter
   // calls update() so the next render rebuilds the projection.
+  Q_PROPERTY(bool cameraInteracting READ cameraInteracting NOTIFY cameraInteractingChanged)
   Q_PROPERTY(bool orthographicCamera READ orthographicCamera WRITE setOrthographicCamera NOTIFY cameraProjectionChanged)
   Q_PROPERTY(QRectF previewCameraFrame READ previewCameraFrame WRITE setPreviewCameraFrame NOTIFY previewCameraFrameChanged)
   // View-menu selection outline gate. The renderer owns the actual outline
@@ -987,10 +987,6 @@ public:
   }
   QVariantList navigatorLabels() const;
   int navigatorLabelCount() const { return int(navigatorLabels().size()); }
-  // OWZX-BENCH (2026-11-09): OWZX_FRAME_STATS=1 per-frame render timing.
-  // OwzxFrameStats is a global-scope struct from RhiViewportRenderer.h; the
-  // definition lives in RhiViewport.cpp.
-  const struct OwzxFrameStats &frameStats() const;
   // ── PLATEICONS-GL (see the plateIconStates Q_PROPERTY above) ─────────────
   QVariantList plateIconStates() const { return m_plateIconStates; }
   void setPlateIconStates(const QVariantList &states);
@@ -1022,6 +1018,7 @@ public:
   void fitCameraToPlateGrid();
   // Phase 237 (VIEW-01): orthographic projection toggle (see the
   // orthographicCamera Q_PROPERTY above).
+  bool cameraInteracting() const { return m_cameraInteracting; }
   bool orthographicCamera() const { return m_camera.useOrtho(); }
   void setOrthographicCamera(bool ortho);
   bool showSelectedOutline() const { return m_showSelectedOutline; }
@@ -1083,6 +1080,7 @@ signals:
   void canvasTypeChanged();
   void explosionRatioChanged();
   // Phase 237 (VIEW-01): projection toggle notify (orthographicCamera).
+  void cameraInteractingChanged();
   void cameraProjectionChanged();
   void previewCameraFrameChanged();
   void showSelectedOutlineChanged();

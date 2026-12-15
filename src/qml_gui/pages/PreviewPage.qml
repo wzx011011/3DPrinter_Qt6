@@ -248,6 +248,7 @@ Item {
                         anchors.fill: parent
                         editorVm: root.editorVm
                         configVm: root.configVm
+                        viewportRef: root.previewViewport
                         processCategory: root.processCategory
                     }
                 }

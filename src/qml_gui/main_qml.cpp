@@ -30,6 +30,7 @@
 #include <memory>
 #include "qml_gui/Renderer/RhiBackendSelector.h"
 #include "qml_gui/Renderer/RhiViewport.h"
+#include "qml_gui/Renderer/FrameTiming.h"
 #include "core/model/ConfigOptionFilterProxy.h"
 #include "core/debug/CrashHandlerWin.h"
 #include "core/debug/CrashHandlerMac.h"
@@ -873,6 +874,12 @@ int main(int argc, char *argv[])
   if (auto *rootWindow = qobject_cast<QQuickWindow *>(engine->rootObjects().value(0)))
   {
     g_rootWindow = rootWindow;
+    if (qEnvironmentVariableIsSet("OWZX_FRAME_STATS")) {
+      // Sample at emission, before any GUI-thread event queue delay.
+      QObject::connect(rootWindow, &QQuickWindow::frameSwapped, rootWindow,
+                       [timing = OWzx::FrameTiming{}]() mutable { timing.swapped(); },
+                       Qt::DirectConnection);
+    }
     QObject::connect(rootWindow, &QQuickWindow::frameSwapped, rootWindow, [] {
       appendStartupLog(QStringLiteral("Main window presented first frame"));
     }, Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));

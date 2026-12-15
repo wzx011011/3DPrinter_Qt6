@@ -823,7 +823,10 @@ void RhiViewport::mouseMoveEvent(QMouseEvent *event)
 
 void RhiViewport::markCameraInteracting()
 {
-  m_cameraInteracting = true;
+  if (!m_cameraInteracting) {
+    m_cameraInteracting = true;
+    emit cameraInteractingChanged();
+  }
   if (m_cameraSettleTimer != nullptr)
     m_cameraSettleTimer->start(120);
 }

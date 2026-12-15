@@ -1,3 +1,4 @@
+#include "FrameTiming.h"
 #include "RhiViewportRenderer.h"
 #include "RhiViewport.h"
 #include "passes/RenderPasses.h"
@@ -146,6 +147,8 @@ static_assert(offsetof(CameraBlockPacked, overhangParams) == 208,
 
 RhiViewportRenderer::RhiViewportRenderer()
 {
+  if (qEnvironmentVariableIsSet("OWZX_FRAME_STATS"))
+    m_frameTiming = std::make_unique<OWzx::FrameTiming>();
   m_passes.reserve(5);
   m_passes.push_back(OWzx::createBedGridPass(*this));
   m_passes.push_back(OWzx::createModelMeshPass(*this));
@@ -311,7 +314,8 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
   if (visibleGate.isNull() || !visibleGate->isVisible()) {
     return;
   }
-  m_renderStatsTimer.start();
+  if (m_frameTiming)
+    m_frameTiming->beginRender();
   rhiTrace("render-enter");
   if (qEnvironmentVariableIsSet("OWZX_UPLOAD_TRACE")) {
     const QPointer<RhiViewport> vp = m_viewportItem;
@@ -534,10 +538,14 @@ void RhiViewportRenderer::render(QRhiCommandBuffer *cb)
     }
   }
   rhiTrace("render-exit");
-  // OWZX-BENCH: record the whole-render wall time (OWZX_FRAME_STATS=1 read
-  // this via RhiViewport::frameStats()).
-  owzxFrameStats().add(m_renderStatsTimer.nsecsElapsed() / 1.0e6);
-  m_renderStatsTimer.restart();
+  if (m_frameTiming) {
+    if (!m_frameTiming->modelSeen && m_canvasType == RhiViewport::CanvasView3D
+        && !m_pipelineFailed && hasShadowModelData) {
+      m_frameTiming->modelSeen = true;
+      qInfo() << "[FRAME-MODEL-READY]";
+    }
+    m_frameTiming->endRender();
+  }
 }
 
 void RhiViewportRenderer::releaseRenderPassDependentResources()
