@@ -35,6 +35,9 @@ class PartPlateList;
 
 namespace OWzx::ProjectInternal {
 
+std::vector<std::shared_ptr<const OWzx::MeshChunk>> prepareImportedChunks(
+    const Slic3r::Model &model, const std::atomic_bool &cancelled);
+
 bool volumeInsideExtruderExact(const Slic3r::BuildVolume &buildVolume, const Slic3r::ModelVolume *vol, const Slic3r::Transform3d &trafo, int extruder0Based);
 struct OwzxPlateFilamentState
 {

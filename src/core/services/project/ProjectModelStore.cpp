@@ -1542,6 +1542,115 @@ QByteArray ProjectService::meshData() const
   }
 }
 
+// Model volumes are immutable for the duration of either call. The import
+// worker uses its own pool, never the live document or its render store.
+static std::shared_ptr<const OWzx::MeshChunk> sceneChunkForVolume(
+    OWzx::MeshBufferPool &pool, const Slic3r::ModelVolume *vol)
+{
+  const auto &its = vol->mesh().its;
+  if (its.vertices.empty() || its.indices.empty())
+    return {};
+  const quint64 volId = quint64(vol->id().id);
+  const Slic3r::Transform3d &volMat = vol->get_transformation().get_matrix();
+  std::array<double, 16> volMatArr{};
+  const double *matData = volMat.matrix().data();
+  for (size_t k = 0; k < 16; ++k)
+    volMatArr[k] = matData[k];
+
+  auto chunk = pool.findReusable(volId, &its, volMatArr);
+  if (!chunk)
+  {
+    const int vcount = int(its.vertices.size());
+    const bool localLeftHanded =
+        volMat.matrix().block<3, 3>(0, 0).determinant() < 0.0;
+
+    std::vector<quint32> indices;
+    indices.reserve(its.indices.size() * 3);
+    for (const auto &face : its.indices)
+    {
+      const int idx0 = face(0);
+      const int idx1 = face(1);
+      const int idx2 = face(2);
+      if (idx0 < 0 || idx0 >= vcount || idx1 < 0 || idx1 >= vcount || idx2 < 0 || idx2 >= vcount)
+        continue;
+      if (localLeftHanded)
+      {
+        indices.push_back(quint32(idx0));
+        indices.push_back(quint32(idx2));
+        indices.push_back(quint32(idx1));
+      }
+      else
+      {
+        indices.push_back(quint32(idx0));
+        indices.push_back(quint32(idx1));
+        indices.push_back(quint32(idx2));
+      }
+    }
+
+    if (!indices.empty())
+    {
+      std::vector<float> positions(size_t(vcount) * 3);
+      PrepareSceneData::ModelBounds localBounds{};
+      bool localBoundsInit = false;
+      for (int vi = 0; vi < vcount; ++vi)
+      {
+        const Slic3r::Vec3f &lv = its.vertices[size_t(vi)];
+        const Slic3r::Vec3d local = volMat * Slic3r::Vec3d(
+            double(lv.x()), double(lv.y()), double(lv.z()));
+        const float gx = float(local.x());
+        const float gy = float(local.z());
+        const float gz = -float(local.y());
+        positions[size_t(vi) * 3 + 0] = gx;
+        positions[size_t(vi) * 3 + 1] = gy;
+        positions[size_t(vi) * 3 + 2] = gz;
+        if (!localBoundsInit)
+        {
+          localBounds = PrepareSceneData::ModelBounds{gx, gy, gz, gx, gy, gz};
+          localBoundsInit = true;
+        }
+        else
+        {
+          localBounds.minX = std::min(localBounds.minX, gx);
+          localBounds.minY = std::min(localBounds.minY, gy);
+          localBounds.minZ = std::min(localBounds.minZ, gz);
+          localBounds.maxX = std::max(localBounds.maxX, gx);
+          localBounds.maxY = std::max(localBounds.maxY, gy);
+          localBounds.maxZ = std::max(localBounds.maxZ, gz);
+        }
+      }
+      const bool watertight =
+          (vol->mesh().stats().open_edges == 0
+           && vol->mesh().stats().volume > 0.0f);
+      chunk = OWzx::MeshChunk::create(
+          volId, std::shared_ptr<const indexed_triangle_set>(vol->mesh_ptr(), &its), volMatArr, localLeftHanded,
+          std::move(positions), std::move(indices), localBounds,
+          watertight);
+      pool.store(chunk);
+    }
+  }
+  return chunk;
+}
+
+std::vector<std::shared_ptr<const OWzx::MeshChunk>> OWzx::ProjectInternal::prepareImportedChunks(
+    const Slic3r::Model &model, const std::atomic_bool &cancelled)
+{
+  OWzx::MeshBufferPool pool;
+  std::vector<std::shared_ptr<const OWzx::MeshChunk>> prepared;
+  for (const auto *object : model.objects) {
+    if (!object)
+      continue;
+    for (const auto *volume : object->volumes) {
+      if (cancelled.load())
+        return {};
+      if (volume) {
+        if (auto chunk = sceneChunkForVolume(pool, volume))
+          prepared.push_back(std::move(chunk));
+      }
+    }
+  }
+  return prepared;
+}
+
 std::shared_ptr<OWzx::SceneSnapshot> ProjectService::buildSceneSnapshot() const
 {
   auto snapshot = std::make_shared<OWzx::SceneSnapshot>();
@@ -1638,90 +1747,7 @@ std::shared_ptr<OWzx::SceneSnapshot> ProjectService::buildSceneSnapshot() const
           }
           else
           {
-            const auto &its = vol->mesh().its;
-            if (its.vertices.empty() || its.indices.empty())
-            {
-              volumeChunks.insert(vol, {});
-              continue;
-            }
-            const quint64 volId = quint64(vol->id().id);
-            const Slic3r::Transform3d &volMat = vol->get_transformation().get_matrix();
-            std::array<double, 16> volMatArr{};
-            const double *matData = volMat.matrix().data();
-            for (size_t k = 0; k < 16; ++k)
-              volMatArr[k] = matData[k];
-
-            chunk = m_meshBufferPool.findReusable(volId, &its, volMatArr);
-            if (!chunk)
-            {
-              const int vcount = int(its.vertices.size());
-              const bool localLeftHanded =
-                  volMat.matrix().block<3, 3>(0, 0).determinant() < 0.0;
-
-              std::vector<quint32> indices;
-              indices.reserve(its.indices.size() * 3);
-              for (const auto &face : its.indices)
-              {
-                const int idx0 = face(0);
-                const int idx1 = face(1);
-                const int idx2 = face(2);
-                if (idx0 < 0 || idx0 >= vcount || idx1 < 0 || idx1 >= vcount || idx2 < 0 || idx2 >= vcount)
-                  continue;
-                if (localLeftHanded)
-                {
-                  indices.push_back(quint32(idx0));
-                  indices.push_back(quint32(idx2));
-                  indices.push_back(quint32(idx1));
-                }
-                else
-                {
-                  indices.push_back(quint32(idx0));
-                  indices.push_back(quint32(idx1));
-                  indices.push_back(quint32(idx2));
-                }
-              }
-
-              if (!indices.empty())
-              {
-                std::vector<float> positions(size_t(vcount) * 3);
-                PrepareSceneData::ModelBounds localBounds{};
-                bool localBoundsInit = false;
-                for (int vi = 0; vi < vcount; ++vi)
-                {
-                  const Slic3r::Vec3f &lv = its.vertices[size_t(vi)];
-                  const Slic3r::Vec3d local = volMat * Slic3r::Vec3d(
-                      double(lv.x()), double(lv.y()), double(lv.z()));
-                  const float gx = float(local.x());
-                  const float gy = float(local.z());
-                  const float gz = -float(local.y());
-                  positions[size_t(vi) * 3 + 0] = gx;
-                  positions[size_t(vi) * 3 + 1] = gy;
-                  positions[size_t(vi) * 3 + 2] = gz;
-                  if (!localBoundsInit)
-                  {
-                    localBounds = PrepareSceneData::ModelBounds{gx, gy, gz, gx, gy, gz};
-                    localBoundsInit = true;
-                  }
-                  else
-                  {
-                    localBounds.minX = std::min(localBounds.minX, gx);
-                    localBounds.minY = std::min(localBounds.minY, gy);
-                    localBounds.minZ = std::min(localBounds.minZ, gz);
-                    localBounds.maxX = std::max(localBounds.maxX, gx);
-                    localBounds.maxY = std::max(localBounds.maxY, gy);
-                    localBounds.maxZ = std::max(localBounds.maxZ, gz);
-                  }
-                }
-                const bool watertight =
-                    (vol->mesh().stats().open_edges == 0
-                     && vol->mesh().stats().volume > 0.0f);
-                chunk = OWzx::MeshChunk::create(
-                    volId, std::shared_ptr<const indexed_triangle_set>(vol->mesh_ptr(), &its), volMatArr, localLeftHanded,
-                    std::move(positions), std::move(indices), localBounds,
-                    watertight);
-                m_meshBufferPool.store(chunk);
-              }
-            }
+            chunk = sceneChunkForVolume(m_meshBufferPool, vol);
             if (chunk && chunk->volumeId != 0)
               liveVolumeIds.insert(chunk->volumeId);
             volumeChunks.insert(vol, chunk);

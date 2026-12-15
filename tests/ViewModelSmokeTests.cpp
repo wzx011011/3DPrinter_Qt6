@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <share.h>
 #endif
+#include <QThreadPool>
 #include <QRegularExpression>
 #include <QSignalSpy>
 #include <QXmlStreamReader>  // Batch 4A: slice_info.config well-formedness
@@ -383,6 +384,8 @@ private slots:
   // Phase B: fine-grained signal isolation for PreviewViewModel and EditorViewModel.
   void previewFineGrainedSignalIsolation();
   void editorFineGrainedSignalIsolation();
+  void editorImportReusesPreparedChunksAndMatchesCli();
+  void cancelledEditorImportPreservesSceneAndPool();
   void meshBufferPoolSharesChunksAndRebuildsIncrementally();
   void configViewModelScopeSwitchesInCppOnSelectionAndTreeActivation();
   void editor_import_model_updates_state();
@@ -23651,6 +23654,140 @@ void ViewModelSmokeTests::editorFineGrainedSignalIsolation()
   QCOMPARE(arrangeSpy.count(), 1);
   QCOMPARE(stateSpy.count(), 0);
   QCOMPARE(transformSpy.count(), 0);
+}
+
+void ViewModelSmokeTests::editorImportReusesPreparedChunksAndMatchesCli()
+{
+  const QString path = QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR))
+      .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
+  QVERIFY(QFileInfo::exists(path));
+  ProjectService project;
+  SliceService slice(&project);
+  OWzx::SceneRenderStore store;
+  EditorViewModel editor(&project, &slice);
+  editor.setSceneRenderStore(&store);
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  // Only the live GUI pool counts here. Worker-local construction is expected.
+  const auto &pool = project.meshBufferPool();
+  QCOMPARE(project.modelCount(), 0);
+  QVERIFY(editor.loadFile(path));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY2(loaded.takeFirst().first().toBool(), qPrintable(project.lastError()));
+  QVERIFY(!project.lastImportMergedIntoScene());
+  QCOMPARE(project.modelCount(), 1);
+  QCOMPARE(pool.cacheMisses(), quint64(0));
+  QCOMPARE(pool.cachedChunkCount(), 1);
+  const auto initial = store.sceneSnapshot();
+  QVERIFY(initial && initial->batches.size() == 1);
+  const auto original = initial->batches.at(0).chunk;
+  QVERIFY(original && !original->isEmpty());
+  QCOMPARE(original->normals.size(), original->positions.size());
+  const auto again = project.buildSceneSnapshot();
+  QVERIFY(again && again->batches.size() == 1);
+  QCOMPARE(again->batches.at(0).chunk.get(), original.get());
+  QCOMPARE(pool.cacheMisses(), quint64(0));
+
+  // Service-only consumers pay for rendering data only on explicit demand.
+  ProjectService cli;
+  QSignalSpy cliLoaded(&cli, &ProjectService::loadFinished);
+  QVERIFY(cli.loadFile(path));
+  QTRY_COMPARE_WITH_TIMEOUT(cliLoaded.count(), 1, 30000);
+  QVERIFY2(cliLoaded.first().first().toBool(), qPrintable(cli.lastError()));
+  QCOMPARE(cli.meshBufferPool().cachedChunkCount(), 0);
+  QCOMPARE(cli.meshBufferPool().cacheMisses(), quint64(0));
+  const auto reference = cli.buildSceneSnapshot();
+  QVERIFY(reference && reference->batches.size() == 1);
+  QCOMPARE(cli.meshBufferPool().cachedChunkCount(), 1);
+  QCOMPARE(cli.meshBufferPool().cacheMisses(), quint64(1));
+  const auto expected = reference->batches.at(0).chunk;
+  QVERIFY(expected && !expected->isEmpty());
+  QVERIFY(original->positions == expected->positions);
+  QVERIFY(original->indices == expected->indices);
+  QVERIFY(original->normals == expected->normals);
+
+  QVERIFY(editor.loadFile(path));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY2(loaded.takeFirst().first().toBool(), qPrintable(project.lastError()));
+  QVERIFY(project.lastImportMergedIntoScene());
+  QCOMPARE(project.modelCount(), 2);
+  QCOMPARE(pool.cachedChunkCount(), 2);
+  QCOMPARE(pool.cacheMisses(), quint64(0));
+  const auto appended = store.sceneSnapshot();
+  const auto rebuilt = project.buildSceneSnapshot();
+  QVERIFY(appended && appended->batches.size() == 2);
+  QVERIFY(rebuilt && rebuilt->batches.size() == 2);
+  QCOMPARE(appended->batches.at(0).chunk.get(), original.get());
+  for (int i = 0; i < 2; ++i) {
+    const auto chunk = appended->batches.at(i).chunk;
+    QVERIFY(chunk && !chunk->isEmpty());
+    QCOMPARE(rebuilt->batches.at(i).chunk.get(), chunk.get());
+    QCOMPARE(chunk->normals.size(), chunk->positions.size());
+    QVERIFY(chunk->positions == expected->positions);
+    QVERIFY(chunk->indices == expected->indices);
+    QVERIFY(chunk->normals == expected->normals);
+  }
+  QVERIFY(appended->batches.at(1).chunk->volumeId != original->volumeId);
+  QCOMPARE(pool.cacheMisses(), quint64(0));
+}
+
+void ViewModelSmokeTests::cancelledEditorImportPreservesSceneAndPool()
+{
+  const QString path = QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR))
+      .filePath(QStringLiteral("tests/test_models/Block20XY.stl"));
+  ProjectService project;
+  SliceService slice(&project);
+  OWzx::SceneRenderStore store;
+  EditorViewModel editor(&project, &slice);
+  editor.setSceneRenderStore(&store);
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QVERIFY(editor.loadFile(path));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY2(loaded.takeFirst().first().toBool(), qPrintable(project.lastError()));
+  const auto before = store.sceneSnapshot();
+  QVERIFY(before && before->batches.size() == 1);
+  const auto original = before->batches.at(0).chunk;
+  QVERIFY(original && !original->isEmpty());
+  const auto &pool = project.meshBufferPool();
+  QCOMPARE(pool.cachedChunkCount(), 1);
+  const auto misses = pool.cacheMisses();
+
+  editor.selectObject(0);
+  QCOMPARE(editor.selectedSourceObjectIndex(), 0);
+
+  // Cancel at dispatch, before even a small fixture can complete.
+  connect(&project, &ProjectService::loadingChanged, &project, &ProjectService::cancelLoad,
+          Qt::SingleShotConnection);
+  QVERIFY(editor.loadFile(path));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY(!loaded.takeFirst().first().toBool());
+  // Hold GUI event delivery until this single-part import has queued its
+  // result. Cancellation must still win after the worker has finished.
+  QVERIFY(editor.loadFile(path));
+  QVERIFY(QThreadPool::globalInstance()->waitForDone(30000));
+  QVERIFY(loaded.isEmpty());
+  project.cancelLoad();
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY(!loaded.takeFirst().first().toBool());
+  QCOMPARE(editor.selectedSourceObjectIndex(), 0);
+  QTemporaryDir invalid;
+  QVERIFY(invalid.isValid());
+  QFile bad(invalid.filePath(QStringLiteral("bad.stl")));
+  QVERIFY(bad.open(QIODevice::WriteOnly));
+  bad.write("invalid mesh");
+  bad.close();
+  QVERIFY(editor.loadFile(bad.fileName()));
+  QTRY_COMPARE_WITH_TIMEOUT(loaded.count(), 1, 30000);
+  QVERIFY(!loaded.takeFirst().first().toBool());
+  QCOMPARE(editor.selectedSourceObjectIndex(), 0);
+  QCOMPARE(project.modelCount(), 1);
+  QCOMPARE(pool.cachedChunkCount(), 1);
+  const auto published = store.sceneSnapshot();
+  QVERIFY(published && published->batches.size() == 1);
+  QCOMPARE(published->batches.at(0).chunk.get(), original.get());
+  const auto current = project.buildSceneSnapshot();
+  QVERIFY(current && current->batches.size() == 1);
+  QCOMPARE(current->batches.at(0).chunk.get(), original.get());
+  QCOMPARE(pool.cacheMisses(), misses);
 }
 
 void ViewModelSmokeTests::meshBufferPoolSharesChunksAndRebuildsIncrementally()

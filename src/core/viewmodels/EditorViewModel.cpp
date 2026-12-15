@@ -1514,10 +1514,17 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
       emit stateChanged(); });
   connect(projectService_, &ProjectService::loadFinished, this, [this](bool success, const QString &message)
           {
-            if (success)
+    if (!success)
     {
-    m_collapsedGroupKeys.clear();
-    m_collapsedObjectSourceIndices.clear();
+      m_pendingLoadIsModelImport = false;
+      m_pendingObjCheckPath.clear();
+      statusText_ = message;
+      emit stateChanged();
+      return;
+    }
+    {
+      m_collapsedGroupKeys.clear();
+      m_collapsedObjectSourceIndices.clear();
       // Phase 237 (VIEW-04): upstream post-load cleanup for model imports —
       // zero-volume objects are removed first (Model::
       // removed_objects_with_zero_volume, Plater.cpp:4231-4233), then the
@@ -1528,6 +1535,15 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
       m_pendingLoadIsModelImport = false;
       if (wasModelImport && projectService_)
       {
+        if (sliceService_)
+          sliceService_->clearResults();
+        m_stalePlateIndices.clear();
+        m_failedPlateIndices.clear();
+        m_pendingPreviewAfterSlice = false;
+        m_previewReusedPreviousGcode = false;
+        m_selectedVolumeObjectSourceIndex = -1;
+        m_selectedVolumeIndices.clear();
+        m_selectedVolumeIndex = -1;
         const int removedZeroVolume = projectService_->removeObjectsWithZeroVolume();
         if (removedZeroVolume > 0)
           emit zeroVolumeObjectsRemoved(removedZeroVolume);
@@ -1590,19 +1606,6 @@ EditorViewModel::EditorViewModel(ProjectService *projectService, SliceService *s
           }
         }
       }
-    }
-    else
-    {
-      statusText_ = message;
-      m_selectedSourceIndices.clear();
-      m_primarySelectedSourceIndex = -1;
-      m_selectedVolumeObjectSourceIndex = -1;
-      m_selectedVolumeIndices.clear();
-      m_selectedVolumeIndex = -1;
-      m_fitHint = QVector4D();
-      if (m_sceneRenderStore)
-        m_sceneRenderStore->clearSceneSnapshot();
-      m_cachedMeshBatchSourceObjectIndices.clear();
     }
     // S1: a load replaces the whole scene (mesh blob, batch tables,
     // selection, plate views) -- cluster fanout, not the bare umbrella. A

@@ -379,6 +379,16 @@ QStringList ProjectService::objMtlColors(const QString &objPath) const
 
 bool ProjectService::loadFile(const QString &filePath)
 {
+  return loadFileImpl(filePath, false);
+}
+
+bool ProjectService::loadFileForEditor(const QString &filePath)
+{
+  return loadFileImpl(filePath, true);
+}
+
+bool ProjectService::loadFileImpl(const QString &filePath, bool prepareScene)
+{
   if (loading_)
   {
     lastError_ = tr("已有任务正在加载");
@@ -427,9 +437,10 @@ bool ProjectService::loadFile(const QString &filePath)
   // coverage is partial by design (failures are delivered via signals below).
   const std::shared_ptr<StepMeshPrompt> stepPrompt = stepMeshPrompt_;
   const std::shared_ptr<MultipartPrompt> multipartPrompt = multipartPrompt_;
-  (void)QtConcurrent::run([receiver, localPath, cancelFlag, stepPrompt, multipartPrompt]()
+  (void)QtConcurrent::run([receiver, localPath, cancelFlag, stepPrompt, multipartPrompt, prepareScene]()
                     {
-    auto *loadedModel = new Slic3r::Model();
+    auto loadedModel = std::make_unique<Slic3r::Model>();
+    std::vector<std::shared_ptr<const OWzx::MeshChunk>> prepared;
     std::string err;
     int loadedPlateCount = 0;
     Slic3r::PlateDataPtrs plateDataList;
@@ -876,6 +887,10 @@ bool ProjectService::loadFile(const QString &filePath)
       {
         err = "no model objects parsed";
       }
+      if (ok && prepareScene && !cancelFlag->load()) {
+        prepared = prepareImportedChunks(*loadedModel, *cancelFlag);
+        prof_mark("scene geometry ready");
+      }
     }
     catch (const std::exception &ex)
     {
@@ -909,17 +924,16 @@ bool ProjectService::loadFile(const QString &filePath)
     }
 
     if (!receiver)
-    {
-      delete loadedModel;
       return;
-    }
 
-    QMetaObject::invokeMethod(receiver, [receiver, loadedModel, ok, canceled, errorText, loadedProjectName, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedPlateInstancePairs, loadedRealPlateData, loadedBedWidthMm, loadedBedDepthMm, embeddedPayload, selectionPayload, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps]() {
-      if (!receiver)
-      {
-        delete loadedModel;
+    QMetaObject::invokeMethod(receiver, [receiver, loadedModel = std::move(loadedModel),
+        prepared = std::move(prepared), ok, cancelFlag, errorText,
+        loadedProjectName, loadedPlateCount, localPath, loadedPlateNames, loadedPlateObjectIndices, loadedPlateInstancePairs, loadedRealPlateData, loadedBedWidthMm, loadedBedDepthMm, embeddedPayload, selectionPayload, pendingLocked, pendingBedType, pendingPrintSeq, pendingSpiral, pendingFirstLayerSeq, pendingOtherLayersSeq, pendingOtherLayersSeqNums, pendingThumbnails, pendingFilamentMaps, pendingFilamentMapMode, pendingFilamentNozzleMaps, pendingFilamentVolumeMaps, pendingImexModes, pendingImexHeadMaps]() mutable {
+      if (!receiver || receiver->activeCancelFlag_ != cancelFlag)
         return;
-      }
+      const bool canceled = cancelFlag->load();
+      if (canceled)
+        errorText = QObject::tr("已取消加载");
       receiver->loading_ = false;
       receiver->lastLoadCanceled_ = canceled;
       receiver->activeCancelFlag_.reset();
@@ -934,6 +948,11 @@ bool ProjectService::loadFile(const QString &filePath)
 
       if (ok && !canceled)
       {
+        // findReusable validates the mesh address and exact volume transform
+        // again on the first snapshot, including after a merge assigns new IDs.
+        for (const auto &chunk : prepared)
+          receiver->m_meshBufferPool.store(chunk);
+
         // G-11: publish the worker-collected per-plate state to the receiver
         // HERE, on the GUI thread -- the worker no longer writes these
         // non-atomic members directly (data-race fix).
@@ -966,11 +985,11 @@ bool ProjectService::loadFile(const QString &filePath)
             !loadedRealPlateData
             && receiver->model_ && !receiver->model_->objects.empty()
             && receiver->m_plateList && receiver->m_plateList->plateCount() > 0
-            && receiver->mergeImportedModelIntoCurrentPlate(loadedModel);
+            && receiver->mergeImportedModelIntoCurrentPlate(loadedModel.get());
         if (mergeIntoProject)
         {
           receiver->rebuildMockLayerRangesFromModel();
-          delete loadedModel;  // objects were deep-copied into receiver->model_
+          loadedModel.reset();
           receiver->lastError_.clear();
           receiver->m_lastImportMergedIntoScene = true;
           // projectName_ / sourceFilePath_ stay on the open project: a model
@@ -985,7 +1004,7 @@ bool ProjectService::loadFile(const QString &filePath)
           receiver->m_lastImportMergedIntoScene = false;
         if (receiver->model_)
           delete receiver->model_;
-        receiver->model_ = loadedModel;
+        receiver->model_ = loadedModel.release();
         receiver->projectName_ = loadedProjectName;
         receiver->sourceFilePath_ = localPath;
         receiver->currentProjectPath_.clear();
@@ -1164,7 +1183,6 @@ bool ProjectService::loadFile(const QString &filePath)
       }
       else
       {
-        delete loadedModel;
         // Only the candidate was discarded. Keep the live model, plates,
         // source and metadata together, including when the user cancelled.
         receiver->m_lastImportMergedIntoScene = false;

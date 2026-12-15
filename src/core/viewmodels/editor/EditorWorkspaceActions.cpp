@@ -9,39 +9,16 @@ bool EditorViewModel::loadFile(const QString &filePath)
 {
   // Accepts a local path or the file:// URL string a QML dialog hands over.
   const QString localPath = OWzx::urlToLocalPath(filePath);
-  // Phase 236 (DLG-03): remember the .obj import for the mtl-color prompt.
-  // Cleared in the loadFinished handler (both outcomes).
-  m_pendingObjCheckPath = QFileInfo(localPath).suffix().compare(
-                              QStringLiteral("obj"), Qt::CaseInsensitive) == 0
-                              ? localPath
-                              : QString();
-  // Phase 237 (VIEW-04): mark this as a model import so the loadFinished
-  // handler runs the upstream post-load checks (zero-volume removal +
-  // saved-unit inference, Plater.cpp:4229-4253 — gated on !is_project_file
-  // upstream; project opens arrive through loadProject instead).
-  m_pendingLoadIsModelImport = true;
-  m_preLoadModelCount = projectService_ ? projectService_->modelCount() : 0;
-  const bool started = projectService_->loadFile(localPath);
+  const bool started = projectService_->loadFileForEditor(localPath);
   if (started)
   {
-    if (sliceService_)
-      sliceService_->clearResults();
-    m_stalePlateIndices.clear();
-    m_failedPlateIndices.clear();
-    // Phase 239 (ENGN-01/02): new input invalidates the pending preview
-    // switch and any previous-G-code reuse.
-    m_pendingPreviewAfterSlice = false;
-    m_previewReusedPreviousGcode = false;
+    // Import is transactional. Keep the live selection, geometry and slice
+    // available until the service actually adopts the candidate.
+    m_pendingObjCheckPath = QFileInfo(localPath).suffix().compare(
+        QStringLiteral("obj"), Qt::CaseInsensitive) == 0 ? localPath : QString();
+    m_pendingLoadIsModelImport = true;
+    m_preLoadModelCount = projectService_->modelCount();
     statusText_ = QStringLiteral("正在加载...");
-    m_collapsedGroupKeys.clear();
-    m_collapsedObjectSourceIndices.clear();
-    m_selectedVolumeObjectSourceIndex = -1;
-    m_selectedVolumeIndices.clear();
-    m_selectedVolumeIndex = -1;
-    m_fitHint = QVector4D();
-    if (m_sceneRenderStore)
-      m_sceneRenderStore->clearSceneSnapshot();
-    m_cachedMeshBatchSourceObjectIndices.clear();
   }
   else
   {
