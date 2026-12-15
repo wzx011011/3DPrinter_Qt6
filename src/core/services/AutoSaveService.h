@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QJsonObject>
 #include <QString>
 #include <QVariant>
 #include <QVariantMap>
@@ -61,8 +62,8 @@ public:
   bool hasPendingRecovery() const;
   QVariant recoveryProjectSummary() const;
   /// Restore the pending recovery .3mf (project stays untitled/dirty;
-  /// the user chooses where to save). Only clears the session marker when
-  /// the load actually succeeded.
+  /// the user chooses where to save). Transfer the marker to this process on success
+  /// so another crash before the next timer still offers the snapshot.
   void restorePendingRecovery();
   /// Discard the pending recovery and clean the recovery files.
   void discardPendingRecovery();
@@ -78,7 +79,7 @@ signals:
   void crashRecoveryAvailable();
 
 private:
-  void writeSessionMarker();
+  void writeSessionMarker(QJsonObject marker);
   QString m_recoveryDir;
   int m_intervalSec = 120;
   ProjectActiveFn m_projectActive;
@@ -88,7 +89,7 @@ private:
   bool m_hasPendingRecovery = false;
   bool m_restoreInFlight = false;
   quint64 m_restoreGeneration = 0;
-  QVariantMap m_recoverySummary;
+  QJsonObject m_pendingMarker;
   bool m_captureInFlight = false;
   QString m_pendingCapturePath;
   QTimer *m_timer = nullptr;

@@ -14,6 +14,12 @@ EXPECTED_CONFIG = {
     "filament_settings_id": '"Generic PLA @K1C-all"',
     "filament_type": "PLA",
     "filament_colour": "#F2754E",
+    "gcode_flavor": "klipper",
+    "wall_generator": "classic",
+    "sparse_infill_pattern": "grid",
+    "gap_fill_target": "everywhere",
+    "seam_gap": "10%",
+    "wipe_speed": "80%",
     "nozzle_diameter": "0.4",
     "initial_layer_print_height": "0.2",
     "layer_height": "0.2",
@@ -95,6 +101,16 @@ def verify_installed_gcode_file(gcode_path: Path) -> None:
         lines, "; EXECUTABLE_BLOCK_START", "; EXECUTABLE_BLOCK_END", "executable", errors
     )
     if exec_lines is not None:
+        # A K1C preset name alone cannot rule out a Marlin fallback on reload.
+        commands = [parts[0] for line in exec_lines
+                    if (parts := line.partition(";")[0].split())]
+        for command, expected in (("EXCLUDE_OBJECT_DEFINE", 1),
+                                  ("EXCLUDE_OBJECT_START", EXPECTED_LAYERS),
+                                  ("EXCLUDE_OBJECT_END", EXPECTED_LAYERS),
+                                  ("M486", 0)):
+            count = commands.count(command)
+            if count != expected:
+                errors.append(f"Expected {expected} {command} commands, found {count}")
         if not _has_positive_extrusion_move(exec_lines):
             errors.append("No positive G1 X... Y... E>0 extrusion moves found")
 

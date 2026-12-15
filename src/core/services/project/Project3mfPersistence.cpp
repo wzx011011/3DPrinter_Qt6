@@ -1185,10 +1185,13 @@ bool ProjectService::loadProject(const QString &filePath)
               values.append(QString::fromStdString(value));
             loadedConfigMap[key] = values;
           }
-          else if (dynamic_cast<const Slic3r::ConfigOptionFloat*>(opt))
-            loadedConfigMap[key] = dynamic_cast<const Slic3r::ConfigOptionFloat*>(opt)->value;
-          else if (dynamic_cast<const Slic3r::ConfigOptionInt*>(opt))
-            loadedConfigMap[key] = dynamic_cast<const Slic3r::ConfigOptionInt*>(opt)->value;
+          // Dispatch by option type, not storage inheritance. Generic enums
+          // derive from Int and FloatOrPercent derives from Float. Both need
+          // the serializer below to retain their symbolic name or unit.
+          else if (opt->type() == Slic3r::coFloat || opt->type() == Slic3r::coPercent)
+            loadedConfigMap[key] = opt->getFloat();
+          else if (opt->type() == Slic3r::coInt)
+            loadedConfigMap[key] = opt->getInt();
           else if (dynamic_cast<const Slic3r::ConfigOptionBool*>(opt))
             loadedConfigMap[key] = dynamic_cast<const Slic3r::ConfigOptionBool*>(opt)->value != 0;
           else

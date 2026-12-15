@@ -245,6 +245,7 @@ private slots:
     void pendingRecoveryOnlyAfterUncleanExitWithSnapshot();
     void pendingRecoveryRestoreAndDiscardLifecycle();
     void recoveryWaitsForTheMatchingLoadResult();
+    void recoveredDraftSurvivesAnotherExitBeforeFirstTimer();
 
 #if defined(HAS_LIBSLIC3R)
     // ── PRESET-09：耗材回抽覆盖（nullable 动态类型 / nil / 0 / 错误输入 / 多槽位顺序） ──
@@ -746,6 +747,37 @@ void ServiceSeamTests::pendingRecoveryOnlyAfterUncleanExitWithSnapshot()
              QStringLiteral("2026-12-14T09:00:00"));
 }
 
+void ServiceSeamTests::recoveredDraftSurvivesAnotherExitBeforeFirstTimer()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto dead = deadPidFixture();
+    QVERIFY(dead > 0);
+    QVERIFY(writeUncleanSession(dir.path(), dead, QStringLiteral("/projects/demo.3mf")));
+    AutoSaveService next(dir.path());
+    const auto original = readRawFile(next.recoveryFilePath());
+    QProcess child;
+    child.start(QCoreApplication::applicationFilePath(),
+                {QStringLiteral("--restore-once"), dir.path()});
+    QVERIFY(child.waitForStarted());
+    const auto pid = child.processId();
+    QVERIFY(child.waitForFinished(10000));
+    QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(child.exitCode(), 0);
+
+    // No intervening capture, marker rewrite by the test, or orderly cleanup.
+    next.checkPendingRecovery();
+    QVERIFY(next.hasPendingRecovery());
+    const auto marker = QJsonDocument::fromJson(readRawFile(next.sessionFilePath())).object();
+    QCOMPARE(marker.value(QStringLiteral("pid")).toInteger(), pid);
+    QCOMPARE(marker.value(QStringLiteral("timestamp")).toString(), QStringLiteral("2026-12-14T09:00:00"));
+    QCOMPARE(marker.value(QStringLiteral("originalProjectPath")).toString(), QStringLiteral("/projects/demo.3mf"));
+    QCOMPARE(readRawFile(next.recoveryFilePath()), original);
+    next.discardPendingRecovery();
+    QVERIFY(!QFile::exists(next.sessionFilePath()));
+    QVERIFY(!QFile::exists(next.recoveryFilePath()));
+}
+
 void ServiceSeamTests::recoveryWaitsForTheMatchingLoadResult()
 {
     QTemporaryDir dir;
@@ -782,6 +814,11 @@ void ServiceSeamTests::recoveryWaitsForTheMatchingLoadResult()
     QVERIFY(QFile::exists(svc.sessionFilePath()));
     attempts.at(1)(true);
     QVERIFY(!svc.hasPendingRecovery());
+    QVERIFY(QFile::exists(svc.sessionFilePath()));
+    svc.checkPendingRecovery();
+    QVERIFY(!svc.hasPendingRecovery());
+    svc.removeSession();
+    QVERIFY(!QFile::exists(svc.recoveryFilePath()));
     QVERIFY(!QFile::exists(svc.sessionFilePath()));
 }
 
@@ -816,13 +853,12 @@ void ServiceSeamTests::pendingRecoveryRestoreAndDiscardLifecycle()
     QVERIFY(QFile::exists(svc.sessionFilePath()));
     QVERIFY(QFile::exists(svc.recoveryFilePath()));
 
-    // A successful restore clears the pending state and drops the marker (the
-    // project stays untitled/dirty: the user chooses where to save).
+    // A successful restore consumes the prompt but keeps the dirty draft protected.
     restoreSucceeds = true;
     svc.restorePendingRecovery();
     QCOMPARE(restoreCalls, 2);
     QVERIFY(!svc.hasPendingRecovery());
-    QVERIFY(!QFile::exists(svc.sessionFilePath()));
+    QVERIFY(QFile::exists(svc.sessionFilePath()));
     QVERIFY(svc.recoveryProjectSummary().toMap().isEmpty());
 
     // Discard path: a fresh pending state is dropped together with every
@@ -1277,6 +1313,21 @@ void ServiceSeamTests::multiSlotFilamentRetractOverridesPreserveNilSlotsAndOrder
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && QByteArray(argv[1]) == "--restore-once")
+    {
+        QCoreApplication app(argc, argv);
+        bool loaded = false;
+        AutoSaveService recovery(app.arguments().at(2), 120, nullptr, nullptr,
+            [&](const QString &path, AutoSaveService::RestoreDone done) {
+                loaded = !readRawFile(path).isEmpty();
+                done(loaded);
+            });
+        recovery.checkPendingRecovery();
+        recovery.restorePendingRecovery();
+        recovery.checkPendingRecovery();
+        // Exit without the GUI's aboutToQuit cleanup, as on an unexpected exit.
+        return loaded && !recovery.hasPendingRecovery() ? 0 : 1;
+    }
     if (argc >= 3 && QByteArray(argv[1]) == "--forward-paths")
     {
         QCoreApplication app(argc, argv);

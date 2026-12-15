@@ -367,3 +367,13 @@ env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile
 | 新 `68542c5a` | 0.584 / 0.586 / 0.587 | 30 / 25 / 18 | 35.55 / 35.77 / 35.56 | 1607.8 / 1559.9 / 1604.4 |
 
 本机同模型导入中位数下降 77.5%，GUI 最长间隔中位数从 133 降至 25 ms。就绪 3 秒后两版均为 54.6–55.7 帧/秒，低于此前实验的 62–64；本轮未测出稳定旋转提速。结果仅覆盖该机该球体。
+
+### 连续恢复与切片一致性
+
+MAC-06 对照 OrcaSlicer 40c05129 的 Plater.cpp 恢复后立即请求备份的路径。原先恢复成功会删除 session.json，下一次 120 秒捕获前再次异常退出无法发现快照。`ServiceSeamTests::recoveredDraftSurvivesAnotherExitBeforeFirstTimer` 用独立进程验证此场景，修复前 next.hasPendingRecovery() 为假。现在用 QSaveFile 原子交接所有者，保留原快照、时间和工程名。同进程不重复提示，失败可重试，正常退出或放弃时清理。
+
+MAC-07 在临时签名镜像 `82cf0247` 的隔离 GUI 首次实测发现。用随包 CLI 将测试方块存为 sample.3mf，复制到独立 HOME 的恢复目录并放入已退出进程标记。GUI 恢复重切后仍有 100 层，但输出 Marlin、203 条 M486、10,352 条可执行指令，用料 1,151.95 mm。项目配置本身是 Klipper。上游 Config.hpp 中通用枚举继承整数，FloatOrPercent 间接继承浮点数。Project3mfPersistence 现按选项类型区分，保留符号名与百分号。`ViewModelSmokeTests::loadProjectAppliesEmbeddedProjectConfig` 检查从工程读取到切片引擎的实际选项，修复前 klipper 变为 marlin。加强后的 verify_installed_gcode.py 会拒绝旧输出。
+
+复验镜像 SHA-256 为 `1e6cae569fb69a2bad2f30d44717e82a254ada5f7165886d309d9ca360653bfd`。macOS 27.0 隔离安装通过，283 个 arm64 文件通过检查。按上述方式准备快照，点击恢复，核实未保存状态和 20 mm 方块。在首次定时捕获前向该测试进程发送 SIGTERM，再用原隔离目录启动。再次出现恢复弹窗，点击恢复，快照与原件逐字节相同，两次标记仅 PID 变化。GUI 切片预览 100 层、5,412 次移动、20 分 09 秒，Klipper、经典墙、接缝间隙 10%，用料 1,214.13 mm。去掉注释和空行后 6,683 条指令与同一工程随包 CLI 重切完全相同。正常关闭并放弃隔离工程后恢复目录为空。本次核验 GUI 切片原始输出，未重复系统保存框操作。
+
+Release 离屏 CTest 29/29，1,329 项零失败零跳过，295.50 秒，含跨卷检查，排除 Windows 视觉基线。三轮 PerfBench 的 400k 切片 500 / 486 / 494 ms，预览解析 34 / 35 / 35 ms。2M 加载 115 / 49 / 51 ms，场景展开均 10 ms，拾取一致。

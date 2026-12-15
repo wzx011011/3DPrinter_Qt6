@@ -7689,7 +7689,13 @@ void ViewModelSmokeTests::projectOnlyPresetsFollowProjectLifetime()
   QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
   QVERIFY2(loaded.takeFirst().first().toBool(), qPrintable(project->lastError()));
   QVERIFY(!ctx.hasPendingRecovery());
-  QVERIFY(!QFile::exists(marker.fileName()));
+  QVERIFY(marker.open(QIODevice::ReadOnly));
+  const auto owner = QJsonDocument::fromJson(marker.readAll()).object();
+  marker.close();
+  QCOMPARE(owner.value(QStringLiteral("pid")).toInteger(), QCoreApplication::applicationPid());
+  QVERIFY(QFile::exists(recovery->recoveryFilePath()));
+  recovery->checkPendingRecovery();
+  QVERIFY(!ctx.hasPendingRecovery());
   QVERIFY(project->currentProjectPath().isEmpty());
   QVERIFY(document->currentProjectPath().isEmpty());
   QVERIFY(document->isDirty());
@@ -17211,13 +17217,15 @@ void ViewModelSmokeTests::loadProjectAppliesEmbeddedProjectConfig()
     QSKIP("store_bbs_3mf did not succeed on the fixture (env/writer limitation)");
   }
 
-  // Inject the project config entry (upstream writer path:
-  // _add_project_config_file_to_archive, bbs_3mf.cpp:7274-7280 -- skipped in
-  // OWzx saves because params.config stays null, so the test writes the
-  // entry directly with the same JSON shape save_to_json produces: scalar
-  // options are serialized to STRINGS, Config.cpp:1405-1409).
-  const QByteArray configJson =
-      QByteArrayLiteral("{\n    \"from\": \"project\",\n    \"layer_height\": \"0.42\",\n    \"name\": \"project_settings\",\n    \"version\": \"OWzx-test\"\n}\n");
+  // Project JSON carries symbolic enums and both relative and absolute
+  // values. They must survive the same GUI load path used by crash recovery.
+  const QByteArray configJson = QByteArrayLiteral(R"({
+    "from": "project", "name": "project_settings", "version": "OWzx-test",
+    "layer_height": "0.42", "gcode_flavor": "klipper",
+    "wall_generator": "classic", "sparse_infill_pattern": "grid",
+    "gap_fill_target": "everywhere", "seam_gap": "10%", "wipe_speed": "80%",
+    "bridge_line_width": "0.45"
+  })");
   const QString injectedPath = QDir::temp().filePath(QStringLiteral("owzx_view05_injected.3mf"));
   QFile::remove(injectedPath);
   {
@@ -17275,6 +17283,19 @@ void ViewModelSmokeTests::loadProjectAppliesEmbeddedProjectConfig()
   config.applyProjectConfig(loadedConfig);
   QVERIFY2(qAbs(config.layerHeight() - 0.42) < 1e-6,
            qPrintable(QStringLiteral("applyProjectConfig must land layer_height, got %1").arg(config.layerHeight())));
+  OWzx::SliceConfigInputs input;
+  input.mergedPresetConfig = config.mergedConfigValues();
+  const auto engine = OWzx::SliceConfigBuilder::buildSlicePrintConfig(input);
+  const auto expected = QJsonDocument::fromJson(configJson).object();
+  for (const auto *key : {"gcode_flavor", "wall_generator", "sparse_infill_pattern",
+                          "gap_fill_target", "seam_gap", "wipe_speed", "bridge_line_width"}) {
+    const auto *option = engine.option(key);
+    QVERIFY2(option, key);
+    const auto actual = QString::fromStdString(option->serialize());
+    const auto wanted = expected.value(QString::fromLatin1(key)).toString();
+    QVERIFY2(actual == wanted, qPrintable(QStringLiteral("%1 expected %2, got %3")
+                                            .arg(QString::fromLatin1(key), wanted, actual)));
+  }
 #endif
 }
 

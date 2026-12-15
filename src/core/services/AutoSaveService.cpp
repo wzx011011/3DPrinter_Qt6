@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QPointer>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QTimer>
 
@@ -150,7 +151,10 @@ void AutoSaveService::onCaptureFinished(bool success, const QString &filePath)
     QFile::remove(filePath);
     return;
   }
-  writeSessionMarker();
+  QJsonObject marker;
+  marker.insert(QStringLiteral("timestamp"), QDateTime::currentDateTime().toString(Qt::ISODate));
+  marker.insert(QStringLiteral("originalProjectPath"), m_originalProject ? m_originalProject() : QString());
+  writeSessionMarker(marker);
 }
 
 void AutoSaveService::checkPendingRecovery()
@@ -175,13 +179,7 @@ void AutoSaveService::checkPendingRecovery()
   const QFileInfo recoveryInfo(recoveryPath);
   if (!recoveryInfo.exists() || recoveryInfo.size() <= 0)
     return; // marker without a snapshot: nothing to restore
-  const QString original = obj.value(QStringLiteral("originalProjectPath")).toString();
-  QVariantMap summary;
-  summary.insert(QStringLiteral("timestamp"),
-                 obj.value(QStringLiteral("timestamp")).toString());
-  summary.insert(QStringLiteral("originalName"), QFileInfo(original).fileName());
-  summary.insert(QStringLiteral("recoveryPath"), recoveryPath);
-  m_recoverySummary = summary;
+  m_pendingMarker = obj;
   m_hasPendingRecovery = true;
   emit crashRecoveryAvailable();
 }
@@ -193,7 +191,13 @@ bool AutoSaveService::hasPendingRecovery() const
 
 QVariant AutoSaveService::recoveryProjectSummary() const
 {
-  return m_recoverySummary;
+  if (!m_hasPendingRecovery)
+    return QVariantMap();
+  const QString original = m_pendingMarker.value(QStringLiteral("originalProjectPath")).toString();
+  return QVariantMap{
+      {QStringLiteral("timestamp"), m_pendingMarker.value(QStringLiteral("timestamp")).toString()},
+      {QStringLiteral("originalName"), QFileInfo(original).fileName()},
+      {QStringLiteral("recoveryPath"), recoveryFilePath()}};
 }
 
 void AutoSaveService::restorePendingRecovery()
@@ -214,9 +218,11 @@ void AutoSaveService::restorePendingRecovery()
       });
       return;
     }
-    QFile::remove(self->sessionFilePath());
+    // The restored document is still dirty. Transfer ownership without
+    // changing the capture time, original path or the snapshot itself.
+    self->writeSessionMarker(self->m_pendingMarker);
     self->m_hasPendingRecovery = false;
-    self->m_recoverySummary.clear();
+    self->m_pendingMarker = {};
   });
 }
 
@@ -226,7 +232,7 @@ void AutoSaveService::discardPendingRecovery()
     return;
   m_hasPendingRecovery = false;
   removeSession();
-  m_recoverySummary = QVariantMap();
+  m_pendingMarker = {};
 }
 
 void AutoSaveService::removeSession()
@@ -239,22 +245,15 @@ void AutoSaveService::removeSession()
   QFile::remove(recoveryFilePath() + QStringLiteral(".tmp"));
 }
 
-void AutoSaveService::writeSessionMarker()
+void AutoSaveService::writeSessionMarker(QJsonObject marker)
 {
-  QDir().mkpath(m_recoveryDir);
-  const QString original = m_originalProject ? m_originalProject() : QString();
-  QJsonObject obj;
-  obj.insert(QStringLiteral("pid"),
-             QJsonValue(static_cast<double>(QCoreApplication::applicationPid())));
-  obj.insert(QStringLiteral("timestamp"),
-             QJsonValue(QDateTime::currentDateTime().toString(Qt::ISODate)));
-  obj.insert(QStringLiteral("originalProjectPath"), QJsonValue(original));
-  obj.insert(QStringLiteral("recoveryPath"), QJsonValue(recoveryFilePath()));
-  QFile file(sessionFilePath());
-  if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
-    return;
-  file.write(QJsonDocument(obj).toJson());
-  file.close();
+  marker.insert(QStringLiteral("pid"), QCoreApplication::applicationPid());
+  marker.insert(QStringLiteral("recoveryPath"), recoveryFilePath());
+  const QByteArray data = QJsonDocument(marker).toJson();
+  // Never truncate the last usable marker if updating ownership fails.
+  QSaveFile file(sessionFilePath());
+  if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+    qWarning("Cannot commit auto-save session marker: %s", qPrintable(file.errorString()));
 }
 
 QString AutoSaveService::sessionFilePath() const
