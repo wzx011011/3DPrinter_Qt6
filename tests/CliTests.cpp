@@ -622,6 +622,28 @@ private slots:
         QVERIFY(r.stderr_.contains(QLatin1String("invalid value")));
     }
 
+    void configOverridesConsumeAliasAndRejectNumericSuffix()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto model = testModelPath("Block20XY.stl");
+        const auto project = dir.filePath("bad.3mf");
+        const auto bad = runCli({"--load", model, "--layer_height", "0.28oops",
+                                 "--slice", "--export-3mf", project, "--output-dir", dir.path()}, 30000);
+        QVERIFY(bad.finished && bad.exitStatus == QProcess::NormalExit && bad.exitCode != 0);
+        QVERIFY(bad.stderr_.contains("--layer_height"));
+        QVERIFY(!QFileInfo::exists(project) && findGcodeInDir(dir.path()).isEmpty());
+
+        QList<QByteArray> lines;
+        sliceToGcodeLines({"--load", model, "--perimeter_feed_rate", "60",
+                           "--bridge_line_width", "100%", "--layer_height", "2e-1"}, dir.path(), &lines);
+        if (QTest::currentTestFailed())
+            return;
+        verifyConfigValue(lines, "inner_wall_speed", "60");
+        verifyConfigValue(lines, "layer_height", "0.2");
+        verifyConfigValue(lines, "bridge_line_width", "100%");
+    }
+
     void settingsFileRejectsInvalidOverrides_data()
     {
         QTest::addColumn<QByteArray>("json");
@@ -629,6 +651,12 @@ private slots:
         QTest::newRow("unknown") << QByteArray(R"({"layer_heigth":"0.1"})") << QStringLiteral("layer_heigth");
         QTest::newRow("numeric") << QByteArray(R"({"layer_height":"abc"})") << QStringLiteral("layer_height");
         QTest::newRow("negative") << QByteArray(R"({"layer_height":-0.1})") << QStringLiteral("layer_height");
+        QTest::newRow("machine retraction") << QByteArray(R"({"retraction_length":["abc"],"filament_retraction_length":["nil"]})")
+                                             << QStringLiteral("retraction_length");
+        QTest::newRow("nonfinite vector") << QByteArray(R"({"retraction_length":[1,"nan"]})")
+                                          << QStringLiteral("retraction_length");
+        QTest::newRow("scalar suffix") << QByteArray(R"({"layer_height":"0.28oops"})") << QStringLiteral("layer_height");
+        QTest::newRow("scalar list") << QByteArray(R"({"layer_height":"0.2,0.3"})") << QStringLiteral("layer_height");
         QTest::newRow("invalid retract element") << QByteArray(R"({"filament_retraction_length":[1.3,"nil","abc"]})")
                                                   << QStringLiteral("filament_retraction_length");
         QTest::newRow("invalid wipe percent") << QByteArray(R"({"filament_retract_before_wipe":["12oops%"]})")

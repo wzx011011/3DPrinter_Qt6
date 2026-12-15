@@ -49,7 +49,7 @@ private:
     /// DynamicPrintConfig schema. Returns false + prints an error on an
     /// unknown key / invalid value.
     bool extractConfigOverrides(const QStringList &rawArgs,
-                                 const QStringList &knownOptions);
+                                 const QStringList &knownOptions, QStringList &filteredArgs);
 
     ProjectService *projectService_ = nullptr;
     SliceService *sliceService_ = nullptr;

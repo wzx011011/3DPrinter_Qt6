@@ -64,7 +64,7 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 
 - `scripts/auto_verify_with_vcvars.ps1` 一次构建全部测试目标，依次运行 18 套 Qt 测试，含 E2E。每套核对进程退出、实际通过数、跳过数与结束标识。开发版启动与退出独立检查，任一失败均阻止通过，成功后执行适用的切片门禁。手动工作流在测试失败时仍收集可独立运行的切片、打包和隔离安装证据，作业保持失败，只有通过发布门禁的标签构建才能上传发行包。
 - `IsolatedTestProfile.h` 同时隔离 QSettings 和 AppDataLocation 中的 JSON 预设。对照截图前核对未继承其他进程生成的预设名。`singleInstanceGuardForwardsPathsToPrimary` 启动独立子进程，验证启动排队、实时接收、断开和无效帧。
-- `editorSinksAcceptDialogUrls` 验证 Unicode 路径、同步与后台导出字节、拒绝写入目录，以及选中对象后导入 SVG 和源文件移除后的撤销重做。`CliTests::testSliceBlock20XY` 对生成的 M486 标签逐条检查，防止输出本地目录。
+- `editorSinksAcceptDialogUrls` 验证 Unicode 路径、同步与后台导出字节、拒绝写入目录，以及选中对象后导入 SVG 和源文件移除后的撤销重做。`CliTests::testSliceBlock20XY` 分别检查 Klipper 的 `EXCLUDE_OBJECT_*` 与 Marlin 的 `M486` 标签，防止输出本地目录。
 - `shellShortcutContextRouting` 从真实相机读取 Ctrl+7 目标、朝向和距离，Ctrl+0 恢复适配。`measureViewportSignalChainRealWindow` 检查宽屏与最小窗口的工具条边界，在窄窗口实际点击末端测量工具并验证读数。
 - `presetDefaultsFollowSelectedPrinter` 从空设置启动，再以已保存机型和失效工艺重启，核对默认工艺、耗材与机型的兼容性。K1C 0.4 的厂商配置指定的 Generic PLA 仅列出 0.6、0.8 两款喷嘴，回退应匹配同别名的兼容 PLA。`presetServiceSelectionPersistsAcrossInstances` 另验显式选择。
 - `QmlSmokeTests::mainQmlLoads` 排除磁盘上的 OWzx 模块目录后，使用与主程序相同的 `qrc:/qml` 搜索路径加载内嵌 Main。安装检查清除开发环境插件路径，核对系统窗口句柄、首帧、持续显示和正常退出。首帧等待上限 60 秒，随后观察 5 秒。
@@ -165,6 +165,8 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 
 用 `--load-settings settings.json --slice --export-3mf saved.3mf` 加载方块。修复前 `layer_heigth`、`layer_height="abc"`、`dont_filter_internal_bridges="enabled"` 和嵌套温度数组都会以成功状态导出默认值。空对象反而触发读取失败。`CliTests::settingsFileRejectsInvalidOverrides` 检查错误参数名、正常非零退出、无 G-code 和 3MF 文件，另检查退化床面和非对象文档。`emptySettingsObjectPreservesDefaults` 用空对象检查 K1C 与 0.2 mm 层高。
 
+在 `898cd125` 上新增五个失败用例。旧解析器会接受 `0.28oops`、标量层高 `0.2,0.3`、回抽数组中的 `abc` 和 `nan`。上游部分数值读取器只解析前缀或静默写入零。现在先按定义检查完整数值、有限性和数组元素，再交给上游解析。命令行旧键 `--perimeter_feed_rate 60` 在映射为 `inner_wall_speed` 后还会被 Qt 当作未知选项，改为一次扫描消耗原始键和值。用 `configOverridesConsumeAliasAndRejectNumericSuffix` 验证无效层高不输出文件，并从有效 G-code 读取内墙速度 60、桥接线宽 100% 与科学记数法输入的层高 0.2。
+
 共用切片服务还需在 `Print::apply` 前执行上游 `DynamicPrintConfig::validate`。设置负层高时旧版在应用参数阶段超过 8 秒仍未退出。`E2EWorkflowTests::invalidHeightsFailBeforePrintApply` 用真实模型检查负层高和首层零高度均只报告一次错误，包含参数名且不产出 G-code。双喷头测试明确指定桥接宽度 0.4 mm，满足 `PrintConfig.cpp` 对 0.4 和 0.6 mm 混合喷嘴的检查。按 100% 计算时取最大直径，允许上限取最小直径。
 
 ### PRESET-09 耗材回抽
@@ -254,5 +256,15 @@ env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile
 | DMG | `55a974458f8f654b595e876ae06d3421a0c2861260a6d583d02845685e3af164` |
 | 安装后 GUI | `99b7d3c6fa91d2cb28e81acce1060146f621253630fb984b3d086b2cb3d6a0b1` |
 | 安装后 CLI | `84eff9978b6bbeff130bb1280fbfaf82c2ac9d7307dbb70f05fc442a29d9033c` |
+
+在 `898cd125` 上补齐 CLI 数值及别名校验后，执行 `cmake --build build --parallel 4` 和 `QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure -E '^VisualRegressionTests$'`。29 套用时 259.70 秒，1,320 项通过、零失败、零跳过，包括 55 项 CLI、ViewModelSmokeTests 和挂载 HFS+ 卷的 E2E。CLI 哈希前缀为 `232f06989114`。两种 0.15 mm 输入各切两次，归一化哈希均与上版相同。同机三轮 PerfBench 的 40 万面切片为 555、558、549 ms，预览解析为 36、36、39 ms，均为 250 层。200 万面加载为 117、54、62 ms，场景展开均为 9 ms，拾取一致。切片中位数高于上一组 516 ms，两组使用同一个未重编的 PerfBench，无法从这两组测量归因于 CLI 改动。另见[双端对照](../docs/performance-comparison.md)。
+
+重新打包检查 283 个 arm64 Mach-O 文件、临时签名和两次隔离安装。随包 CLI 实测旧键和规范键均输出内墙速度 60，非法数值非零退出且无 G-code，CR-10 覆盖另存后重开保留三个预设名。默认方块 100 层共 6,683 条可执行指令与上文系统保存框导出结果逐条相同。安装版 GUI 的 Mach-O UUID 未变，本次未重跑实机窗口。
+
+| 数值校验版产物 | SHA-256 |
+|---|---|
+| DMG | `2ff88cb6eda0a30d069e11bb42a67ac8631d26e10331817d61e062028ca8b819` |
+| 安装后 GUI | `82f833f444c4ac21bfe73be0e000d909e203ae11feef56d0f1528e275f42fb25` |
+| 安装后 CLI | `8fb0a03f317c903144a2e08b2cc6d2a34fbebb031748958769b0535aa5b24656` |
 
 当前 OpenCV 动态库的最低版本标记为 macOS 27.2，链接目标为 27.0。本机 27.0 已完成上述流程，仍需在正式分发前核实最低系统兼容性。正式签名和公证待办。

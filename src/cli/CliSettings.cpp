@@ -11,6 +11,7 @@
 #include <QTextStream>
 #include <libslic3r/PrintConfig.hpp>
 #include <algorithm>
+#include <cmath>
 
 namespace {
 // ConfigBase::set_deserialize_nothrow silently ignores obsolete and unknown
@@ -46,15 +47,30 @@ bool acceptsValue(const Slic3r::ConfigOptionDef &def, const QVariant &value)
 
     if (def.type == Slic3r::coBool || def.type == Slic3r::coBools)
         text = owzx::projectBoolValues(text);
-    // The upstream integer reader accepts a valid prefix of a decimal.
-    // Reject fractional counts instead of truncating user input.
-    if (def.type == Slic3r::coInt || def.type == Slic3r::coInts) {
-        for (const auto &token : text.split(QLatin1Char(','))) {
+    // Some upstream numeric readers accept a prefix or silently append
+    // zero on failure. Validate complete tokens before handing them over.
+    const int kind = def.type & ~Slic3r::coVectorType;
+    if (kind == Slic3r::coInt || kind == Slic3r::coFloat ||
+        kind == Slic3r::coPercent || kind == Slic3r::coFloatOrPercent) {
+        const auto tokens = text.split(QLatin1Char(','));
+        if (def.is_scalar() && tokens.size() != 1)
+            return false;
+        for (auto token : tokens) {
+            token = token.trimmed();
             if (def.nullable && token == QLatin1String("nil"))
                 continue;
+            const bool percent = token.endsWith(QLatin1Char('%'));
+            if (percent) {
+                if (kind != Slic3r::coPercent && kind != Slic3r::coFloatOrPercent)
+                    return false;
+                token.chop(1);
+            }
             bool ok = false;
-            const int n = token.toInt(&ok);
-            if (!ok || !def.is_value_valid(n))
+            const double n = kind == Slic3r::coInt ? token.toInt(&ok) : token.toDouble(&ok);
+            if (!ok || !std::isfinite(n))
+                return false;
+            // A percentage of another option is not in absolute units.
+            if (!(percent && kind == Slic3r::coFloatOrPercent) && !def.is_value_valid(n))
                 return false;
         }
     }
@@ -71,15 +87,23 @@ bool acceptsValue(const Slic3r::ConfigOptionDef &def, const QVariant &value)
 } // namespace
 
 bool CliRunner::extractConfigOverrides(const QStringList &rawArgs,
-                                       const QStringList &knownOptions)
+                                       const QStringList &knownOptions, QStringList &filteredArgs)
 {
-    for (int i = 1; i < rawArgs.size(); ++i) {
+    // Keep the original argv spelling for Qt. Consume a validated override
+    // here, before replacing its alias with the canonical PrintConfig key.
+    filteredArgs.clear();
+    filteredArgs.reserve(rawArgs.size());
+    for (int i = 0; i < rawArgs.size(); ++i) {
         const QString &arg = rawArgs.at(i);
-        if (!arg.startsWith(QStringLiteral("--")))
+        if (i == 0 || !arg.startsWith(QStringLiteral("--")) || knownOptions.contains(arg.mid(2).section('=', 0, 0))) {
+            filteredArgs.append(arg);
             continue;
+        }
+        if (arg == QStringLiteral("--")) {
+            filteredArgs.append(rawArgs.mid(i));
+            break;
+        }
         const QString name = arg.mid(2);
-        if (name.isEmpty() || knownOptions.contains(name))
-            continue;
         if (i + 1 >= rawArgs.size()
             || (rawArgs.at(i + 1).startsWith(QLatin1Char('-'))
                 && rawArgs.at(i + 1).length() > 1

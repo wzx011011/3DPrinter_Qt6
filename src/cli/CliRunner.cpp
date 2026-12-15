@@ -213,27 +213,9 @@ int CliRunner::run()
         QStringLiteral("help"), QStringLiteral("version"),
         QStringLiteral("h"), QStringLiteral("v"),
     };
-    if (!extractConfigOverrides(QCoreApplication::arguments(), knownOptions))
+    QStringList filteredArgs;
+    if (!extractConfigOverrides(QCoreApplication::arguments(), knownOptions, filteredArgs))
         return CLI_INVALID_PARAMS;
-
-    QStringList filteredArgs = QCoreApplication::arguments();
-    // Strip the extracted override tokens so the parser only sees known
-    // options (the value token after each override key was consumed too).
-    {
-        QStringList stripped;
-        for (int i = 0; i < filteredArgs.size(); ++i) {
-            const QString &arg = filteredArgs.at(i);
-            const QString name = arg.startsWith(QStringLiteral("--"))
-                                     ? arg.mid(2)
-                                     : arg;
-            if (configOverrides_.contains(name)) {
-                ++i; // skip the value token
-                continue;
-            }
-            stripped.append(arg);
-        }
-        filteredArgs = stripped;
-    }
 
     if (!parser.parse(filteredArgs)) {
         QTextStream err(stderr);
