@@ -90,6 +90,8 @@ else:
         assert b'key="locked" value="true"' in metadata
     assert settings["filament_flow_ratio"] == ["1"]
     assert settings["support_interface_top_layers"] == "2"
+    assert settings["change_filament_gcode"] == "; benchmark filament change"
+    assert settings["thumbnails"] == "96x96/PNG, 300x300/PNG"
     assert settings["enable_support"] == ("1" if "tower" in model.name else "0")
     assert not list(output.glob("*.gcode"))
     mode = os.environ.get("FAKE_MODE", "")
@@ -108,6 +110,8 @@ else:
         (output / "extra.gcode").touch()
     if cmd == "OrcaSlicer" and mode == "config_mismatch":
         settings["filament_flow_ratio"] = ["0.92"]
+    if cmd == "OrcaSlicer" and mode == "retraction_mismatch":
+        settings["filament_retraction_length"] = ["1"]
     path_x = 132 if cmd == "OrcaSlicer" and mode == "path_mismatch" else 130
     progress = "M73 P10 R3" if mode == "progress_value" and cmd == "OrcaSlicer" else "M73 P10 R2"
     move = f"G1 X{path_x} Y131 E0.2"
@@ -116,10 +120,9 @@ else:
              *extrusion, "; filament used [mm] = 0.20", "; CONFIG_BLOCK_START",
              "; wipe_tower_x = 15.000", "; wipe_tower_x = 15"]
     if cmd == "owzx-cli":
-        settings["thumbnails"] = "48x48/PNG"
         settings.pop("filament_retract_lift_above")
     else:
-        settings["thumbnails"] = "48x48/PNG"
+        settings["printer_agent"] = "crealityprint"
         settings["thumbnails_format"] = "PNG"
     for key, val in settings.items():
         if isinstance(val, list):
@@ -187,6 +190,9 @@ class CliBenchmarkTests(unittest.TestCase):
             self.assertEqual(samples["owzx"]["gcode"]["machine_commands_sha256"],
                              samples["orca"]["gcode"]["machine_commands_sha256"])
             self.assertFalse(trial["comparison"]["executable_sequence_equal"])
+            self.assertEqual(trial["comparison"]["metadata_differences"].get("printer_agent"),
+                             {"owzx": None, "orca": "crealityprint"})
+            self.assertNotIn("printer_agent", trial["comparison"]["effective_config_differences"])
             self.assertIn("thumbnails_format", trial["comparison"]["explained_readback_differences"])
             self.assertTrue(trial["comparison"]["eligible"])
             self.assertTrue(all(Path(sample["effective_config"]).exists()
@@ -216,6 +222,7 @@ class CliBenchmarkTests(unittest.TestCase):
 
     def test_output_settings_and_path_differences_gate_ratio(self):
         for mode, difference in (("config_mismatch", "effective_config_differences"),
+                                 ("retraction_mismatch", "effective_config_differences"),
                                  ("path_mismatch", "semantic_differences"),
                                  ("progress_value", "semantic_differences")):
             with self.subTest(mode=mode):
@@ -225,6 +232,11 @@ class CliBenchmarkTests(unittest.TestCase):
                 pair = model["rounds"][0]["comparison"]
                 self.assertTrue(pair[difference])
                 self.assertFalse(pair["eligible"])
+                if mode == "retraction_mismatch":
+                    self.assertEqual(pair["effective_config_differences"]["filament_retraction_length"],
+                                     {"owzx": None, "orca": "1"})
+                    self.assertNotIn("filament_retraction_length", pair["metadata_differences"])
+                    self.assertNotIn("filament_retraction_length", pair["explained_readback_differences"])
                 if mode == "path_mismatch":
                     self.assertIn("X130", pair["first_machine_difference"]["owzx"]["command"])
                 if mode == "progress_value":

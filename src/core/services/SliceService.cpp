@@ -297,6 +297,13 @@ OWzx::SlicePlateJobOutput executePlateSliceJob(
       cp.shaper_type = job.calibShaperType;
       OWzx::CalibrationSliceOverlay::apply(config, *modelForSlicePtr, cp);
     }
+    // Print::apply already builds layer ranges. A non-positive layer height
+    // can stall it before the subsequent geometry validation is reached.
+    const auto errors = config.validate();
+    if (!errors.empty()) {
+      const auto &[key, reason] = *errors.begin();
+      throw std::runtime_error(key + ": " + reason);
+    }
     print.apply(*modelForSlicePtr, config);
 
     if (job.calibMode != 0) {

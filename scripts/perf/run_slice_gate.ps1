@@ -55,13 +55,9 @@ $baselinePath = Join-Path $repoRoot 'tests\data\slice_gate_baseline.json'
 $reportPath   = Join-Path $buildDir 'perf_out\slice_gate_report.json'
 $comparePy    = Join-Path $repoRoot 'tools\gcode_compare.py'
 
-# Pin layer_height to a value compatible with the preset-merge defaults
-# (line_width 0.2 must stay STRICTLY greater than layer_height -- Print.cpp
-# validate_extrusion_width errors on width <= layer height; the preset default
-# is layer_height 0.08, so 0.15 pins the knob without tripping that check).
-# Line widths stay unpinned: raw --line_width 0 ("auto") overrides land after
-# normalize_fdm on the CLI path and fail validation; preset widths are already
-# deterministic.
+# Pin only layer height. The remaining values come from the CLI factory
+# selection, including the printer's compatible process and material.
+# Compare those defaults with the committed baseline even after a change.
 $script:pinArgs = @('--layer_height', '0.15')
 $script:pins = [ordered]@{ layer_height = 0.15 }
 

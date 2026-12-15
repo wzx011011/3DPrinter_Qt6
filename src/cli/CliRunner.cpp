@@ -4,14 +4,13 @@
 #include "core/services/SliceArtifactExtractor.h"  // Batch 4A slice_info hand-off
 #include "core/services/PresetService.h"
 #include "core/util/PrintableArea.h" // owzx::flatPointCoordsString (XxY preset points)
+#include "core/util/ProjectConfigOverlay.h"
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QTextStream>
 #include <QFileInfo>
 #include <QEventLoop>
 #include <QDir>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <cmath>
 
 #include <libslic3r/Model.hpp>
@@ -31,7 +30,8 @@ namespace {
 // Resolve a bed within each layer so a legacy bed_shape override can replace
 // a lower-priority printable_area without ever reaching the engine as a key.
 QHash<QString, QVariant> buildMergedPresetConfig(
-    PresetService *presets, const QVariantMap &project,
+    const PresetService &presets, const QVariantMap &project,
+    const QVariantMap &resolvedProjectIds,
     const QHash<QString, QVariant> &settings, const QHash<QString, QString> &overrides)
 {
     QHash<QString, QVariant> merged;
@@ -49,13 +49,20 @@ QHash<QString, QVariant> buildMergedPresetConfig(
             }
         }
     };
-    for (const auto category : {PresetService::PrinterCat, PresetService::FilamentCat,
-                                PresetService::PrintCat}) {
-        const auto name = presets->defaultPresetForCategory(static_cast<int>(category));
-        if (!name.isEmpty())
-            apply(presets->presetValues(name));
-    }
+    // Resolve the printer first and use its compatible process and filament.
+    // The three independent category lists have unrelated vendor ordering.
+    const QString printer = presets.selectedPresetForCategory(PresetService::PrinterCat);
+    const QString filament = presets.selectedPresetForCategory(PresetService::FilamentCat);
+    const QString process = presets.selectedPresetForCategory(PresetService::PrintCat);
+    apply(presets.presetValues(printer));
+    apply(presets.presetValues(filament));
+    apply(presets.presetValues(process));
+    merged.insert(QStringLiteral("printer_settings_id"), printer);
+    merged.insert(QStringLiteral("filament_settings_id"), QStringList{filament});
+    merged.insert(QStringLiteral("filament_colour"), QStringList{presets.filamentColourForPreset(filament)});
+    merged.insert(QStringLiteral("print_settings_id"), process);
     apply(project);
+    apply(resolvedProjectIds);
     apply(settings);
     apply(overrides);
     if (!merged.contains(area))
@@ -355,19 +362,18 @@ int CliRunner::run()
 
     // Instantiate services
     projectService_ = new ProjectService(this);
-    presetService_ = new PresetService(this);
     sliceService_ = new SliceService(projectService_, this);
     // Headless CLI does not render a GUI preview; skip off-thread preview
     // package construction to avoid extra CPU and memory overhead.
     sliceService_->setBuildPreviewPackageEnabled(false);
 
-    // Connect loadFinished to track async load results
-    connect(projectService_, &ProjectService::loadFinished,
-            this, [this](bool success, const QString &message) {
-        if (!success) {
-            QTextStream err(stderr);
-            err << "Error: " << message << "\n";
-        }
+    // Capture project preset selection and embedded presets synchronously when
+    // a project archive replaces the scene. Merging a subsequent STL/OBJ into
+    // that scene does not emit projectPresetsLoaded and preserves them.
+    connect(projectService_, &ProjectService::projectPresetsLoaded,
+            this, [this]() {
+        projectPresetSelection_ = projectService_->takeProjectPresetSelection();
+        projectEmbeddedPresets_ = projectService_->takeProjectEmbeddedPresets();
     });
 
     // Load models (async)
@@ -379,15 +385,13 @@ int CliRunner::run()
     // see the same bed even if the settings file changes during the run.
     if (doSlice_ || arrange_ || !export3mfPath_.isEmpty()) {
         QHash<QString, QVariant> settings;
-        if (!loadSettingsPath_.isEmpty()) {
-            settings = loadSettingsJson(loadSettingsPath_);
-            if (settings.isEmpty()) {
-                QTextStream(stderr) << "Error: failed to load settings: " << loadSettingsPath_ << "\n";
-                return CLI_CONFIG_FILE_ERROR;
-            }
-        }
-        mergedConfig_ = buildMergedPresetConfig(presetService_,
-            projectService_->takeProjectPresetSelection(), settings, configOverrides_);
+        if (!loadSettingsPath_.isEmpty() && !loadSettingsJson(loadSettingsPath_, settings))
+            return CLI_CONFIG_FILE_ERROR;
+        PresetService presets(nullptr, PresetService::Startup::FactoryOnly);
+        const QVariantMap resolvedProjectIds =
+            presets.applyProjectPresetSelection(projectPresetSelection_, projectEmbeddedPresets_);
+        mergedConfig_ = buildMergedPresetConfig(
+            presets, projectPresetSelection_, resolvedProjectIds, settings, configOverrides_);
     }
 
     // Phase 241 (CLI-01): pre-slice transforms run after loading, before
@@ -435,62 +439,6 @@ void CliRunner::printUsage()
         << "  --quiet                 Suppress progress\n"
         << "  --help                  Show this help\n"
         << "  --version               Show version\n";
-}
-
-bool CliRunner::extractConfigOverrides(const QStringList &rawArgs,
-                                       const QStringList &knownOptions)
-{
-    for (int i = 1; i < rawArgs.size(); ++i) {
-        const QString &arg = rawArgs.at(i);
-        if (!arg.startsWith(QStringLiteral("--")))
-            continue;
-        const QString name = arg.mid(2);
-        if (name.isEmpty() || knownOptions.contains(name))
-            continue;
-        if (i + 1 >= rawArgs.size()
-            || (rawArgs.at(i + 1).startsWith(QLatin1Char('-'))
-                && rawArgs.at(i + 1).length() > 1
-                && !rawArgs.at(i + 1).at(1).isDigit())) {
-            QTextStream err(stderr);
-            err << "Error: option --" << name << " requires a value\n";
-            return false;
-        }
-        const QString value = rawArgs.at(i + 1);
-        // Validate against the PrintConfig schema (upstream semantics:
-        // unknown option keys are a hard error). NOTE: set_deserialize_strict
-        // alone is NOT sufficient — handle_legacy() silently clears unknown
-        // keys and set_deserialize_nothrow then "ignores the option"
-        // (Config.cpp:538-553). Check the def (including aliases) first,
-        // then probe the value through set_deserialize_strict.
-        const std::string keyStd = name.toStdString();
-        const Slic3r::ConfigOptionDef *optdef = Slic3r::print_config_def.get(keyStd);
-        if (!optdef) {
-            // Alias resolution mirrors set_deserialize_raw (Config.cpp:585-596).
-            for (const auto &opt : Slic3r::print_config_def.options) {
-                bool found = false;
-                for (const std::string &alias : opt.second.aliases)
-                    if (alias == keyStd) { found = true; break; }
-                if (found) { optdef = &opt.second; break; }
-            }
-        }
-        if (!optdef) {
-            QTextStream err(stderr);
-            err << "Error: unknown option: --" << name << "\n";
-            return false;
-        }
-        try {
-            Slic3r::DynamicPrintConfig probe;
-            probe.set_deserialize_strict(keyStd, value.toStdString());
-        } catch (const std::exception &ex) {
-            QTextStream err(stderr);
-            err << "Error: invalid value for --" << name << ": "
-                << ex.what() << "\n";
-            return false;
-        }
-        configOverrides_.insert(name, value);
-        ++i; // consume the value token
-    }
-    return true;
 }
 
 int CliRunner::applyTransforms()
@@ -669,27 +617,12 @@ int CliRunner::runExports(const QHash<int, QString> &slicedGcodes)
     // --export-3mf: full project 3MF (upstream export_3mf, PrintConfig.cpp:
     // 7001-7005).
     if (!export3mfPath_.isEmpty()) {
-        // OWzx (2026-11-10, project round-trip): write the effective slice
-        // config into Metadata/project_settings.config — before this the
-        // exported 3mf carried only printable_area and a reload came back
-        // at preset defaults. Bools as "1"/"0" (ConfigOptionBool
-        // deserialize), lists as QStringList (ConfigOptionStrings), scalars
-        // as strings. Keep the exact bed polygon for the typed 3MF writer.
+        // Write the full effective slice config into Metadata/project_settings.config
+        // through the shared overlay serializer, and re-embed any project presets
+        // loaded from an input 3MF.
         QVariantMap overlay;
-        for (auto it = mergedConfig_.constBegin();
-             it != mergedConfig_.constEnd(); ++it)
-        {
-            const QVariant v = it.value();
-            if (it.key() == QLatin1String("printable_area"))
-                overlay.insert(it.key(), v);
-            else if (v.userType() == QMetaType::Bool)
-                overlay.insert(it.key(), v.toBool() ? QStringLiteral("1")
-                                                    : QStringLiteral("0"));
-            else if (v.userType() == QMetaType::QStringList)
-                overlay.insert(it.key(), v.toStringList());
-            else if (!v.toString().isEmpty())
-                overlay.insert(it.key(), v.toString());
-        }
+        owzx::appendProjectConfigOverlay(overlay, mergedConfig_);
+        projectService_->setProjectEmbeddedPresets(projectEmbeddedPresets_);
         projectService_->setProjectConfigOverlay(overlay);
         QString target = export3mfPath_;
         if (QFileInfo(target).isRelative())
@@ -759,21 +692,41 @@ int CliRunner::loadAndPrintInfo()
             out.flush();
         }
 
-        // loadFile() is async under HAS_LIBSLIC3R — wait for loadFinished
+        // loadFile() may reject synchronously (returning false) or emit
+        // loadFinished either synchronously or asynchronously.
+        bool loadDone = false;
         bool loadOk = false;
+        QString loadError;
         QEventLoop loop;
         connect(projectService_, &ProjectService::loadFinished,
-                &loop, [&](bool ok, const QString &) {
+                &loop, [&](bool ok, const QString &message) {
+            loadDone = true;
             loadOk = ok;
-            loop.quit();
+            loadError = message;
+            if (loop.isRunning())
+                loop.quit();
         });
 
-        projectService_->loadFile(fi.absoluteFilePath());
-        loop.exec();
+        const bool loadStarted = projectService_->loadFile(fi.absoluteFilePath());
+        if (!loadStarted) {
+            if (!loadDone)
+                loadError = projectService_->lastError();
+        } else if (!loadDone) {
+            if (projectService_->loading()) {
+                loop.exec();
+            } else {
+                loadError = projectService_->lastError().isEmpty()
+                    ? QStringLiteral("load did not start")
+                    : projectService_->lastError();
+            }
+        }
 
         if (!loadOk) {
             QTextStream err(stderr);
-            err << "Error: failed to load: " << filePath << "\n";
+            err << "Error: failed to load: " << filePath;
+            if (!loadError.isEmpty())
+                err << ": " << loadError;
+            err << "\n";
             return CLI_DATA_FILE_ERROR;
         }
     }
@@ -865,11 +818,14 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
         }
 
         // Fresh event loop per plate; its connections die with it.
+        // startSlice() can fail or complete synchronously before loop.exec().
+        bool sliceDone = false;
         int sliceExitCode = CLI_SLICING_ERROR;
         QString sliceError;
         QEventLoop loop;
         connect(sliceService_, &SliceService::sliceFinished,
                 &loop, [&](const QString &estimatedTime) {
+            sliceDone = true;
             sliceExitCode = CLI_SUCCESS;
             if (!quiet_) {
                 QTextStream out(stdout);
@@ -878,16 +834,40 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
                 out << "  Filament: " << sliceService_->resultFilamentLabel() << "\n";
                 out << "  Layers: " << sliceService_->resultLayerCount() << "\n";
             }
-            loop.quit();
+            if (loop.isRunning())
+                loop.quit();
         });
         connect(sliceService_, &SliceService::sliceFailed,
                 &loop, [&](const QString &message) {
+            sliceDone = true;
+            sliceExitCode = CLI_SLICING_ERROR;
             sliceError = message;
-            loop.quit();
+            if (loop.isRunning())
+                loop.quit();
         });
+        connect(sliceService_, &SliceService::slicingChanged,
+                &loop, [&]() {
+            if (!sliceDone && !sliceService_->slicing()) {
+                sliceDone = true;
+                sliceExitCode = CLI_SLICING_ERROR;
+                sliceError = sliceService_->statusLabel().isEmpty()
+                    ? QStringLiteral("slice ended without terminal result")
+                    : sliceService_->statusLabel();
+                if (loop.isRunning())
+                    loop.quit();
+            }
+        }, Qt::QueuedConnection);
 
         sliceService_->startSlice(projectService_->projectName());
-        loop.exec();
+        if (!sliceDone) {
+            if (sliceService_->slicing()) {
+                loop.exec();
+            } else {
+                sliceError = sliceService_->statusLabel().isEmpty()
+                    ? QStringLiteral("slice did not start")
+                    : sliceService_->statusLabel();
+            }
+        }
 
         if (sliceExitCode != CLI_SUCCESS) {
             QTextStream err(stderr);
@@ -905,33 +885,46 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
         }
         const QString gcodeDest = outDir + QStringLiteral("/")
             + sliceService_->defaultExportGCodeFileName(plate);
-        // Phase 239 (ENGN-03): the G-code copy runs on a QtConcurrent worker
-        // (exportGCodeToPath returns once the export STARTS), so wait for the
-        // finished/failed signal in a fresh event loop -- mirrors the slice
-        // wait above.
+        // exportGCodeToPath() can fail synchronously (emitting exportFailed
+        // and returning false) or complete asynchronously on a worker thread.
+        bool exportDone = false;
         int exportExitCode = CLI_SLICING_ERROR;
         QString exportError;
         QEventLoop exportLoop;
         connect(sliceService_, &SliceService::exportFinished,
                 &exportLoop, [&](const QString &) {
+            exportDone = true;
             exportExitCode = CLI_SUCCESS;
-            exportLoop.quit();
+            if (exportLoop.isRunning())
+                exportLoop.quit();
         });
         connect(sliceService_, &SliceService::exportFailed,
                 &exportLoop, [&](const QString &message) {
+            exportDone = true;
+            exportExitCode = CLI_SLICING_ERROR;
             exportError = message;
-            exportLoop.quit();
+            if (exportLoop.isRunning())
+                exportLoop.quit();
         });
-        if (!sliceService_->exportGCodeToPath(gcodeDest)) {
-            QTextStream err(stderr);
-            err << "Error: failed to export G-code to: " << gcodeDest << "\n";
-            return CLI_SLICING_ERROR;
+        const bool exportStarted = sliceService_->exportGCodeToPath(gcodeDest);
+        if (!exportStarted) {
+            if (!exportDone)
+                exportError = sliceService_->statusLabel();
+        } else if (!exportDone) {
+            if (sliceService_->exportBusy()) {
+                exportLoop.exec();
+            } else {
+                exportError = sliceService_->statusLabel().isEmpty()
+                    ? QStringLiteral("G-code export did not start")
+                    : sliceService_->statusLabel();
+            }
         }
-        exportLoop.exec();
         if (exportExitCode != CLI_SUCCESS) {
             QTextStream err(stderr);
-            err << "Error: failed to export G-code to: " << gcodeDest
-                << ": " << exportError << "\n";
+            err << "Error: failed to export G-code to: " << gcodeDest;
+            if (!exportError.isEmpty())
+                err << ": " << exportError;
+            err << "\n";
             return CLI_SLICING_ERROR;
         }
 
@@ -961,33 +954,4 @@ int CliRunner::runSlice(QHash<int, QString> *slicedGcodes)
     }
 
     return CLI_SUCCESS;
-}
-
-QHash<QString, QVariant> CliRunner::loadSettingsJson(const QString &path)
-{
-    QFileInfo fi(path);
-    if (!fi.exists() || !fi.isFile())
-        return {};
-
-    QFile file(fi.absoluteFilePath());
-    if (!file.open(QIODevice::ReadOnly))
-        return {};
-
-    const QByteArray data = file.readAll();
-    file.close();
-
-    QJsonParseError parseError;
-    const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
-    if (parseError.error != QJsonParseError::NoError)
-        return {};
-
-    if (!doc.isObject())
-        return {};
-
-    QHash<QString, QVariant> result;
-    const QJsonObject obj = doc.object();
-    for (auto it = obj.constBegin(); it != obj.constEnd(); ++it)
-        result.insert(it.key(), it.value().toVariant());
-
-    return result;
 }

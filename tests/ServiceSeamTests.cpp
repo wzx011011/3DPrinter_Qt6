@@ -16,8 +16,11 @@
 //
 // 不连真机/真 broker/真 RTSP 源；不可达地址用 TEST-NET（192.0.2.0/24，
 // RFC 5737 保证不可路由），失败路径时间上界由 FFmpeg stimeout=5s 决定。
-#if defined(HAS_LIBSLIC3R) && (defined(__APPLE__) || defined(_WIN32))
+#if defined(HAS_LIBSLIC3R)
+#include <libslic3r/PrintConfig.hpp>
+#if defined(__APPLE__) || defined(_WIN32)
 #include <libslic3r/OpenVDBUtils.hpp>
+#endif
 #endif
 #include <QtTest/QtTest>
 #include <QCoreApplication>
@@ -49,6 +52,9 @@
 #include "core/services/CloudServiceMock.h"
 #include "core/services/DeviceServiceMock.h"
 #include "core/services/MqttClient.h"
+#if defined(HAS_LIBSLIC3R)
+#include "core/services/SliceConfigBuilder.h"
+#endif
 #include "core/util/SingleInstanceGuard.h"
 
 // ── 编译期钉死接口实现关系（与 BackendContext.cpp 装配点断言呼应） ──
@@ -238,6 +244,12 @@ private slots:
     void pendingRecoveryOnlyAfterUncleanExitWithSnapshot();
     void pendingRecoveryRestoreAndDiscardLifecycle();
     void recoveryWaitsForTheMatchingLoadResult();
+
+#if defined(HAS_LIBSLIC3R)
+    // ── PRESET-09：耗材回抽覆盖（nullable 动态类型 / nil / 0 / 错误输入 / 多槽位顺序） ──
+    void filamentRetractOverridesPreserveNullableTypesNilZeroAndRejectInvalid();
+    void multiSlotFilamentRetractOverridesPreserveNilSlotsAndOrder();
+#endif
 };
 
 void ServiceSeamTests::deviceMockServesThroughDataPlaneInterface()
@@ -824,6 +836,415 @@ void ServiceSeamTests::pendingRecoveryRestoreAndDiscardLifecycle()
     QVERIFY(!QFile::exists(fresh.recoveryFilePath()));
     QVERIFY(!QFile::exists(fresh.recoveryFilePath() + QStringLiteral(".tmp")));
 }
+
+#if defined(HAS_LIBSLIC3R)
+namespace {
+
+QHash<QString, QVariant> makeMachineRetractBasePreset()
+{
+    return {
+        {QStringLiteral("nozzle_diameter"), QVariantList{0.4}},
+        {QStringLiteral("retraction_length"), QVariantList{0.8}},
+        {QStringLiteral("retraction_speed"), QVariantList{40.0}},
+        {QStringLiteral("deretraction_speed"), QVariantList{40.0}},
+        {QStringLiteral("z_hop"), QVariantList{0.4}},
+        {QStringLiteral("retract_length_toolchange"), QVariantList{2.0}},
+        {QStringLiteral("retract_restart_extra_toolchange"), QVariantList{0.0}},
+        {QStringLiteral("wipe_distance"), QVariantList{2.0}},
+        {QStringLiteral("retract_before_wipe"), QStringList{QStringLiteral("70%")}},
+        {QStringLiteral("retract_after_wipe"), QStringList{QStringLiteral("0%")}},
+        {QStringLiteral("wipe"), QVariantList{true}},
+        {QStringLiteral("retract_when_changing_layer"), QVariantList{false}},
+        {QStringLiteral("z_hop_types"), QStringList{QStringLiteral("Auto Lift")}},
+        {QStringLiteral("retract_lift_enforce"), QStringList{QStringLiteral("All Surfaces")}},
+    };
+}
+
+Slic3r::DynamicPrintConfig resolveOverrideForKey(const Slic3r::DynamicPrintConfig &built,
+                                                 const std::string &machineKey,
+                                                 std::vector<int> filamentMapIndices,
+                                                 Slic3r::t_config_option_keys *diffKeys = nullptr)
+{
+    Slic3r::DynamicPrintConfig overrides;
+    Slic3r::t_config_option_keys localDiff;
+    const Slic3r::ConfigOption *machineOpt = built.option(machineKey);
+    const Slic3r::ConfigOption *filamentOpt = built.option("filament_" + machineKey);
+    if (machineOpt && filamentOpt) {
+        Slic3r::compute_filament_override_value(machineKey, machineOpt, machineOpt, filamentOpt,
+                                                built, diffKeys ? *diffKeys : localDiff, overrides,
+                                                filamentMapIndices);
+    }
+    return overrides;
+}
+
+} // namespace
+
+void ServiceSeamTests::filamentRetractOverridesPreserveNullableTypesNilZeroAndRejectInvalid()
+{
+    // 1. Default / omitted filament overrides must never override machine retract params.
+    {
+        OWzx::SliceConfigInputs inputs;
+        inputs.mergedPresetConfig = makeMachineRetractBasePreset();
+        const auto built = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+        const auto *machineLen = dynamic_cast<const Slic3r::ConfigOptionFloats *>(built.option("retraction_length"));
+        const auto *machineSpd = dynamic_cast<const Slic3r::ConfigOptionFloats *>(built.option("retraction_speed"));
+        QVERIFY(machineLen && machineLen->size() == 1);
+        QVERIFY(machineSpd && machineSpd->size() == 1);
+        QCOMPARE(machineLen->values.at(0), 0.8);
+        QCOMPARE(machineSpd->values.at(0), 40.0);
+
+        for (const std::string &key : Slic3r::filament_extruder_override_keys) {
+            if (const Slic3r::ConfigOption *opt = built.option(key)) {
+                QVERIFY2(opt->nullable(), key.c_str());
+                const auto *vec = dynamic_cast<const Slic3r::ConfigOptionVectorBase *>(opt);
+                QVERIFY2(vec && vec->size() >= 1 && vec->is_nil(0), key.c_str());
+            }
+        }
+        Slic3r::t_config_option_keys diff;
+        const auto resolved = resolveOverrideForKey(built, "retraction_length", {0}, &diff);
+        QVERIFY(diff.empty());
+        QVERIFY(!resolved.has("retraction_length"));
+    }
+
+    // 2. Explicit "nil" across all four nullable option families stays nil and leaves machine values intact.
+    {
+        OWzx::SliceConfigInputs inputs;
+        inputs.mergedPresetConfig = makeMachineRetractBasePreset();
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_retraction_length"),
+                                         QStringList{QStringLiteral("nil")});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_retraction_speed"),
+                                         QStringList{QStringLiteral("nil")});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_retract_before_wipe"),
+                                         QStringList{QStringLiteral("nil")});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_wipe"),
+                                         QStringList{QStringLiteral("nil")});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_z_hop_types"),
+                                         QStringList{QStringLiteral("nil")});
+
+        const auto built = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+        const auto *fLen = dynamic_cast<const Slic3r::ConfigOptionFloatsNullable *>(
+            built.option("filament_retraction_length"));
+        const auto *fSpd = dynamic_cast<const Slic3r::ConfigOptionFloatsNullable *>(
+            built.option("filament_retraction_speed"));
+        const auto *fPct = dynamic_cast<const Slic3r::ConfigOptionPercentsNullable *>(
+            built.option("filament_retract_before_wipe"));
+        const auto *fWipe = dynamic_cast<const Slic3r::ConfigOptionBoolsNullable *>(
+            built.option("filament_wipe"));
+        const auto *fHop = dynamic_cast<const Slic3r::ConfigOptionEnumsGenericNullable *>(
+            built.option("filament_z_hop_types"));
+        QVERIFY(fLen && fLen->nullable() && fLen->size() == 1 && fLen->is_nil(0));
+        QVERIFY(fSpd && fSpd->nullable() && fSpd->size() == 1 && fSpd->is_nil(0));
+        QVERIFY(fPct && fPct->nullable() && fPct->size() == 1 && fPct->is_nil(0));
+        QVERIFY(fWipe && fWipe->nullable() && fWipe->size() == 1 && fWipe->is_nil(0));
+        QVERIFY(fHop && fHop->nullable() && fHop->size() == 1 && fHop->is_nil(0));
+        QVERIFY(fHop->keys_map != nullptr);
+
+        for (const char *key : {"retraction_length", "retraction_speed",
+                                "retract_before_wipe", "wipe", "z_hop_types"}) {
+            Slic3r::t_config_option_keys diff;
+            const auto resolved = resolveOverrideForKey(built, key, {0}, &diff);
+            QVERIFY2(diff.empty() && !resolved.has(key), key);
+        }
+    }
+
+    // 3. Explicit 0 / false / 0% and non-zero values override via compute_filament_override_value
+    //    without mutating the machine options in place.
+    {
+        OWzx::SliceConfigInputs inputs;
+        inputs.mergedPresetConfig = makeMachineRetractBasePreset();
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_retraction_length"),
+                                         QVariantList{0.0});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_retraction_speed"),
+                                         QStringList{QStringLiteral("37")});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_deretraction_speed"),
+                                         QVariantList{0});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_z_hop"),
+                                         QVariantList{0.0});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_retract_length_toolchange"),
+                                         QStringList{QStringLiteral("3.5")});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_retract_restart_extra_toolchange"),
+                                         QVariantList{0.2});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_wipe_distance"),
+                                         QVariantList{1.5});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_retract_before_wipe"),
+                                         QStringList{QStringLiteral("0%")});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_retract_after_wipe"),
+                                         QStringList{QStringLiteral("25%")});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_wipe"),
+                                         QVariantList{false});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_retract_when_changing_layer"),
+                                         QVariantList{true});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_z_hop_types"),
+                                         QStringList{QStringLiteral("Spiral Lift")});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_retract_lift_enforce"),
+                                         QStringList{QStringLiteral("Top Only")});
+
+        const auto built = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+
+        // Machine parameters stay untouched; overrides live on the filament_* nullable options.
+        const auto *mLen = dynamic_cast<const Slic3r::ConfigOptionFloats *>(built.option("retraction_length"));
+        const auto *mSpd = dynamic_cast<const Slic3r::ConfigOptionFloats *>(built.option("retraction_speed"));
+        const auto *mWipe = dynamic_cast<const Slic3r::ConfigOptionBools *>(built.option("wipe"));
+        const auto *mPct = dynamic_cast<const Slic3r::ConfigOptionPercents *>(built.option("retract_before_wipe"));
+        const auto *mHop = dynamic_cast<const Slic3r::ConfigOptionEnumsGeneric *>(built.option("z_hop_types"));
+        QVERIFY(mLen && mLen->size() == 1);
+        QVERIFY(mSpd && mSpd->size() == 1);
+        QVERIFY(mWipe && mWipe->size() == 1);
+        QVERIFY(mPct && mPct->size() == 1);
+        QVERIFY(mHop && mHop->size() == 1);
+        QCOMPARE(mLen->values.at(0), 0.8);
+        QCOMPARE(mSpd->values.at(0), 40.0);
+        QCOMPARE(mWipe->values.at(0), static_cast<unsigned char>(1));
+        QCOMPARE(mPct->values.at(0), 70.0);
+        QCOMPARE(mHop->values.at(0), int(Slic3r::zhtAuto));
+
+        const auto *fLen = dynamic_cast<const Slic3r::ConfigOptionFloatsNullable *>(
+            built.option("filament_retraction_length"));
+        const auto *fSpd = dynamic_cast<const Slic3r::ConfigOptionFloatsNullable *>(
+            built.option("filament_retraction_speed"));
+        const auto *fDeretract = dynamic_cast<const Slic3r::ConfigOptionFloatsNullable *>(
+            built.option("filament_deretraction_speed"));
+        const auto *fToolchange = dynamic_cast<const Slic3r::ConfigOptionFloatsNullable *>(
+            built.option("filament_retract_length_toolchange"));
+        const auto *fBeforeWipe = dynamic_cast<const Slic3r::ConfigOptionPercentsNullable *>(
+            built.option("filament_retract_before_wipe"));
+        const auto *fAfterWipe = dynamic_cast<const Slic3r::ConfigOptionPercentsNullable *>(
+            built.option("filament_retract_after_wipe"));
+        const auto *fWipe = dynamic_cast<const Slic3r::ConfigOptionBoolsNullable *>(
+            built.option("filament_wipe"));
+        const auto *fLayerRetract = dynamic_cast<const Slic3r::ConfigOptionBoolsNullable *>(
+            built.option("filament_retract_when_changing_layer"));
+        const auto *fHop = dynamic_cast<const Slic3r::ConfigOptionEnumsGenericNullable *>(
+            built.option("filament_z_hop_types"));
+        const auto *fEnforce = dynamic_cast<const Slic3r::ConfigOptionEnumsGenericNullable *>(
+            built.option("filament_retract_lift_enforce"));
+
+        QVERIFY(fLen && fLen->size() == 1 && !fLen->is_nil(0));
+        QCOMPARE(fLen->values.at(0), 0.0);
+        QVERIFY(fSpd && fSpd->size() == 1 && !fSpd->is_nil(0));
+        QCOMPARE(fSpd->values.at(0), 37.0);
+        QVERIFY(fDeretract && fDeretract->size() == 1 && !fDeretract->is_nil(0));
+        QCOMPARE(fDeretract->values.at(0), 0.0);
+        QVERIFY(fToolchange && fToolchange->size() == 1 && !fToolchange->is_nil(0));
+        QCOMPARE(fToolchange->values.at(0), 3.5);
+        QVERIFY(fBeforeWipe && fBeforeWipe->size() == 1 && !fBeforeWipe->is_nil(0));
+        QCOMPARE(fBeforeWipe->values.at(0), 0.0);
+        QVERIFY(fAfterWipe && fAfterWipe->size() == 1 && !fAfterWipe->is_nil(0));
+        QCOMPARE(fAfterWipe->values.at(0), 25.0);
+        QVERIFY(fWipe && fWipe->size() == 1 && !fWipe->is_nil(0));
+        QCOMPARE(fWipe->values.at(0), static_cast<unsigned char>(0));
+        QVERIFY(fLayerRetract && fLayerRetract->size() == 1 && !fLayerRetract->is_nil(0));
+        QCOMPARE(fLayerRetract->values.at(0), static_cast<unsigned char>(1));
+        QVERIFY(fHop && fHop->size() == 1 && !fHop->is_nil(0) && fHop->keys_map != nullptr);
+        QCOMPARE(fHop->values.at(0), int(Slic3r::zhtSpiral));
+        QVERIFY(fEnforce && fEnforce->size() == 1 && !fEnforce->is_nil(0) && fEnforce->keys_map != nullptr);
+        QCOMPARE(fEnforce->values.at(0), int(Slic3r::rletTopOnly));
+
+        const auto verifyResolved = [&](const char *key, const char *expected) {
+            const auto resolved = resolveOverrideForKey(built, key, {0});
+            const auto *opt = resolved.option(key);
+            QVERIFY2(opt && !opt->nullable(), key);
+            QCOMPARE(opt->serialize(), std::string(expected));
+        };
+        verifyResolved("retraction_length", "0");
+        verifyResolved("retraction_speed", "37");
+        verifyResolved("wipe", "0");
+        verifyResolved("retract_before_wipe", "0%");
+        verifyResolved("z_hop_types", "Spiral Lift");
+        verifyResolved("retract_length_toolchange", "3.5");
+        verifyResolved("retract_restart_extra_toolchange", "0.2");
+    }
+
+    // 4. Invalid override values must not silently become non-nil 0 or empty vectors,
+    //    and unknown / non-override keys must not be injected into DynamicPrintConfig.
+    {
+        OWzx::SliceConfigInputs inputs;
+        inputs.mergedPresetConfig = makeMachineRetractBasePreset();
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_retraction_length"),
+                                         QStringList{QStringLiteral("not_a_number")});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_wipe"),
+                                         QStringList{QStringLiteral("not_a_bool")});
+        inputs.mergedPresetConfig.insert(QStringLiteral("filament_z_hop_types"),
+                                         QStringList{QStringLiteral("NoSuchLiftMode")});
+        inputs.mergedPresetConfig.insert(QStringLiteral("not_a_real_option"),
+                                         QStringLiteral("123"));
+        inputs.mergedPresetConfig.insert(QStringLiteral("compatible_printers"),
+                                         QStringList{QStringLiteral("ArbitraryPrinter")});
+
+        const auto built = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+        QVERIFY(!built.has("not_a_real_option"));
+        QVERIFY(!built.has("compatible_printers"));
+
+        for (const char *key : {"filament_retraction_length", "filament_wipe", "filament_z_hop_types"}) {
+            if (const auto *opt = built.option(key))
+                QVERIFY2(opt->nullable() && opt->serialize() == "nil", key);
+        }
+        auto edited = built;
+        OWzx::SliceConfigBuilder::injectPresetConfig(edited, {{"filament_retraction_length", 1.3}});
+        OWzx::SliceConfigBuilder::injectPresetConfig(edited, inputs.mergedPresetConfig);
+        const auto *previous = edited.option("filament_retraction_length");
+        QVERIFY(previous);
+        QCOMPARE(previous->serialize(), std::string("1.3"));
+        Slic3r::t_config_option_keys diff;
+        const auto resolved = resolveOverrideForKey(built, "retraction_length", {0}, &diff);
+        QVERIFY(diff.empty() && !resolved.has("retraction_length"));
+    }
+}
+
+void ServiceSeamTests::multiSlotFilamentRetractOverridesPreserveNilSlotsAndOrder()
+{
+    OWzx::SliceConfigInputs inputs;
+    inputs.mergedPresetConfig = makeMachineRetractBasePreset();
+    // Simulate GUI mergedPresetConfig carrying Slot 0's overrides: Slot 1's
+    // omitted keys must stay nil rather than inheriting Slot 0 from mergedPresetConfig.
+    inputs.mergedPresetConfig.insert(QStringLiteral("filament_retraction_length"),
+                                     QStringList{QStringLiteral("1.3")});
+    inputs.mergedPresetConfig.insert(QStringLiteral("filament_retraction_speed"),
+                                     QStringList{QStringLiteral("37")});
+    inputs.mergedPresetConfig.insert(QStringLiteral("filament_wipe"),
+                                     QVariantList{false});
+    inputs.mergedPresetConfig.insert(QStringLiteral("filament_retract_before_wipe"),
+                                     QStringList{QStringLiteral("20%")});
+    inputs.mergedPresetConfig.insert(QStringLiteral("filament_z_hop_types"),
+                                     QStringList{QStringLiteral("Spiral Lift")});
+
+    inputs.filamentSlotNames = {
+        QStringLiteral("Slot0_Override"),
+        QStringLiteral("Slot1_NilHole"),
+        QStringLiteral("Slot2_ZeroOverride"),
+    };
+
+    QHash<QString, QVariant> slot0;
+    slot0.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")});
+    slot0.insert(QStringLiteral("filament_retraction_length"), QStringList{QStringLiteral("1.3")});
+    slot0.insert(QStringLiteral("filament_retraction_speed"), QStringList{QStringLiteral("37")});
+    slot0.insert(QStringLiteral("filament_wipe"), QVariantList{false});
+    slot0.insert(QStringLiteral("filament_retract_before_wipe"), QStringList{QStringLiteral("20%")});
+    slot0.insert(QStringLiteral("filament_z_hop_types"), QStringList{QStringLiteral("Spiral Lift")});
+
+    // Slot 1 deliberately omits most override keys and explicitly sets speed to "nil".
+    QHash<QString, QVariant> slot1;
+    slot1.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")});
+    slot1.insert(QStringLiteral("filament_retraction_speed"), QStringList{QStringLiteral("nil")});
+
+    // Slot 2 sets explicit zero / true / Normal Lift overrides.
+    QHash<QString, QVariant> slot2;
+    slot2.insert(QStringLiteral("filament_type"), QStringList{QStringLiteral("PETG")});
+    slot2.insert(QStringLiteral("filament_retraction_length"), QVariantList{0.0});
+    slot2.insert(QStringLiteral("filament_retraction_speed"), QStringList{QStringLiteral("25")});
+    slot2.insert(QStringLiteral("filament_wipe"), QVariantList{true});
+    slot2.insert(QStringLiteral("filament_retract_before_wipe"), QStringList{QStringLiteral("0%")});
+    slot2.insert(QStringLiteral("filament_z_hop_types"), QStringList{QStringLiteral("Normal Lift")});
+
+    inputs.filamentSlotValues = {slot0, slot1, slot2};
+
+    // A project-only array is already composed; a later-slot-only value
+    // must create a column with nil placeholders for the preceding slots.
+    inputs.mergedPresetConfig.insert(QStringLiteral("filament_z_hop"),
+                                     QStringList{"0.2", "nil", "0.4"});
+    inputs.filamentSlotValues[2].insert(QStringLiteral("filament_wipe_distance"), QVariantList{3.0});
+    const auto built = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+
+    const auto *hops = built.option("filament_z_hop");
+    const auto *distances = built.option("filament_wipe_distance");
+    QVERIFY(hops && distances);
+    QCOMPARE(hops->serialize(), std::string("0.2,nil,0.4"));
+    QCOMPARE(distances->serialize(), std::string("nil,nil,3"));
+
+    const auto *fLen = dynamic_cast<const Slic3r::ConfigOptionFloatsNullable *>(
+        built.option("filament_retraction_length"));
+    const auto *fSpd = dynamic_cast<const Slic3r::ConfigOptionFloatsNullable *>(
+        built.option("filament_retraction_speed"));
+    const auto *fWipe = dynamic_cast<const Slic3r::ConfigOptionBoolsNullable *>(
+        built.option("filament_wipe"));
+    const auto *fPct = dynamic_cast<const Slic3r::ConfigOptionPercentsNullable *>(
+        built.option("filament_retract_before_wipe"));
+    const auto *fHop = dynamic_cast<const Slic3r::ConfigOptionEnumsGenericNullable *>(
+        built.option("filament_z_hop_types"));
+
+    QVERIFY(fLen && fLen->size() == 3);
+    QVERIFY(!fLen->is_nil(0));
+    QCOMPARE(fLen->values.at(0), 1.3);
+    QVERIFY(fLen->is_nil(1));
+    QVERIFY(!fLen->is_nil(2));
+    QCOMPARE(fLen->values.at(2), 0.0);
+
+    QVERIFY(fSpd && fSpd->size() == 3);
+    QVERIFY(!fSpd->is_nil(0));
+    QCOMPARE(fSpd->values.at(0), 37.0);
+    QVERIFY(fSpd->is_nil(1));
+    QVERIFY(!fSpd->is_nil(2));
+    QCOMPARE(fSpd->values.at(2), 25.0);
+
+    QVERIFY(fWipe && fWipe->size() == 3);
+    QVERIFY(!fWipe->is_nil(0));
+    QCOMPARE(fWipe->values.at(0), static_cast<unsigned char>(0));
+    QVERIFY(fWipe->is_nil(1));
+    QVERIFY(!fWipe->is_nil(2));
+    QCOMPARE(fWipe->values.at(2), static_cast<unsigned char>(1));
+
+    QVERIFY(fPct && fPct->size() == 3);
+    QVERIFY(!fPct->is_nil(0));
+    QCOMPARE(fPct->values.at(0), 20.0);
+    QVERIFY(fPct->is_nil(1));
+    QVERIFY(!fPct->is_nil(2));
+    QCOMPARE(fPct->values.at(2), 0.0);
+
+    QVERIFY(fHop && fHop->size() == 3 && fHop->keys_map != nullptr);
+    QVERIFY(!fHop->is_nil(0));
+    QCOMPARE(fHop->values.at(0), int(Slic3r::zhtSpiral));
+    QVERIFY(fHop->is_nil(1));
+    QVERIFY(!fHop->is_nil(2));
+    QCOMPARE(fHop->values.at(2), int(Slic3r::zhtNormal));
+    QCOMPARE(QString::fromStdString(fHop->serialize()),
+             QStringLiteral("Spiral Lift,nil,Normal Lift"));
+
+    // Verify real upstream override resolution across all 3 slots mapped to extruder 0.
+    const auto resolvedLen = resolveOverrideForKey(built, "retraction_length", {0, 0, 0});
+    const auto resolvedSpd = resolveOverrideForKey(built, "retraction_speed", {0, 0, 0});
+    const auto resolvedWipe = resolveOverrideForKey(built, "wipe", {0, 0, 0});
+    const auto resolvedPct = resolveOverrideForKey(built, "retract_before_wipe", {0, 0, 0});
+    const auto resolvedHop = resolveOverrideForKey(built, "z_hop_types", {0, 0, 0});
+
+    const auto *rLen = dynamic_cast<const Slic3r::ConfigOptionFloats *>(resolvedLen.option("retraction_length"));
+    QVERIFY(rLen && rLen->size() == 3);
+    QCOMPARE(rLen->values.at(0), 1.3);
+    QCOMPARE(rLen->values.at(1), 0.8);
+    QCOMPARE(rLen->values.at(2), 0.0);
+
+    const auto *rSpd = dynamic_cast<const Slic3r::ConfigOptionFloats *>(resolvedSpd.option("retraction_speed"));
+    QVERIFY(rSpd && rSpd->size() == 3);
+    QCOMPARE(rSpd->values.at(0), 37.0);
+    QCOMPARE(rSpd->values.at(1), 40.0);
+    QCOMPARE(rSpd->values.at(2), 25.0);
+
+    const auto *rWipe = dynamic_cast<const Slic3r::ConfigOptionBools *>(resolvedWipe.option("wipe"));
+    QVERIFY(rWipe && rWipe->size() == 3);
+    QCOMPARE(rWipe->values.at(0), static_cast<unsigned char>(0));
+    QCOMPARE(rWipe->values.at(1), static_cast<unsigned char>(1));
+    QCOMPARE(rWipe->values.at(2), static_cast<unsigned char>(1));
+
+    const auto *rPct = dynamic_cast<const Slic3r::ConfigOptionPercents *>(resolvedPct.option("retract_before_wipe"));
+    QVERIFY(rPct && rPct->size() == 3);
+    QCOMPARE(rPct->values.at(0), 20.0);
+    QCOMPARE(rPct->values.at(1), 70.0);
+    QCOMPARE(rPct->values.at(2), 0.0);
+
+    const auto *rHop = dynamic_cast<const Slic3r::ConfigOptionEnumsGeneric *>(resolvedHop.option("z_hop_types"));
+    QVERIFY(rHop && rHop->size() == 3);
+    QCOMPARE(rHop->values.at(0), int(Slic3r::zhtSpiral));
+    QCOMPARE(rHop->values.at(1), int(Slic3r::zhtAuto));
+    QCOMPARE(rHop->values.at(2), int(Slic3r::zhtNormal));
+
+    // Unequal variant widths must not move slot 2 into slot 1.
+    inputs.filamentSlotValues[1].insert(QStringLiteral("filament_extruder_variant"),
+                                       QStringList{"Standard", "High Flow"});
+    const auto variants = OWzx::SliceConfigBuilder::buildSlicePrintConfig(inputs);
+    const auto *lengths = variants.option("filament_retraction_length");
+    QVERIFY(lengths);
+    QCOMPARE(lengths->serialize(), std::string("1.3,nil,nil,0"));
+}
+#endif
 
 int main(int argc, char **argv)
 {

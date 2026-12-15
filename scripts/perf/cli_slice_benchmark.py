@@ -75,6 +75,8 @@ MACHINE = {
     "retract_restart_extra": ["0"],
     "before_layer_change_gcode": "; before benchmark layer",
     "layer_change_gcode": "G92 E0",
+    "change_filament_gcode": "; benchmark filament change",
+    "thumbnails": "96x96/PNG, 300x300/PNG",
 }
 PROCESS = {
     "layer_height": "0.2",
@@ -154,8 +156,8 @@ PROFILE_METADATA = {
     "default_print_profile", "different_settings_to_system", "filament_colour",
     "filament_cost", "filament_ids", "filament_settings_id", "filament_vendor", "host_type",
     "inherits", "inherits_group", "print_compatible_printers", "print_settings_id",
-    "printer_settings_id", "printer_variant", "printhost_authorization_type", "printhost_ssl_ignore_revoke",
-    "upward_compatible_machine",
+    "printer_agent", "printer_settings_id", "printer_variant", "printhost_authorization_type",
+    "printhost_ssl_ignore_revoke", "upward_compatible_machine",
 }
 RETRACTION_OVERRIDES = ("retract_lift_above", "retract_lift_below",
                         "retract_lift_enforce", "retract_restart_extra")

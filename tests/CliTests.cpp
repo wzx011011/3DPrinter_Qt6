@@ -9,9 +9,11 @@
 #include <QJsonObject>
 
 struct CliResult {
-    int exitCode;
+    int exitCode = -1;
     QString stdout_;
     QString stderr_;
+    bool finished = false;
+    QProcess::ExitStatus exitStatus = QProcess::CrashExit;
 };
 
 class CliTests : public QObject
@@ -27,11 +29,18 @@ class CliTests : public QObject
     {
         QProcess proc;
         proc.start(cliExe(), args);
-        proc.waitForFinished(timeoutMs);
+        const bool started = proc.waitForStarted(qMin(timeoutMs, 10000));
+        const bool finished = started && proc.waitForFinished(timeoutMs);
+        if (!finished) {
+            proc.kill();
+            proc.waitForFinished(5000);
+        }
         return {
-            proc.exitCode(),
+            finished ? proc.exitCode() : -1,
             QString::fromLocal8Bit(proc.readAllStandardOutput()),
-            QString::fromLocal8Bit(proc.readAllStandardError())
+            QString::fromLocal8Bit(proc.readAllStandardError()),
+            finished,
+            finished ? proc.exitStatus() : QProcess::CrashExit
         };
     }
 
@@ -68,6 +77,56 @@ class CliTests : public QObject
             return false;
         // Must contain G1 move commands and comment lines
         return data.contains("G1 ") && data.contains(";");
+    }
+
+    static QList<QByteArray> readGcodeLines(const QString &path)
+    {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+            return {};
+        return f.readAll().split('\n');
+    }
+
+    static QList<QByteArray> matchingLines(const QList<QByteArray> &lines, const QByteArray &prefix)
+    {
+        QList<QByteArray> result;
+        for (const auto &line : lines) {
+            if (line.startsWith(prefix))
+                result.append(line);
+        }
+        return result;
+    }
+
+    static void verifySingleLine(const QList<QByteArray> &lines, const QByteArray &prefix, const QByteArray &expected)
+    {
+        const auto matches = matchingLines(lines, prefix);
+        QCOMPARE(matches.size(), qsizetype(1));
+        QCOMPARE(matches.first(), expected);
+    }
+
+    static void verifyConfigValue(const QList<QByteArray> &lines, const QByteArray &key, const QByteArray &value)
+    {
+        const QByteArray prefix = "; " + key + " = ";
+        verifySingleLine(lines, prefix, prefix + value);
+    }
+
+    static void sliceToGcodeLines(const QStringList &args, const QString &outDir,
+                                  QList<QByteArray> *lines, CliResult *outResult = nullptr,
+                                  int timeoutMs = 120000)
+    {
+        QStringList fullArgs = args;
+        fullArgs << QStringLiteral("--slice") << QStringLiteral("--output-dir") << outDir;
+        const auto result = runCli(fullArgs, timeoutMs);
+        if (outResult)
+            *outResult = result;
+        QVERIFY2(result.finished, "owzx-cli timed out");
+        QCOMPARE(result.exitStatus, QProcess::NormalExit);
+        QVERIFY2(result.exitCode == 0, qPrintable(result.stderr_));
+        const QString gcode = findGcodeInDir(outDir);
+        QVERIFY2(!gcode.isEmpty(), "No .gcode file found in output dir");
+        QVERIFY2(validateGcode(gcode), qPrintable(QStringLiteral("Gcode validation failed: ") + gcode));
+        *lines = readGcodeLines(gcode);
+        QVERIFY(!lines->isEmpty());
     }
 
 private slots:
@@ -265,30 +324,55 @@ private slots:
         QFile source(modelPath(QStringLiteral("info/nozzle_info.json")));
         QVERIFY(source.open(QIODevice::ReadOnly));
         QCOMPARE(metadata.readAll(), source.readAll());
-        QTemporaryDir tmpDir;
-        QVERIFY(tmpDir.isValid());
-        auto r = runCli({
+
+        // Default factory preset (Creality K1C 0.4 nozzle -> Klipper):
+        // upstream GCode.cpp emits EXCLUDE_OBJECT_DEFINE/START/END with a
+        // checkout-independent object name and must not emit Marlin M486.
+        QTemporaryDir klipperDir;
+        QVERIFY(klipperDir.isValid());
+        QList<QByteArray> klipperLines;
+        sliceToGcodeLines({QStringLiteral("--load"), testModelPath(QStringLiteral("Block20XY.stl"))},
+                          klipperDir.path(), &klipperLines);
+        if (QTest::currentTestFailed())
+            return;
+        verifyConfigValue(klipperLines, "gcode_flavor", "klipper");
+        const qsizetype klipperLayers = klipperLines.count(QByteArray(";LAYER_CHANGE"));
+        QVERIFY(klipperLayers > 0);
+        const auto defines = matchingLines(klipperLines, "EXCLUDE_OBJECT_DEFINE ");
+        QCOMPARE(defines.size(), qsizetype(1));
+        QVERIFY2(defines.first().startsWith("EXCLUDE_OBJECT_DEFINE NAME=Block20XY.stl_id_0_copy_0 CENTER=")
+                     && defines.first().contains(" POLYGON="),
+                 defines.first().constData());
+        const auto starts = matchingLines(klipperLines, "EXCLUDE_OBJECT_START ");
+        const auto ends = matchingLines(klipperLines, "EXCLUDE_OBJECT_END ");
+        QCOMPARE(starts.size(), klipperLayers);
+        QCOMPARE(ends.size(), klipperLayers);
+        for (const auto &line : starts)
+            QCOMPARE(line, QByteArray("EXCLUDE_OBJECT_START NAME=Block20XY.stl_id_0_copy_0"));
+        for (const auto &line : ends)
+            QCOMPARE(line, QByteArray("EXCLUDE_OBJECT_END NAME=Block20XY.stl_id_0_copy_0"));
+        QVERIFY2(matchingLines(klipperLines, "M486").isEmpty(),
+                 "Klipper output must not emit Marlin M486 object labels");
+
+        // Explicit marlin2 flavor: upstream GCode.cpp emits M486 S/A/S-1 with
+        // the exact portable M486 A object name and no Klipper EXCLUDE_OBJECT_*.
+        QTemporaryDir marlinDir;
+        QVERIFY(marlinDir.isValid());
+        QList<QByteArray> marlinLines;
+        sliceToGcodeLines({
             QStringLiteral("--load"), testModelPath(QStringLiteral("Block20XY.stl")),
-            QStringLiteral("--slice"),
-            QStringLiteral("--output-dir"), tmpDir.path()
-        }, 120000);
-        QCOMPARE(r.exitCode, 0);
-        QString gcode = findGcodeInDir(tmpDir.path());
-        QVERIFY2(!gcode.isEmpty(), "No .gcode file found in output dir");
-        QVERIFY2(validateGcode(gcode), qPrintable(QStringLiteral("Gcode validation failed: ") + gcode));
-        // The small STL takes the stock loader. Its object label must be
-        // portable across checkout locations, just like the fast STL path.
-        QFile output(gcode);
-        QVERIFY(output.open(QIODevice::ReadOnly | QIODevice::Text));
-        const auto lines = output.readAll().split('\n');
-        int labels = 0;
-        for (const auto &line : lines) {
-            if (line.startsWith("M486 A")) {
-                QCOMPARE(line, QByteArray("M486 ABlock20XY.stl_id_0_copy_0"));
-                ++labels;
-            }
-        }
-        QCOMPARE(labels, 1);
+            QStringLiteral("--gcode_flavor"), QStringLiteral("marlin2")
+        }, marlinDir.path(), &marlinLines);
+        if (QTest::currentTestFailed())
+            return;
+        verifyConfigValue(marlinLines, "gcode_flavor", "marlin2");
+        const qsizetype marlinLayers = marlinLines.count(QByteArray(";LAYER_CHANGE"));
+        QCOMPARE(marlinLayers, klipperLayers);
+        verifySingleLine(marlinLines, "M486 A", "M486 ABlock20XY.stl_id_0_copy_0");
+        QCOMPARE(marlinLines.count(QByteArray("M486 S0")), marlinLayers + 1);
+        QCOMPARE(marlinLines.count(QByteArray("M486 S-1")), marlinLayers + 1);
+        QVERIFY2(matchingLines(marlinLines, "EXCLUDE_OBJECT_").isEmpty(),
+                 "marlin2 output must not emit Klipper EXCLUDE_OBJECT_* commands");
     }
 
     void testSliceNonexistent()
@@ -314,28 +398,63 @@ private slots:
                     "\"machine_max_acceleration_x\":[1000],\"machine_max_acceleration_y\":[1000]}");
         }
 
-        QTemporaryDir outDir;
-        QVERIFY(outDir.isValid());
-        auto r = runCli({
+        // Default factory preset (Creality K1C -> Klipper): upstream
+        // GCode::print_machine_envelope() only emits Marlin M201/M203/M205 for
+        // Marlin/RRF flavors; Klipper caps SET_VELOCITY_LIMIT ACCEL instead.
+        QTemporaryDir klipperOutDir;
+        QVERIFY(klipperOutDir.isValid());
+        QList<QByteArray> klipperLines;
+        sliceToGcodeLines({
+            QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
+            QStringLiteral("--load-settings"), jsonPath
+        }, klipperOutDir.path(), &klipperLines);
+        if (QTest::currentTestFailed())
+            return;
+        verifyConfigValue(klipperLines, "gcode_flavor", "klipper");
+        verifyConfigValue(klipperLines, "emit_machine_limits_to_gcode", "1");
+        verifyConfigValue(klipperLines, "machine_max_acceleration_x", "1000");
+        verifyConfigValue(klipperLines, "machine_max_acceleration_y", "1000");
+        verifyConfigValue(klipperLines, "machine_max_speed_x", "500");
+        verifyConfigValue(klipperLines, "machine_max_speed_y", "500");
+        QVERIFY2(matchingLines(klipperLines, "M201").isEmpty(),
+                 "Klipper output must not emit Marlin M201 machine limits");
+        QVERIFY2(matchingLines(klipperLines, "M203").isEmpty(),
+                 "Klipper output must not emit Marlin M203 machine limits");
+        QVERIFY2(matchingLines(klipperLines, "M205").isEmpty(),
+                 "Klipper output must not emit Marlin M205 machine limits");
+        const auto klipperAccel = matchingLines(klipperLines, "SET_VELOCITY_LIMIT ACCEL=");
+        QVERIFY2(!klipperAccel.isEmpty(),
+                 "Klipper output must emit SET_VELOCITY_LIMIT ACCEL");
+        for (const auto &line : klipperAccel) {
+            QVERIFY2(line == "SET_VELOCITY_LIMIT ACCEL=1000"
+                         || line.startsWith("SET_VELOCITY_LIMIT ACCEL=1000 "),
+                     line.constData());
+        }
+
+        // Explicit marlin2 flavor: upstream GCode::print_machine_envelope()
+        // emits M201 and M203 carrying the overridden XY machine limits.
+        QTemporaryDir marlinOutDir;
+        QVERIFY(marlinOutDir.isValid());
+        QList<QByteArray> marlinLines;
+        sliceToGcodeLines({
             QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
             QStringLiteral("--load-settings"), jsonPath,
-            QStringLiteral("--slice"),
-            QStringLiteral("--output-dir"), outDir.path()
-        }, 120000);
-        QCOMPARE(r.exitCode, 0);
-
-        const QString gcode = findGcodeInDir(outDir.path());
-        QVERIFY2(!gcode.isEmpty(), "No .gcode file found in output dir");
-
-        QFile gf(gcode);
-        QVERIFY(gf.open(QIODevice::ReadOnly));
-        const QString content = QString::fromUtf8(gf.readAll());
-
-        // M201 = max acceleration, M203 = max feedrate/speed
-        QVERIFY2(content.contains(QStringLiteral("M201")),
-                 "M201 (max acceleration) missing from gcode — machine limits not injected");
-        QVERIFY2(content.contains(QStringLiteral("M203")),
-                 "M203 (max speed) missing from gcode — machine limits not injected");
+            QStringLiteral("--gcode_flavor"), QStringLiteral("marlin2")
+        }, marlinOutDir.path(), &marlinLines);
+        if (QTest::currentTestFailed())
+            return;
+        verifyConfigValue(marlinLines, "gcode_flavor", "marlin2");
+        verifyConfigValue(marlinLines, "emit_machine_limits_to_gcode", "1");
+        const auto m201Lines = matchingLines(marlinLines, "M201 ");
+        QCOMPARE(m201Lines.size(), qsizetype(1));
+        QVERIFY2(m201Lines.first().startsWith("M201 X1000 Y1000 "),
+                 m201Lines.first().constData());
+        const auto m203Lines = matchingLines(marlinLines, "M203 ");
+        QCOMPARE(m203Lines.size(), qsizetype(1));
+        QVERIFY2(m203Lines.first().startsWith("M203 X500 Y500 "),
+                 m203Lines.first().constData());
+        QVERIFY2(matchingLines(marlinLines, "SET_VELOCITY_LIMIT").isEmpty(),
+                 "marlin2 output must not emit Klipper SET_VELOCITY_LIMIT");
     }
 
     // ── Phase 241 (CLI-01/02): transforms, exports, key overrides ────────
@@ -503,6 +622,71 @@ private slots:
         QVERIFY(r.stderr_.contains(QLatin1String("invalid value")));
     }
 
+    void settingsFileRejectsInvalidOverrides_data()
+    {
+        QTest::addColumn<QByteArray>("json");
+        QTest::addColumn<QString>("diagnostic");
+        QTest::newRow("unknown") << QByteArray(R"({"layer_heigth":"0.1"})") << QStringLiteral("layer_heigth");
+        QTest::newRow("numeric") << QByteArray(R"({"layer_height":"abc"})") << QStringLiteral("layer_height");
+        QTest::newRow("negative") << QByteArray(R"({"layer_height":-0.1})") << QStringLiteral("layer_height");
+        QTest::newRow("invalid retract element") << QByteArray(R"({"filament_retraction_length":[1.3,"nil","abc"]})")
+                                                  << QStringLiteral("filament_retraction_length");
+        QTest::newRow("invalid wipe percent") << QByteArray(R"({"filament_retract_before_wipe":["12oops%"]})")
+                                              << QStringLiteral("filament_retract_before_wipe");
+        QTest::newRow("fractional count") << QByteArray(R"({"wall_loops":3.1})") << QStringLiteral("wall_loops");
+        QTest::newRow("zero") << QByteArray(R"({"initial_layer_print_height":0})")
+                              << QStringLiteral("initial_layer_print_height");
+        QTest::newRow("null") << QByteArray(R"({"nozzle_temperature":[null]})")
+                              << QStringLiteral("nozzle_temperature");
+        QTest::newRow("enum") << QByteArray(R"({"dont_filter_internal_bridges":"enabled"})")
+                              << QStringLiteral("dont_filter_internal_bridges");
+        QTest::newRow("nested") << QByteArray(R"({"nozzle_temperature":[[217]]})")
+                                << QStringLiteral("nozzle_temperature");
+        QTest::newRow("bed") << QByteArray(R"({"bed_shape":[[0,0],[1,0],[2,0]]})")
+                             << QStringLiteral("bed_shape");
+        QTest::newRow("document") << QByteArray("[]") << QStringLiteral("JSON object");
+    }
+
+    void settingsFileRejectsInvalidOverrides()
+    {
+        QFETCH(QByteArray, json);
+        QFETCH(QString, diagnostic);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile settings(dir.filePath("settings.json"));
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        QCOMPARE(settings.write(json), json.size());
+        settings.close();
+        const auto project = dir.filePath("export.3mf");
+        const auto result = runCli({"--load", testModelPath("Block20XY.stl"),
+                                    "--load-settings", settings.fileName(), "--export-3mf", project,
+                                    "--slice", "--output-dir", dir.path()}, 30000);
+        QVERIFY(result.finished);
+        QCOMPARE(result.exitStatus, QProcess::NormalExit);
+        QVERIFY(result.exitCode != 0);
+        QVERIFY2(result.stderr_.contains("--load-settings") && result.stderr_.contains(diagnostic),
+                 qPrintable(result.stderr_));
+        QVERIFY(!QFileInfo::exists(project));
+        QVERIFY(findGcodeInDir(dir.path()).isEmpty());
+    }
+
+    void emptySettingsObjectPreservesDefaults()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile settings(dir.filePath("settings.json"));
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        QCOMPARE(settings.write("{}"), 2);
+        settings.close();
+        QList<QByteArray> lines;
+        sliceToGcodeLines({"--load", testModelPath("Block20XY.stl"),
+                           "--load-settings", settings.fileName()}, dir.path(), &lines);
+        if (QTest::currentTestFailed())
+            return;
+        verifyConfigValue(lines, "layer_height", "0.2");
+        verifyConfigValue(lines, "printer_settings_id", "Creality K1C 0.4 nozzle");
+    }
+
     void testArrangeAndSliceShareBedOverride()
     {
         QTemporaryDir dir;
@@ -539,6 +723,366 @@ private slots:
         QFile roundTrip(findGcodeInDir(reload.path()));
         QVERIFY(roundTrip.open(QIODevice::ReadOnly | QIODevice::Text));
         QVERIFY(roundTrip.readAll().split('\n').contains("; printable_area = -10x-15,230x-15,230x205,-10x205"));
+    }
+
+    void factoryDefaultsMatchFirstRun()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto result = runCli({"--load", testModelPath("Block20XY.stl"),
+                                    "--slice", "--output-dir", dir.path()}, 120000);
+        QVERIFY2(result.exitCode == 0, qPrintable(result.stderr_));
+        QFile file(findGcodeInDir(dir.path()));
+        QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+        const auto lines = file.readAll().split('\n');
+        QVERIFY(lines.contains("; printer_settings_id = Creality K1C 0.4 nozzle"));
+        QVERIFY(lines.contains("; print_settings_id = 0.20mm Standard @Creality K1C"));
+        QVERIFY(lines.contains("; filament_settings_id = \"Generic PLA @K1C-all\""));
+        QVERIFY(lines.contains("; filament_type = PLA"));
+        QVERIFY(lines.contains("; filament_colour = #F2754E"));
+        QVERIFY(lines.contains("; nozzle_diameter = 0.4"));
+        QVERIFY(lines.contains("; layer_height = 0.2"));
+        QVERIFY(lines.contains("; printable_area = 0x0,220x0,220x220,0x220"));
+        QVERIFY(lines.contains("; printable_height = 250"));
+        QCOMPARE(lines.count(";LAYER_CHANGE"), 100);
+    }
+
+    void retractionUsesFilamentOverrides_data()
+    {
+        QTest::addColumn<QByteArray>("settingsJson");
+        QTest::addColumn<QByteArray>("expected");
+        QTest::newRow("factory") << QByteArray("{}") << QByteArray("G1 E-1 F2700");
+        QTest::newRow("machine") << QByteArray(R"({"filament_retraction_length":["nil"],"filament_retraction_speed":["nil"]})")
+                                 << QByteArray("G1 E-.8 F2400");
+        QTest::newRow("explicit") << QByteArray(R"({"filament_retraction_length":[1.3],"filament_retraction_speed":[37]})")
+                                  << QByteArray("G1 E-1.3 F2220");
+    }
+
+    void retractionUsesFilamentOverrides()
+    {
+        QFETCH(QByteArray, settingsJson);
+        QFETCH(QByteArray, expected);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile settings(dir.filePath("settings.json"));
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        QCOMPARE(settings.write(settingsJson), settingsJson.size());
+        settings.close();
+        const auto project = dir.filePath("saved.3mf");
+        for (bool reopen : {false, true}) {
+            const auto output = dir.filePath(reopen ? "after" : "before");
+            QVERIFY(QDir().mkpath(output));
+            const QStringList args = reopen
+                ? QStringList{"--load", project}
+                : QStringList{"--load", testModelPath("Block20XY.stl"), "--load-settings",
+                              settings.fileName(), "--export-3mf", project};
+            QList<QByteArray> lines;
+            sliceToGcodeLines(args, output, &lines);
+            if (QTest::currentTestFailed())
+                return;
+            // The initial retract is full length. Later wipes may split it.
+            QByteArray first;
+            for (const auto &line : lines)
+                if (line.startsWith("G1 E-")) {
+                    first = line.trimmed();
+                    break;
+                }
+            QCOMPARE(first, expected);
+            verifyConfigValue(lines, "retraction_length", "0.8");
+            verifyConfigValue(lines, "retraction_speed", "40");
+        }
+    }
+
+    void explicitInputsOverrideFactoryDefaults()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto model = dir.filePath("saved.3mf");
+        const auto saved = runCli({"--load", testModelPath("Block20XY.stl"),
+                                   "--wall_loops", "3", "--layer_height", "0.18",
+                                   "--printable_height", "240", "--export-3mf", model}, 120000);
+        QVERIFY2(saved.exitCode == 0, qPrintable(saved.stderr_));
+        QFile settings(dir.filePath("settings.json"));
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        const QByteArray json = R"({"layer_height":"0.16","printable_height":"230"})";
+        QCOMPARE(settings.write(json), json.size());
+        settings.close();
+        const auto result = runCli({"--load", model, "--load-settings", settings.fileName(),
+                                    "--layer_height", "0.15", "--slice",
+                                    "--output-dir", dir.path()}, 120000);
+        QVERIFY2(result.exitCode == 0, qPrintable(result.stderr_));
+        QFile file(findGcodeInDir(dir.path()));
+        QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+        const auto lines = file.readAll().split('\n');
+        QVERIFY(lines.contains("; wall_loops = 3"));
+        QVERIFY(lines.contains("; printable_height = 230"));
+        QVERIFY(lines.contains("; layer_height = 0.15"));
+    }
+
+    void arraySettingsSurviveProjectRoundTrip()
+    {
+        // PRESET-07: boolean, numeric, and string array settings from
+        // --load-settings must apply on direct slice, survive --export-3mf,
+        // and produce identical G-code values when reloaded without --load-settings.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile settings(dir.filePath(QStringLiteral("settings.json")));
+        QVERIFY(settings.open(QIODevice::WriteOnly));
+        const QByteArray json =
+            R"({"reduce_fan_stop_start_freq":[false],"enable_pressure_advance":[true],)"
+            R"("filament_colour":["#0732EF"],"filament_settings_id":["Project PLA"],)"
+            R"("filament_type":["PLA"],"machine_max_speed_x":[377,261],)"
+            R"("nozzle_temperature":[217],"printable_height":"232",)"
+            R"("printer_settings_id":"Project 0.4 nozzle","print_settings_id":"Custom Fast"})";
+        QCOMPARE(settings.write(json), json.size());
+        settings.close();
+
+        const QString beforeDir = dir.filePath(QStringLiteral("before"));
+        const QString afterDir = dir.filePath(QStringLiteral("after"));
+        QVERIFY(QDir().mkpath(beforeDir));
+        QVERIFY(QDir().mkpath(afterDir));
+        const QString projectPath = dir.filePath(QStringLiteral("saved.3mf"));
+
+        QList<QByteArray> directLines;
+        sliceToGcodeLines({
+            QStringLiteral("--load"), testModelPath(QStringLiteral("Block20XY.stl")),
+            QStringLiteral("--load-settings"), settings.fileName(),
+            QStringLiteral("--export-3mf"), projectPath
+        }, beforeDir, &directLines);
+        if (QTest::currentTestFailed())
+            return;
+
+        QList<QByteArray> reloadedLines;
+        sliceToGcodeLines({QStringLiteral("--load"), projectPath}, afterDir, &reloadedLines);
+        if (QTest::currentTestFailed())
+            return;
+
+        struct ExpectedConfig {
+            QByteArray key;
+            QByteArray value;
+        };
+        const QList<ExpectedConfig> expectedConfigs = {
+            {"reduce_fan_stop_start_freq", "0"},
+            {"enable_pressure_advance", "1"},
+            {"nozzle_temperature", "217"},
+            {"machine_max_speed_x", "377,261"},
+            {"filament_settings_id", "\"Project PLA\""},
+            {"filament_colour", "#0732EF"},
+            {"filament_type", "PLA"},
+            {"printable_height", "232"},
+            {"printer_settings_id", "Project 0.4 nozzle"},
+            {"print_settings_id", "Custom Fast"},
+        };
+        for (const auto &entry : expectedConfigs) {
+            const QByteArray prefix = "; " + entry.key + " = ";
+            const auto directMatches = matchingLines(directLines, prefix);
+            const auto reloadedMatches = matchingLines(reloadedLines, prefix);
+            QCOMPARE(directMatches.size(), qsizetype(1));
+            QCOMPARE(reloadedMatches.size(), qsizetype(1));
+            QCOMPARE(directMatches.first(), prefix + entry.value);
+            QCOMPARE(reloadedMatches.first(), directMatches.first());
+        }
+
+        const auto directTemp = matchingLines(directLines, "M104 S217");
+        const auto reloadedTemp = matchingLines(reloadedLines, "M104 S217");
+        QCOMPARE(directTemp.size(), qsizetype(1));
+        QCOMPARE(reloadedTemp, directTemp);
+    }
+
+    void projectSettingsSurviveAdditionalModelLoad()
+    {
+        // PRESET-08: loading a second STL after a project 3MF must keep both
+        // objects and preserve the project's saved layer_height and wall_loops.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString projectPath = dir.filePath(QStringLiteral("block_016_w3.3mf"));
+        const auto exported = runCli({
+            QStringLiteral("--load"), testModelPath(QStringLiteral("Block20XY.stl")),
+            QStringLiteral("--layer_height"), QStringLiteral("0.16"),
+            QStringLiteral("--wall_loops"), QStringLiteral("3"),
+            QStringLiteral("--export-3mf"), projectPath
+        }, 120000);
+        QVERIFY2(exported.finished, "export-3mf timed out");
+        QCOMPARE(exported.exitStatus, QProcess::NormalExit);
+        QVERIFY2(exported.exitCode == 0, qPrintable(exported.stderr_));
+        QVERIFY(QFileInfo::exists(projectPath));
+
+        const QString outDir = dir.filePath(QStringLiteral("out"));
+        QVERIFY(QDir().mkpath(outDir));
+        CliResult sliceRun;
+        QList<QByteArray> lines;
+        sliceToGcodeLines({
+            QStringLiteral("--load"), projectPath,
+            QStringLiteral("--load"), modelPath(QStringLiteral("profiles/hotend.stl")),
+            QStringLiteral("--arrange")
+        }, outDir, &lines, &sliceRun);
+        if (QTest::currentTestFailed())
+            return;
+
+        QVERIFY2(sliceRun.stdout_.contains(QLatin1String("Objects: 2")), qPrintable(sliceRun.stdout_));
+        const auto defines = matchingLines(lines, "EXCLUDE_OBJECT_DEFINE ");
+        QCOMPARE(defines.size(), qsizetype(2));
+        bool hasBlock = false;
+        bool hasHotend = false;
+        for (const auto &line : defines) {
+            if (line.startsWith("EXCLUDE_OBJECT_DEFINE NAME=Block20XY.stl_"))
+                hasBlock = true;
+            if (line.startsWith("EXCLUDE_OBJECT_DEFINE NAME=hotend.stl_"))
+                hasHotend = true;
+        }
+        QVERIFY2(hasBlock && hasHotend, "Both Block20XY.stl and hotend.stl must appear in EXCLUDE_OBJECT_DEFINE");
+        verifyConfigValue(lines, "layer_height", "0.16");
+        verifyConfigValue(lines, "wall_loops", "3");
+    }
+
+    void projectPresetIdsFollowActiveSelectionAndPreserveSlots()
+    {
+        // PRESET-08: when a 3MF carries both local preset IDs and stale
+        // upstream *_settings_id values, reloaded G-code must report the
+        // canonical active selection, canonicalize renamed aliases, preserve
+        // multi-slot vectors (including empty slots, literal semicolons, and
+        // unknown custom names), leave uninstalled self-contained project IDs
+        // untouched, and still let explicit settings and CLI overrides win.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile dualSettings(dir.filePath(QStringLiteral("dual_ids.json")));
+        QVERIFY(dualSettings.open(QIODevice::WriteOnly));
+        const QByteArray dualJson = QJsonDocument(QJsonObject{
+            {"printer_preset_id", "Creality CR-10 0.4 nozzle"},
+            {"printer_settings_id", "Creality K1C 0.4 nozzle"},
+            {"print_preset_id", "0.20mm Standard @Creality CR-10 0.4 nozzle"},
+            {"print_settings_id", "0.20mm Standard @Creality K1C"},
+            {"filament_presets", "Creality Generic PLA;;\"Custom;Semi\";Creality Generic PETG"},
+            {"filament_settings_id", QJsonArray{"Generic PLA @K1C-all"}},
+            {"layer_height", "0.16"}, {"wall_loops", "3"}
+        }).toJson(QJsonDocument::Compact);
+        QCOMPARE(dualSettings.write(dualJson), dualJson.size());
+        dualSettings.close();
+
+        const QString projectPath = dir.filePath(QStringLiteral("dual_ids.3mf"));
+        const auto exported = runCli({
+            QStringLiteral("--load"), testModelPath(QStringLiteral("Block20XY.stl")),
+            QStringLiteral("--load-settings"), dualSettings.fileName(),
+            QStringLiteral("--export-3mf"), projectPath
+        }, 120000);
+        QVERIFY2(exported.finished, "dual-ID export-3mf timed out");
+        QCOMPARE(exported.exitStatus, QProcess::NormalExit);
+        QVERIFY2(exported.exitCode == 0, qPrintable(exported.stderr_));
+        QVERIFY(QFileInfo::exists(projectPath));
+
+        const QString reloadedDir = dir.filePath(QStringLiteral("reloaded"));
+        QVERIFY(QDir().mkpath(reloadedDir));
+        QList<QByteArray> reloadedLines;
+        sliceToGcodeLines({
+            QStringLiteral("--load"), projectPath,
+            QStringLiteral("--arrange")
+        }, reloadedDir, &reloadedLines);
+        if (QTest::currentTestFailed())
+            return;
+
+        verifyConfigValue(reloadedLines, "printer_settings_id", "Creality CR-10 0.4 nozzle");
+        verifyConfigValue(reloadedLines, "print_settings_id", "0.20mm Standard @Creality CR-10 0.4 nozzle");
+        verifyConfigValue(reloadedLines, "filament_settings_id",
+                          "\"Generic PLA @Creality\";;\"Custom;Semi\";\"Generic PETG @Creality\"");
+        verifyConfigValue(reloadedLines, "layer_height", "0.16");
+        verifyConfigValue(reloadedLines, "wall_loops", "3");
+
+        // Self-contained uninstalled custom IDs must not be overwritten by factory defaults,
+        // while known tail aliases in the same slot vector still canonicalize.
+        QFile customSettings(dir.filePath(QStringLiteral("custom_ids.json")));
+        QVERIFY(customSettings.open(QIODevice::WriteOnly));
+        const QByteArray customJson =
+            R"({"printer_settings_id":"Uninstalled Custom Printer",)"
+            R"("print_settings_id":"Uninstalled Custom Process",)"
+            R"("filament_settings_id":["Uninstalled Custom PLA","","Custom;Semi","Creality Generic PLA"]})";
+        QCOMPARE(customSettings.write(customJson), customJson.size());
+        customSettings.close();
+
+        const QString customProjectPath = dir.filePath(QStringLiteral("custom_ids.3mf"));
+        const auto exportedCustom = runCli({
+            QStringLiteral("--load"), testModelPath(QStringLiteral("Block20XY.stl")),
+            QStringLiteral("--load-settings"), customSettings.fileName(),
+            QStringLiteral("--export-3mf"), customProjectPath
+        }, 120000);
+        QVERIFY2(exportedCustom.finished, "custom-ID export-3mf timed out");
+        QCOMPARE(exportedCustom.exitStatus, QProcess::NormalExit);
+        QVERIFY2(exportedCustom.exitCode == 0, qPrintable(exportedCustom.stderr_));
+        QVERIFY(QFileInfo::exists(customProjectPath));
+
+        const QString customReloadedDir = dir.filePath(QStringLiteral("custom_reloaded"));
+        QVERIFY(QDir().mkpath(customReloadedDir));
+        QList<QByteArray> customReloadedLines;
+        sliceToGcodeLines({
+            QStringLiteral("--load"), customProjectPath,
+            QStringLiteral("--arrange")
+        }, customReloadedDir, &customReloadedLines);
+        if (QTest::currentTestFailed())
+            return;
+
+        verifyConfigValue(customReloadedLines, "printer_settings_id", "Uninstalled Custom Printer");
+        verifyConfigValue(customReloadedLines, "print_settings_id", "Uninstalled Custom Process");
+        verifyConfigValue(customReloadedLines, "filament_settings_id",
+                          "\"Uninstalled Custom PLA\";;\"Custom;Semi\";\"Generic PLA @Creality\"");
+
+        // Explicit --load-settings and CLI overrides must still outrank the project layer.
+        QFile overrideSettings(dir.filePath(QStringLiteral("override_ids.json")));
+        QVERIFY(overrideSettings.open(QIODevice::WriteOnly));
+        const QByteArray overrideJson = R"({"print_settings_id":"Settings Process"})";
+        QCOMPARE(overrideSettings.write(overrideJson), overrideJson.size());
+        overrideSettings.close();
+
+        const QString overrideDir = dir.filePath(QStringLiteral("overridden"));
+        QVERIFY(QDir().mkpath(overrideDir));
+        QList<QByteArray> overrideLines;
+        sliceToGcodeLines({
+            QStringLiteral("--load"), projectPath,
+            QStringLiteral("--load-settings"), overrideSettings.fileName(),
+            QStringLiteral("--printer_settings_id"), QStringLiteral("Override Printer"),
+            QStringLiteral("--arrange")
+        }, overrideDir, &overrideLines);
+        if (QTest::currentTestFailed())
+            return;
+
+        verifyConfigValue(overrideLines, "printer_settings_id", "Override Printer");
+        verifyConfigValue(overrideLines, "print_settings_id", "Settings Process");
+        verifyConfigValue(overrideLines, "filament_settings_id",
+                          "\"Generic PLA @Creality\";;\"Custom;Semi\";\"Generic PETG @Creality\"");
+    }
+
+    void outOfBedProjectSliceFailsWithoutHanging()
+    {
+        // CLI-03: synchronous slice failure on an out-of-bed project must exit
+        // normally with a non-zero exit code and concrete stderr reason, never
+        // hanging until timeout or false-passing on a crash.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString projectPath = dir.filePath(QStringLiteral("out_of_bed.3mf"));
+        const auto exported = runCli({
+            QStringLiteral("--load"), testModelPath(QStringLiteral("Block20XY.stl")),
+            QStringLiteral("--scale-to-fit"), QStringLiteral("300,300,300"),
+            QStringLiteral("--export-3mf"), projectPath
+        }, 60000);
+        QVERIFY2(exported.finished, "out-of-bed export-3mf timed out");
+        QCOMPARE(exported.exitStatus, QProcess::NormalExit);
+        QVERIFY2(exported.exitCode == 0, qPrintable(exported.stderr_));
+        QVERIFY(QFileInfo::exists(projectPath));
+
+        const QString outDir = dir.filePath(QStringLiteral("out"));
+        QVERIFY(QDir().mkpath(outDir));
+        const auto failed = runCli({
+            QStringLiteral("--load"), projectPath,
+            QStringLiteral("--slice"),
+            QStringLiteral("--output-dir"), outDir
+        }, 15000);
+        QVERIFY2(failed.finished, "owzx-cli hung past timeout on synchronous slice failure");
+        QCOMPARE(failed.exitStatus, QProcess::NormalExit);
+        QVERIFY2(failed.exitCode != 0, qPrintable(failed.stdout_ + failed.stderr_));
+        QVERIFY2(failed.stderr_.contains(QLatin1String("Error: slice failed on plate 1:")),
+                 qPrintable(failed.stderr_));
+        QVERIFY2(failed.stderr_.contains(QLatin1String("no sliceable objects"))
+                     || failed.stderr_.contains(QLatin1String("outside the printable area")),
+                 qPrintable(failed.stderr_));
+        QVERIFY2(findGcodeInDir(outDir).isEmpty(), "Failed out-of-bed slice must not write G-code");
     }
 
     void testConfigOverrideReachesGcode()

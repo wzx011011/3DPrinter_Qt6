@@ -1723,6 +1723,7 @@ if(BUILD_CLI AND BUILD_LIBSLIC3R AND TARGET libslic3r)
         src/core/services/PresetService.cpp
         src/core/services/PresetService.h
         src/cli/CliRunner.cpp
+        src/cli/CliSettings.cpp
         src/cli/CliRunner.h
     )
     target_include_directories(owzx_cli_core PUBLIC

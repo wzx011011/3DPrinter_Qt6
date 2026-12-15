@@ -8,6 +8,7 @@
 #include <QVariant>
 #include <QVector>
 
+#include <memory>
 #include <optional>
 
 #include <libslic3r/PrintConfig.hpp>
@@ -52,6 +53,10 @@ struct SliceConfigInputs
 class SliceConfigBuilder
 {
 public:
+  // Decode an entire nullable filament vector before replacing any live value.
+  static std::unique_ptr<Slic3r::ConfigOption> parseFilamentOverride(
+      const Slic3r::ConfigOptionDef &def, const QVariant &value);
+
   // Type-aware injection into DynamicPrintConfig (skips unknown keys).
   // A valid preset bed overrides printable_area in unscaled millimeters.
   static void injectPresetConfig(Slic3r::DynamicPrintConfig &config,

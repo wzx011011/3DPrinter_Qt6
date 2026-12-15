@@ -1,4 +1,5 @@
 #include "core/util/UiSettings.h"
+#include "core/util/ProjectConfigOverlay.h"
 #include "ConfigViewModel.h"
 
 #include "core/model/SceneTreeModel.h"
@@ -3264,33 +3265,10 @@ QVariantMap ConfigViewModel::projectPresetConfigOverlay() const
   overlay.insert(QStringLiteral("filament_mixed_gradient_range"), filamentMixedGradientRange_);
   overlay.insert(QStringLiteral("filament_mixed_gradient_curve"), filamentMixedGradientCurve_);
   overlay.insert(QStringLiteral("filament_mixed_gradient_per_part"), normalizedFlags(filamentMixedGradientPerPart_));
-  // OWzx (2026-11-10, project round-trip): carry the FULL effective
-  // parameter set (printer+filament+print tiers, project-imported
-  // parameters, ecosystem layer) so a saved project reloads with its
-  // slicing state — before this, project_settings.config carried only the
-  // selection ids and a reload came back at preset defaults. Orca's own
-  // project_settings.config carries the merged set (~767 keys) and its
-  // loader accepts plain string values, so scalars are written as strings;
-  // bools must be "1"/"0" (ConfigOptionBool::deserialize rejects
-  // "true"/"false"); lists keep QStringList (written as ConfigOptionStrings
-  // vectors, matching Orca's per-extruder arrays). Previously imported
-  // selection ids must never overwrite the active selections above.
-  for (auto it = globalOptionValues_.constBegin();
-       it != globalOptionValues_.constEnd(); ++it)
-  {
-    if (overlay.contains(it.key()))
-      continue;
-    const QVariant v = it.value();
-    if (it.key() == QStringLiteral("printable_area"))
-      overlay.insert(it.key(), v);
-    else if (v.userType() == QMetaType::Bool)
-      overlay.insert(it.key(), v.toBool() ? QStringLiteral("1")
-                                          : QStringLiteral("0"));
-    else if (v.userType() == QMetaType::QStringList)
-      overlay.insert(it.key(), v.toStringList());
-    else if (!v.toString().isEmpty())
-      overlay.insert(it.key(), v.toString());
-  }
+  // Carry the full effective parameter set (printer, filament, print tiers,
+  // and project-imported values) through the shared overlay serializer while
+  // keeping active GUI slot selections, colours, and mixed metadata on top.
+  owzx::appendProjectConfigOverlay(overlay, globalOptionValues_);
   return overlay;
 }
 

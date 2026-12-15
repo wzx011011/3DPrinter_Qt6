@@ -5,10 +5,11 @@
 #include <QString>
 #include <QStringList>
 #include <QVariant>
+#include <QVariantList>
+#include <QVariantMap>
 
 class ProjectService;
 class SliceService;
-class PresetService;
 
 /// CLI orchestrator — wires services and runs the headless pipeline.
 /// Aligns with upstream CLI::run() in OrcaSlicer.cpp (BBS CLI surface):
@@ -32,7 +33,7 @@ private:
     /// slicedGcodes (optional) collects plate index -> exported .gcode path
     /// for --export-slicedata.
     int runSlice(QHash<int, QString> *slicedGcodes = nullptr);
-    QHash<QString, QVariant> loadSettingsJson(const QString &path);
+    static bool loadSettingsJson(const QString &path, QHash<QString, QVariant> &settings);
 
     /// Phase 241 (CLI-01): pre-slice transforms over every loaded object
     /// (upstream transform loop, OrcaSlicer.cpp:3397+). Each flag maps to a
@@ -52,7 +53,6 @@ private:
 
     ProjectService *projectService_ = nullptr;
     SliceService *sliceService_ = nullptr;
-    PresetService *presetService_ = nullptr;
 
     QStringList loadFiles_;
     QString loadSettingsPath_;
@@ -84,6 +84,10 @@ private:
     /// values; SliceService's injectPresetConfig deserializes them through
     /// set_deserialize_strict).
     QHash<QString, QString> configOverrides_;
+    // Captured synchronously on projectPresetsLoaded so appending plain models
+    // keeps the active project's preset selection and embedded presets intact.
+    QVariantMap projectPresetSelection_;
+    QVariantList projectEmbeddedPresets_;
     // Shared by arrangement, slicing and project export.
     QHash<QString, QVariant> mergedConfig_;
 };

@@ -4587,6 +4587,18 @@ void ViewModelSmokeTests::createdPrinterReopensWithOffsetBedAndCompatibleTemplat
   const auto selection = loaded.takeProjectPresetSelection();
   QCOMPARE(selection.value("printer_preset_id").toString(), name);
   QCOMPARE(selection.value("printable_height").toDouble(), 275.);
+  // PRESET-07: numeric array values (0.6 nozzle_diameter) must be written into
+  // the 3MF project selection payload, not silently dropped and recovered only
+  // because the same local user printer preset happens to exist on disk.
+  const QVariant savedNozzle = selection.value(QStringLiteral("nozzle_diameter"));
+  QVERIFY2(savedNozzle.isValid(), "nozzle_diameter missing from saved project selection");
+  const QVariant firstNozzle = (savedNozzle.typeId() == QMetaType::QVariantList
+                                || savedNozzle.typeId() == QMetaType::QStringList)
+                                   ? savedNozzle.toList().value(0)
+                                   : savedNozzle;
+  bool nozzleOk = false;
+  QCOMPARE(firstNozzle.toDouble(&nozzleOk), 0.6);
+  QVERIFY(nozzleOk);
   const auto polygon = owzx::printableAreaPointsMm(selection.value("printable_area"));
   const QList<QPointF> corners{{-15.5, -8}, {195, -8}, {195, 182}, {-15.5, 182}};
   QCOMPARE(polygon, corners);
@@ -4613,6 +4625,36 @@ void ViewModelSmokeTests::createdPrinterReopensWithOffsetBedAndCompatibleTemplat
   QCOMPARE(editor.printableHeightMm(), reopened.presetValue(base, "printable_height").toFloat());
   QCOMPARE(owzx::printableAreaPointsMm(active.mergedConfigValues()),
            owzx::printableAreaPointsMm(reopened.presetValues(base)));
+
+  // Reopen the saved 3MF against a factory-only PresetService that lacks the
+  // custom 0.6 mm user printer preset, verifying the 0.6 nozzle array reaches
+  // slicing directly from the reopened project payload.
+  PresetService factoryOnly(nullptr, PresetService::Startup::FactoryOnly);
+  QVERIFY(!factoryOnly.hasPreset(name));
+  ProjectService isolatedLoaded;
+  ConfigViewModel isolatedConfig(&factoryOnly, &isolatedLoaded);
+  SliceService isolatedSlice(&isolatedLoaded);
+  EditorViewModel isolatedEditor(&isolatedLoaded, &isolatedSlice);
+  isolatedEditor.setConfigViewModel(&isolatedConfig);
+  QSignalSpy isolatedOpened(&isolatedLoaded, &ProjectService::loadFinished);
+  QVERIFY(isolatedEditor.loadFile(path));
+  QTRY_VERIFY_WITH_TIMEOUT(!isolatedOpened.isEmpty(), 30000);
+  QVERIFY2(isolatedOpened.first().first().toBool(), qPrintable(isolatedLoaded.lastError()));
+  const auto isolatedSelection = isolatedLoaded.takeProjectPresetSelection();
+  isolatedConfig.applyProjectConfig(
+      QHash<QString, QVariant>(isolatedSelection.begin(), isolatedSelection.end()));
+  QSignalSpy isolatedCompleted(&isolatedSlice, &SliceService::sliceFinished);
+  QSignalSpy isolatedFailed(&isolatedSlice, &SliceService::sliceFailed);
+  QVERIFY2(isolatedEditor.canRequestSlice(), qPrintable(isolatedEditor.sliceActionHint()));
+  isolatedEditor.requestSlice();
+  QTRY_VERIFY_WITH_TIMEOUT(!isolatedCompleted.isEmpty() || !isolatedFailed.isEmpty(), 60000);
+  QVERIFY2(isolatedFailed.isEmpty(), qPrintable(isolatedSlice.statusLabel()));
+  QFile isolatedOutput(isolatedSlice.outputPath());
+  QVERIFY(isolatedOutput.open(QIODevice::ReadOnly));
+  const auto isolatedGcode = isolatedOutput.readAll();
+  QVERIFY(isolatedGcode.contains("; nozzle_diameter = 0.6"));
+  QVERIFY(isolatedGcode.contains("; printable_height = 275"));
+  QVERIFY(isolatedGcode.contains("; printable_area = -15.5x-8,195x-8,195x182,-15.5x182"));
 }
 
 void ViewModelSmokeTests::filamentTemperaturePairsRespectLimitsAndPresetSession()

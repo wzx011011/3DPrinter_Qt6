@@ -5,8 +5,10 @@
 
 #include "SliceConfigBuilder.h"
 #include "core/util/PrintableArea.h"
+#include "core/util/ProjectConfigOverlay.h"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -19,6 +21,7 @@ namespace
 constexpr char kPrintableArea[] = "printable_area";
 constexpr char kPrinterId[] = "printer_settings_id";
 constexpr char kPrintId[] = "print_settings_id";
+constexpr char kFilamentId[] = "filament_settings_id";
 
 void setPrintableArea(Slic3r::DynamicPrintConfig &config, const QList<QPointF> &pointsMm)
 {
@@ -113,6 +116,67 @@ void writeMixedFilamentKeys(Slic3r::DynamicPrintConfig &config,
 }
 } // namespace
 
+std::unique_ptr<Slic3r::ConfigOption> SliceConfigBuilder::parseFilamentOverride(
+    const Slic3r::ConfigOptionDef &def, const QVariant &value)
+{
+  QStringList tokens;
+  if (!owzx::formatProjectConfigArray(value, tokens))
+  {
+    QString scalar;
+    if (!owzx::formatProjectConfigScalar(value, scalar))
+      return {};
+    tokens = scalar.split(QLatin1Char(','));
+  }
+  if (tokens.isEmpty())
+    return {};
+
+  // The upstream vector readers can turn an invalid float into zero, or
+  // partially clear a vector on failure. Check each element before decoding.
+  for (QString &token : tokens)
+  {
+    token = token.trimmed();
+    if (token == QLatin1String("nil"))
+      continue;
+    if (def.type == Slic3r::coBools)
+    {
+      token = owzx::projectBoolToken(token);
+      if (token != QLatin1String("0") && token != QLatin1String("1"))
+        return {};
+    }
+    else if (def.type == Slic3r::coEnums)
+    {
+      if (!def.enum_keys_map)
+        return {};
+      if (!def.enum_keys_map->count(token.toStdString()))
+      {
+        // Edited presets may carry the integer enum value.
+        bool ok = false;
+        const int index = token.toInt(&ok);
+        const auto &names = *def.enum_keys_map;
+        const auto it = std::find_if(names.begin(), names.end(),
+                                     [index](const auto &entry) { return entry.second == index; });
+        if (!ok || it == names.end())
+          return {};
+        token = QString::fromStdString(it->first);
+      }
+    }
+    else
+    {
+      QString number = token;
+      if (def.type == Slic3r::coPercents && number.endsWith(QLatin1Char('%')))
+        number.chop(1);
+      bool ok = false;
+      const double n = number.toDouble(&ok);
+      if (!ok || !std::isfinite(n) || !def.is_value_valid(n))
+        return {};
+    }
+  }
+  std::unique_ptr<Slic3r::ConfigOption> result(def.create_default_option());
+  if (!result->deserialize(tokens.join(QLatin1Char(',')).toStdString()))
+    return {};
+  return result;
+}
+
 void SliceConfigBuilder::injectPresetConfig(Slic3r::DynamicPrintConfig &config,
                                             const QHash<QString, QVariant> &presetValues)
 {
@@ -134,7 +198,20 @@ void SliceConfigBuilder::injectPresetConfig(Slic3r::DynamicPrintConfig &config,
       config.option<Slic3r::ConfigOptionString>(key, true)->value = it.value().toString().toStdString();
       continue;
     }
-    Slic3r::ConfigOption *opt = config.option(key, false);
+    // PresetBundle::full_fff_config creates this metadata vector explicitly.
+    // A headless job has no GUI slots to populate it later.
+    Slic3r::ConfigOption *opt = config.option(key, key == kFilamentId);
+    // FullPrintConfig lacks the dynamic vectors normally added by PresetBundle.
+    if (key.rfind("filament_", 0) == 0 && Slic3r::is_filament_extruder_override_key(key))
+    {
+      const auto *def = Slic3r::print_config_def.get(key);
+      if (def && def->nullable)
+      {
+        if (auto parsed = parseFilamentOverride(*def, it.value()))
+          config.set_key_value(key, parsed.release());
+        continue;
+      }
+    }
     if (!opt)
       continue;
 
@@ -213,17 +290,26 @@ void SliceConfigBuilder::injectPresetConfig(Slic3r::DynamicPrintConfig &config,
             break;
           }
         }
+        QStringList parts;
+        const bool formattedArray = owzx::formatProjectConfigArray(value, parts);
+        if (!formattedArray)
+        {
+          parts.reserve(list.size());
+          for (const auto &item : list)
+            parts << item.toString();
+        }
         if (auto *stringsOpt = dynamic_cast<Slic3r::ConfigOptionStrings *>(opt))
         {
           stringsOpt->values.clear();
-          for (const auto &item : list)
-            stringsOpt->values.push_back(item.toString().toStdString());
+          stringsOpt->values.reserve(size_t(parts.size()));
+          for (const QString &item : parts)
+            stringsOpt->values.push_back(item.toStdString());
           setOk = true;
           break;
         }
-        QStringList parts;
-        for (const auto &item : list)
-          parts << item.toString();
+        if (opt->type() == Slic3r::coBools || opt->type() == Slic3r::coBool)
+          for (QString &item : parts)
+            item = owzx::projectBoolToken(item);
         try
         {
           config.set_deserialize_strict(key, parts.join(QLatin1Char(',')).toStdString(), false);
@@ -240,7 +326,12 @@ void SliceConfigBuilder::injectPresetConfig(Slic3r::DynamicPrintConfig &config,
 
     if (!setOk)
     {
-      const std::string strVal = value.toString().toStdString();
+      QString scalar;
+      if (!owzx::formatProjectConfigScalar(value, scalar))
+        scalar = value.toString();
+      if (opt->type() == Slic3r::coBools || opt->type() == Slic3r::coBool)
+        scalar = owzx::projectBoolValues(scalar);
+      const std::string strVal = scalar.toStdString();
       if (!strVal.empty())
       {
         try
@@ -331,7 +422,33 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
   if (!inputs.filamentSlotValues.isEmpty())
   {
     const int slotCount = inputs.filamentSlotValues.size();
-    std::vector<Slic3r::DynamicPrintConfig> slotConfigs(size_t(slotCount), config);
+    // Clone only filament options. The merged preset includes slot 0, so
+    // slot-authored override columns must start at nil. Project-only vectors
+    // are already in slot order and must not be concatenated once per slot.
+    std::vector<Slic3r::DynamicPrintConfig> slotConfigs(static_cast<size_t>(slotCount));
+    for (const auto &key : Slic3r::Preset::filament_options())
+    {
+      const auto *source = config.option(key, false);
+      if (Slic3r::is_filament_extruder_override_key(key))
+      {
+        const auto *def = Slic3r::print_config_def.get(key);
+        if (def && def->nullable)
+        {
+          const QString name = QString::fromStdString(key);
+          if (std::none_of(inputs.filamentSlotValues.cbegin(), inputs.filamentSlotValues.cend(),
+                           [&](const auto &values) { return values.contains(name); }))
+            continue;
+          auto empty = parseFilamentOverride(*def, QStringLiteral("nil"));
+          if (!empty)
+            throw std::runtime_error("Cannot initialize filament override: " + key);
+          config.set_key_value(key, empty.release());
+          source = config.option(key, false);
+        }
+      }
+      if (source)
+        for (auto &slot : slotConfigs)
+          slot.set_key_value(key, source->clone());
+    }
     for (int i = 0; i < slotCount; ++i)
       injectPresetConfig(slotConfigs[size_t(i)], inputs.filamentSlotValues.at(i));
 
@@ -373,7 +490,13 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
         continue;
       dst->clear();
       for (int i = 0; i < slotCount; ++i)
-        dst->append(slotConfigs[size_t(i)].option(key, false));
+      {
+        auto *src = static_cast<Slic3r::ConfigOptionVectorBase *>(slotConfigs[size_t(i)].option(key, false));
+        if (src->nullable() && src->size() == 1 && variantCounts[size_t(i)] > 1
+            && Slic3r::filament_options_with_variant.count(key))
+          src->resize(size_t(variantCounts[size_t(i)]));
+        dst->append(src);
+      }
     }
 
     // filament_self_index: one entry per composed variant column, holding the
@@ -422,7 +545,7 @@ Slic3r::DynamicPrintConfig SliceConfigBuilder::buildSlicePrintConfig(
       names.push_back(i < inputs.filamentSlotNames.size()
                           ? inputs.filamentSlotNames.at(i).toStdString()
                           : std::string());
-    config.set_key_value("filament_settings_id", new Slic3r::ConfigOptionStrings(names));
+    config.set_key_value(kFilamentId, new Slic3r::ConfigOptionStrings(names));
   }
 
   if (!inputs.filamentSlotColours.isEmpty())

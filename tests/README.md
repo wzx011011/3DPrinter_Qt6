@@ -81,6 +81,8 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 | AssemblePage | 14,481 | 1.117% | 255 | 0.756 | 0 |
 | CalibrationPage | 3,179 | 0.245% | 228 | 0.233 | 0 |
 
+[Windows Server 2022 复验 5a1393f5](https://github.com/wzx011011/3DPrinter_Qt6/actions/runs/49477945919) 有 1,179 项通过、4 项截图失败、0 项跳过。60 项 E2E 包括用户工艺重启测试。开发版和隔离安装版分别在 5,128 ms、1,005 ms 出现首帧，均正常关闭。四张实际截图逐字节与上表候选图相同。两个模型的归一化哈希与 `b2b7f2f4` 一致，仍与旧金样不同。两轮三次最小切片耗时分别为 2,803 和 2,682 ms，正确性、效率与分步性能门禁均失败。此次未包含下文的 PRESET-06 至 PRESET-09。
+
 ### 跨平台切片对照
 
 同一提交 `b2b7f2f4`，使用 `scripts/perf/run_slice_gate.ps1` 中两份 STL 和 `--layer_height 0.15`。Windows 从验收产物 `perf_out/slice_gate` 读取，macOS 从同版 CLI 输出读取。用 `python3 tools/gcode_compare.py --summarize file.gcode --report summary.json` 复核。两模型与上轮 Windows `29ec235e` 的归一化结果逐行一致。两平台各模型的层高序列相同，轨迹顺序或起点有差异，归一化哈希不同。
@@ -109,7 +111,7 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 
 | 设置 | 球体 G1 | 方块 G1 |
 |---|---:|---:|
-| 当前默认值 | 44,536 | 8,927 |
+| `f9be3245` 默认值 | 44,536 | 8,927 |
 | 只关闭圆弧拟合 | 319,973 | 12,119 |
 | 再将旧工艺中 8 个以 `line_width` 结尾的参数设为 0.2 mm | 418,861 | 17,201 |
 | 再将墙数改为 3 | 455,133 | 16,750 |
@@ -117,6 +119,59 @@ env HOME="$run/home" CFFIXED_USER_HOME="$run/home" QT_QPA_PLATFORM=cocoa \
 | 原 Windows 金样 | 1,381,757 | 41,160 |
 
 最后一次实测按打印机、耗材、工艺顺序合并旧 JSON，每类先父后子，排除描述、兼容性和身份字段，将旧版圆弧开关 `0` 转为 `disabled`。回读确认 CR-10 Max、450 mm 方床、470 mm 高、ABS、首层 0.12 mm、常规层 0.15 mm、线宽 0.2 mm 和 3 层墙。未覆盖的值仍来自当前版本。该实验表明预设变化会显著改变指令数，无法据此将剩余差异归因于单一因素或认定输出等价。原金样与阈值保持不变。
+
+### PRESET-06 命令行出厂配置
+
+从 `5a1393f5` 加入 PRESET-06 后，CLI 以空白配置启动，按 GUI 首启的机型兼容关系选择工艺与耗材。即使用户保存过其他选择，命令行也不读取或改写用户预设。项目中的值覆盖出厂值，`--load-settings` 覆盖项目，显式参数优先级最高。用 `CliTests::factoryDefaultsMatchFirstRun`、`explicitInputsOverrideFactoryDefaults` 和 `E2EWorkflowTests::userPrintOverridesSurviveStartupAndSlice` 分别检查输出、优先级和重启隔离。
+
+2026-12-15 在 macOS 上用上述两份门禁输入各重复切片两次。下表使用完成 PRESET-09 后的 Release CLI，SHA-256 以 `462961334d76` 开头。只显式指定常规层高 0.15 mm。每个模型两次的归一化输出逐行一致。K1C 的首层为 0.20 mm，按实际 `;Z:` 序列逐层加 0.15 mm，最后恰好到达模型顶部。方块与球均比旧组合少一层。默认工艺关闭圆弧拟合。
+
+| 输入 | 首层至末层 Z（mm） | 换层数 | G1 | G2 + G3 | 运动指令 E 字和 | 文件标注用料 mm |
+|---|---|---:|---:|---:|---:|---:|
+| sphere_400k | 0.20 → 50 | 333 | 236,685 | 0 | 23264.16189 | 23265.16 |
+| block_20xy | 0.20 → 20 | 133 | 7,619 | 0 | 1204.49446 | 1205.49 |
+
+两轮均使用隔离配置，未生成用户配置文件。球体的归一化 SHA-256 为 `13b9f42e3405beab7dd110f08d4e820abe75d36dff189277e3a4378ddaf10b64`，方块为 `2d22e52d162a36eb8257535a901b85711e3b31faf7df6363e53bc4ed301faee3`。两者首条回抽均为 `G1 E-1 F2700`。保留原 Windows 金样及阈值。
+
+### PRESET-07 项目参数往返
+
+用同一份方块执行 `--load-settings settings.json --slice --export-3mf saved.3mf`，然后在新进程中只加载 `saved.3mf` 再切片，分别指定空输出目录。对照两份 G-code 及归档的 `Metadata/project_settings.config`。
+
+```json
+{
+  "filament_settings_id": ["Project PLA"],
+  "filament_colour": ["#0732EF"],
+  "filament_type": ["PLA"],
+  "nozzle_temperature": [217],
+  "machine_max_speed_x": [377, 261],
+  "reduce_fan_stop_start_freq": [false],
+  "enable_pressure_advance": [true]
+}
+```
+
+修复前，CLI 导出工程时遗漏 JSON 数组。重开后 `5a1393f5` 的喷嘴温度从 217°C 回到 260°C，耗材从 PLA 变成 ABS。应用 PRESET-06 后重开仍回退到 220°C 和默认颜色。另将两个布尔数组传入时，首次切片的配置注释已缺少这两项。验收需检查首次和重开输出均与设置文件一致，包括布尔值 0 和 1。
+
+### PRESET-08 工程预设与 CLI-03 同步失败
+
+在 `Metadata/project_settings.config` 中只保留 `printer_settings_id=Creality CR-10 0.4 nozzle`、`layer_height=0.16` 和 `wall_loops=3`。用 `--load <工程> --arrange --slice` 切片，再在 `--arrange` 前追加 `--load <STL>`。两份输出都应包含 CR-10 机型、Marlin、300 × 300 mm 床面、400 mm 打印高度、0.16 mm 层高和 3 层墙。保存工程时若已显式写入床面和高度，这两个项目值优先。追加模型不得清空工程配置。
+
+另用 `Metadata/process_settings_1.config` 与 `Metadata/filament_settings_1.config` 存放只覆盖部分参数的子预设。检查子预设的层高和温度、同类别父预设的外墙速度和流量比例、项目层覆盖的墙数，并在另存的 3MF 中确认两个内嵌项都还存在。
+
+无可切片对象时，`SliceService::failSliceStart` 在调用线程直接发送 `sliceFailed`。修复前 `CliRunner::runSlice` 会在收到失败后再进入等待，复现工程 60 秒后仍未退出。验收要求进程正常终止、退出码非零、错误中明确盘号及原因，且没有生成 G-code。超时与崩溃均判失败。
+
+### CLI-04 显式设置校验
+
+用 `--load-settings settings.json --slice --export-3mf saved.3mf` 加载方块。修复前 `layer_heigth`、`layer_height="abc"`、`dont_filter_internal_bridges="enabled"` 和嵌套温度数组都会以成功状态导出默认值。空对象反而触发读取失败。`CliTests::settingsFileRejectsInvalidOverrides` 检查错误参数名、正常非零退出、无 G-code 和 3MF 文件，另检查退化床面和非对象文档。`emptySettingsObjectPreservesDefaults` 用空对象检查 K1C 与 0.2 mm 层高。
+
+共用切片服务还需在 `Print::apply` 前执行上游 `DynamicPrintConfig::validate`。设置负层高时旧版在应用参数阶段超过 8 秒仍未退出。`E2EWorkflowTests::invalidHeightsFailBeforePrintApply` 用真实模型检查负层高和首层零高度均只报告一次错误，包含参数名且不产出 G-code。双喷头测试明确指定桥接宽度 0.4 mm，满足 `PrintConfig.cpp` 对 0.4 和 0.6 mm 混合喷嘴的检查。按 100% 计算时取最大直径，允许上限取最小直径。
+
+### PRESET-09 耗材回抽
+
+在 20 mm 方块上将机器的 `retraction_length` 设为 0.8 mm、`retraction_speed` 设为 40 mm/s。用 `--load-settings` 对照出厂耗材、两个耗材覆盖均为 `["nil"]`、分别为 `["1.3"]` 与 `["37"]` 三种情况。检查首条纯回抽 `G1 E… F…` 的实际负挤出与进给速度（mm/min）。修复前三者均为 `G1 E-.8 F2400`。同一 400k 球体 3MF 对照的第 42 行，官方 OrcaSlicer 2.5.3 按 Generic PLA 覆盖值输出 `G1 E-1 F2700`。该差异会改变实际指令，双端基准须重测。
+
+`CliTests::retractionUsesFilamentOverrides` 检查方块首次切片和保存重开后的指令。三组分别为 `G1 E-1 F2700`、`G1 E-.8 F2400`、`G1 E-1.3 F2220`，机器设置保持 0.8 mm 和 40 mm/s。两平台安装检查同时验证实际首条回抽和耗材参数。
+
+`ServiceSeamTests` 调用上游 `compute_filament_override_value`，检查可空数值、百分比、布尔和枚举向量。修正前非法数字会变成 0，缺值的第二槽沿用第一槽的 1.3 mm。修正后 `[1.3, nil, 0]` 对应实际回抽长度 `[1.3, 0.8, 0]`，回抽速度分别为 37、40、25 mm/s。另检查只设置最后一槽、项目已有完整向量、第二槽含两个喷嘴变体以及非法覆盖不破坏原值。CLI 同时拒绝含无效回抽元素或百分比的设置文件。
 
 ### 引擎依赖
 
@@ -136,7 +191,7 @@ env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile
   "$root/Applications/OWzxSlicer.app/Contents/MacOS/OWzxSlicer" --allow-multiple-instances
 ```
 
-安装脚本从只读挂载的镜像复制应用，校验签名并用随包 CLI 生成和重开 `sample.3mf`。图形验收需另走首启，选择 Creality CR-10 0.4 nozzle 与 CR-PLA @CR-10-all，关闭后用相同环境重开并传入 `"$root/jobs/input.stl"`。核对型号和耗材，从窗口切片并用系统保存框导出到本次 jobs 下的新文件。检查 `printer_settings_id`、`print_settings_id`、`filament_settings_id`、`printable_area`、`printable_height`、实际挤出和换层标记。重开导出的 G-code，比较层数、运动条数和预计总时长。总时长见文件尾的 `estimated printing time (normal mode)`。缺少逐段时钟时按运动耗时和停留时长估算中间进度。启动引线与第一层高度不同也不能多计层。记录 DMG 和二进制 SHA-256，签名、正式公证和各平台兼容性分别判断。
+安装脚本从只读挂载的镜像复制应用，校验签名并用随包 CLI 生成和重开 `sample.3mf`。图形验收需另走首启，当前默认组选择 Creality K1C 0.4 nozzle 并核实自动匹配的 Generic PLA @K1C-all。另测兼容性时选择 Creality CR-10 0.4 nozzle 与 CR-PLA @CR-10-all。关闭后用相同环境重开并传入 `"$root/jobs/input.stl"`。核对型号和耗材，从窗口切片并用系统保存框导出到本次 jobs 下的新文件。检查 `printer_settings_id`、`print_settings_id`、`filament_settings_id`、`printable_area`、`printable_height`、实际挤出和换层标记。重开导出的 G-code，比较层数、运动条数和预计总时长。总时长见文件尾的 `estimated printing time (normal mode)`。缺少逐段时钟时按运动耗时和停留时长估算中间进度。启动引线与第一层高度不同也不能多计层。记录 DMG 和二进制 SHA-256，签名、正式公证和各平台兼容性分别判断。
 
 ### 2026-12-15 临时签名安装实测
 
@@ -164,12 +219,30 @@ env -i HOME="$profile" CFFIXED_USER_HOME="$profile" OWZX_ISOLATED_HOME="$profile
 | 安装后 GUI | `c426c9400b02b8eabcc388366f84cd248fe321fc8685b6d77836be200d8ded6e` |
 | `owzx-time01.gcode`，354,174 字节 | `6c9a7ee108c8c0179ae1006fe343d84adca121f47f1705029be35dbb7ec46c47` |
 
-修正后 macOS 离屏 29 套通过（234.35 秒）。常规环境缺第二可写卷的跨卷导出分支，在单独挂载的 HFS+ 卷实测通过。同机三轮 `PerfBench` 中，40 万面切片中位数从 476 到 482 ms，预览解析从 33 到 34 ms，层数均为 250。200 万面后两轮加载均为 52 ms，场景展开均为 9 ms。三轮样本不足以归因这些耗时变化。Windows 尚未复跑此次显示修正。
+修正后 macOS 离屏 29 套通过（234.35 秒）。常规环境缺第二可写卷的跨卷导出分支，在单独挂载的 HFS+ 卷实测通过。同机三轮 `PerfBench` 中，40 万面切片中位数从 476 到 482 ms，预览解析从 33 到 34 ms，层数均为 250。200 万面后两轮加载均为 52 ms，场景展开均为 9 ms。三轮样本不足以归因这些耗时变化。后续 Windows 复验见[跨进程隔离](#windows-验收和跨进程隔离)。
 
 ### PRESET-05 用户工艺重启
 
 修复前，正常构造服务时，保存的 0.48 mm 内墙线宽在配置合并后变回 0.45 mm。旧测试通过构造后的 `setUserPresetDir` 载入预设，漏掉了启动时序。现在系统预设在注册时应用出厂设置，不再遍历并改写已经载入的用户工艺。按需加载的厂商工艺和重启恢复的厂商工艺使用同一出厂规则。
 
 2026-12-15 在上述 Mac 上通过定向用例和 29 套离屏测试（241.09 秒），跨卷导出另挂 HFS+ 卷实测通过。与 `f9be3245` 的默认命令行输出逐一对照，两份 0.15 mm 输入归一化后逐行相同。三轮 `PerfBench` 的 40 万面切片中位数从 482 到 484 ms，预览解析均为 34 ms。临时签名包核验 283 个 arm64 Mach-O，隔离安装后随包 CLI 保存并重开 3MF，导出 666,855 字节 G-code。DMG SHA-256 为 `8cb34cf2061cc6b4dd6d3ac08d0456b674c7531899284c96399a38b0627df4e4`。本次未复跑 Metal 窗口及 Windows 验收。
+
+### K1C 默认值和回抽修正后的安装复验
+
+基点 `5a1393f5`，合入 PRESET-06 至 PRESET-09 和 CLI-03、CLI-04 后，在 macOS 27.0、Qt 6.12、Release 上执行 29 套离屏测试，238.42 秒，QtTest 统计 1,315 项通过，零失败、零跳过。另挂可写 HFS+ 卷覆盖跨卷导出。此处按 macOS 构建规则排除 Windows 截图套件。
+
+在同一构建中执行上方 15 个原生 Metal 用例，连同初始化和清理共 17 项通过、零跳过。六盘同屏可见。由第六盘切回第一盘时命中原预览结果，几何构建和上传均为 0。第一盘重切后使用新结果，淘汰一个旧条目。三轮 `PerfBench` 的 40 万面切片为 486、479、484 ms，中位数与 PRESET-05 同为 484 ms。预览解析 34、35、35 ms，均为 250 层。200 万面加载为 112、51、54 ms，场景展开均为 9 ms，拾取一致性均通过。原生工作负载和 0.15 mm CLI 门禁使用不同参数。
+
+临时签名包检查了 283 个 arm64 Mach-O。打包脚本内和独立目录各安装一次，随包 CLI 导出并重开 3MF，两次均生成 248,476 字节的 G-code。校验器接受 CRLF 文件，拒绝空配置、空指令块、第 50 层高度偏差 0.1 mm 和首条回抽错误。
+
+在第二次安装的空白配置里只选 Creality K1C 0.4 nozzle，完成向导并正常退出。重启导入 20 mm 方块，自动选中 0.20mm Standard @Creality K1C 和 Generic PLA @K1C-all。用系统保存框将切片结果导出到隔离目录。两端均通过 `verify_installed_gcode.py`，除去空行与注释后，GUI 和 CLI 的 6,683 条可执行指令逐条相同。重启安装版打开系统导出的文件，Metal 预览显示 100 层、5,412 条运动和 20 分 9 秒，均与窗口切片一致。文件标注总时长为 20 分 9 秒。
+
+| 产物 | SHA-256 |
+|---|---|
+| DMG | `5425b9748e2db0a1dcc8a42bf72968d35894ef20d681a5053110f5a15869035b` |
+| 安装后 GUI | `1261b072e1e310bd1b1e7bd30410fac7eeab180553ec8b98f863cc9761b22adb` |
+| 安装后 CLI | `258967b35772cfe0c68ce6239ddba8dbdb368ec90ad6c43845a51804c296de04` |
+| 系统保存框导出的 `owzx-slots09.gcode` | `e0047d9453421d94321ef8cab4cf4cf34c195ad6afcbfe885fd1c462b34be0a8` |
+| CLI 重开工程导出的 `sample_PLA_20m9s.gcode` | `46a7f280a128660dc3e9ab53d453ddcb96a0eb6bc44a706fb6f39ed0b4c7967b` |
 
 当前 OpenCV 动态库的最低版本标记为 macOS 27.2，链接目标为 27.0。本机 27.0 已完成上述流程，仍需在正式分发前核实最低系统兼容性。正式签名和公证待办。

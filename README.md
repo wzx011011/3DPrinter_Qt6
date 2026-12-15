@@ -117,6 +117,20 @@ OWZX_UI_NATIVE_METAL=1 OWZX_UI_SHOTS_DIR="$PWD/build/paint-frames" \
 
 同一屏幕位置在 `paint-upper.png` 显示红色阻止区，裁掉上层并落笔后在 `paint-lower.png` 显示绿色强制区，切入实体后在 `paint-section.png` 显示不可涂装的灰色截面。重置后应恢复上层颜色。该用例检查局部像素和模型写入，Windows 整帧基线由 `VisualRegressionTests` 单独验证。
 
+### CLI (`owzx-cli`)
+
+无头 CLI 默认采用 GUI 首启组合 `Creality K1C 0.4 nozzle`、`0.20mm Standard @Creality K1C` 和 `Generic PLA @K1C-all`。CLI 不读取或修改 GUI 用户预设库。打开 3MF 时会在内存中解析可用的系统和内嵌预设。之后追加 STL 会保留工程配置。
+
+同一参数按以下顺序覆盖，后者优先。出厂与工程预设 → 3MF 工程参数 → `--load-settings <json>` → 显式参数（如 `--layer_height`、`--wall_loops`）。设置文件使用 JSON 对象，`{}` 表示不覆盖。若参数名拼错或值无法解析，CLI 会在切片和导出前报错。
+
+```bash
+# 使用出厂默认预设直接切片
+./build/owzx-cli --load model.stl --arrange --slice --output-dir out/
+
+# 依次叠加 3MF 项目、JSON 设置文件与命令行显式参数
+./build/owzx-cli --load project.3mf --load-settings overrides.json --layer_height 0.15 --slice --output-dir out/
+```
+
 ---
 
 ## Source-Truth Migration · 源码真值迁移

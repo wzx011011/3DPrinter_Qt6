@@ -14,6 +14,7 @@
 #include "core/services/StepMeshPrompt.h"
 
 #include "core/util/PrintableArea.h"  // owzx::flatPointCoords (MP8 bed geometry parse)
+#include "core/util/ProjectConfigOverlay.h"
 
 #include "core/services/PresetService.h"  // G-13: project-embedded presets
 
@@ -272,27 +273,27 @@ QVariantMap readProjectPresetSelection(const QString &archivePath)
     const QJsonValue v = root.value(QLatin1String(key));
     QStringList list;
     if (v.isArray()) {
-      for (const QJsonValue &item : v.toArray())
-        list.append(item.toString());
+      owzx::formatProjectConfigJsonArray(v.toArray(), list);
     } else if (v.isString() && !v.toString().isEmpty()) {
-      list = v.toString().split(QLatin1Char(';'));
+      std::vector<std::string> decoded;
+      if (Slic3r::unescape_strings_cstyle(v.toString().toStdString(), decoded)) {
+        list.reserve(qsizetype(decoded.size()));
+        for (const std::string &entry : decoded)
+          list.append(QString::fromUtf8(entry.c_str(), qsizetype(entry.size())));
+      } else {
+        list = v.toString().split(QLatin1Char(';'));
+      }
     }
     if (!list.isEmpty())
       selection.insert(QLatin1String(key), list);
   }
-  // OWzx (2026-11-10, project-parameter ingestion): Orca 2.5 exports
-  // project_settings.config as a JSON object carrying the FULL effective
-  // parameter set (~700 keys: arc fitting, line widths, layer height, ...).
-  // Only the preset-id keys were read before, so loading an Orca 3mf sliced
-  // with engine factory defaults instead of the project's saved parameters —
-  // the 5M-sphere A1 project sliced at 121 MB / 4.45M moves / zero arcs
-  // instead of Orca's 9 MB / 298k / 21k. Import every remaining key so
-  // applyProjectConfig can lay the project parameters over the presets.
-  // Raw strings pass through set_deserialize_strict untouched: the engine's
-  // bool reader accepts the "enabled"/"disabled" literals Orca writes, and
-  // percents ("50%") deserialize natively. Single-element arrays (Orca's
-  // per-extrusion representation of global keys) flatten to scalars;
-  // multi-element arrays keep QStringList (injectPresetConfig handles it).
+  const auto isBoolean = [](const Slic3r::ConfigOptionDef *def) {
+    return def && (def->type == Slic3r::coBool || def->type == Slic3r::coBools);
+  };
+  // Import the remaining effective project parameters so reloads preserve
+  // saved slicing state. Keep coStrings arrays as QStringList even when
+  // single-element so scripts (e.g. filament_start_gcode starting with ';')
+  // bypass C-style semicolon splitting in SliceConfigBuilder.
   for (auto it = root.constBegin(); it != root.constEnd(); ++it)
   {
     const QString key = it.key();
@@ -304,32 +305,13 @@ QVariantMap readProjectPresetSelection(const QString &archivePath)
       selection.insert(key, v.toVariant());
       continue;
     }
+    const Slic3r::ConfigOptionDef *optDef = Slic3r::print_config_def.get(key.toStdString());
     if (v.isString())
     {
       const QString s = v.toString();
       if (s.isEmpty())
         continue;
-      // OWzx: Orca's project_settings write bools as "enabled"/"disabled"
-      // (and occasionally true/false spellings), but ConfigOptionBool::
-      // deserialize only accepts "1"/"0" — anything else throws and the
-      // key silently drops (enable_arc_fitting = enabled sliced as 0).
-      // Exact-match normalize the whole value only; a gcode template is
-      // never exactly one of these literals.
-      static const QHash<QString, QString> boolLiterals = {
-          {QStringLiteral("enabled"), QStringLiteral("1")},
-          {QStringLiteral("disabled"), QStringLiteral("0")},
-          {QStringLiteral("true"), QStringLiteral("1")},
-          {QStringLiteral("false"), QStringLiteral("0")},
-          {QStringLiteral("yes"), QStringLiteral("1")},
-          {QStringLiteral("no"), QStringLiteral("0")},
-          {QStringLiteral("on"), QStringLiteral("1")},
-          {QStringLiteral("off"), QStringLiteral("0")},
-      };
-      const auto litIt = boolLiterals.constFind(s);
-      if (litIt != boolLiterals.constEnd())
-        selection.insert(key, litIt.value());
-      else
-        selection.insert(key, s);
+      selection.insert(key, isBoolean(optDef) ? owzx::projectBoolValues(s) : s);
     }
     else if (v.isDouble())
     {
@@ -342,11 +324,16 @@ QVariantMap readProjectPresetSelection(const QString &archivePath)
     else if (v.isArray())
     {
       QStringList list;
-      for (const QJsonValue &item : v.toArray())
-        list.append(item.toString());
-      if (list.size() == 1)
+      if (!owzx::formatProjectConfigJsonArray(v.toArray(), list) || list.isEmpty())
+        continue;
+      if (isBoolean(optDef))
+        for (QString &entry : list)
+          entry = owzx::projectBoolToken(entry);
+      if (optDef && optDef->type == Slic3r::coStrings)
+        selection.insert(key, list);
+      else if (list.size() == 1)
         selection.insert(key, list.front());
-      else if (!list.isEmpty())
+      else
         selection.insert(key, list);
     }
   }
@@ -963,19 +950,31 @@ bool buildProjectSavePayload(const Slic3r::Model *liveModel,
       }
       continue;
     }
-    // C6: list values (filament_settings_id, filament_colour) are string
-    // VECTORS in the upstream project config.
-    if (it.value().userType() == QMetaType::QStringList) {
+    // List values (QStringList or QVariantList) serialize as JSON string
+    // arrays via ConfigOptionStrings, matching ConfigBase::save_to_json.
+    QStringList listValues;
+    if (owzx::formatProjectConfigArray(it.value(), listValues)) {
       std::vector<std::string> values;
-      for (const QString &item : it.value().toStringList())
+      values.reserve(size_t(listValues.size()));
+      for (const QString &item : listValues)
         values.push_back(item.toStdString());
       overlayConfig.set_key_value(it.key().toStdString(),
-                                  new Slic3r::ConfigOptionStrings(values));
+                                  new Slic3r::ConfigOptionStrings(std::move(values)));
       continue;
     }
-    overlayConfig.set_key_value(it.key().toStdString(),
-                                new Slic3r::ConfigOptionString(
-                                    it.value().toString().toStdString()));
+    QString scalar;
+    if (!owzx::formatProjectConfigScalar(it.value(), scalar))
+      scalar = it.value().toString();
+    const std::string keyStd = it.key().toStdString();
+    const Slic3r::ConfigOptionDef *optDef = Slic3r::print_config_def.get(keyStd);
+    if (optDef && optDef->type == Slic3r::coStrings) {
+      std::vector<std::string> decoded;
+      if (Slic3r::unescape_strings_cstyle(scalar.toStdString(), decoded) && !decoded.empty()) {
+        overlayConfig.set_key_value(keyStd, new Slic3r::ConfigOptionStrings(std::move(decoded)));
+        continue;
+      }
+    }
+    overlayConfig.set_key_value(keyStd, new Slic3r::ConfigOptionString(scalar.toStdString()));
   }
   // PLATE-PRINT-LIFECYCLE (batch 4): embed the plate-list bed geometry as
   // typed machine-config options so a project reload restores it. Upstream

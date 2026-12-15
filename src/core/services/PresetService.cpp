@@ -54,6 +54,50 @@ QStringList variantStringList(const QVariant &value)
   return result;
 }
 
+// Decode all slots of an upstream coStrings value without dropping empty slots
+// or splitting literal semicolons inside native list entries. Native lists
+// already hold per-slot entries; single strings are decoded with upstream
+// unescape_strings_cstyle.
+QStringList coStringSlots(const QVariant &value)
+{
+  if (!value.isValid() || value.isNull())
+    return {};
+  if (value.typeId() == QMetaType::QStringList || value.typeId() == QMetaType::QVariantList)
+    return value.toStringList();
+
+  std::vector<std::string> decoded;
+  if (!Slic3r::unescape_strings_cstyle(value.toString().toStdString(), decoded))
+    return {};
+  QStringList out;
+  out.reserve(qsizetype(decoded.size()));
+  for (const std::string &entry : decoded)
+    out.append(QString::fromStdString(entry).trimmed());
+  return out;
+}
+
+// Decode slot 0 of an upstream coStrings value without promoting slot 1 when
+// slot 0 is empty.
+QString firstColourSlot(const QVariant &value)
+{
+  const QString colour = coStringSlots(value).value(0).trimmed();
+  // Some vendor colour lists contain a quoted empty string as slot zero.
+  return colour.startsWith(QLatin1Char('"')) ? coStringSlots(colour).value(0) : colour;
+}
+
+QString firstScalarSlot(const QVariant &value)
+{
+  if (!value.isValid() || value.isNull())
+    return {};
+  if (value.typeId() == QMetaType::Type::QStringList)
+    return value.toStringList().value(0);
+  if (value.typeId() == QMetaType::Type::QVariantList)
+  {
+    const QVariantList list = value.toList();
+    return list.isEmpty() ? QString{} : list.first().toString();
+  }
+  return value.toString();
+}
+
 double scalarOrFirstDouble(const QVariant &value, double fallback)
 {
   if (!value.isValid())
@@ -173,17 +217,18 @@ void applyFactoryPrintDefaults(QHash<QString, QVariant> &values)
 }
 } // namespace
 
-PresetService::PresetService(QObject *parent)
+PresetService::PresetService(QObject *parent, Startup startup)
     : QObject(parent)
 {
   loadUpstreamSchemaDefaults();
   if (!loadVendorPresets())
     initBuiltinDefaults();
-  // v5.16 (PSET2-01): load persisted user presets ahead of the selection
-  // restore so a saved selection referencing a user preset resolves.
-  loadUserPresets();
-  loadEnabledVendors();
-  loadSelectedPresets();
+  if (startup == Startup::RestoreUser)
+  {
+    loadUserPresets();
+    loadEnabledVendors();
+  }
+  loadSelectedPresets(startup);
 }
 
 bool PresetService::isValidCategory(int category) const
@@ -238,14 +283,15 @@ QString PresetService::bundleCategoryName(int category)
   }
 }
 
-void PresetService::loadSelectedPresets()
+void PresetService::loadSelectedPresets(Startup startup)
 {
-  QSettings settings;
   // The two dependent defaults must use the restored printer, even if only
   // the printer selection survived an upgrade.
   for (int category : {PrinterCat, PrintCat, FilamentCat})
   {
-    const QString savedName = resolvePresetName(settings.value(selectionSettingsKey(category)).toString());
+    const QString savedName = startup == Startup::RestoreUser
+        ? resolvePresetName(QSettings().value(selectionSettingsKey(category)).toString())
+        : QString{};
     if (!savedName.isEmpty() && presetCategory(savedName) == category)
       m_selectedPresets[category] = savedName;
     else
@@ -1923,25 +1969,19 @@ QStringList PresetService::materialsForVendor(const QString &vendor) const
 
 QString PresetService::filamentColourForPreset(const QString &presetName) const
 {
-  // F1 (R1C-10): the per-preset half of activeFilamentColours() — slot i's
-  // swatch reads ITS preset, not the library enumeration order.
-  const auto it = m_presetStore.constFind(presetName);
-  if (it == m_presetStore.constEnd())
-    return QStringLiteral("#F2754E");
-  const QVariant v = it.value().value(QStringLiteral("default_filament_colour"));
-  if (v.userType() == QMetaType::QStringList) {
-    const QStringList sl = v.toStringList();
-    return !sl.isEmpty() ? sl.first() : QStringLiteral("#F2754E");
+  // Vendor profiles can store coStrings as a serialized C-style string or list.
+  // Decode slot 0 directly so an empty slot 0 never promotes slot 1.
+  const QString resolved = resolvePresetName(presetName);
+  const auto it = m_presetStore.constFind(resolved);
+  if (it != m_presetStore.constEnd())
+  {
+    for (const auto &key : {QStringLiteral("default_filament_colour"), QStringLiteral("filament_colour")})
+    {
+      const QString colour = firstColourSlot(it->value(key));
+      if (!colour.isEmpty())
+        return colour;
+    }
   }
-  if (v.userType() == QMetaType::QString)
-    return v.toString();
-  const QVariant v2 = it.value().value(QStringLiteral("filament_colour"));
-  if (v2.userType() == QMetaType::QStringList) {
-    const QStringList sl = v2.toStringList();
-    return !sl.isEmpty() ? sl.first() : QStringLiteral("#F2754E");
-  }
-  if (v2.userType() == QMetaType::QString)
-    return v2.toString();
   return QStringLiteral("#F2754E");
 }
 
@@ -1955,14 +1995,8 @@ QStringList PresetService::activeFilamentColours() const
   QStringList colours;
   const QStringList names = m_categoryPresets.value(FilamentCat);
   colours.reserve(names.size());
-  for (const QString &name : names) {
-    const auto it = m_presetStore.constFind(name);
-    if (it == m_presetStore.constEnd()) {
-      colours.append(QStringLiteral("#F2754E"));
-      continue;
-    }
+  for (const QString &name : names)
     colours.append(filamentColourForPreset(name));
-  }
   return colours;
 }
 
@@ -3064,21 +3098,176 @@ bool PresetService::adoptProjectEmbeddedPreset(int category, const QString &name
   // Memory-only registration: the values ride m_presetStore so the preset
   // shows up in the lists and can be selected, but nothing is written to
   // the user preset directory. A stored preset with the same name wins.
+  // Align with upstream Preset.cpp:2317-2363: when `inherits` resolves to a
+  // known same-category preset, start from that parent's values and overlay
+  // the embedded values on top; unknown, self-referential, or cross-category
+  // parents are ignored while keeping self-contained presets importable.
   const QString trimmedName = name.trimmed();
   if (!isValidCategory(category) || trimmedName.isEmpty() || values.isEmpty())
     return false;
   if (hasPreset(trimmedName))
     return false;
 
-  m_presetStore[trimmedName] = values;
+  QHash<QString, QVariant> resolved;
+  QString resolvedParent;
+  const QString trimmedInherits = inherits.trimmed();
+  if (!trimmedInherits.isEmpty())
+  {
+    const QString candidate = resolvePresetName(trimmedInherits);
+    if (candidate != trimmedName && m_presetStore.contains(candidate) &&
+        presetCategory(candidate) == category)
+    {
+      resolvedParent = candidate;
+      resolved = m_presetStore.value(resolvedParent);
+    }
+  }
+  for (auto it = values.constBegin(); it != values.constEnd(); ++it)
+    if (!isUserPresetHeaderKey(it.key()))
+      resolved.insert(it.key(), it.value());
+  if (resolved.isEmpty())
+    return false;
+
+  const QString id = category == PrinterCat ? QStringLiteral("printer_settings_id")
+                   : category == FilamentCat ? QStringLiteral("filament_settings_id")
+                                             : QStringLiteral("print_settings_id");
+  if (resolved.contains(id))
+  {
+    if (category == FilamentCat)
+    {
+      QStringList ids = resolved.value(id).toStringList();
+      if (ids.isEmpty())
+        ids.append(trimmedName);
+      else
+        ids[0] = trimmedName;
+      resolved[id] = ids;
+    }
+    else
+    {
+      resolved[id] = trimmedName;
+    }
+  }
+
+  m_presetStore[trimmedName] = std::move(resolved);
   registerPresetMetadata(trimmedName, category, false, false);
   m_presetMetadata[trimmedName].projectEmbedded = true;
-  if (!inherits.isEmpty() && inherits != trimmedName)
-    m_presetInherits[trimmedName] = inherits;
+  if (!resolvedParent.isEmpty())
+    m_presetInherits[trimmedName] = resolvedParent;
   // G-13: the former projectEmbeddedPresetsAdopted signal (which had no
   // listener) is now a plain presetsChanged case.
   emit presetsChanged(category);
   return true;
+}
+
+QVariantMap PresetService::applyProjectPresetSelection(const QVariantMap &project, const QVariantList &embedded)
+{
+  QVariantMap resolvedIds;
+  for (const QVariant &entryVar : embedded)
+  {
+    const QVariantMap entry = entryVar.toMap();
+    if (!entry.contains(QStringLiteral("category")))
+      continue;
+    bool categoryOk = false;
+    const int category = entry.value(QStringLiteral("category")).toInt(&categoryOk);
+    if (!categoryOk || !isValidCategory(category))
+      continue;
+    QHash<QString, QVariant> values;
+    const QVariantMap valuesMap = entry.value(QStringLiteral("values")).toMap();
+    for (auto it = valuesMap.constBegin(); it != valuesMap.constEnd(); ++it)
+      values.insert(it.key(), it.value());
+    adoptProjectEmbeddedPreset(
+        category,
+        entry.value(QStringLiteral("name")).toString(),
+        values,
+        entry.value(QStringLiteral("inherits")).toString());
+  }
+
+  if (project.isEmpty())
+    return resolvedIds;
+
+  const auto resolveValid = [this](int category, const QString &raw) -> QString {
+    QString plain = raw.trimmed();
+    const QString incompatibleSuffix = QStringLiteral(" (不兼容)");
+    if (plain.endsWith(incompatibleSuffix))
+      plain.chop(incompatibleSuffix.size());
+    plain = plain.trimmed();
+    if (plain.isEmpty())
+      return {};
+    const QString resolved = resolvePresetName(plain);
+    return (!resolved.isEmpty() && presetCategory(resolved) == category) ? resolved : QString{};
+  };
+  const auto selectedScalar = [&](int category, const QString &localKey,
+                                  const QString &upstreamKey) -> QString {
+    for (const QString &key : {localKey, upstreamKey})
+    {
+      const QString resolved = resolveValid(category, firstScalarSlot(project.value(key)));
+      if (!resolved.isEmpty())
+        return resolved;
+    }
+    return {};
+  };
+
+  // Follow BackendContext + ConfigViewModel::applyProjectConfig in memory:
+  // select printer first so dependent defaults recompute with first-run
+  // compatibility rules, then apply explicit valid process and filament IDs
+  // without reading or writing QSettings or loading the user library.
+  const QString previousPrinter = selectedPresetForCategory(PrinterCat);
+  const QString printer = selectedScalar(
+      PrinterCat, QStringLiteral("printer_preset_id"), QStringLiteral("printer_settings_id"));
+  if (!printer.isEmpty())
+  {
+    resolvedIds.insert(QStringLiteral("printer_settings_id"), printer);
+    if (printer != previousPrinter)
+    {
+      m_selectedPresets[PrinterCat] = printer;
+      m_selectedPresets.remove(PrintCat);
+      m_selectedPresets.remove(FilamentCat);
+      updateSelectedPresetFallback(PrintCat);
+      updateSelectedPresetFallback(FilamentCat);
+    }
+  }
+
+  const QString process = selectedScalar(
+      PrintCat, QStringLiteral("print_preset_id"), QStringLiteral("print_settings_id"));
+  if (!process.isEmpty())
+  {
+    m_selectedPresets[PrintCat] = process;
+    resolvedIds.insert(QStringLiteral("print_settings_id"), process);
+  }
+
+  // Follow ConfigViewModel::applyProjectConfig: filament_presets[0] wins when
+  // present; otherwise filament_settings_id[0] overrides filament_preset_id.
+  // Keep full slot vectors (empty slots, literal semicolons, unknown entries)
+  // while canonicalizing resolved preset names and aliases.
+  const QStringList local = coStringSlots(project.value(QStringLiteral("filament_presets")));
+  const QStringList upstream = coStringSlots(project.value(QStringLiteral("filament_settings_id")));
+  QStringList names = local.isEmpty() ? upstream : local;
+  QString selected = resolveValid(FilamentCat, local.value(0));
+  if (selected.isEmpty())
+  {
+    selected = resolveValid(FilamentCat, upstream.value(0));
+    if (!selected.isEmpty())
+      names = upstream;
+  }
+  if (selected.isEmpty())
+    selected = resolveValid(FilamentCat, firstScalarSlot(project.value(QStringLiteral("filament_preset_id"))));
+
+  if (!selected.isEmpty())
+  {
+    m_selectedPresets[FilamentCat] = selected;
+    if (names.isEmpty())
+      names.append(selected);
+    else
+      names[0] = selected;
+  }
+  for (qsizetype i = 1; i < names.size(); ++i)
+  {
+    const auto canonical = resolveValid(FilamentCat, names.at(i));
+    if (!canonical.isEmpty())
+      names[i] = canonical;
+  }
+  if (!names.isEmpty() && (!selected.isEmpty() || names != upstream))
+    resolvedIds.insert(QStringLiteral("filament_settings_id"), names);
+  return resolvedIds;
 }
 
 bool PresetService::mergePresetValues(const QString &presetName, const QHash<QString, QVariant> &values)

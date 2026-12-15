@@ -9,6 +9,11 @@ import re
 import shutil
 import subprocess
 
+try:
+    from verify_installed_gcode import verify_installed_gcode_dir
+except ImportError:
+    from scripts.verify_installed_gcode import verify_installed_gcode_dir
+
 
 def load_commands(path):
     result = subprocess.run(["otool", "-arch", "arm64", "-l", path],
@@ -165,16 +170,11 @@ def verify_installation(image, root):
         with (logs / (name + ".log")).open("wb") as log:
             subprocess.run([cli, *command, "--output-dir", jobs], env=env, cwd=jobs, stdout=log,
                            stderr=subprocess.STDOUT, check=True, timeout=180)
-    paths = list(jobs.glob("*.gcode"))
-    if len(paths) != 1 or not project.stat().st_size:
-        raise ValueError("Expected one saved project and one sliced file")
-    data = paths[0].read_text(encoding="utf-8")
-    if not (re.search(r"^; total layer number: [1-9]", data, re.M)
-            and re.search(r"^; filament used \[mm\] = [1-9]", data, re.M)
-            and re.search(r"^G1 X.* Y.* E[0-9]", data, re.M)):
-        raise ValueError("Installed CLI did not generate printable layers")
+    if not project.is_file() or not project.stat().st_size:
+        raise ValueError("Expected one saved project")
+    gcode = verify_installed_gcode_dir(jobs)
     subprocess.run(verify_signature, check=True)
-    print(f"Verified isolated installation, project round trip and {paths[0].stat().st_size} bytes of G-code")
+    print(f"Verified isolated installation, project round trip and {gcode.stat().st_size} bytes of G-code")
 
 
 def main():

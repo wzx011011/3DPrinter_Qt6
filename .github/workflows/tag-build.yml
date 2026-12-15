@@ -463,10 +463,16 @@ jobs:
           $cli = Join-Path $dir "owzx-cli.exe"
           & $cli --load $fixture --arrange --export-3mf "$export/sample.3mf" --output-dir $export
           if ($LASTEXITCODE -ne 0) { throw "Installed CLI export failed ($LASTEXITCODE)" }
+          if (-not (Test-Path -LiteralPath "$export/sample.3mf" -PathType Leaf) -or (Get-Item -LiteralPath "$export/sample.3mf").Length -le 0) {
+            throw "Installed CLI did not write a non-empty sample.3mf"
+          }
           & $cli --load "$export/sample.3mf" --slice --output-dir $export
           if ($LASTEXITCODE -ne 0) { throw "Installed CLI reopen failed ($LASTEXITCODE)" }
-          $gcode = Get-ChildItem $export -Filter '*.gcode'
-          if (-not ($gcode | Select-String -Pattern '^G1 .*E[0-9]' -Quiet)) { throw "No extrusion moves" }
+          if ([string]::IsNullOrWhiteSpace($env:pythonLocation)) { throw "pythonLocation is not set" }
+          $python = Join-Path $env:pythonLocation 'python.exe'
+          if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw "Missing configured Python: $python" }
+          & $python -B "$env:GITHUB_WORKSPACE/scripts/verify_installed_gcode.py" $export
+          if ($LASTEXITCODE -ne 0) { throw "Installed CLI G-code contract verification failed ($LASTEXITCODE)" }
           # Do not resolve QML plugins from the runner's development kit.
           foreach ($key in 'QT_PLUGIN_PATH','QML_IMPORT_PATH','QML2_IMPORT_PATH','QT_QPA_PLATFORM_PLUGIN_PATH') {
             Remove-Item "Env:$key" -ErrorAction SilentlyContinue

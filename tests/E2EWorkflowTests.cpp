@@ -47,6 +47,7 @@
 #include "qml_gui/BackendContext.h"
 #include "core/model/ConfigOptionModel.h"
 #include "core/services/project/PrimitiveGeometry.h"
+#include "core/util/PrintableArea.h"
 #ifdef HAS_LIBSLIC3R
 #include <libslic3r/TriangleMesh.hpp>
 #endif
@@ -103,6 +104,52 @@ namespace
     matches.sort(Qt::CaseInsensitive);
     return matches;
   }
+
+#ifdef HAS_LIBSLIC3R
+  bool rewrite3mfEntry(const QString &sourcePath, const QString &destPath,
+                       const char *entryName, const QByteArray &payload)
+  {
+    mz_zip_archive source{};
+    if (!Slic3r::open_zip_reader(&source, QDir::toNativeSeparators(sourcePath).toStdString()))
+      return false;
+    QFile output(destPath);
+    if (!output.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    {
+      Slic3r::close_zip_reader(&source);
+      return false;
+    }
+    mz_zip_archive target{};
+    target.m_pIO_opaque = &output;
+    target.m_pWrite = [](void *opaque, mz_uint64 offset, const void *data, size_t size) -> size_t {
+      auto &file = *static_cast<QFile *>(opaque);
+      if (file.pos() != qint64(offset) && !file.seek(qint64(offset)))
+        return 0;
+      return file.write(static_cast<const char *>(data), qint64(size)) == qint64(size) ? size : 0;
+    };
+    if (!mz_zip_writer_init_v2(&target, 0, mz_zip_is_zip64(&source) ? MZ_ZIP_FLAG_WRITE_ZIP64 : 0))
+    {
+      Slic3r::close_zip_reader(&source);
+      return false;
+    }
+    bool ok = true;
+    const int replaced = mz_zip_reader_locate_file(&source, entryName, nullptr, 0);
+    const mz_uint count = mz_zip_reader_get_num_files(&source);
+    for (mz_uint index = 0; ok && index < count; ++index)
+    {
+      if (int(index) != replaced)
+        ok = mz_zip_writer_add_from_zip_reader(&target, &source, index) != 0;
+    }
+    if (ok)
+      ok = mz_zip_writer_add_mem(&target, entryName, payload.constData(),
+                                 size_t(payload.size()), MZ_DEFAULT_COMPRESSION) != 0;
+    if (ok)
+      ok = mz_zip_writer_finalize_archive(&target) != 0;
+    mz_zip_writer_end(&target);
+    Slic3r::close_zip_reader(&source);
+    output.close();
+    return ok;
+  }
+#endif
 }
 
 // Q12: once the initTestCase environment probe has passed (slicing engine
@@ -139,6 +186,10 @@ private slots:
   void cleanupTestCase();
   void test_config_injection_applies_preset_values();
   void userPrintOverridesSurviveStartupAndSlice();
+  void factorySparseCr10ProjectRecomputesDefaultsAndSlices300x300x400();
+  void embeddedProjectPresetInheritsSameCategoryParentAndSlices();
+  void factoryProjectSelectionSourceOrderAndSettingsIsolation();
+  void filamentColourDecodesAliasAndCoStringsWithoutSlotShift();
   void test_absolute_and_percent_line_widths();
   void test_printable_area_resolution_preserves_valid_overrides();
   void test_printable_area_reaches_gcode_in_millimeters_data();
@@ -198,6 +249,8 @@ private slots:
   // slice whose .gcode.3mf export carries the upstream per-nozzle
   // Metadata/slice_info.config metadata (<filament group_id/nozzle_diameter/
   // volume_type> + one <nozzle/> tag per active nozzle group).
+  void invalidHeightsFailBeforePrintApply_data();
+  void invalidHeightsFailBeforePrintApply();
   void test_multiNozzleSliceExportsGcode3mfNozzleMetadata();
   // Phase 55-04 (GCODE-01/05): no-placeholder real-data path, reslice/export/
   // page-switch/slice-failed/slice-result-cleared/plate-switch-invalid
@@ -375,6 +428,14 @@ void E2EWorkflowTests::userPrintOverridesSurviveStartupAndSlice()
     QVERIFY(first.setSelectedPresetForCategory(PresetService::PrintCat, custom));
   }
 
+  {
+    const PresetService factory(nullptr, PresetService::Startup::FactoryOnly);
+    QVERIFY(!factory.hasPreset(custom));
+    QCOMPARE(factory.filamentColourForPreset(factory.selectedPresetForCategory(PresetService::FilamentCat)),
+             QStringLiteral("#F2754E"));
+    QCOMPARE(factory.selectedPresetForCategory(PresetService::PrintCat), standard);
+  }
+
   // Use the normal constructor. Redirecting the preset directory after
   // construction would skip the startup ordering of system and user presets.
   PresetService restored;
@@ -401,6 +462,426 @@ void E2EWorkflowTests::userPrintOverridesSurviveStartupAndSlice()
     const auto expected = "; " + it.key() + " = " + it.value().toString();
     QVERIFY2(lines.contains(expected), qPrintable(expected));
   }
+}
+
+void E2EWorkflowTests::factorySparseCr10ProjectRecomputesDefaultsAndSlices300x300x400()
+{
+#ifndef HAS_LIBSLIC3R
+  QSKIP("libslic3r disabled");
+#else
+  ScopedTestProfile scope;
+  QVERIFY(scope.isValid());
+
+  const QString k1cPrinter = QStringLiteral("Creality K1C 0.4 nozzle");
+  const QString k1cProcess = QStringLiteral("0.20mm Standard @Creality K1C");
+  const QString k1cFilament = QStringLiteral("Generic PLA @K1C-all");
+  const QString cr10Printer = QStringLiteral("Creality CR-10 0.4 nozzle");
+  const QString cr10Process = QStringLiteral("0.20mm Standard @Creality CR-10 0.4 nozzle");
+  const QString cr10Filament = QStringLiteral("CR-PLA @CR-10-all");
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString savedPath = tempDir.filePath(QStringLiteral("saved_with_bed.3mf"));
+  const QString sparsePath = tempDir.filePath(QStringLiteral("sparse_cr10.3mf"));
+  {
+    ProjectService writer;
+    QSignalSpy writerLoaded(&writer, &ProjectService::loadFinished);
+    QVERIFY(writer.loadFile(kObjPath));
+    QTRY_VERIFY_WITH_TIMEOUT(!writerLoaded.isEmpty(), 10000);
+    QVERIFY(writerLoaded.first().at(0).toBool());
+    writer.setProjectConfigOverlay({
+        {QStringLiteral("printer_settings_id"), cr10Printer},
+        {QStringLiteral("layer_height"), QStringLiteral("0.16")},
+        {QStringLiteral("wall_loops"), QStringLiteral("3")},
+    });
+    QVERIFY2(writer.saveProject(savedPath), qPrintable(writer.lastError()));
+  }
+
+  // A project saved from a 220x220 workspace embeds its own bed geometry, so
+  // project-level printable_area takes precedence over the selected printer.
+  {
+    ProjectService reopenedSaved;
+    QSignalSpy loaded(&reopenedSaved, &ProjectService::loadFinished);
+    QVERIFY(reopenedSaved.loadFile(savedPath));
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+    QVERIFY(loaded.first().at(0).toBool());
+    const QVariantMap selection = reopenedSaved.takeProjectPresetSelection();
+    QVERIFY(selection.contains(QStringLiteral("printable_area")));
+  }
+
+  // Build a genuinely sparse CR-10 0.4 3MF carrying only printer_settings_id,
+  // layer_height, and wall_loops (matching build/project08-hyj1cckm/cr10.3mf).
+  const QByteArray sparseJson =
+      R"({"printer_settings_id": "Creality CR-10 0.4 nozzle", "layer_height": "0.16", "wall_loops": "3"})";
+  QVERIFY(rewrite3mfEntry(savedPath, sparsePath, "Metadata/project_settings.config", sparseJson));
+
+  ProjectService reopened;
+  QSignalSpy reopenedLoaded(&reopened, &ProjectService::loadFinished);
+  QVERIFY(reopened.loadFile(sparsePath));
+  QTRY_VERIFY_WITH_TIMEOUT(!reopenedLoaded.isEmpty(), 10000);
+  QVERIFY(reopenedLoaded.first().at(0).toBool());
+  const QVariantMap projectSelection = reopened.takeProjectPresetSelection();
+  const QVariantList projectEmbedded = reopened.takeProjectEmbeddedPresets();
+  QCOMPARE(projectSelection.value(QStringLiteral("printer_settings_id")).toString(), cr10Printer);
+  QVERIFY(!projectSelection.contains(QStringLiteral("print_settings_id")));
+  QVERIFY(!projectSelection.contains(QStringLiteral("filament_settings_id")));
+  QVERIFY(!projectSelection.contains(QStringLiteral("printable_area")));
+  QVERIFY(!projectSelection.contains(QStringLiteral("printable_height")));
+
+  PresetService factory(nullptr, PresetService::Startup::FactoryOnly);
+  QCOMPARE(factory.selectedPresetForCategory(PresetService::PrinterCat), k1cPrinter);
+  QCOMPARE(factory.selectedPresetForCategory(PresetService::PrintCat), k1cProcess);
+  QCOMPARE(factory.selectedPresetForCategory(PresetService::FilamentCat), k1cFilament);
+
+  factory.applyProjectPresetSelection(projectSelection, projectEmbedded);
+  QCOMPARE(factory.selectedPresetForCategory(PresetService::PrinterCat), cr10Printer);
+  QCOMPARE(factory.selectedPresetForCategory(PresetService::PrintCat), cr10Process);
+  QCOMPARE(factory.selectedPresetForCategory(PresetService::FilamentCat), cr10Filament);
+
+  QHash<QString, QVariant> merged;
+  const auto applyMap = [&](const QHash<QString, QVariant> &vals) {
+    for (auto it = vals.cbegin(); it != vals.cend(); ++it)
+      merged.insert(it.key(), it.value());
+  };
+  applyMap(factory.presetValues(cr10Printer));
+  applyMap(factory.presetValues(cr10Filament));
+  applyMap(factory.presetValues(cr10Process));
+  merged.insert(QStringLiteral("printer_settings_id"), cr10Printer);
+  merged.insert(QStringLiteral("print_settings_id"), cr10Process);
+  merged.insert(QStringLiteral("filament_settings_id"), QStringList{cr10Filament});
+  merged.insert(QStringLiteral("filament_colour"), QStringList{factory.filamentColourForPreset(cr10Filament)});
+  for (auto it = projectSelection.cbegin(); it != projectSelection.cend(); ++it)
+    merged.insert(it.key(), it.value());
+
+  const QString printableArea =
+      owzx::flatPointCoordsString(owzx::printableAreaPointsMm(merged));
+  QCOMPARE(printableArea, QStringLiteral("0,0,300,0,300,300,0,300"));
+  QVERIFY(reopened.arrangeObjects(5.0f, /*allowRotation=*/false, /*alignY=*/false, printableArea));
+
+  SliceService slice(&reopened);
+  slice.setMergedPresetConfig(merged);
+  QSignalSpy finishedSpy(&slice, &SliceService::sliceFinished);
+  QSignalSpy failedSpy(&slice, &SliceService::sliceFailed);
+  slice.startSlice(QStringLiteral("cr10_sparse_project"));
+  QTRY_VERIFY_WITH_TIMEOUT(finishedSpy.count() > 0 || failedSpy.count() > 0, 120000);
+  E2E_REQUIRE_SLICE_SUCCEEDED("cr10_sparse_project", finishedSpy, failedSpy);
+  const QString gcodePath = slice.outputPath();
+  QFile gcodeFile(gcodePath);
+  QVERIFY2(gcodeFile.open(QIODevice::ReadOnly), qPrintable(gcodePath));
+  const QString gcodeText = QString::fromUtf8(gcodeFile.readAll());
+  gcodeFile.close();
+  QFile::remove(gcodePath);
+  const QStringList lines = gcodeText.split(QRegularExpression(QStringLiteral("\\r?\\n")));
+  QVERIFY(lines.contains(QStringLiteral("; printer_settings_id = ") + cr10Printer));
+  QVERIFY(lines.contains(QStringLiteral("; print_settings_id = ") + cr10Process));
+  QVERIFY(lines.contains(QStringLiteral("; filament_settings_id = \"") + cr10Filament + QStringLiteral("\"")));
+  QVERIFY(lines.contains(QStringLiteral("; printable_area = 0x0,300x0,300x300,0x300")));
+  QVERIFY(lines.contains(QStringLiteral("; printable_height = 400")));
+  QVERIFY(lines.contains(QStringLiteral("; layer_height = 0.16")));
+  QVERIFY(lines.contains(QStringLiteral("; wall_loops = 3")));
+#endif
+}
+
+void E2EWorkflowTests::embeddedProjectPresetInheritsSameCategoryParentAndSlices()
+{
+  ScopedTestProfile scope;
+  QVERIFY(scope.isValid());
+
+  const QString k1cPrinter = QStringLiteral("Creality K1C 0.4 nozzle");
+  const QString k1cProcess = QStringLiteral("0.20mm Standard @Creality K1C");
+  const QString k1cFilament = QStringLiteral("Generic PLA @K1C-all");
+  const QString cr10Filament = QStringLiteral("CR-PLA @CR-10-all");
+
+  const QVariantList embeddedList{
+      QVariantMap{
+          {QStringLiteral("category"), PresetService::PrintCat},
+          {QStringLiteral("name"), QStringLiteral("Embedded 0.16")},
+          {QStringLiteral("inherits"), k1cProcess},
+          {QStringLiteral("values"), QVariantMap{
+              {QStringLiteral("print_settings_id"), QStringLiteral("Embedded 0.16")},
+              {QStringLiteral("layer_height"), QStringLiteral("0.16")},
+              {QStringLiteral("wall_loops"), QStringLiteral("4")},
+          }},
+      },
+      QVariantMap{
+          {QStringLiteral("category"), PresetService::FilamentCat},
+          {QStringLiteral("name"), QStringLiteral("Embedded;PLA")},
+          {QStringLiteral("inherits"), k1cFilament},
+          {QStringLiteral("values"), QVariantMap{
+              {QStringLiteral("filament_settings_id"), QStringList{QStringLiteral("Embedded;PLA")}},
+              {QStringLiteral("filament_type"), QStringList{QStringLiteral("PLA")}},
+              {QStringLiteral("nozzle_temperature"), QStringList{QStringLiteral("217")}},
+              {QStringLiteral("default_filament_colour"), QStringLiteral("#123456;#654321")},
+          }},
+      },
+      QVariantMap{
+          {QStringLiteral("category"), PresetService::PrintCat},
+          {QStringLiteral("name"), QStringLiteral("CrossCat Embedded")},
+          {QStringLiteral("inherits"), k1cPrinter},
+          {QStringLiteral("values"), QVariantMap{{QStringLiteral("layer_height"), QStringLiteral("0.22")}}},
+      },
+      QVariantMap{
+          {QStringLiteral("category"), PresetService::PrintCat},
+          {QStringLiteral("name"), QStringLiteral("SelfRef Embedded")},
+          {QStringLiteral("inherits"), QStringLiteral("SelfRef Embedded")},
+          {QStringLiteral("values"), QVariantMap{{QStringLiteral("layer_height"), QStringLiteral("0.24")}}},
+      },
+      QVariantMap{
+          {QStringLiteral("category"), PresetService::PrintCat},
+          {QStringLiteral("name"), QStringLiteral("UnknownParent Embedded")},
+          {QStringLiteral("inherits"), QStringLiteral("No Such Parent")},
+          {QStringLiteral("values"), QVariantMap{{QStringLiteral("layer_height"), QStringLiteral("0.26")}}},
+      },
+  };
+
+  PresetService embeddedCase(nullptr, PresetService::Startup::FactoryOnly);
+  // Native QStringList containing a decoded preset name with a literal ';'
+  // must select "Embedded;PLA" without splitting on ';'.
+  embeddedCase.applyProjectPresetSelection(
+      {
+          {QStringLiteral("printer_preset_id"), k1cProcess}, // wrong category -> ignored
+          {QStringLiteral("printer_settings_id"), k1cPrinter},
+          {QStringLiteral("print_settings_id"), QStringLiteral("Embedded 0.16")},
+          {QStringLiteral("filament_settings_id"), QStringList{QStringLiteral("Embedded;PLA"), cr10Filament}},
+      },
+      embeddedList);
+
+  QVERIFY(embeddedCase.isProjectPreset(QStringLiteral("Embedded 0.16")));
+  QVERIFY(embeddedCase.isProjectPreset(QStringLiteral("Embedded;PLA")));
+  QCOMPARE(embeddedCase.presetInherits(QStringLiteral("Embedded 0.16")), k1cProcess);
+  QCOMPARE(embeddedCase.presetInherits(QStringLiteral("Embedded;PLA")), k1cFilament);
+  QCOMPARE(embeddedCase.selectedPresetForCategory(PresetService::PrinterCat), k1cPrinter);
+  QCOMPARE(embeddedCase.selectedPresetForCategory(PresetService::PrintCat), QStringLiteral("Embedded 0.16"));
+  QCOMPARE(embeddedCase.selectedPresetForCategory(PresetService::FilamentCat), QStringLiteral("Embedded;PLA"));
+
+  // Parent values inherited + explicit child overrides preserved.
+  QCOMPARE(embeddedCase.presetValue(QStringLiteral("Embedded 0.16"), QStringLiteral("outer_wall_speed")).toInt(), 200);
+  QCOMPARE(embeddedCase.presetValue(QStringLiteral("Embedded 0.16"), QStringLiteral("layer_height")).toString(), QStringLiteral("0.16"));
+  QCOMPARE(embeddedCase.presetValue(QStringLiteral("Embedded 0.16"), QStringLiteral("wall_loops")).toString(), QStringLiteral("4"));
+  QCOMPARE(embeddedCase.presetValue(QStringLiteral("Embedded;PLA"), QStringLiteral("filament_flow_ratio")).toList().value(0).toString(), QStringLiteral("0.98"));
+  QCOMPARE(embeddedCase.presetValue(QStringLiteral("Embedded;PLA"), QStringLiteral("nozzle_temperature")).toStringList().value(0), QStringLiteral("217"));
+
+  // Guard against cross-category, self-referential, and unknown parents.
+  QVERIFY(embeddedCase.presetInherits(QStringLiteral("CrossCat Embedded")).isEmpty());
+  QVERIFY(!embeddedCase.presetValues(QStringLiteral("CrossCat Embedded")).contains(QStringLiteral("printable_area")));
+  QCOMPARE(embeddedCase.presetValue(QStringLiteral("CrossCat Embedded"), QStringLiteral("layer_height")).toString(), QStringLiteral("0.22"));
+  QVERIFY(embeddedCase.presetInherits(QStringLiteral("SelfRef Embedded")).isEmpty());
+  QCOMPARE(embeddedCase.presetValue(QStringLiteral("SelfRef Embedded"), QStringLiteral("layer_height")).toString(), QStringLiteral("0.24"));
+  QVERIFY(embeddedCase.presetInherits(QStringLiteral("UnknownParent Embedded")).isEmpty());
+  QCOMPARE(embeddedCase.presetValue(QStringLiteral("UnknownParent Embedded"), QStringLiteral("layer_height")).toString(), QStringLiteral("0.26"));
+
+  // Real slice: both parent-inherited parameters (outer_wall_speed=200,
+  // filament_flow_ratio=0.98) and child overrides (layer_height=0.16,
+  // wall_loops=4, nozzle_temperature=217) must land in G-code.
+  ProjectService embProject;
+  QSignalSpy embLoaded(&embProject, &ProjectService::loadFinished);
+  QVERIFY(embProject.loadFile(kObjPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!embLoaded.isEmpty(), 10000);
+  QVERIFY(embLoaded.first().at(0).toBool());
+  QHash<QString, QVariant> merged;
+  const auto applyMap = [&](const QHash<QString, QVariant> &vals) {
+    for (auto it = vals.cbegin(); it != vals.cend(); ++it)
+      merged.insert(it.key(), it.value());
+  };
+  applyMap(embeddedCase.presetValues(k1cPrinter));
+  applyMap(embeddedCase.presetValues(QStringLiteral("Embedded;PLA")));
+  applyMap(embeddedCase.presetValues(QStringLiteral("Embedded 0.16")));
+  merged.insert(QStringLiteral("printer_settings_id"), k1cPrinter);
+  merged.insert(QStringLiteral("print_settings_id"), QStringLiteral("Embedded 0.16"));
+  merged.insert(QStringLiteral("filament_settings_id"), QStringList{QStringLiteral("Embedded;PLA")});
+  merged.insert(QStringLiteral("filament_colour"), QStringList{embeddedCase.filamentColourForPreset(QStringLiteral("Embedded;PLA"))});
+  SliceService embSlice(&embProject);
+  embSlice.setMergedPresetConfig(merged);
+  const auto embOut = sliceAndReadGcode(embSlice, embProject, "embedded_inherited", nullptr);
+  QVERIFY2(embOut.ok, qPrintable(embOut.failReason));
+  const QStringList embLines = embOut.gcode.split(QRegularExpression(QStringLiteral("\\r?\\n")));
+  QVERIFY(embLines.contains(QStringLiteral("; outer_wall_speed = 200")));
+  QVERIFY(embLines.contains(QStringLiteral("; filament_flow_ratio = 0.98")));
+  QVERIFY(embLines.contains(QStringLiteral("; layer_height = 0.16")));
+  QVERIFY(embLines.contains(QStringLiteral("; wall_loops = 4")));
+  QVERIFY(embLines.contains(QStringLiteral("; nozzle_temperature = 217")));
+  QVERIFY(embLines.contains(QStringLiteral("; filament_colour = #123456")));
+}
+
+void E2EWorkflowTests::factoryProjectSelectionSourceOrderAndSettingsIsolation()
+{
+  ScopedTestProfile scope;
+  QVERIFY(scope.isValid());
+
+  const QString k1cPrinter = QStringLiteral("Creality K1C 0.4 nozzle");
+  const QString k1cProcess = QStringLiteral("0.20mm Standard @Creality K1C");
+  const QString k1cFilament = QStringLiteral("Generic PLA @K1C-all");
+  const QString cr10Printer = QStringLiteral("Creality CR-10 0.4 nozzle");
+  const QString cr10Filament = QStringLiteral("CR-PLA @CR-10-all");
+  const QString cr10Petg = QStringLiteral("CR-PETG @CR-10-all");
+  const QString userProcess = QStringLiteral("User Isolated Process");
+
+  {
+    PresetService userService;
+    QVERIFY(userService.deriveUserPresetFrom(k1cProcess, userProcess, {{QStringLiteral("wall_loops"), 5}}));
+    QVERIFY(userService.setSelectedPresetForCategory(PresetService::PrinterCat, k1cPrinter));
+    QVERIFY(userService.setSelectedPresetForCategory(PresetService::PrintCat, userProcess));
+    QVERIFY(userService.setSelectedPresetForCategory(PresetService::FilamentCat, k1cFilament));
+  }
+  QSettings settingsBefore;
+  const QString savedPrinter = settingsBefore.value(QStringLiteral("presets/selectedPrinter")).toString();
+  const QString savedPrint = settingsBefore.value(QStringLiteral("presets/selectedPrint")).toString();
+  const QString savedFilament = settingsBefore.value(QStringLiteral("presets/selectedFilament")).toString();
+  QCOMPARE(savedPrinter, k1cPrinter);
+  QCOMPARE(savedPrint, userProcess);
+  QCOMPARE(savedFilament, k1cFilament);
+
+  // Without filament_presets: filament_settings_id[0] overrides filament_preset_id
+  // (tested with two distinct valid filament names), and alias resolves for print.
+  {
+    PresetService orderCase(nullptr, PresetService::Startup::FactoryOnly);
+    QVERIFY(!orderCase.hasPreset(userProcess));
+    orderCase.applyProjectPresetSelection(
+        {
+            {QStringLiteral("printer_preset_id"), k1cProcess},
+            {QStringLiteral("printer_settings_id"), cr10Printer},
+            {QStringLiteral("print_preset_id"), QStringLiteral("Missing Process")},
+            {QStringLiteral("print_settings_id"), QStringLiteral("0.48mm Draft @Creality K1C (0.8 nozzle)")},
+            {QStringLiteral("filament_preset_id"), cr10Filament},
+            {QStringLiteral("filament_settings_id"), QStringList{cr10Petg, cr10Filament}},
+        },
+        {});
+    QCOMPARE(orderCase.selectedPresetForCategory(PresetService::PrinterCat), cr10Printer);
+    QCOMPARE(orderCase.selectedPresetForCategory(PresetService::PrintCat),
+             QStringLiteral("0.48mm Draft @Creality K1C"));
+    QCOMPARE(orderCase.selectedPresetForCategory(PresetService::FilamentCat), cr10Petg);
+  }
+  // With filament_presets: filament_presets[0] wins over both filament_settings_id and filament_preset_id.
+  {
+    PresetService slotsCase(nullptr, PresetService::Startup::FactoryOnly);
+    slotsCase.applyProjectPresetSelection(
+        {
+            {QStringLiteral("printer_settings_id"), cr10Printer},
+            {QStringLiteral("filament_presets"), cr10Filament + QStringLiteral(";") + cr10Petg},
+            {QStringLiteral("filament_settings_id"), QStringList{cr10Petg}},
+            {QStringLiteral("filament_preset_id"), cr10Petg},
+        },
+        {});
+    QCOMPARE(slotsCase.selectedPresetForCategory(PresetService::FilamentCat), cr10Filament);
+  }
+  // Empty slot 0 in single-string filament_presets never shifts slot 1; falls through to valid filament_preset_id.
+  {
+    PresetService emptySlotCase(nullptr, PresetService::Startup::FactoryOnly);
+    emptySlotCase.applyProjectPresetSelection(
+        {
+            {QStringLiteral("printer_settings_id"), cr10Printer},
+            {QStringLiteral("filament_presets"), QStringLiteral(";") + cr10Petg},
+            {QStringLiteral("filament_preset_id"), cr10Filament},
+        },
+        {});
+    QCOMPARE(emptySlotCase.selectedPresetForCategory(PresetService::FilamentCat), cr10Filament);
+  }
+  // Unknown printer ID leaves FactoryOnly defaults unchanged.
+  {
+    PresetService unknownCase(nullptr, PresetService::Startup::FactoryOnly);
+    unknownCase.applyProjectPresetSelection(
+        {{QStringLiteral("printer_settings_id"), QStringLiteral("Nonexistent Printer 0.4")}},
+        {});
+    QCOMPARE(unknownCase.selectedPresetForCategory(PresetService::PrinterCat), k1cPrinter);
+    QCOMPARE(unknownCase.selectedPresetForCategory(PresetService::PrintCat), k1cProcess);
+    QCOMPARE(unknownCase.selectedPresetForCategory(PresetService::FilamentCat), k1cFilament);
+  }
+
+  // QSettings and existing user library remain untouched; same-name user preset wins over embedded.
+  QSettings settingsAfter;
+  settingsAfter.sync();
+  QCOMPARE(settingsAfter.value(QStringLiteral("presets/selectedPrinter")).toString(), savedPrinter);
+  QCOMPARE(settingsAfter.value(QStringLiteral("presets/selectedPrint")).toString(), savedPrint);
+  QCOMPARE(settingsAfter.value(QStringLiteral("presets/selectedFilament")).toString(), savedFilament);
+  PresetService restored;
+  QCOMPARE(restored.selectedPresetForCategory(PresetService::PrinterCat), savedPrinter);
+  QCOMPARE(restored.selectedPresetForCategory(PresetService::PrintCat), savedPrint);
+  QCOMPARE(restored.selectedPresetForCategory(PresetService::FilamentCat), savedFilament);
+  QVERIFY(!restored.adoptProjectEmbeddedPreset(
+      PresetService::PrintCat, userProcess, {{QStringLiteral("wall_loops"), 9}}, k1cProcess));
+  QVERIFY(!restored.isProjectPreset(userProcess));
+  QCOMPARE(restored.presetValue(userProcess, QStringLiteral("wall_loops")).toInt(), 5);
+}
+
+void E2EWorkflowTests::filamentColourDecodesAliasAndCoStringsWithoutSlotShift()
+{
+  ScopedTestProfile scope;
+  QVERIFY(scope.isValid());
+
+  PresetService presets(nullptr, PresetService::Startup::FactoryOnly);
+  const QVariantList colourEmbedded{
+      QVariantMap{
+          {QStringLiteral("category"), PresetService::FilamentCat},
+          {QStringLiteral("name"), QStringLiteral("Colour Unquoted Multi")},
+          {QStringLiteral("inherits"), QString()},
+          {QStringLiteral("values"), QVariantMap{
+              {QStringLiteral("default_filament_colour"), QStringLiteral("#123456;#654321")},
+          }},
+      },
+      QVariantMap{
+          {QStringLiteral("category"), PresetService::FilamentCat},
+          {QStringLiteral("name"), QStringLiteral("Colour Quoted Multi")},
+          {QStringLiteral("inherits"), QString()},
+          {QStringLiteral("values"), QVariantMap{
+              {QStringLiteral("default_filament_colour"), QStringLiteral("\"#223344\";\"#556677\"")},
+          }},
+      },
+      QVariantMap{
+          {QStringLiteral("category"), PresetService::FilamentCat},
+          {QStringLiteral("name"), QStringLiteral("Colour EmptySlot0 Unquoted")},
+          {QStringLiteral("inherits"), QString()},
+          {QStringLiteral("values"), QVariantMap{
+              {QStringLiteral("default_filament_colour"), QStringLiteral(";#AA1122")},
+          }},
+      },
+      QVariantMap{
+          {QStringLiteral("category"), PresetService::FilamentCat},
+          {QStringLiteral("name"), QStringLiteral("Colour EmptySlot0 Quoted")},
+          {QStringLiteral("inherits"), QString()},
+          {QStringLiteral("values"), QVariantMap{
+              {QStringLiteral("default_filament_colour"), QStringLiteral("\"\";\"#BB2233\"")},
+          }},
+      },
+      QVariantMap{
+          {QStringLiteral("category"), PresetService::FilamentCat},
+          {QStringLiteral("name"), QStringLiteral("Colour EmptySlot0 VariantList")},
+          {QStringLiteral("inherits"), QString()},
+          {QStringLiteral("values"), QVariantMap{
+              {QStringLiteral("default_filament_colour"), QVariantList{QString(), QStringLiteral("#CC3344")}},
+          }},
+      },
+      QVariantMap{
+          {QStringLiteral("category"), PresetService::FilamentCat},
+          {QStringLiteral("name"), QStringLiteral("Colour EmptySlot0 StringList")},
+          {QStringLiteral("inherits"), QString()},
+          {QStringLiteral("values"), QVariantMap{
+              {QStringLiteral("default_filament_colour"), QStringList{QString(), QStringLiteral("#DD4455")}},
+          }},
+      },
+      QVariantMap{
+          {QStringLiteral("category"), PresetService::FilamentCat},
+          {QStringLiteral("name"), QStringLiteral("Colour EmptySlot0 Fallback")},
+          {QStringLiteral("inherits"), QString()},
+          {QStringLiteral("values"), QVariantMap{
+              {QStringLiteral("default_filament_colour"), QStringLiteral("\"\";\"#EE5566\"")},
+              {QStringLiteral("filament_colour"), QStringLiteral("#336699;#778899")},
+          }},
+      },
+  };
+  presets.applyProjectPresetSelection({}, colourEmbedded);
+
+  QCOMPARE(presets.filamentColourForPreset(QStringLiteral("Colour Unquoted Multi")), QStringLiteral("#123456"));
+  QCOMPARE(presets.filamentColourForPreset(QStringLiteral("Colour Quoted Multi")), QStringLiteral("#223344"));
+  QCOMPARE(presets.filamentColourForPreset(QStringLiteral("Colour EmptySlot0 Unquoted")), QStringLiteral("#F2754E"));
+  QCOMPARE(presets.filamentColourForPreset(QStringLiteral("Colour EmptySlot0 Quoted")), QStringLiteral("#F2754E"));
+  QCOMPARE(presets.filamentColourForPreset(QStringLiteral("Colour EmptySlot0 VariantList")), QStringLiteral("#F2754E"));
+  QCOMPARE(presets.filamentColourForPreset(QStringLiteral("Colour EmptySlot0 StringList")), QStringLiteral("#F2754E"));
+  QCOMPARE(presets.filamentColourForPreset(QStringLiteral("Colour EmptySlot0 Fallback")), QStringLiteral("#336699"));
+  QVERIFY(presets.loadVendor(QStringLiteral("Prusa")));
+  QCOMPARE(presets.resolvePresetName(QStringLiteral("Prusa Generic TPU @MK4S")),
+           QStringLiteral("Generic TPU @Prusa MK4S"));
+  QCOMPARE(presets.filamentColourForPreset(QStringLiteral("Prusa Generic TPU @MK4S")),
+           QStringLiteral("#008000"));
 }
 
 void E2EWorkflowTests::test_config_injection_applies_preset_values()
@@ -4575,6 +5056,37 @@ void E2EWorkflowTests::incrementalSliceReuseAndScopedInvalidationAndMultiObjectL
     if (!p.isEmpty()) QFile::remove(p);
 }
 
+void E2EWorkflowTests::invalidHeightsFailBeforePrintApply_data()
+{
+  QTest::addColumn<QString>("key");
+  QTest::addColumn<double>("height");
+  QTest::newRow("negative layer") << QStringLiteral("layer_height") << -0.1;
+  QTest::newRow("zero first layer") << QStringLiteral("initial_layer_print_height") << 0.0;
+}
+
+void E2EWorkflowTests::invalidHeightsFailBeforePrintApply()
+{
+  QFETCH(QString, key);
+  QFETCH(double, height);
+  ProjectService project;
+  SliceService slice(&project);
+  QSignalSpy loaded(&project, &ProjectService::loadFinished);
+  QVERIFY(project.loadFile(kObjPath));
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+  QVERIFY(loaded.first().first().toBool());
+  QVERIFY(ensureModelOnBed(project));
+  slice.setMergedPresetConfig({{key, height}});
+  QSignalSpy failed(&slice, &SliceService::sliceFailed);
+  QSignalSpy finished(&slice, &SliceService::sliceFinished);
+  slice.startSlice(QStringLiteral("invalid_height"));
+  QTRY_VERIFY_WITH_TIMEOUT(!failed.isEmpty() || !finished.isEmpty(), 5000);
+  QCOMPARE(finished.count(), 0);
+  QCOMPARE(failed.count(), 1);
+  const QString reason = failed.first().first().toString();
+  QVERIFY2(reason.contains(key), qPrintable(reason));
+  QVERIFY(slice.outputPath().isEmpty());
+}
+
 void E2EWorkflowTests::test_multiNozzleSliceExportsGcode3mfNozzleMetadata()
 {
   if (const QString envProblem = sliceEnvironmentProblem(); !envProblem.isEmpty()) {
@@ -4600,6 +5112,9 @@ void E2EWorkflowTests::test_multiNozzleSliceExportsGcode3mfNozzleMetadata()
   QHash<QString, QVariant> cfg;
   cfg.insert(QStringLiteral("printable_height"), 250.0);
   cfg.insert(QStringLiteral("nozzle_diameter"), QVariantList{0.4, 0.6});
+  // Upstream validates percentage widths against the largest nozzle, but
+  // requires that a bridge fit the smallest nozzle on this mixed machine.
+  cfg.insert(QStringLiteral("bridge_line_width"), 0.4);
   cfg.insert(QStringLiteral("flush_volumes_matrix"),
              QVariantList{0.0, 280.0, 280.0, 0.0});
   slice.setMergedPresetConfig(cfg);

@@ -12095,10 +12095,12 @@ void QmlUiAuditTests::pageHonestyAndCliSourceAudit()
            "CLI-01: --scale-to-fit must measure via the real bounding box");
   QVERIFY2(cliRunnerCpp.contains(QStringLiteral("exportGcode3mf(")),
            "CLI-02: --export-slicedata must bundle through exportGcode3mf");
-  // Arbitrary --key value overrides validated against the PrintConfig schema.
-  QVERIFY2(cliRunnerCpp.contains(QStringLiteral("print_config_def.get")),
+  // CLI-02 and CLI-04 share the schema validator. CliTests covers both
+  // entry points with real processes, including rejected inputs.
+  const QString cliSettings = readSource(QStringLiteral("src/cli/CliSettings.cpp"));
+  QVERIFY2(cliSettings.contains(QStringLiteral("print_config_def.get")),
            "CLI-02: key overrides must be validated against the PrintConfig schema");
-  QVERIFY2(cliRunnerCpp.contains(QStringLiteral("unknown option")),
+  QVERIFY2(cliSettings.contains(QStringLiteral("unknown option")),
            "CLI-02: unknown keys must error out explicitly");
   QVERIFY2(cliRunnerCpp.contains(QStringLiteral("extractConfigOverrides")),
            "CLI-02: the unregistered-override extraction path must exist");

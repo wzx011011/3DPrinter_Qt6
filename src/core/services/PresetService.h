@@ -22,7 +22,10 @@ signals:
   void presetsChanged(int category);
 
 public:
-  explicit PresetService(QObject *parent = nullptr);
+  // Headless slices use the same selection as a clean first launch, without
+  // reading a previous session's settings or modifying the user library.
+  enum class Startup { RestoreUser, FactoryOnly };
+  explicit PresetService(QObject *parent = nullptr, Startup startup = Startup::RestoreUser);
 
   /// Preset categories (对齐上游 PresetBundle: print/filament/printer)
   enum Category { PrintCat = 0, FilamentCat = 1, PrinterCat = 2 };
@@ -193,6 +196,14 @@ public:
   bool adoptProjectEmbeddedPreset(int category, const QString &name,
                                   const QHash<QString, QVariant> &values,
                                   const QString &inherits);
+  /// Adopt in-project embedded presets and apply a project's preset selection
+  /// in memory without reading or writing QSettings or the user library.
+  /// Changing the printer recomputes dependent defaults using first-run
+  /// compatibility rules before applying any explicit valid project choices.
+  /// Returns a lightweight map containing only the canonical *_settings_id
+  /// keys that resolved from the project (leaving unresolved self-contained
+  /// project IDs untouched).
+  QVariantMap applyProjectPresetSelection(const QVariantMap &project, const QVariantList &embedded);
   /// G-13: Detach — cut a USER preset's inheritance link, flattening the
   /// parent-resolved chain overlaid with `values` into a standalone preset
   /// (upstream "detach from system preset" flow). The name and selection are
@@ -311,7 +322,7 @@ private:
   void registerPresetMetadata(const QString &name, int category, bool builtin, bool readOnly,
                               const QString &vendor = QString(), const QString &settingId = QString());
   void registerRenamedFrom(const QString &presetName, const QStringList &aliases);
-  void loadSelectedPresets();
+  void loadSelectedPresets(Startup startup);
   void updateSelectedPresetFallback(int category);
   static QString selectionSettingsKey(int category);
   static QString bundleCategoryName(int category);
